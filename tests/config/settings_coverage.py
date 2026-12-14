@@ -270,6 +270,29 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/api/test_auto_file_marks.py::test_settling_subtitle_is_deferred_then_triggers",
     ),
     # --- 变性/伪娘类演员标记 (fork) ---
+    "javlibrary_sync.enabled": (
+        "tests/javlibrary_sync/test_auto_handler.py::test_handler_disabled_does_nothing",
+        "tests/javlibrary_sync/test_auto_handler.py::test_tick_disabled_never_queues_and_cron_change_recomputes",
+        "tests/api/test_javlibrary_sync.py::test_run_refused_while_disabled",
+    ),
+    "javlibrary_sync.include_deleted": (
+        "tests/javlibrary_sync/test_executor.py::test_deleted_films_follow_the_setting",
+    ),
+    "javlibrary_sync.interval_min_s": (
+        "tests/javlibrary_sync/test_executor.py::test_intervals_between_films_and_between_list_pages",
+    ),
+    "javlibrary_sync.interval_max_s": (
+        "tests/javlibrary_sync/test_executor.py::test_intervals_between_films_and_between_list_pages",
+    ),
+    "javlibrary_sync.list_interval_min_s": (
+        "tests/javlibrary_sync/test_executor.py::test_intervals_between_films_and_between_list_pages",
+    ),
+    "javlibrary_sync.list_interval_max_s": (
+        "tests/javlibrary_sync/test_executor.py::test_intervals_between_films_and_between_list_pages",
+    ),
+    "javlibrary_sync.cron": (
+        "tests/javlibrary_sync/test_auto_handler.py::test_tick_disabled_never_queues_and_cron_change_recomputes",
+    ),
     "performer_flag.enabled": (
         "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
         "tests/performer_flag/test_sync_and_handler.py::test_scrape_and_alias_changes_only_mark_pending_recompute_is_queued_by_auto_loop",

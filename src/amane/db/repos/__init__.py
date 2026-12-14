@@ -23,6 +23,7 @@ from .identity_reviews import (
     IdentityReviewRow,
     IdentityReviewsRepoMixin,
 )
+from .javlibrary_sync import JavlibrarySyncRepoMixin, LedgerEntry, LibrarySyncView, WantedRow  # (fork)
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
 from .metadata import MetadataRepoMixin
@@ -73,7 +74,10 @@ __all__ = [
     "IdentityNotRejudgeable",
     "IdentityReviewRow",
     "IdentityReviewsRepoMixin",
+    "JavlibrarySyncRepoMixin",
+    "LedgerEntry",
     "LibrariesRepoMixin",
+    "LibrarySyncView",
     "MediaRepoMixin",
     "MetadataRepoMixin",
     "NfoReviewRow",
@@ -110,5 +114,6 @@ __all__ = [
     "UnmaskRecordRow",
     "UnmaskRepoMixin",
     "UnresolvedSeries",
+    "WantedRow",
     "decisions_by_field",
 ]

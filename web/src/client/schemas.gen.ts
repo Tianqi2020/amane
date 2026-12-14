@@ -10626,6 +10626,9 @@ export const HotSettingsSchema = {
         performer_flag: {
             $ref: '#/components/schemas/PerformerFlagConfig'
         },
+        javlibrary_sync: {
+            $ref: '#/components/schemas/JavlibrarySyncConfig'
+        },
         file_marks: {
             $ref: '#/components/schemas/FileMarksConfig'
         },
@@ -11089,6 +11092,21 @@ export const ImageTrashRestoreResponseSchema = {
     title: 'ImageTrashRestoreResponse'
 } as const;
 
+export const IncludeDeletedRequestSchema = {
+    properties: {
+        value: {
+            type: 'boolean',
+            title: 'Value',
+            description: '真: 片库里删掉的片也撤掉账号上的标记; 假: 不动'
+        }
+    },
+    type: 'object',
+    required: [
+        'value'
+    ],
+    title: 'IncludeDeletedRequest'
+} as const;
+
 export const InterruptSchema = {
     properties: {
         id: {
@@ -11425,6 +11443,338 @@ export const InventorySummaryResponseSchema = {
     ],
     title: 'InventorySummaryResponse',
     description: '面板入口: 状态与范围. ``exists`` 为假时其余字段无意义; 节点一律经分页接口另取.'
+} as const;
+
+export const JavlibrarySyncConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '总开关. 关闭时不读也不写 JavLibrary (含定时同步); 写接口的参数对应关系实测核对之前保持关闭',
+            default: false,
+            'x-hidden': true
+        },
+        include_deleted: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Include Deleted',
+            description: '片库里删掉 (彻底不在库里, 不是弃置) 的片: 真 = 撤掉账号上我们标过的「已拥有」「看过了」; 假 = 不动. 未决定 (空) 时同步不处理删除, 只在结果里报待决定的数量',
+            'x-hidden': true
+        },
+        interval_min_s: {
+            type: 'integer',
+            maximum: 3600,
+            minimum: 5,
+            title: 'Interval Min S',
+            description: '写入时每部片之间间隔的下限 (秒, 随机取值)',
+            default: 15
+        },
+        interval_max_s: {
+            type: 'integer',
+            maximum: 3600,
+            minimum: 5,
+            title: 'Interval Max S',
+            description: '写入时每部片之间间隔的上限 (秒, 随机取值)',
+            default: 30
+        },
+        list_interval_min_s: {
+            type: 'integer',
+            maximum: 3600,
+            minimum: 2,
+            title: 'List Interval Min S',
+            description: '读取清单翻页的间隔下限 (秒, 随机取值)',
+            default: 5
+        },
+        list_interval_max_s: {
+            type: 'integer',
+            maximum: 3600,
+            minimum: 2,
+            title: 'List Interval Max S',
+            description: '读取清单翻页的间隔上限 (秒, 随机取值)',
+            default: 10
+        },
+        cron: {
+            type: 'string',
+            title: 'Cron',
+            description: '定时同步的 cron (本机时间, 5 段); 默认每天凌晨 4 点. 总开关关闭时不触发',
+            default: '0 4 * * *'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'JavlibrarySyncConfig',
+    description: '(fork) JavLibrary 状态同步: 把片库里的片标成账号上的「已拥有」「看过了」, 并读取「我想要」清单.'
+} as const;
+
+export const JavlibrarySyncLastRunSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        },
+        status: {
+            $ref: '#/components/schemas/TaskStatus'
+        },
+        finished_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Finished At'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error',
+            description: '失败原因 (已脱敏的中文说明)'
+        },
+        result: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/JavlibrarySyncResult'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '任务结果; 中途失败的任务可能只有已完成的部分'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id',
+        'status'
+    ],
+    title: 'JavlibrarySyncLastRun'
+} as const;
+
+export const JavlibrarySyncResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'javlibrary_sync',
+            title: 'Type',
+            default: 'javlibrary_sync'
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        },
+        stopped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stopped'
+        },
+        owned_listed: {
+            type: 'integer',
+            title: 'Owned Listed',
+            default: 0
+        },
+        watched_listed: {
+            type: 'integer',
+            title: 'Watched Listed',
+            default: 0
+        },
+        wanted_listed: {
+            type: 'integer',
+            title: 'Wanted Listed',
+            default: 0
+        },
+        planned_add: {
+            type: 'integer',
+            title: 'Planned Add',
+            default: 0
+        },
+        planned_remove: {
+            type: 'integer',
+            title: 'Planned Remove',
+            default: 0
+        },
+        added: {
+            type: 'integer',
+            title: 'Added',
+            default: 0
+        },
+        removed: {
+            type: 'integer',
+            title: 'Removed',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        failures: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Failures'
+        },
+        deleted_pending: {
+            type: 'integer',
+            title: 'Deleted Pending',
+            default: 0
+        },
+        wanted_added: {
+            type: 'integer',
+            title: 'Wanted Added',
+            default: 0
+        },
+        wanted_removed: {
+            type: 'integer',
+            title: 'Wanted Removed',
+            default: 0
+        },
+        ajax_sources: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Ajax Sources'
+        }
+    },
+    type: 'object',
+    title: 'JavlibrarySyncResult'
+} as const;
+
+export const JavlibrarySyncRunResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id',
+            description: '提交的 JAVLIBRARY_SYNC 任务 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'JavlibrarySyncRunResponse'
+} as const;
+
+export const JavlibrarySyncStatusSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '总开关'
+        },
+        include_deleted: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Include Deleted',
+            description: '删掉的片是否一并从账号撤标记; 空 = 未决定'
+        },
+        cron: {
+            type: 'string',
+            title: 'Cron',
+            description: '定时同步的 cron (本机时间)'
+        },
+        running: {
+            type: 'boolean',
+            title: 'Running',
+            description: '有同步任务在排队或运行'
+        },
+        login_circuit_open: {
+            type: 'boolean',
+            title: 'Login Circuit Open',
+            description: 'JavLibrary 登录失效熔断中 (同步不会发请求, 请用「登录」按钮重新登录)'
+        },
+        ledger_total: {
+            type: 'integer',
+            title: 'Ledger Total',
+            description: '账本里的片数 (同步碰过的片)'
+        },
+        pending_add: {
+            type: 'integer',
+            title: 'Pending Add',
+            description: '估计还要加的标记数 (按账本里我们最后写入的状态与片库现状比, 不联网; 实际以下次同步读到的账号现状为准)'
+        },
+        pending_remove: {
+            type: 'integer',
+            title: 'Pending Remove',
+            description: '估计还要撤的标记数 (同上)'
+        },
+        deleted_total: {
+            type: 'integer',
+            title: 'Deleted Total',
+            description: '账本里有、片库里已没有的片数'
+        },
+        deleted_pending: {
+            type: 'integer',
+            title: 'Deleted Pending',
+            description: '删掉的片里待用户决定的片数: 仅当「删掉的片」未决定时有值, 否则为 0'
+        },
+        wanted_count: {
+            type: 'integer',
+            title: 'Wanted Count',
+            description: '想要清单的条数'
+        },
+        last_run: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/JavlibrarySyncLastRun'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '最近一次同步任务'
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'include_deleted',
+        'cron',
+        'running',
+        'login_circuit_open',
+        'ledger_total',
+        'pending_add',
+        'pending_remove',
+        'deleted_total',
+        'deleted_pending',
+        'wanted_count'
+    ],
+    title: 'JavlibrarySyncStatus'
 } as const;
 
 export const JsonValueSchema = {} as const;
@@ -28270,6 +28620,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/PerformerFlagRecomputeResult'
                         },
                         {
+                            $ref: '#/components/schemas/JavlibrarySyncResult'
+                        },
+                        {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
                         },
                         {
@@ -28307,6 +28660,7 @@ export const TaskResponseSchema = {
                             facet_names_sync: '#/components/schemas/FacetNamesSyncResult',
                             file_marks: '#/components/schemas/FileMarksTaskResult',
                             genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
+                            javlibrary_sync: '#/components/schemas/JavlibrarySyncResult',
                             legacy_cleanup: '#/components/schemas/LegacyCleanupResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
@@ -28518,6 +28872,7 @@ export const TaskTypeSchema = {
         'outputs_check',
         'performer_flag_sync',
         'performer_flag_recompute',
+        'javlibrary_sync',
         'file_marks',
         'actor_dup_merge'
     ],
@@ -30542,6 +30897,61 @@ export const VideoInfoConfigSchema = {
     type: 'object',
     title: 'VideoInfoConfig',
     description: '视频文件信息 (画面大小、帧率、片长) 的补读与片长核对.'
+} as const;
+
+export const WantedItemSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        video_code: {
+            type: 'string',
+            title: 'Video Code',
+            description: 'JavLibrary 站内编号 (详情页 /cn/?v=<编号>)'
+        },
+        url: {
+            type: 'string',
+            title: 'Url',
+            description: '详情页地址'
+        },
+        first_seen_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'First Seen At',
+            description: '首次在想要清单里看到的时间 (站点不给加入时间, 以首次同步看到为准)'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'video_code',
+        'url',
+        'first_seen_at'
+    ],
+    title: 'WantedItem'
+} as const;
+
+export const WantedListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/WantedItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'WantedListResponse'
 } as const;
 
 export const WatcherConfigSchema = {
