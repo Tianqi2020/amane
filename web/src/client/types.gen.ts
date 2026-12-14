@@ -17068,6 +17068,14 @@ export type UnresolvedRequeueResponse = {
      */
     queued_files: number;
     /**
+     * Films
+     */
+    films?: number;
+    /**
+     * Dry Run
+     */
+    dry_run?: boolean;
+    /**
      * Organize Held
      */
     organize_held: boolean;
@@ -20706,9 +20714,25 @@ export type UnreleaseUnresolvedResponse = UnreleaseUnresolvedResponses[keyof Unr
 export type RequeueOrganizeData = {
     body?: never;
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Dry Run
+         *
+         * 只数会排多少, 不排队
+         */
+        dry_run?: boolean;
+    };
     url: '/api/reviews/unresolved/requeue-organize';
 };
+
+export type RequeueOrganizeErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RequeueOrganizeError = RequeueOrganizeErrors[keyof RequeueOrganizeErrors];
 
 export type RequeueOrganizeResponses = {
     /**
