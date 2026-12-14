@@ -753,6 +753,7 @@ async def execute_graph(
         state.result,
         [(node.site, node.cache_key) for node in graph.nodes],
         state.usable,
+        state.actor_identity,
     )
     if state.disagreements:
         current().info(
