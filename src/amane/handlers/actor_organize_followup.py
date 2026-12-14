@@ -1,0 +1,51 @@
+"""演员刮削结束后给被「演员资料未刮削」挡住的影片补排整理.
+
+影片刮削完后马上排整理, 这时演员还没刮, 整理被落盘前确认挡下; 演员刮削 (成功或失败都算) 结束后门槛可能已放行, 但没有别的
+环节会再排整理, 所以在这里补: 找出挂着这个演员、还没整理过、上次整理因待审项被挡、而现在门槛已放行的影片, 给它们排整理.
+
+补排的整理照常受 ``held_types`` 约束 (正式 / 开发版把 organize 搁置时只会进队列等人放行); 同一文件已有排队中的整理就不再排
+(``enqueue_organize`` 去重). 只补开了自动整理的库.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import TYPE_CHECKING
+
+import structlog
+
+from .models import OrganizePayload
+from .unresolved import enabled_kinds
+
+if TYPE_CHECKING:
+    from ..config import HotSettings
+    from ..db.repository import Repository
+
+logger = structlog.get_logger()
+
+
+async def requeue_organize_for_actor(repo: Repository, hot: HotSettings, actor_id: int) -> int:
+    """返回补排的文件数 (已被排队中的整理覆盖的不算新排)."""
+    candidates = await repo.organize_candidates_of_actor(actor_id)
+    if not candidates:
+        return 0
+    kinds = enabled_kinds(hot)
+    film_ids = sorted({f.metadata_id for f in candidates if f.metadata_id is not None})
+    still_blocked = await repo.unresolved_items(film_ids, kinds)
+    by_library: dict[int, list[int]] = defaultdict(list)
+    for file in candidates:
+        if file.id is None or file.metadata_id is None or file.metadata_id in still_blocked:
+            continue
+        by_library[file.library_id].append(file.id)
+    queued = 0
+    for library_id, file_ids in by_library.items():
+        library = await repo.get_library(library_id)
+        if library is None or not library.auto_organize:
+            continue
+        results = await repo.enqueue_organize(
+            OrganizePayload(library_id=library_id, media_file_ids=sorted(file_ids), skip_organized=True), priority=-1
+        )
+        queued += sum(len(file_ids) for _, reused in results if not reused)
+    if queued:
+        logger.info("organize requeued after actor scrape", actor_id=actor_id, files=queued)
+    return queued

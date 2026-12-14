@@ -6,6 +6,7 @@ import shutil
 import tempfile
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -1586,6 +1587,11 @@ def _is_nonempty_file_sync(path: Path) -> bool:
 _is_nonempty_file = in_thread(_is_nonempty_file_sync)
 
 
+PREFER_LOCAL_IMAGES: ContextVar[bool] = ContextVar("amane_prefer_local_images", default=False)
+"""用户在封面待审里选了「保留本地图」的片整理时置真 (整理循环里设, ``_download_images_via_store`` 读): 封面 / fanart 直接用
+源目录旧资源里找到的本地图, 不取线上的 (搬到新文件夹时也一样, 单靠「保留已有图片」只保护目标位置上已有的图)."""
+
+
 async def _download_images_via_store(
     metadata: Metadata,
     store: ResourceStore,
@@ -1611,6 +1617,11 @@ async def _download_images_via_store(
     剧照文件名在这里渲染: 补零宽度取决于本轮剧照数量, 只有拿到文件列表后才定得下来.
     """
 
+    if PREFER_LOCAL_IMAGES.get() and config is not None and not config.scraping.keep_existing_images:
+        # 保留本地图的片: 目标位置上已有的图也不替换 (原地整理时本地图就在目标位置)
+        config = config.model_copy(
+            update={"scraping": config.scraping.model_copy(update={"keep_existing_images": True})}
+        )
     # 与刮削同一套判据: 刮削没采用的疑似占位图, 整理时也不取.
     policy = size_policy_from_config(config.scraping) if config is not None else None
 
@@ -1669,10 +1680,26 @@ async def _download_images_via_store(
         # 新位置已有 thumb、缺 fanart: 不用源目录旧 thumb 顶替已有的 thumb, 只补 fanart (见下).
         thumb_needed = False
     fanart_local: Path | None = None
+    prefer_local = PREFER_LOCAL_IMAGES.get() and source_video is not None and DownloadableResource.thumb in kinds
     if source_video is not None and (
-        thumb_needed or poster_needed or trailer_needed or extrafanart_needed or fanart_only
+        prefer_local or thumb_needed or poster_needed or trailer_needed or extrafanart_needed or fanart_only
     ):
         legacy = await _find_legacy_assets(source_video, metadata, source_library, paths, legacy_context, actor_genders)
+        if prefer_local and (legacy.thumb or legacy.fanart):
+            # 保留本地图: 封面 / fanart 取本地的, 线上的 (新图) 不要; 海报有本地的用本地的, 没有就从这张本地封面裁.
+            thumb_local = legacy.thumb or legacy.fanart
+            thumb_legacy = True
+            legacy_kinds.add("thumb")
+            thumb_needed = fanart_only = False
+            fanart_from_thumb = False
+            if legacy.fanart is not None and legacy.thumb is not None:
+                fanart_local = legacy.fanart
+                legacy_kinds.add("fanart")
+            if DownloadableResource.poster in kinds:
+                poster_local, poster_legacy = (legacy.poster, True) if legacy.poster is not None else (None, False)
+                poster_needed = False
+                if legacy.poster is not None:
+                    legacy_kinds.add("poster")
         if thumb_needed:
             # fanart 与 thumb 同源: 没有旧 thumb 时用旧 fanart 顶上.
             thumb_local = legacy.thumb or legacy.fanart
@@ -2090,12 +2117,10 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         await self.report_progress(i, total, file_path.name)
                         continue
 
-                    if (
-                        not file_hot.scraping.keep_existing_images
-                        and metadata.id is not None
-                        and await self._repo.keeps_local_image(metadata.id)
-                    ):
+                    keep_local_cover = False
+                    if metadata.id is not None and await self._repo.keeps_local_image(metadata.id):
                         # 用户在封面待审里选了「保留本地图」: 这部片按「保留已有图片」处理, 整理不替换本地图.
+                        keep_local_cover = True
                         file_hot = file_hot.model_copy(
                             update={"scraping": file_hot.scraping.model_copy(update={"keep_existing_images": True})}
                         )
@@ -2232,6 +2257,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         )
 
                     await record_nfo_version_as_mosaic(self._repo, media_file, library.trailer_pattern)
+                    prefer_token = PREFER_LOCAL_IMAGES.set(keep_local_cover)
                     try:
                         fop_result = await self._place_and_commit(
                             media_file,
@@ -2268,6 +2294,8 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                             settled_ids.add(media_file.id)
                         logger.info("organize cancel arrived after the last file settled", path=path_str)
                         break
+                    finally:
+                        PREFER_LOCAL_IMAGES.reset(prefer_token)
                     if fop_result is None:
                         skipped += 1
                         if worklog is not None:

@@ -607,3 +607,20 @@ async def manual_crop_image(
         raise ValueError("裁切失败")
 
     return _internal_url(store, crop_res.url)
+
+
+async def crop_poster_from_cover(
+    cover_url: str, store: ResourceStore, client: WebClient, config: HotSettings
+) -> str | None:
+    """按设置里的海报比例从封面自动裁出海报 (同刮削时的裁切, 同一份派生缓存), 返回内部 URL; 取不到图或裁不出返回 ``None``."""
+    source = await store.resolve_source(cover_url, client)
+    if source is None:
+        return None
+    ratio = config.scraping.poster_ratio
+    quality = config.scraping.jpeg_quality
+
+    async def producer(dest: Path) -> bool:
+        return crop_poster(source.path, dest, poster_ratio=ratio, jpeg_quality=quality)
+
+    crop_res = await store.acquire_derived(source.locator, "crop", f"{ratio:.4f}", producer)
+    return _internal_url(store, crop_res.url) if crop_res else None
