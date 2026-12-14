@@ -15,6 +15,7 @@ from ...crawlers.base import Crawler
 from ...crawlers.login_probe import LoginState, LoginUnknownReason, check_login
 from ...crawlers.registry import registry
 from ...net.cookie_import import CookieImportError, cookie_status, import_cookies, site_hosts
+from ...net.login_window import LoginCookie, LoginWindowStatus
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     CookieImportRequest,
@@ -24,6 +25,7 @@ from ..models import (
     CookieSkippedResponse,
     CookieTestResponse,
     LoginCircuitResponse,
+    LoginWindowResponse,
 )
 from .config import save_config_patch
 
@@ -49,9 +51,38 @@ def _items(cfg: SiteConfig, now: float) -> list[CookieItemResponse]:
     ]
 
 
+async def _store_cookies(
+    site: str,
+    cfg: SiteConfig,
+    cookies: list[LoginCookie],
+    mode: str,
+    config: ConfigDep,
+    runtime: RuntimeDep,
+    repo: RepoDep,
+) -> None:
+    """把 (名, 值, 过期时间) 存进该站设置: ``merge`` 保留旧项, ``replace`` 清掉旧项与旧过期记录."""
+    cookie = dict(cfg.cookie) if mode == "merge" else {}
+    expires = dict(cfg.cookie_expires) if mode == "merge" else {}
+    for name, value, expiry in cookies:
+        cookie[name] = value
+        if expiry is None:
+            expires.pop(name, None)
+        else:
+            expires[name] = expiry
+    patch = {
+        "scraping": {
+            "site_config": {site: {**cfg.model_dump(mode="json"), "cookie": cookie, "cookie_expires": expires}}
+        }
+    }
+    await save_config_patch(patch, config, runtime, repo)
+
+
 @router.get("/{site}/cookies", response_model=CookieListResponse)
 async def list_cookies(site: str, config: ConfigDep) -> CookieListResponse:
-    return CookieListResponse(items=_items(_site_config(config, site), time.time()))
+    cfg = _site_config(config, site)
+    cls = registry.get(site)
+    has_form = cls is not None and cls.profile().login_form is not None
+    return CookieListResponse(items=_items(cfg, time.time()), has_login_form=has_form)
 
 
 @router.post("/{site}/cookies/import", response_model=CookieImportResponse)
@@ -69,20 +100,9 @@ async def import_site_cookies(
         logger.warning("cookie import rejected", site=site, code=exc.code)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    cookie = dict(cfg.cookie) if req.mode == "merge" else {}
-    expires = dict(cfg.cookie_expires) if req.mode == "merge" else {}
-    for item in result.cookies:
-        cookie[item.name] = item.value
-        if item.expires is None:
-            expires.pop(item.name, None)
-        else:
-            expires[item.name] = item.expires
-    patch = {
-        "scraping": {
-            "site_config": {site: {**cfg.model_dump(mode="json"), "cookie": cookie, "cookie_expires": expires}}
-        }
-    }
-    await save_config_patch(patch, config, runtime, repo)
+    await _store_cookies(
+        site, cfg, [(c.name, c.value, c.expires) for c in result.cookies], req.mode, config, runtime, repo
+    )
     # 导入的值与原来完全相同时配置没变化, 重建不会重置会话: 导入 = 用户重新给了 cookie, 一律解除熔断.
     suspended_until = None
     if runtime.sessions is not None:
@@ -185,3 +205,84 @@ async def retry_login_circuit(
             runtime.sessions.clear_suspension(site)
         runtime.sessions.release_login(site)
     return _circuit(runtime, site)
+
+
+# -- 登录窗口 ------------------------------------------------------------------
+
+
+def _login_response(status: LoginWindowStatus) -> LoginWindowResponse:
+    return LoginWindowResponse(
+        site=status.site,
+        state=status.state,
+        started_at=status.started_at,
+        finished_at=status.finished_at,
+        reason=status.reason,
+        cookie_names=list(status.cookie_names),
+    )
+
+
+def _login_form_site(config: ConfigDep, site: str) -> SiteConfig:
+    cfg = _site_config(config, site)
+    cls = registry.get(site)
+    assert cls is not None
+    if cls.profile().login_form is None or cls.profile().login_probe is None:
+        raise HTTPException(status_code=422, detail="login_form_unsupported")
+    return cfg
+
+
+@router.get("/{site}/login", response_model=LoginWindowResponse)
+async def get_login_window(site: str, config: ConfigDep, runtime: RuntimeDep) -> LoginWindowResponse:
+    """登录窗口的当前状态 (界面每 2 秒轮询)."""
+    _login_form_site(config, site)
+    return _login_response(runtime.login_windows.status(site))
+
+
+@router.post("/{site}/login", response_model=LoginWindowResponse)
+async def start_login_window(site: str, config: ConfigDep, runtime: RuntimeDep, repo: RepoDep) -> LoginWindowResponse:
+    """弹出浏览器窗口, 用设置里的账号密码自动填写并登录; 人机验证由用户在窗口里完成. 已有窗口在跑时返回它的状态.
+
+    成功后该站 cookie 以合并方式存进设置并解除登录熔断. 只在用户点按钮时调用, 程序不会自动触发.
+    """
+    cfg = _login_form_site(config, site)
+    cls = registry.get(site)
+    assert cls is not None
+    profile = cls.profile()
+    form, probe = profile.login_form, profile.login_probe
+    assert form is not None and probe is not None
+    if not cfg.login_username or not cfg.login_password:
+        raise HTTPException(status_code=422, detail="missing_credentials")
+    suspended_until = runtime.sessions.suspension(site) if runtime.sessions is not None else None
+    if suspended_until is not None:
+        # 账号停用期间不再往站点发任何请求 (登录也是请求).
+        raise HTTPException(status_code=409, detail={"code": "account_suspended", "suspended_until": suspended_until})
+
+    base_url = (cfg.base_url or profile.base_url).rstrip("/")
+    proxy = (cfg.proxy or config.hot.network.proxy) if cfg.use_proxy else None
+
+    async def on_success(cookies: list[LoginCookie]) -> None:
+        # 成功时重新读设置: 窗口开着的这段时间用户可能改过别的项.
+        await _store_cookies(site, _site_config(config, site), cookies, "merge", config, runtime, repo)
+        if runtime.sessions is not None:
+            runtime.sessions.release_login(site)
+        logger.info("site cookies saved from login window", site=site, count=len(cookies))
+
+    status = runtime.login_windows.start(
+        site,
+        login_url=base_url + form.path,
+        form=form,
+        probe=probe,
+        username=cfg.login_username,
+        password=cfg.login_password,
+        hosts=site_hosts([cfg.base_url, profile.base_url, *profile.urls]),
+        profile_dir=config.cold.data_dir / "browser-profiles" / site,
+        proxy=proxy,
+        on_success=on_success,
+    )
+    return _login_response(status)
+
+
+@router.delete("/{site}/login", response_model=LoginWindowResponse)
+async def cancel_login_window(site: str, config: ConfigDep, runtime: RuntimeDep) -> LoginWindowResponse:
+    """关闭登录窗口 (没有在跑的窗口时什么也不做)."""
+    _login_form_site(config, site)
+    return _login_response(await runtime.login_windows.cancel(site))

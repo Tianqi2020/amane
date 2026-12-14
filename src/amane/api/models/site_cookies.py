@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict
 from ...crawlers.login_probe import LoginState, LoginUnknownReason
 from ...net.cookie_import import CookieSkipReason, CookieStatus
 from ...net.errors import FailureReason
+from ...net.login_window import LoginWindowState
 
 
 class CookieImportRequest(BaseModel):
@@ -39,6 +40,8 @@ class CookieImportResponse(BaseModel):
 
 class CookieListResponse(BaseModel):
     items: list[CookieItemResponse]
+    has_login_form: bool = False
+    """该站有「登录窗口」(``CrawlerProfile.login_form``): 界面据此显示「登录」按钮."""
 
 
 class CookieTestResponse(BaseModel):
@@ -67,3 +70,16 @@ class LoginCircuitResponse(BaseModel):
     """触发时间 (unix 秒)."""
     suspended_until: float | None = None
     """账号停用的恢复时间 (unix 秒); 到期后第一次请求作探测, 取回正常页面才恢复. 停用期间重新导入 Cookie 无效, 手动重试要 ``force``."""
+
+
+class LoginWindowResponse(BaseModel):
+    """站点登录窗口的状态. 不含用户名、密码与 cookie 值."""
+
+    site: str
+    state: LoginWindowState
+    started_at: float | None = None
+    finished_at: float | None = None
+    reason: str | None = None
+    """失败类别 (固定字符串或异常类名), 如 ``no_display`` / ``form_not_found`` / ``window_closed``."""
+    cookie_names: list[str] = []
+    """成功时存进设置的 cookie 名."""

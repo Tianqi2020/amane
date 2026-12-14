@@ -74,6 +74,7 @@ from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.cookie_import import registered_domain
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
+from ..net.login_window import LoginWindowManager
 from ..net.site_session import SessionStore, SettingsChanged
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -433,6 +434,8 @@ class AppRuntime:
     r18_handle: R18Handle | None = None
     sessions: SessionStore | None = None
     """站点会话仓库 (回写的 cookie、登录熔断); 会话级, 热重载时复用同一实例."""
+    login_windows: LoginWindowManager = field(default_factory=LoginWindowManager)
+    """站点「登录窗口」(用户点按钮才开的浏览器窗口); 进程级, 关闭时一并关掉."""
     alerts: AlertBoard = field(default_factory=AlertBoard)
     """系统告警栏 (站点登录失效、缺可选依赖), 界面经 ``GET /api/system/alerts`` 显示."""
     llm_service: LocalServiceManager | None = None
@@ -873,6 +876,8 @@ class AppRuntime:
                 self.r18_handle.closed = True
                 with suppress(Exception):
                     await self.r18_handle.engine.close()
+            with suppress(Exception):
+                await self.login_windows.close()
             self._stopped = True
             logger.info("workers stopped", requeued=requeued, marked_failed=failed)
 

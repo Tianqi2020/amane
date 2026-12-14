@@ -168,3 +168,119 @@ async def test_manual_cookie_value_edit_drops_stale_expiry(
     )
     site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
     assert site.cookie["dm"] == "IMPORTED" and site.cookie_expires["dm"] == float(FUTURE)
+
+
+# -- 登录窗口 (假 launcher, 不启动真实浏览器) ---------------------------------------
+
+
+async def _set_login_credentials(
+    client: HttpxClient, app: FastAPI, user: str = "FAKE-USER-NAME", password: str = "FAKE-PASSWORD-VALUE"
+) -> None:
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    entry = {**site.model_dump(mode="json"), "login_username": user, "login_password": password}
+    patched = await client.patch("config", json={"scraping": {"site_config": {"javlibrary": entry}}})
+    assert patched.status_code == 200, patched.text
+
+
+def _fake_windows(app: FastAPI, **kw: Any) -> Any:
+    from amane.net.login_window import LoginWindowManager
+    from tests.net.test_login_window import FakeLauncher, FakePage
+
+    launcher = FakeLauncher(FakePage(**kw))
+    app.state.runtime.login_windows = LoginWindowManager(
+        launcher=launcher, timeout=5, poll_interval=0.01, form_wait=1, display_check=lambda: True
+    )
+    return launcher
+
+
+async def _wait_login(client: HttpxClient) -> dict[str, Any]:
+    import asyncio
+
+    for _ in range(300):
+        body = (await client.get("config/sites/javlibrary/login")).json()
+        if body["state"] != "running":
+            return cast("dict[str, Any]", body)
+        await asyncio.sleep(0.01)
+    raise AssertionError("login window did not finish")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_login_window_errors(client: HttpxClient, app: FastAPI) -> None:
+    _fake_windows(app)
+    assert (await client.post("config/sites/nope/login")).status_code == 404
+    unsupported = await client.post("config/sites/dmm/login")  # 没有登录表单的站
+    assert unsupported.status_code == 422 and unsupported.json()["detail"] == "login_form_unsupported"
+    assert (await client.get("config/sites/dmm/login")).status_code == 422
+    missing = await client.post("config/sites/javlibrary/login")
+    assert missing.status_code == 422 and missing.json()["detail"] == "missing_credentials"
+
+    await _set_login_credentials(client, app)
+    until = time.time() + 3600
+    monkey_suspension = app.state.runtime.sessions
+    original = monkey_suspension.suspension
+    monkey_suspension.suspension = lambda site: until if site == "javlibrary" else original(site)
+    try:
+        blocked = await client.post("config/sites/javlibrary/login")
+    finally:
+        monkey_suspension.suspension = original
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"] == {"code": "account_suspended", "suspended_until": until}
+    assert "FAKE-PASSWORD-VALUE" not in blocked.text
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_login_window_success_saves_cookies_and_releases_circuit(client: HttpxClient, app: FastAPI) -> None:
+    await _set_login_credentials(client, app)
+    launcher = _fake_windows(app)
+    # 先有一个旧 cookie 与熔断: merge 保留旧项, 成功后熔断解除
+    await client.post("config/sites/javlibrary/cookies/import", json={"text": "old=1"})
+    sessions = app.state.runtime.sessions
+    session = sessions.get("javlibrary")
+    assert session is not None
+    session.login_lost = True
+    assert (await client.get("config/sites/javlibrary/login-circuit")).json()["open"] is True
+
+    started = await client.post("config/sites/javlibrary/login")
+    assert started.status_code == 200 and started.json()["state"] == "running"
+    done = await _wait_login(client)
+    assert done["state"] == "succeeded" and set(done["cookie_names"]) == {"userid", "session"}
+    assert "FAKE-COOKIE-VALUE" not in json.dumps(done) and "FAKE-PASSWORD-VALUE" not in json.dumps(done)
+    assert launcher.closed == 1
+
+    site = app.state.runtime.config.hot.scraping.site_config["javlibrary"]
+    assert site.cookie == {"old": "1", "userid": "FAKE-COOKIE-VALUE", "session": "FAKE-COOKIE-VALUE"}
+    assert site.cookie_expires == {"userid": 1900000000.5}
+    assert site.login_username == "FAKE-USER-NAME"  # 账号密码没被冲掉
+    circuit = (await client.get("config/sites/javlibrary/login-circuit")).json()
+    assert circuit["open"] is False
+
+    listed = (await client.get("config/sites/javlibrary/cookies")).json()
+    assert listed["has_login_form"] is True and SECRET not in json.dumps(listed)
+    assert (await client.get("config/sites/dmm/cookies")).json()["has_login_form"] is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_login_window_cancel_and_duplicate(client: HttpxClient, app: FastAPI) -> None:
+    await _set_login_credentials(client, app)
+    launcher = _fake_windows(app, login_after_submit=False)
+    first = (await client.post("config/sites/javlibrary/login")).json()
+    again = (await client.post("config/sites/javlibrary/login")).json()
+    assert first["started_at"] == again["started_at"]
+    cancelled = await client.delete("config/sites/javlibrary/login")
+    assert cancelled.status_code == 200 and cancelled.json()["state"] == "cancelled"
+    assert launcher.closed <= 1
+    assert (await client.delete("config/sites/dmm/login")).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_login_window_uses_configured_credentials(client: HttpxClient, app: FastAPI) -> None:
+    """login_username / login_password 改值后, 登录窗口填进表单的内容随之不同."""
+    filled: list[dict[str, str]] = []
+    for user, password in (("FAKE-USER-A", "FAKE-PASS-A"), ("FAKE-USER-B", "FAKE-PASS-B")):
+        await _set_login_credentials(client, app, user, password)
+        launcher = _fake_windows(app)
+        assert (await client.post("config/sites/javlibrary/login")).status_code == 200
+        assert (await _wait_login(client))["state"] == "succeeded"
+        filled.append(dict(launcher.page.filled))
+    assert filled[0] == {"#userid": "FAKE-USER-A", "#password": "FAKE-PASS-A"}
+    assert filled[1] == {"#userid": "FAKE-USER-B", "#password": "FAKE-PASS-B"}

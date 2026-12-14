@@ -156,6 +156,7 @@ from .site_cookies import (
     CookieSkippedResponse,
     CookieTestResponse,
     LoginCircuitResponse,
+    LoginWindowResponse,
 )
 from .system import DesktopResponse, ReleaseResponse, SystemAlertResponse, SystemAlertsResponse
 from .task_groups import (
@@ -313,6 +314,7 @@ __all__ = [
     "LibraryResponse",
     "LibraryUpdateRequest",
     "LoginCircuitResponse",
+    "LoginWindowResponse",
     "MediaBatchDeleteRequest",
     "MediaBatchDeleteResponse",
     "MediaBatchRestoreNfoRequest",
