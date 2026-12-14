@@ -169,6 +169,33 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             await session.refresh(row)
             return row
 
+    async def reopen_image_review(self, review_id: int) -> None:
+        """认领后写影片失败时把这条退回待审, 并把随它一起结案的同片待审也退回 (只退回 ``SUPERSEDED`` 的)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(ImageReview, review_id)
+            if row is None:
+                return
+            rows = [row]
+            rows += list(
+                (
+                    await session.exec(
+                        select(ImageReview).where(
+                            col(ImageReview.metadata_id) == row.metadata_id,
+                            col(ImageReview.resolution) == ImageReviewResolution.SUPERSEDED,
+                        )
+                    )
+                ).all()
+            )
+            for item in rows:
+                item.status = ImageReviewStatus.PENDING
+                item.resolution = None
+                item.chosen_url = None
+                item.resolved_at = None
+                item.note = ""
+                session.add(item)
+            await session.commit()
+
     async def keeps_local_image(self, metadata_id: int) -> bool:
         """用户对这部片的「与已有图片不同」选了保留本地图 (整理时按「保留已有图片」处理)."""
         async with self._session() as session:

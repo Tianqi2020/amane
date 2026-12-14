@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -40,10 +41,10 @@ async def _film(repo: Repository, number: str, **fields) -> int:
 
 
 async def _scraped(repo: Repository) -> None:
-    """所有演员都当作刮削过 (有 sougouwiki 以外的站点快照), 免得 ``actor_unscraped`` 干扰别的类别的断言."""
+    """所有演员都当作刮削过 (记了演员刮削时间), 免得 ``actor_unscraped`` 干扰别的类别的断言."""
     async with repo._write_session() as session:
         for actor in (await session.exec(select(Actor))).all():
-            actor.raw = {"javdb": {}}
+            actor.last_scraped_at = datetime.now(UTC)
             session.add(actor)
         await session.commit()
 
@@ -234,15 +235,15 @@ async def test_actor_unscraped_and_unverified_are_separate_kinds(repo: Repositor
     b = await _film(repo, "AAA-002", actors=["乙"])
     async with repo._write_session() as session:
         actor = (await session.exec(select(Actor).where(col(Actor.name) == "乙"))).one()
-        actor.raw = {"javdb": {}}
+        actor.last_scraped_at = datetime.now(UTC)
         session.add(actor)
         await session.commit()
         actor_id = actor.id
     assert await _kinds(repo, a, b) == {a: {UnresolvedKind.ACTOR_UNSCRAPED}}
-    # 只有艺名核对留下的 sougouwiki 快照不算刮削过
+    # 没有刮削时间就是没刮削过
     async with repo._write_session() as session:
         actor = (await session.exec(select(Actor).where(col(Actor.name) == "甲"))).one()
-        actor.raw = {"sougouwiki": {}}
+        actor.last_scraped_at = None
         session.add(actor)
         await session.commit()
     assert await _kinds(repo, a) == {a: {UnresolvedKind.ACTOR_UNSCRAPED}}

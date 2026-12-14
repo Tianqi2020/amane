@@ -943,9 +943,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         extra=result.metadata.poster_fallback,
                     ),
                 ):
+                    # 封面字段锁着 (用户选定过) 时库里那张才是封面: 用它来裁海报、核对, 不用这次刮到的主图 (可能就是被换掉的错图).
+                    materialize_thumbs = (
+                        list(prior.thumb_urls)
+                        if prior is not None and prior.thumb_urls and str(MetadataField.THUMB_URLS) in locked_now
+                        else result.metadata.thumb_urls
+                    )
                     materialized = await materialize_images(
                         result.metadata.poster_urls,
-                        result.metadata.thumb_urls,
+                        materialize_thumbs,
                         result.metadata.trailer_urls,
                         self._resource_store,
                         web_client,
@@ -972,7 +978,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
             except Exception:
-                current().warning("image materialization failed, keeping raw urls", number=payload.number)
+                current().warning(
+                    "image materialization failed, keeping raw urls", number=payload.number, exc_info=True
+                )
 
         if not images_materialized and not poster_out:
             poster_out = list(result.metadata.poster_fallback)  # 没物化成: 海报留空的话, 降级站的海报是最后的候选
@@ -2293,7 +2301,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         async def unscaled(url: str, path: Path, facts: CoverFacts) -> tuple[int, int]:
             record = await store.get_by_url(url)
-            size = unscaled_size(record, path) if record is not None else None
+            size = await asyncio.to_thread(unscaled_size, record, path) if record is not None else None
             return size or (facts.width, facts.height)
 
         try:

@@ -1604,6 +1604,18 @@ export const ActorUpdateRequestSchema = {
             ],
             title: 'Source Urls'
         },
+        last_scraped_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Scraped At'
+        },
         aliases: {
             anyOf: [
                 {
