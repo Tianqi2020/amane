@@ -143,7 +143,7 @@ def _urls_of_site(metadata: Metadata, site: str, field: str) -> set[str]:
 async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: ImageReview, url: str) -> None:
     """把选定的封面写进影片 (锁定封面字段), 并让海报跟着新封面走.
 
-    海报: 当场用新封面按设置的比例裁出来, 手动写入并锁定, 之后重刮 (打码还原后会自动重刮) 也不会换回旧封面裁的; 当场裁不了
+    海报: 当场用新封面按设置的比例裁出来 (沿用刮削时的裁切条件: 开着裁切、类型允许、封面是封套图; 不满足就不裁也不锁), 手动写入并锁定, 之后重刮 (打码还原后会自动重刮) 也不会换回旧封面裁的; 当场裁不了
     (图取不到等) 时, 退而丢掉旧封面派生的内部海报和与原主选封面同站的外链海报 (它们大概率也是错的), 不加锁, 重刮时封面
     锁着就用库里这张封面来裁 (见 ``ScrapeHandler``)."""
     metadata = await repo.get_metadata(review.metadata_id)
@@ -154,7 +154,9 @@ async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: Ima
     await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, thumb_urls=[url, *rest])
     poster: str | None = None
     try:
-        poster = await crop_poster_from_cover(url, runtime.resource_store, runtime.web_client, runtime.config.hot)
+        poster = await crop_poster_from_cover(
+            url, runtime.resource_store, runtime.web_client, runtime.config.hot, metadata.content_type
+        )
     except Exception:
         logger.warning("crop poster from chosen cover failed", metadata_id=review.metadata_id, exc_info=True)
     if poster is not None:
@@ -172,11 +174,11 @@ async def resolve_image_review(
 ) -> ImageReviewResolveResponse:
     """选定一张封面 (写进影片并锁定封面字段, 海报按新封面重裁), 或保持现状 / 保留本地图; 都结案.
 
-    先在事务里认领这条待审 (还是待审才结案, 并发的第二次得 409), 再写影片数据; 写影片失败就把这条重开."""
+    先在事务里认领这条待审 (还是待审才行, 并发的第二次得 409; 认领后是仍挡落盘的「处理中」), 再写影片数据, 最后结案; 写影片失败就把这条重开."""
     review = await repo.get_image_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="没有这条封面待审")
-    if review.status is ImageReviewStatus.RESOLVED:
+    if review.status is not ImageReviewStatus.PENDING:
         raise HTTPException(status_code=409, detail="这条封面待审已处理")
     local_kind = review.kind is ImageReviewKind.LOCAL_DIFFERS
     if req.action is ImageReviewAction.KEEP_LOCAL and not local_kind:
@@ -190,14 +192,21 @@ async def resolve_image_review(
         ImageReviewAction.KEEP: ImageReviewResolution.KEPT,
     }[req.action]
     try:
-        row = await repo.settle_image_review(review_id, resolution, chosen_url=url, supersede_others=url is not None)
+        if url is None:
+            row = await repo.settle_image_review(review_id, resolution)
+        else:
+            # 选定封面: 先认领 (记成仍挡落盘的「处理中」), 写完影片数据再结案; 写失败退回待审.
+            claimed = await repo.claim_image_review(review_id, url)
+            if claimed is not None:
+                try:
+                    await _apply_chosen_cover(repo, runtime, review, url)
+                    row = await repo.finish_image_review(review_id)
+                except BaseException:
+                    await repo.reopen_image_review(review_id)
+                    raise
+            else:
+                row = None
     except ImageAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条封面待审已处理") from e
     assert row is not None
-    if url is not None:
-        try:
-            await _apply_chosen_cover(repo, runtime, review, url)
-        except BaseException:
-            await repo.reopen_image_review(review_id)
-            raise
     return ImageReviewResolveResponse(id=review_id, status=row.status, resolution=row.resolution)

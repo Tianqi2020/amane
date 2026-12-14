@@ -1707,6 +1707,8 @@ class ImageReviewKind(StrEnum):
 
 class ImageReviewStatus(StrEnum):
     PENDING = "pending"
+    PROCESSING = "processing"
+    """已被认领、正在写影片数据 (选定封面): 仍然挡落盘, 写完才结案, 写失败退回待审."""
     RESOLVED = "resolved"
 
 
@@ -1742,6 +1744,8 @@ class ImageReview(SQLModel, table=True):
     chosen_url: str | None = None
     note: str = ""
     """结案原因 (自动结案、随别的待审结案时写明)."""
+    superseded_by: int | None = None
+    """随哪一条待审的选图一起结案的 (那条的 id); 只用于选图写失败时精确退回这一批."""
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
     resolved_at: datetime | None = None

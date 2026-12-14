@@ -11301,6 +11301,7 @@ export const ImageReviewStatusSchema = {
     type: 'string',
     enum: [
         'pending',
+        'processing',
         'resolved'
     ],
     title: 'ImageReviewStatus'

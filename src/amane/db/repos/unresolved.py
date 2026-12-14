@@ -118,6 +118,10 @@ def _actor_field_detail(name: str, row: ActorFieldReview) -> str:
     return f"演员「{name}」的「{row.field}」{reason}: 候选 {candidates or '-'}{kept}"
 
 
+_OPEN_IMAGE = (ImageReviewStatus.PENDING, ImageReviewStatus.PROCESSING)
+"""仍挡落盘的封面待审状态: 待审, 以及已认领但还在写影片的."""
+
+
 def _unmask_pending():
     return (col(UnmaskRecord.superseded_at).is_(None)) & (col(UnmaskRecord.pending) > 0)
 
@@ -268,9 +272,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                 )
             if UnresolvedKind.IMAGE in wanted:
                 simple[UnresolvedKind.IMAGE] = (
-                    select(col(ImageReview.metadata_id))
-                    .where(col(ImageReview.status) == ImageReviewStatus.PENDING)
-                    .distinct()
+                    select(col(ImageReview.metadata_id)).where(col(ImageReview.status).in_(_OPEN_IMAGE)).distinct()
                 )
             for kind, unverified in (
                 (UnresolvedKind.ACTOR_FIELD, False),
@@ -415,7 +417,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             if UnresolvedKind.IMAGE in wanted:
                 for part in chunks(ids):
                     stmt = select(ImageReview).where(
-                        col(ImageReview.metadata_id).in_(part), col(ImageReview.status) == ImageReviewStatus.PENDING
+                        col(ImageReview.metadata_id).in_(part), col(ImageReview.status).in_(_OPEN_IMAGE)
                     )
                     for row in (await session.exec(stmt)).all():
                         found[row.metadata_id].append(

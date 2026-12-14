@@ -40,7 +40,8 @@ class ImageReviewRow:
 
 
 def findings_fingerprint(finding: ImageFinding) -> str:
-    urls = sorted(str(c.get("url", "")) for c in finding.candidates)
+    """只算网络地址; 本地图 (``role=local``) 的路径不参与: 整理搬家后路径变了, 用户的「保留本地图」结论不能因此重开."""
+    urls = sorted(str(c.get("url", "")) for c in finding.candidates if c.get("role") != "local")
     return hashlib.sha256((f"{finding.kind.value}\n" + "\n".join(urls)).encode()).hexdigest()[:16]
 
 
@@ -73,6 +74,8 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             for finding in findings:
                 fingerprint = findings_fingerprint(finding)
                 row = by_kind.get(finding.kind)
+                if row is not None and row.status is ImageReviewStatus.PROCESSING:
+                    continue  # 正在写影片 (选定封面): 不动它, 写完再说
                 if (
                     row is not None
                     and row.status is ImageReviewStatus.RESOLVED
@@ -124,16 +127,9 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
         return [ImageReviewRow(review, number, title) for review, number, title in rows], total
 
     async def settle_image_review(
-        self,
-        review_id: int,
-        resolution: ImageReviewResolution,
-        *,
-        chosen_url: str | None = None,
-        supersede_others: bool = False,
+        self, review_id: int, resolution: ImageReviewResolution, *, chosen_url: str | None = None
     ) -> ImageReview | None:
-        """人工结案 (选定封面已由调用方写进影片并锁定). 不存在返回 ``None``; 已经不是待审抛 ``ImageAlreadyResolved``.
-
-        ``supersede_others``: 同一部片其余待审的封面问题一并结案 (``SUPERSEDED``, 原因记在 ``note``): 封面已选定, 别的比对依据作废."""
+        """人工结案 (保持现状 / 保留本地图这类不写影片数据的). 不存在返回 ``None``; 已经不是待审抛 ``ImageAlreadyResolved``."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(ImageReview, review_id)
@@ -148,29 +144,65 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             row.resolved_at = now
             row.updated_at = now
             session.add(row)
-            if supersede_others:
-                others = (
-                    await session.exec(
-                        select(ImageReview).where(
-                            col(ImageReview.metadata_id) == row.metadata_id,
-                            col(ImageReview.id) != review_id,
-                            col(ImageReview.status) == ImageReviewStatus.PENDING,
-                        )
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def claim_image_review(self, review_id: int, chosen_url: str) -> ImageReview | None:
+        """选定封面的第一步: 认领 (还是待审才行, 否则抛 ``ImageAlreadyResolved``), 记成「处理中」.
+
+        处理中仍然挡落盘; 调用方写完影片数据再 ``finish_image_review``, 写失败 ``reopen_image_review``."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(ImageReview, review_id)
+            if row is None:
+                return None
+            if row.status is not ImageReviewStatus.PENDING:
+                raise ImageAlreadyResolved(review_id)
+            row.status = ImageReviewStatus.PROCESSING
+            row.chosen_url = chosen_url
+            row.updated_at = _utcnow()
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
+
+    async def finish_image_review(self, review_id: int) -> ImageReview | None:
+        """选定封面的最后一步: 处理中的结案 (``CHOSEN``), 同一部片其余待审一并结案 (``SUPERSEDED``, 记 ``superseded_by``)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(ImageReview, review_id)
+            if row is None:
+                return None
+            now = _utcnow()
+            row.status = ImageReviewStatus.RESOLVED
+            row.resolution = ImageReviewResolution.CHOSEN
+            row.resolved_at = now
+            row.updated_at = now
+            session.add(row)
+            others = (
+                await session.exec(
+                    select(ImageReview).where(
+                        col(ImageReview.metadata_id) == row.metadata_id,
+                        col(ImageReview.id) != review_id,
+                        col(ImageReview.status) == ImageReviewStatus.PENDING,
                     )
-                ).all()
-                for other in others:
-                    other.status = ImageReviewStatus.RESOLVED
-                    other.resolution = ImageReviewResolution.SUPERSEDED
-                    other.note = f"同一部片已在「{row.kind.value}」上选定封面, 这条随之结案"
-                    other.resolved_at = now
-                    other.updated_at = now
-                    session.add(other)
+                )
+            ).all()
+            for other in others:
+                other.status = ImageReviewStatus.RESOLVED
+                other.resolution = ImageReviewResolution.SUPERSEDED
+                other.superseded_by = review_id
+                other.note = f"同一部片已在「{row.kind.value}」上选定封面, 这条随之结案"
+                other.resolved_at = now
+                other.updated_at = now
+                session.add(other)
             await session.commit()
             await session.refresh(row)
             return row
 
     async def reopen_image_review(self, review_id: int) -> None:
-        """认领后写影片失败时把这条退回待审, 并把随它一起结案的同片待审也退回 (只退回 ``SUPERSEDED`` 的)."""
+        """写影片失败 / 结案出错时把这条退回待审, 并把随它一起结案的 (``superseded_by`` 指向它的) 同片待审也退回; 别的历史行不动."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             row = await session.get(ImageReview, review_id)
@@ -178,20 +210,14 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                 return
             rows = [row]
             rows += list(
-                (
-                    await session.exec(
-                        select(ImageReview).where(
-                            col(ImageReview.metadata_id) == row.metadata_id,
-                            col(ImageReview.resolution) == ImageReviewResolution.SUPERSEDED,
-                        )
-                    )
-                ).all()
+                (await session.exec(select(ImageReview).where(col(ImageReview.superseded_by) == review_id))).all()
             )
             for item in rows:
                 item.status = ImageReviewStatus.PENDING
                 item.resolution = None
                 item.chosen_url = None
                 item.resolved_at = None
+                item.superseded_by = None
                 item.note = ""
                 session.add(item)
             await session.commit()
