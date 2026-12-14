@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -10,6 +11,7 @@ import pytest
 import pytest_asyncio
 from sqlmodel import select
 
+from amane.aggregate.actor_dup import NO_CREDIT_STORE_REASON
 from amane.aggregate.models import SiteObservation
 from amane.config import FacetDedupConfig, HotSettings
 from amane.db import raw_archive
@@ -31,6 +33,9 @@ from amane.db.repos.actor_merge_archive import restore_target_fields
 from amane.enums import ActorField
 from amane.handlers import ActorDupMergeHandler, ActorDupMergePayload
 from amane.sources import SOURCES_DB_NAME, SourcesStore
+from amane.sources import runtime as sources_runtime
+from amane.sources.safeopen import DatabaseUnavailable
+from amane.sources.store import StoreClosedError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -97,12 +102,17 @@ async def _actor(
 
 
 async def sign(
-    store: SourcesStore, number: str, names: list[str], site: str = "javdb", *, fetched: datetime | None = None
+    store: SourcesStore, number: str, names: list[Any], site: str = "javlibrary", *, fetched: datetime | None = None
 ) -> None:
     """来源库里记一份站点快照: 这个站把这部片署成了 ``names``."""
     observation = SiteObservation(
         key=site,
-        payload={"number": number, "actors": [{"name": n, "gender": "female"} for n in names]},
+        payload={
+            "number": number,
+            "actors": [
+                {"name": n, "gender": "female"} if isinstance(n, str) else {"name": n[0], "gender": n[1]} for n in names
+            ],
+        },
         detail_url=f"https://{site}.test/{number}",
         fetched_at=fetched or datetime(2026, 12, 1, tzinfo=UTC),
     )
@@ -121,6 +131,7 @@ async def _cross_sign(repo: Repository, store: SourcesStore) -> None:
             for other in members:
                 if owner.id != other.id and owner.films:
                     [meta] = await repo.get_metadata_by_ids([min(owner.films)])
+                    await sign(store, meta.number, [owner.name], site="local_nfo")  # 锚: 这部片确实挂在 owner 名下
                     await sign(store, meta.number, [other.name])
 
 
@@ -604,7 +615,8 @@ async def test_real_run_merges_only_groups_with_cross_credit(repo: Repository, s
     b = await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
     c = await _actor(repo, "测试丙", ["C-1", "C-2"], provider_ids=OTHER)
     d = await _actor(repo, "测试丁", ["D-1"], provider_ids=OTHER)
-    await sign(sources, "B-1", ["测试甲"])  # 乙名下的 B-1, javdb 署成了甲
+    await sign(sources, "B-1", ["测试乙"], site="local_nfo")
+    await sign(sources, "B-1", ["测试甲"], site="javdb")  # 乙名下的 B-1, javdb 署成了甲
     await sign(sources, "D-1", ["测试丙"], site="local_nfo")
     await sign(sources, "C-1", ["测试丁"], site="avbase")
 
@@ -627,6 +639,7 @@ async def test_credit_is_read_from_the_latest_snapshot(repo: Repository, sources
     """站点后来把署名改回自己: 看最新快照, 旧快照里的署名不再算佐证."""
     await _actor(repo, "测试甲", ["A-1"], provider_ids=STRONG)
     await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
+    await sign(sources, "B-1", ["测试乙"], site="local_nfo")
     await sign(sources, "B-1", ["测试甲"], fetched=datetime(2026, 11, 1, tzinfo=UTC))
     assert (await _run(repo, sources, dry_run=True, cross=False)).strong == 1
     await sign(sources, "B-1", ["测试乙"], fetched=datetime(2026, 12, 2, tzinfo=UTC))
@@ -642,9 +655,63 @@ async def test_multi_actor_film_listing_both_is_not_a_credit(repo: Repository, s
     assert (result.strong, result.weak) == (0, 1)
 
 
-async def test_without_a_sources_store_strong_groups_are_demoted(repo: Repository) -> None:
-    """来源库没有 (或不可用): 拿不到署名, 强证据一律只降不升, 转待审."""
+async def test_without_a_sources_store_dry_run_demotes_and_real_run_fails(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """来源库没有: 预演把强证据降为待审, 原因写「来源库不可用, 未核交叉署名」, 结果标 credits_checked=False; 真跑直接失败, 什么也不写."""
     await _actor(repo, "测试甲", ["A-1"], provider_ids=STRONG)
     await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
-    result = await ActorDupMergeHandler(repo, HotSettings()).handle(ActorDupMergePayload(dry_run=True))
-    assert result.result is not None and (result.result.strong, result.result.weak) == (0, 1)
+    monkeypatch.setattr(sources_runtime, "get_store", lambda: None)
+    handler = ActorDupMergeHandler(repo, HotSettings())
+    dry = await handler.handle(ActorDupMergePayload(dry_run=True))
+    assert dry.result is not None and (dry.result.strong, dry.result.weak, dry.result.credits_checked) == (0, 1, False)
+    assert dry.result.groups[0].reasons == [NO_CREDIT_STORE_REASON]
+    real = await handler.handle(ActorDupMergePayload(dry_run=False))
+    assert not real.success and real.error and "来源库不可用" in real.error
+    assert (await repo.list_facet_dedup_reviews())[1] == 0
+
+
+@pytest.mark.parametrize(
+    "error", [DatabaseUnavailable("sources.db"), StoreClosedError("closed"), sqlite3.OperationalError("locked")]
+)
+async def test_store_errors_are_handled_like_a_missing_store(repo: Repository, error: Exception) -> None:
+    await _actor(repo, "测试甲", ["A-1"], provider_ids=STRONG)
+    await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
+
+    class Broken:
+        async def movie_actor_credits(self, films: Any) -> Any:
+            raise error
+
+    handler = ActorDupMergeHandler(repo, HotSettings(), Broken())  # type: ignore[arg-type]
+    dry = await handler.handle(ActorDupMergePayload(dry_run=True))
+    assert (
+        dry.result is not None
+        and not dry.result.credits_checked
+        and dry.result.groups[0].reasons == [NO_CREDIT_STORE_REASON]
+    )
+    assert not (await handler.handle(ActorDupMergePayload(dry_run=False))).success
+
+
+async def test_male_actors_are_dropped_and_capped_javlibrary_lists_do_not_count(
+    repo: Repository, sources: SourcesStore
+) -> None:
+    await _actor(repo, "测试甲", ["A-1"], provider_ids=STRONG)
+    await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
+    await sign(sources, "B-1", ["测试乙"], site="local_nfo")
+    # 多人片: 去掉男优后只剩乙一个人 -> 算
+    await sign(sources, "B-1", ["测试甲", ("某男优", "male")], site="javbus")
+    assert (await _run(repo, sources, dry_run=True, cross=False)).strong == 1
+    # 同样 10 人 (去掉男优后也只剩甲), 但是 javlibrary 的名单恰好是它的展示上限 (被截断): 不算
+    crowd = ["测试甲", *[(f"男优{n}", "male") for n in range(9)]]
+    await sign(sources, "B-1", crowd, site="javlibrary")
+    await sign(sources, "B-1", ["测试乙"], site="javbus")
+    assert (await _run(repo, sources, dry_run=True, cross=False)).strong == 0
+    await sign(sources, "B-1", crowd, site="javbus")
+    assert (await _run(repo, sources, dry_run=True, cross=False)).strong == 1
+
+
+async def test_dry_run_reports_credits_checked(repo: Repository, sources: SourcesStore) -> None:
+    await _actor(repo, "测试甲", ["A-1"], provider_ids=STRONG)
+    await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
+    result = await _run(repo, sources, dry_run=True, cross=False)
+    assert result.credits_checked and result.groups[0].reasons == ["没有交叉署名佐证"]

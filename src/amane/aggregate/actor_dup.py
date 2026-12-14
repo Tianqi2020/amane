@@ -26,7 +26,15 @@ theporndb 的 stash-box 链接会把 iafd / freeones / twitter / imdb / wikidata
 **交叉署名佐证** (``judge_actor_duplicates`` 的 ``credits``): 影片站各自维护演员档案, 演员改名后站点会把旧片挂到新名字下. 实体 A 名下的影片 F, 在某个站 S 的
 最新快照里署名含 B 的正式名或别名、且不含 A 的正式名或别名, 就记一条 ``(F, S, B 的名字)`` (反方向也算; 同一部片在多个站出现按站各记一条). 它**只当佐证、不当锚点**:
 站点自己也会认错人, 所以不能单靠它判强证据; 站 id 的强证据条件不变, 再加一条: 至少要有 1 条交叉署名, 否则降为待审 (写明「没有交叉署名佐证」). 弱证据的组也统计、列在依据里,
-但不改变它们的判定. 这条规则只会把原来的强降级, 不会把弱升级. 算数的站见 ``CROSS_CREDIT_EXCLUDED_GROUPS``. ``credits=None`` 表示不核这一条 (只给单元测试 / 无来源库的纯函数用).
+但不改变它们的判定. 这条规则只会把原来的强降级, 不会把弱升级. ``credits=None`` 表示不核这一条 (只给单元测试的纯函数用).
+
+交叉署名的细则 (``_cross_credits``):
+
+- **同源的站不算**: 每一对按它自己的站 id 一致的站点组 (``pair.agree``) 动态排除 (javdb / theporndb / minnano 的影片署名和它们自己的站 id 是同一个判断, 不能各算一票);
+  wikipedia 靠 ``fanza`` 一致时再排除 dmm 组 (fanza 女优 id 就是 DMM 自己的记录); 旧 NFO (``local_nfo``) 恒排除 (``CROSS_CREDIT_EXCLUDED_GROUPS``).
+- **只认单人署名**: 去掉男优后该站署名只剩 1 个名字 (就是对方的名字) 才记一条; 多人片、javlibrary 名单被截断的 (``is_capped_javlibrary``, 由调用方在取数时去掉) 都不算.
+- **要有锚**: 这部片至少有一个来源 (含旧 NFO, 它只证明挂接, 不算佐证) 署着这一方独有的名字, 才算这部片确实是这一方的; 否则可能是别名污染 (Q181 型: 别名表里混进了别人的名字).
+- 两边别名表互相收着对方的正式名时, 判「署名里有没有自己」要把对方的正式名从自己的名字集合里去掉; 只单向收录时不去.
 
 主实体 (``primary``): 影片数多者, 打平取 id 小者 (被并掉的一方影片改指过去, 改动最少, id 稳定).
 """
@@ -49,6 +57,7 @@ __all__ = [
     "COLLECTIVE_MIN_SHARERS",
     "CROSS_CREDIT_EXCLUDED_GROUPS",
     "CROSS_CREDIT_SHOWN",
+    "NO_CREDIT_STORE_REASON",
     "NO_CROSS_CREDIT_REASON",
     "SHORT_NAME_MIN_KEY",
     "SITE_KEYS",
@@ -85,18 +94,22 @@ SITE_KEYS: Mapping[str, frozenset[str]] = {
 ANCHOR_GROUPS: frozenset[str] = frozenset({"minnano", "javdb", "theporndb"})
 """强证据里至少要有一个的站点组."""
 
-CROSS_CREDIT_EXCLUDED_GROUPS: frozenset[str] = frozenset({"local_nfo", "avbase", "minnano_film"})
-"""不算交叉署名的站点组 (按 ``actor_merge.site_group`` 归组; 其余影片站都算, 含 javdb / javlibrary / javbus / dmm / r18dev 等).
+CROSS_CREDIT_EXCLUDED_GROUPS: frozenset[str] = frozenset({"local_nfo"})
+"""恒不算交叉署名的站点组: 旧 MDCx 的 NFO 是用户自己的旧数据, 不是站点对影片的独立陈述, 也不独立于演员库本身 (演员名就是从它来的).
 
-- ``local_nfo``: 旧 MDCx 的 NFO 是用户自己的旧数据, 不是站点对影片的独立陈述, 也不独立于演员库本身 (演员名就是从它来的).
-- ``avbase``: 已在站 id 投票里出现过 (一组一票); 它的影片署名与站 id 同源, 不另算一票.
-- ``minnano_film``: ``minnano`` 与 ``minnano`` 的影片来源同属这一组 (同是みんなのAV), 理由同上.
+其余按每一对动态排除 (``_excluded_groups``): 这一对已用来判站 id 一致的站点组 (avbase / minnano 与它的影片来源同组 / javdb / theporndb ...), 它们的影片署名与站 id 同源.
 """
+
+FANZA_KEY = "fanza"
+DMM_GROUP = "dmm"
+"""wikipedia 靠 ``fanza`` 一致时, 同时排除的影片站点组 (dmm / r18dev / wayback_dmm 同属一组)."""
 
 CROSS_CREDIT_SHOWN = 3
 """依据里最多逐条列几条交叉署名 (其余只写总数)."""
 
 NO_CROSS_CREDIT_REASON = "没有交叉署名佐证"
+NO_CREDIT_STORE_REASON = "来源库不可用, 未核交叉署名"
+"""来源库取不到时 (只有预演会走到, 真跑直接失败) 换用的降级原因, 与「没有交叉署名佐证」分开."""
 
 _GROUP_NAME_RE = re.compile(r"[&＆×／/+＋]|\s(?:and|と)\s|ユニット|グループ")
 """页面名里出现这些字样的当成组合名 (``A & B``、``A×B``、``A／B``). ``・`` 与 ``、`` 不算: 外国人的名字里常有 ``・``."""
@@ -156,7 +169,10 @@ class ActorDupInput:
 
 @dataclass(frozen=True)
 class FilmCredits:
-    """影片站对影片的署名 (取自来源库 ``snapshots`` 的最新快照): 影片 id -> 站点 -> 该站这部片署名里的演员名."""
+    """影片站对影片的署名 (取自来源库 ``snapshots`` 的最新快照): 影片 id -> 站点 -> 该站这部片署名里的演员名.
+
+    名单由调用方整理过: 已去掉男优, 名单被截断的 javlibrary 已整站去掉.
+    """
 
     numbers: Mapping[int, str] = field(default_factory=dict)
     """影片 id -> 番号 (只用来写依据)."""
@@ -341,9 +357,6 @@ def _compare(
     credits: FilmCredits | None = None,
 ) -> _Pair:
     pair = _Pair(x.id, y.id)
-    if credits is not None:
-        pair.cross_required = True
-        pair.cross = _cross_credits(x, y, credits)
     vx, vy = votes[x.id], votes[y.id]
     for group in sorted(vx.seen.keys() & vy.seen.keys()):
         sx, sy = vx.seen[group], vy.seen[group]
@@ -378,6 +391,9 @@ def _compare(
         if gx and gx == gy:
             pair.image_only = True
             pair.notes.append("头像文件一致 (gfriends 按名字找图, 不是独立站, 不算证据)")
+    if credits is not None:  # 要等 agree 算出来: 它决定哪些站的署名与站 id 同源
+        pair.cross_required = True
+        pair.cross = _cross_credits(x, y, credits, _excluded_groups(pair))
     return pair
 
 
@@ -396,32 +412,52 @@ def _own_keys(item: ActorDupInput) -> set[str]:
     return {k for n in (item.name, *item.aliases) if (k := _credit_key(n))}
 
 
-def _cross_credits(x: ActorDupInput, y: ActorDupInput, credits: FilmCredits) -> list[tuple[str, str, str]]:
-    """两个实体之间的交叉署名 (见模块说明): 一方名下的影片, 在某影片站里署成了对方的名字、且没署自己的名字. 两个方向都查, 同片同站同名只记一条."""
+def _excluded_groups(pair: _Pair) -> frozenset[str]:
+    """这一对的交叉署名不算数的站点组: 恒排除的 + 它自己站 id 一致的站点组 (同源) + fanza 一致时的 dmm 组."""
+    groups = set(CROSS_CREDIT_EXCLUDED_GROUPS) | {site_group(g) for g in pair.agree}
+    if any(v.startswith(f"{FANZA_KEY}=") for v in pair.agree.get("wikipedia", ())):
+        groups.add(DMM_GROUP)
+    return frozenset(groups)
+
+
+def _cross_credits(
+    x: ActorDupInput, y: ActorDupInput, credits: FilmCredits, excluded: frozenset[str]
+) -> list[tuple[str, str, str]]:
+    """两个实体之间的交叉署名 (规则见模块说明): 一方名下的影片, 在某影片站里单人署成了对方的名字、且没署自己的名字, 并且这部片有来源署着这一方独有的名字.
+    两个方向都查, 同片同站同名只记一条."""
     found: dict[tuple[str, str, str], None] = {}
-    # 别名表互相收着对方的正式名 (合并前站点资料里就互相写成别名): 判断「署名里有没有自己」时, 自己的名字集合要去掉对方的正式名,
-    # 否则署成对方的正式名就算「署名里有自己」, 永远没有佐证.
     kx, ky = _credit_key(x.name), _credit_key(y.name)
-    keys = {x.id: _own_keys(x) - {ky}, y.id: _own_keys(y) - {kx}}
+    own = {x.id: _own_keys(x), y.id: _own_keys(y)}
+    # 别名表互相收着对方的正式名 (合并前站点资料里就互相写成别名): 判「署名里有没有自己」时, 自己的名字集合要去掉对方的正式名, 否则署成对方的正式名
+    # 就算「署名里有自己」, 永远没有佐证. 只单向收录 (Q181 型别名污染) 时不去掉. 两边键相同 (只差空格 / 全半角) 时不会把自己的名字也去掉.
+    mutual = ky in own[x.id] and kx in own[y.id]
+    keys = {
+        x.id: own[x.id] - ({ky} - {kx}) if mutual else own[x.id],
+        y.id: own[y.id] - ({kx} - {ky}) if mutual else own[y.id],
+    }
+    # 各方「独有的名字」: 去掉两边共有的别名 (两边的正式名不算共有) 和对方的正式名.
+    shared = (own[x.id] & own[y.id]) - {kx, ky}
+    unique = {x.id: own[x.id] - shared - {ky}, y.id: own[y.id] - shared - {kx}}
     for owner, other in ((x, y), (y, x)):
         for film in sorted(owner.films):
+            by_site = credits.sites.get(film, {})
+            if not any(_credit_key(n) in unique[owner.id] for names in by_site.values() for n in names):
+                continue  # 没有任何来源署着这一方独有的名字: 挂接本身存疑, 不当佐证
             number = credits.numbers.get(film, str(film))
-            for site, names in sorted(credits.sites.get(film, {}).items()):
-                base = site.split(":", 1)[0]
-                if site_group(site) in CROSS_CREDIT_EXCLUDED_GROUPS:
+            for site, names in sorted(by_site.items()):
+                if site_group(site) in excluded or len(names) != 1:
                     continue
-                signed = {k for n in names if (k := _credit_key(n))}
-                if signed & keys[owner.id]:
-                    continue  # 署名里仍有自己: 同时列了两边 (或根本没改名), 站点没有认定是同一人
-                hits = [n for n in names if _credit_key(n) in keys[other.id]]
-                if hits:
-                    found.setdefault((number, base, hits[0]), None)
+                key = _credit_key(names[0])
+                if key in keys[owner.id]:
+                    continue  # 署的是自己
+                if key in keys[other.id]:
+                    found.setdefault((number, site.split(":", 1)[0], names[0]), None)
     return list(found)
 
 
 def _alias_link(x: ActorDupInput, y: ActorDupInput) -> bool:
     """一边的展示名 (含汉字或假名, 至少 3 个字符的比对键) 写在另一边的别名里."""
-    kx, ky = _credit_key(x.name), _credit_key(y.name)
+    kx, ky = match_key(x.name), match_key(y.name)
     return bool(
         (kx and len(kx) >= 3 and has_han_or_kana(x.name) and kx in _name_keys(y))
         or (ky and len(ky) >= 3 and has_han_or_kana(y.name) and ky in _name_keys(x))
