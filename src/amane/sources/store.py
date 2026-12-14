@@ -491,40 +491,53 @@ class SourcesStore:
             return None
         return (rows[0]["kind"] or None) if rows else None
 
-    async def movie_actor_credits(self, numbers: Sequence[str]) -> dict[str, dict[str, tuple[str, ...]]]:
-        """这些番号的影片, 各站最新快照 (同站有多个详情页时取抓取时间最晚的一份) 署名里的演员名: ``{番号: {站点键: 演员名}}`` (只读, 不写).
-
-        只取当前行 (``superseded_by`` 为空); 没有 ``actors`` 的快照不出现. 库不可用时抛 ``DatabaseUnavailable`` (调用方决定怎么办).
-        """
-        wanted = sorted(set(numbers))
-        latest: dict[tuple[str, str], tuple[tuple[str, int], bytes]] = {}
+    async def _latest_movie_rows(self, column: str, values: Sequence[Any]) -> dict[tuple[Any, str], bytes]:
+        """``column`` (``metadata_id`` / ``subject_key``) 在 ``values`` 里的影片当前快照: ``{(值, 站点键): 正文}``, 同站有多份取抓取时间最晚的 (再按 id)."""
+        latest: dict[tuple[Any, str], tuple[tuple[str, int], bytes]] = {}
         conn = await self.connection()
-        for start in range(0, len(wanted), 500):
-            chunk = wanted[start : start + 500]
+        for start in range(0, len(values), 500):
+            chunk = list(values[start : start + 500])
             marks = ",".join("?" * len(chunk))
             async with conn.execute(
-                f"SELECT id, subject_key, site_key, fetched_at, payload FROM {SNAPSHOTS} "
-                f"WHERE subject_kind = 'movie' AND superseded_by IS NULL AND subject_key IN ({marks})",
+                f"SELECT id, {column}, site_key, fetched_at, payload FROM {SNAPSHOTS} "
+                f"WHERE subject_kind = 'movie' AND superseded_by IS NULL AND {column} IN ({marks})",
                 chunk,
             ) as cur:
                 rows = await cur.fetchall()
-            for row_id, subject, site, fetched_at, blob in rows:
+            for row_id, value, site, fetched_at, blob in rows:
                 order = (str(fetched_at), int(row_id))
-                key = (str(subject), str(site))
+                key = (value, str(site))
                 if key not in latest or order > latest[key][0]:
                     latest[key] = (order, blob)
-        out: dict[str, dict[str, tuple[str, ...]]] = {}
-        for (subject, site), (_, blob) in latest.items():
+        return {key: blob for key, (_, blob) in latest.items()}
+
+    async def movie_actor_credits(
+        self, films: Mapping[int, str]
+    ) -> dict[int, dict[str, tuple[tuple[str, str | None], ...]]]:
+        """这些影片 (``{metadata_id: 番号}``), 各站最新快照署名里的演员: ``{metadata_id: {站点键: ((名字, 性别), ...)}}`` (只读, 不写).
+
+        先按 ``metadata_id`` 查, 查不到任何快照的影片再按番号补 (早期写入没有记 ``metadata_id``). 只取当前行 (``superseded_by`` 为空);
+        没有 ``actors`` 的快照不出现. 库不可用时抛 ``DatabaseUnavailable`` (调用方决定怎么办).
+        """
+        found = await self._latest_movie_rows("metadata_id", sorted(films))
+        have = {film for film, _ in found}
+        missing = {n: f for f, n in films.items() if f not in have}
+        by_number = await self._latest_movie_rows("subject_key", sorted(missing)) if missing else {}
+        rows = dict(found)
+        rows.update({(missing[number], site): blob for (number, site), blob in by_number.items()})
+        out: dict[int, dict[str, tuple[tuple[str, str | None], ...]]] = {}
+        for (film, site), blob in rows.items():
             actors = decode_payload(blob).get("actors")
             if not isinstance(actors, list):
                 continue
-            names = tuple(
-                str(a["name"]) if isinstance(a, Mapping) else str(a)
-                for a in actors
-                if (a.get("name") if isinstance(a, Mapping) else a)
-            )
-            if names:
-                out.setdefault(subject, {})[site] = names
+            credited: list[tuple[str, str | None]] = []
+            for actor in actors:
+                name = actor.get("name") if isinstance(actor, Mapping) else actor
+                if name:
+                    gender = actor.get("gender") if isinstance(actor, Mapping) else None
+                    credited.append((str(name), str(gender) if gender else None))
+            if credited:
+                out.setdefault(int(film), {})[site] = tuple(credited)
         return out
 
     @staticmethod

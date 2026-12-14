@@ -13,17 +13,29 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import TYPE_CHECKING
 
 import structlog
 
-from ..aggregate.actor_dup import ActorDupInput, DupGroup, FilmCredits, Verdict, judge_actor_duplicates
+from ..aggregate.actor_dup import (
+    NO_CREDIT_STORE_REASON,
+    NO_CROSS_CREDIT_REASON,
+    ActorDupInput,
+    DupGroup,
+    FilmCredits,
+    Verdict,
+    judge_actor_duplicates,
+)
+from ..aggregate.actor_merge import is_capped_javlibrary
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.raw_archive import REASON_MERGE_DISCARDED, archive_snapshot
 from ..db.repo_types import FacetGroupDraft, MergeRecord
+from ..enums import ActorGender
 from ..observability.recorder import get_task_id
 from ..sources import runtime as sources_runtime
 from ..sources.safeopen import DatabaseUnavailable
+from ..sources.store import StoreClosedError
 from .models import ActorDupGroupItem, ActorDupMember, ActorDupMergePayload, ActorDupMergeResult
 from .nfo_field_sync import nfo_sync_payload
 from .protocol import TaskHandler, TaskResult
@@ -50,32 +62,58 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         self._hot = hot
         self._sources = sources
 
-    async def _load_credits(self, inputs: Sequence[ActorDupInput]) -> FilmCredits:
-        """候选实体名下影片的各站署名 (交叉署名佐证); 来源库不可用时给空的, 强证据都会因没有佐证降为待审 (只降不升)."""
-        candidates = {m for g in judge_actor_duplicates(inputs) for m in g.members}
+    async def _load_credits(self, inputs: Sequence[ActorDupInput]) -> FilmCredits | None:
+        """站 id 判强的那些实体名下影片的各站署名 (交叉署名佐证; 弱组的署名只用于展示, 不取); 来源库不可用返回 ``None``.
+
+        名单已整理: 去掉男优, 名单被截断的 javlibrary 整站去掉 (它可能只列了一部分人, 不能当「只署了这一个人」).
+        """
+        candidates = {
+            m for g in judge_actor_duplicates(inputs) for m in g.members
+        }  # 不带署名判一遍: 此时的强组就是站 id 判强的
         film_ids = {f for a in inputs if a.id in candidates for f in a.films}
+        if not film_ids:
+            return FilmCredits()  # 没有站 id 判强的组, 用不着来源库
         numbers = await self._repo.get_metadata_numbers(film_ids)
         store = self._sources or sources_runtime.get_store()
         if store is None:
-            logger.warning("actor dup merge: sources store unavailable, no cross credits")
-            return FilmCredits(numbers=numbers)
+            logger.warning("actor dup merge: sources store unavailable, cross credits not checked")
+            return None
         try:
-            by_number = await store.movie_actor_credits(list(numbers.values()))
-        except DatabaseUnavailable:
-            logger.warning("actor dup merge: sources db unavailable, no cross credits")
-            return FilmCredits(numbers=numbers)
-        return FilmCredits(numbers=numbers, sites={fid: by_number[n] for fid, n in numbers.items() if n in by_number})
+            raw = await store.movie_actor_credits(numbers)
+        except (DatabaseUnavailable, StoreClosedError, sqlite3.OperationalError) as exc:
+            logger.warning("actor dup merge: sources db unavailable, cross credits not checked", error=str(exc))
+            return None
+        sites: dict[int, dict[str, tuple[str, ...]]] = {}
+        for film, by_site in raw.items():
+            for site, credited in by_site.items():
+                if is_capped_javlibrary(site, credited):
+                    continue
+                names = tuple(n for n, gender in credited if gender != ActorGender.MALE)
+                if names:
+                    sites.setdefault(film, {})[site] = names
+        return FilmCredits(numbers=numbers, sites=sites)
 
     async def handle(self, payload: ActorDupMergePayload) -> TaskResult[ActorDupMergeResult]:
         inputs = await self._repo.list_actor_dup_inputs()
         by_id = {a.id: a for a in inputs}
-        groups = judge_actor_duplicates(inputs, await self._load_credits(inputs))
+        credits = await self._load_credits(inputs)
+        if credits is None and not payload.dry_run:
+            return TaskResult(
+                success=False, error="来源库不可用, 无法核对交叉署名; 不合并也不写待审 (预演仍可看), 来源库恢复后重跑"
+            )
+        groups = judge_actor_duplicates(inputs, credits or FilmCredits())
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
-        result = ActorDupMergeResult(dry_run=payload.dry_run, actors_checked=len(inputs))
+        result = ActorDupMergeResult(
+            dry_run=payload.dry_run, actors_checked=len(inputs), credits_checked=credits is not None
+        )
         total = len(groups)
         for index, group in enumerate(groups):
             await self.report_progress(index, total, "actor_dup_merge")
             group = self._demote(group, by_id, declined)
+            if credits is None:  # 预演: 降级原因是「没核」, 不是「核过没有」
+                group.weak_reasons = [
+                    NO_CREDIT_STORE_REASON if r == NO_CROSS_CREDIT_REASON else r for r in group.weak_reasons
+                ]
             if group.verdict is Verdict.STRONG:
                 result.strong += 1
             else:
