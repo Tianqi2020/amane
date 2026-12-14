@@ -1,5 +1,6 @@
 """/reviews: 落盘前确认的汇总、封面待审的处理、演员字段待审的确认."""
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -7,7 +8,9 @@ from sqlmodel import col, select
 
 from amane.db.models import (
     Actor,
+    ActorFieldReview,
     ActorFieldReviewKind,
+    ActorFieldReviewStatus,
     ImageReviewKind,
     ImageReviewResolution,
     MediaFileStatus,
@@ -34,7 +37,7 @@ async def _scraped(repo: Repository) -> None:
     """演员都当作刮削过, 免得 ``actor_unscraped`` 干扰别的断言."""
     async with repo._write_session() as session:
         for actor in (await session.exec(select(Actor))).all():
-            actor.raw = {"javdb": {}}
+            actor.last_scraped_at = datetime.now(UTC)
             session.add(actor)
         await session.commit()
 
@@ -162,6 +165,16 @@ async def test_actor_field_resolve(client: AsyncClient, repo: Repository) -> Non
     assert (await client.post(f"reviews/actor-field/{item['ref_id']}/resolve")).status_code == 409
 
 
+@pytest.fixture(autouse=True)
+def _no_crop(monkeypatch: pytest.MonkeyPatch):
+    """默认当场裁不出海报 (不去真请求假网址); 要裁出来的用例自己再改."""
+
+    async def none(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("amane.api.routes.unresolved_reviews.crop_poster_from_cover", none)
+
+
 def _finding(kind: ImageReviewKind, *urls: str) -> ImageFinding:
     return ImageFinding(
         kind, "r", [{"url": u, "site": "s", "role": "primary" if i == 0 else "other"} for i, u in enumerate(urls)]
@@ -224,3 +237,108 @@ async def test_local_differs_actions(client: AsyncClient, repo: Repository) -> N
     )
     rid = (await client.get("reviews/images")).json()["items"][0]["id"]
     assert (await client.post(f"reviews/images/{rid}/resolve", json={"action": "keep_local"})).status_code == 422
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_choose_crops_and_locks_poster_from_new_cover(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cropped_from: list[str] = []
+
+    async def crop(url, *args, **kwargs):
+        cropped_from.append(url)
+        return "/api/resources/cropped0123456789"
+
+    monkeypatch.setattr("amane.api.routes.unresolved_reviews.crop_poster_from_cover", crop)
+    meta = await repo.upsert_metadata(
+        number="IMG-006",
+        thumb_urls=["http://a/1.jpg", "http://b/2.jpg"],
+        poster_urls=["/api/resources/oldoldold0123456", "http://a/p.jpg", "http://c/p.jpg"],
+        raw={"a": {"poster_urls": ["http://a/p.jpg"]}},
+    )
+    assert meta.id is not None
+    await repo.replace_image_reviews(
+        meta.id,
+        [_finding(ImageReviewKind.COVER_MISMATCH, "http://a/1.jpg", "http://b/2.jpg")],
+        checked=[ImageReviewKind.COVER_MISMATCH],
+    )
+    rid = (await client.get("reviews/images")).json()["items"][0]["id"]
+    resp = await client.post(f"reviews/images/{rid}/resolve", json={"action": "choose", "url": "http://b/2.jpg"})
+    assert resp.status_code == 200 and cropped_from == ["http://b/2.jpg"]
+    after = await repo.get_metadata(meta.id)
+    assert after is not None
+    assert after.poster_urls == ["/api/resources/cropped0123456789"]
+    assert {"poster_urls", "thumb_urls"} <= set(after.locked_fields)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_choose_fallback_drops_posters_of_the_old_primary_site(client: AsyncClient, repo: Repository) -> None:
+    """当场裁不了: 丢掉旧封面派生的海报和与原主选封面同站的外链海报, 别站的保留."""
+    meta = await repo.upsert_metadata(
+        number="IMG-007",
+        thumb_urls=["http://a/1.jpg", "http://b/2.jpg"],
+        poster_urls=["/api/resources/oldoldold0123456", "http://s/p.jpg", "http://c/p.jpg"],
+        raw={"s": {"poster_urls": ["http://s/p.jpg"]}},
+    )
+    assert meta.id is not None
+    review = _finding(ImageReviewKind.COVER_MISMATCH, "http://a/1.jpg", "http://b/2.jpg")
+    review.candidates[0]["site"] = "s"
+    await repo.replace_image_reviews(meta.id, [review], checked=[ImageReviewKind.COVER_MISMATCH])
+    rid = (await client.get("reviews/images")).json()["items"][0]["id"]
+    await client.post(f"reviews/images/{rid}/resolve", json={"action": "choose", "url": "http://b/2.jpg"})
+    after = await repo.get_metadata(meta.id)
+    assert after is not None and after.poster_urls == ["http://c/p.jpg"]
+    assert "poster_urls" not in after.locked_fields
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_apply_reopens_the_claimed_review(
+    client: AsyncClient, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """先认领再写影片; 写影片失败时这条退回待审 (不能留下「已结案但封面没换」)."""
+    meta = await repo.upsert_metadata(number="IMG-008", thumb_urls=["http://a/1.jpg", "http://b/2.jpg"])
+    assert meta.id is not None
+    await repo.replace_image_reviews(
+        meta.id,
+        [
+            _finding(ImageReviewKind.COVER_MISMATCH, "http://a/1.jpg", "http://b/2.jpg"),
+            _finding(ImageReviewKind.LOW_RESOLUTION, "http://a/1.jpg", "http://b/2.jpg"),
+        ],
+        checked=[ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOW_RESOLUTION],
+    )
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr("amane.api.routes.unresolved_reviews._apply_chosen_cover", boom)
+    items = (await client.get("reviews/images")).json()["items"]
+    with pytest.raises(RuntimeError):
+        await client.post(
+            f"reviews/images/{items[0]['id']}/resolve", json={"action": "choose", "url": "http://b/2.jpg"}
+        )
+    assert (await client.get("reviews/images")).json()["total"] == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_confirm_computes_missing_fingerprint(client: AsyncClient, repo: Repository) -> None:
+    """旧行指纹为空: 确认时按当前候选当场算出来存上."""
+    await _film(repo, "AAA-009", actors=["甲"])
+    await _scraped(repo)
+    async with repo._session() as session:
+        actor_id = (await session.exec(select(Actor.id).where(col(Actor.name) == "甲"))).one()
+    assert actor_id is not None
+    await repo.replace_actor_field_reviews(
+        actor_id, [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1990-01-01": ["a"]}, None, "x")]
+    )
+    review = (await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING))[0]
+    async with repo._write_session() as session:
+        row = await session.get(ActorFieldReview, review.id)
+        assert row is not None
+        row.fingerprint = ""
+        session.add(row)
+        await session.commit()
+    assert review.id is not None
+    assert (await client.post(f"reviews/actor-field/{review.id}/resolve")).status_code == 200
+    async with repo._session() as session:
+        stored = await session.get(ActorFieldReview, review.id)
+    assert stored is not None and stored.fingerprint != ""

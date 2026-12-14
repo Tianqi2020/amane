@@ -690,6 +690,9 @@ class Actor(SQLModel, table=True):
         default_factory=list, sa_column=Column(JSON, nullable=False, server_default=text("'[]'"))
     )
 
+    last_scraped_at: datetime | None = None
+    """最近一次演员刮削结束的时间 (成功或失败都写, 任务记录被清掉也不丢); 空 = 从没刮削过. 落盘前确认的「演员资料未刮削」据此判断."""
+
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 

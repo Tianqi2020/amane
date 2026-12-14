@@ -960,6 +960,10 @@ export type ActorUpdateRequest = {
         [key: string]: string;
     } | null;
     /**
+     * Last Scraped At
+     */
+    last_scraped_at?: string | null;
+    /**
      * Aliases
      *
      * 别名行 (保序), 整表替换

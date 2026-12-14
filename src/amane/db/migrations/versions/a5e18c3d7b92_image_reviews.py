@@ -53,11 +53,23 @@ def upgrade() -> None:
         )
         batch_op.add_column(sa.Column("resolution", sqlmodel.sql.sqltypes.AutoString(), nullable=True))
         batch_op.add_column(sa.Column("resolved_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True))
+    with op.batch_alter_table("actors") as batch_op:
+        batch_op.add_column(sa.Column("last_scraped_at", sqlmodel.sql.sqltypes.UTCDateTime(), nullable=True))
+    # 已有演员: 有 sougouwiki 以外的站点快照、或做过演员刮削任务 (成功失败都算) 的, 记为刮削过.
+    op.execute(
+        "UPDATE actors SET last_scraped_at = CURRENT_TIMESTAMP WHERE "
+        "EXISTS (SELECT 1 FROM json_each(actors.raw) j WHERE j.key != 'sougouwiki') "
+        "OR id IN (SELECT json_extract(payload, '$.actor_id') FROM tasks "
+        "WHERE upper(type) = 'ACTOR_SCRAPE' AND upper(status) IN ('DONE', 'FAILED') "
+        "AND json_extract(payload, '$.actor_id') IS NOT NULL)"
+    )
     op.create_index(op.f("ix_image_reviews_metadata_id"), "image_reviews", ["metadata_id"], unique=False)
     op.create_index(op.f("ix_image_reviews_status"), "image_reviews", ["status"], unique=False)
 
 
 def downgrade() -> None:
+    with op.batch_alter_table("actors") as batch_op:
+        batch_op.drop_column("last_scraped_at")
     with op.batch_alter_table("actor_field_reviews") as batch_op:
         batch_op.drop_column("resolved_at")
         batch_op.drop_column("resolution")

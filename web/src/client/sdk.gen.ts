@@ -1091,7 +1091,9 @@ export const listImageReviews = <ThrowOnError extends boolean = false>(options?:
 /**
  * Resolve Image Review
  *
- * 选定一张封面 (写进影片并锁定封面字段, 清掉从旧封面裁出的海报), 或保持现状 / 保留本地图; 都结案.
+ * 选定一张封面 (写进影片并锁定封面字段, 海报按新封面重裁), 或保持现状 / 保留本地图; 都结案.
+ *
+ * 先在事务里认领这条待审 (还是待审才结案, 并发的第二次得 409), 再写影片数据; 写影片失败就把这条重开.
  */
 export const resolveImageReview = <ThrowOnError extends boolean = false>(options: Options<ResolveImageReviewData, ThrowOnError>): RequestResult<ResolveImageReviewResponses, ResolveImageReviewErrors, ThrowOnError> => (options.client ?? client).post<ResolveImageReviewResponses, ResolveImageReviewErrors, ThrowOnError>({
     url: '/api/reviews/images/{review_id}/resolve',

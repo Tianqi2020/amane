@@ -1,5 +1,6 @@
 """ORGANIZE 的落盘前确认: 影片 / 演员 / 封面等还有待审项时不整理, 处理完或关掉该类别后放行."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -218,7 +219,7 @@ async def test_unscraped_actor_holds_until_scraped(
     assert result.conflicted == 1 and "演员资料未刮削×1" in result.conflicts[0].detail
     async with repo._write_session() as session:
         actor = (await session.exec(select(Actor))).one()
-        actor.raw = {"javdb": {}}
+        actor.last_scraped_at = datetime.now(UTC)
         session.add(actor)
         await session.commit()
     assert (await _run(repo, resource_store, lib_id, media_id)).organized == 1

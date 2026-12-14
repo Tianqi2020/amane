@@ -2,14 +2,25 @@
 
 from typing import Annotated
 
+import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import ImageReview, ImageReviewKind, ImageReviewResolution, ImageReviewStatus, UnresolvedKind
+from ...app.runtime import AppRuntime
+from ...db.models import (
+    ImageReview,
+    ImageReviewKind,
+    ImageReviewResolution,
+    ImageReviewStatus,
+    Metadata,
+    UnresolvedKind,
+)
 from ...db.repo_types import WriteMode
 from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewRow
+from ...db.repository import Repository
 from ...handlers.unresolved import enabled_kinds
+from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import internal_url_hash
-from ..deps import ConfigDep, RepoDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.unresolved_reviews import (
     ActorFieldResolveResponse,
     ImageCandidate,
@@ -23,6 +34,8 @@ from ..models.unresolved_reviews import (
     UnresolvedListResponse,
     UnresolvedSummaryResponse,
 )
+
+logger = structlog.get_logger()
 
 router = APIRouter(prefix="/reviews", tags=["reviews"])
 
@@ -116,11 +129,50 @@ def _chosen(review: ImageReview, url: str | None) -> str:
     return url
 
 
+def _urls_of_site(metadata: Metadata, site: str, field: str) -> set[str]:
+    """来源站 ``site`` 的各份快照里给过的这个字段的网址 (快照键如 ``r18dev:zh_cn`` 按冒号前的站名算)."""
+    found: set[str] = set()
+    for key, snapshot in (metadata.raw or {}).items():
+        if key.split(":", 1)[0] == site and isinstance(snapshot, dict):
+            urls = snapshot.get(field)
+            if isinstance(urls, list):
+                found.update(u for u in urls if isinstance(u, str))
+    return found
+
+
+async def _apply_chosen_cover(repo: Repository, runtime: AppRuntime, review: ImageReview, url: str) -> None:
+    """把选定的封面写进影片 (锁定封面字段), 并让海报跟着新封面走.
+
+    海报: 当场用新封面按设置的比例裁出来, 手动写入并锁定, 之后重刮 (打码还原后会自动重刮) 也不会换回旧封面裁的; 当场裁不了
+    (图取不到等) 时, 退而丢掉旧封面派生的内部海报和与原主选封面同站的外链海报 (它们大概率也是错的), 不加锁, 重刮时封面
+    锁着就用库里这张封面来裁 (见 ``ScrapeHandler``)."""
+    metadata = await repo.get_metadata(review.metadata_id)
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    old_primary_site = next((str(c.get("site") or "") for c in review.candidates if c.get("role") == "primary"), "")
+    rest = [u for u in metadata.thumb_urls if u != url]
+    await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, thumb_urls=[url, *rest])
+    poster: str | None = None
+    try:
+        poster = await crop_poster_from_cover(url, runtime.resource_store, runtime.web_client, runtime.config.hot)
+    except Exception:
+        logger.warning("crop poster from chosen cover failed", metadata_id=review.metadata_id, exc_info=True)
+    if poster is not None:
+        await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, poster_urls=[poster])
+        return
+    wrong = _urls_of_site(metadata, old_primary_site, "poster_urls") if old_primary_site else set()
+    posters = [u for u in metadata.poster_urls if internal_url_hash(u) is None and u not in wrong]
+    if posters != metadata.poster_urls:
+        await repo.update_metadata(review.metadata_id, mode=WriteMode.AUTO, poster_urls=posters)
+
+
 @router.post("/images/{review_id}/resolve")
 async def resolve_image_review(
-    review_id: int, req: ImageReviewResolveRequest, repo: RepoDep
+    review_id: int, req: ImageReviewResolveRequest, repo: RepoDep, runtime: RuntimeDep
 ) -> ImageReviewResolveResponse:
-    """选定一张封面 (写进影片并锁定封面字段, 清掉从旧封面裁出的海报), 或保持现状 / 保留本地图; 都结案."""
+    """选定一张封面 (写进影片并锁定封面字段, 海报按新封面重裁), 或保持现状 / 保留本地图; 都结案.
+
+    先在事务里认领这条待审 (还是待审才结案, 并发的第二次得 409), 再写影片数据; 写影片失败就把这条重开."""
     review = await repo.get_image_review(review_id)
     if review is None:
         raise HTTPException(status_code=404, detail="没有这条封面待审")
@@ -131,27 +183,21 @@ async def resolve_image_review(
         raise HTTPException(status_code=422, detail="只有「与已有图片不同」可以选保留本地图")
     if req.action is ImageReviewAction.KEEP and local_kind:
         raise HTTPException(status_code=422, detail="「与已有图片不同」要选「用新图」或「保留本地图」")
+    url = _chosen(review, req.url) if req.action is ImageReviewAction.CHOOSE else None
+    resolution = {
+        ImageReviewAction.CHOOSE: ImageReviewResolution.CHOSEN,
+        ImageReviewAction.KEEP_LOCAL: ImageReviewResolution.KEEP_LOCAL,
+        ImageReviewAction.KEEP: ImageReviewResolution.KEPT,
+    }[req.action]
     try:
-        if req.action is ImageReviewAction.CHOOSE:
-            url = _chosen(review, req.url)
-            metadata = await repo.get_metadata(review.metadata_id)
-            if metadata is None:
-                raise HTTPException(status_code=404, detail="影片不存在")
-            rest = [u for u in metadata.thumb_urls if u != url]
-            # 手动写入: 封面字段随之锁定, 之后的重刮不再换掉这张.
-            await repo.update_metadata(review.metadata_id, mode=WriteMode.MANUAL, thumb_urls=[url, *rest])
-            # 海报是旧封面裁出来的 (内部地址): 清掉, 整理时从新封面重裁; 来源给的海报 (外链) 保留. 不加锁, 刮削照常更新.
-            posters = [u for u in metadata.poster_urls if internal_url_hash(u) is None]
-            if posters != metadata.poster_urls:
-                await repo.update_metadata(review.metadata_id, mode=WriteMode.AUTO, poster_urls=posters)
-            row = await repo.settle_image_review(
-                review_id, ImageReviewResolution.CHOSEN, chosen_url=url, supersede_others=True
-            )
-        elif req.action is ImageReviewAction.KEEP_LOCAL:
-            row = await repo.settle_image_review(review_id, ImageReviewResolution.KEEP_LOCAL)
-        else:
-            row = await repo.settle_image_review(review_id, ImageReviewResolution.KEPT)
+        row = await repo.settle_image_review(review_id, resolution, chosen_url=url, supersede_others=url is not None)
     except ImageAlreadyResolved as e:
         raise HTTPException(status_code=409, detail="这条封面待审已处理") from e
     assert row is not None
+    if url is not None:
+        try:
+            await _apply_chosen_cover(repo, runtime, review, url)
+        except BaseException:
+            await repo.reopen_image_review(review_id)
+            raise
     return ImageReviewResolveResponse(id=review_id, status=row.status, resolution=row.resolution)
