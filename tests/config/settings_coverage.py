@@ -139,6 +139,12 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.cookie": (
         "tests/crawlers/test_site_cookie.py::test_film_site_requests_carry_configured_cookie",
     ),
+    "scraping.site_config.*.login_username": (
+        "tests/api/test_site_cookies.py::test_login_window_uses_configured_credentials",
+    ),
+    "scraping.site_config.*.login_password": (
+        "tests/api/test_site_cookies.py::test_login_window_uses_configured_credentials",
+    ),
     "scraping.site_config.*.cookie_expires": (
         "tests/crawlers/test_cookie_expiry.py::test_expired_cookie_is_not_sent_direct",
     ),

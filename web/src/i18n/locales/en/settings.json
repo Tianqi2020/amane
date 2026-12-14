@@ -601,6 +601,14 @@
             "label": "API Token",
             "description": "Access token for this site"
           },
+          "login_username": {
+            "label": "Login username",
+            "description": "Filled in by the login window; used only when you click Login, never for background requests"
+          },
+          "login_password": {
+            "label": "Login password",
+            "description": "Filled in by the login window; used only when you click Login, never for background requests"
+          },
           "route_by_number": {
             "label": "Route by number",
             "description": "Query this site only when the number prefix is in the built-in table or the extra prefixes below; off = query every title"
@@ -2481,6 +2489,25 @@
     "testFailed": "Login test failed",
     "expired": "These cookies have expired and are no longer sent; import them again: {{names}}",
     "expiring": "These cookies expire within 7 days; import them again soon: {{names}}",
+    "login": {
+      "title": "Login window",
+      "hint": "This site shows a human check before login, so the app cannot log in in the background. Save your username and password above, then click Login: the app opens a browser window, fills in your credentials and clicks login once; complete any human check yourself in that window. On success the cookies are saved and the window closes.",
+      "button": "Login",
+      "cancel": "Cancel",
+      "running": "Complete the verification and login in the window that opened (valid for 10 minutes)",
+      "succeeded": "Logged in, cookies saved: {{names}}",
+      "timeout": "Timed out without logging in; the window was closed",
+      "cancelled": "Cancelled; the window was closed",
+      "failed": "Login failed: {{reason}}",
+      "reason": {
+        "no_display": "This machine has no desktop environment, cannot open a window",
+        "form_not_found": "Login form not found (stuck on the human check, or the site page changed)",
+        "window_closed": "The window was closed"
+      },
+      "missingCredentials": "Fill in and save the username and password above first",
+      "suspended": "The account is temporarily suspended by the site; login is unavailable",
+      "startFailed": "Could not open the login window"
+    },
     "test": {
       "loggedIn": "Logged in (page contains marker {{marker}})",
       "loggedOut": "Not logged in: the cookies may have expired or been rejected (page contains marker {{marker}})",
