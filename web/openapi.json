@@ -5575,8 +5575,22 @@
           "reviews"
         ],
         "summary": "Requeue Organize",
-        "description": "重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.\n\n不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排.",
+        "description": "重新整理已放行的片 (用户手动发起): 上次整理被待审项挡下、没整理过、现在门槛已放行 (改了设置或人工放行) 的文件排整理.\n\n不限开了自动整理的库; 排进去的任务照常受 ``worker.held_types`` 约束, 已排队的不重复排. ``dry_run=true`` 只数不排 (前端点之前先问用户确认).",
         "operationId": "requeue_organize",
+        "parameters": [
+          {
+            "name": "dry_run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "只数会排多少, 不排队",
+              "default": false,
+              "title": "Dry Run"
+            },
+            "description": "只数会排多少, 不排队"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -5584,6 +5598,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnresolvedRequeueResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -42601,6 +42625,16 @@
           "queued_files": {
             "type": "integer",
             "title": "Queued Files"
+          },
+          "films": {
+            "type": "integer",
+            "title": "Films",
+            "default": 0
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
           },
           "organize_held": {
             "type": "boolean",

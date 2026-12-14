@@ -25,19 +25,29 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 
-async def _enqueue_released(
-    repo: Repository, hot: HotSettings, candidates: list[MediaFile], *, only_auto_organize: bool
-) -> int:
-    """候选里现在门槛已放行的文件按库排整理; 返回新排的文件数 (已被排队中的整理覆盖的不算)."""
+async def _released_files(
+    repo: Repository, hot: HotSettings, candidates: list[MediaFile]
+) -> tuple[dict[int, list[int]], set[int]]:
+    """候选里现在门槛已放行的文件: (库 id -> 文件 id 列表, 影片 id 集合)."""
     if not candidates:
-        return 0
+        return {}, set()
     film_ids = sorted({f.metadata_id for f in candidates if f.metadata_id is not None})
     still_blocked = await blocked_film_ids(repo, film_ids, enabled_kinds(hot))
     by_library: dict[int, list[int]] = defaultdict(list)
+    films: set[int] = set()
     for file in candidates:
         if file.id is None or file.metadata_id is None or file.metadata_id in still_blocked:
             continue
         by_library[file.library_id].append(file.id)
+        films.add(file.metadata_id)
+    return by_library, films
+
+
+async def _enqueue_released(
+    repo: Repository, hot: HotSettings, candidates: list[MediaFile], *, only_auto_organize: bool
+) -> int:
+    """候选里现在门槛已放行的文件按库排整理; 返回新排的文件数 (已被排队中的整理覆盖的不算)."""
+    by_library, _ = await _released_files(repo, hot, candidates)
     queued = 0
     for library_id, file_ids in by_library.items():
         library = await repo.get_library(library_id)
@@ -67,3 +77,9 @@ async def requeue_organize_released(repo: Repository, hot: HotSettings) -> int:
     queued = await _enqueue_released(repo, hot, await repo.organize_candidates_held(), only_auto_organize=False)
     logger.info("organize requeued for released films", files=queued)
     return queued
+
+
+async def count_organize_released(repo: Repository, hot: HotSettings) -> tuple[int, int]:
+    """「重新整理已放行的片」会排多少个文件、涉及多少部片 (只数, 不排队; 已有排队中的整理没有扣除)."""
+    by_library, films = await _released_files(repo, hot, await repo.organize_candidates_held())
+    return sum(len(ids) for ids in by_library.values()), len(films)

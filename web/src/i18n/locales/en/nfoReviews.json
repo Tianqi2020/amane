@@ -471,7 +471,13 @@
     "released_one": "{{count}} released",
     "released_other": "{{count}} released",
     "releaseSelected_one": "Release selected ({{count}})",
-    "releaseSelected_other": "Release selected ({{count}})"
+    "releaseSelected_other": "Release selected ({{count}})",
+    "notePlaceholder": "Release note (optional, saved with the release)",
+    "requeueNothing": "No files to re-organize",
+    "requeueConfirm": "Organize will be queued for {{files}} file(s) of {{films}} film(s) that were held earlier and are now released.",
+    "requeueConfirmHeld": "Organizing is paused or held: tasks only enter the queue and start after you release them on the Tasks page.",
+    "requeueConfirmNow": "Organizing is not held: confirming starts writing to the library right away (moving videos, writing NFO, handling images).",
+    "requeueDo": "Queue organize"
   },
   "images": {
     "hint": "The scrape found a possible cover problem: covers from different sites differ a lot (probably another film's image), only a low-resolution cover exists, or the existing local image differs. Pick one as the cover (the cover field is locked, rescrapes keep it) or keep things as they are. Existing films need a rescrape (without organizing) to get reviews here.",
