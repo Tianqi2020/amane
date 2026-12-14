@@ -522,6 +522,21 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             )
         return out
 
+    async def get_metadata_numbers(self, ids: Collection[int]) -> dict[int, str]:
+        """影片 id -> 番号 (只取这两列, 不读整行); 交叉署名核对用 (Q185)."""
+        wanted = sorted(set(ids))
+        out: dict[int, str] = {}
+        async with self._session() as session:
+            for chunk in chunks(wanted):
+                for metadata_id, number in (
+                    await session.exec(
+                        select(col(Metadata.id), col(Metadata.number)).where(col(Metadata.id).in_(chunk))
+                    )
+                ).all():
+                    if metadata_id is not None:
+                        out[int(metadata_id)] = str(number)
+        return out
+
     async def list_facet_dedup_declined(self, kind: FacetKind) -> list[frozenset[str]]:
         """用户判过不是同一个 (或合并后又撤销) 的名字集合; 查重不再提出它们."""
         async with self._session() as session:
