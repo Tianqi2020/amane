@@ -5,6 +5,7 @@ from parsel import Selector
 
 from ...enums import MetadataField, SiteName
 from ..base import Crawler, CrawlerProfile
+from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text, is_same_number
@@ -22,7 +23,24 @@ JAVLIBRARY_LOGIN_PROBE = LoginProbe(
     user_content_selectors=("#video_comments", "#video_reviews", ".comment"),
 )
 
+#: 登录页 (有 Cloudflare 人机验证, 程序不能后台登录): 选择器依据公开页面的常见结构, 未用真实页面核对.
+JAVLIBRARY_LOGIN_FORM = LoginForm(
+    path="/cn/login.php",
+    username_selector="#userid",
+    password_selector="#password",
+    remember_selector="#rememberme",
+    submit_selector="#btn_login",
+)
+
 _GENRE_CODE = re.compile(r"[?&]g=([0-9A-Za-z]+)")
+#: 详情页脚本里的写接口影片 id (``var $ajaxid = "585446";``); 与 URL 里的站内编号 (``?v=javmembxy4``) 不是一回事.
+_AJAX_ID = re.compile(r'var\s+\$ajaxid\s*=\s*"(\d+)"')
+
+
+def parse_ajax_id(text: str) -> str | None:
+    """页面脚本里的写接口影片 id; 页面没有 (被拦截页、改版) 返回 ``None``. JavLibrary 状态同步 (``javlibrary_sync``) 共用."""
+    match = _AJAX_ID.search(text)
+    return match.group(1) if match else None
 
 
 class JavLibraryCrawler(Crawler):
@@ -32,6 +50,7 @@ class JavLibraryCrawler(Crawler):
             name=SiteName.JAVLIBRARY,
             base_url="https://www.javlibrary.com",
             login_probe=JAVLIBRARY_LOGIN_PROBE,
+            login_form=JAVLIBRARY_LOGIN_FORM,
             needs_browser=True,
             # 按需抓取 (``SiteConfig.on_demand``, javlibrary 默认开) 时第三段能补的字段: 本站解析得出的 (没有系列 / 简介 / 剧照 / 竖版封面).
             rescue_fields=frozenset(
@@ -115,6 +134,7 @@ class JavLibraryCrawler(Crawler):
             runtime=runtime,
             tags=tags,
             genre_codes=genre_codes,
+            ajax_id=parse_ajax_id(text),
             directors=directors,
             thumb_urls=[cover] if cover else [],
             score=score,

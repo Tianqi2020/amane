@@ -30,6 +30,7 @@ from amane.handlers.models import (
     FacetNamesSyncResult,
     FileMarksTaskResult,
     GenreCanonicalizeResult,
+    JavlibrarySyncResult,
     LegacyCleanupResult,
     NfoFieldSyncResult,
     NfoTagRepairResult,
@@ -196,6 +197,10 @@ RESULT_CASES = [
     pytest.param(
         PerformerFlagRecomputeResult(films={"suspected": 1}, films_judged=5, actors_judged=3),
         id="performer_flag_recompute",
+    ),
+    pytest.param(
+        JavlibrarySyncResult(added=2, removed=1, failures={"http_500": 1}, wanted_added=3),
+        id="javlibrary_sync",
     ),
     pytest.param(
         ActorDupMergeResult(actors_checked=9, strong=1, weak=1, merged_groups=1, merged_actors=1), id="actor_dup_merge"

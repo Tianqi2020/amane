@@ -1,0 +1,233 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html lang="zh-cn" dir="ltr">
+<head>
+<title>我拥有的影片 - JAVLibrary</title>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<link rel="shortcut icon" href="/favicon.ico" />
+<link href="../js/main.css?1796407200" type="text/css" rel="stylesheet" />
+<script src="../js/jquerylibrary.min.js?1796407200" type="text/javascript"></script>
+<script src="../js/main.min.js?1796407200" type="text/javascript"></script>
+<script src="../js/locale_cn.js?1796407200" type="text/javascript" charset="UTF-8"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="Description" content="你的线上日本成人影片情报站。管理你的影片并分享你的想法。" />
+<!-- ********* Start of Custom Header *********  -->
+<script type="text/javascript">
+<!--
+
+	function selectcb() {
+		if (pmcounter > 0) {
+			if (document.getElementById("cb0").checked == true) {
+				for (var i = 1 ; i <= pmcounter ; i++) {
+					document.getElementById("cb" + i.toString()).checked = true;
+				}
+			} else {
+				for (var i = 1 ; i <= pmcounter ; i++) {
+					document.getElementById("cb" + i.toString()).checked = false;
+				}
+			}
+		}
+	}
+
+	function checkForm(item, finalSubmit) {
+		if (pmcounter > 0) {
+			for (var i = 1 ; i <= pmcounter ; i++) {
+				if(document.getElementById("cb" + i.toString()).checked == true) {
+					if (finalSubmit) {
+						return confirm('你确定要将所选取的影片移除？');
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+$(document).ready(function() {
+	$('.sortby').change(function(event) {
+		window.location = "?&sort=" + $('.sortby').val();
+	});
+});
+
+//-->
+</script>
+<!-- ********* End of Custom Header *********  -->
+</head>
+<body class="main">
+<!-- ********* Start of Top Menu *********  -->
+<div id="topmenu">
+	<div class="searchbar">
+		<form name="searchbar" method="get" action="vl_searchbyid.php">
+		<table>
+		<tr>
+			<td>
+				<input type="text" name="keyword" id="idsearchbox" value="" />
+				<div id="idsearchboxmask" >&lt;例: TT-013&gt;</div>
+			</td>
+			<td><input type="button" value="识别码搜寻" id="idsearchbutton" /></td>
+			<td class="advsearch">&nbsp;&nbsp;[<a href="search.php">进阶搜寻</a>]</td>
+			<td>
+			</td>
+		</tr>
+		</table>
+		</form>
+	</div class="searchbar">
+	<div class="menutext">
+		<script type="text/javascript">
+		<!--
+		if (getCookie("session") == null || getCookie("userid") == null ) {
+			document.write('<a href="login.php">登入</a> | <a href="register.php">登录</a>');
+		} else {
+			if (getCookie("hasmsg") == null) {
+				document.write('<a href="myaccount.php">我的帐号</a> | <a href="pm_inbox.php">收件夹</a> | <a href="logout.php">登出</a>');
+			} else {
+				document.write('<a href="myaccount.php">我的帐号</a> | <img src="../img/img_star.gif" width="25" height="25" border="0" style="vertical-align: middle;"><a href="pm_inbox.php">收件夹</a> | <a href="logout.php">登出</a>');
+			}
+		}			
+		//-->
+		</script>
+	</div class="menutext">
+</div id="topmenu">
+<div id="toplogo">
+	<div class="sitelogo">
+		<a href="./main.php" rel='bookmark'><img src="../img/logo-top.png" width="350" height="50" border="0" title="Jav Library.com - Japanese Adult Video Library"></a>
+	</div class="sitelogo">
+	<div class="topbanner1" id="topbanner1a" style="position:absolute; left:380px; top:5px; width:728px; height:115px; overflow:hidden;">
+	<script type='text/javascript' src='../js/b3nr_lfya_1.js?1796407200'></script>	</div class="topbanner">
+		<div class="languagemenu">
+	Language:
+	<select onChange="if (document.location.href.toLowerCase().indexOf('e100k.com') >= 0) {	document.location.replace(document.location.href.replace(/&page=[0-9]+/i, '').replace('e100k.com/cn/', 'e100k.com/'+this.options[selectedIndex].value+'/'));} else if (document.location.href.toLowerCase().indexOf('j106k.com') >= 0) {	document.location.replace(document.location.href.replace(/&page=[0-9]+/i, '').replace('j106k.com/cn/', 'j106k.com/'+this.options[selectedIndex].value+'/'));} else if (document.location.href.toLowerCase().indexOf('k105h.com') >= 0) {	document.location.replace(document.location.href.replace(/&page=[0-9]+/i, '').replace('k105h.com/cn/', 'k105h.com/'+this.options[selectedIndex].value+'/'));} else if (document.location.href.toLowerCase().indexOf('f101w.com') >= 0) {	document.location.replace(document.location.href.replace(/&page=[0-9]+/i, '').replace('f101w.com/cn/', 'f101w.com/'+this.options[selectedIndex].value+'/'));} else {document.location.replace(document.location.href.replace(/&page=[0-9]+/i, '').replace('javlibrary.com/cn/', 'javlibrary.com/'+this.options[selectedIndex].value+'/'));}">
+		<option value="en">English</option>
+		<option value="ja" >日本语</option>
+		<option value="cn" selected="selected">简体中文</option>
+		<option value="tw" >正體中文</option>
+	</select>
+	</div class="languagemenu">
+	</div id="toplogo">
+<!-- ********* End of Top Menu *********  -->
+
+<div id="content">
+<!-- ********* Start of Content *********  -->
+<div id="leftmenu">
+<div class="menul1"><div class="category">影片</div>
+<ul>
+	<li><a href="mv_visited.php">浏览过</a></li>
+	<li><a href="mv_wanted.php">想要的</a></li>
+	<li><a href="mv_watched.php">已看过</a></li>
+	<li><a href="mv_owned.php">已拥有</a></li>
+	<li><a href="mv_commented.php">讨论过</a></li>
+	<li><a href="mv_rated.php">评论过</a></li>
+</ul>
+<div class="category">喜爱的</div>
+<ul>
+	<li><a href="mv_favdirectors.php">导演</a></li>
+	<li><a href="mv_favmakers.php">制作商</a></li>
+	<li><a href="mv_favlabels.php">发行商</a></li>
+	<li><a href="mv_favstars.php">演员</a></li>
+	<li><a href="mv_favusers.php">用戶</a></li>
+</ul>
+<div class="category">讯息</div>
+<ul>
+	<li><a href="pm_send.php">发送</a></li>
+	<li><a href="pm_inbox.php">收件夹</a></li>
+	<li><a href="pm_outbox.php">寄件夹</a></li>
+</ul>
+<div class="category">设定</div>
+<ul>
+	<li><a href="myac_blacklist.php">黑名单</a></li>
+	<li><a href="myac_editdesc.php">自介</a></li>
+	<li><a href="myac_editemail.php">电邮</a></li>
+	<li><a href="myac_editlocation.php">区域</a></li>
+	<li><a href="myac_editoptions.php">选项</a></li>
+	<li><a href="myac_editpass.php">密码</a></li>
+	<li><a href="myac_editprofile.php">资料</a></li>
+	<li><a href="myac_editsign.php">签名</a></li>
+</ul></div><!-- end of menu -->
+
+<table><tr><td><!-- Begin: Black Label Ads, Generated: 2012-10-06 14:56:32  --
+
+<!-- End: Black Label Ads --></td></tr></table>
+
+</div>
+<div id="rightcolumn">
+	<div class="boxtitle">我拥有的影片: 0</div>
+<br />
+
+
+
+<form method="post" action="mv_owned.php?1797134908" onsubmit="return false;">
+<table class="displaymode"><tr>
+	<td class="left">排序:
+	<select class="sortby">
+		<option value="id" >识别码</option>
+		<option value="saledate" >发行日期</option>
+		<option value="update" >最后更新</option>
+		<option value="added" >加入时间</option>
+	</select>
+	</td>
+	<td class="right"><a href="/cn/mv_owned.php?thumb&mode=&page=1">缩图模式</a></td>
+</tr></table>
+<table class="videotextlist">
+<tr class="header">
+	<td style="width: 20px; padding-left: 0px;"><input type="checkbox" id="cb0" onclick="selectcb();"/></td>
+	<td class="title">标题</td>
+	<td class="datetime">最后更新</td>
+</tr>
+</table></form>
+
+<p style="text-align: center; color: #C0C0C0;"><em>空的列表</em></p>
+</div>
+<script type="text/javascript">
+<!--
+	var pmcounter = 0;
+//-->
+</script>
+<br /><br />
+
+<div id="mask" class="mask"><div class="background"></div><div class="dialog"><h2>载入中...</h2><img src="../img/icn-loader2.gif" class="icn_loading" width="220" height="19"></div></div>
+
+<div class="bottombanner13" id="bottombanner1a" style="display:block; width:730px; height:123px; overflow:hidden; margin: 10px auto 0px auto; position:relative;">
+<script type='text/javascript' src='../js/b3nr_win18_1.js?1796407200'></script></div>
+
+<!-- ********** End of Content ********** -->
+</div>
+
+<div id="sder43f" style="position: relative; padding: 5px; margin: 0px auto 20px auto; background-color:#eeeeee; text-align:center;"><a href="./publictopic.php?id=13483">新的网址取得方法</a></div><div id="bottommenu">
+<a href="about.php">关于</a> | <a href="terms.php">条款</a> | <a href="privacy.php">隐私</a> | <a href="help.php">帮助</a> | <a href="contact.php">联络</a></div id="bottommenu">
+
+<div id="bottomcopyright">
+Copyright &copy; 2012-2026 JAVLibrary.com. All Rights Reserved. All other trademarks and copyrights are the property of their respective holders. The reviews and comments expressed at or through this website are the opinions of the individual author and do not reflect the opinions or views of JAVLibrary. JAVLibrary is not responsible for the accuracy of any of the information supplied here.<br />
+<table style="width:100%; margin:0px auto; border:0px; ">
+<tr>
+	<td style="width: 33%; text-align:left;">页面载入时间: 0.860 秒</td>
+	<td style="width: 34%; text-align:center;">
+	</td>
+	<td style="width: 33%; text-align:right;">
+	<!-- <script type="text/javascript">var sc_project=8499656; var sc_invisible=0; var sc_security="602af793"; var sc_text=2;</script>
+	<script type='text/javascript' src='http://www.statcounter.com/counter/counter.js'></script> -->
+	</td>
+</tr>
+</table>
+
+<div style="width:3px; height:3px; overflow:hidden; text-align:right;">
+</div><!-- end of trackers -->
+
+<script type='text/javascript' src='../js/advertisement.js?1796407200'></script><noscript><div class="javascript"><script type='text/javascript'><!-- /* example code, remember to change client id  
+
+
+
+
+<script type="text/javascript">google_ad_client = "pub-1017889699821103"; GS_googleAddAdSenseService("ca-pub-9182336129158669");</script>
+
+<iframe border=0 frameborder=0 marginheight=0 marginwidth=0 width=476 height=68 scrolling=no allowtransparency=true src=http://adserver.juicyads.com/adshow.php?adzone=145954></iframe>
+
+<script type="text/javascript" src="http://syndication.exoclick.com/ads.php?type=160x600&cat=99&idzone=435254&idsite=164915&login=spwqzabs"></script> */
+--></script>
+</div><div class="noscript">你所使用的浏览器不支援<strong>JavaScript</strong>或是并没有将<strong>JavaScript</strong>打开。所以本网站目前无法正常运作，并有可能对你造成伤害。为了保险起见，请换一个浏览器，或是将<strong>JavaScript</strong>支援打开。</div></noscript>
+
+
+
+
+</div id="bottomcopyright">
+
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"23e2453bb0584a87977c990297539e3d","r":1,"spa":2}' crossorigin="anonymous"></script>
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6921baf4f24ed30',t:'MTc5NzEzNDkxMQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6921baf4f24ed30',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</html>

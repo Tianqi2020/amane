@@ -12,16 +12,25 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  cancelLoginWindowMutation,
   getConfigQueryKey,
+  getLoginWindowOptions,
+  getLoginWindowQueryKey,
   importSiteCookiesMutation,
   listCookiesOptions,
   listCookiesQueryKey,
+  startLoginWindowMutation,
   testSiteLoginMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { CookieImportResponse, CookieItemResponse, CookieStatus } from "@/client/types.gen";
+import type {
+  CookieImportResponse,
+  CookieItemResponse,
+  CookieStatus,
+  LoginWindowResponse,
+} from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 
 const STATUS_COLOR: Record<CookieStatus, string> = {
@@ -108,6 +117,71 @@ export function SiteCookiePanel({ site }: { site: string }) {
     }
   })();
 
+  // 登录窗口: 只有声明了登录表单的站才有. 账号密码在上面的站点设置里填 (x-secret 字段, 不回显), 这里只管开窗与状态.
+  const hasLoginForm = list?.has_login_form === true;
+  const loginKey = getLoginWindowQueryKey({ path: { site } });
+  const { data: login } = useQuery({
+    ...getLoginWindowOptions({ path: { site } }),
+    enabled: hasLoginForm,
+    refetchInterval: (query) => (query.state.data?.state === "running" ? 2000 : false),
+  });
+  const loginState = login?.state;
+  const previousLoginState = useRef(loginState);
+  useEffect(() => {
+    // 窗口登录成功后 cookie 已存进设置: 刷新 cookie 列表与设置
+    if (previousLoginState.current === "running" && loginState === "succeeded") {
+      void queryClient.invalidateQueries({ queryKey: listCookiesQueryKey({ path: { site } }) });
+      void queryClient.invalidateQueries({ queryKey: getConfigQueryKey() });
+    }
+    previousLoginState.current = loginState;
+  }, [loginState, queryClient, site]);
+
+  const onLoginResponse = (response: LoginWindowResponse) =>
+    queryClient.setQueryData(loginKey, response);
+  const startLoginMutation = useMutation({
+    ...startLoginWindowMutation(),
+    onSuccess: onLoginResponse,
+    onError: (err) => {
+      const message = extractErrorMessage(err, t("siteCookie.login.startFailed"));
+      const known = message.includes("missing_credentials")
+        ? t("siteCookie.login.missingCredentials")
+        : message.includes("account_suspended")
+          ? t("siteCookie.login.suspended")
+          : message;
+      notifications.show({ message: known, color: "red" });
+    },
+  });
+  const cancelLoginMutation = useMutation({
+    ...cancelLoginWindowMutation(),
+    onSuccess: onLoginResponse,
+  });
+  const loginSummary = (() => {
+    switch (login?.state) {
+      case "running":
+        return { color: "blue", text: t("siteCookie.login.running") };
+      case "succeeded":
+        return {
+          color: "teal",
+          text: t("siteCookie.login.succeeded", { names: (login.cookie_names ?? []).join(", ") }),
+        };
+      case "timeout":
+        return { color: "yellow", text: t("siteCookie.login.timeout") };
+      case "cancelled":
+        return { color: "gray", text: t("siteCookie.login.cancelled") };
+      case "failed": {
+        const reason = login.reason ?? "";
+        return {
+          color: "red",
+          text: t("siteCookie.login.failed", {
+            reason: t(`siteCookie.login.reason.${reason}`, { defaultValue: reason }),
+          }),
+        };
+      }
+      default:
+        return null;
+    }
+  })();
+
   const submit = () => importMutation.mutate({ path: { site }, body: { text, mode } });
 
   return (
@@ -157,6 +231,39 @@ export function SiteCookiePanel({ site }: { site: string }) {
         <Alert color="yellow" variant="light">
           {t("siteCookie.expiring", { names: expiring.map((item) => item.name).join(", ") })}
         </Alert>
+      )}
+      {hasLoginForm && (
+        <Stack gap={4} data-testid={`site-login-${site}`}>
+          <Group justify="space-between">
+            <Text size="xs" c="dimmed" style={{ flex: 1 }}>
+              {t("siteCookie.login.hint")}
+            </Text>
+            {login?.state === "running" ? (
+              <Button
+                size="xs"
+                variant="default"
+                loading={cancelLoginMutation.isPending}
+                onClick={() => cancelLoginMutation.mutate({ path: { site } })}
+              >
+                {t("siteCookie.login.cancel")}
+              </Button>
+            ) : (
+              <Button
+                size="xs"
+                variant="light"
+                loading={startLoginMutation.isPending}
+                onClick={() => startLoginMutation.mutate({ path: { site } })}
+              >
+                {t("siteCookie.login.button")}
+              </Button>
+            )}
+          </Group>
+          {loginSummary != null && (
+            <Alert color={loginSummary.color} variant="light">
+              {loginSummary.text}
+            </Alert>
+          )}
+        </Stack>
       )}
       {testSummary != null && (
         <Alert color={testSummary.color} variant="light">

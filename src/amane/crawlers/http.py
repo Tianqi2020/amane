@@ -2,7 +2,7 @@
 
 ``get_html`` 是浏览器渲染的唯一入口: ``use_browser=auto`` 先直连, 首次命中 Cloudflare 挑战后该来源改用
 浏览器并保持; ``always`` 一律渲染; ``off`` 一律直连. 判定集中在 ``RenderPolicy``, 派生视图共享已切换的
-scope. 表单 POST 用 ``post_html``, 浏览器渲染只提供 GET, 因此该路径一律直连.
+scope. 表单 POST 用 ``post_html``, 浏览器渲染只提供 GET, 因此该路径一律直连; 站点前有 Cloudflare 的表单 POST 用 ``post_form_via_solver`` (只经 solver).
 ``get_json`` / ``get_bytes`` / ``download`` 永远直连, 不走 HTML 拦截启发式.
 
 ``for_source`` 派生的视图带该来源的默认 cookie (``SiteConfig.cookie``): 视图上所有携带 cookie 的请求
@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 
     from ..config import SiteConfig
     from ..enums import BrowserBackendName
-    from ..net.browser import BrowserClient
+    from ..net.browser import BrowserClient, FormPostResult
     from ..net.http import WebClient
 
 logger = structlog.get_logger()
@@ -638,6 +638,35 @@ class HttpClient:
             _drop_captured_since(mark)
             raise SourceError(reason, detail=url)
         return text
+
+    async def post_form_via_solver(
+        self,
+        url: str,
+        *,
+        data: Mapping[str, str],
+        cookies: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> FormPostResult:
+        """表单 POST 经 solver 发出 (站点前有 Cloudflare, 直连 POST 会 403; ``post_html`` 只管直连).
+
+        与渲染同一套名额与限速: 占本站并发名额、取限速许可 (同时计入请求预算, 预算用完或站点被停用时抛 ``SourceError``
+        ``RATE_LIMITED`` / ``ACCOUNT_SUSPENDED``, 不发请求). 没配浏览器通道 / solver 抛 ``SourceError(CRAWLER_UNAVAILABLE)``.
+        返回的是站点自己的状态与正文, 业务判定 (4xx / 登录页) 由调用方做.
+        """
+        if self._browser is None:
+            raise SourceError(
+                FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="browser backend disabled: form POST needs a solver"
+            )
+        async with self._render_slot(url):
+            await self._web.acquire(url)
+            result = await self._browser.post_form(
+                url, data=data, cookies=self._merge_cookies(url, cookies), timeout=timeout, proxy=self._browser_proxy
+            )
+        # 空正文不判 (写接口成功时可能就是空应答); 有正文先过一遍拦截页判定 (挑战页 / 封禁 / 登录页等).
+        reason = classify_block(result.body) if result.body else None
+        if reason is not None:
+            raise SourceError(reason, detail=url)
+        return result
 
     async def get_json(
         self,
