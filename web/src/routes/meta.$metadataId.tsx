@@ -564,7 +564,9 @@ function TitleDetailPage() {
               leftSection={<IconRefresh size={16} />}
               loading={scrapeMutation.isPending}
               menuLabel={t("common:actions.scrapeMore")}
-              onClick={() => scrapeMutation.mutate({ body: { type: "scrape", number: item.number } })}
+              onClick={() =>
+                scrapeMutation.mutate({ body: { type: "scrape", number: item.number } })
+              }
               items={[
                 {
                   key: "force",
