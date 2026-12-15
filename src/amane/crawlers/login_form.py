@@ -21,6 +21,11 @@ class LoginForm:
     """「记住我」复选框; 没有则不勾."""
     submit_selector: str | None = None
     """登录按钮; 没有则只填写不点击 (由用户自己点)."""
+    human_check_selector: str | None = None
+    """登录表单里要用户自己完成的验证项 (如 javlibrary 的「视觉验证」下拉框: 按图选物件).
+
+    页面上有它时只填账号密码、把焦点移到它上面, 不点登录按钮: 空着点站点会弹错误提示, 用户得先关掉提示再选.
+    选好后由用户自己点登录."""
     success_cookie_names: tuple[str, ...] = ()
     """登录成功后站点一定会设的 cookie (如 javlibrary 的 ``userid`` / ``session``).
 
