@@ -411,7 +411,7 @@ export function PlaybackPanel({
   const createComment = useMutation({
     ...createCommentMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("detail.playbackCommentPosted"), color: "blue" });
+      notifications.show({ message: t("detail.playbackCommentPosted"), color: "teal" });
       void queryClient.invalidateQueries({
         queryKey: getMetadataQueryKey({ path: { metadata_id: metadataId } }),
       });

@@ -125,7 +125,7 @@ function SettingsPage() {
     const id = `settings-saved-hint-${seq}`;
     notifications.show({
       id,
-      color: "blue",
+      color: "teal",
       autoClose: 20000,
       message: (
         <Stack gap={4}>

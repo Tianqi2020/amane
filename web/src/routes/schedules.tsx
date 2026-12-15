@@ -60,7 +60,7 @@ function SchedulesPage() {
   const createMutation = useMutation({
     ...createScheduleMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.scheduleCreated"), color: "blue" });
+      notifications.show({ message: t("common:toast.scheduleCreated"), color: "teal" });
       setCreateOpen(false);
       invalidate();
     },
@@ -73,7 +73,7 @@ function SchedulesPage() {
   const updateMutation = useMutation({
     ...updateScheduleMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.scheduleUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.scheduleUpdated"), color: "teal" });
       setEditing(null);
       invalidate();
     },
@@ -87,7 +87,7 @@ function SchedulesPage() {
   const deleteMutation = useMutation({
     ...deleteScheduleMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.scheduleDeleted"), color: "blue" });
+      notifications.show({ message: t("common:toast.scheduleDeleted"), color: "teal" });
       invalidate();
     },
     onError: (err) =>

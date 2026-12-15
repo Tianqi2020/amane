@@ -110,7 +110,7 @@ function SavedQueryDataPage() {
   const updateMutation = useMutation({
     ...updateSavedQueryMutation(),
     onSuccess: () => {
-      notifications.show({ color: "blue", message: t("updatedToast") });
+      notifications.show({ color: "teal", message: t("updatedToast") });
       setEditOpen(false);
       invalidateQueries();
     },
@@ -119,7 +119,7 @@ function SavedQueryDataPage() {
   const persistMutation = useMutation({
     ...batchSavedQueriesMutation(),
     onSuccess: () => {
-      notifications.show({ color: "blue", message: t("persistedToast") });
+      notifications.show({ color: "teal", message: t("persistedToast") });
       invalidateQueries();
     },
     onError: showError,
@@ -134,7 +134,7 @@ function SavedQueryDataPage() {
         });
       } else {
         notifications.show({
-          color: "blue",
+          color: "teal",
           message: t("deletedToast", { count: result.affected }),
         });
       }

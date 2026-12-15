@@ -101,7 +101,7 @@ function LibrariesPage() {
   const createMutation = useMutation({
     ...createLibraryMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.watchPathAdded"), color: "blue" });
+      notifications.show({ message: t("common:toast.watchPathAdded"), color: "teal" });
       setCreateOpen(false);
       setCreateForm(blankForm());
       invalidate();
@@ -115,7 +115,7 @@ function LibrariesPage() {
   const updateMutation = useMutation({
     ...updateLibraryMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.watchPathUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.watchPathUpdated"), color: "teal" });
       setEditing(null);
       invalidate();
     },

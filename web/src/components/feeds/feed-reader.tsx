@@ -374,7 +374,7 @@ export function FeedReader({
               missing: result.missing,
             })
           : t("batchActionResult", { affected: result.affected });
-      notifications.show({ message, color: "blue" });
+      notifications.show({ message, color: "teal" });
       clear();
       invalidate();
     },
@@ -400,7 +400,7 @@ export function FeedReader({
               missing: result.missing,
             })
           : t("batchActionResult", { affected: result.affected });
-      notifications.show({ message, color: "blue" });
+      notifications.show({ message, color: "teal" });
       clear();
     },
     onError: (error) => {
@@ -427,7 +427,7 @@ export function FeedReader({
           skipped: result.skipped,
           missing: result.missing,
         }),
-        color: "blue",
+        color: "teal",
       });
       clear();
       invalidate();
