@@ -24,6 +24,7 @@
     "scrapeNormalDesc": "不重新获取已缓存数据",
     "scrapeForce": "强制刮削",
     "scrapeForceDesc": "重新获取全部来源(覆盖缓存)",
+    "scrapeMore": "更多刮削方式",
     "moveUp": "上移",
     "moveDown": "下移",
     "previous": "上一个",

@@ -24,6 +24,7 @@
     "scrapeNormalDesc": "Do not re-fetch cached data",
     "scrapeForce": "Force Scrape",
     "scrapeForceDesc": "Re-fetch all sources (overwrite cache)",
+    "scrapeMore": "More scrape options",
     "moveUp": "Move up",
     "moveDown": "Move down",
     "previous": "Previous",
