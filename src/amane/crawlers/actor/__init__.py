@@ -9,7 +9,9 @@ from .registry import actor_registry
 from .site_coverage import filter_sites_for_gender, site_allows_actor_gender
 from .sites import (
     AvbaseActorCrawler,
+    AvWikiPerfectActorCrawler,  # (fork) avwiki_perfect
     GFriendsActorCrawler,
+    JavDatabaseActorCrawler,  # (fork) javdatabase
     JavDBActorCrawler,
     MinnanoActorCrawler,
     SougouWikiActorCrawler,
@@ -26,14 +28,18 @@ actor_registry.register(ThePornDBActorCrawler)
 actor_registry.register(AvbaseActorCrawler)
 # 只提供名字, 排在最后, 不抢其它站的档案字段.
 actor_registry.register(SougouWikiActorCrawler)
+actor_registry.register(JavDatabaseActorCrawler)  # (fork) javdatabase (现有来源之后, 只填空)
+actor_registry.register(AvWikiPerfectActorCrawler)  # (fork) avwiki_perfect (现有来源之后, 只填空)
 
 __all__ = [
     "ActorCrawler",
     "ActorFetcher",
     "ActorMetadata",
+    "AvWikiPerfectActorCrawler",  # (fork) avwiki_perfect
     "AvbaseActorCrawler",
     "GFriendsActorCrawler",
     "JavDBActorCrawler",
+    "JavDatabaseActorCrawler",  # (fork) javdatabase
     "MinnanoActorCrawler",
     "SougouWikiActorCrawler",
     "ThePornDBActorCrawler",
