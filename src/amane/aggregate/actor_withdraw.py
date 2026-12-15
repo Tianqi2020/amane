@@ -100,6 +100,19 @@ def _fallback(
     return None, None
 
 
+def _same_value(old: object, page: object) -> bool:
+    """库里现值与这一页快照里的值是否一致 (性别枚举按取值比, 字符串去首尾空白, 数字按数值)."""
+    if isinstance(old, ActorGender):
+        old = old.value
+    if isinstance(page, ActorGender):
+        page = page.value
+    if old is None or page is None or old == "" or page == "":
+        return False
+    if isinstance(old, str) and isinstance(page, str):
+        return old.strip() == page.strip()
+    return str(old) == str(page)
+
+
 def _page_keys(meta: ActorMetadata) -> set[str]:
     return {identity_key(n) for n in (meta.name, *meta.aliases) if n}
 
@@ -148,7 +161,7 @@ def plan_withdrawal(
     ``display_shared``: 展示名是多人共用的短名 (``alias_is_shared``), HELD / UNCHECKED 的站要它为真才撤.
     ``snapshots``: 站点结果 (本次结果盖在库里存的快照上), 用来认别名出自哪些站.
     ``kept``: 本次被采用的站点结果, 字段回退到其中第一个给值的; 没有就清空 (性别例外: 保留原值, 只撤来源记录).
-    ``values``: 演员当前的字段值 (只用来记原值与跳过已是目标值的项).
+    ``values``: 演员当前的字段值 (记原值; 只有等于该站本次判定页面的快照值时才撤, 值对不上说明不是这一页写的).
     """
     plan = WithdrawPlan()
     if not untrusted:
@@ -175,11 +188,14 @@ def plan_withdrawal(
         site = field_sources.get(fname)
         if site is None or site not in bad:
             continue
+        old = values.get(fname)
+        page = snapshots.get(site)
+        if page is None or not _same_value(old, getattr(page, fname, None)):
+            continue  # 现值不是这一页给的 (例如来自该站以前的另一个页面, 判定针对的是现在这一页): 不撤
         if ActorField(fname) in locked:
             plan.skipped_locked.append(fname)
             continue
         value, new_site = _fallback(fname, kept, order)
-        old = values.get(fname)
         if fname == "gender" and value is None:
             # 性别决定哪些站能查 (见 ``crawlers.actor.filter_sites_for_gender``), 没有可信来源给值时保留原值、只撤来源记录.
             value = old.value if isinstance(old, ActorGender) else ActorGender.UNKNOWN.value

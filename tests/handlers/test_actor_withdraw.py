@@ -80,6 +80,12 @@ def _plan(**kw: object):
             id="页面与可信站除展示名外还有共同名字 (多半就是同一个人): held 的内容一条都不撤",
         ),
         pytest.param({"aliases": ["アンナ"]}, [], ["birthday"], id="展示名本身不当别名撤"),
+        pytest.param(
+            {"untrusted": {"minnano": "suspect"}, "values": {"birthday": "1990-02-02", "height": 150}},
+            ["桃谷りり"],
+            [],
+            id="suspect 但库里值与这一页快照对不上 (来自该站以前的另一页): 字段保留",
+        ),
     ],
 )
 def test_plan_withdrawal(kw: dict[str, object], aliases: list[str], fields: list[str]) -> None:
@@ -107,7 +113,11 @@ def test_plan_falls_back_to_trusted_site_or_clears() -> None:
     assert (item.new_value, item.new_site) == ("2001-02-03", "gfriends")
     (item,) = _plan().fields
     assert (item.new_value, item.new_site) == (None, None)
-    gender = _plan(field_sources={"gender": "minnano"}, values={"gender": ActorGender.FEMALE})
+    gender = _plan(
+        field_sources={"gender": "minnano"},
+        values={"gender": ActorGender.FEMALE},
+        snapshots={"minnano": ActorMetadata(name="桃谷りり", gender=ActorGender.FEMALE)},
+    )
     assert [(f.field, f.new_value) for f in gender.fields] == [("gender", "female")]
 
 

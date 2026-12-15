@@ -2289,7 +2289,10 @@ function TranslationFailedAlert({
 /** 兜底来源请求失败 (出错 / 超时; 查无此片不算): 列出站与原因, 提示可在来源追溯的站点缺口里补抓 (站点恢复后也会自动补抓). */
 function RescueFailedAlert({ report }: { report: RescueSiteReport[] }) {
   const { t } = useTranslation("tasks");
-  const failed = report.filter((item) => item.status === "failed" || item.status === "timeout");
+  // 只统计有失败原因的: 没有原因的 failed / timeout 后端按「查无此片」处理, 不提示.
+  const failed = report.filter(
+    (item) => (item.status === "failed" || item.status === "timeout") && Boolean(item.reason),
+  );
   if (failed.length === 0) return null;
   return (
     <Alert
