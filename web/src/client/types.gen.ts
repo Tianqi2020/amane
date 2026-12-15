@@ -14185,6 +14185,14 @@ export type SeriesWorkItem = {
      */
     cover_url: string | null;
     /**
+     * Metadata Id
+     */
+    metadata_id: number | null;
+    /**
+     * Library Cover Url
+     */
+    library_cover_url: string | null;
+    /**
      * Image Status
      */
     image_status: 'cached' | 'not_found' | 'failed' | 'pending';

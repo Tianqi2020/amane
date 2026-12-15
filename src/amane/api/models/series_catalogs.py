@@ -68,6 +68,10 @@ class SeriesWorkItem(BaseModel):
     release: str | None
     cover_url: str | None
     """来源给的封面网址 (下架片可能已换成占位图); 页面优先用 ``cover_local``."""
+    metadata_id: int | None
+    """片库里已有同号影片时它的 id (系列补全页点封面可进影片详情)."""
+    library_cover_url: str | None
+    """片库里那部影片的封面地址 (资源 / 外链地址, 前端按影片封面的方式显示); 有它时页面不用下面的缓存图."""
     image_status: SeriesImageStatus
     cover_local: str | None
     """缓存到本地的封面 (本接口下的 ``/images/{番号}/{文件名}``); 还没缓存或没找到为 None."""

@@ -25594,6 +25594,28 @@ export const SeriesWorkItemSchema = {
             ],
             title: 'Cover Url'
         },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id'
+        },
+        library_cover_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Cover Url'
+        },
         image_status: {
             type: 'string',
             enum: [
@@ -25652,6 +25674,8 @@ export const SeriesWorkItemSchema = {
         'title',
         'release',
         'cover_url',
+        'metadata_id',
+        'library_cover_url',
         'image_status',
         'cover_local',
         'still_urls',
