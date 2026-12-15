@@ -305,8 +305,9 @@ export function SeriesSubscriptionsTab() {
                         {item.series.map((series) => (
                           <Link
                             key={series.id}
-                            to="/catalog/$kind/$facetId"
-                            params={{ kind: "series", facetId: String(series.id) }}
+                            to="/series-gaps/$facetId"
+                            params={{ facetId: String(series.id) }}
+                            search={{ tab: "subscriptions" }}
                             style={{ textDecoration: "none" }}
                           >
                             <Anchor component="span" size="sm">
