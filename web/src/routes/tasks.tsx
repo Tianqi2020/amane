@@ -8,6 +8,7 @@ import {
   Drawer,
   Group,
   Menu,
+  MultiSelect,
   Paper,
   ScrollArea,
   SegmentedControl,
@@ -148,29 +149,29 @@ function StatusFilterChips({
   );
 }
 
-/** 类型筛选按钮: 宽屏在页内成行, 窄屏移入筛选抽屉. */
-function TypeFilterChips({
+/** 类型筛选: 一个可搜索的多选框 (类型有三十多种, 摊成按钮会占满半屏, 与「按请求」视图的单行筛选不一致). */
+function TypeFilterSelect({
   selected,
-  onToggle,
+  onChange,
 }: {
   selected: readonly TaskType[];
-  onToggle: (type: TaskType) => void;
+  onChange: (types: TaskType[]) => void;
 }) {
   const { t } = useTranslation("tasks");
   return (
-    <>
-      {TASK_TYPES.map((type) => (
-        <Button
-          key={type}
-          size="xs"
-          variant={selected.includes(type) ? "filled" : "light"}
-          color="grape"
-          onClick={() => onToggle(type)}
-        >
-          {t(`filters.${type}`)}
-        </Button>
-      ))}
-    </>
+    <MultiSelect
+      size="xs"
+      w={260}
+      searchable
+      clearable
+      aria-label={t("submit.typeLabel")}
+      placeholder={selected.length ? undefined : t("submit.typeLabel")}
+      data={TASK_TYPES.map((type) => ({ value: type, label: t(`filters.${type}`) }))}
+      value={[...selected]}
+      onChange={(values) =>
+        onChange(values.flatMap((v) => TASK_TYPES.filter((type) => type === v)))
+      }
+    />
   );
 }
 
@@ -395,9 +396,7 @@ function TasksPage() {
     });
   }
 
-  function toggleType(type: TaskType) {
-    const current = search.type ?? [];
-    const next = current.includes(type) ? current.filter((tt) => tt !== type) : [...current, type];
+  function setTypes(next: TaskType[]) {
     void navigate({
       search: (prev) => ({ ...prev, type: next.length ? next : undefined, page: 1 }),
     });
@@ -558,7 +557,7 @@ function TasksPage() {
       ) : null}
     </>
   );
-  const typeChips = <TypeFilterChips selected={search.type ?? []} onToggle={toggleType} />;
+  const typeFilter = <TypeFilterSelect selected={search.type ?? []} onChange={setTypes} />;
 
   const batchActionButtons = (
     <Group gap="xs">
@@ -792,23 +791,6 @@ function TasksPage() {
             </Group>
           </Group>
 
-          {view === "tasks" && (
-            <>
-              <Group gap="xs" wrap="wrap" style={{ flexShrink: 0 }}>
-                {statusChips}
-              </Group>
-              <Group align="flex-end" justify="space-between" wrap="wrap" style={{ flexShrink: 0 }}>
-                <Group gap="xs" wrap="wrap">
-                  {typeChips}
-                </Group>
-                <PageSizeSelect
-                  sizeKey="tasks"
-                  onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
-                />
-              </Group>
-            </>
-          )}
-
           <Box style={{ flexShrink: 0 }}>
             <Collapse expanded={batchOpen}>{renderBatchPanel(true)}</Collapse>
           </Box>
@@ -829,6 +811,20 @@ function TasksPage() {
         ]}
         style={{ flexShrink: 0, alignSelf: "flex-start" }}
       />
+
+      {!narrow && view === "tasks" && (
+        // 与「按请求」视图的工具行同一种排法: 筛选在左, 每页条数在右, 一行放下.
+        <Group justify="space-between" align="center" wrap="wrap" style={{ flexShrink: 0 }}>
+          <Group gap="xs" wrap="wrap">
+            {statusChips}
+            {typeFilter}
+          </Group>
+          <PageSizeSelect
+            sizeKey="tasks"
+            onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
+          />
+        </Group>
+      )}
 
       {view === "groups" ? (
         <TaskGroupPanel />
@@ -914,9 +910,7 @@ function TasksPage() {
                 <Text size="sm" fw={600}>
                   {t("submit.typeLabel")}
                 </Text>
-                <Group gap="xs" wrap="wrap">
-                  {typeChips}
-                </Group>
+                {typeFilter}
               </Stack>
               <PageSizeSelect
                 sizeKey="tasks"
