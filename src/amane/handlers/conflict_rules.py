@@ -17,8 +17,9 @@
   (名字、括号旧名、演员别名表认作同一人都算) 才进比对. 只有两种情形不筛掉:
   - 网上没有任何站给出演员名单 (或合并名单为空): 旧 NFO 的名单照旧采用, 但在字段说明里标 ``legacy_actors_no_site_list`` (低把握);
   - 旧 NFO 的人与网上名单一个都对不上: 多半不是同一部片, 留给身份核对, 不在这里改名单.
-  其余的 (有站给了名单、名单里却没有这个人; 哪怕某一站单独给过, 合并时没被采用) 按 ``LEGACY_ONLY_ACTOR_POLICY`` 处理, 默认 ``drop`` 去掉
-  (用户 2026-12-15 定; 留记录, 采纳过的人保留; 没有官方名单时同一口径: 需另一个独立站点组佐证), ``pending`` 名单不动、转人工待审 (可选).
+  其余的 (有站给了名单、名单里却没有这个人; 哪怕某一站单独给过, 合并时没被采用) 按 ``LEGACY_ONLY_ACTOR_POLICY`` 处理:
+  这部片有官方名单 (``actor_merge.has_official_list``) 时用 ``LEGACY_ONLY_ACTOR_POLICY_OFFICIAL`` = ``drop`` 去掉 (用户 2026-12-15 定; 留记录, 采纳过的人保留;
+  旧 NFO 不是独立来源, 要另一个独立站点组佐证才留); 没有官方名单、只有聚合站给了名单时用 ``LEGACY_ONLY_ACTOR_POLICY`` = ``pending`` 名单不动、转人工待审.
 
 规则裁决带 ``Ruling.rule = True``: 状态为「自动裁决」、不记把握度, 理由以 ``AUTO_RULE_PREFIX`` 开头写明依据.
 保留 NFO 只保留名单, 不会把网上的名字加进来, 所以「只收女演员」不受影响.
@@ -30,7 +31,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces, site_group
+from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces, has_official_list, site_group
 from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
 from ..aggregate.rescue import CostarReason, CostarStatus
 from ..aggregate.unmask import has_word_mask
@@ -274,17 +275,21 @@ class LegacyActorPolicy(StrEnum):
     """名单不动, 判定行转待审 (期间沿用旧 NFO)."""
 
 
-LEGACY_ONLY_ACTOR_POLICY = LegacyActorPolicy.DROP
-"""网上有演员名单、旧 NFO 里却有名单上没有的人时怎么办. 用户 2026-12-15 定: 去掉 (``DROP``), 留记录 (``NOTE_DROPPED`` 与判定行证据 / 理由).
-旧 NFO 多半是 MDCx 从 javbus、javdb 抄来的, 不算独立来源: 官方名单 (dmm / r18dev 一组, 或片商官网) 没有的人, 只有旧 NFO 与某一个非官方站
-列着, 不够 (REAL-923: dmm、r18dev、avbase、avwiki、javlibrary 都只列 木下ひまり, javbus 与旧 NFO 多一个 那々未); 要留, 得有另一个独立站点组
-(不含官方组、不含旧 NFO) 也写过, 即 ``WRITTEN_PROTECT_MIN_GROUPS`` 的原始写法保护. 没有官方名单、只有别的站给了名单时同一口径: 旧 NFO 独有的人要
-另一个独立站点组佐证, 否则去掉. 用户在共演待审里采纳过的人 (``adopted``) 照旧保留. ``PENDING`` (名单不动、转待审) 保留作可选策略, 默认不用.
-已知限制: 旧 NFO 名单整份都错、而身份核对又判成同一部片时, 这里只对「有交集」的名单起作用."""
+LEGACY_ONLY_ACTOR_POLICY_OFFICIAL = LegacyActorPolicy.DROP
+"""有官方名单 (dmm / r18dev 一组, 或片商官网, ``actor_merge.OFFICIAL_ACTOR_SITES``) 时, 旧 NFO 里有、名单上没有的人怎么办. 用户 2026-12-15 定: 去掉
+(``DROP``), 留记录 (``NOTE_DROPPED`` 与判定行证据 / 理由). 旧 NFO 多半是 MDCx 从 javbus、javdb 抄来的, 不算独立来源: 官方名单没有的人, 只有旧 NFO
+与某一个非官方站列着不够 (REAL-923: dmm、r18dev、avbase、avwiki、javlibrary 都只列 木下ひまり, javbus 与旧 NFO 多一个 那々未); 要留, 得有另一个
+独立站点组 (不含官方组、不含旧 NFO) 也写过, 即 ``WRITTEN_PROTECT_MIN_GROUPS`` 的原始写法保护. 用户在共演待审里采纳过的人 (``adopted``) 照旧保留."""
+
+LEGACY_ONLY_ACTOR_POLICY = LegacyActorPolicy.PENDING
+"""没有官方名单、只有聚合站 (javbus、javlibrary 等) 给了名单时的处理, 用户的规则只针对有官方名单的片, 这里保持原来的 ``PENDING``: 名单不动、
+转人工待审 (期间沿用旧 NFO), 不会误删; 要改成 ``DROP`` 由用户另定 (开发库只读估算会涉及 11 部). 已知限制: 旧 NFO 名单整份都错、而身份核对又判成同一部片时,
+这里只对「有交集」的名单起作用."""
+
 
 WRITTEN_PROTECT_MIN_GROUPS = 2
 """旧 NFO 的名字被多少个站点组的原始名单写过就不进筛选 (原始写法保护). 默认 2: 旧 NFO 多半是 MDCx 从 javbus、javdb 刮来的,
-只有一个站点组写过的人, 加上旧 NFO 也算不上两个独立来源, 仍进筛选 (默认去掉); dmm 与 r18dev 算一组.
+只有一个站点组写过的人, 加上旧 NFO 也算不上两个独立来源, 仍进筛选 (有官方名单时去掉, 否则转待审); dmm 与 r18dev 算一组.
 改成 1 则任何一个站写过都不筛."""
 
 NOTE_NO_SITE_LIST = "legacy_actors_no_site_list"
@@ -392,12 +397,12 @@ async def screen_legacy_actors(
     ``force`` 关掉「旧 NFO 的人与网上名单一个都对不上就不筛」: 大模型已经把两边并起来 (``UNION``) 时, 并进来的人必须过筛.
     ``adopted`` 是用户在共演待审里采纳过的名字: 人工已经定了要他, 不转待审、不去掉 (也不因此改变「对不上就不筛」的判断).
     """
-    policy = policy or LEGACY_ONLY_ACTOR_POLICY
     names = [n for n in nfo_names if n.strip()]
     if not names:
         return LegacyActorScreen(kept=[])
     original = list(names)
     written = written_lists if written_lists is not None else site_lists
+    policy = policy or (LEGACY_ONLY_ACTOR_POLICY_OFFICIAL if has_official_list(written) else LEGACY_ONLY_ACTOR_POLICY)
     if not online_names or not any(written.values()):
         return LegacyActorScreen(kept=names, original=original, no_site_list=True)
     matcher = await _identity_matcher(ctx, names, online_names, written)
@@ -526,7 +531,7 @@ async def tidy_actor_decision(
     - **只收女演员**: 旧 NFO 里有男性证据的人不进名单 (``ctx.actor_males`` 与各站快照标的性别);
     - **去重**: 取 ``UNION`` 时, 旧 NFO 里与网上名单某人是同一人 (演员库实体、别名、括号旧名) 的另一种写法不并进来, 只留网上的写法
       (网上的名单已按显示名规则归一, 并集本来就把网上的排在前面);
-    - **并进来的人要过「写过」筛选**: 取 ``UNION`` 时旧 NFO 独有、写过的站点组不足的人, 按 ``LEGACY_ONLY_ACTOR_POLICY`` 转待审或去掉,
+    - **并进来的人要过「写过」筛选**: 取 ``UNION`` 时旧 NFO 独有、写过的站点组不足的人, 按 ``LEGACY_ONLY_ACTOR_POLICY_OFFICIAL`` (有官方名单) / ``LEGACY_ONLY_ACTOR_POLICY`` 转待审或去掉,
       与兜底规则那条路一致 (不管旧 NFO 与网上名单有没有交集).
     ``adopted`` 是用户在共演待审里采纳过的名字 (``approved_costar_names``): 采纳 = 他是另一个人、要补进名单, 所以这些人不算疑似、
     不按强证据去重, 也不过「写过」筛选, 直接并进名单 (撤回的那一侧由共演记录挡住, 不在这里).
