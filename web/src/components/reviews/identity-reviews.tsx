@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listIdentityReviewsOptions,
@@ -67,8 +68,8 @@ function show(value: IdentityDifference["nfo"]): string {
 export function IdentityReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<IdentityReviewStatus>("pending");
-  const [page, setPage] = useState(1);
+  const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
+  const [page, setPage] = useUrlPage();
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const retry = useReviewRetry();
 
@@ -141,7 +142,6 @@ export function IdentityReviews() {
           getLabel={(s) => t(STATUS_I18N_KEY[s])}
           onChange={(next) => {
             setStatus(next);
-            setPage(1);
             setSelected(new Set());
           }}
         />

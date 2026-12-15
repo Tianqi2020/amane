@@ -55,6 +55,7 @@ import {
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 
 const TABS = [
   "nfo",
@@ -74,6 +75,10 @@ const nfoReviewsSearchSchema = z.object({
   focus: z.coerce.number().int().optional().catch(undefined),
   /** 只看这部片的审核条目 (影片 id): 待审多、目标条目不在第一页时用它定位; 审核页上可点掉. */
   film: z.coerce.number().int().optional().catch(undefined),
+  /** (fork) 各审核标签页的状态 / 子视图与页码 (默认值不写进地址; 见 lib/url-state.ts). */
+  status: z.string().optional().catch(undefined),
+  view: z.string().optional().catch(undefined),
+  page: z.coerce.number().int().min(1).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/nfo-reviews")({
@@ -404,8 +409,8 @@ function NfoReviewsPage() {
 function NfoConflicts({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<NfoReviewStatus>("pending");
-  const [page, setPage] = useState(1);
+  const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
+  const [page, setPage] = useUrlPage();
   const [customTarget, setCustomTarget] = useState<NfoReviewItem | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const retry = useReviewRetry();
@@ -483,7 +488,6 @@ function NfoConflicts({ film }: { film?: number }) {
             getLabel={(s) => t(STATUS_I18N_KEY[s])}
             onChange={(next) => {
               setStatus(next);
-              setPage(1);
               setSelected(new Set());
             }}
           />
