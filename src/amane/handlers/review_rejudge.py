@@ -1,0 +1,76 @@
+"""REVIEW_REJUDGE (fork): 冲突审核「重审」.
+
+按现行规则把一类待审行重新判一遍 (只用库里已存的数据, 不联网、不调大模型、不碰整理). 只经审核页确认预估后提交:
+载荷带用户确认的预估摘要 (``token``), 执行时重算与它不一致就整体作废 (``stale``), 不写任何东西. 判定逐行落库, 写锁内核对行版本,
+改动前后记日志 (``review_rejudge_log``), 可在审核页撤销. 绝不调整理、不排 NFO 同步 (除非用户在确认框里勾了「合并后同步 NFO」).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..observability.recorder import get_task_id
+from ..reviews.rejudge.protocol import RejudgeContext, RejudgeScope
+from .models import ReviewRejudgePayload, ReviewRejudgeResult
+from .protocol import TaskHandler, TaskResult
+
+if TYPE_CHECKING:
+    from ..config import HotSettings
+    from ..db.repository import Repository
+    from .hot_source import HotSource
+
+logger = structlog.get_logger()
+
+__all__ = ["ReviewRejudgeHandler", "ReviewRejudgePayload", "ReviewRejudgeResult"]
+
+
+class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult]):
+    def __init__(self, repo: Repository, hot: HotSettings, hot_source: HotSource | None = None) -> None:
+        super().__init__(payload_t=ReviewRejudgePayload, result_t=ReviewRejudgeResult)
+        self._repo = repo
+        self._hot = hot
+        self._hot_source = hot_source
+
+    async def handle(self, payload: ReviewRejudgePayload) -> TaskResult[ReviewRejudgeResult]:
+        # 重审器会反过来用 handlers 里的判定件 (演员艺名、旧 NFO 重试), 在函数内导入避免包级循环.
+        from ..reviews.rejudge import service
+        from ..reviews.rejudge.registry import build_rejudger
+
+        hot = self._hot_source.hot() if self._hot_source is not None else self._hot
+        rejudger = build_rejudger(payload.kind, self._repo, hot)
+        if rejudger is None:
+            return TaskResult(False, error=f"类别 {payload.kind.value} 暂不支持重审")
+        ctx = RejudgeContext(repo=self._repo, hot=hot, task_id=get_task_id(), sync_nfo=payload.sync_nfo)
+        try:
+            ran = await service.run(
+                rejudger,
+                ctx,
+                RejudgeScope(ids=payload.ids, metadata_ids=payload.metadata_ids),
+                rescrape_needed=payload.rescrape_needed,
+                on_progress=self.report_progress,
+                expect_token=payload.token,
+            )
+        except ValueError as exc:
+            if str(exc) == "预估已过期":
+                return TaskResult(True, result=ReviewRejudgeResult(kind=payload.kind, stale=True))
+            raise
+        logger.info(
+            "review rejudge done",
+            kind=payload.kind.value,
+            counts=ran.counts,
+            applied=ran.applied,
+            skipped_changed=ran.skipped_changed,
+        )
+        return TaskResult(
+            True,
+            result=ReviewRejudgeResult(
+                kind=payload.kind,
+                counts=ran.counts,
+                applied=ran.applied,
+                skipped_changed=ran.skipped_changed,
+                follow_up_task_ids=ran.follow_up_task_ids,
+                log_ids=ran.log_ids[:2000],
+            ),
+        )

@@ -14,7 +14,14 @@ from sqlalchemy import delete as sqla_delete
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import Actor, ActorAlias, ActorCorrection, ActorFieldReview, ActorIdentityRecord
+from ..models import (
+    Actor,
+    ActorAlias,
+    ActorCorrection,
+    ActorFieldReview,
+    ActorIdentityRecord,
+    ActorOverviewTranslation,
+)
 from ..performer_flag_models import ActorPerformerFlag
 from ..repo_types import ActorFieldChange, ActorMergeArchive, ActorSourceArchive, _utcnow
 
@@ -35,6 +42,7 @@ _RELATED: tuple[tuple[str, type[Any]], ...] = (
     ("field_reviews", ActorFieldReview),
     ("corrections", ActorCorrection),
     ("performer_flags", ActorPerformerFlag),
+    ("overview_translations", ActorOverviewTranslation),  # (fork)
 )
 
 

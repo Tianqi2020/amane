@@ -18,6 +18,7 @@ import type {
   UnmaskSpan,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { toneColor } from "@/lib/ui-colors";
@@ -343,6 +344,7 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
           />
         )
       }
+      toolbar={single ? undefined : <RejudgeButton kind="unmask" />}
       empty={items.length === 0 && !isLoading}
       emptyMessage={t("unmask.empty")}
       page={page}

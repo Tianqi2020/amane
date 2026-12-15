@@ -37,7 +37,9 @@ def test_upgrade_creates_both_tables_and_has_single_head(tmp_path: Path) -> None
         "last_error",
         "delete_confirmed",
     } <= ledger_columns
-    assert ScriptDirectory.from_config(cfg).get_heads() == [_TARGET]
+    heads = ScriptDirectory.from_config(cfg).get_heads()  # (fork) 之后又有 fork 迁移: 只要求单 head, 且目标在它的祖先里
+    assert len(heads) == 1
+    assert _TARGET in {r.revision for r in ScriptDirectory.from_config(cfg).iterate_revisions(heads[0], "base")}
     with engine.begin() as conn:
         conn.execute(
             text("INSERT INTO javlibrary_sync_entries (number, updated_at) VALUES ('ABC-001', '2026-01-01 00:00:00')")
