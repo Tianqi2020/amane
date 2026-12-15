@@ -1,9 +1,10 @@
-import { Checkbox, Group, Input, NativeSelect, Text, TextInput } from "@mantine/core";
+import { Group, Input, NativeSelect, Text, TextInput } from "@mantine/core";
 import { IconId, IconUser } from "@tabler/icons-react";
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActorGender, ActorOverviewFilter } from "@/client/types.gen";
 import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
+import { EnumToggle } from "@/components/common/enum-toggle";
 import { TriStateSegment } from "@/components/common/tri-state-segment";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import {
@@ -177,24 +178,16 @@ export function ActorFilterControls({ opened, filters, onChange }: ActorFilterCo
     <BrowseFilterPanel opened={opened}>
       <BrowseFilterSection label={t("actors.filterBasics")} icon={<IconUser size={16} />}>
         <div className={classes.basics}>
-          <Checkbox.Group
-            label={t("browse.person.gender")}
-            size="sm"
-            value={filters.gender}
-            onChange={(values) =>
-              onChange({
-                gender: values.filter((value): value is ActorGender =>
-                  ACTOR_GENDERS.some((gender) => gender === value),
-                ),
-              })
-            }
-          >
-            <Group gap="sm" className={classes.genderOptions}>
-              {ACTOR_GENDERS.map((gender) => (
-                <Checkbox key={gender} value={gender} label={t(GENDER_I18N[gender])} />
-              ))}
-            </Group>
-          </Checkbox.Group>
+          <Input.Wrapper label={t("browse.person.gender")} size="sm">
+            <EnumToggle<ActorGender>
+              multiple
+              ariaLabel={t("browse.person.gender")}
+              options={ACTOR_GENDERS}
+              value={filters.gender}
+              getLabel={(gender) => t(GENDER_I18N[gender])}
+              onChange={(gender) => onChange({ gender })}
+            />
+          </Input.Wrapper>
           <TriStateSegment
             label={t("actors.filterPerson")}
             value={filters.has_person}
