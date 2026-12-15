@@ -2,7 +2,7 @@ import { Badge, Button, Group, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   adoptCostarRecordMutation,
@@ -40,8 +40,8 @@ export function useCostarPendingCount(): number {
 export function CostarReviews({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<(typeof STATUSES)[number]>("pending");
-  const [page, setPage] = useState(1);
+  const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
+  const [page, setPage] = useUrlPage();
 
   const { data, isLoading } = useQuery(
     listCostarRecordsOptions({
@@ -124,7 +124,6 @@ export function CostarReviews({ film }: { film?: number }) {
           getLabel={(s) => t(`costars.status.${s}`)}
           onChange={(next) => {
             setStatus(next);
-            setPage(1);
           }}
         />
       }

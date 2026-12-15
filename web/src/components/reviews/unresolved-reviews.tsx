@@ -16,6 +16,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listUnresolvedOptions,
@@ -244,8 +245,8 @@ const RELEASE_TABS = ["all", "blocked", "released"] as const satisfies readonly 
 export function UnresolvedReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [page, setPage] = useState(1);
-  const [tab, setTab] = useState<ReleaseTab>("all");
+  const [page, setPage] = useUrlPage();
+  const [tab, setTab] = useUrlEnum("view", RELEASE_TABS, "all");
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [note, setNote] = useState("");
   const [confirm, setConfirm] = useState<{ files: number; films: number; held: boolean } | null>(
@@ -347,7 +348,6 @@ export function UnresolvedReviews() {
             getLabel={(v) => t(`unresolved.filter.${v}`)}
             onChange={(next) => {
               setTab(next);
-              setPage(1);
               setSelected(new Set());
             }}
           />

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   getMetadataOptions,
@@ -58,8 +59,8 @@ function folderNameFor(item: SeriesFolderReviewItem): string | null {
 export function SeriesFolderReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<SeriesFolderReviewStatus>("pending");
-  const [page, setPage] = useState(1);
+  const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
+  const [page, setPage] = useUrlPage();
   /** 正在换源的待确认项与它的完整元数据; 非空时打开对比框. */
   const [mergeTarget, setMergeTarget] = useState<{
     item: SeriesFolderReviewItem;
@@ -147,7 +148,6 @@ export function SeriesFolderReviews() {
             getLabel={(s) => t(STATUS_I18N_KEY[s])}
             onChange={(next) => {
               setStatus(next);
-              setPage(1);
             }}
           />
         }
