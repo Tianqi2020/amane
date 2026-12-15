@@ -1,13 +1,14 @@
 """日志保留: 总量以内全留、超过后按天数删、超上限删最旧; 活动任务与当前日志不动; 设置取值改变行为."""
 
 import os
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from amane.config.manager import LoggingConfig, size_bytes
+from amane.config.manager import LoggingConfig, SizeUnit, size_bytes
 from amane.observability import log_retention
 from amane.observability.log_retention import LogEntry, collect, plan
 
@@ -146,6 +147,41 @@ def test_apply_follows_settings(tmp_path: Path, settings: LoggingConfig, removed
     assert outcome.total_after == outcome.total_before - sum(sizes[name] for name in removed)
 
 
+def test_archive_only_launcher_named_batches_are_deletable(tmp_path: Path) -> None:
+    """log_dir 被指到公用目录、里面恰好有个 archive 文件夹时, 不认识的子项只计总量、不删."""
+    _write(tmp_path / "archive" / "20261209-012342" / "app.log", 4 * KB, 30)
+    _write(tmp_path / "archive" / "my-photos" / "a.jpg", 8 * KB, 30)
+    _write(tmp_path / "archive" / "20261209-012342.zip", 2 * KB, 30)
+    _write(tmp_path / "archive" / "notes.txt", 1 * KB, 30)
+    entries, total = collect(tmp_path, active_task_ids=set())
+    assert [e.path.name for e in entries] == ["20261209-012342"]
+    assert total == 15 * KB
+    outcome = log_retention.apply(tmp_path, _settings(), active_task_ids=set(), now=NOW)
+    assert [p.name for p in outcome.removed] == ["20261209-012342"]
+    assert (tmp_path / "archive" / "my-photos" / "a.jpg").exists()
+    assert (tmp_path / "archive" / "20261209-012342.zip").exists()
+    assert (tmp_path / "archive" / "notes.txt").exists()
+
+
+def test_recent_entries_are_never_removed(tmp_path: Path) -> None:
+    """修改时间在 10 分钟内的条目 (可能是快照之后才开始写的任务) 不删, 哪怕总量超上限."""
+    _write(tmp_path / "tasks" / "task-9" / "task.log", 50 * KB, 5 / 1440)  # 5 分钟前
+    _write(tmp_path / "tasks" / "task-8" / "task.log", 50 * KB, 15 / 1440)  # 15 分钟前
+    _write(tmp_path / "app.log.1", 50 * KB, 1 / 1440)
+    outcome = log_retention.apply(tmp_path, _settings(max_total_kb=10), active_task_ids=set(), now=NOW)
+    assert sorted(p.name for p in outcome.removed) == ["task-8"]
+    assert (tmp_path / "tasks" / "task-9").exists() and (tmp_path / "app.log.1").exists()
+    assert outcome.total_after == 100 * KB
+
+
+def test_plan_is_not_quadratic() -> None:
+    entries = [_entry(f"e{i}", 1, 30 + i / 1000) for i in range(40_000)]
+    started = time.perf_counter()
+    chosen = plan(entries, 40_000, retention_days=7, keep_below=100, max_total=10, now=NOW)
+    assert time.perf_counter() - started < 5
+    assert len(chosen) == 39_990
+
+
 def test_missing_log_dir_is_noop(tmp_path: Path) -> None:
     outcome = log_retention.apply(tmp_path / "nope", _settings(), active_task_ids=set(), now=NOW)
     assert outcome.removed == [] and outcome.total_before == 0
@@ -155,8 +191,8 @@ def test_missing_log_dir_is_noop(tmp_path: Path) -> None:
     ("value", "unit", "expect"),
     [(1, "KB", 1024), (1.5, "MB", 1572864), (30, "GB", 30 * 1024**3)],
 )
-def test_size_bytes(value: float, unit: str, expect: int) -> None:
-    assert size_bytes(value, unit) == expect  # type: ignore[arg-type]
+def test_size_bytes(value: float, unit: SizeUnit, expect: int) -> None:
+    assert size_bytes(value, unit) == expect
 
 
 def test_defaults() -> None:
@@ -180,6 +216,13 @@ def test_defaults() -> None:
         pytest.param({"retention_days": 0}, False, id="zero-days"),
         pytest.param({"max_total_value": 0}, False, id="zero-max"),
         pytest.param({"keep_below_unit": "TB"}, False, id="bad-unit"),
+        pytest.param({"max_total_value": float("inf")}, False, id="inf-max"),
+        pytest.param({"keep_below_value": float("nan")}, False, id="nan-keep"),
+        pytest.param({"max_total_value": 1e300}, False, id="huge-max"),
+        pytest.param({"retention_days": 3651}, False, id="too-many-days"),
+        pytest.param({"max_total_value": 10 * 1024**3, "max_total_unit": "KB"}, True, id="max-10tb-in-kb"),
+        pytest.param({"max_total_value": 10 * 1024**3, "max_total_unit": "GB"}, False, id="max-over-10tb-in-gb"),
+        pytest.param({"max_total_value": 10240, "max_total_unit": "GB"}, True, id="max-10tb-in-gb"),
     ],
 )
 def test_validation(kwargs: dict[str, object], ok: bool) -> None:
