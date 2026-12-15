@@ -47,6 +47,12 @@ from .placeholders import (
     size_calibrated,
 )
 from .placeholders import is_placeholder_url as _is_placeholder_url
+from .stills_round import (  # (fork) 下架片剧照兜底
+    VERDICT_TRANSIENT,
+    ExtrafanartReport,
+    acquire_site_extrafanart,
+    is_archive_key,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
@@ -174,6 +180,14 @@ def _has_provenance(record: Resource) -> bool:
         or meta.get(META_SR_LEGACY)
         or state in (LOCAL_OFFLOADED, LOCAL_MISSING)
     )
+
+
+def is_pathless_url(url: str) -> bool:
+    """http(s) 网址没有路径 (空或只有 ``/``): 站点给了图床根地址或空 src, 不是文件. (fork)
+
+    只看路径: ``https://host/?url=...`` 这类靠查询串取图的形态不支持, 也会被当作没有路径."""
+    parts = urlsplit(url)
+    return parts.scheme in ("http", "https") and parts.path in ("", "/")
 
 
 def internal_url_hash(url: str) -> str | None:
@@ -379,6 +393,7 @@ class ResourceStore:
         recheck_hours: float | None = None,
         kind: ResourceKind | None = None,
         size_policy: SizePolicy | None = None,
+        verdict_out: list[str] | None = None,  # (fork) 下架片剧照兜底
     ) -> Path | None:
         """``egress`` / ``max_bytes`` 原样交给下载通道: URL 来自第三方数据时由调用方给出策略.
         ``image_only`` 只约束本次下载: 内容不是图片时丢弃下载结果, 不写入记录; 缓存命中照常返回.
@@ -399,6 +414,11 @@ class ResourceStore:
             found = await self.get_by_url_hash(internal)
             return found[1] if found else None
 
+        # (fork) 只有图床根地址的网址 (``https://c0.jdbstatic.com/``) 不指向任何文件, 不发请求 (Q206).
+        if is_pathless_url(url):
+            logger.warning("resource url has no path, skipped", url=url)
+            return None
+
         # 同一 URL 的内容写入串行: 一起到达的调用都判缓存未命中, 若各自下载并改名到同一路径,
         # 后写会覆盖先写 (含先写方刚做完的就地超分), 而先写方的记录仍然作数.
         async with self._serialized(url):
@@ -411,6 +431,7 @@ class ResourceStore:
                 recheck_hours=recheck_hours,
                 kind=kind,
                 size_policy=size_policy,
+                verdict_out=verdict_out,  # (fork) 下架片剧照兜底
             )
 
     async def _acquire_locked(
@@ -424,6 +445,7 @@ class ResourceStore:
         recheck_hours: float | None = None,
         kind: ResourceKind | None = None,
         size_policy: SizePolicy | None = None,
+        verdict_out: list[str] | None = None,  # (fork) 下架片剧照兜底
     ) -> Path | None:
         # 缓存命中: 记录 + 文件存在, 再过本地大小与 (图片) 远端核对. 不看哈希: 超分是就地覆盖, 哈希每次都会变.
         # 唯一看哈希的是占位图: 命中占位表的行当作没有 (按核对间隔重试下载, 上游换成正常图才替换).
@@ -436,6 +458,8 @@ class ResourceStore:
                 placeholder_row = True
                 record = await self.get_by_url(url) or record
                 if not self._placeholder_retry_due(record, recheck_hours):
+                    if verdict_out is not None:
+                        verdict_out.append(CHECK_SOURCE_GONE)  # (fork) 已知占位图的行: 与刚下到占位图同义
                     return None
             else:
                 cached = await self._existing_path_locked(record)
@@ -456,7 +480,23 @@ class ResourceStore:
         )
         if local_problem and record is not None and self._rejected_recently(record, recheck_hours):
             logger.info("resource re-download throttled after upstream rejection", url=url)
+            if verdict_out is not None:  # (fork) 下架片剧照兜底
+                stored = (record.meta or {}).get(META_REMOTE, {})
+                verdict_out.append(str(stored.get("check", CHECK_CHANGED_UNFETCHED)))
+                if (stored.get("detail") or {}).get(
+                    "download"
+                ) == "failed":  # (fork) 上次是瞬时失败: 同样标记, 不误判成已下架
+                    verdict_out.append(VERDICT_TRANSIENT)
             return None
+        # (fork) 首次就拿到占位图时没有资源行, 库里没有节流记录: 内存占位表 (24 小时过期) 命中就不再去撞上游 (Q205).
+        # 已有占位行的走上面按核对间隔的节流, 不在此处拦, 以免挡住重刮要求的重试.
+        if not placeholder_row and self.is_upstream_placeholder(url, recheck_hours=recheck_hours):
+            logger.info("resource known upstream placeholder, not downloading again", url=url)
+            if verdict_out is not None:
+                verdict_out.append(
+                    CHECK_SOURCE_GONE
+                )  # (fork) 与已有占位行的分支同义: 剧照兜底按「已下架」判, 不当瞬时失败
+            return cached if reason == REASON_REMOTE_CHANGED else None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
 
@@ -472,6 +512,11 @@ class ResourceStore:
         ) -> Path | None:
             """这次下载不采用: 现有文件与记录原样保留, 记下核对时间, 同一网址按核对间隔节流 (不每次重下).
             ``outcome`` 等是给第一层 ``resource_fetches`` 的观测 (不影响判定)."""
+            if verdict_out is not None:
+                verdict_out.append(check)  # (fork)
+                # (fork) 下架片剧照兜底: 瞬时失败 (不是上游答复的「没有」) 另作标记
+                if info.get("download") == "failed":
+                    verdict_out.append(VERDICT_TRANSIENT)
             if outcome == rc.OUTCOME_PLACEHOLDER_REJECTED:
                 self._note_upstream_placeholder(url)
             await rc.note_resource_fetch(
@@ -572,6 +617,17 @@ class ResourceStore:
                     if record is not None and not placeholder_row and not self.has_legacy_marker(record)
                     else None
                 )
+                if (small := self._too_small_fanart(tmp, kind, size_policy)) is not None:  # (fork) 剧照小图过滤
+                    logger.warning("fanart too small, not adopted", url=url, dimensions=small)
+                    return await rejected(
+                        CHECK_CHANGED_UNFETCHED,
+                        {"suspect": "small_dimensions", "dimensions": list(small), "size": new_size},
+                        rc.OUTCOME_SUSPECT_REJECTED,
+                        status=seen_status,
+                        content_type=seen_type,
+                        size=new_size,
+                        sha256=new_hash,
+                    )
                 suspect = size_policy.suspect_reason(kind, new_size, old_size) if size_policy else None
                 if suspect == "min_bytes" and not size_calibrated(url):
                     # 默认下限只在实测校准过的主机上拒绝小图; 其他主机照常采用 (比例判据仍有效), 只请用户裁决.
@@ -684,6 +740,18 @@ class ResourceStore:
         finally:
             tmp.unlink(missing_ok=True)
 
+    @staticmethod
+    def _too_small_fanart(
+        path: Path, kind: ResourceKind | None, size_policy: SizePolicy | None
+    ) -> tuple[int, int] | None:
+        """(fork) 剧照 (``fanart`` 类) 长边不足 ``size_policy.fanart_min_long_side`` 时给出实际尺寸; 读不出尺寸或不用判返回 ``None``."""
+        if size_policy is None or kind != "fanart" or size_policy.fanart_min_long_side <= 0:
+            return None
+        size = probe_size(path)
+        if size is None or max(size) >= size_policy.fanart_min_long_side:
+            return None
+        return size
+
     def _note_suspect(
         self, url: str, kind: str | None, size: int, sha256: str, reason: str, old_size: int | None = None
     ) -> None:
@@ -732,16 +800,22 @@ class ResourceStore:
         while len(self._upstream_placeholders) > _UPSTREAM_PLACEHOLDER_MEMORY:
             self._upstream_placeholders.popitem(last=False)
 
-    def is_upstream_placeholder(self, url: str) -> bool:
+    def is_upstream_placeholder(self, url: str, *, recheck_hours: float | None = None) -> bool:
         """近 ``PLACEHOLDER_RETRY_HOURS`` 内下载这个网址时上游只给了占位图 (NOW PRINTING 等).
+
+        ``recheck_hours`` (取图时传调用方的核对间隔, 重刮会给更短的) 给定时窗口取两者较小, 0 表示不拦 (记录保留).
 
         过期的记录删掉: DMM 的占位图是临时的, 上市前后换成正式图, 正式版连续跑很久也要能再去取.
         """
         noted = self._upstream_placeholders.get(url)
         if noted is None:
             return False
-        if time.monotonic() - noted >= PLACEHOLDER_RETRY_HOURS * 3600:
-            del self._upstream_placeholders[url]
+        window = PLACEHOLDER_RETRY_HOURS if recheck_hours is None else min(PLACEHOLDER_RETRY_HOURS, recheck_hours)
+        if window <= 0:
+            return False
+        if time.monotonic() - noted >= window * 3600:
+            if window >= PLACEHOLDER_RETRY_HOURS:
+                del self._upstream_placeholders[url]
             return False
         return True
 
@@ -834,7 +908,7 @@ class ResourceStore:
         已下架 (404 / 410, 或 S3 风格主机的 403 xml) 或终址是占位图 → ``source_gone``; 以上三种都保留现有文件、写核对时间;
         只有长度 / ETag / Last-Modified 实际不同才重下.
         """
-        if self.has_legacy_marker(record):
+        if self.has_legacy_marker(record) or is_archive_key(url):  # (fork) 存档副本的键是合成地址, 不发通用核对请求
             return None, None
         try:
             actual = path.stat().st_size
@@ -1382,6 +1456,8 @@ class ResourceStore:
         写回前核对下载图与旧标记推得的原图: 长宽比一致 (±1%) 且不小于期望尺寸 (盘上字节与记录对不上时不推期望尺寸).
         """
         url = resource.url
+        if is_archive_key(url):  # (fork) 存档副本的键是合成地址, 没有可通用请求的来源, 也不会带旧超分标记
+            return None
         if not url.startswith(("http://", "https://")):
             return RestoreFailure("派生资源没有可重新下载的来源", permanent=True)
         async with self._serialized(url):
@@ -1643,17 +1719,40 @@ class ResourceStore:
         *,
         recheck_hours: float | None = None,
         size_policy: SizePolicy | None = None,
+        archive_fallback: bool = False,
+        report: ExtrafanartReport | None = None,
     ) -> list[Path]:
+        """按站点顺序逐站下载, 第一个至少下到一张的站胜出.
+
+        (fork) 整站提前停: 一个站最前面 ``EXTRAFANART_GONE_PROBE`` 张都按「已下架」(重定向到占位图 / 命中占位图哈希 / 404、410)
+        拒收时, 该站里与它们同类别的其余地址不再请求, 直接换下一站; 超时、5xx 等瞬时失败不算已下架, 不提前停.
+        (fork) 下架片剧照存档兜底: 所有站都没下到时, ``archive_fallback`` 为真则取 DMM 剧照在 Wayback 的存档副本 (见 ``archive_still``).
+        (fork) 下架片剧照兜底: 给了 ``report`` 时逐张记下结果 (``stills_round.ExtrafanartReport``), 刮削据此决定要不要请求只补剧照的兜底来源.
+        """
         for site in priority:
             if site not in urls_by_site:
                 continue
-            gate = asyncio.Semaphore(EXTRAFANART_CONCURRENCY)
-            results = await asyncio.gather(
-                *[self._gated_acquire(gate, u, client, recheck_hours, size_policy) for u in urls_by_site[site]]
+            paths = await acquire_site_extrafanart(  # (fork) 整站提前停 + 下架片剧照兜底统计, 实现在 stills_round
+                self,
+                urls_by_site[site],
+                client,
+                recheck_hours,
+                size_policy,
+                report=report,
+                concurrency=EXTRAFANART_CONCURRENCY,
             )
-            paths = [p for p in results if p is not None]
             if paths:
                 return paths
+        if archive_fallback:  # (fork) 下架片剧照存档兜底
+            from .archive_still import acquire_archived_stills
+
+            archived = await acquire_archived_stills(
+                self, urls_by_site, client, recheck_hours=recheck_hours, size_policy=size_policy
+            )
+            if report is not None:  # (fork) 下架片剧照兜底
+                report.obtained += len(archived)
+                report.archived += len(archived)
+            return archived
         return []
 
     async def _gated_acquire(
@@ -1663,10 +1762,17 @@ class ResourceStore:
         client: WebClient,
         recheck_hours: float | None = None,
         size_policy: SizePolicy | None = None,
+        *,
+        verdict_out: list[str] | None = None,  # (fork) 下架片剧照兜底
     ) -> Path | None:
         async with gate:
             return await self.acquire(
-                url, client, recheck_hours=recheck_hours, kind=extrafanart_kind(url), size_policy=size_policy
+                url,
+                client,
+                recheck_hours=recheck_hours,
+                kind=extrafanart_kind(url),
+                size_policy=size_policy,
+                verdict_out=verdict_out,  # (fork) 下架片剧照兜底
             )
 
     async def mark_placed(self, url: str, path: Path | str, *, test_mode: bool = False) -> bool:

@@ -2,10 +2,8 @@ import {
   ActionIcon,
   Anchor,
   Badge,
-  Button,
   Collapse,
   Group,
-  Modal,
   SegmentedControl,
   Select,
   Skeleton,
@@ -30,10 +28,10 @@ import {
 import type { MediaFileStatus, MediaSortField } from "@/client/types.gen";
 import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { FormModal } from "@/components/common/form-modal";
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { LibraryActionButtons, LibraryScanMenu } from "@/components/library/library-actions";
 import {
-  LIBRARY_FORM_MODAL_SIZE,
   emptyLibraryForm,
   LibraryFormFields,
   libraryFormFromResponse,
@@ -344,34 +342,22 @@ function LibraryDetailPage() {
         />
       </BrowsePageShell>
 
-      <Modal
+      {/* (fork) 界面统一: 配置弹窗用 FormModal. */}
+      <FormModal
         opened={editOpen}
         onClose={() => setEditOpen(false)}
         title={t("configureLibrary")}
-        size={LIBRARY_FORM_MODAL_SIZE}
-        centered
+        onSubmit={submitEdit}
+        submitting={updateMutation.isPending}
+        submitDisabled={!editForm.video_template.trim()}
       >
-        <Stack gap="md">
-          <LibraryFormFields
-            value={editForm}
-            onChange={setEditForm}
-            showCreateOnly={false}
-            libraryId={library.id}
-          />
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setEditOpen(false)}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button
-              loading={updateMutation.isPending}
-              disabled={!editForm.video_template.trim()}
-              onClick={submitEdit}
-            >
-              {updateMutation.isPending ? t("common:actions.saving") : t("common:actions.save")}
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+        <LibraryFormFields
+          value={editForm}
+          onChange={setEditForm}
+          showCreateOnly={false}
+          libraryId={library.id}
+        />
+      </FormModal>
     </>
   );
 }

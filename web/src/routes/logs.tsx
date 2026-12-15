@@ -1,14 +1,4 @@
-import {
-  Badge,
-  Button,
-  Group,
-  Stack,
-  Switch,
-  Text,
-  TextInput,
-  Title,
-  Tooltip,
-} from "@mantine/core";
+import { Badge, Button, Group, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
 import { IconAlertCircle, IconInfoCircle, IconSearch, IconTrash } from "@tabler/icons-react";
 import { createFileRoute } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
@@ -16,6 +6,7 @@ import { filter, LiqeError, parse } from "liqe";
 import { useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
+import { PageHeader } from "@/components/common/page-header";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
@@ -193,25 +184,30 @@ function LogsPage() {
 
   return (
     <Stack gap="md" style={{ height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" }}>
-      <Group justify="space-between" wrap="wrap" style={{ flexShrink: 0 }}>
-        <Title order={2}>{t("title")}</Title>
-        <Group gap="xs">
-          <Switch
-            label={t("actions.autoScroll")}
-            checked={autoScroll}
-            onChange={(e) => handleAutoScrollChange(e.currentTarget.checked)}
-          />
-          <Button
-            size="xs"
-            variant="light"
-            color="red"
-            leftSection={<IconTrash size={14} />}
-            onClick={clear}
-          >
-            {t("actions.clear")}
-          </Button>
-        </Group>
-      </Group>
+      <div style={{ flexShrink: 0 }}>
+        {/* (fork) 界面统一: 标题区用 PageHeader. */}
+        <PageHeader
+          title={t("title")}
+          actions={
+            <>
+              <Switch
+                label={t("actions.autoScroll")}
+                checked={autoScroll}
+                onChange={(e) => handleAutoScrollChange(e.currentTarget.checked)}
+              />
+              <Button
+                size="sm"
+                variant="light"
+                color="red"
+                leftSection={<IconTrash size={16} />}
+                onClick={clear}
+              >
+                {t("actions.clear")}
+              </Button>
+            </>
+          }
+        />
+      </div>
 
       <Group gap="xs" style={{ flexShrink: 0 }}>
         <TextInput

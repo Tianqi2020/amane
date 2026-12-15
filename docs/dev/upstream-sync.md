@@ -95,6 +95,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | HMV 来源 (`crawlers/sites/hmv.py`, 有码默认路由末位、默认按需抓取) | 无对应来源; 上游改默认路由、`on_demand` 默认值机制或 `SiteName` 时受影响 | [content-routes.md](content-routes.md), [crawlers.md](crawlers.md) |
 | 徽标 `Badge` 全局不转大写 (`theme.ts`) | 沿用 Mantine 默认大写 | [frontend.md](frontend.md) |
 | 冲突审核「重审」 (`reviews/rejudge/`, `TaskType.REVIEW_REJUDGE`, 日志表 `review_rejudge_log`, `FacetDedupStatus` / `CostarStatus` 的 `WITHDRAWN`, `review_retry.py` 抽出 `plan_rule_pass` / `finish_rule_pass`, `merge_facet_group` 与 `_void_sougouwiki_pending` 的可选参数) | 无对应设计; 上游改 NFO 重试的规则层、分类重名合并、审核表状态枚举、`TaskType` 与 worker 并发表时受影响 | [review-rejudge.md](review-rejudge.md) |
+| 分类详情主体在 `web/src/components/media/facet-detail-view.tsx` (路由 `catalog.$kind_.$facetId.tsx` 只是薄壳, 系列补全的 `series-gaps_.$facetId.tsx` 也复用); 演员详情页头在 `web/src/components/media/actor-detail-header.tsx` | 主体与页头写在路由文件里 | 上游改这两个路由文件时, 把改动移植到对应的新文件 |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

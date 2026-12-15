@@ -15,23 +15,22 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from urllib.parse import quote
 
 from parsel import Selector
 
 from amane.enums import ActorGender, SiteName
 from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
-from amane.utils.jp_variants import to_standard
 
 from ...base import CrawlerProfile
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ...parsing import fc2_number, is_same_name
+from ...seesaawiki import ENCODING, encode_page_name  # (fork) 与 avwiki_perfect 共用页名编码
 from ..base import ActorCrawler
 from ..models import ActorMetadata
 
 _PAGE_PATH = "/w/sougouwiki/d/"
-_ENCODING = "euc_jis_2004"
+_ENCODING = ENCODING
 _TITLE_TAIL_RE = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
 _NAME_SPLIT_RE = re.compile(r"[／/]")
 _ENTRY_HEAD_RE = re.compile(r"^(\d{4}/\d{2}/\d{2})\s+(\S+)$")
@@ -87,29 +86,10 @@ def _strip_tail(text: str) -> str:
     return text
 
 
-def _encodable(ch: str) -> bool:
-    try:
-        ch.encode(_ENCODING)
-    except UnicodeEncodeError:
-        return False
-    return True
-
-
 def page_url(base_url: str, name: str) -> str | None:
     """名字按 EUC-JP 编码后拼出页面地址; 空名或无法编码 (站点不可能有这个名字) 返回 ``None``."""
-    target = name.strip()
-    if not target:
-        return None
-    try:
-        encoded = target.encode(_ENCODING)
-    except UnicodeEncodeError:
-        # 只替换编不了的那几个字, 其余字原样 (整串转换会把编得了的字也换掉, 地址就不是站点上的那一页).
-        fixed = "".join(ch if _encodable(ch) else to_standard(ch) for ch in target)
-        try:
-            encoded = fixed.encode(_ENCODING)
-        except UnicodeEncodeError:
-            return None
-    return f"{base_url}{_PAGE_PATH}{quote(encoded, safe='')}"
+    encoded = encode_page_name(name)  # (fork) 编码逻辑抽到 crawlers/seesaawiki.py, 与 avwiki_perfect 共用
+    return None if encoded is None else f"{base_url}{_PAGE_PATH}{encoded}"
 
 
 def _body_lines(html: Selector) -> list[list[str]]:

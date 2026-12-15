@@ -368,7 +368,7 @@ class TestSizeRules:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("kind", "floor"), [("cover", 20000), ("poster", 6000), ("fanart", 8000)])
     async def test_default_floor_per_kind(self, resource_store: ResourceStore, kind: str, floor: int) -> None:
-        policy = SizePolicy()
+        policy = SizePolicy(fanart_min_long_side=0)  # 本用例只看字节下限; 测试图只有 8x8, 剧照长边下限另有用例
         small = _Client(_img(floor - 1))
         assert await resource_store.acquire(IMG, _wc(small), kind=kind, size_policy=policy) is None  # type: ignore[arg-type]
         assert await resource_store.get_by_url(IMG) is None

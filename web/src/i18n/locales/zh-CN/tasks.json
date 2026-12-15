@@ -190,7 +190,8 @@
         "no_thumb": "缩略图为空",
         "no_extrafanart": "剧照为空",
         "no_actors": "没有女优",
-        "costar_gap": "共演缺口"
+        "costar_gap": "共演缺口",
+        "extrafanart_gone": "剧照地址全部失效 (已下架 / 占位图), 只补剧照"
       },
       "skipped": "兜底来源 {{site}}: 未请求 ({{reason}})",
       "skipReason": {
@@ -198,7 +199,8 @@
         "no_allowed_fields": "字段黑名单或锁定字段已把它能补的字段减光",
         "number_routing": "按番号 / 参照信息判定不该查",
         "no_reference": "前两段完全没有可比的数据, 无从核对身份",
-        "on_demand_not_triggered": "按需抓取站: 权威来源已有结果、关键字段都不缺、身份核对也不需要第三方佐证"
+        "on_demand_not_triggered": "按需抓取站: 权威来源已有结果、关键字段都不缺、身份核对也不需要第三方佐证",
+        "dmm_stills_only": "它的剧照只有 DMM 地址, 而 DMM 剧照已失效"
       }
     },
     "rescueNote": {
@@ -751,6 +753,14 @@
           "hentai": "动漫"
         }
       },
+      "no_organize": {
+        "label": "不排自动整理",
+        "description": "只刮削, 不链自动整理 (整理只由用户本人发起)"
+      },
+      "variant": {
+        "label": "条目标识",
+        "description": "同号有多个条目时指明刮哪一个"
+      },
       "legacy_nfo": {
         "label": "从旧 NFO 导入",
         "description": "读取视频旁的旧 NFO 与网上数据逐字段核对; 需指定文件 ID"
@@ -1219,6 +1229,11 @@
     "clearRetained": "刮削任务记录暂时保留（补全来源库要用来补抓取时间），已跳过 {{count}} 个",
     "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}",
     "translationFailed": "翻译失败 {{count}}",
+    "retranslate": "重试翻译",
+    "retranslateTitle": "重试翻译失败的影片",
+    "retranslateMessage": "将重新刮削 {{count}} 部翻译失败的影片: 复用已缓存的站点快照, 只重新请求没翻成的译文.",
+    "retranslateQueued": "已提交 {{count}} 个重新翻译任务",
+    "retranslateNone": "没有找到可重试的翻译失败影片",
     "translationFailedFilter": "只看翻译失败"
   },
   "held": {

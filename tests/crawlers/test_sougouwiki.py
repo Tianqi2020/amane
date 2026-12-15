@@ -318,7 +318,10 @@ class TestRegistration:
         assert profile.genders == frozenset({ActorGender.FEMALE})
 
     def test_registered_last_so_it_never_outranks_profile_sites(self) -> None:
-        assert actor_registry.classes()[-1] is SougouWikiActorCrawler
+        # (fork) javdatabase / avwiki_perfect 按约定追加在所有现有来源之后; sougouwiki 只提供名字、不给档案字段, 排在它们前面不影响字段取值.
+        classes = actor_registry.classes()
+        assert classes[-3] is SougouWikiActorCrawler
+        assert [cls.profile().name for cls in classes[-2:]] == [SiteName.JAVDATABASE, SiteName.AVWIKI_PERFECT]
 
     def test_default_rate_limit_is_slow(self) -> None:
         config = ScrapingConfig().site_config[str(SiteName.SOUGOUWIKI)]

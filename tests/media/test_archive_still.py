@@ -1,0 +1,599 @@
+"""下架片剧照存档兜底 (``media/archive_still``): DMM 剧照全是占位图时取 Wayback 里的原图副本.
+
+假网络回放. ``fixtures/archive_still/`` 里是 2026-12-15 直连现取的真实应答 (``curl``, 间隔 > 4 秒, 未改动):
+``https://web.archive.org/cdx/search/cdx?url=<DMM 剧照原址>&output=json&filter=statuscode:200&fl=timestamp,statuscode&limit=-1``
+的 ``cdx_last200_rbk00012_jp1.json`` (有 200 快照) 与 ``cdx_none.json`` (没有, ``[]``); 同一地址不带过滤的 ``cdx_all_rbk00012_jp1.json``
+(最近一份是 2026-01 的 302, 更早有 200); ``https://archive.org/wayback/available?url=...&timestamp=20240601`` 的
+``available_error_timeout.json`` (接口超时, 回 ``archived_snapshots: {}`` 加 ``error``, 与「没有」同形); 以及旧版用的
+``available_rbk00012_jp1.json`` / ``available_none.json``.
+图片字节是测试里用 PIL 现生成的 (审计用过的真图含成人内容, 不留); 其余请求 (DMM 占位图重定向、404、快照下载) 由 ``FakeWeb`` 模拟.
+"""
+
+import json
+import os
+from collections.abc import AsyncGenerator
+from io import BytesIO
+from pathlib import Path
+from typing import Any, ClassVar, cast
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+import pytest_asyncio
+from PIL import Image
+
+from amane.config import HotSettings, ScrapingConfig
+from amane.crawlers import archive
+from amane.crawlers.http import HttpClient
+from amane.enums import DownloadableResource
+from amane.media import ResourceStore, materialize_images
+from amane.media import archive_still as ast
+from amane.media.placeholders import SizePolicy
+from amane.net.errors import FailureKind, RequestError, RequestFailure, SourceError
+from amane.net.http import WebClient
+from amane.parsing import ContentType
+from amane.sources import SOURCES_DB_NAME, RawPageStore, SourcesStore
+from amane.sources import resource_context as rc
+from amane.sources import runtime as sources_runtime
+
+FIXTURES = Path(__file__).parent / "fixtures" / "archive_still"
+HAS_SNAPSHOT: list[Any] = json.loads((FIXTURES / "cdx_last200_rbk00012_jp1.json").read_text(encoding="utf-8"))
+NO_SNAPSHOT: list[Any] = json.loads((FIXTURES / "cdx_none.json").read_text(encoding="utf-8"))
+TIMESTAMP = HAS_SNAPSHOT[1][0]
+
+PLACEHOLDER = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
+
+
+def pics(cid: str, n: int) -> str:
+    return f"https://pics.dmm.co.jp/digital/video/{cid}/{cid}jp-{n}.jpg"
+
+
+def aws(cid: str, n: int) -> str:
+    return f"https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/{cid}/{cid}jp-{n}.jpg"
+
+
+def noise_png(width: int = 800, height: int = 450) -> bytes:
+    """不可压缩的随机灰度 PNG: 字节数够大, 不被「疑似占位」的大小下限拦下."""
+    buf = BytesIO()
+    Image.frombytes("L", (width, height), os.urandom(width * height)).save(buf, "PNG")
+    return buf.getvalue()
+
+
+class FakeWeb:
+    """伪 WebClient: DMM 剧照按 ``dmm`` 模式回应, 存档的可用性查询与快照下载按预设回应, 记录每个请求."""
+
+    def __init__(
+        self,
+        *,
+        dmm: str = "placeholder",
+        snapshots: set[str] | None = None,
+        image: bytes | None = None,
+        raw_status: list[int] | None = None,
+        retry_after: list[float] | None = None,
+    ) -> None:
+        self.dmm = dmm  # placeholder (302 到占位图) / gone (404) / timeout (无状态码失败)
+        self.snapshots = snapshots  # 有快照的原址; None = 全有
+        self.image = image if image is not None else noise_png()
+        self.raw_status = raw_status or []  # 快照下载依次遇到的失败状态码 (之后成功)
+        self.queries: list[str] = []
+        self.dmm_requests: list[str] = []
+        self.raw_requests: list[str] = []
+        self.retry_after = retry_after or []  # 与 raw_status 同序: 429 应答带的 Retry-After
+        self.raw_fail_fast: list[frozenset[int] | None] = []  # 每次快照下载收到的 fail_fast_statuses
+
+    async def get_json(self, url: str, **_kwargs: object) -> Any:
+        assert url.startswith("https://web.archive.org/cdx/search/cdx?url=")
+        query = parse_qs(urlsplit(url).query)
+        assert query["filter"] == ["statuscode:200"] and query["limit"] == ["-1"]  # 服务端按 200 过滤, 取最后一条
+        original = query["url"][0]
+        self.queries.append(original)
+        if self.snapshots is not None and original not in self.snapshots:
+            return NO_SNAPSHOT
+        return json.loads(json.dumps(HAS_SNAPSHOT))
+
+    async def head_info(self, url: str, **_kwargs: object) -> None:
+        return None
+
+    async def download(
+        self,
+        url: str,
+        dest: Path,
+        *,
+        status_out: list[int] | None = None,
+        reject_final_url: Any = None,
+        fail_fast_statuses: frozenset[int] | None = None,
+        retry_after_out: list[float] | None = None,
+        **_kwargs: object,
+    ) -> bool:
+        if url.startswith("https://web.archive.org/"):
+            self.raw_requests.append(url)
+            self.raw_fail_fast.append(fail_fast_statuses)
+            if self.raw_status:
+                status = self.raw_status.pop(0)
+                if status_out is not None:
+                    status_out.append(status)
+                if status == 429 and retry_after_out is not None and self.retry_after:
+                    retry_after_out.append(self.retry_after.pop(0))
+                return False
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(self.image)
+            return True
+        self.dmm_requests.append(url)
+        if self.dmm == "placeholder":
+            assert reject_final_url is not None and reject_final_url(PLACEHOLDER)
+            return False
+        if self.dmm == "gone" and status_out is not None:
+            status_out.append(404)
+        return False
+
+
+@pytest.fixture(autouse=True)
+def _fast_archive(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """去掉存档最小间隔; 门内的等待只记录、不真睡."""
+    monkeypatch.setattr(archive, "ARCHIVE_MIN_INTERVAL", 0.0)
+    slept: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(archive, "_sleep", fake_sleep)
+    return slept
+
+
+def web_of(fake: FakeWeb) -> WebClient:
+    return cast("WebClient", fake)
+
+
+async def run(store: ResourceStore, fake: FakeWeb, urls: dict[str, list[str]]) -> list[Path]:
+    return await store.acquire_extrafanart(
+        urls, list(urls), web_of(fake), size_policy=SizePolicy(), archive_fallback=True
+    )
+
+
+class TestCandidates:
+    def test_aws_and_pics_are_the_same_original(self) -> None:
+        got = ast.archive_candidates({"dmm": [aws("abc00123", 1), pics("abc00123", 1), pics("abc00123", 2)]})
+        assert got == [pics("abc00123", 1), pics("abc00123", 2)]
+
+    def test_aws_mono_gets_category_back(self) -> None:
+        url = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/5533id00001/5533id00001jp-3.jpg"
+        assert ast.archive_original_url(url) == (
+            "https://pics.dmm.co.jp/mono/movie/adult/5533id00001/5533id00001jp-3.jpg"
+        )
+
+    def test_pics_with_query_is_stripped(self) -> None:
+        assert ast.archive_original_url(pics("abc00123", 4) + "?w=800") == pics("abc00123", 4)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://pics.dmm.co.jp/digital/video/abc00123/abc00123-1.jpg",  # 小样图
+            "https://c0.jdbstatic.com/samples/ab/abcd_l_1.jpg",  # 非 DMM
+        ],
+    )
+    def test_not_a_dmm_still(self, url: str) -> None:
+        assert ast.archive_original_url(url) is None
+
+    def test_limit(self) -> None:
+        urls = {"dmm": [pics("abc00123", n) for n in range(1, 20)]}
+        assert len(ast.archive_candidates(urls, limit=ast.ARCHIVE_STILL_MAX)) == ast.ARCHIVE_STILL_MAX
+
+    def test_key_is_stable_and_not_fetchable_form(self) -> None:
+        key = ast.archive_key(pics("abc00123", 1))
+        assert key == f"https://web.archive.org/web/id_/{pics('abc00123', 1)}"
+        assert ast.archive_refs([pics("abc00123", 1), "https://x/y.jpg"]) == [key]
+
+
+class TestFallback:
+    @pytest.mark.asyncio
+    async def test_placeholder_dmm_falls_back_to_archive(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb()
+        urls = {"dmm": [aws("rbk00012", n) for n in (1, 2, 3)] + [pics("rbk00012", n) for n in (1, 2, 3)]}
+
+        paths = await run(resource_store, fake, urls)
+
+        assert len(paths) == 3
+        assert fake.raw_requests == [
+            f"https://web.archive.org/web/{TIMESTAMP}id_/{pics('rbk00012', n)}" for n in (1, 2, 3)
+        ]
+        record = await resource_store.get_by_url(ast.archive_key(pics("rbk00012", 1)))
+        assert record is not None
+        assert record.meta["archive"] == {
+            "service": "wayback",
+            "original_url": pics("rbk00012", 1),
+            "snapshot_url": f"https://web.archive.org/web/{TIMESTAMP}/{pics('rbk00012', 1)}",
+            "raw_url": f"https://web.archive.org/web/{TIMESTAMP}id_/{pics('rbk00012', 1)}",
+            "archived_at": "2023-11-23T22:42:25Z",
+        }
+        # DMM 原址没有留下资源行 (占位图不采用)
+        assert await resource_store.get_by_url(pics("rbk00012", 1)) is None
+
+    @pytest.mark.asyncio
+    async def test_real_image_wins_before_archive(self, resource_store: ResourceStore) -> None:
+        """前面的站下到真图就不碰存档."""
+        fake = FakeWeb()
+
+        async def download(url: str, dest: Path, **_kw: object) -> bool:
+            dest.write_bytes(fake.image)
+            return True
+
+        fake.download = download  # type: ignore[method-assign]
+        urls = {"javdb": ["https://c0.jdbstatic.com/samples/a_l_1.jpg"], "dmm": [pics("rbk00012", 1)]}
+        paths = await run(resource_store, fake, urls)
+        assert len(paths) == 1
+        assert fake.queries == []
+
+    @pytest.mark.asyncio
+    async def test_no_snapshot_is_skipped_quietly(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb(snapshots=set())
+        urls = {"dmm": [pics("zzzz99998", n) for n in range(1, 7)]}
+
+        paths = await run(resource_store, fake, urls)
+
+        assert paths == []
+        assert fake.raw_requests == []
+        assert len(fake.queries) == ast.ARCHIVE_STILL_MAX_MISSES  # 连续两张没有快照就放弃
+
+    @pytest.mark.asyncio
+    async def test_single_miss_in_the_middle_does_not_stop(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb(snapshots={pics("rbk00012", 1), pics("rbk00012", 3)})
+        urls = {"dmm": [pics("rbk00012", n) for n in (1, 2, 3)]}
+
+        paths = await run(resource_store, fake, urls)
+
+        assert len(paths) == 2
+        assert len(fake.queries) == 3
+
+    @pytest.mark.asyncio
+    async def test_cooldown_makes_no_request(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb()
+        archive._gate_for(HttpClient(web=web_of(fake))).cool_down(60.0)
+
+        paths = await run(resource_store, fake, {"dmm": [pics("rbk00012", 1), pics("rbk00012", 2)]})
+
+        assert paths == []
+        assert fake.queries == []
+        assert fake.raw_requests == []
+
+    @pytest.mark.asyncio
+    async def test_at_most_max_stills(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb()
+        urls = {"dmm": [pics("rbk00012", n) for n in range(1, 21)]}
+
+        paths = await run(resource_store, fake, urls)
+
+        assert len(paths) == ast.ARCHIVE_STILL_MAX
+        assert len(fake.queries) == ast.ARCHIVE_STILL_MAX
+
+    @pytest.mark.asyncio
+    async def test_second_run_hits_cache_without_requests(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb()
+        urls = {"dmm": [pics("rbk00012", 1), pics("rbk00012", 2)]}
+        first = await run(resource_store, fake, urls)
+        queries, raws = len(fake.queries), len(fake.raw_requests)
+
+        second = await run(resource_store, fake, urls)
+
+        assert second == first
+        assert (len(fake.queries), len(fake.raw_requests)) == (queries, raws)
+
+    @pytest.mark.asyncio
+    async def test_429_on_download_backs_off_and_retries(
+        self, resource_store: ResourceStore, _fast_archive: list[float]
+    ) -> None:
+        fake = FakeWeb(raw_status=[429])
+
+        paths = await run(resource_store, fake, {"dmm": [pics("rbk00012", 1)]})
+
+        assert len(paths) == 1
+        assert len(fake.raw_requests) == 2
+        assert archive.RATE_LIMIT_DEFAULT_WAIT in _fast_archive
+
+    @pytest.mark.asyncio
+    async def test_429_download_skips_generic_retry_and_obeys_retry_after(
+        self, resource_store: ResourceStore, _fast_archive: list[float]
+    ) -> None:
+        fake = FakeWeb(raw_status=[429], retry_after=[17.0])
+
+        paths = await run(resource_store, fake, {"dmm": [pics("rbk00012", 1)]})
+
+        assert len(paths) == 1
+        assert all(f == frozenset({429}) for f in fake.raw_fail_fast)  # 通用 429 重试关掉, 交存档门
+        assert 17.0 in _fast_archive
+        assert archive.RATE_LIMIT_DEFAULT_WAIT not in _fast_archive
+
+    @pytest.mark.asyncio
+    async def test_429_retry_after_over_cap_cools_down_and_gives_up_rest(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb(raw_status=[429, 429], retry_after=[archive.RATE_LIMIT_MAX_WAIT + 1])
+
+        paths = await run(resource_store, fake, {"dmm": [pics("rbk00012", n) for n in (1, 2, 3)]})
+
+        assert paths == []
+        assert len(fake.raw_requests) == 1  # 等不起: 不重试, 门冷却, 其余放弃
+        assert len(fake.queries) == 1
+
+    @pytest.mark.asyncio
+    async def test_repeated_429_trips_cooldown_and_stops(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb(raw_status=[429, 429, 429, 429])
+
+        paths = await run(resource_store, fake, {"dmm": [pics("rbk00012", n) for n in (1, 2, 3)]})
+
+        assert paths == []
+        assert len(fake.raw_requests) == 2  # 重试一次后冷却, 其余不再请求
+        assert len(fake.queries) == 1
+
+    @pytest.mark.asyncio
+    async def test_small_archive_image_is_rejected(self, resource_store: ResourceStore) -> None:
+        """存档里的图也走长边下限 (F)."""
+        fake = FakeWeb(image=noise_png(300, 200))
+        assert await run(resource_store, fake, {"dmm": [pics("rbk00012", 1)]}) == []
+
+    @pytest.mark.asyncio
+    async def test_flag_off_does_not_use_archive(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb()
+        urls = {"dmm": [pics("rbk00012", 1)]}
+        paths = await resource_store.acquire_extrafanart(urls, ["dmm"], web_of(fake), archive_fallback=False)
+        assert paths == []
+        assert fake.queries == []
+
+
+@pytest.mark.asyncio
+async def test_switch_off_never_touches_archive(resource_store: ResourceStore, tmp_path: Path) -> None:
+    """设置 ``scraping.extrafanart_archive_fallback``: 开着取存档副本, 关掉一个存档请求都不发."""
+
+    async def scrape(enabled: bool) -> FakeWeb:
+        fake = FakeWeb()
+        cfg = HotSettings(
+            scraping=ScrapingConfig(
+                download_resources=[DownloadableResource.extrafanart],
+                extrafanart_archive_fallback=enabled,
+            )
+        )
+        await materialize_images(
+            [],
+            [],
+            [],
+            resource_store,
+            web_of(fake),
+            cfg,
+            tmp_path,
+            content_type=ContentType.CENSORED,
+            extrafanart_urls={"dmm": [pics("rbk00012", 1)]},
+        )
+        return fake
+
+    on = await scrape(True)
+    assert len(on.raw_requests) == 1
+    off = await scrape(False)
+    assert off.queries == []
+    assert off.raw_requests == []
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 负缓存: 存档明确答复「没有快照」的原址记进第一层 ``resource_fetches`` (``archive_missing``), 核对间隔内不再查
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def sources(tmp_path: Path) -> AsyncGenerator[SourcesStore]:
+    pages = RawPageStore(tmp_path / "pages.db")
+    store = SourcesStore(tmp_path / SOURCES_DB_NAME, pages)
+    sources_runtime.set_store(store)
+    yield store
+    sources_runtime.set_store(None)
+    await store.close()
+    await pages.close()
+
+
+class FailingQueryWeb(FakeWeb):
+    """可用性查询以给定的请求错误失败 (超时 / 5xx / 429), 不是「没有快照」的答复."""
+
+    def __init__(self, failure: RequestFailure) -> None:
+        super().__init__(snapshots=set())
+        self.failure = failure
+
+    async def get_json(self, url: str, **_kwargs: object) -> Any:
+        self.queries.append(parse_qs(urlsplit(url).query)["url"][0])
+        raise RequestError(url, self.failure)
+
+
+class TestNegativeCache:
+    URLS: ClassVar[dict[str, list[str]]] = {"dmm": [pics("zzzz99998", n) for n in (1, 2, 3)]}
+
+    @pytest.mark.asyncio
+    async def test_confirmed_missing_is_not_queried_again(
+        self, resource_store: ResourceStore, sources: SourcesStore
+    ) -> None:
+        fake = FakeWeb(snapshots=set())
+        assert await run(resource_store, fake, self.URLS) == []
+        assert len(fake.queries) == ast.ARCHIVE_STILL_MAX_MISSES
+        row = await sources.latest_resource_fetch(ast.archive_key(pics("zzzz99998", 1)))
+        assert row is not None and row["outcome"] == rc.OUTCOME_ARCHIVE_MISSING
+        assert row["detail"] == {"original_url": pics("zzzz99998", 1)}
+
+        again = FakeWeb(snapshots=set())
+        assert await run(resource_store, again, self.URLS) == []
+        assert again.queries == []  # 冷却期内: 一个可用性查询都不发
+
+    @pytest.mark.asyncio
+    async def test_cooldown_over_queries_again(self, resource_store: ResourceStore, sources: SourcesStore) -> None:
+        """核对间隔为 0 (不节流) 或已过: 照常再查."""
+        await run(resource_store, FakeWeb(snapshots=set()), self.URLS)
+        again = FakeWeb(snapshots=set())
+        paths = await resource_store.acquire_extrafanart(
+            self.URLS, ["dmm"], web_of(again), recheck_hours=0, size_policy=SizePolicy(), archive_fallback=True
+        )
+        assert paths == []
+        assert len(again.queries) == ast.ARCHIVE_STILL_MAX_MISSES
+
+    @pytest.mark.asyncio
+    async def test_snapshot_found_later_replaces_the_miss(
+        self, resource_store: ResourceStore, sources: SourcesStore
+    ) -> None:
+        """冷却过后查到了快照并下到: 同一资源键的 ``ok`` 行取代 ``archive_missing``, 之后命中缓存."""
+        await run(resource_store, FakeWeb(snapshots=set()), self.URLS)
+        found = FakeWeb()
+        paths = await resource_store.acquire_extrafanart(
+            self.URLS, ["dmm"], web_of(found), recheck_hours=0, size_policy=SizePolicy(), archive_fallback=True
+        )
+        assert len(paths) == 3
+        row = await sources.latest_resource_fetch(ast.archive_key(pics("zzzz99998", 1)))
+        assert row is not None and row["outcome"] == rc.OUTCOME_OK
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            RequestFailure(kind=FailureKind.TIMEOUT, message="timed out"),
+            RequestFailure(kind=FailureKind.HTTP_STATUS, status=503, message="HTTP 503"),
+            RequestFailure(kind=FailureKind.HTTP_STATUS, status=429, message="HTTP 429"),
+        ],
+        ids=["timeout", "5xx", "429"],
+    )
+    async def test_failed_query_is_not_cached(
+        self, resource_store: ResourceStore, sources: SourcesStore, failure: RequestFailure
+    ) -> None:
+        fake = FailingQueryWeb(failure)
+        assert await run(resource_store, fake, self.URLS) == []
+        assert fake.queries  # 确实查过
+        for n in (1, 2, 3):
+            assert await sources.latest_resource_fetch(ast.archive_key(pics("zzzz99998", n))) is None
+
+    @pytest.mark.asyncio
+    async def test_gate_cooldown_is_not_cached(self, resource_store: ResourceStore, sources: SourcesStore) -> None:
+        fake = FakeWeb(snapshots=set())
+        archive._gate_for(HttpClient(web=web_of(fake))).cool_down(60.0)
+        assert await run(resource_store, fake, self.URLS) == []
+        assert fake.queries == []
+        assert await sources.latest_resource_fetch(ast.archive_key(pics("zzzz99998", 1))) is None
+
+    @pytest.mark.asyncio
+    async def test_without_sources_store_no_negative_cache(self, resource_store: ResourceStore) -> None:
+        """没启用来源库: 没有负缓存, 每次照常查 (不出错)."""
+        await run(resource_store, FakeWeb(snapshots=set()), self.URLS)
+        again = FakeWeb(snapshots=set())
+        await run(resource_store, again, self.URLS)
+        assert len(again.queries) == ast.ARCHIVE_STILL_MAX_MISSES
+
+
+class TestAbortLogging:
+    """M2: 网络类失败记警告放弃; 其余异常是缺陷, 带堆栈记 (exception 级) 后同样放弃兜底, 不抛出."""
+
+    @staticmethod
+    async def _run_with(resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, exc: Exception):
+        from structlog.testing import capture_logs
+
+        async def boom(*_a: object, **_k: object) -> None:
+            raise exc
+
+        monkeypatch.setattr(ast, "find_snapshot_200", boom)
+        with capture_logs() as logs:
+            paths = await run(resource_store, FakeWeb(), {"dmm": [pics("rbk00012", 1)]})
+        return paths, logs
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            RequestError("u", RequestFailure(kind=FailureKind.HTTP_STATUS, status=503, message="HTTP 503")),
+            TimeoutError(),
+        ],
+    )
+    async def test_network_failures_warn_only(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, exc: Exception
+    ) -> None:
+        paths, logs = await self._run_with(resource_store, monkeypatch, exc)
+        assert paths == []
+        aborted = [r for r in logs if r["event"] == "extrafanart web archive fallback aborted"]
+        assert [r["log_level"] for r in aborted] == ["warning"]
+        assert not any(r["log_level"] == "error" for r in logs)
+
+    @pytest.mark.asyncio
+    async def test_unexpected_exception_is_logged_with_traceback(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        paths, logs = await self._run_with(resource_store, monkeypatch, KeyError("bug"))
+        assert paths == []  # 仍放弃兜底, 不抛出
+        crashed = [r for r in logs if r["event"] == "extrafanart web archive fallback crashed"]
+        assert len(crashed) == 1 and crashed[0]["log_level"] == "error" and crashed[0]["exc_info"] is True
+
+
+class TestLatestSnapshotNot200:
+    """M3: 最近一份快照是 302 (或接口超时) 不能当成「没有」写负缓存; 取 CDX 里按状态码过滤后的最近一份 200."""
+
+    def test_real_shapes(self) -> None:
+        all_rows = json.loads((FIXTURES / "cdx_all_rbk00012_jp1.json").read_text(encoding="utf-8"))
+        assert all_rows[-1][1] == "302" and any(r[1] == "200" for r in all_rows[1:])  # 最近一份是 302, 更早有 200
+        timeout = json.loads((FIXTURES / "available_error_timeout.json").read_text(encoding="utf-8"))
+        assert timeout["archived_snapshots"] == {} and timeout["error"]["code"] == "timeout"  # 与「没有」同形
+
+    @pytest.mark.asyncio
+    async def test_earlier_200_found_when_newest_is_302(self, resource_store: ResourceStore) -> None:
+        class MixedWeb(FakeWeb):
+            async def get_json(self, url: str, **_kwargs: object) -> Any:
+                self.queries.append(parse_qs(urlsplit(url).query)["url"][0])
+                return json.loads((FIXTURES / "cdx_last200_rbk00012_jp1.json").read_text(encoding="utf-8"))
+
+        fake = MixedWeb()
+        paths = await run(resource_store, fake, {"dmm": [pics("rbk00012", 1)]})
+        assert len(paths) == 1
+        assert fake.raw_requests == [f"https://web.archive.org/web/{TIMESTAMP}id_/{pics('rbk00012', 1)}"]
+
+    @pytest.mark.asyncio
+    async def test_empty_cdx_answer_is_a_confirmed_miss(self, resource_store: ResourceStore) -> None:
+        http = HttpClient(web=web_of(FakeWeb(snapshots=set())))
+        assert await ast.find_snapshot_200(http, pics("zzzz99999", 1)) is None
+
+    @pytest.mark.asyncio
+    async def test_unparseable_answer_raises_instead_of_missing(self) -> None:
+        class OddWeb(FakeWeb):
+            async def get_json(self, url: str, **_kwargs: object) -> Any:
+                return {"error": {"code": "timeout"}}
+
+        with pytest.raises(SourceError):
+            await ast.find_snapshot_200(HttpClient(web=web_of(OddWeb())), pics("rbk00012", 1))
+
+
+class TestSyntheticKeysSkipGenericRequests:
+    """LOW6: 存档副本的资源键 (``web.archive.org/web/id_/<原址>``) 是合成地址, 通用的核对与还原入口不对它发请求."""
+
+    async def _archived_key(self, store: ResourceStore) -> str:
+        fake = FakeWeb()
+        assert len(await run(store, fake, {"dmm": [pics("rbk00012", 1)]})) == 1
+        return ast.archive_key(pics("rbk00012", 1))
+
+    def test_is_archive_key_matches_archive_key(self) -> None:
+        from amane.media.stills_round import is_archive_key
+
+        assert is_archive_key(ast.archive_key(pics("rbk00012", 1)))
+        assert not is_archive_key(pics("rbk00012", 1))
+        assert not is_archive_key("https://web.archive.org/web/20231123224225id_/" + pics("rbk00012", 1))
+
+    @pytest.mark.asyncio
+    async def test_cached_recheck_sends_no_head_request(self, resource_store: ResourceStore) -> None:
+        key = await self._archived_key(resource_store)
+
+        class HeadSpy(FakeWeb):
+            heads: ClassVar[list[str]] = []
+
+            async def head_info(self, url: str, **_kwargs: object) -> None:
+                self.heads.append(url)
+
+        spy = HeadSpy()
+        path = await resource_store.acquire(key, web_of(spy), kind="fanart", recheck_hours=0)  # 0: 每次都核对
+        assert path is not None
+        assert spy.heads == [] and spy.raw_requests == [] and spy.dmm_requests == []
+
+    @pytest.mark.asyncio
+    async def test_restore_original_skips_it(self, resource_store: ResourceStore) -> None:
+        key = await self._archived_key(resource_store)
+        record = await resource_store.get_by_url(key)
+        assert record is not None
+        spy = FakeWeb()
+        assert await resource_store.restore_original(record, web_of(spy)) is None
+        assert spy.raw_requests == [] and spy.dmm_requests == []
+
+    def test_snapshot_downloader_unsupported_method_raises_clear_error(self) -> None:
+        downloader = ast._SnapshotDownloader(web_of(FakeWeb()), HttpClient(web=web_of(FakeWeb())), "https://x/raw")
+        with pytest.raises(NotImplementedError, match="head_info"):
+            downloader.head_info  # noqa: B018
+        assert not hasattr(downloader, "_private")  # 下划线开头的探测仍是 AttributeError

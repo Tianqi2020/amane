@@ -34,7 +34,6 @@ class TestJacketUrls:
         ]
         assert meta.poster_urls == [
             "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/ssis00497/ssis00497ps.jpg",
-            "https://pics.dmm.co.jp/digital/video/ssis00497/ssis00497ps.jpg",
         ]
 
     def test_missing_full_falls_back_to_thumb(self):

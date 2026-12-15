@@ -18,7 +18,9 @@ import { IconChevronRight, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { getTask, listTaskGroupTasks } from "@/client/sdk.gen";
 import {
+  batchSubmitTasksMutation,
   batchTasksMutation,
   clearTaskGroupsMutation,
   getTaskOverviewOptions,
@@ -26,6 +28,8 @@ import {
   listTaskGroupTasksOptions,
 } from "@/client/@tanstack/react-query.gen";
 import type {
+  ContentType,
+  ScrapeSubmission,
   TaskBatchAction,
   TaskGroupCounts,
   TaskGroupItem,
@@ -75,6 +79,9 @@ function PhaseBadge({ label, counts }: { label: string; counts: TaskGroupCounts 
   );
 }
 
+/** 重试翻译时并行取失败任务详情的数量. */
+const RETRANSLATE_FETCH_CONCURRENCY = 4;
+
 function GroupTasks({ group }: { group: TaskGroupItem }) {
   const { t } = useTranslation("tasks");
   const queryClient = useQueryClient();
@@ -115,6 +122,80 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
     onError: (err) =>
       notifications.show({ message: extractErrorMessage(err, t("listLoadFailed")), color: "red" }),
   });
+  const retranslateMutation = useMutation({
+    ...batchSubmitTasksMutation(),
+    onSuccess: (res) => {
+      notifications.show({
+        message: t("groups.retranslateQueued", { count: res.submitted }),
+        color: "blue",
+      });
+      invalidateTaskQueries(queryClient);
+      invalidateTaskGroupQueries(queryClient);
+    },
+    onError: (err) =>
+      notifications.show({ message: extractErrorMessage(err, t("listLoadFailed")), color: "red" }),
+  });
+  const [collecting, setCollecting] = useState(false);
+
+  /** 重试本组里翻译失败的影片: 取出失败的刮削任务载荷, 确认件数后按原文件重新提交 (只复用缓存的站点快照, 失败的译文不在缓存里所以会重译). */
+  async function retranslateFailed() {
+    setCollecting(true);
+    try {
+      const failedIds: number[] = [];
+      for (let offset = 0; ; offset += 200) {
+        const { data: part } = await listTaskGroupTasks({
+          path: { group_id: group.id },
+          query: { view: "all", translation_failed: true, limit: 200, offset },
+          throwOnError: true,
+        });
+        for (const item of part.items) {
+          if (item.type === "scrape" && item.translation_failed) failedIds.push(item.id);
+        }
+        if (offset + 200 >= part.total) break;
+      }
+      // 有限并发取详情 (载荷里才有文件 id / 番号 / 条目), 按 media_id ?? number 去重后再弹确认框.
+      const submissions = new Map<string, ScrapeSubmission>();
+      const queue = [...failedIds];
+      const worker = async () => {
+        for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+          const { data: task } = await getTask({ path: { task_id: id }, throwOnError: true });
+          const payload = task.payload ?? {};
+          const mediaId = typeof payload.media_file_id === "number" ? payload.media_file_id : null;
+          const number = typeof payload.number === "string" ? payload.number : null;
+          if (mediaId == null && number == null) continue;
+          const key = mediaId != null ? `m${mediaId}` : `n${number}`;
+          if (submissions.has(key)) continue;
+          submissions.set(key, {
+            type: "scrape",
+            media_id: mediaId,
+            number,
+            content_type: (payload.content_type as ContentType | undefined) ?? null,
+            use_cache: ["metadata", "trans"],
+            legacy_nfo: payload.legacy_nfo === true,
+            // 只补译, 不链自动整理 (整理只由用户本人发起); 沿用原任务指明的条目
+            no_organize: true,
+            variant: typeof payload.variant === "string" ? payload.variant : "",
+          });
+        }
+      };
+      await Promise.all(Array.from({ length: RETRANSLATE_FETCH_CONCURRENCY }, worker));
+      if (submissions.size === 0) {
+        notifications.show({ message: t("groups.retranslateNone"), color: "gray" });
+        return;
+      }
+      const ok = await confirm({
+        title: t("groups.retranslateTitle"),
+        message: t("groups.retranslateMessage", { count: submissions.size }),
+        confirmLabel: t("groups.retranslate"),
+      });
+      if (!ok) return;
+      retranslateMutation.mutate({ body: { submissions: [...submissions.values()] } });
+    } catch (err) {
+      notifications.show({ message: extractErrorMessage(err, t("listLoadFailed")), color: "red" });
+    } finally {
+      setCollecting(false);
+    }
+  }
   const total = data?.total ?? 0;
   const pages = Math.max(1, Math.ceil(total / TASK_PAGE_SIZE));
 
@@ -143,6 +224,16 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
               setPage(1);
             }}
           />
+        )}
+        {(group.translation_failed ?? 0) > 0 && (
+          <Button
+            size="xs"
+            variant="light"
+            loading={collecting || retranslateMutation.isPending}
+            onClick={() => void retranslateFailed()}
+          >
+            {t("groups.retranslate")}
+          </Button>
         )}
         <Text size="xs" c="dimmed">
           {t("groups.taskTotal", { count: total })}

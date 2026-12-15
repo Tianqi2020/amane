@@ -3,6 +3,7 @@ from .aurora import AuroraCrawler
 from .avbase import AvbaseCrawler
 from .avsox import AvsoxCrawler
 from .avwiki import AvWikiCrawler
+from .avwiki_perfect import AvWikiPerfectFilmCrawler  # (fork) avwiki_perfect
 from .caribbeancom import CaribbeanComCrawler
 from .d2pass import (
     D2PassCrawler,
@@ -28,8 +29,10 @@ from .hmv import HmvCrawler  # (fork) HMV 来源
 from .iqqtv import IqqtvCrawler
 from .jav321 import Jav321Crawler
 from .javbus import JavBusCrawler
+from .javdatabase import JavDatabaseCrawler  # (fork) javdatabase
 from .javdb import JavDBCrawler
 from .javlibrary import JavLibraryCrawler
+from .javtrailers import JavTrailersCrawler  # (fork) javtrailers
 from .kin8 import Kin8Crawler
 from .local_nfo import LocalNfoCrawler
 from .mgstage import MGStageCrawler
@@ -40,6 +43,7 @@ from .official import OfficialCrawler
 from .prestige import PrestigeCrawler
 from .r18dev import R18DevCrawler
 from .sougouwiki_film import SougouWikiFilmCrawler
+from .surugaya import SurugayaCrawler  # (fork) surugaya
 from .theporndb import ThePornDBCrawler
 from .waap import WaapCrawler
 from .wayback_dmm import WaybackDmmCrawler
@@ -50,6 +54,7 @@ __all__ = [
     "AiravCrawler",
     "AuroraCrawler",
     "AvWikiCrawler",
+    "AvWikiPerfectFilmCrawler",  # (fork) avwiki_perfect
     "AvbaseCrawler",
     "AvsoxCrawler",
     "C0930Crawler",
@@ -74,7 +79,9 @@ __all__ = [
     "Jav321Crawler",
     "JavBusCrawler",
     "JavDBCrawler",
+    "JavDatabaseCrawler",  # (fork) javdatabase
     "JavLibraryCrawler",
+    "JavTrailersCrawler",  # (fork) javtrailers
     "Kin8Crawler",
     "LocalNfoCrawler",
     "MGStageCrawler",
@@ -88,6 +95,7 @@ __all__ = [
     "PrestigeCrawler",
     "R18DevCrawler",
     "SougouWikiFilmCrawler",
+    "SurugayaCrawler",  # (fork) surugaya
     "TenMusumeCrawler",
     "ThePornDBCrawler",
     "WaapCrawler",

@@ -491,6 +491,25 @@ class SourcesStore:
             return None
         return (rows[0]["kind"] or None) if rows else None
 
+    async def latest_resource_fetch(self, url: str) -> dict[str, Any] | None:  # (fork) 下架片剧照存档兜底的负缓存
+        """这个网址当前那条 GET 观测 (``outcome`` / ``fetched_at`` / ``detail`` 已解析成字典); 没有、库不可用、出错都返回 ``None``."""
+        try:
+            conn = await self.connection()
+            rows = await ao.current_rows(conn, RESOURCE_FETCHES, {"url": url, "method": "GET"}, limit=1)
+        except DatabaseUnavailable:
+            return None
+        except Exception:
+            logger.error("sources resource fetch lookup failed", url=url, exc_info=True)
+            return None
+        if not rows:
+            return None
+        row = dict(rows[0])
+        try:
+            row["detail"] = json.loads(row["detail"]) if row.get("detail") else {}
+        except TypeError, ValueError:
+            row["detail"] = {}
+        return row
+
     async def _movie_rows(
         self, column: str, values: Sequence[Any]
     ) -> list[tuple[Any, Any, str, tuple[str, int], bytes]]:
