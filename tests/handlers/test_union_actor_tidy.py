@@ -1174,3 +1174,19 @@ async def test_narrowed_redo_keeps_the_adopted_name(
     assert len(adjudicator.questions) == 2  # 窄化后重做了一次比对
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.actors == ["演员甲", "采纳者"]
+
+
+def test_source_gone_adopted_costar_becomes_adopted_when_the_legacy_nfo_put_him_in_the_list() -> None:
+    """聚合时 (旧 NFO 导入之前) 来源里找不到用户采纳过的人 -> ``source_gone``; 导入已把他从旧 NFO 补进最终名单 (``adopted:<名字>``) 就改回
+    ``adopted``. 有兜底 / 按需来源可请求时 (如 HMV 进了默认路由) 会走到这一步, 没有时聚合根本不会记 ``source_gone``."""
+    from types import SimpleNamespace
+
+    from amane.handlers.scrape import ScrapeHandler
+
+    gone = {"name": "旧艺名", "status": "source_gone", "reason": "approved"}
+    other = {"name": "别人", "status": "source_gone", "reason": "approved"}
+    pending = {"name": "旧艺名", "status": "pending", "reason": "single_source"}
+    result = SimpleNamespace(costars=[gone, other, pending])
+    outcome = SimpleNamespace(duplicate_suspects={}, field_notes={"actors": ["adopted:旧艺名"]})
+    ScrapeHandler._add_duplicate_costars(result, outcome)  # type: ignore[arg-type]
+    assert [c["status"] for c in result.costars] == ["adopted", "source_gone", "pending"]
