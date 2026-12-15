@@ -1322,6 +1322,21 @@ class WatcherConfig(SettingsModel):
         return list(dict.fromkeys(normalized))
 
 
+SizeUnit = Literal["KB", "MB", "GB"]
+_UNIT_BYTES: dict[str, int] = {"KB": 1024, "MB": 1024**2, "GB": 1024**3}
+
+
+_MAX_SIZE_BYTES = 10 * 1024**4
+"""日志容量设置的字节上限 (10 TB)."""
+_MAX_SIZE_VALUE = _MAX_SIZE_BYTES // 1024
+"""「数值 + 单位」的数值上限 (按最小单位 KB 算正好 10 TB); 同时挡住 inf / 极大值 (``int(value * 单位)`` 会溢出)."""
+
+
+def size_bytes(value: float, unit: SizeUnit) -> int:
+    """设置里「数值 + 单位」换成字节 (1 KB = 1024 B)."""
+    return int(value * _UNIT_BYTES[unit])
+
+
 class LoggingConfig(SettingsModel):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(default="INFO")
     debug_capture: bool = False
@@ -1332,6 +1347,44 @@ class LoggingConfig(SettingsModel):
     """同时保存图片正文 (image/*); 对失败任务的抓包同样生效."""
     debug_capture_videos: bool = False
     """同时保存视频正文 (video/*、mp4 / m3u8 分片等); 对失败任务的抓包同样生效."""
+    retention_days: int = Field(
+        default=7,
+        ge=1,
+        le=3650,
+        description="日志保留天数: 日志总量超过「这个量以内全部保留」时, 删掉早于这么多天的任务日志与轮转出去的旧日志",
+    )
+    keep_below_value: float = Field(
+        default=1,
+        gt=0,
+        le=_MAX_SIZE_VALUE,
+        allow_inf_nan=False,
+        description="日志总量在这个量以内时全部保留, 不按天数删 (单位见下一项)",
+    )
+    keep_below_unit: SizeUnit = "GB"
+    max_total_value: float = Field(
+        default=30,
+        gt=0,
+        le=_MAX_SIZE_VALUE,
+        allow_inf_nan=False,
+        description="日志总量的上限: 超过时从最旧的开始删, 直到不超过它 (不管天数; 单位见下一项)",
+    )
+    max_total_unit: SizeUnit = "GB"
+
+    @property
+    def keep_below_bytes(self) -> int:
+        return size_bytes(self.keep_below_value, self.keep_below_unit)
+
+    @property
+    def max_total_bytes(self) -> int:
+        return size_bytes(self.max_total_value, self.max_total_unit)
+
+    @model_validator(mode="after")
+    def _keep_below_not_above_max(self) -> Self:
+        if self.max_total_bytes > _MAX_SIZE_BYTES:
+            raise ValueError("日志总量的上限不能超过 10 TB")
+        if self.keep_below_bytes > self.max_total_bytes:
+            raise ValueError("「这个量以内全部保留」不能大于日志总量的上限")
+        return self
 
 
 def _test_mode_default() -> bool:

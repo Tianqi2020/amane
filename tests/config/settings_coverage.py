@@ -420,6 +420,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "logging.debug_capture_images": (f"{_RECORDER}::test_capture_binary_switches",),
     "logging.debug_capture_videos": (f"{_RECORDER}::test_capture_binary_switches",),
+    "logging.retention_days": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
+    "logging.keep_below_value": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
+    "logging.keep_below_unit": ("tests/observability/test_log_retention.py::test_size_bytes",),
+    "logging.max_total_value": ("tests/observability/test_log_retention.py::test_apply_follows_settings",),
+    "logging.max_total_unit": ("tests/observability/test_log_retention.py::test_size_bytes",),
     # --- 弃置 ---
     "legacy_cleanup.enabled": (
         "tests/handlers/test_legacy_cleanup.py::test_disabled_setting_blocks_the_task_and_touches_nothing",

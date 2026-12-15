@@ -5,6 +5,10 @@
   "goToManage": "管理订阅源",
   "searchSources": "筛选名称、地址或分组",
   "newFeed": "添加订阅源",
+  "javlibrarySync": {
+    "button": "JavLibrary 同步",
+    "title": "JavLibrary 同步"
+  },
   "editFeed": "编辑订阅源",
   "historyEmpty": "暂无拉取记录",
   "historySearchPlaceholder": "搜索标题、番号、正文或链接",
