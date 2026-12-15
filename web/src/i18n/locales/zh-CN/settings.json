@@ -2707,6 +2707,10 @@
     "failed": "任务失败"
   },
   "javlibrarySync": {
+    "moved": {
+      "body": "「JavLibrary 同步」已移到「订阅源」页.",
+      "link": "打开订阅源页的 JavLibrary 同步"
+    },
     "enabled": {
       "label": "启用 JavLibrary 同步",
       "description": "关闭时不读也不写 JavLibrary, 定时同步也不跑"
