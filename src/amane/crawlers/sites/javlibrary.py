@@ -31,6 +31,8 @@ JAVLIBRARY_LOGIN_FORM = LoginForm(
     password_selector="#password",
     remember_selector="#rememberme",
     submit_selector="#btn_login",
+    # 表单里的「视觉验证」(按图选物件, 2026-12 用真实登录页核对): 空着提交会弹「请选择视觉验证」类提示.
+    human_check_selector="#verification",
     success_cookie_names=("userid", "session"),
 )
 

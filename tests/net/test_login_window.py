@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -51,7 +52,10 @@ BROWSER_COOKIES = [
 
 
 class FakePage:
-    def __init__(self, *, form_after_polls: int = 0, login_after_submit: bool = True) -> None:
+    def __init__(
+        self, *, form_after_polls: int = 0, login_after_submit: bool = True, elements: tuple[str, ...] = ()
+    ) -> None:
+        self.elements = set(elements)  # query_selector 能找到的选择器
         self.url = LOGIN_URL
         self.closed = False
         self.actions: list[tuple[str, ...]] = []
@@ -81,6 +85,12 @@ class FakePage:
 
     async def check(self, selector: str) -> None:
         self.actions.append(("check", selector))
+
+    async def query_selector(self, selector: str) -> object | None:
+        return object() if selector in self.elements else None
+
+    async def focus(self, selector: str) -> None:
+        self.actions.append(("focus", selector))
 
     async def click(self, selector: str) -> None:
         self.actions.append(("click", selector))
@@ -518,3 +528,46 @@ def test_javlibrary_probe_not_fooled_by_script_links() -> None:
     assert detect_login_state(login_page, JAVLIBRARY_LOGIN_PROBE)[0] is LoginState.LOGGED_OUT
     assert detect_login_state(account_page, JAVLIBRARY_LOGIN_PROBE)[0] is LoginState.LOGGED_IN
     assert JAVLIBRARY_LOGIN_FORM.success_cookie_names == ("userid", "session")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("elements", "clicked"),
+    [
+        pytest.param(("#verification",), False, id="human-check-present-leaves-submit-to-user"),
+        pytest.param((), True, id="no-human-check-submits"),
+    ],
+)
+async def test_human_check_field_is_left_to_user(tmp_path: Path, elements: tuple[str, ...], clicked: bool) -> None:
+    """javlibrary 表单的「视觉验证」: 有它时只填账号密码、焦点移到它上面, 不点登录 (空着点会弹站点的错误提示)."""
+    form = dataclasses.replace(FORM, human_check_selector="#verification")
+    page = FakePage(elements=elements)
+    manager = _manager(FakeLauncher(page))
+
+    async def on_success(cookies: list[LoginCookie]) -> None:
+        return None
+
+    manager.start(
+        "javlibrary",
+        login_url=LOGIN_URL,
+        form=form,
+        probe=PROBE,
+        username=USER,
+        password=PASSWORD,
+        hosts=HOSTS,
+        profile_dir=tmp_path / "p",
+        proxy=None,
+        on_success=on_success,
+    )
+    await _wait_until(lambda: ("fill", "#password", "<pass>") in page.actions)
+    await asyncio.sleep(0.05)
+    assert (("click", "#btn_login") in page.actions) is clicked
+    assert (("focus", "#verification") in page.actions) is not clicked
+    assert page.filled == {"#userid": USER, "#password": PASSWORD}
+    await manager.cancel("javlibrary")
+
+
+def test_javlibrary_form_leaves_visual_check_to_user() -> None:
+    from amane.crawlers.sites.javlibrary import JAVLIBRARY_LOGIN_FORM
+
+    assert JAVLIBRARY_LOGIN_FORM.human_check_selector == "#verification"
