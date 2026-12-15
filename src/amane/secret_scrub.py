@@ -131,8 +131,10 @@ def _collect(value: Any, out: set[str], ctx: str | None) -> None:
     elif isinstance(value, str) and value:
         if ctx is not None:
             _add_value(out, value, credential=ctx == "credential")
-        elif "://" in value and "@" in value:
-            _add_value(out, value, credential=True)  # 非密钥名字段里的带凭据 URL
+        elif "://" in value:
+            _add_value(
+                out, value, credential=True
+            )  # 非密钥名字段里的 URL: 只登记其中的凭据 (userinfo 与 ``?token=`` 这类 query)
 
 
 def collect_secret_values(dump: dict[str, Any]) -> set[str]:

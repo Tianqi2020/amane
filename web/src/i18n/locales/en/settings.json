@@ -89,7 +89,7 @@
       "organizeChecks": "When one of these problems is found, the movie is not organized and goes to conflict review.",
       "existingImages": "What to do with images already at the library path when organizing.",
       "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own pages; the three are independent. Whether rulings use the LLM is toggled under Scraping → Legacy NFO import.",
-      "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool; an exit that gets rate-limited (429) cools down automatically and the next one is used. Empty = disabled, same as before. The web-archive sources use the pool by default."
+      "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit)."
     },
     "advanced": "Advanced",
     "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual."
@@ -749,7 +749,7 @@
           },
           "sticky_exit": {
             "label": "Sticky exit",
-            "description": "Always use the same exit for this site (needed for logged-in sessions and per-IP limits); only switches when that exit cannot connect. Off: each request picks the least busy exit and switches at once on a 429"
+            "description": "Always use the same exit for this site (needed for logged-in sessions and per-IP limits); only switches when that exit cannot connect, and a 429 only cools the exit without switching. Off: each request picks the least busy exit and switches at once on a 429. javdb / javlibrary are always sticky"
           },
           "exit_region": {
             "label": "Exit region",

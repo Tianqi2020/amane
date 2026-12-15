@@ -90,6 +90,9 @@ class ArchiveGatePool:
                     with pin_exit(spec):
                         result = await call()
                 except RequestError as exc:
+                    if exc.http_status is None and health.down_in(spec.key, host) > 0:
+                        last_error = exc  # 钉住的请求遇到出口连不上 (WebClient 已标不可达): 换下一个出口重试
+                        continue
                     if exc.http_status != 429:
                         raise
                     retry_after = exc.failure.retry_after if exc.failure else None
@@ -106,9 +109,13 @@ class ArchiveGatePool:
         raise last_error
 
     async def _release(self, key: _GateKey) -> None:
+        # 先同步放门 (不会被取消打断), 再用 shield 通知等门的人: 在这里被取消也不会留下永远占用的子门或漏掉的唤醒.
+        self._last[key] = time.monotonic()
+        self._busy.discard(key)
+        await asyncio.shield(self._notify())
+
+    async def _notify(self) -> None:
         async with self._cond:
-            self._last[key] = time.monotonic()
-            self._busy.discard(key)
             self._cond.notify_all()
 
     async def _claim(

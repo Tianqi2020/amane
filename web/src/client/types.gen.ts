@@ -14945,6 +14945,12 @@ export type SiteConfig = {
      */
     max_concurrency?: number | null;
     /**
+     * Languages
+     *
+     * 词条语言优先级, 依序取第一个有正文的词条
+     */
+    languages?: Array<'zh' | 'ja' | 'en'>;
+    /**
      * Proxy Exits
      *
      * 该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池
@@ -14959,7 +14965,7 @@ export type SiteConfig = {
     /**
      * Sticky Exit
      *
-     * 粘性出口: 同一站点始终走同一个出口 (登录态、会话、按 IP 限速的站点要开), 仅在该出口连不上时才换. 关闭则每次请求选最空闲的出口, 被限速 (429) 时立即换下一个
+     * 粘性出口: 同一站点始终走同一个出口 (登录态、会话、按 IP 限速的站点要开), 只在该出口连不上时才换, 429 只冷却不换出口. 关闭则每次请求选最空闲的出口, 被限速 (429) 时立即换下一个. javdb / javlibrary 固定粘性
      */
     sticky_exit?: boolean;
     /**
@@ -14968,12 +14974,6 @@ export type SiteConfig = {
      * 只用这个地区的出口 (any 不限; jp 只用日本出口; non_jp 只用非日本出口). 直连与全局代理地区未知, 选了 jp / non_jp 就不参与
      */
     exit_region?: 'any' | 'jp' | 'non_jp';
-    /**
-     * Languages
-     *
-     * 词条语言优先级, 依序取第一个有正文的词条
-     */
-    languages?: Array<'zh' | 'ja' | 'en'>;
 };
 
 /**

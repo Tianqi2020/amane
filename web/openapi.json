@@ -23910,6 +23910,7 @@
                   "on_demand": false,
                   "on_demand_late": false,
                   "proxy_exits": [
+                    "direct",
                     "@pool"
                   ],
                   "rate_limit": 0.25,
@@ -23936,6 +23937,7 @@
                   "on_demand": false,
                   "on_demand_late": false,
                   "proxy_exits": [
+                    "direct",
                     "@pool"
                   ],
                   "rate_limit": 0.25,
@@ -40182,6 +40184,23 @@
             "title": "Max Concurrency",
             "description": "该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数"
           },
+          "languages": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "zh",
+                "ja",
+                "en"
+              ]
+            },
+            "type": "array",
+            "title": "Languages",
+            "description": "词条语言优先级, 依序取第一个有正文的词条",
+            "x-ordered": true,
+            "x-visible-keys": [
+              "wikipedia"
+            ]
+          },
           "proxy_exits": {
             "items": {
               "type": "string"
@@ -40253,12 +40272,17 @@
               "wayback_official",
               "wikipedia",
               "xcity"
-            ]
+            ],
+            "x-visible-when": {
+              "field": "proxy_exits",
+              "in": [],
+              "non_empty": true
+            }
           },
           "sticky_exit": {
             "type": "boolean",
             "title": "Sticky Exit",
-            "description": "粘性出口: 同一站点始终走同一个出口 (登录态、会话、按 IP 限速的站点要开), 仅在该出口连不上时才换. 关闭则每次请求选最空闲的出口, 被限速 (429) 时立即换下一个",
+            "description": "粘性出口: 同一站点始终走同一个出口 (登录态、会话、按 IP 限速的站点要开), 只在该出口连不上时才换, 429 只冷却不换出口. 关闭则每次请求选最空闲的出口, 被限速 (429) 时立即换下一个. javdb / javlibrary 固定粘性",
             "default": true,
             "x-visible-keys": [
               "10musume",
@@ -40313,7 +40337,12 @@
               "wayback_official",
               "wikipedia",
               "xcity"
-            ]
+            ],
+            "x-visible-when": {
+              "field": "proxy_exits",
+              "in": [],
+              "non_empty": true
+            }
           },
           "exit_region": {
             "type": "string",
@@ -40324,24 +40353,12 @@
             ],
             "title": "Exit Region",
             "description": "只用这个地区的出口 (any 不限; jp 只用日本出口; non_jp 只用非日本出口). 直连与全局代理地区未知, 选了 jp / non_jp 就不参与",
-            "default": "any"
-          },
-          "languages": {
-            "items": {
-              "type": "string",
-              "enum": [
-                "zh",
-                "ja",
-                "en"
-              ]
-            },
-            "type": "array",
-            "title": "Languages",
-            "description": "词条语言优先级, 依序取第一个有正文的词条",
-            "x-ordered": true,
-            "x-visible-keys": [
-              "wikipedia"
-            ]
+            "default": "any",
+            "x-visible-when": {
+              "field": "proxy_exits",
+              "in": [],
+              "non_empty": true
+            }
           }
         },
         "additionalProperties": false,

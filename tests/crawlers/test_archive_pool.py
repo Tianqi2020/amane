@@ -84,7 +84,9 @@ def _setup(
     hot = HotSettings.model_validate(
         {
             "network": {"proxy_exits": exits if exits is not None else EXITS},
-            "scraping": {"site_config": {"wayback_dmm": {"sticky_exit": False, **(site or {})}}},
+            "scraping": {
+                "site_config": {"wayback_dmm": {"proxy_exits": ["@pool"], "sticky_exit": False, **(site or {})}}
+            },
         }
     )
     health = ExitHealth(clock or Clock())
@@ -327,3 +329,52 @@ class TestFallbackToLegacyGate:
         assert await downloader.download("key", "dest") is True  # type: ignore[arg-type]
         assert seen == ["a", "b"]
         assert health.snapshot()[0]["cooling"] == {"web.archive.org": 20.0}
+
+
+class TestReleaseAndConnectFailover:
+    @pytest.mark.asyncio
+    async def test_cancel_at_release_still_frees_the_gate_and_wakes_waiters(self) -> None:
+        pool = archive_pool.ArchiveGatePool()
+        key = ("g", "archive.org")
+        pool._busy.add(key)  # pyright: ignore[reportPrivateUsage]
+        woke = asyncio.Event()
+
+        async def waiter() -> None:
+            async with pool._cond:  # pyright: ignore[reportPrivateUsage]
+                await pool._cond.wait()  # pyright: ignore[reportPrivateUsage]
+                woke.set()
+
+        wait_task = asyncio.create_task(waiter())
+        await asyncio.sleep(0)
+        await pool._cond.acquire()  # pyright: ignore[reportPrivateUsage]  # 让 release 的通知卡在拿锁上
+        release_task = asyncio.create_task(pool._release(key))  # pyright: ignore[reportPrivateUsage]
+        await asyncio.sleep(0)
+        release_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await release_task
+        assert key not in pool._busy  # pyright: ignore[reportPrivateUsage]
+        pool._cond.release()  # pyright: ignore[reportPrivateUsage]
+        await asyncio.wait_for(woke.wait(), 1)
+        await wait_task
+
+    @pytest.mark.asyncio
+    async def test_pinned_connect_failure_moves_on_to_the_next_exit(self) -> None:
+        down = RequestError(
+            "https://archive.org/x", RequestFailure(kind=FailureKind.CURL, message="curl error: Failed to connect")
+        )
+        client, web, health = _setup(plan={"a": [down]})
+
+        original = web.get_json
+
+        async def marking(url: str, **kwargs: Any) -> Any:
+            spec = pinned_exit()
+            try:
+                return await original(url, **kwargs)
+            except RequestError:
+                assert spec is not None
+                health.mark_down(spec, "archive.org")  # WebClient 对钉住的出口只标记, 不换
+                raise
+
+        web.get_json = marking  # type: ignore[method-assign]
+        assert await find_snapshot(client, URL) == Snapshot(URL, "20190608123456")
+        assert [c[0] for c in web.calls] == ["a", "b"]

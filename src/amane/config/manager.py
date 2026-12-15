@@ -53,6 +53,15 @@ from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from .proxy_exits import (  # (fork) 代理池
+    EXIT_VISIBLE_WHEN,
+    PROXY_EXITS_PATH,
+    SITES_WITH_EXIT_SCOPE,
+    apply_site_field_omission,
+    check_account_sites_scope,
+    fill_missing_site_fields,
+    validate_exit_names,
+)
 from .secrets import SecretText
 from .source_guard import ensure_outside_source_checkout
 
@@ -462,16 +471,6 @@ _SOLVER_URL_PATH = "/network.browser.solver_url"
 """站点 cookie 与代理凭据经 solver 渲染时会发往这个地址 (跨段的 ``x-secret-bound-to``)."""
 
 
-_PROXY_EXITS_PATH = "/network.proxy_exits.*.url"
-"""(fork) 代理池出口的地址: 站点 cookie 与 api_token 经池出口发出时同样会被它截获, 绑定它们 (见 ``net/proxy_pool.py``)."""
-_EXIT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
-_RESERVED_EXIT_NAMES = frozenset({"direct", "global"})
-"""(fork) 出口名的保留字: 站点的 ``proxy_exits`` 里 ``direct`` 是直连, ``global`` 是 ``network.proxy``, ``@pool`` 是池里全部可用出口."""
-_SITES_WITHOUT_EXIT_SCOPE: tuple[SiteName, ...] = (SiteName.JAVDB, SiteName.JAVLIBRARY)
-"""(fork) 账号站 (请求预算与停用按账号算): 只能整站一个限速, 不允许按出口各限一份."""
-_SITES_WITH_EXIT_SCOPE: list[Any] = [s for s in SiteName if s not in _SITES_WITHOUT_EXIT_SCOPE]
-
-
 class ProxyExit(SettingsModel):
     """(fork) 代理池里的一个出口; 站点在 ``proxy_exits`` 里按名字引用. 说明见 ``docs/dev/proxy-pool.md``."""
 
@@ -503,16 +502,6 @@ class ProxyExit(SettingsModel):
         return checked
 
 
-def validate_exit_names(exits: dict[str, ProxyExit]) -> dict[str, ProxyExit]:
-    """(fork) 出口名: 小写字母 / 数字 / ``_`` / ``-``, 首字符不能是符号, 最长 32; 不得占用保留名."""
-    for name in exits:
-        if name in _RESERVED_EXIT_NAMES:
-            raise ValueError(f"出口名 {name!r} 是保留名, 请换一个")
-        if not _EXIT_NAME_RE.fullmatch(name):
-            raise ValueError(f"出口名 {name!r} 不合法: 只能用小写字母、数字、_ 和 -, 以字母或数字开头, 最长 32 个字符")
-    return exits
-
-
 class SiteConfig(SettingsModel):
     base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
@@ -536,7 +525,7 @@ class SiteConfig(SettingsModel):
     cookie: dict[str, SecretText] = Field(
         default_factory=dict,
         json_schema_extra={
-            "x-secret-bound-to": ["base_url", _SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH, _PROXY_EXITS_PATH]
+            "x-secret-bound-to": ["base_url", _SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH]
         },
     )
     """浏览器渲染时 cookie 会随请求发给 solver, 所以也绑定 ``network.browser.solver_url``."""
@@ -595,7 +584,7 @@ class SiteConfig(SettingsModel):
         default=None,
         json_schema_extra={
             "x-secret": True,
-            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, _PROXY_EXITS_PATH],
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH],
             "x-visible-keys": _SITES_WITH_API_TOKEN,
         },
     )
@@ -604,7 +593,7 @@ class SiteConfig(SettingsModel):
         description="登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台请求",
         json_schema_extra={
             "x-secret": True,
-            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, _PROXY_EXITS_PATH],
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH],
             "x-visible-keys": _SITES_WITH_LOGIN_FORM,
         },
     )
@@ -613,7 +602,7 @@ class SiteConfig(SettingsModel):
         description="登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台请求",
         json_schema_extra={
             "x-secret": True,
-            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, _PROXY_EXITS_PATH],
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH],
             "x-visible-keys": _SITES_WITH_LOGIN_FORM,
         },
     )
@@ -707,27 +696,6 @@ class SiteConfig(SettingsModel):
         description="该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数",
     )
 
-    # (fork) 代理池: 以下四项见 ``net/proxy_pool.py`` 与 ``docs/dev/proxy-pool.md``
-    proxy_exits: list[str] = Field(
-        default_factory=list,
-        json_schema_extra={"x-widget": "ProxyExitPicker"},
-        description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池",
-    )
-    rate_limit_scope: Literal["site", "exit"] = Field(
-        default="site",
-        json_schema_extra={"x-visible-keys": _SITES_WITH_EXIT_SCOPE},
-        description="限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效",
-    )
-    sticky_exit: bool = Field(
-        default=True,
-        json_schema_extra={"x-visible-keys": _SITES_WITH_EXIT_SCOPE},
-        description="粘性出口: 同一站点始终走同一个出口 (登录态、会话、按 IP 限速的站点要开), 仅在该出口连不上时才换. 关闭则每次请求选最空闲的出口, 被限速 (429) 时立即换下一个",
-    )
-    exit_region: Literal["any", "jp", "non_jp"] = Field(
-        default="any",
-        description="只用这个地区的出口 (any 不限; jp 只用日本出口; non_jp 只用非日本出口). 直连与全局代理地区未知, 选了 jp / non_jp 就不参与",
-    )
-
     languages: list[str] = Field(
         default_factory=lambda: list(WIKI_LANGUAGES),
         json_schema_extra=_languages_schema,
@@ -751,22 +719,44 @@ class SiteConfig(SettingsModel):
             raise ValueError(msg)
         return languages
 
+    # (fork) 代理池: 以下四项见 ``net/proxy_pool.py`` 与 ``docs/dev/proxy-pool.md`` (放在类末尾, 减少与上游新增字段的冲突)
+    proxy_exits: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-widget": "ProxyExitPicker"},
+        description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池",
+    )
+    rate_limit_scope: Literal["site", "exit"] = Field(
+        default="site",
+        json_schema_extra={"x-visible-keys": SITES_WITH_EXIT_SCOPE, "x-visible-when": EXIT_VISIBLE_WHEN},
+        description="限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效",
+    )
+    sticky_exit: bool = Field(
+        default=True,
+        json_schema_extra={"x-visible-keys": SITES_WITH_EXIT_SCOPE, "x-visible-when": EXIT_VISIBLE_WHEN},
+        description="粘性出口: 同一站点始终走同一个出口 (登录态、会话、按 IP 限速的站点要开), 只在该出口连不上时才换, 429 只冷却不换出口. 关闭则每次请求选最空闲的出口, 被限速 (429) 时立即换下一个. javdb / javlibrary 固定粘性",
+    )
+    exit_region: Literal["any", "jp", "non_jp"] = Field(
+        default="any",
+        json_schema_extra={"x-visible-when": EXIT_VISIBLE_WHEN},
+        description="只用这个地区的出口 (any 不限; jp 只用日本出口; non_jp 只用非日本出口). 直连与全局代理地区未知, 选了 jp / non_jp 就不参与",
+    )
+
 
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # seesaawiki.jp 对抓取很敏感, 约每 3 秒一次.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
     # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
-    # (fork) 代理池里有可用出口时改走池, 每个出口 (公网 IP) 各按 0.25 req/s 算一份 (见 ``_SITE_FIELD_FILL_MISSING``); 池为空则仍直连.
+    # (fork) 代理池里有可用出口时改走池, 每个出口 (公网 IP) 各按 0.25 req/s 算一份 (见 ``config/proxy_exits.py::SITE_FIELD_FILL_MISSING``); 池为空则仍直连.
     SiteName.WAYBACK_DMM: {
         "use_proxy": False,
         "rate_limit": 0.25,
-        "proxy_exits": ["@pool"],
+        "proxy_exits": ["direct", "@pool"],
         "rate_limit_scope": "exit",
     },
     SiteName.WAYBACK_OFFICIAL: {
         "use_proxy": False,
         "rate_limit": 0.25,
-        "proxy_exits": ["@pool"],
+        "proxy_exits": ["direct", "@pool"],
         "rate_limit_scope": "exit",
     },
     # 兜底来源 wiki 类: AV-wiki 直连可达, 素人系総合 wiki 的作品查询 (25960 出口被站方按 IP 403) 直连, 各约每 5 秒一次;
@@ -817,16 +807,6 @@ _SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset(
 保存时与类默认值相同的字段会被省略 (``exclude_defaults``), 所以「缺键」既可能是从没改过, 也可能是用户设成了旧默认值 (2.0);
 两者无法区分. javdb 的旧默认 2.0 正是引发登录失效的值, 约定缺键一律按新默认, 想要别的值就明确填不同于站点默认的数
 (布尔 ``on_demand`` 明写 ``false`` 即恢复每部都抓; 预算与并发写 ``0`` 即不限)."""
-
-
-_SITE_FIELD_FILL_MISSING: dict[SiteName, frozenset[str]] = {  # (fork) 代理池
-    SiteName.WAYBACK_DMM: frozenset({"proxy_exits", "rate_limit_scope"}),
-    SiteName.WAYBACK_OFFICIAL: frozenset({"proxy_exits", "rate_limit_scope"}),
-}
-"""已有设置条目缺这些键时, 用 ``_SITE_CONFIG_DEFAULTS`` 里的值补上; 条目里其它键缺了仍退回类默认值.
-
-wayback 站不能整站进 ``_SITE_DEFAULTS_FILL_MISSING``: 已有条目缺 ``use_proxy`` 会从 ``True`` (类默认) 补成 ``False``, 变了行为.
-与类默认值相同的取值 (如用户明写 ``proxy_exits = []``) 写盘时照样写出 (``_apply_site_field_omission``), 读回不会被补成 ``@pool``."""
 
 
 PREFERABLE_FIELDS: tuple[MetadataField, ...] = (
@@ -1081,11 +1061,7 @@ class ScrapingConfig(SettingsModel):
 
     @model_validator(mode="after")
     def _account_sites_keep_site_scope(self) -> Self:
-        """(fork) 代理池: javdb / javlibrary 的请求预算与账号停用按账号算, 限速只能整站一份."""
-        for site in _SITES_WITHOUT_EXIT_SCOPE:
-            cfg = self.site_config.get(str(site))
-            if cfg is not None and cfg.rate_limit_scope != "site":
-                raise ValueError(f"{site} 的限速只能按整站算 (rate_limit_scope = site)")
+        check_account_sites_scope(self.site_config)  # (fork) 代理池
         return self
 
     @field_validator("field_priority")
@@ -1222,10 +1198,7 @@ def _fill_site_defaults(key: Any, value: Any) -> Any:
     """``_SITE_DEFAULTS_FILL_MISSING`` 里的站点: 用户条目缺的键用站点默认补上 (见该常量)."""
     site = _site_value(key)
     if isinstance(value, dict):  # (fork) 代理池: 只补个别字段
-        for fill_site, fill_keys in _SITE_FIELD_FILL_MISSING.items():
-            if str(fill_site) == site:
-                defaults_here = _SITE_CONFIG_DEFAULTS.get(fill_site, {})
-                value = {**{k: copy(defaults_here[k]) for k in fill_keys if k not in value}, **value}
+        value = fill_missing_site_fields(site, value, _SITE_CONFIG_DEFAULTS)
     if not isinstance(value, dict) or site not in {str(s) for s in _SITE_DEFAULTS_FILL_MISSING}:
         return value
     defaults = _SITE_CONFIG_DEFAULTS.get(SiteName(site), {})
@@ -1253,25 +1226,6 @@ def _apply_site_default_omission(hot: HotSettings, data: dict[str, Any]) -> None
                 if isinstance(existing, dict):
                     existing.pop(key, None)
             elif value is not None:
-                scraping: dict[str, Any] = data.setdefault("scraping", {})
-                scraping.setdefault("site_config", {}).setdefault(site, {})[key] = value
-
-
-def _apply_site_field_omission(hot: HotSettings, data: dict[str, Any]) -> None:
-    """(fork) 写盘前: ``_SITE_FIELD_FILL_MISSING`` 的字段等于站点默认才省略, 不等就明写 (含与类默认值相同的取值, 如空列表)."""
-    for site_name, keys in _SITE_FIELD_FILL_MISSING.items():
-        site = str(site_name)
-        cfg = hot.scraping.site_config.get(site)
-        if cfg is None:
-            continue
-        defaults = _SITE_CONFIG_DEFAULTS.get(site_name, {})
-        for key in keys:
-            value = getattr(cfg, key)
-            if value == defaults.get(key):
-                existing = ((data.get("scraping") or {}).get("site_config") or {}).get(site)
-                if isinstance(existing, dict):
-                    existing.pop(key, None)
-            else:
                 scraping: dict[str, Any] = data.setdefault("scraping", {})
                 scraping.setdefault("site_config", {}).setdefault(site, {})[key] = value
 
@@ -3057,7 +3011,7 @@ class ConfigManager:
 
         data = hot.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
         _apply_site_default_omission(hot, data)
-        _apply_site_field_omission(hot, data)  # (fork) 代理池
+        apply_site_field_omission(hot.scraping.site_config, _SITE_CONFIG_DEFAULTS, data)  # (fork) 代理池
         self._write_toml(config_path, data)
 
     @staticmethod

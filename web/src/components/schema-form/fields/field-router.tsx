@@ -84,7 +84,13 @@ export function FieldRouter(props: FieldRouterProps) {
   if (!when) return body;
   return (
     <form.Field name={siblingName(name, when.field)}>
-      {(field) => (when.in.includes(String(field.state.value)) ? body : null)}
+      {(field) => {
+        // (fork) non_empty: 兄弟字段是非空数组才显示 (代理池的站点出口)
+        const shown = when.non_empty
+          ? Array.isArray(field.state.value) && field.state.value.length > 0
+          : when.in.includes(String(field.state.value));
+        return shown ? body : null;
+      }}
     </form.Field>
   );
 }

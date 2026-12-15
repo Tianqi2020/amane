@@ -47,7 +47,7 @@ def _hot(
     return HotSettings.model_validate(
         {
             "network": {"proxy_exits": exits or {}, **(network or {})},
-            "scraping": {"site_config": {"wayback_dmm": site or {}}},
+            "scraping": {"site_config": {"wayback_dmm": {"proxy_exits": ["@pool"], **(site or {})}}},
         }
     )
 
@@ -78,7 +78,7 @@ class TestPlanExpansion:
     @pytest.mark.parametrize(
         ("site", "expected"),
         [
-            ({}, ["jp1", "jp2", "nonjp"]),  # 默认 @pool: 全部可用出口, 按设置里的顺序
+            ({}, ["jp1", "jp2", "nonjp"]),  # @pool: 全部可用出口, 按设置里的顺序
             ({"proxy_exits": ["nonjp", "jp1"]}, ["nonjp", "jp1"]),
             ({"proxy_exits": ["jp2", "@pool", "jp2"]}, ["jp2", "jp1", "nonjp"]),  # 去重保序
             ({"exit_region": "jp"}, ["jp1", "jp2"]),
@@ -211,10 +211,14 @@ class TestExitHealth:
     def test_down_ladder_and_recovery(self) -> None:
         clock = FakeClock()
         health = ExitHealth(clock)
-        assert [health.mark_down(self.SPEC), health.mark_down(self.SPEC), health.mark_down(self.SPEC)] == [60, 300, 300]
+        assert [
+            health.mark_down(self.SPEC, HOST),
+            health.mark_down(self.SPEC, HOST),
+            health.mark_down(self.SPEC, HOST),
+        ] == [60, 300, 300]
         health.succeed(self.SPEC, HOST)
-        assert health.down_in(self.SPEC.key) == 0
-        assert health.mark_down(self.SPEC) == 60
+        assert health.down_in(self.SPEC.key, HOST) == 0
+        assert health.mark_down(self.SPEC, HOST) == 60
 
     def test_snapshot_has_names_not_addresses(self) -> None:
         health = ExitHealth(FakeClock())
@@ -252,7 +256,7 @@ class TestBegin:
             lease.release()
         assert picks == ["jp1"] * 3
         spec = router.plan_for(HOST).exits[0]  # type: ignore[union-attr]
-        health.mark_down(spec)
+        health.mark_down(spec, HOST)
         with structlog.testing.capture_logs() as logs:
             lease = await router.begin(HOST)
         assert lease is not None and lease.name == "jp2"
@@ -305,7 +309,7 @@ class TestBegin:
         plan = router.plan_for(HOST)
         assert plan is not None
         for spec in plan.exits:
-            health.mark_down(spec)
+            health.mark_down(spec, HOST)
         with pytest.raises(RequestError) as err:
             await router.begin(HOST)
         assert "exits_down" in err.value.message and err.value.http_status is None
@@ -362,7 +366,87 @@ class TestLeaseVerdicts:
         lease = await router.begin(HOST)
         assert lease is not None
         assert lease.failed(error=error) is down
-        assert (health.down_in(lease.spec.key) > 0) is down
+        assert (health.down_in(lease.spec.key, HOST) > 0) is down
+
+
+class TestDownScope:
+    """「不可达」只记 (出口, host), 直连与单出口不标记."""
+
+    @pytest.mark.asyncio
+    async def test_tunnel_timeout_is_not_a_connect_failure_and_marks_nothing(self) -> None:
+        router, health = _router(_hot(_THREE, {"sticky_exit": False}))
+        lease = await router.begin(HOST)
+        assert lease is not None
+        assert lease.failed(error=CurlError("Proxy CONNECT aborted due to timeout", code=28)) is False
+        assert health.down_in(lease.spec.key, HOST) == 0
+
+    @pytest.mark.asyncio
+    async def test_down_mark_is_per_host(self) -> None:
+        urls = {"wayback_dmm": ["https://archive.org/wayback/available", "https://web.archive.org/web"]}
+        router, health = _router(_hot(_THREE, {"sticky_exit": False}), urls=urls)
+        lease = await router.begin(HOST)
+        assert lease is not None
+        assert lease.failed(error=CurlError("Failed to connect", code=7)) is True
+        assert health.down_in(lease.spec.key, HOST) > 0
+        assert health.down_in(lease.spec.key, "archive.org") == 0
+
+    @pytest.mark.asyncio
+    async def test_direct_exit_is_never_marked_down(self) -> None:
+        router, health = _router(_hot(_THREE, {"proxy_exits": ["direct", "jp1"], "sticky_exit": False}))
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        direct = next(spec for spec in plan.exits if spec.name == "direct")
+        with pin_exit(direct):
+            lease = await router.begin(HOST)
+        assert lease is not None
+        assert lease.failed(error=CurlError("Failed to connect", code=7)) is False
+        assert health.down_in(direct.key, HOST) == 0
+        assert health.mark_down(direct, HOST) == 0
+
+    @pytest.mark.asyncio
+    async def test_single_exit_is_not_marked_down(self) -> None:
+        router, health = _router(_hot(_THREE, {"proxy_exits": ["jp1"]}))
+        lease = await router.begin(HOST)
+        assert lease is not None
+        assert lease.failed(error=CurlError("Failed to connect", code=7)) is False
+        assert health.down_in(lease.spec.key, HOST) == 0
+
+    @pytest.mark.asyncio
+    async def test_pinned_request_marks_down_but_does_not_switch(self) -> None:
+        router, health = _router(_hot(_THREE, {"sticky_exit": False}))
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        with pin_exit(plan.exits[0]):
+            lease = await router.begin(HOST)
+        assert lease is not None
+        assert lease.failed(error=CurlError("Failed to connect", code=7)) is False
+        assert health.down_in(plan.exits[0].key, HOST) > 0
+
+    @pytest.mark.asyncio
+    async def test_all_down_after_waits_still_reports_exits_down(self) -> None:
+        router, health = _router(_hot(_THREE))
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        for spec in plan.exits:
+            health.mark_down(spec, HOST)
+        with pytest.raises(RequestError) as err:
+            await router.begin(HOST)
+        assert "exits_down" in err.value.message
+
+
+class TestRetain:
+    def test_removed_or_readdressed_exits_leave_the_snapshot(self) -> None:
+        health = ExitHealth(FakeClock())
+        first = ExitRouter.from_config(_hot(_THREE), SITE_URLS, {}, health, RateLimiters())
+        assert first is not None
+        assert [row["name"] for row in health.snapshot()] == ["jp1", "jp2", "nonjp"]
+        moved = {**_THREE, "jp1": {"url": "http://new.exit.test:1", "region": "jp"}}
+        del moved["jp2"]
+        second = ExitRouter.from_config(_hot(moved), SITE_URLS, {}, health, RateLimiters())
+        assert second is not None
+        assert [row["name"] for row in health.snapshot()] == ["jp1", "nonjp"]
+        assert ExitRouter.from_config(_hot({}), SITE_URLS, {}, health, RateLimiters()) is None
+        assert health.snapshot() == []
 
 
 # ---- WebClient 接线 ----
@@ -476,6 +560,22 @@ class TestWebClientIntegration:
         assert {row["name"]: row["down_s"] for row in health.snapshot()}["jp1"] == 60
 
     @pytest.mark.asyncio
+    async def test_single_exit_connect_failure_keeps_original_retry_count(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class AlwaysFail(_StubSession):
+            async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
+                self.calls.append({"method": method, "url": url, **kwargs})
+                raise CurlError("Failed to connect", code=7)
+
+        session = AlwaysFail()
+        client, health = _client(monkeypatch, _hot(_THREE, {"proxy_exits": ["jp1"]}), session, max_retries=2)
+        with pytest.raises(RequestError):
+            await client.request("GET", f"https://{HOST}/x")
+        assert len(session.calls) == 3  # 1 次首发 + 2 次重试, 与没有代理池时一致
+        assert health.snapshot()[0]["down_s"] == 0
+
+    @pytest.mark.asyncio
     async def test_all_cooling_raises_without_sending(self, monkeypatch: pytest.MonkeyPatch) -> None:
         session = _StubSession(_StubResponse())
         client, health = _client(monkeypatch, _hot(_THREE, {"sticky_exit": False}), session)
@@ -586,3 +686,26 @@ class TestSurvivesRebuild:
 
     def test_no_exits_configured_means_no_router(self) -> None:
         assert build_network_stack(HotSettings()).web_client.exit_router is None
+
+
+def test_account_sites_are_forced_sticky_and_site_scoped() -> None:
+    hot = HotSettings.model_validate(
+        {
+            "network": {"proxy_exits": _THREE},
+            "scraping": {"site_config": {"javdb": {"proxy_exits": ["@pool"], "sticky_exit": False}}},
+        }
+    )
+    router = ExitRouter.from_config(hot, {"javdb": ["https://javdb.test/"]}, {}, ExitHealth(), RateLimiters())
+    assert router is not None
+    plan = router.plan_for("javdb.test")
+    assert plan is not None and plan.sticky is True and plan.scope == "site"
+
+
+def test_empty_pool_builds_no_router_even_with_direct_in_site_exits() -> None:
+    hot = HotSettings.model_validate({"network": {}, "scraping": {"site_config": {"wayback_dmm": {}}}})
+    assert hot.scraping.site_config["wayback_dmm"].proxy_exits == ["direct", "@pool"]
+    assert ExitRouter.from_config(hot, SITE_URLS, {}, ExitHealth(), RateLimiters()) is None
+
+
+def test_exit_spec_repr_hides_the_address() -> None:
+    assert "FAKE-PW-1" not in repr(ExitSpec("jp1", JP1, "jp", "g1", "jp1-key"))

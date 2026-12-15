@@ -22,10 +22,10 @@ export function ProxyExitStatusCard() {
           {t("proxyExits.status.empty")}
         </Text>
       ) : (
-        exits.map((exit) => {
+        exits.map((exit, index) => {
           const cooling = Object.entries(exit.cooling);
           return (
-            <Group key={exit.name} gap="xs" wrap="wrap">
+            <Group key={`${exit.name}-${index}`} gap="xs" wrap="wrap">
               <Text size="sm" fw={500} miw={96}>
                 {exit.name}
               </Text>

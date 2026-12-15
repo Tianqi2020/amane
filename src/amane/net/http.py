@@ -26,6 +26,7 @@ from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
+from .exit_errors import ExitsUnavailable  # (fork) 代理池
 from .recording import emit_response, get_bound_http_recorder, skip_body_recording
 from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
 
@@ -829,8 +830,8 @@ class WebClient:
 
             except _SkippedRequest:
                 raise  # 排队期间站点被停用 / 预算用完: 没发请求, 原样交给上层按「跳过」处理 (不重试, 不当失败)
-            except RequestError:
-                raise  # (fork) 代理池: 出口全部冷却 / 不可达 (``exits_cooling``), 没发请求, 原样交给上层
+            except ExitsUnavailable:
+                raise  # (fork) 代理池: 出口全部冷却 / 不可达 (``exits_cooling`` / ``exits_down``), 没发请求, 原样交给上层
             except CurlError as e:
                 if lease is not None:  # (fork) 出口连不上: 标记并换
                     failover = lease.failed(error=e)

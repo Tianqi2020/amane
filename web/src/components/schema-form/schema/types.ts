@@ -15,6 +15,8 @@ export type AmaneApplyTiming = "restart" | "next_import" | "new_items";
 export interface AmaneVisibleWhen {
   field: string;
   in: string[];
+  /** (fork) 代理池: 为 true 时改为「兄弟字段是非空数组才显示」, 忽略 `in`. */
+  non_empty?: boolean;
 }
 
 export interface AmaneBaseExtensions {

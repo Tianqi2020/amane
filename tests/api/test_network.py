@@ -175,7 +175,7 @@ async def test_exit_status_lists_names_and_cooling_but_never_addresses(app: Fast
     health = app.state.runtime.exit_health
     spec = ExitSpec("jp1", "http://FAKE-USER:FAKE-PW-1@jp1.exit.test:1", "jp", "g", "jp1-key")
     health.cool(spec, "web.archive.org", 90)
-    health.mark_down(spec)
+    health.mark_down(spec, "web.archive.org")
     body = (await client.get("network/exits")).json()
     [row] = body["exits"]
     assert row["name"] == "jp1" and row["down_s"] > 0 and 0 < row["cooling"]["web.archive.org"] <= 90

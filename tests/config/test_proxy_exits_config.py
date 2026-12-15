@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from amane.config import ColdSettings, ConfigManager, HotSettings
+from amane.config.manager import SiteConfig
 from amane.config.secrets import (
     SECRET_PLACEHOLDER,
     SecretConfigError,
@@ -37,7 +38,7 @@ class TestDefaults:
     def test_wayback_defaults_to_the_pool_with_per_exit_scope(self, site: str) -> None:
         cfg = HotSettings().scraping.site_config[site]
         assert (cfg.proxy_exits, cfg.rate_limit_scope, cfg.rate_limit, cfg.use_proxy) == (
-            ["@pool"],
+            ["direct", "@pool"],
             "exit",
             0.25,
             False,
@@ -51,7 +52,7 @@ class TestDefaults:
     def test_existing_entry_missing_the_new_keys_is_filled_but_use_proxy_is_not_flipped(self, site: str) -> None:
         """已有条目缺的 proxy_exits / rate_limit_scope 按站点默认补; 缺的 use_proxy 仍是类默认 (True), 不被带成 False."""
         cfg = _hot({"scraping": {"site_config": {site: {"jitter_seconds": 3}}}}).scraping.site_config[site]
-        assert cfg.proxy_exits == ["@pool"] and cfg.rate_limit_scope == "exit"
+        assert cfg.proxy_exits == ["direct", "@pool"] and cfg.rate_limit_scope == "exit"
         assert cfg.use_proxy is True and cfg.rate_limit == 2 and cfg.jitter_seconds == 3
 
     @pytest.mark.parametrize("site", WAYBACK)
@@ -166,3 +167,11 @@ class TestSecrets:
     def test_masked_placeholder_is_not_a_valid_address(self) -> None:
         with pytest.raises(ValidationError):
             _hot({"network": {"proxy_exits": {"jp2": {"url": SECRET_PLACEHOLDER}}}})
+
+
+def test_visibility_of_exit_only_fields_is_tied_to_proxy_exits() -> None:
+    """站点页的 rate_limit_scope / sticky_exit / exit_region 只在该站配了出口时显示 (前端读 ``non_empty``)."""
+    props = SiteConfig.model_json_schema()["properties"]
+    for name in ("rate_limit_scope", "sticky_exit", "exit_region"):
+        assert props[name]["x-visible-when"] == {"field": "proxy_exits", "in": [], "non_empty": True}
+    assert "x-visible-when" not in props["proxy_exits"]
