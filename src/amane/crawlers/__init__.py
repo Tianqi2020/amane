@@ -58,6 +58,7 @@ from .sites import (
     PrestigeCrawler,
     R18DevCrawler,
     SougouWikiFilmCrawler,
+    SurugayaCrawler,  # (fork) surugaya
     TenMusumeCrawler,
     ThePornDBCrawler,
     WaapCrawler,
@@ -115,6 +116,7 @@ registry.register(MinnanoFilmCrawler)
 registry.register(JavDatabaseCrawler)  # (fork) javdatabase 兜底来源 (追加在末尾)
 registry.register(AvWikiPerfectFilmCrawler)  # (fork) avwiki_perfect 兜底来源 (追加在末尾)
 registry.register(JavTrailersCrawler)  # (fork) javtrailers 兜底来源 (追加在末尾)
+registry.register(SurugayaCrawler)  # (fork) surugaya 兜底来源 (追加在末尾)
 
 # 演员站在 amane.crawlers.actor 导入时注册.
 
@@ -175,6 +177,7 @@ __all__ = [
     "SiteName",
     "SougouWikiActorCrawler",
     "SougouWikiFilmCrawler",
+    "SurugayaCrawler",  # (fork) surugaya
     "TenMusumeCrawler",
     "ThePornDBActorCrawler",
     "ThePornDBCrawler",

@@ -42,6 +42,7 @@ from .official import OfficialCrawler
 from .prestige import PrestigeCrawler
 from .r18dev import R18DevCrawler
 from .sougouwiki_film import SougouWikiFilmCrawler
+from .surugaya import SurugayaCrawler  # (fork) surugaya
 from .theporndb import ThePornDBCrawler
 from .waap import WaapCrawler
 from .wayback_dmm import WaybackDmmCrawler
@@ -92,6 +93,7 @@ __all__ = [
     "PrestigeCrawler",
     "R18DevCrawler",
     "SougouWikiFilmCrawler",
+    "SurugayaCrawler",  # (fork) surugaya
     "TenMusumeCrawler",
     "ThePornDBCrawler",
     "WaapCrawler",

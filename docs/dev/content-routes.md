@@ -89,12 +89,12 @@
 
 ## 兜底来源 (第三段, `rescue_routes`)
 
-兜底来源不是 `content_routes` 的成员: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 `content_routes` 落盘, 之后新增的默认站不会自动带上, 所以单独放在 `scraping.rescue_routes[类型]` (顺序 = 请求顺序, 缺的类型补默认). 默认有码 `wayback_dmm → wayback_official → avwiki → sougouwiki_film → minnano_film → avbase → javdatabase → avwiki_perfect → javtrailers`, 素人 (`amateur`) 只有 `avwiki_perfect`, 其余类型为空.
+兜底来源不是 `content_routes` 的成员: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 `content_routes` 落盘, 之后新增的默认站不会自动带上, 所以单独放在 `scraping.rescue_routes[类型]` (顺序 = 请求顺序, 缺的类型补默认). 默认有码 `wayback_dmm → wayback_official → avwiki → sougouwiki_film → minnano_film → avbase → javdatabase → avwiki_perfect → javtrailers → surugaya`, 素人 (`amateur`) 只有 `avwiki_perfect`, 其余类型为空.
 
 - **avbase 在 `content_routes` 里也会被挪走**: avbase 声明了 `RESCUE` (且只补演员), 路由里写了它与写了其它带 `RESCUE` 特性的站一样, 被挪到第三段 (去重保序), 不再作为主路由的一员参与字段链.
 - scrape handler: 兜底列表 = `rescue_routes[类型]` + 路由里带 `RESCUE` 特性的站 (去重保序); 主路由去掉后者再 `compile_priority`; 兜底站的爬虫另用 `get_crawlers` 取. 旧 NFO 窄化重聚合不跑第三段.
 - `field_priority` 里出现兜底站: 忽略. `field_blacklist[字段]` 里列了某兜底站: 它不能补该字段. 条目锁定字段同样不补.
-- **wayback_dmm / wayback_official** 补主要的简介、剧照、标签、レーベル、日期; **avbase** 只补演员 (非男优). **avwiki / sougouwiki_film / minnano_film** 各自声明 `rescue_fields`: avwiki = 标题、发售日、演员、片商、发行商、竖版封面、缩略图; sougouwiki_film = 标题、发售日、演员; minnano_film = 标题、简介、发售日、时长、演员、导演、片商、发行商; **javdatabase** (追加在 avbase 之后, 兜底下架片) 只补发售日 / 片长 / 封面 (站内全是英文, 不补标题、片商、演员); **avwiki_perfect** (追加在 javdatabase 之后, 素人兜底链里唯一的来源) 只补演员 (按「品番前缀 → 厂牌页」查 MGS 素人品番; 页面上标「?」「？？？」的名字不当确定值; 不使用站内检索, 见 crawlers.md); **javtrailers** (追加在 avwiki_perfect 之后) 补日文标题、发售日、时长、导演、演员 (日文名)、封面、缩略图、剧照 (按检索取 DMM cid 页; 标 nowPrinting 的不给图, 只取日文标题; 见 crawlers.md); 默认顺序见 [crawlers.md](crawlers.md); 全部请求并互证后才采用. 机制见 [crawlers.md](crawlers.md) 的「兜底来源」.
+- **wayback_dmm / wayback_official** 补主要的简介、剧照、标签、レーベル、日期; **avbase** 只补演员 (非男优). **avwiki / sougouwiki_film / minnano_film** 各自声明 `rescue_fields`: avwiki = 标题、发售日、演员、片商、发行商、竖版封面、缩略图; sougouwiki_film = 标题、发售日、演员; minnano_film = 标题、简介、发售日、时长、演员、导演、片商、发行商; **javdatabase** (追加在 avbase 之后, 兜底下架片) 只补发售日 / 片长 / 封面 (站内全是英文, 不补标题、片商、演员); **avwiki_perfect** (追加在 javdatabase 之后, 素人兜底链里唯一的来源) 只补演员 (按「品番前缀 → 厂牌页」查 MGS 素人品番; 页面上标「?」「？？？」的名字不当确定值; 不使用站内检索, 见 crawlers.md); **javtrailers** (追加在 avwiki_perfect 之后) 补日文标题、发售日、时长、导演、演员 (日文名)、封面、缩略图、剧照 (按检索取 DMM cid 页; 标 nowPrinting 的不给图, 只取日文标题; 见 crawlers.md); **surugaya** (追加在 javtrailers 之后; 駿河屋, 要日本出口) 补标题、片商、发售日、演员 (日文名)、简介 (只有备考写的是作品简介时才补, 中古商品的状态说明不算)、竖版封面 (见 crawlers.md); 默认顺序见 [crawlers.md](crawlers.md); 全部请求并互证后才采用. 机制见 [crawlers.md](crawlers.md) 的「兜底来源」.
 
 ## 官网与 FANZA
 

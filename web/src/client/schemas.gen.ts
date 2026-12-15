@@ -9268,6 +9268,7 @@ export const HotSettingsSchema = {
                     poster: 6000
                 },
                 placeholder_min_ratio: 0.5,
+                extrafanart_archive_fallback: true,
                 verify_cover: true,
                 poster_ratio: 0.7,
                 cover_ratio_tolerance: 0.03,
@@ -9371,7 +9372,8 @@ export const HotSettingsSchema = {
                         'avbase',
                         'javdatabase',
                         'avwiki_perfect',
-                        'javtrailers'
+                        'javtrailers',
+                        'surugaya'
                     ],
                     chinese: [],
                     fc2: [],
@@ -10279,6 +10281,25 @@ export const HotSettingsSchema = {
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: false
+                    },
+                    surugaya: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        on_demand: false,
+                        rate_limit: 0.16666666666666666,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
                     },
                     theporndb: {
                         browser_backend: [],
@@ -23849,6 +23870,12 @@ export const ScrapingConfigSchema = {
             description: '同一网址重下时, 新文件小于旧文件的这个比例就判为疑似占位图 (不替换旧文件, 进待审清单); 0 为不按比例判',
             default: 0.5
         },
+        extrafanart_archive_fallback: {
+            type: 'boolean',
+            title: 'Extrafanart Archive Fallback',
+            description: '剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图) 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 每部片最多取前 6 张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却); 关闭则不请求存档',
+            default: true
+        },
         verify_cover: {
             type: 'boolean',
             title: 'Verify Cover',
@@ -23939,6 +23966,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'surugaya',
                         'theporndb',
                         'waap',
                         'wayback_dmm',
@@ -24004,6 +24032,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'surugaya',
                         'theporndb',
                         'waap',
                         'wayback_dmm',
@@ -24087,6 +24116,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'surugaya',
                         'theporndb',
                         'waap',
                         'wayback_dmm',
@@ -24158,6 +24188,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'surugaya',
                         'theporndb',
                         'waap',
                         'wayback_dmm',
@@ -24223,6 +24254,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'surugaya',
                         'theporndb',
                         'waap',
                         'wayback_dmm',
@@ -26470,6 +26502,7 @@ export const SiteNameSchema = {
         'r18dev',
         'sougouwiki',
         'sougouwiki_film',
+        'surugaya',
         'theporndb',
         'waap',
         'wayback_dmm',

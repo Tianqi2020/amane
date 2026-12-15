@@ -67,6 +67,7 @@ class SiteName(StrEnum):
     R18DEV = "r18dev"
     SOUGOUWIKI = "sougouwiki"
     SOUGOUWIKI_FILM = "sougouwiki_film"
+    SURUGAYA = "surugaya"  # (fork) surugaya 兜底来源
     THEPORNDB = "theporndb"
     WAAP = "waap"
     WAYBACK_DMM = "wayback_dmm"
