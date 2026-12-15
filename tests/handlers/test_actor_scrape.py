@@ -421,6 +421,35 @@ async def test_actor_scrape_keeps_stored_values_when_all_sites_miss(repo: Reposi
     assert snap == {"name": "Missed", "overview": "旧快照"}
 
 
+
+class _UnconfiguredCrawler(_FakeActorCrawler):
+    def not_configured_reason(self) -> str | None:
+        return "没有设置 API token"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_skips_unconfigured_site_without_failure(
+    repo: Repository, hot: HotSettings, tmp_path: Path
+) -> None:
+    """缺必需设置的站 (theporndb 没 token): 不调用、不算失败、不进 sites_queried (Q203)."""
+    hot.actor_scraping.profile_sites = [SiteName.MINNANO, SiteName.THEPORNDB]
+    hot.actor_scraping.image_sites = []
+    actor_id = await _actor_id(repo, "Unconf", gender=ActorGender.FEMALE)
+    unconfigured = _UnconfiguredCrawler({})
+    factory = _FakeFactory({"minnano": _FakeActorCrawler({}), "theporndb": unconfigured})
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+    task = Task(id=92, type=TaskType.ACTOR_SCRAPE, status=TaskStatus.RUNNING, payload={"actor_id": actor_id})
+    rec = Recorder.begin(tmp_path, task, hot)
+    try:
+        result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+        assert rec.summary.sites_queried == ["minnano"]
+        assert rec.summary.eligible_sites == ["minnano", "theporndb"]
+    finally:
+        rec.close()
+    assert result.success and result.result is not None
+    assert unconfigured.calls == []
+    assert result.result.failed_sites == ["minnano"]
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_actor_scrape_invalid_raw_falls_through_to_fetch(repo: Repository, hot: HotSettings) -> None:
     actor_id = await _actor_id(repo, "BadRaw")
