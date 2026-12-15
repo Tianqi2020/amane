@@ -45,10 +45,26 @@ from .recording import skip_body_recording
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     from .http import WebClient
 
 logger = structlog.get_logger()
+
+
+def _queue_wait() -> AbstractContextManager[None]:
+    """(fork) 等锁记入排队时间; 延迟导入避免 net 与 crawlers 的包级循环 (同 ``http._queue_clock``)."""
+    from ..crawlers.queue_clock import queue_wait
+
+    return queue_wait()
+
+
+def _queued(semaphore: asyncio.Semaphore) -> AbstractAsyncContextManager[None]:
+    """(fork) ``async with semaphore`` 的替身, 取得之前的等待记入排队时间."""
+    from ..crawlers.queue_clock import queued_semaphore
+
+    return queued_semaphore(semaphore)
+
 
 BrowserPageResult = tuple[str | None, RequestFailure | None]
 
@@ -635,7 +651,7 @@ class _LocalBackend(ABC):
         self._active += 1
         self._schedule_idle()
         try:
-            async with self._semaphore:
+            async with _queued(self._semaphore):  # (fork) 等信号量记入排队时间
                 return await self._fetch(
                     url,
                     scope=scope,
@@ -957,9 +973,10 @@ class SolverBackend:
         # 已确认不支持会话的来源不依赖会话标签, 不必同 scope 串行; 其余来源持锁直到确认会话状态.
         held = scope not in self._sessionless
         if held:
-            await lock.acquire()
+            with _queue_wait():  # (fork) 等 scope 锁记入排队时间 (不计入第三段取回时限)
+                await lock.acquire()
         try:
-            async with self._semaphore:
+            async with _queued(self._semaphore):  # (fork) 等全局信号量同上
                 current = self._clearances.get(scope)
                 if current is not None and current is not tried:
                     # 排队期间别的请求已记下 / 刷新 clearance (含首批并发时原本没有的): 再试一次复用 (仅一次, 不循环),

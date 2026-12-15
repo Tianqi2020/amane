@@ -144,6 +144,8 @@ CrawlerFactory (缓存实例)
 
 `rate_limit` 是**频率** (req/s), 不是间隔: `0.2` 即每 5 秒开始一个请求 (`AsyncLimiter(1, 1/rate)`). 它只管相邻请求**开始**的间隔; 站点设置 `max_concurrency` (默认空 = 不限, 即现状) 另管同一 host **同时在途**的请求个数 (`RateLimiters.slot`, 一个按 host 的信号量, 同 `rate_limit` 一样由站点 `base_url` 与来源 profile 的 host 决定, 占用到应答头回来为止; 流式下载的正文不占). **javdb** 的站点默认是 `rate_limit=0.2`、`max_concurrency=1` (2026-12 成批重刮以每 2 秒一次、并发不限连打约 190 次后, 站点把整站判为未登录). 迁移约定: **旧文件缺键** 的 javdb 条目补成站点默认 (`config/manager.py::_SITE_DEFAULTS_FILL_MISSING`); 其它站点的已有设置不动. 保存时这些站点按**站点默认值**判断是否省略 (`_apply_site_default_omission`): 等于站点默认才省略, 所以 javdb 明确填 `rate_limit=2.0` 会明写进 toml、重载后仍是 2.0. 「不限」的写法: `max_concurrency=0` = 明确不限 (留空 = 站点默认, javdb 为 1, 其它站不限); `rate_limit` 没有「不限」, 最大 100 (每秒 100 次); `rate_limit` 留空 (None) 只表示用全局默认限速. javdb 里显式写的 None 与缺键同义 (TOML 存不了 None), 按站点默认. 会话 cookie 回写 (`make_cookie_persister`) 整条目带回, 是否把限速 / 并发值写进 toml 同样由上述规则决定.
 
+(fork) **solver / 浏览器池前的等待也记排队时间**: `SolverBackend.get_page` 的 scope 锁与全局信号量 (`solver_concurrency`)、`BrowserPool.get_page` 的信号量, 等待期间记进当前上下文的 `QueueClock` (`queue_clock.queue_wait` / `queued_semaphore`, 只包等待不包持有; 没有时间钟时什么都不做). 否则 javlibrary 在 solver 前排队的时间会被当成自己的取回用时, 撞上第三段 180 秒取回时限 (`fetch_timeout`).
+
 ## 站点会话: Set-Cookie 回写与登录失效熔断
 
 代码: `net/site_session.py`. 配了 cookie (`SiteConfig.cookie`) 的站点各有一个 `SiteSession`, 保存「当前有效」的 cookie, `HttpClient._merge_cookies` 用它而不是设置里的旧值 (来源实例构造时拷贝的旧值也会被换成当前值).

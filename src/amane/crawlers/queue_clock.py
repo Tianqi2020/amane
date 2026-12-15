@@ -7,13 +7,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import AsyncGenerator, Generator
 
 
 class QueueClock:
@@ -59,3 +60,31 @@ def bind_queue_clock(clock: QueueClock) -> Generator[QueueClock]:
         yield clock
     finally:
         _CLOCK.reset(token)
+
+
+@contextmanager
+def queue_wait() -> Generator[None]:
+    """(fork) 块内的等待记进当前上下文的 ``QueueClock`` (没有时间钟、或已在记排队时什么都不做): 包住「等锁 / 等信号量」的那一步 (只包等待, 不包持有).
+
+    浏览器 / solver 的 scope 锁与全局信号量用它, 否则 javlibrary 在 solver 前排队的时间会被当成自己的取回用时, 撞上第三段的取回时限.
+    """
+    clock = current_queue_clock()
+    if clock is None or clock.queueing:
+        yield
+        return
+    clock.begin()
+    try:
+        yield
+    finally:
+        clock.end()
+
+
+@asynccontextmanager
+async def queued_semaphore(semaphore: asyncio.Semaphore) -> AsyncGenerator[None]:
+    """(fork) ``async with semaphore`` 的替身: 取得信号量之前的等待记进 ``QueueClock``, 持有期间不记."""
+    with queue_wait():
+        await semaphore.acquire()
+    try:
+        yield
+    finally:
+        semaphore.release()
