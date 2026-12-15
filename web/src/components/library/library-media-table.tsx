@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Anchor,
   Badge,
   Box,
@@ -914,14 +913,14 @@ export function LibraryMediaTable({
                     </HintedActionIcon>
                     <Menu position="bottom-end" withinPortal>
                       <Menu.Target>
-                        <ActionIcon
+                        <HintedActionIcon
+                          label={t("cleanup.deleteMenu")}
                           variant="subtle"
                           color="red"
                           size="sm"
-                          aria-label={t("cleanup.deleteMenu")}
                         >
                           <IconTrash size={16} />
-                        </ActionIcon>
+                        </HintedActionIcon>
                       </Menu.Target>
                       <Menu.Dropdown>
                         <DeleteMenuItems
@@ -936,9 +935,9 @@ export function LibraryMediaTable({
                   <Box hiddenFrom="sm" style={{ display: "flex", justifyContent: "flex-end" }}>
                     <Menu position="bottom-end" withinPortal>
                       <Menu.Target>
-                        <ActionIcon size="sm" variant="subtle" aria-label={t("columns.actions")}>
+                        <HintedActionIcon label={t("columns.actions")} size="sm" variant="subtle">
                           <IconDots size={14} />
-                        </ActionIcon>
+                        </HintedActionIcon>
                       </Menu.Target>
                       <Menu.Dropdown>
                         <Menu.Item

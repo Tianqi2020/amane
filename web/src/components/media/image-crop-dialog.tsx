@@ -1,14 +1,4 @@
-import {
-  ActionIcon,
-  Button,
-  Group,
-  Loader,
-  Modal,
-  NumberInput,
-  Stack,
-  Switch,
-  Text,
-} from "@mantine/core";
+import { Button, Group, Loader, Modal, NumberInput, Stack, Switch, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconArrowBackUp, IconRotate, IconRotateClockwise } from "@tabler/icons-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -16,6 +6,7 @@ import ReactCrop, { type Crop, type PixelCrop } from "react-image-crop";
 import "react-image-crop/dist/ReactCrop.css";
 import { apiFetch } from "@/lib/api-token";
 import { proxyImageUrl } from "@/lib/utils";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 const MIN_ASPECT = 0.1;
 const MAX_ASPECT = 5;
@@ -535,33 +526,33 @@ export function ImageCropDialog({
         </div>
 
         <Group gap="xs">
-          <ActionIcon
+          <HintedActionIcon
+            label={labels.rotateLeft}
             variant="default"
             size="md"
             onClick={() => rotateBy(270)}
             disabled={!source}
-            aria-label={labels.rotateLeft}
           >
             <IconRotate size={18} />
-          </ActionIcon>
-          <ActionIcon
+          </HintedActionIcon>
+          <HintedActionIcon
+            label={labels.rotateRight}
             variant="default"
             size="md"
             onClick={() => rotateBy(90)}
             disabled={!source}
-            aria-label={labels.rotateRight}
           >
             <IconRotateClockwise size={18} />
-          </ActionIcon>
-          <ActionIcon
+          </HintedActionIcon>
+          <HintedActionIcon
+            label={labels.resetRotation}
             variant="default"
             size="md"
             onClick={() => setRotation(0)}
             disabled={rotation === 0}
-            aria-label={labels.resetRotation}
           >
             <IconArrowBackUp size={18} />
-          </ActionIcon>
+          </HintedActionIcon>
         </Group>
 
         <Group align="flex-start" wrap="wrap" gap="sm">

@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Anchor,
   Badge,
   Collapse,
@@ -312,15 +311,15 @@ function LibraryDetailPage() {
           <Group gap="xs">
             <Group gap={4} wrap="nowrap">
               <Badge variant="outline">{t(`filters.${search.status}`)}</Badge>
-              <ActionIcon
+              <HintedActionIcon
+                label={t("common:actions.clear")}
                 size="sm"
                 variant="subtle"
                 color="gray"
                 onClick={() => setStatusFilter("")}
-                aria-label={t("common:actions.clear")}
               >
                 <IconX size={14} />
-              </ActionIcon>
+              </HintedActionIcon>
             </Group>
           </Group>
         )}

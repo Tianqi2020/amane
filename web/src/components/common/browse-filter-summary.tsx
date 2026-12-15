@@ -1,12 +1,4 @@
-import {
-  ActionIcon,
-  Box,
-  Button,
-  type MantineColor,
-  Popover,
-  Tooltip,
-  UnstyledButton,
-} from "@mantine/core";
+import { Box, Button, type MantineColor, Popover, UnstyledButton } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { IconChevronDown, IconFilterOff, IconTable, IconX } from "@tabler/icons-react";
 import { createContext, type ReactNode, useContext, useEffect, useId, useRef } from "react";
@@ -228,21 +220,19 @@ export function BrowseFilterChip({
         <span className={classes.label}>{label}</span>
       )}
       {href != null && linkLabel != null && (
-        <Tooltip label={linkLabel} events={{ hover: true, focus: true, touch: false }}>
-          <ActionIcon
-            component="a"
-            href={href}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={linkLabel}
-            className={classes.action}
-            size="sm"
-            variant="subtle"
-            color="gray"
-          >
-            <IconTable size={14} aria-hidden />
-          </ActionIcon>
-        </Tooltip>
+        <HintedActionIcon
+          label={linkLabel}
+          component="a"
+          href={href}
+          target="_blank"
+          rel="noreferrer"
+          className={classes.action}
+          size="sm"
+          variant="subtle"
+          color="gray"
+        >
+          <IconTable size={14} aria-hidden />
+        </HintedActionIcon>
       )}
       {onRemove != null && <RemoveFilterAction label={label} onRemove={onRemove} />}
     </Box>
