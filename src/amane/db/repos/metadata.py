@@ -89,6 +89,7 @@ from .facet_helpers import (
     sync_metadata_facets,
 )
 from .media import sync_definition
+from .orphans import film_facet_names, prune_dropped_facets
 
 logger = structlog.get_logger()
 
@@ -744,6 +745,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     new=fields.get("raw", existing.raw),
                     drop_sites=drop_raw_sites,
                 )
+                prior_names = film_facet_names(existing)
                 _write_columns(existing, fields)
                 existing.rating = _derive_rating(existing, self._current_rating_config())
                 existing.updated_at = _utcnow()
@@ -757,6 +759,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     session, existing, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target
                 )
                 await sync_metadata_facets(session, existing)
+                await prune_dropped_facets(session, prior_names, existing)
                 # 刮削路径: 新演员的 ACTOR_SCRAPE 由刮削任务的后继统一排 (_actor_scrape_followups), 这里不重复入队.
                 session.info.pop(CREATED_ACTORS_KEY, None)
                 await session.commit()
@@ -811,6 +814,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         由 ``resolve_nfo_review`` 显式打开, 免得选了 NFO 里的写法 (``北條麻妃``) 就在库里新建一个与已有演员同键的实体.
         """
         before = _image_signature(metadata)
+        prior_names = film_facet_names(metadata)
         locked = _locked_fields_of(metadata)
         if mode is WriteMode.AUTO and not bypass_locks:
             updates = _filter_locked(_without_user_rating(updates), locked, metadata.field_sources or {})
@@ -948,6 +952,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
             film_rules=mode is not WriteMode.MANUAL,
         )
         await sync_metadata_facets(session, metadata)
+        await prune_dropped_facets(session, prior_names, metadata)
         return before
 
     async def add_raw_snapshots(self, metadata_id: int, snapshots: Mapping[str, Mapping[str, Any]]) -> list[str]:

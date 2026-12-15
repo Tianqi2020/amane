@@ -1,7 +1,8 @@
 """回收目录的后台清理: 启动后稍等一会儿, 之后每隔几小时按设置清理各库回收目录里到期或超容量的删除批次.
 
 同一个定时循环还负责第一层来源库的维护事 (``run_sources_once``): 回收包超过 ``trash.retention_days`` 后真正删除,
-超过 24 小时没提交的清理残留 ``.part`` 删除, 以及 ``sources.auto_purge`` 打开时的保留期清理 (每天最多一次).
+超过 24 小时没提交的清理残留 ``.part`` 删除, 以及 ``sources.auto_purge`` 打开时的保留期清理 (每天最多一次);
+以及按 ``logging`` 的保留设置清理日志目录 (``run_logs_once``, 见 ``observability/log_retention.py``).
 """
 
 from __future__ import annotations
@@ -12,7 +13,9 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db.models import TaskStatus
 from ..library.trash_janitor import PurgeSummary, purge_expired
+from ..observability import log_retention
 
 if TYPE_CHECKING:
     from ..config import ConfigManager
@@ -25,6 +28,8 @@ logger = structlog.get_logger()
 FIRST_RUN_DELAY_SECONDS = 120.0
 RUN_INTERVAL_SECONDS = 6 * 3600.0
 _BYTES_PER_GB = 1024**3
+_ACTIVE_STATUSES = [TaskStatus.QUEUED, TaskStatus.RUNNING]
+_ACTIVE_LIMIT = 1_000_000
 
 
 class TrashJanitor:
@@ -54,7 +59,17 @@ class TrashJanitor:
                 await self.run_sources_once()
             except Exception:
                 logger.warning("sources janitor round failed", exc_info=True)
+            try:
+                await self.run_logs_once()
+            except Exception:
+                logger.warning("log retention round failed", exc_info=True)
             await asyncio.sleep(RUN_INTERVAL_SECONDS)
+
+    async def run_logs_once(self) -> log_retention.RetentionOutcome:
+        """按日志保留设置清理一轮; 排队中与执行中任务的日志目录不动."""
+        tasks = await self._repo.list_tasks(statuses=_ACTIVE_STATUSES, limit=_ACTIVE_LIMIT)
+        active = {task.id for task in tasks if task.id is not None}
+        return await asyncio.to_thread(log_retention.apply, self._config.cold.log_dir, self._config.hot.logging, active)
 
     async def run_sources_once(self) -> None:
         """来源库维护: 回收包到期删除; 自动清理开着时再跑一次保留期清理 (内部限每天一次). 各自失败只记日志."""

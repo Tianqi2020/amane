@@ -224,7 +224,7 @@ class TaskBatchResponse(BaseModel):
     skipped_other_descendants: int = 0
     """仅 delete: 后续任务都已完成, 但不在本次清除范围内 (如被保留的刮削类任务、别的任务共享), 为保住链根而跳过; 不算失败."""
     skipped_retained: int = 0
-    """仅 delete: 刮削类任务暂时保留 (迁移要用各站结果补抓取时间), 批量删除时留下."""
+    """仅 delete: 刮削类任务暂时保留 (补全来源库要用各站结果补抓取时间; 补全做过后不再保留), 批量删除时留下."""
     note: str | None = None
     """有刮削类任务被保留时的一句说明."""
     missing: int = 0

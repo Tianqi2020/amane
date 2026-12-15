@@ -7890,6 +7890,32 @@ export type LoggingConfig = {
      * Debug Capture Videos
      */
     debug_capture_videos?: boolean;
+    /**
+     * Retention Days
+     *
+     * 日志保留天数: 日志总量超过「这个量以内全部保留」时, 删掉早于这么多天的任务日志与轮转出去的旧日志
+     */
+    retention_days?: number;
+    /**
+     * Keep Below Value
+     *
+     * 日志总量在这个量以内时全部保留, 不按天数删 (单位见下一项)
+     */
+    keep_below_value?: number;
+    /**
+     * Keep Below Unit
+     */
+    keep_below_unit?: 'KB' | 'MB' | 'GB';
+    /**
+     * Max Total Value
+     *
+     * 日志总量的上限: 超过时从最旧的开始删, 直到不超过它 (不管天数; 单位见下一项)
+     */
+    max_total_value?: number;
+    /**
+     * Max Total Unit
+     */
+    max_total_unit?: 'KB' | 'MB' | 'GB';
 };
 
 /**
