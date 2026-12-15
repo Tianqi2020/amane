@@ -70,7 +70,9 @@ function WorkCard({
           </Badge>
           {work.limited && (
             <Badge size="sm" color="grape" variant="filled">
-              {t("limited")}
+              {work.edition_form
+                ? t(`edition.${work.edition_form}`, { defaultValue: t("limited") })
+                : t("limited")}
             </Badge>
           )}
           {work.is_new && (
@@ -85,6 +87,11 @@ function WorkCard({
           <Text size="sm" fw={600} ff="monospace">
             {work.number}
           </Text>
+          {work.other_editions.length > 0 && (
+            <Text size="xs" c="dimmed" title={work.other_editions.map((e) => e.number).join(" / ")}>
+              {t("otherEditions", { count: work.other_editions.length })}
+            </Text>
+          )}
           {release && (
             <Text size="xs" c="dimmed">
               {release}

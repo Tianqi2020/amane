@@ -38,11 +38,20 @@
     "empty": "清单里没有作品.",
     "unresolved": "未找到系列 ID: {{reason}}",
     "refreshError": "上次刷新失败: {{reason}}",
-    "showLimited": "显示限定版 ({{count}})",
+    "showLimited": "显示其它版本 ({{count}})",
     "subscribe": "订阅",
     "subscribed": "已订阅",
     "subscribeSearching": "正在查找这个系列, 找到后自动订阅"
   },
+  "edition": {
+    "bluray": "蓝光版",
+    "dod": "DOD 版",
+    "ec": "限定套装",
+    "limited": "限定版",
+    "rental": "租赁版",
+    "bonus": "赠品套装"
+  },
+  "otherEditions": "含 {{count}} 个其它版本",
   "limited": "限定版",
   "tabs": {
     "overview": "总览",

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from ...enums import ActorGender, Language
 from ..models import FilmActor, MediaMetadata
-from ..sites.dmm_cdn import PICS_CDN, image_candidates
+from ..sites.dmm_cdn import PICS_CDN, image_candidates, poster_image_candidates
 
 if TYPE_CHECKING:
     from .models import R18Video, R18VideoDetail
@@ -43,7 +43,7 @@ def _generate_gallery(first: str | None, last: str | None) -> list[str]:
 
 def _covers(v: R18Video) -> tuple[list[str], list[str]]:
     """(封面候选, 海报候选): jacket_full 作封面, jacket_thumb 作海报; dump 不存域名与扩展名, 这里补全."""
-    poster_urls = image_candidates(f"{PICS_CDN}/{v.jacket_thumb_url}.jpg") if v.jacket_thumb_url else []
+    poster_urls = poster_image_candidates(f"{PICS_CDN}/{v.jacket_thumb_url}.jpg") if v.jacket_thumb_url else []
     jacket_path = v.jacket_full_url or v.jacket_thumb_url
     thumb_urls = image_candidates(f"{PICS_CDN}/{jacket_path}.jpg") if jacket_path else []
     return thumb_urls, poster_urls

@@ -144,11 +144,10 @@ def test_image_candidates(image_url: str, expected: list[str]) -> None:
     [
         (
             "https://pics.dmm.co.jp/mono/movie/adult/118abf295/118abf295pl.jpg",
-            [
-                "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/118abf295/118abf295ps.jpg",
-                "https://pics.dmm.co.jp/mono/movie/adult/118abf295/118abf295ps.jpg",
-            ],
+            ["https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/118abf295/118abf295ps.jpg"],
         ),
+        # 没有 aws 副本的分类只剩 pics 的 147x200 预览小图: 不给候选 (从封面裁切).
+        ("https://pics.dmm.co.jp/book/x/xpl.jpg", []),
         # 已在高清 CDN 上的封面同样只换成 ps 形态.
         (
             "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/ssis00497/ssis00497pl.jpg",
