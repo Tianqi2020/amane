@@ -581,13 +581,29 @@ class TestUpstreamPlaceholderMemory:
         assert not resource_store.is_upstream_placeholder(ok)
 
     @pytest.mark.asyncio
-    async def test_placeholder_memory_cleared_by_later_success(self, resource_store: ResourceStore) -> None:
-        """上游换成正式图后重下成功, 记下的占位作废 (DMM 的 NOW PRINTING 是临时的)."""
+    async def test_placeholder_not_downloaded_again_within_window(self, resource_store: ResourceStore) -> None:
+        """Q205: 首次就拿到占位图 (没有资源行) 时, 24 小时内同一网址不再发下载请求."""
+        url = "https://pics.dmm.co.jp/digital/video/x/x-5.jpg"
+        client = _Client(_png())
+        client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
+        for _ in range(5):
+            assert await resource_store.acquire(url, _wc(client)) is None
+        assert len(client.downloads) == 1
+
+    @pytest.mark.asyncio
+    async def test_placeholder_memory_cleared_by_later_success(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """过期后重下成功, 记下的占位作废 (DMM 的 NOW PRINTING 是临时的)."""
+        from amane.media import resource_store as module
+
         url = "https://pics.dmm.co.jp/digital/video/x/x-3.jpg"
         client = _Client(_png())
         client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
         assert await resource_store.acquire(url, _wc(client)) is None
         assert resource_store.is_upstream_placeholder(url)
+        real = module.time.monotonic
+        monkeypatch.setattr(module.time, "monotonic", lambda: real() + module.PLACEHOLDER_RETRY_HOURS * 3600 + 1)
         assert await resource_store.acquire(url, _wc(_Client(_png("blue")))) is not None
         assert not resource_store.is_upstream_placeholder(url)
 

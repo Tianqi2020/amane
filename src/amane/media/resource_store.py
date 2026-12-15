@@ -457,6 +457,11 @@ class ResourceStore:
         if local_problem and record is not None and self._rejected_recently(record, recheck_hours):
             logger.info("resource re-download throttled after upstream rejection", url=url)
             return None
+        # (fork) 首次就拿到占位图时没有资源行, 库里没有节流记录: 内存占位表 (24 小时过期) 命中就不再去撞上游 (Q205).
+        # 已有占位行的走上面按核对间隔的节流, 不在此处拦, 以免挡住重刮要求的重试.
+        if not placeholder_row and self.is_upstream_placeholder(url):
+            logger.info("resource known upstream placeholder, not downloading again", url=url)
+            return cached if reason == REASON_REMOTE_CHANGED else None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
 
