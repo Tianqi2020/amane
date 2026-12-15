@@ -571,3 +571,25 @@ def test_javlibrary_form_leaves_visual_check_to_user() -> None:
     from amane.crawlers.sites.javlibrary import JAVLIBRARY_LOGIN_FORM
 
     assert JAVLIBRARY_LOGIN_FORM.human_check_selector == "#verification"
+
+
+def test_javdb_login_form_matches_real_signin_form() -> None:
+    """javdb 登录窗口: 选择器都能在真实登录页 (夹具) 的「登入」表单里找到, 验证码留给用户."""
+    from pathlib import Path
+
+    from parsel import Selector
+
+    from amane.crawlers.sites.javdb import JAVDB_LOGIN_FORM, JAVDB_LOGIN_PROBE, JavDBCrawler
+
+    html = (Path(__file__).parents[1] / "crawlers" / "fixtures" / "javdb" / "login_form.html").read_text("utf-8")
+    page = Selector(text=html)
+    for selector in (
+        JAVDB_LOGIN_FORM.username_selector,
+        JAVDB_LOGIN_FORM.password_selector,
+        JAVDB_LOGIN_FORM.remember_selector,
+        JAVDB_LOGIN_FORM.submit_selector,
+        JAVDB_LOGIN_FORM.human_check_selector,
+    ):
+        assert selector is not None and len(page.css(selector)) == 1, selector
+    assert JAVDB_LOGIN_FORM.success_cookie_names == JAVDB_LOGIN_PROBE.login_cookie_names == ("remember_me_token",)
+    assert JavDBCrawler.profile().login_form is JAVDB_LOGIN_FORM

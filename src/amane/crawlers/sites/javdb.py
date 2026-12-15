@@ -6,6 +6,7 @@ from parsel import Selector
 from ...enums import ActorGender, MetadataField, SiteName
 from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
+from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_all_texts, extract_text, parse_western_number, select_number_index
@@ -71,6 +72,21 @@ JAVDB_LOGIN_PROBE = LoginProbe(
 )
 
 
+_SIGNIN = 'form[action="/auth/signin"]'
+#: 登录页的「登入」表单 (同页还有隐藏的注册表单, 选择器都限定在 signin 表单里). 2026-12-15 用真实登录页核对
+#: (夹具 tests/crawlers/fixtures/javdb/login_form.html). 表单有图形验证码 ``_rucaptcha``, 程序只填账号密码、
+#: 勾「保持登入」并把焦点移到验证码框, 由用户输入验证码后自己点「登入」. 成功以 ``remember_me_token`` 出现为准
+#: (勾了「保持登入」站点才会设; 它也是 ``JAVDB_LOGIN_PROBE`` 的登录 cookie). 账号密码填在站点设置里.
+JAVDB_LOGIN_FORM = LoginForm(
+    path="/login",
+    username_selector=f'{_SIGNIN} input[name="email"]',
+    password_selector=f'{_SIGNIN} input[name="password"]',
+    remember_selector=f'{_SIGNIN} input[name="remember"]',
+    submit_selector=f'{_SIGNIN} button[type="submit"]',
+    human_check_selector=f'{_SIGNIN} input[name="_rucaptcha"]',
+    success_cookie_names=("remember_me_token",),
+)
+
 class JavDBCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -79,6 +95,7 @@ class JavDBCrawler(Crawler):
             name=SiteName.JAVDB,
             base_url="https://javdb.com",
             login_probe=JAVDB_LOGIN_PROBE,
+            login_form=JAVDB_LOGIN_FORM,
             asset_domains=frozenset({"jdbstatic.com"}),
             reuse_known_url=True,
             # 按需抓取 (``SiteConfig.on_demand``, javdb 默认开) 时第三段能补的字段: 本站解析得出的; 简介与竖版封面本站没有.
