@@ -28,6 +28,9 @@ _PROXY_EGRESS = IMAGE_FETCH_EGRESS
 _PROXY_MAX_BYTES = IMAGE_FETCH_MAX_BYTES
 """代理图片的正文上限. 超过即中止下载, 不把上游自称的长度当作可信边界."""
 
+#: 上游只给占位图时代理的应答说明 (界面显示「未找到图片」).
+_PLACEHOLDER_DETAIL = "上游只有占位图, 没有这张图"
+
 
 def _image_response(request: Request, url: str, path: pathlib.Path, content_hash: str | None) -> Response:
     # 只回放按内容判定为图片的文件, 扩展名不作依据 (URL 路径由上游决定). 地址判定无法防御 DNS rebinding,
@@ -83,6 +86,10 @@ async def proxy_image(
         logger.warning("proxy image host unreachable", url=url, reason=e.message)
         raise HTTPException(status_code=502, detail="上游图片获取失败") from e
 
+    # 本次运行里已判为上游占位图 (NOW PRINTING 等) 的网址: 直接回「没有图」, 不再去上游取 (Q201).
+    if store.is_upstream_placeholder(url):
+        raise HTTPException(status_code=404, detail=_PLACEHOLDER_DETAIL)
+
     # 负缓存命中则直接 502
     failures = runtime.proxy_failure_cache
     if failures.is_blocked(url):
@@ -98,6 +105,9 @@ async def proxy_image(
 
     local_path = await failures.coalesce(url, _acquire)
     if local_path is None:
+        if store.is_upstream_placeholder(url):
+            logger.info("proxy image is upstream placeholder", url=url)
+            raise HTTPException(status_code=404, detail=_PLACEHOLDER_DETAIL)
         failures.remember(url)
         logger.warning("proxy image acquire failed", url=url)
         raise HTTPException(status_code=502, detail="上游图片获取失败")
