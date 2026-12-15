@@ -169,3 +169,23 @@ async def test_suspect_source_is_recorded(repo: Repository) -> None:
     assert await repo.get_actor_aliases(actor_id) == ["蕾"]
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert review.field == "source:minnano" and review.kind is ActorFieldReviewKind.SUSPECT
+
+
+async def test_unvouched_source_is_recorded_and_not_used(repo: Repository) -> None:
+    """Q181: 页面主名没有佐证、又没有作品证据的站: 写一行 unverified 待审, 原因来自判定, 资料与别名都不进库."""
+    actor_id = await _actor_with_films(repo, "アンナ", ["AAA-001"])
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.MINNANO: ActorMetadata(name="桃谷りり", aliases=["ももたにりり"], birthplace="大阪府"),
+            SiteName.AVBASE: ActorMetadata(name="アンナ"),
+        },
+    )
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthplace is None
+    assert await repo.get_actor_aliases(actor_id) == []
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.field == "source:minnano" and review.kind is ActorFieldReviewKind.UNVERIFIED
+    assert review.reason.startswith("页面主名不是这个演员, 页面名字里没有展示名")
+    assert actor.raw is not None and actor.raw["minnano"]["name"] == "桃谷りり"
