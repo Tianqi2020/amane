@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import gzip
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -604,3 +605,17 @@ class TestFetch:
         assert meta is not None and meta.external_id == "131985256" and meta.studio == "MOODYZ"
         assert meta.title is not None and meta.title.startswith("愛する妹のために")
         assert requested[1] == _detail("131985256")  # 普通品が先
+
+
+class TestTitlePrefixRequired:
+    """LOW8: ``<title>`` 没有「駿河屋 - 」前缀就分不清哪段是商品名, 不给标题 (其余字段照常). 用真实详情页, 测试里只改 ``<title>``."""
+
+    def test_title_without_site_prefix_gives_no_title(self) -> None:
+        html = _page("ABP-001_detail_131764093")
+        assert "駿河屋 -" in html
+        assert _product("ABP-001_detail_131764093", "131764093").title  # 有前缀: 有标题
+        stripped = re.sub(r"(<title>)\s*駿河屋\s*-\s*", r"\1", html, count=1)
+        assert stripped != html
+        product = parse_product(stripped, _detail("131764093"))
+        assert product is not None and product.title is None
+        assert product.model and product.maker  # 其余字段不受影响

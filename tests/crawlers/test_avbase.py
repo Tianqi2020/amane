@@ -127,11 +127,12 @@ def _is_dmm(url: str) -> bool:
 def test_duga_stills_with_matching_product_id() -> None:
     meta = build_metadata(_work("work_zmen022"), url="https://www.avbase.net/works/zmen:ZMEN-022")
     assert meta is not None
-    assert len(meta.extrafanart) == 10
+    assert len(meta.verified_stills) == 10
     assert (
-        meta.extrafanart[0] == "https://pic.duga.jp/unsecure/zmen/0022/cap/0001.jpg"
+        meta.verified_stills[0] == "https://pic.duga.jp/unsecure/zmen/0022/cap/0001.jpg"
     )  # 大图 (l), 不是 noauth/scap 小图
-    assert not any(_is_dmm(u) for u in meta.extrafanart)
+    assert not any(_is_dmm(u) for u in meta.verified_stills)
+    assert "verified_stills" in meta.model_dump()
 
 
 @pytest.mark.parametrize("name", ["work_stsk020", "work_ncac116"])
@@ -141,7 +142,8 @@ def test_duga_product_not_matching_number_is_dropped(name: str) -> None:
     assert any(p.get("source") == "duga" and p.get("sample_image_urls") for p in work["products"])
     meta = build_metadata(work, url="https://www.avbase.net/works/x")
     assert meta is not None
-    assert meta.extrafanart == []
+    assert meta.verified_stills == []
+    assert "verified_stills" not in meta.model_dump()  # 空时不写进快照 (旧快照哈希不变)
     assert meta.actors or name == "work_ncac116"  # 演员照常 (常规兜底只用它补演员)
 
 
@@ -214,4 +216,14 @@ async def test_crawler_end_to_end_with_real_pages() -> None:
     meta = await AvbaseCrawler(HttpClient(web=web)).fetch(SearchQuery("ZMEN-022"))
     assert meta is not None
     assert meta.number == "ZMEN-022"
-    assert len(meta.extrafanart) == 10 and not any(_is_dmm(u) for u in meta.extrafanart)
+    assert len(meta.verified_stills) == 10 and not any(_is_dmm(u) for u in meta.verified_stills)
+
+
+@pytest.mark.parametrize("name", ["work_zmen022", "work_stsk020", "work_ncac116"])
+def test_extrafanart_keeps_upstream_semantics(name: str) -> None:
+    """(fork) ``extrafanart`` 与上游一致 (``_build_images`` 的剧照, 不经商品编号核对), 快照哈希不因本分支变; 核对过的剧照另在 ``verified_stills``."""
+    work = _work(name)
+    products = [p for p in work["products"] if isinstance(p, dict)]
+    meta = build_metadata(work, url="https://www.avbase.net/works/x")
+    assert meta is not None
+    assert meta.extrafanart == _build_images(products)[2]

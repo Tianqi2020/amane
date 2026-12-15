@@ -45,7 +45,12 @@ from .placeholders import (
     size_calibrated,
 )
 from .placeholders import is_placeholder_url as _is_placeholder_url
-from .stills_round import VERDICT_TRANSIENT, ExtrafanartReport  # (fork) 下架片剧照兜底
+from .stills_round import (  # (fork) 下架片剧照兜底
+    VERDICT_TRANSIENT,
+    ExtrafanartReport,
+    acquire_site_extrafanart,
+    is_archive_key,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
@@ -132,8 +137,6 @@ class RestoreFailure:
 
 
 EXTRAFANART_CONCURRENCY = 4
-EXTRAFANART_GONE_PROBE = 2  # (fork) 整站提前停
-"""一个站最前面这么多张都按已下架拒收, 就不再请求它的其余同类剧照."""
 
 
 def unscaled_size(record: Resource, path: Path) -> tuple[int, int] | None:
@@ -374,7 +377,7 @@ class ResourceStore:
         recheck_hours: float | None = None,
         kind: ResourceKind | None = None,
         size_policy: SizePolicy | None = None,
-        verdict_out: list[str] | None = None,
+        verdict_out: list[str] | None = None,  # (fork) 下架片剧照兜底
     ) -> Path | None:
         """``egress`` / ``max_bytes`` 原样交给下载通道: URL 来自第三方数据时由调用方给出策略.
         ``image_only`` 只约束本次下载: 内容不是图片时丢弃下载结果, 不写入记录; 缓存命中照常返回.
@@ -407,7 +410,7 @@ class ResourceStore:
                 recheck_hours=recheck_hours,
                 kind=kind,
                 size_policy=size_policy,
-                verdict_out=verdict_out,
+                verdict_out=verdict_out,  # (fork) 下架片剧照兜底
             )
 
     async def _acquire_locked(
@@ -421,7 +424,7 @@ class ResourceStore:
         recheck_hours: float | None = None,
         kind: ResourceKind | None = None,
         size_policy: SizePolicy | None = None,
-        verdict_out: list[str] | None = None,
+        verdict_out: list[str] | None = None,  # (fork) 下架片剧照兜底
     ) -> Path | None:
         # 缓存命中: 记录 + 文件存在, 再过本地大小与 (图片) 远端核对. 不看哈希: 超分是就地覆盖, 哈希每次都会变.
         # 唯一看哈希的是占位图: 命中占位表的行当作没有 (按核对间隔重试下载, 上游换成正常图才替换).
@@ -456,8 +459,13 @@ class ResourceStore:
         )
         if local_problem and record is not None and self._rejected_recently(record, recheck_hours):
             logger.info("resource re-download throttled after upstream rejection", url=url)
-            if verdict_out is not None:
-                verdict_out.append(str((record.meta or {}).get(META_REMOTE, {}).get("check", CHECK_CHANGED_UNFETCHED)))
+            if verdict_out is not None:  # (fork) 下架片剧照兜底
+                stored = (record.meta or {}).get(META_REMOTE, {})
+                verdict_out.append(str(stored.get("check", CHECK_CHANGED_UNFETCHED)))
+                if (stored.get("detail") or {}).get(
+                    "download"
+                ) == "failed":  # (fork) 上次是瞬时失败: 同样标记, 不误判成已下架
+                    verdict_out.append(VERDICT_TRANSIENT)
             return None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
@@ -842,7 +850,7 @@ class ResourceStore:
         已下架 (404 / 410, 或 S3 风格主机的 403 xml) 或终址是占位图 → ``source_gone``; 以上三种都保留现有文件、写核对时间;
         只有长度 / ETag / Last-Modified 实际不同才重下.
         """
-        if self.has_legacy_marker(record):
+        if self.has_legacy_marker(record) or is_archive_key(url):  # (fork) 存档副本的键是合成地址, 不发通用核对请求
             return None, None
         try:
             actual = path.stat().st_size
@@ -1390,6 +1398,8 @@ class ResourceStore:
         写回前核对下载图与旧标记推得的原图: 长宽比一致 (±1%) 且不小于期望尺寸 (盘上字节与记录对不上时不推期望尺寸).
         """
         url = resource.url
+        if is_archive_key(url):  # (fork) 存档副本的键是合成地址, 没有可通用请求的来源, 也不会带旧超分标记
+            return None
         if not url.startswith(("http://", "https://")):
             return RestoreFailure("派生资源没有可重新下载的来源", permanent=True)
         async with self._serialized(url):
@@ -1664,8 +1674,14 @@ class ResourceStore:
         for site in priority:
             if site not in urls_by_site:
                 continue
-            paths = await self._acquire_site_extrafanart(
-                urls_by_site[site], client, recheck_hours, size_policy, report=report
+            paths = await acquire_site_extrafanart(  # (fork) 整站提前停 + 下架片剧照兜底统计, 实现在 stills_round
+                self,
+                urls_by_site[site],
+                client,
+                recheck_hours,
+                size_policy,
+                report=report,
+                concurrency=EXTRAFANART_CONCURRENCY,
             )
             if paths:
                 return paths
@@ -1681,54 +1697,6 @@ class ResourceStore:
             return archived
         return []
 
-    async def _acquire_site_extrafanart(
-        self,
-        urls: list[str],
-        client: WebClient,
-        recheck_hours: float | None,
-        size_policy: SizePolicy | None,
-        *,
-        report: ExtrafanartReport | None = None,
-    ) -> list[Path]:
-        """一个站的剧照: 先下最前面的 ``EXTRAFANART_GONE_PROBE`` 张探路, 全部已下架就跳过同类别的其余地址 (见 ``acquire_extrafanart``)."""
-        gate = asyncio.Semaphore(EXTRAFANART_CONCURRENCY)
-        probe, rest = urls[:EXTRAFANART_GONE_PROBE], urls[EXTRAFANART_GONE_PROBE:]
-        verdicts: list[list[str]] = [[] for _ in probe]
-        probed = await asyncio.gather(
-            *[
-                self._gated_acquire(gate, u, client, recheck_hours, size_policy, verdict_out=v)
-                for u, v in zip(probe, verdicts, strict=True)
-            ]
-        )
-        if (
-            rest
-            and len(probe) == EXTRAFANART_GONE_PROBE
-            and all(p is None and CHECK_SOURCE_GONE in v for p, v in zip(probed, verdicts, strict=True))
-        ):
-            kinds = {extrafanart_kind(u) for u in probe}
-            if len(kinds) == 1:
-                kept = [u for u in rest if extrafanart_kind(u) not in kinds]
-                logger.info(
-                    "extrafanart site skipped: leading images all taken down",
-                    probed=len(probe),
-                    skipped=len(rest) - len(kept),
-                    host=urlsplit(probe[0]).hostname,
-                )
-                if report is not None:  # (fork) 下架片剧照兜底: 跳过的地址按已下架计
-                    report.gone.extend(u for u in rest if u not in kept)
-                rest = kept
-        rest_verdicts: list[list[str]] = [[] for _ in rest]
-        more = await asyncio.gather(
-            *[
-                self._gated_acquire(gate, u, client, recheck_hours, size_policy, verdict_out=v)
-                for u, v in zip(rest, rest_verdicts, strict=True)
-            ]
-        )
-        if report is not None:  # (fork) 下架片剧照兜底
-            for url, path, verdict in zip((*probe, *rest), (*probed, *more), (*verdicts, *rest_verdicts), strict=True):
-                report.note(url, path, verdict)
-        return [p for p in (*probed, *more) if p is not None]
-
     async def _gated_acquire(
         self,
         gate: asyncio.Semaphore,
@@ -1737,7 +1705,7 @@ class ResourceStore:
         recheck_hours: float | None = None,
         size_policy: SizePolicy | None = None,
         *,
-        verdict_out: list[str] | None = None,
+        verdict_out: list[str] | None = None,  # (fork) 下架片剧照兜底
     ) -> Path | None:
         async with gate:
             return await self.acquire(
@@ -1746,7 +1714,7 @@ class ResourceStore:
                 recheck_hours=recheck_hours,
                 kind=extrafanart_kind(url),
                 size_policy=size_policy,
-                verdict_out=verdict_out,
+                verdict_out=verdict_out,  # (fork) 下架片剧照兜底
             )
 
     async def mark_placed(self, url: str, path: Path | str, *, test_mode: bool = False) -> bool:

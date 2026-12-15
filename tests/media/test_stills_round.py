@@ -150,3 +150,50 @@ class TestProbeFirst:
         again = await acquire_probe_first(resource_store, DUGA, web_of(fake), size_policy=SizePolicy())
         assert again == first
         assert fake.requested == []
+
+
+class TestThrottledRedownload:
+    """重下被节流的路径 (本地文件丢了, 上次重下被拒): 上次是瞬时失败 (``detail.download == "failed"``) 要带瞬时标记, 免得误判成已下架触发回合."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("detail", "transient"), [({"download": "failed", "status": None}, True), ({"suspect": "x"}, False)]
+    )
+    async def test_verdict_marks_transient(
+        self, resource_store: ResourceStore, detail: dict[str, object], transient: bool
+    ) -> None:
+        url = DUGA[0]
+        record = await _seed_row(resource_store, url)
+        path = resource_store.full_path(record)
+        path.unlink()  # 本地文件丢了
+        from datetime import UTC, datetime
+
+        await resource_store.patch_meta(
+            url,
+            set_={
+                "remote": {"checked_at": datetime.now(UTC).isoformat(), "check": "changed_unfetched", "detail": detail}
+            },
+        )
+        verdicts: list[str] = []
+
+        got = await resource_store.acquire(
+            url, web_of(GoneFirstWeb(first_gone=False)), kind="fanart", verdict_out=verdicts
+        )
+
+        assert got is None  # 节流: 不发请求
+        assert ("transient" in verdicts) is transient
+        assert "changed_unfetched" in verdicts
+
+
+async def _seed_row(store: ResourceStore, url: str):
+    web = GoneFirstWeb(first_gone=False)
+    assert await store.acquire(url, web_of(web), kind="fanart") is not None
+    record = await store.get_by_url(url)
+    assert record is not None
+    return record
+
+
+def test_source_gone_constant_matches_resource_store() -> None:
+    from amane.media import resource_store, stills_round
+
+    assert stills_round._SOURCE_GONE == resource_store.CHECK_SOURCE_GONE

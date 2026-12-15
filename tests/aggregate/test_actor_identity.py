@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import ClassVar
 
 import pytest
 
@@ -715,3 +716,55 @@ class TestBlindSites:
         resolution = resolve_site_results(results, LIBRARY, display_name="つぼみ", order=ORDER, blind_sites={"minnano"})
         assert resolution.status["minnano"] is SiteStatus.ACCEPTED and resolution.female_evidence == "minnano"
         assert _merge(results, resolution).birthday == "1987-12-25"
+
+
+class TestJavdatabaseBirthdayConflict:
+    """javdatabase 按罗马字 / 别名命中的演员页生日与库里 (别的来源) 的生日不同 (2026-12-15 实测: 九野ひなの / 横宮七海 / 松岡美桜 三位
+    日文名与站上完全一致, 生日差 1~2 年, 作品零重合). 全部用合成数据. 核对不另写 javdatabase 的规则, 走现有的计票与待审."""
+
+    ORDER_JDB: ClassVar[list[str]] = ["minnano", "javdatabase"]
+
+    @staticmethod
+    def _results(library_birthday: str, page_birthday: str) -> dict[str, ActorMetadata | None]:
+        return {
+            "minnano": ActorMetadata(name="九野ひなの", birthday=library_birthday, film_numbers=["AAA-001"]),
+            "javdatabase": ActorMetadata(
+                name="九野ひなの", birthday=page_birthday, film_numbers=["ZZZ-900", "ZZZ-901"]
+            ),
+        }
+
+    @pytest.mark.parametrize(
+        ("library", "page"),
+        [
+            ("1999-04-10", "2001-05-25"),  # 差 2 年 (九野ひなの 实测)
+            ("2002-02-27", "2001-04-09"),  # 差约 1 年 (横宮七海 实测)
+            ("2001-02-08", "2001-05-30"),  # 差不到 1 年 (松岡美桜 实测)
+        ],
+    )
+    def test_conflicting_birthday_is_not_written_and_goes_to_review(self, library: str, page: str) -> None:
+        """两边都没有作品佐证: 不挑一方, 本次不贡献生日 (调用方保留库内原值), 记字段冲突待审."""
+        results = self._results(library, page)
+        res = resolve_site_results(results, FilmRefs(), display_name="九野ひなの", order=self.ORDER_JDB)
+        vote = res.votes["birthday"]
+        assert vote.conflict and vote.winner is None
+        assert dict(vote.candidates) == {library: ("minnano",), page: ("javdatabase",)}
+        assert [v.field for v in res.conflicts] == ["birthday"]  # 进现有字段审核 (ActorFieldReviewKind.CONFLICT)
+        merged = merge_actor_checked(results, res, profile_sites=self.ORDER_JDB, image_sites=[])
+        assert merged.birthday is None and "birthday" not in merged.field_sources
+
+    def test_other_source_with_film_overlap_outvotes_javdatabase_birthday(self) -> None:
+        """别的来源有作品重合 (CONFIRMED) 而 javdatabase 零重合: 平票时有佐证的一边胜, javdatabase 的生日不被采用."""
+        results = self._results("1999-04-10", "2001-05-25")
+        res = resolve_site_results(results, LIBRARY, display_name="九野ひなの", order=self.ORDER_JDB)
+        assert res.assessments["minnano"].evidence is Evidence.CONFIRMED
+        assert res.assessments["javdatabase"].evidence is Evidence.NONE
+        vote = res.votes["birthday"]
+        assert not vote.conflict and vote.winner == "1999-04-10" and vote.winner_site == "minnano"
+        merged = merge_actor_checked(results, res, profile_sites=self.ORDER_JDB, image_sites=[])
+        assert merged.birthday == "1999-04-10" and merged.field_sources["birthday"] == "minnano"
+
+    def test_same_birthday_is_adopted(self) -> None:
+        res = resolve_site_results(
+            self._results("2001-05-25", "2001-05-25"), LIBRARY, display_name="九野ひなの", order=self.ORDER_JDB
+        )
+        assert res.votes["birthday"].winner == "2001-05-25" and not res.conflicts

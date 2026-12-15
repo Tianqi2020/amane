@@ -124,3 +124,30 @@ def test_ascii_fold() -> None:
     assert _ascii_fold("Ōtsuki Hibiki") == "Otsuki Hibiki"
     assert _ascii_fold("Yua Mikami") == "Yua Mikami"
     assert _ascii_fold("みかみ") == ""
+
+
+def test_ascii_fold_normalizes_whitespace_and_rejects_control_characters() -> None:
+    assert _ascii_fold("  Yua   Mikami ") == "Yua Mikami"
+    assert _ascii_fold("Yua\u00a0Mikami") == "Yua Mikami"  # 不换行空格
+    assert _ascii_fold("Yua\u3000Mikami") == "Yua Mikami"  # 全角空格
+    assert _ascii_fold("Hikaru\n2") == ""  # r18 里的脏值 (见 handoff/romaji-live.md)
+    assert _ascii_fold("Yua\tMikami") == ""
+    assert _ascii_fold("Yua\x00Mikami") == ""
+    assert _ascii_fold("   ") == ""
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_single_word_romaji_is_not_appended(repo: Repository, hot: HotSettings) -> None:
+    """单词名会让 javdatabase 直取 /idols/<单词>/ (可能错人): 只追加 2 词及以上的罗马字."""
+    readings = _Readings(
+        {
+            "九野ひなの": [
+                Reading("九野ひなの", "r18dev", romaji="Hinano"),
+                Reading("九野ひなの", "r18dev", romaji="Kuno Hinano"),
+                Reading("九野ひなの", "r18dev", romaji="Hikaru\n2"),
+            ]
+        }
+    )
+    minnano, javdatabase = await _run(repo, hot, readings, name="九野ひなの")
+    assert minnano.calls == ["九野ひなの"]
+    assert javdatabase.calls == ["九野ひなの", "Kuno Hinano"]

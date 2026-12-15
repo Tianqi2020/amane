@@ -90,7 +90,7 @@ def _gone() -> ExtrafanartReport:
 @pytest.mark.asyncio
 async def test_all_placeholder_triggers_and_downloads(resource_store: ResourceStore) -> None:
     result = await _result()
-    avbase = MockCrawler(_film(extrafanart=DUGA))
+    avbase = MockCrawler(_film(verified_stills=DUGA))
     web = GoneFirstWeb(first_gone=False)
     recorder = Recorder()
 
@@ -120,7 +120,7 @@ async def test_all_placeholder_triggers_and_downloads(resource_store: ResourceSt
 )
 async def test_not_triggered(resource_store: ResourceStore, report: ExtrafanartReport | None) -> None:
     result = await _result()
-    avbase = MockCrawler(_film(extrafanart=DUGA))
+    avbase = MockCrawler(_film(verified_stills=DUGA))
     web = GoneFirstWeb(first_gone=False)
     before: dict[str, Any] = dict(result.metadata.extrafanart_urls)
 
@@ -133,7 +133,7 @@ async def test_not_triggered(resource_store: ResourceStore, report: ExtrafanartR
 @pytest.mark.asyncio
 async def test_locked_extrafanart_not_triggered(resource_store: ResourceStore) -> None:
     result = await _result()
-    avbase = MockCrawler(_film(extrafanart=DUGA))
+    avbase = MockCrawler(_film(verified_stills=DUGA))
     await _run(
         resource_store, result, _gone(), avbase=avbase, web=GoneFirstWeb(first_gone=False), locked={"extrafanart"}
     )
@@ -144,7 +144,7 @@ async def test_locked_extrafanart_not_triggered(resource_store: ResourceStore) -
 async def test_source_removed_by_user_is_not_requested(resource_store: ResourceStore) -> None:
     """用户从 rescue_routes 去掉了 avbase / 字段黑名单里剧照列了它: 不请求."""
     result = await _result()
-    avbase = MockCrawler(_film(extrafanart=DUGA))
+    avbase = MockCrawler(_film(verified_stills=DUGA))
     await _run(resource_store, result, _gone(), avbase=avbase, web=GoneFirstWeb(first_gone=False), rescue_sites=[])
     assert avbase.fetch_calls == []
 
@@ -157,7 +157,7 @@ async def test_source_removed_by_user_is_not_requested(resource_store: ResourceS
 async def test_first_still_404_keeps_field_unchanged(resource_store: ResourceStore) -> None:
     result = await _result()
     web = GoneFirstWeb(first_gone=True)
-    await _run(resource_store, result, _gone(), avbase=MockCrawler(_film(extrafanart=DUGA)), web=web)
+    await _run(resource_store, result, _gone(), avbase=MockCrawler(_film(verified_stills=DUGA)), web=web)
     assert web.requested == [DUGA[0]]
     assert result.metadata.extrafanart_urls == {"dmm": GONE}
     assert result.raw[AVBASE][RESCUE_MARK] is True  # 快照仍留存
@@ -207,7 +207,7 @@ async def test_scrape_handler_wires_the_round(repo: Repository, resource_store: 
     from amane.handlers import ScrapeHandler, ScrapePayload
     from amane.parsing import ContentType
 
-    avbase = MockCrawler(_film(extrafanart=DUGA, actors=["試験花子"]))
+    avbase = MockCrawler(_film(verified_stills=DUGA, actors=["試験花子"]))
     factory = _Factory(
         {
             "dmm": MockCrawler(_film(extrafanart=GONE, actors=["試験花子"])),

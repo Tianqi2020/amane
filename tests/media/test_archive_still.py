@@ -1,7 +1,11 @@
 """下架片剧照存档兜底 (``media/archive_still``): DMM 剧照全是占位图时取 Wayback 里的原图副本.
 
-假网络回放. ``fixtures/archive_still/`` 里是 2026-12-15 从 ``https://archive.org/wayback/available?url=<DMM 剧照原址>`` 直连现取的
-两个真实应答 (``curl``, 间隔 > 4 秒, 未改动): ``available_rbk00012_jp1.json`` 有 200 快照, ``available_none.json`` 没有快照.
+假网络回放. ``fixtures/archive_still/`` 里是 2026-12-15 直连现取的真实应答 (``curl``, 间隔 > 4 秒, 未改动):
+``https://web.archive.org/cdx/search/cdx?url=<DMM 剧照原址>&output=json&filter=statuscode:200&fl=timestamp,statuscode&limit=-1``
+的 ``cdx_last200_rbk00012_jp1.json`` (有 200 快照) 与 ``cdx_none.json`` (没有, ``[]``); 同一地址不带过滤的 ``cdx_all_rbk00012_jp1.json``
+(最近一份是 2026-01 的 302, 更早有 200); ``https://archive.org/wayback/available?url=...&timestamp=20240601`` 的
+``available_error_timeout.json`` (接口超时, 回 ``archived_snapshots: {}`` 加 ``error``, 与「没有」同形); 以及旧版用的
+``available_rbk00012_jp1.json`` / ``available_none.json``.
 图片字节是测试里用 PIL 现生成的 (审计用过的真图含成人内容, 不留); 其余请求 (DMM 占位图重定向、404、快照下载) 由 ``FakeWeb`` 模拟.
 """
 
@@ -11,7 +15,7 @@ from collections.abc import AsyncGenerator
 from io import BytesIO
 from pathlib import Path
 from typing import Any, ClassVar, cast
-from urllib.parse import unquote
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import pytest_asyncio
@@ -24,7 +28,7 @@ from amane.enums import DownloadableResource
 from amane.media import ResourceStore, materialize_images
 from amane.media import archive_still as ast
 from amane.media.placeholders import SizePolicy
-from amane.net.errors import FailureKind, RequestError, RequestFailure
+from amane.net.errors import FailureKind, RequestError, RequestFailure, SourceError
 from amane.net.http import WebClient
 from amane.parsing import ContentType
 from amane.sources import SOURCES_DB_NAME, RawPageStore, SourcesStore
@@ -32,9 +36,9 @@ from amane.sources import resource_context as rc
 from amane.sources import runtime as sources_runtime
 
 FIXTURES = Path(__file__).parent / "fixtures" / "archive_still"
-HAS_SNAPSHOT: dict[str, Any] = json.loads((FIXTURES / "available_rbk00012_jp1.json").read_text(encoding="utf-8"))
-NO_SNAPSHOT: dict[str, Any] = json.loads((FIXTURES / "available_none.json").read_text(encoding="utf-8"))
-TIMESTAMP = HAS_SNAPSHOT["archived_snapshots"]["closest"]["timestamp"]
+HAS_SNAPSHOT: list[Any] = json.loads((FIXTURES / "cdx_last200_rbk00012_jp1.json").read_text(encoding="utf-8"))
+NO_SNAPSHOT: list[Any] = json.loads((FIXTURES / "cdx_none.json").read_text(encoding="utf-8"))
+TIMESTAMP = HAS_SNAPSHOT[1][0]
 
 PLACEHOLDER = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
 
@@ -77,14 +81,14 @@ class FakeWeb:
         self.raw_fail_fast: list[frozenset[int] | None] = []  # 每次快照下载收到的 fail_fast_statuses
 
     async def get_json(self, url: str, **_kwargs: object) -> Any:
-        assert url.startswith("https://archive.org/wayback/available?url=")
-        original = unquote(url.split("?url=", 1)[1])
+        assert url.startswith("https://web.archive.org/cdx/search/cdx?url=")
+        query = parse_qs(urlsplit(url).query)
+        assert query["filter"] == ["statuscode:200"] and query["limit"] == ["-1"]  # 服务端按 200 过滤, 取最后一条
+        original = query["url"][0]
         self.queries.append(original)
         if self.snapshots is not None and original not in self.snapshots:
             return NO_SNAPSHOT
-        found = json.loads(json.dumps(HAS_SNAPSHOT))
-        found["archived_snapshots"]["closest"]["url"] = f"http://web.archive.org/web/{TIMESTAMP}/{original}"
-        return found
+        return json.loads(json.dumps(HAS_SNAPSHOT))
 
     async def head_info(self, url: str, **_kwargs: object) -> None:
         return None
@@ -388,7 +392,7 @@ class FailingQueryWeb(FakeWeb):
         self.failure = failure
 
     async def get_json(self, url: str, **_kwargs: object) -> Any:
-        self.queries.append(unquote(url.split("?url=", 1)[1]))
+        self.queries.append(parse_qs(urlsplit(url).query)["url"][0])
         raise RequestError(url, self.failure)
 
 
@@ -469,3 +473,127 @@ class TestNegativeCache:
         again = FakeWeb(snapshots=set())
         await run(resource_store, again, self.URLS)
         assert len(again.queries) == ast.ARCHIVE_STILL_MAX_MISSES
+
+
+class TestAbortLogging:
+    """M2: 网络类失败记警告放弃; 其余异常是缺陷, 带堆栈记 (exception 级) 后同样放弃兜底, 不抛出."""
+
+    @staticmethod
+    async def _run_with(resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, exc: Exception):
+        from structlog.testing import capture_logs
+
+        async def boom(*_a: object, **_k: object) -> None:
+            raise exc
+
+        monkeypatch.setattr(ast, "find_snapshot_200", boom)
+        with capture_logs() as logs:
+            paths = await run(resource_store, FakeWeb(), {"dmm": [pics("rbk00012", 1)]})
+        return paths, logs
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            RequestError("u", RequestFailure(kind=FailureKind.HTTP_STATUS, status=503, message="HTTP 503")),
+            TimeoutError(),
+        ],
+    )
+    async def test_network_failures_warn_only(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch, exc: Exception
+    ) -> None:
+        paths, logs = await self._run_with(resource_store, monkeypatch, exc)
+        assert paths == []
+        aborted = [r for r in logs if r["event"] == "extrafanart web archive fallback aborted"]
+        assert [r["log_level"] for r in aborted] == ["warning"]
+        assert not any(r["log_level"] == "error" for r in logs)
+
+    @pytest.mark.asyncio
+    async def test_unexpected_exception_is_logged_with_traceback(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        paths, logs = await self._run_with(resource_store, monkeypatch, KeyError("bug"))
+        assert paths == []  # 仍放弃兜底, 不抛出
+        crashed = [r for r in logs if r["event"] == "extrafanart web archive fallback crashed"]
+        assert len(crashed) == 1 and crashed[0]["log_level"] == "error" and crashed[0]["exc_info"] is True
+
+
+class TestLatestSnapshotNot200:
+    """M3: 最近一份快照是 302 (或接口超时) 不能当成「没有」写负缓存; 取 CDX 里按状态码过滤后的最近一份 200."""
+
+    def test_real_shapes(self) -> None:
+        all_rows = json.loads((FIXTURES / "cdx_all_rbk00012_jp1.json").read_text(encoding="utf-8"))
+        assert all_rows[-1][1] == "302" and any(r[1] == "200" for r in all_rows[1:])  # 最近一份是 302, 更早有 200
+        timeout = json.loads((FIXTURES / "available_error_timeout.json").read_text(encoding="utf-8"))
+        assert timeout["archived_snapshots"] == {} and timeout["error"]["code"] == "timeout"  # 与「没有」同形
+
+    @pytest.mark.asyncio
+    async def test_earlier_200_found_when_newest_is_302(self, resource_store: ResourceStore) -> None:
+        class MixedWeb(FakeWeb):
+            async def get_json(self, url: str, **_kwargs: object) -> Any:
+                self.queries.append(parse_qs(urlsplit(url).query)["url"][0])
+                return json.loads((FIXTURES / "cdx_last200_rbk00012_jp1.json").read_text(encoding="utf-8"))
+
+        fake = MixedWeb()
+        paths = await run(resource_store, fake, {"dmm": [pics("rbk00012", 1)]})
+        assert len(paths) == 1
+        assert fake.raw_requests == [f"https://web.archive.org/web/{TIMESTAMP}id_/{pics('rbk00012', 1)}"]
+
+    @pytest.mark.asyncio
+    async def test_empty_cdx_answer_is_a_confirmed_miss(self, resource_store: ResourceStore) -> None:
+        http = HttpClient(web=web_of(FakeWeb(snapshots=set())))
+        assert await ast.find_snapshot_200(http, pics("zzzz99999", 1)) is None
+
+    @pytest.mark.asyncio
+    async def test_unparseable_answer_raises_instead_of_missing(self) -> None:
+        class OddWeb(FakeWeb):
+            async def get_json(self, url: str, **_kwargs: object) -> Any:
+                return {"error": {"code": "timeout"}}
+
+        with pytest.raises(SourceError):
+            await ast.find_snapshot_200(HttpClient(web=web_of(OddWeb())), pics("rbk00012", 1))
+
+
+class TestSyntheticKeysSkipGenericRequests:
+    """LOW6: 存档副本的资源键 (``web.archive.org/web/id_/<原址>``) 是合成地址, 通用的核对与还原入口不对它发请求."""
+
+    async def _archived_key(self, store: ResourceStore) -> str:
+        fake = FakeWeb()
+        assert len(await run(store, fake, {"dmm": [pics("rbk00012", 1)]})) == 1
+        return ast.archive_key(pics("rbk00012", 1))
+
+    def test_is_archive_key_matches_archive_key(self) -> None:
+        from amane.media.stills_round import is_archive_key
+
+        assert is_archive_key(ast.archive_key(pics("rbk00012", 1)))
+        assert not is_archive_key(pics("rbk00012", 1))
+        assert not is_archive_key("https://web.archive.org/web/20231123224225id_/" + pics("rbk00012", 1))
+
+    @pytest.mark.asyncio
+    async def test_cached_recheck_sends_no_head_request(self, resource_store: ResourceStore) -> None:
+        key = await self._archived_key(resource_store)
+
+        class HeadSpy(FakeWeb):
+            heads: ClassVar[list[str]] = []
+
+            async def head_info(self, url: str, **_kwargs: object) -> None:
+                self.heads.append(url)
+
+        spy = HeadSpy()
+        path = await resource_store.acquire(key, web_of(spy), kind="fanart", recheck_hours=0)  # 0: 每次都核对
+        assert path is not None
+        assert spy.heads == [] and spy.raw_requests == [] and spy.dmm_requests == []
+
+    @pytest.mark.asyncio
+    async def test_restore_original_skips_it(self, resource_store: ResourceStore) -> None:
+        key = await self._archived_key(resource_store)
+        record = await resource_store.get_by_url(key)
+        assert record is not None
+        spy = FakeWeb()
+        assert await resource_store.restore_original(record, web_of(spy)) is None
+        assert spy.raw_requests == [] and spy.dmm_requests == []
+
+    def test_snapshot_downloader_unsupported_method_raises_clear_error(self) -> None:
+        downloader = ast._SnapshotDownloader(web_of(FakeWeb()), HttpClient(web=web_of(FakeWeb())), "https://x/raw")
+        with pytest.raises(NotImplementedError, match="head_info"):
+            downloader.head_info  # noqa: B018
+        assert not hasattr(downloader, "_private")  # 下划线开头的探测仍是 AttributeError

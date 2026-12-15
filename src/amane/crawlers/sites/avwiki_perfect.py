@@ -58,7 +58,23 @@ LABEL_PAGES: dict[str, tuple[str, ...]] = {
 }
 
 _CACHE: dict[str, tuple[float, list[WikiWork]]] = {}
-_ACTOR_CACHE: dict[str, tuple[float, tuple[str | None, list[WikiWork]]]] = {}
+_ACTOR_CACHE: dict[str, tuple[float, float, tuple[str | None, list[WikiWork]]]] = {}
+"""(fork) 演员页缓存: 页地址 → (写入时刻, 有效秒数, 解析结果). 键是演员名, 数量不设上限会越积越多, 见 ``_actor_cache_put``."""
+ACTOR_CACHE_MAX = 256
+"""演员页缓存最多这么多条; 超出先清过期项, 还超就丢最早写入的."""
+ACTOR_NOT_FOUND_TTL = 600.0
+"""演员页 404 的缓存秒数 (短于正常页的 ``CACHE_TTL``): 同一批影片反复问同一个查无此页的艺名不再逐次请求, 站点补页后也很快能取到."""
+
+
+def _actor_cache_put(url: str, value: tuple[str | None, list[WikiWork]], ttl: float) -> None:
+    """(fork) 写演员页缓存并限制条数: 先清过期项, 仍超过 ``ACTOR_CACHE_MAX`` 就丢最早写入的."""
+    now = time.monotonic()
+    for key in [k for k, (at, life, _) in _ACTOR_CACHE.items() if now - at >= life]:
+        del _ACTOR_CACHE[key]
+    _ACTOR_CACHE.pop(url, None)
+    _ACTOR_CACHE[url] = (now, ttl, value)
+    while len(_ACTOR_CACHE) > ACTOR_CACHE_MAX:
+        del _ACTOR_CACHE[next(iter(_ACTOR_CACHE))]
 
 
 def clear_cache() -> None:
@@ -184,17 +200,18 @@ class AvWikiPerfectFilmCrawler(Crawler):
     async def _actor_works(self, url: str, budget: _Budget) -> tuple[str | None, list[WikiWork]]:
         """取一页演员页并解析; 404 / 不是演员页给 ``(None, [])``. 缓存命中不扣额度."""
         cached = _ACTOR_CACHE.get(url)
-        if cached is not None and time.monotonic() - cached[0] < CACHE_TTL:
-            return cached[1]
+        if cached is not None and time.monotonic() - cached[0] < cached[1]:
+            return cached[2]
         budget.spend()
         try:
             text = await get_wiki_html(self.client, url, cookies=self.cookies)
         except RequestError as exc:
             if exc.reason is FailureReason.NOT_FOUND:
+                _actor_cache_put(url, (None, []), ACTOR_NOT_FOUND_TTL)  # (fork) 404 也短期缓存
                 return None, []
             raise
         parsed = actor_page_works(text)
-        _ACTOR_CACHE[url] = (time.monotonic(), parsed)
+        _actor_cache_put(url, parsed, CACHE_TTL)  # (fork)
         return parsed
 
     async def _works(self, url: str, budget: _Budget) -> list[WikiWork] | None:

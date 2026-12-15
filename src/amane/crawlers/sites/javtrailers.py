@@ -90,7 +90,7 @@ def _revive(table: list[Any], index: Any, depth: int = 0) -> Any:
     value = table[index]
     if isinstance(value, list):
         if len(value) == 2 and isinstance(value[0], str) and value[0] in _REACTIVE_TAGS:
-            return _revive(table, value[1], depth)
+            return _revive(table, value[1], depth + 1)  # Reactive 包装也算一层, 自指时靠深度上限终止
         return [_revive(table, item, depth + 1) for item in value]
     if isinstance(value, dict):
         return {key: _revive(table, item, depth + 1) for key, item in value.items()}

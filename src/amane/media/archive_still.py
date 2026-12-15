@@ -7,7 +7,7 @@
 
 * 候选: 各站地址里的 DMM 剧照大图 (``extrafanart_kind`` 为 ``fanart``, 即 ``jp-N``; 小样图不要), 统一转成存档里实际存在的
   ``pics.dmm.co.jp`` 原址形态 (aws 副本按 ``dmm_cdn`` 的规则反推), 去重后只取前 ``ARCHIVE_STILL_MAX`` 张.
-* 逐张: 先查缓存 (资源键见 ``archive_key``, 下过就不再发请求); 没有则用 ``crawlers.archive.find_snapshot`` 查该地址有没有 HTTP 200 的快照
+* 逐张: 先查缓存 (资源键见 ``archive_key``, 下过就不再发请求); 没有则用本模块的 ``find_snapshot_200`` (CDX 接口按状态码过滤, 见其说明) 查该地址有没有 HTTP 200 的快照
   (没有就跳过, 连续 ``ARCHIVE_STILL_MAX_MISSES`` 张都没有就整体放弃), 有则经 ``ResourceStore.acquire`` 下载快照的原始字节
   (``<时间戳>id_/<原址>``), 写盘、占位图判定、长边与大小校验都沿用 ``acquire``.
 * 限速: 查询与下载都走 ``crawlers.archive`` 的存档门 (同一出站通道串行、间隔不小于 ``ARCHIVE_MIN_INTERVAL``、429 按 ``Retry-After`` 退避、
@@ -15,7 +15,7 @@
 * 记录: 资源行的键是合成地址 ``https://web.archive.org/web/id_/<DMM 原址>`` (不带时间戳, 同一张图稳定命中缓存; 它不能直接取),
   行的 ``meta["archive"]`` 记存档服务、原址、快照时间与快照页地址. 日志 ``extrafanart restored from web archive``.
   ``handlers.file.collect_live_resource_refs`` 把这些键算作仍被引用 (按影片的 DMM 剧照地址推出), 不被孤儿清理当成无主资源.
-* 负缓存: 存档明确答复「没有 HTTP 200 快照」(``find_snapshot`` 返回 ``None``) 的原址, 在第一层 ``resource_fetches`` 记一条
+* 负缓存: 存档明确答复「没有 HTTP 200 快照」(``find_snapshot_200`` 返回 ``None``, 即 CDX 答 ``[]``) 的原址, 在第一层 ``resource_fetches`` 记一条
   ``archive_missing`` (网址是资源键); 之后在核对间隔内 (``recheck_hours``, 缺省同占位行的 ``PLACEHOLDER_RETRY_HOURS``, 0 为不节流) 不再查,
   按「没有快照」计数. 查询失败、429、门冷却都不记 (下次照常查). 没启用来源库时没有负缓存.
 """
@@ -23,14 +23,15 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import structlog
 
-from ..crawlers.archive import SNAPSHOT_ROOT, Snapshot, _gated, find_snapshot
+from ..crawlers.archive import SNAPSHOT_ROOT, Snapshot, _gated
 from ..crawlers.http import HttpClient
-from ..net.errors import FailureKind, RequestError, RequestFailure
+from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from ..sources import resource_context as rc
 from .placeholders import extrafanart_kind, host_matches
 
@@ -116,6 +117,14 @@ class _SnapshotDownloader:
         self._http = http
         self._raw_url = raw_url
 
+    def __getattr__(self, name: str) -> Any:
+        """只实现 ``download``: 别的 ``WebClient`` 方法被调到 (例如对合成键做 HEAD 核对) 明确报错, 不是含糊的 ``AttributeError``."""
+        if name.startswith("_"):  # 协议探测 (copy / pickle / getattr 默认值) 仍按属性不存在处理
+            raise AttributeError(name)
+        raise NotImplementedError(
+            f"_SnapshotDownloader 只支持 download, 不支持 {name} (资源键是合成地址, 不能直接请求)"
+        )
+
     async def download(self, url: str, dest: Path, *, status_out: list[int] | None = None, **kwargs: Any) -> bool:
         seen: list[int] = []
         waits: list[float] = []
@@ -178,7 +187,7 @@ async def acquire_archived_stills(
                 if await _known_missing(key, recheck_hours):
                     snapshot = None  # (负缓存) 核对间隔内存档确认过没有快照: 不再查
                 else:
-                    snapshot = await find_snapshot(http, original)
+                    snapshot = await find_snapshot_200(http, original)
                     if snapshot is None:
                         await rc.note_resource_fetch(
                             key, rc.OUTCOME_ARCHIVE_MISSING, kind="fanart", detail={"original_url": original}
@@ -193,15 +202,44 @@ async def acquire_archived_stills(
                 path = await _fetch_snapshot(store, client, http, key, snapshot, recheck_hours, size_policy)
                 if path is not None:
                     paths.append(path)
-    except Exception as exc:  # 兜底只是锦上添花: 任何失败都不能影响主流程
+    except (SourceError, TimeoutError) as exc:  # 网络类失败 (含 RequestError / 总时限): 预期内, 记一行警告放弃
         logger.warning(
             "extrafanart web archive fallback aborted",
             error=f"{type(exc).__name__}: {exc}",
             kept=len(paths),
         )
+    except Exception:  # 兜底只是锦上添花, 不能影响主流程; 但非网络类异常是缺陷, 带堆栈记下来再放弃
+        logger.exception("extrafanart web archive fallback crashed", kept=len(paths))
     if paths:
         logger.info("extrafanart restored from web archive", count=len(paths), candidates=len(originals))
     return paths
+
+
+CDX_ENDPOINT = "https://web.archive.org/cdx/search/cdx"
+_TIMESTAMP = re.compile(r"\d{14}")
+
+
+async def find_snapshot_200(http: HttpClient, original: str) -> Snapshot | None:
+    """该原址最近一份 HTTP 200 快照; 存档明确答「没有」才返回 ``None`` (负缓存只依据这个答复), 取不到答复按请求 / 解析错误冒泡.
+
+    不用可用性接口 (``/wayback/available``): 它只回「离给定时间最近的一份」, 下架后 DMM 图常有 302 的新快照 (实测 rbk00012jp-1 在
+    2026-01 有 302 快照, 更早有 200), 最近一份是 302 就会被误判成没有; 它还会在超时时回 ``archived_snapshots: {}`` 加 ``error`` 字段
+    (与「没有」同形). 这里用 CDX 接口在服务端按状态码过滤 (``filter=statuscode:200``) 并取最后一条 (``limit=-1``): 应答是
+    ``[["timestamp","statuscode"], ["<14 位时间戳>","200"]]``, 没有 200 快照时是 ``[]``. 仍走存档门 (串行、间隔、429 退避 / 冷却).
+    """
+    query = f"{CDX_ENDPOINT}?" + urlencode(
+        {"url": original, "output": "json", "filter": "statuscode:200", "fl": "timestamp,statuscode", "limit": "-1"}
+    )
+    data = await _gated(http, lambda: http.get_json(query, fail_fast_statuses=_FAIL_FAST_429))
+    if not isinstance(data, list):
+        raise SourceError(FailureReason.PARSE_ERROR, detail=query)
+    rows = [row for row in data[1:] if isinstance(row, list) and len(row) >= 2]
+    if not rows:
+        return None
+    timestamp, status = str(rows[-1][0]), str(rows[-1][1])
+    if status != "200" or not _TIMESTAMP.fullmatch(timestamp):
+        raise SourceError(FailureReason.PARSE_ERROR, detail=query)
+    return Snapshot(original_url=original, timestamp=timestamp)
 
 
 async def _known_missing(key: str, recheck_hours: float | None) -> bool:

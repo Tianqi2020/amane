@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -55,8 +56,17 @@ from .engine import (
     _rescue_references,
 )
 from .identity import SiteView
-from .models import AggregateResult, FetchAttempt, SiteObservation
-from .rescue import RESCUE_MARK, RescueSiteReport, RescueStatus, judge_rescue, known_male_keys
+from .models import AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation
+from .rescue import (
+    RESCUE_MARK,
+    RESOLVED_VIEW,
+    RescueSiteReport,
+    RescueStatus,
+    is_rescue_snapshot,
+    judge_rescue,
+    known_male_keys,
+    resolved_view,
+)
 from .stale import IDENTITY_MARK, identity_mark, is_identity_marked
 
 if TYPE_CHECKING:
@@ -67,7 +77,7 @@ logger = structlog.get_logger()
 STILLS_GONE_TRIGGER = "extrafanart_gone"
 """``rescue_report[].triggers`` 里本回合的触发原因: 剧照地址全部失效 (已下架 / 占位 / 不可用)."""
 STILLS_ONLY_SOURCES: frozenset[str] = frozenset({str(SiteName.AVBASE)})
-"""常规第三段不补剧照 (``rescue_fields`` 没有剧照)、只在本回合提供剧照的兜底来源. avbase 只产出核对过品番的非 DMM 剧照 (duga 等)."""
+"""常规第三段不补剧照 (``rescue_fields`` 没有剧照)、只在本回合提供剧照的兜底来源. avbase 的核对过品番的非 DMM 剧照 (duga 等) 在快照独立字段 ``verified_stills``."""
 DMM_STILLS_SOURCES: frozenset[str] = frozenset({str(SiteName.WAYBACK_DMM), str(SiteName.JAVTRAILERS)})
 """剧照只有 DMM 地址的兜底来源 (2026-12-15 审计: javtrailers gallery 全是 pics.dmm.co.jp, 存档里的 DMM 旧页给的也是 DMM 原址)."""
 SCENE_IMAGE_SOURCES: tuple[str, ...] = (str(SiteName.AURORA),)
@@ -92,10 +102,37 @@ class StillsContext:
         return known_male_keys(*self.male_groups, data.actors)
 
 
+_RESOLVED_FIELDS: dict[str, tuple[str, ...]] = {
+    "title": ("title",),
+    "release": ("release", "release_physical", "release_digital"),
+    "runtime": ("runtime",),
+    "actors": ("actors",),
+}
+
+
+def _without_rescue_fields(
+    result: AggregatedMetadata, rescue_fields: Mapping[str, Sequence[str]]
+) -> AggregatedMetadata:
+    """复制聚合结果, 清掉兜底站补上的那几项 (只管 ``resolved_view`` 用到的标题 / 日期 / 时长 / 演员)."""
+    updates: dict[str, Any] = {}
+    for name, attrs in _RESOLVED_FIELDS.items():
+        if rescue_fields.get(name):
+            for attr in attrs:
+                updates[attr] = [] if attr == "actors" else None
+    return dataclasses.replace(result, **updates) if updates else result
+
+
 def capture_stills_context(graph: FetchGraph, state: ExecutionState) -> StillsContext | None:
     """``aggregate`` 返回前调用 (引擎里带 ``# (fork)`` 的接入点); 任何异常都只记日志返回 ``None`` (本回合因此跳过), 不影响聚合."""
     try:
         refs = tuple(_rescue_references(graph, state))
+        if any(view.site == RESOLVED_VIEW for view in refs):
+            # 主群没有任何站视图时, 引擎用已定值合成参照; 此刻已是第三段采用之后, 合成值里含兜底站补的字段 (演员也未剔除), 回合里的站
+            # 就拿别的兜底站的值当参照核对自己. 换成「去掉兜底站补的字段」的合成视图, 与第三段当时用的参照一致.
+            refs = (
+                *resolved_view(_without_rescue_fields(state.result, state.rescue_field_sources)),
+                *(view for view in refs if view.site != RESOLVED_VIEW),
+            )
         groups = (
             tuple(state.result.actors),
             *(tuple(m.actors) for m in _gender_sources(state).values() if m is not None),
@@ -240,7 +277,7 @@ async def rescue_stills(
             result.raw[key] = {**data.model_dump(), RESCUE_MARK: True}
             report.status = RescueStatus.UNUSED
             out.reports.append(report)
-        urls = usable(data.extrafanart)
+        urls = usable(_site_stills(site, data))
         if not urls:
             continue
         paths = await download(key, urls)
@@ -264,6 +301,26 @@ async def rescue_stills(
         break
     _merge_reports(result, out.reports)
     return out
+
+
+def round_added_keys(urls_by_site: Mapping[str, Sequence[str]], raw: Mapping[str, Any]) -> list[str]:
+    """(fork) 剧照字段里「兜底来源 / 回合新加」的站键 (按字段顺序): 兜底站 (快照带 ``_rescue`` 或站名在内置兜底集合里), 以及地址恰好等于快照
+    ``scene_images`` 的主路由站 (aurora 场景图, 回合才接进剧照字段). 整理时源目录有旧剧照就不用这些站的图 (见 ``handlers/file``)."""
+    out: list[str] = []
+    for key, urls in urls_by_site.items():
+        snap = raw.get(key)
+        snap = snap if isinstance(snap, Mapping) else {}
+        if is_rescue_snapshot(key, snap) or (
+            urls and list(snap.get("scene_images") or []) == list(urls) and not snap.get("extrafanart")
+        ):
+            out.append(key)
+    return out
+
+
+def _site_stills(site: str, data: MediaMetadata) -> list[str]:
+    """本站在回合里可用的剧照: 只补剧照的站 (avbase) 只取快照独立字段 ``verified_stills`` (商品编号核对过的非 DMM 剧照); 它的 ``extrafanart``
+    是上游语义 (可含挂错商品的图), 旧快照也只有它, 一律不用. 其余站取 ``extrafanart``."""
+    return data.verified_stills if site in STILLS_ONLY_SOURCES else data.extrafanart
 
 
 def _report(

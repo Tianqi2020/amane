@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import structlog
 from PIL import Image
 
+from ..aggregate.stills_rescue import round_added_keys  # (fork) 下架片剧照兜底
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
 from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent
 from ..db.repo_types import MediaFileUpdates, RemovedMediaFiles
@@ -1588,6 +1589,15 @@ def _is_nonempty_file_sync(path: Path) -> bool:
 _is_nonempty_file = in_thread(_is_nonempty_file_sync)
 
 
+@in_thread
+def _has_extrafanart_files(paths: ResolvedPaths) -> bool:
+    """(fork) 目标剧照目录里已有内容 (原地整理时就是源目录的旧剧照, ``_find_legacy_assets`` 因此不再往里混旧剧照)."""
+    try:
+        return paths.extrafanart_dir.is_dir() and any(paths.extrafanart_dir.iterdir())
+    except OSError:
+        return True  # 读不出来就当有, 不往里写
+
+
 PREFER_LOCAL_IMAGES: ContextVar[bool] = ContextVar("amane_prefer_local_images", default=False)
 """用户在封面待审里选了「保留本地图」的片整理时置真 (整理循环里设, ``_download_images_via_store`` 读): 封面 / fanart 直接用
 源目录旧资源里找到的本地图, 不取线上的 (搬到新文件夹时也一样, 单靠「保留已有图片」只保护目标位置上已有的图)."""
@@ -1658,17 +1668,23 @@ async def _download_images_via_store(
             )
 
     extrafanart: list[Path] = []
+    archive_still = config is not None and config.scraping.extrafanart_archive_fallback  # (fork) 下架片剧照存档兜底
+    deferred_keys: list[
+        str
+    ] = []  # (fork) 兜底来源 / 回合新加的站键与存档兜底: 源目录没有旧剧照时才用 (用户原则: 只补空或失效的, 不覆盖已下好的真图)
     if DownloadableResource.extrafanart in kinds:
         extrafanart_by_site = metadata.extrafanart_urls
         if extrafanart_by_site and client is not None:
             priority = list(extrafanart_by_site.keys())
+            if source_video is not None:  # (fork) 有源目录: 先只用非兜底站, 兜底站与存档兜底留到确认没有旧剧照之后
+                deferred_keys = round_added_keys(extrafanart_by_site, metadata.raw)
+                priority = [k for k in priority if k not in deferred_keys]
             extrafanart = await store.acquire_extrafanart(
                 extrafanart_by_site,
                 priority,
                 client,
                 size_policy=policy,
-                archive_fallback=config is not None
-                and config.scraping.extrafanart_archive_fallback,  # (fork) 下架片剧照存档兜底
+                archive_fallback=archive_still and source_video is None,  # (fork) 下架片剧照存档兜底
             )
 
     # 线上没拿到的类别回退到源目录旧资源 (只补新位置缺的; 线上有就不用旧的, 剧照部分下载成功也算有).
@@ -1676,6 +1692,7 @@ async def _download_images_via_store(
     legacy_kinds: set[str] = set()
     trailer_target = paths.trailer
     extrafanart_legacy = False
+    legacy_stills_present = False  # (fork) 源目录或目标位置上有旧剧照
     present = await _present_targets(paths)
     thumb_needed = DownloadableResource.thumb in kinds and thumb_local is None and not {"thumb", "fanart"} <= present
     poster_needed = DownloadableResource.poster in kinds and poster_local is None and "poster" not in present
@@ -1733,6 +1750,22 @@ async def _download_images_via_store(
             extrafanart = legacy.extrafanart
             extrafanart_legacy = True
             legacy_kinds.add("extrafanart")
+        legacy_stills_present = bool(legacy.extrafanart)
+
+    # (fork) 兜底来源 / 回合新加的站与存档兜底: 源目录 (含原地整理时目标位置上) 没有旧剧照才用; 有就照旧用旧剧照, 不覆盖已下好的真图.
+    if (
+        source_video is not None
+        and not extrafanart
+        and DownloadableResource.extrafanart in kinds
+        and client is not None
+        and metadata.extrafanart_urls
+        and (deferred_keys or archive_still)
+        and not legacy_stills_present
+        and not await _has_extrafanart_files(paths)
+    ):
+        extrafanart = await store.acquire_extrafanart(
+            metadata.extrafanart_urls, deferred_keys, client, size_policy=policy, archive_fallback=archive_still
+        )
 
     if fanart_only and fanart_local is None and not (config is not None and config.watermark.enabled):
         # 没有旧 fanart: 没开水印时 thumb 是干净的, 拿新位置的 thumb 补 fanart; 开了就不补 (fanart 不该带角标).

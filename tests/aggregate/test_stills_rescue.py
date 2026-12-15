@@ -129,7 +129,11 @@ class TestRescueStills:
     async def test_stills_from_rescue_source_appended_last(self) -> None:
         result = await _aggregate({DMM: MockCrawler(_film(extrafanart=GONE)), DB: MockCrawler(_film())})
         assert result.stills_context is not None
-        avbase = MockCrawler(_film(extrafanart=[*GONE[:1], *DUGA], source_url="https://www.avbase.net/works/TST-123"))
+        avbase = MockCrawler(
+            _film(
+                extrafanart=[*GONE[:1], *DUGA], verified_stills=DUGA, source_url="https://www.avbase.net/works/TST-123"
+            )
+        )
         downloads = Downloads({AVBASE})
 
         out = await _round(result, {AVBASE: avbase}, [AVBASE], downloads)
@@ -153,7 +157,7 @@ class TestRescueStills:
     @pytest.mark.asyncio
     async def test_identity_mismatch_is_discarded_and_kept_as_excluded(self) -> None:
         result = await _aggregate({DMM: MockCrawler(_film(extrafanart=GONE)), DB: MockCrawler(_film())})
-        other = MockCrawler(_film(release="2009-01-01", runtime=60, title="まったく別の作品", extrafanart=DUGA))
+        other = MockCrawler(_film(release="2009-01-01", runtime=60, title="まったく別の作品", verified_stills=DUGA))
         downloads = Downloads({AVBASE})
 
         out = await _round(result, {AVBASE: other}, [AVBASE], downloads)
@@ -170,7 +174,7 @@ class TestRescueStills:
         """首张下不到 (下载回调返回空) 就换下一站; 下到的站胜出, 后面的站不再请求."""
         result = await _aggregate({DMM: MockCrawler(_film(extrafanart=GONE)), DB: MockCrawler(_film())})
         first = MockCrawler(_film(extrafanart=["https://img.example/a/1.jpg"]))
-        second = MockCrawler(_film(extrafanart=DUGA))
+        second = MockCrawler(_film(verified_stills=DUGA))
         third = MockCrawler(_film(extrafanart=["https://img.example/c/1.jpg"]))
         downloads = Downloads({AVBASE})
 
@@ -221,7 +225,7 @@ class TestRescueStills:
             {DMM: MockCrawler(_film(extrafanart=GONE)), AURORA: MockCrawler(_film(scene_images=scenes))}
         )
         assert result.metadata.extrafanart_urls == {DMM: GONE}  # 场景图不进聚合 (主路由剧照顺序不变)
-        avbase = MockCrawler(_film(extrafanart=DUGA))
+        avbase = MockCrawler(_film(verified_stills=DUGA))
         downloads = Downloads({AURORA})
 
         out = await _round(result, {AVBASE: avbase}, [AVBASE], downloads, scenes=[AURORA])
@@ -236,11 +240,11 @@ class TestRescueStills:
     async def test_reuses_result_already_checked_in_rescue_phase(self) -> None:
         """第三段刚请求过且通过核对的站 (报告 unused): 直接用它的快照, 不再请求."""
         result = await _aggregate({DMM: MockCrawler(_film(extrafanart=GONE)), DB: MockCrawler(_film())})
-        result.raw[AVBASE] = {**_film(extrafanart=DUGA).model_dump(), RESCUE_MARK: True}
+        result.raw[AVBASE] = {**_film(verified_stills=DUGA).model_dump(), RESCUE_MARK: True}
         result.rescue_report.append(
             {"site": AVBASE, "key": AVBASE, "status": "unused", "fields": [], "triggers": ["no_plot"]}
         )
-        avbase = MockCrawler(_film(extrafanart=DUGA))
+        avbase = MockCrawler(_film(verified_stills=DUGA))
 
         out = await _round(result, {AVBASE: avbase}, [AVBASE], Downloads({AVBASE}))
 
@@ -254,7 +258,7 @@ class TestRescueStills:
     async def test_discarded_in_rescue_phase_is_not_retried(self) -> None:
         result = await _aggregate({DMM: MockCrawler(_film(extrafanart=GONE)), DB: MockCrawler(_film())})
         result.rescue_report.append({"site": AVBASE, "key": AVBASE, "status": "discarded", "reason": "rescue_conflict"})
-        avbase = MockCrawler(_film(extrafanart=DUGA))
+        avbase = MockCrawler(_film(verified_stills=DUGA))
 
         out = await _round(result, {AVBASE: avbase}, [AVBASE], Downloads({AVBASE}))
 
@@ -263,7 +267,7 @@ class TestRescueStills:
     @pytest.mark.asyncio
     async def test_without_comparable_reference_nothing_is_requested(self) -> None:
         result = await _aggregate({DMM: MockCrawler(MediaMetadata(number=NUMBER, extrafanart=GONE))})
-        avbase = MockCrawler(_film(extrafanart=DUGA))
+        avbase = MockCrawler(_film(verified_stills=DUGA))
 
         out = await _round(result, {AVBASE: avbase}, [AVBASE], Downloads({AVBASE}))
 
@@ -279,6 +283,114 @@ class TestRescueStills:
             def accepts(self, query: SearchQuery) -> bool:
                 return False
 
-        routed = Routed(_film(extrafanart=DUGA))
+        routed = Routed(_film(verified_stills=DUGA))
         out = await _round(result, {AVBASE: routed}, [AVBASE], Downloads({AVBASE}))
         assert out.winner is None and routed.fetch_calls == []
+
+
+class TestAvbaseVerifiedStillsOnly:
+    """H1: avbase 在回合里只认快照独立字段 ``verified_stills``; 它的 ``extrafanart`` (旧快照里含挂错商品的图) 不用."""
+
+    @pytest.mark.asyncio
+    async def test_old_snapshot_with_only_extrafanart_yields_nothing(self) -> None:
+        result = await _aggregate({DMM: MockCrawler(_film(extrafanart=GONE)), DB: MockCrawler(_film())})
+        old_snapshot = {
+            **_film(extrafanart=DUGA).model_dump(),
+            RESCUE_MARK: True,
+        }  # 旧版: 挂错商品的 duga 图混在 extrafanart
+        assert "verified_stills" not in old_snapshot
+        result.raw[AVBASE] = old_snapshot
+        result.rescue_report.append(
+            {"site": AVBASE, "key": AVBASE, "status": "unused", "fields": [], "triggers": ["x"]}
+        )
+        downloads = Downloads({AVBASE})
+
+        out = await _round(result, {AVBASE: MockCrawler(_film(extrafanart=DUGA))}, [AVBASE], downloads)
+
+        assert out.winner is None and downloads.calls == []
+        assert AVBASE not in result.metadata.extrafanart_urls
+
+    @pytest.mark.asyncio
+    async def test_cached_old_snapshot_via_fetch_yields_nothing(self) -> None:
+        """引擎缓存命中旧快照 (只有 extrafanart) 的路径: 同样不产出."""
+        result = await _aggregate({DMM: MockCrawler(_film(extrafanart=GONE)), DB: MockCrawler(_film())})
+        downloads = Downloads({AVBASE})
+        crawler = MockCrawler(_film(extrafanart=DUGA))
+
+        out = await _round(result, {AVBASE: crawler}, [AVBASE], downloads)
+
+        assert out.winner is None and downloads.calls == []
+
+    @pytest.mark.asyncio
+    async def test_new_snapshot_verified_stills_yield_stills(self) -> None:
+        result = await _aggregate({DMM: MockCrawler(_film(extrafanart=GONE)), DB: MockCrawler(_film())})
+        result.raw[AVBASE] = {**_film(extrafanart=GONE[:1], verified_stills=DUGA).model_dump(), RESCUE_MARK: True}
+        result.rescue_report.append(
+            {"site": AVBASE, "key": AVBASE, "status": "unused", "fields": [], "triggers": ["x"]}
+        )
+        downloads = Downloads({AVBASE})
+
+        out = await _round(result, {AVBASE: MockCrawler(_film())}, [AVBASE], downloads)
+
+        assert out.winner == AVBASE and downloads.calls == [(AVBASE, DUGA)]
+
+
+def test_round_added_keys() -> None:
+    scenes = ["https://www.aurora-pro.com/resource/product/scene/apns-058/apns-058_scene_f01_full_m.jpg"]
+    urls = {DMM: GONE, "javdb": ["https://x/1.jpg"], AVBASE: DUGA, WB: GONE, AURORA: scenes}
+    raw = {
+        DMM: {"extrafanart": GONE},
+        "javdb": {"extrafanart": ["https://x/1.jpg"]},
+        AVBASE: {"_rescue": True},
+        AURORA: {"scene_images": scenes, "extrafanart": []},
+    }
+    assert sr.round_added_keys(urls, raw) == [AVBASE, WB, AURORA]  # wayback_dmm 无快照标记也按站名算兜底站
+    assert (
+        sr.round_added_keys(
+            {AURORA: ["https://a/real.jpg"]}, {AURORA: {"extrafanart": ["https://a/real.jpg"], "scene_images": scenes}}
+        )
+        == []
+    )
+
+
+class TestContextWithoutMainGroup:
+    """LOW2: 主群没有站视图时, 回合的参照是合成视图; 它不能含兜底站在第三段补上的字段."""
+
+    @staticmethod
+    def _capture(
+        monkeypatch: pytest.MonkeyPatch, result: object, rescue_fields: dict[str, list[str]]
+    ) -> sr.StillsContext:
+        from types import SimpleNamespace
+
+        from amane.aggregate.rescue import resolved_view
+
+        # 引擎的 _rescue_references 在主群为空时回落到 resolved_view(state.result) (聚合结束时已含兜底站补的值)
+        monkeypatch.setattr(sr, "_rescue_references", lambda _g, state: resolved_view(state.result))
+        monkeypatch.setattr(sr, "_gender_sources", lambda _s: {})
+        state = SimpleNamespace(result=result, rescue_field_sources=rescue_fields, number=NUMBER)
+        ctx = sr.capture_stills_context(None, state)  # type: ignore[arg-type]
+        assert ctx is not None
+        return ctx
+
+    def test_rescue_filled_fields_are_not_references(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from amane.aggregate.models import AggregatedMetadata
+
+        result = AggregatedMetadata(number=NUMBER, title="兜底站补的标题", release="2018-08-19", runtime=148)
+        ctx = self._capture(monkeypatch, result, {"title": ["wayback_dmm"]})
+        (view,) = ctx.references
+        assert view.title_core == ""  # 标题是兜底站补的, 不当参照
+        assert view.runtime == 148 and view.dates  # 其余已定值照常
+
+    def test_everything_from_rescue_leaves_no_reference(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from amane.aggregate.models import AggregatedMetadata
+
+        result = AggregatedMetadata(number=NUMBER, title="t", release="2018-08-19", runtime=148)
+        ctx = self._capture(monkeypatch, result, {"title": ["a"], "release": ["a"], "runtime": ["a"]})
+        assert ctx.references == ()
+
+    def test_untouched_when_no_rescue_fields(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from amane.aggregate.models import AggregatedMetadata
+
+        result = AggregatedMetadata(number=NUMBER, title="標題", runtime=148)
+        ctx = self._capture(monkeypatch, result, {})
+        assert ctx.references[0].title_core != ""

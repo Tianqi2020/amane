@@ -969,7 +969,12 @@ def build_handlers(
             hot_source=hot_source,
         ),
         TaskType.ACTOR_SCRAPE: ActorScrapeHandler(
-            repo, factory, resource_store, hot, web_client, reading_source=R18ReadingSource(factory.r18_db)
+            repo,
+            factory,
+            resource_store,
+            hot,
+            web_client,
+            reading_source=R18ReadingSource(lambda: factory.r18_db),  # (fork) 传 getter, 每次取当前库
         ),  # (fork) javdatabase 罗马字查找名
         TaskType.ACTOR_PUSH: ActorPushHandler(repo, resource_store, hot),
         TaskType.ACTOR_OVERVIEW_TRANSLATE: ActorOverviewTranslateHandler(repo, hot, translator, hot_source=hot_source),

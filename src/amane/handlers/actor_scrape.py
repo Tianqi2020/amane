@@ -1,6 +1,6 @@
 import asyncio
 import time
-import unicodedata
+import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
@@ -135,7 +135,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             for reading in found.get(name, ()):
                 if reading.romaji:
                     folded = _ascii_fold(reading.romaji)
-                    if folded and folded not in out:
+                    # 单词名 (Hinano / Sora) 会让 javdatabase 直取 /idols/<单词>/, 站上恰有同名条目就是错人: 只追加 2 词及以上的
+                    if len(folded.split()) >= 2 and folded not in out:
                         out.append(folded)
         return out
 
@@ -538,8 +539,12 @@ def _names_for(crawler: object, names: Sequence[str], romaji: Sequence[str]) -> 
 
 
 def _ascii_fold(text: str) -> str:  # (fork)
-    """去掉长音符 / 变音符 (Ōtsuki → Otsuki), 站点按 ASCII 罗马字拼地址; 折完仍含非 ASCII 的丢弃."""
-    folded = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c)).strip()
+    """去掉长音符 / 变音符 (Ōtsuki → Otsuki), 站点按 ASCII 罗马字拼地址; 空白归一成单个空格; 含控制字符 (r18 里有 ``Hikaru\n2`` 这类脏值)
+    或折完仍含非 ASCII 的丢弃 (返回空串)."""
+    if any(unicodedata.category(c) == "Cc" for c in text):
+        return ""
+    folded = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    folded = " ".join(folded.split())
     return folded if folded.isascii() else ""
 
 

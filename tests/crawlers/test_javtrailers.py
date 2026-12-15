@@ -111,7 +111,9 @@ class TestProfile:
     def test_default_rescue_route_ends_with_javtrailers_and_main_route_has_none(self) -> None:
         scraping = ScrapingConfig()
         rescue = [str(s) for s in scraping.rescue_routes[ContentType.CENSORED]]
-        assert rescue[-2:] == ["avwiki_perfect", "javtrailers"]
+        assert (
+            rescue.index("javtrailers") == rescue.index("avwiki_perfect") + 1
+        )  # 紧跟 avwiki_perfect (之后还追加了 surugaya)
         assert "javtrailers" not in {str(s) for site_list in scraping.content_routes.values() for s in site_list}
         config = scraping.site_config[SiteName.JAVTRAILERS]
         assert config.use_proxy is False and config.rate_limit == pytest.approx(0.2)
@@ -351,3 +353,12 @@ class TestMidv023SameNumber:
         crawler, requested = _crawler(self.PAGES)
         assert await crawler.fetch(_query("MIDV-023")) is None
         assert requested == [f"{BASE}/search/midv-023"]
+
+
+def test_revive_terminates_on_self_referencing_reactive_wrapper() -> None:
+    """Reactive 包装自指 (``["Reactive", 0]`` 指回自己) 也算一层深度, 靠深度上限终止, 不无限递归."""
+    from amane.crawlers.sites.javtrailers import _revive
+
+    assert _revive([["Reactive", 0]], 0) is None
+    assert _revive([["Reactive", 1], ["Ref", 0]], 0) is None  # 两个包装互指
+    assert _revive([["Reactive", 1], {"a": 2}, "x"], 0) == {"a": "x"}  # 正常包装照常还原

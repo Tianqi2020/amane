@@ -38,7 +38,7 @@ from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..host_gate import paced
-from ..http import capture_detail
+from ..http import capture_detail, capture_response
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import fold_studio, is_same_number
 from .javdatabase import date_conflicts, reference_dates
@@ -313,7 +313,10 @@ def parse_product(text: str, url: str) -> Product | None:
     release = None
     if "発売日" in fields and (m := _RELEASE.match(_cell_text(fields["発売日"][0]))):
         release = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
-    title_raw = _TITLE_PREFIX.sub("", selector.css("title::text").get() or "")
+    page_title = selector.css("title::text").get() or ""
+    # <title> 没有「駿河屋 - 」前缀 (站点改版 / 拦截页 / 错误页) 就分不清哪部分是商品名, 不给标题 (不把站点名等当标题写进去)
+    prefixed = _TITLE_PREFIX.match(page_title) is not None
+    title_raw = _TITLE_PREFIX.sub("", page_title)
     note = selector.xpath(
         "string(//h3[normalize-space()='備考']/following-sibling::div[1]//p[contains(@class, 'note')])"
     ).get()
@@ -325,7 +328,7 @@ def parse_product(text: str, url: str) -> Product | None:
         maker=_cell_text(fields["メーカー"][0]) if "メーカー" in fields else "",
         release=None if reissue else release,
         reissue=reissue,
-        title=clean_title(title_raw, cast),
+        title=clean_title(title_raw, cast) if prefixed else None,
         actors=list(dict.fromkeys(cast)),
         plot=plot_from_note(note) if note else None,
         has_cover=cover_available(selector, found.group(1)),
@@ -508,6 +511,10 @@ class SurugayaCrawler(Crawler):
             HOST,
             MIN_INTERVAL,
             lambda: self.client.request("GET", url, cookies=self.cookies, ok_statuses=frozenset({404})),
+        )
+        # 原始请求不经 get_html, 详情阶段的页面要显式交给截取器 (第一层留痕)
+        capture_response(
+            method="GET", url=url, http_status=resp.status_code, content_type="text/html", body=resp.content
         )
         text = resp.content.decode("utf-8", errors="replace")
         reason = classify_block(text) if resp.status_code != 404 or text else None
