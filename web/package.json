@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "check": "oxlint . && oxfmt --check . && tsc -b --noEmit && pnpm i18n:ci",
+    "check": "oxlint . && oxfmt --check . && tsc -b --noEmit && pnpm i18n:ci && node scripts/ui-lint.mjs",
     "fix": "oxfmt . && oxlint --fix .",
     "test": "echo 'No web tests configured yet'",
     "gen-client": "openapi-ts",
