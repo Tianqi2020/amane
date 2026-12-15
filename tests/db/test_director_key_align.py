@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from sqlmodel import select
@@ -28,7 +28,9 @@ async def _seed(repo: Repository, names_with_films: dict[str, int]) -> None:
                 meta = Metadata.model_validate({"number": f"SEED-{serial}", "directors": [name]})
                 session.add(meta)
                 await session.flush()
-                session.add(MetadataDirector(metadata_id=meta.id, director_id=director.id, position=0))
+                session.add(
+                    MetadataDirector(metadata_id=cast(int, meta.id), director_id=cast(int, director.id), position=0)
+                )
         await session.commit()
 
 
