@@ -1491,17 +1491,28 @@ class TasksRepoMixin(RepositoryMixinBase):
                         done.add(file_id)
         return done
 
-    async def retry_tasks(self, tasks: Sequence[Task], *, group_id: int | None = None) -> list[Task]:
+    async def retry_tasks(
+        self,
+        tasks: Sequence[Task],
+        *,
+        group_id: int | None = None,
+        payloads: Mapping[int | None, dict[str, object]] | None = None,
+    ) -> list[Task]:
         """克隆为无根裸任务, 一批提交. 不保留原链归属, 否则会与原有后继冲突; 请求分组按 ``group_id`` (缺省同 ``create_tasks``).
 
-        (fork) 每个原任务的 ``result`` 记下新任务 id (``RESULT_RETRIED_BY_KEY``)."""
+        (fork) 每个原任务的 ``result`` 记下新任务 id (``RESULT_RETRIED_BY_KEY``). ``payloads`` 按原任务 id 换掉克隆的载荷
+        (重新翻译时只改缓存选项), 没给的沿用原载荷."""
         if not tasks:
             return []
         async with self._write_session() as session:
             connection = await session.connection()
             await connection.exec_driver_sql("BEGIN IMMEDIATE")
             group = await _resolve_group_id(session, group_id)
-            pending = [_PendingTask(task.type, task.payload or {}, task.priority, None, group) for task in tasks]
+            overrides = payloads or {}
+            pending = [
+                _PendingTask(task.type, overrides.get(task.id, task.payload or {}), task.priority, None, group)
+                for task in tasks
+            ]
             clones = await _insert_tasks(session, pending)
             # (fork) 原失败任务记下「已由哪个任务重试」: 任务页显示「已重试 → #新编号」, 不再计入请求组的失败数.
             marks = {

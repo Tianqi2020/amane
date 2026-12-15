@@ -536,3 +536,54 @@ async def test_retry_skips_permanent_failures_by_error_kind(repo: Repository, tm
     assert body.skipped_status == 0
     untouched = await repo.get_task(gone.id)
     assert untouched is not None and RESULT_RETRIED_BY_KEY not in (untouched.result or {})
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_done_scrape_with_translation_failure_retranslates(repo: Repository, tmp_path: Path) -> None:
+    """(fork) 完成但翻译失败的刮削可点名重试: 克隆沿用原载荷、只复用缓存重译, 原任务记下重试编号; 普通完成任务仍跳过."""
+    group = await repo.create_task_group(TaskGroupKind.SCAN, "lib", {})
+    failed_tr = await repo.create_task(
+        task_type=TaskType.SCRAPE,
+        payload={"number": "ABC-001", "media_file_id": 7, "use_cache": [], "legacy_nfo": True},
+        group_id=group.id,
+    )
+    plain = await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": "ABC-002"}, group_id=group.id)
+    assert failed_tr.id is not None and plain.id is not None
+    await finish_task(repo, failed_tr.id, {"metadata_id": 1, "translation_failed": ["plot"]})
+    await finish_task(repo, plain.id, {"metadata_id": 2})
+
+    body = await execute_task_batch(
+        action=TaskBatchAction.RETRY,
+        repo=repo,
+        cancel_task=_cancel(),
+        log_dir=tmp_path,
+        task_ids=[failed_tr.id, plain.id],
+        statuses=None,
+        task_types=None,
+    )
+    assert body.affected == 1
+    assert body.skipped == 1
+    assert body.task_ids is not None and len(body.task_ids) == 1
+    clone = await repo.get_task(body.task_ids[0])
+    assert clone is not None
+    assert clone.group_id == group.id
+    assert clone.status == TaskStatus.QUEUED
+    assert clone.payload["number"] == "ABC-001"
+    assert clone.payload["media_file_id"] == 7
+    assert clone.payload["legacy_nfo"] is True
+    assert sorted(clone.payload["use_cache"]) == ["metadata", "trans"]
+    assert clone.payload["no_organize"] is True
+    original = await repo.get_task(failed_tr.id)
+    assert original is not None and original.result is not None
+    assert original.result[RESULT_RETRIED_BY_KEY] == clone.id
+
+    again = await execute_task_batch(
+        action=TaskBatchAction.RETRY,
+        repo=repo,
+        cancel_task=_cancel(),
+        log_dir=tmp_path,
+        task_ids=[failed_tr.id],
+        statuses=None,
+        task_types=None,
+    )
+    assert again.affected == 0  # 已重试过的不再重复克隆

@@ -13,6 +13,7 @@ from ...db.models import (
     TaskType,
 )
 from ...db.repository import Repository
+from ...handlers.models import CacheKind
 from ...observability import remove_task_dir
 from ...scheduler.worker import CANCEL_ERROR
 from ...utils.collections import unique_ids
@@ -29,6 +30,27 @@ _ACTION_STATUSES: dict[TaskBatchAction, frozenset[TaskStatus]] = {
     TaskBatchAction.DELETE: _DELETABLE,
     TaskBatchAction.RETRY: _RETRYABLE,
 }
+
+
+def is_translation_retry(task: Task) -> bool:
+    """(fork) 完成但简介等字段翻译失败 (影片保留原文) 的刮削任务: 点名重试时按「重新翻译」处理."""
+    return (
+        task.type == TaskType.SCRAPE
+        and task.status == TaskStatus.DONE
+        and bool((task.result or {}).get("translation_failed"))
+    )
+
+
+def _translation_retry_payload(task: Task) -> dict[str, object]:
+    """(fork) 重新翻译沿用原载荷, 但复用各站快照与已成功的译文: 只重抓翻译, 不重新抓站 (失败的译文不进缓存, 会重译).
+
+    只补译, 不链自动整理 (整理只由用户本人发起), 与请求组上的「重试翻译」一致.
+    """
+    return {
+        **(task.payload or {}),
+        "use_cache": sorted(kind.value for kind in (CacheKind.metadata, CacheKind.trans)),
+        "no_organize": True,
+    }
 
 
 def _intersect_statuses(requested: Sequence[TaskStatus] | None, allowed: frozenset[TaskStatus]) -> list[TaskStatus]:
@@ -119,7 +141,11 @@ async def _apply_found(
     retain_scrapes: bool,
 ) -> TaskBatchResponse:
     allowed = _ACTION_STATUSES[action]
-    eligible = [task for task in found if task.status in allowed]
+    eligible = [
+        task
+        for task in found
+        if task.status in allowed or (action == TaskBatchAction.RETRY and is_translation_retry(task))  # (fork)
+    ]
     retained = 0
     kept_translation_failed = 0  # (fork)
     if action == TaskBatchAction.DELETE and retain_scrapes:
@@ -202,7 +228,8 @@ async def _apply_found(
         if group_id is None:
             group = await repo.create_task_group(TaskGroupKind.RETRY, "", {"retried": len(tasks)})
             group_id = group.id
-        created = await repo.retry_tasks(tasks, group_id=group_id)
+        overrides = {task.id: _translation_retry_payload(task) for task in tasks if is_translation_retry(task)}
+        created = await repo.retry_tasks(tasks, group_id=group_id, payloads=overrides)
         new_ids.extend(task.id for task in created if task.id is not None)
     return TaskBatchResponse(
         affected=len(new_ids),

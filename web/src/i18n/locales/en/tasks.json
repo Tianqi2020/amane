@@ -1,5 +1,6 @@
 {
   "actions": {
+    "retranslate": "Retry translation",
     "retriedBy": "Retried → #{{id}}",
     "targetMissing": "Target deleted",
     "cancelTask": "Cancel Task",
@@ -561,7 +562,7 @@
       "separator": ", ",
       "item": "{{field}}: {{reason}}",
       "times": ", {{count}} time",
-      "hint": "Once the translation service is back, rescrape this film to fill in the translation. The flag on this old task stays even after a successful rescrape.",
+      "hint": "Click Retry translation on this task to fill in the translation (reuses fetched data, no re-fetching). The flag clears once it succeeds.",
       "field": {
         "title": "Title",
         "plot": "Plot",
@@ -1346,14 +1347,14 @@
   },
   "translationFailed": {
     "badge": "Translation failed",
-    "badgeTooltip": "Translation failed during this scrape and the film kept its original text then. Expand for fields and reasons. The flag stays on this old task even after a successful rescrape",
+    "badgeTooltip": "Translation failed during this scrape and the film kept its original text. Expand for fields and reasons; use Retry translation at the end of the row. The flag clears after a successful retranslate or rescrape",
     "descendants": "Translation failed {{count}}",
-    "descendantsTooltip": "{{count}} follow-up scrape failed to translate at the time; the flag stays even after a successful rescrape",
+    "descendantsTooltip": "{{count}} follow-up scrape failed to translate; it stops counting after a successful retranslate or rescrape",
     "filter": "Translation failed",
-    "descendantsTooltip_one": "{{count}} follow-up scrape failed to translate at the time; the flag stays even after a successful rescrape",
-    "descendantsTooltip_other": "{{count}} follow-up scrapes failed to translate at the time; the flag stays even after a successful rescrape",
+    "descendantsTooltip_one": "{{count}} follow-up scrape failed to translate; it stops counting after a successful retranslate or rescrape",
+    "descendantsTooltip_other": "{{count}} follow-up scrapes failed to translate; they stop counting after a successful retranslate or rescrape",
     "descendants_one": "Translation failed {{count}}",
     "descendants_other": "Translation failed {{count}}",
-    "filterHint": "Combined with the status / type filters (all must match). The flag reflects the result at scrape time and stays on old tasks after a successful rescrape."
+    "filterHint": "Combined with the status / type filters (all must match). Lists only films still in their original text; they drop off after a successful retranslate or rescrape."
   }
 }
