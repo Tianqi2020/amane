@@ -7,8 +7,11 @@
 3. 仍超过总量上限 (``max_total``) 时, 不管天数, 从最旧的开始删, 删到不超过上限.
 
 能删的条目: 已结束任务的日志目录 (``tasks/task-{id}``, 排队中与执行中的不动)、轮转出去的 ``app.log.N`` / ``request.log.N``,
-以及旧启动器每次启动挪进 ``archive/`` 的整批日志 (``archive/<时间>``, 以后不再产生). 正在写的 ``app.log`` / ``request.log``
-不删, 但计入总量. 条目的新旧按其中最新文件的修改时间. 删除失败的条目跳过, 下一轮再试.
+以及旧启动器每次启动挪进 ``archive/`` 的整批日志 (``archive/<YYYYMMDD-HHMMSS>``, 以后不再产生). 只认这种启动器的名字格式:
+``archive/`` 下其它名字的东西 (比如日志目录被指到公用目录、里面恰好有个 ``archive`` 文件夹) 与 ``tasks/`` 下不认识的
+东西、其它不认识的文件一样, 只计入总量、不进可删条目、不删. 正在写的 ``app.log`` / ``request.log``
+不删, 但计入总量. 修改时间在最近 ``RECENT_GUARD_SECONDS`` (10 分钟) 内的条目一律跳过不删 (只计总量): 活动任务列表是扫描前的
+快照, 之后才开始的任务不受它保护, 这条兜底防止删到正在写的目录. 条目的新旧按其中最新文件的修改时间. 删除失败的条目跳过, 下一轮再试.
 
 由 ``app/trash_janitor.py`` 的定时循环调用 (启动后稍等, 之后每 6 小时一次).
 """
@@ -37,6 +40,9 @@ TASKS_DIRNAME = "tasks"
 ARCHIVE_DIRNAME = "archive"
 _TASK_DIR = re.compile(r"task-(\d+)")
 _ROTATED_LOG = re.compile(r"(app|request)\.log\.\d+")
+RECENT_GUARD_SECONDS = 600
+"""修改时间距现在不足这么久的条目不删 (可能是活动任务列表快照之后才开始写的)."""
+_LAUNCHER_ARCHIVE = re.compile(r"\d{8}-\d{6}")
 _ACTIVE_LOGS = frozenset({"app.log", "request.log"})
 
 
@@ -107,7 +113,8 @@ def collect(log_dir: Path, active_task_ids: Collection[int]) -> tuple[list[LogEn
             for batch in _children(path):
                 size, newest = _usage(batch)
                 total += size
-                entries.append(LogEntry(batch, size, newest))
+                if _LAUNCHER_ARCHIVE.fullmatch(batch.name) and batch.is_dir() and not batch.is_symlink():
+                    entries.append(LogEntry(batch, size, newest))
         else:
             size, newest = _usage(path)
             total += size
@@ -131,16 +138,18 @@ def plan(
     cutoff = ((now or datetime.now(UTC)) - timedelta(days=retention_days)).timestamp()
     ordered = sorted(entries, key=lambda e: (e.newest, str(e.path)))
     chosen: list[LogEntry] = []
+    chosen_ids: set[int] = set()
     remaining = total
     for entry in ordered:
         if remaining <= keep_below or entry.newest >= cutoff:
             break
         chosen.append(entry)
+        chosen_ids.add(id(entry))
         remaining -= entry.size
     for entry in ordered:
         if remaining <= max_total:
             break
-        if entry in chosen:
+        if id(entry) in chosen_ids:
             continue
         chosen.append(entry)
         remaining -= entry.size
@@ -162,6 +171,8 @@ def apply(
 ) -> RetentionOutcome:
     """清理一轮 (同步, 调用方放进线程)."""
     entries, total = collect(log_dir, active_task_ids)
+    guard = ((now or datetime.now(UTC)) - timedelta(seconds=RECENT_GUARD_SECONDS)).timestamp()
+    entries = [entry for entry in entries if entry.newest < guard]
     outcome = RetentionOutcome(total_before=total, total_after=total)
     for entry in plan(
         entries,
