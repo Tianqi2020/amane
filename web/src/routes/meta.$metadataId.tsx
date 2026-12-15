@@ -1040,16 +1040,17 @@ function TitleDetailPage() {
                       {f.path}
                     </Text>
                     <Group gap={4}>
-                      <Badge
-                        size="xs"
-                        variant="light"
-                        color="lime"
-                        c="var(--mantine-color-text)"
-                        leftSection={<IconFileInfo size={10} aria-hidden />}
-                        title={t("library:columns.size")}
-                      >
-                        {formatFileSize(f.size)}
-                      </Badge>
+                      <Tooltip label={t("library:columns.size")}>
+                        <Badge
+                          size="xs"
+                          variant="light"
+                          color="gray"
+                          c="var(--mantine-color-text)"
+                          leftSection={<IconFileInfo size={10} aria-hidden />}
+                        >
+                          {formatFileSize(f.size)}
+                        </Badge>
+                      </Tooltip>
                       <FilePhaseBadges phase={f} variant="light" />
                     </Group>
                   </Stack>
