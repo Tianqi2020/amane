@@ -1,5 +1,6 @@
 """SERIES_REFRESH: 解析本地系列的 DMM 系列 ID (快照 → r18 → DMM), 再把系列作品合并进清单. 来源用替身, 不联网."""
 
+from collections.abc import Mapping
 from unittest.mock import AsyncMock
 
 import pytest
@@ -328,7 +329,7 @@ async def test_subscribe_after_resolving(repo: Repository) -> None:
 class _FakeImages:
     """图片缓存替身: 记下要下图的番号; ``None`` 表示不到时间不下, 抛错的番号模拟下图出错."""
 
-    def __init__(self, results: dict[str, str | None], fail: frozenset[str] = frozenset()) -> None:
+    def __init__(self, results: Mapping[str, str | None], fail: frozenset[str] = frozenset()) -> None:
         self.results = results
         self.fail = fail
         self.numbers: list[str] = []
@@ -357,3 +358,23 @@ async def test_refresh_caches_images_and_counts_results(repo: Repository) -> Non
     assert result.success and result.result is not None
     assert images.numbers == ["A-1", "A-2", "A-3", "A-4"]
     assert (result.result.refreshed, result.result.images_cached, result.result.images_not_found) == (1, 1, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_stops_downloading_images_after_consecutive_transient_failures(repo: Repository) -> None:
+    """连续 5 部作品临时下不到封面 (failed) 就停止本次下图, 清单刷新本身不受影响; 中间下到的会让计数清零."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    source = _source()
+    numbers = [f"A-{n}" for n in range(1, 11)]
+    source.list_works.return_value = [SeriesWork(number=n) for n in numbers]
+    images = _FakeImages(dict.fromkeys(numbers, "failed") | {"A-3": "cached"})
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    handler = SeriesRefreshHandler(repo, factory, images)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+    result = await handler.handle(SeriesRefreshPayload())
+
+    assert result.success and result.result is not None
+    # A-1, A-2 失败, A-3 下到 (清零), 之后 A-4 ~ A-8 连续 5 次失败, 停止, A-9 / A-10 不再试.
+    assert images.numbers == numbers[:8]
+    assert (result.result.refreshed, result.result.images_cached, result.result.images_not_found) == (1, 1, 0)

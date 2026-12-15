@@ -247,8 +247,11 @@ class _BytesClient:
     def __init__(self, payloads: dict[str, bytes]) -> None:
         self.payloads = payloads
 
-    async def download(self, url: str, dest: Path, **_kwargs: object) -> bool:
+    async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
         if url not in self.payloads:
+            statuses = kwargs.get("status_out")
+            if isinstance(statuses, list) and "timeout" not in url:
+                statuses.append(404)  # 没有状态码的失败 (url 含 timeout) 当作连接超时
             return False
         dest.write_bytes(self.payloads[url])
         return True
@@ -273,6 +276,7 @@ async def test_works_carry_local_images_and_image_endpoint(
     )
     await images.fill(SeriesWork(number="A-3", cover_url=cover, still_sets=[[still]]))
     await images.fill(SeriesWork(number="A-5", cover_url="https://img.example.com/gone.jpg"))
+    await images.fill(SeriesWork(number="A-4", cover_url="https://img.example.com/timeout.jpg"))
 
     body = (await client.get(f"series-catalogs/by-series/{series_id}")).json()
     works = {w["number"]: w for w in body["catalog"]["works"]}
@@ -282,6 +286,7 @@ async def test_works_carry_local_images_and_image_endpoint(
         ["/api/series-catalogs/images/A-3/still-01.jpg"],
     )
     assert (works["A-5"]["image_status"], works["A-5"]["cover_local"]) == ("not_found", None)
+    assert (works["A-4"]["image_status"], works["A-4"]["cover_local"]) == ("failed", None)
     assert (works["A-2"]["image_status"], works["A-2"]["still_urls"]) == ("pending", [])
 
     got = await client.get("series-catalogs/images/A-3/cover.jpg")

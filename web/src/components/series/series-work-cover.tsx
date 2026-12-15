@@ -1,5 +1,6 @@
 import {
   AspectRatio,
+  Badge,
   Box,
   Image,
   Modal,
@@ -44,6 +45,11 @@ export function SeriesWorkCover({ work }: { work: SeriesWorkImages }) {
             {t("imageNotFound")}
           </Text>
         )}
+        {work.image_status === "failed" && (
+          <Text size="xs" c="dimmed" ta="center">
+            {t("imageFailed")}
+          </Text>
+        )}
       </Stack>
     </Box>
   );
@@ -51,6 +57,7 @@ export function SeriesWorkCover({ work }: { work: SeriesWorkImages }) {
   const image =
     src && !errored ? (
       <img
+        key={src}
         src={src}
         alt={work.number}
         loading="lazy"
@@ -71,8 +78,17 @@ export function SeriesWorkCover({ work }: { work: SeriesWorkImages }) {
         onClick={() => setOpen(true)}
         aria-label={t("showStills", { count: stills.length })}
         w="100%"
+        style={{ display: "block", cursor: "pointer", position: "relative" }}
       >
         <AspectRatio ratio={SERIES_COVER_RATIO}>{image}</AspectRatio>
+        <Badge
+          variant="filled"
+          color="dark"
+          size="sm"
+          style={{ position: "absolute", right: 6, bottom: 6, pointerEvents: "none" }}
+        >
+          {t("stillsBadge", { count: stills.length })}
+        </Badge>
       </UnstyledButton>
       <Modal opened={open} onClose={() => setOpen(false)} title={work.number} size="xl">
         <SimpleGrid cols={{ base: 2, sm: 3 }} spacing="xs">

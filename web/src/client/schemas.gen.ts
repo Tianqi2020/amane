@@ -24726,6 +24726,7 @@ export const SeriesAlertItemSchema = {
             enum: [
                 'cached',
                 'not_found',
+                'failed',
                 'pending'
             ],
             title: 'Image Status'
@@ -25598,6 +25599,7 @@ export const SeriesWorkItemSchema = {
             enum: [
                 'cached',
                 'not_found',
+                'failed',
                 'pending'
             ],
             title: 'Image Status'

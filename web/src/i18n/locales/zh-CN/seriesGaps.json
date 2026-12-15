@@ -83,5 +83,7 @@
     "notSubscribed": "未订阅"
   },
   "imageNotFound": "未找到图片",
+  "imageFailed": "图片下载失败, 稍后重试",
+  "stillsBadge": "{{count}} 张剧照",
   "showStills": "看剧照 ({{count}} 张)"
 }
