@@ -27,7 +27,7 @@ export function ListDefaultActions({ update }: { update: NavListDefaultsUpdate }
         leftSection={<IconPin size={16} />}
         onClick={() => {
           setListDefault(update);
-          notifications.show({ color: "green", message: t("defaults.saved") });
+          notifications.show({ color: "teal", message: t("defaults.saved") });
         }}
       >
         {t("defaults.set")}

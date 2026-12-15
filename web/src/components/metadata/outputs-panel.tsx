@@ -8,7 +8,7 @@ import { formatFileSize } from "@/lib/utils";
 const STATUS_COLOR: Record<string, string> = {
   ok: "teal",
   missing: "red",
-  modified: "orange",
+  modified: "yellow",
   replaced: "red",
   unreadable: "yellow",
 };

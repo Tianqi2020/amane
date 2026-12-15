@@ -76,7 +76,7 @@ function WorkCard({
             </Badge>
           )}
           {work.is_new && (
-            <Badge size="sm" color="orange" variant="filled">
+            <Badge size="sm" color="yellow" variant="filled" autoContrast>
               {t("new")}
             </Badge>
           )}
@@ -205,7 +205,7 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
             <Button
               size="xs"
               variant="light"
-              color="orange"
+              color="yellow"
               leftSection={<IconCheck size={14} />}
               loading={markSeen.isPending}
               onClick={() => markSeen.mutate({ body: { catalog_ids: [catalog.id] } })}
@@ -227,7 +227,8 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
           <Button
             size="xs"
             variant={catalog?.subscribed ? "filled" : "light"}
-            color={catalog?.subscribed ? "orange" : undefined}
+            color={catalog?.subscribed ? "yellow" : undefined}
+            autoContrast
             leftSection={catalog?.subscribed ? <IconBellCheck size={14} /> : <IconBell size={14} />}
             loading={subscription.isPending}
             onClick={() =>

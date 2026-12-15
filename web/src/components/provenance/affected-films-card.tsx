@@ -88,7 +88,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
     }
     if (result.no_file > 0) parts.push(t("provenance.result.noFile", { count: result.no_file }));
     if (result.missing > 0) parts.push(t("provenance.result.missing", { count: result.missing }));
-    notifications.show({ color: "green", message: parts.join(t("provenance.result.separator")) });
+    notifications.show({ color: "teal", message: parts.join(t("provenance.result.separator")) });
     setSelected(new Set());
     setAllStale(false);
   });

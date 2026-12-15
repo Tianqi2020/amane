@@ -157,7 +157,7 @@ export function PerformerFlagOverlayChip({
         </Stack>
       }
     >
-      <IconAlertTriangle size={12} color="var(--mantine-color-orange-4)" />
+      <IconAlertTriangle size={12} color="var(--mantine-color-yellow-4)" />
       <OverlayChipLabel>{categories}</OverlayChipLabel>
     </OverlayChip>
   );
@@ -189,7 +189,7 @@ export function PerformerFlagBadge({
     >
       <Badge
         size="xs"
-        color="orange"
+        color="yellow"
         variant="light"
         leftSection={<IconAlertTriangle size={10} />}
         style={{ flexShrink: 0 }}
@@ -216,7 +216,7 @@ export function PerformerFlagNotice({
   return (
     <Stack gap={4}>
       <UnstyledButton onClick={toggle} aria-expanded={opened}>
-        <Text size="sm" c="orange">
+        <Text size="sm" c="yellow">
           {headline}: {categories}
           {flag.category_conflict ? ` (${t("performerFlag.conflict")})` : ""} ·{" "}
           {opened ? t("performerFlag.hideEvidence") : t("performerFlag.showEvidence")}
