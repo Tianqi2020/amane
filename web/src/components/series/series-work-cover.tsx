@@ -1,14 +1,23 @@
-import { AspectRatio, Box, Image, Modal, SimpleGrid, Stack, Text, UnstyledButton } from "@mantine/core";
+import {
+  AspectRatio,
+  Box,
+  Image,
+  Modal,
+  SimpleGrid,
+  Stack,
+  Text,
+  UnstyledButton,
+} from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { SeriesImageStatus } from "@/client/types.gen";
+import type { SeriesWorkItem } from "@/client/types.gen";
 
 export const SERIES_COVER_RATIO = 3 / 2;
 
 export interface SeriesWorkImages {
   number: string;
   cover_url: string | null;
-  image_status: SeriesImageStatus;
+  image_status: SeriesWorkItem["image_status"];
   cover_local: string | null;
   still_urls: Array<string>;
 }
@@ -58,7 +67,11 @@ export function SeriesWorkCover({ work }: { work: SeriesWorkImages }) {
   }
   return (
     <>
-      <UnstyledButton onClick={() => setOpen(true)} aria-label={t("showStills", { count: stills.length })} w="100%">
+      <UnstyledButton
+        onClick={() => setOpen(true)}
+        aria-label={t("showStills", { count: stills.length })}
+        w="100%"
+      >
         <AspectRatio ratio={SERIES_COVER_RATIO}>{image}</AspectRatio>
       </UnstyledButton>
       <Modal opened={open} onClose={() => setOpen(false)} title={work.number} size="xl">
