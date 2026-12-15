@@ -31,9 +31,9 @@ type PhaseChip = { key: PhaseChipKey; label: string };
 
 const PHASE_CHIP = exhaustiveRecord<PhaseChipKey>()({
   sub: {
-    color: "orange",
+    color: "yellow",
     Icon: IconSubtitles,
-    iconColor: "var(--mantine-color-orange-4)",
+    iconColor: "var(--mantine-color-yellow-4)",
   },
   cen: {
     color: "gray",

@@ -335,7 +335,7 @@ function ActorsIndexPage() {
           ))}
           {filters.has_person != null && (
             <BrowseFilterChip
-              color="cyan"
+              color="violet"
               label={
                 filters.has_person === "true"
                   ? t("actors.filterHasPerson")
@@ -402,7 +402,7 @@ function ActorsIndexPage() {
           })}
           {filters.birthplace != null && (
             <BrowseFilterChip
-              color="orange"
+              color="gray"
               label={`${t("browse.person.birthplace")}: ${filters.birthplace}`}
               onRemove={() => clearFilterKeys(["birthplace"])}
             />

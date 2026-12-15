@@ -89,7 +89,12 @@ export function JavlibrarySyncCard() {
         </Alert>
       )}
       {data !== undefined && data.delete_spike > 0 && (
-        <Alert color="orange" variant="filled" title={t("javlibrarySync.deleteSpike.title")}>
+        <Alert
+          color="yellow"
+          variant="filled"
+          autoContrast
+          title={t("javlibrarySync.deleteSpike.title")}
+        >
           <Stack gap="xs">
             <Text size="sm">
               {t("javlibrarySync.deleteSpike.body", { count: data.delete_spike })}
@@ -108,7 +113,12 @@ export function JavlibrarySyncCard() {
         </Alert>
       )}
       {undecided && (
-        <Alert color="orange" variant="filled" title={t("javlibrarySync.undecided.title")}>
+        <Alert
+          color="yellow"
+          variant="filled"
+          autoContrast
+          title={t("javlibrarySync.undecided.title")}
+        >
           {t("javlibrarySync.undecided.body", { count: data.deleted_pending })}
         </Alert>
       )}
