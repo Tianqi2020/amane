@@ -212,6 +212,8 @@ def page_url(base_url: str, name: str) -> str | None:
 
 
 class AvWikiPerfectActorCrawler(ActorCrawler):
+    fill_only = True  # (fork) 用户定: 排在现有来源之后, 只填空
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(

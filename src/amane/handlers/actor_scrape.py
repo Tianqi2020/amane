@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from structlog.contextvars import bind_contextvars
 
 from ..aggregate import first_known_gender, merge_actor_scrape_result
+from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
     FilmRefs,
     PriorVerdict,
@@ -197,6 +198,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )
 
         results: dict[SiteName, ActorMetadata | None] = {}
+        fill_only_sites: set[str] = set()  # (fork) 只填空来源 (crawler.fill_only)
         failed_sites: list[str] = []
         cache_hits: set[str] = set()
         stale_fallback: set[str] = set()
@@ -211,6 +213,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         async def _fetch_phase(phase: Sequence[SiteName]) -> None:
             nonlocal done
             crawlers = await self._factory.get_actor_crawlers(phase)
+            fill_only_sites.update(
+                str(s) for s, c in crawlers.items() if getattr(c, "fill_only", False) is True
+            )  # (fork)
             romaji = await self._romaji_names(names) if _any_needs_romaji(crawlers.values()) else []  # (fork)
 
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
@@ -294,7 +299,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if resolution.unchecked_sites or resolution.held:
             rec.update_summary(identity_unchecked_sites=sorted({*resolution.unchecked_sites, *resolution.held}))
         existing_aliases = await self._repo.get_actor_aliases(payload.actor_id)
-        merged = merge_actor_scrape_result(site_agg, actor_to_aggregated(actor))
+        current_agg = actor_to_aggregated(actor)
+        site_agg = apply_fill_only(  # (fork) 只填空来源不覆盖库内已有值
+            site_agg,
+            current_agg,
+            kept={s: m for s, m in resolution.kept.items() if m is not None},
+            fill_only_sites=fill_only_sites,
+            existing_aliases=existing_aliases,
+        )
+        merged = merge_actor_scrape_result(site_agg, current_agg)
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
 
