@@ -464,13 +464,13 @@
     "identity": {
       "title": "Source identity check",
       "suspect": "Possible wrong person",
-      "unverified": "Identity rests on an alias only, unverified",
+      "unverified": "Page name not corroborated, not used, needs review",
       "conflict": "Conflicting values (pending review)",
       "status": {
         "accepted": "Used (no work evidence)",
         "foreign": "No overlapping works, not used",
         "suspect": "Possibly another person, not used",
-        "held": "Name matches only through an alias, not used",
+        "held": "Page name not corroborated, not used",
         "unchecked": "Unverified, not used"
       }
     }

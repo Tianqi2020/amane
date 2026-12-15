@@ -335,6 +335,10 @@ class LoginWindowManager:
         await page.fill(form.password_selector, password)
         if form.remember_selector:
             await page.check(form.remember_selector)
+        if form.human_check_selector and await page.query_selector(form.human_check_selector) is not None:
+            # 表单里有要用户自己做的验证: 不替用户点登录 (空着提交站点会弹错误提示), 焦点留在验证项上.
+            await page.focus(form.human_check_selector)
+            return
         if form.submit_selector:
             await page.click(form.submit_selector)  # 只点一次; 遇到人机验证由用户自己点
 
