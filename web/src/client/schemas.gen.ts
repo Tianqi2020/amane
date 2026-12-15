@@ -1367,7 +1367,8 @@ export const ActorScrapingConfigSchema = {
                     'wikipedia',
                     'theporndb',
                     'avbase',
-                    'sougouwiki'
+                    'sougouwiki',
+                    'javdatabase'
                 ]
             },
             type: 'array',
@@ -9364,7 +9365,8 @@ export const HotSettingsSchema = {
                         'avwiki',
                         'sougouwiki_film',
                         'minnano_film',
-                        'avbase'
+                        'avbase',
+                        'javdatabase'
                     ],
                     chinese: [],
                     fc2: [],
@@ -9905,6 +9907,25 @@ export const HotSettingsSchema = {
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
+                    },
+                    javdatabase: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        on_demand: false,
+                        rate_limit: 0.2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
                     },
                     javdb: {
                         browser_backend: [],
@@ -10463,7 +10484,8 @@ export const HotSettingsSchema = {
                     'wikipedia',
                     'theporndb',
                     'avbase',
-                    'sougouwiki'
+                    'sougouwiki',
+                    'javdatabase'
                 ],
                 image_sites: [
                     'gfriends'
@@ -23856,6 +23878,7 @@ export const ScrapingConfigSchema = {
                         'iqqtv',
                         'jav321',
                         'javbus',
+                        'javdatabase',
                         'javdb',
                         'javlibrary',
                         'kin8',
@@ -23918,6 +23941,7 @@ export const ScrapingConfigSchema = {
                         'iqqtv',
                         'jav321',
                         'javbus',
+                        'javdatabase',
                         'javdb',
                         'javlibrary',
                         'kin8',
@@ -23998,6 +24022,7 @@ export const ScrapingConfigSchema = {
                         'iqqtv',
                         'jav321',
                         'javbus',
+                        'javdatabase',
                         'javdb',
                         'javlibrary',
                         'kin8',
@@ -24066,6 +24091,7 @@ export const ScrapingConfigSchema = {
                         'iqqtv',
                         'jav321',
                         'javbus',
+                        'javdatabase',
                         'javdb',
                         'javlibrary',
                         'kin8',
@@ -24128,6 +24154,7 @@ export const ScrapingConfigSchema = {
                         'iqqtv',
                         'jav321',
                         'javbus',
+                        'javdatabase',
                         'javdb',
                         'javlibrary',
                         'kin8',
@@ -26370,6 +26397,7 @@ export const SiteNameSchema = {
         'iqqtv',
         'jav321',
         'javbus',
+        'javdatabase',
         'javdb',
         'javlibrary',
         'kin8',

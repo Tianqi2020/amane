@@ -152,6 +152,7 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.SOUGOUWIKI_FILM,
         SiteName.MINNANO_FILM,
         SiteName.AVBASE,
+        SiteName.JAVDATABASE,  # (fork) javdatabase: 封面 / 发售日 / 片长兜底, 追加在 avbase 之后
     ],
 }
 
@@ -673,6 +674,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
+    # (fork) javdatabase 直连可达 (无挑战页), 约每 5 秒一次 (与演员来源共用主机门).
+    SiteName.JAVDATABASE: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) fc2ppvdb 来源改指 fc2cmadb.com (``crawlers/sites/fc2cmadb.py``): 按正常浏览节奏, 约每 5 秒一次.
     SiteName.FC2PPVDB: {"rate_limit": 0.2},
     # javdb 会把「浏览速度远超正常用户」的账号临时停用 24 小时 (2026-12-12 实例: 约 7 分钟 190 次请求): 拟人节奏 (基础间隔 10 秒 + 0 到 20 秒随机, 即 10 到 30 秒),

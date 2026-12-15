@@ -40,6 +40,7 @@ from .sites import (
     IqqtvCrawler,
     Jav321Crawler,
     JavBusCrawler,
+    JavDatabaseCrawler,  # (fork) javdatabase
     JavDBCrawler,
     JavLibraryCrawler,
     Kin8Crawler,
@@ -109,6 +110,7 @@ registry.register(WaybackOfficialCrawler)
 registry.register(AvWikiCrawler)
 registry.register(SougouWikiFilmCrawler)
 registry.register(MinnanoFilmCrawler)
+registry.register(JavDatabaseCrawler)  # (fork) javdatabase 兜底来源 (追加在末尾)
 
 # 演员站在 amane.crawlers.actor 导入时注册.
 
@@ -147,6 +149,7 @@ __all__ = [
     "JavBusCrawler",
     "JavDBActorCrawler",
     "JavDBCrawler",
+    "JavDatabaseCrawler",  # (fork) javdatabase
     "JavLibraryCrawler",
     "Kin8Crawler",
     "Language",

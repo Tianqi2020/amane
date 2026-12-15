@@ -1,5 +1,6 @@
 from .avbase import AvbaseActorCrawler
 from .gfriends import GFriendsActorCrawler
+from .javdatabase import JavDatabaseActorCrawler  # (fork) javdatabase
 from .javdb import JavDBActorCrawler
 from .minnano import MinnanoActorCrawler
 from .sougouwiki import SougouWikiActorCrawler
@@ -10,6 +11,7 @@ __all__ = [
     "AvbaseActorCrawler",
     "GFriendsActorCrawler",
     "JavDBActorCrawler",
+    "JavDatabaseActorCrawler",  # (fork) javdatabase
     "MinnanoActorCrawler",
     "SougouWikiActorCrawler",
     "ThePornDBActorCrawler",

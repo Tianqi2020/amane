@@ -48,6 +48,7 @@ class SiteName(StrEnum):
     IQQTV = "iqqtv"
     JAV321 = "jav321"
     JAVBUS = "javbus"
+    JAVDATABASE = "javdatabase"  # (fork) javdatabase 兜底来源
     JAVDB = "javdb"
     JAVLIBRARY = "javlibrary"
     KIN8 = "kin8"

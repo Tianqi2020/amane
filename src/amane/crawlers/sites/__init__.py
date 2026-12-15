@@ -27,6 +27,7 @@ from .heyzo import HeyzoCrawler
 from .iqqtv import IqqtvCrawler
 from .jav321 import Jav321Crawler
 from .javbus import JavBusCrawler
+from .javdatabase import JavDatabaseCrawler  # (fork) javdatabase
 from .javdb import JavDBCrawler
 from .javlibrary import JavLibraryCrawler
 from .kin8 import Kin8Crawler
@@ -72,6 +73,7 @@ __all__ = [
     "Jav321Crawler",
     "JavBusCrawler",
     "JavDBCrawler",
+    "JavDatabaseCrawler",  # (fork) javdatabase
     "JavLibraryCrawler",
     "Kin8Crawler",
     "LocalNfoCrawler",
