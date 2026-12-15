@@ -474,13 +474,20 @@
       "suspect": "Possible wrong person",
       "unverified": "Page name not corroborated, not used, needs review",
       "conflict": "Conflicting values (pending review)",
+      "trustFailed": "Request failed",
+      "trust": "Trust this site",
+      "untrusted": "Stopped trusting this site",
+      "untrust": "Stop trusting",
+      "trustedSite": "Trusted: its content is no longer withdrawn",
       "status": {
         "accepted": "Used (no work evidence)",
         "foreign": "No overlapping works, not used",
         "suspect": "Possibly another person, not used",
         "held": "Page name not corroborated, not used",
         "unchecked": "Unverified, not used"
-      }
+      },
+      "trusted_one": "Trusted; {{count}} item restored",
+      "trusted_other": "Trusted; {{count}} items restored"
     }
   },
   "notFound": "Film not found",

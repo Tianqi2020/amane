@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 COSTAR_TRIGGER = "costar_gap"
 
 
+INCOMPLETE_FIELD = "incomplete"
+"""``wanted`` 里的特殊值 (``handlers/archive_gap.py``): 没做完的存档剧照兜底, 不看影片字段是否为空."""
 ANY_FIELD = "*"
 """``wanted`` 里的通配: 回填的历史失败不知道当时要补哪些字段, 影片有任何一项关键字段仍空就算值得补抓."""
 _ANY_FIELDS = (
@@ -50,6 +52,9 @@ def empty_wanted_fields(meta: Metadata, fields: Sequence[str]) -> list[str]:
     """``fields`` (``MetadataField`` 的值, ``*`` = 任一关键字段) 里这部片现在仍为空的."""
     if ANY_FIELD in fields:
         fields = [str(f) for f in _ANY_FIELDS]
+    open_ = [
+        name for name in fields if name == INCOMPLETE_FIELD
+    ]  # (fork) 没做完的存档剧照兜底: 失败行没解决就一直算还缺
     empty: dict[str, bool] = {
         MetadataField.TITLE: not meta.title,
         MetadataField.PLOT: not meta.plot,
@@ -66,7 +71,7 @@ def empty_wanted_fields(meta: Metadata, fields: Sequence[str]) -> list[str]:
         MetadataField.TRAILER_URLS: not meta.trailer_urls,
         MetadataField.EXTRAFANART: not any(meta.extrafanart_urls.values()),
     }
-    return [name for name in fields if empty.get(name, False)]
+    return [name for name in fields if name in open_ or empty.get(name, False)]
 
 
 def outcomes_from_report(

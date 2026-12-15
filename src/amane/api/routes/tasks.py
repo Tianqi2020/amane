@@ -194,6 +194,9 @@ async def list_tasks(
     translation_failed: Annotated[
         bool, Query(description="Only chains containing a scrape whose translation failed (film kept original text)")
     ] = False,
+    rescue_failed: Annotated[
+        bool, Query(description="(fork) Only chains containing a task with an unresolved fallback-site failure")
+    ] = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     sort_by: Annotated[TaskSortField, Query(description="Sort field")] = TaskSortField.CREATED_AT,
@@ -213,13 +216,18 @@ async def list_tasks(
             order=order,
             roots_only=True,
             translation_failed=translation_failed,
+            rescue_failed=rescue_failed,  # (fork)
         )
     )
     total = (
         len(items)
         if root_task_id is not None
         else await repo.count_tasks(
-            statuses=status, task_types=type, roots_only=True, translation_failed=translation_failed
+            statuses=status,
+            task_types=type,
+            roots_only=True,
+            translation_failed=translation_failed,
+            rescue_failed=rescue_failed,  # (fork)
         )
     )
     return TaskListResponse(items=await _decorate_tasks(repo, items, TaskListItem), total=total)

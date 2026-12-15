@@ -1,16 +1,74 @@
-import { Badge, Group, Stack, Text } from "@mantine/core";
-import { useQuery } from "@tanstack/react-query";
+import { Badge, Button, Group, Stack, Text } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { getActorIdentityOptions } from "@/client/@tanstack/react-query.gen";
+import {
+  getActorIdentityOptions,
+  getActorQueryKey,
+  getActorIdentityQueryKey,
+  listTrustedSitesOptions,
+  listTrustedSitesQueryKey,
+  trustSiteMutation,
+  untrustSiteMutation,
+} from "@/client/@tanstack/react-query.gen";
+import { extractErrorMessage } from "@/lib/api-error";
 
-/** 演员各站点结果的身份核对判定与待审字段 (只读; 审核操作后续再做). 没有需要关注的记录时不显示. */
+/**
+ * 演员各站点结果的身份核对判定与待审字段. 没被采用的站可点「采信该站」(认定它对这位演员可信:
+ * 以后不再撤它的内容, 并还原此前被撤的); 已采信的站可取消采信. 没有需要关注的记录时不显示.
+ */
 export function ActorIdentityPanel({ actorId }: { actorId: number }) {
   const { t } = useTranslation("metadata");
+  const queryClient = useQueryClient();
   const { data } = useQuery(getActorIdentityOptions({ path: { actor_id: actorId } }));
+  const trustedQuery = useQuery(listTrustedSitesOptions({ path: { actor_id: actorId } }));
+  const trusted = trustedQuery.data?.sites ?? [];
+
+  const refresh = () => {
+    void queryClient.invalidateQueries({
+      queryKey: listTrustedSitesQueryKey({ path: { actor_id: actorId } }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: getActorIdentityQueryKey({ path: { actor_id: actorId } }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: getActorQueryKey({ path: { actor_id: actorId } }),
+    });
+  };
+  const trust = useMutation({
+    ...trustSiteMutation(),
+    onSuccess: (res) => {
+      notifications.show({
+        color: "teal",
+        message: t("actors.identity.trusted", { count: res.reverted }),
+      });
+      refresh();
+    },
+    onError: (err) => {
+      notifications.show({
+        color: "red",
+        message: extractErrorMessage(err, t("actors.identity.trustFailed")),
+      });
+    },
+  });
+  const untrust = useMutation({
+    ...untrustSiteMutation(),
+    onSuccess: () => {
+      notifications.show({ color: "teal", message: t("actors.identity.untrusted") });
+      refresh();
+    },
+    onError: (err) => {
+      notifications.show({
+        color: "red",
+        message: extractErrorMessage(err, t("actors.identity.trustFailed")),
+      });
+    },
+  });
+
   if (!data) return null;
   const flagged = data.records.filter((record) => record.status !== "accepted");
   const pending = data.reviews.filter((review) => review.status === "pending");
-  if (flagged.length === 0 && pending.length === 0) return null;
+  if (flagged.length === 0 && pending.length === 0 && trusted.length === 0) return null;
 
   return (
     <Stack gap="xs">
@@ -43,6 +101,38 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
             {t(`actors.identity.status.${record.status}`, { defaultValue: record.status })}
             {record.reason ? ` · ${record.reason}` : ""}
           </Text>
+          {trusted.includes(record.site) ? null : (
+            <Button
+              size="compact-xs"
+              variant="light"
+              loading={trust.isPending && trust.variables?.body?.site === record.site}
+              onClick={() => {
+                trust.mutate({ path: { actor_id: actorId }, body: { site: record.site } });
+              }}
+            >
+              {t("actors.identity.trust")}
+            </Button>
+          )}
+        </Group>
+      ))}
+      {trusted.map((site) => (
+        <Group key={`trusted-${site}`} gap="xs" wrap="wrap">
+          <Badge color="teal" variant="light">
+            {site}
+          </Badge>
+          <Text size="sm" c="dimmed">
+            {t("actors.identity.trustedSite")}
+          </Text>
+          <Button
+            size="compact-xs"
+            variant="light"
+            loading={untrust.isPending && untrust.variables?.path.site === site}
+            onClick={() => {
+              untrust.mutate({ path: { actor_id: actorId, site } });
+            }}
+          >
+            {t("actors.identity.untrust")}
+          </Button>
         </Group>
       ))}
     </Stack>

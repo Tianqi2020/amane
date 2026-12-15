@@ -1751,7 +1751,7 @@ class ResourceStore:
             from .archive_still import acquire_archived_stills
 
             archived = await acquire_archived_stills(
-                self, urls_by_site, client, recheck_hours=recheck_hours, size_policy=size_policy
+                self, urls_by_site, client, recheck_hours=recheck_hours, size_policy=size_policy, report=report
             )
             if report is not None:  # (fork) 下架片剧照兜底
                 report.obtained += len(archived)

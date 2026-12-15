@@ -209,6 +209,30 @@ async def test_plain_actor_scrape_upgrades_queued_check_only_task(repo: Reposito
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_manual_actor_scrape_replaces_queued_deferred_followup(repo: Repository) -> None:
+    """(fork) 排队中的 javdb 补抓 (no_defer) 被手动重刮复用时, 载荷换成新请求的、优先级取较大者; 反方向不改."""
+    followup = await repo.create_task(
+        TaskType.ACTOR_SCRAPE, {"actor_id": 31, "use_cache": ["metadata", "trans"], "no_defer": True}, priority=-2
+    )
+    [manual] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 31, "use_cache": []}], priority=0)
+    assert manual.id == followup.id
+    stored = await repo.get_task(followup.id or 0)
+    assert stored is not None
+    assert stored.payload == {"actor_id": 31, "use_cache": []}
+    assert stored.priority == 0
+
+    # 反方向: 排队中的完整任务不会被补抓请求改回 no_defer, 优先级也不被拉低.
+    [again] = await repo.create_tasks(
+        TaskType.ACTOR_SCRAPE, [{"actor_id": 31, "use_cache": ["metadata"], "no_defer": True}], priority=-2
+    )
+    assert again.id == followup.id
+    stored = await repo.get_task(followup.id or 0)
+    assert stored is not None
+    assert stored.payload == {"actor_id": 31, "use_cache": []}
+    assert stored.priority == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_followups_reuse_active_rows_and_link_them(repo: Repository) -> None:
     """后继命中活跃行时直接建边, 不另建行; 批内同键复用同一行; 裸行被收进本次链."""
     parent = await repo.create_task(TaskType.REFRESH, {"library_id": 1})
