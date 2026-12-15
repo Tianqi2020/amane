@@ -92,5 +92,5 @@ async def test_handler_reports_stale_without_writing(repo: Repository) -> None:
 
 
 async def test_unimplemented_kind_is_501(client: AsyncClient) -> None:
-    res = await client.post("reviews/costar/rejudge", json={})
+    res = await client.post("reviews/series_folder/rejudge", json={})
     assert res.status_code == 501

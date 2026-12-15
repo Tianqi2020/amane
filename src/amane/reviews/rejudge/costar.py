@@ -1,0 +1,93 @@
+"""共演补充待审的重审 (``costar_records`` 里 ``pending`` 的行).
+
+只用行里存的来源 / 站点组 / 写法、影片现在的演员名单、演员库与演员页作品列表 (``costar_identity_check``), 不联网:
+- 名字已在现在的演员名单里, 或演员库里他现在是男性 -> 撤回 (``withdrawn``, 原因写在重审日志里, 行不删);
+- 现行规则 (``judge_costar``) 会把他补进名单 -> 需重刮 (补名单是写影片数据, 要重刮才由刮削路径做);
+- 仍待审但原因码变了 -> 改写原因 (``retag``); 其余保持.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from ...aggregate.actor_merge import ExtraCostar
+from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
+from ...crawlers.models import FilmActor
+from ...db.models import CostarRecord, CostarStatus
+from .base import RowRejudger
+from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
+
+
+class CostarRejudger(RowRejudger):
+    kind = RejudgeKind.COSTAR
+    table = "costar_records"
+    version_columns = ("status", "reason", "sources", "groups", "written", "metadata_id", "name")
+    change_columns = ("status", "reason", "updated_at")
+
+    def pending_where(self) -> list[Any]:
+        return [CostarRecord.status == CostarStatus.PENDING]
+
+    async def judge_rows(self, rows: Sequence[CostarRecord]) -> list[RejudgeVerdict]:
+        out: list[RejudgeVerdict] = []
+        for row in rows:
+            assert row.id is not None
+            meta = await self._repo.get_metadata(row.metadata_id)
+            number = meta.number if meta is not None else str(row.metadata_id)
+            outcome, reason, new_reason = await self._judge(row, meta)
+            out.append(
+                RejudgeVerdict(
+                    row_id=row.id,
+                    outcome=outcome,
+                    subject=f"{number} · {row.name}",
+                    reason=reason,
+                    detail={"name": row.name, "metadata_id": row.metadata_id, "new_reason": new_reason},
+                    snapshot=self.row_snapshot(row),
+                    metadata_id=row.metadata_id,
+                )
+            )
+        return out
+
+    async def _judge(self, row: CostarRecord, meta: Any) -> tuple[RejudgeOutcome, str, str | None]:
+        if meta is None:
+            return RejudgeOutcome.KEEP, "影片已不存在", None
+        listed = list(meta.actors or [])
+        if row.name in listed:
+            return RejudgeOutcome.WITHDRAW, "他已在现在的演员名单里", None
+        ids = await self._repo.actor_ids_by_name([row.name, *listed])
+        if row.name in ids and any(ids.get(n) == ids[row.name] for n in listed):
+            return RejudgeOutcome.WITHDRAW, "演员库里他与名单里的某人是同一个人", None
+        if row.name in await self._repo.actor_male_names([row.name]):
+            return RejudgeOutcome.WITHDRAW, "演员库里他现在是男性", None
+        if row.reason == CostarReason.DUPLICATE_SUSPECT:
+            return RejudgeOutcome.KEEP, "疑似重复, 要人确认", None
+        found = {row.name: [ids[row.name]]} if row.name in ids else {}
+        checked = await self._repo.costar_identity_check(found, meta.number) if found else {}
+        verdict, sites = checked.get(row.name, ("unknown", frozenset()))
+        extra = ExtraCostar(
+            actor=FilmActor(name=row.name),
+            written=dict(row.written),
+            groups=tuple(row.groups),
+            ambiguous=row.reason == CostarReason.IDENTITY_AMBIGUOUS,
+        )
+        status, why = judge_costar(extra, CostarIdentity(verdict), confirmed_by=sites)
+        if str(status) == CostarStatus.ADOPTED.value:  # 聚合模块自带一个同值枚举
+            return RejudgeOutcome.NEEDS_RESCRAPE, "现行规则会把他补进名单, 要重刮才能写名单", None
+        new_reason = str(why) if why is not None else None
+        if new_reason != row.reason:
+            return RejudgeOutcome.RETAG, f"待审原因改为 {new_reason}", new_reason
+        return RejudgeOutcome.KEEP, "现行规则下仍待审", None
+
+    def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[CostarRecord], None]:
+        from ...db.repo_types import _utcnow
+
+        new_reason = verdict.detail.get("new_reason")
+
+        def mutate(row: CostarRecord) -> None:
+            if verdict.outcome is RejudgeOutcome.WITHDRAW:
+                row.status = CostarStatus.WITHDRAWN
+            else:
+                row.reason = new_reason
+            row.updated_at = _utcnow()
+
+        return mutate

@@ -13,12 +13,14 @@ from sqlmodel import SQLModel
 
 from ...db.models import (
     ActorFieldReview,
+    CostarRecord,
     DuplicateReview,
     FacetDedupReview,
     IdentityReview,
     ImageReview,
     NfoFieldReview,
     SeriesFolderReview,
+    UnmaskRecord,
 )
 
 ROW_MODELS: dict[str, type[SQLModel]] = {
@@ -29,6 +31,8 @@ ROW_MODELS: dict[str, type[SQLModel]] = {
     "series_folder_reviews": SeriesFolderReview,
     "duplicate_reviews": DuplicateReview,
     "actor_field_reviews": ActorFieldReview,
+    "costar_records": CostarRecord,
+    "unmask_records": UnmaskRecord,
 }
 """日志里 ``row_table`` -> 模型; 撤销按它找行 (其余类别在对应批次注册)."""
 

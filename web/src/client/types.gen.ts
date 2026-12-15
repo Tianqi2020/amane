@@ -1906,7 +1906,7 @@ export type CostarItem = {
     /**
      * Status
      */
-    status: 'adopted' | 'source_gone' | 'pending' | 'revoked';
+    status: 'adopted' | 'source_gone' | 'pending' | 'revoked' | 'withdrawn';
     /**
      * Reason
      */
@@ -1948,7 +1948,7 @@ export type CostarListResponse = {
 /**
  * CostarStatus
  */
-export type CostarStatus = 'adopted' | 'source_gone' | 'pending' | 'revoked';
+export type CostarStatus = 'adopted' | 'source_gone' | 'pending' | 'revoked' | 'withdrawn';
 
 /**
  * CropAvatarRequest

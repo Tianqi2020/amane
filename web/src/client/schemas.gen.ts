@@ -3330,7 +3330,8 @@ export const CostarItemSchema = {
                 'adopted',
                 'source_gone',
                 'pending',
-                'revoked'
+                'revoked',
+                'withdrawn'
             ],
             title: 'Status'
         },
@@ -3423,7 +3424,8 @@ export const CostarStatusSchema = {
         'adopted',
         'source_gone',
         'pending',
-        'revoked'
+        'revoked',
+        'withdrawn'
     ],
     title: 'CostarStatus'
 } as const;

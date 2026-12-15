@@ -1368,6 +1368,7 @@ class CostarStatus(StrEnum):
     """没补进名单, 等人看: 只有一个独立来源列了, 或名字在演员库里对应多个实体."""
     REVOKED = "revoked"
     """用户撤回: 之后的重刮不再补这个人, 也不再进待审."""
+    WITHDRAWN = "withdrawn"  # (fork) 重审撤回: 不再是待审 (原因见重审日志), 之后重刮照常重算
 
 
 class CostarRecord(SQLModel, table=True):

@@ -35,8 +35,8 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
 
     async def handle(self, payload: ReviewRejudgePayload) -> TaskResult[ReviewRejudgeResult]:
         # 重审器会反过来用 handlers 里的判定件 (演员艺名、旧 NFO 重试), 在函数内导入避免包级循环.
-        from ..reviews.rejudge import service  # noqa: PLC0415
-        from ..reviews.rejudge.registry import build_rejudger  # noqa: PLC0415
+        from ..reviews.rejudge import service
+        from ..reviews.rejudge.registry import build_rejudger
 
         hot = self._hot_source.hot() if self._hot_source is not None else self._hot
         rejudger = build_rejudger(payload.kind, self._repo, hot)

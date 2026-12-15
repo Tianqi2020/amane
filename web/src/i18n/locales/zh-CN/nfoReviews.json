@@ -347,7 +347,8 @@
       "pending": "待审",
       "adopted": "已补入",
       "revoked": "已驳回",
-      "sourceGone": "采纳后来源已无"
+      "sourceGone": "采纳后来源已无",
+      "withdrawn": "已撤回"
     },
     "columns": {
       "name": "共演",

@@ -16566,7 +16566,8 @@
               "adopted",
               "source_gone",
               "pending",
-              "revoked"
+              "revoked",
+              "withdrawn"
             ],
             "title": "Status"
           },
@@ -16657,7 +16658,8 @@
           "adopted",
           "source_gone",
           "pending",
-          "revoked"
+          "revoked",
+          "withdrawn"
         ],
         "title": "CostarStatus"
       },

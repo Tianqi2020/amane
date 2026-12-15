@@ -194,3 +194,52 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(entry)
             return entry
+
+    async def undo_nfo_value_rejudge(self, log_id: int) -> ReviewRejudgeLog:
+        """撤销一条改了影片取值的 NFO 字段重审: 审核行列值与影片字段值 / 来源 / 锁一并还原, 同一个写事务.
+
+        审核行或影片字段在重审之后又被改过时抛 ``RejudgeUndoConflict``, 什么都不写.
+        """
+        from ..models import Metadata, NfoFieldReview
+        from .metadata import WriteMode, _set_locks
+
+        meta_id = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            entry = await session.get(ReviewRejudgeLog, log_id)
+            if entry is None:
+                raise RejudgeLogNotFound(log_id)
+            if entry.undone_at is not None:
+                raise ValueError("该条已撤销")
+            follow = next((f for f in entry.follow_ups if f.get("undo") == "nfo_value"), None)
+            if follow is None:
+                raise ValueError("这条记录不是取值重审")
+            row = await session.get(NfoFieldReview, entry.row_id)
+            meta = await session.get(Metadata, follow["metadata_id"])
+            if row is None or meta is None:
+                raise RejudgeUndoConflict("审核行或影片已不存在")
+            field = str(follow["field"])
+            if capture(row, entry.after.keys()) != entry.after or getattr(meta, field, None) != follow["after_value"]:
+                raise RejudgeUndoConflict("审核行或影片取值在重审之后又被改动过, 不能直接撤销")
+            restore(row, entry.before)
+            row.updated_at = _utcnow()
+            session.add(row)
+            sources = dict(meta.field_sources or {})
+            if follow.get("before_source") is None:
+                sources.pop(field, None)
+            else:
+                sources[field] = follow["before_source"]
+            updates = {**follow["before_updates"], "field_sources": sources}
+            await self._write_metadata_fields(  # type: ignore[attr-defined]
+                session, meta, updates, mode=WriteMode.AUTO, bypass_locks=True
+            )
+            _set_locks(meta, follow.get("before_locks") or [])
+            session.add(meta)
+            meta_id = follow["metadata_id"]
+            entry.undone_at = _utcnow()
+            entry.undo_note = "已还原审核行与影片取值"
+            session.add(entry)
+            await session.commit()
+            await session.refresh(entry)
+        await self.notify_media_changed(meta_id)
+        return entry

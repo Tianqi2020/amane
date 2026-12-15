@@ -41,6 +41,7 @@ import { CostarReviews, useCostarPendingCount } from "@/components/reviews/costa
 import { DuplicateReviews } from "@/components/reviews/duplicate-reviews";
 import { IdentityReviews } from "@/components/reviews/identity-reviews";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
+import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
@@ -584,6 +585,7 @@ function NfoConflicts({ film }: { film?: number }) {
                           {item.reason}
                         </Text>
                       )}
+                      {item.status === "llm" && <RejudgeNote kind="nfo_field" rowId={item.id} />}
                     </Stack>
                   </Table.Td>
                   <Table.Td>

@@ -95,6 +95,8 @@ async def undo_rejudge_log(log_id: int, repo: RepoDep) -> RejudgeLogItem:
             if undone is None:
                 raise HTTPException(404, detail="审核行已不存在")
             entry = await repo.mark_rejudge_undone(log_id, "已撤销合并")
+        elif any(f.get("undo") == "nfo_value" for f in entry.follow_ups):
+            entry = await repo.undo_nfo_value_rejudge(log_id)
         else:
             entry = await repo.undo_rejudge_columns(log_id)
     except RejudgeLogNotFound as exc:
