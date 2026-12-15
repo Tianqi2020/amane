@@ -78,7 +78,8 @@
       "images": "Images & trailers",
       "organizeChecks": "Pre-organize checks",
       "existingImages": "Existing images",
-      "ruling": "LLM rulings & dedup"
+      "ruling": "LLM rulings & dedup",
+      "proxyExits": "Proxy pool"
     },
     "blockNotes": {
       "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
@@ -87,7 +88,8 @@
       "images": "Which images to download, how posters are cropped from covers, how placeholder images from delisted sources are detected, and how long local trailer copies are kept.",
       "organizeChecks": "When one of these problems is found, the movie is not organized and goes to conflict review.",
       "existingImages": "What to do with images already at the library path when organizing.",
-      "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own pages; the three are independent. Whether rulings use the LLM is toggled under Scraping → Legacy NFO import."
+      "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own pages; the three are independent. Whether rulings use the LLM is toggled under Scraping → Legacy NFO import.",
+      "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit)."
     },
     "advanced": "Advanced",
     "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual."
@@ -732,6 +734,31 @@
           "cookie_expires": {
             "label": "Cookie expiry",
             "description": "Written by cookie import; not edited in the UI"
+          },
+          "proxy_exits": {
+            "label": "Exits",
+            "description": "Exits used for this site's direct HTTP requests, in order: pool exit names, direct, global proxy, or every available exit in the pool. Empty = keep using Use proxy / Site proxy above. Once set, those two no longer apply to direct HTTP; browser rendering and the solver do not use the pool"
+          },
+          "rate_limit_scope": {
+            "label": "Rate limit scope",
+            "description": "One rate limit for the whole site, or one per exit (public IP) using the site's rate limit. Only applies when exits are set",
+            "options": {
+              "site": "Whole site",
+              "exit": "Per exit"
+            }
+          },
+          "sticky_exit": {
+            "label": "Sticky exit",
+            "description": "Always use the same exit for this site (needed for logged-in sessions and per-IP limits); only switches when that exit cannot connect, and a 429 only cools the exit without switching. Off: each request picks the least busy exit and switches at once on a 429. javdb / javlibrary are always sticky"
+          },
+          "exit_region": {
+            "label": "Exit region",
+            "description": "Only use exits in this region; direct and the global proxy have unknown regions and are skipped when Japan / Non-Japan is chosen",
+            "options": {
+              "any": "Any",
+              "jp": "Japan exits only",
+              "non_jp": "Non-Japan exits only"
+            }
           }
         }
       },
@@ -1415,6 +1442,37 @@
       "tls_insecure_hosts": {
         "label": "Skip Certificate Check For Hosts",
         "description": "Host names whose HTTPS certificate is not verified (subdomains included). Empty by default: every site is verified. Only add a site you trust whose certificate is broken; connections to it are then not protected against interception. Local http:// services are not affected"
+      },
+      "proxy_exits": {
+        "label": "Exits",
+        "description": "Exit name → exit. Sites refer to exits by name; use lowercase letters, digits, _ and -; direct / global are reserved",
+        "$": {
+          "url": {
+            "label": "Proxy address",
+            "description": "Proxy address with scheme (e.g. http://127.0.0.1:1082); the password is hidden once saved, and changing the address asks you to confirm that saved site credentials will go to the new address"
+          },
+          "region": {
+            "label": "Region",
+            "description": "Japan or non-Japan exit; the site's Exit region setting picks by this",
+            "options": {
+              "jp": "Japan",
+              "other": "Non-Japan",
+              "unknown": "Unknown"
+            }
+          },
+          "enabled": {
+            "label": "Enabled",
+            "description": "When off the exit is not in the pool, and sites that name it do not use it"
+          },
+          "max_concurrency": {
+            "label": "Max concurrency",
+            "description": "Most requests in flight on this exit at once (all sites combined)"
+          },
+          "egress_group": {
+            "label": "Exit group",
+            "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = independent"
+          }
+        }
       }
     },
     "worker": {
@@ -2860,5 +2918,26 @@
     "lastFailed": "Last run failed: {{error}}",
     "deletedTotal_one": "{{count}} film deleted from the library",
     "deletedTotal_other": "{{count}} films deleted from the library"
+  },
+  "proxyExits": {
+    "pool": "Every available exit in the pool (@pool)",
+    "direct": "Direct",
+    "global": "Global proxy",
+    "regionJp": "Japan",
+    "regionOther": "Non-Japan",
+    "regionUnknown": "Unknown",
+    "disabled": "off",
+    "add": "Add an exit…",
+    "empty": "No exit chosen: keeps using Use proxy / Site proxy",
+    "missing": "\"{{names}}\" is not in the proxy pool; save the pool on the Network page first",
+    "poolEmpty": "The proxy pool is empty: add exits on the Network page and save",
+    "remove": "Remove {{name}}",
+    "status": {
+      "title": "Exit status",
+      "empty": "No site is using the proxy pool right now, or nothing has been requested since startup",
+      "ok": "OK",
+      "cooling": "Cooling {{seconds}} s · {{host}}",
+      "down": "Unreachable {{seconds}} s"
+    }
   }
 }

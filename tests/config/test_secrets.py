@@ -44,6 +44,8 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
     {
         "agent.model",
         "network.tls_insecure_hosts[]",  # 主机名列表, 不是凭据
+        "network.proxy_exits.*.egress_group",  # 出口分组名, 不是凭据
+        "scraping.site_config.*.proxy_exits[]",  # 引用出口的名字 (出口地址在 network.proxy_exits.*.url, 已标 x-secret)
         "discard.archive_root",
         "discard.preset_reasons[]",
         "discard.rar_path",

@@ -56,6 +56,7 @@ def all_leaf_fields() -> list[str]:
 
 
 _PIPELINE = "tests/media/test_pipeline.py"
+_PROXY_POOL = "tests/net/test_proxy_pool.py"
 _SCRAPER = "tests/handlers/test_scraper.py"
 _FILE_OPS = "tests/handlers/test_file_ops.py"
 _NFO_WRITE = "tests/media/test_nfo_write.py"
@@ -185,6 +186,29 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "scraping.site_config.*.on_demand_late": (
         "tests/aggregate/test_on_demand_late.py::test_actors_filled_by_javlibrary_skip_javdb_in_second_round",
+    ),
+    # --- 代理池 (fork) ---
+    "network.proxy_exits.*.url": (
+        f"{_PROXY_POOL}::TestWebClientIntegration::test_pool_replaces_site_proxy_and_use_proxy_false_bypasses_it",
+    ),
+    "network.proxy_exits.*.region": (f"{_PROXY_POOL}::TestPlanExpansion::test_expansion",),
+    "network.proxy_exits.*.enabled": (
+        f"{_PROXY_POOL}::TestPlanExpansion::test_disabled_exit_leaves_pool_and_explicit_reference",
+    ),
+    "network.proxy_exits.*.max_concurrency": (
+        f"{_PROXY_POOL}::TestWebClientIntegration::test_exit_concurrency_limits_in_flight_across_hosts",
+    ),
+    "network.proxy_exits.*.egress_group": (
+        f"{_PROXY_POOL}::TestPlanExpansion::test_same_egress_group_shares_group_key",
+    ),
+    "scraping.site_config.*.proxy_exits": (f"{_PROXY_POOL}::TestPlanExpansion::test_expansion",),
+    "scraping.site_config.*.exit_region": (f"{_PROXY_POOL}::TestPlanExpansion::test_expansion",),
+    "scraping.site_config.*.rate_limit_scope": (
+        f"{_PROXY_POOL}::TestWebClientIntegration::test_scope_site_shares_one_limiter_and_scope_exit_splits_per_group",
+    ),
+    "scraping.site_config.*.sticky_exit": (
+        f"{_PROXY_POOL}::TestBegin::test_non_sticky_prefers_least_inflight_then_oldest_use",
+        f"{_PROXY_POOL}::TestBegin::test_sticky_keeps_exit_until_it_goes_down",
     ),
     "scraping.site_config.*.languages": (
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_config_overrides_default",

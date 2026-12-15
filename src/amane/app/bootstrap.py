@@ -44,6 +44,7 @@ from ..media.trailer_retention import (
     schedule_trailer_sweep,
     sweep_test_mode_state,
 )
+from ..net.proxy_pool import ExitHealth  # (fork) 代理池
 from ..net.site_session import STATE_FILE, SessionStore
 from ..observability import get_task_id, setup_logging
 from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
@@ -260,6 +261,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         on_suspension=suspension_listener(alerts),
         state_path=cold.data_dir / STATE_FILE,
     )
+    exit_health = ExitHealth()  # (fork) 代理池出口的冷却记录: 会话级, AppRuntime 持有并在热重载时传回
     set_alert_sink(alerts)  # 刮削处理器的告警 (按需站退回主路由) 也进告警栏
     # 设置里用到的浏览器引擎包没装 (如开发环境被不带参数的 uv sync 删掉 browser extra): 只告警, 不拦启动.
     refresh_dependency_alerts(hot, alerts)
@@ -269,6 +271,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         data_dir=cold.data_dir,
         plugin_manager=plugin_manager,
         sessions=sessions,
+        exit_health=exit_health,  # (fork) 代理池
     )
     sessions.announce_suspensions()  # 重启前还没解除的账号停用: 告警栏照常显示, 到期前仍不请求
     web_client = stack.web_client
@@ -522,6 +525,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         ),
         browser=stack.browser,
         sessions=sessions,
+        exit_health=exit_health,  # (fork) 代理池
         alerts=alerts,
         llm_service=LocalServiceManager(config, repo),
     )

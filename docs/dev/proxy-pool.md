@@ -1,0 +1,31 @@
+# 代理池 (fork)
+
+多个代理出口组成一个池, 站点按名字挑选出口; 被限速 (429) 或连不上的出口自动冷却并换下一个. **不配置 `network.proxy_exits` 时行为与旧版完全一致.** 代码在 `src/amane/net/proxy_pool.py` (路由与冷却)、`src/amane/crawlers/archive_pool.py` (存档门的多出口版)、`src/amane/api/routes/proxy_exits.py` (状态接口), 上游文件只留 `(fork)` 接入点.
+
+## 配置
+
+- `network.proxy_exits: dict[名字, ProxyExit]`: `url` (带协议; 含密码, 按 `x-secret-bound-to` 随地址绑定, 改地址要走 rebind 确认)、`region` (`jp` / `other` / `unknown`)、`enabled`、`max_concurrency` (默认 8, 全部站点合计)、`egress_group` (公网 IP 相同的出口填同一组名: 冷却与限速合并计算; 留空 = 名字加地址摘要, 即各自独立, 改了地址就是另一个出口). 名字限小写字母 / 数字 / `_` / `-`, `direct` 与 `global` 保留. 名字校验、账号站校验与 wayback 默认值的补缺在 `config/proxy_exits.py`, `ProxyExit` 本身在 `config/manager.py` (要继承 `SettingsModel`).
+- 站点 `SiteConfig` 新增四个字段 (放在类末尾): `proxy_exits` (有序出口列表, 元素可写池里的名字、`direct`、`global`、`@pool`=池里全部可用出口; 留空 = 沿用 `use_proxy` / `proxy`)、`rate_limit_scope` (`site` / `exit`, `exit` = 每个出口各按站点限速算一份)、`sticky_exit`、`exit_region` (`any` / `jp` / `non_jp`; `direct` 与 `global` 地区未知, 选了 jp / non_jp 就不参与). 后三项在设置页只有该站配了 `proxy_exits` 时才显示 (`x-visible-when` 的 `non_empty` 写法).
+- `javdb` / `javlibrary`: 构建时强制 `rate_limit_scope=site` 与 `sticky_exit=true` (登录态与按账号限速); 配置校验也拒绝 `exit`.
+- `wayback_dmm` / `wayback_official` 默认 `proxy_exits=["direct", "@pool"]`、`rate_limit_scope="exit"`: 多一个不经代理的独立 IP. **池里没有任何启用的出口时不建路由 (`from_config` 返回 `None`), 全部走旧路径**, 即不配置 `proxy_exits` 时行为与旧版完全一致.
+- 浏览器渲染与 solver 不走出口池, 仍按 `network.proxy` / 站点 `proxy`.
+
+## 路由与冷却
+
+- `ExitRouter.begin(host)` 取出该 host 的出口计划 (`SitePlan`) 并选出口: 粘性站点固定首选 (只有它在该 host 上不可达才换); 非粘性按「在途数最少」选. `WebClient._send` 在发送前后调用 `begin` / `permit` / `ok` / `failed` / `release`; 换出口由 `failed` 的返回值 (是否应换) 驱动, `_send` 自己重发, 不占重试预算, 最多换 `min(出口数 - 1, 3)` 次.
+- `ExitHealth` 跨热重载重建共享 (挂在 `AppRuntime.exit_health`, `build_network_stack(exit_health=)` 传入); `from_config` 把当前在用的出口集合交给它 (`retain`), 改地址 / 删除的出口的状态行与记录随之消失.
+- **429 冷却**按 (出口组, host) 记: 响应带 `Retry-After` 就直接取用 (封顶 1 小时), 否则按连续次数走 30 / 60 / 120 / 300 / 600 秒阶梯; 成功一次清零连续计数. **只有非粘性站点在 429 时立刻换下一个出口** (存档来源经存档门池也会换); 粘性站点只冷却, 沿用原重试路径, 下次 `begin` 会等冷却结束.
+- **不可达**按 (出口, host) 记 (60 秒, 连续再失败 300 秒), 条件: curl 码 5 / 7 / 97, 或 28 且消息是「Connection timed out」(连代理超时); 经代理的隧道超时 (如 `CONNECT aborted`) 是目标站的事, 不算. **直连永远不标记, 计划里只有一个出口时也不标记** (保持原来的重试次数). 钉住出口的请求遵守同样规则, 只标记不换. 可标记时粘性站点也换出口.
+- 全部出口冷却时: 最早恢复不超过 30 秒就等, 否则抛 `ExitsUnavailable` (`net/exit_errors.py`, `RequestError` 子类) 429 `exits_cooling`; 全部不可达抛 CURL 类 `exits_down`. `WebClient._send` 只对 `ExitsUnavailable` 原样上抛, 其它 `RequestError` 照旧处理.
+- 调用方把 429 放进 `fail_fast_statuses` (存档来源) 或请求被 `pin_exit` 钉住时, `WebClient` 不冷却也不换出口 (由调用方的门处理, 避免双重计数); 单出口的存档仍走旧 `ArchiveGate`, 行为不变.
+- 限速器按 `rate_limit_scope=exit` 以 (主机, 出口组) 为键; `rate_limit_scope=site` 仍以主机为键.
+
+## 存档门
+
+`ArchiveGatePool` (`crawlers/archive_pool.py`) 在存档来源配了多于一个出口时替代单个 `ArchiveGate`: 每个 (出口组, 主机) 一个子门 (串行 + 最小间隔 4 秒; `GATE_PER_HOST=True`, 所以同一个 IP 对 `archive.org` 与 `web.archive.org` 的总频率最多是原来的 2 倍). 429 冷却 30 / 60 / 120 秒阶梯 (`Retry-After` 优先)、封顶 600 秒, 最多换 3 个出口; 钉住出口的请求遇到出口连不上 (`WebClient` 已按上面的规则标记) 也换下一个出口重试. 全部冷却且最早恢复超过 60 秒时按旧口径抛 `RATE_LIMITED` (`detail="cooldown"`). 放门时先同步更新占用与时间, 再用 `shield` 通知等待者, 在此处被取消也不会留下占用的子门. 门池经 `ExitHealth.extra("archive_gates", ...)` 挂在 health 上, 跨重建共享. 无路由 (测试桩) 或单出口走旧门.
+
+## 观测与界面
+
+- http exchange 的 `exit` 字段: 池内记出口名, 池外记 `direct` / `site` / `global`. 日志只写出口名, 不写地址; `ExitSpec.proxy` 不进 `repr`; 池出口地址里的 `?token=` 之类 query 凭据由 `secret_scrub` 登记脱敏.
+- `GET /api/network/exits` 返回当前路由在用的出口的不可达秒数 (取各 host 的最大值) 与各主机冷却秒数 (进程内状态, 重启清空); 网络设置页「代理池」块顶部的「出口状态」卡片每 15 秒刷新.
+- 站点设置的出口选择器 (`ProxyExitPicker`) 与「浏览器后端」同形态: 可拖动排序的芯片, 未选项是虚线「+ 名字」芯片. 选项取自**已保存**的 `network.proxy_exits`; 名字不在池里时黄色提示, 条目照留.

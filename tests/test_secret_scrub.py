@@ -225,3 +225,19 @@ def test_credential_fields_register_digits_and_cjk_but_cookies_stay_conservative
     register_secrets(hot.model_dump(mode="json") | {"network": {"proxy": ""}, "discard": {}, "llm": {}})
     assert scrub_text("dark 12345678") == "dark 12345678"  # cookie 里的纯数字 / 普通词不登记
     assert scrub_text("a 5-digit 12345") == "a 5-digit 12345"
+
+
+def test_pool_exit_url_query_token_is_scrubbed_but_plain_address_is_kept() -> None:
+    hot = HotSettings.model_validate(
+        {
+            "network": {
+                "proxy_exits": {
+                    "a": {"url": "http://a.exit.test:1/?token=FAKE-QTOKEN-1"},
+                    "b": {"url": "http://b.exit.test:2"},
+                }
+            }
+        }
+    )
+    register_secrets(hot.model_dump(mode="json"))
+    assert "FAKE-QTOKEN-1" not in scrub_text("via http://a.exit.test:1/?token=FAKE-QTOKEN-1 failed")
+    assert scrub_text("via http://b.exit.test:2 failed") == "via http://b.exit.test:2 failed"
