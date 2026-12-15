@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator,
 
 from ...db import MediaFile, Repository, TaskStatus, TaskType
 from ...db.embeddings import EmbeddingKind
+from ...db.models import RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY, Task, TaskErrorKind  # (fork)
 from ...handlers import (
     ActorDupMergePayload,
     ActorDupMergeResult,
@@ -69,6 +70,21 @@ from ...handlers import (
     VideoInfoBackfillResult,
 )
 from ...parsing import ContentType, infer_content_type, parse_file_info
+
+
+def task_retried_by(task: Task) -> int | None:  # (fork)
+    """失败任务已由哪个新任务重试 (读 ``result`` 里的内部标记); 没有则 ``None``."""
+    value = (task.result or {}).get(RESULT_RETRIED_BY_KEY)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def task_error_kind(task: Task) -> TaskErrorKind | None:  # (fork)
+    """失败原因类别 (读 ``result`` 里的内部标记); 没有或不认识返回 ``None``."""
+    value = (task.result or {}).get(RESULT_ERROR_KIND_KEY)
+    try:
+        return TaskErrorKind(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
 
 
 class TaskChildStatusCounts(BaseModel):
@@ -150,6 +166,10 @@ class TaskListItem(BaseModel):
     """刮削任务: 翻译服务出错、有字段仍是原文 (详情的结果里列出字段与原因)."""
     translation_failed_descendants: int = 0
     """翻译失败的后裔刮削任务数 (含多层); 计算范围同 pending_descendants."""
+    retried_by: int | None = None  # (fork)
+    """失败任务已被哪个新任务重试 (新任务 id); 带它的失败任务不计入请求组的失败数."""
+    error_kind: TaskErrorKind | None = None  # (fork)
+    """失败原因类别; ``target_missing`` = 对象已不存在, 重试必然再失败 (不给重试按钮, 批量重试跳过)."""
     created_at: datetime | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -172,6 +192,10 @@ class TaskResponse(TaskListItem):
         """结果按判别联合校验; 旧行与坏数据读不出来时置空, 不做迁移."""
         if value is None or isinstance(value, BaseModel):
             return value
+        if isinstance(value, dict):  # (fork) 任务页的内部标记键不属于结果载荷
+            value = {k: v for k, v in value.items() if k not in (RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY)}
+            if not value:
+                return None
         try:
             return _RESULT_ADAPTER.validate_python(value)
         except ValueError:
@@ -227,6 +251,8 @@ class TaskBatchResponse(BaseModel):
     """仅 delete: 刮削类任务暂时保留 (补全来源库要用各站结果补抓取时间; 补全做过后不再保留), 批量删除时留下."""
     note: str | None = None
     """有刮削类任务被保留时的一句说明."""
+    skipped_permanent: int = 0  # (fork)
+    """仅 retry: 对象已不存在 (``error_kind=target_missing``) 的失败任务, 重试必然再失败, 已跳过; 已含在 skipped 里."""
     missing: int = 0
     submitted: int = 0
     task_ids: list[int] = Field(default_factory=list)

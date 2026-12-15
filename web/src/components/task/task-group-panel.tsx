@@ -100,7 +100,13 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
     onSuccess: (res, vars) => {
       const action: TaskBatchAction = vars.body.action;
       notifications.show({
-        message: t(`batch.${action}`, { count: res.affected ?? 0 }),
+        message:
+          action === "retry" && (res.skipped_permanent ?? 0) > 0
+            ? t("batch.retrySkippedPermanent", {
+                count: res.affected ?? 0,
+                skipped: res.skipped_permanent,
+              })
+            : t(`batch.${action}`, { count: res.affected ?? 0 }),
         color: "blue",
       });
       invalidateTaskQueries(queryClient);
