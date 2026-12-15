@@ -168,7 +168,7 @@ for (const file of walk(SRC)) {
     const hits = rule.find(text);
     if (!hits.length) continue;
     (current[rule.id] ??= {})[rel] = hits.length;
-    (where[rule.id] ??= {})[rel] = hits.map((i) => lineOf(text, i)).sort((a, b) => a - b);
+    (where[rule.id] ??= {})[rel] = hits.map((i) => lineOf(text, i)).toSorted((a, b) => a - b);
   }
 }
 
@@ -177,7 +177,7 @@ if (args.has("--update")) {
     RULES.map((r) => [
       r.id,
       Object.fromEntries(
-        Object.entries(current[r.id] ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+        Object.entries(current[r.id] ?? {}).toSorted(([a], [b]) => a.localeCompare(b)),
       ),
     ]),
   );
