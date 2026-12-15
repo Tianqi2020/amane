@@ -301,8 +301,11 @@ export function FanartStrip({
   onThumbClick,
   empty = null,
 }: ThumbStripProps) {
+  const { t } = useTranslation("common");
   const [opened, { open, close }] = useDisclosure(false);
   const [start, setStart] = useState(0);
+  // 加载失败的图 (上游下架只剩占位图等): 显示「未找到图片」而不是破图 (Q201).
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
 
   if (images.length === 0) return empty;
 
@@ -349,13 +352,30 @@ export function FanartStrip({
               e.currentTarget.style.borderColor = "transparent";
             }}
           >
-            <ProxyImage
-              src={proxyImageUrl(url) ?? url}
-              alt={`thumb-${i}`}
-              referrerPolicy="no-referrer"
-              style={size}
-              placeholder={<span style={size} aria-hidden />}
-            />
+            {failed.has(url) ? (
+              <Text
+                component="span"
+                size="xs"
+                c="dimmed"
+                style={{
+                  ...size,
+                  display: "grid",
+                  placeItems: "center",
+                  background: "var(--mantine-color-default-hover)",
+                }}
+              >
+                {t("imageNotFound")}
+              </Text>
+            ) : (
+              <ProxyImage
+                src={proxyImageUrl(url) ?? url}
+                alt={`thumb-${i}`}
+                referrerPolicy="no-referrer"
+                style={size}
+                placeholder={<span style={size} aria-hidden />}
+                onError={() => setFailed((prev) => new Set(prev).add(url))}
+              />
+            )}
           </Box>
         ))}
         {rest > 0 && (

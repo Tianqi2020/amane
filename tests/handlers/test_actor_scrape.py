@@ -13,7 +13,7 @@ import pytest
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.crawlers.block import FailureReason
-from amane.db.models import FacetKind, Task, TaskErrorKind, TaskStatus, TaskType
+from amane.db.models import FacetKind, Task, TaskStatus, TaskType
 from amane.enums import ActorField, ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorPushPayload, ActorScrapePayload, CacheKind
@@ -314,10 +314,11 @@ async def test_actor_scrape_folds_site_display_name_into_aliases(repo: Repositor
 async def test_actor_scrape_missing_actor(repo: Repository, hot: HotSettings) -> None:
     handler = ActorScrapeHandler(repo, _FakeFactory({}), AsyncMock(), hot)
     result = await handler.handle(ActorScrapePayload(actor_id=99999))
-    assert not result.success
-    assert result.error is not None
-    assert "不存在" in result.error
-    assert result.error_kind == TaskErrorKind.TARGET_MISSING  # (fork) 按类型判断永久性失败, 不看文案
+    # 排队期间被合并 / 删除的演员: 记跳过, 不记失败 (Q202).
+    assert result.success
+    assert result.result is not None
+    assert result.result.skipped is not None
+    assert "不存在" in result.result.skipped
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -418,6 +419,44 @@ async def test_actor_scrape_keeps_stored_values_when_all_sites_miss(repo: Reposi
     snap = dict(saved.raw["minnano"])
     assert snap.pop("_stale")["at"]
     assert snap == {"name": "Missed", "overview": "旧快照"}
+
+
+class _UnconfiguredCrawler(_FakeActorCrawler):
+    def not_configured_reason(self) -> str | None:
+        return "没有设置 API token"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_scrape_skips_unconfigured_site_without_failure(
+    repo: Repository, hot: HotSettings, tmp_path: Path
+) -> None:
+    """缺必需设置的站 (theporndb 没 token): 不调用、不算失败、不进 sites_queried (Q203)."""
+    hot.actor_scraping.profile_sites = [SiteName.MINNANO, SiteName.THEPORNDB]
+    hot.actor_scraping.image_sites = []
+    actor_id = await _actor_id(repo, "Unconf", gender=ActorGender.FEMALE)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {"theporndb": {"name": "Unconf", "overview": "设 token 时取到的"}}
+    await repo.save_actor(actor)
+    unconfigured = _UnconfiguredCrawler({})
+    factory = _FakeFactory({"minnano": _FakeActorCrawler({}), "theporndb": unconfigured})
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+    task = Task(id=92, type=TaskType.ACTOR_SCRAPE, status=TaskStatus.RUNNING, payload={"actor_id": actor_id})
+    rec = Recorder.begin(tmp_path, task, hot)
+    try:
+        result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+        assert rec.summary.sites_queried == ["minnano"]
+        assert rec.summary.eligible_sites == ["minnano", "theporndb"]
+    finally:
+        rec.close()
+    assert result.success and result.result is not None
+    assert unconfigured.calls == []
+    assert result.result.failed_sites == ["minnano"]
+    # 没设置的站这次没发请求: 旧快照原样保留, 不打「没取到」标记.
+    assert "theporndb" not in result.result.stale_sites
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert saved.raw["theporndb"] == {"name": "Unconf", "overview": "设 token 时取到的"}
 
 
 @pytest.mark.asyncio(loop_scope="function")
