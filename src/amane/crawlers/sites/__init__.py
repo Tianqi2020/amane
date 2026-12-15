@@ -31,6 +31,7 @@ from .javbus import JavBusCrawler
 from .javdatabase import JavDatabaseCrawler  # (fork) javdatabase
 from .javdb import JavDBCrawler
 from .javlibrary import JavLibraryCrawler
+from .javtrailers import JavTrailersCrawler  # (fork) javtrailers
 from .kin8 import Kin8Crawler
 from .local_nfo import LocalNfoCrawler
 from .mgstage import MGStageCrawler
@@ -77,6 +78,7 @@ __all__ = [
     "JavDBCrawler",
     "JavDatabaseCrawler",  # (fork) javdatabase
     "JavLibraryCrawler",
+    "JavTrailersCrawler",  # (fork) javtrailers
     "Kin8Crawler",
     "LocalNfoCrawler",
     "MGStageCrawler",

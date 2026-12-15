@@ -52,6 +52,7 @@ class SiteName(StrEnum):
     JAVDATABASE = "javdatabase"  # (fork) javdatabase 兜底来源
     JAVDB = "javdb"
     JAVLIBRARY = "javlibrary"
+    JAVTRAILERS = "javtrailers"  # (fork) javtrailers 兜底来源
     KIN8 = "kin8"
     LOCAL_NFO = "local_nfo"
     MGSTAGE = "mgstage"

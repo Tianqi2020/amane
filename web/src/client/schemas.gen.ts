@@ -9370,7 +9370,8 @@ export const HotSettingsSchema = {
                         'minnano_film',
                         'avbase',
                         'javdatabase',
-                        'avwiki_perfect'
+                        'avwiki_perfect',
+                        'javtrailers'
                     ],
                     chinese: [],
                     fc2: [],
@@ -9993,6 +9994,25 @@ export const HotSettingsSchema = {
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
+                    },
+                    javtrailers: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        on_demand: false,
+                        rate_limit: 0.2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
                     },
                     kin8: {
                         browser_backend: [],
@@ -23906,6 +23926,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javtrailers',
                         'kin8',
                         'local_nfo',
                         'mgstage',
@@ -23970,6 +23991,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javtrailers',
                         'kin8',
                         'local_nfo',
                         'mgstage',
@@ -24052,6 +24074,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javtrailers',
                         'kin8',
                         'local_nfo',
                         'mgstage',
@@ -24122,6 +24145,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javtrailers',
                         'kin8',
                         'local_nfo',
                         'mgstage',
@@ -24186,6 +24210,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javtrailers',
                         'kin8',
                         'local_nfo',
                         'mgstage',
@@ -26430,6 +26455,7 @@ export const SiteNameSchema = {
         'javdatabase',
         'javdb',
         'javlibrary',
+        'javtrailers',
         'kin8',
         'local_nfo',
         'mgstage',

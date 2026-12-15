@@ -72,6 +72,7 @@ def test_default_rescue_routes_and_main_route() -> None:
         "avbase",
         "javdatabase",  # (fork) javdatabase 追加在 avbase 之后
         "avwiki_perfect",  # (fork) avwiki_perfect 追加在 javdatabase 之后
+        "javtrailers",  # (fork) javtrailers 追加在 avwiki_perfect 之后
     ]
     # (fork) 素人是 avwiki_perfect 的专属兜底链 (只放它); 其余类型为空.
     assert scraping.rescue_routes[ContentType.AMATEUR] == ["avwiki_perfect"]
@@ -88,6 +89,7 @@ def test_default_rescue_routes_and_main_route() -> None:
         "avbase",
         "javdatabase",
         "avwiki_perfect",
+        "javtrailers",
     } & {str(s) for s in route}
     assert "avwiki_perfect" not in {str(s) for s in scraping.content_routes[ContentType.AMATEUR]}
     # 兜底来源默认直连, 每 4 秒一次.
@@ -112,6 +114,7 @@ def test_rescue_routes_complete_missing_types_and_keep_user_values() -> None:
         "avbase",
         "javdatabase",  # (fork) javdatabase 追加在 avbase 之后
         "avwiki_perfect",  # (fork) avwiki_perfect 追加在 javdatabase 之后
+        "javtrailers",  # (fork) javtrailers 追加在 avwiki_perfect 之后
     ]
     assert only_other.rescue_routes[ContentType.FC2] == ["wayback_dmm"]
 
