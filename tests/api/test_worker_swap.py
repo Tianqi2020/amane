@@ -95,6 +95,16 @@ async def _create_library(client: AsyncClient, path: Path) -> int:
     return int(resp.json()["id"])
 
 
+async def _create_libraries(client: AsyncClient, base: Path, count: int) -> list[int]:
+    """几个互不相同的库: 同一个库的 REFRESH 认领时串行 (Q195), 要几个刷新同时在跑就得各用一个库."""
+    ids: list[int] = []
+    for index in range(count):
+        path = base / f"lib{index}"
+        path.mkdir(parents=True, exist_ok=True)
+        ids.append(await _create_library(client, path))
+    return ids
+
+
 async def _submit_refresh(client: AsyncClient, library_id: int) -> int:
     resp = await client.post("tasks", json={"type": "refresh", "library_id": library_id})
     assert resp.status_code == 202, resp.text
@@ -120,7 +130,7 @@ async def test_running_task_survives_config_change(
 ) -> None:
     """配置变更不取消运行中任务; 新任务由新 worker 用新配置执行."""
     client, blocker, runtime = swap_client
-    library_id = await _create_library(client, safe_path)
+    library_id, other_library = await _create_libraries(client, safe_path, 2)
 
     first = await _submit_refresh(client, library_id)
     await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=5)
@@ -141,7 +151,7 @@ async def test_running_task_survives_config_change(
     assert running["status"] == "running"
 
     # 新任务由新 worker 认领, 归第二代 handler
-    second = await _submit_refresh(client, library_id)
+    second = await _submit_refresh(client, other_library)
     await asyncio.wait_for(blocker.generations[1][1].wait(), timeout=5)
 
     # 只放行第二代: 第二个任务完成, 第一个仍在运行
@@ -275,23 +285,23 @@ async def test_consecutive_changes_keep_each_task(
 ) -> None:
     """连续两次变更: 两个退役 worker 并存, 各代任务都继续运行."""
     client, blocker, runtime = swap_client
-    library_id = await _create_library(client, safe_path)
+    library_ids = await _create_libraries(client, safe_path, 3)
 
-    first = await _submit_refresh(client, library_id)
+    first = await _submit_refresh(client, library_ids[0])
     await asyncio.wait_for(blocker.generations[0][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
 
     resp = await client.patch("config", json={"watermark": {"enabled": True}})
     assert resp.status_code == 200
     await asyncio.wait_for(runtime._retiring[-1].worker.wait_stopped(), timeout=LOAD_TOLERANT_TIMEOUT)
 
-    second = await _submit_refresh(client, library_id)
+    second = await _submit_refresh(client, library_ids[1])
     await asyncio.wait_for(blocker.generations[1][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
 
     resp = await client.patch("config", json={"agent": {"model": "gpt-5"}})
     assert resp.status_code == 200
     await asyncio.wait_for(runtime._retiring[-1].worker.wait_stopped(), timeout=LOAD_TOLERANT_TIMEOUT)
 
-    third = await _submit_refresh(client, library_id)
+    third = await _submit_refresh(client, library_ids[2])
     await asyncio.wait_for(blocker.generations[2][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
     assert len(runtime._retiring) == 2
 
@@ -432,11 +442,11 @@ async def test_worker_concurrency_caps_running_tasks(
 ) -> None:
     """worker.concurrency: 取 1 时三个阻塞任务只有一个在跑; 改为 3 重建后三个同时在跑 (旧代任务计入上限)."""
     client, blocker, runtime = swap_client
-    library_id = await _create_library(client, safe_path)
+    library_ids = await _create_libraries(client, safe_path, 3)
 
     runtime.config.update({"worker": {"concurrency": 1}})
     await runtime.apply_rebuild()
-    task_ids = [await _submit_refresh(client, library_id) for _ in range(3)]
+    task_ids = [await _submit_refresh(client, library_id) for library_id in library_ids]
     await asyncio.wait_for(blocker.generations[-1][1].wait(), timeout=LOAD_TOLERANT_TIMEOUT)
     # 否定判断: 多给认领循环几轮机会, 仍不得有第二个任务开始.
     await asyncio.sleep(0.5)
