@@ -60,6 +60,7 @@ import { MediaDeleteDialog } from "./media-delete-dialog";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { useResettingState } from "@/hooks/use-resetting-state";
 import { extractErrorMessage } from "@/lib/api-error";
+import { notificationColor } from "@/lib/ui-colors";
 import { confirm } from "@/lib/confirm";
 import { assertNever } from "@/lib/exhaustive";
 import { MEDIA_FILE_STATUSES } from "@/lib/exhaustive-maps";
@@ -246,7 +247,9 @@ export function LibraryMediaTable({
   async function handleScrapeAllMatching() {
     const ok = await confirm({
       title: t("batch.scrapeAllTitle"),
-      message: t("batch.scrapeAllDesc", { total }),
+      message: t(statusFilter != null ? "batch.scrapeAllDesc" : "batch.scrapeAllDescAll", {
+        total,
+      }),
       confirmLabel: t("actions.batchScrape"),
       danger: false,
     });
@@ -264,14 +267,14 @@ export function LibraryMediaTable({
       });
       invalidateTaskGroupQueries(queryClient);
       notifications.show({
-        message: t("common:toast.batchScrapeStarted", { count: total }),
-        color: "blue",
+        message: t("batch.scrapeAllStarted"),
+        color: notificationColor("submitted"),
       });
       clear();
     } catch (err) {
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.batchScrapeFailed")),
-        color: "red",
+        color: notificationColor("error"),
       });
     } finally {
       setBatchScraping(false);
