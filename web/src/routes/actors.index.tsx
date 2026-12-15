@@ -362,6 +362,14 @@ function ActorsIndexPage() {
               onRemove={() => applyFilterPatch({ has_image: undefined })}
             />
           )}
+          {/* (fork) 隐藏零作品演员的已选条件 */}
+          {filters.include_filmless && (
+            <BrowseFilterChip
+              color="gray"
+              label={t("actors.filterIncludeFilmless")}
+              onRemove={() => applyFilterPatch({ include_filmless: undefined })}
+            />
+          )}
           {filters.overview_translation != null && (
             <BrowseFilterChip
               color={filters.overview_translation === "failed" ? "red" : "grape"}

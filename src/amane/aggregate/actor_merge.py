@@ -6,11 +6,11 @@
 
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from ..crawlers.models import FilmActor
-from ..enums import ActorGender
+from ..enums import ActorGender, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.name_key import match_key
 
@@ -32,6 +32,63 @@ _SITE_GROUPS = {
     "sougouwiki": "sougouwiki_film",
     "minnano": "minnano_film",
 }
+
+
+OFFICIAL_ACTOR_SITES: frozenset[str] = frozenset(
+    str(site)
+    for site in (
+        SiteName.DMM,
+        SiteName.R18DEV,
+        SiteName.WAYBACK_DMM,
+        SiteName.OFFICIAL,
+        SiteName.WAYBACK_OFFICIAL,
+        SiteName.MGSTAGE,
+        SiteName.PRESTIGE,
+        SiteName.DEEPS,
+        SiteName.GLORYQUEST,
+        SiteName.NAGAE,
+        SiteName.WAAP,
+        SiteName.MOUSOUZOKU,
+        SiteName.AURORA,
+    )
+)
+"""官方来源 (发行方 DMM 与它的镜像 r18dev、片商官网): 它们列了名单时是出演者的依据. 只收爬虫会核对品番的站: deeps / gloryquest / nagae /
+waap / mousouzoku / aurora 核对页面自报的品番, mgstage / prestige 逐档按番号核对; giga 的检索可能退回首条结果、faleno / dahlia 只按番号
+拼出的地址取页面而不核对页面自报的品番, 不算. 聚合 / 索引站 (javbus、javdb、javlibrary、avbase 等)
+抄录 / 收录而来, 不算 (用户 2026-12-15 定)."""
+
+NON_ACTOR_VOTER_SITES = frozenset({"local_nfo"})
+"""官方有名单时, 补入非官方站独有的人不计这些来源的票: 旧 NFO 多半是 MDCx 从 javbus、javdb 抄来的, 不是独立来源."""
+
+
+def live_official_lists(snapshots: Mapping[str, Mapping[str, object]]) -> dict[str, list[str]]:
+    """各站快照 (站键 -> 快照) 里官方来源 (``OFFICIAL_ACTOR_SITES``) 给出的非空演员名单, 与主合并同一口径只取「活」的快照:
+    身份未定 (``held``) / 降级 (``demoted``) / 被排除的、过期的 (``_stale``) 不算 (与 ``_live_web_actor_names`` 一致)."""
+    out: dict[str, list[str]] = {}
+    for key, snapshot in snapshots.items():
+        if (
+            key.split(":", 1)[0] not in OFFICIAL_ACTOR_SITES
+            or not isinstance(snapshot, Mapping)
+            or "_stale" in snapshot
+        ):
+            continue
+        identity = snapshot.get("_identity")
+        if isinstance(identity, Mapping) and identity.get("state") != "released":
+            continue
+        actors = snapshot.get("actors")
+        if isinstance(actors, list):
+            names = _snapshot_actor_names(actors)
+            if names:
+                out[key] = names
+    return out
+
+
+def has_official_list(
+    official_lists: Mapping[str, Sequence[str]], online_names: Sequence[str], same: Callable[[str, str], bool]
+) -> bool:
+    """有官方来源给了「有资格」的名单: ``official_lists`` 是活的官方名单 (``live_official_lists``), 且与 ``online_names`` (合并后的网上名单)
+    至少一人相同 (``same`` 与主合并的 ``eligible`` 同一个比对: 零交集的官方快照当误配, 不算有官方名单)."""
+    return any(names and any(same(n, o) for n in names for o in online_names) for names in official_lists.values())
 
 
 @dataclass(frozen=True)
@@ -164,6 +221,35 @@ class _Context:
     def is_male(self, actor: FilmActor) -> bool:
         return self.genders.of(actor.name) == ActorGender.MALE
 
+    @property
+    def has_official(self) -> bool:
+        """有官方来源 (``OFFICIAL_ACTOR_SITES``) 给了有资格的名单."""
+        return any(
+            key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES and self.eligible(actors) for key, actors in self.sources
+        )
+
+    def groups_listing(self, name: str) -> set[str]:
+        """有资格的来源里列了 ``name`` 的站点组."""
+        person = FilmActor(name=name)
+        return {
+            site_group(key)
+            for key, actors in self.sources
+            if self.eligible(actors) and _find(self.matcher, person, actors) is not None
+        }
+
+    def enough_groups(self, groups: Collection[str]) -> bool:
+        """某个不在当前名单里的人, 被这些站点组列了, 够不够补入: 至少 ``ACTOR_MIN_INDEPENDENT_SOURCES`` 个.
+
+        官方有名单、而列他的组里没有官方组时 (只有聚合站列了他), 旧 NFO 的票不计: 要至少两个非官方、非旧 NFO 的独立站点组."""
+        counted = set(groups)
+        if self.has_official and not any(_is_official_group(g) for g in counted):
+            counted = {g for g in counted if g not in NON_ACTOR_VOTER_SITES}
+        return len(counted) >= ACTOR_MIN_INDEPENDENT_SOURCES
+
+
+def _is_official_group(group: str) -> bool:
+    return group in {site_group(site) for site in OFFICIAL_ACTOR_SITES}
+
 
 def _extend_to_superset(
     ctx: _Context, current: list[FilmActor], source: str, support: dict[str, set[str]]
@@ -186,6 +272,9 @@ def _extend_to_superset(
             # 没出演的人). 只有一个站点组给的人不在这里采用, 交给共演核实 (``find_extra_costars``) 走演员页作品列表等证据.
             backing = ctx.keys_containing([item.name for item in extras], excluding=group)
             if not backing:
+                continue
+            # 官方有名单时, 只有聚合站 (或旧 NFO) 列的人要两个非官方、非旧 NFO 的独立站点组 (REAL-923 的 javbus + 旧 NFO 不够).
+            if not all(ctx.enough_groups(ctx.groups_listing(item.name)) for item in extras):
                 continue
             current.extend(item.model_copy() for item in extras)
             source = key
@@ -292,7 +381,7 @@ def _vote_extras(
 def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, set[str]], warnings: list[str]) -> None:
     """交叉验证步骤 (规则 4): 把被至少两个有资格的站点组独立给出的、当前名单之外的人补进 ``current``."""
     for item, groups, keys in _vote_extras(ctx, current, warnings):
-        if len(groups) >= ACTOR_MIN_INDEPENDENT_SOURCES:
+        if ctx.enough_groups(groups):
             current.append(item.model_copy())
             support.setdefault(item.name, set()).update(keys)
 

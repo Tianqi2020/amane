@@ -119,6 +119,15 @@ def _build_browse_filters(
                 .exists(),
             )
         )
+    if not params.include_filmless:
+        # (fork) 隐藏零作品演员. 演员是一等实体, 零作品的不删除, 只在 include_filmless=false 时不列出 (计数与分页随之一致, 因为总数与分页共用这组条件).
+        # 列表主查询已 outerjoin MetadataActor, 子查询只关联 Actor, 否则会被自动关联掉 FROM.
+        filters.append(
+            select(MetadataActor.metadata_id)
+            .where(col(MetadataActor.actor_id) == col(Actor.id))
+            .correlate(Actor)
+            .exists()
+        )
     if params.has_person is True:
         filters.append(_has_person_expr())
     elif params.has_person is False:
