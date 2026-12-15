@@ -28,6 +28,7 @@ class SiteName(StrEnum):
     AVBASE = "avbase"
     AVSOX = "avsox"
     AVWIKI = "avwiki"
+    AVWIKI_PERFECT = "avwiki_perfect"  # (fork) AV女優パーフェクトWiki: 影片兜底 + 演员来源
     C0930 = "c0930"
     CARIBBEANCOM = "caribbeancom"
     DAHLIA = "dahlia"

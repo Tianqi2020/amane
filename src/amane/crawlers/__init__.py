@@ -21,6 +21,7 @@ from .sites import (
     AvbaseCrawler,
     AvsoxCrawler,
     AvWikiCrawler,
+    AvWikiPerfectFilmCrawler,  # (fork) avwiki_perfect
     C0930Crawler,
     CaribbeanComCrawler,
     DahliaCrawler,
@@ -111,6 +112,7 @@ registry.register(AvWikiCrawler)
 registry.register(SougouWikiFilmCrawler)
 registry.register(MinnanoFilmCrawler)
 registry.register(JavDatabaseCrawler)  # (fork) javdatabase 兜底来源 (追加在末尾)
+registry.register(AvWikiPerfectFilmCrawler)  # (fork) avwiki_perfect 兜底来源 (追加在末尾)
 
 # 演员站在 amane.crawlers.actor 导入时注册.
 
@@ -120,6 +122,7 @@ __all__ = [
     "AiravCrawler",
     "AuroraCrawler",
     "AvWikiCrawler",
+    "AvWikiPerfectFilmCrawler",  # (fork) avwiki_perfect
     "AvbaseActorCrawler",
     "AvbaseCrawler",
     "AvsoxCrawler",

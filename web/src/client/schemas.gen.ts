@@ -1368,7 +1368,8 @@ export const ActorScrapingConfigSchema = {
                     'theporndb',
                     'avbase',
                     'sougouwiki',
-                    'javdatabase'
+                    'javdatabase',
+                    'avwiki_perfect'
                 ]
             },
             type: 'array',
@@ -9358,7 +9359,9 @@ export const HotSettingsSchema = {
                     'runtime'
                 ],
                 rescue_routes: {
-                    amateur: [],
+                    amateur: [
+                        'avwiki_perfect'
+                    ],
                     censored: [
                         'wayback_dmm',
                         'wayback_official',
@@ -9366,7 +9369,8 @@ export const HotSettingsSchema = {
                         'sougouwiki_film',
                         'minnano_film',
                         'avbase',
-                        'javdatabase'
+                        'javdatabase',
+                        'avwiki_perfect'
                     ],
                     chinese: [],
                     fc2: [],
@@ -9510,6 +9514,25 @@ export const HotSettingsSchema = {
                         use_proxy: true
                     },
                     avwiki: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        on_demand: false,
+                        rate_limit: 0.2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: false
+                    },
+                    avwiki_perfect: {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
@@ -10485,7 +10508,8 @@ export const HotSettingsSchema = {
                     'theporndb',
                     'avbase',
                     'sougouwiki',
-                    'javdatabase'
+                    'javdatabase',
+                    'avwiki_perfect'
                 ],
                 image_sites: [
                     'gfriends'
@@ -23859,6 +23883,7 @@ export const ScrapingConfigSchema = {
                         'avbase',
                         'avsox',
                         'avwiki',
+                        'avwiki_perfect',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -23922,6 +23947,7 @@ export const ScrapingConfigSchema = {
                         'avbase',
                         'avsox',
                         'avwiki',
+                        'avwiki_perfect',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -24003,6 +24029,7 @@ export const ScrapingConfigSchema = {
                         'avbase',
                         'avsox',
                         'avwiki',
+                        'avwiki_perfect',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -24072,6 +24099,7 @@ export const ScrapingConfigSchema = {
                         'avbase',
                         'avsox',
                         'avwiki',
+                        'avwiki_perfect',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -24135,6 +24163,7 @@ export const ScrapingConfigSchema = {
                         'avbase',
                         'avsox',
                         'avwiki',
+                        'avwiki_perfect',
                         'c0930',
                         'caribbeancom',
                         'dahlia',
@@ -26377,6 +26406,7 @@ export const SiteNameSchema = {
         'avbase',
         'avsox',
         'avwiki',
+        'avwiki_perfect',
         'c0930',
         'caribbeancom',
         'dahlia',

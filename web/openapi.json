@@ -14441,7 +14441,8 @@
                 "theporndb",
                 "avbase",
                 "sougouwiki",
-                "javdatabase"
+                "javdatabase",
+                "avwiki_perfect"
               ]
             },
             "type": "array",
@@ -22225,7 +22226,9 @@
                 "runtime"
               ],
               "rescue_routes": {
-                "amateur": [],
+                "amateur": [
+                  "avwiki_perfect"
+                ],
                 "censored": [
                   "wayback_dmm",
                   "wayback_official",
@@ -22233,7 +22236,8 @@
                   "sougouwiki_film",
                   "minnano_film",
                   "avbase",
-                  "javdatabase"
+                  "javdatabase",
+                  "avwiki_perfect"
                 ],
                 "chinese": [],
                 "fc2": [],
@@ -22377,6 +22381,25 @@
                   "use_proxy": true
                 },
                 "avwiki": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "cookie_expires": {},
+                  "extra_number_prefixes": [],
+                  "fallback_route": true,
+                  "jitter_seconds": 0.0,
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "on_demand": false,
+                  "rate_limit": 0.2,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": false
+                },
+                "avwiki_perfect": {
                   "browser_backend": [],
                   "cookie": {},
                   "cookie_expires": {},
@@ -23352,7 +23375,8 @@
                 "theporndb",
                 "avbase",
                 "sougouwiki",
-                "javdatabase"
+                "javdatabase",
+                "avwiki_perfect"
               ],
               "image_sites": [
                 "gfriends"
@@ -36459,6 +36483,7 @@
                   "avbase",
                   "avsox",
                   "avwiki",
+                  "avwiki_perfect",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
@@ -36522,6 +36547,7 @@
                   "avbase",
                   "avsox",
                   "avwiki",
+                  "avwiki_perfect",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
@@ -36603,6 +36629,7 @@
                   "avbase",
                   "avsox",
                   "avwiki",
+                  "avwiki_perfect",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
@@ -36672,6 +36699,7 @@
                   "avbase",
                   "avsox",
                   "avwiki",
+                  "avwiki_perfect",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
@@ -36735,6 +36763,7 @@
                   "avbase",
                   "avsox",
                   "avwiki",
+                  "avwiki_perfect",
                   "c0930",
                   "caribbeancom",
                   "dahlia",
@@ -38930,6 +38959,7 @@
           "avbase",
           "avsox",
           "avwiki",
+          "avwiki_perfect",
           "c0930",
           "caribbeancom",
           "dahlia",
