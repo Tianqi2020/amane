@@ -1,10 +1,7 @@
-import { Button, Stack } from "@mantine/core";
-import { IconWorldSearch } from "@tabler/icons-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { Stack } from "@mantine/core";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { browserBackendsQueryKey } from "@/client/@tanstack/react-query.gen";
 import { PageHeader } from "@/components/common/page-header";
 import { BrowserBackendPanel } from "@/components/network-check/browser-backend-panel";
 import { NetworkCheckPanel } from "@/components/network-check/network-check-panel";
@@ -22,7 +19,6 @@ export const Route = createFileRoute("/network")({
  */
 function NetworkCheckPage() {
   const { t } = useTranslation("networkCheck");
-  const queryClient = useQueryClient();
   const { report, checking, retryingSourceId, failed, check, retry } = useNetworkCheck();
   // 全量检测与行内重试共用同一个 mutation: 任一在途时就禁止发起第二个请求, 否则行状态会与实际请求错位.
   const busy = checking || retryingSourceId != null;
@@ -40,24 +36,7 @@ function NetworkCheckPage() {
   return (
     <Stack gap="lg">
       {/* (fork) 界面统一: 标题区用 PageHeader, 去掉限宽. */}
-      <PageHeader
-        title={t("title")}
-        actions={
-          // (fork) 来源可访问性与浏览器后端是两个检测对象; 页头这个一次全跑, 各区块的按钮只重跑自己的对象.
-          <Button
-            size="sm"
-            variant="default"
-            leftSection={<IconWorldSearch size={16} />}
-            disabled={busy}
-            onClick={() => {
-              check();
-              void queryClient.invalidateQueries({ queryKey: browserBackendsQueryKey() });
-            }}
-          >
-            {t("rerunAll")}
-          </Button>
-        }
-      />
+      <PageHeader title={t("title")} />
 
       <BrowserBackendPanel />
 
