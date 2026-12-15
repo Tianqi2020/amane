@@ -21,3 +21,9 @@ class LoginForm:
     """「记住我」复选框; 没有则不勾."""
     submit_selector: str | None = None
     """登录按钮; 没有则只填写不点击 (由用户自己点)."""
+    success_cookie_names: tuple[str, ...] = ()
+    """登录成功后站点一定会设的 cookie (如 javlibrary 的 ``userid`` / ``session``).
+
+    声明了就只以「页面已离开登录页且这些 cookie 都在」判成功, 不看页面标记 (javlibrary 每页脚本里同时写着登入、登出两种链接,
+    按 cookie 决定显示哪个, 源码里的标记永远都在). 打开窗口时先清掉浏览器里这几个旧 cookie, 免得过期残留被当成已登录.
+    """

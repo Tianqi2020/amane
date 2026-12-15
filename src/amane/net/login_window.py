@@ -298,6 +298,8 @@ class LoginWindowManager:
         on_success: OnSuccess,
     ) -> tuple[str, ...]:
         page = context.pages[0] if context.pages else await context.new_page()
+        if form.success_cookie_names:
+            await _clear_cookies(context, form.success_cookie_names)
         await page.goto(login_url, wait_until="domcontentloaded", timeout=self._form_wait * 1000)
 
         submitted = False
@@ -346,6 +348,12 @@ class LoginWindowManager:
         取页时页面可能正在跳转, 出错就当还没登录, 下一轮再看.
         """
         try:
+            if form.success_cookie_names:
+                # 站点声明了登录 cookie: 只认 cookie, 不看页面标记 (标记可能出现在未登录页面的脚本里).
+                if urlparse(page.url).path == urlparse(form.path).path:
+                    return False
+                present = {item.get("name") for item in await context.cookies()}
+                return all(name in present for name in form.success_cookie_names)
             html = await page.content()
             if detect_login_state(html, probe)[0] is LoginState.LOGGED_IN:
                 return True
@@ -355,6 +363,15 @@ class LoginWindowManager:
         except Exception:
             return False
         return False
+
+
+async def _clear_cookies(context: Any, names: tuple[str, ...]) -> None:
+    """清掉持久配置里这几个登录 cookie (每次点「登录」都重新登录, 不让旧会话的残留冒充成功)."""
+    for name in names:
+        try:
+            await context.clear_cookies(name=name)
+        except Exception as exc:  # 旧版 Playwright 不支持按名清: 退回只靠「离开登录页」判定
+            logger.debug("login window could not clear cookie", cookie=name, error=type(exc).__name__)
 
 
 def _first_line(exc: BaseException) -> str:
