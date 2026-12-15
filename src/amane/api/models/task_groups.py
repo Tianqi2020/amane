@@ -92,7 +92,7 @@ class TaskGroupClearGroup(BaseModel):
     skipped_other_group_descendants: int = 0
     """后续任务都已完成但在组外 (如被别的组共享), 为保住链根而留下; 不算失败."""
     skipped_retained: int = 0
-    """刮削类任务暂时保留 (迁移要用它的各站结果补抓取时间), 批量清除时留下."""
+    """刮削类任务暂时保留 (补全来源库还没做过时, 要用它的各站结果补抓取时间), 批量清除时留下."""
     removed: bool = False
     """组空了, 组行也删了."""
 

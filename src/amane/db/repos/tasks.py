@@ -248,6 +248,25 @@ def _exclusive_value(payload: dict[str, object], field: str) -> int | None:
     return raw
 
 
+async def scrape_retention_active(session: AsyncSession) -> bool:
+    """批量清除时是否还要保留刮削类任务记录 (``RETAINED_TASK_TYPES``).
+
+    保留的理由是「补全来源库」(``SOURCES_BACKFILL``) 要用这些记录的各站结果补抓取时间; 库里已有一条 DONE 的回填任务
+    就说明补全做过了, 不再保留. 调用方在自己的事务 / 会话里判定.
+    """
+    row = await session.exec(
+        select(col(Task.id))
+        .where(col(Task.type) == TaskType.SOURCES_BACKFILL, col(Task.status) == TaskStatus.DONE)
+        .limit(1)
+    )
+    return row.first() is None
+
+
+def done_backfill_clause() -> ColumnElement[bool]:
+    """DONE 的 ``SOURCES_BACKFILL`` 任务: 它的记录是「补全做过了」的依据, 批量清除一律不删 (点名删除不受影响)."""
+    return and_(col(Task.type) == TaskType.SOURCES_BACKFILL, col(Task.status) == TaskStatus.DONE)
+
+
 class _PendingTask(NamedTuple):
     """一条待入队任务. ``root_task_id`` 是所属链根, 裸任务为空; ``group_id`` 是所属请求分组."""
 
@@ -1281,6 +1300,11 @@ class TasksRepoMixin(RepositoryMixinBase):
             if n_pending or n_failed:
                 out[start] = (n_pending, n_failed)
         return out
+
+    async def scrape_retention_active(self) -> bool:
+        """见模块级 ``scrape_retention_active``: 还没有 DONE 的补全来源库任务时, 批量清除要保留刮削类记录."""
+        async with self._session() as session:
+            return await scrape_retention_active(session)
 
     async def find_tasks(
         self,

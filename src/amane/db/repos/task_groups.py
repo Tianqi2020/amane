@@ -35,7 +35,12 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
-from .tasks import _ids_with_external_descendants, translation_failed_clause
+from .tasks import (
+    _ids_with_external_descendants,
+    done_backfill_clause,
+    scrape_retention_active,
+    translation_failed_clause,
+)
 
 _ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 _TERMINAL = (TaskStatus.DONE, TaskStatus.FAILED)
@@ -139,7 +144,7 @@ class GroupClearOutcome:
     kept_status: int = 0
     """状态不可清而留下的任务: 排队 / 运行中, 以及 (未勾含失败时) 失败的."""
     kept_retained: int = 0
-    """本可清除、但属于刮削类 (``RETAINED_TASK_TYPES``) 而留下的任务."""
+    """本可清除、但属于刮削类 (``RETAINED_TASK_TYPES``) 且补全来源库还没成功做过而留下的任务."""
     remaining: int = 0
     """清完后组里还剩的任务数; 0 才删组行."""
 
@@ -473,10 +478,14 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             status_where = or_(clearable, failed_clause)
         else:
             status_where = or_(clearable, and_(failed_clause, col(Task.error) == TASK_CANCEL_ERROR))
-        # 刮削类任务的记录暂时保留 (迁移要用各站 outcomes 补抓取时间): 批量清除不碰.
-        candidates_where = and_(status_where, col(Task.type).not_in(list(RETAINED_TASK_TYPES)))
         async with self._write_session() as session:
             await acquire_write_lock(session)
+            # 刮削类任务的记录在「补全来源库」还没成功做过时保留 (补全要用各站 outcomes 补抓取时间); 判定在本事务里做.
+            # DONE 的回填任务本身是「做过了」的依据, 批量清除一律不删 (落在 kept_status).
+            retained_types = list(RETAINED_TASK_TYPES) if await scrape_retention_active(session) else []
+            candidates_where = and_(status_where, not_(done_backfill_clause()))
+            if retained_types:
+                candidates_where = and_(candidates_where, col(Task.type).not_in(retained_types))
             group = await session.get(TaskGroup, group_id)
             if group is not None:
                 outcome.kind = group.kind
@@ -488,20 +497,21 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 if i is not None
             ]
             total = (await session.exec(select(count()).select_from(Task).where(col(Task.group_id) == group_id))).one()
-            outcome.kept_retained = int(
-                (
-                    await session.exec(
-                        select(count())
-                        .select_from(Task)
-                        .where(
-                            col(Task.group_id) == group_id,
-                            status_where,
-                            col(Task.type).in_(list(RETAINED_TASK_TYPES)),
+            if retained_types:
+                outcome.kept_retained = int(
+                    (
+                        await session.exec(
+                            select(count())
+                            .select_from(Task)
+                            .where(
+                                col(Task.group_id) == group_id,
+                                status_where,
+                                col(Task.type).in_(retained_types),
+                            )
                         )
-                    )
-                ).one()
-                or 0
-            )
+                    ).one()
+                    or 0
+                )
             outcome.kept_status = int(total or 0) - len(cand_ids) - outcome.kept_retained
             protected = await _ids_with_external_descendants(session, cand_ids)
             deletable = [i for i in cand_ids if i not in protected]

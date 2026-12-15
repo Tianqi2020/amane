@@ -114,10 +114,14 @@ async def _apply_found(
     eligible = [task for task in found if task.status in allowed]
     retained = 0
     if action == TaskBatchAction.DELETE and retain_scrapes:
-        # 刮削类任务记录暂时保留 (迁移要用各站结果补抓取时间): 按筛选批量清除不碰, 点名删除不受影响.
-        kept = [task for task in eligible if task.type in RETAINED_TASK_TYPES]
-        retained = len(kept)
-        eligible = [task for task in eligible if task.type not in RETAINED_TASK_TYPES]
+        # 按筛选批量清除: DONE 的补全来源库任务记录本身一律留下 (它是「补全做过了」的依据, 算进 skipped_status);
+        # 刮削类任务记录在补全还没成功做过时才保留 (补全要用各站结果补抓取时间), 做过后照常清. 点名删除不受影响.
+        eligible = [
+            task for task in eligible if not (task.type == TaskType.SOURCES_BACKFILL and task.status == TaskStatus.DONE)
+        ]
+        if await repo.scrape_retention_active():
+            retained = sum(1 for task in eligible if task.type in RETAINED_TASK_TYPES)
+            eligible = [task for task in eligible if task.type not in RETAINED_TASK_TYPES]
     skipped = len(found) - len(eligible) - retained
 
     if action == TaskBatchAction.CANCEL:

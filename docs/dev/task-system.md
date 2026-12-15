@@ -57,6 +57,7 @@ ORGANIZE 只读取范围内的 `MediaFile` 行: 缺省为该库全部索引, 显
 - **链聚合**: `tasks.root_task_id` 记录链根 (根指向自己), 一棵链一次 `list_tasks_by_root` 取回. 任务列表默认只显示链根, `child_count` / `child_status` 是直接后继的数量与状态分布, 折叠节点据此显示. `pending_descendants` 是仍排队 / 运行中的后裔数 (含多层, 菱形多父只算一次), 只对已完成 / 失败的任务按页批量计算 (`pending_descendant_counts`, 按层取边, 无逐任务查询), 其余为 0; 大于 0 的任务会被「清除」跳过 (后继还在排队, 删掉链根会让它们在列表里消失), 界面显示为「已完成, 后续排队 N」. `failed_descendants` 是失败的后裔数 (同批计算, 同一次遍历); 后续没有排队但有失败的任务, 单独「清除已完成」同样会被跳过 (失败子任务不在本次删除集合内), 界面显示「已完成, 后续失败 N」 (排队优先).
 - **筛选与 roots_only 正交**: `GET /tasks` 带 status / type 筛选时在 SQL 中匹配**全部**任务 (含子任务), 再 `DISTINCT COALESCE(root_task_id, id)` 还原链根行, 因此「父已 DONE、子排队中」时仍能看到父根行. 裸任务 (root 为空) 按自身 id 精确匹配.
 - **删除保护**: 待删集合里存在**不在该集合内的后裔**的节点跳过; 「清除已完成」遇到父 DONE、子有成有败时保留父节点作为链根.
+- **刮削记录保留**: 批量清除 (按筛选 `POST /tasks/batch` 与按请求组 `POST /task-groups/clear`) 在库里没有 DONE 的 `SOURCES_BACKFILL` 任务时保留 `RETAINED_TASK_TYPES` (SCRAPE / ACTOR_SCRAPE) 的记录, 计入 `skipped_retained` 并带 `note`, 因为补全来源库要用它们的各站 outcomes 补抓取时间; 有 DONE 的回填任务后不再保留, 照常可清. 判定是 `db/repos/tasks.py::scrape_retention_active` (在各自事务里查). DONE 的 `SOURCES_BACKFILL` 记录本身是「补全做过了」的依据, 批量清除一律不删 (算进状态不可清 / 跳过, 不计 `skipped_retained`). 点名删除单个任务 (`task_ids`) 不受上述任何一条限制.
 - **重试为独立再次运行**: `retry_tasks` 克隆为**无根裸任务**, 不继承原任务链归属, 完成后自成新链.
 - **树视图 API**: `GET /tasks/{id}/children` 返回直接子任务 (含出边 `link_key`); `GET /tasks?root_task_id=` 取整链. 批量操作须同时失效列表与 children (见 [frontend.md](frontend.md)).
 - 静态 continuation / on_failure / 多父 join 尚未实现, 见 `docs/roadmap.md`.
