@@ -45,7 +45,7 @@ class SiteName(StrEnum):
     H0930 = "h0930"
     H4610 = "h4610"
     HEYZO = "heyzo"
-    HMV = "hmv"
+    HMV = "hmv"  # (fork) HMV 来源
     IQQTV = "iqqtv"
     JAV321 = "jav321"
     JAVBUS = "javbus"

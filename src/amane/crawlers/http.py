@@ -665,7 +665,7 @@ class HttpClient:
                 cookies=self._merge_cookies(url, cookies),
                 timeout=timeout,
                 proxy=self._browser_proxy,
-                scope=self._scope(url),
+                scope=self._scope(url),  # (fork) JavLibrary 状态同步: 带 cookie 的直连 POST 按站点范围复用 clearance
             )
         # 空正文不判 (写接口成功时可能就是空应答); 有正文先过一遍拦截页判定 (挑战页 / 封禁 / 登录页等).
         reason = classify_block(result.body) if result.body else None

@@ -31,7 +31,14 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from ..aggregate.actor_merge import ActorEntity, costar_matcher, costar_pieces, has_official_list, site_group
+from ..aggregate.actor_merge import (
+    OFFICIAL_ACTOR_SITES,
+    ActorEntity,
+    costar_matcher,
+    costar_pieces,
+    has_official_list,
+    site_group,
+)
 from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
 from ..aggregate.rescue import CostarReason, CostarStatus
 from ..aggregate.unmask import has_word_mask
@@ -389,6 +396,7 @@ async def screen_legacy_actors(
     written_lists: Mapping[str, Sequence[str]] | None = None,
     force: bool = False,
     adopted: Collection[str] = (),
+    official_lists: Mapping[str, Sequence[str]] | None = None,
 ) -> LegacyActorScreen:
     """旧 NFO 名单进比对前先筛 (见模块说明). ``site_lists`` 是各站快照里的演员名单 (站键 -> 名字).
 
@@ -396,16 +404,26 @@ async def screen_legacy_actors(
     (含兜底站没被采用的快照: 谁写过这个名字与那个站有没有被采用无关), 没给用 ``site_lists``.
     ``force`` 关掉「旧 NFO 的人与网上名单一个都对不上就不筛」: 大模型已经把两边并起来 (``UNION``) 时, 并进来的人必须过筛.
     ``adopted`` 是用户在共演待审里采纳过的名字: 人工已经定了要他, 不转待审、不去掉 (也不因此改变「对不上就不筛」的判断).
+    ``official_lists`` 是活的官方来源名单 (``actor_merge.live_official_lists``: 不含身份未定 / 降级 / 过期的快照), 用来选策略 (有官方名单才去掉,
+    见 ``LEGACY_ONLY_ACTOR_POLICY_OFFICIAL``); 没给时退回 ``written`` 里官方站的名单.
     """
     names = [n for n in nfo_names if n.strip()]
     if not names:
         return LegacyActorScreen(kept=[])
     original = list(names)
     written = written_lists if written_lists is not None else site_lists
-    policy = policy or (LEGACY_ONLY_ACTOR_POLICY_OFFICIAL if has_official_list(written) else LEGACY_ONLY_ACTOR_POLICY)
     if not online_names or not any(written.values()):
         return LegacyActorScreen(kept=names, original=original, no_site_list=True)
     matcher = await _identity_matcher(ctx, names, online_names, written)
+    if policy is None:
+        # 有官方名单 (活的、与合并名单有交集, 与主合并的 ``eligible`` 同一口径) 才去掉; 否则转待审.
+        officials = (
+            official_lists
+            if official_lists is not None
+            else {k: v for k, v in written.items() if k.split(":", 1)[0] in OFFICIAL_ACTOR_SITES}
+        )
+        official = has_official_list(officials, online_names, matcher.same)
+        policy = LEGACY_ONLY_ACTOR_POLICY_OFFICIAL if official else LEGACY_ONLY_ACTOR_POLICY
 
     def same_as_any(name: str, others: Sequence[str]) -> bool:
         return any(matcher.same(name, other) for other in others)
@@ -525,6 +543,7 @@ async def tidy_actor_decision(
     written_lists: Mapping[str, Sequence[str]] | None = None,
     policy: LegacyActorPolicy | None = None,
     adopted: Collection[str] = (),
+    official_lists: Mapping[str, Sequence[str]] | None = None,
 ) -> ActorTidy:
     """演员冲突定了裁决之后、取值之前, 最终名单再过一道关 (大模型、规则、兜底规则判的是什么都一样):
 
@@ -590,6 +609,7 @@ async def tidy_actor_decision(
                 policy=policy,
                 written_lists=written_lists,
                 force=True,
+                official_lists=official_lists,
             )
             if forced.unsupported:
                 screen = dataclasses.replace(forced, original=list(nfo))
