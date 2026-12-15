@@ -1,10 +1,11 @@
 """孤儿分类实体: 没有任何影片引用、且用户没动过的标签 / 演员 / 导演 / 制作商 / 发行商 / 系列.
 
-只在维护接口里使用 (``api/routes/maintenance.py``); 查找与删除共用同一套判定, 删除在写事务内重新判定一遍.
+维护接口 (``api/routes/maintenance.py``) 按整类查找与删除; 影片写入后 ``prune_dropped_facets`` 只看这部片刚换掉的名字
+(重刮把系列名从打码写法换成完整写法等, 旧实体随之没了影片), 两处共用同一套判定, 删除都在写事务内判定.
 用户标签 (``UserTag``) 是用户自建的, 不在范围内.
 """
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -112,17 +113,37 @@ def _json_nonempty(column: Any) -> ColumnElement[bool]:
     return and_(func.json_type(column).in_(("object", "array")), exists(select(literal(1)).select_from(items)))
 
 
-async def _referenced_names(session: AsyncSession, kinds: Iterable[FacetKind]) -> dict[FacetKind, set[str]]:
-    """影片真值列里出现的名字, 每种一次 ``DISTINCT`` 查询 (列表列用 ``json_each``, 列名取自固定表)."""
+async def _referenced_names(
+    session: AsyncSession, kinds: Iterable[FacetKind], only: Mapping[FacetKind, Collection[str]] | None = None
+) -> dict[FacetKind, set[str]]:
+    """影片真值列里出现的名字, 每种一次 ``DISTINCT`` 查询 (列表列用 ``json_each``, 列名取自固定表).
+
+    ``only`` 给出时只查这些名字 (影片写入后的局部清理: 不把整列的名字读回来)."""
     conn = await session.connection()
     names: dict[FacetKind, set[str]] = {}
     for kind in kinds:
+        wanted = None if only is None else sorted(set(only.get(kind, ())))
+        if wanted is not None and not wanted:
+            names[kind] = set()
+            continue
+        rows: list[Any] = []
         if kind in _LIST_COLUMN:
             sql = f"SELECT DISTINCT j.value FROM metadata AS m, json_each(m.{_LIST_COLUMN[kind]}) AS j"
-            rows = (await conn.execute(text(sql))).scalars().all()
+            if wanted is None:
+                rows = list((await conn.execute(text(sql))).scalars().all())
+            else:
+                for chunk in chunks(wanted):
+                    marks = ", ".join(f":n{i}" for i in range(len(chunk)))
+                    params = {f"n{i}": name for i, name in enumerate(chunk)}
+                    rows += (await conn.execute(text(f"{sql} WHERE j.value IN ({marks})"), params)).scalars().all()
         else:
             column = _SCALAR_COLUMN[kind]
-            rows = (await conn.execute(select(column).where(column.is_not(None)).distinct())).scalars().all()
+            stmt = select(column).where(column.is_not(None)).distinct()
+            if wanted is None:
+                rows = list((await conn.execute(stmt)).scalars().all())
+            else:
+                for chunk in chunks(wanted):
+                    rows += (await conn.execute(stmt.where(column.in_(chunk)))).scalars().all()
         names[kind] = {name for name in rows if isinstance(name, str) and name}
     return names
 
@@ -209,8 +230,10 @@ def _candidate_query(kind: FacetKind) -> Any:
     return stmt.order_by(model.id)
 
 
-async def scan_orphans(session: AsyncSession, kinds: Iterable[FacetKind]) -> list[OrphanKindScan]:
-    """按 ``ORPHAN_KINDS`` 顺序返回所请求种类的扫描结果.
+async def scan_orphans(
+    session: AsyncSession, kinds: Iterable[FacetKind], only: Mapping[FacetKind, Collection[str]] | None = None
+) -> list[OrphanKindScan]:
+    """按 ``ORPHAN_KINDS`` 顺序返回所请求种类的扫描结果. ``only`` 给出时只判定这些名字的实体 (其余种类照常按 ``kinds``).
 
     「被影片引用」= 关联表有行 (SQL ``NOT EXISTS``), 或名字出现在任一影片的真值列里 (演员的别名也算); 二者有一即保留.
     「用户动过」(任一成立即保留, 拿不准一律算动过):
@@ -224,7 +247,7 @@ async def scan_orphans(session: AsyncSession, kinds: Iterable[FacetKind]) -> lis
     """
     wanted_set = set(kinds)
     wanted = [kind for kind in ORPHAN_KINDS if kind in wanted_set]
-    referenced = await _referenced_names(session, wanted)
+    referenced = await _referenced_names(session, wanted, only)
     rule_names, review_names = await _rule_and_review_names(session, wanted_set)
     pushed = await _pushed_actor_ids(session) if FacetKind.ACTOR in wanted_set else set()
     conn = await session.connection()
@@ -232,7 +255,14 @@ async def scan_orphans(session: AsyncSession, kinds: Iterable[FacetKind]) -> lis
     for kind in wanted:
         scan = OrphanKindScan(kind=kind)
         results.append(scan)
-        rows = [row for row in (await conn.execute(_candidate_query(kind))).all() if row.name not in referenced[kind]]
+        stmt = _candidate_query(kind)
+        if only is not None:
+            names_only = sorted(set(only.get(kind, ())))
+            if not names_only:
+                continue
+            entity: Any = _ENTITY[kind]
+            stmt = stmt.where(entity.name.in_(names_only))
+        rows = [row for row in (await conn.execute(stmt)).all() if row.name not in referenced[kind]]
         alias_names: dict[int, list[str]] = {}
         if kind is FacetKind.ACTOR:
             for chunk in chunks([row.id for row in rows if row.has_alias]):
@@ -276,6 +306,63 @@ async def scan_orphans(session: AsyncSession, kinds: Iterable[FacetKind]) -> lis
     return results
 
 
+async def _delete_scanned(session: AsyncSession, scans: Iterable[OrphanKindScan]) -> None:
+    """删掉扫描结果里的孤儿, 连同附属行 (演员的别名 / 标记 / 用户标签, 系列的清单关联)."""
+    for scan in scans:
+        ids = [item.id for item in scan.items]
+        model = _ENTITY[scan.kind]
+        for chunk in chunks(ids):
+            if scan.kind is FacetKind.ACTOR:
+                await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id).in_(chunk)))
+                await session.exec(
+                    sqla_delete(ActorPerformerFlag).where(col(ActorPerformerFlag.actor_id).in_(chunk))
+                )  # (fork)
+                await session.exec(sqla_delete(ActorUserTag).where(col(ActorUserTag.actor_id).in_(chunk)))
+            elif scan.kind is FacetKind.SERIES:
+                await session.exec(sqla_delete(SeriesCatalogLink).where(col(SeriesCatalogLink.series_id).in_(chunk)))
+            await session.exec(sqla_delete(model).where(col(model.id).in_(chunk)))
+
+
+DROPPED_FACET_KINDS: Final[tuple[FacetKind, ...]] = (
+    FacetKind.TAG,
+    FacetKind.STUDIO,
+    FacetKind.PUBLISHER,
+    FacetKind.SERIES,
+)
+"""影片写入后会顺手清掉旧名字的种类. 演员与导演是一等实体, 没有影片时不自动删 (``docs/dev/data-model.md``), 留给维护接口."""
+
+
+def film_facet_names(meta: Metadata) -> dict[FacetKind, set[str]]:
+    """一部影片真值列里各类分类的名字 (``DROPPED_FACET_KINDS``), 写入前取一份, 写入后与新值比出换掉的名字."""
+    return {
+        FacetKind.TAG: {n for n in meta.tags or [] if n},
+        FacetKind.STUDIO: {meta.studio} if meta.studio else set(),
+        FacetKind.PUBLISHER: {meta.publisher} if meta.publisher else set(),
+        FacetKind.SERIES: {meta.series} if meta.series else set(),
+    }
+
+
+async def prune_dropped_facets(
+    session: AsyncSession, before: Mapping[FacetKind, Collection[str]], meta: Metadata
+) -> dict[FacetKind, list[str]]:
+    """这部片写入前有、写入后没有的名字里, 已经没有任何影片在用、用户也没动过的实体删掉 (判定同 ``scan_orphans``).
+
+    在调用方的写事务里做, 不提交; 返回删掉的名字. 重刮把打码写法换成完整写法、片商改了写法等, 旧实体不会再留成空壳
+    (12-15: 「レ●プ」写法的系列在影片改挂「レイプ」后一直留在系列列表里, 影片数 0)."""
+    after = film_facet_names(meta)
+    dropped = {
+        kind: set(before.get(kind, ())) - after.get(kind, set())
+        for kind in DROPPED_FACET_KINDS
+        if set(before.get(kind, ())) - after.get(kind, set())
+    }
+    if not dropped:
+        return {}
+    await session.flush()
+    scans = await scan_orphans(session, dropped.keys(), only=dropped)
+    await _delete_scanned(session, scans)
+    return {scan.kind: [item.name for item in scan.items] for scan in scans if scan.items}
+
+
 async def _active_task_exists(session: AsyncSession) -> bool:
     conn = await session.connection()
     stmt = select(literal(1)).where(col(Task.status).in_([TaskStatus.QUEUED, TaskStatus.RUNNING])).limit(1)
@@ -304,20 +391,6 @@ class OrphansRepoMixin(RepositoryMixinBase):
             if await _active_task_exists(session):
                 raise OrphanCleanupBusy
             scans = await scan_orphans(session, kinds)
-            for scan in scans:
-                ids = [item.id for item in scan.items]
-                model = _ENTITY[scan.kind]
-                for chunk in chunks(ids):
-                    if scan.kind is FacetKind.ACTOR:
-                        await session.exec(sqla_delete(ActorAlias).where(col(ActorAlias.actor_id).in_(chunk)))
-                        await session.exec(
-                            sqla_delete(ActorPerformerFlag).where(col(ActorPerformerFlag.actor_id).in_(chunk))
-                        )  # (fork)
-                        await session.exec(sqla_delete(ActorUserTag).where(col(ActorUserTag.actor_id).in_(chunk)))
-                    elif scan.kind is FacetKind.SERIES:
-                        await session.exec(
-                            sqla_delete(SeriesCatalogLink).where(col(SeriesCatalogLink.series_id).in_(chunk))
-                        )
-                    await session.exec(sqla_delete(model).where(col(model.id).in_(chunk)))
+            await _delete_scanned(session, scans)
             await session.commit()
         return scans
