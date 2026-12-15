@@ -85,6 +85,7 @@ import {
   UNORDERED_SORT_FIELDS,
 } from "@/lib/media/browse";
 import { metaListDefaults } from "@/lib/nav-defaults";
+import { toneColor } from "@/lib/ui-colors";
 import { useUIStore } from "@/stores/ui";
 import classes from "./meta.module.css";
 
@@ -873,7 +874,7 @@ function MetaIndexPage() {
           )}
           {plotTranslation !== null && (
             <BrowseFilterChip
-              color="cyan"
+              color={toneColor("progress")}
               label={`${t("search.plotTranslation")}: ${t(`search.plotTranslations.${plotTranslation}`)}`}
               onRemove={() => setPlotTranslationFilter(null)}
             />
