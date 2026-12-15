@@ -331,6 +331,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "actor_scraping.download_images": (f"{_ACTOR_SCRAPE}::test_download_images_switch_decides_avatar_download",),
     "actor_scraping.auto_push": (f"{_ACTOR_SCRAPE}::test_auto_push_switch_decides_push_followup",),
+    "actor_scraping.withdraw_untrusted": (
+        "tests/handlers/test_actor_withdraw.py::test_scrape_withdraws_held_site_data_and_can_revert",
+    ),
     # --- 网络 ---
     "network.proxy": (f"{_BEHAVIOR_NEW}::test_network_proxy_reaches_requests",),
     "network.timeout": (f"{_BEHAVIOR_NEW}::test_network_timeout_reaches_requests",),

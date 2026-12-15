@@ -2092,6 +2092,10 @@
       "auto_push": {
         "label": "Auto-push",
         "description": "Push each actor to the media server after a successful scrape"
+      },
+      "withdraw_untrusted": {
+        "label": "Withdraw data from untrusted sites",
+        "description": "When a site is judged not to be this actor, undo what it wrote earlier (aliases moved out, fields rolled back or cleared); originals are kept in the corrections log and can be restored; locked items are untouched"
       }
     },
     "plugins": {

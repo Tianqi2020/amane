@@ -53,6 +53,7 @@ from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
 from .actor_stage_name import StageNameUpdater
+from .actor_withdraw import untrusted_sites_of, withdraw_untrusted  # (fork)
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
@@ -424,6 +425,19 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await self._save_field_reviews(
             payload.actor_id, actor, resolution, {site: meta.fetched_at for site, meta in by_site.items() if meta}
         )
+        if cfg.withdraw_untrusted:  # (fork) 不可信站点此前写进库里的别名与字段回撤 (可经 actor_corrections 还原)
+            plan = await withdraw_untrusted(
+                self._repo,
+                saved,
+                untrusted=untrusted_sites_of(resolution, verdicts),
+                snapshots={**stored, **{site: meta for site, meta in by_site.items() if meta is not None}},
+                kept=resolution.kept,
+                order=[str(s) for s in profile_sites],
+            )
+            if plan:
+                rec.update_summary(
+                    withdrawn_aliases=[a.name for a in plan.aliases], withdrawn_fields=[f.field for f in plan.fields]
+                )
         pushed_actor_id = await self._apply_stage_name(payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI))
         await self.report_progress(progress_total, progress_total, "saved")
 

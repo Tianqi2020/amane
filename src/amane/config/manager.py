@@ -2395,6 +2395,15 @@ class ActorScrapingConfig(SettingsModel):
     auto_push: bool = Field(default=False, description="演员刮削成功后自动将该演员推送到媒体服务器")
     """媒体服务器未配置时静默跳过."""
 
+    withdraw_untrusted: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "演员刮削时某个站被判身份不可信 (没有作品证据且页面主名无佐证 / 疑似错人 / 同名异人) 后, "
+            "把这个站此前写进演员档案的别名与字段 (生日、身材、简介等) 撤回: 别名移出, 字段回退到可信来源或清空; "
+            "原值记在纠正记录里可还原, 锁定的字段与别名不动. 关闭则只是本次不采用, 旧值留着"
+        ),
+    )
+
     gfriends_repo: str = Field(
         default="https://github.com/gfriends/gfriends",
         description="gFriends GitHub 仓库 URL",
