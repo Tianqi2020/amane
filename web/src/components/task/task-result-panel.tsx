@@ -58,17 +58,17 @@ export function TaskResultPanel({ result, headline, failed }: TaskResultPanelPro
   );
 }
 
-/** 结果成员 → 面板分支: 新增成员时 `assertNever` 处编译报错. */
-/** 演员排队期间被合并或删除时的「已跳过」说明 (Q202). */
-function ActorScrapeSkipped({ reason }: { reason: string }) {
+/** 演员排队期间被合并或删除时的「已跳过」说明 (Q202); 文案走 i18n, 不直接显示后端的中文原因. */
+function ActorScrapeSkipped({ actorId }: { actorId: number }) {
   const { t } = useTranslation("tasks");
   return (
     <Text size="sm" c="dimmed">
-      {t("result.actorScrapeSkipped", { value: reason })}
+      {t("result.actorScrapeSkipped", { id: actorId })}
     </Text>
   );
 }
 
+/** 结果成员 → 面板分支: 新增成员时 `assertNever` 处编译报错. */
 function resultBranch(result: TaskResult, failed: boolean): ReactNode {
   switch (result.type) {
     case "scrape": {
@@ -104,7 +104,7 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return (
         <>
           {result.skipped ? (
-            <ActorScrapeSkipped reason={result.skipped} />
+            <ActorScrapeSkipped actorId={result.actor_id} />
           ) : (
             <ActorLink actorId={result.actor_id} />
           )}

@@ -36,7 +36,7 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.FILE_MARKS: 1,  # (fork) 一次一个: 写 NFO 与图片, 大批量字幕变化时不并发压 NAS
     # (fork) 演员刮削的总速度由 javdb 的账号限速决定 (每位约 2 次请求, 每小时不过 240 次): 同时跑再多也不会更快,
     # 多出来的只在限速队列里干等并占着工作位, 别的任务 (简介翻译、重算) 排不上 (Q199: 25 个工作位全被占, 每位排队约 16 分钟).
-    # 4 个已足够让 javdb 的限速队列一直有人在等.
+    # 4 个已足够让 javdb 的限速队列一直有人在等. 没开 javdb 的配置也同样限 4 个, 要更多就在 worker.type_concurrency 里改.
     TaskType.ACTOR_SCRAPE: 4,
 }
 """内置的按类型并发上限 (演员简介翻译、片商 / 厂牌名同步、标签收敛一次一个, 演员刮削 4 个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
