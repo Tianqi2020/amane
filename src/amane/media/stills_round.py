@@ -69,6 +69,12 @@ class ExtrafanartReport:
     """下到的张数 (含缓存命中与存档兜底)."""
     archived: int = 0
     """其中来自存档兜底的张数."""
+    archive_ran: bool = False
+    """存档兜底跑过 (有候选地址且开着)."""
+    archive_stop: str | None = None
+    """存档兜底中途停下的原因 (``media.archive_still.STOP_*``); 跑完或没跑为 ``None``."""
+    archive_unfinished: int = 0
+    """中途停下时没处理完的候选张数 (含停在的那一张); 可补抓."""
 
     def note(self, url: str, path: Path | None, verdicts: Sequence[str]) -> None:
         match classify(path, verdicts):

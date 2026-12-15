@@ -144,6 +144,7 @@ from .actor_final import (
     record_screen_evidence,
     record_tidy_evidence,
 )
+from .archive_gap import ARCHIVE_SITE, INCOMPLETE, archive_gap_entry  # (fork)
 from .conflict_rules import (
     NOTE_MALE,
     ActorTidy,
@@ -1017,6 +1018,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         record_sources=lambda c: self._record_sources(c, payload, variant),
                     ),
                 }
+                if (
+                    gap := archive_gap_entry(materialized.extrafanart_report)
+                ) is not None:  # (fork) 存档剧照没做完 = 可补抓
+                    result.rescue_report.append(gap)
+                    rescue_fields = {**rescue_fields, ARCHIVE_SITE: (INCOMPLETE,)}
             except Exception:
                 current().warning(
                     "image materialization failed, keeping raw urls", number=payload.number, exc_info=True

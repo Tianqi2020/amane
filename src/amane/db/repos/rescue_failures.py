@@ -19,8 +19,8 @@ FAILED_STATUSES = frozenset({"failed", "timeout"})
 """``RescueSiteReport.status`` 里算「站点没答复」的取值."""
 ANSWERED_STATUSES = frozenset({"accepted", "unused", "discarded", "not_found"})
 """站点对这部片给了答复 (取到数据 / 没通过核对 / 查无此片): 解决该片该站的失败记录."""
-NO_REQUEST_REASONS = frozenset({"cooldown", "queue_timeout"})
-"""失败状态但其实没发请求 (存档站冷却 / 在共享门前排队超时): 记失败 (这部片这个站没取到), 不计入站点健康."""
+NO_REQUEST_REASONS = frozenset({"cooldown", "queue_timeout", "archive_budget", "archive_failed"})
+"""失败状态但其实没发请求 (存档站冷却 / 在共享门前排队超时) 或不算站点故障 (存档剧照兜底的预算用完 / 存档不可达, 见 ``handlers/archive_gap.py``): 记失败 (这部片这个站没取到), 不计入站点健康."""
 FILLED_SKIP_REASON = "nothing_to_fill"
 """``skipped`` 的这个原因 = 允许字段都已有值, 没必要请求: 此前的失败行不再有意义, 算已解决."""
 
