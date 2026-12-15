@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -111,9 +112,10 @@ async def test_recovery_queues_only_site_scrapes_for_titles_still_missing_fields
     filled = await _movie(repo, "ABP-002", title="t", actors=["A"])
     costar = await _movie(repo, "ABP-003", title="t")
     tried = await _movie(repo, "ABP-004", title="t")
-    for movie, extra in ((missing, {}), (filled, {}), (costar, {"costar_only": True}), (tried, {})):
+    for movie, costar_only in ((missing, False), (filled, False), (costar, True), (tried, False)):
         assert movie.id is not None
-        await repo.record_rescue_outcomes(movie.id, None, [_fail(wanted=("actors",), **extra)], fault_threshold=99)
+        outcome = replace(_fail(wanted=("actors",)), costar_only=costar_only)
+        await repo.record_rescue_outcomes(movie.id, None, [outcome], fault_threshold=99)
     await repo.mark_rescue_retried([(await repo.unresolved_rescue_failures(metadata_ids=[tried.id or 0]))[0].id or 0])
     hot = _hot(rescue_retry_max=1)
     assert await schedule_recovered_retries(repo, hot, "surugaya") == 1

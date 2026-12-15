@@ -560,6 +560,7 @@ async def test_failed_rescue_site_is_recorded_and_only_sites_retries_it(
 
     first = await handler.handle(_payload())
     assert first.success is True
+    assert first.result is not None
     failed = [r for r in first.result.rescue_report if r.status == "failed"]
     assert [r.site for r in failed] == ["wayback_dmm"]
     (row,) = await repo.unresolved_rescue_failures("wayback_dmm")
