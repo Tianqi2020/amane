@@ -33,17 +33,20 @@ import type {
 } from "@/client/types.gen";
 import { FacetNameSources, SourceCounts } from "@/components/reviews/facet-name-sources";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { RejudgeButton } from "@/components/reviews/rejudge-button";
+import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm, confirmWithCheckbox } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
+import { toneColor } from "@/lib/ui-colors";
 
 const PAGE_SIZE = 50;
 type View = "pending" | "history";
 const VIEWS = ["pending", "history"] as const satisfies readonly View[];
 const VIEW_STATUSES: Record<View, FacetDedupStatus[]> = {
   pending: ["pending"],
-  history: ["merged", "auto_merged"],
+  history: ["merged", "auto_merged", "withdrawn"],
 };
 /** 自填新名的单选值; 组内写法不会与它重名 (写法里不会出现这个控制字符). */
 const CUSTOM = "\u0000custom";
@@ -75,6 +78,7 @@ const STATUS_I18N_KEY = exhaustiveRecord<FacetDedupStatus>()({
   auto_merged: "facetDedup.status.auto_merged",
   undone: "facetDedup.status.undone",
   renamed: "facetDedup.status.renamed",
+  withdrawn: "facetDedup.status.withdrawn",
 } as const satisfies Record<FacetDedupStatus, ParseKeys<"nfoReviews">>);
 
 /** 默认标准名: 大模型或规则给的建议, 没有就取影片数最多的写法. */
@@ -277,6 +281,7 @@ export function FacetDedupReviews() {
           }}
         />
       }
+      toolbar={view === "pending" ? <RejudgeButton kind="facet_dedup" /> : undefined}
       empty={items.length === 0 && !isLoading}
       emptyMessage={t(view === "pending" ? "facetDedup.emptyPending" : "facetDedup.emptyHistory")}
       page={page}
@@ -532,17 +537,25 @@ function HistoryRow({
         <Text size="sm" style={{ wordBreak: "break-word" }}>
           {merged.join(" / ")} → {item.decided_canonical ?? ""}
         </Text>
-        <Badge size="sm" variant="light" mt={2}>
+        <Badge
+          size="sm"
+          variant="light"
+          mt={2}
+          color={item.status === "withdrawn" ? toneColor("neutral") : undefined}
+        >
           {t(STATUS_I18N_KEY[item.status])}
         </Badge>
+        {item.status === "withdrawn" && <RejudgeNote kind="facet_dedup" rowId={item.id} />}
       </Table.Td>
       <Table.Td>
         <Verdict item={item} />
       </Table.Td>
       <Table.Td>
-        <Button size="compact-xs" variant="light" disabled={busy} onClick={onUndo}>
-          {t("facetDedup.actions.undo")}
-        </Button>
+        {item.status !== "withdrawn" && (
+          <Button size="compact-xs" variant="light" disabled={busy} onClick={onUndo}>
+            {t("facetDedup.actions.undo")}
+          </Button>
+        )}
       </Table.Td>
     </Table.Tr>
   );
