@@ -276,6 +276,7 @@ class ResourceStore:
         self._guards_lock = asyncio.Lock()
         base_dir.mkdir(parents=True, exist_ok=True)
         self._ledger = PlaceholderLedger(base_dir.parent)
+        self._ledger.sweep()  # (fork) 启动时清掉待审清单里按网址就认得出的预览缩略图 / 「无图」项
 
     def _session(self) -> AsyncSession:
         return new_session(self._engine)

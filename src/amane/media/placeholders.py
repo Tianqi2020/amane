@@ -169,13 +169,45 @@ def extrafanart_kind(url: str) -> ImageKind:
     return "fanart"
 
 
+_NO_IMAGE_NAME_RE = re.compile(r"^(?:img[_-]?no|no[_-]?image|now[_-]?printing)$", re.IGNORECASE)  # (fork)
+"""文件名 (去扩展名) 明摆着是「无图」占位的: ``img_no`` (waap) / ``noimage`` / ``no_image`` / ``nowprinting`` / ``now_printing``, 大小写不敏感."""
+_DMM_PREVIEW_RE = re.compile(r"ps\.jpg$", re.IGNORECASE)
+REASON_PREVIEW_THUMB = "preview_thumb"
+REASON_NO_IMAGE_NAME = "no_image_name"
+
+
+def is_no_image_name(url: str) -> bool:
+    """(fork) 网址文件名是「无图」占位的名字 (见 ``_NO_IMAGE_NAME_RE``)."""
+    name = urlsplit(url).path.rsplit("/", 1)[-1]
+    return bool(_NO_IMAGE_NAME_RE.match(name.rsplit(".", 1)[0] if "." in name else name))
+
+
+def is_preview_thumb_url(url: str) -> bool:
+    """(fork) 按网址就认得出是预览缩略图: DMM 的 ``…ps.jpg`` (搜索页 147x200 小预览, 老作的 aws ps 也是), javbus 的 ``/pics/thumb/``.
+    这类图偏小是预料之中的, 照旧走裁切或换候选, 不该进「疑似占位图待审」."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host_matches(host, "dmm.co.jp") or host_matches(host, "dmm.com") or host.endswith("awsimgsrc.dmm.co.jp"):
+        return bool(_DMM_PREVIEW_RE.search(parts.path))
+    return host_matches(host, "javbus.com") and "/pics/thumb/" in parts.path.lower()
+
+
+def not_reviewable_reason(url: str) -> str | None:
+    """(fork) 这个网址不该进待审清单的原因; 该进 (含无法判断) 返回 ``None``."""
+    if is_preview_thumb_url(url):
+        return REASON_PREVIEW_THUMB
+    if is_no_image_name(url):
+        return REASON_NO_IMAGE_NAME
+    return None
+
+
 def is_placeholder_url(url: str) -> bool:
-    """重定向终址是否为占位图: 路径含该主机的标记或通用标记."""
+    """重定向终址是否为占位图: 路径含该主机的标记或通用标记, 或文件名是「无图」占位的名字 (fork)."""
     path = urlsplit(url).path.lower()
     markers = set(GENERIC_URL_MARKERS)
     for rule in rules_for_host(_host_of(url)):
         markers.update(rule.url_markers)
-    return any(marker in path for marker in markers)
+    return any(marker in path for marker in markers) or is_no_image_name(url)
 
 
 def is_placeholder_sha256(sha256: str | None, extra: frozenset[str] | set[str] = frozenset()) -> bool:
@@ -267,6 +299,7 @@ class PlaceholderLedger:
         self._lock = threading.Lock()
         self._cache: dict[str, Any] | None = None
         self._stamp: tuple[int, int] | None = None
+        self._swept = False  # (fork) 存量清理只做一次, 见 ``_sweep``
         self._blocked: str | None = None
         """非空: 文件读不出而且没能改名保留, 不能写 (写会覆盖用户的裁决)."""
 
@@ -329,7 +362,34 @@ class PlaceholderLedger:
             return self._quarantine("unexpected structure")
         out = {k: dict(data.get(k) or {}) for k in _EMPTY}
         self._cache, self._stamp, self._blocked = out, stamp, None
-        return out
+        return self._sweep(out)
+
+    def _sweep(self, data: dict[str, Any]) -> dict[str, Any]:
+        """(fork) 每个实例读到清单后清一次存量: 按网址就认得出是预览缩略图 / 「无图」名字的疑似项 (规则同 ``add_suspect``) 不该待审, 清掉并写日志.
+        写不了 (被占用等) 只告警, 下次启动再清; 用户的裁决 (confirmed_*) 不动."""
+        if self._swept:
+            return data
+        self._swept = True
+        drop: dict[str, str] = {}
+        for url, entry in data["suspects"].items():
+            reason = not_reviewable_reason(entry.get("url") or url if isinstance(entry, dict) else url)
+            if reason is not None:
+                drop[url] = reason
+        if not drop:
+            return data
+        kept = {**data, "suspects": {u: e for u, e in data["suspects"].items() if u not in drop}}
+        try:
+            self._save(kept)
+        except OSError as e:
+            logger.warning(
+                "cannot purge expected-small suspects from placeholder review", error=str(e), count=len(drop)
+            )
+            return data
+        by_reason: dict[str, int] = {}
+        for reason in drop.values():
+            by_reason[reason] = by_reason.get(reason, 0) + 1
+        logger.info("purged non-reviewable suspects from placeholder review", removed=len(drop), by_reason=by_reason)
+        return kept
 
     def _save(self, data: dict[str, Any]) -> None:
         if self._blocked is not None:
@@ -355,6 +415,11 @@ class PlaceholderLedger:
             self._cache, self._stamp = data, (st.st_mtime_ns, st.st_size)
         except OSError:
             self._cache, self._stamp = None, None
+
+    def sweep(self) -> None:
+        """(fork) 启动时调用: 读一遍清单, 顺带清掉存量里不该待审的疑似项 (见 ``_sweep``)."""
+        with self._lock:
+            self._load()
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -390,7 +455,9 @@ class PlaceholderLedger:
     def add_suspect(
         self, url: str, kind: str | None, size: int, sha256: str, reason: str, old_size: int | None = None
     ) -> None:
-        """记一条疑似占位 (同网址只留最新一次); 已被用户裁决过的哈希不再记."""
+        """记一条疑似占位 (同网址只留最新一次); 已被用户裁决过的哈希不再记; 预览缩略图 / 「无图」名字的网址不记 (fork)."""
+        if not_reviewable_reason(url) is not None:
+            return
         with self._lock:
             data = self._load()
             if sha256 in data["confirmed_normal"] or sha256 in data["confirmed_placeholder"]:
