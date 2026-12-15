@@ -213,3 +213,18 @@ async def test_on_demand_triggers_are_written_into_the_task_summary(
         assert rec.summary.on_demand_triggers == {"javdb": {"not_triggered": 1}}
     finally:
         _recorder_ctx.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_javdb_runs_in_the_second_round_by_default(repo: Repository, resource_store: ResourceStore) -> None:
+    """(fork) 默认配置 javdb 的 on_demand_late 开: 缺演员时 javlibrary (第一轮) 补上了, javdb 不再请求, 报告 filled_by_earlier."""
+    dmm = _Crawler(_complete(actors=[]))
+    javlibrary = _Crawler(_film(actors=["試験花子"], thumb_urls=["http://lib/t.jpg"]))
+    javdb = _Crawler(_javdb_film())
+    handler = _handler(repo, resource_store, {"dmm": dmm, "javlibrary": javlibrary, "javdb": javdb})
+    result = await handler.handle(_payload(cache=False))
+    assert result.success and result.result is not None
+    assert javlibrary.calls == 1 and javdb.calls == 0
+    assert any(item.site == "javdb" and item.reason == "filled_by_earlier" for item in result.result.rescue_report), (
+        result.result.rescue_report
+    )

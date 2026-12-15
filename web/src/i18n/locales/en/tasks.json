@@ -216,6 +216,8 @@
       "skipped": "Rescue source {{site}}: not requested ({{reason}})",
       "skipReason": {
         "nothing_to_fill": "every field it may fill already has a value",
+        "filled_by_earlier": "on-demand site (second round): what the trigger reasons ask for was already filled (or is predicted to be filled) by the first round, not requested",
+        "trigger_unfillable": "on-demand site: it cannot fill what the trigger reasons ask for (or it already has a value), not requested",
         "no_allowed_fields": "the field blacklist or locked fields leave it nothing to fill",
         "number_routing": "judged not worth querying for this number / reference",
         "no_reference": "the first two phases gave nothing to check the identity against",
