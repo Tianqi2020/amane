@@ -40,13 +40,7 @@ import {
   submitTask,
   updateMedia,
 } from "@/client/sdk.gen";
-import type {
-  ContentType,
-  MediaFileResponse,
-  MediaFileStatus,
-  MediaSortField,
-  SortOrder,
-} from "@/client/types.gen";
+import type { ContentType, MediaFileResponse, MediaSortField, SortOrder } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { FilePhaseBadges } from "@/components/media/file-phase-badges";
 import { ListToolbar } from "@/components/common/list-toolbar";
@@ -57,7 +51,7 @@ import { MediaDeleteDialog } from "./media-delete-dialog";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
-import { assertNever } from "@/lib/exhaustive";
+import { mediaFileStatusColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui";
 import { formatVideoSpec, StereoCell, StereoMenuItems, type StereoChoice } from "./stereo-format";
@@ -66,20 +60,8 @@ import { buildNfoRatingNotice } from "./nfo-rating-result";
 import classes from "./library-media-table.module.css";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 
-function statusColor(status: MediaFileStatus): string {
-  switch (status) {
-    case "scraped":
-      return "teal";
-    case "failed":
-      return "red";
-    case "skip":
-      return "gray";
-    case "pending":
-      return "yellow";
-    default:
-      return assertNever(status, "MediaFileStatus");
-  }
-}
+// (fork) 状态色统一取自 lib/ui-colors.ts, 片库详情的关联文件共用
+const statusColor = mediaFileStatusColor;
 
 /** library.path 前缀去除, 得到库内相对路径; 非该库路径时原样返回. */
 function relativePath(libraryPath: string, path: string): string {
