@@ -510,6 +510,7 @@ class HttpClient:
         allow_redirects: bool = True,
         max_attempts: int | None = None,
         rotate_on_block: bool = True,  # (fork)
+        ok_statuses: frozenset[int] | None = None,  # (fork) surugaya: 页面正常但状态码是 404 的站点按成功取回
     ) -> Response:
         """需要读取响应头的单次请求 (年龄确认、ETag 探测); 默认 cookie 与其它入口一致."""
         return await self._web.request(
@@ -520,6 +521,7 @@ class HttpClient:
             allow_redirects=allow_redirects,
             max_attempts=max_attempts,
             rotate_on_block=rotate_on_block,  # (fork)
+            ok_statuses=ok_statuses,  # (fork)
         )
 
     async def get_text(

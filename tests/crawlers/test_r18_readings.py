@@ -78,3 +78,18 @@ async def test_unavailable_database_or_failure_returns_empty() -> None:
     assert await R18ReadingSource(None).readings(["愛"]) == {}
     assert await R18ReadingSource(_Db({}, fail=True)).readings(["愛"]) == {}  # type: ignore[arg-type]
     assert await R18ReadingSource(_Db({})).readings([]) == {}  # type: ignore[arg-type]
+
+
+async def test_getter_is_called_on_every_query_so_a_swapped_database_is_used() -> None:
+    """传 getter 时每次查询才取当前库 (r18 设置热更新换了引擎后不拿旧对象)."""
+    old = _Db({"derived_actress": [("愛", "あい", "Ai")]})
+    new = _Db({"derived_actress": [("愛", "めぐみ", "Megumi")]})
+    current: list[_Db | None] = [old]
+    source = R18ReadingSource(lambda: current[0])  # type: ignore[arg-type,return-value]
+
+    assert (await source.readings(["愛"]))["愛"][0].romaji == "Ai"
+    current[0] = new
+    assert (await source.readings(["愛"]))["愛"][0].romaji == "Megumi"
+    current[0] = None
+    assert await source.readings(["愛"]) == {}
+    assert len(old.log) == 2 and len(new.log) == 2

@@ -52,6 +52,9 @@ OUTCOME_SIZE_MISSING = "size_missing"
 """上游回了 4xx."""
 OUTCOME_SIZE_UNAVAILABLE = "size_unavailable"
 """没拿到应答或 5xx (网络问题)."""
+OUTCOME_ARCHIVE_MISSING = "archive_missing"  # (fork) 下架片剧照存档兜底
+"""存档 (Wayback ``available`` 接口) 明确答复这个原址没有 HTTP 200 的快照. 网址是存档副本的资源键 (``archive_still.archive_key``);
+查询失败、429、门冷却不记. 同一资源键之后下载成功时被 ``ok`` 行取代; 冷却期内存档兜底不再查它 (``archive_still``)."""
 HEAD_UNCHANGED = "unchanged"
 HEAD_CHANGED = "changed"
 HEAD_SOURCE_GONE = "source_gone"
@@ -172,6 +175,14 @@ async def note_resource_fetch(url: str, outcome: str, **fields: Any) -> None:
         await store.record_resource_fetch(url=url, outcome=outcome, **values)
     except Exception:
         logger.error("resource fetch note failed", url=url, outcome=outcome, exc_info=True)
+
+
+async def latest_fetch(url: str) -> dict[str, Any] | None:  # (fork) 下架片剧照存档兜底的负缓存
+    """这个网址当前那条 GET 观测 (``outcome`` / ``fetched_at`` / ``detail``); 没有记录、没启用来源库为 ``None``."""
+    store = runtime.get_store()
+    if store is None or not url:
+        return None
+    return await store.latest_resource_fetch(url)
 
 
 async def inherited_kind(url: str) -> str | None:

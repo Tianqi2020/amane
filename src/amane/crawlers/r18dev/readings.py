@@ -1,6 +1,7 @@
 """r18dev 本地库的人名读音 (name_kanji → name_kana / name_romaji), 给名字写法变体查重当读音来源."""
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from typing import cast
 
 import structlog
 from sqlalchemy import text
@@ -28,16 +29,19 @@ class R18ReadingSource:
     同一个汉字名字在库里可能有多个读法 (同名不同人), 全部返回, 由调用方逐个比对; 按表顺序、再按 id 排, 结果确定.
     """
 
-    def __init__(self, db: R18Database | None) -> None:
+    def __init__(self, db: R18Database | Callable[[], R18Database | None] | None) -> None:
+        # (fork) 也可以传 getter: 每次查询时才取当前的库, r18 设置热更新换了引擎后不会拿着旧对象
         self._db = db
 
     async def readings(self, names: Collection[str], *, kind: str | None = None) -> Mapping[str, Sequence[Reading]]:
         wanted = sorted({name for name in names if name})
-        if self._db is None or not wanted:
+        source = self._db
+        db = cast("R18Database | None", source() if callable(source) else source)
+        if db is None or not wanted:
             return {}
         found: dict[str, list[Reading]] = {}
         try:
-            async with self._db.session() as session:
+            async with db.session() as session:
                 for table in _tables(kind):
                     stmt = text(
                         f"SELECT name_kanji, name_kana, name_romaji FROM {table} "

@@ -870,3 +870,132 @@ def test_library_subtitle_extensions_count(tmp_path: Path):
     (d / "BBB-002.xsub").write_text("x")
     assert sole_title(d, d / "AAA-001.mp4")
     assert not sole_title(d, d / "AAA-001.mp4", subtitle_extensions=["xsub"])
+
+
+# --- (fork) 兜底来源 / 存档兜底的剧照: 源目录有旧剧照就不用 (H2) ---
+
+_DMM_STILL = "https://pics.dmm.co.jp/digital/video/stars160/stars160jp-1.jpg"
+_RESCUE_STILL = "https://pic.duga.jp/unsecure/stars/0160/cap/0001.jpg"
+
+
+class _MainGoneClient(_Client):
+    """DMM 的地址下不到 (占位图), 其余照常下到."""
+
+    async def download(self, url: str, dest: Path, **kwargs) -> bool:
+        if "dmm.co.jp" in url:
+            kwargs["reject_final_url"](PLACEHOLDER_URL)
+            return False
+        return await super().download(url, dest, **kwargs)
+
+
+def _archive_spy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[int]:
+    calls: list[int] = []
+
+    async def fake(store, urls_by_site, client, **kw):
+        calls.append(1)
+        p = tmp_path / "archived.jpg"
+        Image.new("RGB", (800, 538), "green").save(p)
+        return [p]
+
+    monkeypatch.setattr("amane.media.archive_still.acquire_archived_stills", fake)
+    return calls
+
+
+def _archive_config() -> HotSettings:
+    return HotSettings(
+        scraping=ScrapingConfig(keep_existing_images=_KEEP[0], verify_cover=False, extrafanart_archive_fallback=True)
+    )
+
+
+@pytest.mark.asyncio
+async def test_archive_fallback_not_used_when_source_has_legacy_stills(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    src = _source(tmp_path)
+    for i in range(1, 4):
+        _img(src.parent / "extrafanart" / f"fanart{i}.jpg", "red")
+    meta = Metadata(number="STARS-160", extrafanart_urls={"dmm": [_DMM_STILL]})
+    calls = _archive_spy(monkeypatch, tmp_path)
+
+    result, paths = await _run(resource_store, src, tmp_path / "out", meta, _MainGoneClient(), config=_archive_config())
+
+    assert calls == []  # 不调存档兜底
+    assert sorted(p.name for p in paths.extrafanart_dir.iterdir()) == ["fanart1.jpg", "fanart2.jpg", "fanart3.jpg"]
+    assert _near(paths.extrafanart_dir / "fanart1.jpg", (255, 0, 0))
+    assert result.legacy_resources == ["extrafanart"]
+
+
+@pytest.mark.asyncio
+async def test_archive_fallback_used_when_source_has_no_legacy_stills(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    src = _source(tmp_path)
+    meta = Metadata(number="STARS-160", extrafanart_urls={"dmm": [_DMM_STILL]})
+    calls = _archive_spy(monkeypatch, tmp_path)
+
+    result, paths = await _run(resource_store, src, tmp_path / "out", meta, _MainGoneClient(), config=_archive_config())
+
+    assert calls == [1]
+    assert [p.name for p in paths.extrafanart_dir.iterdir()] == ["fanart1.jpg"]
+    assert _near(paths.extrafanart_dir / "fanart1.jpg", (0, 128, 0))
+    assert result.legacy_resources == []
+
+
+@pytest.mark.asyncio
+async def test_in_place_existing_stills_block_archive_fallback(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """原地整理: 目标剧照目录里已有 12 张旧图 (旧剧照查找因此不再收), 存档兜底也不往里混 (否则新旧混在一起)."""
+    root = tmp_path / "lib"
+    lib = _lib(root)
+    meta = Metadata(number="STARS-160", extrafanart_urls={"dmm": [_DMM_STILL]})
+    video = root / "STARS-160" / "STARS-160.mp4"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"movie")
+    paths = resolve_paths(lib, meta, ext="mp4", source_path=video)
+    for i in range(1, 13):
+        _img(paths.extrafanart_dir / f"fanart{i}.jpg", "red")
+    calls = _archive_spy(monkeypatch, tmp_path)
+
+    await _run(resource_store, video, root, meta, _MainGoneClient(), move_mode=MoveMode.MOVE, config=_archive_config())
+
+    assert calls == []
+    assert len(list(paths.extrafanart_dir.iterdir())) == 12
+    assert all(_near(p, (255, 0, 0)) for p in paths.extrafanart_dir.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_rescue_site_stills_not_used_when_source_has_legacy_stills(resource_store: ResourceStore, tmp_path: Path):
+    src = _source(tmp_path)
+    _img(src.parent / "extrafanart" / "fanart1.jpg", "red")
+    meta = Metadata(
+        number="STARS-160",
+        extrafanart_urls={"dmm": [_DMM_STILL], "avbase": [_RESCUE_STILL]},
+        raw={"avbase": {"_rescue": True, "verified_stills": [_RESCUE_STILL]}},
+    )
+    client = _MainGoneClient()
+
+    result, paths = await _run(resource_store, src, tmp_path / "out", meta, client)
+
+    assert _RESCUE_STILL not in client.calls  # 兜底站的图不请求
+    assert [p.name for p in paths.extrafanart_dir.iterdir()] == ["fanart1.jpg"]
+    assert _near(paths.extrafanart_dir / "fanart1.jpg", (255, 0, 0))
+    assert result.legacy_resources == ["extrafanart"]
+
+
+@pytest.mark.asyncio
+async def test_rescue_site_stills_used_when_source_has_no_legacy_stills(resource_store: ResourceStore, tmp_path: Path):
+    src = _source(tmp_path)
+    meta = Metadata(
+        number="STARS-160",
+        extrafanart_urls={"dmm": [_DMM_STILL], "avbase": [_RESCUE_STILL]},
+        raw={"avbase": {"_rescue": True, "verified_stills": [_RESCUE_STILL]}},
+    )
+    client = _MainGoneClient()
+
+    result, paths = await _run(resource_store, src, tmp_path / "out", meta, client)
+
+    assert _RESCUE_STILL in client.calls
+    assert [p.name for p in paths.extrafanart_dir.iterdir()] == ["fanart1.jpg"]
+    assert _near(paths.extrafanart_dir / "fanart1.jpg", (0, 0, 255))
+    assert result.legacy_resources == []

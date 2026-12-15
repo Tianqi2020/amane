@@ -152,7 +152,13 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.SOUGOUWIKI_FILM,
         SiteName.MINNANO_FILM,
         SiteName.AVBASE,
+        SiteName.JAVDATABASE,  # (fork) javdatabase: 封面 / 发售日 / 片长兜底, 追加在 avbase 之后
+        SiteName.AVWIKI_PERFECT,  # (fork) avwiki_perfect: 只补演员 (素人系品番), 追加在 javdatabase 之后
+        SiteName.JAVTRAILERS,  # (fork) javtrailers: 日文标题 / 发售日 / 片长 / 演员 / 封面 / 剧照兜底, 追加在 avwiki_perfect 之后
+        SiteName.SURUGAYA,  # (fork) surugaya: 标题 / 片商 / 发售日 / 演员 / 简介 / 竖版封面兜底 (要日本出口), 追加在 javtrailers 之后
     ],
+    # (fork) 素人 (``ContentType.AMATEUR``) 之前没有兜底链: 只放 avwiki_perfect (按厂牌页查 MGS 素人品番的女优).
+    ContentType.AMATEUR: [SiteName.AVWIKI_PERFECT],
 }
 
 #: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级). 默认不含旧 NFO (``local_nfo``): 视频旁的 NFO 可能是 amane 自己写的,
@@ -674,6 +680,14 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.SOUGOUWIKI_FILM: {"use_proxy": False, "rate_limit": 0.2},
     SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
+    # (fork) javdatabase 直连可达 (无挑战页), 约每 5 秒一次 (与演员来源共用主机门).
+    SiteName.JAVDATABASE: {"use_proxy": False, "rate_limit": 0.2},
+    # (fork) avwiki_perfect 直连可达 (seesaawiki.jp, 与 sougouwiki 两个来源共用主机门, 最小间隔 3 秒), 约每 5 秒一次.
+    SiteName.AVWIKI_PERFECT: {"use_proxy": False, "rate_limit": 0.2},
+    # (fork) javtrailers 直连可达 (Cloudflare 代理, 无挑战页), 约每 5 秒一次.
+    SiteName.JAVTRAILERS: {"use_proxy": False, "rate_limit": 0.2},
+    # (fork) surugaya 要日本出口 (直连是 Cloudflare 质询): 不设 use_proxy / proxy, 与 dmm / mgstage 一样走全局代理, 用户在站点设置里填日本 HTTP 代理; 约每 6 秒一次.
+    SiteName.SURUGAYA: {"rate_limit": 1 / 6},
     # (fork) HMV 来源: HMV 是零售站, 覆盖低、只当最低优先级的兜底 (用户 12-15 定): 默认按需抓取 (第三段, 前面的来源缺字段才请求, 不是每部都请求), 每 2 秒一次.
     SiteName.HMV: {"rate_limit": 0.5, "on_demand": True},
     # (fork) fc2ppvdb 来源改指 fc2cmadb.com (``crawlers/sites/fc2cmadb.py``): 按正常浏览节奏, 约每 5 秒一次.
@@ -785,6 +799,11 @@ class ScrapingConfig(SettingsModel):
         ge=0.0,
         le=1.0,
         description="同一网址重下时, 新文件小于旧文件的这个比例就判为疑似占位图 (不替换旧文件, 进待审清单); 0 为不按比例判",
+    )
+
+    extrafanart_archive_fallback: bool = Field(  # (fork) 下架片剧照存档兜底
+        default=True,
+        description="剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图) 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 每部片最多取前 6 张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却); 关闭则不请求存档",
     )
 
     verify_cover: bool = True
