@@ -17,7 +17,7 @@ import {
   listLibrariesQueryKey,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
-import { submitTask } from "@/client/sdk.gen";
+import { listMedia, submitTask } from "@/client/sdk.gen";
 import type { LibraryResponse } from "@/client/types.gen";
 import { BroomIcon } from "@/components/common/broom-icon";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
@@ -26,6 +26,7 @@ import { LegacyCleanupDialog } from "@/components/library/legacy-cleanup-dialog"
 import { ImageTrashPanel } from "@/components/library/image-trash-panel";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { notificationColor } from "@/lib/ui-colors";
 
 interface LibraryActionButtonsProps {
   library: LibraryResponse;
@@ -58,6 +59,25 @@ export function LibraryActionButtons({
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
         color: "red",
+      }),
+  });
+  // (fork) 空 scan = 不扫描: 只按库内状态给待处理文件派刮削
+  const scrapePendingMutation = useMutation({
+    mutationFn: async () => {
+      await submitTask({
+        body: { type: "refresh", library_id: library.id, scan: [], scrape: ["pending"] },
+        throwOnError: true,
+      });
+    },
+    onSuccess: () =>
+      notifications.show({
+        message: t("common:toast.scrapeStarted"),
+        color: notificationColor("submitted"),
+      }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
       }),
   });
   const organizeMutation = useMutation({
@@ -105,6 +125,36 @@ export function LibraryActionButtons({
       }),
   });
 
+  /** (fork) 只刮库里还没刮的文件: REFRESH 不扫描 (scan 空集), 不重新遍历磁盘. 点之前确认并写明待刮件数. */
+  async function handleScrapePending() {
+    // 待处理件数: 取一条看 total (GET); 取不到时确认框不写数字.
+    let pending: number | null = null;
+    try {
+      const { data } = await listMedia({
+        query: { library_id: library.id, status: "pending", limit: 1 },
+        throwOnError: true,
+      });
+      pending = data.total;
+    } catch {
+      pending = null;
+    }
+    if (pending === 0) {
+      notifications.show({ message: t("scan.pendingNone"), color: "gray" });
+      return;
+    }
+    const ok = await confirm({
+      title: t("scan.modes.pending.label"),
+      message:
+        pending == null
+          ? t("scan.pendingConfirmNoCount", { name: library.name })
+          : t("scan.pendingConfirm", { name: library.name, num: pending }),
+      confirmLabel: t("scan.modes.pending.label"),
+      danger: false,
+    });
+    if (!ok) return;
+    scrapePendingMutation.mutate();
+  }
+
   async function handleDelete() {
     const ok = await confirm({
       title: t("deleteLibrary.confirmTitle"),
@@ -121,7 +171,7 @@ export function LibraryActionButtons({
         <Menu.Target>
           <HintedActionIcon
             variant="light"
-            loading={scanMutation.isPending}
+            loading={scanMutation.isPending || scrapePendingMutation.isPending}
             label={t("scan.menuLabel")}
           >
             <IconScan size={16} />
@@ -143,6 +193,12 @@ export function LibraryActionButtons({
             <Text size="sm">{t("scan.modes.add.label")}</Text>
             <Text size="xs" c="dimmed">
               {t("scan.modes.add.desc")}
+            </Text>
+          </Menu.Item>
+          <Menu.Item onClick={() => void handleScrapePending()}>
+            <Text size="sm">{t("scan.modes.pending.label")}</Text>
+            <Text size="xs" c="dimmed">
+              {t("scan.modes.pending.desc")}
             </Text>
           </Menu.Item>
           <Menu.Item

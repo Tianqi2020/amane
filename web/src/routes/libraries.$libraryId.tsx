@@ -242,6 +242,14 @@ function LibraryDetailPage() {
             </Text>
           </Stack>
         }
+        // (fork) 库级操作图标放在标题区右侧 (窄屏进筛选抽屉), 不再挤在文件表的批量条里
+        actions={
+          <LibraryActionButtons
+            library={library}
+            onConfigure={openEdit}
+            onDeleted={() => void navigate({ to: "/libraries" })}
+          />
+        }
         summary={
           <Text size="sm" c="dimmed">
             {t("common:pagination.totalItems", { count: total })}
@@ -328,13 +336,8 @@ function LibraryDetailPage() {
           order={search.order}
           onPageChange={(page) => void routeNavigate({ search: (prev) => ({ ...prev, page }) })}
           onSort={handleSort}
-          trailing={
-            <LibraryActionButtons
-              library={library}
-              onConfigure={openEdit}
-              onDeleted={() => void navigate({ to: "/libraries" })}
-            />
-          }
+          statusFilter={search.status}
+          searchActive={Boolean(search.q)}
         />
       </BrowsePageShell>
 
