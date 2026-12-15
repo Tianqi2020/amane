@@ -1475,6 +1475,20 @@ export const ActorScrapingConfigSchema = {
             description: '演员刮削时某个站被判身份不可信 (没有作品证据且页面主名无佐证 / 疑似错人 / 同名异人) 后, 把这个站此前写进演员档案的别名与字段 (生日、身材、简介等) 撤回: 别名移出, 字段回退到可信来源或清空; 原值记在纠正记录里可还原, 锁定的字段与别名不动. 关闭则只是本次不采用, 旧值留着',
             default: true
         },
+        defer_slow_sites: {
+            type: 'boolean',
+            title: 'Defer Slow Sites',
+            description: '演员刮削里 javdb 这类按账号限速的站排队等许可超过下面的秒数时, 先完成别的站并保存, 不再等它: javdb 记成没取到 (原因 queue_timeout), 另排一个低优先级的补抓任务, 之后只请求它 (其它站用已存的快照), 它独有的别名与性别照样补上. 关闭则一直等 (旧行为)',
+            default: true
+        },
+        defer_max_wait_seconds: {
+            type: 'integer',
+            maximum: 600,
+            minimum: 1,
+            title: 'Defer Max Wait Seconds',
+            description: '演员刮削里按账号限速的站累计排队满这么多秒就改为稍后补抓 (「先完成别的站」开着时才用)',
+            default: 20
+        },
         gfriends_repo: {
             type: 'string',
             title: 'Gfriends Repo',
@@ -11007,6 +11021,8 @@ export const HotSettingsSchema = {
                 auto_scrape: true,
                 auto_push: false,
                 withdraw_untrusted: true,
+                defer_slow_sites: true,
+                defer_max_wait_seconds: 20,
                 gfriends_repo: 'https://github.com/gfriends/gfriends'
             }
         },
@@ -30099,6 +30115,11 @@ export const TaskGroupItemSchema = {
         translation_failed: {
             type: 'integer',
             title: 'Translation Failed',
+            default: 0
+        },
+        rescue_failed: {
+            type: 'integer',
+            title: 'Rescue Failed',
             default: 0
         },
         awaiting_review: {

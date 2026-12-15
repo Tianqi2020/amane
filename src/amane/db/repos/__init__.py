@@ -12,6 +12,7 @@ from .actor_refresh import ActorRefreshRepoMixin  # (fork)
 from .actor_trust import ActorTrustRepoMixin  # (fork)
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
+from .cast_roster import CastRosterRepoMixin  # (fork)
 from .costars import CostarsRepoMixin
 from .duplicate_reviews import DuplicateReviewRow, DuplicateReviewsRepoMixin
 from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
@@ -73,6 +74,7 @@ __all__ = [
     "AgentRepoMixin",
     "BackfillMetadataRow",
     "BackfillTaskRow",
+    "CastRosterRepoMixin",  # (fork)
     "CostarsRepoMixin",
     "DuplicateReviewRow",
     "DuplicateReviewsRepoMixin",

@@ -78,6 +78,7 @@ from ..aggregate.unmask import (
 )
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
+from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.site_roles import builtin_descriptors
@@ -144,6 +145,8 @@ from .actor_final import (
     record_screen_evidence,
     record_tidy_evidence,
 )
+from .archive_gap import ARCHIVE_SITE, INCOMPLETE, archive_gap_entry  # (fork)
+from .cast_roster import CastRosterCache  # (fork)
 from .conflict_rules import (
     NOTE_MALE,
     ActorTidy,
@@ -369,6 +372,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """注入后, 翻译 / 图片两步各自在开始前经它重取设置与翻译器; 没注入时用下面构造时的那份."""
         self._adjudicator = adjudicator
         self._repo = repo
+        self._cast_roster = CastRosterCache(repo)  # (fork)
         self._factory = factory
         self._config = pipeline_config
         self._web_client = web_client
@@ -414,7 +418,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.
-        with ruling_scope(media_file_id=payload.media_file_id, force=payload.readjudicate):
+        roster = await self._cast_roster.keys()  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)
+        with ruling_scope(media_file_id=payload.media_file_id, force=payload.readjudicate), cast_roster_scope(roster):
             return await self._handle(payload)
 
     async def _handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
@@ -1017,6 +1022,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         record_sources=lambda c: self._record_sources(c, payload, variant),
                     ),
                 }
+                had_archive_gap = (
+                    prior is not None
+                    and prior.id is not None
+                    and bool(await self._repo.unresolved_rescue_failures(ARCHIVE_SITE, metadata_ids=[prior.id]))
+                )  # (fork)
+                if (
+                    gap := archive_gap_entry(materialized.extrafanart_report, had_gap=had_archive_gap)
+                ) is not None:  # (fork) 存档剧照没做完 = 可补抓; 旧缺口这次已由站点补齐 = 解决
+                    result.rescue_report.append(gap)
+                    rescue_fields = {**rescue_fields, ARCHIVE_SITE: (INCOMPLETE,)}
             except Exception:
                 current().warning(
                     "image materialization failed, keeping raw urls", number=payload.number, exc_info=True

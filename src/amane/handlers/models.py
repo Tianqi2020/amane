@@ -1349,6 +1349,10 @@ class ActorScrapePayload(BaseModel):
         default=False,
         description="(fork) 核对模式: 各站都重新请求, 与库里快照内容相同的站不动, 全部没变就不写库; 请求不到的站保留库里旧快照",
     )
+    no_defer: bool = Field(
+        default=False,
+        description="(fork) 补抓被推迟的站 (``handlers/actor_defer.py``): 不设排队上限, 一直等限速许可",
+    )
 
 
 class ActorScrapeResult(BaseModel):

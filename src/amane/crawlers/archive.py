@@ -107,6 +107,10 @@ class ArchiveGate:
         """冷却 ``seconds`` 秒 (已在冷却时取更晚的截止)."""
         self._cooldown_until = max(self._cooldown_until, time.monotonic() + seconds)
 
+    def cooldown_remaining(self) -> float:
+        """(fork) 冷却还剩几秒 (没在冷却为 0)."""
+        return max(0.0, self._cooldown_until - time.monotonic())
+
     def _check_cooldown(self) -> None:
         if time.monotonic() < self._cooldown_until:
             clock = current_queue_clock()
@@ -217,6 +221,18 @@ async def _gated[T](client: HttpClient, request: Callable[[], Awaitable[T]], *, 
             router, plan, host, request, interval=ARCHIVE_MIN_INTERVAL, queue_limit=limit, sleep=_sleep
         )
     return await gate.run(ARCHIVE_MIN_INTERVAL, attempt, queue_limit=limit)
+
+
+def recovery_wait(client: HttpClient, url: str) -> float:
+    """(fork) 存档请求被限速挡下后, 最早还要等几秒才有出口 / 门可用 (0 = 现在就有): 多出口取各出口冷却里最短的, 单门取门的冷却余量.
+
+    存档剧照兜底 (``media/archive_still``) 据此决定是等一等再继续, 还是等不起就停.
+    """
+    pooled = pooled_plan(client, url)
+    if pooled is not None:
+        router, plan, host = pooled
+        return min(router.health.available_in(spec, host) for spec in plan.exits)
+    return _gate_for(client).cooldown_remaining()
 
 
 _FAIL_FAST_429 = frozenset({429})
