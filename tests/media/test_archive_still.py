@@ -9,6 +9,7 @@
 图片字节是测试里用 PIL 现生成的 (审计用过的真图含成人内容, 不留); 其余请求 (DMM 占位图重定向、404、快照下载) 由 ``FakeWeb`` 模拟.
 """
 
+import asyncio
 import json
 import os
 from collections.abc import AsyncGenerator
@@ -28,7 +29,8 @@ from amane.enums import DownloadableResource
 from amane.media import ResourceStore, materialize_images
 from amane.media import archive_still as ast
 from amane.media.placeholders import SizePolicy
-from amane.net.errors import FailureKind, RequestError, RequestFailure, SourceError
+from amane.media.stills_round import ExtrafanartReport
+from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from amane.net.http import WebClient
 from amane.parsing import ContentType
 from amane.sources import SOURCES_DB_NAME, RawPageStore, SourcesStore
@@ -599,3 +601,132 @@ class TestSyntheticKeysSkipGenericRequests:
         with pytest.raises(NotImplementedError, match="head_info"):
             downloader.head_info  # noqa: B018
         assert not hasattr(downloader, "_private")  # 下划线开头的探测仍是 AttributeError
+
+
+class TestCooldownWaits:
+    """全部出口 / 门冷却时在预算内等最早恢复的出口再继续 (DVAJ-033: 四个出口连续 429 后整段放弃, kept 4/20)."""
+
+    @staticmethod
+    def _recovering_sleep(monkeypatch: pytest.MonkeyPatch, fake: FakeWeb) -> list[float]:
+        slept: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            slept.append(seconds)
+            archive._gate_for(HttpClient(web=web_of(fake)))._cooldown_until = 0.0  # 睡过了: 冷却结束
+
+        monkeypatch.setattr(archive, "_sleep", sleep)
+        return slept
+
+    @pytest.mark.asyncio
+    async def test_waits_for_recovery_then_carries_on_with_the_rest(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # 第 1 张下载连续两次 429 (重试后仍 429 -> 门冷却 60 秒), 以前整段放弃; 现在等冷却结束再继续, 三张都下到
+        fake = FakeWeb(raw_status=[429, 429], retry_after=[1.0, 60.0])
+        slept = self._recovering_sleep(monkeypatch, fake)
+        report = ExtrafanartReport()
+        urls = {"dmm": [pics("rbk00012", n) for n in (1, 2, 3)]}
+
+        paths = await resource_store.acquire_extrafanart(
+            urls, ["dmm"], web_of(fake), size_policy=SizePolicy(), archive_fallback=True, report=report
+        )
+
+        assert len(paths) == 3
+        assert any(s >= 30.0 for s in slept)  # 真的等了冷却
+        assert report.archive_ran and report.archive_stop is None and report.archive_unfinished == 0
+
+    @pytest.mark.asyncio
+    async def test_stops_when_recovery_is_later_than_the_budget_and_reports_the_rest(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = FakeWeb()
+        gate = archive._gate_for(HttpClient(web=web_of(fake)))
+        original_download = fake.download
+
+        async def download(url: str, dest: Path, **kw: Any) -> bool:
+            ok = await original_download(url, dest, **kw)
+            if url.startswith("https://web.archive.org/"):
+                gate.cool_down(ast.ARCHIVE_STILL_BUDGET + 600)  # 第一张下完之后门进入长冷却 (最早恢复晚于预算)
+            return ok
+
+        fake.download = download  # type: ignore[method-assign]
+        report = ExtrafanartReport()
+        urls = {"dmm": [pics("rbk00012", n) for n in (1, 2, 3)]}
+
+        paths = await resource_store.acquire_extrafanart(
+            urls, ["dmm"], web_of(fake), size_policy=SizePolicy(), archive_fallback=True, report=report
+        )
+
+        assert len(paths) == 1  # 已下的保留
+        assert report.archive_stop == ast.STOP_RATE_LIMITED
+        assert report.archive_unfinished == 2  # 没处理的两张记成可补抓
+
+    @pytest.mark.asyncio
+    async def test_a_single_wait_longer_than_the_cap_stops_instead_of_holding_the_slot(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = FakeWeb()
+        gate = archive._gate_for(HttpClient(web=web_of(fake)))
+        original_download = fake.download
+        slept: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            slept.append(seconds)
+
+        monkeypatch.setattr(archive, "_sleep", sleep)
+
+        async def download(url: str, dest: Path, **kw: Any) -> bool:
+            ok = await original_download(url, dest, **kw)
+            if url.startswith("https://web.archive.org/"):
+                gate.cool_down(ast.ARCHIVE_WAIT_MAX + 30)  # 预算内能恢复, 但单次要等得比上限久
+            return ok
+
+        fake.download = download  # type: ignore[method-assign]
+        report = ExtrafanartReport()
+        urls = {"dmm": [pics("rbk00012", n) for n in (1, 2, 3)]}
+
+        paths = await resource_store.acquire_extrafanart(
+            urls, ["dmm"], web_of(fake), size_policy=SizePolicy(), archive_fallback=True, report=report
+        )
+
+        assert len(paths) == 1
+        assert slept == []  # 没有睡这一觉
+        assert report.archive_stop == ast.STOP_RATE_LIMITED
+        assert report.archive_unfinished == 2
+
+    @pytest.mark.asyncio
+    async def test_budget_running_out_stops_and_reports(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def slow(_http: HttpClient, _original: str) -> None:
+            await asyncio.sleep(5)
+
+        monkeypatch.setattr(ast, "find_snapshot_200", slow)
+        monkeypatch.setattr(ast, "ARCHIVE_STILL_BUDGET", 0.05)
+        report = ExtrafanartReport()
+        urls = {"dmm": [pics("rbk00012", n) for n in (1, 2)]}
+
+        paths = await resource_store.acquire_extrafanart(
+            urls, ["dmm"], web_of(FakeWeb()), size_policy=SizePolicy(), archive_fallback=True, report=report
+        )
+
+        assert paths == []
+        assert report.archive_stop == ast.STOP_BUDGET
+        assert report.archive_unfinished == 2
+
+    @pytest.mark.asyncio
+    async def test_other_errors_do_not_wait(self, resource_store: ResourceStore) -> None:
+        fake = FakeWeb()
+
+        async def boom(url: str, **_kw: object) -> object:
+            raise SourceError(FailureReason.NETWORK, detail=url)
+
+        fake.get_json = boom  # type: ignore[method-assign]
+        report = ExtrafanartReport()
+
+        paths = await resource_store.acquire_extrafanart(
+            {"dmm": [pics("rbk00012", 1)]}, ["dmm"], web_of(fake), archive_fallback=True, report=report
+        )
+
+        assert paths == []
+        assert report.archive_stop == ast.STOP_FAILED and report.archive_unfinished == 1

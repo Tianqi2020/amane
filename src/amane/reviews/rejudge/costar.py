@@ -13,9 +13,10 @@ from typing import Any
 
 from ...aggregate.actor_merge import ExtraCostar
 from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
-from ...crawlers.cast_names import clean_cast_names  # (fork)
+from ...crawlers.cast_names import cast_roster_scope, clean_cast_names  # (fork)
 from ...crawlers.models import FilmActor
 from ...db.models import CostarRecord, CostarStatus
+from ...handlers.cast_roster import CastRosterCache  # (fork)
 from ...handlers.legacy_nfo import NFO_SOURCE
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
@@ -26,6 +27,13 @@ class CostarRejudger(RowRejudger):
     table = "costar_records"
     version_columns = ("status", "reason", "sources", "groups", "written", "metadata_id", "name")
     change_columns = ("status", "reason", "updated_at")
+
+    _cast_roster: CastRosterCache | None = None  # (fork)
+
+    def _roster(self) -> CastRosterCache:
+        if self._cast_roster is None:
+            self._cast_roster = CastRosterCache(self._repo)
+        return self._cast_roster
 
     def pending_where(self) -> list[Any]:
         return [CostarRecord.status == CostarStatus.PENDING]
@@ -97,7 +105,9 @@ class CostarRejudger(RowRejudger):
         清洗后什么都不剩 -> 撤回 (备注不是人); 剩下干净名字的, 都已在名单里 (名单来自网上来源) 或是男性 -> 撤回,
         否则要重刮兜底来源才会换成干净名字 (旧快照里存的还是带备注的写法).
         """
-        cleaned = clean_cast_names(row.name)
+        roster = await self._roster().keys()
+        with cast_roster_scope(roster):  # (fork) 「・」连写按库里已有演员与名单定拆不拆
+            cleaned = clean_cast_names(row.name, known=listed)
         if cleaned == [row.name.strip()]:
             return None
         if not cleaned:

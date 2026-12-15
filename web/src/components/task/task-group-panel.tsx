@@ -8,12 +8,16 @@ import {
   Paper,
   Progress,
   Stack,
-  Switch,
   Text,
   UnstyledButton,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconChevronRight, IconTrash } from "@tabler/icons-react";
+import {
+  IconChevronRight,
+  IconLanguageOff,
+  IconPlugConnectedX,
+  IconTrash,
+} from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
@@ -42,6 +46,7 @@ import { invalidateTaskGroupQueries, invalidateTaskQueries } from "@/lib/connect
 import { useProgressStore } from "@/stores/progress";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { FilterToggleButton } from "@/components/task/filter-toggle-button";
 import { ListPagination } from "@/components/common/list-pagination";
 import { toneColor } from "@/lib/ui-colors";
 
@@ -90,6 +95,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   const [page, setPage] = useState(1);
   const [view, setView] = useState<"films" | "all">("films");
   const [translationFailedOnly, setTranslationFailedOnly] = useState(false);
+  const [rescueFailedOnly, setRescueFailedOnly] = useState(false);
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [focusId, setFocusId] = useState<number | null>(null);
   const { data, isLoading } = useQuery(
@@ -98,6 +104,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
       query: {
         view,
         translation_failed: translationFailedOnly || undefined,
+        rescue_failed: rescueFailedOnly || undefined,
         limit: TASK_PAGE_SIZE,
         offset: (page - 1) * TASK_PAGE_SIZE,
       },
@@ -213,15 +220,28 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
           }}
         />
         {((group.translation_failed ?? 0) > 0 || translationFailedOnly) && (
-          <Switch
-            size="xs"
-            label={t("groups.translationFailedFilter")}
-            checked={translationFailedOnly}
-            onChange={(event) => {
-              setTranslationFailedOnly(event.currentTarget.checked);
+          <FilterToggleButton
+            active={translationFailedOnly}
+            icon={<IconLanguageOff size={14} />}
+            onToggle={() => {
+              setTranslationFailedOnly(!translationFailedOnly);
               setPage(1);
             }}
-          />
+          >
+            {t("translationFailed.filter")}
+          </FilterToggleButton>
+        )}
+        {((group.rescue_failed ?? 0) > 0 || rescueFailedOnly) && (
+          <FilterToggleButton
+            active={rescueFailedOnly}
+            icon={<IconPlugConnectedX size={14} />}
+            onToggle={() => {
+              setRescueFailedOnly(!rescueFailedOnly);
+              setPage(1);
+            }}
+          >
+            {t("rescueFailed.filter")}
+          </FilterToggleButton>
         )}
         {(group.translation_failed ?? 0) > 0 && (
           <Button
@@ -312,6 +332,11 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
                 {(group.translation_failed ?? 0) > 0 && (
                   <Badge size="sm" color={toneColor("warning")} variant="light">
                     {t("groups.translationFailed", { count: group.translation_failed })}
+                  </Badge>
+                )}
+                {(group.rescue_failed ?? 0) > 0 && (
+                  <Badge size="sm" color={toneColor("warning")} variant="light">
+                    {t("groups.rescueFailed", { count: group.rescue_failed })}
                   </Badge>
                 )}
                 {group.organize_waiting && (

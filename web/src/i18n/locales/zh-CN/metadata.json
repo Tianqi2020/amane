@@ -450,6 +450,12 @@
       "suspect": "疑似错人",
       "unverified": "页面主名无佐证,未采用,待核实",
       "conflict": "取值冲突待审",
+      "trustFailed": "操作失败",
+      "trust": "采信该站",
+      "untrusted": "已取消采信",
+      "untrust": "取消采信",
+      "trustedSite": "已采信: 以后不再撤回它的内容",
+      "trusted": "已采信, 还原了 {{count}} 项",
       "status": {
         "accepted": "已采用(无作品佐证)",
         "foreign": "作品零重合,未采用",

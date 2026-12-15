@@ -24,24 +24,28 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode, urlsplit
 
 import structlog
 
-from ..crawlers.archive import SNAPSHOT_ROOT, Snapshot, _gated
+from ..crawlers import archive as archive_gate
+from ..crawlers.archive import SNAPSHOT_ROOT, Snapshot, _gated, recovery_wait
 from ..crawlers.http import HttpClient
+from ..crawlers.queue_clock import queue_wait
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from ..sources import resource_context as rc
 from .placeholders import extrafanart_kind, host_matches
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Awaitable, Callable, Iterable
     from pathlib import Path
 
     from ..net.http import WebClient
     from .placeholders import SizePolicy
     from .resource_store import ResourceStore
+    from .stills_round import ExtrafanartReport
 
 logger = structlog.get_logger()
 
@@ -160,6 +164,42 @@ class _SnapshotDownloader:
                 status_out.extend(seen)
 
 
+STOP_RATE_LIMITED = "rate_limited"
+"""停下的原因: 全部出口 / 门都在限速冷却, 最早恢复的时间已超过剩余预算."""
+STOP_QUEUE = "queue_timeout"
+"""停下的原因: 在存档门前排队超过上限."""
+STOP_BUDGET = "budget"
+"""停下的原因: ``ARCHIVE_STILL_BUDGET`` 用完."""
+STOP_FAILED = "failed"
+"""停下的原因: 存档不可达或其它请求错误."""
+ARCHIVE_COOLDOWN_RETRIES = 6
+"""一步 (查快照 / 下一张) 因限速失败后, 等出口恢复再试的最多次数."""
+ARCHIVE_WAIT_MAX = 60.0
+"""单次等恢复的上限 (秒): 等得更久就停下记成可补抓, 不让一个任务长时间占着工作位 (最早恢复晚于它的当作等不起)."""
+_MIN_PAUSE = 1.0
+
+
+def _is_rate_limited(exc: SourceError) -> bool:
+    return exc.reason is FailureReason.RATE_LIMITED or exc.http_status == 429
+
+
+async def _until_recovered[T](step: Callable[[], Awaitable[T]], http: HttpClient, url: str, deadline: float) -> T:
+    """跑一步; 因限速失败 (全部出口 429 / 门冷却) 时, 预算 (``deadline``) 内等最早恢复的出口再试 (单次最多等 ``ARCHIVE_WAIT_MAX`` 秒), 等不起 (最早恢复晚于预算或上限) 就把原错误抛出."""
+    for attempt in range(ARCHIVE_COOLDOWN_RETRIES + 1):
+        try:
+            return await step()
+        except SourceError as exc:
+            if not _is_rate_limited(exc) or attempt == ARCHIVE_COOLDOWN_RETRIES:
+                raise
+            wait = max(recovery_wait(http, url), _MIN_PAUSE)
+            if wait > ARCHIVE_WAIT_MAX or wait >= deadline - time.monotonic():
+                raise
+            logger.info("extrafanart web archive rate limited, waiting for an exit", wait=round(wait, 1), url=url)
+            with queue_wait():  # 记进排队时间钟: 在工作位里的等待能触发让位
+                await archive_gate._sleep(wait)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 async def acquire_archived_stills(
     store: ResourceStore,
     urls_by_site: dict[str, list[str]],
@@ -167,17 +207,28 @@ async def acquire_archived_stills(
     *,
     recheck_hours: float | None = None,
     size_policy: SizePolicy | None = None,
+    report: ExtrafanartReport | None = None,
 ) -> list[Path]:
-    """取候选剧照在存档里的副本, 返回落盘路径 (按候选顺序); 没有候选、没有快照、存档不可用时返回已取到的 (可能为空). 不抛异常."""
+    """取候选剧照在存档里的副本, 返回落盘路径 (按候选顺序); 没有候选、没有快照、存档不可用时返回已取到的 (可能为空). 不抛异常.
+
+    全部出口 / 门都在限速冷却时不放弃: 在 ``ARCHIVE_STILL_BUDGET`` 内等最早恢复的出口再继续 (``_until_recovered``); 预算用完或等不起才停,
+    已下到的保留, 没处理完的张数与原因记进 ``report`` (``archive_unfinished`` / ``archive_stop``), 供刮削记成可补抓.
+    """
     originals = archive_candidates(urls_by_site, limit=ARCHIVE_STILL_MAX)
     if not originals:
         return []
     http = HttpClient(web=client)
     paths: list[Path] = []
     misses = 0
+    stopped_at: int | None = None
+    stop: str | None = None
+    deadline = time.monotonic() + ARCHIVE_STILL_BUDGET
+    if report is not None:
+        report.archive_ran = True
+    index = 0
     try:
         async with asyncio.timeout(ARCHIVE_STILL_BUDGET):
-            for original in originals:
+            for index, original in enumerate(originals):
                 key = archive_key(original)
                 cached = await store.resolve(key)
                 if cached is not None:
@@ -187,7 +238,9 @@ async def acquire_archived_stills(
                 if await _known_missing(key, recheck_hours):
                     snapshot = None  # (负缓存) 核对间隔内存档确认过没有快照: 不再查
                 else:
-                    snapshot = await find_snapshot_200(http, original)
+                    snapshot = await _until_recovered(
+                        lambda original=original: find_snapshot_200(http, original), http, CDX_ENDPOINT, deadline
+                    )
                     if snapshot is None:
                         await rc.note_resource_fetch(
                             key, rc.OUTCOME_ARCHIVE_MISSING, kind="fanart", detail={"original_url": original}
@@ -199,17 +252,38 @@ async def acquire_archived_stills(
                         break
                     continue
                 misses = 0
-                path = await _fetch_snapshot(store, client, http, key, snapshot, recheck_hours, size_policy)
+                path = await _until_recovered(
+                    lambda snapshot=snapshot, key=key: _fetch_snapshot(
+                        store, client, http, key, snapshot, recheck_hours, size_policy
+                    ),
+                    http,
+                    snapshot.raw_url,
+                    deadline,
+                )
                 if path is not None:
                     paths.append(path)
     except (SourceError, TimeoutError) as exc:  # 网络类失败 (含 RequestError / 总时限): 预期内, 记一行警告放弃
+        stopped_at = index
+        stop = (
+            STOP_BUDGET
+            if isinstance(exc, TimeoutError)
+            else STOP_RATE_LIMITED
+            if _is_rate_limited(exc)
+            else STOP_QUEUE
+            if exc.detail == "queue_timeout"
+            else STOP_FAILED
+        )
         logger.warning(
             "extrafanart web archive fallback aborted",
             error=f"{type(exc).__name__}: {exc}",
             kept=len(paths),
+            reason=stop,
+            unfinished=len(originals) - index,
         )
     except Exception:  # 兜底只是锦上添花, 不能影响主流程; 但非网络类异常是缺陷, 带堆栈记下来再放弃
         logger.exception("extrafanart web archive fallback crashed", kept=len(paths))
+    if report is not None and stop is not None and stopped_at is not None:
+        report.archive_stop, report.archive_unfinished = stop, len(originals) - stopped_at
     if paths:
         logger.info("extrafanart restored from web archive", count=len(paths), candidates=len(originals))
     return paths

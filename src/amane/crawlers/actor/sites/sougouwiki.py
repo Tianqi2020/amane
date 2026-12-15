@@ -144,8 +144,9 @@ def _parse_works(html: Selector) -> list[SougouWork]:
                 (
                     [
                         clean  # (fork) 备注与连写的清洗 (台账 Q213)
-                        for name in _NAME_SPLIT_RE.split(_CAST_HEAD_RE.sub("", line))
-                        for clean in clean_cast_names(name)
+                        for names in [_NAME_SPLIT_RE.split(_CAST_HEAD_RE.sub("", line))]
+                        for name in names
+                        for clean in clean_cast_names(name, known=names)
                     ]
                     for line in rest
                     if _CAST_HEAD_RE.match(line)
