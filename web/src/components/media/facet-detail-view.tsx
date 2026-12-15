@@ -10,6 +10,7 @@ import {
   listMetadataInfiniteOptions,
 } from "@/client/@tanstack/react-query.gen";
 import type { FacetKind } from "@/client/types.gen";
+import { OriginCrumb } from "@/components/common/origin-crumb";
 import { PageHeader } from "@/components/common/page-header";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { ActorCardGrid } from "@/components/media/actor-grid";
@@ -36,10 +37,17 @@ export interface FacetDetailViewProps {
   facetId: string;
   /** 面包屑; 不传时为「分类 › 该类别」(分类浏览入口). */
   breadcrumbs?: ReactNode[];
+  /** (fork) 来处地址 (仅分类入口使用); 有则面包屑第一节指回来处. */
+  from?: string;
 }
 
 /** 分类详情主体 (fork 抽出, 供分类浏览与系列补全两个入口共用). */
-export function FacetDetailView({ kind: rawKind, facetId, breadcrumbs }: FacetDetailViewProps) {
+export function FacetDetailView({
+  kind: rawKind,
+  facetId,
+  breadcrumbs,
+  from,
+}: FacetDetailViewProps) {
   const { t } = useTranslation(["metadata", "common"]);
 
   const id = Number(facetId);
@@ -92,9 +100,12 @@ export function FacetDetailView({ kind: rawKind, facetId, breadcrumbs }: FacetDe
       <PageHeader
         breadcrumbs={
           breadcrumbs ?? [
-            <Anchor key="catalog" component={Link} to="/catalog" size="sm">
-              {t("browse.title")}
-            </Anchor>,
+            <OriginCrumb
+              key="catalog"
+              from={from}
+              fallbackTo="/catalog"
+              fallbackLabel={t("browse.title")}
+            />,
             <Link
               key="kind"
               to="/catalog/$kind"

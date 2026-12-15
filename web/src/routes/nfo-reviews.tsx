@@ -12,7 +12,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link, stripSearchParams } from "@tanstack/react-router";
+import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -56,6 +56,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { OriginLink } from "@/components/common/origin-link";
 
 const TABS = [
   "nfo",
@@ -552,9 +553,9 @@ function NfoConflicts({ film }: { film?: number }) {
                     </Table.Td>
                   )}
                   <Table.Td>
-                    <Link
-                      to="/meta/$metadataId"
-                      params={{ metadataId: String(item.metadata_id) }}
+                    <OriginLink
+                      kind="meta"
+                      id={item.metadata_id}
                       style={{
                         color: "var(--mantine-color-anchor)",
                         fontWeight: 600,
@@ -562,7 +563,7 @@ function NfoConflicts({ film }: { film?: number }) {
                       }}
                     >
                       {item.number}
-                    </Link>
+                    </OriginLink>
                     {item.title != null && (
                       <Text size="xs" c="dimmed" lineClamp={2}>
                         {item.title}
