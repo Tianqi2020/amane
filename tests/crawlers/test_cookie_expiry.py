@@ -247,7 +247,7 @@ async def test_local_browser_add_cookies_receives_live_cookies() -> None:
 
 @pytest.mark.asyncio
 async def test_logged_out_page_warns_once_for_probe_sites_without_values(tmp_path: Path) -> None:
-    web = _Web(text='<html><a href="login.php">login</a></html>')
+    web = _Web(text='<html><title>登入 - JAVLibrary</title><input type="password"></html>')
     cfg = SiteConfig(cookie={"dm": "SECRETVALUE"})
     factory = CrawlerFactory(HttpClient(web=web), {"javlibrary": cfg}, data_dir=tmp_path)  # type: ignore[arg-type]
     crawler = await factory.get("javlibrary")
