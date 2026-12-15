@@ -762,7 +762,7 @@ async def _fetch_site(
         if queue is not None and str(site) in queue.deferred and not (retry_first and cached is not None):
             # (fork) 排队太久先放一边: 退回库里的旧快照 (不看 use_cache), 否则这个站的字段 (如 javdb 头像) 会从合并结果里丢掉
             legacy = legacy_raw.get(site) if legacy_raw is not None else None
-            if legacy is not None and retry_decision(legacy) != "skip":
+            if legacy is not None and retry_decision(legacy) not in ("skip", "refetch"):
                 legacy_meta = _actor_from_raw(legacy)
                 if legacy_meta is not None:
                     if stale_fallback is not None:
