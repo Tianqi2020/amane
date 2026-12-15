@@ -187,6 +187,28 @@ async def test_create_tasks_reuses_existing_active_rows(repo: Repository) -> Non
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_plain_actor_scrape_upgrades_queued_check_only_task(repo: Repository) -> None:
+    """(fork) 排队中的月度核对 (only_changed) 被普通刮削请求复用时, 载荷换成新请求的 (去掉 only_changed); 反方向不降级."""
+    check = await repo.create_task(
+        TaskType.ACTOR_SCRAPE, {"actor_id": 21, "use_cache": ["metadata", "trans"], "only_changed": True}
+    )
+    [full] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 21, "use_cache": []}])
+    assert full.id == check.id
+    stored = await repo.get_task(check.id or 0)
+    assert stored is not None
+    assert stored.payload == {"actor_id": 21, "use_cache": []}
+
+    # 反方向: 排队中的完整任务不会被核对请求改成核对模式.
+    [again] = await repo.create_tasks(
+        TaskType.ACTOR_SCRAPE, [{"actor_id": 21, "use_cache": ["metadata"], "only_changed": True}]
+    )
+    assert again.id == check.id
+    stored = await repo.get_task(check.id or 0)
+    assert stored is not None
+    assert stored.payload == {"actor_id": 21, "use_cache": []}
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_followups_reuse_active_rows_and_link_them(repo: Repository) -> None:
     """后继命中活跃行时直接建边, 不另建行; 批内同键复用同一行; 裸行被收进本次链."""
     parent = await repo.create_task(TaskType.REFRESH, {"library_id": 1})

@@ -373,6 +373,16 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 if existing.group_id is None and row.group_id is not None:
                     existing.group_id = row.group_id
                     session.add(existing)
+                # (fork) 排队中的月度核对 (only_changed) 被一次普通刮削请求复用时, 以新请求的载荷为准, 去掉 only_changed,
+                # 免得用户要的完整流程被核对模式「全部没变就跳过」吞掉. 反方向不动: 完整任务不降级成核对.
+                if (
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and existing.payload.get("only_changed") is True
+                    and not row.payload.get("only_changed")
+                ):
+                    existing.payload = dict(row.payload)
+                    session.add(existing)
                 slots[index] = existing
                 continue
             first = first_index.get(key)
