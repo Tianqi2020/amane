@@ -13,6 +13,7 @@ import { VrOverlayChip } from "@/components/media/vr-badge";
 import { ageAtRelease } from "@/lib/format-birthday";
 import { formatReleaseYearMonth } from "@/lib/format-release";
 import { DEFAULT_POSTER_RATIO, posterImageUrl, rememberImageRatio } from "@/lib/media/poster-image";
+import { useInheritedFrom } from "@/lib/origin";
 
 interface PosterCardProps {
   item: MetadataListItem;
@@ -46,6 +47,8 @@ export const PosterCard = memo(function PosterCard({
   onToggleSelect,
 }: PosterCardProps) {
   const { t } = useTranslation("metadata");
+  // (fork) 详情页内嵌的卡片: 把详情页收到的来处原样带下去.
+  const inheritedFrom = useInheritedFrom();
   const [errored, setErrored] = useState(false);
   const posterUrl = posterImageUrl(item, imageUrl);
   const showImage = posterUrl && !errored;
@@ -79,6 +82,7 @@ export const PosterCard = memo(function PosterCard({
     <Link
       to="/meta/$metadataId"
       params={{ metadataId: String(item.id) }}
+      search={inheritedFrom}
       style={{ textDecoration: "none", color: "inherit", display: "block" }}
       onClick={
         selectable

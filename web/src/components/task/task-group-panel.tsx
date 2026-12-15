@@ -7,7 +7,6 @@ import {
   Group,
   Paper,
   Progress,
-  SegmentedControl,
   Stack,
   Switch,
   Text,
@@ -17,6 +16,7 @@ import { notifications } from "@mantine/notifications";
 import { IconChevronRight, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import { getTask, listTaskGroupTasks } from "@/client/sdk.gen";
 import {
@@ -45,6 +45,7 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListPagination } from "@/components/common/list-pagination";
 import { toneColor } from "@/lib/ui-colors";
 
+const TASK_VIEWS = ["films", "all"] as const;
 const GROUP_FILTERS = ["all", "active", "finished"] as const;
 
 const GROUP_PAGE_SIZE = 20;
@@ -202,17 +203,14 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   return (
     <Stack gap="xs" pt="xs">
       <Group justify="space-between">
-        <SegmentedControl
-          size="xs"
+        <EnumToggle
+          options={TASK_VIEWS}
           value={view}
+          getLabel={(v) => (v === "all" ? t("groups.view.all") : t("groups.view.films"))}
           onChange={(v) => {
-            setView(v === "all" ? "all" : "films");
+            setView(v);
             setPage(1);
           }}
-          data={[
-            { value: "films", label: t("groups.view.films") },
-            { value: "all", label: t("groups.view.all") },
-          ]}
         />
         {((group.translation_failed ?? 0) > 0 || translationFailedOnly) && (
           <Switch
@@ -385,8 +383,9 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
 export function TaskGroupPanel() {
   const { t } = useTranslation(["tasks", "common"]);
   const queryClient = useQueryClient();
-  const [page, setPage] = useState(1);
-  const [filter, setFilter] = useState<StatusFilter>("all");
+  // (fork) 页码与状态筛选存进 URL (page / groupStatus), 后退或刷新后回到原位.
+  const [page, setPage] = useUrlPage();
+  const [filter, setFilter] = useUrlEnum<StatusFilter>("groupStatus", GROUP_FILTERS, "all");
   const [includeFailed, setIncludeFailed] = useState(false);
 
   const { data: overview } = useQuery(getTaskOverviewOptions());
@@ -484,7 +483,6 @@ export function TaskGroupPanel() {
           }
           onChange={(next) => {
             setFilter(next);
-            setPage(1);
           }}
         />
         <Group gap="sm">
