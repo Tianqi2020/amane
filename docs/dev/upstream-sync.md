@@ -94,6 +94,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 演员列表前端默认隐藏零作品演员 (`web/src/lib/actors/browse.ts` 默认传 `include_filmless=false`, 列表页可勾选包含; 后端 `include_filmless` 默认仍是 `true`) | 演员列表默认列出全部演员 | [api.md](api.md) |
 | HMV 来源 (`crawlers/sites/hmv.py`, 有码默认路由末位、默认按需抓取) | 无对应来源; 上游改默认路由、`on_demand` 默认值机制或 `SiteName` 时受影响 | [content-routes.md](content-routes.md), [crawlers.md](crawlers.md) |
 | 徽标 `Badge` 全局不转大写 (`theme.ts`) | 沿用 Mantine 默认大写 | [frontend.md](frontend.md) |
+| 冲突审核「重审」 (`reviews/rejudge/`, `TaskType.REVIEW_REJUDGE`, 日志表 `review_rejudge_log`, `FacetDedupStatus` / `CostarStatus` 的 `WITHDRAWN`, `review_retry.py` 抽出 `plan_rule_pass` / `finish_rule_pass`, `merge_facet_group` 与 `_void_sougouwiki_pending` 的可选参数) | 无对应设计; 上游改 NFO 重试的规则层、分类重名合并、审核表状态枚举、`TaskType` 与 worker 并发表时受影响 | [review-rejudge.md](review-rejudge.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

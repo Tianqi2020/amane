@@ -10,7 +10,9 @@ from .identity import IdentityRejudger
 from .image import ImageRejudger
 from .nfo_field import NfoFieldRejudger
 from .protocol import RejudgeKind, Rejudger
+from .simple_rows import ActorFieldRejudger, DuplicateRejudger, SeriesFolderRejudger
 from .unmask import UnmaskRejudger
+from .unresolved import UnresolvedRejudger
 
 if TYPE_CHECKING:
     from ...config import HotSettings
@@ -26,12 +28,24 @@ def implemented_kinds() -> list[RejudgeKind]:
         RejudgeKind.COSTAR,
         RejudgeKind.UNMASK,
         RejudgeKind.IMAGE,
+        RejudgeKind.SERIES_FOLDER,
+        RejudgeKind.DUPLICATE,
+        RejudgeKind.ACTOR_FIELD,
+        RejudgeKind.UNRESOLVED,
     ]
 
 
 def build_rejudger(kind: RejudgeKind, repo: Repository, hot: HotSettings) -> Rejudger | None:
     if kind is RejudgeKind.NFO_FIELD:
         return NfoFieldRejudger(repo, hot)
+    if kind is RejudgeKind.SERIES_FOLDER:
+        return SeriesFolderRejudger(repo, hot)
+    if kind is RejudgeKind.DUPLICATE:
+        return DuplicateRejudger(repo, hot)
+    if kind is RejudgeKind.ACTOR_FIELD:
+        return ActorFieldRejudger(repo, hot)
+    if kind is RejudgeKind.UNRESOLVED:
+        return UnresolvedRejudger(repo, hot)
     if kind is RejudgeKind.COSTAR:
         return CostarRejudger(repo, hot)
     if kind is RejudgeKind.UNMASK:

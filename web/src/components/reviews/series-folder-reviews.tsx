@@ -1,4 +1,4 @@
-import { Badge, Button, Group, Table, Text } from "@mantine/core";
+import { Badge, Button, Group, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -21,6 +21,7 @@ import type {
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
+import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -233,9 +234,14 @@ export function SeriesFolderReviews() {
                       </Group>
                     ) : (
                       item.resolution != null && (
-                        <Badge size="sm" variant="light">
-                          {t(RESOLUTION_I18N_KEY[item.resolution])}
-                        </Badge>
+                        <Stack gap={2} align="flex-start">
+                          <Badge size="sm" variant="light">
+                            {t(RESOLUTION_I18N_KEY[item.resolution])}
+                          </Badge>
+                          {item.resolution === "source_changed" && (
+                            <RejudgeNote kind="series_folder" rowId={item.id} />
+                          )}
+                        </Stack>
                       )
                     )}
                   </Table.Td>

@@ -22,6 +22,7 @@ import type {
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
+import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -300,9 +301,14 @@ export function DuplicateReviews() {
                   </Stack>
                 ) : (
                   item.resolution != null && (
-                    <Badge size="sm" variant="light">
-                      {t(RESOLUTION_I18N_KEY[item.resolution])}
-                    </Badge>
+                    <Stack gap={2} align="flex-start">
+                      <Badge size="sm" variant="light">
+                        {t(RESOLUTION_I18N_KEY[item.resolution])}
+                      </Badge>
+                      {item.resolution === "source_changed" && (
+                        <RejudgeNote kind="duplicate" rowId={item.id} />
+                      )}
+                    </Stack>
                   )
                 )}
               </Group>
