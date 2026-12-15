@@ -70,6 +70,12 @@ class ActorCrawlerFactoryLike(Protocol):
     async def get_actor_crawlers(self, names: Iterable[str]) -> Mapping[str, ActorFetcher]: ...
 
 
+def _not_configured(crawler: object | None) -> str | None:
+    """站点缺必需设置的原因 (没有 ``not_configured_reason`` 的抓取器、测试替身一律当可用)."""
+    check = getattr(crawler, "not_configured_reason", None)
+    return check() if callable(check) else None
+
+
 class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
     """按 Actor 查找名顺序访问资料来源 / 头像来源, 以本次结果写回.
 
@@ -191,6 +197,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         observations: list[SiteObservation] = []
         attempts: list[FetchAttempt] = []
         rec.update_summary(eligible_sites=list(sites), sites_queried=list(sites))
+        # 缺必需设置的站 (theporndb 没 token 等): 不发请求, 不算失败, 也不进 sites_queried (Q203).
+        not_configured: set[SiteName] = set()
 
         # 分母取上限: 暂缓的站只在学到性别时才查询, 落空时由其后步骤补满, 进度不回退.
         progress_total = len(sites) + len(deferred) + 2
@@ -199,6 +207,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         async def _fetch_phase(phase: Sequence[SiteName]) -> None:
             nonlocal done
             crawlers = await self._factory.get_actor_crawlers(phase)
+            reasons = {site: reason for site in phase if (reason := _not_configured(crawlers.get(site)))}
+            if reasons:
+                not_configured.update(reasons)
+                rec.info("actor sites not configured, skipped", sites={str(k): v for k, v in reasons.items()})
+                phase = [site for site in phase if site not in reasons]
+                done += len(reasons)
 
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
                 nonlocal done
@@ -240,10 +254,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 released_blind = set(second)
         if second:
             rec.info("actor scrape second phase", gender=learned, sites=list(second))
-            rec.update_summary(eligible_sites=[*sites, *second], sites_queried=[*sites, *second])
+            rec.update_summary(eligible_sites=[*sites, *second])
             await _fetch_phase(second)
 
-        queried = {*sites, *second}
+        queried = {*sites, *second} - not_configured
+        if not_configured or second:
+            rec.update_summary(sites_queried=[s for s in [*sites, *second] if s in queried])
         profile_sites = [s for s in all_profile_sites if s in queried]
         image_sites = [s for s in all_image_sites if s in queried]
 

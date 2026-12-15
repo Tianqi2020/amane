@@ -1,4 +1,5 @@
 import hmac
+import re
 import time
 import uuid
 from typing import TYPE_CHECKING
@@ -209,6 +210,24 @@ class TokenAuthMiddleware(BaseHTTPMiddleware):
         return JSONResponse(status_code=401, content={"detail": "缺少或无效的 API token."})
 
 
+#: 出错请求在 request.log 里记查询串时要遮掉的参数名 (凭据类).
+_SECRET_QUERY_KEY = re.compile(r"token|key|secret|pass|cookie|auth|session|dsn|sign", re.IGNORECASE)
+_QUERY_VALUE_MAX = 120
+_QUERY_LOG_MAX = 600
+
+
+def _loggable_query(request: Request) -> str | None:
+    """出错 (4xx / 5xx) 请求的查询参数, 凭据类参数名只留名字; 用于事后查 422 等的原因 (Q203)."""
+    items = request.query_params.multi_items()
+    if not items:
+        return None
+    parts = [
+        f"{key}=<redacted>" if _SECRET_QUERY_KEY.search(key) else f"{key}={value[:_QUERY_VALUE_MAX]}"
+        for key, value in items
+    ]
+    return "&".join(parts)[:_QUERY_LOG_MAX]
+
+
 class LoggingMiddleware(BaseHTTPMiddleware):
     """端点未捕获异常须在 Starlette 返回 500 之前写入 ``request failed`` (含 traceback),
     否则 request.log 对该请求完全无记录.
@@ -243,12 +262,16 @@ class LoggingMiddleware(BaseHTTPMiddleware):
 
         # 高频轮询/静态资源不写入 info 级
         log = logger.debug if path in _NOISY_PATHS else logger.info
+        extra: dict[str, str] = {}
+        if response.status_code >= 400 and (query := _loggable_query(request)):
+            extra["query"] = query
         log(
             "request completed",
             method=request.method,
             path=path,
             status=response.status_code,
             duration_ms=round(duration_ms, 1),
+            **extra,
         )
 
         # 写入响应头便于排查
