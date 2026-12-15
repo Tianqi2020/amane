@@ -1305,6 +1305,13 @@
     "cancelled_other": "{{count}} cancelled",
     "translationFailed_one": "{{count}} translation failed",
     "translationFailed_other": "{{count}} translation failed",
+    "retranslate": "Retry translation",
+    "retranslateTitle": "Retry failed translations",
+    "retranslateMessage_one": "Re-scrape {{count}} film whose translation failed: cached site snapshots are reused and only the untranslated text is requested again.",
+    "retranslateMessage_other": "Re-scrape {{count}} films whose translation failed: cached site snapshots are reused and only the untranslated text is requested again.",
+    "retranslateQueued_one": "Submitted {{count}} retranslation task",
+    "retranslateQueued_other": "Submitted {{count}} retranslation tasks",
+    "retranslateNone": "No retryable films with failed translation",
     "translationFailedFilter": "Translation failed only"
   },
   "held": {
