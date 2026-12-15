@@ -4,7 +4,6 @@ import {
   Group,
   Loader,
   Modal,
-  Pagination,
   Select,
   Stack,
   Table,
@@ -40,6 +39,7 @@ import { GenreCanonicalizeCounts } from "@/components/task/task-result-panel";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { ListPagination } from "@/components/common/list-pagination";
 
 const PAGE_SIZE = 20;
 
@@ -441,15 +441,11 @@ function CatalogTab() {
           ))}
         </Table.Tbody>
       </Table>
-      {filtered.length > PAGE_SIZE && (
-        <Group justify="center">
-          <Pagination
-            total={Math.ceil(filtered.length / PAGE_SIZE)}
-            value={page}
-            onChange={setPage}
-          />
-        </Group>
-      )}
+      <ListPagination
+        totalPages={Math.ceil(filtered.length / PAGE_SIZE)}
+        page={page}
+        onChange={setPage}
+      />
     </Stack>
   );
 }
