@@ -70,7 +70,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `PATCH /api/config` 的顺序: `preview` 校验, 插件与路径校验, `ConfigManager.snapshot`, `update` 落盘, `apply_rebuild`. 重建抛错时 `restore` 按原字节写回文件并恢复内存配置, 再以回退后的配置重建一次, 响应 422. 重建失败不得留下已落盘的新配置, 否则下次启动同样失败.
 
-`network.rate_limits` 的键规范化为小写主机名 (去协议、路径、端口), 与 `WebClient` 取限速器时用的 `httpx.URL(url).host` 同一写法; 值须大于 0. `watcher.media_extensions` 规范化为小写、带前导点、去重.
+`network.proxy_exits` (fork 代理池, 见 [proxy-pool.md](proxy-pool.md)) 的名字限小写字母 / 数字 / `_` / `-`, `direct` / `global` 保留; 站点 `proxy_exits` 里引用的名字在池里不存在只记一条 warning (只写名字), 不拒绝保存. `network.rate_limits` 的键规范化为小写主机名 (去协议、路径、端口), 与 `WebClient` 取限速器时用的 `httpx.URL(url).host` 同一写法; 值须大于 0. `watcher.media_extensions` 规范化为小写、带前导点、去重.
 
 ## 设置表单的 schema 扩展
 

@@ -2958,6 +2958,40 @@ export type ExcludedSource = {
 };
 
 /**
+ * ExitStatusItem
+ */
+export type ExitStatusItem = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Down S
+     */
+    down_s: number;
+    /**
+     * Cooling
+     */
+    cooling: {
+        [key: string]: number;
+    };
+    /**
+     * Note
+     */
+    note?: string | null;
+};
+
+/**
+ * ExitStatusResponse
+ */
+export type ExitStatusResponse = {
+    /**
+     * Exits
+     */
+    exits: Array<ExitStatusItem>;
+};
+
+/**
  * FacetBatchAction
  *
  * 分类批量动作; 三个动作都是整体赋值且幂等.
@@ -9474,6 +9508,14 @@ export type NetworkConfig = {
      */
     proxy?: string | null;
     /**
+     * Proxy Exits
+     *
+     * 代理池: 出口名 → 出口. 站点在「出口」里按名字挑选 (或用 @pool 取全部); 不配置则不启用, 行为同旧版
+     */
+    proxy_exits?: {
+        [key: string]: ProxyExit;
+    };
+    /**
      * Timeout
      */
     timeout?: number;
@@ -11886,6 +11928,44 @@ export type ProvenanceSummaryResponse = {
      * Stages
      */
     stages: Array<ProvenanceStageSummary>;
+};
+
+/**
+ * ProxyExit
+ *
+ * (fork) 代理池里的一个出口; 站点在 ``proxy_exits`` 里按名字引用. 说明见 ``docs/dev/proxy-pool.md``.
+ */
+export type ProxyExit = {
+    /**
+     * Url
+     *
+     * 代理地址 (带协议, 如 http://127.0.0.1:25970)
+     */
+    url?: string;
+    /**
+     * Region
+     *
+     * 出口所在地区: jp = 日本出口, other = 非日本出口; 站点可按地区挑选出口
+     */
+    region?: 'jp' | 'other' | 'unknown';
+    /**
+     * Enabled
+     *
+     * 关闭后不进池 (站点里按名字引用它也不生效)
+     */
+    enabled?: boolean;
+    /**
+     * Max Concurrency
+     *
+     * 这个出口上同时在途的请求上限 (全部站点合计), 防止一个出口被打满
+     */
+    max_concurrency?: number;
+    /**
+     * Egress Group
+     *
+     * 出口分组: 公网 IP 相同的出口填同一个组名, 它们的限速与冷却合并计算; 留空 = 各自独立
+     */
+    egress_group?: string;
 };
 
 /**
@@ -14998,6 +15078,30 @@ export type SiteConfig = {
      * 词条语言优先级, 依序取第一个有正文的词条
      */
     languages?: Array<'zh' | 'ja' | 'en'>;
+    /**
+     * Proxy Exits
+     *
+     * 该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池
+     */
+    proxy_exits?: Array<string>;
+    /**
+     * Rate Limit Scope
+     *
+     * 限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效
+     */
+    rate_limit_scope?: 'site' | 'exit';
+    /**
+     * Sticky Exit
+     *
+     * 粘性出口: 同一站点始终走同一个出口 (登录态、会话、按 IP 限速的站点要开), 只在该出口连不上时才换, 429 只冷却不换出口. 关闭则每次请求选最空闲的出口, 被限速 (429) 时立即换下一个. javdb / javlibrary 固定粘性
+     */
+    sticky_exit?: boolean;
+    /**
+     * Exit Region
+     *
+     * 只用这个地区的出口 (any 不限; jp 只用日本出口; non_jp 只用非日本出口). 直连与全局代理地区未知, 选了 jp / non_jp 就不参与
+     */
+    exit_region?: 'any' | 'jp' | 'non_jp';
 };
 
 /**
@@ -22347,6 +22451,22 @@ export type CheckConnectivityResponses = {
 };
 
 export type CheckConnectivityResponse = CheckConnectivityResponses[keyof CheckConnectivityResponses];
+
+export type GetExitStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/network/exits';
+};
+
+export type GetExitStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: ExitStatusResponse;
+};
+
+export type GetExitStatusResponse = GetExitStatusResponses[keyof GetExitStatusResponses];
 
 export type ListPlaybackSourcesData = {
     body?: never;

@@ -61,6 +61,8 @@ def noise_png(width: int = 800, height: int = 450) -> bytes:
 class FakeWeb:
     """伪 WebClient: DMM 剧照按 ``dmm`` 模式回应, 存档的可用性查询与快照下载按预设回应, 记录每个请求."""
 
+    exit_router = None  # 没有代理池: 存档门走旧路径
+
     def __init__(
         self,
         *,

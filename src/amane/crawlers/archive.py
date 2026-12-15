@@ -24,6 +24,7 @@ from urllib.parse import urlencode
 from weakref import WeakKeyDictionary
 
 from ..net.errors import FailureReason, RequestError, SourceError
+from .archive_pool import ArchiveGatePool, pooled_plan  # (fork) 多出口
 from .http import capture_response
 from .models import ArchiveRef, MediaMetadata
 from .queue_clock import current_queue_clock
@@ -175,12 +176,15 @@ def rate_limit_wait(retry_after: float | None) -> float:
     return min(wait, RATE_LIMIT_MAX_WAIT)
 
 
-async def _gated[T](client: HttpClient, request: Callable[[], Awaitable[T]]) -> T:
+async def _gated[T](client: HttpClient, request: Callable[[], Awaitable[T]], *, url: str) -> T:
     """在存档门里发请求. 429 不交给 ``WebClient`` 的通用重试: 持门按 ``Retry-After`` 等待后重试一次 (别的存档请求不能插队),
     仍 429 就按 ``rate_limited`` 失败. 其余错误 (含 5xx 的通用重试) 不受影响, 只对存档请求生效.
 
     熔断: ``Retry-After`` 超过 ``RATE_LIMIT_MAX_WAIT`` (等不起) 或重试后仍 429 时, 给门记冷却 (取 ``Retry-After``, 没有就
-    ``COOLDOWN_DEFAULT``, 封顶 ``COOLDOWN_MAX``); 冷却期内排队中的和新来的存档请求都直接以 ``rate_limited`` (``cooldown``) 失败, 不再发出."""
+    ``COOLDOWN_DEFAULT``, 封顶 ``COOLDOWN_MAX``); 冷却期内排队中的和新来的存档请求都直接以 ``rate_limited`` (``cooldown``) 失败, 不再发出.
+
+    ``url`` 是这次请求的网址: 代理池给它的主机配了不止一个出口时 (``archive_pool.pooled_plan``) 改走多出口门, 否则是上面的旧门."""
+    pooled = pooled_plan(client, url)  # (fork) 多出口
     gate = _gate_for(client)
 
     async def attempt() -> T:
@@ -206,6 +210,12 @@ async def _gated[T](client: HttpClient, request: Callable[[], Awaitable[T]]) -> 
     clock = current_queue_clock()
     if clock is not None:
         limit = min(limit, max(0.0, QUEUE_TOTAL_LIMIT - clock.waited()))
+    if pooled is not None:  # (fork) 多出口: 每个 (出口组, 主机) 一道子门, 429 立刻换出口, 不持门干等
+        router, plan, host = pooled
+        pool = router.health.extra("archive_gates", ArchiveGatePool)
+        return await pool.run(
+            router, plan, host, request, interval=ARCHIVE_MIN_INTERVAL, queue_limit=limit, sleep=_sleep
+        )
     return await gate.run(ARCHIVE_MIN_INTERVAL, attempt, queue_limit=limit)
 
 
@@ -215,7 +225,7 @@ _FAIL_FAST_429 = frozenset({429})
 async def find_snapshot(client: HttpClient, url: str) -> Snapshot | None:
     """该精确网址是否有 HTTP 200 的快照; 有则给出最近一份. 查询失败按请求错误冒泡, 没有快照返回 ``None``."""
     query = f"{AVAILABLE_ENDPOINT}?{urlencode({'url': url})}"
-    data = await _gated(client, lambda: client.get_json(query, fail_fast_statuses=_FAIL_FAST_429))
+    data = await _gated(client, lambda: client.get_json(query, fail_fast_statuses=_FAIL_FAST_429), url=query)
     closest = (data.get("archived_snapshots") or {}).get("closest") if isinstance(data, dict) else None
     if not isinstance(closest, dict) or not closest.get("available"):
         return None
@@ -229,7 +239,9 @@ async def find_snapshot(client: HttpClient, url: str) -> Snapshot | None:
 
 async def fetch_snapshot_html(client: HttpClient, snapshot: Snapshot) -> str:
     """取快照原始页并按页面声明的编码解码."""
-    raw = await _gated(client, lambda: client.get_bytes(snapshot.raw_url, fail_fast_statuses=_FAIL_FAST_429))
+    raw = await _gated(
+        client, lambda: client.get_bytes(snapshot.raw_url, fail_fast_statuses=_FAIL_FAST_429), url=snapshot.raw_url
+    )
     if not raw:
         raise SourceError(FailureReason.EMPTY_RESPONSE, detail=snapshot.raw_url)
     # 二进制通道取回的网页存档: 它就是详情页, 显式交给当前详情阶段的截取器 (``get_bytes`` 本身不截)

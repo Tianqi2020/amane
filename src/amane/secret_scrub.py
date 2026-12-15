@@ -42,7 +42,16 @@ _STRONG_SECRET_LEN = 12
 
 # 名字里带 cookie / key / token / proxy 但并不是密钥的日志字段与配置字段 (名字列表、缓存键、开关、数量).
 _NOT_SECRET_KEYS = frozenset(
-    {"cookie_names", "item_key", "cache_key", "sort_key", "primary_key", "max_tokens", "use_proxy"}
+    {
+        "cookie_names",
+        "item_key",
+        "cache_key",
+        "sort_key",
+        "primary_key",
+        "max_tokens",
+        "use_proxy",
+        "proxy_exits",
+    }  # (fork) proxy_exits: 站点引用的出口名列表
 )
 
 _pattern: re.Pattern[str] | None = None
@@ -122,8 +131,10 @@ def _collect(value: Any, out: set[str], ctx: str | None) -> None:
     elif isinstance(value, str) and value:
         if ctx is not None:
             _add_value(out, value, credential=ctx == "credential")
-        elif "://" in value and "@" in value:
-            _add_value(out, value, credential=True)  # 非密钥名字段里的带凭据 URL
+        elif "://" in value:
+            _add_value(
+                out, value, credential=True
+            )  # 非密钥名字段里的 URL: 只登记其中的凭据 (userinfo 与 ``?token=`` 这类 query)
 
 
 def collect_secret_values(dump: dict[str, Any]) -> set[str]:

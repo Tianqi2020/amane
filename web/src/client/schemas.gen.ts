@@ -5070,6 +5070,61 @@ export const ExcludedSourceSchema = {
     description: '站级身份核对里与主群 (权威 / 多数来源) 不是同一部的站; 排除的站取值与拼接字段都不含它.'
 } as const;
 
+export const ExitStatusItemSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        down_s: {
+            type: 'number',
+            title: 'Down S'
+        },
+        cooling: {
+            additionalProperties: {
+                type: 'number'
+            },
+            type: 'object',
+            title: 'Cooling'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'down_s',
+        'cooling'
+    ],
+    title: 'ExitStatusItem'
+} as const;
+
+export const ExitStatusResponseSchema = {
+    properties: {
+        exits: {
+            items: {
+                $ref: '#/components/schemas/ExitStatusItem'
+            },
+            type: 'array',
+            title: 'Exits'
+        }
+    },
+    type: 'object',
+    required: [
+        'exits'
+    ],
+    title: 'ExitStatusResponse'
+} as const;
+
 export const FacetBatchActionSchema = {
     type: 'string',
     enum: [
@@ -9503,6 +9558,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9514,8 +9570,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9523,6 +9582,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9534,8 +9594,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9543,6 +9606,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9554,8 +9618,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9563,6 +9630,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9574,8 +9642,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9583,6 +9654,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9594,8 +9666,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9603,6 +9678,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9614,8 +9690,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9623,6 +9702,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9634,8 +9714,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: false
                     },
@@ -9643,6 +9726,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9654,8 +9738,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: false
                     },
@@ -9663,6 +9750,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9674,8 +9762,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9683,6 +9774,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9694,8 +9786,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9703,6 +9798,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9714,8 +9810,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9723,6 +9822,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9734,8 +9834,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9743,6 +9846,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9754,8 +9858,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9763,6 +9870,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9774,8 +9882,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9783,6 +9894,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9794,8 +9906,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9803,6 +9918,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9814,8 +9930,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9823,6 +9942,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9834,8 +9954,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9843,6 +9966,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9854,8 +9978,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9863,6 +9990,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9874,8 +10002,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9883,6 +10014,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9894,8 +10026,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9903,6 +10038,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9914,8 +10050,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9923,6 +10062,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9934,8 +10074,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9943,6 +10086,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9954,8 +10098,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9963,6 +10110,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9974,8 +10122,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -9983,6 +10134,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -9994,8 +10146,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10003,6 +10158,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10014,8 +10170,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: true,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.5,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10023,6 +10182,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10034,8 +10194,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10043,6 +10206,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10054,8 +10218,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10063,6 +10230,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10074,8 +10242,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10083,6 +10254,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10094,8 +10266,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: false
                     },
@@ -10104,6 +10279,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         daily_limit: 2400,
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         hourly_limit: 240,
@@ -10117,8 +10293,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: true,
                         on_demand_late: true,
+                        proxy_exits: [],
                         rate_limit: 0.1,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10127,6 +10306,7 @@ export const HotSettingsSchema = {
                         cookie: {},
                         cookie_expires: {},
                         daily_limit: 2000,
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         hourly_limit: 200,
@@ -10140,8 +10320,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: true,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.1,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10149,6 +10332,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10160,8 +10344,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: false
                     },
@@ -10169,6 +10356,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10180,8 +10368,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10189,6 +10380,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10200,8 +10392,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10209,6 +10404,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10220,8 +10416,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10229,6 +10428,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10240,8 +10440,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10249,6 +10452,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10260,8 +10464,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.16666666666666666,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10269,6 +10476,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10280,8 +10488,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10289,6 +10500,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10300,8 +10512,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10309,6 +10524,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10320,8 +10536,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10329,6 +10548,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10340,8 +10560,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10349,6 +10572,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10360,8 +10584,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10369,6 +10596,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10380,8 +10608,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10389,6 +10620,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10400,8 +10632,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10409,6 +10644,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10420,8 +10656,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.33,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10429,6 +10668,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10440,8 +10680,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: false
                     },
@@ -10449,6 +10692,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10460,8 +10704,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 0.16666666666666666,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10469,6 +10716,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10480,8 +10728,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10489,6 +10740,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10500,8 +10752,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10509,6 +10764,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10520,8 +10776,14 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [
+                            'direct',
+                            '@pool'
+                        ],
                         rate_limit: 0.25,
+                        rate_limit_scope: 'exit',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: false
                     },
@@ -10529,6 +10791,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10540,8 +10803,14 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [
+                            'direct',
+                            '@pool'
+                        ],
                         rate_limit: 0.25,
+                        rate_limit_scope: 'exit',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: false
                     },
@@ -10549,6 +10818,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10560,8 +10830,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     },
@@ -10569,6 +10842,7 @@ export const HotSettingsSchema = {
                         browser_backend: [],
                         cookie: {},
                         cookie_expires: {},
+                        exit_region: 'any',
                         extra_number_prefixes: [],
                         fallback_route: true,
                         jitter_seconds: 0,
@@ -10580,8 +10854,11 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
+                        proxy_exits: [],
                         rate_limit: 2,
+                        rate_limit_scope: 'site',
                         route_by_number: true,
+                        sticky_exit: true,
                         use_browser: 'auto',
                         use_proxy: true
                     }
@@ -10752,6 +11029,7 @@ export const HotSettingsSchema = {
         network: {
             $ref: '#/components/schemas/NetworkConfig',
             default: {
+                proxy_exits: {},
                 timeout: 20,
                 max_retries: 2,
                 max_clients: 50,
@@ -17924,6 +18202,14 @@ export const NetworkConfigSchema = {
             'x-secret': 'url',
             'x-secret-bound-to': '/network.browser.solver_url'
         },
+        proxy_exits: {
+            additionalProperties: {
+                $ref: '#/components/schemas/ProxyExit'
+            },
+            type: 'object',
+            title: 'Proxy Exits',
+            description: '代理池: 出口名 → 出口. 站点在「出口」里按名字挑选 (或用 @pool 取全部); 不配置则不启用, 行为同旧版'
+        },
         timeout: {
             type: 'number',
             maximum: 300,
@@ -21676,6 +21962,55 @@ export const ProvenanceSummaryResponseSchema = {
         'stages'
     ],
     title: 'ProvenanceSummaryResponse'
+} as const;
+
+export const ProxyExitSchema = {
+    properties: {
+        url: {
+            type: 'string',
+            title: 'Url',
+            description: '代理地址 (带协议, 如 http://127.0.0.1:25970)',
+            default: '',
+            'x-rebind-confirm': true,
+            'x-secret': 'url'
+        },
+        region: {
+            type: 'string',
+            enum: [
+                'jp',
+                'other',
+                'unknown'
+            ],
+            title: 'Region',
+            description: '出口所在地区: jp = 日本出口, other = 非日本出口; 站点可按地区挑选出口',
+            default: 'unknown'
+        },
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '关闭后不进池 (站点里按名字引用它也不生效)',
+            default: true
+        },
+        max_concurrency: {
+            type: 'integer',
+            maximum: 64,
+            minimum: 1,
+            title: 'Max Concurrency',
+            description: '这个出口上同时在途的请求上限 (全部站点合计), 防止一个出口被打满',
+            default: 8
+        },
+        egress_group: {
+            type: 'string',
+            maxLength: 32,
+            title: 'Egress Group',
+            description: '出口分组: 公网 IP 相同的出口填同一个组名, 它们的限速与冷却合并计算; 留空 = 各自独立',
+            default: ''
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'ProxyExit',
+    description: '(fork) 代理池里的一个出口; 站点在 ``proxy_exits`` 里按名字引用. 说明见 ``docs/dev/proxy-pool.md``.'
 } as const;
 
 export const PurgePackageSchema = {
@@ -26969,7 +27304,8 @@ export const SiteConfigSchema = {
                 'base_url',
                 '/network.browser.solver_url',
                 '/network.proxy',
-                '/scraping.site_config.*.proxy'
+                '/scraping.site_config.*.proxy',
+                '/network.proxy_exits.*.url'
             ]
         },
         cookie_expires: {
@@ -26994,7 +27330,8 @@ export const SiteConfigSchema = {
             'x-secret-bound-to': [
                 'base_url',
                 '/network.proxy',
-                '/scraping.site_config.*.proxy'
+                '/scraping.site_config.*.proxy',
+                '/network.proxy_exits.*.url'
             ],
             'x-visible-keys': [
                 'theporndb'
@@ -27015,7 +27352,8 @@ export const SiteConfigSchema = {
             'x-secret-bound-to': [
                 'base_url',
                 '/network.proxy',
-                '/scraping.site_config.*.proxy'
+                '/scraping.site_config.*.proxy',
+                '/network.proxy_exits.*.url'
             ],
             'x-visible-keys': [
                 'javlibrary',
@@ -27037,7 +27375,8 @@ export const SiteConfigSchema = {
             'x-secret-bound-to': [
                 'base_url',
                 '/network.proxy',
-                '/scraping.site_config.*.proxy'
+                '/scraping.site_config.*.proxy',
+                '/network.proxy_exits.*.url'
             ],
             'x-visible-keys': [
                 'javlibrary',
@@ -27211,6 +27550,165 @@ export const SiteConfigSchema = {
             'x-visible-keys': [
                 'wikipedia'
             ]
+        },
+        proxy_exits: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Proxy Exits',
+            description: '该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池',
+            'x-widget': 'ProxyExitPicker'
+        },
+        rate_limit_scope: {
+            type: 'string',
+            enum: [
+                'site',
+                'exit'
+            ],
+            title: 'Rate Limit Scope',
+            description: '限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效',
+            default: 'site',
+            'x-visible-keys': [
+                '10musume',
+                '1pondo',
+                'airav',
+                'aurora',
+                'avbase',
+                'avsox',
+                'avwiki',
+                'avwiki_perfect',
+                'c0930',
+                'caribbeancom',
+                'dahlia',
+                'deeps',
+                'dmm',
+                'faleno',
+                'fc2',
+                'fc2club',
+                'fc2ppvdb',
+                'freejavbt',
+                'getchu',
+                'gfriends',
+                'giga',
+                'gloryquest',
+                'h0930',
+                'h4610',
+                'heyzo',
+                'hmv',
+                'iqqtv',
+                'jav321',
+                'javbus',
+                'javdatabase',
+                'javtrailers',
+                'kin8',
+                'local_nfo',
+                'mgstage',
+                'minnano',
+                'minnano_film',
+                'mousouzoku',
+                'muramura',
+                'nagae',
+                'official',
+                'pacopacomama',
+                'prestige',
+                'r18dev',
+                'sougouwiki',
+                'sougouwiki_film',
+                'surugaya',
+                'theporndb',
+                'waap',
+                'wayback_dmm',
+                'wayback_official',
+                'wikipedia',
+                'xcity'
+            ],
+            'x-visible-when': {
+                field: 'proxy_exits',
+                in: [],
+                non_empty: true
+            }
+        },
+        sticky_exit: {
+            type: 'boolean',
+            title: 'Sticky Exit',
+            description: '粘性出口: 同一站点始终走同一个出口 (登录态、会话、按 IP 限速的站点要开), 只在该出口连不上时才换, 429 只冷却不换出口. 关闭则每次请求选最空闲的出口, 被限速 (429) 时立即换下一个. javdb / javlibrary 固定粘性',
+            default: true,
+            'x-visible-keys': [
+                '10musume',
+                '1pondo',
+                'airav',
+                'aurora',
+                'avbase',
+                'avsox',
+                'avwiki',
+                'avwiki_perfect',
+                'c0930',
+                'caribbeancom',
+                'dahlia',
+                'deeps',
+                'dmm',
+                'faleno',
+                'fc2',
+                'fc2club',
+                'fc2ppvdb',
+                'freejavbt',
+                'getchu',
+                'gfriends',
+                'giga',
+                'gloryquest',
+                'h0930',
+                'h4610',
+                'heyzo',
+                'hmv',
+                'iqqtv',
+                'jav321',
+                'javbus',
+                'javdatabase',
+                'javtrailers',
+                'kin8',
+                'local_nfo',
+                'mgstage',
+                'minnano',
+                'minnano_film',
+                'mousouzoku',
+                'muramura',
+                'nagae',
+                'official',
+                'pacopacomama',
+                'prestige',
+                'r18dev',
+                'sougouwiki',
+                'sougouwiki_film',
+                'surugaya',
+                'theporndb',
+                'waap',
+                'wayback_dmm',
+                'wayback_official',
+                'wikipedia',
+                'xcity'
+            ],
+            'x-visible-when': {
+                field: 'proxy_exits',
+                in: [],
+                non_empty: true
+            }
+        },
+        exit_region: {
+            type: 'string',
+            enum: [
+                'any',
+                'jp',
+                'non_jp'
+            ],
+            title: 'Exit Region',
+            description: '只用这个地区的出口 (any 不限; jp 只用日本出口; non_jp 只用非日本出口). 直连与全局代理地区未知, 选了 jp / non_jp 就不参与',
+            default: 'any',
+            'x-visible-when': {
+                field: 'proxy_exits',
+                in: [],
+                non_empty: true
+            }
         }
     },
     additionalProperties: false,

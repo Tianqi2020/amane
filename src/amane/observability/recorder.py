@@ -206,6 +206,7 @@ class Recorder:
         queue_ms: int | None = None,
         attempts: int | None = None,
         capture_body: bool = True,
+        exit: str | None = None,  # (fork) 出口名
     ) -> None:
         """body 只写入 http/, 不写入 task.log."""
         site = _site_from_context()
@@ -232,6 +233,7 @@ class Recorder:
                     body_size=body_size,
                     elapsed_ms=elapsed_ms,
                     queue_ms=queue_ms,
+                    exit=exit,  # (fork)
                 ),
                 body=stored,
             )
@@ -246,6 +248,8 @@ class Recorder:
         }
         if queue_ms is not None:
             payload["queue_ms"] = queue_ms
+        if exit is not None:  # (fork)
+            payload["exit"] = exit
         if error:
             payload["error"] = error
         if attempts is not None:
