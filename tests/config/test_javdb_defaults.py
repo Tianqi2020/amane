@@ -142,3 +142,14 @@ def test_hmv_explicit_off_survives_save_and_reload(tmp_path: Any) -> None:
     """HMV 的按需抓取默认开; 用户明确关掉 (等于类默认值, 不等于站点默认) 后保存再读回仍是关."""
     reloaded = _roundtrip(tmp_path, {"scraping": {"site_config": {"hmv": {"on_demand": False}}}})
     assert reloaded.scraping.site_config["hmv"].on_demand is False
+
+
+def test_on_demand_late_is_on_for_javdb_only() -> None:
+    """(fork) 第三段第二轮: javdb 默认开 (请求预算紧), 其它站默认关; 缺键按站点默认补, 明写 false 恢复同轮请求."""
+    sites = HotSettings().scraping.site_config
+    assert sites["javdb"].on_demand_late is True
+    assert sites["javlibrary"].on_demand_late is False and sites["hmv"].on_demand_late is False
+    legacy = HotSettings.model_validate({"scraping": {"site_config": {"javdb": {"on_demand": True}}}})
+    assert legacy.scraping.site_config["javdb"].on_demand_late is True
+    off = HotSettings.model_validate({"scraping": {"site_config": {"javdb": {"on_demand_late": False}}}})
+    assert off.scraping.site_config["javdb"].on_demand_late is False

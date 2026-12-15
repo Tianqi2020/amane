@@ -183,6 +183,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.on_demand": (
         "tests/aggregate/test_on_demand.py::test_complete_film_does_not_request_and_freezes_the_old_snapshot",
     ),
+    "scraping.site_config.*.on_demand_late": (
+        "tests/aggregate/test_on_demand_late.py::test_actors_filled_by_javlibrary_skip_javdb_in_second_round",
+    ),
     "scraping.site_config.*.languages": (
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_config_overrides_default",
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_narrowed_list_without_sitelink",
@@ -401,6 +404,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "worker.type_concurrency": (
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
+    ),
+    "worker.max_parked": (
+        "tests/scheduler/test_slot_park.py::test_max_parked_zero_behaves_like_upstream",
+        "tests/scheduler/test_slot_park.py::test_parked_task_frees_a_slot_and_resume_blocks_further_claims",
+        f"{_WORKER_SWAP}::test_worker_max_parked_defaults_to_concurrency_and_rebuilds",
     ),
     "worker.held_types": (
         "tests/scheduler/test_held_types.py::test_held_type_not_claimed_then_released_and_hot_applied",

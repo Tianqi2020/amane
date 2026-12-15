@@ -14565,6 +14565,12 @@ export type SiteConfig = {
      */
     on_demand?: boolean;
     /**
+     * On Demand Late
+     *
+     * 按需抓取站放到第三段的第二轮: 先请求别的按需站 / 兜底来源, 它们已把触发原因要补的字段补上就不再请求本站; 身份核对存疑或旧快照复查时照常请求. 只在开启「按需抓取」时有效 (javdb 默认开)
+     */
+    on_demand_late?: boolean;
+    /**
      * Max Concurrency
      *
      * 该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数
@@ -18127,6 +18133,10 @@ export type WorkerConfig = {
     type_concurrency?: {
         [key in TaskType]?: number;
     };
+    /**
+     * Max Parked
+     */
+    max_parked?: number | null;
     /**
      * Held Types
      */
