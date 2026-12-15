@@ -5545,7 +5545,8 @@ export const FacetDedupStatusSchema = {
         'rejected',
         'auto_merged',
         'undone',
-        'renamed'
+        'renamed',
+        'withdrawn'
     ],
     title: 'FacetDedupStatus'
 } as const;
@@ -22147,6 +22148,305 @@ export const RefreshSubmissionSchema = {
     title: 'RefreshSubmission'
 } as const;
 
+export const RejudgeKindSchema = {
+    type: 'string',
+    enum: [
+        'nfo_field',
+        'series_folder',
+        'duplicate',
+        'identity',
+        'facet_dedup',
+        'costar',
+        'unmask',
+        'image',
+        'actor_field',
+        'unresolved'
+    ],
+    title: 'RejudgeKind'
+} as const;
+
+export const RejudgeLogItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id'
+        },
+        kind: {
+            type: 'string',
+            title: 'Kind'
+        },
+        row_table: {
+            type: 'string',
+            title: 'Row Table'
+        },
+        row_id: {
+            type: 'integer',
+            title: 'Row Id'
+        },
+        outcome: {
+            type: 'string',
+            title: 'Outcome'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        before: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Before'
+        },
+        after: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'After'
+        },
+        follow_ups: {
+            items: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'array',
+            title: 'Follow Ups'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        undone_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Undone At'
+        },
+        undo_note: {
+            type: 'string',
+            title: 'Undo Note'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'task_id',
+        'kind',
+        'row_table',
+        'row_id',
+        'outcome',
+        'reason',
+        'before',
+        'after',
+        'follow_ups',
+        'created_at',
+        'undone_at',
+        'undo_note'
+    ],
+    title: 'RejudgeLogItem'
+} as const;
+
+export const RejudgeLogListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/RejudgeLogItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'RejudgeLogListResponse'
+} as const;
+
+export const RejudgePreviewItemSchema = {
+    properties: {
+        kind: {
+            $ref: '#/components/schemas/RejudgeKind'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Counts'
+        },
+        samples: {
+            additionalProperties: {
+                items: {
+                    $ref: '#/components/schemas/RejudgeSampleItem'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Samples'
+        },
+        reasons: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Reasons'
+        },
+        token: {
+            type: 'string',
+            title: 'Token'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'total',
+        'counts',
+        'samples',
+        'token'
+    ],
+    title: 'RejudgePreviewItem'
+} as const;
+
+export const RejudgeRequestSchema = {
+    properties: {
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '只预估 (默认); 真执行须 dry_run=false 且 confirm=true 并带上预估的 token',
+            default: true
+        },
+        ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ids',
+            description: '只重审这些审核行; 不给为该类全部待审行'
+        },
+        token: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Token',
+            description: '预估返回的摘要; 执行时与现状核对, 不一致返回 409「预估已过期」'
+        },
+        confirm: {
+            type: 'boolean',
+            title: 'Confirm',
+            description: '用户已看过预估并确认执行',
+            default: false
+        },
+        rescrape_needed: {
+            type: 'boolean',
+            title: 'Rescrape Needed',
+            description: '为「需重刮」的片排带缓存的重刮 (缺的站会联网, 不整理)',
+            default: false
+        },
+        sync_nfo: {
+            type: 'boolean',
+            title: 'Sync Nfo',
+            description: '分类重名自动合并后同步 NFO (会写库目录); 默认不排',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'RejudgeRequest'
+} as const;
+
+export const RejudgeResponseSchema = {
+    properties: {
+        preview: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/RejudgePreviewItem'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id'
+        }
+    },
+    type: 'object',
+    title: 'RejudgeResponse'
+} as const;
+
+export const RejudgeSampleItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        subject: {
+            type: 'string',
+            title: 'Subject'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        detail: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Detail'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'subject',
+        'reason'
+    ],
+    title: 'RejudgeSampleItem'
+} as const;
+
 export const ReleaseResponseSchema = {
     properties: {
         current: {
@@ -22734,6 +23034,67 @@ export const RetriedRowSchema = {
     ],
     title: 'RetriedRow',
     description: '一次失败请求的重试记录; 成功的那次不留行.\n\n重试可能持续很久, 既不加行也不报错时页面只有转圈, 分不清是卡住还是在等.'
+} as const;
+
+export const ReviewRejudgeResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'review_rejudge',
+            title: 'Type',
+            default: 'review_rejudge'
+        },
+        kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/RejudgeKind'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Counts'
+        },
+        applied: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Applied'
+        },
+        skipped_changed: {
+            type: 'integer',
+            title: 'Skipped Changed',
+            default: 0
+        },
+        follow_up_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Follow Up Task Ids'
+        },
+        log_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Log Ids'
+        },
+        stale: {
+            type: 'boolean',
+            title: 'Stale',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'ReviewRejudgeResult'
 } as const;
 
 export const RoutineTypeSchema = {
@@ -29265,6 +29626,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/PerformerFlagRecomputeResult'
                         },
                         {
+                            $ref: '#/components/schemas/ReviewRejudgeResult'
+                        },
+                        {
                             $ref: '#/components/schemas/JavlibrarySyncResult'
                         },
                         {
@@ -29317,6 +29681,7 @@ export const TaskResponseSchema = {
                             r18_import: '#/components/schemas/R18ImportResult',
                             refresh: '#/components/schemas/RefreshResult',
                             rescrape: '#/components/schemas/RescrapeResult',
+                            review_rejudge: '#/components/schemas/ReviewRejudgeResult',
                             scan_invalid: '#/components/schemas/ScanInvalidResult',
                             scrape: '#/components/schemas/ScrapeResult',
                             semantic_benchmark: '#/components/schemas/SemanticBenchmarkResult',
@@ -29519,7 +29884,8 @@ export const TaskTypeSchema = {
         'performer_flag_recompute',
         'javlibrary_sync',
         'file_marks',
-        'actor_dup_merge'
+        'actor_dup_merge',
+        'review_rejudge'
     ],
     title: 'TaskType'
 } as const;

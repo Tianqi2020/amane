@@ -1426,6 +1426,7 @@
           "tag_translate_leftover": "翻译残留标签",
           "nfo_tag_repair": "清理旧 NFO 标签",
           "actor_overview_translate": "翻译演员简介",
+          "review_rejudge": "重审待审行",
           "javlibrary_sync": "同步 JavLibrary 账号"
         },
         "$": {
@@ -1465,6 +1466,7 @@
             "tag_translate_leftover": "翻译残留标签",
             "nfo_tag_repair": "清理旧 NFO 标签",
             "actor_overview_translate": "翻译演员简介",
+            "review_rejudge": "重审待审行",
             "javlibrary_sync": "同步 JavLibrary 账号"
           }
         }
@@ -1549,6 +1551,7 @@
           "tag_translate_leftover": "翻译残留标签",
           "nfo_tag_repair": "清理旧 NFO 标签",
           "actor_overview_translate": "翻译演员简介",
+          "review_rejudge": "重审待审行",
           "javlibrary_sync": "同步 JavLibrary 账号"
         },
         "$": {
@@ -1588,6 +1591,7 @@
             "tag_translate_leftover": "翻译残留标签",
             "nfo_tag_repair": "清理旧 NFO 标签",
             "actor_overview_translate": "翻译演员简介",
+            "review_rejudge": "重审待审行",
             "javlibrary_sync": "同步 JavLibrary 账号"
           }
         }

@@ -49,6 +49,7 @@ class Repository(
     repos.ActorRefreshRepoMixin,  # (fork)
     repos.JavlibrarySyncRepoMixin,  # (fork)
     repos.PerformerFlagsRepoMixin,  # (fork)
+    repos.ReviewRejudgeRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,

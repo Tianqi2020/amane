@@ -19,6 +19,8 @@ import type {
   IdentityVerdict,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { RejudgeButton } from "@/components/reviews/rejudge-button";
+import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
@@ -154,6 +156,7 @@ export function IdentityReviews() {
           />
         )
       }
+      toolbar={status === "pending" ? <RejudgeButton kind="identity" /> : undefined}
       empty={items.length === 0 && !isLoading}
       emptyMessage={t("identity.empty")}
       page={page}
@@ -459,6 +462,9 @@ function ReviewRow({
               <Badge size="sm" variant="light">
                 {t(RESOLUTION_I18N_KEY[item.resolution])}
               </Badge>
+              {item.resolution === "recheck_passed" && (
+                <RejudgeNote kind="identity" rowId={item.id} />
+              )}
               {item.resolution === "confirmed" && item.kind === "nfo" && (
                 <Button
                   size="compact-xs"

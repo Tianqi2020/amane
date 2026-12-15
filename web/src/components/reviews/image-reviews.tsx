@@ -12,13 +12,17 @@ import {
   resolveImageReviewMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { ImageCandidate, ImageReviewItem, ImageReviewKind } from "@/client/types.gen";
+import { RejudgeButton } from "@/components/reviews/rejudge-button";
+import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
+import { EnumToggle } from "@/components/common/enum-toggle";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { proxyImageUrl } from "@/lib/utils";
 import { toneColor } from "@/lib/ui-colors";
 
 const PAGE_SIZE = 20;
+const VIEWS = ["pending", "resolved"] as const;
 
 const KIND_I18N_KEY = exhaustiveRecord<ImageReviewKind>()({
   cover_mismatch: "images.kind.cover_mismatch",
@@ -131,6 +135,9 @@ function ReviewCard({
               {item.note}
             </Text>
           )}
+          {item.status === "resolved" && item.resolution === "cleared" && (
+            <RejudgeNote kind="image" rowId={item.id} />
+          )}
         </Box>
         {item.status === "pending" ? (
           item.kind === "local_differs" ? (
@@ -179,11 +186,12 @@ function ReviewCard({
 export function ImageReviews({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
+  const [view, setView] = useState<(typeof VIEWS)[number]>("pending");
   const [page, setPage] = useState(1);
   const { data, isLoading } = useQuery(
     listImageReviewsOptions({
       query: {
-        status: "pending",
+        status: view,
         offset: (page - 1) * PAGE_SIZE,
         limit: PAGE_SIZE,
         ...(film != null ? { metadata_id: film } : {}),
@@ -208,6 +216,18 @@ export function ImageReviews({ film }: { film?: number }) {
   return (
     <ReviewTabLayout
       description={t("images.hint")}
+      toggle={
+        <EnumToggle
+          options={VIEWS}
+          value={view}
+          getLabel={(v) => t(`images.view.${v}`)}
+          onChange={(next) => {
+            setView(next);
+            setPage(1);
+          }}
+        />
+      }
+      toolbar={view === "pending" ? <RejudgeButton kind="image" /> : undefined}
       empty={items.length === 0 && !isLoading}
       emptyMessage={t("images.empty")}
       page={page}

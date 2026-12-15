@@ -20,6 +20,7 @@ import type {
   SeriesFolderReviewStatus,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -149,6 +150,7 @@ export function SeriesFolderReviews() {
             }}
           />
         }
+        toolbar={status === "pending" ? <RejudgeButton kind="series_folder" /> : undefined}
         empty={items.length === 0 && !isLoading}
         emptyMessage={t("series.empty")}
         page={page}

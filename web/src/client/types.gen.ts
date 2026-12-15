@@ -3262,7 +3262,7 @@ export type FacetDedupSourcesResponse = {
 /**
  * FacetDedupStatus
  */
-export type FacetDedupStatus = 'pending' | 'merged' | 'rejected' | 'auto_merged' | 'undone' | 'renamed';
+export type FacetDedupStatus = 'pending' | 'merged' | 'rejected' | 'auto_merged' | 'undone' | 'renamed' | 'withdrawn';
 
 /**
  * FacetDedupSubmission
@@ -12261,6 +12261,199 @@ export type RefreshSubmission = {
 };
 
 /**
+ * RejudgeKind
+ */
+export type RejudgeKind = 'nfo_field' | 'series_folder' | 'duplicate' | 'identity' | 'facet_dedup' | 'costar' | 'unmask' | 'image' | 'actor_field' | 'unresolved';
+
+/**
+ * RejudgeLogItem
+ */
+export type RejudgeLogItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Task Id
+     */
+    task_id: number | null;
+    /**
+     * Kind
+     */
+    kind: string;
+    /**
+     * Row Table
+     */
+    row_table: string;
+    /**
+     * Row Id
+     */
+    row_id: number;
+    /**
+     * Outcome
+     */
+    outcome: string;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Before
+     */
+    before: {
+        [key: string]: unknown;
+    };
+    /**
+     * After
+     */
+    after: {
+        [key: string]: unknown;
+    };
+    /**
+     * Follow Ups
+     */
+    follow_ups: Array<{
+        [key: string]: unknown;
+    }>;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Undone At
+     */
+    undone_at: string | null;
+    /**
+     * Undo Note
+     */
+    undo_note: string;
+};
+
+/**
+ * RejudgeLogListResponse
+ */
+export type RejudgeLogListResponse = {
+    /**
+     * Items
+     */
+    items: Array<RejudgeLogItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * RejudgePreviewItem
+ */
+export type RejudgePreviewItem = {
+    kind: RejudgeKind;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Counts
+     */
+    counts: {
+        [key: string]: number;
+    };
+    /**
+     * Samples
+     */
+    samples: {
+        [key: string]: Array<RejudgeSampleItem>;
+    };
+    /**
+     * Reasons
+     */
+    reasons?: {
+        [key: string]: number;
+    };
+    /**
+     * Token
+     */
+    token: string;
+};
+
+/**
+ * RejudgeRequest
+ */
+export type RejudgeRequest = {
+    /**
+     * Dry Run
+     *
+     * 只预估 (默认); 真执行须 dry_run=false 且 confirm=true 并带上预估的 token
+     */
+    dry_run?: boolean;
+    /**
+     * Ids
+     *
+     * 只重审这些审核行; 不给为该类全部待审行
+     */
+    ids?: Array<number> | null;
+    /**
+     * Token
+     *
+     * 预估返回的摘要; 执行时与现状核对, 不一致返回 409「预估已过期」
+     */
+    token?: string | null;
+    /**
+     * Confirm
+     *
+     * 用户已看过预估并确认执行
+     */
+    confirm?: boolean;
+    /**
+     * Rescrape Needed
+     *
+     * 为「需重刮」的片排带缓存的重刮 (缺的站会联网, 不整理)
+     */
+    rescrape_needed?: boolean;
+    /**
+     * Sync Nfo
+     *
+     * 分类重名自动合并后同步 NFO (会写库目录); 默认不排
+     */
+    sync_nfo?: boolean;
+};
+
+/**
+ * RejudgeResponse
+ */
+export type RejudgeResponse = {
+    preview?: RejudgePreviewItem | null;
+    /**
+     * Task Id
+     */
+    task_id?: number | null;
+};
+
+/**
+ * RejudgeSampleItem
+ */
+export type RejudgeSampleItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Subject
+     */
+    subject: string;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Detail
+     */
+    detail?: {
+        [key: string]: unknown;
+    };
+};
+
+/**
  * ReleaseResponse
  */
 export type ReleaseResponse = {
@@ -12626,6 +12819,45 @@ export type RetriedRow = {
      * Reason
      */
     reason: string;
+};
+
+/**
+ * ReviewRejudgeResult
+ */
+export type ReviewRejudgeResult = {
+    /**
+     * Type
+     */
+    type?: 'review_rejudge';
+    kind?: RejudgeKind | null;
+    /**
+     * Counts
+     */
+    counts?: {
+        [key: string]: number;
+    };
+    /**
+     * Applied
+     */
+    applied?: {
+        [key: string]: number;
+    };
+    /**
+     * Skipped Changed
+     */
+    skipped_changed?: number;
+    /**
+     * Follow Up Task Ids
+     */
+    follow_up_task_ids?: Array<number>;
+    /**
+     * Log Ids
+     */
+    log_ids?: Array<number>;
+    /**
+     * Stale
+     */
+    stale?: boolean;
 };
 
 /**
@@ -16262,6 +16494,8 @@ export type TaskResponse = {
     } & PerformerFlagSyncResult) | ({
         type: 'performer_flag_recompute';
     } & PerformerFlagRecomputeResult) | ({
+        type: 'review_rejudge';
+    } & ReviewRejudgeResult) | ({
         type: 'javlibrary_sync';
     } & JavlibrarySyncResult) | ({
         type: 'nfo_field_sync';
@@ -16373,7 +16607,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'file_marks' | 'actor_dup_merge';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge';
 
 /**
  * TaskWorkerHoldRequest
@@ -21539,6 +21773,113 @@ export type ResolveImageReviewResponses = {
 };
 
 export type ResolveImageReviewResponse = ResolveImageReviewResponses[keyof ResolveImageReviewResponses];
+
+export type ListRejudgeLogData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Kind
+         */
+        kind?: string | null;
+        /**
+         * Task Id
+         */
+        task_id?: number | null;
+        /**
+         * Row Id
+         */
+        row_id?: number | null;
+        /**
+         * Include Undone
+         */
+        include_undone?: boolean;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/reviews/rejudge-log';
+};
+
+export type ListRejudgeLogErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListRejudgeLogError = ListRejudgeLogErrors[keyof ListRejudgeLogErrors];
+
+export type ListRejudgeLogResponses = {
+    /**
+     * Successful Response
+     */
+    200: RejudgeLogListResponse;
+};
+
+export type ListRejudgeLogResponse = ListRejudgeLogResponses[keyof ListRejudgeLogResponses];
+
+export type UndoRejudgeLogData = {
+    body?: never;
+    path: {
+        /**
+         * Log Id
+         */
+        log_id: number;
+    };
+    query?: never;
+    url: '/api/reviews/rejudge-log/{log_id}/undo';
+};
+
+export type UndoRejudgeLogErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UndoRejudgeLogError = UndoRejudgeLogErrors[keyof UndoRejudgeLogErrors];
+
+export type UndoRejudgeLogResponses = {
+    /**
+     * Successful Response
+     */
+    200: RejudgeLogItem;
+};
+
+export type UndoRejudgeLogResponse = UndoRejudgeLogResponses[keyof UndoRejudgeLogResponses];
+
+export type RejudgeReviewsData = {
+    body: RejudgeRequest;
+    path: {
+        kind: RejudgeKind;
+    };
+    query?: never;
+    url: '/api/reviews/{kind}/rejudge';
+};
+
+export type RejudgeReviewsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RejudgeReviewsError = RejudgeReviewsErrors[keyof RejudgeReviewsErrors];
+
+export type RejudgeReviewsResponses = {
+    /**
+     * Successful Response
+     */
+    200: RejudgeResponse;
+};
+
+export type RejudgeReviewsResponse = RejudgeReviewsResponses[keyof RejudgeReviewsResponses];
 
 export type BrowserBackendsData = {
     body?: never;

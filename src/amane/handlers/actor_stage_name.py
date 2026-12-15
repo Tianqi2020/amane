@@ -215,3 +215,9 @@ class StageNameUpdater:
         payload = nfo_sync_payload(change.renames, change.metadata_ids)
         if payload is not None:
             await self._repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
+
+    # (fork) 重审 (``reviews.rejudge``) 复用的判定口径: 公开别名, 不另写一份规则.
+    page_entity_ids = _page_entity_ids
+    evidence = _evidence
+    is_declined = _declined
+    title_names = _title_names

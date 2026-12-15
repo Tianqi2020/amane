@@ -19,6 +19,7 @@ from ..media.nfo_marks import FileMarksNfoOutcome
 from ..observability.models import OrganizeConflict, SiteOutcomeRecord
 from ..organize.legacy_cleanup import LegacySkipReason
 from ..parsing import ContentType, infer_content_type
+from ..reviews.rejudge.protocol import RejudgeKind  # (fork)
 from ..utils.path import is_descendant, is_resolved_path, resolved_path
 
 if TYPE_CHECKING:
@@ -2005,3 +2006,31 @@ class JavlibrarySyncResult(BaseModel):
     """页面番号与这部片对不上而丢弃的写接口 id / 站内编号数."""
     delete_spike: int = 0
     """删除刹车拦下的「删掉的片」部数 (本次没处理, 等用户确认); 没触发为 0."""
+
+
+# --- REVIEW REJUDGE (fork) ---
+
+
+class ReviewRejudgePayload(BaseModel):
+    """冲突审核「重审」: 按现行规则把这一类的待审行重新判一遍 (不联网、不调大模型、不碰整理). 只经审核页确认后提交."""
+
+    kind: RejudgeKind
+    ids: list[int] | None = Field(default=None, description="只重审这些审核行; 不给为该类全部待审行")
+    token: str | None = Field(default=None, description="用户确认的预估摘要; 执行时重算与它不一致就不写任何东西")
+    rescrape_needed: bool = Field(default=False, description="为「需重刮」的片排带缓存的重刮 (缺的站会联网, 不整理)")
+    sync_nfo: bool = Field(default=False, description="分类重名自动合并后同步 NFO (会写库目录); 默认不排")
+
+
+class ReviewRejudgeResult(BaseModel):
+    type: Literal[TaskType.REVIEW_REJUDGE] = TaskType.REVIEW_REJUDGE
+    kind: RejudgeKind | None = None
+    counts: dict[str, int] = Field(default_factory=dict)
+    """判定的各结果计数 (自动处理 / 撤回 / 改写 / 保持 / 需重刮 / 需大模型 / 跳过)."""
+    applied: dict[str, int] = Field(default_factory=dict)
+    """真写库的各结果计数."""
+    skipped_changed: int = 0
+    """判定到落库之间行已被改动而跳过的条数."""
+    follow_up_task_ids: list[int] = Field(default_factory=list)
+    log_ids: list[int] = Field(default_factory=list)
+    stale: bool = False
+    """预估摘要与现状不一致, 没有写任何东西."""

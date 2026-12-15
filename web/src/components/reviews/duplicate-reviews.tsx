@@ -21,6 +21,7 @@ import type {
   VersionSource,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -210,6 +211,7 @@ export function DuplicateReviews() {
           }}
         />
       }
+      toolbar={status === "pending" ? <RejudgeButton kind="duplicate" /> : undefined}
       empty={items.length === 0 && !isLoading}
       emptyMessage={t("duplicates.empty")}
       page={page}

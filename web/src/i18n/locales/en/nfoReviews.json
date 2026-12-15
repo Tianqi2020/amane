@@ -232,7 +232,7 @@
   "facetDedup": {
     "view": {
       "pending": "To review",
-      "history": "Merged"
+      "history": "Processed"
     },
     "emptyPending": "No duplicate names waiting for review",
     "emptyHistory": "Nothing has been merged yet",
@@ -260,7 +260,8 @@
       "rejected": "Not the same",
       "auto_merged": "Merged automatically",
       "undone": "Undone",
-      "renamed": "Renamed manually"
+      "renamed": "Renamed manually",
+      "withdrawn": "Withdrawn"
     },
     "columns": {
       "kind": "Kind",
@@ -503,9 +504,48 @@
       "keep_local": "Kept local image",
       "superseded": "Closed with the film's cover choice"
     },
+    "view": {
+      "pending": "Pending",
+      "resolved": "Processed"
+    },
     "useNew": "Use new image",
     "keepLocal": "Keep local image"
   },
   "filmFilter": "Only entries of film #{{id}}",
-  "filmFilterClear": "Show all"
+  "filmFilterClear": "Show all",
+  "rejudge": {
+    "button": "Re-judge",
+    "buttonActorField": "Re-judge actor fields",
+    "hint": "Re-judge the pending rows on this page under the current rules (no network, no LLM, no organizing)",
+    "title": "Re-judge pending rows",
+    "confirm": "Confirm",
+    "noRows": "No pending rows",
+    "total": "{{num}} pending rows, estimated outcome below",
+    "outcome": {
+      "auto": "Auto-handled",
+      "withdraw": "Withdrawn",
+      "retag": "Reason rewritten",
+      "keep": "Kept",
+      "needs_rescrape": "Needs rescrape",
+      "needs_model": "Needs LLM",
+      "skipped": "Skipped"
+    },
+    "samples": "{{outcome}} samples ({{num}} total, up to 20 shown)",
+    "reducesBlockers": "Fewer organize-blocking conditions will remain for these films",
+    "rescrape": "Queue a cached rescrape for {{num}} films that need it (missing sites go online, no organizing)",
+    "syncNfo": "Sync NFO after merging (writes to the library folder)",
+    "submitted": "Submitted, processing in the background",
+    "stale": "The estimate was out of date and has been refreshed",
+    "done": "Re-judge done: auto-handled {{auto}}, withdrawn {{withdraw}}, reason rewritten {{retag}}, skipped {{skipped}}",
+    "note": "Re-judge: {{reason}}",
+    "restore": "Restore to pending",
+    "restored": "Restored to pending",
+    "undoConflict": "The review row was changed after the re-judge, so it cannot be restored directly",
+    "total_one": "rejudge.total",
+    "total_other": "rejudge.total",
+    "samples_one": "rejudge.samples",
+    "samples_other": "rejudge.samples",
+    "rescrape_one": "rejudge.rescrape",
+    "rescrape_other": "rejudge.rescrape"
+  }
 }

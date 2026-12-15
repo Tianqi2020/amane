@@ -1,0 +1,196 @@
+"""冲突审核「重审」的数据访问: 写审核行并同事务记日志、日志列表与按列撤销. 业务见 ``amane.reviews.rejudge``."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from sqlmodel import col, func, select
+
+from ...reviews.rejudge.rows import ROW_MODELS, capture, restore, snapshot_of
+from ..repo_types import _utcnow
+from ..review_rejudge_models import ReviewRejudgeLog
+from .base import RepositoryMixinBase, acquire_write_lock
+
+
+class RejudgeUndoConflict(Exception):
+    """撤销时审核行已不是重审写下的样子 (之后被人改过): 不动."""
+
+
+class RejudgeLogNotFound(Exception):
+    pass
+
+
+class ReviewRejudgeRepoMixin(RepositoryMixinBase):
+    async def rejudge_rows(
+        self, table: str, *, where: Sequence[Any] = (), ids: Sequence[int] | None = None
+    ) -> list[Any]:
+        """只读取某张审核表的行 (按 id 升序); ``where`` 是调用方用模型列拼的条件, ``ids`` 再限定行 id."""
+        model = ROW_MODELS[table]
+        conditions = list(where)
+        if ids is not None:
+            conditions.append(col(model.id).in_(list(ids)))  # type: ignore[attr-defined]
+        out: list[Any] = []
+        async with self._session() as session:
+            stmt = select(model).where(*conditions).order_by(col(model.id))  # type: ignore[attr-defined]
+            out.extend((await session.exec(stmt)).all())
+        return out
+
+    async def rejudge_apply_row(
+        self,
+        *,
+        task_id: int | None,
+        kind: str,
+        table: str,
+        row_id: int,
+        expect_snapshot: str,
+        version_columns: Sequence[str],
+        change_columns: Sequence[str],
+        mutate: Callable[[Any], None],
+        outcome: str,
+        reason: str,
+        follow_ups: Sequence[dict[str, Any]] = (),
+    ) -> int | None:
+        """写锁内核对行版本后改行并记日志 (同一事务). 行不存在或版本变了返回 ``None``, 什么都不写; 否则返回日志 id.
+
+        ``mutate`` 只改行对象 (同步); ``change_columns`` 是它会动的列, 前后值记进日志供撤销.
+        """
+        model = ROW_MODELS[table]
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(model, row_id)
+            if row is None or snapshot_of(row, version_columns) != expect_snapshot:
+                return None
+            before = capture(row, change_columns)
+            mutate(row)
+            session.add(row)
+            after = capture(row, change_columns)
+            entry = ReviewRejudgeLog(
+                task_id=task_id,
+                kind=kind,
+                row_table=table,
+                row_id=row_id,
+                outcome=outcome,
+                reason=reason,
+                before=before,
+                after=after,
+                follow_ups=list(follow_ups),
+            )
+            session.add(entry)
+            await session.commit()
+            await session.refresh(entry)
+            return entry.id
+
+    async def add_rejudge_log(
+        self,
+        *,
+        task_id: int | None,
+        kind: str,
+        table: str,
+        row_id: int,
+        outcome: str,
+        reason: str,
+        before: dict[str, Any] | None = None,
+        after: dict[str, Any] | None = None,
+        follow_ups: Sequence[dict[str, Any]] = (),
+    ) -> int:
+        """只记日志 (改动已由别的事务完成, 如分类重名的合并)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            entry = ReviewRejudgeLog(
+                task_id=task_id,
+                kind=kind,
+                row_table=table,
+                row_id=row_id,
+                outcome=outcome,
+                reason=reason,
+                before=before or {},
+                after=after or {},
+                follow_ups=list(follow_ups),
+            )
+            session.add(entry)
+            await session.commit()
+            await session.refresh(entry)
+            assert entry.id is not None
+            return entry.id
+
+    async def get_rejudge_log(self, log_id: int) -> ReviewRejudgeLog | None:
+        async with self._session() as session:
+            return await session.get(ReviewRejudgeLog, log_id)
+
+    async def list_rejudge_log(
+        self,
+        *,
+        kind: str | None = None,
+        task_id: int | None = None,
+        row_id: int | None = None,
+        include_undone: bool = True,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[ReviewRejudgeLog], int]:
+        conditions = []
+        if kind is not None:
+            conditions.append(col(ReviewRejudgeLog.kind) == kind)
+        if task_id is not None:
+            conditions.append(col(ReviewRejudgeLog.task_id) == task_id)
+        if row_id is not None:
+            conditions.append(col(ReviewRejudgeLog.row_id) == row_id)
+        if not include_undone:
+            conditions.append(col(ReviewRejudgeLog.undone_at).is_(None))
+        async with self._session() as session:
+            stmt = (
+                select(ReviewRejudgeLog)
+                .where(*conditions)
+                .order_by(col(ReviewRejudgeLog.id).desc())
+                .offset(offset)
+                .limit(limit)
+            )
+            rows = list((await session.exec(stmt)).all())
+            total = (await session.exec(select(func.count()).select_from(ReviewRejudgeLog).where(*conditions))).one()
+        return rows, total
+
+    async def undo_rejudge_columns(self, log_id: int) -> ReviewRejudgeLog:
+        """按日志把审核行的列还原成改动前 (撤回 / 改写 / 按列记录的自动处理).
+
+        日志不存在抛 ``RejudgeLogNotFound``; 已撤销抛 ``ValueError``; 行已被之后的操作改动 (与日志的「改动后」不一致) 或已不存在抛
+        ``RejudgeUndoConflict``, 什么都不写.
+        """
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            entry = await session.get(ReviewRejudgeLog, log_id)
+            if entry is None:
+                raise RejudgeLogNotFound(log_id)
+            if entry.undone_at is not None:
+                raise ValueError("该条已撤销")
+            model = ROW_MODELS.get(entry.row_table)
+            if model is None or not entry.after:
+                raise ValueError("这条记录不能按列撤销")
+            row = await session.get(model, entry.row_id)
+            if row is None:
+                raise RejudgeUndoConflict("审核行已不存在")
+            if capture(row, entry.after.keys()) != entry.after:
+                raise RejudgeUndoConflict("审核行在重审之后又被改动过, 不能直接撤销")
+            restore(row, entry.before)
+            if hasattr(row, "updated_at"):
+                row.updated_at = _utcnow()  # type: ignore[attr-defined]
+            session.add(row)
+            entry.undone_at = _utcnow()
+            entry.undo_note = "已还原"
+            session.add(entry)
+            await session.commit()
+            await session.refresh(entry)
+            return entry
+
+    async def mark_rejudge_undone(self, log_id: int, note: str) -> ReviewRejudgeLog:
+        """别处已完成撤销 (如撤销合并) 后给日志盖「已撤销」章."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            entry = await session.get(ReviewRejudgeLog, log_id)
+            if entry is None:
+                raise RejudgeLogNotFound(log_id)
+            entry.undone_at = _utcnow()
+            entry.undo_note = note
+            session.add(entry)
+            await session.commit()
+            await session.refresh(entry)
+            return entry

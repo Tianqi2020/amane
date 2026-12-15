@@ -13,6 +13,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { CostarItem } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 
@@ -122,6 +123,7 @@ export function CostarReviews({ film }: { film?: number }) {
           }}
         />
       }
+      toolbar={status === "pending" ? <RejudgeButton kind="costar" /> : undefined}
       empty={items.length === 0 && !isLoading}
       emptyMessage={t("costars.empty")}
       page={page}

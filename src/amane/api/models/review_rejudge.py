@@ -1,0 +1,67 @@
+"""冲突审核「重审」的接口模型."""
+
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from ...reviews.rejudge.protocol import RejudgeKind
+
+
+class RejudgeRequest(BaseModel):
+    dry_run: bool = Field(
+        default=True, description="只预估 (默认); 真执行须 dry_run=false 且 confirm=true 并带上预估的 token"
+    )
+    ids: list[int] | None = Field(default=None, description="只重审这些审核行; 不给为该类全部待审行")
+    token: str | None = Field(
+        default=None, description="预估返回的摘要; 执行时与现状核对, 不一致返回 409「预估已过期」"
+    )
+    confirm: bool = Field(default=False, description="用户已看过预估并确认执行")
+    rescrape_needed: bool = Field(default=False, description="为「需重刮」的片排带缓存的重刮 (缺的站会联网, 不整理)")
+    sync_nfo: bool = Field(default=False, description="分类重名自动合并后同步 NFO (会写库目录); 默认不排")
+
+
+class RejudgeSampleItem(BaseModel):
+    id: int
+    subject: str
+    reason: str
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class RejudgePreviewItem(BaseModel):
+    kind: RejudgeKind
+    total: int
+    counts: dict[str, int]
+    """各结果 (auto / withdraw / retag / keep / needs_rescrape / needs_model / skipped) 的行数."""
+    samples: dict[str, list[RejudgeSampleItem]]
+    """每种结果最多 20 条样例."""
+    reasons: dict[str, int] = Field(default_factory=dict)
+    """按「结果|理由前缀」归类的计数."""
+    token: str
+
+
+class RejudgeResponse(BaseModel):
+    preview: RejudgePreviewItem | None = None
+    task_id: int | None = None
+    """真执行时建的重审任务."""
+
+
+class RejudgeLogItem(BaseModel):
+    id: int
+    task_id: int | None
+    kind: str
+    row_table: str
+    row_id: int
+    outcome: str
+    reason: str
+    before: dict[str, Any]
+    after: dict[str, Any]
+    follow_ups: list[dict[str, Any]]
+    created_at: datetime
+    undone_at: datetime | None
+    undo_note: str
+
+
+class RejudgeLogListResponse(BaseModel):
+    items: list[RejudgeLogItem]
+    total: int

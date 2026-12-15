@@ -40,6 +40,7 @@ import {
 import { CostarReviews, useCostarPendingCount } from "@/components/reviews/costar-reviews";
 import { DuplicateReviews } from "@/components/reviews/duplicate-reviews";
 import { IdentityReviews } from "@/components/reviews/identity-reviews";
+import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
@@ -496,6 +497,7 @@ function NfoConflicts({ film }: { film?: number }) {
             />
           )
         }
+        toolbar={status === "pending" ? <RejudgeButton kind="nfo_field" /> : undefined}
         empty={items.length === 0 && !isLoading}
         emptyMessage={t("empty")}
         page={page}

@@ -48,6 +48,7 @@ from ..handlers import (
     R18ImportHandler,
     RefreshHandler,
     RescrapeHandler,
+    ReviewRejudgeHandler,  # (fork)
     ScanInvalidHandler,
     ScrapeHandler,
     SemanticBenchmarkHandler,
@@ -1041,6 +1042,7 @@ def build_handlers(
         TaskType.PERFORMER_FLAG_RECOMPUTE: PerformerFlagRecomputeHandler(  # (fork)
             repo, hot, data_dir=state_dir, hot_source=hot_source, r18_db=factory.r18_db
         ),
+        TaskType.REVIEW_REJUDGE: ReviewRejudgeHandler(repo, hot, hot_source=hot_source),  # (fork)
         TaskType.JAVLIBRARY_SYNC: JavlibrarySyncHandler(  # (fork)
             repo, hot, factory, sources_store=sources_store, raw_page_store=raw_page_store, hot_source=hot_source
         ),

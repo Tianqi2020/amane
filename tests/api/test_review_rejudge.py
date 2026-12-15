@@ -1,0 +1,96 @@
+"""冲突审核「重审」接口: 预估只读、确认执行须带 token、预估过期 409、日志与撤销; 任务处理器跑通且不排整理."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.config import HotSettings
+from amane.db.models import ImageReviewKind, ImageReviewResolution, ImageReviewStatus, TaskType
+from amane.db.repos import ImageFinding
+from amane.handlers import ReviewRejudgeHandler, ReviewRejudgePayload
+from amane.reviews.rejudge.protocol import RejudgeKind
+
+if TYPE_CHECKING:
+    from httpx import AsyncClient
+
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+async def _low_res_review(repo: Repository) -> int:
+    meta = await repo.upsert_metadata("API-1", thumb_urls=["http://x/a.jpg"])
+    assert meta.id is not None
+    cand = {"url": "http://x/a.jpg", "site": "s", "role": "primary", "width": 800, "height": 500, "distance": 0}
+    await repo.replace_image_reviews(
+        meta.id,
+        [ImageFinding(ImageReviewKind.LOW_RESOLUTION, "r", [cand])],
+        checked=[ImageReviewKind.LOW_RESOLUTION],
+    )
+    rows, _ = await repo.page_image_reviews(metadata_id=meta.id)
+    assert rows[0].review.id is not None
+    return rows[0].review.id
+
+
+async def test_preview_is_read_only_and_execution_needs_confirmation(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    review_id = await _low_res_review(repo)
+    res = await client.post("reviews/image/rejudge", json={})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["task_id"] is None
+    preview = body["preview"]
+    assert preview["total"] == 1 and preview["counts"]["withdraw"] == 1
+    assert preview["samples"]["withdraw"][0]["id"] == review_id
+    row = await repo.get_image_review(review_id)
+    assert row is not None and row.status is ImageReviewStatus.PENDING
+
+    # 没确认 / 没 token: 不执行
+    bad = await client.post("reviews/image/rejudge", json={"dry_run": False})
+    assert bad.status_code == 422
+    stale = await client.post(
+        "reviews/image/rejudge", json={"dry_run": False, "confirm": True, "token": "not-the-token"}
+    )
+    assert stale.status_code == 409
+    assert await repo.list_tasks(task_types=[TaskType.REVIEW_REJUDGE], limit=5) == []
+
+    done = await client.post(
+        "reviews/image/rejudge", json={"dry_run": False, "confirm": True, "token": preview["token"]}
+    )
+    assert done.status_code == 200 and done.json()["task_id"] is not None
+    [task] = await repo.list_tasks(task_types=[TaskType.REVIEW_REJUDGE], limit=5)
+    assert task.payload["kind"] == "image"
+
+    # 任务处理器 (worker 已停, 直接跑): 写库并记日志
+    handler = ReviewRejudgeHandler(repo, HotSettings())
+    result = await handler.handle(ReviewRejudgePayload(kind=RejudgeKind.IMAGE, token=preview["token"]))
+    assert result.success and result.result is not None
+    assert result.result.applied == {"withdraw": 1} and not result.result.stale
+    assert await repo.list_tasks(task_types=[TaskType.ORGANIZE, TaskType.NFO_FIELD_SYNC], limit=5) == []
+
+    log = (await client.get("reviews/rejudge-log", params={"kind": "image"})).json()
+    assert log["total"] == 1 and log["items"][0]["row_id"] == review_id
+    undo = await client.post(f"reviews/rejudge-log/{log['items'][0]['id']}/undo")
+    assert undo.status_code == 200 and undo.json()["undone_at"] is not None
+    row = await repo.get_image_review(review_id)
+    assert row is not None and (row.status, row.resolution) == (ImageReviewStatus.PENDING, None)
+    again = await client.post(f"reviews/rejudge-log/{log['items'][0]['id']}/undo")
+    assert again.status_code == 409
+    assert (await client.post("reviews/rejudge-log/999/undo")).status_code == 404
+
+
+async def test_handler_reports_stale_without_writing(repo: Repository) -> None:
+    review_id = await _low_res_review(repo)
+    handler = ReviewRejudgeHandler(repo, HotSettings())
+    result = await handler.handle(ReviewRejudgePayload(kind=RejudgeKind.IMAGE, token="stale"))
+    assert result.success and result.result is not None and result.result.stale
+    row = await repo.get_image_review(review_id)
+    assert row is not None and row.resolution is not ImageReviewResolution.CLEARED
+
+
+async def test_unimplemented_kind_is_501(client: AsyncClient) -> None:
+    res = await client.post("reviews/costar/rejudge", json={})
+    assert res.status_code == 501

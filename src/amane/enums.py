@@ -312,6 +312,7 @@ class TaskType(StrEnum):
     JAVLIBRARY_SYNC = "javlibrary_sync"  # (fork)
     FILE_MARKS = "file_marks"  # (fork)
     ACTOR_DUP_MERGE = "actor_dup_merge"
+    REVIEW_REJUDGE = "review_rejudge"  # (fork) 冲突审核「重审」
 
 
 class GenreMappingAction(StrEnum):
