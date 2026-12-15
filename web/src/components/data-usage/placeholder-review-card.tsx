@@ -9,6 +9,7 @@ import {
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
 import { formatFileSize } from "@/lib/utils";
+import { toneColor } from "@/lib/ui-colors";
 
 /** 疑似占位图待审: 下载到的图小于所属类别的下限 (或重下时远小于旧文件) 时没有被采用, 在这里确认是占位图还是正常图. */
 export function PlaceholderReviewCard() {
@@ -28,7 +29,10 @@ export function PlaceholderReviewCard() {
       <Stack gap="xs">
         <Group justify="space-between">
           <Title order={4}>{t("placeholders.title")}</Title>
-          <Badge variant="light" color={suspects.length > 0 ? "yellow" : "gray"}>
+          <Badge
+            variant="light"
+            color={suspects.length > 0 ? toneColor("warning") : toneColor("neutral")}
+          >
             {suspects.length}
           </Badge>
         </Group>
@@ -36,7 +40,7 @@ export function PlaceholderReviewCard() {
           {t("placeholders.hint")}
         </Text>
         {error ? (
-          <Text c="red" size="sm">
+          <Text c={toneColor("danger")} size="sm">
             {extractErrorMessage(error, t("placeholders.loadError"))}
           </Text>
         ) : null}
@@ -81,7 +85,7 @@ export function PlaceholderReviewCard() {
                     <Group gap="xs" wrap="nowrap">
                       <Button
                         size="compact-xs"
-                        color="red"
+                        color={toneColor("danger")}
                         variant="light"
                         loading={pendingHash === s.sha256}
                         onClick={() =>
