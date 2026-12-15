@@ -1,9 +1,10 @@
-import { ActionIcon, Indicator, Tooltip } from "@mantine/core";
+import { Indicator, Tooltip } from "@mantine/core";
 import { IconBell } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { countSeriesAlertsOptions } from "@/client/@tanstack/react-query.gen";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 const POLL_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -27,15 +28,15 @@ export function SeriesAlertBell() {
         color="orange"
         offset={4}
       >
-        <ActionIcon
+        <HintedActionIcon
+          label={label}
           variant="subtle"
           color={unread > 0 ? "orange" : "gray"}
           size="lg"
-          aria-label={label}
           onClick={() => void navigate({ to: "/series-gaps", search: { tab: "new" } })}
         >
           <IconBell size={18} />
-        </ActionIcon>
+        </HintedActionIcon>
       </Indicator>
     </Tooltip>
   );

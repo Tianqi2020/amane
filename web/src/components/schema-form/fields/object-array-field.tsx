@@ -1,9 +1,10 @@
-import { ActionIcon, Button, Divider, Group, Paper, Stack, Text } from "@mantine/core";
+import { Button, Divider, Group, Paper, Stack, Text } from "@mantine/core";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import type { AnyFieldApi } from "@tanstack/react-form";
 import { useTranslation } from "react-i18next";
 import type { ArrayFieldProps, ObjectJSONSchema } from "../schema";
 import { FieldRouter } from "./field-router";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 export function ObjectArrayField({
   name,
@@ -72,11 +73,11 @@ export function ObjectArrayField({
                       Item {index + 1}
                     </Text>
                     {!readonly && (
-                      <ActionIcon
+                      <HintedActionIcon
+                        label={`Remove item ${index + 1}`}
                         variant="subtle"
                         color="gray"
                         size="sm"
-                        aria-label={`Remove item ${index + 1}`}
                         onClick={() => {
                           const next = [...items];
                           next.splice(index, 1);
@@ -84,7 +85,7 @@ export function ObjectArrayField({
                         }}
                       >
                         <IconTrash size={14} />
-                      </ActionIcon>
+                      </HintedActionIcon>
                     )}
                   </Group>
                   <Divider mb="xs" />

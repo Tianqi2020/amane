@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Alert,
   Anchor,
   Badge,
@@ -89,6 +88,7 @@ import { UnmaskEvidenceCard } from "@/components/reviews/unmask-reviews";
 import { PlaybackPanel } from "@/components/media/playback-panel";
 import { LazyPlaybackPlayer } from "@/components/media/playback-player-lazy";
 import type { SeekRequest } from "@/components/media/playback-player";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 /**
  * `t` 是评论时间戳跳转的目标秒数: 写进地址栏以便分享与刷新后定位, 因此可以非整数以外的任何值
@@ -493,12 +493,12 @@ function TitleDetailPage() {
 
   const trailerPlayButton =
     trailerUrl != null ? (
-      <ActionIcon
+      <HintedActionIcon
+        label={t("detail.playTrailer")}
         variant="filled"
         color="dark"
         radius="xl"
         size={56}
-        aria-label={t("detail.playTrailer")}
         onClick={openTrailer}
         style={{
           position: "absolute",
@@ -510,7 +510,7 @@ function TitleDetailPage() {
         }}
       >
         <IconPlayerPlay size={28} />
-      </ActionIcon>
+      </HintedActionIcon>
     ) : null;
 
   return (
@@ -727,17 +727,17 @@ function TitleDetailPage() {
                     </Suspense>
                   )}
                 </div>
-                <ActionIcon
+                <HintedActionIcon
+                  label={t("detail.closeTrailer")}
                   variant="filled"
                   color="dark"
                   radius="xl"
                   size="sm"
-                  aria-label={t("detail.closeTrailer")}
                   onClick={() => setPlayingTrailer(false)}
                   style={{ position: "absolute", top: 8, right: 8, zIndex: 1 }}
                 >
                   <IconX size={14} />
-                </ActionIcon>
+                </HintedActionIcon>
               </>
             ) : coverUrl ? (
               <>
@@ -784,17 +784,17 @@ function TitleDetailPage() {
                   </Text>
                 )}
                 {trailerUrl != null && (
-                  <ActionIcon
+                  <HintedActionIcon
+                    label={t("detail.playTrailer")}
                     variant="filled"
                     color="dark"
                     radius="xl"
                     size={48}
-                    aria-label={t("detail.playTrailer")}
                     onClick={openTrailer}
                     style={{ opacity: 0.88 }}
                   >
                     <IconPlayerPlay size={24} />
-                  </ActionIcon>
+                  </HintedActionIcon>
                 )}
               </div>
             )}
@@ -1058,10 +1058,10 @@ function TitleDetailPage() {
                     {t(`library:filters.${f.status}`)}
                   </Badge>
                   {/* 逐文件的删除只在媒体库详情页做: 这里只把人送过去, 并按该文件的路径过滤列表. */}
-                  <ActionIcon
+                  <HintedActionIcon
+                    label={t("detail.openInLibrary")}
                     variant="subtle"
                     size="sm"
-                    aria-label={t("detail.openInLibrary")}
                     onClick={() =>
                       void navigate({
                         to: "/libraries/$libraryId",
@@ -1071,7 +1071,7 @@ function TitleDetailPage() {
                     }
                   >
                     <IconFolders size={16} />
-                  </ActionIcon>
+                  </HintedActionIcon>
                 </Group>
               ))}
             </Stack>

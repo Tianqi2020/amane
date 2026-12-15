@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   AppShell,
   Badge,
   Box,
@@ -235,9 +234,9 @@ function LanguageMenu() {
   return (
     <Menu position="bottom-end" shadow="md">
       <Menu.Target>
-        <ActionIcon variant="subtle" color="gray" size="lg" aria-label="language">
+        <HintedActionIcon label="language" variant="subtle" color="gray" size="lg">
           <IconLanguage size={18} />
-        </ActionIcon>
+        </HintedActionIcon>
       </Menu.Target>
       <Menu.Dropdown>
         <Menu.Item
@@ -393,21 +392,19 @@ function GithubLink({ visibleFrom }: { visibleFrom?: "sm" }) {
   const { t } = useTranslation("common");
 
   return (
-    <Tooltip label={t("about.github")}>
-      <ActionIcon
-        component="a"
-        href={GITHUB_URL}
-        target="_blank"
-        rel="noreferrer"
-        variant="subtle"
-        color="gray"
-        size="lg"
-        visibleFrom={visibleFrom}
-        aria-label={t("about.github")}
-      >
-        <IconBrandGithub size={18} />
-      </ActionIcon>
-    </Tooltip>
+    <HintedActionIcon
+      label={t("about.github")}
+      component="a"
+      href={GITHUB_URL}
+      target="_blank"
+      rel="noreferrer"
+      variant="subtle"
+      color="gray"
+      size="lg"
+      visibleFrom={visibleFrom}
+    >
+      <IconBrandGithub size={18} />
+    </HintedActionIcon>
   );
 }
 
@@ -431,20 +428,20 @@ export function AppShellLayout(): ReactNode {
       <AppShell.Header>
         <Group h="100%" px="md" gap="sm" wrap="nowrap">
           <Burger opened={mobileOpened} onClick={toggleMobile} hiddenFrom="sm" size="sm" />
-          <ActionIcon
+          <HintedActionIcon
+            label="toggle navbar"
             variant="subtle"
             color="gray"
             size="lg"
             visibleFrom="sm"
             onClick={toggleDesktop}
-            aria-label="toggle navbar"
           >
             {desktopCollapsed ? (
               <IconLayoutSidebarLeftExpand size={18} />
             ) : (
               <IconLayoutSidebarLeftCollapse size={18} />
             )}
-          </ActionIcon>
+          </HintedActionIcon>
           <HeaderBrand />
           <HeaderSearch />
           <Group ml="auto" gap="xs" wrap="nowrap">
