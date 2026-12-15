@@ -21,6 +21,7 @@
 | 站点覆盖 / 默认路由 | [content-routes.md](content-routes.md) |
 | API 端点 | [api.md](api.md) |
 | 前端文件索引 (路由 → 文件) | [frontend.md](frontend.md) |
+| 界面规范 / 界面审查 / 截图对比 (fork) | [ui-guidelines.md](ui-guidelines.md) |
 | 表结构 / 迁移 | [database.md](database.md) |
 | 第二层: 字段来源 / 身份判定记录 / 来源追溯 | [lineage.md](lineage.md) |
 | 第三层: 成果清单 (写盘记录、核对任务) | [outputs.md](outputs.md) |
