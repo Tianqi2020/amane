@@ -314,6 +314,7 @@
     "actorPushUpdated": "Updated {{value}}",
     "actorPushImages": "Images {{value}}",
     "actorPushSkipped": "Skipped {{value}}",
+    "actorScrapeSkipped": "Skipped: {{value}}",
     "actorPushNotFound": "Not found {{value}}",
     "actorPushNoImage": "No image {{value}}",
     "actorPushMissing": "Missing actors {{value}}",
