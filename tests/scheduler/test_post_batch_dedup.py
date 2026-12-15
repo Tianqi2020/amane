@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.asyncio
 
-_AUTO_TYPES = {TaskType.FACET_DEDUP}
+_AUTO_TYPES = {TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE}
 
 
 async def _batch(
@@ -49,7 +49,7 @@ def _dedup(repo: Repository, *, enabled: bool = True) -> PostBatchDedup:
     return PostBatchDedup(repo, lambda: hot)
 
 
-async def test_finished_batch_queues_director_and_actor_dedup(repo: Repository) -> None:
+async def test_finished_batch_queues_director_actor_dedup_and_site_id_merge(repo: Repository) -> None:
     group, tasks = await _batch(repo, MIN_BATCH_TASKS)
     await _finish(repo, tasks)
     assert group.id is not None
@@ -58,6 +58,7 @@ async def test_finished_batch_queues_director_and_actor_dedup(repo: Repository) 
     assert [(t.type, t.payload.get("kind"), t.payload.get("name_check"), t.payload.get("dry_run")) for t in queued] == [
         (TaskType.FACET_DEDUP, "director", True, None),
         (TaskType.FACET_DEDUP, "actor", False, None),
+        (TaskType.ACTOR_DUP_MERGE, None, None, False),
     ]
     # 自动查重进「零散任务」组, 不回到被触发的分组 (否则它们做完又触发, 无限循环).
     assert all(t.group_id != group.id for t in queued)
@@ -77,7 +78,7 @@ async def test_each_group_triggers_once(repo: Repository) -> None:
         assert task.id is not None
         await repo.delete_task(task.id)
     await dedup.on_groups([group.id])
-    assert first == 2
+    assert first == 3
     assert await _auto_tasks(repo) == []
 
 
@@ -90,7 +91,7 @@ async def test_group_still_running_does_not_trigger(repo: Repository) -> None:
     # 没做完的分组不写标记: 全部做完后仍能触发.
     await _finish(repo, tasks[-1:])
     await _dedup(repo).on_groups([group.id])
-    assert len(await _auto_tasks(repo)) == 2
+    assert len(await _auto_tasks(repo)) == 3
 
 
 async def test_small_group_does_not_trigger(repo: Repository) -> None:
@@ -122,7 +123,7 @@ async def test_already_queued_same_task_is_not_duplicated(repo: Repository) -> N
     dedup = _dedup(repo)
     await dedup.on_groups([first_group.id])
     await dedup.on_groups([second_group.id])
-    assert len(await _auto_tasks(repo)) == 2
+    assert len(await _auto_tasks(repo)) == 3
     assert all(t.status == TaskStatus.QUEUED for t in await _auto_tasks(repo))
 
 

@@ -2,10 +2,12 @@
 
 刮削按名字新建导演、演员实体, 只差全半角 / 大小写 / 标点的写法会各建一条, 站点改名的演员也会留下同一批站点 id 的两条实体.
 这些查重任务原本只能手动提交, 刮削之后没人跑就一直留着. 现在一个请求分组 (批量提交、扫描、重新刮削、恢复...) 里的任务全部做完、
-其中做完的刮削类任务不少于 ``MIN_BATCH_TASKS`` 条时, 排两个任务 (互斥, 一个接一个跑), 每个分组只排一次 (分组参数里的 ``post_dedup`` 标记):
+其中做完的刮削类任务不少于 ``MIN_BATCH_TASKS`` 条时, 排三个任务 (互斥, 一个接一个跑), 每个分组只排一次 (分组参数里的 ``post_dedup`` 标记):
 
 1. 导演查重: 比对键相同的自动合并, 其余按规则 / 大模型进审核页 (``FACET_DEDUP``);
-2. 演员查重: 同上, 不核对艺名 (逐个访问 sougouwiki 太慢, 手动提交时才做).
+2. 演员查重: 同上, 不核对艺名 (逐个访问 sougouwiki 太慢, 手动提交时才做);
+3. 演员站点 id 核对 (``ACTOR_DUP_MERGE``, 台账 Q185): 强证据自动合并, 弱证据进审核页. 它原先只能手动提交, 刮削新建的改名演员
+   (同一批站点 id 的两条实体) 因此一直留着; 12-15 开发库实测: 重刮后新建 1865 个演员, 预演 4 组强证据 (浅田結梨 / 深田結梨等) 与 31 组弱证据没人跑.
 
 自动合并的口径一律沿用这些任务自己的规则 (含 ``facet_dedup.auto_merge``), 这里不另定标准.
 """
@@ -17,7 +19,7 @@ import structlog
 from ..config import HotSettings
 from ..db.models import FacetKind, TaskType
 from ..db.repository import Repository
-from ..handlers.models import FacetDedupPayload
+from ..handlers.models import ActorDupMergePayload, FacetDedupPayload
 
 logger = structlog.get_logger()
 
@@ -38,6 +40,7 @@ class PostBatchDedup:
         return [
             (TaskType.FACET_DEDUP, FacetDedupPayload(kind=FacetKind.DIRECTOR).model_dump(mode="json")),
             (TaskType.FACET_DEDUP, FacetDedupPayload(kind=FacetKind.ACTOR, name_check=False).model_dump(mode="json")),
+            (TaskType.ACTOR_DUP_MERGE, ActorDupMergePayload(dry_run=False).model_dump(mode="json")),
         ]
 
     async def on_groups(self, group_ids: Sequence[int]) -> None:

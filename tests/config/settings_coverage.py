@@ -255,7 +255,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "facet_dedup.auto_after_batch": (
         "tests/scheduler/test_post_batch_dedup.py::test_switch_off_does_not_trigger",
-        "tests/scheduler/test_post_batch_dedup.py::test_finished_batch_queues_director_and_actor_dedup",
+        "tests/scheduler/test_post_batch_dedup.py::test_finished_batch_queues_director_actor_dedup_and_site_id_merge",
     ),
     "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
     "facet_names.enabled": ("tests/handlers/test_facet_names_sync.py::test_enabled_setting_gates_the_task",),
