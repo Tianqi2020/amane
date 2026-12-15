@@ -12,6 +12,7 @@ import {
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import type { AnyFieldApi } from "@tanstack/react-form";
 import { useRef, useState, type FocusEvent } from "react";
+import { useTranslation } from "react-i18next";
 import { isEmptyDictValue } from "../encode";
 import { useDictKeyI18n } from "../hooks";
 import type { DictFieldProps, JSONSchemaObject } from "../schema";
@@ -46,6 +47,7 @@ export function DictField({
   const frozenKeys = isFrozenKeys(schema);
   const canModifyKeys = !readonly && !frozenKeys;
   const getKeyLabel = useDictKeyI18n(i18nPath, i18nPrefix);
+  const { t: tc } = useTranslation("common"); // (fork) 占位与空态文案走 i18n
   // Simple scalar values (str/number/enum/bool/path) render as a compact KV
   // list with a scrollbar; complex values (object/array/dict/multiline)
   // continue to use the tabbed layout.
@@ -138,7 +140,7 @@ export function DictField({
                     <Select
                       size="xs"
                       w={{ base: 110, sm: 160 }}
-                      placeholder="Select..."
+                      placeholder={tc("dictField.select")}
                       value={newKey || null}
                       onChange={(val) => setNewKey(val ?? "")}
                       data={keyEnum
@@ -150,7 +152,7 @@ export function DictField({
                     <TextInput
                       size="xs"
                       w={{ base: 110, sm: 160 }}
-                      placeholder="New key..."
+                      placeholder={tc("dictField.newKey")}
                       value={newKey}
                       onChange={(e) => setNewKey(e.target.value)}
                       onKeyDown={(e) => {
@@ -179,7 +181,7 @@ export function DictField({
 
             {entries.length === 0 ? (
               <Text size="sm" c="dimmed" ta="center" py="md">
-                No entries
+                {tc("dictField.noEntries")}
               </Text>
             ) : tableSchema ? (
               <DictTable
