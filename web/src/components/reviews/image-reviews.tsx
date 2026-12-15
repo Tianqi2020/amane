@@ -39,11 +39,14 @@ export function useImageReviewPendingCount(): number {
 }
 
 function Candidate({
+  reviewId,
   candidate,
   busy,
   chooseLabel,
   onChoose,
 }: {
+  /** 审核行编号: 「本地已有」的图经 `/api/reviews/images/{id}/local` 由后端只读返回 (浏览器打不开服务器上的本地 / UNC 路径). */
+  reviewId: number;
   candidate: ImageCandidate;
   busy: boolean;
   chooseLabel: string;
@@ -51,9 +54,18 @@ function Candidate({
 }) {
   const { t } = useTranslation("nfoReviews");
   const isLocal = candidate.role === "local";
+  const [localFailed, setLocalFailed] = useState(false);
   return (
     <Stack gap={4} w={220}>
-      {isLocal ? (
+      {isLocal && !localFailed ? (
+        <Image
+          src={`/api/reviews/images/${reviewId}/local`}
+          h={150}
+          fit="contain"
+          alt={t("images.role.local")}
+          onError={() => setLocalFailed(true)}
+        />
+      ) : isLocal ? (
         <Box
           h={150}
           style={{
@@ -171,6 +183,7 @@ function ReviewCard({
         {item.candidates.map((candidate) => (
           <Candidate
             key={`${candidate.role}-${candidate.url}`}
+            reviewId={item.id}
             candidate={candidate}
             busy={busy || item.status !== "pending"}
             chooseLabel={item.kind === "local_differs" ? t("images.useNew") : t("images.choose")}

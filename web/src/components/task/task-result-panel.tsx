@@ -8,7 +8,6 @@ import {
   Stack,
   Text,
   ThemeIcon,
-  Tooltip,
 } from "@mantine/core";
 import {
   IconAlertCircle,
@@ -17,7 +16,6 @@ import {
   IconDatabase,
   IconExternalLink,
   IconLanguageOff,
-  IconPlugConnectedX,
   IconUser,
 } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
@@ -41,9 +39,7 @@ import {
   DiscardMovieNfoNote,
   DiscardMovieNfoResultView,
 } from "@/components/task/discard-movie-nfo-result";
-import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
-import { toneColor } from "@/lib/ui-colors";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
 
@@ -51,15 +47,13 @@ interface TaskResultPanelProps {
   result: TaskResult | null;
   headline: string | null | undefined;
   failed: boolean;
-  /** 这条任务自己的编号 (重审结果的「撤销本次重审」按它撤销). */
-  taskId?: number;
 }
 
-export function TaskResultPanel({ result, headline, failed, taskId }: TaskResultPanelProps) {
+export function TaskResultPanel({ result, headline, failed }: TaskResultPanelProps) {
   return (
     <Stack gap="md">
       <ResultHeadline headline={headline} failed={failed} />
-      {result == null ? null : resultBranch(result, failed, taskId)}
+      {result == null ? null : resultBranch(result, failed)}
     </Stack>
   );
 }
@@ -75,7 +69,7 @@ function ActorScrapeSkipped({ actorId }: { actorId: number }) {
 }
 
 /** 结果成员 → 面板分支: 新增成员时 `assertNever` 处编译报错. */
-function resultBranch(result: TaskResult, failed: boolean, taskId: number | undefined): ReactNode {
+function resultBranch(result: TaskResult, failed: boolean): ReactNode {
   switch (result.type) {
     case "scrape": {
       const outcomes = result.outcomes ?? [];
@@ -89,7 +83,6 @@ function resultBranch(result: TaskResult, failed: boolean, taskId: number | unde
             fields={result.translation_failed ?? []}
             failures={result.translation_failures ?? []}
           />
-          <RescueFailedAlert report={result.rescue_report ?? []} />
           <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
           <StaleSites sites={result.stale_sites ?? []} />
           <ExcludedSources items={result.excluded_sources ?? []} />
@@ -215,7 +208,7 @@ function resultBranch(result: TaskResult, failed: boolean, taskId: number | unde
     case "poster_upscale":
       return <PosterUpscaleCounts result={result} />;
     case "review_rejudge":
-      return <ReviewRejudgeCounts result={result} taskId={taskId} />;
+      return <ReviewRejudgeCounts result={result} />;
     default:
       return assertNever(result, "TaskResult");
   }
@@ -1654,15 +1647,11 @@ function TagTranslateLeftoverCounts({
 
 function ReviewRejudgeCounts({
   result,
-  taskId,
 }: {
   result: Extract<TaskResult, { type: "review_rejudge" }>;
-  taskId: number | undefined;
 }) {
   const { t } = useTranslation("tasks");
-  const undo = useUndoRejudgeTask();
   const applied = result.applied ?? {};
-  const appliedTotal = Object.values(applied).reduce((sum, n) => sum + n, 0);
   if (result.stale === true) {
     return (
       <Badge variant="light" color="yellow">
@@ -1685,27 +1674,6 @@ function ReviewRejudgeCounts({
         <Badge variant="light" color="yellow">
           {t("result.reviewRejudge.skipped", { value: result.skipped_changed })}
         </Badge>
-      )}
-      {(result.skipped_groups ?? []).length > 0 && (
-        <Text size="xs" c="dimmed">
-          {t("result.reviewRejudge.groupsSkipped", { num: (result.skipped_groups ?? []).length })}
-        </Text>
-      )}
-      {appliedTotal > 0 && (taskId ?? result.task_id) != null && (
-        <Tooltip label={t("result.reviewRejudge.undoHint")} multiline maw={320}>
-          <Button
-            size="compact-xs"
-            variant="light"
-            color={toneColor("neutral")}
-            loading={undo.undoing}
-            onClick={() => {
-              const id = taskId ?? result.task_id;
-              if (id != null) undo.undoTask(id);
-            }}
-          >
-            {t("result.reviewRejudge.undo", { num: appliedTotal })}
-          </Button>
-        </Tooltip>
       )}
     </Group>
   );
@@ -2270,35 +2238,6 @@ function TranslationFailedAlert({
         ))}
         <Text size="xs" c="dimmed">
           {t("result.translationFailed.hint")}
-        </Text>
-      </Stack>
-    </Alert>
-  );
-}
-
-/** 兜底来源请求失败 (出错 / 超时; 查无此片不算): 列出站与原因, 提示可在来源追溯的站点缺口里补抓 (站点恢复后也会自动补抓). */
-function RescueFailedAlert({ report }: { report: RescueSiteReport[] }) {
-  const { t } = useTranslation("tasks");
-  const failed = report.filter((item) => item.status === "failed" || item.status === "timeout");
-  if (failed.length === 0) return null;
-  return (
-    <Alert
-      color="yellow"
-      variant="light"
-      icon={<IconPlugConnectedX size={16} />}
-      title={t("result.rescueFailed.title", { count: failed.length })}
-    >
-      <Stack gap={4}>
-        {failed.map((item) => (
-          <Text key={item.key} size="sm">
-            {t("result.rescueFailed.item", {
-              site: item.site,
-              reason: item.reason ?? t("result.rescueFailed.unknownReason"),
-            })}
-          </Text>
-        ))}
-        <Text size="xs" c="dimmed">
-          {t("result.rescueFailed.hint")}
         </Text>
       </Stack>
     </Alert>

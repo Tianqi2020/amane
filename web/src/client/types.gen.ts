@@ -22021,6 +22021,34 @@ export type ListImageReviewsResponses = {
 
 export type ListImageReviewsResponse = ListImageReviewsResponses[keyof ListImageReviewsResponses];
 
+export type ImageReviewLocalFileData = {
+    body?: never;
+    path: {
+        /**
+         * Review Id
+         */
+        review_id: number;
+    };
+    query?: never;
+    url: '/api/reviews/images/{review_id}/local';
+};
+
+export type ImageReviewLocalFileErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ImageReviewLocalFileError = ImageReviewLocalFileErrors[keyof ImageReviewLocalFileErrors];
+
+export type ImageReviewLocalFileResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
 export type ResolveImageReviewData = {
     body: ImageReviewResolveRequest;
     path: {

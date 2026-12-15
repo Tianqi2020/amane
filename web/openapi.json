@@ -6066,6 +6066,42 @@
         }
       }
     },
+    "/api/reviews/images/{review_id}/local": {
+      "get": {
+        "tags": [
+          "reviews"
+        ],
+        "summary": "Image Review Local File",
+        "description": "图片待审里「本地已有」那张图的内容 (``role=local`` 的候选): 浏览器打不开服务器上的本地 / UNC 路径, 由这里只读返回.\n\n路径取自库里存的审核行, 不接受请求给的路径; 只回放库根目录下、按内容判定为图片的文件, 读不到 404, 在库外 403.",
+        "operationId": "image_review_local_file",
+        "parameters": [
+          {
+            "name": "review_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Review Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/reviews/images/{review_id}/resolve": {
       "post": {
         "tags": [

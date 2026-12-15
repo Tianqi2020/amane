@@ -1,9 +1,12 @@
 """落盘前确认: 汇总整理时会被搁置的未决项, 以及封面待审的处理."""
 
+import asyncio
+import pathlib
 from typing import Annotated
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
 
 from ...app.runtime import AppRuntime
 from ...db.models import (
@@ -21,6 +24,7 @@ from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
 from ...db.repository import Repository
 from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
 from ...handlers.unresolved import enabled_kinds
+from ...media.file_type import detect_media_type, is_image_mime
 from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import internal_url_hash
 from ..deps import ConfigDep, RepoDep, RuntimeDep
@@ -43,6 +47,7 @@ from ..models.unresolved_reviews import (
     UnresolvedSummaryResponse,
     UnresolvedUnreleaseResponse,
 )
+from ..support.media_type import media_type_and_headers
 
 logger = structlog.get_logger()
 
@@ -194,6 +199,54 @@ async def list_image_reviews(
 ) -> ImageReviewListResponse:
     rows, total = await repo.page_image_reviews(status=status, metadata_id=metadata_id, offset=offset, limit=limit)
     return ImageReviewListResponse(items=[_image_item(row) for row in rows], total=total)
+
+
+LOCAL_IMAGE_MAX_BYTES = 40 * 1024 * 1024
+"""本地已有图片的读取上限 (封面 / 剧照远小于此; 防止读到异常大的文件)."""
+
+
+def _local_image_file(path_text: str, roots: list[str]) -> pathlib.Path:
+    """候选里记的本地图路径 → 可读的图片文件; 不在库根目录下、不是图片、读不到都抛 ``HTTPException``.
+
+    路径来自库里存的审核行 (不由请求给出); 仍按真实路径 (``resolve``, 跟随符号链接与 ``..``) 核对必须落在某个库根目录之内,
+    并按内容判定为图片. 只读, 不写盘."""
+    try:
+        resolved = pathlib.Path(path_text).resolve(strict=True)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="本地图片不存在或读不到") from exc
+    inside = False
+    for root in roots:
+        try:
+            if resolved.is_relative_to(pathlib.Path(root).resolve(strict=True)):
+                inside = True
+                break
+        except OSError, ValueError:
+            continue
+    if not inside:
+        raise HTTPException(status_code=403, detail="只能读取库目录下的图片")
+    if not resolved.is_file() or not is_image_mime(detect_media_type(resolved)):
+        raise HTTPException(status_code=415, detail="不是图片文件")
+    if resolved.stat().st_size > LOCAL_IMAGE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="图片文件过大")
+    return resolved
+
+
+@router.get("/images/{review_id}/local", response_class=FileResponse)
+async def image_review_local_file(review_id: int, repo: RepoDep) -> FileResponse:
+    """图片待审里「本地已有」那张图的内容 (``role=local`` 的候选): 浏览器打不开服务器上的本地 / UNC 路径, 由这里只读返回.
+
+    路径取自库里存的审核行, 不接受请求给的路径; 只回放库根目录下、按内容判定为图片的文件, 读不到 404, 在库外 403."""
+    review = await repo.get_image_review(review_id)
+    if review is None:
+        raise HTTPException(status_code=404, detail="审核行不存在")
+    path_text = next((str(c.get("url") or "") for c in review.candidates if c.get("role") == "local"), "")
+    if not path_text:
+        raise HTTPException(status_code=404, detail="这条审核没有本地图片")
+    roots = [library.path for library in await repo.list_libraries()]
+    path = await asyncio.to_thread(_local_image_file, path_text, roots)
+    media_type, headers = media_type_and_headers(path)
+    headers["Cache-Control"] = "no-cache"
+    return FileResponse(path=path, media_type=media_type, headers=headers)
 
 
 def _chosen(review: ImageReview, url: str | None) -> str:

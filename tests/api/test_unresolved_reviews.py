@@ -23,6 +23,8 @@ from amane.db.repos import ActorFieldReviewDraft, ImageFinding
 from amane.enums import MetadataField
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from httpx2 import AsyncClient
 
     from amane.db.repository import Repository
@@ -564,3 +566,64 @@ async def test_requeue_defaults_to_preview_and_real_run_needs_confirm(
     r = await client.post("reviews/unresolved/requeue-organize", params={"dry_run": "false"})
     assert r.status_code == 422
     assert await _queued_files(repo) == []
+
+
+_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478"
+    "9c6360606060000000050001a5f645400000000049454e44ae426082"
+)
+
+
+async def _local_review(repo: Repository, path: str) -> int:
+    meta = await repo.upsert_metadata("LOCAL-1", thumb_urls=["http://x/a.jpg"])
+    assert meta.id is not None
+    await repo.replace_image_reviews(
+        meta.id,
+        [
+            ImageFinding(
+                ImageReviewKind.LOCAL_DIFFERS,
+                "已有本地封面与新图差别很大",
+                [
+                    {"url": "http://x/a.jpg", "site": "dmm", "role": "primary", "width": 800, "height": 538},
+                    {"url": path, "site": "", "role": "local", "width": 1, "height": 1},
+                ],
+            )
+        ],
+        checked=[ImageReviewKind.LOCAL_DIFFERS],
+    )
+    rows, _ = await repo.page_image_reviews(metadata_id=meta.id)
+    assert rows[0].review.id is not None
+    return rows[0].review.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_local_image_is_served_only_from_library_roots(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    """本地已有的图经后端只读返回 (浏览器打不开本地 / UNC 路径); 库根目录外、非图片、请求给路径都不行."""
+    root = tmp_path / "lib"
+    folder = root / "ABC-001"
+    folder.mkdir(parents=True)
+    await repo.create_library(name="lib", path=str(root))
+    cover = folder / "ABC-001-fanart.jpg"
+    cover.write_bytes(_PNG)  # 扩展名是 jpg, 内容按文件头判定
+    ok = await client.get(f"reviews/images/{await _local_review(repo, str(cover))}/local")
+    assert ok.status_code == 200 and ok.content == _PNG
+    assert ok.headers["content-type"] == "image/png" and ok.headers["x-content-type-options"] == "nosniff"
+
+    outside = tmp_path / "secret.jpg"
+    outside.write_bytes(_PNG)
+    assert (await client.get(f"reviews/images/{await _local_review(repo, str(outside))}/local")).status_code == 403
+    # ``..`` 绕出库根目录
+    sneaky = str(folder / ".." / ".." / "secret.jpg")
+    assert (await client.get(f"reviews/images/{await _local_review(repo, sneaky)}/local")).status_code == 403
+    text = folder / "notes.txt"
+    text.write_text("not an image", encoding="utf-8")
+    assert (await client.get(f"reviews/images/{await _local_review(repo, str(text))}/local")).status_code == 415
+    missing = folder / "gone.jpg"
+    assert (await client.get(f"reviews/images/{await _local_review(repo, str(missing))}/local")).status_code == 404
+    assert (await client.get("reviews/images/99999/local")).status_code == 404
+    # 只认审核行里存的路径: 请求里带 path 参数没有用
+    review_id = await _local_review(repo, str(cover))
+    extra = await client.get(f"reviews/images/{review_id}/local", params={"path": str(outside)})
+    assert extra.status_code == 200 and extra.content == _PNG

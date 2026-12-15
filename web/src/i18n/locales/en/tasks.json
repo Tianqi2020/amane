@@ -191,15 +191,6 @@
       "thumb_urls": "thumbnail",
       "extrafanart": "extra fanart"
     },
-    "rescueFailed": {
-      "title_one": "{{count}} fallback source request failed",
-      "title_other": "{{count}} fallback source requests failed",
-      "item": "{{site}}: {{reason}}",
-      "unknownReason": "request error",
-      "hint": "These sources returned no data this time (this is not \"not found\"). They are listed in the site gaps of source lineage for one-click retry; when a site recovers they are retried automatically (can be turned off in settings).",
-      "title_one": "result.rescueFailed.title",
-      "title_other": "result.rescueFailed.title"
-    },
     "rescueReport": {
       "accepted": "Rescue source {{site}}: used ({{fields}})",
       "unused": "Rescue source {{site}}: passed the identity check but none of its fields were used (already filled or contradicted by other sources)",
@@ -364,9 +355,6 @@
       "withdraw": "Withdrawn {{value}}",
       "retag": "Reason rewritten {{value}}",
       "skipped": "Skipped (row changed) {{value}}",
-      "groupsSkipped": "{{num}} group(s) were skipped because their verdicts changed after the preview; estimate again and rerun",
-      "undo": "Undo this rejudge ({{num}})",
-      "undoHint": "Restore every review row this rejudge changed, newest first",
       "stale": "Estimate out of date, nothing done"
     },
     "posterUpscale": {
