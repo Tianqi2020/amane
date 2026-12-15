@@ -42,6 +42,7 @@ from amane.handlers.models import (
     R18ImportResult,
     RefreshResult,
     RescrapeResult,
+    ReviewRejudgeResult,
     ScanInvalidResult,
     ScrapeResult,
     SemanticBenchmarkResult,
@@ -63,6 +64,7 @@ from amane.observability.models import (
     SiteOutcomeKind,
     SiteOutcomeRecord,
 )
+from amane.reviews.rejudge.protocol import RejudgeKind
 
 RESULT_CASES = [
     pytest.param(
@@ -197,6 +199,10 @@ RESULT_CASES = [
     pytest.param(
         PerformerFlagRecomputeResult(films={"suspected": 1}, films_judged=5, actors_judged=3),
         id="performer_flag_recompute",
+    ),
+    pytest.param(
+        ReviewRejudgeResult(kind=RejudgeKind.IMAGE, counts={"withdraw": 2}, applied={"withdraw": 2}),
+        id="review_rejudge",
     ),
     pytest.param(
         JavlibrarySyncResult(added=2, removed=1, failures={"http_500": 1}, wanted_added=3),
