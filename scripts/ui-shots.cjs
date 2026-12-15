@@ -48,7 +48,6 @@ const DEFAULT_PAGES = [
   { name: "logs", path: "/logs" },
   { name: "data", path: "/data" },
   { name: "network", path: "/network" },
-  { name: "settings", path: "/settings" },
 ];
 
 const VIEWPORTS = {
@@ -83,6 +82,12 @@ async function main() {
   const pages = args.pages ? JSON.parse(fs.readFileSync(args.pages, "utf8")) : DEFAULT_PAGES;
   const only = args.only ? new Set(args.only.split(",")) : null;
   const vps = (args.viewports || "W,N").split(",");
+  for (const vp of vps) {
+    if (!VIEWPORTS[vp]) {
+      console.error(`未知视口 ${vp}, 可用: ${Object.keys(VIEWPORTS).join(",")}`);
+      process.exit(2);
+    }
+  }
   fs.mkdirSync(args.out, { recursive: true });
 
   const { chromium } = loadPlaywright();
