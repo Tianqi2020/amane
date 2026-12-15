@@ -1,7 +1,8 @@
 """SOURCES_BACKFILL: 把现有 ``metadata.raw`` 的每份站点快照与第 0 期归档补进第一层来源库 (``sources.db``).
 
 只读主库与 jsonl, 只写 ``sources.db``; 可取消、可重跑 (幂等: 重跑不多出行). 抓取时间怎么补、取代关系怎么写见
-``sources/backfill.py`` 的模块说明. 前提是还没有「清除已完成任务」: SCRAPE 记录是补抓取时间的依据.
+``sources/backfill.py`` 的模块说明. SCRAPE 记录是补抓取时间的依据: 补全成功做过 (有 DONE 的本任务) 之前, 批量「清除已完成」保留 SCRAPE / ACTOR_SCRAPE 记录; 做过之后它们照常可清,
+而 DONE 的本任务记录批量清除时一律留下, 作为「做过了」的依据.
 回填前先对 ``sources.db`` 做一次在线备份 (新文件, 不动原库).
 """
 
