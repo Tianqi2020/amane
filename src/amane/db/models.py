@@ -790,7 +790,7 @@ class ActorFieldReviewKind(StrEnum):
     SUSPECT = "suspect"
     """某个站点结果无作品佐证、与别的独立来源冲突、页面名字孤立, 刮削整条没用."""
     UNVERIFIED = "unverified"
-    """采用了某个站点结果, 但页面主名不是这个演员、身份只靠页面别名撑着, 没有作品证据, 未核实."""
+    """某个站点结果没有作品证据, 页面主名也没有佐证 (不是展示名、不是可信别名、别的独立来源的锚定页没列), 未采用, 待人工核实 (Q181)."""
 
 
 class ActorFieldReview(SQLModel, table=True):
@@ -824,7 +824,8 @@ class ActorFieldReview(SQLModel, table=True):
 class ActorIdentityRecord(SQLModel, table=True):
     """第二层数据: 演员刮削时对每个站点结果做身份核对的判定与依据 (原始结果仍在 ``Actor.raw``, 不因判定改动).
 
-    ``(actor_id, site)`` 唯一, 每次刮削按当时的 ``raw`` 与库里影片重算并整组替换; 判定可复现、可调整规则后重算.
+    ``(actor_id, site)`` 唯一, 每次刮削按当时的 ``raw`` 与库里影片重算并整组替换; 这次没核对 (没取到、不再配置)、
+    快照仍在 ``raw`` 里的站沿用上次的判定, 不重算. 判定可复现、可调整规则后重算 (核查脚本对 raw 里每份快照都重判).
     """
 
     __tablename__ = "actor_identity_records"  # type: ignore[assignment]
@@ -836,7 +837,7 @@ class ActorIdentityRecord(SQLModel, table=True):
     evidence: str
     """作品证据: ``confirmed`` / ``none`` / ``foreign``."""
     status: str
-    """合并处置: ``accepted`` / ``foreign`` / ``suspect``."""
+    """合并处置: ``accepted`` / ``foreign`` / ``suspect`` / ``held`` (页面主名无佐证, 未采用) / ``unchecked`` (性别未知时放行、没有作品佐证)."""
     common_films: int = 0
     listed_films: int = 0
     reason: str = ""

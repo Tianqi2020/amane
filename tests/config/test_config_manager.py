@@ -496,7 +496,10 @@ _DEFAULT_ORDER_FIELDS = [
 class TestSourceOrderSettings:
     def test_field_lists_default(self):
         assert NfoImportConfig().order_fields == _DEFAULT_ORDER_FIELDS
-        assert ScrapingConfig().preferred_fields == _DEFAULT_ORDER_FIELDS
+        # 首选来源 (有码 DMM) 不管简介与标签: 它们按路由顺序取, 片商官网在 DMM 之前.
+        assert ScrapingConfig().preferred_fields == [
+            f for f in _DEFAULT_ORDER_FIELDS if f not in (MetadataField.PLOT, MetadataField.TAGS)
+        ]
 
     @pytest.mark.parametrize("model", [NfoImportConfig, ScrapingConfig])
     def test_field_lists_dedup_keep_order_and_allow_empty(self, model):
