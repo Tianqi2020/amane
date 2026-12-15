@@ -80,6 +80,7 @@ import { confirm } from "@/lib/confirm";
 import { USER_TAG_FACET_LIST } from "@/lib/facets";
 import { FIELD_LABEL_KEY, LOCKABLE_FIELDS } from "@/lib/media/metadata-fields";
 import { formatFileSize, proxyImageUrl } from "@/lib/utils";
+import { mediaFileStatusColor } from "@/lib/ui-colors";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { CommentSection } from "@/components/media/comment-section";
 import { UnmaskEvidenceCard } from "@/components/reviews/unmask-reviews";
@@ -1035,8 +1036,9 @@ function TitleDetailPage() {
                       <FilePhaseBadges phase={f} variant="light" />
                     </Group>
                   </Stack>
-                  <Badge size="sm" variant="light">
-                    {f.status}
+                  {/* (fork) 状态翻译与配色同媒体库详情 */}
+                  <Badge size="sm" variant="light" color={mediaFileStatusColor(f.status)}>
+                    {t(`library:filters.${f.status}`)}
                   </Badge>
                   {/* 逐文件的删除只在媒体库详情页做: 这里只把人送过去, 并按该文件的路径过滤列表. */}
                   <ActionIcon
