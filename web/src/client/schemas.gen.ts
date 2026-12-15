@@ -9863,7 +9863,7 @@ export const HotSettingsSchema = {
                             'en'
                         ],
                         official_routes: {},
-                        on_demand: false,
+                        on_demand: true,
                         rate_limit: 0.5,
                         route_by_number: true,
                         use_browser: 'auto',
