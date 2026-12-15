@@ -39,7 +39,8 @@ export function RetranslatePlotButton({
         body: { metadata_ids: ids, dry_run: true },
         throwOnError: true,
       });
-      const matched = dry.data.numbers.length;
+      // 补译按文件提交; 对用户一律按影片算 (同一影片多个文件只算一部)
+      const matched = new Set(dry.data.numbers).size;
       if (matched === 0) {
         notifications.show({ message: t("retranslate.none"), color: "blue" });
         return;
@@ -55,7 +56,10 @@ export function RetranslatePlotButton({
         throwOnError: true,
       });
       notifications.show({
-        message: t("retranslate.started", { count: res.data.submitted }),
+        message: t("retranslate.started", {
+          count: new Set(dry.data.numbers).size,
+          submitted: res.data.submitted,
+        }),
         color: "blue",
       });
       void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });

@@ -88,6 +88,7 @@ import { metaListDefaults } from "@/lib/nav-defaults";
 import { useUIStore } from "@/stores/ui";
 import classes from "./meta.module.css";
 
+const FILTERED_IDS_LIMIT = 5000;
 const CHUNK = 30;
 
 const SEMANTIC_KIND_OPTIONS = ["all", ...EMBEDDING_KINDS] as const;
@@ -451,7 +452,7 @@ function MetaIndexPage() {
   /** 当前筛选范围内的全部影片 id (分页取回, 供「补译当前筛选」用). */
   async function listFilteredIds(): Promise<number[]> {
     const ids: number[] = [];
-    for (let offset = 0; offset < 5000; offset += 200) {
+    for (let offset = 0; offset < FILTERED_IDS_LIMIT; offset += 200) {
       const page = await listMetadata({
         query: { ...listQueryParams, limit: 200, offset },
         throwOnError: true,
@@ -459,6 +460,8 @@ function MetaIndexPage() {
       ids.push(...page.data.items.map((item) => item.id));
       if (ids.length >= page.data.total || page.data.items.length === 0) break;
     }
+    if (ids.length < total)
+      throw new Error(t("retranslate.tooMany", { limit: FILTERED_IDS_LIMIT }));
     return ids;
   }
 

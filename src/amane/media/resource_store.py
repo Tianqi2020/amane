@@ -41,6 +41,7 @@ from .placeholders import (
     ResourceKind,
     SizePolicy,
     extrafanart_kind,
+    is_no_image_name,
     is_placeholder_sha256,
     is_source_gone,
     placeholder_sizes,
@@ -331,7 +332,9 @@ class ResourceStore:
 
     def _row_is_placeholder(self, record: Resource) -> bool:
         """行里存的内容是已知占位图 (内置表, 或用户确认过的哈希)."""
-        return is_placeholder_sha256(record.content_hash, self._ledger.confirmed_placeholder())
+        return is_placeholder_sha256(record.content_hash, self._ledger.confirmed_placeholder()) or is_no_image_name(
+            record.url
+        )  # (fork) 网址文件名是「无图」(img_no / noimage ...) 的也当占位图, 缓存命中不再提供
 
     async def _mark_placeholder_locked(self, record: Resource) -> None:
         """给占位行打 ``meta["placeholder"]`` (只追加: 不删行、不删文件); 已打过不再写."""

@@ -623,9 +623,10 @@
     "filtered": "补译当前筛选 ({{count}})",
     "none": "没有简介仍是日文的影片, 不需要补译",
     "confirmTitle": "补译简介",
-    "confirmDesc": "{{selected}} 部里有 {{count}} 个文件的简介仍是日文, 将重新刮削并只重译没缓存的部分 (复用各站快照, 不重新联网抓取)。继续吗?",
+    "confirmDesc": "所选 {{selected}} 部影片中有 {{count}} 部简介仍是日文, 将重新刮削并只重译没缓存的部分 (复用各站快照, 不重新联网抓取). 继续吗?",
     "confirm": "补译",
-    "started": "已提交 {{count}} 个补译任务",
+    "started": "已提交 {{count}} 部影片的补译任务",
+    "tooMany": "筛选范围超过 {{limit}} 部, 请缩小筛选后再补译",
     "failed": "补译失败"
   },
   "batchDiscard": {

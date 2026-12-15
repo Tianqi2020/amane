@@ -51,6 +51,7 @@ _EXCLUSIVE_FIELDS: dict[TaskType, str] = {
 
 _SERIAL_FIELDS: dict[TaskType, str] = {
     TaskType.REFRESH: "library_id",
+    TaskType.FACET_DEDUP: "kind",  # (fork) 同一分类的查重一个接一个跑 (手动提交与批量刮削后自动排的可能撞上)
 }
 """同一个键同一时刻只跑一个的类型 (台账 Q195): 有同类型同键的任务在跑时, 排队中的那个本轮不认领, 等前一个跑完.
 

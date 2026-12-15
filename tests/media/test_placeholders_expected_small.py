@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from amane.media.placeholder_scan import RowInfo, evaluate_rows
 from amane.media.placeholders import (
     PlaceholderLedger,
+    SizePolicy,
     is_no_image_name,
     is_placeholder_url,
     is_preview_thumb_url,
@@ -55,14 +57,15 @@ def test_ordinary_names_are_not_no_image(name: str) -> None:
 
 def test_new_suspects_are_not_recorded(tmp_path: Path) -> None:
     ledger = PlaceholderLedger(tmp_path)
-    for url in (PS_PICS, PS_AWS, JB_THUMB, WAAP_NO):
+    for url in (PS_PICS, PS_AWS, JB_THUMB):
         ledger.add_suspect(url, "poster", 3000, "a" * 64, "min_bytes")
     assert ledger.snapshot()["suspects"] == {}
     ledger.add_suspect(JDB, "cover", 14480, "b" * 64, "uncalibrated_small")
-    assert list(ledger.snapshot()["suspects"]) == [JDB]
+    ledger.add_suspect(WAAP_NO, "cover", 2089, "c" * 64, "min_bytes")  # 「无图」名字的不在此列, 留在待审让用户看见
+    assert set(ledger.snapshot()["suspects"]) == {JDB, WAAP_NO}
 
 
-def test_existing_entries_are_purged_once_with_log(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_existing_preview_thumbs_are_purged_on_startup(tmp_path: Path) -> None:
     entries = {
         url: {"url": url, "kind": "poster", "size": 3000, "sha256": f"{i:064x}", "seen_at": "t", "reason": "min_bytes"}
         for i, url in enumerate((PS_PICS, PS_AWS, JB_THUMB, WAAP_NO, JDB))
@@ -75,7 +78,7 @@ def test_existing_entries_are_purged_once_with_log(tmp_path: Path, caplog: pytes
     ledger = PlaceholderLedger(tmp_path)
     ledger.sweep()
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert list(data["suspects"]) == [JDB]  # jdbstatic 那条留着
+    assert set(data["suspects"]) == {WAAP_NO, JDB}  # 只清预览缩略图; 「无图」名字与 jdbstatic 的留着
     assert list(data["confirmed_placeholder"]) == ["c" * 64]  # 用户裁决不动
     assert not_reviewable_reason(JDB) is None
 
@@ -92,3 +95,10 @@ def test_sweep_survives_unwritable_file(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(ledger, "_save", boom)
     ledger.sweep()  # 只告警, 不抛
     assert PS_PICS in ledger.snapshot()["suspects"]
+
+
+def test_scan_flags_no_image_named_rows() -> None:
+    """已存的资源行网址是「无图」名字: 占位图扫描打占位标记 (同哈希表命中一样)."""
+    row = RowInfo(url=WAAP_NO, size=2089, content_hash="e" * 64)
+    report = evaluate_rows([row], {}, policy=SizePolicy())
+    assert [hit.url for hit in report.placeholders] == [WAAP_NO]

@@ -2300,7 +2300,7 @@
       },
       "auto_after_batch": {
         "label": "Check duplicates after a scrape batch",
-        "description": "After a whole scrape batch finishes, run duplicate checks for directors and actors and the actor site-ID check once; only strong evidence merges automatically (same match key, several matching site IDs), the rest goes to review; actor stage names are not checked (submit an actor duplicate check by hand for that)"
+        "description": "After a whole scrape batch finishes, run duplicate checks for directors and actors and the actor site-ID check once; only strong evidence merges automatically (same match key, several matching site IDs), no LLM is called, masked-name restores and similar spellings always go to review; actor stage names are not checked (submit an actor duplicate check by hand for that). It needs at least 5 finished scrape/refresh tasks in the batch and no other scrape running. After an automatic merge an NFO sync is queued as usual (governed by the sync-NFO setting; it rewrites names inside NFO files)"
       },
       "llm_auto_merge_kinds": {
         "label": "Kinds the LLM may auto-merge",

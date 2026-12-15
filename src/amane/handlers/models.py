@@ -1599,6 +1599,10 @@ class FacetDedupPayload(BaseModel):
         default=True,
         description="演员查重时是否逐个到 sougouwiki 核对艺名 (还要看设置里的「查重时核对演员艺名」); 批量刮削后的自动查重不核对",
     )
+    auto_only_key: bool = Field(  # (fork)
+        default=False,
+        description="只自动合并比对键相同的 (批量刮削后的自动查重): 不调大模型, 打码还原与规则候选一律进审核页, 待审只追加不替换",
+    )
 
 
 class FacetDedupResult(BaseModel):

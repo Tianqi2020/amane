@@ -5,10 +5,12 @@
 否则它们结束时分组又「刚做完」, 会无限循环. 触发条件与排哪些任务由 ``scheduler/post_batch_dedup.py`` 决定.
 """
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
+from typing import NamedTuple
 
 from sqlalchemy import func, update
 from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import Task, TaskGroup, TaskGroupKind, TaskStatus, TaskType
 from .base import RepositoryMixinBase, acquire_write_lock
@@ -17,47 +19,88 @@ from .tasks import _ACTIVE_STATUSES, _insert_tasks, _loose_group_id, _payload_di
 POST_DEDUP_KEY = "post_dedup"
 """分组参数里的标记: 已为这个分组排过 (或判定无需排) 自动查重."""
 
-BATCH_TASK_TYPES = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE, TaskType.REFRESH)
-"""算「批量刮削」的任务类型: 这些任务做完会新建 / 改动导演与演员实体."""
+BATCH_TASK_TYPES = (TaskType.SCRAPE, TaskType.REFRESH)
+"""算「批量刮削」的任务类型 (演员刮削不算: 一部影片的刮削会连带排好几个演员刮削, 单部影片不该触发)."""
 
-_SKIP_KINDS = (TaskGroupKind.LOOSE, TaskGroupKind.HISTORY)
+BUSY_TYPES = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
+"""全局还有这些类型排队 / 运行中时先不查重: 它们还会新建导演、演员实体, 这时查一遍等于白查."""
+
+_SKIP_KINDS = (TaskGroupKind.LOOSE, TaskGroupKind.HISTORY, TaskGroupKind.RETRANSLATE)
+
+
+class PostBatchOutcome(NamedTuple):
+    created: list[Task]
+    deferred: bool = False
+    """分组本身已满足条件, 但全局还有刮削在排队 / 运行: 没写标记, 等下一次通知再看."""
+
+
+class _Verdict(NamedTuple):
+    ready: bool
+    deferred: bool = False
+
+
+async def _verdict(
+    session: AsyncSession, group_id: int, min_tasks: int, ignore_types: Collection[TaskType]
+) -> tuple[_Verdict, TaskGroup | None]:
+    """只读判断: 分组存在、该处理、没排过、做完了、做完的刮削够多; 最后看全局有没有还在跑的刮削."""
+    group = await session.get(TaskGroup, group_id)
+    if group is None or group.kind in _SKIP_KINDS or (group.params or {}).get(POST_DEDUP_KEY):
+        return _Verdict(False), group
+    # 搁置类型 (held_types, 如开着自动整理时的 ORGANIZE) 的任务不会被认领, 不能拿它们判「还没做完」.
+    active_where = [col(Task.group_id) == group_id, col(Task.status).in_(_ACTIVE_STATUSES)]
+    if ignore_types:
+        active_where.append(col(Task.type).not_in(list(ignore_types)))
+    if (await session.exec(select(col(Task.id)).where(*active_where).limit(1))).first() is not None:
+        return _Verdict(False), group
+    finished = (
+        await session.exec(
+            select(func.count())
+            .select_from(Task)
+            .where(
+                col(Task.group_id) == group_id,
+                col(Task.type).in_(BATCH_TASK_TYPES),
+                col(Task.status) == TaskStatus.DONE,
+            )
+        )
+    ).one()
+    if finished < min_tasks:
+        return _Verdict(False), group
+    busy = (
+        await session.exec(
+            select(col(Task.id))
+            .where(
+                col(Task.type).in_([t for t in BUSY_TYPES if t not in ignore_types]),
+                col(Task.status).in_(_ACTIVE_STATUSES),
+            )
+            .limit(1)
+        )
+    ).first()
+    return (_Verdict(False, True) if busy is not None else _Verdict(True)), group
 
 
 class PostBatchDedupRepoMixin(RepositoryMixinBase):
     async def queue_post_batch_dedup(
-        self, group_id: int, min_tasks: int, wanted: Sequence[tuple[TaskType, dict[str, object]]]
-    ) -> list[Task]:
-        """分组 ``group_id`` 已没有排队 / 运行中的任务、做完的刮削类任务不少于 ``min_tasks``、还没排过自动查重时, 排 ``wanted``.
+        self,
+        group_id: int,
+        min_tasks: int,
+        wanted: Sequence[tuple[TaskType, dict[str, object]]],
+        ignore_types: Collection[TaskType] = (),
+    ) -> PostBatchOutcome:
+        """分组 ``group_id`` 已没有排队 / 运行中的任务 (``ignore_types`` 里的不算)、做完的刮削类任务不少于 ``min_tasks``、
+        全局没有在跑的刮削、还没排过自动查重时, 排 ``wanted``.
 
-        返回新建的任务 (没排返回空表). 同类型同载荷已有排队 / 运行中的不重复排. 满足前两条才写标记: 分组还没做完时不动它.
+        先只读判断 (不拿写锁), 满足了再拿写锁复核并写. 同类型同载荷已有排队 / 运行中的不重复排.
+        满足前几条才写标记: 分组还没做完时不动它; 全局还有刮削在跑时 ``deferred`` 为真, 调用方等下一次通知再来.
         """
+        async with self._session() as session:
+            verdict, _group = await _verdict(session, group_id, min_tasks, ignore_types)
+        if not verdict.ready:
+            return PostBatchOutcome([], verdict.deferred)
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            group = await session.get(TaskGroup, group_id)
-            if group is None or group.kind in _SKIP_KINDS or (group.params or {}).get(POST_DEDUP_KEY):
-                return []
-            active = (
-                await session.exec(
-                    select(col(Task.id))
-                    .where(col(Task.group_id) == group_id, col(Task.status).in_(_ACTIVE_STATUSES))
-                    .limit(1)
-                )
-            ).first()
-            if active is not None:
-                return []
-            finished = (
-                await session.exec(
-                    select(func.count())
-                    .select_from(Task)
-                    .where(
-                        col(Task.group_id) == group_id,
-                        col(Task.type).in_(BATCH_TASK_TYPES),
-                        col(Task.status) == TaskStatus.DONE,
-                    )
-                )
-            ).one()
-            if finished < min_tasks:
-                return []
+            verdict, group = await _verdict(session, group_id, min_tasks, ignore_types)
+            if not verdict.ready or group is None:
+                return PostBatchOutcome([], verdict.deferred)
             # 整体替换 params (JSON 列), 不用 json_set: 与其它写 params 的路径同一种写法.
             await session.exec(
                 update(TaskGroup)
@@ -82,4 +125,4 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
             await session.commit()
         if created:
             self._notify_groups([target_group])
-        return created
+        return PostBatchOutcome(created)

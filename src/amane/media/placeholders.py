@@ -173,7 +173,6 @@ _NO_IMAGE_NAME_RE = re.compile(r"^(?:img[_-]?no|no[_-]?image|now[_-]?printing)$"
 """文件名 (去扩展名) 明摆着是「无图」占位的: ``img_no`` (waap) / ``noimage`` / ``no_image`` / ``nowprinting`` / ``now_printing``, 大小写不敏感."""
 _DMM_PREVIEW_RE = re.compile(r"ps\.jpg$", re.IGNORECASE)
 REASON_PREVIEW_THUMB = "preview_thumb"
-REASON_NO_IMAGE_NAME = "no_image_name"
 
 
 def is_no_image_name(url: str) -> bool:
@@ -193,12 +192,12 @@ def is_preview_thumb_url(url: str) -> bool:
 
 
 def not_reviewable_reason(url: str) -> str | None:
-    """(fork) 这个网址不该进待审清单的原因; 该进 (含无法判断) 返回 ``None``."""
-    if is_preview_thumb_url(url):
-        return REASON_PREVIEW_THUMB
-    if is_no_image_name(url):
-        return REASON_NO_IMAGE_NAME
-    return None
+    """(fork) 这个网址不该进待审清单的原因; 该进 (含无法判断) 返回 ``None``.
+
+    只有预览缩略图: 偏小是预料之中的. 「无图」名字的网址不在此列: 取图时它们直接被当占位图拒掉, 不会走到记疑似这一步;
+    已存的资源行里若有这样的网址, 由占位图扫描打占位标记 (``placeholder_scan``), 清单里已有的也留着让用户看见.
+    """
+    return REASON_PREVIEW_THUMB if is_preview_thumb_url(url) else None
 
 
 def is_placeholder_url(url: str) -> bool:
@@ -365,7 +364,7 @@ class PlaceholderLedger:
         return self._sweep(out)
 
     def _sweep(self, data: dict[str, Any]) -> dict[str, Any]:
-        """(fork) 每个实例读到清单后清一次存量: 按网址就认得出是预览缩略图 / 「无图」名字的疑似项 (规则同 ``add_suspect``) 不该待审, 清掉并写日志.
+        """(fork) 每个实例读到清单后清一次存量: 按网址就认得出是预览缩略图的疑似项 (规则同 ``add_suspect``) 不该待审, 清掉并写日志.
         写不了 (被占用等) 只告警, 下次启动再清; 用户的裁决 (confirmed_*) 不动."""
         if self._swept:
             return data
@@ -455,7 +454,7 @@ class PlaceholderLedger:
     def add_suspect(
         self, url: str, kind: str | None, size: int, sha256: str, reason: str, old_size: int | None = None
     ) -> None:
-        """记一条疑似占位 (同网址只留最新一次); 已被用户裁决过的哈希不再记; 预览缩略图 / 「无图」名字的网址不记 (fork)."""
+        """记一条疑似占位 (同网址只留最新一次); 已被用户裁决过的哈希不再记; 预览缩略图的网址不记 (fork)."""
         if not_reviewable_reason(url) is not None:
             return
         with self._lock:

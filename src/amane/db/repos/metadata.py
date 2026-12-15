@@ -1,5 +1,4 @@
 import copy
-import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import PurePath
@@ -57,7 +56,7 @@ from ..models import (
     metadata_number_predicate,
     metadata_vr_predicate,
 )
-from ..plot_translation import PlotTranslationFilter, plot_translation_clause  # (fork)
+from ..plot_translation import PlotTranslationFilter, plot_is_untranslated, plot_translation_clause  # (fork)
 from ..raw_archive import (
     REASON_FILM_DELETED,
     REASON_MERGE_DISCARDED,
@@ -303,13 +302,6 @@ async def _user_locked_names(session: AsyncSession, meta: Metadata) -> set[str]:
     return {name for name in meta.locked_fields or [] if name in evidence}
 
 
-_KANA = re.compile("[぀-ヿ]")
-"""平假名与片假名 (含标点 ・ー)."""
-
-MIN_KANA_UNTRANSLATED = 10
-"""简介含假名达到该个数, 才判为「没翻成」(排除正文里夹的零星日文名词)."""
-
-
 class UntranslatedPlotFile(NamedTuple):
     media_id: int
     library_id: int
@@ -431,7 +423,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         if performer_flag is not None and performer_flag.active:  # (fork)
             conditions.append(performer_flag.condition())
         if plot_translation is not None:  # (fork)
-            conditions.append(plot_translation_clause(plot_translation, MIN_KANA_UNTRANSLATED))
+            conditions.append(plot_translation_clause(plot_translation))
         return conditions
 
     async def list_metadata(
@@ -621,20 +613,17 @@ class MetadataRepoMixin(RepositoryMixinBase):
         self,
         *,
         library_id: int | None = None,
-        min_kana: int = MIN_KANA_UNTRANSLATED,
         metadata_ids: Sequence[int] | None = None,
     ) -> list[UntranslatedPlotFile]:
-        """简介仍含假名 (>= ``min_kana`` 个) 且有关联文件的条目, 每个文件一行; 译文失败留日文的台账.
+        """简介仍是日文 (``plot_is_untranslated``) 且有关联文件的条目, 每个文件一行; 译文失败留日文的台账.
 
-        SQL 先用 GLOB 预筛 (``db/plot_translation.py``, 片库「简介翻译状态」筛选同一口径), 假名个数再在 Python 侧核对一遍.
+        SQL 与片库「简介翻译状态」筛选同一口径 (``db/plot_translation.py``, 同一份 Python 判定), Python 侧再核对一遍.
         按文件 id 升序. ``library_id`` 限定库; ``metadata_ids`` (fork) 限定影片 (空表 = 没有任何影片).
         """
         stmt = (
             select(MediaFile, Metadata)
             .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
-            .where(
-                col(Metadata.plot).is_not(None), plot_translation_clause(PlotTranslationFilter.UNTRANSLATED, min_kana)
-            )
+            .where(col(Metadata.plot).is_not(None), plot_translation_clause(PlotTranslationFilter.UNTRANSLATED))
             .order_by(col(MediaFile.id).asc())
         )
         if library_id is not None:
@@ -650,7 +639,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         return [
             UntranslatedPlotFile(media.id, media.library_id, meta.number, meta.content_type)
             for media, meta in rows
-            if media.id is not None and meta.plot and len(_KANA.findall(meta.plot)) >= min_kana
+            if media.id is not None and plot_is_untranslated(meta.plot)
         ]
 
     async def get_metadata_by_number(self, number: str, variant: str = "") -> Metadata | None:

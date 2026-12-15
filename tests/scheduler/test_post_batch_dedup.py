@@ -55,10 +55,20 @@ async def test_finished_batch_queues_director_actor_dedup_and_site_id_merge(repo
     assert group.id is not None
     await _dedup(repo).on_groups([group.id])
     queued = await _auto_tasks(repo)
-    assert [(t.type, t.payload.get("kind"), t.payload.get("name_check"), t.payload.get("dry_run")) for t in queued] == [
-        (TaskType.FACET_DEDUP, "director", True, None),
-        (TaskType.FACET_DEDUP, "actor", False, None),
-        (TaskType.ACTOR_DUP_MERGE, None, None, False),
+    assert [
+        (
+            t.type,
+            t.payload.get("kind"),
+            t.payload.get("name_check"),
+            t.payload.get("auto_only_key"),
+            t.payload.get("dry_run"),
+        )
+        for t in queued
+    ] == [
+        # 自动查重只合并比对键相同的 (auto_only_key): 不调大模型, 打码还原与规则候选进待审
+        (TaskType.FACET_DEDUP, "director", True, True, None),
+        (TaskType.FACET_DEDUP, "actor", False, True, None),
+        (TaskType.ACTOR_DUP_MERGE, None, None, None, False),
     ]
     # 自动查重进「零散任务」组, 不回到被触发的分组 (否则它们做完又触发, 无限循环).
     assert all(t.group_id != group.id for t in queued)
@@ -135,3 +145,60 @@ async def test_loose_group_never_triggers(repo: Repository) -> None:
     assert tasks[0].group_id is not None
     await _dedup(repo).on_groups([tasks[0].group_id])
     assert await _auto_tasks(repo) == []
+
+
+async def test_held_type_task_in_group_does_not_block_trigger(repo: Repository) -> None:
+    """开了自动整理的库: 分组里搁置的 ORGANIZE 永远不会被认领, 不能拿它判「没做完」."""
+    group, tasks = await _batch(repo, MIN_BATCH_TASKS)
+    await _finish(repo, tasks)
+    assert group.id is not None
+    await repo.create_tasks(TaskType.ORGANIZE, [ScrapePayload(number="HELD-1")], group_id=group.id)  # pyright: ignore[reportArgumentType]
+    plain = _dedup(repo)
+    await plain.on_groups([group.id])
+    assert await _auto_tasks(repo) == []  # 没搁置时: 还有排队任务, 不触发
+    hot = HotSettings()
+    hot.worker.held_types = [TaskType.ORGANIZE]
+    await PostBatchDedup(repo, lambda: hot).on_groups([group.id])
+    assert len(await _auto_tasks(repo)) == 3
+
+
+async def test_actor_scrape_does_not_count_toward_a_batch(repo: Repository) -> None:
+    group = await repo.create_task_group(TaskGroupKind.BATCH_SUBMIT, "", {})
+    tasks = await repo.create_tasks(
+        TaskType.ACTOR_SCRAPE,
+        [ScrapePayload(number=f"ACT-{i}") for i in range(MIN_BATCH_TASKS)],  # pyright: ignore[reportArgumentType]
+        group_id=group.id,
+    )
+    await _finish(repo, tasks)
+    assert group.id is not None
+    await _dedup(repo).on_groups([group.id])
+    assert await _auto_tasks(repo) == []
+
+
+async def test_retranslate_group_never_triggers(repo: Repository) -> None:
+    group, tasks = await _batch(repo, MIN_BATCH_TASKS, kind=TaskGroupKind.RETRANSLATE)
+    await _finish(repo, tasks)
+    assert group.id is not None
+    await _dedup(repo).on_groups([group.id])
+    assert await _auto_tasks(repo) == []
+
+
+async def test_waits_for_running_scrapes_then_triggers_on_next_notification(repo: Repository) -> None:
+    """全局还有刮削在排队 / 运行: 不写标记 (分组留着), 下一次任何通知时补上."""
+    group, tasks = await _batch(repo, MIN_BATCH_TASKS)
+    await _finish(repo, tasks)
+    other, other_tasks = await _batch(repo, 1)
+    assert group.id is not None
+    assert other.id is not None
+    dedup = _dedup(repo)
+    await dedup.on_groups([group.id])
+    assert await _auto_tasks(repo) == []
+    fresh = await repo.get_task_group(group.id)
+    assert fresh is not None
+    assert "post_dedup" not in fresh.params
+    await _finish(repo, other_tasks)  # 别的刮削做完了, 它的分组通知到来 (没有别的分组满足条件)
+    await dedup.on_groups([other.id])
+    assert len(await _auto_tasks(repo)) == 3
+    fresh = await repo.get_task_group(group.id)
+    assert fresh is not None
+    assert fresh.params["post_dedup"] is True

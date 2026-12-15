@@ -2,10 +2,11 @@
 
 刮削按名字新建导演、演员实体, 只差全半角 / 大小写 / 标点的写法会各建一条, 站点改名的演员也会留下同一批站点 id 的两条实体.
 这些查重任务原本只能手动提交, 刮削之后没人跑就一直留着. 现在一个请求分组 (批量提交、扫描、重新刮削、恢复...) 里的任务全部做完、
-其中做完的刮削类任务不少于 ``MIN_BATCH_TASKS`` 条时, 排三个任务 (互斥, 一个接一个跑), 每个分组只排一次 (分组参数里的 ``post_dedup`` 标记):
+其中做完的刮削类任务 (SCRAPE / REFRESH, 演员刮削不算) 不少于 ``MIN_BATCH_TASKS`` 条、全局没有还在跑的刮削时, 排三个任务,
+每个分组只排一次 (分组参数里的 ``post_dedup`` 标记). 三个任务在 worker 里互斥 (``MUTUALLY_EXCLUSIVE_TYPES``), 同一分类的查重任务也一个接一个跑 (``_SERIAL_FIELDS``):
 
-1. 导演查重: 比对键相同的自动合并, 其余按规则 / 大模型进审核页 (``FACET_DEDUP``);
-2. 演员查重: 同上, 不核对艺名 (逐个访问 sougouwiki 太慢, 手动提交时才做);
+1. 导演查重 (``FACET_DEDUP``, ``auto_only_key``): 只自动合并比对键相同的, 不调大模型, 打码还原与规则候选一律进审核页;
+2. 演员查重: 同上, 不核对艺名 (逐个访问 sougouwiki 太慢, 手动提交时才做); 自动合并后会照常排 NFO 同步 (``facet_dedup.sync_nfo``);
 3. 演员站点 id 核对 (``ACTOR_DUP_MERGE``, 台账 Q185): 强证据自动合并, 弱证据进审核页. 它原先只能手动提交, 刮削新建的改名演员
    (同一批站点 id 的两条实体) 因此一直留着; 12-15 开发库实测: 重刮后新建 1865 个演员, 预演 4 组强证据 (浅田結梨 / 深田結梨等) 与 31 组弱证据没人跑.
 
@@ -35,21 +36,34 @@ class PostBatchDedup:
     def __init__(self, repo: Repository, get_hot: Callable[[], HotSettings]) -> None:
         self._repo = repo
         self._get_hot = get_hot
+        self._deferred: set[int] = set()
+        """条件满足但全局还有刮削在跑的分组: 下一次任何分组通知 (那些刮削结束时会来) 再试, 保证最终触发."""
 
     def wanted(self) -> list[tuple[TaskType, dict[str, object]]]:
         return [
-            (TaskType.FACET_DEDUP, FacetDedupPayload(kind=FacetKind.DIRECTOR).model_dump(mode="json")),
-            (TaskType.FACET_DEDUP, FacetDedupPayload(kind=FacetKind.ACTOR, name_check=False).model_dump(mode="json")),
+            (
+                TaskType.FACET_DEDUP,
+                FacetDedupPayload(kind=FacetKind.DIRECTOR, auto_only_key=True).model_dump(mode="json"),
+            ),
+            (
+                TaskType.FACET_DEDUP,
+                FacetDedupPayload(kind=FacetKind.ACTOR, name_check=False, auto_only_key=True).model_dump(mode="json"),
+            ),
             (TaskType.ACTOR_DUP_MERGE, ActorDupMergePayload(dry_run=False).model_dump(mode="json")),
         ]
 
     async def on_groups(self, group_ids: Sequence[int]) -> None:
         if not self._get_hot().facet_dedup.auto_after_batch:
+            self._deferred.clear()
             return
-        for group_id in group_ids:
-            created = await self._repo.queue_post_batch_dedup(group_id, MIN_BATCH_TASKS, self.wanted())
-            if created:
-                logger.info("post-batch dedup queued", group_id=group_id, task_ids=[t.id for t in created])
+        held = self._get_hot().worker.held_types
+        for group_id in dict.fromkeys([*self._deferred, *group_ids]):
+            self._deferred.discard(group_id)
+            outcome = await self._repo.queue_post_batch_dedup(group_id, MIN_BATCH_TASKS, self.wanted(), held)
+            if outcome.deferred:
+                self._deferred.add(group_id)
+            if outcome.created:
+                logger.info("post-batch dedup queued", group_id=group_id, task_ids=[t.id for t in outcome.created])
 
 
 def chain_after(
