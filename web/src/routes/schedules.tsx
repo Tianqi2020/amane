@@ -293,7 +293,11 @@ function SchedulesPage() {
                 body: {
                   name: name.trim() || null,
                   cron: cron.trim(),
-                  enabled,
+                  // (fork) 新建「更新演员资料」默认停用, 由用户在列表里打开; 复制已有计划时沿用开关.
+                  enabled:
+                    initialSubmission == null && submission.type === "actor_refresh"
+                      ? false
+                      : enabled,
                   // Schema 表单产出松散 Record; 此处桥接到 OpenAPI submission 联合.
                   submission: submission as ScheduleCreateRequest["submission"],
                 },

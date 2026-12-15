@@ -207,6 +207,7 @@ export const ROUTINE_TYPES = exhaustiveTuple<RoutineType>()(
   "semantic_index",
   "series_refresh",
   "poster_upscale",
+  "actor_refresh",
 );
 
 export const FACET_KINDS = exhaustiveTuple<FacetKind>()(
