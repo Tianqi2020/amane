@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import update
 from sqlmodel import col
 
-from amane.db.models import Task, TaskStatus, TaskType
+from amane.db.models import Task, TaskGroupKind, TaskStatus, TaskType
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -208,3 +208,69 @@ async def test_many_tasks_count_is_fast(repo: Repository) -> None:
     elapsed = time.monotonic() - t0
     assert elapsed < 5, elapsed
     assert isinstance(counts, dict)
+
+
+async def _backfill_done(repo: Repository) -> None:
+    """补全来源库做过了: 刮削类任务不再整体保留, 翻译失败的仍要单独留下 (台账 Q211)."""
+    task = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
+    assert task.id is not None
+    async with repo._write_session() as session:
+        await session.exec(update(Task).where(col(Task.id) == task.id).values(status=TaskStatus.DONE))  # type: ignore[arg-type]
+        await session.commit()
+
+
+async def test_group_clear_keeps_translation_failed_scrapes(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    await _backfill_done(repo)
+    group = await repo.create_task_group(TaskGroupKind.BATCH_SUBMIT, "")
+    bad = await repo.create_task(TaskType.SCRAPE, {"number": "KEEP-001"}, group_id=group.id)
+    good = await repo.create_task(TaskType.SCRAPE, {"number": "KEEP-002"}, group_id=group.id)
+    assert bad.id is not None and good.id is not None
+    for task_id, result in ((bad.id, _FAILED_RESULT), (good.id, _CLEAN_RESULT)):
+        async with repo._write_session() as session:
+            await session.exec(
+                update(Task).where(col(Task.id) == task_id).values(status=TaskStatus.DONE, result=result)  # type: ignore[arg-type]
+            )
+            await session.commit()
+
+    res = (await client.post("task-groups/clear", json={"group_ids": [group.id], "include_failed": True})).json()
+
+    assert (res["deleted_tasks"], res["skipped_translation_failed"], res["skipped_status"]) == (1, 1, 0)
+    assert res["groups"][0]["skipped_translation_failed"] == 1
+    assert await repo.get_task(bad.id) is not None
+    assert await repo.get_task(good.id) is None
+    assert await repo.get_task_group(group.id or 0) is not None  # 还留着任务, 组行不删
+
+
+async def test_batch_delete_by_filter_keeps_translation_failed_scrapes(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    await _backfill_done(repo)
+    bad = await _done_scrape(repo, "KEEP-003", _FAILED_RESULT)
+    good = await _done_scrape(repo, "KEEP-004", _CLEAN_RESULT)
+
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+
+    assert res["skipped_translation_failed"] == 1
+    assert res["skipped_status"] == 1  # 补全来源库的完成记录本身一律不清 (原有规则)
+    assert res["skipped"] == 2
+    assert await repo.get_task(bad) is not None
+    assert await repo.get_task(good) is None
+    # 点名删除是用户手动指认的, 不拦.
+    named = (await client.post("tasks/batch", json={"action": "delete", "task_ids": [bad]})).json()
+    assert named["affected"] == 1 and named["skipped_translation_failed"] == 0
+
+
+async def test_translation_failed_scrape_becomes_clearable_once_retranslated(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """同一影片之后又有一次完成且跑过翻译的刮削, 以后一次为准: 旧的失败记录不再算失败, 可以清."""
+    await _backfill_done(repo)
+    old = await _done_scrape(repo, "KEEP-005", {**_FAILED_RESULT, "metadata_id": 77})
+    await _done_scrape(repo, "KEEP-005", {**_CLEAN_RESULT, "metadata_id": 77})
+
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+
+    assert res["skipped_translation_failed"] == 0
+    assert await repo.get_task(old) is None

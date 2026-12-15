@@ -21,6 +21,7 @@ import {
   MOSAICS,
   PERFORMER_CATEGORIES,
   PERFORMER_FLAG_LEVELS,
+  PLOT_TRANSLATION_STATES,
   SORT_ORDERS,
 } from "@/lib/exhaustive-maps";
 import { facetIdListSchema, facetIdsOf, type FacetFilters } from "@/lib/facets";
@@ -162,6 +163,8 @@ export const metaSearchSchema = z.object({
   performer_flag: z.enum(PERFORMER_FLAG_LEVELS).optional().catch(undefined),
   /** 变性/伪娘类演员标记: 类别. */
   performer_category: z.enum(PERFORMER_CATEGORIES).optional().catch(undefined),
+  /** 简介翻译状态 (fork): untranslated = 简介仍含大量假名, ok = 有简介且不含大量假名, empty = 没有简介. */
+  plot_translation: z.enum(PLOT_TRANSLATION_STATES).optional().catch(undefined),
 });
 
 export type MetaSearch = z.infer<typeof metaSearchSchema>;

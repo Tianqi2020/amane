@@ -141,7 +141,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 ## `facet_dedup` (Hot)
 
-`min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`actor_name_check` (默认开, 演员查重时到 sougouwiki 核对艺名)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
+`min_confidence` (默认 0.8, 0 到 1)、`auto_merge` (默认开)、`sync_nfo` (默认开)、`actor_name_check` (默认开, 演员查重时到 sougouwiki 核对艺名)、`llm_auto_merge_kinds` (大模型分组允许自动合并的分类, 默认片商、发行商、演员; 系列与标签一律进审核页, 比对键相同的组由 `auto_merge` 管). `auto_after_batch` (默认开, (fork) 台账 Q210: 一个请求分组里做完的 SCRAPE / REFRESH 任务不少于 5 条 (演员刮削不算)、分组全部结束 (搁置类型 `held_types` 的任务不算没做完)、且全局没有排队 / 运行中的刮削后, 自动排导演查重、演员查重 (不核对艺名, 两者带 `auto_only_key`: 只自动合并比对键相同的, 不调大模型, 打码还原与规则候选进审核页, 待审只追加) 与演员站点 id 核对 (`ACTOR_DUP_MERGE`, 强证据自动合并、弱证据进审核页) 三个任务, 每个分组只排一次, 进「零散任务」组; 口径与实现见 `scheduler/post_batch_dedup.py`). 刮削写入导演时按比对键归到已有同键实体 (`db/repos/director_align.py`, 与片商 / 系列 / 标签同一时机), 防止新增只差全半角 / 大小写 / 中点的重复导演 (不做简繁转换、纯拉丁字母名字不并、用户驳回过的组不并、落点被分类规则改名则保留原写法, 每次归并记 info 日志). 大模型凭据与请求方式 (`provider`) 沿用 `nfo_import`, 不另设. 流程见 [task-system.md](task-system.md) 分类重名查重.
 
 ## `facet_names` (Hot)
 

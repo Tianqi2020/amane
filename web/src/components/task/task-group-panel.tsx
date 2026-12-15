@@ -419,6 +419,9 @@ export function TaskGroupPanel() {
           (res.skipped_retained ?? 0) > 0
             ? t("groups.clearRetained", { count: res.skipped_retained })
             : null,
+          (res.skipped_translation_failed ?? 0) > 0
+            ? t("groups.clearTranslationFailed", { count: res.skipped_translation_failed })
+            : null,
         ]
           .filter(Boolean)
           .join("；"),
