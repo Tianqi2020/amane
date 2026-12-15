@@ -122,6 +122,22 @@ OpenAPI 字符串联合若需运行时迭代, 集中放置于 `lib/exhaustive-ma
 
 `lib/shell.ts` 判定是否在壳内并给出壳的动作, 判据与桥的分工见 [android.md](android.md). 壳内顶栏在语言切换旁多一个 `/client` 入口 (手机图标; 不放在侧栏 — 手机上侧栏要先展开才能点到), 页面见 `routes/client.tsx` → `components/shell/client-settings.tsx`; 登录门 (`components/auth/login-gate.tsx`)、错误边界 (`components/error-boundary.tsx`) 与顶栏入口都据此给出「切换服务器」, 非壳环境下整块不渲染. `lib/pull-refresh.ts` 在根上装一次, 把触点处是否还有可向上滚的内容推送至壳. 壳内还会在根元素上写入 `data-amane-shell`, 供样式区分壳环境.
 
+## 界面规范
+
+新增或改动页面按下列规则写, 共享件在 `components/common/` 与 `lib/ui-colors.ts` (fork 自有文件).
+
+- **骨架**: 页面全宽左对齐, 阅读型正文只在内部容器限宽; 根 `Stack gap="md"`, 区块间 `gap="lg"`. 标题区用 `PageHeader` (面包屑 / 标题 / 计数「共 N 条」/ 一行说明 / 右侧动作); 主动作至多一个 (filled sm + 16px 左图标), 次动作 `default` sm, 纯图标 `HintedActionIcon`.
+- **列表与筛选**: 浏览页用 `BrowsePageShell` + `ListToolbar` + `ListPagination`, 长列表必须分页. 筛选开关叫「筛选」; 单选枚举 `EnumToggle`, 多选 `EnumToggle multiple`, 三态 `TriStateSegment`, 实体多选 `BrowseFacetPicker`, 不用裸 `SegmentedControl` / `Chip`. 页面级控件 sm, 行内 xs / compact-xs.
+- **按钮**: 开关态关 default / 开 filled; 危险 red light 并走 `lib/confirm`; 行内文字按钮容器 `wrap="nowrap"` + `flexShrink: 0`, 标题列 `minWidth: 0` 截断.
+- **徽标**: 主题已关闭大写, 不要再传 `tt`. 表格 / 卡片内 sm, variant 默认 light; 数量用 `CountBadge` (sm, 超 99 显示 99+), 禁用 `circle`.
+- **弹窗**: 表单用 `FormModal` (两档尺寸, 页脚右对齐「取消 default / 保存 filled」, 长表单页脚吸底, md 以下全屏, 保存中 loading, 错误显示在页脚上方); 确认框用 `lib/confirm`; 抽屉只用于窄屏筛选与侧栏.
+- **空 / 加载 / 错误**: 用 `EmptyState`, 区分「没有数据」与「筛选后无结果」(后者带清空筛选); 栅格与表格加载用 Skeleton, 面板内 `Center` + `Loader` sm; 错误 `Alert red light` + 重试.
+- **窄屏**: 页面主动作保持可见; Tabs 超宽时横向滚动, 不折行也不被盖住; 宽表格隐藏次要列或 `Table.ScrollContainer`, 不得截掉操作列.
+- **颜色**: 状态语义一律取自 `lib/ui-colors.ts` (成功 teal, 进行中 / 信息 blue, 警告 / 待处理 yellow, 危险 / 失败 red, 中性 gray, 测试模式 orange), 不在组件里直写颜色名; 通知成功 teal, blue 只给「已提交, 后台处理中」; grape / violet 只作实体识别色.
+- **文案**: 不硬编码用户可见英文, 一律 i18n; 标点跟上游半角「, 」.
+
+改界面前后用 `scripts/ui-shots.cjs` 拍同一批页面逐页对比 (无头 Chromium, 1440x900 与 420x860, zh-CN, 拦截所有非 GET 的 `/api`, 因此可连真实后端): `node scripts/ui-shots.cjs --base http://localhost:<端口> --out <目录> [--pages 清单.json] [--only 名1,名2] [--viewports W,N]`. 依赖本机 playwright (`PLAYWRIGHT_PATH` 指向包目录). 对比时忽略图片加载时序与实时数据带来的差异.
+
 ## 工程入口
 
 `just generate` → OpenAPI 导出 + TS client 生成 (`web/src/client/` 为产物, 不手改); SPA 产物 `web/dist` 由 `src/amane/api/spa.py` 挂载, 缓存头与条件请求的约定见该文件. `vite.config.ts` 的 `legacy()` 声明运行期下限 (语法目标 + core-js polyfill), 面向版本落后的 Android WebView — 下限取舍见 [android.md](android.md).
