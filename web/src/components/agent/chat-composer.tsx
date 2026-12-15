@@ -1,9 +1,10 @@
-import { ActionIcon, Box, Group, Menu, Text, Textarea, UnstyledButton } from "@mantine/core";
+import { Box, Group, Menu, Text, Textarea, UnstyledButton } from "@mantine/core";
 import { IconBrain, IconChevronDown, IconPlayerStopFilled, IconSend } from "@tabler/icons-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import classes from "./chat-composer.module.css";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 export type ThinkingValue = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
 
@@ -198,28 +199,28 @@ export function ChatComposer({
         )}
 
         {loading ? (
-          <ActionIcon
+          <HintedActionIcon
+            label={t("stop")}
             variant="filled"
             color="gray"
             size={36}
             radius="xl"
             onClick={onStop}
             disabled={disabled || onStop == null}
-            aria-label={t("stop")}
           >
             <IconPlayerStopFilled size={16} />
-          </ActionIcon>
+          </HintedActionIcon>
         ) : (
-          <ActionIcon
+          <HintedActionIcon
+            label={t("send")}
             variant="filled"
             size={36}
             radius="xl"
             onClick={onSubmit}
             disabled={disabled || !value.trim()}
-            aria-label={t("send")}
           >
             <IconSend size={17} />
-          </ActionIcon>
+          </HintedActionIcon>
         )}
       </Group>
     </Box>

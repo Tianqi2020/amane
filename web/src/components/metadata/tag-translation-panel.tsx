@@ -1,15 +1,4 @@
-import {
-  ActionIcon,
-  Badge,
-  Button,
-  Group,
-  Modal,
-  Pagination,
-  Stack,
-  Table,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Badge, Button, Group, Modal, Stack, Table, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconCheck,
@@ -32,6 +21,8 @@ import {
 import type { TagTranslationItem } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { ListPagination } from "@/components/common/list-pagination";
 
 const PAGE_SIZE = 20;
 
@@ -91,38 +82,38 @@ function TranslationRow({ item }: { item: TagTranslationItem }) {
       <Table.Td>
         {editing ? (
           <Group gap={4} wrap="nowrap">
-            <ActionIcon
+            <HintedActionIcon
+              label={t("common:actions.save")}
               variant="subtle"
               loading={update.isPending}
               disabled={trimmed === ""}
               onClick={save}
-              aria-label={t("common:actions.save")}
             >
               <IconCheck size={16} />
-            </ActionIcon>
-            <ActionIcon
+            </HintedActionIcon>
+            <HintedActionIcon
+              label={t("common:actions.cancel")}
               variant="subtle"
               color="gray"
               onClick={() => {
                 setValue(item.translated);
                 setEditing(false);
               }}
-              aria-label={t("common:actions.cancel")}
             >
               <IconX size={16} />
-            </ActionIcon>
+            </HintedActionIcon>
           </Group>
         ) : (
-          <ActionIcon
+          <HintedActionIcon
+            label={t("common:actions.edit")}
             variant="subtle"
             onClick={() => {
               setValue(item.translated);
               setEditing(true);
             }}
-            aria-label={t("common:actions.edit")}
           >
             <IconPencil size={16} />
-          </ActionIcon>
+          </HintedActionIcon>
         )}
       </Table.Td>
     </Table.Tr>
@@ -305,11 +296,7 @@ function TranslationTable() {
           {t("common:status.empty")}
         </Text>
       )}
-      {total > PAGE_SIZE && (
-        <Group justify="center">
-          <Pagination total={Math.ceil(total / PAGE_SIZE)} value={page} onChange={setPage} />
-        </Group>
-      )}
+      <ListPagination totalPages={Math.ceil(total / PAGE_SIZE)} page={page} onChange={setPage} />
       <Text size="xs" c="dimmed">
         {t("tagTranslation.retranslateNote")}{" "}
         <Link to="/meta">{t("tagTranslation.openMetadata")}</Link>

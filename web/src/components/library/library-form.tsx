@@ -311,7 +311,7 @@ export function SaveAsTemplateButton({ form }: { form: LibraryFormState }) {
   const saveDefaults = useMutation({
     ...updateConfigMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("saveAsTemplateDone"), color: "blue" });
+      notifications.show({ message: t("saveAsTemplateDone"), color: "teal" });
       void queryClient.invalidateQueries({ queryKey: getConfigQueryKey() });
     },
     onError: (err) =>

@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   AppShell,
   Badge,
   Box,
@@ -228,16 +227,22 @@ function ThemeToggle() {
   );
 }
 
-function LanguageMenu() {
+function LanguageMenu({ visibleFrom }: { visibleFrom?: "sm" }) {
   const { t, i18n } = useTranslation("common");
   const setLanguage = useUIStore((s) => s.setLanguage);
 
   return (
     <Menu position="bottom-end" shadow="md">
       <Menu.Target>
-        <ActionIcon variant="subtle" color="gray" size="lg" aria-label="language">
+        <HintedActionIcon
+          label="language"
+          variant="subtle"
+          color="gray"
+          size="lg"
+          visibleFrom={visibleFrom}
+        >
           <IconLanguage size={18} />
-        </ActionIcon>
+        </HintedActionIcon>
       </Menu.Target>
       <Menu.Dropdown>
         <Menu.Item
@@ -393,21 +398,19 @@ function GithubLink({ visibleFrom }: { visibleFrom?: "sm" }) {
   const { t } = useTranslation("common");
 
   return (
-    <Tooltip label={t("about.github")}>
-      <ActionIcon
-        component="a"
-        href={GITHUB_URL}
-        target="_blank"
-        rel="noreferrer"
-        variant="subtle"
-        color="gray"
-        size="lg"
-        visibleFrom={visibleFrom}
-        aria-label={t("about.github")}
-      >
-        <IconBrandGithub size={18} />
-      </ActionIcon>
-    </Tooltip>
+    <HintedActionIcon
+      label={t("about.github")}
+      component="a"
+      href={GITHUB_URL}
+      target="_blank"
+      rel="noreferrer"
+      variant="subtle"
+      color="gray"
+      size="lg"
+      visibleFrom={visibleFrom}
+    >
+      <IconBrandGithub size={18} />
+    </HintedActionIcon>
   );
 }
 
@@ -431,20 +434,20 @@ export function AppShellLayout(): ReactNode {
       <AppShell.Header>
         <Group h="100%" px="md" gap="sm" wrap="nowrap">
           <Burger opened={mobileOpened} onClick={toggleMobile} hiddenFrom="sm" size="sm" />
-          <ActionIcon
+          <HintedActionIcon
+            label="toggle navbar"
             variant="subtle"
             color="gray"
             size="lg"
             visibleFrom="sm"
             onClick={toggleDesktop}
-            aria-label="toggle navbar"
           >
             {desktopCollapsed ? (
               <IconLayoutSidebarLeftExpand size={18} />
             ) : (
               <IconLayoutSidebarLeftCollapse size={18} />
             )}
-          </ActionIcon>
+          </HintedActionIcon>
           <HeaderBrand />
           <HeaderSearch />
           <Group ml="auto" gap="xs" wrap="nowrap">
@@ -453,7 +456,8 @@ export function AppShellLayout(): ReactNode {
             <SeriesAlertBell />
             <ConnectionIndicator />
             <ThemeToggle />
-            <LanguageMenu />
+            {/* 窄屏顶栏放不下语言切换 (会被右缘裁掉一半), 该入口收进侧栏底部. */}
+            <LanguageMenu visibleFrom="sm" />
             <ClientSettingsLink available={shell != null} />
             {/* 窄屏顶栏放不下外链, 该入口收进侧栏底部. */}
             <GithubLink visibleFrom="sm" />
@@ -495,8 +499,9 @@ export function AppShellLayout(): ReactNode {
         <Group hiddenFrom="sm" gap="xs" px="xs" pt="sm" wrap="nowrap">
           <VersionMenu />
           <Box ml="auto">
-            <GithubLink />
+            <LanguageMenu />
           </Box>
+          <GithubLink />
         </Group>
       </AppShell.Navbar>
 

@@ -1,8 +1,9 @@
-import { ActionIcon, Badge, Box, Group } from "@mantine/core";
+import { Badge, Box, Group } from "@mantine/core";
 import { IconGripVertical, IconTrash } from "@tabler/icons-react";
 import { Fragment, type DragEvent, useCallback, useRef, useState } from "react";
 import { proxyImageUrl } from "@/lib/utils";
 import { ProxyImage } from "@/components/media/proxy-image";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 const THUMB: { width: number; height: number } = { width: 80, height: 108 };
 
@@ -173,14 +174,14 @@ export function SortableImageList({
                   {primaryLabel}
                 </Badge>
               )}
-              <ActionIcon
+              <HintedActionIcon
+                label={removeLabel}
                 variant="filled"
                 color="red"
                 size="xs"
                 pos="absolute"
                 top={4}
                 right={4}
-                aria-label={removeLabel}
                 onClick={(e) => {
                   e.stopPropagation();
                   onChange(urls.filter((_, i) => i !== index));
@@ -189,7 +190,7 @@ export function SortableImageList({
                 draggable={false}
               >
                 <IconTrash size={12} />
-              </ActionIcon>
+              </HintedActionIcon>
             </Box>
           </Fragment>
         );

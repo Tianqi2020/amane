@@ -1,13 +1,4 @@
-import {
-  Alert,
-  Badge,
-  Collapse,
-  Group,
-  SegmentedControl,
-  Text,
-  TextInput,
-  Title,
-} from "@mantine/core";
+import { Alert, Badge, Collapse, Group, Text, TextInput, Title } from "@mantine/core";
 import { IconAlertCircle, IconFilter, IconSearch } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, stripSearchParams } from "@tanstack/react-router";
@@ -39,6 +30,9 @@ import {
 } from "@/lib/exhaustive-maps";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useUIStore } from "@/stores/ui";
+import { EnumToggle } from "@/components/common/enum-toggle";
+
+const CATALOG_VIEWS = ["cloud", "list"] as const;
 
 const catalogKindSearchSchema = z.object({
   q: z.string().optional(),
@@ -191,21 +185,11 @@ function CatalogKindPage() {
       title={<Title order={2}>{t("browse.title")}</Title>}
       tabs={<CatalogKindTabs active={kind} view={search.view} />}
       viewSwitch={
-        <SegmentedControl
+        <EnumToggle
+          options={CATALOG_VIEWS}
           value={search.view}
-          onChange={(v) =>
-            void navigate({
-              search: (prev) => ({
-                ...prev,
-                view: v === "list" ? "list" : "cloud",
-                page: 1,
-              }),
-            })
-          }
-          data={[
-            { value: "cloud", label: t("view.cloud") },
-            { value: "list", label: t("view.list") },
-          ]}
+          onChange={(v) => void navigate({ search: (prev) => ({ ...prev, view: v, page: 1 }) })}
+          getLabel={(v) => t(`view.${v}`)}
         />
       }
       summary={

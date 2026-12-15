@@ -1,4 +1,4 @@
-import { Button, Group } from "@mantine/core";
+import { Button, Group, Tooltip } from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { RejudgeKind } from "@/client/types.gen";
@@ -34,29 +34,31 @@ export function RejudgeButton({
   return (
     <>
       <Group gap="xs" wrap="nowrap">
-        <Button
-          size={size}
-          variant="default"
-          title={hint}
-          loading={rejudge.estimating || rejudge.running}
-          onClick={() => rejudge.estimate(() => setOpened(true))}
-        >
-          {label ?? t("rejudge.button")}
-        </Button>
-        {rejudge.finished != null && rejudge.finished.applied > 0 && (
+        <Tooltip label={hint} multiline maw={320}>
           <Button
             size={size}
-            variant="subtle"
-            color="gray"
-            title={t("rejudge.undoTask.hint")}
-            loading={undo.undoing}
-            onClick={() => {
-              const taskId = rejudge.finished?.taskId;
-              if (taskId != null) undo.undoTask(taskId);
-            }}
+            variant="default"
+            loading={rejudge.estimating || rejudge.running}
+            onClick={() => rejudge.estimate(() => setOpened(true))}
           >
-            {t("rejudge.undoTask.button", { num: rejudge.finished.applied })}
+            {label ?? t("rejudge.button")}
           </Button>
+        </Tooltip>
+        {rejudge.finished != null && rejudge.finished.applied > 0 && (
+          <Tooltip label={t("rejudge.undoTask.hint")} multiline maw={320}>
+            <Button
+              size={size}
+              variant="subtle"
+              color="gray"
+              loading={undo.undoing}
+              onClick={() => {
+                const taskId = rejudge.finished?.taskId;
+                if (taskId != null) undo.undoTask(taskId);
+              }}
+            >
+              {t("rejudge.undoTask.button", { num: rejudge.finished.applied })}
+            </Button>
+          </Tooltip>
         )}
       </Group>
       <RejudgePreviewModal
