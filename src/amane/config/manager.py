@@ -107,7 +107,7 @@ LANG_METADATA_FIELD_SET: frozenset[MetadataField] = frozenset(
 _SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB]
 # 有「登录窗口」(profile.login_form) 的站才显示登录账号密码. x-visible-keys 只能是写死的列表, 新站声明 login_form 时同步加到这里
 # (测试里有一致性核对).
-_SITES_WITH_LOGIN_FORM: list[Any] = [SiteName.JAVLIBRARY]
+_SITES_WITH_LOGIN_FORM: list[Any] = [SiteName.JAVLIBRARY, SiteName.JAVDB]
 # 当前只有维基消费该字段, 因此只在该站点卡片展示; 其它来源要使用时去掉此项即可.
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
@@ -1291,7 +1291,8 @@ class WorkerConfig(SettingsModel):
 
     type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
     """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制, 默认空.
-    内置默认另有一条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段); 这里列出同一类型则以这里为准.
+    内置默认另有几条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段)、演员刮削限为 4 (总速度由 javdb 限速决定,
+    多开只是占着工作位排队) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
     held_types: list[TaskType] = Field(default_factory=list)

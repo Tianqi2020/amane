@@ -564,3 +564,43 @@ class TestReviewFixes:
         assert not await resource_store.known_offloaded(IMG)  # 图片不当「已知本机无文件」
         assert await resource_store.acquire(IMG, _wc(client)) is not None
         assert len(client.downloads) == 2
+
+
+class TestUpstreamPlaceholderMemory:
+    @pytest.mark.asyncio
+    async def test_placeholder_download_is_remembered(self, resource_store: ResourceStore) -> None:
+        """Q201: 下载终址是占位图时记下这个网址, 界面代理据此直接回「没有图」; 正常下载的不记."""
+        url = "https://pics.dmm.co.jp/digital/video/x/x-1.jpg"
+        client = _Client(_png())
+        client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
+        assert await resource_store.acquire(url, _wc(client)) is None
+        assert resource_store.is_upstream_placeholder(url)
+
+        ok = "https://pics.dmm.co.jp/digital/video/x/x-2.jpg"
+        assert await resource_store.acquire(ok, _wc(_Client(_png("blue")))) is not None
+        assert not resource_store.is_upstream_placeholder(ok)
+
+    @pytest.mark.asyncio
+    async def test_placeholder_memory_cleared_by_later_success(self, resource_store: ResourceStore) -> None:
+        """上游换成正式图后重下成功, 记下的占位作废 (DMM 的 NOW PRINTING 是临时的)."""
+        url = "https://pics.dmm.co.jp/digital/video/x/x-3.jpg"
+        client = _Client(_png())
+        client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
+        assert await resource_store.acquire(url, _wc(client)) is None
+        assert resource_store.is_upstream_placeholder(url)
+        assert await resource_store.acquire(url, _wc(_Client(_png("blue")))) is not None
+        assert not resource_store.is_upstream_placeholder(url)
+
+    def test_placeholder_memory_expires(self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch) -> None:
+        """记下的占位过了 ``PLACEHOLDER_RETRY_HOURS`` 作废, 进程不重启也会再去取."""
+        from amane.media import resource_store as module
+
+        now = [1000.0]
+        monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+        url = "https://pics.dmm.co.jp/digital/video/x/x-4.jpg"
+        resource_store._note_upstream_placeholder(url)
+        now[0] += module.PLACEHOLDER_RETRY_HOURS * 3600 - 1
+        assert resource_store.is_upstream_placeholder(url)
+        now[0] += 2
+        assert not resource_store.is_upstream_placeholder(url)
+        assert url not in resource_store._upstream_placeholders
