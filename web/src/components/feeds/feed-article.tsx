@@ -11,7 +11,6 @@ import {
   IconRefresh,
   IconTrash,
 } from "@tabler/icons-react";
-import { Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { FeedItemResponse, FeedResponse } from "@/client/types.gen";
@@ -21,6 +20,7 @@ import { feedDisplayName } from "@/lib/feeds/groups";
 import { feedHtmlPlainText } from "@/lib/feeds/html";
 import classes from "./feed-article.module.css";
 import { FeedHtml } from "./feed-html";
+import { OriginLink } from "@/components/common/origin-link";
 
 function itemNumber(item: FeedItemResponse): string | null {
   if (item.number == null || item.number === "") {
@@ -223,9 +223,9 @@ export function FeedArticle({
                   </Text>
                 )
               ) : inLibrary && item.metadata_id != null ? (
-                <Link
-                  to="/meta/$metadataId"
-                  params={{ metadataId: String(item.metadata_id) }}
+                <OriginLink
+                  kind="meta"
+                  id={item.metadata_id}
                   style={{ textDecoration: "none" }}
                   onClick={(event) => event.stopPropagation()}
                 >
@@ -237,7 +237,7 @@ export function FeedArticle({
                       {t("labels.inLibrary")}
                     </Badge>
                   </Group>
-                </Link>
+                </OriginLink>
               ) : (
                 <Group gap={6} wrap="nowrap">
                   <Text size="xs" ff="monospace">
