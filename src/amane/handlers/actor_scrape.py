@@ -35,7 +35,7 @@ from ..db.actor_person import (
     filter_locked_person_data,
     locked_fields_of,
 )
-from ..db.models import Actor, ActorFieldReviewKind, TaskType
+from ..db.models import Actor, ActorFieldReviewKind, TaskErrorKind, TaskType
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..enums import ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
@@ -131,7 +131,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         # 校验 Actor 与站点资格.
         actor = await self._repo.get_actor(payload.actor_id)
         if actor is None:
-            return TaskResult(success=False, error=f"演员 {payload.actor_id} 不存在")
+            return TaskResult(
+                success=False, error=f"演员 {payload.actor_id} 不存在", error_kind=TaskErrorKind.TARGET_MISSING
+            )
 
         names = await self._repo.get_actor_lookup_names(payload.actor_id)
         if not names:

@@ -16,7 +16,7 @@ import structlog
 from PIL import Image
 
 from ..config import HotSettings, NfoConfig, VideoInfoConfig
-from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent
+from ..db.models import INTENT_SIDECARS_PENDING, Library, MediaFile, OrganizeIntent, TaskErrorKind
 from ..db.repo_types import MediaFileUpdates, RemovedMediaFiles
 from ..db.siblings import folder_label
 from ..enums import ActorGender, DownloadableResource, LinkMode, WatermarkTarget
@@ -1894,7 +1894,9 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         await wait_detached_organize()  # 上一次被取消后还在收尾的文件先做完, 免得与这次同写一个目标
         library = await self._repo.get_library(payload.library_id)
         if library is None:
-            return TaskResult(success=False, error=f"媒体库 {payload.library_id} 不存在")
+            return TaskResult(
+                success=False, error=f"媒体库 {payload.library_id} 不存在", error_kind=TaskErrorKind.TARGET_MISSING
+            )
         assert library.id is not None
         library_root = Path(library.path)
         if not await path_is_dir(library_root):

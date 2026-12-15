@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..config import HotSettings
+from ..db.models import TaskErrorKind
 from ..library import MEDIA_EXTENSIONS, InventoryStore, LibraryScan, OrphanScan, scan_inventory
 from ..utils.threads import path_is_dir
 from .models import ScanInvalidPayload, ScanInvalidResult
@@ -34,7 +35,9 @@ class ScanInvalidHandler(TaskHandler[ScanInvalidPayload, ScanInvalidResult]):
     async def handle(self, payload: ScanInvalidPayload) -> TaskResult[ScanInvalidResult]:
         library = await self._repo.get_library(payload.library_id)
         if library is None:
-            return TaskResult(success=False, error=f"媒体库 {payload.library_id} 不存在")
+            return TaskResult(
+                success=False, error=f"媒体库 {payload.library_id} 不存在", error_kind=TaskErrorKind.TARGET_MISSING
+            )
         assert library.id is not None
         library_root = Path(library.path)
         if not await path_is_dir(library_root):
