@@ -249,3 +249,24 @@ async def test_list_works_merges_number_spellings(monkeypatch: pytest.MonkeyPatc
 )
 def test_limited_edition_numbers(numbers: list[str], expected: set[str]) -> None:
     assert limited_edition_numbers(numbers) == expected
+
+
+@pytest.mark.asyncio
+async def test_list_works_replaces_ps_preview_with_landscape_cover(monkeypatch: pytest.MonkeyPatch) -> None:
+    """通贩条目常只给 ps.jpg (147x200 预览小图): 封面换成同目录的 pl.jpg, 不留 ps; 非 ps 的原样."""
+    _fake_repo(
+        monkeypatch,
+        works=[
+            R18SeriesWork(
+                content_id="1start371ec",
+                service_code="mono",
+                dvd_id="START-371-EC",
+                jacket_full_url=None,
+                jacket_thumb_url="mono/movie/adult/1start371ec/1start371ecps",
+            )
+        ],
+    )
+    source = _source([SeriesWork(number="ABC-001", cover_url=f"{PICS_CDN}/mono/movie/adult/x/xps.jpg")])
+    works = {w.number: w for w in await source.list_works("1")}
+    assert works["ABC-001"].covers() == [f"{PICS_CDN}/mono/movie/adult/x/xpl.jpg"]
+    assert works["START-371-EC"].covers() == [f"{PICS_CDN}/mono/movie/adult/1start371ec/1start371ecpl.jpg"]

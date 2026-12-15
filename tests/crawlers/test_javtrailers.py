@@ -169,7 +169,8 @@ class TestParse:
         assert all(a.gender == ActorGender.UNKNOWN for a in meta.actors)  # 站点没有性别字段
         assert meta.directors == ["苺原"]
         assert f"{DMM}/ssis00001/ssis00001pl.jpg" in meta.thumb_urls
-        assert meta.poster_urls and meta.poster_urls[-1] == f"{DMM}/ssis00001/ssis00001ps.jpg"
+        # pics 的 ps 是 147x200 预览小图, 只留高清图床的 ps
+        assert meta.poster_urls == ["https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/ssis00001/ssis00001ps.jpg"]
         assert len(meta.extrafanart) == 10
         assert meta.extrafanart[0] == f"{DMM}/ssis00001/ssis00001jp-1.jpg"  # 小样图换成高清副本
         assert meta.trailer_urls and "media.javtrailers.com" in meta.trailer_urls[0]

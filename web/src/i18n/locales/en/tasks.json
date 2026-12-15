@@ -821,6 +821,14 @@
           "hentai": "Hentai"
         }
       },
+      "no_organize": {
+        "label": "Skip auto-organize",
+        "description": "Scrape only, do not chain automatic organize (organizing is only started by the user)"
+      },
+      "variant": {
+        "label": "Variant",
+        "description": "Which entry to scrape when a number has several"
+      },
       "legacy_nfo": {
         "label": "Import from legacy NFO",
         "description": "Cross-check the legacy NFO next to the video with scraped data field by field; requires a file ID"
@@ -1309,6 +1317,13 @@
     "cancelled_other": "{{count}} cancelled",
     "translationFailed_one": "{{count}} translation failed",
     "translationFailed_other": "{{count}} translation failed",
+    "retranslate": "Retry translation",
+    "retranslateTitle": "Retry failed translations",
+    "retranslateMessage_one": "Re-scrape {{count}} film whose translation failed: cached site snapshots are reused and only the untranslated text is requested again.",
+    "retranslateMessage_other": "Re-scrape {{count}} films whose translation failed: cached site snapshots are reused and only the untranslated text is requested again.",
+    "retranslateQueued_one": "Submitted {{count}} retranslation task",
+    "retranslateQueued_other": "Submitted {{count}} retranslation tasks",
+    "retranslateNone": "No retryable films with failed translation",
     "translationFailedFilter": "Translation failed only"
   },
   "held": {

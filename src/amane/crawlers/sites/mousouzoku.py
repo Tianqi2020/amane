@@ -48,7 +48,11 @@ class MousouzokuCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
-            name=SiteName.MOUSOUZOKU, base_url="https://www.mousouzoku-av.com", number_prefixes=MOUSOUZOKU_PREFIXES
+            name=SiteName.MOUSOUZOKU,
+            base_url="https://www.mousouzoku-av.com",
+            number_prefixes=MOUSOUZOKU_PREFIXES,
+            # 首页 ``/`` 是「18歳以上ですか?」年龄页, 刮削走的详情页不经它; 探 ``/top/`` (年龄页「はい」按钮的目标). (fork)
+            probe_path="/top/",
         )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:

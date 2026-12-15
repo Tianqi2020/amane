@@ -56,9 +56,39 @@ def image_candidates(image_url: str) -> list[str]:
     return [high_res, url] if high_res else [url]
 
 
+def _is_preview_thumb(url: str) -> bool:
+    """标准图床 (pics) 上的 ``ps.jpg``: 搜索 / 排行页用的 147x200 作品预览小图 (约 3~22 KB), 不是海报. (fork)
+
+    开发库实测: pics 的 ps 6563 张全是 147x200; 高清图床 (aws) 的 ps 有两种, 新作是 1032x1468 的真海报 (2189 张),
+    老作与 pics 同为 147x200 小图 (6800 张). 因此只丢 pics 的 ps, aws 的保留 (下载后量尺寸, 偏矮则从封面裁切).
+    """
+    return url.startswith(f"{PICS_CDN}/") and url.endswith(_POSTER_SUFFIX)
+
+
+def poster_image_candidates(poster_url: str) -> list[str]:
+    """海报地址 → 候选 (``image_candidates`` 去掉 pics 的 ps 小预览图); 没有 aws 副本的 ps 返回空, 由调用方从封面裁切. (fork)"""
+    return [url for url in image_candidates(poster_url) if not _is_preview_thumb(url)]
+
+
 def poster_candidates(cover_url: str) -> list[str]:
-    """封面地址 (pl 形态) → 竖版海报候选; 不是 pl 形态时返回空."""
+    """封面地址 (pl 形态) → 竖版海报候选; 不是 pl 形态时返回空. 只给高清图床的 ps, 不给 pics 的小预览图 (见 ``_is_preview_thumb``)."""
     url = _strip_transform(cover_url)
     if not url.endswith(_THUMB_SUFFIX):
         return []
-    return image_candidates(f"{url.removesuffix(_THUMB_SUFFIX)}{_POSTER_SUFFIX}")
+    return poster_image_candidates(f"{url.removesuffix(_THUMB_SUFFIX)}{_POSTER_SUFFIX}")
+
+
+def same_image_key(url: str) -> str | None:
+    """DMM 两个图床上同一张图的共同键 (高清与标准地址推出同一个键); 不是 DMM 图床的地址返回 None. (fork)
+
+    封面挑选里高清图被判不合格 (不是封套扫描图 / 宽高比不符) 时, 同一张图的标准地址只会得出同样的结论, 不必再下一遍.
+    """
+    url = _strip_transform(url)
+    if url.startswith(f"{HIGH_RES_CDN}/"):
+        return url[len(HIGH_RES_CDN) + 1 :]
+    if url.startswith(f"{PICS_CDN}/"):
+        rel_path = url[len(PICS_CDN) + 1 :]
+        if rel_path.startswith(_MONO_MOVIE_PREFIX):
+            return _canonical_path(rel_path)
+        return rel_path
+    return None
