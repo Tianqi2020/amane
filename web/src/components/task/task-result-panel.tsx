@@ -18,7 +18,6 @@ import {
   IconLanguageOff,
   IconUser,
 } from "@tabler/icons-react";
-import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import type { TFunction } from "i18next";
@@ -42,6 +41,7 @@ import {
 import { assertNever } from "@/lib/exhaustive";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
+import { OriginLink } from "@/components/common/origin-link";
 
 interface TaskResultPanelProps {
   result: TaskResult | null;
@@ -1899,15 +1899,11 @@ function MetadataLink({ metadataId }: { metadataId: number | null }) {
         <Text size="xs" c="dimmed" lh={1.3}>
           {t("result.metadata")}
         </Text>
-        <Link
-          to="/meta/$metadataId"
-          params={{ metadataId: String(metadataId) }}
-          style={{ textDecoration: "none" }}
-        >
+        <OriginLink kind="meta" id={metadataId} style={{ textDecoration: "none" }}>
           <Text component="span" size="sm" fw={600} c="var(--mantine-color-anchor)">
             {t("result.viewMetadata", { id: metadataId })}
           </Text>
-        </Link>
+        </OriginLink>
       </div>
     </Group>
   );
@@ -1929,15 +1925,11 @@ function ActorLink({ actorId }: { actorId: number | null | undefined }) {
         <Text size="xs" c="dimmed" lh={1.3}>
           {t("result.actor")}
         </Text>
-        <Link
-          to="/actors/$actorId"
-          params={{ actorId: String(actorId) }}
-          style={{ textDecoration: "none" }}
-        >
+        <OriginLink kind="actor" id={actorId} style={{ textDecoration: "none" }}>
           <Text component="span" size="sm" fw={600} c="var(--mantine-color-anchor)">
             {t("result.viewActor", { id: actorId })}
           </Text>
-        </Link>
+        </OriginLink>
       </div>
     </Group>
   );

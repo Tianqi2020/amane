@@ -1,7 +1,6 @@
 import { Badge, Button, Checkbox, Group, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
@@ -30,6 +29,7 @@ import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 import { toneColor } from "@/lib/ui-colors";
+import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "resolved"] as const satisfies readonly IdentityReviewStatus[];
@@ -276,9 +276,9 @@ function ReviewRow({
         </Table.Td>
       )}
       <Table.Td>
-        <Link
-          to="/meta/$metadataId"
-          params={{ metadataId: String(item.metadata_id) }}
+        <OriginLink
+          kind="meta"
+          id={item.metadata_id}
           style={{
             color: "var(--mantine-color-anchor)",
             fontWeight: 600,
@@ -286,7 +286,7 @@ function ReviewRow({
           }}
         >
           {item.number}
-        </Link>
+        </OriginLink>
         {item.title != null && (
           <Text size="xs" c="dimmed" lineClamp={2}>
             {item.title}

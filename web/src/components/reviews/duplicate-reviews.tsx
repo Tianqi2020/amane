@@ -1,7 +1,6 @@
 import { Alert, Badge, Button, Card, Group, Stack, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { type ReactNode, useState } from "react";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
@@ -31,6 +30,7 @@ import { exhaustiveRecord } from "@/lib/exhaustive";
 import { formatFileSize } from "@/lib/utils";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 import { toneColor } from "@/lib/ui-colors";
+import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 50;
 
@@ -225,9 +225,9 @@ export function DuplicateReviews() {
             <Stack gap="sm">
               <Group justify="space-between" align="flex-start" wrap="nowrap">
                 <div style={{ minWidth: 0 }}>
-                  <Link
-                    to="/meta/$metadataId"
-                    params={{ metadataId: String(item.metadata_id) }}
+                  <OriginLink
+                    kind="meta"
+                    id={item.metadata_id}
                     style={{
                       color: "var(--mantine-color-anchor)",
                       fontWeight: 600,
@@ -235,7 +235,7 @@ export function DuplicateReviews() {
                     }}
                   >
                     {item.number}
-                  </Link>
+                  </OriginLink>
                   {item.title != null && (
                     <Text size="xs" c="dimmed" lineClamp={2}>
                       {item.title}

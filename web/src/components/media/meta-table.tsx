@@ -61,6 +61,7 @@ import { CompletenessBadge } from "./completeness-badge";
 import { PerformerFlagBadge } from "./performer-flag-hint";
 import { VrBadge } from "./vr-badge";
 import classes from "./meta-table.module.css";
+import { useInheritedFrom } from "@/lib/origin";
 
 const SORTABLE_COLUMNS = [
   "number",
@@ -138,6 +139,8 @@ const MetaTableRow = memo(function MetaTableRow({
   onDelete,
 }: MetaTableRowProps) {
   const { t } = useTranslation(["metadata", "common"]);
+  // (fork) 详情页内嵌的列表: 把详情页收到的来处原样带下去.
+  const inheritedFrom = useInheritedFrom();
   return (
     <Table.Tr bg={selected ? "var(--mantine-color-blue-light)" : undefined}>
       <Table.Td>
@@ -153,6 +156,7 @@ const MetaTableRow = memo(function MetaTableRow({
                 <Link
                   to="/meta/$metadataId"
                   params={{ metadataId: String(item.id) }}
+                  search={inheritedFrom}
                   style={{
                     textDecoration: "none",
                     minWidth: 0,

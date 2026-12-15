@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import type { ActorGender, FacetKind } from "@/client/types.gen";
 import { GenderMark } from "@/components/media/gender-mark";
 import { FACET_KIND_COLOR, metaSearchForFacet } from "@/lib/facets";
+import { useInheritedFrom } from "@/lib/origin";
 
 /** 去掉锚点行高, 让徽章高度就是 flex 项高度. */
 const BADGE_LINK_STYLE = { textDecoration: "none", display: "inline-flex", lineHeight: 1 } as const;
@@ -30,6 +31,8 @@ export function FacetBadge({
   variant = "light",
   size = "sm",
 }: FacetBadgeProps) {
+  // (fork) 详情页内的徽标: 把详情页收到的来处原样带下去.
+  const inheritedFrom = useInheritedFrom();
   const color = FACET_KIND_COLOR[kind];
   const leftSection =
     kind === "actor" && (gender === "female" || gender === "male") ? (
@@ -47,7 +50,12 @@ export function FacetBadge({
   if (mode === "catalog") {
     if (kind === "actor") {
       return (
-        <Link to="/actors/$actorId" params={{ actorId: String(id) }} style={BADGE_LINK_STYLE}>
+        <Link
+          to="/actors/$actorId"
+          params={{ actorId: String(id) }}
+          search={inheritedFrom}
+          style={BADGE_LINK_STYLE}
+        >
           <Badge
             component="span"
             color={color}
@@ -65,6 +73,7 @@ export function FacetBadge({
       <Link
         to="/catalog/$kind/$facetId"
         params={{ kind, facetId: String(id) }}
+        search={inheritedFrom}
         style={BADGE_LINK_STYLE}
       >
         <Badge
