@@ -566,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--include-suspect",
         action="store_true",
-        help="--apply 时连疑似错人的别名一并删除 (页面主名只是没有佐证的来源不在其列, 只列为待核实); 重刮拿到作品之前慎用: 存档里没有作品列表的站点结果无法核实, 改名同一人可能被误判",
+        help="--apply 时连疑似错人的别名一并删除 (页面主名只是没有佐证的来源不在其列, 只列为待核实), 来源是疑似错人或未采用 (held) 站的字段也回退到已采用站的值; 重刮拿到作品之前慎用: 存档里没有作品列表的站点结果无法核实, 改名同一人可能被误判",
     )
     parser.add_argument("--include-pairs", action="store_true", help="--apply 时删除同片共演判为错挂的别名")
     parser.add_argument("--revert", action="store_true", help="还原一个批次的纠正 (须同时给 --batch)")
