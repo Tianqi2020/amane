@@ -24,7 +24,7 @@ class FakeClient:
 
     def __init__(self) -> None:
         self.pages: dict[str, str | Exception] = {}
-        self.post_result: FormPostResult | Exception = FormPostResult(200, "ok")
+        self.post_result: FormPostResult | Exception = FormPostResult(200, '{"ERROR": 1}')
         self.gate: tuple[str | None, bool] = (None, False)
         self.gets: list[str] = []
         self.posts: list[tuple[str, dict[str, str]]] = []
@@ -127,25 +127,27 @@ async def test_write_payload_uses_the_type_mapping_and_ajax_id() -> None:
     await gateway.write(StateKind.OWNED, "585446", add=True)
     await gateway.write(StateKind.WATCHED, "585446", add=False)
 
-    assert FAVORITE_TYPE == {"subscribed": 1, "watched": 2, "owned": 3}
+    # 站点脚本 (videocensored.min.js) 的对应: watched 1, owned 2, subscribed 3 —— 与页面按钮顺序不同.
+    assert FAVORITE_TYPE == {"watched": 1, "owned": 2, "subscribed": 3}
     assert client.posts == [
-        (f"{BASE}/ajax/ajax_cv_favoriteadd.php", {"type": "3", "targetid": "585446"}),
-        (f"{BASE}/ajax/ajax_cv_favoriteremove.php", {"type": "2", "targetid": "585446"}),
+        (f"{BASE}/ajax/ajax_cv_favoriteadd.php", {"type": "2", "targetid": "585446"}),
+        (f"{BASE}/ajax/ajax_cv_favoriteremove.php", {"type": "1", "targetid": "585446"}),
     ]
 
 
 @pytest.mark.parametrize(
     ("result", "outcome"),
     [
-        (FormPostResult(200, "ok"), None),
-        (FormPostResult(204, ""), None),
+        (FormPostResult(200, '{"ERROR": 1}'), None),
+        (FormPostResult(204, ""), "http_204"),  # 不是站点脚本认的成功应答
+        (FormPostResult(200, '{"ERROR": -2}'), "http_200"),
         (FormPostResult(403, "forbidden"), StopReason.WRITE_REJECTED),
         (FormPostResult(401, ""), StopReason.WRITE_REJECTED),
         (FormPostResult(500, "boom"), "http_500"),
         (FormPostResult(404, ""), "http_404"),
         (FormPostResult(200, _LOGIN_PAGE.replace("id=", 'type="password" id=')), StopReason.LOGIN_LOST),
     ],
-    ids=["200", "204", "403", "401", "500", "404", "login-page-body"],
+    ids=["200", "204", "200-error", "403", "401", "500", "404", "login-page-body"],
 )
 async def test_write_status_handling(result: FormPostResult, outcome: StopReason | str | None) -> None:
     client = FakeClient()
@@ -228,14 +230,20 @@ async def test_write_is_refused_while_the_type_mapping_is_unverified(monkeypatch
 @pytest.mark.parametrize(
     ("status", "body", "expected"),
     [
-        (200, "ok", True),
-        (204, "", True),
-        (299, "x", True),
-        (199, "", False),
-        (300, "", False),
-        (500, "boom", False),
+        (200, '{"ERROR": 1}', True),
+        (299, '{"ERROR": 3}', True),
+        (200, '{"ERROR": 0}', False),
+        (200, '{"ERROR": -2}', False),
+        (200, '{"ERROR": true}', False),
+        (200, '{"ERROR": "1"}', False),
+        (200, "[1]", False),
+        (200, "ok", False),
+        (204, "", False),
+        (199, '{"ERROR": 1}', False),
+        (300, '{"ERROR": 1}', False),
+        (500, '{"ERROR": 1}', False),
         (200, _LOGIN_PAGE.replace("id=", 'type="password" id='), False),
     ],
 )
-def test_write_succeeded_requires_2xx_and_not_a_login_page(status: int, body: str, expected: bool) -> None:
+def test_write_succeeded_requires_2xx_json_error_above_zero(status: int, body: str, expected: bool) -> None:
     assert write_succeeded(status, body) is expected
