@@ -81,5 +81,7 @@
     "colSubscribed": "订阅时间",
     "colNew": "新片数",
     "notSubscribed": "未订阅"
-  }
+  },
+  "imageNotFound": "未找到图片",
+  "showStills": "看剧照 ({{count}} 张)"
 }

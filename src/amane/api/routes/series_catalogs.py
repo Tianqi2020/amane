@@ -1,14 +1,20 @@
-"""系列补全: 系列作品清单与每部作品相对本地库的状态. 刷新与「刮削成资料」走 ``/tasks`` 的提交入口."""
+"""系列补全: 系列作品清单与每部作品相对本地库的状态. 刷新与「刮削成资料」走 ``/tasks`` 的提交入口.
+
+作品的封面与剧照由刷新任务缓存到数据目录 (``media/series_catalog_cache.py``), 本路由的 ``/images`` 直出.
+"""
 
 from collections import Counter
-from typing import Annotated
+from typing import Annotated, TypedDict
+from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 
 from ...db.models import SeriesWorkStatus, TaskStatus, TaskType
 from ...db.repos import SeriesCatalogDetail, SeriesCatalogSummary
 from ...handlers import SeriesRefreshPayload
-from ..deps import RepoDep
+from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
+from ..deps import RepoDep, RuntimeDep
 from ..models.series_catalogs import (
     SeriesAlertCountResponse,
     SeriesAlertItem,
@@ -19,6 +25,7 @@ from ..models.series_catalogs import (
     SeriesCatalogListResponse,
     SeriesCatalogSeries,
     SeriesGapsResponse,
+    SeriesImageStatus,
     SeriesSeenRequest,
     SeriesSeenResponse,
     SeriesSeriesSubscriptionRequest,
@@ -29,6 +36,33 @@ from ..models.series_catalogs import (
 )
 
 router = APIRouter(prefix="/series-catalogs", tags=["series-catalogs"])
+_PREFIX = "/api/series-catalogs/images"
+
+
+def get_image_cache(runtime: RuntimeDep) -> SeriesCatalogImageCache:
+    """只读用: 不带下载客户端."""
+    return SeriesCatalogImageCache(runtime.resource_store.data_dir / SERIES_CATALOG_DIRNAME, None)
+
+
+ImagesDep = Annotated[SeriesCatalogImageCache, Depends(get_image_cache)]
+
+
+class _ImageFields(TypedDict):
+    image_status: SeriesImageStatus
+    cover_local: str | None
+    still_urls: list[str]
+
+
+def _image_fields(images: SeriesCatalogImageCache, number: str) -> _ImageFields:
+    status, cached = images.status(number)
+    base = f"{_PREFIX}/{quote(number, safe='')}"
+    if cached is None or status != "cached":
+        return _ImageFields(image_status=status, cover_local=None, still_urls=[])
+    return _ImageFields(
+        image_status=status,
+        cover_local=f"{base}/{cached.cover}",
+        still_urls=[f"{base}/{name}" for name in cached.stills],
+    )
 
 
 def _counts(counts: Counter[SeriesWorkStatus], new: int, total: int, limited: int) -> SeriesCatalogCounts:
@@ -58,7 +92,7 @@ def _summary_item(summary: SeriesCatalogSummary) -> SeriesCatalogItem:
     )
 
 
-def _detail_response(detail: SeriesCatalogDetail) -> SeriesCatalogDetailResponse:
+def _detail_response(detail: SeriesCatalogDetail, images: SeriesCatalogImageCache) -> SeriesCatalogDetailResponse:
     catalog = detail.catalog
     assert catalog.id is not None
     regular = [row for row in detail.works if not row.limited]
@@ -84,6 +118,7 @@ def _detail_response(detail: SeriesCatalogDetail) -> SeriesCatalogDetailResponse
                 title=row.work.title,
                 release=row.work.release,
                 cover_url=row.work.cover_url,
+                **_image_fields(images, row.work.number),
                 actors=row.work.actors,
                 status=row.status,
                 is_new=row.work.is_new,
@@ -113,14 +148,16 @@ async def list_series_catalogs(repo: RepoDep) -> SeriesCatalogListResponse:
 
 
 @router.get("/by-series/{series_id}")
-async def get_series_catalog_by_series(series_id: int, repo: RepoDep) -> SeriesGapsResponse:
+async def get_series_catalog_by_series(series_id: int, repo: RepoDep, images: ImagesDep) -> SeriesGapsResponse:
     if await repo.get_series_ref(series_id) is None:
         raise HTTPException(status_code=404, detail="系列不存在")
     catalog_id = await repo.get_series_catalog_id(series_id)
     if catalog_id is None:
         return SeriesGapsResponse(catalog=None, unresolved_reason=await repo.get_series_link_error(series_id))
     detail = await repo.get_series_catalog_detail(catalog_id)
-    return SeriesGapsResponse(catalog=_detail_response(detail) if detail is not None else None, unresolved_reason=None)
+    return SeriesGapsResponse(
+        catalog=_detail_response(detail, images) if detail is not None else None, unresolved_reason=None
+    )
 
 
 @router.post("/seen")
@@ -165,7 +202,10 @@ async def set_series_subscription(
 
 @router.get("/alerts")
 async def list_series_alerts(
-    repo: RepoDep, limit: Annotated[int, Query(ge=1, le=1000)] = 200, offset: Annotated[int, Query(ge=0)] = 0
+    repo: RepoDep,
+    images: ImagesDep,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 200,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> SeriesAlertsResponse:
     """订阅的系列里新出现、本地还没有的作品."""
     alerts, total = await repo.list_series_alerts(limit=limit, offset=offset)
@@ -180,6 +220,7 @@ async def list_series_alerts(
                 title=a.work.title,
                 release=a.work.release,
                 cover_url=a.work.cover_url,
+                **_image_fields(images, a.work.number),
                 first_seen_at=a.work.first_seen_at,
             )
             for a in alerts
@@ -191,3 +232,12 @@ async def list_series_alerts(
 @router.get("/alerts/count")
 async def count_series_alerts(repo: RepoDep) -> SeriesAlertCountResponse:
     return SeriesAlertCountResponse(unread=await repo.count_series_alerts())
+
+
+@router.get("/images/{number}/{name}", response_class=FileResponse)
+async def get_series_work_image(number: str, name: str, images: ImagesDep) -> FileResponse:
+    """缓存到本地的作品封面 / 剧照; 只直出该作品 ``info.json`` 列着的文件."""
+    path = images.file(number, name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="没有缓存这张图")
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=86400"})

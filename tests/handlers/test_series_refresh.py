@@ -323,3 +323,37 @@ async def test_subscribe_after_resolving(repo: Repository) -> None:
     # 已有清单的系列再订阅 (幂等), 另一个系列不受影响.
     again = await _handler(repo, _source()).handle(SeriesRefreshPayload(series_id=series_id, subscribe=True))
     assert again.success and await repo.list_series_catalog_ids(subscribed_only=True) == [catalog_id]
+
+
+class _FakeImages:
+    """图片缓存替身: 记下要下图的番号; ``None`` 表示不到时间不下, 抛错的番号模拟下图出错."""
+
+    def __init__(self, results: dict[str, str | None], fail: frozenset[str] = frozenset()) -> None:
+        self.results = results
+        self.fail = fail
+        self.numbers: list[str] = []
+
+    async def fill(self, work: SeriesWork) -> object:
+        self.numbers.append(work.number)
+        if work.number in self.fail:
+            raise OSError("disk full")
+        status = self.results.get(work.number)
+        return None if status is None else type("Cached", (), {"status": status})()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_caches_images_and_counts_results(repo: Repository) -> None:
+    """刷新清单后逐部下图; 下图出错的作品跳过, 不影响清单刷新本身."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    source = _source()
+    source.list_works.return_value = [SeriesWork(number=n) for n in ("A-1", "A-2", "A-3", "A-4")]
+    images = _FakeImages({"A-1": "cached", "A-2": "not_found", "A-3": None}, fail=frozenset({"A-4"}))
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    handler = SeriesRefreshHandler(repo, factory, images)  # type: ignore[arg-type]
+
+    result = await handler.handle(SeriesRefreshPayload())
+
+    assert result.success and result.result is not None
+    assert images.numbers == ["A-1", "A-2", "A-3", "A-4"]
+    assert (result.result.refreshed, result.result.images_cached, result.result.images_not_found) == (1, 1, 1)

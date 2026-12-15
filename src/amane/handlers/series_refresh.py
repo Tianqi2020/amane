@@ -1,6 +1,7 @@
 """刷新系列作品清单: 为本地系列解析 DMM 系列 ID, 再把系列全部作品合并进清单.
 
-只读写清单表, 不刮削、不下载、不动媒体库文件; 缺片是否刮削由用户在界面上点.
+读写清单表, 并把作品的封面与剧照缓存到数据目录 (``media/series_catalog_cache.py``, 页面不再外链加载);
+不刮削、不动媒体库文件; 缺片是否刮削由用户在界面上点.
 """
 
 import re
@@ -20,8 +21,10 @@ from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
     from ..crawlers.factory import CrawlerFactory
+    from ..crawlers.models import SeriesWork
     from ..crawlers.series import SeriesCatalogSource
     from ..db.repository import Repository
+    from ..media.series_catalog_cache import SeriesCatalogImageCache
 
 logger = structlog.get_logger()
 
@@ -45,6 +48,8 @@ class _Run:
     refreshed: int = 0
     failed: int = 0
     new_works: int = 0
+    images_cached: int = 0
+    images_not_found: int = 0
     consecutive_failures: int = 0
 
     @property
@@ -84,10 +89,13 @@ def _dmm_content_id(film: Metadata) -> str | None:
 
 
 class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult]):
-    def __init__(self, repo: Repository, factory: CrawlerFactory) -> None:
+    def __init__(
+        self, repo: Repository, factory: CrawlerFactory, images: SeriesCatalogImageCache | None = None
+    ) -> None:
         super().__init__(SeriesRefreshPayload, SeriesRefreshResult)
         self._repo = repo
         self._factory = factory
+        self._images = images
 
     async def handle(self, payload: SeriesRefreshPayload) -> TaskResult[SeriesRefreshResult]:
         source = await self._factory.get_series_source()
@@ -143,6 +151,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             refreshed=run.refreshed,
             failed=run.failed,
             new_works=run.new_works,
+            images_cached=run.images_cached,
+            images_not_found=run.images_not_found,
         )
         if run.aborted:
             return TaskResult(success=False, result=result, error="DMM 连续请求失败, 已中止; 剩余系列留待下次刷新")
@@ -211,3 +221,21 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             return
         run.new_works += await self._repo.apply_series_works(catalog_id, works)
         run.refreshed += 1
+        await self._cache_images(works, run)
+
+    async def _cache_images(self, works: list[SeriesWork], run: _Run) -> None:
+        """清单里还没缓存 (或到了重试时间) 的作品逐部下图; 下图失败不影响清单刷新的结果."""
+        if self._images is None:
+            return
+        for work in works:
+            try:
+                cached = await self._images.fill(work)
+            except Exception:
+                logger.warning("series work image cache failed", number=work.number, exc_info=True)
+                continue
+            if cached is None:
+                continue
+            if cached.status == "cached":
+                run.images_cached += 1
+            else:
+                run.images_not_found += 1
