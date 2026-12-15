@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Badge,
   Box,
   Button,
@@ -11,6 +10,7 @@ import {
   Stack,
   Table,
   Text,
+  Tooltip,
   type MantineBreakpoint,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
@@ -61,6 +61,7 @@ import { CompletenessBadge } from "./completeness-badge";
 import { PerformerFlagBadge } from "./performer-flag-hint";
 import { VrBadge } from "./vr-badge";
 import classes from "./meta-table.module.css";
+import { useInheritedFrom } from "@/lib/origin";
 
 const SORTABLE_COLUMNS = [
   "number",
@@ -138,6 +139,8 @@ const MetaTableRow = memo(function MetaTableRow({
   onDelete,
 }: MetaTableRowProps) {
   const { t } = useTranslation(["metadata", "common"]);
+  // (fork) 详情页内嵌的列表: 把详情页收到的来处原样带下去.
+  const inheritedFrom = useInheritedFrom();
   return (
     <Table.Tr bg={selected ? "var(--mantine-color-blue-light)" : undefined}>
       <Table.Td>
@@ -153,6 +156,7 @@ const MetaTableRow = memo(function MetaTableRow({
                 <Link
                   to="/meta/$metadataId"
                   params={{ metadataId: String(item.id) }}
+                  search={inheritedFrom}
                   style={{
                     textDecoration: "none",
                     minWidth: 0,
@@ -178,14 +182,15 @@ const MetaTableRow = memo(function MetaTableRow({
       })}
       <Table.Td style={CELL_OVERFLOW} visibleFrom={COLUMN_VISIBLE_FROM.score}>
         {item.score != null && (
-          <Badge
-            variant="light"
-            color={item.user_rating != null ? "grape" : "yellow"}
-            leftSection={item.user_rating != null ? <IconUserStar size={12} /> : undefined}
-            title={item.user_rating != null ? t("columns.scorePersonal") : undefined}
-          >
-            {item.score.toFixed(2)}
-          </Badge>
+          <Tooltip label={t("columns.scorePersonal")} disabled={item.user_rating == null}>
+            <Badge
+              variant="light"
+              color={item.user_rating != null ? "grape" : "yellow"}
+              leftSection={item.user_rating != null ? <IconUserStar size={12} /> : undefined}
+            >
+              {item.score.toFixed(2)}
+            </Badge>
+          </Tooltip>
         )}
       </Table.Td>
       <Table.Td>
@@ -228,9 +233,9 @@ const MetaTableRow = memo(function MetaTableRow({
         <Box hiddenFrom="sm" style={{ display: "flex", justifyContent: "flex-end" }}>
           <Menu position="bottom-end" withinPortal>
             <Menu.Target>
-              <ActionIcon size="sm" variant="subtle" aria-label={t("columns.actions")}>
+              <HintedActionIcon size="sm" variant="subtle" label={t("columns.actions")}>
                 <IconDots size={14} />
-              </ActionIcon>
+              </HintedActionIcon>
             </Menu.Target>
             <Menu.Dropdown>
               <Menu.Item

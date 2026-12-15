@@ -1,4 +1,4 @@
-import { Anchor, Badge, Button, Group, Menu, Text } from "@mantine/core";
+import { Badge, Button, Group, Menu, Text } from "@mantine/core";
 import {
   IconCheck,
   IconEraser,
@@ -10,6 +10,7 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
+import { OriginCrumb } from "@/components/common/origin-crumb";
 import { useTranslation } from "react-i18next";
 import type { ActorField, ActorResponse, CacheKind } from "@/client/types.gen";
 import { PageHeader } from "@/components/common/page-header";
@@ -34,6 +35,8 @@ export interface ActorDetailHeaderProps {
   onEdit: () => void;
   onClear: () => void;
   onDelete: () => void;
+  /** (fork) 来处地址; 有则面包屑第一节指回来处. */
+  from?: string;
 }
 
 /** 演员详情页头 (fork): 面包屑 + 名字 / 收藏 + 计数性别徽标, 动作在右侧 (原先放在信息列底部). */
@@ -53,14 +56,18 @@ export function ActorDetailHeader({
   onEdit,
   onClear,
   onDelete,
+  from,
 }: ActorDetailHeaderProps) {
   const { t } = useTranslation(["metadata", "common"]);
   return (
     <PageHeader
       breadcrumbs={[
-        <Anchor key="actors" component={Link} to="/actors" size="sm">
-          {t("actors.title")}
-        </Anchor>,
+        <OriginCrumb
+          key="actors"
+          from={from}
+          fallbackTo="/actors"
+          fallbackLabel={t("actors.title")}
+        />,
       ]}
       title={
         <Group component="span" gap="xs" align="center" wrap="nowrap">

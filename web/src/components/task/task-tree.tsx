@@ -251,7 +251,7 @@ function TaskTreeNode({
                 <Badge
                   size="xs"
                   variant="filled"
-                  color="orange"
+                  color="yellow"
                   leftSection={<IconLanguageOff size={10} />}
                 >
                   {t("translationFailed.badge")}
@@ -267,7 +267,7 @@ function TaskTreeNode({
                 <Badge
                   size="xs"
                   variant="filled"
-                  color="orange"
+                  color="yellow"
                   leftSection={<IconLanguageOff size={10} />}
                 >
                   {t("translationFailed.descendants", { count: translationFailedDescendants })}

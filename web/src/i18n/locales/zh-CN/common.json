@@ -43,6 +43,9 @@
     "reconnecting": "重新连接中",
     "unsavedChanges": "有未保存的更改"
   },
+  "detailOrigin": {
+    "back": "返回上一页"
+  },
   "nav": {
     "library": "媒体库",
     "plugins": "插件",

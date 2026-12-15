@@ -22,7 +22,7 @@ export function DiscardMovieNfoResultView({ result }: { result: DiscardMovieNfoR
           {t("result.discardMovieNfo.skipped", { value: result.skipped ?? 0 })}
         </Badge>
         {busy > 0 && (
-          <Badge variant="light" color="orange">
+          <Badge variant="light" color="yellow">
             {t("result.discardMovieNfo.skippedBusy", { value: busy })}
           </Badge>
         )}
@@ -33,7 +33,7 @@ export function DiscardMovieNfoResultView({ result }: { result: DiscardMovieNfoR
         )}
       </Group>
       {(result.foreign_folders ?? 0) > 0 && (
-        <Alert color="orange" variant="light" icon={<IconAlertTriangle size={18} />}>
+        <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={18} />}>
           {t("result.discardMovieNfo.foreignNfo", { value: result.foreign_folders ?? 0 })}
         </Alert>
       )}
