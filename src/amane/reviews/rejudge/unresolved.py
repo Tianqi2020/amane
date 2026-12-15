@@ -32,6 +32,11 @@ _MEMBERS: tuple[type, ...] = (
 )
 
 
+def _encode(index: int, row_id: int) -> int:
+    assert 0 < row_id < _STRIDE, f"行 id {row_id} 超出组合编码范围"
+    return index * _STRIDE + row_id
+
+
 class UnresolvedRejudger:
     kind = RejudgeKind.UNRESOLVED
 
@@ -41,14 +46,23 @@ class UnresolvedRejudger:
     async def candidates(self, scope: RejudgeScope) -> list[int]:
         out: list[int] = []
         for index, member in enumerate(self._members):
-            if scope.ids is None:
-                ids = await member.candidates(RejudgeScope())
-            else:
-                ids = await member.candidates(
-                    RejudgeScope(ids=[i % _STRIDE for i in scope.ids if i // _STRIDE == index])
-                )
-            out.extend(index * _STRIDE + i for i in ids)
+            ids = await member.candidates(self._scope_for(index, scope))
+            out.extend(_encode(index, i) for i in ids)
         return out
+
+    def _scope_for(self, index: int, scope: RejudgeScope) -> RejudgeScope:
+        if scope.ids is None:
+            return RejudgeScope()
+        return RejudgeScope(ids=[i % _STRIDE for i in scope.ids if i // _STRIDE == index])
+
+    async def digest(self, scope: RejudgeScope) -> list[tuple[int, str]]:
+        out: list[tuple[int, str]] = []
+        for index, member in enumerate(self._members):
+            out.extend((_encode(index, i), snap) for i, snap in await member.digest(self._scope_for(index, scope)))
+        return out
+
+    def group_of(self, row_id: int) -> str:
+        return str(row_id // _STRIDE)
 
     async def judge_all(self, ids: Sequence[int]) -> list[RejudgeVerdict]:
         out: list[RejudgeVerdict] = []

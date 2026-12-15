@@ -5,10 +5,21 @@
 """
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy import Column, Index
 from sqlmodel import JSON, Field, SQLModel
+
+if TYPE_CHECKING:
+    from .models import Metadata, NfoFieldReview
+
+
+class RejudgeSettleHook(Protocol):
+    """``settle_nfo_review`` 在写锁内调用的重审钩子: 先核对行版本并读旧值, 写完后给出同事务要记的日志."""
+
+    def begin(self, review: NfoFieldReview, metadata: Metadata) -> bool: ...
+
+    def finish(self, review: NfoFieldReview, metadata: Metadata) -> ReviewRejudgeLog: ...
 
 
 def _utcnow() -> datetime:

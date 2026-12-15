@@ -94,3 +94,41 @@ async def test_handler_reports_stale_without_writing(repo: Repository) -> None:
 async def test_unknown_kind_is_rejected(client: AsyncClient) -> None:
     res = await client.post("reviews/not_a_kind/rejudge", json={})
     assert res.status_code == 422
+
+
+async def test_undo_whole_task_newest_first(client: AsyncClient, repo: Repository, stop_worker: None) -> None:
+    from amane.reviews.rejudge import service
+    from amane.reviews.rejudge.protocol import RejudgeContext, RejudgeScope
+    from amane.reviews.rejudge.registry import build_rejudger
+
+    review_id = await _low_res_review(repo)
+    hot = HotSettings()
+    rejudger = build_rejudger(RejudgeKind.IMAGE, repo, hot)
+    assert rejudger is not None
+    res = await service.run(rejudger, RejudgeContext(repo=repo, hot=hot, task_id=7), RejudgeScope())
+    assert res.applied == {"withdraw": 1}
+    row = await repo.get_image_review(review_id)
+    assert row is not None and row.status is not ImageReviewStatus.PENDING
+    out = await client.post("reviews/rejudge-log/undo", params={"task_id": 7})
+    assert out.status_code == 200
+    assert out.json() == {"task_id": 7, "undone": 1, "failed": []}
+    row = await repo.get_image_review(review_id)
+    assert row is not None and row.status is ImageReviewStatus.PENDING
+    again = await client.post("reviews/rejudge-log/undo", params={"task_id": 7})
+    assert again.json()["undone"] == 0
+
+
+async def test_execute_only_checks_row_digest_not_a_full_rejudge(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    from unittest.mock import patch
+
+    from amane.reviews.rejudge.image import ImageRejudger
+
+    await _low_res_review(repo)
+    preview = (await client.post("reviews/image/rejudge", json={})).json()["preview"]
+    with patch.object(ImageRejudger, "judge_all", side_effect=AssertionError("请求里不该重判")):
+        done = await client.post(
+            "reviews/image/rejudge", json={"dry_run": False, "confirm": True, "token": preview["token"]}
+        )
+    assert done.status_code == 200 and done.json()["task_id"] is not None

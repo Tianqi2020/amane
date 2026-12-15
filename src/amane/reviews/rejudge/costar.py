@@ -1,7 +1,7 @@
 """共演补充待审的重审 (``costar_records`` 里 ``pending`` 的行).
 
 只用行里存的来源 / 站点组 / 写法、影片现在的演员名单、演员库与演员页作品列表 (``costar_identity_check``), 不联网:
-- 名字已在现在的演员名单里, 或演员库里他现在是男性 -> 撤回 (``withdrawn``, 原因写在重审日志里, 行不删);
+- 名字已在现在的演员名单里 (名单来源是旧 NFO 时不作依据, 保持), 或演员库里他现在是男性 -> 撤回 (``withdrawn``, 原因写在重审日志里, 行不删);
 - 现行规则 (``judge_costar``) 会把他补进名单 -> 需重刮 (补名单是写影片数据, 要重刮才由刮削路径做);
 - 仍待审但原因码变了 -> 改写原因 (``retag``); 其余保持.
 """
@@ -15,6 +15,7 @@ from ...aggregate.actor_merge import ExtraCostar
 from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
 from ...crawlers.models import FilmActor
 from ...db.models import CostarRecord, CostarStatus
+from ...handlers.legacy_nfo import NFO_SOURCE
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
@@ -52,11 +53,17 @@ class CostarRejudger(RowRejudger):
         if meta is None:
             return RejudgeOutcome.KEEP, "影片已不存在", None
         listed = list(meta.actors or [])
-        if row.name in listed:
-            return RejudgeOutcome.WITHDRAW, "他已在现在的演员名单里", None
+        # 旧 NFO 不是可靠来源 (用户 12-15): 名单只来自 local_nfo 时, 不能据它判「已在名单」或「与名单里的人同一个」.
+        nfo_only = (meta.field_sources or {}).get("actors") == NFO_SOURCE
         ids = await self._repo.actor_ids_by_name([row.name, *listed])
-        if row.name in ids and any(ids.get(n) == ids[row.name] for n in listed):
-            return RejudgeOutcome.WITHDRAW, "演员库里他与名单里的某人是同一个人", None
+        in_list = row.name in listed
+        same_person = row.name in ids and any(ids.get(n) == ids[row.name] for n in listed)
+        if (in_list or same_person) and nfo_only:
+            return RejudgeOutcome.KEEP, "只有旧 NFO 名单, 不作依据", None
+        if in_list:
+            return RejudgeOutcome.WITHDRAW, "他已在现在的演员名单里 (名单来自网上来源)", None
+        if same_person:
+            return RejudgeOutcome.WITHDRAW, "演员库里他与名单里的某人是同一个人 (名单来自网上来源)", None
         if row.name in await self._repo.actor_male_names([row.name]):
             return RejudgeOutcome.WITHDRAW, "演员库里他现在是男性", None
         if row.reason == CostarReason.DUPLICATE_SUSPECT:

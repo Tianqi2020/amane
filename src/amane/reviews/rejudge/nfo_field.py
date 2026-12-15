@@ -16,10 +16,12 @@ from typing import Any
 from ...aggregate.reconcile import OrderRule, majority_site
 from ...config import NfoConfig
 from ...db.models import (
+    Metadata,
     NfoFieldReview,
     NfoReviewChoice,
     NfoReviewStatus,
 )
+from ...db.review_rejudge_models import ReviewRejudgeLog
 from ...enums import MetadataField
 from ...handlers.actor_final import (
     adopted_in_list,
@@ -97,6 +99,12 @@ class NfoFieldRejudger:
 
     async def candidates(self, scope: RejudgeScope) -> list[int]:
         return [r.id for r in await self._pending(scope.ids) if r.id is not None]
+
+    async def digest(self, scope: RejudgeScope) -> list[tuple[int, str]]:
+        return [(r.id, snapshot_of(r, _VERSION_COLUMNS)) for r in await self._pending(scope.ids) if r.id is not None]
+
+    def group_of(self, row_id: int) -> str:
+        return ""
 
     def _order(self, content_type: Any) -> OrderRule:
         hot = self._hot
@@ -258,22 +266,9 @@ class NfoFieldRejudger:
         decision = self._decisions.get(verdict.row_id)
         if verdict.outcome is not RejudgeOutcome.AUTO or decision is None or verdict.metadata_id is None:
             return ApplyResult(applied=False)
-        repo = ctx.repo
-        [row] = await repo.rejudge_rows("nfo_field_reviews", ids=[verdict.row_id])
-        meta = await repo.get_metadata(verdict.metadata_id)
-        if (
-            meta is None
-            or snapshot_of(row, _VERSION_COLUMNS) != verdict.snapshot
-            or row.status is not NfoReviewStatus.PENDING
-        ):
-            return ApplyResult(applied=False)
-        field = str(row.field)
-        before = capture(row, _CHANGE_COLUMNS)
-        before_value = getattr(meta, field, None)
-        before_source = (meta.field_sources or {}).get(field)
-        before_locks = list(meta.locked_fields or [])
         new = decision.new
-        settled = await repo.settle_nfo_review(
+        hook = _SettleHook(self, verdict, ctx, decision)
+        settled = await ctx.repo.settle_nfo_review(
             verdict.row_id,
             metadata_id=verdict.metadata_id,
             status=new.status,
@@ -285,34 +280,63 @@ class NfoFieldRejudger:
             actor_genders=genders_from_raw(decision.plan.raw),
             unlock=decision.unlock,
             evidence=decision.evidence,
+            rejudge=hook,
         )
-        if settled is None:
+        if settled is None or hook.wrote is None:
             return ApplyResult(applied=False)
-        after = capture(settled, _CHANGE_COLUMNS)
+        return ApplyResult(applied=True, log_ids=[])
+
+
+class _SettleHook:
+    """``settle_nfo_review`` 的写锁内钩子: 核对行版本、读旧值 / 旧来源 / 旧锁 / 旧评分, 写完后产生同事务的日志行."""
+
+    def __init__(
+        self, owner: NfoFieldRejudger, verdict: RejudgeVerdict, ctx: RejudgeContext, decision: _Decision
+    ) -> None:
+        self._owner = owner
+        self._verdict = verdict
+        self._ctx = ctx
+        self._decision = decision
+        self._before: dict[str, Any] = {}
+        self._undo: dict[str, Any] | None = None
+        self.wrote: bool | None = None
+
+    def begin(self, review: NfoFieldReview, metadata: Metadata) -> bool:
+        if (
+            snapshot_of(review, _VERSION_COLUMNS) != self._verdict.snapshot
+            or review.status is not NfoReviewStatus.PENDING
+        ):
+            return False
+        field = str(review.field)
+        self._before = capture(review, _CHANGE_COLUMNS)
+        value = getattr(metadata, field, None)
+        decision = self._decision
+        if decision.updates or decision.unlock:  # 动影片取值 / 锁的才记撤销信息
+            self._undo = {
+                "undo": "nfo_value",
+                "metadata_id": metadata.id,
+                "field": field,
+                "before_updates": metadata_update(review.field, value) if value is not None else {field: None},
+                "before_source": (metadata.field_sources or {}).get(field),
+                "before_locks": list(metadata.locked_fields or []),
+                "before_rating": metadata.rating,
+            }
+        return True
+
+    def finish(self, review: NfoFieldReview, metadata: Metadata) -> ReviewRejudgeLog:
         follow_ups: list[dict[str, Any]] = []
-        meta_after = await repo.get_metadata(verdict.metadata_id)
-        after_value = getattr(meta_after, field, None) if meta_after is not None else None
-        if decision.updates and after_value != before_value:
-            follow_ups.append(
-                {
-                    "undo": "nfo_value",
-                    "metadata_id": verdict.metadata_id,
-                    "field": field,
-                    "before_updates": metadata_update(row.field, before_value) if before_value is not None else {},
-                    "before_source": before_source,
-                    "before_locks": before_locks,
-                    "after_value": after_value,
-                }
-            )
-        log_id = await repo.add_rejudge_log(
-            task_id=ctx.task_id,
-            kind=self.kind.value,
-            table="nfo_field_reviews",
-            row_id=verdict.row_id,
-            outcome=verdict.outcome.value,
-            reason=verdict.reason,
-            before=before,
-            after=after,
+        if self._undo is not None:
+            self._undo["after_value"] = getattr(metadata, str(review.field), None)
+            follow_ups.append(self._undo)
+        self.wrote = True
+        return ReviewRejudgeLog(
+            task_id=self._ctx.task_id,
+            kind=self._owner.kind.value,
+            row_table="nfo_field_reviews",
+            row_id=self._verdict.row_id,
+            outcome=self._verdict.outcome.value,
+            reason=self._verdict.reason,
+            before=self._before,
+            after=capture(review, _CHANGE_COLUMNS),
             follow_ups=follow_ups,
         )
-        return ApplyResult(applied=True, log_ids=[log_id])

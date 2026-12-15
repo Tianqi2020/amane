@@ -16,7 +16,7 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..db.actor_person import locked_fields_of
-from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
+from ..db.models import Actor, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetGroupDraft
 from ..db.repository import Repository
 from ..enums import ActorField, SiteName
@@ -135,7 +135,8 @@ class StageNameUpdater:
                 handled.add(other.id)
                 if self._declined([final, other.name], declined):
                     continue
-                if await self._evidence(other.id, page_ids, listed) >= MIN_MERGE_FILMS:
+                evidence = await self._evidence(other.id, page_ids, listed)
+                if evidence >= MIN_MERGE_FILMS:
                     merged = await self._repo.merge_facet_group(
                         FacetKind.ACTOR,
                         [final, other.name],
@@ -150,7 +151,7 @@ class StageNameUpdater:
                     if merged is not None:
                         outcome.merged += 1
                         await self._queue_sync(merged.change)
-                else:
+                elif await self._link_is_sound(other, meta, evidence):  # (fork) 多人共用的短别名单独不算身份连接
                     await self._add_pending(outcome, [final, other.name])
         logger.info(
             "actor stage name applied",
@@ -216,8 +217,33 @@ class StageNameUpdater:
         if payload is not None:
             await self._repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
 
+    async def _alias_is_shared(self, name: str) -> bool:
+        """``name`` 靠别名 (不是展示名) 命中 >=2 个不同演员实体: 多人共用的短名, 单独不能证明是同一人."""
+        key = match_key(name)
+        via_alias = [
+            a for a in await self._repo.find_actors_like_name(name) if a.name != name and match_key(a.name) != key
+        ]
+        return len({a.id for a in via_alias}) >= 2
+
+    async def _link_is_sound(self, other: Actor, meta: ActorMetadata, evidence: int) -> bool:
+        """页面标题与 ``other`` 之间有可靠的身份连接 (生成待审与重审共用同一口径).
+
+        连接 = 独立作品佐证至少一部; 或页面标题里列的某个艺名就是 ``other`` 的展示名 (全名互列); 或命中 ``other`` 的别名
+        不是多人共用的. 只靠多人共用的别名 (例: さやか 有十位演员挂着) 且没有佐证作品时不算.
+        """
+        if evidence >= 1:
+            return True
+        for name in self._title_names(meta):
+            if other.name == name or match_key(other.name) == match_key(name):
+                return True
+            holders = {a.id for a in await self._repo.find_actors_like_name(name)}
+            if other.id in holders and not await self._alias_is_shared(name):
+                return True
+        return False
+
     # (fork) 重审 (``reviews.rejudge``) 复用的判定口径: 公开别名, 不另写一份规则.
     page_entity_ids = _page_entity_ids
     evidence = _evidence
     is_declined = _declined
+    link_is_sound = _link_is_sound
     title_names = _title_names

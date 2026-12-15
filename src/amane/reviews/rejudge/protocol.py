@@ -101,6 +101,14 @@ class Rejudger(Protocol):
         """待审行 id (升序)."""
         ...
 
+    async def digest(self, scope: RejudgeScope) -> list[tuple[int, str]]:
+        """待审行的 ``(id, 行版本)``: 只读行不做判定, 供执行接口轻量核对预估是否过期."""
+        ...
+
+    def group_of(self, row_id: int) -> str:
+        """组合重审里这条行属于哪个子类别 (按子类别顺序现判现写); 普通类别恒为空串."""
+        ...
+
     async def judge_all(self, ids: Sequence[int]) -> list[RejudgeVerdict]:
         """只读离线判定; 不写库、不联网."""
         ...

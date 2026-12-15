@@ -23,6 +23,8 @@ from ...db.repo_types import _utcnow
 from ...enums import ActorField, SiteName
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, StageNameUpdater
 from ...handlers.nfo_field_sync import nfo_sync_payload
+from ...utils.jp_variants import to_standard
+from ...utils.name_key import match_key
 from .base import RowRejudger
 from .protocol import (
     ApplyResult,
@@ -100,46 +102,70 @@ class FacetDedupRejudger(RowRejudger):
         if updater.is_declined(names, declined):
             return RejudgeOutcome.WITHDRAW, "用户已判过这两个名字不是同一个 (或合并后撤销过)", {}
         first, second = actors[names[0]], actors[names[1]]
-        # 页面可能属于任一方: 哪一方的 sougouwiki 快照标题里列了另一方的名字, 哪一方就是页面所属.
+        # 页面可能属于任一方, 两个方向都算; 命中与生成待审时同一个函数 (展示名 / 别名 / 比对键命中标题里任一艺名).
         metas = {first.name: _meta_of(first), second.name: _meta_of(second)}
         if all(m is None for m in metas.values()):
             return RejudgeOutcome.NEEDS_RESCRAPE, "两个演员都没有 sougouwiki 快照, 要演员刮削才能重判", {}
+        hits: list[tuple[Actor, Actor, ActorMetadata]] = []
+        for candidate, peer in ((first, second), (second, first)):
+            cand_meta = metas[candidate.name]
+            if cand_meta is not None and peer.id is not None and peer.id in await updater.page_entity_ids(cand_meta):
+                hits.append((candidate, peer, cand_meta))
+        if not hits:
+            return RejudgeOutcome.WITHDRAW, "sougouwiki 快照的页面标题 / 别名已不再命中另一个演员", {}
+        # 任一方采信且命中, 就按那一方判定.
         owner: Actor | None = None
         other: Actor | None = None
         meta: ActorMetadata | None = None
-        for candidate, peer in ((first, second), (second, first)):
-            cand_meta = metas[candidate.name]
-            if cand_meta is not None and peer.name in updater.title_names(cand_meta):
-                owner, other, meta = candidate, peer, cand_meta
-                break
+        untrusted: list[str] = []
+        for candidate, peer, cand_meta in hits:
+            assert candidate.id is not None
+            record = next(
+                (r for r in await self._repo.list_actor_identity_records(candidate.id) if r.site == _SOUGOUWIKI), None
+            )
+            if record is not None and record.status in _UNTRUSTED:
+                untrusted.append(f"{candidate.name} ({record.status})")
+                continue
+            if record is None and not await updater.films_match(candidate.id, cand_meta):
+                untrusted.append(f"{candidate.name} (无身份记录且作品对不上)")
+                continue
+            owner, other, meta = candidate, peer, cand_meta
+            break
         if owner is None or other is None or meta is None:
-            return RejudgeOutcome.WITHDRAW, "sougouwiki 快照的页面标题已不再列出另一个名字", {}
-        assert owner.id is not None
-        assert other.id is not None
-        records = {r.site: r for r in await self._repo.list_actor_identity_records(owner.id) if r.site == _SOUGOUWIKI}
-        record = records.get(_SOUGOUWIKI)
-        if record is not None and record.status in _UNTRUSTED:
             return (
-                RejudgeOutcome.WITHDRAW,
-                f"页面所属演员 {owner.name} 的 sougouwiki 结果未被采信 ({record.status}), 现行规则不会据它提出合并",
+                RejudgeOutcome.KEEP,
+                f"页面所属演员的 sougouwiki 结果都未被采信 ({'、'.join(untrusted)}); 标题仍列出对方, 现行规则不自动处理, 保持交人工",
                 {},
             )
-        if record is None and not await updater.films_match(owner.id, meta):
-            return RejudgeOutcome.KEEP, "页面所属演员没有身份记录且作品对不上, 离线不自动合并", {}
+        assert owner.id is not None
+        assert other.id is not None
+        page_ids = await updater.page_entity_ids(meta)
+        evidence = await updater.evidence(other.id, page_ids, meta.film_numbers)
+        if not await updater.link_is_sound(other, meta, evidence):
+            return (
+                RejudgeOutcome.WITHDRAW,
+                f"只靠多人共用的别名连到 {other.name}, 没有全名互列 / 佐证作品, 现行规则不会据此提出合并",
+                {"evidence": evidence},
+            )
         if ActorField.ALIASES in locked_fields_of(owner):
             return RejudgeOutcome.KEEP, f"{owner.name} 的别名被锁定, 现行规则不处理", {}
         if await self._repo.facet_name_pinned(FacetKind.ACTOR, owner.name):
             return RejudgeOutcome.KEEP, f"{owner.name} 的展示名是用户亲手定的, 不自动合并", {}
-        page_ids = await updater.page_entity_ids(meta)
-        evidence = await updater.evidence(other.id, page_ids, meta.film_numbers)
         if evidence < MIN_MERGE_FILMS:
             return (
                 RejudgeOutcome.KEEP,
                 f"独立作品佐证 {evidence} 部, 不足 {MIN_MERGE_FILMS} 部, 仍交人工",
                 {"evidence": evidence},
             )
+        # 标准名按现行规则: 页面记载的现名与展示名不是同一写法 / 异体字时, 先改成现名再合并.
         current = (meta.current_name or "").strip()
-        canonical = current if current in names else owner.name
+        renames_to_current = (
+            bool(current)
+            and current != owner.name
+            and match_key(current) != match_key(owner.name)
+            and to_standard(current) != to_standard(owner.name)
+        )
+        canonical = current if renames_to_current else owner.name
         return (
             RejudgeOutcome.AUTO,
             f"按现行规则: 页面结果已采信, 独立作品佐证 {evidence} 部, 合并成 {canonical}",

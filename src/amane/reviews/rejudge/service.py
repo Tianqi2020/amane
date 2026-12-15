@@ -49,10 +49,37 @@ class RejudgePreview:
     """各结果下按理由归类的计数 (理由原文的前缀), 方便看大头."""
 
 
-def preview_token(verdicts: Sequence[RejudgeVerdict]) -> str:
-    """候选摘要: 行、判定结果与行版本; 执行时重算它与预估时的比对, 不一致说明预估已过期."""
-    text = "\n".join(f"{v.row_id}:{v.outcome}:{v.snapshot}" for v in sorted(verdicts, key=lambda v: v.row_id))
+def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:20]
+
+
+def digest_token(rows: Sequence[tuple[int, str]]) -> str:
+    """待审行摘要: 行 id 与行版本 (不含判定结果). 执行接口只核对它, 不重新判定."""
+    return _sha("\n".join(f"{i}:{snap}" for i, snap in sorted(rows)))
+
+
+def _group_of(verdict: RejudgeVerdict) -> str:
+    return str(verdict.detail.get("member", ""))
+
+
+def verdict_part(verdicts: Sequence[RejudgeVerdict]) -> str:
+    """一组判定的摘要: 行、判定结果与行版本."""
+    return _sha("\n".join(f"{v.row_id}:{v.outcome}:{v.snapshot}" for v in sorted(verdicts, key=lambda v: v.row_id)))
+
+
+def preview_token(verdicts: Sequence[RejudgeVerdict]) -> str:
+    """预估摘要 ``<行摘要>.<组>=<判定摘要>;...``: 前半在执行接口核对 (轻量), 各组判定摘要由任务里现判后核对."""
+    groups: dict[str, list[RejudgeVerdict]] = {}
+    for v in verdicts:
+        groups.setdefault(_group_of(v), []).append(v)
+    parts = ";".join(f"{key}={verdict_part(items)}" for key, items in sorted(groups.items()))
+    return f"{digest_token([(v.row_id, v.snapshot) for v in verdicts])}.{parts}"
+
+
+def split_token(token: str) -> tuple[str, dict[str, str]]:
+    digest, _, rest = token.partition(".")
+    parts = dict(p.split("=", 1) for p in rest.split(";") if "=" in p)
+    return digest, parts
 
 
 async def judge_scope(rejudger: Rejudger, scope: RejudgeScope) -> list[RejudgeVerdict]:
@@ -130,31 +157,49 @@ async def run(
     on_progress: Callable[[int, int, str], Awaitable[None]] | None = None,
     expect_token: str | None = None,
 ) -> RejudgeRunResult:
-    """执行: 逐行重判再落库 (落库在写锁内核对行版本, 变了的跳过). 绝不调整理 / NFO 同步.
+    """执行: 先核对行摘要 (不一致抛 ``ValueError`` 不写任何东西), 再按组 (组合重审的各子类别依次) 现判现写.
 
-    ``expect_token`` 给出时先整体判一遍核对摘要 (用户确认的预估), 不一致抛 ``ValueError`` 不写任何东西.
+    每组落库前重新判定, 与预估时该组的判定摘要不同 (含前面几组写库带来的变化) 就整组跳过计入 ``skipped_changed``
+    (只有一组的普通类别直接整体作废). 落库在写锁内逐行核对行版本. 绝不调整理 / NFO 同步.
     """
-    verdicts = await judge_scope(rejudger, scope)
-    if expect_token is not None and preview_token(verdicts) != expect_token:
-        raise ValueError("预估已过期")
+    current = await rejudger.digest(scope)
+    expected: dict[str, str] | None = None
+    if expect_token is not None:
+        digest, expected = split_token(expect_token)
+        if digest_token(current) != digest:
+            raise ValueError("预估已过期")
+    ids_by_group: dict[str, list[int]] = {}
+    for row_id, _snap in current:
+        ids_by_group.setdefault(rejudger.group_of(row_id), []).append(row_id)
     result = RejudgeRunResult()
     counter: Counter[str] = Counter()
     applied: Counter[str] = Counter()
     rescrape_ids: list[int] = []
-    total = len(verdicts)
-    for index, verdict in enumerate(verdicts, start=1):
-        counter[verdict.outcome.value] += 1
-        if verdict.outcome in WRITING_OUTCOMES:
-            outcome = await rejudger.apply(verdict, ctx)
-            if outcome.applied:
-                applied[verdict.outcome.value] += 1
-                result.log_ids.extend(outcome.log_ids)
-            else:
-                result.skipped_changed += 1
-        elif verdict.outcome is RejudgeOutcome.NEEDS_RESCRAPE and verdict.metadata_id is not None:
-            rescrape_ids.append(verdict.metadata_id)
-        if on_progress is not None and (index % 20 == 0 or index == total):
-            await on_progress(index, total, f"已判 {index}/{total}")
+    total = len(current)
+    done = 0
+    for key, group_ids in ids_by_group.items():
+        verdicts = await rejudger.judge_all(group_ids)
+        if expected is not None and verdict_part(verdicts) != expected.get(key):
+            if "" in ids_by_group:  # 普通类别只有一组
+                raise ValueError("预估已过期")
+            result.skipped_changed += len(group_ids)  # 现判与预估不同: 整组跳过, 重新预估后再做
+            done += len(group_ids)
+            logger.info("review rejudge group changed, skipped", group=key, rows=len(group_ids))
+            continue
+        for verdict in verdicts:
+            done += 1
+            counter[verdict.outcome.value] += 1
+            if verdict.outcome in WRITING_OUTCOMES:
+                outcome = await rejudger.apply(verdict, ctx)
+                if outcome.applied:
+                    applied[verdict.outcome.value] += 1
+                    result.log_ids.extend(outcome.log_ids)
+                else:
+                    result.skipped_changed += 1
+            elif verdict.outcome is RejudgeOutcome.NEEDS_RESCRAPE and verdict.metadata_id is not None:
+                rescrape_ids.append(verdict.metadata_id)
+            if on_progress is not None and (done % 20 == 0 or done == total):
+                await on_progress(done, total, f"已判 {done}/{total}")
     result.counts = dict(counter)
     result.applied = dict(applied)
     if rescrape_needed and rescrape_ids:

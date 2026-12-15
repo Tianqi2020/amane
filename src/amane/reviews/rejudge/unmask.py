@@ -44,6 +44,12 @@ class UnmaskRejudger:
     async def candidates(self, scope: RejudgeScope) -> list[int]:
         return [r.id for r in await self._rows(scope.ids) if r.id is not None]
 
+    async def digest(self, scope: RejudgeScope) -> list[tuple[int, str]]:
+        return [(r.id, snapshot_of(r, _COLUMNS)) for r in await self._rows(scope.ids) if r.id is not None]
+
+    def group_of(self, row_id: int) -> str:
+        return ""
+
     async def judge_all(self, ids: Sequence[int]) -> list[RejudgeVerdict]:
         if not ids:
             return []

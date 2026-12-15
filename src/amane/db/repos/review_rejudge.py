@@ -244,6 +244,8 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             writer = cast("_MetadataFieldWriter", self)  # 仓库由各 mixin 拼成, 写字段的方法在 MetadataRepoMixin 上
             await writer._write_metadata_fields(session, meta, updates, mode=WriteMode.AUTO, bypass_locks=True)
             _set_locks(meta, follow.get("before_locks") or [])
+            if "before_rating" in follow:  # 写字段会按新值重算综合评分: 记的旧评分原样写回
+                meta.rating = follow["before_rating"]
             session.add(meta)
             meta_id = follow["metadata_id"]
             entry.undone_at = _utcnow()

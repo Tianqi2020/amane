@@ -190,8 +190,42 @@ async def _void_sougouwiki_pending(
                         "reason": row.reason,
                         "decided_at": to_jsonable_python(row.decided_at),
                     },
+                    follow_ups=[{"cascade_of": keep_id}] if keep_id is not None else [],
                 )
             )
+
+
+async def _undo_rejudge_merge_logs(session: AsyncSession, review_id: int, log_id: int) -> None:
+    """(fork) 撤销重审的自动合并时: 盖掉合并那条日志, 并把同一次合并连带撤回的待审行还原成待审 (行没被动过才还原)."""
+    from ..review_rejudge_models import ReviewRejudgeLog as Log
+
+    entry = await session.get(Log, log_id)
+    if entry is None:
+        raise ValueError("重审日志不存在")
+    if entry.undone_at is not None:
+        raise ValueError("该条已撤销")
+    entry.undone_at = _utcnow()
+    entry.undo_note = "已撤销合并, 审核行回到待审"
+    session.add(entry)
+    stmt = select(Log).where(
+        col(Log.task_id) == entry.task_id,
+        col(Log.row_table) == "facet_dedup_reviews",
+        col(Log.outcome) == "withdraw",
+        col(Log.undone_at).is_(None),
+    )
+    for cascaded in (await session.exec(stmt)).all():
+        if not any(f.get("cascade_of") == review_id for f in cascaded.follow_ups):
+            continue
+        row = await session.get(FacetDedupReview, cascaded.row_id)
+        if row is None or row.status is not FacetDedupStatus.WITHDRAWN:
+            continue
+        row.status = FacetDedupStatus.PENDING
+        row.reason = str(cascaded.before.get("reason", row.reason))
+        row.decided_at = None
+        session.add(row)
+        cascaded.undone_at = _utcnow()
+        cascaded.undo_note = "随合并一并撤销, 审核行回到待审"
+        session.add(cascaded)
 
 
 _PREFIX_RE = re.compile(r"[A-Za-z]+")
@@ -883,7 +917,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             session.add(review)
             await session.commit()
 
-    async def undo_facet_group(self, review_id: int) -> FacetUndo | None:
+    async def undo_facet_group(self, review_id: int, *, rejudge_log_id: int | None = None) -> FacetUndo | None:
         """撤销一次合并: 还原合并写下的别名规则, 把名字仍是标准名的影片改回旧值. 不存在返回 None.
 
         不是已合并抛 ``ValueError``; 合并后相关规则又被改过抛 ``UndoConflictError`` (什么都不改).
@@ -943,8 +977,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 await _restore_translation_rows(session, record)
             if kind != FacetKind.ACTOR:
                 await _restore_named_entities(session, kind, record)
-            review.status = FacetDedupStatus.UNDONE
-            review.decided_at = _utcnow()
+            if rejudge_log_id is None:
+                review.status = FacetDedupStatus.UNDONE
+                review.decided_at = _utcnow()
+            else:  # (fork) 撤销重审的自动合并: 行回到待审 (不是「已撤销」), 同一次合并连带撤回的行也回待审, 日志同事务盖章
+                review.status = FacetDedupStatus.PENDING
+                review.decided_at = None
+                review.decided_canonical = None
+                review.affected = {}
+                await _undo_rejudge_merge_logs(session, review_id, rejudge_log_id)
             session.add(review)
             await session.commit()
             await session.refresh(review)

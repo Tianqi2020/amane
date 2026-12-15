@@ -65,3 +65,16 @@ class RejudgeLogItem(BaseModel):
 class RejudgeLogListResponse(BaseModel):
     items: list[RejudgeLogItem]
     total: int
+
+
+class RejudgeUndoFailure(BaseModel):
+    log_id: int
+    reason: str
+
+
+class RejudgeBatchUndoResponse(BaseModel):
+    """按任务整批撤销的结果: 撤销了几条, 哪几条因审核行之后又被改动等原因没能撤销."""
+
+    task_id: int
+    undone: int
+    failed: list[RejudgeUndoFailure] = []

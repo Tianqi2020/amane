@@ -76,6 +76,13 @@ async def test_rule_decidable_fields_are_auto_and_undoable(repo: Repository) -> 
     ]
     assert row.status is NfoReviewStatus.PENDING  # 预估不写库
 
+    before_meta = await repo.get_metadata(meta_id)
+    assert before_meta is not None
+    rating_before, sources_before, locks_before = (
+        before_meta.rating,
+        dict(before_meta.field_sources),
+        list(before_meta.locked_fields),
+    )
     result = await run(repo, RejudgeKind.NFO_FIELD, hot, token=p.token)
     assert result.applied == {"auto": 1}
     rows = {r.review.field: r.review for r in (await repo.list_nfo_reviews(metadata_id=meta_id, limit=10))[0]}
@@ -96,6 +103,8 @@ async def test_rule_decidable_fields_are_auto_and_undoable(repo: Repository) -> 
     assert actors_back.status is NfoReviewStatus.PENDING and actors_back.choice is None
     meta = await repo.get_metadata(meta_id)
     assert meta is not None and meta.actors == ["旧艺名"]
+    assert meta.rating == rating_before and dict(meta.field_sources) == sources_before
+    assert list(meta.locked_fields) == locks_before
 
 
 async def test_user_locked_field_is_kept(repo: Repository) -> None:
