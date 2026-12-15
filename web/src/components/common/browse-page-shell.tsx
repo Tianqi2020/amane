@@ -15,6 +15,11 @@ export interface BrowsePageShellProps {
    * 与标题同一行居中, 作为全局模式总览.
    */
   viewSwitch?: ReactNode;
+  /**
+   * (fork) 标题行下方独立一行的页签 (如分类种类): 宽窄屏都占整行, 自己负责横向滚动 (用 `ScrollTabsList`),
+   * 不放进 title 槽, 免得窄屏被视图切换盖住.
+   */
+  tabs?: ReactNode;
   /** 标题行右侧可选动作 (少用). 窄屏进筛选抽屉. */
   actions?: ReactNode;
   /**
@@ -62,6 +67,7 @@ export interface BrowsePageShellProps {
 export function BrowsePageShell({
   title,
   viewSwitch,
+  tabs,
   actions,
   primaryAction,
   summary,
@@ -130,6 +136,8 @@ export function BrowsePageShell({
               <IconAdjustmentsHorizontal size={18} />
             </ActionIcon>
           </Group>
+
+          {tabs != null && <Box style={{ minWidth: 0 }}>{tabs}</Box>}
 
           {primaryAction != null && (
             <Box hiddenFrom="md" style={{ minWidth: 0 }}>
