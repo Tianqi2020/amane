@@ -35,6 +35,8 @@ from .manager import (
     SiteConfig,
     SrConfig,
     TestModeConfig,
+    UiConfig,  # (fork)
+    UiFeature,  # (fork)
     VideoInfoConfig,
     WatcherConfig,
     WatermarkConfig,
@@ -78,6 +80,8 @@ __all__ = [
     "SiteConfig",
     "SrConfig",
     "TestModeConfig",
+    "UiConfig",  # (fork)
+    "UiFeature",  # (fork)
     "VideoInfoConfig",
     "WatcherConfig",
     "WatermarkConfig",

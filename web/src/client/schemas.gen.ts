@@ -11199,6 +11199,9 @@ export const HotSettingsSchema = {
         performer_flag: {
             $ref: '#/components/schemas/PerformerFlagConfig'
         },
+        ui: {
+            $ref: '#/components/schemas/UiConfig'
+        },
         javlibrary_sync: {
             $ref: '#/components/schemas/JavlibrarySyncConfig'
         },
@@ -31917,6 +31920,37 @@ export const TurnUsageRowSchema = {
     ],
     title: 'TurnUsageRow',
     description: '回合收尾: 聚合用量归属当前助手消息, 同时标志本轮结束.\n\n正文不在此行重复: 适配器对每段正文都发 `TEXT_MESSAGE_CONTENT`, 故正文必然已由\n`TextDeltaRow` 落盘, 无须回退到整段文本.'
+} as const;
+
+export const UiConfigSchema = {
+    properties: {
+        hidden_features: {
+            items: {
+                $ref: '#/components/schemas/UiFeature'
+            },
+            type: 'array',
+            title: 'Hidden Features',
+            description: '隐藏入口的功能: 助理对话、订阅、查询预设、手册、评论、在线播放. 只隐藏入口, 不删功能也不关接口'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'UiConfig',
+    description: '(fork) 界面显示: 勾掉不用的上游功能后, 导航项与页面内入口隐藏. 默认全部显示.'
+} as const;
+
+export const UiFeatureSchema = {
+    type: 'string',
+    enum: [
+        'agent',
+        'feeds',
+        'saved_queries',
+        'manual',
+        'comments',
+        'playback'
+    ],
+    title: 'UiFeature',
+    description: '(fork) 设置里可隐藏入口的上游功能. 只影响界面入口, 接口与页面本身不变; 插件页不在其内.'
 } as const;
 
 export const UndoReportItemSchema = {
