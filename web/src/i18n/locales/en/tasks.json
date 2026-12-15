@@ -320,6 +320,7 @@
     "actorPushUpdated": "Updated {{value}}",
     "actorPushImages": "Images {{value}}",
     "actorPushSkipped": "Skipped {{value}}",
+    "actorScrapeSkipped": "Skipped: actor {{id}} no longer exists (merged or deleted while queued)",
     "actorPushNotFound": "Not found {{value}}",
     "actorPushNoImage": "No image {{value}}",
     "actorPushMissing": "Missing actors {{value}}",
