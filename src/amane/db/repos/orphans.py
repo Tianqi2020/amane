@@ -328,8 +328,10 @@ DROPPED_FACET_KINDS: Final[tuple[FacetKind, ...]] = (
     FacetKind.STUDIO,
     FacetKind.PUBLISHER,
     FacetKind.SERIES,
+    FacetKind.DIRECTOR,  # (fork) 台账 Q210: 重刮换成同键写法后旧导演不留成 0 部片的空壳
 )
-"""影片写入后会顺手清掉旧名字的种类. 演员与导演是一等实体, 没有影片时不自动删 (``docs/dev/data-model.md``), 留给维护接口."""
+"""影片写入后会顺手清掉旧名字的种类. 演员是一等实体, 没有影片时不自动删 (``docs/dev/data-model.md``), 留给维护接口;
+导演 (fork) 与标签等一样清: 刮削把导演名改成别的写法后旧写法不会再被用到, 且没有收藏、规则与查重记录引用时才删."""
 
 
 def film_facet_names(meta: Metadata) -> dict[FacetKind, set[str]]:
@@ -339,6 +341,7 @@ def film_facet_names(meta: Metadata) -> dict[FacetKind, set[str]]:
         FacetKind.STUDIO: {meta.studio} if meta.studio else set(),
         FacetKind.PUBLISHER: {meta.publisher} if meta.publisher else set(),
         FacetKind.SERIES: {meta.series} if meta.series else set(),
+        FacetKind.DIRECTOR: {n for n in meta.directors or [] if n},  # (fork)
     }
 
 

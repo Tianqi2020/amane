@@ -93,7 +93,7 @@ async def test_small_poster_not_placed_but_normal_cover_is(resource_store: Resou
     _, paths = await _organize(resource_store, client, tmp_path, meta)
     assert paths.thumb.exists()  # type: ignore[attr-defined]
     assert await resource_store.get_by_url(POSTER) is None  # 海报 2 KB < 6000: 不采用
-    assert POSTER in resource_store.ledger.snapshot()["suspects"]
+    assert POSTER not in resource_store.ledger.snapshot()["suspects"]  # ps 预览缩略图不进待审 (台账 Q212)
 
 
 @pytest.mark.asyncio

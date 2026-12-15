@@ -90,6 +90,7 @@ from ..repo_types import (
 from .actor_overview import move_overview_records
 from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .costars import APPROVED
+from .director_align import align_directors_to_existing  # (fork)
 from .media import sync_definition
 
 logger = structlog.get_logger()
@@ -1100,6 +1101,7 @@ async def align_facets_to_existing(
             )
         if aligned != value[0]:
             write_facet_field_values(meta, facet_field_values(meta).with_names(kind, [aligned]))
+    await align_directors_to_existing(session, meta, rules_by_kind.get(FacetKind.DIRECTOR, {}))  # (fork)
     tags = facet_field_values(meta).names(FacetKind.TAG)
     if not tags:
         return

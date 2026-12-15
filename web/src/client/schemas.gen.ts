@@ -5208,6 +5208,12 @@ export const FacetDedupConfigSchema = {
             type: 'array',
             title: 'Llm Auto Merge Kinds',
             description: '大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管'
+        },
+        auto_after_batch: {
+            type: 'boolean',
+            title: 'Auto After Batch',
+            description: '一批刮削 (批量提交、重新刮削、扫描后刮削; 做完的刮削 / 刷新任务不少于 5 条, 且没有别的刮削在跑) 全部做完后, 自动跑一次导演与演员的重名查重和演员站点 id 核对; 只自动合并强证据 (比对键相同、站点 id 多处一致), 不调大模型, 打码还原与相近写法一律进审核页; 不核对演员艺名 (要核对请手动提交演员查重); 自动合并后会照常排 NFO 同步 (受「合并后同步 NFO」管, 会改 NFO 文件里的名字)',
+            default: true
         }
     },
     additionalProperties: false,
@@ -5560,6 +5566,18 @@ export const FacetDedupSubmissionSchema = {
         kind: {
             $ref: '#/components/schemas/FacetDedupKind',
             description: '要查重的分类'
+        },
+        name_check: {
+            type: 'boolean',
+            title: 'Name Check',
+            description: '演员查重时是否逐个到 sougouwiki 核对艺名 (还要看设置里的「查重时核对演员艺名」); 批量刮削后的自动查重不核对',
+            default: true
+        },
+        auto_only_key: {
+            type: 'boolean',
+            title: 'Auto Only Key',
+            description: '只自动合并比对键相同的 (批量刮削后的自动查重): 不调大模型, 打码还原与规则候选一律进审核页, 待审只追加不替换',
+            default: false
         },
         type: {
             type: 'string',
@@ -10640,7 +10658,8 @@ export const HotSettingsSchema = {
                     'studio',
                     'publisher',
                     'actor'
-                ]
+                ],
+                auto_after_batch: true
             }
         },
         facet_names: {
@@ -21071,6 +21090,16 @@ export const PlaybackSubtitleItemSchema = {
     title: 'PlaybackSubtitleItem'
 } as const;
 
+export const PlotTranslationFilterSchema = {
+    type: 'string',
+    enum: [
+        'untranslated',
+        'ok',
+        'empty'
+    ],
+    title: 'PlotTranslationFilter'
+} as const;
+
 export const PluginConfigSchema = {
     properties: {
         enabled: {
@@ -23147,6 +23176,22 @@ export const RetranslateRequestSchema = {
             title: 'Library Id',
             description: '只处理该库; 缺省为全部库'
         },
+        metadata_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array',
+                    maxItems: 5000
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Ids',
+            description: '只处理这些影片 (片库里选中的, 或当前筛选范围的影片); 与 library_id 同时给时取交集. 给了它就不算「全库」, 真跑不必 confirm_all'
+        },
         dry_run: {
             type: 'boolean',
             title: 'Dry Run',
@@ -23156,7 +23201,7 @@ export const RetranslateRequestSchema = {
         confirm_all: {
             type: 'boolean',
             title: 'Confirm All',
-            description: '不指定库 (全部库) 的真跑必须为真; 预演不需要',
+            description: '不指定库也不指定影片 (全部库) 的真跑必须为真; 预演不需要',
             default: false
         }
     },
@@ -28681,6 +28726,11 @@ export const TaskBatchResponseSchema = {
             title: 'Skipped Retained',
             default: 0
         },
+        skipped_translation_failed: {
+            type: 'integer',
+            title: 'Skipped Translation Failed',
+            default: 0
+        },
         note: {
             anyOf: [
                 {
@@ -29133,6 +29183,11 @@ export const TaskGroupClearGroupSchema = {
             title: 'Skipped Retained',
             default: 0
         },
+        skipped_translation_failed: {
+            type: 'integer',
+            title: 'Skipped Translation Failed',
+            default: 0
+        },
         removed: {
             type: 'boolean',
             title: 'Removed',
@@ -29215,6 +29270,11 @@ export const TaskGroupClearResponseSchema = {
         skipped_retained: {
             type: 'integer',
             title: 'Skipped Retained',
+            default: 0
+        },
+        skipped_translation_failed: {
+            type: 'integer',
+            title: 'Skipped Translation Failed',
             default: 0
         },
         note: {

@@ -151,6 +151,7 @@ async def clear_task_groups(
         response.skipped_failed_descendants += kept_failed
         response.skipped_other_group_descendants += kept_other
         response.skipped_retained += outcome.kept_retained
+        response.skipped_translation_failed += outcome.kept_translation_failed  # (fork)
         done = outcome.remaining == 0
         resident = outcome.kind is TaskGroupKind.LOOSE  # 常驻的零散任务组清空了也不删行, 不计入「清掉的组」
         if done:
@@ -169,6 +170,7 @@ async def clear_task_groups(
                     skipped_failed_descendants=kept_failed,
                     skipped_other_group_descendants=kept_other,
                     skipped_retained=outcome.kept_retained,
+                    skipped_translation_failed=outcome.kept_translation_failed,  # (fork)
                     removed=done and not resident,
                 )
             )

@@ -719,3 +719,17 @@ async def test_name_check_counts_pending(repo: Repository) -> None:
     again = await _check(_dedup(repo, crawler))
     assert again.pending == 0
     assert (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[1] == 1
+
+
+@pytest.mark.asyncio
+async def test_payload_name_check_false_skips_the_check(repo: Repository) -> None:
+    """批量刮削后的自动查重不逐个核对艺名 (台账 Q210)."""
+    await _actor(repo, "甲", ["MY-1"])
+    crawler = _ScriptedCrawler({"甲": None})
+
+    result = await _dedup(repo, crawler, name_check=True).handle(
+        FacetDedupPayload(kind=FacetKind.ACTOR, name_check=False)
+    )
+
+    assert result.success and result.result is not None
+    assert (crawler.calls, result.result.name_checked) == ([], 0)
