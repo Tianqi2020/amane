@@ -24,6 +24,7 @@ from typing import Any, Protocol, runtime_checkable
 import structlog
 from structlog.contextvars import bind_contextvars
 
+from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
 from ..crawlers.hint import hint_conflict
 from ..crawlers.http import CapturedPage, collect_details
@@ -93,6 +94,12 @@ from .identity import (
     witness_relation,
 )
 from .models import AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
+from .on_demand_gate import (  # (fork) 按需站请求闸门
+    FILLED_BY_EARLIER,
+    TRIGGER_UNFILLABLE,
+    fillable_trigger_fields,
+    provisional_rescue_fill,
+)
 from .rescue import (
     MIN_COSTAR_GROUPS,
     RESCUE_MARK,
@@ -193,6 +200,8 @@ ARCHIVE_RESCUE_SITES = frozenset({"wayback_dmm", "wayback_official"})
 """网页存档里的兜底站: 只因共演缺口触发时不请求."""
 
 RESCUE_TIMEOUT = 180.0
+RESCUE_QUEUE_MAX = 1200.0
+"""(fork) 取回截止时刻因门前 / solver 前排队最多延长这么多秒 (20 分钟); 超出按 ``queue_timeout`` 记报告. 排队时间不计入取回时限, 但不能无限顺延."""
 """第三段 (兜底来源) 每个站取回的时限 (秒), 从请求发起算起、**扣除在共享主机门 (存档门等) 前排队的时间**; 到时记警告, 已补的保留.
 排队本身另有上限 (``crawlers.archive.GATE_QUEUE_LIMIT``), 超了记 ``timeout`` / ``queue_timeout``."""
 
@@ -305,6 +314,7 @@ async def aggregate(
     check_costar_identity: CheckCostarIdentity | None = None,
     witness: FileWitness | None = None,
     on_demand_sites: Collection[SourceName] = (),
+    on_demand_late_sites: Collection[SourceName] = (),  # (fork) 第三段第二轮的按需站
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -336,6 +346,7 @@ async def aggregate(
         check_costar_identity=check_costar_identity,
         witness=witness,
         on_demand_sites=on_demand_sites,
+        on_demand_late_sites=on_demand_late_sites,
     )
 
     if not state.fetched:
@@ -583,6 +594,8 @@ class ExecutionState:
     """没发请求的站名 → 原因 (``circuit_open`` / ``account_suspended`` / ``budget_exhausted`` / ``on_demand_not_triggered``), 进 ``AggregateResult.skip_reasons``."""
     on_demand_sites: frozenset[str] = frozenset()
     """按需站 (``SiteConfig.on_demand``): 在第三段按触发条件请求, 没触发时快照冻结原样保留."""
+    on_demand_late_sites: frozenset[str] = frozenset()
+    """(fork) 放到第三段第二轮的按需站 (``SiteConfig.on_demand_late``, 是 ``on_demand_sites`` 的子集), 见 ``on_demand_gate``."""
     frozen_sites: set[str] = _f(default_factory=set)
     """这次没发请求的站名 (只补抓别的站 / 登录熔断跳过): 库里这些站的快照与 ``_stale`` 标记原样保留, 不打任何标记."""
     """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
@@ -657,6 +670,7 @@ async def execute_graph(
     check_costar_identity: CheckCostarIdentity | None = None,
     witness: FileWitness | None = None,
     on_demand_sites: Collection[SourceName] = (),
+    on_demand_late_sites: Collection[SourceName] = (),  # (fork) 第三段第二轮的按需站
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -668,6 +682,8 @@ async def execute_graph(
         approved_costars=tuple(approved_costars),
         witness=witness,
         on_demand_sites=frozenset(str(site) for site in on_demand_sites),
+        on_demand_late_sites=frozenset(str(site) for site in on_demand_late_sites)
+        & frozenset(str(site) for site in on_demand_sites),
     )
     deferred = {str(site) for site in deferred_sites}
     field_total = len(SCALAR_FIELDS)
@@ -2334,181 +2350,232 @@ async def _collect_rescue(
             )
             current().debug("rescue source skipped: nothing to fill", site=node.site, number=query.number)
             continue
+        if (
+            is_on_demand
+            and not (identity_wanted or stale_wanted)
+            and not fillable_trigger_fields(on_demand_reasons, allowed[node.site], base_empty)
+        ):
+            # (fork) 触发原因对应的字段这个按需站补不了 (如只缺简介而 javdb 没有简介): 不发请求 (``on_demand_gate``). 只记报告, 不动 ``state.fetched``:
+            # 旧快照留在 usable 与 raw 里, 由 ``_freeze_unrequested_on_demand`` 冻结 (置 None 会让同轮别的按需站重组时丢掉它给过的字段).
+            state.rescue_reports[node.cache_key] = RescueSiteReport(
+                node.site, node.cache_key, RescueStatus.SKIPPED, TRIGGER_UNFILLABLE
+            )
+            current().debug("rescue source skipped: trigger unfillable", site=node.site, number=query.number)
+            continue
         wanted_by_key[node.cache_key] = frozenset(wanted)
         allowed_by_key[node.cache_key] = allowed[node.site]
         site_reasons = [*on_demand_reasons, *([RescueTrigger.STALE_SNAPSHOT] if stale_wanted else [])]
         trigger_by_key[node.cache_key] = [str(r) for r in (site_reasons if is_on_demand else reasons)]
         asked.append(node)
-    # 各站并发取回 (各自仍受主机门限速; 批量刮削时门前排队不会把串行的总时限耗光). 取回阶段整体限时.
-    failures: dict[SourceKey, FailureReason] = {}
-    clocks = {node.cache_key: QueueClock() for node in asked}
-    tasks: dict[SourceKey, asyncio.Task[tuple[FetchNode, MediaMetadata | None]]] = {}
-    for node in asked:
-        # 任务继承创建时的上下文: 它在共享门前排队的时间记到自己的时间钟里, 不计入下面的取回时限.
-        with bind_queue_clock(clocks[node.cache_key]):
-            tasks[node.cache_key] = asyncio.create_task(
-                _fetch_one(
-                    node,
-                    query,
-                    crawlers,
-                    snapshots,
-                    partial,
-                    failures=failures,
-                    clue_mismatch=state.clue_mismatch,
-                    stale_fallback=state.stale_fallback,
-                    frozen=state.frozen_sites,
-                    circuit=state.circuit_skipped,
-                    skip_reasons=state.skip_reasons,
-                    live=True,
-                    observations=state.observations,
-                    attempts=state.attempts,
-                )
-            )
-    timed_out: list[SourceKey] = []
-    try:
-        pending = {task: key for key, task in tasks.items()}
-        loop = asyncio.get_running_loop()
-        started = loop.time()
-        while pending:
-            now = loop.time()
-            # 每个站各有自己的截止时刻: 起点 + 时限 + 它已排队的时间 (排队中的站截止时刻随时间后移).
-            deadlines = {task: started + RESCUE_TIMEOUT + clocks[key].waited(now) for task, key in pending.items()}
-            for task, deadline in deadlines.items():
-                if task.done():
-                    continue
-                if deadline <= now:
-                    timed_out.append(pending.pop(task))
-                    task.cancel()
-            if not pending:
-                break
-            # 排队中的站截止时刻本来就会后移: 睡眠下限 1 秒, 不因临近的截止时刻空转.
-            remaining = [
-                max(deadlines[task] - now, 1.0) if clocks[key].queueing else deadlines[task] - now
-                for task, key in pending.items()
-            ]
-            done, _ = await asyncio.wait(pending, timeout=min(remaining), return_when=asyncio.FIRST_COMPLETED)
-            # 每个站取回就报一次进度 (核对顺序不变), 最长 180 秒 (不含排队) 内也有动静.
-            for task in done:
-                del pending[task]
-                if on_progress is not None:
-                    await on_progress(_resolved_scalar_count(state.result), field_total, "rescue")
-    finally:
-        # 超时或外层任务被取消 (worker 取消 / 关停): 没完成的取回子任务一律取消并回收, 不留后台请求.
-        # 不用 TaskGroup: 某个站的异常 (缓存快照校验失败等) 不能连带取消别的站.
-        leftover = [task for task in tasks.values() if not task.done()]
-        for task in leftover:
-            task.cancel()
-        if leftover:
-            await asyncio.gather(*leftover, return_exceptions=True)
-    if timed_out:
-        current().warning(
-            "rescue phase timed out, keeping what was fetched",
-            number=query.number,
-            sites=timed_out,
-            limit=RESCUE_TIMEOUT,
-            queued={key: round(clocks[key].waited(), 1) for key in timed_out},
-        )
-    # 身份核对按 rescue_routes 顺序依次做: 前面通过的结果当后面的参照 (语义同串行).
-    reassemble: set[SourceKey] = set()
-    for node in asked:
-        key = node.cache_key
-        task = tasks[key]
-        is_on_demand = node.site in on_demand
-        if task.cancelled():
-            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, "fetch_timeout")
-            _retain_on_demand(state, key, is_on_demand)
-            continue
-        error = task.exception()
-        if key in state.circuit_skipped:
-            # 熔断 / 账号停用 / 请求预算 / 逐请求闸门: 没发请求. 不算请求过 (不进 rescue_requested、不做身份核对), 报告记「跳过」和原因.
-            # 按需站的旧快照照旧留在聚合里 (冻结), 兜底站没有旧快照可留.
-            state.sites_queried.append(key)
-            if not is_on_demand:
-                state.fetched[key] = None
-            state.rescue_reports[key] = RescueSiteReport(
-                node.site, key, RescueStatus.SKIPPED, state.skip_reasons.get(node.site)
-            )
-            continue
-        state.sites_queried.append(key)
-        state.rescue_requested.append(key)
-        data = None if error is not None else task.result()[1]
-        if error is not None:
-            current().warning("rescue source raised", site=node.site, number=query.number, error=repr(error))
-        if data is None:
-            # 按需站请求失败: 前两段的旧快照继续参与聚合 (不丢字段), 记成沿用旧快照 (库里照旧保留并打失败标记).
-            retained = _retain_on_demand(state, key, is_on_demand)
-            if not is_on_demand:
-                state.fetched[key] = None
-            elif not retained and state.fetched.get(key) is not None and key in state.clue_mismatch:
-                state.fetched[key] = None  # 线索对不上: 旧快照退出聚合, 它给过的字段重新取
-                reassemble.add(key)
-            # 存档里没有快照 / 站内查无此片是确定的「没有」, 不是请求出错: 不进 failed.
-            missing = failures.get(key) is FailureReason.NOT_FOUND
-            if (
-                not missing and not retained and node.site not in state.frozen_sites
-            ):  # 沿用旧快照的记 stale_fallback, 不进 failed
-                state.failed.append(key)
-            gate_reason = _gate_abort_reason(clocks[key], failures.get(key))
-            if gate_reason == "queue_timeout":
-                # 最终失败就是在共享门前排队超过上限 (一次请求也没发出去): 与取回超时区分开.
-                state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, "queue_timeout")
-                continue
-            if gate_reason == "cooldown":
-                state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.FAILED, "cooldown")
-                continue
-            state.rescue_reports[key] = RescueSiteReport(
-                node.site,
-                key,
-                RescueStatus.NOT_FOUND if missing else RescueStatus.FAILED,
-                None if missing else (str(failures[key]) if key in failures else None),
-            )
-            continue
-        state.fetched[key] = data
-        # 借性别的证据只用前两段与本站自己: 前面兜底站标的性别不算.
-        known_male = known_male_keys(
-            state.result.actors,
-            *(m.actors for k, m in _gender_sources(state).items() if m is not None and k != key),
-            data.actors,
-        )
-        verdict = judge_rescue(node.site, data, _rescue_references(graph, state), known_male)
-        if not verdict.accepted:
-            exclusion = verdict.to_exclusion()
-            exclusion.cache_keys.append(key)
-            state.excluded[key] = exclusion
-            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.DISCARDED, str(verdict.reason))
-            if is_on_demand:
-                reassemble.add(key)  # 排除这个站: 它在聚合里给过的字段要重新取
+    # (fork) 第二轮 (``SiteConfig.on_demand_late``, 见 ``on_demand_gate``): 请求 / 等待 / 逐站核对抽成 ``_run_round``, 先跑第一轮,
+    # 第二轮的站按第一轮的结果再决定要不要请求.
+    late_sites = state.on_demand_late_sites
+
+    async def _run_round(round_nodes: list[FetchNode], round_partial: AggregatedMetadata) -> None:
+        # 各站并发取回 (各自仍受主机门限速; 批量刮削时门前排队不会把串行的总时限耗光). 取回阶段整体限时.
+        failures: dict[SourceKey, FailureReason] = {}
+        clocks = {node.cache_key: QueueClock() for node in round_nodes}
+        # (fork) 工作位软让位: 这一轮的取回全都在限速排队满几秒就让出工作位 (``concurrency/slot_lease``).
+        park = ParkWhenQueued(clocks)
+        tasks: dict[SourceKey, asyncio.Task[tuple[FetchNode, MediaMetadata | None]]] = {}
+        timed_out: list[SourceKey] = []
+        try:
+            for node in round_nodes:
+                # 任务继承创建时的上下文: 它在共享门前排队的时间记到自己的时间钟里, 不计入下面的取回时限.
+                with bind_queue_clock(clocks[node.cache_key]):
+                    tasks[node.cache_key] = asyncio.create_task(
+                        _fetch_one(
+                            node,
+                            query,
+                            crawlers,
+                            snapshots,
+                            round_partial,
+                            failures=failures,
+                            clue_mismatch=state.clue_mismatch,
+                            stale_fallback=state.stale_fallback,
+                            frozen=state.frozen_sites,
+                            circuit=state.circuit_skipped,
+                            skip_reasons=state.skip_reasons,
+                            live=True,
+                            observations=state.observations,
+                            attempts=state.attempts,
+                        )
+                    )
+            pending = {task: key for key, task in tasks.items()}
+            loop = asyncio.get_running_loop()
+            started = loop.time()
+            while pending:
+                now = loop.time()
+                # 每个站各有自己的截止时刻: 起点 + 时限 + 它已排队的时间 (排队中的站截止时刻随时间后移).
+                deadlines = {
+                    task: started + RESCUE_TIMEOUT + min(clocks[key].waited(now), RESCUE_QUEUE_MAX)  # (fork) 顺延封顶
+                    for task, key in pending.items()
+                }
+                for task, deadline in deadlines.items():
+                    if task.done():
+                        continue
+                    if deadline <= now:
+                        timed_out.append(pending.pop(task))
+                        park.done(timed_out[-1])  # (fork)
+                        task.cancel()
+                if not pending:
+                    break
+                # 排队中的站截止时刻本来就会后移: 睡眠下限 1 秒, 不因临近的截止时刻空转.
+                remaining = [
+                    max(deadlines[task] - now, 1.0) if clocks[key].queueing else deadlines[task] - now
+                    for task, key in pending.items()
+                ]
+                done, _ = await asyncio.wait(pending, timeout=min(remaining), return_when=asyncio.FIRST_COMPLETED)
+                # 每个站取回就报一次进度 (核对顺序不变), 最长 180 秒 (不含排队) 内也有动静.
+                for task in done:
+                    park.done(pending.pop(task))  # (fork)
+                    if on_progress is not None:
+                        await on_progress(_resolved_scalar_count(state.result), field_total, "rescue")
+        finally:
+            park.close()  # (fork) 这一轮结束: 收回让出的工作位
+            # 超时或外层任务被取消 (worker 取消 / 关停): 没完成的取回子任务一律取消并回收, 不留后台请求.
+            # 不用 TaskGroup: 某个站的异常 (缓存快照校验失败等) 不能连带取消别的站.
+            leftover = [task for task in tasks.values() if not task.done()]
+            for task in leftover:
+                task.cancel()
+            if leftover:
+                await asyncio.gather(*leftover, return_exceptions=True)
+        if timed_out:
             current().warning(
-                "rescue result discarded",
+                "rescue phase timed out, keeping what was fetched",
+                number=query.number,
+                sites=timed_out,
+                limit=RESCUE_TIMEOUT,
+                queued={key: round(clocks[key].waited(), 1) for key in timed_out},
+            )
+        # 身份核对按 rescue_routes 顺序依次做: 前面通过的结果当后面的参照 (语义同串行).
+        reassemble: set[SourceKey] = set()
+        for node in round_nodes:
+            key = node.cache_key
+            task = tasks[key]
+            is_on_demand = node.site in on_demand
+            if task.cancelled():
+                # (fork) 排队顺延已到上限算排队超限 (一次请求也没轮到), 否则是取回本身超时
+                reason = "queue_timeout" if clocks[key].waited() >= RESCUE_QUEUE_MAX else "fetch_timeout"
+                state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, reason)
+                _retain_on_demand(state, key, is_on_demand)
+                continue
+            error = task.exception()
+            if key in state.circuit_skipped:
+                # 熔断 / 账号停用 / 请求预算 / 逐请求闸门: 没发请求. 不算请求过 (不进 rescue_requested、不做身份核对), 报告记「跳过」和原因.
+                # 按需站的旧快照照旧留在聚合里 (冻结), 兜底站没有旧快照可留.
+                state.sites_queried.append(key)
+                if not is_on_demand:
+                    state.fetched[key] = None
+                state.rescue_reports[key] = RescueSiteReport(
+                    node.site, key, RescueStatus.SKIPPED, state.skip_reasons.get(node.site)
+                )
+                continue
+            state.sites_queried.append(key)
+            state.rescue_requested.append(key)
+            data = None if error is not None else task.result()[1]
+            if error is not None:
+                current().warning("rescue source raised", site=node.site, number=query.number, error=repr(error))
+            if data is None:
+                # 按需站请求失败: 前两段的旧快照继续参与聚合 (不丢字段), 记成沿用旧快照 (库里照旧保留并打失败标记).
+                retained = _retain_on_demand(state, key, is_on_demand)
+                if not is_on_demand:
+                    state.fetched[key] = None
+                elif not retained and state.fetched.get(key) is not None and key in state.clue_mismatch:
+                    state.fetched[key] = None  # 线索对不上: 旧快照退出聚合, 它给过的字段重新取
+                    reassemble.add(key)
+                # 存档里没有快照 / 站内查无此片是确定的「没有」, 不是请求出错: 不进 failed.
+                missing = failures.get(key) is FailureReason.NOT_FOUND
+                if (
+                    not missing and not retained and node.site not in state.frozen_sites
+                ):  # 沿用旧快照的记 stale_fallback, 不进 failed
+                    state.failed.append(key)
+                gate_reason = _gate_abort_reason(clocks[key], failures.get(key))
+                if gate_reason == "queue_timeout":
+                    # 最终失败就是在共享门前排队超过上限 (一次请求也没发出去): 与取回超时区分开.
+                    state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, "queue_timeout")
+                    continue
+                if gate_reason == "cooldown":
+                    state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.FAILED, "cooldown")
+                    continue
+                state.rescue_reports[key] = RescueSiteReport(
+                    node.site,
+                    key,
+                    RescueStatus.NOT_FOUND if missing else RescueStatus.FAILED,
+                    None if missing else (str(failures[key]) if key in failures else None),
+                )
+                continue
+            state.fetched[key] = data
+            # 借性别的证据只用前两段与本站自己: 前面兜底站标的性别不算.
+            known_male = known_male_keys(
+                state.result.actors,
+                *(m.actors for k, m in _gender_sources(state).items() if m is not None and k != key),
+                data.actors,
+            )
+            verdict = judge_rescue(node.site, data, _rescue_references(graph, state), known_male)
+            if not verdict.accepted:
+                exclusion = verdict.to_exclusion()
+                exclusion.cache_keys.append(key)
+                state.excluded[key] = exclusion
+                state.rescue_reports[key] = RescueSiteReport(
+                    node.site, key, RescueStatus.DISCARDED, str(verdict.reason)
+                )
+                if is_on_demand:
+                    reassemble.add(key)  # 排除这个站: 它在聚合里给过的字段要重新取
+                current().warning(
+                    "rescue result discarded",
+                    site=node.site,
+                    number=query.number,
+                    reason=str(verdict.reason),
+                    agree=[str(d) for d in verdict.agree],
+                    conflict=[str(d) for d in verdict.conflict],
+                    references=list(verdict.references),
+                )
+                continue
+            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED)
+            state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
+            if is_on_demand:
+                reassemble.add(key)  # 新数据替换旧快照: 来源是这个站的字段要用新数据重新取
+            current().info(
+                "rescue result passed identity check",
                 site=node.site,
                 number=query.number,
-                reason=str(verdict.reason),
                 agree=[str(d) for d in verdict.agree],
-                conflict=[str(d) for d in verdict.conflict],
-                references=list(verdict.references),
             )
+        if reassemble:
+            await _reassemble_on_demand(graph, state, reassemble, load_rules, queried, rules)
+        for key, why in trigger_by_key.items():
+            report = state.rescue_reports.get(key)
+            if report is not None and report.status is not RescueStatus.SKIPPED:
+                report.triggers = why  # 这个站这次为什么被请求 (被熔断 / 停用 / 预算拦下没请求的不算)
+        # 在共享主机门前排队的时间 (不计入取回时限) 记进报告, 方便看出是限速排队还是站点本身慢.
+        for key, clock in clocks.items():
+            report = state.rescue_reports.get(key)
+            if report is not None and (queued := round(clock.waited(), 1)) > 0:
+                report.queue_seconds = queued
+
+    early = [node for node in asked if node.site not in late_sites]
+    late = [node for node in asked if node.site in late_sites]
+    if early:
+        await _run_round(early, partial)
+    if not late:
+        return
+    # (fork) 第二轮: 触发原因要补的字段, 第一轮已补上 (按需站已重组进结果) 或预判兜底站稍后会补上 (保守口径, 见 ``provisional_rescue_fill``)
+    # 就不请求; 身份存疑 / 旧快照复查照常请求.
+    provisional = provisional_rescue_fill(state.rescue_candidates)
+    now_empty = empty_fields(state.result)
+    run_late: list[FetchNode] = []
+    for node in late:
+        key = node.cache_key
+        need = fillable_trigger_fields(on_demand_reasons, allowed[node.site], now_empty) - provisional
+        if not need and not (identity_wanted or node.site in stale_sites):
+            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.SKIPPED, FILLED_BY_EARLIER)
+            current().debug("rescue source skipped: filled by earlier round", site=node.site, number=query.number)
             continue
-        state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED)
-        state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
-        if is_on_demand:
-            reassemble.add(key)  # 新数据替换旧快照: 来源是这个站的字段要用新数据重新取
-        current().info(
-            "rescue result passed identity check",
-            site=node.site,
-            number=query.number,
-            agree=[str(d) for d in verdict.agree],
-        )
-    if reassemble:
-        await _reassemble_on_demand(graph, state, reassemble, load_rules, queried, rules)
-    for key, why in trigger_by_key.items():
-        report = state.rescue_reports.get(key)
-        if report is not None and report.status is not RescueStatus.SKIPPED:
-            report.triggers = why  # 这个站这次为什么被请求 (被熔断 / 停用 / 预算拦下没请求的不算)
-    # 在共享主机门前排队的时间 (不计入取回时限) 记进报告, 方便看出是限速排队还是站点本身慢.
-    for key, clock in clocks.items():
-        report = state.rescue_reports.get(key)
-        if report is not None and (queued := round(clock.waited(), 1)) > 0:
-            report.queue_seconds = queued
+        wanted_by_key[key] = frozenset(allowed[node.site] & now_empty)
+        run_late.append(node)
+    if run_late:
+        await _run_round(run_late, copy.deepcopy(state.result))
 
 
 def _retain_on_demand(state: ExecutionState, key: SourceKey, is_on_demand: bool) -> bool:
