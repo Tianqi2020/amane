@@ -5700,6 +5700,7 @@ export type HotSettings = {
     trash?: TrashConfig;
     sources?: SourcesConfig;
     performer_flag?: PerformerFlagConfig;
+    ui?: UiConfig;
     javlibrary_sync?: JavlibrarySyncConfig;
     file_marks?: FileMarksConfig;
     /**
@@ -17631,6 +17632,27 @@ export type TurnUsageRow = {
     type: 'turn_usage';
     usage: TurnTokenUsage;
 };
+
+/**
+ * UiConfig
+ *
+ * (fork) 界面显示: 勾掉不用的上游功能后, 导航项与页面内入口隐藏. 默认全部显示.
+ */
+export type UiConfig = {
+    /**
+     * Hidden Features
+     *
+     * 隐藏入口的功能: 助理对话、订阅、查询预设、手册、评论、在线播放. 只隐藏入口, 不删功能也不关接口
+     */
+    hidden_features?: Array<UiFeature>;
+};
+
+/**
+ * UiFeature
+ *
+ * (fork) 设置里可隐藏入口的上游功能. 只影响界面入口, 接口与页面本身不变; 插件页不在其内.
+ */
+export type UiFeature = 'agent' | 'feeds' | 'saved_queries' | 'manual' | 'comments' | 'playback';
 
 /**
  * UndoReportItem

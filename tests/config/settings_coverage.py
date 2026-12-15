@@ -589,6 +589,7 @@ EXEMPT: dict[str, str] = {
     "network.max_clients": "连接池容量, 只影响并发连接数上限, 不改变任何请求的结果; 界面隐藏, 仅供 config.toml 调优.",
     "sr.tile": "超分工具的分块大小, 只影响显存占用与速度; 实测不改变输出画质 (无接缝).",
     "worker.poll_interval": "领取任务的轮询间隔, 只影响延迟, 不改变处理结果; 界面隐藏, 测试夹具把它压到下限以缩短等待.",
+    "ui.hidden_features": "(fork) 只由前端读取, 决定导航项与页面内入口是否显示; 后端没有按它分支的行为, 接口与页面不受影响.",
     "library.name": "库名称只用于显示与自动建去向库时取名, 不参与任何处理分支.",
     "schedule.name": "计划名称只用于显示, 不参与触发与任务载荷.",
     "library_defaults.video_template": "只预填新建库表单, 后端不读; 库创建时一次性复制进库, 行为由 library.video_template 承担.",

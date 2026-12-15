@@ -12,6 +12,7 @@ import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
 import { ProxyExitStatusCard } from "@/components/proxy-exits/proxy-exit-status-card"; // (fork)
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
+import { FeatureVisibilityCard } from "@/components/ui-features/feature-visibility-card"; // (fork)
 import { SettingsActionLinks } from "./settings-action-links";
 import { OTHER_PAGE_ID, type ResolvedGroup, type ResolvedPage } from "./resolve";
 
@@ -149,18 +150,23 @@ export function SettingsPageBody({
               </Text>
             ) : null}
             {card?.()}
-            <SchemaForm
-              schema={block.schema}
-              prefix={block.section}
-              values={values[block.section] ?? {}}
-              i18nPrefix="settings:fields"
-              actionsPlacement={single ? "affix" : "inline"}
-              onSave={(patch) => onSave(block.section, patch)}
-              saving={saving}
-              serverErrors={serverErrors}
-              advancedKeys={block.advanced}
-              advancedLabel={label.advanced}
-            />
+            {/* (fork) 「显示的功能」整块是开关卡片, 切换即保存, 不走通用表单 */}
+            {block.section === "ui" ? (
+              <FeatureVisibilityCard />
+            ) : (
+              <SchemaForm
+                schema={block.schema}
+                prefix={block.section}
+                values={values[block.section] ?? {}}
+                i18nPrefix="settings:fields"
+                actionsPlacement={single ? "affix" : "inline"}
+                onSave={(patch) => onSave(block.section, patch)}
+                saving={saving}
+                serverErrors={serverErrors}
+                advancedKeys={block.advanced}
+                advancedLabel={label.advanced}
+              />
+            )}
           </Paper>
         );
       })}
