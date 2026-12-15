@@ -621,6 +621,7 @@ class AppRuntime:
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
+            max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
             poll_interval=hot.worker.poll_interval,
             start_interval=hot.worker.start_interval,
             shutdown_timeout=hot.worker.shutdown_timeout,
@@ -787,7 +788,7 @@ class AppRuntime:
 
     def _retiring_active_count(self) -> int:
         """退役 worker 仍在跑的任务数: 计入当前 worker 的并发上限, 重建期间总在跑数不超过 concurrency."""
-        return sum(entry.worker.active_count for entry in self._retiring)
+        return sum(entry.worker.occupied_count for entry in self._retiring)  # (fork) 让位中的不占名额
 
     def _retire_worker(self, worker: AsyncWorker, r18: R18Handle | None, browser: BrowserPool | None) -> None:
         entry = RetiringWorker(worker=worker, r18=r18, browser=browser)
