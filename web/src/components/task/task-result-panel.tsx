@@ -387,7 +387,7 @@ export function FacetNamesSyncCounts({
                 </Badge>
               )}
               {(part.reverted_skip_total ?? 0) > 0 && (
-                <Badge variant="light" color="orange">
+                <Badge variant="light" color="yellow">
                   {t("result.facetNamesSync.revertedSkipCount", {
                     value: part.reverted_skip_total,
                   })}
@@ -823,7 +823,7 @@ function FacetNamesRevertCounts({
                 </Badge>
               )}
               {part.rules_recorded === false && (
-                <Badge variant="light" color="orange">
+                <Badge variant="light" color="yellow">
                   {t("result.facetNamesSync.revertNoRuleRecords")}
                 </Badge>
               )}
@@ -1168,7 +1168,7 @@ function OutputsCheckCounts({
           </Badge>
         )}
         {(result.modified ?? 0) > 0 && (
-          <Badge variant="light" color="orange">
+          <Badge variant="light" color="yellow">
             {t("result.outputsCheck.modified", { value: result.modified ?? 0 })}
           </Badge>
         )}
@@ -1240,7 +1240,7 @@ function VideoInfoCounts({
         </Badge>
       )}
       {flagged > 0 && (
-        <Badge variant="light" color="orange">
+        <Badge variant="light" color="yellow">
           {t("result.videoInfo.flagged", { value: flagged })}
         </Badge>
       )}
@@ -1398,7 +1398,7 @@ export function GenreCanonicalizeCounts({
             ["newLlm", result.new_llm],
           ] as const
         ).map(([key, value]) => (
-          <Badge key={key} variant="light" color="indigo">
+          <Badge key={key} variant="light" color="blue">
             {t(`result.genreCanonicalize.${key}`, { value: value ?? 0 })}
           </Badge>
         ))}
@@ -1408,7 +1408,7 @@ export function GenreCanonicalizeCounts({
         </Text>
       )}
       {result.miss_rate != null && (
-        <Badge variant="light" color="orange">
+        <Badge variant="light" color="yellow">
           {t("result.genreCanonicalize.missRate", {
             value: Math.round(result.miss_rate * 1000) / 10,
           })}
@@ -2053,7 +2053,7 @@ function OrganizeCounts({ result }: { result: OrganizeResult }) {
         </Badge>
       ) : null}
       {result.conflicted > 0 ? (
-        <Badge color="orange" variant="light">
+        <Badge color="yellow" variant="light">
           {t("result.organize.conflicted", { count: result.conflicted })}
         </Badge>
       ) : null}
@@ -2100,7 +2100,7 @@ function OrganizeConflicts({ result }: { result: OrganizeResult }) {
   return (
     <Stack gap={6}>
       <Group gap={6} wrap="nowrap">
-        <ThemeIcon size={22} radius="sm" variant="light" color="orange">
+        <ThemeIcon size={22} radius="sm" variant="light" color="yellow">
           <IconAlertTriangle size={14} />
         </ThemeIcon>
         <Text size="sm" fw={600}>
@@ -2210,7 +2210,7 @@ function TranslationFailedAlert({
   });
   return (
     <Alert
-      color="orange"
+      color="yellow"
       variant="light"
       icon={<IconLanguageOff size={16} />}
       title={t("result.translationFailed.title")}
@@ -2424,7 +2424,7 @@ function StaleSites({ sites }: { sites: string[] }) {
         {t("result.staleSites")}
       </Text>
       {sites.map((site) => (
-        <Badge key={site} size="sm" variant="light" color="yellow" tt="none" radius="sm">
+        <Badge key={site} size="sm" variant="light" color="yellow" radius="sm">
           {site}
         </Badge>
       ))}
@@ -2467,7 +2467,7 @@ function OutcomeGroup({
       ) : (
         <Group gap={6}>
           {rows.map((row) => (
-            <Badge key={row.site} size="sm" variant="light" color={color} tt="none" radius="sm">
+            <Badge key={row.site} size="sm" variant="light" color={color} radius="sm">
               {row.site}
             </Badge>
           ))}
@@ -2495,12 +2495,12 @@ function FailedSiteRow({ row, fallback }: { row: SiteOutcomeRecord; fallback: bo
         {suffix}
       </Text>
       {fallback ? (
-        <Badge size="xs" variant="light" color="yellow" tt="none" style={{ flexShrink: 0 }}>
+        <Badge size="xs" variant="light" color="yellow" style={{ flexShrink: 0 }}>
           {t("result.staleFallback")}
         </Badge>
       ) : null}
       {row.detail_truncated ? (
-        <Badge size="xs" variant="light" color="gray" tt="none" style={{ flexShrink: 0 }}>
+        <Badge size="xs" variant="light" color="gray" style={{ flexShrink: 0 }}>
           {t("result.detailTruncated")}
         </Badge>
       ) : null}
