@@ -1,4 +1,4 @@
-import { createTheme, Drawer, type MantineColorsTuple } from "@mantine/core";
+import { Badge, createTheme, Drawer, type MantineColorsTuple } from "@mantine/core";
 
 const brand: MantineColorsTuple = [
   "#e8f3ff",
@@ -24,6 +24,8 @@ export const theme = createTheme({
     fontWeight: "600",
   },
   components: {
+    // (fork) 徽标不转大写: 大写会改写真实名称 (状态、番号、来源名); 见 docs/dev/frontend.md「界面规范」.
+    Badge: Badge.extend({ styles: { root: { textTransform: "none" } } }),
     Drawer: Drawer.extend({
       styles: {
         // 抽屉的定位容器贴住视觉视口: 上沿取 --amane-vv-top, 高度取 --amane-vvh (理由见 docs/dev/frontend.md).

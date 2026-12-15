@@ -1,14 +1,4 @@
-import {
-  Badge,
-  Box,
-  Button,
-  Checkbox,
-  Group,
-  SegmentedControl,
-  Stack,
-  Table,
-  Text,
-} from "@mantine/core";
+import { Badge, Button, Checkbox, Group, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -28,13 +18,15 @@ import type {
   IdentityReviewStatus,
   IdentityVerdict,
 } from "@/client/types.gen";
-import { ListPagination } from "@/components/common/list-pagination";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
+import { toneColor } from "@/lib/ui-colors";
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "resolved"] as const satisfies readonly IdentityReviewStatus[];
@@ -139,80 +131,81 @@ export function IdentityReviews() {
   });
 
   return (
-    <Stack gap="md">
-      <SegmentedControl
-        w="fit-content"
-        value={status}
-        onChange={(v) => {
-          const next = STATUSES.find((s) => s === v);
-          if (next == null) return;
-          setStatus(next);
-          setPage(1);
-          setSelected(new Set());
-        }}
-        data={STATUSES.map((s) => ({ value: s, label: t(STATUS_I18N_KEY[s]) }))}
-      />
-      {canRetry && (
-        <RetryToolbar
-          retry={retry}
-          kind="identity"
-          selected={[...selected]}
-          onAccepted={() => setSelected(new Set())}
+    <ReviewTabLayout
+      toggle={
+        <EnumToggle
+          options={STATUSES}
+          value={status}
+          getLabel={(s) => t(STATUS_I18N_KEY[s])}
+          onChange={(next) => {
+            setStatus(next);
+            setPage(1);
+            setSelected(new Set());
+          }}
         />
-      )}
-      {items.length === 0 && !isLoading ? (
-        <Text c="dimmed" ta="center" py="xl">
-          {t("identity.empty")}
-        </Text>
-      ) : (
-        <Box style={{ overflowX: "auto" }}>
-          <Table verticalSpacing="sm" highlightOnHover miw={900}>
-            <Table.Thead>
-              <Table.Tr>
-                {canRetry && (
-                  <Table.Th w={36}>
-                    <Checkbox
-                      size="xs"
-                      aria-label={t("retry.selectAll")}
-                      checked={allOnPage}
-                      indeterminate={!allOnPage && items.some((i) => selected.has(i.id))}
-                      onChange={(e) => togglePage(e.currentTarget.checked)}
-                    />
-                  </Table.Th>
-                )}
-                <Table.Th w={170}>{t("columns.number")}</Table.Th>
-                <Table.Th w={260}>{t("identity.columns.path")}</Table.Th>
-                <Table.Th>{t("identity.columns.differences")}</Table.Th>
-                <Table.Th w={220}>{t("identity.columns.verdict")}</Table.Th>
-                <Table.Th w={status === "pending" ? 300 : 160}>{t("columns.actions")}</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {items.map((item) => (
-                <ReviewRow
-                  key={item.id}
-                  item={item}
-                  busy={resolve.isPending || retry.isBusyIdentity(item.id)}
-                  selectable={canRetry}
-                  selected={selected.has(item.id)}
-                  onSelect={(on) => toggle(item.id, on)}
-                  retrying={retry.isBusyIdentity(item.id)}
-                  retryDisabled={retry.submitting}
-                  onRetry={() => retry.retry({ identity_review_ids: [item.id] })}
-                  onAction={(action) =>
-                    resolve.mutate({
-                      path: { review_id: item.id },
-                      body: { action, decided_by: "ui" },
-                    })
-                  }
-                />
-              ))}
-            </Table.Tbody>
-          </Table>
-        </Box>
-      )}
-      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
-    </Stack>
+      }
+      belowToolbar={
+        canRetry && (
+          <RetryToolbar
+            retry={retry}
+            kind="identity"
+            selected={[...selected]}
+            onAccepted={() => setSelected(new Set())}
+          />
+        )
+      }
+      empty={items.length === 0 && !isLoading}
+      emptyMessage={t("identity.empty")}
+      page={page}
+      totalPages={totalPages}
+      onPageChange={setPage}
+    >
+      <Table.ScrollContainer minWidth={900} type="native">
+        <Table verticalSpacing="sm" highlightOnHover>
+          <Table.Thead>
+            <Table.Tr>
+              {canRetry && (
+                <Table.Th w={36}>
+                  <Checkbox
+                    size="xs"
+                    aria-label={t("retry.selectAll")}
+                    checked={allOnPage}
+                    indeterminate={!allOnPage && items.some((i) => selected.has(i.id))}
+                    onChange={(e) => togglePage(e.currentTarget.checked)}
+                  />
+                </Table.Th>
+              )}
+              <Table.Th w={170}>{t("columns.number")}</Table.Th>
+              <Table.Th w={260}>{t("identity.columns.path")}</Table.Th>
+              <Table.Th>{t("identity.columns.differences")}</Table.Th>
+              <Table.Th w={220}>{t("identity.columns.verdict")}</Table.Th>
+              <Table.Th w={status === "pending" ? 300 : 160}>{t("columns.actions")}</Table.Th>
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {items.map((item) => (
+              <ReviewRow
+                key={item.id}
+                item={item}
+                busy={resolve.isPending || retry.isBusyIdentity(item.id)}
+                selectable={canRetry}
+                selected={selected.has(item.id)}
+                onSelect={(on) => toggle(item.id, on)}
+                retrying={retry.isBusyIdentity(item.id)}
+                retryDisabled={retry.submitting}
+                onRetry={() => retry.retry({ identity_review_ids: [item.id] })}
+                onAction={(action) =>
+                  resolve.mutate({
+                    path: { review_id: item.id },
+                    body: { action, decided_by: "ui" },
+                  })
+                }
+              />
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+    </ReviewTabLayout>
   );
 }
 
@@ -355,7 +348,7 @@ function ReviewRow({
       <Table.Td>
         <Stack gap={2}>
           {item.verdict != null && (
-            <Badge size="sm" variant="light" color="orange">
+            <Badge size="sm" variant="light" color={toneColor("warning")}>
               {item.difference_reasons.length === 1 &&
               item.difference_reasons[0] === "source_conflict"
                 ? t("identity.sourceConflict")
@@ -373,19 +366,19 @@ function ReviewRow({
           )}
           {item.difference_reasons.length > 1 &&
             item.difference_reasons.includes("source_conflict") && (
-              <Badge size="sm" variant="outline" color="orange">
+              <Badge size="sm" variant="outline" color={toneColor("warning")}>
                 {t("identity.sourceConflictTag")}
               </Badge>
             )}
           {item.difference_reasons.length > 1 &&
             item.difference_reasons.includes("witness_conflict") && (
-              <Badge size="sm" variant="outline" color="orange">
+              <Badge size="sm" variant="outline" color={toneColor("warning")}>
                 {t("identity.witnessConflictTag")}
               </Badge>
             )}
           {item.difference_reasons.length > 1 &&
             item.difference_reasons.includes("witness_override") && (
-              <Badge size="sm" variant="outline" color="orange">
+              <Badge size="sm" variant="outline" color={toneColor("warning")}>
                 {t("identity.witnessOverrideTag")}
               </Badge>
             )}
@@ -404,7 +397,7 @@ function ReviewRow({
       <Table.Td>
         {item.status === "pending" ? (
           <Stack gap={4}>
-            <Group gap={4}>
+            <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
               {item.kind !== "duration" && (
                 <>
                   <Button

@@ -10,7 +10,6 @@ import {
   Table,
   Text,
   TextInput,
-  Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation } from "@tanstack/react-query";
@@ -20,7 +19,10 @@ import { useTranslation } from "react-i18next";
 import { lineageRescrapeMutation, lineageTraceMutation } from "@/client/@tanstack/react-query.gen";
 import type { LineageTraceRequest, LineageTraceResponse } from "@/client/types.gen";
 import { BARRED_VERDICTS, useLineageLabels } from "@/components/metadata/lineage-labels";
+import { EmptyState } from "@/components/common/empty-state";
+import { PageHeader } from "@/components/common/page-header";
 import { extractErrorMessage } from "@/lib/api-error";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 export const Route = createFileRoute("/lineage")({
   component: LineagePage,
@@ -136,17 +138,23 @@ function LineagePage() {
       setSelected(new Set(Object.keys(data.suspect_sites)));
     },
     onError: (error) =>
-      notifications.show({ color: "red", message: extractErrorMessage(error, t("error")) }),
+      notifications.show({
+        color: notificationColor("error"),
+        message: extractErrorMessage(error, t("error")),
+      }),
   });
   const rescrape = useMutation({
     ...lineageRescrapeMutation(),
     onSuccess: (data) =>
       notifications.show({
-        color: "green",
+        color: notificationColor("submitted"),
         message: t("rescrape.done", { n: data.submitted }),
       }),
     onError: (error) =>
-      notifications.show({ color: "red", message: extractErrorMessage(error, t("error")) }),
+      notifications.show({
+        color: notificationColor("error"),
+        message: extractErrorMessage(error, t("error")),
+      }),
   });
 
   const run = (extra: Partial<LineageTraceRequest> = {}) => {
@@ -200,20 +208,20 @@ function LineagePage() {
 
   return (
     <Stack gap="md">
-      <Stack gap={2}>
-        <Title order={2}>{t("title")}</Title>
-        <Text size="sm" c="dimmed">
-          {t("description")}
-        </Text>
-      </Stack>
+      <PageHeader title={t("title")} description={t("description")} />
 
-      <Group gap="xs">
-        {PRESETS.map((name) => (
-          <Button key={name} size="xs" variant="light" onClick={() => preset(name)}>
-            {presetLabels[name]}
-          </Button>
-        ))}
-      </Group>
+      <Stack gap={4}>
+        <Text size="xs" c="dimmed">
+          {t("presetsLabel")}
+        </Text>
+        <Button.Group w="max-content" maw="100%" style={{ flexWrap: "wrap" }}>
+          {PRESETS.map((name) => (
+            <Button key={name} size="compact-sm" variant="default" onClick={() => preset(name)}>
+              {presetLabels[name]}
+            </Button>
+          ))}
+        </Button.Group>
+      </Stack>
 
       <Group align="flex-end" gap="sm">
         <TextInput
@@ -270,48 +278,52 @@ function LineagePage() {
           w={110}
         />
       </Group>
-      <Group gap="md">
-        <Checkbox
-          label={t("filter.productMismatch")}
-          checked={productMismatch}
-          onChange={(e) => setProductMismatch(e.currentTarget.checked)}
-        />
-        <Checkbox
-          label={t("filter.everAffected")}
-          checked={everAffected}
-          onChange={(e) => setEverAffected(e.currentTarget.checked)}
-        />
-        <Checkbox
-          label={t("filter.lockedBarred")}
-          checked={lockedBarred}
-          onChange={(e) => setLockedBarred(e.currentTarget.checked)}
-        />
-        <Button onClick={() => run()} loading={trace.isPending}>
+      <Group gap="md" justify="space-between" align="flex-end">
+        <Group gap="md">
+          <Checkbox
+            label={t("filter.productMismatch")}
+            checked={productMismatch}
+            onChange={(e) => setProductMismatch(e.currentTarget.checked)}
+          />
+          <Checkbox
+            label={t("filter.everAffected")}
+            checked={everAffected}
+            onChange={(e) => setEverAffected(e.currentTarget.checked)}
+          />
+          <Checkbox
+            label={t("filter.lockedBarred")}
+            checked={lockedBarred}
+            onChange={(e) => setLockedBarred(e.currentTarget.checked)}
+          />
+        </Group>
+        <Button size="sm" onClick={() => run()} loading={trace.isPending}>
           {t("run")}
         </Button>
       </Group>
 
       {result && result.issues.length > 0 && (
-        <Table withRowBorders fz="sm">
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>{t("col.number")}</Table.Th>
-              <Table.Th>{t("col.field")}</Table.Th>
-              <Table.Th>{t("col.issue")}</Table.Th>
-              <Table.Th>{t("col.detail")}</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {result.issues.map((i, idx) => (
-              <Table.Tr key={`${i.number}-${i.kind}-${i.field ?? ""}-${idx}`}>
-                <Table.Td>{i.number}</Table.Td>
-                <Table.Td>{i.field ?? "—"}</Table.Td>
-                <Table.Td>{i.kind}</Table.Td>
-                <Table.Td>{i.detail}</Table.Td>
+        <Table.ScrollContainer minWidth={640} type="native">
+          <Table withRowBorders fz="sm">
+            <Table.Thead>
+              <Table.Tr>
+                <Table.Th>{t("col.number")}</Table.Th>
+                <Table.Th>{t("col.field")}</Table.Th>
+                <Table.Th>{t("col.issue")}</Table.Th>
+                <Table.Th>{t("col.detail")}</Table.Th>
               </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
+            </Table.Thead>
+            <Table.Tbody>
+              {result.issues.map((i, idx) => (
+                <Table.Tr key={`${i.number}-${i.kind}-${i.field ?? ""}-${idx}`}>
+                  <Table.Td>{i.number}</Table.Td>
+                  <Table.Td>{i.field ?? "—"}</Table.Td>
+                  <Table.Td>{i.kind}</Table.Td>
+                  <Table.Td>{i.detail}</Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
       )}
 
       {result && result.rows.length > 0 && (
@@ -327,7 +339,8 @@ function LineagePage() {
               </Button>
               <Button
                 size="xs"
-                color="orange"
+                variant="light"
+                color={toneColor("warning")}
                 disabled={selected.size === 0}
                 loading={rescrape.isPending}
                 onClick={doRescrape}
@@ -336,78 +349,78 @@ function LineagePage() {
               </Button>
             </Group>
           </Group>
-          <Alert variant="light" color="gray">
+          <Alert variant="light" color={toneColor("neutral")}>
             {t("rescrape.note")}
           </Alert>
-          <Table withRowBorders fz="sm" verticalSpacing={4}>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th />
-                <Table.Th>{t("col.number")}</Table.Th>
-                <Table.Th>{t("col.field")}</Table.Th>
-                <Table.Th>{t("col.value")}</Table.Th>
-                <Table.Th>{t("col.source")}</Table.Th>
-                <Table.Th>{t("col.verdict")}</Table.Th>
-                <Table.Th>{t("col.judgedAt")}</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {result.rows.map((r) => (
-                <Table.Tr key={r.id}>
-                  <Table.Td>
-                    <Checkbox
-                      size="xs"
-                      checked={selected.has(r.number)}
-                      disabled={!result.suspect_sites[r.number]}
-                      onChange={(e) => {
-                        const next = new Set(selected);
-                        if (e.currentTarget.checked) next.add(r.number);
-                        else next.delete(r.number);
-                        setSelected(next);
-                      }}
-                    />
-                  </Table.Td>
-                  <Table.Td>{r.number}</Table.Td>
-                  <Table.Td>
-                    {r.field}
-                    {r.item_index > 0 ? ` #${r.item_index + 1}` : ""}
-                  </Table.Td>
-                  <Table.Td style={{ maxWidth: 360, wordBreak: "break-all" }}>
-                    {shown(r.value)}
-                  </Table.Td>
-                  <Table.Td>
-                    {r.origin === "site" ? (r.source_key ?? "—") : labels.origin(r.origin)}
-                    {r.superseded_at ? ` ${t("superseded")}` : ""}
-                  </Table.Td>
-                  <Table.Td>
-                    {r.verdict && (
-                      <Badge
-                        size="sm"
-                        variant="light"
-                        color={
-                          BARRED_VERDICTS.has(r.verdict)
-                            ? "red"
-                            : r.verdict === "skipped"
-                              ? "gray"
-                              : "green"
-                        }
-                      >
-                        {labels.verdict(r.verdict)}
-                      </Badge>
-                    )}
-                    {r.later_verdicts.length > 0 ? ` → ${r.later_verdicts.join("/")}` : ""}
-                  </Table.Td>
-                  <Table.Td>{r.judged_at}</Table.Td>
+          <Table.ScrollContainer minWidth={760} type="native">
+            <Table withRowBorders fz="sm" verticalSpacing={4}>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th />
+                  <Table.Th>{t("col.number")}</Table.Th>
+                  <Table.Th>{t("col.field")}</Table.Th>
+                  <Table.Th>{t("col.value")}</Table.Th>
+                  <Table.Th>{t("col.source")}</Table.Th>
+                  <Table.Th>{t("col.verdict")}</Table.Th>
+                  <Table.Th>{t("col.judgedAt")}</Table.Th>
                 </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
+              </Table.Thead>
+              <Table.Tbody>
+                {result.rows.map((r) => (
+                  <Table.Tr key={r.id}>
+                    <Table.Td>
+                      <Checkbox
+                        size="xs"
+                        checked={selected.has(r.number)}
+                        disabled={!result.suspect_sites[r.number]}
+                        onChange={(e) => {
+                          const next = new Set(selected);
+                          if (e.currentTarget.checked) next.add(r.number);
+                          else next.delete(r.number);
+                          setSelected(next);
+                        }}
+                      />
+                    </Table.Td>
+                    <Table.Td>{r.number}</Table.Td>
+                    <Table.Td>
+                      {r.field}
+                      {r.item_index > 0 ? ` #${r.item_index + 1}` : ""}
+                    </Table.Td>
+                    <Table.Td style={{ maxWidth: 360, wordBreak: "break-all" }}>
+                      {shown(r.value)}
+                    </Table.Td>
+                    <Table.Td>
+                      {r.origin === "site" ? (r.source_key ?? "—") : labels.origin(r.origin)}
+                      {r.superseded_at ? ` ${t("superseded")}` : ""}
+                    </Table.Td>
+                    <Table.Td>
+                      {r.verdict && (
+                        <Badge
+                          size="sm"
+                          variant="light"
+                          color={
+                            BARRED_VERDICTS.has(r.verdict)
+                              ? toneColor("danger")
+                              : r.verdict === "skipped"
+                                ? toneColor("neutral")
+                                : toneColor("success")
+                          }
+                        >
+                          {labels.verdict(r.verdict)}
+                        </Badge>
+                      )}
+                      {r.later_verdicts.length > 0 ? ` → ${r.later_verdicts.join("/")}` : ""}
+                    </Table.Td>
+                    <Table.Td>{r.judged_at}</Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Table.ScrollContainer>
         </Stack>
       )}
       {result && result.rows.length === 0 && result.issues.length === 0 && (
-        <Text size="sm" c="dimmed">
-          {t("empty")}
-        </Text>
+        <EmptyState message={t("empty")} />
       )}
     </Stack>
   );

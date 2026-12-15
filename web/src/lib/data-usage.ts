@@ -1,14 +1,15 @@
 import type { DataUsageItem, DataUsageLevel, DataUsageLocation } from "@/client/types.gen";
 import { exhaustiveRecord } from "@/lib/exhaustive";
+import { toneColor } from "@/lib/ui-colors";
 
 export type UsageView = "location" | "type";
 
-/** 级别徽标颜色: 绿 = 放心清, 黄 = 需重新下载, 红 = 会丢数据, 灰 = 不可清. */
+/** 级别徽标颜色: 成功 = 放心清, 警告 = 需重新下载, 危险 = 会丢数据, 中性 = 不可清. */
 export const LEVEL_COLOR = exhaustiveRecord<DataUsageLevel>()({
-  safe: "green",
-  redownload: "yellow",
-  lossy: "red",
-  protected: "gray",
+  safe: toneColor("success"),
+  redownload: toneColor("warning"),
+  lossy: toneColor("danger"),
+  protected: toneColor("neutral"),
 });
 
 /** 类型视角下组的排列顺序: 越安全越靠前. */

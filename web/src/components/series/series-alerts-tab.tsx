@@ -1,4 +1,4 @@
-import { Button, Card, Group, Loader, SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { Button, Card, Center, Group, Loader, SimpleGrid, Stack, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconCheck, IconDownload } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,7 +10,9 @@ import {
   markSeriesWorksSeenMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SeriesAlertItem } from "@/client/types.gen";
+import { EmptyState } from "@/components/common/empty-state";
 import { extractErrorMessage } from "@/lib/api-error";
+import { notificationColor } from "@/lib/ui-colors";
 import { formatReleaseYearMonth } from "@/lib/format-release";
 import { invalidateSeriesQueries } from "./series-queries";
 import { SeriesWorkCover } from "./series-work-cover";
@@ -86,7 +88,7 @@ export function SeriesAlertsTab() {
   const onError = (err: unknown) =>
     notifications.show({
       message: extractErrorMessage(err, t("common:toast.operationFailed")),
-      color: "red",
+      color: notificationColor("error"),
     });
   const markSeen = useMutation({
     ...markSeriesWorksSeenMutation(),
@@ -98,7 +100,7 @@ export function SeriesAlertsTab() {
     onSuccess: (res) =>
       notifications.show({
         message: t("section.scrapeQueued", { count: res.submitted }),
-        color: "blue",
+        color: notificationColor("submitted"),
       }),
     onError,
   });
@@ -120,13 +122,13 @@ export function SeriesAlertsTab() {
 
   return (
     <Stack gap="md">
-      <Group justify="space-between">
+      <Group justify="space-between" wrap="wrap">
         <Text size="sm" c="dimmed">
           {t("alerts.description")}
         </Text>
         {items.length > 0 && (
           <Button
-            size="xs"
+            size="sm"
             variant="light"
             leftSection={<IconCheck size={14} />}
             loading={markSeen.isPending}
@@ -136,12 +138,12 @@ export function SeriesAlertsTab() {
           </Button>
         )}
       </Group>
-      {isLoading && <Loader size="sm" />}
-      {!isLoading && items.length === 0 && (
-        <Text size="sm" c="dimmed">
-          {t("alerts.empty")}
-        </Text>
+      {isLoading && (
+        <Center py="md">
+          <Loader size="sm" />
+        </Center>
       )}
+      {!isLoading && items.length === 0 && <EmptyState message={t("alerts.empty")} />}
       {[...groups.entries()].map(([catalogId, group]) => (
         <Stack key={catalogId} gap="xs">
           <Group justify="space-between">
@@ -167,6 +169,7 @@ export function SeriesAlertsTab() {
               size="compact-xs"
               variant="subtle"
               color="gray"
+              style={{ flexShrink: 0 }}
               leftSection={<IconCheck size={12} />}
               disabled={busy}
               onClick={() =>
