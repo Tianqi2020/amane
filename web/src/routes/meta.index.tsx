@@ -1,13 +1,5 @@
-import {
-  ActionIcon,
-  Alert,
-  Button,
-  Group,
-  SegmentedControl,
-  Text,
-  TextInput,
-  Title,
-} from "@mantine/core";
+import { Alert, Button, Group, Text, TextInput, Title } from "@mantine/core";
+import { EnumToggle } from "@/components/common/enum-toggle";
 import {
   IconArrowLeft,
   IconArrowRight,
@@ -91,6 +83,7 @@ import classes from "./meta.module.css";
 const FILTERED_IDS_LIMIT = 5000;
 const CHUNK = 30;
 
+const VIEW_OPTIONS = ["grid", "list"] as const;
 const SEMANTIC_KIND_OPTIONS = ["all", ...EMBEDDING_KINDS] as const;
 
 /** 分段控件回传 string; "all" 与未知值均视为缺省 (封面与剧照都参与). */
@@ -520,21 +513,19 @@ function MetaIndexPage() {
       title={<Title order={2}>{t("common:nav.meta")}</Title>}
       actions={<ListDefaultActions update={{ key: "meta", value: metaListDefaults(search) }} />}
       viewSwitch={
-        <SegmentedControl
+        <EnumToggle
+          options={VIEW_OPTIONS}
           value={search.view}
+          getLabel={(v) => (v === "list" ? t("view.list") : t("view.grid"))}
           onChange={(v) =>
             void navigate({
               search: (prev) => ({
                 ...prev,
-                view: v === "list" ? "list" : "grid",
+                view: v,
                 page: 1,
               }),
             })
           }
-          data={[
-            { value: "grid", label: t("view.grid") },
-            { value: "list", label: t("view.list") },
-          ]}
         />
       }
       summary={
@@ -569,15 +560,15 @@ function MetaIndexPage() {
               }
               rightSection={
                 semanticMode ? (
-                  <ActionIcon
+                  <HintedActionIcon
                     variant="subtle"
                     color="gray"
-                    aria-label={t("semantic.submit")}
+                    label={t("semantic.submit")}
                     disabled={searchInput.trim().length === 0}
                     onClick={submitSearch}
                   >
                     <IconArrowRight size={16} />
-                  </ActionIcon>
+                  </HintedActionIcon>
                 ) : undefined
               }
               rightSectionPointerEvents="all"
@@ -650,17 +641,15 @@ function MetaIndexPage() {
             </HintedActionIcon>
           )}
           {semanticMode && (
-            <SegmentedControl
+            <EnumToggle
+              options={SEMANTIC_KIND_OPTIONS}
               value={search.kind ?? "all"}
+              getLabel={(value) => t(`semantic.kinds.${value}`)}
               onChange={(v) =>
                 void navigate({
                   search: (prev) => ({ ...prev, kind: toEmbeddingKind(v), page: 1 }),
                 })
               }
-              data={SEMANTIC_KIND_OPTIONS.map((value) => ({
-                value,
-                label: t(`semantic.kinds.${value}`),
-              }))}
             />
           )}
           {!isList && !semanticMode && (
@@ -736,7 +725,7 @@ function MetaIndexPage() {
           )}
           {search.kind != null && (
             <BrowseFilterChip
-              color="cyan"
+              color="blue"
               label={`${t("search.imageSource")}: ${t(`semantic.kinds.${search.kind}`)}`}
               onRemove={() =>
                 void navigate({ search: (prev) => ({ ...prev, kind: undefined, page: 1 }) })
@@ -779,7 +768,7 @@ function MetaIndexPage() {
           })}
           {libraryIds.length > 0 && (
             <BrowseFilterGroup
-              color="lime"
+              color="teal"
               label={t("search.library")}
               preview={libraryNameById.get(libraryIds[0]) ?? "#" + libraryIds[0]}
               count={libraryIds.length}
@@ -788,7 +777,7 @@ function MetaIndexPage() {
               {libraryIds.map((id) => (
                 <BrowseFilterChip
                   key={id}
-                  color="lime"
+                  color="teal"
                   label={libraryNameById.get(id) ?? `#${id}`}
                   onRemove={() =>
                     setLibraryFilter(libraryIds.filter((selectedId) => selectedId !== id))
@@ -799,7 +788,7 @@ function MetaIndexPage() {
           )}
           {hasFiles !== null && (
             <BrowseFilterChip
-              color="green"
+              color="teal"
               label={`${t("search.hasFiles")}: ${hasFiles ? t("search.hasFilesYes") : t("search.hasFilesNo")}`}
               onRemove={() => setHasFilesFilter(null)}
             />
@@ -813,7 +802,7 @@ function MetaIndexPage() {
           )}
           {discarded !== null && (
             <BrowseFilterChip
-              color="orange"
+              color="yellow"
               label={t(discarded ? "search.discardedOnly" : "search.discardedExclude")}
               onRemove={() => setDiscardedFilter(null)}
             />
@@ -834,14 +823,14 @@ function MetaIndexPage() {
           )}
           {filePhase.mosaic != null && (
             <BrowseFilterChip
-              color="orange"
+              color="yellow"
               label={`${t("search.mosaic")}: ${t(`search.mosaics.${filePhase.mosaic}`)}`}
               onRemove={() => setFilePhaseFilter({ ...filePhase, mosaic: null })}
             />
           )}
           {filePhase.definition != null && (
             <BrowseFilterChip
-              color="indigo"
+              color="blue"
               label={`${t("search.definition")}: ${filePhase.definition}`}
               onRemove={() => setFilePhaseFilter({ ...filePhase, definition: null })}
             />
@@ -855,7 +844,7 @@ function MetaIndexPage() {
           )}
           {performerFlagActive && (
             <BrowseFilterChip
-              color="orange"
+              color="yellow"
               label={`${t("search.performerFlag")}: ${[
                 performerFlag.level === null
                   ? null
@@ -873,7 +862,7 @@ function MetaIndexPage() {
           )}
           {plotTranslation !== null && (
             <BrowseFilterChip
-              color="cyan"
+              color="blue"
               label={`${t("search.plotTranslation")}: ${t(`search.plotTranslations.${plotTranslation}`)}`}
               onRemove={() => setPlotTranslationFilter(null)}
             />

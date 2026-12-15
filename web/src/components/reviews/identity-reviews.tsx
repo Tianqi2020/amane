@@ -1,4 +1,4 @@
-import { Badge, Button, Checkbox, Group, Stack, Table, Text } from "@mantine/core";
+import { Badge, Button, Checkbox, Group, Stack, Table, Text, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ParseKeys } from "i18next";
@@ -403,37 +403,49 @@ function ReviewRow({
             <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
               {item.kind !== "duration" && (
                 <>
-                  <Button
-                    size="compact-xs"
-                    variant="light"
-                    disabled={busy}
-                    title={t("identity.actionHints.nfo")}
-                    onClick={() => onAction("nfo")}
-                  >
-                    {t("identity.actions.nfo")}
-                  </Button>
-                  <Button
-                    size="compact-xs"
-                    variant="light"
-                    disabled={busy}
-                    title={t("identity.actionHints.online")}
-                    onClick={() => onAction("online")}
-                  >
-                    {t("identity.actions.online")}
-                  </Button>
+                  <Tooltip label={t("identity.actionHints.nfo")}>
+                    <span style={{ display: "inline-flex" }}>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={busy}
+                        onClick={() => onAction("nfo")}
+                      >
+                        {t("identity.actions.nfo")}
+                      </Button>
+                    </span>
+                  </Tooltip>
+                  <Tooltip label={t("identity.actionHints.online")}>
+                    <span style={{ display: "inline-flex" }}>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={busy}
+                        onClick={() => onAction("online")}
+                      >
+                        {t("identity.actions.online")}
+                      </Button>
+                    </span>
+                  </Tooltip>
                 </>
               )}
-              <Button
-                size="compact-xs"
-                variant="light"
-                disabled={busy}
-                title={item.kind !== "duration" ? t("identity.actionHints.release") : undefined}
-                onClick={() => onAction("same")}
+              <Tooltip
+                label={t("identity.actionHints.release")}
+                disabled={item.kind === "duration"}
               >
-                {item.kind !== "duration"
-                  ? t("identity.actions.release")
-                  : t("identity.actions.same")}
-              </Button>
+                <span style={{ display: "inline-flex" }}>
+                  <Button
+                    size="compact-xs"
+                    variant="light"
+                    disabled={busy}
+                    onClick={() => onAction("same")}
+                  >
+                    {item.kind !== "duration"
+                      ? t("identity.actions.release")
+                      : t("identity.actions.same")}
+                  </Button>
+                </span>
+              </Tooltip>
               <Button
                 size="compact-xs"
                 variant="default"
@@ -466,34 +478,40 @@ function ReviewRow({
                 <RejudgeNote kind="identity" rowId={item.id} />
               )}
               {item.resolution === "confirmed" && item.kind === "nfo" && (
-                <Button
-                  size="compact-xs"
-                  variant="default"
-                  disabled={busy}
-                  title={t("identity.actionHints.rejudge")}
-                  onClick={async () => {
-                    const ok = await confirm({
-                      title: t("identity.rejudgeConfirm.title"),
-                      message: t("identity.rejudgeConfirm.message", { number: item.number }),
-                      confirmLabel: t("identity.actions.rejudge"),
-                      danger: false,
-                    });
-                    if (ok) onAction("rejudge");
-                  }}
-                >
-                  {t("identity.actions.rejudge")}
-                </Button>
+                <Tooltip label={t("identity.actionHints.rejudge")}>
+                  <span style={{ display: "inline-flex" }}>
+                    <Button
+                      size="compact-xs"
+                      variant="default"
+                      disabled={busy}
+                      onClick={async () => {
+                        const ok = await confirm({
+                          title: t("identity.rejudgeConfirm.title"),
+                          message: t("identity.rejudgeConfirm.message", { number: item.number }),
+                          confirmLabel: t("identity.actions.rejudge"),
+                          danger: false,
+                        });
+                        if (ok) onAction("rejudge");
+                      }}
+                    >
+                      {t("identity.actions.rejudge")}
+                    </Button>
+                  </span>
+                </Tooltip>
               )}
               {item.resolution === "online" && (
-                <Button
-                  size="compact-xs"
-                  variant="default"
-                  disabled={busy}
-                  title={t("identity.actionHints.undo")}
-                  onClick={() => onAction("undo")}
-                >
-                  {t("identity.actions.undo")}
-                </Button>
+                <Tooltip label={t("identity.actionHints.undo")}>
+                  <span style={{ display: "inline-flex" }}>
+                    <Button
+                      size="compact-xs"
+                      variant="default"
+                      disabled={busy}
+                      onClick={() => onAction("undo")}
+                    >
+                      {t("identity.actions.undo")}
+                    </Button>
+                  </span>
+                </Tooltip>
               )}
             </Stack>
           )
