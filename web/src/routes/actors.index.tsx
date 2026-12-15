@@ -362,6 +362,13 @@ function ActorsIndexPage() {
               onRemove={() => applyFilterPatch({ has_image: undefined })}
             />
           )}
+          {filters.include_filmless && (
+            <BrowseFilterChip
+              color="gray"
+              label={t("actors.filterIncludeFilmless")}
+              onRemove={() => applyFilterPatch({ include_filmless: undefined })}
+            />
+          )}
           {filters.overview_translation != null && (
             <BrowseFilterChip
               color={filters.overview_translation === "failed" ? "red" : "grape"}
