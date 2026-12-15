@@ -1,14 +1,4 @@
-import {
-  Button,
-  Checkbox,
-  Drawer,
-  Group,
-  SegmentedControl,
-  Stack,
-  Switch,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Button, Checkbox, Drawer, Group, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import {
@@ -58,6 +48,7 @@ import { feedDateBucket, feedDateBucketKey, feedDateBucketLabel } from "@/lib/fe
 import { useUIStore } from "@/stores/ui";
 import { FeedArticle } from "./feed-article";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { EnumToggle } from "@/components/common/enum-toggle";
 
 type DateGroup = { key: string; label: string; items: DedupedFeedItem[] };
 
@@ -666,21 +657,17 @@ export function FeedReader({
   // 筛选控件只在窄屏的面板与宽屏的标题行之间渲染一处: 两处都渲染会让同一个输入框在 DOM 里存在两个.
   const filters = (
     <>
-      <SegmentedControl
+      <EnumToggle
+        options={FEED_ITEM_STATES}
         value={state}
         onChange={changeState}
-        data={FEED_ITEM_STATES.map((value) => ({
-          value,
-          label: t(`historyStates.${value}`),
-        }))}
+        getLabel={(value) => t(`historyStates.${value}`)}
       />
-      <SegmentedControl
+      <EnumToggle
+        options={FEED_ITEM_READ_STATES}
         value={read}
         onChange={changeRead}
-        data={FEED_ITEM_READ_STATES.map((value) => ({
-          value,
-          label: t(`historyReadStates.${value}`),
-        }))}
+        getLabel={(value) => t(`historyReadStates.${value}`)}
       />
       <TextInput
         value={searchInput}

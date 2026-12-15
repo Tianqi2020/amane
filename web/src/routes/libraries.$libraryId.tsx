@@ -3,7 +3,6 @@ import {
   Badge,
   Collapse,
   Group,
-  SegmentedControl,
   Select,
   Skeleton,
   Stack,
@@ -44,6 +43,9 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { isOneOf } from "@/lib/exhaustive";
 import { MEDIA_FILE_STATUSES, MEDIA_SORT_FIELDS, SORT_ORDERS } from "@/lib/exhaustive-maps";
 import { useUIStore } from "@/stores/ui";
+import { EnumToggle } from "@/components/common/enum-toggle";
+
+const STATUS_FILTER_VALUES = ["", ...MEDIA_FILE_STATUSES] as const;
 
 const libraryDetailSearchSchema = z.object({
   q: z.string().optional(),
@@ -297,11 +299,11 @@ function LibraryDetailPage() {
                 comboboxProps={{ withinPortal: !narrow }}
               />
             ) : (
-              <SegmentedControl
-                size="sm"
+              <EnumToggle
+                options={STATUS_FILTER_VALUES}
                 value={search.status ?? ""}
                 onChange={setStatusFilter}
-                data={statusOptions}
+                getLabel={(v) => (v === "" ? t("filters.all") : t(`filters.${v}`))}
               />
             )}
           </Collapse>
