@@ -36,8 +36,6 @@ class PostBatchDedup:
     def __init__(self, repo: Repository, get_hot: Callable[[], HotSettings]) -> None:
         self._repo = repo
         self._get_hot = get_hot
-        self._deferred: set[int] = set()
-        """条件满足但全局还有刮削在跑的分组: 下一次任何分组通知 (那些刮削结束时会来) 再试, 保证最终触发."""
 
     def wanted(self) -> list[tuple[TaskType, dict[str, object]]]:
         return [
@@ -52,16 +50,21 @@ class PostBatchDedup:
             (TaskType.ACTOR_DUP_MERGE, ActorDupMergePayload(dry_run=False).model_dump(mode="json")),
         ]
 
+    async def resume(self) -> None:
+        """启动时扫一遍带「待查重」标记的分组, 补触发 (等价于不带新分组的一次通知)."""
+        try:
+            await self.on_groups([])
+        except Exception:
+            logger.warning("post-batch dedup resume failed", exc_info=True)
+
     async def on_groups(self, group_ids: Sequence[int]) -> None:
         if not self._get_hot().facet_dedup.auto_after_batch:
-            self._deferred.clear()
             return
         held = self._get_hot().worker.held_types
-        for group_id in dict.fromkeys([*self._deferred, *group_ids]):
-            self._deferred.discard(group_id)
+        # 推迟的分组 (条件满足但全局还有刮削在跑) 的「待查重」标记写在库里: 下一次任何分组通知 (那些刮削结束时会来) 或启动时再试,
+        # 重启 / 重建 worker 都不丢, 保证最终触发 (PR 226 遗留).
+        for group_id in dict.fromkeys([*await self._repo.pending_post_dedup_groups(), *group_ids]):
             outcome = await self._repo.queue_post_batch_dedup(group_id, MIN_BATCH_TASKS, self.wanted(), held)
-            if outcome.deferred:
-                self._deferred.add(group_id)
             if outcome.created:
                 logger.info("post-batch dedup queued", group_id=group_id, task_ids=[t.id for t in outcome.created])
 

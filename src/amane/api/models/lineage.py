@@ -161,7 +161,7 @@ class SiteGapItem(BaseModel):
     reason: str | None
     """快照 ``_stale.reason`` (失败原因, 如 ``login_required``)."""
     tried_at: str | None
-    source: Literal["raw", "lineage"]
+    source: Literal["raw", "lineage", "rescue"]
     """判定依据: 库里的快照状态 / 第二层逐站结论."""
 
 

@@ -42,11 +42,22 @@ def is_actor_scraped(raw: Mapping[str, object] | None) -> bool:
     return any(site != SiteName.SOUGOUWIKI for site in raw or {})
 
 
+async def alias_is_shared(repo: Repository, name: str) -> bool:
+    """``name`` 靠别名 (不是展示名) 命中 >=2 个不同演员实体: 多人共用的短名, 单独不能证明是同一人.
+
+    (fork) 重审、艺名合并与「不可信来源回撤」(``handlers/actor_withdraw.py``) 共用这一个口径."""
+    key = match_key(name)
+    via_alias = [a for a in await repo.find_actors_like_name(name) if a.name != name and match_key(a.name) != key]
+    return len({a.id for a in via_alias}) >= 2
+
+
 @dataclass
 class StageNameOutcome:
     renamed: int = 0
     merged: int = 0
     pending: int = 0
+    shared_alias_skipped: int = 0
+    """页面标题里的艺名只靠多人共用的别名连到另一个演员 (没有全名互列也没有佐证作品), 现行规则不提出待审的对数."""
     actor_id: int | None = None
     """处理之后这个人对应的演员 id: 被并进别的演员时是那个演员的 id, 演员不存在时为 ``None``."""
 
@@ -153,6 +164,14 @@ class StageNameUpdater:
                         await self._queue_sync(merged.change)
                 elif await self._link_is_sound(other, meta, evidence):  # (fork) 多人共用的短别名单独不算身份连接
                     await self._add_pending(outcome, [final, other.name])
+                else:
+                    outcome.shared_alias_skipped += 1
+                    logger.debug(
+                        "stage name pair skipped: only linked by a shared alias",
+                        actor_id=actor_id,
+                        other=other.name,
+                        evidence=evidence,
+                    )
         logger.info(
             "actor stage name applied",
             actor_id=actor_id,
@@ -160,6 +179,7 @@ class StageNameUpdater:
             renamed=outcome.renamed,
             merged=outcome.merged,
             pending=outcome.pending,
+            shared_alias_skipped=outcome.shared_alias_skipped,
         )
         return outcome
 
@@ -218,12 +238,7 @@ class StageNameUpdater:
             await self._repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
 
     async def _alias_is_shared(self, name: str) -> bool:
-        """``name`` 靠别名 (不是展示名) 命中 >=2 个不同演员实体: 多人共用的短名, 单独不能证明是同一人."""
-        key = match_key(name)
-        via_alias = [
-            a for a in await self._repo.find_actors_like_name(name) if a.name != name and match_key(a.name) != key
-        ]
-        return len({a.id for a in via_alias}) >= 2
+        return await alias_is_shared(self._repo, name)
 
     async def _link_is_sound(self, other: Actor, meta: ActorMetadata, evidence: int) -> bool:
         """页面标题与 ``other`` 之间有可靠的身份连接 (生成待审与重审共用同一口径).

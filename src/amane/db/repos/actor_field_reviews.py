@@ -6,8 +6,9 @@ from dataclasses import dataclass, field
 
 from sqlmodel import col, select
 
-from ...enums import ActorField
+from ...enums import ActorField, ActorGender
 from ...utils.name_key import match_key
+from ..actor_overview import source_hash
 from ..actor_person import locked_fields_of
 from ..models import (
     Actor,
@@ -17,6 +18,7 @@ from ..models import (
     ActorFieldReviewKind,
     ActorFieldReviewStatus,
     ActorIdentityRecord,
+    ActorOverviewTranslation,
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
@@ -52,10 +54,22 @@ class ActorCorrectionDraft:
     reason: str
     evidence: dict[str, object]
     new_source: str | None = None
+    sync_source: bool = False
+    """(fork) 为真时 ``field_sources`` 也跟着改: 有 ``new_source`` 就指向它, 没有就删掉该字段的来源记录 (回撤不可信站点用)."""
 
 
 SCALAR_CORRECTION_FIELDS = frozenset({"birthday", "height", "bust", "waist", "hip"})
 """``actor_corrections`` 能回退的演员标量字段."""
+
+CORRECTION_FIELDS = SCALAR_CORRECTION_FIELDS | frozenset({"cup", "birthplace", "overview", "tagline", "gender"})
+"""(fork) 回撤不可信站点 (``aggregate/actor_withdraw.py``) 另能回退的字段; 性别按枚举写回."""
+
+
+def _coerce_correction_value(target: str, value: object) -> object:
+    """``gender`` 的 JSON 值还原成枚举, 其它原样."""
+    if target == "gender" and isinstance(value, str):
+        return ActorGender(value.lower())
+    return value
 
 
 @dataclass
@@ -209,15 +223,18 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                         )
                     )
                     await session.delete(row)
-                elif draft.kind == "field" and draft.target in SCALAR_CORRECTION_FIELDS:
+                elif draft.kind == "field" and draft.target in CORRECTION_FIELDS:
                     if ActorField(draft.target) in locked:
                         result.skipped.append(f"{label} 字段已锁")
                         continue
                     current = getattr(actor, draft.target)
-                    if current == draft.new_value:
+                    sources = dict(actor.field_sources or {})
+                    new_value = _coerce_correction_value(draft.target, draft.new_value)
+                    if current == new_value and not (
+                        draft.sync_source and sources.get(draft.target) != draft.new_source
+                    ):  # (fork) 值已是目标值, 来源也对
                         result.skipped.append(f"{label} 已是目标值")
                         continue
-                    sources = dict(actor.field_sources or {})
                     session.add(
                         ActorCorrection(
                             batch_id=batch_id,
@@ -231,9 +248,16 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                             applied_by=applied_by,
                         )
                     )
-                    setattr(actor, draft.target, draft.new_value)
+                    if draft.target == "overview" and draft.sync_source and isinstance(current, str):
+                        # (fork) 撤回简介: 对应原文的译文一并清掉 (译文按原文哈希存, 留着会在撤回后仍被当成这位演员的内容)
+                        stale = await session.get(ActorOverviewTranslation, (draft.actor_id, source_hash(current)))
+                        if stale is not None:
+                            await session.delete(stale)
+                    setattr(actor, draft.target, new_value)
                     if draft.new_source:
                         sources[draft.target] = draft.new_source
+                    elif draft.sync_source:  # (fork)
+                        sources.pop(draft.target, None)
                     actor.field_sources = sources
                     actor.updated_at = _utcnow()
                     session.add(actor)
@@ -244,18 +268,23 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
         return result
 
-    async def revert_actor_corrections(self, batch_id: str) -> ActorCorrectionResult:
-        """按批次还原 (后做的先还原). 字段当前值不再是当时写入的值、别名名字已被占用的项跳过并报告, 不覆盖之后的改动."""
+    async def revert_actor_corrections(
+        self, batch_id: str, *, only_ids: Collection[int] | None = None
+    ) -> ActorCorrectionResult:
+        """按批次还原 (后做的先还原). 字段当前值不再是当时写入的值、别名名字已被占用的项跳过并报告, 不覆盖之后的改动.
+
+        ``only_ids`` (fork): 只还原这批里这些纠正行 (按站还原用)."""
         result = ActorCorrectionResult()
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            rows = (
-                await session.exec(
-                    select(ActorCorrection)
-                    .where(col(ActorCorrection.batch_id) == batch_id, col(ActorCorrection.reverted_at).is_(None))
-                    .order_by(col(ActorCorrection.id).desc())
-                )
-            ).all()
+            stmt = (
+                select(ActorCorrection)
+                .where(col(ActorCorrection.batch_id) == batch_id, col(ActorCorrection.reverted_at).is_(None))
+                .order_by(col(ActorCorrection.id).desc())
+            )
+            if only_ids is not None:
+                stmt = stmt.where(col(ActorCorrection.id).in_(list(only_ids)))
+            rows = (await session.exec(stmt)).all()
             for row in rows:
                 label = f"{row.actor_id}:{row.kind}:{row.target}"
                 actor = await session.get(Actor, row.actor_id)
@@ -285,12 +314,12 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                             actor_id=row.actor_id, name=name, position=row.old_position or 0, match_key=match_key(name)
                         )
                     )
-                elif row.kind == "field" and row.target in SCALAR_CORRECTION_FIELDS and isinstance(row.old_value, dict):
-                    if getattr(actor, row.target) != row.new_value:
+                elif row.kind == "field" and row.target in CORRECTION_FIELDS and isinstance(row.old_value, dict):
+                    if getattr(actor, row.target) != _coerce_correction_value(row.target, row.new_value):
                         result.skipped.append(f"{label} 当前值已不是当时写入的值")
                         continue
                     old = row.old_value
-                    setattr(actor, row.target, old.get("value"))
+                    setattr(actor, row.target, _coerce_correction_value(row.target, old.get("value")))
                     sources = dict(actor.field_sources or {})
                     if old.get("source"):
                         sources[row.target] = old["source"]

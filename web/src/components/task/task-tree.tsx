@@ -1,5 +1,5 @@
 import { Badge, Button, Code, Group, Loader, Progress, Text, Tooltip } from "@mantine/core";
-import { IconChevronRight, IconLanguageOff } from "@tabler/icons-react";
+import { IconChevronRight, IconLanguageOff, IconPlugConnectedX } from "@tabler/icons-react";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -255,6 +255,18 @@ function TaskTreeNode({
                   leftSection={<IconLanguageOff size={10} />}
                 >
                   {t("translationFailed.badge")}
+                </Badge>
+              </Tooltip>
+            ) : null}
+            {task.rescue_failed ? (
+              <Tooltip label={t("rescueFailed.badgeTooltip")}>
+                <Badge
+                  size="xs"
+                  variant="filled"
+                  color="yellow"
+                  leftSection={<IconPlugConnectedX size={10} />}
+                >
+                  {t("rescueFailed.badge")}
                 </Badge>
               </Tooltip>
             ) : null}

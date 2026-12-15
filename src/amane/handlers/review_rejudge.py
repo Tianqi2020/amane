@@ -13,7 +13,12 @@ import structlog
 
 from ..observability.recorder import get_task_id
 from ..reviews.rejudge.protocol import RejudgeContext, RejudgeScope
-from .models import ReviewRejudgePayload, ReviewRejudgeResult
+from .models import (
+    RejudgePreviewSnapshot,
+    RejudgeSamplePayload,
+    ReviewRejudgePayload,
+    ReviewRejudgeResult,
+)
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
@@ -42,12 +47,39 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
         rejudger = build_rejudger(payload.kind, self._repo, hot)
         if rejudger is None:
             return TaskResult(False, error=f"类别 {payload.kind.value} 暂不支持重审")
+        scope = RejudgeScope(ids=payload.ids, metadata_ids=payload.metadata_ids)
+        if payload.dry_run:  # (fork) 待审行很多时预估也放在任务里做 (只读)
+            await self.report_progress(0, 1, "estimating")
+            done = await service.preview(rejudger, scope, all_samples=payload.all_samples)
+            await self.report_progress(1, 1, "done")
+            return TaskResult(
+                True,
+                result=ReviewRejudgeResult(
+                    kind=payload.kind,
+                    task_id=get_task_id(),
+                    preview=RejudgePreviewSnapshot(
+                        kind=done.kind,
+                        total=done.total,
+                        counts=done.counts,
+                        samples={
+                            outcome: [
+                                RejudgeSamplePayload(id=s.row_id, subject=s.subject, reason=s.reason, detail=s.detail)
+                                for s in rows
+                            ]
+                            for outcome, rows in done.samples.items()
+                        },
+                        reasons=done.reasons,
+                        rescrape_films=done.rescrape_films,
+                        token=done.token,
+                    ),
+                ),
+            )
         ctx = RejudgeContext(repo=self._repo, hot=hot, task_id=get_task_id(), sync_nfo=payload.sync_nfo)
         try:
             ran = await service.run(
                 rejudger,
                 ctx,
-                RejudgeScope(ids=payload.ids, metadata_ids=payload.metadata_ids),
+                scope,
                 rescrape_needed=payload.rescrape_needed,
                 on_progress=self.report_progress,
                 expect_token=payload.token,
@@ -70,6 +102,8 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
                 counts=ran.counts,
                 applied=ran.applied,
                 skipped_changed=ran.skipped_changed,
+                skipped_groups=ran.skipped_groups,
+                task_id=get_task_id(),
                 follow_up_task_ids=ran.follow_up_task_ids,
                 log_ids=ran.log_ids[:2000],
             ),
