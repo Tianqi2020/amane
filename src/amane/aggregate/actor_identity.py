@@ -30,7 +30,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from fractions import Fraction
-from typing import cast
+from typing import NamedTuple, cast
 
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -352,7 +352,7 @@ def resolve_site_results(
     但只有同一个站 (同组) 记录过的别名不算: 那是上次错配时从这个页面并进来的; 站点记录过的别名还要记录它的站里有锚,
     几个错配的站一起记录的不算. 锚: 本次在场、作品核对通过或页面主名就是展示名, **且本次页面仍列着这个别名**
     (上次错配、这次换成正确页面的站不能替旧别名作证); 本次不在场的记录站, 在 ``prior_anchors`` 里才算
-    (调用方给: 上次存下的快照已采用、主名就是展示名的站). 只靠上次作品核对通过的不在场站不算, 它的别名等它再出现时才可信.
+    (调用方用 ``prior_anchor_sites`` 按上次的判定记录给).
     ``blind_sites`` 是演员性别未知时被放行查询的站 (没有性别证据): 它们没有作品佐证 (``NONE``) 就整条不用 (``UNCHECKED``),
     作品核对通过的站同时给出 ``female_evidence``.
     ``refs`` 可按站点各给一份 (各站页面上的「别人」不同, 共演影片的排除不同); 缺的站按没有影片处理.
@@ -379,7 +379,8 @@ def resolve_site_results(
             res.female_evidence = site
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
     known = {identity_key(n): origin for n, origin in (known_names or {}).items() if identity_key(n)}
-    # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过, 或页面主名就是展示名) 才作数:
+    # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过或页面主名就是展示名, 且本次页面仍列着这个别名;
+    # 不在场的站看 prior_anchors) 才作数:
     # 几个错配的站一起把别人的名字并进别名后, 不能再拿这个别名互相作证 (Q181). 没有站点记录过的 (手工、旧 NFO) 照旧.
     anchors = {
         site
@@ -494,17 +495,37 @@ def _main_name_isolated(
     return not any(key in _identity_keys(other) for s, other in results.items() if source_group(s) != group)
 
 
-def prior_anchor_sites(stored: Mapping[str, ActorMetadata], display_name: str) -> frozenset[str]:
-    """上次存下的快照里能当锚的站 (本次不在场时用, 见 ``resolve_site_results`` 的 ``prior_anchors``):
-    上次采用了 (没标 ``identity_unchecked``)、页面主名就是展示名."""
+class PriorVerdict(NamedTuple):
+    """某站上一次的身份判定 (``actor_identity_records`` 的一行): 状态、证据、被判定快照的取得时间."""
+
+    status: str
+    evidence: str
+    snapshot_fetched_at: str | None
+
+
+def prior_anchor_sites(
+    stored: Mapping[str, ActorMetadata], display_name: str, verdicts: Mapping[str, PriorVerdict]
+) -> frozenset[str]:
+    """存着的快照里能当锚的站 (本次不在场时用, 见 ``resolve_site_results`` 的 ``prior_anchors``).
+
+    要有这份快照的判定记录 (取得时间对得上), 判定为采用 (同名异人的 ``foreign``、未采用的 ``held`` 都不算),
+    且作品核对通过或页面主名就是展示名; 快照带 ``_stale`` (这次没取到) 不影响.
+    """
     key = identity_key(display_name) if display_name else ""
-    if not key:
-        return frozenset()
-    return frozenset(
-        site
-        for site, meta in stored.items()
-        if not meta.identity_unchecked and meta.name and identity_key(meta.name) == key
-    )
+    out: set[str] = set()
+    for site, meta in stored.items():
+        verdict = verdicts.get(site)
+        if (
+            verdict is None
+            or verdict.status != SiteStatus.ACCEPTED.value
+            or verdict.snapshot_fetched_at != meta.fetched_at
+            or meta.identity_unchecked
+        ):
+            continue
+        named = bool(key and meta.name and identity_key(meta.name) == key)
+        if verdict.evidence == Evidence.CONFIRMED.value or named:
+            out.add(site)
+    return frozenset(out)
 
 
 def known_name_origins(aliases: Iterable[str], stored: Mapping[str, ActorMetadata]) -> dict[str, frozenset[str]]:
