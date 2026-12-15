@@ -173,6 +173,7 @@ async def test_costar_gap_does_not_trigger_an_on_demand_site() -> None:
         rescue_fields={**FIELDS, "avwiki": frozenset({MetadataField.PLOT, MetadataField.ACTORS})},
         on_demand_sites=frozenset({DB}),
         costar_supplement=True,
+        costar_narrow=False,  # 旧行为: DMM 一个站点组撑着名单就算缺口 (收窄见 test_costar_gate)
     )
     assert db.fetch_calls == []
     assert result.skip_reasons[DB] == ON_DEMAND_NOT_TRIGGERED

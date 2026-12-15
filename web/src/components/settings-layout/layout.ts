@@ -83,6 +83,7 @@ export const SETTINGS_LAYOUT = [
               "preferred_fields",
               "rescue_routes",
               "costar_supplement",
+              "costar_gap_narrow",
               "field_priority",
               "field_blacklist",
               "field_language",

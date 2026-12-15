@@ -133,6 +133,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_scrape_rescue.py::test_rescue_still_runs_after_the_user_saved_content_routes",
         "tests/handlers/test_scrape_rescue.py::test_rescue_list_is_rescue_routes_then_route_members_without_duplicates",
     ),
+    "scraping.costar_gap_narrow": (
+        "tests/aggregate/test_costar_gate.py::TestEngine::test_settled_official_list_does_not_trigger_the_third_phase",
+        "tests/aggregate/test_costar_gate.py::TestEngine::test_only_full_cast_sites_are_asked_for_the_costar_gap",
+    ),
     "scraping.costar_supplement": (
         "tests/aggregate/test_costar_supplement.py::TestEngine::test_setting_off_leaves_the_list_alone",
         "tests/aggregate/test_costar_supplement.py::TestEngine::test_two_groups_add_the_missing_costar",

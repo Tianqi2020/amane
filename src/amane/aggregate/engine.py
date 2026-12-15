@@ -67,6 +67,15 @@ from .actor_merge import (
     merge_actor_lists,
     site_group,
 )
+from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
+    COMPLETE_CAST_SITES,
+    COSTAR_AGREED,
+    COSTAR_ASKED_AT_ONCE,
+    NOT_FULL_CAST,
+    batches,
+    official_cast_settled,
+    two_lists_agree,
+)
 from .disagreement import find_field_disagreements
 from .identity import (
     AUTHORITATIVE_SITES,
@@ -315,6 +324,7 @@ async def aggregate(
     witness: FileWitness | None = None,
     on_demand_sites: Collection[SourceName] = (),
     on_demand_late_sites: Collection[SourceName] = (),  # (fork) 第三段第二轮的按需站
+    costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -347,6 +357,7 @@ async def aggregate(
         witness=witness,
         on_demand_sites=on_demand_sites,
         on_demand_late_sites=on_demand_late_sites,
+        costar_narrow=costar_narrow,  # (fork)
     )
 
     if not state.fetched:
@@ -621,6 +632,8 @@ class ExecutionState:
     """第三段补上的字段 → 给出被采用值的兜底来源键."""
     costar_supplement: bool = True
     """名单不空时是否也请第三段核实并补充漏掉的共演 (``scraping.costar_supplement``); 关闭时不为共演请求兜底站."""
+    costar_narrow: bool = True
+    """(fork) 共演缺口触发的第三段少走一次 (``scraping.costar_gap_narrow``, 见 ``costar_gate``)."""
     costar_record: bool = True
     """前两段只有单个站点组列了的共演是否记成待审 (``state.costars``). 与 ``costar_supplement`` 分开: 设置关闭时也记 (不请求兜底站),
     只有演员字段被用户锁定时才不记, 不让多出来的人无声消失 (Q178)."""
@@ -671,12 +684,14 @@ async def execute_graph(
     witness: FileWitness | None = None,
     on_demand_sites: Collection[SourceName] = (),
     on_demand_late_sites: Collection[SourceName] = (),  # (fork) 第三段第二轮的按需站
+    costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
     state = ExecutionState(
         number=query.number,
         costar_supplement=costar_supplement,
+        costar_narrow=costar_narrow,  # (fork)
         costar_record=costar_record,
         suppressed_costars=tuple(suppressed_costars),
         approved_costars=tuple(approved_costars),
@@ -2338,6 +2353,13 @@ async def _collect_rescue(
                 node.site, node.cache_key, RescueStatus.SKIPPED, "costar_archive"
             )
             continue
+        if only_costar and state.costar_narrow and node.site not in COMPLETE_CAST_SITES and node.site not in on_demand:
+            # (fork) 只因共演缺口触发时, 给不出完整演员表的站不请求 (``costar_gate``)
+            state.fetched[node.cache_key] = None
+            state.rescue_reports[node.cache_key] = RescueSiteReport(
+                node.site, node.cache_key, RescueStatus.SKIPPED, NOT_FULL_CAST
+            )
+            continue
         # 按需站只看自己的触发条件 (不借共演缺口的光); 只因身份存疑才请求时 (没有要补的字段) 取回结果只用来核对身份、留作佐证.
         is_on_demand = node.site in on_demand
         stale_wanted = node.site in stale_sites
@@ -2556,7 +2578,18 @@ async def _collect_rescue(
 
     early = [node for node in asked if node.site not in late_sites]
     late = [node for node in asked if node.site in late_sites]
-    if early:
+    if early and only_costar and state.costar_narrow:
+        # (fork) 只因共演缺口触发: 每两个站一批, 两个独立站点组给出一致名单就不再问后面的站 (``costar_gate``)
+        for index, batch in enumerate(batches(early)):
+            await _run_round(batch, partial if index == 0 else copy.deepcopy(state.result))
+            if _agreed(graph, state):
+                for node in early[(index + 1) * COSTAR_ASKED_AT_ONCE :]:
+                    state.fetched[node.cache_key] = None
+                    state.rescue_reports[node.cache_key] = RescueSiteReport(
+                        node.site, node.cache_key, RescueStatus.SKIPPED, COSTAR_AGREED
+                    )
+                break
+    elif early:
         await _run_round(early, partial)
     if not late:
         return
@@ -2576,6 +2609,12 @@ async def _collect_rescue(
         run_late.append(node)
     if run_late:
         await _run_round(run_late, copy.deepcopy(state.result))
+
+
+def _agreed(graph: FetchGraph, state: ExecutionState) -> bool:
+    """(fork) 已请求的兜底站里, 两个独立站点组给出了一致的非男名单 (``costar_gate.two_lists_agree``)."""
+    lists = [(c.key, list(c.data.actors)) for c in state.rescue_candidates if c.node.site in COMPLETE_CAST_SITES]
+    return two_lists_agree(lists, state.result.actors, state.actor_identity)
 
 
 def _retain_on_demand(state: ExecutionState, key: SourceKey, is_on_demand: bool) -> bool:
@@ -2696,6 +2735,8 @@ def _costar_gap(graph: FetchGraph, state: ExecutionState) -> bool:
     """名单可能漏人, 值得请第三段核实: 前两段有来源列了不在最终名单里的非男共演 (``find_extra_costars``),
     或名单只有一个独立来源 (站点组, 旧 NFO 不算) 撑着 (``ACTOR_MIN_INDEPENDENT_SOURCES`` 个都不到, 没有第二个来源能对出漏的人)."""
     front = _front_sources(graph, state)
+    if state.costar_narrow and official_cast_settled(front, state.result.actors, state.actor_identity):  # (fork)
+        return False
     groups = {site_group(key) for key, _ in front if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES}
     if len(groups) < ACTOR_MIN_INDEPENDENT_SOURCES:
         return True

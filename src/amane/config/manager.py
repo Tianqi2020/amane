@@ -903,6 +903,15 @@ class ScrapingConfig(SettingsModel):
     )
     """名单不空时补充漏掉的共演 (``aggregate/rescue.py::judge_costar``): 名单为空时仍按兜底第三段的老规则补. 关闭后只补空名单, 不请求兜底站核实共演 (单站列的共演仍记待审)."""
 
+    costar_gap_narrow: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "只因「演员名单可能漏人」(共演缺口) 请求兜底来源时少走一次: 官方来源 (DMM、片商官网) 的名单与当前名单人数一致就不触发; "
+            "触发后只问能给完整演员表的来源 (sougouwiki_film、avbase、avwiki、minnano_film 等), 按路由顺序每两个一批, "
+            "两个独立来源名单一致就不再问后面的. 关闭后回到旧行为 (有缺口就请求全部能补演员的兜底来源)"
+        ),
+    )
+
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
         json_schema_extra=kv(

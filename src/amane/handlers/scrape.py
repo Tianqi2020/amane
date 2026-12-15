@@ -647,6 +647,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_fields=rescue_fields,
                 load_actor_identity=self._load_actor_identity,
                 costar_supplement=costar_on and costar_request,
+                costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
                 costar_record=costar_on,
                 suppressed_costars=suppressed_costars,
                 approved_costars=approved_costars,
