@@ -1,6 +1,6 @@
 """JavLibrary 站点读写: ``SyncGateway`` 协议与基于爬虫请求栈的实现.
 
-读取走 ``HttpClient.get_html`` (需要时经 solver 渲染); 写入走 ``HttpClient.post_form_via_solver`` (站点前有 Cloudflare,
+读取走 ``HttpClient.get_html`` (需要时经 solver 渲染); 写入走 ``HttpClient.post_form_via_solver`` (带登录 cookie 时复用 solver 的 Cloudflare clearance 直连, solver 自己不转发 cookie; 站点前有 Cloudflare,
 直连 POST 是 403). 每个请求前过一遍站点总闸 (账号停用 / 登录熔断 / 请求预算), 与刮削共用同一份预算.
 异常只有两种: ``SyncStopped`` (整体停) 与 ``ItemFailed`` (这部失败); 日志与异常里不含 cookie 与页面原文.
 """
@@ -64,19 +64,38 @@ _STOP_BY_REASON: dict[FailureReason, StopReason] = {
 }
 
 
-_PRE_BODY = re.compile(r"<pre[^>]*>(.*?)</pre>", re.IGNORECASE | re.DOTALL)
+_TAG = re.compile(r"<[^>]*>")
+
+#: 写接口 ``ERROR`` 值的可读说明 (只写进日志, 不进账本). 影片页脚本 (12-15 解包) 对收藏写接口只分 ``ERROR > 0`` 成功与其余出错
+#: (统一弹「出错」提示, 提示文字在站点语言文件里, 本机取不到); 脚本里 -2 只在别的写接口 (评分 / 收藏人物等) 有单独提示.
+#: -1 与登录态的关系未被脚本证实: 12-15 实测它出现在写请求没带上登录 cookie 时 (现已改为经 clearance 直连带登录态发送, 见 ``SolverBackend.post_form``), 因此作为「疑似未登录」说明.
+_WRITE_ERROR_TEXT: dict[int, str] = {
+    -1: "站点拒绝 (ERROR -1): 疑似请求没带登录态",
+    -2: "站点拒绝 (ERROR -2): 脚本里是单独的一类错误提示, 含义未核实",
+}
+
+
+def describe_write_error(code: float) -> str:
+    return _WRITE_ERROR_TEXT.get(int(code), f"站点拒绝 (ERROR {int(code)}): 脚本只分成功与出错, 含义未核实")
+
+
+def _json_text(body: str) -> str | None:
+    """应答正文里的 JSON 对象文本: 正文本身就是 ``{...}``, 或浏览器把 JSON 渲染成 ``<html>…<pre>{...}</pre>…</html>`` /
+    ``<html><head></head><body>{...}</body></html>`` 这类外壳 (剥掉标签、还原 HTML 实体后, 整体仍须是一个对象)."""
+    text = body.strip()
+    if text.startswith("{"):
+        return text
+    stripped = html.unescape(_TAG.sub("", text)).strip()
+    return stripped if stripped.startswith("{") else None
 
 
 def write_error_code(body: str) -> float | None:
     """写接口应答里的 ``ERROR`` 值 (按站点脚本 ``ERROR > 0`` 的口径转成数: 数字或数字字符串); 不是这种应答时 None.
 
-    写请求经过盾服务 (浏览器) 发出, JSON 接口的应答可能被渲染成 ``<html>…<pre>{"ERROR":1}</pre>…</html>``: 先剥掉 ``<pre>`` 外壳."""
-    text = body.strip()
-    if not text.startswith("{"):
-        match = _PRE_BODY.search(text)
-        if match is None:
-            return None
-        text = html.unescape(match.group(1)).strip()
+    写请求经过盾服务 / 浏览器栈发出, JSON 接口的应答可能被渲染成带 HTML 外壳的页面, 见 ``_json_text``."""
+    text = _json_text(body)
+    if text is None:
+        return None
     try:
         data = json.loads(text)
     except ValueError:
@@ -184,6 +203,7 @@ class HttpGateway:
         if not write_succeeded(result.status, result.body):
             code = write_error_code(result.body) if 200 <= result.status < 300 else None
             if code is not None:
-                # 站点收到了请求、按业务拒绝 (脚本里 ERROR 为 -2 等): 不是 HTTP 失败.
+                # 站点收到了请求、按业务拒绝: 不是 HTTP 失败.
+                logger.warning("javlibrary write rejected", reason=describe_write_error(code))
                 raise ItemFailed(f"site_error_{int(code)}")
             raise ItemFailed(f"http_{result.status}")
