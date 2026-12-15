@@ -564,3 +564,18 @@ class TestReviewFixes:
         assert not await resource_store.known_offloaded(IMG)  # 图片不当「已知本机无文件」
         assert await resource_store.acquire(IMG, _wc(client)) is not None
         assert len(client.downloads) == 2
+
+
+class TestUpstreamPlaceholderMemory:
+    @pytest.mark.asyncio
+    async def test_placeholder_download_is_remembered(self, resource_store: ResourceStore) -> None:
+        """Q201: 下载终址是占位图时记下这个网址, 界面代理据此直接回「没有图」; 正常下载的不记."""
+        url = "https://pics.dmm.co.jp/digital/video/x/x-1.jpg"
+        client = _Client(_png())
+        client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
+        assert await resource_store.acquire(url, _wc(client)) is None
+        assert resource_store.is_upstream_placeholder(url)
+
+        ok = "https://pics.dmm.co.jp/digital/video/x/x-2.jpg"
+        assert await resource_store.acquire(ok, _wc(_Client(_png("blue")))) is not None
+        assert not resource_store.is_upstream_placeholder(ok)
