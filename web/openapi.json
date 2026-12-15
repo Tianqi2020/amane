@@ -13053,6 +13053,51 @@
           }
         }
       }
+    },
+    "/api/series-catalogs/images/{number}/{name}": {
+      "get": {
+        "tags": [
+          "series-catalogs"
+        ],
+        "summary": "Get Series Work Image",
+        "description": "缓存到本地的作品封面 / 剧照; 只直出该作品 ``info.json`` 列着的文件.",
+        "operationId": "get_series_work_image",
+        "parameters": [
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Number"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -16724,6 +16769,7 @@
           "semantic_models",
           "sr_tools",
           "sr_posters",
+          "series_catalog_cache",
           "gfriends_index",
           "agent_sessions",
           "plugins",
@@ -37263,6 +37309,33 @@
             ],
             "title": "Cover Url"
           },
+          "image_status": {
+            "type": "string",
+            "enum": [
+              "cached",
+              "not_found",
+              "pending"
+            ],
+            "title": "Image Status"
+          },
+          "cover_local": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Local"
+          },
+          "still_urls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Still Urls"
+          },
           "first_seen_at": {
             "type": "string",
             "format": "date-time",
@@ -37279,6 +37352,9 @@
           "title",
           "release",
           "cover_url",
+          "image_status",
+          "cover_local",
+          "still_urls",
           "first_seen_at"
         ],
         "title": "SeriesAlertItem",
@@ -37849,6 +37925,16 @@
           "new_works": {
             "type": "integer",
             "title": "New Works"
+          },
+          "images_cached": {
+            "type": "integer",
+            "title": "Images Cached",
+            "default": 0
+          },
+          "images_not_found": {
+            "type": "integer",
+            "title": "Images Not Found",
+            "default": 0
           }
         },
         "type": "object",
@@ -38072,6 +38158,33 @@
             ],
             "title": "Cover Url"
           },
+          "image_status": {
+            "type": "string",
+            "enum": [
+              "cached",
+              "not_found",
+              "pending"
+            ],
+            "title": "Image Status"
+          },
+          "cover_local": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cover Local"
+          },
+          "still_urls": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Still Urls"
+          },
           "actors": {
             "items": {
               "type": "string"
@@ -38102,6 +38215,9 @@
           "title",
           "release",
           "cover_url",
+          "image_status",
+          "cover_local",
+          "still_urls",
           "actors",
           "status",
           "is_new",
