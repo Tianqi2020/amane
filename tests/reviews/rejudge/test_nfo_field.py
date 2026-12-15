@@ -8,9 +8,13 @@ import pytest
 
 from amane.config import HotSettings, NfoImportConfig
 from amane.db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+from amane.db.review_rejudge_models import ReviewRejudgeLog
 from amane.enums import MetadataField
 from amane.handlers.legacy_nfo import NFO_SOURCE
-from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
+from amane.reviews.rejudge import service
+from amane.reviews.rejudge.protocol import RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeScope
+from amane.reviews.rejudge.registry import build_rejudger
+from amane.reviews.rejudge.rows import capture
 
 from .helpers import assert_no_forbidden_tasks, outcome_of, preview, run
 
@@ -113,3 +117,87 @@ async def test_user_locked_field_is_kept(repo: Repository) -> None:
     # 另造一条同字段待审: 用户锁着的字段 -> 保持
     p = await preview(repo, RejudgeKind.NFO_FIELD, _hot())
     assert p.total == 1 and outcome_of(p, ids[F.ACTORS]) is RejudgeOutcome.AUTO
+
+
+async def test_applied_nfo_rows_report_their_log_ids(repo: Repository) -> None:
+    _meta_id, ids = await _seed(repo)
+    hot = _hot()
+    p = await preview(repo, RejudgeKind.NFO_FIELD, hot)
+    rejudger = build_rejudger(RejudgeKind.NFO_FIELD, repo, hot)
+    assert rejudger is not None
+    ctx = RejudgeContext(repo=repo, hot=hot, task_id=77, sync_nfo=False)
+    result = await service.run(rejudger, ctx, RejudgeScope(), expect_token=p.token)
+    [entry] = (await repo.list_rejudge_log(kind="nfo_field"))[0]
+    assert entry.task_id == 77 and entry.row_id == ids[F.ACTORS]
+    assert result.log_ids == [entry.id]
+
+
+async def _hand_made_log(repo: Repository, review_id: int, follow: dict[str, object]) -> int:
+    """造一条已落库的 NFO 取值重审日志 (审核行当前状态记为 ``after``), 用来单测撤销."""
+    async with repo._write_session() as session:
+        review = await session.get(NfoFieldReview, review_id)
+        assert review is not None
+        log = ReviewRejudgeLog(
+            task_id=1,
+            kind="nfo_field",
+            row_table="nfo_field_reviews",
+            row_id=review_id,
+            outcome="auto",
+            before={"status": "pending"},
+            after=capture(review, ["status"]),
+            follow_ups=[{"undo": "nfo_value", **follow}],
+        )
+        session.add(log)
+        await session.commit()
+        assert log.id is not None
+        return log.id
+
+
+async def test_undo_restores_a_field_that_was_empty_before(repo: Repository) -> None:
+    """原值是 None 的字段 (``before_updates`` 为 ``{field: None}``, 没有旧来源): 撤销后字段回到 None, 来源记录也去掉."""
+    meta = await repo.upsert_metadata("NFO-2", title="标题", series="シリーズA", field_sources={"series": NFO_SOURCE})
+    assert meta.id is not None
+    await repo.replace_nfo_reviews(
+        meta.id,
+        [NfoFieldReview(metadata_id=0, field=F.SERIES, status=NfoReviewStatus.PENDING, nfo_value="シリーズA")],
+    )
+    [row] = (await repo.list_nfo_reviews(metadata_id=meta.id, limit=10))[0]
+    log_id = await _hand_made_log(
+        repo,
+        row.review.id or 0,
+        {
+            "metadata_id": meta.id,
+            "field": "series",
+            "before_updates": {"series": None},
+            "before_source": None,
+            "before_locks": [],
+            "after_value": "シリーズA",
+        },
+    )
+    await repo.undo_nfo_value_rejudge(log_id)
+    back = await repo.get_metadata(meta.id)
+    assert back is not None and back.series is None
+    assert "series" not in back.field_sources
+
+
+async def test_undo_of_an_unlock_only_rejudge_restores_the_lock(repo: Repository) -> None:
+    """只解锁、不改值的重审 (``before_updates`` 与现值相同): 撤销后锁回到重审前的样子, 取值不变."""
+    meta_id, ids = await _seed(repo)
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and not meta.locked_fields  # 重审后: 锁已解开
+    log_id = await _hand_made_log(
+        repo,
+        ids[F.ACTORS],
+        {
+            "metadata_id": meta_id,
+            "field": "actors",
+            "before_updates": {"actors": ["旧艺名"]},
+            "before_source": NFO_SOURCE,
+            "before_locks": ["actors"],
+            "after_value": ["旧艺名"],
+        },
+    )
+    await repo.undo_nfo_value_rejudge(log_id)
+    back = await repo.get_metadata(meta_id)
+    assert back is not None and list(back.locked_fields) == ["actors"]
+    assert back.actors == ["旧艺名"]

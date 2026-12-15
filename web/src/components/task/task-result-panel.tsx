@@ -8,6 +8,7 @@ import {
   Stack,
   Text,
   ThemeIcon,
+  Tooltip,
 } from "@mantine/core";
 import {
   IconAlertCircle,
@@ -40,7 +41,9 @@ import {
   DiscardMovieNfoNote,
   DiscardMovieNfoResultView,
 } from "@/components/task/discard-movie-nfo-result";
+import { useUndoRejudgeTask } from "@/components/reviews/use-rejudge";
 import { assertNever } from "@/lib/exhaustive";
+import { toneColor } from "@/lib/ui-colors";
 import { SITE_OUTCOME_KINDS } from "@/lib/exhaustive-maps";
 import type { TaskResult } from "@/lib/task/display";
 
@@ -48,13 +51,15 @@ interface TaskResultPanelProps {
   result: TaskResult | null;
   headline: string | null | undefined;
   failed: boolean;
+  /** 这条任务自己的编号 (重审结果的「撤销本次重审」按它撤销). */
+  taskId?: number;
 }
 
-export function TaskResultPanel({ result, headline, failed }: TaskResultPanelProps) {
+export function TaskResultPanel({ result, headline, failed, taskId }: TaskResultPanelProps) {
   return (
     <Stack gap="md">
       <ResultHeadline headline={headline} failed={failed} />
-      {result == null ? null : resultBranch(result, failed)}
+      {result == null ? null : resultBranch(result, failed, taskId)}
     </Stack>
   );
 }
@@ -70,7 +75,7 @@ function ActorScrapeSkipped({ actorId }: { actorId: number }) {
 }
 
 /** 结果成员 → 面板分支: 新增成员时 `assertNever` 处编译报错. */
-function resultBranch(result: TaskResult, failed: boolean): ReactNode {
+function resultBranch(result: TaskResult, failed: boolean, taskId: number | undefined): ReactNode {
   switch (result.type) {
     case "scrape": {
       const outcomes = result.outcomes ?? [];
@@ -210,7 +215,7 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
     case "poster_upscale":
       return <PosterUpscaleCounts result={result} />;
     case "review_rejudge":
-      return <ReviewRejudgeCounts result={result} />;
+      return <ReviewRejudgeCounts result={result} taskId={taskId} />;
     default:
       return assertNever(result, "TaskResult");
   }
@@ -1649,11 +1654,15 @@ function TagTranslateLeftoverCounts({
 
 function ReviewRejudgeCounts({
   result,
+  taskId,
 }: {
   result: Extract<TaskResult, { type: "review_rejudge" }>;
+  taskId: number | undefined;
 }) {
   const { t } = useTranslation("tasks");
+  const undo = useUndoRejudgeTask();
   const applied = result.applied ?? {};
+  const appliedTotal = Object.values(applied).reduce((sum, n) => sum + n, 0);
   if (result.stale === true) {
     return (
       <Badge variant="light" color="yellow">
@@ -1676,6 +1685,27 @@ function ReviewRejudgeCounts({
         <Badge variant="light" color="yellow">
           {t("result.reviewRejudge.skipped", { value: result.skipped_changed })}
         </Badge>
+      )}
+      {(result.skipped_groups ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.reviewRejudge.groupsSkipped", { num: (result.skipped_groups ?? []).length })}
+        </Text>
+      )}
+      {appliedTotal > 0 && (taskId ?? result.task_id) != null && (
+        <Tooltip label={t("result.reviewRejudge.undoHint")} multiline maw={320}>
+          <Button
+            size="compact-xs"
+            variant="light"
+            color={toneColor("neutral")}
+            loading={undo.undoing}
+            onClick={() => {
+              const id = taskId ?? result.task_id;
+              if (id != null) undo.undoTask(id);
+            }}
+          >
+            {t("result.reviewRejudge.undo", { num: appliedTotal })}
+          </Button>
+        </Tooltip>
       )}
     </Group>
   );
@@ -2253,7 +2283,7 @@ function RescueFailedAlert({ report }: { report: RescueSiteReport[] }) {
   if (failed.length === 0) return null;
   return (
     <Alert
-      color="orange"
+      color="yellow"
       variant="light"
       icon={<IconPlugConnectedX size={16} />}
       title={t("result.rescueFailed.title", { count: failed.length })}

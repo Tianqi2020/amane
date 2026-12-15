@@ -438,7 +438,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 rec.update_summary(
                     withdrawn_aliases=[a.name for a in plan.aliases], withdrawn_fields=[f.field for f in plan.fields]
                 )
-        pushed_actor_id = await self._apply_stage_name(payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI))
+        pushed_actor_id, shared_alias_skipped = await self._apply_stage_name(
+            payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI)
+        )
         await self.report_progress(progress_total, progress_total, "saved")
 
         rec.info(
@@ -460,6 +462,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 stale_fallback_sites=sorted(stale_fallback),
                 image_count=len(merged.image_urls),
                 outcomes=current().site_outcomes(),
+                shared_alias_skipped=shared_alias_skipped,
             ),
             followups=self._followups(pushed_actor_id, saved.overview),
         )
@@ -593,17 +596,17 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             keep_sites=[site for site in _recorded_snapshots(actor.raw) if site not in resolution.assessments],
         )
 
-    async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> int:
-        """sougouwiki 结果被采信时按它切换展示名并处理重复演员; 返回之后要推送到媒体服务器的演员 id."""
+    async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> tuple[int, int]:
+        """sougouwiki 结果被采信时按它切换展示名并处理重复演员; 返回 (之后要推送到媒体服务器的演员 id, 因只靠多人共用别名而没提出待审的对数)."""
         if meta is None or not (meta.current_name or meta.aliases):
-            return actor_id
+            return actor_id, 0
         try:
             outcome = await self._stage_names.apply(actor_id, meta)
         except ValueError as exc:
             # 档案已经写好; 改名与合并遇到并发的名字冲突时不让整个刮削失败, 留给下一次.
             current().warning("actor stage name skipped", actor_id=actor_id, error=str(exc))
-            return actor_id
-        return outcome.actor_id or actor_id
+            return actor_id, 0
+        return outcome.actor_id or actor_id, outcome.shared_alias_skipped
 
     def _followups(self, actor_id: int, overview: str | None) -> list[FollowupTask]:
         """有简介要翻译时推送由翻译任务在处理完后入队 (先翻后推, 服务器上不会先出现原文); 否则直接推送."""

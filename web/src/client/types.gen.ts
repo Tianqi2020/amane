@@ -853,6 +853,10 @@ export type ActorScrapeResult = {
      * Skipped
      */
     skipped?: string | null;
+    /**
+     * Shared Alias Skipped
+     */
+    shared_alias_skipped?: number;
 };
 
 /**
@@ -909,6 +913,12 @@ export type ActorScrapingConfig = {
      * 演员刮削成功后自动将该演员推送到媒体服务器
      */
     auto_push?: boolean;
+    /**
+     * Withdraw Untrusted
+     *
+     * 演员刮削时某个站被判身份不可信 (没有作品证据且页面主名无佐证 / 疑似错人 / 同名异人) 后, 把这个站此前写进演员档案的别名与字段 (生日、身材、简介等) 撤回: 别名移出, 字段回退到可信来源或清空; 原值记在纠正记录里可还原, 锁定的字段与别名不动. 关闭则只是本次不采用, 旧值留着
+     */
+    withdraw_untrusted?: boolean;
     /**
      * Gfriends Repo
      *
@@ -12424,6 +12434,45 @@ export type RejudgePreviewItem = {
 };
 
 /**
+ * RejudgePreviewResult
+ *
+ * 任务里做的预估 (同 ``POST /reviews/{kind}/rejudge`` 同步返回的预估).
+ */
+export type RejudgePreviewResult = {
+    kind: RejudgeKind;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Counts
+     */
+    counts: {
+        [key: string]: number;
+    };
+    /**
+     * Samples
+     */
+    samples: {
+        [key: string]: Array<RejudgeSamplePayload>;
+    };
+    /**
+     * Reasons
+     */
+    reasons?: {
+        [key: string]: number;
+    };
+    /**
+     * Rescrape Films
+     */
+    rescrape_films?: number;
+    /**
+     * Token
+     */
+    token: string;
+};
+
+/**
  * RejudgeRequest
  */
 export type RejudgeRequest = {
@@ -12486,12 +12535,40 @@ export type RejudgeResponse = {
      * Task Id
      */
     task_id?: number | null;
+    /**
+     * Preview Task Id
+     */
+    preview_task_id?: number | null;
 };
 
 /**
  * RejudgeSampleItem
  */
 export type RejudgeSampleItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Subject
+     */
+    subject: string;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Detail
+     */
+    detail?: {
+        [key: string]: unknown;
+    };
+};
+
+/**
+ * RejudgeSamplePayload
+ */
+export type RejudgeSamplePayload = {
     /**
      * Id
      */
@@ -12926,6 +13003,14 @@ export type ReviewRejudgeResult = {
      */
     skipped_changed?: number;
     /**
+     * Skipped Groups
+     */
+    skipped_groups?: Array<string>;
+    /**
+     * Task Id
+     */
+    task_id?: number | null;
+    /**
      * Follow Up Task Ids
      */
     follow_up_task_ids?: Array<number>;
@@ -12937,6 +13022,7 @@ export type ReviewRejudgeResult = {
      * Stale
      */
     stale?: boolean;
+    preview?: RejudgePreviewResult | null;
 };
 
 /**
@@ -13670,6 +13756,36 @@ export type ScrapingConfig = {
      * 演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. 关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失
      */
     costar_supplement?: boolean;
+    /**
+     * Costar Gap Narrow
+     *
+     * 只因「演员名单可能漏人」(共演缺口) 请求兜底来源时少走一次: 官方来源 (DMM、片商官网) 的名单与当前名单人数一致就不触发; 触发后只问能给完整演员表的来源 (sougouwiki_film、avbase、avwiki、minnano_film 等), 按路由顺序每两个一批, 两个独立来源名单一致就不再问后面的. 关闭后回到旧行为 (有缺口就请求全部能补演员的兜底来源)
+     */
+    costar_gap_narrow?: boolean;
+    /**
+     * Rescue Auto Retry
+     *
+     * 兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, 自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, 每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓
+     */
+    rescue_auto_retry?: boolean;
+    /**
+     * Rescue Fault Threshold
+     *
+     * 兜底来源连续失败几部片就判定该站故障; 故障后第一次取到结果算「恢复」, 触发自动补抓
+     */
+    rescue_fault_threshold?: number;
+    /**
+     * Rescue Retry Max
+     *
+     * 每部片每个兜底站自动补抓的次数上限 (0 = 不自动补抓)
+     */
+    rescue_retry_max?: number;
+    /**
+     * Rescue Retry Batch
+     *
+     * 站点恢复后一次最多排多少部片的自动补抓 (其余留在站点缺口里, 下次恢复或手动补抓)
+     */
+    rescue_retry_batch?: number;
     /**
      * Field Priority
      */
@@ -14907,7 +15023,7 @@ export type SiteGapItem = {
     /**
      * Source
      */
-    source: 'raw' | 'lineage';
+    source: 'raw' | 'lineage' | 'rescue';
 };
 
 /**

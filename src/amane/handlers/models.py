@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, model_validator
@@ -1367,6 +1367,8 @@ class ActorScrapeResult(BaseModel):
     """各来源的结果明细; 与记录里的 summary 同源."""
     skipped: str | None = Field(default=None, exclude_if=lambda v: v is None)
     """没刮削的原因 (演员排队期间被合并或删除); 正常刮削时不出现在载荷里."""
+    shared_alias_skipped: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
+    """sougouwiki 标题里的艺名只靠多人共用的别名连到另一个演员 (没有全名互列也没有佐证作品), 因此没提出待审的对数; 没有时不出现在载荷里."""
 
 
 # --- ACTOR PUSH ---
@@ -2028,6 +2030,33 @@ class ReviewRejudgePayload(BaseModel):
     token: str | None = Field(default=None, description="用户确认的预估摘要; 执行时重算与它不一致就不写任何东西")
     rescrape_needed: bool = Field(default=False, description="为「需重刮」的片排带缓存的重刮 (缺的站会联网, 不整理)")
     sync_nfo: bool = Field(default=False, description="分类重名自动合并后同步 NFO (会写库目录); 默认不排")
+    dry_run: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description="只预估: 待审行很多 (超过 1000) 时预估改在任务里做, 不写任何东西, 结果里带 ``preview``",
+    )  # (fork)
+    all_samples: bool = Field(
+        default=False, exclude_if=lambda v: not v, description="预估时每种结果列出全部样例"
+    )  # (fork)
+
+
+class RejudgeSamplePayload(BaseModel):  # (fork)
+    id: int
+    subject: str
+    reason: str
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+class RejudgePreviewResult(BaseModel):  # (fork)
+    """任务里做的预估 (同 ``POST /reviews/{kind}/rejudge`` 同步返回的预估)."""
+
+    kind: RejudgeKind
+    total: int
+    counts: dict[str, int]
+    samples: dict[str, list[RejudgeSamplePayload]]
+    reasons: dict[str, int] = Field(default_factory=dict)
+    rescrape_films: int = 0
+    token: str
 
 
 class ReviewRejudgeResult(BaseModel):
@@ -2039,7 +2068,13 @@ class ReviewRejudgeResult(BaseModel):
     """真写库的各结果计数."""
     skipped_changed: int = 0
     """判定到落库之间行已被改动而跳过的条数."""
+    skipped_groups: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)  # (fork)
+    """组合重审里整组跳过的子类别 (现判与预估不同, 含前面几组写库带来的变化): 需要重新预估再做; 没有时不出现在载荷里."""
+    task_id: int | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
+    """这次重审任务自己的编号 (任务结果面板「撤销本次重审」按它撤销); 旧结果没有."""
     follow_up_task_ids: list[int] = Field(default_factory=list)
     log_ids: list[int] = Field(default_factory=list)
     stale: bool = False
     """预估摘要与现状不一致, 没有写任何东西."""
+    preview: RejudgePreviewResult | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
+    """``dry_run`` 任务的预估结果; 真执行的任务没有."""

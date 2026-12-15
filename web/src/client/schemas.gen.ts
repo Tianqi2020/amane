@@ -1351,6 +1351,11 @@ export const ActorScrapeResultSchema = {
                 }
             ],
             title: 'Skipped'
+        },
+        shared_alias_skipped: {
+            type: 'integer',
+            title: 'Shared Alias Skipped',
+            default: 0
         }
     },
     type: 'object',
@@ -1442,6 +1447,12 @@ export const ActorScrapingConfigSchema = {
             title: 'Auto Push',
             description: '演员刮削成功后自动将该演员推送到媒体服务器',
             default: false
+        },
+        withdraw_untrusted: {
+            type: 'boolean',
+            title: 'Withdraw Untrusted',
+            description: '演员刮削时某个站被判身份不可信 (没有作品证据且页面主名无佐证 / 疑似错人 / 同名异人) 后, 把这个站此前写进演员档案的别名与字段 (生日、身材、简介等) 撤回: 别名移出, 字段回退到可信来源或清空; 原值记在纠正记录里可还原, 锁定的字段与别名不动. 关闭则只是本次不采用, 旧值留着',
+            default: true
         },
         gfriends_repo: {
             type: 'string',
@@ -9442,6 +9453,11 @@ export const HotSettingsSchema = {
                     western: []
                 },
                 costar_supplement: true,
+                costar_gap_narrow: true,
+                rescue_auto_retry: true,
+                rescue_fault_threshold: 3,
+                rescue_retry_max: 2,
+                rescue_retry_batch: 200,
                 field_priority: {},
                 field_blacklist: {},
                 title_noise_patterns: [
@@ -10692,6 +10708,7 @@ export const HotSettingsSchema = {
                 download_images: true,
                 auto_scrape: true,
                 auto_push: false,
+                withdraw_untrusted: true,
                 gfriends_repo: 'https://github.com/gfriends/gfriends'
             }
         },
@@ -22537,6 +22554,61 @@ export const RejudgePreviewItemSchema = {
     title: 'RejudgePreviewItem'
 } as const;
 
+export const RejudgePreviewResultSchema = {
+    properties: {
+        kind: {
+            $ref: '#/components/schemas/RejudgeKind'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Counts'
+        },
+        samples: {
+            additionalProperties: {
+                items: {
+                    $ref: '#/components/schemas/RejudgeSamplePayload'
+                },
+                type: 'array'
+            },
+            type: 'object',
+            title: 'Samples'
+        },
+        reasons: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Reasons'
+        },
+        rescrape_films: {
+            type: 'integer',
+            title: 'Rescrape Films',
+            default: 0
+        },
+        token: {
+            type: 'string',
+            title: 'Token'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind',
+        'total',
+        'counts',
+        'samples',
+        'token'
+    ],
+    title: 'RejudgePreviewResult',
+    description: '任务里做的预估 (同 ``POST /reviews/{kind}/rejudge`` 同步返回的预估).'
+} as const;
+
 export const RejudgeRequestSchema = {
     properties: {
         dry_run: {
@@ -22638,6 +22710,17 @@ export const RejudgeResponseSchema = {
                 }
             ],
             title: 'Task Id'
+        },
+        preview_task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Preview Task Id'
         }
     },
     type: 'object',
@@ -22671,6 +22754,35 @@ export const RejudgeSampleItemSchema = {
         'reason'
     ],
     title: 'RejudgeSampleItem'
+} as const;
+
+export const RejudgeSamplePayloadSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        subject: {
+            type: 'string',
+            title: 'Subject'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        detail: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Detail'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'subject',
+        'reason'
+    ],
+    title: 'RejudgeSamplePayload'
 } as const;
 
 export const RejudgeUndoFailureSchema = {
@@ -23334,6 +23446,24 @@ export const ReviewRejudgeResultSchema = {
             title: 'Skipped Changed',
             default: 0
         },
+        skipped_groups: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Skipped Groups'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id'
+        },
         follow_up_task_ids: {
             items: {
                 type: 'integer'
@@ -23352,6 +23482,16 @@ export const ReviewRejudgeResultSchema = {
             type: 'boolean',
             title: 'Stale',
             default: false
+        },
+        preview: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/RejudgePreviewResult'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -24767,6 +24907,42 @@ export const ScrapingConfigSchema = {
             title: 'Costar Supplement',
             description: '演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. 关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失',
             default: true
+        },
+        costar_gap_narrow: {
+            type: 'boolean',
+            title: 'Costar Gap Narrow',
+            description: '只因「演员名单可能漏人」(共演缺口) 请求兜底来源时少走一次: 官方来源 (DMM、片商官网) 的名单与当前名单人数一致就不触发; 触发后只问能给完整演员表的来源 (sougouwiki_film、avbase、avwiki、minnano_film 等), 按路由顺序每两个一批, 两个独立来源名单一致就不再问后面的. 关闭后回到旧行为 (有缺口就请求全部能补演员的兜底来源)',
+            default: true
+        },
+        rescue_auto_retry: {
+            type: 'boolean',
+            title: 'Rescue Auto Retry',
+            description: '兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, 自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, 每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓',
+            default: true
+        },
+        rescue_fault_threshold: {
+            type: 'integer',
+            maximum: 1000,
+            minimum: 1,
+            title: 'Rescue Fault Threshold',
+            description: '兜底来源连续失败几部片就判定该站故障; 故障后第一次取到结果算「恢复」, 触发自动补抓',
+            default: 3
+        },
+        rescue_retry_max: {
+            type: 'integer',
+            maximum: 20,
+            minimum: 0,
+            title: 'Rescue Retry Max',
+            description: '每部片每个兜底站自动补抓的次数上限 (0 = 不自动补抓)',
+            default: 2
+        },
+        rescue_retry_batch: {
+            type: 'integer',
+            maximum: 5000,
+            minimum: 1,
+            title: 'Rescue Retry Batch',
+            description: '站点恢复后一次最多排多少部片的自动补抓 (其余留在站点缺口里, 下次恢复或手动补抓)',
+            default: 200
         },
         field_priority: {
             additionalProperties: {
@@ -27074,7 +27250,8 @@ export const SiteGapItemSchema = {
             type: 'string',
             enum: [
                 'raw',
-                'lineage'
+                'lineage',
+                'rescue'
             ],
             title: 'Source'
         }

@@ -15,7 +15,7 @@ import {
   listUnmaskRecordsQueryKey,
   listUnresolvedQueryKey,
 } from "@/client/@tanstack/react-query.gen";
-import { listRejudgeLog, rejudgeReviews, undoRejudgeTask } from "@/client/sdk.gen";
+import { getTask, listRejudgeLog, rejudgeReviews, undoRejudgeTask } from "@/client/sdk.gen";
 import type { RejudgeKind, RejudgePreviewItem } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -31,6 +31,24 @@ export class RejudgeHttpError extends Error {
     super(extractErrorMessage(body, `HTTP ${status}`));
     this.status = status;
     this.body = body;
+  }
+}
+
+/** 等预估任务结束并取出预估 (行多的预估放在任务里做, 见后端 ``ASYNC_PREVIEW_ROWS``). */
+async function waitForPreviewTask(taskId: number): Promise<RejudgePreviewItem> {
+  for (;;) {
+    const res = await getTask({ path: { task_id: taskId } });
+    const task = res.data;
+    if (task == null) throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
+    if (task.status === "failed") throw new RejudgeHttpError(500, task.error);
+    if (task.status === "done") {
+      const result = task.result;
+      if (result?.type === "review_rejudge" && result.preview != null) {
+        return { ...result.preview };
+      }
+      throw new RejudgeHttpError(500, task.error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
 }
 
@@ -80,9 +98,11 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
         path: { kind },
         body: { dry_run: true, metadata_ids: metadataIds, all_samples: allSamples },
       });
-      if (res.data?.preview == null)
-        throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
-      return res.data.preview;
+      if (res.data?.preview != null) return res.data.preview;
+      // 待审行很多时预估改在任务里做 (只读): 等它结束, 结果里带预估.
+      if (res.data?.preview_task_id != null)
+        return await waitForPreviewTask(res.data.preview_task_id);
+      throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
     },
     onSuccess: (p) => {
       setError(null);
@@ -164,14 +184,19 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
     const applied = result?.type === "review_rejudge" ? (result.applied ?? {}) : {};
 
     const skipped = result?.type === "review_rejudge" ? (result.skipped_changed ?? 0) : 0;
+    const skippedGroups = result?.type === "review_rejudge" ? (result.skipped_groups ?? []) : [];
     notifications.show({
-      message: t("rejudge.done", {
-        auto: applied.auto ?? 0,
-        withdraw: applied.withdraw ?? 0,
-        retag: applied.retag ?? 0,
-        skipped,
-      }),
-      color: notificationColor("success"),
+      message:
+        t("rejudge.done", {
+          auto: applied.auto ?? 0,
+          withdraw: applied.withdraw ?? 0,
+          retag: applied.retag ?? 0,
+          skipped,
+        }) +
+        (skippedGroups.length > 0
+          ? ` ${t("rejudge.groupSkipped", { num: skippedGroups.length })}`
+          : ""),
+      color: notificationColor(skippedGroups.length > 0 ? "warning" : "success"),
     });
   }, [taskId, taskStatus, task.data, queryClient, t]);
 
