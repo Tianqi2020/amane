@@ -24,7 +24,7 @@ MGS_POSTER = "https://image.mgstage.com/images/sample/h1.jpg"
             [MGS_POSTER],
             [MGS_COVER],
         ),
-        # DMM 封面按 pl → ps 推导海报, 两者各自带高清候选.
+        # DMM 封面按 pl → ps 推导海报, 海报只留高清候选 (pics 的 ps 是 147x200 小预览图).
         (
             [
                 {
@@ -32,10 +32,7 @@ MGS_POSTER = "https://image.mgstage.com/images/sample/h1.jpg"
                     "thumbnail_url": "https://pics.dmm.co.jp/digital/video/abc001/abc001ps.jpg",
                 }
             ],
-            [
-                "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/abc001/abc001ps.jpg",
-                "https://pics.dmm.co.jp/digital/video/abc001/abc001ps.jpg",
-            ],
+            ["https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/abc001/abc001ps.jpg"],
             [
                 "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/abc001/abc001pl.jpg",
                 "https://pics.dmm.co.jp/digital/video/abc001/abc001pl.jpg",
