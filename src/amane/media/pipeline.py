@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..config import DownloadableResource
+from ..crawlers.sites.dmm_cdn import same_image_key
 from ..parsing import ContentType
 from ..sr import get_preset_meta
 from .cover_check import CoverKind, assess_cover, is_front_shape
@@ -130,11 +131,18 @@ async def _acquire_cover(
     """
     fallback: tuple[str, Path, CoverKind] | None = None
     ratio_rejected: tuple[str, Path, tuple[int, int] | None] | None = None
+    judged_images: set[str] = set()  # (fork) 已判不合格的 DMM 图的共同键: 另一个图床上的同一张图不再下载
     for url in urls:
+        twin = same_image_key(url)
+        if twin is not None and twin in judged_images:
+            logger.debug("cover twin of a rejected image skipped", url=url)
+            continue
         local = await store.acquire(url, client, recheck_hours=recheck_hours, kind="cover", size_policy=size_policy)
         if local is None:
             continue
         kind = await asyncio.to_thread(assess_cover, local, poster_ratio=poster_ratio)
+        if twin is not None:
+            judged_images.add(twin)
         if kind is CoverKind.JACKET:
             if judge is not None and trace is not None:
                 size = await asyncio.to_thread(probe_oriented_size, local)
@@ -341,6 +349,69 @@ async def materialize_images(
     fallback_poster_urls: Sequence[str] = (),
     ratio_gate: RatioGate | None = None,
 ) -> MaterializedImages:
+    """见 ``_materialize_images``. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
+    之前整条串行, 一部片约一半的时间在等预告片; 各主机的限速器照常约束 (不绕过), 剧照自身最多 ``EXTRAFANART_CONCURRENCY`` 张并发,
+    预告片 1 个, 主流程出错时取消它们."""
+    kinds = set(config.scraping.download_resources)
+    recheck = config.scraping.resource_recheck_hours
+    policy = size_policy_from_config(config.scraping)
+
+    async def acquire_trailer() -> str | None:
+        winner, _ = await _acquire_first(trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES, kind=VIDEO_KIND)
+        return winner
+
+    async def acquire_extrafanart() -> None:
+        assert extrafanart_urls is not None
+        await store.acquire_extrafanart(
+            extrafanart_urls, list(extrafanart_urls.keys()), client, recheck_hours=recheck, size_policy=policy
+        )
+
+    trailer_task = asyncio.create_task(acquire_trailer()) if DownloadableResource.trailer in kinds else None
+    fanart_task = (
+        asyncio.create_task(acquire_extrafanart())
+        if DownloadableResource.extrafanart in kinds and extrafanart_urls
+        else None
+    )
+    try:
+        return await _materialize_images(
+            poster_urls,
+            thumb_urls,
+            trailer_urls,
+            store,
+            client,
+            config,
+            data_dir,
+            content_type=content_type,
+            extrafanart_urls=extrafanart_urls,
+            fallback_poster_urls=fallback_poster_urls,
+            ratio_gate=ratio_gate,
+            trailer_task=trailer_task,
+            fanart_task=fanart_task,
+        )
+    except BaseException:
+        pending = [task for task in (trailer_task, fanart_task) if task is not None and not task.done()]
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        raise
+
+
+async def _materialize_images(
+    poster_urls: list[str],
+    thumb_urls: list[str],
+    trailer_urls: list[str],
+    store: ResourceStore,
+    client: WebClient,
+    config: HotSettings,
+    data_dir: Path,
+    *,
+    content_type: ContentType,
+    extrafanart_urls: dict[str, list[str]] | None = None,
+    fallback_poster_urls: Sequence[str] = (),
+    ratio_gate: RatioGate | None = None,
+    trailer_task: asyncio.Task[str | None] | None = None,
+    fanart_task: asyncio.Task[None] | None = None,
+) -> MaterializedImages:
     """仅下载集合内的类型; 未选中的保留聚合 URL.
 
     候选按序尝试, 命中即停; 未命中的候选保序留在尾部, 供来源恢复后重试.
@@ -533,17 +604,10 @@ async def materialize_images(
     elif not result_poster_urls and fallback_poster_urls:
         result_poster_urls = list(fallback_poster_urls)  # 没开海报下载: 不下载, 原样给地址 (与没物化成的路径一致)
 
-    # 下载预告片.
-    trailer_winner: str | None = None
-    if DownloadableResource.trailer in kinds:
-        trailer_winner, _ = await _acquire_first(
-            trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES, kind=VIDEO_KIND
-        )
-
-    # 下载剧照: 按站点优先级, 有结果即停.
-    if DownloadableResource.extrafanart in kinds and extrafanart_urls:
-        priority = list(extrafanart_urls.keys())
-        await store.acquire_extrafanart(extrafanart_urls, priority, client, recheck_hours=recheck, size_policy=policy)
+    # 预告片与剧照在 ``materialize_images`` 开头已并行启动, 这里只等结果 (剧照: 按站点优先级, 有结果即停).
+    trailer_winner = await trailer_task if trailer_task is not None else None
+    if fanart_task is not None:
+        await fanart_task
 
     # (fork) 取舍留痕: 只写最终用上的那张
     ratio_notes: dict[str, list[str]] = {}

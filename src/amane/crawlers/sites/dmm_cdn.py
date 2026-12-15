@@ -76,3 +76,19 @@ def poster_candidates(cover_url: str) -> list[str]:
     if not url.endswith(_THUMB_SUFFIX):
         return []
     return poster_image_candidates(f"{url.removesuffix(_THUMB_SUFFIX)}{_POSTER_SUFFIX}")
+
+
+def same_image_key(url: str) -> str | None:
+    """DMM 两个图床上同一张图的共同键 (高清与标准地址推出同一个键); 不是 DMM 图床的地址返回 None. (fork)
+
+    封面挑选里高清图被判不合格 (不是封套扫描图 / 宽高比不符) 时, 同一张图的标准地址只会得出同样的结论, 不必再下一遍.
+    """
+    url = _strip_transform(url)
+    if url.startswith(f"{HIGH_RES_CDN}/"):
+        return url[len(HIGH_RES_CDN) + 1 :]
+    if url.startswith(f"{PICS_CDN}/"):
+        rel_path = url[len(PICS_CDN) + 1 :]
+        if rel_path.startswith(_MONO_MOVIE_PREFIX):
+            return _canonical_path(rel_path)
+        return rel_path
+    return None

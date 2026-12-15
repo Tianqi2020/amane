@@ -222,7 +222,9 @@ class JavDBCrawler(Crawler):
         # (fork) 部分片的 tile-item 链接只有图床根地址 (``https://c0.jdbstatic.com/``), 没有路径的不是图 (Q206).
         extrafanart = [
             href
-            for href in extract_all_texts(html, "//div[@class='tile-images preview-images']/a[@class='tile-item']/@href")
+            for href in extract_all_texts(
+                html, "//div[@class='tile-images preview-images']/a[@class='tile-item']/@href"
+            )
             if urlsplit(href).path not in ("", "/")
         ]
         trailer_url = extract_text(html, "//video[@id='preview-video']/source/@src")
