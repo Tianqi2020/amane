@@ -44,7 +44,7 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-from ..aggregate.rescue import evidence_raw, is_rescue_snapshot, written_raw
+from ..aggregate.rescue import CostarReason, CostarStatus, evidence_raw, is_rescue_snapshot, written_raw
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
@@ -130,6 +130,7 @@ from ..utils.text import looks_repetitive, strip_promo_boilerplate, strip_title_
 from ._common import ensure_oshash, finalize_media_file, record_provenance_by_stage
 from .actor_enqueue import ACTOR_FOLLOWUP_PRIORITY, actors_needing_scrape
 from .actor_final import (
+    NOTE_ADOPTED,
     adopted_in_list,
     merge_tidy,
     record_adopted,
@@ -147,6 +148,7 @@ from .conflict_rules import (
     apply_fallback_rules,
     duplicate_costar_entry,
     genders_from_raw,
+    is_adopted,
     male_actor_names,
     pending_ruling,
     screen_legacy_actors,
@@ -2002,6 +2004,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if any(c.get("name") == name for c in result.costars):
                 continue
             result.costars.append(duplicate_costar_entry(name, other))
+        # 用户采纳过、聚合时来源里找不到的人 (``source_gone``): 如果他在旧 NFO 名单里, 导入这一步已经把他补进了最终名单
+        # (``adopted:<名字>``), 他其实在名单里. 聚合发生在导入之前, 看不到旧 NFO 补的人, 这里改回 ``adopted`` (界面的「已补入」才是真的).
+        added = [
+            n.split(":", 1)[1]
+            for n in outcome.field_notes.get(str(MetadataField.ACTORS), [])
+            if n.startswith(f"{NOTE_ADOPTED}:")
+        ]
+        if not added:
+            return
+        listed = is_adopted(added)
+        for entry in result.costars:
+            if (
+                entry.get("status") == str(CostarStatus.SOURCE_GONE)
+                and entry.get("reason") == str(CostarReason.APPROVED)
+                and listed(entry["name"])
+            ):
+                entry["status"] = str(CostarStatus.ADOPTED)
 
     @staticmethod
     def _record_actor_tidy(outcome: ImportOutcome, tidy: ActorTidy, original: Sequence[str]) -> None:
