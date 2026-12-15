@@ -14,7 +14,8 @@ import {
 import { notifications } from "@mantine/notifications";
 import { useMutation } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { z } from "zod";
 import { useTranslation } from "react-i18next";
 import { lineageRescrapeMutation, lineageTraceMutation } from "@/client/@tanstack/react-query.gen";
 import type { LineageTraceRequest, LineageTraceResponse } from "@/client/types.gen";
@@ -23,10 +24,6 @@ import { EmptyState } from "@/components/common/empty-state";
 import { PageHeader } from "@/components/common/page-header";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
-
-export const Route = createFileRoute("/lineage")({
-  component: LineagePage,
-});
 
 const PRESETS = [
   "barred",
@@ -37,6 +34,53 @@ const PRESETS = [
   "lockedBarred",
   "selfcheck",
 ] as const;
+
+const optStr = z.string().optional().catch(undefined);
+const optBool = z.coerce.boolean().optional().catch(undefined);
+
+// (fork) 查询提交后的条件写进地址: 打开带参数的地址会自动按参数查询, 后退 / 刷新后结果还在.
+// run = "query" 为手填条件, 其余为预设名; 输入中的草稿不进地址.
+const lineageSearchSchema = z.object({
+  run: z
+    .enum(["query", ...PRESETS])
+    .optional()
+    .catch(undefined),
+  numbers: optStr,
+  site: optStr,
+  field: optStr,
+  verdict: optStr,
+  duration: optStr,
+  since: optStr,
+  until: optStr,
+  payload: optStr,
+  pm: optBool,
+  ea: optBool,
+  lb: optBool,
+  limit: z.coerce.number().int().min(1).max(20000).optional().catch(undefined),
+});
+type LineageSearch = z.infer<typeof lineageSearchSchema>;
+const SEARCH_KEYS = [
+  "run",
+  "numbers",
+  "site",
+  "field",
+  "verdict",
+  "duration",
+  "since",
+  "until",
+  "payload",
+  "pm",
+  "ea",
+  "lb",
+  "limit",
+] as const;
+/** 固定键序的查询键, 用来判断地址变化是否就是本页刚提交的. */
+const searchKeyOf = (q: LineageSearch) => JSON.stringify(SEARCH_KEYS.map((k) => q[k] ?? null));
+
+export const Route = createFileRoute("/lineage")({
+  validateSearch: lineageSearchSchema,
+  component: LineagePage,
+});
 type Preset = (typeof PRESETS)[number];
 
 const PRESET_BODY: Record<Preset, Partial<LineageTraceRequest>> = {
@@ -104,6 +148,25 @@ function toTsv(rows: LineageTraceResponse["rows"]): string {
   return [head.join("\t"), ...lines].join("\n");
 }
 
+const bodyFromSearch = (q: LineageSearch): LineageTraceRequest => {
+  const lim = q.limit ?? 1000;
+  if (q.run != null && q.run !== "query") return { limit: lim, ...PRESET_BODY[q.run] };
+  return {
+    numbers: split(q.numbers ?? ""),
+    sites: split(q.site ?? ""),
+    fields: split(q.field ?? ""),
+    verdicts: q.verdict ? [q.verdict] : [],
+    duration_relations: q.duration ? [q.duration] : [],
+    since: q.since || null,
+    until: q.until || null,
+    payload_sha256: q.payload || null,
+    product_mismatch: q.pm === true,
+    ever_affected: q.ea === true,
+    locked_barred: q.lb === true,
+    limit: lim,
+  };
+};
+
 function LineagePage() {
   const { t } = useTranslation("lineage");
   const labels = useLineageLabels();
@@ -130,6 +193,10 @@ function LineagePage() {
   const [limit, setLimit] = useState<number | string>(1000);
   const [result, setResult] = useState<LineageTraceResponse | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+  const search = Route.useSearch();
+  const navigate = Route.useNavigate();
+  /** 本页自己提交的查询键: 地址变化若是自己写的就不重复查询. */
+  const ranKey = useRef<string | null>(null);
 
   const trace = useMutation({
     ...lineageTraceMutation(),
@@ -157,23 +224,28 @@ function LineagePage() {
       }),
   });
 
-  const run = (extra: Partial<LineageTraceRequest> = {}) => {
-    trace.mutate({
-      body: {
-        numbers: split(numbers),
-        sites: split(site),
-        fields: split(field),
-        verdicts: verdict ? [verdict] : [],
-        duration_relations: duration ? [duration] : [],
-        since: since || null,
-        until: until || null,
-        payload_sha256: payload || null,
-        product_mismatch: productMismatch,
-        ever_affected: everAffected,
-        locked_barred: lockedBarred,
-        limit: Number(limit) || 1000,
-        ...extra,
-      },
+  /** 提交: 条件写进地址 (replace), 再发请求. */
+  const submit = (q: LineageSearch) => {
+    ranKey.current = searchKeyOf(q);
+    void navigate({ search: q as never, replace: true });
+    trace.mutate({ body: bodyFromSearch(q) });
+  };
+
+  const run = () => {
+    submit({
+      run: "query",
+      numbers: numbers || undefined,
+      site: site || undefined,
+      field: field || undefined,
+      verdict: verdict || undefined,
+      duration: duration || undefined,
+      since: since || undefined,
+      until: until || undefined,
+      payload: payload || undefined,
+      pm: productMismatch || undefined,
+      ea: everAffected || undefined,
+      lb: lockedBarred || undefined,
+      limit: Number(limit) !== 1000 && Number(limit) > 0 ? Number(limit) : undefined,
     });
   };
 
@@ -183,8 +255,33 @@ function LineagePage() {
     setField("");
     setVerdict(null);
     setDuration(null);
-    trace.mutate({ body: { limit: Number(limit) || 1000, ...PRESET_BODY[name] } });
+    const lim = Number(limit);
+    submit({ run: name, limit: lim !== 1000 && lim > 0 ? lim : undefined });
   };
+
+  // 打开带参数的地址 / 后退到上一次查询: 用地址里的条件回填输入并自动查询.
+  const searchKey = searchKeyOf(search);
+  /* oxlint-disable react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps --
+   * 只在地址 (查询键) 变化时回填并查询; 其余值取自同一次渲染的 search.
+   */
+  useEffect(() => {
+    if (search.run == null || ranKey.current === searchKey) return;
+    ranKey.current = searchKey;
+    setNumbers(search.numbers ?? "");
+    setSite(search.site ?? "");
+    setField(search.field ?? "");
+    setVerdict(search.verdict ?? null);
+    setDuration(search.duration ?? null);
+    setSince(search.since ?? "");
+    setUntil(search.until ?? "");
+    setPayload(search.payload ?? "");
+    setProductMismatch(search.pm === true);
+    setEverAffected(search.ea === true);
+    setLockedBarred(search.lb === true);
+    setLimit(search.limit ?? 1000);
+    trace.mutate({ body: bodyFromSearch(search) });
+  }, [searchKey]);
+  /* oxlint-enable react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps */
 
   const numbersInResult = useMemo(() => Object.keys(result?.suspect_sites ?? {}), [result]);
 

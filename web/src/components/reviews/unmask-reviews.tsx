@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listUnmaskRecordsOptions,
@@ -279,8 +280,8 @@ function TagSources() {
 export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("pending");
-  const [page, setPage] = useState(1);
+  const [filter, setFilter] = useUrlEnum("view", FILTERS, "pending");
+  const [page, setPage] = useUrlPage();
   const single = metadataId != null;
 
   const { data, isLoading } = useQuery(
@@ -339,7 +340,6 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
             getLabel={(f) => t(`unmask.filter.${f}`)}
             onChange={(next) => {
               setFilter(next);
-              setPage(1);
             }}
           />
         )
