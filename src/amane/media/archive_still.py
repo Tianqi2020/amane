@@ -33,6 +33,7 @@ import structlog
 from ..crawlers import archive as archive_gate
 from ..crawlers.archive import SNAPSHOT_ROOT, Snapshot, _gated, recovery_wait
 from ..crawlers.http import HttpClient
+from ..crawlers.queue_clock import queue_wait
 from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from ..sources import resource_context as rc
 from .placeholders import extrafanart_kind, host_matches
@@ -172,6 +173,8 @@ STOP_BUDGET = "budget"
 STOP_FAILED = "failed"
 """停下的原因: 存档不可达或其它请求错误."""
 ARCHIVE_COOLDOWN_RETRIES = 6
+ARCHIVE_WAIT_MAX = 60.0
+"""单次等恢复的上限 (秒): 等得更久就停下记成可补抓, 不让一个任务长时间占着工作位 (最早恢复晚于它的当作等不起)."""
 """一步 (查快照 / 下一张) 因限速失败后, 等出口恢复再试的最多次数."""
 _MIN_PAUSE = 1.0
 
@@ -181,7 +184,7 @@ def _is_rate_limited(exc: SourceError) -> bool:
 
 
 async def _until_recovered[T](step: Callable[[], Awaitable[T]], http: HttpClient, url: str, deadline: float) -> T:
-    """跑一步; 因限速失败 (全部出口 429 / 门冷却) 时, 预算 (``deadline``) 内等最早恢复的出口再试, 等不起 (最早恢复晚于预算) 就把原错误抛出."""
+    """跑一步; 因限速失败 (全部出口 429 / 门冷却) 时, 预算 (``deadline``) 内等最早恢复的出口再试 (单次最多等 ``ARCHIVE_WAIT_MAX`` 秒), 等不起 (最早恢复晚于预算或上限) 就把原错误抛出."""
     for attempt in range(ARCHIVE_COOLDOWN_RETRIES + 1):
         try:
             return await step()
@@ -189,10 +192,11 @@ async def _until_recovered[T](step: Callable[[], Awaitable[T]], http: HttpClient
             if not _is_rate_limited(exc) or attempt == ARCHIVE_COOLDOWN_RETRIES:
                 raise
             wait = max(recovery_wait(http, url), _MIN_PAUSE)
-            if wait >= deadline - time.monotonic():
+            if wait > ARCHIVE_WAIT_MAX or wait >= deadline - time.monotonic():
                 raise
             logger.info("extrafanart web archive rate limited, waiting for an exit", wait=round(wait, 1), url=url)
-            await archive_gate._sleep(wait)
+            with queue_wait():  # 记进排队时间钟: 在工作位里的等待能触发让位
+                await archive_gate._sleep(wait)
     raise AssertionError("unreachable")  # pragma: no cover
 
 

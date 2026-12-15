@@ -308,8 +308,8 @@ class AsyncWorker:
             return set()
         running: dict[TaskType, int] = {}
         for task_id, task_type in self._active_types.items():
-            if self._parks.is_parked(task_id):
-                continue  # (fork) 让位中 (在等限速排队) 的不占本类型名额, 否则补抓任务排队时新任务进不来
+            if task_type is TaskType.ACTOR_SCRAPE and self._parks.is_parked(task_id):
+                continue  # (fork) 演员刮削让位中 (在等限速排队, 最多 2 个) 不占本类型名额, 否则补抓任务排队时新演员进不来
             running[task_type] = running.get(task_type, 0) + 1
         return {task_type for task_type, cap in caps.items() if running.get(task_type, 0) >= cap}
 
@@ -411,6 +411,7 @@ class AsyncWorker:
             self._group_updates.mark(task.group_id)
 
         # (fork) 让位租约: 引擎在第三段全在限速排队时经 ``current_lease`` 取用; 没开让位 (max_parked=0) 不绑.
+        self._parks.track(task_id, task.type)  # (fork) 按类型限让位个数
         lease = SlotLease(task_id, self._parks) if self._parks.max_parked > 0 else None
         try:
             with bind_lease(lease):

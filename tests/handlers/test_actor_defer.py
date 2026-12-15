@@ -240,3 +240,35 @@ async def test_no_defer_payload_ignores_cap(repo: Repository) -> None:
     assert result.result is not None
     assert result.result.failed_sites == []
     assert "中文别名" in await repo.get_actor_aliases(actor_id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_deferred_javdb_falls_back_to_stored_snapshot_even_without_cache(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """``use_cache=[]`` 的强制刷新里 javdb 被放一边: 退回库里 javdb 旧快照, 头像不丢; 补抓照排, 且不受失败冷却挡 (真的去刷新)."""
+    actor_id = await _actor(repo, "Alice")
+    javdb = _Fake(ActorMetadata(name="Alice", aliases=["中文别名"], image_urls=["https://jdbstatic.example/a.jpg"]))
+    crawlers, _ = _crawlers(javdb)
+    hot = _hot(defer_max_wait_seconds=1)
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot)
+    first = await _run(handler, ActorScrapePayload(actor_id=actor_id), hot, tmp_path)
+    assert first.result is not None
+    assert first.result.image_count == 2  # gfriends + javdb
+
+    javdb._queue = 30.0
+    forced = await _run(handler, ActorScrapePayload(actor_id=actor_id, use_cache=set()), hot, tmp_path)
+    assert forced.result is not None
+    assert forced.result.image_count == 2  # javdb 头像没丢
+    assert "javdb" in forced.result.stale_fallback_sites
+    assert [f.task_type for f in forced.followups] == [TaskType.ACTOR_SCRAPE]  # 退回旧快照照样排补抓
+    follow_payload = ActorScrapePayload.model_validate(forced.followups[0].payload)
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert (saved.raw or {})["javdb"]["image_urls"] == ["https://jdbstatic.example/a.jpg"]
+
+    javdb._queue = 0.0
+    calls = javdb.calls
+    again = await _run(handler, follow_payload, hot, tmp_path)
+    assert again.success
+    assert javdb.calls == calls + 1  # 刚记过失败冷却也要真的请求一次

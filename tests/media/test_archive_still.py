@@ -662,6 +662,39 @@ class TestCooldownWaits:
         assert report.archive_unfinished == 2  # 没处理的两张记成可补抓
 
     @pytest.mark.asyncio
+    async def test_a_single_wait_longer_than_the_cap_stops_instead_of_holding_the_slot(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = FakeWeb()
+        gate = archive._gate_for(HttpClient(web=web_of(fake)))
+        original_download = fake.download
+        slept: list[float] = []
+
+        async def sleep(seconds: float) -> None:
+            slept.append(seconds)
+
+        monkeypatch.setattr(archive, "_sleep", sleep)
+
+        async def download(url: str, dest: Path, **kw: Any) -> bool:
+            ok = await original_download(url, dest, **kw)
+            if url.startswith("https://web.archive.org/"):
+                gate.cool_down(ast.ARCHIVE_WAIT_MAX + 30)  # 预算内能恢复, 但单次要等得比上限久
+            return ok
+
+        fake.download = download  # type: ignore[method-assign]
+        report = ExtrafanartReport()
+        urls = {"dmm": [pics("rbk00012", n) for n in (1, 2, 3)]}
+
+        paths = await resource_store.acquire_extrafanart(
+            urls, ["dmm"], web_of(fake), size_policy=SizePolicy(), archive_fallback=True, report=report
+        )
+
+        assert len(paths) == 1
+        assert slept == []  # 没有睡这一觉
+        assert report.archive_stop == ast.STOP_RATE_LIMITED
+        assert report.archive_unfinished == 2
+
+    @pytest.mark.asyncio
     async def test_budget_running_out_stops_and_reports(
         self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -58,6 +58,7 @@ import { PageSizeSelect } from "@/components/common/page-size-select";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
 import { PageHeader } from "@/components/common/page-header";
+import { FilterToggleButton } from "@/components/task/filter-toggle-button";
 import { HeldBanner } from "@/components/task/held-banner";
 import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskGroupPanel } from "@/components/task/task-group-panel";
@@ -586,29 +587,25 @@ function TasksPage() {
   const statusChips = (
     <>
       <StatusFilterChips selected={search.status ?? []} onToggle={toggleStatus} />
-      <Button
-        size="xs"
-        color="yellow"
-        variant={search.translationFailed === true ? "filled" : "light"}
-        leftSection={<IconLanguageOff size={14} />}
-        onClick={toggleTranslationFailed}
+      <FilterToggleButton
+        active={search.translationFailed === true}
+        icon={<IconLanguageOff size={14} />}
+        onToggle={toggleTranslationFailed}
       >
         {t("translationFailed.filter")}
-      </Button>
+      </FilterToggleButton>
       {search.translationFailed === true ? (
         <Text size="xs" c="dimmed" w="100%">
           {t("translationFailed.filterHint")}
         </Text>
       ) : null}
-      <Button
-        size="xs"
-        color="yellow"
-        variant={search.rescueFailed === true ? "filled" : "light"}
-        leftSection={<IconPlugConnectedX size={14} />}
-        onClick={toggleRescueFailed}
+      <FilterToggleButton
+        active={search.rescueFailed === true}
+        icon={<IconPlugConnectedX size={14} />}
+        onToggle={toggleRescueFailed}
       >
         {t("rescueFailed.filter")}
-      </Button>
+      </FilterToggleButton>
       {search.rescueFailed === true ? (
         <Text size="xs" c="dimmed" w="100%">
           {t("rescueFailed.filterHint")}

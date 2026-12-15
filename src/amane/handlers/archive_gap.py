@@ -31,11 +31,19 @@ _REASONS = {
 }
 
 
-def archive_gap_entry(report: ExtrafanartReport | None) -> dict[str, Any] | None:
-    """存档兜底这次的结果 → ``rescue_report`` 里的一项 (``RescueSiteReport.to_dict`` 的形状); 没跑过返回 ``None``."""
-    if report is None or not report.archive_ran:
+def archive_gap_entry(report: ExtrafanartReport | None, *, had_gap: bool = False) -> dict[str, Any] | None:
+    """存档兜底这次的结果 → ``rescue_report`` 里的一项 (``RescueSiteReport.to_dict`` 的形状); 没跑过返回 ``None``.
+
+    ``had_gap``: 这部片之前记过没解决的 ``wayback_stills`` 缺口. 这次存档兜底没跑 (站点那边已把剧照下到) 而剧照确实到手时,
+    给一条 accepted 把旧失败行解决掉 (否则站点缺口一直挂着); 没有旧缺口不出这一项, 免得每次刮削都多一行.
+    """
+    if report is None:
         return None
-    if report.archive_stop is not None:
+    if not report.archive_ran:
+        if not (had_gap and report.obtained > 0):
+            return None
+        status, reason = "accepted", None
+    elif report.archive_stop is not None:
         status, reason = "timeout", _REASONS.get(report.archive_stop, "archive_failed")
     else:
         status, reason = ("accepted" if report.archived else "not_found"), None

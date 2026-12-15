@@ -476,6 +476,7 @@
       "conflict": "Conflicting values (pending review)",
       "trustFailed": "Request failed",
       "trust": "Trust this site",
+      "untrusted": "Stopped trusting this site",
       "untrust": "Stop trusting",
       "trustedSite": "Trusted: its content is no longer withdrawn",
       "status": {

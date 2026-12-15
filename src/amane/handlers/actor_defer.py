@@ -5,7 +5,7 @@
 - ``fetch_with_queue_cap``: 在一个站的取回外面设排队上限. 取回里的排队时间由 ``QueueClock`` 记 (限速许可 / 并发名额, 见
   ``net/http.py``); 累计排队满 ``cap`` 秒就取消这次取回并抛 ``SourceError(detail=QUEUE_CAP_DETAIL)``, 由 ``actor_scrape._fetch_site``
   当作没发请求 (第一层不记尝试) 的失败. 同一个 ``QueueClock`` 也交给 ``ParkWhenQueued``: 全部在途取回都在排队时让出工作位.
-- ``deferred_followups``: 被放一边又没有旧快照可退回的站, 各排一个补抓任务 (``ActorScrapePayload.no_defer``): 完整的演员刮削, 其它站
+- ``deferred_followups``: 被放一边的站 (旧快照照常退回, 补抓仍要排), 各排一个补抓任务 (``ActorScrapePayload.no_defer``): 完整的演员刮削, 其它站
   命中库里的快照不再请求, 只有这个站真的请求, 且不设排队上限. 优先级比新任务低, 不挤占新演员.
 
 为什么不是「其它站给全了就不问 javdb」: 开发库实测 javdb 的别名里约 27% 的演员有别的站没有的 (中文别名), 与其它站给没给全无关,

@@ -383,9 +383,26 @@ async def test_parked_tasks_do_not_count_toward_the_type_cap(repo: Repository) -
     """演员刮削的补抓任务在限速里排队 (让位中) 时不占本类型名额, 新的演员刮削仍能开始; 收回后照常计数."""
     worker = AsyncWorker(repo=repo, handlers={}, concurrency=4, max_parked=2)
     worker._active_types = {1: TaskType.ACTOR_SCRAPE, 2: TaskType.ACTOR_SCRAPE, 3: TaskType.SCRAPE}
-    caps = {TaskType.ACTOR_SCRAPE: 2}
-    assert worker._capped_types(caps) == {TaskType.ACTOR_SCRAPE}
+    for task_id, task_type in worker._active_types.items():
+        worker._parks.track(task_id, task_type)
+    caps = {TaskType.ACTOR_SCRAPE: 2, TaskType.SCRAPE: 1}
+    assert worker._capped_types(caps) == {TaskType.ACTOR_SCRAPE, TaskType.SCRAPE}
     assert worker._parks.park(1)
-    assert worker._capped_types(caps) == set()
+    assert worker._capped_types(caps) == {TaskType.SCRAPE}
+    assert worker._parks.park(3)  # 影片刮削让位照旧计入本类型名额 (只有演员刮削的让位不占)
+    assert worker._capped_types(caps) == {TaskType.SCRAPE}
     worker._parks.unpark(1)
-    assert worker._capped_types(caps) == {TaskType.ACTOR_SCRAPE}
+    assert worker._capped_types(caps) == {TaskType.ACTOR_SCRAPE, TaskType.SCRAPE}
+
+
+def test_actor_scrape_parks_are_limited_and_do_not_take_film_scrape_slots() -> None:
+    """演员刮削让位最多 2 个, 其余被拒; 影片刮削仍有位可让."""
+    reg = ParkRegistry(3)
+    for task_id in (1, 2, 3):
+        reg.track(task_id, TaskType.ACTOR_SCRAPE)
+    reg.track(4, TaskType.SCRAPE)
+    assert reg.park(1) and reg.park(2)
+    assert not reg.park(3)  # 演员刮削已到 2 个
+    assert reg.park(4)  # 总上限 3 还有位, 影片刮削可让
+    reg.release(1)
+    assert reg.park(3)

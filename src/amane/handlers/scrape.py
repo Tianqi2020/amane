@@ -1022,9 +1022,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         record_sources=lambda c: self._record_sources(c, payload, variant),
                     ),
                 }
+                had_archive_gap = (
+                    prior is not None
+                    and prior.id is not None
+                    and bool(await self._repo.unresolved_rescue_failures(ARCHIVE_SITE, metadata_ids=[prior.id]))
+                )  # (fork)
                 if (
-                    gap := archive_gap_entry(materialized.extrafanart_report)
-                ) is not None:  # (fork) 存档剧照没做完 = 可补抓
+                    gap := archive_gap_entry(materialized.extrafanart_report, had_gap=had_archive_gap)
+                ) is not None:  # (fork) 存档剧照没做完 = 可补抓; 旧缺口这次已由站点补齐 = 解决
                     result.rescue_report.append(gap)
                     rescue_fields = {**rescue_fields, ARCHIVE_SITE: (INCOMPLETE,)}
             except Exception:

@@ -1256,9 +1256,7 @@
     "retranslateMessage": "将重新刮削 {{count}} 部翻译失败的影片: 复用已缓存的站点快照, 只重新请求没翻成的译文.",
     "retranslateQueued": "已提交 {{count}} 个重新翻译任务",
     "retranslateNone": "没有找到可重试的翻译失败影片",
-    "translationFailedFilter": "只看翻译失败",
-    "rescueFailed": "兜底站失败 {{count}}",
-    "rescueFailedFilter": "只看兜底站失败"
+    "rescueFailed": "兜底站失败 {{count}}"
   },
   "held": {
     "message": "已挡住：{{types}}（排队中的不会被认领，已在运行的不受影响）",

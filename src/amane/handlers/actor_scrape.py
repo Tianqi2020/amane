@@ -54,7 +54,7 @@ from ..observability.models import SiteOutcomeKind
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
-from .actor_defer import QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
+from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
@@ -223,6 +223,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             dict(actor.raw or {}) if use_metadata_cache or payload.only_changed else {}
         )  # (fork) 核对模式也要读旧快照
 
+        actor_raw = dict(actor.raw or {})  # (fork) 放一边时退回的旧快照 (不看 use_cache)
         rec.info(
             "actor scrape started",
             name=actor.name,
@@ -266,7 +267,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
             # (fork) 每站一个排队时间钟: 限速排队超过上限就先放一边 (``actor_defer``); 全部在途都在排队时让出工作位
             clocks = {str(site): QueueClock() for site in phase}
-            park = ParkWhenQueued(clocks)
+            park = ParkWhenQueued(clocks) if cfg.defer_slow_sites else None  # 关掉后演员刮削不让位, 照常占名额
 
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
                 nonlocal done
@@ -280,6 +281,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         observations=observations,
                         attempts=attempts,
                         only_changed=payload.only_changed,  # (fork)
+                        legacy_raw=actor_raw,  # (fork)
+                        force_retry=payload.no_defer and str(site) in DEFERRABLE_SITES,  # (fork)
                         queue=QueueLimit(  # (fork)
                             clocks[str(site)],
                             cap_for(
@@ -292,7 +295,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         ),
                     )
                 finally:
-                    park.done(str(site))  # (fork)
+                    if park is not None:
+                        park.done(str(site))  # (fork)
                 if cache_hit:
                     cache_hits.add(str(site))
                 done += 1
@@ -303,7 +307,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             try:
                 gathered = await asyncio.gather(*(_one(site) for site in phase))
             finally:
-                park.close()  # (fork) 这一段结束: 收回让出的工作位
+                if park is not None:
+                    park.close()  # (fork) 这一段结束: 收回让出的工作位
             for site, meta in gathered:
                 results[site] = meta
                 if meta is None:
@@ -513,8 +518,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ),
             followups=[
                 *self._followups(pushed_actor_id, final_overview),
-                # (fork) 排队太久先放一边、又没有旧快照可退回的站: 补抓一次 (其它站命中快照, 只请求它)
-                *deferred_followups(pushed_actor_id, sorted(deferred_by_queue - stale_fallback)),
+                # (fork) 排队太久先放一边的站 (库里旧快照照常退回): 补抓一次, 补抓任务对它不看失败冷却, 真的去刷新
+                *deferred_followups(pushed_actor_id, sorted(deferred_by_queue)),
             ],
         )
 
@@ -719,6 +724,8 @@ async def _fetch_site(
     attempts: list[FetchAttempt] | None = None,
     only_changed: bool = False,
     queue: QueueLimit | None = None,  # (fork)
+    legacy_raw: Mapping[str, object] | None = None,  # (fork)
+    force_retry: bool = False,  # (fork)
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
@@ -738,7 +745,11 @@ async def _fetch_site(
         # 只有影片快照会带 _identity; 演员快照万一带了 (另一个人 / 身份未定) 又在失败冷却期内: 不请求也不当缓存用.
         rec.info("actor site skipped: identity-marked snapshot in failure cooldown", site=site)
         return None, False
-    retry_first = decision == "retry" or (only_changed and decision == "reuse")  # (fork)
+    retry_first = (
+        decision == "retry"
+        or (only_changed and decision == "reuse")
+        or (force_retry and decision in ("reuse", "cooling"))  # (fork) 补抓任务: 被放一边的站不看失败冷却
+    )  # (fork)
     if decision == "refetch":
         snapshot = None
     cached = _actor_from_raw(snapshot)
@@ -748,6 +759,15 @@ async def _fetch_site(
         return cached, True
 
     def _fall_back() -> tuple[ActorMetadata | None, bool] | None:
+        if queue is not None and str(site) in queue.deferred and not (retry_first and cached is not None):
+            # (fork) 排队太久先放一边: 退回库里的旧快照 (不看 use_cache), 否则这个站的字段 (如 javdb 头像) 会从合并结果里丢掉
+            legacy = legacy_raw.get(site) if legacy_raw is not None else None
+            if legacy is not None and retry_decision(legacy) != "skip":
+                legacy_meta = _actor_from_raw(legacy)
+                if legacy_meta is not None:
+                    if stale_fallback is not None:
+                        stale_fallback.add(str(site))
+                    return legacy_meta, False
         if retry_first and cached is not None:
             if stale_fallback is not None:
                 stale_fallback.add(str(site))

@@ -53,7 +53,10 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
   });
   const untrust = useMutation({
     ...untrustSiteMutation(),
-    onSuccess: refresh,
+    onSuccess: () => {
+      notifications.show({ color: "teal", message: t("actors.identity.untrusted") });
+      refresh();
+    },
     onError: (err) => {
       notifications.show({
         color: "red",
@@ -122,7 +125,7 @@ export function ActorIdentityPanel({ actorId }: { actorId: number }) {
           </Text>
           <Button
             size="compact-xs"
-            variant="default"
+            variant="light"
             loading={untrust.isPending && untrust.variables?.path.site === site}
             onClick={() => {
               untrust.mutate({ path: { actor_id: actorId, site } });

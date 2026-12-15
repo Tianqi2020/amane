@@ -388,6 +388,17 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 ):
                     existing.payload = dict(row.payload)
                     session.add(existing)
+                # (fork) 排队中的 javdb 补抓 (no_defer) 被一次不带 no_defer 的请求 (用户手动重刮等) 复用时, 同样以新请求的载荷为准
+                # (补抓只请求被放一边的站, 用户要的完整刮削不能被它吞掉); 优先级取两者中较大的.
+                elif (
+                    existing.type == TaskType.ACTOR_SCRAPE
+                    and existing.status == TaskStatus.QUEUED
+                    and existing.payload.get("no_defer") is True
+                    and not row.payload.get("no_defer")
+                ):
+                    existing.payload = dict(row.payload)
+                    existing.priority = max(existing.priority, row.priority)
+                    session.add(existing)
                 slots[index] = existing
                 continue
             first = first_index.get(key)

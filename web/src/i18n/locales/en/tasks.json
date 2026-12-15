@@ -1354,8 +1354,6 @@
     "retranslateQueued_one": "Submitted {{count}} retranslation task",
     "retranslateQueued_other": "Submitted {{count}} retranslation tasks",
     "retranslateNone": "No retryable films with failed translation",
-    "translationFailedFilter": "Translation failed only",
-    "rescueFailedFilter": "Fallback site failed only",
     "rescueFailed_one": "Fallback site failed {{count}}",
     "rescueFailed_other": "Fallback site failed {{count}}"
   },
