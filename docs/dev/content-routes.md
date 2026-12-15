@@ -83,6 +83,8 @@
 - **aurora-pro.com** (オーロラプロジェクト・アネックス) — 年龄确认是两步会话 (同 giga): 请求 `/-/index/p/answer_yes=1/` 第一次只下发未确认的 `apse`, 带着它再请求一次才换到确认, 之后商品页才是正文; 否则商品页回 200 的年龄页 (`<title>` 含「年齢確認」). 会话是站点侧状态, 请求串行. 详情 `/shop/-/product/p/goods_id=<大写品番带横杠>/`, 不存在回 200 的「実行に失敗しました」页. 封面 `rsc.aurora-pro.com/rsc/imgs/pkg/<小写>/<小写>_open_xl.jpg` 是横版全封写 thumb; 剧照地址不在详情页内, 不写. 该站真实作品页文案不适合入库, 测试夹具是手作的最小页面 (只复刻 DOM 结构, 值虚构).
 - 片商官网 (deeps / gloryquest / mousouzoku / aurora / waap) 共用同一道认错片防护: 站点可能把入参转到相近番号的另一部, 因此详情页自报的品番 (去掉开头数字段与补零后的前缀 + 数值, `parsing.prefix_digits`) 须与请求一致, 不一致或解析不到都当未命中 (返回 `None` 并记 warning). waap 的检索已按 itemcode 核对, 详情页再核一次; nagae 在检索阶段逐个候选核对.
 
+**hmv.co.jp** (HMV&BOOKS online, 零售站) — censored 默认表的最后一位, 低覆盖的兜底. 不是 `on_demand` / 兜底来源: 每部有码片都会请求 (默认每 2 秒一次), 只想在缺字段时才请求就开该站的「按需抓取」. 年龄确认 cookie 写在 profile, 空壳页按 `AGE_VERIFICATION` 失败 (不是未命中); 检索须去掉番号短横线, 商品页「カタログNo」与番号相同才采用; 不取 studio / publisher (站内片商栏是 HMV 的发行商); robots.txt 禁 `/async/`; 细节见 `sites/hmv.py` 的模块注释. 演员: 自成站点组 (`actor_merge.site_group` 默认按站名), 名单合并里只当一票, 多出的人要第二个独立站点组也给出才补入; 只有链上没有别的来源给演员时它才是主选名单.
+
 **r18dev** — 未配 PG 直接 skip; dump 图片补全后是 DMM CDN, 见 [crawlers.md](crawlers.md).
 
 **prestige / giga** — 单厂牌; prestige / giga / mgstage 按番号前缀路由, 只对前缀表内的番号发请求, 因此纳入有码默认表, 见 [crawlers.md](crawlers.md) 的「番号路由」; prestige 的商品常只有同捆特典版 SKU (番号前带 `TKT` / `GOOE` 等前缀), 裸番号直连会落空, 因此先用站点全量 SKU 索引查同番号再挑裸番号版, 索引不可用时退回直连与站点检索, 见 [crawlers.md](crawlers.md) 的「来源自建索引」; **giga** 的检索与商品页要求年龄确认会话 (经 `/cookie_set.php` 领取) 与站内 Referer, 缺任一项都只回年龄确认页; 确认态是出站通道 cookie 罐里的一份会话, 未确认的请求会覆盖它, 因此该来源同一时刻只允许一个请求在途 (领取与取页都在内). **xcity.jp** 与 DMM 重叠且年龄墙严格, 不纳入; 检索与详情要求站内 Referer, 检索结果行没有品番, 只能按详情页确认.
