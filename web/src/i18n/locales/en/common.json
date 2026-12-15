@@ -27,6 +27,7 @@
     "moveUp": "Move up",
     "moveDown": "Move down"
   },
+  "imageNotFound": "Image not found",
   "copyName": "{{name}} (copy)",
   "status": {
     "loading": "Loading...",
