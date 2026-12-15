@@ -136,7 +136,7 @@ OpenAPI 字符串联合若需运行时迭代, 集中放置于 `lib/exhaustive-ma
 - **颜色**: 状态语义一律取自 `lib/ui-colors.ts` (成功 teal, 进行中 / 信息 blue, 警告 / 待处理 yellow, 危险 / 失败 red, 中性 gray, 测试模式 orange), 不在组件里直写颜色名; 通知成功 teal, blue 只给「已提交, 后台处理中」; grape / violet 只作实体识别色.
 - **文案**: 不硬编码用户可见英文, 一律 i18n; 标点跟上游半角「, 」.
 
-改界面前后用 `scripts/ui-shots.cjs` 拍同一批页面逐页对比 (无头 Chromium, 1440x900 与 420x860, zh-CN, 拦截所有非 GET 的 `/api`, 因此可连真实后端): `node scripts/ui-shots.cjs --base http://localhost:<端口> --out <目录> [--pages 清单.json] [--only 名1,名2] [--viewports W,N]`. 依赖本机 playwright (`PLAYWRIGHT_PATH` 指向包目录). 对比时忽略图片加载时序与实时数据带来的差异.
+改界面前后用 `scripts/ui-shots.cjs` 拍同一批页面逐页对比 (无头 Chromium, 1440x900 与 420x860, zh-CN, 拦截所有非 GET 的 `/api`, 因此可连真实后端): `node scripts/ui-shots.cjs --base http://localhost:<端口> --out <目录> [--pages 清单.json] [--only 名1,名2] [--viewports W,N]`. 依赖本机 playwright (`PLAYWRIGHT_PATH` 指向包目录). 起开发服务器时不要带 `--open`, 并设 `BROWSER=none` (vite 认这个值, 不会在桌面开浏览器), 例如 `BROWSER=none pnpm exec vite --port 5196 --strictPort`. 对比时忽略图片加载时序与实时数据带来的差异.
 
 ## 工程入口
 

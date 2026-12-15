@@ -10,6 +10,7 @@ import {
   type UsageView,
 } from "@/lib/data-usage";
 import { formatFileSize } from "@/lib/utils";
+import { toneColor } from "@/lib/ui-colors";
 
 const NOWRAP = { whiteSpace: "nowrap" } as const;
 /** 徽标默认在窄列里被省略号截断; 级别文字必须完整显示. */
@@ -68,7 +69,7 @@ export function UsageTable({
   }
 
   return (
-    <Table.ScrollContainer minWidth={860}>
+    <Table.ScrollContainer minWidth={860} type="native">
       <Table verticalSpacing="xs" highlightOnHover>
         <Table.Thead>
           <Table.Tr>
@@ -161,7 +162,7 @@ export function UsageTable({
                         </Text>
                       ) : null}
                       {item.error ? (
-                        <Text size="xs" c="red">
+                        <Text size="xs" c={toneColor("danger")}>
                           {t("item.error", { error: item.error })}
                         </Text>
                       ) : null}
