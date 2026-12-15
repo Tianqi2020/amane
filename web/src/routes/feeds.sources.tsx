@@ -209,7 +209,7 @@ function FeedSourcesPage() {
   const createMutation = useMutation({
     ...createFeedMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.feedCreated"), color: "blue" });
+      notifications.show({ message: t("common:toast.feedCreated"), color: "teal" });
       setCreateOpen(false);
       setCreateForm(emptyFeedForm());
       invalidate();
@@ -223,7 +223,7 @@ function FeedSourcesPage() {
   const updateMutation = useMutation({
     ...updateFeedMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.feedUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.feedUpdated"), color: "teal" });
       setEditing(null);
       invalidate();
     },
