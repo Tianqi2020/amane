@@ -87,6 +87,7 @@ import { UnmaskEvidenceCard } from "@/components/reviews/unmask-reviews";
 import { PlaybackPanel } from "@/components/media/playback-panel";
 import { LazyPlaybackPlayer } from "@/components/media/playback-player-lazy";
 import type { SeekRequest } from "@/components/media/playback-player";
+import { SplitButton } from "@/components/common/split-button";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { OriginCrumb } from "@/components/common/origin-crumb";
 import { originSearchParam } from "@/lib/origin";
@@ -557,42 +558,27 @@ function TitleDetailPage() {
         }
         actions={
           <>
-            <Menu shadow="md" position="bottom-start">
-              <Menu.Target>
-                <Button
-                  size="sm"
-                  variant="default"
-                  leftSection={<IconRefresh size={16} />}
-                  loading={scrapeMutation.isPending}
-                >
-                  {t("actions.scrape")}
-                </Button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Item
-                  onClick={() =>
-                    scrapeMutation.mutate({ body: { type: "scrape", number: item.number } })
-                  }
-                >
-                  <Text size="sm">{t("common:actions.scrapeNormal")}</Text>
-                  <Text size="xs" c="dimmed">
-                    {t("common:actions.scrapeNormalDesc")}
-                  </Text>
-                </Menu.Item>
-                <Menu.Item
-                  onClick={() =>
+            {/* (fork) 刮削 + 强制刮削合成分体按钮 */}
+            <SplitButton
+              label={t("actions.scrape")}
+              leftSection={<IconRefresh size={16} />}
+              loading={scrapeMutation.isPending}
+              menuLabel={t("common:actions.scrapeMore")}
+              onClick={() =>
+                scrapeMutation.mutate({ body: { type: "scrape", number: item.number } })
+              }
+              items={[
+                {
+                  key: "force",
+                  label: t("common:actions.scrapeForce"),
+                  description: t("common:actions.scrapeForceDesc"),
+                  onClick: () =>
                     scrapeMutation.mutate({
                       body: { type: "scrape", number: item.number, use_cache: [] },
-                    })
-                  }
-                >
-                  <Text size="sm">{t("common:actions.scrapeForce")}</Text>
-                  <Text size="xs" c="dimmed">
-                    {t("common:actions.scrapeForceDesc")}
-                  </Text>
-                </Menu.Item>
-              </Menu.Dropdown>
-            </Menu>
+                    }),
+                },
+              ]}
+            />
             <Button
               size="sm"
               variant="default"
