@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
@@ -163,13 +164,11 @@ class NfoFieldRejudger:
         ]
         if not keep_idx:
             return out
-        sub = RulePass(
-            **{
-                **plan.__dict__,
-                "usable": [plan.usable[i] for i in keep_idx],
-                "comparisons": [plan.comparisons[i] for i in keep_idx],
-                "asked": [],
-            }
+        sub = dataclasses.replace(
+            plan,
+            usable=[plan.usable[i] for i in keep_idx],
+            comparisons=[plan.comparisons[i] for i in keep_idx],
+            asked=[],
         )
         done = await finish_rule_pass(sub, {}, min_confidence=hot.nfo_import.min_confidence)
         for review, comparison, new in zip(done.reviews, done.comparisons, done.decided, strict=True):

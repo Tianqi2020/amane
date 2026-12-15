@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from sqlmodel import col, func, select
 
@@ -11,6 +11,17 @@ from ...reviews.rejudge.rows import ROW_MODELS, capture, restore, snapshot_of
 from ..repo_types import _utcnow
 from ..review_rejudge_models import ReviewRejudgeLog
 from .base import RepositoryMixinBase, acquire_write_lock
+
+if TYPE_CHECKING:
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+    from ..models import Metadata
+
+
+class _MetadataFieldWriter(Protocol):
+    async def _write_metadata_fields(
+        self, session: AsyncSession, metadata: Metadata, updates: Any, *, mode: Any, bypass_locks: bool = False
+    ) -> Any: ...
 
 
 class RejudgeUndoConflict(Exception):
@@ -29,10 +40,10 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
         model = ROW_MODELS[table]
         conditions = list(where)
         if ids is not None:
-            conditions.append(col(model.id).in_(list(ids)))  # type: ignore[attr-defined]
+            conditions.append(col(model.id).in_(list(ids)))
         out: list[Any] = []
         async with self._session() as session:
-            stmt = select(model).where(*conditions).order_by(col(model.id))  # type: ignore[attr-defined]
+            stmt = select(model).where(*conditions).order_by(col(model.id))
             out.extend((await session.exec(stmt)).all())
         return out
 
@@ -172,7 +183,7 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
                 raise RejudgeUndoConflict("审核行在重审之后又被改动过, 不能直接撤销")
             restore(row, entry.before)
             if hasattr(row, "updated_at"):
-                row.updated_at = _utcnow()  # type: ignore[attr-defined]
+                row.updated_at = _utcnow()
             session.add(row)
             entry.undone_at = _utcnow()
             entry.undo_note = "已还原"
@@ -230,9 +241,8 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             else:
                 sources[field] = follow["before_source"]
             updates = {**follow["before_updates"], "field_sources": sources}
-            await self._write_metadata_fields(  # type: ignore[attr-defined]
-                session, meta, updates, mode=WriteMode.AUTO, bypass_locks=True
-            )
+            writer = cast("_MetadataFieldWriter", self)  # 仓库由各 mixin 拼成, 写字段的方法在 MetadataRepoMixin 上
+            await writer._write_metadata_fields(session, meta, updates, mode=WriteMode.AUTO, bypass_locks=True)
             _set_locks(meta, follow.get("before_locks") or [])
             session.add(meta)
             meta_id = follow["metadata_id"]

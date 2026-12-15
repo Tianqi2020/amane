@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import Any, cast
 
 from pydantic import TypeAdapter
 from pydantic_core import to_jsonable_python
@@ -23,7 +23,7 @@ from ...db.models import (
     UnmaskRecord,
 )
 
-ROW_MODELS: dict[str, type[SQLModel]] = {
+ROW_MODELS: dict[str, Any] = {  # 值是各审核表的 SQLModel 类 (列 ``id`` 等由各类自有, 统一用 Any 避免对基类取属性)
     "identity_reviews": IdentityReview,
     "image_reviews": ImageReview,
     "facet_dedup_reviews": FacetDedupReview,
@@ -37,7 +37,7 @@ ROW_MODELS: dict[str, type[SQLModel]] = {
 """日志里 ``row_table`` -> 模型; 撤销按它找行 (其余类别在对应批次注册)."""
 
 
-def register_row_model(table: str, model: type[SQLModel]) -> None:
+def register_row_model(table: str, model: Any) -> None:
     ROW_MODELS[table] = model
 
 
@@ -54,7 +54,7 @@ def snapshot_of(row: object, columns: Iterable[str]) -> str:
 
 def restore(row: object, values: Mapping[str, Any]) -> None:
     """把 ``capture`` 记下的列值写回行 (按字段类型还原枚举 / 时间等)."""
-    fields = type(row).model_fields  # type: ignore[attr-defined]
+    fields = cast("type[SQLModel]", type(row)).model_fields
     for name, value in values.items():
         annotation = fields[name].annotation
-        setattr(row, name, TypeAdapter(annotation).validate_python(value))
+        setattr(row, name, TypeAdapter(annotation if annotation is not None else Any).validate_python(value))

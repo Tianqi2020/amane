@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 from sqlmodel import col
 
@@ -22,18 +23,21 @@ from .protocol import (
 )
 from .rows import snapshot_of
 
+if TYPE_CHECKING:
+    from ...db.repository import Repository
+
 _COLUMNS = ("pending", "lexicon_version", "original_hash", "restored", "superseded_at", "field")
 
 
 class UnmaskRejudger:
     kind = RejudgeKind.UNMASK
 
-    def __init__(self, repo: object, hot: object) -> None:
+    def __init__(self, repo: Repository, hot: object) -> None:
         self._repo = repo
         self._hot = hot
 
     async def _rows(self, ids: Sequence[int] | None) -> list[UnmaskRecord]:
-        return await self._repo.rejudge_rows(  # type: ignore[attr-defined]
+        return await self._repo.rejudge_rows(
             "unmask_records", where=[col(UnmaskRecord.pending) > 0, col(UnmaskRecord.superseded_at).is_(None)], ids=ids
         )
 
@@ -47,7 +51,7 @@ class UnmaskRejudger:
         out: list[RejudgeVerdict] = []
         for row in await self._rows(ids):
             assert row.id is not None
-            meta = await self._repo.get_metadata(row.metadata_id)  # type: ignore[attr-defined]
+            meta = await self._repo.get_metadata(row.metadata_id)
             number = meta.number if meta is not None else str(row.metadata_id)
             if row.lexicon_version != version:
                 outcome, reason = RejudgeOutcome.NEEDS_RESCRAPE, "词表已更新, 要重刮才会按新词表重算"
