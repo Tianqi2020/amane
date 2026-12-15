@@ -61,6 +61,16 @@ SeriesImageStatus = Literal["cached", "not_found", "failed", "pending"]
 临时下载失败 (连接、超时、5xx 等, 隔一小时再试) / 还没下 (刷新清单时下)."""
 
 
+class SeriesWorkEdition(BaseModel):
+    """作品的其它发行形态 (蓝光 / DOD / 限定套装等): 内容与基础作品相同, 只是包装或赠品不同."""
+
+    number: str
+    content_id: str | None
+    title: str | None
+    form: str
+    """``bluray`` / ``dod`` / ``ec`` / ``limited`` / ``bonus`` / ``rental``."""
+
+
 class SeriesWorkItem(BaseModel):
     number: str
     content_id: str | None
@@ -81,9 +91,15 @@ class SeriesWorkItem(BaseModel):
     status: SeriesWorkStatus
     is_new: bool
     in_source: bool
-    limited: bool
-    """FANZA 限定版: 不计数、不进「刮削缺的全部」, 前端默认折叠."""
     """来源 (DMM / r18) 本次仍给出该作品; 否则为已下架或改号."""
+    limited: bool
+    """其它发行形态 (FANZA 限定版 / 蓝光 / DOD / 限定套装): 不计数、不进「刮削缺的全部」, 前端默认折叠."""
+    edition_of: str | None
+    """本作品是这个基础番号的其它发行形态 (基础番号不一定在清单里: 标题带形态标记也算, 此时该番号没有对应作品)."""
+    edition_form: str | None
+    """形态: ``bluray`` / ``dod`` / ``ec`` / ``limited`` / ``bonus`` / ``rental``; 不是其它形态时为 None."""
+    other_editions: list[SeriesWorkEdition]
+    """本作品的其它发行形态."""
 
 
 class SeriesCatalogDetailResponse(SeriesCatalogItem):

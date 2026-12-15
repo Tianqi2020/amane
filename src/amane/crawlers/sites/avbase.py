@@ -27,7 +27,7 @@ from amane.plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import NumberMatch, next_data_props, number_match, number_variants
-from .dmm_cdn import PICS_CDN, image_candidates, poster_candidates
+from .dmm_cdn import PICS_CDN, image_candidates, poster_candidates, poster_image_candidates
 
 # JS Date.toString(): "Thu Feb 18 2021 09:00:00 GMT+0900 (Japan Standard Time)"; 星期前缀可选.
 _JS_DATE_RE = re.compile(r"^(?:[A-Za-z]{3} )?(?P<mon>[A-Za-z]{3}) (?P<day>\d{1,2}) (?P<year>\d{4})\b")
@@ -223,7 +223,7 @@ def _build_images(products: list[dict[str, Any]]) -> tuple[list[str], list[str],
         cover = _text(product.get("image_url"))
         poster = _text(product.get("thumbnail_url"))
         thumb_urls.extend(image_candidates(cover) if cover else [])
-        poster_urls.extend(image_candidates(poster) if poster else (poster_candidates(cover) if cover else []))
+        poster_urls.extend(poster_image_candidates(poster) if poster else (poster_candidates(cover) if cover else []))
     return (
         list(dict.fromkeys(poster_urls)),
         list(dict.fromkeys(thumb_urls)),

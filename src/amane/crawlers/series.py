@@ -10,7 +10,7 @@ from .r18dev import R18Database, R18Repository
 from .r18dev.mapper import gallery_urls
 from .r18dev.models import R18SeriesWork
 from .sites.dmm import DmmCrawler
-from .sites.dmm_cdn import PICS_CDN
+from .sites.dmm_cdn import HIGH_RES_CDN, PICS_CDN
 from .work_number import canonical_number
 
 logger = structlog.get_logger()
@@ -45,7 +45,7 @@ class SeriesCatalogSource:
         for extra in await self._r18_works(series_id):
             known = works.get(extra.number)
             works[extra.number] = extra if known is None else _fill_gaps(known, extra)
-        return list(works.values())
+        return [_landscape_cover(work) for work in works.values()]
 
     async def _r18_works(self, series_id: str) -> list[SeriesWork]:
         if self._r18_db is None or not series_id.isdecimal():
@@ -106,3 +106,18 @@ def _fill_gaps(primary: SeriesWork, other: SeriesWork) -> SeriesWork:
             "still_sets": [*primary.still_sets, *(s for s in other.still_sets if s not in primary.still_sets)],
         }
     )
+
+
+def _landscape_cover(work: SeriesWork) -> SeriesWork:
+    """封面候选里的 ``ps.jpg`` (竖版 147x200 预览小图, 通贩条目常只给这一张) 换成同目录的 ``pl.jpg`` 横版封面, 不留 ps (同 ``dmm_cdn`` 口径). (fork)"""
+    covers = [_ps_to_pl(url) for url in work.covers()]
+    return work.model_copy(
+        update={"cover_url": covers[0] if covers else None, "cover_candidates": list(dict.fromkeys(covers[1:]))}
+    )
+
+
+def _ps_to_pl(url: str) -> str:
+    """只改 DMM 两个图床上的地址; 别的站的 ``ps.jpg`` 不一定是同一种预览小图, 原样不动."""
+    if url.endswith("ps.jpg") and url.startswith((f"{PICS_CDN}/", f"{HIGH_RES_CDN}/")):
+        return f"{url.removesuffix('ps.jpg')}pl.jpg"
+    return url

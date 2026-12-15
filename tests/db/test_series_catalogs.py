@@ -292,3 +292,34 @@ async def test_alerts_skip_limited_editions(repo: Repository) -> None:
     alerts, total = await repo.list_series_alerts()
     assert total == 2 and await repo.count_series_alerts() == 2
     assert {a.work.number for a in alerts} == {"XVSR-2", "DKABC-9"}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_other_editions_are_folded_under_base_and_not_counted(repo: Repository) -> None:
+    """蓝光 / DOD / 限定套装是基础作品的其它形态: 标 limited、不计数, 基础作品名下列出; 刷新后按新规则重算."""
+    _, catalog_id = await _link(repo, "系列甲")
+    # 先按旧来源写入 (没有 content_id): 当作独立作品
+    await repo.apply_series_works(catalog_id, [SeriesWork(number="START-371"), SeriesWork(number="START-371-EC")])
+    detail = await repo.get_series_catalog_detail(catalog_id)
+    assert detail is not None
+    assert {row.work.number for row in detail.works if row.limited} == {"START-371-EC"}  # 番号写法即可识别
+
+    await repo.apply_series_works(
+        catalog_id,
+        [
+            SeriesWork(number="START-371", content_id="1start00371", title="本篇"),
+            SeriesWork(number="START-371-EC", content_id="1start371ec", title="【数量限定】套装"),
+            SeriesWork(number="SONE-251BOD", content_id="sone251bod", title="x （BOD）"),
+            SeriesWork(number="TKA-001", content_id="tka001", title="普通作品"),
+        ],
+    )
+    detail = await repo.get_series_catalog_detail(catalog_id)
+    assert detail is not None
+    rows = {row.work.number: row for row in detail.works}
+    assert rows["START-371-EC"].limited and rows["START-371-EC"].edition is not None
+    assert rows["START-371-EC"].edition.base == "START-371"
+    assert [(w.number, e.form) for w, e in rows["START-371"].other_editions] == [("START-371-EC", "ec")]
+    assert rows["SONE-251BOD"].limited  # 基础不在清单里, 标题有标记: 照样标形态
+    assert not rows["TKA-001"].limited and not rows["START-371"].limited
+    summary = (await repo.list_series_catalog_summaries())[0]
+    assert (summary.total, summary.limited) == (2, 2)

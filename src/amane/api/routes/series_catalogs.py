@@ -32,6 +32,7 @@ from ..models.series_catalogs import (
     SeriesSeriesSubscriptionRequest,
     SeriesSubscriptionRequest,
     SeriesSubscriptionResponse,
+    SeriesWorkEdition,
     SeriesWorkItem,
     UnresolvedSeriesItem,
 )
@@ -138,6 +139,14 @@ def _detail_response(
                 is_new=row.work.is_new,
                 in_source=row.work.in_source,
                 limited=row.limited,
+                edition_of=row.edition.base if row.edition else None,
+                edition_form=row.edition.form if row.edition else None,
+                other_editions=[
+                    SeriesWorkEdition(
+                        number=other.number, content_id=other.content_id, title=other.title, form=edition.form
+                    )
+                    for other, edition in row.other_editions
+                ],
             )
             for row in detail.works
         ],
