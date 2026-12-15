@@ -48,6 +48,7 @@ from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
+from .actor_refresh import snapshot_unchanged  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
@@ -161,7 +162,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         use_metadata_cache = CacheKind.metadata in payload.use_cache
         # CacheKind.trans 写入 payload 但不改变本任务行为; raw 快照只经已查站读取, 被裁站不消费.
-        raw_cache = dict(actor.raw or {}) if use_metadata_cache else {}
+        raw_cache = (
+            dict(actor.raw or {}) if use_metadata_cache or payload.only_changed else {}
+        )  # (fork) 核对模式也要读旧快照
 
         rec.info(
             "actor scrape started",
@@ -199,6 +202,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     stale_fallback,
                     observations=observations,
                     attempts=attempts,
+                    only_changed=payload.only_changed,  # (fork)
                 )
                 if cache_hit:
                     cache_hits.add(str(site))
@@ -233,6 +237,21 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             await _fetch_phase(second)
 
         queried = {*sites, *second}
+        if payload.only_changed and not _changed_sites(results, cache_hits, stale_fallback):  # (fork)
+            # 核对模式: 每个取到的站内容都与库里快照相同, 请求不到的站沿用库里旧快照. 不写演员、不排翻译 / 推送等后继.
+            rec.info("actor scrape unchanged", unchanged_sites=sorted(cache_hits), failed_sites=failed_sites)
+            return TaskResult(
+                success=True,
+                result=ActorScrapeResult(
+                    actor_id=payload.actor_id,
+                    field_sources={},
+                    failed_sites=failed_sites,
+                    stale_fallback_sites=sorted(stale_fallback),
+                    unchanged=True,
+                    image_count=0,
+                    outcomes=current().site_outcomes(),
+                ),
+            )
         profile_sites = [s for s in all_profile_sites if s in queried]
         image_sites = [s for s in all_image_sites if s in queried]
 
@@ -510,11 +529,15 @@ async def _fetch_site(
     stale_fallback: set[str] | None = None,
     observations: list[SiteObservation] | None = None,
     attempts: list[FetchAttempt] | None = None,
+    only_changed: bool = False,
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
     库里带 ``_stale`` 的快照按 ``aggregate/stale.py::retry_decision`` 处理: 失败类在冷却期内照常复用 (不请求); 冷却已过与非失败类
     先重新请求一次, 请求不到才退回用它 (记入 ``stale_fallback``, 不算缓存命中, 库里保留旧快照并更新标记).
+
+    ``only_changed`` (fork, 月度核对): 库里快照没有失败 / 身份标记时也先请求一次, 请求不到退回旧快照 (同 ``retry``);
+    请求到的内容与库里快照相同 (``handlers/actor_refresh.py::snapshot_unchanged``) 时返回库里快照并按缓存命中处理 (库里原样不动).
 
     ``observations`` / ``attempts`` 给出时收第一层观测 (与影片同口径): 真请求拿到快照记进前者 (缓存复用的不收), 没找到 / 出错记进后者.
     **只记快照与尝试, 不存原文页** (D1 = a 只存影片详情页): 演员爬虫没有「搜索 / 详情」两段, 分不出哪一次是详情页, 所以不截页面.
@@ -526,7 +549,7 @@ async def _fetch_site(
         # 只有影片快照会带 _identity; 演员快照万一带了 (另一个人 / 身份未定) 又在失败冷却期内: 不请求也不当缓存用.
         rec.info("actor site skipped: identity-marked snapshot in failure cooldown", site=site)
         return None, False
-    retry_first = decision == "retry"
+    retry_first = decision == "retry" or (only_changed and decision == "reuse")  # (fork)
     if decision == "refetch":
         snapshot = None
     cached = _actor_from_raw(snapshot)
@@ -613,6 +636,7 @@ async def _fetch_site(
         # 与影片同口径 (aggregate/engine.py::_fetch_one): 详情网址去掉搜索名次之类的无关参数, 同一页内容不变时哈希才稳定;
         # 在写第一层与写 Actor.raw 之前改, 两处看到同一份
         fetched.source_url = normalize_detail_url(fetched.source_url)
+    unchanged = only_changed and retry_first and cached is not None and snapshot_unchanged(snapshot, fetched)  # (fork)
     if observations is not None:
         observations.append(
             SiteObservation(
@@ -624,7 +648,21 @@ async def _fetch_site(
                 duration_ms=round((time.monotonic() - started_at) * 1000),
             )
         )
+    if unchanged:  # (fork)
+        rec.info("actor site unchanged", site=site)
+        return cached, True
     return fetched, False
+
+
+def _changed_sites(
+    results: Mapping[SiteName, ActorMetadata | None], cache_hits: Collection[str], stale_fallback: Collection[str]
+) -> list[str]:
+    """(fork) 本次真取到、且与库里快照不同 (或库里原本没有) 的站; 缓存命中 / 内容没变与退回旧快照的站不算."""
+    return [
+        str(site)
+        for site, meta in results.items()
+        if meta is not None and str(site) not in cache_hits and str(site) not in stale_fallback
+    ]
 
 
 def _scalar_of(value: object) -> str | int | None:

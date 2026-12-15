@@ -654,6 +654,22 @@ export type ActorPushSubmission = {
 };
 
 /**
+ * ActorRefreshSubmission
+ */
+export type ActorRefreshSubmission = {
+    /**
+     * Only With Works
+     *
+     * 只检查库里有作品的演员; 关闭则检查全部演员
+     */
+    only_with_works?: boolean;
+    /**
+     * Type
+     */
+    type: 'actor_refresh';
+};
+
+/**
  * ActorResponse
  *
  * 详情填全量; 列表 (`GET /actors`) 只填卡片/表格字段, 其余 (简介/别名/标签/源字典/raw/锁) 为空.
@@ -821,6 +837,10 @@ export type ActorScrapeResult = {
      * Stale Fallback Sites
      */
     stale_fallback_sites?: Array<string>;
+    /**
+     * Unchanged
+     */
+    unchanged?: boolean;
     /**
      * Image Count
      */
@@ -12607,7 +12627,7 @@ export type RetriedRow = {
 /**
  * RoutineType
  */
-export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh' | 'poster_upscale';
+export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh' | 'poster_upscale' | 'actor_refresh';
 
 /**
  * RuntimePaths
@@ -12919,7 +12939,9 @@ export type ScheduleCreateRequest = {
         type: 'series_refresh';
     } & SeriesRefreshSubmission) | ({
         type: 'poster_upscale';
-    } & PosterUpscaleSubmission);
+    } & PosterUpscaleSubmission) | ({
+        type: 'actor_refresh';
+    } & ActorRefreshSubmission);
 };
 
 /**
@@ -12978,7 +13000,9 @@ export type ScheduleResponse = {
         type: 'series_refresh';
     } & SeriesRefreshSubmission) | ({
         type: 'poster_upscale';
-    } & PosterUpscaleSubmission);
+    } & PosterUpscaleSubmission) | ({
+        type: 'actor_refresh';
+    } & ActorRefreshSubmission);
     /**
      * Enabled
      */
@@ -13033,7 +13057,9 @@ export type ScheduleUpdateRequest = {
         type: 'series_refresh';
     } & SeriesRefreshSubmission) | ({
         type: 'poster_upscale';
-    } & PosterUpscaleSubmission) | null;
+    } & PosterUpscaleSubmission) | ({
+        type: 'actor_refresh';
+    } & ActorRefreshSubmission) | null;
 };
 
 /**

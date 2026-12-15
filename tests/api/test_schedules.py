@@ -94,6 +94,15 @@ class TestSchedules:
             "subscribe": False,
         }
 
+        refresh = await client.post(
+            "schedules",
+            json={"cron": "0 3 1 * *", "enabled": False, "submission": {"type": "actor_refresh"}},
+        )
+        assert refresh.status_code == 201
+        assert refresh.json()["task_type"] == "actor_refresh"
+        assert refresh.json()["enabled"] is False
+        assert refresh.json()["payload"] == {"type": "actor_refresh", "only_with_works": True}
+
         poster = await client.post(
             "schedules",
             json={
@@ -134,7 +143,7 @@ class TestSchedules:
             assert (await client.post("tasks", json={"type": "poster_upscale", **half})).status_code == 422
 
         listed = await client.get("schedules")
-        assert listed.json()["total"] == 7
+        assert listed.json()["total"] == 8
 
         sched = await repo.create_schedule(cron="0 0 * * *", task_type=RoutineType.CLEANUP, payload={}, name="old")
         sparse = await client.get(f"schedules/{sched.id}")
