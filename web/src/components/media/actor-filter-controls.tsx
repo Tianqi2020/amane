@@ -204,6 +204,15 @@ export function ActorFilterControls({ opened, filters, onChange }: ActorFilterCo
             noLabel={t("actors.filterNoImage")}
             onChange={(has_image) => onChange({ has_image })}
           />
+          {/* (fork) 隐藏零作品演员的开关 */}
+          <div className={classes.toggle}>
+            <Checkbox
+              size="sm"
+              label={t("actors.filterIncludeFilmless")}
+              checked={filters.include_filmless === true}
+              onChange={(event) => onChange({ include_filmless: event.currentTarget.checked })}
+            />
+          </div>
           <NativeSelect
             label={t("browse.overviewTranslation.filterLabel")}
             value={filters.overview_translation ?? ""}

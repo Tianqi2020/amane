@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ..aggregate.actor_merge import independent_count
+from ..aggregate.actor_merge import independent_count, live_official_lists
 from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
@@ -618,6 +618,7 @@ class ReviewRetryService:
             key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
             for key, snap in written.items()
         }
+        official_lists = live_official_lists(written)
         # 用户在共演待审里采纳过的人: 筛选不转待审 / 不去掉, 收口不去重, 取值之后补进名单 (与刮削同一套).
         adopted = await self._repo.approved_costar_names(metadata_id)
         # 旧 NFO 独有的演员先筛 (与刮削同一套, Q178): 判定行存的是完整名单, 比对用筛过的.
@@ -650,7 +651,13 @@ class ReviewRetryService:
                     )
                     continue
             screen = await screen_legacy_actors(
-                nfo_names, r.online_value, site_lists, ctx, written_lists=written_lists, adopted=adopted
+                nfo_names,
+                r.online_value,
+                site_lists,
+                ctx,
+                written_lists=written_lists,
+                adopted=adopted,
+                official_lists=official_lists,
             )
             if males:
                 screen = dataclasses.replace(screen, original=list(r.nfo_value))
@@ -702,6 +709,7 @@ class ReviewRetryService:
                 min_confidence=min_confidence,
                 written_lists=written_lists,
                 adopted=adopted,
+                official_lists=official_lists,
             )
             if tidy.ruling is not None:
                 rulings[MetadataField.ACTORS] = tidy.ruling
