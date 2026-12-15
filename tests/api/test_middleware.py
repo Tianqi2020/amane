@@ -244,14 +244,16 @@ class TestErrorQueryLogged:
         logging.getLogger("amane.request").addHandler(handler)
         try:
             async with _client(_make_app()) as client:
-                assert (await client.get("/api/guard?limit=5000&api_token=SECRET1&sort_by=x")).status_code == 403
+                assert (
+                    await client.get("/api/guard?limit=5000&api_token=SECRET1&sort_by=x&pwd=SECRET2&proxy=SECRET3")
+                ).status_code == 403
                 assert (await client.get("/api/health?limit=5")).status_code == 200
         finally:
             logging.getLogger("amane.request").removeHandler(handler)
 
         records = _capture(handler)
         guard = next(m for m in records if m.get("path") == "/api/guard")
-        assert guard["query"] == "limit=5000&api_token=<redacted>&sort_by=x"
-        assert "SECRET1" not in repr(records)
+        assert guard["query"] == "limit=5000&api_token=<redacted>&sort_by=x&pwd=<redacted>&proxy=<redacted>"
+        assert "SECRET" not in repr(records)
         health = next(m for m in records if m.get("path") == "/api/health")
         assert "query" not in health

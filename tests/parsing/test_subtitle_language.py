@@ -11,7 +11,6 @@ from amane.parsing.subtitle_language import (
     MIN_LETTER_COUNT,
     MIN_ZH_ONLY_DISTINCT,
     SUBTITLE_RULE_VERSION,
-    UTF8_BAD_RATIO_DAMAGED,
     UTF8_BAD_RATIO_TOLERATED,
     UTF8_DAMAGED,
     ZH_LINE_SHARE_CHINESE,
@@ -265,8 +264,46 @@ def test_damaged_utf8_is_judged_by_remaining_text() -> None:
     garbled = bytearray(srt(SIMPLIFIED * 40).encode("utf-8"))
     for index in range(0, len(garbled), 3):
         garbled[index] = 0xFF
-    assert UTF8_BAD_RATIO_DAMAGED < 0.3
     assert judge_subtitle_bytes(bytes(garbled)).encoding != UTF8_DAMAGED
+
+
+def _heavy_ass(lines: list[str]) -> str:
+    """特效标签很多的 ASS: ASCII 远多于正文, 按全文算坏字节比例会被稀释."""
+    tags = r"{\pos(320,50)\fad(200,200)\t(0,500,\fscx120\fscy120)\c&H00FFFF&\bord2\shad1\blur3}"
+    events = "\n".join(
+        f"Dialogue: 0,0:00:{i % 60:02d}.00,0:00:{i % 60:02d}.90,Default,,0,0,0,,{tags}{line}"
+        for i, line in enumerate(lines)
+    )
+    return f"[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{events}\n"
+
+
+def _with_bad_byte(data: bytes) -> bytes:
+    """在正文中间放一个哪种编码都不认的 0xFF."""
+    return data[:400] + b"\xff" + data[401:]
+
+
+@pytest.mark.parametrize(
+    ("label", "data"),
+    [
+        # GBK / Big5 编码、又带一个坏字节 (三种严格解码都失败) 的重特效 ASS: 应进「读不出」清单给人看.
+        ("GBK 重特效 ASS + 坏字节", _with_bad_byte(_heavy_ass(SIMPLIFIED * 6).encode("gbk"))),
+        ("Big5 重特效 ASS + 坏字节", _with_bad_byte(_heavy_ass(TRADITIONAL * 6).encode("big5"))),
+        # 西欧单字节编码的字幕不是损坏的 UTF-8.
+        (
+            "cp1252 法语",
+            srt(["Où est la bibliothèque, s'il vous plaît ?", "Très bien, à bientôt !"] * 30).encode("cp1252"),
+        ),
+    ],
+)
+def test_legacy_encodings_are_not_taken_as_damaged_utf8(label: str, data: bytes) -> None:
+    assert judge_subtitle_bytes(data).encoding != UTF8_DAMAGED, label
+
+
+def test_trailing_nul_run_is_stripped() -> None:
+    """末尾成片补零 (下载未完成、预分配空间) 不让前面完好的正文变成「读不出」."""
+    clean = srt(SIMPLIFIED * 40).encode("utf-8")
+    result = judge_subtitle_bytes(clean + b"\x00" * 4096)
+    assert (result.verdict, result.encoding) == (C, "utf-8")
 
 
 JA_DIALOGUE = [
@@ -398,7 +435,7 @@ def test_shift_jis_with_only_half_width_katakana_is_readable() -> None:
 
 # --- 判据与规则版本绑定 ---
 #: 每个规则版本对应的判据指纹. 改了阈值 / 字集 / 编码顺序: ``SUBTITLE_RULE_VERSION`` 加一并在这里登记新指纹.
-RULE_FINGERPRINTS = {4: "ac101071b123d2ee", 5: "2026fea96f739cf7"}
+RULE_FINGERPRINTS = {4: "ac101071b123d2ee", 5: "1959d74090aaa238"}
 
 
 def test_rule_fingerprint_is_bound_to_rule_version() -> None:
