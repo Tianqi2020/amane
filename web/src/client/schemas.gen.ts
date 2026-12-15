@@ -9323,7 +9323,8 @@ export const HotSettingsSchema = {
                         'r18dev',
                         'javlibrary',
                         'javbus',
-                        'javdb'
+                        'javdb',
+                        'hmv'
                     ],
                     chinese: [
                         'iqqtv',
@@ -9872,6 +9873,25 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    hmv: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        on_demand: true,
+                        rate_limit: 0.5,
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
@@ -23900,6 +23920,7 @@ export const ScrapingConfigSchema = {
                         'h0930',
                         'h4610',
                         'heyzo',
+                        'hmv',
                         'iqqtv',
                         'jav321',
                         'javbus',
@@ -23962,6 +23983,7 @@ export const ScrapingConfigSchema = {
                         'h0930',
                         'h4610',
                         'heyzo',
+                        'hmv',
                         'iqqtv',
                         'jav321',
                         'javbus',
@@ -24042,6 +24064,7 @@ export const ScrapingConfigSchema = {
                         'h0930',
                         'h4610',
                         'heyzo',
+                        'hmv',
                         'iqqtv',
                         'jav321',
                         'javbus',
@@ -24110,6 +24133,7 @@ export const ScrapingConfigSchema = {
                         'h0930',
                         'h4610',
                         'heyzo',
+                        'hmv',
                         'iqqtv',
                         'jav321',
                         'javbus',
@@ -24172,6 +24196,7 @@ export const ScrapingConfigSchema = {
                         'h0930',
                         'h4610',
                         'heyzo',
+                        'hmv',
                         'iqqtv',
                         'jav321',
                         'javbus',
@@ -26414,6 +26439,7 @@ export const SiteNameSchema = {
         'h0930',
         'h4610',
         'heyzo',
+        'hmv',
         'iqqtv',
         'jav321',
         'javbus',

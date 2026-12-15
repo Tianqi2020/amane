@@ -10,3 +10,9 @@
   min-width: 0;
   max-width: 100%;
 }
+
+.toggle {
+  display: flex;
+  align-items: center;
+  min-height: 2.25rem;
+}

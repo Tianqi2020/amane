@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -323,7 +323,7 @@ async def test_no_llm_actor_row_is_stable_across_file_import_and_plain_scrape(
 async def test_original_input_pending_policy_waits_for_review_without_model(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """原输入 (旧 NFO [甲, 乙] 对网上 [甲]): 默认转待审, 即使大模型想选网上也不问、不套兜底规则."""
+    """原输入 (旧 NFO [甲, 乙] 对网上 [甲]): 没有官方名单时转待审, 即使大模型想选网上也不问、不套兜底规则."""
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
@@ -666,3 +666,135 @@ async def test_review_retry_path_does_not_count_the_legacy_nfo_snapshot_as_a_sit
     _, after_row = await _actor_state(repo)
     assert after_row is not None and after_row.status is NfoReviewStatus.PENDING and "那々未" in after_row.reason
     assert F.ACTORS not in [f for call in asked.calls for f in call]  # 筛选先于模型: 没被保护, 不问模型
+
+
+# --- 用户 2026-12-15 定: 官方名单没有的人, 只有旧 NFO 与一个非官方站列着就去掉 (默认 DROP) ---
+
+REAL_923_SITES = {
+    "dmm": ["木下ひまり"],
+    "r18dev": ["木下ひまり"],
+    "avbase": ["木下ひまり"],
+    "avwiki": ["木下ひまり"],
+    "javlibrary": ["木下ひまり"],
+    "javbus": ["那々未", "花沢ひまり"],
+}
+
+
+def test_policy_constants_follow_the_user_rule() -> None:
+    from amane.handlers import conflict_rules
+
+    assert conflict_rules.LEGACY_ONLY_ACTOR_POLICY_OFFICIAL is LegacyActorPolicy.DROP
+    assert conflict_rules.LEGACY_ONLY_ACTOR_POLICY is LegacyActorPolicy.PENDING
+
+
+@pytest.mark.asyncio
+async def test_real_923_with_an_official_list_drops_the_name_only_javbus_and_the_legacy_nfo_list() -> None:
+    screen = await screen_legacy_actors(["那々未", "木下ひまり"], ["木下ひまり"], REAL_923_SITES, _ctx())
+    assert screen.dropped and screen.kept == ["木下ひまり"] and list(screen.unsupported) == ["那々未"]
+    assert screen.unsupported["那々未"] == ["javbus"] and screen.notes == [f"{NOTE_DROPPED}:那々未"]
+    assert "已去掉" in screen.reason and "那々未" in screen.reason
+
+
+@pytest.mark.asyncio
+async def test_two_independent_unofficial_groups_keep_the_name() -> None:
+    sites = {**REAL_923_SITES, "javdb": ["那々未"]}
+    screen = await screen_legacy_actors(["那々未", "木下ひまり"], ["木下ひまり", "那々未"], sites, _ctx())
+    assert not screen.unsupported and screen.kept == ["那々未", "木下ひまり"]
+    # 合并名单没采用、但 javbus 与 javdb 两个站点组都写过: 原始写法保护也不筛.
+    protected = await screen_legacy_actors(["那々未", "木下ひまり"], ["木下ひまり"], sites, _ctx())
+    assert not protected.unsupported
+
+
+@pytest.mark.asyncio
+async def test_bracket_old_name_is_the_same_person_not_an_extra() -> None:
+    sites = {"dmm": ["木下ひまり（花沢ひまり）"], "javbus": ["花沢ひまり"]}
+    screen = await screen_legacy_actors(["花沢ひまり"], ["木下ひまり（花沢ひまり）"], sites, _ctx())
+    assert not screen.unsupported and screen.kept == ["花沢ひまり"]
+
+
+@pytest.mark.asyncio
+async def test_adopted_name_is_kept_under_drop() -> None:
+    screen = await screen_legacy_actors(
+        ["那々未", "木下ひまり"], ["木下ひまり"], REAL_923_SITES, _ctx(), adopted=["那々未"]
+    )
+    assert not screen.unsupported and screen.kept == ["那々未", "木下ひまり"]
+
+
+@pytest.mark.asyncio
+async def test_without_an_official_list_the_name_goes_to_review_instead_of_being_dropped() -> None:
+    # 只有聚合站 (javbus) 给了名单、旧 NFO 多一个人: 用户的规则只针对有官方名单的片, 这里转待审、名单不动.
+    sites = {"javbus": ["甲"]}
+    alone = await screen_legacy_actors(["甲", "乙"], ["甲"], sites, _ctx())
+    assert alone.pending and not alone.dropped and alone.kept == ["甲", "乙"] and list(alone.unsupported) == ["乙"]
+    assert alone.notes == [f"{NOTE_PENDING}:乙"]
+    # 有官方名单 (片商官网) 时同样的输入去掉.
+    official = await screen_legacy_actors(["甲", "乙"], ["甲"], {"official": ["甲"], **sites}, _ctx())
+    assert official.dropped and official.kept == ["甲"]
+    # 另有两个独立聚合站写过就不筛; 所有站都没名单: 旧 NFO 照旧采用.
+    backed = await screen_legacy_actors(
+        ["甲", "乙"], ["甲"], {**sites, "javdb": ["甲", "乙"], "avbase": ["甲", "乙"]}, _ctx()
+    )
+    assert not backed.unsupported
+    none = await screen_legacy_actors(["甲", "乙"], [], {}, _ctx())
+    assert none.no_site_list and none.kept == ["甲", "乙"]
+
+
+# --- 「有官方名单」与主合并同一口径: 活的快照、与合并名单有交集 ---
+
+
+def _snap(*names: str, identity: str | None = None, stale: bool = False) -> dict[str, object]:
+    snap: dict[str, object] = {"actors": [{"name": n} for n in names]}
+    if identity is not None:
+        snap["_identity"] = {"state": identity}
+    if stale:
+        snap["_stale"] = {"reason": "x"}
+    return snap
+
+
+def _lists_of(raw: dict[str, dict[str, object]]) -> dict[str, list[str]]:
+    return {k: [str(a["name"]) for a in cast("list[dict[str, object]]", v["actors"])] for k, v in raw.items()}
+
+
+def test_live_official_lists_skip_held_demoted_stale_and_non_official() -> None:
+    from amane.aggregate.actor_merge import live_official_lists
+
+    raw = {
+        "dmm": _snap("甲"),
+        "r18dev": _snap("甲", identity="released"),
+        "official": _snap("甲", identity="held"),
+        "mgstage": _snap("甲", identity="demoted"),
+        "prestige": _snap("甲", stale=True),
+        "javbus": _snap("甲"),
+        "aurora": _snap(),
+    }
+    assert sorted(live_official_lists(raw)) == ["dmm", "r18dev"]
+
+
+@pytest.mark.asyncio
+async def test_held_official_snapshot_does_not_count_as_an_official_list() -> None:
+    from amane.aggregate.actor_merge import live_official_lists
+
+    raw = {"dmm": _snap("甲", "乙", identity="held"), "javbus": _snap("甲")}
+    lists = _lists_of(raw)
+    screen = await screen_legacy_actors(["甲", "乙"], ["甲"], lists, _ctx(), official_lists=live_official_lists(raw))
+    assert screen.pending and not screen.dropped and screen.kept == ["甲", "乙"]
+
+
+@pytest.mark.asyncio
+async def test_official_snapshot_without_overlap_does_not_count_as_an_official_list() -> None:
+    from amane.aggregate.actor_merge import live_official_lists
+
+    raw = {"dmm": _snap("另一部的人"), "javbus": _snap("甲")}
+    lists = _lists_of(raw)
+    screen = await screen_legacy_actors(["甲", "乙"], ["甲"], lists, _ctx(), official_lists=live_official_lists(raw))
+    assert screen.pending and not screen.dropped
+
+
+@pytest.mark.asyncio
+async def test_live_overlapping_official_snapshot_drops() -> None:
+    from amane.aggregate.actor_merge import live_official_lists
+
+    raw = {"dmm": _snap("甲", identity="released"), "javbus": _snap("甲")}
+    lists = _lists_of(raw)
+    screen = await screen_legacy_actors(["甲", "乙"], ["甲"], lists, _ctx(), official_lists=live_official_lists(raw))
+    assert screen.dropped and screen.kept == ["甲"]
