@@ -36,7 +36,9 @@ def _remove_task_dirs(log_dir: Path, task_ids: list[int]) -> None:
 
 
 def _counts(c: StatusCounts) -> TaskGroupCounts:
-    return TaskGroupCounts(queued=c.queued, running=c.running, done=c.done, failed=c.failed, cancelled=c.cancelled)
+    return TaskGroupCounts(
+        queued=c.queued, running=c.running, done=c.done, failed=c.failed, cancelled=c.cancelled, retried=c.retried
+    )
 
 
 def _item(

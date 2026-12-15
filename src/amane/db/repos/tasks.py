@@ -16,6 +16,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 
 from ..actor_lookup import CREATED_ACTORS_KEY
 from ..models import (
+    RESULT_RETRIED_BY_KEY,
     MediaFile,
     Metadata,
     SortOrder,
@@ -1480,7 +1481,9 @@ class TasksRepoMixin(RepositoryMixinBase):
         return done
 
     async def retry_tasks(self, tasks: Sequence[Task], *, group_id: int | None = None) -> list[Task]:
-        """克隆为无根裸任务, 一批提交. 不保留原链归属, 否则会与原有后继冲突; 请求分组按 ``group_id`` (缺省同 ``create_tasks``)."""
+        """克隆为无根裸任务, 一批提交. 不保留原链归属, 否则会与原有后继冲突; 请求分组按 ``group_id`` (缺省同 ``create_tasks``).
+
+        (fork) 每个原任务的 ``result`` 记下新任务 id (``RESULT_RETRIED_BY_KEY``)."""
         if not tasks:
             return []
         async with self._write_session() as session:
@@ -1489,6 +1492,23 @@ class TasksRepoMixin(RepositoryMixinBase):
             group = await _resolve_group_id(session, group_id)
             pending = [_PendingTask(task.type, task.payload or {}, task.priority, None, group) for task in tasks]
             clones = await _insert_tasks(session, pending)
+            # (fork) 原失败任务记下「已由哪个任务重试」: 任务页显示「已重试 → #新编号」, 不再计入请求组的失败数.
+            marks = {
+                original.id: clone.id
+                for original, clone in zip(tasks, clones, strict=True)
+                if original.id is not None and clone.id is not None and clone.id != original.id
+            }
+            for chunk in chunks(sorted(marks)):
+                current = dict(
+                    (await session.exec(select(col(Task.id), col(Task.result)).where(col(Task.id).in_(chunk)))).all()
+                )
+                updates = [
+                    {"id": task_id, "result": {**(current[task_id] or {}), RESULT_RETRIED_BY_KEY: marks[task_id]}}
+                    for task_id in chunk
+                    if task_id in current
+                ]
+                if updates:  # 按主键批量更新, 一批一条语句
+                    await session.exec(update(Task), params=updates)
             await session.commit()
         self._notify_groups([group])
         created: list[Task] = []

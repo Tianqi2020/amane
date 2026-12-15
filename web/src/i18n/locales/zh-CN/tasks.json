@@ -1,10 +1,13 @@
 {
   "actions": {
+    "retriedBy": "已重试 → #{{id}}",
+    "targetMissing": "对象已删除",
     "cancelTask": "取消任务",
     "record": "任务记录",
     "submit": "提交任务"
   },
   "batch": {
+    "retrySkippedPermanent": "已重试 {{count}} 个，跳过 {{skipped}} 个（对象已删除，重试必然再失败）",
     "cancel": "已取消 {{count}} 个",
     "retry": "已重试 {{count}} 个",
     "delete": "已删除 {{count}} 个",

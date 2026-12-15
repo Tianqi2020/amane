@@ -17,6 +17,7 @@ from sqlalchemy.sql.selectable import Exists
 from sqlmodel import col, select
 
 from ..models import (
+    RESULT_RETRIED_BY_KEY,
     RETAINED_TASK_TYPES,
     TASK_CANCEL_ERROR,
     DuplicateReview,
@@ -93,16 +94,21 @@ class StatusCounts:
     failed: int = 0
     cancelled: int = 0
     """用户取消的任务 (FAILED + ``TASK_CANCEL_ERROR``): 单独计, 不算失败."""
+    retried: int = 0
+    """(fork) 已被新任务重试的失败任务 (``result`` 里有 ``_retried_by``): 单独计, 不算失败."""
 
     @property
     def total(self) -> int:
-        return self.queued + self.running + self.done + self.failed + self.cancelled
+        return self.queued + self.running + self.done + self.failed + self.cancelled + self.retried
 
     @property
     def remaining(self) -> int:
         return self.queued + self.running
 
-    def add(self, status: TaskStatus, n: int, *, cancelled: bool = False) -> None:
+    def add(self, status: TaskStatus, n: int, *, cancelled: bool = False, retried: bool = False) -> None:
+        if retried and status is TaskStatus.FAILED:
+            self.retried += n
+            return
         if cancelled and status is TaskStatus.FAILED:
             self.cancelled += n
             return
@@ -129,7 +135,11 @@ class TaskGroupStats:
     def percent(self) -> int:
         """已结束 (完成 + 失败 + 已取消) 占比, 向下取整, 只有全部结束才到 100."""
         n = self.total.total
-        return 0 if n == 0 else (self.total.done + self.total.failed + self.total.cancelled) * 100 // n
+        return (
+            0
+            if n == 0
+            else (self.total.done + self.total.failed + self.total.cancelled + self.total.retried) * 100 // n
+        )
 
 
 @dataclass
@@ -243,11 +253,30 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             return out
         now = _utcnow()
         async with self._session() as session:
+            # (fork) 已被新任务重试的失败任务另查一遍, 先于取消从失败里拆出来单独计.
+            retried_marker = func.json_extract(col(Task.result), f"$.{RESULT_RETRIED_BY_KEY}")
+            retried_rows = (
+                await session.exec(
+                    select(col(Task.group_id), col(Task.type), count())
+                    .where(
+                        col(Task.group_id).in_(ids), col(Task.status) == TaskStatus.FAILED, retried_marker.is_not(None)
+                    )
+                    .group_by(col(Task.group_id), col(Task.type))
+                )
+            ).all()
+            retried: dict[tuple[int, TaskType], int] = {}
+            for gid, task_type, n in retried_rows:
+                if gid is not None:
+                    retried[(int(gid), task_type if isinstance(task_type, TaskType) else TaskType(task_type))] = int(n)
             # 用户取消的任务 (FAILED + TASK_CANCEL_ERROR) 另查一遍, 从失败里拆出来单独计.
             cancelled_rows = (
                 await session.exec(
                     select(col(Task.group_id), col(Task.type), count())
-                    .where(col(Task.group_id).in_(ids), col(Task.error) == TASK_CANCEL_ERROR)
+                    .where(
+                        col(Task.group_id).in_(ids),
+                        col(Task.error) == TASK_CANCEL_ERROR,
+                        or_(retried_marker.is_(None), col(Task.status) != TaskStatus.FAILED),
+                    )
                     .group_by(col(Task.group_id), col(Task.type))
                 )
             ).all()
@@ -268,14 +297,20 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 stats = out[int(gid)]
                 st = status if isinstance(status, TaskStatus) else TaskStatus(status)
                 tt = task_type if isinstance(task_type, TaskType) else TaskType(task_type)
-                moved = min(int(n), cancelled.get((int(gid), tt), 0)) if st is TaskStatus.FAILED else 0
+                was_retried = min(int(n), retried.get((int(gid), tt), 0)) if st is TaskStatus.FAILED else 0
+                if was_retried:
+                    retried[(int(gid), tt)] -= was_retried
+                    stats.total.add(TaskStatus.FAILED, was_retried, retried=True)
+                    stats.phases[phase_of(tt)].add(TaskStatus.FAILED, was_retried, retried=True)
+                moved = min(int(n) - was_retried, cancelled.get((int(gid), tt), 0)) if st is TaskStatus.FAILED else 0
                 if moved:
                     cancelled[(int(gid), tt)] -= moved
                     stats.total.add(TaskStatus.FAILED, moved, cancelled=True)
                     stats.phases[phase_of(tt)].add(TaskStatus.FAILED, moved, cancelled=True)
-                if int(n) - moved:
-                    stats.total.add(st, int(n) - moved)
-                    stats.phases[phase_of(tt)].add(st, int(n) - moved)
+                rest = int(n) - was_retried - moved
+                if rest:
+                    stats.total.add(st, rest)
+                    stats.phases[phase_of(tt)].add(st, rest)
 
             ranked = (
                 select(

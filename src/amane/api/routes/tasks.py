@@ -38,6 +38,8 @@ from ..models.tasks import (
     TaskResumeStatus,
     TaskWorkerHoldRequest,
     TaskWorkerResponse,
+    task_error_kind,  # (fork)
+    task_retried_by,  # (fork)
 )
 from ..support.task_batch import execute_task_batch
 from ..support.task_resolve import resolve_submission
@@ -150,6 +152,8 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
                     "pending_descendants": descendant_map.get(t.id, (0, 0))[0] if t.id is not None else 0,
                     "failed_descendants": descendant_map.get(t.id, (0, 0))[1] if t.id is not None else 0,
                     "translation_failed": t.id in failed_ids,
+                    "retried_by": task_retried_by(t),  # (fork)
+                    "error_kind": task_error_kind(t),  # (fork)
                     "translation_failed_descendants": (translation_map.get(t.id, 0) if t.id is not None else 0),
                 }
             )

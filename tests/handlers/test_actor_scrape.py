@@ -13,7 +13,7 @@ import pytest
 from amane.config import ActorScrapingConfig, HotSettings, MediaServerConfig
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.crawlers.block import FailureReason
-from amane.db.models import FacetKind, Task, TaskStatus, TaskType
+from amane.db.models import FacetKind, Task, TaskErrorKind, TaskStatus, TaskType
 from amane.enums import ActorField, ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorPushPayload, ActorScrapePayload, CacheKind
@@ -317,6 +317,7 @@ async def test_actor_scrape_missing_actor(repo: Repository, hot: HotSettings) ->
     assert not result.success
     assert result.error is not None
     assert "不存在" in result.error
+    assert result.error_kind == TaskErrorKind.TARGET_MISSING  # (fork) 按类型判断永久性失败, 不看文案
 
 
 @pytest.mark.asyncio(loop_scope="function")
