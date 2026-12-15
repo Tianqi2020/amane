@@ -58,6 +58,8 @@ import { TranslationServiceBanner } from "@/components/llm-service/translation-s
 import { SystemAlertsBanner } from "./system-alerts-banner";
 import { ResumeBadge } from "@/components/task/resume-banner";
 import { useConfig } from "@/hooks/use-config";
+import { FeatureHiddenNotice } from "@/components/ui-features/feature-hidden-notice"; // (fork)
+import { isPathVisible, useFeatureVisible, useHiddenFeatures } from "@/lib/feature-visibility"; // (fork)
 import { APP_NAME, GITHUB_URL } from "@/lib/app";
 import { navItemClick } from "@/lib/nav-defaults";
 import { shellEnvironment } from "@/lib/shell";
@@ -352,9 +354,11 @@ function HeaderSearch() {
 }
 
 function HeaderBrand() {
+  // (fork) 助理对话入口隐藏时, 品牌链接回片库而不是落在隐藏的首页.
+  const home = useFeatureVisible("agent") ? "/" : "/meta";
   return (
     <Group gap={8} wrap="nowrap" align="center">
-      <Link to="/" style={{ textDecoration: "none", color: "inherit", whiteSpace: "nowrap" }}>
+      <Link to={home} style={{ textDecoration: "none", color: "inherit", whiteSpace: "nowrap" }}>
         <Group gap={8} wrap="nowrap" align="center">
           <img
             src="/favicon.svg"
@@ -421,6 +425,7 @@ export function AppShellLayout(): ReactNode {
   const desktopCollapsed = useUIStore((s) => s.navbarCollapsed);
   const toggleDesktop = useUIStore((s) => s.toggleNavbar);
   const shell = shellEnvironment();
+  const hiddenFeatures = useHiddenFeatures(); // (fork)
 
   return (
     <AppShell
@@ -473,23 +478,28 @@ export function AppShellLayout(): ReactNode {
           // 侧栏滚到尽头时不许把滚动传给底下的页面 (触屏上尤其明显).
           viewportProps={{ style: { overscrollBehavior: "contain" } }}
         >
-          {NAV_GROUPS.map((group) => (
-            <div key={group.key} style={{ marginBottom: 16 }}>
-              <Text
-                size="xs"
-                fw={700}
-                c="dimmed"
-                px="xs"
-                mb={4}
-                style={{ textTransform: "uppercase", letterSpacing: 0.5 }}
-              >
-                {t(group.labelKey)}
-              </Text>
-              {group.items.map((item) => (
-                <NavItemLink key={item.to} item={item} onNavigate={closeMobile} />
-              ))}
-            </div>
-          ))}
+          {NAV_GROUPS.map((group) => {
+            // (fork) 设置里隐藏的功能不显示导航项; 整组都隐藏时连组名一起去掉.
+            const items = group.items.filter((item) => isPathVisible(hiddenFeatures, item.to));
+            if (items.length === 0) return null;
+            return (
+              <div key={group.key} style={{ marginBottom: 16 }}>
+                <Text
+                  size="xs"
+                  fw={700}
+                  c="dimmed"
+                  px="xs"
+                  mb={4}
+                  style={{ textTransform: "uppercase", letterSpacing: 0.5 }}
+                >
+                  {t(group.labelKey)}
+                </Text>
+                {items.map((item) => (
+                  <NavItemLink key={item.to} item={item} onNavigate={closeMobile} />
+                ))}
+              </div>
+            );
+          })}
         </ScrollArea>
         <Divider mb="sm" />
         <NavItemLink
@@ -509,6 +519,7 @@ export function AppShellLayout(): ReactNode {
       <AppShell.Main>
         <SystemAlertsBanner />
         <TranslationServiceBanner />
+        <FeatureHiddenNotice /> {/* (fork) */}
         <Outlet />
       </AppShell.Main>
     </AppShell>
