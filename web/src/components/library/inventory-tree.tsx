@@ -458,7 +458,7 @@ const InventoryNodeRow = memo(function InventoryNodeRow({
           {/* 徽章与大小整体换行 (窄屏) 或整体保持不压缩, 都不拆开单个元素. */}
           <span className={classes.meta}>
             {node.will_be_empty && node.kind === "dir" && !node.reason && kept.entries === 0 ? (
-              <Badge size="sm" variant="light" color="orange">
+              <Badge size="sm" variant="light" color="yellow">
                 {t("cleanup.willBeEmpty")}
               </Badge>
             ) : null}

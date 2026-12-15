@@ -48,7 +48,7 @@ export function PerformerFlagCard() {
           {running ? t("performerFlag.sync.running") : t("performerFlag.sync.now")}
         </Button>
         {Object.entries(data?.movie_flags ?? {}).map(([level, count]) => (
-          <Badge key={level} variant="light" color="orange">
+          <Badge key={level} variant="light" color="yellow">
             {t(`performerFlag.levels.${level as "confirmed" | "suspected" | "name_only"}`)} {count}
           </Badge>
         ))}
