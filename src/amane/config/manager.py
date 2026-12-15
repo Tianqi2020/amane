@@ -638,6 +638,12 @@ class SiteConfig(SettingsModel):
     )
     """开启后该站从路由的第一、二段挪到第三段 (复用兜底来源的触发、身份互证与只补空字段, 见 ``aggregate.rescue``). 评分单独不触发."""
 
+    on_demand_late: bool = Field(
+        default=False,
+        description="按需抓取站放到第三段的第二轮: 先请求别的按需站 / 兜底来源, 它们已把触发原因要补的字段补上就不再请求本站; 身份核对存疑或旧快照复查时照常请求. 只在开启「按需抓取」时有效 (javdb 默认开)",
+    )
+    """(fork) 见 ``aggregate/on_demand_gate.py``: 请求配额紧的站 (javdb) 放到第二轮, 少耗配额; 代价是需要它的片要先等第一轮."""
+
     max_concurrency: int | None = Field(
         default=None,
         ge=0,
@@ -701,6 +707,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "hourly_limit": 240,
         "daily_limit": 2400,
         "on_demand": True,
+        "on_demand_late": True,  # (fork) 第二轮才请求, 先看别的来源补没补上
     },
     # javlibrary 同样是登录账号 (userid / session cookie), 同样可能被停用.
     SiteName.JAVLIBRARY: {

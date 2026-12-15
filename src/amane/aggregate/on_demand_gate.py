@@ -5,17 +5,22 @@
 (不在允许集合里, 或已有值), 就不请求 (``TRIGGER_UNFILLABLE``).
 
 接入点: ``engine._collect_rescue`` 按需站逐站判断处标 ``(fork)``. 身份存疑 / 旧快照复查不看这里 (它们不靠补字段).
+
+第二轮 (``SiteConfig.on_demand_late``, javdb 默认开): 先请求别的站, 再按 ``provisional_rescue_fill`` 预判兜底站 (稍后才由
+``_adopt_rescue`` 采用) 会补上哪些字段; 触发原因对应的字段都已被前一轮补上 (``FILLED_BY_EARLIER``) 就不请求本站.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from ..enums import MetadataField
-from .rescue import RescueTrigger
+from .rescue import RescueTrigger, candidate_value, consensus_actors
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterable
+
+    from ..crawlers.models import MediaMetadata
 
 TRIGGER_UNFILLABLE = "trigger_unfillable"
 """报告 ``reason``: 按需站被触发, 但触发原因对应的字段它补不了 (或已有值), 没请求."""
@@ -50,3 +55,36 @@ def fillable_trigger_fields(
         if reason is RescueTrigger.PRIMARY_MISSING:
             want |= PRIMARY_MISSING_FIELDS
     return frozenset(want & set(allowed) & set(empty))
+
+
+FILLED_BY_EARLIER = "filled_by_earlier"
+"""报告 ``reason``: 第二轮的按需站, 触发原因要补的字段前一轮已经补上 (或预判会补上), 没请求."""
+
+
+def provisional_rescue_fill(candidates: Iterable[_Candidate]) -> frozenset[MetadataField]:
+    """前一轮通过身份核对的兜底结果 (``engine.RescueCandidate``) 稍后交叉验证采用时, 预判会补上的字段 (保守口径).
+
+    - 演员: 用 ``consensus_actors`` 预判, 有采用名单且不是单一来源 (至少两个兜底站一致) 才算已补; 只有一个来源给了名单照常算没补
+      (单一来源日后可能被推翻, 本站佐证还有价值).
+    - 其余字段 (标量 / 图片): 某个候选想要补 (``wanted``) 且给出了非空值就算已补.
+    """
+    cands = list(candidates)
+    filled: set[MetadataField] = set()
+    for field in MetadataField:  # 取不出值的字段 (``candidate_value`` 返回 ``None``) 自然不进
+        if field is MetadataField.ACTORS:
+            continue
+        if any(field in c.wanted and candidate_value(field, c.data) is not None for c in cands):
+            filled.add(field)
+    consensus = consensus_actors([(c.key, c.data.actors) for c in cands if MetadataField.ACTORS in c.wanted])
+    if consensus.adopted and not consensus.single:
+        filled.add(MetadataField.ACTORS)
+    return frozenset(filled)
+
+
+class _Candidate(Protocol):
+    @property
+    def key(self) -> str: ...
+    @property
+    def data(self) -> MediaMetadata: ...
+    @property
+    def wanted(self) -> frozenset[MetadataField]: ...

@@ -183,6 +183,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.on_demand": (
         "tests/aggregate/test_on_demand.py::test_complete_film_does_not_request_and_freezes_the_old_snapshot",
     ),
+    "scraping.site_config.*.on_demand_late": (
+        "tests/aggregate/test_on_demand_late.py::test_actors_filled_by_javlibrary_skip_javdb_in_second_round",
+    ),
     "scraping.site_config.*.languages": (
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_config_overrides_default",
         "tests/crawlers/test_wikipedia_actor.py::test_entry_language_narrowed_list_without_sitelink",

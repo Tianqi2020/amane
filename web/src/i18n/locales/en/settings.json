@@ -714,6 +714,10 @@
             "label": "On-demand scraping",
             "description": "When on, this site is not requested in each film's main flow but in the third stage: only when the authoritative source has no result, plot / portrait cover / thumbnail / stills / non-male actors has an empty one, or the site identity check is disputed or held; a rating alone never triggers it"
           },
+          "on_demand_late": {
+            "label": "On-demand in the second round",
+            "description": "Request other on-demand / rescue sources first; skip this site when they already filled what the trigger reasons ask for (or at least two rescue sources agree), saving request budget. A disputed identity or a stale-snapshot recheck still requests it. Films that need this site wait for the first round. Only effective when on-demand scraping is on (default on for javdb)"
+          },
           "languages": {
             "label": "Language Priority",
             "description": "First entry with body text wins",
