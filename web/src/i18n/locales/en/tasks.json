@@ -205,7 +205,8 @@
         "no_thumb": "thumbnail empty",
         "no_extrafanart": "stills empty",
         "no_actors": "no actress",
-        "costar_gap": "co-star gap"
+        "costar_gap": "co-star gap",
+        "extrafanart_gone": "every still URL is gone (taken down / placeholder); stills only"
       },
       "skipped": "Rescue source {{site}}: not requested ({{reason}})",
       "skipReason": {
@@ -213,7 +214,8 @@
         "no_allowed_fields": "the field blacklist or locked fields leave it nothing to fill",
         "number_routing": "judged not worth querying for this number / reference",
         "no_reference": "the first two phases gave nothing to check the identity against",
-        "on_demand_not_triggered": "on-demand site: the authoritative sources succeeded, no key field is empty and no identity check needs a third party"
+        "on_demand_not_triggered": "on-demand site: the authoritative sources succeeded, no key field is empty and no identity check needs a third party",
+        "dmm_stills_only": "its stills are DMM URLs only, and the DMM stills are gone"
       }
     },
     "rescueNote": {

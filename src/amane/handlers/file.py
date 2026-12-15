@@ -45,6 +45,7 @@ from ..media import (
     crop_poster,
 )
 from ..media import write_nfo as write_nfo_file
+from ..media.archive_still import archive_refs  # (fork) 下架片剧照存档兜底
 from ..media.nfo_backup import backup_existing_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
@@ -1661,7 +1662,14 @@ async def _download_images_via_store(
         extrafanart_by_site = metadata.extrafanart_urls
         if extrafanart_by_site and client is not None:
             priority = list(extrafanart_by_site.keys())
-            extrafanart = await store.acquire_extrafanart(extrafanart_by_site, priority, client, size_policy=policy)
+            extrafanart = await store.acquire_extrafanart(
+                extrafanart_by_site,
+                priority,
+                client,
+                size_policy=policy,
+                archive_fallback=config is not None
+                and config.scraping.extrafanart_archive_fallback,  # (fork) 下架片剧照存档兜底
+            )
 
     # 线上没拿到的类别回退到源目录旧资源 (只补新位置缺的; 线上有就不用旧的, 剧照部分下载成功也算有).
     thumb_legacy = poster_legacy = fanart_from_thumb = False
@@ -2782,6 +2790,7 @@ async def collect_live_resource_refs(repo: Repository) -> tuple[set[str], set[st
             for site_urls in meta.extrafanart_urls.values():
                 for u in site_urls:
                     _add_resource_ref(u, live_urls, live_hashes)
+                live_urls.update(archive_refs(site_urls))  # (fork) 下架片剧照存档兜底: 存档副本的资源键也算被引用
         offset += len(batch)
         if len(batch) < page:
             break

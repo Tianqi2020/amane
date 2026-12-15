@@ -1149,6 +1149,8 @@ class WebClient:
         status_out: list[int] | None = None,
         failure_out: list[str] | None = None,
         info_out: list[RemoteInfo] | None = None,
+        fail_fast_statuses: frozenset[int] | None = None,  # (fork) 存档下载: 429 不走通用重试, 交存档门退避
+        retry_after_out: list[float] | None = None,  # (fork) 失败应答的 Retry-After (秒) 追加进去
     ) -> bool:
         """单连接流式下载: 整段一次 GET, 边收边写临时文件, 完成并校验后原子改名到 ``dest``. 失败返回 False.
 
@@ -1168,6 +1170,9 @@ class WebClient:
 
         ``info_out`` 给定时, 下载成功后把最终应答的 ``RemoteInfo`` (长度 / ETag / Last-Modified / 终址) 追加进去.
 
+        (fork) ``fail_fast_statuses``: 这些状态码不走通用重试, 第一次收到即失败 (同 ``request``); ``retry_after_out`` 给定时把失败应答的
+        ``Retry-After`` 秒数追加进去. 存档剧照下载靠这两个参数把 429 交给存档门 (``media/archive_still.py``).
+
         失败时 ``dest`` 保持原状, 临时文件一并清除.
         """
         tmp = dest.with_name(f"{dest.name}.{uuid4().hex[:8]}.part")
@@ -1186,6 +1191,8 @@ class WebClient:
                     status_out=status_out,
                     failure_out=failure_out,
                     info_out=info_out,
+                    fail_fast_statuses=fail_fast_statuses,  # (fork)
+                    retry_after_out=retry_after_out,  # (fork)
                 )
             if result is None:
                 return False
@@ -1221,6 +1228,8 @@ class WebClient:
         status_out: list[int] | None = None,
         failure_out: list[str] | None = None,
         info_out: list[RemoteInfo] | None = None,
+        fail_fast_statuses: frozenset[int] | None = None,  # (fork)
+        retry_after_out: list[float] | None = None,  # (fork)
     ) -> _StreamResult | None:
         written = 0
         expected: int | None = None
@@ -1250,6 +1259,7 @@ class WebClient:
                     egress=egress,
                     stream=True,
                     for_download=True,
+                    fail_fast_statuses=fail_fast_statuses,  # (fork)
                 )
             except RequestError as e:
                 logger.error(
@@ -1261,6 +1271,9 @@ class WebClient:
                 )
                 if status_out is not None and e.failure is not None and e.failure.status is not None:
                     status_out.append(e.failure.status)
+                # (fork)
+                if retry_after_out is not None and e.failure is not None and e.failure.retry_after is not None:
+                    retry_after_out.append(e.failure.retry_after)
                 if failure_out is not None and e.failure is not None and e.failure.permanent:
                     failure_out.append(FAILURE_PERMANENT)
                 return None

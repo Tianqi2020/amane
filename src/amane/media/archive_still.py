@@ -1,0 +1,243 @@
+"""(fork) 下架片剧照存档兜底: DMM 剧照下架后, 取它在网页存档 (Wayback Machine) 里的原图副本.
+
+背景 (2026-12-15 审计, 见问题台账 Q46): 下架片的剧照地址仍是 ``pics.dmm.co.jp`` (及 aws 高清副本), 下架后 302 到占位图或 404;
+存档里常还留着当年的 ``jp-N`` 大图 (原始字节, 长边 800). ``ResourceStore.acquire_extrafanart`` 在所有站都没下到剧照时调这里.
+
+做法:
+
+* 候选: 各站地址里的 DMM 剧照大图 (``extrafanart_kind`` 为 ``fanart``, 即 ``jp-N``; 小样图不要), 统一转成存档里实际存在的
+  ``pics.dmm.co.jp`` 原址形态 (aws 副本按 ``dmm_cdn`` 的规则反推), 去重后只取前 ``ARCHIVE_STILL_MAX`` 张.
+* 逐张: 先查缓存 (资源键见 ``archive_key``, 下过就不再发请求); 没有则用 ``crawlers.archive.find_snapshot`` 查该地址有没有 HTTP 200 的快照
+  (没有就跳过, 连续 ``ARCHIVE_STILL_MAX_MISSES`` 张都没有就整体放弃), 有则经 ``ResourceStore.acquire`` 下载快照的原始字节
+  (``<时间戳>id_/<原址>``), 写盘、占位图判定、长边与大小校验都沿用 ``acquire``.
+* 限速: 查询与下载都走 ``crawlers.archive`` 的存档门 (同一出站通道串行、间隔不小于 ``ARCHIVE_MIN_INTERVAL``、429 按 ``Retry-After`` 退避、
+  二次 429 冷却); 门在冷却中、排队超限或存档不可达时, 放弃这次兜底 (已下到的保留). 整个兜底另有 ``ARCHIVE_STILL_BUDGET`` 秒的总时限.
+* 记录: 资源行的键是合成地址 ``https://web.archive.org/web/id_/<DMM 原址>`` (不带时间戳, 同一张图稳定命中缓存; 它不能直接取),
+  行的 ``meta["archive"]`` 记存档服务、原址、快照时间与快照页地址. 日志 ``extrafanart restored from web archive``.
+  ``handlers.file.collect_live_resource_refs`` 把这些键算作仍被引用 (按影片的 DMM 剧照地址推出), 不被孤儿清理当成无主资源.
+* 负缓存: 存档明确答复「没有 HTTP 200 快照」(``find_snapshot`` 返回 ``None``) 的原址, 在第一层 ``resource_fetches`` 记一条
+  ``archive_missing`` (网址是资源键); 之后在核对间隔内 (``recheck_hours``, 缺省同占位行的 ``PLACEHOLDER_RETRY_HOURS``, 0 为不节流) 不再查,
+  按「没有快照」计数. 查询失败、429、门冷却都不记 (下次照常查). 没启用来源库时没有负缓存.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlsplit
+
+import structlog
+
+from ..crawlers.archive import SNAPSHOT_ROOT, Snapshot, _gated, find_snapshot
+from ..crawlers.http import HttpClient
+from ..net.errors import FailureKind, RequestError, RequestFailure
+from ..sources import resource_context as rc
+from .placeholders import extrafanart_kind, host_matches
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from pathlib import Path
+
+    from ..net.http import WebClient
+    from .placeholders import SizePolicy
+    from .resource_store import ResourceStore
+
+logger = structlog.get_logger()
+
+ARCHIVE_STILL_MAX = 6
+"""每部片最多从存档取几张剧照 (每张要两次存档请求, 各间隔不小于 4 秒); 审计里 jp-1 起的前几张都有快照."""
+ARCHIVE_STILL_MAX_MISSES = 2
+"""连续这么多张都没有快照就整体放弃 (同一部片的 jp-N 要么都被存过、要么都没有)."""
+ARCHIVE_STILL_BUDGET = 300.0
+"""一部片的存档兜底总时限 (秒), 含在存档门前排队的时间; 超时放弃, 已下到的保留."""
+
+_FAIL_FAST_429 = frozenset({429})
+
+ARCHIVE_SERVICE = "wayback"
+META_ARCHIVE = "archive"
+"""资源行 ``meta["archive"]``: ``{"service", "original_url", "snapshot_url", "raw_url", "archived_at"}``."""
+
+_PICS = "https://pics.dmm.co.jp"
+_AWS = "https://awsimgsrc.dmm.co.jp/pics_dig/"
+_MONO = "mono/movie/"
+_MONO_CATEGORY = "adult"
+"""aws 的 mono 路径省去了分类目录; 存档里的 pics 原址带它, 有码 (``adult``) 是绝大多数."""
+
+
+def archive_original_url(url: str) -> str | None:
+    """DMM 剧照大图地址 → 存档里存在的 ``pics.dmm.co.jp`` 原址; 不是 DMM 的剧照大图 (其他站、小样图) 返回 ``None``."""
+    clean = url.split("?", 1)[0].split("#", 1)[0]
+    parts = urlsplit(clean)
+    host = (parts.hostname or "").lower()
+    if not (host_matches(host, "dmm.co.jp") or host_matches(host, "dmm.com")) or extrafanart_kind(clean) != "fanart":
+        return None
+    if clean.startswith(_AWS):
+        rel = clean[len(_AWS) :]
+        if rel.startswith(_MONO) and rel.count("/") == 3:  # mono/movie/<cid>/<文件>: 补回分类目录
+            rel = f"{_MONO}{_MONO_CATEGORY}/{rel[len(_MONO) :]}"
+        return f"{_PICS}/{rel}"
+    if clean.startswith(f"{_PICS}/"):
+        return clean
+    return None
+
+
+def archive_key(original_url: str) -> str:
+    """存档副本在资源表里的键 (合成地址, 不能直接请求; 不带时间戳, 同一张图稳定命中缓存)."""
+    return f"{SNAPSHOT_ROOT}/id_/{original_url}"
+
+
+def archive_candidates(urls_by_site: dict[str, list[str]], *, limit: int | None = None) -> list[str]:
+    """各站地址里的 DMM 剧照大图, 转成存档原址并按出现顺序去重 (pics 与 aws 副本是同一张)."""
+    seen: dict[str, None] = {}
+    for urls in urls_by_site.values():
+        for url in urls:
+            original = archive_original_url(url)
+            if original is not None:
+                seen.setdefault(original)
+    found = list(seen)
+    return found if limit is None else found[:limit]
+
+
+def archive_refs(urls: Iterable[str]) -> list[str]:
+    """一批剧照地址对应的存档资源键 (给孤儿清理算「仍被引用」用)."""
+    return [archive_key(o) for u in urls if (o := archive_original_url(u)) is not None]
+
+
+class _SnapshotDownloader:
+    """给 ``ResourceStore.acquire`` 用的下载通道: 把资源键换成快照的原始地址, 经存档门串行下载.
+
+    只实现 ``acquire`` 用到的 ``download``. 下载以 ``fail_fast_statuses={429}`` 关掉 ``WebClient`` 的通用 429 重试, 第一次 429 就带着
+    ``Retry-After`` 回到这里, 在门里按存档门的规则 (``Retry-After`` 退避, 超上限或二次 429 熔断冷却) 退避重试一次、再失败就冷却并抛 ``RequestError``,
+    这个异常穿过 ``acquire`` 到兜底循环, 放弃剩下的.
+    """
+
+    def __init__(self, web: WebClient, http: HttpClient, raw_url: str) -> None:
+        self._web = web
+        self._http = http
+        self._raw_url = raw_url
+
+    async def download(self, url: str, dest: Path, *, status_out: list[int] | None = None, **kwargs: Any) -> bool:
+        seen: list[int] = []
+        waits: list[float] = []
+
+        async def request() -> bool:
+            seen.clear()
+            waits.clear()
+            # 429 不走 WebClient 的通用短退避 (fail_fast), 带回 Retry-After 交存档门按它退避 / 熔断
+            ok = await self._web.download(
+                self._raw_url,
+                dest,
+                status_out=seen,
+                fail_fast_statuses=_FAIL_FAST_429,
+                retry_after_out=waits,
+                **kwargs,
+            )
+            if not ok and 429 in seen:
+                raise RequestError(
+                    self._raw_url,
+                    RequestFailure(
+                        kind=FailureKind.HTTP_STATUS,
+                        status=429,
+                        message="HTTP 429",
+                        retry_after=waits[-1] if waits else None,
+                    ),
+                )
+            return ok
+
+        try:
+            return await _gated(self._http, request)
+        finally:
+            if status_out is not None:
+                status_out.extend(seen)
+
+
+async def acquire_archived_stills(
+    store: ResourceStore,
+    urls_by_site: dict[str, list[str]],
+    client: WebClient,
+    *,
+    recheck_hours: float | None = None,
+    size_policy: SizePolicy | None = None,
+) -> list[Path]:
+    """取候选剧照在存档里的副本, 返回落盘路径 (按候选顺序); 没有候选、没有快照、存档不可用时返回已取到的 (可能为空). 不抛异常."""
+    originals = archive_candidates(urls_by_site, limit=ARCHIVE_STILL_MAX)
+    if not originals:
+        return []
+    http = HttpClient(web=client)
+    paths: list[Path] = []
+    misses = 0
+    try:
+        async with asyncio.timeout(ARCHIVE_STILL_BUDGET):
+            for original in originals:
+                key = archive_key(original)
+                cached = await store.resolve(key)
+                if cached is not None:
+                    paths.append(cached)
+                    misses = 0
+                    continue
+                if await _known_missing(key, recheck_hours):
+                    snapshot = None  # (负缓存) 核对间隔内存档确认过没有快照: 不再查
+                else:
+                    snapshot = await find_snapshot(http, original)
+                    if snapshot is None:
+                        await rc.note_resource_fetch(
+                            key, rc.OUTCOME_ARCHIVE_MISSING, kind="fanart", detail={"original_url": original}
+                        )
+                if snapshot is None:
+                    misses += 1
+                    if misses >= ARCHIVE_STILL_MAX_MISSES:
+                        logger.info("extrafanart web archive has no snapshots, giving up", original=original)
+                        break
+                    continue
+                misses = 0
+                path = await _fetch_snapshot(store, client, http, key, snapshot, recheck_hours, size_policy)
+                if path is not None:
+                    paths.append(path)
+    except Exception as exc:  # 兜底只是锦上添花: 任何失败都不能影响主流程
+        logger.warning(
+            "extrafanart web archive fallback aborted",
+            error=f"{type(exc).__name__}: {exc}",
+            kept=len(paths),
+        )
+    if paths:
+        logger.info("extrafanart restored from web archive", count=len(paths), candidates=len(originals))
+    return paths
+
+
+async def _known_missing(key: str, recheck_hours: float | None) -> bool:
+    """负缓存: 这个资源键当前的第一层观测是 ``archive_missing``, 且还在核对间隔内."""
+    from .resource_store import PLACEHOLDER_RETRY_HOURS, ResourceStore
+
+    row = await rc.latest_fetch(key)
+    if row is None or row.get("outcome") != rc.OUTCOME_ARCHIVE_MISSING or not row.get("fetched_at"):
+        return False
+    hours = PLACEHOLDER_RETRY_HOURS if recheck_hours is None else recheck_hours
+    return not ResourceStore._recheck_due({"checked_at": row["fetched_at"]}, hours)
+
+
+async def _fetch_snapshot(
+    store: ResourceStore,
+    client: WebClient,
+    http: HttpClient,
+    key: str,
+    snapshot: Snapshot,
+    recheck_hours: float | None,
+    size_policy: SizePolicy | None,
+) -> Path | None:
+    downloader = cast("WebClient", _SnapshotDownloader(client, http, snapshot.raw_url))
+    path = await store.acquire(key, downloader, recheck_hours=recheck_hours, kind="fanart", size_policy=size_policy)
+    if path is None:
+        return None
+    await store.patch_meta(
+        key,
+        set_={
+            META_ARCHIVE: {
+                "service": ARCHIVE_SERVICE,
+                "original_url": snapshot.original_url,
+                "snapshot_url": snapshot.page_url,
+                "raw_url": snapshot.raw_url,
+                "archived_at": snapshot.archived_at,
+            }
+        },
+    )
+    return path
