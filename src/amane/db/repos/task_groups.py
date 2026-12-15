@@ -36,6 +36,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
+from .rescue_failures import rescue_failed_clause  # (fork)
 from .tasks import (
     _ids_with_external_descendants,
     done_backfill_clause,
@@ -419,6 +420,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         phase: TaskPhase | None = None,
         films_only: bool = True,
         translation_failed: bool = False,
+        rescue_failed: bool = False,  # (fork)
         limit: int = 50,
         offset: int = 0,
     ) -> tuple[list[Task], int]:
@@ -433,6 +435,8 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             conditions.append(col(Task.type).in_(phase_types(phase)))
         if translation_failed:
             conditions.append(translation_failed_clause())
+        if rescue_failed:  # (fork) 记过未解决的兜底站失败
+            conditions.append(rescue_failed_clause())
         if films_only:
             scrape_parent = aliased(Task)
             parent = exists().where(

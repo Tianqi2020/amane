@@ -50,6 +50,8 @@ class TaskGroupItem(BaseModel):
     """整理在等放行: 组内有排队的整理任务且 worker 暂停."""
     translation_failed: int = 0
     """组内翻译失败 (翻译服务出错, 影片仍是原文) 的刮削任务数."""
+    rescue_failed: int = 0  # (fork)
+    """组内记过未解决的兜底站失败的任务数 (任务分组里「兜底站失败」筛选)."""
     awaiting_review: int = 0
     """整理被身份审核 / 查重 / 系列文件夹审核拦下、仍待人工处理的审核数 (按拦下时记的组聚合)."""
 

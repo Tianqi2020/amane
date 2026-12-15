@@ -26,6 +26,7 @@ import {
   IconDots,
   IconFilter,
   IconLanguageOff,
+  IconPlugConnectedX,
   IconListDetails,
   IconPlayerPause,
   IconPlayerPlay,
@@ -57,6 +58,7 @@ import { PageSizeSelect } from "@/components/common/page-size-select";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
 import { PageHeader } from "@/components/common/page-header";
+import { FilterToggleButton } from "@/components/task/filter-toggle-button";
 import { HeldBanner } from "@/components/task/held-banner";
 import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskGroupPanel } from "@/components/task/task-group-panel";
@@ -86,6 +88,8 @@ const tasksSearchSchema = z.object({
   type: z.array(z.enum(TASK_TYPES)).optional(),
   /** 只看含翻译失败 (影片仍是原文) 的刮削的链. */
   translationFailed: z.boolean().optional(),
+  /** (fork) 只看记过未解决的兜底站失败的链. */
+  rescueFailed: z.boolean().optional(),
   page: z.coerce.number().int().min(1).catch(1).default(1),
   /** groups: 一次请求一行 (默认); tasks: 旧的全部任务树. */
   view: z.enum(["groups", "tasks"]).catch("groups").default("groups"),
@@ -116,11 +120,16 @@ function intersectStatuses(
 }
 
 function filterBatchBody(
-  search: { status?: TaskStatus[]; type?: TaskType[]; translationFailed?: boolean },
+  search: {
+    status?: TaskStatus[];
+    type?: TaskType[];
+    translationFailed?: boolean;
+    rescueFailed?: boolean;
+  },
   allowed: TaskStatus[],
 ): { status: TaskStatus[]; type?: TaskType[] } | null {
-  // 批量接口不认「翻译失败」条件: 带着它按状态 / 类型批量操作会波及列表里没显示的任务.
-  if (search.translationFailed === true) {
+  // 批量接口不认「翻译失败」「兜底站失败」条件: 带着它们按状态 / 类型批量操作会波及列表里没显示的任务.
+  if (search.translationFailed === true || search.rescueFailed === true) {
     return null;
   }
   const status = intersectStatuses(search.status, allowed);
@@ -285,7 +294,7 @@ function TasksPage() {
   const [submitOpen, setSubmitOpen] = useState(false);
   const statusKey = (search.status ?? []).join(",");
   const typeKey = (search.type ?? []).join(",");
-  const listKey = `${search.page}:${statusKey}:${typeKey}:${search.translationFailed === true}`;
+  const listKey = `${search.page}:${statusKey}:${typeKey}:${search.translationFailed === true}:${search.rescueFailed === true}`;
   const [opened, setOpened] = useResettingState(() => new Set<number>(), listKey);
   const [focusId, setFocusId] = useResettingState<number | null>(() => null, listKey);
   const [batchOpen, setBatchOpen] = useState(false);
@@ -305,6 +314,7 @@ function TasksPage() {
         status: search.status,
         type: search.type,
         translation_failed: search.translationFailed === true ? true : undefined,
+        rescue_failed: search.rescueFailed === true ? true : undefined,
         offset,
         limit,
         sort_by: "created_at",
@@ -428,6 +438,16 @@ function TasksPage() {
       search: (prev) => ({
         ...prev,
         translationFailed: prev.translationFailed === true ? undefined : true,
+        page: 1,
+      }),
+    });
+  }
+
+  function toggleRescueFailed() {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        rescueFailed: prev.rescueFailed === true ? undefined : true,
         page: 1,
       }),
     });
@@ -557,7 +577,8 @@ function TasksPage() {
   const hasActiveFilter =
     (search.status?.length ?? 0) > 0 ||
     (search.type?.length ?? 0) > 0 ||
-    search.translationFailed === true;
+    search.translationFailed === true ||
+    search.rescueFailed === true;
   // (fork) 筛选面板开合持久化 (同片库 / 演员页); 没记录过时有生效条件就展开.
   const storedFilterOpen = useUIStore((st) => st.browseFilterOpen.tasks);
   const setBrowseFilterOpen = useUIStore((st) => st.setBrowseFilterOpen);
@@ -566,18 +587,28 @@ function TasksPage() {
   const statusChips = (
     <>
       <StatusFilterChips selected={search.status ?? []} onToggle={toggleStatus} />
-      <Button
-        size="xs"
-        color="yellow"
-        variant={search.translationFailed === true ? "filled" : "light"}
-        leftSection={<IconLanguageOff size={14} />}
-        onClick={toggleTranslationFailed}
+      <FilterToggleButton
+        active={search.translationFailed === true}
+        icon={<IconLanguageOff size={14} />}
+        onToggle={toggleTranslationFailed}
       >
         {t("translationFailed.filter")}
-      </Button>
+      </FilterToggleButton>
       {search.translationFailed === true ? (
         <Text size="xs" c="dimmed" w="100%">
           {t("translationFailed.filterHint")}
+        </Text>
+      ) : null}
+      <FilterToggleButton
+        active={search.rescueFailed === true}
+        icon={<IconPlugConnectedX size={14} />}
+        onToggle={toggleRescueFailed}
+      >
+        {t("rescueFailed.filter")}
+      </FilterToggleButton>
+      {search.rescueFailed === true ? (
+        <Text size="xs" c="dimmed" w="100%">
+          {t("rescueFailed.filterHint")}
         </Text>
       ) : null}
     </>

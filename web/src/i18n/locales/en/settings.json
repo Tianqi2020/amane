@@ -2171,6 +2171,14 @@
         "label": "Auto-push",
         "description": "Push each actor to the media server after a successful scrape"
       },
+      "defer_slow_sites": {
+        "label": "Defer sites stuck in a rate-limit queue",
+        "description": "When a per-account rate-limited site (javdb) keeps an actor scrape queued longer than the limit below, finish and save the other sites first and queue a low-priority follow-up for it; off = keep waiting"
+      },
+      "defer_max_wait_seconds": {
+        "label": "Rate-limit queue limit (seconds)",
+        "description": "Total queue time after which the site is deferred to the follow-up (used only when deferring is on)"
+      },
       "withdraw_untrusted": {
         "label": "Withdraw data from untrusted sites",
         "description": "When a site is judged not to be this actor, undo what it wrote earlier (aliases moved out, fields rolled back or cleared); originals are kept in the corrections log and can be restored; locked items are untouched"

@@ -49,6 +49,7 @@ def _item(
     organize_held: bool = False,
     awaiting_review: int = 0,
     translation_failed: int = 0,
+    rescue_failed: int = 0,  # (fork)
 ) -> TaskGroupItem:
     assert group.id is not None
     phases = stats.phases
@@ -73,6 +74,7 @@ def _item(
         organize_waiting=(worker_paused or organize_held) and phases[TaskPhase.ORGANIZE].queued > 0,
         awaiting_review=awaiting_review,
         translation_failed=translation_failed,
+        rescue_failed=rescue_failed,  # (fork)
     )
 
 
@@ -94,6 +96,7 @@ async def list_task_groups(
     group_ids = [g.id for g in groups if g.id is not None]
     reviews = await repo.pending_review_counts_by_group(group_ids)
     translation_failed = await repo.translation_failed_counts_by_group(group_ids)
+    rescue_failed = await repo.rescue_failed_counts_by_group(group_ids)  # (fork)
     return TaskGroupListResponse(
         items=[
             _item(
@@ -103,6 +106,7 @@ async def list_task_groups(
                 organize_held=held,
                 awaiting_review=reviews.get(g.id, 0),
                 translation_failed=translation_failed.get(g.id, 0),
+                rescue_failed=rescue_failed.get(g.id, 0),  # (fork)
             )
             for g in groups
             if g.id is not None
@@ -191,6 +195,7 @@ async def get_task_group(group_id: int, repo: RepoDep, runtime: RuntimeDep, conf
     stats = await repo.task_group_stats([group_id])
     reviews = await repo.pending_review_counts_by_group([group_id])
     translation_failed = await repo.translation_failed_counts_by_group([group_id])
+    rescue_failed = await repo.rescue_failed_counts_by_group([group_id])  # (fork)
     return _item(
         group,
         stats[group_id],
@@ -198,6 +203,7 @@ async def get_task_group(group_id: int, repo: RepoDep, runtime: RuntimeDep, conf
         organize_held=TaskType.ORGANIZE in config.hot.worker.held_types,
         awaiting_review=reviews.get(group_id, 0),
         translation_failed=translation_failed.get(group_id, 0),
+        rescue_failed=rescue_failed.get(group_id, 0),  # (fork)
     )
 
 
@@ -211,6 +217,7 @@ async def list_task_group_tasks(
         Literal["films", "all"], Query(description="films: 每部片一行 (刮削派生的后继折进该行); all: 组内全部任务")
     ] = "films",
     translation_failed: Annotated[bool, Query(description="只列翻译失败 (影片仍是原文) 的刮削任务")] = False,
+    rescue_failed: Annotated[bool, Query(description="(fork) 只列记过未解决的兜底站失败的任务")] = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> TaskGroupTaskListResponse:
@@ -222,6 +229,7 @@ async def list_task_group_tasks(
         phase=phase,
         films_only=view == "films",
         translation_failed=translation_failed,
+        rescue_failed=rescue_failed,  # (fork)
         limit=limit,
         offset=offset,
     )

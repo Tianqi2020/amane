@@ -226,6 +226,28 @@ class TestAllCooling:
         assert err.value.detail == "cooldown"
 
 
+class TestRecoveryWait:
+    """``archive.recovery_wait``: 存档剧照兜底据此决定等出口恢复还是停."""
+
+    @pytest.mark.asyncio
+    async def test_pooled_is_the_earliest_exit_recovery_and_zero_when_one_is_free(self) -> None:
+        client, _, health = _setup()
+        plan = client.web_client.exit_router.plan_for("archive.org")  # type: ignore[union-attr]
+        assert archive.recovery_wait(client, URL.replace("www.dmm.co.jp", "archive.org")) == 0.0
+        for spec, secs in zip(plan.exits[:2], (50, 80), strict=True):  # type: ignore[union-attr]
+            health.cool(spec, "archive.org", secs)
+        assert archive.recovery_wait(client, "https://archive.org/x") == 0.0  # 还剩一个没冷却
+        health.cool(plan.exits[2], "archive.org", 65)  # type: ignore[union-attr]
+        assert archive.recovery_wait(client, "https://archive.org/x") == 50.0
+
+    @pytest.mark.asyncio
+    async def test_single_gate_is_the_remaining_cooldown(self) -> None:
+        client, _, _ = _setup(exits={})
+        assert archive.recovery_wait(client, "https://archive.org/x") == 0.0
+        archive._gate_for(client).cool_down(40.0)
+        assert 38.0 < archive.recovery_wait(client, "https://archive.org/x") <= 40.0
+
+
 class TestQueueAndPace:
     @pytest.mark.asyncio
     async def test_queue_timeout_when_every_exit_is_busy(self, monkeypatch: pytest.MonkeyPatch) -> None:
