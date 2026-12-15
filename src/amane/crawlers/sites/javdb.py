@@ -87,6 +87,7 @@ JAVDB_LOGIN_FORM = LoginForm(
     success_cookie_names=("remember_me_token",),
 )
 
+
 class JavDBCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:

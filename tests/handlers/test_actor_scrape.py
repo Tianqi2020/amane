@@ -421,7 +421,6 @@ async def test_actor_scrape_keeps_stored_values_when_all_sites_miss(repo: Reposi
     assert snap == {"name": "Missed", "overview": "旧快照"}
 
 
-
 class _UnconfiguredCrawler(_FakeActorCrawler):
     def not_configured_reason(self) -> str | None:
         return "没有设置 API token"
@@ -449,6 +448,7 @@ async def test_actor_scrape_skips_unconfigured_site_without_failure(
     assert result.success and result.result is not None
     assert unconfigured.calls == []
     assert result.result.failed_sites == ["minnano"]
+
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_actor_scrape_invalid_raw_falls_through_to_fetch(repo: Repository, hot: HotSettings) -> None:

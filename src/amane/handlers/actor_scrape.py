@@ -73,7 +73,10 @@ class ActorCrawlerFactoryLike(Protocol):
 def _not_configured(crawler: object | None) -> str | None:
     """站点缺必需设置的原因 (没有 ``not_configured_reason`` 的抓取器、测试替身一律当可用)."""
     check = getattr(crawler, "not_configured_reason", None)
-    return check() if callable(check) else None
+    if not callable(check):
+        return None
+    reason = check()
+    return reason if isinstance(reason, str) else None
 
 
 class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
