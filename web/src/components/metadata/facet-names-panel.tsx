@@ -15,6 +15,7 @@ import {
   listUnmappedFacetsOptions,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { SettingsLink } from "@/components/common/settings-link";
 import { FacetNamesSyncCounts } from "@/components/task/task-result-panel";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -527,7 +528,7 @@ function UnmappedTab({ kind }: { kind: NameKind }) {
 
 /** 片商 / 厂牌显示名: 按 r18dev 的牌子统一名字 (先预览再执行), 并列出认不出来或对应不唯一的名字. */
 export function FacetNamesButton({ kind }: { kind: NameKind }) {
-  const { t } = useTranslation("metadata");
+  const { t } = useTranslation(["metadata", "common"]);
   const [opened, setOpened] = useState(false);
   return (
     <>
@@ -538,6 +539,8 @@ export function FacetNamesButton({ kind }: { kind: NameKind }) {
       >
         {t("facetNames.open")}
       </Button>
+      {/* (fork) 同步选项在设置的「片商 / 厂牌名」页 */}
+      <SettingsLink section="facet_names" label={t("common:settingsLink.namesSettings")} />
       <Modal
         opened={opened}
         onClose={() => setOpened(false)}

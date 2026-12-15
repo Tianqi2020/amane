@@ -23,6 +23,7 @@ import {
   restoreSourcePurgeMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { PurgePackage, PurgeReport, RestoreReport } from "@/client/types.gen";
+import { SettingsLink } from "@/components/common/settings-link";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
 import { formatFileSize } from "@/lib/utils";
@@ -46,6 +47,7 @@ interface SourcesPurgeModalProps {
  */
 export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
   const { t, i18n } = useTranslation("dataUsage");
+  const { t: tc } = useTranslation("common");
   const [preview, setPreview] = useState<PurgeReport | null>(null);
   const [done, setDone] = useState<PurgeReport | null>(null);
   const [restored, setRestored] = useState<RestoreReport | null>(null);
@@ -367,11 +369,19 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
           </Text>
         ) : (
           <>
-            <Text size="xs" c="dimmed">
-              {packages.data?.trash_retention_days
-                ? t("sourcesPurge.retention", { days: packages.data.trash_retention_days })
-                : t("sourcesPurge.retentionNever")}
-            </Text>
+            <Group gap="xs" wrap="nowrap">
+              <Text size="xs" c="dimmed">
+                {packages.data?.trash_retention_days
+                  ? t("sourcesPurge.retention", { days: packages.data.trash_retention_days })
+                  : t("sourcesPurge.retentionNever")}
+              </Text>
+              {/* (fork) 回收包保留期在设置的「旧文件与回收站」页 */}
+              <SettingsLink
+                variant="text"
+                section="cleanup"
+                label={tc("settingsLink.trashSettings")}
+              />
+            </Group>
             <Table.ScrollContainer minWidth={640}>
               <Table verticalSpacing="xs">
                 <Table.Thead>
