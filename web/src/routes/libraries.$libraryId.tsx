@@ -126,7 +126,7 @@ function LibraryDetailPage() {
   const updateMutation = useMutation({
     ...updateLibraryMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.watchPathUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.watchPathUpdated"), color: "teal" });
       setEditOpen(false);
       void queryClient.invalidateQueries({ queryKey: listLibrariesQueryKey() });
     },

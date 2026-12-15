@@ -541,7 +541,7 @@ export function LibraryMediaTable({
     try {
       const { data } = await batchDeleteMedia({ body: { ids }, throwOnError: true });
       if (data.deleted > 0) {
-        notifications.show({ message: t("common:toast.mediaDeleted"), color: "blue" });
+        notifications.show({ message: t("common:toast.mediaDeleted"), color: "teal" });
       }
       if (data.missing > 0) {
         notifications.show({
@@ -597,7 +597,7 @@ export function LibraryMediaTable({
     });
     if (!ok) return;
     await deleteMedia({ path: { media_id: mediaId } });
-    notifications.show({ message: t("common:toast.mediaDeleted"), color: "blue" });
+    notifications.show({ message: t("common:toast.mediaDeleted"), color: "teal" });
     invalidate();
   }
 

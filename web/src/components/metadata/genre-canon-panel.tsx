@@ -156,7 +156,7 @@ function ReviewRow({
       submit.mutate({
         body: { type: "genre_canonicalize", tags: [item.source_name], use_llm: false },
       });
-      notifications.show({ color: "blue", message: t("genreCanon.review.applied") });
+      notifications.show({ color: "teal", message: t("genreCanon.review.applied") });
       void queryClient.invalidateQueries({ queryKey: listGenreReviewsOptions().queryKey });
       void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
     },
@@ -281,7 +281,7 @@ function GenreRow({ item }: { item: GenreItem }) {
   const done = (renamed: number) => {
     setEditing(false);
     notifications.show({
-      color: "blue",
+      color: "teal",
       message:
         renamed > 0
           ? t("genreCanon.catalog.saved", { count: renamed })

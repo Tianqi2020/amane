@@ -171,7 +171,7 @@ export function CommentSection({ metadataId, comments, canSeek, onSeek }: Commen
   const createComment = useMutation({
     ...createCommentMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.commentCreated"), color: "blue" });
+      notifications.show({ message: t("common:toast.commentCreated"), color: "teal" });
       setBody("");
       setComposerMode("write");
       invalidateDetail();
@@ -182,7 +182,7 @@ export function CommentSection({ metadataId, comments, canSeek, onSeek }: Commen
   const updateComment = useMutation({
     ...updateCommentMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.commentUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.commentUpdated"), color: "teal" });
       setEditingId(null);
       setEditMode("write");
       invalidateDetail();
@@ -193,7 +193,7 @@ export function CommentSection({ metadataId, comments, canSeek, onSeek }: Commen
   const deleteComment = useMutation({
     ...deleteCommentMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.commentDeleted"), color: "blue" });
+      notifications.show({ message: t("common:toast.commentDeleted"), color: "teal" });
       setEditingId(null);
       setEditMode("write");
       invalidateDetail();

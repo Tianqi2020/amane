@@ -493,7 +493,7 @@ export function ActorTable({
     onSuccess: (res) => {
       notifications.show({
         message: t("favorite.batchUpdated", { count: res.changed }),
-        color: "blue",
+        color: "teal",
       });
       invalidateActors();
     },
@@ -518,7 +518,7 @@ export function ActorTable({
       const attached = variables.body.action === "attach";
       notifications.show({
         message: attached ? t("common:toast.userTagAttached") : t("common:toast.userTagDetached"),
-        color: "blue",
+        color: "teal",
       });
       setTagModalOpen(false);
       setTagIds([]);
@@ -599,7 +599,7 @@ export function ActorTable({
             count: data.updated,
             gender: t(GENDER_I18N_KEY[gender]),
           }),
-          color: "blue",
+          color: "teal",
         });
         clear();
         void queryClient.invalidateQueries({ queryKey: listActorsQueryKey() });
@@ -649,7 +649,7 @@ export function ActorTable({
               ids.length === 1
                 ? t("actors.clearPersonDone")
                 : t("actors.batchClearPersonDone", { count: data.cleared ?? 0 }),
-            color: "blue",
+            color: "teal",
           });
           if (opts?.clearSelection) clear();
           void queryClient.invalidateQueries({ queryKey: listActorsQueryKey() });
