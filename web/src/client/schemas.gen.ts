@@ -26013,7 +26013,8 @@ export const SiteConfigSchema = {
                 '/scraping.site_config.*.proxy'
             ],
             'x-visible-keys': [
-                'javlibrary'
+                'javlibrary',
+                'javdb'
             ]
         },
         login_password: {
@@ -26034,7 +26035,8 @@ export const SiteConfigSchema = {
                 '/scraping.site_config.*.proxy'
             ],
             'x-visible-keys': [
-                'javlibrary'
+                'javlibrary',
+                'javdb'
             ]
         },
         official_routes: {
