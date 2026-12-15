@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 async def _seed(repo: Repository) -> tuple[int, int]:
     """系列「甲」有影片并关联了清单 (4 部: 有视频 / 只有资料 / 没有 / 来源已无), 系列「乙」解析失败. 返回 (甲, 乙) 的实体 id."""
-    owned = await repo.upsert_metadata("A-1", series="甲")
+    owned = await repo.upsert_metadata("A-1", series="甲", thumb_urls=["/api/resources/a1-thumb.jpg"])
     await repo.upsert_metadata("A-2")
     await repo.upsert_metadata("B-1", series="乙")
     refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
@@ -288,6 +288,13 @@ async def test_works_carry_local_images_and_image_endpoint(
     assert (works["A-5"]["image_status"], works["A-5"]["cover_local"]) == ("not_found", None)
     assert (works["A-4"]["image_status"], works["A-4"]["cover_local"]) == ("failed", None)
     assert (works["A-2"]["image_status"], works["A-2"]["still_urls"]) == ("pending", [])
+
+    # 片库里已有的作品 (A-1 / A-2) 给影片 id 与封面, 不读缓存; 没有的作品这两项为空.
+    assert works["A-3"]["metadata_id"] is None and works["A-3"]["library_cover_url"] is None
+    assert (
+        works["A-1"]["metadata_id"] is not None and works["A-1"]["library_cover_url"] == "/api/resources/a1-thumb.jpg"
+    )
+    assert works["A-2"]["metadata_id"] is not None and works["A-2"]["library_cover_url"] is None
 
     got = await client.get("series-catalogs/images/A-3/cover.jpg")
     assert got.status_code == 200 and got.content == _jpeg()

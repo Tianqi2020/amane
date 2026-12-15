@@ -16,8 +16,10 @@ from amane.media.series_catalog_cache import (
     INFO_NAME,
     RETRY_AFTER,
     SeriesCatalogImageCache,
+    retry_delay,
     work_dir_name,
 )
+from amane.net.http import FAILURE_PERMANENT, FAILURE_SIZE_CAP
 
 DIGITAL = "https://pics.dmm.co.jp/digital/video/abc00001/abc00001pl.jpg"
 MONO = "https://pics.dmm.co.jp/mono/movie/adult/abc001/abc001pl.jpg"
@@ -42,8 +44,9 @@ class _Redirect:
 class _Fail:
     """下载失败: ``status`` 为 None 是连接错误 / 超时 (没有状态码), 否则是 HTTP 错误状态."""
 
-    def __init__(self, status: int | None = None) -> None:
+    def __init__(self, status: int | None = None, failure: str | None = None) -> None:
         self.status = status
+        self.failure = failure
 
 
 class _Client:
@@ -63,6 +66,9 @@ class _Client:
             statuses = kwargs.get("status_out")
             if payload.status is not None and isinstance(statuses, list):
                 statuses.append(payload.status)
+            failures = kwargs.get("failure_out")
+            if payload.failure is not None and isinstance(failures, list):
+                failures.append(payload.failure)
             return False
         if isinstance(payload, _Redirect):
             reject = kwargs.get("reject_final_url")
@@ -71,6 +77,9 @@ class _Client:
             raise AssertionError("测试只模拟占位图的重定向")
         max_bytes = kwargs.get("max_bytes")
         if isinstance(max_bytes, int) and len(payload) > max_bytes:
+            failures = kwargs.get("failure_out")
+            if isinstance(failures, list):
+                failures.append(FAILURE_SIZE_CAP)
             return False
         dest.write_bytes(payload)
         return True
@@ -240,6 +249,8 @@ async def test_not_found_is_retried_after_interval(tmp_path: Path, age: timedelt
         pytest.param({DIGITAL: _Fail(503), MONO: _Fail(404)}, "failed", id="one-5xx"),
         pytest.param({DIGITAL: _Fail(429), MONO: _Redirect(NOW_PRINTING)}, "failed", id="rate-limited"),
         pytest.param({DIGITAL: _Fail(408)}, "failed", id="request-timeout"),
+        pytest.param({DIGITAL: _Fail(failure=FAILURE_PERMANENT)}, "not_found", id="tls-or-redirect-permanent"),
+        pytest.param({DIGITAL: _Fail(failure=FAILURE_SIZE_CAP), MONO: _Fail(404)}, "not_found", id="cover-over-cap"),
     ],
 )
 async def test_cover_status_separates_gone_from_transient(
@@ -284,6 +295,100 @@ async def test_transient_still_failure_keeps_cover_and_retries_stills_later(tmp_
     full = await cache.fill(_work([DIGITAL], [[_still(1), _still(2), _still(3)]]), force=True)
     assert full is not None and len(full.stills) == 3 and full.stills_incomplete is False
     assert cache.due("ABC-001", now=later) is False
+
+
+@pytest.mark.asyncio
+async def test_still_over_remaining_budget_stops_without_retry_loop(tmp_path: Path) -> None:
+    """剧照超出剩余预算是确定结果: 停在那张, 不算不全, 过了重试间隔也不再下."""
+    payloads: dict[str, bytes | _Redirect | _Fail] = {DIGITAL: _jpeg(150_000)}
+    payloads |= {_still(n): _jpeg(60_000, "red") for n in range(1, 4)}
+    cache = _cache(tmp_path, _Client(payloads), max_work_bytes=220_000)
+    result = await cache.fill(_work([DIGITAL], [[_still(n) for n in range(1, 4)]]))
+    assert result is not None and result.stills == ("still-01.jpg",)
+    assert result.stills_incomplete is False and result.failures == 0
+    assert cache.due("ABC-001", now=datetime.now(UTC) + FAILED_RETRY_AFTER + timedelta(minutes=1)) is False
+
+
+@pytest.mark.asyncio
+async def test_incomplete_stills_retry_skips_cover_download(tmp_path: Path) -> None:
+    payloads: dict[str, bytes | _Redirect | _Fail] = {
+        DIGITAL: _jpeg(150_000),
+        _still(1): _jpeg(50_000, "red"),
+        _still(2): _Fail(503),
+    }
+    client = _Client(payloads)
+    cache = _cache(tmp_path, client)
+    work = _work([DIGITAL], [[_still(1), _still(2)]])
+    await cache.fill(work)
+    payloads[_still(2)] = _jpeg(50_000, "green")
+    client.calls.clear()
+    result = await cache.fill(work, force=False) if cache.due("ABC-001") else None
+    assert result is None  # 没到重试时间
+    later = datetime.now(UTC) + timedelta(hours=2)
+    info_path = cache.work_dir("ABC-001") / INFO_NAME
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    info["fetched_at"] = (later - timedelta(hours=3)).isoformat()
+    info_path.write_text(json.dumps(info), encoding="utf-8")
+    result = await cache.fill(work)
+    assert result is not None and result.stills == ("still-01.jpg", "still-02.jpg")
+    assert result.stills_incomplete is False and result.failures == 0
+    assert DIGITAL not in client.calls
+
+
+@pytest.mark.asyncio
+async def test_failed_retry_keeps_existing_cached_files(tmp_path: Path) -> None:
+    """已缓存的作品重下时封面临时失败: 原封面与剧照都还在, 页面状态仍是 cached, 只记失败次数."""
+    payloads: dict[str, bytes | _Redirect | _Fail] = {DIGITAL: _jpeg(150_000), _still(1): _jpeg(50_000, "red")}
+    client = _Client(payloads)
+    cache = _cache(tmp_path, client)
+    work = _work([DIGITAL], [[_still(1)]])
+    await cache.fill(work)
+    payloads[DIGITAL] = _Fail(503)
+    result = await cache.fill(work, force=True)
+    assert result is not None and result.status == "cached" and result.cover == "cover.jpg"
+    assert result.stills == ("still-01.jpg",) and result.failures == 1
+    assert cache.status("ABC-001")[0] == "cached"
+    assert cache.file("ABC-001", "cover.jpg") is not None and cache.file("ABC-001", "still-01.jpg") is not None
+    payloads[DIGITAL] = _Fail(404)
+    result = await cache.fill(work, force=True)
+    assert result is not None and result.status == "cached" and cache.file("ABC-001", "cover.jpg") is not None
+
+
+@pytest.mark.asyncio
+async def test_retry_failing_midway_keeps_previous_stills(tmp_path: Path) -> None:
+    payloads: dict[str, bytes | _Redirect | _Fail] = {
+        DIGITAL: _jpeg(150_000),
+        _still(1): _jpeg(50_000, "red"),
+        _still(2): _jpeg(50_000, "green"),
+        _still(3): _Fail(503),
+    }
+    cache = _cache(tmp_path, _Client(payloads))
+    work = _work([DIGITAL], [[_still(1), _still(2), _still(3)]])
+    first = await cache.fill(work)
+    assert first is not None and len(first.stills) == 2 and first.stills_incomplete
+    payloads[_still(2)] = _Fail(503)
+    again = await cache.fill(work, force=True)
+    assert again is not None and again.stills == ("still-01.jpg", "still-02.jpg") and again.stills_incomplete
+    assert cache.file("ABC-001", "still-02.jpg") is not None
+
+
+def test_retry_delay_backs_off_and_caps() -> None:
+    assert retry_delay(1) == FAILED_RETRY_AFTER
+    assert retry_delay(2) == FAILED_RETRY_AFTER * 2
+    assert retry_delay(3) == FAILED_RETRY_AFTER * 4
+    assert retry_delay(50) == RETRY_AFTER
+
+
+@pytest.mark.asyncio
+async def test_repeated_failures_back_off(tmp_path: Path) -> None:
+    cache = _cache(tmp_path, _Client({DIGITAL: _Fail()}))
+    work = _work([DIGITAL])
+    first = await cache.fill(work)
+    second = await cache.fill(work, force=True)
+    assert first is not None and second is not None and (first.failures, second.failures) == (1, 2)
+    now = datetime.now(UTC)
+    assert cache.due("ABC-001", now=now + timedelta(hours=1, minutes=1)) is False
+    assert cache.due("ABC-001", now=now + timedelta(hours=2, minutes=1)) is True
 
 
 @pytest.mark.asyncio
