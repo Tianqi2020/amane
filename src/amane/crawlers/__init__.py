@@ -37,6 +37,7 @@ from .sites import (
     H0930Crawler,
     H4610Crawler,
     HeyzoCrawler,
+    HmvCrawler,
     IqqtvCrawler,
     Jav321Crawler,
     JavBusCrawler,
@@ -102,6 +103,7 @@ registry.register(LocalNfoCrawler)
 registry.register(OfficialCrawler)
 registry.register(H4610Crawler)
 registry.register(HeyzoCrawler)
+registry.register(HmvCrawler)
 registry.register(C0930Crawler)
 registry.register(H0930Crawler)
 registry.register(WaybackDmmCrawler)
@@ -141,6 +143,7 @@ __all__ = [
     "H0930Crawler",
     "H4610Crawler",
     "HeyzoCrawler",
+    "HmvCrawler",
     "HttpClient",
     "IqqtvCrawler",
     "Jav321Crawler",
