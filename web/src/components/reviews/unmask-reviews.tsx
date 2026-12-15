@@ -1,7 +1,6 @@
 import { Badge, Button, Card, Group, Stack, Table, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
@@ -23,6 +22,7 @@ import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { toneColor } from "@/lib/ui-colors";
+import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 30;
 const FILTERS = ["pending", "all"] as const;
@@ -369,9 +369,9 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
               >
                 {!single && (
                   <Table.Td>
-                    <Link
-                      to="/meta/$metadataId"
-                      params={{ metadataId: String(record.metadata_id) }}
+                    <OriginLink
+                      kind="meta"
+                      id={record.metadata_id}
                       style={{
                         color: "var(--mantine-color-anchor)",
                         fontWeight: 600,
@@ -379,7 +379,7 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
                       }}
                     >
                       {record.number}
-                    </Link>
+                    </OriginLink>
                     {record.title != null && (
                       <Text size="xs" c="dimmed" lineClamp={2}>
                         {record.title}

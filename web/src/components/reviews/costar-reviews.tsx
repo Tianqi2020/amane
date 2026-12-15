@@ -1,7 +1,6 @@
 import { Badge, Button, Group, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
@@ -17,6 +16,7 @@ import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
+import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "adopted", "sourceGone", "revoked", "withdrawn"] as const;
@@ -157,9 +157,9 @@ export function CostarReviews({ film }: { film?: number }) {
             {items.map((item) => (
               <Table.Tr key={item.id} id={`review-costars-${item.id}`}>
                 <Table.Td>
-                  <Link
-                    to="/meta/$metadataId"
-                    params={{ metadataId: String(item.metadata_id) }}
+                  <OriginLink
+                    kind="meta"
+                    id={item.metadata_id}
                     style={{
                       color: "var(--mantine-color-anchor)",
                       fontWeight: 600,
@@ -167,7 +167,7 @@ export function CostarReviews({ film }: { film?: number }) {
                     }}
                   >
                     {item.number}
-                  </Link>
+                  </OriginLink>
                   {item.title != null && (
                     <Text size="xs" c="dimmed" lineClamp={2}>
                       {item.title}
