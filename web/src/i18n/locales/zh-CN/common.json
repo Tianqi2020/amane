@@ -251,5 +251,25 @@
   "emptyState": {
     "filtered": "没有符合筛选条件的结果",
     "clearFilters": "清空筛选"
+  },
+  "settingsLink": {
+    "open": "设置",
+    "toNetwork": "去网络检测",
+    "dedupSettings": "重名查重设置",
+    "namesSettings": "片商 / 厂牌名设置",
+    "unmaskSettings": "打码还原设置",
+    "testModeSettings": "测试模式设置",
+    "retentionSettings": "保留期设置",
+    "logSettings": "日志保留设置",
+    "trashSettings": "回收站保留设置",
+    "browserSettings": "浏览器后端设置",
+    "dedupAt": "到{{place}}查找重复",
+    "studioPage": "片商分类页",
+    "publisherPage": "厂牌分类页",
+    "namesAt": "到{{place}}同步名称",
+    "tagPage": "标签分类页",
+    "actorsPage": "演员页",
+    "unmaskReviews": "去审核打码还原",
+    "dataPage": "去数据管理页清理"
   }
 }
