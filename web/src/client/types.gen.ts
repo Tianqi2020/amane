@@ -11486,6 +11486,11 @@ export type PlaybackSubtitleItem = {
 };
 
 /**
+ * PlotTranslationFilter
+ */
+export type PlotTranslationFilter = 'untranslated' | 'ok' | 'empty';
+
+/**
  * PluginConfig
  *
  * Persisted configuration envelope for one external plugin.
@@ -12565,6 +12570,12 @@ export type RetranslateRequest = {
      */
     library_id?: number | null;
     /**
+     * Metadata Ids
+     *
+     * 只处理这些影片 (片库里选中的, 或当前筛选范围的影片); 与 library_id 同时给时取交集. 给了它就不算「全库」, 真跑不必 confirm_all
+     */
+    metadata_ids?: Array<number> | null;
+    /**
      * Dry Run
      *
      * 只统计并列出番号, 不建任务
@@ -12573,7 +12584,7 @@ export type RetranslateRequest = {
     /**
      * Confirm All
      *
-     * 不指定库 (全部库) 的真跑必须为真; 预演不需要
+     * 不指定库也不指定影片 (全部库) 的真跑必须为真; 预演不需要
      */
     confirm_all?: boolean;
 };
@@ -19504,6 +19515,12 @@ export type ListMetadataData = {
          * Filter by performer flag category (newhalf / otokonoko / crossdresser / crossdress_any / unknown); OR
          */
         performer_category?: Array<PerformerCategory> | null;
+        /**
+         * Plot Translation
+         *
+         * Filter by plot translation state: untranslated (plot still has many kana), ok (plot present, not kana-heavy), empty (no plot)
+         */
+        plot_translation?: PlotTranslationFilter | null;
     };
     url: '/api/metadata';
 };

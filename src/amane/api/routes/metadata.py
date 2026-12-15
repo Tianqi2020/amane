@@ -240,6 +240,7 @@ async def list_metadata(
         missing_items=missing_items,
         missing_unscraped=filters.missing_unscraped,
         performer_flag=filters.performer_flag,  # (fork)
+        plot_translation=filters.plot_translation,  # (fork)
     )
     return MetadataListResponse(
         items=await build_metadata_responses(
@@ -295,6 +296,7 @@ async def _semantic_list(
             missing_items=filters.missing_items(config.hot.completeness.required),
             missing_unscraped=filters.missing_unscraped,
             performer_flag=filters.performer_flag,  # (fork)
+            plot_translation=filters.plot_translation,  # (fork)
         )
     kind = None if semantic_kind == "all" else EmbeddingKind(semantic_kind)
     try:

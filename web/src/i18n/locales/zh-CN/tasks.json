@@ -1044,6 +1044,10 @@
           "tag": "标签",
           "director": "导演"
         }
+      },
+      "name_check": {
+        "label": "核对演员艺名",
+        "description": "演员查重时是否逐个到 sougouwiki 核对艺名 (还要看设置里的「查重时核对演员艺名」); 批量刮削后的自动查重不核对"
       }
     },
     "actor_dup_merge": {

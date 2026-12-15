@@ -52,6 +52,7 @@ import {
   FacetFilterControls,
   type FilePhaseFilters,
   type PerformerFlagFilters,
+  type PlotTranslationState,
   type HasFilesFilter,
 } from "@/components/media/facet-filter-controls";
 import {
@@ -154,6 +155,7 @@ function MetaIndexPage() {
     category: search.performer_category ?? null,
   };
   const performerFlagActive = performerFlag.level !== null || performerFlag.category !== null;
+  const plotTranslation = search.plot_translation ?? null;
   const completenessActive =
     completenessMode === "required" ||
     (completenessMode === "items" && completeness.items.length > 0);
@@ -177,6 +179,7 @@ function MetaIndexPage() {
       phaseActive ||
       completenessActive ||
       performerFlagActive ||
+      plotTranslation !== null ||
       libraryIds.length > 0 ||
       search.match_any != null,
   );
@@ -210,6 +213,7 @@ function MetaIndexPage() {
     missing_unscraped: completenessActive && completeness.unscrapedOnly ? true : undefined,
     performer_flag: performerFlag.level ?? undefined,
     performer_category: performerFlag.category ? [performerFlag.category] : undefined,
+    plot_translation: plotTranslation ?? undefined,
     ...filters,
     match_any: search.match_any,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
@@ -442,6 +446,12 @@ function MetaIndexPage() {
     });
   }
 
+  function setPlotTranslationFilter(value: PlotTranslationState | null) {
+    void navigate({
+      search: (prev) => ({ ...prev, plot_translation: value ?? undefined, page: 1 }),
+    });
+  }
+
   function setCompletenessFilter(value: CompletenessFilter) {
     setItemsModePending(value.mode === "items");
     void navigate({
@@ -476,6 +486,7 @@ function MetaIndexPage() {
     phaseActive ||
     completenessActive ||
     performerFlagActive ||
+    plotTranslation !== null ||
     libraryIds.length > 0 ||
     search.saved_query_id != null ||
     search.kind != null ||
@@ -690,6 +701,8 @@ function MetaIndexPage() {
           onCompletenessChange={setCompletenessFilter}
           performerFlag={performerFlag}
           onPerformerFlagChange={setPerformerFlagFilter}
+          plotTranslation={plotTranslation}
+          onPlotTranslationChange={setPlotTranslationFilter}
         />
       }
     >
@@ -837,6 +850,13 @@ function MetaIndexPage() {
                 .filter((part) => part !== null)
                 .join(" / ")}`}
               onRemove={() => setPerformerFlagFilter({ level: null, category: null })}
+            />
+          )}
+          {plotTranslation !== null && (
+            <BrowseFilterChip
+              color="cyan"
+              label={`${t("search.plotTranslation")}: ${t(`search.plotTranslations.${plotTranslation}`)}`}
+              onRemove={() => setPlotTranslationFilter(null)}
             />
           )}
           {completenessActive && (

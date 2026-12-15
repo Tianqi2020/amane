@@ -21027,6 +21027,16 @@ export const PlaybackSubtitleItemSchema = {
     title: 'PlaybackSubtitleItem'
 } as const;
 
+export const PlotTranslationFilterSchema = {
+    type: 'string',
+    enum: [
+        'untranslated',
+        'ok',
+        'empty'
+    ],
+    title: 'PlotTranslationFilter'
+} as const;
+
 export const PluginConfigSchema = {
     properties: {
         enabled: {
@@ -22731,6 +22741,22 @@ export const RetranslateRequestSchema = {
             title: 'Library Id',
             description: '只处理该库; 缺省为全部库'
         },
+        metadata_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array',
+                    maxItems: 5000
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Ids',
+            description: '只处理这些影片 (片库里选中的, 或当前筛选范围的影片); 与 library_id 同时给时取交集. 给了它就不算「全库」, 真跑不必 confirm_all'
+        },
         dry_run: {
             type: 'boolean',
             title: 'Dry Run',
@@ -22740,7 +22766,7 @@ export const RetranslateRequestSchema = {
         confirm_all: {
             type: 'boolean',
             title: 'Confirm All',
-            description: '不指定库 (全部库) 的真跑必须为真; 预演不需要',
+            description: '不指定库也不指定影片 (全部库) 的真跑必须为真; 预演不需要',
             default: false
         }
     },

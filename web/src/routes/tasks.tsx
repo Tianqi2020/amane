@@ -345,7 +345,9 @@ function TasksPage() {
         message: [
           base,
           retained > 0 ? t("groups.clearRetained", { count: retained }) : null,
-          translationKept > 0 ? t("groups.clearTranslationFailed", { count: translationKept }) : null,
+          translationKept > 0
+            ? t("groups.clearTranslationFailed", { count: translationKept })
+            : null,
         ]
           .filter(Boolean)
           .join("；"),

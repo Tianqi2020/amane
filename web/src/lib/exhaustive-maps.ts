@@ -30,6 +30,7 @@ import type {
   MetadataMatchGroup,
   PerformerCategory,
   FlagFilterLevel,
+  PlotTranslationFilter,
   MetadataSortField,
   Mosaic,
   RescrapeTarget,
@@ -372,6 +373,13 @@ export const LOG_LEVELS = exhaustiveTuple<LogLevel>()(
   "WARNING",
   "ERROR",
   "CRITICAL",
+);
+
+/** 简介翻译状态 (fork): 片库筛选, 按影片简介里的假名判断 (untranslated = 仍含大量假名). */
+export const PLOT_TRANSLATION_STATES = exhaustiveTuple<PlotTranslationFilter>()(
+  "untranslated",
+  "ok",
+  "empty",
 );
 
 /** 变性/伪娘类演员标记 (fork): 片库筛选的提示依据与类别. */

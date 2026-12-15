@@ -72,6 +72,13 @@
     }
   },
   "search": {
+    "plotSection": "简介",
+    "plotTranslation": "简介翻译",
+    "plotTranslations": {
+      "untranslated": "仍是日文",
+      "ok": "正常",
+      "empty": "没有简介"
+    },
     "performerFlag": "变性/伪娘类演员",
     "performerFlagLevel": "提示依据",
     "performerFlagCategory": "类别",

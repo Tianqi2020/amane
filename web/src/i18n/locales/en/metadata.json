@@ -74,6 +74,13 @@
     }
   },
   "search": {
+    "plotSection": "Synopsis",
+    "plotTranslation": "Synopsis translation",
+    "plotTranslations": {
+      "untranslated": "Still Japanese",
+      "ok": "OK",
+      "empty": "No synopsis"
+    },
     "performerFlag": "Trans / crossdressing-type performer",
     "performerFlagLevel": "Evidence",
     "performerFlagCategory": "Category",

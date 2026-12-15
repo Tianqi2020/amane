@@ -57,6 +57,7 @@ from ..models import (
     metadata_number_predicate,
     metadata_vr_predicate,
 )
+from ..plot_translation import PlotTranslationFilter, plot_translation_clause  # (fork)
 from ..raw_archive import (
     REASON_FILM_DELETED,
     REASON_MERGE_DISCARDED,
@@ -345,6 +346,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
+        plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> list[ColumnElement[bool]] | None:
         """列表与候选集共用的 WHERE 条件; ``None`` 表示条件互斥, 结果必为空."""
         conditions: list[ColumnElement[bool]] = []
@@ -428,6 +430,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
             conditions.append(missing)
         if performer_flag is not None and performer_flag.active:  # (fork)
             conditions.append(performer_flag.condition())
+        if plot_translation is not None:  # (fork)
+            conditions.append(plot_translation_clause(plot_translation, MIN_KANA_UNTRANSLATED))
         return conditions
 
     async def list_metadata(
@@ -461,6 +465,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
+        plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> tuple[list[Metadata], int]:
         """关联类 facet 同 kind 默认 AND, match_any 指定 OR; 标量类同 kind 始终为 OR.
         跨 kind 始终 AND. 相位筛选项: 布尔 True=至少一份具备, False=没有任何一份具备.
@@ -493,6 +498,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 missing_items=missing_items,
                 missing_unscraped=missing_unscraped,
                 performer_flag=performer_flag,
+                plot_translation=plot_translation,  # (fork)
             )
             if conditions is None:
                 return [], 0
@@ -540,6 +546,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         missing_items: Collection[CompletenessItem] = (),
         missing_unscraped: bool = False,
         performer_flag: PerformerFlagFilter | None = None,  # (fork)
+        plot_translation: PlotTranslationFilter | None = None,  # (fork)
     ) -> list[int]:
         """与 :meth:`list_metadata` 同一套筛选, 只取 id; 供语义检索先收窄候选集."""
         async with self._session() as session:
@@ -569,6 +576,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 missing_items=missing_items,
                 missing_unscraped=missing_unscraped,
                 performer_flag=performer_flag,
+                plot_translation=plot_translation,  # (fork)
             )
             if conditions is None:
                 return []
@@ -610,22 +618,35 @@ class MetadataRepoMixin(RepositoryMixinBase):
             return result
 
     async def list_untranslated_plot_files(
-        self, *, library_id: int | None = None, min_kana: int = MIN_KANA_UNTRANSLATED
+        self,
+        *,
+        library_id: int | None = None,
+        min_kana: int = MIN_KANA_UNTRANSLATED,
+        metadata_ids: Sequence[int] | None = None,
     ) -> list[UntranslatedPlotFile]:
         """简介仍含假名 (>= ``min_kana`` 个) 且有关联文件的条目, 每个文件一行; 译文失败留日文的台账.
 
-        假名判定在 Python 侧 (SQLite 无内置正则). 按文件 id 升序. ``library_id`` 限定库.
+        SQL 先用 GLOB 预筛 (``db/plot_translation.py``, 片库「简介翻译状态」筛选同一口径), 假名个数再在 Python 侧核对一遍.
+        按文件 id 升序. ``library_id`` 限定库; ``metadata_ids`` (fork) 限定影片 (空表 = 没有任何影片).
         """
         stmt = (
             select(MediaFile, Metadata)
             .join(Metadata, col(Metadata.id) == col(MediaFile.metadata_id))
-            .where(col(Metadata.plot).is_not(None))
+            .where(
+                col(Metadata.plot).is_not(None), plot_translation_clause(PlotTranslationFilter.UNTRANSLATED, min_kana)
+            )
             .order_by(col(MediaFile.id).asc())
         )
         if library_id is not None:
             stmt = stmt.where(col(MediaFile.library_id) == library_id)
         async with self._session() as session:
-            rows = (await session.exec(stmt)).all()
+            if metadata_ids is None:
+                rows = (await session.exec(stmt)).all()
+            else:  # (fork)
+                rows = []
+                for chunk in chunks(list(unique_ids(metadata_ids))):
+                    rows.extend((await session.exec(stmt.where(col(Metadata.id).in_(chunk)))).all())
+                rows.sort(key=lambda row: row[0].id or 0)
         return [
             UntranslatedPlotFile(media.id, media.library_id, meta.number, meta.content_type)
             for media, meta in rows

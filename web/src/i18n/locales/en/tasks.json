@@ -1117,6 +1117,10 @@
           "tag": "Tag",
           "director": "Director"
         }
+      },
+      "name_check": {
+        "label": "Check actor stage names",
+        "description": "Whether the actor duplicate check also looks up each actor's stage name on sougouwiki (the setting still applies); the automatic check after a scrape batch skips it"
       }
     },
     "actor_dup_merge": {
