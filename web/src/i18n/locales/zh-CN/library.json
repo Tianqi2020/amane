@@ -22,8 +22,15 @@
       "probe": {
         "label": "补读视频信息",
         "desc": "给还没有实际片长的文件读取时长 (只读文件头, 并发见设置), 随后核对片长; 已有的跳过, 可中断后再点接着做"
+      },
+      "pending": {
+        "label": "刮削待处理文件",
+        "desc": "只刮库里还没刮的文件，不重新遍历磁盘"
       }
-    }
+    },
+    "pendingConfirm": "将提交刮削任务, 处理「{{name}}」库里 {{num}} 个待处理文件. 不重新遍历磁盘. 确定继续吗？",
+    "pendingConfirmNoCount": "将提交刮削任务, 处理「{{name}}」库里还没刮削的文件. 不重新遍历磁盘. 确定继续吗？",
+    "pendingNone": "没有待处理的文件"
   },
   "organize": {
     "tooltip": "整理落盘"
@@ -161,14 +168,24 @@
   },
   "batch": {
     "confirmDeleteTitle": "删除媒体文件",
-    "confirmDeleteDesc": "确定要删除 {{count}} 个已选媒体文件吗？此操作不可撤销"
+    "confirmDeleteDesc": "确定要删除 {{count}} 个已选媒体文件吗？此操作不可撤销",
+    "more": "更多",
+    "selectedPage": "已选本页 {{num}} 条",
+    "selectAllMatching": "选全部 {{total}} 条（当前筛选）",
+    "allSelected": "已选全部 {{total}} 条（当前筛选）",
+    "clearSelection": "取消全选",
+    "pageOnly": "选了全部匹配项时只能对本页操作, 请先取消全选",
+    "scrapeAllTitle": "批量刮削全部匹配项",
+    "scrapeAllDesc": "将提交刮削任务, 处理当前筛选下的全部 {{total}} 个文件 (不只是本页). 确定继续吗？",
+    "scrapeAllDescAll": "未选状态筛选: 将提交当前媒体库全部 {{total}} 个文件的刮削任务, 包括已刮削的文件, 会重新刮削 (使用缓存). 确定继续吗？",
+    "scrapeAllStarted": "已提交（已在排队的不重复提交）"
   },
   "detail": {
     "confirmDeleteTitle": "删除媒体文件",
     "confirmDeleteDesc": "确定要删除此媒体文件吗？此操作不可撤销"
   },
   "filters": {
-    "title": "按状态筛选",
+    "title": "筛选",
     "all": "全部",
     "pending": "待处理",
     "scraped": "已刮削",

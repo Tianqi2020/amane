@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy.exc import OperationalError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from amane.db.models import Task, TaskStatus, TaskType
+from amane.db.models import RESULT_ERROR_KIND_KEY, Task, TaskErrorKind, TaskStatus, TaskType
 from amane.handlers.protocol import FollowupTask, TaskHandler, TaskResult
 from amane.scheduler import worker as worker_module
 from amane.scheduler.worker import CANCEL_ERROR, AsyncWorker
@@ -781,3 +781,26 @@ async def test_worker_external_active_counts_toward_concurrency(repo: Repository
     handler.release.set()
     worker.retire()
     await worker.drain()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_records_error_kind_on_failure(repo: Repository) -> None:  # (fork)
+    """处理器给了失败原因类别 (对象已不存在等) 时, 随失败任务落进 result, 任务页据此不给重试."""
+
+    class MissingTargetHandler(TaskHandler):
+        def __init__(self):
+            super().__init__(payload_t=dict, result_t=dict)
+
+        async def handle(self, payload: dict):
+            return TaskResult(success=False, error="演员 1 不存在", error_kind=TaskErrorKind.TARGET_MISSING)
+
+    worker = AsyncWorker(repo=repo, handlers={TaskType.REFRESH: MissingTargetHandler()}, poll_interval=0.05)
+    t = await repo.create_task(TaskType.REFRESH, payload={"library_id": 1})
+    assert t.id is not None
+    worker.start()
+    await recv(worker, 1)
+    await stop_worker(worker)
+
+    fetched = await repo.get_task(t.id)
+    assert fetched is not None and fetched.status == TaskStatus.FAILED
+    assert fetched.result == {RESULT_ERROR_KIND_KEY: "target_missing"}

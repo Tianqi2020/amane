@@ -263,10 +263,12 @@ function FeedSourcesPage() {
             >
               {t("javlibrarySync.button")}
             </Button>
-            <Button leftSection={<IconPlus size={16} />} onClick={() => openCreate()}>
-              {t("newFeed")}
-            </Button>
           </Group>
+        }
+        primaryAction={
+          <Button leftSection={<IconPlus size={16} />} onClick={() => openCreate()}>
+            {t("newFeed")}
+          </Button>
         }
         summary={
           <Text size="sm" c="dimmed">

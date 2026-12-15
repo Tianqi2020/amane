@@ -86,6 +86,11 @@
       "windowEnd": "Stop at {{time}}",
       "force": "Ignore upscaled mark"
     },
+    "actor_refresh": {
+      "onlyWithWorks": "Only actors with works",
+      "all": "All actors",
+      "note": "Updates only on change"
+    },
     "series_refresh": {
       "all": "All series",
       "series": "Series #{{id}}",

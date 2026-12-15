@@ -22,8 +22,15 @@
       "probe": {
         "label": "Read video info",
         "desc": "Read the duration of files that have none yet (headers only; concurrency is in Settings), then check durations against the listed runtime. Files that already have one are skipped; run it again to continue after an interruption"
+      },
+      "pending": {
+        "label": "Scrape pending files",
+        "desc": "Only scrapes files in this library that are not scraped yet, without walking the disk again"
       }
-    }
+    },
+    "pendingConfirm": "This submits a scrape for the {{num}} pending files in \"{{name}}\", without walking the disk again. Continue?",
+    "pendingConfirmNoCount": "This submits a scrape for the files in \"{{name}}\" that are not scraped yet, without walking the disk again. Continue?",
+    "pendingNone": "No pending files"
   },
   "organize": {
     "tooltip": "Organize"
@@ -173,14 +180,24 @@
     "confirmDeleteTitle": "Delete Media Files",
     "confirmDeleteDesc": "Are you sure you want to delete {{count}} selected media files? This action cannot be undone",
     "confirmDeleteDesc_one": "Are you sure you want to delete {{count}} selected media file? This action cannot be undone",
-    "confirmDeleteDesc_other": "Are you sure you want to delete {{count}} selected media files? This action cannot be undone"
+    "confirmDeleteDesc_other": "Are you sure you want to delete {{count}} selected media files? This action cannot be undone",
+    "more": "More",
+    "selectedPage": "{{num}} on this page selected",
+    "selectAllMatching": "Select all {{total}} (current filter)",
+    "allSelected": "All {{total}} selected (current filter)",
+    "clearSelection": "Clear selection",
+    "pageOnly": "Only available for this page; clear the all-selected state first",
+    "scrapeAllTitle": "Scrape all matching files",
+    "scrapeAllDesc": "This submits a scrape for all {{total}} files under the current filter (not just this page). Continue?",
+    "scrapeAllDescAll": "No status filter is set: this submits a scrape for all {{total}} files in this library, including already scraped ones, which will be scraped again (cache is used). Continue?",
+    "scrapeAllStarted": "Submitted (files already queued are not submitted twice)"
   },
   "detail": {
     "confirmDeleteTitle": "Delete Media File",
     "confirmDeleteDesc": "Are you sure you want to delete this media file? This action cannot be undone"
   },
   "filters": {
-    "title": "Filter by status",
+    "title": "Filters",
     "all": "All",
     "pending": "Pending",
     "scraped": "Scraped",
