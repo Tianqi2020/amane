@@ -230,6 +230,7 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 - **熔断 / 预算**: 取回因站点熔断、账号停用、请求预算用尽 (`SKIP_DETAILS`) 被跳过时这个取回算结束 (`done(key)`), 它占的让位随之收回, 本轮全部结束则 `close()` 一并收回; 让位任务不会因此一直占着登记.
 - **可见的变化**: 「运行中」的任务数可以超过并发数; 同一 `task.log` 里会有多对 `task slot parked` / `task slot resumed`; 取消 / 重试不变; 暂停只停认领, 让位中的任务照常收回并跑完; 关停时放回队列的刮削会多一些. 不发 `TASK_PROGRESS` (进度条会被清零).
 - javdb 的需求先由 B (`aggregate/on_demand_gate.py`, 见 [crawlers.md](crawlers.md)) 降下来, 否则让位只是把更多任务放进同一个限速队列, 撞每天的请求预算.
+- **演员刮削同样让位 (fork)**: `ActorScrapeHandler` 每站一个 `QueueClock` 并挂 `ParkWhenQueued`; 让位中的任务不计入类型并发上限 (`_capped_types`), 排队中的补抓不挡新任务. javdb 在一次任务里累计排队超过 `actor_scraping.defer_max_wait_seconds` (`defer_slow_sites` 关则不限) 就先放一边, 其它站照常完成, 并排一个 `no_defer` 的补抓任务 (key `actor-deferred:<id>`, 优先级 -2); 实现见 `handlers/actor_defer.py`.
 
 ### 主循环自愈
 

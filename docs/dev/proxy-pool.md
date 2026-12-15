@@ -24,6 +24,8 @@
 
 `ArchiveGatePool` (`crawlers/archive_pool.py`) 在存档来源配了多于一个出口时替代单个 `ArchiveGate`: 每个 (出口组, 主机) 一个子门 (串行 + 最小间隔 4 秒; `GATE_PER_HOST=True`, 所以同一个 IP 对 `archive.org` 与 `web.archive.org` 的总频率最多是原来的 2 倍). 429 冷却 30 / 60 / 120 秒阶梯 (`Retry-After` 优先)、封顶 600 秒, 最多换 3 个出口; 钉住出口的请求遇到出口连不上 (`WebClient` 已按上面的规则标记) 也换下一个出口重试. 全部冷却且最早恢复超过 60 秒时按旧口径抛 `RATE_LIMITED` (`detail="cooldown"`). 放门时先同步更新占用与时间, 再用 `shield` 通知等待者, 在此处被取消也不会留下占用的子门. 门池经 `ExitHealth.extra("archive_gates", ...)` 挂在 health 上, 跨重建共享. 无路由 (测试桩) 或单出口走旧门.
 
+剧照兜底 (`media/archive_still.py`) 遇到限速不立刻放弃: 预算内等最早恢复的出口 (`recovery_wait`) 再试, 等不起才停, 没下完的在 `wayback_stills` 站点缺口里记下 (来源追溯的站点缺口可手动补抓).
+
 ## 观测与界面
 
 - http exchange 的 `exit` 字段: 池内记出口名, 池外记 `direct` / `site` / `global`. 日志只写出口名, 不写地址; `ExitSpec.proxy` 不进 `repr`; 池出口地址里的 `?token=` 之类 query 凭据由 `secret_scrub` 登记脱敏.
