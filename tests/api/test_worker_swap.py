@@ -266,7 +266,7 @@ async def test_worker_max_parked_defaults_to_concurrency_and_rebuilds(
     _client, _blocker, runtime = swap_client
     old = runtime.worker
     hot = runtime.config.hot.worker
-    assert hot.max_parked is None and old._parks.max_parked == hot.concurrency
+    assert hot.max_parked is None and hot.effective_max_parked == hot.concurrency
     runtime.config.update({"worker": {"max_parked": 0}})
     await runtime.apply_rebuild()
     assert runtime.worker is not old and runtime.worker._parks.max_parked == 0

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.aggregate import aggregate
-from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.queue_clock import QueueClock, current_queue_clock
 from amane.db.models import TaskType
 from amane.enums import MetadataField
@@ -357,7 +357,9 @@ async def test_engine_third_stage_parks_while_the_fetch_waits_in_the_queue(monke
             clock.end()  # 轮到它真正请求: 收回
             seen.append(lease.parked)
             await asyncio.sleep(FAST)
-            return MediaMetadata(number="TST-1", title="t", release="2018-08-19", runtime=148, actors=["花子"])
+            return MediaMetadata(
+                number="TST-1", title="t", release="2018-08-19", runtime=148, actors=[FilmActor(name="花子")]
+            )
 
     main = MediaMetadata(number="TST-1", title="t", release="2018-08-19", runtime=148, actors=[])
     with bind_lease(lease):
