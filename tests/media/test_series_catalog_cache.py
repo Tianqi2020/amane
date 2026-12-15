@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from PIL import Image
 
 from amane.crawlers.models import SeriesWork
 from amane.media.series_catalog_cache import (
+    FAILED_RETRY_AFTER,
     INFO_NAME,
     RETRY_AFTER,
     SeriesCatalogImageCache,
@@ -37,10 +39,18 @@ class _Redirect:
         self.final_url = final_url
 
 
-class _Client:
-    """按网址给字节; ``_Redirect`` 模拟上游 302 到占位图 (下载通道先问 ``reject_final_url``); 没列的网址下载失败."""
+class _Fail:
+    """下载失败: ``status`` 为 None 是连接错误 / 超时 (没有状态码), 否则是 HTTP 错误状态."""
 
-    def __init__(self, payloads: dict[str, bytes | _Redirect]) -> None:
+    def __init__(self, status: int | None = None) -> None:
+        self.status = status
+
+
+class _Client:
+    """按网址给字节; ``_Redirect`` 模拟上游 302 到占位图 (下载通道先问 ``reject_final_url``); ``_Fail`` 模拟失败;
+    没列的网址按 404 失败."""
+
+    def __init__(self, payloads: Mapping[str, bytes | _Redirect | _Fail]) -> None:
         self.payloads = payloads
         self.calls: list[str] = []
 
@@ -48,6 +58,11 @@ class _Client:
         self.calls.append(url)
         payload = self.payloads.get(url)
         if payload is None:
+            payload = _Fail(404)
+        if isinstance(payload, _Fail):
+            statuses = kwargs.get("status_out")
+            if payload.status is not None and isinstance(statuses, list):
+                statuses.append(payload.status)
             return False
         if isinstance(payload, _Redirect):
             reject = kwargs.get("reject_final_url")
@@ -159,7 +174,7 @@ def _still(n: int, base: str = "https://pics.dmm.co.jp/digital/video/abc00001/ab
 async def test_stills_take_first_working_set(
     tmp_path: Path, sets: list[list[str]], available: set[int], expect: int
 ) -> None:
-    payloads: dict[str, bytes | _Redirect] = {DIGITAL: _jpeg(150_000)}
+    payloads: dict[str, bytes | _Redirect | _Fail] = {DIGITAL: _jpeg(150_000)}
     for n in available:
         payloads[_still(n)] = _jpeg(50_000, ("red", "green", "yellow")[n % 3])
     cache = _cache(tmp_path, _Client(payloads))
@@ -172,7 +187,7 @@ async def test_stills_take_first_working_set(
 
 @pytest.mark.asyncio
 async def test_budget_keeps_cover_and_stops_stills(tmp_path: Path) -> None:
-    payloads: dict[str, bytes | _Redirect] = {DIGITAL: _jpeg(150_000)}
+    payloads: dict[str, bytes | _Redirect | _Fail] = {DIGITAL: _jpeg(150_000)}
     payloads |= {_still(n): _jpeg(60_000, "red") for n in range(1, 6)}
     cache = _cache(tmp_path, _Client(payloads), max_work_bytes=300_000)
     result = await cache.fill(_work([DIGITAL], [[_still(n) for n in range(1, 6)]]))
@@ -184,10 +199,10 @@ async def test_budget_keeps_cover_and_stops_stills(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_cover_over_budget_is_not_found(tmp_path: Path) -> None:
+async def test_cover_over_budget_is_not_cached(tmp_path: Path) -> None:
     cache = _cache(tmp_path, _Client({DIGITAL: _jpeg(150_000)}), max_work_bytes=100_000)
     result = await cache.fill(_work([DIGITAL]))
-    assert result is not None and result.status == "not_found"
+    assert result is not None and result.cover is None
 
 
 @pytest.mark.asyncio
@@ -216,8 +231,73 @@ async def test_not_found_is_retried_after_interval(tmp_path: Path, age: timedelt
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payloads", "status"),
+    [
+        pytest.param({DIGITAL: _Fail(404), MONO: _Fail(403)}, "not_found", id="all-4xx"),
+        pytest.param({DIGITAL: _Redirect(NOW_PRINTING), MONO: _Fail(410)}, "not_found", id="placeholder-and-gone"),
+        pytest.param({DIGITAL: _Fail(404), MONO: _Fail()}, "failed", id="one-connection-error"),
+        pytest.param({DIGITAL: _Fail(503), MONO: _Fail(404)}, "failed", id="one-5xx"),
+        pytest.param({DIGITAL: _Fail(429), MONO: _Redirect(NOW_PRINTING)}, "failed", id="rate-limited"),
+        pytest.param({DIGITAL: _Fail(408)}, "failed", id="request-timeout"),
+    ],
+)
+async def test_cover_status_separates_gone_from_transient(
+    tmp_path: Path, payloads: dict[str, bytes | _Redirect | _Fail], status: str
+) -> None:
+    cache = _cache(tmp_path, _Client(payloads))
+    result = await cache.fill(_work([DIGITAL, MONO]))
+    assert result is not None and result.status == status and result.cover is None
+    assert cache.status("ABC-001")[0] == status
+
+
+@pytest.mark.asyncio
+async def test_failed_is_retried_after_short_interval(tmp_path: Path) -> None:
+    payloads: dict[str, bytes | _Redirect | _Fail] = {DIGITAL: _Fail()}
+    cache = _cache(tmp_path, _Client(payloads))
+    await cache.fill(_work([DIGITAL]))
+    assert cache.due("ABC-001") is False
+    assert cache.due("ABC-001", now=datetime.now(UTC) + FAILED_RETRY_AFTER + timedelta(minutes=1)) is True
+    assert FAILED_RETRY_AFTER < RETRY_AFTER
+    payloads[DIGITAL] = _jpeg(150_000)
+    result = await cache.fill(_work([DIGITAL]), force=True)
+    assert result is not None and result.status == "cached"
+
+
+@pytest.mark.asyncio
+async def test_transient_still_failure_keeps_cover_and_retries_stills_later(tmp_path: Path) -> None:
+    payloads: dict[str, bytes | _Redirect | _Fail] = {
+        DIGITAL: _jpeg(150_000),
+        _still(1): _jpeg(50_000, "red"),
+        _still(2): _Fail(503),
+    }
+    cache = _cache(tmp_path, _Client(payloads))
+    result = await cache.fill(_work([DIGITAL], [[_still(1), _still(2), _still(3)]]))
+    assert result is not None and result.status == "cached"
+    assert result.stills == ("still-01.jpg",) and result.stills_incomplete is True
+    assert cache.status("ABC-001")[0] == "cached"
+    assert cache.due("ABC-001") is False
+    later = datetime.now(UTC) + FAILED_RETRY_AFTER + timedelta(minutes=1)
+    assert cache.due("ABC-001", now=later) is True
+    payloads[_still(2)] = _jpeg(50_000, "green")
+    payloads[_still(3)] = _jpeg(50_000, "yellow")
+    full = await cache.fill(_work([DIGITAL], [[_still(1), _still(2), _still(3)]]), force=True)
+    assert full is not None and len(full.stills) == 3 and full.stills_incomplete is False
+    assert cache.due("ABC-001", now=later) is False
+
+
+@pytest.mark.asyncio
+async def test_still_gone_is_not_retried(tmp_path: Path) -> None:
+    payloads: dict[str, bytes | _Redirect | _Fail] = {DIGITAL: _jpeg(150_000), _still(1): _Fail(404)}
+    cache = _cache(tmp_path, _Client(payloads))
+    result = await cache.fill(_work([DIGITAL], [[_still(1)]]))
+    assert result is not None and result.stills_incomplete is False
+    assert cache.due("ABC-001", now=datetime.now(UTC) + RETRY_AFTER * 2) is False
+
+
+@pytest.mark.asyncio
 async def test_refill_removes_files_no_longer_listed(tmp_path: Path) -> None:
-    payloads: dict[str, bytes | _Redirect] = {
+    payloads: dict[str, bytes | _Redirect | _Fail] = {
         DIGITAL: _jpeg(150_000),
         _still(1): _jpeg(50_000),
         _still(2): _jpeg(50_000),
@@ -268,11 +348,22 @@ def test_corrupt_info_reads_as_pending(tmp_path: Path) -> None:
     [
         ("ABC-001", "ABC-001"),
         ("FC2-PPV-123", "FC2-PPV-123"),
-        ("A/B..C", "A_B..C"),
-        ("", "_"),
-        ("..", "_.."),
-        (".hidden", "_.hidden"),
+        ("FC2-PPV-123", "FC2-PPV-123"),
     ],
 )
-def test_work_dir_name(number: str, expect: str) -> None:
+def test_work_dir_name_keeps_plain_numbers(number: str, expect: str) -> None:
     assert work_dir_name(number) == expect
+
+
+@pytest.mark.parametrize("number", ["A/B..C", "", "..", ".hidden", "ABC.", "ＡＢＣ-001", "a b"])
+def test_work_dir_name_sanitized_gets_hash_suffix(number: str) -> None:
+    name = work_dir_name(number)
+    digest = hashlib.sha1(number.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
+    assert name.endswith(f"-{digest}")
+    assert not name.startswith(".") and not name.endswith(".")
+    assert "/" not in name and "\\" not in name
+
+
+def test_work_dir_name_does_not_collide_after_sanitizing() -> None:
+    assert work_dir_name("ＡＢＣ-001") != work_dir_name("ＸＹＺ-001")
+    assert work_dir_name("ABC") != work_dir_name("ABC.")

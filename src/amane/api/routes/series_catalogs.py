@@ -3,6 +3,7 @@
 作品的封面与剧照由刷新任务缓存到数据目录 (``media/series_catalog_cache.py``), 本路由的 ``/images`` 直出.
 """
 
+import asyncio
 from collections import Counter
 from typing import Annotated, TypedDict
 from urllib.parse import quote
@@ -92,7 +93,12 @@ def _summary_item(summary: SeriesCatalogSummary) -> SeriesCatalogItem:
     )
 
 
-def _detail_response(detail: SeriesCatalogDetail, images: SeriesCatalogImageCache) -> SeriesCatalogDetailResponse:
+def _image_fields_batch(images: SeriesCatalogImageCache, numbers: list[str]) -> dict[str, _ImageFields]:
+    """整批读 ``info.json`` (同步小文件读, 调用方放进线程)."""
+    return {number: _image_fields(images, number) for number in numbers}
+
+
+def _detail_response(detail: SeriesCatalogDetail, image_fields: dict[str, _ImageFields]) -> SeriesCatalogDetailResponse:
     catalog = detail.catalog
     assert catalog.id is not None
     regular = [row for row in detail.works if not row.limited]
@@ -118,7 +124,7 @@ def _detail_response(detail: SeriesCatalogDetail, images: SeriesCatalogImageCach
                 title=row.work.title,
                 release=row.work.release,
                 cover_url=row.work.cover_url,
-                **_image_fields(images, row.work.number),
+                **image_fields[row.work.number],
                 actors=row.work.actors,
                 status=row.status,
                 is_new=row.work.is_new,
@@ -155,8 +161,13 @@ async def get_series_catalog_by_series(series_id: int, repo: RepoDep, images: Im
     if catalog_id is None:
         return SeriesGapsResponse(catalog=None, unresolved_reason=await repo.get_series_link_error(series_id))
     detail = await repo.get_series_catalog_detail(catalog_id)
+    fields = (
+        await asyncio.to_thread(_image_fields_batch, images, [row.work.number for row in detail.works])
+        if detail is not None
+        else {}
+    )
     return SeriesGapsResponse(
-        catalog=_detail_response(detail, images) if detail is not None else None, unresolved_reason=None
+        catalog=_detail_response(detail, fields) if detail is not None else None, unresolved_reason=None
     )
 
 
@@ -209,6 +220,7 @@ async def list_series_alerts(
 ) -> SeriesAlertsResponse:
     """订阅的系列里新出现、本地还没有的作品."""
     alerts, total = await repo.list_series_alerts(limit=limit, offset=offset)
+    fields = await asyncio.to_thread(_image_fields_batch, images, [a.work.number for a in alerts])
     return SeriesAlertsResponse(
         items=[
             SeriesAlertItem(
@@ -220,7 +232,7 @@ async def list_series_alerts(
                 title=a.work.title,
                 release=a.work.release,
                 cover_url=a.work.cover_url,
-                **_image_fields(images, a.work.number),
+                **fields[a.work.number],
                 first_seen_at=a.work.first_seen_at,
             )
             for a in alerts

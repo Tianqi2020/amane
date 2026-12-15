@@ -56,8 +56,9 @@ class SeriesCatalogListResponse(BaseModel):
     unresolved: list[UnresolvedSeriesItem]
 
 
-SeriesImageStatus = Literal["cached", "not_found", "pending"]
-"""作品图片的本地缓存状态: 已缓存 / 所有封面候选都是占位图或下不到 (页面显示「未找到图片」) / 还没下 (刷新清单时下)."""
+SeriesImageStatus = Literal["cached", "not_found", "failed", "pending"]
+"""作品图片的本地缓存状态: 已缓存 / 所有封面候选都确定没有 (占位图、4xx 等, 页面显示「未找到图片」) /
+临时下载失败 (连接、超时、5xx 等, 隔一小时再试) / 还没下 (刷新清单时下)."""
 
 
 class SeriesWorkItem(BaseModel):
