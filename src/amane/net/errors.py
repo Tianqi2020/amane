@@ -36,6 +36,8 @@ class RequestFailure:
     """截断后的失败响应正文, 拦截判定用."""
     reason: FailureReason | None = None
     """失败语义已知时直接给出, 跳过正文启发式. 浏览器后端用它表达挑战未解决等下游无法从正文判定的失败."""
+    permanent: bool = False
+    """重试也不会好的失败 (TLS 证书校验失败、重定向超限、出站策略拒绝); 调用方据此不必按瞬时失败重试."""
     retry_after: float | None = None
     """应答带 ``Retry-After`` 头时换算成的秒数 (整数秒或 HTTP 日期; 缺失 / 无法解析为 ``None``)."""
 
@@ -116,7 +118,7 @@ class EgressRejected(RequestError):
     """
 
     def __init__(self, url: str, message: str, *, detail: str = "URL 不受支持") -> None:
-        super().__init__(url, RequestFailure(kind=FailureKind.UNEXPECTED, message=message))
+        super().__init__(url, RequestFailure(kind=FailureKind.UNEXPECTED, message=message, permanent=True))
         self.detail = detail
 
 

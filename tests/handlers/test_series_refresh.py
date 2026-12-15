@@ -329,8 +329,14 @@ async def test_subscribe_after_resolving(repo: Repository) -> None:
 class _FakeImages:
     """图片缓存替身: 记下要下图的番号; ``None`` 表示不到时间不下, 抛错的番号模拟下图出错."""
 
-    def __init__(self, results: Mapping[str, str | None], fail: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        results: Mapping[str, str | None],
+        fail: frozenset[str] = frozenset(),
+        failures: Mapping[str, int] | None = None,
+    ) -> None:
         self.results = results
+        self.failures = failures or {}
         self.fail = fail
         self.numbers: list[str] = []
 
@@ -339,7 +345,8 @@ class _FakeImages:
         if work.number in self.fail:
             raise OSError("disk full")
         status = self.results.get(work.number)
-        return None if status is None else type("Cached", (), {"status": status})()
+        failures = self.failures.get(work.number, 1)
+        return None if status is None else type("Cached", (), {"status": status, "failures": failures})()
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -378,3 +385,39 @@ async def test_refresh_stops_downloading_images_after_consecutive_transient_fail
     # A-1, A-2 失败, A-3 下到 (清零), 之后 A-4 ~ A-8 连续 5 次失败, 停止, A-9 / A-10 不再试.
     assert images.numbers == numbers[:8]
     assert (result.result.refreshed, result.result.images_cached, result.result.images_not_found) == (1, 1, 0)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_retrying_failures_do_not_stop_new_works(repo: Repository) -> None:
+    """重试中的旧作品再失败 (failures > 1) 不计入连续失败, 后面的新作品照常下图."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    source = _source()
+    numbers = [f"A-{n}" for n in range(1, 9)]
+    source.list_works.return_value = [SeriesWork(number=n) for n in numbers]
+    old = {f"A-{n}": 3 for n in range(1, 7)}
+    images = _FakeImages(dict.fromkeys(numbers, "failed") | {"A-8": "cached"}, failures=old)
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    handler = SeriesRefreshHandler(repo, factory, images)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+    result = await handler.handle(SeriesRefreshPayload())
+
+    assert result.success and result.result is not None
+    assert images.numbers == numbers and result.result.images_cached == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_skips_works_already_in_library(repo: Repository) -> None:
+    """片库里已有同号影片 (大小写不敏感) 的作品不下图, 页面改用影片封面."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    await repo.upsert_metadata("a-2")
+    source = _source()
+    source.list_works.return_value = [SeriesWork(number=n) for n in ("A-1", "A-2", "A-3")]
+    images = _FakeImages({"A-1": "cached", "A-3": "cached"})
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    handler = SeriesRefreshHandler(repo, factory, images)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+    await handler.handle(SeriesRefreshPayload())
+
+    assert images.numbers == ["A-1", "A-3"]

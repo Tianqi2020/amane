@@ -21,6 +21,8 @@ from amane.net.http import (
     _IMPERSONATE_OPTIONS,
     _MAX_IMPERSONATE_ROTATIONS,
     _MAX_RESUMES,
+    FAILURE_PERMANENT,
+    FAILURE_SIZE_CAP,
     RateLimiters,
     WebClient,
     _FingerprintPicker,
@@ -1255,6 +1257,67 @@ class TestBoundedDownload:
         assert not (tmp_path / "a.bin").exists()  # 失败不落盘
         assert response.quit_now is not None
         assert response.quit_now.is_set()
+
+    @pytest.mark.asyncio
+    async def test_failure_out_reports_size_cap(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        stub_web_session(
+            monkeypatch, client, _StubSession(_StubResponse(chunks=[b"a" * 1024, b"b" * 2048], stream=True))
+        )
+        failures: list[str] = []
+
+        ok = await client.download(
+            "https://pics.example/a.jpg", tmp_path / "a.bin", max_bytes=2048, failure_out=failures
+        )
+
+        assert ok is False and failures == [FAILURE_SIZE_CAP]
+
+    @pytest.mark.asyncio
+    async def test_failure_out_reports_permanent_request_errors(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path, public_dns: None
+    ):
+        """重定向超限与 TLS 校验失败标永久; 5xx 这类瞬时失败不标."""
+        client = WebClient(limiters=RateLimiters(default_rate=100))
+        loop = _StubSession(_StubResponse(status=302, headers={"Location": "https://public.example/loop"}))
+        stub_web_session(monkeypatch, client, loop)
+        failures: list[str] = []
+        assert (
+            await client.download(
+                "https://public.example/loop",
+                tmp_path / "a.bin",
+                egress=EgressPolicy(max_redirects=1),
+                failure_out=failures,
+            )
+            is False
+        )
+        assert failures == [FAILURE_PERMANENT]
+
+        from curl_cffi import CurlError
+
+        client = WebClient(max_retries=0, limiters=RateLimiters(default_rate=100))
+        stub_web_session(
+            monkeypatch,
+            client,
+            _CurlRaisingSession(CurlError("SSL certificate problem", CurlECode.PEER_FAILED_VERIFICATION)),
+        )
+        failures = []
+        assert (
+            await client.download("https://self-signed.example/a.jpg", tmp_path / "b.bin", failure_out=failures)
+            is False
+        )
+        assert failures == [FAILURE_PERMANENT]
+
+        client = WebClient(max_retries=0, limiters=RateLimiters(default_rate=100))
+        stub_web_session(monkeypatch, client, _StubSession(_StubResponse(status=503)))
+        failures = []
+        statuses: list[int] = []
+        assert (
+            await client.download(
+                "https://pics.example/c.jpg", tmp_path / "c.bin", failure_out=failures, status_out=statuses
+            )
+            is False
+        )
+        assert failures == [] and statuses == [503]
 
     @pytest.mark.asyncio
     async def test_cap_cuts_upstream_transfer(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
