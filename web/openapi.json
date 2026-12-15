@@ -38570,7 +38570,8 @@
               "/scraping.site_config.*.proxy"
             ],
             "x-visible-keys": [
-              "javlibrary"
+              "javlibrary",
+              "javdb"
             ]
           },
           "login_password": {
@@ -38591,7 +38592,8 @@
               "/scraping.site_config.*.proxy"
             ],
             "x-visible-keys": [
-              "javlibrary"
+              "javlibrary",
+              "javdb"
             ]
           },
           "official_routes": {
