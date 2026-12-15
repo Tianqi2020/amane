@@ -1482,6 +1482,7 @@
           "tag_translate_leftover": "Translate leftover tags",
           "nfo_tag_repair": "Clean legacy NFO tags",
           "actor_overview_translate": "Translate actor bios",
+          "review_rejudge": "Re-judge pending reviews",
           "javlibrary_sync": "Sync JavLibrary account"
         },
         "$": {
@@ -1521,6 +1522,7 @@
             "tag_translate_leftover": "Translate leftover tags",
             "nfo_tag_repair": "Clean legacy NFO tags",
             "actor_overview_translate": "Translate actor bios",
+            "review_rejudge": "Re-judge pending reviews",
             "javlibrary_sync": "Sync JavLibrary account"
           }
         }
@@ -1605,6 +1607,7 @@
           "tag_translate_leftover": "Translate leftover tags",
           "nfo_tag_repair": "Clean legacy NFO tags",
           "actor_overview_translate": "Translate actor overview",
+          "review_rejudge": "Re-judge pending reviews",
           "javlibrary_sync": "Sync JavLibrary account"
         },
         "$": {
@@ -1644,6 +1647,7 @@
             "tag_translate_leftover": "Translate leftover tags",
             "nfo_tag_repair": "Clean legacy NFO tags",
             "actor_overview_translate": "Translate actor overview",
+            "review_rejudge": "Re-judge pending reviews",
             "javlibrary_sync": "Sync JavLibrary account"
           }
         }

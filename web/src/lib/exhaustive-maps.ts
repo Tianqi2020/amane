@@ -163,6 +163,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "tag_translation_repair",
   "tag_translate_leftover",
   "actor_overview_translate",
+  "review_rejudge",
 );
 
 export const DOWNLOADABLE_RESOURCES = exhaustiveTuple<DownloadableResource>()(

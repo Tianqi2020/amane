@@ -50,6 +50,7 @@ class Repository(
     repos.JavlibrarySyncRepoMixin,  # (fork)
     repos.PerformerFlagsRepoMixin,  # (fork)
     repos.PostBatchDedupRepoMixin,  # (fork)
+    repos.ReviewRejudgeRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,
     repos.SchedulesRepoMixin,

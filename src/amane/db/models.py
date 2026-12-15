@@ -1368,6 +1368,7 @@ class CostarStatus(StrEnum):
     """没补进名单, 等人看: 只有一个独立来源列了, 或名字在演员库里对应多个实体."""
     REVOKED = "revoked"
     """用户撤回: 之后的重刮不再补这个人, 也不再进待审."""
+    WITHDRAWN = "withdrawn"  # (fork) 重审撤回: 不再是待审 (原因见重审日志), 之后重刮照常重算
 
 
 class CostarRecord(SQLModel, table=True):
@@ -1647,6 +1648,8 @@ class FacetDedupStatus(StrEnum):
     UNDONE = "undone"
     RENAMED = "renamed"
     """用户手动改过演员展示名的记录 (``source=manual``): 不进审核页, 只让 sougouwiki 之后不再改动这个展示名."""
+    WITHDRAWN = "withdrawn"  # (fork)
+    """重审按现行规则撤回的待审 (``reviews.rejudge``): 不删行, 理由写在 ``reason``; 不算「用户判过不是同一个」, 之后查重仍可再提出."""
 
 
 class FacetDedupSource(StrEnum):
@@ -1923,3 +1926,4 @@ _install_lineage_guard()
 # (fork) JavLibrary 状态同步的账本与想要清单表: 模型在独立文件, 这里只登记到同一份 metadata.
 from . import javlibrary_sync_models as _javlibrary_sync_models  # noqa: E402, F401
 from . import performer_flag_models as _performer_flag_models  # noqa: E402, F401
+from . import review_rejudge_models as _review_rejudge_models  # noqa: E402, F401

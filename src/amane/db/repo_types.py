@@ -382,6 +382,7 @@ class ActorSourceArchive(BaseModel):
     field_reviews: list[dict[str, Any]] = Field(default_factory=list)
     corrections: list[dict[str, Any]] = Field(default_factory=list)
     performer_flags: list[dict[str, Any]] = Field(default_factory=list)
+    overview_translations: list[dict[str, Any]] = Field(default_factory=list)  # (fork) 简介译文也随级联删除, 一并存档
 
 
 class ActorFieldChange(BaseModel):

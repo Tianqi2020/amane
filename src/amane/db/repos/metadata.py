@@ -77,6 +77,7 @@ from ..repo_types import (
     check_user_rating,
     user_evidence_fields,
 )
+from ..review_rejudge_models import RejudgeSettleHook  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
     apply_facet_rules_to_metadata,
@@ -1110,6 +1111,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         actor_genders: Mapping[str, ActorGender] | None = None,
         unlock: bool = False,
         evidence: Mapping[str, Any] | None = None,
+        rejudge: RejudgeSettleHook | None = None,  # (fork) 冲突审核重审: 行版本核对 / 旧值读取 / 日志都在同一写事务里
     ) -> NfoFieldReview | None:
         """重试大模型判定的落库: 同一个写事务里确认记录仍待审 (且仍属于该条目) -> 写字段值 -> 更新记录状态.
 
@@ -1128,6 +1130,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 return None
             if (updates or unlock) and str(review.field) in await _user_locked_names(session, metadata):
                 # 用户锁着 (界面设锁 / 手改 / 人工判定): 不写值、不解锁, 记录也不动, 上层记为跳过 (只改理由状态的调用不受影响).
+                return None
+            if rejudge is not None and not rejudge.begin(review, metadata):  # (fork) 写锁内核对行版本并读旧值
                 return None
             before = None
             prior_locks = list(metadata.locked_fields or [])
@@ -1160,6 +1164,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                 review.evidence = dict(evidence)
             review.updated_at = _utcnow()
             session.add(review)
+            if rejudge is not None:  # (fork) 日志与审核行 / 影片取值同一事务
+                session.add(rejudge.finish(review, metadata))
             await session.commit()
             await session.refresh(review)
             await session.refresh(metadata)

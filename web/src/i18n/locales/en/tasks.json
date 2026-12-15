@@ -117,6 +117,7 @@
     "genre_canonicalize": "Canonicalize tags to genre table",
     "video_info_backfill": "Read video info",
     "poster_upscale": "Upscale posters",
+    "review_rejudge": "Re-judge pending reviews",
     "tag_translation_repair": "Repair tag translations",
     "tag_translate_leftover": "Translate leftover tags",
     "actor_refresh": "Refresh actor profiles",
@@ -348,6 +349,13 @@
       "skipped_other": "result.testModeUndo.skipped",
       "failed_one": "result.testModeUndo.failed",
       "failed_other": "result.testModeUndo.failed"
+    },
+    "reviewRejudge": {
+      "auto": "Auto-handled {{value}}",
+      "withdraw": "Withdrawn {{value}}",
+      "retag": "Reason rewritten {{value}}",
+      "skipped": "Skipped (row changed) {{value}}",
+      "stale": "Estimate out of date, nothing done"
     },
     "posterUpscale": {
       "stopped": "Stopped, {{value}} left",

@@ -201,6 +201,7 @@ class TestSubmitTask:
                 TaskType.PERFORMER_FLAG_RECOMPUTE,
                 TaskType.JAVLIBRARY_SYNC,
                 TaskType.FILE_MARKS,
+                TaskType.REVIEW_REJUDGE,
             }
         )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."
