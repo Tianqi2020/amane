@@ -460,7 +460,8 @@ async def test_undo_keeps_a_new_name_that_other_films_now_use(repo: Repository, 
 
     await repo.undo_facet_group(merged.review.id)
 
-    assert await _names(repo, kind) == sorted(["Brand New", "Foo Bar", "FooBar", "Elsewhere"])
+    # M-4 改用 Brand New 后 Elsewhere 没有影片了, 写入时已顺手删掉 (prune_dropped_facets).
+    assert await _names(repo, kind) == sorted(["Brand New", "Foo Bar", "FooBar"])
     meta = await repo.get_metadata(ids["M-4"])
     assert meta is not None and meta.model_dump()[kind.value] == "Brand New"
 
@@ -544,6 +545,7 @@ async def test_tag_undo_keeps_a_new_name_other_films_now_use(repo: Repository) -
 
     await repo.undo_facet_group(merged.review.id)
 
-    assert await _tag_names(repo) == ["A 1", "A1", "Brand New", "Elsewhere"]
+    # M-4 改用 Brand New 后 Elsewhere 没有影片了, 写入时已顺手删掉 (prune_dropped_facets).
+    assert await _tag_names(repo) == ["A 1", "A1", "Brand New"]
     meta = await repo.get_metadata(ids["M-4"])
     assert meta is not None and meta.tags == ["Brand New"]
