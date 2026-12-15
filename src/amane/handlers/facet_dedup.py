@@ -32,6 +32,7 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft
+from ..db.repos.director_align import write_key
 from ..db.repository import Repository
 from ..enums import Language, SiteName
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
@@ -456,9 +457,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             )
             # 纯拉丁字母的演员名 (AIKA / Aika) 写法差异可能是不同的人, 不自动合并.
             latin_actors = run.kind == FacetKind.ACTOR and not any(has_han_or_kana(name) for name in names)
-            if latin_actors or not self._config.auto_merge or self._overlaps_declined(names, declined):
+            # (fork) 自动查重: 人名的比对键带繁简转换 (葉山/叶山、乾/幹 在日文里可能是不同的人), 字形不同的交人工.
+            glyph_variant = (
+                run.auto_only_key
+                and run.kind in (FacetKind.DIRECTOR, FacetKind.ACTOR)
+                and len({write_key(name) for name in names}) > 1
+            )
+            if latin_actors or glyph_variant or not self._config.auto_merge or self._overlaps_declined(names, declined):
                 if latin_actors:
                     draft.reason = "名字只含拉丁字母, 可能是不同的人, 需要人工确认"
+                elif glyph_variant:
+                    draft.reason = "写法含繁简或异体字形差异, 可能是不同的人, 需要人工确认"
                 run.pending.append((draft, {e.name: e.count for e in group}))
                 continue
             await self._auto_merge(run, draft, canonical)

@@ -968,3 +968,18 @@ async def test_auto_only_key_merges_same_key_but_never_calls_llm_and_keeps_other
     }
     assert before <= pending  # 手动那次的待审行还在
     assert ("Moodyz", "Moodyz Diva") in pending  # 规则候选进待审
+
+
+@pytest.mark.asyncio
+async def test_auto_only_key_keeps_glyph_variant_director_names_pending(repo: Repository) -> None:
+    """自动查重: 比对键带繁简转换, 葉山/叶山 这类字形不同的导演名交人工, 只差全半角的照常自动合并."""
+    await _directors(repo, {"葉山": 3, "叶山": 1, "K.C.武田": 4, "KC武田": 1})
+
+    result = await FacetDedupHandler(repo, _hot()).handle(
+        FacetDedupPayload(kind=FacetKind.DIRECTOR, auto_only_key=True)
+    )
+
+    assert result.result is not None and result.result.auto_merged == 1
+    pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [sorted(r.names) for r in pending] == [["叶山", "葉山"]]
+    assert "字形" in (pending[0].reason or "")
