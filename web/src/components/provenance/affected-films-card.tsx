@@ -7,7 +7,6 @@ import {
   Collapse,
   Group,
   Loader,
-  Pagination,
   Paper,
   Stack,
   Table,
@@ -26,6 +25,8 @@ import {
   useStaleProvenance,
 } from "@/hooks/use-provenance";
 import { extractErrorMessage } from "@/lib/api-error";
+import { ListPagination } from "@/components/common/list-pagination";
+import { toneColor } from "@/lib/ui-colors";
 
 const SHOWN_KEYS = 3;
 
@@ -149,7 +150,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
           {opened ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
           <Text fw={600}>{t("provenance.title")}</Text>
           {affectedTotal > 0 && (
-            <Badge color="orange" variant="light">
+            <Badge color={toneColor("warning")} variant="light">
               {t("provenance.badge", {
                 count: summary.stages.filter((item) => item.stale_settings > 0).length,
               })}
@@ -208,7 +209,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
               </Text>
               {stale.isLoading && <Loader size="sm" />}
               {stale.error && (
-                <Alert color="red" variant="light">
+                <Alert color={toneColor("danger")} variant="light">
                   {extractErrorMessage(stale.error, t("provenance.loadError"))}
                 </Alert>
               )}
@@ -271,7 +272,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
                 </Table>
               )}
               {pageCount > 1 && (
-                <Pagination size="sm" total={pageCount} value={page} onChange={setPage} />
+                <ListPagination totalPages={pageCount} page={page} onChange={setPage} />
               )}
               {pageAllSelected && staleCount > pageIds.length && (
                 <Text size="sm">

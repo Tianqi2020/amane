@@ -5,7 +5,6 @@ import {
   Checkbox,
   Collapse,
   Group,
-  Pagination,
   Paper,
   Progress,
   SegmentedControl,
@@ -37,6 +36,12 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { invalidateTaskGroupQueries, invalidateTaskQueries } from "@/lib/connection";
 import { useProgressStore } from "@/stores/progress";
+import { EmptyState } from "@/components/common/empty-state";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { ListPagination } from "@/components/common/list-pagination";
+import { toneColor } from "@/lib/ui-colors";
+
+const GROUP_FILTERS = ["all", "active", "finished"] as const;
 
 const GROUP_PAGE_SIZE = 20;
 const TASK_PAGE_SIZE = 50;
@@ -162,12 +167,8 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
           pending: batchMutation.isPending,
         }}
       />
-      {!isLoading && total === 0 && (
-        <Text size="sm" c="dimmed" ta="center" py="sm">
-          {t("empty")}
-        </Text>
-      )}
-      {pages > 1 && <Pagination size="sm" total={pages} value={page} onChange={setPage} />}
+      {!isLoading && total === 0 && <EmptyState message={t("empty")} />}
+      <ListPagination totalPages={pages} page={page} onChange={setPage} />
     </Stack>
   );
 }
@@ -209,34 +210,38 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
               </Text>
               <Group gap="xs" wrap="wrap">
                 {(group.awaiting_review ?? 0) > 0 && (
-                  <Badge size="sm" color="orange" variant="filled">
+                  <Badge size="sm" color={toneColor("warning")} variant="light">
                     {t("groups.awaitingReview", { count: group.awaiting_review })}
                   </Badge>
                 )}
                 {(group.translation_failed ?? 0) > 0 && (
-                  <Badge size="sm" color="orange" variant="filled">
+                  <Badge size="sm" color={toneColor("warning")} variant="light">
                     {t("groups.translationFailed", { count: group.translation_failed })}
                   </Badge>
                 )}
                 {group.organize_waiting && (
-                  <Badge size="sm" color="yellow" variant="filled">
+                  <Badge size="sm" color={toneColor("warning")} variant="light">
                     {t("groups.organizeWaiting")}
                   </Badge>
                 )}
                 <Badge
                   size="sm"
                   variant="light"
-                  color={group.status === "active" ? "blue" : "gray"}
+                  color={group.status === "active" ? toneColor("progress") : toneColor("neutral")}
                 >
                   {t(`groups.status.${group.status}`)}
                 </Badge>
               </Group>
             </Group>
             <Progress.Root size="sm">
-              <Progress.Section value={pct(counts.done)} color="green" />
-              <Progress.Section value={pct(counts.failed)} color="red" />
-              <Progress.Section value={pct(counts.cancelled)} color="gray" />
-              <Progress.Section value={pct(counts.running)} color="blue" animated />
+              <Progress.Section value={pct(counts.done)} color={toneColor("success")} />
+              <Progress.Section value={pct(counts.failed)} color={toneColor("danger")} />
+              <Progress.Section value={pct(counts.cancelled)} color={toneColor("neutral")} />
+              <Progress.Section
+                value={pct(counts.running)}
+                color={toneColor("progress")}
+                animated
+              />
             </Progress.Root>
             <Group gap="md" wrap="wrap">
               <Text size="xs" fw={600}>
@@ -352,7 +357,11 @@ export function TaskGroupPanel() {
         <Badge size="lg" variant="light">
           {t("groups.overview.scrape", { count: overview?.scrape ?? 0 })}
         </Badge>
-        <Badge size="lg" variant="light" color={overview?.worker_paused ? "yellow" : "teal"}>
+        <Badge
+          size="lg"
+          variant="light"
+          color={overview?.worker_paused ? toneColor("warning") : toneColor("success")}
+        >
           {t("groups.overview.organize", { count: overview?.organize ?? 0 })}
         </Badge>
         <Badge size="lg" variant="light" color="grape">
@@ -363,18 +372,20 @@ export function TaskGroupPanel() {
         </Text>
       </Group>
       <Group justify="space-between" wrap="wrap" style={{ flexShrink: 0 }}>
-        <SegmentedControl
-          size="xs"
+        <EnumToggle
+          options={GROUP_FILTERS}
           value={filter}
-          onChange={(v) => {
-            setFilter(v === "active" || v === "finished" ? v : "all");
+          getLabel={(v) =>
+            v === "all"
+              ? t("filters.all")
+              : v === "active"
+                ? t("groups.status.active")
+                : t("groups.status.finished")
+          }
+          onChange={(next) => {
+            setFilter(next);
             setPage(1);
           }}
-          data={[
-            { value: "all", label: t("filters.all") },
-            { value: "active", label: t("groups.status.active") },
-            { value: "finished", label: t("groups.status.finished") },
-          ]}
         />
         <Group gap="sm">
           <Checkbox
@@ -386,7 +397,7 @@ export function TaskGroupPanel() {
           <Button
             size="xs"
             variant="light"
-            color="red"
+            color={toneColor("danger")}
             leftSection={<IconTrash size={14} />}
             loading={clearMutation.isPending}
             onClick={() => void handleClear()}
@@ -404,7 +415,7 @@ export function TaskGroupPanel() {
       </Box>
       {isError && (
         <Stack align="center" gap="xs" py="xl">
-          <Text c="red" size="sm">
+          <Text c={toneColor("danger")} size="sm">
             {t("listLoadFailed")}
           </Text>
           <Text c="dimmed" size="xs" ta="center">
@@ -415,19 +426,8 @@ export function TaskGroupPanel() {
           </Button>
         </Stack>
       )}
-      {!isLoading && !isError && items.length === 0 && (
-        <Text c="dimmed" size="sm" ta="center" py="xl">
-          {t("empty")}
-        </Text>
-      )}
-      {pages > 1 && (
-        <Pagination
-          value={page}
-          total={pages}
-          onChange={setPage}
-          style={{ alignSelf: "center", flexShrink: 0 }}
-        />
-      )}
+      {!isLoading && !isError && items.length === 0 && <EmptyState message={t("empty")} />}
+      <ListPagination totalPages={pages} page={page} onChange={setPage} />
     </Stack>
   );
 }
