@@ -14843,6 +14843,7 @@ export const LoggingConfigSchema = {
         },
         keep_below_value: {
             type: 'number',
+            maximum: 10737418240,
             exclusiveMinimum: 0,
             title: 'Keep Below Value',
             description: '日志总量在这个量以内时全部保留, 不按天数删 (单位见下一项)',
@@ -14860,6 +14861,7 @@ export const LoggingConfigSchema = {
         },
         max_total_value: {
             type: 'number',
+            maximum: 10737418240,
             exclusiveMinimum: 0,
             title: 'Max Total Value',
             description: '日志总量的上限: 超过时从最旧的开始删, 直到不超过它 (不管天数; 单位见下一项)',
