@@ -43,6 +43,9 @@
     "reconnecting": "Reconnecting",
     "unsavedChanges": "You have unsaved changes"
   },
+  "detailOrigin": {
+    "back": "Back"
+  },
   "nav": {
     "library": "Library",
     "plugins": "Plugins",

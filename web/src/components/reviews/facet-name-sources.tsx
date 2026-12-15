@@ -1,7 +1,7 @@
 import { Badge, Group, Stack, Text } from "@mantine/core";
-import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import type { FacetNameSourcesItem } from "@/client/types.gen";
+import { OriginLink } from "@/components/common/origin-link";
 
 /** 旧 NFO 在原始快照里的键; 其余键就是站点名. */
 const LEGACY_NFO = "local_nfo";
@@ -71,11 +71,11 @@ export function FacetNameSources({ info }: { info: FacetNameSourcesItem | undefi
       <Group gap="xs">
         {info.films.map((film) => (
           <Group key={film.id} gap={4} wrap="nowrap">
-            <Link to="/meta/$metadataId" params={{ metadataId: String(film.id) }}>
+            <OriginLink kind="meta" id={film.id}>
               <Text size="xs" ff="monospace" span>
                 {film.number}
               </Text>
-            </Link>
+            </OriginLink>
             {film.sources.map((site) => (
               <SourceBadge key={site} site={site} inferred={!film.exact} />
             ))}

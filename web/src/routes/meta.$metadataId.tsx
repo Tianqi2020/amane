@@ -1,6 +1,5 @@
 import {
   Alert,
-  Anchor,
   Badge,
   Box,
   Button,
@@ -37,7 +36,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -89,6 +88,8 @@ import { PlaybackPanel } from "@/components/media/playback-panel";
 import { LazyPlaybackPlayer } from "@/components/media/playback-player-lazy";
 import type { SeekRequest } from "@/components/media/playback-player";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { OriginCrumb } from "@/components/common/origin-crumb";
+import { originSearchParam } from "@/lib/origin";
 
 /**
  * `t` 是评论时间戳跳转的目标秒数: 写进地址栏以便分享与刷新后定位, 因此可以非整数以外的任何值
@@ -96,6 +97,8 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
  */
 const metaDetailSearchSchema = z.object({
   t: z.coerce.number().int().min(0).optional().catch(undefined),
+  /** (fork) 来处: 从别的功能页点进来时的站内地址, 面包屑第一节据此指回去. */
+  from: originSearchParam,
 });
 
 export const Route = createFileRoute("/meta/$metadataId")({
@@ -148,6 +151,7 @@ function FieldBlock({
 
 function TitleDetailPage() {
   const { metadataId } = Route.useParams();
+  const { from } = Route.useSearch();
   const { t } = useTranslation(["metadata", "library", "common"]);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -519,9 +523,12 @@ function TitleDetailPage() {
       {/* (fork) 界面统一: 动作与面包屑移到页头 (PageHeader), 原来在信息列底部. */}
       <PageHeader
         breadcrumbs={[
-          <Anchor key="meta" component={Link} to="/meta" size="sm">
-            {t("common:nav.meta")}
-          </Anchor>,
+          <OriginCrumb
+            key="meta"
+            from={from}
+            fallbackTo="/meta"
+            fallbackLabel={t("common:nav.meta")}
+          />,
         ]}
         title={
           <Group component="span" gap="xs" align="center" wrap="nowrap">
