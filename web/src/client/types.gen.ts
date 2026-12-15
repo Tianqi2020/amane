@@ -932,6 +932,18 @@ export type ActorScrapingConfig = {
      */
     withdraw_untrusted?: boolean;
     /**
+     * Defer Slow Sites
+     *
+     * 演员刮削里 javdb 这类按账号限速的站排队等许可超过下面的秒数时, 先完成别的站并保存, 不再等它: javdb 记成没取到 (原因 queue_timeout), 另排一个低优先级的补抓任务, 之后只请求它 (其它站用已存的快照), 它独有的别名与性别照样补上. 关闭则一直等 (旧行为)
+     */
+    defer_slow_sites?: boolean;
+    /**
+     * Defer Max Wait Seconds
+     *
+     * 演员刮削里按账号限速的站累计排队满这么多秒就改为稍后补抓 (「先完成别的站」开着时才用)
+     */
+    defer_max_wait_seconds?: number;
+    /**
      * Gfriends Repo
      *
      * gFriends GitHub 仓库 URL
@@ -16515,6 +16527,10 @@ export type TaskGroupItem = {
      */
     translation_failed?: number;
     /**
+     * Rescue Failed
+     */
+    rescue_failed?: number;
+    /**
      * Awaiting Review
      */
     awaiting_review?: number;
@@ -25207,6 +25223,12 @@ export type ListTaskGroupTasksData = {
          */
         translation_failed?: boolean;
         /**
+         * Rescue Failed
+         *
+         * (fork) 只列记过未解决的兜底站失败的任务
+         */
+        rescue_failed?: boolean;
+        /**
          * Limit
          */
         limit?: number;
@@ -25264,6 +25286,12 @@ export type ListTasksData = {
          * Only chains containing a scrape whose translation failed (film kept original text)
          */
         translation_failed?: boolean;
+        /**
+         * Rescue Failed
+         *
+         * (fork) Only chains containing a task with an unresolved fallback-site failure
+         */
+        rescue_failed?: boolean;
         /**
          * Limit
          */

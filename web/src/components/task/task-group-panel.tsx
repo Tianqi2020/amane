@@ -90,6 +90,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   const [page, setPage] = useState(1);
   const [view, setView] = useState<"films" | "all">("films");
   const [translationFailedOnly, setTranslationFailedOnly] = useState(false);
+  const [rescueFailedOnly, setRescueFailedOnly] = useState(false);
   const [opened, setOpened] = useState<Set<number>>(() => new Set());
   const [focusId, setFocusId] = useState<number | null>(null);
   const { data, isLoading } = useQuery(
@@ -98,6 +99,7 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
       query: {
         view,
         translation_failed: translationFailedOnly || undefined,
+        rescue_failed: rescueFailedOnly || undefined,
         limit: TASK_PAGE_SIZE,
         offset: (page - 1) * TASK_PAGE_SIZE,
       },
@@ -223,6 +225,17 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
             }}
           />
         )}
+        {((group.rescue_failed ?? 0) > 0 || rescueFailedOnly) && (
+          <Switch
+            size="xs"
+            label={t("groups.rescueFailedFilter")}
+            checked={rescueFailedOnly}
+            onChange={(event) => {
+              setRescueFailedOnly(event.currentTarget.checked);
+              setPage(1);
+            }}
+          />
+        )}
         {(group.translation_failed ?? 0) > 0 && (
           <Button
             size="xs"
@@ -312,6 +325,11 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
                 {(group.translation_failed ?? 0) > 0 && (
                   <Badge size="sm" color={toneColor("warning")} variant="light">
                     {t("groups.translationFailed", { count: group.translation_failed })}
+                  </Badge>
+                )}
+                {(group.rescue_failed ?? 0) > 0 && (
+                  <Badge size="sm" color={toneColor("warning")} variant="light">
+                    {t("groups.rescueFailed", { count: group.rescue_failed })}
                   </Badge>
                 )}
                 {group.organize_waiting && (

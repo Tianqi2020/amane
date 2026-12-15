@@ -32,6 +32,7 @@ from ..models import (
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..task_group_context import current_group_id
 from .base import ENQUEUED_GROUPS_KEY, PERFORMER_FLAG_PENDING_KEY, RepositoryMixinBase, chunks
+from .rescue_failures import rescue_failed_clause  # (fork)
 
 logger = structlog.get_logger()
 
@@ -120,6 +121,7 @@ def _scope_tasks[T](
     statuses: Iterable[TaskStatus] | None = None,
     task_types: Iterable[TaskType] | None = None,
     translation_failed: bool = False,
+    rescue_failed: bool = False,  # (fork)
 ) -> SelectOfScalar[T]:
     if task_ids is not None:
         stmt = stmt.where(col(Task.id).in_(list(task_ids)))
@@ -129,6 +131,8 @@ def _scope_tasks[T](
         stmt = stmt.where(col(Task.type).in_(list(task_types)))
     if translation_failed:
         stmt = stmt.where(translation_failed_clause())
+    if rescue_failed:  # (fork) 兜底站失败 (未解决的失败行记在该任务上)
+        stmt = stmt.where(rescue_failed_clause())
     return stmt
 
 
@@ -436,12 +440,19 @@ _IS_CHAIN_ROOT = (col(Task.root_task_id).is_(None)) | (col(Task.root_task_id) ==
 
 
 def _matching_root_ids(
-    statuses: Iterable[TaskStatus] | None, task_types: Iterable[TaskType] | None, translation_failed: bool = False
+    statuses: Iterable[TaskStatus] | None,
+    task_types: Iterable[TaskType] | None,
+    translation_failed: bool = False,
+    rescue_failed: bool = False,  # (fork)
 ) -> SelectOfScalar[int]:
     """有 root 用 root, 裸任务用自身 id."""
     stmt = select(coalesce(col(Task.root_task_id), col(Task.id)))
     return _scope_tasks(
-        stmt, statuses=statuses, task_types=task_types, translation_failed=translation_failed
+        stmt,
+        statuses=statuses,
+        task_types=task_types,
+        translation_failed=translation_failed,
+        rescue_failed=rescue_failed,  # (fork)
     ).distinct()
 
 
@@ -1118,17 +1129,25 @@ class TasksRepoMixin(RepositoryMixinBase):
         *,
         roots_only: bool = False,
         translation_failed: bool = False,
+        rescue_failed: bool = False,  # (fork)
     ) -> list[Task]:
-        """``translation_failed``: 只要结果里记了翻译失败的刮削任务 (``roots_only`` 时返回含它们的链根)."""
+        """``translation_failed``: 只要结果里记了翻译失败的刮削任务 (``roots_only`` 时返回含它们的链根).
+
+        ``rescue_failed`` (fork): 只要记过未解决的兜底站失败的任务 (同样返回链根)."""
         async with self._session() as session:
-            if roots_only and (statuses or task_types or translation_failed):
+            if roots_only and (statuses or task_types or translation_failed or rescue_failed):
                 # roots_only 只约束列表显示哪一层: 筛选仍匹配全部任务, 再还原链根.
                 stmt = select(Task).where(
-                    col(Task.id).in_(_matching_root_ids(statuses, task_types, translation_failed)), _IS_CHAIN_ROOT
+                    col(Task.id).in_(_matching_root_ids(statuses, task_types, translation_failed, rescue_failed)),
+                    _IS_CHAIN_ROOT,
                 )
             else:
                 stmt = _scope_tasks(
-                    select(Task), statuses=statuses, task_types=task_types, translation_failed=translation_failed
+                    select(Task),
+                    statuses=statuses,
+                    task_types=task_types,
+                    translation_failed=translation_failed,
+                    rescue_failed=rescue_failed,  # (fork)
                 )
                 if roots_only:
                     stmt = stmt.where(_IS_CHAIN_ROOT)
@@ -1147,15 +1166,21 @@ class TasksRepoMixin(RepositoryMixinBase):
         *,
         roots_only: bool = False,
         translation_failed: bool = False,
+        rescue_failed: bool = False,  # (fork)
     ) -> int:
         async with self._session() as session:
-            if roots_only and (statuses or task_types or translation_failed):
+            if roots_only and (statuses or task_types or translation_failed or rescue_failed):
                 stmt = select(count()).where(
-                    col(Task.id).in_(_matching_root_ids(statuses, task_types, translation_failed)), _IS_CHAIN_ROOT
+                    col(Task.id).in_(_matching_root_ids(statuses, task_types, translation_failed, rescue_failed)),
+                    _IS_CHAIN_ROOT,
                 )
             else:
                 base = _scope_tasks(
-                    select(Task), statuses=statuses, task_types=task_types, translation_failed=translation_failed
+                    select(Task),
+                    statuses=statuses,
+                    task_types=task_types,
+                    translation_failed=translation_failed,
+                    rescue_failed=rescue_failed,  # (fork)
                 )
                 if roots_only:
                     base = base.where(_IS_CHAIN_ROOT)

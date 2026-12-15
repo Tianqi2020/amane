@@ -1256,7 +1256,9 @@
     "retranslateMessage": "将重新刮削 {{count}} 部翻译失败的影片: 复用已缓存的站点快照, 只重新请求没翻成的译文.",
     "retranslateQueued": "已提交 {{count}} 个重新翻译任务",
     "retranslateNone": "没有找到可重试的翻译失败影片",
-    "translationFailedFilter": "只看翻译失败"
+    "translationFailedFilter": "只看翻译失败",
+    "rescueFailed": "兜底站失败 {{count}}",
+    "rescueFailedFilter": "只看兜底站失败"
   },
   "held": {
     "message": "已挡住：{{types}}（排队中的不会被认领，已在运行的不受影响）",
@@ -1267,7 +1269,9 @@
   },
   "rescueFailed": {
     "badge": "兜底站失败",
-    "badgeTooltip": "这次刮削里有兜底来源请求失败 (不是查无此片), 还没补上; 来源追溯的站点缺口里能一键补抓"
+    "badgeTooltip": "这次刮削里有兜底来源请求失败 (不是查无此片), 还没补上; 来源追溯的站点缺口里能一键补抓",
+    "filter": "有兜底站失败",
+    "filterHint": "已叠加状态 / 类型条件（须同时满足）。只列还有未解决的兜底来源失败的任务；该站之后对这部片有了答复就不再列出。"
   },
   "translationFailed": {
     "badge": "翻译失败",

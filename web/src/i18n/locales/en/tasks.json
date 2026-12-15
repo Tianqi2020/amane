@@ -196,9 +196,7 @@
       "title_other": "{{count}} fallback source requests failed",
       "item": "{{site}}: {{reason}}",
       "unknownReason": "request error",
-      "hint": "These sources returned no data this time (this is not \"not found\"). They are listed in the site gaps of source lineage for one-click retry; when a site recovers they are retried automatically (can be turned off in settings).",
-      "title_one": "result.rescueFailed.title",
-      "title_other": "result.rescueFailed.title"
+      "hint": "These sources returned no data this time (this is not \"not found\"). They are listed in the site gaps of source lineage for one-click retry; when a site recovers they are retried automatically (can be turned off in settings)."
     },
     "rescueReport": {
       "accepted": "Rescue source {{site}}: used ({{fields}})",
@@ -1356,7 +1354,10 @@
     "retranslateQueued_one": "Submitted {{count}} retranslation task",
     "retranslateQueued_other": "Submitted {{count}} retranslation tasks",
     "retranslateNone": "No retryable films with failed translation",
-    "translationFailedFilter": "Translation failed only"
+    "translationFailedFilter": "Translation failed only",
+    "rescueFailedFilter": "Fallback site failed only",
+    "rescueFailed_one": "Fallback site failed {{count}}",
+    "rescueFailed_other": "Fallback site failed {{count}}"
   },
   "held": {
     "message": "Held: {{types}} (queued tasks of these types are not picked up; running ones are unaffected)",
@@ -1368,7 +1369,9 @@
   },
   "rescueFailed": {
     "badge": "Fallback site failed",
-    "badgeTooltip": "A fallback source request failed during this scrape (not a plain miss) and is not yet filled; retry it from Source tracing, site gaps"
+    "badgeTooltip": "A fallback source request failed during this scrape (not a plain miss) and is not yet filled; retry it from Source tracing, site gaps",
+    "filter": "Fallback site failed",
+    "filterHint": "Combined with the status / type filters (all must match). Lists only tasks with an unresolved fallback-source failure; they drop off once the site answers for that film."
   },
   "translationFailed": {
     "badge": "Translation failed",

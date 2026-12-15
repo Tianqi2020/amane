@@ -6,9 +6,10 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import update
+from sqlalchemy import ColumnElement, func, update
 from sqlmodel import col, select
 
+from ..models import Task
 from ..rescue_failure_models import RescueFailure, RescueSiteHealth
 from .base import RepositoryMixinBase
 
@@ -42,6 +43,15 @@ class RescueRecordResult:
     """这次从故障状态恢复的站 (连续失败达阈值后首次有答复)."""
     faulty_sites: tuple[str, ...] = ()
     """这次新判为故障的站."""
+
+
+def rescue_failed_clause() -> ColumnElement[bool]:
+    """任务记过未解决的兜底站失败行 (任务列表「兜底站失败」徽标与筛选的同一判据, 见 ``rescue_failed_task_ids``)."""
+    return col(Task.id).in_(
+        select(col(RescueFailure.task_id)).where(
+            col(RescueFailure.task_id).is_not(None), col(RescueFailure.resolved_at).is_(None)
+        )
+    )
 
 
 class RescueFailuresRepoMixin(RepositoryMixinBase):
@@ -166,6 +176,23 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                     )
                 )
                 out.update(tid for tid in rows.all() if tid is not None)
+        return out
+
+    async def rescue_failed_counts_by_group(self, group_ids: Sequence[int]) -> dict[int, int]:
+        """按组数记过未解决的兜底站失败的任务数; 没有的组不出现 (任务分组里「兜底站失败」筛选的开关依据)."""
+        ids = list(dict.fromkeys(group_ids))
+        out: dict[int, int] = {}
+        if not ids:
+            return out
+        async with self._session() as session:
+            rows = await session.exec(
+                select(col(Task.group_id), func.count())
+                .where(col(Task.group_id).in_(ids), rescue_failed_clause())
+                .group_by(col(Task.group_id))
+            )
+            for gid, n in rows.all():
+                if gid is not None:
+                    out[int(gid)] = int(n)
         return out
 
     async def rescue_failure_count_for_task(self, task_id: int) -> int:
