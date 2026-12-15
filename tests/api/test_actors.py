@@ -22,6 +22,32 @@ if TYPE_CHECKING:
 
 class TestActorsApi:
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_list_hides_filmless_unless_included(self, client: AsyncClient, repo: Repository) -> None:
+        await repo.upsert_metadata(number="ACT-NF-API", actors=["ApiHasFilm", "ApiNoFilm"])
+        await repo.upsert_metadata(number="ACT-NF-API", actors=["ApiHasFilm"])
+
+        shown = (await client.get("actors", params={"search": "Api"})).json()
+        assert [i["name"] for i in shown["items"]] == ["ApiHasFilm"]
+        assert shown["total"] == 1
+
+        everyone = (await client.get("actors", params={"search": "Api", "include_filmless": "true"})).json()
+        assert {i["name"] for i in everyone["items"]} == {"ApiHasFilm", "ApiNoFilm"}
+        assert everyone["total"] == 2
+        filmless = next(i for i in everyone["items"] if i["name"] == "ApiNoFilm")
+        assert filmless["count"] == 0
+
+        # 与别的筛选叠加: 性别 unknown 两者都满足, 无头像也都满足, 总数跟着开关走.
+        combo = (await client.get("actors", params={"search": "Api", "gender": "unknown", "has_image": "false"})).json()
+        assert combo["total"] == 1
+        combo = (
+            await client.get(
+                "actors",
+                params={"search": "Api", "gender": "unknown", "has_image": "false", "include_filmless": "true"},
+            )
+        ).json()
+        assert combo["total"] == 2
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_list_detail_scrape_and_patch(self, client: AsyncClient, repo: Repository, stop_worker: None) -> None:
         await repo.upsert_metadata(number="ACT-BR-1", actors=["EmptyOne", "FilledOne"])
         actors, _ = await repo.list_facets(FacetKind.ACTOR)
