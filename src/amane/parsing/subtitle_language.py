@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 #: 判定规则版本: 改规则或阈值时手动加一, 库里已有的判定记录随之作废重判.
-SUBTITLE_RULE_VERSION = 4
+SUBTITLE_RULE_VERSION = 5
 #: 读字幕正文的字节上限; 文件更大时只取开头, 末尾被截断的多字节字符按未完成处理.
 SUBTITLE_READ_LIMIT_BYTES = 64 * 1024
 #: 去掉标记后的文字 (字母类字符) 少于此数无从判定, 记为「其它」.
@@ -43,6 +43,15 @@ ZH_ONLY_RATIO_CHINESE = 0.02
 ZH_LINE_SHARE_CHINESE = 0.30
 #: UTF-8 解码出替换字符的比例不超过此值时容错, 仍按 UTF-8 (少量坏字节不该让整份回落到别的编码).
 UTF8_BAD_RATIO_TOLERATED = 0.001
+#: 其它编码都解不出时的最后一道「部分损坏的 UTF-8」(例: 多字节字的尾字节被换成 ``?`` 的转码事故, 剩下的仍是能看的中文).
+#: 两条都满足才收: 替换字符占非 ASCII 字符不超过 ``UTF8_DAMAGED_BAD_SHARE_MAX`` (分母不用全文, 免得 ASCII 多的
+#: GBK / Big5 特效 ASS、cp1252 西文字幕被稀释后混进来; 实测 PRED-464.chs.srt 0.29, 误解码 0.79~1.00),
+#: 且其余非 ASCII 字符里汉字或假名至少占 ``UTF8_DAMAGED_CJK_SHARE_MIN`` (PRED-464 0.93, 误解码 0.00~0.08).
+UTF8_DAMAGED_BAD_SHARE_MAX = 0.5
+UTF8_DAMAGED_CJK_SHARE_MIN = 0.8
+#: 末尾成片的 NUL (下载未完成、预分配空间) 先去掉; 其余零星 NUL 不超过全部字节的此比例时剔除后再判,
+#: 更多视为二进制. UTF-16 先于此判.
+STRAY_NUL_RATIO_TOLERATED = 0.001
 #: 假名占文字的比例达到此值判为日文, 优先于汉字比例 (日文也有大量汉字).
 KANA_RATIO_JAPANESE = 0.10
 #: 控制字符 (不含换行与制表) 占全部字符的比例超过此值视为二进制或乱码.
@@ -66,6 +75,8 @@ _COMMON_HAN = frozenset(
 #: 两种编码的拟合分差不超过此值视为分不出高下.
 _ENCODING_SCORE_MARGIN = 0.05
 _SJIS = "cp932"
+#: 部分损坏的 UTF-8 的编码名 (记进判定记录, 与正常 ``utf-8`` 区分).
+UTF8_DAMAGED = "utf-8-damaged"
 
 _ASS_NON_TEXT = re.compile(
     r"^(?:\[.*\]|Format:|Style:|Comment:|Title:|ScriptType:|WrapStyle:|PlayRes[XY]:|ScaledBorderAndShadow:|"
@@ -105,7 +116,7 @@ class SubtitleJudgement:
     #: 中文行占含汉字 / 假名的对白行的比例 (见模块说明的行层判据).
     zh_line_share: float = 0.0
     letters: int = 0
-    #: 读不出或文字不足时的原因, 其余为空.
+    #: 读不出或文字不足时的原因; 部分损坏的 UTF-8 记损坏比例; 其余为空.
     reason: str = ""
     #: 读文件时出了 ``OSError`` (网络盘抖动等偶发失败); 空文件 / 编码不支持 / 二进制是确定的结论, 不置位.
     read_error: bool = False
@@ -185,8 +196,12 @@ def decode_subtitle_bytes(data: bytes, *, truncated: bool = False) -> tuple[str,
     if utf16 is not None:
         text = _decode_prefix(data, utf16, truncated=truncated)
         return None if text is None else (text, utf16)
-    if b"\x00" in data:
-        return None
+    data = data.rstrip(b"\x00")
+    if nul := data.count(0):
+        # 零星 NUL 剔除后照常判; 夹在正文里成片的 NUL 不是文本.
+        if nul > max(1, int(len(data) * STRAY_NUL_RATIO_TOLERATED)):
+            return None
+        data = data.replace(b"\x00", b"")
     text = _decode_prefix(data, "utf-8", truncated=truncated)
     if text is not None:
         return text, "utf-8"
@@ -209,11 +224,27 @@ def decode_subtitle_bytes(data: bytes, *, truncated: bool = False) -> tuple[str,
         return best[1], best[2]
     # GB18030 与 Big5 都解不开: 半角片假名 (0xA1~0xDF 单字节) 等只有 Shift-JIS 认的字节, 按 cp932 再试一次.
     text = _decode_prefix(data, _SJIS, truncated=truncated)
-    return None if text is None else (text, _SJIS)
+    if text is not None:
+        return text, _SJIS
+    damaged = _decode_utf8_damaged(data, truncated=truncated)
+    return None if damaged is None else (damaged, UTF8_DAMAGED)
+
+
+def _decode_utf8_damaged(data: bytes, *, truncated: bool) -> str | None:
+    """「部分损坏的 UTF-8」: 坏字节只占非 ASCII 的小部分, 且其余非 ASCII 大多是汉字或假名 (见 ``UTF8_DAMAGED_*``)."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    text = decoder.decode(data, final=not truncated)
+    non_ascii = [ch for ch in text if ord(ch) > 0x7F]
+    bad = sum(1 for ch in non_ascii if ch == "\ufffd")
+    rest = len(non_ascii) - bad
+    if not bad or not rest or bad / len(non_ascii) > UTF8_DAMAGED_BAD_SHARE_MAX:
+        return None
+    cjk = sum(1 for ch in non_ascii if ch != "\ufffd" and (is_han(ch) or is_kana(ch)))
+    return text if cjk / rest >= UTF8_DAMAGED_CJK_SHARE_MIN else None
 
 
 def _decode_utf8_tolerant(data: bytes, *, truncated: bool) -> str | None:
-    """UTF-8 有极少坏字节 (替换字符占比不超过 ``UTF8_BAD_RATIO_TOLERATED``) 时仍当 UTF-8 读."""
+    """UTF-8 坏字节不多 (替换字符占比不超过 ``UTF8_BAD_RATIO_TOLERATED``) 时仍当 UTF-8 读."""
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     text = decoder.decode(data, final=not truncated)
     if not text or text.count("\ufffd") / len(text) > UTF8_BAD_RATIO_TOLERATED:
@@ -327,6 +358,10 @@ def subtitle_rule_fingerprint() -> str:
         f"ZH_LINE_SHARE_CHINESE={ZH_LINE_SHARE_CHINESE}",
         f"KANA_RATIO_JAPANESE={KANA_RATIO_JAPANESE}",
         f"UTF8_BAD_RATIO_TOLERATED={UTF8_BAD_RATIO_TOLERATED}",
+        f"UTF8_DAMAGED_BAD_SHARE_MAX={UTF8_DAMAGED_BAD_SHARE_MAX}",
+        f"UTF8_DAMAGED_CJK_SHARE_MIN={UTF8_DAMAGED_CJK_SHARE_MIN}",
+        "STRIP_TRAILING_NUL=1",
+        f"STRAY_NUL_RATIO_TOLERATED={STRAY_NUL_RATIO_TOLERATED}",
         f"CONTROL_RATIO_BINARY={CONTROL_RATIO_BINARY}",
         f"UTF16_NUL_RATIO={UTF16_NUL_RATIO}",
         f"SUBTITLE_READ_LIMIT_BYTES={SUBTITLE_READ_LIMIT_BYTES}",
@@ -347,12 +382,18 @@ def judge_subtitle_bytes(data: bytes, *, truncated: bool = False) -> SubtitleJud
             SubtitleVerdict.UNREADABLE, reason="不是 UTF-8 / UTF-16 / GB18030 / Big5 / Shift-JIS 文本"
         )
     text, encoding = decoded
+    note = ""
+    if encoding == UTF8_DAMAGED:
+        non_ascii = sum(1 for ch in text if ord(ch) > 0x7F)
+        bad = text.count("\ufffd") / non_ascii
+        note = f"UTF-8 部分损坏 (非 ASCII 字符中 {bad:.1%} 是坏字节), 按其余内容判定"
+        text = text.replace("\ufffd", "")
     if _control_ratio(text) > CONTROL_RATIO_BINARY:
         return SubtitleJudgement(
             SubtitleVerdict.UNREADABLE, encoding=encoding, reason="含大量控制字符, 疑为二进制或乱码"
         )
     stats = judge_subtitle_text(text)
-    reason = f"文字只有 {stats.letters} 个, 不足 {MIN_LETTER_COUNT}" if stats.letters < MIN_LETTER_COUNT else ""
+    reason = f"文字只有 {stats.letters} 个, 不足 {MIN_LETTER_COUNT}" if stats.letters < MIN_LETTER_COUNT else note
     return SubtitleJudgement(
         stats.verdict,
         encoding=encoding,

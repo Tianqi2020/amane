@@ -1,0 +1,44 @@
+<!-- javdb.com/login 登录表单 (2026-12-15 经 1083 出口取, 只留 signin 表单, token 已去掉) -->
+<html><body>
+<form class="auth-view" method="post" action="/auth/signin"
+      data-auth-target="view" data-auth-view="signin" data-action="submit->auth#submit">
+      <input type="hidden" name="page" value="1">
+      <div class="field">
+        <input class="input" type="text" name="email" required autocomplete="username" autocapitalize="off"
+          placeholder="用戶名或電郵地址" aria-label="用戶名或電郵地址"
+          data-auth-chars="login" data-action="input->auth#filterChars compositionend->auth#filterChars">
+        <p class="help is-danger is-hidden" data-auth-error="email"></p>
+      </div>
+      <div class="field">
+        <input class="input" type="password" name="password" required autocomplete="current-password"
+          placeholder="密碼" aria-label="密碼">
+        <p class="help is-danger is-hidden" data-auth-error="password"></p>
+      </div>
+        <div class="field">
+  <div class="auth-captcha">
+    <div class="auth-captcha-box">
+      <input class="input" type="text" name="_rucaptcha" data-auth-max-length="5"
+        required autocomplete="one-time-code" autocorrect="off"
+        autocapitalize="off" spellcheck="false"
+        placeholder="圖形驗證碼" aria-label="圖形驗證碼" data-auth-chars="captcha"
+        data-action="pointerdown->auth#maskCaptcha focus->auth#maskCaptcha blur->auth#unmaskCaptcha input->auth#filterChars compositionend->auth#filterChars">
+      <span class="auth-captcha-mirror" aria-hidden="true"></span>
+    </div>
+    <img class="auth-captcha-image" alt="圖形驗證碼" title="看不清？點擊換一張"
+      data-auth-target="captchaImage" data-action="click->auth#refreshCaptcha">
+  </div>
+  <p class="help is-danger is-hidden" data-auth-error="captcha"></p>
+</div>
+
+      <div class="field auth-options">
+        <label class="checkbox">
+          <input type="checkbox" name="remember" value="1"> 保持登入
+        </label>
+        <a href="/password_resets/new" data-action="auth#forgot">忘記密碼?</a>
+      </div>
+      <p class="help is-danger is-hidden auth-base-error" data-auth-error="base"></p>
+      <div class="field">
+        <button type="submit" class="button is-link is-fullwidth">登入</button>
+      </div>
+    </form>
+</body></html>

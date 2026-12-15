@@ -10,6 +10,8 @@ import hashlib
 import os
 import re
 import shutil
+import time
+from collections import OrderedDict
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -54,6 +56,9 @@ if TYPE_CHECKING:
     from ..net.http import WebClient
 
 logger = structlog.get_logger()
+
+#: 内存里最多记多少个「上游只给占位图」的网址 (见 ``ResourceStore.is_upstream_placeholder``).
+_UPSTREAM_PLACEHOLDER_MEMORY = 4096
 
 RESOURCE_URL_PREFIX = "/api/resources"
 
@@ -248,6 +253,9 @@ class UpscaleOutcome(StrEnum):
 class ResourceStore:
     def __init__(self, engine: AsyncEngine, base_dir: Path, *, write_lock: asyncio.Lock | None = None):
         self._engine = engine
+        # 本次运行里下载时判为上游占位图的网址 (界面代理据此直接回「没有图」, 不再每次去上游取, Q201). 只在内存, 有上限.
+        # 网址 -> 记下时的 ``time.monotonic()``; 过了 ``PLACEHOLDER_RETRY_HOURS`` 作废 (上游可能已换成正式图).
+        self._upstream_placeholders: OrderedDict[str, float] = OrderedDict()
         self._write_lock = write_lock if write_lock is not None else asyncio.Lock()
         self._base_dir = base_dir
         self._guards: dict[str, _LockEntry] = {}
@@ -464,6 +472,8 @@ class ResourceStore:
         ) -> Path | None:
             """这次下载不采用: 现有文件与记录原样保留, 记下核对时间, 同一网址按核对间隔节流 (不每次重下).
             ``outcome`` 等是给第一层 ``resource_fetches`` 的观测 (不影响判定)."""
+            if outcome == rc.OUTCOME_PLACEHOLDER_REJECTED:
+                self._note_upstream_placeholder(url)
             await rc.note_resource_fetch(
                 url,
                 outcome,
@@ -644,6 +654,7 @@ class ResourceStore:
                 await session.flush()
                 await _replace_with_retry(tmp, dest)
                 await session.commit()
+            self._upstream_placeholders.pop(url, None)  # 拿到了正常内容, 以前记下的占位作废
             # 第一层观测 (旁路, 失败只记 error): 首次采用 ok; 已有记录的重下按内容有没有变分开记.
             await rc.note_resource_fetch(
                 url,
@@ -714,6 +725,25 @@ class ResourceStore:
         return ResourceStore._recheck_due(
             {"checked_at": checked}, PLACEHOLDER_RETRY_HOURS if recheck_hours is None else recheck_hours
         )
+
+    def _note_upstream_placeholder(self, url: str) -> None:
+        self._upstream_placeholders[url] = time.monotonic()
+        self._upstream_placeholders.move_to_end(url)
+        while len(self._upstream_placeholders) > _UPSTREAM_PLACEHOLDER_MEMORY:
+            self._upstream_placeholders.popitem(last=False)
+
+    def is_upstream_placeholder(self, url: str) -> bool:
+        """近 ``PLACEHOLDER_RETRY_HOURS`` 内下载这个网址时上游只给了占位图 (NOW PRINTING 等).
+
+        过期的记录删掉: DMM 的占位图是临时的, 上市前后换成正式图, 正式版连续跑很久也要能再去取.
+        """
+        noted = self._upstream_placeholders.get(url)
+        if noted is None:
+            return False
+        if time.monotonic() - noted >= PLACEHOLDER_RETRY_HOURS * 3600:
+            del self._upstream_placeholders[url]
+            return False
+        return True
 
     async def _note_rejected(
         self,

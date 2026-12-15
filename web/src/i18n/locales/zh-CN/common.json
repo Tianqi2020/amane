@@ -27,6 +27,7 @@
     "moveUp": "上移",
     "moveDown": "下移"
   },
+  "imageNotFound": "未找到图片",
   "copyName": "{{name}}（副本）",
   "status": {
     "loading": "加载中...",

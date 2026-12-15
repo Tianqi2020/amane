@@ -14400,6 +14400,17 @@
             },
             "type": "array",
             "title": "Outcomes"
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped"
           }
         },
         "type": "object",
@@ -38596,7 +38607,8 @@
               "/scraping.site_config.*.proxy"
             ],
             "x-visible-keys": [
-              "javlibrary"
+              "javlibrary",
+              "javdb"
             ]
           },
           "login_password": {
@@ -38617,7 +38629,8 @@
               "/scraping.site_config.*.proxy"
             ],
             "x-visible-keys": [
-              "javlibrary"
+              "javlibrary",
+              "javdb"
             ]
           },
           "official_routes": {

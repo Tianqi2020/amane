@@ -1358,6 +1358,8 @@ class ActorScrapeResult(BaseModel):
     image_count: int
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""
+    skipped: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """没刮削的原因 (演员排队期间被合并或删除); 正常刮削时不出现在载荷里."""
 
 
 # --- ACTOR PUSH ---

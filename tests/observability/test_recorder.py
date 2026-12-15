@@ -424,3 +424,16 @@ def test_http_exchange_log_carries_queue_ms(tmp_path: Path, task: Task):
         rec.record_http(url="https://e.com/b", elapsed_ms=5, **kw)
     exchanges = [e for e in logs if e["event"] == "http exchange"]
     assert [e.get("queue_ms") for e in exchanges] == [250_000, None]
+
+
+def test_http_exchange_not_found_logs_info_not_warning(tmp_path: Path, task: Task):
+    """Q203: 404 / 410 是「查无此页」, 记 info; 其它出错仍记 warning, 成功记 debug."""
+    rec = Recorder.begin(tmp_path, task, HotSettings())
+    base: dict[str, Any] = {"method": "GET", "content_type": None, "body": b"x", "elapsed_ms": 5}
+    with structlog.testing.capture_logs() as logs:
+        rec.record_http(url="https://e.com/missing", status=404, error="HTTP 404", **base)
+        rec.record_http(url="https://e.com/gone", status=410, error="HTTP 410", **base)
+        rec.record_http(url="https://e.com/denied", status=403, error="HTTP 403", **base)
+        rec.record_http(url="https://e.com/ok", status=200, error=None, **base)
+    levels = [e["log_level"] for e in logs if e["event"] == "http exchange"]
+    assert levels == ["info", "info", "warning", "debug"]
