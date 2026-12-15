@@ -3767,6 +3767,7 @@ export const DataUsageTypeSchema = {
         'semantic_models',
         'sr_tools',
         'sr_posters',
+        'series_catalog_cache',
         'gfriends_index',
         'agent_sessions',
         'plugins',
@@ -24769,6 +24770,34 @@ export const SeriesAlertItemSchema = {
             ],
             title: 'Cover Url'
         },
+        image_status: {
+            type: 'string',
+            enum: [
+                'cached',
+                'not_found',
+                'failed',
+                'pending'
+            ],
+            title: 'Image Status'
+        },
+        cover_local: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cover Local'
+        },
+        still_urls: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Still Urls'
+        },
         first_seen_at: {
             type: 'string',
             format: 'date-time',
@@ -24785,6 +24814,9 @@ export const SeriesAlertItemSchema = {
         'title',
         'release',
         'cover_url',
+        'image_status',
+        'cover_local',
+        'still_urls',
         'first_seen_at'
     ],
     title: 'SeriesAlertItem',
@@ -25371,6 +25403,16 @@ export const SeriesRefreshResultSchema = {
         new_works: {
             type: 'integer',
             title: 'New Works'
+        },
+        images_cached: {
+            type: 'integer',
+            title: 'Images Cached',
+            default: 0
+        },
+        images_not_found: {
+            type: 'integer',
+            title: 'Images Not Found',
+            default: 0
         }
     },
     type: 'object',
@@ -25601,6 +25643,56 @@ export const SeriesWorkItemSchema = {
             ],
             title: 'Cover Url'
         },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id'
+        },
+        library_cover_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Cover Url'
+        },
+        image_status: {
+            type: 'string',
+            enum: [
+                'cached',
+                'not_found',
+                'failed',
+                'pending'
+            ],
+            title: 'Image Status'
+        },
+        cover_local: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Cover Local'
+        },
+        still_urls: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Still Urls'
+        },
         actors: {
             items: {
                 type: 'string'
@@ -25631,6 +25723,11 @@ export const SeriesWorkItemSchema = {
         'title',
         'release',
         'cover_url',
+        'metadata_id',
+        'library_cover_url',
+        'image_status',
+        'cover_local',
+        'still_urls',
         'actors',
         'status',
         'is_new',

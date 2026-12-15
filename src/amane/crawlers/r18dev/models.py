@@ -69,6 +69,10 @@ class R18SeriesWork(BaseModel):
     release_date: datetime.date | None = None
     jacket_thumb_url: str | None = None
     jacket_full_url: str | None = None
+    gallery_full_first: str | None = None
+    gallery_full_last: str | None = None
+    gallery_thumb_first: str | None = None
+    gallery_thumb_last: str | None = None
 
 
 class R18VideoDetail(BaseModel):

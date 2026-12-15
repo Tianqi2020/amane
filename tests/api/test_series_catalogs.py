@@ -1,11 +1,15 @@
 """/series-catalogs: 清单总览、按系列取清单 (含按番号现算的状态)、标为已看; 刷新经 /tasks 提交."""
 
+import io
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from PIL import Image
 
 from amane.crawlers.models import SeriesWork
 from amane.db.models import TaskType
+from amane.media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -15,7 +19,7 @@ if TYPE_CHECKING:
 
 async def _seed(repo: Repository) -> tuple[int, int]:
     """系列「甲」有影片并关联了清单 (4 部: 有视频 / 只有资料 / 没有 / 来源已无), 系列「乙」解析失败. 返回 (甲, 乙) 的实体 id."""
-    owned = await repo.upsert_metadata("A-1", series="甲")
+    owned = await repo.upsert_metadata("A-1", series="甲", thumb_urls=["/api/resources/a1-thumb.jpg"])
     await repo.upsert_metadata("A-2")
     await repo.upsert_metadata("B-1", series="乙")
     refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
@@ -237,3 +241,71 @@ async def test_alerts_and_seen_by_work(client: AsyncClient, repo: Repository) ->
     assert (await client.post("series-catalogs/seen", json={"work_ids": [item["id"]]})).json() == {"cleared": 1}
     assert (await client.get("series-catalogs/alerts/count")).json() == {"unread": 0}
     assert (await client.post("series-catalogs/seen", json={"work_ids": []})).status_code == 422
+
+
+class _BytesClient:
+    def __init__(self, payloads: dict[str, bytes]) -> None:
+        self.payloads = payloads
+
+    async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
+        if url not in self.payloads:
+            statuses = kwargs.get("status_out")
+            if isinstance(statuses, list) and "timeout" not in url:
+                statuses.append(404)  # 没有状态码的失败 (url 含 timeout) 当作连接超时
+            return False
+        dest.write_bytes(self.payloads[url])
+        return True
+
+
+def _jpeg() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (60, 40), "blue").save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_works_carry_local_images_and_image_endpoint(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    """刷新时缓存到本地的封面 / 剧照由接口给出本地地址并直出; 全是占位图的标 not_found; 没缓存的是 pending."""
+    series_id, _ = await _seed(repo)
+    cover, still = "https://img.example.com/a3.jpg", "https://img.example.com/a3-1.jpg"
+    images = SeriesCatalogImageCache(
+        tmp_path / "data" / SERIES_CATALOG_DIRNAME,
+        _BytesClient({cover: _jpeg(), still: _jpeg()}),  # type: ignore[arg-type]
+    )
+    await images.fill(SeriesWork(number="A-3", cover_url=cover, still_sets=[[still]]))
+    await images.fill(SeriesWork(number="A-5", cover_url="https://img.example.com/gone.jpg"))
+    await images.fill(SeriesWork(number="A-4", cover_url="https://img.example.com/timeout.jpg"))
+    await images.fill(SeriesWork(number="A-2", cover_url=cover))
+    await images.fill(SeriesWork(number="A-1", cover_url=cover))
+
+    body = (await client.get(f"series-catalogs/by-series/{series_id}")).json()
+    works = {w["number"]: w for w in body["catalog"]["works"]}
+    assert (works["A-3"]["image_status"], works["A-3"]["cover_local"], works["A-3"]["still_urls"]) == (
+        "cached",
+        "/api/series-catalogs/images/A-3/cover.jpg",
+        ["/api/series-catalogs/images/A-3/still-01.jpg"],
+    )
+    assert (works["A-5"]["image_status"], works["A-5"]["cover_local"]) == ("not_found", None)
+    assert (works["A-4"]["image_status"], works["A-4"]["cover_local"]) == ("failed", None)
+    assert works["A-2"]["still_urls"] == []
+
+    # 片库里已有的作品 (A-1 / A-2) 给影片 id 与封面, 不读缓存; 没有的作品这两项为空.
+    assert works["A-3"]["metadata_id"] is None and works["A-3"]["library_cover_url"] is None
+    assert (
+        works["A-1"]["metadata_id"] is not None and works["A-1"]["library_cover_url"] == "/api/resources/a1-thumb.jpg"
+    )
+    assert works["A-2"]["metadata_id"] is not None and works["A-2"]["library_cover_url"] is None
+    # 片库里有影片但没封面的作品 (A-2) 照缓存流程走: 缓存里有图就用缓存图.
+    assert (works["A-2"]["image_status"], works["A-2"]["cover_local"]) == (
+        "cached",
+        "/api/series-catalogs/images/A-2/cover.jpg",
+    )
+    # 有片库封面的作品 (A-1) 即便缓存里有图也不读缓存.
+    assert (works["A-1"]["image_status"], works["A-1"]["cover_local"]) == ("pending", None)
+
+    got = await client.get("series-catalogs/images/A-3/cover.jpg")
+    assert got.status_code == 200 and got.content == _jpeg()
+    for path in ("A-3/info.json", "A-3/still-02.jpg", "A-5/cover.jpg", "..%2Fseries-catalog/cover.jpg"):
+        assert (await client.get(f"series-catalogs/images/{path}")).status_code == 404
