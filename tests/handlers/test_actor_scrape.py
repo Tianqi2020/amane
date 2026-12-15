@@ -314,9 +314,11 @@ async def test_actor_scrape_folds_site_display_name_into_aliases(repo: Repositor
 async def test_actor_scrape_missing_actor(repo: Repository, hot: HotSettings) -> None:
     handler = ActorScrapeHandler(repo, _FakeFactory({}), AsyncMock(), hot)
     result = await handler.handle(ActorScrapePayload(actor_id=99999))
-    assert not result.success
-    assert result.error is not None
-    assert "不存在" in result.error
+    # 排队期间被合并 / 删除的演员: 记跳过, 不记失败 (Q202).
+    assert result.success
+    assert result.result is not None
+    assert result.result.skipped is not None
+    assert "不存在" in result.result.skipped
 
 
 @pytest.mark.asyncio(loop_scope="function")
