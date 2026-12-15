@@ -8,6 +8,7 @@
   "truncated": "(truncated; add filters or raise the limit)",
   "superseded": "(superseded)",
   "exportTsv": "Export TSV",
+  "presetsLabel": "Quick queries",
   "preset": {
     "barred": "Source judged another title",
     "durationFar": "Runtime mismatch",
