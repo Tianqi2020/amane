@@ -16,6 +16,7 @@ from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.gloryquest import GloryQuestCrawler, page_number
 from amane.enums import ActorGender
+from amane.net.errors import FailureReason, SourceError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "gloryquest"
 URL = "https://www.gloryquest.tv/item.php?id=GVH-801"
@@ -58,11 +59,13 @@ async def test_hit_parses_all_fields() -> None:
 
 
 @pytest.mark.asyncio
-async def test_empty_page_returns_none() -> None:
-    """不存在的番号回 200, 标题 / 品番 / 简介全空, 封面退化成 ``/package/800/.jpg``."""
+async def test_empty_page_is_not_found() -> None:
+    """不存在的番号回 200, 标题 / 品番 / 简介全空, 封面退化成 ``/package/800/.jpg``: 判成「站里没有这部片」(Q216)."""
     crawler, _ = _crawler("missing.html")
 
-    assert await crawler.fetch(SearchQuery(number="GVH-99999")) is None
+    with pytest.raises(SourceError) as caught:
+        await crawler.fetch(SearchQuery(number="GVH-99999"))
+    assert caught.value.reason is FailureReason.NOT_FOUND
 
 
 @pytest.mark.asyncio

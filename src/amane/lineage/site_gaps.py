@@ -44,6 +44,13 @@ DEFAULT_RESCRAPE_STATES = ("failed", "circuit_skipped")
 _DEFINITE = PINNED_REASONS | {REASON_SKIPPED_BY_PREFIX, REASON_NFO_NOT_FOUND}
 """确定的结论 (这个站对这部片没有可取的数据): 不算「没拿到」."""
 _PAGE = 200
+REASON_SITE_NOT_FOUND = "not_found"
+"""站里查无此片 (``FailureReason.NOT_FOUND``): 确定的结论, 不是「没拿到」, 不列缺口、不自动重试 (台账 Q216)."""
+
+
+def is_site_not_found(snapshots: Mapping[str, Any], site: str) -> bool:
+    """这部片里 ``site`` 的快照带「查无此片」标记 (第二层的逐站 failed 结论不能把它再翻成缺口)."""
+    return any(base_site(k) == site and stale_reason(v) == REASON_SITE_NOT_FOUND for k, v in snapshots.items())
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +78,7 @@ def classify_snapshots(snapshots: Mapping[str, Any], site: str) -> tuple[str, st
         reason = stale_reason(snap)
         if reason is None:
             return None  # 有一份正常快照 (多语言站任一语言取到即可)
-        if reason in _DEFINITE:
+        if reason in _DEFINITE or reason == REASON_SITE_NOT_FOUND:
             return None
         mark = snap.get(STALE_MARK) if isinstance(snap, dict) else None
         tried = str(mark.get("tried_at")) if isinstance(mark, dict) and mark.get("tried_at") else None
@@ -139,7 +146,11 @@ async def list_site_gaps(
                 continue
             gap = classify_snapshots(row["raw"], site)
             source = "raw"
-            if gap is None and (row["number"], row["variant"] or "") in lineage_failed:
+            if (
+                gap is None
+                and (row["number"], row["variant"] or "") in lineage_failed
+                and not is_site_not_found(row["raw"], site)
+            ):
                 gap, source = ("failed", "failed", None), "lineage"
             if (row["number"], row["variant"] or "") in lineage_circuit and (gap is None or gap[0] == "missing"):
                 gap, source = ("circuit_skipped", "circuit_open", None), "lineage"

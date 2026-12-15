@@ -15,6 +15,7 @@ import pytest
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.sites.deeps import DeepsCrawler, page_slug
+from amane.net.errors import FailureReason, SourceError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deeps"
 URL = "https://deeps.net/item/detail.php?dveh-999"
@@ -71,11 +72,13 @@ async def test_page_without_parsable_number_is_rejected() -> None:
 
 
 @pytest.mark.asyncio
-async def test_missing_page_returns_none() -> None:
+async def test_missing_page_is_not_found() -> None:
     """不存在的番号回 200 与「廃盤もしくは存在しません」, 没有作品信息表."""
     crawler, _ = _crawler("missing.html")
 
-    assert await crawler.fetch(SearchQuery(number="DVDMS-99999")) is None
+    with pytest.raises(SourceError) as caught:
+        await crawler.fetch(SearchQuery(number="DVDMS-99999"))
+    assert caught.value.reason is FailureReason.NOT_FOUND
 
 
 @pytest.mark.asyncio

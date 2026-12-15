@@ -156,6 +156,6 @@ async def test_large_preview_runs_as_a_read_only_task(
     row = await repo.get_image_review(review_id)
     assert row is not None and row.status is ImageReviewStatus.PENDING
     # 任务里预估出的 token 与同步预估的一致, 可直接用来确认执行
-    monkeypatch.setattr(review_rejudge, "ASYNC_PREVIEW_ROWS", 1000)
+    monkeypatch.setattr(review_rejudge, "ASYNC_PREVIEW_ROWS", 100)
     sync = (await client.post("reviews/image/rejudge", json={})).json()["preview"]
     assert sync["token"] == preview.token

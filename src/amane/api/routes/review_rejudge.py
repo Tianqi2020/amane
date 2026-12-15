@@ -29,7 +29,7 @@ logger = structlog.get_logger()
 
 router = APIRouter(prefix="/reviews", tags=["review-rejudge"])
 
-ASYNC_PREVIEW_ROWS = 1000
+ASYNC_PREVIEW_ROWS = 100
 """待审行超过这个数, 预估改在任务里做 (同步预估要逐行判定, 行多了请求会等很久)."""
 
 

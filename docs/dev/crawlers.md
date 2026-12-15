@@ -246,3 +246,7 @@ Cloudflare managed challenge 只能执行 JS 越过, 因此受保护的来源由
 - **回撤**: 被判不可信 (held / suspect / foreign / unchecked) 的来源站写进演员的别名与字段按「所有列过它的来源站都不可信」才撤; 字段回退到可信来源或清空 (性别无可信来源时保留原值, 只删来源记录); 锁定不动; 原值记进 `actor_corrections` (`applied_by="actor_scrape.withdraw"`), 可 `--revert --batch` 整批还原. 设置 `actor_scraping.withdraw_untrusted` (默认开) 控制新刮削是否按此不写入. `image_urls` 不处理. 注意 held 只表示「身份未核实」, 不等于错人: 撤回的别名里可能有合法异体名, 靠还原或关设置兜底. 存量: `uv run python scripts/withdraw_untrusted_actor_data.py` (默认只读预演, `--apply` / `--revert`).
 - **共演名单清洗** (`crawlers/cast_names.py`): 备注括号、人数后缀、「(6人目茶髪)」类标注先清洗再比对. 存量用 [review-rejudge.md](review-rejudge.md) 的共演类重审 (可撤销).
 - **补抓收窄** (`aggregate/costar_gate.py`, 设置 `scraping.costar_gap_narrow` 默认开): 共演缺口只问 `COMPLETE_CAST_SITES`, 两站一致即停; 官方名单齐全且人数一致不触发.
+
+## 官网空模板页判「站里没有」(fork, Q216)
+
+グローリークエスト / DEEPS 对站内没有的番号回 200 的空模板页 (品番、标题全空 / 没有作品信息表): 抓取器抛 `SourceError(NOT_FOUND)`, 不再返回 `None` (记成「没有可用数据」)。页面有内容却缺关键字段才算解析失败。`lineage/site_gaps.py` 把快照里 `_stale.reason == "not_found"` 当确定结论: 不列缺口, 第二层的逐站 failed 结论也不会把它翻回缺口。存量: `uv run python scripts/reclassify_not_found_snapshots.py --db <amane.db> [--apply | --revert]` 把这两个站旧的 `no_usable_metadata` 标记改判为 `not_found` (原值记在 `_stale.reclassified_from`, 可还原)。waap / nagae 是检索命中后才取详情页, 检索不到即「search miss」, 无空模板页写法, 未改。

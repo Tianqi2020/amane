@@ -16,6 +16,7 @@ from urllib.parse import urljoin
 from parsel import Selector
 
 from ...enums import SiteName
+from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..number_prefix_data import GLORYQUEST_PREFIXES
@@ -58,8 +59,11 @@ class GloryQuestCrawler(Crawler):
 
         title = extract_text(html, '//h1[@itemprop="name"]/text()')
         number = extract_text(html, f"{_field('品番')}/text()")
+        if not title and not number:
+            # 站里没有的番号也回 200 的空模板页 (品番、标题都空): 是「站里没有这部片」, 不是抓取失败 (台账 Q216).
+            raise SourceError(FailureReason.NOT_FOUND, detail="站内没有这部片 (空模板页)", url=url)
         if not title or not number:
-            return None
+            return None  # 页面有内容却缺关键字段: 才算解析失败
         # 站点可能把入参转到相近番号的另一部: 页面自报的品番须与请求的一致.
         wanted = url.rsplit("=", 1)[-1]
         if prefix_digits(number) != prefix_digits(wanted):

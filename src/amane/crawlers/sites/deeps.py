@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 from parsel import Selector
 
 from ...enums import SiteName
+from ...net.errors import FailureReason, SourceError
 from ..base import Crawler, CrawlerProfile
 from ..models import FetchOptions, MediaMetadata, SearchQuery
 from ..number_prefix_data import DEEPS_PREFIXES
@@ -58,7 +59,7 @@ class DeepsCrawler(Crawler):
 
         # 废盘 / 不存在的页面没有作品信息表.
         if not html.xpath('//table[@class="t1"]'):
-            return None
+            raise SourceError(FailureReason.NOT_FOUND, detail="站内没有这部片 (无作品信息表)", url=url)
         title = extract_text(html, "//main//h1/text()")
         if not title:
             return None
