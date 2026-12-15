@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, ClassVar, Protocol
 
 import structlog
 
@@ -24,6 +24,9 @@ class ActorFetcher(Protocol):
 
 class ActorCrawler(ABC):
     """默认 ``_search`` → ``_scrape``. 纯头像来源可 override ``fetch()`` 直接查索引."""
+
+    needs_romaji_name: ClassVar[bool] = False  # (fork) javdatabase
+    """True: 站点只认罗马字名, 演员刮削处理给它的查找名之后追加本地 r18dev 库里查得到的罗马字读音 (其它来源不受影响)."""
 
     @classmethod
     @abstractmethod

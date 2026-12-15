@@ -156,6 +156,8 @@ def idol_cards(text: str, base_url: str) -> list[tuple[str, str]]:
 
 
 class JavDatabaseActorCrawler(ActorCrawler):
+    needs_romaji_name = True  # (fork) 演员刮削处理追加 r18dev 罗马字名作为查找名
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
