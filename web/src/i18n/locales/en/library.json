@@ -8,6 +8,13 @@
     "autoOrganizeDisabled": "Auto-organize turned off for libraries whose organize target was deleted: {{names}}",
     "seriesCheckDisabled": "Series check set to \"none\" for libraries whose misfit target was deleted: {{names}}"
   },
+  "actionGroups": {
+    "menuLabel": "More actions",
+    "scan": "Scan and scrape",
+    "organize": "Organize",
+    "cleanup": "Clean up and trash",
+    "settings": "Library settings"
+  },
   "scan": {
     "menuLabel": "Choose scan action",
     "modes": {
@@ -51,7 +58,7 @@
     "groupTitle": "{{kind}} · {{time}} · {{num}} files",
     "originalExists": "Original exists",
     "confirmTitle": "Restore replaced images",
-    "confirmDesc": "{{num}} files will be restored. The {{existing}} files currently at their original locations will be moved into the trash first.",
+    "confirmDesc": "{{num}} files will be restored. The {{existing}} files currently at their original locations will be moved into the Replaced images trash first.",
     "result": "{{restored}} restored, {{missing}} no longer exist, {{failed}} failed",
     "failedTitle": "{{num}} files failed to restore",
     "kinds": {
@@ -79,9 +86,9 @@
     "moreFilms": "{{count}} more films are not listed and will not be cleared; click Load more to review them first",
     "filmFiles": "{{count}} files",
     "reportedTitle": "Films and files not cleared",
-    "confirmNote": "Only the listed, checked films' files are moved into the source library's recycle folder (restorable in the Replaced images trash); old NFOs are copied into the data directory first. Each file is re-checked before moving, and anything changed since the preview is skipped.",
+    "confirmNote": "Only the listed, checked films' files are moved into the source library's Replaced images trash (restorable there); old NFOs are copied into the data directory first. Each file is re-checked before moving, and anything changed since the preview is skipped.",
     "selected": "{{count}} films selected, about {{size}}",
-    "confirm": "Move to recycle folder",
+    "confirm": "Move to Replaced images trash",
     "started": "Cleanup task submitted",
     "kinds": {
       "nfo": "NFO",
@@ -397,7 +404,7 @@
     "nodeCount_one": "{{count}} items",
     "nodeCount_other": "{{count}} items",
     "tabRules": "Cleanable items",
-    "tabTrash": "Trash",
+    "tabTrash": "Legacy trash folder",
     "previewTitle": "Confirm what will be deleted",
     "deleteMenu": "Delete",
     "deleteRecord": "Record only",
