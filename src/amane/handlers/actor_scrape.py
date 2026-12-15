@@ -10,6 +10,7 @@ from structlog.contextvars import bind_contextvars
 from ..aggregate import first_known_gender, merge_actor_scrape_result
 from ..aggregate.actor_identity import (
     FilmRefs,
+    PriorVerdict,
     Resolution,
     SiteStatus,
     known_name_origins,
@@ -21,7 +22,6 @@ from ..aggregate.actor_identity import (
 from ..aggregate.models import FetchAttempt, SiteObservation
 from ..aggregate.stale import (
     StalePlan,
-    current_sources,
     merge_raw_keep_stale,
     retry_decision,
     stale_marks,
@@ -238,7 +238,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         # 先核对每个站点的结果是不是这个人 (作品重合、独立来源计票), 通不过的整条不用.
         by_site: dict[str, ActorMetadata | None] = {str(site): meta for site, meta in results.items()}
-        stored = _stored_snapshots(actor.raw)
+        stored = _recorded_snapshots(actor.raw)
+        verdicts = {
+            row.site: PriorVerdict(row.status, row.evidence, row.snapshot_fetched_at)
+            for row in await self._repo.list_actor_identity_records(payload.actor_id)
+        }
         resolution = await self._resolve_identity(
             actor.id or payload.actor_id,
             actor.name,
@@ -246,7 +250,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             profile_sites,
             known_names=known_name_origins(await self._repo.get_actor_aliases(payload.actor_id), stored),
             blind_sites={str(site) for site in released_blind},
-            prior_anchors=prior_anchor_sites(stored, actor.name),
+            prior_anchors=prior_anchor_sites(stored, actor.name, verdicts),
         )
         # 本次结果优先写回, 空位由库内值兜底.
         site_agg = merge_actor_checked(
@@ -464,6 +468,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 )
                 for site, assessment in resolution.assessments.items()
             ],
+            keep_sites=[site for site in _recorded_snapshots(actor.raw) if site not in resolution.assessments],
         )
 
     async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> int:
@@ -647,10 +652,14 @@ def _unique_sites(sites: list[SiteName]) -> list[SiteName]:
     return out
 
 
-def _stored_snapshots(raw: Mapping[str, object] | None) -> dict[str, ActorMetadata]:
-    """``Actor.raw`` 里存着的站点快照 (写坏的忽略)."""
+def _recorded_snapshots(raw: Mapping[str, object] | None) -> dict[str, ActorMetadata]:
+    """``Actor.raw`` 里存着的全部站点快照 (写坏的忽略), 带 ``_stale`` / ``_identity`` 的也算.
+
+    只用来认「哪些站记录过这个别名」与上次的锚: 记录者算多了只会让别名更难被信任, 算少了 (例如漏掉这次没取到的站)
+    会把错配时并进来的别名当成手工别名无条件信任 (Q181 复审).
+    """
     out: dict[str, ActorMetadata] = {}
-    for site, payload in current_sources(raw).items():  # 带 _stale 的旧快照不当身份证据
+    for site, payload in (raw or {}).items():
         if isinstance(payload, dict):
             try:
                 out[site] = ActorMetadata.model_validate(payload)

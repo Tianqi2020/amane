@@ -9,6 +9,7 @@ import pytest
 from amane.aggregate.actor_identity import (
     Evidence,
     FilmRefs,
+    PriorVerdict,
     SiteStatus,
     assess_film_overlap,
     build_film_refs,
@@ -638,19 +639,32 @@ class TestTsubomiMismatchedPage:
         assert vote.winner == "1987-12-25"
 
 
+_ACCEPTED = PriorVerdict("accepted", "none", None)
+
+
 @pytest.mark.parametrize(
-    ("stored", "expect"),
+    ("meta", "verdict", "expect"),
     [
-        pytest.param({"wikipedia": ActorMetadata(name="アンナ")}, {"wikipedia"}, id="named-as-display"),
-        pytest.param({"wikipedia": ActorMetadata(name="ＡＮＮＡ")}, set(), id="other-name"),
+        pytest.param(ActorMetadata(name="アンナ"), _ACCEPTED, True, id="accepted-named-as-display"),
+        pytest.param(ActorMetadata(name="桃谷りり"), _ACCEPTED, False, id="accepted-other-name-no-works"),
         pytest.param(
-            {"wikipedia": ActorMetadata(name="アンナ", identity_unchecked=True)}, set(), id="not-accepted-last-time"
+            ActorMetadata(name="桃谷りり"), PriorVerdict("accepted", "confirmed", None), True, id="works-confirmed"
         ),
-        pytest.param({"wikipedia": ActorMetadata(name=None)}, set(), id="no-name"),
+        pytest.param(ActorMetadata(name="アンナ"), PriorVerdict("foreign", "foreign", None), False, id="foreign"),
+        pytest.param(ActorMetadata(name="アンナ"), PriorVerdict("held", "none", None), False, id="held"),
+        pytest.param(ActorMetadata(name="アンナ"), None, False, id="no-record"),
+        pytest.param(
+            ActorMetadata(name="アンナ", fetched_at="2026-12-02"),
+            PriorVerdict("accepted", "none", "2026-12-01"),
+            False,
+            id="record-is-about-another-snapshot",
+        ),
+        pytest.param(ActorMetadata(name="アンナ", identity_unchecked=True), _ACCEPTED, False, id="marked-unchecked"),
     ],
 )
-def test_prior_anchor_sites(stored: dict[str, ActorMetadata], expect: set[str]) -> None:
-    assert prior_anchor_sites(stored, "アンナ") == expect
+def test_prior_anchor_sites(meta: ActorMetadata, verdict: PriorVerdict | None, expect: bool) -> None:
+    verdicts = {"wikipedia": verdict} if verdict else {}
+    assert prior_anchor_sites({"wikipedia": meta}, "アンナ", verdicts) == ({"wikipedia"} if expect else set())
 
 
 class TestPageEntityNames:
