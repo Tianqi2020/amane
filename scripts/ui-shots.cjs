@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 界面截图脚本 (fork 工具): 无头 Playwright Chromium, 宽 1440x900 与窄 420x860, zh-CN.
+ * 界面截图脚本 (fork 工具): 无头 Playwright Chromium, 宽 1440x900、窄 420x860 与中 1024x800, zh-CN.
  * 只放行 GET / HEAD 的 /api 请求, 其余一律拦成 403, 因此可安全连接真实后端.
  *
  * 用法:
@@ -8,7 +8,7 @@
  * 起开发服务器 (不要带 --open, 并设 BROWSER=none 防止在桌面开浏览器): BROWSER=none pnpm exec vite --port 5196 --strictPort
  * 依赖: 本机 playwright (require('playwright') 失败时读环境变量 PLAYWRIGHT_PATH, 指向 playwright 包目录).
  * 页面清单 JSON: [{ "name": "meta-list", "path": "/meta", "clicks": ["筛选"], "waitMs": 2800 }];
- *   clicks 按可见文本依次点击 (按钮/标签), 缺省为空. 默认清单见 DEFAULT_PAGES.
+ *   clicks 按可见文本依次点击 (按钮/标签; "css=..." 前缀按 CSS 选择器点), 缺省为空. 视口 W=1440x900, N=420x860, M=1024x800. 默认清单见 DEFAULT_PAGES.
  */
 const fs = require("node:fs");
 const path = require("node:path");
@@ -53,6 +53,7 @@ const DEFAULT_PAGES = [
 const VIEWPORTS = {
   W: { width: 1440, height: 900 },
   N: { width: 420, height: 860 },
+  M: { width: 1024, height: 800 },
 };
 
 function parseArgs(argv) {
@@ -112,7 +113,11 @@ async function main() {
         await page.goto(args.base + p.path, { waitUntil: "domcontentloaded" });
         await page.waitForTimeout(p.waitMs ?? 2800);
         for (const text of p.clicks ?? []) {
-          await page.getByText(text, { exact: true }).first().click({ timeout: 3000 });
+          // "css=选择器" 按 CSS 选择器点 (图标按钮、勾选框; 只用于只读的展开 / 勾选, 不要点提交类按钮); 其余按可见文本.
+          const target = text.startsWith("css=")
+            ? page.locator(text.slice(4)).first()
+            : page.getByText(text, { exact: true }).first();
+          await target.click({ timeout: 3000 });
           await page.waitForTimeout(800);
         }
         const h = await page.evaluate(() => document.documentElement.scrollHeight);

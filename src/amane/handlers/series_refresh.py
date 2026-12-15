@@ -12,7 +12,7 @@ import structlog
 
 from ..aggregate.stale import current_sources
 from ..crawlers.models import SeriesRef as SourceSeries
-from ..db.models import Metadata
+from ..db.models import Metadata, TaskErrorKind
 from ..db.repos import SeriesRef
 from ..enums import SiteName
 from ..net.errors import SourceError
@@ -115,12 +115,16 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
 
         if payload.catalog_id is not None:
             if await self._repo.get_series_catalog(payload.catalog_id) is None:
-                return TaskResult(success=False, error=f"清单 {payload.catalog_id} 不存在")
+                return TaskResult(
+                    success=False, error=f"清单 {payload.catalog_id} 不存在", error_kind=TaskErrorKind.TARGET_MISSING
+                )
             catalog_ids = [payload.catalog_id]
         elif payload.series_id is not None:
             ref = await self._repo.get_series_ref(payload.series_id)
             if ref is None:
-                return TaskResult(success=False, error=f"系列 {payload.series_id} 不存在")
+                return TaskResult(
+                    success=False, error=f"系列 {payload.series_id} 不存在", error_kind=TaskErrorKind.TARGET_MISSING
+                )
             existing = await self._repo.get_series_catalog_id(ref.id)
             if existing is None:
                 pending = [ref]

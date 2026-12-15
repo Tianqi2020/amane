@@ -1,5 +1,6 @@
 import {
   ActionIcon,
+  Anchor,
   Badge,
   Box,
   Button,
@@ -9,11 +10,13 @@ import {
   Stack,
   Table,
   Text,
+  Tooltip,
   type MantineBreakpoint,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconArrowBackUp,
+  IconChevronDown,
   IconDots,
   IconFileImport,
   IconFolderDown,
@@ -55,9 +58,12 @@ import { SelectionBar } from "@/components/common/selection-bar";
 import { ScrapeOverrideDialog } from "./scrape-override-dialog";
 import { MediaDeleteDialog } from "./media-delete-dialog";
 import { useIdSelection } from "@/hooks/use-id-selection";
+import { useResettingState } from "@/hooks/use-resetting-state";
 import { extractErrorMessage } from "@/lib/api-error";
+import { notificationColor } from "@/lib/ui-colors";
 import { confirm } from "@/lib/confirm";
 import { assertNever } from "@/lib/exhaustive";
+import { MEDIA_FILE_STATUSES } from "@/lib/exhaustive-maps";
 import { formatFileSize } from "@/lib/utils";
 import { useUIStore } from "@/stores/ui";
 import { formatVideoSpec, StereoCell, StereoMenuItems, type StereoChoice } from "./stereo-format";
@@ -167,6 +173,10 @@ export interface LibraryMediaTableProps {
   order: SortOrder | undefined;
   /** 可见集合的标识; 变化时清空多选. 见 useIdSelection. */
   selectionScope: string;
+  /** (fork) 当前的状态筛选; 「选全部」时批量刮削按它派 REFRESH(scan=[], scrape=[status]). */
+  statusFilter?: MediaFileStatus;
+  /** (fork) 有搜索词时服务端无法按词批量刮削, 不提供「选全部」. */
+  searchActive?: boolean;
   onPageChange: (page: number) => void;
   onSort: (field: MediaSortField) => void;
   trailing?: ReactNode;
@@ -182,6 +192,8 @@ export function LibraryMediaTable({
   sortBy,
   order,
   selectionScope,
+  statusFilter,
+  searchActive = false,
   onPageChange,
   onSort,
   trailing,
@@ -189,9 +201,31 @@ export function LibraryMediaTable({
   const { t } = useTranslation(["library", "common"]);
   const queryClient = useQueryClient();
   const limit = useUIStore((s) => s.pageSizes.libraryMedia);
-  const { selected, selectedIds, toggleOne, toggleAll, isAllSelected, clear } = useIdSelection(
+  const {
+    selected,
+    selectedIds,
+    toggleOne: toggleOneId,
+    toggleAll: toggleAllIds,
+    isAllSelected,
+    clear: clearIds,
+  } = useIdSelection(`${selectionScope}:${limit}`);
+  // (fork) 「选全部匹配项」: 本页全选后可扩到当前筛选下的全部文件; 勾选变化 / 翻页 / 筛选变化即退出.
+  const [allMatching, setAllMatching] = useResettingState(
+    () => false,
     `${selectionScope}:${limit}`,
   );
+  function clear() {
+    setAllMatching(false);
+    clearIds();
+  }
+  function toggleOne(id: number) {
+    setAllMatching(false);
+    toggleOneId(id);
+  }
+  function toggleAll(ids: readonly number[]) {
+    setAllMatching(false);
+    toggleAllIds(ids);
+  }
   const [batchScraping, setBatchScraping] = useState(false);
   const [batchOrganizing, setBatchOrganizing] = useState(false);
   const [batchDeleting, setBatchDeleting] = useState(false);
@@ -209,7 +243,46 @@ export function LibraryMediaTable({
 
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: listMediaQueryKey() });
 
+  /** (fork) 选全部匹配项时的批量刮削: 没有按筛选批量提交的接口, 用 REFRESH (scan 空集 = 不扫描) 按状态筛选派刮削. */
+  async function handleScrapeAllMatching() {
+    const ok = await confirm({
+      title: t("batch.scrapeAllTitle"),
+      message: t(statusFilter != null ? "batch.scrapeAllDesc" : "batch.scrapeAllDescAll", {
+        total,
+      }),
+      confirmLabel: t("actions.batchScrape"),
+      danger: false,
+    });
+    if (!ok) return;
+    setBatchScraping(true);
+    try {
+      await submitTask({
+        body: {
+          type: "refresh",
+          library_id: libraryId,
+          scan: [],
+          scrape: statusFilter != null ? [statusFilter] : [...MEDIA_FILE_STATUSES],
+        },
+        throwOnError: true,
+      });
+      invalidateTaskGroupQueries(queryClient);
+      notifications.show({
+        message: t("batch.scrapeAllStarted"),
+        color: notificationColor("submitted"),
+      });
+      clear();
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.batchScrapeFailed")),
+        color: notificationColor("error"),
+      });
+    } finally {
+      setBatchScraping(false);
+    }
+  }
+
   async function handleBatchScrape() {
+    if (allMode) return handleScrapeAllMatching();
     const ids = selectedIds;
     setBatchScraping(true);
     try {
@@ -532,6 +605,13 @@ export function LibraryMediaTable({
   const totalPages = Math.max(1, Math.ceil(total / limit));
   const pageIds = items.map((i) => i.id);
   const allSelected = isAllSelected(pageIds);
+  const allMode = allMatching && allSelected;
+  const canSelectAll = allSelected && total > pageIds.length && !searchActive;
+  // 按钮上显示将作用的件数: 选全部时是筛选下的总数, 否则是勾选数.
+  const targetCount = allMode ? total : selected.size;
+  const withCount = (label: string) => (targetCount > 0 ? `${label} (${targetCount})` : label);
+  // 选全部时只有批量刮削有对应的批量入口; 其它 (整理 / 删除 / 恢复 NFO 等) 只能对本页勾选的行.
+  const pageOnlyDisabled = selected.size === 0 || allMode;
   const effectiveSortBy = sortBy ?? "updated_at";
   const effectiveOrder = order ?? "desc";
   const busy =
@@ -553,184 +633,155 @@ export function LibraryMediaTable({
     onPageChange(p);
   }
 
+  /** 「更多」菜单 (宽屏) 与窄屏操作菜单共用的次要批量动作; 全部只作用于本页勾选的行. */
+  function renderMoreItems(disabled: boolean) {
+    return (
+      <>
+        <Menu.Item
+          leftSection={<IconFileImport size={14} />}
+          disabled={disabled}
+          onClick={() => void handleBatchLegacyImport()}
+        >
+          {t("actions.legacyImport")}
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<IconArrowBackUp size={14} />}
+          disabled={disabled}
+          onClick={() => void handleBatchRestoreNfo()}
+        >
+          {t("actions.restoreNfo")}
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<IconTag size={14} />}
+          disabled={disabled}
+          onClick={() => void handleBatchUpdateFileMarks()}
+        >
+          {t("actions.updateFileMarks")}
+        </Menu.Item>
+        <Menu.Item
+          leftSection={<IconStar size={14} />}
+          disabled={disabled}
+          onClick={() => void handleBatchUpdateNfoRating()}
+        >
+          {t("actions.updateNfoRating")}
+        </Menu.Item>
+        <Menu.Sub>
+          <Menu.Sub.Target>
+            <Menu.Sub.Item leftSection={<IconCube3dSphere size={14} />} disabled={disabled}>
+              {t("stereo.batch")}
+            </Menu.Sub.Item>
+          </Menu.Sub.Target>
+          <Menu.Sub.Dropdown>
+            <StereoMenuItems onPick={(choice) => void handleBatchStereo(choice)} />
+          </Menu.Sub.Dropdown>
+        </Menu.Sub>
+        <Menu.Divider />
+        <DeleteMenuItems
+          disabled={disabled}
+          onDeleteRecord={() => void handleBatchDelete()}
+          onDeleteFiles={() => openMediaDelete(selectedIds, false)}
+          onDeleteWorkDir={() => openMediaDelete(selectedIds, true)}
+        />
+      </>
+    );
+  }
+
   return (
     <ListToolbar
       totalPages={totalPages}
       page={page}
       onChange={handlePageChange}
       header={
-        <SelectionBar count={selected.size}>
-          {/* 窄屏三个批量按钮分成多行, 占用表体高度: sm 以下改由菜单提供, 选中数仍由 Badge 常驻呈现. */}
-          <Group gap="xs" wrap="wrap" visibleFrom="sm">
-            <Button
-              size="xs"
-              variant="light"
-              leftSection={<IconRefresh size={14} />}
-              loading={busy}
-              disabled={selected.size === 0}
-              onClick={() => void handleBatchScrape()}
-            >
-              {t("actions.batchScrape")}
-            </Button>
-            <Button
-              size="xs"
-              variant="light"
-              leftSection={<IconFolderDown size={14} />}
-              loading={busy}
-              disabled={selected.size === 0}
-              onClick={() => void handleBatchOrganize()}
-            >
-              {t("actions.batchOrganize")}
-            </Button>
-            <Button
-              size="xs"
-              variant="light"
-              leftSection={<IconFileImport size={14} />}
-              loading={busy}
-              disabled={selected.size === 0}
-              onClick={() => void handleBatchLegacyImport()}
-            >
-              {t("actions.legacyImport")}
-            </Button>
-            <Button
-              size="xs"
-              variant="light"
-              leftSection={<IconArrowBackUp size={14} />}
-              loading={busy}
-              disabled={selected.size === 0}
-              onClick={() => void handleBatchRestoreNfo()}
-            >
-              {t("actions.restoreNfo")}
-            </Button>
-            <Button
-              size="xs"
-              variant="light"
-              leftSection={<IconTag size={14} />}
-              loading={batchMarks}
-              disabled={selected.size === 0}
-              onClick={() => void handleBatchUpdateFileMarks()}
-            >
-              {t("actions.updateFileMarks")}
-            </Button>
-            <Button
-              size="xs"
-              variant="light"
-              leftSection={<IconStar size={14} />}
-              loading={batchRating}
-              disabled={selected.size === 0}
-              onClick={() => void handleBatchUpdateNfoRating()}
-            >
-              {t("actions.updateNfoRating")}
-            </Button>
-            <Menu position="bottom-end" withinPortal>
-              <Menu.Target>
-                <Button
-                  size="xs"
-                  variant="light"
-                  leftSection={<IconCube3dSphere size={14} />}
-                  loading={busy}
-                  disabled={selected.size === 0}
-                >
-                  {t("stereo.batch")}
-                </Button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <StereoMenuItems onPick={(choice) => void handleBatchStereo(choice)} />
-              </Menu.Dropdown>
-            </Menu>
-            <Menu position="bottom-end" withinPortal>
-              <Menu.Target>
-                <Button
-                  size="xs"
-                  variant="light"
-                  color="red"
-                  leftSection={<IconTrash size={14} />}
-                  loading={busy}
-                  disabled={selected.size === 0}
-                >
-                  {t("cleanup.deleteMenu")}
-                </Button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <DeleteMenuItems
-                  onDeleteRecord={() => void handleBatchDelete()}
-                  onDeleteFiles={() => openMediaDelete(selectedIds, false)}
-                  onDeleteWorkDir={() => openMediaDelete(selectedIds, true)}
-                />
-              </Menu.Dropdown>
-            </Menu>
-          </Group>
-          <Box hiddenFrom="sm">
-            <Menu position="bottom-start" withinPortal>
-              <Menu.Target>
-                <Button size="xs" variant="light" loading={busy} disabled={selected.size === 0}>
-                  {t("columns.actions")}
-                </Button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Item
-                  leftSection={<IconRefresh size={14} />}
-                  disabled={busy}
-                  onClick={() => void handleBatchScrape()}
-                >
-                  {t("actions.batchScrape")}
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconFolderDown size={14} />}
-                  disabled={busy}
-                  onClick={() => void handleBatchOrganize()}
-                >
-                  {t("actions.batchOrganize")}
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconFileImport size={14} />}
-                  disabled={busy}
-                  onClick={() => void handleBatchLegacyImport()}
-                >
-                  {t("actions.legacyImport")}
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconArrowBackUp size={14} />}
-                  disabled={busy}
-                  onClick={() => void handleBatchRestoreNfo()}
-                >
-                  {t("actions.restoreNfo")}
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconTag size={14} />}
-                  disabled={busy}
-                  onClick={() => void handleBatchUpdateFileMarks()}
-                >
-                  {t("actions.updateFileMarks")}
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconStar size={14} />}
-                  disabled={busy}
-                  onClick={() => void handleBatchUpdateNfoRating()}
-                >
-                  {t("actions.updateNfoRating")}
-                </Menu.Item>
-                <Menu.Sub>
-                  <Menu.Sub.Target>
-                    <Menu.Sub.Item leftSection={<IconCube3dSphere size={14} />} disabled={busy}>
-                      {t("stereo.batch")}
-                    </Menu.Sub.Item>
-                  </Menu.Sub.Target>
-                  <Menu.Sub.Dropdown>
-                    <StereoMenuItems onPick={(choice) => void handleBatchStereo(choice)} />
-                  </Menu.Sub.Dropdown>
-                </Menu.Sub>
-                <Menu.Divider />
-                <DeleteMenuItems
-                  disabled={busy}
-                  onDeleteRecord={() => void handleBatchDelete()}
-                  onDeleteFiles={() => openMediaDelete(selectedIds, false)}
-                  onDeleteWorkDir={() => openMediaDelete(selectedIds, true)}
-                />
-              </Menu.Dropdown>
-            </Menu>
-          </Box>
-        </SelectionBar>
+        <Stack gap={4}>
+          <SelectionBar count={targetCount}>
+            {/* 次要动作收进「更多」; 窄屏三个批量按钮分成多行, 占用表体高度, sm 以下整组改由菜单提供. */}
+            <Group gap="xs" wrap="wrap" visibleFrom="sm">
+              <Button
+                size="xs"
+                variant="light"
+                leftSection={<IconRefresh size={14} />}
+                loading={busy}
+                disabled={selected.size === 0}
+                onClick={() => void handleBatchScrape()}
+              >
+                {withCount(t("actions.batchScrape"))}
+              </Button>
+              <Tooltip label={t("batch.pageOnly")} disabled={!allMode}>
+                <Box component="span">
+                  <Button
+                    size="xs"
+                    variant="light"
+                    leftSection={<IconFolderDown size={14} />}
+                    loading={busy}
+                    disabled={pageOnlyDisabled}
+                    onClick={() => void handleBatchOrganize()}
+                  >
+                    {withCount(t("actions.batchOrganize"))}
+                  </Button>
+                </Box>
+              </Tooltip>
+              <Tooltip label={t("batch.pageOnly")} disabled={!allMode}>
+                <Box component="span">
+                  <Menu position="bottom-start" withinPortal>
+                    <Menu.Target>
+                      <Button
+                        size="xs"
+                        variant="light"
+                        rightSection={<IconChevronDown size={14} />}
+                        loading={busy}
+                        disabled={pageOnlyDisabled}
+                      >
+                        {withCount(t("batch.more"))}
+                      </Button>
+                    </Menu.Target>
+                    <Menu.Dropdown>{renderMoreItems(busy)}</Menu.Dropdown>
+                  </Menu>
+                </Box>
+              </Tooltip>
+            </Group>
+            <Box hiddenFrom="sm">
+              <Menu position="bottom-start" withinPortal>
+                <Menu.Target>
+                  <Button size="xs" variant="light" loading={busy} disabled={selected.size === 0}>
+                    {withCount(t("columns.actions"))}
+                  </Button>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  <Menu.Item
+                    leftSection={<IconRefresh size={14} />}
+                    disabled={busy}
+                    onClick={() => void handleBatchScrape()}
+                  >
+                    {t("actions.batchScrape")}
+                  </Menu.Item>
+                  <Menu.Item
+                    leftSection={<IconFolderDown size={14} />}
+                    disabled={busy || allMode}
+                    onClick={() => void handleBatchOrganize()}
+                  >
+                    {t("actions.batchOrganize")}
+                  </Menu.Item>
+                  {renderMoreItems(busy || allMode)}
+                </Menu.Dropdown>
+              </Menu>
+            </Box>
+          </SelectionBar>
+          {selected.size > 0 && canSelectAll && (
+            <Text size="sm">
+              {allMode
+                ? t("batch.allSelected", { total })
+                : t("batch.selectedPage", { num: pageIds.length })}{" "}
+              <Anchor
+                component="button"
+                type="button"
+                size="sm"
+                onClick={() => (allMode ? clear() : setAllMatching(true))}
+              >
+                {allMode ? t("batch.clearSelection") : t("batch.selectAllMatching", { total })}
+              </Anchor>
+            </Text>
+          )}
+        </Stack>
       }
       trailing={trailing}
     >

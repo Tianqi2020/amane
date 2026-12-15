@@ -14,6 +14,7 @@ from ..db import RoutineType, Schedule, TaskType
 from ..db.models import TaskGroupKind
 from ..db.repo_types import ScheduleUpdates
 from ..handlers import (
+    ActorRefreshPayload,  # (fork)
     CleanupPayload,
     PosterUpscalePayload,
     R18ImportPayload,
@@ -21,6 +22,7 @@ from ..handlers import (
     SemanticIndexPayload,
     SeriesRefreshPayload,
     UpscalePayload,
+    queue_actor_refresh,  # (fork)
 )
 
 if TYPE_CHECKING:
@@ -166,5 +168,7 @@ class CronScheduler:
                 await create(TaskType.SERIES_REFRESH, SeriesRefreshPayload.model_validate(payload))
             case RoutineType.POSTER_UPSCALE:
                 await create(TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(payload))
+            case RoutineType.ACTOR_REFRESH:  # (fork)
+                await queue_actor_refresh(self._repo, ActorRefreshPayload.model_validate(payload), group_id=group.id)
             case _:
                 logger.warning("unknown task type", task_type=task_type)

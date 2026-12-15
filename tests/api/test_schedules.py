@@ -94,6 +94,21 @@ class TestSchedules:
             "subscribe": False,
         }
 
+        refresh = await client.post(
+            "schedules",
+            json={"cron": "0 3 1 * *", "submission": {"type": "actor_refresh"}},
+        )
+        assert refresh.status_code == 201
+        assert refresh.json()["task_type"] == "actor_refresh"
+        assert refresh.json()["enabled"] is False
+        assert refresh.json()["payload"] == {"type": "actor_refresh", "only_with_works": True}
+        # 显式启用生效; 其它类型缺省仍为启用 (上面的 cleanup 等).
+        explicit = await client.post(
+            "schedules",
+            json={"cron": "0 3 1 * *", "enabled": True, "submission": {"type": "actor_refresh"}},
+        )
+        assert explicit.json()["enabled"] is True
+
         poster = await client.post(
             "schedules",
             json={
@@ -134,7 +149,7 @@ class TestSchedules:
             assert (await client.post("tasks", json={"type": "poster_upscale", **half})).status_code == 422
 
         listed = await client.get("schedules")
-        assert listed.json()["total"] == 7
+        assert listed.json()["total"] == 9
 
         sched = await repo.create_schedule(cron="0 0 * * *", task_type=RoutineType.CLEANUP, payload={}, name="old")
         sparse = await client.get(f"schedules/{sched.id}")

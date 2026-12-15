@@ -8,7 +8,7 @@ import pytest
 
 from amane.api.models.tasks import TaskBatchAction
 from amane.api.support.task_batch import cleanup_task_artifacts, execute_task_batch
-from amane.db.models import TaskStatus, TaskType
+from amane.db.models import RESULT_ERROR_KIND_KEY, RESULT_RETRIED_BY_KEY, Task, TaskGroupKind, TaskStatus, TaskType
 from amane.observability import task_dir_for
 from amane.scheduler.worker import CANCEL_ERROR
 from tests.helpers import finish_task
@@ -220,6 +220,7 @@ async def test_batch_cancel_queued_running_and_filter(repo: Repository, tmp_path
         "skipped_failed_descendants": 0,
         "skipped_other_descendants": 0,
         "skipped_retained": 0,
+        "skipped_permanent": 0,  # (fork)
         "note": None,
         "missing": 0,
         "submitted": 0,
@@ -461,3 +462,76 @@ async def test_batch_filter_delete_keeps_done_backfill_and_clears_scrape_once_do
     assert second.affected == 1 and second.skipped_retained == 0 and second.skipped_status == 1
     assert await repo.get_task(scrape.id) is None
     assert await repo.get_task(backfill.id) is not None
+
+
+async def _retry(repo: Repository, tmp_path: Path, ids: list[int]):
+    return await execute_task_batch(
+        action=TaskBatchAction.RETRY,
+        repo=repo,
+        cancel_task=_cancel(),
+        log_dir=tmp_path,
+        task_ids=ids,
+        statuses=None,
+        task_types=None,
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_clones_into_original_group_and_marks_original(repo: Repository, tmp_path: Path) -> None:  # (fork)
+    """克隆放回原任务所在的请求组; 原失败任务记下被谁重试, 不再计入组的失败数; 已重试过的不重复克隆."""
+    group = await repo.create_task_group(TaskGroupKind.SUBMIT, "g")
+    task = await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": "MIDV-1"}, group_id=group.id)
+    assert task.id is not None and task.group_id == group.id
+    await repo.fail_task(task.id, error="boom", result={"outcomes": []})
+
+    body = await _retry(repo, tmp_path, [task.id])
+    assert body.submitted == 1
+    clone = await repo.get_task(body.task_ids[0])
+    assert clone is not None and clone.group_id == group.id
+    assert clone.root_task_id is None  # 仍是无根裸任务, 不复用原链
+    assert not (await repo.list_task_groups(kinds=[TaskGroupKind.RETRY]))[0]  # 没有另建 RETRY 组
+
+    original = await repo.get_task(task.id)
+    assert original is not None and original.status == TaskStatus.FAILED
+    assert original.result == {"outcomes": [], RESULT_RETRIED_BY_KEY: clone.id}  # 既有结果保留
+
+    stats = (await repo.task_group_stats([group.id]))[group.id]  # type: ignore[list-item]
+    assert stats.total.failed == 0 and stats.total.retried == 1 and stats.total.queued == 1
+
+    again = await _retry(repo, tmp_path, [task.id])  # 已重试过: 不再克隆, 按状态不适用计入 skipped
+    assert again.submitted == 0 and again.skipped == 1 and again.skipped_status == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_without_group_creates_retry_group(repo: Repository, tmp_path: Path) -> None:  # (fork)
+    task = await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": "MIDV-2"})
+    assert task.id is not None
+    async with repo._write_session() as session:  # 模拟原任务没有请求组 (旧数据)
+        row = await session.get(Task, task.id)
+        assert row is not None
+        row.group_id = None
+        session.add(row)
+        await session.commit()
+    await repo.fail_task(task.id, error="boom")
+    body = await _retry(repo, tmp_path, [task.id])
+    clone = await repo.get_task(body.task_ids[0])
+    assert clone is not None and clone.group_id is not None
+    group = await repo.get_task_group(clone.group_id)
+    assert group is not None and group.kind == TaskGroupKind.RETRY
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_skips_permanent_failures_by_error_kind(repo: Repository, tmp_path: Path) -> None:  # (fork)
+    """对象已不存在的永久性失败按 error_kind 判断 (不看文案): 重试跳过并单独报数, 也不被标成已重试."""
+    gone = await repo.create_task(task_type=TaskType.ACTOR_SCRAPE, payload={"actor_id": 439})
+    plain = await repo.create_task(task_type=TaskType.ACTOR_SCRAPE, payload={"actor_id": 1})
+    assert gone.id is not None and plain.id is not None
+    # 两条的错误文案相同: 只有 error_kind 能区分.
+    await repo.fail_task(gone.id, error="演员 439 不存在", result={RESULT_ERROR_KIND_KEY: "target_missing"})
+    await repo.fail_task(plain.id, error="演员 439 不存在")
+
+    body = await _retry(repo, tmp_path, [gone.id, plain.id])
+    assert body.submitted == 1 and body.skipped_permanent == 1 and body.skipped == 1
+    assert body.skipped_status == 0
+    untouched = await repo.get_task(gone.id)
+    assert untouched is not None and RESULT_RETRIED_BY_KEY not in (untouched.result or {})

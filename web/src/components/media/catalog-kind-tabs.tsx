@@ -4,13 +4,13 @@ import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { CATALOG_FACET_KINDS } from "@/lib/exhaustive-maps";
 import { FACET_KIND_ICON } from "@/lib/facets";
-import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
+import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 
 const OVERVIEW = "overview";
 
 /**
  * 分类页签: 最前面是「总览」, 后面是各个种类. 总览页与种类页共用, 一进「分类」就能直接切到任一种类.
- * 窄屏放不进一行时改为横向滚动, 不换行也不隐藏.
+ * 放不进一行时 (ScrollTabsList) 横向滚动, 不换行也不被相邻控件盖住.
  */
 export function CatalogKindTabs({
   active,
@@ -21,18 +21,10 @@ export function CatalogKindTabs({
   view?: "cloud" | "list";
 }) {
   const { t } = useTranslation("metadata");
-  const narrow = useNarrowViewport("md");
 
   return (
     <Tabs value={active} variant="pills" activateTabWithKeyboard={false}>
-      <Tabs.List
-        aria-label={t("browse.title")}
-        style={
-          narrow
-            ? { flexWrap: "nowrap", overflowX: "auto", paddingBottom: 4 }
-            : { flexWrap: "wrap" }
-        }
-      >
+      <ScrollTabsList aria-label={t("browse.title")}>
         <Tabs.Tab
           value={OVERVIEW}
           leftSection={<IconLayoutGrid size={16} stroke={1.5} />}
@@ -61,7 +53,7 @@ export function CatalogKindTabs({
             </Tabs.Tab>
           );
         })}
-      </Tabs.List>
+      </ScrollTabsList>
     </Tabs>
   );
 }

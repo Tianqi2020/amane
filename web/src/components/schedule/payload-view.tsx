@@ -160,6 +160,13 @@ function summaryParts(payload: SchedulePayload, t: Translate): string[] {
       }
       return parts;
     }
+    case "actor_refresh":
+      return [
+        payload.only_with_works === false
+          ? t("schedules:payload.actor_refresh.all")
+          : t("schedules:payload.actor_refresh.onlyWithWorks"),
+        t("schedules:payload.actor_refresh.note"),
+      ];
     default:
       return assertNever(payload, "SchedulePayload");
   }
@@ -285,6 +292,13 @@ function factRows(payload: SchedulePayload, t: Translate): { label: string; valu
         {
           label: t("tasks:submit.poster_upscale.force.label"),
           value: yesNo(t, payload.force ?? false),
+        },
+      ];
+    case "actor_refresh":
+      return [
+        {
+          label: t("tasks:submit.actor_refresh.only_with_works.label"),
+          value: yesNo(t, payload.only_with_works ?? true),
         },
       ];
     default:

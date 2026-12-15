@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from ..config import DiscardConfig, HotSettings
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
-from ..db.models import Library, MediaFile, Metadata
+from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
 from ..library import discard as files
 from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
 from ..media.movie_nfo import MirrorOutcome
@@ -103,6 +103,11 @@ async def _nfo_mark(
     return result
 
 
+def _error_kind(exc: Exception) -> TaskErrorKind | None:  # (fork)
+    """按异常类型给失败原因类别: 目标影片已不存在的永久性失败不给重试."""
+    return TaskErrorKind.TARGET_MISSING if isinstance(exc, files.DiscardTargetMissing) else None
+
+
 def _combine(results: Sequence[FileMarksNfoResult]) -> str:
     """多个 NFO 的结果合成一个取值: 有失败报失败, 有改动报改动, 否则取第一个 (没有 NFO 时为 no_nfo)."""
     outcomes = [result.outcome for result in results]
@@ -134,7 +139,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
             return await self._discard(payload)
         except (files.DiscardError, RarError) as exc:
             logger.warning("discard refused", metadata_id=payload.metadata_id, error=str(exc))
-            return TaskResult(False, error=str(exc))
+            return TaskResult(False, error=str(exc), error_kind=_error_kind(exc))
 
     async def _collect(self, metadata: Metadata) -> tuple[list[MediaFile], dict[int, Library]]:
         assert metadata.id is not None
@@ -178,7 +183,7 @@ class DiscardHandler(TaskHandler[DiscardPayload, DiscardResult]):
     async def _discard(self, payload: DiscardPayload) -> TaskResult[DiscardResult]:
         metadata = await self._repo.get_metadata(payload.metadata_id)
         if metadata is None:
-            raise files.DiscardError(f"影片 {payload.metadata_id} 不存在")
+            raise files.DiscardTargetMissing(f"影片 {payload.metadata_id} 不存在")
         if metadata.discarded_at is not None:
             raise files.DiscardError("该影片已是弃置状态")
         config = self._hot.discard
@@ -326,12 +331,12 @@ class DiscardRestoreHandler(TaskHandler[DiscardRestorePayload, DiscardRestoreRes
             return await self._restore(payload)
         except (files.DiscardError, RarError) as exc:
             logger.warning("discard restore refused", metadata_id=payload.metadata_id, error=str(exc))
-            return TaskResult(False, error=str(exc))
+            return TaskResult(False, error=str(exc), error_kind=_error_kind(exc))
 
     async def _restore(self, payload: DiscardRestorePayload) -> TaskResult[DiscardRestoreResult]:
         metadata = await self._repo.get_metadata(payload.metadata_id)
         if metadata is None:
-            raise files.DiscardError(f"影片 {payload.metadata_id} 不存在")
+            raise files.DiscardTargetMissing(f"影片 {payload.metadata_id} 不存在")
         if metadata.discarded_at is None:
             raise files.DiscardError("该影片不是弃置状态")
         record = _load_record(metadata, strict=not payload.clear_only)

@@ -31,7 +31,7 @@ import type { MediaFileStatus, MediaSortField } from "@/client/types.gen";
 import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { PageSizeSelect } from "@/components/common/page-size-select";
-import { LibraryActionButtons } from "@/components/library/library-actions";
+import { LibraryActionButtons, LibraryScanMenu } from "@/components/library/library-actions";
 import {
   LIBRARY_FORM_MODAL_SIZE,
   emptyLibraryForm,
@@ -242,6 +242,17 @@ function LibraryDetailPage() {
             </Text>
           </Stack>
         }
+        // (fork) 库级操作图标放在标题区右侧 (窄屏进筛选抽屉), 不再挤在文件表的批量条里
+        actions={
+          <LibraryActionButtons
+            library={library}
+            onConfigure={openEdit}
+            onDeleted={() => void navigate({ to: "/libraries" })}
+            hideScan={narrow}
+          />
+        }
+        // (fork) 窄屏扫描菜单留在标题区, 其余库级图标进筛选抽屉
+        primaryAction={narrow ? <LibraryScanMenu library={library} /> : undefined}
         summary={
           <Text size="sm" c="dimmed">
             {t("common:pagination.totalItems", { count: total })}
@@ -328,13 +339,8 @@ function LibraryDetailPage() {
           order={search.order}
           onPageChange={(page) => void routeNavigate({ search: (prev) => ({ ...prev, page }) })}
           onSort={handleSort}
-          trailing={
-            <LibraryActionButtons
-              library={library}
-              onConfigure={openEdit}
-              onDeleted={() => void navigate({ to: "/libraries" })}
-            />
-          }
+          statusFilter={search.status}
+          searchActive={Boolean(search.q)}
         />
       </BrowsePageShell>
 
