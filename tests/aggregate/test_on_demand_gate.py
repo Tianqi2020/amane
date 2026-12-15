@@ -1,0 +1,91 @@
+"""(fork) 按需站请求闸门 (``aggregate/on_demand_gate``): 触发原因对应的字段补不了就不请求."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any
+
+import pytest
+
+from amane.aggregate import aggregate
+from amane.aggregate.on_demand_gate import TRIGGER_UNFILLABLE, fillable_trigger_fields
+from amane.aggregate.rescue import RescueTrigger
+from amane.crawlers.models import SearchQuery
+from amane.enums import MetadataField as F
+from tests.aggregate.test_engine import MockCrawler
+from tests.aggregate.test_on_demand import BUS, DB, DMM, NUMBER, _complete, _db_film, _film
+
+HMV = "hmv"
+DB_FIELDS = frozenset({F.TITLE, F.ACTORS, F.DIRECTORS, F.TAGS, F.SERIES, F.RELEASE, F.RUNTIME, F.THUMB_URLS})
+HMV_FIELDS = frozenset({F.PLOT, F.DIRECTORS})
+
+
+def test_fillable_pure_function() -> None:
+    allowed = {F.ACTORS, F.DIRECTORS, F.RELEASE}
+    empty = {F.ACTORS, F.DIRECTORS, F.PLOT, F.RELEASE}
+    # 缺简介: 站点补不了简介, 只空着导演也不算
+    assert fillable_trigger_fields([RescueTrigger.NO_PLOT], allowed, empty) == frozenset()
+    assert fillable_trigger_fields([RescueTrigger.NO_ACTORS], allowed, empty) == {F.ACTORS}
+    assert fillable_trigger_fields([RescueTrigger.NO_ACTORS], allowed, {F.PLOT}) == frozenset()  # 已有值
+    assert fillable_trigger_fields([RescueTrigger.PRIMARY_MISSING], allowed, empty) == {F.RELEASE}
+    assert fillable_trigger_fields([RescueTrigger.PRIMARY_MISSING, RescueTrigger.NO_PLOT], allowed, empty) == {
+        F.RELEASE
+    }
+    # 身份存疑 / 共演缺口不对应字段
+    assert (
+        fillable_trigger_fields([RescueTrigger.IDENTITY_UNSETTLED, RescueTrigger.COSTAR_GAP], allowed, empty)
+        == frozenset()
+    )
+    assert fillable_trigger_fields([], allowed, empty) == frozenset()
+
+
+def _prio(sites: list[str]) -> defaultdict:
+    return defaultdict(lambda: list(sites))
+
+
+async def _run(crawlers: dict, rescue_fields: dict, on_demand: set[str], rescue: set[str]) -> Any:
+    return await aggregate(
+        SearchQuery(NUMBER),
+        crawlers,
+        _prio([DMM, BUS]),
+        rescue_sites=frozenset(rescue),
+        rescue_fields=rescue_fields,
+        on_demand_sites=frozenset(on_demand),
+        costar_supplement=False,
+    )
+
+
+def _report(result: Any, site: str) -> dict[str, Any]:
+    return next(item for item in result.rescue_report if item["site"] == site)
+
+
+@pytest.mark.asyncio
+async def test_missing_plot_with_only_directors_empty_skips_javdb_but_not_hmv() -> None:
+    main = _complete(plot=None, tags=["ドラマ"])
+    db, hmv = MockCrawler(_db_film()), MockCrawler(_film(plot="HMV 簡介", directors=["監督"]))
+    result = await _run(
+        {DMM: MockCrawler(main), BUS: MockCrawler(main), DB: db, HMV: hmv},
+        {DB: DB_FIELDS, HMV: HMV_FIELDS},
+        {DB, HMV},
+        {DB, HMV},
+    )
+    assert db.fetch_calls == []
+    assert _report(result, DB)["status"] == "skipped" and _report(result, DB)["reason"] == TRIGGER_UNFILLABLE
+    assert hmv.fetch_calls == [NUMBER]
+    assert result.metadata.plot == "HMV 簡介"
+    assert DB in result.frozen_sites
+
+
+@pytest.mark.asyncio
+async def test_primary_missing_with_empty_release_requests_javdb() -> None:
+    main = _film(
+        thumb_urls=["http://bus/t.jpg"],
+        release=None,
+        plot="p",
+        extrafanart=["http://b/e.jpg"],
+        poster_urls=["http://b/p.jpg"],
+    )
+    db = MockCrawler(_db_film(release="2018-08-19"))
+    result = await _run({DMM: MockCrawler(None), BUS: MockCrawler(main), DB: db}, {DB: DB_FIELDS}, {DB}, {DB})
+    assert db.fetch_calls == [NUMBER]
+    assert "primary_missing" in _report(result, DB)["triggers"]

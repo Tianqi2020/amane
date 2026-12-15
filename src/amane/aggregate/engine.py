@@ -93,6 +93,7 @@ from .identity import (
     witness_relation,
 )
 from .models import AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
+from .on_demand_gate import TRIGGER_UNFILLABLE, fillable_trigger_fields  # (fork) 按需站请求闸门
 from .rescue import (
     MIN_COSTAR_GROUPS,
     RESCUE_MARK,
@@ -2333,6 +2334,18 @@ async def _collect_rescue(
                 node.site, node.cache_key, RescueStatus.SKIPPED, "nothing_to_fill"
             )
             current().debug("rescue source skipped: nothing to fill", site=node.site, number=query.number)
+            continue
+        if (
+            is_on_demand
+            and not (identity_wanted or stale_wanted)
+            and not fillable_trigger_fields(on_demand_reasons, allowed[node.site], base_empty)
+        ):
+            # (fork) 触发原因对应的字段这个按需站补不了 (如只缺简介而 javdb 没有简介): 与 nothing_to_fill 同一路径, 不发请求 (``on_demand_gate``).
+            state.fetched[node.cache_key] = None
+            state.rescue_reports[node.cache_key] = RescueSiteReport(
+                node.site, node.cache_key, RescueStatus.SKIPPED, TRIGGER_UNFILLABLE
+            )
+            current().debug("rescue source skipped: trigger unfillable", site=node.site, number=query.number)
             continue
         wanted_by_key[node.cache_key] = frozenset(wanted)
         allowed_by_key[node.cache_key] = allowed[node.site]

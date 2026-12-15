@@ -195,6 +195,7 @@
       "skipped": "兜底来源 {{site}}: 未请求 ({{reason}})",
       "skipReason": {
         "nothing_to_fill": "它能补的字段都已有值",
+        "trigger_unfillable": "按需抓取站: 触发原因要补的字段它补不了 (或已有值), 不请求",
         "no_allowed_fields": "字段黑名单或锁定字段已把它能补的字段减光",
         "number_routing": "按番号 / 参照信息判定不该查",
         "no_reference": "前两段完全没有可比的数据, 无从核对身份",
