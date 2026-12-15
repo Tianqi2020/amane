@@ -43,10 +43,14 @@ ZH_ONLY_RATIO_CHINESE = 0.02
 ZH_LINE_SHARE_CHINESE = 0.30
 #: UTF-8 解码出替换字符的比例不超过此值时容错, 仍按 UTF-8 (少量坏字节不该让整份回落到别的编码).
 UTF8_BAD_RATIO_TOLERATED = 0.001
-#: 其它编码都解不出时的最后一道: UTF-8 替换字符不超过此比例, 当作「部分损坏的 UTF-8」按其余内容判定
-#: (例: 多字节字的尾字节被换成 ``?`` 的转码事故, 损坏约 4%, 剩下的仍是能看的中文).
-UTF8_BAD_RATIO_DAMAGED = 0.05
-#: 零星 NUL 字节 (文件末尾补零等) 不超过全部字节的此比例时剔除后再判; 更多视为二进制. UTF-16 先于此判.
+#: 其它编码都解不出时的最后一道「部分损坏的 UTF-8」(例: 多字节字的尾字节被换成 ``?`` 的转码事故, 剩下的仍是能看的中文).
+#: 两条都满足才收: 替换字符占非 ASCII 字符不超过 ``UTF8_DAMAGED_BAD_SHARE_MAX`` (分母不用全文, 免得 ASCII 多的
+#: GBK / Big5 特效 ASS、cp1252 西文字幕被稀释后混进来; 实测 PRED-464.chs.srt 0.29, 误解码 0.79~1.00),
+#: 且其余非 ASCII 字符里汉字或假名至少占 ``UTF8_DAMAGED_CJK_SHARE_MIN`` (PRED-464 0.93, 误解码 0.00~0.08).
+UTF8_DAMAGED_BAD_SHARE_MAX = 0.5
+UTF8_DAMAGED_CJK_SHARE_MIN = 0.8
+#: 末尾成片的 NUL (下载未完成、预分配空间) 先去掉; 其余零星 NUL 不超过全部字节的此比例时剔除后再判,
+#: 更多视为二进制. UTF-16 先于此判.
 STRAY_NUL_RATIO_TOLERATED = 0.001
 #: 假名占文字的比例达到此值判为日文, 优先于汉字比例 (日文也有大量汉字).
 KANA_RATIO_JAPANESE = 0.10
@@ -192,8 +196,9 @@ def decode_subtitle_bytes(data: bytes, *, truncated: bool = False) -> tuple[str,
     if utf16 is not None:
         text = _decode_prefix(data, utf16, truncated=truncated)
         return None if text is None else (text, utf16)
+    data = data.rstrip(b"\x00")
     if nul := data.count(0):
-        # 零星 NUL (末尾补零等) 剔除后照常判; 成片的 NUL 不是文本.
+        # 零星 NUL 剔除后照常判; 夹在正文里成片的 NUL 不是文本.
         if nul > max(1, int(len(data) * STRAY_NUL_RATIO_TOLERATED)):
             return None
         data = data.replace(b"\x00", b"")
@@ -221,15 +226,28 @@ def decode_subtitle_bytes(data: bytes, *, truncated: bool = False) -> tuple[str,
     text = _decode_prefix(data, _SJIS, truncated=truncated)
     if text is not None:
         return text, _SJIS
-    damaged = _decode_utf8_tolerant(data, truncated=truncated, limit=UTF8_BAD_RATIO_DAMAGED)
+    damaged = _decode_utf8_damaged(data, truncated=truncated)
     return None if damaged is None else (damaged, UTF8_DAMAGED)
 
 
-def _decode_utf8_tolerant(data: bytes, *, truncated: bool, limit: float = UTF8_BAD_RATIO_TOLERATED) -> str | None:
-    """UTF-8 坏字节不多 (替换字符占比不超过 ``limit``) 时仍当 UTF-8 读."""
+def _decode_utf8_damaged(data: bytes, *, truncated: bool) -> str | None:
+    """「部分损坏的 UTF-8」: 坏字节只占非 ASCII 的小部分, 且其余非 ASCII 大多是汉字或假名 (见 ``UTF8_DAMAGED_*``)."""
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     text = decoder.decode(data, final=not truncated)
-    if not text or text.count("\ufffd") / len(text) > limit:
+    non_ascii = [ch for ch in text if ord(ch) > 0x7F]
+    bad = sum(1 for ch in non_ascii if ch == "\ufffd")
+    rest = len(non_ascii) - bad
+    if not bad or not rest or bad / len(non_ascii) > UTF8_DAMAGED_BAD_SHARE_MAX:
+        return None
+    cjk = sum(1 for ch in non_ascii if ch != "\ufffd" and (is_han(ch) or is_kana(ch)))
+    return text if cjk / rest >= UTF8_DAMAGED_CJK_SHARE_MIN else None
+
+
+def _decode_utf8_tolerant(data: bytes, *, truncated: bool) -> str | None:
+    """UTF-8 坏字节不多 (替换字符占比不超过 ``UTF8_BAD_RATIO_TOLERATED``) 时仍当 UTF-8 读."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    text = decoder.decode(data, final=not truncated)
+    if not text or text.count("\ufffd") / len(text) > UTF8_BAD_RATIO_TOLERATED:
         return None
     return text
 
@@ -340,7 +358,9 @@ def subtitle_rule_fingerprint() -> str:
         f"ZH_LINE_SHARE_CHINESE={ZH_LINE_SHARE_CHINESE}",
         f"KANA_RATIO_JAPANESE={KANA_RATIO_JAPANESE}",
         f"UTF8_BAD_RATIO_TOLERATED={UTF8_BAD_RATIO_TOLERATED}",
-        f"UTF8_BAD_RATIO_DAMAGED={UTF8_BAD_RATIO_DAMAGED}",
+        f"UTF8_DAMAGED_BAD_SHARE_MAX={UTF8_DAMAGED_BAD_SHARE_MAX}",
+        f"UTF8_DAMAGED_CJK_SHARE_MIN={UTF8_DAMAGED_CJK_SHARE_MIN}",
+        "STRIP_TRAILING_NUL=1",
         f"STRAY_NUL_RATIO_TOLERATED={STRAY_NUL_RATIO_TOLERATED}",
         f"CONTROL_RATIO_BINARY={CONTROL_RATIO_BINARY}",
         f"UTF16_NUL_RATIO={UTF16_NUL_RATIO}",
@@ -364,8 +384,9 @@ def judge_subtitle_bytes(data: bytes, *, truncated: bool = False) -> SubtitleJud
     text, encoding = decoded
     note = ""
     if encoding == UTF8_DAMAGED:
-        bad = text.count("\ufffd") / len(text)
-        note = f"UTF-8 部分损坏 ({bad:.1%} 坏字节), 按其余内容判定"
+        non_ascii = sum(1 for ch in text if ord(ch) > 0x7F)
+        bad = text.count("\ufffd") / non_ascii
+        note = f"UTF-8 部分损坏 (非 ASCII 字符中 {bad:.1%} 是坏字节), 按其余内容判定"
         text = text.replace("\ufffd", "")
     if _control_ratio(text) > CONTROL_RATIO_BINARY:
         return SubtitleJudgement(

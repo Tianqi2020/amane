@@ -434,6 +434,10 @@ async def test_actor_scrape_skips_unconfigured_site_without_failure(
     hot.actor_scraping.profile_sites = [SiteName.MINNANO, SiteName.THEPORNDB]
     hot.actor_scraping.image_sites = []
     actor_id = await _actor_id(repo, "Unconf", gender=ActorGender.FEMALE)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {"theporndb": {"name": "Unconf", "overview": "设 token 时取到的"}}
+    await repo.save_actor(actor)
     unconfigured = _UnconfiguredCrawler({})
     factory = _FakeFactory({"minnano": _FakeActorCrawler({}), "theporndb": unconfigured})
     handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
@@ -448,6 +452,11 @@ async def test_actor_scrape_skips_unconfigured_site_without_failure(
     assert result.success and result.result is not None
     assert unconfigured.calls == []
     assert result.result.failed_sites == ["minnano"]
+    # 没设置的站这次没发请求: 旧快照原样保留, 不打「没取到」标记.
+    assert "theporndb" not in result.result.stale_sites
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert saved.raw["theporndb"] == {"name": "Unconf", "overview": "设 token 时取到的"}
 
 
 @pytest.mark.asyncio(loop_scope="function")

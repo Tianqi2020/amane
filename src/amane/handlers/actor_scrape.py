@@ -213,6 +213,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             reasons = {site: reason for site in phase if (reason := _not_configured(crawlers.get(site)))}
             if reasons:
                 not_configured.update(reasons)
+                rec.update_summary(sites_queried=[s for s in sites if s not in not_configured])
                 rec.info("actor sites not configured, skipped", sites={str(k): v for k, v in reasons.items()})
                 phase = [site for site in phase if site not in reasons]
                 done += len(reasons)
@@ -336,6 +337,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 marks=marks,
                 untouched_sites=cache_hits,
                 retained_sites=stale_fallback,
+                # 没设置的站这次没发请求: 旧快照原样保留, 不每次都标一遍「没取到」.
+                frozen_sites={str(site) for site in not_configured},
             ),
         )
         stale_now = stale_sites(merged.raw, stamp.isoformat())
@@ -366,7 +369,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             "actor scrape completed",
             field_sources=merged.field_sources,
             failed_sites=failed_sites,
-            skipped_sites_by_gender=[s for s in configured if s not in queried],
+            skipped_sites_by_gender=[s for s in configured if s not in queried and s not in not_configured],
+            not_configured_sites=sorted(not_configured),
             image_count=len(merged.image_urls),
         )
         await queue_performer_flag_recompute(self._repo, self._config, actor_id=payload.actor_id)  # (fork)
