@@ -137,6 +137,16 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/aggregate/test_costar_gate.py::TestEngine::test_settled_official_list_does_not_trigger_the_third_phase",
         "tests/aggregate/test_costar_gate.py::TestEngine::test_only_full_cast_sites_are_asked_for_the_costar_gap",
     ),
+    "scraping.rescue_auto_retry": (
+        "tests/handlers/test_rescue_failures.py::test_record_report_queues_retries_on_recovery_and_respects_the_switch",
+    ),
+    "scraping.rescue_fault_threshold": (
+        "tests/handlers/test_rescue_failures.py::test_site_fault_and_recovery_are_counted_per_request",
+    ),
+    "scraping.rescue_retry_max": (
+        "tests/handlers/test_rescue_failures.py::test_recovery_queues_only_site_scrapes_for_titles_still_missing_fields",
+    ),
+    "scraping.rescue_retry_batch": ("tests/handlers/test_rescue_failures.py::test_batch_limit_caps_one_recovery",),
     "scraping.costar_supplement": (
         "tests/aggregate/test_costar_supplement.py::TestEngine::test_setting_off_leaves_the_list_alone",
         "tests/aggregate/test_costar_supplement.py::TestEngine::test_two_groups_add_the_missing_costar",

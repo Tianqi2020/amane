@@ -1,0 +1,149 @@
+"""兜底站失败的记录与恢复后自动补抓 (fork 自有, 台账 Q214; 表见 ``db/rescue_failure_models.py``).
+
+刮削结束时把第三段 (兜底来源 / 按需站) 的逐站结果交给 ``record_rescue_report``: 失败 (``failed`` / ``timeout``, 查无此片不算) 记一行
+(影片, 站), 站点之后对这部片有答复就解决它; 同时数站点连续失败几部片, 达到 ``scraping.rescue_fault_threshold`` 判故障, 故障后首次有答复
+算恢复. 恢复时 (``scraping.rescue_auto_retry`` 开) 为该站未解决的失败排只补抓这个站的刮削 (``only_sites``, 不整理):
+
+- 只补当时失败时影片仍空着、且该站能补的字段 (``wanted``) 现在仍空的片 (駿河屋没给出演者就不为演员补抓);
+- 只因共演缺口请求的 (``costar_only``) 不自动补抓 (留在站点缺口里手动补);
+- 每部片每站最多 ``rescue_retry_max`` 次, 一次最多 ``rescue_retry_batch`` 部.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
+from ..db.repos import RescueOutcome, RescueRecordResult
+from ..enums import MetadataField, TaskType
+from ..observability import current
+from ..parsing import ContentType
+from .models import ScrapePayload
+
+if TYPE_CHECKING:
+    from ..config.manager import HotSettings
+    from ..db.models import Metadata
+    from ..db.repository import Repository
+
+COSTAR_TRIGGER = "costar_gap"
+
+
+ANY_FIELD = "*"
+"""``wanted`` 里的通配: 回填的历史失败不知道当时要补哪些字段, 影片有任何一项关键字段仍空就算值得补抓."""
+_ANY_FIELDS = (
+    MetadataField.TITLE,
+    MetadataField.PLOT,
+    MetadataField.ACTORS,
+    MetadataField.RELEASE,
+    MetadataField.RUNTIME,
+    MetadataField.STUDIO,
+    MetadataField.PUBLISHER,
+    MetadataField.SERIES,
+    MetadataField.TAGS,
+    MetadataField.POSTER_URLS,
+    MetadataField.THUMB_URLS,
+)
+
+
+def empty_wanted_fields(meta: Metadata, fields: Sequence[str]) -> list[str]:
+    """``fields`` (``MetadataField`` 的值, ``*`` = 任一关键字段) 里这部片现在仍为空的."""
+    if ANY_FIELD in fields:
+        fields = [str(f) for f in _ANY_FIELDS]
+    empty: dict[str, bool] = {
+        MetadataField.TITLE: not meta.title,
+        MetadataField.PLOT: not meta.plot,
+        MetadataField.ACTORS: not meta.actors,
+        MetadataField.DIRECTORS: not meta.directors,
+        MetadataField.TAGS: not meta.tags,
+        MetadataField.SERIES: not meta.series,
+        MetadataField.RELEASE: not meta.release,
+        MetadataField.RUNTIME: not meta.runtime,
+        MetadataField.PUBLISHER: not meta.publisher,
+        MetadataField.STUDIO: not meta.studio,
+        MetadataField.POSTER_URLS: not meta.poster_urls,
+        MetadataField.THUMB_URLS: not meta.thumb_urls,
+        MetadataField.TRAILER_URLS: not meta.trailer_urls,
+        MetadataField.EXTRAFANART: not any(meta.extrafanart_urls.values()),
+    }
+    return [name for name in fields if empty.get(name, False)]
+
+
+def outcomes_from_report(
+    report: Sequence[Mapping[str, Any]], rescue_fields: Mapping[str, Any], meta: Metadata
+) -> list[RescueOutcome]:
+    """任务结果里的 ``rescue_report`` → 逐站结果. ``wanted``: 该站能补的字段里这部片这次结束仍为空的 (取不到时只能是它们没补上)."""
+    out: list[RescueOutcome] = []
+    for entry in report:
+        site = str(entry["site"]).split(":", 1)[0]
+        triggers = [str(t) for t in entry.get("triggers") or ()]
+        allowed = [str(f) for f in rescue_fields.get(entry["site"], ())]
+        out.append(
+            RescueOutcome(
+                site=site,
+                status=str(entry["status"]),
+                reason=entry.get("reason"),
+                wanted=tuple(empty_wanted_fields(meta, allowed)),
+                costar_only=triggers == [COSTAR_TRIGGER],
+            )
+        )
+    return out
+
+
+async def record_rescue_report(
+    repo: Repository,
+    hot: HotSettings,
+    meta: Metadata,
+    task_id: int | None,
+    report: Sequence[Mapping[str, Any]],
+    rescue_fields: Mapping[str, Any],
+) -> RescueRecordResult:
+    """记录失败 / 解决 / 站点健康; 站点恢复且开了自动补抓时排补抓. 出错只记日志, 不挡刮削."""
+    if meta.id is None or not report:
+        return RescueRecordResult()
+    try:
+        outcomes = outcomes_from_report(report, rescue_fields, meta)
+        result = await repo.record_rescue_outcomes(
+            meta.id, task_id, outcomes, fault_threshold=hot.scraping.rescue_fault_threshold
+        )
+        for site in result.faulty_sites:
+            current().warning("rescue site judged faulty", site=site, threshold=hot.scraping.rescue_fault_threshold)
+        for site in result.recovered_sites:
+            queued = await schedule_recovered_retries(repo, hot, site) if hot.scraping.rescue_auto_retry else 0
+            current().info("rescue site recovered", site=site, retries_queued=queued)
+        return result
+    except Exception:
+        current().error("rescue failure record failed", metadata_id=meta.id, exc_info=True)
+        return RescueRecordResult()
+
+
+async def schedule_recovered_retries(repo: Repository, hot: HotSettings, site: str) -> int:
+    """为 ``site`` 未解决的失败排只补抓它的刮削 (不整理); 返回排了几部."""
+    if hot.scraping.rescue_retry_max <= 0:
+        return 0
+    rows = await repo.unresolved_rescue_failures(site)
+    payloads: list[ScrapePayload] = []
+    picked: list[int] = []
+    for row in rows:
+        if row.id is None or row.costar_only or row.retries >= hot.scraping.rescue_retry_max:
+            continue
+        meta = await repo.get_metadata(row.metadata_id)
+        if meta is None or meta.discarded_at is not None or not empty_wanted_fields(meta, row.wanted):
+            continue
+        payloads.append(
+            ScrapePayload(
+                number=meta.number,
+                content_type=ContentType(meta.content_type),
+                variant=meta.variant or "",
+                fresh_sites=[site],
+                only_sites=[site],
+                no_organize=True,
+            )
+        )
+        picked.append(row.id)
+        if len(payloads) >= hot.scraping.rescue_retry_batch:
+            break
+    if not payloads:
+        return 0
+    await repo.create_tasks(TaskType.SCRAPE, payloads)
+    await repo.mark_rescue_retried(picked)
+    return len(payloads)

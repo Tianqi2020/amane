@@ -170,6 +170,12 @@
       "thumb_urls": "缩略图",
       "extrafanart": "剧照"
     },
+    "rescueFailed": {
+      "title": "兜底来源请求失败 {{count}} 个",
+      "item": "{{site}}：{{reason}}",
+      "unknownReason": "请求出错",
+      "hint": "这些来源这次没取到数据，不是「查无此片」。来源追溯的站点缺口里能看到它们并一键补抓；站点之后恢复时（设置里可关）会自动补抓。"
+    },
     "rescueReport": {
       "accepted": "兜底来源 {{site}}: 已采用 ({{fields}})",
       "unused": "兜底来源 {{site}}: 通过身份核对, 但它给的字段都没被采用 (已有值或与其它来源矛盾)",

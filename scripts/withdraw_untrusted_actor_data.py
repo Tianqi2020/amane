@@ -127,30 +127,30 @@ def build_plans(db: Path) -> list[ActorPlan]:
 def drafts_of(plans: list[ActorPlan]) -> list[ActorCorrectionDraft]:
     out: list[ActorCorrectionDraft] = []
     for item in plans:
-        for alias in item.plan.aliases:
-            out.append(
-                ActorCorrectionDraft(
-                    kind="alias",
-                    actor_id=item.actor_id,
-                    target=alias.name,
-                    new_value=None,
-                    reason="来源站点身份不可信, 别名回撤",
-                    evidence={"sites": list(alias.sites)},
-                )
+        out.extend(
+            ActorCorrectionDraft(
+                kind="alias",
+                actor_id=item.actor_id,
+                target=alias.name,
+                new_value=None,
+                reason="来源站点身份不可信, 别名回撤",
+                evidence={"sites": list(alias.sites)},
             )
-        for fld in item.plan.fields:
-            out.append(
-                ActorCorrectionDraft(
-                    kind="field",
-                    actor_id=item.actor_id,
-                    target=fld.field,
-                    new_value=fld.new_value,
-                    reason="来源站点身份不可信, 字段回退",
-                    evidence={"source": fld.old_site, "fallback": fld.new_site},
-                    new_source=fld.new_site,
-                    sync_source=True,
-                )
+            for alias in item.plan.aliases
+        )
+        out.extend(
+            ActorCorrectionDraft(
+                kind="field",
+                actor_id=item.actor_id,
+                target=fld.field,
+                new_value=fld.new_value,
+                reason="来源站点身份不可信, 字段回退",
+                evidence={"source": fld.old_site, "fallback": fld.new_site},
+                new_source=fld.new_site,
+                sync_source=True,
             )
+            for fld in item.plan.fields
+        )
     return out
 
 
@@ -228,9 +228,9 @@ def main(argv: list[str] | None = None) -> int:
                     writer.writerow([item.actor_id, item.name, "字段", fld.field, fld.old_site, fld.new_site or "清空"])
     if args.apply:
         batch, planned, done, skipped = apply_plans(args.db, plans)
-        print(
+        print(  # noqa: T201
             f"已写库: 批次 {batch}; 计划 {planned} 项, 实际完成 {done} 项; 原值记在 actor_corrections, 可 --revert --batch 还原"
-        )  # noqa: T201
+        )
         for line in skipped:
             print(f"  跳过: {line}")  # noqa: T201
     else:

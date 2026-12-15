@@ -36,6 +36,7 @@ from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindSc
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
 from .post_batch_dedup import PostBatchDedupRepoMixin  # (fork)
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
+from .rescue_failures import RescueFailuresRepoMixin, RescueOutcome, RescueRecordResult  # (fork)
 from .review_rejudge import RejudgeLogNotFound, RejudgeUndoConflict, ReviewRejudgeRepoMixin  # (fork)
 from .schedules import SchedulesRepoMixin
 from .series_catalogs import (
@@ -109,6 +110,9 @@ __all__ = [
     "RejudgeLogNotFound",  # (fork)
     "RejudgeUndoConflict",  # (fork)
     "RepositoryMixinBase",
+    "RescueFailuresRepoMixin",  # (fork)
+    "RescueOutcome",  # (fork)
+    "RescueRecordResult",  # (fork)
     "ReviewRejudgeRepoMixin",  # (fork)
     "SchedulesRepoMixin",
     "SeriesAlert",

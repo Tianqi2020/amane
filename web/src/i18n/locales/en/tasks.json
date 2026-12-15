@@ -191,6 +191,12 @@
       "thumb_urls": "thumbnail",
       "extrafanart": "extra fanart"
     },
+    "rescueFailed": {
+      "title": "{{count}} fallback source request(s) failed",
+      "item": "{{site}}: {{reason}}",
+      "unknownReason": "request error",
+      "hint": "These sources returned no data this time (this is not \"not found\"). They are listed in the site gaps of source lineage for one-click retry; when a site recovers they are retried automatically (can be turned off in settings)."
+    },
     "rescueReport": {
       "accepted": "Rescue source {{site}}: used ({{fields}})",
       "unused": "Rescue source {{site}}: passed the identity check but none of its fields were used (already filled or contradicted by other sources)",

@@ -16,6 +16,7 @@ import {
   IconDatabase,
   IconExternalLink,
   IconLanguageOff,
+  IconPlugConnectedX,
   IconUser,
 } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
@@ -83,6 +84,7 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
             fields={result.translation_failed ?? []}
             failures={result.translation_failures ?? []}
           />
+          <RescueFailedAlert report={result.rescue_report ?? []} />
           <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
           <StaleSites sites={result.stale_sites ?? []} />
           <ExcludedSources items={result.excluded_sources ?? []} />
@@ -2238,6 +2240,35 @@ function TranslationFailedAlert({
         ))}
         <Text size="xs" c="dimmed">
           {t("result.translationFailed.hint")}
+        </Text>
+      </Stack>
+    </Alert>
+  );
+}
+
+/** 兜底来源请求失败 (出错 / 超时; 查无此片不算): 列出站与原因, 提示可在来源追溯的站点缺口里补抓 (站点恢复后也会自动补抓). */
+function RescueFailedAlert({ report }: { report: RescueSiteReport[] }) {
+  const { t } = useTranslation("tasks");
+  const failed = report.filter((item) => item.status === "failed" || item.status === "timeout");
+  if (failed.length === 0) return null;
+  return (
+    <Alert
+      color="orange"
+      variant="light"
+      icon={<IconPlugConnectedX size={16} />}
+      title={t("result.rescueFailed.title", { count: failed.length })}
+    >
+      <Stack gap={4}>
+        {failed.map((item) => (
+          <Text key={item.key} size="sm">
+            {t("result.rescueFailed.item", {
+              site: item.site,
+              reason: item.reason ?? t("result.rescueFailed.unknownReason"),
+            })}
+          </Text>
+        ))}
+        <Text size="xs" c="dimmed">
+          {t("result.rescueFailed.hint")}
         </Text>
       </Stack>
     </Alert>

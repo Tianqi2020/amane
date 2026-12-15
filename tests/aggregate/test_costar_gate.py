@@ -13,7 +13,7 @@ from amane.aggregate.costar_gate import (
 )
 from amane.crawlers.models import FilmActor, SearchQuery
 from amane.enums import ActorGender
-from tests.aggregate.test_costar_supplement import A, AVB, B, C, SGW, _dmm, _f, _names
+from tests.aggregate.test_costar_supplement import AVB, SGW, A, B, C, _dmm, _f, _names
 from tests.aggregate.test_engine import MockCrawler
 from tests.aggregate.test_rescue import BUS, DB, DMM, NUMBER, _film, _priority
 

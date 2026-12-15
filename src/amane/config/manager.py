@@ -912,6 +912,33 @@ class ScrapingConfig(SettingsModel):
         ),
     )
 
+    rescue_auto_retry: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, "
+            "自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, "
+            "每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓"
+        ),
+    )
+    rescue_fault_threshold: int = Field(  # (fork)
+        default=3,
+        ge=1,
+        le=1000,
+        description="兜底来源连续失败几部片就判定该站故障; 故障后第一次取到结果算「恢复」, 触发自动补抓",
+    )
+    rescue_retry_max: int = Field(  # (fork)
+        default=2,
+        ge=0,
+        le=20,
+        description="每部片每个兜底站自动补抓的次数上限 (0 = 不自动补抓)",
+    )
+    rescue_retry_batch: int = Field(  # (fork)
+        default=200,
+        ge=1,
+        le=5000,
+        description="站点恢复后一次最多排多少部片的自动补抓 (其余留在站点缺口里, 下次恢复或手动补抓)",
+    )
+
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
         json_schema_extra=kv(

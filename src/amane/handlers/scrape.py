@@ -196,6 +196,7 @@ from .models import (
 )
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
+from .rescue_failures import record_rescue_report  # (fork)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
@@ -487,7 +488,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         route = [site for site in route if str(site) not in moved]
         rescue = [site for site in rescue if site in on_demand or site not in {str(s) for s in route}]
         if payload.only_sites:
-            rescue = []  # 只补抓指定的站: 兜底来源不请求
+            # 只补抓指定的站: 没点名的兜底来源不请求; 点名的兜底站照常按第三段的触发条件请求 (影片仍缺它能补的字段才发请求). (fork) Q214
+            only_named = {str(site) for site in payload.only_sites}
+            rescue = [site for site in rescue if site in only_named]
         if ambiguous:
             # 同号有兄弟条目却区分不了是哪一部: 站点结果可能是另一部片, 只用文件旁的旧 NFO, 不核对网上结果, 也不请求兜底来源.
             route = [SiteName.LOCAL_NFO]
@@ -1238,6 +1241,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
 
         await queue_performer_flag_recompute(self._repo, self._hot(), metadata_id=meta.id)  # (fork)
+        await record_rescue_report(  # (fork) 兜底站失败记录与恢复后自动补抓 (Q214)
+            self._repo, self._hot(), meta, get_task_id(), result.rescue_report, rescue_fields
+        )
         return TaskResult(
             success=True,
             result=ScrapeResult(

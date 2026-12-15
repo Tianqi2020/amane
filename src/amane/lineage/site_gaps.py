@@ -8,6 +8,9 @@
    - 「跳过 (番号前缀不符)」「同号分不清」「线索对不上」「没找到旧 NFO」是确定的结论, 不算没取到.
 2. 第二层最近一次判定里该站的逐站结论 (``identity_site_verdicts.verdict == 'failed'``, 即快照本身没标记 stale 但这次刮削记为失败).
 
+3. 兜底站 (第三段, 不在路由里, 库里没有它的快照) 的失败记录 ``rescue_failures`` (``handlers/rescue_failures.py``, 台账 Q214): 未解决的一行就是一条
+   ``failed`` (``source == 'rescue'``); 之后该站对这部片有答复 (取到 / 查无此片) 就解决, 不再列.
+
 清单只读, 不改任何数据; 实际补抓用 ``ScrapePayload.only_sites``.
 """
 
@@ -55,7 +58,7 @@ class SiteGap:
     """快照 ``_stale.reason`` (失败原因); 只靠第二层结论判出时为 ``failed``, 没有快照时为 ``None``."""
     tried_at: str | None
     source: str
-    """``raw`` (库里的快照状态) / ``lineage`` (第二层逐站结论)."""
+    """``raw`` (库里的快照状态) / ``lineage`` (第二层逐站结论) / ``rescue`` (兜底站失败记录)."""
 
 
 def classify_snapshots(snapshots: Mapping[str, Any], site: str) -> tuple[str, str | None, str | None] | None:
@@ -107,6 +110,7 @@ async def list_site_gaps(
     lineage_circuit = await _by_lineage(
         store, site, "v.verdict = 'skipped' AND v.basis IN ('circuit_open', 'account_suspended', 'budget_exhausted')"
     )
+    rescue_rows = {row.metadata_id: row for row in await repo.unresolved_rescue_failures(site)}
     out: list[SiteGap] = []
     offset = 0
     while True:
@@ -116,6 +120,22 @@ async def list_site_gaps(
         offset += _PAGE
         for row in page:
             if site not in {str(s) for s in routes.get(str(row["content_type"]), ())}:
+                failure = rescue_rows.get(row["id"])
+                if failure is not None and "failed" in states:
+                    out.append(
+                        SiteGap(
+                            metadata_id=row["id"],
+                            number=row["number"],
+                            variant=row["variant"] or "",
+                            content_type=str(row["content_type"]),
+                            state="failed",
+                            reason=failure.reason or failure.status,
+                            tried_at=failure.last_failed_at.isoformat(),
+                            source="rescue",
+                        )
+                    )
+                    if limit is not None and len(out) >= limit:
+                        return out
                 continue
             gap = classify_snapshots(row["raw"], site)
             source = "raw"
