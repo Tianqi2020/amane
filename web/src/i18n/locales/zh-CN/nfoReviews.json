@@ -232,7 +232,7 @@
   "facetDedup": {
     "view": {
       "pending": "待审",
-      "history": "已合并"
+      "history": "已处理"
     },
     "emptyPending": "没有待确认的重名分类",
     "emptyHistory": "还没有合并过的重名分类",
@@ -260,7 +260,8 @@
       "rejected": "不是同一个",
       "auto_merged": "已自动合并",
       "undone": "已撤销",
-      "renamed": "手动改名"
+      "renamed": "手动改名",
+      "withdrawn": "已撤回"
     },
     "columns": {
       "kind": "种类",
@@ -346,7 +347,8 @@
       "pending": "待审",
       "adopted": "已补入",
       "revoked": "已驳回",
-      "sourceGone": "采纳后来源已无"
+      "sourceGone": "采纳后来源已无",
+      "withdrawn": "已撤回"
     },
     "columns": {
       "name": "共演",
@@ -492,9 +494,56 @@
       "keep_local": "保留本地图",
       "superseded": "随同片封面结案"
     },
+    "view": {
+      "pending": "待审",
+      "resolved": "已处理"
+    },
     "useNew": "用新图",
     "keepLocal": "保留本地图"
   },
   "filmFilter": "只看影片 #{{id}} 的条目",
-  "filmFilterClear": "显示全部"
+  "filmFilterClear": "显示全部",
+  "rejudge": {
+    "button": "重审",
+    "buttonActorField": "重审演员字段",
+    "hint": {
+      "all": "按现行规则把本页已有待审重新判一遍 (不联网、不调大模型、不整理)",
+      "film": "只重审这部影片的待审行: 按现行规则重新判一遍 (不联网、不调大模型、不整理)",
+      "selected": "只重审选中影片的待审行: 按现行规则重新判一遍 (不联网、不调大模型、不整理); 没有影片列的待审 (如分类重名) 不在其内"
+    },
+    "title": "重审待审",
+    "confirm": "确认执行",
+    "noRows": "没有待审行",
+    "total": "共 {{num}} 条待审行, 预估结果如下",
+    "outcome": {
+      "auto": "自动处理",
+      "withdraw": "撤回",
+      "retag": "改写理由",
+      "keep": "保持",
+      "needs_rescrape": "需重刮",
+      "needs_model": "需大模型",
+      "skipped": "跳过"
+    },
+    "samples": "{{outcome}}样例 (共 {{num}} 条, 最多显示 20 条)",
+    "reducesBlockers": "这些片的挡落盘条件将减少",
+    "rescrape": "需重刮 {{films}} 部影片 ({{num}} 条待审): 排带缓存的重刮 (缺的站会联网, 重刮可能调用大模型翻译, 不整理)",
+    "syncNfo": "合并后同步 NFO (会写库目录)",
+    "submitted": "已提交后台处理",
+    "stale": "预估已过期, 已重新预估",
+    "done": "重审完成: 自动处理 {{auto}}, 撤回 {{withdraw}}, 改写理由 {{retag}}, 跳过 {{skipped}}",
+    "note": "重审: {{reason}}",
+    "restore": "恢复待审",
+    "restored": "已恢复待审",
+    "undoConflict": "审核行在重审后又被改动过, 不能直接恢复",
+    "samplesAll": "{{outcome}} (共 {{num}} 条)",
+    "expandAll": "展开全部 {{num}} 条",
+    "undoTask": {
+      "button": "撤销本次重审 ({{num}})",
+      "hint": "把这次重审改动的待审行全部还原, 从新到旧逐条撤销",
+      "title": "撤销本次重审",
+      "message": "将撤销这次重审留下的 {{num}} 条改动, 审核行回到重审前的样子. 之后又被改动过的行撤不了, 会跳过. 确定吗?",
+      "confirm": "撤销",
+      "done": "已撤销 {{undone}} 条, 没能撤销 {{failed}} 条 (审核行之后又被改动过)"
+    }
+  }
 }

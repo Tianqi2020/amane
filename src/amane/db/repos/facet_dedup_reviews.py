@@ -4,7 +4,9 @@ import json
 import re
 from collections import Counter
 from collections.abc import Collection, Sequence
+from typing import Any
 
+from pydantic_core import to_jsonable_python
 from sqlalchemy import Select, bindparam, func, text
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.sql.functions import count
@@ -44,6 +46,7 @@ from ..repo_types import (
     TagTranslationSnapshot,
     _utcnow,
 )
+from ..review_rejudge_models import ReviewRejudgeLog  # (fork)
 from .actor_merge_archive import (
     TargetRestore,
     capture_actor_archive,
@@ -144,9 +147,17 @@ _CASE_BY_CASE_SOURCES = (FacetDedupSource.SOUGOUWIKI, FacetDedupSource.SITE_ID)
 
 
 async def _void_sougouwiki_pending(
-    session: AsyncSession, kind: FacetKind, gone: Collection[str], *, keep_id: int | None = None
+    session: AsyncSession,
+    kind: FacetKind,
+    gone: Collection[str],
+    *,
+    keep_id: int | None = None,
+    withdraw_log: dict[str, Any] | None = None,  # (fork) 重审: 不删行, 改记已撤回并写日志
 ) -> None:
-    """改名或并掉之后, 涉及已不存在的名字 (``gone``) 的 sougouwiki 待审行作废; ``keep_id`` 那一行不动."""
+    """改名或并掉之后, 涉及已不存在的名字 (``gone``) 的 sougouwiki 待审行作废; ``keep_id`` 那一行不动.
+
+    ``withdraw_log`` 给出时 (重审的合并) 不删行: 记 ``WITHDRAWN`` 并写重审日志, 可在日志页撤销.
+    """
     if not gone:
         return
     stmt = select(FacetDedupReview).where(
@@ -156,7 +167,65 @@ async def _void_sougouwiki_pending(
     )
     for row in (await session.exec(stmt)).all():
         if row.id != keep_id and not set(row.names).isdisjoint(gone):
-            await session.delete(row)
+            if withdraw_log is None:
+                await session.delete(row)
+                continue
+            before = {"status": row.status.value, "reason": row.reason, "decided_at": None}
+            row.status = FacetDedupStatus.WITHDRAWN
+            row.reason = f"重审撤回: 同名的另一组已合并, 这一组涉及的名字已不存在 | {row.reason}"
+            row.decided_at = _utcnow()
+            session.add(row)
+            assert row.id is not None
+            session.add(
+                ReviewRejudgeLog(
+                    task_id=withdraw_log.get("task_id"),
+                    kind=str(withdraw_log["kind"]),
+                    row_table="facet_dedup_reviews",
+                    row_id=row.id,
+                    outcome="withdraw",
+                    reason="同名的另一组已合并, 这一组涉及的名字已不存在",
+                    before=before,
+                    after={
+                        "status": row.status.value,
+                        "reason": row.reason,
+                        "decided_at": to_jsonable_python(row.decided_at),
+                    },
+                    follow_ups=[{"cascade_of": keep_id}] if keep_id is not None else [],
+                )
+            )
+
+
+async def _undo_rejudge_merge_logs(session: AsyncSession, review_id: int, log_id: int) -> None:
+    """(fork) 撤销重审的自动合并时: 盖掉合并那条日志, 并把同一次合并连带撤回的待审行还原成待审 (行没被动过才还原)."""
+    from ..review_rejudge_models import ReviewRejudgeLog as Log
+
+    entry = await session.get(Log, log_id)
+    if entry is None:
+        raise ValueError("重审日志不存在")
+    if entry.undone_at is not None:
+        raise ValueError("该条已撤销")
+    entry.undone_at = _utcnow()
+    entry.undo_note = "已撤销合并, 审核行回到待审"
+    session.add(entry)
+    stmt = select(Log).where(
+        col(Log.task_id) == entry.task_id,
+        col(Log.row_table) == "facet_dedup_reviews",
+        col(Log.outcome) == "withdraw",
+        col(Log.undone_at).is_(None),
+    )
+    for cascaded in (await session.exec(stmt)).all():
+        if not any(f.get("cascade_of") == review_id for f in cascaded.follow_ups):
+            continue
+        row = await session.get(FacetDedupReview, cascaded.row_id)
+        if row is None or row.status is not FacetDedupStatus.WITHDRAWN:
+            continue
+        row.status = FacetDedupStatus.PENDING
+        row.reason = str(cascaded.before.get("reason", row.reason))
+        row.decided_at = None
+        session.add(row)
+        cascaded.undone_at = _utcnow()
+        cascaded.undo_note = "随合并一并撤销, 审核行回到待审"
+        session.add(cascaded)
 
 
 _PREFIX_RE = re.compile(r"[A-Za-z]+")
@@ -714,6 +783,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         *,
         review: int | tuple[FacetGroupDraft, FacetDedupStatus],
         archive_actors: bool = False,
+        status: FacetDedupStatus = FacetDedupStatus.MERGED,  # (fork) 按审核行 id 合并时记成的状态; 重审记 AUTO_MERGED
+        rejudge_log: dict[str, Any] | None = None,  # (fork) 给出时同事务写重审日志, 并把同类待审行改记撤回而不是删掉
     ) -> FacetGroupMerge | None:
         """把一组重名并成 ``canonical``, 在同一个事务里记下审核行 (已有行改状态, 或按草稿新建).
 
@@ -786,7 +857,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             now = _utcnow()
             if existing is not None:
                 row = existing
-                row.status = FacetDedupStatus.MERGED
+                row.status = status
             else:
                 assert not isinstance(review, int)
                 draft, status = review
@@ -804,7 +875,28 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             row.affected = record.model_dump(mode="json")
             row.decided_at = now
             session.add(row)
-            await _void_sougouwiki_pending(session, kind, record.sources, keep_id=existing.id if existing else None)
+            await session.flush()
+            await _void_sougouwiki_pending(
+                session,
+                kind,
+                record.sources,
+                keep_id=existing.id if existing else None,
+                withdraw_log=rejudge_log,
+            )
+            if rejudge_log is not None and row.id is not None:  # (fork)
+                session.add(
+                    ReviewRejudgeLog(
+                        task_id=rejudge_log.get("task_id"),
+                        kind=str(rejudge_log["kind"]),
+                        row_table="facet_dedup_reviews",
+                        row_id=row.id,
+                        outcome="auto",
+                        reason=str(rejudge_log.get("reason", "")),
+                        before={"status": FacetDedupStatus.PENDING.value},
+                        after={"status": row.status.value},
+                        follow_ups=[{"undo": "facet_group", "canonical": canonical, "sources": record.sources}],
+                    )
+                )
             await session.commit()
             await session.refresh(row)
             return FacetGroupMerge(review=row, change=combined)
@@ -825,7 +917,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             session.add(review)
             await session.commit()
 
-    async def undo_facet_group(self, review_id: int) -> FacetUndo | None:
+    async def undo_facet_group(self, review_id: int, *, rejudge_log_id: int | None = None) -> FacetUndo | None:
         """撤销一次合并: 还原合并写下的别名规则, 把名字仍是标准名的影片改回旧值. 不存在返回 None.
 
         不是已合并抛 ``ValueError``; 合并后相关规则又被改过抛 ``UndoConflictError`` (什么都不改).
@@ -885,8 +977,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 await _restore_translation_rows(session, record)
             if kind != FacetKind.ACTOR:
                 await _restore_named_entities(session, kind, record)
-            review.status = FacetDedupStatus.UNDONE
-            review.decided_at = _utcnow()
+            if rejudge_log_id is None:
+                review.status = FacetDedupStatus.UNDONE
+                review.decided_at = _utcnow()
+            else:  # (fork) 撤销重审的自动合并: 行回到待审 (不是「已撤销」), 同一次合并连带撤回的行也回待审, 日志同事务盖章
+                review.status = FacetDedupStatus.PENDING
+                review.decided_at = None
+                review.decided_canonical = None
+                review.affected = {}
+                await _undo_rejudge_merge_logs(session, review_id, rejudge_log_id)
             session.add(review)
             await session.commit()
             await session.refresh(review)

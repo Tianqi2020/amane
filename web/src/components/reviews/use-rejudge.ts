@@ -1,0 +1,249 @@
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  getTaskOptions,
+  listCostarRecordsQueryKey,
+  listDuplicateReviewsQueryKey,
+  listFacetDedupReviewsQueryKey,
+  listIdentityReviewsQueryKey,
+  listImageReviewsQueryKey,
+  listNfoReviewsQueryKey,
+  listRejudgeLogQueryKey,
+  listSeriesFolderReviewsQueryKey,
+  listUnmaskRecordsQueryKey,
+  listUnresolvedQueryKey,
+} from "@/client/@tanstack/react-query.gen";
+import { listRejudgeLog, rejudgeReviews, undoRejudgeTask } from "@/client/sdk.gen";
+import type { RejudgeKind, RejudgePreviewItem } from "@/client/types.gen";
+import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
+import { notificationColor } from "@/lib/ui-colors";
+
+const POLL_MS = 2000;
+
+/** 重审接口的失败: 带 HTTP 状态, 409 表示预估已过期. */
+export class RejudgeHttpError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(status: number, body: unknown) {
+    super(extractErrorMessage(body, `HTTP ${status}`));
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** 执行选项 (复选框). */
+export interface RejudgeOptions {
+  rescrapeNeeded: boolean;
+  syncNfo: boolean;
+}
+
+/** 重审可能改动的各审核列表与汇总 (重审跨 tab 联动, 一并刷新). */
+export function invalidateReviewQueries(queryClient: ReturnType<typeof useQueryClient>) {
+  const keys = [
+    listNfoReviewsQueryKey(),
+    listSeriesFolderReviewsQueryKey(),
+    listDuplicateReviewsQueryKey(),
+    listIdentityReviewsQueryKey(),
+    listFacetDedupReviewsQueryKey(),
+    listCostarRecordsQueryKey(),
+    listUnmaskRecordsQueryKey(),
+    listImageReviewsQueryKey(),
+    listUnresolvedQueryKey(),
+    listRejudgeLogQueryKey(),
+  ];
+  for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+}
+
+/** 重审范围: 不给为该类全部待审行; 给 ``metadataIds`` 只重审这些影片 (影片页 / 落盘前确认选中的影片). */
+export interface RejudgeScope {
+  metadataIds?: readonly number[];
+}
+
+/** 一类审核的「重审」: 预估 -> 确认 -> 执行 (带预估 token) -> 轮询任务 -> 刷新列表. */
+export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
+  const metadataIds = scope?.metadataIds != null ? [...scope.metadataIds] : null;
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const [preview, setPreview] = useState<RejudgePreviewItem | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [taskId, setTaskId] = useState<number | null>(null);
+  const handledTask = useRef<number | null>(null);
+  /** 用户点掉了「撤销本次」入口的任务 (再次执行时设成新任务前的值). */
+  const [dismissedTask, setDismissedTask] = useState<number | null>(null);
+
+  const estimateMutation = useMutation({
+    mutationFn: async (allSamples: boolean): Promise<RejudgePreviewItem> => {
+      const res = await rejudgeReviews({
+        path: { kind },
+        body: { dry_run: true, metadata_ids: metadataIds, all_samples: allSamples },
+      });
+      if (res.data?.preview == null)
+        throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
+      return res.data.preview;
+    },
+    onSuccess: (p) => {
+      setError(null);
+      setPreview(p);
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
+      }),
+  });
+
+  const executeMutation = useMutation({
+    mutationFn: async (opts: RejudgeOptions): Promise<number> => {
+      const res = await rejudgeReviews({
+        path: { kind },
+        body: {
+          dry_run: false,
+          confirm: true,
+          metadata_ids: metadataIds,
+          token: preview?.token ?? null,
+          rescrape_needed: opts.rescrapeNeeded,
+          sync_nfo: opts.syncNfo,
+        },
+      });
+      if (res.data?.task_id == null)
+        throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
+      return res.data.task_id;
+    },
+    onSuccess: (id) => {
+      setError(null);
+      setTaskId(id);
+      notifications.show({
+        message: t("rejudge.submitted"),
+        color: notificationColor("submitted"),
+      });
+    },
+    onError: (err) => {
+      if (err instanceof RejudgeHttpError && err.status === 409) {
+        // 预估之后审核行又变了: 提示并自动重新预估.
+        notifications.show({
+          message: t("rejudge.stale"),
+          color: notificationColor("warning"),
+        });
+        estimateMutation.mutate(false);
+        return;
+      }
+      setError(extractErrorMessage(err, t("common:toast.operationFailed")));
+    },
+  });
+
+  const task = useQuery({
+    ...getTaskOptions({ path: { task_id: taskId ?? 0 } }),
+    enabled: taskId != null,
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status === "done" || status === "failed" ? false : POLL_MS;
+    },
+  });
+  const taskStatus = task.data?.status;
+  useEffect(() => {
+    if (taskId == null || task.data == null) return;
+    if (taskStatus !== "done" && taskStatus !== "failed") return;
+    if (handledTask.current === taskId) return;
+    handledTask.current = taskId;
+    invalidateReviewQueries(queryClient);
+    if (taskStatus === "failed") {
+      notifications.show({
+        message: task.data.error ?? t("common:toast.operationFailed"),
+        color: notificationColor("error"),
+      });
+      return;
+    }
+    const result = task.data.result;
+    if (result?.type === "review_rejudge" && result.stale === true) {
+      notifications.show({ message: t("rejudge.stale"), color: notificationColor("warning") });
+      return;
+    }
+    const applied = result?.type === "review_rejudge" ? (result.applied ?? {}) : {};
+
+    const skipped = result?.type === "review_rejudge" ? (result.skipped_changed ?? 0) : 0;
+    notifications.show({
+      message: t("rejudge.done", {
+        auto: applied.auto ?? 0,
+        withdraw: applied.withdraw ?? 0,
+        retag: applied.retag ?? 0,
+        skipped,
+      }),
+      color: notificationColor("success"),
+    });
+  }, [taskId, taskStatus, task.data, queryClient, t]);
+
+  // 最近一次执行完的任务与它实际改动的行数: 结果处的「撤销本次」用 (渲染时推出, 不在 effect 里设状态).
+  const taskResult = task.data?.result;
+  const finished =
+    taskId != null &&
+    taskStatus === "done" &&
+    taskId !== dismissedTask &&
+    taskResult?.type === "review_rejudge" &&
+    taskResult.stale !== true
+      ? {
+          taskId,
+          applied: Object.values(taskResult.applied ?? {}).reduce((sum, n) => sum + n, 0),
+        }
+      : null;
+
+  return {
+    preview,
+    error,
+    estimating: estimateMutation.isPending,
+    /** 提交后到任务结束: 按钮保持忙碌, 防止重复提交. */
+    running:
+      executeMutation.isPending ||
+      (taskId != null && taskStatus !== "done" && taskStatus !== "failed"),
+    submitting: executeMutation.isPending,
+    estimate: (onReady?: () => void, allSamples = false) =>
+      estimateMutation.mutate(allSamples, { onSuccess: () => onReady?.() }),
+    finished,
+    dismissFinished: () => setDismissedTask(taskId),
+    execute: (opts: RejudgeOptions) => executeMutation.mutate(opts),
+    clearError: () => setError(null),
+  };
+}
+
+/**
+ * 按任务整批撤销: 先查这次任务还没撤销的日志条数, 确认框里写明件数, 确认后从新到旧撤销;
+ * 行之后又被改过的撤不了, 在结果里说明有几条没撤.
+ */
+export function useUndoRejudgeTask() {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const mutation = useMutation({
+    mutationFn: async (taskId: number): Promise<{ undone: number; failed: number } | null> => {
+      const logs = await listRejudgeLog({
+        query: { task_id: taskId, include_undone: false, limit: 1 },
+      });
+      const total = logs.data?.total ?? 0;
+      if (total === 0) return { undone: 0, failed: 0 };
+      const ok = await confirm({
+        title: t("rejudge.undoTask.title"),
+        message: t("rejudge.undoTask.message", { num: total }),
+        confirmLabel: t("rejudge.undoTask.confirm"),
+      });
+      if (!ok) return null;
+      const res = await undoRejudgeTask({ query: { task_id: taskId } });
+      if (res.data == null) throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
+      return { undone: res.data.undone, failed: res.data.failed?.length ?? 0 };
+    },
+    onSuccess: (r) => {
+      if (r == null) return;
+      invalidateReviewQueries(queryClient);
+      notifications.show({
+        message: t("rejudge.undoTask.done", { undone: r.undone, failed: r.failed }),
+        color: notificationColor(r.failed > 0 ? "warning" : "success"),
+      });
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
+      }),
+  });
+  return { undoTask: (taskId: number) => mutation.mutate(taskId), undoing: mutation.isPending };
+}
