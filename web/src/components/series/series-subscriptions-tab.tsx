@@ -2,6 +2,7 @@ import {
   Anchor,
   Badge,
   Button,
+  Center,
   Checkbox,
   Group,
   Loader,
@@ -26,8 +27,12 @@ import {
   triggerScheduleMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SeriesCatalogItem } from "@/client/types.gen";
+import { CountBadge } from "@/components/common/count-badge";
+import { EmptyState } from "@/components/common/empty-state";
+import { ListPagination } from "@/components/common/list-pagination";
 import { CronSummary } from "@/components/cron-picker";
 import { extractErrorMessage } from "@/lib/api-error";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { invalidateSeriesQueries } from "./series-queries";
 
 /** 订阅页签顶部: 订阅刷新的定时任务 (周期在「定时任务」页调整); 没有时给一个立即刷新按钮. */
@@ -37,16 +42,18 @@ function RefreshScheduleRow() {
   const onError = (err: unknown) =>
     notifications.show({
       message: extractErrorMessage(err, t("common:toast.operationFailed")),
-      color: "red",
+      color: notificationColor("error"),
     });
   const trigger = useMutation({
     ...triggerScheduleMutation(),
-    onSuccess: () => notifications.show({ message: t("refreshQueued"), color: "blue" }),
+    onSuccess: () =>
+      notifications.show({ message: t("refreshQueued"), color: notificationColor("submitted") }),
     onError,
   });
   const refreshNow = useMutation({
     ...submitTaskMutation(),
-    onSuccess: () => notifications.show({ message: t("refreshQueued"), color: "blue" }),
+    onSuccess: () =>
+      notifications.show({ message: t("refreshQueued"), color: notificationColor("submitted") }),
     onError,
   });
   const schedules = (data?.items ?? []).filter(
@@ -85,7 +92,10 @@ function RefreshScheduleRow() {
         {schedules.map((schedule) => (
           <Group key={schedule.id} justify="space-between" wrap="wrap">
             <Group gap="xs">
-              <Badge variant="light" color={schedule.enabled ? "teal" : "gray"}>
+              <Badge
+                variant="light"
+                color={schedule.enabled ? toneColor("success") : toneColor("neutral")}
+              >
                 {schedule.enabled ? t("subscriptions.enabled") : t("subscriptions.disabled")}
               </Badge>
               <CronSummary expression={schedule.cron} />
@@ -118,6 +128,8 @@ function RefreshScheduleRow() {
   );
 }
 
+const PAGE_SIZE = 50;
+
 function matchesQuery(item: SeriesCatalogItem, query: string): boolean {
   const needle = query.trim().toLowerCase();
   if (needle === "") return true;
@@ -134,6 +146,7 @@ export function SeriesSubscriptionsTab() {
   const [query, setQuery] = useState("");
   const [onlySubscribed, setOnlySubscribed] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [page, setPage] = useState(1);
 
   const visible = useMemo(
     () =>
@@ -142,8 +155,12 @@ export function SeriesSubscriptionsTab() {
       ),
     [data, query, onlySubscribed],
   );
+  const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageItems = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const selectedVisible = visible.filter((item) => selected.has(item.id));
-  const allChecked = visible.length > 0 && selectedVisible.length === visible.length;
+  const selectedOnPage = pageItems.filter((item) => selected.has(item.id));
+  const allChecked = pageItems.length > 0 && selectedOnPage.length === pageItems.length;
 
   const setSubscribed = useMutation({
     ...setSeriesCatalogsSubscriptionMutation(),
@@ -154,13 +171,13 @@ export function SeriesSubscriptionsTab() {
         message: vars.body.subscribed
           ? t("subscriptions.subscribedDone")
           : t("subscriptions.unsubscribedDone"),
-        color: "teal",
+        color: notificationColor("success"),
       });
     },
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
+        color: notificationColor("error"),
       }),
   });
 
@@ -187,27 +204,35 @@ export function SeriesSubscriptionsTab() {
         <TextInput
           placeholder={t("subscriptions.search")}
           value={query}
-          onChange={(event) => setQuery(event.currentTarget.value)}
+          onChange={(event) => {
+            setQuery(event.currentTarget.value);
+            setPage(1);
+          }}
+          size="sm"
           w={260}
+          maw="100%"
         />
         <Switch
           label={t("subscriptions.onlySubscribed")}
           checked={onlySubscribed}
-          onChange={(event) => setOnlySubscribed(event.currentTarget.checked)}
+          onChange={(event) => {
+            setOnlySubscribed(event.currentTarget.checked);
+            setPage(1);
+          }}
         />
-        <Group gap="xs" ml="auto">
+        <Group gap="xs" ml="auto" wrap="wrap">
           <Button
-            size="xs"
+            size="sm"
             variant="light"
             leftSection={<IconBellPlus size={14} />}
             disabled={selectedVisible.length === 0}
             loading={setSubscribed.isPending}
             onClick={() => apply(true)}
           >
-            {t("subscriptions.subscribe")}
+            {t("subscriptions.subscribe", { num: selectedVisible.length })}
           </Button>
           <Button
-            size="xs"
+            size="sm"
             variant="light"
             color="gray"
             leftSection={<IconBellMinus size={14} />}
@@ -215,44 +240,57 @@ export function SeriesSubscriptionsTab() {
             loading={setSubscribed.isPending}
             onClick={() => apply(false)}
           >
-            {t("subscriptions.unsubscribe")}
+            {t("subscriptions.unsubscribe", { num: selectedVisible.length })}
           </Button>
         </Group>
       </Group>
 
-      {isLoading && <Loader size="sm" />}
+      {isLoading && (
+        <Center py="md">
+          <Loader size="sm" />
+        </Center>
+      )}
       {!isLoading && visible.length === 0 && (
-        <Text size="sm" c="dimmed">
-          {t("subscriptions.empty")}
-        </Text>
+        <EmptyState
+          variant={(data?.items ?? []).length > 0 ? "filtered" : "empty"}
+          message={(data?.items ?? []).length > 0 ? undefined : t("subscriptions.empty")}
+          onClearFilters={() => {
+            setQuery("");
+            setOnlySubscribed(false);
+            setPage(1);
+          }}
+        />
       )}
       {visible.length > 0 && (
-        <Table.ScrollContainer minWidth={720}>
+        <Table.ScrollContainer minWidth={720} type="native">
           <Table highlightOnHover verticalSpacing="xs">
             <Table.Thead>
               <Table.Tr>
                 <Table.Th w={36}>
                   <Checkbox
                     checked={allChecked}
-                    indeterminate={selectedVisible.length > 0 && !allChecked}
-                    onChange={(event) =>
-                      setSelected(
-                        event.currentTarget.checked
-                          ? new Set(visible.map((item) => item.id))
-                          : new Set(),
-                      )
-                    }
+                    indeterminate={selectedOnPage.length > 0 && !allChecked}
+                    onChange={(event) => {
+                      const next = new Set(selected);
+                      for (const item of pageItems) {
+                        if (event.currentTarget.checked) next.add(item.id);
+                        else next.delete(item.id);
+                      }
+                      setSelected(next);
+                    }}
                     aria-label={t("subscriptions.selectAll")}
                   />
                 </Table.Th>
-                <Table.Th>{t("colSeries")}</Table.Th>
-                <Table.Th>{t("subscriptions.colSubscribed")}</Table.Th>
-                <Table.Th>{t("colRefreshed")}</Table.Th>
-                <Table.Th>{t("subscriptions.colNew")}</Table.Th>
+                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colSeries")}</Table.Th>
+                <Table.Th style={{ whiteSpace: "nowrap" }}>
+                  {t("subscriptions.colSubscribed")}
+                </Table.Th>
+                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colRefreshed")}</Table.Th>
+                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("subscriptions.colNew")}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
-              {visible.map((item) => (
+              {pageItems.map((item) => (
                 <Table.Tr key={item.id}>
                   <Table.Td>
                     <Checkbox
@@ -300,7 +338,7 @@ export function SeriesSubscriptionsTab() {
                           : t("neverRefreshed")}
                       </Text>
                       {item.error && (
-                        <Text size="xs" c="red">
+                        <Text size="xs" c={toneColor("danger")}>
                           {t("section.refreshError", { reason: item.error })}
                         </Text>
                       )}
@@ -308,9 +346,7 @@ export function SeriesSubscriptionsTab() {
                   </Table.Td>
                   <Table.Td>
                     {item.counts.new > 0 ? (
-                      <Badge variant="filled" color="orange">
-                        {item.counts.new}
-                      </Badge>
+                      <CountBadge count={item.counts.new} color={toneColor("warning")} />
                     ) : (
                       <Text size="xs" c="dimmed">
                         0
@@ -323,6 +359,36 @@ export function SeriesSubscriptionsTab() {
           </Table>
         </Table.ScrollContainer>
       )}
+      {visible.length > 0 && selectedVisible.length > 0 && (
+        <Text size="sm" data-testid="selection-hint">
+          {selectedVisible.length === visible.length
+            ? t("subscriptions.allSelected", { num: visible.length })
+            : t("subscriptions.selected", { num: selectedVisible.length })}{" "}
+          {selectedVisible.length === visible.length ? (
+            <Anchor
+              component="button"
+              type="button"
+              size="sm"
+              onClick={() => setSelected(new Set())}
+            >
+              {t("subscriptions.clearSelection")}
+            </Anchor>
+          ) : (
+            allChecked &&
+            visible.length > pageItems.length && (
+              <Anchor
+                component="button"
+                type="button"
+                size="sm"
+                onClick={() => setSelected(new Set(visible.map((item) => item.id)))}
+              >
+                {t("subscriptions.selectAllFiltered", { num: visible.length })}
+              </Anchor>
+            )
+          )}
+        </Text>
+      )}
+      <ListPagination totalPages={totalPages} page={currentPage} onChange={setPage} />
     </Stack>
   );
 }

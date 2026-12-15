@@ -7,7 +7,6 @@ import {
   Group,
   Modal,
   Paper,
-  SegmentedControl,
   Stack,
   Text,
   TextInput,
@@ -32,9 +31,11 @@ import type {
   UnresolvedKind,
   UnresolvedReleaseFilter,
 } from "@/client/types.gen";
-import { ListPagination } from "@/components/common/list-pagination";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
+import { toneColor } from "@/lib/ui-colors";
 
 const PAGE_SIZE = 20;
 
@@ -84,14 +85,14 @@ function ItemRow({ item, film }: { item: UnresolvedItemResponse; film: number })
   const target = jumpTab(item.tab);
   return (
     <Group gap="sm" wrap="nowrap" align="flex-start">
-      <Badge variant="light" size="sm" tt="none" style={{ flexShrink: 0 }}>
+      <Badge variant="light" size="sm" style={{ flexShrink: 0 }}>
         {t(KIND_I18N_KEY[item.kind])}
       </Badge>
       <Text size="sm" style={{ flex: 1, minWidth: 0 }}>
         {item.detail}
       </Text>
       {item.after_release && (
-        <Badge color="red" variant="light" size="sm" tt="none" style={{ flexShrink: 0 }}>
+        <Badge color={toneColor("danger")} variant="light" size="sm" style={{ flexShrink: 0 }}>
           {t("unresolved.afterRelease")}
         </Badge>
       )}
@@ -150,8 +151,8 @@ function FilmCard({
   const released = film.release === "released";
   return (
     <Paper withBorder p="sm" radius="md">
-      <Group justify="space-between" wrap="nowrap">
-        <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
+      <Group justify="space-between" wrap="wrap" gap="xs">
+        <Group gap="sm" wrap="nowrap" style={{ minWidth: 0, flex: "1 1 14rem" }}>
           <Checkbox
             checked={selected}
             onChange={(e) => onSelect(e.currentTarget.checked)}
@@ -181,18 +182,18 @@ function FilmCard({
             )}
           </Box>
         </Group>
-        <Group gap="xs" wrap="nowrap">
+        <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
           {released && (
-            <Badge color="teal" variant="light">
+            <Badge color={toneColor("success")} variant="light">
               {t("unresolved.releasedBadge")}
             </Badge>
           )}
           {film.release === "reopened" && (
-            <Badge color="red" variant="light">
+            <Badge color={toneColor("danger")} variant="light">
               {t("unresolved.reopenedBadge")}
             </Badge>
           )}
-          <Badge color="orange" variant="light">
+          <Badge color={toneColor("warning")} variant="light">
             {t("unresolved.itemCount", { count: film.items.length })}
           </Badge>
           {film.release === "none" || film.release === "reopened" ? (
@@ -236,6 +237,7 @@ function FilmCard({
 }
 
 type ReleaseTab = "all" | UnresolvedReleaseFilter;
+const RELEASE_TABS = ["all", "blocked", "released"] as const satisfies readonly ReleaseTab[];
 
 /** 落盘前确认: 整理时会被搁置的影片及其全部未决项; 每项可跳到对应标签处理, 也可人工放行 (单部或多选) 与重新整理已放行的片. */
 export function UnresolvedReviews() {
@@ -314,85 +316,104 @@ export function UnresolvedReviews() {
   const pageIds = films.map((f) => f.metadata_id);
   const allOnPage = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
   return (
-    <Stack gap="md">
-      <Text size="sm" c="dimmed">
-        {t("unresolved.hint")}
-      </Text>
-      {summary != null && (
-        <Group gap="md">
-          <Badge size="lg" color="teal" variant="light">
-            {t("unresolved.ready", { count: summary.ready_films })}
-          </Badge>
-          <Badge size="lg" color="orange" variant="light">
-            {t("unresolved.blocked", { count: summary.blocked_films })}
-          </Badge>
-          <Badge size="lg" color="gray" variant="light">
-            {t("unresolved.released", { count: summary.released_films })}
-          </Badge>
-          {summary.gate_kinds.map((kind) => (
-            <Badge key={kind} variant="outline" tt="none">
-              {t(KIND_I18N_KEY[kind])}: {summary.by_kind[kind] ?? 0}
-            </Badge>
-          ))}
-        </Group>
-      )}
-      <Group justify="space-between">
-        <SegmentedControl
-          size="xs"
-          value={tab}
-          onChange={(v) => {
-            setTab(v as ReleaseTab);
-            setPage(1);
-            setSelected(new Set());
-          }}
-          data={[
-            { value: "all", label: t("unresolved.filter.all") },
-            { value: "blocked", label: t("unresolved.filter.blocked") },
-            { value: "released", label: t("unresolved.filter.released") },
-          ]}
-        />
-        <Group gap="xs">
-          <Checkbox
-            label={t("unresolved.selectPage")}
-            checked={allOnPage}
-            onChange={(e) => {
-              const checked = e.currentTarget.checked;
-              setSelected((prev) => {
-                const next = new Set(prev);
-                for (const id of pageIds) {
-                  if (checked) next.add(id);
-                  else next.delete(id);
-                }
-                return next;
-              });
+    <>
+      <ReviewTabLayout
+        description={t("unresolved.hint")}
+        summary={
+          summary != null && (
+            <Group gap="md">
+              <Badge size="lg" color={toneColor("success")} variant="light">
+                {t("unresolved.ready", { count: summary.ready_films })}
+              </Badge>
+              <Badge size="lg" color={toneColor("warning")} variant="light">
+                {t("unresolved.blocked", { count: summary.blocked_films })}
+              </Badge>
+              <Badge size="lg" color={toneColor("neutral")} variant="light">
+                {t("unresolved.released", { count: summary.released_films })}
+              </Badge>
+              {summary.gate_kinds.map((kind) => (
+                <Badge key={kind} variant="outline">
+                  {t(KIND_I18N_KEY[kind])}: {summary.by_kind[kind] ?? 0}
+                </Badge>
+              ))}
+            </Group>
+          )
+        }
+        toggle={
+          <EnumToggle
+            options={RELEASE_TABS}
+            value={tab}
+            getLabel={(v) => t(`unresolved.filter.${v}`)}
+            onChange={(next) => {
+              setTab(next);
+              setPage(1);
+              setSelected(new Set());
             }}
           />
-          <Button
-            size="xs"
-            variant="light"
-            disabled={selected.size === 0}
-            loading={releaseMany.isPending}
-            onClick={() => releaseMany.mutate({ body: { metadata_ids: [...selected], note } })}
-          >
-            {t("unresolved.releaseSelected", { count: selected.size })}
-          </Button>
-          <Button
-            size="xs"
-            variant="default"
-            loading={preview.isPending}
-            onClick={() => preview.mutate({ query: { dry_run: true } })}
-          >
-            {t("unresolved.requeueButton")}
-          </Button>
-        </Group>
-      </Group>
-      <TextInput
-        size="xs"
-        value={note}
-        onChange={(e) => setNote(e.currentTarget.value)}
-        placeholder={t("unresolved.notePlaceholder")}
-        maxLength={200}
-      />
+        }
+        toolbar={
+          <Group gap="xs" wrap="wrap">
+            <Checkbox
+              label={t("unresolved.selectPage")}
+              checked={allOnPage}
+              onChange={(e) => {
+                const checked = e.currentTarget.checked;
+                setSelected((prev) => {
+                  const next = new Set(prev);
+                  for (const id of pageIds) {
+                    if (checked) next.add(id);
+                    else next.delete(id);
+                  }
+                  return next;
+                });
+              }}
+            />
+            <Button
+              size="sm"
+              variant="light"
+              disabled={selected.size === 0}
+              loading={releaseMany.isPending}
+              onClick={() => releaseMany.mutate({ body: { metadata_ids: [...selected], note } })}
+            >
+              {t("unresolved.releaseSelected", { count: selected.size })}
+            </Button>
+            <Button
+              size="sm"
+              variant="default"
+              loading={preview.isPending}
+              onClick={() => preview.mutate({ query: { dry_run: true } })}
+            >
+              {t("unresolved.requeueButton")}
+            </Button>
+          </Group>
+        }
+        belowToolbar={
+          <TextInput
+            size="sm"
+            value={note}
+            onChange={(e) => setNote(e.currentTarget.value)}
+            placeholder={t("unresolved.notePlaceholder")}
+            maxLength={200}
+          />
+        }
+        empty={films.length === 0 && !isLoading}
+        emptyMessage={t("unresolved.empty")}
+        page={page}
+        totalPages={totalPages}
+        onPageChange={setPage}
+      >
+        <Stack gap="xs">
+          {films.map((film) => (
+            <FilmCard
+              key={film.metadata_id}
+              film={film}
+              selected={selected.has(film.metadata_id)}
+              onSelect={(checked) => toggle(film.metadata_id, checked)}
+              note={note}
+            />
+          ))}
+        </Stack>
+      </ReviewTabLayout>
       <Modal
         opened={confirm != null}
         onClose={() => setConfirm(null)}
@@ -421,24 +442,6 @@ export function UnresolvedReviews() {
           </Group>
         </Stack>
       </Modal>
-      {films.length === 0 && !isLoading ? (
-        <Text c="dimmed" ta="center" py="xl">
-          {t("unresolved.empty")}
-        </Text>
-      ) : (
-        <Stack gap="xs">
-          {films.map((film) => (
-            <FilmCard
-              key={film.metadata_id}
-              film={film}
-              selected={selected.has(film.metadata_id)}
-              onSelect={(checked) => toggle(film.metadata_id, checked)}
-              note={note}
-            />
-          ))}
-        </Stack>
-      )}
-      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
-    </Stack>
+    </>
   );
 }

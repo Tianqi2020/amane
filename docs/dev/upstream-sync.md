@@ -92,6 +92,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | JavLibrary 状态同步 (`javlibrary_sync/`, 两张主库表, `SolverBackend.post_form` 与 `HttpClient.post_form_via_solver`, `MediaMetadata.ajax_id`) | 无对应设计; 上游改 `BrowserClient` 协议、`javlibrary` 详情页解析、`TaskType` 与 worker 并发表时受影响 | [javlibrary-sync.md](javlibrary-sync.md) |
 | 演员列表前端默认隐藏零作品演员 (`web/src/lib/actors/browse.ts` 默认传 `include_filmless=false`, 列表页可勾选包含; 后端 `include_filmless` 默认仍是 `true`) | 演员列表默认列出全部演员 | [api.md](api.md) |
 | HMV 来源 (`crawlers/sites/hmv.py`, 有码默认路由末位、默认按需抓取) | 无对应来源; 上游改默认路由、`on_demand` 默认值机制或 `SiteName` 时受影响 | [content-routes.md](content-routes.md), [crawlers.md](crawlers.md) |
+| 徽标 `Badge` 全局不转大写 (`theme.ts`) | 沿用 Mantine 默认大写 | [frontend.md](frontend.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

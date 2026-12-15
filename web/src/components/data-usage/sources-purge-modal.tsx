@@ -26,12 +26,13 @@ import type { PurgePackage, PurgeReport, RestoreReport } from "@/client/types.ge
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
 import { formatFileSize } from "@/lib/utils";
+import { toneColor } from "@/lib/ui-colors";
 
 const STATUS_COLOR: Record<PurgePackage["status"], string> = {
-  available: "green",
-  restored: "blue",
-  expired: "gray",
-  missing: "red",
+  available: toneColor("success"),
+  restored: toneColor("progress"),
+  expired: toneColor("neutral"),
+  missing: toneColor("danger"),
 };
 
 interface SourcesPurgeModalProps {
@@ -194,7 +195,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
         </Text>
 
         {error ? (
-          <Alert icon={<IconAlertCircle size={18} />} color="red" variant="light">
+          <Alert icon={<IconAlertCircle size={18} />} color={toneColor("danger")} variant="light">
             {error}
           </Alert>
         ) : null}
@@ -220,7 +221,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
             </Text>
             {preview.scope === "all" ? (
               <Alert
-                color="orange"
+                color={toneColor("warning")}
                 variant="light"
                 icon={<IconAlertCircle size={18} />}
                 data-testid="sources-purge-scope-all-warning"
@@ -229,7 +230,11 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
               </Alert>
             ) : null}
             {preview.blocked ? (
-              <Alert color="yellow" variant="light" icon={<IconAlertCircle size={18} />}>
+              <Alert
+                color={toneColor("warning")}
+                variant="light"
+                icon={<IconAlertCircle size={18} />}
+              >
                 {t(`sourcesPurge.blocked.${preview.blocked}`, {
                   defaultValue: t("sourcesPurge.blocked.other"),
                 })}
@@ -263,7 +268,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
             )}
             <Group justify="flex-end">
               <Button
-                color="red"
+                color={toneColor("danger")}
                 disabled={!canPurge}
                 loading={purgeMutation.isPending}
                 onClick={() =>
@@ -288,7 +293,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
         ) : null}
 
         {done ? (
-          <Alert color="green" variant="light" title={t("sourcesPurge.doneTitle")}>
+          <Alert color={toneColor("success")} variant="light" title={t("sourcesPurge.doneTitle")}>
             <Text size="sm">
               {done.purge_id == null
                 ? t("sourcesPurge.nothing")
@@ -299,7 +304,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
                   })}
             </Text>
             {(done.pages_leftover ?? 0) > 0 ? (
-              <Text size="xs" c="yellow">
+              <Text size="xs" c={toneColor("warning")}>
                 {t("sourcesPurge.pagesLeftover", { value: done.pages_leftover })}
               </Text>
             ) : null}
@@ -307,7 +312,11 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
         ) : null}
 
         {restored ? (
-          <Alert color="blue" variant="light" title={t("sourcesPurge.restoredTitle")}>
+          <Alert
+            color={toneColor("progress")}
+            variant="light"
+            title={t("sourcesPurge.restoredTitle")}
+          >
             <Text size="sm">
               {t("sourcesPurge.restored", {
                 snapshots: restored.snapshots,
@@ -318,14 +327,14 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
               })}
             </Text>
             {(restored.superseded_on_restore?.length ?? 0) > 0 ? (
-              <Text size="xs" c="yellow">
+              <Text size="xs" c={toneColor("warning")}>
                 {t("sourcesPurge.restoredSuperseded", {
                   value: restored.superseded_on_restore?.length,
                 })}
               </Text>
             ) : null}
             {(restored.skipped ?? 0) > 0 ? (
-              <Text size="xs" c="yellow">
+              <Text size="xs" c={toneColor("warning")}>
                 {t("sourcesPurge.restoredSkipped", {
                   value: restored.skipped,
                   detail: JSON.stringify(restored.skipped_ids),
@@ -337,7 +346,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
 
         <Divider label={t("sourcesPurge.packages")} labelPosition="left" />
         {(packages.data?.unrecorded_packages?.length ?? 0) > 0 ? (
-          <Alert color="yellow" variant="light" icon={<IconAlertCircle size={18} />}>
+          <Alert color={toneColor("warning")} variant="light" icon={<IconAlertCircle size={18} />}>
             {t("sourcesPurge.unrecordedPackages", {
               value: packages.data?.unrecorded_packages?.length,
               names: packages.data?.unrecorded_packages?.join(", "),
@@ -349,7 +358,7 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
             <Loader size="sm" />
           </Group>
         ) : packages.error ? (
-          <Text size="sm" c="red">
+          <Text size="sm" c={toneColor("danger")}>
             {extractErrorMessage(packages.error, t("sourcesPurge.listError"))}
           </Text>
         ) : (packages.data?.purges.length ?? 0) === 0 ? (
