@@ -51,3 +51,20 @@ async def test_score_and_count(score_text: str | None, expected: tuple[float | N
     meta = await JavDBCrawler(client)._scrape("https://javdb.com/v/abc")
     assert meta is not None
     assert (meta.score, meta.score_count) == expected
+
+
+@pytest.mark.asyncio
+async def test_extrafanart_drops_pathless_image_host_urls() -> None:
+    """Q206: tile-item 链接只有图床根地址时不收进剧照."""
+    page = _page(None) + (
+        "<div class='tile-images preview-images'>"
+        "<a class='tile-item' href='https://c0.jdbstatic.com/'></a>"
+        "<a class='tile-item' href='https://c0.jdbstatic.com/samples/ab/abc_1.jpg'></a>"
+        "<a class='tile-item' href='https://c0.jdbstatic.com'></a>"
+        "</div>"
+    )
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.return_value = page
+    meta = await JavDBCrawler(client)._scrape("https://javdb.com/v/abc")
+    assert meta is not None
+    assert meta.extrafanart == ["https://c0.jdbstatic.com/samples/ab/abc_1.jpg"]

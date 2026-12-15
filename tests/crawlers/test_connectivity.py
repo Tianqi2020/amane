@@ -17,6 +17,7 @@ from amane.crawlers.factory import CrawlerFactory
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.registry import registry
+from amane.crawlers.sites.mousouzoku import MousouzokuCrawler
 from amane.crawlers.sites.official import Manufacturer, OfficialCrawler
 from amane.crawlers.sites.prestige import _PROBE_SKU, PrestigeCrawler
 from amane.crawlers.sites.theporndb import ThePornDBCrawler
@@ -271,6 +272,20 @@ async def test_default_probe_targets_base_url_with_cookies() -> None:
 
     assert outcome.status is ConnectivityStatus.OK
     assert [(call[1], call[2]["cookies"]) for call in web.calls] == [(_URL, {"a": "b"})]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_probe_path_moves_probe_off_age_gate_home() -> None:
+    """首页是年龄页的站 (妄想族) 声明 ``probe_path``: 探 ``/top/``, 首页的年龄页不再把站点报成年龄验证拦截."""
+    gate = "<html><title>年齢認証</title><body>年齢認証 18歳以上ですか?</body></html>"
+    base = MousouzokuCrawler.profile().base_url
+    web = _FakeWeb({f"{base}/": _Resp(gate), f"{base}/top/": _Resp("<html><title>トップページ</title></html>")})
+    crawler = MousouzokuCrawler(HttpClient(web=cast("WebClient", web)))
+
+    outcome = await crawler.check_connectivity()
+
+    assert outcome.status is ConnectivityStatus.OK
+    assert [call[1] for call in web.calls] == [f"{base}/top/"]
 
 
 # ``source_ids`` 为 None 时取当前热配置会真正请求的来源, 显式传入时只探这些 (界面单点重试).

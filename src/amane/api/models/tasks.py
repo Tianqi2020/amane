@@ -308,6 +308,10 @@ class ScrapeRequest(BaseModel):
         description="启用的缓存种类 (metadata: 复用 DB per-site 快照; trans: 复用译文). 空集 = 全部强制刷新",
     )
     legacy_nfo: bool = Field(default=False, description="同时读取视频旁的旧 NFO 与网上结果比对; 需要 media_id")
+    no_organize: bool = Field(
+        default=False, description="只刮削, 不链自动整理 (整理只由用户本人发起); 默认保持上游行为"
+    )  # (fork)
+    variant: str = Field(default="", description="同号有多个条目时指明刮哪一个 (没有文件的按条目重刮用)")  # (fork)
 
     @field_validator("number", mode="before")
     @classmethod
@@ -345,6 +349,8 @@ class ScrapeRequest(BaseModel):
                     media_file_id=self.media_id,
                     use_cache=self.use_cache,
                     legacy_nfo=self.legacy_nfo,
+                    no_organize=self.no_organize,  # (fork)
+                    variant=self.variant,  # (fork)
                 )
             parsed = parse_file_info(media.path)
             assert parsed.number is not None
@@ -354,12 +360,16 @@ class ScrapeRequest(BaseModel):
                 media_file_id=self.media_id,
                 use_cache=self.use_cache,
                 legacy_nfo=self.legacy_nfo,
+                no_organize=self.no_organize,  # (fork)
+                variant=self.variant,  # (fork)
             )
         assert self.number is not None
         return ScrapePayload(
             number=self.number,
             content_type=self.content_type or infer_content_type(self.number),
             use_cache=self.use_cache,
+            no_organize=self.no_organize,  # (fork)
+            variant=self.variant,  # (fork)
         )
 
 
