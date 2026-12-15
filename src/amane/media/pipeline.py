@@ -38,6 +38,7 @@ from .images import (
 )
 from .placeholders import ResourceKind, extrafanart_kind, size_policy_from_config
 from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, unscaled_size
+from .stills_round import ExtrafanartReport  # (fork) 下架片剧照兜底
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -61,6 +62,8 @@ class MaterializedImages:
     """物化产生的本地地址 -> 它出自的原始网址 (裁切出的海报指回被裁的封面); 原样保留的网址不在里面."""
     ratio_notes: dict[str, list[str]] = field(default_factory=dict)
     """来源取舍留痕: 字段名 (``thumb_urls`` / ``poster_urls``) -> ``RatioTrace.notes()``; 没做取舍判断、或最终用的不是判过的那张的字段不在里面."""
+    extrafanart_report: ExtrafanartReport | None = None  # (fork) 下架片剧照兜底
+    """这次剧照下载的逐张结果 (没下载剧照时为 ``None``); 刮削按 ``all_gone`` 决定要不要请求只补剧照的兜底来源."""
 
 
 def _internal_url(store: ResourceStore, locator_url: str) -> str:
@@ -360,18 +363,23 @@ async def materialize_images(
         winner, _ = await _acquire_first(trailer_urls, store, client, max_bytes=TRAILER_MAX_BYTES, kind=VIDEO_KIND)
         return winner
 
+    want_fanart = DownloadableResource.extrafanart in kinds and bool(extrafanart_urls)
+    extrafanart_report = ExtrafanartReport() if want_fanart else None  # (fork) 下架片剧照兜底
+
     async def acquire_extrafanart() -> None:
         assert extrafanart_urls is not None
         await store.acquire_extrafanart(
-            extrafanart_urls, list(extrafanart_urls.keys()), client, recheck_hours=recheck, size_policy=policy
+            extrafanart_urls,
+            list(extrafanart_urls.keys()),
+            client,
+            recheck_hours=recheck,
+            size_policy=policy,
+            archive_fallback=config.scraping.extrafanart_archive_fallback,  # (fork) 下架片剧照存档兜底
+            report=extrafanart_report,  # (fork) 下架片剧照兜底
         )
 
     trailer_task = asyncio.create_task(acquire_trailer()) if DownloadableResource.trailer in kinds else None
-    fanart_task = (
-        asyncio.create_task(acquire_extrafanart())
-        if DownloadableResource.extrafanart in kinds and extrafanart_urls
-        else None
-    )
+    fanart_task = asyncio.create_task(acquire_extrafanart()) if want_fanart else None
     try:
         return await _materialize_images(
             poster_urls,
@@ -387,6 +395,7 @@ async def materialize_images(
             ratio_gate=ratio_gate,
             trailer_task=trailer_task,
             fanart_task=fanart_task,
+            extrafanart_report=extrafanart_report,
         )
     except BaseException:
         pending = [task for task in (trailer_task, fanart_task) if task is not None and not task.done()]
@@ -411,6 +420,7 @@ async def _materialize_images(
     ratio_gate: RatioGate | None = None,
     trailer_task: asyncio.Task[str | None] | None = None,
     fanart_task: asyncio.Task[None] | None = None,
+    extrafanart_report: ExtrafanartReport | None = None,
 ) -> MaterializedImages:
     """仅下载集合内的类型; 未选中的保留聚合 URL.
 
@@ -623,6 +633,7 @@ async def _materialize_images(
         trailer_urls=_winner_first(trailer_urls, trailer_winner),
         origins=origins,
         ratio_notes=ratio_notes,
+        extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
     )
     logger.debug(
         "images materialized",

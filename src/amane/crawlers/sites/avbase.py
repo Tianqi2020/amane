@@ -7,13 +7,18 @@
 ``casts[].actor.note`` 是唯一性别线索, 只有 ``男優`` 判为男优, 其余保持 ``unknown`` —— 自由文本无法
 推出女优. 封面 / 海报 / 剧照取自 ``work.products``; 前两者按商品顺序拼候选链, 剧照只取首选商品一组.
 ``iteminfo.description`` 是截断文本, 不取.
+
+(fork) 下架片剧照兜底: ``extrafanart`` 保持上游语义, 核对过的剧照另写进快照独立字段 ``verified_stills``, 只含**非 DMM 主机**的 (duga 的 ``pic.duga.jp`` 等; DMM 地址下架后就是占位图, 主链上本来就有), 且只取
+商品编号 (``product_id``) 能核对回本番号的商品 (``work_key`` 相同, 或仅差开头数字段): 2026-12-15 审计里 STSK-020 挂的 duga 商品
+``shirouto39-0020``、NCAC-116 的 ``shinseiki-0098`` 都核不上, 不产出. avbase 仍只在常规兜底里补演员 (``rescue_fields`` 不变),
+它的剧照只在刮削的「只补剧照」回合里用 (``aggregate/stills_rescue``), 首张下不到就弃该站全部剧照.
 """
 
 from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit  # (fork) 下架片剧照兜底 (_is_dmm 用)
 
 from amane.enums import ActorGender, MetadataField, SiteName
 from amane.net.errors import FailureReason, SourceError
@@ -197,6 +202,7 @@ def build_metadata(work: dict[str, Any], *, url: str) -> MediaMetadata | None:
         poster_urls=poster_urls,
         thumb_urls=thumb_urls,
         extrafanart=extrafanart,
+        verified_stills=verified_stills(products, number),  # (fork) 下架片剧照兜底: 非 DMM、商品编号核对得上的剧照
         source_url=url,
     )
 
@@ -251,6 +257,40 @@ def _sample_urls(products: list[dict[str, Any]], *, preferred: dict[str, Any]) -
             url = _text(item.get("l")) or _text(item.get("s"))
             if url:
                 urls.append(_sample_url(url))
+        if urls:
+            return list(dict.fromkeys(urls))
+    return []
+
+
+_DMM_HOSTS = ("dmm.co.jp", "dmm.com")  # (fork) 下架片剧照兜底
+
+
+def _is_dmm(url: str) -> bool:  # (fork) 下架片剧照兜底
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == h or host.endswith(f".{h}") for h in _DMM_HOSTS)
+
+
+def _product_matches(product: dict[str, Any], number: str) -> bool:
+    """(fork) 商品编号能否核对回本番号: ``work_key`` 相同 (``zmen-0022`` = ``ZMEN-022``), 或仅差开头数字段 (``549STSK-020``)."""
+    product_id = _text(product.get("product_id"))
+    if not product_id or not number:
+        return False
+    if work_key(product_id) == work_key(number):
+        return True
+    return number_match(product_id, number) in (NumberMatch.EXACT, NumberMatch.WITHOUT_LEADING_DIGITS)
+
+
+def verified_stills(products: list[dict[str, Any]], number: str) -> list[str]:
+    """(fork) 下架片剧照兜底用的剧照: 第一个商品编号核对得上、且有非 DMM 主机剧照的商品的那一组 (大图 ``l`` 优先); 没有为空."""
+    for product in products:
+        raw = product.get("sample_image_urls")
+        if not isinstance(raw, list) or not _product_matches(product, number):
+            continue
+        urls = [
+            url
+            for item in raw
+            if isinstance(item, dict) and (url := _text(item.get("l")) or _text(item.get("s"))) and not _is_dmm(url)
+        ]
         if urls:
             return list(dict.fromkeys(urls))
     return []

@@ -1,0 +1,175 @@
+"""(fork) 下架片剧照兜底 (下载层): 剧照下载结果的判定, 与「只补剧照」回合里兜底站剧照的下载.
+
+问题台账 Q46 的缺口: 下架片的剧照地址聚合后「不为空」(全是 DMM 地址), 按字段为空触发的第三段兜底不会跑; 下载阶段全部落空后
+要能再请求一次只补剧照的兜底来源 (``aggregate/stills_rescue``, 刮削处理器接 ``handlers/scrape_stills``). 这里只管下载:
+
+* ``ExtrafanartReport``: ``ResourceStore.acquire_extrafanart`` 逐张记下每个地址的结果 (下到 / 已下架或不可用 / 瞬时失败),
+  回合的触发条件 ``all_gone`` = 一张都没下到 (含存档兜底), 且每个试过的地址都判「已下架 / 占位 / 不可用」, 没有一个是网络错误 /
+  超时 / 5xx 一类的瞬时失败 (网络抖动时不乱请求兜底站).
+* ``acquire_probe_first``: 回合里一个兜底站的剧照先下第一张, 下不到就弃这个站的全部 (avbase 挂错商品时首张就是 404), 下到了再下其余.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
+import structlog
+
+from .placeholders import extrafanart_kind
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
+    from ..net.http import WebClient
+    from .placeholders import SizePolicy
+    from .resource_store import ResourceStore
+
+ARCHIVE_KEY_PREFIX = "https://web.archive.org/web/id_/"
+"""存档剧照副本的资源键前缀 (``archive_still.archive_key``): 合成地址, 不能直接请求; 资源表里的这类行只能经存档门 (``_SnapshotDownloader``) 下载."""
+
+
+def is_archive_key(url: str) -> bool:
+    """是不是存档副本的合成资源键 (对它发通用 HEAD / GET 没有意义, 通用的核对与还原入口遇到要跳过)."""
+    return url.startswith(ARCHIVE_KEY_PREFIX)
+
+
+logger = structlog.get_logger()
+
+EXTRAFANART_GONE_PROBE = 2
+"""整站提前停: 一个站最前面这么多张都按已下架拒收, 就不再请求它的其余同类剧照."""
+_SOURCE_GONE = "source_gone"
+"""同 ``resource_store.CHECK_SOURCE_GONE`` (测试里核对一致; 这里不能导入它, resource_store 在模块顶部导入本模块)."""
+
+VERDICT_TRANSIENT = "transient"
+"""``acquire(verdict_out=)`` 的附加标记: 这次下载失败不是上游答复的「没有」(404 / 410 / 占位), 而是连接失败、超时、5xx 等瞬时错误."""
+_GONE_CHECKS = frozenset({"source_gone", "changed_unfetched"})
+"""``meta.remote.check`` 里算「不可用」的结论: 已下架 / 占位图, 或下到了但不采用 (疑似占位、尺寸太小、不是图片); 后者不带瞬时标记才算."""
+
+
+def classify(path: Path | None, verdicts: Sequence[str]) -> str:
+    """一个地址的下载结果: ``obtained`` / ``gone`` (已下架、占位、不可用) / ``transient`` (瞬时失败, 或没有任何结论)."""
+    if path is not None:
+        return "obtained"
+    if not verdicts or VERDICT_TRANSIENT in verdicts:
+        return "transient"
+    return "gone" if any(v in _GONE_CHECKS for v in verdicts) else "transient"
+
+
+@dataclass
+class ExtrafanartReport:
+    """一次 ``acquire_extrafanart`` 的结果统计 (各站逐张; 整站提前停跳过的地址按已下架计)."""
+
+    gone: list[str] = field(default_factory=list)
+    transient: list[str] = field(default_factory=list)
+    obtained: int = 0
+    """下到的张数 (含缓存命中与存档兜底)."""
+    archived: int = 0
+    """其中来自存档兜底的张数."""
+
+    def note(self, url: str, path: Path | None, verdicts: Sequence[str]) -> None:
+        match classify(path, verdicts):
+            case "obtained":
+                self.obtained += 1
+            case "gone":
+                self.gone.append(url)
+            case _:
+                self.transient.append(url)
+
+    @property
+    def attempted(self) -> list[str]:
+        """试过 (或按整站提前停跳过) 却没下到的地址."""
+        return [*self.gone, *self.transient]
+
+    @property
+    def all_gone(self) -> bool:
+        """「只补剧照」回合的触发条件: 一张都没下到, 试过的地址全部判已下架 / 占位 / 不可用, 没有瞬时失败."""
+        return self.obtained == 0 and bool(self.gone) and not self.transient
+
+
+ROUND_CONCURRENCY = 4
+
+
+async def acquire_probe_first(
+    store: ResourceStore,
+    urls: Sequence[str],
+    client: WebClient,
+    *,
+    recheck_hours: float | None = None,
+    size_policy: SizePolicy | None = None,
+) -> list[Path]:
+    """回合里一个兜底站的剧照: 先下第一张, 下不到 (已下架 / 占位 / 瞬时失败都算) 就整站放弃, 返回空; 下到了再并发下其余."""
+    if not urls:
+        return []
+    first, rest = urls[0], list(dict.fromkeys(u for u in urls[1:] if u != urls[0]))
+    head = await store.acquire(
+        first, client, recheck_hours=recheck_hours, kind=extrafanart_kind(first), size_policy=size_policy
+    )
+    if head is None:
+        return []
+    gate = asyncio.Semaphore(ROUND_CONCURRENCY)
+
+    async def one(url: str) -> Path | None:
+        async with gate:
+            return await store.acquire(
+                url, client, recheck_hours=recheck_hours, kind=extrafanart_kind(url), size_policy=size_policy
+            )
+
+    more = await asyncio.gather(*[one(u) for u in rest])
+    return [head, *(p for p in more if p is not None)]
+
+
+async def acquire_site_extrafanart(
+    store: ResourceStore,
+    urls: list[str],
+    client: WebClient,
+    recheck_hours: float | None,
+    size_policy: SizePolicy | None,
+    *,
+    report: ExtrafanartReport | None = None,
+    concurrency: int,
+) -> list[Path]:
+    """一个站的剧照: 先下最前面的 ``EXTRAFANART_GONE_PROBE`` 张探路, 全部已下架就跳过同类别的其余地址 (见 ``ResourceStore.acquire_extrafanart``).
+
+    给了 ``report`` 时逐张记下结果. 下载经 ``store._gated_acquire`` (与上游同一个信号量与 ``acquire``), 本函数只加提前停与统计.
+    """
+    gate = asyncio.Semaphore(concurrency)
+    probe, rest = urls[:EXTRAFANART_GONE_PROBE], urls[EXTRAFANART_GONE_PROBE:]
+    verdicts: list[list[str]] = [[] for _ in probe]
+    probed = await asyncio.gather(
+        *[
+            store._gated_acquire(gate, u, client, recheck_hours, size_policy, verdict_out=v)
+            for u, v in zip(probe, verdicts, strict=True)
+        ]
+    )
+    if (
+        rest
+        and len(probe) == EXTRAFANART_GONE_PROBE
+        and all(p is None and _SOURCE_GONE in v for p, v in zip(probed, verdicts, strict=True))
+    ):
+        kinds = {extrafanart_kind(u) for u in probe}
+        if len(kinds) == 1:
+            kept = [u for u in rest if extrafanart_kind(u) not in kinds]
+            logger.info(
+                "extrafanart site skipped: leading images all taken down",
+                probed=len(probe),
+                skipped=len(rest) - len(kept),
+                host=urlsplit(probe[0]).hostname,
+            )
+            if report is not None:  # 跳过的地址按已下架计
+                report.gone.extend(u for u in rest if u not in kept)
+            rest = kept
+    rest_verdicts: list[list[str]] = [[] for _ in rest]
+    more = await asyncio.gather(
+        *[
+            store._gated_acquire(gate, u, client, recheck_hours, size_policy, verdict_out=v)
+            for u, v in zip(rest, rest_verdicts, strict=True)
+        ]
+    )
+    if report is not None:
+        for url, path, verdict in zip((*probe, *rest), (*probed, *more), (*verdicts, *rest_verdicts), strict=True):
+            report.note(url, path, verdict)
+    return [p for p in (*probed, *more) if p is not None]

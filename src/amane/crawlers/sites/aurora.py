@@ -6,7 +6,11 @@ cookie 按 host 落进出站通道, 后续请求自动带上. 会话是站点侧
 
 详情 ``/shop/-/product/p/goods_id=<大写品番带横杠>/``. 不存在的品番回 200, 页面是「実行に失敗しました」, 没有 ``h1.pro_title``.
 字段: 出演女優 / 作品番号 / 監督 / 収録時間 / 発売日 / ジャンル / 作品紹介. 封面 ``rsc.aurora-pro.com/rsc/imgs/pkg/<小写>/
-<小写>_open_xl.jpg`` 是横版全封, 写 thumb. 剧照地址不在详情页里 (页面按需加载), 张数无从得知, 不写 extrafanart.
+<小写>_open_xl.jpg`` 是横版全封, 写 thumb. 不写 extrafanart (aurora 在主路由里排在 DMM 前, 写了会改掉这些片的剧照首选).
+
+(fork) 下架片剧照兜底: 详情页 ``div.product_scene`` 里有官网场景图 (``/resource/product/scene/<小写>/<小写>_scene_fNN_full_m.jpg``,
+实测 854x480; 2026-12-15 取 APNS-058 页有 13 张), 链接 (``rel="lightbox[...]"`` 的 ``href``) 写进快照的独立字段 ``scene_images``,
+不进聚合; 只有别的剧照全部失效时, 刮削的「只补剧照」回合才取用 (见 ``aggregate/stills_rescue``).
 """
 
 from __future__ import annotations
@@ -105,6 +109,7 @@ class AuroraCrawler(Crawler):
         runtime_match = _MINUTES.search(extract_text(html, f"{_field('収録時間')}/text()"))
         cover = extract_text(html, '//div[@id="product_pkg"]//img[@id="main_pkg"]/@src')
         plot = "\n".join(extract_all_texts(html, '//div[@id="product_exp"]//p//text()'))
+        scenes = scene_images(html)  # (fork) 下架片剧照兜底
 
         return MediaMetadata(
             number=number.upper(),
@@ -118,5 +123,14 @@ class AuroraCrawler(Crawler):
             directors=extract_all_texts(html, f"{_field('監督')}//a/text()"),
             plot=plot or None,
             thumb_urls=[cover] if cover else [],
+            scene_images=scenes,  # (fork) 下架片剧照兜底
             source_url=url,
         )
+
+
+def scene_images(html: Selector) -> list[str]:
+    """(fork) 官网场景图: ``div.product_scene`` 里灯箱链接的大图地址 (去重保序); 没有该区块为空."""
+    links = html.xpath(
+        '//div[contains(concat(" ", normalize-space(@class), " "), " product_scene ")]//a/@href'
+    ).getall()
+    return list(dict.fromkeys(u.strip() for u in links if "/resource/product/scene/" in u))
