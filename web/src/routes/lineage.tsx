@@ -147,7 +147,7 @@ function LineagePage() {
     ...lineageRescrapeMutation(),
     onSuccess: (data) =>
       notifications.show({
-        color: notificationColor("success"),
+        color: notificationColor("submitted"),
         message: t("rescrape.done", { n: data.submitted }),
       }),
     onError: (error) =>
