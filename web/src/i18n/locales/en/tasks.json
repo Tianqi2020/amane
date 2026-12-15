@@ -297,6 +297,7 @@
       "cancelledAfterFinish": "Cancel arrived after every file was organized; counted as completed"
     },
     "detailTruncated": "Truncated",
+    "unchanged": "Unchanged",
     "staleFallback": "old snapshot used",
     "staleSites": "Stale (not fetched this time, old snapshot kept)",
     "loadFailed": "Failed to load details",

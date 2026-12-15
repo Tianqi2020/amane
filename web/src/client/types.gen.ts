@@ -12920,8 +12920,10 @@ export type ScheduleCreateRequest = {
     cron: string;
     /**
      * Enabled
+     *
+     * 缺省为启用; 例外: 更新演员资料 (actor_refresh) 缺省为停用, 须显式启用
      */
-    enabled?: boolean;
+    enabled?: boolean | null;
     /**
      * Submission
      */
