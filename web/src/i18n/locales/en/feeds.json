@@ -5,6 +5,10 @@
   "goToManage": "Manage feed sources",
   "searchSources": "Filter by name, address, or group",
   "newFeed": "Add feed",
+  "javlibrarySync": {
+    "button": "JavLibrary sync",
+    "title": "JavLibrary sync"
+  },
   "editFeed": "Edit feed",
   "historyEmpty": "No fetch history yet",
   "historySearchPlaceholder": "Search title, number, content, or link",
