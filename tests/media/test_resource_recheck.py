@@ -581,13 +581,57 @@ class TestUpstreamPlaceholderMemory:
         assert not resource_store.is_upstream_placeholder(ok)
 
     @pytest.mark.asyncio
-    async def test_placeholder_memory_cleared_by_later_success(self, resource_store: ResourceStore) -> None:
-        """上游换成正式图后重下成功, 记下的占位作废 (DMM 的 NOW PRINTING 是临时的)."""
+    async def test_placeholder_not_downloaded_again_within_window(self, resource_store: ResourceStore) -> None:
+        """Q205: 首次就拿到占位图 (没有资源行) 时, 24 小时内同一网址不再发下载请求."""
+        url = "https://pics.dmm.co.jp/digital/video/x/x-5.jpg"
+        client = _Client(_png())
+        client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
+        for _ in range(5):
+            assert await resource_store.acquire(url, _wc(client)) is None
+        assert len(client.downloads) == 1
+
+    @pytest.mark.asyncio
+    async def test_memory_hit_still_reports_source_gone(self, resource_store: ResourceStore) -> None:
+        """内存占位表命中也按「已下架」报给剧照兜底 (all_gone 仍为真), 不当瞬时失败."""
+        from amane.media.stills_round import ExtrafanartReport
+
+        url = "https://pics.dmm.co.jp/digital/video/x/x-6.jpg"
+        client = _Client(_png())
+        client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
+        assert await resource_store.acquire(url, _wc(client)) is None
+        verdicts: list[str] = []
+        assert await resource_store.acquire(url, _wc(client), verdict_out=verdicts) is None
+        assert len(client.downloads) == 1
+        report = ExtrafanartReport()
+        report.note(url, None, verdicts)
+        assert report.all_gone
+
+    @pytest.mark.asyncio
+    async def test_short_recheck_window_narrows_or_disables_the_memory(self, resource_store: ResourceStore) -> None:
+        """重刮给的核对间隔更短 (或 0) 时, 内存占位表的窗口随之缩短 / 不拦."""
+        url = "https://pics.dmm.co.jp/digital/video/x/x-7.jpg"
+        client = _Client(_png())
+        client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
+        assert await resource_store.acquire(url, _wc(client)) is None
+        assert resource_store.is_upstream_placeholder(url, recheck_hours=1)
+        assert not resource_store.is_upstream_placeholder(url, recheck_hours=0)
+        await resource_store.acquire(url, _wc(client), recheck_hours=0)
+        assert len(client.downloads) == 2
+
+    @pytest.mark.asyncio
+    async def test_placeholder_memory_cleared_by_later_success(
+        self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """过期后重下成功, 记下的占位作废 (DMM 的 NOW PRINTING 是临时的)."""
+        from amane.media import resource_store as module
+
         url = "https://pics.dmm.co.jp/digital/video/x/x-3.jpg"
         client = _Client(_png())
         client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
         assert await resource_store.acquire(url, _wc(client)) is None
         assert resource_store.is_upstream_placeholder(url)
+        real = module.time.monotonic
+        monkeypatch.setattr(module.time, "monotonic", lambda: real() + module.PLACEHOLDER_RETRY_HOURS * 3600 + 1)
         assert await resource_store.acquire(url, _wc(_Client(_png("blue")))) is not None
         assert not resource_store.is_upstream_placeholder(url)
 
@@ -604,3 +648,14 @@ class TestUpstreamPlaceholderMemory:
         now[0] += 2
         assert not resource_store.is_upstream_placeholder(url)
         assert url not in resource_store._upstream_placeholders
+
+
+class TestPathlessUrl:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("url", ["https://c0.jdbstatic.com/", "https://c0.jdbstatic.com", "http://x.example/"])
+    async def test_pathless_url_is_not_requested(self, resource_store: ResourceStore, url: str) -> None:
+        """Q206: 没有路径的网址 (图床根地址 / 空 src) 不发请求, 不写记录."""
+        client = _Client(_png())
+        assert await resource_store.acquire(url, _wc(client)) is None
+        assert client.downloads == []
+        assert await resource_store.get_by_url(url) is None

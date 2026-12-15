@@ -104,6 +104,8 @@ class CrawlerProfile:
     needs_browser: bool = False
     # 库里已有该站快照且记着详情页地址时, 直接请求详情页 (跳过搜索, 一部片 1 次请求); 404 或番号对不上再退回搜索. 见 ``Crawler._fetch_known``.
     reuse_known_url: bool = False
+    # 连通性探测的路径 (相对 base_url, 如 ``/top/``); 空 = 探首页. 首页是年龄确认页 (无对应 cookie 可预置) 而内容页直接可取的站声明它, 否则探测把可用的站报成「年龄验证拦截」. (fork)
+    probe_path: str = ""
 
     def effective_capabilities(self) -> frozenset[SourceCapability]:
         return self.capabilities or frozenset({SourceCapability.FILM_METADATA})
@@ -276,7 +278,8 @@ class Crawler(ABC):
 
         实际入口与 ``base_url`` 不同的来源覆盖本方法 (探测真实 API 主机, 或按前置条件报 ``skipped``).
         """
-        return await self.client.check(self.base_url, cookies=self.cookies, headers=self.headers)
+        url = f"{self.base_url}{self._profile.probe_path}" if self._profile.probe_path else self.base_url  # (fork)
+        return await self.client.check(url, cookies=self.cookies, headers=self.headers)
 
     @abstractmethod
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None: ...

@@ -13237,6 +13237,18 @@ export type ScrapeSubmission = {
      */
     legacy_nfo?: boolean;
     /**
+     * No Organize
+     *
+     * 只刮削, 不链自动整理 (整理只由用户本人发起); 默认保持上游行为
+     */
+    no_organize?: boolean;
+    /**
+     * Variant
+     *
+     * 同号有多个条目时指明刮哪一个 (没有文件的按条目重刮用)
+     */
+    variant?: string;
+    /**
      * Type
      */
     type: 'scrape';
@@ -14225,6 +14237,30 @@ export type SeriesSubscriptionResponse = {
 };
 
 /**
+ * SeriesWorkEdition
+ *
+ * 作品的其它发行形态 (蓝光 / DOD / 限定套装等): 内容与基础作品相同, 只是包装或赠品不同.
+ */
+export type SeriesWorkEdition = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Content Id
+     */
+    content_id: string | null;
+    /**
+     * Title
+     */
+    title: string | null;
+    /**
+     * Form
+     */
+    form: string;
+};
+
+/**
  * SeriesWorkItem
  */
 export type SeriesWorkItem = {
@@ -14285,6 +14321,18 @@ export type SeriesWorkItem = {
      * Limited
      */
     limited: boolean;
+    /**
+     * Edition Of
+     */
+    edition_of: string | null;
+    /**
+     * Edition Form
+     */
+    edition_form: string | null;
+    /**
+     * Other Editions
+     */
+    other_editions: Array<SeriesWorkEdition>;
 };
 
 /**

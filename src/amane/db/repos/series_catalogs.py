@@ -11,7 +11,8 @@ from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...crawlers.models import SeriesWork
-from ...crawlers.work_number import canonical_number, limited_edition_numbers
+from ...crawlers.work_editions import CatalogEntry, Edition, classify_editions, editions_of, other_edition_numbers
+from ...crawlers.work_number import canonical_number
 from ..models import (
     MediaFile,
     Metadata,
@@ -37,7 +38,11 @@ class SeriesWorkRow:
     work: SeriesCatalogWork
     status: SeriesWorkStatus
     limited: bool = False
-    """FANZA 限定版 (见 ``limited_edition_numbers``): 不计入各类计数."""
+    """其它发行形态 (FANZA 限定版 / 蓝光 / DOD / 限定套装等, 见 ``work_editions``): 不计入各类计数."""
+    edition: Edition | None = None
+    """是 ``edition.base`` 的其它发行形态时给出; 基础番号也在清单里时页面把它归到基础作品名下."""
+    other_editions: tuple[tuple[SeriesCatalogWork, Edition], ...] = ()
+    """本作品 (作为基础番号) 的其它发行形态, 供展示."""
 
 
 @dataclass(frozen=True)
@@ -317,10 +322,10 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 Metadata, metadata_number_matches(col(SeriesCatalogWork.number))
             )
             rows = _one_row_per_work((await session.exec(stmt)).all())
-            numbers: dict[int, list[str]] = {i: [] for i in ids}
+            entries: dict[int, list[CatalogEntry]] = {i: [] for i in ids}
             for work, _status in rows:
-                numbers[work.catalog_id].append(work.number)
-            limited_by_catalog = {i: limited_edition_numbers(n) for i, n in numbers.items()}
+                entries[work.catalog_id].append(CatalogEntry(work.number, work.content_id, work.title))
+            limited_by_catalog = {i: other_edition_numbers(n) for i, n in entries.items()}
             counts: dict[int, Counter[SeriesWorkStatus]] = {i: Counter() for i in ids}
             new: Counter[int] = Counter()
             total: Counter[int] = Counter()
@@ -375,15 +380,18 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         catalog_ids = list({work.catalog_id for work, _ in rows})
         if not catalog_ids:
             return rows
-        numbers: dict[int, list[str]] = {i: [] for i in catalog_ids}
+        entries: dict[int, list[CatalogEntry]] = {i: [] for i in catalog_ids}
         number_rows = await session.exec(
-            select(col(SeriesCatalogWork.catalog_id), col(SeriesCatalogWork.number)).where(
-                col(SeriesCatalogWork.catalog_id).in_(catalog_ids)
-            )
+            select(
+                col(SeriesCatalogWork.catalog_id),
+                col(SeriesCatalogWork.number),
+                col(SeriesCatalogWork.content_id),
+                col(SeriesCatalogWork.title),
+            ).where(col(SeriesCatalogWork.catalog_id).in_(catalog_ids))
         )
-        for catalog_id, number in number_rows.all():
-            numbers[catalog_id].append(number)
-        limited = {i: limited_edition_numbers(n) for i, n in numbers.items()}
+        for catalog_id, number, content_id, title in number_rows.all():
+            entries[catalog_id].append(CatalogEntry(number, content_id, title))
+        limited = {i: other_edition_numbers(n) for i, n in entries.items()}
         return [(w, name) for w, name in rows if canonical_number(w.number) not in limited[w.catalog_id]]
 
     async def list_series_alerts(self, limit: int = 200, offset: int = 0) -> tuple[list[SeriesAlert], int]:
@@ -433,9 +441,23 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 .order_by(col(SeriesCatalogWork.release).desc(), col(SeriesCatalogWork.number))
             )
             found = _one_row_per_work((await session.exec(stmt)).all())
-            limited = limited_edition_numbers(w.number for w, _ in found)
+            catalog_entries = [CatalogEntry(w.number, w.content_id, w.title) for w, _ in found]
+            limited = other_edition_numbers(catalog_entries)
+            editions = classify_editions(catalog_entries)
+            grouped = editions_of(editions)
+            by_number = {canonical_number(w.number): w for w, _ in found}
             works = [
-                SeriesWorkRow(work=w, status=SeriesWorkStatus(s), limited=canonical_number(w.number) in limited)
+                SeriesWorkRow(
+                    work=w,
+                    status=SeriesWorkStatus(s),
+                    limited=canonical_number(w.number) in limited,
+                    edition=editions.get(canonical_number(w.number)),
+                    other_editions=tuple(
+                        (by_number[number], edition)
+                        for number, edition in grouped.get(canonical_number(w.number), [])
+                        if number in by_number
+                    ),
+                )
                 for w, s in found
             ]
         return SeriesCatalogDetail(catalog=catalog, series=series, works=works)

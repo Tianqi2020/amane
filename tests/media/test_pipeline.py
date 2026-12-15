@@ -1023,3 +1023,115 @@ async def test_trailer_known_offloaded_stops_candidate_chain(resource_store: Res
     assert client.downloaded == []
     assert out.trailer_urls == urls
     assert await resource_store.get_by_url(urls[1]) is None
+
+
+class _SlowClient(FakeClient):
+    """每次下载睡 ``delay`` 秒, 记下最大同时在途数."""
+
+    def __init__(self, sizes: dict[str, tuple[int, int]], delay: float) -> None:
+        super().__init__(sizes)
+        self.delay = delay
+        self.inflight = 0
+        self.peak = 0
+
+    async def download(self, url: str, dest: Path, **kwargs) -> bool:
+        import asyncio
+
+        self.inflight += 1
+        self.peak = max(self.peak, self.inflight)
+        try:
+            await asyncio.sleep(self.delay)
+            return await super().download(url, dest, **kwargs)
+        finally:
+            self.inflight -= 1
+
+
+@pytest.mark.asyncio
+async def test_trailer_and_extrafanart_download_in_parallel_with_cover(resource_store: ResourceStore, tmp_path: Path):
+    """预告片 / 剧照与封面 / 海报并行取, 在途数大于 1 (不比墙钟), 请求数不变."""
+    sizes = {"https://s/t.jpg": (800, 538), "https://s/p.jpg": (379, 538)}
+    fans = [f"https://s/f{i}.jpg" for i in range(8)]
+    sizes.update(dict.fromkeys(fans, (400, 300)))
+    client = _SlowClient(sizes, delay=0.1)
+    cfg = HotSettings(
+        scraping=ScrapingConfig(
+            field_priority={},
+            download_resources=[
+                DownloadableResource.thumb,
+                DownloadableResource.poster,
+                DownloadableResource.trailer,
+                DownloadableResource.extrafanart,
+            ],
+        )
+    )
+
+    out = await materialize_images(
+        ["https://s/p.jpg"],
+        ["https://s/t.jpg"],
+        ["https://s/trailer.mp4"],
+        resource_store,
+        cast("WebClient", client),
+        cfg,
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        extrafanart_urls={"dmm": fans},
+    )
+
+    assert len(client.downloaded) == 11  # 封面 + 海报 + 预告片 + 8 张剧照, 一张不多
+    assert out.trailer_urls == ["https://s/trailer.mp4"]
+    assert client.peak > 1
+
+
+@pytest.mark.asyncio
+async def test_background_downloads_cancelled_when_main_flow_fails(
+    resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """主流程抛错时并行的预告片 / 剧照任务被取消, 不留悬空任务."""
+    import asyncio
+
+    client = _SlowClient({"https://s/t.jpg": (800, 538)}, delay=0.2)
+    cfg = HotSettings(
+        scraping=ScrapingConfig(
+            field_priority={}, download_resources=[DownloadableResource.thumb, DownloadableResource.trailer]
+        )
+    )
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(pipeline_mod, "_acquire_cover", boom)
+    before = len(asyncio.all_tasks())
+    with pytest.raises(RuntimeError):
+        await materialize_images(
+            [],
+            ["https://s/t.jpg"],
+            ["https://s/trailer.mp4"],
+            resource_store,
+            cast("WebClient", client),
+            cfg,
+            tmp_path,
+            content_type=ContentType.CENSORED,
+        )
+    assert len(asyncio.all_tasks()) == before
+
+
+@pytest.mark.asyncio
+async def test_cover_twin_of_rejected_dmm_image_not_downloaded_again(resource_store: ResourceStore, tmp_path: Path):
+    """高清图被判不是封套扫描图时, 同一张图的标准图床地址不再下载; 别的来源的候选照旧尝试."""
+    aws = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/abc00001/abc00001pl.jpg"
+    pics = "https://pics.dmm.co.jp/digital/video/abc00001/abc00001pl.jpg"
+    other = "https://other.example/c.jpg"
+    client = FakeClient({aws: (500, 700), pics: (500, 700), other: (800, 538)})  # 竖版不是封套扫描图
+    await materialize_images(
+        [],
+        [aws, pics, other],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+    )
+    assert pics not in client.downloaded
+    assert aws in client.downloaded
+    assert other in client.downloaded
