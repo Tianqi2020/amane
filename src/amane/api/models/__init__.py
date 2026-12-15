@@ -173,6 +173,7 @@ from .tasks import (
     ActorDupMergeSubmission,
     ActorOverviewTranslateSubmission,
     ActorPushSubmission,
+    ActorRefreshSubmission,  # (fork)
     ActorScrapeSubmission,
     CleanupSubmission,
     DeleteSubmission,
@@ -240,6 +241,7 @@ __all__ = [
     "ActorOverviewTranslateSubmission",
     "ActorOverviewTranslationResponse",
     "ActorPushSubmission",
+    "ActorRefreshSubmission",  # (fork)
     "ActorResponse",
     "ActorScrapeRequest",
     "ActorScrapeSubmission",

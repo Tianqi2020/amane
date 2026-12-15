@@ -46,6 +46,10 @@ class DiscardError(Exception):
     """弃置 / 撤销中的可预期失败; 文字面向用户, 会写进任务错误信息."""
 
 
+class DiscardTargetMissing(DiscardError):  # (fork)
+    """弃置 / 撤销的目标影片已不存在: 重试必然再失败, 任务页据此不给重试."""
+
+
 class ArchiveState(StrEnum):
     """压缩包现在的状态. 判不出来的 (盘符不在、共享断开、等待上传文件夹没了、记录在旧位置) 不能当成缺失:
     缺失会让用户只清状态, 记录一丢压缩包就没人指向了."""

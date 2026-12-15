@@ -329,7 +329,12 @@ function TasksPage() {
             ? t("batch.deleteSkippedFailed", { count: res.affected ?? 0, skipped: blockedFailed })
             : action === "delete" && blockedOther > 0
               ? t("batch.deleteSkippedOther", { count: res.affected ?? 0, skipped: blockedOther })
-              : t(`batch.${action}`, { count: res.affected ?? 0 });
+              : action === "retry" && (res.skipped_permanent ?? 0) > 0
+                ? t("batch.retrySkippedPermanent", {
+                    count: res.affected ?? 0,
+                    skipped: res.skipped_permanent,
+                  })
+                : t(`batch.${action}`, { count: res.affected ?? 0 });
       notifications.show({
         message: retained > 0 ? `${base}；${t("groups.clearRetained", { count: retained })}` : base,
         color: "blue",

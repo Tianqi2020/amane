@@ -1,4 +1,4 @@
-import { Chip, Group, Input, Switch, Text } from "@mantine/core";
+import { Input, Switch, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -55,24 +55,19 @@ export function CompletenessFilterControls({
         />
       </Input.Wrapper>
       {value.mode === "items" && (
-        <Chip.Group
+        <EnumToggle<CompletenessItem>
           multiple
+          ariaLabel={t("completeness.section")}
+          options={COMPLETENESS_ITEMS}
           value={value.items}
+          getLabel={countLabel}
           onChange={(items) =>
             onChange({
               ...value,
               items: COMPLETENESS_ITEMS.filter((item) => items.includes(item)),
             })
           }
-        >
-          <Group gap="xs">
-            {COMPLETENESS_ITEMS.map((item) => (
-              <Chip key={item} value={item} size="xs">
-                {countLabel(item)}
-              </Chip>
-            ))}
-          </Group>
-        </Chip.Group>
+        />
       )}
       {value.mode === "required" && (
         <Text size="xs" c="dimmed">
