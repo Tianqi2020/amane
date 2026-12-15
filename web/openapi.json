@@ -37312,6 +37312,7 @@
             "enum": [
               "cached",
               "not_found",
+              "failed",
               "pending"
             ],
             "title": "Image Status"
@@ -38161,6 +38162,7 @@
             "enum": [
               "cached",
               "not_found",
+              "failed",
               "pending"
             ],
             "title": "Image Status"

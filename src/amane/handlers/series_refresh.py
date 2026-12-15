@@ -37,6 +37,9 @@ _DMM_LOOKUPS = 3
 _MAX_CONSECUTIVE_FAILURES = 5
 """连续这么多次请求失败就中止本次任务, 免得网络不通时逐个系列等超时."""
 
+_MAX_CONSECUTIVE_IMAGE_FAILURES = 5
+"""连续这么多部作品临时下不到封面 (连接 / 超时 / 5xx) 就停止本次任务的下图, 免得网络不通时逐部试遍所有候选; 下次刷新再补."""
+
 _DMM_CID_RE = re.compile(r"(?:cid|id)=([^/&?]+)")
 _RAW_SERIES_SITES = (SiteName.DMM, SiteName.R18DEV)
 
@@ -51,10 +54,16 @@ class _Run:
     images_cached: int = 0
     images_not_found: int = 0
     consecutive_failures: int = 0
+    image_failures: int = 0
+    """连续临时下不到封面 (``failed``) 的作品数; 下到或确定没有就清零."""
 
     @property
     def aborted(self) -> bool:
         return self.consecutive_failures >= _MAX_CONSECUTIVE_FAILURES
+
+    @property
+    def images_stopped(self) -> bool:
+        return self.image_failures >= _MAX_CONSECUTIVE_IMAGE_FAILURES
 
 
 def _snapshot_series_name(snapshot: dict[str, Any]) -> str | None:
@@ -228,12 +237,18 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         if self._images is None:
             return
         for work in works:
+            if run.images_stopped:
+                logger.warning("series work images stopped after consecutive failures", number=work.number)
+                return
             try:
                 cached = await self._images.fill(work)
             except Exception:
                 logger.warning("series work image cache failed", number=work.number, exc_info=True)
                 continue
             if cached is None:
+                continue
+            run.image_failures = run.image_failures + 1 if cached.status == "failed" else 0
+            if cached.status == "failed":
                 continue
             if cached.status == "cached":
                 run.images_cached += 1
