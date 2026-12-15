@@ -11,7 +11,9 @@ from amane.parsing.subtitle_language import (
     MIN_LETTER_COUNT,
     MIN_ZH_ONLY_DISTINCT,
     SUBTITLE_RULE_VERSION,
+    UTF8_BAD_RATIO_DAMAGED,
     UTF8_BAD_RATIO_TOLERATED,
+    UTF8_DAMAGED,
     ZH_LINE_SHARE_CHINESE,
     ZH_ONLY_CHARS,
     ZH_ONLY_RATIO_CHINESE,
@@ -235,6 +237,38 @@ def test_few_bad_utf8_bytes_do_not_fall_back_to_other_encodings() -> None:
     assert judge_subtitle_bytes(bytes(many)).encoding != "utf-8"
 
 
+
+def test_stray_nul_bytes_are_dropped_before_decoding() -> None:
+    """末尾补零等零星 NUL 不让整份字幕变成「读不出」(Q200: MEYD-444.chs.srt 末字节是 0x00)."""
+    clean = srt(SIMPLIFIED * 40).encode("utf-8")
+    result = judge_subtitle_bytes(clean + b"\x00")
+    assert (result.verdict, result.encoding) == (C, "utf-8")
+    assert judge_subtitle_bytes(clean[:300] + b"\x00" + clean[300:]).verdict is C
+    # 成片的 NUL (又不像 UTF-16) 仍是二进制.
+    assert judge_subtitle_bytes(clean[:300] + b"\x00" * 64 + clean[300:]).verdict is U
+
+
+def test_damaged_utf8_is_judged_by_remaining_text() -> None:
+    """多字节字尾字节被换成 ``?`` 的转码事故 (Q200: PRED-464.chs.srt 约 4% 坏): 别的编码都解不出时按其余内容判."""
+    clean = bytearray(srt(SIMPLIFIED * 40).encode("utf-8"))
+    hits = 0
+    for index in range(len(clean)):
+        if clean[index] >= 0xE0 and index % 50 == 0:  # 每隔一段把一个汉字的末字节换成 ?
+            clean[index + 2] = ord("?")
+            hits += 1
+    data = bytes(clean)
+    assert hits > len(data) * UTF8_BAD_RATIO_TOLERATED
+    result = judge_subtitle_bytes(data)
+    assert (result.verdict, result.encoding) == (C, UTF8_DAMAGED)
+    assert "部分损坏" in result.reason
+
+    # 坏得太多 (远超容忍上限) 仍读不出.
+    garbled = bytearray(srt(SIMPLIFIED * 40).encode("utf-8"))
+    for index in range(0, len(garbled), 3):
+        garbled[index] = 0xFF
+    assert UTF8_BAD_RATIO_DAMAGED < 0.3
+    assert judge_subtitle_bytes(bytes(garbled)).encoding != UTF8_DAMAGED
+
 JA_DIALOGUE = [
     "個室に入ると没落した貴族の個人撮影会が始まった。",
     "お給料の日に還暦祝いの個室を予約した、と彼は言った。",
@@ -364,7 +398,7 @@ def test_shift_jis_with_only_half_width_katakana_is_readable() -> None:
 
 # --- 判据与规则版本绑定 ---
 #: 每个规则版本对应的判据指纹. 改了阈值 / 字集 / 编码顺序: ``SUBTITLE_RULE_VERSION`` 加一并在这里登记新指纹.
-RULE_FINGERPRINTS = {4: "ac101071b123d2ee"}
+RULE_FINGERPRINTS = {4: "ac101071b123d2ee", 5: "2026fea96f739cf7"}
 
 
 def test_rule_fingerprint_is_bound_to_rule_version() -> None:
