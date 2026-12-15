@@ -98,6 +98,10 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 按需站少走一次: 触发原因补不了不请求、javdb 放第三段第二轮 (`aggregate/on_demand_gate.py`, `SiteConfig.on_demand_late`, `engine._collect_rescue` 抽出 `_run_round`) | 按需站同一轮并发请求, 只要允许字段里有空就请求 | [crawlers.md](crawlers.md) |
 | 工作位软让位 (`scheduler/slot_park.py`, `WorkerConfig.max_parked`, `QueueClock.listener`, solver 等待记排队) | 排队等限速也占着工作位 | [task-system.md](task-system.md) |
 | 分类详情主体在 `web/src/components/media/facet-detail-view.tsx` (路由 `catalog.$kind_.$facetId.tsx` 只是薄壳, 系列补全的 `series-gaps_.$facetId.tsx` 也复用); 演员详情页头在 `web/src/components/media/actor-detail-header.tsx` | 主体与页头写在路由文件里 | 上游改这两个路由文件时, 把改动移植到对应的新文件 |
+| 演员数据回撤 (`aggregate/actor_withdraw.py`, `handlers/actor_withdraw.py`, `scripts/withdraw_untrusted_actor_data.py`, 设置 `actor_scraping.withdraw_untrusted`) | 无对应设计 | [crawlers.md](crawlers.md) |
+| 共演名单清洗与补抓收窄 (`crawlers/cast_names.py`, `aggregate/costar_gate.py`, `engine` 的 `costar_narrow`, 设置 `scraping.costar_gap_narrow`) | 共演缺口触发整批兜底站 | [crawlers.md](crawlers.md) |
+| 兜底站失败记录 (表 `rescue_failures` / `rescue_site_health`, `handlers/rescue_failures.py`, `db/repos/rescue_failures.py`, `lineage/site_gaps.py` 的 `source="rescue"`, 设置 `scraping.rescue_*`) | 兜底站失败只写日志 | [lineage.md](lineage.md) |
+| 图片待审「本地已有」图的只读读取 (`api/routes/unresolved_reviews.py` 的 `/reviews/images/{id}/local`) | 无 | [review-rejudge.md](review-rejudge.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

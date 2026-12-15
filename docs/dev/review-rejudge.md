@@ -32,3 +32,11 @@
 | 系列文件夹 / 重复影片 | 现在已一致 / 对方文件已不在或换条目 -> 撤回 (`SOURCE_CHANGED`), 不走会排整理的重新检查 |
 | 演员字段 | 给出候选 / 疑似站点的快照已不在演员资料里 -> 撤回 (`rejudge_withdrawn`), 其余保持 |
 | 落盘前确认 | 依次组合调用上面各类 (只清待审行, 不写放行记录、不重排整理) |
+
+## 补充 (fork, PR225 小问题)
+
+- 待审行 > `ASYNC_PREVIEW_ROWS` (1000) 的预估放进 `dry_run` 的 `REVIEW_REJUDGE` 任务 (只读), 接口返回 `preview_task_id`, 前端轮询任务结果里的 `preview`.
+- NFO 类重审结果带日志编号 `log_ids` (撤销按它找); 撤销接口 `undo` 已有, 结果面板里的「撤销本次重审」按钮留待界面第 6 批.
+- 演员改名阶段遇共用别名挡掉的对, 记 debug 日志并计入 `ActorScrapeResult.shared_alias_skipped`.
+- 组合重审里后面的类别若与预估不同整组跳过, `ReviewRejudgeResult.skipped_groups` 列出, 界面提示需重新预估.
+- 图片待审的「本地已有」图: 浏览器打不开服务器本地 / UNC 路径, 改由 `GET /reviews/images/{id}/local` 只读返回. 路径取自库里存的审核行 (不收请求给的路径), 按真实路径 (`resolve`) 必须落在某个库根目录下, 按内容判定为图片, 否则 403 / 415 / 404.

@@ -240,3 +240,9 @@ Cloudflare managed challenge 只能执行 JS 越过, 因此受保护的来源由
 
 
 后续项 (本轮未做): 浏览器渲染路径的 Set-Cookie 回写与 `add_cookies` 覆盖会话 cookie、solver 返回 cookie 的采纳; 熔断的半开探测; 日志脱敏 (L4 以外的来源异常文本).
+
+## 演员数据回撤与共演名单 (fork)
+
+- **回撤**: 被判不可信 (held / suspect / foreign / unchecked) 的来源站写进演员的别名与字段按「所有列过它的来源站都不可信」才撤; 字段回退到可信来源或清空 (性别无可信来源时保留原值, 只删来源记录); 锁定不动; 原值记进 `actor_corrections` (`applied_by="actor_scrape.withdraw"`), 可 `--revert --batch` 整批还原. 设置 `actor_scraping.withdraw_untrusted` (默认开) 控制新刮削是否按此不写入. `image_urls` 不处理. 注意 held 只表示「身份未核实」, 不等于错人: 撤回的别名里可能有合法异体名, 靠还原或关设置兜底. 存量: `uv run python scripts/withdraw_untrusted_actor_data.py` (默认只读预演, `--apply` / `--revert`).
+- **共演名单清洗** (`crawlers/cast_names.py`): 备注括号、人数后缀、「(6人目茶髪)」类标注先清洗再比对. 存量用 [review-rejudge.md](review-rejudge.md) 的共演类重审 (可撤销).
+- **补抓收窄** (`aggregate/costar_gate.py`, 设置 `scraping.costar_gap_narrow` 默认开): 共演缺口只问 `COMPLETE_CAST_SITES`, 两站一致即停; 官方名单齐全且人数一致不触发.
