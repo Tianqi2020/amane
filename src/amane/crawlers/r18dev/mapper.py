@@ -51,9 +51,14 @@ def _covers(v: R18Video) -> tuple[list[str], list[str]]:
 
 def _gallery(v: R18Video) -> list[str]:
     """剧照: gallery_full 优先, 再回退 gallery_thumb."""
-    return _generate_gallery(v.gallery_full_first, v.gallery_full_last) or _generate_gallery(
-        v.gallery_thumb_first, v.gallery_thumb_last
-    )
+    return gallery_urls(v.gallery_full_first, v.gallery_full_last, v.gallery_thumb_first, v.gallery_thumb_last)
+
+
+def gallery_urls(
+    full_first: str | None, full_last: str | None, thumb_first: str | None, thumb_last: str | None
+) -> list[str]:
+    """dump 的剧照首尾路径展开成网址: gallery_full 优先, 再回退 gallery_thumb (系列清单也用)."""
+    return _generate_gallery(full_first, full_last) or _generate_gallery(thumb_first, thumb_last)
 
 
 def to_metadata(detail: R18VideoDetail, number: str, language: Language | None = None) -> MediaMetadata:

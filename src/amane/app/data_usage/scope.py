@@ -14,6 +14,7 @@ from ...db.raw_archive import ARCHIVE_DIRNAME
 from ...db.sqlite_migrate import BACKUP_DIRNAME
 from ...library.journal import TEST_MODE_DIRNAME
 from ...media.resource_store import ResourceStore
+from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME
 from ...media.watermarks import USER_DIRNAME
 from ...sources.pages import RAW_PAGES_DB_NAME, is_raw_pages_file
 from ...sources.store import SOURCES_DB_NAME, is_sources_file
@@ -32,6 +33,7 @@ _GFRIENDS_NAMES = frozenset({"gfriends.json", "gfriends.etag"})
 _DIR_TYPES: dict[str, DataUsageType] = {
     "tools": DataUsageType.SR_TOOLS,
     "resources-sr": DataUsageType.SR_POSTERS,
+    SERIES_CATALOG_DIRNAME: DataUsageType.SERIES_CATALOG_CACHE,
     "models": DataUsageType.SEMANTIC_MODELS,
     "agent": DataUsageType.AGENT_SESSIONS,
     "plugins": DataUsageType.PLUGINS,
@@ -54,6 +56,7 @@ DISPLAY_NAMES: dict[DataUsageType, str] = {
     DataUsageType.SEMANTIC_MODELS: "models",
     DataUsageType.SR_TOOLS: "tools",
     DataUsageType.SR_POSTERS: "resources-sr",
+    DataUsageType.SERIES_CATALOG_CACHE: SERIES_CATALOG_DIRNAME,
     DataUsageType.GFRIENDS_INDEX: "gfriends.json, gfriends.etag",
     DataUsageType.AGENT_SESSIONS: "agent",
     DataUsageType.PLUGINS: "plugins",

@@ -2162,7 +2162,7 @@ export type DataUsageResponse = {
 /**
  * DataUsageType
  */
-export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'raw_pages' | 'sources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
+export type DataUsageType = 'database' | 'database_backup' | 'config' | 'image_cache' | 'trailer_cache' | 'unreferenced_resources' | 'untracked_resources' | 'archive' | 'raw_pages' | 'sources' | 'translation_cache' | 'semantic_index' | 'semantic_models' | 'sr_tools' | 'sr_posters' | 'series_catalog_cache' | 'gfriends_index' | 'agent_sessions' | 'plugins' | 'test_mode' | 'watermarks' | 'other_data' | 'app_logs' | 'task_logs' | 'library_trash' | 'library_undo';
 
 /**
  * DeleteResult
@@ -13732,6 +13732,18 @@ export type SeriesAlertItem = {
      */
     cover_url: string | null;
     /**
+     * Image Status
+     */
+    image_status: 'cached' | 'not_found' | 'failed' | 'pending';
+    /**
+     * Cover Local
+     */
+    cover_local: string | null;
+    /**
+     * Still Urls
+     */
+    still_urls: Array<string>;
+    /**
      * First Seen At
      */
     first_seen_at: string;
@@ -14064,6 +14076,14 @@ export type SeriesRefreshResult = {
      * New Works
      */
     new_works: number;
+    /**
+     * Images Cached
+     */
+    images_cached?: number;
+    /**
+     * Images Not Found
+     */
+    images_not_found?: number;
 };
 
 /**
@@ -14190,6 +14210,26 @@ export type SeriesWorkItem = {
      * Cover Url
      */
     cover_url: string | null;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number | null;
+    /**
+     * Library Cover Url
+     */
+    library_cover_url: string | null;
+    /**
+     * Image Status
+     */
+    image_status: 'cached' | 'not_found' | 'failed' | 'pending';
+    /**
+     * Cover Local
+     */
+    cover_local: string | null;
+    /**
+     * Still Urls
+     */
+    still_urls: Array<string>;
     /**
      * Actors
      */
@@ -25633,3 +25673,35 @@ export type CountSeriesAlertsResponses = {
 };
 
 export type CountSeriesAlertsResponse = CountSeriesAlertsResponses[keyof CountSeriesAlertsResponses];
+
+export type GetSeriesWorkImageData = {
+    body?: never;
+    path: {
+        /**
+         * Number
+         */
+        number: string;
+        /**
+         * Name
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/api/series-catalogs/images/{number}/{name}';
+};
+
+export type GetSeriesWorkImageErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSeriesWorkImageError = GetSeriesWorkImageErrors[keyof GetSeriesWorkImageErrors];
+
+export type GetSeriesWorkImageResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};

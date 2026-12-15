@@ -71,6 +71,7 @@ from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
 from ..llm.genre_judge import build_genre_judge
 from ..llm.rulings import RulingStore
+from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.cookie_import import registered_domain
@@ -1014,7 +1015,15 @@ def build_handlers(
         TaskType.RESCRAPE: RescrapeHandler(repo),
         TaskType.SEMANTIC_INDEX: SemanticIndexHandler(semantic),
         TaskType.SEMANTIC_BENCHMARK: SemanticBenchmarkHandler(semantic),
-        TaskType.SERIES_REFRESH: SeriesRefreshHandler(repo, factory),
+        TaskType.SERIES_REFRESH: SeriesRefreshHandler(
+            repo,
+            factory,
+            SeriesCatalogImageCache(
+                resource_store.data_dir / SERIES_CATALOG_DIRNAME,
+                web_client,
+                confirmed_placeholder=resource_store.ledger.confirmed_placeholder,
+            ),
+        ),
         TaskType.FACET_DEDUP: FacetDedupHandler(
             repo,
             hot,
