@@ -1,6 +1,7 @@
-import { ActionIcon, Button, Tooltip } from "@mantine/core";
+import { Button, Tooltip } from "@mantine/core";
 import { IconLock, IconLockOpen } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 export type LockProps<F extends string> = {
   field: F;
@@ -13,19 +14,18 @@ export type LockProps<F extends string> = {
 export function LockToggle<F extends string>({ field, locked, busy, onToggleLock }: LockProps<F>) {
   const { t } = useTranslation("metadata");
   return (
-    <Tooltip label={locked ? t("lock.toggleLocked") : t("lock.toggleUnlocked")} withArrow>
-      <ActionIcon
-        size="xs"
-        variant="subtle"
-        color={locked ? "yellow" : "gray"}
-        aria-label={locked ? t("lock.locked") : t("lock.unlocked")}
-        disabled={busy}
-        onClick={() => onToggleLock(field)}
-        style={{ opacity: locked ? 1 : 0.45 }}
-      >
-        {locked ? <IconLock size={12} /> : <IconLockOpen size={12} />}
-      </ActionIcon>
-    </Tooltip>
+    <HintedActionIcon
+      label={locked ? t("lock.toggleLocked") : t("lock.toggleUnlocked")}
+      size="xs"
+      variant="subtle"
+      color={locked ? "yellow" : "gray"}
+      aria-label={locked ? t("lock.locked") : t("lock.unlocked")}
+      disabled={busy}
+      onClick={() => onToggleLock(field)}
+      style={{ opacity: locked ? 1 : 0.45 }}
+    >
+      {locked ? <IconLock size={12} /> : <IconLockOpen size={12} />}
+    </HintedActionIcon>
   );
 }
 

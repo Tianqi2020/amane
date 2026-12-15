@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Button,
   Checkbox,
   Drawer,
@@ -58,6 +57,7 @@ import { feedNavDelta, nextFeedItemIndex, shouldIgnoreFeedNavHotkey } from "@/li
 import { feedDateBucket, feedDateBucketKey, feedDateBucketLabel } from "@/lib/feeds/time";
 import { useUIStore } from "@/stores/ui";
 import { FeedArticle } from "./feed-article";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 type DateGroup = { key: string; label: string; items: DedupedFeedItem[] };
 
@@ -749,14 +749,14 @@ export function FeedReader({
           <Text size="sm" c="dimmed" truncate style={{ flex: 1, minWidth: 0 }}>
             {t("reader.itemCount", { count: total })}
           </Text>
-          <ActionIcon
+          <HintedActionIcon
+            label={t("common:actions.filters")}
             variant="light"
             size="lg"
-            aria-label={t("common:actions.filters")}
             onClick={openFilters}
           >
             <IconAdjustmentsHorizontal size={18} />
-          </ActionIcon>
+          </HintedActionIcon>
         </Group>
       ) : (
         <>

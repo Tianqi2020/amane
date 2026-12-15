@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Alert,
   AspectRatio,
   Box,
@@ -27,6 +26,7 @@ import {
   type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 import {
   createCommentMutation,
@@ -254,6 +254,7 @@ function PlayerMessage({
   retrying?: boolean;
   children: ReactNode;
 }) {
+  const { t: tc } = useTranslation("common");
   return (
     <Center h="100%" w="100%" p="md">
       <Alert color={tone === "error" ? "red" : "gray"} variant="light" maw={520}>
@@ -262,7 +263,8 @@ function PlayerMessage({
             {children}
           </Text>
           {onRetry != null && (
-            <ActionIcon
+            <HintedActionIcon
+              label={tc("actions.retry")}
               variant="transparent"
               color="red"
               size="sm"
@@ -270,7 +272,7 @@ function PlayerMessage({
               onClick={onRetry}
             >
               <IconRefresh size={16} />
-            </ActionIcon>
+            </HintedActionIcon>
           )}
         </Group>
       </Alert>

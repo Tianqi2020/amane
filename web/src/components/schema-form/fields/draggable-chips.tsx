@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Box, Group } from "@mantine/core";
+import { Badge, Box, Group } from "@mantine/core";
 import { IconArrowDown, IconArrowUp, IconGripVertical, IconX } from "@tabler/icons-react";
 import { Fragment, type DragEvent, useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -116,12 +116,12 @@ export function DraggableChips<T>({
         }
         rightSection={
           onDelete ? (
-            <ActionIcon
+            <HintedActionIcon
+              label={`Remove ${label}`}
               size={16}
               radius="xl"
               variant="subtle"
               color="gray"
-              aria-label={`Remove ${label}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onDelete(item, index);
@@ -131,7 +131,7 @@ export function DraggableChips<T>({
               draggable={false}
             >
               <IconX size={10} />
-            </ActionIcon>
+            </HintedActionIcon>
           ) : undefined
         }
         draggable={draggable}
