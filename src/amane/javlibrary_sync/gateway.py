@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import html
 import json
+import re
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote
 
@@ -62,19 +64,45 @@ _STOP_BY_REASON: dict[FailureReason, StopReason] = {
 }
 
 
+_PRE_BODY = re.compile(r"<pre[^>]*>(.*?)</pre>", re.IGNORECASE | re.DOTALL)
+
+
+def write_error_code(body: str) -> float | None:
+    """写接口应答里的 ``ERROR`` 值 (按站点脚本 ``ERROR > 0`` 的口径转成数: 数字或数字字符串); 不是这种应答时 None.
+
+    写请求经过盾服务 (浏览器) 发出, JSON 接口的应答可能被渲染成 ``<html>…<pre>{"ERROR":1}</pre>…</html>``: 先剥掉 ``<pre>`` 外壳."""
+    text = body.strip()
+    if not text.startswith("{"):
+        match = _PRE_BODY.search(text)
+        if match is None:
+            return None
+        text = html.unescape(match.group(1)).strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    code = data.get("ERROR") if isinstance(data, dict) else None
+    if isinstance(code, bool):
+        return None
+    if isinstance(code, int | float):
+        return float(code)
+    if isinstance(code, str):
+        try:
+            return float(code.strip())
+        except ValueError:
+            return None
+    return None
+
+
 def write_succeeded(status: int, body: str) -> bool:
-    """写接口应答算不算业务成功: 2xx、正文不是登录页, 且是站点脚本认的成功应答 —— JSON 对象里 ``ERROR`` 大于 0
+    """写接口应答算不算业务成功: 2xx、正文不是登录页, 且是站点脚本认的成功应答 —— ``ERROR`` 大于 0
     (影片页脚本 ``videocensored.min.js`` 据此把按钮切成「已…」; ``ERROR`` 为 -2 或别的值时它弹错误提示).
     拦截页在更下层的 ``post_form_via_solver`` 已判掉. 重复添加、参数错误各返回什么还没对真实账号核对过.
     """
     if not (200 <= status < 300) or 'type="password"' in body:
         return False
-    try:
-        data = json.loads(body)
-    except ValueError:
-        return False
-    code = data.get("ERROR") if isinstance(data, dict) else None
-    return isinstance(code, int) and not isinstance(code, bool) and code > 0
+    code = write_error_code(body)
+    return code is not None and code > 0
 
 
 class SyncGateway(Protocol):
@@ -154,4 +182,8 @@ class HttpGateway:
             # 写接口应答成了登录页: 登录态已失效.
             raise self._login_lost()
         if not write_succeeded(result.status, result.body):
+            code = write_error_code(result.body) if 200 <= result.status < 300 else None
+            if code is not None:
+                # 站点收到了请求、按业务拒绝 (脚本里 ERROR 为 -2 等): 不是 HTTP 失败.
+                raise ItemFailed(f"site_error_{int(code)}")
             raise ItemFailed(f"http_{result.status}")
