@@ -41,6 +41,14 @@ class SeriesWorkRow:
 
 
 @dataclass(frozen=True)
+class LibraryCover:
+    """片库里与清单作品同号的影片: 用它的封面代替下载."""
+
+    metadata_id: int
+    cover_url: str | None
+
+
+@dataclass(frozen=True)
 class SeriesCatalogSummary:
     catalog: SeriesCatalog
     series: list[SeriesRef]
@@ -431,6 +439,28 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 for w, s in found
             ]
         return SeriesCatalogDetail(catalog=catalog, series=series, works=works)
+
+    async def library_covers_by_number(self, numbers: Sequence[str]) -> dict[str, LibraryCover]:
+        """片库里已有这些番号 (大小写不敏感) 的影片及其封面; 键为大写番号. 同号有多个条目时取第一个有封面的, 都没有就取第一个."""
+        out: dict[str, LibraryCover] = {}
+        unique = list(dict.fromkeys(numbers))
+        async with self._session() as session:
+            for start in range(0, len(unique), 400):
+                chunk = unique[start : start + 400]
+                stmt = (
+                    select(Metadata.id, Metadata.number, Metadata.thumb_urls, Metadata.poster_urls)
+                    .where(col(Metadata.number).collate("NOCASE").in_(chunk))
+                    .order_by(col(Metadata.id))
+                )
+                for metadata_id, number, thumbs, posters in (await session.exec(stmt)).all():
+                    if metadata_id is None:
+                        continue
+                    url = next(iter(thumbs or posters or []), None)
+                    key = number.upper()
+                    kept = out.get(key)
+                    if kept is None or (kept.cover_url is None and url is not None):
+                        out[key] = LibraryCover(metadata_id=metadata_id, cover_url=url)
+        return out
 
     async def get_series_link_error(self, series_id: int) -> str | None:
         """本地系列最近一次解析失败的原因; 已有清单或没试过返回 None."""

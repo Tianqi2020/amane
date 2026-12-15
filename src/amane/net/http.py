@@ -101,6 +101,10 @@ _LOG_DOWNLOAD_BYTES = 5 * 1024**2
 
 _REPLACE_ATTEMPTS = 3
 
+FAILURE_SIZE_CAP = "size_cap"
+"""``download(failure_out=...)`` 的取值: 正文超过 ``max_bytes``."""
+FAILURE_PERMANENT = "permanent"
+"""``download(failure_out=...)`` 的取值: 重试也不会好的请求错误 (TLS 校验失败、重定向超限、出站策略拒绝)."""
 _MAX_RESUMES = 3
 """单次下载断流后用 ``Range`` 续传的次数上限; 超过即失败, 不无限重连."""
 
@@ -680,7 +684,9 @@ class WebClient:
                 data = None
                 json = None
 
-        raise RequestError(url, RequestFailure(kind=FailureKind.CURL, message=f"重定向超过 {egress.max_redirects} 跳"))
+        raise RequestError(
+            url, RequestFailure(kind=FailureKind.CURL, message=f"重定向超过 {egress.max_redirects} 跳", permanent=True)
+        )
 
     async def _send(
         self,
@@ -799,7 +805,9 @@ class WebClient:
                         "tls certificate verification failed", host=host, url=url, error=str(e), setting=_TLS_SETTING
                     )
                     failure = RequestFailure(
-                        kind=FailureKind.CURL, message=f"TLS 证书校验失败 (可信的站点可加入 {_TLS_SETTING}): {e}"
+                        kind=FailureKind.CURL,
+                        message=f"TLS 证书校验失败 (可信的站点可加入 {_TLS_SETTING}): {e}",
+                        permanent=True,
                     )
                 else:
                     failure = RequestFailure(kind=FailureKind.CURL, message=f"curl error: {e}")
@@ -1139,6 +1147,7 @@ class WebClient:
         max_bytes: int | None = None,
         reject_final_url: Callable[[str], bool] | None = None,
         status_out: list[int] | None = None,
+        failure_out: list[str] | None = None,
         info_out: list[RemoteInfo] | None = None,
     ) -> bool:
         """单连接流式下载: 整段一次 GET, 边收边写临时文件, 完成并校验后原子改名到 ``dest``. 失败返回 False.
@@ -1154,6 +1163,8 @@ class WebClient:
         调用方据此识别上游改派的占位图, 无需另发 HEAD.
         ``status_out`` 给定时, 失败于 HTTP 错误状态 (404 等) 就把状态码追加进去, 调用方据此区分「上游确实没有」与
         连接 / 超时之类的瞬时失败.
+        ``failure_out`` 给定时, 失败于「超过 ``max_bytes``」追加 ``FAILURE_SIZE_CAP``, 失败于重试也不会好的请求错误
+        (TLS 证书校验失败、重定向超限、出站策略拒绝) 追加 ``FAILURE_PERMANENT``; 其余失败不追加.
 
         ``info_out`` 给定时, 下载成功后把最终应答的 ``RemoteInfo`` (长度 / ETag / Last-Modified / 终址) 追加进去.
 
@@ -1173,6 +1184,7 @@ class WebClient:
                     max_bytes=max_bytes,
                     reject_final_url=reject_final_url,
                     status_out=status_out,
+                    failure_out=failure_out,
                     info_out=info_out,
                 )
             if result is None:
@@ -1207,6 +1219,7 @@ class WebClient:
         max_bytes: int | None,
         reject_final_url: Callable[[str], bool] | None,
         status_out: list[int] | None = None,
+        failure_out: list[str] | None = None,
         info_out: list[RemoteInfo] | None = None,
     ) -> _StreamResult | None:
         written = 0
@@ -1248,6 +1261,8 @@ class WebClient:
                 )
                 if status_out is not None and e.failure is not None and e.failure.status is not None:
                     status_out.append(e.failure.status)
+                if failure_out is not None and e.failure is not None and e.failure.permanent:
+                    failure_out.append(FAILURE_PERMANENT)
                 return None
 
             interrupted: CurlError | None = None
@@ -1288,6 +1303,8 @@ class WebClient:
                                 written += len(chunk)
                                 if max_bytes is not None and written > max_bytes:
                                     logger.error("download exceeds size cap", url=url, bytes=written, cap=max_bytes)
+                                    if failure_out is not None:
+                                        failure_out.append(FAILURE_SIZE_CAP)
                                     return None
                                 try:
                                     await f.write(chunk)

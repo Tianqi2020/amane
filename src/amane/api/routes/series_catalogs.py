@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from ...db.models import SeriesWorkStatus, TaskStatus, TaskType
-from ...db.repos import SeriesCatalogDetail, SeriesCatalogSummary
+from ...db.repos import LibraryCover, SeriesCatalogDetail, SeriesCatalogSummary
 from ...handlers import SeriesRefreshPayload
 from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ..deps import RepoDep, RuntimeDep
@@ -98,7 +98,13 @@ def _image_fields_batch(images: SeriesCatalogImageCache, numbers: list[str]) -> 
     return {number: _image_fields(images, number) for number in numbers}
 
 
-def _detail_response(detail: SeriesCatalogDetail, image_fields: dict[str, _ImageFields]) -> SeriesCatalogDetailResponse:
+def _no_images() -> _ImageFields:
+    return _ImageFields(image_status="pending", cover_local=None, still_urls=[])
+
+
+def _detail_response(
+    detail: SeriesCatalogDetail, image_fields: dict[str, _ImageFields], library: dict[str, LibraryCover]
+) -> SeriesCatalogDetailResponse:
     catalog = detail.catalog
     assert catalog.id is not None
     regular = [row for row in detail.works if not row.limited]
@@ -124,7 +130,9 @@ def _detail_response(detail: SeriesCatalogDetail, image_fields: dict[str, _Image
                 title=row.work.title,
                 release=row.work.release,
                 cover_url=row.work.cover_url,
-                **image_fields[row.work.number],
+                metadata_id=owned.metadata_id if (owned := library.get(row.work.number.upper())) else None,
+                library_cover_url=owned.cover_url if owned else None,
+                **(image_fields.get(row.work.number) or _no_images()),
                 actors=row.work.actors,
                 status=row.status,
                 is_new=row.work.is_new,
@@ -161,14 +169,13 @@ async def get_series_catalog_by_series(series_id: int, repo: RepoDep, images: Im
     if catalog_id is None:
         return SeriesGapsResponse(catalog=None, unresolved_reason=await repo.get_series_link_error(series_id))
     detail = await repo.get_series_catalog_detail(catalog_id)
-    fields = (
-        await asyncio.to_thread(_image_fields_batch, images, [row.work.number for row in detail.works])
-        if detail is not None
-        else {}
-    )
-    return SeriesGapsResponse(
-        catalog=_detail_response(detail, fields) if detail is not None else None, unresolved_reason=None
-    )
+    if detail is None:
+        return SeriesGapsResponse(catalog=None, unresolved_reason=None)
+    library = await repo.library_covers_by_number([row.work.number for row in detail.works])
+    # 片库里已有的作品用影片封面, 不读它们的缓存 info.json.
+    cached_numbers = [row.work.number for row in detail.works if row.work.number.upper() not in library]
+    fields = await asyncio.to_thread(_image_fields_batch, images, cached_numbers)
+    return SeriesGapsResponse(catalog=_detail_response(detail, fields, library), unresolved_reason=None)
 
 
 @router.post("/seen")

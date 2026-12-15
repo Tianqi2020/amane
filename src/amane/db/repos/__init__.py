@@ -36,6 +36,7 @@ from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
 from .schedules import SchedulesRepoMixin
 from .series_catalogs import (
+    LibraryCover,
     SeriesAlert,
     SeriesCatalogDetail,
     SeriesCatalogsRepoMixin,
@@ -84,6 +85,7 @@ __all__ = [
     "JavlibrarySyncRepoMixin",
     "LedgerEntry",
     "LibrariesRepoMixin",
+    "LibraryCover",
     "LibrarySyncView",
     "MediaRepoMixin",
     "MetadataRepoMixin",
