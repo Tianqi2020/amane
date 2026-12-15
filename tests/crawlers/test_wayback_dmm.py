@@ -104,7 +104,8 @@ class TestParse:
         meta = parse_archived_dmm(_page(), DIGITAL)
         assert meta is not None
         assert meta.thumb_urls[-1] == "https://pics.dmm.co.jp/digital/video/tst00123/tst00123pl.jpg"
-        assert meta.poster_urls[-1] == "https://pics.dmm.co.jp/digital/video/tst00123/tst00123ps.jpg"
+        # pics 的 ps 是 147x200 小预览图, 不当海报候选
+        assert meta.poster_urls == ["https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/tst00123/tst00123ps.jpg"]
         assert meta.extrafanart == [
             "https://pics.dmm.co.jp/digital/video/tst00123/tst00123jp-1.jpg",
             "https://pics.dmm.co.jp/digital/video/tst00123/tst00123jp-2.jpg",
