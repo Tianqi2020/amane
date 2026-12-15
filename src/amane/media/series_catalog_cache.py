@@ -9,9 +9,11 @@
 - 占位图的判据与片库图片相同 (``media/placeholders.py``): 重定向终址标记、已知哈希与用户确认的占位哈希、
   已下架状态码, 以及实测校准过的主机上低于类别下限的小图;
 - 每部作品 (封面加剧照) 不超过 ``MAX_WORK_BYTES``, 封面优先;
-- 结果与作品信息写进该作品目录的 ``info.json``. 所有封面候选都下不到真图时记 ``not_found``, 页面显示「未找到图片」.
+- 结果与作品信息写进该作品目录的 ``info.json``. 所有封面候选都是「上游确实没有」(占位图、非图片、404 等 4xx) 时记 ``not_found``,
+  页面显示「未找到图片」; 只要有候选遇到临时失败 (连接错误、超时、5xx、429 等) 而没拿到封面, 记 ``failed``, 隔 ``FAILED_RETRY_AFTER`` 再试;
+- 封面拿到后剧照遇到临时失败, 已下到的照常保留, ``info.json`` 记 ``stills_incomplete``, 同样隔 ``FAILED_RETRY_AFTER`` 再补.
 
-已有 ``info.json`` 的作品不再下载; ``not_found`` 与下载失败的隔 ``RETRY_AFTER`` 再试. 图片只按作品番号存, 与片库的
+已有 ``info.json`` 的作品不再下载; ``not_found`` 隔 ``RETRY_AFTER``、``failed`` 与剧照不全的隔 ``FAILED_RETRY_AFTER`` 再试. 图片只按作品番号存, 与片库的
 ``resources`` (``Resource`` 表, 由清理任务按影片引用回收) 无关, 清掉整个目录只是下次刷新时重下 (已下架的可能下不回来).
 """
 
@@ -46,10 +48,12 @@ SERIES_CATALOG_DIRNAME = "series-catalog"
 MAX_WORK_BYTES = 5 * 1024 * 1024
 """每部作品封面加剧照的总字节上限 (用户 2026-12 定「每部片大约不超过 5 MB, 含剧照」)."""
 RETRY_AFTER = timedelta(days=7)
-"""``not_found`` 与下载失败的作品隔多久再试."""
+"""``not_found`` 的作品隔多久再试."""
+FAILED_RETRY_AFTER = timedelta(hours=1)
+"""``failed`` (临时失败没拿到封面) 与剧照没下全的作品隔多久再试."""
 INFO_NAME = "info.json"
 
-ImageStatus = Literal["cached", "not_found", "pending"]
+ImageStatus = Literal["cached", "not_found", "failed", "pending"]
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
 _FILE_NAME = re.compile(r"(cover|still-\d{2})\.(jpg|png|webp|gif)")
@@ -59,9 +63,14 @@ _SIZES = SizePolicy()
 
 
 def work_dir_name(number: str) -> str:
-    """作品目录名: 番号里文件名不能用的字符换成 ``_``; 以点开头的 (含 ``..``) 前面加 ``_``, 不会指到目录外."""
-    name = _SAFE_NAME.sub("_", number)
-    return f"_{name}" if not name or name.startswith(".") else name
+    """作品目录名: 番号里文件名不能用的字符换成 ``_``; 以点开头的 (含 ``..``) 前面加 ``_``, 不会指到目录外;
+    Windows 会去掉结尾的点, 同样去掉. 清洗后与原番号不同的, 后面加原番号的 sha1 前 8 位, 免得不同番号清洗后撞名."""
+    name = _SAFE_NAME.sub("_", number).rstrip(".")
+    if not name or name.startswith("."):
+        name = f"_{name}"
+    if name != number:
+        name = f"{name}-{hashlib.sha1(number.encode('utf-8'), usedforsecurity=False).hexdigest()[:8]}"
+    return name
 
 
 def is_cache_file_name(name: str) -> bool:
@@ -73,13 +82,29 @@ def is_cache_file_name(name: str) -> bool:
 class CachedWork:
     """一部作品的缓存结果 (``info.json``)."""
 
-    status: Literal["cached", "not_found"]
+    status: Literal["cached", "not_found", "failed"]
     cover: str | None = None
-    """封面文件名; ``not_found`` 时为 None."""
+    """封面文件名; ``not_found`` / ``failed`` 时为 None."""
     stills: tuple[str, ...] = ()
+    stills_incomplete: bool = False
+    """剧照下载中途遇到临时失败, 已下到的保留, 隔 ``FAILED_RETRY_AFTER`` 再补."""
     cover_source: str | None = None
     fetched_at: datetime | None = None
     sources_tried: tuple[str, ...] = field(default=())
+
+
+@dataclass(frozen=True)
+class _Fetch:
+    """一张图的下载结果: 成功时有 ``name``; 失败时 ``transient`` 表示临时失败 (值得稍后重试)."""
+
+    name: str | None = None
+    size: int = 0
+    transient: bool = False
+
+
+def _is_transient_status(status: int) -> bool:
+    """5xx、408、429 过一阵可能就好; 其余 4xx 是上游确实没有 (或不给)."""
+    return status >= 500 or status in (408, 429)
 
 
 def _now() -> datetime:
@@ -115,7 +140,7 @@ class SeriesCatalogImageCache:
             data = json.loads((self.work_dir(number) / INFO_NAME).read_text(encoding="utf-8"))
         except OSError, ValueError:
             return None
-        if not isinstance(data, dict) or data.get("status") not in ("cached", "not_found"):
+        if not isinstance(data, dict) or data.get("status") not in ("cached", "not_found", "failed"):
             return None
         cover = data.get("cover")
         stills = data.get("stills")
@@ -130,6 +155,7 @@ class SeriesCatalogImageCache:
             stills=tuple(s for s in stills if isinstance(s, str) and is_cache_file_name(s))
             if isinstance(stills, list)
             else (),
+            stills_incomplete=data.get("stills_incomplete") is True,
             cover_source=data.get("cover_source") if isinstance(data.get("cover_source"), str) else None,
             fetched_at=fetched_at,
         )
@@ -153,13 +179,16 @@ class SeriesCatalogImageCache:
         return path if path.is_file() else None
 
     def due(self, number: str, *, now: datetime | None = None) -> bool:
-        """这部作品要不要 (再) 下载: 没缓存过, 或上次没找到 / 没封面且已过 ``RETRY_AFTER``."""
+        """这部作品要不要 (再) 下载: 没缓存过; 或没找到已过 ``RETRY_AFTER``; 或临时失败 / 剧照不全已过 ``FAILED_RETRY_AFTER``."""
         cached = self.read(number)
         if cached is None:
             return True
-        if cached.status == "cached" and cached.cover is not None:
+        if cached.status == "cached" and cached.cover is not None and not cached.stills_incomplete:
             return False
-        return cached.fetched_at is None or (now or _now()) - cached.fetched_at >= RETRY_AFTER
+        if cached.fetched_at is None:
+            return True
+        retry = RETRY_AFTER if cached.status == "not_found" else FAILED_RETRY_AFTER
+        return (now or _now()) - cached.fetched_at >= retry
 
     async def fill(self, work: SeriesWork, *, force: bool = False) -> CachedWork | None:
         """下载一部作品的封面与剧照并写 ``info.json``; 不到时间、没有客户端时返回 None 不动."""
@@ -171,29 +200,34 @@ class SeriesCatalogImageCache:
         tried: list[str] = []
         cover: str | None = None
         cover_source: str | None = None
+        transient = False
         for url in work.covers():
             tried.append(url)
             got = await self._download(url, target, "cover", "cover", budget)
-            if got is not None:
-                cover, size = got
+            if got.name is not None:
+                cover, size = got.name, got.size
                 cover_source = url
                 budget -= size
                 break
+            transient = transient or got.transient
         stills: list[str] = []
+        stills_incomplete = False
         if cover is not None:
             for still_set in work.still_sets:
                 for url in still_set:
                     got = await self._download(url, target, f"still-{len(stills) + 1:02d}", "fanart", budget)
-                    if got is None:
+                    if got.name is None:
+                        stills_incomplete = got.transient
                         break
-                    stills.append(got[0])
-                    budget -= got[1]
-                if stills:
+                    stills.append(got.name)
+                    budget -= got.size
+                if stills or stills_incomplete:
                     break
         result = CachedWork(
-            status="cached" if cover else "not_found",
+            status="cached" if cover else ("failed" if transient else "not_found"),
             cover=cover,
             stills=tuple(stills),
+            stills_incomplete=stills_incomplete,
             cover_source=cover_source,
             fetched_at=_now(),
             sources_tried=tuple(tried),
@@ -201,36 +235,47 @@ class SeriesCatalogImageCache:
         self._write_info(target, work, result)
         self._remove_stale(target, {INFO_NAME, *(n for n in (cover, *stills) if n)})
         if cover is None:
-            logger.info("series work image not found", number=work.number, tried=len(tried))
+            logger.info("series work image not found", number=work.number, tried=len(tried), status=result.status)
         return result
 
-    async def _download(self, url: str, target: Path, stem: str, kind: str, budget: int) -> tuple[str, int] | None:
-        """下一张图, 是真图就改名成 ``{stem}.{ext}`` 并返回 (文件名, 字节数); 占位图、下不到、超预算返回 None."""
+    async def _download(self, url: str, target: Path, stem: str, kind: str, budget: int) -> _Fetch:
+        """下一张图, 是真图就改名成 ``{stem}.{ext}`` 并返回文件名与字节数; 否则 ``name`` 为 None, ``transient`` 区分
+        临时失败 (连接 / 超时 / 5xx / 429 / 写盘出错, 过一阵再试有希望) 与确定没有 (占位图、非图片、4xx、超预算)."""
         assert self._client is not None
         if budget <= 0:
-            return None
+            return _Fetch()
         tmp = target / f".{stem}.{uuid4().hex}.part"
         statuses: list[int] = []
+        rejected: list[str] = []
+
+        def reject(final_url: str) -> bool:
+            if is_placeholder_url(final_url):
+                rejected.append(final_url)
+                return True
+            return False
+
         try:
             ok = await self._client.download(
-                url, tmp, egress=_EGRESS, max_bytes=budget, reject_final_url=is_placeholder_url, status_out=statuses
+                url, tmp, egress=_EGRESS, max_bytes=budget, reject_final_url=reject, status_out=statuses
             )
             if not ok:
-                return None
+                if rejected:
+                    return _Fetch()
+                return _Fetch(transient=not statuses or any(_is_transient_status(c) for c in statuses))
             mime = detect_media_type(tmp)
             if not is_image_mime(mime):
-                return None
+                return _Fetch()
             data = tmp.read_bytes()
             if is_placeholder_sha256(hashlib.sha256(data).hexdigest(), self._confirmed()):
-                return None
+                return _Fetch()
             if _SIZES.suspect_reason(kind, len(data), None, check_floor=size_calibrated(url)) is not None:
-                return None
+                return _Fetch()
             name = f"{stem}.{_EXT.get(mime or '', 'jpg')}"
             tmp.replace(target / name)
-            return name, len(data)
+            return _Fetch(name=name, size=len(data))
         except OSError:
             logger.warning("series work image write failed", url=url, exc_info=True)
-            return None
+            return _Fetch(transient=True)
         finally:
             with suppress(OSError):
                 tmp.unlink(missing_ok=True)
@@ -247,6 +292,7 @@ class SeriesCatalogImageCache:
             "cover": result.cover,
             "cover_source": result.cover_source,
             "stills": list(result.stills),
+            "stills_incomplete": result.stills_incomplete,
             "sources_tried": list(result.sources_tried),
             "fetched_at": result.fetched_at.isoformat() if result.fetched_at else None,
         }

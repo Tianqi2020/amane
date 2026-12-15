@@ -13708,7 +13708,7 @@ export type SeriesAlertItem = {
     /**
      * Image Status
      */
-    image_status: 'cached' | 'not_found' | 'pending';
+    image_status: 'cached' | 'not_found' | 'failed' | 'pending';
     /**
      * Cover Local
      */
@@ -14187,7 +14187,7 @@ export type SeriesWorkItem = {
     /**
      * Image Status
      */
-    image_status: 'cached' | 'not_found' | 'pending';
+    image_status: 'cached' | 'not_found' | 'failed' | 'pending';
     /**
      * Cover Local
      */
