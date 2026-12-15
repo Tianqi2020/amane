@@ -83,6 +83,7 @@ class RoutineType(StrEnum):
     SEMANTIC_INDEX = "semantic_index"
     SERIES_REFRESH = "series_refresh"
     POSTER_UPSCALE = "poster_upscale"
+    ACTOR_REFRESH = "actor_refresh"  # (fork) 每月更新演员资料
 
 
 class TaskStatus(StrEnum):

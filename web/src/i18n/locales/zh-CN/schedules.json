@@ -86,6 +86,11 @@
       "windowEnd": "每次到 {{time}} 截止",
       "force": "忽略已超分标记"
     },
+    "actor_refresh": {
+      "onlyWithWorks": "只检查有作品的演员",
+      "all": "全部演员",
+      "note": "有变化才更新"
+    },
     "series_refresh": {
       "all": "全部系列",
       "series": "系列 #{{id}}",
