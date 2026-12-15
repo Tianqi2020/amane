@@ -170,14 +170,15 @@ async def _seed_filmless(repo: Repository) -> dict[str, int]:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_browse_actors_hides_filmless_by_default(repo: Repository) -> None:
+async def test_browse_actors_hides_filmless_only_when_asked(repo: Repository) -> None:
     ids = await _seed_filmless(repo)
 
-    items, total = await repo.browse_actors(ActorBrowseParams(search="Film", limit=200))
+    # 默认与上游一致 (列出全部); 前端传 include_filmless=false 才隐藏零作品演员.
+    items, total = await repo.browse_actors(ActorBrowseParams(search="Film", include_filmless=False, limit=200))
     assert {i.name for i in items} == {"FilmA"}
     assert total == 1  # 总数与列表同口径
 
-    items, total = await repo.browse_actors(ActorBrowseParams(search="Film", include_filmless=True, limit=200))
+    items, total = await repo.browse_actors(ActorBrowseParams(search="Film", limit=200))
     assert {i.name for i in items} == {"FilmA", "FilmlessF", "FilmlessM"}
     assert total == 3
     assert {i.id: i.count for i in items} == {ids["FilmA"]: 1, ids["FilmlessF"]: 0, ids["FilmlessM"]: 0}
@@ -187,7 +188,9 @@ async def test_browse_actors_hides_filmless_by_default(repo: Repository) -> None
 async def test_browse_actors_filmless_combines_with_other_filters(repo: Repository) -> None:
     await _seed_filmless(repo)
 
-    male, total = await repo.browse_actors(ActorBrowseParams(search="Film", gender=[ActorGender.MALE]))
+    male, total = await repo.browse_actors(
+        ActorBrowseParams(search="Film", gender=[ActorGender.MALE], include_filmless=False)
+    )
     assert male == [] and total == 0
     male, total = await repo.browse_actors(
         ActorBrowseParams(search="Film", gender=[ActorGender.MALE], include_filmless=True)
@@ -204,5 +207,7 @@ async def test_browse_actors_filmless_combines_with_other_filters(repo: Reposito
     rest, _ = await repo.browse_actors(ActorBrowseParams(search="Film", include_filmless=True, limit=2, offset=2))
     assert len(rest) == 1
 
-    no_image, total = await repo.browse_actors(ActorBrowseParams(search="Film", has_image=False))
+    no_image, total = await repo.browse_actors(
+        ActorBrowseParams(search="Film", has_image=False, include_filmless=False)
+    )
     assert [i.name for i in no_image] == ["FilmA"] and total == 1

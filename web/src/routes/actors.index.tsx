@@ -362,6 +362,7 @@ function ActorsIndexPage() {
               onRemove={() => applyFilterPatch({ has_image: undefined })}
             />
           )}
+          {/* (fork) 隐藏零作品演员的已选条件 */}
           {filters.include_filmless && (
             <BrowseFilterChip
               color="gray"

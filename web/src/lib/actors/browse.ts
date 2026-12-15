@@ -23,7 +23,7 @@ export const DEFAULT_ACTOR_GENDER_FILTER = ["female"] as const satisfies readonl
 export const ACTOR_FILTER_KEYS = [
   "has_person",
   "has_image",
-  "include_filmless",
+  "include_filmless", // (fork) 隐藏零作品演员的开关
   "user_tag_id",
   "user_tag_match",
   "gender",
@@ -52,7 +52,7 @@ export type ActorFilterValues = ActorUserTagFilter & {
   gender: ActorGender[];
   has_person?: ActorTriBool;
   has_image?: ActorTriBool;
-  /** 为 true 时列出没有作品的演员; 缺省不列出. */
+  /** (fork) 为 true 时列出没有作品的演员; 缺省不列出 (前端默认, 后端默认列出全部). */
   include_filmless?: boolean;
   birthday_min?: string;
   birthday_max?: string;
@@ -170,7 +170,7 @@ const optionalStrSchema = z.preprocess(coerceOptionalStr, z.string().optional())
 export const actorFilterSearchSchema = z.object({
   has_person: z.enum(["true", "false"]).optional(),
   has_image: z.enum(["true", "false"]).optional(),
-  include_filmless: z.boolean().optional().catch(undefined),
+  include_filmless: z.boolean().optional().catch(undefined), // (fork) 隐藏零作品演员
   user_tag_id: facetIdListSchema,
   user_tag_match: z.literal("any").optional().catch(undefined),
   gender: genderListSchema,
@@ -228,7 +228,7 @@ export function actorFilterValuesFromSearch(search: ActorsBrowseSearch): ActorFi
     gender: resolvedActorGenders(search),
     has_person: search.has_person,
     has_image: search.has_image,
-    include_filmless: search.include_filmless,
+    include_filmless: search.include_filmless, // (fork) 隐藏零作品演员
     user_tag_id: search.user_tag_id,
     user_tag_match: search.user_tag_match,
     birthday_min: search.birthday_min,
@@ -257,7 +257,10 @@ export function actorListQueryFromSearch(search: ActorsBrowseSearch): ActorListQ
     order: search.order,
     has_person: parseTriBool(search.has_person),
     has_image: parseTriBool(search.has_image),
-    include_filmless: search.include_filmless ? true : undefined,
+    // (fork) 隐藏零作品演员: 后端默认列出全部 (上游行为), 列表页默认传 false; 按已存查询 (saved_query_id) 浏览时不套这个过滤.
+    ...(search.saved_query_id == null
+      ? { include_filmless: search.include_filmless === true }
+      : {}),
     gender: gender.length > 0 ? gender : undefined,
     user_tag_ids: user_tag_id,
     user_tag_match,
@@ -289,7 +292,7 @@ export function mergeActorFilterPatch(
   }
   if ("has_person" in patch) next.has_person = patch.has_person;
   if ("has_image" in patch) next.has_image = patch.has_image;
-  if ("include_filmless" in patch) next.include_filmless = patch.include_filmless || undefined;
+  if ("include_filmless" in patch) next.include_filmless = patch.include_filmless || undefined; // (fork) 隐藏零作品演员
   if ("user_tag_id" in patch) next.user_tag_id = patch.user_tag_id;
   if ("user_tag_match" in patch) next.user_tag_match = patch.user_tag_match;
   if ("birthday_min" in patch) next.birthday_min = patch.birthday_min;
@@ -403,7 +406,7 @@ function actorGenderFilterIsDefault(gender: readonly ActorGender[]): boolean {
 
 function hasNonGenderActorFilters(filters: ActorFilterValues): boolean {
   if (filters.has_person != null || filters.has_image != null) return true;
-  if (filters.include_filmless) return true;
+  if (filters.include_filmless) return true; // (fork) 隐藏零作品演员
   if (filters.user_tag_id?.length) return true;
   if (filters.birthplace != null || filters.overview_translation != null) return true;
   for (const range of ACTOR_RANGE_FILTERS) {
@@ -442,7 +445,7 @@ export function rangeValue(
     key === "gender" ||
     key === "has_person" ||
     key === "has_image" ||
-    key === "include_filmless" ||
+    key === "include_filmless" || // (fork) 隐藏零作品演员
     key === "overview_translation"
   )
     return undefined;

@@ -213,3 +213,20 @@ def test_profile_carries_age_cookie_and_registers_in_censored_tail() -> None:
 
     assert HmvCrawler.profile().cookies == {"CERTIFY": "CERTIFY=18&VISIT%5FDATE="}
     assert _DEFAULT_CONTENT_ROUTES[ContentType.CENSORED][-1] is SiteName.HMV
+
+
+@pytest.mark.asyncio
+async def test_brand_name_is_not_a_performer_unless_the_item_hangs_under_that_artist_page() -> None:
+    """没有「キャスト」行时, brand.name 只有在商品地址挂在同名艺人页下才当演员; 挂在通用 Adult 艺人页下时不取演员."""
+    artist = "%E6%9C%A8%E4%B8%8B%E3%81%B2%E3%81%BE%E3%82%8A_600000000040322"
+    page = _page("item_mxgs1151.html")
+    assert artist in page
+    generic = page.replace(artist, "Adult_000000000146573")
+    crawler, _ = _crawler({MXGS_SEARCH: _page("search_mxgs1151.html"), MXGS_ITEM: generic})
+    crawler_same, _ = _crawler({MXGS_SEARCH: _page("search_mxgs1151.html"), MXGS_ITEM: page})
+
+    result = await crawler.fetch(SearchQuery(number="MXGS-1151"))
+    same = await crawler_same.fetch(SearchQuery(number="MXGS-1151"))
+
+    assert same is not None and [a.name for a in same.actors] == ["木下ひまり"]
+    assert result is not None and result.actors == [] and result.number == "MXGS-1151"

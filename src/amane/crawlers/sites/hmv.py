@@ -15,14 +15,14 @@
 
 字段: 标题、カタログNo、发售日、封面 (竖版正面, 约 140x190)、简介. 商品页没有时长、系列、标签.
 片商 / 发行商不取: ``ld+json`` 的 ``manufacturer`` 与「レーベル」都是 HMV 的发行商 (实测不同片商的片都写 ティーアイエス), 不是片商.
-出演者: 多人作品读「キャスト」行, 单人作品 ``brand.name`` 即演员名; 站内标题末尾会附上演员名, 已知演员名从标题末尾去掉.
+出演者: 多人作品读「キャスト」行, 单人作品 ``brand.name`` 即演员名 (商品要挂在同名艺人页下, 否则不取); 站内标题末尾会附上演员名, 已知演员名从标题末尾去掉.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, unquote, urljoin
 
 from parsel import Selector
 
@@ -99,6 +99,15 @@ def _plot(html: Selector) -> str | None:
     text = _PLOT_BREAK.sub("\n", "".join(block[0].xpath(".//text()").getall()))
     text = _PLOT_SOURCE.sub("", "\n".join(line.strip() for line in text.replace("\xa0", " ").splitlines()).strip())
     return re.sub(r"\n{3,}", "\n\n", text).strip() or None
+
+
+_ARTIST_PAGE = re.compile(r"/artist_([^/]+?)_\d+/")
+
+
+def _artist_page_name(product: dict[str, object]) -> str:
+    """商品地址里的艺人页名字 (``/artist_<名字>_<数字 id>/``, 去掉同名艺人的 ``(Adult)`` 后缀); 没有艺人页返回空."""
+    match = _ARTIST_PAGE.search(unquote(_text(product, "url")))
+    return _performer(match.group(1)) if match else ""
 
 
 def _performer(name: str) -> str:
@@ -183,7 +192,9 @@ class HmvCrawler(Crawler):
         if not performers:
             brand = product.get("brand")
             name = _performer(_text(brand, "name")) if isinstance(brand, dict) else ""
-            if name and name.casefold() not in _NOT_A_PERFORMER:
+            # 没有「キャスト」行时, brand.name 只有在商品挂在同名艺人页下 (商品地址 ``/artist_<名字>_<id>/item_...``) 才当演员:
+            # 挂在通用的 ``Adult`` 艺人页下、或艺人页名字对不上时, brand.name 不一定是演员 (可能是厂牌等), 宁可不取.
+            if name and name.casefold() not in _NOT_A_PERFORMER and _artist_page_name(product) == name:
                 performers = [name]
         title = _title(raw_title, performers)
         if not title:
