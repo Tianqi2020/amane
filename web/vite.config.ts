@@ -85,6 +85,9 @@ export default defineConfig({
     },
   },
   server: {
+    // 只监听 IPv4 回环: vite 默认的 "localhost" 在 Windows + 新版 Node 上可能只绑 ::1, 用 http://127.0.0.1:5173 打不开 (12-15 用户遇到).
+    // 写 127.0.0.1 后 localhost 也能打开 (浏览器对 localhost 会回落到 127.0.0.1), 仍不对局域网开放.
+    host: "127.0.0.1",
     // 代理目标跟随后端端口 (与 Justfile 的 `port` 同源). 前端代码一律用相对路径,
     // 同源是鉴权的前提: cookie 与 WS 握手都不能跨源, 见 docs/dev/android.md.
     proxy: {
