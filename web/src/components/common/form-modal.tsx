@@ -58,6 +58,8 @@ export function FormModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    // 弹窗内嵌的子表单 (如路径选择器的路径框) 的 submit 会经 React 树冒泡到这里, 只认自己的提交.
+    if (e.target !== e.currentTarget) return;
     if (!submitting && !submitDisabled) onSubmit?.();
   };
 

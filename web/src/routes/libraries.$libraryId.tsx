@@ -342,6 +342,7 @@ function LibraryDetailPage() {
         />
       </BrowsePageShell>
 
+      {/* (fork) 界面统一: 配置弹窗用 FormModal. */}
       <FormModal
         opened={editOpen}
         onClose={() => setEditOpen(false)}

@@ -154,6 +154,7 @@ function LibrariesPage() {
 
   return (
     <Stack gap="md">
+      {/* (fork) 界面统一: 标题区用 PageHeader; 弹窗用 FormModal. */}
       <PageHeader
         title={t("title")}
         actions={

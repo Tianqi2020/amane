@@ -126,8 +126,8 @@ export function ActorDetailHeader({
           <Menu shadow="md" position="bottom-start">
             <Menu.Target>
               <Button
-                variant="default"
-                color={allLocked ? "yellow" : undefined}
+                variant={allLocked ? "light" : "default"}
+                color="yellow"
                 leftSection={<IconLock size={16} />}
                 loading={locksPending}
               >

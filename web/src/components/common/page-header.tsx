@@ -40,7 +40,7 @@ export function PageHeader({ breadcrumbs, title, count, description, actions }: 
           )}
         </Stack>
         {actions && (
-          <Group gap="xs" wrap="wrap" style={{ flexShrink: 0 }}>
+          <Group gap="xs" wrap="wrap" style={{ flexShrink: 0, maxWidth: "100%" }}>
             {actions}
           </Group>
         )}

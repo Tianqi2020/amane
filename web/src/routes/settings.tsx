@@ -205,7 +205,6 @@ function SettingsPage() {
     [resolvedSchema],
   );
   const currentPage = findSettingsPage(layout, section);
-  // (fork) 「JavLibrary 同步」已搬到订阅源页; 旧链接 (`?section=javlibrary_sync`) 直接转过去.
   const navGroups = useMemo(
     () => layout.map((group) => ({ ...group, pages: group.pages.filter((page) => !page.hidden) })),
     [layout],
@@ -214,6 +213,7 @@ function SettingsPage() {
   const loading = schemaLoading || valuesLoading;
   const error = schemaError ?? valuesError;
 
+  // (fork) 「JavLibrary 同步」已搬到订阅源页; 旧链接 (`?section=javlibrary_sync`) 直接转过去.
   if (section === "javlibrary_sync") {
     return <Navigate to="/feeds/sources" search={{ panel: "javlibrary" }} replace />;
   }

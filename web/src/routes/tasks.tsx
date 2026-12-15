@@ -289,7 +289,6 @@ function TasksPage() {
   const [batchOpen, setBatchOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   // (fork) 宽屏「全部任务」视图的筛选面板, 默认收起.
-  const [filterPanelOpen, setFilterPanelOpen] = useState(false);
   const [template, setTemplate] = useState("");
   const [preview, setPreview] = useState<string[]>([]);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
@@ -548,6 +547,10 @@ function TasksPage() {
     (search.status?.length ?? 0) > 0 ||
     (search.type?.length ?? 0) > 0 ||
     search.translationFailed === true;
+  // (fork) 筛选面板开合持久化 (同片库 / 演员页); 没记录过时有生效条件就展开.
+  const storedFilterOpen = useUIStore((st) => st.browseFilterOpen.tasks);
+  const setBrowseFilterOpen = useUIStore((st) => st.setBrowseFilterOpen);
+  const filterPanelOpen = storedFilterOpen ?? hasActiveFilter;
 
   const statusChips = (
     <>
@@ -828,15 +831,15 @@ function TasksPage() {
       />
 
       {!narrow && view === "tasks" && (
-        // (fork) 与浏览页同款: 「筛选」开关 + 折叠面板 (状态 / 类型), 默认收起; 每页条数在右.
+        // (fork) 与浏览页同款: 「筛选」开关 + 折叠面板 (状态 / 类型), 没有生效条件时默认收起; 每页条数在右.
         <Stack gap={0} style={{ flexShrink: 0 }}>
           <Group justify="space-between" align="center" wrap="wrap">
             <HintedActionIcon
               label={t("feeds:filter.title")}
-              variant={filterPanelOpen || hasActiveFilter ? "filled" : "default"}
+              variant={hasActiveFilter ? "filled" : "default"}
               size={36}
               aria-expanded={filterPanelOpen}
-              onClick={() => setFilterPanelOpen((v) => !v)}
+              onClick={() => setBrowseFilterOpen("tasks", !filterPanelOpen)}
             >
               <IconFilter size={18} />
             </HintedActionIcon>

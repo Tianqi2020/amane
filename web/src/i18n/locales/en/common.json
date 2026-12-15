@@ -28,6 +28,7 @@
     "moveDown": "Move down"
   },
   "imageNotFound": "Image not found",
+  "fanartThumb": "Fanart {{index}}",
   "copyName": "{{name}} (copy)",
   "status": {
     "loading": "Loading...",

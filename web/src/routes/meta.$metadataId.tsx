@@ -516,6 +516,7 @@ function TitleDetailPage() {
   return (
     // 下沿留出的空白比其余三边大得多: 滚到底时末尾的卡片不贴视口底边, 还能再滚一截.
     <Stack gap="md" pb="calc(var(--amane-vh) * 0.1)">
+      {/* (fork) 界面统一: 动作与面包屑移到页头 (PageHeader), 原来在信息列底部. */}
       <PageHeader
         breadcrumbs={[
           <Anchor key="meta" component={Link} to="/meta" size="sm">
@@ -597,8 +598,8 @@ function TitleDetailPage() {
               <Menu.Target>
                 <Button
                   size="sm"
-                  variant="default"
-                  color={allLocked ? "yellow" : undefined}
+                  variant={allLocked ? "light" : "default"}
+                  color="yellow"
                   leftSection={<IconLock size={16} />}
                   loading={lockMutation.isPending}
                 >

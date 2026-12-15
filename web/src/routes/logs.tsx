@@ -185,6 +185,7 @@ function LogsPage() {
   return (
     <Stack gap="md" style={{ height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" }}>
       <div style={{ flexShrink: 0 }}>
+        {/* (fork) 界面统一: 标题区用 PageHeader. */}
         <PageHeader
           title={t("title")}
           actions={

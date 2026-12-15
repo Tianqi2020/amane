@@ -35,6 +35,7 @@ function NetworkCheckPage() {
 
   return (
     <Stack gap="lg">
+      {/* (fork) 界面统一: 标题区用 PageHeader, 去掉限宽. */}
       <PageHeader title={t("title")} />
 
       <BrowserBackendPanel />

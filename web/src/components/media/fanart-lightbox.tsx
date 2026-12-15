@@ -336,7 +336,8 @@ export function FanartStrip({
             key={`${url}-${i}`}
             component="button"
             type="button"
-            aria-label={`${i + 1}`}
+            // (fork) 图未加载时 alt 为空, 按钮名称用「剧照 N」.
+            aria-label={t("fanartThumb", { index: i + 1 })}
             onClick={(e) => openAt(i, e)}
             style={{
               padding: 0,
@@ -371,6 +372,7 @@ export function FanartStrip({
             ) : (
               <ProxyImage
                 src={proxyImageUrl(url) ?? url}
+                // (fork) alt 留空 (名称在按钮 aria-label), 加载中不露出 alt 文字.
                 alt=""
                 referrerPolicy="no-referrer"
                 style={size}
