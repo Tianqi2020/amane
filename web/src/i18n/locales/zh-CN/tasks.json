@@ -248,6 +248,7 @@
       "cancelledAfterFinish": "取消到达时已全部整理完, 按完成记"
     },
     "detailTruncated": "已截断",
+    "unchanged": "未变化",
     "staleFallback": "沿用旧快照",
     "staleSites": "旧数据 (本次没取到, 沿用库里旧快照)",
     "loadFailed": "详情加载失败",

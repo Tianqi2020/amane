@@ -35778,9 +35778,16 @@
             "description": "5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次."
           },
           "enabled": {
-            "type": "boolean",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Enabled",
-            "default": true
+            "description": "缺省为启用; 例外: 更新演员资料 (actor_refresh) 缺省为停用, 须显式启用"
           },
           "submission": {
             "oneOf": [
