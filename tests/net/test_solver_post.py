@@ -65,9 +65,7 @@ _OK = {"status": "ok", "solution": {"response": "OK", "status": 200}}
 async def test_post_form_payload_is_flaresolverr_request_post_without_session() -> None:
     web = _Web([_OK])
 
-    result = await _solver(web).post_form(
-        URL, data={"type": "3", "targetid": "585446"}, cookies={"session": SECRET}, timeout=30000
-    )
+    result = await _solver(web).post_form(URL, data={"type": "3", "targetid": "585446"}, timeout=30000)
 
     assert result == FormPostResult(status=200, body="OK")
     assert len(web.calls) == 1  # 没有建会话那一步
@@ -78,7 +76,7 @@ async def test_post_form_payload_is_flaresolverr_request_post_without_session() 
     assert payload["url"] == URL
     assert payload["postData"] == "type=3&targetid=585446"
     assert payload["maxTimeout"] == 30000
-    assert payload["cookies"] == [{"name": "session", "value": SECRET}]
+    assert "cookies" not in payload  # 不带 cookie 才走 solver (solver 不转发 cookie)
     assert "session" not in payload  # 不用 solver 会话
     assert payload["headers"] == {"Content-Type": "application/x-www-form-urlencoded"}
     assert kwargs["use_proxy"] is False and kwargs["max_attempts"] == 1
@@ -156,7 +154,7 @@ async def test_post_form_error_does_not_leak_cookie_values() -> None:
     web = _Web([{"status": "error", "message": "boom"}])
 
     with pytest.raises(RequestError) as raised:
-        await _solver(web).post_form(URL, data={}, cookies={"session": SECRET})
+        await _solver(web).post_form(URL, data={})
 
     assert SECRET not in str(raised.value) and SECRET not in repr(raised.value.failure)
 
@@ -191,11 +189,180 @@ async def test_pool_post_form_goes_through_the_solver_with_pool_timeout() -> Non
     assert web.calls[0][2]["json"]["maxTimeout"] == 15000
 
 
+_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:150.0) Gecko/20100101 Firefox/150.0"
+_GET_WITH_CLEARANCE = {
+    "status": "ok",
+    "solution": {
+        "response": "<html>home</html>",
+        "status": 200,
+        "userAgent": _UA,
+        "cookies": [{"name": "cf_clearance", "value": "CF-FAKE", "domain": ".javlibrary.com"}],
+    },
+}
+
+
+class _Poster:
+    """直连 POST 的替身 (curl_cffi 不出站): 记录 URL / UA / cookie / 请求体 / 请求头, 按序给应答."""
+
+    def __init__(self, results: list[tuple[int, str] | Exception] | None = None) -> None:
+        self.results = list(results or [(200, '{"ERROR":1}')])
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(
+        self,
+        url: str,
+        user_agent: str,
+        cookies: dict[str, str],
+        impersonate: str,
+        proxy: str | None,
+        timeout_s: float,
+        body: str,
+        headers: dict[str, str],
+    ) -> tuple[int, str]:
+        self.calls.append(
+            {
+                "url": url,
+                "ua": user_agent,
+                "cookies": dict(cookies),
+                "impersonate": impersonate,
+                "body": body,
+                "headers": headers,
+            }
+        )
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def _backend(web: _Web, poster: _Poster) -> SolverBackend:
+    backend = SolverBackend(
+        web_provider=lambda: web,  # type: ignore[arg-type,return-value]
+        url="http://solver.test:8191/",
+        default_timeout=20000,
+        reuse_clearance=True,
+        clearance_poster=poster,
+    )
+    backend._sessionless.add("javlibrary")  # 不测会话创建
+    return backend
+
+
+async def test_post_form_with_cookies_never_sends_them_through_the_solver() -> None:
+    web = _Web([_GET_WITH_CLEARANCE])
+    poster = _Poster()
+
+    result = await _backend(web, poster).post_form(
+        URL, data={"type": "3", "targetid": "1"}, cookies={"session": SECRET}, scope="javlibrary"
+    )
+
+    assert result == FormPostResult(200, '{"ERROR":1}')
+    assert [c[2]["json"]["cmd"] for c in web.calls] == ["request.get"]  # 只为拿 clearance 打开首页
+    assert web.calls[0][2]["json"]["url"] == "https://www.javlibrary.com/"
+    assert all(SECRET not in repr(c[2]["json"]) for c in web.calls)  # solver 请求里没有 cookie 值
+    call = poster.calls[0]
+    assert call["url"] == URL and call["body"] == "type=3&targetid=1" and call["ua"] == _UA
+    assert call["cookies"] == {
+        "cf_clearance": "CF-FAKE",
+        "session": SECRET,
+    }  # 登录 cookie 与 solver 的 clearance 一起带上
+    assert call["headers"]["X-Requested-With"] == "XMLHttpRequest"
+    assert call["headers"]["Referer"] == "https://www.javlibrary.com/"
+
+
+async def test_post_form_reuses_clearance_without_opening_the_home_page_again() -> None:
+    web = _Web([_GET_WITH_CLEARANCE])
+    poster = _Poster([(200, '{"ERROR":1}'), (200, '{"ERROR":1}')])
+    backend = _backend(web, poster)
+
+    for _ in range(2):
+        await backend.post_form(URL, data={}, cookies={"session": SECRET}, scope="javlibrary")
+
+    assert len(web.calls) == 1 and len(poster.calls) == 2
+
+
+async def test_post_form_with_cookies_refreshes_clearance_once_when_direct_post_is_blocked() -> None:
+    web = _Web([_GET_WITH_CLEARANCE, _GET_WITH_CLEARANCE])
+    poster = _Poster([(503, "unavailable"), (200, '{"ERROR":1}')])
+
+    result = await _backend(web, poster).post_form(URL, data={}, cookies={"session": SECRET}, scope="javlibrary")
+
+    assert result.status == 200 and len(poster.calls) == 2 and len(web.calls) == 2  # 作废后重新过盾一次
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_post_form_with_cookies_returns_401_403_to_the_caller_without_touching_the_clearance(status: int) -> None:
+    # 没登录 / 站点拒绝写: 是站点对这次写的答复, 交回调用方 (网关的 WRITE_REJECTED 分支), 不作废 clearance、不计入熔断.
+    web = _Web([_GET_WITH_CLEARANCE])
+    poster = _Poster([(status, "forbidden")])
+    backend = _backend(web, poster)
+
+    result = await backend.post_form(URL, data={}, cookies={"session": SECRET}, scope="javlibrary")
+
+    assert result == FormPostResult(status, "forbidden")
+    assert len(poster.calls) == 1 and len(web.calls) == 1
+    assert "javlibrary" in backend._clearances and not backend._clearance_quick_failures
+
+
+async def test_post_form_with_cookies_treats_a_challenge_page_as_an_invalid_clearance() -> None:
+    web = _Web([_GET_WITH_CLEARANCE, _GET_WITH_CLEARANCE])
+    poster = _Poster([(403, "<html><script>window._cf_chl_opt={};</script></html>"), (200, "{}")])
+
+    result = await _backend(web, poster).post_form(URL, data={}, cookies={"session": SECRET}, scope="javlibrary")
+
+    assert result.status == 200 and len(poster.calls) == 2 and len(web.calls) == 2
+
+
+async def test_post_form_with_cookies_logs_only_the_exception_type_of_an_unexpected_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logged: list[str] = []
+
+    def record(_message: str, **fields: Any) -> None:
+        logged.append(repr(fields))
+
+    monkeypatch.setattr("amane.net.browser.logger.warning", record)
+    monkeypatch.setattr("amane.net.browser.logger.debug", record)
+    web = _Web([_GET_WITH_CLEARANCE])
+    poster = _Poster([RuntimeError(f"boom {SECRET}")])
+
+    with pytest.raises(RequestError) as raised:
+        await _backend(web, poster).post_form(URL, data={}, cookies={"session": SECRET}, scope="javlibrary")
+
+    assert raised.value.failure is not None and raised.value.failure.kind is FailureKind.UNEXPECTED
+    assert logged and all(SECRET not in line and "boom" not in line for line in logged)
+    assert any("RuntimeError" in line for line in logged)
+
+
+async def test_post_form_with_cookies_fails_closed_when_no_clearance_can_be_obtained() -> None:
+    # solver 打开首页没带回 cf_clearance: 不发一个没有登录态的写请求
+    web = _Web(
+        [
+            {
+                "status": "ok",
+                "solution": {"response": "<html>home</html>", "status": 200, "userAgent": _UA, "cookies": []},
+            }
+        ]
+    )
+    poster = _Poster()
+
+    with pytest.raises(SourceError) as raised:
+        await _backend(web, poster).post_form(URL, data={}, cookies={"session": SECRET}, scope="javlibrary")
+
+    assert raised.value.reason is FailureReason.CRAWLER_UNAVAILABLE
+    assert poster.calls == [] and SECRET not in str(raised.value)
+
+
 async def test_http_client_acquires_rate_permit_and_merges_default_cookies() -> None:
-    web = _Web([_OK])
+    web = _Web([_GET_WITH_CLEARANCE])
+    pool = _pool("http://solver.test:8191", web)
+    poster = _Poster()
+    backend = pool._instance(BrowserBackendName.SOLVER)
+    assert isinstance(backend, SolverBackend)
+    backend._clearance_poster = poster
+    backend._sessionless.add("javlibrary")
     client = HttpClient(
         web,  # type: ignore[arg-type]
-        _pool("http://solver.test:8191", web),
+        pool,
         source="javlibrary",
         default_cookies={"session": SECRET},
         cookie_domains=frozenset({"javlibrary.com"}),
@@ -204,8 +371,11 @@ async def test_http_client_acquires_rate_permit_and_merges_default_cookies() -> 
     result = await client.post_form_via_solver(URL, data={"type": "3", "targetid": "1"})
 
     assert result.status == 200
-    assert web.acquired == [URL]  # 与渲染同一套限速许可 (同时计入请求预算)
-    assert web.calls[0][2]["json"]["cookies"] == [{"name": "session", "value": SECRET}]
+    assert web.acquired[0] == URL  # 与渲染同一套限速许可 (同时计入请求预算)
+    # 登录 cookie 不经 solver: 先让 solver 打开首页过盾, 再用 clearance 直连发 POST (cookie 在直连请求里).
+    assert [c[2]["json"]["cmd"] for c in web.calls] == ["request.get"]
+    assert poster.calls and poster.calls[0]["cookies"]["session"] == SECRET
+    assert "cookies" not in web.calls[0][2]["json"]
 
 
 async def test_http_client_budget_exhaustion_blocks_the_post() -> None:

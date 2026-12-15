@@ -486,6 +486,10 @@ class ActorBrowseParams(BaseModel):
     order: SortOrder = SortOrder.ASC
     has_person: bool | None = Field(default=None, description="是否已有人物标量/简介")
     has_image: bool | None = Field(default=None, description="是否已有头像 URL")
+    # (fork) 隐藏零作品演员: 后端默认保持上游行为 (列出全部), 演员列表页前端默认传 false.
+    include_filmless: bool = Field(
+        default=True, description="是否包含没有任何关联影片的演员; 为 false 时只返回至少关联一部影片的演员"
+    )
     gender: list[ActorGender] | None = Field(default=None, description="性别多选 (可重复)")
     birthday_min: str | None = Field(default=None, description="生日下界 YYYY-MM-DD")
     birthday_max: str | None = Field(default=None, description="生日上界 YYYY-MM-DD")

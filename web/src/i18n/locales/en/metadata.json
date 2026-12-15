@@ -386,6 +386,7 @@
     "empty": "No actors",
     "hasImage": "Photo",
     "filterPerson": "Person info",
+    "filterIncludeFilmless": "Show actors without films",
     "filterHasPerson": "Has info",
     "filterNoPerson": "No info",
     "filterImage": "Photo",
