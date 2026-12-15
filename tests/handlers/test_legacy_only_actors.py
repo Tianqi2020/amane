@@ -321,9 +321,11 @@ async def test_no_llm_actor_row_is_stable_across_file_import_and_plain_scrape(
 
 @pytest.mark.asyncio
 async def test_original_input_pending_policy_waits_for_review_without_model(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """原输入 (旧 NFO [甲, 乙] 对网上 [甲]): 默认转待审, 即使大模型想选网上也不问、不套兜底规则."""
+    """原输入 (旧 NFO [甲, 乙] 对网上 [甲]): 选用 ``PENDING`` 策略时转待审, 即使大模型想选网上也不问、不套兜底规则
+    (默认策略 2026-12-15 起是 ``DROP``, 此用例显式设成 ``PENDING`` 保住这条可选路径)."""
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
@@ -444,6 +446,8 @@ async def test_review_retry_applies_the_same_screen(
     from amane.handlers.review_retry import ReviewRetryService, _Sink
 
     media_id = await _media(repo, tmp_path, ["演员甲", "那々未"])
+    # 先用 PENDING 把判定行留成待审 (默认 DROP 不会留下待审行), 重试时再换成被测策略.
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
     await _handler(repo, resource_store, ActorsCrawler(["演员甲"]), None).handle(_payload(media_id))
     meta, row = await _actor_state(repo)
     assert row is not None and row.id is not None and row.status is NfoReviewStatus.PENDING
@@ -666,3 +670,71 @@ async def test_review_retry_path_does_not_count_the_legacy_nfo_snapshot_as_a_sit
     _, after_row = await _actor_state(repo)
     assert after_row is not None and after_row.status is NfoReviewStatus.PENDING and "那々未" in after_row.reason
     assert F.ACTORS not in [f for call in asked.calls for f in call]  # 筛选先于模型: 没被保护, 不问模型
+
+
+# --- 用户 2026-12-15 定: 官方名单没有的人, 只有旧 NFO 与一个非官方站列着就去掉 (默认 DROP) ---
+
+REAL_923_SITES = {
+    "dmm": ["木下ひまり"],
+    "r18dev": ["木下ひまり"],
+    "avbase": ["木下ひまり"],
+    "avwiki": ["木下ひまり"],
+    "javlibrary": ["木下ひまり"],
+    "javbus": ["那々未", "花沢ひまり"],
+}
+
+
+def test_default_policy_is_drop() -> None:
+    from amane.handlers import conflict_rules
+
+    assert conflict_rules.LEGACY_ONLY_ACTOR_POLICY is LegacyActorPolicy.DROP
+
+
+@pytest.mark.asyncio
+async def test_real_923_drops_the_name_only_javbus_and_the_legacy_nfo_list() -> None:
+    screen = await screen_legacy_actors(["那々未", "木下ひまり"], ["木下ひまり"], REAL_923_SITES, _ctx())
+    assert screen.dropped and screen.kept == ["木下ひまり"] and list(screen.unsupported) == ["那々未"]
+    assert screen.unsupported["那々未"] == ["javbus"] and screen.notes == [f"{NOTE_DROPPED}:那々未"]
+    assert "已去掉" in screen.reason and "那々未" in screen.reason
+
+
+@pytest.mark.asyncio
+async def test_two_independent_unofficial_groups_keep_the_name() -> None:
+    sites = {**REAL_923_SITES, "javdb": ["那々未"]}
+    screen = await screen_legacy_actors(["那々未", "木下ひまり"], ["木下ひまり", "那々未"], sites, _ctx())
+    assert not screen.unsupported and screen.kept == ["那々未", "木下ひまり"]
+    # 合并名单没采用、但 javbus 与 javdb 两个站点组都写过: 原始写法保护也不筛.
+    protected = await screen_legacy_actors(["那々未", "木下ひまり"], ["木下ひまり"], sites, _ctx())
+    assert not protected.unsupported
+
+
+@pytest.mark.asyncio
+async def test_bracket_old_name_is_the_same_person_not_an_extra() -> None:
+    sites = {"dmm": ["木下ひまり（花沢ひまり）"], "javbus": ["花沢ひまり"]}
+    screen = await screen_legacy_actors(["花沢ひまり"], ["木下ひまり（花沢ひまり）"], sites, _ctx())
+    assert not screen.unsupported and screen.kept == ["花沢ひまり"]
+
+
+@pytest.mark.asyncio
+async def test_adopted_name_is_kept_under_drop() -> None:
+    screen = await screen_legacy_actors(
+        ["那々未", "木下ひまり"], ["木下ひまり"], REAL_923_SITES, _ctx(), adopted=["那々未"]
+    )
+    assert not screen.unsupported and screen.kept == ["那々未", "木下ひまり"]
+
+
+@pytest.mark.asyncio
+async def test_without_an_official_list_a_single_unofficial_site_is_not_enough_either() -> None:
+    # 只有 javbus 一个站给了名单、旧 NFO 多一个人: 旧 NFO 不是独立来源, 要另一个独立站点组佐证, 没有就去掉.
+    sites = {"javbus": ["甲"]}
+    alone = await screen_legacy_actors(["甲", "乙"], ["甲"], sites, _ctx())
+    assert alone.dropped and list(alone.unsupported) == ["乙"] and alone.unsupported["乙"] == []
+    one_more = await screen_legacy_actors(["甲", "乙"], ["甲"], {**sites, "javdb": ["甲", "乙"]}, _ctx())
+    assert list(one_more.unsupported) == ["乙"]  # 旧 NFO 加一个站点组还是不够
+    backed = await screen_legacy_actors(
+        ["甲", "乙"], ["甲"], {**sites, "javdb": ["甲", "乙"], "avbase": ["甲", "乙"]}, _ctx()
+    )
+    assert not backed.unsupported
+    # 所有站都没有名单: 旧 NFO 照旧采用 (没有可比的网上名单).
+    none = await screen_legacy_actors(["甲", "乙"], [], {}, _ctx())
+    assert none.no_site_list and none.kept == ["甲", "乙"]
