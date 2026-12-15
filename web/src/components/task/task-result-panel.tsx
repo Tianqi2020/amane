@@ -94,6 +94,7 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return (
         <>
           <ActorLink actorId={result.actor_id} />
+          {result.unchanged === true && <UnchangedBadge />}
           <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
           <StaleSites sites={result.stale_sites ?? []} />
           <EmptyHint visible={!failed && outcomes.length === 0} />
@@ -2360,6 +2361,15 @@ function OutcomeGroups({
 }
 
 /** 本次没取到、库里保留旧快照并标了「旧数据」的站 (含失败后退回旧快照的). */
+function UnchangedBadge() {
+  const { t } = useTranslation("tasks");
+  return (
+    <Badge size="sm" variant="light" color="gray" w="fit-content" radius="sm">
+      {t("result.unchanged")}
+    </Badge>
+  );
+}
+
 function StaleSites({ sites }: { sites: string[] }) {
   const { t } = useTranslation("tasks");
   if (sites.length === 0) return null;
