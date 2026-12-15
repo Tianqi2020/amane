@@ -1,9 +1,8 @@
 import { Badge, Box, Button, Group, Image, Paper, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
-import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listImageReviewsOptions,
@@ -20,6 +19,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { proxyImageUrl } from "@/lib/utils";
 import { toneColor } from "@/lib/ui-colors";
+import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 20;
 const VIEWS = ["pending", "resolved"] as const;
@@ -112,9 +112,9 @@ function ReviewCard({
       <Group justify="space-between" wrap="nowrap" mb="xs">
         <Box style={{ minWidth: 0 }}>
           <Group gap="xs">
-            <Link
-              to="/meta/$metadataId"
-              params={{ metadataId: String(item.metadata_id) }}
+            <OriginLink
+              kind="meta"
+              id={item.metadata_id}
               style={{
                 color: "var(--mantine-color-anchor)",
                 fontWeight: 600,
@@ -122,7 +122,7 @@ function ReviewCard({
               }}
             >
               {item.number}
-            </Link>
+            </OriginLink>
             <Badge size="sm" color={toneColor("warning")} variant="light">
               {t(KIND_I18N_KEY[item.kind])}
             </Badge>
@@ -186,8 +186,8 @@ function ReviewCard({
 export function ImageReviews({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [view, setView] = useState<(typeof VIEWS)[number]>("pending");
-  const [page, setPage] = useState(1);
+  const [view, setView] = useUrlEnum("view", VIEWS, "pending");
+  const [page, setPage] = useUrlPage();
   const { data, isLoading } = useQuery(
     listImageReviewsOptions({
       query: {
@@ -223,7 +223,6 @@ export function ImageReviews({ film }: { film?: number }) {
           getLabel={(v) => t(`images.view.${v}`)}
           onChange={(next) => {
             setView(next);
-            setPage(1);
           }}
         />
       }

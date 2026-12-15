@@ -18,6 +18,7 @@ import { IconBellMinus, IconBellPlus, IconClockPlay, IconRefresh } from "@tabler
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
+import { useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listSchedulesOptions,
@@ -146,7 +147,7 @@ export function SeriesSubscriptionsTab() {
   const [query, setQuery] = useState("");
   const [onlySubscribed, setOnlySubscribed] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useUrlPage();
 
   const visible = useMemo(
     () =>

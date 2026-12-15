@@ -35,6 +35,8 @@ import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const seriesGapsSearchSchema = z.object({
   tab: z.enum(["overview", "subscriptions", "new"]).optional(),
+  /** (fork) 「订阅」标签页的页码 (第 1 页不写进地址). */
+  page: z.coerce.number().int().min(1).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/series-gaps")({

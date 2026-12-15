@@ -1,5 +1,4 @@
 import {
-  Anchor,
   Badge,
   Box,
   Breadcrumbs,
@@ -15,7 +14,8 @@ import { useDisclosure } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { IconCrop, IconExternalLink, IconStar } from "@tabler/icons-react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { z } from "zod";
 import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
@@ -36,6 +36,8 @@ import type { ActorField, ActorResponse } from "@/client/types.gen";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { SortMenu } from "@/components/common/sort-menu";
 import { ActorAvatarCropDialog } from "@/components/media/actor-avatar-crop-dialog";
+import { OriginCrumb } from "@/components/common/origin-crumb";
+import { originSearchParam } from "@/lib/origin";
 import { ActorDetailHeader } from "@/components/media/actor-detail-header";
 import { ActorEditDialog } from "@/components/media/actor-edit-dialog";
 import { ActorIdentityPanel } from "@/components/media/actor-identity-panel";
@@ -72,7 +74,11 @@ const NO_PHOTO_HEIGHT = 320;
 /** 主图加载失败时的占位 (对齐原 Mantine Image fallbackSrc 行为). */
 const FALLBACK_IMAGE_SRC = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
 
+// (fork) 来处: 从别的功能页点进来时的站内地址, 面包屑第一节据此指回去.
+const actorDetailSearchSchema = z.object({ from: originSearchParam });
+
 export const Route = createFileRoute("/actors/$actorId")({
+  validateSearch: actorDetailSearchSchema,
   component: ActorDetailPage,
 });
 
@@ -108,6 +114,7 @@ function EmptyValue() {
 
 function ActorDetailPage() {
   const { actorId } = Route.useParams();
+  const { from } = Route.useSearch();
   const { t } = useTranslation(["metadata", "common"]);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -367,6 +374,7 @@ function ActorDetailPage() {
       {actor ? (
         // (fork) 页头 (面包屑 / 标题 / 动作) 抽到 ActorDetailHeader.
         <ActorDetailHeader
+          from={from}
           actor={actor}
           scrapePending={scrapeMutation.isPending}
           clearPending={clearMutation.isPending}
@@ -393,9 +401,7 @@ function ActorDetailPage() {
         />
       ) : (
         <Breadcrumbs>
-          <Anchor component={Link} to="/actors" size="sm">
-            {t("actors.title")}
-          </Anchor>
+          <OriginCrumb from={from} fallbackTo="/actors" fallbackLabel={t("actors.title")} />
         </Breadcrumbs>
       )}
 

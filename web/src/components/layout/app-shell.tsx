@@ -79,7 +79,8 @@ interface NavGroup {
   items: NavItem[];
 }
 
-const NAV_GROUPS: NavGroup[] = [
+// (fork) 导出给 lib/origin.ts 取导航名称.
+export const NAV_GROUPS: NavGroup[] = [
   {
     key: "browse",
     labelKey: "nav.groups.browse",

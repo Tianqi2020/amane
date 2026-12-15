@@ -14,6 +14,7 @@ import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { ageFromBirthday } from "@/lib/format-birthday";
 import { proxyImageUrl } from "@/lib/utils";
+import { useInheritedFrom } from "@/lib/origin";
 
 interface ActorCardProps {
   item: ActorResponse;
@@ -35,6 +36,8 @@ const GENDER_CHIP = {
 
 export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
   const { t } = useTranslation("metadata");
+  // (fork) 详情页内嵌的卡片: 把详情页收到的来处原样带下去.
+  const inheritedFrom = useInheritedFrom();
   const [errored, setErrored] = useState(false);
   const imageUrl = proxyImageUrl(item.image_urls?.[0]);
   const showImage = Boolean(imageUrl) && !errored;
@@ -55,6 +58,7 @@ export const ActorCard = memo(function ActorCard({ item }: ActorCardProps) {
     <Link
       to="/actors/$actorId"
       params={{ actorId: String(item.id) }}
+      search={inheritedFrom}
       style={{ textDecoration: "none", color: "inherit", display: "block" }}
     >
       <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>

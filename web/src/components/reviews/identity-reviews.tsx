@@ -1,9 +1,9 @@
-import { Badge, Button, Checkbox, Group, Stack, Table, Text } from "@mantine/core";
+import { Badge, Button, Checkbox, Group, Stack, Table, Text, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listIdentityReviewsOptions,
@@ -29,6 +29,7 @@ import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
 import { toneColor } from "@/lib/ui-colors";
+import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "resolved"] as const satisfies readonly IdentityReviewStatus[];
@@ -67,8 +68,8 @@ function show(value: IdentityDifference["nfo"]): string {
 export function IdentityReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<IdentityReviewStatus>("pending");
-  const [page, setPage] = useState(1);
+  const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
+  const [page, setPage] = useUrlPage();
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const retry = useReviewRetry();
 
@@ -141,7 +142,6 @@ export function IdentityReviews() {
           getLabel={(s) => t(STATUS_I18N_KEY[s])}
           onChange={(next) => {
             setStatus(next);
-            setPage(1);
             setSelected(new Set());
           }}
         />
@@ -276,9 +276,9 @@ function ReviewRow({
         </Table.Td>
       )}
       <Table.Td>
-        <Link
-          to="/meta/$metadataId"
-          params={{ metadataId: String(item.metadata_id) }}
+        <OriginLink
+          kind="meta"
+          id={item.metadata_id}
           style={{
             color: "var(--mantine-color-anchor)",
             fontWeight: 600,
@@ -286,7 +286,7 @@ function ReviewRow({
           }}
         >
           {item.number}
-        </Link>
+        </OriginLink>
         {item.title != null && (
           <Text size="xs" c="dimmed" lineClamp={2}>
             {item.title}
@@ -403,37 +403,49 @@ function ReviewRow({
             <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
               {item.kind !== "duration" && (
                 <>
-                  <Button
-                    size="compact-xs"
-                    variant="light"
-                    disabled={busy}
-                    title={t("identity.actionHints.nfo")}
-                    onClick={() => onAction("nfo")}
-                  >
-                    {t("identity.actions.nfo")}
-                  </Button>
-                  <Button
-                    size="compact-xs"
-                    variant="light"
-                    disabled={busy}
-                    title={t("identity.actionHints.online")}
-                    onClick={() => onAction("online")}
-                  >
-                    {t("identity.actions.online")}
-                  </Button>
+                  <Tooltip label={t("identity.actionHints.nfo")}>
+                    <span style={{ display: "inline-flex" }}>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={busy}
+                        onClick={() => onAction("nfo")}
+                      >
+                        {t("identity.actions.nfo")}
+                      </Button>
+                    </span>
+                  </Tooltip>
+                  <Tooltip label={t("identity.actionHints.online")}>
+                    <span style={{ display: "inline-flex" }}>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={busy}
+                        onClick={() => onAction("online")}
+                      >
+                        {t("identity.actions.online")}
+                      </Button>
+                    </span>
+                  </Tooltip>
                 </>
               )}
-              <Button
-                size="compact-xs"
-                variant="light"
-                disabled={busy}
-                title={item.kind !== "duration" ? t("identity.actionHints.release") : undefined}
-                onClick={() => onAction("same")}
+              <Tooltip
+                label={t("identity.actionHints.release")}
+                disabled={item.kind === "duration"}
               >
-                {item.kind !== "duration"
-                  ? t("identity.actions.release")
-                  : t("identity.actions.same")}
-              </Button>
+                <span style={{ display: "inline-flex" }}>
+                  <Button
+                    size="compact-xs"
+                    variant="light"
+                    disabled={busy}
+                    onClick={() => onAction("same")}
+                  >
+                    {item.kind !== "duration"
+                      ? t("identity.actions.release")
+                      : t("identity.actions.same")}
+                  </Button>
+                </span>
+              </Tooltip>
               <Button
                 size="compact-xs"
                 variant="default"
@@ -466,34 +478,40 @@ function ReviewRow({
                 <RejudgeNote kind="identity" rowId={item.id} />
               )}
               {item.resolution === "confirmed" && item.kind === "nfo" && (
-                <Button
-                  size="compact-xs"
-                  variant="default"
-                  disabled={busy}
-                  title={t("identity.actionHints.rejudge")}
-                  onClick={async () => {
-                    const ok = await confirm({
-                      title: t("identity.rejudgeConfirm.title"),
-                      message: t("identity.rejudgeConfirm.message", { number: item.number }),
-                      confirmLabel: t("identity.actions.rejudge"),
-                      danger: false,
-                    });
-                    if (ok) onAction("rejudge");
-                  }}
-                >
-                  {t("identity.actions.rejudge")}
-                </Button>
+                <Tooltip label={t("identity.actionHints.rejudge")}>
+                  <span style={{ display: "inline-flex" }}>
+                    <Button
+                      size="compact-xs"
+                      variant="default"
+                      disabled={busy}
+                      onClick={async () => {
+                        const ok = await confirm({
+                          title: t("identity.rejudgeConfirm.title"),
+                          message: t("identity.rejudgeConfirm.message", { number: item.number }),
+                          confirmLabel: t("identity.actions.rejudge"),
+                          danger: false,
+                        });
+                        if (ok) onAction("rejudge");
+                      }}
+                    >
+                      {t("identity.actions.rejudge")}
+                    </Button>
+                  </span>
+                </Tooltip>
               )}
               {item.resolution === "online" && (
-                <Button
-                  size="compact-xs"
-                  variant="default"
-                  disabled={busy}
-                  title={t("identity.actionHints.undo")}
-                  onClick={() => onAction("undo")}
-                >
-                  {t("identity.actions.undo")}
-                </Button>
+                <Tooltip label={t("identity.actionHints.undo")}>
+                  <span style={{ display: "inline-flex" }}>
+                    <Button
+                      size="compact-xs"
+                      variant="default"
+                      disabled={busy}
+                      onClick={() => onAction("undo")}
+                    >
+                      {t("identity.actions.undo")}
+                    </Button>
+                  </span>
+                </Tooltip>
               )}
             </Stack>
           )

@@ -1,8 +1,7 @@
 import { Badge, Button, Group, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   adoptCostarRecordMutation,
@@ -17,6 +16,7 @@ import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
+import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 50;
 const STATUSES = ["pending", "adopted", "sourceGone", "revoked", "withdrawn"] as const;
@@ -40,8 +40,8 @@ export function useCostarPendingCount(): number {
 export function CostarReviews({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<(typeof STATUSES)[number]>("pending");
-  const [page, setPage] = useState(1);
+  const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
+  const [page, setPage] = useUrlPage();
 
   const { data, isLoading } = useQuery(
     listCostarRecordsOptions({
@@ -124,7 +124,6 @@ export function CostarReviews({ film }: { film?: number }) {
           getLabel={(s) => t(`costars.status.${s}`)}
           onChange={(next) => {
             setStatus(next);
-            setPage(1);
           }}
         />
       }
@@ -158,9 +157,9 @@ export function CostarReviews({ film }: { film?: number }) {
             {items.map((item) => (
               <Table.Tr key={item.id} id={`review-costars-${item.id}`}>
                 <Table.Td>
-                  <Link
-                    to="/meta/$metadataId"
-                    params={{ metadataId: String(item.metadata_id) }}
+                  <OriginLink
+                    kind="meta"
+                    id={item.metadata_id}
                     style={{
                       color: "var(--mantine-color-anchor)",
                       fontWeight: 600,
@@ -168,7 +167,7 @@ export function CostarReviews({ film }: { film?: number }) {
                     }}
                   >
                     {item.number}
-                  </Link>
+                  </OriginLink>
                   {item.title != null && (
                     <Text size="xs" c="dimmed" lineClamp={2}>
                       {item.title}
