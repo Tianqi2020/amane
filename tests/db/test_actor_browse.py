@@ -148,3 +148,66 @@ async def test_browse_actors_has_person_and_sort(repo: Repository) -> None:
     )
     bdays = [i.birthday for i in by_bday if i.birthday]
     assert bdays == sorted(bdays)
+
+
+async def _seed_filmless(repo: Repository) -> dict[str, int]:
+    """FilmA 有作品 (女)、FilmlessF 零作品 (女)、FilmlessM 零作品 (男): 重刮后从名单里去掉的演员仍留在库里."""
+    await repo.upsert_metadata(number="ACT-NF-1", actors=["FilmA", "FilmlessF", "FilmlessM"])
+    await repo.upsert_metadata(number="ACT-NF-1", actors=["FilmA"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    by_name = {a.name: a.id for a in actors if a.id is not None and a.name.startswith("Film")}
+    assert set(by_name) == {"FilmA", "FilmlessF", "FilmlessM"}  # 演员是一等实体, 不随名单变动被删
+    for name, gender in (
+        ("FilmA", ActorGender.FEMALE),
+        ("FilmlessF", ActorGender.FEMALE),
+        ("FilmlessM", ActorGender.MALE),
+    ):
+        actor = await repo.get_actor(by_name[name])
+        assert actor is not None
+        actor.gender = gender
+        await repo.save_actor(actor)
+    return by_name
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_browse_actors_hides_filmless_only_when_asked(repo: Repository) -> None:
+    ids = await _seed_filmless(repo)
+
+    # 默认与上游一致 (列出全部); 前端传 include_filmless=false 才隐藏零作品演员.
+    items, total = await repo.browse_actors(ActorBrowseParams(search="Film", include_filmless=False, limit=200))
+    assert {i.name for i in items} == {"FilmA"}
+    assert total == 1  # 总数与列表同口径
+
+    items, total = await repo.browse_actors(ActorBrowseParams(search="Film", limit=200))
+    assert {i.name for i in items} == {"FilmA", "FilmlessF", "FilmlessM"}
+    assert total == 3
+    assert {i.id: i.count for i in items} == {ids["FilmA"]: 1, ids["FilmlessF"]: 0, ids["FilmlessM"]: 0}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_browse_actors_filmless_combines_with_other_filters(repo: Repository) -> None:
+    await _seed_filmless(repo)
+
+    male, total = await repo.browse_actors(
+        ActorBrowseParams(search="Film", gender=[ActorGender.MALE], include_filmless=False)
+    )
+    assert male == [] and total == 0
+    male, total = await repo.browse_actors(
+        ActorBrowseParams(search="Film", gender=[ActorGender.MALE], include_filmless=True)
+    )
+    assert [i.name for i in male] == ["FilmlessM"] and total == 1
+
+    # 分页: 总数不受 limit 影响, 排序与零作品并存.
+    page, total = await repo.browse_actors(
+        ActorBrowseParams(
+            search="Film", include_filmless=True, sort_by=ActorSortField.COUNT, order=SortOrder.DESC, limit=2
+        )
+    )
+    assert total == 3 and len(page) == 2 and page[0].name == "FilmA"
+    rest, _ = await repo.browse_actors(ActorBrowseParams(search="Film", include_filmless=True, limit=2, offset=2))
+    assert len(rest) == 1
+
+    no_image, total = await repo.browse_actors(
+        ActorBrowseParams(search="Film", has_image=False, include_filmless=False)
+    )
+    assert [i.name for i in no_image] == ["FilmA"] and total == 1
