@@ -1687,6 +1687,36 @@
       "debug_capture_videos": {
         "label": "同时保存视频",
         "description": "打开后调试抓包与失败任务的抓包会一并保存视频 / 分片正文; 默认只记录类型与大小"
+      },
+      "retention_days": {
+        "label": "日志保留天数",
+        "description": "日志总量超过「这个量以内全部保留」时, 删掉早于这么多天的任务日志与旧日志"
+      },
+      "keep_below_value": {
+        "label": "这个量以内全部保留",
+        "description": "日志总量不超过这个量时一律保留, 不按天数删"
+      },
+      "keep_below_unit": {
+        "label": "单位",
+        "options": {
+          "KB": "KB",
+          "MB": "MB",
+          "GB": "GB"
+        },
+        "description": "上一项的单位"
+      },
+      "max_total_value": {
+        "label": "日志总量上限",
+        "description": "超过时从最旧的开始删, 直到不超过它 (不管天数)"
+      },
+      "max_total_unit": {
+        "label": "单位",
+        "options": {
+          "KB": "KB",
+          "MB": "MB",
+          "GB": "GB"
+        },
+        "description": "上一项的单位"
       }
     },
     "llm": {
