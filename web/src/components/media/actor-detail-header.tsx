@@ -14,6 +14,7 @@ import { OriginCrumb } from "@/components/common/origin-crumb";
 import { useTranslation } from "react-i18next";
 import type { ActorField, ActorResponse, CacheKind } from "@/client/types.gen";
 import { PageHeader } from "@/components/common/page-header";
+import { SplitButton } from "@/components/common/split-button";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
 import { LockToggle, type LockProps } from "@/components/media/field-lock";
 import { ACTOR_FIELD_LABEL_KEY, LOCKABLE_ACTOR_FIELDS } from "@/lib/actors/fields";
@@ -93,31 +94,23 @@ export function ActorDetailHeader({
       }
       actions={
         <>
-          <Menu shadow="md" position="bottom-start">
-            <Menu.Target>
-              <Button
-                variant="default"
-                leftSection={<IconRefresh size={16} />}
-                loading={scrapePending}
-              >
-                {t("browse.scrapeActor")}
-              </Button>
-            </Menu.Target>
-            <Menu.Dropdown>
-              <Menu.Item onClick={() => onScrape(["metadata", "trans"])}>
-                <Text size="sm">{t("common:actions.scrapeNormal")}</Text>
-                <Text size="xs" c="dimmed">
-                  {t("common:actions.scrapeNormalDesc")}
-                </Text>
-              </Menu.Item>
-              <Menu.Item onClick={() => onScrape([])}>
-                <Text size="sm">{t("common:actions.scrapeForce")}</Text>
-                <Text size="xs" c="dimmed">
-                  {t("common:actions.scrapeForceDesc")}
-                </Text>
-              </Menu.Item>
-            </Menu.Dropdown>
-          </Menu>
+          {/* (fork) 刮削 + 强制刮削合成分体按钮 */}
+          <SplitButton
+            size="md"
+            label={t("browse.scrapeActor")}
+            leftSection={<IconRefresh size={16} />}
+            loading={scrapePending}
+            menuLabel={t("common:actions.scrapeMore")}
+            onClick={() => onScrape(["metadata", "trans"])}
+            items={[
+              {
+                key: "force",
+                label: t("common:actions.scrapeForce"),
+                description: t("common:actions.scrapeForceDesc"),
+                onClick: () => onScrape([]),
+              },
+            ]}
+          />
           <Link
             to="/meta"
             search={metaSearchForFacet("actor", actor.id)}
