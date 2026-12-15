@@ -25,7 +25,7 @@ export interface FormModalProps {
 
 /**
  * 表单弹窗 (fork): 两档尺寸, 页脚右对齐「取消 default / 保存 filled」, md 以下全屏.
- * 确认框仍用 `lib/confirm`.
+ * 确认框仍用 `lib/confirm`. 组件自带 `<form>`, children 里不要再套 `<form>` (嵌套表单无效).
  */
 export function FormModal({
   opened,
@@ -43,7 +43,9 @@ export function FormModal({
 }: FormModalProps) {
   const { t } = useTranslation("common");
   const theme = useMantineTheme();
-  const fullScreen = useMediaQuery(`(max-width: ${theme.breakpoints.md})`) ?? false;
+  const fullScreen = useMediaQuery(`(max-width: ${theme.breakpoints.md})`, false, {
+    getInitialValueInEffect: false,
+  });
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -59,7 +61,7 @@ export function FormModal({
       fullScreen={fullScreen}
       closeOnClickOutside={!submitting}
       closeOnEscape={!submitting}
-      withCloseButton={!submitting}
+      closeButtonProps={{ disabled: submitting }}
     >
       <form onSubmit={handleSubmit}>
         <Stack gap="md">
