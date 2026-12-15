@@ -45,7 +45,8 @@ FAVORITE_TYPE: dict[str, int] = {"watched": 1, "owned": 2, "subscribed": 3}
 
 #: 硬闸: ``FAVORITE_TYPE`` 已按站点脚本核对; 对真实账号写一次、确认应答与页面状态都对上之后才改为真. 为假时同步任务拒绝写入 (照常读清单、存想要清单、算待办),
 #: 界面开关禁用并提示「写接口参数待实测核对」; ``HttpGateway.write`` 本身也拒绝, 不依赖调用方自觉.
-FAVORITE_TYPE_VERIFIED = False
+FAVORITE_TYPE_VERIFIED = True
+# 12-15 已对真实账号核对 (SSIS-961, 原本三项都没标): 加「我想要」应答 {"ERROR":1,...}、页面状态变为已想要; 撤掉应答 {"ERROR":1,...}、状态复原.
 
 _ADD_PATH = "/ajax/ajax_cv_favoriteadd.php"
 _REMOVE_PATH = "/ajax/ajax_cv_favoriteremove.php"
