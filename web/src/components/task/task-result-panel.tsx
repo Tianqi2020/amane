@@ -207,6 +207,8 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       return <SeriesRefreshCounts result={result} />;
     case "poster_upscale":
       return <PosterUpscaleCounts result={result} />;
+    case "review_rejudge":
+      return <ReviewRejudgeCounts result={result} />;
     default:
       return assertNever(result, "TaskResult");
   }
@@ -1640,6 +1642,40 @@ function TagTranslateLeftoverCounts({
         </ScrollArea.Autosize>
       )}
     </Stack>
+  );
+}
+
+function ReviewRejudgeCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "review_rejudge" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const applied = result.applied ?? {};
+  if (result.stale === true) {
+    return (
+      <Badge variant="light" color="yellow">
+        {t("result.reviewRejudge.stale")}
+      </Badge>
+    );
+  }
+  return (
+    <Group gap="xs">
+      <Badge variant="light" color="teal">
+        {t("result.reviewRejudge.auto", { value: applied.auto ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.reviewRejudge.withdraw", { value: applied.withdraw ?? 0 })}
+      </Badge>
+      <Badge variant="light" color="gray">
+        {t("result.reviewRejudge.retag", { value: applied.retag ?? 0 })}
+      </Badge>
+      {(result.skipped_changed ?? 0) > 0 && (
+        <Badge variant="light" color="yellow">
+          {t("result.reviewRejudge.skipped", { value: result.skipped_changed })}
+        </Badge>
+      )}
+    </Group>
   );
 }
 

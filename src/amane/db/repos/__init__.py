@@ -35,6 +35,7 @@ from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
+from .review_rejudge import RejudgeLogNotFound, RejudgeUndoConflict, ReviewRejudgeRepoMixin  # (fork)
 from .schedules import SchedulesRepoMixin
 from .series_catalogs import (
     LibraryCover,
@@ -103,7 +104,10 @@ __all__ = [
     "ProvenanceCounts",
     "ProvenanceRepoMixin",
     "ReadjudicateFile",
+    "RejudgeLogNotFound",  # (fork)
+    "RejudgeUndoConflict",  # (fork)
     "RepositoryMixinBase",
+    "ReviewRejudgeRepoMixin",  # (fork)
     "SchedulesRepoMixin",
     "SeriesAlert",
     "SeriesCatalogDetail",

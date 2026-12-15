@@ -32,6 +32,7 @@ import type {
   UnresolvedReleaseFilter,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -385,6 +386,13 @@ export function UnresolvedReviews() {
             >
               {t("unresolved.requeueButton")}
             </Button>
+            <RejudgeButton
+              kind="unresolved"
+              size="sm"
+              metadataIds={selected.size > 0 ? [...selected] : undefined}
+              scope={selected.size > 0 ? "selected" : "all"}
+            />
+            <RejudgeButton kind="actor_field" size="sm" label={t("rejudge.buttonActorField")} />
           </Group>
         }
         belowToolbar={
