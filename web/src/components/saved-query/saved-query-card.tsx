@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Card, Checkbox, Group, Stack, Text } from "@mantine/core";
+import { Badge, Card, Checkbox, Group, Stack, Text } from "@mantine/core";
 import { IconDownload, IconPencil, IconTrash } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import type { CSSProperties, ReactNode } from "react";
@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { SavedQueryResponse } from "@/client/types.gen";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import { SAVED_QUERY_BADGE_COLOR, SAVED_QUERY_ENTITY_LABEL_KEY } from "@/lib/saved-query/display";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 const CARD_LINK_STYLE: CSSProperties = {
   flex: 1,
@@ -99,33 +100,33 @@ export function SavedQueryCard({
           </Stack>
         </SavedQueryCardLink>
         <Group gap={2} wrap="nowrap">
-          <ActionIcon
+          <HintedActionIcon
+            label={t("common:actions.edit")}
             variant="subtle"
             color="gray"
             size="sm"
-            aria-label={t("common:actions.edit")}
             onClick={onEdit}
           >
             <IconPencil size={15} />
-          </ActionIcon>
-          <ActionIcon
+          </HintedActionIcon>
+          <HintedActionIcon
+            label={t("download")}
             variant="subtle"
             color="gray"
             size="sm"
-            aria-label={t("download")}
             onClick={onDownload}
           >
             <IconDownload size={15} />
-          </ActionIcon>
-          <ActionIcon
+          </HintedActionIcon>
+          <HintedActionIcon
+            label={t("delete")}
             variant="subtle"
             color="red"
             size="sm"
-            aria-label={t("delete")}
             onClick={onDelete}
           >
             <IconTrash size={15} />
-          </ActionIcon>
+          </HintedActionIcon>
         </Group>
       </Group>
     </Card>

@@ -1,4 +1,4 @@
-import { ActionIcon, Box, Drawer, Group, Stack } from "@mantine/core";
+import { Box, Drawer, Group, Stack } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { IconAdjustmentsHorizontal } from "@tabler/icons-react";
 import type { ReactNode } from "react";
@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { BrowseFilterClearAction } from "@/components/common/browse-filter-summary";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 export interface BrowsePageShellProps {
   /** 标题区 (可含面包屑). */
@@ -127,14 +128,14 @@ export function BrowsePageShell({
           <Group hiddenFrom="md" gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
             <Box style={{ flex: 1, minWidth: 0 }}>{title}</Box>
             {viewSwitch != null && <Box style={{ minWidth: 0 }}>{viewSwitch}</Box>}
-            <ActionIcon
+            <HintedActionIcon
+              label={t("actions.filters")}
               variant="light"
               size="lg"
-              aria-label={t("actions.filters")}
               onClick={openFilters}
             >
               <IconAdjustmentsHorizontal size={18} />
-            </ActionIcon>
+            </HintedActionIcon>
           </Group>
 
           {tabs != null && <Box style={{ minWidth: 0 }}>{tabs}</Box>}

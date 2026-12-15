@@ -1,14 +1,4 @@
-import {
-  ActionIcon,
-  Badge,
-  Button,
-  Drawer,
-  Group,
-  Modal,
-  Text,
-  TextInput,
-  Title,
-} from "@mantine/core";
+import { Badge, Button, Drawer, Group, Modal, Text, TextInput, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconFilter, IconPlus, IconRefresh, IconSearch, IconX } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -80,15 +70,15 @@ function ActiveFilterChip({ label, onClear }: { label: string; onClear: () => vo
   return (
     <Group gap={4} wrap="nowrap">
       <Badge variant="outline">{label}</Badge>
-      <ActionIcon
+      <HintedActionIcon
+        label={t("actions.clear")}
         size="sm"
         variant="subtle"
         color="gray"
         onClick={onClear}
-        aria-label={t("actions.clear")}
       >
         <IconX size={14} />
-      </ActionIcon>
+      </HintedActionIcon>
     </Group>
   );
 }
@@ -219,7 +209,7 @@ function FeedSourcesPage() {
   const createMutation = useMutation({
     ...createFeedMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.feedCreated"), color: "blue" });
+      notifications.show({ message: t("common:toast.feedCreated"), color: "teal" });
       setCreateOpen(false);
       setCreateForm(emptyFeedForm());
       invalidate();
@@ -233,7 +223,7 @@ function FeedSourcesPage() {
   const updateMutation = useMutation({
     ...updateFeedMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.feedUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.feedUpdated"), color: "teal" });
       setEditing(null);
       invalidate();
     },

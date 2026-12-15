@@ -32,7 +32,7 @@ export function PosterCropDialog({
     onSuccess: () => {
       notifications.show({
         message: t("detail.cropPoster.success"),
-        color: "blue",
+        color: "teal",
       });
       onSuccess?.();
       onClose();

@@ -41,7 +41,7 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
     ...lineageChooseSourceMutation(),
     onSuccess: (_data, vars) => {
       notifications.show({
-        color: "green",
+        color: "teal",
         message: t("choose.done", { field: vars.body?.field, site: vars.body?.site }),
       });
       // 值、来源与锁定都变了: 详情与列表一并刷新.
@@ -190,7 +190,7 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
                             ? "red"
                             : row.verdict === "demoted"
                               ? "yellow"
-                              : "green"
+                              : "teal"
                         }
                       >
                         {labels.verdict(row.verdict)}

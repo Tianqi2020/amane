@@ -212,7 +212,7 @@ function RevertTab() {
   const clear = useMutation({
     ...clearNameRevertMutation(),
     onSuccess: () => {
-      notifications.show({ color: "blue", message: t("facetNames.revert.cleared") });
+      notifications.show({ color: "teal", message: t("facetNames.revert.cleared") });
       refreshAll();
     },
     onError: (err) =>

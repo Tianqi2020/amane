@@ -202,7 +202,7 @@ export function LibraryActionButtons({
   const deleteMutation = useMutation({
     ...deleteLibraryMutation(),
     onSuccess: (data) => {
-      notifications.show({ message: t("common:toast.watchPathRemoved"), color: "blue" });
+      notifications.show({ message: t("common:toast.watchPathRemoved"), color: "teal" });
       if (data.auto_organize_disabled.length > 0) {
         notifications.show({
           message: t("deleteLibrary.autoOrganizeDisabled", {

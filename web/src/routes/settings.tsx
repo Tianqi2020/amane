@@ -125,7 +125,7 @@ function SettingsPage() {
     const id = `settings-saved-hint-${seq}`;
     notifications.show({
       id,
-      color: "blue",
+      color: "teal",
       autoClose: 20000,
       message: (
         <Stack gap={4}>
@@ -243,7 +243,7 @@ function SettingsPage() {
               {t("rebindConfirm.cancel")}
             </Button>
             <Button
-              color="orange"
+              color="yellow"
               disabled={saveMutation.isPending}
               loading={saveMutation.isPending}
               onClick={() => {

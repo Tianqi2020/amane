@@ -57,7 +57,7 @@ function SavedQueryRow({ item, onChanged }: { item: SavedQueryResponse; onChange
   const persistMutation = useMutation({
     ...batchSavedQueriesMutation(),
     onSuccess: () => {
-      notifications.show({ color: "blue", message: t("persistedToast", { ns: "savedQueries" }) });
+      notifications.show({ color: "teal", message: t("persistedToast", { ns: "savedQueries" }) });
       onChanged();
     },
     onError: (err) =>
