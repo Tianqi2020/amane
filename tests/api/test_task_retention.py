@@ -140,3 +140,101 @@ async def test_group_clear_parent_kept_for_retained_child_is_not_failed(
     assert res["skipped_pending_descendants"] == 0
     assert res["skipped_retained"] == 1
     assert await repo.get_task(parent) is not None
+
+
+# --- 补全来源库做过之后不再保留 ---
+
+
+async def _backfill(repo: Repository, status: str) -> int:
+    """造一条指定状态的 SOURCES_BACKFILL 任务: done / failed / running / queued."""
+    task = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
+    assert task.id is not None
+    if status == "done":
+        await finish_task(repo, task.id)
+    elif status == "failed":
+        await repo.fail_task(task.id, error="boom")
+    elif status == "running":
+        async with repo._session() as session:
+            await session.exec(update(Task).where(col(Task.id) == task.id).values(status=TaskStatus.RUNNING))
+            await session.commit()
+    return task.id
+
+
+async def test_batch_delete_clears_scrape_after_backfill_done_and_keeps_backfill(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    scrape = await _finished(repo, TaskType.SCRAPE)
+    actor = await _finished(repo, TaskType.ACTOR_SCRAPE)
+    other = await _finished(repo, TaskType.CLEANUP)
+    backfill = await _backfill(repo, "done")
+
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done"]})).json()
+
+    assert res["affected"] == 3
+    assert res["skipped_retained"] == 0
+    assert res["skipped_status"] == 1  # DONE 的回填记录本身留下, 算状态不可清一类
+    assert res["skipped"] == 1
+    assert res["note"] is None
+    for tid in (scrape, actor, other):
+        assert await repo.get_task(tid) is None
+    assert await repo.get_task(backfill) is not None
+
+
+@pytest.mark.parametrize("status", ["failed", "running", "queued"])
+async def test_batch_delete_keeps_scrape_while_backfill_not_done(
+    client: AsyncClient, repo: Repository, stop_worker: None, status: str
+) -> None:
+    scrape = await _finished(repo, TaskType.SCRAPE)
+    await _backfill(repo, status)
+
+    res = (await client.post("tasks/batch", json={"action": "delete", "status": ["done", "failed"]})).json()
+
+    assert res["skipped_retained"] == 1
+    assert res["note"] == RETAINED_TASK_NOTE
+    assert await repo.get_task(scrape) is not None
+
+
+async def test_group_clear_clears_scrape_after_backfill_done(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    group = await repo.create_task_group(TaskGroupKind.SCAN, "p")
+    gid = group.id or 0
+    scrape = await _finished(repo, TaskType.SCRAPE, gid)
+    actor = await _finished(repo, TaskType.ACTOR_SCRAPE, gid)
+    backfill_task = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={}, group_id=gid)
+    assert backfill_task.id is not None
+    await finish_task(repo, backfill_task.id)
+
+    res = (await client.post("task-groups/clear", json={"group_ids": [gid]})).json()
+
+    assert res["deleted_tasks"] == 2
+    assert res["skipped_retained"] == 0
+    assert res["skipped_status"] == 1  # DONE 的回填记录
+    assert res["note"] is None
+    assert await repo.get_task(scrape) is None
+    assert await repo.get_task(actor) is None
+    assert await repo.get_task(backfill_task.id) is not None
+    assert await repo.get_task_group(gid) is not None
+
+
+async def test_group_clear_keeps_scrape_while_backfill_failed(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    group = await repo.create_task_group(TaskGroupKind.SCAN, "p")
+    gid = group.id or 0
+    scrape = await _finished(repo, TaskType.SCRAPE, gid)
+    await _backfill(repo, "failed")
+
+    res = (await client.post("task-groups/clear", json={"group_ids": [gid], "include_failed": True})).json()
+
+    assert res["skipped_retained"] == 1
+    assert await repo.get_task(scrape) is not None
+
+
+async def test_explicit_delete_of_done_backfill_still_works(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    backfill = await _backfill(repo, "done")
+    res = (await client.post("tasks/batch", json={"action": "delete", "task_ids": [backfill]})).json()
+    assert res["affected"] == 1
+    assert await repo.get_task(backfill) is None

@@ -10636,7 +10636,12 @@ export const HotSettingsSchema = {
                 level: 'INFO',
                 debug_capture: false,
                 debug_capture_images: false,
-                debug_capture_videos: false
+                debug_capture_videos: false,
+                retention_days: 7,
+                keep_below_value: 1,
+                keep_below_unit: 'GB',
+                max_total_value: 30,
+                max_total_unit: 'GB'
             }
         },
         test_mode: {
@@ -14828,6 +14833,50 @@ export const LoggingConfigSchema = {
             type: 'boolean',
             title: 'Debug Capture Videos',
             default: false
+        },
+        retention_days: {
+            type: 'integer',
+            maximum: 3650,
+            minimum: 1,
+            title: 'Retention Days',
+            description: '日志保留天数: 日志总量超过「这个量以内全部保留」时, 删掉早于这么多天的任务日志与轮转出去的旧日志',
+            default: 7
+        },
+        keep_below_value: {
+            type: 'number',
+            maximum: 10737418240,
+            exclusiveMinimum: 0,
+            title: 'Keep Below Value',
+            description: '日志总量在这个量以内时全部保留, 不按天数删 (单位见下一项)',
+            default: 1
+        },
+        keep_below_unit: {
+            type: 'string',
+            enum: [
+                'KB',
+                'MB',
+                'GB'
+            ],
+            title: 'Keep Below Unit',
+            default: 'GB'
+        },
+        max_total_value: {
+            type: 'number',
+            maximum: 10737418240,
+            exclusiveMinimum: 0,
+            title: 'Max Total Value',
+            description: '日志总量的上限: 超过时从最旧的开始删, 直到不超过它 (不管天数; 单位见下一项)',
+            default: 30
+        },
+        max_total_unit: {
+            type: 'string',
+            enum: [
+                'KB',
+                'MB',
+                'GB'
+            ],
+            title: 'Max Total Unit',
+            default: 'GB'
         }
     },
     additionalProperties: false,
