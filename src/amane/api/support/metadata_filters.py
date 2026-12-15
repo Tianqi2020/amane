@@ -9,6 +9,7 @@ from typing import Annotated
 
 from fastapi import HTTPException, Query
 
+from ...db.plot_translation import PlotTranslationFilter  # (fork)
 from ...db.repo_types import MetadataMatchGroup
 from ...enums import CompletenessItem
 from ...parsing import ContentType, Mosaic, canonical_definition
@@ -44,6 +45,7 @@ class MetadataFilters:
     #: 只看「没刮到」: 排除来源本来就没有的缺项.
     missing_unscraped: bool = False
     performer_flag: PerformerFlagFilter | None = None  # (fork)
+    plot_translation: PlotTranslationFilter | None = None  # (fork)
 
     def missing_items(self, required: Sequence[CompletenessItem]) -> list[CompletenessItem]:
         """要检查「缺」的项: 显式指定的, 加上 ``missing_required`` 展开的必需项."""
@@ -77,6 +79,7 @@ class MetadataFilters:
                 self.missing,
                 self.missing_required,
                 self.performer_flag is not None,
+                self.plot_translation is not None,  # (fork)
             )
         )
 
@@ -156,6 +159,12 @@ async def parse_metadata_filters(
             description="Filter by performer flag category (newhalf / otokonoko / crossdresser / crossdress_any / unknown); OR"
         ),
     ] = None,
+    plot_translation: Annotated[
+        PlotTranslationFilter | None,
+        Query(
+            description="Filter by plot translation state: untranslated (plot still has many kana), ok (plot present, not kana-heavy), empty (no plot)"
+        ),
+    ] = None,
 ) -> MetadataFilters:
     filters = MetadataFilters(
         actor_id=actor_id,
@@ -182,6 +191,7 @@ async def parse_metadata_filters(
         performer_flag=PerformerFlagFilter(performer_flag, tuple(performer_category or ()))
         if performer_flag is not None or performer_category
         else None,
+        plot_translation=plot_translation,  # (fork)
     )
     _enforce_id_limits(filters)
     return filters

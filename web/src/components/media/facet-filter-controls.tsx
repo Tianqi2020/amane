@@ -1,5 +1,5 @@
 import { Input } from "@mantine/core";
-import { IconAlertTriangle, IconMovie, IconTags } from "@tabler/icons-react";
+import { IconAlertTriangle, IconLanguage, IconMovie, IconTags } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type {
   ContentType,
@@ -18,6 +18,7 @@ import {
   MOSAICS,
   PERFORMER_CATEGORIES,
   PERFORMER_FLAG_LEVELS,
+  PLOT_TRANSLATION_STATES,
 } from "@/lib/exhaustive-maps";
 import { facetIdsOf, type FacetFilters } from "@/lib/facets";
 import { isMetadataMatchKind } from "@/lib/media/browse";
@@ -65,7 +66,12 @@ interface FacetFilterControlsProps {
   /** 变性/伪娘类演员标记筛选 (fork). */
   performerFlag: PerformerFlagFilters;
   onPerformerFlagChange: (value: PerformerFlagFilters) => void;
+  /** 简介翻译状态筛选 (fork); null = 不限. */
+  plotTranslation: PlotTranslationState | null;
+  onPlotTranslationChange: (value: PlotTranslationState | null) => void;
 }
+
+export type PlotTranslationState = (typeof PLOT_TRANSLATION_STATES)[number];
 
 export interface PerformerFlagFilters {
   level: (typeof PERFORMER_FLAG_LEVELS)[number] | null;
@@ -151,6 +157,8 @@ export function FacetFilterControls({
   onCompletenessChange,
   performerFlag,
   onPerformerFlagChange,
+  plotTranslation,
+  onPlotTranslationChange,
 }: FacetFilterControlsProps) {
   const { t } = useTranslation("metadata");
 
@@ -235,6 +243,17 @@ export function FacetFilterControls({
             getLabel={(definition) => definition}
             value={filePhase.definition}
             onChange={(definition) => onFilePhaseChange({ ...filePhase, definition })}
+          />
+        </div>
+      </BrowseFilterSection>
+      <BrowseFilterSection label={t("search.plotSection")} icon={<IconLanguage size={16} />}>
+        <div className={classes.compactFields}>
+          <EnumFilter
+            label={t("search.plotTranslation")}
+            options={PLOT_TRANSLATION_STATES}
+            getLabel={(state) => t(`search.plotTranslations.${state}`)}
+            value={plotTranslation}
+            onChange={onPlotTranslationChange}
           />
         </div>
       </BrowseFilterSection>

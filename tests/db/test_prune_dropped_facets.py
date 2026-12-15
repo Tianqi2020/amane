@@ -31,7 +31,7 @@ async def test_rescrape_drops_the_replaced_series_entity(repo: Repository) -> No
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_tag_studio_publisher_are_pruned_but_not_actor_or_director(repo: Repository) -> None:
+async def test_tag_studio_publisher_director_are_pruned_but_not_actor(repo: Repository) -> None:
     await repo.upsert_metadata(
         "AAA-001", tags=["旧标签", "留"], directors=["旧导演"], studio="旧商", publisher="旧发", actors=["甲"]
     )
@@ -39,7 +39,7 @@ async def test_tag_studio_publisher_are_pruned_but_not_actor_or_director(repo: R
         "AAA-001", tags=["留", "新标签"], directors=["新导演"], studio="新商", publisher="新发", actors=["乙"]
     )
     assert await _names(repo, Tag) == {"留", "新标签"}
-    assert await _names(repo, Director) == {"旧导演", "新导演"}  # 导演是一等实体, 不自动删
+    assert await _names(repo, Director) == {"新导演"}  # 导演 (fork Q210) 与标签等同样顺手清
     assert await _names(repo, Studio) == {"新商"}
     assert await _names(repo, Publisher) == {"新发"}
     assert "甲" in await _names(repo, Actor)  # 演员不在顺手清理范围内
@@ -87,3 +87,16 @@ async def test_manual_edit_path_prunes_too(repo: Repository) -> None:
     assert meta.id is not None
     await repo.update_metadata(meta.id, mode=WriteMode.MANUAL, series=FULL)
     assert await _names(repo, Series) == {FULL}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_director_used_elsewhere_or_favorited_is_kept(repo: Repository) -> None:
+    await repo.upsert_metadata("AAA-001", directors=["共用", "收藏的", "孤的"])
+    await repo.upsert_metadata("AAA-002", directors=["共用"])
+    async with repo._write_session() as session:
+        director = (await session.exec(select(Director).where(col(Director.name) == "收藏的"))).one()
+        director.is_favorite = True
+        session.add(director)
+        await session.commit()
+    await repo.upsert_metadata("AAA-001", directors=["新导演"])
+    assert await _names(repo, Director) == {"共用", "收藏的", "新导演"}

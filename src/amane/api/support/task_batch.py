@@ -147,6 +147,7 @@ async def _apply_found(
         if task.status in allowed or (action == TaskBatchAction.RETRY and is_translation_retry(task))  # (fork)
     ]
     retained = 0
+    kept_translation_failed = 0  # (fork)
     if action == TaskBatchAction.DELETE and retain_scrapes:
         # 按筛选批量清除: DONE 的补全来源库任务记录本身一律留下 (它是「补全做过了」的依据, 算进 skipped_status);
         # 刮削类任务记录在补全还没成功做过时才保留 (补全要用各站结果补抓取时间), 做过后照常清. 点名删除不受影响.
@@ -156,7 +157,15 @@ async def _apply_found(
         if await repo.scrape_retention_active():
             retained = sum(1 for task in eligible if task.type in RETAINED_TASK_TYPES)
             eligible = [task for task in eligible if task.type not in RETAINED_TASK_TYPES]
-    skipped = len(found) - len(eligible) - retained
+        else:
+            # (fork) 翻译失败 (影片仍是原文) 的刮削任务: 失败只记在任务结果里, 清掉后补译入口就看不见了, 留下.
+            failed = await repo.translation_failed_task_ids(
+                task.id for task in eligible if task.type == TaskType.SCRAPE and task.id is not None
+            )
+            if failed:
+                kept_translation_failed = len(failed)
+                eligible = [task for task in eligible if task.id not in failed]
+    skipped = len(found) - len(eligible) - retained - kept_translation_failed
 
     if action == TaskBatchAction.CANCEL:
         queued_ids = [task.id for task in eligible if task.status == TaskStatus.QUEUED and task.id is not None]
@@ -193,12 +202,13 @@ async def _apply_found(
             blocked_failed = sum(1 for pending, failed in counts.values() if not pending and failed)
         return TaskBatchResponse(
             affected=deleted,
-            skipped=skipped + blocked + retained,
+            skipped=skipped + blocked + retained + kept_translation_failed,
             skipped_status=skipped,
             skipped_pending_descendants=blocked_pending,
             skipped_failed_descendants=blocked_failed,
             skipped_other_descendants=blocked - blocked_pending - blocked_failed,
             skipped_retained=retained,
+            skipped_translation_failed=kept_translation_failed,  # (fork)
             note=RETAINED_TASK_NOTE if retained else None,
             missing=missing,
         )

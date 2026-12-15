@@ -72,6 +72,13 @@
     }
   },
   "search": {
+    "plotSection": "简介",
+    "plotTranslation": "简介翻译",
+    "plotTranslations": {
+      "untranslated": "仍是日文",
+      "ok": "正常",
+      "empty": "没有简介"
+    },
     "performerFlag": "变性/伪娘类演员",
     "performerFlagLevel": "提示依据",
     "performerFlagCategory": "类别",
@@ -610,6 +617,17 @@
     "confirmClearOnly": "压缩包已不在原位置, 无法放回视频. 只清除弃置状态 (不会恢复视频文件)?",
     "badge": "弃置",
     "filter": "弃置"
+  },
+  "retranslate": {
+    "selected": "补译简介",
+    "filtered": "补译当前筛选 ({{count}})",
+    "none": "没有简介仍是日文的影片, 不需要补译",
+    "confirmTitle": "补译简介",
+    "confirmDesc": "所选 {{selected}} 部影片中有 {{count}} 部简介仍是日文, 将重新刮削并只重译没缓存的部分 (复用各站快照, 不重新联网抓取). 继续吗?",
+    "confirm": "补译",
+    "started": "已提交 {{count}} 部影片的补译任务",
+    "tooMany": "筛选范围超过 {{limit}} 部, 请缩小筛选后再补译",
+    "failed": "补译失败"
   },
   "batchDiscard": {
     "action": "批量弃置",

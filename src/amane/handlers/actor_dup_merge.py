@@ -8,7 +8,7 @@
 合并前双方的整行与被并方级联删除的关联行存进审核行 (``MergeRecord.actor_archive``), 审核页撤销时据此还原; 合并成功后被并掉的一方整行另存
 ``raw_archive`` (``merge_discarded``); 同站内容不同的快照由合并路径自己存档.
 
-只手动提交, 不挂定时. 预演 (``dry_run``) 不写库、不存档、不排任何任务.
+可手动提交; 批量刮削全部结束后也会自动排一次 (``dry_run=False``, 见 ``scheduler/post_batch_dedup.py``), 不挂定时. 预演 (``dry_run``) 不写库、不存档、不排任何任务.
 """
 
 from __future__ import annotations

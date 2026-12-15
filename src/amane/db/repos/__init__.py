@@ -34,6 +34,7 @@ from .organize_history import OrganizeHistoryRepoMixin
 from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
+from .post_batch_dedup import PostBatchDedupRepoMixin  # (fork)
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
 from .review_rejudge import RejudgeLogNotFound, RejudgeUndoConflict, ReviewRejudgeRepoMixin  # (fork)
 from .schedules import SchedulesRepoMixin
@@ -101,6 +102,7 @@ __all__ = [
     "OrphanKindScan",
     "OrphansRepoMixin",
     "PerformerFlagsRepoMixin",
+    "PostBatchDedupRepoMixin",  # (fork)
     "ProvenanceCounts",
     "ProvenanceRepoMixin",
     "ReadjudicateFile",

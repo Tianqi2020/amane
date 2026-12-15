@@ -74,6 +74,13 @@
     }
   },
   "search": {
+    "plotSection": "Synopsis",
+    "plotTranslation": "Synopsis translation",
+    "plotTranslations": {
+      "untranslated": "Still Japanese",
+      "ok": "OK",
+      "empty": "No synopsis"
+    },
     "performerFlag": "Trans / crossdressing-type performer",
     "performerFlagLevel": "Evidence",
     "performerFlagCategory": "Category",
@@ -647,6 +654,20 @@
       "disk_offline": "The drive or share holding the archives is not connected, so the discard cannot be undone for now. Reconnect and refresh."
     },
     "archivesRelocated": "The archives are recorded at an old upload staging location that differs from the current setting, so the discard cannot be undone for now. Move the files back or change the setting back, then retry."
+  },
+  "retranslate": {
+    "selected": "Re-translate synopsis",
+    "filtered_one": "Re-translate filtered ({{count}})",
+    "filtered_other": "Re-translate filtered ({{count}})",
+    "none": "No film has a synopsis that is still Japanese; nothing to re-translate",
+    "confirmTitle": "Re-translate synopsis",
+    "confirmDesc_one": "Among {{selected}} films, {{count}} film has a synopsis that is still Japanese. They will be re-scraped, re-translating only what is not cached (site snapshots are reused, nothing is fetched again). Continue?",
+    "confirmDesc_other": "Among {{selected}} films, {{count}} films have a synopsis that is still Japanese. They will be re-scraped, re-translating only what is not cached (site snapshots are reused, nothing is fetched again). Continue?",
+    "confirm": "Re-translate",
+    "started_one": "Submitted re-translate tasks for {{count}} film",
+    "started_other": "Submitted re-translate tasks for {{count}} films",
+    "tooMany": "The filter matches more than {{limit}} films; narrow it down before re-translating",
+    "failed": "Re-translate failed"
   },
   "batchDiscard": {
     "action": "Discard selected",

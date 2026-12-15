@@ -890,7 +890,7 @@ class ActorCorrection(SQLModel, table=True):
 
 
 class Director(SQLModel, table=True):
-    """无影片关联时不自动删除 (孤儿清理只删没收藏的; 见 ``db/repos/orphans.py``)."""
+    """导演. 重刮换名后没有影片关联的旧导演会被自动清掉 (没收藏的; ``DROPPED_FACET_KINDS``, 见 ``db/repos/orphans.py``); 其余无关联的留着, 由维护接口清理."""
 
     __tablename__ = "directors"  # type: ignore[assignment]
 

@@ -52,6 +52,7 @@ from ..plugins.manager import PluginManager
 from ..release import ReleaseChecker
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
+from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
 from ..scheduler.service import WatcherService
 from ..scheduler.worker import REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
@@ -407,6 +408,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         log_dir=cold.log_dir,
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
+        on_groups_settled=PostBatchDedup(
+            repo, lambda: config.hot
+        ).on_groups,  # (fork) 批量刮削后自动查重 (启动时的 worker 也要挂)
     )
     repo.set_group_notifier(worker.notify_groups)
     resume_pending = False

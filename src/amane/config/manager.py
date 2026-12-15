@@ -2284,6 +2284,15 @@ class FacetDedupConfig(SettingsModel):
         default_factory=_default_llm_auto_merge_kinds,
         description="大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管",
     )
+    auto_after_batch: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "一批刮削 (批量提交、重新刮削、扫描后刮削; 做完的刮削 / 刷新任务不少于 5 条, 且没有别的刮削在跑) 全部做完后, "
+            "自动跑一次导演与演员的重名查重和演员站点 id 核对; 只自动合并强证据 (比对键相同、站点 id 多处一致), "
+            "不调大模型, 打码还原与相近写法一律进审核页; 不核对演员艺名 (要核对请手动提交演员查重); "
+            "自动合并后会照常排 NFO 同步 (受「合并后同步 NFO」管, 会改 NFO 文件里的名字)"
+        ),
+    )
 
 
 class VideoInfoConfig(SettingsModel):
