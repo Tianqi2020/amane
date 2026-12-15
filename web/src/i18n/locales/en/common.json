@@ -11,7 +11,7 @@
     "discard": "Discard",
     "retry": "Retry",
     "close": "Close",
-    "filters": "Filters and search",
+    "filters": "Filters",
     "confirm": "Confirm",
     "browse": "Browse",
     "saving": "Saving...",
@@ -27,6 +27,7 @@
     "moveUp": "Move up",
     "moveDown": "Move down"
   },
+  "imageNotFound": "Image not found",
   "copyName": "{{name}} (copy)",
   "status": {
     "loading": "Loading...",
@@ -244,5 +245,14 @@
       "title": "Missing optional package: {{package}}",
       "body": "The settings use a browser backend that needs {{package}}, but it is not installed (a plain `uv sync` removes the browser extra). Fix: {{fix}}. Challenge solving will fail until then."
     }
+  },
+  "dictField": {
+    "select": "Select...",
+    "noEntries": "No entries",
+    "newKey": "New key..."
+  },
+  "emptyState": {
+    "filtered": "No results match the current filters",
+    "clearFilters": "Clear filters"
   }
 }

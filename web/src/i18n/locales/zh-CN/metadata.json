@@ -82,7 +82,7 @@
       "name_only": "只同名"
     },
     "placeholder": "搜索番号、标题…",
-    "advanced": "高级搜索",
+    "advanced": "筛选",
     "appliedFilters": "已选条件",
     "clearFilters": "清空筛选",
     "keyword": "关键词",
@@ -376,6 +376,7 @@
     "empty": "暂无演员",
     "hasImage": "头像",
     "filterPerson": "人物信息",
+    "filterIncludeFilmless": "显示没有作品的演员",
     "filterHasPerson": "有信息",
     "filterNoPerson": "无信息",
     "filterImage": "头像",

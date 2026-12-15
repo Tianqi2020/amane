@@ -1,17 +1,15 @@
 import {
-  ActionIcon,
   Alert,
   Anchor,
   Badge,
   Button,
+  Center,
   Group,
   Loader,
   Paper,
-  SegmentedControl,
   SimpleGrid,
   Stack,
   Text,
-  Title,
   Tooltip,
 } from "@mantine/core";
 import { IconAlertCircle, IconFolders, IconRefresh, IconTrash } from "@tabler/icons-react";
@@ -24,6 +22,10 @@ import {
   getDataUsageQueryKey,
 } from "@/client/@tanstack/react-query.gen";
 import type { DataClearResult } from "@/client/types.gen";
+import { EmptyState } from "@/components/common/empty-state";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { PageHeader } from "@/components/common/page-header";
 import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
 import { OutputsCard } from "@/components/data-usage/outputs-card";
 import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
@@ -41,13 +43,16 @@ import {
   type UsageGroup,
   type UsageView,
 } from "@/lib/data-usage";
+import { toneColor } from "@/lib/ui-colors";
 import { formatFileSize } from "@/lib/utils";
 
+const VIEWS = ["location", "type"] as const satisfies readonly UsageView[];
+
 const RESULT_COLOR = {
-  cleared: "green",
-  partial: "yellow",
-  failed: "red",
-  nothing: "gray",
+  cleared: toneColor("success"),
+  partial: toneColor("warning"),
+  failed: toneColor("danger"),
+  nothing: toneColor("neutral"),
 } as const satisfies Record<DataClearResult["status"], string>;
 
 /** 数据管理: 总览 + 按位置 / 按类型的分组表 + 勾选清除. 媒体库在 NAS 上, 默认不扫, 点按钮才统计. */
@@ -129,52 +134,49 @@ export function DataUsagePanel() {
   }
 
   return (
-    <Stack gap="lg" maw={1280} mx="auto" w="100%">
-      <Group justify="space-between" align="flex-start" wrap="nowrap">
-        <Stack gap={4}>
-          <Title order={2}>{t("title")}</Title>
-          <Text size="sm" c="dimmed">
-            {t("subtitle")}
-          </Text>
-        </Stack>
-        <Group gap="xs" wrap="nowrap">
-          {withLibraries ? null : (
-            <Tooltip label={t("librariesHint")} multiline maw={320}>
-              <Button
-                variant="light"
-                leftSection={<IconFolders size={16} />}
-                onClick={() => setWithLibraries(true)}
-              >
-                {t("includeLibraries")}
-              </Button>
-            </Tooltip>
-          )}
-          <Tooltip label={t("refresh")}>
-            <ActionIcon
+    <Stack gap="lg" w="100%">
+      <PageHeader
+        title={t("title")}
+        description={t("subtitle")}
+        actions={
+          <>
+            {withLibraries ? null : (
+              <Tooltip label={t("librariesHint")} multiline maw={320}>
+                <Button
+                  size="sm"
+                  variant="default"
+                  leftSection={<IconFolders size={16} />}
+                  onClick={() => setWithLibraries(true)}
+                >
+                  {t("includeLibraries")}
+                </Button>
+              </Tooltip>
+            )}
+            <HintedActionIcon
+              label={t("refresh")}
               variant="default"
-              size="lg"
-              aria-label={t("refresh")}
+              size={36}
               loading={refreshing}
               onClick={refresh}
             >
               <IconRefresh size={18} />
-            </ActionIcon>
-          </Tooltip>
-        </Group>
-      </Group>
+            </HintedActionIcon>
+          </>
+        }
+      />
 
       <PlaceholderReviewCard />
       <OutputsCard />
 
       {error ? (
-        <Alert icon={<IconAlertCircle size={18} />} color="red" variant="light">
+        <Alert icon={<IconAlertCircle size={18} />} color={toneColor("danger")} variant="light">
           {extractErrorMessage(error, t("loadError"))}
         </Alert>
       ) : null}
 
       {results ? (
         <Alert
-          color="blue"
+          color={toneColor("progress")}
           variant="light"
           withCloseButton
           closeButtonLabel={t("result.dismiss")}
@@ -205,7 +207,7 @@ export function DataUsagePanel() {
                     </Text>
                   ) : null}
                   {result.error ? (
-                    <Text size="xs" c="red">
+                    <Text size="xs" c={toneColor("danger")}>
                       {result.error}
                     </Text>
                   ) : null}
@@ -218,9 +220,9 @@ export function DataUsagePanel() {
 
       {data == null ? (
         error ? null : (
-          <Group justify="center" py="xl">
+          <Center py="xl">
             <Loader size="sm" />
-          </Group>
+          </Center>
         )
       ) : (
         <>
@@ -243,7 +245,7 @@ export function DataUsagePanel() {
                       : t("overview.free", { size: formatFileSize(where.free_bytes) })}
                   </Text>
                   {where.error ? (
-                    <Text size="xs" c="red">
+                    <Text size="xs" c={toneColor("danger")}>
                       {t("overview.scanError")}: {where.error}
                     </Text>
                   ) : null}
@@ -264,7 +266,7 @@ export function DataUsagePanel() {
           {runningTasks > 0 ? (
             <Alert
               icon={<IconAlertCircle size={18} />}
-              color="yellow"
+              color={toneColor("warning")}
               variant="light"
               title={t("busy.title", { value: runningTasks })}
             >
@@ -275,18 +277,15 @@ export function DataUsagePanel() {
             </Alert>
           ) : null}
 
-          <SegmentedControl
-            w="fit-content"
+          <EnumToggle
+            options={VIEWS}
             value={view}
-            onChange={(next) => setView(next === "type" ? "type" : "location")}
-            data={[
-              { value: "location", label: t("view.byLocation") },
-              { value: "type", label: t("view.byType") },
-            ]}
+            getLabel={(v) => (v === "type" ? t("view.byType") : t("view.byLocation"))}
+            onChange={setView}
           />
 
           {items.length === 0 ? (
-            <Text c="dimmed">{t("empty")}</Text>
+            <EmptyState message={t("empty")} />
           ) : (
             <UsageTable
               groups={groups}
@@ -305,7 +304,7 @@ export function DataUsagePanel() {
             style={{ position: "sticky", bottom: 0, zIndex: 5 }}
             data-testid="selection-bar"
           >
-            <Group justify="space-between">
+            <Group justify="space-between" wrap="wrap" gap="xs">
               <Text size="sm">
                 {chosen.length === 0
                   ? t("selection.empty")
@@ -315,7 +314,8 @@ export function DataUsagePanel() {
                     })}
               </Text>
               <Button
-                color="red"
+                color={toneColor("danger")}
+                size="sm"
                 leftSection={<IconTrash size={16} />}
                 disabled={chosen.length === 0}
                 onClick={() => setConfirming(true)}

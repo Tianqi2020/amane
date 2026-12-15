@@ -52,7 +52,7 @@ async def create_schedule(req: ScheduleCreateRequest, repo: RepoDep) -> Schedule
         cron_local=True,
         task_type=task_type,
         payload=payload,
-        enabled=req.enabled,
+        enabled=req.enabled if req.enabled is not None else task_type is not RoutineType.ACTOR_REFRESH,  # (fork)
         next_run=next_run,
     )
     logger.info("schedule created", schedule_id=schedule.id, name=req.name, cron=req.cron, task_type=task_type)

@@ -17,7 +17,7 @@ import {
   listLibrariesQueryKey,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
-import { submitTask } from "@/client/sdk.gen";
+import { listMedia, submitTask } from "@/client/sdk.gen";
 import type { LibraryResponse } from "@/client/types.gen";
 import { BroomIcon } from "@/components/common/broom-icon";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
@@ -26,6 +26,7 @@ import { LegacyCleanupDialog } from "@/components/library/legacy-cleanup-dialog"
 import { ImageTrashPanel } from "@/components/library/image-trash-panel";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { notificationColor } from "@/lib/ui-colors";
 
 interface LibraryActionButtonsProps {
   library: LibraryResponse;
@@ -33,23 +34,16 @@ interface LibraryActionButtonsProps {
   onCopyConfig?: () => void;
   /** 删除成功后的额外动作 (详情页离开). 列表页不传. */
   onDeleted?: () => void;
+  /** (fork) 不渲染扫描菜单 (窄屏由页面在标题区单独放 `LibraryScanMenu`). */
+  hideScan?: boolean;
 }
 
-/** 列表卡片与详情表体顶栏共用. */
-export function LibraryActionButtons({
-  library,
-  onConfigure,
-  onCopyConfig,
-  onDeleted,
-}: LibraryActionButtonsProps) {
+/**
+ * 库级扫描菜单 (扫描新文件 / 刮削待处理文件 / 清理失效记录 / 补读视频信息).
+ * (fork) 从 `LibraryActionButtons` 拆出, 窄屏作为页面主动作放在标题区, 不进筛选抽屉.
+ */
+export function LibraryScanMenu({ library }: { library: LibraryResponse }) {
   const { t } = useTranslation(["library", "common"]);
-  const queryClient = useQueryClient();
-  const [cleanupOpen, setCleanupOpen] = useState(false);
-  const [imageTrashOpen, setImageTrashOpen] = useState(false);
-  const [legacyOpen, setLegacyOpen] = useState(false);
-
-  const invalidate = () =>
-    void queryClient.invalidateQueries({ queryKey: listLibrariesQueryKey() });
 
   const scanMutation = useMutation({
     ...submitTaskMutation(),
@@ -60,6 +54,136 @@ export function LibraryActionButtons({
         color: "red",
       }),
   });
+  // (fork) 空 scan = 不扫描: 只按库内状态给待处理文件派刮削
+  const scrapePendingMutation = useMutation({
+    mutationFn: async () => {
+      await submitTask({
+        body: { type: "refresh", library_id: library.id, scan: [], scrape: ["pending"] },
+        throwOnError: true,
+      });
+    },
+    onSuccess: () =>
+      notifications.show({
+        message: t("common:toast.scrapeStarted"),
+        color: notificationColor("submitted"),
+      }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: notificationColor("error"),
+      }),
+  });
+  /** (fork) 只刮库里还没刮的文件: REFRESH 不扫描 (scan 空集), 不重新遍历磁盘. 点之前确认并写明待刮件数. */
+  async function handleScrapePending() {
+    // 待处理件数: 取一条看 total (GET); 取不到时确认框不写数字.
+    let pending: number | null = null;
+    try {
+      const { data } = await listMedia({
+        query: { library_id: library.id, status: "pending", limit: 1 },
+        throwOnError: true,
+      });
+      pending = data.total;
+    } catch {
+      pending = null;
+    }
+    if (pending === 0) {
+      notifications.show({ message: t("scan.pendingNone"), color: notificationColor("info") });
+      return;
+    }
+    const ok = await confirm({
+      title: t("scan.modes.pending.label"),
+      message:
+        pending == null
+          ? t("scan.pendingConfirmNoCount", { name: library.name })
+          : t("scan.pendingConfirm", { name: library.name, num: pending }),
+      confirmLabel: t("scan.modes.pending.label"),
+      danger: false,
+    });
+    if (!ok) return;
+    scrapePendingMutation.mutate();
+  }
+
+  return (
+    <Menu shadow="md" position="bottom-end">
+      <Menu.Target>
+        <HintedActionIcon
+          variant="light"
+          loading={scanMutation.isPending || scrapePendingMutation.isPending}
+          label={t("scan.menuLabel")}
+        >
+          <IconScan size={16} />
+        </HintedActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown maw="calc(100vw - 2rem)">
+        <Menu.Item
+          onClick={() =>
+            scanMutation.mutate({
+              body: {
+                type: "refresh",
+                library_id: library.id,
+                scan: ["add"],
+                scrape: ["pending"],
+              },
+            })
+          }
+        >
+          <Text size="sm">{t("scan.modes.add.label")}</Text>
+          <Text size="xs" c="dimmed">
+            {t("scan.modes.add.desc")}
+          </Text>
+        </Menu.Item>
+        <Menu.Item onClick={() => void handleScrapePending()}>
+          <Text size="sm">{t("scan.modes.pending.label")}</Text>
+          <Text size="xs" c="dimmed">
+            {t("scan.modes.pending.desc")}
+          </Text>
+        </Menu.Item>
+        <Menu.Item
+          onClick={() =>
+            scanMutation.mutate({
+              body: { type: "refresh", library_id: library.id, scan: ["remove"] },
+            })
+          }
+        >
+          <Text size="sm">{t("scan.modes.remove.label")}</Text>
+          <Text size="xs" c="dimmed">
+            {t("scan.modes.remove.desc")}
+          </Text>
+        </Menu.Item>
+        <Menu.Item
+          onClick={() =>
+            scanMutation.mutate({
+              body: { type: "video_info_backfill", library_id: library.id },
+            })
+          }
+        >
+          <Text size="sm">{t("scan.modes.probe.label")}</Text>
+          <Text size="xs" c="dimmed">
+            {t("scan.modes.probe.desc")}
+          </Text>
+        </Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
+  );
+}
+
+/** 列表卡片与详情表体顶栏共用. */
+export function LibraryActionButtons({
+  library,
+  onConfigure,
+  onCopyConfig,
+  onDeleted,
+  hideScan = false,
+}: LibraryActionButtonsProps) {
+  const { t } = useTranslation(["library", "common"]);
+  const queryClient = useQueryClient();
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [imageTrashOpen, setImageTrashOpen] = useState(false);
+  const [legacyOpen, setLegacyOpen] = useState(false);
+
+  const invalidate = () =>
+    void queryClient.invalidateQueries({ queryKey: listLibrariesQueryKey() });
+
   const organizeMutation = useMutation({
     mutationFn: async () => {
       await submitTask({
@@ -117,60 +241,7 @@ export function LibraryActionButtons({
 
   return (
     <Group gap={4} wrap="nowrap">
-      <Menu shadow="md" position="bottom-end">
-        <Menu.Target>
-          <HintedActionIcon
-            variant="light"
-            loading={scanMutation.isPending}
-            label={t("scan.menuLabel")}
-          >
-            <IconScan size={16} />
-          </HintedActionIcon>
-        </Menu.Target>
-        <Menu.Dropdown>
-          <Menu.Item
-            onClick={() =>
-              scanMutation.mutate({
-                body: {
-                  type: "refresh",
-                  library_id: library.id,
-                  scan: ["add"],
-                  scrape: ["pending"],
-                },
-              })
-            }
-          >
-            <Text size="sm">{t("scan.modes.add.label")}</Text>
-            <Text size="xs" c="dimmed">
-              {t("scan.modes.add.desc")}
-            </Text>
-          </Menu.Item>
-          <Menu.Item
-            onClick={() =>
-              scanMutation.mutate({
-                body: { type: "refresh", library_id: library.id, scan: ["remove"] },
-              })
-            }
-          >
-            <Text size="sm">{t("scan.modes.remove.label")}</Text>
-            <Text size="xs" c="dimmed">
-              {t("scan.modes.remove.desc")}
-            </Text>
-          </Menu.Item>
-          <Menu.Item
-            onClick={() =>
-              scanMutation.mutate({
-                body: { type: "video_info_backfill", library_id: library.id },
-              })
-            }
-          >
-            <Text size="sm">{t("scan.modes.probe.label")}</Text>
-            <Text size="xs" c="dimmed">
-              {t("scan.modes.probe.desc")}
-            </Text>
-          </Menu.Item>
-        </Menu.Dropdown>
-      </Menu>
+      {!hideScan && <LibraryScanMenu library={library} />}
       <HintedActionIcon
         variant="light"
         loading={organizeMutation.isPending}

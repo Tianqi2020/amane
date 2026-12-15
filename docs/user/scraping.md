@@ -132,6 +132,7 @@
 | mousouzoku | mousouzoku-av.com | 有码 | | 妄想族 / エマニエル / AVS collector's 三集团; 按番号前缀路由 |
 | aurora | aurora-pro.com | 有码 | | オーロラプロジェクト・アネックス; 按番号前缀路由; 自动完成年龄确认, 同一时刻只处理一个请求 |
 | giga | giga-web.jp | 有码 | | 单一制作商; 自动完成年龄确认, 同一时刻只处理一个请求 |
+| hmv | hmv.co.jp | 有码 | | 影碟零售站, 覆盖低 (很多片搜不到), 排在有码路由最后作兜底, 默认「按需抓取」(前面的来源缺字段才请求); 提供标题、简介、发售日、竖版封面与出演者, 不提供时长、系列、标签、制作商 (站内「レーベル」是发行商); 自动带年龄确认 cookie; 番号去掉短横线检索并核对商品页的カタログNo; 出演者只作旁证 |
 | kin8 | kin8tengoku.com | | | 单一制作商, 番号形如 `KIN8-1234`, 类型为欧美 |
 | fc2club | fc2club.top | | | 跳转镜像, 访问不稳定 |
 | wayback_dmm | web.archive.org | 有码 | | 兜底来源「存档：DMM」: 网页存档里的 DMM 旧详情页, 见下方说明 |
@@ -168,7 +169,7 @@ giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap 
 
 | 类型 | 默认路由 |
 |------|----------|
-| 有码 | official → faleno → dahlia → deeps → gloryquest → nagae → waap → mousouzoku → aurora → giga → prestige → dmm → mgstage → r18dev → javlibrary → javbus → javdb |
+| 有码 | official → faleno → dahlia → deeps → gloryquest → nagae → waap → mousouzoku → aurora → giga → prestige → dmm → mgstage → r18dev → javlibrary → javbus → javdb → hmv |
 | 无码 | 1pondo → caribbeancom → 10musume → pacopacomama → muramura → h4610 → c0930 → h0930 → heyzo → javdb → javbus → avsox → freejavbt |
 | FC2 | fc2 → fc2ppvdb → javdb → freejavbt → airav |
 | 国产 | iqqtv → javdb → airav → freejavbt |
@@ -274,6 +275,15 @@ giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap 
 | 范围 | 影片 | 影片与演员可以单独或同时选择, 各自按数量上限计数 |
 
 重新刮削按更新时间从旧到新选取条目, 以低优先级提交普通刮削任务 (使用缓存), 不会抢占用户手动提交的任务. 影片按已记录的类型选择路由. 演员范围包括已经刮削过的演员, 这一点与 [自动刮削](#actor-scraping) 不同. 定时任务的设置方法见 [任务与定时任务](tasks.md).
+
+### 更新演员资料 {#actor-refresh}
+
+「定时任务」里的「更新演员资料」(建议每月一次, 如每月 1 日 03:00) 为演员逐个重新检查各站, 只在信息源有变化时才更新. 新建后默认停用 (后端与界面都是), 在列表里打开开关才会运行.
+
+- 范围: 默认只检查库里有作品的演员, 关闭「只检查有作品的演员」则检查全部演员. 同一演员已有排队或运行中的演员刮削时不再另排. 限速、熔断与站点开关沿用演员刮削的设置.
+- 比对: 各站结果与库里该站的快照比较 (忽略抓取时间, 空白与全半角写法差异; 别名与作品列表不看顺序). 内容相同的站快照原样不动; 所有站都没变时不写演员、不翻译简介、不推送到媒体服务器. 有变化的站才更新, 并按当前设置重新计算字段.
+- 下架: 某站这次查不到 (下架、404、被拦或超时) 时保留库里最后一次取到的快照, 字段、头像与简介不清空; 有其他站发生变化而写库时, 该站的快照会标为旧数据.
+- 已锁定的字段与手工修改照旧不被覆盖.
 
 ## 字段锁定 {#locks}
 

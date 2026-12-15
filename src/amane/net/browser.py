@@ -80,6 +80,8 @@ _CLEARANCE_BREAKER_LIMIT = 3
 _CLEARANCE_BREAKER_COOLDOWN_S = 600.0
 # 这些状态码说明 clearance 失效 (被拦); 其余非 200 (404 等) 与挑战无关, 只是这个 URL 不能直连取到, 不作废.
 _CLEARANCE_INVALID_STATUSES = frozenset({403, 503})
+# (fork) 带 cookie 的直连 POST (JavLibrary 状态同步): 只有 503 算 clearance 失效, 403 / 401 交回调用方.
+_POST_CLEARANCE_INVALID_STATUS = 503
 # 直连复用遇 429: 无 Retry-After 时等这么久 (秒), 最长不超过上限; 之后经限速器重试一次.
 _CLEARANCE_429_DEFAULT_WAIT_S = 5.0
 _CLEARANCE_429_MAX_WAIT_S = 30.0
@@ -213,6 +215,34 @@ async def _curl_clearance_fetch(
         return resp.status_code, resp.text, resp.headers.get("Retry-After")
 
 
+# (fork) JavLibrary 状态同步: 带登录 cookie 的 POST 复用 solver 的 clearance 直连发送 (solver 不转发 cookie).
+async def _curl_clearance_post(
+    url: str,
+    user_agent: str,
+    cookies: Mapping[str, str],
+    impersonate: str,
+    proxy: str | None,
+    timeout_s: float,
+    body: str,
+    headers: Mapping[str, str],
+) -> tuple[int, str]:
+    """用 solver 过盾得到的 UA / cookie 直连发表单 POST; 返回 (状态码, 正文)."""
+    from curl_cffi.requests import AsyncSession
+
+    async with AsyncSession() as session:
+        resp = await session.post(
+            url,
+            headers={"User-Agent": user_agent, **headers},
+            data=body,
+            cookies=dict(cookies),
+            impersonate=impersonate,  # type: ignore[arg-type]
+            proxy=proxy,
+            timeout=timeout_s,
+            allow_redirects=False,
+        )
+        return resp.status_code, resp.text
+
+
 class _Clearance:
     __slots__ = ("cookies", "reused", "user_agent")
 
@@ -283,6 +313,7 @@ class BrowserClient(Protocol):
         cookies: Mapping[str, str] | None = None,
         timeout: float | None = None,
         proxy: str | None = None,
+        scope: str | None = None,  # (fork) JavLibrary 状态同步: 直连 POST 复用 clearance 的站点范围
     ) -> FormPostResult: ...
 
 
@@ -420,6 +451,7 @@ class BrowserPool:
         cookies: Mapping[str, str] | None = None,
         timeout: float | None = None,
         proxy: str | None = None,
+        scope: str | None = None,  # (fork) JavLibrary 状态同步: 直连 POST 复用 clearance 的站点范围
     ) -> FormPostResult:
         """经 solver 提交表单 (站点前有 Cloudflare 时直连 POST 会 403); 只有 solver 支持 POST, 本地浏览器后端不提供.
 
@@ -437,7 +469,12 @@ class BrowserPool:
         if not isinstance(backend, SolverBackend):
             raise SourceError(FailureReason.CRAWLER_UNAVAILABLE, url=url, detail="solver backend unavailable")
         return await backend.post_form(
-            url, data=data, cookies=cookies, timeout=timeout if timeout is not None else self._timeout_ms, proxy=proxy
+            url,
+            data=data,
+            cookies=cookies,
+            timeout=timeout if timeout is not None else self._timeout_ms,
+            proxy=proxy,
+            scope=scope,  # (fork) JavLibrary 状态同步
         )
 
     def _ordered(self, chain: tuple[BrowserBackendName, ...], scope: str) -> tuple[BrowserBackendName, ...]:
@@ -866,11 +903,14 @@ class SolverBackend:
             Awaitable[tuple[int, str] | tuple[int, str, str | None]],
         ]
         | None = None,
+        clearance_poster: Callable[..., Awaitable[tuple[int, str]]]
+        | None = None,  # (fork) 直连 POST 的发送函数 (测试替身)
         acquire: Callable[[str], Awaitable[None]] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._monotonic = monotonic
+        self._clearance_poster = clearance_poster or _curl_clearance_post  # (fork) JavLibrary 状态同步
         self._acquire = acquire
         self._sleep = sleep
         self._reuse_clearance = reuse_clearance
@@ -985,13 +1025,97 @@ class SolverBackend:
         cookies: Mapping[str, str] | None = None,
         timeout: float | None = None,
         proxy: str | None = None,
+        scope: str | None = None,  # (fork) JavLibrary 状态同步: 直连 POST 复用 clearance 的站点范围
     ) -> FormPostResult:
-        """``request.post``: 表单 (``application/x-www-form-urlencoded``) 经 solver 发往站点, 不用会话.
+        """表单 (``application/x-www-form-urlencoded``) 发往站点, 返回站点自己的状态与正文 (含 4xx / 5xx, 由调用方按业务判定).
 
-        返回站点自己的状态与正文 (含 4xx / 5xx, 由调用方按业务判定); solver 出错 (连不上 / 业务状态非 ok / 缺 solution) 抛 ``RequestError``.
-        cookie 值是凭据: 只放进请求体, 日志与异常里不出现.
+        **带 cookie (登录态) 时不走 solver**: 12-15 实测, solver 的 ``request.get`` / ``request.post`` 都不转发请求里的 ``cookies``
+        (带不带 domain / 放不放 Cookie 头都一样), 经它发出的写请求是未登录状态, 站点回 ``ERROR: -1``. 读页面能带上登录态,
+        是因为 ``get_page`` 先走「复用 solver 的 cf_clearance 直连」(cookie 放在直连请求里). 因此带 cookie 的 POST 同样复用
+        clearance 直连: 没有 clearance 先让 solver 打开站点首页拿一个; 直连被拦 (403 / 503 / 挑战页) 就作废 clearance, 重新拿一次.
+        拿不到 clearance (复用被关 / 熔断 / solver 过不了盾) 抛 ``CRAWLER_UNAVAILABLE``, 不会发一个没有登录态的写请求.
+        不带 cookie 时用 solver 的 ``request.post`` (不用会话). 服务端下发的 Set-Cookie 与读路径一致, 不回写会话.
+        solver 出错 (连不上 / 业务状态非 ok / 缺 solution) 抛 ``RequestError``. cookie 值是凭据: 只放进请求, 日志与异常里不出现.
         """
         effective = timeout if timeout is not None else self._default_timeout
+        if cookies:
+            return await self._post_form_direct(
+                url, data, cookies, effective, proxy, scope or urlsplit(url).hostname or url
+            )
+        return await self._post_form_via_solver(url, data, effective, proxy)
+
+    async def _post_form_direct(
+        self,
+        url: str,
+        data: Mapping[str, str],
+        cookies: Mapping[str, str],
+        timeout_ms: float,
+        proxy: str | None,
+        scope: str,
+    ) -> FormPostResult:
+        parts = urlsplit(url)
+        host = parts.hostname
+        origin = f"{parts.scheme}://{parts.netloc}"
+        body = urlencode(dict(data))
+        headers = {
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "X-Requested-With": "XMLHttpRequest",
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Origin": origin,
+            "Referer": f"{origin}/",
+        }
+        timeout_s = min(timeout_ms / 1000, _CLEARANCE_TIMEOUT_CAP_S)
+        for attempt in range(2):
+            clearance = (
+                self._clearances.get(scope) if self._reuse_clearance and not self._reuse_disabled(scope) else None
+            )
+            if clearance is None and self._reuse_clearance and not self._reuse_disabled(scope):
+                # 没有可复用的 clearance: 让 solver 打开站点首页过盾 (顺带记下 cf_clearance / UA), 登录 cookie 不经 solver.
+                await self.get_page(f"{origin}/", scope=scope, timeout=timeout_ms, proxy=proxy)
+                clearance = self._clearances.get(scope)
+            impersonate = clearance_impersonate(clearance.user_agent) if clearance is not None else None
+            if clearance is None or impersonate is None or not host:
+                break
+            merged = {c["name"]: c["value"] for c in filter_clearance_cookies(clearance.cookies, host)}
+            # solver 过盾得到的 cf_clearance / __cf_bm 绑定它的 UA 与出口, 调用方导入的同名 cookie 不得覆盖.
+            for name, value in cookies.items():
+                merged.setdefault(name, value)
+            if self._acquire is not None and attempt > 0:
+                await self._acquire(url)
+            try:
+                status, text = await self._clearance_poster(
+                    url, clearance.user_agent, merged, impersonate, proxy or self._reuse_proxy, timeout_s, body, headers
+                )
+            except Exception as exc:
+                # 请求带着登录 cookie: 异常文字可能含请求细节, 日志只记异常类型名.
+                self._drop_clearance(
+                    scope,
+                    clearance,
+                    type(exc).__name__,
+                    expected=isinstance(exc, CurlError | OSError | TimeoutError),
+                )
+                raise RequestError(
+                    url,
+                    RequestFailure(kind=FailureKind.UNEXPECTED, message=f"direct POST failed: {type(exc).__name__}"),
+                ) from None
+            block = classify_block(text) if text else None
+            # 写请求只把挑战页 / 503 当 clearance 失效; 401 / 403 (没登录、被站点拒绝) 是站点对这次写的答复, 交回调用方
+            # (网关的 WRITE_REJECTED 分支), 不作废 clearance、不计入熔断.
+            if status == _POST_CLEARANCE_INVALID_STATUS or block in _FAILOVER_BLOCKS:
+                self._drop_clearance(scope, clearance, f"POST status {status}" + (f", {block}" if block else ""))
+                continue
+            clearance.reused = True
+            return FormPostResult(status=status, body=text)
+        raise SourceError(
+            FailureReason.CRAWLER_UNAVAILABLE,
+            url=url,
+            detail="login cookies cannot be sent through the solver, and no Cloudflare clearance could be reused for a direct POST",
+        )
+
+    async def _post_form_via_solver(
+        self, url: str, data: Mapping[str, str], effective: float, proxy: str | None
+    ) -> FormPostResult:
+        """``request.post``: 不用会话, 不带 cookie."""
         payload: dict[str, Any] = {
             "cmd": "request.post",
             "url": url,
@@ -1002,8 +1126,6 @@ class SolverBackend:
         }
         if proxy:
             payload["proxy"] = solver_proxy(proxy)
-        if cookies:
-            payload["cookies"] = [{"name": name, "value": value} for name, value in cookies.items()]
         async with self._semaphore:
             result = await self._post(payload, timeout_s=effective / 1000 + _SOLVER_HTTP_SLACK_S)
         if not _solver_ok(result):

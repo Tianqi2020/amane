@@ -992,6 +992,28 @@ export const ActorPushSubmissionSchema = {
     title: 'ActorPushSubmission'
 } as const;
 
+export const ActorRefreshSubmissionSchema = {
+    properties: {
+        only_with_works: {
+            type: 'boolean',
+            title: 'Only With Works',
+            description: '只检查库里有作品的演员; 关闭则检查全部演员',
+            default: true
+        },
+        type: {
+            type: 'string',
+            const: 'actor_refresh',
+            title: 'Type'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'ActorRefreshSubmission'
+} as const;
+
 export const ActorResponseSchema = {
     properties: {
         id: {
@@ -1303,6 +1325,11 @@ export const ActorScrapeResultSchema = {
             type: 'array',
             title: 'Stale Fallback Sites'
         },
+        unchanged: {
+            type: 'boolean',
+            title: 'Unchanged',
+            default: false
+        },
         image_count: {
             type: 'integer',
             title: 'Image Count'
@@ -1313,6 +1340,17 @@ export const ActorScrapeResultSchema = {
             },
             type: 'array',
             title: 'Outcomes'
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
         }
     },
     type: 'object',
@@ -9299,7 +9337,8 @@ export const HotSettingsSchema = {
                         'r18dev',
                         'javlibrary',
                         'javbus',
-                        'javdb'
+                        'javdb',
+                        'hmv'
                     ],
                     chinese: [
                         'iqqtv',
@@ -9873,6 +9912,25 @@ export const HotSettingsSchema = {
                         official_routes: {},
                         on_demand: false,
                         rate_limit: 2,
+                        route_by_number: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
+                    hmv: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        on_demand: true,
+                        rate_limit: 0.5,
                         route_by_number: true,
                         use_browser: 'auto',
                         use_proxy: true
@@ -22774,7 +22832,8 @@ export const RoutineTypeSchema = {
         'rescrape',
         'semantic_index',
         'series_refresh',
-        'poster_upscale'
+        'poster_upscale',
+        'actor_refresh'
     ],
     title: 'RoutineType'
 } as const;
@@ -23232,9 +23291,16 @@ export const ScheduleCreateRequestSchema = {
             description: '5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次.'
         },
         enabled: {
-            type: 'boolean',
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
             title: 'Enabled',
-            default: true
+            description: '缺省为启用; 例外: 更新演员资料 (actor_refresh) 缺省为停用, 须显式启用'
         },
         submission: {
             oneOf: [
@@ -23258,12 +23324,16 @@ export const ScheduleCreateRequestSchema = {
                 },
                 {
                     $ref: '#/components/schemas/PosterUpscaleSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/ActorRefreshSubmission'
                 }
             ],
             title: 'Submission',
             discriminator: {
                 propertyName: 'type',
                 mapping: {
+                    actor_refresh: '#/components/schemas/ActorRefreshSubmission',
                     cleanup: '#/components/schemas/CleanupSubmission',
                     poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
@@ -23358,12 +23428,16 @@ export const ScheduleResponseSchema = {
                 },
                 {
                     $ref: '#/components/schemas/PosterUpscaleSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/ActorRefreshSubmission'
                 }
             ],
             title: 'Payload',
             discriminator: {
                 propertyName: 'type',
                 mapping: {
+                    actor_refresh: '#/components/schemas/ActorRefreshSubmission',
                     cleanup: '#/components/schemas/CleanupSubmission',
                     poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
@@ -23475,11 +23549,15 @@ export const ScheduleUpdateRequestSchema = {
                         },
                         {
                             $ref: '#/components/schemas/PosterUpscaleSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/ActorRefreshSubmission'
                         }
                     ],
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
+                            actor_refresh: '#/components/schemas/ActorRefreshSubmission',
                             cleanup: '#/components/schemas/CleanupSubmission',
                             poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                             r18_import: '#/components/schemas/R18ImportSubmission',
@@ -23947,6 +24025,7 @@ export const ScrapingConfigSchema = {
                         'h0930',
                         'h4610',
                         'heyzo',
+                        'hmv',
                         'iqqtv',
                         'jav321',
                         'javbus',
@@ -24013,6 +24092,7 @@ export const ScrapingConfigSchema = {
                         'h0930',
                         'h4610',
                         'heyzo',
+                        'hmv',
                         'iqqtv',
                         'jav321',
                         'javbus',
@@ -24097,6 +24177,7 @@ export const ScrapingConfigSchema = {
                         'h0930',
                         'h4610',
                         'heyzo',
+                        'hmv',
                         'iqqtv',
                         'jav321',
                         'javbus',
@@ -24169,6 +24250,7 @@ export const ScrapingConfigSchema = {
                         'h0930',
                         'h4610',
                         'heyzo',
+                        'hmv',
                         'iqqtv',
                         'jav321',
                         'javbus',
@@ -24235,6 +24317,7 @@ export const ScrapingConfigSchema = {
                         'h0930',
                         'h4610',
                         'heyzo',
+                        'hmv',
                         'iqqtv',
                         'jav321',
                         'javbus',
@@ -26115,7 +26198,8 @@ export const SiteConfigSchema = {
                 '/scraping.site_config.*.proxy'
             ],
             'x-visible-keys': [
-                'javlibrary'
+                'javlibrary',
+                'javdb'
             ]
         },
         login_password: {
@@ -26136,7 +26220,8 @@ export const SiteConfigSchema = {
                 '/scraping.site_config.*.proxy'
             ],
             'x-visible-keys': [
-                'javlibrary'
+                'javlibrary',
+                'javdb'
             ]
         },
         official_routes: {
@@ -26481,6 +26566,7 @@ export const SiteNameSchema = {
         'h0930',
         'h4610',
         'heyzo',
+        'hmv',
         'iqqtv',
         'jav321',
         'javbus',
@@ -28016,6 +28102,11 @@ export const TaskBatchResponseSchema = {
             ],
             title: 'Note'
         },
+        skipped_permanent: {
+            type: 'integer',
+            title: 'Skipped Permanent',
+            default: 0
+        },
         missing: {
             type: 'integer',
             title: 'Missing',
@@ -28285,6 +28376,27 @@ export const TaskChildItemSchema = {
             title: 'Translation Failed Descendants',
             default: 0
         },
+        retried_by: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retried By'
+        },
+        error_kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/TaskErrorKind'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         created_at: {
             anyOf: [
                 {
@@ -28384,6 +28496,15 @@ export const TaskChildStatusCountsSchema = {
     type: 'object',
     title: 'TaskChildStatusCounts',
     description: '直接后继按状态计数. 四字段之和等于 child_count.'
+} as const;
+
+export const TaskErrorKindSchema = {
+    type: 'string',
+    enum: [
+        'target_missing'
+    ],
+    title: 'TaskErrorKind',
+    description: '任务失败的原因类别 (处理器按原因类型给出, 不看错误文案). 落在失败任务 ``result`` 的 ``_error_kind`` 键, 不需要迁移.'
 } as const;
 
 export const TaskGroupClearGroupSchema = {
@@ -28554,6 +28675,11 @@ export const TaskGroupCountsSchema = {
         cancelled: {
             type: 'integer',
             title: 'Cancelled',
+            default: 0
+        },
+        retried: {
+            type: 'integer',
+            title: 'Retried',
             default: 0
         }
     },
@@ -28824,6 +28950,27 @@ export const TaskListItemSchema = {
             title: 'Translation Failed Descendants',
             default: 0
         },
+        retried_by: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retried By'
+        },
+        error_kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/TaskErrorKind'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         created_at: {
             anyOf: [
                 {
@@ -29083,6 +29230,27 @@ export const TaskResponseSchema = {
             type: 'integer',
             title: 'Translation Failed Descendants',
             default: 0
+        },
+        retried_by: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retried By'
+        },
+        error_kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/TaskErrorKind'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         created_at: {
             anyOf: [

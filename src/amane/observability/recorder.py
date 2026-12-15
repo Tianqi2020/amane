@@ -43,6 +43,9 @@ _log = structlog.get_logger()
 _recorder_ctx: ContextVar[Recorder | None] = ContextVar("task_recorder", default=None)
 _task_id_ctx: ContextVar[int | None] = ContextVar("task_id", default=None)
 
+#: 记 info 而不是 warning 的 HTTP 状态: 「页面不存在」是正常的查无此页.
+_NOT_FOUND_STATUSES = frozenset({404, 410})
+
 
 def get_recorder() -> Recorder | None:
     """无 begin 时为 None."""
@@ -247,7 +250,10 @@ class Recorder:
             payload["error"] = error
         if attempts is not None:
             payload["attempts"] = attempts
-        if error:
+        if error and status in _NOT_FOUND_STATUSES:
+            # 页面不存在是「没查到」, 结论由站点结果 (not_found) 另记; 记成警告只会淹没真正的错误 (Q203).
+            self.info("http exchange", **payload)
+        elif error:
             self.warning("http exchange", **payload)
         else:
             self.debug("http exchange", **payload)

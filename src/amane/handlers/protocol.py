@@ -5,7 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from ..db.models import TaskType
+from ..db.models import TaskErrorKind, TaskType
 
 type ProgressCallback = Callable[[int, int, str], Coroutine[Any, Any, None]]
 
@@ -27,6 +27,7 @@ class TaskResult[R: BaseModel | dict]:
     result: R | None = None
     error: str | None = None
     followups: list[FollowupTask] = field(default_factory=list)
+    error_kind: TaskErrorKind | None = None  # (fork) 失败原因类别; 对象已不存在等永久性失败填它, 任务页据此不给重试
 
     def as_dict(self) -> dict | None:
         """结果载荷的唯一落库形状: 以 JSON 模式 dump, 由 `tasks.result` 列的 `json.dumps` 直接写出.

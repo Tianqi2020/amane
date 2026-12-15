@@ -11,7 +11,7 @@
     "discard": "放弃更改",
     "retry": "重试",
     "close": "关闭",
-    "filters": "筛选与搜索",
+    "filters": "筛选",
     "confirm": "确认",
     "browse": "浏览",
     "saving": "保存中...",
@@ -27,6 +27,7 @@
     "moveUp": "上移",
     "moveDown": "下移"
   },
+  "imageNotFound": "未找到图片",
   "copyName": "{{name}}（副本）",
   "status": {
     "loading": "加载中...",
@@ -233,5 +234,14 @@
       "title": "缺少可选依赖：{{package}}",
       "body": "设置里用到的浏览器后端需要 {{package}}，但当前环境没装（不带参数的 uv sync 会把 browser extra 删掉）。修复：{{fix}}。在此之前过盾会失败。"
     }
+  },
+  "dictField": {
+    "select": "选择...",
+    "noEntries": "暂无条目",
+    "newKey": "新键..."
+  },
+  "emptyState": {
+    "filtered": "没有符合筛选条件的结果",
+    "clearFilters": "清空筛选"
   }
 }

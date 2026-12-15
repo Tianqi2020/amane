@@ -107,7 +107,7 @@ LANG_METADATA_FIELD_SET: frozenset[MetadataField] = frozenset(
 _SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB]
 # 有「登录窗口」(profile.login_form) 的站才显示登录账号密码. x-visible-keys 只能是写死的列表, 新站声明 login_form 时同步加到这里
 # (测试里有一致性核对).
-_SITES_WITH_LOGIN_FORM: list[Any] = [SiteName.JAVLIBRARY]
+_SITES_WITH_LOGIN_FORM: list[Any] = [SiteName.JAVLIBRARY, SiteName.JAVDB]
 # 当前只有维基消费该字段, 因此只在该站点卡片展示; 其它来源要使用时去掉此项即可.
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
@@ -183,6 +183,7 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.JAVLIBRARY,
         SiteName.JAVBUS,
         SiteName.JAVDB,
+        SiteName.HMV,  # (fork) HMV 来源: 有码默认路由末位的低优先级兜底
     ],
     ContentType.UNCENSORED: [
         SiteName.ONEPONDO,
@@ -687,6 +688,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.JAVTRAILERS: {"use_proxy": False, "rate_limit": 0.2},
     # (fork) surugaya 要日本出口 (直连是 Cloudflare 质询): 不设 use_proxy / proxy, 与 dmm / mgstage 一样走全局代理, 用户在站点设置里填日本 HTTP 代理; 约每 6 秒一次.
     SiteName.SURUGAYA: {"rate_limit": 1 / 6},
+    # (fork) HMV 来源: HMV 是零售站, 覆盖低、只当最低优先级的兜底 (用户 12-15 定): 默认按需抓取 (第三段, 前面的来源缺字段才请求, 不是每部都请求), 每 2 秒一次.
+    SiteName.HMV: {"rate_limit": 0.5, "on_demand": True},
     # (fork) fc2ppvdb 来源改指 fc2cmadb.com (``crawlers/sites/fc2cmadb.py``): 按正常浏览节奏, 约每 5 秒一次.
     SiteName.FC2PPVDB: {"rate_limit": 0.2},
     # javdb 会把「浏览速度远超正常用户」的账号临时停用 24 小时 (2026-12-12 实例: 约 7 分钟 190 次请求): 拟人节奏 (基础间隔 10 秒 + 0 到 20 秒随机, 即 10 到 30 秒),
@@ -711,7 +714,9 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
 }
 """个别站点的默认站点配置, 其余站点用 ``SiteConfig`` 的默认值."""
 
-_SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset({SiteName.JAVDB, SiteName.JAVLIBRARY})
+_SITE_DEFAULTS_FILL_MISSING: frozenset[SiteName] = frozenset(
+    {SiteName.JAVDB, SiteName.JAVLIBRARY, SiteName.HMV}
+)  # (fork) HMV 来源
 """已有设置条目缺某键时, 这些站点用 ``_SITE_CONFIG_DEFAULTS`` 补上, 而不是退回 ``SiteConfig`` 的类默认值.
 
 保存时与类默认值相同的字段会被省略 (``exclude_defaults``), 所以「缺键」既可能是从没改过, 也可能是用户设成了旧默认值 (2.0);
@@ -1305,7 +1310,8 @@ class WorkerConfig(SettingsModel):
 
     type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
     """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制, 默认空.
-    内置默认另有一条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段); 这里列出同一类型则以这里为准.
+    内置默认另有几条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段)、演员刮削限为 4 (总速度由 javdb 限速决定,
+    多开只是占着工作位排队) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
     held_types: list[TaskType] = Field(default_factory=list)

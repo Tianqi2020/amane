@@ -7034,6 +7034,18 @@
             "description": "是否已有头像 URL"
           },
           {
+            "name": "include_filmless",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "是否包含没有任何关联影片的演员; 为 false 时只返回至少关联一部影片的演员",
+              "default": true,
+              "title": "Include Filmless"
+            },
+            "description": "是否包含没有任何关联影片的演员; 为 false 时只返回至少关联一部影片的演员"
+          },
+          {
             "name": "gender",
             "in": "query",
             "required": false,
@@ -14069,6 +14081,27 @@
         ],
         "title": "ActorPushSubmission"
       },
+      "ActorRefreshSubmission": {
+        "properties": {
+          "only_with_works": {
+            "type": "boolean",
+            "title": "Only With Works",
+            "description": "只检查库里有作品的演员; 关闭则检查全部演员",
+            "default": true
+          },
+          "type": {
+            "type": "string",
+            "const": "actor_refresh",
+            "title": "Type"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "ActorRefreshSubmission"
+      },
       "ActorResponse": {
         "properties": {
           "id": {
@@ -14378,6 +14411,11 @@
             "type": "array",
             "title": "Stale Fallback Sites"
           },
+          "unchanged": {
+            "type": "boolean",
+            "title": "Unchanged",
+            "default": false
+          },
           "image_count": {
             "type": "integer",
             "title": "Image Count"
@@ -14388,6 +14426,17 @@
             },
             "type": "array",
             "title": "Outcomes"
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped"
           }
         },
         "type": "object",
@@ -22166,7 +22215,8 @@
                   "r18dev",
                   "javlibrary",
                   "javbus",
-                  "javdb"
+                  "javdb",
+                  "hmv"
                 ],
                 "chinese": [
                   "iqqtv",
@@ -22740,6 +22790,25 @@
                   "official_routes": {},
                   "on_demand": false,
                   "rate_limit": 2.0,
+                  "route_by_number": true,
+                  "use_browser": "auto",
+                  "use_proxy": true
+                },
+                "hmv": {
+                  "browser_backend": [],
+                  "cookie": {},
+                  "cookie_expires": {},
+                  "extra_number_prefixes": [],
+                  "fallback_route": true,
+                  "jitter_seconds": 0.0,
+                  "languages": [
+                    "zh",
+                    "ja",
+                    "en"
+                  ],
+                  "official_routes": {},
+                  "on_demand": true,
+                  "rate_limit": 0.5,
                   "route_by_number": true,
                   "use_browser": "auto",
                   "use_proxy": true
@@ -35394,7 +35463,8 @@
           "rescrape",
           "semantic_index",
           "series_refresh",
-          "poster_upscale"
+          "poster_upscale",
+          "actor_refresh"
         ],
         "title": "RoutineType"
       },
@@ -35838,9 +35908,16 @@
             "description": "5 段 cron 表达式 (分 时 日 月 星期), 按服务所在机器的本机时间解释 (含夏令时), 不是 UTC. 应用停机期间错过的那一次会在启动后补跑一次."
           },
           "enabled": {
-            "type": "boolean",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Enabled",
-            "default": true
+            "description": "缺省为启用; 例外: 更新演员资料 (actor_refresh) 缺省为停用, 须显式启用"
           },
           "submission": {
             "oneOf": [
@@ -35864,12 +35941,16 @@
               },
               {
                 "$ref": "#/components/schemas/PosterUpscaleSubmission"
+              },
+              {
+                "$ref": "#/components/schemas/ActorRefreshSubmission"
               }
             ],
             "title": "Submission",
             "discriminator": {
               "propertyName": "type",
               "mapping": {
+                "actor_refresh": "#/components/schemas/ActorRefreshSubmission",
                 "cleanup": "#/components/schemas/CleanupSubmission",
                 "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
                 "r18_import": "#/components/schemas/R18ImportSubmission",
@@ -35962,12 +36043,16 @@
               },
               {
                 "$ref": "#/components/schemas/PosterUpscaleSubmission"
+              },
+              {
+                "$ref": "#/components/schemas/ActorRefreshSubmission"
               }
             ],
             "title": "Payload",
             "discriminator": {
               "propertyName": "type",
               "mapping": {
+                "actor_refresh": "#/components/schemas/ActorRefreshSubmission",
                 "cleanup": "#/components/schemas/CleanupSubmission",
                 "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
                 "r18_import": "#/components/schemas/R18ImportSubmission",
@@ -36078,11 +36163,15 @@
                   },
                   {
                     "$ref": "#/components/schemas/PosterUpscaleSubmission"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ActorRefreshSubmission"
                   }
                 ],
                 "discriminator": {
                   "propertyName": "type",
                   "mapping": {
+                    "actor_refresh": "#/components/schemas/ActorRefreshSubmission",
                     "cleanup": "#/components/schemas/CleanupSubmission",
                     "poster_upscale": "#/components/schemas/PosterUpscaleSubmission",
                     "r18_import": "#/components/schemas/R18ImportSubmission",
@@ -36547,6 +36636,7 @@
                   "h0930",
                   "h4610",
                   "heyzo",
+                  "hmv",
                   "iqqtv",
                   "jav321",
                   "javbus",
@@ -36613,6 +36703,7 @@
                   "h0930",
                   "h4610",
                   "heyzo",
+                  "hmv",
                   "iqqtv",
                   "jav321",
                   "javbus",
@@ -36697,6 +36788,7 @@
                   "h0930",
                   "h4610",
                   "heyzo",
+                  "hmv",
                   "iqqtv",
                   "jav321",
                   "javbus",
@@ -36769,6 +36861,7 @@
                   "h0930",
                   "h4610",
                   "heyzo",
+                  "hmv",
                   "iqqtv",
                   "jav321",
                   "javbus",
@@ -36835,6 +36928,7 @@
                   "h0930",
                   "h4610",
                   "heyzo",
+                  "hmv",
                   "iqqtv",
                   "jav321",
                   "javbus",
@@ -38672,7 +38766,8 @@
               "/scraping.site_config.*.proxy"
             ],
             "x-visible-keys": [
-              "javlibrary"
+              "javlibrary",
+              "javdb"
             ]
           },
           "login_password": {
@@ -38693,7 +38788,8 @@
               "/scraping.site_config.*.proxy"
             ],
             "x-visible-keys": [
-              "javlibrary"
+              "javlibrary",
+              "javdb"
             ]
           },
           "official_routes": {
@@ -39034,6 +39130,7 @@
           "h0930",
           "h4610",
           "heyzo",
+          "hmv",
           "iqqtv",
           "jav321",
           "javbus",
@@ -40532,6 +40629,11 @@
             ],
             "title": "Note"
           },
+          "skipped_permanent": {
+            "type": "integer",
+            "title": "Skipped Permanent",
+            "default": 0
+          },
           "missing": {
             "type": "integer",
             "title": "Missing",
@@ -40798,6 +40900,27 @@
             "title": "Translation Failed Descendants",
             "default": 0
           },
+          "retried_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retried By"
+          },
+          "error_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskErrorKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "anyOf": [
               {
@@ -40895,6 +41018,14 @@
         "type": "object",
         "title": "TaskChildStatusCounts",
         "description": "直接后继按状态计数. 四字段之和等于 child_count."
+      },
+      "TaskErrorKind": {
+        "type": "string",
+        "enum": [
+          "target_missing"
+        ],
+        "title": "TaskErrorKind",
+        "description": "任务失败的原因类别 (处理器按原因类型给出, 不看错误文案). 落在失败任务 ``result`` 的 ``_error_kind`` 键, 不需要迁移."
       },
       "TaskGroupClearGroup": {
         "properties": {
@@ -41061,6 +41192,11 @@
           "cancelled": {
             "type": "integer",
             "title": "Cancelled",
+            "default": 0
+          },
+          "retried": {
+            "type": "integer",
+            "title": "Retried",
             "default": 0
           }
         },
@@ -41324,6 +41460,27 @@
             "title": "Translation Failed Descendants",
             "default": 0
           },
+          "retried_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retried By"
+          },
+          "error_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskErrorKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "anyOf": [
               {
@@ -41577,6 +41734,27 @@
             "type": "integer",
             "title": "Translation Failed Descendants",
             "default": 0
+          },
+          "retried_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retried By"
+          },
+          "error_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskErrorKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "created_at": {
             "anyOf": [

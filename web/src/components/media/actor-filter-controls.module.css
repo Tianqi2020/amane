@@ -5,12 +5,14 @@
   gap: var(--mantine-spacing-sm) var(--mantine-spacing-md);
 }
 
-.genderOptions {
-  min-height: 2.25rem;
-}
-
 .userTags {
   flex: 0 1 10rem;
   min-width: 0;
   max-width: 100%;
+}
+
+.toggle {
+  display: flex;
+  align-items: center;
+  min-height: 2.25rem;
 }

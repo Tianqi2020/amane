@@ -423,6 +423,29 @@ class TestBatchTasks:
         retried = await client.post("tasks/batch", json={"action": "retry", "task_ids": [failed.id]})
         assert retried.status_code == 200
         assert retried.json()["submitted"] == 1
+        assert retried.json()["skipped_permanent"] == 0
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_retry_markers_exposed_and_stripped(  # (fork)
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ):
+        """列表 / 详情给出 retried_by 与 error_kind; 内部标记键不混进按类型的结果载荷."""
+        gone = await repo.create_task(task_type=TaskType.ACTOR_SCRAPE, payload={"actor_id": 439})
+        assert gone.id is not None
+        await repo.fail_task(gone.id, error="演员 439 不存在", result={"_error_kind": "target_missing"})
+        failed = await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": "X"})
+        assert failed.id is not None
+        await repo.fail_task(failed.id, error="x")
+
+        body = (await client.post("tasks/batch", json={"action": "retry", "task_ids": [gone.id, failed.id]})).json()
+        assert body["submitted"] == 1 and body["skipped_permanent"] == 1 and body["skipped"] == 1
+        new_id = body["task_ids"][0]
+
+        items = {i["id"]: i for i in (await client.get("tasks")).json()["items"]}
+        assert items[gone.id]["error_kind"] == "target_missing" and items[gone.id]["retried_by"] is None
+        assert items[failed.id]["retried_by"] == new_id and items[failed.id]["error_kind"] is None
+        detail = (await client.get(f"tasks/{gone.id}")).json()
+        assert detail["error_kind"] == "target_missing" and detail["result"] is None
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_list_pending_descendants_and_delete_skip_reasons(

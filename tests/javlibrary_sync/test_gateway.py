@@ -5,7 +5,14 @@ from typing import Any
 import pytest
 
 from amane.javlibrary_sync.errors import ItemFailed, StopReason, SyncStopped
-from amane.javlibrary_sync.gateway import FAVORITE_TYPE, HttpGateway, translate_source_error, write_succeeded
+from amane.javlibrary_sync.gateway import (
+    FAVORITE_TYPE,
+    HttpGateway,
+    describe_write_error,
+    translate_source_error,
+    write_error_code,
+    write_succeeded,
+)
 from amane.javlibrary_sync.parse import ListKind
 from amane.javlibrary_sync.plan import StateKind
 from amane.net.browser import FormPostResult
@@ -141,13 +148,15 @@ async def test_write_payload_uses_the_type_mapping_and_ajax_id() -> None:
         (FormPostResult(200, '{"ERROR": 1}'), None),
         (FormPostResult(204, ""), "http_204"),  # 不是站点脚本认的成功应答
         (FormPostResult(200, '{"ERROR": -2}'), "site_error_-2"),
+        # 12-15 对真实账号实测的原样应答 (浏览器渲染 JSON 的 body 形态)
+        (FormPostResult(200, '<html><head></head><body>{"ERROR":-1,"ID":""}</body></html>'), "site_error_-1"),
         (FormPostResult(403, "forbidden"), StopReason.WRITE_REJECTED),
         (FormPostResult(401, ""), StopReason.WRITE_REJECTED),
         (FormPostResult(500, "boom"), "http_500"),
         (FormPostResult(404, ""), "http_404"),
         (FormPostResult(200, _LOGIN_PAGE.replace("id=", 'type="password" id=')), StopReason.LOGIN_LOST),
     ],
-    ids=["200", "204", "200-error", "403", "401", "500", "404", "login-page-body"],
+    ids=["200", "204", "200-error", "body-wrapped-error-1", "403", "401", "500", "404", "login-page-body"],
 )
 async def test_write_status_handling(result: FormPostResult, outcome: StopReason | str | None) -> None:
     client = FakeClient()
@@ -240,6 +249,9 @@ async def test_write_is_refused_while_the_type_mapping_is_unverified(monkeypatch
         (200, '<html><body><pre>{"ERROR":1}</pre></body></html>', True),  # 经浏览器渲染的 JSON
         (200, "<html><body><pre>{&quot;ERROR&quot;:2}</pre></body></html>", True),
         (200, '<html><body><pre>{"ERROR":-2}</pre></body></html>', False),
+        (200, '<html><head></head><body>{"ERROR":1}</body></html>', True),
+        (200, '<html><head></head><body>{"ERROR":-1,"ID":""}</body></html>', False),
+        (200, '<html><body>prefix {"ERROR":1}</body></html>', False),  # 整体不是一个 JSON 对象
         (200, "[1]", False),
         (200, "ok", False),
         (204, "", False),
@@ -251,3 +263,15 @@ async def test_write_is_refused_while_the_type_mapping_is_unverified(monkeypatch
 )
 def test_write_succeeded_requires_2xx_json_error_above_zero(status: int, body: str, expected: bool) -> None:
     assert write_succeeded(status, body) is expected
+
+
+def test_write_error_code_reads_json_from_body_wrapped_responses() -> None:
+    assert write_error_code('<html><head></head><body>{"ERROR":-1,"ID":""}</body></html>') == -1
+    assert write_error_code("<html><body><pre>{&quot;ERROR&quot;:2}</pre></body></html>") == 2
+    assert write_error_code("<html><body>nothing</body></html>") is None
+    assert write_error_code('<html><body>x {"ERROR":1}</body></html>') is None
+
+
+def test_describe_write_error_is_readable_for_known_and_unknown_codes() -> None:
+    assert "ERROR -1" in describe_write_error(-1) and "登录" in describe_write_error(-1)
+    assert "ERROR -7" in describe_write_error(-7)

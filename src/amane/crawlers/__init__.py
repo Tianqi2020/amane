@@ -38,6 +38,7 @@ from .sites import (
     H0930Crawler,
     H4610Crawler,
     HeyzoCrawler,
+    HmvCrawler,  # (fork) HMV 来源
     IqqtvCrawler,
     Jav321Crawler,
     JavBusCrawler,
@@ -106,6 +107,7 @@ registry.register(LocalNfoCrawler)
 registry.register(OfficialCrawler)
 registry.register(H4610Crawler)
 registry.register(HeyzoCrawler)
+registry.register(HmvCrawler)  # (fork) HMV 来源
 registry.register(C0930Crawler)
 registry.register(H0930Crawler)
 registry.register(WaybackDmmCrawler)
@@ -150,6 +152,7 @@ __all__ = [
     "H0930Crawler",
     "H4610Crawler",
     "HeyzoCrawler",
+    "HmvCrawler",  # (fork) HMV 来源
     "HttpClient",
     "IqqtvCrawler",
     "Jav321Crawler",

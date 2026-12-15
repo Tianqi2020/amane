@@ -25,6 +25,7 @@ from .giga import GigaCrawler
 from .gloryquest import GloryQuestCrawler
 from .h4610 import C0930Crawler, H0930Crawler, H4610Crawler
 from .heyzo import HeyzoCrawler
+from .hmv import HmvCrawler  # (fork) HMV 来源
 from .iqqtv import IqqtvCrawler
 from .jav321 import Jav321Crawler
 from .javbus import JavBusCrawler
@@ -73,6 +74,7 @@ __all__ = [
     "H0930Crawler",
     "H4610Crawler",
     "HeyzoCrawler",
+    "HmvCrawler",  # (fork) HMV 来源
     "IqqtvCrawler",
     "Jav321Crawler",
     "JavBusCrawler",

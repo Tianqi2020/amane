@@ -22,6 +22,40 @@ if TYPE_CHECKING:
 
 class TestActorsApi:
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_list_hides_filmless_only_when_asked(self, client: AsyncClient, repo: Repository) -> None:
+        await repo.upsert_metadata(number="ACT-NF-API", actors=["ApiHasFilm", "ApiNoFilm"])
+        await repo.upsert_metadata(number="ACT-NF-API", actors=["ApiHasFilm"])
+
+        # 后端默认与上游一致: 列出全部; 前端列表页传 include_filmless=false 才隐藏零作品演员.
+        default = (await client.get("actors", params={"search": "Api"})).json()
+        assert default["total"] == 2
+        shown = (await client.get("actors", params={"search": "Api", "include_filmless": "false"})).json()
+        assert [i["name"] for i in shown["items"]] == ["ApiHasFilm"]
+        assert shown["total"] == 1
+
+        everyone = (await client.get("actors", params={"search": "Api", "include_filmless": "true"})).json()
+        assert {i["name"] for i in everyone["items"]} == {"ApiHasFilm", "ApiNoFilm"}
+        assert everyone["total"] == 2
+        filmless = next(i for i in everyone["items"] if i["name"] == "ApiNoFilm")
+        assert filmless["count"] == 0
+
+        # 与别的筛选叠加: 性别 unknown 两者都满足, 无头像也都满足, 总数跟着开关走.
+        combo = (
+            await client.get(
+                "actors",
+                params={"search": "Api", "gender": "unknown", "has_image": "false", "include_filmless": "false"},
+            )
+        ).json()
+        assert combo["total"] == 1
+        combo = (
+            await client.get(
+                "actors",
+                params={"search": "Api", "gender": "unknown", "has_image": "false", "include_filmless": "true"},
+            )
+        ).json()
+        assert combo["total"] == 2
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_list_detail_scrape_and_patch(self, client: AsyncClient, repo: Repository, stop_worker: None) -> None:
         await repo.upsert_metadata(number="ACT-BR-1", actors=["EmptyOne", "FilledOne"])
         actors, _ = await repo.list_facets(FacetKind.ACTOR)

@@ -1344,6 +1344,10 @@ class ActorScrapePayload(BaseModel):
         default_factory=lambda: {CacheKind.metadata, CacheKind.trans},
         description="启用的缓存种类 (metadata: 复用 Actor.raw per-site 快照; trans: 预留演员译文). 空集 = 全部强制刷新",
     )
+    only_changed: bool = Field(
+        default=False,
+        description="(fork) 核对模式: 各站都重新请求, 与库里快照内容相同的站不动, 全部没变就不写库; 请求不到的站保留库里旧快照",
+    )
 
 
 class ActorScrapeResult(BaseModel):
@@ -1355,9 +1359,13 @@ class ActorScrapeResult(BaseModel):
     """本次没取到、库里保留旧快照并标 ``_stale`` 的站 (含没查的); 没有时不出现在载荷里."""
     stale_fallback_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """重新请求失败、退回使用库里旧快照的站 (它们进了聚合, 也在 ``stale_sites`` 里; 原因见 ``outcomes``). 没有时不出现在载荷里."""
+    unchanged: bool = Field(default=False, exclude_if=lambda v: not v)  # (fork)
+    """核对模式 (``only_changed``) 下所有站内容都没变, 演员没写库. 否则不出现在载荷里."""
     image_count: int
     outcomes: list[SiteOutcomeRecord] = Field(default_factory=list)
     """各来源的结果明细; 与记录里的 summary 同源."""
+    skipped: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """没刮削的原因 (演员排队期间被合并或删除); 正常刮削时不出现在载荷里."""
 
 
 # --- ACTOR PUSH ---

@@ -1,10 +1,14 @@
 {
   "actions": {
+    "retriedBy": "Retried → #{{id}}",
+    "targetMissing": "Target deleted",
     "cancelTask": "Cancel Task",
     "record": "Task record",
     "submit": "Submit Task"
   },
   "batch": {
+    "retrySkippedPermanent_one": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
+    "retrySkippedPermanent_other": "Retried {{count}}, skipped {{skipped}} (target deleted, a retry would fail again)",
     "cancel": "Cancelled {{count}}",
     "cancel_one": "Cancelled {{count}}",
     "cancel_other": "Cancelled {{count}}",
@@ -114,6 +118,7 @@
     "poster_upscale": "Upscale posters",
     "tag_translation_repair": "Repair tag translations",
     "tag_translate_leftover": "Translate leftover tags",
+    "actor_refresh": "Refresh actor profiles",
     "nfo_tag_repair": "Clean legacy NFO tags",
     "actor_overview_translate": "Translate actor bios"
   },
@@ -298,6 +303,7 @@
       "cancelledAfterFinish": "Cancel arrived after every file was organized; counted as completed"
     },
     "detailTruncated": "Truncated",
+    "unchanged": "Unchanged",
     "staleFallback": "old snapshot used",
     "staleSites": "Stale (not fetched this time, old snapshot kept)",
     "loadFailed": "Failed to load details",
@@ -316,6 +322,7 @@
     "actorPushUpdated": "Updated {{value}}",
     "actorPushImages": "Images {{value}}",
     "actorPushSkipped": "Skipped {{value}}",
+    "actorScrapeSkipped": "Skipped: actor {{id}} no longer exists (merged or deleted while queued)",
     "actorPushNotFound": "Not found {{value}}",
     "actorPushNoImage": "No image {{value}}",
     "actorPushMissing": "Missing actors {{value}}",
@@ -682,9 +689,7 @@
         "replaced": "Replaced",
         "unreadable": "Unreadable"
       }
-    },
-    "fileMarksDeferred_one": "result.fileMarksDeferred",
-    "fileMarksDeferred_other": "result.fileMarksDeferred"
+    }
   },
   "status": {
     "queued": "Queued",
@@ -736,6 +741,7 @@
       "poster_upscale": "Upscale posters",
       "tag_translation_repair": "Repair tag translations",
       "tag_translate_leftover": "Translate leftover tags",
+      "actor_refresh": "Refresh actors",
       "nfo_tag_repair": "Clean legacy NFO tags",
       "actor_overview_translate": "Translate actor bios"
     },
@@ -1163,6 +1169,12 @@
       "push_after": {
         "label": "Push afterwards",
         "description": "Push to the media server when done whether or not the displayed text changed (used by actor scrape follow-ups)"
+      }
+    },
+    "actor_refresh": {
+      "only_with_works": {
+        "label": "Only actors with works",
+        "description": "Monthly check of each site's actor info; updates only when a source changed and keeps the last version of anything a site took down. Turn off to check every actor. New schedules of this type start disabled; switch it on in the list"
       }
     },
     "nfo_tag_repair": {

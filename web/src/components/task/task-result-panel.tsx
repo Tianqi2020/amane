@@ -58,6 +58,16 @@ export function TaskResultPanel({ result, headline, failed }: TaskResultPanelPro
   );
 }
 
+/** 演员排队期间被合并或删除时的「已跳过」说明 (Q202); 文案走 i18n, 不直接显示后端的中文原因. */
+function ActorScrapeSkipped({ actorId }: { actorId: number }) {
+  const { t } = useTranslation("tasks");
+  return (
+    <Text size="sm" c="dimmed">
+      {t("result.actorScrapeSkipped", { id: actorId })}
+    </Text>
+  );
+}
+
 /** 结果成员 → 面板分支: 新增成员时 `assertNever` 处编译报错. */
 function resultBranch(result: TaskResult, failed: boolean): ReactNode {
   switch (result.type) {
@@ -93,10 +103,17 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       const outcomes = result.outcomes ?? [];
       return (
         <>
-          <ActorLink actorId={result.actor_id} />
+          {result.skipped ? (
+            <ActorScrapeSkipped actorId={result.actor_id} />
+          ) : (
+            <>
+              <ActorLink actorId={result.actor_id} />
+              {result.unchanged === true && <UnchangedBadge />}
+            </>
+          )}
           <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
           <StaleSites sites={result.stale_sites ?? []} />
-          <EmptyHint visible={!failed && outcomes.length === 0} />
+          <EmptyHint visible={!failed && !result.skipped && outcomes.length === 0} />
         </>
       );
     }
@@ -2356,6 +2373,16 @@ function OutcomeGroups({
         <OutcomeGroup key={kind} kind={kind} rows={rows} staleFallback={staleFallback} />
       ))}
     </>
+  );
+}
+
+/** (fork) 核对模式下所有站内容都没变. */
+function UnchangedBadge() {
+  const { t } = useTranslation("tasks");
+  return (
+    <Badge size="sm" variant="light" color="gray" w="fit-content" radius="sm">
+      {t("result.unchanged")}
+    </Badge>
   );
 }
 
