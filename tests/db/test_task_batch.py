@@ -413,3 +413,51 @@ async def test_batch_delete_splits_failed_descendant_skips(repo: Repository, tmp
     assert body.skipped == 2
     assert body.skipped_pending_descendants == 1
     assert body.skipped_failed_descendants == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scrape_retention_active_follows_done_backfill(repo: Repository) -> None:
+    assert await repo.scrape_retention_active() is True
+    queued = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
+    assert queued.id is not None
+    assert await repo.scrape_retention_active() is True  # 只排队 / 没成功: 仍保留
+    await repo.claim_next_task()
+    await repo.fail_task(queued.id, error="boom")
+    assert await repo.scrape_retention_active() is True
+    done = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
+    assert done.id is not None
+    await finish_task(repo, done.id)
+    assert await repo.scrape_retention_active() is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_batch_filter_delete_keeps_done_backfill_and_clears_scrape_once_done(
+    repo: Repository, tmp_path: Path
+) -> None:
+    scrape = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
+    backfill = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
+    assert scrape.id is not None and backfill.id is not None
+    await finish_task(repo, scrape.id)
+    first = await execute_task_batch(
+        action=TaskBatchAction.DELETE,
+        repo=repo,
+        cancel_task=_cancel(),
+        log_dir=tmp_path,
+        task_ids=None,
+        statuses=[TaskStatus.DONE],
+        task_types=None,
+    )
+    assert first.affected == 0 and first.skipped_retained == 1
+    await finish_task(repo, backfill.id)
+    second = await execute_task_batch(
+        action=TaskBatchAction.DELETE,
+        repo=repo,
+        cancel_task=_cancel(),
+        log_dir=tmp_path,
+        task_ids=None,
+        statuses=[TaskStatus.DONE],
+        task_types=None,
+    )
+    assert second.affected == 1 and second.skipped_retained == 0 and second.skipped_status == 1
+    assert await repo.get_task(scrape.id) is None
+    assert await repo.get_task(backfill.id) is not None
