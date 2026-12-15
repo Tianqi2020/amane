@@ -9,6 +9,7 @@ import {
   Table,
   Text,
   TextInput,
+  Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -331,16 +332,17 @@ function Verdict({ item }: { item: FacetDedupReviewItem }) {
   return (
     <Stack gap={2}>
       {item.unverified_site != null && (
-        <Badge
-          size="sm"
-          color="red"
-          variant="filled"
-          w="fit-content"
-          title={t("facetDedup.unverified.hint", { site: item.unverified_site })}
-          style={{ height: "auto", whiteSpace: "normal", padding: "2px 8px" }}
-        >
-          {t("facetDedup.unverified.badge", { site: item.unverified_site })}
-        </Badge>
+        <Tooltip label={t("facetDedup.unverified.hint", { site: item.unverified_site })}>
+          <Badge
+            size="sm"
+            color="red"
+            variant="filled"
+            w="fit-content"
+            style={{ height: "auto", whiteSpace: "normal", padding: "2px 8px" }}
+          >
+            {t("facetDedup.unverified.badge", { site: item.unverified_site })}
+          </Badge>
+        </Tooltip>
       )}
       <Badge size="sm" variant="light" w="fit-content">
         {t(SOURCE_I18N_KEY[item.source])}

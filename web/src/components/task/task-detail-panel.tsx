@@ -180,7 +180,7 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
           <Button
             size="xs"
             variant="light"
-            color="orange"
+            color="yellow"
             loading={actions.pending}
             onClick={() => actions.onCancel(task.id)}
           >
@@ -282,7 +282,7 @@ export function TaskRowActions({
       {(task.status === "queued" || task.status === "running") && (
         <HintedActionIcon
           variant="subtle"
-          color="orange"
+          color="yellow"
           loading={actions.pending}
           label={t("actions.cancelTask")}
           onClick={() => actions.onCancel(task.id)}
