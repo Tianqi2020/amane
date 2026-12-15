@@ -857,6 +857,18 @@ export type ActorScrapeResult = {
      * Shared Alias Skipped
      */
     shared_alias_skipped?: number;
+    /**
+     * Withdraw Batch Id
+     */
+    withdraw_batch_id?: string | null;
+    /**
+     * Withdrawn Aliases
+     */
+    withdrawn_aliases?: number;
+    /**
+     * Withdrawn Fields
+     */
+    withdrawn_fields?: number;
 };
 
 /**
@@ -16133,6 +16145,10 @@ export type TaskChildItem = {
      */
     translation_failed?: boolean;
     /**
+     * Rescue Failed
+     */
+    rescue_failed?: boolean;
+    /**
      * Translation Failed Descendants
      */
     translation_failed_descendants?: number;
@@ -16508,6 +16524,10 @@ export type TaskListItem = {
      */
     translation_failed?: boolean;
     /**
+     * Rescue Failed
+     */
+    rescue_failed?: boolean;
+    /**
      * Translation Failed Descendants
      */
     translation_failed_descendants?: number;
@@ -16674,6 +16694,10 @@ export type TaskResponse = {
      * Translation Failed
      */
     translation_failed?: boolean;
+    /**
+     * Rescue Failed
+     */
+    rescue_failed?: boolean;
     /**
      * Translation Failed Descendants
      */
@@ -17382,6 +17406,56 @@ export type TrashSummaryResponse = {
      * Dropped
      */
     dropped?: number;
+};
+
+/**
+ * TrustSiteResponse
+ */
+export type TrustSiteResponse = {
+    /**
+     * Trusted
+     */
+    trusted: boolean;
+    /**
+     * Newly Trusted
+     */
+    newly_trusted: boolean;
+    /**
+     * Reverted
+     *
+     * 按站还原的别名 / 字段项数
+     */
+    reverted: number;
+    /**
+     * Skipped
+     */
+    skipped?: Array<string>;
+};
+
+/**
+ * TrustedSiteRequest
+ */
+export type TrustedSiteRequest = {
+    /**
+     * Site
+     *
+     * 来源站名 (与演员来源追溯里的站名一致)
+     */
+    site: string;
+    /**
+     * Note
+     */
+    note?: string;
+};
+
+/**
+ * TrustedSitesResponse
+ */
+export type TrustedSitesResponse = {
+    /**
+     * Sites
+     */
+    sites: Array<string>;
 };
 
 /**
@@ -18470,6 +18544,20 @@ export type WatermarkKind = 'subtitle' | 'uncensored' | 'cracked' | 'leaked' | '
  * 角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标.
  */
 export type WatermarkTarget = 'poster' | 'thumb';
+
+/**
+ * WithdrawRevertResponse
+ */
+export type WithdrawRevertResponse = {
+    /**
+     * Reverted
+     */
+    reverted: number;
+    /**
+     * Skipped
+     */
+    skipped?: Array<string>;
+};
 
 /**
  * WitnessOutcome
@@ -22744,6 +22832,130 @@ export type UpdatePluginResponses = {
 };
 
 export type UpdatePluginResponse = UpdatePluginResponses[keyof UpdatePluginResponses];
+
+export type ListTrustedSitesData = {
+    body?: never;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+    };
+    query?: never;
+    url: '/api/actors/{actor_id}/trusted-sites';
+};
+
+export type ListTrustedSitesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListTrustedSitesError = ListTrustedSitesErrors[keyof ListTrustedSitesErrors];
+
+export type ListTrustedSitesResponses = {
+    /**
+     * Successful Response
+     */
+    200: TrustedSitesResponse;
+};
+
+export type ListTrustedSitesResponse = ListTrustedSitesResponses[keyof ListTrustedSitesResponses];
+
+export type TrustSiteData = {
+    body: TrustedSiteRequest;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+    };
+    query?: never;
+    url: '/api/actors/{actor_id}/trusted-sites';
+};
+
+export type TrustSiteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type TrustSiteError = TrustSiteErrors[keyof TrustSiteErrors];
+
+export type TrustSiteResponses = {
+    /**
+     * Successful Response
+     */
+    200: TrustSiteResponse;
+};
+
+export type TrustSiteResponse2 = TrustSiteResponses[keyof TrustSiteResponses];
+
+export type UntrustSiteData = {
+    body?: never;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+        /**
+         * Site
+         */
+        site: string;
+    };
+    query?: never;
+    url: '/api/actors/{actor_id}/trusted-sites/{site}';
+};
+
+export type UntrustSiteErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UntrustSiteError = UntrustSiteErrors[keyof UntrustSiteErrors];
+
+export type UntrustSiteResponses = {
+    /**
+     * Successful Response
+     */
+    200: TrustedSitesResponse;
+};
+
+export type UntrustSiteResponse = UntrustSiteResponses[keyof UntrustSiteResponses];
+
+export type RevertWithdrawBatchData = {
+    body?: never;
+    path: {
+        /**
+         * Batch Id
+         */
+        batch_id: string;
+    };
+    query?: never;
+    url: '/api/actors/withdraw-batches/{batch_id}/revert';
+};
+
+export type RevertWithdrawBatchErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RevertWithdrawBatchError = RevertWithdrawBatchErrors[keyof RevertWithdrawBatchErrors];
+
+export type RevertWithdrawBatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: WithdrawRevertResponse;
+};
+
+export type RevertWithdrawBatchResponse = RevertWithdrawBatchResponses[keyof RevertWithdrawBatchResponses];
 
 export type ListActorsData = {
     body?: never;

@@ -28,6 +28,7 @@ class MediaChangeHook(Protocol):
 
 
 class Repository(
+    repos.ActorTrustRepoMixin,  # (fork) 须在它继承的 ActorFieldReviewsRepoMixin 之前
     repos.ActorFieldReviewsRepoMixin,
     repos.ActorOverviewRepoMixin,
     repos.AgentRepoMixin,

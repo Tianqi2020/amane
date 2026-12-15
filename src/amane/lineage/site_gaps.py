@@ -103,6 +103,14 @@ async def _by_lineage(store: LineageStore | None, site: str, where: str) -> set[
     return {(row[0], row[1] or "") for row in await cursor.fetchall()}
 
 
+async def _still_wanted(repo: Repository, metadata_id: int, wanted: Sequence[str]) -> bool:
+    """兜底失败行当时想补的字段现在是否仍有空着的 (字段已被别的来源补齐就不再是缺口)."""
+    from ..handlers.rescue_failures import empty_wanted_fields  # 延迟导入: handlers 反过来用本模块
+
+    meta = await repo.get_metadata(metadata_id)
+    return meta is not None and bool(empty_wanted_fields(meta, list(wanted)))
+
+
 async def list_site_gaps(
     repo: Repository,
     store: LineageStore | None,
@@ -128,6 +136,8 @@ async def list_site_gaps(
         for row in page:
             if site not in {str(s) for s in routes.get(str(row["content_type"]), ())}:
                 failure = rescue_rows.get(row["id"])
+                if failure is not None and not await _still_wanted(repo, row["id"], failure.wanted):
+                    failure = None  # 当时想补的字段现在都有了: 不再算缺口
                 if failure is not None and "failed" in states:
                     out.append(
                         SiteGap(

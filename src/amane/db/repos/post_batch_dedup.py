@@ -23,6 +23,9 @@ POST_DEDUP_PENDING_KEY = "post_dedup_pending"
 """分组参数里的标记: 分组本身已满足条件、只因全局还有刮削在跑而推迟了自动查重 (台账 PR 226 遗留). 写在库里, 重启 / 重建 worker 都不丢:
 启动时扫一遍带这个标记、还没排过的分组补触发 (``scheduler/post_batch_dedup.py``); 排上 (``post_dedup``) 时一并去掉."""
 
+PENDING_SCAN_LIMIT = 200
+"""一次启动 / 通知最多补查多少个带「待查重」标记的分组 (最新的优先)."""
+
 BATCH_TASK_TYPES = (TaskType.SCRAPE, TaskType.REFRESH)
 """算「批量刮削」的任务类型 (演员刮削不算: 一部影片的刮削会连带排好几个演员刮削, 单部影片不该触发)."""
 
@@ -106,13 +109,27 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
             await acquire_write_lock(own)
             await write(own, commit=True)
 
-    async def pending_post_dedup_groups(self) -> list[int]:
-        """带「待查重」标记、还没排过自动查重的分组 (启动时补触发用)."""
+    async def _clear_post_dedup_pending(self, group_id: int) -> None:
+        """分组既不满足条件、也不是「只差全局刮削结束」(例如又有任务排进来了 / 做完的刮削不够了): 去掉旧的「待查重」标记,
+        免得它一直留在启动补触发的清单里. 之后分组再满足条件时, 下一次通知会重新判断并重新写标记."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            group = await session.get(TaskGroup, group_id)
+            params = dict(group.params or {}) if group is not None else {}
+            if group is None or POST_DEDUP_PENDING_KEY not in params:
+                return
+            params.pop(POST_DEDUP_PENDING_KEY)
+            await session.exec(update(TaskGroup).where(col(TaskGroup.id) == group_id).values(params=params))
+            await session.commit()
+
+    async def pending_post_dedup_groups(self, limit: int = PENDING_SCAN_LIMIT) -> list[int]:
+        """带「待查重」标记、还没排过自动查重的分组 (启动时补触发用); 最多 ``limit`` 个 (新的优先), 其余等后续通知再来."""
         async with self._session() as session:
             rows = await session.exec(
-                select(col(TaskGroup.id), col(TaskGroup.params)).where(
-                    func.json_extract(col(TaskGroup.params), f"$.{POST_DEDUP_PENDING_KEY}").is_not(None)
-                )
+                select(col(TaskGroup.id), col(TaskGroup.params))
+                .where(func.json_extract(col(TaskGroup.params), f"$.{POST_DEDUP_PENDING_KEY}").is_not(None))
+                .order_by(col(TaskGroup.id).desc())
+                .limit(limit)
             )
             return [gid for gid, params in rows.all() if gid is not None and not (params or {}).get(POST_DEDUP_KEY)]
 
@@ -134,6 +151,8 @@ class PostBatchDedupRepoMixin(RepositoryMixinBase):
         if not verdict.ready:
             if verdict.deferred:
                 await self._mark_post_dedup_pending(group_id)
+            elif _group is not None and (_group.params or {}).get(POST_DEDUP_PENDING_KEY):
+                await self._clear_post_dedup_pending(group_id)
             return PostBatchOutcome([], verdict.deferred)
         async with self._write_session() as session:
             await acquire_write_lock(session)

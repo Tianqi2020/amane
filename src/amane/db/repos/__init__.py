@@ -9,6 +9,7 @@ from .actor_field_reviews import (
 )
 from .actor_overview import ActorOverviewRepoMixin
 from .actor_refresh import ActorRefreshRepoMixin  # (fork)
+from .actor_trust import ActorTrustRepoMixin  # (fork)
 from .agent import AgentRepoMixin
 from .base import RepositoryMixinBase
 from .costars import CostarsRepoMixin
@@ -68,6 +69,7 @@ __all__ = [
     "ActorIdentityDraft",
     "ActorOverviewRepoMixin",
     "ActorRefreshRepoMixin",  # (fork)
+    "ActorTrustRepoMixin",  # (fork)
     "AgentRepoMixin",
     "BackfillMetadataRow",
     "BackfillTaskRow",

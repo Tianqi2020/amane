@@ -42,6 +42,15 @@ def is_actor_scraped(raw: Mapping[str, object] | None) -> bool:
     return any(site != SiteName.SOUGOUWIKI for site in raw or {})
 
 
+async def alias_is_shared(repo: Repository, name: str) -> bool:
+    """``name`` 靠别名 (不是展示名) 命中 >=2 个不同演员实体: 多人共用的短名, 单独不能证明是同一人.
+
+    (fork) 重审、艺名合并与「不可信来源回撤」(``handlers/actor_withdraw.py``) 共用这一个口径."""
+    key = match_key(name)
+    via_alias = [a for a in await repo.find_actors_like_name(name) if a.name != name and match_key(a.name) != key]
+    return len({a.id for a in via_alias}) >= 2
+
+
 @dataclass
 class StageNameOutcome:
     renamed: int = 0
@@ -229,12 +238,7 @@ class StageNameUpdater:
             await self._repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
 
     async def _alias_is_shared(self, name: str) -> bool:
-        """``name`` 靠别名 (不是展示名) 命中 >=2 个不同演员实体: 多人共用的短名, 单独不能证明是同一人."""
-        key = match_key(name)
-        via_alias = [
-            a for a in await self._repo.find_actors_like_name(name) if a.name != name and match_key(a.name) != key
-        ]
-        return len({a.id for a in via_alias}) >= 2
+        return await alias_is_shared(self._repo, name)
 
     async def _link_is_sound(self, other: Actor, meta: ActorMetadata, evidence: int) -> bool:
         """页面标题与 ``other`` 之间有可靠的身份连接 (生成待审与重审共用同一口径).

@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..db.repos import RescueOutcome, RescueRecordResult
+from ..db.repos.rescue_failures import FAILED_STATUSES
 from ..enums import MetadataField, TaskType
 from ..observability import current
 from ..parsing import ContentType
@@ -76,12 +77,18 @@ def outcomes_from_report(
     for entry in report:
         site = str(entry["site"]).split(":", 1)[0]
         triggers = [str(t) for t in entry.get("triggers") or ()]
-        allowed = [str(f) for f in rescue_fields.get(entry["site"], ())]
+        allowed = sorted(
+            str(f) for f in rescue_fields.get(entry["site"], ())
+        )  # 集合来的取值要排序: 否则 wanted 顺序不稳定
+        status, reason = str(entry["status"]), entry.get("reason")
+        if status in FAILED_STATUSES and not reason:
+            # 站点答复了 (200) 但没有数据、也没有失败原因: 是「查无此片」, 不是请求失败 (台账 Q214 复审 B2)
+            status = "not_found"
         out.append(
             RescueOutcome(
                 site=site,
-                status=str(entry["status"]),
-                reason=entry.get("reason"),
+                status=status,
+                reason=reason,
                 wanted=tuple(empty_wanted_fields(meta, allowed)),
                 costar_only=triggers == [COSTAR_TRIGGER],
             )

@@ -27,6 +27,7 @@ _NUMBER = re.compile(r"^([a-z]+)[\s_-]*(\d+)$", re.IGNORECASE)
 _PAGE_NUMBER = re.compile(r"([A-Z]+-\d+)")
 #: 站点番号的数字至少 3 位 (``dvmm-453`` / ``mmgo-020``).
 _DIGITS = 3
+_MISSING_NOTICE = "廃盤もしくは存在しません"
 
 
 def page_slug(number: str) -> str | None:
@@ -59,7 +60,9 @@ class DeepsCrawler(Crawler):
 
         # 废盘 / 不存在的页面没有作品信息表.
         if not html.xpath('//table[@class="t1"]'):
-            raise SourceError(FailureReason.NOT_FOUND, detail="站内没有这部片 (无作品信息表)", url=url)
+            if _MISSING_NOTICE in text:  # 站点明说「废盘或不存在」才是查无此片; 别的页面形态仍算解析失败
+                raise SourceError(FailureReason.NOT_FOUND, detail="站内没有这部片 (廃盤もしくは存在しません)", url=url)
+            return None
         title = extract_text(html, "//main//h1/text()")
         if not title:
             return None

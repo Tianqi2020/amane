@@ -6,6 +6,14 @@
 执行靠 ``Repository.apply_actor_corrections`` (原值与依据记在 ``actor_corrections``, 可按批次还原).
 
 别名只在「所有列过它的来源站都不可信」时回撤: 没有站点列过它 (手工、旧 NFO 带来的) 的不动, 旧 NFO 不当证据也不当回撤依据.
+
+**哪些站的内容才撤** (2026-12-15 数据安全审后收窄: 副本预演里 408 条别名约 380 条其实是同一个人的合法别名, 如 javdb 页主名是中文译名):
+
+- ``FOREIGN`` / ``SUSPECT`` (有「不是同一人」的正面证据): 照撤;
+- ``HELD`` / ``UNCHECKED`` (只是没有佐证, 不等于错人): 同时满足两条才撤 ——
+  ① 这个站的页面与任何可信站之间, 除展示名以外没有共同名字 (有共同名字说明页面多半就是这个人);
+  ② 展示名是多人共用的短名 (同 PR 225 艺名合并的口径 ``alias_is_shared``): 否则页面主名只是译名 / 异体写法, 没理由当别人.
+- 用户认定可信的站 (``actor_trusted_sites``) 调用方已从 ``untrusted`` 里去掉, 永不回撤.
 """
 
 from __future__ import annotations
@@ -18,6 +26,7 @@ from ..enums import ActorField, ActorGender
 from .actor_identity import SiteStatus, identity_key, known_name_origins
 
 __all__ = [
+    "POSITIVE_EVIDENCE_STATUSES",
     "UNTRUSTED_STATUSES",
     "WITHDRAW_FIELDS",
     "AliasWithdrawal",
@@ -29,7 +38,10 @@ __all__ = [
 UNTRUSTED_STATUSES: frozenset[str] = frozenset(
     {SiteStatus.HELD.value, SiteStatus.SUSPECT.value, SiteStatus.FOREIGN.value, SiteStatus.UNCHECKED.value}
 )
-"""整条不用的处置; 这些站此前写进库里的内容要撤回."""
+"""整条不用的处置; 这些站此前写进库里的内容才可能撤回 (撤不撤还要看下面的证据口径)."""
+
+POSITIVE_EVIDENCE_STATUSES: frozenset[str] = frozenset({SiteStatus.FOREIGN.value, SiteStatus.SUSPECT.value})
+"""有「不是同一人」的正面证据 (作品零重合 / 孤立且与独立来源冲突): 照撤. HELD / UNCHECKED 只是没有佐证."""
 
 WITHDRAW_FIELDS: tuple[str, ...] = (
     "birthday",
@@ -88,31 +100,64 @@ def _fallback(
     return None, None
 
 
+def _page_keys(meta: ActorMetadata) -> set[str]:
+    return {identity_key(n) for n in (meta.name, *meta.aliases) if n}
+
+
+def _qualifying_sites(
+    untrusted: Mapping[str, str],
+    snapshots: Mapping[str, ActorMetadata],
+    display_key: str,
+    *,
+    display_shared: bool,
+) -> set[str]:
+    """不可信站里内容真该撤的 (口径见模块说明)."""
+    trusted_keys: set[str] = set()
+    for site, meta in snapshots.items():
+        if site not in untrusted:
+            trusted_keys |= _page_keys(meta)
+    out: set[str] = set()
+    for site, status in untrusted.items():
+        if status in POSITIVE_EVIDENCE_STATUSES:
+            out.add(site)
+            continue
+        meta = snapshots.get(site)
+        if meta is None or not display_shared:
+            continue
+        if not ((_page_keys(meta) - {display_key}) & trusted_keys):
+            out.add(site)
+    return out
+
+
 def plan_withdrawal(
     *,
     display_name: str,
     aliases: Iterable[str],
     field_sources: Mapping[str, str],
     values: Mapping[str, object | None],
-    untrusted_sites: Collection[str],
+    untrusted: Mapping[str, str],
     snapshots: Mapping[str, ActorMetadata],
     kept: Mapping[str, ActorMetadata] | None = None,
     order: Sequence[str] = (),
     locked: Collection[ActorField] = (),
+    display_shared: bool = False,
 ) -> WithdrawPlan:
     """回撤计划.
 
-    ``untrusted_sites``: 判定为整条不用的站 (本次核对结论, 本次不在场的站取上次的判定记录).
+    ``untrusted``: 判定为整条不用的站 -> 处置 (本次核对结论, 本次不在场的站取上次的判定记录); 用户认定可信的站不在其中.
+    ``display_shared``: 展示名是多人共用的短名 (``alias_is_shared``), HELD / UNCHECKED 的站要它为真才撤.
     ``snapshots``: 站点结果 (本次结果盖在库里存的快照上), 用来认别名出自哪些站.
     ``kept``: 本次被采用的站点结果, 字段回退到其中第一个给值的; 没有就清空 (性别例外: 保留原值, 只撤来源记录).
     ``values``: 演员当前的字段值 (只用来记原值与跳过已是目标值的项).
     """
-    bad = set(untrusted_sites)
     plan = WithdrawPlan()
-    if not bad:
+    if not untrusted:
         return plan
     kept = kept or {}
     display_key = identity_key(display_name) if display_name else ""
+    bad = _qualifying_sites(untrusted, snapshots, display_key, display_shared=display_shared)
+    if not bad:
+        return plan
     alias_locked = ActorField.ALIASES in locked
 
     names = [a for a in aliases if a and a != display_name and identity_key(a) != display_key]

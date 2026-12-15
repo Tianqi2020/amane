@@ -1369,6 +1369,10 @@ class ActorScrapeResult(BaseModel):
     """没刮削的原因 (演员排队期间被合并或删除); 正常刮削时不出现在载荷里."""
     shared_alias_skipped: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
     """sougouwiki 标题里的艺名只靠多人共用的别名连到另一个演员 (没有全名互列也没有佐证作品), 因此没提出待审的对数; 没有时不出现在载荷里."""
+    withdraw_batch_id: str | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
+    """这次刮削撤回不可信来源数据的批次号 (``POST /actors/withdraw-batches/{id}/revert`` 整批还原); 没撤时不出现在载荷里."""
+    withdrawn_aliases: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
+    withdrawn_fields: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
 
 
 # --- ACTOR PUSH ---

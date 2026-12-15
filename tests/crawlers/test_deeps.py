@@ -129,3 +129,12 @@ def test_accepts_only_own_prefixes_without_requests(number: str, accepted: bool)
 
     assert crawler.accepts(SearchQuery(number=number)) is accepted
     web.get_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_page_without_table_and_without_notice_is_a_failure_not_a_miss() -> None:
+    """没有作品信息表, 但页面里也没有「廃盤もしくは存在しません」: 不当查无此片 (可能是改版或被拦), 返回 None."""
+    web = AsyncMock()
+    web.get_text.return_value = "<html><body><main><h1>Maintenance</h1></main></body></html>"
+    crawler = DeepsCrawler(HttpClient(web=web))
+    assert await crawler.fetch(SearchQuery(number="DVEH-999")) is None

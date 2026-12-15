@@ -542,6 +542,11 @@
     "submitted": "Submitted, processing in the background",
     "stale": "The estimate was out of date and has been refreshed",
     "done": "Re-judge done: auto-handled {{auto}}, withdrawn {{withdraw}}, reason rewritten {{retag}}, skipped {{skipped}}",
+    "preview": {
+      "timeout": "The estimate is taking too long; stopped waiting. Check the task on the Tasks page or retry later",
+      "queued": "The estimate task stayed queued too long; stopped waiting. The queue may be busy, retry later",
+      "gone": "The estimate task no longer exists (it may have been cleaned up); estimate again"
+    },
     "groupSkipped": "{{num}} more sub-categories were skipped because their verdicts changed after the preview; estimate again and rerun",
     "combinedNote": "The combined rejudge runs category by category in a fixed order: writes in earlier categories can change the verdicts of later ones, and a later category that no longer matches the preview is skipped as a whole, in which case estimate again and rerun.",
     "note": "Re-judge: {{reason}}",

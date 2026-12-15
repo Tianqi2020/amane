@@ -7240,6 +7240,194 @@
         }
       }
     },
+    "/api/actors/{actor_id}/trusted-sites": {
+      "get": {
+        "tags": [
+          "actors"
+        ],
+        "summary": "List Trusted Sites",
+        "operationId": "list_trusted_sites",
+        "parameters": [
+          {
+            "name": "actor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Actor Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustedSitesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "actors"
+        ],
+        "summary": "Trust Site",
+        "description": "认定 ``site`` 对这位演员可信: 以后不再撤它的内容, 并还原此前被撤的 (被锁、值已改过的项跳过并报告).",
+        "operationId": "trust_site",
+        "parameters": [
+          {
+            "name": "actor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Actor Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrustedSiteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustSiteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/actors/{actor_id}/trusted-sites/{site}": {
+      "delete": {
+        "tags": [
+          "actors"
+        ],
+        "summary": "Untrust Site",
+        "description": "取消采信 (已还原的内容不动; 之后的刮削重新按规则判断).",
+        "operationId": "untrust_site",
+        "parameters": [
+          {
+            "name": "actor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Actor Id"
+            }
+          },
+          {
+            "name": "site",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Site"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustedSitesResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/actors/withdraw-batches/{batch_id}/revert": {
+      "post": {
+        "tags": [
+          "actors"
+        ],
+        "summary": "Revert Withdraw Batch",
+        "description": "整批还原一次刮削撤回的别名与字段 (字段当前值已不是当时写入的值、别名已被占用的项跳过并报告).",
+        "operationId": "revert_withdraw_batch",
+        "parameters": [
+          {
+            "name": "batch_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Batch Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WithdrawRevertResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/actors": {
       "get": {
         "tags": [
@@ -14749,6 +14937,27 @@
           "shared_alias_skipped": {
             "type": "integer",
             "title": "Shared Alias Skipped",
+            "default": 0
+          },
+          "withdraw_batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Withdraw Batch Id"
+          },
+          "withdrawn_aliases": {
+            "type": "integer",
+            "title": "Withdrawn Aliases",
+            "default": 0
+          },
+          "withdrawn_fields": {
+            "type": "integer",
+            "title": "Withdrawn Fields",
             "default": 0
           }
         },
@@ -42006,6 +42215,11 @@
             "title": "Translation Failed",
             "default": false
           },
+          "rescue_failed": {
+            "type": "boolean",
+            "title": "Rescue Failed",
+            "default": false
+          },
           "translation_failed_descendants": {
             "type": "integer",
             "title": "Translation Failed Descendants",
@@ -42576,6 +42790,11 @@
             "title": "Translation Failed",
             "default": false
           },
+          "rescue_failed": {
+            "type": "boolean",
+            "title": "Rescue Failed",
+            "default": false
+          },
           "translation_failed_descendants": {
             "type": "integer",
             "title": "Translation Failed Descendants",
@@ -42849,6 +43068,11 @@
           "translation_failed": {
             "type": "boolean",
             "title": "Translation Failed",
+            "default": false
+          },
+          "rescue_failed": {
+            "type": "boolean",
+            "title": "Rescue Failed",
             "default": false
           },
           "translation_failed_descendants": {
@@ -44006,6 +44230,73 @@
         ],
         "title": "TrashSummaryResponse",
         "description": "回收目录历史内容: 展开即产出清单, 面板套用同一套审查与删除."
+      },
+      "TrustSiteResponse": {
+        "properties": {
+          "trusted": {
+            "type": "boolean",
+            "title": "Trusted"
+          },
+          "newly_trusted": {
+            "type": "boolean",
+            "title": "Newly Trusted"
+          },
+          "reverted": {
+            "type": "integer",
+            "title": "Reverted",
+            "description": "按站还原的别名 / 字段项数"
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "trusted",
+          "newly_trusted",
+          "reverted"
+        ],
+        "title": "TrustSiteResponse"
+      },
+      "TrustedSiteRequest": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Site",
+            "description": "来源站名 (与演员来源追溯里的站名一致)"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "site"
+        ],
+        "title": "TrustedSiteRequest"
+      },
+      "TrustedSitesResponse": {
+        "properties": {
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sites"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sites"
+        ],
+        "title": "TrustedSitesResponse"
       },
       "TurnTokenUsage": {
         "properties": {
@@ -45685,6 +45976,26 @@
         ],
         "title": "WatermarkTarget",
         "description": "角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标."
+      },
+      "WithdrawRevertResponse": {
+        "properties": {
+          "reverted": {
+            "type": "integer",
+            "title": "Reverted"
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Skipped"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reverted"
+        ],
+        "title": "WithdrawRevertResponse"
       },
       "WitnessOutcome": {
         "properties": {

@@ -8,6 +8,7 @@ from sqlmodel import col, select
 
 from ...enums import ActorField, ActorGender
 from ...utils.name_key import match_key
+from ..actor_overview import source_hash
 from ..actor_person import locked_fields_of
 from ..models import (
     Actor,
@@ -17,6 +18,7 @@ from ..models import (
     ActorFieldReviewKind,
     ActorFieldReviewStatus,
     ActorIdentityRecord,
+    ActorOverviewTranslation,
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
@@ -246,6 +248,11 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                             applied_by=applied_by,
                         )
                     )
+                    if draft.target == "overview" and draft.sync_source and isinstance(current, str):
+                        # (fork) 撤回简介: 对应原文的译文一并清掉 (译文按原文哈希存, 留着会在撤回后仍被当成这位演员的内容)
+                        stale = await session.get(ActorOverviewTranslation, (draft.actor_id, source_hash(current)))
+                        if stale is not None:
+                            await session.delete(stale)
                     setattr(actor, draft.target, new_value)
                     if draft.new_source:
                         sources[draft.target] = draft.new_source
@@ -261,18 +268,23 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
         return result
 
-    async def revert_actor_corrections(self, batch_id: str) -> ActorCorrectionResult:
-        """按批次还原 (后做的先还原). 字段当前值不再是当时写入的值、别名名字已被占用的项跳过并报告, 不覆盖之后的改动."""
+    async def revert_actor_corrections(
+        self, batch_id: str, *, only_ids: Collection[int] | None = None
+    ) -> ActorCorrectionResult:
+        """按批次还原 (后做的先还原). 字段当前值不再是当时写入的值、别名名字已被占用的项跳过并报告, 不覆盖之后的改动.
+
+        ``only_ids`` (fork): 只还原这批里这些纠正行 (按站还原用)."""
         result = ActorCorrectionResult()
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            rows = (
-                await session.exec(
-                    select(ActorCorrection)
-                    .where(col(ActorCorrection.batch_id) == batch_id, col(ActorCorrection.reverted_at).is_(None))
-                    .order_by(col(ActorCorrection.id).desc())
-                )
-            ).all()
+            stmt = (
+                select(ActorCorrection)
+                .where(col(ActorCorrection.batch_id) == batch_id, col(ActorCorrection.reverted_at).is_(None))
+                .order_by(col(ActorCorrection.id).desc())
+            )
+            if only_ids is not None:
+                stmt = stmt.where(col(ActorCorrection.id).in_(list(only_ids)))
+            rows = (await session.exec(stmt)).all()
             for row in rows:
                 label = f"{row.actor_id}:{row.kind}:{row.target}"
                 actor = await session.get(Actor, row.actor_id)

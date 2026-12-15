@@ -21,6 +21,7 @@ from ..aggregate.actor_identity import (
     prior_anchor_sites,
     resolve_site_results,
 )
+from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
 from ..aggregate.models import FetchAttempt, SiteObservation
 from ..aggregate.stale import (
     StalePlan,
@@ -53,7 +54,7 @@ from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
 from .actor_stage_name import StageNameUpdater
-from .actor_withdraw import untrusted_sites_of, withdraw_untrusted  # (fork)
+from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
@@ -425,19 +426,29 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await self._save_field_reviews(
             payload.actor_id, actor, resolution, {site: meta.fetched_at for site, meta in by_site.items() if meta}
         )
+        withdrawn = WithdrawOutcome(WithdrawPlan())
+        final_overview = saved.overview
         if cfg.withdraw_untrusted:  # (fork) 不可信站点此前写进库里的别名与字段回撤 (可经 actor_corrections 还原)
-            plan = await withdraw_untrusted(
+            withdrawn = await withdraw_untrusted(
                 self._repo,
                 saved,
-                untrusted=untrusted_sites_of(resolution, verdicts),
+                untrusted=untrusted_sites_of(
+                    resolution, verdicts, user_trusted=await self._repo.trusted_actor_sites(payload.actor_id)
+                ),
                 snapshots={**stored, **{site: meta for site, meta in by_site.items() if meta is not None}},
                 kept=resolution.kept,
                 order=[str(s) for s in profile_sites],
             )
-            if plan:
+            if withdrawn.plan:
                 rec.update_summary(
-                    withdrawn_aliases=[a.name for a in plan.aliases], withdrawn_fields=[f.field for f in plan.fields]
+                    withdrawn_aliases=[a.name for a in withdrawn.plan.aliases],
+                    withdrawn_fields=[f.field for f in withdrawn.plan.fields],
+                    withdraw_batch=withdrawn.batch_id,
                 )
+                if any(f.field == "overview" for f in withdrawn.plan.fields):
+                    # 后续 (翻译、推送) 用撤回之后的简介, 不是撤回之前存下的那份
+                    after = await self._repo.get_actor(payload.actor_id)
+                    final_overview = after.overview if after is not None else None
         pushed_actor_id, shared_alias_skipped = await self._apply_stage_name(
             payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI)
         )
@@ -463,8 +474,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 image_count=len(merged.image_urls),
                 outcomes=current().site_outcomes(),
                 shared_alias_skipped=shared_alias_skipped,
+                withdraw_batch_id=withdrawn.batch_id,  # (fork)
+                withdrawn_aliases=len(withdrawn.plan.aliases),
+                withdrawn_fields=len(withdrawn.plan.fields),
             ),
-            followups=self._followups(pushed_actor_id, saved.overview),
+            followups=self._followups(pushed_actor_id, final_overview),
         )
 
     async def _has_unsettled_identity(self, actor: Actor) -> bool:

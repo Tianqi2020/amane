@@ -53,17 +53,24 @@ class GloryQuestCrawler(Crawler):
             return None
         return f"{self.base_url}/item.php?id={number}"
 
+    @staticmethod
+    def _is_empty_template(html: Selector) -> bool:
+        """空模板页的正面特征: 有「品番」行但值为空, 且封面地址退化成没有文件名的 ``/package/800/.jpg``."""
+        has_row = bool(html.xpath('//dt[span[normalize-space()="品番"]]'))
+        cover = extract_text(html, '//div[@class="package"]//img/@src')
+        return has_row and cover.endswith("/package/800/.jpg")
+
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = await self.client.get_html(url)
         html = Selector(text=text)
 
         title = extract_text(html, '//h1[@itemprop="name"]/text()')
         number = extract_text(html, f"{_field('品番')}/text()")
-        if not title and not number:
-            # 站里没有的番号也回 200 的空模板页 (品番、标题都空): 是「站里没有这部片」, 不是抓取失败 (台账 Q216).
+        if not title and not number and self._is_empty_template(html):
+            # 站里没有的番号也回 200 的空模板页: 品番那一行在、值是空的, 标题也空, 封面退化成 /package/800/.jpg (台账 Q216)
             raise SourceError(FailureReason.NOT_FOUND, detail="站内没有这部片 (空模板页)", url=url)
         if not title or not number:
-            return None  # 页面有内容却缺关键字段: 才算解析失败
+            return None  # 其它缺关键字段的页面 (改版、被拦的页面等): 仍算解析失败
         # 站点可能把入参转到相近番号的另一部: 页面自报的品番须与请求的一致.
         wanted = url.rsplit("=", 1)[-1]
         if prefix_digits(number) != prefix_digits(wanted):

@@ -34,12 +34,50 @@ export class RejudgeHttpError extends Error {
   }
 }
 
-/** 等预估任务结束并取出预估 (行多的预估放在任务里做, 见后端 ``ASYNC_PREVIEW_ROWS``). */
-async function waitForPreviewTask(taskId: number): Promise<RejudgePreviewItem> {
+/** 等预估任务时的上限: 整体超时 / 排队太久没开跑 / 任务不见了. 到了就停止轮询并提示, 不无限等. */
+const PREVIEW_MAX_WAIT_MS = 10 * 60 * 1000;
+const PREVIEW_MAX_QUEUED_MS = 2 * 60 * 1000;
+
+/** 预估任务没等到结果的原因 (界面据此提示); ``aborted`` 是组件卸载, 不提示. */
+export class PreviewWaitError extends Error {
+  readonly reason: "timeout" | "queued" | "gone" | "aborted";
+  constructor(reason: "timeout" | "queued" | "gone" | "aborted") {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+/** 可被 ``signal`` 打断的等待. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new PreviewWaitError("aborted"));
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new PreviewWaitError("aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** 等预估任务结束并取出预估 (行多的预估放在任务里做, 见后端 ``ASYNC_PREVIEW_ROWS``). 有出口: 整体超时、排队太久、任务不见了、组件卸载. */
+async function waitForPreviewTask(
+  taskId: number,
+  signal: AbortSignal,
+  pollMs = POLL_MS,
+): Promise<RejudgePreviewItem> {
+  const started = Date.now();
   for (;;) {
+    if (signal.aborted) throw new PreviewWaitError("aborted");
     const res = await getTask({ path: { task_id: taskId } });
     const task = res.data;
-    if (task == null) throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
+    if (task == null) {
+      if (res.response?.status === 404) throw new PreviewWaitError("gone");
+      throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
+    }
     if (task.status === "failed") throw new RejudgeHttpError(500, task.error);
     if (task.status === "done") {
       const result = task.result;
@@ -48,7 +86,11 @@ async function waitForPreviewTask(taskId: number): Promise<RejudgePreviewItem> {
       }
       throw new RejudgeHttpError(500, task.error);
     }
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    const waited = Date.now() - started;
+    if (task.status === "queued" && waited > PREVIEW_MAX_QUEUED_MS)
+      throw new PreviewWaitError("queued");
+    if (waited > PREVIEW_MAX_WAIT_MS) throw new PreviewWaitError("timeout");
+    await sleep(pollMs, signal);
   }
 }
 
@@ -92,6 +134,10 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
   /** 用户点掉了「撤销本次」入口的任务 (再次执行时设成新任务前的值). */
   const [dismissedTask, setDismissedTask] = useState<number | null>(null);
 
+  // 组件卸载时停止等预估任务 (不留着无限轮询).
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
+
   const estimateMutation = useMutation({
     mutationFn: async (allSamples: boolean): Promise<RejudgePreviewItem> => {
       const res = await rejudgeReviews({
@@ -100,19 +146,31 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
       });
       if (res.data?.preview != null) return res.data.preview;
       // 待审行很多时预估改在任务里做 (只读): 等它结束, 结果里带预估.
-      if (res.data?.preview_task_id != null)
-        return await waitForPreviewTask(res.data.preview_task_id);
+      if (res.data?.preview_task_id != null) {
+        abortRef.current?.abort();
+        abortRef.current = new AbortController();
+        return await waitForPreviewTask(res.data.preview_task_id, abortRef.current.signal);
+      }
       throw new RejudgeHttpError(res.response?.status ?? 0, res.error);
     },
     onSuccess: (p) => {
       setError(null);
       setPreview(p);
     },
-    onError: (err) =>
+    onError: (err) => {
+      if (err instanceof PreviewWaitError) {
+        if (err.reason === "aborted") return; // 组件卸载: 不提示
+        notifications.show({
+          message: t(`rejudge.preview.${err.reason}`),
+          color: notificationColor("warning"),
+        });
+        return;
+      }
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
         color: notificationColor("error"),
-      }),
+      });
+    },
   });
 
   const executeMutation = useMutation({

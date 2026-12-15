@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from .actor_trust import router as actor_trust_router  # (fork)
 from .actors import router as actors_router
 from .agent import router as agent_router
 from .agent_agui import router as agent_agui_router
@@ -87,6 +88,7 @@ router.include_router(review_rejudge_router)  # (fork)
 router.include_router(network_router)
 router.include_router(playback_router)
 router.include_router(plugins_router)
+router.include_router(actor_trust_router)  # (fork) 先于 actors_router: /actors/withdraw-batches 不被 /{actor_id} 吞掉
 router.include_router(actors_router)
 router.include_router(facets_router)
 router.include_router(feeds_router)

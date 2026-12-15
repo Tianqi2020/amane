@@ -241,3 +241,32 @@ async def test_pending_mark_is_ignored_when_the_switch_is_off(repo: Repository) 
     await _dedup(repo).on_groups([group.id])
     await _dedup(repo, enabled=False).resume()
     assert await _auto_tasks(repo) == []
+
+
+async def test_pending_mark_is_cleared_when_the_group_stops_qualifying(repo: Repository) -> None:
+    """分组先因全局还有刮削而推迟 (写了标记), 之后又有任务排进该分组: 既不满足也不是只差全局刮削 -> 去掉旧标记."""
+    group, tasks = await _batch(repo, MIN_BATCH_TASKS)
+    await _finish(repo, tasks)
+    await _batch(repo, 1)  # 别的分组的刮削还在排队: 全局忙
+    assert group.id is not None
+    await _dedup(repo).on_groups([group.id])
+    assert await repo.pending_post_dedup_groups() == [group.id]
+    await repo.create_tasks(TaskType.SCRAPE, [ScrapePayload(number="AUTO-LATE")], group_id=group.id)
+    await _dedup(repo).on_groups([group.id])
+    assert await repo.pending_post_dedup_groups() == []
+    fresh = await repo.get_task_group(group.id)
+    assert fresh is not None
+    assert "post_dedup_pending" not in fresh.params and "post_dedup" not in fresh.params
+
+
+async def test_pending_group_scan_is_limited_newest_first(repo: Repository) -> None:
+    ids: list[int] = []
+    for _ in range(3):
+        group, tasks = await _batch(repo, MIN_BATCH_TASKS)
+        await _finish(repo, tasks)
+        assert group.id is not None
+        ids.append(group.id)
+    await _batch(repo, 1)
+    for gid in ids:
+        await _dedup(repo).on_groups([gid])
+    assert await repo.pending_post_dedup_groups(limit=2) == [ids[2], ids[1]]

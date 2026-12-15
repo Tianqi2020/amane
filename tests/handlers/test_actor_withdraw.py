@@ -31,7 +31,8 @@ def _plan(**kw: object):
         "aliases": ["桃谷りり", "手動"],
         "field_sources": {"birthday": "minnano", "height": "gfriends"},
         "values": {"birthday": "1999-01-01", "height": 150},
-        "untrusted_sites": {"minnano"},
+        "untrusted": {"minnano": "held"},
+        "display_shared": True,
         "snapshots": {"minnano": _WRONG, "gfriends": ActorMetadata(name="アンナ")},
         "order": ["minnano", "gfriends"],
         "locked": (),
@@ -43,13 +44,40 @@ def _plan(**kw: object):
     ("kw", "aliases", "fields"),
     [
         pytest.param({}, ["桃谷りり"], ["birthday"], id="只撤不可信站出的别名与字段, 手工别名与别站字段不动"),
-        pytest.param({"untrusted_sites": set()}, [], [], id="没有不可信的站"),
+        pytest.param({"untrusted": {}}, [], [], id="没有不可信的站"),
+        pytest.param(
+            {"display_shared": False},
+            [],
+            [],
+            id="held 的站: 展示名不是多人共用的短名就不撤 (页面主名多半只是译名 / 异体)",
+        ),
+        pytest.param(
+            {"untrusted": {"minnano": "foreign"}, "display_shared": False},
+            ["桃谷りり"],
+            ["birthday"],
+            id="有正面证据 (作品零重合) 的站照撤, 不看展示名",
+        ),
+        pytest.param(
+            {"untrusted": {"minnano": "suspect"}, "display_shared": False},
+            ["桃谷りり"],
+            ["birthday"],
+            id="suspect 同样照撤",
+        ),
+        pytest.param(
+            {"untrusted": {"minnano": "unchecked"}}, ["桃谷りり"], ["birthday"], id="unchecked 与 held 同口径"
+        ),
+        pytest.param(
+            {"snapshots": {"minnano": _WRONG}},
+            ["桃谷りり"],
+            ["birthday"],
+            id="没有可信站可比对 (アンナ: 站全是 held) 也照撤: 展示名是共用短名, 且没有共同名字可证明是同一人",
+        ),
         pytest.param({"locked": {ActorField.ALIASES, ActorField.BIRTHDAY}}, [], [], id="锁定的别名与字段不动"),
         pytest.param(
             {"snapshots": {"minnano": _WRONG, "avbase": ActorMetadata(name="アンナ", aliases=["桃谷りり"])}},
             [],
-            ["birthday"],
-            id="还有可信的站列着这个别名就不撤别名",
+            [],
+            id="页面与可信站除展示名外还有共同名字 (多半就是同一个人): held 的内容一条都不撤",
         ),
         pytest.param({"aliases": ["アンナ"]}, [], ["birthday"], id="展示名本身不当别名撤"),
     ],
@@ -58,6 +86,18 @@ def test_plan_withdrawal(kw: dict[str, object], aliases: list[str], fields: list
     plan = _plan(**kw)
     assert [a.name for a in plan.aliases] == aliases
     assert [f.field for f in plan.fields] == fields
+
+
+def test_mixed_site_alias_needs_every_site_to_qualify() -> None:
+    """一个别名两个不可信站都列着: 其中一个站不够格 (与可信站有共同名字) 就不撤."""
+    page2 = ActorMetadata(name="桃谷りり", aliases=["アンナ", "共通名"])
+    snaps = {
+        "minnano": _WRONG,
+        "wikipedia": page2,
+        "gfriends": ActorMetadata(name="アンナ", aliases=["共通名"]),
+    }
+    plan = _plan(untrusted={"minnano": "held", "wikipedia": "held"}, snapshots=snaps)
+    assert [a.name for a in plan.aliases] == []  # wikipedia 与可信的 gfriends 共有「共通名」
 
 
 def test_plan_falls_back_to_trusted_site_or_clears() -> None:
@@ -78,7 +118,9 @@ def test_untrusted_sites_of_uses_prior_verdict_for_absent_sites() -> None:
         "wikipedia": PriorVerdict("held", "none", None),
         "avbase": PriorVerdict("accepted", "confirmed", None),
     }
-    assert untrusted_sites_of(resolution, prior) == {"minnano", "wikipedia"}
+    assert untrusted_sites_of(resolution, prior) == {"minnano": "held", "wikipedia": "held"}
+    # 用户认定可信的站不算
+    assert untrusted_sites_of(resolution, prior, user_trusted={"minnano"}) == {"wikipedia": "held"}
 
 
 async def _seed(repo: Repository) -> int:
@@ -93,6 +135,13 @@ async def _seed(repo: Repository) -> int:
     actor.field_sources = {"birthday": "minnano", "overview": "minnano", "gender": "gfriends"}
     actor.raw = {"minnano": _WRONG.model_dump()}
     await repo.save_actor(actor, aliases=["桃谷りり", "手動"])
+    # 「アンナ」是多人共用的短名: 另外两位演员也挂着这个别名
+    await repo.upsert_metadata(number="AN-2", actors=["安奈", "杏奈"])
+    for other in ("安奈", "杏奈"):
+        found = next(a for a in (await repo.list_facets(FacetKind.ACTOR))[0] if a.name == other)
+        row = await repo.get_actor(found.id)
+        assert row is not None
+        await repo.save_actor(row, aliases=["アンナ"])
     return actor_id
 
 
@@ -129,6 +178,8 @@ async def test_scrape_withdraws_held_site_data_and_can_revert(repo: Repository, 
         assert saved.birthday == "1999-01-01"
         return
     assert aliases == ["手動"]
+    assert result.result is not None and result.result.withdraw_batch_id is not None  # 批次号记进任务结果
+    assert result.result.withdrawn_aliases == 1 and result.result.withdrawn_fields == 2
     assert saved.birthday is None
     assert saved.overview is None
     assert "minnano" not in saved.field_sources.values()
@@ -149,3 +200,61 @@ async def test_scrape_withdraws_held_site_data_and_can_revert(repo: Repository, 
     assert saved.birthday == "1999-01-01"
     assert saved.field_sources["birthday"] == "minnano"
     assert "桃谷りり" in await repo.get_actor_aliases(actor_id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_user_trusted_site_is_not_withdrawn_and_trusting_restores(repo: Repository) -> None:
+    """采信: 认定后此前被撤的内容按站还原, 之后的刮削不再撤; 不影响别的站."""
+    actor_id = await _seed(repo)
+    factory = _FakeFactory(
+        {
+            "minnano": _FakeActorCrawler({"アンナ": _WRONG}),
+            "gfriends": _FakeActorCrawler({"アンナ": ActorMetadata(name="アンナ")}),
+        }
+    )
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), _hot(withdraw=True), web_client=None)
+    first = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    assert first.result is not None and first.result.withdrawn_aliases == 1
+    assert await repo.get_actor_aliases(actor_id) == ["手動"]
+
+    reverted = await repo.revert_site_withdrawals(actor_id, "minnano")
+    assert reverted.done == 3 and reverted.skipped == []
+    assert await repo.trust_actor_site(actor_id, "minnano") is True
+    assert await repo.trust_actor_site(actor_id, "minnano") is False
+    assert "桃谷りり" in await repo.get_actor_aliases(actor_id)
+    assert (await repo.revert_site_withdrawals(actor_id, "gfriends")).done == 0  # 别的站没有被撤的内容
+
+    again = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    assert again.result is not None and again.result.withdraw_batch_id is None
+    assert "桃谷りり" in await repo.get_actor_aliases(actor_id)
+    assert await repo.untrust_actor_site(actor_id, "minnano") is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_withdrawing_overview_clears_its_translation(repo: Repository) -> None:
+    """撤回简介时对应原文的译文一并清掉 (译文按原文哈希存)."""
+    from amane.db.actor_overview import source_hash
+    from amane.db.models import ActorOverviewTranslation, OverviewTranslationStatus
+
+    actor_id = await _seed(repo)
+    async with repo._write_session() as session:
+        session.add(
+            ActorOverviewTranslation(
+                actor_id=actor_id,
+                source_hash=source_hash(_WRONG.overview),
+                status=OverviewTranslationStatus.OK,
+                translated_text="别人的介绍",
+            )
+        )
+        await session.commit()
+    factory = _FakeFactory(
+        {
+            "minnano": _FakeActorCrawler({"アンナ": _WRONG}),
+            "gfriends": _FakeActorCrawler({"アンナ": ActorMetadata(name="アンナ")}),
+        }
+    )
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), _hot(withdraw=True), web_client=None)
+    await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    async with repo._session() as session:
+        left = await session.get(ActorOverviewTranslation, (actor_id, source_hash(_WRONG.overview)))
+    assert left is None

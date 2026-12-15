@@ -51,7 +51,7 @@ def test_outcomes_from_report_site_name_and_costar_only() -> None:
     meta = Metadata(number="X-1", actors=[])
     report = [
         {"site": "surugaya", "key": "surugaya", "status": "failed", "reason": "timeout", "triggers": ["no_actors"]},
-        {"site": "avbase", "key": "avbase", "status": "timeout", "triggers": ["costar_gap"]},
+        {"site": "avbase", "key": "avbase", "status": "timeout", "reason": "fetch_timeout", "triggers": ["costar_gap"]},
         {"site": "dmm", "key": "dmm", "status": "skipped"},
     ]
     one, two, three = outcomes_from_report(report, {"surugaya": {"actors", "plot"}, "avbase": {"actors"}}, meta)
@@ -160,7 +160,7 @@ async def test_record_report_queues_retries_on_recovery_and_respects_the_switch(
 async def test_site_gaps_list_failed_fallback_sites_until_answered(repo: Repository) -> None:
     movie = await _movie(repo, "ABP-001")
     assert movie.id is not None
-    await repo.record_rescue_outcomes(movie.id, 7, [_fail()], fault_threshold=3)
+    await repo.record_rescue_outcomes(movie.id, 7, [_fail(wanted=("actors",))], fault_threshold=3)
     gaps = await list_site_gaps(repo, None, "surugaya", routes=_ROUTES, states=["failed"])
     assert [(g.number, g.state, g.reason, g.source) for g in gaps] == [
         ("ABP-001", "failed", "cloudflare_challenge", "rescue")
@@ -170,3 +170,60 @@ async def test_site_gaps_list_failed_fallback_sites_until_answered(repo: Reposit
         movie.id, 8, [RescueOutcome(site="surugaya", status="accepted")], fault_threshold=3
     )
     assert await list_site_gaps(repo, None, "surugaya", routes=_ROUTES, states=["failed"]) == []
+
+
+def test_failed_without_a_reason_is_a_miss_not_a_failure() -> None:
+    """站点 200 返回空 / None、没有失败原因 (miss@200) 是「查无此片」: 记成 not_found, 不进失败表也不计站点故障."""
+    meta = Metadata(number="X-1", actors=[])
+    report = [
+        {"site": "hmv", "key": "hmv", "status": "failed"},
+        {"site": "avwiki_perfect", "key": "avwiki_perfect", "status": "timeout", "reason": ""},
+        {"site": "surugaya", "key": "surugaya", "status": "failed", "reason": "cloudflare_challenge"},
+    ]
+    hmv, perfect, surugaya = outcomes_from_report(report, {}, meta)
+    assert (hmv.status, perfect.status, surugaya.status) == ("not_found", "not_found", "failed")
+
+
+def test_wanted_order_is_stable_for_set_input() -> None:
+    meta = Metadata(number="X-1", actors=[], title="", plot=None)
+    report = [{"site": "surugaya", "key": "surugaya", "status": "failed", "reason": "timeout"}]
+    for _ in range(5):  # 集合来的取值: wanted 按名字排序, 与集合内部顺序无关
+        wanted = outcomes_from_report(report, {"surugaya": {"actors", "title", "plot"}}, meta)[0].wanted
+        assert wanted == ("actors", "plot", "title")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_queue_timeout_is_not_counted_against_site_health(repo: Repository) -> None:
+    movie = await _movie(repo, "ABP-009")
+    assert movie.id is not None
+    out = RescueOutcome(site="wayback_dmm", status="timeout", reason="queue_timeout", wanted=("actors",))
+    await repo.record_rescue_outcomes(movie.id, 1, [out], fault_threshold=1)
+    assert [h.site for h in await repo.rescue_site_health()] == []  # 没发请求: 不建健康行, 也不会判故障
+    assert len(await repo.unresolved_rescue_failures("wayback_dmm")) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_nothing_to_fill_resolves_old_failure_and_filled_rows_are_not_gaps(repo: Repository) -> None:
+    movie = await _movie(repo, "ABP-010", title="t")  # 没有演员
+    assert movie.id is not None
+    await repo.record_rescue_outcomes(movie.id, 1, [_fail(wanted=("actors",))], fault_threshold=3)
+    assert len(await list_site_gaps(repo, None, "surugaya", routes=_ROUTES, states=["failed"])) == 1
+    # 演员被别的来源补齐了: 不再列缺口 (失败行本身仍在, 等下一次答复或「字段都有了」)
+    await repo.update_metadata(movie.id, actors=["A"])
+    assert await list_site_gaps(repo, None, "surugaya", routes=_ROUTES, states=["failed"]) == []
+    skipped = RescueOutcome(site="surugaya", status="skipped", reason="nothing_to_fill")
+    await repo.record_rescue_outcomes(movie.id, 2, [skipped], fault_threshold=3)
+    assert await repo.unresolved_rescue_failures("surugaya") == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rescue_failed_task_ids_only_counts_unresolved_rows(repo: Repository) -> None:
+    movie = await _movie(repo, "ABP-011")
+    assert movie.id is not None
+    await repo.record_rescue_outcomes(movie.id, 41, [_fail(wanted=("actors",))], fault_threshold=3)
+    assert await repo.rescue_failed_task_ids([41, 42]) == {41}
+    assert await repo.rescue_failed_task_ids([]) == set()
+    await repo.record_rescue_outcomes(
+        movie.id, 43, [RescueOutcome(site="surugaya", status="accepted")], fault_threshold=3
+    )
+    assert await repo.rescue_failed_task_ids([41]) == set()

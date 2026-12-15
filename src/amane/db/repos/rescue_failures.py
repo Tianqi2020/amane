@@ -19,8 +19,10 @@ FAILED_STATUSES = frozenset({"failed", "timeout"})
 """``RescueSiteReport.status`` 里算「站点没答复」的取值."""
 ANSWERED_STATUSES = frozenset({"accepted", "unused", "discarded", "not_found"})
 """站点对这部片给了答复 (取到数据 / 没通过核对 / 查无此片): 解决该片该站的失败记录."""
-NO_REQUEST_REASONS = frozenset({"cooldown"})
-"""失败状态但其实没发请求 (存档站冷却): 记失败 (这部片这个站没取到), 不计入站点健康."""
+NO_REQUEST_REASONS = frozenset({"cooldown", "queue_timeout"})
+"""失败状态但其实没发请求 (存档站冷却 / 在共享门前排队超时): 记失败 (这部片这个站没取到), 不计入站点健康."""
+FILLED_SKIP_REASON = "nothing_to_fill"
+"""``skipped`` 的这个原因 = 允许字段都已有值, 没必要请求: 此前的失败行不再有意义, 算已解决."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +61,21 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
         async with self._write_session() as session:
             for item in outcomes:
                 failed = item.status in FAILED_STATUSES
+                if item.status == "skipped" and item.reason == FILLED_SKIP_REASON:
+                    # 字段已经齐了 (没请求): 此前的失败行解决掉, 不动站点健康 (没有答复也没有失败)
+                    stale = (
+                        await session.exec(
+                            select(RescueFailure).where(
+                                RescueFailure.metadata_id == metadata_id,
+                                RescueFailure.site == item.site,
+                                col(RescueFailure.resolved_at).is_(None),
+                            )
+                        )
+                    ).first()
+                    if stale is not None:
+                        stale.resolved_at, stale.resolved_by = stamp, "filled"
+                        session.add(stale)
+                    continue
                 if not failed and item.status not in ANSWERED_STATUSES:
                     continue
                 row = (
@@ -133,6 +150,23 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
             stmt = stmt.where(col(RescueFailure.metadata_id).in_(list(metadata_ids)))
         async with self._session() as session:
             return list((await session.exec(stmt.order_by(col(RescueFailure.last_failed_at)))).all())
+
+    async def rescue_failed_task_ids(self, task_ids: Collection[int]) -> set[int]:
+        """``task_ids`` 里记过未解决的兜底失败行的任务 id (任务列表的「兜底站失败」徽标)."""
+        ids = list(dict.fromkeys(task_ids))
+        if not ids:
+            return set()
+        out: set[int] = set()
+        async with self._session() as session:
+            for start in range(0, len(ids), 500):
+                rows = await session.exec(
+                    select(RescueFailure.task_id).where(
+                        col(RescueFailure.task_id).in_(ids[start : start + 500]),
+                        col(RescueFailure.resolved_at).is_(None),
+                    )
+                )
+                out.update(tid for tid in rows.all() if tid is not None)
+        return out
 
     async def rescue_failure_count_for_task(self, task_id: int) -> int:
         async with self._session() as session:

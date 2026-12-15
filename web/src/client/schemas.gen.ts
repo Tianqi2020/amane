@@ -1356,6 +1356,27 @@ export const ActorScrapeResultSchema = {
             type: 'integer',
             title: 'Shared Alias Skipped',
             default: 0
+        },
+        withdraw_batch_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Withdraw Batch Id'
+        },
+        withdrawn_aliases: {
+            type: 'integer',
+            title: 'Withdrawn Aliases',
+            default: 0
+        },
+        withdrawn_fields: {
+            type: 'integer',
+            title: 'Withdrawn Fields',
+            default: 0
         }
     },
     type: 'object',
@@ -29188,6 +29209,11 @@ export const TaskChildItemSchema = {
             title: 'Translation Failed',
             default: false
         },
+        rescue_failed: {
+            type: 'boolean',
+            title: 'Rescue Failed',
+            default: false
+        },
         translation_failed_descendants: {
             type: 'integer',
             title: 'Translation Failed Descendants',
@@ -29772,6 +29798,11 @@ export const TaskListItemSchema = {
             title: 'Translation Failed',
             default: false
         },
+        rescue_failed: {
+            type: 'boolean',
+            title: 'Rescue Failed',
+            default: false
+        },
         translation_failed_descendants: {
             type: 'integer',
             title: 'Translation Failed Descendants',
@@ -30051,6 +30082,11 @@ export const TaskResponseSchema = {
         translation_failed: {
             type: 'boolean',
             title: 'Translation Failed',
+            default: false
+        },
+        rescue_failed: {
+            type: 'boolean',
+            title: 'Rescue Failed',
             default: false
         },
         translation_failed_descendants: {
@@ -31242,6 +31278,76 @@ export const TrashSummaryResponseSchema = {
     ],
     title: 'TrashSummaryResponse',
     description: '回收目录历史内容: 展开即产出清单, 面板套用同一套审查与删除.'
+} as const;
+
+export const TrustSiteResponseSchema = {
+    properties: {
+        trusted: {
+            type: 'boolean',
+            title: 'Trusted'
+        },
+        newly_trusted: {
+            type: 'boolean',
+            title: 'Newly Trusted'
+        },
+        reverted: {
+            type: 'integer',
+            title: 'Reverted',
+            description: '按站还原的别名 / 字段项数'
+        },
+        skipped: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    required: [
+        'trusted',
+        'newly_trusted',
+        'reverted'
+    ],
+    title: 'TrustSiteResponse'
+} as const;
+
+export const TrustedSiteRequestSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            minLength: 1,
+            title: 'Site',
+            description: '来源站名 (与演员来源追溯里的站名一致)'
+        },
+        note: {
+            type: 'string',
+            title: 'Note',
+            default: ''
+        }
+    },
+    type: 'object',
+    required: [
+        'site'
+    ],
+    title: 'TrustedSiteRequest'
+} as const;
+
+export const TrustedSitesResponseSchema = {
+    properties: {
+        sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sites'
+        }
+    },
+    type: 'object',
+    required: [
+        'sites'
+    ],
+    title: 'TrustedSitesResponse'
 } as const;
 
 export const TurnTokenUsageSchema = {
@@ -32974,6 +33080,27 @@ export const WatermarkTargetSchema = {
     ],
     title: 'WatermarkTarget',
     description: '角标打在哪些图上 (``WatermarkConfig.targets``). fanart 与剧照从不打角标.'
+} as const;
+
+export const WithdrawRevertResponseSchema = {
+    properties: {
+        reverted: {
+            type: 'integer',
+            title: 'Reverted'
+        },
+        skipped: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Skipped'
+        }
+    },
+    type: 'object',
+    required: [
+        'reverted'
+    ],
+    title: 'WithdrawRevertResponse'
 } as const;
 
 export const WitnessOutcomeSchema = {
