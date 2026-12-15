@@ -77,3 +77,12 @@
 ## 守卫的盲区与静态扫描
 
 动态守卫只看得到 ORM 的 `before_update` 和经会话执行的 `update(Metadata)`; 连接上直接执行的核心 `insert(...).values(...)`、`...__table__`、`bulk_*_mappings`、手写 SQL 文本、executemany 都绕得过去. 契约测试 `test_functions_that_write_metadata_declare_a_lineage_scope` 用 AST 扫描整个 `src/amane`, 凡是这些写法写 `Metadata` 表的函数, 必须带 `@lineage_entry` (或由调用者全部带范围) 才通过; `test_scanner_recognizes_every_core_write_form` 守着扫描自己认得全这几种写法. 仍不覆盖的: 通过变量间接传给 `update()` 的目标 (`stmt = update(model)`, model 是变量), 这种写法目前源码里没有, 出现时扫描认不出, 需要靠评审.
+
+## 兜底站失败记录与自动补抓 (fork)
+
+兜底站 (第三段) 请求出错 / 被拦 / 超时记进表 `rescue_failures` (每影片×站一行: status / reason / wanted / costar_only / task_id / retries / resolved_at / source); 站点健康在 `rescue_site_health` (连续失败数、`faulty_since`、`last_recovered_at`). 查无此片不记; `cooldown` 记失败但不计站点健康. `wanted == ["*"]` 表示回填行 (原因没记): 影片仍有任一关键字段空才补抓. `costar_only` 行不自动补抓.
+
+- 站点缺口列表 (`lineage/site_gaps.py`) 含 `source="rescue"` 的行, 可一键补抓 (`only_sites` + `fresh_sites` + `no_organize`, 点名的兜底站照常请求).
+- 站点连续失败达 `scraping.rescue_fault_threshold` (3) 后首次有答复即视为恢复, 自动为未解决的行排补抓 (`scraping.rescue_auto_retry` 默认开, 每行最多 `rescue_retry_max`=2 次, 每次最多 `rescue_retry_batch`=200 部). 补抓无新 worker 参数, 不涉及 bootstrap / runtime 两处传参.
+- 存量回填是迁移 `7c3e91d2a5b8_rescue_failures_backfill` 里的数据步骤 (升级时从历史刮削任务结果里补失败行; 降级删除 `source='backfill'` 的行, 可还原). 口径与实时一致: 没有失败原因的 failed / timeout 当「查无此片」(不记失败), `cooldown` / `queue_timeout` 不计站点健康, `skipped` + `nothing_to_fill` 算已解决; 只写未解决且影片仍在库的行.
+- 任务列表的「兜底站失败」徽标 (任务列表项 `rescue_failed`: 该任务记的兜底失败行里还有未解决的) 与任务结果面板的失败提示已做; 按它筛选的列表过滤暂未做. `outcomes_from_report` 把「没有失败原因的 failed / timeout」(站点 200 但无数据) 当 `not_found`, 不记失败; 站点补缺口列表只列「当时想补的字段现在仍为空」的失败行.

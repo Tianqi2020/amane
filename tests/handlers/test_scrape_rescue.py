@@ -13,6 +13,7 @@ from amane.crawlers.models import MediaMetadata
 from amane.db.models import CostarStatus
 from amane.enums import MetadataField, SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.net.errors import FailureReason, SourceError
 from amane.parsing import ContentType
 
 if TYPE_CHECKING:
@@ -531,3 +532,48 @@ async def test_locked_actors_field_is_neither_supplemented_nor_recorded(
 
     assert result.result is not None and result.result.costars == []
     assert await repo.list_costar_records(meta.id) == []
+
+
+class _FailingCrawler(_Crawler):
+    """请求时抛出来源错误 (质询); ``recover`` 之后正常返回."""
+
+    def __init__(self, result: MediaMetadata | None) -> None:
+        super().__init__(result)
+        self.broken = True
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        self.calls += 1
+        if self.broken:
+            raise SourceError(FailureReason.CLOUDFLARE_CHALLENGE)
+        return self._result
+
+
+@pytest.mark.asyncio
+async def test_failed_rescue_site_is_recorded_and_only_sites_retries_it(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """(fork) Q214: 兜底站失败记进 rescue_failures; 点名补抓 (only_sites) 能请求兜底站, 取到后失败记录解决."""
+    archived = _film(plot="存档里的あらすじ", extrafanart=["http://wb/e1.jpg"])
+    wayback = _FailingCrawler(archived)
+    factory = _Factory({"dmm": _Crawler(None), "javdb": _Crawler(_film()), "wayback_dmm": wayback})
+    handler = _handler(repo, resource_store, factory)
+
+    first = await handler.handle(_payload())
+    assert first.success is True
+    assert first.result is not None
+    failed = [r for r in first.result.rescue_report if r.status == "failed"]
+    assert [r.site for r in failed] == ["wayback_dmm"]
+    (row,) = await repo.unresolved_rescue_failures("wayback_dmm")
+    assert row.reason == "cloudflare_challenge"
+    calls = wayback.calls
+
+    # 没点名它的补抓不请求兜底站; 点名了就请求, 取到后记录解决
+    other = _payload().model_copy(update={"only_sites": ["javdb"], "fresh_sites": ["javdb"]})
+    await handler.handle(other)
+    assert wayback.calls == calls
+    wayback.broken = False
+    named = _payload().model_copy(update={"only_sites": ["wayback_dmm"], "fresh_sites": ["wayback_dmm"]})
+    again = await handler.handle(named)
+    assert again.success is True
+    assert wayback.calls > calls
+    assert await repo.unresolved_rescue_failures("wayback_dmm") == []

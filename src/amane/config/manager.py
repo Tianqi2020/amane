@@ -978,6 +978,42 @@ class ScrapingConfig(SettingsModel):
     )
     """名单不空时补充漏掉的共演 (``aggregate/rescue.py::judge_costar``): 名单为空时仍按兜底第三段的老规则补. 关闭后只补空名单, 不请求兜底站核实共演 (单站列的共演仍记待审)."""
 
+    costar_gap_narrow: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "只因「演员名单可能漏人」(共演缺口) 请求兜底来源时少走一次: 官方来源 (DMM、片商官网) 的名单与当前名单人数一致就不触发; "
+            "触发后只问能给完整演员表的来源 (sougouwiki_film、avbase、avwiki、minnano_film 等), 按路由顺序每两个一批, "
+            "两个独立来源名单一致就不再问后面的. 关闭后回到旧行为 (有缺口就请求全部能补演员的兜底来源)"
+        ),
+    )
+
+    rescue_auto_retry: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, "
+            "自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, "
+            "每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓"
+        ),
+    )
+    rescue_fault_threshold: int = Field(  # (fork)
+        default=3,
+        ge=1,
+        le=1000,
+        description="兜底来源连续失败几部片就判定该站故障; 故障后第一次取到结果算「恢复」, 触发自动补抓",
+    )
+    rescue_retry_max: int = Field(  # (fork)
+        default=2,
+        ge=0,
+        le=20,
+        description="每部片每个兜底站自动补抓的次数上限 (0 = 不自动补抓)",
+    )
+    rescue_retry_batch: int = Field(  # (fork)
+        default=200,
+        ge=1,
+        le=5000,
+        description="站点恢复后一次最多排多少部片的自动补抓 (其余留在站点缺口里, 下次恢复或手动补抓)",
+    )
+
     field_priority: dict[MetadataField, list[str]] = Field(
         default_factory=dict,
         json_schema_extra=kv(
@@ -2486,6 +2522,15 @@ class ActorScrapingConfig(SettingsModel):
 
     auto_push: bool = Field(default=False, description="演员刮削成功后自动将该演员推送到媒体服务器")
     """媒体服务器未配置时静默跳过."""
+
+    withdraw_untrusted: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "演员刮削时某个站被判身份不可信 (没有作品证据且页面主名无佐证 / 疑似错人 / 同名异人) 后, "
+            "把这个站此前写进演员档案的别名与字段 (生日、身材、简介等) 撤回: 别名移出, 字段回退到可信来源或清空; "
+            "原值记在纠正记录里可还原, 锁定的字段与别名不动. 关闭则只是本次不采用, 旧值留着"
+        ),
+    )
 
     gfriends_repo: str = Field(
         default="https://github.com/gfriends/gfriends",

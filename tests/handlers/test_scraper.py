@@ -948,6 +948,33 @@ class TestScrapeTranslation:
         assert result.result.translation_ran is False and payload["translation_ran"] is False
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_paused_translation_is_not_a_failure_nor_a_retranslation(
+        self, repo: Repository, factory, resource_store
+    ):
+        """暂停翻译 (translate_fields 为空) 但翻译器还在: 刮削不报错, 外语原文不记成翻译失败, 也不算「跑过翻译」
+        (否则会盖掉此前的翻译失败标记, 让影片看起来已补译)."""
+        from amane.enums import Language, MetadataField
+
+        class MustNotRun:
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
+                raise AssertionError("暂停翻译时不该调用翻译器")
+
+        config = HotSettings()
+        config.scraping.field_language = {MetadataField.TITLE: Language.ZH_CN, MetadataField.PLOT: Language.ZH_CN}
+        config.llm.translate_fields = []
+        h = ScrapeHandler(
+            repo=repo, factory=factory, resource_store=resource_store, pipeline_config=config, translator=MustNotRun()
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        result = await h.handle(
+            ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        )
+
+        assert result.success is True and result.result is not None
+        assert result.result.translation_failed == [] and result.result.translation_failures == []
+        assert result.result.translation_ran is False
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_unavailable_service_logs_one_summary_error(self, repo: Repository, factory, resource_store):
         """翻译服务连续不可用: 第 3 部起记一条汇总 error, 不是每部一条; 恢复后记一条 info 并清零."""
         from structlog.testing import capture_logs

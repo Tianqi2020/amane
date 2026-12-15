@@ -13,6 +13,7 @@ from typing import Any
 
 from ...aggregate.actor_merge import ExtraCostar
 from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
+from ...crawlers.cast_names import clean_cast_names  # (fork)
 from ...crawlers.models import FilmActor
 from ...db.models import CostarRecord, CostarStatus
 from ...handlers.legacy_nfo import NFO_SOURCE
@@ -53,6 +54,9 @@ class CostarRejudger(RowRejudger):
         if meta is None:
             return RejudgeOutcome.KEEP, "影片已不存在", None
         listed = list(meta.actors or [])
+        noted = await self._judge_noted_name(row, listed, meta)  # (fork) Q213 名字是编辑备注 / 连写
+        if noted is not None:
+            return noted
         # 旧 NFO 不是可靠来源 (用户 12-15): 名单只来自 local_nfo 时, 不能据它判「已在名单」或「与名单里的人同一个」.
         nfo_only = (meta.field_sources or {}).get("actors") == NFO_SOURCE
         ids = await self._repo.actor_ids_by_name([row.name, *listed])
@@ -84,6 +88,25 @@ class CostarRejudger(RowRejudger):
         if new_reason != row.reason:
             return RejudgeOutcome.RETAG, f"待审原因改为 {new_reason}", new_reason
         return RejudgeOutcome.KEEP, "现行规则下仍待审", None
+
+    async def _judge_noted_name(
+        self, row: CostarRecord, listed: list[str], meta: Any
+    ) -> tuple[RejudgeOutcome, str, str | None] | None:
+        """(fork, Q213) 待审名字带编辑备注或把几个人连写 (``clean_cast_names`` 会改动它): 现行解析不会再产生这一行.
+
+        清洗后什么都不剩 -> 撤回 (备注不是人); 剩下干净名字的, 都已在名单里 (名单来自网上来源) 或是男性 -> 撤回,
+        否则要重刮兜底来源才会换成干净名字 (旧快照里存的还是带备注的写法).
+        """
+        cleaned = clean_cast_names(row.name)
+        if cleaned == [row.name.strip()]:
+            return None
+        if not cleaned:
+            return RejudgeOutcome.WITHDRAW, "名字是编辑备注 (括号备注 / N人目 / ほか計N名), 不是演员", None
+        nfo_only = (meta.field_sources or {}).get("actors") == NFO_SOURCE
+        males = await self._repo.actor_male_names(cleaned)
+        if not nfo_only and all(name in listed or name in males for name in cleaned):
+            return RejudgeOutcome.WITHDRAW, f"名字带备注或连写, 拆出的 {'、'.join(cleaned)} 已在名单里或是男性", None
+        return RejudgeOutcome.NEEDS_RESCRAPE, f"名字带备注或连写, 要重刮后才会换成 {'、'.join(cleaned)}", None
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[CostarRecord], None]:
         from ...db.repo_types import _utcnow

@@ -35,3 +35,13 @@ class TestClassify:
     def test_multilanguage_any_healthy_language_counts(self) -> None:
         snaps = {"r18dev:zh_cn": _stale("timeout"), "r18dev:jp": {"title": "t"}}
         assert classify_snapshots(snaps, "r18dev") is None
+
+
+def test_site_not_found_is_a_definite_answer_not_a_gap() -> None:
+    """站里查无此片 (Q216: 空模板页) 是确定结论: 不是缺口, 第二层的 failed 结论也不能把它翻回缺口."""
+    from amane.lineage.site_gaps import is_site_not_found
+
+    assert classify_snapshots({"gloryquest": _stale("not_found")}, "gloryquest") is None
+    assert is_site_not_found({"gloryquest": _stale("not_found")}, "gloryquest") is True
+    assert is_site_not_found({"gloryquest": _stale("timeout")}, "gloryquest") is False
+    assert is_site_not_found({"dmm": _stale("not_found")}, "gloryquest") is False

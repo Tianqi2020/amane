@@ -28,6 +28,7 @@ class MediaChangeHook(Protocol):
 
 
 class Repository(
+    repos.ActorTrustRepoMixin,  # (fork) 须在它继承的 ActorFieldReviewsRepoMixin 之前
     repos.ActorFieldReviewsRepoMixin,
     repos.ActorOverviewRepoMixin,
     repos.AgentRepoMixin,
@@ -50,6 +51,7 @@ class Repository(
     repos.JavlibrarySyncRepoMixin,  # (fork)
     repos.PerformerFlagsRepoMixin,  # (fork)
     repos.PostBatchDedupRepoMixin,  # (fork)
+    repos.RescueFailuresRepoMixin,  # (fork)
     repos.ReviewRejudgeRepoMixin,  # (fork)
     repos.ProvenanceRepoMixin,
     repos.SeriesFolderReviewsRepoMixin,

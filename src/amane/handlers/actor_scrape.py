@@ -21,6 +21,7 @@ from ..aggregate.actor_identity import (
     prior_anchor_sites,
     resolve_site_results,
 )
+from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
 from ..aggregate.models import FetchAttempt, SiteObservation
 from ..aggregate.stale import (
     StalePlan,
@@ -53,6 +54,7 @@ from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
 from .actor_stage_name import StageNameUpdater
+from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
@@ -424,7 +426,32 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await self._save_field_reviews(
             payload.actor_id, actor, resolution, {site: meta.fetched_at for site, meta in by_site.items() if meta}
         )
-        pushed_actor_id = await self._apply_stage_name(payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI))
+        withdrawn = WithdrawOutcome(WithdrawPlan())
+        final_overview = saved.overview
+        if cfg.withdraw_untrusted:  # (fork) 不可信站点此前写进库里的别名与字段回撤 (可经 actor_corrections 还原)
+            withdrawn = await withdraw_untrusted(
+                self._repo,
+                saved,
+                untrusted=untrusted_sites_of(
+                    resolution, verdicts, user_trusted=await self._repo.trusted_actor_sites(payload.actor_id)
+                ),
+                snapshots={**stored, **{site: meta for site, meta in by_site.items() if meta is not None}},
+                kept=resolution.kept,
+                order=[str(s) for s in profile_sites],
+            )
+            if withdrawn.plan:
+                rec.update_summary(
+                    withdrawn_aliases=[a.name for a in withdrawn.plan.aliases],
+                    withdrawn_fields=[f.field for f in withdrawn.plan.fields],
+                    withdraw_batch=withdrawn.batch_id,
+                )
+                if any(f.field == "overview" for f in withdrawn.plan.fields):
+                    # 后续 (翻译、推送) 用撤回之后的简介, 不是撤回之前存下的那份
+                    after = await self._repo.get_actor(payload.actor_id)
+                    final_overview = after.overview if after is not None else None
+        pushed_actor_id, shared_alias_skipped = await self._apply_stage_name(
+            payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI)
+        )
         await self.report_progress(progress_total, progress_total, "saved")
 
         rec.info(
@@ -446,8 +473,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 stale_fallback_sites=sorted(stale_fallback),
                 image_count=len(merged.image_urls),
                 outcomes=current().site_outcomes(),
+                shared_alias_skipped=shared_alias_skipped,
+                withdraw_batch_id=withdrawn.batch_id,  # (fork)
+                withdrawn_aliases=len(withdrawn.plan.aliases),
+                withdrawn_fields=len(withdrawn.plan.fields),
             ),
-            followups=self._followups(pushed_actor_id, saved.overview),
+            followups=self._followups(pushed_actor_id, final_overview),
         )
 
     async def _has_unsettled_identity(self, actor: Actor) -> bool:
@@ -579,17 +610,17 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             keep_sites=[site for site in _recorded_snapshots(actor.raw) if site not in resolution.assessments],
         )
 
-    async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> int:
-        """sougouwiki 结果被采信时按它切换展示名并处理重复演员; 返回之后要推送到媒体服务器的演员 id."""
+    async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> tuple[int, int]:
+        """sougouwiki 结果被采信时按它切换展示名并处理重复演员; 返回 (之后要推送到媒体服务器的演员 id, 因只靠多人共用别名而没提出待审的对数)."""
         if meta is None or not (meta.current_name or meta.aliases):
-            return actor_id
+            return actor_id, 0
         try:
             outcome = await self._stage_names.apply(actor_id, meta)
         except ValueError as exc:
             # 档案已经写好; 改名与合并遇到并发的名字冲突时不让整个刮削失败, 留给下一次.
             current().warning("actor stage name skipped", actor_id=actor_id, error=str(exc))
-            return actor_id
-        return outcome.actor_id or actor_id
+            return actor_id, 0
+        return outcome.actor_id or actor_id, outcome.shared_alias_skipped
 
     def _followups(self, actor_id: int, overview: str | None) -> list[FollowupTask]:
         """有简介要翻译时推送由翻译任务在处理完后入队 (先翻后推, 服务器上不会先出现原文); 否则直接推送."""

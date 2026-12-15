@@ -23,6 +23,7 @@ from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
 
 from ...base import CrawlerProfile
+from ...cast_names import clean_cast_names  # (fork)
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
 from ...parsing import fc2_number, is_same_name
 from ...seesaawiki import ENCODING, encode_page_name  # (fork) 与 avwiki_perfect 共用页名编码
@@ -141,7 +142,11 @@ def _parse_works(html: Selector) -> list[SougouWork]:
         for (date, number), rest in groups:
             cast = next(
                 (
-                    [name.strip() for name in _NAME_SPLIT_RE.split(_CAST_HEAD_RE.sub("", line)) if name.strip()]
+                    [
+                        clean  # (fork) 备注与连写的清洗 (台账 Q213)
+                        for name in _NAME_SPLIT_RE.split(_CAST_HEAD_RE.sub("", line))
+                        for clean in clean_cast_names(name)
+                    ]
                     for line in rest
                     if _CAST_HEAD_RE.match(line)
                 ),

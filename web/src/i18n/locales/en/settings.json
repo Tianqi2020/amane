@@ -895,6 +895,26 @@
         "label": "Supplement missing co-stars",
         "description": "Also check for missing co-stars when the cast list is not empty: if a first-phase source lists a non-male co-star absent from the list, ask the third-phase cast sources to verify. A co-star listed by at least two independent source groups (dmm and r18dev count as one) whose name is not shared by several people in the actor library is added to the list; one listed by a single source or with an unclear identity is recorded as pending and not added. When off, only an empty list is filled"
       },
+      "costar_gap_narrow": {
+        "label": "Lean co-star verification",
+        "description": "When the only reason to ask fallback sources is a possibly incomplete cast list: skip it when the official source (DMM, studio site) agrees with the current list in head count; otherwise ask only sources that give a full cast, two at a time, and stop once two independent sources agree. Off restores the old behaviour"
+      },
+      "rescue_auto_retry": {
+        "label": "Retry fallback sites after recovery",
+        "description": "When a fallback source failed for a title (challenge, 403, timeout, 429, network error; not-found does not count) and the site later answers again (judged recovered), queue a scrape that re-queries only that site (no organizing) for titles whose wanted fields are still empty. When off, retry manually from the site gaps in source lineage"
+      },
+      "rescue_fault_threshold": {
+        "label": "Fallback site fault threshold",
+        "description": "How many consecutive titles a fallback source must fail before the site is judged faulty; its first answer afterwards counts as recovery"
+      },
+      "rescue_retry_max": {
+        "label": "Automatic retries per title",
+        "description": "Maximum automatic retries per title and fallback site; 0 disables automatic retries"
+      },
+      "rescue_retry_batch": {
+        "label": "Titles per automatic retry",
+        "description": "At most this many titles are queued at once when a site recovers; the rest stay in the site gaps"
+      },
       "rescue_routes": {
         "label": "Rescue sources (third phase)",
         "description": "Fallback sources per content type: requested in this order only when the first two phases leave key fields empty; they fill empty fields only and do not take part in field priority",
@@ -2150,6 +2170,10 @@
       "auto_push": {
         "label": "Auto-push",
         "description": "Push each actor to the media server after a successful scrape"
+      },
+      "withdraw_untrusted": {
+        "label": "Withdraw data from untrusted sites",
+        "description": "When a site is judged not to be this actor, undo what it wrote earlier (aliases moved out, fields rolled back or cleared); originals are kept in the corrections log and can be restored; locked items are untouched"
       }
     },
     "plugins": {

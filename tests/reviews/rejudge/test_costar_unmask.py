@@ -100,3 +100,27 @@ async def test_unmask_only_counts(repo: Repository) -> None:
     result = await run(repo, RejudgeKind.UNMASK, rescrape_needed=True)
     assert len(result.follow_up_task_ids) == 1
     await assert_no_forbidden_tasks(repo)
+
+
+async def test_costar_noted_names_withdraw_or_need_rescrape(repo: Repository) -> None:
+    """(fork, Q213) 待审名字是编辑备注 / 连写: 备注撤回, 拆出的名字在名单里也撤回, 否则要重刮; 干净名字不受影响."""
+    meta = await repo.upsert_metadata("CO-2", actors=["甲"])
+    assert meta.id is not None
+    await repo.replace_costar_records(
+        meta.id,
+        [
+            _entry("(3人目)", groups=["sougouwiki_film"]),
+            _entry("甲ほか計9名", groups=["sougouwiki_film"]),  # 拆出「甲」已在名单 -> 撤回
+            _entry("乙(青8番)", groups=["sougouwiki_film"]),  # 拆出「乙」还不在名单 -> 需重刮
+            _entry("丙", groups=["javbus"]),  # 干净名字 -> 照旧
+        ],
+    )
+    rows = {r.record.name: r.record.id or 0 for r in (await repo.list_costar_rows(status=None, offset=0, limit=20))[0]}
+    p = await preview(repo, RejudgeKind.COSTAR)
+    assert outcome_of(p, rows["(3人目)"]) is RejudgeOutcome.WITHDRAW
+    assert outcome_of(p, rows["甲ほか計9名"]) is RejudgeOutcome.WITHDRAW
+    assert outcome_of(p, rows["乙(青8番)"]) is RejudgeOutcome.NEEDS_RESCRAPE
+    assert outcome_of(p, rows["丙"]) is RejudgeOutcome.KEEP
+    result = await run(repo, RejudgeKind.COSTAR, token=p.token)
+    assert result.applied == {"withdraw": 2}
+    await assert_no_forbidden_tasks(repo)
