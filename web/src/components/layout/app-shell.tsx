@@ -227,14 +227,20 @@ function ThemeToggle() {
   );
 }
 
-function LanguageMenu() {
+function LanguageMenu({ visibleFrom }: { visibleFrom?: "sm" }) {
   const { t, i18n } = useTranslation("common");
   const setLanguage = useUIStore((s) => s.setLanguage);
 
   return (
     <Menu position="bottom-end" shadow="md">
       <Menu.Target>
-        <HintedActionIcon label="language" variant="subtle" color="gray" size="lg">
+        <HintedActionIcon
+          label="language"
+          variant="subtle"
+          color="gray"
+          size="lg"
+          visibleFrom={visibleFrom}
+        >
           <IconLanguage size={18} />
         </HintedActionIcon>
       </Menu.Target>
@@ -450,7 +456,8 @@ export function AppShellLayout(): ReactNode {
             <SeriesAlertBell />
             <ConnectionIndicator />
             <ThemeToggle />
-            <LanguageMenu />
+            {/* 窄屏顶栏放不下语言切换 (会被右缘裁掉一半), 该入口收进侧栏底部. */}
+            <LanguageMenu visibleFrom="sm" />
             <ClientSettingsLink available={shell != null} />
             {/* 窄屏顶栏放不下外链, 该入口收进侧栏底部. */}
             <GithubLink visibleFrom="sm" />
@@ -492,8 +499,9 @@ export function AppShellLayout(): ReactNode {
         <Group hiddenFrom="sm" gap="xs" px="xs" pt="sm" wrap="nowrap">
           <VersionMenu />
           <Box ml="auto">
-            <GithubLink />
+            <LanguageMenu />
           </Box>
+          <GithubLink />
         </Group>
       </AppShell.Navbar>
 
