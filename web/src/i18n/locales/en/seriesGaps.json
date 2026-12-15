@@ -91,5 +91,7 @@
     "notSubscribed": "Not subscribed"
   },
   "imageNotFound": "Image not found",
-  "showStills": "Show stills ({{count}})"
+  "showStills": "Show stills ({{count}})",
+  "showStills_one": "showStills",
+  "showStills_other": "showStills"
 }
