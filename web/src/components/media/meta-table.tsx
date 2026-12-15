@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Badge,
   Box,
   Button,
@@ -11,6 +10,7 @@ import {
   Stack,
   Table,
   Text,
+  Tooltip,
   type MantineBreakpoint,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
@@ -182,14 +182,15 @@ const MetaTableRow = memo(function MetaTableRow({
       })}
       <Table.Td style={CELL_OVERFLOW} visibleFrom={COLUMN_VISIBLE_FROM.score}>
         {item.score != null && (
-          <Badge
-            variant="light"
-            color={item.user_rating != null ? "grape" : "yellow"}
-            leftSection={item.user_rating != null ? <IconUserStar size={12} /> : undefined}
-            title={item.user_rating != null ? t("columns.scorePersonal") : undefined}
-          >
-            {item.score.toFixed(2)}
-          </Badge>
+          <Tooltip label={t("columns.scorePersonal")} disabled={item.user_rating == null}>
+            <Badge
+              variant="light"
+              color={item.user_rating != null ? "grape" : "yellow"}
+              leftSection={item.user_rating != null ? <IconUserStar size={12} /> : undefined}
+            >
+              {item.score.toFixed(2)}
+            </Badge>
+          </Tooltip>
         )}
       </Table.Td>
       <Table.Td>
@@ -232,9 +233,9 @@ const MetaTableRow = memo(function MetaTableRow({
         <Box hiddenFrom="sm" style={{ display: "flex", justifyContent: "flex-end" }}>
           <Menu position="bottom-end" withinPortal>
             <Menu.Target>
-              <ActionIcon size="sm" variant="subtle" aria-label={t("columns.actions")}>
+              <HintedActionIcon size="sm" variant="subtle" label={t("columns.actions")}>
                 <IconDots size={14} />
-              </ActionIcon>
+              </HintedActionIcon>
             </Menu.Target>
             <Menu.Dropdown>
               <Menu.Item

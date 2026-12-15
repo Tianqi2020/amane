@@ -7,7 +7,6 @@ import {
   Group,
   Paper,
   Progress,
-  SegmentedControl,
   Stack,
   Switch,
   Text,
@@ -46,6 +45,7 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListPagination } from "@/components/common/list-pagination";
 import { toneColor } from "@/lib/ui-colors";
 
+const TASK_VIEWS = ["films", "all"] as const;
 const GROUP_FILTERS = ["all", "active", "finished"] as const;
 
 const GROUP_PAGE_SIZE = 20;
@@ -203,17 +203,14 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   return (
     <Stack gap="xs" pt="xs">
       <Group justify="space-between">
-        <SegmentedControl
-          size="xs"
+        <EnumToggle
+          options={TASK_VIEWS}
           value={view}
+          getLabel={(v) => (v === "all" ? t("groups.view.all") : t("groups.view.films"))}
           onChange={(v) => {
-            setView(v === "all" ? "all" : "films");
+            setView(v);
             setPage(1);
           }}
-          data={[
-            { value: "films", label: t("groups.view.films") },
-            { value: "all", label: t("groups.view.all") },
-          ]}
         />
         {((group.translation_failed ?? 0) > 0 || translationFailedOnly) && (
           <Switch
