@@ -26,9 +26,10 @@ _PROXY_EGRESS = IMAGE_FETCH_EGRESS
 """代理端点的下载目标不接受内网地址: URL 来自外站元数据, 内网地址即 SSRF 入口, 重定向逐跳复查. 与批量超分取回原图共用."""
 
 _PROXY_MAX_BYTES = IMAGE_FETCH_MAX_BYTES
+"""代理图片的正文上限. 超过即中止下载, 不把上游自称的长度当作可信边界."""
+
 #: 上游只给占位图时代理的应答说明 (界面显示「未找到图片」).
 _PLACEHOLDER_DETAIL = "上游只有占位图, 没有这张图"
-"""代理图片的正文上限. 超过即中止下载, 不把上游自称的长度当作可信边界."""
 
 
 def _image_response(request: Request, url: str, path: pathlib.Path, content_hash: str | None) -> Response:
