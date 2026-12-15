@@ -834,10 +834,9 @@ class ScrapingConfig(SettingsModel):
     """该类型的首选来源: 对 preferred_fields 里的字段, 与 content_routes 求交后排在 field_priority 之前, 不在路由中的站无效; 仍受 field_blacklist 剔除."""
 
     preferred_fields: list[MetadataField] = Field(
+        # 简介与标签不在默认里: 用户定片商官网优先于 DMM (官网写得最全), 按 content_routes 的顺序取.
         default_factory=lambda: [
             MetadataField.TITLE,
-            MetadataField.PLOT,
-            MetadataField.TAGS,
             MetadataField.SERIES,
             MetadataField.DIRECTORS,
             MetadataField.STUDIO,
