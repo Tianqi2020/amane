@@ -137,6 +137,10 @@
       "name": "Upscaled posters",
       "note": "Upscaled poster copies (originals stay in the image cache). After clearing, those posters count as pending again; run the poster upscale task to regenerate them."
     },
+    "series_catalog_cache": {
+      "name": "Series gap images",
+      "note": "Covers and stills of works on the series gaps page (up to 5 MB each). After clearing they are downloaded again on the next series refresh; images the source has taken down may not come back and show as \"image not found\"."
+    },
     "gfriends_index": {
       "name": "Actor avatar index",
       "note": "Index and version marker of the avatar library. Downloaded again the next time actor avatars are fetched."

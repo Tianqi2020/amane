@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -55,13 +56,27 @@ class SeriesCatalogListResponse(BaseModel):
     unresolved: list[UnresolvedSeriesItem]
 
 
+SeriesImageStatus = Literal["cached", "not_found", "failed", "pending"]
+"""作品图片的本地缓存状态: 已缓存 / 所有封面候选都确定没有 (占位图、4xx 等, 页面显示「未找到图片」) /
+临时下载失败 (连接、超时、5xx 等, 隔一小时再试) / 还没下 (刷新清单时下)."""
+
+
 class SeriesWorkItem(BaseModel):
     number: str
     content_id: str | None
     title: str | None
     release: str | None
     cover_url: str | None
-    """DMM 外链图, 不下载; 浏览器直接加载."""
+    """来源给的封面网址 (下架片可能已换成占位图); 页面优先用 ``cover_local``."""
+    metadata_id: int | None
+    """片库里已有同号影片时它的 id (系列补全页点封面可进影片详情)."""
+    library_cover_url: str | None
+    """片库里那部影片的封面地址 (资源 / 外链地址, 前端按影片封面的方式显示); 有它时页面不用下面的缓存图."""
+    image_status: SeriesImageStatus
+    cover_local: str | None
+    """缓存到本地的封面 (本接口下的 ``/images/{番号}/{文件名}``); 还没缓存或没找到为 None."""
+    still_urls: list[str]
+    """缓存到本地的剧照, 按序号."""
     actors: list[str]
     status: SeriesWorkStatus
     is_new: bool
@@ -122,6 +137,9 @@ class SeriesAlertItem(BaseModel):
     title: str | None
     release: str | None
     cover_url: str | None
+    image_status: SeriesImageStatus
+    cover_local: str | None
+    still_urls: list[str]
     first_seen_at: datetime
 
 

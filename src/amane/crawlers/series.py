@@ -7,6 +7,7 @@ import structlog
 
 from .models import SeriesRef, SeriesWork
 from .r18dev import R18Database, R18Repository
+from .r18dev.mapper import gallery_urls
 from .r18dev.models import R18SeriesWork
 from .sites.dmm import DmmCrawler
 from .sites.dmm_cdn import PICS_CDN
@@ -71,12 +72,16 @@ def _merge(works: list[SeriesWork]) -> dict[str, SeriesWork]:
 
 def _r18_work(row: R18SeriesWork) -> SeriesWork:
     number = row.dvd_id or DmmCrawler.content_number(row.content_id, retail=row.service_code == "mono")
+    gallery = gallery_urls(
+        row.gallery_full_first, row.gallery_full_last, row.gallery_thumb_first, row.gallery_thumb_last
+    )
     return SeriesWork(
         number=canonical_number(number),
         content_id=row.content_id,
         title=row.title_ja,
         release=row.release_date.isoformat() if row.release_date else None,
         cover_url=_r18_cover(row.jacket_full_url or row.jacket_thumb_url),
+        still_sets=[gallery] if gallery else [],
     )
 
 
@@ -88,7 +93,8 @@ def _r18_cover(path: str | None) -> str | None:
 
 
 def _fill_gaps(primary: SeriesWork, other: SeriesWork) -> SeriesWork:
-    """``primary`` 缺的字段用 ``other`` 补."""
+    """``primary`` 缺的字段用 ``other`` 补; 封面与剧照候选两边合并 (``primary`` 的在前), 给图片缓存逐个试."""
+    covers = [*primary.covers(), *other.covers()]
     return primary.model_copy(
         update={
             "content_id": primary.content_id or other.content_id,
@@ -96,5 +102,7 @@ def _fill_gaps(primary: SeriesWork, other: SeriesWork) -> SeriesWork:
             "release": primary.release or other.release,
             "cover_url": primary.cover_url or other.cover_url,
             "actors": primary.actors or other.actors,
+            "cover_candidates": list(dict.fromkeys(covers)),
+            "still_sets": [*primary.still_sets, *(s for s in other.still_sets if s not in primary.still_sets)],
         }
     )

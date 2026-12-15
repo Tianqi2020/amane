@@ -1465,6 +1465,10 @@ class SeriesRefreshResult(BaseModel):
     """刷新失败的清单数; 原因记在清单上."""
     new_works: int
     """本次新出现在清单里的作品数 (含首次刷新带入的)."""
+    images_cached: int = 0
+    """本次下到封面 (连同剧照) 并缓存到本地的作品数."""
+    images_not_found: int = 0
+    """本次所有封面候选都是占位图或下不到、记为「未找到图片」的作品数."""
 
 
 # --- NFO FIELD SYNC ---
