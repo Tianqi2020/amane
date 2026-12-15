@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Badge,
   Box,
   Button,
@@ -127,9 +126,9 @@ const CatalogFacetRow = memo(function CatalogFacetRow({
         <Box hiddenFrom="sm" style={{ display: "flex", justifyContent: "flex-end" }}>
           <Menu position="bottom-end" withinPortal>
             <Menu.Target>
-              <ActionIcon size="sm" variant="subtle" aria-label={t("columns.actions")}>
+              <HintedActionIcon label={t("columns.actions")} size="sm" variant="subtle">
                 <IconDots size={14} />
-              </ActionIcon>
+              </HintedActionIcon>
             </Menu.Target>
             <Menu.Dropdown>
               <Menu.Item leftSection={<IconPencil size={14} />} onClick={() => onRename(facet)}>

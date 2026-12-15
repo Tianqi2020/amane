@@ -1,4 +1,4 @@
-import { ActionIcon, Badge, Box, Group, NavLink, ScrollArea, Text, TextInput } from "@mantine/core";
+import { Badge, Box, Group, NavLink, ScrollArea, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconChevronDown,
@@ -189,6 +189,7 @@ function FolderNav({
   onPoll: (feed: FeedResponse) => void;
 }) {
   const { t } = useTranslation("feeds");
+  const { t: tc } = useTranslation("common");
   const expanded = opened.has(node.path);
   const selected = isSelected(selection, { kind: "group", path: node.path });
   return (
@@ -198,7 +199,8 @@ function FolderNav({
         label={node.name}
         leftSection={
           <Group gap={4} wrap="nowrap">
-            <ActionIcon
+            <HintedActionIcon
+              label={expanded ? tc("actions.collapse") : tc("actions.expand")}
               variant="subtle"
               size="sm"
               color="gray"
@@ -209,7 +211,7 @@ function FolderNav({
               }}
             >
               {expanded ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
-            </ActionIcon>
+            </HintedActionIcon>
             <ManageIconButton
               label={t("actions.openGroupInSources")}
               onClick={() => onManageGroup(node.path)}

@@ -25,7 +25,11 @@
     "scrapeForce": "强制刮削",
     "scrapeForceDesc": "重新获取全部来源(覆盖缓存)",
     "moveUp": "上移",
-    "moveDown": "下移"
+    "moveDown": "下移",
+    "previous": "上一个",
+    "next": "下一个",
+    "expand": "展开",
+    "collapse": "收起"
   },
   "imageNotFound": "未找到图片",
   "fanartThumb": "剧照 {{index}}",

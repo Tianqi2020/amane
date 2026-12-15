@@ -1,4 +1,4 @@
-import { ActionIcon, Box, Group, Loader, Portal, Text } from "@mantine/core";
+import { Box, Group, Loader, Portal, Text } from "@mantine/core";
 import { useDisclosure, useHotkeys } from "@mantine/hooks";
 import { IconChevronLeft, IconChevronRight, IconX } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
@@ -16,6 +16,7 @@ import {
 import { proxyImageUrl } from "@/lib/utils";
 import { useQueuedImageUrl } from "@/lib/image-loader";
 import { ProxyImage } from "@/components/media/proxy-image";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 /** 触屏切换的判定: 水平位移超过它, 且明显偏水平 (纵向留给页面滚动). */
 const SWIPE_MIN_DISTANCE_PX = 48;
@@ -149,7 +150,8 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
           onClose();
         }}
       >
-        <ActionIcon
+        <HintedActionIcon
+          label={t("actions.close")}
           variant="subtle"
           color="gray"
           size="lg"
@@ -158,10 +160,9 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
           right={16}
           style={{ zIndex: 1 }}
           onClick={onClose}
-          aria-label={t("actions.close")}
         >
           <IconX size={20} />
-        </ActionIcon>
+        </HintedActionIcon>
 
         <Group
           gap="sm"
@@ -182,7 +183,8 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
         </Group>
 
         {multi && (
-          <ActionIcon
+          <HintedActionIcon
+            label={t("actions.previous")}
             variant="subtle"
             color="gray"
             size="xl"
@@ -196,11 +198,12 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
             }}
           >
             <IconChevronLeft size={28} />
-          </ActionIcon>
+          </HintedActionIcon>
         )}
 
         {multi && (
-          <ActionIcon
+          <HintedActionIcon
+            label={t("actions.next")}
             variant="subtle"
             color="gray"
             size="xl"
@@ -214,7 +217,7 @@ export function FanartLightbox({ images, initialIndex = 0, onClose }: FanartLigh
             }}
           >
             <IconChevronRight size={28} />
-          </ActionIcon>
+          </HintedActionIcon>
         )}
 
         <Box

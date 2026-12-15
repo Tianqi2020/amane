@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Alert,
   Badge,
   Button,
@@ -36,6 +35,7 @@ import {
   restorableIds,
   runChunks,
 } from "@/lib/media/batch-discard";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 const CLEAR_LIST_LIMIT = 20;
 
@@ -379,17 +379,17 @@ export function BatchDiscardDialog({
                           {t("batchDiscard.customized")}
                         </Badge>
                       )}
-                      <ActionIcon
+                      <HintedActionIcon
+                        label={t("batchDiscard.customize")}
                         variant="subtle"
                         color="gray"
                         size="sm"
                         disabled={skip !== null}
-                        aria-label={t("batchDiscard.customize")}
                         aria-expanded={open}
                         onClick={() => setExpanded((prev) => toggled(prev, item.id))}
                       >
                         {open ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
-                      </ActionIcon>
+                      </HintedActionIcon>
                     </Group>
                     <Collapse expanded={open}>
                       <Stack gap="xs" pl={28} py="xs">

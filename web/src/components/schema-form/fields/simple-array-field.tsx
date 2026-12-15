@@ -1,4 +1,4 @@
-import { ActionIcon, Group, ScrollArea, Textarea, TextInput } from "@mantine/core";
+import { Group, ScrollArea, Textarea, TextInput } from "@mantine/core";
 import { IconPlus } from "@tabler/icons-react";
 import type { AnyFieldApi } from "@tanstack/react-form";
 import { useState } from "react";
@@ -8,6 +8,7 @@ import { isOrdered } from "../schema";
 import { useFieldDomId } from "./dict-entry-form";
 import { DraggableChips } from "./draggable-chips";
 import { FieldChrome } from "./field-chrome";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 export function SimpleArrayField({
   name,
@@ -217,15 +218,15 @@ function OrderedArrayBody({ value, onChange, long }: OrderedArrayBodyProps) {
           placeholder="Add item..."
           style={{ flex: 1 }}
         />
-        <ActionIcon
+        <HintedActionIcon
+          label="Add item"
           variant="default"
           size="sm"
           onClick={handleAdd}
           disabled={!newItem.trim()}
-          aria-label="Add item"
         >
           <IconPlus size={14} />
-        </ActionIcon>
+        </HintedActionIcon>
       </Group>
     </>
   );

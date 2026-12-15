@@ -1,7 +1,8 @@
-import { ActionIcon, Button, Checkbox, Combobox, Group, Text, useCombobox } from "@mantine/core";
+import { Button, Checkbox, Combobox, Group, Text, useCombobox } from "@mantine/core";
 import { IconMinus, IconPlus } from "@tabler/icons-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 const CREATE_PREFIX = "create:";
 
@@ -158,14 +159,14 @@ export function UserTagActions({
         }}
       >
         <Combobox.Target targetType="button">
-          <ActionIcon
+          <HintedActionIcon
+            label={t("detail.addUserTag")}
             {...hitChrome}
             disabled={disabled}
-            aria-label={t("detail.addUserTag")}
             onClick={() => addBox.toggleDropdown()}
           >
             <IconPlus size={12} />
-          </ActionIcon>
+          </HintedActionIcon>
         </Combobox.Target>
         <Combobox.Dropdown>
           <Combobox.Search
@@ -233,14 +234,14 @@ export function UserTagActions({
         onOptionSubmit={(value) => toggleRemove(Number(value))}
       >
         <Combobox.Target targetType="button">
-          <ActionIcon
+          <HintedActionIcon
+            label={t("detail.removeUserTag")}
             {...hitChrome}
             disabled={empty || disabled}
-            aria-label={t("detail.removeUserTag")}
             onClick={() => removeBox.toggleDropdown()}
           >
             <IconMinus size={12} />
-          </ActionIcon>
+          </HintedActionIcon>
         </Combobox.Target>
         <Combobox.Dropdown>
           <Combobox.Options mah={220} style={optionsScroll}>

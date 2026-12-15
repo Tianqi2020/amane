@@ -1,19 +1,10 @@
-import {
-  ActionIcon,
-  Anchor,
-  Badge,
-  Group,
-  Paper,
-  Skeleton,
-  Stack,
-  Text,
-  Tooltip,
-} from "@mantine/core";
+import { Anchor, Badge, Group, Paper, Skeleton, Stack, Text, Tooltip } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { IconRefresh } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { browserBackendsOptions } from "@/client/@tanstack/react-query.gen";
 import type { BrowserBackendItemResponse, BrowserBackendName } from "@/client/types.gen";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 /** 后端的展示名; 穷举分支让新增后端在类型检查时报错, 品牌名不进 i18n. */
 function backendLabel(backend: BrowserBackendName): string {
@@ -86,16 +77,13 @@ export function BrowserBackendPanel() {
             {t("backend.description")}
           </Text>
         </Stack>
-        <Tooltip label={t("backend.refresh")}>
-          <ActionIcon
-            variant="subtle"
-            aria-label={t("backend.refresh")}
-            loading={isFetching && !isPending}
-            onClick={() => void refetch()}
-          >
-            <IconRefresh size={18} />
-          </ActionIcon>
-        </Tooltip>
+        <HintedActionIcon
+          label={t("backend.refresh")}
+          loading={isFetching && !isPending}
+          onClick={() => void refetch()}
+        >
+          <IconRefresh size={18} />
+        </HintedActionIcon>
       </Group>
 
       {isPending ? (
