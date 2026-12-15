@@ -98,6 +98,53 @@ async def test_list_works_unions_by_number_and_dmm_wins(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_list_works_keeps_every_cover_and_still_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """下架片的配信封面会被换成占位图: 合并后保留各行的封面与剧照候选 (DMM 在前), 给图片缓存逐个试."""
+    _fake_repo(
+        monkeypatch,
+        works=[
+            R18SeriesWork(
+                content_id="1rctd072",
+                service_code="mono",
+                dvd_id="RCTD-072",
+                jacket_full_url="mono/movie/adult/1rctd072/1rctd072pl",
+                gallery_full_first="mono/movie/adult/1rctd072/1rctd072jp-1",
+                gallery_full_last="mono/movie/adult/1rctd072/1rctd072jp-3",
+            ),
+            R18SeriesWork(
+                content_id="1rctd00072",
+                service_code="digital",
+                dvd_id="RCTD-072",
+                jacket_full_url="digital/video/1rctd00072/1rctd00072pl",
+            ),
+        ],
+    )
+    dmm_cover = f"{PICS_CDN}/digital/video/1rctd00072/1rctd00072pl.jpg"
+    dmm_stills = [f"{PICS_CDN}/digital/video/1rctd00072/1rctd00072jp-1.jpg"]
+    source = _source(
+        [SeriesWork(number="RCTD-072", content_id="1rctd00072", cover_url=dmm_cover, still_sets=[dmm_stills])]
+    )
+
+    (work,) = await source.list_works("1")
+
+    assert work.cover_url == dmm_cover
+    assert work.covers() == [dmm_cover, f"{PICS_CDN}/mono/movie/adult/1rctd072/1rctd072pl.jpg"]
+    assert work.still_sets == [
+        dmm_stills,
+        [f"{PICS_CDN}/mono/movie/adult/1rctd072/1rctd072jp-{n}.jpg" for n in (1, 2, 3)],
+    ]
+
+
+def test_dmm_series_still_guesses() -> None:
+    from amane.crawlers.sites.dmm import SERIES_STILL_GUESSES, series_still_guesses
+
+    urls = series_still_guesses("ymdd00454")
+    assert len(urls) == SERIES_STILL_GUESSES
+    assert urls[0] == f"{PICS_CDN}/digital/video/ymdd00454/ymdd00454jp-1.jpg"
+    assert urls[-1].endswith(f"jp-{SERIES_STILL_GUESSES}.jpg")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("series_id", ["4592516", "not-a-number"])
 async def test_list_works_r18_failure_or_bad_id_keeps_dmm_result(
     monkeypatch: pytest.MonkeyPatch, series_id: str

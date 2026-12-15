@@ -35,6 +35,7 @@ class DataUsageType(StrEnum):
     SEMANTIC_MODELS = "semantic_models"
     SR_TOOLS = "sr_tools"
     SR_POSTERS = "sr_posters"
+    SERIES_CATALOG_CACHE = "series_catalog_cache"
     GFRIENDS_INDEX = "gfriends_index"
     AGENT_SESSIONS = "agent_sessions"
     PLUGINS = "plugins"
@@ -78,6 +79,8 @@ POLICIES: dict[DataUsageType, TypePolicy] = {
     # 图片和预告片: 上游已下架的片下不回来; 译文: 换了模型可能复现不出同样的译文. 都按「可能找不回」处理.
     DataUsageType.IMAGE_CACHE: TypePolicy(DataUsageLevel.LOSSY, needs_idle_worker=True),
     DataUsageType.TRAILER_CACHE: TypePolicy(DataUsageLevel.LOSSY, needs_idle_worker=True),
+    # 系列补全页缺片的封面与剧照: 清了下次刷新清单时重下, 已下架的下不回来.
+    DataUsageType.SERIES_CATALOG_CACHE: TypePolicy(DataUsageLevel.LOSSY, needs_idle_worker=True),
     DataUsageType.TRANSLATION_CACHE: TypePolicy(DataUsageLevel.LOSSY),
     DataUsageType.AGENT_SESSIONS: TypePolicy(DataUsageLevel.LOSSY),
     DataUsageType.LIBRARY_TRASH: TypePolicy(DataUsageLevel.LOSSY),
@@ -104,6 +107,7 @@ DATA_TYPES = frozenset(
         DataUsageType.SEMANTIC_MODELS,
         DataUsageType.SR_TOOLS,
         DataUsageType.SR_POSTERS,
+        DataUsageType.SERIES_CATALOG_CACHE,
         DataUsageType.GFRIENDS_INDEX,
         DataUsageType.AGENT_SESSIONS,
         DataUsageType.PLUGINS,

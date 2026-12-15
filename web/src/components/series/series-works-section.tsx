@@ -1,5 +1,4 @@
 import {
-  AspectRatio,
   Badge,
   Box,
   Button,
@@ -31,6 +30,7 @@ import { exhaustiveRecord } from "@/lib/exhaustive";
 import { formatReleaseYearMonth } from "@/lib/format-release";
 import { SeriesCounts } from "./series-counts";
 import { invalidateSeriesQueries } from "./series-queries";
+import { SeriesWorkCover } from "./series-work-cover";
 
 const STATUS_COLOR = exhaustiveRecord<SeriesWorkStatus>()({
   owned: "teal",
@@ -43,8 +43,6 @@ const STATUS_I18N_KEY = exhaustiveRecord<SeriesWorkStatus>()({
   metadata_only: "status.metadata_only",
   missing: "status.missing",
 } as const satisfies Record<SeriesWorkStatus, ParseKeys<"seriesGaps">>);
-
-const COVER_RATIO = 3 / 2;
 
 /** 缺片且来源仍给出的作品才允许刮削; 来源已无的与限定版不计入「缺的全部」. */
 function isScrapable(work: SeriesWorkItem): boolean {
@@ -61,30 +59,11 @@ function WorkCard({
   scraping: boolean;
 }) {
   const { t } = useTranslation("seriesGaps");
-  const [errored, setErrored] = useState(false);
   const release = formatReleaseYearMonth(work.release);
   return (
     <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>
       <Box pos="relative">
-        <AspectRatio ratio={COVER_RATIO}>
-          {work.cover_url && !errored ? (
-            // 缺片不下载 Resource: 外链封面直接由浏览器加载, 不经 /api/resources/proxy.
-            <img
-              src={work.cover_url}
-              alt={work.number}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              style={{ objectFit: "cover" }}
-              onError={() => setErrored(true)}
-            />
-          ) : (
-            <Box bg="var(--mantine-color-default-hover)" style={{ display: "grid" }}>
-              <Text size="sm" ff="monospace" c="dimmed" ta="center" style={{ placeSelf: "center" }}>
-                {work.number}
-              </Text>
-            </Box>
-          )}
-        </AspectRatio>
+        <SeriesWorkCover work={work} />
         <Group gap={4} pos="absolute" top={6} left={6}>
           <Badge size="sm" color={STATUS_COLOR[work.status]} variant="filled">
             {t(STATUS_I18N_KEY[work.status])}
