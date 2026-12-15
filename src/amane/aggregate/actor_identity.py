@@ -344,12 +344,15 @@ def resolve_site_results(
     order: Sequence[str],
     known_names: Mapping[str, frozenset[str]] | None = None,
     blind_sites: Collection[str] = (),
+    prior_anchors: Collection[str] = (),
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
     ``known_names`` 是库里该演员已有的别名 -> 记录过它的站点 (见 ``known_name_origins``); 页面名字对得上别名就不算孤立,
-    但只有同一个站 (同组) 记录过的别名不算: 那是上次错配时从这个页面并进来的; 站点记录过的别名还要记录它的站里有锚
-    (作品核对通过, 或页面主名就是展示名), 几个错配的站一起记录的不算.
+    但只有同一个站 (同组) 记录过的别名不算: 那是上次错配时从这个页面并进来的; 站点记录过的别名还要记录它的站里有锚,
+    几个错配的站一起记录的不算. 锚: 本次在场、作品核对通过或页面主名就是展示名, **且本次页面仍列着这个别名**
+    (上次错配、这次换成正确页面的站不能替旧别名作证); 本次不在场的记录站, 在 ``prior_anchors`` 里才算
+    (调用方给: 上次存下的快照已采用、主名就是展示名的站). 只靠上次作品核对通过的不在场站不算, 它的别名等它再出现时才可信.
     ``blind_sites`` 是演员性别未知时被放行查询的站 (没有性别证据): 它们没有作品佐证 (``NONE``) 就整条不用 (``UNCHECKED``),
     作品核对通过的站同时给出 ``female_evidence``.
     ``refs`` 可按站点各给一份 (各站页面上的「别人」不同, 共演影片的排除不同); 缺的站按没有影片处理.
@@ -384,7 +387,19 @@ def resolve_site_results(
         if site not in res.status
         and (evidence[site] is Evidence.CONFIRMED or (meta.name and identity_key(meta.name) in display_keys))
     }
-    known = {key: origin & anchors for key, origin in known.items() if not origin or origin & anchors}
+    trusted: dict[str, frozenset[str]] = {}
+    for key, origin in known.items():
+        if not origin:
+            trusted[key] = origin
+            continue
+        kept = frozenset(
+            o
+            for o in origin
+            if (o in anchors and key in _identity_keys(present[o])) or (o not in present and o in prior_anchors)
+        )
+        if kept:
+            trusted[key] = kept
+    known = trusted
     counter_sites = {site for site, a in res.assessments.items() if a.counter}
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
@@ -417,6 +432,7 @@ def resolve_site_results(
     }
     unvouched: set[str] = set()
     for site, meta in usable.items():
+        # 没有主名的页面 (现有爬虫都给主名, 只在替身数据里见到) 无从按名字判断, 照旧不拦.
         if site in anchored or not meta.name:
             continue
         key = identity_key(meta.name)
@@ -425,9 +441,10 @@ def resolve_site_results(
             continue
         a = res.assessments[site]
         zero_overlap = a.listed > 0 and a.window >= 1
-        named = (
-            "展示名只出现在页面别名里" if _alias_supported(site, meta, display_keys, known) else "页面名字里没有展示名"
-        )
+        if _alias_supported(site, meta, display_keys, known):
+            named = "展示名只出现在页面别名里"
+        else:
+            named = "页面名字里没有展示名"
         res.status[site] = SiteStatus.HELD
         res.reasons[site] = f"页面主名不是这个演员, {named}, 没有作品证据" + (
             ", 且库里窗口内的影片一部都对不上" if zero_overlap else ""
@@ -475,6 +492,19 @@ def _main_name_isolated(
     if key in known and _trusted(key, known[key], group):
         return False
     return not any(key in _identity_keys(other) for s, other in results.items() if source_group(s) != group)
+
+
+def prior_anchor_sites(stored: Mapping[str, ActorMetadata], display_name: str) -> frozenset[str]:
+    """上次存下的快照里能当锚的站 (本次不在场时用, 见 ``resolve_site_results`` 的 ``prior_anchors``):
+    上次采用了 (没标 ``identity_unchecked``)、页面主名就是展示名."""
+    key = identity_key(display_name) if display_name else ""
+    if not key:
+        return frozenset()
+    return frozenset(
+        site
+        for site, meta in stored.items()
+        if not meta.identity_unchecked and meta.name and identity_key(meta.name) == key
+    )
 
 
 def known_name_origins(aliases: Iterable[str], stored: Mapping[str, ActorMetadata]) -> dict[str, frozenset[str]]:

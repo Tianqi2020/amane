@@ -214,7 +214,7 @@ def _verdict_text(site: str, meta: ActorMetadata, resolution: Resolution) -> tup
     if status is SiteStatus.FOREIGN:
         return f"无效: {reason}", "丢弃该站资料、别名与头像"
     if status is SiteStatus.HELD:
-        return f"仅别名对得上: {reason}", "建议重刮核对; 在此之前不采用该站资料"
+        return f"未采用 (页面主名无佐证): {reason}", "建议重刮核对或人工确认; 在此之前不采用该站资料"
     if status is SiteStatus.SUSPECT:
         return f"疑似错人: {reason}", "建议重刮核对; 在此之前不采用该站资料"
     if assessment is not None and assessment.evidence is Evidence.CONFIRMED:
@@ -286,9 +286,14 @@ def audit_actor(lib: Library, actor_id: int, report: Report, *, order: list[str]
         if any(s not in bad_sites for s in sites):
             continue
         only_foreign = all(resolution.status.get(s) is SiteStatus.FOREIGN for s in sites)
-        verdict = (
-            "无效别名: 来源站点结果作品零重合" if only_foreign else "疑似错误别名: 来源站点结果疑似错人或仅别名对得上"
-        )
+        if all(s in resolution.unvouched_sites for s in sites):
+            # 来源页面只是主名没佐证 (常见于改名、中文译名的页面), 不等于错人: 只列出待人工核实, 不给删除建议.
+            report.stats["待核实别名"] += 1
+            report.rows.append(
+                [name, f"别名:{alias}", alias, "、".join(sites), "待核实别名: 来源页面主名没有佐证", "人工确认"]
+            )
+            continue
+        verdict = "无效别名: 来源站点结果作品零重合" if only_foreign else "疑似错误别名: 来源站点结果疑似错人"
         report.stats["错误别名" if only_foreign else "疑似错误别名"] += 1
         report.rows.append([name, f"别名:{alias}", alias, "、".join(sites), verdict, "删除"])
         if "别名" not in locked and "aliases" not in locked:
@@ -561,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--include-suspect",
         action="store_true",
-        help="--apply 时连疑似错人 (含仅别名对得上) 的别名一并删除; 重刮拿到作品之前慎用: 存档里没有作品列表的站点结果无法核实, 改名同一人可能被误判",
+        help="--apply 时连疑似错人的别名一并删除 (页面主名只是没有佐证的来源不在其列, 只列为待核实); 重刮拿到作品之前慎用: 存档里没有作品列表的站点结果无法核实, 改名同一人可能被误判",
     )
     parser.add_argument("--include-pairs", action="store_true", help="--apply 时删除同片共演判为错挂的别名")
     parser.add_argument("--revert", action="store_true", help="还原一个批次的纠正 (须同时给 --batch)")
