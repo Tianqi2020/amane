@@ -2660,6 +2660,31 @@ class LibraryDefaultsConfig(SettingsModel):
         return data
 
 
+class UiFeature(StrEnum):
+    """(fork) 设置里可隐藏入口的上游功能. 只影响界面入口, 接口与页面本身不变; 插件页不在其内."""
+
+    AGENT = "agent"
+    FEEDS = "feeds"
+    SAVED_QUERIES = "saved_queries"
+    MANUAL = "manual"
+    COMMENTS = "comments"
+    PLAYBACK = "playback"
+
+
+class UiConfig(SettingsModel):
+    """(fork) 界面显示: 勾掉不用的上游功能后, 导航项与页面内入口隐藏. 默认全部显示."""
+
+    hidden_features: list[UiFeature] = Field(
+        default_factory=list,
+        description="隐藏入口的功能: 助理对话、订阅、查询预设、手册、评论、在线播放. 只隐藏入口, 不删功能也不关接口",
+    )
+
+    @field_validator("hidden_features")
+    @classmethod
+    def _dedupe_features(cls, value: list[UiFeature]) -> list[UiFeature]:
+        return list(dict.fromkeys(value))
+
+
 class PerformerFlagConfig(SettingsModel):
     """(fork) 变性/伪娘类演员 (ニューハーフ / 男の娘 / 女装子) 标记: 名单来源同步与判定. 只标记、提示与筛选, 不删片、不弃置."""
 
@@ -2803,6 +2828,7 @@ class HotSettings(SettingsModel):
     trash: TrashConfig = Field(default_factory=TrashConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
+    ui: UiConfig = Field(default_factory=UiConfig)  # (fork)
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
@@ -2838,7 +2864,9 @@ class HotSettings(SettingsModel):
 
 _MAX_LENIENT_ROUNDS = 20
 
-_LENIENT_LIST_PATHS: frozenset[tuple[str, ...]] = frozenset({("llm", "translate_fields")})
+_LENIENT_LIST_PATHS: frozenset[tuple[str, ...]] = frozenset(
+    {("llm", "translate_fields"), ("ui", "hidden_features")}
+)  # (fork) ui
 """加载时允许按项剔除非法取值的列表字段 (路径为该字段在 ``HotSettings`` 里的位置)."""
 
 

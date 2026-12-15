@@ -35,3 +35,7 @@
 4. **上游改了 `schema-form.tsx`**: 冲突只会在标 `(fork)` 的两个属性、`basicProps / advancedProps` 拆分和底部折叠区附近; 保留上游改动, 再把这几处加回去.
 5. **上游改了 `settings.json`**: 冲突通常只是相邻行; 两边的键都保留. 本 fork 的 `layout` 组整块放在 `tabs` 后面.
 6. 合并完在开发版设置页逐个大类点一遍, 确认没有「其它」页 (有就说明还有没登记的字段).
+
+## 显示的功能 (`ui` 页)
+
+`ui.hidden_features` 只由前端读取 (`lib/feature-visibility.ts`): 导航项按路径前缀过滤, 页面内入口 (详情页的播放与评论) 用 `useFeatureVisible`. 后端接口与页面不变, 直接输地址仍能打开, 顶部由 `components/ui-features/feature-hidden-notice.tsx` 提示. `ui` 页整块是开关卡片 (`settings-layout-view.tsx` 里 `section === "ui"` 分支), 不走通用表单. 新增可隐藏功能: 加 `UiFeature` 枚举值、`featureOfPath` 映射与 `settings.json` 的 `ui.features` 文案.
