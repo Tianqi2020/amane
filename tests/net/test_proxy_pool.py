@@ -1,0 +1,588 @@
+"""代理池 (``net/proxy_pool.py``): 出口展开 / 选择 / 粘性 / 冷却 / 跨重建保留, 以及 ``WebClient`` 的接线. 代理地址全是假的."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+import structlog.testing
+from curl_cffi import CurlError
+
+from amane.app.runtime import build_network_stack
+from amane.config import HotSettings
+from amane.net.errors import RequestError
+from amane.net.http import RateLimiters, WebClient
+from amane.net.proxy_pool import (
+    ALL_COOLING_WAIT_MAX,
+    ExitHealth,
+    ExitRouter,
+    ExitSpec,
+    exit_key,
+    pin_exit,
+)
+from tests.helpers import stub_web_session
+from tests.net.test_http import _FakeRecorder, _StubResponse, _StubSession
+
+JP1 = "http://user:FAKE-PW-1@jp1.exit.test:1001"
+JP2 = "http://jp2.exit.test:1002"
+OTHER = "http://other.exit.test:1003"
+HOST = "web.archive.org"
+SITE_URLS = {"wayback_dmm": ["https://archive.org/wayback/available", "https://web.archive.org/web"]}
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _hot(
+    exits: dict[str, dict[str, Any]] | None = None,
+    site: dict[str, Any] | None = None,
+    network: dict[str, Any] | None = None,
+) -> HotSettings:
+    return HotSettings.model_validate(
+        {
+            "network": {"proxy_exits": exits or {}, **(network or {})},
+            "scraping": {"site_config": {"wayback_dmm": site or {}}},
+        }
+    )
+
+
+_THREE = {
+    "jp1": {"url": JP1, "region": "jp"},
+    "jp2": {"url": JP2, "region": "jp"},
+    "nonjp": {"url": OTHER, "region": "other"},
+}
+
+
+def _router(
+    hot: HotSettings, clock: FakeClock | None = None, *, urls: dict[str, list[str]] | None = None
+) -> tuple[ExitRouter, ExitHealth]:
+    health = ExitHealth(clock or FakeClock())
+    router = ExitRouter.from_config(hot, urls or SITE_URLS, {}, health, RateLimiters(default_rate=100))
+    assert router is not None
+    return router, health
+
+
+def _names(router: ExitRouter, host: str = HOST) -> list[str]:
+    plan = router.plan_for(host)
+    assert plan is not None
+    return [s.name for s in plan.exits]
+
+
+class TestPlanExpansion:
+    @pytest.mark.parametrize(
+        ("site", "expected"),
+        [
+            ({}, ["jp1", "jp2", "nonjp"]),  # 默认 @pool: 全部可用出口, 按设置里的顺序
+            ({"proxy_exits": ["nonjp", "jp1"]}, ["nonjp", "jp1"]),
+            ({"proxy_exits": ["jp2", "@pool", "jp2"]}, ["jp2", "jp1", "nonjp"]),  # 去重保序
+            ({"exit_region": "jp"}, ["jp1", "jp2"]),
+            ({"exit_region": "non_jp"}, ["nonjp"]),
+            ({"proxy_exits": ["direct", "global", "jp1"]}, ["direct", "global", "jp1"]),
+            ({"proxy_exits": ["direct", "jp1"], "exit_region": "jp"}, ["jp1"]),  # 直连地区未知, 不参与按地区挑选
+        ],
+    )
+    def test_expansion(self, site: dict[str, Any], expected: list[str]) -> None:
+        router, _ = _router(_hot(_THREE, site))
+        assert _names(router) == expected
+
+    def test_disabled_exit_leaves_pool_and_explicit_reference(self) -> None:
+        exits = {**_THREE, "jp1": {"url": JP1, "region": "jp", "enabled": False}}
+        for tokens in (["@pool"], ["jp1", "jp2"]):
+            router, _ = _router(_hot(exits, {"proxy_exits": tokens}))
+            assert "jp1" not in _names(router)
+
+    def test_unknown_name_dropped_and_logged_by_name_only(self) -> None:
+        with structlog.testing.capture_logs() as logs:
+            router, _ = _router(_hot(_THREE, {"proxy_exits": ["jp1", "ghost"]}))
+        assert _names(router) == ["jp1"]
+        warned = [entry for entry in logs if entry["event"] == "proxy exit unknown"]
+        assert warned and warned[0]["exit"] == "ghost"
+        assert JP1 not in str(logs) and "FAKE-PW-1" not in str(logs)
+
+    def test_empty_pool_gives_no_router(self) -> None:
+        assert ExitRouter.from_config(_hot({}), SITE_URLS, {}, ExitHealth(), RateLimiters()) is None
+        # 只配了地区不符的出口: 解析为空, 不建计划
+        only_other = _hot({"nonjp": _THREE["nonjp"]}, {"exit_region": "jp"})
+        assert ExitRouter.from_config(only_other, SITE_URLS, {}, ExitHealth(), RateLimiters()) is None
+
+    def test_explicit_empty_list_opts_out(self) -> None:
+        assert (
+            ExitRouter.from_config(_hot(_THREE, {"proxy_exits": []}), SITE_URLS, {}, ExitHealth(), RateLimiters())
+            is None
+        )
+
+    def test_hosts_cover_urls_base_url_and_asset_domains(self) -> None:
+        hot = _hot(_THREE, {"base_url": "https://mirror.example.test"})
+        health = ExitHealth()
+        router = ExitRouter.from_config(hot, SITE_URLS, {"wayback_dmm": ["img.example.test"]}, health, RateLimiters())
+        assert router is not None
+        for host in (
+            "archive.org",
+            "web.archive.org",
+            "mirror.example.test",
+            "img.example.test",
+            "a.b.img.example.test",
+        ):
+            assert router.plan_for(host) is not None, host
+        assert router.plan_for("elsewhere.example.test") is None
+        assert router.plan_for(None) is None
+
+    def test_shared_host_merges_exits_scope_and_sticky(self) -> None:
+        hot = HotSettings.model_validate(
+            {
+                "network": {"proxy_exits": _THREE},
+                "scraping": {
+                    "site_config": {
+                        "wayback_dmm": {"proxy_exits": ["jp1"], "sticky_exit": False},
+                        "wayback_official": {
+                            "proxy_exits": ["jp2", "jp1"],
+                            "rate_limit_scope": "site",
+                            "sticky_exit": True,
+                        },
+                    }
+                },
+            }
+        )
+        urls = {"wayback_dmm": ["https://web.archive.org/web"], "wayback_official": ["https://web.archive.org/web"]}
+        router, _ = _router(hot, urls=urls)
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        assert [s.name for s in plan.exits] == ["jp1", "jp2"]
+        assert plan.scope == "site" and plan.sticky is True
+        assert set(plan.sites) == {"wayback_dmm", "wayback_official"}
+
+    def test_account_sites_are_forced_to_site_scope(self) -> None:
+        hot = HotSettings.model_validate(
+            {"network": {"proxy_exits": _THREE}, "scraping": {"site_config": {"javdb": {"proxy_exits": ["@pool"]}}}}
+        )
+        router, _ = _router(hot, urls={"javdb": ["https://javdb.com"]})
+        plan = router.plan_for("javdb.com")
+        assert plan is not None and plan.scope == "site" and plan.sticky is True
+
+    def test_exit_key_changes_with_address_and_never_contains_it(self) -> None:
+        assert exit_key("a", JP1) != exit_key("a", JP2)
+        assert exit_key("direct", None) == "direct"
+        assert "jp1.exit.test" not in exit_key("a", JP1) and "FAKE-PW-1" not in exit_key("a", JP1)
+
+    def test_same_egress_group_shares_group_key(self) -> None:
+        exits = {
+            "a": {"url": JP1, "egress_group": "ip1"},
+            "b": {"url": JP2, "egress_group": "ip1"},
+            "c": {"url": OTHER},
+        }
+        router, _ = _router(_hot(exits))
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        groups = {s.name: s.group for s in plan.exits}
+        assert groups["a"] == groups["b"] != groups["c"]
+
+
+class TestExitHealth:
+    SPEC = ExitSpec("jp1", JP1, "jp", "g1", "jp1-key")
+
+    def test_cooling_ladder_grows_then_resets_on_success(self) -> None:
+        clock = FakeClock()
+        health = ExitHealth(clock)
+        steps = [health.cool(self.SPEC, HOST, None) for _ in range(7)]
+        assert steps == [30, 60, 120, 300, 600, 600, 600]
+        assert health.ready_in("g1", HOST) == 600
+        clock.now += 600
+        assert health.ready_in("g1", HOST) == 0
+        health.succeed(self.SPEC, HOST)
+        assert health.cool(self.SPEC, HOST, None) == 30
+
+    @pytest.mark.parametrize(("retry_after", "expected"), [(45.0, 45.0), (99999.0, 3600.0), (0.0, 30.0), (None, 30.0)])
+    def test_retry_after_wins_and_is_capped(self, retry_after: float | None, expected: float) -> None:
+        assert ExitHealth(FakeClock()).cool(self.SPEC, HOST, retry_after) == expected
+
+    def test_cooling_is_per_host_and_per_group(self) -> None:
+        health = ExitHealth(FakeClock())
+        health.cool(self.SPEC, "web.archive.org", None)
+        assert health.ready_in("g1", "web.archive.org") > 0
+        assert health.ready_in("g1", "archive.org") == 0
+        assert health.ready_in("other", "web.archive.org") == 0
+
+    def test_down_ladder_and_recovery(self) -> None:
+        clock = FakeClock()
+        health = ExitHealth(clock)
+        assert [health.mark_down(self.SPEC), health.mark_down(self.SPEC), health.mark_down(self.SPEC)] == [60, 300, 300]
+        health.succeed(self.SPEC, HOST)
+        assert health.down_in(self.SPEC.key) == 0
+        assert health.mark_down(self.SPEC) == 60
+
+    def test_snapshot_has_names_not_addresses(self) -> None:
+        health = ExitHealth(FakeClock())
+        health.cool(self.SPEC, HOST, 90)
+        rows = health.snapshot()
+        assert rows[0]["name"] == "jp1" and rows[0]["cooling"] == {HOST: 90.0}
+        assert "exit.test" not in str(rows) and "FAKE-PW" not in str(rows)
+
+    def test_extra_is_created_once(self) -> None:
+        health = ExitHealth()
+        assert health.extra("x", list) is health.extra("x", dict)
+
+
+class TestBegin:
+    @pytest.mark.asyncio
+    async def test_non_sticky_prefers_least_inflight_then_oldest_use(self) -> None:
+        router, _ = _router(_hot(_THREE, {"sticky_exit": False}))
+        first = await router.begin(HOST)
+        second = await router.begin(HOST)
+        third = await router.begin(HOST)
+        assert first and second and third
+        assert [first.name, second.name, third.name] == ["jp1", "jp2", "nonjp"]  # 各一个在途后, 取最久没用的
+        first.release()
+        again = await router.begin(HOST)
+        assert again is not None and again.name == "jp1"
+
+    @pytest.mark.asyncio
+    async def test_sticky_keeps_exit_until_it_goes_down(self) -> None:
+        router, health = _router(_hot(_THREE, {"sticky_exit": True}))
+        picks = []
+        for _ in range(3):
+            lease = await router.begin(HOST)
+            assert lease is not None
+            picks.append(lease.name)
+            lease.release()
+        assert picks == ["jp1"] * 3
+        spec = router.plan_for(HOST).exits[0]  # type: ignore[union-attr]
+        health.mark_down(spec)
+        with structlog.testing.capture_logs() as logs:
+            lease = await router.begin(HOST)
+        assert lease is not None and lease.name == "jp2"
+        assert any(entry["event"] == "proxy exit switched" and entry["new"] == "jp2" for entry in logs)
+        # 恢复后仍沿用新出口, 不来回跳
+        health.succeed(spec, HOST)
+        lease.release()
+        again = await router.begin(HOST)
+        assert again is not None and again.name == "jp2"
+
+    @pytest.mark.asyncio
+    async def test_unknown_host_and_pin(self) -> None:
+        router, _ = _router(_hot(_THREE))
+        assert await router.begin("elsewhere.example.test") is None
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        with pin_exit(plan.exits[2]):
+            lease = await router.begin(HOST)
+        assert lease is not None and lease.name == "nonjp" and lease.pinned
+
+    @pytest.mark.asyncio
+    async def test_all_cooling_waits_when_soon_and_raises_when_far(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        clock = FakeClock()
+        router, health = _router(_hot(_THREE, {"sticky_exit": False}), clock)
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        slept: list[float] = []
+
+        async def fake_sleep(seconds: float) -> None:
+            slept.append(seconds)
+            clock.now += seconds
+
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+        for spec, secs in zip(plan.exits, (10, 20, 25), strict=True):
+            health.cool(spec, HOST, secs)
+        lease = await router.begin(HOST)
+        assert lease is not None and lease.name == "jp1" and slept == [10]
+        lease.release()
+        for spec in plan.exits:
+            health.cool(spec, HOST, ALL_COOLING_WAIT_MAX + 1)
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError) as err:
+            await router.begin(HOST)
+        assert err.value.http_status == 429 and "exits_cooling" in err.value.message
+        assert any(entry["event"] == "proxy exits all cooling" for entry in logs)
+        assert "exit.test" not in str(logs)
+
+    @pytest.mark.asyncio
+    async def test_all_down_raises_network_error(self) -> None:
+        router, health = _router(_hot(_THREE))
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        for spec in plan.exits:
+            health.mark_down(spec)
+        with pytest.raises(RequestError) as err:
+            await router.begin(HOST)
+        assert "exits_down" in err.value.message and err.value.http_status is None
+
+
+class TestLeaseVerdicts:
+    @pytest.mark.asyncio
+    async def test_429_cools_and_fails_over_only_when_not_sticky(self) -> None:
+        for sticky in (False, True):
+            router, health = _router(_hot(_THREE, {"sticky_exit": sticky}))
+            lease = await router.begin(HOST)
+            assert lease is not None
+            assert lease.failed(status=429, retry_after=40) is (not sticky)
+            assert health.ready_in(lease.spec.group, HOST) == 40
+
+    @pytest.mark.asyncio
+    async def test_caller_owned_429_and_pinned_do_not_cool(self) -> None:
+        router, health = _router(_hot(_THREE, {"sticky_exit": False}))
+        lease = await router.begin(HOST)
+        assert lease is not None
+        assert lease.failed(status=429, owns_429=True) is False
+        assert health.ready_in(lease.spec.group, HOST) == 0
+        plan = router.plan_for(HOST)
+        assert plan is not None
+        with pin_exit(plan.exits[0]):
+            pinned = await router.begin(HOST)
+        assert pinned is not None and pinned.failed(status=429) is False
+        assert health.ready_in(pinned.spec.group, HOST) == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [403, 404, 500, 503])
+    async def test_site_side_errors_are_not_blamed_on_the_exit(self, status: int) -> None:
+        router, health = _router(_hot(_THREE, {"sticky_exit": False}))
+        lease = await router.begin(HOST)
+        assert lease is not None
+        assert lease.failed(status=status) is False
+        assert health.available_in(lease.spec, HOST) == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "down"),
+        [
+            (CurlError("Failed to connect", code=7), True),
+            (CurlError("Could not resolve proxy", code=5), True),
+            (CurlError("proxy handshake", code=97), True),
+            (CurlError("Connection timed out after 5000 ms", code=28), True),
+            (CurlError("Operation timed out after 20000 ms", code=28), False),
+            (CurlError("SSL peer certificate", code=60), False),
+            (TimeoutError(), False),
+        ],
+    )
+    async def test_connect_failures_mark_exit_down_even_when_sticky(self, error: BaseException, down: bool) -> None:
+        router, health = _router(_hot(_THREE, {"sticky_exit": True}))
+        lease = await router.begin(HOST)
+        assert lease is not None
+        assert lease.failed(error=error) is down
+        assert (health.down_in(lease.spec.key) > 0) is down
+
+
+# ---- WebClient 接线 ----
+
+
+def _client(
+    monkeypatch: pytest.MonkeyPatch,
+    hot: HotSettings,
+    session: _StubSession,
+    *,
+    clock: FakeClock | None = None,
+    max_retries: int = 2,
+) -> tuple[WebClient, ExitHealth]:
+    health = ExitHealth(clock or FakeClock())
+    limiters = RateLimiters(default_rate=1000)
+    router = ExitRouter.from_config(hot, SITE_URLS, {}, health, limiters)
+    client = WebClient(limiters=limiters, exit_router=router, max_retries=max_retries)
+    stub_web_session(monkeypatch, client, session)
+
+    async def no_sleep(_seconds: float, *_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    return client, health
+
+
+def _proxies(session: _StubSession) -> list[str | None]:
+    return [call["proxy"] for call in session.calls]
+
+
+class TestWebClientIntegration:
+    @pytest.mark.asyncio
+    async def test_no_router_keeps_old_proxy_resolution(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client = WebClient(proxy="http://global.exit.test:9", limiters=RateLimiters(default_rate=1000))
+        session = _StubSession(_StubResponse())
+        stub_web_session(monkeypatch, client, session)
+        await client.request("GET", f"https://{HOST}/x")
+        assert _proxies(session) == ["http://global.exit.test:9"]
+
+    @pytest.mark.asyncio
+    async def test_pool_replaces_site_proxy_and_use_proxy_false_bypasses_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session = _StubSession(_StubResponse())
+        client, _ = _client(monkeypatch, _hot(_THREE, {"proxy_exits": ["jp2"]}), session)
+        await client.request("GET", f"https://{HOST}/x")
+        await client.request("GET", f"https://{HOST}/x", use_proxy=False)
+        await client.request("GET", "https://elsewhere.example.test/x")
+        assert _proxies(session) == [JP2, None, None]
+
+    @pytest.mark.asyncio
+    async def test_429_fails_over_immediately_without_using_retry_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session = _StubSession(_StubResponse(status=429, headers={"Retry-After": "40"}), _StubResponse())
+        client, health = _client(monkeypatch, _hot(_THREE, {"sticky_exit": False}), session, max_retries=0)
+        resp = await client.request("GET", f"https://{HOST}/x")
+        assert resp.status_code == 200
+        assert _proxies(session)[0] != _proxies(session)[1]  # max_retries=0 也照样换出口重发
+        assert health.snapshot()[0]["cooling"] == {HOST: 40.0}
+
+    @pytest.mark.asyncio
+    async def test_failover_is_bounded_by_pool_size_and_cap(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        many = {f"e{i}": {"url": f"http://e{i}.exit.test:1"} for i in range(6)}
+        session = _StubSession(_StubResponse(status=429))
+        client, _ = _client(monkeypatch, _hot(many, {"sticky_exit": False}), session, max_retries=0)
+        with pytest.raises(RequestError) as err:
+            await client.request("GET", f"https://{HOST}/x")
+        assert err.value.http_status == 429
+        assert len(session.calls) == 4  # 首发 + 最多换 3 次
+        small = {"a": {"url": JP1}, "b": {"url": JP2}}
+        session2 = _StubSession(_StubResponse(status=429))
+        client2, _ = _client(monkeypatch, _hot(small, {"sticky_exit": False}), session2, max_retries=0)
+        with pytest.raises(RequestError):
+            await client2.request("GET", f"https://{HOST}/x")
+        assert len(session2.calls) == 2  # 只有两个出口: 换 1 次
+
+    @pytest.mark.asyncio
+    async def test_fail_fast_429_is_not_failed_over_or_cooled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session = _StubSession(_StubResponse(status=429, headers={"Retry-After": "7"}))
+        client, health = _client(monkeypatch, _hot(_THREE, {"sticky_exit": False}), session)
+        with pytest.raises(RequestError) as err:
+            await client.request("GET", f"https://{HOST}/x", fail_fast_statuses=frozenset({429}))
+        assert err.value.failure is not None and err.value.failure.retry_after == 7
+        assert len(session.calls) == 1
+        assert health.snapshot()[0]["cooling"] == {}
+
+    @pytest.mark.asyncio
+    async def test_pinned_request_is_not_switched(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session = _StubSession(_StubResponse(status=429))
+        client, health = _client(monkeypatch, _hot(_THREE, {"sticky_exit": False}), session, max_retries=0)
+        assert client.exit_router is not None
+        plan = client.exit_router.plan_for(HOST)
+        assert plan is not None
+        with pin_exit(plan.exits[2]), pytest.raises(RequestError):
+            await client.request("GET", f"https://{HOST}/x", fail_fast_statuses=frozenset({429}))
+        assert _proxies(session) == [OTHER]
+        assert health.snapshot()[0]["cooling"] == {}
+
+    @pytest.mark.asyncio
+    async def test_connect_failure_marks_down_and_switches(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        class FailingFirst(_StubSession):
+            async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
+                self.calls.append({"method": method, "url": url, **kwargs})
+                if len(self.calls) == 1:
+                    raise CurlError("Failed to connect", code=7)
+                return _StubResponse()
+
+        session = FailingFirst()
+        client, health = _client(monkeypatch, _hot(_THREE, {"sticky_exit": True}), session, max_retries=0)
+        resp = await client.request("GET", f"https://{HOST}/x")
+        assert resp.status_code == 200 and _proxies(session) == [JP1, JP2]
+        assert {row["name"]: row["down_s"] for row in health.snapshot()}["jp1"] == 60
+
+    @pytest.mark.asyncio
+    async def test_all_cooling_raises_without_sending(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session = _StubSession(_StubResponse())
+        client, health = _client(monkeypatch, _hot(_THREE, {"sticky_exit": False}), session)
+        assert client.exit_router is not None
+        plan = client.exit_router.plan_for(HOST)
+        assert plan is not None
+        for spec in plan.exits:
+            health.cool(spec, HOST, 500)
+        with pytest.raises(RequestError) as err:
+            await client.request("GET", f"https://{HOST}/x")
+        assert err.value.http_status == 429 and session.calls == []
+
+    @pytest.mark.asyncio
+    async def test_scope_site_shares_one_limiter_and_scope_exit_splits_per_group(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for scope, expected_distinct in (("site", 1), ("exit", 3)):
+            session = _StubSession(_StubResponse())
+            client, _ = _client(monkeypatch, _hot(_THREE, {"rate_limit_scope": scope, "sticky_exit": False}), session)
+            router = client.exit_router
+            assert router is not None
+            seen = []
+            leases = [await router.begin(HOST) for _ in range(3)]
+            for lease in leases:
+                assert lease is not None
+                seen.append(id(router.limiter(lease)))
+                lease.release()
+            assert len(set(seen)) == expected_distinct, scope
+
+    @pytest.mark.asyncio
+    async def test_exit_concurrency_limits_in_flight_across_hosts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        exits = {"only": {"url": JP1, "max_concurrency": 1}}
+        urls = {"wayback_dmm": ["https://archive.org/x", "https://web.archive.org/web"]}
+        health = ExitHealth(FakeClock())
+        limiters = RateLimiters(default_rate=1000)
+        router = ExitRouter.from_config(_hot(exits), urls, {}, health, limiters)
+        assert router is not None
+        running = 0
+        peak = 0
+
+        class Slow(_StubSession):
+            async def request(self, method: str, url: str, **kwargs: Any) -> _StubResponse:
+                nonlocal running, peak
+                running += 1
+                peak = max(peak, running)
+                await asyncio.sleep(0.05)
+                running -= 1
+                return _StubResponse()
+
+        client = WebClient(limiters=limiters, exit_router=router)
+        stub_web_session(monkeypatch, client, Slow())
+        await asyncio.gather(
+            client.request("GET", "https://archive.org/a"),
+            client.request("GET", "https://web.archive.org/b"),
+            client.request("GET", "https://web.archive.org/c"),
+        )
+        assert peak == 1
+
+    @pytest.mark.asyncio
+    async def test_exchange_records_exit_name_not_address(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        recorder = _FakeRecorder()
+        monkeypatch.setattr("amane.net.recording._recorder_lookup", lambda: recorder)
+        session = _StubSession(_StubResponse())
+        client, _ = _client(monkeypatch, _hot(_THREE, {"proxy_exits": ["jp2"]}), session)
+        await client.request("GET", f"https://{HOST}/x")
+        await client.request("GET", "https://elsewhere.example.test/x", use_proxy=False)
+        assert [ex["exit"] for ex in recorder.exchanges] == ["jp2", "direct"]
+        assert "exit.test" not in str(recorder.exchanges) and "FAKE-PW" not in str(recorder.exchanges)
+
+    @pytest.mark.asyncio
+    async def test_failure_logs_carry_exit_name_but_never_the_address(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        session = _StubSession(_StubResponse(status=500))
+        client, _ = _client(monkeypatch, _hot(_THREE, {"proxy_exits": ["jp1"]}), session, max_retries=0)
+        with structlog.testing.capture_logs() as logs, pytest.raises(RequestError):
+            await client.request("GET", f"https://{HOST}/x")
+        failed = [entry for entry in logs if entry["event"] == "request failed"]
+        assert failed and failed[0]["exit"] == "jp1"
+        assert JP1 not in str(logs) and "FAKE-PW-1" not in str(logs) and "jp1.exit.test" not in str(logs)
+
+    @pytest.mark.asyncio
+    async def test_label_for_routes_outside_the_pool(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        recorder = _FakeRecorder()
+        monkeypatch.setattr("amane.net.recording._recorder_lookup", lambda: recorder)
+        client = WebClient(
+            proxy="http://global.exit.test:9",
+            proxy_overrides={"site.example.test": "http://site.exit.test:9", "direct.example.test": None},
+            limiters=RateLimiters(default_rate=1000),
+        )
+        stub_web_session(monkeypatch, client, _StubSession(_StubResponse()))
+        for host in ("other.example.test", "site.example.test", "direct.example.test"):
+            await client.request("GET", f"https://{host}/x")
+        assert [ex["exit"] for ex in recorder.exchanges] == ["global", "site", "direct"]
+
+
+class TestSurvivesRebuild:
+    def test_exit_health_is_shared_across_network_stack_rebuilds(self) -> None:
+        hot = _hot(_THREE)
+        health = ExitHealth(FakeClock())
+        first = build_network_stack(hot, exit_health=health)
+        assert first.exit_health is health and first.web_client.exit_router is not None
+        plan = first.web_client.exit_router.plan_for("web.archive.org")
+        assert plan is not None
+        health.cool(plan.exits[0], "web.archive.org", 120)
+        second = build_network_stack(_hot(_THREE, {"rate_limit": 0.5}), exit_health=health)
+        assert second.web_client.exit_router is not first.web_client.exit_router
+        assert second.web_client.exit_router is not None and second.web_client.exit_router.health is health
+        assert health.ready_in(plan.exits[0].group, "web.archive.org") == 120
+
+    def test_no_exits_configured_means_no_router(self) -> None:
+        assert build_network_stack(HotSettings()).web_client.exit_router is None

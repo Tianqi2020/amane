@@ -78,6 +78,7 @@ from ..net.browser import BrowserPool
 from ..net.cookie_import import registered_domain
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
 from ..net.login_window import LoginWindowManager
+from ..net.proxy_pool import ExitHealth, ExitRouter  # (fork) 代理池
 from ..net.site_session import SessionStore, SettingsChanged
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
@@ -128,6 +129,7 @@ class NetworkStack:
     factory: CrawlerFactory
     browser: BrowserPool
     sessions: SessionStore
+    exit_health: ExitHealth  # (fork) 代理池的冷却记录, 会话级
 
 
 def build_network_stack(
@@ -138,6 +140,7 @@ def build_network_stack(
     plugin_manager: PluginManager | None = None,
     browser: BrowserPool | None = None,
     sessions: SessionStore | None = None,
+    exit_health: ExitHealth | None = None,  # (fork) 代理池: 热重载时传入同一实例, 冷却记录跨重建保留
 ) -> NetworkStack:
     """bootstrap 与热重载共用. r18_db 为会话级只读引擎, 热重载时复用同一实例, 不随配置重建.
 
@@ -199,6 +202,10 @@ def build_network_stack(
         {site: _session_domains(urls, site_config.get(site)) for site, urls in site_urls.items()},
         login_names,
     )
+    # (fork) 代理池: 不配置出口时为 None, WebClient 完全走原路径
+    if exit_health is None:
+        exit_health = ExitHealth()
+    exit_router = ExitRouter.from_config(hot, site_urls, site_asset_domains, exit_health, limiters)
     web_client = WebClient(
         proxy=hot.network.proxy,
         proxy_overrides=site_proxy_overrides(hot.scraping.site_config, site_urls, site_asset_domains),
@@ -209,6 +216,7 @@ def build_network_stack(
         same_origin_referer_hosts=frozenset(referer_hosts),
         sessions=sessions,
         tls_insecure_hosts=hot.network.tls_insecure_hosts,
+        exit_router=exit_router,  # (fork)
     )
     if browser is None:
         browser = BrowserPool(
@@ -243,7 +251,12 @@ def build_network_stack(
     )
 
     return NetworkStack(
-        web_client=web_client, http_client=http_client, factory=factory, browser=browser, sessions=sessions
+        web_client=web_client,
+        http_client=http_client,
+        factory=factory,
+        browser=browser,
+        sessions=sessions,
+        exit_health=exit_health,  # (fork)
     )
 
 
@@ -438,6 +451,8 @@ class AppRuntime:
     r18_handle: R18Handle | None = None
     sessions: SessionStore | None = None
     """站点会话仓库 (回写的 cookie、登录熔断); 会话级, 热重载时复用同一实例."""
+    exit_health: ExitHealth | None = None
+    """(fork) 代理池出口的冷却 / 不可达记录; 会话级, 热重载时复用同一实例 (见 ``net/proxy_pool.py``)."""
     login_windows: LoginWindowManager = field(default_factory=LoginWindowManager)
     """站点「登录窗口」(用户点按钮才开的浏览器窗口); 进程级, 关闭时一并关掉."""
     alerts: AlertBoard = field(default_factory=AlertBoard)
@@ -577,6 +592,7 @@ class AppRuntime:
             plugin_manager=self.plugin_manager,
             browser=reused_browser,
             sessions=self.sessions,
+            exit_health=self.exit_health,  # (fork) 代理池: 重建时也要传, 否则冷却记录被清空
         )
         self.web_client = stack.web_client
         assert self.hot_source is not None

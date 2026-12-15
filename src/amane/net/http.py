@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from curl_cffi.requests.session import HttpMethod
 
     from ..config import SiteConfig
+    from .proxy_pool import ExitLease, ExitRouter
     from .site_session import SessionStore
 
 logger = structlog.get_logger()
@@ -504,7 +505,9 @@ class WebClient:
         same_origin_referer_hosts: frozenset[str] = frozenset(),
         sessions: SessionStore | None = None,
         tls_insecure_hosts: Iterable[str] = (),
+        exit_router: ExitRouter | None = None,  # (fork) 代理池: 见 ``net/proxy_pool.py``
     ):
+        self.exit_router = exit_router  # (fork)
         self._sessions = sessions
         self._proxy = proxy
         self._proxy_overrides = dict(proxy_overrides or {})
@@ -579,6 +582,15 @@ class WebClient:
             if found:
                 return proxy
         return self._proxy
+
+    def _exit_label(self, host: str | None, use_proxy: bool) -> str | None:  # (fork) 记进 http exchange 的出口标签
+        """没走代理池时的出口标签: ``direct`` (直连) / ``site`` (站点专用代理) / ``global`` (全局代理); 只有标签, 没有地址."""
+        if not use_proxy:
+            return "direct"
+        proxy = self._proxy_for(host)
+        if proxy is None:
+            return "direct"
+        return "global" if proxy == self._proxy else "site"
 
     async def request(
         self,
@@ -726,10 +738,14 @@ class WebClient:
         retries = 0
         rotations = 0
         challenged = False
+        failovers = 0  # (fork) 代理池: 换出口重发的次数, 不占重试预算
+        exit_name: str | None = None  # (fork)
         while True:
             sent += 1
             resp = None
             issued = 0
+            lease: ExitLease | None = None  # (fork)
+            failover = False  # (fork)
             impersonate = self._fingerprints.select(key)
             # 按本次尝试的指纹定: 轮换到 Firefox 后才改走 HTTP/1.1, 换回 Chrome 即恢复协商.
             http_version = _DOWNLOAD_HTTP_VERSION if for_download and impersonate.startswith("firefox") else None
@@ -740,9 +756,12 @@ class WebClient:
                 clock.begin()  # 等并发名额与限速许可的时间不计入调用方的总时限 (第三段取回时限)
             queue_start: float | None = time.monotonic()
             try:
-                async with self._limiters.slot(host):
+                if use_proxy and self.exit_router is not None:  # (fork) 代理池: 直连 HTTP 经池分配出口
+                    lease = await self.exit_router.begin(host)
+                exit_name = lease.name if lease is not None else self._exit_label(host, use_proxy)  # (fork)
+                async with lease.slot() if lease is not None else self._limiters.slot(host):  # (fork)
                     if need_permit:
-                        await self._limiters.get(host).acquire()
+                        await (lease.permit() if lease is not None else self._limiters.get(host).acquire())  # (fork)
                         need_permit = False
                     queue_s += time.monotonic() - queue_start
                     queue_start = None
@@ -762,7 +781,9 @@ class WebClient:
                         cookies=dict(sent_cookies) if sent_cookies else None,
                         data=data,
                         json=json,
-                        proxy=self._proxy_for(host) if use_proxy else None,
+                        proxy=(lease.proxy if lease is not None else self._proxy_for(host))
+                        if use_proxy
+                        else None,  # (fork)
                         timeout=timeout or self._timeout,
                         allow_redirects=allow_redirects,
                         impersonate=impersonate,
@@ -777,7 +798,11 @@ class WebClient:
                     or resp.status_code in extra_ok
                     or (resp.status_code in _REDIRECT_STATUSES and resp.headers.get("Location"))
                 ):
-                    self._record_exchange(method, url, resp=resp, error=None, t0=t0, queue_s=queue_s)
+                    if lease is not None:  # (fork)
+                        lease.ok()
+                    self._record_exchange(
+                        method, url, resp=resp, error=None, t0=t0, queue_s=queue_s, exit_name=exit_name
+                    )
                     return resp
 
                 challenged = _is_cloudflare_challenge(resp)
@@ -792,13 +817,23 @@ class WebClient:
                 should_retry = resp.status_code in _RETRYABLE_STATUS_CODES and not (
                     fail_fast_statuses and resp.status_code in fail_fast_statuses
                 )
+                if lease is not None:  # (fork) 429 冷却该出口; 调用方自己管 429 (fail_fast) 的不记
+                    failover = lease.failed(
+                        status=resp.status_code,
+                        retry_after=failure.retry_after,
+                        owns_429=bool(fail_fast_statuses and 429 in fail_fast_statuses),
+                    )
                 if challenged and challenge_fails_fast:
                     # 不是指纹被拒也不是瞬时故障: 立即失败, 由上层转浏览器 / solver (见 crawlers/http.py).
                     break
 
             except _SkippedRequest:
                 raise  # 排队期间站点被停用 / 预算用完: 没发请求, 原样交给上层按「跳过」处理 (不重试, 不当失败)
+            except RequestError:
+                raise  # (fork) 代理池: 出口全部冷却 / 不可达 (``exits_cooling``), 没发请求, 原样交给上层
             except CurlError as e:
+                if lease is not None:  # (fork) 出口连不上: 标记并换
+                    failover = lease.failed(error=e)
                 if _is_tls_verify_error(e):
                     # 证书不过重试也不会过: 直接失败, 日志点明可在设置里按主机放行.
                     logger.warning(
@@ -822,6 +857,17 @@ class WebClient:
                     queue_s += time.monotonic() - queue_start
                 if clock is not None:
                     clock.end()
+                if lease is not None:  # (fork)
+                    lease.release()
+
+            if (
+                failover and lease is not None and failovers < lease.plan.max_failovers
+            ):  # (fork) 换出口重发, 不占重试预算
+                failovers += 1
+                logger.info("proxy exit failover", exit=lease.name, host=host, failovers=failovers)
+                need_permit = True
+                await self._close(resp)
+                continue
 
             if rotate_on_block and resp is not None and resp.status_code in _IMPERSONATE_REJECTED_STATUSES:  # (fork)
                 # 先记录拒绝项并选出下一个: 预算用尽时它留给该 host 的下一次请求, 不重复试探同一个指纹.
@@ -854,6 +900,7 @@ class WebClient:
                 max_attempts=attempts,
                 error=failure.message if failure else None,
                 retry_in=wait,
+                exit=exit_name,  # (fork)
             )
             await self._close(resp)
             await asyncio.sleep(wait)
@@ -875,9 +922,17 @@ class WebClient:
             attempts=sent,
             duration_s=round(time.monotonic() - t0 - queue_s, 2),
             queue_s=round(queue_s, 2),
+            exit=exit_name,  # (fork)
         )
         self._record_exchange(
-            method, url, resp=resp, error=failure.message if failure else None, t0=t0, attempts=sent, queue_s=queue_s
+            method,
+            url,
+            resp=resp,
+            error=failure.message if failure else None,
+            t0=t0,
+            attempts=sent,
+            queue_s=queue_s,
+            exit_name=exit_name,  # (fork)
         )
         raise RequestError(url, failure)
 
@@ -902,6 +957,7 @@ class WebClient:
         t0: float,
         attempts: int | None = None,
         queue_s: float = 0.0,
+        exit_name: str | None = None,  # (fork) 出口名 (池里的名字或 direct / site / global)
     ) -> None:
         rec = get_bound_http_recorder()
         if rec is None:
@@ -927,6 +983,7 @@ class WebClient:
             elapsed_ms=max(0, int((time.monotonic() - t0 - queue_s) * 1000)),
             queue_ms=int(queue_s * 1000),
             attempts=attempts,
+            exit=exit_name,  # (fork)
         )
 
     @staticmethod

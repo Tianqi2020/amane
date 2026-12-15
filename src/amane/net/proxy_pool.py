@@ -1,0 +1,619 @@
+"""(fork) 代理池: 按站点把直连 HTTP 请求分到多个出口, 并跟踪出口的限速冷却与连通性.
+
+契约见 ``docs/dev/proxy-pool.md``. 组成:
+
+- ``ExitSpec`` / ``SitePlan``: 出口与某个站点 (host) 的用法, 由 ``ExitRouter.from_config`` 从设置展开;
+- ``ExitHealth``: 出口 × host 的 429 冷却、出口整体不可达的标记; 会话级对象, 热重载重建 ``WebClient`` 时保留;
+- ``ExitRouter`` / ``ExitLease``: ``WebClient._send`` 每次尝试开头 ``begin`` 取得出口, 结束时 ``ok`` / ``failed`` 回报;
+- ``pin_exit``: 存档门 (``crawlers/archive_pool.py``) 自己选出口时指定, ``WebClient`` 不再换.
+
+日志只写出口名, 不写代理地址 (地址里可能带凭据).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import time
+from collections.abc import AsyncGenerator, Callable, Generator
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+
+import httpx2 as httpx
+import structlog
+from curl_cffi import CurlError
+
+from ..crawlers.queue_clock import queue_wait, queued_semaphore
+from .errors import FailureKind, FailureReason, RequestError, RequestFailure
+from .http import _DOMAIN_KEY_PREFIX, _make_limiter
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
+    from aiolimiter import AsyncLimiter
+
+    from ..config.manager import HotSettings
+    from .http import RateLimiters, SpacedLimiter
+
+logger = structlog.get_logger()
+
+EXIT_DIRECT = "direct"
+EXIT_GLOBAL = "global"
+POOL_TOKEN = "@pool"
+
+ALL_COOLING_WAIT_MAX = 30.0
+"""``WebClient`` 路径: 全部出口都在冷却 / 不可达时, 最早恢复在这么多秒内就等, 否则立即抛 ``exits_cooling``."""
+COOL_LADDER: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0, 600.0)
+"""连续 429 且没带 ``Retry-After`` 时的冷却秒数, 依次递增, 到头后沿用最后一档."""
+COOL_MAX = 3600.0
+"""``Retry-After`` 再大, 冷却也封顶 (秒)."""
+DOWN_LADDER: tuple[float, ...] = (60.0, 300.0)
+"""出口连不上时的不可达标记秒数 (连续再失败升到下一档)."""
+MAX_FAILOVERS = 3
+"""单次请求最多换几次出口 (再受 ``len(exits) - 1`` 限制)."""
+
+_CURL_CONNECT_CODES = frozenset({5, 7, 97})
+"""libcurl: 解析不了代理 (5) / 连不上 (7) / 代理握手失败 (97)."""
+_CURL_TIMEOUT_CODE = 28
+
+type Scope = Literal["site", "exit"]
+
+
+@dataclass(frozen=True, slots=True)
+class ExitSpec:
+    """一个出口. ``proxy`` 为 ``None`` 表示直连; ``group`` 相同的出口共用一个公网 IP (限速与冷却合并计算)."""
+
+    name: str
+    proxy: str | None
+    region: str
+    group: str
+    key: str
+    max_concurrency: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SitePlan:
+    """某个 host 的出口用法 (多个站点共用 host 时已合并). ``rate`` / ``jitter`` / ``host_concurrency`` 是站点的限速设置,
+    ``scope="exit"`` 时每个 (host, 出口组) 各按它建一份限速器与并发名额."""
+
+    sites: tuple[str, ...]
+    exits: tuple[ExitSpec, ...]
+    scope: Scope
+    sticky: bool
+    rate: float = 2.0
+    jitter: float = 0.0
+    host_concurrency: int | None = None
+
+    @property
+    def max_failovers(self) -> int:
+        return min(len(self.exits) - 1, MAX_FAILOVERS)
+
+
+def exit_key(name: str, proxy: str | None) -> str:
+    """出口的稳定标识: 名字 + 地址的短摘要 (改了地址就是另一个出口, 旧的冷却记录不沿用); 摘要不可逆, 不泄露地址."""
+    if proxy is None:
+        return name
+    return f"{name}-{hashlib.sha1(proxy.encode(), usedforsecurity=False).hexdigest()[:8]}"
+
+
+# ---- 健康状态 ----
+
+
+@dataclass(slots=True)
+class _Streak:
+    until: float = 0.0
+    count: int = 0
+
+
+class ExitHealth:
+    """出口 × host 的限速冷却与出口整体的不可达标记. 冷却按 ``ExitSpec.group`` 记 (同一公网 IP 合并), 不可达按 ``ExitSpec.key`` 记.
+
+    会话级: ``AppRuntime`` 持有, 热重载重建网络栈时原样传入, 冷却记录跨重建保留. 时钟可注入 (测试用).
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock
+        self._cool: dict[tuple[str, str], _Streak] = {}
+        self._down: dict[str, _Streak] = {}
+        self._specs: dict[str, ExitSpec] = {}
+        self._notes: dict[str, str] = {}
+        self._extras: dict[str, Any] = {}
+
+    def extra[T](self, name: str, factory: Callable[[], T]) -> T:
+        """挂在健康状态上的会话级附属对象 (存档门池): 同名只建一次, 随 ``ExitHealth`` 一起跨重建保留."""
+        if name not in self._extras:
+            self._extras[name] = factory()
+        return self._extras[name]
+
+    def remember(self, spec: ExitSpec) -> None:
+        self._specs[spec.key] = spec
+
+    def ready_in(self, group: str, host: str) -> float:
+        """该出口组在 host 上还要冷却多少秒; 0 = 可用."""
+        entry = self._cool.get((group, host))
+        return max(0.0, entry.until - self.clock()) if entry is not None else 0.0
+
+    def down_in(self, key: str) -> float:
+        """该出口还要标记不可达多少秒; 0 = 未标记."""
+        entry = self._down.get(key)
+        return max(0.0, entry.until - self.clock()) if entry is not None else 0.0
+
+    def available_in(self, spec: ExitSpec, host: str) -> float:
+        """出口在 host 上最早可用的等待秒数 (取冷却与不可达的较大者)."""
+        return max(self.ready_in(spec.group, host), self.down_in(spec.key))
+
+    def cool(
+        self,
+        spec: ExitSpec,
+        host: str,
+        retry_after: float | None,
+        *,
+        ladder: tuple[float, ...] = COOL_LADDER,
+        cap: float = COOL_MAX,
+    ) -> float:
+        """记一次 429: 冷却该出口组 × host. 有 ``Retry-After`` 按它, 否则按连续次数走 ``ladder``; 都封顶 ``cap``. 返回冷却秒数."""
+        self.remember(spec)
+        entry = self._cool.setdefault((spec.group, host), _Streak())
+        if retry_after is not None and retry_after > 0:
+            seconds = retry_after
+        else:
+            seconds = ladder[min(entry.count, len(ladder) - 1)]
+        seconds = min(seconds, cap)
+        entry.count += 1
+        entry.until = max(entry.until, self.clock() + seconds)
+        self._notes[spec.key] = f"429 @ {host}"
+        return seconds
+
+    def mark_down(self, spec: ExitSpec) -> float:
+        """出口连不上: 标记不可达, 连续再失败时间升档. 返回标记秒数."""
+        self.remember(spec)
+        entry = self._down.setdefault(spec.key, _Streak())
+        seconds = DOWN_LADDER[min(entry.count, len(DOWN_LADDER) - 1)]
+        entry.count += 1
+        entry.until = self.clock() + seconds
+        self._notes[spec.key] = "connect failed"
+        return seconds
+
+    def succeed(self, spec: ExitSpec, host: str) -> None:
+        """成功一次: 清掉连续计数 (进行中的冷却照常到期); 出口的不可达标记一并解除."""
+        entry = self._cool.get((spec.group, host))
+        if entry is not None:
+            entry.count = 0
+        if spec.key in self._down:
+            del self._down[spec.key]
+            self._notes.pop(spec.key, None)
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """脱敏快照 (只有出口名、host 与剩余秒数, 不含地址), 供状态接口与日志."""
+        now = self.clock()
+        rows: list[dict[str, Any]] = []
+        for key, spec in sorted(self._specs.items(), key=lambda kv: kv[1].name):
+            cooling = {
+                host: round(entry.until - now, 1)
+                for (group, host), entry in self._cool.items()
+                if group == spec.group and entry.until > now
+            }
+            rows.append(
+                {
+                    "name": spec.name,
+                    "down_s": round(self.down_in(key), 1),
+                    "cooling": cooling,
+                    "note": self._notes.get(key),
+                }
+            )
+        return rows
+
+
+# ---- 出口选择 ----
+
+_PIN: ContextVar[ExitSpec | None] = ContextVar("amane_pinned_exit", default=None)
+
+
+@contextmanager
+def pin_exit(spec: ExitSpec) -> Generator[None]:
+    """块内发出的请求固定走 ``spec``: ``WebClient`` 不再按池选择、不换出口、不记 429 冷却 (由调用方自己管, 见存档门)."""
+    token = _PIN.set(spec)
+    try:
+        yield
+    finally:
+        _PIN.reset(token)
+
+
+def pinned_exit() -> ExitSpec | None:
+    """当前上下文里 ``pin_exit`` 指定的出口 (没有就 ``None``)."""
+    return _PIN.get()
+
+
+def _is_connect_failure(error: BaseException) -> bool:
+    """出口本身连不上 (解析 / 连接 / 代理握手失败, 或连接阶段超时); 目标站点的失败不算."""
+    if not isinstance(error, CurlError):
+        return False
+    code = error.code
+    return code in _CURL_CONNECT_CODES or (code == _CURL_TIMEOUT_CODE and "connect" in str(error).lower())
+
+
+def _cooling_error(host: str, wait: float, *, down: bool) -> RequestError:
+    url = f"https://{host}/"
+    if down:
+        return RequestError(url, RequestFailure(kind=FailureKind.CURL, message="exits_down", retry_after=wait))
+    failure = RequestFailure(
+        kind=FailureKind.HTTP_STATUS,
+        status=429,
+        message="exits_cooling",
+        reason=FailureReason.RATE_LIMITED,
+        retry_after=wait,
+    )
+    return RequestError(url, failure)
+
+
+class ExitLease:
+    """一次尝试占用的出口. ``WebClient._send`` 用法: ``begin`` → ``slot`` / ``permit`` → 发请求 → ``ok`` 或 ``failed`` → ``release``."""
+
+    def __init__(self, router: ExitRouter, plan: SitePlan, spec: ExitSpec, host: str, *, pinned: bool) -> None:
+        self.router = router
+        self.plan = plan
+        self.spec = spec
+        self.host = host
+        self.pinned = pinned
+        self._released = False
+
+    @property
+    def name(self) -> str:
+        return self.spec.name
+
+    @property
+    def proxy(self) -> str | None:
+        return self.spec.proxy
+
+    def slot(self) -> AbstractAsyncContextManager[None]:
+        """并发名额: 站点 (或 站点 × 出口组) 的名额, 再加出口自己的合计上限; 等待记进排队时间."""
+        return self.router.slot(self)
+
+    async def permit(self) -> None:
+        """限速许可: ``scope=site`` 取整站的限速器, ``scope=exit`` 取本出口组的."""
+        await self.router.limiter(self).acquire()
+
+    def ok(self) -> None:
+        self.router.health.succeed(self.spec, self.host)
+        self.router.note_active(self)
+
+    def failed(
+        self,
+        *,
+        status: int | None = None,
+        error: BaseException | None = None,
+        retry_after: float | None = None,
+        owns_429: bool = False,
+    ) -> bool:
+        """记一次失败, 返回是否应换出口重发 (不占重试预算).
+
+        - 出口连不上: 标记不可达并换 (粘性也换); 指定了出口 (``pin_exit``) 的不换.
+        - 429: ``owns_429`` (调用方把 429 列进 ``fail_fast_statuses``, 自己按节奏退避) 或指定了出口时只放行; 否则冷却该出口 × host,
+          非粘性换下一个, 粘性不换 (沿用原重试路径, 下次 ``begin`` 会等冷却结束).
+        - 其余 (5xx / 404 / 403 / 解析错误) 是站点的事, 不归咎出口.
+        """
+        router = self.router
+        if error is not None and _is_connect_failure(error):
+            seconds = router.health.mark_down(self.spec)
+            router.drop_active(self)
+            logger.warning("proxy exit down", exit=self.name, host=self.host, down_s=seconds)
+            return not self.pinned
+        if status == 429 and not self.pinned and not owns_429:
+            seconds = router.health.cool(self.spec, self.host, retry_after)
+            logger.info("proxy exit cooled", exit=self.name, host=self.host, cool_s=seconds)
+            return not self.plan.sticky
+        return False
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            self.router.release(self)
+
+
+@dataclass(slots=True)
+class _ExitUse:
+    inflight: int = 0
+    last_used: float = float("-inf")
+
+
+class ExitRouter:
+    """按 host 查出口用法并分配出口. 一份热配置对应一个实例; 冷却记录在会话级的 ``ExitHealth`` 里."""
+
+    def __init__(
+        self,
+        plans: Mapping[str, SitePlan],
+        health: ExitHealth,
+        limiters: RateLimiters,
+        *,
+        network_rates: Mapping[str, float] | None = None,
+    ) -> None:
+        self._plans = dict(plans)
+        self.health = health
+        self.limiters = limiters
+        self._network_rates = dict(network_rates or {})
+        self._use: dict[str, _ExitUse] = {}
+        self._active: dict[int, str] = {}
+        self._limiters: dict[tuple[str, str], AsyncLimiter | SpacedLimiter] = {}
+        self._host_sems: dict[tuple[str, str], asyncio.Semaphore] = {}
+        self._exit_sems: dict[str, asyncio.Semaphore] = {}
+        for plan in self._plans.values():
+            for spec in plan.exits:
+                health.remember(spec)
+
+    # -- 查询 --
+
+    def plan_for(self, host: str | None) -> SitePlan | None:
+        """host 的出口用法: 先精确匹配, 再按图床域 (含子域) 由近到远匹配."""
+        if not host:
+            return None
+        found = self._plans.get(host)
+        if found is not None:
+            return found
+        labels = host.lower().split(".")
+        for i in range(len(labels) - 1):
+            plan = self._plans.get(_DOMAIN_KEY_PREFIX + ".".join(labels[i:]))
+            if plan is not None:
+                return plan
+        return None
+
+    def exit_names(self) -> list[str]:
+        """全部出现过的出口名 (去重, 保序)."""
+        names: dict[str, None] = {}
+        for plan in self._plans.values():
+            names.update(dict.fromkeys(spec.name for spec in plan.exits))
+        return list(names)
+
+    # -- 分配 --
+
+    async def begin(self, host: str | None) -> ExitLease | None:
+        """给 host 的一次尝试取出口. host 不在池里返回 ``None`` (走原路径). 全部出口冷却 / 不可达时: 最早恢复在
+        ``ALL_COOLING_WAIT_MAX`` 秒内就等 (计入排队时间), 否则抛 ``RequestError`` (429, ``exits_cooling``; 全不可达是 ``exits_down``)."""
+        plan = self.plan_for(host)
+        if plan is None or host is None:
+            return None
+        pinned = _PIN.get()
+        if pinned is not None:
+            return self._lease(plan, pinned, host, pinned=True)
+        for _ in range(3):  # 等过一次仍没有 (被别的请求抢先重新冷却) 就再等一轮, 最多三轮
+            spec, wait, down = self._choose(plan, host)
+            if spec is not None:
+                return self._lease(plan, spec, host, pinned=False)
+            if wait > ALL_COOLING_WAIT_MAX:
+                logger.warning(
+                    "proxy exits all cooling", host=host, exits=[s.name for s in plan.exits], wait_s=round(wait, 1)
+                )
+                raise _cooling_error(host, wait, down=down)
+            with queue_wait():
+                await asyncio.sleep(wait)
+        raise _cooling_error(host, 0.0, down=False)
+
+    def _choose(self, plan: SitePlan, host: str) -> tuple[ExitSpec | None, float, bool]:
+        """(选中的出口, 否则最早可用的等待秒数, 等待是否因为全部不可达)."""
+        usable = [spec for spec in plan.exits if self.health.down_in(spec.key) <= 0]
+        candidates = usable
+        if plan.sticky and usable:
+            candidates = [self._sticky_exit(plan, usable)]
+        ready = [spec for spec in candidates if self.health.ready_in(spec.group, host) <= 0]
+        if ready:
+            return min(ready, key=self._load), 0.0, False
+        considered = candidates or list(plan.exits)
+        wait = min(self.health.available_in(spec, host) for spec in considered)
+        down = not usable
+        return None, wait, down
+
+    def _load(self, spec: ExitSpec) -> tuple[int, float]:
+        use = self._use.get(spec.key)
+        return (use.inflight, use.last_used) if use is not None else (0, float("-inf"))
+
+    def _sticky_exit(self, plan: SitePlan, usable: list[ExitSpec]) -> ExitSpec:
+        """粘性: 沿用该站点上次的出口, 它不可达了才换 (取列表里第一个可用的); 换的时候记 warning."""
+        pid = id(plan)
+        active = self._active.get(pid)
+        for spec in usable:
+            if spec.key == active:
+                return spec
+        chosen = usable[0]
+        if active is not None:
+            names = {s.key: s.name for s in plan.exits}
+            logger.warning("proxy exit switched", sites=list(plan.sites), old=names.get(active), new=chosen.name)
+        self._active[pid] = chosen.key
+        return chosen
+
+    def _lease(self, plan: SitePlan, spec: ExitSpec, host: str, *, pinned: bool) -> ExitLease:
+        use = self._use.setdefault(spec.key, _ExitUse())
+        use.inflight += 1
+        use.last_used = self.health.clock()
+        return ExitLease(self, plan, spec, host, pinned=pinned)
+
+    def release(self, lease: ExitLease) -> None:
+        use = self._use.get(lease.spec.key)
+        if use is not None and use.inflight > 0:
+            use.inflight -= 1
+
+    def note_active(self, lease: ExitLease) -> None:
+        if lease.plan.sticky and not lease.pinned:
+            self._active.setdefault(id(lease.plan), lease.spec.key)
+
+    def drop_active(self, lease: ExitLease) -> None:
+        if self._active.get(id(lease.plan)) == lease.spec.key:
+            del self._active[id(lease.plan)]
+
+    # -- 限速与并发 --
+
+    def limiter(self, lease: ExitLease) -> AsyncLimiter | SpacedLimiter:
+        plan, host = lease.plan, lease.host
+        if plan.scope == "site":
+            return self.limiters.get(host)
+        key = (host, lease.spec.group)
+        found = self._limiters.get(key)
+        if found is None:
+            rate = self._network_rates.get(host, plan.rate)
+            found = self._limiters[key] = _make_limiter(rate, 0.0 if host in self._network_rates else plan.jitter)
+        return found
+
+    def slot(self, lease: ExitLease) -> AbstractAsyncContextManager[None]:
+        return self._slot(lease)
+
+    @asynccontextmanager
+    async def _slot(self, lease: ExitLease) -> AsyncGenerator[None]:
+        plan, spec, host = lease.plan, lease.spec, lease.host
+        async with AsyncExitStack() as stack:
+            if plan.scope == "site":
+                await stack.enter_async_context(self.limiters.slot(host))
+            elif plan.host_concurrency:
+                key = (host, spec.group)
+                sem = self._host_sems.get(key)
+                if sem is None:
+                    sem = self._host_sems[key] = asyncio.Semaphore(plan.host_concurrency)
+                await stack.enter_async_context(queued_semaphore(sem))
+            if spec.max_concurrency:
+                exit_sem = self._exit_sems.get(spec.key)
+                if exit_sem is None:
+                    exit_sem = self._exit_sems[spec.key] = asyncio.Semaphore(spec.max_concurrency)
+                await stack.enter_async_context(queued_semaphore(exit_sem))
+            yield
+
+    # -- 构建 --
+
+    @classmethod
+    def from_config(
+        cls,
+        hot: HotSettings,
+        site_urls: Mapping[str, list[str]],
+        asset_domains: Mapping[str, Iterable[str]],
+        health: ExitHealth,
+        limiters: RateLimiters,
+    ) -> ExitRouter | None:
+        """按设置展开各站点的出口: ``@pool`` (池里已启用且地区符合的出口, 按设置里的顺序) / ``direct`` / ``global`` / 具体名;
+        去重, 按 ``exit_region`` 过滤; 不认识的名字丢弃并记 warning (只记名字). 解析不出出口的站点不进池. 没有任何站点进池返回 ``None``."""
+        network = hot.network
+        named: dict[str, ExitSpec] = {}
+        for name, cfg in network.proxy_exits.items():
+            if not cfg.enabled:
+                continue
+            group = f"g:{cfg.egress_group}" if cfg.egress_group else exit_key(name, cfg.url)
+            named[name] = ExitSpec(
+                name=name,
+                proxy=cfg.url,
+                region=cfg.region,
+                group=group,
+                key=exit_key(name, cfg.url),
+                max_concurrency=cfg.max_concurrency,
+            )
+        direct = ExitSpec(EXIT_DIRECT, None, "unknown", EXIT_DIRECT, EXIT_DIRECT)
+        global_proxy = network.proxy
+        global_key = exit_key(EXIT_GLOBAL, global_proxy)
+        global_spec = ExitSpec(EXIT_GLOBAL, global_proxy, "unknown", global_key, global_key)
+
+        builders: dict[str, _PlanBuilder] = {}
+        for site, cfg in hot.scraping.site_config.items():
+            if not cfg.proxy_exits:
+                continue
+            specs = _expand(site, cfg.proxy_exits, named, direct, global_spec)
+            specs = [s for s in specs if _region_ok(s, cfg.exit_region)]
+            if not specs:
+                continue
+            scope: Scope = "site" if site in _ACCOUNT_SITES else cfg.rate_limit_scope
+            rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
+            keys: list[str] = []
+            for url in (*site_urls.get(site, []), cfg.base_url):
+                host = httpx.URL(url).host if url else None
+                if host:
+                    keys.append(host)
+            keys.extend(_DOMAIN_KEY_PREFIX + d.strip(".").lower() for d in asset_domains.get(site, ()))
+            for key in dict.fromkeys(keys):
+                builders.setdefault(key, _PlanBuilder()).merge(
+                    site, specs, scope, cfg.sticky_exit, rate, cfg.jitter_seconds, cfg.max_concurrency or None
+                )
+        if not builders:
+            return None
+        plans = {key: b.build() for key, b in builders.items()}
+        for key, plan in plans.items():
+            logger.info(
+                "proxy exit plan",
+                host=key,
+                sites=list(plan.sites),
+                exits=[s.name for s in plan.exits],
+                scope=plan.scope,
+                sticky=plan.sticky,
+            )
+        return cls(plans, health, limiters, network_rates=network.rate_limits)
+
+
+_ACCOUNT_SITES = frozenset({"javdb", "javlibrary"})
+"""构建时再强制一次 (设置校验已拒绝): 账号站的限速只能整站一份."""
+
+
+def _region_ok(spec: ExitSpec, region: str) -> bool:
+    if region == "any":
+        return True
+    return spec.region == ("jp" if region == "jp" else "other")
+
+
+def _expand(
+    site: str,
+    tokens: Iterable[str],
+    named: Mapping[str, ExitSpec],
+    direct: ExitSpec,
+    global_spec: ExitSpec,
+) -> list[ExitSpec]:
+    out: dict[str, ExitSpec] = {}
+    for token in tokens:
+        if token == POOL_TOKEN:
+            for spec in named.values():
+                out.setdefault(spec.key, spec)
+        elif token == EXIT_DIRECT:
+            out.setdefault(direct.key, direct)
+        elif token == EXIT_GLOBAL:
+            out.setdefault(global_spec.key, global_spec)
+        elif token in named:
+            out.setdefault(named[token].key, named[token])
+        else:
+            logger.warning("proxy exit unknown", site=site, exit=token)
+    return list(out.values())
+
+
+class _PlanBuilder:
+    """多个站点共用一个 host 时合并: 出口取并集 (保序), 有站点要整站限速就整站, 有站点要粘性就粘性."""
+
+    def __init__(self) -> None:
+        self._sites: list[str] = []
+        self._exits: dict[str, ExitSpec] = {}
+        self._scope: Scope = "exit"
+        self._sticky = False
+        self._rate: float | None = None
+        self._jitter = 0.0
+        self._conc: int | None = None
+
+    def merge(
+        self,
+        site: str,
+        specs: list[ExitSpec],
+        scope: Scope,
+        sticky: bool,
+        rate: float,
+        jitter: float,
+        concurrency: int | None,
+    ) -> None:
+        if site not in self._sites:
+            self._sites.append(site)
+        for spec in specs:
+            self._exits.setdefault(spec.key, spec)
+        if scope == "site":
+            self._scope = "site"
+        self._sticky = self._sticky or sticky
+        if self._rate is None:
+            self._rate, self._jitter, self._conc = rate, jitter, concurrency
+
+    def build(self) -> SitePlan:
+        return SitePlan(
+            sites=tuple(self._sites),
+            exits=tuple(self._exits.values()),
+            scope=self._scope,
+            sticky=self._sticky,
+            rate=self._rate if self._rate is not None else 2.0,
+            jitter=self._jitter,
+            host_concurrency=self._conc,
+        )
