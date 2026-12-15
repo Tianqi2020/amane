@@ -150,6 +150,14 @@ class TestStartup:
             assert status["root_task_ids"]
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_startup_worker_gets_max_parked(self, tmp_path: Path):
+        """(fork) 启动时建的第一个 worker 也要带工作位软让位上限 (之前漏传, 默认 0 = 不生效)."""
+        async with _restarted(tmp_path, "continue", seed=False) as (app, _client, _):
+            runtime = app.state.runtime
+            expected = runtime.config.hot.worker.effective_max_parked
+            assert expected > 0 and runtime.worker._parks.max_parked == expected
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_continue_policy_does_not_pause(self, tmp_path: Path):
         async with _restarted(tmp_path, "continue") as (app, client, _):
             assert app.state.runtime.worker.is_paused is False
