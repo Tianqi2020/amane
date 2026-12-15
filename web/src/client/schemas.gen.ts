@@ -25676,6 +25676,50 @@ export const SeriesSubscriptionResponseSchema = {
     title: 'SeriesSubscriptionResponse'
 } as const;
 
+export const SeriesWorkEditionSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        content_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Content Id'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        form: {
+            type: 'string',
+            title: 'Form'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'content_id',
+        'title',
+        'form'
+    ],
+    title: 'SeriesWorkEdition',
+    description: '作品的其它发行形态 (蓝光 / DOD / 限定套装等): 内容与基础作品相同, 只是包装或赠品不同.'
+} as const;
+
 export const SeriesWorkItemSchema = {
     properties: {
         number: {
@@ -25797,6 +25841,35 @@ export const SeriesWorkItemSchema = {
         limited: {
             type: 'boolean',
             title: 'Limited'
+        },
+        edition_of: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Edition Of'
+        },
+        edition_form: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Edition Form'
+        },
+        other_editions: {
+            items: {
+                $ref: '#/components/schemas/SeriesWorkEdition'
+            },
+            type: 'array',
+            title: 'Other Editions'
         }
     },
     type: 'object',
@@ -25815,7 +25888,10 @@ export const SeriesWorkItemSchema = {
         'status',
         'is_new',
         'in_source',
-        'limited'
+        'limited',
+        'edition_of',
+        'edition_form',
+        'other_editions'
     ],
     title: 'SeriesWorkItem'
 } as const;
