@@ -12,7 +12,8 @@ const rootDir = path.dirname(fileURLToPath(import.meta.url));
  *
  * 只影响 dev server 的转发目标; 前端代码不读任何 API 地址, 一律走相对路径.
  */
-const API_TARGET = `http://localhost:${process.env.AMANE_PORT || "8000"}`;
+// (fork) 代理目标写 127.0.0.1: host 只监听 IPv4 回环, 后端也在 IPv4 上, 避免 localhost 解析成 ::1 时连不上.
+const API_TARGET = `http://127.0.0.1:${process.env.AMANE_PORT || "8000"}`;
 
 /**
  * 运行期兼容下限, 面向版本落后于构建默认目标的内核 (壳的 WebView 由设备提供, 版本不受本仓库控制).
@@ -85,7 +86,7 @@ export default defineConfig({
     },
   },
   server: {
-    // 只监听 IPv4 回环: vite 默认的 "localhost" 在 Windows + 新版 Node 上可能只绑 ::1, 用 http://127.0.0.1:5173 打不开 (12-15 用户遇到).
+    // (fork) 只监听 IPv4 回环: vite 默认的 "localhost" 在 Windows + 新版 Node 上可能只绑 ::1, 用 http://127.0.0.1:5173 打不开 (12-15 用户遇到).
     // 写 127.0.0.1 后 localhost 也能打开 (浏览器对 localhost 会回落到 127.0.0.1), 仍不对局域网开放.
     host: "127.0.0.1",
     // 代理目标跟随后端端口 (与 Justfile 的 `port` 同源). 前端代码一律用相对路径,

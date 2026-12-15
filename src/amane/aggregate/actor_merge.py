@@ -61,9 +61,34 @@ NON_ACTOR_VOTER_SITES = frozenset({"local_nfo"})
 """官方有名单时, 补入非官方站独有的人不计这些来源的票: 旧 NFO 多半是 MDCx 从 javbus、javdb 抄来的, 不是独立来源."""
 
 
-def has_official_list(lists: Mapping[str, Sequence[str]]) -> bool:
-    """各站名单 (站键 -> 名字) 里有没有官方来源 (``OFFICIAL_ACTOR_SITES``) 给了非空名单."""
-    return any(names and key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES for key, names in lists.items())
+def live_official_lists(snapshots: Mapping[str, Mapping[str, object]]) -> dict[str, list[str]]:
+    """各站快照 (站键 -> 快照) 里官方来源 (``OFFICIAL_ACTOR_SITES``) 给出的非空演员名单, 与主合并同一口径只取「活」的快照:
+    身份未定 (``held``) / 降级 (``demoted``) / 被排除的、过期的 (``_stale``) 不算 (与 ``_live_web_actor_names`` 一致)."""
+    out: dict[str, list[str]] = {}
+    for key, snapshot in snapshots.items():
+        if (
+            key.split(":", 1)[0] not in OFFICIAL_ACTOR_SITES
+            or not isinstance(snapshot, Mapping)
+            or "_stale" in snapshot
+        ):
+            continue
+        identity = snapshot.get("_identity")
+        if isinstance(identity, Mapping) and identity.get("state") != "released":
+            continue
+        actors = snapshot.get("actors")
+        if isinstance(actors, list):
+            names = _snapshot_actor_names(actors)
+            if names:
+                out[key] = names
+    return out
+
+
+def has_official_list(
+    official_lists: Mapping[str, Sequence[str]], online_names: Sequence[str], same: Callable[[str, str], bool]
+) -> bool:
+    """有官方来源给了「有资格」的名单: ``official_lists`` 是活的官方名单 (``live_official_lists``), 且与 ``online_names`` (合并后的网上名单)
+    至少一人相同 (``same`` 与主合并的 ``eligible`` 同一个比对: 零交集的官方快照当误配, 不算有官方名单)."""
+    return any(names and any(same(n, o) for n in names for o in online_names) for names in official_lists.values())
 
 
 @dataclass(frozen=True)

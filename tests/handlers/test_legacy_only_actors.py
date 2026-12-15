@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -737,3 +737,64 @@ async def test_without_an_official_list_the_name_goes_to_review_instead_of_being
     assert not backed.unsupported
     none = await screen_legacy_actors(["甲", "乙"], [], {}, _ctx())
     assert none.no_site_list and none.kept == ["甲", "乙"]
+
+
+# --- 「有官方名单」与主合并同一口径: 活的快照、与合并名单有交集 ---
+
+
+def _snap(*names: str, identity: str | None = None, stale: bool = False) -> dict[str, object]:
+    snap: dict[str, object] = {"actors": [{"name": n} for n in names]}
+    if identity is not None:
+        snap["_identity"] = {"state": identity}
+    if stale:
+        snap["_stale"] = {"reason": "x"}
+    return snap
+
+
+def _lists_of(raw: dict[str, dict[str, object]]) -> dict[str, list[str]]:
+    return {k: [str(a["name"]) for a in cast("list[dict[str, object]]", v["actors"])] for k, v in raw.items()}
+
+
+def test_live_official_lists_skip_held_demoted_stale_and_non_official() -> None:
+    from amane.aggregate.actor_merge import live_official_lists
+
+    raw = {
+        "dmm": _snap("甲"),
+        "r18dev": _snap("甲", identity="released"),
+        "official": _snap("甲", identity="held"),
+        "mgstage": _snap("甲", identity="demoted"),
+        "prestige": _snap("甲", stale=True),
+        "javbus": _snap("甲"),
+        "aurora": _snap(),
+    }
+    assert sorted(live_official_lists(raw)) == ["dmm", "r18dev"]
+
+
+@pytest.mark.asyncio
+async def test_held_official_snapshot_does_not_count_as_an_official_list() -> None:
+    from amane.aggregate.actor_merge import live_official_lists
+
+    raw = {"dmm": _snap("甲", "乙", identity="held"), "javbus": _snap("甲")}
+    lists = _lists_of(raw)
+    screen = await screen_legacy_actors(["甲", "乙"], ["甲"], lists, _ctx(), official_lists=live_official_lists(raw))
+    assert screen.pending and not screen.dropped and screen.kept == ["甲", "乙"]
+
+
+@pytest.mark.asyncio
+async def test_official_snapshot_without_overlap_does_not_count_as_an_official_list() -> None:
+    from amane.aggregate.actor_merge import live_official_lists
+
+    raw = {"dmm": _snap("另一部的人"), "javbus": _snap("甲")}
+    lists = _lists_of(raw)
+    screen = await screen_legacy_actors(["甲", "乙"], ["甲"], lists, _ctx(), official_lists=live_official_lists(raw))
+    assert screen.pending and not screen.dropped
+
+
+@pytest.mark.asyncio
+async def test_live_overlapping_official_snapshot_drops() -> None:
+    from amane.aggregate.actor_merge import live_official_lists
+
+    raw = {"dmm": _snap("甲", identity="released"), "javbus": _snap("甲")}
+    lists = _lists_of(raw)
+    screen = await screen_legacy_actors(["甲", "乙"], ["甲"], lists, _ctx(), official_lists=live_official_lists(raw))
+    assert screen.dropped and screen.kept == ["甲"]

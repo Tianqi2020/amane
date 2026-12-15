@@ -77,9 +77,7 @@ function FacetDetailPage() {
   // (PosterGrid 自带骨架), 空状态须等两侧都加载完, 否则冷加载会先闪一行「空」再被内容替换.
   const isUserTag = kind === "user_tag";
   const { data: actorData, isLoading: actorLoading } = useQuery({
-    ...listActorsOptions({
-      query: { limit: ACTOR_PREVIEW, user_tag_ids: [id], include_filmless: true },
-    }),
+    ...listActorsOptions({ query: { limit: ACTOR_PREVIEW, user_tag_ids: [id] } }),
     enabled: isUserTag && validId,
   });
   const actorItems = actorData?.items ?? [];
@@ -165,6 +163,7 @@ function FacetDetailPage() {
             {actorTotal > actorItems.length && (
               <Link
                 to="/actors"
+                // (fork) 演员列表页默认隐藏零作品演员; 从标签进入时带上, 让数量与预览一致
                 search={{ user_tag_id: [id], gender: [], include_filmless: true }}
                 style={{ textDecoration: "none" }}
               >

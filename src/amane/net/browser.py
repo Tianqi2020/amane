@@ -80,6 +80,8 @@ _CLEARANCE_BREAKER_LIMIT = 3
 _CLEARANCE_BREAKER_COOLDOWN_S = 600.0
 # 这些状态码说明 clearance 失效 (被拦); 其余非 200 (404 等) 与挑战无关, 只是这个 URL 不能直连取到, 不作废.
 _CLEARANCE_INVALID_STATUSES = frozenset({403, 503})
+# (fork) 带 cookie 的直连 POST (JavLibrary 状态同步): 只有 503 算 clearance 失效, 403 / 401 交回调用方.
+_POST_CLEARANCE_INVALID_STATUS = 503
 # 直连复用遇 429: 无 Retry-After 时等这么久 (秒), 最长不超过上限; 之后经限速器重试一次.
 _CLEARANCE_429_DEFAULT_WAIT_S = 5.0
 _CLEARANCE_429_MAX_WAIT_S = 30.0
@@ -213,6 +215,7 @@ async def _curl_clearance_fetch(
         return resp.status_code, resp.text, resp.headers.get("Retry-After")
 
 
+# (fork) JavLibrary 状态同步: 带登录 cookie 的 POST 复用 solver 的 clearance 直连发送 (solver 不转发 cookie).
 async def _curl_clearance_post(
     url: str,
     user_agent: str,
@@ -310,7 +313,7 @@ class BrowserClient(Protocol):
         cookies: Mapping[str, str] | None = None,
         timeout: float | None = None,
         proxy: str | None = None,
-        scope: str | None = None,
+        scope: str | None = None,  # (fork) JavLibrary 状态同步: 直连 POST 复用 clearance 的站点范围
     ) -> FormPostResult: ...
 
 
@@ -448,7 +451,7 @@ class BrowserPool:
         cookies: Mapping[str, str] | None = None,
         timeout: float | None = None,
         proxy: str | None = None,
-        scope: str | None = None,
+        scope: str | None = None,  # (fork) JavLibrary 状态同步: 直连 POST 复用 clearance 的站点范围
     ) -> FormPostResult:
         """经 solver 提交表单 (站点前有 Cloudflare 时直连 POST 会 403); 只有 solver 支持 POST, 本地浏览器后端不提供.
 
@@ -471,7 +474,7 @@ class BrowserPool:
             cookies=cookies,
             timeout=timeout if timeout is not None else self._timeout_ms,
             proxy=proxy,
-            scope=scope,
+            scope=scope,  # (fork) JavLibrary 状态同步
         )
 
     def _ordered(self, chain: tuple[BrowserBackendName, ...], scope: str) -> tuple[BrowserBackendName, ...]:
@@ -900,13 +903,14 @@ class SolverBackend:
             Awaitable[tuple[int, str] | tuple[int, str, str | None]],
         ]
         | None = None,
-        clearance_poster: Callable[..., Awaitable[tuple[int, str]]] | None = None,
+        clearance_poster: Callable[..., Awaitable[tuple[int, str]]]
+        | None = None,  # (fork) 直连 POST 的发送函数 (测试替身)
         acquire: Callable[[str], Awaitable[None]] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._monotonic = monotonic
-        self._clearance_poster = clearance_poster or _curl_clearance_post
+        self._clearance_poster = clearance_poster or _curl_clearance_post  # (fork) JavLibrary 状态同步
         self._acquire = acquire
         self._sleep = sleep
         self._reuse_clearance = reuse_clearance
@@ -1021,7 +1025,7 @@ class SolverBackend:
         cookies: Mapping[str, str] | None = None,
         timeout: float | None = None,
         proxy: str | None = None,
-        scope: str | None = None,
+        scope: str | None = None,  # (fork) JavLibrary 状态同步: 直连 POST 复用 clearance 的站点范围
     ) -> FormPostResult:
         """表单 (``application/x-www-form-urlencoded``) 发往站点, 返回站点自己的状态与正文 (含 4xx / 5xx, 由调用方按业务判定).
 
@@ -1083,10 +1087,11 @@ class SolverBackend:
                     url, clearance.user_agent, merged, impersonate, proxy or self._reuse_proxy, timeout_s, body, headers
                 )
             except Exception as exc:
+                # 请求带着登录 cookie: 异常文字可能含请求细节, 日志只记异常类型名.
                 self._drop_clearance(
                     scope,
                     clearance,
-                    f"{type(exc).__name__}: {exc}",
+                    type(exc).__name__,
                     expected=isinstance(exc, CurlError | OSError | TimeoutError),
                 )
                 raise RequestError(
@@ -1094,7 +1099,9 @@ class SolverBackend:
                     RequestFailure(kind=FailureKind.UNEXPECTED, message=f"direct POST failed: {type(exc).__name__}"),
                 ) from None
             block = classify_block(text) if text else None
-            if status in _CLEARANCE_INVALID_STATUSES or block in _FAILOVER_BLOCKS:
+            # 写请求只把挑战页 / 503 当 clearance 失效; 401 / 403 (没登录、被站点拒绝) 是站点对这次写的答复, 交回调用方
+            # (网关的 WRITE_REJECTED 分支), 不作废 clearance、不计入熔断.
+            if status == _POST_CLEARANCE_INVALID_STATUS or block in _FAILOVER_BLOCKS:
                 self._drop_clearance(scope, clearance, f"POST status {status}" + (f", {block}" if block else ""))
                 continue
             clearance.reused = True
