@@ -829,6 +829,10 @@ export type ActorScrapeResult = {
      * Outcomes
      */
     outcomes?: Array<SiteOutcomeRecord>;
+    /**
+     * Skipped
+     */
+    skipped?: string | null;
 };
 
 /**

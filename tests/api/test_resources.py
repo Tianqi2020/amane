@@ -110,9 +110,8 @@ class TestProxyImage:
         mock_store = AsyncMock()
         mock_store.resolve = AsyncMock(return_value=None)
 
-        async def acquire(url: str, *args, **kwargs):
+        async def acquire(url: str, *args: object, **kwargs: object) -> None:
             seen.add(url)
-            return None
 
         mock_store.acquire = AsyncMock(side_effect=acquire)
         mock_store.is_upstream_placeholder = MagicMock(side_effect=lambda url: url in seen)

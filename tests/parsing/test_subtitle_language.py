@@ -237,7 +237,6 @@ def test_few_bad_utf8_bytes_do_not_fall_back_to_other_encodings() -> None:
     assert judge_subtitle_bytes(bytes(many)).encoding != "utf-8"
 
 
-
 def test_stray_nul_bytes_are_dropped_before_decoding() -> None:
     """末尾补零等零星 NUL 不让整份字幕变成「读不出」(Q200: MEYD-444.chs.srt 末字节是 0x00)."""
     clean = srt(SIMPLIFIED * 40).encode("utf-8")
@@ -268,6 +267,7 @@ def test_damaged_utf8_is_judged_by_remaining_text() -> None:
         garbled[index] = 0xFF
     assert UTF8_BAD_RATIO_DAMAGED < 0.3
     assert judge_subtitle_bytes(bytes(garbled)).encoding != UTF8_DAMAGED
+
 
 JA_DIALOGUE = [
     "個室に入ると没落した貴族の個人撮影会が始まった。",
