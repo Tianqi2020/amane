@@ -11,6 +11,7 @@ import { DiscardMovieNfoCard } from "@/components/metadata/discard-movie-nfo-car
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
+import { SettingsActionLinks } from "./settings-action-links";
 import { OTHER_PAGE_ID, type ResolvedGroup, type ResolvedPage } from "./resolve";
 
 /** 挂在某个 section 第一块上方的专属卡片. */
@@ -113,6 +114,8 @@ export function SettingsPageBody({
       <Text fw={600} size="lg">
         {label.page(page)}
       </Text>
+      {/* (fork) 「去执行」直达 */}
+      <SettingsActionLinks pageId={page.id} />
       {page.id === OTHER_PAGE_ID && (
         <Text size="sm" c="dimmed">
           {label.otherNote}
