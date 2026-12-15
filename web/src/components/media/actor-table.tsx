@@ -4,6 +4,7 @@ import {
   Button,
   Checkbox,
   Group,
+  type MantineBreakpoint,
   Menu,
   Modal,
   MultiSelect,
@@ -13,7 +14,7 @@ import {
   Table,
   Text,
   TextInput,
-  type MantineBreakpoint,
+  Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
@@ -226,15 +227,11 @@ const ActorTableRow = memo(function ActorTableRow({
             {actor.name}
           </Text>
           {actor.overview_translation_status === "failed" && (
-            <Badge
-              size="xs"
-              color="red"
-              variant="light"
-              ml={6}
-              title={t("browse.overviewTranslation.failedTitle")}
-            >
-              {t("browse.overviewTranslation.failedShort")}
-            </Badge>
+            <Tooltip label={t("browse.overviewTranslation.failedTitle")}>
+              <Badge size="xs" color="red" variant="light" ml={6}>
+                {t("browse.overviewTranslation.failedShort")}
+              </Badge>
+            </Tooltip>
           )}
         </Link>
       </Table.Td>
