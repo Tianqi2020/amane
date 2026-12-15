@@ -365,11 +365,9 @@ async def test_pipeline_union_leaves_out_the_male_and_the_second_spelling(
 
 @pytest.mark.asyncio
 async def test_pipeline_union_with_a_name_nobody_wrote_waits_for_review(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """与兜底规则同一语义: 并进来的旧 NFO 独有演员没过「写过」筛选, 名单沿用旧 NFO、转待审, 不是并集
-    (选用 ``PENDING`` 策略; 默认策略 2026-12-15 起是 ``DROP``, 去掉的路径见同文件其余用例)."""
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
+    """与兜底规则同一语义: 并进来的旧 NFO 独有演员没过「写过」筛选, 名单沿用旧 NFO、转待审, 不是并集."""
     media_id = await _media(repo, tmp_path, ["丙", "无人写"])
     handler = _handler(repo, resource_store, _Crawler(["甲", "乙"]), FakeAdjudicator(Choice.UNION))
     await handler.handle(_payload(media_id))
@@ -662,18 +660,10 @@ SCENARIOS = {
 @pytest.mark.parametrize("path", ["scrape", "retry"])
 @pytest.mark.parametrize("scenario", list(SCENARIOS))
 async def test_scrape_and_review_retry_reach_the_same_actor_conclusion_and_evidence(
-    repo: Repository,
-    resource_store: ResourceStore,
-    tmp_path: Path,
-    scenario: str,
-    path: str,
-    monkeypatch: pytest.MonkeyPatch,
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, scenario: str, path: str
 ) -> None:
-    """同一个输入走刮削 (大模型判并集) 与走审核页重试 (先没判、再重试), 名单、判定行状态、证据、疑似共演记录都一样
-    (场景的期望是 ``PENDING`` 策略下的结果, 重试路径要先留下待审行; 默认策略 2026-12-15 起是 ``DROP``)."""
+    """同一个输入走刮削 (大模型判并集) 与走审核页重试 (先没判、再重试), 名单、判定行状态、证据、疑似共演记录都一样."""
     from amane.handlers.review_retry import ReviewRetryService, _Sink
-
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
 
     case = SCENARIOS[scenario]
     await _provider_pair(repo, *case["ids"])
