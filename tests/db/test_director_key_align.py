@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 import pytest
+import structlog
+import structlog.testing
 from sqlmodel import select
 
 from amane.db.models import (
@@ -124,7 +126,9 @@ async def test_alias_rule_on_target_keeps_original_spelling(repo: Repository) ->
         assert meta2.directors == ["雅 MIYABY"]
 
 
-async def test_alignment_is_logged(repo: Repository, capsys: pytest.CaptureFixture[str]) -> None:
+async def test_alignment_is_logged(repo: Repository) -> None:
+    # capture_logs 不依赖全局 structlog 输出配置 (别的测试会改它, 用 capsys 在 xdist 下偶发抓不到).
     await _seed(repo, {"雅 MIYABY": 1})
-    await repo.upsert_metadata("KEY-4", directors=["雅MIYABY"])
-    assert "director aligned to existing entity by name key" in capsys.readouterr().out
+    with structlog.testing.capture_logs() as logs:
+        await repo.upsert_metadata("KEY-4", directors=["雅MIYABY"])
+    assert any(e.get("event") == "director aligned to existing entity by name key" for e in logs)
