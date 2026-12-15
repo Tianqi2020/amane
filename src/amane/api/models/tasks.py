@@ -167,6 +167,8 @@ class TaskListItem(BaseModel):
     """失败的后裔数 (含多层); 计算范围同 pending_descendants. 大于 0 且没有一并清除时「清除」会跳过该任务."""
     translation_failed: bool = False
     """刮削任务: 翻译服务出错、有字段仍是原文 (详情的结果里列出字段与原因)."""
+    rescue_failed: bool = False  # (fork)
+    """刮削任务: 兜底来源请求失败的 (``rescue_failures`` 里还有这个任务记的、未解决的行); 详情的结果里列出站与原因."""
     translation_failed_descendants: int = 0
     """翻译失败的后裔刮削任务数 (含多层); 计算范围同 pending_descendants."""
     retried_by: int | None = None  # (fork)

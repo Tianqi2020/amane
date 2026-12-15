@@ -1,0 +1,190 @@
+"""兜底站请求失败的数据访问 (fork 自有; 业务见 ``amane.handlers.rescue_failures``, 台账 Q214)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+from sqlalchemy import update
+from sqlmodel import col, select
+
+from ..rescue_failure_models import RescueFailure, RescueSiteHealth
+from .base import RepositoryMixinBase
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Sequence
+
+FAILED_STATUSES = frozenset({"failed", "timeout"})
+"""``RescueSiteReport.status`` 里算「站点没答复」的取值."""
+ANSWERED_STATUSES = frozenset({"accepted", "unused", "discarded", "not_found"})
+"""站点对这部片给了答复 (取到数据 / 没通过核对 / 查无此片): 解决该片该站的失败记录."""
+NO_REQUEST_REASONS = frozenset({"cooldown", "queue_timeout"})
+"""失败状态但其实没发请求 (存档站冷却 / 在共享门前排队超时): 记失败 (这部片这个站没取到), 不计入站点健康."""
+FILLED_SKIP_REASON = "nothing_to_fill"
+"""``skipped`` 的这个原因 = 允许字段都已有值, 没必要请求: 此前的失败行不再有意义, 算已解决."""
+
+
+@dataclass(frozen=True, slots=True)
+class RescueOutcome:
+    """一部片里一个兜底站这次的结果 (取自任务结果的 ``rescue_report``)."""
+
+    site: str
+    status: str
+    reason: str | None = None
+    wanted: tuple[str, ...] = ()
+    costar_only: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RescueRecordResult:
+    recovered_sites: tuple[str, ...] = ()
+    """这次从故障状态恢复的站 (连续失败达阈值后首次有答复)."""
+    faulty_sites: tuple[str, ...] = ()
+    """这次新判为故障的站."""
+
+
+class RescueFailuresRepoMixin(RepositoryMixinBase):
+    async def record_rescue_outcomes(
+        self,
+        metadata_id: int,
+        task_id: int | None,
+        outcomes: Sequence[RescueOutcome],
+        *,
+        fault_threshold: int,
+        now: datetime | None = None,
+    ) -> RescueRecordResult:
+        """写一部片这次刮削里各兜底站的结果: 失败的记 / 刷新失败行, 有答复的解决失败行, 并按站更新连续失败数与故障 / 恢复状态."""
+        stamp = now or datetime.now(UTC)
+        recovered: list[str] = []
+        faulty: list[str] = []
+        async with self._write_session() as session:
+            for item in outcomes:
+                failed = item.status in FAILED_STATUSES
+                if item.status == "skipped" and item.reason == FILLED_SKIP_REASON:
+                    # 字段已经齐了 (没请求): 此前的失败行解决掉, 不动站点健康 (没有答复也没有失败)
+                    stale = (
+                        await session.exec(
+                            select(RescueFailure).where(
+                                RescueFailure.metadata_id == metadata_id,
+                                RescueFailure.site == item.site,
+                                col(RescueFailure.resolved_at).is_(None),
+                            )
+                        )
+                    ).first()
+                    if stale is not None:
+                        stale.resolved_at, stale.resolved_by = stamp, "filled"
+                        session.add(stale)
+                    continue
+                if not failed and item.status not in ANSWERED_STATUSES:
+                    continue
+                row = (
+                    await session.exec(
+                        select(RescueFailure).where(
+                            RescueFailure.metadata_id == metadata_id, RescueFailure.site == item.site
+                        )
+                    )
+                ).first()
+                health = await session.get(RescueSiteHealth, item.site)
+                if failed:
+                    if row is None:
+                        session.add(
+                            RescueFailure(
+                                metadata_id=metadata_id,
+                                site=item.site,
+                                status=item.status,
+                                reason=item.reason,
+                                wanted=list(item.wanted),
+                                costar_only=item.costar_only,
+                                task_id=task_id,
+                                first_failed_at=stamp,
+                                last_failed_at=stamp,
+                            )
+                        )
+                    else:
+                        if row.resolved_at is not None:
+                            row.resolved_at, row.resolved_by = None, ""
+                            row.first_failed_at, row.retries, row.last_retry_at = stamp, 0, None
+                        row.status, row.reason, row.task_id, row.last_failed_at = (
+                            item.status,
+                            item.reason,
+                            task_id,
+                            stamp,
+                        )
+                        row.wanted, row.costar_only, row.source = list(item.wanted), item.costar_only, "scrape"
+                        session.add(row)
+                    if item.reason in NO_REQUEST_REASONS:
+                        continue
+                    health = health or RescueSiteHealth(site=item.site)
+                    health.consecutive_failures += 1
+                    health.last_failure_at = stamp
+                    if health.faulty_since is None and health.consecutive_failures >= fault_threshold:
+                        health.faulty_since = stamp
+                        faulty.append(item.site)
+                    session.add(health)
+                    continue
+                if row is not None and row.resolved_at is None:
+                    row.resolved_at = stamp
+                    row.resolved_by = "not_found" if item.status == "not_found" else "answered"
+                    session.add(row)
+                health = health or RescueSiteHealth(site=item.site)
+                if health.faulty_since is not None:
+                    health.faulty_since = None
+                    health.last_recovered_at = stamp
+                    recovered.append(item.site)
+                health.consecutive_failures = 0
+                health.last_success_at = stamp
+                session.add(health)
+            await session.commit()
+        return RescueRecordResult(
+            recovered_sites=tuple(dict.fromkeys(recovered)), faulty_sites=tuple(dict.fromkeys(faulty))
+        )
+
+    async def unresolved_rescue_failures(
+        self, site: str | None = None, *, metadata_ids: Collection[int] | None = None
+    ) -> list[RescueFailure]:
+        stmt = select(RescueFailure).where(col(RescueFailure.resolved_at).is_(None))
+        if site is not None:
+            stmt = stmt.where(RescueFailure.site == site)
+        if metadata_ids is not None:
+            stmt = stmt.where(col(RescueFailure.metadata_id).in_(list(metadata_ids)))
+        async with self._session() as session:
+            return list((await session.exec(stmt.order_by(col(RescueFailure.last_failed_at)))).all())
+
+    async def rescue_failed_task_ids(self, task_ids: Collection[int]) -> set[int]:
+        """``task_ids`` 里记过未解决的兜底失败行的任务 id (任务列表的「兜底站失败」徽标)."""
+        ids = list(dict.fromkeys(task_ids))
+        if not ids:
+            return set()
+        out: set[int] = set()
+        async with self._session() as session:
+            for start in range(0, len(ids), 500):
+                rows = await session.exec(
+                    select(RescueFailure.task_id).where(
+                        col(RescueFailure.task_id).in_(ids[start : start + 500]),
+                        col(RescueFailure.resolved_at).is_(None),
+                    )
+                )
+                out.update(tid for tid in rows.all() if tid is not None)
+        return out
+
+    async def rescue_failure_count_for_task(self, task_id: int) -> int:
+        async with self._session() as session:
+            rows = await session.exec(select(RescueFailure.id).where(RescueFailure.task_id == task_id))
+            return len(rows.all())
+
+    async def mark_rescue_retried(self, failure_ids: Collection[int], *, now: datetime | None = None) -> None:
+        if not failure_ids:
+            return
+        stamp = now or datetime.now(UTC)
+        async with self._write_session() as session:
+            await session.exec(  # type: ignore[call-overload]
+                update(RescueFailure)
+                .where(col(RescueFailure.id).in_(list(failure_ids)))
+                .values(retries=RescueFailure.retries + 1, last_retry_at=stamp)
+            )
+            await session.commit()
+
+    async def rescue_site_health(self) -> list[RescueSiteHealth]:
+        async with self._session() as session:
+            return list((await session.exec(select(RescueSiteHealth).order_by(col(RescueSiteHealth.site)))).all())

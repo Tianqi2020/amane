@@ -293,7 +293,11 @@ class NfoFieldRejudger:
         )
         if settled is None or hook.wrote is None:
             return ApplyResult(applied=False)
-        return ApplyResult(applied=True, log_ids=[])
+        # 日志与审核行同一写事务落库; 这里按 (类别, 任务, 行) 取回它的编号, 让任务结果里的撤销 / 日志链接带上 NFO 的改动.
+        logs, _ = await ctx.repo.list_rejudge_log(
+            kind=self.kind.value, task_id=ctx.task_id, row_id=verdict.row_id, include_undone=False, limit=1
+        )
+        return ApplyResult(applied=True, log_ids=[log.id for log in logs if log.id is not None])
 
 
 class _SettleHook:

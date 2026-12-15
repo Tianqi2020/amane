@@ -400,6 +400,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     else:
         logger.info("durations rechecked", changed=duration_summary.changed)
 
+    post_batch_dedup = PostBatchDedup(repo, lambda: config.hot)  # (fork)
     worker = AsyncWorker(
         repo=repo,
         handlers=handlers,
@@ -411,9 +412,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         log_dir=cold.log_dir,
         get_hot=lambda: config.hot,
         max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
-        on_groups_settled=PostBatchDedup(
-            repo, lambda: config.hot
-        ).on_groups,  # (fork) 批量刮削后自动查重 (启动时的 worker 也要挂)
+        on_groups_settled=post_batch_dedup.on_groups,  # (fork) 批量刮削后自动查重 (启动时的 worker 也要挂)
     )
     repo.set_group_notifier(worker.notify_groups)
     resume_pending = False
@@ -436,6 +435,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 resume_pending = True
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     worker.start()
+    await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).
     try:
         await sweep_unscraped_actors(repo, hot)

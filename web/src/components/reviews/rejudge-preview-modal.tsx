@@ -127,6 +127,11 @@ export function RejudgePreviewModal({
                 },
               )}
             </Accordion>
+            {kind === "unresolved" && (
+              <Text size="sm" c="dimmed">
+                {t("rejudge.combinedNote")}
+              </Text>
+            )}
             {reducesBlockers && (
               <Text size="sm" c="dimmed">
                 {t("rejudge.reducesBlockers")}

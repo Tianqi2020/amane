@@ -91,7 +91,6 @@ async def test_rescrape_refused_while_login_circuit_open(client: HttpxClient, ap
 @pytest.mark.asyncio(loop_scope="function")
 async def test_rescrape_refused_during_suspension_but_not_after_it_expires(client: HttpxClient, app: FastAPI) -> None:
     """账号停用到期前拒绝 (409); 到期后不再拒绝 (由探测请求决定恢复), 补抓照常入队."""
-    import asyncio
     import time
 
     runtime = app.state.runtime
@@ -109,10 +108,13 @@ async def test_rescrape_refused_during_suspension_but_not_after_it_expires(clien
         },
     )
     await _insert(app, "FAIL-002", {"javdb": _stale("account_suspended")})
-    runtime.sessions.suspend("javdb", time.time() + 0.5)
+    # 可推进的假时钟 (台账 Q215): 不靠真实时间, 慢机器上也不会在第一次请求前就到期
+    now = [time.time()]
+    runtime.sessions.wall_clock = lambda: now[0]
+    runtime.sessions.suspend("javdb", now[0] + 60)
     resp = await client.post("lineage/site-gaps/rescrape", json={"site": "javdb"})
     assert resp.status_code == 409
-    await asyncio.sleep(0.7)
+    now[0] += 61
     assert runtime.sessions.suspension("javdb") is None  # 到期
     resp = await client.post("lineage/site-gaps/rescrape", json={"site": "javdb"})
     assert resp.status_code == 202, resp.text

@@ -185,7 +185,13 @@ class TestEngine:
             "local_nfo": MockCrawler(_film(actors=[A, B, C])),
             AVB: MockCrawler(_film(actors=_f(A, B, C))),
         }
-        result = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, "local_nfo"]), rescue_sites=[AVB, SGW])
+        result = await aggregate(
+            SearchQuery(NUMBER),
+            crawlers,
+            _priority([DMM, "local_nfo"]),
+            rescue_sites=[AVB, SGW],
+            costar_narrow=False,  # 这里验的是计票口径, 不是触发 (官方名单齐全时收窄后不触发, 见 test_costar_gate)
+        )
         # 旧 NFO 列了 C 不算一个独立来源: 名单只有 dmm 一组撑着, 请 avbase 核实, avbase 一组列了 C -> 单源待审.
         assert _names(result) == [A, B]
         assert _costars(result) == {C: ("pending", "single_source")}
@@ -598,10 +604,10 @@ class TestSiteGroupsAcrossActorAndFilmSources:
 
             return check
 
-        same_wiki = await _run(crawlers, [SGW], check_costar_identity=by("sougouwiki"))
+        same_wiki = await _run(crawlers, [SGW], check_costar_identity=by("sougouwiki"), costar_narrow=False)
         assert _names(same_wiki) == [A, B]
         assert _costars(same_wiki) == {C: ("pending", "single_source")}
-        other_site = await _run(crawlers, [SGW], check_costar_identity=by("avbase"))
+        other_site = await _run(crawlers, [SGW], check_costar_identity=by("avbase"), costar_narrow=False)
         assert _names(other_site) == [A, B, C]
         assert _costars(other_site) == {C: ("adopted", "identity_confirmed")}
 

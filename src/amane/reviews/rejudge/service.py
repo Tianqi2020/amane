@@ -133,6 +133,8 @@ class RejudgeRunResult:
     """真写库的各结果计数."""
     skipped_changed: int = 0
     """判定到落库之间行已被改动而跳过的条数."""
+    skipped_groups: list[str] = field(default_factory=list)
+    """组合重审里因现判与预估不同 (含前面几组写库带来的变化) 而整组跳过的子类别 (``group_of`` 的值); 需要重新预估再做."""
     log_ids: list[int] = field(default_factory=list)
     follow_up_task_ids: list[int] = field(default_factory=list)
     rescrape_metadata_ids: list[int] = field(default_factory=list)
@@ -194,6 +196,7 @@ async def run(
             if "" in ids_by_group:  # 普通类别只有一组
                 raise ValueError("预估已过期")
             result.skipped_changed += len(group_ids)  # 现判与预估不同: 整组跳过, 重新预估后再做
+            result.skipped_groups.append(key)
             done += len(group_ids)
             logger.info("review rejudge group changed, skipped", group=key, rows=len(group_ids))
             continue

@@ -16,6 +16,7 @@ from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.sites.gloryquest import GloryQuestCrawler, page_number
 from amane.enums import ActorGender
+from amane.net.errors import FailureReason, SourceError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "gloryquest"
 URL = "https://www.gloryquest.tv/item.php?id=GVH-801"
@@ -58,11 +59,13 @@ async def test_hit_parses_all_fields() -> None:
 
 
 @pytest.mark.asyncio
-async def test_empty_page_returns_none() -> None:
-    """不存在的番号回 200, 标题 / 品番 / 简介全空, 封面退化成 ``/package/800/.jpg``."""
+async def test_empty_page_is_not_found() -> None:
+    """不存在的番号回 200, 标题 / 品番 / 简介全空, 封面退化成 ``/package/800/.jpg``: 判成「站里没有这部片」(Q216)."""
     crawler, _ = _crawler("missing.html")
 
-    assert await crawler.fetch(SearchQuery(number="GVH-99999")) is None
+    with pytest.raises(SourceError) as caught:
+        await crawler.fetch(SearchQuery(number="GVH-99999"))
+    assert caught.value.reason is FailureReason.NOT_FOUND
 
 
 @pytest.mark.asyncio
@@ -114,4 +117,19 @@ async def test_page_without_number_cell_is_rejected() -> None:
     crawler, web = _crawler("gvh-801.html")
     web.get_text.return_value = web.get_text.return_value.replace("GVH-801", "")
 
+    assert await crawler.fetch(SearchQuery(number="GVH-801")) is None
+
+
+@pytest.mark.asyncio
+async def test_unrecognised_page_without_empty_template_marks_is_a_failure_not_a_miss() -> None:
+    """只有空模板的正面特征 (品番行在且值空、封面是 /package/800/.jpg) 才判「站里没有」; 其它没标题的页面 (改版 / 被拦) 仍返回 None."""
+    web = AsyncMock()
+    web.get_text.return_value = "<html><body><p>Access denied</p></body></html>"
+    crawler = GloryQuestCrawler(HttpClient(web=web))
+    assert await crawler.fetch(SearchQuery(number="GVH-801")) is None
+    # 品番行在、值空, 但封面是正常文件名: 不是空模板 (页面结构变了), 不当查无此片
+    page = (
+        (FIXTURES / "missing.html").read_text(encoding="utf-8").replace("/package/800/.jpg", "/package/800/gvh801.jpg")
+    )
+    web.get_text.return_value = page
     assert await crawler.fetch(SearchQuery(number="GVH-801")) is None
