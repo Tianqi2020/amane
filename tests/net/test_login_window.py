@@ -21,7 +21,7 @@ from amane.net.login_window import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable
     from pathlib import Path
 
 USER = "FAKE-USER-NAME"
@@ -151,6 +151,14 @@ def _start(manager: LoginWindowManager, tmp_path: Path, saved: list[list[LoginCo
         proxy="http://127.0.0.1:1",
         on_success=on_success,
     )
+
+
+async def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
+    """等后台登录任务走到某一步; 不用固定 sleep, 慢机器 (CI) 上也不会还没跑到就去检查."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        assert asyncio.get_running_loop().time() < deadline, "等待超时"
+        await asyncio.sleep(0.01)
 
 
 async def _wait_done(manager: LoginWindowManager, site: str = "javlibrary") -> Any:
@@ -464,7 +472,13 @@ async def test_success_cookie_names_ignore_page_markers_and_clear_stale(tmp_path
     async def launch_cm() -> AsyncIterator[FakeContext]:
         yield context
 
-    manager = LoginWindowManager(launcher=lambda _d, _p: launch_cm(), poll_interval=0.01, form_wait=1, timeout=5)
+    manager = LoginWindowManager(
+        launcher=lambda _d, _p: launch_cm(),
+        poll_interval=0.01,
+        form_wait=1,
+        timeout=5,
+        display_check=lambda: True,  # Linux CI 没有显示器, 不给这个会直接判 no_display
+    )
     saved: list[list[LoginCookie]] = []
 
     async def on_success(cookies: list[LoginCookie]) -> None:
@@ -482,11 +496,11 @@ async def test_success_cookie_names_ignore_page_markers_and_clear_stale(tmp_path
         proxy=None,
         on_success=on_success,
     )
-    await asyncio.sleep(0.1)
-    assert context.cleared == ["userid", "session"]
-    assert manager.status("javlibrary").state is LoginWindowState.RUNNING  # 页面有 logout.php 也不算
+    await _wait_until(lambda: context.cleared == ["userid", "session"] and page.filled)
+    await asyncio.sleep(0.05)  # 再轮询几次: 登录页脚本里有 logout.php 也不能判成功
+    assert manager.status("javlibrary").state is LoginWindowState.RUNNING
     page.url = "https://www.javlibrary.com/cn/"
-    await asyncio.sleep(0.1)
+    await asyncio.sleep(0.05)
     assert manager.status("javlibrary").state is LoginWindowState.RUNNING  # 离开了登录页, 但 cookie 还没设
     context.jar = list(BROWSER_COOKIES)  # 站点在登录成功后设了 userid / session
     status = await _wait_done(manager)
