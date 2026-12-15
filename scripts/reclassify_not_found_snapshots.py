@@ -13,14 +13,15 @@ import argparse
 import json
 import sqlite3
 import sys
+from typing import Any
 
 SITES = ("gloryquest", "deeps")
 OLD, NEW = "no_usable_metadata", "not_found"
 
 
-def targets(con: sqlite3.Connection, reverse: bool) -> list[tuple[int, str, dict[str, object]]]:
+def targets(con: sqlite3.Connection, reverse: bool) -> list[tuple[int, str, dict[str, Any]]]:
     """``(metadata_id, 快照键, raw)``: 站名 (去语言后缀) 在 SITES 里且标记原因为旧值 (还原时为带 ``reclassified_from`` 的新值)."""
-    found: list[tuple[int, str, dict[str, object]]] = []
+    found: list[tuple[int, str, dict[str, Any]]] = []
     for metadata_id, text in con.execute("SELECT id, raw FROM metadata WHERE raw IS NOT NULL"):
         raw = json.loads(text)
         for key, snap in raw.items():
@@ -47,7 +48,7 @@ def main() -> int:
     if not (args.apply or args.revert):
         return 0
     for metadata_id, key, raw in rows:
-        mark = raw[key]["_stale"]  # type: ignore[index]
+        mark = raw[key]["_stale"]
         if args.revert:
             mark["reason"] = mark.pop("reclassified_from")
         else:
