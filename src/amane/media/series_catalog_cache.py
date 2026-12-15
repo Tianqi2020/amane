@@ -92,6 +92,8 @@ class CachedWork:
     stills: tuple[str, ...] = ()
     stills_incomplete: bool = False
     """剧照下载中途遇到临时失败, 已下到的保留, 稍后再补."""
+    still_set: int = 0
+    """剧照取自 ``SeriesWork.still_sets`` 的第几组; 补剧照时接着这一组往下下."""
     failures: int = 0
     """连续临时失败的次数 (``failed`` 或剧照不全); 下全或确定没有时清零, 重试间隔据此退避."""
     cover_source: str | None = None
@@ -157,6 +159,7 @@ class SeriesCatalogImageCache:
         stills = data.get("stills")
         fetched = data.get("fetched_at")
         failures = data.get("failures")
+        still_set = data.get("still_set")
         try:
             fetched_at = datetime.fromisoformat(fetched) if isinstance(fetched, str) else None
         except ValueError:
@@ -168,6 +171,7 @@ class SeriesCatalogImageCache:
             if isinstance(stills, list)
             else (),
             stills_incomplete=data.get("stills_incomplete") is True,
+            still_set=still_set if isinstance(still_set, int) and still_set > 0 else 0,
             failures=failures if isinstance(failures, int) and failures > 0 else 0,
             cover_source=data.get("cover_source") if isinstance(data.get("cover_source"), str) else None,
             fetched_at=fetched_at,
@@ -259,14 +263,37 @@ class SeriesCatalogImageCache:
             return result
         stills: list[str] = []
         stills_incomplete = False
-        for still_set in work.still_sets:
-            for url in still_set:
+        candidates = list(enumerate(work.still_sets))
+        used_set = 0
+        if (
+            prev is not None
+            and prev.stills_incomplete
+            and prev.stills
+            and not force
+            and prev.still_set < len(candidates)
+        ):
+            # 补剧照: 上次列着且文件还在的直接沿用 (大小算进预算), 接着上次那一组往下下.
+            for name in prev.stills:
+                path = target / name
+                if not path.is_file():
+                    break
+                stills.append(name)
+                budget -= path.stat().st_size
+            if len(stills) == len(prev.stills):
+                used_set = prev.still_set
+                candidates = [candidates[used_set]]
+            else:
+                stills, budget = [], self._max - (target / cover).stat().st_size
+        skip = len(stills)
+        for index, still_set in candidates:
+            for url in still_set[skip:]:
                 got = await self._download(url, target, f"still-{len(stills) + 1:02d}", "fanart", budget)
                 if got.name is None:
                     stills_incomplete = got.transient
                     break
                 stills.append(got.name)
                 budget -= got.size
+                used_set = index
             if stills or stills_incomplete:
                 break
         if prev is not None and len(stills) < len(prev.stills) and stills_incomplete:
@@ -278,6 +305,7 @@ class SeriesCatalogImageCache:
             cover=cover,
             stills=tuple(stills),
             stills_incomplete=stills_incomplete,
+            still_set=used_set,
             failures=prior + 1 if stills_incomplete else 0,
             cover_source=cover_source,
             fetched_at=_now(),
@@ -349,6 +377,7 @@ class SeriesCatalogImageCache:
             "cover_source": result.cover_source,
             "stills": list(result.stills),
             "stills_incomplete": result.stills_incomplete,
+            "still_set": result.still_set,
             "failures": result.failures,
             "sources_tried": list(result.sources_tried),
             "fetched_at": result.fetched_at.isoformat() if result.fetched_at else None,

@@ -235,14 +235,15 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
     async def _cache_images(self, works: list[SeriesWork], run: _Run) -> None:
         """清单里还没缓存 (或到了重试时间) 的作品逐部下图; 下图失败不影响清单刷新的结果.
 
-        片库里已有的作品不下 (页面用片库那部影片的封面). 连续停止只数第一次尝试就失败的作品: 重试中的作品再失败
+        片库里已有同号影片且拿到封面的作品不下 (页面用片库那部影片的封面); 片库没封面的照常下. 连续停止只数第一次尝试就失败的作品: 重试中的作品再失败
         不计入也不清零, 免得一批永久失败的旧作品把后面新作品的下图误停.
         """
         if self._images is None:
             return
-        in_library = await self._repo.library_covers_by_number([w.number for w in works])
+        library = await self._repo.library_covers_by_number([w.number for w in works])
         for work in works:
-            if work.number.upper() in in_library:
+            owned = library.get(work.number.upper())
+            if owned is not None and owned.cover_url is not None:
                 continue
             if run.images_stopped:
                 logger.warning("series work images stopped after consecutive failures", number=work.number)
@@ -254,8 +255,10 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
                 continue
             if cached is None:
                 continue
-            if cached.status == "failed":
-                if getattr(cached, "failures", 1) <= 1:
+            retrying = getattr(cached, "failures", 1) > 1
+            if cached.status == "failed" or (getattr(cached, "stills_incomplete", False) and retrying):
+                # 重试中的作品再失败 (封面或补剧照): 不计入连续失败, 不清零, 也不算本次缓存成功.
+                if cached.status == "failed" and not retrying:
                     run.image_failures += 1
                 continue
             run.image_failures = 0
