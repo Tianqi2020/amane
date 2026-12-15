@@ -189,3 +189,56 @@ async def test_unvouched_source_is_recorded_and_not_used(repo: Repository) -> No
     assert review.field == "source:minnano" and review.kind is ActorFieldReviewKind.UNVERIFIED
     assert review.reason.startswith("页面主名不是这个演员, 页面名字里没有展示名")
     assert actor.raw is not None and actor.raw["minnano"]["name"] == "桃谷りり"
+
+
+async def test_recorders_with_stale_snapshots_still_count(repo: Repository) -> None:
+    """Q181 复审: 三个错配站上次一起记录了别名 桃谷りり, 快照之后带了 _stale (那次没取到): 它们仍算记录者, 别名不能替它们作证."""
+    actor_id = await _actor_with_films(repo, "アンナ", ["AAA-001"])
+    await repo.add_actor_alias(actor_id, "桃谷りり")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    stale = {"at": "2026-12-10T00:00:00+00:00", "tried_at": "2026-12-10T00:00:00+00:00", "reason": "timeout"}
+    actor.raw = {
+        site: {"name": "桃谷りり", "fetched_at": "2026-12-01T00:00:00+00:00", "_stale": stale}
+        for site in ("minnano", "javdb", "sougouwiki")
+    }
+    await repo.save_actor(actor)
+    wrong = ActorMetadata(name="桃谷りり", birthplace="大阪府", birthday="1995-07-29")
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.MINNANO: wrong,
+            SiteName.JAVDB: wrong,
+            SiteName.SOUGOUWIKI: wrong,
+            SiteName.AVBASE: ActorMetadata(name="アンナ"),
+        },
+    )
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert (saved.birthplace, saved.birthday) == (None, "1987-12-25")
+    reviews = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert sorted(r.field for r in reviews if r.kind is ActorFieldReviewKind.UNVERIFIED) == [
+        "source:javdb",
+        "source:minnano",
+        "source:sougouwiki",
+    ]
+
+
+async def test_absent_recorder_keeps_vouching_across_absences(repo: Repository) -> None:
+    """记录了别名的锚 (wikipedia, 叫展示名) 之后两次都不在场: 靠留着的上次判定继续作证, minnano 的同名页照常采用."""
+    actor_id = await _actor_with_films(repo, "アンナ", ["AAA-001"])
+    renamed = ActorMetadata(name="桃谷りり", birthplace="大阪府")
+    await _scrape(
+        repo,
+        actor_id,
+        {SiteName.MINNANO: renamed, SiteName.WIKIPEDIA: ActorMetadata(name="アンナ", aliases=["桃谷りり"])},
+    )
+    assert "桃谷りり" in await repo.get_actor_aliases(actor_id)
+    for _ in range(2):
+        await _scrape(repo, actor_id, {SiteName.MINNANO: renamed})
+        saved = await repo.get_actor(actor_id)
+        assert saved is not None and saved.birthplace == "大阪府"
+        assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
+        records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
+        assert records == {"minnano": "accepted", "wikipedia": "accepted"}

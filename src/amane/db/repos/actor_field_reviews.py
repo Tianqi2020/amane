@@ -1,7 +1,7 @@
 """演员刮削多来源取值无法定论的待审记录."""
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
 from sqlmodel import col, select
@@ -121,15 +121,21 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 stmt = stmt.where(col(ActorFieldReview.actor_id) == actor_id)
             return list((await session.exec(stmt)).all())
 
-    async def replace_actor_identity_records(self, actor_id: int, drafts: Sequence[ActorIdentityDraft]) -> None:
-        """第二层: 按这次的核对结论整组替换该演员各站的身份判定 (依据可由原始结果与影片重算)."""
+    async def replace_actor_identity_records(
+        self, actor_id: int, drafts: Sequence[ActorIdentityDraft], *, keep_sites: Collection[str] = ()
+    ) -> None:
+        """第二层: 按这次的核对结论整组替换该演员各站的身份判定 (依据可由原始结果与影片重算).
+
+        ``keep_sites`` 是这次没核对、快照仍留在 ``raw`` 里的站 (没取到, 带 ``_stale``): 它们的旧判定原样留着,
+        下次它们仍不在场时靠它认上次的锚 (``prior_anchor_sites``).
+        """
         async with self._write_session() as session:
             await acquire_write_lock(session)
             rows = (
                 await session.exec(select(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id) == actor_id))
             ).all()
             by_site = {row.site: row for row in rows}
-            wanted = {draft.site for draft in drafts}
+            wanted = {draft.site for draft in drafts} | set(keep_sites)
             for row in rows:
                 if row.site not in wanted:
                     await session.delete(row)
