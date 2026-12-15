@@ -11,7 +11,8 @@
 
 演员名的确定性: 编辑者没有把握的名字套黄底并带「?」标记, 完全不明写「？？？」; 这些**不产出**, 整行都不确定就当没有演员 (返回 ``None``), 规则见
 ``actor/sites/avwiki_perfect.parse_works``. 命中必须是页面品番与查询番号相等 (``select_number_index``: 精确优先, 只差开头数字段段的候选唯一时才取), 不回退首条.
-每部最多 ``MAX_REQUESTS`` 次请求; 同主机请求 (含 sougouwiki 两个来源与演员资料来源) 经主机门合计不快于每 3 秒一次; 进程内缓存已解析的页面 (1 小时).
+有参照演员 (前序聚合结果里的非男优) 且厂牌页没命中 / 前缀不在表里时, 另取参照演员的演员页 ``/d/<演员名>`` (最多 ``MAX_ACTORS`` 位), 页内作品表列出本番号才算命中, 产出该行全体确定出演者.
+每部最多 ``MAX_REQUESTS`` 次请求 (含演员页); 同主机请求 (含 sougouwiki 两个来源与演员资料来源) 经主机门合计不快于每 3 秒一次; 进程内缓存已解析的页面 (1 小时).
 """
 
 from __future__ import annotations
@@ -26,15 +27,17 @@ from ...enums import ActorGender, MetadataField, SiteName
 from ...net.errors import FailureReason, RequestError
 from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
-from ..actor.sites.avwiki_perfect import WIKI_PATH, WikiWork, parse_works
+from ..actor.sites.avwiki_perfect import WIKI_PATH, WikiWork, actor_page_works, film_number, page_url, parse_works
 from ..base import Crawler, CrawlerProfile
 from ..http import capture_detail
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
-from ..parsing import prefix_digits, select_number_index
+from ..parsing import is_same_name, prefix_digits, select_number_index
 from ..seesaawiki import encode_page_name, get_wiki_html
 
-MAX_REQUESTS = 2
-"""每部最多请求次数 (厂牌页, 其次系列页)."""
+MAX_REQUESTS = 3
+"""每部最多请求次数 (厂牌页 / 系列页与演员页合计, 同 sougouwiki_film)."""
+MAX_ACTORS = 2
+"""最多试几位参照演员的演员页 (每位 1 次请求; 与厂牌页 / 系列页共用 ``MAX_REQUESTS``)."""
 CACHE_TTL = 3600.0
 
 LABEL_PAGES: dict[str, tuple[str, ...]] = {
@@ -55,10 +58,12 @@ LABEL_PAGES: dict[str, tuple[str, ...]] = {
 }
 
 _CACHE: dict[str, tuple[float, list[WikiWork]]] = {}
+_ACTOR_CACHE: dict[str, tuple[float, tuple[str | None, list[WikiWork]]]] = {}
 
 
 def clear_cache() -> None:
     _CACHE.clear()
+    _ACTOR_CACHE.clear()
 
 
 @dataclass
@@ -75,6 +80,13 @@ def label_of(number: str) -> str | None:
     return parts[0] if parts is not None else None
 
 
+def _reference_actors(query: SearchQuery) -> list[str]:
+    """前序聚合结果里的非男优演员名 (去重保序), 同 sougouwiki_film 读参照的方式."""
+    reference = query.partial_result
+    names = [a.name for a in (reference.actors if reference else ()) if a.name and a.gender != ActorGender.MALE]
+    return list(dict.fromkeys(names))
+
+
 def pages_for(number: str) -> tuple[str, ...]:
     label = label_of(number)
     return LABEL_PAGES.get(label, ()) if label is not None else ()
@@ -82,7 +94,7 @@ def pages_for(number: str) -> tuple[str, ...]:
 
 def pick_work(works: list[WikiWork], number: str) -> WikiWork | None:
     """页面品番与查询番号同一部者; 精确优先, 只差开头数字段且唯一才取, 否则 ``None``."""
-    index = select_number_index([w.number for w in works], number)
+    index = select_number_index([film_number(w.number) for w in works], number)
     return works[index] if index is not None else None
 
 
@@ -102,25 +114,54 @@ class AvWikiPerfectFilmCrawler(Crawler):
     def accepts(self, query: SearchQuery) -> bool:
         if query.content_type not in (None, ContentType.CENSORED, ContentType.AMATEUR):
             return False
-        return bool(pages_for(query.number))
+        return bool(pages_for(query.number)) or (label_of(query.number) is not None and bool(_reference_actors(query)))
 
     @override
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         # 详情阶段截取 (见 ``crawlers.http.capture_detail``).
         with capture_detail():
             budget = _Budget(MAX_REQUESTS)
-            for name in pages_for(query.number):
-                if budget.left <= 0:
-                    break
-                encoded = encode_page_name(name)
-                if encoded is None:
-                    continue
-                url = f"{self.base_url}{WIKI_PATH}{encoded}"
-                works = await self._works(url, budget)
-                work = pick_work(works, query.number) if works is not None else None
-                if work is not None and work.cast:
-                    return self._metadata(work, url)
-            return None
+            found = await self._by_label(query.number, budget)
+            if found is None:
+                found = await self._by_actor(query.number, _reference_actors(query)[:MAX_ACTORS], budget)
+            return found
+
+    async def _by_label(self, number: str, budget: _Budget) -> MediaMetadata | None:
+        """路径 A: 厂牌页, 其次系列页 (前缀在 ``LABEL_PAGES`` 里才发请求)."""
+        for name in pages_for(number):
+            if budget.left <= 0:
+                break
+            encoded = encode_page_name(name)
+            if encoded is None:
+                continue
+            url = f"{self.base_url}{WIKI_PATH}{encoded}"
+            works = await self._works(url, budget)
+            work = pick_work(works, number) if works is not None else None
+            if work is not None and work.cast:
+                return self._metadata(work, url)
+        return None
+
+    async def _by_actor(self, number: str, names: list[str], budget: _Budget) -> MediaMetadata | None:
+        """路径 B (有参照演员时, 前缀不在表里或厂牌页没找到): 参照演员的演员页, 页内作品表**必须列出本番号**才算命中.
+
+        同名不同人的页面不会列出它; 页面「名前」要与演员名相同, 该行确定的出演者里也要有这位演员 (她在这一行被标成不确定就不信).
+        命中产出这一行的全部确定出演者 (用来补漏掉的共演).
+        """
+        for name in names:
+            if budget.left <= 0:
+                break
+            url = page_url(self.base_url, name)
+            if url is None:
+                continue
+            page_name, works = await self._actor_works(url, budget)
+            if page_name is None or not is_same_name(page_name, name):
+                continue
+            # 同一部在各小节 (FANZA / MGS ...) 可能出现多行: 取有确定演员且含这位演员的一行.
+            candidates = [w for w in works if any(is_same_name(c, name) for c in w.cast)]
+            work = pick_work(candidates, number)
+            if work is not None:
+                return self._metadata(work, url)
+        return None
 
     @override
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
@@ -139,6 +180,22 @@ class AvWikiPerfectFilmCrawler(Crawler):
             release_digital=work.date,
             source_url=url,
         )
+
+    async def _actor_works(self, url: str, budget: _Budget) -> tuple[str | None, list[WikiWork]]:
+        """取一页演员页并解析; 404 / 不是演员页给 ``(None, [])``. 缓存命中不扣额度."""
+        cached = _ACTOR_CACHE.get(url)
+        if cached is not None and time.monotonic() - cached[0] < CACHE_TTL:
+            return cached[1]
+        budget.spend()
+        try:
+            text = await get_wiki_html(self.client, url, cookies=self.cookies)
+        except RequestError as exc:
+            if exc.reason is FailureReason.NOT_FOUND:
+                return None, []
+            raise
+        parsed = actor_page_works(text)
+        _ACTOR_CACHE[url] = (time.monotonic(), parsed)
+        return parsed
 
     async def _works(self, url: str, budget: _Budget) -> list[WikiWork] | None:
         """取一页并解析作品行; 404 返回 ``None``. 缓存命中不扣额度."""

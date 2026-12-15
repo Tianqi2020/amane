@@ -30,7 +30,7 @@ from amane.crawlers.actor.sites.avwiki_perfect import (
 )
 from amane.crawlers.actor.sites.sougouwiki import SougouWikiActorCrawler
 from amane.crawlers.http import HttpClient
-from amane.crawlers.models import SearchQuery
+from amane.crawlers.models import FilmActor, SearchQuery
 from amane.crawlers.seesaawiki import ENCODING, encode_page_name
 from amane.crawlers.site_roles import ACTOR_ONLY_SITES, FILM_METADATA_SITES
 from amane.crawlers.sites import avwiki_perfect as film_module
@@ -313,6 +313,111 @@ class TestFilmFetch:
         partial = AggregatedMetadata(number="SIRO-5728", release="2026-08-22")
         meta = await crawler.fetch(SearchQuery("SIRO-5728", partial_result=partial))
         assert meta is not None and meta.number == "SIRO-5728"
+
+
+def _ref(number: str, *names: str, male: tuple[str, ...] = ()) -> SearchQuery:
+    actors = [FilmActor(name=n, gender=ActorGender.FEMALE) for n in names]
+    actors += [FilmActor(name=n, gender=ActorGender.MALE) for n in male]
+    return SearchQuery(number, partial_result=AggregatedMetadata(number=number, actors=actors))
+
+
+class TestFetchViaActorPage:
+    """有参照演员时走演员页 (``/d/<演员名>``, robots 允许): 页内作品表列出本番号才算命中, 产出这一行的全体确定出演者."""
+
+    @pytest.mark.asyncio
+    async def test_censored_work_hit_gives_all_certain_cast(self) -> None:
+        url = _url("胡桃さくら")
+        crawler, requested = _film({url: _page("actor_kurumi-sakura")})
+        meta = await crawler.fetch(_ref("MDBK-444", "胡桃さくら"))
+        assert meta is not None
+        assert [a.name for a in meta.actors] == ["西元めいさ", "胡桃さくら", "北岡果林"]
+        assert meta.source_url == url
+        assert requested == [url]
+
+    @pytest.mark.asyncio
+    async def test_mixed_row_keeps_only_certain_names(self) -> None:
+        url = _url("胡桃さくら")
+        crawler, _ = _film({url: _page("actor_kurumi-sakura")})
+        meta = await crawler.fetch(_ref("BBSS-108", "胡桃さくら"))
+        assert meta is not None and "胡桃さくら" in [a.name for a in meta.actors]
+        assert all("?" not in a.name and "？" not in a.name for a in meta.actors)
+
+    @pytest.mark.asyncio
+    async def test_number_not_listed_on_the_actor_page_is_none(self) -> None:
+        url = _url("山田ゆり")
+        crawler, requested = _film({url: _page("actor_yamada-yuri")})
+        assert await crawler.fetch(_ref("SSIS-001", "山田ゆり")) is None
+        assert requested == [url]
+
+    @pytest.mark.asyncio
+    async def test_number_without_dash_and_cid_forms_match(self) -> None:
+        url = _url("山田ゆり")
+        crawler, _ = _film({url: _page("actor_yamada-yuri")})
+        for number in ("JUR-920", "JUR920", "jur-920"):
+            meta = await crawler.fetch(_ref(number, "山田ゆり"))
+            assert meta is not None and [a.name for a in meta.actors] == ["山田ゆり"], number
+
+    @pytest.mark.asyncio
+    async def test_without_reference_actor_no_actor_page_is_requested(self) -> None:
+        crawler, requested = _film({})
+        assert not crawler.accepts(SearchQuery("MDBK-444"))
+        assert await crawler.fetch(SearchQuery("MDBK-444")) is None
+        # 参照里只有男优也算没有.
+        assert not crawler.accepts(_ref("MDBK-444", male=("男優太郎",)))
+        assert await crawler.fetch(_ref("MDBK-444", male=("男優太郎",))) is None
+        assert requested == []
+
+    def test_accepts_with_reference_actor_for_any_prefix(self) -> None:
+        crawler = AvWikiPerfectFilmCrawler(HttpClient(web=AsyncMock()))
+        assert crawler.accepts(_ref("RCTD-072", "美浦あや"))
+        assert not crawler.accepts(_ref("not a number", "美浦あや"))
+        assert not crawler.accepts(
+            SearchQuery("RCTD-072", content_type=ContentType.UNCENSORED, partial_result=_ref("x", "a").partial_result)
+        )
+
+    @pytest.mark.asyncio
+    async def test_page_of_the_wrong_person_or_kind_is_not_used(self) -> None:
+        """页是厂牌页 (没有プロフィール表) 或 404 都不算."""
+        url = _url("シロウトTV")
+        crawler, _ = _film({url: _page("maker_siro")})
+        assert await crawler.fetch(_ref("RCTD-072", "シロウトTV")) is None
+        missing = _url("存在しない女優名ＸＹＺ")
+        crawler, requested = _film({missing: _error(missing, 404)})
+        assert await crawler.fetch(_ref("RCTD-072", "存在しない女優名ＸＹＺ")) is None
+        assert requested == [missing]
+
+    @pytest.mark.asyncio
+    async def test_at_most_two_reference_actors_are_tried(self) -> None:
+        a, b = _url("山田ゆり"), _url("胡桃さくら")
+        crawler, requested = _film({a: _page("actor_yamada-yuri"), b: _page("actor_kurumi-sakura")})
+        # 第三位演员的页面没有提供: 若被请求, 假客户端会 KeyError.
+        assert await crawler.fetch(_ref("RCTD-072", "山田ゆり", "胡桃さくら", "三上悠亜")) is None
+        assert requested == [a, b]
+
+    @pytest.mark.asyncio
+    async def test_label_pages_first_then_actor_page_within_three_requests(self) -> None:
+        maker, series, actor = _url("ナンパTV"), _url("マジ軟派、初撮。"), _url("山田ゆり")
+        pages = {maker: _page("maker_gana"), series: _page("series_gana"), actor: _page("actor_yamada-yuri")}
+        crawler, requested = _film(pages)
+        meta = await crawler.fetch(_ref("GANA-1234", "山田ゆり", "胡桃さくら"))
+        assert meta is None
+        # 厂牌页 + 系列页 + 1 位演员页 = 3 次 (第二位演员不再请求).
+        assert requested == [maker, series, actor]
+
+    @pytest.mark.asyncio
+    async def test_label_hit_does_not_request_actor_pages(self) -> None:
+        url = _url("シロウトTV")
+        crawler, requested = _film({url: _page("maker_siro")})
+        meta = await crawler.fetch(_ref("SIRO-5728", "山田ゆり"))
+        assert meta is not None and requested == [url]
+
+    @pytest.mark.asyncio
+    async def test_actor_pages_are_cached(self) -> None:
+        url = _url("山田ゆり")
+        crawler, requested = _film({url: _page("actor_yamada-yuri")})
+        await crawler.fetch(_ref("JUR-920", "山田ゆり"))
+        await crawler.fetch(_ref("JUR-875", "山田ゆり"))
+        assert requested == [url]
 
 
 class TestPickWork:

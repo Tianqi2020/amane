@@ -198,6 +198,13 @@ def parse_actor_page(text: str, url: str) -> ActorMetadata | None:
     )
 
 
+def actor_page_works(text: str) -> tuple[str | None, list[WikiWork]]:
+    """演员页 → (页面「名前」, 作品行); 没有プロフィール表 (不是演员页) 时名字为 ``None`` 且不给作品行."""
+    html = Selector(text=text)
+    name = _known(_profile(html).get("名前"))
+    return (name, parse_works(html)) if name is not None else (None, [])
+
+
 def page_url(base_url: str, name: str) -> str | None:
     """艺名 → 演员页地址 (页名按 EUC-JP 编码); 空名或编不出返回 ``None``."""
     encoded = encode_page_name(name)
