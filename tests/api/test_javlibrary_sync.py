@@ -102,6 +102,8 @@ async def test_status_reports_write_lock_test_mode_and_delete_spike(
     client: AsyncClient, repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("amane.javlibrary_sync.evidence.get_archive_dir", lambda: tmp_path)
+    # 硬闸 12-15 已打开; 这里验证闸门关着时状态接口报 write_locked.
+    monkeypatch.setattr("amane.javlibrary_sync.gateway.FAVORITE_TYPE_VERIFIED", False)
     body = (await client.get("javlibrary-sync/status")).json()
     assert body["write_locked"] is True and body["test_mode"] is False and body["delete_spike"] == 0
 
