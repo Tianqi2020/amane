@@ -1,4 +1,5 @@
 import {
+  Anchor,
   Badge,
   Box,
   Button,
@@ -23,7 +24,7 @@ import {
 } from "@tabler/icons-react";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
+import { createFileRoute, Link, stripSearchParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
@@ -33,6 +34,7 @@ import {
   getSavedQueryResultOptions,
   updateSavedQueryMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { PageHeader } from "@/components/common/page-header";
 import { ListPagination } from "@/components/common/list-pagination";
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import {
@@ -187,85 +189,86 @@ function SavedQueryDataPage() {
 
   return (
     <Stack gap="md" style={{ minWidth: 0 }}>
-      <Group justify="space-between" align="flex-start" wrap="wrap">
-        <Stack gap={6}>
-          <Title order={2}>{query.name}</Title>
-          <Group gap={8}>
-            <Badge size="sm" variant="light" color={SAVED_QUERY_BADGE_COLOR[query.entity]}>
-              {t(SAVED_QUERY_ENTITY_LABEL_KEY[query.entity])}
-            </Badge>
-            {query.persisted && (
-              <Badge size="sm" variant="outline" color="teal">
-                {t("persistedBadge")}
+      {/* (fork) 界面统一: 页头用 PageHeader (面包屑 + 动作). */}
+      <PageHeader
+        breadcrumbs={[
+          <Anchor key="list" component={Link} to="/saved-queries" size="sm">
+            {t("title")}
+          </Anchor>,
+        ]}
+        title={query.name}
+        description={
+          <Stack gap={6}>
+            <Group gap={8}>
+              <Badge size="sm" variant="light" color={SAVED_QUERY_BADGE_COLOR[query.entity]}>
+                {t(SAVED_QUERY_ENTITY_LABEL_KEY[query.entity])}
               </Badge>
+              {query.persisted && (
+                <Badge size="sm" variant="outline" color="teal">
+                  {t("persistedBadge")}
+                </Badge>
+              )}
+              <Text size="xs" c="dimmed" ff="monospace">
+                #{id}
+              </Text>
+              <Text size="xs" c="dimmed">
+                {t("updatedAt", {
+                  time: formatRelativeTime(query.updated_at, i18n.language, t("justNow")),
+                })}
+              </Text>
+            </Group>
+            {query.description.trim() !== "" && (
+              <Text size="sm" c="dimmed" maw={720}>
+                {query.description}
+              </Text>
             )}
-            <Text size="xs" c="dimmed" ff="monospace">
-              #{id}
-            </Text>
-            <Text size="xs" c="dimmed">
-              {t("updatedAt", {
-                time: formatRelativeTime(query.updated_at, i18n.language, t("justNow")),
-              })}
-            </Text>
-          </Group>
-          {query.description.trim() !== "" && (
-            <Text size="sm" c="dimmed" maw={720}>
-              {query.description}
-            </Text>
-          )}
-        </Stack>
-        <Group gap="xs" wrap="wrap">
-          <Button
-            size="xs"
-            variant="default"
-            leftSection={<IconPencil size={14} />}
-            onClick={openEdit}
-          >
-            {t("common:actions.edit")}
-          </Button>
-          {href != null && (
-            <Button
-              component="a"
-              href={href}
-              target="_blank"
-              rel="noreferrer"
-              size="xs"
-              variant="light"
-              leftSection={<IconExternalLink size={14} />}
-            >
-              {entity === "actor" ? t("openActors") : t("openMeta")}
+          </Stack>
+        }
+        actions={
+          <>
+            <Button variant="default" leftSection={<IconPencil size={16} />} onClick={openEdit}>
+              {t("common:actions.edit")}
             </Button>
-          )}
-          {!query.persisted && (
+            {href != null && (
+              <Button
+                component="a"
+                href={href}
+                target="_blank"
+                rel="noreferrer"
+                variant="default"
+                leftSection={<IconExternalLink size={16} />}
+              >
+                {entity === "actor" ? t("openActors") : t("openMeta")}
+              </Button>
+            )}
+            {!query.persisted && (
+              <Button
+                variant="default"
+                loading={persistMutation.isPending}
+                onClick={() => persistMutation.mutate({ body: { action: "persist", ids: [id] } })}
+              >
+                {t("persist")}
+              </Button>
+            )}
             <Button
-              size="xs"
               variant="default"
-              loading={persistMutation.isPending}
-              onClick={() => persistMutation.mutate({ body: { action: "persist", ids: [id] } })}
+              leftSection={<IconDownload size={16} />}
+              onClick={() => void downloadSavedQueryResult(id, t("common:toast.operationFailed"))}
             >
-              {t("persist")}
+              {t("download")}
             </Button>
-          )}
-          <Button
-            size="xs"
-            variant="default"
-            leftSection={<IconDownload size={14} />}
-            onClick={() => void downloadSavedQueryResult(id, t("common:toast.operationFailed"))}
-          >
-            {t("download")}
-          </Button>
-          <Button
-            size="xs"
-            variant="subtle"
-            color="red"
-            leftSection={<IconTrash size={14} />}
-            loading={deleteMutation.isPending}
-            onClick={() => void handleDelete()}
-          >
-            {t("delete")}
-          </Button>
-        </Group>
-      </Group>
+            <Button
+              variant="light"
+              color="red"
+              leftSection={<IconTrash size={16} />}
+              loading={deleteMutation.isPending}
+              onClick={() => void handleDelete()}
+            >
+              {t("delete")}
+            </Button>
+          </>
+        }
+      />
 
       <UnstyledButton onClick={() => setSqlOpen((v) => !v)} style={{ textAlign: "left" }}>
         <Group gap="xs" wrap="nowrap">

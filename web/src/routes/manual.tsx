@@ -29,6 +29,7 @@ import {
   semanticDiagnosticsOptions,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { PageHeader } from "@/components/common/page-header";
 import { extractErrorMessage } from "@/lib/api-error";
 import { formatRelativeTime } from "@/lib/format-relative-time";
 import { formatFileSize } from "@/lib/utils";
@@ -59,8 +60,9 @@ function ManualPage() {
   const navigate = Route.useNavigate();
 
   return (
-    <Stack gap="lg" maw={1120} mx="auto" w="100%">
-      <Title order={2}>{t("title")}</Title>
+    <Stack gap="lg">
+      {/* (fork) 界面统一: 标题区用 PageHeader, 去掉限宽. */}
+      <PageHeader title={t("title")} />
       <Tabs
         value={tab}
         onChange={(value) => {

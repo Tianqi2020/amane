@@ -20,6 +20,8 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
+  IconActivity,
+  IconCategory,
   IconChevronDown,
   IconChevronUp,
   IconDots,
@@ -54,6 +56,8 @@ import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
+import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
+import { PageHeader } from "@/components/common/page-header";
 import { HeldBanner } from "@/components/task/held-banner";
 import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskGroupPanel } from "@/components/task/task-group-panel";
@@ -284,6 +288,7 @@ function TasksPage() {
   const [focusId, setFocusId] = useResettingState<number | null>(() => null, listKey);
   const [batchOpen, setBatchOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  // (fork) 宽屏「全部任务」视图的筛选面板, 默认收起.
   const [template, setTemplate] = useState("");
   const [preview, setPreview] = useState<string[]>([]);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
@@ -542,6 +547,10 @@ function TasksPage() {
     (search.status?.length ?? 0) > 0 ||
     (search.type?.length ?? 0) > 0 ||
     search.translationFailed === true;
+  // (fork) 筛选面板开合持久化 (同片库 / 演员页); 没记录过时有生效条件就展开.
+  const storedFilterOpen = useUIStore((st) => st.browseFilterOpen.tasks);
+  const setBrowseFilterOpen = useUIStore((st) => st.setBrowseFilterOpen);
+  const filterPanelOpen = storedFilterOpen ?? hasActiveFilter;
 
   const statusChips = (
     <>
@@ -763,38 +772,42 @@ function TasksPage() {
         </Group>
       ) : (
         <>
-          <Group justify="space-between" wrap="wrap" style={{ flexShrink: 0 }}>
-            <Title order={2}>{t("title")}</Title>
-            <Group gap="sm">
-              <Text size="sm" c="dimmed">
-                {t("total", { count: total })}
-              </Text>
-              <Button
-                size="sm"
-                variant={paused ? "filled" : "light"}
-                leftSection={paused ? <IconPlayerPlay size={14} /> : <IconPlayerPause size={14} />}
-                loading={pauseMutation.isPending || resumeMutation.isPending}
-                onClick={() => (paused ? resumeMutation.mutate({}) : pauseMutation.mutate({}))}
-              >
-                {paused ? t("worker.resume") : t("worker.pause")}
-              </Button>
-              <Button
-                size="sm"
-                variant={batchOpen ? "filled" : "light"}
-                leftSection={<IconListDetails size={14} />}
-                onClick={() => setBatchOpen((v) => !v)}
-              >
-                {t("batchScrape.toggle")}
-              </Button>
-              <Button
-                size="sm"
-                leftSection={<IconPlus size={14} />}
-                onClick={() => setSubmitOpen(true)}
-              >
-                {t("actions.submit")}
-              </Button>
-            </Group>
-          </Group>
+          <div style={{ flexShrink: 0 }}>
+            <PageHeader
+              title={t("title")}
+              count={t("total", { count: total })}
+              actions={
+                <>
+                  <Button
+                    size="sm"
+                    variant={paused ? "filled" : "default"}
+                    leftSection={
+                      paused ? <IconPlayerPlay size={16} /> : <IconPlayerPause size={16} />
+                    }
+                    loading={pauseMutation.isPending || resumeMutation.isPending}
+                    onClick={() => (paused ? resumeMutation.mutate({}) : pauseMutation.mutate({}))}
+                  >
+                    {paused ? t("worker.resume") : t("worker.pause")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={batchOpen ? "filled" : "default"}
+                    leftSection={<IconListDetails size={16} />}
+                    onClick={() => setBatchOpen((v) => !v)}
+                  >
+                    {t("batchScrape.toggle")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    leftSection={<IconPlus size={16} />}
+                    onClick={() => setSubmitOpen(true)}
+                  >
+                    {t("actions.submit")}
+                  </Button>
+                </>
+              }
+            />
+          </div>
 
           <Box style={{ flexShrink: 0 }}>
             <Collapse expanded={batchOpen}>{renderBatchPanel(true)}</Collapse>
@@ -818,17 +831,34 @@ function TasksPage() {
       />
 
       {!narrow && view === "tasks" && (
-        // 与「按请求」视图的工具行同一种排法: 筛选在左, 每页条数在右, 一行放下.
-        <Group justify="space-between" align="center" wrap="wrap" style={{ flexShrink: 0 }}>
-          <Group gap="xs" wrap="wrap">
-            {statusChips}
-            {typeFilter}
+        // (fork) 与浏览页同款: 「筛选」开关 + 折叠面板 (状态 / 类型), 没有生效条件时默认收起; 每页条数在右.
+        <Stack gap={0} style={{ flexShrink: 0 }}>
+          <Group justify="space-between" align="center" wrap="wrap">
+            <HintedActionIcon
+              label={t("feeds:filter.title")}
+              variant={hasActiveFilter ? "filled" : "default"}
+              size={36}
+              aria-expanded={filterPanelOpen}
+              onClick={() => setBrowseFilterOpen("tasks", !filterPanelOpen)}
+            >
+              <IconFilter size={18} />
+            </HintedActionIcon>
+            <PageSizeSelect
+              sizeKey="tasks"
+              onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
+            />
           </Group>
-          <PageSizeSelect
-            sizeKey="tasks"
-            onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
-          />
-        </Group>
+          <BrowseFilterPanel opened={filterPanelOpen}>
+            <BrowseFilterSection label={t("detail.status")} icon={<IconActivity size={16} />}>
+              <Group gap="xs" wrap="wrap">
+                {statusChips}
+              </Group>
+            </BrowseFilterSection>
+            <BrowseFilterSection label={t("submit.typeLabel")} icon={<IconCategory size={16} />}>
+              {typeFilter}
+            </BrowseFilterSection>
+          </BrowseFilterPanel>
+        </Stack>
       )}
 
       {view === "groups" ? (

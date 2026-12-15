@@ -67,10 +67,14 @@ export function HeldBanner() {
   return (
     <Alert color="yellow" icon={<IconHandStop size={16} />} mb="sm">
       <Group justify="space-between" wrap="nowrap">
-        <Text size="sm">{t("held.message", { types: held.map(label).join(", ") })}</Text>
+        <Text size="sm" style={{ minWidth: 0 }}>
+          {t("held.message", { types: held.map(label).join(", ") })}
+        </Text>
+        {/* (fork) 窄屏按钮不被压缩, 避免「放行」被截成「放1」. */}
         <Button
           size="xs"
           variant="light"
+          style={{ flexShrink: 0, whiteSpace: "nowrap" }}
           loading={mutation.isPending}
           onClick={() => void release()}
         >
