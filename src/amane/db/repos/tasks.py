@@ -48,6 +48,30 @@ _EXCLUSIVE_FIELDS: dict[TaskType, str] = {
     TaskType.FILE_MARKS: "media_file_id",  # (fork) 同一视频排了多次只跑一次
 }
 
+_SERIAL_FIELDS: dict[TaskType, str] = {
+    TaskType.REFRESH: "library_id",
+}
+"""同一个键同一时刻只跑一个的类型 (台账 Q195): 有同类型同键的任务在跑时, 排队中的那个本轮不认领, 等前一个跑完.
+
+与 ``_EXCLUSIVE_FIELDS`` 不同, 这里不合并: 同一个库的两次刷新选项可能不同 (只扫描 / 扫描后刮削), 要各跑各的,
+只是不同时遍历同一个库 (两个同时跑会重复入库判定、互相抢写同一批文件行)."""
+
+
+def _serial_conflict(task_type: TaskType, field: str) -> ColumnElement[bool]:
+    """候选 (``Task``) 是 ``task_type``、且有同类型同 ``field`` 值的任务正在跑."""
+    running = aliased(Task)
+    path = f"$.{field}"
+    return and_(
+        col(Task.type) == task_type,
+        select(running.id)
+        .where(
+            col(running.type) == task_type,
+            col(running.status) == TaskStatus.RUNNING,
+            func.json_extract(col(running.payload), path) == func.json_extract(col(Task.payload), path),
+        )
+        .exists(),
+    )
+
 
 def _latest_scrape_ids() -> SelectOfScalar[int | None]:
     """每部影片 (``result.metadata_id``) 最近一次完成且跑过翻译的刮削任务 id (不相关子查询, 整条语句只算一次).
@@ -846,6 +870,8 @@ class TasksRepoMixin(RepositoryMixinBase):
     async def claim_next_task(self, exclude_types: Collection[TaskType] = ()) -> Task | None:
         """认领优先级最高的 QUEUED 行, 标为 RUNNING; ``exclude_types`` 里的类型不参与认领 (留在队列里).
 
+        ``_SERIAL_FIELDS`` 里的类型: 同类型同键的任务在跑时跳过 (留在队列里, 不挡别的任务).
+
         选择与写入分两条语句, 因此 UPDATE 再带 ``status == QUEUED``: 候选在两步之间被取消,
         或被并发的认领取走时命中 0 行, 本轮不认领 (下一轮再取).
         """
@@ -853,6 +879,9 @@ class TasksRepoMixin(RepositoryMixinBase):
             query = select(col(Task.id)).where(col(Task.status) == TaskStatus.QUEUED)
             if exclude_types:
                 query = query.where(col(Task.type).not_in(list(exclude_types)))
+            for serial_type, field in _SERIAL_FIELDS.items():
+                if serial_type not in exclude_types:
+                    query = query.where(~_serial_conflict(serial_type, field))
             candidate = (
                 await session.exec(
                     query.order_by(col(Task.priority).desc(), asc(col(Task.created_at)), col(Task.id).asc()).limit(1)
