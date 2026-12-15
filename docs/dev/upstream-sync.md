@@ -89,6 +89,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 设置页布局登记表 | 设置页按 section 平铺 | [fork-settings-layout.md](fork-settings-layout.md) |
 | 来源 ID `fc2ppvdb` 改由 `crawlers/sites/fc2cmadb.py::FC2CMADBCrawler` 注册, 上游 `FC2PPVDBCrawler` 保留不注册 | `fc2ppvdb.com` 的 HTML 爬虫 (该站已迁到 fc2cmadb.com) | [content-routes.md](content-routes.md) |
 | 变性/伪娘类演员标记 (`performer_flag/`, 独立 sidecar 库 `performer-lists.db` 与两张判定表; 刮削 / 演员刮削成功后追加后继任务) | 无对应设计; 上游修改刮削后继、`cascade_delete_metadata`、列表筛选参数时受影响 | [performer-flag.md](performer-flag.md) |
+| 每月更新演员资料 (`handlers/actor_refresh.py`, `RoutineType.ACTOR_REFRESH`, `ActorScrapePayload.only_changed`, `_fetch_site` 核对分支与 `_scrape` 的未变化提前返回) | 无对应设计; 上游改 `ActorScrapeHandler._scrape` / `_fetch_site` 的缓存与快照保留、`RoutineSubmission` 联合、`cron._execute_task` 时受影响 | [task-system.md](task-system.md) |
 | JavLibrary 状态同步 (`javlibrary_sync/`, 两张主库表, `SolverBackend.post_form` 与 `HttpClient.post_form_via_solver`, `MediaMetadata.ajax_id`) | 无对应设计; 上游改 `BrowserClient` 协议、`javlibrary` 详情页解析、`TaskType` 与 worker 并发表时受影响 | [javlibrary-sync.md](javlibrary-sync.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.

@@ -992,6 +992,28 @@ export const ActorPushSubmissionSchema = {
     title: 'ActorPushSubmission'
 } as const;
 
+export const ActorRefreshSubmissionSchema = {
+    properties: {
+        only_with_works: {
+            type: 'boolean',
+            title: 'Only With Works',
+            description: '只检查库里有作品的演员; 关闭则检查全部演员',
+            default: true
+        },
+        type: {
+            type: 'string',
+            const: 'actor_refresh',
+            title: 'Type'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: [
+        'type'
+    ],
+    title: 'ActorRefreshSubmission'
+} as const;
+
 export const ActorResponseSchema = {
     properties: {
         id: {
@@ -1302,6 +1324,11 @@ export const ActorScrapeResultSchema = {
             },
             type: 'array',
             title: 'Stale Fallback Sites'
+        },
+        unchanged: {
+            type: 'boolean',
+            title: 'Unchanged',
+            default: false
         },
         image_count: {
             type: 'integer',
@@ -22687,7 +22714,8 @@ export const RoutineTypeSchema = {
         'rescrape',
         'semantic_index',
         'series_refresh',
-        'poster_upscale'
+        'poster_upscale',
+        'actor_refresh'
     ],
     title: 'RoutineType'
 } as const;
@@ -23171,12 +23199,16 @@ export const ScheduleCreateRequestSchema = {
                 },
                 {
                     $ref: '#/components/schemas/PosterUpscaleSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/ActorRefreshSubmission'
                 }
             ],
             title: 'Submission',
             discriminator: {
                 propertyName: 'type',
                 mapping: {
+                    actor_refresh: '#/components/schemas/ActorRefreshSubmission',
                     cleanup: '#/components/schemas/CleanupSubmission',
                     poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
@@ -23271,12 +23303,16 @@ export const ScheduleResponseSchema = {
                 },
                 {
                     $ref: '#/components/schemas/PosterUpscaleSubmission'
+                },
+                {
+                    $ref: '#/components/schemas/ActorRefreshSubmission'
                 }
             ],
             title: 'Payload',
             discriminator: {
                 propertyName: 'type',
                 mapping: {
+                    actor_refresh: '#/components/schemas/ActorRefreshSubmission',
                     cleanup: '#/components/schemas/CleanupSubmission',
                     poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                     r18_import: '#/components/schemas/R18ImportSubmission',
@@ -23388,11 +23424,15 @@ export const ScheduleUpdateRequestSchema = {
                         },
                         {
                             $ref: '#/components/schemas/PosterUpscaleSubmission'
+                        },
+                        {
+                            $ref: '#/components/schemas/ActorRefreshSubmission'
                         }
                     ],
                     discriminator: {
                         propertyName: 'type',
                         mapping: {
+                            actor_refresh: '#/components/schemas/ActorRefreshSubmission',
                             cleanup: '#/components/schemas/CleanupSubmission',
                             poster_upscale: '#/components/schemas/PosterUpscaleSubmission',
                             r18_import: '#/components/schemas/R18ImportSubmission',
