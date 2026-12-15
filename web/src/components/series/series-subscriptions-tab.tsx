@@ -229,7 +229,7 @@ export function SeriesSubscriptionsTab() {
             loading={setSubscribed.isPending}
             onClick={() => apply(true)}
           >
-            {t("subscriptions.subscribe")}
+            {t("subscriptions.subscribe", { num: selectedVisible.length })}
           </Button>
           <Button
             size="sm"
@@ -240,7 +240,7 @@ export function SeriesSubscriptionsTab() {
             loading={setSubscribed.isPending}
             onClick={() => apply(false)}
           >
-            {t("subscriptions.unsubscribe")}
+            {t("subscriptions.unsubscribe", { num: selectedVisible.length })}
           </Button>
         </Group>
       </Group>
@@ -358,6 +358,35 @@ export function SeriesSubscriptionsTab() {
             </Table.Tbody>
           </Table>
         </Table.ScrollContainer>
+      )}
+      {visible.length > 0 && selectedVisible.length > 0 && (
+        <Text size="sm" data-testid="selection-hint">
+          {selectedVisible.length === visible.length
+            ? t("subscriptions.allSelected", { num: visible.length })
+            : t("subscriptions.selected", { num: selectedVisible.length })}{" "}
+          {selectedVisible.length === visible.length ? (
+            <Anchor
+              component="button"
+              type="button"
+              size="sm"
+              onClick={() => setSelected(new Set())}
+            >
+              {t("subscriptions.clearSelection")}
+            </Anchor>
+          ) : (
+            allChecked &&
+            visible.length > pageItems.length && (
+              <Anchor
+                component="button"
+                type="button"
+                size="sm"
+                onClick={() => setSelected(new Set(visible.map((item) => item.id)))}
+              >
+                {t("subscriptions.selectAllFiltered", { num: visible.length })}
+              </Anchor>
+            )
+          )}
+        </Text>
       )}
       <ListPagination totalPages={totalPages} page={currentPage} onChange={setPage} />
     </Stack>
