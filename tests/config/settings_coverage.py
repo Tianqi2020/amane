@@ -369,6 +369,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "actor_scraping.download_images": (f"{_ACTOR_SCRAPE}::test_download_images_switch_decides_avatar_download",),
     "actor_scraping.auto_push": (f"{_ACTOR_SCRAPE}::test_auto_push_switch_decides_push_followup",),
+    "actor_scraping.defer_slow_sites": (
+        "tests/handlers/test_actor_defer.py::test_defer_switch_off_waits_for_javdb_like_before",
+        "tests/handlers/test_actor_defer.py::test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fields",
+    ),
+    "actor_scraping.defer_max_wait_seconds": (
+        "tests/handlers/test_actor_defer.py::test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fields",
+    ),
     "actor_scraping.withdraw_untrusted": (
         "tests/handlers/test_actor_withdraw.py::test_scrape_withdraws_held_site_data_and_can_revert",
     ),

@@ -1,0 +1,242 @@
+"""演员刮削里按账号限速的站 (javdb) 排队过久先放一边、稍后补抓 (台账 Q218)."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Iterable
+from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import pytest
+
+from amane.config import ActorScrapingConfig, HotSettings
+from amane.crawlers.actor import ActorFetcher, ActorMetadata
+from amane.crawlers.queue_clock import QueueClock, queue_wait
+from amane.db.models import FacetKind, Task, TaskStatus, TaskType
+from amane.enums import ActorGender, SiteName
+from amane.handlers.actor_defer import (
+    QUEUE_CAP_DETAIL,
+    cap_for,
+    deferred_followups,
+    fetch_with_queue_cap,
+)
+from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.models import ActorScrapePayload, ActorScrapeResult
+from amane.handlers.protocol import TaskResult
+from amane.net.errors import SourceError
+from amane.observability.models import SiteOutcomeKind
+from amane.observability.recorder import Recorder
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+class _Fake:
+    def __init__(self, meta: ActorMetadata | None, *, queue: float = 0.0, work: float = 0.0):
+        self._meta = meta
+        self._queue = queue
+        self._work = work
+        self.calls = 0
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        self.calls += 1
+        if self._queue:
+            with queue_wait():  # 等限速许可: 记进当前站的排队时间钟
+                await asyncio.sleep(self._queue)
+        if self._work:
+            await asyncio.sleep(self._work)
+        return self._meta
+
+
+class _Factory:
+    def __init__(self, crawlers: dict[str, _Fake]):
+        self._crawlers = crawlers
+
+    async def get_actor_crawlers(self, names: Iterable[str]) -> dict[str, ActorFetcher]:
+        return {n: self._crawlers[n] for n in names if n in self._crawlers}  # type: ignore[misc]
+
+
+async def _slow(clock_wait: float, work: float) -> str:
+    if clock_wait:
+        with queue_wait():
+            await asyncio.sleep(clock_wait)
+    await asyncio.sleep(work)
+    return "ok"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("queue", "work", "cap", "expect_cap_error"),
+    [
+        (5.0, 0.0, 0.3, True),  # 排队超限: 放弃
+        (0.0, 0.6, 0.3, False),  # 真正在发请求的时间不算排队, 不受上限限制
+        (0.2, 0.0, 0.5, False),  # 排队没到上限
+        (0.2, 0.0, None, False),  # 不设上限
+        (5.0, 0.0, 0.3, True),
+    ],
+)
+async def test_fetch_with_queue_cap_counts_only_queue_time(
+    queue: float, work: float, cap: float | None, expect_cap_error: bool
+) -> None:
+    clock = QueueClock()
+    started = time.monotonic()
+    if expect_cap_error:
+        with pytest.raises(SourceError) as info:
+            await fetch_with_queue_cap(lambda: _slow(queue, work), clock, cap, poll=0.05)
+        assert info.value.detail == QUEUE_CAP_DETAIL
+        assert time.monotonic() - started < 2.0  # 没有等满 5 秒: 取回已被取消
+        assert not clock.queueing
+    else:
+        assert await fetch_with_queue_cap(lambda: _slow(queue, work), clock, cap, poll=0.05) == "ok"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_fetch_with_queue_cap_cancels_fetch_when_caller_cancelled() -> None:
+    clock = QueueClock()
+    inner_cancelled = asyncio.Event()
+
+    async def fetch() -> str:
+        try:
+            with queue_wait():
+                await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            inner_cancelled.set()
+            raise
+        return "late"
+
+    task = asyncio.create_task(fetch_with_queue_cap(fetch, clock, 100.0, poll=0.05))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert inner_cancelled.is_set()
+
+
+@pytest.mark.parametrize(
+    ("site", "enabled", "retry", "expected"),
+    [
+        ("javdb", True, False, 20.0),
+        ("javdb", False, False, None),  # 总开关关: 旧行为
+        ("javdb", True, True, None),  # 补抓任务不设上限
+        ("minnano", True, False, None),  # 不是按账号限速的站
+    ],
+)
+def test_cap_for(site: str, enabled: bool, retry: bool, expected: float | None) -> None:
+    assert cap_for(site, enabled=enabled, seconds=20, retry=retry) == expected
+
+
+def test_deferred_followups_one_per_actor_and_empty_when_nothing_deferred() -> None:
+    assert deferred_followups(7, []) == []
+    follow = deferred_followups(7, ["javdb"])
+    assert len(follow) == 1
+    assert follow[0].task_type is TaskType.ACTOR_SCRAPE
+    assert follow[0].payload["no_defer"] is True
+    assert follow[0].payload["actor_id"] == 7
+    assert follow[0].priority < -1  # 排在推送 (-1) 与新任务后面
+
+
+def _hot(**kw: object) -> HotSettings:
+    return HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[SiteName.MINNANO, SiteName.JAVDB],
+            image_sites=[SiteName.GFRIENDS],
+            download_images=False,
+            **kw,  # type: ignore[arg-type]
+        )
+    )
+
+
+async def _actor(repo: Repository, name: str) -> int:
+    await repo.upsert_metadata(number=f"DF-{name}", actors=[name])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor_id = next(a.id for a in actors if a.name == name)
+    assert actor_id is not None
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.gender = ActorGender.FEMALE
+    await repo.save_actor(actor)
+    return actor_id
+
+
+async def _run(
+    handler: ActorScrapeHandler, payload: ActorScrapePayload, hot: HotSettings, tmp_path: Path
+) -> TaskResult[ActorScrapeResult]:
+    task = Task(id=1, type=TaskType.ACTOR_SCRAPE, status=TaskStatus.RUNNING, payload=payload.model_dump(mode="json"))
+    rec = Recorder.begin(tmp_path, task, hot)
+    try:
+        return await handler.handle(payload)
+    finally:
+        rec.close()
+
+
+def _crawlers(javdb: _Fake) -> tuple[dict[str, _Fake], _Fake]:
+    minnano = _Fake(ActorMetadata(name="Alice", birthday="2000-01-01", aliases=["ありす"]), work=0.05)
+    gfriends = _Fake(ActorMetadata(name="Alice", image_urls=["https://img.example/a.jpg"]))
+    return {"minnano": minnano, "javdb": javdb, "gfriends": gfriends}, minnano
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fields(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """javdb 排队超限: 任务不等它, 其它站的字段照写, javdb 记成没取到并排补抓; 补抓只请求 javdb, 它独有的别名 / 性别补上."""
+    actor_id = await _actor(repo, "Alice")
+    javdb = _Fake(ActorMetadata(name="Alice", aliases=["中文别名"], gender=ActorGender.FEMALE), queue=30.0)
+    crawlers, minnano = _crawlers(javdb)
+    hot = _hot(defer_max_wait_seconds=1)
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot)
+
+    started = time.monotonic()
+    result = await _run(handler, ActorScrapePayload(actor_id=actor_id), hot, tmp_path)
+    assert time.monotonic() - started < 10.0  # 没有等 javdb 的 30 秒
+    assert result.success
+    assert result.result is not None
+    assert result.result.failed_sites == ["javdb"]
+    detail = {row.site: row.detail for row in result.result.outcomes if row.outcome is SiteOutcomeKind.FAILED}
+    assert detail["javdb"] == QUEUE_CAP_DETAIL
+    saved = await repo.get_actor(actor_id)
+    assert saved is not None
+    assert saved.birthday == "2000-01-01"  # 别的站的字段照写
+    assert "中文别名" not in await repo.get_actor_aliases(actor_id)
+    assert [f.task_type for f in result.followups] == [TaskType.ACTOR_SCRAPE]
+    follow_payload = ActorScrapePayload.model_validate(result.followups[0].payload)
+    assert follow_payload.no_defer is True
+
+    # 补抓: javdb 这次不再排队 (队列空了), 不设上限; 其它站命中库里快照, 不再请求
+    minnano_calls = minnano.calls
+    javdb._queue = 0.0
+    again = await _run(handler, follow_payload, hot, tmp_path)
+    assert again.success
+    assert minnano.calls == minnano_calls
+    assert "中文别名" in await repo.get_actor_aliases(actor_id)  # javdb 独有字段补上
+    assert again.followups == [] or all(f.task_type is not TaskType.ACTOR_SCRAPE for f in again.followups)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_defer_switch_off_waits_for_javdb_like_before(repo: Repository) -> None:
+    actor_id = await _actor(repo, "Alice")
+    javdb = _Fake(ActorMetadata(name="Alice", aliases=["中文别名"]), queue=1.5)
+    crawlers, _ = _crawlers(javdb)
+    handler = ActorScrapeHandler(
+        repo, _Factory(crawlers), AsyncMock(), _hot(defer_slow_sites=False, defer_max_wait_seconds=1)
+    )
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
+    assert result.success
+    assert result.result is not None
+    assert result.result.failed_sites == []
+    assert "中文别名" in await repo.get_actor_aliases(actor_id)
+    assert not any(f.task_type is TaskType.ACTOR_SCRAPE for f in result.followups)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_no_defer_payload_ignores_cap(repo: Repository) -> None:
+    actor_id = await _actor(repo, "Alice")
+    javdb = _Fake(ActorMetadata(name="Alice", aliases=["中文别名"]), queue=1.5)
+    crawlers, _ = _crawlers(javdb)
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), _hot(defer_max_wait_seconds=1))
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, no_defer=True))
+    assert result.result is not None
+    assert result.result.failed_sites == []
+    assert "中文别名" in await repo.get_actor_aliases(actor_id)

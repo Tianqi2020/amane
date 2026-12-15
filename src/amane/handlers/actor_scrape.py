@@ -2,6 +2,7 @@ import asyncio
 import time
 import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass  # (fork)
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
@@ -30,7 +31,9 @@ from ..aggregate.stale import (
     stale_marks,
     stale_sites,
 )
+from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
+from ..crawlers.queue_clock import QueueClock  # (fork)
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
 from ..db.actor_person import (
     actor_to_aggregated,
@@ -50,6 +53,7 @@ from ..observability.models import SiteOutcomeKind
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
+from .actor_defer import QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
@@ -227,6 +231,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         failed_sites: list[str] = []
         cache_hits: set[str] = set()
         stale_fallback: set[str] = set()
+        deferred_by_queue: set[str] = set()  # (fork) 排队太久先放一边的站 (``actor_defer``)
         observations: list[SiteObservation] = []
         attempts: list[FetchAttempt] = []
         rec.update_summary(eligible_sites=list(sites), sites_queried=list(sites))
@@ -252,18 +257,35 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )  # (fork)
             romaji = await self._romaji_names(names) if _any_needs_romaji(crawlers.values()) else []  # (fork)
 
+            # (fork) 每站一个排队时间钟: 限速排队超过上限就先放一边 (``actor_defer``); 全部在途都在排队时让出工作位
+            clocks = {str(site): QueueClock() for site in phase}
+            park = ParkWhenQueued(clocks)
+
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
                 nonlocal done
-                meta, cache_hit = await _fetch_site(
-                    site,
-                    crawlers.get(site),
-                    _names_for(crawlers.get(site), names, romaji),  # (fork)
-                    raw_cache,
-                    stale_fallback,
-                    observations=observations,
-                    attempts=attempts,
-                    only_changed=payload.only_changed,  # (fork)
-                )
+                try:
+                    meta, cache_hit = await _fetch_site(
+                        site,
+                        crawlers.get(site),
+                        _names_for(crawlers.get(site), names, romaji),  # (fork)
+                        raw_cache,
+                        stale_fallback,
+                        observations=observations,
+                        attempts=attempts,
+                        only_changed=payload.only_changed,  # (fork)
+                        queue=QueueLimit(  # (fork)
+                            clocks[str(site)],
+                            cap_for(
+                                str(site),
+                                enabled=cfg.defer_slow_sites,
+                                seconds=cfg.defer_max_wait_seconds,
+                                retry=payload.no_defer,
+                            ),
+                            deferred_by_queue,
+                        ),
+                    )
+                finally:
+                    park.done(str(site))  # (fork)
                 if cache_hit:
                     cache_hits.add(str(site))
                 done += 1
@@ -271,7 +293,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 return site, meta
 
             # 并发完成, 结果按配置顺序收集: failed_sites 与合并优先级都不随完成顺序变化.
-            for site, meta in await asyncio.gather(*(_one(site) for site in phase)):
+            try:
+                gathered = await asyncio.gather(*(_one(site) for site in phase))
+            finally:
+                park.close()  # (fork) 这一段结束: 收回让出的工作位
+            for site, meta in gathered:
                 results[site] = meta
                 if meta is None:
                     failed_sites.append(site)
@@ -478,7 +504,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 withdrawn_aliases=len(withdrawn.plan.aliases),
                 withdrawn_fields=len(withdrawn.plan.fields),
             ),
-            followups=self._followups(pushed_actor_id, final_overview),
+            followups=[
+                *self._followups(pushed_actor_id, final_overview),
+                # (fork) 排队太久先放一边、又没有旧快照可退回的站: 补抓一次 (其它站命中快照, 只请求它)
+                *deferred_followups(pushed_actor_id, sorted(deferred_by_queue - stale_fallback)),
+            ],
         )
 
     async def _has_unsettled_identity(self, actor: Actor) -> bool:
@@ -663,6 +693,15 @@ def _ascii_fold(text: str) -> str:  # (fork)
     return folded if folded.isascii() else ""
 
 
+@dataclass(frozen=True, slots=True)
+class QueueLimit:
+    """(fork) 一个站这次取回的排队时间钟与上限 (``handlers/actor_defer.py``); 超限的站名记进 ``deferred``."""
+
+    clock: QueueClock
+    cap: float | None
+    deferred: set[str]
+
+
 async def _fetch_site(
     site: SiteName,
     crawler: ActorFetcher | None,
@@ -672,6 +711,7 @@ async def _fetch_site(
     observations: list[SiteObservation] | None = None,
     attempts: list[FetchAttempt] | None = None,
     only_changed: bool = False,
+    queue: QueueLimit | None = None,  # (fork)
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
@@ -733,9 +773,14 @@ async def _fetch_site(
 
     async def _by_lookup_name() -> ActorMetadata | None:
         try:
+            if queue is not None:  # (fork)
+                return await fetch_with_queue_cap(_lookup_names, queue.clock, queue.cap)
             return await _lookup_names()
         except SourceError as exc:
-            if (
+            if exc.detail == QUEUE_CAP_DETAIL and queue is not None:  # (fork) 排队太久先放一边 = 没发完请求, 不记尝试
+                queue.deferred.add(str(site))
+                skipped.append(True)
+            elif (
                 exc.detail in SKIP_DETAILS
             ):  # 熔断 / 停用 / 预算 / 闸门拦下 = 没真发请求, 第一层不记尝试 (后面也不补记 miss)
                 skipped.append(True)

@@ -307,7 +307,9 @@ class AsyncWorker:
         if not caps:
             return set()
         running: dict[TaskType, int] = {}
-        for task_type in self._active_types.values():
+        for task_id, task_type in self._active_types.items():
+            if self._parks.is_parked(task_id):
+                continue  # (fork) 让位中 (在等限速排队) 的不占本类型名额, 否则补抓任务排队时新任务进不来
             running[task_type] = running.get(task_type, 0) + 1
         return {task_type for task_type, cap in caps.items() if running.get(task_type, 0) >= cap}
 

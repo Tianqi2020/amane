@@ -376,3 +376,16 @@ async def test_engine_third_stage_parks_while_the_fetch_waits_in_the_queue(monke
         )
     assert seen == [True, False]
     assert not lease.parked and reg.count == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_parked_tasks_do_not_count_toward_the_type_cap(repo: Repository) -> None:
+    """演员刮削的补抓任务在限速里排队 (让位中) 时不占本类型名额, 新的演员刮削仍能开始; 收回后照常计数."""
+    worker = AsyncWorker(repo=repo, handlers={}, concurrency=4, max_parked=2)
+    worker._active_types = {1: TaskType.ACTOR_SCRAPE, 2: TaskType.ACTOR_SCRAPE, 3: TaskType.SCRAPE}
+    caps = {TaskType.ACTOR_SCRAPE: 2}
+    assert worker._capped_types(caps) == {TaskType.ACTOR_SCRAPE}
+    assert worker._parks.park(1)
+    assert worker._capped_types(caps) == set()
+    worker._parks.unpark(1)
+    assert worker._capped_types(caps) == {TaskType.ACTOR_SCRAPE}

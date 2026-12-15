@@ -2532,6 +2532,21 @@ class ActorScrapingConfig(SettingsModel):
         ),
     )
 
+    defer_slow_sites: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "演员刮削里 javdb 这类按账号限速的站排队等许可超过下面的秒数时, 先完成别的站并保存, 不再等它: "
+            "javdb 记成没取到 (原因 queue_timeout), 另排一个低优先级的补抓任务, 之后只请求它 (其它站用已存的快照), "
+            "它独有的别名与性别照样补上. 关闭则一直等 (旧行为)"
+        ),
+    )
+    defer_max_wait_seconds: int = Field(  # (fork)
+        default=20,
+        ge=1,
+        le=600,
+        description="演员刮削里按账号限速的站累计排队满这么多秒就改为稍后补抓 (「先完成别的站」开着时才用)",
+    )
+
     gfriends_repo: str = Field(
         default="https://github.com/gfriends/gfriends",
         description="gFriends GitHub 仓库 URL",
