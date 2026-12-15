@@ -1687,6 +1687,36 @@
       "debug_capture_videos": {
         "label": "Also Save Videos",
         "description": "When on, debug and failure captures also store video / segment bodies; by default only type and size are logged"
+      },
+      "retention_days": {
+        "label": "Log retention (days)",
+        "description": "When logs exceed the keep-all size, task logs and old logs older than this are deleted"
+      },
+      "keep_below_value": {
+        "label": "Keep everything below",
+        "description": "While total log size stays below this, nothing is deleted regardless of age"
+      },
+      "keep_below_unit": {
+        "label": "Unit",
+        "options": {
+          "KB": "KB",
+          "MB": "MB",
+          "GB": "GB"
+        },
+        "description": "Unit of the previous field"
+      },
+      "max_total_value": {
+        "label": "Maximum total log size",
+        "description": "Above this, the oldest logs are deleted until the total fits, regardless of age"
+      },
+      "max_total_unit": {
+        "label": "Unit",
+        "options": {
+          "KB": "KB",
+          "MB": "MB",
+          "GB": "GB"
+        },
+        "description": "Unit of the previous field"
       }
     },
     "llm": {
@@ -2701,6 +2731,10 @@
     "failed": "Task failed"
   },
   "javlibrarySync": {
+    "moved": {
+      "body": "JavLibrary sync has moved to the Feed sources page.",
+      "link": "Open JavLibrary sync on the Feed sources page"
+    },
     "enabled": {
       "label": "Enable JavLibrary sync",
       "description": "Off: nothing is read from or written to JavLibrary, including the schedule"

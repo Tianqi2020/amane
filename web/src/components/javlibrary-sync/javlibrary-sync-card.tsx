@@ -22,7 +22,7 @@ const ALERT_STOPS = new Set([
   "delete_spike",
 ]);
 
-/** 设置页「JavLibrary 同步」顶部: 总开关、删掉的片怎么处理、立即同步与当前状态. */
+/** 订阅源页「JavLibrary 同步」抽屉顶部 (由 javlibrary-sync-panel.tsx 放置; 设置页那一页只留指引): 总开关、删掉的片怎么处理、立即同步与当前状态. */
 export function JavlibrarySyncCard() {
   const { t } = useTranslation(["settings", "common", "tasks"]);
   const queryClient = useQueryClient();
