@@ -140,7 +140,7 @@ async def test_write_payload_uses_the_type_mapping_and_ajax_id() -> None:
     [
         (FormPostResult(200, '{"ERROR": 1}'), None),
         (FormPostResult(204, ""), "http_204"),  # 不是站点脚本认的成功应答
-        (FormPostResult(200, '{"ERROR": -2}'), "http_200"),
+        (FormPostResult(200, '{"ERROR": -2}'), "site_error_-2"),
         (FormPostResult(403, "forbidden"), StopReason.WRITE_REJECTED),
         (FormPostResult(401, ""), StopReason.WRITE_REJECTED),
         (FormPostResult(500, "boom"), "http_500"),
@@ -235,7 +235,11 @@ async def test_write_is_refused_while_the_type_mapping_is_unverified(monkeypatch
         (200, '{"ERROR": 0}', False),
         (200, '{"ERROR": -2}', False),
         (200, '{"ERROR": true}', False),
-        (200, '{"ERROR": "1"}', False),
+        (200, '{"ERROR": "1"}', True),  # 站点脚本是 JS 的 ERROR > 0, 数字字符串也算
+        (200, '{"ERROR": "x"}', False),
+        (200, '<html><body><pre>{"ERROR":1}</pre></body></html>', True),  # 经浏览器渲染的 JSON
+        (200, "<html><body><pre>{&quot;ERROR&quot;:2}</pre></body></html>", True),
+        (200, '<html><body><pre>{"ERROR":-2}</pre></body></html>', False),
         (200, "[1]", False),
         (200, "ok", False),
         (204, "", False),
