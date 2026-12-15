@@ -1,6 +1,7 @@
-import { Badge, Button, Checkbox, Table, Text, Tooltip } from "@mantine/core";
+import { Badge, Button, Checkbox, Group, Table, Text, Tooltip } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import type { DataUsageItem } from "@/client/types.gen";
+import { SettingsLink } from "@/components/common/settings-link";
 import { useUsageLabels } from "@/hooks/use-usage-labels";
 import {
   LEVEL_COLOR,
@@ -11,6 +12,17 @@ import {
 } from "@/lib/data-usage";
 import { formatFileSize } from "@/lib/utils";
 import { toneColor } from "@/lib/ui-colors";
+
+/** (fork) 有对应设置的条目: 类型 -> 设置分页 id 与直达文案键 (common:settingsLink.*). */
+const ITEM_SETTINGS: Partial<Record<DataUsageItem["type"], { section: string; labelKey: string }>> =
+  {
+    sources: { section: "data", labelKey: "retentionSettings" },
+    app_logs: { section: "data", labelKey: "logSettings" },
+    task_logs: { section: "data", labelKey: "logSettings" },
+    library_trash: { section: "cleanup", labelKey: "trashSettings" },
+    test_mode: { section: "test_mode", labelKey: "testModeSettings" },
+    library_undo: { section: "test_mode", labelKey: "testModeSettings" },
+  };
 
 const NOWRAP = { whiteSpace: "nowrap" } as const;
 /** 徽标默认在窄列里被省略号截断; 级别文字必须完整显示. */
@@ -41,6 +53,7 @@ export function UsageTable({
   onOpenSourcesPurge,
 }: UsageTableProps) {
   const { t } = useTranslation("dataUsage");
+  const { t: tc } = useTranslation("common");
   const labels = useUsageLabels();
 
   function groupHead(group: UsageGroup): { title: string; note?: string; sample?: DataUsageItem } {
@@ -59,6 +72,18 @@ export function UsageTable({
       };
     }
     return { title: group.id };
+  }
+
+  function settingsFor(type: DataUsageItem["type"]) {
+    const entry = ITEM_SETTINGS[type];
+    if (!entry) return null;
+    return (
+      <SettingsLink
+        variant="text"
+        section={entry.section}
+        label={tc(`settingsLink.${entry.labelKey}` as never)}
+      />
+    );
   }
 
   function disabledReason(item: DataUsageItem): string | null {
@@ -166,17 +191,19 @@ export function UsageTable({
                           {t("item.error", { error: item.error })}
                         </Text>
                       ) : null}
-                      {item.type === "sources" ? (
-                        <Button
-                          mt={4}
-                          size="compact-xs"
-                          variant="light"
-                          data-testid="open-sources-purge"
-                          onClick={onOpenSourcesPurge}
-                        >
-                          {t("sourcesPurge.open")}
-                        </Button>
-                      ) : null}
+                      <Group gap="xs" mt={4} wrap="nowrap">
+                        {item.type === "sources" ? (
+                          <Button
+                            size="compact-xs"
+                            variant="light"
+                            data-testid="open-sources-purge"
+                            onClick={onOpenSourcesPurge}
+                          >
+                            {t("sourcesPurge.open")}
+                          </Button>
+                        ) : null}
+                        {settingsFor(item.type)}
+                      </Group>
                     </Table.Td>
                     <Table.Td maw={320}>
                       <Tooltip label={item.path} multiline maw={560}>
