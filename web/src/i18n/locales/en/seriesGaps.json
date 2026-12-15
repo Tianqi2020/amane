@@ -89,5 +89,11 @@
     "colSubscribed": "Subscribed",
     "colNew": "New",
     "notSubscribed": "Not subscribed"
-  }
+  },
+  "imageNotFound": "Image not found",
+  "imageFailed": "Image download failed, will retry",
+  "stillsBadge_one": "{{count}} still",
+  "stillsBadge_other": "{{count}} stills",
+  "showStills_one": "Show still ({{count}})",
+  "showStills_other": "Show stills ({{count}})"
 }

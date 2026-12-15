@@ -96,6 +96,8 @@ async def world(
     _write(data_dir / "gfriends.etag", 2)
     _write(data_dir / "tools" / "realesrgan" / "bin.exe", 4000)
     _write(data_dir / "resources-sr" / "ab" / "poster.jpg", 1234)
+    _write(data_dir / "series-catalog" / "ABC-001" / "cover.jpg", 500)
+    _write(data_dir / "series-catalog" / "ABC-001" / "info.json", 50)
     _write(data_dir / "models" / "m" / "v1" / "vision.onnx", 6000)
     _write(data_dir / "plugins" / "p" / "main.py", 30)
     _write(data_dir / "watermarks" / "x.png", 20)
@@ -163,6 +165,8 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
         "data_dir/gfriends_index": (42, 2, "redownload"),
         "data_dir/sr_tools": (4000, 1, "redownload"),
         "data_dir/sr_posters": (1234, 1, "redownload"),
+        # 系列补全页的图: 已下架的下不回来, 按「可能找不回」.
+        "data_dir/series_catalog_cache": (550, 2, "lossy"),
         "data_dir/semantic_models": (6000, 1, "redownload"),
         "data_dir/plugins": (30, 1, "protected"),
         "data_dir/watermarks": (20, 1, "protected"),
@@ -186,6 +190,8 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
     assert items["data_dir/database_backup"]["clearable"] is True
     assert items["data_dir/sr_tools"]["needs_idle_worker"] is True
     assert items["data_dir/sr_posters"]["needs_idle_worker"] is True
+    assert items["data_dir/series_catalog_cache"]["needs_idle_worker"] is True
+    assert items["data_dir/series_catalog_cache"]["clearable"] is True
     assert items["data_dir/gfriends_index"]["needs_idle_worker"] is False
     assert body["libraries_included"] is False
     assert not [k for k in items if k.startswith("library:")]

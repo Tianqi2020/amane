@@ -183,7 +183,8 @@ class R18Repository:
     async def list_series_works(self, series_id: int, limit: int = 2000) -> list[R18SeriesWork]:
         """系列下的全部行 (配信与通販); 同一部片的多行由调用方按番号合并."""
         stmt = text(
-            "SELECT content_id, service_code, dvd_id, title_ja, release_date, jacket_thumb_url, jacket_full_url "
+            "SELECT content_id, service_code, dvd_id, title_ja, release_date, jacket_thumb_url, jacket_full_url, "
+            "gallery_full_first, gallery_full_last, gallery_thumb_first, gallery_thumb_last "
             "FROM derived_video WHERE series_id = :series_id "
             "ORDER BY release_date ASC NULLS LAST, content_id LIMIT :limit"
         )
