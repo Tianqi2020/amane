@@ -13,7 +13,7 @@ from typing import Any
 
 from ...aggregate.actor_merge import ExtraCostar
 from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
-from ...crawlers.cast_names import clean_cast_names  # (fork)
+from ...crawlers.cast_names import cast_roster_scope, clean_cast_names  # (fork)
 from ...crawlers.models import FilmActor
 from ...db.models import CostarRecord, CostarStatus
 from ...handlers.legacy_nfo import NFO_SOURCE
@@ -97,7 +97,8 @@ class CostarRejudger(RowRejudger):
         清洗后什么都不剩 -> 撤回 (备注不是人); 剩下干净名字的, 都已在名单里 (名单来自网上来源) 或是男性 -> 撤回,
         否则要重刮兜底来源才会换成干净名字 (旧快照里存的还是带备注的写法).
         """
-        cleaned = clean_cast_names(row.name)
+        with cast_roster_scope(await self._repo.actor_match_keys()):  # (fork) 「・」连写按库里已有演员与名单定拆不拆
+            cleaned = clean_cast_names(row.name, known=listed)
         if cleaned == [row.name.strip()]:
             return None
         if not cleaned:

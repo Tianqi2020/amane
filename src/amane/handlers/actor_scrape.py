@@ -33,6 +33,7 @@ from ..aggregate.stale import (
 )
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
+from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.queue_clock import QueueClock  # (fork)
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
 from ..db.actor_person import (
@@ -59,6 +60,7 @@ from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
 from .actor_stage_name import StageNameUpdater
 from .actor_withdraw import WithdrawOutcome, untrusted_sites_of, withdraw_untrusted  # (fork)
+from .cast_roster import CastRosterCache  # (fork)
 from .models import ActorPushPayload, ActorScrapePayload, ActorScrapeResult, CacheKind
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
@@ -112,6 +114,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         self._resource_store = resource_store
         self._web_client = web_client
         self._stage_names = StageNameUpdater(repo, pipeline_config)
+        self._cast_roster = CastRosterCache(repo)  # (fork)
 
     def failure_result(self, payload: ActorScrapePayload) -> ActorScrapeResult | None:
         """抓取之后崩掉时, 站点明细仍要能看到."""
@@ -165,6 +168,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             current().warning("actor scrape follow-up failed", actor_id=actor_id, exc_info=True)
 
     async def _scrape(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
+        with cast_roster_scope(await self._cast_roster.keys()):  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)
+            return await self._scrape_inner(payload)
+
+    async def _scrape_inner(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         bind_contextvars(actor_id=payload.actor_id)
         rec = current()
 

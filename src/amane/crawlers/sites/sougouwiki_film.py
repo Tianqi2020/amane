@@ -124,7 +124,7 @@ def _cast_of(cell: Selector) -> tuple[str, ...]:
     if not names:
         names = [n.strip() for n in re.split(r"[／/、,]", plain) if n.strip()]
     names = [re.sub(r"^[^：:]{1,6}[：:]", "", n) for n in names]
-    names = [clean for n in names for clean in clean_cast_names(n)]  # (fork) 备注与连写的清洗 (台账 Q213)
+    names = [clean for n in names for clean in clean_cast_names(n, known=names)]  # (fork) 备注与连写的清洗 (台账 Q213)
     return tuple(dict.fromkeys(n for n in names if n and n not in _NO_CAST))
 
 
