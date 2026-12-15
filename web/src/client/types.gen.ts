@@ -22038,6 +22038,12 @@ export type ListActorsData = {
          */
         has_image?: boolean | null;
         /**
+         * Include Filmless
+         *
+         * 是否包含没有任何关联影片的演员; 默认只返回至少关联一部影片的演员
+         */
+        include_filmless?: boolean;
+        /**
          * Gender
          *
          * 性别多选 (可重复)
