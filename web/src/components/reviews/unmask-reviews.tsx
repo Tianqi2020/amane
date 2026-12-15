@@ -1,15 +1,4 @@
-import {
-  Badge,
-  Box,
-  Button,
-  Card,
-  Group,
-  SegmentedControl,
-  Stack,
-  Table,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Badge, Button, Card, Group, Stack, Table, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -28,8 +17,10 @@ import type {
   UnmaskRecordItem,
   UnmaskSpan,
 } from "@/client/types.gen";
-import { ListPagination } from "@/components/common/list-pagination";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
+import { toneColor } from "@/lib/ui-colors";
 
 const PAGE_SIZE = 30;
 const FILTERS = ["pending", "all"] as const;
@@ -51,10 +42,10 @@ type Decide = (
 ) => void;
 
 const STATUS_COLOR: Record<string, string> = {
-  applied: "teal",
-  review: "orange",
-  kept: "gray",
-  legacy: "grape",
+  applied: toneColor("success"),
+  review: toneColor("warning"),
+  kept: toneColor("neutral"),
+  legacy: toneColor("neutral"),
 };
 
 /** 原文里把打码处标出来: 已还原的显示填的字, 其余显示打码字. */
@@ -114,16 +105,16 @@ function SpanRow({
   return (
     <Stack gap={4} py={4} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
       <Group gap={6} wrap="wrap">
-        <Badge variant="light" color={STATUS_COLOR[span.status] ?? "gray"} tt="none">
+        <Badge variant="light" color={STATUS_COLOR[span.status] ?? "gray"}>
           {t(`unmask.status.${span.status}`)}
         </Badge>
         {span.method != null && (
-          <Badge variant="outline" size="sm" tt="none">
+          <Badge variant="outline" size="sm">
             {t(`unmask.method.${span.method}`)}
           </Badge>
         )}
         {span.grade != null && (
-          <Badge variant="outline" size="sm" color="gray" tt="none">
+          <Badge variant="outline" size="sm" color="gray">
             {t(`unmask.grade.${span.grade}`)}
           </Badge>
         )}
@@ -212,13 +203,13 @@ function TagRow({
       wrap="wrap"
       style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}
     >
-      <Badge variant="light" color={STATUS_COLOR[item.status] ?? "gray"} tt="none">
+      <Badge variant="light" color={STATUS_COLOR[item.status] ?? "gray"}>
         {t(`unmask.status.${item.status}`)}
       </Badge>
       <Text size="sm" fw={600}>
         {item.tag}
       </Text>
-      <Badge variant="outline" size="sm" color="gray" tt="none">
+      <Badge variant="outline" size="sm" color="gray">
         {t(`unmask.grade.${item.grade}`)}
       </Badge>
       <Text size="xs" c="dimmed">
@@ -268,7 +259,6 @@ function TagSources() {
               key={item.source}
               variant={item.excluded ? "outline" : "light"}
               color={item.excluded ? "gray" : "blue"}
-              tt="none"
             >
               {t("unmask.tagSources.item", {
                 source: item.source,
@@ -337,110 +327,103 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
   }
 
   return (
-    <Stack gap="md">
-      {!single && (
-        <>
-          <Text size="sm" c="dimmed">
-            {t("unmask.hint")}
-          </Text>
-          <TagSources />
-          <SegmentedControl
-            w="fit-content"
+    <ReviewTabLayout
+      description={single ? undefined : t("unmask.hint")}
+      summary={single ? undefined : <TagSources />}
+      toggle={
+        single ? undefined : (
+          <EnumToggle
+            options={FILTERS}
             value={filter}
-            onChange={(v) => {
-              const next = FILTERS.find((f) => f === v);
-              if (next == null) return;
+            getLabel={(f) => t(`unmask.filter.${f}`)}
+            onChange={(next) => {
               setFilter(next);
               setPage(1);
             }}
-            data={FILTERS.map((f) => ({ value: f, label: t(`unmask.filter.${f}`) }))}
           />
-        </>
-      )}
-      {items.length === 0 && !isLoading ? (
-        <Text c="dimmed" ta="center" py="xl">
-          {t("unmask.empty")}
-        </Text>
-      ) : (
-        <Box style={{ overflowX: "auto" }}>
-          <Table verticalSpacing="sm" miw={900}>
-            <Table.Thead>
-              <Table.Tr>
-                {!single && <Table.Th w={170}>{t("columns.number")}</Table.Th>}
-                <Table.Th w={90}>{t("columns.field")}</Table.Th>
-                <Table.Th>{t("unmask.columns.evidence")}</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {items.map((record) => (
-                <Table.Tr
-                  key={record.id}
-                  id={`review-unmask-${record.id}`}
-                  style={{ verticalAlign: "top" }}
-                >
-                  {!single && (
-                    <Table.Td>
-                      <Link
-                        to="/meta/$metadataId"
-                        params={{ metadataId: String(record.metadata_id) }}
-                        style={{
-                          color: "var(--mantine-color-anchor)",
-                          fontWeight: 600,
-                          fontSize: "var(--mantine-font-size-sm)",
-                        }}
-                      >
-                        {record.number}
-                      </Link>
-                      {record.title != null && (
-                        <Text size="xs" c="dimmed" lineClamp={2}>
-                          {record.title}
-                        </Text>
-                      )}
-                    </Table.Td>
-                  )}
+        )
+      }
+      empty={items.length === 0 && !isLoading}
+      emptyMessage={t("unmask.empty")}
+      page={page}
+      totalPages={single ? 1 : totalPages}
+      onPageChange={setPage}
+    >
+      <Table.ScrollContainer minWidth={900} type="native">
+        <Table verticalSpacing="sm">
+          <Table.Thead>
+            <Table.Tr>
+              {!single && <Table.Th w={170}>{t("columns.number")}</Table.Th>}
+              <Table.Th w={90}>{t("columns.field")}</Table.Th>
+              <Table.Th>{t("unmask.columns.evidence")}</Table.Th>
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {items.map((record) => (
+              <Table.Tr
+                key={record.id}
+                id={`review-unmask-${record.id}`}
+                style={{ verticalAlign: "top" }}
+              >
+                {!single && (
                   <Table.Td>
-                    <Stack gap={4}>
-                      <Badge variant="light" tt="none">
-                        {t(`fields.${record.field}`)}
+                    <Link
+                      to="/meta/$metadataId"
+                      params={{ metadataId: String(record.metadata_id) }}
+                      style={{
+                        color: "var(--mantine-color-anchor)",
+                        fontWeight: 600,
+                        fontSize: "var(--mantine-font-size-sm)",
+                      }}
+                    >
+                      {record.number}
+                    </Link>
+                    {record.title != null && (
+                      <Text size="xs" c="dimmed" lineClamp={2}>
+                        {record.title}
+                      </Text>
+                    )}
+                  </Table.Td>
+                )}
+                <Table.Td>
+                  <Stack gap={4}>
+                    <Badge variant="light">{t(`fields.${record.field}`)}</Badge>
+                    {record.pending > 0 && (
+                      <Badge color={toneColor("warning")} variant="outline" size="sm">
+                        {t("unmask.pending", { num: record.pending })}
                       </Badge>
-                      {record.pending > 0 && (
-                        <Badge color="orange" variant="outline" size="sm" tt="none">
-                          {t("unmask.pending", { num: record.pending })}
-                        </Badge>
-                      )}
-                    </Stack>
-                  </Table.Td>
-                  <Table.Td>
-                    <Stack gap={4}>
-                      {record.field !== "tags" && <MarkedText record={record} />}
-                      {(record.spans ?? []).map((span) => (
-                        <SpanRow
-                          key={`${span.start}-${span.masked}`}
-                          record={record}
-                          span={span}
-                          decide={decide}
-                          busy={resolve.isPending}
-                        />
-                      ))}
-                      {(record.tag_items ?? []).map((item) => (
-                        <TagRow
-                          key={item.code}
-                          record={record}
-                          item={item}
-                          decide={decide}
-                          busy={resolve.isPending}
-                        />
-                      ))}
-                    </Stack>
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        </Box>
-      )}
-      {!single && <ListPagination totalPages={totalPages} page={page} onChange={setPage} />}
-    </Stack>
+                    )}
+                  </Stack>
+                </Table.Td>
+                <Table.Td>
+                  <Stack gap={4}>
+                    {record.field !== "tags" && <MarkedText record={record} />}
+                    {(record.spans ?? []).map((span) => (
+                      <SpanRow
+                        key={`${span.start}-${span.masked}`}
+                        record={record}
+                        span={span}
+                        decide={decide}
+                        busy={resolve.isPending}
+                      />
+                    ))}
+                    {(record.tag_items ?? []).map((item) => (
+                      <TagRow
+                        key={item.code}
+                        record={record}
+                        item={item}
+                        decide={decide}
+                        busy={resolve.isPending}
+                      />
+                    ))}
+                  </Stack>
+                </Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+    </ReviewTabLayout>
   );
 }
 

@@ -12,6 +12,7 @@ import {
 import { ListPagination } from "@/components/common/list-pagination";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
+import { toneColor } from "@/lib/ui-colors";
 
 const PROBLEM_PAGE_SIZE = 50;
 
@@ -35,7 +36,7 @@ export function OutputsCard() {
       <Stack gap="xs">
         <Group justify="space-between">
           <Title order={4}>{t("outputs.title")}</Title>
-          <Badge variant="light" color="gray">
+          <Badge variant="light" color={toneColor("neutral")}>
             {t("outputs.current", { value: data?.current ?? 0 })}
           </Badge>
         </Group>
@@ -43,30 +44,33 @@ export function OutputsCard() {
           {t("outputs.hint")}
         </Text>
         {error ? (
-          <Text c="red" size="sm">
+          <Text c={toneColor("danger")} size="sm">
             {extractErrorMessage(error, t("outputs.loadError"))}
           </Text>
         ) : null}
         {data && !data.enabled ? (
-          <Text size="sm" c="yellow">
+          <Text size="sm" c={toneColor("warning")}>
             {t("outputs.disabled")}
           </Text>
         ) : null}
         {unrecorded > 0 ? (
-          <Text size="sm" c="red" data-testid="outputs-unrecorded">
+          <Text size="sm" c={toneColor("danger")} data-testid="outputs-unrecorded">
             {t("outputs.unrecorded", { value: unrecorded, total: data?.unrecorded ?? unrecorded })}
           </Text>
         ) : null}
         {last ? (
           <Group gap="xs">
-            <Badge variant="light" color="teal">
+            <Badge variant="light" color={toneColor("success")}>
               {t("outputs.ok", { value: last.ok ?? 0 })}
             </Badge>
-            <Badge variant="light" color={problems > 0 ? "red" : "gray"}>
+            <Badge
+              variant="light"
+              color={problems > 0 ? toneColor("danger") : toneColor("neutral")}
+            >
               {t("outputs.problems", { value: problems })}
             </Badge>
             {(last.unreadable ?? 0) > 0 ? (
-              <Badge variant="light" color="yellow">
+              <Badge variant="light" color={toneColor("warning")}>
                 {t("outputs.unreadable", { value: last.unreadable ?? 0 })}
               </Badge>
             ) : null}

@@ -15,6 +15,7 @@ import { useTestModeStatus } from "@/hooks/use-test-mode";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { formatFileSize } from "@/lib/utils";
+import { toneColor } from "@/lib/ui-colors";
 
 /** 设置页「测试模式」一节顶部的状态与操作卡片: 全部还原 / 保留改动并清空记录. */
 export function TestModeCard() {
@@ -45,7 +46,7 @@ export function TestModeCard() {
   if (isLoading) return <Loader size="sm" />;
   if (error || !data) {
     return (
-      <Alert icon={<IconAlertCircle size={18} />} color="red" variant="light">
+      <Alert icon={<IconAlertCircle size={18} />} color={toneColor("danger")} variant="light">
         {extractErrorMessage(error, t("testMode.loadError"))}
       </Alert>
     );
@@ -117,7 +118,7 @@ export function TestModeCard() {
             {data.enabled ? t("testMode.stateOn") : t("testMode.stateOff")}
           </Badge>
           {data.undo_running ? (
-            <Badge color="blue" variant="light" leftSection={<Loader size={10} />}>
+            <Badge color={toneColor("progress")} variant="light" leftSection={<Loader size={10} />}>
               {t("testMode.undoRunning")}
             </Badge>
           ) : null}
@@ -145,7 +146,7 @@ export function TestModeCard() {
         {orphans.length > 0 ? (
           <Alert
             icon={<IconAlertCircle size={18} />}
-            color="orange"
+            color={toneColor("test")}
             variant="light"
             withCloseButton
             onClose={() => setOrphans([])}
@@ -166,7 +167,7 @@ export function TestModeCard() {
         {residues.length > 0 ? (
           <Alert
             icon={<IconAlertCircle size={18} />}
-            color="yellow"
+            color={toneColor("warning")}
             variant="light"
             title={t("testMode.residuesTitle")}
           >
@@ -188,7 +189,7 @@ export function TestModeCard() {
             <Button
               mt="xs"
               size="xs"
-              color="red"
+              color={toneColor("danger")}
               variant="light"
               disabled={busy}
               loading={clearResiduesMutation.isPending}
@@ -208,7 +209,7 @@ export function TestModeCard() {
             {t("testMode.undoAll")}
           </Button>
           <Button
-            color="red"
+            color={toneColor("danger")}
             variant="light"
             leftSection={<IconTrash size={16} />}
             disabled={empty || busy}
