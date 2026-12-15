@@ -1,10 +1,10 @@
 import {
-  ActionIcon,
   Badge,
   Box,
   Button,
   Checkbox,
   Group,
+  type MantineBreakpoint,
   Menu,
   Modal,
   MultiSelect,
@@ -14,7 +14,7 @@ import {
   Table,
   Text,
   TextInput,
-  type MantineBreakpoint,
+  Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
@@ -95,10 +95,10 @@ const DEFAULT_COLUMN_WIDTHS = {
   gender: 72,
   birthday: 120,
   height: 72,
-  bust: 64,
-  waist: 64,
-  hip: 64,
-  cup: 56,
+  bust: 72,
+  waist: 72,
+  hip: 72,
+  cup: 72,
   has_image: 72,
   updated_at: 100,
 } as const satisfies Record<ActorTableColumnKey, number>;
@@ -227,15 +227,11 @@ const ActorTableRow = memo(function ActorTableRow({
             {actor.name}
           </Text>
           {actor.overview_translation_status === "failed" && (
-            <Badge
-              size="xs"
-              color="red"
-              variant="light"
-              ml={6}
-              title={t("browse.overviewTranslation.failedTitle")}
-            >
-              {t("browse.overviewTranslation.failedShort")}
-            </Badge>
+            <Tooltip label={t("browse.overviewTranslation.failedTitle")}>
+              <Badge size="xs" color="red" variant="light" ml={6}>
+                {t("browse.overviewTranslation.failedShort")}
+              </Badge>
+            </Tooltip>
           )}
         </Link>
       </Table.Td>
@@ -312,9 +308,9 @@ const ActorTableRow = memo(function ActorTableRow({
         <Box hiddenFrom="sm" style={{ display: "flex", justifyContent: "flex-end" }}>
           <Menu position="bottom-end" withinPortal>
             <Menu.Target>
-              <ActionIcon size="sm" variant="subtle" aria-label={t("columns.actions")}>
+              <HintedActionIcon label={t("columns.actions")} size="sm" variant="subtle">
                 <IconDots size={14} />
-              </ActionIcon>
+              </HintedActionIcon>
             </Menu.Target>
             <Menu.Dropdown>
               <Menu.Item
@@ -497,7 +493,7 @@ export function ActorTable({
     onSuccess: (res) => {
       notifications.show({
         message: t("favorite.batchUpdated", { count: res.changed }),
-        color: "blue",
+        color: "teal",
       });
       invalidateActors();
     },
@@ -522,7 +518,7 @@ export function ActorTable({
       const attached = variables.body.action === "attach";
       notifications.show({
         message: attached ? t("common:toast.userTagAttached") : t("common:toast.userTagDetached"),
-        color: "blue",
+        color: "teal",
       });
       setTagModalOpen(false);
       setTagIds([]);
@@ -603,7 +599,7 @@ export function ActorTable({
             count: data.updated,
             gender: t(GENDER_I18N_KEY[gender]),
           }),
-          color: "blue",
+          color: "teal",
         });
         clear();
         void queryClient.invalidateQueries({ queryKey: listActorsQueryKey() });
@@ -653,7 +649,7 @@ export function ActorTable({
               ids.length === 1
                 ? t("actors.clearPersonDone")
                 : t("actors.batchClearPersonDone", { count: data.cleared ?? 0 }),
-            color: "blue",
+            color: "teal",
           });
           if (opts?.clearSelection) clear();
           void queryClient.invalidateQueries({ queryKey: listActorsQueryKey() });

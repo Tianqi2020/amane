@@ -1,4 +1,4 @@
-import { Chip, Group, Input, NumberInput, Select, Stack, Text, TextInput } from "@mantine/core";
+import { Group, Input, NumberInput, Select, Stack, Text, TextInput } from "@mantine/core";
 import type { TFunction } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -10,7 +10,6 @@ import {
   INTERVAL_UNITS,
   type Weekday,
   WEEKDAY_DISPLAY_ORDER,
-  WEEKDAYS,
   cronValueWithKind,
   formatCron,
   formatTime,
@@ -20,7 +19,7 @@ import {
   toMonthly,
   toWeekly,
 } from "@/lib/cron";
-import { assertNever, isOneOf } from "@/lib/exhaustive";
+import { assertNever } from "@/lib/exhaustive";
 
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({
   value: String(hour),
@@ -169,29 +168,19 @@ function KindFields({
       return (
         <Stack gap="sm">
           <Input.Wrapper label={t("cron.onDays")} size="sm">
-            <Chip.Group
+            <EnumToggle
               multiple
-              value={weekly.days.map(String)}
+              options={WEEKDAY_DISPLAY_ORDER}
+              value={weekly.days}
               onChange={(values) => {
-                const days = parseWeekdaySelection(values);
+                const days = values.toSorted((a, b) => a - b);
                 if (days.length === 0) return;
                 onEmit({ ...weekly, days });
               }}
-            >
-              <Group gap={6} mt={4}>
-                {WEEKDAY_DISPLAY_ORDER.map((day) => (
-                  <Chip
-                    key={day}
-                    value={String(day)}
-                    size="sm"
-                    variant="outline"
-                    disabled={disabled}
-                  >
-                    {weekdayLabel(day, t)}
-                  </Chip>
-                ))}
-              </Group>
-            </Chip.Group>
+              getLabel={(day) => weekdayLabel(day, t)}
+              disabled={disabled}
+              ariaLabel={t("cron.onDays")}
+            />
           </Input.Wrapper>
           <TimeSelects
             hour={weekly.hour}
@@ -354,15 +343,6 @@ function weekdayLabel(day: Weekday, t: TFunction<"schedules">): string {
     default:
       return assertNever(day, "Weekday");
   }
-}
-
-function parseWeekdaySelection(values: string[]): Weekday[] {
-  const days: Weekday[] = [];
-  for (const item of values) {
-    const n = Number.parseInt(item, 10);
-    if (isOneOf(WEEKDAYS, n)) days.push(n);
-  }
-  return days.toSorted((a, b) => a - b);
 }
 
 function parseNumberInput(value: string | number): number | null {

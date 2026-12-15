@@ -1,4 +1,12 @@
-import { Box, Group, Table, Text, UnstyledButton, type MantineBreakpoint } from "@mantine/core";
+import {
+  Box,
+  Group,
+  Table,
+  Text,
+  Tooltip,
+  UnstyledButton,
+  type MantineBreakpoint,
+} from "@mantine/core";
 import { IconChevronDown, IconChevronUp, IconSelector } from "@tabler/icons-react";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 
@@ -64,9 +72,12 @@ export function SortableTh<T extends string>({
     >
       <UnstyledButton onClick={() => onSort(field)} style={{ display: "block", width: "100%" }}>
         <Group gap={4} wrap="nowrap" style={{ minWidth: 0 }}>
-          <Text span size="sm" fw={active ? 700 : 500} truncate>
-            {label}
-          </Text>
+          {/* (fork) 窄列 (如三围) 的标题会被截断, 悬浮显示完整名称. */}
+          <Tooltip label={label} openDelay={300}>
+            <Text span size="sm" fw={active ? 700 : 500} truncate>
+              {label}
+            </Text>
+          </Tooltip>
           <Icon size={14} stroke={1.5} style={{ flexShrink: 0 }} />
         </Group>
       </UnstyledButton>

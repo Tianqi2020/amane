@@ -81,7 +81,7 @@ export function useFacetIdentityActions({
   const renameMutation = useMutation({
     ...renameFacetMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.metadataUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.metadataUpdated"), color: "teal" });
       setRenameTarget(null);
       invalidate();
     },
@@ -91,7 +91,7 @@ export function useFacetIdentityActions({
   const mergeMutation = useMutation({
     ...mergeFacetsMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.metadataUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.metadataUpdated"), color: "teal" });
       onMerged?.();
       invalidate();
     },
@@ -111,7 +111,7 @@ export function useFacetIdentityActions({
             : dropped
               ? t("common:toast.facetDeletedDropped")
               : t("common:toast.facetDeleted"),
-          color: "blue",
+          color: "teal",
         });
       }
       if (res.missing > 0) {
@@ -133,7 +133,7 @@ export function useFacetIdentityActions({
     ...batchDeleteFacetRulesMutation(),
     onSuccess: (res) => {
       if (res.deleted > 0) {
-        notifications.show({ message: t("common:toast.facetRuleDeleted"), color: "blue" });
+        notifications.show({ message: t("common:toast.facetRuleDeleted"), color: "teal" });
       }
       if (res.missing > 0) {
         notifications.show({
@@ -227,7 +227,7 @@ export function useFacetIdentityActions({
         title: t("manage.mergeConfirm"),
         confirmLabel: t("common:actions.confirm"),
         danger: false,
-        confirmColor: "orange",
+        confirmColor: "yellow",
       };
       let reorganize = false;
       if (syncsNfo) {

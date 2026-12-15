@@ -31,7 +31,6 @@ export function SelectionBar({ count, hint, children }: SelectionBarProps) {
         size="sm"
         variant={count > 0 ? "light" : "outline"}
         color={count > 0 ? undefined : "gray"}
-        tt="none"
       >
         {t("batch.selected", { count })}
       </Badge>

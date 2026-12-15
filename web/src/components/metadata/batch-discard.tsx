@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Alert,
   Badge,
   Button,
@@ -36,6 +35,7 @@ import {
   restorableIds,
   runChunks,
 } from "@/lib/media/batch-discard";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 const CLEAR_LIST_LIMIT = 20;
 
@@ -231,7 +231,7 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
       <Button
         size="xs"
         variant="light"
-        color="orange"
+        color="yellow"
         leftSection={<IconArchive size={14} />}
         disabled={items.length === 0}
         onClick={() => setOpen(true)}
@@ -313,7 +313,7 @@ export function BatchDiscardDialog({
             {t("batchDiscard.noArchiveRoot")}
           </Alert>
         )}
-        <Alert color="orange" variant="light">
+        <Alert color="yellow" variant="light">
           {t("discard.notice")}
         </Alert>
         <div>
@@ -375,21 +375,21 @@ export function BatchDiscardDialog({
                         </Badge>
                       )}
                       {override != null && (
-                        <Badge size="xs" color="orange" variant="light">
+                        <Badge size="xs" color="yellow" variant="light">
                           {t("batchDiscard.customized")}
                         </Badge>
                       )}
-                      <ActionIcon
+                      <HintedActionIcon
+                        label={t("batchDiscard.customize")}
                         variant="subtle"
                         color="gray"
                         size="sm"
                         disabled={skip !== null}
-                        aria-label={t("batchDiscard.customize")}
                         aria-expanded={open}
                         onClick={() => setExpanded((prev) => toggled(prev, item.id))}
                       >
                         {open ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
-                      </ActionIcon>
+                      </HintedActionIcon>
                     </Group>
                     <Collapse expanded={open}>
                       <Stack gap="xs" pl={28} py="xs">
@@ -439,7 +439,7 @@ export function BatchDiscardDialog({
             {t("common:actions.cancel")}
           </Button>
           <Button
-            color="orange"
+            color="yellow"
             loading={submitting}
             disabled={!canSubmit}
             onClick={() => onSubmit(payload)}

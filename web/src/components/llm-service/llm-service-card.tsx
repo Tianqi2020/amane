@@ -53,7 +53,7 @@ export function LlmServiceCard() {
     queryClient.setQueryData(getLlmServiceStatusQueryKey(), result.status);
     setFailure(result.ok ? null : result);
     notifications.show({
-      color: result.ok ? "green" : "red",
+      color: result.ok ? "teal" : "red",
       message: result.message,
       autoClose: result.ok ? 4000 : 10000,
     });
@@ -154,7 +154,7 @@ export function LlmServiceCard() {
       <Stack gap="sm">
         <Group gap="xs">
           <Text fw={600}>{t("llmService.title")}</Text>
-          <Badge color={running ? "green" : "red"} variant="light">
+          <Badge color={running ? "teal" : "red"} variant="light">
             {running ? t("llmService.stateRunning") : t("llmService.stateStopped")}
           </Badge>
           {data.busy ? (

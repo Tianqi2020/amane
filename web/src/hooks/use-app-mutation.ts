@@ -32,7 +32,7 @@ export function useAppMutation<TData, TError, TVars>(
           ? config.successToast(data, vars)
           : config.successToast;
       if (msg) {
-        notifications.show({ color: "green", message: msg });
+        notifications.show({ color: "teal", message: msg });
       }
       config.mutationOptions.onSuccess?.(data, vars, onMutateResult, context);
       config.onSuccess?.(data, vars);

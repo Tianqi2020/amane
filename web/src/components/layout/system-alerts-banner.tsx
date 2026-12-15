@@ -26,7 +26,7 @@ export function SystemAlertsBanner() {
     invalidates: [getSystemAlertsQueryKey()],
     onSuccess: () => {
       notifications.show({
-        color: "green",
+        color: "teal",
         message: t("systemAlerts.retried"),
       });
       void queryClient.invalidateQueries({

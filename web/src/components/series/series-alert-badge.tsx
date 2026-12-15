@@ -1,9 +1,10 @@
-import { ActionIcon, Indicator, Tooltip } from "@mantine/core";
+import { Indicator } from "@mantine/core";
 import { IconBell } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { countSeriesAlertsOptions } from "@/client/@tanstack/react-query.gen";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 const POLL_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -19,24 +20,23 @@ export function SeriesAlertBell() {
   const unread = data?.unread ?? 0;
   const label = unread > 0 ? t("alerts.bellUnread", { count: unread }) : t("alerts.bell");
   return (
-    <Tooltip label={label}>
-      <Indicator
-        label={unread > 99 ? "99+" : unread}
-        disabled={unread === 0}
-        size={16}
-        color="orange"
-        offset={4}
+    <Indicator
+      label={unread > 99 ? "99+" : unread}
+      disabled={unread === 0}
+      size={16}
+      color="yellow"
+      autoContrast
+      offset={4}
+    >
+      <HintedActionIcon
+        label={label}
+        variant="subtle"
+        color={unread > 0 ? "yellow" : "gray"}
+        size="lg"
+        onClick={() => void navigate({ to: "/series-gaps", search: { tab: "new" } })}
       >
-        <ActionIcon
-          variant="subtle"
-          color={unread > 0 ? "orange" : "gray"}
-          size="lg"
-          aria-label={label}
-          onClick={() => void navigate({ to: "/series-gaps", search: { tab: "new" } })}
-        >
-          <IconBell size={18} />
-        </ActionIcon>
-      </Indicator>
-    </Tooltip>
+        <IconBell size={18} />
+      </HintedActionIcon>
+    </Indicator>
   );
 }
