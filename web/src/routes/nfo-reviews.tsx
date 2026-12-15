@@ -1,17 +1,14 @@
 import {
   Badge,
-  Box,
   Button,
   Checkbox,
   Group,
   Modal,
-  SegmentedControl,
   Stack,
   Table,
   Tabs,
   Text,
   Textarea,
-  Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -32,7 +29,10 @@ import type {
   NfoReviewItem,
   NfoReviewStatus,
 } from "@/client/types.gen";
-import { ListPagination } from "@/components/common/list-pagination";
+import { CountBadge } from "@/components/common/count-badge";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { PageHeader } from "@/components/common/page-header";
+import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import {
   FacetDedupReviews,
   useFacetDedupPendingCount,
@@ -41,6 +41,7 @@ import { CostarReviews, useCostarPendingCount } from "@/components/reviews/costa
 import { DuplicateReviews } from "@/components/reviews/duplicate-reviews";
 import { IdentityReviews } from "@/components/reviews/identity-reviews";
 import { RetryToolbar } from "@/components/reviews/retry-toolbar";
+import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
 import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews";
 import { UnmaskReviews, useUnmaskPendingCount } from "@/components/reviews/unmask-reviews";
@@ -51,6 +52,7 @@ import {
 } from "@/components/reviews/unresolved-reviews";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const TABS = [
   "nfo",
@@ -184,7 +186,7 @@ function ValueView({ value }: { value: NfoValue }) {
     return (
       <Group gap={4}>
         {value.map((v, i) => (
-          <Badge key={`${i}:${v}`} variant="light" size="sm" tt="none">
+          <Badge key={`${i}:${v}`} variant="light" size="sm">
             {v}
           </Badge>
         ))}
@@ -302,10 +304,10 @@ function NfoReviewsPage() {
   const unresolvedBlocked = useUnresolvedBlockedCount();
   return (
     <Stack gap="md">
-      <Title order={2}>{t("title")}</Title>
+      <PageHeader title={t("title")} />
       {film != null && tab !== "unresolved" && (
         <Group gap="xs">
-          <Badge variant="light" color="blue" tt="none">
+          <Badge variant="light" color={toneColor("progress")}>
             {t("filmFilter", { id: film })}
           </Badge>
           <Button
@@ -325,44 +327,26 @@ function NfoReviewsPage() {
         }}
         keepMounted={false}
       >
-        <Tabs.List>
+        <ScrollTabsList>
           <Tabs.Tab value="nfo">{t("tabs.nfo")}</Tabs.Tab>
           <Tabs.Tab value="series">{t("tabs.series")}</Tabs.Tab>
           <Tabs.Tab value="duplicates">{t("tabs.duplicates")}</Tabs.Tab>
           <Tabs.Tab value="identity">{t("tabs.identity")}</Tabs.Tab>
           <Tabs.Tab
             value="facetDedup"
-            rightSection={
-              dedupPending > 0 ? (
-                <Badge size="sm" circle>
-                  {dedupPending}
-                </Badge>
-              ) : undefined
-            }
+            rightSection={dedupPending > 0 ? <CountBadge count={dedupPending} /> : undefined}
           >
             {t("tabs.facetDedup")}
           </Tabs.Tab>
           <Tabs.Tab
             value="costars"
-            rightSection={
-              costarPending > 0 ? (
-                <Badge size="sm" circle>
-                  {costarPending}
-                </Badge>
-              ) : undefined
-            }
+            rightSection={costarPending > 0 ? <CountBadge count={costarPending} /> : undefined}
           >
             {t("tabs.costars")}
           </Tabs.Tab>
           <Tabs.Tab
             value="unmask"
-            rightSection={
-              unmaskPending > 0 ? (
-                <Badge size="sm" circle>
-                  {unmaskPending}
-                </Badge>
-              ) : undefined
-            }
+            rightSection={unmaskPending > 0 ? <CountBadge count={unmaskPending} /> : undefined}
           >
             {t("tabs.unmask")}
           </Tabs.Tab>
@@ -370,9 +354,7 @@ function NfoReviewsPage() {
             value="unresolved"
             rightSection={
               unresolvedBlocked > 0 ? (
-                <Badge size="sm" circle color="orange">
-                  {unresolvedBlocked}
-                </Badge>
+                <CountBadge count={unresolvedBlocked} color={toneColor("warning")} />
               ) : undefined
             }
           >
@@ -380,17 +362,11 @@ function NfoReviewsPage() {
           </Tabs.Tab>
           <Tabs.Tab
             value="images"
-            rightSection={
-              imagePending > 0 ? (
-                <Badge size="sm" circle>
-                  {imagePending}
-                </Badge>
-              ) : undefined
-            }
+            rightSection={imagePending > 0 ? <CountBadge count={imagePending} /> : undefined}
           >
             {t("tabs.images")}
           </Tabs.Tab>
-        </Tabs.List>
+        </ScrollTabsList>
         <Tabs.Panel value="nfo" pt="md">
           <NfoConflicts film={film} />
         </Tabs.Panel>
@@ -473,18 +449,18 @@ function NfoConflicts({ film }: { film?: number }) {
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: listNfoReviewsQueryKey() });
       setCustomTarget(null);
-      notifications.show({ message: t("resolved"), color: "teal" });
+      notifications.show({ message: t("resolved"), color: notificationColor("success") });
       if (res.organize_task_ids.length > 0) {
         notifications.show({
           message: t("organizeQueued", { num: res.organize_task_ids.length }),
-          color: "blue",
+          color: notificationColor("submitted"),
         });
       }
     },
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
+        color: notificationColor("error"),
       }),
   });
 
@@ -496,34 +472,38 @@ function NfoConflicts({ film }: { film?: number }) {
   }
 
   return (
-    <Stack gap="md">
-      <SegmentedControl
-        w="fit-content"
-        value={status}
-        onChange={(v) => {
-          const next = STATUSES.find((s) => s === v);
-          if (next == null) return;
-          setStatus(next);
-          setPage(1);
-          setSelected(new Set());
-        }}
-        data={STATUSES.map((s) => ({ value: s, label: t(STATUS_I18N_KEY[s]) }))}
-      />
-      {canRetry && (
-        <RetryToolbar
-          retry={retry}
-          kind="field"
-          selected={[...selected]}
-          onAccepted={() => setSelected(new Set())}
-        />
-      )}
-      {items.length === 0 && !isLoading ? (
-        <Text c="dimmed" ta="center" py="xl">
-          {t("empty")}
-        </Text>
-      ) : (
-        <Box style={{ overflowX: "auto" }}>
-          <Table verticalSpacing="sm" highlightOnHover miw={900}>
+    <>
+      <ReviewTabLayout
+        toggle={
+          <EnumToggle
+            options={STATUSES}
+            value={status}
+            getLabel={(s) => t(STATUS_I18N_KEY[s])}
+            onChange={(next) => {
+              setStatus(next);
+              setPage(1);
+              setSelected(new Set());
+            }}
+          />
+        }
+        belowToolbar={
+          canRetry && (
+            <RetryToolbar
+              retry={retry}
+              kind="field"
+              selected={[...selected]}
+              onAccepted={() => setSelected(new Set())}
+            />
+          )
+        }
+        empty={items.length === 0 && !isLoading}
+        emptyMessage={t("empty")}
+        page={page}
+        totalPages={totalPages}
+        onPageChange={setPage}
+      >
+        <Table.ScrollContainer minWidth={1000} type="native">
+          <Table verticalSpacing="sm" highlightOnHover>
             <Table.Thead>
               <Table.Tr>
                 {canRetry && (
@@ -605,7 +585,7 @@ function NfoConflicts({ film }: { film?: number }) {
                     </Stack>
                   </Table.Td>
                   <Table.Td>
-                    <Group gap={4}>
+                    <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
                       <Button
                         size="compact-xs"
                         variant="light"
@@ -657,9 +637,8 @@ function NfoConflicts({ film }: { film?: number }) {
               ))}
             </Table.Tbody>
           </Table>
-        </Box>
-      )}
-      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
+        </Table.ScrollContainer>
+      </ReviewTabLayout>
       {customTarget != null && (
         <CustomDialog
           item={customTarget}
@@ -668,6 +647,6 @@ function NfoConflicts({ film }: { film?: number }) {
           onSubmit={(value) => choose(customTarget, "custom", value)}
         />
       )}
-    </Stack>
+    </>
   );
 }
