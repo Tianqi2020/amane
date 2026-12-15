@@ -114,6 +114,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.placeholder_min_ratio": (
         "tests/media/test_placeholders_pipeline.py::test_min_ratio_setting_decides_adoption",
     ),
+    "scraping.extrafanart_archive_fallback": (
+        "tests/media/test_archive_still.py::test_switch_off_never_touches_archive",
+    ),
     "scraping.poster_ratio": (f"{_BEHAVIOR_NEW}::test_poster_ratio_sets_cropped_width",),
     "scraping.cover_ratio_tolerance": ("tests/media/test_cover_ratio.py::test_cover_tolerance_decides",),
     "scraping.poster_ratio_tolerance": ("tests/media/test_cover_ratio.py::test_poster_tolerance_decides",),

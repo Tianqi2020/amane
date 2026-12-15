@@ -4,10 +4,14 @@
 ``#product_info`` / ``#product_exp``), 值全是虚构的; 该站的真实作品页文案不适合入库. ``missing.html`` 是真实不存在页
 (``goods_id=APNS-99999``) 的本文区块, ``age_gate.html`` 是年龄页的最小形态. 年龄确认的两步行为 (第一次入口领会话, 第二次
 入口换取确认) 是 2026-12-09 实测: 单次入口后商品页仍回年龄页. 网络一律假通道.
+
+(fork) 下架片剧照兜底的场景图用例要真实页面: ``product_apns058.html.gz`` 是 2026-12-15 直连 (无代理) 用 curl 现取的
+``goods_id=APNS-058`` 详情页 (两步年龄确认后取, 桌面浏览器 UA, 请求间隔不小于 5 秒; gzip 保存, 未改动), 页内有 13 张场景图.
 """
 
 from __future__ import annotations
 
+import gzip
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -153,3 +157,37 @@ async def test_product_without_parsable_number_is_rejected() -> None:
     crawler, _ = _crawler(["a", "b", page])
 
     assert await crawler.fetch(SearchQuery(number="APAO-999")) is None
+
+
+# (fork) 下架片剧照兜底: 官网场景图进快照的独立字段 ``scene_images``, 不写 extrafanart (不改主路由的剧照顺序).
+APNS058 = f"{BASE}/shop/-/product/p/goods_id=APNS-058/"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("number", ["APNS-058", "APNS058", "apns-58"])
+async def test_scene_images_go_to_their_own_field(number: str) -> None:
+    page = gzip.decompress((FIXTURES / "product_apns058.html.gz").read_bytes()).decode("utf-8")
+    crawler, requested = _crawler(["a", "b", page])
+
+    result = await crawler.fetch(SearchQuery(number=number))
+
+    assert result is not None
+    assert result.number == "APNS-058"
+    assert requested == [ENTRY, ENTRY, APNS058]
+    assert result.extrafanart == []
+    assert len(result.scene_images) == 13
+    assert result.scene_images[0] == (
+        "https://www.aurora-pro.com/resource/product/scene/apns-058/apns-058_scene_f01_full_m.jpg"
+    )
+    assert all(u.endswith("_full_m.jpg") for u in result.scene_images)
+    assert len(set(result.scene_images)) == 13
+    assert "scene_images" in result.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_page_without_scene_block_has_no_scene_images() -> None:
+    crawler, _ = _crawler(["a", "b", _page("product.html")])
+    result = await crawler.fetch(SearchQuery(number="APAO-999"))
+    assert result is not None
+    assert result.scene_images == []
+    assert "scene_images" not in result.model_dump()  # 空时不写进快照 (旧快照的哈希不变)

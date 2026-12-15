@@ -28,6 +28,7 @@ class SiteName(StrEnum):
     AVBASE = "avbase"
     AVSOX = "avsox"
     AVWIKI = "avwiki"
+    AVWIKI_PERFECT = "avwiki_perfect"  # (fork) AV女優パーフェクトWiki: 影片兜底 + 演员来源
     C0930 = "c0930"
     CARIBBEANCOM = "caribbeancom"
     DAHLIA = "dahlia"
@@ -49,8 +50,10 @@ class SiteName(StrEnum):
     IQQTV = "iqqtv"
     JAV321 = "jav321"
     JAVBUS = "javbus"
+    JAVDATABASE = "javdatabase"  # (fork) javdatabase 兜底来源
     JAVDB = "javdb"
     JAVLIBRARY = "javlibrary"
+    JAVTRAILERS = "javtrailers"  # (fork) javtrailers 兜底来源
     KIN8 = "kin8"
     LOCAL_NFO = "local_nfo"
     MGSTAGE = "mgstage"
@@ -65,6 +68,7 @@ class SiteName(StrEnum):
     R18DEV = "r18dev"
     SOUGOUWIKI = "sougouwiki"
     SOUGOUWIKI_FILM = "sougouwiki_film"
+    SURUGAYA = "surugaya"  # (fork) surugaya 兜底来源
     THEPORNDB = "theporndb"
     WAAP = "waap"
     WAYBACK_DMM = "wayback_dmm"

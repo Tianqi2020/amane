@@ -1,5 +1,6 @@
 import asyncio
 import time
+import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
@@ -8,6 +9,7 @@ from pydantic import ValidationError
 from structlog.contextvars import bind_contextvars
 
 from ..aggregate import first_known_gender, merge_actor_scrape_result
+from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
     FilmRefs,
     PriorVerdict,
@@ -46,6 +48,7 @@ from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
+from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
@@ -93,8 +96,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         resource_store: ResourceStore,
         pipeline_config: HotSettings,
         web_client: WebClient | None = None,
+        reading_source: ReadingSource | None = None,  # (fork) javdatabase 罗马字查找名
     ):
         super().__init__(payload_t=ActorScrapePayload, result_t=ActorScrapeResult)
+        self._reading_source = reading_source  # (fork)
         self._repo = repo
         self._factory = factory
         self._config = pipeline_config
@@ -126,6 +131,25 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             raise
         await self._finished(payload.actor_id)
         return result
+
+    async def _romaji_names(self, names: Sequence[str]) -> list[str]:  # (fork) javdatabase 罗马字查找名
+        """查找名里含汉字的那些在本地 r18dev 库里的罗马字读音 (只读本地库, 不发网络请求); 没有来源 / 查不到 / 出错都是空."""
+        if self._reading_source is None or not names:
+            return []
+        try:
+            found = await self._reading_source.readings(names, kind="actor")
+        except Exception:
+            current().warning("actor romaji lookup failed", exc_info=True)
+            return []
+        out: list[str] = []
+        for name in names:
+            for reading in found.get(name, ()):
+                if reading.romaji:
+                    folded = _ascii_fold(reading.romaji)
+                    # 单词名 (Hinano / Sora) 会让 javdatabase 直取 /idols/<单词>/, 站上恰有同名条目就是错人: 只追加 2 词及以上的
+                    if len(folded.split()) >= 2 and folded not in out:
+                        out.append(folded)
+        return out
 
     async def _finished(self, actor_id: int) -> None:
         try:
@@ -197,6 +221,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )
 
         results: dict[SiteName, ActorMetadata | None] = {}
+        fill_only_sites: set[str] = set()  # (fork) 只填空来源 (crawler.fill_only)
         failed_sites: list[str] = []
         cache_hits: set[str] = set()
         stale_fallback: set[str] = set()
@@ -220,13 +245,17 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 rec.info("actor sites not configured, skipped", sites={str(k): v for k, v in reasons.items()})
                 phase = [site for site in phase if site not in reasons]
                 done += len(reasons)
+            fill_only_sites.update(
+                str(s) for s, c in crawlers.items() if getattr(c, "fill_only", False) is True
+            )  # (fork)
+            romaji = await self._romaji_names(names) if _any_needs_romaji(crawlers.values()) else []  # (fork)
 
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
                 nonlocal done
                 meta, cache_hit = await _fetch_site(
                     site,
                     crawlers.get(site),
-                    names,
+                    _names_for(crawlers.get(site), names, romaji),  # (fork)
                     raw_cache,
                     stale_fallback,
                     observations=observations,
@@ -326,7 +355,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         if resolution.unchecked_sites or resolution.held:
             rec.update_summary(identity_unchecked_sites=sorted({*resolution.unchecked_sites, *resolution.held}))
         existing_aliases = await self._repo.get_actor_aliases(payload.actor_id)
-        merged = merge_actor_scrape_result(site_agg, actor_to_aggregated(actor))
+        current_agg = actor_to_aggregated(actor)
+        site_agg = apply_fill_only(  # (fork) 只填空来源不覆盖库内已有值
+            site_agg,
+            current_agg,
+            kept={s: m for s, m in resolution.kept.items() if m is not None},
+            fill_only_sites=fill_only_sites,
+            existing_aliases=existing_aliases,
+        )
+        merged = merge_actor_scrape_result(site_agg, current_agg)
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
 
@@ -571,6 +608,28 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 priority=-1,
             )
         ]
+
+
+def _any_needs_romaji(crawlers: Iterable[object]) -> bool:  # (fork) javdatabase 罗马字查找名
+    return any(getattr(c, "needs_romaji_name", False) is True for c in crawlers)
+
+
+def _names_for(crawler: object, names: Sequence[str], romaji: Sequence[str]) -> Sequence[str]:  # (fork)
+    """需要罗马字名的来源: 原查找名之后追加 r18dev 罗马字名 (已在查找名里的不重复); 其它来源原样."""
+    if getattr(crawler, "needs_romaji_name", False) is not True or not romaji:
+        return names
+    have = {n.casefold() for n in names}
+    return [*names, *(r for r in romaji if r.casefold() not in have)]
+
+
+def _ascii_fold(text: str) -> str:  # (fork)
+    """去掉长音符 / 变音符 (Ōtsuki → Otsuki), 站点按 ASCII 罗马字拼地址; 空白归一成单个空格; 含控制字符 (r18 里有 ``Hikaru\n2`` 这类脏值)
+    或折完仍含非 ASCII 的丢弃 (返回空串)."""
+    if any(unicodedata.category(c) == "Cc" for c in text):
+        return ""
+    folded = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    folded = " ".join(folded.split())
+    return folded if folded.isascii() else ""
 
 
 async def _fetch_site(

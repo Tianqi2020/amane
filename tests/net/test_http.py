@@ -1490,6 +1490,29 @@ class TestFailFastStatuses:
         assert exc_info.value.failure is not None and exc_info.value.failure.retry_after == 42.0
 
     @pytest.mark.asyncio
+    async def test_download_fail_fast_429_reports_status_and_retry_after(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ):
+        """(fork) 下载也能把 429 交给调用方: 不重试, 状态码与 Retry-After 带出."""
+        session = _StubSession(_StubResponse(status=429, content=b"slow", headers={"Retry-After": "42"}))
+        client = _blocked_client(monkeypatch, session, max_retries=2)
+        statuses: list[int] = []
+        waits: list[float] = []
+
+        ok = await client.download(
+            self._URL,
+            tmp_path / "x.bin",
+            status_out=statuses,
+            fail_fast_statuses=frozenset({429}),
+            retry_after_out=waits,
+        )
+
+        assert ok is False
+        assert len(session.calls) == 1
+        assert statuses == [429]
+        assert waits == [42.0]
+
+    @pytest.mark.asyncio
     async def test_other_retryable_status_still_retries(self, monkeypatch: pytest.MonkeyPatch):
         session = _StubSession(_StubResponse(status=503, content=b"busy"))
         client = _blocked_client(monkeypatch, session, max_retries=2)

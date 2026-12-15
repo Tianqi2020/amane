@@ -196,6 +196,7 @@ from .models import (
 )
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
+from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
@@ -985,6 +986,28 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 trailer_out = materialized.trailer_urls
                 self._note_materialized_origins(result.metadata, materialized.origins)
                 images_materialized = True
+                source_hashes = {  # (fork) 下架片剧照兜底: 剧照全部失效时再请求只补剧照的兜底来源并重下
+                    **source_hashes,
+                    **await run_stills_round(
+                        report=materialized.extrafanart_report,
+                        locked=kept_locked,
+                        query=q,
+                        crawlers={**crawlers, **rescue_crawlers},
+                        result=result,
+                        rescue_sites=rescue_sites,
+                        rescue_fields=rescue_fields,
+                        rescue_ids=self._rescue_sources,
+                        on_demand=on_demand,
+                        start_hot=start_hot,
+                        images_hot=images_hot,
+                        snapshots=cache_raw,
+                        store=self._resource_store,
+                        client=web_client,
+                        metadata_id=prior.id if prior is not None else None,
+                        task_id=get_task_id(),
+                        record_sources=lambda c: self._record_sources(c, payload, variant),
+                    ),
+                }
             except Exception:
                 current().warning(
                     "image materialization failed, keeping raw urls", number=payload.number, exc_info=True

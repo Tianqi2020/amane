@@ -198,6 +198,9 @@ DEFAULT_MIN_BYTES: dict[str, int] = {"cover": 20000, "poster": 6000, "fanart": 8
 """各类别的「疑似占位」大小下限 (字节), 0 不按大小判. 依据开发库 12-12 的分布: 封面 p1 130 KB、海报 p1 10.8 KB、
 剧照 p1 44 KB, 小于下限的全是占位图; 演员头像 (DMM actjpgs 正常就 3~6 KB) 与小样图不能按大小判."""
 DEFAULT_MIN_RATIO = 0.5
+FANART_MIN_LONG_SIDE = 400  # (fork) 剧照小图过滤
+"""剧照 (``fanart`` 类) 长边不足这么多像素的不算可用剧照 (下架片的 javdb 样图列表里偶有 147x200 的封面缩略图, 2026-12-15 审计);
+DMM 的小样图 (``extrafanart_kind`` 为 ``other``) 本来就小, 不适用."""
 REASON_UNCALIBRATED = "uncalibrated_small"
 """待审清单里的原因: 未校准主机 (``HostRule.size_calibrated`` 为假) 上低于类别下限的小图. 这张图照常采用了, 清单只是请用户裁决,
 所以不算「拒绝依据」(``PlaceholderLedger.is_suspect`` 不认它)."""
@@ -212,6 +215,8 @@ class SizePolicy:
 
     min_bytes: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_MIN_BYTES))
     min_ratio: float = DEFAULT_MIN_RATIO
+    fanart_min_long_side: int = FANART_MIN_LONG_SIDE  # (fork) 剧照小图过滤; 0 为不按像素判
+    """剧照长边下限 (像素), 在下载后校验 (``ResourceStore.acquire``) 里按图的实际尺寸判, 读不出尺寸的不拒."""
 
     def suspect_reason(
         self, kind: str | None, size: int, old_size: int | None, *, check_floor: bool = True
