@@ -1286,7 +1286,8 @@ class WorkerConfig(SettingsModel):
 
     type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
     """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制, 默认空.
-    内置默认另有一条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段); 这里列出同一类型则以这里为准.
+    内置默认另有几条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段)、演员刮削限为 4 (总速度由 javdb 限速决定,
+    多开只是占着工作位排队) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
     held_types: list[TaskType] = Field(default_factory=list)

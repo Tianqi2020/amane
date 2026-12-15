@@ -622,6 +622,7 @@ def test_default_type_concurrency_limits_overview_translation() -> None:
         TaskType.PERFORMER_FLAG_RECOMPUTE: 1,
         TaskType.JAVLIBRARY_SYNC: 1,
         TaskType.FILE_MARKS: 1,
+        TaskType.ACTOR_SCRAPE: 4,
     }
     assert HotSettings().worker.type_concurrency == {}
 
