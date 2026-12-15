@@ -133,7 +133,7 @@ class TaskGroupStats:
 
     @property
     def percent(self) -> int:
-        """已结束 (完成 + 失败 + 已取消) 占比, 向下取整, 只有全部结束才到 100."""
+        """已结束 (完成 + 失败 + 已取消 + 已重试) 占比, 向下取整, 只有全部结束才到 100."""
         n = self.total.total
         return (
             0
@@ -500,7 +500,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
     async def clear_group_tasks(self, group_id: int, *, include_failed: bool = False) -> GroupClearOutcome:
         """清掉组内已完成的任务, 绝不删排队 / 运行中的任务.
 
-        可清: DONE, 以及用户取消的 (FAILED + ``TASK_CANCEL_ERROR``); ``include_failed`` 时加其余 FAILED.
+        可清: DONE, 用户取消的 (FAILED + ``TASK_CANCEL_ERROR``), 以及已重试且克隆任务已 DONE 的失败任务 (fork); ``include_failed`` 时加其余 FAILED.
         有集合外后裔的行 (Q38 的后裔保护) 跳过并留下. 组里剩下的任务原样保留, 组空了由调用方删组行.
 
         大组分两步: 先在一个写事务里算出可删集合与受保护集合 (只读, 不删), 再按 ``CLEAR_BATCH`` 条一批删,
@@ -512,7 +512,13 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         if include_failed:
             status_where = or_(clearable, failed_clause)
         else:
-            status_where = or_(clearable, and_(failed_clause, col(Task.error) == TASK_CANCEL_ERROR))
+            # (fork) 失败但已被重试、且重试出的克隆任务已 DONE 的行也可清 (保守口径: 克隆没做完前原失败行留着当线索).
+            clone = aliased(Task)
+            retried_done = exists().where(
+                col(clone.id) == func.json_extract(col(Task.result), f"$.{RESULT_RETRIED_BY_KEY}"),
+                col(clone.status) == TaskStatus.DONE,
+            )
+            status_where = or_(clearable, and_(failed_clause, or_(col(Task.error) == TASK_CANCEL_ERROR, retried_done)))
         async with self._write_session() as session:
             await acquire_write_lock(session)
             # 刮削类任务的记录在「补全来源库」还没成功做过时保留 (补全要用各站 outcomes 补抓取时间); 判定在本事务里做.

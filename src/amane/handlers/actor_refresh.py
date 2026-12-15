@@ -3,7 +3,8 @@
 - 例行任务到点时为每个选中的演员排一条 ``ACTOR_SCRAPE`` (``only_changed=True``, 优先级与刮削后继一致); 同一演员已有排队 / 运行中的
   ``ACTOR_SCRAPE`` 时由入队层复用、不另建 (``db/repos/tasks.py::_EXCLUSIVE_FIELDS``). 限速、熔断、站点开关全部沿用各站已有设定.
 - 演员刮削在 ``only_changed`` 下逐站先请求、再与库里 ``Actor.raw`` 的该站快照比对 (``snapshot_unchanged``); 内容相同的站原样沿用库里快照,
-  全部站都没变就不写演员、不排后继 (见 ``handlers/actor_scrape.py``). 请求不到的站 (下架 / 404 / 网络) 退回库里旧快照并打 ``_stale`` 标记,
+  全部站都没变就不写演员、不排后继 (见 ``handlers/actor_scrape.py``), 此时也不写 ``_stale``; 库里有身份未定的站 (``identity_unchecked`` /
+  held / suspect) 时不提前结束, 走完整流程. 请求不到的站 (下架 / 404 / 网络) 退回库里旧快照, 有其它站变化而写库时才给它打 ``_stale`` 标记,
   字段由库内值兜底, 不清空.
 """
 

@@ -7,7 +7,15 @@ import pytest
 from sqlalchemy import update
 from sqlmodel import col
 
-from amane.db.models import TASK_CANCEL_ERROR, Task, TaskGroupKind, TaskGroupStatus, TaskStatus, TaskType
+from amane.db.models import (
+    RESULT_RETRIED_BY_KEY,
+    TASK_CANCEL_ERROR,
+    Task,
+    TaskGroupKind,
+    TaskGroupStatus,
+    TaskStatus,
+    TaskType,
+)
 from amane.db.repo_types import _utcnow
 from amane.db.repos.task_groups import ETA_STALE_SECONDS, TaskPhase
 from amane.db.task_group_context import current_group_id
@@ -271,6 +279,23 @@ class TestClearing:
         assert outcome.deleted == 2 and outcome.kept_status == 3 and outcome.remaining == 3
         left = {t.status for t in (await repo.list_group_tasks(gid, films_only=False))[0]}
         assert left == {TaskStatus.FAILED, TaskStatus.QUEUED, TaskStatus.RUNNING}
+
+    async def test_clears_failed_originals_whose_retry_clone_is_done(self, repo: Repository) -> None:
+        """(fork) 失败但已被重试、克隆任务已 DONE 的行默认可清; 克隆还没做完 / 失败的原行保留."""
+        gid = await self._group(
+            repo, (TaskStatus.FAILED, "boom"), (TaskStatus.FAILED, "boom"), (TaskStatus.FAILED, "boom"), TaskStatus.DONE
+        )
+        tasks = (await repo.list_group_tasks(gid, films_only=False))[0]
+        failed = sorted((t for t in tasks if t.status is TaskStatus.FAILED), key=lambda t: t.id or 0)
+        done_clone = next(t for t in tasks if t.status is TaskStatus.DONE)
+        queued_clone = await repo.create_task(TaskType.CLEANUP, {}, group_id=gid)
+        await _set(repo, failed[0].id or 0, result={RESULT_RETRIED_BY_KEY: done_clone.id})
+        await _set(repo, failed[1].id or 0, result={RESULT_RETRIED_BY_KEY: queued_clone.id})
+        # failed[2] 没被重试过.
+        outcome = await repo.clear_group_tasks(gid)
+        assert set(outcome.deleted_ids) == {failed[0].id, done_clone.id}
+        left = {t.id for t in (await repo.list_group_tasks(gid, films_only=False))[0]}
+        assert left == {failed[1].id, failed[2].id, queued_clone.id}
 
     async def test_include_failed_still_never_touches_queued_or_running(self, repo: Repository) -> None:
         gid = await self._group(
