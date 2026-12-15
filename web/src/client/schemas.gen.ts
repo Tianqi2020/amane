@@ -28192,6 +28192,11 @@ export const TaskBatchResponseSchema = {
             title: 'Skipped Retained',
             default: 0
         },
+        skipped_translation_failed: {
+            type: 'integer',
+            title: 'Skipped Translation Failed',
+            default: 0
+        },
         note: {
             anyOf: [
                 {
@@ -28644,6 +28649,11 @@ export const TaskGroupClearGroupSchema = {
             title: 'Skipped Retained',
             default: 0
         },
+        skipped_translation_failed: {
+            type: 'integer',
+            title: 'Skipped Translation Failed',
+            default: 0
+        },
         removed: {
             type: 'boolean',
             title: 'Removed',
@@ -28726,6 +28736,11 @@ export const TaskGroupClearResponseSchema = {
         skipped_retained: {
             type: 'integer',
             title: 'Skipped Retained',
+            default: 0
+        },
+        skipped_translation_failed: {
+            type: 'integer',
+            title: 'Skipped Translation Failed',
             default: 0
         },
         note: {

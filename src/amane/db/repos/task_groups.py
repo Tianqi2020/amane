@@ -155,6 +155,10 @@ class GroupClearOutcome:
     """状态不可清而留下的任务: 排队 / 运行中, 以及 (未勾含失败时) 失败的."""
     kept_retained: int = 0
     """本可清除、但属于刮削类 (``RETAINED_TASK_TYPES``) 且补全来源库还没成功做过而留下的任务."""
+    kept_translation_failed: int = 0
+    """(fork) 本可清除、但简介 / 标签译文失败 (影片仍是原文, ``translation_failed_clause``) 而留下的刮削任务: 失败记录只在任务结果里,
+    清掉后补译入口 (任务页「翻译失败」筛选) 就看不见了. 同一影片之后补译成功 / 重刮后它就不再算失败, 下次清除照常清掉.
+    补全来源库还没做过、刮削类任务整体保留时 (``kept_retained``) 不重复计."""
     remaining: int = 0
     """清完后组里还剩的任务数; 0 才删组行."""
 
@@ -524,7 +528,9 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             # 刮削类任务的记录在「补全来源库」还没成功做过时保留 (补全要用各站 outcomes 补抓取时间); 判定在本事务里做.
             # DONE 的回填任务本身是「做过了」的依据, 批量清除一律不删 (落在 kept_status).
             retained_types = list(RETAINED_TASK_TYPES) if await scrape_retention_active(session) else []
-            candidates_where = and_(status_where, not_(done_backfill_clause()))
+            candidates_where = and_(
+                status_where, not_(done_backfill_clause()), not_(translation_failed_clause())
+            )  # (fork)
             if retained_types:
                 candidates_where = and_(candidates_where, col(Task.type).not_in(retained_types))
             group = await session.get(TaskGroup, group_id)
@@ -553,7 +559,20 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                     ).one()
                     or 0
                 )
-            outcome.kept_status = int(total or 0) - len(cand_ids) - outcome.kept_retained
+            if not retained_types:  # (fork)
+                outcome.kept_translation_failed = int(
+                    (
+                        await session.exec(
+                            select(count())
+                            .select_from(Task)
+                            .where(col(Task.group_id) == group_id, status_where, translation_failed_clause())
+                        )
+                    ).one()
+                    or 0
+                )
+            outcome.kept_status = (
+                int(total or 0) - len(cand_ids) - outcome.kept_retained - outcome.kept_translation_failed
+            )
             protected = await _ids_with_external_descendants(session, cand_ids)
             deletable = [i for i in cand_ids if i not in protected]
             await session.rollback()  # 只读: 释放写锁, 删除交给下面逐批的事务

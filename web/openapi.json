@@ -40718,6 +40718,11 @@
             "title": "Skipped Retained",
             "default": 0
           },
+          "skipped_translation_failed": {
+            "type": "integer",
+            "title": "Skipped Translation Failed",
+            "default": 0
+          },
           "note": {
             "anyOf": [
               {
@@ -41163,6 +41168,11 @@
             "title": "Skipped Retained",
             "default": 0
           },
+          "skipped_translation_failed": {
+            "type": "integer",
+            "title": "Skipped Translation Failed",
+            "default": 0
+          },
           "removed": {
             "type": "boolean",
             "title": "Removed",
@@ -41243,6 +41253,11 @@
           "skipped_retained": {
             "type": "integer",
             "title": "Skipped Retained",
+            "default": 0
+          },
+          "skipped_translation_failed": {
+            "type": "integer",
+            "title": "Skipped Translation Failed",
             "default": 0
           },
           "note": {

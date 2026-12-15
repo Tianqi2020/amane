@@ -327,6 +327,7 @@ function TasksPage() {
       const blockedFailed = res.skipped_failed_descendants ?? 0;
       const blockedOther = res.skipped_other_descendants ?? 0;
       const retained = res.skipped_retained ?? 0;
+      const translationKept = res.skipped_translation_failed ?? 0;
       const base =
         action === "delete" && blockedPending > 0
           ? t("batch.deleteSkipped", { count: res.affected ?? 0, skipped: blockedPending })
@@ -341,7 +342,13 @@ function TasksPage() {
                   })
                 : t(`batch.${action}`, { count: res.affected ?? 0 });
       notifications.show({
-        message: retained > 0 ? `${base}；${t("groups.clearRetained", { count: retained })}` : base,
+        message: [
+          base,
+          retained > 0 ? t("groups.clearRetained", { count: retained }) : null,
+          translationKept > 0 ? t("groups.clearTranslationFailed", { count: translationKept }) : null,
+        ]
+          .filter(Boolean)
+          .join("；"),
         color: "blue",
       });
       invalidate();

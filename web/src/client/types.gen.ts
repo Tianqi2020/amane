@@ -15601,6 +15601,10 @@ export type TaskBatchResponse = {
      */
     skipped_retained?: number;
     /**
+     * Skipped Translation Failed
+     */
+    skipped_translation_failed?: number;
+    /**
      * Note
      */
     note?: string | null;
@@ -15814,6 +15818,10 @@ export type TaskGroupClearGroup = {
      */
     skipped_retained?: number;
     /**
+     * Skipped Translation Failed
+     */
+    skipped_translation_failed?: number;
+    /**
      * Removed
      */
     removed?: boolean;
@@ -15873,6 +15881,10 @@ export type TaskGroupClearResponse = {
      * Skipped Retained
      */
     skipped_retained?: number;
+    /**
+     * Skipped Translation Failed
+     */
+    skipped_translation_failed?: number;
     /**
      * Note
      */
