@@ -1,4 +1,4 @@
-import { Badge, Button, Group, Menu, Text } from "@mantine/core";
+import { Badge, Button, Group, Menu } from "@mantine/core";
 import {
   IconCheck,
   IconEraser,
