@@ -653,7 +653,7 @@ def _unique_sites(sites: list[SiteName]) -> list[SiteName]:
 
 
 def _recorded_snapshots(raw: Mapping[str, object] | None) -> dict[str, ActorMetadata]:
-    """``Actor.raw`` 里存着的全部站点快照 (写坏的忽略), 带 ``_stale`` / ``_identity`` 的也算.
+    """``Actor.raw`` 里存着的全部站点快照 (写坏的忽略), 带 ``_stale`` 的 (这次没取到) 也算.
 
     只用来认「哪些站记录过这个别名」与上次的锚: 记录者算多了只会让别名更难被信任, 算少了 (例如漏掉这次没取到的站)
     会把错配时并进来的别名当成手工别名无条件信任 (Q181 复审).
