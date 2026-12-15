@@ -1,0 +1,116 @@
+import { Select, Stack, Text } from "@mantine/core";
+import type { AnyFieldApi } from "@tanstack/react-form";
+import { useTranslation } from "react-i18next";
+import { useConfig } from "@/hooks/use-config";
+import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
+import { toneColor } from "@/lib/ui-colors";
+import { useFieldDomId } from "../schema-form/fields/dict-entry-form";
+import { DraggableChips } from "../schema-form/fields/draggable-chips";
+import { FieldChrome } from "../schema-form/fields/field-chrome";
+import type { FieldProps } from "../schema-form/schema";
+
+/** 站点出口列表里的保留写法 (与后端 `net/proxy_pool.py` 一致). */
+const POOL_TOKEN = "@pool";
+const DIRECT_TOKEN = "direct";
+const GLOBAL_TOKEN = "global";
+
+type Region = "jp" | "other" | "unknown";
+
+interface ExitOption {
+  value: string;
+  label: string;
+}
+
+/**
+ * 站点的出口选择: 有序多选. 选项取自已保存的 `network.proxy_exits` (不是当前页未保存的编辑),
+ * 另有「池里全部可用出口」「直连」「全局代理」(全局代理地址已设置时才出现).
+ * 名字不在选项里 (池里没有这个出口) 的条目照样保留, 并在下方提示.
+ */
+export function ProxyExitPicker({ name, label, description, form, variant }: FieldProps) {
+  const { t } = useTranslation("settings");
+  const id = useFieldDomId(name);
+  const narrow = useNarrowViewport();
+  const config = useConfig();
+  const pool = config.data?.network?.proxy_exits ?? {};
+  const hasGlobal = Boolean(config.data?.network?.proxy);
+
+  const regionLabel = (region: Region | undefined) => {
+    switch (region) {
+      case "jp":
+        return t("proxyExits.regionJp");
+      case "other":
+        return t("proxyExits.regionOther");
+      default:
+        return t("proxyExits.regionUnknown");
+    }
+  };
+
+  const options: ExitOption[] = [
+    { value: POOL_TOKEN, label: t("proxyExits.pool") },
+    { value: DIRECT_TOKEN, label: t("proxyExits.direct") },
+    ...(hasGlobal ? [{ value: GLOBAL_TOKEN, label: t("proxyExits.global") }] : []),
+    ...Object.entries(pool).map(([exitName, exit]) => ({
+      value: exitName,
+      label: `${exitName} · ${regionLabel(exit.region)}${exit.enabled === false ? ` (${t("proxyExits.disabled")})` : ""}`,
+    })),
+  ];
+  const known = new Set(options.map((o) => o.value));
+  // 已选了「全局代理」但全局代理地址被清空: 仍当作已知名字, 不报「不在池里」
+  known.add(GLOBAL_TOKEN);
+
+  return (
+    <form.Field name={name}>
+      {(field: AnyFieldApi) => {
+        const value = Array.isArray(field.state.value) ? (field.state.value as string[]) : [];
+        const missing = value.filter((item) => !known.has(item));
+        const chipLabel = (item: string) => options.find((o) => o.value === item)?.label ?? item;
+        const poolEmpty = config.isSuccess && Object.keys(pool).length === 0;
+
+        return (
+          <FieldChrome variant={variant} htmlFor={id} label={label} description={description}>
+            <Stack gap={6}>
+              {value.length > 0 ? (
+                <DraggableChips
+                  items={value}
+                  getKey={(item) => item}
+                  getLabel={chipLabel}
+                  onChange={field.handleChange}
+                  onDelete={(item) => field.handleChange(value.filter((v) => v !== item))}
+                  // 触屏设备无法拖拽: 窄屏改由上移 / 下移按钮调整顺序
+                  onMove={narrow ? field.handleChange : undefined}
+                />
+              ) : (
+                <Text size="xs" c="dimmed">
+                  {t("proxyExits.empty")}
+                </Text>
+              )}
+              <Select
+                id={id}
+                size="xs"
+                w={{ base: "100%", sm: 280 }}
+                placeholder={t("proxyExits.add")}
+                value={null}
+                data={options.filter((o) => !value.includes(o.value))}
+                onChange={(picked) => {
+                  if (picked) field.handleChange([...value, picked]);
+                }}
+                comboboxProps={{ withinPortal: true }}
+              />
+              {missing.length > 0 && (
+                <Text size="xs" c={`${toneColor("warning")}.8`}>
+                  {t("proxyExits.missing", { names: missing.join(", ") })}
+                </Text>
+              )}
+              {poolEmpty &&
+                value.some((item) => item !== DIRECT_TOKEN && item !== GLOBAL_TOKEN) && (
+                  <Text size="xs" c="dimmed">
+                    {t("proxyExits.poolEmpty")}
+                  </Text>
+                )}
+            </Stack>
+          </FieldChrome>
+        );
+      }}
+    </form.Field>
+  );
+}

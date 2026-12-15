@@ -10,6 +10,7 @@ from amane.enums import BrowserBackendName, SiteName
 from amane.net.backends import BackendProbe, ConnectedBrowser
 from amane.net.browser import DEFAULT_BACKEND_ORDER
 from amane.net.errors import FailureKind, RequestError, RequestFailure
+from amane.net.proxy_pool import ExitSpec
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -164,3 +165,18 @@ async def test_browser_backend_report(client: HttpxClient, app: FastAPI, monkeyp
         {"instance_id": "b1", "name": "edge", "extension_version": "0.3.3", "unresponsive": False}
     ]
     assert (solver["available"], solver["detail"], solver["browsers"]) == (False, "无法连接 solver", [])
+
+
+@pytest.mark.asyncio
+async def test_exit_status_lists_names_and_cooling_but_never_addresses(app: FastAPI, client: HttpxClient) -> None:
+    """GET /network/exits: 池里出口的冷却与不可达状态; 只有名字与秒数."""
+    empty = await client.get("network/exits")
+    assert empty.status_code == 200 and empty.json() == {"exits": []}
+    health = app.state.runtime.exit_health
+    spec = ExitSpec("jp1", "http://FAKE-USER:FAKE-PW-1@jp1.exit.test:1", "jp", "g", "jp1-key")
+    health.cool(spec, "web.archive.org", 90)
+    health.mark_down(spec)
+    body = (await client.get("network/exits")).json()
+    [row] = body["exits"]
+    assert row["name"] == "jp1" and row["down_s"] > 0 and 0 < row["cooling"]["web.archive.org"] <= 90
+    assert "exit.test" not in str(body) and "FAKE-PW-1" not in str(body)

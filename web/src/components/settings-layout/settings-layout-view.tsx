@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
 import { DiscardMovieNfoCard } from "@/components/metadata/discard-movie-nfo-card";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
+import { ProxyExitStatusCard } from "@/components/proxy-exits/proxy-exit-status-card"; // (fork)
 import { SchemaForm } from "@/components/schema-form/schema-form";
 import { TestModeCard } from "@/components/test-mode/test-mode-card";
 import { OTHER_PAGE_ID, type ResolvedGroup, type ResolvedPage } from "./resolve";
@@ -125,7 +126,12 @@ export function SettingsPageBody({
           : block.primary
             ? label.sectionNote(block.section)
             : "";
-        const card = block.primary ? SECTION_CARDS[block.section] : undefined;
+        const card =
+          block.title === "proxyExits" // (fork) 代理池的出口状态卡片挂在「代理池」块上
+            ? () => <ProxyExitStatusCard />
+            : block.primary
+              ? SECTION_CARDS[block.section]
+              : undefined;
         return (
           <Paper key={block.key} withBorder p="md">
             {/* 只有一块时页名就是标题, 不再重复 */}
