@@ -29,6 +29,8 @@ export interface ResolvedPage {
   id: string;
   groupId: string;
   blocks: ResolvedBlock[];
+  /** (fork) 来自登记表的 hidden: 不进侧栏与分页. */
+  hidden?: boolean;
 }
 
 export interface ResolvedGroup {
@@ -98,7 +100,13 @@ export function resolveSettingsLayout(root: JSONSchemaObject): ResolvedGroup[] {
         });
         seenSection.add(block.section);
       });
-      if (blocks.length > 0) pages.push({ id: page.id, groupId: group.id, blocks });
+      if (blocks.length > 0)
+        pages.push({
+          id: page.id,
+          groupId: group.id,
+          blocks,
+          hidden: "hidden" in page && page.hidden === true,
+        });
     }
     if (pages.length > 0) groups.push({ id: group.id, pages });
   }
@@ -136,7 +144,8 @@ export function findSettingsPage(
   groups: ResolvedGroup[],
   id: string | undefined,
 ): ResolvedPage | null {
-  const pages = groups.flatMap((group) => group.pages);
+  // (fork) hidden 页不可作为设置页落点.
+  const pages = groups.flatMap((group) => group.pages).filter((page) => !page.hidden);
   if (id) {
     const byId = pages.find((page) => page.id === id);
     if (byId) return byId;

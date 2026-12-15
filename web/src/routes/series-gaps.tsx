@@ -42,11 +42,18 @@ export const Route = createFileRoute("/series-gaps")({
   component: SeriesGapsPage,
 });
 
-function SeriesLink({ series }: { series: SeriesCatalogSeries }) {
+function SeriesLink({
+  series,
+  tab,
+}: {
+  series: SeriesCatalogSeries;
+  tab: "overview" | "subscriptions" | "new";
+}) {
   return (
     <Link
-      to="/catalog/$kind/$facetId"
-      params={{ kind: "series", facetId: String(series.id) }}
+      to="/series-gaps/$facetId"
+      params={{ facetId: String(series.id) }}
+      search={{ tab }}
       style={{ textDecoration: "none" }}
     >
       <Anchor component="span" size="sm">
@@ -121,7 +128,7 @@ function OverviewTab() {
     return item.series.length > 0 ? (
       <Stack gap={2}>
         {item.series.map((series) => (
-          <SeriesLink key={series.id} series={series} />
+          <SeriesLink key={series.id} series={series} tab="overview" />
         ))}
       </Stack>
     ) : (
@@ -212,7 +219,7 @@ function OverviewTab() {
               {unresolved.map((item) => (
                 <Table.Tr key={item.series.id}>
                   <Table.Td>
-                    <SeriesLink series={item.series} />
+                    <SeriesLink series={item.series} tab="overview" />
                   </Table.Td>
                   <Table.Td>
                     <Text size="xs" c="dimmed">

@@ -75,7 +75,18 @@ function useRefreshDetail(metadataId: number) {
   };
 }
 
-export function DiscardButton({ metadataId, disabled }: { metadataId: number; disabled: boolean }) {
+export function DiscardButton({
+  metadataId,
+  disabled,
+  size = "xs",
+  variant = "light",
+}: {
+  metadataId: number;
+  disabled: boolean;
+  /** (fork) 详情页头用 sm + default, 与同排按钮一致; 不传保持原样. */
+  size?: "xs" | "sm";
+  variant?: "light" | "default";
+}) {
   const { t } = useTranslation(["metadata", "common"]);
   const [open, setOpen] = useState(false);
   const refresh = useRefreshDetail(metadataId);
@@ -124,10 +135,10 @@ export function DiscardButton({ metadataId, disabled }: { metadataId: number; di
   return (
     <>
       <Button
-        size="xs"
-        variant="light"
+        size={size}
+        variant={variant}
         color="orange"
-        leftSection={<IconArchive size={14} />}
+        leftSection={<IconArchive size={size === "xs" ? 14 : 16} />}
         loading={task.watching || mutation.isPending}
         disabled={disabled}
         onClick={() => setOpen(true)}
