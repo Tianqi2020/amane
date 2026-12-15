@@ -289,12 +289,14 @@ async def retranslate_untranslated(req: Annotated[RetranslateRequest, Body(...)]
 
     失败的译文不进缓存, 所以会重译. 该文件已有排队刮削时沿用其 ``legacy_nfo``, 没有则开启.
     """
-    files = await repo.list_untranslated_plot_files(library_id=req.library_id)
+    files = await repo.list_untranslated_plot_files(library_id=req.library_id, metadata_ids=req.metadata_ids)  # (fork)
     numbers = list(dict.fromkeys(f.number for f in files))
     if req.dry_run or not files:
         return RetranslateResponse(matched=len(files), numbers=numbers)
     group = await repo.create_task_group(
-        TaskGroupKind.RETRANSLATE, "", {"library_id": req.library_id, "matched": len(files)}
+        TaskGroupKind.RETRANSLATE,
+        "",
+        {"library_id": req.library_id, "matched": len(files), "scoped_ids": req.metadata_ids is not None},  # (fork)
     )
     queued_legacy = await repo.queued_scrape_legacy_nfo([f.media_id for f in files])
     payloads = [

@@ -900,3 +900,33 @@ class TestRetranslate:
         # 再提交一次: 覆盖既有排队任务, 沿用其 legacy_nfo.
         again = await client.post("tasks/retranslate", json={"confirm_all": True})
         assert again.json()["overwritten"] == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_metadata_ids_scope_the_run_and_need_no_confirm_all(
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ):
+        """片库里选中 / 筛出的影片补译 (台账 Q211): 只处理给定影片, 不算全库, 真跑不必 confirm_all."""
+        lib = await repo.create_library(name="t2", path="/lib-rt2")
+        assert lib.id is not None
+        kana = "これは翻訳されなかった日本語のあらすじです。"
+        ids: dict[str, int] = {}
+        for number in ("RS-1", "RS-2", "RS-3"):
+            await repo.upsert_metadata(number=number, plot=kana)
+            meta = await repo.get_metadata_by_number(number)
+            assert meta is not None and meta.id is not None
+            ids[number] = meta.id
+            await repo.create_media_file(lib.id, path=f"/lib-rt2/{number}.mp4", metadata_id=meta.id)
+
+        dry = await client.post("tasks/retranslate", json={"dry_run": True, "metadata_ids": [ids["RS-1"], ids["RS-3"]]})
+        assert dry.json()["numbers"] == ["RS-1", "RS-3"]
+        assert await repo.count_tasks() == 0
+
+        real = await client.post("tasks/retranslate", json={"metadata_ids": [ids["RS-2"]]})
+        assert real.status_code == 200
+        assert (real.json()["matched"], real.json()["submitted"]) == (1, 1)
+        [task] = await repo.list_tasks()
+        assert task.payload["number"] == "RS-2"
+
+        empty = await client.post("tasks/retranslate", json={"metadata_ids": []})
+        assert empty.status_code == 200
+        assert empty.json()["matched"] == 0

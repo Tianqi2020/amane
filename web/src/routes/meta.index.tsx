@@ -61,6 +61,8 @@ import {
 } from "@/components/media/completeness-filter";
 import { MetaTable } from "@/components/media/meta-table";
 import { BatchDiscardActions } from "@/components/metadata/batch-discard";
+import { listMetadata } from "@/client/sdk.gen";
+import { RetranslatePlotButton } from "@/components/metadata/retranslate-plot-button";
 import { PosterGrid } from "@/components/media/poster-grid";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
@@ -444,6 +446,20 @@ function MetaIndexPage() {
         page: 1,
       }),
     });
+  }
+
+  /** 当前筛选范围内的全部影片 id (分页取回, 供「补译当前筛选」用). */
+  async function listFilteredIds(): Promise<number[]> {
+    const ids: number[] = [];
+    for (let offset = 0; offset < 5000; offset += 200) {
+      const page = await listMetadata({
+        query: { ...listQueryParams, limit: 200, offset },
+        throwOnError: true,
+      });
+      ids.push(...page.data.items.map((item) => item.id));
+      if (ids.length >= page.data.total || page.data.items.length === 0) break;
+    }
+    return ids;
   }
 
   function setPlotTranslationFilter(value: PlotTranslationState | null) {
@@ -873,6 +889,15 @@ function MetaIndexPage() {
         </BrowseFilterSummary>
       )}
 
+      {plotTranslation === "untranslated" && total > 0 && !semanticActive && (
+        <Group>
+          <RetranslatePlotButton
+            label={t("retranslate.filtered", { count: total })}
+            resolveIds={listFilteredIds}
+          />
+        </Group>
+      )}
+
       {semanticNotice != null ? (
         <Alert color="blue" title={t("semantic.unavailableTitle")} maw={720} mx="auto" w="100%">
           {semanticNotice}
@@ -909,6 +934,11 @@ function MetaIndexPage() {
               >
                 {t("batchDiscard.clearSelection")}
               </Button>
+              <RetranslatePlotButton
+                label={t("retranslate.selected")}
+                disabled={gridSelection.selected.size === 0}
+                resolveIds={() => [...gridSelection.selected]}
+              />
               <BatchDiscardActions items={gridSelectedItems} onSubmitted={gridSelection.clear} />
             </SelectionBar>
           )}

@@ -586,12 +586,17 @@ class RetranslateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     library_id: int | None = Field(default=None, description="只处理该库; 缺省为全部库")
+    metadata_ids: list[int] | None = Field(  # (fork)
+        default=None,
+        max_length=5000,
+        description="只处理这些影片 (片库里选中的, 或当前筛选范围的影片); 与 library_id 同时给时取交集. 给了它就不算「全库」, 真跑不必 confirm_all",
+    )
     dry_run: bool = Field(default=False, description="只统计并列出番号, 不建任务")
-    confirm_all: bool = Field(default=False, description="不指定库 (全部库) 的真跑必须为真; 预演不需要")
+    confirm_all: bool = Field(default=False, description="不指定库也不指定影片 (全部库) 的真跑必须为真; 预演不需要")
 
     @model_validator(mode="after")
     def _require_confirm(self) -> Self:
-        if self.library_id is None and not self.dry_run and not self.confirm_all:
+        if self.library_id is None and self.metadata_ids is None and not self.dry_run and not self.confirm_all:
             raise ValueError("范围为空会改全库, 请带 confirm_all 或先 dry_run")
         return self
 

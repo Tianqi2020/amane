@@ -618,6 +618,16 @@
     "badge": "弃置",
     "filter": "弃置"
   },
+  "retranslate": {
+    "selected": "补译简介",
+    "filtered": "补译当前筛选 ({{count}})",
+    "none": "没有简介仍是日文的影片, 不需要补译",
+    "confirmTitle": "补译简介",
+    "confirmDesc": "{{selected}} 部里有 {{count}} 个文件的简介仍是日文, 将重新刮削并只重译没缓存的部分 (复用各站快照, 不重新联网抓取)。继续吗?",
+    "confirm": "补译",
+    "started": "已提交 {{count}} 个补译任务",
+    "failed": "补译失败"
+  },
   "batchDiscard": {
     "action": "批量弃置",
     "restoreAction": "批量撤销弃置",
