@@ -1,6 +1,7 @@
 import {
   ActionIcon,
   Alert,
+  Anchor,
   Badge,
   Box,
   Button,
@@ -37,7 +38,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -81,6 +82,7 @@ import { USER_TAG_FACET_LIST } from "@/lib/facets";
 import { FIELD_LABEL_KEY, LOCKABLE_FIELDS } from "@/lib/media/metadata-fields";
 import { formatFileSize, proxyImageUrl } from "@/lib/utils";
 import { mediaFileStatusColor } from "@/lib/ui-colors";
+import { PageHeader } from "@/components/common/page-header";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { CommentSection } from "@/components/media/comment-section";
 import { UnmaskEvidenceCard } from "@/components/reviews/unmask-reviews";
@@ -514,6 +516,151 @@ function TitleDetailPage() {
   return (
     // 下沿留出的空白比其余三边大得多: 滚到底时末尾的卡片不贴视口底边, 还能再滚一截.
     <Stack gap="md" pb="calc(var(--amane-vh) * 0.1)">
+      <PageHeader
+        breadcrumbs={[
+          <Anchor key="meta" component={Link} to="/meta" size="sm">
+            {t("common:nav.meta")}
+          </Anchor>,
+        ]}
+        title={
+          <Group component="span" gap="xs" align="center" wrap="nowrap">
+            <Text component="span" inherit ff="monospace">
+              {item.number}
+            </Text>
+            {item.variant ? (
+              <Text component="span" size="sm" c="dimmed" title={t("detail.variantHint")}>
+                ({item.variant})
+              </Text>
+            ) : null}
+            <FavoriteStarButton
+              isFavorite={item.is_favorite}
+              loading={favoriteMutation.isPending}
+              iconSize={20}
+              onToggle={() =>
+                favoriteMutation.mutate({
+                  body: {
+                    ids: [id],
+                    action: item.is_favorite ? "unfavorite" : "favorite",
+                  },
+                })
+              }
+            />
+          </Group>
+        }
+        actions={
+          <>
+            <Menu shadow="md" position="bottom-start">
+              <Menu.Target>
+                <Button
+                  size="sm"
+                  variant="default"
+                  leftSection={<IconRefresh size={16} />}
+                  loading={scrapeMutation.isPending}
+                >
+                  {t("actions.scrape")}
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item
+                  onClick={() =>
+                    scrapeMutation.mutate({ body: { type: "scrape", number: item.number } })
+                  }
+                >
+                  <Text size="sm">{t("common:actions.scrapeNormal")}</Text>
+                  <Text size="xs" c="dimmed">
+                    {t("common:actions.scrapeNormalDesc")}
+                  </Text>
+                </Menu.Item>
+                <Menu.Item
+                  onClick={() =>
+                    scrapeMutation.mutate({
+                      body: { type: "scrape", number: item.number, use_cache: [] },
+                    })
+                  }
+                >
+                  <Text size="sm">{t("common:actions.scrapeForce")}</Text>
+                  <Text size="xs" c="dimmed">
+                    {t("common:actions.scrapeForceDesc")}
+                  </Text>
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+            <Button
+              size="sm"
+              variant="default"
+              leftSection={<IconPencil size={16} />}
+              onClick={() => setEditOpen(true)}
+            >
+              {t("common:actions.edit")}
+            </Button>
+            <Menu shadow="md" position="bottom-start">
+              <Menu.Target>
+                <Button
+                  size="sm"
+                  variant="default"
+                  color={allLocked ? "yellow" : undefined}
+                  leftSection={<IconLock size={16} />}
+                  loading={lockMutation.isPending}
+                >
+                  {t("lock.manage")}
+                </Button>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item
+                  onClick={() =>
+                    applyLocks(
+                      allLocked ? [] : LOCKABLE_FIELDS,
+                      null,
+                      allLocked ? [] : LOCKABLE_FIELDS,
+                    )
+                  }
+                >
+                  {allLocked ? t("lock.clearAll") : t("lock.all")}
+                </Menu.Item>
+                <Menu.Divider />
+                {LOCKABLE_FIELDS.map((field) => (
+                  <Menu.Item
+                    key={field}
+                    onClick={() => toggleLock(field)}
+                    leftSection={
+                      lockedFields.has(field) ? <IconLock size={14} /> : <IconLockOpen size={14} />
+                    }
+                    rightSection={lockedFields.has(field) ? <IconCheck size={14} /> : undefined}
+                  >
+                    {t(FIELD_LABEL_KEY[field])}
+                  </Menu.Item>
+                ))}
+              </Menu.Dropdown>
+            </Menu>
+            <Button
+              size="sm"
+              variant="default"
+              leftSection={<IconGitMerge size={16} />}
+              onClick={() => setMergeOpen(true)}
+            >
+              {t("merge.title")}
+            </Button>
+            {!item.discarded_at && (
+              <DiscardButton
+                metadataId={id}
+                disabled={data.files.length === 0}
+                size="sm"
+                variant="default"
+              />
+            )}
+            <Button
+              size="sm"
+              variant="light"
+              color="red"
+              leftSection={<IconTrash size={16} />}
+              loading={deleteMutation.isPending}
+              onClick={() => void handleDelete()}
+            >
+              {t("common:actions.delete")}
+            </Button>
+          </>
+        }
+      />
       <Group align="flex-start" wrap="wrap" gap="lg" style={{ flexDirection: "row-reverse" }}>
         <Stack gap="xs" style={{ flex: "3 1 360px", minWidth: 280 }}>
           <div
@@ -673,29 +820,6 @@ function TitleDetailPage() {
 
         <Stack gap="sm" style={{ flex: "2 1 280px", minWidth: 260 }}>
           <div>
-            <Group gap="xs" align="center" wrap="nowrap">
-              <Title order={2} ff="monospace">
-                {item.number}
-              </Title>
-              {item.variant ? (
-                <Text size="sm" c="dimmed" title={t("detail.variantHint")}>
-                  ({item.variant})
-                </Text>
-              ) : null}
-              <FavoriteStarButton
-                isFavorite={item.is_favorite}
-                loading={favoriteMutation.isPending}
-                iconSize={20}
-                onToggle={() =>
-                  favoriteMutation.mutate({
-                    body: {
-                      ids: [id],
-                      action: item.is_favorite ? "unfavorite" : "favorite",
-                    },
-                  })
-                }
-              />
-            </Group>
             {item.title && (
               <Group gap={4} align="center" wrap="nowrap">
                 <Text c="dimmed">{item.title}</Text>
@@ -882,114 +1006,6 @@ function TitleDetailPage() {
               <FanartStrip images={item.extrafanart ?? []} />
             </FieldBlock>
           )}
-
-          <Group gap="xs" pt="xs">
-            <Menu shadow="md" position="bottom-start">
-              <Menu.Target>
-                <Button
-                  size="xs"
-                  variant="light"
-                  leftSection={<IconRefresh size={14} />}
-                  loading={scrapeMutation.isPending}
-                >
-                  {t("actions.scrape")}
-                </Button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Item
-                  onClick={() =>
-                    scrapeMutation.mutate({ body: { type: "scrape", number: item.number } })
-                  }
-                >
-                  <Text size="sm">{t("common:actions.scrapeNormal")}</Text>
-                  <Text size="xs" c="dimmed">
-                    {t("common:actions.scrapeNormalDesc")}
-                  </Text>
-                </Menu.Item>
-                <Menu.Item
-                  onClick={() =>
-                    scrapeMutation.mutate({
-                      body: { type: "scrape", number: item.number, use_cache: [] },
-                    })
-                  }
-                >
-                  <Text size="sm">{t("common:actions.scrapeForce")}</Text>
-                  <Text size="xs" c="dimmed">
-                    {t("common:actions.scrapeForceDesc")}
-                  </Text>
-                </Menu.Item>
-              </Menu.Dropdown>
-            </Menu>
-            <Button
-              size="xs"
-              variant="light"
-              leftSection={<IconPencil size={14} />}
-              onClick={() => setEditOpen(true)}
-            >
-              {t("common:actions.edit")}
-            </Button>
-            <Menu shadow="md" position="bottom-start">
-              <Menu.Target>
-                <Button
-                  size="xs"
-                  variant="light"
-                  color={allLocked ? "yellow" : "gray"}
-                  leftSection={<IconLock size={14} />}
-                  loading={lockMutation.isPending}
-                >
-                  {t("lock.manage")}
-                </Button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Item
-                  onClick={() =>
-                    applyLocks(
-                      allLocked ? [] : LOCKABLE_FIELDS,
-                      null,
-                      allLocked ? [] : LOCKABLE_FIELDS,
-                    )
-                  }
-                >
-                  {allLocked ? t("lock.clearAll") : t("lock.all")}
-                </Menu.Item>
-                <Menu.Divider />
-                {LOCKABLE_FIELDS.map((field) => (
-                  <Menu.Item
-                    key={field}
-                    onClick={() => toggleLock(field)}
-                    leftSection={
-                      lockedFields.has(field) ? <IconLock size={14} /> : <IconLockOpen size={14} />
-                    }
-                    rightSection={lockedFields.has(field) ? <IconCheck size={14} /> : undefined}
-                  >
-                    {t(FIELD_LABEL_KEY[field])}
-                  </Menu.Item>
-                ))}
-              </Menu.Dropdown>
-            </Menu>
-            <Button
-              size="xs"
-              variant="light"
-              color="grape"
-              leftSection={<IconGitMerge size={14} />}
-              onClick={() => setMergeOpen(true)}
-            >
-              {t("merge.title")}
-            </Button>
-            {!item.discarded_at && (
-              <DiscardButton metadataId={id} disabled={data.files.length === 0} />
-            )}
-            <Button
-              size="xs"
-              variant="light"
-              color="red"
-              leftSection={<IconTrash size={14} />}
-              loading={deleteMutation.isPending}
-              onClick={() => void handleDelete()}
-            >
-              {t("common:actions.delete")}
-            </Button>
-          </Group>
         </Stack>
       </Group>
 

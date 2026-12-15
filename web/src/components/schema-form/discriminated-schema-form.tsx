@@ -74,6 +74,8 @@ export interface DiscriminatedSchemaFormProps<T extends string, TQueryKey extend
   submitDisabled?: boolean;
   /** Content above the type selector (envelope fields like name/cron). */
   header?: ReactNode;
+  /** (fork) 外部页脚提交: 指定表单 id, 并隐藏自带的提交栏 (见 `FormModal` 的 `externalFormId`). */
+  externalFormId?: string;
   onSubmit: (value: { type: T } & Record<string, unknown>) => void;
 }
 
@@ -95,6 +97,7 @@ export function DiscriminatedSchemaForm<T extends string, TQueryKey extends Quer
   submitDisabled = false,
   lockType = false,
   header,
+  externalFormId,
   onSubmit,
 }: DiscriminatedSchemaFormProps<T, TQueryKey>) {
   const { t } = useTranslation(["tasks", "common"]);
@@ -177,6 +180,8 @@ export function DiscriminatedSchemaForm<T extends string, TQueryKey extends Quer
           mode="create"
           submitLabel={submitLabel ?? t("common:actions.submit")}
           submitDisabled={submitDisabled}
+          formId={externalFormId}
+          hideCreateActions={externalFormId != null}
         />
       )}
     </Stack>

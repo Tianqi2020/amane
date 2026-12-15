@@ -34,7 +34,7 @@ export function PageHeader({ breadcrumbs, title, count, description, actions }: 
             )}
           </Group>
           {description && (
-            <Text size="sm" c="dimmed">
+            <Text size="sm" c="dimmed" component="div">
               {description}
             </Text>
           )}

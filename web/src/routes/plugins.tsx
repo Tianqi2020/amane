@@ -10,13 +10,13 @@ import {
   SimpleGrid,
   Stack,
   Text,
-  Title,
 } from "@mantine/core";
 import { IconAlertCircle, IconUpload } from "@tabler/icons-react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { PluginResponse } from "@/client/types.gen";
+import { PageHeader } from "@/components/common/page-header";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { PathPicker } from "@/components/path-picker";
 import { PluginCard } from "@/components/plugins/plugin-card";
@@ -33,9 +33,6 @@ export const Route = createFileRoute("/plugins")({
 /** 列数随容器宽度调整; 不按能力分区 — 同一插件可同时提供多项能力. */
 const PLUGIN_GRID_COLS = { base: 1, xs: 2, md: 3, lg: 4 } as const;
 
-/** 插件页信息量小于片库类页面, 宽屏下限制内容宽度并居中. */
-const PAGE_MAX_WIDTH = 1120;
-
 function PluginsPage() {
   const { t } = useTranslation("plugins");
   const query = usePlugins();
@@ -43,18 +40,20 @@ function PluginsPage() {
   const failures = query.data?.failures ?? [];
 
   return (
-    <Stack gap="md" maw={PAGE_MAX_WIDTH} mx="auto" w="100%">
-      <div>
-        <Title order={2}>{t("title")}</Title>
-        <Text size="sm" c="dimmed" mt={4}>
-          {t("routeHint")}{" "}
-          <Link to="/settings" search={{ section: "scraping" }}>
-            <Anchor component="span" size="sm">
-              {t("routeLink")}
-            </Anchor>
-          </Link>
-        </Text>
-      </div>
+    <Stack gap="md">
+      <PageHeader
+        title={t("title")}
+        description={
+          <>
+            {t("routeHint")}{" "}
+            <Link to="/settings" search={{ section: "scraping" }}>
+              <Anchor component="span" size="sm">
+                {t("routeLink")}
+              </Anchor>
+            </Link>
+          </>
+        }
+      />
 
       <PluginCatalogActions />
 

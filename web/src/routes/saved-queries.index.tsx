@@ -9,7 +9,6 @@ import {
   Stack,
   Text,
   TextInput,
-  Title,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconPlus, IconSearch, IconTrash } from "@tabler/icons-react";
@@ -25,6 +24,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { SavedQueryEntity, SavedQueryResponse } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { PageHeader } from "@/components/common/page-header";
 import { SavedQueryCard } from "@/components/saved-query/saved-query-card";
 import {
   emptySavedQueryForm,
@@ -43,9 +43,6 @@ import { confirm } from "@/lib/confirm";
 import { SAVED_QUERY_ENTITIES } from "@/lib/exhaustive-maps";
 import { SAVED_QUERY_ENTITY_LABEL_KEY } from "@/lib/saved-query/display";
 import { downloadSavedQueryResult } from "@/lib/saved-query/download";
-
-/** 与插件页 / 网络检测页同宽. */
-const PAGE_MAX_WIDTH = 1120;
 
 type EntityFilter = SavedQueryEntity | "all";
 
@@ -180,13 +177,19 @@ function SavedQueriesPage() {
   const editDisabled = !editDirty || !isSavedQueryFormSubmittable(editForm);
 
   return (
-    <Stack gap="md" maw={PAGE_MAX_WIDTH} mx="auto" w="100%">
-      <Group justify="space-between" align="center" wrap="wrap">
-        <Title order={2}>{t("title")}</Title>
-        <Button leftSection={<IconPlus size={16} />} onClick={() => setCreateOpen(true)}>
-          {t("newPreset")}
-        </Button>
-      </Group>
+    <Stack gap="md">
+      <PageHeader
+        title={t("title")}
+        actions={
+          <Button
+            leftSection={<IconPlus size={16} />}
+            size="sm"
+            onClick={() => setCreateOpen(true)}
+          >
+            {t("newPreset")}
+          </Button>
+        }
+      />
 
       <TextInput
         value={search}

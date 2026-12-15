@@ -1,4 +1,4 @@
-import { Anchor, Badge, Button, Group, Modal, Paper, Stack, Text, Title } from "@mantine/core";
+import { Anchor, Badge, Button, Group, Paper, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconFolders, IconPlus } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,10 +14,11 @@ import {
   updateLibraryMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { LibraryResponse } from "@/client/types.gen";
+import { FormModal } from "@/components/common/form-modal";
+import { PageHeader } from "@/components/common/page-header";
 import { LibraryActionButtons } from "@/components/library/library-actions";
 import {
   LIBRARY_AUTOMATION_BADGE_COLOR,
-  LIBRARY_FORM_MODAL_SIZE,
   emptyLibraryForm,
   libraryFormFromResponse,
   LibraryFormFields,
@@ -153,12 +154,14 @@ function LibrariesPage() {
 
   return (
     <Stack gap="md">
-      <Group justify="space-between">
-        <Title order={2}>{t("title")}</Title>
-        <Button leftSection={<IconPlus size={16} />} onClick={() => openCreate()}>
-          {t("common:actions.add")}
-        </Button>
-      </Group>
+      <PageHeader
+        title={t("title")}
+        actions={
+          <Button leftSection={<IconPlus size={16} />} size="sm" onClick={() => openCreate()}>
+            {t("common:actions.add")}
+          </Button>
+        }
+      />
 
       {!isLoading && (data?.items.length ?? 0) === 0 && (
         <Text c="dimmed" size="sm" ta="center" py="xl">
@@ -180,60 +183,34 @@ function LibrariesPage() {
         ))}
       </Stack>
 
-      <Modal
+      <FormModal
         opened={createOpen}
         onClose={() => setCreateOpen(false)}
         title={t("common:actions.add")}
-        size={LIBRARY_FORM_MODAL_SIZE}
-        centered
+        onSubmit={submitCreate}
+        submitting={createMutation.isPending}
+        submitDisabled={!createForm.path.trim() || !createForm.video_template.trim()}
+        footerStart={<SaveAsTemplateButton form={createForm} />}
       >
-        <Stack gap="md">
-          <LibraryFormFields value={createForm} onChange={setCreateForm} showCreateOnly />
-          <Group justify="flex-end">
-            <SaveAsTemplateButton form={createForm} />
-            <Button variant="default" onClick={() => setCreateOpen(false)}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button
-              loading={createMutation.isPending}
-              disabled={!createForm.path.trim() || !createForm.video_template.trim()}
-              onClick={submitCreate}
-            >
-              {createMutation.isPending ? t("common:actions.saving") : t("common:actions.save")}
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+        <LibraryFormFields value={createForm} onChange={setCreateForm} showCreateOnly />
+      </FormModal>
 
-      <Modal
+      <FormModal
         opened={editing != null}
         onClose={() => setEditing(null)}
         title={t("configureLibrary")}
-        size={LIBRARY_FORM_MODAL_SIZE}
-        centered
+        onSubmit={submitEdit}
+        submitting={updateMutation.isPending}
+        submitDisabled={!editForm.video_template.trim()}
+        footerStart={<SaveAsTemplateButton form={editForm} />}
       >
-        <Stack gap="md">
-          <LibraryFormFields
-            value={editForm}
-            onChange={setEditForm}
-            showCreateOnly={false}
-            libraryId={editing?.id}
-          />
-          <Group justify="flex-end">
-            <SaveAsTemplateButton form={editForm} />
-            <Button variant="default" onClick={() => setEditing(null)}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button
-              loading={updateMutation.isPending}
-              disabled={!editForm.video_template.trim()}
-              onClick={submitEdit}
-            >
-              {updateMutation.isPending ? t("common:actions.saving") : t("common:actions.save")}
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+        <LibraryFormFields
+          value={editForm}
+          onChange={setEditForm}
+          showCreateOnly={false}
+          libraryId={editing?.id}
+        />
+      </FormModal>
     </Stack>
   );
 }

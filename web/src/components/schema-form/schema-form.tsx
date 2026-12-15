@@ -165,6 +165,10 @@ interface SchemaFormProps {
   advancedKeys?: readonly string[];
   /** (fork) 折叠区标题, 给了 advancedKeys 时必填. */
   advancedLabel?: string;
+  /** (fork) 外部指定表单 id (弹窗页脚的保存按钮用 `form` 属性提交它); 不给则自动生成. */
+  formId?: string;
+  /** (fork) `create` 模式不渲染自带的提交栏 (由外部页脚负责提交). */
+  hideCreateActions?: boolean;
 }
 
 const NO_ERRORS: Record<string, string> = {};
@@ -183,10 +187,13 @@ export function SchemaForm({
   fieldLayout = "stack",
   serverErrors,
   advancedKeys,
+  formId: formIdProp,
+  hideCreateActions = false,
   advancedLabel,
 }: SchemaFormProps) {
   const { t } = useTranslation("common");
-  const formId = useId();
+  const autoFormId = useId();
+  const formId = formIdProp ?? autoFormId;
   const properties = useMemo(() => schema.properties ?? {}, [schema.properties]);
   const isCreate = mode === "create";
   const [basicProps, advancedProps] = useMemo(() => {
@@ -299,6 +306,7 @@ export function SchemaForm({
     >
       {({ dirty, isValid }) => {
         if (isCreate) {
+          if (hideCreateActions) return null;
           return (
             <Box mt="md">
               <Group justify="flex-end">

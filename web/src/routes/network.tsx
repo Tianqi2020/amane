@@ -1,7 +1,8 @@
-import { Stack, Title } from "@mantine/core";
+import { Stack } from "@mantine/core";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { PageHeader } from "@/components/common/page-header";
 import { BrowserBackendPanel } from "@/components/network-check/browser-backend-panel";
 import { NetworkCheckPanel } from "@/components/network-check/network-check-panel";
 import { useNetworkCheck } from "@/hooks/use-network-check";
@@ -9,9 +10,6 @@ import { useNetworkCheck } from "@/hooks/use-network-check";
 export const Route = createFileRoute("/network")({
   component: NetworkCheckPage,
 });
-
-/** 检测页的信息量小于片库类页面, 宽屏下限制内容宽度并居中; 与插件页同宽, 同类页面共用版心. */
-const PAGE_MAX_WIDTH = 1120;
 
 /**
  * 网络检测.
@@ -36,8 +34,8 @@ function NetworkCheckPage() {
   }, [check, checking, failed, report]);
 
   return (
-    <Stack gap="lg" maw={PAGE_MAX_WIDTH} mx="auto" w="100%">
-      <Title order={2}>{t("title")}</Title>
+    <Stack gap="lg">
+      <PageHeader title={t("title")} />
 
       <BrowserBackendPanel />
 
