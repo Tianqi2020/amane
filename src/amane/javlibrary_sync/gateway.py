@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import quote
 
@@ -35,11 +36,12 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-#: 站点写接口的 ``type`` 参数与状态的对应. 待实测核对 (SSIS-961): 现在只是按页面上三个状态的排列顺序推断的, 没有验证过;
-#: 核对前总开关 (``javlibrary_sync.enabled``) 保持关闭.
-FAVORITE_TYPE: dict[str, int] = {"subscribed": 1, "watched": 2, "owned": 3}
+#: 站点写接口的 ``type`` 参数与状态的对应. 出处: 影片页脚本 ``js/videocensored.min.js`` (12-15 静态解包核对, 没有对账号写入):
+#: ``.favoritetype`` 按钮按所在 ``span`` 的 id 选 type —— ``watched`` 1、``owned`` 2、``subscribed`` 3, 请求体是
+#: ``type=<type>&targetid=$ajaxid`` (POST, 应答 JSON). 与页面上三个按钮的排列顺序 (想要 / 看过 / 拥有) 不同, 不能按顺序推断.
+FAVORITE_TYPE: dict[str, int] = {"watched": 1, "owned": 2, "subscribed": 3}
 
-#: 硬闸: ``FAVORITE_TYPE`` 与表单头实测核对过才改为真. 为假时同步任务拒绝写入 (照常读清单、存想要清单、算待办),
+#: 硬闸: ``FAVORITE_TYPE`` 已按站点脚本核对; 对真实账号写一次、确认应答与页面状态都对上之后才改为真. 为假时同步任务拒绝写入 (照常读清单、存想要清单、算待办),
 #: 界面开关禁用并提示「写接口参数待实测核对」; ``HttpGateway.write`` 本身也拒绝, 不依赖调用方自觉.
 FAVORITE_TYPE_VERIFIED = False
 
@@ -61,12 +63,18 @@ _STOP_BY_REASON: dict[FailureReason, StopReason] = {
 
 
 def write_succeeded(status: int, body: str) -> bool:
-    """写接口应答算不算业务成功. 现在只按「2xx 且正文不是登录页」判 (拦截页在更下层的 ``post_form_via_solver`` 已判掉);
-    站点真实的应答格式还在实测.
-
-    TODO: 实测写接口的应答格式 (成功 / 重复添加 / 参数错误各长什么样) 后在这里补上业务判定, 并更新测试里的应答样本.
+    """写接口应答算不算业务成功: 2xx、正文不是登录页, 且是站点脚本认的成功应答 —— JSON 对象里 ``ERROR`` 大于 0
+    (影片页脚本 ``videocensored.min.js`` 据此把按钮切成「已…」; ``ERROR`` 为 -2 或别的值时它弹错误提示).
+    拦截页在更下层的 ``post_form_via_solver`` 已判掉. 重复添加、参数错误各返回什么还没对真实账号核对过.
     """
-    return 200 <= status < 300 and 'type="password"' not in body
+    if not (200 <= status < 300) or 'type="password"' in body:
+        return False
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return False
+    code = data.get("ERROR") if isinstance(data, dict) else None
+    return isinstance(code, int) and not isinstance(code, bool) and code > 0
 
 
 class SyncGateway(Protocol):

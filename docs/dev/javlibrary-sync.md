@@ -1,6 +1,6 @@
 # JavLibrary 状态同步
 
-(fork) 把片库状态写到 JavLibrary 账号, 并存下账号上的「我想要」清单. 总开关 `javlibrary_sync.enabled` 默认关. 写接口的 `type` 对应关系 (`javlibrary_sync/gateway.py::FAVORITE_TYPE`) 与表单头还没实测核对, 所以有硬闸 `FAVORITE_TYPE_VERIFIED = False`: 为假时任务照常读三份清单、存想要清单、算待办, 但拒绝写入 (停止原因 `params_unverified`, 不算失败), `HttpGateway.write` 自己也拒绝, 界面开关禁用并写明「写接口参数待实测核对」. 实测核对后把它改为真 (同时补 `write_succeeded` 的业务应答判定).
+(fork) 把片库状态写到 JavLibrary 账号, 并存下账号上的「我想要」清单. 总开关 `javlibrary_sync.enabled` 默认关. 写接口的 `type` 对应关系 (`javlibrary_sync/gateway.py::FAVORITE_TYPE`) 12-15 已按站点影片页脚本 `js/videocensored.min.js` 静态核对: 看过 1、拥有 2、想要 3 (与页面上按钮的排列顺序不同; 之前按顺序推断的 想要 1 / 看过 2 / 拥有 3 全错), 请求体 `type=<type>&targetid=$ajaxid`, 应答 JSON 里 `ERROR` 大于 0 算成功 (`write_succeeded`). 还没对真实账号写过, 所以硬闸 `FAVORITE_TYPE_VERIFIED = False` 仍在: 为假时任务照常读三份清单、存想要清单、算待办, 但拒绝写入 (停止原因 `params_unverified`, 不算失败), `HttpGateway.write` 自己也拒绝, 界面开关禁用并写明「写接口参数待实测核对」. 对真实账号写一次、应答与页面状态都对上之后把它改为真.
 
 ## 规则
 
