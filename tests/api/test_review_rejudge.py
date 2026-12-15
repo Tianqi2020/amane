@@ -91,6 +91,6 @@ async def test_handler_reports_stale_without_writing(repo: Repository) -> None:
     assert row is not None and row.resolution is not ImageReviewResolution.CLEARED
 
 
-async def test_unimplemented_kind_is_501(client: AsyncClient) -> None:
-    res = await client.post("reviews/series_folder/rejudge", json={})
-    assert res.status_code == 501
+async def test_unknown_kind_is_rejected(client: AsyncClient) -> None:
+    res = await client.post("reviews/not_a_kind/rejudge", json={})
+    assert res.status_code == 422
