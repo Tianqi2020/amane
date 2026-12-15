@@ -21,7 +21,7 @@ from amane.net.login_window import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Callable
     from pathlib import Path
 
 USER = "FAKE-USER-NAME"
@@ -85,6 +85,8 @@ class FakePage:
     async def click(self, selector: str) -> None:
         self.actions.append(("click", selector))
         self._submitted = True
+        if self._login_after_submit:
+            self.url = "https://www.javlibrary.com/cn/"  # 登录成功后站点跳回首页
 
 
 class FakeContext:
@@ -149,6 +151,14 @@ def _start(manager: LoginWindowManager, tmp_path: Path, saved: list[list[LoginCo
         proxy="http://127.0.0.1:1",
         on_success=on_success,
     )
+
+
+async def _wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
+    """等后台登录任务走到某一步; 不用固定 sleep, 慢机器 (CI) 上也不会还没跑到就去检查."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        assert asyncio.get_running_loop().time() < deadline, "等待超时"
+        await asyncio.sleep(0.01)
 
 
 async def _wait_done(manager: LoginWindowManager, site: str = "javlibrary") -> Any:
@@ -417,3 +427,94 @@ def test_browser_prefs_disable_saved_passwords_and_form_autofill() -> None:
     assert BROWSER_PREFS["signon.rememberSignons"] is False
     assert BROWSER_PREFS["signon.autofillForms"] is False
     assert all(value is False for value in BROWSER_PREFS.values())
+
+
+#: javlibrary 真实页面的写法: 每页脚本里同时写着登入、登出链接, 登录页本身也有.
+JL_SCRIPT_BOTH_LINKS = (
+    '<script>if (getCookie("session") == null) { document.write(\'<a href="login.php">登入</a>\'); }'
+    " else { document.write('<a href=\"logout.php\">登出</a>'); }</script>"
+)
+
+
+class ClearableContext(FakeContext):
+    def __init__(self, page: FakePage, cookies: list[dict[str, Any]]) -> None:
+        super().__init__(page)
+        self.jar = list(cookies)
+        self.cleared: list[str] = []
+
+    async def cookies(self) -> list[dict[str, Any]]:
+        return list(self.jar)
+
+    async def clear_cookies(self, *, name: str) -> None:
+        self.cleared.append(name)
+        self.jar = [c for c in self.jar if c["name"] != name]
+
+
+class ScriptLoginPage(FakePage):
+    async def content(self) -> str:
+        return JL_SCRIPT_BOTH_LINKS + LOGIN_PAGE
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_success_cookie_names_ignore_page_markers_and_clear_stale(tmp_path: Path) -> None:
+    """表单声明了 success_cookie_names: 登录页脚本里有登出链接也不算成功; 旧 cookie 先清掉; 离开登录页且 cookie 齐了才成功."""
+    form = LoginForm(
+        path="/cn/login.php",
+        username_selector="#userid",
+        password_selector="#password",
+        submit_selector="#btn_login",
+        success_cookie_names=("userid", "session"),
+    )
+    page = ScriptLoginPage(login_after_submit=False)
+    context = ClearableContext(page, BROWSER_COOKIES)  # 持久配置里残留旧的 userid / session
+
+    @asynccontextmanager
+    async def launch_cm() -> AsyncIterator[FakeContext]:
+        yield context
+
+    manager = LoginWindowManager(
+        launcher=lambda _d, _p: launch_cm(),
+        poll_interval=0.01,
+        form_wait=1,
+        timeout=5,
+        display_check=lambda: True,  # Linux CI 没有显示器, 不给这个会直接判 no_display
+    )
+    saved: list[list[LoginCookie]] = []
+
+    async def on_success(cookies: list[LoginCookie]) -> None:
+        saved.append(cookies)
+
+    manager.start(
+        "javlibrary",
+        login_url=LOGIN_URL,
+        form=form,
+        probe=PROBE,
+        username=USER,
+        password=PASSWORD,
+        hosts=HOSTS,
+        profile_dir=tmp_path / "p",
+        proxy=None,
+        on_success=on_success,
+    )
+    await _wait_until(lambda: context.cleared == ["userid", "session"] and bool(page.filled))
+    await asyncio.sleep(0.05)  # 再轮询几次: 登录页脚本里有 logout.php 也不能判成功
+    assert manager.status("javlibrary").state is LoginWindowState.RUNNING
+    page.url = "https://www.javlibrary.com/cn/"
+    await asyncio.sleep(0.05)
+    assert manager.status("javlibrary").state is LoginWindowState.RUNNING  # 离开了登录页, 但 cookie 还没设
+    context.jar = list(BROWSER_COOKIES)  # 站点在登录成功后设了 userid / session
+    status = await _wait_done(manager)
+    assert status.state is LoginWindowState.SUCCEEDED and saved
+
+
+def test_javlibrary_probe_not_fooled_by_script_links() -> None:
+    """「测试登录」: 页面脚本里两种链接都有时, 只按「我的帐号」页与登录页的区别判定."""
+    from amane.crawlers.login_probe import LoginState, detect_login_state
+    from amane.crawlers.sites.javlibrary import JAVLIBRARY_LOGIN_FORM, JAVLIBRARY_LOGIN_PROBE
+
+    login_page = f'<title>登入 - JAVLibrary</title>{JL_SCRIPT_BOTH_LINKS}<input type="password" id="password">'
+    account_page = f"<title>我的帐号 - JAVLibrary</title>{JL_SCRIPT_BOTH_LINKS}"
+    assert JAVLIBRARY_LOGIN_PROBE.path == "/cn/myaccount.php"
+    assert detect_login_state(login_page, JAVLIBRARY_LOGIN_PROBE)[0] is LoginState.LOGGED_OUT
+    assert detect_login_state(account_page, JAVLIBRARY_LOGIN_PROBE)[0] is LoginState.LOGGED_IN
+    assert JAVLIBRARY_LOGIN_FORM.success_cookie_names == ("userid", "session")
