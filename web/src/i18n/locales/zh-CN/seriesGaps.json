@@ -48,6 +48,7 @@
     "dod": "DOD 版",
     "ec": "限定套装",
     "limited": "限定版",
+    "rental": "租赁版",
     "bonus": "赠品套装"
   },
   "otherEditions": "含 {{count}} 个其它版本",

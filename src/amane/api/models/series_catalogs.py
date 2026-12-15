@@ -68,7 +68,7 @@ class SeriesWorkEdition(BaseModel):
     content_id: str | None
     title: str | None
     form: str
-    """``bluray`` / ``dod`` / ``ec`` / ``limited`` / ``bonus``."""
+    """``bluray`` / ``dod`` / ``ec`` / ``limited`` / ``bonus`` / ``rental``."""
 
 
 class SeriesWorkItem(BaseModel):

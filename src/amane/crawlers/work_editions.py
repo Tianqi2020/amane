@@ -22,6 +22,8 @@ _CID = re.compile(
     r"^(?P<pre>tk|dk|k9)?(?P<label>[a-z][a-z\d]*?)(?P<digits>\d{2,5})"
     r"(?P<suf>(?:re)?(?:ec|bod|dod|ta|tk[a-z]))?(?P<tail>r?)$"
 )
+#: レンタル版 (租赁版): cid 是基础 cid 前加 ``r`` 后加 ``r`` (``1rsdmu931r`` 是 ``SDMU-931``), 内容同正片.
+_RENTAL = re.compile(r"^r(?P<label>[a-z][a-z\d]*?)(?P<digits>\d{2,5})r$")
 #: 号码写法里的 ``-EC`` 后缀 (``START-371-EC``); 无 content_id 时从番号取.
 _NUMBER = re.compile(
     r"^(?P<pre>TK|DK|K9)?(?P<label>[A-Z][A-Z\d]*?)-?(?P<digits>\d{2,5})-?(?P<suf>EC|BOD|DOD|TA|TK[A-Z])?$"
@@ -34,6 +36,7 @@ FORM_DOD = "dod"
 FORM_EC = "ec"
 FORM_LIMITED = "limited"
 FORM_BONUS = "bonus"
+FORM_RENTAL = "rental"
 _SUFFIX_FORMS = {"bod": FORM_BLURAY, "dod": FORM_DOD, "ec": FORM_EC}
 
 
@@ -85,7 +88,19 @@ def classify_editions(entries: Iterable[CatalogEntry]) -> dict[str, Edition]:
     rows = list(entries)
     canon = {canonical_number(row.number) for row in rows}
     out: dict[str, Edition] = {}
+    titles = {canonical_number(row.number): (row.title or "").strip() for row in rows}
     for row in rows:
+        rental = _RENTAL.match(_STORE.sub("", (row.content_id or "").strip().lower()))
+        if rental is not None:
+            base = f"{rental['label'].upper()}-{int(rental['digits']):03d}"
+            title = (row.title or "").strip()
+            # 旁证: 基础番号在清单里 (标题相同也算, 基础作品本身可能已下架不在清单)
+            if base != canonical_number(row.number) and (
+                base in canon
+                or (title and any(t == title for n, t in titles.items() if n != canonical_number(row.number)))
+            ):
+                out[canonical_number(row.number)] = Edition(base=base, form=FORM_RENTAL)
+            continue
         parts = _split(row)
         if parts is None:
             continue

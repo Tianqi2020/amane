@@ -54,6 +54,7 @@
     "dod": "DOD",
     "ec": "Limited set",
     "limited": "Limited",
+    "rental": "Rental",
     "bonus": "With bonus"
   },
   "otherEditions_one": "{{count}} other edition",

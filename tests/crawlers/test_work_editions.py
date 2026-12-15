@@ -8,6 +8,7 @@ from amane.crawlers.work_editions import (
     FORM_DOD,
     FORM_EC,
     FORM_LIMITED,
+    FORM_RENTAL,
     CatalogEntry,
     classify_editions,
     editions_of,
@@ -35,6 +36,10 @@ def _e(number: str, cid: str | None = None, title: str | None = None) -> Catalog
         (_e("K-009", "k9snos237", "【FANZA限定】x"), "SNOS-237", FORM_LIMITED),
         (_e("TKXVSR-886", "tkxvsr886"), "XVSR-886", FORM_LIMITED),
         (_e("DKXVSR-886", "dkxvsr886"), "XVSR-886", FORM_LIMITED),
+        (_e("RSDMU-931", "1rsdmu931r", "x"), "SDMU-931", FORM_RENTAL),
+        (_e("RSDMF-001", "1rsdmf001r", "x"), "SDMF-001", FORM_RENTAL),
+        (_e("RRCT-138", "1rrct138r", "x"), "RCT-138", FORM_RENTAL),
+        (_e("RSTARS-154", "1rstars154r", "x"), "STARS-154", FORM_RENTAL),
         # 没有 content_id 时按番号写法判
         (_e("ABC-123BOD", None, "x （BOD）"), "ABC-123", FORM_BLURAY),
         (_e("ABC-123-EC", None), "ABC-123", FORM_EC),
@@ -66,7 +71,6 @@ def test_title_marker_folds_even_when_base_is_missing() -> None:
         _e("FLN-001SP", "flnsp001"),
         _e("SSIS-497", "ssis00497"),
         _e("SGKI-110", "1sgki00110b"),  # 配信分割 a / b / c
-        _e("RRCT-138", "1rrct138r"),
         _e("TKO-123", "tko00123"),  # 真实厂牌前缀 TKO: 去掉 TK 后的 O-123 不在清单里
         _e("DOD-001", "dod00001"),
         _e("BOD-123", "bod00123"),
@@ -84,3 +88,12 @@ def test_editions_of_groups_by_base_and_other_edition_numbers_includes_dk_tk() -
     grouped = editions_of(classify_editions(entries))
     assert [n for n, _ in grouped["XVSR-886"]] == ["TKXVSR-886", "XVSR-886BOD"]
     assert other_edition_numbers(entries) == {"TKXVSR-886", "XVSR-886BOD"}
+
+
+def test_rental_needs_corroboration_and_does_not_hit_r_labels() -> None:
+    """レンタル版: 基础不在清单且标题也对不上时保留独立; 以 R 开头的正常番号 (没有 r 后缀) 不受影响."""
+    assert classify_editions([_e("RSDMU-931", "1rsdmu931r", "x")]) == {}
+    found = classify_editions([_e("RSDMU-931", "1rsdmu931r", "同标题"), _e("SDMU-999", "1sdmu999", "同标题")])
+    assert [e.base for e in found.values()] == ["SDMU-931"]  # 标题与清单里的作品相同也算旁证
+    normal = [_e("ROYD-353", "royd00353", "t"), _e("OYD-353", "oyd00353", "t"), _e("RKI-726", "rki00726", "u")]
+    assert classify_editions(normal) == {}
