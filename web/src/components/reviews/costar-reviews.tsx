@@ -13,16 +13,19 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { CostarItem } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { RejudgeButton } from "@/components/reviews/rejudge-button";
+import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 
 const PAGE_SIZE = 50;
-const STATUSES = ["pending", "adopted", "sourceGone", "revoked"] as const;
+const STATUSES = ["pending", "adopted", "sourceGone", "revoked", "withdrawn"] as const;
 const STATUS_VALUE = {
   pending: "pending",
   adopted: "adopted",
   sourceGone: "source_gone",
   revoked: "revoked",
+  withdrawn: "withdrawn",
 } as const;
 
 /** 待审条数 (标签页徽标用). */
@@ -72,6 +75,9 @@ export function CostarReviews({ film }: { film?: number }) {
 
   function actions(item: CostarItem) {
     const path = { record_id: item.id };
+    if (item.status === "withdrawn") {
+      return <RejudgeNote kind="costar" rowId={item.id} />;
+    }
     if (item.status === "revoked") {
       return (
         <Button
@@ -121,6 +127,15 @@ export function CostarReviews({ film }: { film?: number }) {
             setPage(1);
           }}
         />
+      }
+      toolbar={
+        status === "pending" ? (
+          <RejudgeButton
+            kind="costar"
+            metadataIds={film != null ? [film] : undefined}
+            scope={film != null ? "film" : "all"}
+          />
+        ) : undefined
       }
       empty={items.length === 0 && !isLoading}
       emptyMessage={t("costars.empty")}

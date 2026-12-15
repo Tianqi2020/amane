@@ -98,6 +98,7 @@
     "genre_canonicalize": "按类别表收敛标签",
     "video_info_backfill": "补读视频信息",
     "poster_upscale": "补做海报超分",
+    "review_rejudge": "重审待审行",
     "tag_translation_repair": "修复标签译名",
     "tag_translate_leftover": "翻译残留标签",
     "actor_refresh": "更新演员资料",
@@ -284,6 +285,13 @@
         "skipped": "跳过",
         "failed": "失败"
       }
+    },
+    "reviewRejudge": {
+      "auto": "自动处理 {{value}}",
+      "withdraw": "撤回 {{value}}",
+      "retag": "改写理由 {{value}}",
+      "skipped": "行已变动跳过 {{value}}",
+      "stale": "预估已过期, 未处理"
     },
     "posterUpscale": {
       "stopped": "到时停止, 剩 {{value}}",

@@ -13,7 +13,7 @@ class CostarItem(BaseModel):
     """影片番号 (跨片列表带; 按影片查时为空)."""
     title: str | None = None
     name: str
-    status: Literal["adopted", "source_gone", "pending", "revoked"]
+    status: Literal["adopted", "source_gone", "pending", "revoked", "withdrawn"]  # (fork) withdrawn: 重审撤回
     """``adopted`` 已补进名单 (或用户采纳, 下次重刮补入) / ``pending`` 没补, 等人看 / ``revoked`` 用户撤回, 重刮不再补."""
     reason: (
         Literal[

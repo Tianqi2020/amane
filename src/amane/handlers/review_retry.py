@@ -111,7 +111,7 @@ from .models import CacheKind, OrganizePayload, ScrapePayload
 from .untouched_context import build_untouched_context, user_locked
 
 if TYPE_CHECKING:
-    from ..db.models import MediaFile
+    from ..db.models import MediaFile, Metadata
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
@@ -273,6 +273,242 @@ def _online_source(review: NfoFieldReview, raw: Mapping[str, Any], order: OrderR
     for site in evidence:
         return site
     return next((site for site in raw if site != NFO_SOURCE), None)
+
+
+@dataclass
+class RulePass:
+    """``plan_rule_pass`` 的结果: 旧 NFO 字段冲突在「问大模型之前」的全部判定 (不写库)."""
+
+    meta: Metadata
+    raw: Mapping[str, Any]
+    order: OrderRule | None
+    ctx: RuleContext
+    usable: list[NfoFieldReview]
+    """真要判的行 (去掉了缺值的、用户锁着的、值已被用户改过的)."""
+    unusable: list[NfoFieldReview]
+    user_held: list[NfoFieldReview]
+    touched: list[NfoFieldReview]
+    comparisons: list[FieldComparison]
+    rule_rulings: dict[MetadataField, Ruling]
+    asked: list[FieldComparison]
+    """规则定不下、要问大模型的字段."""
+    ruled_fields: set[MetadataField]
+    screens: dict[MetadataField, LegacyActorScreen]
+    male_removed: dict[MetadataField, list[str]]
+    adopted: Any
+    written_lists: dict[str, list[str]]
+    official_lists: Any
+
+
+async def plan_rule_pass(  # (fork) 自 ``ReviewRetryService._retry_fields`` 抽出, 重试与重审共用
+    repo: Repository,
+    meta: Metadata,
+    reviews: Sequence[NfoFieldReview],
+    *,
+    order: OrderRule | None,
+    tag_rules: Sequence[NfoTagRules],
+    tag_target: Language,
+    translator: Translator | None,
+) -> RulePass:
+    """规则层判定 (不写库、不问大模型): 过滤用户锁着 / 改过的字段, 按来源顺序、别名归一、旧 NFO 演员筛选与冲突规则定值.
+
+    ``reviews`` 是同一部片的待审字段行 (调用方已保证 ``meta`` 存在). 返回里 ``asked`` 非空表示还有字段要问大模型.
+    """
+    assert meta.id is not None
+    metadata_id = meta.id
+    usable = [r for r in reviews if r.nfo_value is not None and r.online_value is not None]
+    unusable = [r for r in reviews if r not in usable]
+    # 用户锁着的字段 (界面设锁 / 手改 / 人工判定; 不论在不在 order_fields 里): 不改值也不解锁, 留待人工.
+    all_rows, _ = await repo.list_nfo_reviews(metadata_id=metadata_id, limit=1000)
+    mine = user_locked(meta, [row.review for row in all_rows])
+    user_held = [r for r in usable if str(r.field) in mine]
+    usable = [r for r in usable if str(r.field) not in mine]
+    # 兜底站没被采用的字段不当证据 (借性别也一样).
+    raw: Mapping[str, Any] = evidence_raw(
+        current_sources(meta.raw), meta.field_sources or {}, final_actors=meta.actors or []
+    )
+    touched: list[NfoFieldReview] = []
+    # 与刮削同口径: order_fields 里的字段按该片类型当前来源顺序定值 (规则行), 不再问大模型.
+    if order is not None and usable:
+        # 值或来源已不是导入写下的样子 (用户手改过): 不按规则重定也不解锁, 留待人工.
+        uctx = await build_untouched_context(repo, meta, usable, tag_rules, tag_target, translator)
+        touched = [r for r in usable if r.field in order.fields and not import_untouched(meta, r, uctx)]
+        touched_ids = {id(r) for r in touched}
+        usable = [r for r in usable if id(r) not in touched_ids]
+    ctx = RuleContext(
+        repo.actor_ids_by_name,
+        repo.get_actor_genders,
+        genders_from_raw(raw),
+        actor_identity=partial(load_actor_identity, repo),
+        actor_key_ids=repo.actor_ids_by_match_key,
+        actor_males=repo.actor_male_names,
+        actor_links=repo.actor_strong_links,
+    )
+    plan = RulePass(
+        meta=meta,
+        raw=raw,
+        order=order,
+        ctx=ctx,
+        usable=usable,
+        unusable=unusable,
+        user_held=user_held,
+        touched=touched,
+        comparisons=[],
+        rule_rulings={},
+        asked=[],
+        ruled_fields=set(),
+        screens={},
+        male_removed={},
+        adopted=None,
+        written_lists={},
+        official_lists=None,
+    )
+    if not usable:
+        return plan
+    comparisons = [
+        rule_by_order(comparison_from_review(r), order, _online_source(r, raw, order))
+        if order is not None and r.field in order.fields
+        else comparison_from_review(r)
+        for r in usable
+    ]
+    plan.ruled_fields = {c.field for c in comparisons if c.verdict is Verdict.RULED}
+    # 与刮削同一套: 规则 1 (演员别名归一后相同) 先定, 余下的问大模型, 大模型没定下的演员再套兜底规则.
+    written = written_raw(current_sources(meta.raw))
+    plan.written_lists = {
+        key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
+        for key, snap in written.items()
+    }
+    plan.official_lists = live_official_lists(written)
+    # 用户在共演待审里采纳过的人: 筛选不转待审 / 不去掉, 收口不去重, 取值之后补进名单 (与刮削同一套).
+    plan.adopted = await repo.approved_costar_names(metadata_id)
+    # 旧 NFO 独有的演员先筛 (与刮削同一套, Q178): 判定行存的是完整名单, 比对用筛过的.
+    screened: dict[MetadataField, Ruling] = {}
+    for i, (r, comparison) in enumerate(zip(usable, comparisons, strict=True)):
+        if r.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
+            continue
+        if not (isinstance(r.nfo_value, list) and isinstance(r.online_value, list)):
+            continue
+        site_lists = {
+            key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
+            for key, snap in raw.items()
+            if key != NFO_SOURCE and isinstance(snap, dict)
+        }
+        # 只收女演员: 有男性证据的先去掉 (判定行存的仍是完整名单).
+        males = await male_actor_names(r.nfo_value, ctx)
+        nfo_names = [n for n in r.nfo_value if n not in males]
+        plan.male_removed[r.field] = males
+        if males:
+            comparison = dataclasses.replace(comparison, nfo=nfo_names)
+            comparisons[i] = comparison
+            if values_agree(MetadataField.ACTORS, nfo_names, r.online_value):
+                screened[r.field] = Ruling(
+                    choice=Choice.ONLINE,
+                    confidence=1.0,
+                    rule=True,
+                    reason=f"{AUTO_RULE_PREFIX} 旧 NFO 的男演员 {'、'.join(males)} 不收",
+                )
+                continue
+        screen = await screen_legacy_actors(
+            nfo_names,
+            r.online_value,
+            site_lists,
+            ctx,
+            written_lists=plan.written_lists,
+            adopted=plan.adopted,
+            official_lists=plan.official_lists,
+        )
+        if males:
+            screen = dataclasses.replace(screen, original=list(r.nfo_value))
+        plan.screens[r.field] = screen
+        if screen.pending:
+            screened[r.field] = pending_ruling(screen)
+        elif screen.dropped:
+            comparisons[i] = dataclasses.replace(comparison, nfo=screen.kept)
+            if values_agree(MetadataField.ACTORS, screen.kept, r.online_value):
+                screened[r.field] = Ruling(
+                    choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}"
+                )
+    rule_rulings, asked = await apply_conflict_rules(
+        [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in screened], ctx
+    )
+    plan.rule_rulings = {**rule_rulings, **screened}
+    plan.asked = list(asked)
+    plan.comparisons = comparisons
+    return plan
+
+
+@dataclass
+class RuleOutcome:
+    """``finish_rule_pass`` 的结果: 规则与大模型答复合起来的最终判定 (仍不写库)."""
+
+    reviews: list[NfoFieldReview]
+    comparisons: list[FieldComparison]
+    decided: list[Any]
+    """与 ``reviews`` 一一对应的 ``apply_import`` 结果行."""
+    failed: list[NfoFieldReview]
+    tidies: dict[MetadataField, ActorTidy]
+    screens: dict[MetadataField, LegacyActorScreen]
+
+
+async def finish_rule_pass(  # (fork)
+    plan: RulePass,
+    asked_rulings: Mapping[MetadataField, Ruling],
+    *,
+    min_confidence: float,
+) -> RuleOutcome:
+    """把规则层结果与 (可能为空的) 大模型答复合成最终判定: 兜底规则 -> 演员名单收口 -> ``apply_import``. 不写库,
+    疑似重复的共演记在 ``tidies[...].suspects`` 里由调用方决定写不写."""
+    ctx, raw = plan.ctx, plan.raw
+    usable, comparisons = list(plan.usable), list(plan.comparisons)
+    screens = dict(plan.screens)
+    rulings = {
+        **plan.rule_rulings,
+        **await apply_fallback_rules(plan.asked, dict(asked_rulings), ctx, min_confidence=min_confidence),
+    }
+    # 最终名单收口 (与刮削同一套): 女演员、同一人去重、并进来的人过「写过」筛选; 用户采纳过的共演直接并进名单.
+    tidies: dict[MetadataField, ActorTidy] = {}
+    for i, comparison in enumerate(comparisons):
+        if comparison.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
+            continue
+        tidy = await tidy_actor_decision(
+            comparison,
+            rulings.get(MetadataField.ACTORS),
+            ctx,
+            {
+                key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
+                for key, snap in raw.items()
+                if key != NFO_SOURCE and isinstance(snap, dict)
+            },
+            min_confidence=min_confidence,
+            written_lists=plan.written_lists,
+            adopted=plan.adopted,
+            official_lists=plan.official_lists,
+        )
+        if tidy.ruling is not None:
+            rulings[MetadataField.ACTORS] = tidy.ruling
+        if tidy.screen is not None and not (screens.get(comparison.field) or LegacyActorScreen([])).unsupported:
+            screens[comparison.field] = tidy.screen
+        tidies[comparison.field] = tidy
+        if tidy.removed and isinstance(comparison.nfo, list):
+            comparisons[i] = dataclasses.replace(comparison, nfo=[n for n in comparison.nfo if n not in tidy.removed])
+    # 失败组 (请求失败 / 答复无法解析) 的字段不动记录, 计入失败.
+    failed_fields = {f for f, r in rulings.items() if r.failed}
+    failed = [r for r in usable if r.field in failed_fields]
+    keep = [i for i, r in enumerate(usable) if r.field not in failed_fields]
+    usable = [usable[i] for i in keep]
+    comparisons = [comparisons[i] for i in keep]
+    # 与刮削同一套规则: apply_import 按把握度门槛定状态与选择, 值再按选择取.
+    outcome = apply_import(
+        AggregatedMetadata(number=plan.meta.number), comparisons, rulings, min_confidence=min_confidence
+    )
+    return RuleOutcome(
+        reviews=usable,
+        comparisons=comparisons,
+        decided=list(outcome.reviews),
+        failed=failed,
+        tidies=tidies,
+        screens=screens,
+    )
 
 
 class ReviewRetryService:
@@ -547,15 +783,21 @@ class ReviewRetryService:
             return [RetryItemResult(NfoRetryItemKind.FIELD, r.id, outcome) for r in rows if r.id is not None]
 
         meta = await self._repo.get_metadata(metadata_id)
-        usable = [r for r in reviews if r.nfo_value is not None and r.online_value is not None]
-        if meta is None or not usable:
+        if meta is None or not any(r.nfo_value is not None and r.online_value is not None for r in reviews):
             return items(reviews, NfoRetryOutcome.SKIPPED)
-        results.extend(items([r for r in reviews if r not in usable], NfoRetryOutcome.SKIPPED))
-        # 用户锁着的字段 (界面设锁 / 手改 / 人工判定; 不论在不在 order_fields 里): 不改值也不解锁, 留待人工.
-        all_rows, _ = await self._repo.list_nfo_reviews(metadata_id=metadata_id, limit=1000)
-        mine = user_locked(meta, [row.review for row in all_rows])
-        user_held = [r for r in usable if str(r.field) in mine]
-        for r in user_held:
+        # 规则层判定 (不写库) 抽在 ``plan_rule_pass`` / ``finish_rule_pass``, 重试与「重审」共用.
+        plan = await plan_rule_pass(
+            self._repo,
+            meta,
+            reviews,
+            order=self._get_order_rule(meta.content_type),
+            tag_rules=self._get_tag_rules(),
+            tag_target=self._get_tag_target(),
+            translator=self._get_translator(),
+        )
+        results.extend(items(plan.unusable, NfoRetryOutcome.SKIPPED))
+        for r in [*plan.user_held, *plan.touched]:
+            # 用户锁着 / 值已被改过的字段: 不改值也不解锁, 只记理由留待人工.
             assert r.id is not None
             await self._repo.settle_nfo_review(
                 r.id,
@@ -565,178 +807,42 @@ class ReviewRetryService:
                 confidence=r.confidence,
                 reason=LOCKED_FIELD_NOTE,
             )
-        results.extend(items(user_held, NfoRetryOutcome.SKIPPED))
-        usable = [r for r in usable if str(r.field) not in mine]
+        results.extend(items([*plan.user_held, *plan.touched], NfoRetryOutcome.SKIPPED))
+        usable = plan.usable
         if not usable:
             return results
-        # 兜底站没被采用的字段不当证据 (借性别也一样).
-        raw: Mapping[str, Any] = evidence_raw(
-            current_sources(meta.raw), meta.field_sources or {}, final_actors=meta.actors or []
+        raw, order, adopted, male_removed, ruled_fields = (
+            plan.raw,
+            plan.order,
+            plan.adopted,
+            plan.male_removed,
+            plan.ruled_fields,
         )
-        # 与刮削同口径: order_fields 里的字段按该片类型当前来源顺序定值 (规则行), 不再问大模型.
-        order = self._get_order_rule(meta.content_type)
-        if order is not None:
-            # 值或来源已不是导入写下的样子 (用户手改过): 不按规则重定也不解锁, 留待人工.
-            ctx = await build_untouched_context(
-                self._repo, meta, usable, self._get_tag_rules(), self._get_tag_target(), self._get_translator()
-            )
-            touched = [r for r in usable if r.field in order.fields and not import_untouched(meta, r, ctx)]
-            for r in touched:
-                assert r.id is not None
-                await self._repo.settle_nfo_review(
-                    r.id,
-                    metadata_id=metadata_id,
-                    status=r.status,
-                    choice=r.choice,
-                    confidence=r.confidence,
-                    reason=LOCKED_FIELD_NOTE,
-                )
-            touched_ids = {id(r) for r in touched}
-            results.extend(items(touched, NfoRetryOutcome.SKIPPED))
-            usable = [r for r in usable if id(r) not in touched_ids]
-            if not usable:
-                return results
-        comparisons = [
-            rule_by_order(comparison_from_review(r), order, _online_source(r, raw, order))
-            if order is not None and r.field in order.fields
-            else comparison_from_review(r)
-            for r in usable
-        ]
-        ruled_fields = {c.field for c in comparisons if c.verdict is Verdict.RULED}
-        # 与刮削同一套: 规则 1 (演员别名归一后相同) 先定, 余下的问大模型, 大模型没定下的演员再套兜底规则.
-        ctx = RuleContext(
-            self._repo.actor_ids_by_name,
-            self._repo.get_actor_genders,
-            genders_from_raw(raw),
-            actor_identity=partial(load_actor_identity, self._repo),
-            actor_key_ids=self._repo.actor_ids_by_match_key,
-            actor_males=self._repo.actor_male_names,
-            actor_links=self._repo.actor_strong_links,
-        )
-        written = written_raw(current_sources(meta.raw))
-        written_lists = {
-            key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
-            for key, snap in written.items()
-        }
-        official_lists = live_official_lists(written)
-        # 用户在共演待审里采纳过的人: 筛选不转待审 / 不去掉, 收口不去重, 取值之后补进名单 (与刮削同一套).
-        adopted = await self._repo.approved_costar_names(metadata_id)
-        # 旧 NFO 独有的演员先筛 (与刮削同一套, Q178): 判定行存的是完整名单, 比对用筛过的.
-        screened: dict[MetadataField, Ruling] = {}
-        screens: dict[MetadataField, LegacyActorScreen] = {}
-        male_removed: dict[MetadataField, list[str]] = {}
-        for i, (r, comparison) in enumerate(zip(usable, comparisons, strict=True)):
-            if r.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
-                continue
-            if not (isinstance(r.nfo_value, list) and isinstance(r.online_value, list)):
-                continue
-            site_lists = {
-                key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
-                for key, snap in raw.items()
-                if key != NFO_SOURCE and isinstance(snap, dict)
-            }
-            # 只收女演员: 有男性证据的先去掉 (判定行存的仍是完整名单).
-            males = await male_actor_names(r.nfo_value, ctx)
-            nfo_names = [n for n in r.nfo_value if n not in males]
-            male_removed[r.field] = males
-            if males:
-                comparison = dataclasses.replace(comparison, nfo=nfo_names)
-                comparisons[i] = comparison
-                if values_agree(MetadataField.ACTORS, nfo_names, r.online_value):
-                    screened[r.field] = Ruling(
-                        choice=Choice.ONLINE,
-                        confidence=1.0,
-                        rule=True,
-                        reason=f"{AUTO_RULE_PREFIX} 旧 NFO 的男演员 {'、'.join(males)} 不收",
-                    )
-                    continue
-            screen = await screen_legacy_actors(
-                nfo_names,
-                r.online_value,
-                site_lists,
-                ctx,
-                written_lists=written_lists,
-                adopted=adopted,
-                official_lists=official_lists,
-            )
-            if males:
-                screen = dataclasses.replace(screen, original=list(r.nfo_value))
-            screens[r.field] = screen
-            if screen.pending:
-                screened[r.field] = pending_ruling(screen)
-            elif screen.dropped:
-                comparisons[i] = dataclasses.replace(comparison, nfo=screen.kept)
-                if values_agree(MetadataField.ACTORS, screen.kept, r.online_value):
-                    screened[r.field] = Ruling(
-                        choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}"
-                    )
-        rule_rulings, asked = await apply_conflict_rules(
-            [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in screened], ctx
-        )
-        rule_rulings = {**rule_rulings, **screened}
         asked_rulings: dict[MetadataField, Ruling] | None = {}
-        if asked:
+        if plan.asked:
             if adjudicator is None:
                 results.extend(items(usable, NfoRetryOutcome.SKIPPED))
                 return results
             if isinstance(adjudicator, CheckedAdjudicator):
-                asked_rulings = await adjudicator.try_adjudicate(meta.number, asked)
+                asked_rulings = await adjudicator.try_adjudicate(meta.number, plan.asked)
             else:
-                asked_rulings = await adjudicator.adjudicate(meta.number, asked)
+                asked_rulings = await adjudicator.adjudicate(meta.number, plan.asked)
         if asked_rulings is None:
             # 请求失败不是「没把握」: 不动记录.
             results.extend(items(usable, NfoRetryOutcome.FAILED))
             return results
-        min_confidence = self._get_min_confidence()
-        rulings = {
-            **rule_rulings,
-            **await apply_fallback_rules(asked, asked_rulings, ctx, min_confidence=min_confidence),
-        }
-        # 最终名单收口 (与刮削同一套): 女演员、同一人去重、并进来的人过「写过」筛选; 用户采纳过的共演直接并进名单.
-        tidies: dict[MetadataField, ActorTidy] = {}
-        for i, comparison in enumerate(comparisons):
-            if comparison.field is not MetadataField.ACTORS or comparison.verdict is not Verdict.CONFLICT:
-                continue
-            tidy = await tidy_actor_decision(
-                comparison,
-                rulings.get(MetadataField.ACTORS),
-                ctx,
-                {
-                    key: [a.get("name", "") if isinstance(a, dict) else str(a) for a in snap.get("actors") or []]
-                    for key, snap in raw.items()
-                    if key != NFO_SOURCE and isinstance(snap, dict)
-                },
-                min_confidence=min_confidence,
-                written_lists=written_lists,
-                adopted=adopted,
-                official_lists=official_lists,
-            )
-            if tidy.ruling is not None:
-                rulings[MetadataField.ACTORS] = tidy.ruling
+        done = await finish_rule_pass(plan, asked_rulings, min_confidence=self._get_min_confidence())
+        screens, tidies = done.screens, done.tidies
+        for tidy in tidies.values():
             if tidy.suspects:
                 await self._repo.add_costar_suspects(
                     metadata_id, [duplicate_costar_entry(n, o) for n, o in tidy.suspects.items()]
                 )
-            if tidy.screen is not None and not (screens.get(comparison.field) or LegacyActorScreen([])).unsupported:
-                screens[comparison.field] = tidy.screen
-            tidies[comparison.field] = tidy
-            if tidy.removed and isinstance(comparison.nfo, list):
-                comparisons[i] = dataclasses.replace(
-                    comparison, nfo=[n for n in comparison.nfo if n not in tidy.removed]
-                )
-        # 失败组 (请求失败 / 答复无法解析) 的字段不动记录, 计入失败.
-        failed_fields = {f for f, r in rulings.items() if r.failed}
-        results.extend(items([r for r in usable if r.field in failed_fields], NfoRetryOutcome.FAILED))
-        keep = [i for i, r in enumerate(usable) if r.field not in failed_fields]
-        usable = [usable[i] for i in keep]
-        comparisons = [comparisons[i] for i in keep]
-        # 与刮削同一套规则: apply_import 按把握度门槛定状态与选择, 值再按选择取.
-        outcome = apply_import(
-            AggregatedMetadata(number=meta.number), comparisons, rulings, min_confidence=min_confidence
-        )
+        results.extend(items(done.failed, NfoRetryOutcome.FAILED))
+        usable, comparisons = done.reviews, done.comparisons
         genders = genders_from_raw(raw)
         changed_value = False
-        for review, comparison, new in zip(usable, comparisons, outcome.reviews, strict=True):
+        for review, comparison, new in zip(usable, comparisons, done.decided, strict=True):
             assert review.id is not None
             updates = None
             source = None

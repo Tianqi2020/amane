@@ -51,6 +51,7 @@ from ...handlers import (
     RefreshResult,
     RescrapePayload,
     RescrapeResult,
+    ReviewRejudgeResult,  # (fork)
     ScanInvalidPayload,
     ScanInvalidResult,
     ScrapePayload,
@@ -126,6 +127,7 @@ TaskResultPayload = Annotated[
     | ActorDupMergeResult
     | PerformerFlagSyncResult  # (fork)
     | PerformerFlagRecomputeResult  # (fork)
+    | ReviewRejudgeResult  # (fork)
     | JavlibrarySyncResult  # (fork)
     | NfoFieldSyncResult
     | FileMarksTaskResult  # (fork)
