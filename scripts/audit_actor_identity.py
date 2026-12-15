@@ -268,24 +268,13 @@ def audit_actor(lib: Library, actor_id: int, report: Report, *, order: list[str]
         if status in (SiteStatus.FOREIGN, SiteStatus.SUSPECT, SiteStatus.HELD) or "需要重刮" in verdict:
             report.rows.append([name, f"站点结果:{site}", meta.name or "", site, verdict, advice])
 
-    for site in sorted(resolution.alias_only_sites):
-        report.stats["身份只靠别名(采用, 未核实)"] += 1
-        report.rows.append(
-            [
-                name,
-                f"站点结果:{site}",
-                snapshots[site].name or "",
-                site,
-                "待审: " + (resolution.alias_only_reasons.get(site) or "身份只靠别名") + ", 未核实",
-                "重刮拿到作品后核对",
-            ]
-        )
+    report.stats["页面名字没有佐证(不采用, 待审)"] += len(resolution.unvouched_sites)
 
     bad_sites = {
         s for s, st in resolution.status.items() if st in (SiteStatus.FOREIGN, SiteStatus.SUSPECT, SiteStatus.HELD)
     }
 
-    # 别名: 只看有站点来源的别名行; 来源全部被丢弃 (或全在冲突里又没有佐证) 的列出.
+    # 别名: 只看有站点来源的别名行; 来源全部被丢弃的列出.
     listed_by: dict[str, list[str]] = defaultdict(list)
     for site, meta in snapshots.items():
         for alias in ([meta.name] if meta.name else []) + list(meta.aliases):
@@ -294,47 +283,28 @@ def audit_actor(lib: Library, actor_id: int, report: Report, *, order: list[str]
         sites = listed_by.get(alias, [])
         if not sites or alias == name:
             continue
-        accepted = [s for s in sites if s not in bad_sites]
-        if accepted and not all(s in resolution.held_sites for s in accepted):
+        if any(s not in bad_sites for s in sites):
             continue
-        if not accepted:
-            only_foreign = all(resolution.status.get(s) is SiteStatus.FOREIGN for s in sites)
-            verdict = (
-                "无效别名: 来源站点结果作品零重合"
-                if only_foreign
-                else "疑似错误别名: 来源站点结果疑似错人或仅别名对得上"
-            )
-            report.stats["错误别名" if only_foreign else "疑似错误别名"] += 1
-            report.rows.append([name, f"别名:{alias}", alias, "、".join(sites), verdict, "删除"])
-            if "别名" not in locked and "aliases" not in locked:
-                report.fixes.append(
-                    Fix(
-                        "alias",
-                        actor_id,
-                        alias,
-                        source=",".join(sites),
-                        suspect=not only_foreign,
-                        reason=verdict,
-                        evidence={
-                            "sites": sites,
-                            "statuses": {s: resolution.status[s].value for s in sites if s in resolution.status},
-                        },
-                    )
-                )
-        else:
-            others = [s for s in accepted if s not in resolution.held_sites]
-            if others:
-                continue
-            report.stats["待审别名"] += 1
-            report.rows.append(
-                [
-                    name,
-                    f"别名:{alias}",
+        only_foreign = all(resolution.status.get(s) is SiteStatus.FOREIGN for s in sites)
+        verdict = (
+            "无效别名: 来源站点结果作品零重合" if only_foreign else "疑似错误别名: 来源站点结果疑似错人或仅别名对得上"
+        )
+        report.stats["错误别名" if only_foreign else "疑似错误别名"] += 1
+        report.rows.append([name, f"别名:{alias}", alias, "、".join(sites), verdict, "删除"])
+        if "别名" not in locked and "aliases" not in locked:
+            report.fixes.append(
+                Fix(
+                    "alias",
+                    actor_id,
                     alias,
-                    "、".join(sites),
-                    "待审: 来源在冲突里, 没有作品佐证, 也没有别的独立来源提到",
-                    "保留, 待审",
-                ]
+                    source=",".join(sites),
+                    suspect=not only_foreign,
+                    reason=verdict,
+                    evidence={
+                        "sites": sites,
+                        "statuses": {s: resolution.status[s].value for s in sites if s in resolution.status},
+                    },
+                )
             )
 
     # 生日与身材.
