@@ -1,6 +1,4 @@
 import {
-  AspectRatio,
-  Box,
   Button,
   Card,
   Group,
@@ -14,7 +12,6 @@ import { notifications } from "@mantine/notifications";
 import { IconCheck, IconDownload } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   batchSubmitTasksMutation,
@@ -25,8 +22,7 @@ import type { SeriesAlertItem } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { formatReleaseYearMonth } from "@/lib/format-release";
 import { invalidateSeriesQueries } from "./series-queries";
-
-const COVER_RATIO = 3 / 2;
+import { SeriesWorkCover } from "./series-work-cover";
 
 function AlertCard({
   item,
@@ -40,29 +36,10 @@ function AlertCard({
   busy: boolean;
 }) {
   const { t } = useTranslation("seriesGaps");
-  const [errored, setErrored] = useState(false);
   const release = formatReleaseYearMonth(item.release);
   return (
     <Card padding={0} radius="md" withBorder style={{ overflow: "hidden" }}>
-      <AspectRatio ratio={COVER_RATIO}>
-        {item.cover_url && !errored ? (
-          // 与总览页一致: 外链封面由浏览器直接加载, 不下载.
-          <img
-            src={item.cover_url}
-            alt={item.number}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            style={{ objectFit: "cover" }}
-            onError={() => setErrored(true)}
-          />
-        ) : (
-          <Box bg="var(--mantine-color-default-hover)" style={{ display: "grid" }}>
-            <Text size="sm" ff="monospace" c="dimmed" ta="center" style={{ placeSelf: "center" }}>
-              {item.number}
-            </Text>
-          </Box>
-        )}
-      </AspectRatio>
+      <SeriesWorkCover work={item} />
       <Stack gap={4} p="xs">
         <Group gap="xs" justify="space-between" wrap="nowrap">
           <Text size="sm" fw={600} ff="monospace">

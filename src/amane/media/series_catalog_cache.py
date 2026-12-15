@@ -1,0 +1,264 @@
+"""系列补全页的本地图片缓存: 数据目录 ``series-catalog/``, 数据管理里单独一类 (``series_catalog_cache``).
+
+缺片不在片库里, 封面原来由浏览器直接外链加载. 下架片的配信封面会被 DMM 换成「NOW PRINTING」占位图
+(原网址 302 到 ``now_printing.jpg``, 回 200), 页面就显示占位图; 同号通販行的封面往往还在.
+刷新系列清单时这里把每部作品的封面与剧照下到本地:
+
+- 封面按来源给的候选顺序试 (``SeriesWork.covers``: DMM 配信 → r18 镜像的配信 / 通販行), 取第一张真图;
+- 剧照按组试 (``SeriesWork.still_sets``), 取第一组能下到的; 组内遇到第一张下不到或是占位图就停 (DMM 的剧照张数未知, 按序号推导);
+- 占位图的判据与片库图片相同 (``media/placeholders.py``): 重定向终址标记、已知哈希与用户确认的占位哈希、
+  已下架状态码, 以及实测校准过的主机上低于类别下限的小图;
+- 每部作品 (封面加剧照) 不超过 ``MAX_WORK_BYTES``, 封面优先;
+- 结果与作品信息写进该作品目录的 ``info.json``. 所有封面候选都下不到真图时记 ``not_found``, 页面显示「未找到图片」.
+
+已有 ``info.json`` 的作品不再下载; ``not_found`` 与下载失败的隔 ``RETRY_AFTER`` 再试. 图片只按作品番号存, 与片库的
+``resources`` (``Resource`` 表, 由清理任务按影片引用回收) 无关, 清掉整个目录只是下次刷新时重下 (已下架的可能下不回来).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from contextlib import suppress
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+from uuid import uuid4
+
+import structlog
+
+from ..net.egress import EgressPolicy
+from .file_type import detect_media_type, is_image_mime
+from .placeholders import SizePolicy, is_placeholder_sha256, is_placeholder_url, size_calibrated
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from ..crawlers.models import SeriesWork
+    from ..net.http import WebClient
+
+logger = structlog.get_logger()
+
+SERIES_CATALOG_DIRNAME = "series-catalog"
+MAX_WORK_BYTES = 5 * 1024 * 1024
+"""每部作品封面加剧照的总字节上限 (用户 2026-12 定「每部片大约不超过 5 MB, 含剧照」)."""
+RETRY_AFTER = timedelta(days=7)
+"""``not_found`` 与下载失败的作品隔多久再试."""
+INFO_NAME = "info.json"
+
+ImageStatus = Literal["cached", "not_found", "pending"]
+
+_SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]")
+_FILE_NAME = re.compile(r"(cover|still-\d{2})\.(jpg|png|webp|gif)")
+_EXT = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif"}
+_EGRESS = EgressPolicy()
+_SIZES = SizePolicy()
+
+
+def work_dir_name(number: str) -> str:
+    """作品目录名: 番号里文件名不能用的字符换成 ``_``; 以点开头的 (含 ``..``) 前面加 ``_``, 不会指到目录外."""
+    name = _SAFE_NAME.sub("_", number)
+    return f"_{name}" if not name or name.startswith(".") else name
+
+
+def is_cache_file_name(name: str) -> bool:
+    """接口只直出这几种文件名, 防止借番号或文件名读到目录外."""
+    return bool(_FILE_NAME.fullmatch(name))
+
+
+@dataclass(frozen=True)
+class CachedWork:
+    """一部作品的缓存结果 (``info.json``)."""
+
+    status: Literal["cached", "not_found"]
+    cover: str | None = None
+    """封面文件名; ``not_found`` 时为 None."""
+    stills: tuple[str, ...] = ()
+    cover_source: str | None = None
+    fetched_at: datetime | None = None
+    sources_tried: tuple[str, ...] = field(default=())
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class SeriesCatalogImageCache:
+    """系列作品的封面与剧照缓存. 读 (``read``) 是同步小文件读, 接口逐部调用; 写 (``fill``) 在刷新任务里逐部执行."""
+
+    def __init__(
+        self,
+        base_dir: Path,
+        client: WebClient | None,
+        *,
+        confirmed_placeholder: Callable[[], frozenset[str]] = frozenset,
+        max_work_bytes: int = MAX_WORK_BYTES,
+    ) -> None:
+        self._base = base_dir
+        self._client = client
+        self._confirmed = confirmed_placeholder
+        self._max = max_work_bytes
+
+    @property
+    def base_dir(self) -> Path:
+        return self._base
+
+    def work_dir(self, number: str) -> Path:
+        return self._base / work_dir_name(number)
+
+    def read(self, number: str) -> CachedWork | None:
+        """读作品的 ``info.json``; 没有或读不出来返回 None (按「还没缓存」处理)."""
+        try:
+            data = json.loads((self.work_dir(number) / INFO_NAME).read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            return None
+        if not isinstance(data, dict) or data.get("status") not in ("cached", "not_found"):
+            return None
+        cover = data.get("cover")
+        stills = data.get("stills")
+        fetched = data.get("fetched_at")
+        try:
+            fetched_at = datetime.fromisoformat(fetched) if isinstance(fetched, str) else None
+        except ValueError:
+            fetched_at = None
+        return CachedWork(
+            status=data["status"],
+            cover=cover if isinstance(cover, str) and is_cache_file_name(cover) else None,
+            stills=tuple(s for s in stills if isinstance(s, str) and is_cache_file_name(s))
+            if isinstance(stills, list)
+            else (),
+            cover_source=data.get("cover_source") if isinstance(data.get("cover_source"), str) else None,
+            fetched_at=fetched_at,
+        )
+
+    def status(self, number: str) -> tuple[ImageStatus, CachedWork | None]:
+        cached = self.read(number)
+        if cached is None:
+            return "pending", None
+        if cached.status == "cached" and cached.cover is None:
+            return "pending", cached
+        return cached.status, cached
+
+    def file(self, number: str, name: str) -> Path | None:
+        """接口直出的文件: 名字须是缓存文件名且 ``info.json`` 列着它."""
+        if not is_cache_file_name(name):
+            return None
+        cached = self.read(number)
+        if cached is None or name not in (cached.cover, *cached.stills):
+            return None
+        path = self.work_dir(number) / name
+        return path if path.is_file() else None
+
+    def due(self, number: str, *, now: datetime | None = None) -> bool:
+        """这部作品要不要 (再) 下载: 没缓存过, 或上次没找到 / 没封面且已过 ``RETRY_AFTER``."""
+        cached = self.read(number)
+        if cached is None:
+            return True
+        if cached.status == "cached" and cached.cover is not None:
+            return False
+        return cached.fetched_at is None or (now or _now()) - cached.fetched_at >= RETRY_AFTER
+
+    async def fill(self, work: SeriesWork, *, force: bool = False) -> CachedWork | None:
+        """下载一部作品的封面与剧照并写 ``info.json``; 不到时间、没有客户端时返回 None 不动."""
+        if self._client is None or (not force and not self.due(work.number)):
+            return None
+        target = self.work_dir(work.number)
+        target.mkdir(parents=True, exist_ok=True)
+        budget = self._max
+        tried: list[str] = []
+        cover: str | None = None
+        cover_source: str | None = None
+        for url in work.covers():
+            tried.append(url)
+            got = await self._download(url, target, "cover", "cover", budget)
+            if got is not None:
+                cover, size = got
+                cover_source = url
+                budget -= size
+                break
+        stills: list[str] = []
+        if cover is not None:
+            for still_set in work.still_sets:
+                for url in still_set:
+                    got = await self._download(url, target, f"still-{len(stills) + 1:02d}", "fanart", budget)
+                    if got is None:
+                        break
+                    stills.append(got[0])
+                    budget -= got[1]
+                if stills:
+                    break
+        result = CachedWork(
+            status="cached" if cover else "not_found",
+            cover=cover,
+            stills=tuple(stills),
+            cover_source=cover_source,
+            fetched_at=_now(),
+            sources_tried=tuple(tried),
+        )
+        self._write_info(target, work, result)
+        self._remove_stale(target, {INFO_NAME, *(n for n in (cover, *stills) if n)})
+        if cover is None:
+            logger.info("series work image not found", number=work.number, tried=len(tried))
+        return result
+
+    async def _download(self, url: str, target: Path, stem: str, kind: str, budget: int) -> tuple[str, int] | None:
+        """下一张图, 是真图就改名成 ``{stem}.{ext}`` 并返回 (文件名, 字节数); 占位图、下不到、超预算返回 None."""
+        assert self._client is not None
+        if budget <= 0:
+            return None
+        tmp = target / f".{stem}.{uuid4().hex}.part"
+        statuses: list[int] = []
+        try:
+            ok = await self._client.download(
+                url, tmp, egress=_EGRESS, max_bytes=budget, reject_final_url=is_placeholder_url, status_out=statuses
+            )
+            if not ok:
+                return None
+            mime = detect_media_type(tmp)
+            if not is_image_mime(mime):
+                return None
+            data = tmp.read_bytes()
+            if is_placeholder_sha256(hashlib.sha256(data).hexdigest(), self._confirmed()):
+                return None
+            if _SIZES.suspect_reason(kind, len(data), None, check_floor=size_calibrated(url)) is not None:
+                return None
+            name = f"{stem}.{_EXT.get(mime or '', 'jpg')}"
+            tmp.replace(target / name)
+            return name, len(data)
+        except OSError:
+            logger.warning("series work image write failed", url=url, exc_info=True)
+            return None
+        finally:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
+
+    @staticmethod
+    def _write_info(target: Path, work: SeriesWork, result: CachedWork) -> None:
+        info = {
+            "number": work.number,
+            "content_id": work.content_id,
+            "title": work.title,
+            "release": work.release,
+            "actors": work.actors,
+            "status": result.status,
+            "cover": result.cover,
+            "cover_source": result.cover_source,
+            "stills": list(result.stills),
+            "sources_tried": list(result.sources_tried),
+            "fetched_at": result.fetched_at.isoformat() if result.fetched_at else None,
+        }
+        tmp = target / f".{INFO_NAME}.{uuid4().hex}.part"
+        tmp.write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(target / INFO_NAME)
+
+    @staticmethod
+    def _remove_stale(target: Path, keep: set[str]) -> None:
+        """重下后上一次留下、这次没用上的图 (例如剧照变少) 删掉, 目录里只留 ``info.json`` 列着的."""
+        with suppress(OSError), os.scandir(target) as entries:
+            for entry in entries:
+                if entry.name not in keep and is_cache_file_name(entry.name):
+                    with suppress(OSError):
+                        Path(entry.path).unlink()

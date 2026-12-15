@@ -89,5 +89,7 @@
     "colSubscribed": "Subscribed",
     "colNew": "New",
     "notSubscribed": "Not subscribed"
-  }
+  },
+  "imageNotFound": "Image not found",
+  "showStills": "Show stills ({{count}})"
 }

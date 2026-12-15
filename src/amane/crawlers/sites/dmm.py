@@ -50,7 +50,7 @@ from .dmm_api import (
     series_of_content_payload,
     series_works_payload,
 )
-from .dmm_cdn import image_candidates, poster_candidates
+from .dmm_cdn import PICS_CDN, image_candidates, poster_candidates
 from .dmm_editions import EditionHooks, resolve_edition
 
 if TYPE_CHECKING:
@@ -271,6 +271,15 @@ def _digital_extrafanart(images: Sequence[_DigitalSampleImage]) -> list[str]:
         if url is not None:
             urls.append(url)
     return urls
+
+
+SERIES_STILL_GUESSES = 20
+"""系列清单的配信作品没有剧照列表, 按 cid 推导前这么多张高清剧照网址; 图片缓存遇到第一张下不到的就停."""
+
+
+def series_still_guesses(cid: str) -> list[str]:
+    """配信 cid 的高清剧照网址 ``{cid}jp-N.jpg`` (N 从 1 起), 张数未知, 给图片缓存逐张试."""
+    return [f"{PICS_CDN}/digital/video/{cid}/{cid}jp-{n}.jpg" for n in range(1, SERIES_STILL_GUESSES + 1)]
 
 
 class DmmCrawler(Crawler):
@@ -1252,6 +1261,7 @@ class DmmCrawler(Crawler):
                         release=_dmm_release_date(content.deliveryStartAt) if content.deliveryStartAt else None,
                         cover_url=(package.largeUrl or package.mediumUrl) if package else None,
                         actors=[a.name for a in content.actresses if a.name],
+                        still_sets=[series_still_guesses(content.id)],
                     )
                 )
             offset += SERIES_PAGE_SIZE

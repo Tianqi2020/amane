@@ -1,11 +1,15 @@
 """/series-catalogs: 清单总览、按系列取清单 (含按番号现算的状态)、标为已看; 刷新经 /tasks 提交."""
 
+import io
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from PIL import Image
 
 from amane.crawlers.models import SeriesWork
 from amane.db.models import TaskType
+from amane.media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -237,3 +241,50 @@ async def test_alerts_and_seen_by_work(client: AsyncClient, repo: Repository) ->
     assert (await client.post("series-catalogs/seen", json={"work_ids": [item["id"]]})).json() == {"cleared": 1}
     assert (await client.get("series-catalogs/alerts/count")).json() == {"unread": 0}
     assert (await client.post("series-catalogs/seen", json={"work_ids": []})).status_code == 422
+
+
+class _BytesClient:
+    def __init__(self, payloads: dict[str, bytes]) -> None:
+        self.payloads = payloads
+
+    async def download(self, url: str, dest: Path, **_kwargs: object) -> bool:
+        if url not in self.payloads:
+            return False
+        dest.write_bytes(self.payloads[url])
+        return True
+
+
+def _jpeg() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (60, 40), "blue").save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_works_carry_local_images_and_image_endpoint(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    """刷新时缓存到本地的封面 / 剧照由接口给出本地地址并直出; 全是占位图的标 not_found; 没缓存的是 pending."""
+    series_id, _ = await _seed(repo)
+    cover, still = "https://img.example.com/a3.jpg", "https://img.example.com/a3-1.jpg"
+    images = SeriesCatalogImageCache(
+        tmp_path / "data" / SERIES_CATALOG_DIRNAME,
+        _BytesClient({cover: _jpeg(), still: _jpeg()}),  # type: ignore[arg-type]
+    )
+    await images.fill(SeriesWork(number="A-3", cover_url=cover, still_sets=[[still]]))
+    await images.fill(SeriesWork(number="A-5", cover_url="https://img.example.com/gone.jpg"))
+
+    body = (await client.get(f"series-catalogs/by-series/{series_id}")).json()
+    works = {w["number"]: w for w in body["catalog"]["works"]}
+    assert (works["A-3"]["image_status"], works["A-3"]["cover_local"], works["A-3"]["still_urls"]) == (
+        "cached",
+        "/api/series-catalogs/images/A-3/cover.jpg",
+        ["/api/series-catalogs/images/A-3/still-01.jpg"],
+    )
+    assert (works["A-5"]["image_status"], works["A-5"]["cover_local"]) == ("not_found", None)
+    assert (works["A-2"]["image_status"], works["A-2"]["still_urls"]) == ("pending", [])
+
+    got = await client.get("series-catalogs/images/A-3/cover.jpg")
+    assert got.status_code == 200 and got.content == _jpeg()
+    for path in ("A-3/info.json", "A-3/still-02.jpg", "A-5/cover.jpg", "..%2Fseries-catalog/cover.jpg"):
+        assert (await client.get(f"series-catalogs/images/{path}")).status_code == 404
