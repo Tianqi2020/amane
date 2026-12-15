@@ -186,7 +186,8 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
             {t("actions.cancelTask")}
           </Button>
         )}
-        {task.status === "failed" && (
+        {task.status === "failed" && <RetryState task={task} />}
+        {task.status === "failed" && canRetry(task) && (
           <Button
             size="xs"
             variant="light"
@@ -224,6 +225,31 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
   );
 }
 
+/** (fork) 失败任务还能不能重试: 已被新任务重试过、或对象已不存在 (重试必然再失败) 的不能. */
+function canRetry(task: TaskListItem): boolean {
+  return task.retried_by == null && task.error_kind !== "target_missing";
+}
+
+/** (fork) 不能重试时的说明: 「已重试 → #新编号」或「对象已删除」. */
+function RetryState({ task }: { task: TaskListItem }) {
+  const { t } = useTranslation("tasks");
+  if (task.retried_by != null) {
+    return (
+      <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
+        {t("actions.retriedBy", { id: task.retried_by })}
+      </Text>
+    );
+  }
+  if (task.error_kind === "target_missing") {
+    return (
+      <Text size="xs" c="dimmed" style={{ whiteSpace: "nowrap" }}>
+        {t("actions.targetMissing")}
+      </Text>
+    );
+  }
+  return null;
+}
+
 /** 行上的取消 / 重试 / 删除; 点击不触发行展开. */
 export function TaskRowActions({
   task,
@@ -253,7 +279,8 @@ export function TaskRowActions({
           <IconPlayerStop size={16} />
         </HintedActionIcon>
       )}
-      {task.status === "failed" && (
+      {task.status === "failed" && <RetryState task={task} />}
+      {task.status === "failed" && canRetry(task) && (
         <HintedActionIcon
           variant="subtle"
           loading={actions.pending}

@@ -100,6 +100,19 @@ RETAINED_TASK_TYPES = frozenset({TaskType.SCRAPE, TaskType.ACTOR_SCRAPE})
 RETAINED_TASK_NOTE = "刮削任务记录暂时保留 (补全来源库要用来补抓取时间), 批量清除时已跳过"
 
 
+class TaskErrorKind(StrEnum):  # (fork)
+    """任务失败的原因类别 (处理器按原因类型给出, 不看错误文案). 落在失败任务 ``result`` 的 ``_error_kind`` 键, 不需要迁移."""
+
+    TARGET_MISSING = "target_missing"
+    """任务要处理的对象 (演员 / 影片 / 媒体库 / 系列清单等) 已不存在: 重试必然再失败."""
+
+
+RESULT_ERROR_KIND_KEY = "_error_kind"  # (fork)
+"""失败任务 ``result`` 里记 ``TaskErrorKind`` 的键. 下划线开头的键是任务页的内部标记, 不属于按类型的结果载荷, 接口输出前剥掉."""
+RESULT_RETRIED_BY_KEY = "_retried_by"  # (fork)
+"""失败任务 ``result`` 里记「已由哪个新任务重试」的键 (新任务的 id). 带它的失败任务不计入请求组的失败数."""
+
+
 class FeedItemState(StrEnum):
     ACTIVE = "active"
     IGNORED = "ignored"

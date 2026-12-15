@@ -135,8 +135,8 @@ class TestEntryPoints:
         await _set(repo, task.id or 0, status=TaskStatus.FAILED, finished_at=_utcnow())
         body = (await client.post("tasks/batch", json={"action": "retry", "task_ids": [task.id]})).json()
         assert body["submitted"] == 1
-        group = await _group_of(repo, body["task_ids"][0])
-        assert group.kind is TaskGroupKind.RETRY
+        # (fork) 克隆放回原任务所在的请求组, 不再另建 RETRY 组
+        assert (await _group_of(repo, body["task_ids"][0])).id == (await _group_of(repo, task.id or 0)).id
 
     async def test_resume_restart_builds_a_group(self, repo: Repository, stop_worker: None) -> None:
         # 不停 worker 时, 重新提交的 scrape 会被后台 worker 抢先领走 (Windows CI 偶发 0 == 1)
@@ -372,7 +372,7 @@ class TestGroupApi:
         assert listing["total"] == 1 and listing["worker_paused"] is False
         row = listing["items"][0]
         assert row["id"] == gid and row["kind"] == "batch_submit" and row["total"] == 4
-        assert row["counts"] == {"queued": 1, "running": 1, "done": 1, "failed": 1, "cancelled": 0}
+        assert row["counts"] == {"queued": 1, "running": 1, "done": 1, "failed": 1, "cancelled": 0, "retried": 0}
         assert row["percent"] == 50 and row["status"] == "active"
         assert row["phases"]["scrape"] == row["counts"] and row["phases"]["organize"]["queued"] == 0
         assert row["organize_waiting"] is False

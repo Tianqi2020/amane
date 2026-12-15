@@ -27899,6 +27899,11 @@ export const TaskBatchResponseSchema = {
             ],
             title: 'Note'
         },
+        skipped_permanent: {
+            type: 'integer',
+            title: 'Skipped Permanent',
+            default: 0
+        },
         missing: {
             type: 'integer',
             title: 'Missing',
@@ -28168,6 +28173,27 @@ export const TaskChildItemSchema = {
             title: 'Translation Failed Descendants',
             default: 0
         },
+        retried_by: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retried By'
+        },
+        error_kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/TaskErrorKind'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         created_at: {
             anyOf: [
                 {
@@ -28267,6 +28293,15 @@ export const TaskChildStatusCountsSchema = {
     type: 'object',
     title: 'TaskChildStatusCounts',
     description: '直接后继按状态计数. 四字段之和等于 child_count.'
+} as const;
+
+export const TaskErrorKindSchema = {
+    type: 'string',
+    enum: [
+        'target_missing'
+    ],
+    title: 'TaskErrorKind',
+    description: '任务失败的原因类别 (处理器按原因类型给出, 不看错误文案). 落在失败任务 ``result`` 的 ``_error_kind`` 键, 不需要迁移.'
 } as const;
 
 export const TaskGroupClearGroupSchema = {
@@ -28437,6 +28472,11 @@ export const TaskGroupCountsSchema = {
         cancelled: {
             type: 'integer',
             title: 'Cancelled',
+            default: 0
+        },
+        retried: {
+            type: 'integer',
+            title: 'Retried',
             default: 0
         }
     },
@@ -28707,6 +28747,27 @@ export const TaskListItemSchema = {
             title: 'Translation Failed Descendants',
             default: 0
         },
+        retried_by: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retried By'
+        },
+        error_kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/TaskErrorKind'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         created_at: {
             anyOf: [
                 {
@@ -28966,6 +29027,27 @@ export const TaskResponseSchema = {
             type: 'integer',
             title: 'Translation Failed Descendants',
             default: 0
+        },
+        retried_by: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retried By'
+        },
+        error_kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/TaskErrorKind'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         created_at: {
             anyOf: [

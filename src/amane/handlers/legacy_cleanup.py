@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db.models import TaskErrorKind
 from ..library import TRASH_DIRNAME, TrashBatch, TrashBatchKind
 from ..library.rules import WORK_LOG_FILENAME
 from ..organize import resolve_companion_paths
@@ -586,7 +587,9 @@ class LegacyCleanupHandler(TaskHandler[LegacyCleanupPayload, LegacyCleanupResult
             return TaskResult(success=False, error="预览与目标库不一致")
         library = await self._repo.get_library(payload.library_id)
         if library is None:
-            return TaskResult(success=False, error=f"媒体库 {payload.library_id} 不存在")
+            return TaskResult(
+                success=False, error=f"媒体库 {payload.library_id} 不存在", error_kind=TaskErrorKind.TARGET_MISSING
+            )
         if path_key(library.path) != path_key(preview.library_root):
             return TaskResult(success=False, error=f"库路径已变更: {preview.library_root} → {library.path}")
         if not await path_is_dir(preview.library_root):

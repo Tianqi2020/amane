@@ -18,6 +18,8 @@ class TaskGroupCounts(BaseModel):
     failed: int = 0
     cancelled: int = 0
     """用户取消的任务, 单独计, 不算失败."""
+    retried: int = 0
+    """(fork) 已被新任务重试的失败任务, 单独计, 不算失败."""
 
 
 class TaskGroupPhases(BaseModel):

@@ -15507,6 +15507,10 @@ export type TaskBatchResponse = {
      */
     note?: string | null;
     /**
+     * Skipped Permanent
+     */
+    skipped_permanent?: number;
+    /**
      * Missing
      */
     missing?: number;
@@ -15610,6 +15614,11 @@ export type TaskChildItem = {
      */
     translation_failed_descendants?: number;
     /**
+     * Retried By
+     */
+    retried_by?: number | null;
+    error_kind?: TaskErrorKind | null;
+    /**
      * Created At
      */
     created_at?: string | null;
@@ -15664,6 +15673,13 @@ export type TaskChildStatusCounts = {
      */
     failed?: number;
 };
+
+/**
+ * TaskErrorKind
+ *
+ * 任务失败的原因类别 (处理器按原因类型给出, 不看错误文案). 落在失败任务 ``result`` 的 ``_error_kind`` 键, 不需要迁移.
+ */
+export type TaskErrorKind = 'target_missing';
 
 /**
  * TaskGroupClearGroup
@@ -15795,6 +15811,10 @@ export type TaskGroupCounts = {
      * Cancelled
      */
     cancelled?: number;
+    /**
+     * Retried
+     */
+    retried?: number;
 };
 
 /**
@@ -15961,6 +15981,11 @@ export type TaskListItem = {
      */
     translation_failed_descendants?: number;
     /**
+     * Retried By
+     */
+    retried_by?: number | null;
+    error_kind?: TaskErrorKind | null;
+    /**
      * Created At
      */
     created_at?: string | null;
@@ -16122,6 +16147,11 @@ export type TaskResponse = {
      * Translation Failed Descendants
      */
     translation_failed_descendants?: number;
+    /**
+     * Retried By
+     */
+    retried_by?: number | null;
+    error_kind?: TaskErrorKind | null;
     /**
      * Created At
      */
