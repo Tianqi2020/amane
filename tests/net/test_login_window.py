@@ -496,7 +496,7 @@ async def test_success_cookie_names_ignore_page_markers_and_clear_stale(tmp_path
         proxy=None,
         on_success=on_success,
     )
-    await _wait_until(lambda: context.cleared == ["userid", "session"] and page.filled)
+    await _wait_until(lambda: context.cleared == ["userid", "session"] and bool(page.filled))
     await asyncio.sleep(0.05)  # 再轮询几次: 登录页脚本里有 logout.php 也不能判成功
     assert manager.status("javlibrary").state is LoginWindowState.RUNNING
     page.url = "https://www.javlibrary.com/cn/"
