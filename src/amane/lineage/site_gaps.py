@@ -8,6 +8,9 @@
    - 「跳过 (番号前缀不符)」「同号分不清」「线索对不上」「没找到旧 NFO」是确定的结论, 不算没取到.
 2. 第二层最近一次判定里该站的逐站结论 (``identity_site_verdicts.verdict == 'failed'``, 即快照本身没标记 stale 但这次刮削记为失败).
 
+3. 兜底站 (第三段, 不在路由里, 库里没有它的快照) 的失败记录 ``rescue_failures`` (``handlers/rescue_failures.py``, 台账 Q214): 未解决的一行就是一条
+   ``failed`` (``source == 'rescue'``); 之后该站对这部片有答复 (取到 / 查无此片) 就解决, 不再列.
+
 清单只读, 不改任何数据; 实际补抓用 ``ScrapePayload.only_sites``.
 """
 
@@ -41,6 +44,13 @@ DEFAULT_RESCRAPE_STATES = ("failed", "circuit_skipped")
 _DEFINITE = PINNED_REASONS | {REASON_SKIPPED_BY_PREFIX, REASON_NFO_NOT_FOUND}
 """确定的结论 (这个站对这部片没有可取的数据): 不算「没拿到」."""
 _PAGE = 200
+REASON_SITE_NOT_FOUND = "not_found"
+"""站里查无此片 (``FailureReason.NOT_FOUND``): 确定的结论, 不是「没拿到」, 不列缺口、不自动重试 (台账 Q216)."""
+
+
+def is_site_not_found(snapshots: Mapping[str, Any], site: str) -> bool:
+    """这部片里 ``site`` 的快照带「查无此片」标记 (第二层的逐站 failed 结论不能把它再翻成缺口)."""
+    return any(base_site(k) == site and stale_reason(v) == REASON_SITE_NOT_FOUND for k, v in snapshots.items())
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +65,7 @@ class SiteGap:
     """快照 ``_stale.reason`` (失败原因); 只靠第二层结论判出时为 ``failed``, 没有快照时为 ``None``."""
     tried_at: str | None
     source: str
-    """``raw`` (库里的快照状态) / ``lineage`` (第二层逐站结论)."""
+    """``raw`` (库里的快照状态) / ``lineage`` (第二层逐站结论) / ``rescue`` (兜底站失败记录)."""
 
 
 def classify_snapshots(snapshots: Mapping[str, Any], site: str) -> tuple[str, str | None, str | None] | None:
@@ -68,7 +78,7 @@ def classify_snapshots(snapshots: Mapping[str, Any], site: str) -> tuple[str, st
         reason = stale_reason(snap)
         if reason is None:
             return None  # 有一份正常快照 (多语言站任一语言取到即可)
-        if reason in _DEFINITE:
+        if reason in _DEFINITE or reason == REASON_SITE_NOT_FOUND:
             return None
         mark = snap.get(STALE_MARK) if isinstance(snap, dict) else None
         tried = str(mark.get("tried_at")) if isinstance(mark, dict) and mark.get("tried_at") else None
@@ -93,6 +103,14 @@ async def _by_lineage(store: LineageStore | None, site: str, where: str) -> set[
     return {(row[0], row[1] or "") for row in await cursor.fetchall()}
 
 
+async def _still_wanted(repo: Repository, metadata_id: int, wanted: Sequence[str]) -> bool:
+    """兜底失败行当时想补的字段现在是否仍有空着的 (字段已被别的来源补齐就不再是缺口)."""
+    from ..handlers.rescue_failures import empty_wanted_fields  # 延迟导入: handlers 反过来用本模块
+
+    meta = await repo.get_metadata(metadata_id)
+    return meta is not None and bool(empty_wanted_fields(meta, list(wanted)))
+
+
 async def list_site_gaps(
     repo: Repository,
     store: LineageStore | None,
@@ -107,6 +125,7 @@ async def list_site_gaps(
     lineage_circuit = await _by_lineage(
         store, site, "v.verdict = 'skipped' AND v.basis IN ('circuit_open', 'account_suspended', 'budget_exhausted')"
     )
+    rescue_rows = {row.metadata_id: row for row in await repo.unresolved_rescue_failures(site)}
     out: list[SiteGap] = []
     offset = 0
     while True:
@@ -116,10 +135,32 @@ async def list_site_gaps(
         offset += _PAGE
         for row in page:
             if site not in {str(s) for s in routes.get(str(row["content_type"]), ())}:
+                failure = rescue_rows.get(row["id"])
+                if failure is not None and not await _still_wanted(repo, row["id"], failure.wanted):
+                    failure = None  # 当时想补的字段现在都有了: 不再算缺口
+                if failure is not None and "failed" in states:
+                    out.append(
+                        SiteGap(
+                            metadata_id=row["id"],
+                            number=row["number"],
+                            variant=row["variant"] or "",
+                            content_type=str(row["content_type"]),
+                            state="failed",
+                            reason=failure.reason or failure.status,
+                            tried_at=failure.last_failed_at.isoformat(),
+                            source="rescue",
+                        )
+                    )
+                    if limit is not None and len(out) >= limit:
+                        return out
                 continue
             gap = classify_snapshots(row["raw"], site)
             source = "raw"
-            if gap is None and (row["number"], row["variant"] or "") in lineage_failed:
+            if (
+                gap is None
+                and (row["number"], row["variant"] or "") in lineage_failed
+                and not is_site_not_found(row["raw"], site)
+            ):
                 gap, source = ("failed", "failed", None), "lineage"
             if (row["number"], row["variant"] or "") in lineage_circuit and (gap is None or gap[0] == "missing"):
                 gap, source = ("circuit_skipped", "circuit_open", None), "lineage"

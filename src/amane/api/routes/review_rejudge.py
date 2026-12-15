@@ -29,6 +29,9 @@ logger = structlog.get_logger()
 
 router = APIRouter(prefix="/reviews", tags=["review-rejudge"])
 
+ASYNC_PREVIEW_ROWS = 100
+"""待审行超过这个数, 预估改在任务里做 (同步预估要逐行判定, 行多了请求会等很久)."""
+
 
 def _preview_item(p: service.RejudgePreview) -> RejudgePreviewItem:
     return RejudgePreviewItem(
@@ -158,6 +161,15 @@ async def rejudge_reviews(kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep,
     assert rejudger is not None
     scope = RejudgeScope(ids=req.ids, metadata_ids=req.metadata_ids)
     if req.dry_run:
+        rows = len(await rejudger.digest(scope))
+        if rows > ASYNC_PREVIEW_ROWS:  # (fork) 行多的预估放进任务, 不占着请求等
+            task = await repo.create_task(
+                TaskType.REVIEW_REJUDGE,
+                ReviewRejudgePayload(
+                    kind=kind, ids=req.ids, metadata_ids=req.metadata_ids, dry_run=True, all_samples=req.all_samples
+                ),
+            )
+            return RejudgeResponse(preview_task_id=task.id)
         return RejudgeResponse(
             preview=_preview_item(await service.preview(rejudger, scope, all_samples=req.all_samples))
         )

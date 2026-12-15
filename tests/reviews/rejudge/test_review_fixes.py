@@ -104,8 +104,9 @@ async def test_generation_skips_shared_alias_only(repo: Repository) -> None:
     await _actor(repo, "丙子", aliases=["みお"])
     meta = ActorMetadata(name="甲子", aliases=["みお"], film_numbers=["ZZ-1"])
     handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), _hot(), web_client=None)
-    await handler.handle(ActorScrapePayload(actor_id=owner))
+    result = await handler.handle(ActorScrapePayload(actor_id=owner))
     assert (await repo.list_facet_dedup_reviews())[1] == 0
+    assert result.result is not None and result.result.shared_alias_skipped == 2  # 挡掉的两对计入任务结果
 
 
 async def test_full_name_listed_alias_stays_pending(repo: Repository) -> None:
@@ -209,6 +210,7 @@ async def test_combined_rejudge_skips_a_group_that_changed_since_the_preview(rep
     assert "5=" in parts  # 封面是第 6 个子类别
     result = await run(repo, RejudgeKind.UNRESOLVED, token=f"{digest}.5=0000")
     assert result.applied == {} and result.skipped_changed == 1
+    assert result.skipped_groups == ["5"]  # 整组跳过的子类别记在结果里, 界面据此提示重新预估
     rows, _ = await repo.page_image_reviews(metadata_id=meta.id)
     assert rows[0].review.status is ImageReviewStatus.PENDING
     ok = await run(repo, RejudgeKind.UNRESOLVED, token=p.token)

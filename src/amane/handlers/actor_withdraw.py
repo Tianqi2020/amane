@@ -1,0 +1,150 @@
+"""(fork) 演员刮削核对之后, 回撤不可信站点此前写进库里的别名与字段 (计划见 ``aggregate/actor_withdraw.py``).
+
+接在 ``ActorScrapeHandler._scrape`` 写完演员与身份记录之后: 本次判为整条不用的站 (``HELD`` / ``SUSPECT`` / ``FOREIGN`` / ``UNCHECKED``),
+以及本次不在场、上次判定记录也是这几种的站, 它们出过的别名移进 ``actor_corrections``, 字段回退到本次被采用的来源或清空并删掉来源记录.
+原值与依据记在 ``actor_corrections`` (``applied_by=APPLIED_BY``), 可按批次还原; 设置 ``actor_scraping.withdraw_untrusted`` 关掉即回到旧行为.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+from ..aggregate.actor_identity import PriorVerdict, Resolution, identity_key
+from ..aggregate.actor_withdraw import POSITIVE_EVIDENCE_STATUSES, UNTRUSTED_STATUSES, WithdrawPlan, plan_withdrawal
+from ..crawlers.actor import ActorMetadata
+from ..db.actor_person import locked_fields_of
+from ..db.models import Actor
+from ..db.repos import ActorCorrectionDraft
+from ..observability import current
+from ..utils.language import has_han
+from .actor_stage_name import alias_is_shared
+
+if TYPE_CHECKING:
+    from ..db.repository import Repository
+
+__all__ = ["APPLIED_BY", "WithdrawOutcome", "plan_actor_withdrawal", "untrusted_sites_of", "withdraw_untrusted"]
+
+APPLIED_BY = "actor_scrape.withdraw"
+
+
+@dataclass(frozen=True)
+class WithdrawOutcome:
+    plan: WithdrawPlan
+    batch_id: str | None = None
+    """写了纠正记录时的批次号 (按它可整批还原: ``POST /actors/withdraw-batches/{batch_id}/revert``)."""
+
+
+def untrusted_sites_of(
+    resolution: Resolution | None, prior: Mapping[str, PriorVerdict], *, user_trusted: Collection[str] = ()
+) -> dict[str, str]:
+    """站 -> 处置: 本次判为不可信的站, 加上本次不在场、上次判定记录为不可信的站; 用户认定可信的站不算."""
+    this = resolution.status if resolution is not None else {}
+    bad = {site: status.value for site, status in this.items() if status.value in UNTRUSTED_STATUSES}
+    bad |= {
+        site: verdict.status
+        for site, verdict in prior.items()
+        if site not in this and verdict.status in UNTRUSTED_STATUSES
+    }
+    return {site: status for site, status in bad.items() if site not in user_trusted}
+
+
+SHORT_NAME_MAX = 3
+"""纯假名 / 字母的展示名 (比对键) 不超过这么多个字符算「短名」: 这么短的名字 (アンナ / あんな / Anna) 本来就多人共用, 页面列着它不能证明是同一人.
+带汉字的名字 (静河 / 翼舞) 不按长度算: 它们常是同一个人的汉字写法 / 译名, 要靠库里多人挂着才算共用."""
+
+
+async def display_name_is_shared(repo: Repository, name: str) -> bool:
+    """展示名是多人共用的名字: 库里已有 >=2 位别的演员挂着它 (同 PR 225 的 ``alias_is_shared``), 或者短到本来就不是某一个人独有."""
+    key = identity_key(name)
+    return (len(key) <= SHORT_NAME_MAX and not has_han(key)) or await alias_is_shared(repo, name)
+
+
+async def plan_actor_withdrawal(
+    repo: Repository,
+    actor: Actor,
+    *,
+    untrusted: Mapping[str, str],
+    snapshots: Mapping[str, ActorMetadata],
+    kept: Mapping[str, ActorMetadata],
+    order: Sequence[str],
+) -> WithdrawPlan:
+    """只算计划不写库 (预演与执行共用同一条路径)."""
+    if actor.id is None or not untrusted:
+        return WithdrawPlan()
+    user_trusted = await repo.trusted_actor_sites(actor.id)
+    untrusted = {site: status for site, status in untrusted.items() if site not in user_trusted}
+    if not untrusted:
+        return WithdrawPlan()
+    aliases = await repo.get_actor_aliases(actor.id)
+    values = {name: getattr(actor, name) for name in ("birthday", "height", "bust", "waist", "hip", "cup")}
+    values |= {name: getattr(actor, name) for name in ("birthplace", "overview", "tagline", "gender")}
+    # 只有 HELD / UNCHECKED 的站要看「展示名是不是多人共用的短名」, 有正面证据的站不需要, 省一次查询.
+    needs_shared = any(status not in POSITIVE_EVIDENCE_STATUSES for status in untrusted.values())
+    return plan_withdrawal(
+        display_name=actor.name,
+        aliases=aliases,
+        field_sources=dict(actor.field_sources or {}),
+        values=values,
+        untrusted=untrusted,
+        snapshots=snapshots,
+        kept=kept,
+        order=order,
+        locked=locked_fields_of(actor),
+        display_shared=await display_name_is_shared(repo, actor.name) if needs_shared else False,
+    )
+
+
+async def withdraw_untrusted(
+    repo: Repository,
+    actor: Actor,
+    *,
+    untrusted: Mapping[str, str],
+    snapshots: Mapping[str, ActorMetadata],
+    kept: Mapping[str, ActorMetadata],
+    order: Sequence[str],
+    batch_id: str | None = None,
+) -> WithdrawOutcome:
+    """按计划回撤并返回计划与批次号 (空计划不写库); 被锁、已不在的项由仓库层跳过并记日志."""
+    plan = await plan_actor_withdrawal(repo, actor, untrusted=untrusted, snapshots=snapshots, kept=kept, order=order)
+    if actor.id is None or not plan:
+        return WithdrawOutcome(plan)
+    batch = batch_id or f"withdraw-{actor.id}-{datetime.now(UTC):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:4]}"
+    drafts = [
+        ActorCorrectionDraft(
+            kind="alias",
+            actor_id=actor.id,
+            target=alias.name,
+            new_value=None,
+            reason="来源站点身份不可信, 别名回撤",
+            evidence={"sites": list(alias.sites)},
+        )
+        for alias in plan.aliases
+    ]
+    drafts += [
+        ActorCorrectionDraft(
+            kind="field",
+            actor_id=actor.id,
+            target=item.field,
+            new_value=item.new_value,
+            reason="来源站点身份不可信, 字段回退",
+            evidence={"source": item.old_site, "fallback": item.new_site},
+            new_source=item.new_site,
+            sync_source=True,
+        )
+        for item in plan.fields
+    ]
+    result = await repo.apply_actor_corrections(batch, drafts, applied_by=APPLIED_BY)
+    current().info(
+        "actor untrusted data withdrawn",
+        actor_id=actor.id,
+        batch=batch,
+        aliases=[a.name for a in plan.aliases],
+        fields=[f.field for f in plan.fields],
+        done=result.done,
+        skipped=result.skipped,
+    )
+    return WithdrawOutcome(plan, batch if result.done else None)

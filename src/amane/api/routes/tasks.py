@@ -140,6 +140,7 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
         [t.id for t in tasks if t.id is not None and t.status in (TaskStatus.DONE, TaskStatus.FAILED)]
     )
     failed_ids = await repo.translation_failed_task_ids([t.id for t in tasks if t.id is not None])
+    rescue_failed_ids = await repo.rescue_failed_task_ids([t.id for t in tasks if t.id is not None])  # (fork)
     items: list[T] = []
     for t in tasks:
         child_status = _child_status(status_map.get(t.id) if t.id is not None else None)
@@ -152,6 +153,7 @@ async def _decorate_tasks[T: TaskListItem](repo: RepoDep, tasks: Sequence[Task],
                     "pending_descendants": descendant_map.get(t.id, (0, 0))[0] if t.id is not None else 0,
                     "failed_descendants": descendant_map.get(t.id, (0, 0))[1] if t.id is not None else 0,
                     "translation_failed": t.id in failed_ids,
+                    "rescue_failed": t.id in rescue_failed_ids,  # (fork)
                     "retried_by": task_retried_by(t),  # (fork)
                     "error_kind": task_error_kind(t),  # (fork)
                     "translation_failed_descendants": (translation_map.get(t.id, 0) if t.id is not None else 0),

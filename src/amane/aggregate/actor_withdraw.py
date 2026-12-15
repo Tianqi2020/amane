@@ -1,0 +1,203 @@
+"""(fork) 站点被判不可信之后, 回撤它此前写进演员档案的别名与字段 (台账 Q181 / PR 206 的存量与重刮后续).
+
+``actor_identity.resolve_site_results`` 只管「这次合并用不用这个站」: 被判 ``HELD`` / ``SUSPECT`` / ``FOREIGN`` / ``UNCHECKED``
+的站这次不写任何东西, 但它**此前** (旧规则下被采用时) 写进 ``actor_aliases`` 与 ``Actor.field_sources`` 的内容仍留在库里,
+且别名会反过来替这些页面作证. 本模块只做计划 (纯函数, 不读库): 哪些别名、哪些字段要回撤, 字段回退到什么;
+执行靠 ``Repository.apply_actor_corrections`` (原值与依据记在 ``actor_corrections``, 可按批次还原).
+
+别名只在「所有列过它的来源站都不可信」时回撤: 没有站点列过它 (手工、旧 NFO 带来的) 的不动, 旧 NFO 不当证据也不当回撤依据.
+
+**哪些站的内容才撤** (2026-12-15 数据安全审后收窄: 副本预演里 408 条别名约 380 条其实是同一个人的合法别名, 如 javdb 页主名是中文译名):
+
+- ``FOREIGN`` / ``SUSPECT`` (有「不是同一人」的正面证据): 照撤;
+- ``HELD`` / ``UNCHECKED`` (只是没有佐证, 不等于错人): 同时满足两条才撤 ——
+  ① 这个站的页面与任何可信站之间, 除展示名以外没有共同名字 (有共同名字说明页面多半就是这个人);
+  ② 展示名是多人共用的短名 (同 PR 225 艺名合并的口径 ``alias_is_shared``): 否则页面主名只是译名 / 异体写法, 没理由当别人.
+- 用户认定可信的站 (``actor_trusted_sites``) 调用方已从 ``untrusted`` 里去掉, 永不回撤.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+
+from ..crawlers.actor import ActorMetadata
+from ..enums import ActorField, ActorGender
+from .actor_identity import SiteStatus, identity_key, known_name_origins
+
+__all__ = [
+    "POSITIVE_EVIDENCE_STATUSES",
+    "UNTRUSTED_STATUSES",
+    "WITHDRAW_FIELDS",
+    "AliasWithdrawal",
+    "FieldWithdrawal",
+    "WithdrawPlan",
+    "plan_withdrawal",
+]
+
+UNTRUSTED_STATUSES: frozenset[str] = frozenset(
+    {SiteStatus.HELD.value, SiteStatus.SUSPECT.value, SiteStatus.FOREIGN.value, SiteStatus.UNCHECKED.value}
+)
+"""整条不用的处置; 这些站此前写进库里的内容才可能撤回 (撤不撤还要看下面的证据口径)."""
+
+POSITIVE_EVIDENCE_STATUSES: frozenset[str] = frozenset({SiteStatus.FOREIGN.value, SiteStatus.SUSPECT.value})
+"""有「不是同一人」的正面证据 (作品零重合 / 孤立且与独立来源冲突): 照撤. HELD / UNCHECKED 只是没有佐证."""
+
+WITHDRAW_FIELDS: tuple[str, ...] = (
+    "birthday",
+    "height",
+    "bust",
+    "waist",
+    "hip",
+    "cup",
+    "birthplace",
+    "overview",
+    "tagline",
+    "gender",
+)
+"""能回撤的标量 / 文本字段. ``image_urls`` 是多来源列表, 不在此列 (头像另有占位与来源裁决)."""
+
+
+@dataclass(frozen=True)
+class AliasWithdrawal:
+    name: str
+    sites: tuple[str, ...]
+    """列过这个别名的站 (全部不可信)."""
+
+
+@dataclass(frozen=True)
+class FieldWithdrawal:
+    field: str
+    old_value: object | None
+    old_site: str
+    new_value: str | int | None
+    """性别写枚举值 (``female`` ...)."""
+    new_site: str | None
+    """回退到的可信来源; ``None`` = 清空 (没有别的可信来源给值)."""
+
+
+@dataclass
+class WithdrawPlan:
+    aliases: list[AliasWithdrawal] = field(default_factory=list)
+    fields: list[FieldWithdrawal] = field(default_factory=list)
+    skipped_locked: list[str] = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.aliases or self.fields)
+
+
+def _fallback(
+    name: str, kept: Mapping[str, ActorMetadata], order: Sequence[str]
+) -> tuple[str | int | None, str | None]:
+    """可信来源里按资料来源顺序第一个给了值的 (值, 站)."""
+    ordered = [s for s in order if s in kept] + [s for s in kept if s not in order]
+    for site in ordered:
+        value = getattr(kept[site], name, None)
+        if isinstance(value, ActorGender):
+            value = None if value is ActorGender.UNKNOWN else value.value
+        if isinstance(value, (str, int)) and value != "":
+            return value, site
+    return None, None
+
+
+def _same_value(old: object, page: object) -> bool:
+    """库里现值与这一页快照里的值是否一致 (性别枚举按取值比, 字符串去首尾空白, 数字按数值)."""
+    if isinstance(old, ActorGender):
+        old = old.value
+    if isinstance(page, ActorGender):
+        page = page.value
+    if old is None or page is None or old == "" or page == "":
+        return False
+    if isinstance(old, str) and isinstance(page, str):
+        return old.strip() == page.strip()
+    return str(old) == str(page)
+
+
+def _page_keys(meta: ActorMetadata) -> set[str]:
+    return {identity_key(n) for n in (meta.name, *meta.aliases) if n}
+
+
+def _qualifying_sites(
+    untrusted: Mapping[str, str],
+    snapshots: Mapping[str, ActorMetadata],
+    display_key: str,
+    *,
+    display_shared: bool,
+) -> set[str]:
+    """不可信站里内容真该撤的 (口径见模块说明)."""
+    trusted_keys: set[str] = set()
+    for site, meta in snapshots.items():
+        if site not in untrusted:
+            trusted_keys |= _page_keys(meta)
+    out: set[str] = set()
+    for site, status in untrusted.items():
+        if status in POSITIVE_EVIDENCE_STATUSES:
+            out.add(site)
+            continue
+        meta = snapshots.get(site)
+        if meta is None or not display_shared:
+            continue
+        if not ((_page_keys(meta) - {display_key}) & trusted_keys):
+            out.add(site)
+    return out
+
+
+def plan_withdrawal(
+    *,
+    display_name: str,
+    aliases: Iterable[str],
+    field_sources: Mapping[str, str],
+    values: Mapping[str, object | None],
+    untrusted: Mapping[str, str],
+    snapshots: Mapping[str, ActorMetadata],
+    kept: Mapping[str, ActorMetadata] | None = None,
+    order: Sequence[str] = (),
+    locked: Collection[ActorField] = (),
+    display_shared: bool = False,
+) -> WithdrawPlan:
+    """回撤计划.
+
+    ``untrusted``: 判定为整条不用的站 -> 处置 (本次核对结论, 本次不在场的站取上次的判定记录); 用户认定可信的站不在其中.
+    ``display_shared``: 展示名是多人共用的短名 (``alias_is_shared``), HELD / UNCHECKED 的站要它为真才撤.
+    ``snapshots``: 站点结果 (本次结果盖在库里存的快照上), 用来认别名出自哪些站.
+    ``kept``: 本次被采用的站点结果, 字段回退到其中第一个给值的; 没有就清空 (性别例外: 保留原值, 只撤来源记录).
+    ``values``: 演员当前的字段值 (记原值; 只有等于该站本次判定页面的快照值时才撤, 值对不上说明不是这一页写的).
+    """
+    plan = WithdrawPlan()
+    if not untrusted:
+        return plan
+    kept = kept or {}
+    display_key = identity_key(display_name) if display_name else ""
+    bad = _qualifying_sites(untrusted, snapshots, display_key, display_shared=display_shared)
+    if not bad:
+        return plan
+    alias_locked = ActorField.ALIASES in locked
+
+    names = [a for a in aliases if a and a != display_name and identity_key(a) != display_key]
+    origins = known_name_origins(names, snapshots)
+    for name in names:
+        sites = origins.get(name, frozenset())
+        if not sites or not sites <= bad:
+            continue  # 没有站点列过 (手工) 或还有可信的站列着: 不动
+        if alias_locked:
+            plan.skipped_locked.append(f"别名:{name}")
+            continue
+        plan.aliases.append(AliasWithdrawal(name, tuple(sorted(sites))))
+
+    for fname in WITHDRAW_FIELDS:
+        site = field_sources.get(fname)
+        if site is None or site not in bad:
+            continue
+        old = values.get(fname)
+        page = snapshots.get(site)
+        if page is None or not _same_value(old, getattr(page, fname, None)):
+            continue  # 现值不是这一页给的 (例如来自该站以前的另一个页面, 判定针对的是现在这一页): 不撤
+        if ActorField(fname) in locked:
+            plan.skipped_locked.append(fname)
+            continue
+        value, new_site = _fallback(fname, kept, order)
+        if fname == "gender" and value is None:
+            # 性别决定哪些站能查 (见 ``crawlers.actor.filter_sites_for_gender``), 没有可信来源给值时保留原值、只撤来源记录.
+            value = old.value if isinstance(old, ActorGender) else ActorGender.UNKNOWN.value
+        plan.fields.append(FieldWithdrawal(fname, old, site, value, new_site))
+    return plan

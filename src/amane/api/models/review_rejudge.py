@@ -51,6 +51,8 @@ class RejudgeResponse(BaseModel):
     preview: RejudgePreviewItem | None = None
     task_id: int | None = None
     """真执行时建的重审任务."""
+    preview_task_id: int | None = None
+    """预估的待审行超过 ``ASYNC_PREVIEW_ROWS`` 时, 预估改在任务里做: 返回这个任务 (只读, 结果里带 ``preview``), 没有 ``preview``."""
 
 
 class RejudgeLogItem(BaseModel):
