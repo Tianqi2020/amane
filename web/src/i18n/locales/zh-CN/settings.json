@@ -31,7 +31,8 @@
     "trash": "回收站",
     "sources": "来源库",
     "r18": "r18.dev 数据库",
-    "javlibrary_sync": "JavLibrary 同步"
+    "javlibrary_sync": "JavLibrary 同步",
+    "ui": "显示的功能"
   },
   "layout": {
     "groups": {
@@ -69,7 +70,8 @@
       "data": "来源库与日志",
       "r18": "r18.dev 数据库",
       "other": "其它（未分组）",
-      "javlibrary_sync": "JavLibrary 同步"
+      "javlibrary_sync": "JavLibrary 同步",
+      "ui": "显示的功能"
     },
     "blocks": {
       "sourceOrder": "来源顺序与取值",
@@ -2670,6 +2672,22 @@
         "label": "定时 (cron)",
         "description": "5 段 cron, 本机时间, 默认每天凌晨 4 点. 总开关关着时不触发"
       }
+    },
+    "ui": {
+      "hidden_features": {
+        "label": "隐藏的功能",
+        "description": "入口被隐藏的功能",
+        "$": {
+          "options": {
+            "agent": "助理对话",
+            "feeds": "订阅",
+            "saved_queries": "查询预设",
+            "manual": "手册",
+            "comments": "评论",
+            "playback": "在线播放"
+          }
+        }
+      }
     }
   },
   "testMode": {
@@ -2935,6 +2953,35 @@
       "ok": "正常",
       "cooling": "冷却 {{seconds}} 秒 · {{host}}",
       "down": "不可达 {{seconds}} 秒"
+    }
+  },
+  "ui": {
+    "note": "隐藏你用不到的功能入口. 只隐藏导航项和页面内的入口: 不删除任何内容, 接口照常可用, 直接输入地址仍能打开页面. 默认全部显示; 插件页不能隐藏.",
+    "features": {
+      "agent": {
+        "label": "助理对话",
+        "hint": "首页的对话页, 用对话方式查询和管理片库."
+      },
+      "feeds": {
+        "label": "订阅",
+        "hint": "跟踪新片的订阅阅读器与订阅源页."
+      },
+      "saved_queries": {
+        "label": "查询预设",
+        "hint": "在助理对话里保存下来的查询, 单独列在一页."
+      },
+      "manual": {
+        "label": "手册",
+        "hint": "帮助页: 外部智能体怎么接入、语义检索说明."
+      },
+      "comments": {
+        "label": "评论",
+        "hint": "影片详情页里的评论区."
+      },
+      "playback": {
+        "label": "在线播放",
+        "hint": "影片详情页里直接播放视频的播放器面板."
+      }
     }
   }
 }
