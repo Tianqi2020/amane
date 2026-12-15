@@ -15,6 +15,7 @@ from ...handlers import (
     ActorOverviewTranslateResult,
     ActorPushPayload,
     ActorPushResult,
+    ActorRefreshPayload,  # (fork)
     ActorScrapeResult,
     CacheKind,
     CleanupPayload,
@@ -439,6 +440,10 @@ class PosterUpscaleSubmission(StrictSubmission, PosterUpscalePayload):
     type: Literal["poster_upscale"]
 
 
+class ActorRefreshSubmission(StrictSubmission, ActorRefreshPayload):  # (fork) 只用于例行任务
+    type: Literal["actor_refresh"]
+
+
 class FacetDedupSubmission(StrictSubmission, FacetDedupPayload):
     type: Literal["facet_dedup"]
 
@@ -550,7 +555,8 @@ RoutineSubmission = Annotated[
     | RescrapeSubmission
     | SemanticIndexSubmission
     | SeriesRefreshSubmission
-    | PosterUpscaleSubmission,
+    | PosterUpscaleSubmission
+    | ActorRefreshSubmission,  # (fork)
     Field(discriminator="type"),
 ]
 

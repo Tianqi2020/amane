@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.db import RoutineType, TaskType
-from amane.handlers import PosterUpscalePayload, SemanticIndexPayload, SeriesRefreshPayload
+from amane.handlers import ActorScrapePayload, PosterUpscalePayload, SemanticIndexPayload, SeriesRefreshPayload
 from amane.scheduler.cron import CronScheduler
 
 if TYPE_CHECKING:
@@ -102,3 +102,38 @@ async def test_due_poster_upscale_schedule_enqueues_task(repo: Repository) -> No
         "deadline": None,
         "force": True,
     }
+
+
+@pytest.mark.asyncio
+async def test_due_actor_refresh_schedule_enqueues_check_tasks(repo: Repository) -> None:
+    await repo.upsert_metadata(number="AR-1", actors=["Refresh"])
+    await repo.create_schedule(
+        cron="0 3 1 * *",
+        task_type=RoutineType.ACTOR_REFRESH,
+        payload={"type": "actor_refresh"},
+        next_run=datetime.now(UTC) - timedelta(minutes=1),
+    )
+
+    await CronScheduler(repo)._tick()
+
+    tasks = await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE])
+    assert len(tasks) == 1
+    payload = ActorScrapePayload.model_validate(tasks[0].payload)
+    assert payload.only_changed is True
+    assert tasks[0].priority == -1
+
+
+@pytest.mark.asyncio
+async def test_disabled_actor_refresh_schedule_does_nothing(repo: Repository) -> None:
+    await repo.upsert_metadata(number="AR-2", actors=["Refresh"])
+    await repo.create_schedule(
+        cron="0 3 1 * *",
+        task_type=RoutineType.ACTOR_REFRESH,
+        payload={"type": "actor_refresh"},
+        enabled=False,
+        next_run=datetime.now(UTC) - timedelta(minutes=1),
+    )
+
+    await CronScheduler(repo)._tick()
+
+    assert await repo.list_tasks(task_types=[TaskType.ACTOR_SCRAPE]) == []
