@@ -10,11 +10,12 @@
 2. **生日与身材只做辅助**: 改名后公称生日常常跟着改, 不用它们判人; 只在多个来源冲突时参与取值.
 3. **多来源取值按独立来源计票** (``vote_fields``): 互相抄的站归成一组 (``INDEPENDENCE_GROUPS``), 一组只算一票
    (组内取值不一致说明不是照抄, 这一票平分给各取值); 票数相同时有作品佐证的组优先; 仍打平不挑 (不按固定优先级), 保留库内原值并交回冲突, 由调用方记待审.
-4. **展示名只靠页面别名撑着的无证据来源** (``HELD``): 页面主名不是库里展示名 (也不是可信的已有别名、别的独立来源没有提到),
-   展示名只出现在页面别名里 (同名的另一个人常这样, 例如页面主名是别人、别名里写着同名), 没有作品证据 (``CONFIRMED``), 而且有反证或字段取值与别的来源冲突, 就不算这个人:
-   整条不用 (资料、出身地、罩杯、头像、别名都不取), 只在 ``raw`` 留快照待审.
+4. **主名没有佐证的无证据来源** (``HELD``): 没有作品证据 (``CONFIRMED``) 时只认页面主名: 它得是库里展示名、可信的已有别名,
+   或别的独立来源里「锚定」页面 (作品核对通过, 或主名本身是展示名 / 可信别名) 上列着的名字. 没锚定的页面互相报同一个主名不算佐证
+   (常是按同一个搜索词搜到的同一个错人), 展示名只出现在页面别名里也不算. 不满足就整条不用 (资料、出身地、罩杯、头像、别名都不取),
+   只在 ``raw`` 留快照, 由调用方记待审 (``Resolution.unvouched_sites``).
    只给标题的站点 (没有番号可比) 在窗口内库里至少 ``MIN_COUNTER_FILMS`` 部却一部都对不上时记为反证 (``Assessment.counter``):
-   反证不够判 ``FOREIGN``, 但让「靠别名不孤立」失效.
+   反证不够判 ``FOREIGN``, 只用于下面的孤立判定.
 5. **名字孤立的无证据来源** (``SUSPECT``): 无证据、与别的独立来源在生日或身材上冲突, 而且页面上没有一个名字是库里展示名、
    可信的已有别名或被别的独立来源提到, 视同错人, 整条不用.
 
@@ -106,7 +107,7 @@ class SiteStatus(StrEnum):
     SUSPECT = "suspect"
     """无证据、名字孤立且与别的独立来源冲突: 整条不用."""
     HELD = "held"
-    """展示名只靠页面别名撑着、没有作品证据: 整条不用, 只在 ``raw`` 留快照待审."""
+    """没有作品证据, 页面主名也没有佐证 (展示名至多只在页面别名里): 整条不用, 只在 ``raw`` 留快照待审."""
     UNCHECKED = "unchecked"
     """因性别未知而放行查询的站, 且没有作品佐证: 无法确认是同一个人, 整条不用, 只在 ``raw`` 留快照 (``identity_unchecked``) 待审."""
 
@@ -302,13 +303,9 @@ class Resolution:
     status: dict[str, SiteStatus] = field(default_factory=dict)
     kept: dict[str, ActorMetadata] = field(default_factory=dict)
     votes: dict[str, FieldVote] = field(default_factory=dict)
-    held_sites: frozenset[str] = frozenset()
-    """仍在冲突里、没有作品佐证、页面主名又孤立的站 (冲突各方都孤立时没人被判疑似错人): 它们的别名要别的独立来源也提到才采纳."""
     reasons: dict[str, str] = field(default_factory=dict)
-    alias_only_sites: frozenset[str] = frozenset()
-    """采用了、但身份只靠页面别名撑着 (页面主名不是这个演员, 没有作品证据) 的站: 未核实, 调用方记待审."""
-    alias_only_reasons: dict[str, str] = field(default_factory=dict)
-    """``alias_only_sites`` 里靠生日与可信来源一致才没被判 HELD 的站及说明."""
+    unvouched_sites: frozenset[str] = frozenset()
+    """没有作品证据、页面主名又没有佐证 (见 ``resolve_site_results``) 而整条不用 (HELD) 的站: 调用方记待审."""
     female_evidence: str | None = None
     """性别未知而放行的女优站里, 作品核对通过 (``CONFIRMED``) 的第一个站: 调用方据此把性别回填为女性."""
 
@@ -351,7 +348,8 @@ def resolve_site_results(
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
     ``known_names`` 是库里该演员已有的别名 -> 记录过它的站点 (见 ``known_name_origins``); 页面名字对得上别名就不算孤立,
-    但只有同一个站 (同组) 记录过的别名不算: 那是上次错配时从这个页面并进来的.
+    但只有同一个站 (同组) 记录过的别名不算: 那是上次错配时从这个页面并进来的; 站点记录过的别名还要记录它的站里有锚
+    (作品核对通过, 或页面主名就是展示名), 几个错配的站一起记录的不算.
     ``blind_sites`` 是演员性别未知时被放行查询的站 (没有性别证据): 它们没有作品佐证 (``NONE``) 就整条不用 (``UNCHECKED``),
     作品核对通过的站同时给出 ``female_evidence``.
     ``refs`` 可按站点各给一份 (各站页面上的「别人」不同, 共演影片的排除不同); 缺的站按没有影片处理.
@@ -378,58 +376,16 @@ def resolve_site_results(
             res.female_evidence = site
     display_keys = {key for key in (identity_key(display_name),) if key} if display_name else set()
     known = {identity_key(n): origin for n, origin in (known_names or {}).items() if identity_key(n)}
-    counter_sites = {site for site, a in res.assessments.items() if a.counter}
-    # 页面主名不是库里的名字、展示名只出现在页面别名里 (同名的另一个人常这样): 没有作品证据, 而且有反证或取值与别的来源冲突, 就不算这个人, 整条不用.
-    # 没有冲突也没有反证的纯改名页不动 (它没有任何字段与别的来源相悖).
-    live = {site: meta for site, meta in present.items() if site not in res.status}
-    # 取值冲突只看生日与超出容差的身高 (三围各站口径不一, 不算).
-    disputed = {
-        s
-        for vote in vote_fields(live, evidence, order=order, fields=_HOLD_FIELDS).values()
-        if len(vote.candidates) > 1
-        for sites in vote.candidates.values()
-        for s in sites
+    # 站点记录过的已有别名, 只有记录它的站里有「锚」(作品核对通过, 或页面主名就是展示名) 才作数:
+    # 几个错配的站一起把别人的名字并进别名后, 不能再拿这个别名互相作证 (Q181). 没有站点记录过的 (手工、旧 NFO) 照旧.
+    anchors = {
+        site
+        for site, meta in present.items()
+        if site not in res.status
+        and (evidence[site] is Evidence.CONFIRMED or (meta.name and identity_key(meta.name) in display_keys))
     }
-    alias_only: set[str] = set()
-    alias_only_reasons: dict[str, str] = {}
-    for site in list(live):
-        a = res.assessments[site]
-        if a.evidence is Evidence.CONFIRMED:
-            continue
-        if not _main_name_isolated(site, live, display_keys, known):
-            continue
-        if not _alias_supported(site, live[site], display_keys, known):
-            continue
-        meta = live[site]
-        group = source_group(site)
-        zero_overlap = a.listed > 0 and a.window >= 1
-        if zero_overlap or site in counter_sites:
-            res.status[site] = SiteStatus.HELD
-            res.reasons[site] = "页面主名不是这个演员, 展示名只出现在页面别名里, 没有作品证据" + (
-                "且库里窗口内的影片一部都对不上" if zero_overlap else ""
-            )
-            continue
-        if site in disputed:
-            # 生日与可信来源一致只用来抵消冲突, 不能跳过上面的作品检查; 两个孤立的页面不能互相佐证.
-            backer = next(
-                (
-                    s
-                    for s, other in live.items()
-                    if source_group(s) != group
-                    and meta.birthday
-                    and other.birthday == meta.birthday
-                    and _vouched(s, other, evidence, display_keys, known)
-                ),
-                None,
-            )
-            if backer is None:
-                res.status[site] = SiteStatus.HELD
-                res.reasons[site] = "页面主名不是这个演员, 展示名只出现在页面别名里, 没有作品证据, 取值与别的来源冲突"
-                continue
-            alias_only_reasons[site] = f"身份只靠别名, 生日与 {backer} 一致"
-        alias_only.add(site)
-    res.alias_only_sites = frozenset(alias_only)
-    res.alias_only_reasons = alias_only_reasons
+    known = {key: origin & anchors for key, origin in known.items() if not origin or origin & anchors}
+    counter_sites = {site for site, a in res.assessments.items() if a.counter}
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
     votes = vote_fields(usable, evidence, order=order, preferred=prefer)
@@ -451,22 +407,41 @@ def resolve_site_results(
         res.status[site] = SiteStatus.SUSPECT
         res.reasons[site] = "无作品佐证, 与其它独立来源冲突, 页面名字没有别的来源提到"
     usable = {site: meta for site, meta in usable.items() if site not in suspects}
-    res.votes = vote_fields(usable, evidence, order=order, preferred=prefer & usable.keys()) if suspects else votes
+    # 没有作品证据时只认名字: 页面主名得是展示名、可信的已有别名, 或别的独立来源里「锚定」的页面
+    # (作品核对通过, 或主名就是展示名 / 可信别名) 列着的名字. 没锚定的页面互相报同一个主名不算佐证
+    # (常是按同一个搜索词搜到的同一个错人); 展示名只出现在页面别名里也不算.
+    anchored = {
+        site: meta
+        for site, meta in usable.items()
+        if evidence[site] is Evidence.CONFIRMED or _main_name_known(site, meta, display_keys, known)
+    }
+    unvouched: set[str] = set()
+    for site, meta in usable.items():
+        if site in anchored or not meta.name:
+            continue
+        key = identity_key(meta.name)
+        group = source_group(site)
+        if any(key in _identity_keys(other) for s, other in anchored.items() if source_group(s) != group):
+            continue
+        a = res.assessments[site]
+        zero_overlap = a.listed > 0 and a.window >= 1
+        named = (
+            "展示名只出现在页面别名里" if _alias_supported(site, meta, display_keys, known) else "页面名字里没有展示名"
+        )
+        res.status[site] = SiteStatus.HELD
+        res.reasons[site] = f"页面主名不是这个演员, {named}, 没有作品证据" + (
+            ", 且库里窗口内的影片一部都对不上" if zero_overlap else ""
+        )
+        unvouched.add(site)
+    res.unvouched_sites = frozenset(unvouched)
+    usable = {site: meta for site, meta in usable.items() if site not in unvouched}
+    dropped = suspects | unvouched
+    res.votes = vote_fields(usable, evidence, order=order, preferred=prefer & usable.keys()) if dropped else votes
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
-    conflict_sites = {
-        s for vote in res.votes.values() if vote.conflict for sites in vote.candidates.values() for s in sites
-    }
-    res.held_sites = frozenset(
-        s
-        for s in conflict_sites
-        if evidence[s] is Evidence.NONE and _main_name_isolated(s, usable, display_keys, known)
-    )
     return res
 
-
-_HOLD_FIELDS = ("birthday", "height")
 
 _LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
@@ -510,16 +485,10 @@ def known_name_origins(aliases: Iterable[str], stored: Mapping[str, ActorMetadat
     }
 
 
-def _vouched(
-    site: str,
-    meta: ActorMetadata,
-    evidence: Mapping[str, Evidence],
-    display_keys: set[str],
-    known: Mapping[str, frozenset[str]],
+def _main_name_known(
+    site: str, meta: ActorMetadata, display_keys: set[str], known: Mapping[str, frozenset[str]]
 ) -> bool:
-    """这个来源本身可信, 能给别的站佐证: 有作品 CONFIRMED, 或页面主名是库里的展示名 / 可信的已有别名."""
-    if evidence.get(site) is Evidence.CONFIRMED:
-        return True
+    """页面主名是库里的展示名, 或可信的已有别名."""
     if not meta.name:
         return False
     key = identity_key(meta.name)
@@ -620,11 +589,9 @@ def merge_actor_checked(
     *,
     profile_sites: Sequence[str],
     image_sites: Sequence[str],
-    known_names: Iterable[str] = (),
 ) -> AggregatedActor:
     """核对之后的合并: 只合并 ``resolution.kept`` 里的站; 生日与身材按计票结果取 (冲突的字段留空, 由调用方保留库内值).
 
-    别名并集里, 仍在冲突又没有作品佐证的站给的别名, 要别的独立来源也提到、或已在 ``known_names`` 里才采纳.
     被丢弃的站 (作品零重合、疑似错人) 的原始结果照常写进 ``raw`` (原始数据不因判定而删改), 只是不影响任何字段; 判定另存 (``actor_identity_records``).
     """
     kept = dict(resolution.kept)
@@ -645,13 +612,10 @@ def merge_actor_checked(
             if vote.winner_site:
                 out.field_sources[name] = vote.winner_site
 
-    known = {match_key(n) for n in known_names if n}
     aliases: list[str] = []
     for site in sites_profile:
         meta = kept[site]
         for alias in ([meta.name] if meta.name else []) + list(meta.aliases):
-            if site in resolution.held_sites and not _corroborated(alias, site, kept, known):
-                continue
             if alias not in aliases:
                 aliases.append(alias)
     out.aliases = aliases
@@ -667,11 +631,3 @@ def merge_actor_checked(
         if site in resolution.status or site in kept:
             out.raw[site] = meta.model_dump(exclude_none=False)
     return out
-
-
-def _corroborated(alias: str, site: str, kept: Mapping[str, ActorMetadata], known: set[str]) -> bool:
-    key = match_key(alias)
-    if key in known:
-        return True
-    group = source_group(site)
-    return any(key in _name_keys(other) for s, other in kept.items() if source_group(s) != group)

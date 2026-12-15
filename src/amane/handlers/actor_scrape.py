@@ -253,7 +253,6 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             resolution,
             profile_sites=profile_sites,
             image_sites=image_sites,
-            known_names=[actor.name],
         )
         if (
             resolution.female_evidence is not None
@@ -442,10 +441,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 kind=ActorFieldReviewKind.UNVERIFIED,
                 candidates={},
                 kept_value=None,
-                reason=resolution.alias_only_reasons.get(site)
-                or "身份只靠页面别名, 未核实: 页面主名不是这个演员, 没有作品证据",
+                reason=resolution.reasons.get(site) or "页面主名不是这个演员, 没有作品证据, 未采用",
             )
-            for site in sorted(resolution.alias_only_sites)
+            for site in sorted(resolution.unvouched_sites)
         )
         await self._repo.replace_actor_field_reviews(actor_id, drafts)
         await self._repo.replace_actor_identity_records(
