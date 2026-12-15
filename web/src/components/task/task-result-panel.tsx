@@ -59,6 +59,16 @@ export function TaskResultPanel({ result, headline, failed }: TaskResultPanelPro
 }
 
 /** 结果成员 → 面板分支: 新增成员时 `assertNever` 处编译报错. */
+/** 演员排队期间被合并或删除时的「已跳过」说明 (Q202). */
+function ActorScrapeSkipped({ reason }: { reason: string }) {
+  const { t } = useTranslation("tasks");
+  return (
+    <Text size="sm" c="dimmed">
+      {t("result.actorScrapeSkipped", { value: reason })}
+    </Text>
+  );
+}
+
 function resultBranch(result: TaskResult, failed: boolean): ReactNode {
   switch (result.type) {
     case "scrape": {
@@ -93,10 +103,14 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
       const outcomes = result.outcomes ?? [];
       return (
         <>
-          <ActorLink actorId={result.actor_id} />
+          {result.skipped ? (
+            <ActorScrapeSkipped reason={result.skipped} />
+          ) : (
+            <ActorLink actorId={result.actor_id} />
+          )}
           <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
           <StaleSites sites={result.stale_sites ?? []} />
-          <EmptyHint visible={!failed && outcomes.length === 0} />
+          <EmptyHint visible={!failed && !result.skipped && outcomes.length === 0} />
         </>
       );
     }

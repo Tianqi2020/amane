@@ -131,7 +131,18 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         # 校验 Actor 与站点资格.
         actor = await self._repo.get_actor(payload.actor_id)
         if actor is None:
-            return TaskResult(success=False, error=f"演员 {payload.actor_id} 不存在")
+            # 排队期间演员被合并或删除: 没有可刮的对象, 不算失败 (Q202).
+            rec.info("actor gone before scrape, skipped", actor_id=payload.actor_id)
+            return TaskResult(
+                True,
+                result=ActorScrapeResult(
+                    actor_id=payload.actor_id,
+                    field_sources={},
+                    failed_sites=[],
+                    image_count=0,
+                    skipped=f"演员 {payload.actor_id} 已不存在 (排队期间被合并或删除)",
+                ),
+            )
 
         names = await self._repo.get_actor_lookup_names(payload.actor_id)
         if not names:
