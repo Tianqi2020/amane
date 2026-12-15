@@ -1,4 +1,4 @@
-import { Group, Input, NativeSelect, Text, TextInput } from "@mantine/core";
+import { Checkbox, Group, Input, NativeSelect, Text, TextInput } from "@mantine/core";
 import { IconId, IconUser } from "@tabler/icons-react";
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
