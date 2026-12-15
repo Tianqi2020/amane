@@ -1,7 +1,7 @@
 """测试资源 serve 端点 (哑文件服务 + 外链反代)."""
 
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from PIL import Image
@@ -88,6 +88,7 @@ class TestProxyImage:
         mock_store = AsyncMock()
         mock_store.resolve = AsyncMock(return_value=None)
         mock_store.acquire = AsyncMock(return_value=None)
+        mock_store.is_upstream_placeholder = MagicMock(return_value=False)
         monkeypatch.setattr(app.state.runtime, "resource_store", mock_store)
 
         url = "http://example.com/notfound.png"
@@ -98,6 +99,31 @@ class TestProxyImage:
 
         second = await client.get(f"resources/proxy?url={url}")
         assert second.status_code == 502
+        assert mock_store.acquire.await_count == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_upstream_placeholder_answers_404_without_refetch(
+        self, client: AsyncClient, app, monkeypatch, public_dns: None
+    ):
+        """Q201: 下载时判为上游占位图的网址回 404 (界面显示「未找到图片」), 之后不再去上游取."""
+        seen: set[str] = set()
+        mock_store = AsyncMock()
+        mock_store.resolve = AsyncMock(return_value=None)
+
+        async def acquire(url: str, *args, **kwargs):
+            seen.add(url)
+            return None
+
+        mock_store.acquire = AsyncMock(side_effect=acquire)
+        mock_store.is_upstream_placeholder = MagicMock(side_effect=lambda url: url in seen)
+        monkeypatch.setattr(app.state.runtime, "resource_store", mock_store)
+
+        url = "http://example.com/now_printing.jpg"
+        first = await client.get(f"resources/proxy?url={url}")
+        assert first.status_code == 404
+        assert not app.state.runtime.proxy_failure_cache.is_blocked(url)
+        second = await client.get(f"resources/proxy?url={url}")
+        assert second.status_code == 404
         assert mock_store.acquire.await_count == 1
 
     @pytest.mark.asyncio(loop_scope="function")
@@ -120,6 +146,7 @@ class TestProxyImage:
         mock_store.resolve = AsyncMock(return_value=None)
         mock_store.acquire = AsyncMock(return_value=img_path)
         mock_store.get_by_url = AsyncMock(return_value=record)
+        mock_store.is_upstream_placeholder = MagicMock(return_value=False)
         monkeypatch.setattr(app.state.runtime, "resource_store", mock_store)
 
         url = "http://example.com/image.png"
@@ -151,6 +178,7 @@ class TestProxyImage:
         store.resolve = AsyncMock(return_value=img_path)
         store.get_by_url = AsyncMock(return_value=record)
         store.acquire = AsyncMock()
+        store.is_upstream_placeholder = MagicMock(return_value=False)
         monkeypatch.setattr(app.state.runtime, "resource_store", store)
 
         async def _resolve(host: str, port: int) -> set[str]:
@@ -185,6 +213,7 @@ class TestProxyImage:
         """私网 / 回环 / 元数据地址与不合法目标都在出站前被拒, 不进入下载通道."""
         mock_store = AsyncMock()
         mock_store.resolve = AsyncMock(return_value=None)
+        mock_store.is_upstream_placeholder = MagicMock(return_value=False)
         monkeypatch.setattr(app.state.runtime, "resource_store", mock_store)
 
         resp = await client.get("resources/proxy", params={"url": url})
@@ -264,6 +293,7 @@ class TestImageToken:
         store.resolve = AsyncMock(return_value=img_path)
         store.get_by_url = AsyncMock(return_value=record)
         store.acquire = AsyncMock()
+        store.is_upstream_placeholder = MagicMock(return_value=False)
         monkeypatch.setattr(app.state.runtime, "resource_store", store)
         monkeypatch.setattr(app.state.runtime, "api_token", "main-token")
         monkeypatch.setattr(app.state.runtime, "image_token", "img-token")
@@ -288,6 +318,7 @@ class TestImageToken:
         store = AsyncMock()
         store.resolve = AsyncMock(return_value=None)
         store.acquire = AsyncMock()
+        store.is_upstream_placeholder = MagicMock(return_value=False)
         monkeypatch.setattr(app.state.runtime, "resource_store", store)
         monkeypatch.setattr(app.state.runtime, "api_token", "main-token")
         monkeypatch.setattr(app.state.runtime, "image_token", "img-token")
@@ -310,6 +341,7 @@ class TestImageToken:
         store.resolve = AsyncMock(return_value=None)
         store.get_by_url = AsyncMock(return_value=record)
         store.acquire = AsyncMock(return_value=img_path)
+        store.is_upstream_placeholder = MagicMock(return_value=False)
         monkeypatch.setattr(app.state.runtime, "resource_store", store)
         monkeypatch.setattr(app.state.runtime, "api_token", "main-token")
         monkeypatch.setattr(app.state.runtime, "image_token", "img-token")
