@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Badge,
   Box,
   Button,
@@ -11,13 +10,13 @@ import {
   MultiSelect,
   Paper,
   ScrollArea,
-  SegmentedControl,
   SimpleGrid,
   Stack,
   Text,
   Textarea,
   Title,
 } from "@mantine/core";
+import { EnumToggle } from "@/components/common/enum-toggle";
 import { notifications } from "@mantine/notifications";
 import {
   IconActivity,
@@ -90,6 +89,8 @@ const tasksSearchSchema = z.object({
   page: z.coerce.number().int().min(1).catch(1).default(1),
   /** groups: 一次请求一行 (默认); tasks: 旧的全部任务树. */
   view: z.enum(["groups", "tasks"]).catch("groups").default("groups"),
+  /** (fork) 分组视图的状态筛选 (默认「全部」不写进地址). */
+  groupStatus: z.enum(["active", "finished"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/tasks")({
@@ -98,6 +99,7 @@ export const Route = createFileRoute("/tasks")({
   component: TasksPage,
 });
 
+const VIEW_OPTIONS = ["groups", "tasks"] as const;
 const CANCELABLE_STATUSES: TaskStatus[] = ["queued", "running"];
 const FAILED_STATUS: TaskStatus[] = ["failed"];
 const DONE_STATUS: TaskStatus[] = ["done"];
@@ -566,7 +568,7 @@ function TasksPage() {
       <StatusFilterChips selected={search.status ?? []} onToggle={toggleStatus} />
       <Button
         size="xs"
-        color="orange"
+        color="yellow"
         variant={search.translationFailed === true ? "filled" : "light"}
         leftSection={<IconLanguageOff size={14} />}
         onClick={toggleTranslationFailed}
@@ -588,7 +590,7 @@ function TasksPage() {
         <Button
           size="xs"
           variant="light"
-          color="orange"
+          color="yellow"
           leftSection={<IconPlayerStop size={14} />}
           loading={batchMutation.isPending}
           onClick={runCancelFilter}
@@ -702,9 +704,9 @@ function TasksPage() {
             </HintedActionIcon>
             <Menu position="bottom-end" width={220} shadow="md">
               <Menu.Target>
-                <ActionIcon variant="light" size="lg" aria-label={t("feeds:columns.actions")}>
+                <HintedActionIcon variant="light" size="lg" label={t("feeds:columns.actions")}>
                   <IconDots size={16} />
-                </ActionIcon>
+                </HintedActionIcon>
               </Menu.Target>
               <Menu.Dropdown>
                 <Menu.Item
@@ -731,7 +733,7 @@ function TasksPage() {
                 {hasBatchActions && <Menu.Divider />}
                 {cancelFilter != null && (
                   <Menu.Item
-                    color="orange"
+                    color="yellow"
                     leftSection={<IconPlayerStop size={14} />}
                     disabled={batchMutation.isPending}
                     onClick={runCancelFilter}
@@ -824,19 +826,20 @@ function TasksPage() {
         </>
       )}
 
-      <SegmentedControl
-        size="xs"
+      <EnumToggle
+        options={VIEW_OPTIONS}
         value={view}
+        getLabel={(v) => (v === "tasks" ? t("groups.viewTasks") : t("groups.viewGroups"))}
         onChange={(next) =>
           void navigate({
-            search: (prev) => ({ ...prev, view: next === "tasks" ? "tasks" : "groups", page: 1 }),
+            search: (prev) => ({
+              ...prev,
+              view: next === "tasks" ? "tasks" : "groups",
+              page: 1,
+              groupStatus: undefined,
+            }),
           })
         }
-        data={[
-          { value: "groups", label: t("groups.viewGroups") },
-          { value: "tasks", label: t("groups.viewTasks") },
-        ]}
-        style={{ flexShrink: 0, alignSelf: "flex-start" }}
       />
 
       {!narrow && view === "tasks" && (

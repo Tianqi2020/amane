@@ -1,6 +1,6 @@
 {
   "title": "网络检测",
-  "rerun": "重新检测",
+  "rerun": "重新检测来源",
   "running": "正在检测…",
   "lastChecked": "上次检测: {{time}}",
   "emptyFailed": {
@@ -50,7 +50,7 @@
   "backend": {
     "title": "浏览器后端",
     "description": "受保护站点按设置里的顺序逐个尝试这些后端, 前一个失败就换下一个; 本地引擎不在当前分发内时, 保存设置会被拒绝.",
-    "refresh": "重新检测",
+    "refresh": "重新检测浏览器后端",
     "available": "可用",
     "unavailable": "不可用",
     "selected": "第 {{order}} 顺位",
@@ -63,6 +63,7 @@
       "bsk": "安装 bsk CLI, 并在 Chrome 或 Edge 中连接 BrowserSkill 扩展.",
       "bskLink": "查看安装说明",
       "solver": "部署 FlareSolverr 兼容服务, 并在设置中填写地址."
-    }
+    },
+    "openSettings": "浏览器后端设置"
   }
 }

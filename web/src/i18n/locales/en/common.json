@@ -43,6 +43,9 @@
     "reconnecting": "Reconnecting",
     "unsavedChanges": "You have unsaved changes"
   },
+  "detailOrigin": {
+    "back": "Back"
+  },
   "nav": {
     "library": "Library",
     "plugins": "Plugins",
@@ -259,5 +262,25 @@
   "emptyState": {
     "filtered": "No results match the current filters",
     "clearFilters": "Clear filters"
+  },
+  "settingsLink": {
+    "open": "Settings",
+    "toNetwork": "Go to Network check",
+    "dedupSettings": "Duplicate-name settings",
+    "namesSettings": "Studio / label name settings",
+    "unmaskSettings": "Unmask settings",
+    "testModeSettings": "Test mode settings",
+    "retentionSettings": "Retention settings",
+    "logSettings": "Log retention settings",
+    "trashSettings": "Trash retention settings",
+    "browserSettings": "Browser backend settings",
+    "dedupAt": "Find duplicates on the {{place}}",
+    "studioPage": "studio page",
+    "publisherPage": "label page",
+    "namesAt": "Sync names on the {{place}}",
+    "tagPage": "tag page",
+    "actorsPage": "actors page",
+    "unmaskReviews": "Review unmasked names",
+    "dataPage": "Clean up in Data"
   }
 }

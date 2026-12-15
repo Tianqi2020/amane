@@ -13,9 +13,10 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listUnresolvedOptions,
@@ -37,6 +38,7 @@ import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
+import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 20;
 
@@ -160,9 +162,9 @@ function FilmCard({
             aria-label={film.number}
           />
           <Box style={{ minWidth: 0 }}>
-            <Link
-              to="/meta/$metadataId"
-              params={{ metadataId: String(film.metadata_id) }}
+            <OriginLink
+              kind="meta"
+              id={film.metadata_id}
               style={{
                 color: "var(--mantine-color-anchor)",
                 fontWeight: 600,
@@ -170,7 +172,7 @@ function FilmCard({
               }}
             >
               {film.number}
-            </Link>
+            </OriginLink>
             {film.title != null && (
               <Text size="xs" c="dimmed" lineClamp={1}>
                 {film.title}
@@ -244,8 +246,8 @@ const RELEASE_TABS = ["all", "blocked", "released"] as const satisfies readonly 
 export function UnresolvedReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [page, setPage] = useState(1);
-  const [tab, setTab] = useState<ReleaseTab>("all");
+  const [page, setPage] = useUrlPage();
+  const [tab, setTab] = useUrlEnum("view", RELEASE_TABS, "all");
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [note, setNote] = useState("");
   const [confirm, setConfirm] = useState<{ files: number; films: number; held: boolean } | null>(
@@ -347,7 +349,6 @@ export function UnresolvedReviews() {
             getLabel={(v) => t(`unresolved.filter.${v}`)}
             onChange={(next) => {
               setTab(next);
-              setPage(1);
               setSelected(new Set());
             }}
           />

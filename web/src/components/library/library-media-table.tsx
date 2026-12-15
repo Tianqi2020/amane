@@ -27,7 +27,6 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listMediaQueryKey } from "@/client/@tanstack/react-query.gen";
@@ -70,6 +69,7 @@ import { buildFileMarksNotice } from "./file-marks-result";
 import { buildNfoRatingNotice } from "./nfo-rating-result";
 import classes from "./library-media-table.module.css";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
+import { OriginLink } from "@/components/common/origin-link";
 
 function statusColor(status: MediaFileStatus): string {
   switch (status) {
@@ -830,9 +830,9 @@ export function LibraryMediaTable({
                 </Table.Td>
                 <Table.Td style={CELL_OVERFLOW} visibleFrom={METADATA_VISIBLE_FROM}>
                   {item.metadata_id != null ? (
-                    <Link
-                      to="/meta/$metadataId"
-                      params={{ metadataId: String(item.metadata_id) }}
+                    <OriginLink
+                      kind="meta"
+                      id={item.metadata_id}
                       style={{ textDecoration: "none", display: "block", overflow: "hidden" }}
                     >
                       <Text
@@ -845,7 +845,7 @@ export function LibraryMediaTable({
                       >
                         #{item.metadata_id}
                       </Text>
-                    </Link>
+                    </OriginLink>
                   ) : (
                     <Text size="sm" c="dimmed">
                       —
