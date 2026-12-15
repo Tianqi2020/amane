@@ -176,6 +176,12 @@ def _has_provenance(record: Resource) -> bool:
     )
 
 
+def is_pathless_url(url: str) -> bool:
+    """http(s) 网址没有路径 (空或只有 ``/``): 站点给了图床根地址或空 src, 不是文件. (fork)"""
+    parts = urlsplit(url)
+    return parts.scheme in ("http", "https") and parts.path in ("", "/")
+
+
 def internal_url_hash(url: str) -> str | None:
     """内部 URL 的 hash; 非内部 URL 返回 None. 查询串与额外路径段一律剥离."""
     prefix = f"{RESOURCE_URL_PREFIX}/"
@@ -398,6 +404,11 @@ class ResourceStore:
         if internal is not None:
             found = await self.get_by_url_hash(internal)
             return found[1] if found else None
+
+        # (fork) 只有图床根地址的网址 (``https://c0.jdbstatic.com/``) 不指向任何文件, 不发请求 (Q206).
+        if is_pathless_url(url):
+            logger.warning("resource url has no path, skipped", url=url)
+            return None
 
         # 同一 URL 的内容写入串行: 一起到达的调用都判缓存未命中, 若各自下载并改名到同一路径,
         # 后写会覆盖先写 (含先写方刚做完的就地超分), 而先写方的记录仍然作数.

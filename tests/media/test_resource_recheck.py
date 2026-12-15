@@ -620,3 +620,14 @@ class TestUpstreamPlaceholderMemory:
         now[0] += 2
         assert not resource_store.is_upstream_placeholder(url)
         assert url not in resource_store._upstream_placeholders
+
+
+class TestPathlessUrl:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("url", ["https://c0.jdbstatic.com/", "https://c0.jdbstatic.com", "http://x.example/"])
+    async def test_pathless_url_is_not_requested(self, resource_store: ResourceStore, url: str) -> None:
+        """Q206: 没有路径的网址 (图床根地址 / 空 src) 不发请求, 不写记录."""
+        client = _Client(_png())
+        assert await resource_store.acquire(url, _wc(client)) is None
+        assert client.downloads == []
+        assert await resource_store.get_by_url(url) is None
