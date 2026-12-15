@@ -106,7 +106,10 @@ function resultBranch(result: TaskResult, failed: boolean): ReactNode {
           {result.skipped ? (
             <ActorScrapeSkipped actorId={result.actor_id} />
           ) : (
-            <ActorLink actorId={result.actor_id} />
+            <>
+              <ActorLink actorId={result.actor_id} />
+              {result.unchanged === true && <UnchangedBadge />}
+            </>
           )}
           <OutcomeGroups outcomes={outcomes} staleFallback={result.stale_fallback_sites ?? []} />
           <StaleSites sites={result.stale_sites ?? []} />
@@ -2370,6 +2373,16 @@ function OutcomeGroups({
         <OutcomeGroup key={kind} kind={kind} rows={rows} staleFallback={staleFallback} />
       ))}
     </>
+  );
+}
+
+/** (fork) 核对模式下所有站内容都没变. */
+function UnchangedBadge() {
+  const { t } = useTranslation("tasks");
+  return (
+    <Badge size="sm" variant="light" color="gray" w="fit-content" radius="sm">
+      {t("result.unchanged")}
+    </Badge>
   );
 }
 

@@ -15,8 +15,17 @@ export interface BrowsePageShellProps {
    * 与标题同一行居中, 作为全局模式总览.
    */
   viewSwitch?: ReactNode;
-  /** 标题行右侧可选动作 (少用). */
+  /**
+   * (fork) 标题行下方独立一行的页签 (如分类种类): 宽窄屏都占整行, 自己负责横向滚动 (用 `ScrollTabsList`),
+   * 不放进 title 槽, 免得窄屏被视图切换盖住.
+   */
+  tabs?: ReactNode;
+  /** 标题行右侧可选动作 (少用). 窄屏进筛选抽屉. */
   actions?: ReactNode;
+  /**
+   * (fork) 页面主动作 (如「新建」): 宽屏排在 `actions` 之后; 窄屏保持可见, 单独一行放在标题下, 不进筛选抽屉.
+   */
+  primaryAction?: ReactNode;
   /** 搜索行最左侧: 总计数等摘要 (不参与居中组; 小屏移到搜索上方). */
   summary?: ReactNode;
   /** 搜索框 - 与 extras / pageSize 组成居中控件组. */
@@ -36,6 +45,7 @@ export interface BrowsePageShellProps {
   /**
    * 撑满 AppShell.Main 剩余高度, children 吃掉标题/搜索之下的空间.
    * 给 list + ListToolbar; 不要给依赖 window 滚动的 grid/cloud.
+   * (fork) 宽屏时 `filterPanel` 限高 (视口 40%) 并在内部滚动, 免得展开筛选后吃掉整个列表区.
    */
   fill?: boolean;
   children: ReactNode;
@@ -57,7 +67,9 @@ export interface BrowsePageShellProps {
 export function BrowsePageShell({
   title,
   viewSwitch,
+  tabs,
   actions,
+  primaryAction,
   summary,
   search,
   searchMaxWidth = 480,
@@ -108,6 +120,7 @@ export function BrowsePageShell({
             <Box style={{ minWidth: 0 }}>{viewSwitch}</Box>
             <Group justify="flex-end" gap="sm" wrap="wrap">
               {actions}
+              {primaryAction}
             </Group>
           </Box>
 
@@ -124,23 +137,23 @@ export function BrowsePageShell({
             </ActionIcon>
           </Group>
 
+          {tabs != null && <Box style={{ minWidth: 0 }}>{tabs}</Box>}
+
+          {primaryAction != null && (
+            <Box hiddenFrom="md" style={{ minWidth: 0 }}>
+              {primaryAction}
+            </Box>
+          )}
+
           {narrowViewport ? null : (
             <Stack gap="md" style={{ minWidth: 0 }}>
               {/* 居中控件组在 lg 以下占满整行, 总数只能单独成行, 否则与搜索框重叠 */}
               {summary != null && <Box hiddenFrom="lg">{summary}</Box>}
 
-              <Box pos="relative" w="100%" style={{ minWidth: 0 }}>
+              {/* (fork) 摘要在 lg 以上占左列、不再绝对定位, 控件组在余下宽度里居中, 二者不会重叠. */}
+              <Group wrap="nowrap" align="center" gap="md" w="100%" style={{ minWidth: 0 }}>
                 {summary != null && (
-                  <Box
-                    visibleFrom="lg"
-                    style={{
-                      position: "absolute",
-                      left: 0,
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                      zIndex: 1,
-                    }}
-                  >
+                  <Box visibleFrom="lg" style={{ flex: "0 0 auto" }}>
                     {summary}
                   </Box>
                 )}
@@ -149,8 +162,7 @@ export function BrowsePageShell({
                   align="center"
                   gap="xs"
                   wrap="wrap"
-                  w="100%"
-                  style={{ minWidth: 0 }}
+                  style={{ minWidth: 0, flex: "1 1 0" }}
                 >
                   <Box
                     style={{
@@ -165,7 +177,7 @@ export function BrowsePageShell({
                   {extras}
                   {pageSize}
                 </Group>
-              </Box>
+              </Group>
             </Stack>
           )}
         </Stack>
@@ -200,7 +212,13 @@ export function BrowsePageShell({
       </Drawer>
 
       <Stack gap="md" style={{ minWidth: 0, ...(fill ? { flex: 1, minHeight: 0 } : undefined) }}>
-        {narrowViewport ? null : filterPanel}
+        {narrowViewport || filterPanel == null ? null : fill ? (
+          <Box style={{ maxHeight: "40vh", overflowY: "auto", flexShrink: 0, minWidth: 0 }}>
+            {filterPanel}
+          </Box>
+        ) : (
+          filterPanel
+        )}
         {children}
       </Stack>
     </Stack>

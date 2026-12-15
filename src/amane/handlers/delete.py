@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from ..db.models import TaskErrorKind
 from ..db.repo_types import RemovedMediaFiles
 from ..library import (
     MEDIA_EXTENSIONS,
@@ -87,7 +88,9 @@ class DeleteHandler(TaskHandler[DeletePayload, DeleteResult]):
 
         library = await self._repo.get_library(payload.library_id)
         if library is None:
-            return TaskResult(success=False, error=f"媒体库 {payload.library_id} 不存在")
+            return TaskResult(
+                success=False, error=f"媒体库 {payload.library_id} 不存在", error_kind=TaskErrorKind.TARGET_MISSING
+            )
         assert library.id is not None
         library_root = Path(library.path)
         if not same_path(inventory.root, library_root):

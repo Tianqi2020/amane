@@ -4,9 +4,9 @@ import {
   Collapse,
   Group,
   SegmentedControl,
-  Stack,
   Text,
   TextInput,
+  Title,
 } from "@mantine/core";
 import { IconAlertCircle, IconFilter, IconSearch } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
@@ -188,14 +188,8 @@ function CatalogKindPage() {
   return (
     <BrowsePageShell
       fill={isList}
-      title={
-        <Stack gap={4}>
-          <Text component={Link} to="/catalog" size="xs" c="dimmed">
-            {t("browse.title")}
-          </Text>
-          <CatalogKindTabs active={kind} view={search.view} />
-        </Stack>
-      }
+      title={<Title order={2}>{t("browse.title")}</Title>}
+      tabs={<CatalogKindTabs active={kind} view={search.view} />}
       viewSwitch={
         <SegmentedControl
           value={search.view}

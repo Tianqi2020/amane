@@ -9,7 +9,7 @@ import structlog
 from pydantic import BaseModel
 
 from ..config import HotSettings
-from ..db.models import TASK_CANCEL_ERROR, TaskType
+from ..db.models import RESULT_ERROR_KIND_KEY, TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
 from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
@@ -546,6 +546,8 @@ class AsyncWorker:
                     result_dict = result.as_dict()
                     if result_dict and isinstance(result_dict.get("error"), str):
                         result_dict = {**result_dict, "error": scrub_text(result_dict["error"])}  # 入库前遮蔽 (Q116)
+                    if result.error_kind is not None:  # (fork) 永久性失败的类别记进结果, 任务页据此不给重试
+                        result_dict = {**(result_dict or {}), RESULT_ERROR_KIND_KEY: result.error_kind.value}
                     await self._repo.fail_task(task_id, error=err, result=result_dict)
                     logger.warning("task failed", error=err, duration_s=duration_s)
                     await _finalize_recorder(success=False, error=err)

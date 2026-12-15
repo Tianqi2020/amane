@@ -510,6 +510,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "schedule.payload.rescrape": (f"{_BEHAVIOR_NEW}::test_schedule_payload_reaches_enqueued_task",),
     "schedule.payload.semantic_index": (f"{_CRON}::test_due_semantic_schedule_enqueues_index_task",),
     "schedule.payload.series_refresh": (f"{_CRON}::test_due_series_refresh_schedule_enqueues_task",),
+    "schedule.payload.actor_refresh": (
+        f"{_CRON}::test_due_actor_refresh_schedule_enqueues_check_tasks",
+        "tests/handlers/test_actor_refresh.py::test_queue_actor_refresh_picks_actors_with_works_and_skips_queued",
+    ),
     "unmask.enabled": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_and_records",),
     "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
     "unmask.maker_masks": (f"{_UNMASK}::test_options",),
