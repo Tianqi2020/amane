@@ -272,5 +272,9 @@
     "actorsPage": "演员页",
     "unmaskReviews": "去审核打码还原",
     "dataPage": "去数据管理页清理"
+  },
+  "featureHidden": {
+    "notice": "此功能已在设置中隐藏入口, 仍可通过当前地址使用.",
+    "open": "在设置中重新显示"
   }
 }

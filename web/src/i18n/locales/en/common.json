@@ -283,5 +283,9 @@
     "actorsPage": "actors page",
     "unmaskReviews": "Review unmasked names",
     "dataPage": "Clean up in Data"
+  },
+  "featureHidden": {
+    "notice": "This feature is hidden from the navigation in Settings. You can still use it from this address.",
+    "open": "Show it again in Settings"
   }
 }

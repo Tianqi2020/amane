@@ -85,6 +85,7 @@ import { ProxyImage } from "@/components/media/proxy-image";
 import { CommentSection } from "@/components/media/comment-section";
 import { UnmaskEvidenceCard } from "@/components/reviews/unmask-reviews";
 import { PlaybackPanel } from "@/components/media/playback-panel";
+import { useFeatureVisible } from "@/lib/feature-visibility"; // (fork)
 import { LazyPlaybackPlayer } from "@/components/media/playback-player-lazy";
 import type { SeekRequest } from "@/components/media/playback-player";
 import { SplitButton } from "@/components/common/split-button";
@@ -168,6 +169,8 @@ function TitleDetailPage() {
   // 评论时间戳的跳转: 本地请求负责即时响应 (同一秒连点也要重新触发), 地址栏的 `t` 负责分享与刷新定位.
   const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
   const [canSeek, setCanSeek] = useState(false);
+  const showPlayback = useFeatureVisible("playback"); // (fork)
+  const showComments = useFeatureVisible("comments"); // (fork)
   const seekFromUrlRef = useRef<number | null>(null);
   // 跳转请求在处理之后会被清空, 因此 nonce 不能取自请求本身: 每次都从 1 重新计数时, 播放器会把
   // 新请求当成已处理的那一条而忽略. 计数只增不减, 见 `SeekRequest`.
@@ -1005,17 +1008,21 @@ function TitleDetailPage() {
 
       {item.discarded_at ? (
         <DiscardedPanel item={item} />
-      ) : (
+      ) : showPlayback ? (
         <PlaybackPanel
           metadataId={id}
           seekRequest={seekRequest}
           onSeekHandled={() => setSeekRequest(null)}
           onCanSeekChange={setCanSeek}
         />
-      )}
+      ) : null}
 
       {/* 宽屏下并排, 窄屏落回上下叠放; 各自保持自然高度, 拉平会把空白挪进较短的一栏. */}
-      <SimpleGrid cols={{ base: 1, lg: 2 }} spacing="md" style={{ alignItems: "start" }}>
+      <SimpleGrid
+        cols={{ base: 1, lg: showComments ? 2 : 1 }}
+        spacing="md"
+        style={{ alignItems: "start" }}
+      >
         <Card withBorder radius="md" p="md">
           <Title order={5} mb="sm">
             {t("detail.connections")}
@@ -1072,12 +1079,14 @@ function TitleDetailPage() {
           )}
         </Card>
 
-        <CommentSection
-          metadataId={id}
-          comments={data.comments ?? []}
-          canSeek={canSeek}
-          onSeek={requestSeek}
-        />
+        {showComments && (
+          <CommentSection
+            metadataId={id}
+            comments={data.comments ?? []}
+            canSeek={canSeek}
+            onSeek={requestSeek}
+          />
+        )}
       </SimpleGrid>
 
       <LineagePanel metadataId={id} />

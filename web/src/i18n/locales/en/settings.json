@@ -31,7 +31,8 @@
     "trash": "Trash",
     "sources": "Sources",
     "r18": "r18.dev database",
-    "javlibrary_sync": "JavLibrary sync"
+    "javlibrary_sync": "JavLibrary sync",
+    "ui": "Visible features"
   },
   "layout": {
     "groups": {
@@ -69,7 +70,8 @@
       "data": "Sources DB & logs",
       "r18": "r18.dev database",
       "other": "Other (ungrouped)",
-      "javlibrary_sync": "JavLibrary sync"
+      "javlibrary_sync": "JavLibrary sync",
+      "ui": "Visible features"
     },
     "blocks": {
       "sourceOrder": "Source order & values",
@@ -2670,6 +2672,22 @@
         "label": "Schedule (cron)",
         "description": "Five-field cron in local time, default 04:00 daily. Does nothing while the master switch is off"
       }
+    },
+    "ui": {
+      "hidden_features": {
+        "label": "Hidden features",
+        "description": "Features whose entry points are hidden",
+        "$": {
+          "options": {
+            "agent": "Assistant chat",
+            "feeds": "Subscriptions",
+            "saved_queries": "Saved queries",
+            "manual": "Manual",
+            "comments": "Comments",
+            "playback": "Online playback"
+          }
+        }
+      }
     }
   },
   "testMode": {
@@ -2962,6 +2980,35 @@
       "ok": "OK",
       "cooling": "Cooling {{seconds}} s · {{host}}",
       "down": "Unreachable {{seconds}} s"
+    }
+  },
+  "ui": {
+    "note": "Hide the entry points of features you do not use. Only the navigation items and in-page entries are hidden: nothing is deleted, the API stays available, and the pages still open from their address. Everything is shown by default. Plugins cannot be hidden.",
+    "features": {
+      "agent": {
+        "label": "Assistant chat",
+        "hint": "The chat page (home) where you talk to the assistant to query and manage the library."
+      },
+      "feeds": {
+        "label": "Subscriptions",
+        "hint": "The feed reader and the subscription sources page that follow new releases."
+      },
+      "saved_queries": {
+        "label": "Saved queries",
+        "hint": "Query presets saved from the assistant, listed on their own page."
+      },
+      "manual": {
+        "label": "Manual",
+        "hint": "The help page with how to connect external agents and the semantic search guide."
+      },
+      "comments": {
+        "label": "Comments",
+        "hint": "The comments section on a title's detail page."
+      },
+      "playback": {
+        "label": "Online playback",
+        "hint": "The player panel on a title's detail page that streams the video."
+      }
     }
   }
 }

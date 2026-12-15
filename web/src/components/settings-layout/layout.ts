@@ -300,6 +300,7 @@ export const SETTINGS_LAYOUT = [
   {
     id: "system",
     pages: [
+      { id: "ui", blocks: [{ section: "ui" }] }, // (fork) 显示的功能
       { id: "test_mode", blocks: [{ section: "test_mode" }] },
       {
         id: "network",
