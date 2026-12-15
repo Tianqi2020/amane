@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import {
   IconAdjustmentsHorizontal,
   IconCopy,
+  IconDots,
   IconFileOff,
   IconFolderDown,
   IconPhotoX,
@@ -115,6 +116,7 @@ export function LibraryScanMenu({ library }: { library: LibraryResponse }) {
         </HintedActionIcon>
       </Menu.Target>
       <Menu.Dropdown maw="calc(100vw - 2rem)">
+        <Menu.Label>{t("actionGroups.scan")}</Menu.Label>
         <Menu.Item
           onClick={() =>
             scanMutation.mutate({
@@ -242,56 +244,55 @@ export function LibraryActionButtons({
   return (
     <Group gap={4} wrap="nowrap">
       {!hideScan && <LibraryScanMenu library={library} />}
-      <HintedActionIcon
-        variant="light"
-        loading={organizeMutation.isPending}
-        label={t("organize.tooltip")}
-        onClick={() => void organizeMutation.mutate()}
-      >
-        <IconFolderDown size={16} />
-      </HintedActionIcon>
-      <HintedActionIcon
-        variant="light"
-        onClick={() => setCleanupOpen(true)}
-        label={t("cleanup.tooltip")}
-      >
-        <BroomIcon size={16} />
-      </HintedActionIcon>
-      <HintedActionIcon
-        variant="light"
-        onClick={() => setLegacyOpen(true)}
-        label={t("legacyCleanup.tooltip")}
-      >
-        <IconFileOff size={16} />
-      </HintedActionIcon>
-      <HintedActionIcon
-        variant="light"
-        onClick={() => setImageTrashOpen(true)}
-        label={t("imageTrash.tooltip")}
-      >
-        <IconPhotoX size={16} />
-      </HintedActionIcon>
-      <HintedActionIcon variant="light" onClick={onConfigure} label={t("configureLibrary")}>
-        <IconAdjustmentsHorizontal size={16} />
-      </HintedActionIcon>
-      {onCopyConfig && (
-        <HintedActionIcon
-          variant="light"
-          onClick={onCopyConfig}
-          label={t("common:actions.copyConfig")}
-        >
-          <IconCopy size={16} />
-        </HintedActionIcon>
-      )}
-      <HintedActionIcon
-        variant="light"
-        color="red"
-        loading={deleteMutation.isPending}
-        onClick={() => void handleDelete()}
-        label={t("deleteLibrary.tooltip")}
-      >
-        <IconTrash size={16} />
-      </HintedActionIcon>
+      {/* (fork) 原来平铺的 7 个图标按组收进一个菜单: 整理 / 清理与回收 / 媒体库设置 */}
+      <Menu shadow="md" position="bottom-end">
+        <Menu.Target>
+          <HintedActionIcon
+            variant="light"
+            loading={organizeMutation.isPending || deleteMutation.isPending}
+            label={t("actionGroups.menuLabel")}
+          >
+            <IconDots size={16} />
+          </HintedActionIcon>
+        </Menu.Target>
+        <Menu.Dropdown maw="calc(100vw - 2rem)">
+          <Menu.Label>{t("actionGroups.organize")}</Menu.Label>
+          <Menu.Item
+            leftSection={<IconFolderDown size={16} />}
+            onClick={() => void organizeMutation.mutate()}
+          >
+            {t("organize.tooltip")}
+          </Menu.Item>
+          <Menu.Divider />
+          <Menu.Label>{t("actionGroups.cleanup")}</Menu.Label>
+          <Menu.Item leftSection={<BroomIcon size={16} />} onClick={() => setCleanupOpen(true)}>
+            {t("cleanup.tooltip")}
+          </Menu.Item>
+          <Menu.Item leftSection={<IconFileOff size={16} />} onClick={() => setLegacyOpen(true)}>
+            {t("legacyCleanup.tooltip")}
+          </Menu.Item>
+          <Menu.Item leftSection={<IconPhotoX size={16} />} onClick={() => setImageTrashOpen(true)}>
+            {t("imageTrash.tooltip")}
+          </Menu.Item>
+          <Menu.Divider />
+          <Menu.Label>{t("actionGroups.settings")}</Menu.Label>
+          <Menu.Item leftSection={<IconAdjustmentsHorizontal size={16} />} onClick={onConfigure}>
+            {t("configureLibrary")}
+          </Menu.Item>
+          {onCopyConfig && (
+            <Menu.Item leftSection={<IconCopy size={16} />} onClick={onCopyConfig}>
+              {t("common:actions.copyConfig")}
+            </Menu.Item>
+          )}
+          <Menu.Item
+            color="red"
+            leftSection={<IconTrash size={16} />}
+            onClick={() => void handleDelete()}
+          >
+            {t("deleteLibrary.tooltip")}
+          </Menu.Item>
+        </Menu.Dropdown>
+      </Menu>
       <CleanupPanel library={library} opened={cleanupOpen} onClose={() => setCleanupOpen(false)} />
       <LegacyCleanupDialog
         library={library}
