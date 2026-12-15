@@ -15,6 +15,7 @@ from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
 from ..secret_scrub import scrub_text
+from .slot_park import ParkRegistry, SlotLease, bind_lease  # (fork) 工作位软让位
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping
@@ -98,6 +99,7 @@ class AsyncWorker:
         log_dir: Path | None = None,
         get_hot: Callable[[], HotSettings] | None = None,
         external_active: Callable[[], int] | None = None,
+        max_parked: int = 0,
     ):
         self._repo = repo
         self._handlers = handlers
@@ -108,7 +110,10 @@ class AsyncWorker:
         self._next_claim_at = 0.0
         self._interval_left = 0.0
         self._shutdown_timeout = shutdown_timeout
-        self._semaphore = asyncio.Semaphore(concurrency)
+        # (fork) 工作位软让位 (``slot_park``): 第三段全在限速排队的任务让出名额, 最多 ``max_parked`` 个 (0 = 关, 同上游);
+        # 信号量放宽同样的数, 占用数 (``occupied_count``) 才是并发上限的判据.
+        self._parks = ParkRegistry(max_parked, on_change=self._on_parks_changed)
+        self._semaphore = asyncio.Semaphore(concurrency + self._parks.max_parked)
         self._is_main = True
         # retire() 唤醒轮询中的主循环; 主循环自行退出, 不取消.
         self._stop_signal = asyncio.Event()
@@ -141,6 +146,18 @@ class AsyncWorker:
     @property
     def active_count(self) -> int:
         return len(self._active_tasks)
+
+    @property
+    def occupied_count(self) -> int:
+        """(fork) 占着工作位的任务数: 在跑的减去让位中的 (``slot_park``); 并发上限与重建期间的合计都按它算."""
+        return len(self._active_tasks) - self._parks.count
+
+    @property
+    def parked_count(self) -> int:
+        return self._parks.count
+
+    def _on_parks_changed(self) -> None:
+        self._slot_freed.set()  # (fork) 让位腾出了名额: 主循环立刻回来认领
 
     def handler(self, task_type: TaskType) -> TaskHandler[Any, Any] | None:
         """该类型任务当前的处理器; 供需要与处理器共用同一依赖 (如裁决器) 的调用方读取."""
@@ -265,6 +282,7 @@ class AsyncWorker:
         """移除登记; 已登记但未首次调度即被取消的任务由兜底写入补终态."""
         self._active_tasks.pop(task_id, None)
         self._active_types.pop(task_id, None)
+        self._parks.release(task_id)  # (fork) 让位中结束 (取消 / 崩溃 / 关停) 也要清掉登记
         self._slot_freed.set()
         if task.cancelled() and not self._shutting_down:
             cleanup = asyncio.create_task(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
@@ -291,7 +309,9 @@ class AsyncWorker:
 
     def _has_capacity(self) -> bool:
         external = self._external_active() if self._external_active is not None else 0
-        return self._semaphore._value > 0 and len(self._active_tasks) + external < self._concurrency
+        return (
+            self._semaphore._value > 0 and self.occupied_count + external < self._concurrency
+        )  # (fork) 让位中的不占名额
 
     async def _run_loop(self) -> None:
         logger.info("worker started", concurrency=self._concurrency, poll_interval=self._poll_interval)
@@ -375,8 +395,11 @@ class AsyncWorker:
         if self._group_updates is not None:
             self._group_updates.mark(task.group_id)
 
+        # (fork) 让位租约: 引擎在第三段全在限速排队时经 ``current_lease`` 取用; 没开让位 (max_parked=0) 不绑.
+        lease = SlotLease(task_id, self._parks) if self._parks.max_parked > 0 else None
         try:
-            await self._execute_claimed(task)
+            with bind_lease(lease):
+                await self._execute_claimed(task)
         except asyncio.CancelledError:
             # 取消落在信号量等待 / recorder 初始化 / 完成事务等无终态窗口: 条件补写后传播.
             current = asyncio.current_task()

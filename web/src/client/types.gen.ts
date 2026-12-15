@@ -18051,6 +18051,10 @@ export type WorkerConfig = {
         [key in TaskType]?: number;
     };
     /**
+     * Max Parked
+     */
+    max_parked?: number | null;
+    /**
      * Held Types
      */
     held_types?: Array<TaskType>;

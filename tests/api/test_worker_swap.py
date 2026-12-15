@@ -259,6 +259,23 @@ async def test_worker_start_interval_triggers_rebuild(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_worker_max_parked_defaults_to_concurrency_and_rebuilds(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime],
+) -> None:
+    """(fork) 工作位软让位: 留空 = 与并发数相同 (本 fork 默认打开), 显式 0 = 关 (同上游); 改动重建 worker."""
+    _client, _blocker, runtime = swap_client
+    old = runtime.worker
+    hot = runtime.config.hot.worker
+    assert hot.max_parked is None and old._parks.max_parked == hot.concurrency
+    runtime.config.update({"worker": {"max_parked": 0}})
+    await runtime.apply_rebuild()
+    assert runtime.worker is not old and runtime.worker._parks.max_parked == 0
+    runtime.config.update({"worker": {"max_parked": 3}})
+    await runtime.apply_rebuild()
+    assert runtime.worker._parks.max_parked == 3
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_library_locks_shared_across_workers(
     swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime],
 ) -> None:

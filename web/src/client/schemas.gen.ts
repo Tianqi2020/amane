@@ -32325,6 +32325,19 @@ export const WorkerConfigSchema = {
             type: 'object',
             title: 'Type Concurrency'
         },
+        max_parked: {
+            anyOf: [
+                {
+                    type: 'integer',
+                    maximum: 64,
+                    minimum: 0
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Max Parked'
+        },
         held_types: {
             items: {
                 $ref: '#/components/schemas/TaskType'

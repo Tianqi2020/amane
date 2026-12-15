@@ -1422,6 +1422,10 @@
         "label": "Concurrency",
         "description": "Maximum number of tasks to run at once"
       },
+      "max_parked": {
+        "label": "Queue-wait parking limit",
+        "description": "Tasks whose third-stage fetches are all waiting in a rate-limit queue (e.g. javdb) give up their worker slot; at most this many may be parked at once. A parked task still shows as running but no longer counts toward concurrency, so other tasks can start. Empty = same as concurrency; 0 = off (waiting tasks keep their slot)"
+      },
       "poll_interval": {
         "label": "Poll Interval",
         "description": "Task queue check interval (seconds)"

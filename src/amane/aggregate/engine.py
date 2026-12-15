@@ -2372,6 +2372,10 @@ async def _collect_rescue(
         # 各站并发取回 (各自仍受主机门限速; 批量刮削时门前排队不会把串行的总时限耗光). 取回阶段整体限时.
         failures: dict[SourceKey, FailureReason] = {}
         clocks = {node.cache_key: QueueClock() for node in round_nodes}
+        # (fork) 工作位软让位: 这一轮的取回全都在限速排队满几秒就让出工作位 (``scheduler/slot_park``); 延迟导入避免与 scheduler 包的循环.
+        from ..scheduler.slot_park import ParkWhenQueued
+
+        park = ParkWhenQueued(clocks)
         tasks: dict[SourceKey, asyncio.Task[tuple[FetchNode, MediaMetadata | None]]] = {}
         for node in round_nodes:
             # 任务继承创建时的上下文: 它在共享门前排队的时间记到自己的时间钟里, 不计入下面的取回时限.
@@ -2408,6 +2412,7 @@ async def _collect_rescue(
                         continue
                     if deadline <= now:
                         timed_out.append(pending.pop(task))
+                        park.done(timed_out[-1])  # (fork)
                         task.cancel()
                 if not pending:
                     break
@@ -2419,10 +2424,11 @@ async def _collect_rescue(
                 done, _ = await asyncio.wait(pending, timeout=min(remaining), return_when=asyncio.FIRST_COMPLETED)
                 # 每个站取回就报一次进度 (核对顺序不变), 最长 180 秒 (不含排队) 内也有动静.
                 for task in done:
-                    del pending[task]
+                    park.done(pending.pop(task))  # (fork)
                     if on_progress is not None:
                         await on_progress(_resolved_scalar_count(state.result), field_total, "rescue")
         finally:
+            park.close()  # (fork) 这一轮结束: 收回让出的工作位
             # 超时或外层任务被取消 (worker 取消 / 关停): 没完成的取回子任务一律取消并回收, 不留后台请求.
             # 不用 TaskGroup: 某个站的异常 (缓存快照校验失败等) 不能连带取消别的站.
             leftover = [task for task in tasks.values() if not task.done()]

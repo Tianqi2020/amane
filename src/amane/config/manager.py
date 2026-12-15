@@ -1321,6 +1321,16 @@ class WorkerConfig(SettingsModel):
     多开只是占着工作位排队) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
+    max_parked: int | None = Field(default=None, ge=0, le=64)
+    """(fork) 工作位软让位 (``scheduler/slot_park.py``): 刮削第三段里取回全部在等限速排队的任务让出工作位, 最多这么多个同时让位
+    (让位中的任务仍是「运行中」, 只是不占并发名额, 别的任务可以先开始). 0 = 关闭 (同上游: 排队也占着工作位); 留空 = 与并发数相同
+    (本 fork 的默认, 即打开). 改动经重建 worker 生效."""
+
+    @property
+    def effective_max_parked(self) -> int:
+        """实际的让位上限: 留空取 ``concurrency``."""
+        return self.concurrency if self.max_parked is None else self.max_parked
+
     held_types: list[TaskType] = Field(default_factory=list)
     """列在这里的任务类型不被 worker 认领 (排队中的留在队列里), 已在运行的不受影响; 改动即时生效, 无需重启.
     用于只放行一部分任务 (例如只让刮削跑, 挡住整理与演员资料). 也可经 ``POST /tasks/worker/hold|release`` 修改."""

@@ -306,7 +306,7 @@ export const SETTINGS_LAYOUT = [
       {
         id: "tasks",
         blocks: [
-          { section: "worker", advanced: ["start_interval_exempt_types", "type_concurrency"] },
+          { section: "worker", advanced: ["start_interval_exempt_types", "type_concurrency", "max_parked"] },
           { section: "watcher", advanced: ["debounce_seconds"] },
         ],
       },
