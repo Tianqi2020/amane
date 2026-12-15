@@ -1,0 +1,64 @@
+"""批量刮削全部结束后自动排一次导演 / 演员查重 (fork, 台账 Q210).
+
+刮削按名字新建导演、演员实体, 只差全半角 / 大小写 / 标点的写法会各建一条, 站点改名的演员也会留下同一批站点 id 的两条实体.
+这些查重任务原本只能手动提交, 刮削之后没人跑就一直留着. 现在一个请求分组 (批量提交、扫描、重新刮削、恢复...) 里的任务全部做完、
+其中做完的刮削类任务不少于 ``MIN_BATCH_TASKS`` 条时, 排两个任务 (互斥, 一个接一个跑), 每个分组只排一次 (分组参数里的 ``post_dedup`` 标记):
+
+1. 导演查重: 比对键相同的自动合并, 其余按规则 / 大模型进审核页 (``FACET_DEDUP``);
+2. 演员查重: 同上, 不核对艺名 (逐个访问 sougouwiki 太慢, 手动提交时才做).
+
+自动合并的口径一律沿用这些任务自己的规则 (含 ``facet_dedup.auto_merge``), 这里不另定标准.
+"""
+
+from collections.abc import Awaitable, Callable, Sequence
+
+import structlog
+
+from ..config import HotSettings
+from ..db.models import FacetKind, TaskType
+from ..db.repository import Repository
+from ..handlers.models import FacetDedupPayload
+
+logger = structlog.get_logger()
+
+__all__ = ["MIN_BATCH_TASKS", "PostBatchDedup", "chain_after"]
+
+MIN_BATCH_TASKS = 5
+"""分组里做完的刮削类任务至少这么多才算「一批」; 单部影片的手动刮削不触发."""
+
+
+class PostBatchDedup:
+    """挂在 worker 的分组通知上: 通知里的分组若刚做完一批刮削, 就排自动查重."""
+
+    def __init__(self, repo: Repository, get_hot: Callable[[], HotSettings]) -> None:
+        self._repo = repo
+        self._get_hot = get_hot
+
+    def wanted(self) -> list[tuple[TaskType, dict[str, object]]]:
+        return [
+            (TaskType.FACET_DEDUP, FacetDedupPayload(kind=FacetKind.DIRECTOR).model_dump(mode="json")),
+            (TaskType.FACET_DEDUP, FacetDedupPayload(kind=FacetKind.ACTOR, name_check=False).model_dump(mode="json")),
+        ]
+
+    async def on_groups(self, group_ids: Sequence[int]) -> None:
+        if not self._get_hot().facet_dedup.auto_after_batch:
+            return
+        for group_id in group_ids:
+            created = await self._repo.queue_post_batch_dedup(group_id, MIN_BATCH_TASKS, self.wanted())
+            if created:
+                logger.info("post-batch dedup queued", group_id=group_id, task_ids=[t.id for t in created])
+
+
+def chain_after(
+    refresh: Callable[[Sequence[int]], Awaitable[None]], after: Callable[[Sequence[int]], Awaitable[None]]
+) -> Callable[[Sequence[int]], Awaitable[None]]:
+    """先刷新分组状态, 再跑 ``after``; ``after`` 出错只记日志, 不影响状态推送."""
+
+    async def run(group_ids: Sequence[int]) -> None:
+        await refresh(group_ids)
+        try:
+            await after(group_ids)
+        except Exception:
+            logger.warning("post-batch dedup failed", exc_info=True)
+
+    return run

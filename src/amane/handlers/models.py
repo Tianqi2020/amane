@@ -1595,6 +1595,10 @@ type FacetDedupKind = Literal[
 
 class FacetDedupPayload(BaseModel):
     kind: FacetDedupKind = Field(description="要查重的分类")
+    name_check: bool = Field(  # (fork)
+        default=True,
+        description="演员查重时是否逐个到 sougouwiki 核对艺名 (还要看设置里的「查重时核对演员艺名」); 批量刮削后的自动查重不核对",
+    )
 
 
 class FacetDedupResult(BaseModel):
@@ -1921,7 +1925,7 @@ class PerformerFlagRecomputeResult(BaseModel):
 
 
 class ActorDupMergePayload(BaseModel):
-    """演员库里同一个人的两条实体: 按资料站 id 核对, 强证据合并, 弱证据 / 有矛盾的记待审. 只经手动提交 (不挂定时)."""
+    """演员库里同一个人的两条实体: 按资料站 id 核对, 强证据合并, 弱证据 / 有矛盾的记待审. 手动提交; (fork) 一批刮削做完后也自动排一次 (``scheduler/post_batch_dedup.py``)."""
 
     dry_run: bool = Field(
         default=True,

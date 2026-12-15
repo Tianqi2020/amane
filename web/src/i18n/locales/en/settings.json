@@ -2290,6 +2290,10 @@
         "label": "Check actor names when finding duplicates",
         "description": "When finding duplicate actors, check each actor's name on sougouwiki, switch to the latest stage name and handle duplicates; takes a few seconds per actor, so it can be slow with many actors"
       },
+      "auto_after_batch": {
+        "label": "Check duplicates after a scrape batch",
+        "description": "After a whole scrape batch finishes, run the duplicate check for directors and actors once; only spellings with the same match key merge automatically, the rest goes to review; actor stage names are not checked (submit an actor duplicate check by hand for that)"
+      },
       "llm_auto_merge_kinds": {
         "label": "Kinds the LLM may auto-merge",
         "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (series and tags by default) always go to review. Groups with the same match key follow the auto-merge switch instead",

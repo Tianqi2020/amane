@@ -259,7 +259,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             # 艺名核对耗时长且随时可能被取消: 第一步的待审结果先落库.
             await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
             run.result.pending = len(run.pending)
-            await self._check_names(run)
+            if payload.name_check:  # (fork)
+                await self._check_names(run)
             await self._add_variant_drafts(run)
         else:
             await self.report_progress(1, 3, "查找相近的写法")

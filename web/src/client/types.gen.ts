@@ -3066,6 +3066,12 @@ export type FacetDedupConfig = {
      * 大模型分出的重名组允许自动合并的分类; 不在其中的分类 (默认系列、标签) 一律进审核页. 比对键相同的组由「自动合并重名」管
      */
     llm_auto_merge_kinds?: Array<FacetDedupAutoKind>;
+    /**
+     * Auto After Batch
+     *
+     * 一批刮削 (批量提交、重新刮削、扫描后刮削) 全部做完后, 自动跑一次导演与演员的重名查重; 只自动合并比对键相同的写法, 其余进审核页; 不核对演员艺名 (要核对请手动提交演员查重)
+     */
+    auto_after_batch?: boolean;
 };
 
 export type FacetDedupKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag' | 'director';
@@ -3272,6 +3278,12 @@ export type FacetDedupSubmission = {
      * 要查重的分类
      */
     kind: FacetDedupKind;
+    /**
+     * Name Check
+     *
+     * 演员查重时是否逐个到 sougouwiki 核对艺名 (还要看设置里的「查重时核对演员艺名」); 批量刮削后的自动查重不核对
+     */
+    name_check?: boolean;
     /**
      * Type
      */

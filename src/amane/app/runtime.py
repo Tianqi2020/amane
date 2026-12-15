@@ -81,6 +81,7 @@ from ..net.site_session import SessionStore, SettingsChanged
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..plugins.packaging import install_plugin_path, install_plugin_zip, uninstall_plugin_tree
+from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
 from ..scheduler.worker import MAIN_LOOP_STOP_TIMEOUT, REQUEUE_ON_SHUTDOWN, AsyncWorker
 from ..semantic import SemanticService
 from ..sources import RawPageStore, SourcesStore
@@ -627,6 +628,7 @@ class AppRuntime:
             event_bus=self.event_bus,
             log_dir=self.config.cold.log_dir,
             get_hot=lambda: self.config.hot,
+            on_groups_settled=PostBatchDedup(self.repo, lambda: self.config.hot).on_groups,  # (fork)
         )
         self.worker.set_paused(paused)
         # 入队 / 取消等写入改变分组计数时, 经新 worker 的节流通知前端.

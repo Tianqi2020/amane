@@ -15,9 +15,10 @@ from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
 from ..secret_scrub import scrub_text
+from .post_batch_dedup import chain_after  # (fork)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from ..db.models import Task
@@ -98,6 +99,7 @@ class AsyncWorker:
         log_dir: Path | None = None,
         get_hot: Callable[[], HotSettings] | None = None,
         external_active: Callable[[], int] | None = None,
+        on_groups_settled: Callable[[Sequence[int]], Awaitable[None]] | None = None,  # (fork)
     ):
         self._repo = repo
         self._handlers = handlers
@@ -122,7 +124,14 @@ class AsyncWorker:
         self._event_bus = event_bus
         # 分组计数变化合并成每窗口一条推送, 不随任务逐条广播.
         self._group_updates = (
-            TaskGroupUpdateThrottle(event_bus, before_emit=repo.refresh_task_group_status) if event_bus else None
+            TaskGroupUpdateThrottle(
+                event_bus,
+                before_emit=repo.refresh_task_group_status
+                if on_groups_settled is None  # (fork) 分组状态刷新后再挂批量刮削后的自动查重
+                else chain_after(repo.refresh_task_group_status, on_groups_settled),
+            )
+            if event_bus
+            else None
         )
         self._log_dir = log_dir
         self._get_hot = get_hot
