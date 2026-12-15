@@ -3,11 +3,9 @@
  * settings.tsx 只负责取数、保存与确认弹窗, 布局全在这里, 方便以后合并上游时少冲突.
  */
 
-import { Anchor, NavLink, Paper, Select, Stack, Text } from "@mantine/core";
-import { useNavigate } from "@tanstack/react-router";
+import { NavLink, Paper, Select, Stack, Text } from "@mantine/core";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { JAVLIBRARY_SYNC_PAGE_ID } from "@/components/javlibrary-sync/javlibrary-sync-panel";
 import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
 import { DiscardMovieNfoCard } from "@/components/metadata/discard-movie-nfo-card";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
@@ -109,32 +107,7 @@ export function SettingsPageBody({
   serverErrors: Record<string, string>;
 }) {
   const label = useLabels();
-  const { t } = useTranslation("settings");
-  const navigate = useNavigate();
   const single = page.blocks.length === 1;
-  // 「JavLibrary 同步」已移到订阅源页 (抽屉); 这里只留指引, 登记表里仍保留这一页 (字段照常登记, 旧链接与导航不断).
-  if (page.id === JAVLIBRARY_SYNC_PAGE_ID) {
-    return (
-      <Stack gap="md">
-        <Text fw={600} size="lg">
-          {label.page(page)}
-        </Text>
-        <Paper withBorder p="md">
-          <Text size="sm" mb="xs">
-            {t("javlibrarySync.moved.body")}
-          </Text>
-          <Anchor
-            component="button"
-            type="button"
-            size="sm"
-            onClick={() => void navigate({ to: "/feeds/sources", search: { panel: "javlibrary" } })}
-          >
-            {t("javlibrarySync.moved.link")}
-          </Anchor>
-        </Paper>
-      </Stack>
-    );
-  }
   return (
     <Stack gap="md">
       <Text fw={600} size="lg">

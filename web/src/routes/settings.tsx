@@ -15,7 +15,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { IconAlertCircle } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
@@ -205,9 +205,18 @@ function SettingsPage() {
     [resolvedSchema],
   );
   const currentPage = findSettingsPage(layout, section);
+  // (fork) 「JavLibrary 同步」已搬到订阅源页; 旧链接 (`?section=javlibrary_sync`) 直接转过去.
+  const navGroups = useMemo(
+    () => layout.map((group) => ({ ...group, pages: group.pages.filter((page) => !page.hidden) })),
+    [layout],
+  );
 
   const loading = schemaLoading || valuesLoading;
   const error = schemaError ?? valuesError;
+
+  if (section === "javlibrary_sync") {
+    return <Navigate to="/feeds/sources" search={{ panel: "javlibrary" }} replace />;
+  }
 
   return (
     <Stack gap="md" pb={160}>
@@ -263,7 +272,7 @@ function SettingsPage() {
       {!loading && !error && resolvedSchema && values && currentPage && (
         <Group align="flex-start" gap="lg" wrap={narrow ? "wrap" : "nowrap"}>
           <SettingsNav
-            groups={layout}
+            groups={navGroups}
             current={currentPage.id}
             narrow={narrow}
             onSelect={(id) => void navigate({ search: { section: id } })}
