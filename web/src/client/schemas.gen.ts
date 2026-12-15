@@ -9349,8 +9349,6 @@ export const HotSettingsSchema = {
                 },
                 preferred_fields: [
                     'title',
-                    'plot',
-                    'tags',
                     'series',
                     'directors',
                     'studio',
