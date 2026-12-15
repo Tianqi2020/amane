@@ -97,6 +97,12 @@ function BooleanFilter({
   );
 }
 
+/**
+ * 「不限」的占位值. 不能用 `"any"` 这类普通词: 选项本身可能就叫 `any`
+ * (演员标记等级的「全部会提示的」), 撞上后两段同值, 既选不中又会让分段控件反复重挂 ref 死循环.
+ */
+const UNSET = "\u0000unset";
+
 function EnumFilter<T extends string>({
   label,
   options,
@@ -113,12 +119,12 @@ function EnumFilter<T extends string>({
   const { t } = useTranslation("metadata");
   return (
     <Input.Wrapper label={label} size="sm" maw="100%">
-      <EnumToggle<T | "any">
+      <EnumToggle<T | typeof UNSET>
         ariaLabel={label}
-        options={["any", ...options]}
-        value={value ?? "any"}
-        getLabel={(option) => (option === "any" ? t("search.any") : getLabel(option))}
-        onChange={(option) => onChange(option === "any" ? null : option)}
+        options={[UNSET, ...options]}
+        value={value ?? UNSET}
+        getLabel={(option) => (option === UNSET ? t("search.any") : getLabel(option))}
+        onChange={(option) => onChange(option === UNSET ? null : option)}
       />
     </Input.Wrapper>
   );

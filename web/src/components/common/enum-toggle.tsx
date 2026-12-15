@@ -36,7 +36,17 @@ export function EnumToggle<T extends string | number>(
   const { options, getLabel, multiple, disabled, ariaLabel, fullWidth = false } = props;
   const narrow = useNarrowViewport();
 
-  const data = options.map((opt, i) => ({ value: String(opt), label: getLabel(opt, i) }));
+  // 分段控件按值记各段的 DOM 节点: 两段同值会互相覆盖、无限重渲染 (整页崩溃). 重复的只留第一个, 开发时报错.
+  const seen = new Set<string>();
+  const data = options.flatMap((opt, i) => {
+    const value = String(opt);
+    if (seen.has(value)) {
+      if (import.meta.env.DEV) console.error(`EnumToggle: duplicate option value "${value}"`);
+      return [];
+    }
+    seen.add(value);
+    return [{ value, label: getLabel(opt, i) }];
+  });
   const labelsKey = data.map((item) => item.label).join("\u0000");
 
   const controlRef = useRef<HTMLDivElement>(null);
