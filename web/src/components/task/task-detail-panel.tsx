@@ -14,6 +14,7 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconDownload,
+  IconLanguage,
   IconPlayerStop,
   IconRefresh,
   IconTrash,
@@ -186,15 +187,15 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
             {t("actions.cancelTask")}
           </Button>
         )}
-        {task.status === "failed" && <RetryState task={task} />}
-        {task.status === "failed" && canRetry(task) && (
+        {isRetryable(task) && <RetryState task={task} />}
+        {isRetryable(task) && canRetry(task) && (
           <Button
             size="xs"
             variant="light"
             loading={actions.pending}
             onClick={() => actions.onRetry(task.id)}
           >
-            {t("common:actions.retry")}
+            {isTranslationRetry(task) ? t("actions.retranslate") : t("common:actions.retry")}
           </Button>
         )}
         {isTerminal && (
@@ -223,6 +224,16 @@ export function TaskDetailPanel({ task, linkKey, actions }: TaskDetailPanelProps
       </Group>
     </Stack>
   );
+}
+
+/** (fork) 完成但翻译失败 (影片保留原文) 的刮削: 同一个重试入口按「重新翻译」处理, 只复用缓存重译. */
+function isTranslationRetry(task: TaskListItem): boolean {
+  return task.status === "done" && task.translation_failed === true;
+}
+
+/** (fork) 行上 / 详情里给重试入口的任务: 失败的, 以及翻译失败的. */
+function isRetryable(task: TaskListItem): boolean {
+  return task.status === "failed" || isTranslationRetry(task);
 }
 
 /** (fork) 失败任务还能不能重试: 已被新任务重试过、或对象已不存在 (重试必然再失败) 的不能. */
@@ -279,15 +290,15 @@ export function TaskRowActions({
           <IconPlayerStop size={16} />
         </HintedActionIcon>
       )}
-      {task.status === "failed" && <RetryState task={task} />}
-      {task.status === "failed" && canRetry(task) && (
+      {isRetryable(task) && <RetryState task={task} />}
+      {isRetryable(task) && canRetry(task) && (
         <HintedActionIcon
           variant="subtle"
           loading={actions.pending}
-          label={t("common:actions.retry")}
+          label={isTranslationRetry(task) ? t("actions.retranslate") : t("common:actions.retry")}
           onClick={() => actions.onRetry(task.id)}
         >
-          <IconRefresh size={16} />
+          {isTranslationRetry(task) ? <IconLanguage size={16} /> : <IconRefresh size={16} />}
         </HintedActionIcon>
       )}
       {isTerminal && (

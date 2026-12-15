@@ -1,0 +1,239 @@
+"""分类重名待审的重审 (``facet_dedup_reviews``): 只处理逐条追加的两类来源, 其余来源由查重任务整体重算.
+
+- ``sougouwiki`` (演员刮削 / 存量核对时, 页面标题里的另一艺名): 用演员库里已存的 sougouwiki 快照 (``Actor.raw``)、身份记录
+  (``actor_identity_records``)、影片关联与「用户判过 / 钉住」按 ``StageNameUpdater`` 的口径重判, 两个方向都试 (页面可能属于任一方):
+  无快照 -> 需重刮 (演员刮削); 名字已不存在 / 用户判过不是同一个 / 页面所属演员的 sougouwiki 结果未被采信 / 页面标题已不列出另一方 -> 撤回;
+  结果被采信、别名未锁、没被钉住、独立作品佐证不少于 ``MIN_MERGE_FILMS`` -> 自动合并 (``archive_actors=True``, 可撤销, 默认不排 NFO 同步);
+  其余不动.
+- ``site_id`` (资料站 id 核对): 用 ``judge_actor_duplicates`` 对全库重判 (不核交叉署名, 所以不会自动合并); 这两个演员已不在任何候选组里 -> 撤回.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from pydantic import ValidationError
+
+from ...aggregate.actor_dup import judge_actor_duplicates
+from ...crawlers.actor import ActorMetadata
+from ...db.actor_person import locked_fields_of
+from ...db.models import Actor, FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
+from ...db.repo_types import _utcnow
+from ...enums import ActorField, SiteName
+from ...handlers.actor_stage_name import MIN_MERGE_FILMS, StageNameUpdater
+from ...handlers.nfo_field_sync import nfo_sync_payload
+from ...utils.jp_variants import to_standard
+from ...utils.name_key import match_key
+from .base import RowRejudger
+from .protocol import (
+    ApplyResult,
+    RejudgeContext,
+    RejudgeKind,
+    RejudgeOutcome,
+    RejudgeVerdict,
+)
+
+WITHDRAW_PREFIX = "重审撤回: "
+_UNTRUSTED = frozenset({"held", "suspect", "foreign", "unchecked"})
+_SOUGOUWIKI = str(SiteName.SOUGOUWIKI)
+
+
+def _meta_of(actor: Actor) -> ActorMetadata | None:
+    payload = (actor.raw or {}).get(_SOUGOUWIKI)
+    if not isinstance(payload, dict):
+        return None
+    try:
+        return ActorMetadata.model_validate(payload)
+    except ValidationError:
+        return None
+
+
+class FacetDedupRejudger(RowRejudger):
+    kind = RejudgeKind.FACET_DEDUP
+    table = "facet_dedup_reviews"
+    version_columns = ("status", "names", "counts", "reason", "source", "suggested_canonical", "decided_at")
+    change_columns = ("status", "reason", "decided_at")
+
+    def pending_where(self) -> list[Any]:
+        return [FacetDedupReview.status == FacetDedupStatus.PENDING]
+
+    async def judge_rows(self, rows: Sequence[FacetDedupReview]) -> list[RejudgeVerdict]:
+        updater = StageNameUpdater(self._repo, self._hot)
+        declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
+        dup_pairs: set[frozenset[str]] | None = None
+        out: list[RejudgeVerdict] = []
+        for row in rows:
+            assert row.id is not None
+            if row.source is FacetDedupSource.SOUGOUWIKI and row.kind is FacetKind.ACTOR:
+                outcome, reason, detail = await self._judge_sougouwiki(row, updater, declined)
+            elif row.source is FacetDedupSource.SITE_ID and row.kind is FacetKind.ACTOR:
+                if dup_pairs is None:
+                    dup_pairs = await self._dup_pairs()
+                outcome, reason, detail = await self._judge_site_id(row, dup_pairs)
+            else:
+                outcome, reason, detail = (
+                    RejudgeOutcome.KEEP,
+                    f"来源 {row.source.value} 的待审由分类查重任务整体重算, 重审不处理",
+                    {},
+                )
+            out.append(
+                RejudgeVerdict(
+                    row_id=row.id,
+                    outcome=outcome,
+                    subject=f"{row.kind.value}: {' / '.join(row.names)}",
+                    reason=reason,
+                    detail={"source": row.source.value, **detail},
+                    snapshot=self.row_snapshot(row),
+                )
+            )
+        return out
+
+    async def _judge_sougouwiki(
+        self, row: FacetDedupReview, updater: StageNameUpdater, declined: Sequence[frozenset[str]]
+    ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
+        names = list(dict.fromkeys(row.names))
+        if len(names) != 2:
+            return RejudgeOutcome.KEEP, "名字组不是两个名字, 离线不重判", {}
+        actors = {a.name: a for a in await self._repo.get_actors_by_names(names)}
+        missing = [n for n in names if n not in actors]
+        if missing:
+            return RejudgeOutcome.WITHDRAW, f"名字已不存在: {'、'.join(missing)} (被合并 / 改名)", {}
+        if updater.is_declined(names, declined):
+            return RejudgeOutcome.WITHDRAW, "用户已判过这两个名字不是同一个 (或合并后撤销过)", {}
+        first, second = actors[names[0]], actors[names[1]]
+        # 页面可能属于任一方, 两个方向都算; 命中与生成待审时同一个函数 (展示名 / 别名 / 比对键命中标题里任一艺名).
+        metas = {first.name: _meta_of(first), second.name: _meta_of(second)}
+        if all(m is None for m in metas.values()):
+            return RejudgeOutcome.NEEDS_RESCRAPE, "两个演员都没有 sougouwiki 快照, 要演员刮削才能重判", {}
+        hits: list[tuple[Actor, Actor, ActorMetadata]] = []
+        for candidate, peer in ((first, second), (second, first)):
+            cand_meta = metas[candidate.name]
+            if cand_meta is not None and peer.id is not None and peer.id in await updater.page_entity_ids(cand_meta):
+                hits.append((candidate, peer, cand_meta))
+        if not hits:
+            return RejudgeOutcome.WITHDRAW, "sougouwiki 快照的页面标题 / 别名已不再命中另一个演员", {}
+        # 任一方采信且命中, 就按那一方判定.
+        owner: Actor | None = None
+        other: Actor | None = None
+        meta: ActorMetadata | None = None
+        untrusted: list[str] = []
+        for candidate, peer, cand_meta in hits:
+            assert candidate.id is not None
+            record = next(
+                (r for r in await self._repo.list_actor_identity_records(candidate.id) if r.site == _SOUGOUWIKI), None
+            )
+            if record is not None and record.status in _UNTRUSTED:
+                untrusted.append(f"{candidate.name} ({record.status})")
+                continue
+            if record is None and not await updater.films_match(candidate.id, cand_meta):
+                untrusted.append(f"{candidate.name} (无身份记录且作品对不上)")
+                continue
+            owner, other, meta = candidate, peer, cand_meta
+            break
+        if owner is None or other is None or meta is None:
+            return (
+                RejudgeOutcome.KEEP,
+                f"页面所属演员的 sougouwiki 结果都未被采信 ({'、'.join(untrusted)}); 标题仍列出对方, 现行规则不自动处理, 保持交人工",
+                {},
+            )
+        assert owner.id is not None
+        assert other.id is not None
+        page_ids = await updater.page_entity_ids(meta)
+        evidence = await updater.evidence(other.id, page_ids, meta.film_numbers)
+        if not await updater.link_is_sound(other, meta, evidence):
+            return (
+                RejudgeOutcome.WITHDRAW,
+                f"只靠多人共用的别名连到 {other.name}, 没有全名互列 / 佐证作品, 现行规则不会据此提出合并",
+                {"evidence": evidence},
+            )
+        if ActorField.ALIASES in locked_fields_of(owner):
+            return RejudgeOutcome.KEEP, f"{owner.name} 的别名被锁定, 现行规则不处理", {}
+        if await self._repo.facet_name_pinned(FacetKind.ACTOR, owner.name):
+            return RejudgeOutcome.KEEP, f"{owner.name} 的展示名是用户亲手定的, 不自动合并", {}
+        if evidence < MIN_MERGE_FILMS:
+            return (
+                RejudgeOutcome.KEEP,
+                f"独立作品佐证 {evidence} 部, 不足 {MIN_MERGE_FILMS} 部, 仍交人工",
+                {"evidence": evidence},
+            )
+        # 标准名按现行规则: 页面记载的现名与展示名不是同一写法 / 异体字时, 先改成现名再合并.
+        current = (meta.current_name or "").strip()
+        renames_to_current = (
+            bool(current)
+            and current != owner.name
+            and match_key(current) != match_key(owner.name)
+            and to_standard(current) != to_standard(owner.name)
+        )
+        canonical = current if renames_to_current else owner.name
+        return (
+            RejudgeOutcome.AUTO,
+            f"按现行规则: 页面结果已采信, 独立作品佐证 {evidence} 部, 合并成 {canonical}",
+            {"evidence": evidence, "canonical": canonical, "names": names},
+        )
+
+    async def _dup_pairs(self) -> set[frozenset[str]]:
+        """现行规则 (不核交叉署名) 下的候选重复: 每组里两两的展示名对."""
+        inputs = await self._repo.list_actor_dup_inputs()
+        by_id = {a.id: a.name for a in inputs}
+        pairs: set[frozenset[str]] = set()
+        for group in judge_actor_duplicates(inputs):
+            members = [by_id[m] for m in group.members if m in by_id]
+            for i, a in enumerate(members):
+                for b in members[i + 1 :]:
+                    pairs.add(frozenset((a, b)))
+        return pairs
+
+    async def _judge_site_id(
+        self, row: FacetDedupReview, pairs: set[frozenset[str]]
+    ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
+        names = list(dict.fromkeys(row.names))
+        found = {a.name for a in await self._repo.get_actors_by_names(names)}
+        if len(found) < len(names):
+            return RejudgeOutcome.WITHDRAW, "名字已不存在 (被合并 / 改名)", {}
+        wanted = [frozenset((a, b)) for i, a in enumerate(names) for b in names[i + 1 :]]
+        if any(p in pairs for p in wanted):
+            return (
+                RejudgeOutcome.KEEP,
+                "现行规则下仍是候选重复; 离线不核交叉署名, 不自动合并 (要跑演员重复核对任务)",
+                {},
+            )
+        return RejudgeOutcome.WITHDRAW, "现行规则下这两个演员已不是疑似重复 (站点 id 不再一致 / 别名关联已不成立)", {}
+
+    # --- 写 ---
+
+    def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[FacetDedupReview], None]:
+        def mutate(row: FacetDedupReview) -> None:
+            row.status = FacetDedupStatus.WITHDRAWN
+            row.reason = f"{WITHDRAW_PREFIX}{verdict.reason} | {row.reason}"
+            row.decided_at = _utcnow()
+
+        return mutate
+
+    async def apply(self, verdict: RejudgeVerdict, ctx: RejudgeContext) -> ApplyResult:
+        if verdict.outcome is not RejudgeOutcome.AUTO:
+            return await super().apply(verdict, ctx)
+        row = (await ctx.repo.rejudge_rows(self.table, ids=[verdict.row_id]) or [None])[0]
+        if row is None or self.row_snapshot(row) != verdict.snapshot or row.status is not FacetDedupStatus.PENDING:
+            return ApplyResult(applied=False)
+        try:
+            merged = await ctx.repo.merge_facet_group(
+                FacetKind.ACTOR,
+                list(verdict.detail["names"]),
+                str(verdict.detail["canonical"]),
+                review=verdict.row_id,
+                archive_actors=True,
+                status=FacetDedupStatus.AUTO_MERGED,
+                rejudge_log={"task_id": ctx.task_id, "kind": self.kind.value, "reason": verdict.reason},
+            )
+        except ValueError:
+            return ApplyResult(applied=False)  # 写锁内发现已不是待审
+        if merged is None:
+            return ApplyResult(applied=False)
+        follow_ups: list[dict[str, Any]] = [{"merged_review": verdict.row_id}]
+        if ctx.sync_nfo:  # 用户在确认框里勾选了「合并后同步 NFO」才排; 默认不排
+            payload = nfo_sync_payload(merged.change.renames, merged.change.metadata_ids)
+            if payload is not None:
+                task = await ctx.repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
+                follow_ups.append({"nfo_sync_task": task.id})
+        return ApplyResult(applied=True, follow_ups=follow_ups)
