@@ -35,7 +35,15 @@ TRIGGER_FIELDS: dict[RescueTrigger, frozenset[MetadataField]] = {
 """触发原因 → 它想要补的字段 (``rescue.missing_fields`` 的逆)."""
 
 PRIMARY_MISSING_FIELDS = frozenset(
-    {MetadataField.TITLE, MetadataField.RELEASE, MetadataField.RUNTIME, MetadataField.STUDIO}
+    {
+        MetadataField.TITLE,
+        MetadataField.RELEASE,
+        MetadataField.RUNTIME,
+        MetadataField.STUDIO,
+        MetadataField.SERIES,
+        MetadataField.PUBLISHER,
+        MetadataField.TAGS,
+    }
 )
 """权威来源没有结果时, 值得请按需站补的基础字段."""
 

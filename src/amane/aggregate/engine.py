@@ -24,6 +24,7 @@ from typing import Any, Protocol, runtime_checkable
 import structlog
 from structlog.contextvars import bind_contextvars
 
+from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
 from ..crawlers.hint import hint_conflict
 from ..crawlers.http import CapturedPage, collect_details
@@ -199,6 +200,8 @@ ARCHIVE_RESCUE_SITES = frozenset({"wayback_dmm", "wayback_official"})
 """网页存档里的兜底站: 只因共演缺口触发时不请求."""
 
 RESCUE_TIMEOUT = 180.0
+RESCUE_QUEUE_MAX = 1200.0
+"""(fork) 取回截止时刻因门前 / solver 前排队最多延长这么多秒 (20 分钟); 超出按 ``queue_timeout`` 记报告. 排队时间不计入取回时限, 但不能无限顺延."""
 """第三段 (兜底来源) 每个站取回的时限 (秒), 从请求发起算起、**扣除在共享主机门 (存档门等) 前排队的时间**; 到时记警告, 已补的保留.
 排队本身另有上限 (``crawlers.archive.GATE_QUEUE_LIMIT``), 超了记 ``timeout`` / ``queue_timeout``."""
 
@@ -2352,8 +2355,8 @@ async def _collect_rescue(
             and not (identity_wanted or stale_wanted)
             and not fillable_trigger_fields(on_demand_reasons, allowed[node.site], base_empty)
         ):
-            # (fork) 触发原因对应的字段这个按需站补不了 (如只缺简介而 javdb 没有简介): 与 nothing_to_fill 同一路径, 不发请求 (``on_demand_gate``).
-            state.fetched[node.cache_key] = None
+            # (fork) 触发原因对应的字段这个按需站补不了 (如只缺简介而 javdb 没有简介): 不发请求 (``on_demand_gate``). 只记报告, 不动 ``state.fetched``:
+            # 旧快照留在 usable 与 raw 里, 由 ``_freeze_unrequested_on_demand`` 冻结 (置 None 会让同轮别的按需站重组时丢掉它给过的字段).
             state.rescue_reports[node.cache_key] = RescueSiteReport(
                 node.site, node.cache_key, RescueStatus.SKIPPED, TRIGGER_UNFILLABLE
             )
@@ -2372,41 +2375,42 @@ async def _collect_rescue(
         # 各站并发取回 (各自仍受主机门限速; 批量刮削时门前排队不会把串行的总时限耗光). 取回阶段整体限时.
         failures: dict[SourceKey, FailureReason] = {}
         clocks = {node.cache_key: QueueClock() for node in round_nodes}
-        # (fork) 工作位软让位: 这一轮的取回全都在限速排队满几秒就让出工作位 (``scheduler/slot_park``); 延迟导入避免与 scheduler 包的循环.
-        from ..scheduler.slot_park import ParkWhenQueued
-
+        # (fork) 工作位软让位: 这一轮的取回全都在限速排队满几秒就让出工作位 (``concurrency/slot_lease``).
         park = ParkWhenQueued(clocks)
         tasks: dict[SourceKey, asyncio.Task[tuple[FetchNode, MediaMetadata | None]]] = {}
-        for node in round_nodes:
-            # 任务继承创建时的上下文: 它在共享门前排队的时间记到自己的时间钟里, 不计入下面的取回时限.
-            with bind_queue_clock(clocks[node.cache_key]):
-                tasks[node.cache_key] = asyncio.create_task(
-                    _fetch_one(
-                        node,
-                        query,
-                        crawlers,
-                        snapshots,
-                        round_partial,
-                        failures=failures,
-                        clue_mismatch=state.clue_mismatch,
-                        stale_fallback=state.stale_fallback,
-                        frozen=state.frozen_sites,
-                        circuit=state.circuit_skipped,
-                        skip_reasons=state.skip_reasons,
-                        live=True,
-                        observations=state.observations,
-                        attempts=state.attempts,
-                    )
-                )
         timed_out: list[SourceKey] = []
         try:
+            for node in round_nodes:
+                # 任务继承创建时的上下文: 它在共享门前排队的时间记到自己的时间钟里, 不计入下面的取回时限.
+                with bind_queue_clock(clocks[node.cache_key]):
+                    tasks[node.cache_key] = asyncio.create_task(
+                        _fetch_one(
+                            node,
+                            query,
+                            crawlers,
+                            snapshots,
+                            round_partial,
+                            failures=failures,
+                            clue_mismatch=state.clue_mismatch,
+                            stale_fallback=state.stale_fallback,
+                            frozen=state.frozen_sites,
+                            circuit=state.circuit_skipped,
+                            skip_reasons=state.skip_reasons,
+                            live=True,
+                            observations=state.observations,
+                            attempts=state.attempts,
+                        )
+                    )
             pending = {task: key for key, task in tasks.items()}
             loop = asyncio.get_running_loop()
             started = loop.time()
             while pending:
                 now = loop.time()
                 # 每个站各有自己的截止时刻: 起点 + 时限 + 它已排队的时间 (排队中的站截止时刻随时间后移).
-                deadlines = {task: started + RESCUE_TIMEOUT + clocks[key].waited(now) for task, key in pending.items()}
+                deadlines = {
+                    task: started + RESCUE_TIMEOUT + min(clocks[key].waited(now), RESCUE_QUEUE_MAX)  # (fork) 顺延封顶
+                    for task, key in pending.items()
+                }
                 for task, deadline in deadlines.items():
                     if task.done():
                         continue
@@ -2451,7 +2455,9 @@ async def _collect_rescue(
             task = tasks[key]
             is_on_demand = node.site in on_demand
             if task.cancelled():
-                state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, "fetch_timeout")
+                # (fork) 排队顺延已到上限算排队超限 (一次请求也没轮到), 否则是取回本身超时
+                reason = "queue_timeout" if clocks[key].waited() >= RESCUE_QUEUE_MAX else "fetch_timeout"
+                state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, reason)
                 _retain_on_demand(state, key, is_on_demand)
                 continue
             error = task.exception()

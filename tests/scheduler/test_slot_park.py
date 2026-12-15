@@ -8,13 +8,14 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.aggregate import aggregate
+from amane.concurrency import slot_lease
+from amane.concurrency.slot_lease import ParkWhenQueued, SlotLease, bind_lease, current_lease
 from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.crawlers.queue_clock import QueueClock, current_queue_clock
 from amane.db.models import TaskType
 from amane.enums import MetadataField
 from amane.handlers.protocol import TaskHandler, TaskResult
-from amane.scheduler import slot_park
-from amane.scheduler.slot_park import ParkRegistry, ParkWhenQueued, SlotLease, bind_lease, current_lease
+from amane.scheduler.slot_park import ParkRegistry
 from amane.scheduler.worker import AsyncWorker
 from tests.aggregate.test_engine import MockCrawler
 
@@ -325,6 +326,8 @@ async def test_retiring_worker_counts_occupied_not_parked(repo: Repository) -> N
         poll_interval=0.02,
         external_active=lambda: old.occupied_count,
     )
+    old.retire()  # 重建时旧 worker 先退役 (不再认领), 否则它自己会认领这个任务
+    await old.wait_stopped()
     await repo.create_task(TaskType.SCRAPE, payload={"i": 5})
     new.start()
     await asyncio.wait_for(new_handler._ev(new_handler.started, 5).wait(), 5)  # 旧 worker 让位, 新 worker 照常认领
@@ -342,7 +345,7 @@ async def test_retiring_worker_counts_occupied_not_parked(repo: Repository) -> N
 @pytest.mark.asyncio
 async def test_engine_third_stage_parks_while_the_fetch_waits_in_the_queue(monkeypatch: pytest.MonkeyPatch) -> None:
     """第三段的取回在限速门前排队 (假爬虫记排队时间): 让位, 取回开始真正请求就收回, 第三段结束必收回."""
-    monkeypatch.setattr(slot_park, "PARK_AFTER_SECONDS", FAST)
+    monkeypatch.setattr(slot_lease, "PARK_AFTER_SECONDS", FAST)
     reg = ParkRegistry(1)
     lease = SlotLease(1, reg)
     seen: list[bool] = []

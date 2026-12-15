@@ -89,3 +89,65 @@ async def test_primary_missing_with_empty_release_requests_javdb() -> None:
     result = await _run({DMM: MockCrawler(None), BUS: MockCrawler(main), DB: db}, {DB: DB_FIELDS}, {DB}, {DB})
     assert db.fetch_calls == [NUMBER]
     assert "primary_missing" in _report(result, DB)["triggers"]
+
+
+def test_primary_missing_also_wants_series_publisher_tags_but_not_directors() -> None:
+    allowed = {F.SERIES, F.PUBLISHER, F.TAGS, F.DIRECTORS}
+    got = fillable_trigger_fields([RescueTrigger.PRIMARY_MISSING], allowed, allowed)
+    assert got == {F.SERIES, F.PUBLISHER, F.TAGS}
+
+
+@pytest.mark.asyncio
+async def test_trigger_unfillable_keeps_the_old_snapshot_and_stills_when_another_site_reassembles() -> None:
+    """跳过 javdb 只记报告, 不动 state.fetched: 旧快照仍在 raw 里, 同轮 hmv 重组时 javdb 给过的剧照 / 标签不丢."""
+    from amane.aggregate import frozen_snapshots
+
+    old = _db_film(tags=["旧タグ"], extrafanart=["http://db/old-e.jpg"]).model_dump()
+    main = _complete(plot=None, tags=[], extrafanart=[])
+    hmv = MockCrawler(_film(plot="HMV 簡介"))
+    db = MockCrawler(_db_film())
+    with frozen_snapshots({DB: old}):
+        result = await aggregate(
+            SearchQuery(NUMBER),
+            {DMM: MockCrawler(main), BUS: MockCrawler(main), DB: db, HMV: hmv},
+            defaultdict(lambda: [DMM, BUS, HMV, DB]),
+            cache={DB: old},
+            rescue_sites=frozenset({DB, HMV}),
+            rescue_fields={DB: frozenset({F.TITLE, F.DIRECTORS}), HMV: HMV_FIELDS},
+            on_demand_sites=frozenset({DB, HMV}),
+            costar_supplement=False,
+        )
+    assert db.fetch_calls == [] and _report(result, DB)["reason"] == TRIGGER_UNFILLABLE
+    assert hmv.fetch_calls == [NUMBER]
+    assert DB in result.raw  # 旧快照没被踢出
+    assert result.metadata.field_sources.get("tags") == DB
+    assert any("old-e.jpg" in u for urls in result.metadata.extrafanart_urls.values() for u in urls)
+
+
+@pytest.mark.asyncio
+async def test_queue_extension_of_the_deadline_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """排队不计入取回时限, 但顺延有上限 (RESCUE_QUEUE_MAX): 一直排队的站到顶后被取消, 报告 queue_timeout."""
+    import asyncio
+
+    from amane.aggregate import engine
+    from amane.crawlers.queue_clock import current_queue_clock
+
+    monkeypatch.setattr(engine, "RESCUE_TIMEOUT", 0.2)
+    monkeypatch.setattr(engine, "RESCUE_QUEUE_MAX", 0.3)
+
+    class Stuck:
+        async def fetch(self, query, options=None):
+            clock = current_queue_clock()
+            assert clock is not None
+            clock.begin()
+            await asyncio.sleep(30)
+
+    main = _complete(actors=[])
+    async with asyncio.timeout(10):
+        result = await _run(
+            {DMM: MockCrawler(main), BUS: MockCrawler(main), DB: Stuck()},
+            {DB: DB_FIELDS},
+            {DB},
+            {DB},
+        )
+    assert _report(result, DB)["status"] == "timeout" and _report(result, DB)["reason"] == "queue_timeout"

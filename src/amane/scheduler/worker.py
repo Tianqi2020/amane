@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel
 
+from ..concurrency.slot_lease import SlotLease, bind_lease  # (fork) 工作位软让位
 from ..config import HotSettings
 from ..db.models import RESULT_ERROR_KIND_KEY, TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
@@ -15,7 +16,7 @@ from ..events import EventType, TaskGroupUpdateThrottle
 from ..handlers.protocol import TaskResult
 from ..observability import Recorder
 from ..secret_scrub import scrub_text
-from .slot_park import ParkRegistry, SlotLease, bind_lease  # (fork) 工作位软让位
+from .slot_park import ParkRegistry
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Mapping

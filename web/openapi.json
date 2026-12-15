@@ -39062,7 +39062,13 @@
             "type": "boolean",
             "title": "On Demand Late",
             "description": "按需抓取站放到第三段的第二轮: 先请求别的按需站 / 兜底来源, 它们已把触发原因要补的字段补上就不再请求本站; 身份核对存疑或旧快照复查时照常请求. 只在开启「按需抓取」时有效 (javdb 默认开)",
-            "default": false
+            "default": false,
+            "x-visible-when": {
+              "field": "on_demand",
+              "in": [
+                "true"
+              ]
+            }
           },
           "max_concurrency": {
             "anyOf": [
