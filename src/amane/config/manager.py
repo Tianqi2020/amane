@@ -53,6 +53,15 @@ from ..plugins.models import PluginConfig
 from ..secret_scrub import register_secrets
 from ..sr import SrPreset
 from ..utils.model import kv
+from .proxy_exits import (  # (fork) 代理池
+    EXIT_VISIBLE_WHEN,
+    PROXY_EXITS_PATH,
+    SITES_WITH_EXIT_SCOPE,
+    apply_site_field_omission,
+    check_account_sites_scope,
+    fill_missing_site_fields,
+    validate_exit_names,
+)
 from .secrets import SecretText
 from .source_guard import ensure_outside_source_checkout
 
@@ -462,6 +471,37 @@ _SOLVER_URL_PATH = "/network.browser.solver_url"
 """站点 cookie 与代理凭据经 solver 渲染时会发往这个地址 (跨段的 ``x-secret-bound-to``)."""
 
 
+class ProxyExit(SettingsModel):
+    """(fork) 代理池里的一个出口; 站点在 ``proxy_exits`` 里按名字引用. 说明见 ``docs/dev/proxy-pool.md``."""
+
+    url: str = Field(
+        default="",
+        description="代理地址 (带协议, 如 http://127.0.0.1:25970)",
+        json_schema_extra={"x-secret": "url", "x-rebind-confirm": True},
+    )
+    region: Literal["jp", "other", "unknown"] = Field(
+        default="unknown", description="出口所在地区: jp = 日本出口, other = 非日本出口; 站点可按地区挑选出口"
+    )
+    enabled: bool = Field(default=True, description="关闭后不进池 (站点里按名字引用它也不生效)")
+    max_concurrency: int = Field(
+        default=8, ge=1, le=64, description="这个出口上同时在途的请求上限 (全部站点合计), 防止一个出口被打满"
+    )
+    egress_group: str = Field(
+        default="",
+        max_length=32,
+        description="出口分组: 公网 IP 相同的出口填同一个组名, 它们的限速与冷却合并计算; 留空 = 各自独立",
+    )
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("出口的代理地址不能为空")
+        checked = _validate_proxy_url(v)
+        assert checked is not None
+        return checked
+
+
 class SiteConfig(SettingsModel):
     base_url: str | None = Field(default=None, json_schema_extra={"x-secret": "url"})
     use_proxy: bool = Field(
@@ -484,7 +524,9 @@ class SiteConfig(SettingsModel):
     要让该网站不用浏览器, 把 ``use_browser`` 设为 ``off``."""
     cookie: dict[str, SecretText] = Field(
         default_factory=dict,
-        json_schema_extra={"x-secret-bound-to": ["base_url", _SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH]},
+        json_schema_extra={
+            "x-secret-bound-to": ["base_url", _SOLVER_URL_PATH, _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH]
+        },
     )
     """浏览器渲染时 cookie 会随请求发给 solver, 所以也绑定 ``network.browser.solver_url``."""
     cookie_expires: dict[str, float] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
@@ -542,7 +584,7 @@ class SiteConfig(SettingsModel):
         default=None,
         json_schema_extra={
             "x-secret": True,
-            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH],
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH],
             "x-visible-keys": _SITES_WITH_API_TOKEN,
         },
     )
@@ -551,7 +593,7 @@ class SiteConfig(SettingsModel):
         description="登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台请求",
         json_schema_extra={
             "x-secret": True,
-            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH],
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH],
             "x-visible-keys": _SITES_WITH_LOGIN_FORM,
         },
     )
@@ -560,7 +602,7 @@ class SiteConfig(SettingsModel):
         description="登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台请求",
         json_schema_extra={
             "x-secret": True,
-            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH],
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH],
             "x-visible-keys": _SITES_WITH_LOGIN_FORM,
         },
     )
@@ -677,13 +719,46 @@ class SiteConfig(SettingsModel):
             raise ValueError(msg)
         return languages
 
+    # (fork) 代理池: 以下四项见 ``net/proxy_pool.py`` 与 ``docs/dev/proxy-pool.md`` (放在类末尾, 减少与上游新增字段的冲突)
+    proxy_exits: list[str] = Field(
+        default_factory=list,
+        json_schema_extra={"x-widget": "ProxyExitPicker"},
+        description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池",
+    )
+    rate_limit_scope: Literal["site", "exit"] = Field(
+        default="site",
+        json_schema_extra={"x-visible-keys": SITES_WITH_EXIT_SCOPE, "x-visible-when": EXIT_VISIBLE_WHEN},
+        description="限速按谁算: site = 整站共用一个限速; exit = 每个出口 (公网 IP) 各按站点限速算一份. 只在配了出口时有效",
+    )
+    sticky_exit: bool = Field(
+        default=True,
+        json_schema_extra={"x-visible-keys": SITES_WITH_EXIT_SCOPE, "x-visible-when": EXIT_VISIBLE_WHEN},
+        description="粘性出口: 同一站点始终走同一个出口 (登录态、会话、按 IP 限速的站点要开), 只在该出口连不上时才换, 429 只冷却不换出口. 关闭则每次请求选最空闲的出口, 被限速 (429) 时立即换下一个. javdb / javlibrary 固定粘性",
+    )
+    exit_region: Literal["any", "jp", "non_jp"] = Field(
+        default="any",
+        json_schema_extra={"x-visible-when": EXIT_VISIBLE_WHEN},
+        description="只用这个地区的出口 (any 不限; jp 只用日本出口; non_jp 只用非日本出口). 直连与全局代理地区未知, 选了 jp / non_jp 就不参与",
+    )
+
 
 _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # seesaawiki.jp 对抓取很敏感, 约每 3 秒一次.
     SiteName.SOUGOUWIKI: {"rate_limit": 0.33},
     # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
-    SiteName.WAYBACK_DMM: {"use_proxy": False, "rate_limit": 0.25},
-    SiteName.WAYBACK_OFFICIAL: {"use_proxy": False, "rate_limit": 0.25},
+    # (fork) 代理池里有可用出口时改走池, 每个出口 (公网 IP) 各按 0.25 req/s 算一份 (见 ``config/proxy_exits.py::SITE_FIELD_FILL_MISSING``); 池为空则仍直连.
+    SiteName.WAYBACK_DMM: {
+        "use_proxy": False,
+        "rate_limit": 0.25,
+        "proxy_exits": ["direct", "@pool"],
+        "rate_limit_scope": "exit",
+    },
+    SiteName.WAYBACK_OFFICIAL: {
+        "use_proxy": False,
+        "rate_limit": 0.25,
+        "proxy_exits": ["direct", "@pool"],
+        "rate_limit_scope": "exit",
+    },
     # 兜底来源 wiki 类: AV-wiki 直连可达, 素人系総合 wiki 的作品查询 (25960 出口被站方按 IP 403) 直连, 各约每 5 秒一次;
     # みんなのAV 作品页每 6 秒一次 (与演员资料来源合计由主机门保证).
     SiteName.AVWIKI: {"use_proxy": False, "rate_limit": 0.2},
@@ -984,6 +1059,11 @@ class ScrapingConfig(SettingsModel):
             v = {k: _fill_site_defaults(k, val) for k, val in v.items()}
         return _complete_frozen_dict(v, {str(site): dict(_SITE_CONFIG_DEFAULTS.get(site, {})) for site in SiteName})
 
+    @model_validator(mode="after")
+    def _account_sites_keep_site_scope(self) -> Self:
+        check_account_sites_scope(self.site_config)  # (fork) 代理池
+        return self
+
     @field_validator("field_priority")
     @classmethod
     def _film_field_priority(cls, v: dict[MetadataField, list[str]]) -> dict[MetadataField, list[str]]:
@@ -1117,6 +1197,8 @@ def _site_value(site: Any) -> str:
 def _fill_site_defaults(key: Any, value: Any) -> Any:
     """``_SITE_DEFAULTS_FILL_MISSING`` 里的站点: 用户条目缺的键用站点默认补上 (见该常量)."""
     site = _site_value(key)
+    if isinstance(value, dict):  # (fork) 代理池: 只补个别字段
+        value = fill_missing_site_fields(site, value, _SITE_CONFIG_DEFAULTS)
     if not isinstance(value, dict) or site not in {str(s) for s in _SITE_DEFAULTS_FILL_MISSING}:
         return value
     defaults = _SITE_CONFIG_DEFAULTS.get(SiteName(site), {})
@@ -1269,6 +1351,11 @@ class NetworkConfig(SettingsModel):
         json_schema_extra={"x-secret": "url", "x-secret-bound-to": _SOLVER_URL_PATH, "x-rebind-confirm": True},
     )
     """全局代理; 凭据会写进 solver 的请求体, 所以绑定 ``network.browser.solver_url``."""
+    proxy_exits: dict[str, ProxyExit] = Field(
+        default_factory=dict,
+        description="代理池: 出口名 → 出口. 站点在「出口」里按名字挑选 (或用 @pool 取全部); 不配置则不启用, 行为同旧版",
+    )
+    """(fork) 见 ``net/proxy_pool.py``; 出口名的格式与保留名由 ``_validate_proxy_exit_names`` 检查."""
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
     max_retries: int = Field(default=2, ge=0, le=10)
     """首次请求之外的重试次数 (``2`` → 最多发 3 次请求); 0 表示不重试. 名字为兼容既有配置保留."""
@@ -1284,6 +1371,11 @@ class NetworkConfig(SettingsModel):
     tls_insecure_hosts: list[str] = Field(default_factory=list)
     """HTTPS 证书校验失败也照常连接的主机名 (含其子域名), 默认空 = 全部校验. 只给证书确有问题、又确认可信的站点用;
     放行后该主机的连接不防中间人. 键规范化为小写主机名 (去掉协议、路径与端口). 内网 ``http://`` 服务不涉及证书, 不用填."""
+
+    @field_validator("proxy_exits")
+    @classmethod
+    def _validate_proxy_exit_names(cls, value: dict[str, ProxyExit]) -> dict[str, ProxyExit]:
+        return validate_exit_names(value)
 
     @field_validator("tls_insecure_hosts", mode="before")
     @classmethod
@@ -2919,6 +3011,7 @@ class ConfigManager:
 
         data = hot.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
         _apply_site_default_omission(hot, data)
+        apply_site_field_omission(hot.scraping.site_config, _SITE_CONFIG_DEFAULTS, data)  # (fork) 代理池
         self._write_toml(config_path, data)
 
     @staticmethod

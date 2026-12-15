@@ -14,6 +14,7 @@ import {
   isNumeric,
   isObject,
   isPath,
+  isProxyExitPicker,
   isText,
 } from "../schema";
 import { ApplyTimingContext } from "./apply-note";
@@ -29,6 +30,7 @@ import { ObjectArrayField } from "./object-array-field";
 import { PathField } from "./path-field";
 import { SimpleArrayField } from "./simple-array-field";
 import { TextField } from "./text-field";
+import { ProxyExitPicker } from "@/components/proxy-exits/proxy-exit-picker"; // (fork)
 
 const TAG = "FieldRouter";
 
@@ -82,7 +84,13 @@ export function FieldRouter(props: FieldRouterProps) {
   if (!when) return body;
   return (
     <form.Field name={siblingName(name, when.field)}>
-      {(field) => (when.in.includes(String(field.state.value)) ? body : null)}
+      {(field) => {
+        // (fork) non_empty: 兄弟字段是非空数组才显示 (代理池的站点出口)
+        const shown = when.non_empty
+          ? Array.isArray(field.state.value) && field.state.value.length > 0
+          : when.in.includes(String(field.state.value));
+        return shown ? body : null;
+      }}
     </form.Field>
   );
 }
@@ -177,6 +185,12 @@ function FieldRouterBody({
         ))}
       </Box>
     );
+  }
+
+  if (isProxyExitPicker(schema)) {
+    // (fork) 代理池: 站点的出口列表
+    devLog.info(TAG, `→ ProxyExitPicker: ${name}`);
+    return <ProxyExitPicker schema={schema} {...basic} />;
   }
 
   if (isArray(schema)) {
