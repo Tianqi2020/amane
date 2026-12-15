@@ -921,3 +921,65 @@ async def test_rejected_masked_pair_is_not_proposed_again(repo: Repository) -> N
     result = await handler.handle(FacetDedupPayload(kind=FacetKind.SERIES))
 
     assert result.result is not None and result.result.pending == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_only_key_merges_same_key_but_never_calls_llm_and_keeps_other_pending(repo: Repository) -> None:
+    """批量刮削后的自动查重 (auto_only_key): 只合并比对键相同的; 不调大模型, 高把握的组也不自动合并; 既有待审行不被冲掉."""
+    await _studios(
+        repo,
+        {"SWITCH（SWITCH）": 1, "SWITCH(SWITCH)": 3, "エスワン": 4, "S1 NO.1 STYLE": 9, "Moodyz": 5, "Moodyz Diva": 2},
+    )
+    # 先手动跑一次 (带大模型): 大模型的高把握组自动合并、规则候选进待审.
+    grouper = FakeGrouper([[_group(["エスワン", "S1 NO.1 STYLE"], canonical="エスワン", confidence=0.99)]])
+    await FacetDedupHandler(repo, _hot(FacetDedupConfig(llm_auto_merge_kinds=[])), grouper=grouper).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO)
+    )
+    before = {
+        tuple(sorted(r.names)) for r in (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[0]
+    }
+    assert ("S1 NO.1 STYLE", "エスワン") in before
+
+    from amane.db.models import Studio
+
+    async with repo._write_session() as session:
+        for i, name in enumerate(["Alpha（X）", "Alpha(X)", "Alpha(X)"]):
+            if i < 2:
+                session.add(Studio(name=name))
+            session.add(Metadata(number=f"ALPHA-{i}", studio=name))
+        await session.commit()
+    auto = FakeGrouper([[_group(["Moodyz", "Moodyz Diva"], confidence=0.99)]])
+    result = await FacetDedupHandler(repo, _hot(), grouper=auto).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO, auto_only_key=True)
+    )
+
+    assert auto.calls == []  # 不调大模型
+    assert result.result is not None and result.result.auto_merged == 1  # 只有同键的并了
+    assert await _entity_names(repo) == [
+        "Alpha(X)",
+        "Moodyz",
+        "Moodyz Diva",
+        "S1 NO.1 STYLE",
+        "SWITCH(SWITCH)",
+        "エスワン",
+    ]
+    pending = {
+        tuple(sorted(r.names)) for r in (await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING]))[0]
+    }
+    assert before <= pending  # 手动那次的待审行还在
+    assert ("Moodyz", "Moodyz Diva") in pending  # 规则候选进待审
+
+
+@pytest.mark.asyncio
+async def test_auto_only_key_keeps_glyph_variant_director_names_pending(repo: Repository) -> None:
+    """自动查重: 比对键带繁简转换, 葉山/叶山 这类字形不同的导演名交人工, 只差全半角的照常自动合并."""
+    await _directors(repo, {"葉山": 3, "叶山": 1, "K.C.武田": 4, "KC武田": 1})
+
+    result = await FacetDedupHandler(repo, _hot()).handle(
+        FacetDedupPayload(kind=FacetKind.DIRECTOR, auto_only_key=True)
+    )
+
+    assert result.result is not None and result.result.auto_merged == 1
+    pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [sorted(r.names) for r in pending] == [["叶山", "葉山"]]
+    assert "字形" in (pending[0].reason or "")

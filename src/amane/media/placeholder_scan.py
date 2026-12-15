@@ -16,6 +16,7 @@ from .placeholders import (
     REASON_UNCALIBRATED,
     SizePolicy,
     extrafanart_kind,
+    is_no_image_name,
     is_placeholder_sha256,
     size_calibrated,
 )
@@ -86,7 +87,9 @@ def evaluate_rows(
         report.scanned += 1
         rows_seen.append(row)
         used = usages.get(row.url, [])
-        if is_placeholder_sha256(row.content_hash, confirmed_placeholder):
+        if is_placeholder_sha256(row.content_hash, confirmed_placeholder) or is_no_image_name(
+            row.url
+        ):  # (fork) 「无图」名字的网址也打占位标记
             kind = used[0].kind if used else None
             report.placeholders.append(ScanHit(row.url, "known_placeholder", kind, row.size, row.content_hash, used))
             flagged.add(row.url)

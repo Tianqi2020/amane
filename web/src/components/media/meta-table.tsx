@@ -45,6 +45,7 @@ import { ListToolbar } from "@/components/common/list-toolbar";
 import { SortableTh } from "@/components/common/sortable-th";
 import { SelectionBar } from "@/components/common/selection-bar";
 import { BatchDiscardActions } from "@/components/metadata/batch-discard";
+import { RetranslatePlotButton } from "@/components/metadata/retranslate-plot-button";
 import { FavoriteStarButton } from "@/components/media/favorite-star";
 import { MergeNotice } from "@/components/media/merge-notice";
 import { useFavoritePending } from "@/hooks/use-favorite-pending";
@@ -670,6 +671,11 @@ export function MetaTable({
             >
               {t("actions.batchDelete")}
             </Button>
+            <RetranslatePlotButton
+              label={t("retranslate.selected")}
+              disabled={selected.size === 0}
+              resolveIds={() => selectedIds}
+            />
             <BatchDiscardActions items={selectedItems} onSubmitted={clear} />
           </SelectionBar>
         }

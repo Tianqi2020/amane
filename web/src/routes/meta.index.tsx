@@ -52,6 +52,7 @@ import {
   FacetFilterControls,
   type FilePhaseFilters,
   type PerformerFlagFilters,
+  type PlotTranslationState,
   type HasFilesFilter,
 } from "@/components/media/facet-filter-controls";
 import {
@@ -60,6 +61,8 @@ import {
 } from "@/components/media/completeness-filter";
 import { MetaTable } from "@/components/media/meta-table";
 import { BatchDiscardActions } from "@/components/metadata/batch-discard";
+import { listMetadata } from "@/client/sdk.gen";
+import { RetranslatePlotButton } from "@/components/metadata/retranslate-plot-button";
 import { PosterGrid } from "@/components/media/poster-grid";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
@@ -85,6 +88,7 @@ import { metaListDefaults } from "@/lib/nav-defaults";
 import { useUIStore } from "@/stores/ui";
 import classes from "./meta.module.css";
 
+const FILTERED_IDS_LIMIT = 5000;
 const CHUNK = 30;
 
 const SEMANTIC_KIND_OPTIONS = ["all", ...EMBEDDING_KINDS] as const;
@@ -154,6 +158,7 @@ function MetaIndexPage() {
     category: search.performer_category ?? null,
   };
   const performerFlagActive = performerFlag.level !== null || performerFlag.category !== null;
+  const plotTranslation = search.plot_translation ?? null;
   const completenessActive =
     completenessMode === "required" ||
     (completenessMode === "items" && completeness.items.length > 0);
@@ -177,6 +182,7 @@ function MetaIndexPage() {
       phaseActive ||
       completenessActive ||
       performerFlagActive ||
+      plotTranslation !== null ||
       libraryIds.length > 0 ||
       search.match_any != null,
   );
@@ -210,6 +216,7 @@ function MetaIndexPage() {
     missing_unscraped: completenessActive && completeness.unscrapedOnly ? true : undefined,
     performer_flag: performerFlag.level ?? undefined,
     performer_category: performerFlag.category ? [performerFlag.category] : undefined,
+    plot_translation: plotTranslation ?? undefined,
     ...filters,
     match_any: search.match_any,
     ...(search.saved_query_id != null ? { saved_query_id: search.saved_query_id } : {}),
@@ -442,6 +449,28 @@ function MetaIndexPage() {
     });
   }
 
+  /** 当前筛选范围内的全部影片 id (分页取回, 供「补译当前筛选」用). */
+  async function listFilteredIds(): Promise<number[]> {
+    const ids: number[] = [];
+    for (let offset = 0; offset < FILTERED_IDS_LIMIT; offset += 200) {
+      const page = await listMetadata({
+        query: { ...listQueryParams, limit: 200, offset },
+        throwOnError: true,
+      });
+      ids.push(...page.data.items.map((item) => item.id));
+      if (ids.length >= page.data.total || page.data.items.length === 0) break;
+    }
+    if (ids.length < total)
+      throw new Error(t("retranslate.tooMany", { limit: FILTERED_IDS_LIMIT }));
+    return ids;
+  }
+
+  function setPlotTranslationFilter(value: PlotTranslationState | null) {
+    void navigate({
+      search: (prev) => ({ ...prev, plot_translation: value ?? undefined, page: 1 }),
+    });
+  }
+
   function setCompletenessFilter(value: CompletenessFilter) {
     setItemsModePending(value.mode === "items");
     void navigate({
@@ -476,6 +505,7 @@ function MetaIndexPage() {
     phaseActive ||
     completenessActive ||
     performerFlagActive ||
+    plotTranslation !== null ||
     libraryIds.length > 0 ||
     search.saved_query_id != null ||
     search.kind != null ||
@@ -690,6 +720,8 @@ function MetaIndexPage() {
           onCompletenessChange={setCompletenessFilter}
           performerFlag={performerFlag}
           onPerformerFlagChange={setPerformerFlagFilter}
+          plotTranslation={plotTranslation}
+          onPlotTranslationChange={setPlotTranslationFilter}
         />
       }
     >
@@ -839,6 +871,13 @@ function MetaIndexPage() {
               onRemove={() => setPerformerFlagFilter({ level: null, category: null })}
             />
           )}
+          {plotTranslation !== null && (
+            <BrowseFilterChip
+              color="cyan"
+              label={`${t("search.plotTranslation")}: ${t(`search.plotTranslations.${plotTranslation}`)}`}
+              onRemove={() => setPlotTranslationFilter(null)}
+            />
+          )}
           {completenessActive && (
             <BrowseFilterChip
               color="yellow"
@@ -851,6 +890,15 @@ function MetaIndexPage() {
             />
           )}
         </BrowseFilterSummary>
+      )}
+
+      {plotTranslation === "untranslated" && total > 0 && !semanticActive && (
+        <Group>
+          <RetranslatePlotButton
+            label={t("retranslate.filtered", { count: total })}
+            resolveIds={listFilteredIds}
+          />
+        </Group>
       )}
 
       {semanticNotice != null ? (
@@ -889,6 +937,11 @@ function MetaIndexPage() {
               >
                 {t("batchDiscard.clearSelection")}
               </Button>
+              <RetranslatePlotButton
+                label={t("retranslate.selected")}
+                disabled={gridSelection.selected.size === 0}
+                resolveIds={() => [...gridSelection.selected]}
+              />
               <BatchDiscardActions items={gridSelectedItems} onSubmitted={gridSelection.clear} />
             </SelectionBar>
           )}

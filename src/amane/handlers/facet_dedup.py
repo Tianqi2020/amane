@@ -8,6 +8,7 @@
 打码写法 (来源站把敏感字打成 ●○ 等, 见 ``aggregate/unmask.py``) 与库里完整写法通配一致的 (等长、没打码的字逐字相同):
 词表能把打码唯一还原成库里那个唯一的完整写法时自动合并, 标准名取完整写法; 能对上几个完整写法、词表还原的不是它、或词表定不了但打码夹在字中间的进审核;
 打码在开头结尾或挨着空白的 (多是「24人の○○」这类占位) 与只有 × * 的 (多是分隔符) 不提. 演员不做这一步; 关闭 ``unmask.enabled`` 时也不做.
+自动查重 (批量刮削之后排的, ``auto_only_key``) 只自动合并比对键相同的: 不调大模型, 打码还原与规则候选一律进审核, 待审只追加不替换.
 演员另有一步: 逐个到 sougouwiki 核对艺名 (``facet_dedup.actor_name_check``), 改成最新艺名并处理重复的演员, 规则见 ``actor_stage_name.py``.
 """
 
@@ -31,6 +32,7 @@ from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft
+from ..db.repos.director_align import write_key
 from ..db.repository import Repository
 from ..enums import Language, SiteName
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
@@ -214,8 +216,11 @@ def mask_candidates(
 class _Run:
     """一次查重的累计: 结果计数、待审草稿与要同步 NFO 的改名."""
 
-    def __init__(self, kind: FacetKind) -> None:
+    def __init__(self, kind: FacetKind, *, auto_only_key: bool = False) -> None:
         self.kind = kind
+        self.auto_only_key = (
+            auto_only_key  # (fork) 批量刮削后的自动查重: 只自动合并比对键相同的, 其余一律进待审, 不调大模型
+        )
         self.result = FacetDedupResult(kind=kind)
         self.pending: list[tuple[FacetGroupDraft, dict[str, int]]] = []
         self.variants: dict[frozenset[str], list[VariantEvidence]] = {}
@@ -250,16 +255,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         self._stage_names = StageNameUpdater(repo, hot)
 
     async def handle(self, payload: FacetDedupPayload) -> TaskResult[FacetDedupResult]:
-        run = _Run(payload.kind)
+        run = _Run(payload.kind, auto_only_key=payload.auto_only_key)
         declined = await self._repo.list_facet_dedup_declined(payload.kind)
         entities = await self._repo.list_facet_dedup_entities(payload.kind)
         await self.report_progress(0, 3, "按比对键合并")
         await self._merge_same_key(run, entities, declined)
         if payload.kind == FacetKind.ACTOR:
             # 艺名核对耗时长且随时可能被取消: 第一步的待审结果先落库.
-            await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
+            await self._save_pending(run)
             run.result.pending = len(run.pending)
-            await self._check_names(run)
+            if payload.name_check:  # (fork)
+                await self._check_names(run)
             await self._add_variant_drafts(run)
         else:
             await self.report_progress(1, 3, "查找相近的写法")
@@ -271,10 +277,18 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 held = {name for draft, _counts in run.pending for name in draft.names}
                 remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
             await self._merge_similar(run, remaining, declined)
-            await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
+            await self._save_pending(run)
             run.result.pending = len(run.pending)
         await self.report_progress(3, 3, "完成")
         return TaskResult(success=True, result=run.result)
+
+    async def _save_pending(self, run: _Run) -> None:
+        """待审结果落库. 自动查重 (``auto_only_key``) 只追加, 不整体替换: 手动查重里大模型分出的待审组不能被没调大模型的这次冲掉."""
+        if not run.auto_only_key:
+            await self._repo.replace_pending_facet_dedup(run.kind, run.pending)
+            return
+        for draft, _counts in run.pending:
+            await self._repo.add_pending_facet_dedup(draft)
 
     async def _readings(self, kind: FacetKind, entities: Sequence[FacetDedupEntity]) -> Mapping[str, Sequence[Reading]]:
         """含汉字的名字的外部读音 (只有人名分类有); 来源缺失或查不到返回空表. 导演先查导演表, 演员先查演员表."""
@@ -308,7 +322,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         for group in await self._variant_groups(run, entities, declined):
             if not any(group <= set(draft.names) for draft, _counts in run.pending):
                 run.pending.append(self._variant_draft(run, group, by_name))
-        await self._repo.replace_pending_facet_dedup(run.kind, run.pending)
+        await self._save_pending(run)
         run.result.pending = len(run.pending)
 
     def _variant_draft(
@@ -443,9 +457,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             )
             # 纯拉丁字母的演员名 (AIKA / Aika) 写法差异可能是不同的人, 不自动合并.
             latin_actors = run.kind == FacetKind.ACTOR and not any(has_han_or_kana(name) for name in names)
-            if latin_actors or not self._config.auto_merge or self._overlaps_declined(names, declined):
+            # (fork) 自动查重: 人名的比对键带繁简转换 (葉山/叶山、乾/幹 在日文里可能是不同的人), 字形不同的交人工.
+            glyph_variant = (
+                run.auto_only_key
+                and run.kind in (FacetKind.DIRECTOR, FacetKind.ACTOR)
+                and len({write_key(name) for name in names}) > 1
+            )
+            if latin_actors or glyph_variant or not self._config.auto_merge or self._overlaps_declined(names, declined):
                 if latin_actors:
                     draft.reason = "名字只含拉丁字母, 可能是不同的人, 需要人工确认"
+                elif glyph_variant:
+                    draft.reason = "写法含繁简或异体字形差异, 可能是不同的人, 需要人工确认"
                 run.pending.append((draft, {e.name: e.count for e in group}))
                 continue
             await self._auto_merge(run, draft, canonical)
@@ -511,7 +533,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 reason=match.reason,
                 source=FacetDedupSource.UNMASK,
             )
-            if match.auto and self._config.auto_merge and not self._overlaps_declined(names, declined):
+            if (
+                match.auto
+                and self._config.auto_merge
+                and not run.auto_only_key
+                and not self._overlaps_declined(names, declined)
+            ):
                 await self._auto_merge(run, draft, canonical)
             else:
                 run.pending.append((draft, {e.name: e.count for e in members}))
@@ -530,8 +557,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         )
         evaluated: set[frozenset[str]] = set()
         consumed: set[str] = set()
-        if self._grouper is None:
-            run.result.llm_unconfigured = True
+        if self._grouper is None or run.auto_only_key:
+            run.result.llm_unconfigured = self._grouper is None
         else:
             ordered = sorted(entities, key=lambda e: (e.match_key, e.id))
             for start in range(0, len(ordered), _BATCH):

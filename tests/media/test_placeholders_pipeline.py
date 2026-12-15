@@ -328,12 +328,13 @@ async def test_default_policy_real_sizes_tiny_cover_and_poster_on_dmm_rejected(
     )
     assert await resource_store.get_by_url(E2E_COVER) is None
     assert await resource_store.get_by_url(E2E_POSTER) is None
-    assert set(resource_store.ledger.snapshot()["suspects"]) == {E2E_COVER, E2E_POSTER}
+    # 小的 ps 海报按网址就认得出是预览缩略图: 照旧不采用, 但不进待审 (台账 Q212)
+    assert set(resource_store.ledger.snapshot()["suspects"]) == {E2E_COVER}
 
 
 @pytest.mark.asyncio
 async def test_demoted_fallback_poster_judged_by_size_on_dmm(resource_store: ResourceStore, tmp_path: Path) -> None:
-    """降级站海报 (main 合入的新入口) 同样带判据: DMM 上 2 KB 的海报不采用、进待审清单."""
+    """降级站海报 (main 合入的新入口) 同样带判据: DMM 上 2 KB 的海报不采用 (ps 预览图不进待审清单)."""
     cfg = HotSettings(
         scraping=ScrapingConfig(
             download_resources=[DownloadableResource.thumb, DownloadableResource.poster], crop_poster=False
@@ -352,5 +353,5 @@ async def test_demoted_fallback_poster_judged_by_size_on_dmm(resource_store: Res
         fallback_poster_urls=[E2E_POSTER],
     )
     assert await resource_store.get_by_url(E2E_POSTER) is None
-    assert E2E_POSTER in resource_store.ledger.snapshot()["suspects"]
+    assert E2E_POSTER not in resource_store.ledger.snapshot()["suspects"]  # ps 预览缩略图不进待审 (台账 Q212)
     assert out.poster_urls == [E2E_POSTER]  # 没采用时原样给地址, 与其它没物化成的路径一致
