@@ -1,4 +1,4 @@
-import { Badge, Box, Button, Group, SegmentedControl, Stack, Table, Text } from "@mantine/core";
+import { Badge, Button, Group, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -19,7 +19,8 @@ import type {
   SeriesFolderReviewItem,
   SeriesFolderReviewStatus,
 } from "@/client/types.gen";
-import { ListPagination } from "@/components/common/list-pagination";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { MergeDialog } from "@/components/metadata/merge-dialog";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
@@ -135,25 +136,27 @@ export function SeriesFolderReviews() {
   }
 
   return (
-    <Stack gap="md">
-      <SegmentedControl
-        w="fit-content"
-        value={status}
-        onChange={(v) => {
-          const next = STATUSES.find((s) => s === v);
-          if (next == null) return;
-          setStatus(next);
-          setPage(1);
-        }}
-        data={STATUSES.map((s) => ({ value: s, label: t(STATUS_I18N_KEY[s]) }))}
-      />
-      {items.length === 0 && !isLoading ? (
-        <Text c="dimmed" ta="center" py="xl">
-          {t("series.empty")}
-        </Text>
-      ) : (
-        <Box style={{ overflowX: "auto" }}>
-          <Table verticalSpacing="sm" highlightOnHover miw={900}>
+    <>
+      <ReviewTabLayout
+        toggle={
+          <EnumToggle
+            options={STATUSES}
+            value={status}
+            getLabel={(s) => t(STATUS_I18N_KEY[s])}
+            onChange={(next) => {
+              setStatus(next);
+              setPage(1);
+            }}
+          />
+        }
+        empty={items.length === 0 && !isLoading}
+        emptyMessage={t("series.empty")}
+        page={page}
+        totalPages={totalPages}
+        onPageChange={setPage}
+      >
+        <Table.ScrollContainer minWidth={900} type="native">
+          <Table verticalSpacing="sm" highlightOnHover>
             <Table.Thead>
               <Table.Tr>
                 <Table.Th w={170}>{t("columns.number")}</Table.Th>
@@ -199,7 +202,7 @@ export function SeriesFolderReviews() {
                   </Table.Td>
                   <Table.Td>
                     {item.status === "pending" ? (
-                      <Group gap={4}>
+                      <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
                         <Button
                           size="compact-xs"
                           variant="light"
@@ -238,9 +241,8 @@ export function SeriesFolderReviews() {
               ))}
             </Table.Tbody>
           </Table>
-        </Box>
-      )}
-      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
+        </Table.ScrollContainer>
+      </ReviewTabLayout>
       {mergeTarget != null && (
         <MergeDialog
           metadata={mergeTarget.metadata}
@@ -254,7 +256,7 @@ export function SeriesFolderReviews() {
           }}
         />
       )}
-    </Stack>
+    </>
   );
 }
 

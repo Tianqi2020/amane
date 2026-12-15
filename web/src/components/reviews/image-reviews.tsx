@@ -12,10 +12,11 @@ import {
   resolveImageReviewMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { ImageCandidate, ImageReviewItem, ImageReviewKind } from "@/client/types.gen";
-import { ListPagination } from "@/components/common/list-pagination";
+import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { proxyImageUrl } from "@/lib/utils";
+import { toneColor } from "@/lib/ui-colors";
 
 const PAGE_SIZE = 20;
 
@@ -66,11 +67,11 @@ function Candidate({
         <Image src={proxyImageUrl(candidate.url)} h={150} fit="contain" alt={candidate.site} />
       )}
       <Group gap={4}>
-        <Badge size="sm" variant="light" tt="none">
+        <Badge size="sm" variant="light">
           {t(`images.role.${candidate.role}`, { defaultValue: candidate.role })}
         </Badge>
         {candidate.site !== "" && (
-          <Badge size="sm" variant="outline" tt="none">
+          <Badge size="sm" variant="outline">
             {candidate.site}
           </Badge>
         )}
@@ -118,7 +119,7 @@ function ReviewCard({
             >
               {item.number}
             </Link>
-            <Badge size="sm" color="orange" variant="light" tt="none">
+            <Badge size="sm" color={toneColor("warning")} variant="light">
               {t(KIND_I18N_KEY[item.kind])}
             </Badge>
           </Group>
@@ -136,6 +137,7 @@ function ReviewCard({
             <Button
               size="compact-xs"
               variant="default"
+              style={{ flexShrink: 0 }}
               disabled={busy}
               onClick={() => onResolve(item.id, "keep_local")}
             >
@@ -145,6 +147,7 @@ function ReviewCard({
             <Button
               size="compact-xs"
               variant="default"
+              style={{ flexShrink: 0 }}
               disabled={busy}
               onClick={() => onResolve(item.id, "keep")}
             >
@@ -152,7 +155,7 @@ function ReviewCard({
             </Button>
           )
         ) : (
-          <Badge color="teal" variant="light">
+          <Badge color={toneColor("success")} variant="light" style={{ flexShrink: 0 }}>
             {item.resolution != null ? t(`images.resolution.${item.resolution}`) : t("resolved")}
           </Badge>
         )}
@@ -203,29 +206,26 @@ export function ImageReviews({ film }: { film?: number }) {
   const items = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   return (
-    <Stack gap="md">
-      <Text size="sm" c="dimmed">
-        {t("images.hint")}
-      </Text>
-      {items.length === 0 && !isLoading ? (
-        <Text c="dimmed" ta="center" py="xl">
-          {t("images.empty")}
-        </Text>
-      ) : (
-        <Stack gap="sm">
-          {items.map((item) => (
-            <ReviewCard
-              key={item.id}
-              item={item}
-              busy={resolve.isPending}
-              onResolve={(id, action, url) =>
-                resolve.mutate({ path: { review_id: id }, body: { action, url: url ?? null } })
-              }
-            />
-          ))}
-        </Stack>
-      )}
-      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
-    </Stack>
+    <ReviewTabLayout
+      description={t("images.hint")}
+      empty={items.length === 0 && !isLoading}
+      emptyMessage={t("images.empty")}
+      page={page}
+      totalPages={totalPages}
+      onPageChange={setPage}
+    >
+      <Stack gap="sm">
+        {items.map((item) => (
+          <ReviewCard
+            key={item.id}
+            item={item}
+            busy={resolve.isPending}
+            onResolve={(id, action, url) =>
+              resolve.mutate({ path: { review_id: id }, body: { action, url: url ?? null } })
+            }
+          />
+        ))}
+      </Stack>
+    </ReviewTabLayout>
   );
 }

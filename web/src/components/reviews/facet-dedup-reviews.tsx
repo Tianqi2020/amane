@@ -5,7 +5,6 @@ import {
   Checkbox,
   Group,
   Radio,
-  SegmentedControl,
   Stack,
   Table,
   Text,
@@ -33,7 +32,8 @@ import type {
   FacetKind,
 } from "@/client/types.gen";
 import { FacetNameSources, SourceCounts } from "@/components/reviews/facet-name-sources";
-import { ListPagination } from "@/components/common/list-pagination";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm, confirmWithCheckbox } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -265,60 +265,59 @@ export function FacetDedupReviews() {
   }
 
   return (
-    <Stack gap="md">
-      <SegmentedControl
-        w="fit-content"
-        value={view}
-        onChange={(v) => {
-          const next = VIEWS.find((s) => s === v);
-          if (next == null) return;
-          setView(next);
-          setPage(1);
-        }}
-        data={VIEWS.map((v) => ({ value: v, label: t(`facetDedup.view.${v}`) }))}
-      />
-      {items.length === 0 && !isLoading ? (
-        <Text c="dimmed" ta="center" py="xl">
-          {t(view === "pending" ? "facetDedup.emptyPending" : "facetDedup.emptyHistory")}
-        </Text>
-      ) : (
-        <Box style={{ overflowX: "auto" }}>
-          <Table verticalSpacing="sm" highlightOnHover miw={900}>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th w={90}>{t("facetDedup.columns.kind")}</Table.Th>
-                <Table.Th>
-                  {t(view === "pending" ? "facetDedup.columns.names" : "facetDedup.columns.result")}
-                </Table.Th>
-                <Table.Th w={240}>{t("facetDedup.columns.verdict")}</Table.Th>
-                <Table.Th w={220}>{t("columns.actions")}</Table.Th>
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {items.map((item) =>
-                item.status === "pending" ? (
-                  <PendingRow
-                    key={item.id}
-                    item={item}
-                    busy={busy}
-                    onMerge={(canonical, names, all) => void doMerge(item, canonical, names, all)}
-                    onReject={() => reject.mutate({ path: { review_id: item.id } })}
-                  />
-                ) : (
-                  <HistoryRow
-                    key={item.id}
-                    item={item}
-                    busy={busy}
-                    onUndo={() => void doUndo(item)}
-                  />
-                ),
-              )}
-            </Table.Tbody>
-          </Table>
-        </Box>
-      )}
-      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
-    </Stack>
+    <ReviewTabLayout
+      toggle={
+        <EnumToggle
+          options={VIEWS}
+          value={view}
+          getLabel={(v) => t(`facetDedup.view.${v}`)}
+          onChange={(next) => {
+            setView(next);
+            setPage(1);
+          }}
+        />
+      }
+      empty={items.length === 0 && !isLoading}
+      emptyMessage={t(view === "pending" ? "facetDedup.emptyPending" : "facetDedup.emptyHistory")}
+      page={page}
+      totalPages={totalPages}
+      onPageChange={setPage}
+    >
+      <Table.ScrollContainer minWidth={900} type="native">
+        <Table verticalSpacing="sm" highlightOnHover>
+          <Table.Thead>
+            <Table.Tr>
+              <Table.Th w={90}>{t("facetDedup.columns.kind")}</Table.Th>
+              <Table.Th>
+                {t(view === "pending" ? "facetDedup.columns.names" : "facetDedup.columns.result")}
+              </Table.Th>
+              <Table.Th w={240}>{t("facetDedup.columns.verdict")}</Table.Th>
+              <Table.Th w={220}>{t("columns.actions")}</Table.Th>
+            </Table.Tr>
+          </Table.Thead>
+          <Table.Tbody>
+            {items.map((item) =>
+              item.status === "pending" ? (
+                <PendingRow
+                  key={item.id}
+                  item={item}
+                  busy={busy}
+                  onMerge={(canonical, names, all) => void doMerge(item, canonical, names, all)}
+                  onReject={() => reject.mutate({ path: { review_id: item.id } })}
+                />
+              ) : (
+                <HistoryRow
+                  key={item.id}
+                  item={item}
+                  busy={busy}
+                  onUndo={() => void doUndo(item)}
+                />
+              ),
+            )}
+          </Table.Tbody>
+        </Table>
+      </Table.ScrollContainer>
+    </ReviewTabLayout>
   );
 }
 
@@ -332,7 +331,6 @@ function Verdict({ item }: { item: FacetDedupReviewItem }) {
           color="red"
           variant="filled"
           w="fit-content"
-          tt="none"
           title={t("facetDedup.unverified.hint", { site: item.unverified_site })}
           style={{ height: "auto", whiteSpace: "normal", padding: "2px 8px" }}
         >
@@ -496,7 +494,7 @@ function PendingRow({
         <Verdict item={item} />
       </Table.Td>
       <Table.Td>
-        <Group gap={4}>
+        <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
           <Button
             size="compact-xs"
             variant="light"

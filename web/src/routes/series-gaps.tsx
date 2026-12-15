@@ -2,6 +2,7 @@ import {
   Alert,
   Anchor,
   Button,
+  Center,
   Group,
   Loader,
   Stack,
@@ -22,11 +23,15 @@ import {
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SeriesCatalogItem, SeriesCatalogSeries } from "@/client/types.gen";
+import { EmptyState } from "@/components/common/empty-state";
+import { PageHeader } from "@/components/common/page-header";
+import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { SeriesAlertsTab } from "@/components/series/series-alerts-tab";
 import { SeriesCounts } from "@/components/series/series-counts";
 import { invalidateSeriesQueries } from "@/components/series/series-queries";
 import { SeriesSubscriptionsTab } from "@/components/series/series-subscriptions-tab";
 import { extractErrorMessage } from "@/lib/api-error";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const seriesGapsSearchSchema = z.object({
   tab: z.enum(["overview", "subscriptions", "new"]).optional(),
@@ -57,12 +62,7 @@ function SeriesGapsPage() {
   const navigate = Route.useNavigate();
   return (
     <Stack gap="md">
-      <Stack gap={2}>
-        <Title order={2}>{t("title")}</Title>
-        <Text size="sm" c="dimmed">
-          {t("description")}
-        </Text>
-      </Stack>
+      <PageHeader title={t("title")} description={t("description")} />
       <Tabs
         value={tab}
         onChange={(value) =>
@@ -71,11 +71,11 @@ function SeriesGapsPage() {
           })
         }
       >
-        <Tabs.List>
+        <ScrollTabsList>
           <Tabs.Tab value="overview">{t("tabs.overview")}</Tabs.Tab>
           <Tabs.Tab value="subscriptions">{t("tabs.subscriptions")}</Tabs.Tab>
           <Tabs.Tab value="new">{t("tabs.new")}</Tabs.Tab>
-        </Tabs.List>
+        </ScrollTabsList>
         <Tabs.Panel value="overview" pt="md">
           <OverviewTab />
         </Tabs.Panel>
@@ -100,18 +100,19 @@ function OverviewTab() {
   const onError = (err: unknown) =>
     notifications.show({
       message: extractErrorMessage(err, t("common:toast.operationFailed")),
-      color: "red",
+      color: notificationColor("error"),
     });
   const refreshAll = useMutation({
     ...submitTaskMutation(),
-    onSuccess: () => notifications.show({ message: t("refreshQueued"), color: "blue" }),
+    onSuccess: () =>
+      notifications.show({ message: t("refreshQueued"), color: notificationColor("submitted") }),
     onError,
   });
   const markSeen = useMutation({
     ...markSeriesWorksSeenMutation(),
     onSuccess: () => {
       invalidateSeriesQueries(queryClient);
-      notifications.show({ message: t("markSeenDone"), color: "teal" });
+      notifications.show({ message: t("markSeenDone"), color: notificationColor("success") });
     },
     onError,
   });
@@ -132,6 +133,7 @@ function OverviewTab() {
     <Stack gap="md">
       <Group justify="flex-end">
         <Button
+          size="sm"
           leftSection={<IconRefresh size={16} />}
           loading={refreshAll.isPending}
           onClick={() => refreshAll.mutate({ body: { type: "series_refresh" } })}
@@ -140,21 +142,21 @@ function OverviewTab() {
         </Button>
       </Group>
 
-      {isLoading && <Loader size="sm" />}
-      {!isLoading && items.length === 0 && (
-        <Text size="sm" c="dimmed">
-          {t("empty")}
-        </Text>
+      {isLoading && (
+        <Center py="md">
+          <Loader size="sm" />
+        </Center>
       )}
+      {!isLoading && items.length === 0 && <EmptyState message={t("empty")} />}
       {items.length > 0 && (
-        <Table.ScrollContainer minWidth={640}>
+        <Table.ScrollContainer minWidth={640} type="native">
           <Table highlightOnHover verticalSpacing="xs">
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>{t("colSeries")}</Table.Th>
-                <Table.Th>{t("colError")}</Table.Th>
-                <Table.Th>{t("colRefreshed")}</Table.Th>
-                <Table.Th>{t("colActions")}</Table.Th>
+                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colSeries")}</Table.Th>
+                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colError")}</Table.Th>
+                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colRefreshed")}</Table.Th>
+                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colActions")}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -183,7 +185,7 @@ function OverviewTab() {
                       <Button
                         size="compact-xs"
                         variant="light"
-                        color="orange"
+                        color={toneColor("warning")}
                         leftSection={<IconCheck size={12} />}
                         loading={markSeen.isPending}
                         onClick={() => markSeen.mutate({ body: { catalog_ids: [item.id] } })}
@@ -202,7 +204,7 @@ function OverviewTab() {
       {unresolved.length > 0 && (
         <Stack gap="xs">
           <Title order={3}>{t("unresolvedTitle")}</Title>
-          <Alert variant="light" color="gray">
+          <Alert variant="light" color={toneColor("neutral")}>
             {t("unresolvedHint")}
           </Alert>
           <Table verticalSpacing="xs">

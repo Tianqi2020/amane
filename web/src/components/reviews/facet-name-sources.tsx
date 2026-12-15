@@ -23,7 +23,6 @@ export function SourceBadge({
       size="xs"
       variant={inferred ? "outline" : "light"}
       color={site === LEGACY_NFO || site === MANUAL ? "gray" : "blue"}
-      tt="none"
     >
       {site === LEGACY_NFO
         ? t("facetDedup.sources.legacyNfo")
