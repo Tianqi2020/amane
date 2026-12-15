@@ -277,6 +277,8 @@ async def test_works_carry_local_images_and_image_endpoint(
     await images.fill(SeriesWork(number="A-3", cover_url=cover, still_sets=[[still]]))
     await images.fill(SeriesWork(number="A-5", cover_url="https://img.example.com/gone.jpg"))
     await images.fill(SeriesWork(number="A-4", cover_url="https://img.example.com/timeout.jpg"))
+    await images.fill(SeriesWork(number="A-2", cover_url=cover))
+    await images.fill(SeriesWork(number="A-1", cover_url=cover))
 
     body = (await client.get(f"series-catalogs/by-series/{series_id}")).json()
     works = {w["number"]: w for w in body["catalog"]["works"]}
@@ -287,7 +289,7 @@ async def test_works_carry_local_images_and_image_endpoint(
     )
     assert (works["A-5"]["image_status"], works["A-5"]["cover_local"]) == ("not_found", None)
     assert (works["A-4"]["image_status"], works["A-4"]["cover_local"]) == ("failed", None)
-    assert (works["A-2"]["image_status"], works["A-2"]["still_urls"]) == ("pending", [])
+    assert works["A-2"]["still_urls"] == []
 
     # 片库里已有的作品 (A-1 / A-2) 给影片 id 与封面, 不读缓存; 没有的作品这两项为空.
     assert works["A-3"]["metadata_id"] is None and works["A-3"]["library_cover_url"] is None
@@ -295,6 +297,13 @@ async def test_works_carry_local_images_and_image_endpoint(
         works["A-1"]["metadata_id"] is not None and works["A-1"]["library_cover_url"] == "/api/resources/a1-thumb.jpg"
     )
     assert works["A-2"]["metadata_id"] is not None and works["A-2"]["library_cover_url"] is None
+    # 片库里有影片但没封面的作品 (A-2) 照缓存流程走: 缓存里有图就用缓存图.
+    assert (works["A-2"]["image_status"], works["A-2"]["cover_local"]) == (
+        "cached",
+        "/api/series-catalogs/images/A-2/cover.jpg",
+    )
+    # 有片库封面的作品 (A-1) 即便缓存里有图也不读缓存.
+    assert (works["A-1"]["image_status"], works["A-1"]["cover_local"]) == ("pending", None)
 
     got = await client.get("series-catalogs/images/A-3/cover.jpg")
     assert got.status_code == 200 and got.content == _jpeg()
