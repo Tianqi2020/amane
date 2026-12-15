@@ -72,7 +72,7 @@ export function SortableTh<T extends string>({
     >
       <UnstyledButton onClick={() => onSort(field)} style={{ display: "block", width: "100%" }}>
         <Group gap={4} wrap="nowrap" style={{ minWidth: 0 }}>
-          {/* 窄列 (如三围) 的标题会被截断, 悬浮显示完整名称. */}
+          {/* (fork) 窄列 (如三围) 的标题会被截断, 悬浮显示完整名称. */}
           <Tooltip label={label} openDelay={300}>
             <Text span size="sm" fw={active ? 700 : 500} truncate>
               {label}

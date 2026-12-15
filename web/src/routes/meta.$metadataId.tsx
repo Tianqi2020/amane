@@ -233,7 +233,7 @@ function TitleDetailPage() {
   const deleteMutation = useMutation({
     ...deleteMetadataMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.metadataDeleted"), color: "blue" });
+      notifications.show({ message: t("common:toast.metadataDeleted"), color: "teal" });
       void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
       void navigate({ to: "/meta" });
     },
@@ -271,7 +271,7 @@ function TitleDetailPage() {
   const updateMutation = useMutation({
     ...updateMetadataMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.metadataUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.metadataUpdated"), color: "teal" });
       setEditOpen(false);
       invalidateDetail();
       void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
@@ -375,7 +375,7 @@ function TitleDetailPage() {
       });
       notifications.show({
         message: created > 0 ? t("common:toast.userTagCreated") : t("common:toast.userTagAttached"),
-        color: "blue",
+        color: "teal",
       });
       invalidateDetail();
     } catch (err) {
@@ -392,7 +392,7 @@ function TitleDetailPage() {
       await applyTagsMutation.mutateAsync({
         body: { ids: [id], user_tag_ids: tagIds, action: "detach" },
       });
-      notifications.show({ message: t("common:toast.userTagDetached"), color: "blue" });
+      notifications.show({ message: t("common:toast.userTagDetached"), color: "teal" });
       invalidateDetail();
     } catch (err) {
       notifications.show({

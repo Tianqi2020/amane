@@ -100,7 +100,7 @@ export function DiscardButton({
   const task = useWatchedTask((error) => {
     refresh();
     if (error === null) {
-      notifications.show({ message: t("discard.done"), color: "blue" });
+      notifications.show({ message: t("discard.done"), color: "teal" });
     } else {
       notifications.show({
         title: t("discard.failed"),
@@ -222,7 +222,7 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
   const task = useWatchedTask((error) => {
     refresh();
     if (error === null) {
-      notifications.show({ message: t("discard.restored"), color: "blue" });
+      notifications.show({ message: t("discard.restored"), color: "teal" });
     } else {
       notifications.show({
         title: t("discard.restoreFailed"),
