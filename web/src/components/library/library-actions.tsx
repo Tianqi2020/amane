@@ -87,7 +87,7 @@ export function LibraryScanMenu({ library }: { library: LibraryResponse }) {
       pending = null;
     }
     if (pending === 0) {
-      notifications.show({ message: t("scan.pendingNone"), color: "gray" });
+      notifications.show({ message: t("scan.pendingNone"), color: notificationColor("info") });
       return;
     }
     const ok = await confirm({

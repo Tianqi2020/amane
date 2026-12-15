@@ -176,7 +176,9 @@
     "clearSelection": "取消全选",
     "pageOnly": "选了全部匹配项时只能对本页操作, 请先取消全选",
     "scrapeAllTitle": "批量刮削全部匹配项",
-    "scrapeAllDesc": "将提交刮削任务, 处理当前筛选下的全部 {{total}} 个文件 (不只是本页). 确定继续吗？"
+    "scrapeAllDesc": "将提交刮削任务, 处理当前筛选下的全部 {{total}} 个文件 (不只是本页). 确定继续吗？",
+    "scrapeAllDescAll": "未选状态筛选: 将提交当前媒体库全部 {{total}} 个文件的刮削任务, 包括已刮削的文件, 会重新刮削 (使用缓存). 确定继续吗？",
+    "scrapeAllStarted": "已提交（已在排队的不重复提交）"
   },
   "detail": {
     "confirmDeleteTitle": "删除媒体文件",

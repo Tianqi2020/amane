@@ -188,7 +188,9 @@
     "clearSelection": "Clear selection",
     "pageOnly": "Only available for this page; clear the all-selected state first",
     "scrapeAllTitle": "Scrape all matching files",
-    "scrapeAllDesc": "This submits a scrape for all {{total}} files under the current filter (not just this page). Continue?"
+    "scrapeAllDesc": "This submits a scrape for all {{total}} files under the current filter (not just this page). Continue?",
+    "scrapeAllDescAll": "No status filter is set: this submits a scrape for all {{total}} files in this library, including already scraped ones, which will be scraped again (cache is used). Continue?",
+    "scrapeAllStarted": "Submitted (files already queued are not submitted twice)"
   },
   "detail": {
     "confirmDeleteTitle": "Delete Media File",

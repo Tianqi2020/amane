@@ -239,8 +239,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             await _fetch_phase(second)
 
         queried = {*sites, *second}
-        if payload.only_changed and not _changed_sites(results, cache_hits, stale_fallback):  # (fork)
+        if (
+            payload.only_changed
+            and not _changed_sites(results, cache_hits, stale_fallback)
+            and not await self._has_unsettled_identity(actor)
+        ):  # (fork)
             # 核对模式: 每个取到的站内容都与库里快照相同, 请求不到的站沿用库里旧快照. 不写演员、不排翻译 / 推送等后继.
+            # 第一层的来源记录仍要写 (本次真请求的快照与失败尝试); 有身份未定的站时不提前返回, 走完整流程重新核对.
+            await self._record_sources(actor, observations, attempts)
             rec.info("actor scrape unchanged", unchanged_sites=sorted(cache_hits), failed_sites=failed_sites)
             return TaskResult(
                 success=True,
@@ -374,6 +380,18 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ),
             followups=self._followups(pushed_actor_id, saved.overview),
         )
+
+    async def _has_unsettled_identity(self, actor: Actor) -> bool:
+        """(fork) 库里还有身份没定的站: ``raw`` 里带 ``identity_unchecked`` 的快照, 或身份记录为 held / suspect / unchecked.
+
+        这类站的结果要靠完整流程重新核对, 月度核对 (``only_changed``) 不能因为「内容没变」就跳过.
+        """
+        for snapshot in (actor.raw or {}).values():
+            if isinstance(snapshot, dict) and snapshot.get("identity_unchecked") is True:
+                return True
+        unsettled = {SiteStatus.HELD, SiteStatus.SUSPECT, SiteStatus.UNCHECKED}
+        records = await self._repo.list_actor_identity_records(actor.id)
+        return any(row.status in unsettled for row in records)
 
     @staticmethod
     async def _record_sources(actor: Actor, observations: list[SiteObservation], attempts: list[FetchAttempt]) -> None:

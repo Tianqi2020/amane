@@ -121,6 +121,44 @@ async def test_nothing_changed_writes_nothing_and_queues_no_followups(repo: Repo
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_nothing_changed_still_records_first_layer_sources(
+    repo: Repository, hot: HotSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """全部没变提前结束时, 本次真请求的来源记录 (第一层) 仍要写."""
+    actor_id = await _actor(repo)
+    minnano, gfriends = _Crawler(_profile()), _Crawler(_avatar())
+    handler = _handler(repo, hot, minnano, gfriends)
+    await _first_scrape(handler, actor_id)
+    recorder = AsyncMock()
+    monkeypatch.setattr(ActorScrapeHandler, "_record_sources", recorder)
+
+    result = await handler.handle(_check(actor_id))
+
+    assert result.result is not None and result.result.unchanged is True
+    recorder.assert_awaited_once()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unsettled_identity_forces_full_flow_even_when_nothing_changed(
+    repo: Repository, hot: HotSettings
+) -> None:
+    """库里有 identity_unchecked 的站时, 内容没变也不提前结束 (要重新核对身份)."""
+    actor_id = await _actor(repo)
+    minnano, gfriends = _Crawler(_profile()), _Crawler(_avatar())
+    handler = _handler(repo, hot, minnano, gfriends)
+    await _first_scrape(handler, actor_id)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {**actor.raw, "minnano": {**actor.raw["minnano"], "identity_unchecked": True}}
+    await repo.save_actor(actor)
+
+    result = await handler.handle(_check(actor_id))
+
+    assert result.success and result.result is not None
+    assert result.result.unchanged is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_changed_site_only_updates_that_site(repo: Repository, hot: HotSettings) -> None:
     actor_id = await _actor(repo)
     minnano, gfriends = _Crawler(_profile()), _Crawler(_avatar())
