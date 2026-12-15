@@ -18,6 +18,7 @@ from amane.aggregate.actor_identity import (
     listed_apart,
     merge_actor_checked,
     page_entity_names,
+    prior_anchor_sites,
     resolve_site_results,
     vote_fields,
 )
@@ -490,36 +491,119 @@ class TestTsubomiMismatchedPage:
         assert resolution.status["javdb"] is SiteStatus.ACCEPTED
 
     @pytest.mark.parametrize(
-        ("recorded_by", "held"),
+        ("stored", "current_wikipedia", "prior", "held"),
         [
             pytest.param(
-                ("minnano", "javdb", "sougouwiki"), ["minnano", "javdb", "sougouwiki"], id="only-mismatched-pages"
+                {s: ActorMetadata(name="桃谷りり") for s in ("minnano", "javdb", "sougouwiki")},
+                None,
+                (),
+                ["minnano", "javdb", "sougouwiki"],
+                id="only-mismatched-pages",
             ),
-            pytest.param(("gfriends",), [], id="recorded-by-page-named-as-display"),
-            pytest.param((), [], id="manual-alias"),
+            pytest.param(
+                {"wikipedia": ActorMetadata(name="アンナ", aliases=["桃谷りり"])},
+                ActorMetadata(name="アンナ", aliases=["桃谷りり"]),
+                (),
+                [],
+                id="anchor-still-lists-alias",
+            ),
+            pytest.param(
+                {"wikipedia": ActorMetadata(name="アンナ", aliases=["桃谷りり"])},
+                ActorMetadata(name="アンナ"),
+                (),
+                ["minnano", "javdb", "sougouwiki"],
+                id="anchor-no-longer-lists-alias",
+            ),
+            pytest.param(
+                {"wikipedia": ActorMetadata(name="アンナ", aliases=["桃谷りり"])},
+                None,
+                ("wikipedia",),
+                [],
+                id="absent-recorder-trusted-by-prior-anchor",
+            ),
+            pytest.param(
+                {"wikipedia": ActorMetadata(name="アンナ", aliases=["桃谷りり"])},
+                None,
+                (),
+                ["minnano", "javdb", "sougouwiki"],
+                id="absent-recorder-without-prior-anchor",
+            ),
+            pytest.param({}, None, (), [], id="manual-alias"),
         ],
     )
     def test_alias_recorded_only_by_mismatched_pages_does_not_vouch(
-        self, recorded_by: tuple[str, ...], held: list[str]
+        self,
+        stored: dict[str, ActorMetadata],
+        current_wikipedia: ActorMetadata | None,
+        prior: tuple[str, ...],
+        held: list[str],
     ):
-        """Q181: 上次错配时几个站一起把 桃谷りり 并进了 アンナ 的别名; 只有这些站记录过的别名不能再替它们作证."""
-        results = {
+        """Q181: 上次错配时几个站一起把 桃谷りり 并进了 アンナ 的别名; 只有这些站记录过的别名不能再替它们作证.
+
+        记录站要本次仍列着这个别名才算锚; 本次不在场的记录站要在 ``prior_anchors`` 里才算.
+        """
+        results: dict[str, ActorMetadata | None] = {
             "minnano": ActorMetadata(name="桃谷りり", aliases=["アンナ"]),
             "javdb": ActorMetadata(name="桃谷りり"),
             "sougouwiki": ActorMetadata(name="桃谷りり"),
-            "gfriends": ActorMetadata(name="アンナ", aliases=["桃谷りり"] if "gfriends" in recorded_by else []),
+            "gfriends": ActorMetadata(name="アンナ"),
+            "wikipedia": current_wikipedia,
         }
-        stored = {site: results[site] for site in recorded_by}
-        known = known_name_origins(["桃谷りり"], {s: m for s, m in stored.items() if m is not None})
         resolution = resolve_site_results(
             results,
             LIBRARY,
             display_name="アンナ",
-            order=["minnano", "javdb", "sougouwiki", "gfriends"],
-            known_names=known,
+            order=["minnano", "javdb", "sougouwiki", "gfriends", "wikipedia"],
+            known_names=known_name_origins(["桃谷りり"], stored),
+            prior_anchors=prior,
         )
         assert resolution.held == held
         assert resolution.status["gfriends"] is SiteStatus.ACCEPTED
+
+    def test_one_mismatched_site_corrected_does_not_launder_the_others(self):
+        """审核发现: 上次三站都错配, 这次 javdb 换成了正确页面 (主名是展示名, 不再列旧别名): 其余两站仍不采用."""
+        stored = {s: ActorMetadata(name="桃谷りり", birthday="1995-07-29") for s in ("minnano", "javdb", "sougouwiki")}
+        results: dict[str, ActorMetadata | None] = {
+            "minnano": ActorMetadata(name="桃谷りり", birthday="1995-07-29"),
+            "javdb": ActorMetadata(name="アンナ"),
+            "sougouwiki": ActorMetadata(name="桃谷りり", birthday="1995-07-29"),
+        }
+        resolution = resolve_site_results(
+            results,
+            LIBRARY,
+            display_name="アンナ",
+            order=["minnano", "javdb", "sougouwiki"],
+            known_names=known_name_origins(["桃谷りり"], stored),
+        )
+        assert resolution.held == ["minnano", "sougouwiki"]
+        assert resolution.status["javdb"] is SiteStatus.ACCEPTED
+        merged = merge_actor_checked(
+            results, resolution, profile_sites=["minnano", "javdb", "sougouwiki"], image_sites=[]
+        )
+        assert merged.birthday is None
+
+    def test_anchor_in_same_group_does_not_vouch(self):
+        """avbase 与 wikipedia 同组: 同组锚定页列着的名字不算佐证."""
+        results: dict[str, ActorMetadata | None] = {
+            "avbase": ActorMetadata(name="桃谷りり"),
+            "wikipedia": ActorMetadata(name="アンナ", aliases=["桃谷りり"]),
+        }
+        resolution = resolve_site_results(results, LIBRARY, display_name="アンナ", order=["avbase", "wikipedia"])
+        assert resolution.held == ["avbase"]
+
+    def test_unvouched_majority_does_not_win_votes(self):
+        """两个没锚的站取值一致占多数, 锚定站是少数: 重算后取锚定站的值, 不报冲突."""
+        results: dict[str, ActorMetadata | None] = {
+            "minnano": ActorMetadata(name="桃谷りり", birthday="1995-07-29"),
+            "javdb": ActorMetadata(name="桃谷りり", birthday="1995-07-29"),
+            "gfriends": ActorMetadata(name="アンナ", birthday="1990-01-01"),
+        }
+        resolution = resolve_site_results(
+            results, LIBRARY, display_name="アンナ", order=["minnano", "javdb", "gfriends"]
+        )
+        vote = resolution.votes["birthday"]
+        assert not vote.conflict
+        assert vote.winner == "1990-01-01"
 
     def test_unanchored_pages_agreeing_on_someone_else_are_all_held(self):
         """Q181 アンナ: 三个站都给了 桃谷りり 的页面 (互相一致), 都没有作品证据: 互相不能佐证, 都不用; 叫库里名字的站照常采用."""
@@ -552,6 +636,21 @@ class TestTsubomiMismatchedPage:
         vote = resolution.votes["birthday"]
         assert not vote.conflict
         assert vote.winner == "1987-12-25"
+
+
+@pytest.mark.parametrize(
+    ("stored", "expect"),
+    [
+        pytest.param({"wikipedia": ActorMetadata(name="アンナ")}, {"wikipedia"}, id="named-as-display"),
+        pytest.param({"wikipedia": ActorMetadata(name="ＡＮＮＡ")}, set(), id="other-name"),
+        pytest.param(
+            {"wikipedia": ActorMetadata(name="アンナ", identity_unchecked=True)}, set(), id="not-accepted-last-time"
+        ),
+        pytest.param({"wikipedia": ActorMetadata(name=None)}, set(), id="no-name"),
+    ],
+)
+def test_prior_anchor_sites(stored: dict[str, ActorMetadata], expect: set[str]) -> None:
+    assert prior_anchor_sites(stored, "アンナ") == expect
 
 
 class TestPageEntityNames:

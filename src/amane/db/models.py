@@ -790,7 +790,7 @@ class ActorFieldReviewKind(StrEnum):
     SUSPECT = "suspect"
     """某个站点结果无作品佐证、与别的独立来源冲突、页面名字孤立, 刮削整条没用."""
     UNVERIFIED = "unverified"
-    """采用了某个站点结果, 但页面主名不是这个演员、身份只靠页面别名撑着, 没有作品证据, 未核实."""
+    """某个站点结果没有作品证据, 页面主名也没有佐证 (不是展示名、不是可信别名、别的独立来源的锚定页没列), 未采用, 待人工核实 (Q181)."""
 
 
 class ActorFieldReview(SQLModel, table=True):

@@ -292,12 +292,14 @@ async def test_actor_scrape_tries_lookup_aliases(repo: Repository, hot: HotSetti
 async def test_actor_scrape_folds_site_display_name_into_aliases(repo: Repository, hot: HotSettings) -> None:
     """已认定规范名时, 站点显示名与其它写法进别名行, 不改 name.
 
-    页面主名 筧純 不是展示名, 要有别的独立来源佐证 (这里是叫展示名、列着 筧純 的 gfriends 页), 否则整条不用 (Q181).
+    页面主名 筧純 不是展示名, 要有别的独立来源佐证 (这里是叫展示名、列着 筧純 的 wikipedia 页), 否则整条不用 (Q181).
     """
+    hot.actor_scraping.profile_sites = [SiteName.MINNANO, SiteName.WIKIPEDIA]
+    hot.actor_scraping.image_sites = []
     actor_id = await _actor_id(repo, "鷲尾めい")
     minnano = _FakeActorCrawler({"鷲尾めい": ActorMetadata(name="筧純", aliases=["鷲尾芽衣", "筧ジュン", "鷲尾めい"])})
-    gfriends = _FakeActorCrawler({"鷲尾めい": ActorMetadata(name="鷲尾めい", aliases=["筧純"])})
-    factory = _FakeFactory({"minnano": minnano, "gfriends": gfriends})
+    wikipedia = _FakeActorCrawler({"鷲尾めい": ActorMetadata(name="鷲尾めい", aliases=["筧純"])})
+    factory = _FakeFactory({"minnano": minnano, "wikipedia": wikipedia})
     handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
 
     result = await handler.handle(ActorScrapePayload(actor_id=actor_id))
