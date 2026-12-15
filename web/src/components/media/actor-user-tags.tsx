@@ -64,7 +64,7 @@ export function ActorUserTags({
       });
       notifications.show({
         message: created > 0 ? t("common:toast.userTagCreated") : t("common:toast.userTagAttached"),
-        color: "blue",
+        color: "teal",
       });
       invalidate();
     } catch (err) {
@@ -81,7 +81,7 @@ export function ActorUserTags({
       await applyTagsMutation.mutateAsync({
         body: { ids: [actorId], user_tag_ids: tagIds, action: "detach" },
       });
-      notifications.show({ message: t("common:toast.userTagDetached"), color: "blue" });
+      notifications.show({ message: t("common:toast.userTagDetached"), color: "teal" });
       invalidate();
     } catch (err) {
       notifications.show({

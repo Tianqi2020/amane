@@ -1,14 +1,4 @@
-import {
-  Badge,
-  Button,
-  Card,
-  Group,
-  SegmentedControl,
-  Stack,
-  Text,
-  Textarea,
-  Title,
-} from "@mantine/core";
+import { Badge, Button, Card, Group, Stack, Text, Textarea, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconPencil, IconSend, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -101,14 +91,11 @@ function CommentModeToggle({
   previewLabel: string;
 }) {
   return (
-    <SegmentedControl
-      size="xs"
+    <EnumToggle
+      options={COMMENT_MODES}
       value={value}
-      onChange={(next) => onChange(next === "preview" ? "preview" : "write")}
-      data={[
-        { label: writeLabel, value: "write" },
-        { label: previewLabel, value: "preview" },
-      ]}
+      onChange={onChange}
+      getLabel={(mode) => (mode === "write" ? writeLabel : previewLabel)}
     />
   );
 }
@@ -184,7 +171,7 @@ export function CommentSection({ metadataId, comments, canSeek, onSeek }: Commen
   const createComment = useMutation({
     ...createCommentMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.commentCreated"), color: "blue" });
+      notifications.show({ message: t("common:toast.commentCreated"), color: "teal" });
       setBody("");
       setComposerMode("write");
       invalidateDetail();
@@ -195,7 +182,7 @@ export function CommentSection({ metadataId, comments, canSeek, onSeek }: Commen
   const updateComment = useMutation({
     ...updateCommentMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.commentUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.commentUpdated"), color: "teal" });
       setEditingId(null);
       setEditMode("write");
       invalidateDetail();
@@ -206,7 +193,7 @@ export function CommentSection({ metadataId, comments, canSeek, onSeek }: Commen
   const deleteComment = useMutation({
     ...deleteCommentMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.commentDeleted"), color: "blue" });
+      notifications.show({ message: t("common:toast.commentDeleted"), color: "teal" });
       setEditingId(null);
       setEditMode("write");
       invalidateDetail();

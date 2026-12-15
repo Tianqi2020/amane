@@ -92,7 +92,7 @@ function SavedQueriesPage() {
   const createMutation = useMutation({
     ...createSavedQueryMutation(),
     onSuccess: (created) => {
-      notifications.show({ color: "blue", message: t("createdToast") });
+      notifications.show({ color: "teal", message: t("createdToast") });
       setCreateOpen(false);
       setCreateForm(emptySavedQueryForm());
       invalidateLists();
@@ -106,7 +106,7 @@ function SavedQueriesPage() {
   const updateMutation = useMutation({
     ...updateSavedQueryMutation(),
     onSuccess: () => {
-      notifications.show({ color: "blue", message: t("updatedToast") });
+      notifications.show({ color: "teal", message: t("updatedToast") });
       setEditing(null);
       invalidateLists();
       void queryClient.invalidateQueries({ queryKey: [{ _id: "getSavedQuery" }] });
@@ -124,12 +124,12 @@ function SavedQueriesPage() {
         });
       } else if (result.missing > 0) {
         notifications.show({
-          color: "blue",
+          color: "teal",
           message: t("deletedPartialToast", { deleted: result.affected, missing: result.missing }),
         });
       } else {
         notifications.show({
-          color: "blue",
+          color: "teal",
           message: t("deletedToast", { count: result.affected }),
         });
       }
@@ -231,7 +231,7 @@ function SavedQueriesPage() {
             >
               {t("batchDelete")}
             </Button>
-            <Badge size="sm" variant="light" tt="none">
+            <Badge size="sm" variant="light">
               {t("common:batch.selected", { count: selection.selectedIds.length })}
             </Badge>
           </>

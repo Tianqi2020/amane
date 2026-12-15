@@ -172,7 +172,7 @@ function ActorDetailPage() {
   const updateMutation = useMutation({
     ...updateActorMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.metadataUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.metadataUpdated"), color: "teal" });
       setEditOpen(false);
       invalidate();
     },
@@ -186,7 +186,7 @@ function ActorDetailPage() {
   const renameMutation = useMutation({
     ...renameFacetMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("actors.setDisplayNameDone"), color: "blue" });
+      notifications.show({ message: t("actors.setDisplayNameDone"), color: "teal" });
       invalidate();
       // 展示名改写会同步影片真值, 刷新片库列表中的演员名
       void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
@@ -212,7 +212,7 @@ function ActorDetailPage() {
     ...batchActorsMutation(),
     onSuccess: (res) => {
       if ((res.cleared ?? 0) > 0) {
-        notifications.show({ message: t("actors.clearPersonDone"), color: "blue" });
+        notifications.show({ message: t("actors.clearPersonDone"), color: "teal" });
         invalidate();
         return;
       }
@@ -233,7 +233,7 @@ function ActorDetailPage() {
         notifications.show({ message: t("common:toast.operationFailed"), color: "red" });
         return;
       }
-      notifications.show({ message: t("common:toast.facetDeleted"), color: "blue" });
+      notifications.show({ message: t("common:toast.facetDeleted"), color: "teal" });
       void navigate({ to: "/actors" });
     },
     onError: (err) =>

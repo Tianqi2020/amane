@@ -1,5 +1,4 @@
 import {
-  ActionIcon,
   Badge,
   Box,
   Button,
@@ -127,9 +126,9 @@ const CatalogFacetRow = memo(function CatalogFacetRow({
         <Box hiddenFrom="sm" style={{ display: "flex", justifyContent: "flex-end" }}>
           <Menu position="bottom-end" withinPortal>
             <Menu.Target>
-              <ActionIcon size="sm" variant="subtle" aria-label={t("columns.actions")}>
+              <HintedActionIcon label={t("columns.actions")} size="sm" variant="subtle">
                 <IconDots size={14} />
-              </ActionIcon>
+              </HintedActionIcon>
             </Menu.Target>
             <Menu.Dropdown>
               <Menu.Item leftSection={<IconPencil size={14} />} onClick={() => onRename(facet)}>
@@ -210,7 +209,7 @@ export function CatalogFacetTable({
       notifications.show({
         message:
           res.created > 0 ? t("common:toast.userTagCreated") : t("common:toast.userTagExists"),
-        color: "blue",
+        color: "teal",
       });
       setNewTagName("");
       identity.invalidate();
@@ -228,7 +227,7 @@ export function CatalogFacetTable({
     onSuccess: (res, variables) => {
       notifications.show({
         message: t("favorite.batchUpdated", { count: res.changed }),
-        color: "blue",
+        color: "teal",
       });
       // 前缀失效覆盖该 kind 的任意筛选组合; 详情页读单个分类, 只失效列表会让自身不刷新.
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });

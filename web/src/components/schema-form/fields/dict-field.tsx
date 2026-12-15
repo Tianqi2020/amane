@@ -1,14 +1,4 @@
-import {
-  ActionIcon,
-  Group,
-  Paper,
-  ScrollArea,
-  Select,
-  Stack,
-  Tabs,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Group, Paper, ScrollArea, Select, Stack, Tabs, Text, TextInput } from "@mantine/core";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import type { AnyFieldApi } from "@tanstack/react-form";
 import { useRef, useState, type FocusEvent } from "react";
@@ -29,6 +19,7 @@ import { asDict, DictEntryScope, dictEntryForm } from "./dict-entry-form";
 import { DictTable, isTableDictValue } from "./dict-table";
 import { SiteCookiePanel } from "@/components/site-cookie/site-cookie-panel";
 import { FieldRouter } from "./field-router";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 /** 站点设置字典的绑定路径: 每个站点条目下附加 Cookie 导入区. */
 const SITE_CONFIG_PATH = "scraping.site_config";
@@ -166,15 +157,15 @@ export function DictField({
                       }}
                     />
                   )}
-                  <ActionIcon
+                  <HintedActionIcon
+                    label="Add entry"
                     variant="default"
                     size="lg"
                     onClick={handleAdd}
                     disabled={!newKey.trim()}
-                    aria-label="Add entry"
                   >
                     <IconPlus size={14} />
-                  </ActionIcon>
+                  </HintedActionIcon>
                 </Group>
               )}
             </Group>
@@ -229,15 +220,15 @@ export function DictField({
                           </DictEntryScope>
                         </div>
                         {canModifyKeys ? (
-                          <ActionIcon
+                          <HintedActionIcon
+                            label={`Remove ${key}`}
                             variant="subtle"
                             color="gray"
                             size="sm"
                             onClick={() => handleRemove(key)}
-                            aria-label={`Remove ${key}`}
                           >
                             <IconTrash size={14} />
-                          </ActionIcon>
+                          </HintedActionIcon>
                         ) : (
                           <div style={{ width: 28 }} />
                         )}
@@ -286,15 +277,15 @@ export function DictField({
                           {getKeyLabel(key)}
                         </Text>
                         {canModifyKeys && (
-                          <ActionIcon
+                          <HintedActionIcon
+                            label={`Remove ${key}`}
                             variant="subtle"
                             color="gray"
                             size="sm"
                             onClick={() => handleRemove(key)}
-                            aria-label={`Remove ${key}`}
                           >
                             <IconTrash size={14} />
-                          </ActionIcon>
+                          </HintedActionIcon>
                         )}
                       </Group>
 

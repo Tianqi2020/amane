@@ -1,10 +1,8 @@
 import {
-  ActionIcon,
   Anchor,
   Badge,
   Collapse,
   Group,
-  SegmentedControl,
   Select,
   Skeleton,
   Stack,
@@ -45,6 +43,9 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { isOneOf } from "@/lib/exhaustive";
 import { MEDIA_FILE_STATUSES, MEDIA_SORT_FIELDS, SORT_ORDERS } from "@/lib/exhaustive-maps";
 import { useUIStore } from "@/stores/ui";
+import { EnumToggle } from "@/components/common/enum-toggle";
+
+const STATUS_FILTER_VALUES = ["", ...MEDIA_FILE_STATUSES] as const;
 
 const libraryDetailSearchSchema = z.object({
   q: z.string().optional(),
@@ -125,7 +126,7 @@ function LibraryDetailPage() {
   const updateMutation = useMutation({
     ...updateLibraryMutation(),
     onSuccess: () => {
-      notifications.show({ message: t("common:toast.watchPathUpdated"), color: "blue" });
+      notifications.show({ message: t("common:toast.watchPathUpdated"), color: "teal" });
       setEditOpen(false);
       void queryClient.invalidateQueries({ queryKey: listLibrariesQueryKey() });
     },
@@ -298,11 +299,11 @@ function LibraryDetailPage() {
                 comboboxProps={{ withinPortal: !narrow }}
               />
             ) : (
-              <SegmentedControl
-                size="sm"
+              <EnumToggle
+                options={STATUS_FILTER_VALUES}
                 value={search.status ?? ""}
                 onChange={setStatusFilter}
-                data={statusOptions}
+                getLabel={(v) => (v === "" ? t("filters.all") : t(`filters.${v}`))}
               />
             )}
           </Collapse>
@@ -312,15 +313,15 @@ function LibraryDetailPage() {
           <Group gap="xs">
             <Group gap={4} wrap="nowrap">
               <Badge variant="outline">{t(`filters.${search.status}`)}</Badge>
-              <ActionIcon
+              <HintedActionIcon
+                label={t("common:actions.clear")}
                 size="sm"
                 variant="subtle"
                 color="gray"
                 onClick={() => setStatusFilter("")}
-                aria-label={t("common:actions.clear")}
               >
                 <IconX size={14} />
-              </ActionIcon>
+              </HintedActionIcon>
             </Group>
           </Group>
         )}

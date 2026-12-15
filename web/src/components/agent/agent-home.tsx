@@ -417,7 +417,7 @@ function ToolCallPart({ part, running }: { part: AgentToolCallPart; running: boo
   const persist = useMutation({
     ...batchSavedQueriesMutation(),
     onSuccess: () => {
-      notifications.show({ color: "blue", message: t("persistedToast", { ns: "savedQueries" }) });
+      notifications.show({ color: "teal", message: t("persistedToast", { ns: "savedQueries" }) });
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listSavedQueries" }] });
       // 行内「保留」按钮的禁用态来自 getSavedQuery, 一并刷新
       void queryClient.invalidateQueries({ queryKey: [{ _id: "getSavedQuery" }] });
@@ -1226,7 +1226,7 @@ function SessionsPanel({
     ...deleteAgentSessionMutation(),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: listAgentSessionsQueryKey() });
-      notifications.show({ message: t("sessionDeleted"), color: "blue" });
+      notifications.show({ message: t("sessionDeleted"), color: "teal" });
     },
     onError: (error) => notifications.show({ color: "red", message: String(error) }),
   });

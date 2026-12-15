@@ -1,11 +1,9 @@
 import {
-  ActionIcon,
   Badge,
   Button,
   Group,
   Loader,
   Modal,
-  Pagination,
   Select,
   Stack,
   Table,
@@ -40,6 +38,8 @@ import type { GenreItem, GenreReviewItem } from "@/client/types.gen";
 import { GenreCanonicalizeCounts } from "@/components/task/task-result-panel";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { ListPagination } from "@/components/common/list-pagination";
 
 const PAGE_SIZE = 20;
 
@@ -156,7 +156,7 @@ function ReviewRow({
       submit.mutate({
         body: { type: "genre_canonicalize", tags: [item.source_name], use_llm: false },
       });
-      notifications.show({ color: "blue", message: t("genreCanon.review.applied") });
+      notifications.show({ color: "teal", message: t("genreCanon.review.applied") });
       void queryClient.invalidateQueries({ queryKey: listGenreReviewsOptions().queryKey });
       void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
     },
@@ -281,7 +281,7 @@ function GenreRow({ item }: { item: GenreItem }) {
   const done = (renamed: number) => {
     setEditing(false);
     notifications.show({
-      color: "blue",
+      color: "teal",
       message:
         renamed > 0
           ? t("genreCanon.catalog.saved", { count: renamed })
@@ -348,47 +348,47 @@ function GenreRow({ item }: { item: GenreItem }) {
         {editable &&
           (editing ? (
             <Group gap={4} wrap="nowrap">
-              <ActionIcon
+              <HintedActionIcon
+                label={t("common:actions.save")}
                 variant="subtle"
                 loading={save.isPending}
                 disabled={cn.trim() === "" || tw.trim() === ""}
                 onClick={submit}
-                aria-label={t("common:actions.save")}
               >
                 <IconCheck size={16} />
-              </ActionIcon>
-              <ActionIcon
+              </HintedActionIcon>
+              <HintedActionIcon
+                label={t("common:actions.cancel")}
                 variant="subtle"
                 color="gray"
                 onClick={() => setEditing(false)}
-                aria-label={t("common:actions.cancel")}
               >
                 <IconX size={16} />
-              </ActionIcon>
+              </HintedActionIcon>
             </Group>
           ) : (
             <Group gap={4} wrap="nowrap">
-              <ActionIcon
+              <HintedActionIcon
+                label={t("common:actions.edit")}
                 variant="subtle"
                 onClick={() => {
                   setCn(item.zh_cn);
                   setTw(item.zh_tw);
                   setEditing(true);
                 }}
-                aria-label={t("common:actions.edit")}
               >
                 <IconPencil size={16} />
-              </ActionIcon>
+              </HintedActionIcon>
               {item.overridden && (
-                <ActionIcon
+                <HintedActionIcon
+                  label={t("genreCanon.catalog.reset")}
                   variant="subtle"
                   color="gray"
                   loading={reset.isPending}
                   onClick={() => reset.mutate({ path: { code: item.code } })}
-                  aria-label={t("genreCanon.catalog.reset")}
                 >
                   <IconRestore size={16} />
-                </ActionIcon>
+                </HintedActionIcon>
               )}
             </Group>
           ))}
@@ -441,15 +441,11 @@ function CatalogTab() {
           ))}
         </Table.Tbody>
       </Table>
-      {filtered.length > PAGE_SIZE && (
-        <Group justify="center">
-          <Pagination
-            total={Math.ceil(filtered.length / PAGE_SIZE)}
-            value={page}
-            onChange={setPage}
-          />
-        </Group>
-      )}
+      <ListPagination
+        totalPages={Math.ceil(filtered.length / PAGE_SIZE)}
+        page={page}
+        onChange={setPage}
+      />
     </Stack>
   );
 }

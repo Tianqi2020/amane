@@ -1,4 +1,4 @@
-import { Badge, Menu } from "@mantine/core";
+import { Badge, Menu, Tooltip } from "@mantine/core";
 import { IconCube3dSphere } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -69,15 +69,16 @@ export function StereoCell({
         <IconCube3dSphere size={14} />
       </HintedActionIcon>
     ) : (
-      <Badge
-        size="sm"
-        variant={manual ? "filled" : "outline"}
-        color="grape"
-        style={{ cursor: "pointer" }}
-        title={manual ? t("stereo.manualHint") : t("stereo.autoHint")}
-      >
-        {t(`stereo.options.${value}`)}
-      </Badge>
+      <Tooltip label={manual ? t("stereo.manualHint") : t("stereo.autoHint")}>
+        <Badge
+          size="sm"
+          variant={manual ? "filled" : "outline"}
+          color="grape"
+          style={{ cursor: "pointer" }}
+        >
+          {t(`stereo.options.${value}`)}
+        </Badge>
+      </Tooltip>
     );
   return (
     <Menu position="bottom-start" withinPortal>

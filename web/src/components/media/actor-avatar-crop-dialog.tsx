@@ -31,7 +31,7 @@ export function ActorAvatarCropDialog({
     onSuccess: () => {
       notifications.show({
         message: t("actors.cropAvatar.success"),
-        color: "blue",
+        color: "teal",
       });
       onSuccess?.();
       onClose();

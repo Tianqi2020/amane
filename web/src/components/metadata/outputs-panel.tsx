@@ -1,4 +1,4 @@
-import { Badge, Card, Collapse, Group, Stack, Table, Text, Title } from "@mantine/core";
+import { Badge, Card, Collapse, Group, Stack, Table, Text, Title, Tooltip } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,7 +8,7 @@ import { formatFileSize } from "@/lib/utils";
 const STATUS_COLOR: Record<string, string> = {
   ok: "teal",
   missing: "red",
-  modified: "orange",
+  modified: "yellow",
   replaced: "red",
   unreadable: "yellow",
 };
@@ -74,15 +74,13 @@ export function OutputsPanel({ metadataId }: { metadataId: number }) {
                   <Table.Td>{item.task_id != null ? `#${item.task_id}` : "—"}</Table.Td>
                   <Table.Td>
                     {item.check_status ? (
-                      <Badge
-                        variant="light"
-                        color={STATUS_COLOR[item.check_status] ?? "gray"}
-                        title={item.check_detail ?? undefined}
-                      >
-                        {t(`outputs.status.${item.check_status}`, {
-                          defaultValue: item.check_status,
-                        })}
-                      </Badge>
+                      <Tooltip label={item.check_detail} disabled={!item.check_detail}>
+                        <Badge variant="light" color={STATUS_COLOR[item.check_status] ?? "gray"}>
+                          {t(`outputs.status.${item.check_status}`, {
+                            defaultValue: item.check_status,
+                          })}
+                        </Badge>
+                      </Tooltip>
                     ) : (
                       <Text size="xs" c="dimmed">
                         {t("outputs.status.unchecked")}
