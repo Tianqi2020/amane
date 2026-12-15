@@ -321,11 +321,9 @@ async def test_no_llm_actor_row_is_stable_across_file_import_and_plain_scrape(
 
 @pytest.mark.asyncio
 async def test_original_input_pending_policy_waits_for_review_without_model(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """原输入 (旧 NFO [甲, 乙] 对网上 [甲]): 选用 ``PENDING`` 策略时转待审, 即使大模型想选网上也不问、不套兜底规则
-    (默认策略 2026-12-15 起是 ``DROP``, 此用例显式设成 ``PENDING`` 保住这条可选路径)."""
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
+    """原输入 (旧 NFO [甲, 乙] 对网上 [甲]): 没有官方名单时转待审, 即使大模型想选网上也不问、不套兜底规则."""
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
@@ -446,8 +444,6 @@ async def test_review_retry_applies_the_same_screen(
     from amane.handlers.review_retry import ReviewRetryService, _Sink
 
     media_id = await _media(repo, tmp_path, ["演员甲", "那々未"])
-    # 先用 PENDING 把判定行留成待审 (默认 DROP 不会留下待审行), 重试时再换成被测策略.
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
     await _handler(repo, resource_store, ActorsCrawler(["演员甲"]), None).handle(_payload(media_id))
     meta, row = await _actor_state(repo)
     assert row is not None and row.id is not None and row.status is NfoReviewStatus.PENDING
@@ -684,14 +680,15 @@ REAL_923_SITES = {
 }
 
 
-def test_default_policy_is_drop() -> None:
+def test_policy_constants_follow_the_user_rule() -> None:
     from amane.handlers import conflict_rules
 
-    assert conflict_rules.LEGACY_ONLY_ACTOR_POLICY is LegacyActorPolicy.DROP
+    assert conflict_rules.LEGACY_ONLY_ACTOR_POLICY_OFFICIAL is LegacyActorPolicy.DROP
+    assert conflict_rules.LEGACY_ONLY_ACTOR_POLICY is LegacyActorPolicy.PENDING
 
 
 @pytest.mark.asyncio
-async def test_real_923_drops_the_name_only_javbus_and_the_legacy_nfo_list() -> None:
+async def test_real_923_with_an_official_list_drops_the_name_only_javbus_and_the_legacy_nfo_list() -> None:
     screen = await screen_legacy_actors(["那々未", "木下ひまり"], ["木下ひまり"], REAL_923_SITES, _ctx())
     assert screen.dropped and screen.kept == ["木下ひまり"] and list(screen.unsupported) == ["那々未"]
     assert screen.unsupported["那々未"] == ["javbus"] and screen.notes == [f"{NOTE_DROPPED}:那々未"]
@@ -724,17 +721,19 @@ async def test_adopted_name_is_kept_under_drop() -> None:
 
 
 @pytest.mark.asyncio
-async def test_without_an_official_list_a_single_unofficial_site_is_not_enough_either() -> None:
-    # 只有 javbus 一个站给了名单、旧 NFO 多一个人: 旧 NFO 不是独立来源, 要另一个独立站点组佐证, 没有就去掉.
+async def test_without_an_official_list_the_name_goes_to_review_instead_of_being_dropped() -> None:
+    # 只有聚合站 (javbus) 给了名单、旧 NFO 多一个人: 用户的规则只针对有官方名单的片, 这里转待审、名单不动.
     sites = {"javbus": ["甲"]}
     alone = await screen_legacy_actors(["甲", "乙"], ["甲"], sites, _ctx())
-    assert alone.dropped and list(alone.unsupported) == ["乙"] and alone.unsupported["乙"] == []
-    one_more = await screen_legacy_actors(["甲", "乙"], ["甲"], {**sites, "javdb": ["甲", "乙"]}, _ctx())
-    assert list(one_more.unsupported) == ["乙"]  # 旧 NFO 加一个站点组还是不够
+    assert alone.pending and not alone.dropped and alone.kept == ["甲", "乙"] and list(alone.unsupported) == ["乙"]
+    assert alone.notes == [f"{NOTE_PENDING}:乙"]
+    # 有官方名单 (片商官网) 时同样的输入去掉.
+    official = await screen_legacy_actors(["甲", "乙"], ["甲"], {"official": ["甲"], **sites}, _ctx())
+    assert official.dropped and official.kept == ["甲"]
+    # 另有两个独立聚合站写过就不筛; 所有站都没名单: 旧 NFO 照旧采用.
     backed = await screen_legacy_actors(
         ["甲", "乙"], ["甲"], {**sites, "javdb": ["甲", "乙"], "avbase": ["甲", "乙"]}, _ctx()
     )
     assert not backed.unsupported
-    # 所有站都没有名单: 旧 NFO 照旧采用 (没有可比的网上名单).
     none = await screen_legacy_actors(["甲", "乙"], [], {}, _ctx())
     assert none.no_site_list and none.kept == ["甲", "乙"]

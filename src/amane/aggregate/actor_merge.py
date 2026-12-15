@@ -44,22 +44,26 @@ OFFICIAL_ACTOR_SITES: frozenset[str] = frozenset(
         SiteName.WAYBACK_OFFICIAL,
         SiteName.MGSTAGE,
         SiteName.PRESTIGE,
-        SiteName.FALENO,
-        SiteName.DAHLIA,
         SiteName.DEEPS,
         SiteName.GLORYQUEST,
         SiteName.NAGAE,
         SiteName.WAAP,
         SiteName.MOUSOUZOKU,
         SiteName.AURORA,
-        SiteName.GIGA,
     )
 )
-"""官方来源 (发行方 DMM 与它的镜像 r18dev、片商官网): 它们列了名单时是出演者的依据. 聚合 / 索引站 (javbus、javdb、javlibrary、avbase 等)
+"""官方来源 (发行方 DMM 与它的镜像 r18dev、片商官网): 它们列了名单时是出演者的依据. 只收爬虫会核对品番的站: deeps / gloryquest / nagae /
+waap / mousouzoku / aurora 核对页面自报的品番, mgstage / prestige 逐档按番号核对; giga 的检索可能退回首条结果、faleno / dahlia 只按番号
+拼出的地址取页面而不核对页面自报的品番, 不算. 聚合 / 索引站 (javbus、javdb、javlibrary、avbase 等)
 抄录 / 收录而来, 不算 (用户 2026-12-15 定)."""
 
 NON_ACTOR_VOTER_SITES = frozenset({"local_nfo"})
 """官方有名单时, 补入非官方站独有的人不计这些来源的票: 旧 NFO 多半是 MDCx 从 javbus、javdb 抄来的, 不是独立来源."""
+
+
+def has_official_list(lists: Mapping[str, Sequence[str]]) -> bool:
+    """各站名单 (站键 -> 名字) 里有没有官方来源 (``OFFICIAL_ACTOR_SITES``) 给了非空名单."""
+    return any(names and key.split(":", 1)[0] in OFFICIAL_ACTOR_SITES for key, names in lists.items())
 
 
 @dataclass(frozen=True)
