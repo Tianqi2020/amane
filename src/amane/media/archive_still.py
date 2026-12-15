@@ -154,7 +154,7 @@ class _SnapshotDownloader:
             return ok
 
         try:
-            return await _gated(self._http, request)
+            return await _gated(self._http, request, url=self._raw_url)
         finally:
             if status_out is not None:
                 status_out.extend(seen)
@@ -230,7 +230,7 @@ async def find_snapshot_200(http: HttpClient, original: str) -> Snapshot | None:
     query = f"{CDX_ENDPOINT}?" + urlencode(
         {"url": original, "output": "json", "filter": "statuscode:200", "fl": "timestamp,statuscode", "limit": "-1"}
     )
-    data = await _gated(http, lambda: http.get_json(query, fail_fast_statuses=_FAIL_FAST_429))
+    data = await _gated(http, lambda: http.get_json(query, fail_fast_statuses=_FAIL_FAST_429), url=query)
     if not isinstance(data, list):
         raise SourceError(FailureReason.PARSE_ERROR, detail=query)
     rows = [row for row in data[1:] if isinstance(row, list) and len(row) >= 2]

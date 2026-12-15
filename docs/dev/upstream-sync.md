@@ -97,6 +97,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 冲突审核「重审」 (`reviews/rejudge/`, `TaskType.REVIEW_REJUDGE`, 日志表 `review_rejudge_log`, `FacetDedupStatus` / `CostarStatus` 的 `WITHDRAWN`, `review_retry.py` 抽出 `plan_rule_pass` / `finish_rule_pass`, `merge_facet_group` 与 `_void_sougouwiki_pending` 的可选参数) | 无对应设计; 上游改 NFO 重试的规则层、分类重名合并、审核表状态枚举、`TaskType` 与 worker 并发表时受影响 | [review-rejudge.md](review-rejudge.md) |
 | 按需站少走一次: 触发原因补不了不请求、javdb 放第三段第二轮 (`aggregate/on_demand_gate.py`, `SiteConfig.on_demand_late`, `engine._collect_rescue` 抽出 `_run_round`) | 按需站同一轮并发请求, 只要允许字段里有空就请求 | [crawlers.md](crawlers.md) |
 | 工作位软让位 (`scheduler/slot_park.py`, `WorkerConfig.max_parked`, `QueueClock.listener`, solver 等待记排队) | 排队等限速也占着工作位 | [task-system.md](task-system.md) |
+| 代理池 (`net/proxy_pool.py`、`crawlers/archive_pool.py`、`NetworkConfig.proxy_exits`、`SiteConfig` 的 `proxy_exits` / `rate_limit_scope` / `sticky_exit` / `exit_region`、`WebClient._send` 的出口选择与换出口、`AppRuntime.exit_health`、`HttpExchangeMeta.exit` 与 `record_http(exit=)`、`archive._gated(..., *, url)` 与 `archive_still` 的 `url` 参数、`secret_scrub` 对所有 URL 值登记其中的凭据) | 一个全局代理 `network.proxy` 与站点 `proxy`, 无出口选择; 存档只有单个 `ArchiveGate` | [proxy-pool.md](proxy-pool.md), [crawlers.md](crawlers.md) |
 | 分类详情主体在 `web/src/components/media/facet-detail-view.tsx` (路由 `catalog.$kind_.$facetId.tsx` 只是薄壳, 系列补全的 `series-gaps_.$facetId.tsx` 也复用); 演员详情页头在 `web/src/components/media/actor-detail-header.tsx` | 主体与页头写在路由文件里 | 上游改这两个路由文件时, 把改动移植到对应的新文件 |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.

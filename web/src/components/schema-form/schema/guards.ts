@@ -67,6 +67,11 @@ export function isPath(schema: JSONSchemaObject): schema is PathJSONSchema {
   return "x-widget" in schema && schema["x-widget"] === "PathPicker";
 }
 
+/** (fork) 代理池的出口选择器 (x-widget: "ProxyExitPicker"): 有序的出口名列表, 选项来自已保存的 network.proxy_exits */
+export function isProxyExitPicker(schema: JSONSchemaObject): schema is ArrayJSONSchema {
+  return schema.type === "array" && schema["x-widget"] === "ProxyExitPicker";
+}
+
 /** Check if schema represents an array type */
 export function isArray(schema: JSONSchemaObject): schema is ArrayJSONSchema {
   return schema.type === "array";

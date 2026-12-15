@@ -33,6 +33,7 @@ from .placeholders import router as placeholders_router
 from .playback import router as playback_router
 from .plugins import router as plugins_router
 from .provenance import router as provenance_router
+from .proxy_exits import router as proxy_exits_router  # (fork)
 from .resources import router as resources_router
 from .review_rejudge import router as review_rejudge_router  # (fork)
 from .saved_queries import router as saved_queries_router
@@ -85,6 +86,7 @@ router.include_router(unmask_records_router)
 router.include_router(unresolved_reviews_router)
 router.include_router(review_rejudge_router)  # (fork)
 router.include_router(network_router)
+router.include_router(proxy_exits_router)  # (fork)
 router.include_router(playback_router)
 router.include_router(plugins_router)
 router.include_router(actors_router)

@@ -27,6 +27,7 @@ class HttpExchangeRecorder(Protocol):
         queue_ms: int | None = None,
         attempts: int | None = None,
         capture_body: bool = True,
+        exit: str | None = None,  # (fork) 出口名, 见 ``net/proxy_pool.py``
     ) -> None: ...
 
 
