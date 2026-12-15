@@ -5,6 +5,7 @@ import type { DataUsageItem } from "@/client/types.gen";
 import { useUsageLabels } from "@/hooks/use-usage-labels";
 import { sumBytes } from "@/lib/data-usage";
 import { formatFileSize } from "@/lib/utils";
+import { toneColor } from "@/lib/ui-colors";
 
 interface ClearConfirmModalProps {
   /** 将被清除的条目; 为空表示不显示. */
@@ -55,17 +56,17 @@ export function ClearConfirmModal({ items, pending, onCancel, onConfirm }: Clear
         ) : null}
         {lossy.length > 0 ? (
           <Stack gap={4}>
-            <Text size="sm" c="red" fw={600}>
+            <Text size="sm" c={toneColor("danger")} fw={600}>
               {t("confirm.lossyTitle")}
             </Text>
-            <List size="sm" spacing={2} c="red">
+            <List size="sm" spacing={2} c={toneColor("danger")}>
               {lossy.map((item) => (
                 <List.Item key={item.key}>{describe(item)}</List.Item>
               ))}
             </List>
             <Checkbox
               mt="xs"
-              color="red"
+              color={toneColor("danger")}
               label={t("confirm.acknowledge")}
               checked={acknowledged}
               onChange={(event) => setAcknowledged(event.currentTarget.checked)}
@@ -77,7 +78,7 @@ export function ClearConfirmModal({ items, pending, onCancel, onConfirm }: Clear
             {t("confirm.cancel")}
           </Button>
           <Button
-            color="red"
+            color={toneColor("danger")}
             loading={pending}
             disabled={lossy.length > 0 && !acknowledged}
             onClick={onConfirm}

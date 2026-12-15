@@ -1,0 +1,11 @@
+.list {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.list > * {
+  flex-shrink: 0;
+  white-space: nowrap;
+}

@@ -1,14 +1,4 @@
-import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  Group,
-  SegmentedControl,
-  Stack,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Alert, Badge, Button, Card, Group, Stack, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -30,12 +20,14 @@ import type {
   DuplicateVersion,
   VersionSource,
 } from "@/client/types.gen";
-import { ListPagination } from "@/components/common/list-pagination";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { formatFileSize } from "@/lib/utils";
 import { invalidateTaskGroupQueries } from "@/lib/connection";
+import { toneColor } from "@/lib/ui-colors";
 
 const PAGE_SIZE = 50;
 
@@ -206,127 +198,126 @@ export function DuplicateReviews() {
   }
 
   return (
-    <Stack gap="md">
-      <SegmentedControl
-        w="fit-content"
-        value={status}
-        onChange={(v) => {
-          const next = STATUSES.find((s) => s === v);
-          if (next == null) return;
-          setStatus(next);
-          setPage(1);
-        }}
-        data={STATUSES.map((s) => ({ value: s, label: t(STATUS_I18N_KEY[s]) }))}
-      />
-      {items.length === 0 && !isLoading ? (
-        <Text c="dimmed" ta="center" py="xl">
-          {t("duplicates.empty")}
-        </Text>
-      ) : (
-        <Stack gap="md">
-          {items.map((item) => (
-            <Card key={item.id} withBorder padding="sm">
-              <Stack gap="sm">
-                <Group justify="space-between" align="flex-start" wrap="nowrap">
-                  <div style={{ minWidth: 0 }}>
-                    <Link
-                      to="/meta/$metadataId"
-                      params={{ metadataId: String(item.metadata_id) }}
-                      style={{
-                        color: "var(--mantine-color-anchor)",
-                        fontWeight: 600,
-                        fontSize: "var(--mantine-font-size-sm)",
-                      }}
-                    >
-                      {item.number}
-                    </Link>
-                    {item.title != null && (
-                      <Text size="xs" c="dimmed" lineClamp={2}>
-                        {item.title}
-                      </Text>
-                    )}
-                  </div>
-                  {item.status === "pending" ? (
-                    <Stack gap={6} align="flex-end">
-                      <ActionGroup label={t("duplicates.actions.groupCopies")}>
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          disabled={resolve.isPending}
-                          onClick={() => void decideWithConfirm(item, "replace")}
-                        >
-                          {t("duplicates.actions.replace")}
-                        </Button>
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          disabled={resolve.isPending}
-                          onClick={() => void decideWithConfirm(item, "keep_old")}
-                        >
-                          {t("duplicates.actions.keepOld")}
-                        </Button>
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          disabled={resolve.isPending}
-                          onClick={() => decide(item, "keep_both")}
-                        >
-                          {t("duplicates.actions.keepBoth")}
-                        </Button>
-                      </ActionGroup>
-                      <ActionGroup label={t("duplicates.actions.groupMistake")}>
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          disabled={resolve.isPending}
-                          onClick={() => void decideWithConfirm(item, "keep_old")}
-                        >
-                          {t("duplicates.actions.onlyExisting")}
-                        </Button>
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          disabled={resolve.isPending}
-                          onClick={() => void decideWithConfirm(item, "replace")}
-                        >
-                          {t("duplicates.actions.onlyNew")}
-                        </Button>
-                      </ActionGroup>
-                      <ActionGroup label={t("duplicates.actions.groupDifferent")}>
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          disabled={resolve.isPending}
-                          onClick={() => void decideWithConfirm(item, "different_films")}
-                        >
-                          {t("duplicates.actions.differentFilms")}
-                        </Button>
-                      </ActionGroup>
-                    </Stack>
-                  ) : (
-                    item.resolution != null && (
-                      <Badge size="sm" variant="light">
-                        {t(RESOLUTION_I18N_KEY[item.resolution])}
-                      </Badge>
-                    )
+    <ReviewTabLayout
+      toggle={
+        <EnumToggle
+          options={STATUSES}
+          value={status}
+          getLabel={(s) => t(STATUS_I18N_KEY[s])}
+          onChange={(next) => {
+            setStatus(next);
+            setPage(1);
+          }}
+        />
+      }
+      empty={items.length === 0 && !isLoading}
+      emptyMessage={t("duplicates.empty")}
+      page={page}
+      totalPages={totalPages}
+      onPageChange={setPage}
+    >
+      <Stack gap="md">
+        {items.map((item) => (
+          <Card key={item.id} withBorder padding="sm">
+            <Stack gap="sm">
+              <Group justify="space-between" align="flex-start" wrap="nowrap">
+                <div style={{ minWidth: 0 }}>
+                  <Link
+                    to="/meta/$metadataId"
+                    params={{ metadataId: String(item.metadata_id) }}
+                    style={{
+                      color: "var(--mantine-color-anchor)",
+                      fontWeight: 600,
+                      fontSize: "var(--mantine-font-size-sm)",
+                    }}
+                  >
+                    {item.number}
+                  </Link>
+                  {item.title != null && (
+                    <Text size="xs" c="dimmed" lineClamp={2}>
+                      {item.title}
+                    </Text>
                   )}
-                </Group>
-                {item.looks_different && (
-                  <Alert color="orange" variant="light" py={6}>
-                    {t("duplicates.looksDifferent")}
-                  </Alert>
+                </div>
+                {item.status === "pending" ? (
+                  <Stack gap={6} align="flex-end">
+                    <ActionGroup label={t("duplicates.actions.groupCopies")}>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => void decideWithConfirm(item, "replace")}
+                      >
+                        {t("duplicates.actions.replace")}
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => void decideWithConfirm(item, "keep_old")}
+                      >
+                        {t("duplicates.actions.keepOld")}
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => decide(item, "keep_both")}
+                      >
+                        {t("duplicates.actions.keepBoth")}
+                      </Button>
+                    </ActionGroup>
+                    <ActionGroup label={t("duplicates.actions.groupMistake")}>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => void decideWithConfirm(item, "keep_old")}
+                      >
+                        {t("duplicates.actions.onlyExisting")}
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => void decideWithConfirm(item, "replace")}
+                      >
+                        {t("duplicates.actions.onlyNew")}
+                      </Button>
+                    </ActionGroup>
+                    <ActionGroup label={t("duplicates.actions.groupDifferent")}>
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        disabled={resolve.isPending}
+                        onClick={() => void decideWithConfirm(item, "different_films")}
+                      >
+                        {t("duplicates.actions.differentFilms")}
+                      </Button>
+                    </ActionGroup>
+                  </Stack>
+                ) : (
+                  item.resolution != null && (
+                    <Badge size="sm" variant="light">
+                      {t(RESOLUTION_I18N_KEY[item.resolution])}
+                    </Badge>
+                  )
                 )}
-                <Group grow align="stretch" gap="sm" wrap="wrap">
-                  <FileCard item={item} side="file" />
-                  <FileCard item={item} side="other" />
-                </Group>
-              </Stack>
-            </Card>
-          ))}
-        </Stack>
-      )}
-      <ListPagination totalPages={totalPages} page={page} onChange={setPage} />
-    </Stack>
+              </Group>
+              {item.looks_different && (
+                <Alert color={toneColor("warning")} variant="light" py={6}>
+                  {t("duplicates.looksDifferent")}
+                </Alert>
+              )}
+              <Group grow align="stretch" gap="sm" wrap="wrap">
+                <FileCard item={item} side="file" />
+                <FileCard item={item} side="other" />
+              </Group>
+            </Stack>
+          </Card>
+        ))}
+      </Stack>
+    </ReviewTabLayout>
   );
 }
 
