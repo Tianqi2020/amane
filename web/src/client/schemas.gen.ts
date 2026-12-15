@@ -1313,6 +1313,17 @@ export const ActorScrapeResultSchema = {
             },
             type: 'array',
             title: 'Outcomes'
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
         }
     },
     type: 'object',
@@ -26027,7 +26038,8 @@ export const SiteConfigSchema = {
                 '/scraping.site_config.*.proxy'
             ],
             'x-visible-keys': [
-                'javlibrary'
+                'javlibrary',
+                'javdb'
             ]
         },
         login_password: {
@@ -26048,7 +26060,8 @@ export const SiteConfigSchema = {
                 '/scraping.site_config.*.proxy'
             ],
             'x-visible-keys': [
-                'javlibrary'
+                'javlibrary',
+                'javdb'
             ]
         },
         official_routes: {

@@ -84,6 +84,9 @@ class ThePornDBActorCrawler(ActorCrawler):
             genders=frozenset({ActorGender.FEMALE, ActorGender.MALE}),
         )
 
+    def not_configured_reason(self) -> str | None:
+        return None if self.config is not None and self.config.api_token else "没有设置 API token"
+
     async def fetch(self, name: str) -> ActorMetadata | None:
         token = self.config.api_token if self.config else None
         if not token or not name.strip():
