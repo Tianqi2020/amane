@@ -1,4 +1,4 @@
-import { type MantineColor, SegmentedControl, Text, TextInput, Title } from "@mantine/core";
+import { type MantineColor, Text, TextInput, Title } from "@mantine/core";
 import { IconFilter, IconSearch } from "@tabler/icons-react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
@@ -51,6 +51,9 @@ import {
 } from "@/lib/infinite-list";
 import { actorListDefaults } from "@/lib/nav-defaults";
 import { useUIStore } from "@/stores/ui";
+import { EnumToggle } from "@/components/common/enum-toggle";
+
+const ACTOR_VIEWS = ["grid", "list"] as const;
 
 const ACTOR_SORT_I18N_KEY = exhaustiveRecord<ActorSortField>()({
   name: "manage.name",
@@ -222,21 +225,11 @@ function ActorsIndexPage() {
       title={<Title order={2}>{t("actors.title")}</Title>}
       actions={<ListDefaultActions update={{ key: "actors", value: actorListDefaults(search) }} />}
       viewSwitch={
-        <SegmentedControl
+        <EnumToggle
+          options={ACTOR_VIEWS}
           value={search.view}
-          onChange={(v) =>
-            void navigate({
-              search: (prev) => ({
-                ...prev,
-                view: v === "list" ? "list" : "grid",
-                page: 1,
-              }),
-            })
-          }
-          data={[
-            { value: "grid", label: t("view.grid") },
-            { value: "list", label: t("view.list") },
-          ]}
+          onChange={(v) => void navigate({ search: (prev) => ({ ...prev, view: v, page: 1 }) })}
+          getLabel={(v) => t(`view.${v}`)}
         />
       }
       summary={

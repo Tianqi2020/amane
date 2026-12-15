@@ -170,7 +170,7 @@ function SourceIdentity({ item, showUrl }: { item: ConnectivityItemResponse; sho
         <Text size="sm" fw={500} truncate>
           {item.name}
         </Text>
-        <Badge size="xs" variant="light" color="gray" tt="none">
+        <Badge size="xs" variant="light" color="gray">
           {t(KIND_LABEL_KEY[item.kind])}
         </Badge>
       </Group>
@@ -198,7 +198,7 @@ function StatusBadge({ status }: { status: ConnectivityStatus }) {
       size="sm"
       variant="light"
       color={STATUS_COLOR[status]}
-      tt="none"
+
       leftSection={<StatusIcon size={12} />}
     >
       {t(STATUS_LABEL_KEY[status])}
