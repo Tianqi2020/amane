@@ -20,6 +20,13 @@ export interface FormModalProps {
   error?: ReactNode;
   /** 页脚吸底 (默认 true), 长表单首屏即可见保存. */
   stickyFooter?: boolean;
+  /** 页脚左侧的次要动作 (如「存为模板」), 取消 / 保存仍在右侧. */
+  footerStart?: ReactNode;
+  /**
+   * 表单本身在 children 里 (如 SchemaForm 自带 `<form id>`): 不再套 `<form>`, 保存按钮用 `form` 属性提交它.
+   * 此时 `onSubmit` 只用来决定是否渲染保存按钮, 不会被调用.
+   */
+  externalFormId?: string;
   children: ReactNode;
 }
 
@@ -39,6 +46,8 @@ export function FormModal({
   cancelLabel,
   error,
   stickyFooter = true,
+  footerStart,
+  externalFormId,
   children,
 }: FormModalProps) {
   const { t } = useTranslation("common");
@@ -49,6 +58,8 @@ export function FormModal({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    // 弹窗内嵌的子表单 (如路径选择器的路径框) 的 submit 会经 React 树冒泡到这里, 只认自己的提交.
+    if (e.target !== e.currentTarget) return;
     if (!submitting && !submitDisabled) onSubmit?.();
   };
 
@@ -57,13 +68,14 @@ export function FormModal({
       opened={opened}
       onClose={onClose}
       title={title}
+      centered
       size={size === "form" ? "min(64rem, 94vw)" : "lg"}
       fullScreen={fullScreen}
       closeOnClickOutside={!submitting}
       closeOnEscape={!submitting}
       closeButtonProps={{ disabled: submitting }}
     >
-      <form onSubmit={handleSubmit}>
+      <Wrapper onSubmit={handleSubmit} external={externalFormId != null}>
         <Stack gap="md">
           {children}
           <Stack
@@ -87,19 +99,40 @@ export function FormModal({
                 {error}
               </Alert>
             )}
-            <Group justify="flex-end" gap="xs" wrap="nowrap">
-              <Button variant="default" onClick={onClose} disabled={submitting}>
-                {cancelLabel ?? t("actions.cancel")}
-              </Button>
-              {onSubmit && (
-                <Button type="submit" loading={submitting} disabled={submitDisabled}>
-                  {submitLabel ?? t("actions.save")}
+            <Group justify={footerStart ? "space-between" : "flex-end"} gap="xs" wrap="wrap">
+              {footerStart}
+              <Group gap="xs" wrap="nowrap">
+                <Button variant="default" onClick={onClose} disabled={submitting}>
+                  {cancelLabel ?? t("actions.cancel")}
                 </Button>
-              )}
+                {onSubmit && (
+                  <Button
+                    type="submit"
+                    form={externalFormId}
+                    loading={submitting}
+                    disabled={submitDisabled}
+                  >
+                    {submitLabel ?? t("actions.save")}
+                  </Button>
+                )}
+              </Group>
             </Group>
           </Stack>
         </Stack>
-      </form>
+      </Wrapper>
     </Modal>
   );
+}
+
+/** 默认套 `<form>`; 外部已有表单时只渲染一个无样式容器, 避免嵌套 `<form>`. */
+function Wrapper({
+  external,
+  onSubmit,
+  children,
+}: {
+  external: boolean;
+  onSubmit: (e: FormEvent) => void;
+  children: ReactNode;
+}) {
+  return external ? <div>{children}</div> : <form onSubmit={onSubmit}>{children}</form>;
 }

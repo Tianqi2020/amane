@@ -28,6 +28,7 @@
     "moveDown": "下移"
   },
   "imageNotFound": "未找到图片",
+  "fanartThumb": "剧照 {{index}}",
   "copyName": "{{name}}（副本）",
   "status": {
     "loading": "加载中...",

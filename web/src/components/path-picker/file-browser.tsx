@@ -117,6 +117,8 @@ export function FileBrowser({
 
   const handlePathInputSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    // (fork) 弹窗外层是 FormModal 的 <form>, 路径框回车不能冒泡成外层表单提交.
+    e.stopPropagation();
     const newPath = pathInputValue.trim();
     if (newPath) {
       // 相对输入以当前浏览目录 (data.path) 为基准; 绝对输入不携带 base (服务端忽略)

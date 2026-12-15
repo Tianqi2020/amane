@@ -26,7 +26,7 @@ import type { LogLevel } from "./logs";
 
 type Theme = "light" | "dark" | "auto";
 type Language = "zh-CN" | "en";
-type BrowseFilterPage = "meta" | "actors";
+type BrowseFilterPage = "meta" | "actors" | "tasks";
 
 const STORAGE_KEY = "amane-web";
 
@@ -168,6 +168,10 @@ export const useUIStore = create<UIState>()(
             actors:
               typeof p?.browseFilterOpen?.actors === "boolean"
                 ? p.browseFilterOpen.actors
+                : undefined,
+            tasks:
+              typeof p?.browseFilterOpen?.tasks === "boolean"
+                ? p.browseFilterOpen.tasks
                 : undefined,
           },
           actorWorksSort: metadataSortPreferenceSchema.safeParse(p?.actorWorksSort).data ?? {

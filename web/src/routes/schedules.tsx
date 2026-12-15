@@ -1,15 +1,4 @@
-import {
-  Badge,
-  Button,
-  Group,
-  Modal,
-  Paper,
-  Stack,
-  Switch,
-  Text,
-  TextInput,
-  Title,
-} from "@mantine/core";
+import { Badge, Button, Group, Paper, Stack, Switch, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconClockPlay, IconCopy, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -26,6 +15,8 @@ import {
   updateScheduleMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { ScheduleCreateRequest, ScheduleResponse } from "@/client/types.gen";
+import { PageHeader } from "@/components/common/page-header";
+import { FormModal } from "@/components/common/form-modal";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { CronPicker, CronSummary } from "@/components/cron-picker";
 import { SchedulePayloadSummary } from "@/components/schedule/payload-view";
@@ -34,6 +25,10 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { DEFAULT_CRON, isUsableCron, utcExpressionToLocal } from "@/lib/cron";
 import { ROUTINE_TYPES } from "@/lib/exhaustive-maps";
+
+/** (fork) 弹窗页脚的保存按钮通过表单 id 提交 SchemaForm 自带的 `<form>`. */
+const CREATE_FORM_ID = "schedule-create-form";
+const EDIT_FORM_ID = "schedule-edit-form";
 
 export const Route = createFileRoute("/schedules")({ component: SchedulesPage });
 
@@ -156,12 +151,14 @@ function SchedulesPage() {
 
   return (
     <Stack gap="md">
-      <Group justify="space-between">
-        <Title order={2}>{t("title")}</Title>
-        <Button leftSection={<IconPlus size={16} />} onClick={() => openCreate()}>
-          {t("newSchedule")}
-        </Button>
-      </Group>
+      <PageHeader
+        title={t("title")}
+        actions={
+          <Button leftSection={<IconPlus size={16} />} size="sm" onClick={() => openCreate()}>
+            {t("newSchedule")}
+          </Button>
+        }
+      />
 
       {!isLoading && (data?.items.length ?? 0) === 0 && (
         <Text c="dimmed" size="sm" ta="center" py="xl">
@@ -253,12 +250,14 @@ function SchedulesPage() {
         ))}
       </Stack>
 
-      <Modal
+      <FormModal
         opened={createOpen}
         onClose={() => setCreateOpen(false)}
         title={t("newSchedule")}
-        size="lg"
-        centered
+        externalFormId={CREATE_FORM_ID}
+        onSubmit={() => undefined}
+        submitting={createMutation.isPending}
+        submitDisabled={!isUsableCron(cron)}
       >
         {createOpen && (
           <DiscriminatedSchemaForm
@@ -269,7 +268,7 @@ function SchedulesPage() {
             schemaQuery={getScheduleSchemaOptions()}
             saving={createMutation.isPending}
             submitDisabled={!isUsableCron(cron)}
-            submitLabel={t("common:actions.save")}
+            externalFormId={CREATE_FORM_ID}
             header={
               <Stack gap="md">
                 <TextInput
@@ -305,14 +304,16 @@ function SchedulesPage() {
             }}
           />
         )}
-      </Modal>
+      </FormModal>
 
-      <Modal
+      <FormModal
         opened={editing != null}
         onClose={() => setEditing(null)}
         title={t("editSchedule")}
-        size="lg"
-        centered
+        externalFormId={EDIT_FORM_ID}
+        onSubmit={() => undefined}
+        submitting={updateMutation.isPending}
+        submitDisabled={!isUsableCron(editCron)}
       >
         {editing != null && (
           <DiscriminatedSchemaForm
@@ -325,7 +326,7 @@ function SchedulesPage() {
             schemaQuery={getScheduleSchemaOptions()}
             saving={updateMutation.isPending}
             submitDisabled={!isUsableCron(editCron)}
-            submitLabel={t("common:actions.save")}
+            externalFormId={EDIT_FORM_ID}
             header={
               <Stack gap="md">
                 <TextInput
@@ -350,7 +351,7 @@ function SchedulesPage() {
             }
           />
         )}
-      </Modal>
+      </FormModal>
     </Stack>
   );
 }
