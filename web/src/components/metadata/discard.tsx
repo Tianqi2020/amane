@@ -137,7 +137,7 @@ export function DiscardButton({
       <Button
         size={size}
         variant={variant}
-        color="orange"
+        color="yellow"
         leftSection={<IconArchive size={size === "xs" ? 14 : 16} />}
         loading={task.watching || mutation.isPending}
         disabled={disabled}
@@ -147,7 +147,7 @@ export function DiscardButton({
       </Button>
       <Modal opened={open} onClose={() => setOpen(false)} title={t("discard.title")} size="lg">
         <Stack gap="md">
-          <Alert color="orange" variant="light">
+          <Alert color="yellow" variant="light">
             {t("discard.notice")}
           </Alert>
           <div>
@@ -183,7 +183,7 @@ export function DiscardButton({
               {t("common:actions.cancel")}
             </Button>
             <Button
-              color="orange"
+              color="yellow"
               loading={mutation.isPending}
               onClick={() =>
                 mutation.mutate({
@@ -284,7 +284,7 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
         {record?.reasons && record.reasons.length > 0 && (
           <Group gap={6}>
             {record.reasons.map((reason) => (
-              <Badge key={reason} color="orange" variant="light">
+              <Badge key={reason} color="yellow" variant="light">
                 {reason}
               </Badge>
             ))}
@@ -305,7 +305,7 @@ export function DiscardedPanel({ item }: { item: MetadataResponse }) {
           </Alert>
         )}
         {partial && (
-          <Alert color="orange" variant="light">
+          <Alert color="yellow" variant="light">
             <Stack gap={4}>
               <Text size="sm">{t("discard.archivesPartial", { count: missingList.length })}</Text>
               {missingList.map((archive) => (

@@ -17,7 +17,7 @@ export function SeriesCounts({ counts }: { counts: SeriesCatalogCounts }) {
         {t("counts.missing", { count: counts.missing })}
       </Badge>
       {counts.new > 0 && (
-        <Badge variant="filled" color="orange">
+        <Badge variant="filled" color="yellow" autoContrast>
           {t("counts.new", { count: counts.new })}
         </Badge>
       )}

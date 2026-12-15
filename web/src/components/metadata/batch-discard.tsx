@@ -231,7 +231,7 @@ export function BatchDiscardActions({ items, onSubmitted }: BatchDiscardActionsP
       <Button
         size="xs"
         variant="light"
-        color="orange"
+        color="yellow"
         leftSection={<IconArchive size={14} />}
         disabled={items.length === 0}
         onClick={() => setOpen(true)}
@@ -313,7 +313,7 @@ export function BatchDiscardDialog({
             {t("batchDiscard.noArchiveRoot")}
           </Alert>
         )}
-        <Alert color="orange" variant="light">
+        <Alert color="yellow" variant="light">
           {t("discard.notice")}
         </Alert>
         <div>
@@ -375,7 +375,7 @@ export function BatchDiscardDialog({
                         </Badge>
                       )}
                       {override != null && (
-                        <Badge size="xs" color="orange" variant="light">
+                        <Badge size="xs" color="yellow" variant="light">
                           {t("batchDiscard.customized")}
                         </Badge>
                       )}
@@ -439,7 +439,7 @@ export function BatchDiscardDialog({
             {t("common:actions.cancel")}
           </Button>
           <Button
-            color="orange"
+            color="yellow"
             loading={submitting}
             disabled={!canSubmit}
             onClick={() => onSubmit(payload)}

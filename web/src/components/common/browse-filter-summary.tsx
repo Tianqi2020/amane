@@ -86,7 +86,7 @@ export function BrowseFilterGroup({
     <Box
       component="span"
       className={classes.match}
-      style={indicatorPalette(match === "any" ? "violet" : "green")}
+      style={indicatorPalette(match === "any" ? "violet" : "teal")}
     >
       {matchLabel}
     </Box>

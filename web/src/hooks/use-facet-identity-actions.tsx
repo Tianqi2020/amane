@@ -227,7 +227,7 @@ export function useFacetIdentityActions({
         title: t("manage.mergeConfirm"),
         confirmLabel: t("common:actions.confirm"),
         danger: false,
-        confirmColor: "orange",
+        confirmColor: "yellow",
       };
       let reorganize = false;
       if (syncsNfo) {

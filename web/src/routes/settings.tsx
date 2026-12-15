@@ -243,7 +243,7 @@ function SettingsPage() {
               {t("rebindConfirm.cancel")}
             </Button>
             <Button
-              color="orange"
+              color="yellow"
               disabled={saveMutation.isPending}
               loading={saveMutation.isPending}
               onClick={() => {
