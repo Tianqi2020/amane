@@ -1,6 +1,6 @@
 {
   "title": "系列补全",
-  "description": "按 DMM 系列清单对照本地片库，找出还缺的作品。",
+  "description": "按 DMM 系列清单对照本地片库, 找出还缺的作品.",
   "refreshAll": "刷新全部",
   "refreshQueued": "已提交刷新任务",
   "markSeen": "标为已看",
@@ -11,9 +11,9 @@
   "colActions": "操作",
   "refreshedAt": "刷新于 {{time}}",
   "neverRefreshed": "尚未刷新",
-  "empty": "还没有系列清单，点「刷新全部」生成。",
+  "empty": "还没有系列清单, 点「刷新全部」生成.",
   "unresolvedTitle": "未找到系列 ID",
-  "unresolvedHint": "这些系列名下有影片，但没能确定 DMM 系列 ID；每次刷新全部都会重新尝试。",
+  "unresolvedHint": "这些系列名下有影片, 但没能确定 DMM 系列 ID; 每次刷新全部都会重新尝试.",
   "status": {
     "owned": "有视频",
     "metadata_only": "只有资料",
@@ -34,14 +34,14 @@
     "scrape": "刮削成资料",
     "scrapeAll": "刮削缺的全部 ({{count}})",
     "scrapeQueued": "已提交 {{count}} 个刮削任务",
-    "noCatalog": "还没有这个系列的作品清单。",
-    "empty": "清单里没有作品。",
-    "unresolved": "未找到系列 ID：{{reason}}",
-    "refreshError": "上次刷新失败：{{reason}}",
+    "noCatalog": "还没有这个系列的作品清单.",
+    "empty": "清单里没有作品.",
+    "unresolved": "未找到系列 ID: {{reason}}",
+    "refreshError": "上次刷新失败: {{reason}}",
     "showLimited": "显示限定版 ({{count}})",
     "subscribe": "订阅",
     "subscribed": "已订阅",
-    "subscribeSearching": "正在查找这个系列，找到后自动订阅"
+    "subscribeSearching": "正在查找这个系列, 找到后自动订阅"
   },
   "limited": "限定版",
   "tabs": {
@@ -50,7 +50,7 @@
     "new": "新片"
   },
   "alerts": {
-    "description": "订阅的系列里新出现、本地还没有的作品。",
+    "description": "订阅的系列里新出现、本地还没有的作品.",
     "empty": "订阅的系列暂时没有新片",
     "bell": "系列新片提醒",
     "bellUnread": "订阅的系列有 {{count}} 部新片",
@@ -61,14 +61,14 @@
     "groupCount": "{{count}} 部"
   },
   "subscriptions": {
-    "description": "订阅的系列每次刷新后，出现的新片会提醒在「新片」页签和顶栏铃铛。",
+    "description": "订阅的系列每次刷新后, 出现的新片会提醒在「新片」页签和顶栏铃铛.",
     "noSchedule": "还没有订阅刷新的定时任务",
     "refreshNow": "立即刷新订阅系列",
     "adjustSchedule": "调整周期",
     "runNow": "立即运行",
     "enabled": "已启用",
     "disabled": "已停用",
-    "nextRun": "下次执行：{{time}}",
+    "nextRun": "下次执行: {{time}}",
     "never": "从未",
     "search": "搜索系列名",
     "onlySubscribed": "只看已订阅",

@@ -5,6 +5,7 @@
  *
  * 用法:
  *   node scripts/ui-shots.cjs --base http://127.0.0.1:5173 --out <输出目录> [--pages pages.json] [--only a,b] [--viewports W,N]
+ * 起开发服务器 (不要带 --open, 并设 BROWSER=none 防止在桌面开浏览器): BROWSER=none pnpm exec vite --port 5196 --strictPort
  * 依赖: 本机 playwright (require('playwright') 失败时读环境变量 PLAYWRIGHT_PATH, 指向 playwright 包目录).
  * 页面清单 JSON: [{ "name": "meta-list", "path": "/meta", "clicks": ["筛选"], "waitMs": 2800 }];
  *   clicks 按可见文本依次点击 (按钮/标签), 缺省为空. 默认清单见 DEFAULT_PAGES.
@@ -32,7 +33,17 @@ const DEFAULT_PAGES = [
   { name: "tasks", path: "/tasks" },
   { name: "schedules", path: "/schedules" },
   { name: "series-gaps", path: "/series-gaps" },
-  { name: "nfo-reviews", path: "/nfo-reviews" },
+  { name: "series-gaps-subscriptions", path: "/series-gaps?tab=subscriptions" },
+  { name: "series-gaps-new", path: "/series-gaps?tab=new" },
+  { name: "nfo-reviews-nfo", path: "/nfo-reviews?tab=nfo" },
+  { name: "nfo-reviews-series", path: "/nfo-reviews?tab=series" },
+  { name: "nfo-reviews-duplicates", path: "/nfo-reviews?tab=duplicates" },
+  { name: "nfo-reviews-identity", path: "/nfo-reviews?tab=identity" },
+  { name: "nfo-reviews-facetDedup", path: "/nfo-reviews?tab=facetDedup" },
+  { name: "nfo-reviews-costars", path: "/nfo-reviews?tab=costars" },
+  { name: "nfo-reviews-unmask", path: "/nfo-reviews?tab=unmask" },
+  { name: "nfo-reviews-unresolved", path: "/nfo-reviews?tab=unresolved" },
+  { name: "nfo-reviews-images", path: "/nfo-reviews?tab=images" },
   { name: "lineage", path: "/lineage" },
   { name: "logs", path: "/logs" },
   { name: "data", path: "/data" },
