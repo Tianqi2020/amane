@@ -1,0 +1,64 @@
+"""(fork) 「只填空」来源: 库里字段已有值时, 来源级声明 ``fill_only`` 的演员来源既不覆盖也不参与覆盖.
+
+通用合并 (``merge_actor_scrape_result``: 本次结果优先, 库内值兜底空位) 一字不改. 做法是在它之前, 把本次聚合结果里
+**只由 fill-only 来源提供**、而库里该字段已有值的内容剔除, 于是库内值自然保留; 库里为空的字段照常由它们贡献.
+别的来源的取值 (含与 fill-only 来源取值一致的) 一律不动.
+
+范围: 标量字段 (``_SCALAR_FIELDS``) 逐字段判; 列表字段 ``aliases`` / ``image_urls`` 库里非空时, 只由 fill-only 来源提供的条目不加入.
+``provider_ids`` / ``source_urls`` / ``raw`` 是来源自己的标识与快照, 不是「值」, 不受影响.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ..enums import ActorGender
+from .actor import _SCALAR_FIELDS, AggregatedActor, _scalar_empty
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Iterable, Mapping, Sequence
+
+    from ..crawlers.actor import ActorMetadata
+
+
+def apply_fill_only(
+    fetched: AggregatedActor,
+    current: AggregatedActor,
+    *,
+    kept: Mapping[str, ActorMetadata],
+    fill_only_sites: Collection[str],
+    existing_aliases: Sequence[str],
+) -> AggregatedActor:
+    """返回剔除后的本次聚合结果副本 (``fetched`` 不改); ``kept`` 是通过身份核对、实际参与合并的来源结果."""
+    if not fill_only_sites:
+        return fetched
+    fill = set(fill_only_sites)
+    others = {site: meta for site, meta in kept.items() if site not in fill}
+    out = fetched.model_copy(deep=True)
+
+    for field in _SCALAR_FIELDS:
+        if _scalar_empty(field, getattr(current, field)) or _scalar_empty(field, getattr(out, field)):
+            continue
+        if out.field_sources.get(field) not in fill:
+            continue
+        value = getattr(out, field)
+        if any(getattr(meta, field, None) == value for meta in others.values()):
+            continue  # 别的来源给了同值: 这是普通来源的取值, 不动
+        setattr(out, field, ActorGender.UNKNOWN if field == "gender" else None)
+        out.field_sources.pop(field, None)
+
+    if existing_aliases:
+        fill_aliases = _names(m for s, m in kept.items() if s in fill)
+        other_aliases = _names(others.values())
+        out.aliases = [a for a in out.aliases if a in other_aliases or a not in fill_aliases]
+    if current.image_urls:
+        other_images = {u for meta in others.values() for u in meta.image_urls}
+        fill_images = {u for site, meta in kept.items() if site in fill for u in meta.image_urls}
+        out.image_urls = [u for u in out.image_urls if u in other_images or u not in fill_images]
+        if not out.image_urls:
+            out.field_sources.pop("image_urls", None)
+    return out
+
+
+def _names(metas: Iterable[ActorMetadata]) -> set[str]:
+    return {a for meta in metas for a in ([meta.name] if meta.name else []) + list(meta.aliases)}

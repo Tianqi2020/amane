@@ -70,12 +70,30 @@ def test_default_rescue_routes_and_main_route() -> None:
         "sougouwiki_film",
         "minnano_film",
         "avbase",
+        "javdatabase",  # (fork) javdatabase 追加在 avbase 之后
+        "avwiki_perfect",  # (fork) avwiki_perfect 追加在 javdatabase 之后
+        "javtrailers",  # (fork) javtrailers 追加在 avwiki_perfect 之后
+        "surugaya",  # (fork) surugaya 追加在 javtrailers 之后
     ]
-    assert all(not scraping.rescue_routes[ct] for ct in ContentType if ct is not ContentType.CENSORED)
+    # (fork) 素人是 avwiki_perfect 的专属兜底链 (只放它); 其余类型为空.
+    assert scraping.rescue_routes[ContentType.AMATEUR] == ["avwiki_perfect"]
+    assert all(
+        not scraping.rescue_routes[ct] for ct in ContentType if ct not in (ContentType.CENSORED, ContentType.AMATEUR)
+    )
     route = scraping.content_routes[ContentType.CENSORED]
-    assert not {"wayback_dmm", "wayback_official", "avwiki", "sougouwiki_film", "minnano_film", "avbase"} & {
-        str(s) for s in route
-    }
+    assert not {
+        "wayback_dmm",
+        "wayback_official",
+        "avwiki",
+        "sougouwiki_film",
+        "minnano_film",
+        "avbase",
+        "javdatabase",
+        "avwiki_perfect",
+        "javtrailers",
+        "surugaya",
+    } & {str(s) for s in route}
+    assert "avwiki_perfect" not in {str(s) for s in scraping.content_routes[ContentType.AMATEUR]}
     # 兜底来源默认直连, 每 4 秒一次.
     config = scraping.site_config[SiteName.WAYBACK_DMM]
     assert config.use_proxy is False and config.rate_limit == pytest.approx(0.25)
@@ -96,6 +114,10 @@ def test_rescue_routes_complete_missing_types_and_keep_user_values() -> None:
         "sougouwiki_film",
         "minnano_film",
         "avbase",
+        "javdatabase",  # (fork) javdatabase 追加在 avbase 之后
+        "avwiki_perfect",  # (fork) avwiki_perfect 追加在 javdatabase 之后
+        "javtrailers",  # (fork) javtrailers 追加在 avwiki_perfect 之后
+        "surugaya",  # (fork) surugaya 追加在 javtrailers 之后
     ]
     assert only_other.rescue_routes[ContentType.FC2] == ["wayback_dmm"]
 

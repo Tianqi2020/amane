@@ -213,6 +213,12 @@ class MediaMetadata(BaseModel):
     source_url: str | None = None
     directors: list[str] = Field(default_factory=list)
     extrafanart: list[str] = Field(default_factory=list)
+    # (fork) 下架片剧照兜底: 厂商官网的场景图 (目前只有 aurora). 只留在 raw 快照里, 不进聚合 (不改主路由的剧照顺序);
+    # 别的剧照全部失效时, 刮削的「只补剧照」回合 (``aggregate/stills_rescue``) 才取用. 空时不写进快照 (旧快照的哈希不变).
+    scene_images: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    # (fork) 下架片剧照兜底: avbase 商品编号核对得上本番号的非 DMM 剧照 (duga 等). ``extrafanart`` 保持上游语义 (首选商品那一组, 可含 DMM
+    # 与核对不上的商品的图), 本字段只留在 raw 快照里供「只补剧照」回合取用; 空时不写进快照 (旧快照的哈希不变), 旧快照没有它就不产出剧照.
+    verified_stills: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     # 来源页是网页存档里的快照时才有 (兜底来源); 旧快照没有该键.
     archive: ArchiveRef | None = None
     # 来源选中的是同一部片的哪个商品 (特典版 / 分割版 ...): 只在来源按文件片长换了商品时才有; 旧快照没有该键.

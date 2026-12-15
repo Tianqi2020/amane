@@ -1,5 +1,6 @@
 """占位图相关的管线接线: 类别与大小判据交给 store、预告片已知被清时停在候选链上 (S5)、设置默认值."""
 
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -171,7 +172,7 @@ async def test_min_bytes_setting_decides_adoption(resource_store: ResourceStore,
             "https://s/a.jpg",
             _wc(_Client(content)),
             kind=kind,
-            size_policy=size_policy_from_config(strict),  # type: ignore[arg-type]
+            size_policy=replace(size_policy_from_config(strict), fanart_min_long_side=0),  # type: ignore[arg-type]
         )
         is None
     )
@@ -182,7 +183,7 @@ async def test_min_bytes_setting_decides_adoption(resource_store: ResourceStore,
             "https://s/a.jpg",
             _wc(_Client(content)),
             kind=kind,
-            size_policy=size_policy_from_config(lax),  # type: ignore[arg-type]
+            size_policy=replace(size_policy_from_config(lax), fanart_min_long_side=0),  # type: ignore[arg-type]
         )
         is not None
     )

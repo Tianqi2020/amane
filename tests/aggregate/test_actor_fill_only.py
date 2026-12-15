@@ -1,0 +1,124 @@
+"""(fork) 只填空来源 (javdatabase / avwiki_perfect): 库里字段已有值时不覆盖, 为空才贡献; 其它来源行为不变.
+
+走 ``merge_actor_metadata`` (出 field_sources) → ``apply_fill_only`` → ``merge_actor_scrape_result`` 这条与演员刮削处理一致的链.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from amane.aggregate import AggregatedActor, merge_actor_metadata, merge_actor_scrape_result
+from amane.aggregate.actor_fill_only import apply_fill_only
+from amane.crawlers.actor import ActorMetadata
+from amane.crawlers.actor.sites.avwiki_perfect import AvWikiPerfectActorCrawler
+from amane.crawlers.actor.sites.javdatabase import JavDatabaseActorCrawler
+from amane.crawlers.actor.sites.minnano import MinnanoActorCrawler
+from amane.enums import ActorGender, SiteName
+
+FILL = SiteName.JAVDATABASE
+FILL2 = SiteName.AVWIKI_PERFECT
+NORMAL = SiteName.MINNANO
+
+
+def _run(
+    results: dict[SiteName, ActorMetadata],
+    current: AggregatedActor,
+    *,
+    fill: set[SiteName],
+    existing_aliases: list[str] | None = None,
+) -> AggregatedActor:
+    sites = list(results)
+    fetched = merge_actor_metadata(results, profile_sites=sites, image_sites=sites)
+    fetched = apply_fill_only(
+        fetched,
+        current,
+        kept={str(s): m for s, m in results.items()},
+        fill_only_sites={str(s) for s in fill},
+        existing_aliases=existing_aliases if existing_aliases is not None else [],
+    )
+    return merge_actor_scrape_result(fetched, current)
+
+
+def test_declarations() -> None:
+    assert JavDatabaseActorCrawler.fill_only is True
+    assert AvWikiPerfectActorCrawler.fill_only is True
+    assert MinnanoActorCrawler.fill_only is False
+
+
+@pytest.mark.parametrize("site", [FILL, FILL2])
+def test_filled_library_value_kept(site: SiteName) -> None:
+    current = AggregatedActor(birthday="1990-01-01", height=160, birthplace="東京")
+    meta = ActorMetadata(birthday="1991-02-02", height=170, birthplace="大阪", cup="E")
+    out = _run({site: meta}, current, fill={site})
+    assert (out.birthday, out.height, out.birthplace) == ("1990-01-01", 160, "東京")
+    assert out.cup == "E"  # 库里为空的字段照常贡献
+    assert out.field_sources["cup"] == site
+    assert "birthday" not in out.field_sources or out.field_sources["birthday"] != site
+
+
+@pytest.mark.parametrize("site", [FILL, FILL2])
+def test_empty_library_contributes(site: SiteName) -> None:
+    out = _run({site: ActorMetadata(birthday="1991-02-02", gender=ActorGender.FEMALE)}, AggregatedActor(), fill={site})
+    assert out.birthday == "1991-02-02"
+    assert out.gender == ActorGender.FEMALE
+    assert out.field_sources["birthday"] == site
+
+
+def test_gender_known_in_library_kept() -> None:
+    current = AggregatedActor(gender=ActorGender.MALE)
+    out = _run({FILL: ActorMetadata(gender=ActorGender.FEMALE)}, current, fill={FILL})
+    assert out.gender == ActorGender.MALE
+
+
+def test_regression_normal_source_overrides_as_before() -> None:
+    """同样情形下普通来源照旧覆盖库内值 (通用合并语义不变)."""
+    current = AggregatedActor(birthday="1990-01-01", height=160)
+    meta = ActorMetadata(birthday="1991-02-02", height=170)
+    assert _run({NORMAL: meta}, current, fill=set()).birthday == "1991-02-02"
+    assert _run({NORMAL: meta}, current, fill={FILL}).height == 170  # 声明了别的 fill-only 站也不影响它
+
+
+def test_normal_source_value_kept_when_fill_only_agrees() -> None:
+    current = AggregatedActor(birthday="1990-01-01")
+    out = _run(
+        {NORMAL: ActorMetadata(birthday="1991-02-02"), FILL: ActorMetadata(birthday="1991-02-02")},
+        current,
+        fill={FILL},
+    )
+    assert out.birthday == "1991-02-02"
+
+
+def test_normal_source_wins_over_fill_only_when_both_present() -> None:
+    current = AggregatedActor(birthday="1990-01-01")
+    out = _run(
+        {NORMAL: ActorMetadata(birthday="1991-02-02"), FILL: ActorMetadata(birthday="1999-09-09")},
+        current,
+        fill={FILL},
+    )
+    assert out.birthday == "1991-02-02"
+
+
+def test_lists_not_extended_when_library_has_values() -> None:
+    current = AggregatedActor(image_urls=["https://old/a.jpg"])
+    meta = ActorMetadata(name="Romaji Name", aliases=["Alias X"], image_urls=["https://new/b.jpg"])
+    out = _run({FILL: meta}, current, fill={FILL}, existing_aliases=["既有"])
+    assert out.aliases == []
+    assert out.image_urls == ["https://old/a.jpg"]
+
+
+def test_lists_contribute_when_library_empty() -> None:
+    meta = ActorMetadata(name="Romaji Name", aliases=["Alias X"], image_urls=["https://new/b.jpg"])
+    out = _run({FILL: meta}, AggregatedActor(), fill={FILL})
+    assert out.aliases == ["Romaji Name", "Alias X"]
+    assert out.image_urls == ["https://new/b.jpg"]
+
+
+def test_lists_from_normal_source_unaffected() -> None:
+    current = AggregatedActor(image_urls=["https://old/a.jpg"])
+    results = {
+        NORMAL: ActorMetadata(name="N", aliases=["Shared"], image_urls=["https://n/1.jpg"]),
+        FILL: ActorMetadata(name="Romaji", aliases=["Shared"], image_urls=["https://n/1.jpg", "https://f/2.jpg"]),
+    }
+    out = _run(results, current, fill={FILL}, existing_aliases=["既有"])
+    assert out.aliases == ["N", "Shared"]
+    assert out.image_urls == ["https://n/1.jpg"]

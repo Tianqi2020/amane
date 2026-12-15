@@ -37,6 +37,7 @@ from .images import (
 )
 from .placeholders import ResourceKind, extrafanart_kind, size_policy_from_config
 from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, unscaled_size
+from .stills_round import ExtrafanartReport  # (fork) 下架片剧照兜底
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -60,6 +61,8 @@ class MaterializedImages:
     """物化产生的本地地址 -> 它出自的原始网址 (裁切出的海报指回被裁的封面); 原样保留的网址不在里面."""
     ratio_notes: dict[str, list[str]] = field(default_factory=dict)
     """来源取舍留痕: 字段名 (``thumb_urls`` / ``poster_urls``) -> ``RatioTrace.notes()``; 没做取舍判断、或最终用的不是判过的那张的字段不在里面."""
+    extrafanart_report: ExtrafanartReport | None = None  # (fork) 下架片剧照兜底
+    """这次剧照下载的逐张结果 (没下载剧照时为 ``None``); 刮削按 ``all_gone`` 决定要不要请求只补剧照的兜底来源."""
 
 
 def _internal_url(store: ResourceStore, locator_url: str) -> str:
@@ -541,9 +544,19 @@ async def materialize_images(
         )
 
     # 下载剧照: 按站点优先级, 有结果即停.
+    extrafanart_report: ExtrafanartReport | None = None  # (fork) 下架片剧照兜底
     if DownloadableResource.extrafanart in kinds and extrafanart_urls:
         priority = list(extrafanart_urls.keys())
-        await store.acquire_extrafanart(extrafanart_urls, priority, client, recheck_hours=recheck, size_policy=policy)
+        extrafanart_report = ExtrafanartReport()  # (fork) 下架片剧照兜底
+        await store.acquire_extrafanart(
+            extrafanart_urls,
+            priority,
+            client,
+            recheck_hours=recheck,
+            size_policy=policy,
+            archive_fallback=config.scraping.extrafanart_archive_fallback,  # (fork) 下架片剧照存档兜底
+            report=extrafanart_report,  # (fork) 下架片剧照兜底
+        )
 
     # (fork) 取舍留痕: 只写最终用上的那张
     ratio_notes: dict[str, list[str]] = {}
@@ -559,6 +572,7 @@ async def materialize_images(
         trailer_urls=_winner_first(trailer_urls, trailer_winner),
         origins=origins,
         ratio_notes=ratio_notes,
+        extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底
     )
     logger.debug(
         "images materialized",
