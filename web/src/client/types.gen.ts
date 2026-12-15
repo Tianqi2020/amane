@@ -22040,7 +22040,7 @@ export type ListActorsData = {
         /**
          * Include Filmless
          *
-         * 是否包含没有任何关联影片的演员; 默认只返回至少关联一部影片的演员
+         * 是否包含没有任何关联影片的演员; 为 false 时只返回至少关联一部影片的演员
          */
         include_filmless?: boolean;
         /**

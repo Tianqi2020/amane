@@ -211,6 +211,7 @@ export function ActorFilterControls({ opened, filters, onChange }: ActorFilterCo
             noLabel={t("actors.filterNoImage")}
             onChange={(has_image) => onChange({ has_image })}
           />
+          {/* (fork) 隐藏零作品演员的开关 */}
           <div className={classes.toggle}>
             <Checkbox
               size="sm"

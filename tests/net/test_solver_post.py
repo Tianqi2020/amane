@@ -282,11 +282,55 @@ async def test_post_form_reuses_clearance_without_opening_the_home_page_again() 
 
 async def test_post_form_with_cookies_refreshes_clearance_once_when_direct_post_is_blocked() -> None:
     web = _Web([_GET_WITH_CLEARANCE, _GET_WITH_CLEARANCE])
-    poster = _Poster([(403, "forbidden"), (200, '{"ERROR":1}')])
+    poster = _Poster([(503, "unavailable"), (200, '{"ERROR":1}')])
 
     result = await _backend(web, poster).post_form(URL, data={}, cookies={"session": SECRET}, scope="javlibrary")
 
     assert result.status == 200 and len(poster.calls) == 2 and len(web.calls) == 2  # 作废后重新过盾一次
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_post_form_with_cookies_returns_401_403_to_the_caller_without_touching_the_clearance(status: int) -> None:
+    # 没登录 / 站点拒绝写: 是站点对这次写的答复, 交回调用方 (网关的 WRITE_REJECTED 分支), 不作废 clearance、不计入熔断.
+    web = _Web([_GET_WITH_CLEARANCE])
+    poster = _Poster([(status, "forbidden")])
+    backend = _backend(web, poster)
+
+    result = await backend.post_form(URL, data={}, cookies={"session": SECRET}, scope="javlibrary")
+
+    assert result == FormPostResult(status, "forbidden")
+    assert len(poster.calls) == 1 and len(web.calls) == 1
+    assert "javlibrary" in backend._clearances and not backend._clearance_quick_failures
+
+
+async def test_post_form_with_cookies_treats_a_challenge_page_as_an_invalid_clearance() -> None:
+    web = _Web([_GET_WITH_CLEARANCE, _GET_WITH_CLEARANCE])
+    poster = _Poster([(403, "<html><script>window._cf_chl_opt={};</script></html>"), (200, "{}")])
+
+    result = await _backend(web, poster).post_form(URL, data={}, cookies={"session": SECRET}, scope="javlibrary")
+
+    assert result.status == 200 and len(poster.calls) == 2 and len(web.calls) == 2
+
+
+async def test_post_form_with_cookies_logs_only_the_exception_type_of_an_unexpected_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logged: list[str] = []
+
+    def record(_message: str, **fields: Any) -> None:
+        logged.append(repr(fields))
+
+    monkeypatch.setattr("amane.net.browser.logger.warning", record)
+    monkeypatch.setattr("amane.net.browser.logger.debug", record)
+    web = _Web([_GET_WITH_CLEARANCE])
+    poster = _Poster([RuntimeError(f"boom {SECRET}")])
+
+    with pytest.raises(RequestError) as raised:
+        await _backend(web, poster).post_form(URL, data={}, cookies={"session": SECRET}, scope="javlibrary")
+
+    assert raised.value.failure is not None and raised.value.failure.kind is FailureKind.UNEXPECTED
+    assert logged and all(SECRET not in line and "boom" not in line for line in logged)
+    assert any("RuntimeError" in line for line in logged)
 
 
 async def test_post_form_with_cookies_fails_closed_when_no_clearance_can_be_obtained() -> None:
