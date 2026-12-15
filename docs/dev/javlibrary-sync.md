@@ -43,4 +43,4 @@
 
 ## 登录窗口 (`net/login_window.py`)
 
-站点设置里的「登录」用 camoufox 持久配置目录 (`browser-profiles/<站>`). **该目录里存着登录会话, 等同登录凭据, 不要拷贝或分享.** 已用 `firefox_user_prefs` 关掉保存密码与表单自动填充 (`BROWSER_PREFS`); 取回的 cookie 排除 Cloudflare 自家的 (`cf_*`、`__cf*`、`_cf*`); 用户自己关窗时退出上下文抛的 `TargetClosedError` 不会盖掉 `window_closed`; Playwright 错误的首行经 `secret_scrub` 只写进 debug 日志.
+站点设置里的「登录」用 camoufox 持久配置目录 (`browser-profiles/<站>`). **该目录里存着登录会话, 等同登录凭据, 不要拷贝或分享.** 已用 `firefox_user_prefs` 关掉保存密码与表单自动填充 (`BROWSER_PREFS`); 取回的 cookie 排除 Cloudflare 自家的 (`cf_*`、`__cf*`、`_cf*`); 用户自己关窗时退出上下文抛的 `TargetClosedError` 不会盖掉 `window_closed`; Playwright 错误的首行经 `secret_scrub` 只写进 debug 日志. 表单里有要用户自己做的验证项 (`LoginForm.human_check_selector`; JavLibrary 是「视觉验证」下拉框 `#verification`, 按图选物件) 时, 程序只填账号密码并把焦点移到验证项上, 不点登录按钮: 空着提交站点会弹「请选择」的提示, 用户得先关掉. 选好后由用户自己点「登入」, 之后照常按 `success_cookie_names` 判成功.
