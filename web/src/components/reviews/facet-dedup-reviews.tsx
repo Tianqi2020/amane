@@ -14,6 +14,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   getConfigOptions,
@@ -109,8 +110,8 @@ export function FacetDedupReviews() {
   // 导演等分类的名字不在 NFO 同步范围内 (后端 NFO_SYNC_KINDS), 合并 / 撤销不涉及 NFO.
   const syncsNfo = (kind: FacetKind) =>
     syncNfoSetting && kind !== "director" && kind !== "user_tag";
-  const [view, setView] = useState<View>("pending");
-  const [page, setPage] = useState(1);
+  const [view, setView] = useUrlEnum("view", VIEWS, "pending");
+  const [page, setPage] = useUrlPage();
 
   const { data, isLoading } = useQuery(
     listFacetDedupReviewsOptions({
@@ -277,7 +278,6 @@ export function FacetDedupReviews() {
           getLabel={(v) => t(`facetDedup.view.${v}`)}
           onChange={(next) => {
             setView(next);
-            setPage(1);
           }}
         />
       }

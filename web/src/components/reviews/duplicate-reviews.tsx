@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { type ReactNode, useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listDuplicateReviewsOptions,
@@ -120,8 +121,8 @@ type FileSide = "file" | "other";
 export function DuplicateReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [status, setStatus] = useState<DuplicateReviewStatus>("pending");
-  const [page, setPage] = useState(1);
+  const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
+  const [page, setPage] = useUrlPage();
 
   const { data, isLoading } = useQuery(
     listDuplicateReviewsOptions({
@@ -208,7 +209,6 @@ export function DuplicateReviews() {
           getLabel={(s) => t(STATUS_I18N_KEY[s])}
           onChange={(next) => {
             setStatus(next);
-            setPage(1);
           }}
         />
       }

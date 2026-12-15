@@ -17,6 +17,7 @@ import { notifications } from "@mantine/notifications";
 import { IconChevronRight, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import { getTask, listTaskGroupTasks } from "@/client/sdk.gen";
 import {
@@ -385,8 +386,9 @@ function GroupRow({ group }: { group: TaskGroupItem }) {
 export function TaskGroupPanel() {
   const { t } = useTranslation(["tasks", "common"]);
   const queryClient = useQueryClient();
-  const [page, setPage] = useState(1);
-  const [filter, setFilter] = useState<StatusFilter>("all");
+  // (fork) 页码与状态筛选存进 URL (page / groupStatus), 后退或刷新后回到原位.
+  const [page, setPage] = useUrlPage();
+  const [filter, setFilter] = useUrlEnum<StatusFilter>("groupStatus", GROUP_FILTERS, "all");
   const [includeFailed, setIncludeFailed] = useState(false);
 
   const { data: overview } = useQuery(getTaskOverviewOptions());
@@ -484,7 +486,6 @@ export function TaskGroupPanel() {
           }
           onChange={(next) => {
             setFilter(next);
-            setPage(1);
           }}
         />
         <Group gap="sm">

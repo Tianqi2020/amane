@@ -3,7 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
-import { useState } from "react";
+import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listImageReviewsOptions,
@@ -186,8 +186,8 @@ function ReviewCard({
 export function ImageReviews({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
-  const [view, setView] = useState<(typeof VIEWS)[number]>("pending");
-  const [page, setPage] = useState(1);
+  const [view, setView] = useUrlEnum("view", VIEWS, "pending");
+  const [page, setPage] = useUrlPage();
   const { data, isLoading } = useQuery(
     listImageReviewsOptions({
       query: {
@@ -223,7 +223,6 @@ export function ImageReviews({ film }: { film?: number }) {
           getLabel={(v) => t(`images.view.${v}`)}
           onChange={(next) => {
             setView(next);
-            setPage(1);
           }}
         />
       }

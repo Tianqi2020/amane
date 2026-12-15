@@ -90,6 +90,8 @@ const tasksSearchSchema = z.object({
   page: z.coerce.number().int().min(1).catch(1).default(1),
   /** groups: 一次请求一行 (默认); tasks: 旧的全部任务树. */
   view: z.enum(["groups", "tasks"]).catch("groups").default("groups"),
+  /** (fork) 分组视图的状态筛选 (默认「全部」不写进地址). */
+  groupStatus: z.enum(["active", "finished"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/tasks")({
@@ -829,7 +831,12 @@ function TasksPage() {
         value={view}
         onChange={(next) =>
           void navigate({
-            search: (prev) => ({ ...prev, view: next === "tasks" ? "tasks" : "groups", page: 1 }),
+            search: (prev) => ({
+              ...prev,
+              view: next === "tasks" ? "tasks" : "groups",
+              page: 1,
+              groupStatus: undefined,
+            }),
           })
         }
         data={[
