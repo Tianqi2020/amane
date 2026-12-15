@@ -2047,7 +2047,7 @@ class RejudgeSamplePayload(BaseModel):  # (fork)
     detail: dict[str, Any] = Field(default_factory=dict)
 
 
-class RejudgePreviewResult(BaseModel):  # (fork)
+class RejudgePreviewSnapshot(BaseModel):  # (fork)
     """任务里做的预估 (同 ``POST /reviews/{kind}/rejudge`` 同步返回的预估)."""
 
     kind: RejudgeKind
@@ -2076,5 +2076,5 @@ class ReviewRejudgeResult(BaseModel):
     log_ids: list[int] = Field(default_factory=list)
     stale: bool = False
     """预估摘要与现状不一致, 没有写任何东西."""
-    preview: RejudgePreviewResult | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
+    preview: RejudgePreviewSnapshot | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
     """``dry_run`` 任务的预估结果; 真执行的任务没有."""

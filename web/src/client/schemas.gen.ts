@@ -22554,7 +22554,7 @@ export const RejudgePreviewItemSchema = {
     title: 'RejudgePreviewItem'
 } as const;
 
-export const RejudgePreviewResultSchema = {
+export const RejudgePreviewSnapshotSchema = {
     properties: {
         kind: {
             $ref: '#/components/schemas/RejudgeKind'
@@ -22605,7 +22605,7 @@ export const RejudgePreviewResultSchema = {
         'samples',
         'token'
     ],
-    title: 'RejudgePreviewResult',
+    title: 'RejudgePreviewSnapshot',
     description: '任务里做的预估 (同 ``POST /reviews/{kind}/rejudge`` 同步返回的预估).'
 } as const;
 
@@ -23486,7 +23486,7 @@ export const ReviewRejudgeResultSchema = {
         preview: {
             anyOf: [
                 {
-                    $ref: '#/components/schemas/RejudgePreviewResult'
+                    $ref: '#/components/schemas/RejudgePreviewSnapshot'
                 },
                 {
                     type: 'null'

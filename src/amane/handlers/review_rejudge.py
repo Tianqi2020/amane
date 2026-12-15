@@ -14,7 +14,7 @@ import structlog
 from ..observability.recorder import get_task_id
 from ..reviews.rejudge.protocol import RejudgeContext, RejudgeScope
 from .models import (
-    RejudgePreviewResult,
+    RejudgePreviewSnapshot,
     RejudgeSamplePayload,
     ReviewRejudgePayload,
     ReviewRejudgeResult,
@@ -57,7 +57,7 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
                 result=ReviewRejudgeResult(
                     kind=payload.kind,
                     task_id=get_task_id(),
-                    preview=RejudgePreviewResult(
+                    preview=RejudgePreviewSnapshot(
                         kind=done.kind,
                         total=done.total,
                         counts=done.counts,

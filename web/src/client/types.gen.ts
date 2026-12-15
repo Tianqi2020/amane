@@ -12434,11 +12434,11 @@ export type RejudgePreviewItem = {
 };
 
 /**
- * RejudgePreviewResult
+ * RejudgePreviewSnapshot
  *
  * 任务里做的预估 (同 ``POST /reviews/{kind}/rejudge`` 同步返回的预估).
  */
-export type RejudgePreviewResult = {
+export type RejudgePreviewSnapshot = {
     kind: RejudgeKind;
     /**
      * Total
@@ -13022,7 +13022,7 @@ export type ReviewRejudgeResult = {
      * Stale
      */
     stale?: boolean;
-    preview?: RejudgePreviewResult | null;
+    preview?: RejudgePreviewSnapshot | null;
 };
 
 /**
