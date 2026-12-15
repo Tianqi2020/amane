@@ -336,13 +336,16 @@ export function FanartStrip({
             key={`${url}-${i}`}
             component="button"
             type="button"
+            // (fork) 图未加载时 alt 为空, 按钮名称用「剧照 N」.
+            aria-label={t("fanartThumb", { index: i + 1 })}
             onClick={(e) => openAt(i, e)}
             style={{
               padding: 0,
               border: "2px solid transparent",
               borderRadius: "var(--mantine-radius-sm)",
               cursor: "zoom-in",
-              background: "none",
+              // (fork) 图未加载时显示底色占位, 不露出 alt 文字.
+              background: "var(--mantine-color-default-hover)",
               lineHeight: 0,
             }}
             onMouseEnter={(e) => {
@@ -369,7 +372,8 @@ export function FanartStrip({
             ) : (
               <ProxyImage
                 src={proxyImageUrl(url) ?? url}
-                alt={`thumb-${i}`}
+                // (fork) alt 留空 (名称在按钮 aria-label), 加载中不露出 alt 文字.
+                alt=""
                 referrerPolicy="no-referrer"
                 style={size}
                 placeholder={<span style={size} aria-hidden />}

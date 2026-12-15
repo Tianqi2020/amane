@@ -151,8 +151,9 @@ export function SeriesAlertsTab() {
               <Title order={4}>
                 {group.seriesIds.length > 0 ? (
                   <Link
-                    to="/catalog/$kind/$facetId"
-                    params={{ kind: "series", facetId: String(group.seriesIds[0]?.id) }}
+                    to="/series-gaps/$facetId"
+                    params={{ facetId: String(group.seriesIds[0]?.id) }}
+                    search={{ tab: "new" }}
                     style={{ color: "inherit", textDecoration: "none" }}
                   >
                     {group.seriesIds[0]?.name}
