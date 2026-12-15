@@ -233,3 +233,25 @@ class TestSpaCacheHeaders:
             response = await client.get("/assets/app-abc123.js")
         assert response.status_code == 200
         assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
+
+
+class TestErrorQueryLogged:
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_error_response_logs_redacted_query(self, tmp_path: Path):
+        """Q203: 出错请求记查询参数, 凭据类参数名只留名字; 成功请求不记."""
+        setup_logging(level="INFO", log_dir=tmp_path)
+        handler = _CaptureHandler()
+        logging.getLogger("amane.request").addHandler(handler)
+        try:
+            async with _client(_make_app()) as client:
+                assert (await client.get("/api/guard?limit=5000&api_token=SECRET1&sort_by=x")).status_code == 403
+                assert (await client.get("/api/health?limit=5")).status_code == 200
+        finally:
+            logging.getLogger("amane.request").removeHandler(handler)
+
+        records = _capture(handler)
+        guard = next(m for m in records if m.get("path") == "/api/guard")
+        assert guard["query"] == "limit=5000&api_token=<redacted>&sort_by=x"
+        assert "SECRET1" not in repr(records)
+        health = next(m for m in records if m.get("path") == "/api/health")
+        assert "query" not in health
