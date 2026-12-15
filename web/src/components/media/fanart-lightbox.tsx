@@ -357,7 +357,12 @@ export function FanartStrip({
                 component="span"
                 size="xs"
                 c="dimmed"
-                style={{ ...size, display: "grid", placeItems: "center", background: "var(--mantine-color-default-hover)" }}
+                style={{
+                  ...size,
+                  display: "grid",
+                  placeItems: "center",
+                  background: "var(--mantine-color-default-hover)",
+                }}
               >
                 {t("imageNotFound")}
               </Text>
