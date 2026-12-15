@@ -1,14 +1,4 @@
-import {
-  Badge,
-  Button,
-  Card,
-  Group,
-  SegmentedControl,
-  Stack,
-  Text,
-  Textarea,
-  Title,
-} from "@mantine/core";
+import { Badge, Button, Card, Group, Stack, Text, Textarea, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconPencil, IconSend, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -101,14 +91,11 @@ function CommentModeToggle({
   previewLabel: string;
 }) {
   return (
-    <SegmentedControl
-      size="xs"
+    <EnumToggle
+      options={COMMENT_MODES}
       value={value}
-      onChange={(next) => onChange(next === "preview" ? "preview" : "write")}
-      data={[
-        { label: writeLabel, value: "write" },
-        { label: previewLabel, value: "preview" },
-      ]}
+      onChange={onChange}
+      getLabel={(mode) => (mode === "write" ? writeLabel : previewLabel)}
     />
   );
 }

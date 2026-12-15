@@ -231,7 +231,7 @@ function SavedQueriesPage() {
             >
               {t("batchDelete")}
             </Button>
-            <Badge size="sm" variant="light" tt="none">
+            <Badge size="sm" variant="light">
               {t("common:batch.selected", { count: selection.selectedIds.length })}
             </Badge>
           </>

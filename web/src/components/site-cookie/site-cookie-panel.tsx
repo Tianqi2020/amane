@@ -5,7 +5,6 @@ import {
   FileInput,
   Group,
   Modal,
-  SegmentedControl,
   Stack,
   Text,
   Textarea,
@@ -32,6 +31,9 @@ import type {
   LoginWindowResponse,
 } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
+import { EnumToggle } from "@/components/common/enum-toggle";
+
+const COOKIE_IMPORT_MODES = ["replace", "merge"] as const;
 
 const STATUS_COLOR: Record<CookieStatus, string> = {
   valid: "teal",
@@ -303,13 +305,11 @@ export function SiteCookiePanel({ site }: { site: string }) {
               if (file != null) void file.text().then(setText);
             }}
           />
-          <SegmentedControl
+          <EnumToggle
+            options={COOKIE_IMPORT_MODES}
             value={mode}
-            onChange={(value) => setMode(value === "merge" ? "merge" : "replace")}
-            data={[
-              { value: "replace", label: t("siteCookie.mode.replace") },
-              { value: "merge", label: t("siteCookie.mode.merge") },
-            ]}
+            onChange={setMode}
+            getLabel={(value) => t(`siteCookie.mode.${value}`)}
           />
           {result != null && result.suspended_until != null && (
             <Text size="sm" c="red">

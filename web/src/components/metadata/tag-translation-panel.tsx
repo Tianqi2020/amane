@@ -1,14 +1,4 @@
-import {
-  Badge,
-  Button,
-  Group,
-  Modal,
-  Pagination,
-  Stack,
-  Table,
-  Text,
-  TextInput,
-} from "@mantine/core";
+import { Badge, Button, Group, Modal, Stack, Table, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconCheck,
@@ -32,6 +22,7 @@ import type { TagTranslationItem } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { ListPagination } from "@/components/common/list-pagination";
 
 const PAGE_SIZE = 20;
 
@@ -305,11 +296,7 @@ function TranslationTable() {
           {t("common:status.empty")}
         </Text>
       )}
-      {total > PAGE_SIZE && (
-        <Group justify="center">
-          <Pagination total={Math.ceil(total / PAGE_SIZE)} value={page} onChange={setPage} />
-        </Group>
-      )}
+      <ListPagination totalPages={Math.ceil(total / PAGE_SIZE)} page={page} onChange={setPage} />
       <Text size="xs" c="dimmed">
         {t("tagTranslation.retranslateNote")}{" "}
         <Link to="/meta">{t("tagTranslation.openMetadata")}</Link>
