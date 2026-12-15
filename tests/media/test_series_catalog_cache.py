@@ -472,3 +472,59 @@ def test_work_dir_name_sanitized_gets_hash_suffix(number: str) -> None:
 def test_work_dir_name_does_not_collide_after_sanitizing() -> None:
     assert work_dir_name("ＡＢＣ-001") != work_dir_name("ＸＹＺ-001")
     assert work_dir_name("ABC") != work_dir_name("ABC.")
+
+
+@pytest.mark.asyncio
+async def test_incomplete_stills_retry_reuses_existing_stills(tmp_path: Path) -> None:
+    """补剧照: 已有的剧照直接沿用不重下, 从第一张缺的开始, 沿用的大小算进预算."""
+    payloads: dict[str, bytes | _Redirect | _Fail] = {
+        DIGITAL: _jpeg(150_000),
+        _still(1): _jpeg(50_000, "red"),
+        _still(2): _Fail(503),
+        _still(3): _jpeg(50_000, "yellow"),
+    }
+    client = _Client(payloads)
+    cache = _cache(tmp_path, client, max_work_bytes=270_000)
+    work = _work([DIGITAL], [[_still(1), _still(2), _still(3)]])
+    first = await cache.fill(work)
+    assert first is not None and first.stills == ("still-01.jpg",) and first.stills_incomplete
+    payloads[_still(2)] = _jpeg(50_000, "green")
+    info_path = cache.work_dir("ABC-001") / INFO_NAME
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    info["fetched_at"] = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
+    info_path.write_text(json.dumps(info), encoding="utf-8")
+    client.calls.clear()
+    result = await cache.fill(work)
+    assert result is not None and result.stills == ("still-01.jpg", "still-02.jpg")
+    assert client.calls == [_still(2), _still(3)]  # 不重下封面与第 1 张
+    # 预算 270 KB: 封面 150 + 沿用 50 + 第 2 张 50 = 250, 第 3 张 (50) 超出, 到此为止且不算不全.
+    assert result.stills_incomplete is False
+    assert cache.due("ABC-001", now=datetime.now(UTC) + timedelta(days=1)) is False
+
+
+@pytest.mark.asyncio
+async def test_incomplete_stills_retry_continues_in_same_set(tmp_path: Path) -> None:
+    """上次剧照取自第 2 组: 补剧照接着第 2 组下, 不回头试第 1 组."""
+    s1, s2 = (
+        [_still(1, "https://x.example/a")],
+        [_still(n, "https://pics.dmm.co.jp/digital/video/abc00001/abc00001jp") for n in (1, 2, 3)],
+    )
+    payloads: dict[str, bytes | _Redirect | _Fail] = {
+        DIGITAL: _jpeg(150_000),
+        s2[0]: _jpeg(50_000, "red"),
+        s2[1]: _Fail(503),
+        s2[2]: _jpeg(50_000, "green"),
+    }
+    client = _Client(payloads)
+    cache = _cache(tmp_path, client)
+    work = _work([DIGITAL], [s1, s2])
+    first = await cache.fill(work)
+    assert first is not None and first.still_set == 1 and first.stills_incomplete
+    payloads[s2[1]] = _jpeg(50_000, "yellow")
+    info_path = cache.work_dir("ABC-001") / INFO_NAME
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    info["fetched_at"] = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
+    info_path.write_text(json.dumps(info), encoding="utf-8")
+    client.calls.clear()
+    result = await cache.fill(work)
+    assert result is not None and len(result.stills) == 3 and client.calls == [s2[1], s2[2]]
