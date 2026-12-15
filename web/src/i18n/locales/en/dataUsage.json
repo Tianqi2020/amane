@@ -175,7 +175,7 @@
     },
     "library_trash": {
       "name": "Old image recycle bin",
-      "note": "Old images replaced during organizing. They can no longer be restored from the Old image recycle bin. With test mode on they are moved into the undo area instead of deleted."
+      "note": "Old images replaced during organizing, plus files moved out by legacy cleanup and deletes (the .amane_trash folder inside each library). They can no longer be restored from the Old image recycle bin. With test mode on they are moved into the undo area instead of deleted."
     },
     "library_undo": {
       "name": "Test mode undo area",
@@ -206,9 +206,9 @@
     "doneTitle": "Cleaned up",
     "done": "Removed {{counts}}, freed {{size}}; package {{file}}",
     "pagesLeftover": "{{value}} originals could not be deleted and remain in the originals store (they are also in the package); no data is affected",
-    "packages": "Recovery packages",
+    "packages": "Source purge recovery packages",
     "noPackages": "No recovery packages yet",
-    "retention": "Packages are kept for {{days}} days and then deleted automatically (see Trash in Settings)",
+    "retention": "Packages are kept for {{days}} days and then deleted automatically (see the Trash section on the Settings Legacy files and trash page)",
     "retentionNever": "Packages never expire by age",
     "columns": {
       "time": "Cleaned at",
