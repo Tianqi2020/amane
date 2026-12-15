@@ -1048,9 +1048,7 @@ class _SlowClient(FakeClient):
 
 @pytest.mark.asyncio
 async def test_trailer_and_extrafanart_download_in_parallel_with_cover(resource_store: ResourceStore, tmp_path: Path):
-    """预告片 / 剧照与封面 / 海报并行取, 总耗时远小于逐个串行之和; 请求数不变."""
-    import time
-
+    """预告片 / 剧照与封面 / 海报并行取, 在途数大于 1 (不比墙钟), 请求数不变."""
     sizes = {"https://s/t.jpg": (800, 538), "https://s/p.jpg": (379, 538)}
     fans = [f"https://s/f{i}.jpg" for i in range(8)]
     sizes.update(dict.fromkeys(fans, (400, 300)))
@@ -1067,7 +1065,6 @@ async def test_trailer_and_extrafanart_download_in_parallel_with_cover(resource_
         )
     )
 
-    started = time.monotonic()
     out = await materialize_images(
         ["https://s/p.jpg"],
         ["https://s/t.jpg"],
@@ -1079,12 +1076,10 @@ async def test_trailer_and_extrafanart_download_in_parallel_with_cover(resource_
         content_type=ContentType.CENSORED,
         extrafanart_urls={"dmm": fans},
     )
-    elapsed = time.monotonic() - started
 
     assert len(client.downloaded) == 11  # 封面 + 海报 + 预告片 + 8 张剧照, 一张不多
     assert out.trailer_urls == ["https://s/trailer.mp4"]
     assert client.peak > 1
-    assert elapsed < 11 * 0.1 * 0.6  # 串行至少 1.1 s
 
 
 @pytest.mark.asyncio

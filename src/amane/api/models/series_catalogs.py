@@ -91,14 +91,15 @@ class SeriesWorkItem(BaseModel):
     status: SeriesWorkStatus
     is_new: bool
     in_source: bool
+    """来源 (DMM / r18) 本次仍给出该作品; 否则为已下架或改号."""
     limited: bool
     """其它发行形态 (FANZA 限定版 / 蓝光 / DOD / 限定套装): 不计数、不进「刮削缺的全部」, 前端默认折叠."""
     edition_of: str | None
-    """是这个番号的其它发行形态 (基础番号在清单里时才有)."""
+    """本作品是这个基础番号的其它发行形态 (基础番号不一定在清单里: 标题带形态标记也算, 此时该番号没有对应作品)."""
     edition_form: str | None
+    """形态: ``bluray`` / ``dod`` / ``ec`` / ``limited`` / ``bonus`` / ``rental``; 不是其它形态时为 None."""
     other_editions: list[SeriesWorkEdition]
     """本作品的其它发行形态."""
-    """来源 (DMM / r18) 本次仍给出该作品; 否则为已下架或改号."""
 
 
 class SeriesCatalogDetailResponse(SeriesCatalogItem):

@@ -13237,6 +13237,18 @@ export type ScrapeSubmission = {
      */
     legacy_nfo?: boolean;
     /**
+     * No Organize
+     *
+     * 只刮削, 不链自动整理 (整理只由用户本人发起); 默认保持上游行为
+     */
+    no_organize?: boolean;
+    /**
+     * Variant
+     *
+     * 同号有多个条目时指明刮哪一个 (没有文件的按条目重刮用)
+     */
+    variant?: string;
+    /**
      * Type
      */
     type: 'scrape';

@@ -745,6 +745,14 @@
           "hentai": "动漫"
         }
       },
+      "no_organize": {
+        "label": "不排自动整理",
+        "description": "只刮削, 不链自动整理 (整理只由用户本人发起)"
+      },
+      "variant": {
+        "label": "条目标识",
+        "description": "同号有多个条目时指明刮哪一个"
+      },
       "legacy_nfo": {
         "label": "从旧 NFO 导入",
         "description": "读取视频旁的旧 NFO 与网上数据逐字段核对; 需指定文件 ID"

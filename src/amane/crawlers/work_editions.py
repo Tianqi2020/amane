@@ -83,23 +83,32 @@ def _form(prefix: str, suffix: str) -> str:
     return FORM_LIMITED if prefix else ""
 
 
+def _rental_base(row: CatalogEntry) -> str | None:
+    rental = _RENTAL.match(_STORE.sub("", (row.content_id or "").strip().lower()))
+    return f"{rental['label'].upper()}-{int(rental['digits']):03d}" if rental is not None else None
+
+
 def classify_editions(entries: Iterable[CatalogEntry]) -> dict[str, Edition]:
     """同一清单的作品 -> {规范番号: Edition}; 不是其它形态的作品不在结果里. 清单要整批传 (基础番号在不在是旁证)."""
     rows = list(entries)
     canon = {canonical_number(row.number) for row in rows}
     out: dict[str, Edition] = {}
-    titles = {canonical_number(row.number): (row.title or "").strip() for row in rows}
+    rentals = {canonical_number(row.number): _rental_base(row) for row in rows if _rental_base(row) is not None}
     for row in rows:
-        rental = _RENTAL.match(_STORE.sub("", (row.content_id or "").strip().lower()))
-        if rental is not None:
-            base = f"{rental['label'].upper()}-{int(rental['digits']):03d}"
+        number = canonical_number(row.number)
+        base = rentals.get(number)
+        if base is not None:
             title = (row.title or "").strip()
-            # 旁证: 基础番号在清单里 (标题相同也算, 基础作品本身可能已下架不在清单)
-            if base != canonical_number(row.number) and (
-                base in canon
-                or (title and any(t == title for n, t in titles.items() if n != canonical_number(row.number)))
-            ):
-                out[canonical_number(row.number)] = Edition(base=base, form=FORM_RENTAL)
+            # 旁证: 基础番号在清单里; 或同标题的另一部作品就是基础番号 / 同样是这个基础的租赁版 (基础本身已下架时).
+            # 只凭「标题相同」不够: 系列里不同番号常共用标题.
+            same_title_base = bool(title) and any(
+                other is not row
+                and (other.title or "").strip() == title
+                and (canonical_number(other.number) == base or rentals.get(canonical_number(other.number)) == base)
+                for other in rows
+            )
+            if base != number and (base in canon or same_title_base):
+                out[number] = Edition(base=base, form=FORM_RENTAL)
             continue
         parts = _split(row)
         if parts is None:

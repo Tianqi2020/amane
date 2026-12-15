@@ -48,6 +48,30 @@ class TestTaskBatchSubmit:
         assert from_number.payload["use_cache"] == []
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_scrape_no_organize_and_variant_reach_the_payload(
+        self, client: AsyncClient, seed_library: Repository, stop_worker: None
+    ) -> None:
+        """(fork) 「重试翻译」这类按文件重提的刮削带 no_organize / variant 入队; 缺省时不出现在载荷里."""
+        media = await seed_library.create_media_file(library_id=1, path="/video/NOO-123-C.mp4")
+        assert media.id is not None
+        resp = await client.post(
+            "tasks/batch/submit",
+            json={
+                "submissions": [
+                    {"type": "scrape", "media_id": media.id, "no_organize": True, "variant": "v1"},
+                    {"type": "scrape", "number": "NOO-999"},
+                ]
+            },
+        )
+        assert resp.status_code == 202
+        ids = resp.json()["task_ids"]
+        flagged = await seed_library.get_task(ids[0])
+        plain = await seed_library.get_task(ids[1])
+        assert flagged is not None and plain is not None
+        assert flagged.payload["no_organize"] is True and flagged.payload["variant"] == "v1"
+        assert "no_organize" not in plain.payload and "variant" not in plain.payload
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_missing_and_in_request_duplicates(
         self, client: AsyncClient, seed_library: Repository, stop_worker: None
     ) -> None:

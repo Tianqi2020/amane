@@ -183,7 +183,9 @@ def _has_provenance(record: Resource) -> bool:
 
 
 def is_pathless_url(url: str) -> bool:
-    """http(s) 网址没有路径 (空或只有 ``/``): 站点给了图床根地址或空 src, 不是文件. (fork)"""
+    """http(s) 网址没有路径 (空或只有 ``/``): 站点给了图床根地址或空 src, 不是文件. (fork)
+
+    只看路径: ``https://host/?url=...`` 这类靠查询串取图的形态不支持, 也会被当作没有路径."""
     parts = urlsplit(url)
     return parts.scheme in ("http", "https") and parts.path in ("", "/")
 
@@ -488,8 +490,12 @@ class ResourceStore:
             return None
         # (fork) 首次就拿到占位图时没有资源行, 库里没有节流记录: 内存占位表 (24 小时过期) 命中就不再去撞上游 (Q205).
         # 已有占位行的走上面按核对间隔的节流, 不在此处拦, 以免挡住重刮要求的重试.
-        if not placeholder_row and self.is_upstream_placeholder(url):
+        if not placeholder_row and self.is_upstream_placeholder(url, recheck_hours=recheck_hours):
             logger.info("resource known upstream placeholder, not downloading again", url=url)
+            if verdict_out is not None:
+                verdict_out.append(
+                    CHECK_SOURCE_GONE
+                )  # (fork) 与已有占位行的分支同义: 剧照兜底按「已下架」判, 不当瞬时失败
             return cached if reason == REASON_REMOTE_CHANGED else None
         # 重下失败时: 本地损坏的文件不能当作命中; 只是远端变了, 现有文件仍可用.
         fallback = cached if reason == REASON_REMOTE_CHANGED else None
@@ -794,16 +800,22 @@ class ResourceStore:
         while len(self._upstream_placeholders) > _UPSTREAM_PLACEHOLDER_MEMORY:
             self._upstream_placeholders.popitem(last=False)
 
-    def is_upstream_placeholder(self, url: str) -> bool:
+    def is_upstream_placeholder(self, url: str, *, recheck_hours: float | None = None) -> bool:
         """近 ``PLACEHOLDER_RETRY_HOURS`` 内下载这个网址时上游只给了占位图 (NOW PRINTING 等).
+
+        ``recheck_hours`` (取图时传调用方的核对间隔, 重刮会给更短的) 给定时窗口取两者较小, 0 表示不拦 (记录保留).
 
         过期的记录删掉: DMM 的占位图是临时的, 上市前后换成正式图, 正式版连续跑很久也要能再去取.
         """
         noted = self._upstream_placeholders.get(url)
         if noted is None:
             return False
-        if time.monotonic() - noted >= PLACEHOLDER_RETRY_HOURS * 3600:
-            del self._upstream_placeholders[url]
+        window = PLACEHOLDER_RETRY_HOURS if recheck_hours is None else min(PLACEHOLDER_RETRY_HOURS, recheck_hours)
+        if window <= 0:
+            return False
+        if time.monotonic() - noted >= window * 3600:
+            if window >= PLACEHOLDER_RETRY_HOURS:
+                del self._upstream_placeholders[url]
             return False
         return True
 

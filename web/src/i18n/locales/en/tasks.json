@@ -819,6 +819,14 @@
           "hentai": "Hentai"
         }
       },
+      "no_organize": {
+        "label": "Skip auto-organize",
+        "description": "Scrape only, do not chain automatic organize (organizing is only started by the user)"
+      },
+      "variant": {
+        "label": "Variant",
+        "description": "Which entry to scrape when a number has several"
+      },
       "legacy_nfo": {
         "label": "Import from legacy NFO",
         "description": "Cross-check the legacy NFO next to the video with scraped data field by field; requires a file ID"

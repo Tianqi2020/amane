@@ -93,7 +93,10 @@ def test_editions_of_groups_by_base_and_other_edition_numbers_includes_dk_tk() -
 def test_rental_needs_corroboration_and_does_not_hit_r_labels() -> None:
     """レンタル版: 基础不在清单且标题也对不上时保留独立; 以 R 开头的正常番号 (没有 r 后缀) 不受影响."""
     assert classify_editions([_e("RSDMU-931", "1rsdmu931r", "x")]) == {}
-    found = classify_editions([_e("RSDMU-931", "1rsdmu931r", "同标题"), _e("SDMU-999", "1sdmu999", "同标题")])
-    assert [e.base for e in found.values()] == ["SDMU-931"]  # 标题与清单里的作品相同也算旁证
+    # 只凭同标题不够: 别的番号 (SDMU-999) 共用标题不是旁证
+    assert classify_editions([_e("RSDMU-931", "1rsdmu931r", "同标题"), _e("SDMU-999", "1sdmu999", "同标题")]) == {}
+    # 同标题的作品就是基础番号本身 (基础在清单里) 或同基础的另一租赁版: 是旁证
+    found = classify_editions([_e("RSDMU-931", "1rsdmu931r", "同标题"), _e("RSDMU-931B", "2rsdmu931r", "同标题")])
+    assert sorted(e.base for e in found.values()) == ["SDMU-931", "SDMU-931"]
     normal = [_e("ROYD-353", "royd00353", "t"), _e("OYD-353", "oyd00353", "t"), _e("RKI-726", "rki00726", "u")]
     assert classify_editions(normal) == {}

@@ -144,7 +144,8 @@ async def _acquire_cover(
         if local is None:
             continue
         kind = await asyncio.to_thread(assess_cover, local, poster_ratio=poster_ratio)
-        if twin is not None:
+        # 只在判出确定形状时记 (读不出来的 aws 图换标准图床也许能读): 否则会把本可用的同图跳过.
+        if twin is not None and kind is not CoverKind.UNREADABLE:
             judged_images.add(twin)
         if kind is CoverKind.JACKET:
             if judge is not None and trace is not None:
@@ -378,6 +379,8 @@ async def materialize_images(
             report=extrafanart_report,  # (fork) 下架片剧照兜底
         )
 
+    # 注意: 封面 / 海报挑选 (``_acquire_front`` 借用剧照首张当海报候选) 与剧照任务可能同时取同一网址; ``ResourceStore`` 按网址串行写入,
+    # 后到的命中缓存, 不会重复下载或写坏.
     trailer_task = asyncio.create_task(acquire_trailer()) if DownloadableResource.trailer in kinds else None
     fanart_task = asyncio.create_task(acquire_extrafanart()) if want_fanart else None
     try:
@@ -398,10 +401,11 @@ async def materialize_images(
             extrafanart_report=extrafanart_report,
         )
     except BaseException:
-        pending = [task for task in (trailer_task, fanart_task) if task is not None and not task.done()]
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        background = [task for task in (trailer_task, fanart_task) if task is not None]
+        for task in background:
+            task.cancel()  # 已结束的无副作用
+        # 全部收回 (含已带异常结束的), 免得「Task exception was never retrieved」
+        await asyncio.gather(*background, return_exceptions=True)
         raise
 
 
@@ -424,6 +428,7 @@ async def _materialize_images(
 ) -> MaterializedImages:
     """仅下载集合内的类型; 未选中的保留聚合 URL.
 
+    只能经 ``materialize_images`` 调用: 预告片 / 剧照的后台任务由它创建与收回, 直接调用时这两类不会下载.
     候选按序尝试, 命中即停; 未命中的候选保序留在尾部, 供来源恢复后重试.
     extrafanart 仅下载到 Resource, 站点分组结构不重排.
     海报裁切只对 ``allows_poster_crop`` 放行的类型执行; 开启 ``verify_cover`` 时封面按

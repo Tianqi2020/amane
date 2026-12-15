@@ -43,8 +43,8 @@
     "empty": "The listing has no works.",
     "unresolved": "Series ID not found: {{reason}}",
     "refreshError": "Last refresh failed: {{reason}}",
-    "showLimited_one": "Show limited editions ({{count}})",
-    "showLimited_other": "Show limited editions ({{count}})",
+    "showLimited_one": "Show other editions ({{count}})",
+    "showLimited_other": "Show other editions ({{count}})",
     "subscribe": "Subscribe",
     "subscribed": "Subscribed",
     "subscribeSearching": "Looking up this series; it will be subscribed automatically once found"
@@ -109,7 +109,5 @@
   "stillsBadge_one": "{{count}} still",
   "stillsBadge_other": "{{count}} stills",
   "showStills_one": "Show still ({{count}})",
-  "showStills_other": "Show stills ({{count}})",
-  "otherEditions_one": "otherEditions",
-  "otherEditions_other": "otherEditions"
+  "showStills_other": "Show stills ({{count}})"
 }

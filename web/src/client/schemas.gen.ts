@@ -23880,6 +23880,18 @@ export const ScrapeSubmissionSchema = {
             description: '同时读取视频旁的旧 NFO 与网上结果比对; 需要 media_id',
             default: false
         },
+        no_organize: {
+            type: 'boolean',
+            title: 'No Organize',
+            description: '只刮削, 不链自动整理 (整理只由用户本人发起); 默认保持上游行为',
+            default: false
+        },
+        variant: {
+            type: 'string',
+            title: 'Variant',
+            description: '同号有多个条目时指明刮哪一个 (没有文件的按条目重刮用)',
+            default: ''
+        },
         type: {
             type: 'string',
             const: 'scrape',

@@ -38,7 +38,7 @@
     "empty": "清单里没有作品.",
     "unresolved": "未找到系列 ID: {{reason}}",
     "refreshError": "上次刷新失败: {{reason}}",
-    "showLimited": "显示限定版 ({{count}})",
+    "showLimited": "显示其它版本 ({{count}})",
     "subscribe": "订阅",
     "subscribed": "已订阅",
     "subscribeSearching": "正在查找这个系列, 找到后自动订阅"

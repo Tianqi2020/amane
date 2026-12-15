@@ -10,7 +10,7 @@ from .r18dev import R18Database, R18Repository
 from .r18dev.mapper import gallery_urls
 from .r18dev.models import R18SeriesWork
 from .sites.dmm import DmmCrawler
-from .sites.dmm_cdn import PICS_CDN
+from .sites.dmm_cdn import HIGH_RES_CDN, PICS_CDN
 from .work_number import canonical_number
 
 logger = structlog.get_logger()
@@ -117,4 +117,7 @@ def _landscape_cover(work: SeriesWork) -> SeriesWork:
 
 
 def _ps_to_pl(url: str) -> str:
-    return f"{url.removesuffix('ps.jpg')}pl.jpg" if url.endswith("ps.jpg") else url
+    """只改 DMM 两个图床上的地址; 别的站的 ``ps.jpg`` 不一定是同一种预览小图, 原样不动."""
+    if url.endswith("ps.jpg") and url.startswith((f"{PICS_CDN}/", f"{HIGH_RES_CDN}/")):
+        return f"{url.removesuffix('ps.jpg')}pl.jpg"
+    return url
