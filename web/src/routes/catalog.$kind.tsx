@@ -11,6 +11,7 @@ import { BrowsePageShell } from "@/components/common/browse-page-shell";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListPagination } from "@/components/common/list-pagination";
 import { PageSizeSelect } from "@/components/common/page-size-select";
+import { SettingsLink } from "@/components/common/settings-link";
 import { SortMenu } from "@/components/common/sort-menu";
 import { TriStateSegment } from "@/components/common/tri-state-segment";
 import { FacetDedupButton } from "@/components/metadata/facet-dedup-button";
@@ -212,6 +213,10 @@ function CatalogKindPage() {
           {(kind === "studio" || kind === "publisher") && <FacetNamesButton kind={kind} />}
           {kind === "tag" && <GenreCanonButton />}
           {kind === "tag" && <TagTranslationButton />}
+          {/* (fork) 标签译名 / 打码还原相关设置 */}
+          {kind === "tag" && (
+            <SettingsLink section="unmask" label={t("common:settingsLink.unmaskSettings")} />
+          )}
           {/* 窄屏的筛选在底部面板里常驻展开, 该开关只在宽屏有意义. */}
           {narrow || !supportsFavorite ? null : (
             <HintedActionIcon

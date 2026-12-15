@@ -5,6 +5,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { submitTaskMutation } from "@/client/@tanstack/react-query.gen";
+import { SettingsLink } from "@/components/common/settings-link";
 import type { FacetDedupKind } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 
@@ -37,15 +38,19 @@ export function FacetDedupButton({ kind }: { kind: FacetDedupKind }) {
       }),
   });
   return (
-    <Tooltip label={t("dedup.actorHint")} disabled={kind !== "actor"} multiline w={280} withArrow>
-      <Button
-        variant="default"
-        leftSection={<IconArrowMerge size={16} />}
-        loading={submit.isPending}
-        onClick={() => submit.mutate({ body: { type: "facet_dedup", kind } })}
-      >
-        {t("dedup.find")}
-      </Button>
-    </Tooltip>
+    <>
+      <Tooltip label={t("dedup.actorHint")} disabled={kind !== "actor"} multiline w={280} withArrow>
+        <Button
+          variant="default"
+          leftSection={<IconArrowMerge size={16} />}
+          loading={submit.isPending}
+          onClick={() => submit.mutate({ body: { type: "facet_dedup", kind } })}
+        >
+          {t("dedup.find")}
+        </Button>
+      </Tooltip>
+      {/* (fork) 自动合并、同步 NFO 等选项在设置的「重名查重」页 */}
+      <SettingsLink section="facet_dedup" label={t("common:settingsLink.dedupSettings")} />
+    </>
   );
 }
