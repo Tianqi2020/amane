@@ -13,7 +13,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
@@ -38,6 +38,7 @@ import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { toneColor } from "@/lib/ui-colors";
+import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 20;
 
@@ -161,9 +162,9 @@ function FilmCard({
             aria-label={film.number}
           />
           <Box style={{ minWidth: 0 }}>
-            <Link
-              to="/meta/$metadataId"
-              params={{ metadataId: String(film.metadata_id) }}
+            <OriginLink
+              kind="meta"
+              id={film.metadata_id}
               style={{
                 color: "var(--mantine-color-anchor)",
                 fontWeight: 600,
@@ -171,7 +172,7 @@ function FilmCard({
               }}
             >
               {film.number}
-            </Link>
+            </OriginLink>
             {film.title != null && (
               <Text size="xs" c="dimmed" lineClamp={1}>
                 {film.title}

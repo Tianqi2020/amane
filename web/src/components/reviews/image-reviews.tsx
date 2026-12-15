@@ -1,7 +1,6 @@
 import { Badge, Box, Button, Group, Image, Paper, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import type { ParseKeys } from "i18next";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
@@ -20,6 +19,7 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { proxyImageUrl } from "@/lib/utils";
 import { toneColor } from "@/lib/ui-colors";
+import { OriginLink } from "@/components/common/origin-link";
 
 const PAGE_SIZE = 20;
 const VIEWS = ["pending", "resolved"] as const;
@@ -112,9 +112,9 @@ function ReviewCard({
       <Group justify="space-between" wrap="nowrap" mb="xs">
         <Box style={{ minWidth: 0 }}>
           <Group gap="xs">
-            <Link
-              to="/meta/$metadataId"
-              params={{ metadataId: String(item.metadata_id) }}
+            <OriginLink
+              kind="meta"
+              id={item.metadata_id}
               style={{
                 color: "var(--mantine-color-anchor)",
                 fontWeight: 600,
@@ -122,7 +122,7 @@ function ReviewCard({
               }}
             >
               {item.number}
-            </Link>
+            </OriginLink>
             <Badge size="sm" color={toneColor("warning")} variant="light">
               {t(KIND_I18N_KEY[item.kind])}
             </Badge>
