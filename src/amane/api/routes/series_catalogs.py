@@ -172,8 +172,12 @@ async def get_series_catalog_by_series(series_id: int, repo: RepoDep, images: Im
     if detail is None:
         return SeriesGapsResponse(catalog=None, unresolved_reason=None)
     library = await repo.library_covers_by_number([row.work.number for row in detail.works])
-    # 片库里已有的作品用影片封面, 不读它们的缓存 info.json.
-    cached_numbers = [row.work.number for row in detail.works if row.work.number.upper() not in library]
+    # 片库里已有的作品用影片封面, 不读它们的缓存 info.json; 片库没封面的照缓存流程走.
+    cached_numbers = [
+        row.work.number
+        for row in detail.works
+        if (owned := library.get(row.work.number.upper())) is None or owned.cover_url is None
+    ]
     fields = await asyncio.to_thread(_image_fields_batch, images, cached_numbers)
     return SeriesGapsResponse(catalog=_detail_response(detail, fields, library), unresolved_reason=None)
 

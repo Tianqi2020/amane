@@ -332,11 +332,13 @@ class _FakeImages:
     def __init__(
         self,
         results: Mapping[str, str | None],
+        incomplete: frozenset[str] = frozenset(),
         fail: frozenset[str] = frozenset(),
         failures: Mapping[str, int] | None = None,
     ) -> None:
         self.results = results
         self.failures = failures or {}
+        self.incomplete = incomplete
         self.fail = fail
         self.numbers: list[str] = []
 
@@ -346,7 +348,12 @@ class _FakeImages:
             raise OSError("disk full")
         status = self.results.get(work.number)
         failures = self.failures.get(work.number, 1)
-        return None if status is None else type("Cached", (), {"status": status, "failures": failures})()
+        incomplete = work.number in self.incomplete
+        return (
+            None
+            if status is None
+            else type("Cached", (), {"status": status, "failures": failures, "stills_incomplete": incomplete})()
+        )
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -410,7 +417,7 @@ async def test_refresh_retrying_failures_do_not_stop_new_works(repo: Repository)
 async def test_refresh_skips_works_already_in_library(repo: Repository) -> None:
     """片库里已有同号影片 (大小写不敏感) 的作品不下图, 页面改用影片封面."""
     await repo.upsert_metadata("YMDD-454", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
-    await repo.upsert_metadata("a-2")
+    await repo.upsert_metadata("a-2", thumb_urls=["/api/resources/a2.jpg"])
     source = _source()
     source.list_works.return_value = [SeriesWork(number=n) for n in ("A-1", "A-2", "A-3")]
     images = _FakeImages({"A-1": "cached", "A-3": "cached"})
@@ -421,3 +428,42 @@ async def test_refresh_skips_works_already_in_library(repo: Repository) -> None:
     await handler.handle(SeriesRefreshPayload())
 
     assert images.numbers == ["A-1", "A-3"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_retried_incomplete_stills_are_not_counted_as_cached(repo: Repository) -> None:
+    """补剧照又临时失败 (cached 且 stills_incomplete, failures > 1): 不算本次缓存成功, 也不清零连续失败计数."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    source = _source()
+    numbers = [f"A-{n}" for n in range(1, 8)]
+    source.list_works.return_value = [SeriesWork(number=n) for n in numbers]
+    # A-1 ~ A-4 首次失败 (计数 4); A-5 补剧照又失败 (不清零); A-6 首次失败 (计数 5, 停止); A-7 不再试.
+    results = dict.fromkeys(numbers, "failed") | {"A-5": "cached"}
+    images = _FakeImages(results, failures={"A-5": 3}, incomplete=frozenset({"A-5"}))
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    handler = SeriesRefreshHandler(repo, factory, images)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+    result = await handler.handle(SeriesRefreshPayload())
+
+    assert result.result is not None
+    assert images.numbers == numbers[:6]
+    assert result.result.images_cached == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_downloads_library_works_without_cover(repo: Repository) -> None:
+    """片库里有同号影片但没有封面: 照常下图 (只有拿到片库封面的才跳过)."""
+    await repo.upsert_metadata("YMDD-454", series="系列甲", raw={"dmm": {"series_id": "111", "series": "系列甲"}})
+    await repo.upsert_metadata("A-2")
+    await repo.upsert_metadata("A-3", thumb_urls=["/api/resources/a3.jpg"])
+    source = _source()
+    source.list_works.return_value = [SeriesWork(number=n) for n in ("A-1", "A-2", "A-3")]
+    images = _FakeImages({"A-1": "cached", "A-2": "cached", "A-3": "cached"})
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    handler = SeriesRefreshHandler(repo, factory, images)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+    await handler.handle(SeriesRefreshPayload())
+
+    assert images.numbers == ["A-1", "A-2"]
