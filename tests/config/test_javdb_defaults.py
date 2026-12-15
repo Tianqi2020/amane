@@ -47,6 +47,13 @@ def test_other_sites_have_no_budget_and_are_not_on_demand() -> None:
     assert cfg.hourly_limit is None and cfg.daily_limit is None and cfg.on_demand is False and cfg.jitter_seconds == 0
 
 
+def test_hmv_is_on_demand_by_default_without_budget() -> None:
+    """用户 12-15 定: HMV 是最低优先级兜底, 默认按需抓取 (前面的来源缺字段才请求); 不设预算与拟人节奏, 每 2 秒一次."""
+    cfg = HotSettings().scraping.site_config["hmv"]
+    assert cfg.on_demand is True and cfg.rate_limit == 0.5
+    assert cfg.hourly_limit is None and cfg.daily_limit is None and cfg.jitter_seconds == 0
+
+
 @SITES
 def test_existing_entry_without_keys_follows_new_default(site: str) -> None:
     """保存时与类默认值相同的字段被省略, 所以「缺键」: 迁移为新默认; 其它键 (cookie) 原样保留."""
@@ -129,3 +136,9 @@ def test_default_limiter_is_jittered_with_the_declared_gap(site: str) -> None:
     assert isinstance(limiter, SpacedLimiter)
     assert limiter.base_interval == pytest.approx(1 / DEFAULTS[site]["rate_limit"])
     assert limiter.jitter == DEFAULTS[site]["jitter_seconds"]
+
+
+def test_hmv_explicit_off_survives_save_and_reload(tmp_path: Any) -> None:
+    """HMV 的按需抓取默认开; 用户明确关掉 (等于类默认值, 不等于站点默认) 后保存再读回仍是关."""
+    reloaded = _roundtrip(tmp_path, {"scraping": {"site_config": {"hmv": {"on_demand": False}}}})
+    assert reloaded.scraping.site_config["hmv"].on_demand is False
