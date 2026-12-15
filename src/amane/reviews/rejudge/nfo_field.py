@@ -92,16 +92,25 @@ class NfoFieldRejudger:
         self._decisions: dict[int, _Decision] = {}
 
     # --- 判定 (只读) ---
-    async def _pending(self, ids: Sequence[int] | None = None) -> list[NfoFieldReview]:
+    async def _pending(
+        self, ids: Sequence[int] | None = None, metadata_ids: Sequence[int] | None = None
+    ) -> list[NfoFieldReview]:
         return await self._repo.rejudge_rows(
-            "nfo_field_reviews", where=[NfoFieldReview.status == NfoReviewStatus.PENDING], ids=ids
+            "nfo_field_reviews",
+            where=[NfoFieldReview.status == NfoReviewStatus.PENDING],
+            ids=ids,
+            metadata_ids=metadata_ids,
         )
 
     async def candidates(self, scope: RejudgeScope) -> list[int]:
-        return [r.id for r in await self._pending(scope.ids) if r.id is not None]
+        return [r.id for r in await self._pending(scope.ids, scope.metadata_ids) if r.id is not None]
 
     async def digest(self, scope: RejudgeScope) -> list[tuple[int, str]]:
-        return [(r.id, snapshot_of(r, _VERSION_COLUMNS)) for r in await self._pending(scope.ids) if r.id is not None]
+        return [
+            (r.id, snapshot_of(r, _VERSION_COLUMNS))
+            for r in await self._pending(scope.ids, scope.metadata_ids)
+            if r.id is not None
+        ]
 
     def group_of(self, row_id: int) -> str:
         return ""

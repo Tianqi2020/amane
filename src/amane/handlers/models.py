@@ -2016,6 +2016,7 @@ class ReviewRejudgePayload(BaseModel):
 
     kind: RejudgeKind
     ids: list[int] | None = Field(default=None, description="只重审这些审核行; 不给为该类全部待审行")
+    metadata_ids: list[int] | None = Field(default=None, description="只重审这些影片的待审行")
     token: str | None = Field(default=None, description="用户确认的预估摘要; 执行时重算与它不一致就不写任何东西")
     rescrape_needed: bool = Field(default=False, description="为「需重刮」的片排带缓存的重刮 (缺的站会联网, 不整理)")
     sync_nfo: bool = Field(default=False, description="分类重名自动合并后同步 NFO (会写库目录); 默认不排")

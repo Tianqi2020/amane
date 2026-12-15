@@ -46,11 +46,15 @@ class RowRejudger:
         return snapshot_of(row, self.version_columns)
 
     async def candidates(self, scope: RejudgeScope) -> list[int]:
-        rows = await self._repo.rejudge_rows(self.table, where=self.pending_where(), ids=scope.ids)
+        rows = await self._repo.rejudge_rows(
+            self.table, where=self.pending_where(), ids=scope.ids, metadata_ids=scope.metadata_ids
+        )
         return [r.id for r in rows if r.id is not None]
 
     async def digest(self, scope: RejudgeScope) -> list[tuple[int, str]]:
-        rows = await self._repo.rejudge_rows(self.table, where=self.pending_where(), ids=scope.ids)
+        rows = await self._repo.rejudge_rows(
+            self.table, where=self.pending_where(), ids=scope.ids, metadata_ids=scope.metadata_ids
+        )
         return [(r.id, self.row_snapshot(r)) for r in rows if r.id is not None]
 
     def group_of(self, row_id: int) -> str:

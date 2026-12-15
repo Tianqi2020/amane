@@ -12261,6 +12261,26 @@ export type RefreshSubmission = {
 };
 
 /**
+ * RejudgeBatchUndoResponse
+ *
+ * 按任务整批撤销的结果: 撤销了几条, 哪几条因审核行之后又被改动等原因没能撤销.
+ */
+export type RejudgeBatchUndoResponse = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+    /**
+     * Undone
+     */
+    undone: number;
+    /**
+     * Failed
+     */
+    failed?: Array<RejudgeUndoFailure>;
+};
+
+/**
  * RejudgeKind
  */
 export type RejudgeKind = 'nfo_field' | 'series_folder' | 'duplicate' | 'identity' | 'facet_dedup' | 'costar' | 'unmask' | 'image' | 'actor_field' | 'unresolved';
@@ -12371,6 +12391,10 @@ export type RejudgePreviewItem = {
         [key: string]: number;
     };
     /**
+     * Rescrape Films
+     */
+    rescrape_films?: number;
+    /**
      * Token
      */
     token: string;
@@ -12392,6 +12416,18 @@ export type RejudgeRequest = {
      * 只重审这些审核行; 不给为该类全部待审行
      */
     ids?: Array<number> | null;
+    /**
+     * Metadata Ids
+     *
+     * 只重审这些影片的待审行 (影片页 / 落盘前确认选中的影片); 没有影片列的类别 (分类重名等) 不在其内
+     */
+    metadata_ids?: Array<number> | null;
+    /**
+     * All Samples
+     *
+     * 预估时每种结果列出全部样例 (默认每种至多 20 条)
+     */
+    all_samples?: boolean;
     /**
      * Token
      *
@@ -12451,6 +12487,20 @@ export type RejudgeSampleItem = {
     detail?: {
         [key: string]: unknown;
     };
+};
+
+/**
+ * RejudgeUndoFailure
+ */
+export type RejudgeUndoFailure = {
+    /**
+     * Log Id
+     */
+    log_id: number;
+    /**
+     * Reason
+     */
+    reason: string;
 };
 
 /**
@@ -21877,6 +21927,36 @@ export type ListRejudgeLogResponses = {
 };
 
 export type ListRejudgeLogResponse = ListRejudgeLogResponses[keyof ListRejudgeLogResponses];
+
+export type UndoRejudgeTaskData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Task Id
+         */
+        task_id: number;
+    };
+    url: '/api/reviews/rejudge-log/undo';
+};
+
+export type UndoRejudgeTaskErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UndoRejudgeTaskError = UndoRejudgeTaskErrors[keyof UndoRejudgeTaskErrors];
+
+export type UndoRejudgeTaskResponses = {
+    /**
+     * Successful Response
+     */
+    200: RejudgeBatchUndoResponse;
+};
+
+export type UndoRejudgeTaskResponse = UndoRejudgeTaskResponses[keyof UndoRejudgeTaskResponses];
 
 export type UndoRejudgeLogData = {
     body?: never;

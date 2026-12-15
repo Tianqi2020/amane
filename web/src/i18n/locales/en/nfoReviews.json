@@ -517,7 +517,11 @@
   "rejudge": {
     "button": "Re-judge",
     "buttonActorField": "Re-judge actor fields",
-    "hint": "Re-judge the pending rows on this page under the current rules (no network, no LLM, no organizing)",
+    "hint": {
+      "all": "Re-judge the pending rows on this page by the current rules (no network, no LLM, no organizing)",
+      "film": "Re-judge only this film's pending rows by the current rules (no network, no LLM, no organizing)",
+      "selected": "Re-judge only the selected films' pending rows by the current rules (no network, no LLM, no organizing); items without a film (such as duplicate facets) are not included"
+    },
     "title": "Re-judge pending rows",
     "confirm": "Confirm",
     "noRows": "No pending rows",
@@ -533,7 +537,7 @@
     },
     "samples": "{{outcome}} samples ({{num}} total, up to 20 shown)",
     "reducesBlockers": "Fewer organize-blocking conditions will remain for these films",
-    "rescrape": "Queue a cached rescrape for {{num}} films that need it (missing sites go online, no organizing)",
+    "rescrape": "{{films}} films need a re-scrape ({{num}} pending rows): queue cached re-scrapes (missing sites go online, the re-scrape may call the LLM for translation, no organizing)",
     "syncNfo": "Sync NFO after merging (writes to the library folder)",
     "submitted": "Submitted, processing in the background",
     "stale": "The estimate was out of date and has been refreshed",
@@ -547,6 +551,16 @@
     "samples_one": "rejudge.samples",
     "samples_other": "rejudge.samples",
     "rescrape_one": "rejudge.rescrape",
-    "rescrape_other": "rejudge.rescrape"
+    "rescrape_other": "rejudge.rescrape",
+    "samplesAll": "{{outcome}} ({{num}} in total)",
+    "expandAll": "Show all {{num}}",
+    "undoTask": {
+      "button": "Undo this re-judge ({{num}})",
+      "hint": "Restore every pending row this re-judge changed, newest first",
+      "title": "Undo this re-judge",
+      "message": "This will undo the {{num}} changes this re-judge made and put the review rows back as they were. Rows changed again afterwards cannot be undone and are skipped. Continue?",
+      "confirm": "Undo",
+      "done": "Undone {{undone}}, could not undo {{failed}} (the row was changed afterwards)"
+    }
   }
 }

@@ -213,3 +213,32 @@ async def test_combined_rejudge_skips_a_group_that_changed_since_the_preview(rep
     assert rows[0].review.status is ImageReviewStatus.PENDING
     ok = await run(repo, RejudgeKind.UNRESOLVED, token=p.token)
     assert ok.applied == {"withdraw": 1}
+
+
+async def test_metadata_scope_limits_rows_and_excludes_filmless_kinds(repo: Repository) -> None:
+    from amane.db.models import ImageReviewKind
+    from amane.db.repos import ImageFinding
+    from amane.reviews.rejudge import service
+    from amane.reviews.rejudge.protocol import RejudgeScope
+    from amane.reviews.rejudge.registry import build_rejudger
+
+    ids = []
+    for n in ("SC-1", "SC-2"):
+        meta = await repo.upsert_metadata(n, thumb_urls=["http://x/a.jpg"])
+        assert meta.id is not None
+        ids.append(meta.id)
+        cand = {"url": "http://x/a.jpg", "site": "s", "role": "primary", "width": 800, "height": 500, "distance": 0}
+        await repo.replace_image_reviews(
+            meta.id,
+            [ImageFinding(ImageReviewKind.LOW_RESOLUTION, "r", [cand])],
+            checked=[ImageReviewKind.LOW_RESOLUTION],
+        )
+    from amane.config import HotSettings
+
+    hot = HotSettings()
+    image = build_rejudger(RejudgeKind.IMAGE, repo, hot)
+    facet = build_rejudger(RejudgeKind.FACET_DEDUP, repo, hot)
+    assert image is not None and facet is not None
+    assert (await service.preview(image, RejudgeScope(metadata_ids=[ids[0]]))).total == 1
+    assert (await service.preview(image, RejudgeScope())).total == 2
+    assert (await service.preview(facet, RejudgeScope(metadata_ids=[ids[0]]))).total == 0

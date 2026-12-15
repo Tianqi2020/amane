@@ -75,6 +75,8 @@ class RejudgeScope:
     """重审范围: 不给 ids 为该类全部待审行."""
 
     ids: Sequence[int] | None = None
+    metadata_ids: Sequence[int] | None = None
+    """只重审这些影片的待审行 (影片页 / 落盘前确认选中的影片); 没有影片列的类别 (分类重名等) 不在其内."""
 
 
 @dataclass

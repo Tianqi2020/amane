@@ -22237,6 +22237,34 @@ export const RefreshSubmissionSchema = {
     title: 'RefreshSubmission'
 } as const;
 
+export const RejudgeBatchUndoResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        },
+        undone: {
+            type: 'integer',
+            title: 'Undone'
+        },
+        failed: {
+            items: {
+                $ref: '#/components/schemas/RejudgeUndoFailure'
+            },
+            type: 'array',
+            title: 'Failed',
+            default: []
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id',
+        'undone'
+    ],
+    title: 'RejudgeBatchUndoResponse',
+    description: '按任务整批撤销的结果: 撤销了几条, 哪几条因审核行之后又被改动等原因没能撤销.'
+} as const;
+
 export const RejudgeKindSchema = {
     type: 'string',
     enum: [
@@ -22405,6 +22433,11 @@ export const RejudgePreviewItemSchema = {
             type: 'object',
             title: 'Reasons'
         },
+        rescrape_films: {
+            type: 'integer',
+            title: 'Rescrape Films',
+            default: 0
+        },
         token: {
             type: 'string',
             title: 'Token'
@@ -22443,6 +22476,27 @@ export const RejudgeRequestSchema = {
             ],
             title: 'Ids',
             description: '只重审这些审核行; 不给为该类全部待审行'
+        },
+        metadata_ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Ids',
+            description: '只重审这些影片的待审行 (影片页 / 落盘前确认选中的影片); 没有影片列的类别 (分类重名等) 不在其内'
+        },
+        all_samples: {
+            type: 'boolean',
+            title: 'All Samples',
+            description: '预估时每种结果列出全部样例 (默认每种至多 20 条)',
+            default: false
         },
         token: {
             anyOf: [
@@ -22534,6 +22588,25 @@ export const RejudgeSampleItemSchema = {
         'reason'
     ],
     title: 'RejudgeSampleItem'
+} as const;
+
+export const RejudgeUndoFailureSchema = {
+    properties: {
+        log_id: {
+            type: 'integer',
+            title: 'Log Id'
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        }
+    },
+    type: 'object',
+    required: [
+        'log_id',
+        'reason'
+    ],
+    title: 'RejudgeUndoFailure'
 } as const;
 
 export const ReleaseResponseSchema = {

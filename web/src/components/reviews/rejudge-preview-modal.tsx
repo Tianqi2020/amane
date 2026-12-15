@@ -1,4 +1,4 @@
-import { Accordion, Box, Checkbox, Group, Stack, Text } from "@mantine/core";
+import { Accordion, Box, Button, Checkbox, Group, Stack, Text } from "@mantine/core";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -21,9 +21,15 @@ export interface RejudgePreviewModalProps {
   opened: boolean;
   onClose: () => void;
   kind: RejudgeKind;
+  /** 说明文字 (随重审范围变). */
+  hint: string;
   preview: RejudgePreviewItem | null;
   submitting: boolean;
+  /** 正在重新预估 (展开全部). */
+  expanding: boolean;
   error: string | null;
+  /** 重新预估并列出每种结果的全部行. */
+  onExpandAll: () => void;
   onConfirm: (opts: RejudgeOptions) => void;
 }
 
@@ -32,9 +38,12 @@ export function RejudgePreviewModal({
   opened,
   onClose,
   kind,
+  hint,
   preview,
   submitting,
+  expanding,
   error,
+  onExpandAll,
   onConfirm,
 }: RejudgePreviewModalProps) {
   const { t } = useTranslation("nfoReviews");
@@ -43,6 +52,7 @@ export function RejudgePreviewModal({
   const counts = preview?.counts ?? {};
   const total = preview?.total ?? 0;
   const needsRescrape = counts.needs_rescrape ?? 0;
+  const rescrapeFilms = preview?.rescrape_films ?? 0;
   const reducesBlockers = (counts.auto ?? 0) + (counts.withdraw ?? 0) > 0;
 
   return (
@@ -59,7 +69,7 @@ export function RejudgePreviewModal({
     >
       <Stack gap="sm">
         <Text size="sm" c="dimmed">
-          {t("rejudge.hint")}
+          {hint}
         </Text>
         {total === 0 ? (
           <Text size="sm">{t("rejudge.noRows")}</Text>
@@ -83,7 +93,9 @@ export function RejudgePreviewModal({
                   return (
                     <Accordion.Item key={key} value={key}>
                       <Accordion.Control>
-                        {t("rejudge.samples", { outcome: t(label), num: counts[key] ?? 0 })}
+                        {samples.length < (counts[key] ?? 0)
+                          ? t("rejudge.samples", { outcome: t(label), num: counts[key] ?? 0 })
+                          : t("rejudge.samplesAll", { outcome: t(label), num: counts[key] ?? 0 })}
                       </Accordion.Control>
                       <Accordion.Panel>
                         <Stack gap={6}>
@@ -98,6 +110,17 @@ export function RejudgePreviewModal({
                             </Box>
                           ))}
                         </Stack>
+                        {samples.length < (counts[key] ?? 0) && (
+                          <Button
+                            mt="xs"
+                            size="compact-xs"
+                            variant="default"
+                            loading={expanding}
+                            onClick={onExpandAll}
+                          >
+                            {t("rejudge.expandAll", { num: counts[key] ?? 0 })}
+                          </Button>
+                        )}
                       </Accordion.Panel>
                     </Accordion.Item>
                   );
@@ -113,7 +136,7 @@ export function RejudgePreviewModal({
               <Checkbox
                 checked={rescrape}
                 onChange={(e) => setRescrape(e.currentTarget.checked)}
-                label={t("rejudge.rescrape", { num: needsRescrape })}
+                label={t("rejudge.rescrape", { films: rescrapeFilms, num: needsRescrape })}
               />
             )}
             {kind === "facet_dedup" && (

@@ -13,6 +13,11 @@ class RejudgeRequest(BaseModel):
         default=True, description="只预估 (默认); 真执行须 dry_run=false 且 confirm=true 并带上预估的 token"
     )
     ids: list[int] | None = Field(default=None, description="只重审这些审核行; 不给为该类全部待审行")
+    metadata_ids: list[int] | None = Field(
+        default=None,
+        description="只重审这些影片的待审行 (影片页 / 落盘前确认选中的影片); 没有影片列的类别 (分类重名等) 不在其内",
+    )
+    all_samples: bool = Field(default=False, description="预估时每种结果列出全部样例 (默认每种至多 20 条)")
     token: str | None = Field(
         default=None, description="预估返回的摘要; 执行时与现状核对, 不一致返回 409「预估已过期」"
     )
@@ -37,6 +42,8 @@ class RejudgePreviewItem(BaseModel):
     """每种结果最多 20 条样例."""
     reasons: dict[str, int] = Field(default_factory=dict)
     """按「结果|理由前缀」归类的计数."""
+    rescrape_films: int = 0
+    """「需重刮」涉及的影片数."""
     token: str
 
 

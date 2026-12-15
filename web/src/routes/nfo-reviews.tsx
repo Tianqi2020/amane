@@ -495,10 +495,16 @@ function NfoConflicts({ film }: { film?: number }) {
               kind="field"
               selected={[...selected]}
               onAccepted={() => setSelected(new Set())}
+              extra={
+                <RejudgeButton
+                  kind="nfo_field"
+                  metadataIds={film != null ? [film] : undefined}
+                  scope={film != null ? "film" : "all"}
+                />
+              }
             />
           )
         }
-        toolbar={status === "pending" ? <RejudgeButton kind="nfo_field" /> : undefined}
         empty={items.length === 0 && !isLoading}
         emptyMessage={t("empty")}
         page={page}

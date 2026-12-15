@@ -6216,13 +6216,57 @@
         }
       }
     },
+    "/api/reviews/rejudge-log/undo": {
+      "post": {
+        "tags": [
+          "review-rejudge"
+        ],
+        "summary": "Undo Rejudge Task",
+        "description": "按任务整批撤销: 这次重审任务留下的、还没撤销的日志从新到旧逐条撤销; 单条撤不了 (行之后又被改过) 的跳过并列出原因.",
+        "operationId": "undo_rejudge_task",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Task Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RejudgeBatchUndoResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/reviews/rejudge-log/{log_id}/undo": {
       "post": {
         "tags": [
           "review-rejudge"
         ],
         "summary": "Undo Rejudge Log",
-        "description": "撤销一条重审改动: 撤回 / 改写按改动前的列值还原 (审核行在重审之后又被改过则 409); 自动合并按分类重名的撤销合并走.",
+        "description": "撤销一条重审改动: 撤回 / 改写按改动前的列值还原 (审核行在重审之后又被改过则 409); 自动合并走分类重名的撤销合并, 行回到待审.",
         "operationId": "undo_rejudge_log",
         "parameters": [
           {
@@ -35093,6 +35137,33 @@
         ],
         "title": "RefreshSubmission"
       },
+      "RejudgeBatchUndoResponse": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id"
+          },
+          "undone": {
+            "type": "integer",
+            "title": "Undone"
+          },
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/RejudgeUndoFailure"
+            },
+            "type": "array",
+            "title": "Failed",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "undone"
+        ],
+        "title": "RejudgeBatchUndoResponse",
+        "description": "按任务整批撤销的结果: 撤销了几条, 哪几条因审核行之后又被改动等原因没能撤销."
+      },
       "RejudgeKind": {
         "type": "string",
         "enum": [
@@ -35258,6 +35329,11 @@
             "type": "object",
             "title": "Reasons"
           },
+          "rescrape_films": {
+            "type": "integer",
+            "title": "Rescrape Films",
+            "default": 0
+          },
           "token": {
             "type": "string",
             "title": "Token"
@@ -35295,6 +35371,27 @@
             ],
             "title": "Ids",
             "description": "只重审这些审核行; 不给为该类全部待审行"
+          },
+          "metadata_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Ids",
+            "description": "只重审这些影片的待审行 (影片页 / 落盘前确认选中的影片); 没有影片列的类别 (分类重名等) 不在其内"
+          },
+          "all_samples": {
+            "type": "boolean",
+            "title": "All Samples",
+            "description": "预估时每种结果列出全部样例 (默认每种至多 20 条)",
+            "default": false
           },
           "token": {
             "anyOf": [
@@ -35384,6 +35481,24 @@
           "reason"
         ],
         "title": "RejudgeSampleItem"
+      },
+      "RejudgeUndoFailure": {
+        "properties": {
+          "log_id": {
+            "type": "integer",
+            "title": "Log Id"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "log_id",
+          "reason"
+        ],
+        "title": "RejudgeUndoFailure"
       },
       "ReleaseResponse": {
         "properties": {

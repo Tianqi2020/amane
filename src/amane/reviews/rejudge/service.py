@@ -47,6 +47,8 @@ class RejudgePreview:
     token: str
     reasons: dict[str, int] = field(default_factory=dict)
     """各结果下按理由归类的计数 (理由原文的前缀), 方便看大头."""
+    rescrape_films: int = 0
+    """「需重刮」涉及的影片数 (重刮按影片排, 一部片可能有多条待审行)."""
 
 
 def _sha(text: str) -> str:
@@ -88,7 +90,7 @@ async def judge_scope(rejudger: Rejudger, scope: RejudgeScope) -> list[RejudgeVe
 
 
 def build_preview(
-    kind: RejudgeKind, verdicts: Sequence[RejudgeVerdict], *, samples_per: int = SAMPLES_PER_OUTCOME
+    kind: RejudgeKind, verdicts: Sequence[RejudgeVerdict], *, samples_per: int | None = SAMPLES_PER_OUTCOME
 ) -> RejudgePreview:
     counts: Counter[str] = Counter({outcome.value: 0 for outcome in RejudgeOutcome})
     samples: dict[str, list[RejudgeSample]] = {}
@@ -97,7 +99,7 @@ def build_preview(
         counts[v.outcome.value] += 1
         reasons[f"{v.outcome.value}|{v.reason.split(':')[0][:40]}"] += 1
         bucket = samples.setdefault(v.outcome.value, [])
-        if len(bucket) < samples_per:
+        if samples_per is None or len(bucket) < samples_per:
             bucket.append(RejudgeSample(v.row_id, v.subject, v.reason, dict(v.detail)))
     return RejudgePreview(
         kind=kind,
@@ -106,12 +108,21 @@ def build_preview(
         samples=samples,
         token=preview_token(verdicts),
         reasons=dict(reasons.most_common(30)),
+        rescrape_films=len(
+            {
+                v.metadata_id
+                for v in verdicts
+                if v.outcome is RejudgeOutcome.NEEDS_RESCRAPE and v.metadata_id is not None
+            }
+        ),
     )
 
 
-async def preview(rejudger: Rejudger, scope: RejudgeScope) -> RejudgePreview:
-    """只读预估: 不写库."""
-    return build_preview(rejudger.kind, await judge_scope(rejudger, scope))
+async def preview(rejudger: Rejudger, scope: RejudgeScope, *, all_samples: bool = False) -> RejudgePreview:
+    """只读预估: 不写库. ``all_samples`` 为真时每种结果的样例不设上限 (确认框「展开全部」)."""
+    return build_preview(
+        rejudger.kind, await judge_scope(rejudger, scope), samples_per=None if all_samples else SAMPLES_PER_OUTCOME
+    )
 
 
 @dataclass

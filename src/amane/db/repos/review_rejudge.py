@@ -34,13 +34,25 @@ class RejudgeLogNotFound(Exception):
 
 class ReviewRejudgeRepoMixin(RepositoryMixinBase):
     async def rejudge_rows(
-        self, table: str, *, where: Sequence[Any] = (), ids: Sequence[int] | None = None
+        self,
+        table: str,
+        *,
+        where: Sequence[Any] = (),
+        ids: Sequence[int] | None = None,
+        metadata_ids: Sequence[int] | None = None,
     ) -> list[Any]:
-        """只读取某张审核表的行 (按 id 升序); ``where`` 是调用方用模型列拼的条件, ``ids`` 再限定行 id."""
+        """只读取某张审核表的行 (按 id 升序); ``where`` 是调用方用模型列拼的条件, ``ids`` 再限定行 id.
+
+        ``metadata_ids`` 给出时只取这些影片的行; 审核表没有影片列 (如分类重名) 时不属于任何一部影片, 取不到.
+        """
         model = ROW_MODELS[table]
         conditions = list(where)
         if ids is not None:
             conditions.append(col(model.id).in_(list(ids)))
+        if metadata_ids is not None:
+            if not hasattr(model, "metadata_id"):
+                return []
+            conditions.append(col(model.metadata_id).in_(list(metadata_ids)))
         out: list[Any] = []
         async with self._session() as session:
             stmt = select(model).where(*conditions).order_by(col(model.id))

@@ -153,10 +153,10 @@ export function IdentityReviews() {
             kind="identity"
             selected={[...selected]}
             onAccepted={() => setSelected(new Set())}
+            extra={<RejudgeButton kind="identity" />}
           />
         )
       }
-      toolbar={status === "pending" ? <RejudgeButton kind="identity" /> : undefined}
       empty={items.length === 0 && !isLoading}
       emptyMessage={t("identity.empty")}
       page={page}

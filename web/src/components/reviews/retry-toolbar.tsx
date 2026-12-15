@@ -1,4 +1,5 @@
 import { Button, Group, Progress, Text } from "@mantine/core";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { NfoRetryItemKind } from "@/client/types.gen";
 import { confirm } from "@/lib/confirm";
@@ -10,12 +11,15 @@ export function RetryToolbar({
   kind,
   selected,
   onAccepted,
+  extra,
 }: {
   retry: ReviewRetry;
   kind: NfoRetryItemKind;
   selected: readonly number[];
   /** 请求被接受后 (失败时不调用): 清空选择. */
   onAccepted: () => void;
+  /** 与「重试」放进同一组的其它按钮 (如「重审」). */
+  extra?: ReactNode;
 }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const { progress } = retry;
@@ -57,6 +61,7 @@ export function RetryToolbar({
       >
         {t("retry.all")}
       </Button>
+      {extra}
       {progress != null && (
         <Group gap="xs" align="center">
           <Progress

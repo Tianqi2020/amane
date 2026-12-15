@@ -227,7 +227,15 @@ export function ImageReviews({ film }: { film?: number }) {
           }}
         />
       }
-      toolbar={view === "pending" ? <RejudgeButton kind="image" /> : undefined}
+      toolbar={
+        view === "pending" ? (
+          <RejudgeButton
+            kind="image"
+            metadataIds={film != null ? [film] : undefined}
+            scope={film != null ? "film" : "all"}
+          />
+        ) : undefined
+      }
       empty={items.length === 0 && !isLoading}
       emptyMessage={t("images.empty")}
       page={page}

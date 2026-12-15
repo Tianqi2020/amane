@@ -40,6 +40,7 @@ def _preview_item(p: service.RejudgePreview) -> RejudgePreviewItem:
             for outcome, rows in p.samples.items()
         },
         reasons=p.reasons,
+        rescrape_films=p.rescrape_films,
         token=p.token,
     )
 
@@ -155,9 +156,11 @@ async def rejudge_reviews(kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep,
         raise HTTPException(501, detail=f"类别 {kind.value} 的重审尚未实现")
     rejudger = build_rejudger(kind, repo, config.hot)
     assert rejudger is not None
-    scope = RejudgeScope(ids=req.ids)
+    scope = RejudgeScope(ids=req.ids, metadata_ids=req.metadata_ids)
     if req.dry_run:
-        return RejudgeResponse(preview=_preview_item(await service.preview(rejudger, scope)))
+        return RejudgeResponse(
+            preview=_preview_item(await service.preview(rejudger, scope, all_samples=req.all_samples))
+        )
     if not req.confirm or not req.token:
         raise HTTPException(422, detail="执行重审须 confirm=true 并带上预估返回的 token")
     # 只核对待审行摘要 (id + 行版本), 不在请求里整批重判; 判定只在任务里做 (任务里再按组核对判定摘要).
@@ -165,7 +168,12 @@ async def rejudge_reviews(kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep,
     if service.digest_token(await rejudger.digest(scope)) != digest:
         raise HTTPException(409, detail="预估已过期: 审核行在预估之后又变了, 请重新预估")
     payload = ReviewRejudgePayload(
-        kind=kind, ids=req.ids, token=req.token, rescrape_needed=req.rescrape_needed, sync_nfo=req.sync_nfo
+        kind=kind,
+        ids=req.ids,
+        metadata_ids=req.metadata_ids,
+        token=req.token,
+        rescrape_needed=req.rescrape_needed,
+        sync_nfo=req.sync_nfo,
     )
     task = await repo.create_task(TaskType.REVIEW_REJUDGE, payload)
     return RejudgeResponse(task_id=task.id)

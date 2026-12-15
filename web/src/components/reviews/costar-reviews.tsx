@@ -128,7 +128,15 @@ export function CostarReviews({ film }: { film?: number }) {
           }}
         />
       }
-      toolbar={status === "pending" ? <RejudgeButton kind="costar" /> : undefined}
+      toolbar={
+        status === "pending" ? (
+          <RejudgeButton
+            kind="costar"
+            metadataIds={film != null ? [film] : undefined}
+            scope={film != null ? "film" : "all"}
+          />
+        ) : undefined
+      }
       empty={items.length === 0 && !isLoading}
       emptyMessage={t("costars.empty")}
       page={page}

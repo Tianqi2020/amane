@@ -52,8 +52,10 @@ class UnresolvedRejudger:
 
     def _scope_for(self, index: int, scope: RejudgeScope) -> RejudgeScope:
         if scope.ids is None:
-            return RejudgeScope()
-        return RejudgeScope(ids=[i % _STRIDE for i in scope.ids if i // _STRIDE == index])
+            return RejudgeScope(metadata_ids=scope.metadata_ids)
+        return RejudgeScope(
+            ids=[i % _STRIDE for i in scope.ids if i // _STRIDE == index], metadata_ids=scope.metadata_ids
+        )
 
     async def digest(self, scope: RejudgeScope) -> list[tuple[int, str]]:
         out: list[tuple[int, str]] = []

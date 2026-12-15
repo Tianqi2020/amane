@@ -47,7 +47,7 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
             ran = await service.run(
                 rejudger,
                 ctx,
-                RejudgeScope(ids=payload.ids),
+                RejudgeScope(ids=payload.ids, metadata_ids=payload.metadata_ids),
                 rescrape_needed=payload.rescrape_needed,
                 on_progress=self.report_progress,
                 expect_token=payload.token,

@@ -386,7 +386,12 @@ export function UnresolvedReviews() {
             >
               {t("unresolved.requeueButton")}
             </Button>
-            <RejudgeButton kind="unresolved" size="sm" />
+            <RejudgeButton
+              kind="unresolved"
+              size="sm"
+              metadataIds={selected.size > 0 ? [...selected] : undefined}
+              scope={selected.size > 0 ? "selected" : "all"}
+            />
             <RejudgeButton kind="actor_field" size="sm" label={t("rejudge.buttonActorField")} />
           </Group>
         }

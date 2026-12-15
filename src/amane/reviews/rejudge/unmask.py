@@ -36,16 +36,23 @@ class UnmaskRejudger:
         self._repo = repo
         self._hot = hot
 
-    async def _rows(self, ids: Sequence[int] | None) -> list[UnmaskRecord]:
+    async def _rows(self, ids: Sequence[int] | None, metadata_ids: Sequence[int] | None = None) -> list[UnmaskRecord]:
         return await self._repo.rejudge_rows(
-            "unmask_records", where=[col(UnmaskRecord.pending) > 0, col(UnmaskRecord.superseded_at).is_(None)], ids=ids
+            "unmask_records",
+            where=[col(UnmaskRecord.pending) > 0, col(UnmaskRecord.superseded_at).is_(None)],
+            ids=ids,
+            metadata_ids=metadata_ids,
         )
 
     async def candidates(self, scope: RejudgeScope) -> list[int]:
-        return [r.id for r in await self._rows(scope.ids) if r.id is not None]
+        return [r.id for r in await self._rows(scope.ids, scope.metadata_ids) if r.id is not None]
 
     async def digest(self, scope: RejudgeScope) -> list[tuple[int, str]]:
-        return [(r.id, snapshot_of(r, _COLUMNS)) for r in await self._rows(scope.ids) if r.id is not None]
+        return [
+            (r.id, snapshot_of(r, _COLUMNS))
+            for r in await self._rows(scope.ids, scope.metadata_ids)
+            if r.id is not None
+        ]
 
     def group_of(self, row_id: int) -> str:
         return ""
