@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from structlog.testing import capture_logs
 
+from amane.crawlers.queue_clock import QueueClock, bind_queue_clock
 from amane.enums import BrowserBackendName
 from amane.net.browser import (
     DEFAULT_BACKEND_ORDER,
@@ -1789,3 +1790,44 @@ async def test_solver_without_site_proxy_sends_none_and_recreates_session_when_p
         ("sessions.create", True),
         ("request.get", True),
     ]
+
+
+# (fork) solver 前的等待 (scope 锁 / 全局信号量) 记入 QueueClock, 不计入第三段取回时限.
+
+
+def _queued_get(solver: SolverBackend, clock: QueueClock, url: str, scope: str) -> asyncio.Task:
+    with bind_queue_clock(clock):
+        return asyncio.create_task(solver.get_page(url, scope=scope))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scope_b", "concurrency"),
+    [("site-a", 4), ("site-b", 1)],
+    ids=["scope_lock", "global_semaphore"],
+)
+async def test_solver_queue_wait_is_recorded_in_the_queue_clock(scope_b: str, concurrency: int):
+    web = _SolverWeb(_solver_responder, gate_cmd="request.get")
+    solver = SolverBackend(
+        web_provider=lambda: web,  # type: ignore[arg-type]
+        url="http://solver.test:8191",
+        default_timeout=1000,
+        concurrency=concurrency,
+    )
+    first = asyncio.create_task(solver.get_page("https://a.example/1", scope="site-a"))
+    await asyncio.wait_for(web.gated.wait(), 5)  # 第一个请求占着锁 / 名额
+    clock = QueueClock()
+    second = _queued_get(solver, clock, "https://b.example/2", scope_b)
+    await asyncio.sleep(0.05)
+    assert clock.queueing  # 第二个请求在等锁 / 信号量, 记为排队中
+    web.release.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 5)
+    assert not clock.queueing
+    assert clock.waited() >= 0.04
+
+
+@pytest.mark.asyncio
+async def test_solver_without_queue_clock_just_runs():
+    web = _SolverWeb(_solver_responder)
+    solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000)  # type: ignore[arg-type]
+    assert await solver.get_page("https://a.example/1", scope="site-a") == ("<html>https://a.example/1</html>", None)

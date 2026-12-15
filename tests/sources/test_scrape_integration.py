@@ -86,7 +86,10 @@ async def stores(tmp_path: Path) -> AsyncGenerator[tuple[SourcesStore, LineageSt
 
 @pytest.mark.asyncio
 async def test_scrape_writes_sources_and_second_layer_hashes_resolve(
-    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore]
+    repo: Repository,
+    resource_store: ResourceStore,
+    stores: tuple[SourcesStore, LineageStore],
+    javdb_always_requested: None,  # javdb 默认按需且触发原因补不了就不请求; 这里要它照常当主来源请求
 ) -> None:
     sources, lineage = stores
     data: dict[str, MediaMetadata | None] = {
@@ -351,7 +354,10 @@ class _SearchPageCrawler(_PageCrawler):
 
 @pytest.mark.asyncio
 async def test_miss_keeps_search_pages_but_hit_does_not(
-    repo: Repository, resource_store: ResourceStore, stores: tuple[SourcesStore, LineageStore]
+    repo: Repository,
+    resource_store: ResourceStore,
+    stores: tuple[SourcesStore, LineageStore],
+    javdb_always_requested: None,  # javdb 默认按需且触发原因补不了就不请求; 这里要它照常当主来源请求
 ) -> None:
     """没找到的站把搜索请求 (网址、状态码、页面) 记进 ``fetch_attempts`` / ``page_fetches``; 命中的站只有详情页."""
     sources, _ = stores

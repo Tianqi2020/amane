@@ -406,6 +406,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         event_bus=event_bus,
         log_dir=cold.log_dir,
         get_hot=lambda: config.hot,
+        max_parked=hot.worker.effective_max_parked,  # (fork) 工作位软让位
     )
     repo.set_group_notifier(worker.notify_groups)
     resume_pending = False

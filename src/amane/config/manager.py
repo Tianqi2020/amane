@@ -638,6 +638,15 @@ class SiteConfig(SettingsModel):
     )
     """开启后该站从路由的第一、二段挪到第三段 (复用兜底来源的触发、身份互证与只补空字段, 见 ``aggregate.rescue``). 评分单独不触发."""
 
+    on_demand_late: bool = Field(
+        default=False,
+        json_schema_extra={
+            "x-visible-when": {"field": "on_demand", "in": ["true"]}
+        },  # 前端按 String(值) 比较, 布尔是 "true"
+        description="按需抓取站放到第三段的第二轮: 先请求别的按需站 / 兜底来源, 它们已把触发原因要补的字段补上就不再请求本站; 身份核对存疑或旧快照复查时照常请求. 只在开启「按需抓取」时有效 (javdb 默认开)",
+    )
+    """(fork) 见 ``aggregate/on_demand_gate.py``: 请求配额紧的站 (javdb) 放到第二轮, 少耗配额; 代价是需要它的片要先等第一轮."""
+
     max_concurrency: int | None = Field(
         default=None,
         ge=0,
@@ -701,6 +710,7 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "hourly_limit": 240,
         "daily_limit": 2400,
         "on_demand": True,
+        "on_demand_late": True,  # (fork) 第二轮才请求, 先看别的来源补没补上
     },
     # javlibrary 同样是登录账号 (userid / session cookie), 同样可能被停用.
     SiteName.JAVLIBRARY: {
@@ -1313,6 +1323,16 @@ class WorkerConfig(SettingsModel):
     内置默认另有几条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段)、演员刮削限为 4 (总速度由 javdb 限速决定,
     多开只是占着工作位排队) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
+
+    max_parked: int | None = Field(default=None, ge=0, le=64)
+    """(fork) 工作位软让位 (``scheduler/slot_park.py``): 刮削第三段里取回全部在等限速排队的任务让出工作位, 最多这么多个同时让位
+    (让位中的任务仍是「运行中」, 只是不占并发名额, 别的任务可以先开始). 0 = 关闭 (同上游: 排队也占着工作位); 留空 = ``max(2, 并发数 // 2)``
+    (本 fork 的默认, 即打开). 改动经重建 worker 生效."""
+
+    @property
+    def effective_max_parked(self) -> int:
+        """实际的让位上限: 留空取 ``max(2, concurrency // 2)``."""
+        return max(2, self.concurrency // 2) if self.max_parked is None else self.max_parked
 
     held_types: list[TaskType] = Field(default_factory=list)
     """列在这里的任务类型不被 worker 认领 (排队中的留在队列里), 已在运行的不受影响; 改动即时生效, 无需重启.

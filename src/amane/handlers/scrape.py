@@ -653,6 +653,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 check_costar_identity=check_costar_identity,
                 witness=witness,
                 on_demand_sites=on_demand,
+                on_demand_late_sites=[  # (fork) 第三段第二轮的按需站 (``SiteConfig.on_demand_late``)
+                    name
+                    for name in on_demand
+                    if (cfg := start_hot.scraping.site_config.get(name)) is not None and cfg.on_demand_late
+                ],
             )
         # 第一层观测收集器 (任务级): 主聚合、旧 NFO 兜底、窄化 / 试判重聚合的观测与尝试都追加进来, 聚合全部做完后一次写入来源库.
         collector = ObservationCollector()
