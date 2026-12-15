@@ -1,7 +1,6 @@
 {
   "title": "网络检测",
   "rerun": "重新检测来源",
-  "rerunAll": "全部重新检测",
   "running": "正在检测…",
   "lastChecked": "上次检测: {{time}}",
   "emptyFailed": {

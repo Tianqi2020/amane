@@ -1,7 +1,6 @@
 {
   "title": "Network Check",
   "rerun": "Check sources again",
-  "rerunAll": "Check everything again",
   "running": "Checking…",
   "lastChecked": "Last checked: {{time}}",
   "emptyFailed": {
