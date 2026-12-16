@@ -54,6 +54,7 @@ MOVE_RETRY_S = 0.5
 MOVE_RETRY_MAX_S = 8.0
 """挪不走的窗口: 第一次 0.5 秒后重试, 之后每次翻倍, 最多 8 秒."""
 PROCESS_NAME = "camoufox.exe"
+SW_SHOWNOACTIVATE = 4
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
 SWP_NOOWNERZORDER = 0x0200
@@ -390,6 +391,8 @@ class Win32WindowOps:
             wintypes.UINT,
         ]
         user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.IsZoomed.argtypes = [wintypes.HWND]
+        user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
         user32.GetForegroundWindow.restype = wintypes.HWND
         user32.GetForegroundWindow.argtypes = []
         user32.IsWindow.argtypes = [wintypes.HWND]
@@ -430,7 +433,16 @@ class Win32WindowOps:
         return windows
 
     def move_offscreen(self, handle: int) -> None:
-        """``SetWindowPos`` 一步到位: 不激活 (``SWP_NOACTIVATE``), 不动 Z 序; 最大化的窗口不先还原, 整个挪走 (真机实测)."""
+        """``SetWindowPos`` 挪走: 不激活 (``SWP_NOACTIVATE``), 不动 Z 序. 最大化的窗口先不还原, 整个挪走 (本机实测可行, 不闪);
+        有的系统 (CI 的 Windows Server) 不许挪最大化的窗口, 这时还原成普通窗口 (``SW_SHOWNOACTIVATE``, 不激活) 再挪一次."""
+        self._set_pos(handle)
+        if self._user32.IsZoomed(handle):
+            info = self.window_info(handle)
+            if info is not None and info.left > OFFSCREEN_X + 1000:
+                self._user32.ShowWindow(handle, SW_SHOWNOACTIVATE)
+                self._set_pos(handle)
+
+    def _set_pos(self, handle: int) -> None:
         self._user32.SetWindowPos(
             handle,
             None,
