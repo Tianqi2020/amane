@@ -379,11 +379,11 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             )
         return entities
 
-    async def list_series_site_ids(self) -> list[tuple[str, str, str]]:
-        """每部有系列的影片: ``(库里的系列名, 来源站给的系列名, DMM 系列编号)``.
+    async def list_series_site_ids(self) -> list[tuple[str, str, str, str]]:
+        """每部有系列的影片、每个有编号的来源站一行: ``(库里的系列名, 站点, 来源站给的系列名, DMM 系列编号)``.
 
-        编号取 DMM 快照的 ``series_id``, 没有时取 r18dev 日文快照的 (r18dev 数据来自 DMM, 编号同一套).
-        只取快照里的值, 不另外联网; 调用方按系列名核对快照里的名字是不是库里这个系列, 对不上的不算.
+        站点是 ``dmm`` 或 ``r18dev:jp`` (r18dev 数据来自 DMM, 编号同一套). 只取快照里的值, 不另外联网;
+        调用方按系列名核对快照里的名字是不是库里这个系列, 对不上的不算; 同一部片两个站给的编号不同时两行都返回, 由调用方判断.
         """
         sites = ("dmm", "r18dev:jp")
         columns = []
@@ -397,15 +397,30 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     await session.exec(select(col(Metadata.series), *columns).where(col(Metadata.series).is_not(None)))
                 ).all()
             )
-        found: list[tuple[str, str, str]] = []
+        found: list[tuple[str, str, str, str]] = []
         for row in rows:
             series, values = row[0], list(row[1:])
-            for index in range(0, len(values), 2):
-                site_name, site_id = values[index], values[index + 1]
+            for position, site in enumerate(sites):
+                site_name, site_id = values[position * 2], values[position * 2 + 1]
                 if series and site_name and site_id is not None and str(site_id).strip():
-                    found.append((str(series), str(site_name), str(site_id).strip()))
-                    break
+                    found.append((str(series), site, str(site_name), str(site_id).strip()))
         return found
+
+    async def list_series_studios(self) -> dict[str, set[str]]:
+        """系列名 → 它下面影片的片商名集合 (片商为空的影片不算); 系列查重用来挡住片商不同的自动合并."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(Metadata.series), col(Metadata.studio)).where(
+                        col(Metadata.series).is_not(None), col(Metadata.studio).is_not(None)
+                    )
+                )
+            ).all()
+        studios: dict[str, set[str]] = {}
+        for series, studio in rows:
+            if series and studio:
+                studios.setdefault(series, set()).add(studio)
+        return studios
 
     async def list_series_title_films(self) -> dict[str, list[tuple[str, str, list[str]]]]:
         """系列名 → 它下面每部影片的 ``(番号, 片名, 演员)``; 只给系列名自检用 (``utils/series_name_check.py``)."""
@@ -733,7 +748,8 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             ).all()
             for names, status in known:
                 if (status is FacetDedupStatus.PENDING and frozenset(names) == wanted) or (
-                    status is not FacetDedupStatus.PENDING and wanted <= frozenset(names)
+                    status is not FacetDedupStatus.PENDING
+                    and (wanted <= frozenset(names) if len(wanted) > 1 else wanted == frozenset(names))
                 ):
                     return None
             found = await _entities_by_name(session, draft.kind, draft.names)

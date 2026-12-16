@@ -37,8 +37,10 @@ def _strip_title(title: str, actors: Sequence[str]) -> str:
     return _TRAILING.sub("", text.strip())
 
 
-def series_name_problem(series: str, films: Sequence[SeriesFilm]) -> str | None:
-    """系列名有问题时返回中文说明, 没问题返回 None. ``films`` 是库里挂在这个系列下的全部影片."""
+def series_name_problem(series: str, films: Sequence[SeriesFilm], *, is_known_series: bool = False) -> str | None:
+    """系列名有问题时返回中文说明, 没问题返回 None. ``films`` 是库里挂在这个系列下的全部影片.
+
+    ``is_known_series``: DMM 快照核对过它是真系列 (有系列编号), 不按「片名当系列」提."""
     key = match_key(series)
     compact = re.sub(r"\s+", "", series)
     if len(key) <= 1 or (compact.isascii() and compact.isalnum() and len(compact) < 3):
@@ -47,7 +49,7 @@ def series_name_problem(series: str, films: Sequence[SeriesFilm]) -> str | None:
     numbers = {re.sub(r"[-_ ]", "", film.number).lower() for film in films}
     if _CODE.match(series.strip()) or code_key in numbers:
         return f"系列名是番号 / 品番 (「{series}」), 不是系列"
-    if len(films) == 1:
+    if len(films) == 1 and not is_known_series:
         stripped = _strip_title(films[0].title, films[0].actors)
         first, second = variant_key(series), variant_key(stripped)
         if first and second and SequenceMatcher(None, first, second, autojunk=False).ratio() >= _TITLE_RATIO:
