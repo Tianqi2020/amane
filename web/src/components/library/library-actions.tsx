@@ -4,9 +4,7 @@ import {
   IconAdjustmentsHorizontal,
   IconCopy,
   IconDots,
-  IconFileOff,
   IconFolderDown,
-  IconPhotoX,
   IconScan,
   IconTrash,
 } from "@tabler/icons-react";
@@ -22,9 +20,7 @@ import { listMedia, submitTask } from "@/client/sdk.gen";
 import type { LibraryResponse } from "@/client/types.gen";
 import { BroomIcon } from "@/components/common/broom-icon";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
-import { CleanupPanel } from "@/components/library/cleanup-panel";
-import { LegacyCleanupDialog } from "@/components/library/legacy-cleanup-dialog";
-import { ImageTrashPanel } from "@/components/library/image-trash-panel";
+import { LibraryCleanupDialog } from "@/components/library/library-cleanup-dialog"; // (fork)
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { notificationColor } from "@/lib/ui-colors";
@@ -143,18 +139,6 @@ export function LibraryScanMenu({ library }: { library: LibraryResponse }) {
         <Menu.Item
           onClick={() =>
             scanMutation.mutate({
-              body: { type: "refresh", library_id: library.id, scan: ["remove"] },
-            })
-          }
-        >
-          <Text size="sm">{t("scan.modes.remove.label")}</Text>
-          <Text size="xs" c="dimmed">
-            {t("scan.modes.remove.desc")}
-          </Text>
-        </Menu.Item>
-        <Menu.Item
-          onClick={() =>
-            scanMutation.mutate({
               body: { type: "video_info_backfill", library_id: library.id },
             })
           }
@@ -180,8 +164,6 @@ export function LibraryActionButtons({
   const { t } = useTranslation(["library", "common"]);
   const queryClient = useQueryClient();
   const [cleanupOpen, setCleanupOpen] = useState(false);
-  const [imageTrashOpen, setImageTrashOpen] = useState(false);
-  const [legacyOpen, setLegacyOpen] = useState(false);
 
   const invalidate = () =>
     void queryClient.invalidateQueries({ queryKey: listLibrariesQueryKey() });
@@ -265,14 +247,9 @@ export function LibraryActionButtons({
           </Menu.Item>
           <Menu.Divider />
           <Menu.Label>{t("actionGroups.cleanup")}</Menu.Label>
+          {/* (fork) 清理失效记录 / 无效文件与残留目录 / 整理后旧文件 / 旧图片回收站: 合成一个「清理…」弹窗的四个页签 */}
           <Menu.Item leftSection={<BroomIcon size={16} />} onClick={() => setCleanupOpen(true)}>
-            {t("cleanup.tooltip")}
-          </Menu.Item>
-          <Menu.Item leftSection={<IconFileOff size={16} />} onClick={() => setLegacyOpen(true)}>
-            {t("legacyCleanup.tooltip")}
-          </Menu.Item>
-          <Menu.Item leftSection={<IconPhotoX size={16} />} onClick={() => setImageTrashOpen(true)}>
-            {t("imageTrash.tooltip")}
+            {t("cleanupDialog.menu")}
           </Menu.Item>
           <Menu.Divider />
           <Menu.Label>{t("actionGroups.settings")}</Menu.Label>
@@ -293,16 +270,10 @@ export function LibraryActionButtons({
           </Menu.Item>
         </Menu.Dropdown>
       </Menu>
-      <CleanupPanel library={library} opened={cleanupOpen} onClose={() => setCleanupOpen(false)} />
-      <LegacyCleanupDialog
+      <LibraryCleanupDialog
         library={library}
-        opened={legacyOpen}
-        onClose={() => setLegacyOpen(false)}
-      />
-      <ImageTrashPanel
-        library={library}
-        opened={imageTrashOpen}
-        onClose={() => setImageTrashOpen(false)}
+        opened={cleanupOpen}
+        onClose={() => setCleanupOpen(false)}
       />
     </Group>
   );
