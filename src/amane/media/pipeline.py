@@ -37,6 +37,15 @@ from .images import (
     validate_crop_box,
 )
 from .placeholders import ResourceKind, extrafanart_kind, size_policy_from_config
+from .poster_pick import (  # (fork) 海报小图下限 / 高清优先 / 4:3 封套
+    PickNotes,
+    acquire_front_min_height,
+    clean_cover_candidates,
+    clean_poster_candidates,
+    crop_from_cover,
+    hires_upgrade,
+    lift_to_min_height,
+)
 from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, unscaled_size
 from .stills_round import ExtrafanartReport  # (fork) 下架片剧照兜底
 
@@ -111,7 +120,12 @@ async def _acquire_first(
 
 
 # 首选候选不是封套扫描图时的退路, 靠前的优先: 只有正面的还能当海报, 不是封套的至少还能当 fanart.
-_COVER_FALLBACK_ORDER: tuple[CoverKind, ...] = (CoverKind.FRONT, CoverKind.NOT_JACKET, CoverKind.UNREADABLE)
+_COVER_FALLBACK_ORDER: tuple[CoverKind, ...] = (
+    CoverKind.FRONT,
+    CoverKind.JACKET_PADDED,  # (fork) 4:3 封套: 比不是封套的更有用 (可裁切)
+    CoverKind.NOT_JACKET,
+    CoverKind.UNREADABLE,
+)
 
 
 async def _acquire_cover(
@@ -124,6 +138,7 @@ async def _acquire_cover(
     size_policy: SizePolicy | None = None,
     judge: RatioJudge | None = None,
     trace: RatioTrace | None = None,
+    relaxed: bool = False,
 ) -> tuple[str | None, Path | None, CoverKind | None]:
     """按序找封套扫描图, 命中即停; 都不是时按 ``_COVER_FALLBACK_ORDER`` 退回.
 
@@ -143,7 +158,9 @@ async def _acquire_cover(
         local = await store.acquire(url, client, recheck_hours=recheck_hours, kind="cover", size_policy=size_policy)
         if local is None:
             continue
-        kind = await asyncio.to_thread(assess_cover, local, poster_ratio=poster_ratio)
+        kind = await asyncio.to_thread(
+            assess_cover, local, poster_ratio=poster_ratio, relaxed=relaxed
+        )  # (fork) 封套放宽
         # 只在判出确定形状时记 (读不出来的 aws 图换标准图床也许能读): 否则会把本可用的同图跳过.
         if twin is not None and kind is not CoverKind.UNREADABLE:
             judged_images.add(twin)
@@ -443,6 +460,10 @@ async def _materialize_images(
     verify_cover = config.scraping.verify_cover and allows_poster_crop(content_type)
     recheck = config.scraping.resource_recheck_hours
     policy = size_policy_from_config(config.scraping)
+    min_height = config.scraping.poster_min_height  # (fork) 海报小图下限, 0 为关
+    poster_urls = clean_poster_candidates(poster_urls, min_height=min_height)  # (fork) 丢 pics 的 ps, 预览缩略图沉底
+    thumb_urls = clean_cover_candidates(thumb_urls)  # (fork) 占位网址不当候选
+    pick_notes = PickNotes()  # (fork)
 
     # (fork) 来源取舍: 封面在 ``_acquire_cover`` 里判, 海报在确定不裁切后判 (``_judged_poster``)
     thumb_judge: RatioJudge | None = None
@@ -482,6 +503,7 @@ async def _materialize_images(
                 size_policy=policy,
                 judge=judge,
                 trace=thumb_trace if judge is not None else None,
+                relaxed=min_height > 0,  # (fork) 封套放宽
             )
         url, local = await _acquire_first(
             thumb_urls, store, client, recheck_hours=recheck, kind="cover", size_policy=policy
@@ -503,7 +525,10 @@ async def _materialize_images(
         thumb_src, thumb_local, thumb_kind = await acquire_thumb()
     # 封面不是封套扫描图时仍可当 fanart, 但从它右侧裁出的不是海报; 来源的海报候选多半也由它缩出.
     # 读不出的封面无从判断形状, 照旧走原流程 (裁切会自行失败降级).
-    cover_rejected = thumb_kind is CoverKind.NOT_JACKET
+    cover_rejected = thumb_kind in (CoverKind.NOT_JACKET, CoverKind.JACKET_PADDED)  # (fork) 4:3 封套同样不直接裁切
+    padded_cover = thumb_kind is CoverKind.JACKET_PADDED and thumb_local is not None and config.scraping.crop_poster
+    low_pick: tuple[str, tuple[int, int] | None] | None = None  # (fork) 不够高又没得换时兜底用的小图, 没裁切时留痕
+    force_crop: str | None = None  # (fork) 来源海报全是小图时改从封面裁: "padded" 右半面 / "jacket" 整套封套
     if cover_rejected:
         crop_enabled = False
         logger.warning("no jacket scan among covers, poster not cropped", cover=thumb_src, kind=thumb_kind)
@@ -521,16 +546,35 @@ async def _materialize_images(
     if DownloadableResource.poster in kinds and cover_rejected:
         # 剧照首张在前: 来源的海报候选通常是从同一张不规范封面缩出的.
         samples = _first_samples(extrafanart_urls)
-        poster_winner, _ = await _acquire_front(
-            samples + poster_urls,
-            store,
-            client,
-            poster_ratio=config.scraping.poster_ratio,
-            recheck_hours=recheck,
-            size_policy=policy,
-            sample_urls=frozenset(samples),
-        )
-        if poster_winner is None:
+        if min_height > 0:  # (fork) 带高度下限
+            poster_winner, front_below_min = await acquire_front_min_height(
+                samples + poster_urls,
+                store,
+                client,
+                poster_ratio=config.scraping.poster_ratio,
+                min_height=min_height,
+                notes=pick_notes,
+                recheck_hours=recheck,
+                size_policy=policy,
+                sample_urls=frozenset(samples),
+            )
+            if front_below_min and padded_cover:
+                crop_fallback_winner, poster_winner, force_crop = poster_winner, None, "padded"
+            elif front_below_min and poster_winner is not None:
+                low_pick = (poster_winner, None)
+        else:
+            poster_winner, _ = await _acquire_front(
+                samples + poster_urls,
+                store,
+                client,
+                poster_ratio=config.scraping.poster_ratio,
+                recheck_hours=recheck,
+                size_policy=policy,
+                sample_urls=frozenset(samples),
+            )
+        if poster_winner is None and force_crop is None and padded_cover and min_height > 0:
+            force_crop = "padded"  # (fork) 没有可用的来源海报: 4:3 封套取右半面
+        if poster_winner is None and force_crop is None:
             logger.warning("no portrait poster found", cover=thumb_src)
     elif DownloadableResource.poster in kinds:
         poster_winner, poster_candidate_local = await _acquire_first(
@@ -551,6 +595,33 @@ async def _materialize_images(
                 size_policy=policy,
                 failed=poster_failed,
             )
+        if min_height > 0 and poster_winner is not None and cand_size is not None and cand_size[1] < min_height:
+            # (fork) 来源海报偏小 (预览缩略图 / 小图): 往后找够高的; 没有时能裁就裁, 不能裁才用小图兜底
+            poster_winner, cand_size = await lift_to_min_height(
+                poster_urls,
+                store,
+                client,
+                min_height=min_height,
+                current=(poster_winner, cand_size),
+                notes=pick_notes,
+                recheck_hours=recheck,
+                size_policy=policy,
+                failed=poster_failed,
+            )
+            if (
+                cand_size is not None
+                and cand_size[1] < min_height
+                and not crop_enabled
+                and config.scraping.crop_poster
+                and thumb_local is not None
+                and await asyncio.to_thread(
+                    assess_cover, thumb_local, poster_ratio=config.scraping.poster_ratio, relaxed=True
+                )
+                is CoverKind.JACKET
+            ):
+                crop_fallback_winner, poster_winner, cand_size, force_crop = poster_winner, None, None, "jacket"
+            elif cand_size is not None and cand_size[1] < min_height:
+                low_pick = (poster_winner, cand_size)
 
     # (fork) 确定不裁切、要用来源海报之后才判宽高比 (会裁切的不判、不读参照图). 从前面挑出的那张起判, 合格就保留, 不合格只往后找
     # (开着裁切时后面的还要够高), 都找不到就裁切; 改走裁切时留痕在输出时丢掉.
@@ -559,6 +630,7 @@ async def _materialize_images(
         poster_judge is not None
         and poster_winner is not None
         and poster_winner in poster_urls
+        and force_crop is None  # (fork)
         and not (
             crop_enabled
             and thumb_local
@@ -587,23 +659,58 @@ async def _materialize_images(
             crop_fallback_winner = poster_winner
             poster_winner, cand_size = None, None  # 来源海报都不合格: 改从封面裁切
 
+    will_crop = bool(
+        thumb_local
+        and (
+            force_crop is not None
+            or (
+                crop_enabled
+                and should_crop_poster(thumb_size, cand_size, skip_ratio=config.scraping.poster_crop_skip_ratio)
+            )
+        )
+    )
+    if (  # (fork) 当选的来源海报不到 1000 高时, 多试一张没试过的 aws ps
+        config.scraping.poster_prefer_hires
+        and not will_crop
+        and poster_winner is not None
+        and poster_winner in poster_urls
+        and DownloadableResource.poster in kinds
+    ):
+        poster_winner, cand_size = await hires_upgrade(
+            poster_urls,
+            poster_winner,
+            cand_size,
+            store,
+            client,
+            poster_ratio=config.scraping.poster_ratio,
+            judge=poster_judge,
+            trace=poster_trace if poster_judge is not None else None,
+            notes=pick_notes,
+            recheck_hours=recheck,
+            size_policy=policy,
+            failed=poster_failed,
+        )
+        if low_pick is not None and cand_size is not None and cand_size[1] >= min_height:
+            low_pick = None
+
     if DownloadableResource.poster in kinds:
-        if (
-            crop_enabled
-            and should_crop_poster(thumb_size, cand_size, skip_ratio=config.scraping.poster_crop_skip_ratio)
-            and thumb_local
-        ):
+        if will_crop and thumb_local:
             ratio = config.scraping.poster_ratio
-            args = f"{ratio:.4f}"
+            padded = force_crop == "padded"
+            args = f"{ratio:.4f}:padded" if padded else f"{ratio:.4f}"
             local_thumb = thumb_local
 
             async def crop_producer(dest: Path) -> bool:
-                return crop_poster(local_thumb, dest, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality)
+                return crop_from_cover(
+                    local_thumb, dest, padded=padded, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality
+                )
 
             crop_res = await store.acquire_derived(thumb_src or "", "crop", args, crop_producer)
             if crop_res:
                 result_poster_urls = [_internal_url(store, crop_res.url)]
                 origins[result_poster_urls[0]] = thumb_src or ""
+                if force_crop is not None:
+                    pick_notes.cropped(force_crop, thumb_src)
             else:
                 result_poster_urls = _winner_first(
                     poster_urls, poster_winner or crop_fallback_winner, poster_trace.rejected_urls
@@ -632,6 +739,21 @@ async def _materialize_images(
         notes := poster_trace.notes(result_poster_urls[0] if result_poster_urls else None)
     ):
         ratio_notes["poster_urls"] = notes
+    if low_pick is not None and not origins and result_poster_urls and result_poster_urls[0] == low_pick[0]:
+        # (fork) 只剩小图可用、又不能裁切: 兜底用它, 留痕
+        logger.warning(
+            "poster below min height",
+            url=low_pick[0],
+            size=low_pick[1],
+            min_height=min_height,
+            reason="no taller candidate",
+        )
+        pick_notes.below_min_fallback(*low_pick)
+    if pick_notes.items:
+        ratio_notes["poster_urls"] = [
+            *ratio_notes.get("poster_urls", []),
+            *pick_notes.items,
+        ]  # (fork) 海报小图下限 / 高清优先
     out = MaterializedImages(
         poster_urls=result_poster_urls,
         thumb_urls=_winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls),
