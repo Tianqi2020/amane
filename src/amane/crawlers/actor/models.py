@@ -2,6 +2,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from ...enums import ActorGender
 from ...parsing.actor_name import normalize_actor_name
+from ...parsing.alias_clean import clean_actor_alias
 from ...utils.dates import normalize_calendar_date
 
 
@@ -51,8 +52,15 @@ class ActorMetadata(BaseModel):
     @field_validator("aliases")
     @classmethod
     def _clean_aliases(cls, value: list[str]) -> list[str]:
-        # 与 ``FilmActor`` 同一判空口径: 归一后为空的名字不进入列表.
-        return [name for alias in value if (name := normalize_actor_name(alias))]
+        # 与 ``FilmActor`` 同一判空口径: 归一后为空的名字不进入列表; 脚注 / 括号不成对 / 分区标题 / 占位值 / 作品标题式的垃圾别名挡掉
+        # (``parsing/alias_clean.py``). 库里存着的旧快照重新校验时同样经过这里.
+        out: list[str] = []
+        for alias in value:
+            name = normalize_actor_name(alias)
+            cleaned = clean_actor_alias(name) if name else None
+            if cleaned and cleaned not in out:
+                out.append(cleaned)
+        return out
 
     @field_validator("birthday", mode="before")
     @classmethod

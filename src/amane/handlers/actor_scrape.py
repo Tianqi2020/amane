@@ -67,6 +67,7 @@ from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
+from ..parsing.alias_clean import clean_actor_alias
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
@@ -568,7 +569,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await self._record_sources(actor, observations, attempts)
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
-        saved = await self._repo.save_actor(actor, aliases=[*existing_aliases, *merged.aliases])
+        # 库里已有的别名行重新过一遍格式校验 (脚注号 / 括号不成对 / 分区标题 / 占位值 / 作品标题式): 存量脏别名靠这次 (走缓存的) 重跑清掉.
+        kept_aliases = [cleaned for alias in existing_aliases if (cleaned := clean_actor_alias(alias))]
+        saved = await self._repo.save_actor(actor, aliases=[*kept_aliases, *merged.aliases])
         if saved is None:
             return TaskResult(
                 success=False,

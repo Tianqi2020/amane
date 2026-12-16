@@ -22,6 +22,7 @@ from amane.enums import ActorGender, SiteName
 from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
 
+from ....parsing.alias_clean import SECTION_LABELS, clean_actor_alias, has_section_label
 from ...base import CrawlerProfile
 from ...cast_names import clean_cast_names  # (fork)
 from ...host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
@@ -67,16 +68,59 @@ class SougouPage:
     works: list[SougouWork] = field(default_factory=list)
 
 
-def split_title_names(title: str) -> list[str]:
-    """标题行切成艺名: 去掉末尾读音括号, 按 ``／`` ``/`` 切开, 每段再去掉各自的末尾读音括号, 去空去重保序.
+_FOOTNOTE_RE = re.compile(r"\s*[*＊]\s*[0-9０-９]+\s*$")
+_OPEN_BRACKETS = "（(［[【"
+_CLOSE_BRACKETS = "）)］]】"
+_SECTION_HEAD_RE = re.compile(
+    r"^(?P<head>.*?)(?P<label>" + "|".join((*SECTION_LABELS, "イメージ")) + r")\s*(?:[（(](?P<inner>.*))?$"
+)
 
-    先整行去尾再切: 整体读音里可能也有斜杠.
+
+def _split_top_level(text: str) -> list[str]:
+    """按 ``／`` ``/`` 切, 括号里的分隔符不切 (``内藤斐奈（ないとうあやな／ないとうひな）`` 是一段); 括号不成对时深度归零重算."""
+    parts: list[str] = []
+    depth = 0
+    buffer: list[str] = []
+    for ch in text:
+        if ch in _OPEN_BRACKETS:
+            depth += 1
+        elif ch in _CLOSE_BRACKETS:
+            depth = max(depth - 1, 0)
+        if depth == 0 and _NAME_SPLIT_RE.fullmatch(ch):
+            parts.append("".join(buffer))
+            buffer = []
+        else:
+            buffer.append(ch)
+    parts.append("".join(buffer))
+    return parts
+
+
+def _expand_part(part: str) -> list[str]:
+    """一段 -> 名字 (0 个或多个). 脚注号去掉; 「その他作品（甲／乙）」「アダルトサイト（…）」取括号里的名字; 「役名（…）」整个括号是角色名, 丢掉."""
+    part = _FOOTNOTE_RE.sub("", part.strip()).strip()
+    match = _SECTION_HEAD_RE.match(part)
+    if match is None:
+        part = _strip_tail(part)
+        return [part] if part and not has_section_label(part) else []
+    names = _expand_part(match.group("head")) if match.group("head").strip() else []
+    if match.group("label") != "役名" and match.group("inner"):
+        inner = match.group("inner").rstrip("）) ")
+        names.extend(n for piece in _split_top_level(inner) for n in _expand_part(piece))
+    return names
+
+
+def split_title_names(title: str) -> list[str]:
+    """标题行切成艺名: 去掉末尾读音括号, 按 ``／`` ``/`` 切开 (括号内不切), 每段再去掉各自的末尾读音括号, 去空去重保序.
+
+    先整行去尾再切: 整体读音里可能也有斜杠. 脚注号 (``*1``)、分区标题 (「その他作品」「アダルトサイト」) 与角色名 (「役名（…）」) 不是艺名,
+    在这里就去掉; 括号不成对的残片 (``内藤日名子）``) 去掉多余括号. 入库前还有 ``parsing/alias_clean.py`` 兜底.
     """
     names: list[str] = []
-    for part in _NAME_SPLIT_RE.split(_strip_tail(title)):
-        name = _strip_tail(part)
-        if name and name not in names:
-            names.append(name)
+    for part in _split_top_level(_strip_tail(title)):
+        for name in _expand_part(part):
+            clean = clean_actor_alias(name)
+            if clean and clean not in names:
+                names.append(clean)
     return names
 
 
