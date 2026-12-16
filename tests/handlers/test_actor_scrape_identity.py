@@ -155,6 +155,38 @@ async def test_copying_sites_do_not_outvote_an_independent_source(repo: Reposito
     assert [r.field for r in await repo.list_actor_field_reviews(actor_id=actor_id)] == ["birthday"]
 
 
+async def test_body_data_tie_is_adopted_by_source_order_and_recorded_resolved(repo: Repository) -> None:
+    """身体数据票数相同: 不进待审, 按资料来源顺序采用优先站的值, 记一行已结案 (auto_priority) 保留各方候选; 生日打平仍待审."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.MINNANO: ActorMetadata(name="Alice", hip=99, birthday="1993-11-11"),
+            SiteName.JAVDB: ActorMetadata(name="Alice", hip=88, birthday="1990-02-02"),
+        },
+    )
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.hip == 99 and actor.field_sources["hip"] == "minnano"
+    assert actor.birthday == "1987-12-25"  # 生日平票: 保留库内值
+    reviews = {r.field: r for r in await repo.list_actor_field_reviews(actor_id=actor_id)}
+    assert reviews["birthday"].status is ActorFieldReviewStatus.PENDING
+    hip = reviews["hip"]
+    assert (hip.status, hip.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_priority")
+    assert hip.candidates == {"99": ["minnano"], "88": ["javdb"]} and hip.kept_value == 99
+    # 再刮一次候选没变: 已结案的行不重开
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.MINNANO: ActorMetadata(name="Alice", hip=99, birthday="1993-11-11"),
+            SiteName.JAVDB: ActorMetadata(name="Alice", hip=88, birthday="1990-02-02"),
+        },
+    )
+    again = {r.field: r for r in await repo.list_actor_field_reviews(actor_id=actor_id)}
+    assert again["hip"].status is ActorFieldReviewStatus.RESOLVED
+
+
 async def test_suspect_source_is_recorded(repo: Repository) -> None:
     actor_id = await _actor_with_films(repo, "つぼみ", ["AAA-001"])
     await _scrape(
