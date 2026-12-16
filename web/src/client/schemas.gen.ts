@@ -20148,6 +20148,17 @@ export const OutputItemSchema = {
     title: 'OutputItem'
 } as const;
 
+export const OutputSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'path',
+        'kind',
+        'check_status',
+        'check_detail'
+    ],
+    title: 'OutputSortField'
+} as const;
+
 export const OutputsCheckProblemSchema = {
     properties: {
         id: {
@@ -28915,6 +28926,15 @@ export const StaleProvenanceResponseSchema = {
     title: 'StaleProvenanceResponse'
 } as const;
 
+export const StaleProvenanceSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'recorded_at'
+    ],
+    title: 'StaleProvenanceSortField'
+} as const;
+
 export const StereoFormatSchema = {
     type: 'string',
     enum: [
@@ -29433,6 +29453,16 @@ export const TagTranslationRepairSubmissionSchema = {
         'type'
     ],
     title: 'TagTranslationRepairSubmission'
+} as const;
+
+export const TagTranslationSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'source',
+        'translated',
+        'manual'
+    ],
+    title: 'TagTranslationSortField'
 } as const;
 
 export const TagTranslationUpdateRequestSchema = {

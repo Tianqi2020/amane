@@ -54,6 +54,7 @@
     "schedules": "定时任务",
     "settings": "设置",
     "client": "客户端设置",
+    "system": "系统",
     "logs": "日志",
     "networkCheck": "网络检测",
     "dataUsage": "数据管理",
@@ -271,6 +272,7 @@
     "tagPage": "标签分类页",
     "actorsPage": "演员页",
     "unmaskReviews": "去审核打码还原",
+    "discardMovieNfoAt": "去任务页补写已弃置影片的 movie.nfo",
     "dataPage": "去数据管理页清理"
   },
   "featureHidden": {

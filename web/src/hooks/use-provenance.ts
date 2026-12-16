@@ -5,7 +5,11 @@ import {
   redoProvenanceStageMutation,
   staleProvenanceOptions,
 } from "@/client/@tanstack/react-query.gen";
-import type { ProvenanceStage, RedoProvenanceStageResponse } from "@/client/types.gen";
+import type {
+  ProvenanceStage,
+  RedoProvenanceStageResponse,
+  StaleProvenanceSortField,
+} from "@/client/types.gen";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 
 export const PROVENANCE_PAGE_SIZE = 20;
@@ -14,13 +18,20 @@ export function useProvenanceSummary() {
   return useQuery(provenanceSummaryOptions());
 }
 
-export function useStaleProvenance(stage: ProvenanceStage | null, page: number) {
+export function useStaleProvenance(
+  stage: ProvenanceStage | null,
+  page: number,
+  sort?: StaleProvenanceSortField,
+  order?: "asc" | "desc",
+) {
   return useQuery({
     ...staleProvenanceOptions({
       query: {
         stage: stage ?? "aggregate",
         limit: PROVENANCE_PAGE_SIZE,
         offset: (page - 1) * PROVENANCE_PAGE_SIZE,
+        sort,
+        order,
       },
     }),
     enabled: stage !== null,

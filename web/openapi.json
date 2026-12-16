@@ -3717,6 +3717,38 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StaleProvenanceSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -5405,6 +5437,38 @@
               "minimum": 1,
               "default": 100,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OutputSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -11016,6 +11080,38 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TagTranslationSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -33602,6 +33698,16 @@
         ],
         "title": "OutputItem"
       },
+      "OutputSortField": {
+        "type": "string",
+        "enum": [
+          "path",
+          "kind",
+          "check_status",
+          "check_detail"
+        ],
+        "title": "OutputSortField"
+      },
       "OutputsCheckProblem": {
         "properties": {
           "id": {
@@ -42191,6 +42297,14 @@
         ],
         "title": "StaleProvenanceResponse"
       },
+      "StaleProvenanceSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "recorded_at"
+        ],
+        "title": "StaleProvenanceSortField"
+      },
       "StereoFormat": {
         "type": "string",
         "enum": [
@@ -42697,6 +42811,15 @@
           "type"
         ],
         "title": "TagTranslationRepairSubmission"
+      },
+      "TagTranslationSortField": {
+        "type": "string",
+        "enum": [
+          "source",
+          "translated",
+          "manual"
+        ],
+        "title": "TagTranslationSortField"
       },
       "TagTranslationUpdateRequest": {
         "properties": {

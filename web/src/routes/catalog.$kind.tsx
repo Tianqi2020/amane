@@ -16,8 +16,7 @@ import { SortMenu } from "@/components/common/sort-menu";
 import { TriStateSegment } from "@/components/common/tri-state-segment";
 import { FacetDedupButton } from "@/components/metadata/facet-dedup-button";
 import { FacetNamesButton } from "@/components/metadata/facet-names-panel";
-import { GenreCanonButton } from "@/components/metadata/genre-canon-panel";
-import { TagTranslationButton } from "@/components/metadata/tag-translation-panel";
+import { TagManagementButton } from "@/components/metadata/tag-management-panel"; // (fork)
 import { CatalogKindTabs } from "@/components/media/catalog-kind-tabs";
 import { CatalogFacetTable } from "@/components/media/catalog-facet-table";
 import { FacetFavoriteMark } from "@/components/media/facet-favorite-star";
@@ -211,8 +210,7 @@ function CatalogKindPage() {
         <Group gap="xs" wrap="nowrap">
           {isOneOf(FACET_DEDUP_KINDS, kind) && <FacetDedupButton kind={kind} />}
           {(kind === "studio" || kind === "publisher") && <FacetNamesButton kind={kind} />}
-          {kind === "tag" && <GenreCanonButton />}
-          {kind === "tag" && <TagTranslationButton />}
+          {kind === "tag" && <TagManagementButton />}
           {/* (fork) 标签译名 / 打码还原相关设置 */}
           {kind === "tag" && (
             <SettingsLink section="unmask" label={t("common:settingsLink.unmaskSettings")} />
