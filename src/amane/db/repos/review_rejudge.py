@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from sqlmodel import col, func, select
+from sqlmodel import col, delete, func, select
 
 from ...reviews.rejudge.rows import ROW_MODELS, capture, restore, snapshot_of
 from ..repo_types import _utcnow
-from ..review_rejudge_models import ReviewRejudgeLog
+from ..review_rejudge_models import ReviewRejudgeLog, ReviewRejudgePreview
 from .base import RepositoryMixinBase, acquire_write_lock
+
+
+def _as_utc(value: Any) -> Any:
+    """SQLite 读回的时间不带时区: 当作 UTC."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=_utcnow().tzinfo)
+
 
 if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
@@ -32,7 +39,32 @@ class RejudgeLogNotFound(Exception):
     pass
 
 
+PREVIEW_TTL = timedelta(hours=24)
+"""冻结的预估保留多久 (``ReviewRejudgePreview``)."""
+
+
 class ReviewRejudgeRepoMixin(RepositoryMixinBase):
+    async def save_rejudge_preview(self, kind: str, scope: dict[str, Any], rows: list[list[Any]]) -> int:
+        """(fork) 存一份冻结的预估范围, 顺手清掉过期的; 返回 ``preview_id``."""
+        async with self._write_session() as session:
+            await session.exec(
+                delete(ReviewRejudgePreview).where(col(ReviewRejudgePreview.created_at) < _utcnow() - PREVIEW_TTL)
+            )  # type: ignore[arg-type]
+            row = ReviewRejudgePreview(kind=kind, scope=scope, rows=rows)
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            assert row.id is not None
+            return row.id
+
+    async def get_rejudge_preview(self, preview_id: int) -> ReviewRejudgePreview | None:
+        """(fork) 取冻结的预估; 不存在或已过期返回 ``None``."""
+        async with self._session() as session:
+            row = await session.get(ReviewRejudgePreview, preview_id)
+        if row is None or _as_utc(row.created_at) < _utcnow() - PREVIEW_TTL:
+            return None
+        return row
+
     async def rejudge_rows(
         self,
         table: str,
