@@ -113,6 +113,7 @@ function SpanRow({
         {span.method != null && (
           <Badge variant="outline" size="sm">
             {t(`unmask.method.${span.method}`)}
+            {span.confidence != null && ` ${Math.round(span.confidence * 100)}%`}
           </Badge>
         )}
         {span.grade != null && (
