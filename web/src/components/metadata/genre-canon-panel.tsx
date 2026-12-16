@@ -3,7 +3,6 @@ import {
   Button,
   Group,
   Loader,
-  Modal,
   Select,
   Stack,
   Table,
@@ -12,14 +11,7 @@ import {
   TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import {
-  IconCheck,
-  IconPencil,
-  IconRestore,
-  IconSearch,
-  IconTags,
-  IconX,
-} from "@tabler/icons-react";
+import { IconCheck, IconPencil, IconRestore, IconSearch, IconX } from "@tabler/icons-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -450,48 +442,30 @@ function CatalogTab() {
   );
 }
 
-/** 标签类别表: 按 JavLibrary 类别表收敛标签 (先预览再执行), 待审映射的判定, 类别显示名的编辑. */
-export function GenreCanonButton() {
+/** 标签类别表 (标签管理的「类别」页签): 按 JavLibrary 类别表收敛标签 (先预览再执行), 待审映射的判定, 类别显示名的编辑. */
+export function GenreCanonBody() {
   const { t } = useTranslation("metadata");
-  const [opened, setOpened] = useState(false);
   return (
-    <>
-      <Button
-        variant="default"
-        leftSection={<IconTags size={16} />}
-        onClick={() => setOpened(true)}
-      >
-        {t("genreCanon.open")}
-      </Button>
-      <Modal
-        opened={opened}
-        onClose={() => setOpened(false)}
-        title={t("genreCanon.title")}
-        size="xl"
-        centered
-      >
-        <Stack gap="sm">
-          <Text size="sm" c="dimmed">
-            {t("genreCanon.intro")}
-          </Text>
-          <Tabs defaultValue="converge" keepMounted={false}>
-            <Tabs.List>
-              <Tabs.Tab value="converge">{t("genreCanon.tabs.converge")}</Tabs.Tab>
-              <Tabs.Tab value="review">{t("genreCanon.tabs.review")}</Tabs.Tab>
-              <Tabs.Tab value="catalog">{t("genreCanon.tabs.catalog")}</Tabs.Tab>
-            </Tabs.List>
-            <Tabs.Panel value="converge" pt="sm">
-              <ConvergeTab />
-            </Tabs.Panel>
-            <Tabs.Panel value="review" pt="sm">
-              <ReviewTab />
-            </Tabs.Panel>
-            <Tabs.Panel value="catalog" pt="sm">
-              <CatalogTab />
-            </Tabs.Panel>
-          </Tabs>
-        </Stack>
-      </Modal>
-    </>
+    <Stack gap="sm">
+      <Text size="sm" c="dimmed">
+        {t("genreCanon.intro")}
+      </Text>
+      <Tabs defaultValue="converge" variant="pills" keepMounted={false}>
+        <Tabs.List>
+          <Tabs.Tab value="converge">{t("genreCanon.tabs.converge")}</Tabs.Tab>
+          <Tabs.Tab value="review">{t("genreCanon.tabs.review")}</Tabs.Tab>
+          <Tabs.Tab value="catalog">{t("genreCanon.tabs.catalog")}</Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="converge" pt="sm">
+          <ConvergeTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="review" pt="sm">
+          <ReviewTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="catalog" pt="sm">
+          <CatalogTab />
+        </Tabs.Panel>
+      </Tabs>
+    </Stack>
   );
 }
