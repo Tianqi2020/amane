@@ -96,19 +96,23 @@ class ForumBrowser:
         if not self._hub.lock.try_acquire():
             raise ForumStopped(StopReason.BROWSER_BUSY)
         stack = AsyncExitStack()
+        started = False
         try:
             self._hub.profile_dir.mkdir(parents=True, exist_ok=True)
             context = await stack.enter_async_context(self._hub.launcher(self._hub.profile_dir, self._options))
             self._page = context.pages[0] if context.pages else await context.new_page()
-        except BaseException as exc:
-            # 启动途中被取消 (CancelledError) 也要关浏览器、放锁, 否则配置目录一直占着; 只有普通异常才转成「起不来」
-            await _close_quietly(stack)
-            self._page = None
-            self._hub.lock.release()
-            if not isinstance(exc, Exception):
-                raise
+            started = True
+        except Exception as exc:
             logger.warning("forum browser not started", error_class=type(exc).__name__)
             raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
+        finally:
+            if not started:
+                # 失败或被取消 (CancelledError) 都走这里: 关浏览器时再被取消, 锁也照样放掉
+                self._page = None
+                try:
+                    await _close_quietly(stack)
+                finally:
+                    self._hub.lock.release()
         self._stack = stack
         return self._page
 
@@ -233,7 +237,7 @@ class ForumBrowser:
             raise ItemFailed("bad_attachment_id")
         size = attachment.size_bytes
         if size is not None and size > MAX_ATTACHMENT_BYTES:
-            raise ItemFailed("attachment_too_large")
+            return Downloaded(parsed, None, rejected="attachment_too_large")  # 没点下载, 没扣次数; 终态, 不再重试
         dest_dir.mkdir(parents=True, exist_ok=True)
         selector = f'article.attachment[data-slot-id="{attachment.slot_id}"] .file-get button'
         try:
@@ -250,7 +254,7 @@ class ForumBrowser:
             raise ItemFailed("download_failed") from exc
         if target.stat().st_size > MAX_ATTACHMENT_BYTES:
             target.unlink(missing_ok=True)
-            raise ItemFailed("attachment_too_large")
+            return Downloaded(parsed, None, rejected="attachment_too_large", charged=True)  # 已下载已扣次数; 终态
         return Downloaded(parsed, target)
 
 

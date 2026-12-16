@@ -42,7 +42,8 @@ class Schedule:
 
 
 def _midnight(day: date) -> datetime:
-    return datetime(day.year, day.month, day.day, tzinfo=UTC)
+    """该日北京时间 0 点 (与每周节奏、次数重置同一个日界)."""
+    return datetime(day.year, day.month, day.day, tzinfo=BEIJING).astimezone(UTC)
 
 
 def initial_schedule(origin: str, release: date | None, now: datetime) -> Schedule:

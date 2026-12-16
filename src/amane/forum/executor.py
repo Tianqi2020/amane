@@ -26,7 +26,7 @@ from ..enums import ForumSource
 from .codes import number_key, safe_dir_name, safe_filename, title_matches_number
 from .errors import ForumStopped, ItemFailed, StopReason
 from .extract import ArchiveRejected, extract_attachment
-from .gateway import MAX_ATTACHMENT_BYTES
+from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
 from .plan import (
     ORIGIN_MANUAL,
     ORIGIN_WANTED,
@@ -404,6 +404,9 @@ class ForumExecutor:
 
         await self._pace()
         downloaded = await self._gateway.download(hit.resource_id, dest, allow=allow)
+        if downloaded.rejected is not None:
+            await self._reject(number, hit, downloaded)
+            return True
         if downloaded.path is None:
             self.report.skipped_quota += 1
             await self._remember_skipped(number, hit)
@@ -416,6 +419,26 @@ class ForumExecutor:
         self.report.downloaded += 1
         await self._ingest(number, hit, downloaded.page, downloaded.path)
         return True
+
+    async def _reject(self, number: str, hit: SearchHit, downloaded: Downloaded) -> None:
+        """附件被拒收 (如超过大小上限): 终态. 记 ``downloaded_at`` 与原因, 以后不再下载; 已点下载的计入次数."""
+        board = hit.board_id or downloaded.page.board_id
+        if downloaded.charged and board:
+            pool = self._pool(board)
+            self._used[pool] = self._used.get(pool, 0) + 1
+        self.report.fail(downloaded.rejected or "rejected")
+        await self._repo.forum_resource_save(
+            ResourceRow(
+                hit.resource_id,
+                number_key(number),
+                hit.board_id or downloaded.page.board_id,
+                hit.board_name or downloaded.page.board_name,
+                hit.title,
+                downloaded_at=self._now(),
+                last_error=downloaded.rejected,
+            )
+        )
+        logger.warning("forum attachment refused", number=number, resource=hit.resource_id, reason=downloaded.rejected)
 
     async def _remember_skipped(self, number: str, hit: SearchHit) -> None:
         await self._repo.forum_resource_save(

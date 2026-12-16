@@ -124,6 +124,8 @@
     "count_other": "{{count}} links",
     "loadFailed": "Failed to load",
     "retry": "Retry",
-    "qrMissing": "QR image unavailable"
+    "qrMissing": "QR image unavailable",
+    "alsoIn_one": "Also in {{count}} other post (hover for the title)",
+    "alsoIn_other": "Also in {{count}} other posts (hover for titles)"
   }
 }

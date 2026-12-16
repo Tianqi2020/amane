@@ -290,7 +290,7 @@ async def test_tracking_syncs_from_wanted_list_with_release_dates(repo: Reposito
     fresh = await repo.forum_tracking_get("SSIS-961")
     old = await repo.forum_tracking_get("OLD-001")
     assert fresh is not None and fresh.origin == ORIGIN_WANTED and fresh.release_date == date(2026, 12, 14)
-    assert fresh.next_search_at == datetime(2026, 12, 21, tzinfo=UTC)
+    assert fresh.next_search_at == datetime(2026, 12, 21, tzinfo=BEIJING)
     assert old is not None and old.next_search_at is None and old.last_result == "expired"
     # 不再想要: 追踪项随之删除; 手动项保留
     async with repo._session() as session:
@@ -417,3 +417,35 @@ async def test_boards_in_one_pool_share_the_used_count(repo: Repository, tmp_pat
     # 池里只剩 1 次: 第一个下载后, 另一个板块也已没有次数 (按池记, 不是各板块各记各的)
     assert gateway.downloads == ["r1"] and report.skipped_quota == 1
     assert {b.board_id: b.used for b in report.boards} == {"b-a": 55, "b-b": 55}
+
+
+class _RejectingGateway(FakeGateway):
+    """附件超限被拒收 (已点下载 / 没点下载) 的假站点."""
+
+    def __init__(self, *args: object, charged: bool, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self.charged = charged
+
+    async def download(self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]) -> Downloaded:
+        self.downloads.append(resource_id)
+        page = ResourcePage(BOARD, "板块", (Attachment("s1", "x.zip", "11 MB"),), None)
+        return Downloaded(page, None, rejected="attachment_too_large", charged=self.charged)
+
+
+@pytest.mark.parametrize("charged", [True, False])
+async def test_rejected_attachment_is_terminal_and_not_redownloaded(
+    repo: Repository, tmp_path: Path, charged: bool
+) -> None:
+    gateway = _RejectingGateway({"AAA-001": [("r1", Post("AAA-001"))]}, charged=charged)
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.failures == {"attachment_too_large": 1} and report.stopped is None
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.downloaded_at is not None
+    assert resource.last_error == "attachment_too_large"
+    assert report.boards[0].used == (1 if charged else 0)
+    await add_manual(repo, "AAA-001")
+    again, _ = make(repo, gateway, tmp_path)
+    await again.run()
+    assert gateway.downloads == ["r1"]  # 第二次不再下载 (不再扣次数)
