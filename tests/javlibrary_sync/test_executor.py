@@ -292,6 +292,19 @@ async def test_login_lost_while_reading_lists_stops_before_any_write_or_wanted_u
     assert await repo.javlibrary_wanted_count() == 0  # 没读完三份清单, 不对账
 
 
+async def test_site_blocked_while_reading_lists_keeps_existing_wanted_entries(repo: Repository) -> None:
+    """Q229: 过盾失败 (含失败暂停期间) 读清单中途停下: 「我想要」不动, 不撤销、不删除."""
+    await repo.javlibrary_wanted_replace([("WWW-009", "javwww009"), ("WWW-010", "javwww010")])
+    gateway = FakeGateway(site={}, wanted=[])
+    gateway.fail_list[ListKind.WANTED] = SyncStopped(StopReason.SITE_BLOCKED)
+
+    report = await _executor(repo, gateway, Clock()).run()
+
+    assert report.stopped is StopReason.SITE_BLOCKED
+    assert gateway.writes == []
+    assert await repo.javlibrary_wanted_count() == 2
+
+
 async def test_cancel_keeps_progress_already_verified(repo: Repository) -> None:
     site = {}
     for number, ajax_id in (("AAA-001", "1"), ("BBB-002", "2")):
