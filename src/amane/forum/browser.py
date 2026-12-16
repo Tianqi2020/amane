@@ -49,10 +49,14 @@ CHALLENGE_POLL_S = 3.0
 NAVIGATION_TIMEOUT_MS = 45_000
 SEARCH_WAIT_MS = 30_000
 ATTACHMENTS_WAIT_MS = 20_000
+WALLET_WAIT_MS = 20_000
 DOWNLOAD_TIMEOUT_MS = 60_000
 
 _SLOT_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 _TARGET_CLOSED = "TargetClosedError"
+
+WALLET_READY_JS = "() => document.documentElement.innerHTML.includes('wallet?downloads=1')"
+"""会员页的次数数据是页面载入后才内嵌进来的 (实测晚几秒), 等它出现再读."""
 
 MEMBER_HEADER_JS = """async () => {
   try {
@@ -196,6 +200,12 @@ class ForumBrowser:
 
     async def fetch_wallet(self) -> Wallet:
         page = await self._open("/passes")
+        try:
+            await page.wait_for_function(WALLET_READY_JS, timeout=WALLET_WAIT_MS)
+        except Exception as exc:
+            if type(exc).__name__ == _TARGET_CLOSED:
+                raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
+            # 超时: 照原来读一遍, 读不到再走登录检查与 wallet_unparsed
         html = await self._content(page)
         wallet = parse_wallet(html)
         if wallet is None:

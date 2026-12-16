@@ -8832,9 +8832,16 @@ export const ForumBoardQuotaSchema = {
             title: 'Name'
         },
         daily_limit: {
-            type: 'integer',
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
             title: 'Daily Limit',
-            description: '站方每日上限'
+            description: '站方每日上限; 没读到次数数据时为空 (显示「未知」)'
         },
         used: {
             type: 'integer',
@@ -8842,17 +8849,23 @@ export const ForumBoardQuotaSchema = {
             description: '今日已用 (含本次任务下载的)'
         },
         remaining: {
-            type: 'integer',
-            title: 'Remaining'
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Remaining',
+            description: '今日剩余; 上限未知时为空'
         }
     },
     type: 'object',
     required: [
         'board_id',
         'name',
-        'daily_limit',
-        'used',
-        'remaining'
+        'used'
     ],
     title: 'ForumBoardQuota'
 } as const;
