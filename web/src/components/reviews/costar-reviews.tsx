@@ -1,7 +1,7 @@
 import { Badge, Button, Group, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   adoptCostarRecordMutation,
@@ -10,8 +10,9 @@ import {
   revokeCostarRecordMutation,
   unrevokeCostarRecordMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { CostarItem } from "@/client/types.gen";
+import type { CostarItem, CostarSortField } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
@@ -36,12 +37,20 @@ export function useCostarPendingCount(): number {
   return data?.total ?? 0;
 }
 
+const SORT_FIELDS = [
+  "number",
+  "name",
+  "sources",
+  "reason",
+] as const satisfies readonly CostarSortField[];
+
 /** 共演待审: 名单不空时漏掉的共演里, 只有一个独立来源列了、或身份定不下的, 逐条采纳或驳回. */
 export function CostarReviews({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
   const [page, setPage] = useUrlPage();
+  const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
 
   const { data, isLoading } = useQuery(
     listCostarRecordsOptions({
@@ -49,6 +58,8 @@ export function CostarReviews({ film }: { film?: number }) {
         status: STATUS_VALUE[status],
         offset: (page - 1) * PAGE_SIZE,
         limit: PAGE_SIZE,
+        sort: sortBy,
+        order,
         ...(film != null ? { metadata_id: film } : {}),
       },
     }),
@@ -146,10 +157,37 @@ export function CostarReviews({ film }: { film?: number }) {
         <Table verticalSpacing="sm" highlightOnHover>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th w={170}>{t("columns.number")}</Table.Th>
-              <Table.Th w={200}>{t("costars.columns.name")}</Table.Th>
-              <Table.Th>{t("costars.columns.sources")}</Table.Th>
-              <Table.Th w={220}>{t("costars.columns.reason")}</Table.Th>
+              <SortableTh
+                field="number"
+                label={t("columns.number")}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+                w={170}
+              />
+              <SortableTh
+                field="name"
+                label={t("costars.columns.name")}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+                w={200}
+              />
+              <SortableTh
+                field="sources"
+                label={t("costars.columns.sources")}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+              />
+              <SortableTh
+                field="reason"
+                label={t("costars.columns.reason")}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+                w={220}
+              />
               <Table.Th w={200}>{t("columns.actions")}</Table.Th>
             </Table.Tr>
           </Table.Thead>
