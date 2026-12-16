@@ -59,6 +59,30 @@
 
 **读文件的副作用**: 核对要读文件内容 (哈希、差异摘要), 客户端避免不了让 NAS 按 DSM 的设置更新访问时间 (atime); 读文件还可能与同一时刻的改名撞上共享冲突 (Windows / SMB), 所以 `OUTPUTS_CHECK` 与会改名 / 挪动库内文件的任务 (整理、删除、弃置、撤销弃置、遗留清理、测试模式撤回) 两两互斥 (`scheduler/worker.py` 的 `MUTUALLY_EXCLUSIVE_TYPES`, 成对写而不并成一组, 免得整理与删除同时在跑时把整理自己也挡住): 核对在跑时这些任务留在队列里, 反之核对等它们跑完. 核对一大个库要跑很久, 期间整理会排队. 同样的成对互斥还有会在库里原地替换 / 清理文件的 `POSTER_UPSCALE`、`NFO_FIELD_SYNC`、`NFO_TAG_REPAIR`、`DISCARD_MOVIE_NFO`、`SCAN_INVALID`, 以及刷新 (`REFRESH`, 里面有清理). 局限 (与 `FACET_NAMES_SYNC` / `FACET_DEDUP` 互斥组相同): 互斥只看当前 worker 在跑的任务, 热重载期间正在退役的旧 worker 手上的任务不计入, 这段时间核对可能与它们重叠一次.
 
+## 依据 (schema v2)
+
+`outputs.db` 升到 v2: 种类为 `nfo` 的 create / replace 行多记「写出时依据什么」, 列 `basis_*`: 当时的判定号 (`basis_judgment_id`)、值汇总 (`basis_values_digest`) 与各字段哈希 (`basis_fields`, JSON)、来源摘要 (`basis_sources_digest`, 当前判定下 accepted / demoted 站的 `(site_key, payload_sha256)` 排序哈希)、设置指纹 (`basis_settings`, `NFO_RENDER_SETTINGS` 各项与 `NFO_RENDER_VERSION`) 与 `basis_partial`. 升级只 ALTER TABLE 补列 (可重复执行), 旧行依据为空 (过期检查记 `no_basis`), 下次整理重写 NFO 时补上.
+
+- 取值口径: **主库 `Metadata` 当前值** (NFO 实际从它渲染), 字段集合 `media/nfo.py::NFO_BASIS_FIELDS`; 合同测试 `tests/media/test_nfo_basis_contract.py` 保证集合内任一字段变渲染必变、集合外字段 (除 `NFO_SCORE_INPUTS`: 评分由 rating / user_rating / scores 合成) 变渲染不变; 改渲染口径要同步改集合或升 `NFO_RENDER_VERSION`.
+- 写入点: 整理 / 写盘 (`handlers/file.py`) 写 NFO 前 `lineage/basis.py::basis_for` 算依据并用 `output_owner(basis=...)` 带进成果清单. 第二层不可用或读失败时 `basis_for` 返回 `None`, 写盘照常, 依据为空 (记依据不得挡写盘).
+- 就地补丁 (评分 `nfo_rating`、分类改名 `nfo_field_sync`、`nfo_marks` 等) 用 `output_owner(basis_patch=...)` 或通用继承: 新行继承同路径上一行的依据, 只更新补丁涉及的字段哈希并重算汇总, 标 `basis_partial = 1` (其余字段只是「写出时那版」, 不是重新核过).
+
+## 过期检查 `OUTPUTS_STALE_CHECK`
+
+`POST /outputs/stale-check` 提交 (同类只许一个, 已有时 409); `GET /outputs/stale?status=` 分页看逐条结果 (`needs_rewrite` = `stale_values` + `stale_settings`). 只读 `outputs.db` / `lineage.db` / 主库, **不读 NAS** (所以不与整理等互斥), 不改文件, **不排整理** (整理只由用户本人发起). 每份当前 NFO 得到状态 (`lineage/basis.py::classify`), 写进 `output_staleness`:
+
+| 状态 | 含义 |
+|---|---|
+| `current` | 值、设置、来源都与写出时一致 |
+| `stale_values` | 依据里的字段哈希与主库现值不同, `changed_fields` 列出哪些字段; 需要重写 |
+| `stale_settings` | NFO 设置或渲染版本变了; 需要重写 |
+| `sources_changed_only` | 值没变、只有来源快照摘要变了: 只提示, 不算过期 |
+| `no_basis` | 写出时没记依据 (早于本功能, 或当时读不到第二层) |
+| `metadata_gone` | 影片已不在主库 |
+| `lineage_unavailable` | 第二层读不到, 无法比对来源 |
+
+界面: 数据管理页「成果清单」卡片有「检查 NFO 是否过期」按钮、按状态计数, 展开「需要重写」列片与变了的字段 (链接到片库, 不自动排整理); 影片详情「已写到 NAS」的 NFO 行带「需要重写: 标题、标签」标记. 建议在用户第一次落盘之后再跑 (此前所有行都是 `no_basis`).
+
 ## 接口与界面
 
 `GET /outputs` (按影片 / 库 / 种类 / 核对状态过滤, `include_history` 含历史行, `present_only` 只列应有东西的当前行)、`GET /outputs/summary`、`POST /outputs/check`, 见 [api.md](api.md). 前端: 数据管理页「成果清单」卡片 (总条数、上次核对以来没记进清单的次数、最近核对结果、问题明细分页、发起核对), 影片详情「已写到 NAS」折叠表 (只列现在应在 NAS 上的当前产物, 带写它的任务号). 清单未启用时列表与汇总返回空, 不报错. 「上次核对以来的未记次数」(`unrecorded_since_check`) 的基线是最近一次**全库**核对 (没带 `library_id` / `metadata_id` / `kind`) 时的累计数: 只核对一部片 / 一个库 / 一种成果的核对没看过别处, 不清零基线; 没做过全库核对时等于累计数. 增 / 删 / 改库路径 (接口与代理工具) 后会重读库列表并刷新清单的库登记 (`refresh_library_registry`), 此后按库根补库 id 与新库一致.

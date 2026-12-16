@@ -11334,6 +11334,28 @@ export type OutputItem = {
      * 核对说明; NFO 被改时是差异摘要
      */
     check_detail?: string | null;
+    /**
+     * Stale Status
+     *
+     * NFO 过期检查: current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable; 空表示没检查过
+     */
+    stale_status?: string | null;
+    /**
+     * Stale Fields
+     *
+     * 值变了的 NFO 字段 (JSON 数组文本)
+     */
+    stale_fields?: string | null;
+    /**
+     * Stale Checked At
+     */
+    stale_checked_at?: string | null;
+    /**
+     * Has Basis
+     *
+     * 这一行记了写出时的依据 (NFO)
+     */
+    has_basis?: boolean;
 };
 
 /**
@@ -11515,6 +11537,21 @@ export type OutputsLastCheck = {
 };
 
 /**
+ * OutputsLastStaleCheck
+ */
+export type OutputsLastStaleCheck = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+    /**
+     * Finished At
+     */
+    finished_at?: string | null;
+    result: OutputsStaleCheckResult;
+};
+
+/**
  * OutputsLibraryCount
  */
 export type OutputsLibraryCount = {
@@ -11552,6 +11589,192 @@ export type OutputsListResponse = {
      * Limit
      */
     limit: number;
+};
+
+/**
+ * OutputsStaleCheckRequest
+ */
+export type OutputsStaleCheckRequest = {
+    /**
+     * Library Id
+     *
+     * 只检查这个库
+     */
+    library_id?: number | null;
+    /**
+     * Metadata Id
+     *
+     * 只检查这部片
+     */
+    metadata_id?: number | null;
+};
+
+/**
+ * OutputsStaleCheckResponse
+ */
+export type OutputsStaleCheckResponse = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+};
+
+/**
+ * OutputsStaleCheckResult
+ */
+export type OutputsStaleCheckResult = {
+    /**
+     * Type
+     */
+    type?: 'outputs_stale_check';
+    /**
+     * Checked
+     */
+    checked?: number;
+    /**
+     * Counts
+     *
+     * 状态 -> 条数 (current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable)
+     */
+    counts?: {
+        [key: string]: number;
+    };
+    /**
+     * By Library
+     */
+    by_library?: {
+        [key: string]: {
+            [key: string]: number;
+        };
+    };
+    /**
+     * By Field
+     *
+     * 值变了的字段 -> 涉及的 NFO 数
+     */
+    by_field?: {
+        [key: string]: number;
+    };
+    /**
+     * Problems
+     *
+     * 需要重写的 NFO (最多 200 条; 完整明细按 `GET /outputs/stale` 分页看)
+     */
+    problems?: Array<OutputsStaleProblem>;
+    /**
+     * Truncated
+     */
+    truncated?: boolean;
+    /**
+     * Duration S
+     */
+    duration_s?: number;
+};
+
+/**
+ * OutputsStaleItem
+ */
+export type OutputsStaleItem = {
+    /**
+     * Id
+     *
+     * 清单行 id
+     */
+    id: number;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Library Id
+     */
+    library_id?: number | null;
+    /**
+     * Metadata Id
+     */
+    metadata_id?: number | null;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Status
+     */
+    status: string;
+    /**
+     * Changed Fields
+     */
+    changed_fields?: Array<string>;
+    /**
+     * Detail
+     */
+    detail?: string | null;
+    /**
+     * Checked At
+     */
+    checked_at: string;
+};
+
+/**
+ * OutputsStaleListResponse
+ */
+export type OutputsStaleListResponse = {
+    /**
+     * Items
+     */
+    items: Array<OutputsStaleItem>;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Offset
+     */
+    offset: number;
+    /**
+     * Limit
+     */
+    limit: number;
+};
+
+/**
+ * OutputsStaleProblem
+ */
+export type OutputsStaleProblem = {
+    /**
+     * Id
+     *
+     * 清单行 id
+     */
+    id: number;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Library Id
+     */
+    library_id?: number | null;
+    /**
+     * Metadata Id
+     */
+    metadata_id?: number | null;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Status
+     *
+     * stale_values / stale_settings
+     */
+    status: string;
+    /**
+     * Changed Fields
+     *
+     * 值变了的 NFO 字段
+     */
+    changed_fields?: Array<string>;
 };
 
 /**
@@ -11621,6 +11844,15 @@ export type OutputsSummaryResponse = {
         [key: string]: number;
     };
     last_check?: OutputsLastCheck | null;
+    /**
+     * Stale Counts
+     *
+     * NFO 当前行按最近一次过期检查状态的条数
+     */
+    stale_counts?: {
+        [key: string]: number;
+    };
+    last_stale_check?: OutputsLastStaleCheck | null;
 };
 
 /**
@@ -18549,6 +18781,8 @@ export type TaskResponse = {
     } & OutputsCheckResult) | ({
         type: 'recompute';
     } & RecomputeResult) | ({
+        type: 'outputs_stale_check';
+    } & OutputsStaleCheckResult) | ({
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
         type: 'facet_names_sync';
@@ -18674,7 +18908,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'sources_pages_check' | 'lineage_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'forum_search' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge' | 'recompute';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'sources_pages_check' | 'lineage_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'forum_search' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge' | 'outputs_stale_check' | 'recompute';
 
 /**
  * TaskWorkerHoldRequest
@@ -23721,6 +23955,79 @@ export type CheckOutputsResponses = {
 };
 
 export type CheckOutputsResponse = CheckOutputsResponses[keyof CheckOutputsResponses];
+
+export type StaleCheckOutputsData = {
+    body: OutputsStaleCheckRequest;
+    path?: never;
+    query?: never;
+    url: '/api/outputs/stale-check';
+};
+
+export type StaleCheckOutputsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StaleCheckOutputsError = StaleCheckOutputsErrors[keyof StaleCheckOutputsErrors];
+
+export type StaleCheckOutputsResponses = {
+    /**
+     * Successful Response
+     */
+    202: OutputsStaleCheckResponse;
+};
+
+export type StaleCheckOutputsResponse = StaleCheckOutputsResponses[keyof StaleCheckOutputsResponses];
+
+export type ListStaleData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         *
+         * 过期检查状态: current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable; needs_rewrite = stale_values 或 stale_settings; unchecked = 还没检查过
+         */
+        status?: string | null;
+        /**
+         * Library Id
+         */
+        library_id?: number | null;
+        /**
+         * Metadata Id
+         */
+        metadata_id?: number | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/outputs/stale';
+};
+
+export type ListStaleErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListStaleError = ListStaleErrors[keyof ListStaleErrors];
+
+export type ListStaleResponses = {
+    /**
+     * Successful Response
+     */
+    200: OutputsStaleListResponse;
+};
+
+export type ListStaleResponse = ListStaleResponses[keyof ListStaleResponses];
 
 export type RecomputeStartData = {
     body: RecomputeStartRequest;

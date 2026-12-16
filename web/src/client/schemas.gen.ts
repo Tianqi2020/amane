@@ -21226,6 +21226,47 @@ export const OutputItemSchema = {
             ],
             title: 'Check Detail',
             description: '核对说明; NFO 被改时是差异摘要'
+        },
+        stale_status: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stale Status',
+            description: 'NFO 过期检查: current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable; 空表示没检查过'
+        },
+        stale_fields: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stale Fields',
+            description: '值变了的 NFO 字段 (JSON 数组文本)'
+        },
+        stale_checked_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stale Checked At'
+        },
+        has_basis: {
+            type: 'boolean',
+            title: 'Has Basis',
+            description: '这一行记了写出时的依据 (NFO)',
+            default: false
         }
     },
     type: 'object',
@@ -21520,6 +21561,35 @@ export const OutputsLastCheckSchema = {
     title: 'OutputsLastCheck'
 } as const;
 
+export const OutputsLastStaleCheckSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        },
+        finished_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Finished At'
+        },
+        result: {
+            $ref: '#/components/schemas/OutputsStaleCheckResult'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id',
+        'result'
+    ],
+    title: 'OutputsLastStaleCheck'
+} as const;
+
 export const OutputsLibraryCountSchema = {
     properties: {
         library_id: {
@@ -21586,6 +21656,293 @@ export const OutputsListResponseSchema = {
         'limit'
     ],
     title: 'OutputsListResponse'
+} as const;
+
+export const OutputsStaleCheckRequestSchema = {
+    properties: {
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id',
+            description: '只检查这个库'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id',
+            description: '只检查这部片'
+        }
+    },
+    type: 'object',
+    title: 'OutputsStaleCheckRequest'
+} as const;
+
+export const OutputsStaleCheckResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'OutputsStaleCheckResponse'
+} as const;
+
+export const OutputsStaleCheckResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'outputs_stale_check',
+            title: 'Type',
+            default: 'outputs_stale_check'
+        },
+        checked: {
+            type: 'integer',
+            title: 'Checked',
+            default: 0
+        },
+        counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Counts',
+            description: '状态 -> 条数 (current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable)'
+        },
+        by_library: {
+            additionalProperties: {
+                additionalProperties: {
+                    type: 'integer'
+                },
+                type: 'object'
+            },
+            type: 'object',
+            title: 'By Library'
+        },
+        by_field: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'By Field',
+            description: '值变了的字段 -> 涉及的 NFO 数'
+        },
+        problems: {
+            items: {
+                $ref: '#/components/schemas/OutputsStaleProblem'
+            },
+            type: 'array',
+            title: 'Problems',
+            description: '需要重写的 NFO (最多 200 条; 完整明细按 `GET /outputs/stale` 分页看)'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated',
+            default: false
+        },
+        duration_s: {
+            type: 'number',
+            title: 'Duration S',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'OutputsStaleCheckResult'
+} as const;
+
+export const OutputsStaleItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id',
+            description: '清单行 id'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        status: {
+            type: 'string',
+            title: 'Status'
+        },
+        changed_fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Changed Fields'
+        },
+        detail: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Detail'
+        },
+        checked_at: {
+            type: 'string',
+            title: 'Checked At'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'path',
+        'status',
+        'checked_at'
+    ],
+    title: 'OutputsStaleItem'
+} as const;
+
+export const OutputsStaleListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/OutputsStaleItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        offset: {
+            type: 'integer',
+            title: 'Offset'
+        },
+        limit: {
+            type: 'integer',
+            title: 'Limit'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total',
+        'offset',
+        'limit'
+    ],
+    title: 'OutputsStaleListResponse'
+} as const;
+
+export const OutputsStaleProblemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id',
+            description: '清单行 id'
+        },
+        path: {
+            type: 'string',
+            title: 'Path'
+        },
+        library_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Library Id'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        status: {
+            type: 'string',
+            title: 'Status',
+            description: 'stale_values / stale_settings'
+        },
+        changed_fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Changed Fields',
+            description: '值变了的 NFO 字段'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'path',
+        'status'
+    ],
+    title: 'OutputsStaleProblem'
 } as const;
 
 export const OutputsSummaryResponseSchema = {
@@ -21663,6 +22020,24 @@ export const OutputsSummaryResponseSchema = {
             anyOf: [
                 {
                     $ref: '#/components/schemas/OutputsLastCheck'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        stale_counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Stale Counts',
+            description: 'NFO 当前行按最近一次过期检查状态的条数'
+        },
+        last_stale_check: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/OutputsLastStaleCheck'
                 },
                 {
                     type: 'null'
@@ -33322,6 +33697,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/RecomputeResult'
                         },
                         {
+                            $ref: '#/components/schemas/OutputsStaleCheckResult'
+                        },
+                        {
                             $ref: '#/components/schemas/FacetDedupResult'
                         },
                         {
@@ -33391,6 +33769,7 @@ export const TaskResponseSchema = {
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
                             outputs_check: '#/components/schemas/OutputsCheckResult',
+                            outputs_stale_check: '#/components/schemas/OutputsStaleCheckResult',
                             performer_flag_recompute: '#/components/schemas/PerformerFlagRecomputeResult',
                             performer_flag_sync: '#/components/schemas/PerformerFlagSyncResult',
                             poster_upscale: '#/components/schemas/PosterUpscaleResult',
@@ -33607,6 +33986,7 @@ export const TaskTypeSchema = {
         'file_marks',
         'actor_dup_merge',
         'review_rejudge',
+        'outputs_stale_check',
         'recompute'
     ],
     title: 'TaskType'
