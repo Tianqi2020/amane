@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import time
 import weakref
-from collections.abc import Iterable
 from typing import Any
 
 import structlog
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..aggregate.maker_composite import MakerLexicon, parse_composite, siblings_from_raw
+from ..aggregate.maker_composite import MakerLexicon, decide, parse_composite, siblings_from_raw, split_value
 from ..enums import MetadataField
 from ..utils.name_key import match_key
 from .facet_rules import RulesByKind
@@ -99,11 +98,15 @@ async def split_composite_makers(
             )
 
 
-def split_parent_names(lexicon: MakerLexicon, names: Iterable[str]) -> list[str]:
-    """库里这些名字里, 本身就是拆出来的上级片商 (妄想族 / Mousouzoku 等, 后段挂在多个牌子之后, 或是统一后的写法) 的名字.
-
-    「同步片商 / 厂牌名」要把它们排除在名字比对与按片反查之外: r18dev 的片商表里没有这些上级名, 不排除的话按片反查会把每部片改回自己牌子的复合显示名."""
-    unified = {match_key(v) for v in lexicon.canonical.values()}
-    return sorted(
-        {n for n in names if (k := match_key(n)) in lexicon.parents or k in lexicon.canonical or k in unified}
-    )
+def composite_roundtrip(lexicon: MakerLexicon, field_name: MetadataField, source: str, target: str | None) -> bool:
+    """「同步片商 / 厂牌名」要把 ``source`` 改成复合名 ``target``, 而 ``target`` 按取值层的口径拆完 (发行商取品牌, 片商取上级) 与 ``source`` 同键:
+    这个名字本来就是拆好的写法, 同步不该把它改回复合名 (改回去重刮也拆不回来)."""
+    parsed = parse_composite(target)
+    if parsed is None or not decide(parsed, frozenset(), lexicon).split:
+        return False
+    spelled = {split_value(field_name, parsed)}
+    if field_name == MetadataField.STUDIO:
+        unified = lexicon.canonical.get(match_key(parsed.parent))
+        if unified:
+            spelled.add(unified)
+    return match_key(source) in {match_key(n) for n in spelled}
