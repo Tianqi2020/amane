@@ -11,6 +11,7 @@ from amane.aggregate.actor_identity import (
     TIEBREAK_FIELDS,
     Evidence,
     FilmRefs,
+    LibraryValue,
     PriorVerdict,
     SiteStatus,
     assess_film_overlap,
@@ -799,7 +800,11 @@ class TestJavdatabaseBirthdayConflict:
             "javdatabase": ActorMetadata(name="九野ひなの", birthday=page, film_numbers=["ZZZ-900", "ZZZ-901"])
         }
         res = resolve_site_results(
-            results, FilmRefs(), display_name="九野ひなの", order=self.ORDER_JDB, library={"birthday": library}
+            results,
+            FilmRefs(),
+            display_name="九野ひなの",
+            order=self.ORDER_JDB,
+            library={"birthday": LibraryValue(library, "manual")},
         )
         vote = res.votes["birthday"]
         assert vote.conflict and vote.winner is None
@@ -814,7 +819,11 @@ class TestJavdatabaseBirthdayConflict:
             "javdatabase": ActorMetadata(name="松岡美桜", birthday="2001-05-30", film_numbers=["ZZZ-900"])
         }
         res = resolve_site_results(
-            results, FilmRefs(), display_name="松岡美桜", order=self.ORDER_JDB, library={"birthday": "2001-02-08"}
+            results,
+            FilmRefs(),
+            display_name="松岡美桜",
+            order=self.ORDER_JDB,
+            library={"birthday": LibraryValue("2001-02-08", "manual")},
         )
         vote = res.votes["birthday"]
         assert not vote.conflict and vote.winner == "2001-05-30" and vote.winner_site == "javdatabase"
@@ -825,7 +834,11 @@ class TestJavdatabaseBirthdayConflict:
             "javdatabase": ActorMetadata(name="X", birthday="1992-02-02"),
         }
         res = resolve_site_results(
-            results, FilmRefs(), display_name="X", order=self.ORDER_JDB, library={"birthday": "1992-02-02"}
+            results,
+            FilmRefs(),
+            display_name="X",
+            order=self.ORDER_JDB,
+            library={"birthday": LibraryValue("1992-02-02", "manual")},
         )
         assert res.votes["birthday"].winner == "1992-02-02" and not res.conflicts
 
@@ -836,11 +849,66 @@ class TestJavdatabaseBirthdayConflict:
             "javdatabase": ActorMetadata(name="X", birthday="1992-02-02"),
         }
         res = resolve_site_results(
-            results, FilmRefs(), display_name="X", order=self.ORDER_JDB, library={"birthday": "1990-01-01"}
+            results,
+            FilmRefs(),
+            display_name="X",
+            order=self.ORDER_JDB,
+            library={"birthday": LibraryValue("1990-01-01", "manual")},
         )
         assert res.votes["birthday"].winner == "1990-01-01"
         merged = merge_actor_checked(results, res, profile_sites=self.ORDER_JDB, image_sites=[])
         assert merged.birthday == "1990-01-01"
+
+    def test_library_from_a_site_that_spoke_again_is_not_a_vote(self) -> None:
+        """库内值的来源站本次又给出了这个字段的值 (同来源组也算): 库内值不多算一票; 该站没给这个字段时仍算."""
+        again: dict[str, ActorMetadata | None] = {
+            "javdatabase": ActorMetadata(name="X", birthday="1992-02-02"),
+            "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+        }
+        lib = {"birthday": LibraryValue("1990-01-01", "javdatabase")}
+        res = resolve_site_results(again, FilmRefs(), display_name="X", order=self.ORDER_JDB, library=lib)
+        assert (
+            res.votes["birthday"].tiebreak == "priority" and res.votes["birthday"].winner == "1990-01-01"
+        )  # minnano 先
+        silent: dict[str, ActorMetadata | None] = {
+            "javdatabase": ActorMetadata(name="X", hip=90),
+            "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+        }
+        res2 = resolve_site_results(silent, FilmRefs(), display_name="X", order=self.ORDER_JDB, library=lib)
+        assert res2.votes["birthday"].candidates == {"1990-01-01": ("minnano", "库内")}
+
+    def test_page_name_tiebreak_is_ignored_only_when_the_library_value_is_in_the_tie(self) -> None:
+        res_in = resolve_site_results(
+            {"javdatabase": ActorMetadata(name="X", birthday="1999-01-01")},
+            FilmRefs(),
+            display_name="X",
+            order=self.ORDER_JDB,
+            library={"birthday": LibraryValue("1980-01-01", "manual")},
+        )
+        assert res_in.votes["birthday"].conflict  # 库内值在平票里: 页面主名不让单一新来源胜
+        res_out = resolve_site_results(
+            {
+                "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+                "javdatabase": ActorMetadata(name="Z", birthday="1999-01-01"),
+            },
+            FilmRefs(),
+            display_name="X",
+            order=self.ORDER_JDB,
+            library={"birthday": LibraryValue("1980-01-01", "manual"), "hip": LibraryValue(80, "manual")},
+        )
+        vote = res_out.votes["birthday"]  # 三方各一票 (库内也在顶上): 冲突
+        assert vote.conflict
+        agreed = resolve_site_results(
+            {
+                "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+                "javdatabase": ActorMetadata(name="X", birthday="1999-01-01"),
+            },
+            FilmRefs(),
+            display_name="X",
+            order=self.ORDER_JDB,
+            library={"birthday": LibraryValue("1990-01-01", "manual")},
+        )
+        assert agreed.votes["birthday"].winner == "1990-01-01"  # 库内值与 minnano 一致, 两票胜
 
     def test_two_sources_tie_without_library_uses_source_order(self) -> None:
         results = self._results("1999-04-10", "2001-05-25")
@@ -850,10 +918,12 @@ class TestJavdatabaseBirthdayConflict:
 
     def test_body_data_library_tie_beyond_tolerance_goes_to_review(self) -> None:
         results: dict[str, ActorMetadata | None] = {"javdatabase": ActorMetadata(name="X", hip=95)}
-        res = resolve_site_results(results, FilmRefs(), display_name="X", order=self.ORDER_JDB, library={"hip": 88})
+        res = resolve_site_results(
+            results, FilmRefs(), display_name="X", order=self.ORDER_JDB, library={"hip": LibraryValue(88, "manual")}
+        )
         assert res.votes["hip"].conflict
         near = resolve_site_results(
-            results, FilmRefs(), display_name="X", order=self.ORDER_JDB, library={"hip": 93}
+            results, FilmRefs(), display_name="X", order=self.ORDER_JDB, library={"hip": LibraryValue(93, "manual")}
         )  # 容差内算同一个值
         assert not near.votes["hip"].conflict and near.votes["hip"].winner == 95
 

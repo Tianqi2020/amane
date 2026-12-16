@@ -24,6 +24,7 @@ from ...aggregate.actor_identity import (
     VOTE_FIELDS,
     Evidence,
     FieldVote,
+    LibraryValue,
     assess_film_overlap,
     library_values,
     vote_fields,
@@ -53,11 +54,13 @@ def vote_for_candidates(
     *,
     order: Sequence[str],
     confirmed_sites: frozenset[str] = frozenset(),
-    library_value: object | None = None,
+    library: LibraryValue | None = None,
 ) -> FieldVote | None:
     """用审核行存的候选 (取值 -> 站点) 按现行计票规则重新定一次; 字段不参与计票或取值解析不了返回 ``None``.
 
-    ``order`` 是演员资料来源顺序, 候选里不在其中的站排在最后. 与刮削时共用 ``vote_fields``, 容差与分组都一致."""
+    ``order`` 是演员资料来源顺序, 候选里不在其中的站排在最后. 与刮削时共用 ``vote_fields``, 容差与分组都一致.
+    ``library`` 是当前库内值与来源 (``library_values`` 判过算一票的); 候选里记着的 ``LIBRARY_SITE`` 一项是当时的库内值, 不用,
+    以现在库里的值为准."""
     if field not in VOTE_FIELDS:
         return None
     results: dict[str, ActorMetadata] = {}
@@ -68,16 +71,15 @@ def vote_for_candidates(
             return None
         for site in sites:
             if site == LIBRARY_SITE:
-                library_value = parsed
                 continue
             results[site] = ActorMetadata.model_validate({"name": "", field: parsed})
     if not results:
         return None
     full_order = [*order, *(site for site in results if site not in order)]
     evidence = {site: (Evidence.CONFIRMED if site in confirmed_sites else Evidence.NONE) for site in results}
-    library = {field: library_value} if library_value is not None else None
+    lib = {field: library} if library is not None else None
     return vote_fields(
-        results, evidence, order=full_order, fields=[field], tiebreak_fields=TIEBREAK_FIELDS, library=library
+        results, evidence, order=full_order, fields=[field], tiebreak_fields=TIEBREAK_FIELDS, library=lib
     ).get(field)
 
 
@@ -141,12 +143,9 @@ class ActorFieldRejudger(RowRejudger):
         library = library_values(
             {row.field: getattr(actor, row.field, None)},
             actor.field_sources or {},
-            [s for s in sites if s != LIBRARY_SITE],
             fields=[row.field],
         ).get(row.field)
-        vote = vote_for_candidates(
-            row.field, row.candidates, order=order, confirmed_sites=confirmed, library_value=library
-        )
+        vote = vote_for_candidates(row.field, row.candidates, order=order, confirmed_sites=confirmed, library=library)
         if vote is None:
             return RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
         if vote.conflict:

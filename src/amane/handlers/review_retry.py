@@ -456,7 +456,7 @@ async def finish_rule_pass(  # (fork)
     min_confidence: float,
 ) -> RuleOutcome:
     """把规则层结果与 (可能为空的) 大模型答复合成最终判定: 兜底规则 -> 演员名单收口 -> ``apply_import``. 不写库,
-    疑似重复的共演记在 ``tidies[...].suspects`` 里由调用方决定写不写."""
+    疑似重复的旧 NFO 演员只留在 ``tidies[...].suspects`` / 裁决证据里 (旧 NFO 不是可靠来源, 不记共演待审)."""
     ctx, raw = plan.ctx, plan.raw
     usable, comparisons = list(plan.usable), list(plan.comparisons)
     screens = dict(plan.screens)

@@ -41,6 +41,7 @@ _MIN_COOLDOWN = timedelta(minutes=1)
 _MAX_COOLDOWN = timedelta(days=7)
 _ATTEMPTS = 2
 _LIMIT_LOG_CHARS = 500
+_YEAR_ROLLOVER = timedelta(days=180)
 
 _RESET_CLOCK = re.compile(
     r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?)\))?",
@@ -50,11 +51,11 @@ _MONTHS = {
     m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)
 }
 _RESET_DATED = re.compile(
-    r"resets?\s+(?:at\s+)?([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?"
-    r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?)\))?",
+    r"resets?\s+(?:at\s+)?([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?"
+    r"(?:,?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?(?:\s*\(([A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?)\))?",
     re.IGNORECASE,
 )
-"""带日期的重置时刻: ``resets Dec 18, 11am (America/Halifax)`` (周限额)."""
+"""带日期的重置时刻: ``resets Dec 18, 11am (America/Halifax)`` (周限额); 没写时刻的 ``resets Dec 18`` 按当天 0 点."""
 _RESET_EPOCH = re.compile(r"limit reached\|(\d{10})")
 
 _CREATE_NO_WINDOW = 0x08000000
@@ -111,13 +112,15 @@ def _parse_dated_reset(text: str, now: datetime) -> datetime | None:
     m = _RESET_DATED.search(text)
     if m is None or m.group(1).lower() not in _MONTHS:
         return None
-    hour = int(m.group(3))
+    hour = int(m.group(3) or 0)
     minute = int(m.group(4) or 0)
     meridiem = (m.group(5) or "").lower()
     if meridiem == "pm" and hour < 12:
         hour += 12
     elif meridiem == "am" and hour == 12:
         hour = 0
+    if hour > 23 or minute > 59:
+        return None
     zone = now.tzinfo
     if m.group(6):
         try:
@@ -129,7 +132,7 @@ def _parse_dated_reset(text: str, now: datetime) -> datetime | None:
         target = local_now.replace(
             month=_MONTHS[m.group(1).lower()], day=int(m.group(2)), hour=hour, minute=minute, second=0, microsecond=0
         )
-        if target <= local_now:  # 已过 = 明年的这一天
+        if local_now - target > _YEAR_ROLLOVER:  # 早了半年以上才是明年的这一天; 刚过的就是刚过 (调用方按最小冷却)
             target = target.replace(year=target.year + 1)
     except ValueError:
         return None
@@ -257,7 +260,7 @@ class ClaudeCliClient:
         failed = proc.returncode != 0 or result is None or bool(result.get("is_error"))
         if failed:
             detail = " ".join(part for part in (body, stderr, proc.stdout.decode("utf-8", errors="replace")) if part)
-            if (result is not None and result.get("api_error_status") == 429) or is_usage_limited(detail):
+            if is_usage_limited(detail):  # 429 本身不够: 还要正文是 CLI 的限额提示 (别的 429 / 网关限流不进冷却)
                 now = datetime.now().astimezone()
                 until = parse_reset_time(detail, now)
                 return _Outcome(error=detail[:_LIMIT_LOG_CHARS], limited=True, limited_until=until)

@@ -35,7 +35,7 @@ from typing import NamedTuple, cast
 
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
-from ..enums import SiteName
+from ..enums import LIBRARY_SITE, SiteName
 from ..utils.name_key import has_han_or_kana, match_key
 from .actor import AggregatedActor, merge_actor_metadata
 
@@ -54,6 +54,7 @@ __all__ = [
     "Evidence",
     "FieldVote",
     "FilmRefs",
+    "LibraryValue",
     "Resolution",
     "SiteStatus",
     "assess_film_overlap",
@@ -97,7 +98,6 @@ TIEBREAK_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip"
 """平票时不进待审、按资料来源顺序取优先站的值的字段. 身体数据随时间变, 各站记的是不同时期, 没有谁对谁错;
 生日 (Q207 起) 同样按来源顺序取: 库里没有值时只有各站之间的平票, 顺序就是用户排的信任次序. 库内值参与的平票见 ``LIBRARY_SITE``."""
 
-LIBRARY_SITE = "库内"
 """库里已有的值在计票里的「站名」: 作为独立的一组算一票 (``vote_fields(library=...)``), 排在所有来源之后.
 库内值与别的取值平票时不按顺序让来源覆盖它: 生日只有差在 ``BIRTHDAY_NEAR_DAYS`` 天内的才让来源改 (公称生日、写法修正),
 差得更多、又没有作品佐证就算冲突转待审; 身体数据差出容差同样算冲突."""
@@ -268,38 +268,54 @@ def _cluster_index(field_name: str, reps: list[object], value: object) -> int:
 
 
 def _birthday_gap_days(a: object, b: object) -> int | None:
+    """两个生日相差的天数; 任一不是完整日期 (只有年份 ``1990`` 等) 读不出返回 ``None``, 调用方按「不算近」处理 (转待审)."""
     try:
         return abs((date.fromisoformat(str(a)[:10]) - date.fromisoformat(str(b)[:10])).days)
     except ValueError:
         return None
 
 
+class LibraryValue(NamedTuple):
+    """库里已有的一个标量值及它的来源 (``Actor.field_sources``)."""
+
+    value: object
+    origin: str
+
+
 def library_values(
     current: Mapping[str, object],
     field_sources: Mapping[str, str],
-    present_sites: Collection[str],
     *,
     locked: Collection[str] = (),
     fields: Sequence[str] = VOTE_FIELDS,
-) -> dict[str, object]:
-    """库里已有的、可以当「库内」一票的值 (字段 -> 值).
+) -> dict[str, LibraryValue]:
+    """库里已有的、可以当「库内」一票的值 (字段 -> 值与来源).
 
-    不算的: 空值; 来源记录查不出的值; 来源是旧 NFO (``local_nfo``) 的值 (只有真实站点或手填的值才算); 已锁定的字段 (锁定值照旧最高优先, 不参与计票); 值的来源站 (``field_sources``) 本次就在场 (同来源组也算)
-    --- 那个站这次又说了一遍, 库内值只是它上次的话, 不能再多算一票.
-    只有来源是真实站点 (本次不在场) 或手填的值才算独立的一票."""
-    present_groups = {source_group(s) for s in present_sites}
-    out: dict[str, object] = {}
+    不算的: 空值; 已锁定的字段 (锁定值照旧最高优先, 不参与计票); 来源记录查不出的值; 来源是旧 NFO (``local_nfo``) 的值
+    (旧 NFO 不是可靠来源, 只有真实站点或手填的值才算). 来源站本次又给出了这个字段的值时库内值也不算
+    (它只是那个站上次的话, 不能多算一票), 这一条要看本次结果, 在 ``vote_fields`` 里按字段判."""
+    out: dict[str, LibraryValue] = {}
     for name in fields:
         value = current.get(name)
         if value in (None, "") or name in locked:
             continue
         origin = field_sources.get(name)
         if not origin or origin.split(":", 1)[0] == LEGACY_NFO_SOURCE:
-            continue  # 来源查不出、或来源是旧 NFO: 旧 NFO 不是可靠来源, 库内值不算一票 (用户 12-16 更正)
-        if source_group(origin) in present_groups:
             continue
-        out[name] = value
+        out[name] = LibraryValue(value, origin)
     return out
+
+
+def _top_clusters(
+    score: Mapping[int, Fraction], confirmed: Mapping[int, Fraction], named: Mapping[int, Fraction] | None
+) -> list[int]:
+    """得分最高的取值簇 (票数, 作品佐证票数, [页面主名票数]); ``named`` 为 ``None`` 时不看页面主名."""
+
+    def key(i: int) -> tuple[Fraction, ...]:
+        return (score[i], confirmed[i]) if named is None else (score[i], confirmed[i], named[i])
+
+    best = max(key(i) for i in score)
+    return [i for i in score if key(i) == best]
 
 
 def vote_fields(
@@ -310,7 +326,7 @@ def vote_fields(
     fields: Sequence[str] = VOTE_FIELDS,
     preferred: Collection[str] = (),
     tiebreak_fields: Collection[str] = (),
-    library: Mapping[str, object] | None = None,
+    library: Mapping[str, LibraryValue] | None = None,
 ) -> dict[str, FieldVote]:
     """按独立来源组计票. 只返回至少有一个来源给出值的字段.
 
@@ -336,13 +352,22 @@ def vote_fields(
             idx = _cluster_index(name, reps, value)
             sites_of.setdefault(idx, []).append(site)
             by_group.setdefault(source_group(site), {}).setdefault(idx, []).append(site)
-        library_value = (library or {}).get(name)
-        if library_value not in (None, "") and reps:
+        lib = (library or {}).get(name)
+        library_value = lib.value if lib is not None else None
+        if library_value not in (None, "") and lib is not None and reps:
+            # 来源站本次又给出了这个字段的值 (同来源组也算): 库内值只是它上次的话, 不多算一票
+            own_group = source_group(lib.origin)
+            if any(
+                source_group(site) == own_group and getattr(results.get(site), name, None) not in (None, "")
+                for site in order
+            ):
+                library_value = None
+        else:
+            library_value = None
+        if library_value is not None and reps:
             idx = _cluster_index(name, reps, library_value)
             sites_of.setdefault(idx, []).append(LIBRARY_SITE)
             by_group.setdefault(LIBRARY_SITE, {}).setdefault(idx, []).append(LIBRARY_SITE)
-        else:
-            library_value = None
         if not reps:
             continue
         score = dict.fromkeys(range(len(reps)), Fraction(0))
@@ -354,11 +379,15 @@ def vote_fields(
                 score[idx] += share
                 if any(evidence.get(s) is Evidence.CONFIRMED for s in sites):
                     confirmed[idx] += share
-                if library_value is None and any(s in preferred for s in sites):  # 库内值参与时页面主名不当平票依据
+                if any(s in preferred for s in sites):
                     named[idx] += share
         candidates = {str(reps[i]): tuple(sites_of[i]) for i in range(len(reps))}
-        best = max((score[i], confirmed[i], named[i]) for i in score)
-        top = [i for i in score if (score[i], confirmed[i], named[i]) == best]
+        top = _top_clusters(score, confirmed, named)
+        if library_value is not None and len(top) < len(_top_clusters(score, confirmed, None)):
+            # 库内值也在平票顶上时, 页面主名不当平票依据 (它不是作品佐证, 不该让单一新来源盖过库内值)
+            library_top = _top_clusters(score, confirmed, None)
+            if any(LIBRARY_SITE in sites_of[i] for i in library_top):
+                top = library_top
         if len(top) == 1:
             win = top[0]
             votes[name] = FieldVote(name, reps[win], False, candidates, sites_of[win][0])
@@ -446,7 +475,7 @@ def resolve_site_results(
     known_names: Mapping[str, frozenset[str]] | None = None,
     blind_sites: Collection[str] = (),
     prior_anchors: Collection[str] = (),
-    library: Mapping[str, object] | None = None,
+    library: Mapping[str, LibraryValue] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 

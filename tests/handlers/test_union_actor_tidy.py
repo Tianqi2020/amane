@@ -146,10 +146,22 @@ async def test_bracket_old_name_written_by_a_site_dedupes_directly() -> None:
 
 
 async def _seed_legacy_suspect(repo: Repository, metadata_id: int) -> CostarRecord:
-    """刮削不再产生 ``duplicate_suspect`` 共演待审; 用户在旧版本里已经有的这类行直接写一条, 验证采纳 / 撤回对存量行仍然有效."""
-    await repo.add_costar_suspects(
+    """刮削不再产生 ``duplicate_suspect`` 共演待审; 用户在旧版本里已经有的这类行直接写一条, 验证采纳 / 撤回对存量行仍然有效 (重审会撤回, 见 test_costar_unmask)."""
+    existing = [
+        {
+            "name": r.name,
+            "status": r.status.value,
+            "reason": r.reason,
+            "sources": r.sources,
+            "groups": r.groups,
+            "written": r.written,
+        }
+        for r in await repo.list_costar_records(metadata_id)
+    ]
+    await repo.replace_costar_records(
         metadata_id,
         [
+            *existing,
             {
                 "name": "旧艺名",
                 "status": "pending",
@@ -157,7 +169,7 @@ async def _seed_legacy_suspect(repo: Repository, metadata_id: int) -> CostarReco
                 "sources": ["local_nfo"],
                 "groups": [],
                 "written": {"local_nfo": "旧艺名", "_duplicate_of": "新艺名"},
-            }
+            },
         ],
     )
     return next(r for r in await repo.list_costar_records(metadata_id) if r.reason == "duplicate_suspect")
@@ -1215,7 +1227,7 @@ def test_source_gone_adopted_costar_becomes_adopted_when_the_legacy_nfo_put_him_
     other = {"name": "别人", "status": "source_gone", "reason": "approved"}
     pending = {"name": "旧艺名", "status": "pending", "reason": "single_source"}
     result = SimpleNamespace(costars=[gone, other, pending], metadata=SimpleNamespace(actors=[]))
-    outcome = SimpleNamespace(duplicate_suspects={}, field_notes={"actors": ["adopted:旧艺名"]})
+    outcome = SimpleNamespace(field_notes={"actors": ["adopted:旧艺名"]})
     ScrapeHandler._add_duplicate_costars(result, outcome)  # type: ignore[arg-type]
     assert [c["status"] for c in result.costars] == ["adopted", "source_gone", "pending"]
 
@@ -1227,6 +1239,6 @@ def test_duplicate_suspects_no_longer_produce_costar_entries() -> None:
     from amane.handlers.scrape import ScrapeHandler
 
     result = SimpleNamespace(costars=[], metadata=SimpleNamespace(actors=[]))
-    outcome = SimpleNamespace(duplicate_suspects={"旧艺名": "新艺名"}, field_notes={})
+    outcome = SimpleNamespace(field_notes={})
     ScrapeHandler._add_duplicate_costars(result, outcome)  # type: ignore[arg-type]
     assert result.costars == []

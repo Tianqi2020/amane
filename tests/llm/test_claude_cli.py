@@ -204,9 +204,14 @@ def test_parse_dated_weekly_reset() -> None:
     now = datetime(2026, 12, 16, 5, 0, tzinfo=ZoneInfo("America/Toronto"))
     at = parse_reset_time(text, now)
     assert at == datetime(2026, 12, 18, 11, 0, tzinfo=ZoneInfo("America/Halifax"))
-    # 已过的日期 = 明年
+    # 刚过 (早不到半年): 仍是那个时刻, 调用方按最小冷却; 早了半年以上才是明年
     late = datetime(2026, 12, 20, 5, 0, tzinfo=ZoneInfo("America/Halifax"))
-    assert parse_reset_time(text, late) == datetime(2027, 12, 18, 11, 0, tzinfo=ZoneInfo("America/Halifax"))
+    assert parse_reset_time(text, late) == datetime(2026, 12, 18, 11, 0, tzinfo=ZoneInfo("America/Halifax"))
+    far = datetime(2027, 8, 1, 5, 0, tzinfo=ZoneInfo("America/Halifax"))
+    assert parse_reset_time(text, far) == datetime(2027, 12, 18, 11, 0, tzinfo=ZoneInfo("America/Halifax"))
+    assert parse_reset_time("resets Dec 18 (America/Halifax)", now) == datetime(
+        2026, 12, 18, 0, 0, tzinfo=ZoneInfo("America/Halifax")
+    )
     assert parse_reset_time("resets Dec 18, 11:30pm", now) is not None
 
 
@@ -228,6 +233,33 @@ async def test_429_status_enters_cooldown_until_dated_reset(fake_run: Any, tmp_p
     assert client.cooling_down()
     assert client._cooldown_until is not None
     assert client._cooldown_until - datetime.now().astimezone() > timedelta(minutes=31)  # 不再是默认 30 分钟
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_429_without_limit_text_does_not_cool_down(fake_run: Any, tmp_path: Any) -> None:
+    body = json.dumps(
+        {"type": "result", "is_error": True, "api_error_status": 429, "result": "Server busy, slow down"}
+    ).encode()
+    fake = fake_run(_done(body, 1))
+    client = _client(tmp_path)
+    assert await client.ask("A-1", "s", "u") is None
+    assert not client.cooling_down()
+    assert len(fake.calls) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_just_passed_dated_reset_gets_minimum_cooldown(fake_run: Any, tmp_path: Any) -> None:
+    yesterday = datetime.now(UTC) - timedelta(days=1)
+    text = f"You've hit your weekly limit \u00b7 resets {yesterday:%b} {yesterday.day}, 12am (UTC)"
+    body = json.dumps({"type": "result", "is_error": True, "api_error_status": 429, "result": text}).encode()
+    fake_run(_done(body, 1))
+    client = _client(tmp_path)
+    now = datetime.now().astimezone()
+    assert await client.ask("A-1", "s", "u") is None
+    assert client._cooldown_until is not None
+    assert (
+        timedelta(seconds=30) < client._cooldown_until - now <= timedelta(minutes=2)
+    )  # 最小冷却, 不是 30 分钟也不是一年后
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -15,6 +15,7 @@ from ..aggregate.actor_identity import (
     VOTE_FIELDS,
     FieldVote,
     FilmRefs,
+    LibraryValue,
     PriorVerdict,
     Resolution,
     SiteStatus,
@@ -388,7 +389,6 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             library=library_values(
                 {name: getattr(actor, name, None) for name in VOTE_FIELDS},
                 actor.field_sources or {},
-                [site for site, meta in by_site.items() if meta is not None],
                 locked=locked_fields_of(actor),
             ),
             prior_anchors=prior_anchor_sites(
@@ -606,7 +606,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         known_names: Mapping[str, frozenset[str]] | None = None,
         blind_sites: Collection[str] = (),
         prior_anchors: Collection[str] = (),
-        library: Mapping[str, object] | None = None,
+        library: Mapping[str, LibraryValue] | None = None,
     ) -> Resolution:
         """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()

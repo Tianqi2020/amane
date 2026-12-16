@@ -499,7 +499,7 @@ class ActorTidy:
     merged: dict[str, tuple[str, str]] = field(default_factory=dict)
     """``removed`` 里因为与网上某人是同一人 (强证据) 去掉的: 旧 NFO 的写法 -> (网上的写法, 依据 ``bracket`` / ``provider_id`` / ``identity_record``)."""
     suspects: dict[str, str] = field(default_factory=dict)
-    """``removed`` 里疑似同一人 (只有演员库别名表或比对键撞上) 暂时去掉的: 旧 NFO 的写法 -> 网上的写法. 不能无声消失, 调用方记成待审 (``duplicate_suspect``)."""
+    """``removed`` 里疑似同一人 (只有演员库别名表或比对键撞上) 暂时去掉的: 旧 NFO 的写法 -> 网上的写法. 留痕在裁决证据 (``SUSPECT_ACTORS_KEY``) 里, 不记共演待审 (旧 NFO 不是可靠来源, 用户 12-16 定)."""
 
     @property
     def empty(self) -> bool:

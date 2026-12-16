@@ -244,11 +244,44 @@ async def test_auto_write_is_one_transaction(repo: Repository, monkeypatch: pyte
     assert logs == []
 
 
-def test_library_values_rules() -> None:
-    from amane.aggregate.actor_identity import library_values
+async def test_library_values_rules() -> None:
+    from amane.aggregate.actor_identity import LibraryValue, library_values
 
     cur = {"birthday": "1980-01-01", "hip": 88, "height": None}
-    assert library_values(cur, {"birthday": "sougouwiki", "hip": "javdb"}, ["javdb"]) == {"birthday": "1980-01-01"}
-    assert library_values(cur, {"birthday": "local_nfo", "hip": "manual"}, []) == {"hip": 88}
-    assert library_values(cur, {}, []) == {}
-    assert library_values(cur, {"birthday": "manual"}, [], locked=["birthday"]) == {}
+    assert library_values(cur, {"birthday": "sougouwiki", "hip": "javdb"}) == {
+        "birthday": LibraryValue("1980-01-01", "sougouwiki"),
+        "hip": LibraryValue(88, "javdb"),
+    }
+    assert library_values(cur, {"birthday": "local_nfo", "hip": "manual"}) == {"hip": LibraryValue(88, "manual")}
+    assert library_values(cur, {}) == {}
+    assert library_values(cur, {"birthday": "manual"}, locked=["birthday"]) == {}
+
+
+async def test_auto_write_rolls_back_after_the_correction_row_was_written(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """纠正行与演员的值已经写进事务之后再抛错: 演员值、纠正行、审核行结案、日志全部回滚."""
+    from sqlmodel import select
+
+    from amane.db.models import ActorCorrection
+    from amane.reviews.rejudge import actor_field
+
+    real = actor_field.apply_corrections_in_session
+
+    async def write_then_fail(*args: object, **kwargs: object) -> None:
+        await real(*args, **kwargs)  # type: ignore[arg-type]
+        raise RuntimeError("boom after write")
+
+    monkeypatch.setattr(actor_field, "apply_corrections_in_session", write_then_fail)
+    actor_id = await _birthday_row(repo, "壬", None, {"1985-01-01": ["javdb"], "1990-05-05": ["minnano"]})
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    with contextlib.suppress(RuntimeError):
+        await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.status is ActorFieldReviewStatus.PENDING
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1980-01-01"
+    async with repo._session() as session:
+        assert (await session.exec(select(ActorCorrection))).all() == []
+    logs, _ = await repo.list_rejudge_log(kind=RejudgeKind.ACTOR_FIELD.value)
+    assert logs == []

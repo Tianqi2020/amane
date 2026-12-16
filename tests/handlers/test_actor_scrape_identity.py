@@ -308,3 +308,38 @@ async def test_absent_recorder_keeps_vouching_across_absences(repo: Repository) 
         assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
         records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
         assert records == {"minnano": "accepted", "wikipedia": "accepted"}
+
+
+@pytest.mark.parametrize(
+    ("field", "minnano", "javdb", "library"),
+    [("birthday", "1993-11-11", "1990-02-02", "1975-05-05"), ("hip", 99, 88, 70)],
+)
+async def test_old_kept_row_is_not_reopened_by_the_library_candidate(
+    repo: Repository, field: str, minnano: object, javdb: object, library: object
+) -> None:
+    """本改动前用户结案 (kept) 的待审行 (候选只有各站的取值): 之后库内值 (手填来源) 与候选都不同, 候选里多出「库内」一项,
+    指纹不变, 行不重开, 库内值不被覆盖."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    sites = {
+        SiteName.MINNANO: ActorMetadata.model_validate({"name": "Alice", field: minnano}),
+        SiteName.JAVDB: ActorMetadata.model_validate({"name": "Alice", field: javdb}),
+    }
+    await _scrape(repo, actor_id, sites)  # 库内值来源不明不算票: 平票按来源顺序, 记已结案行 (候选只有两站)
+    row = next(r for r in await repo.list_actor_field_reviews(actor_id=actor_id) if r.field == field)
+    async with repo._write_session() as session:  # 模拟用户结案为「保留」
+        db_row = await session.get(type(row), row.id)
+        assert db_row is not None
+        db_row.resolution = "kept"
+        session.add(db_row)
+        await session.commit()
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    setattr(actor, field, library)
+    actor.field_sources = {**(actor.field_sources or {}), field: "manual"}
+    await repo.save_actor(actor)
+    await _scrape(repo, actor_id, sites)
+    after = await repo.get_actor(actor_id)
+    assert after is not None and getattr(after, field) == library
+    again = next(r for r in await repo.list_actor_field_reviews(actor_id=actor_id) if r.field == field)
+    assert (again.status, again.resolution) == (ActorFieldReviewStatus.RESOLVED, "kept")
+    assert again.fingerprint == row.fingerprint

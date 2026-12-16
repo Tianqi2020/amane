@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from sqlmodel import col, select
 
-from ...enums import ActorField, ActorGender
+from ...enums import LIBRARY_SITE, ActorField, ActorGender
 from ...utils.name_key import match_key
 from ..actor_overview import source_hash
 from ..actor_person import locked_fields_of
@@ -98,8 +98,13 @@ class ActorCorrectionResult:
 
 
 def draft_fingerprint(draft: ActorFieldReviewDraft) -> str:
-    """候选取值集合 (不含站点归属与库里现值) 的摘要: 候选变了才算新的待审."""
-    values = sorted(str(v) for v in draft.candidates)
+    """候选取值集合 (不含站点归属与库里现值) 的摘要: 候选变了才算新的待审.
+
+    只有「库内」一方给出的取值不算候选 (Q207 起库内值也作为一票记进候选, 但它不是新来源给出的取值; 不排除的话,
+    本改动前用户已结案 (kept) 的行指纹会对不上而被重开)."""
+    values = sorted(
+        str(v) for v, sites in draft.candidates.items() if not sites or any(s != LIBRARY_SITE for s in sites)
+    )
     return hashlib.sha256((f"{draft.kind.value}\n{draft.field}\n" + "\n".join(values)).encode()).hexdigest()[:16]
 
 

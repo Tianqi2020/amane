@@ -2082,7 +2082,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             screen = tidy.screen if screen is None or not screen.unsupported else screen
         if screen is not None:
             self._record_actor_screen(outcome, comparisons, screen)
-        outcome.duplicate_suspects = dict(tidy.suspects)
         if male_removed or tidy.removed:
             tidy = merge_tidy(tidy, male_removed)
             self._record_actor_tidy(outcome, tidy, full_nfo_names)
@@ -2148,7 +2147,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """共演待审的收尾 (名单里已有的清掉、采纳过的标已补入).
 
         (fork) 不再把「疑似同一人而没并进名单的旧 NFO 演员」记成共演待审 (``duplicate_suspect``, Q207 同批用户定): 旧 NFO 不是可靠来源,
-        不进待审; 这类人照旧不并进名单, 也就没有「采纳 = 把另一个人补进名单」的入口. 存量 ``duplicate_suspect`` 行由共演重审撤回."""
+        不进待审, 这类人照旧不并进名单. 已有的 ``duplicate_suspect`` 行: 共演重审一律撤回 (``rejudge/costar.py``); 在重审撤回之前用户
+        采纳过的, 采纳仍照旧生效 (下面按用户采纳补进名单、记录表保留), 只是不会再产生新的."""
         # (fork) 第六批 D 路: 共演待审是聚合阶段 (名单还没并入旧 NFO 的人) 记的; 导入之后他已经在最终名单里 (旧 NFO 里也有他) 的, 补他进名单
         # 什么都不会改变, 待审没有可定的事 (HUNT-978 的「鶴田かな」: avbase 列了她, 名单后来由旧 NFO 并进了她), 这里清掉.
         ScrapeHandler._drop_listed_costars(result)
