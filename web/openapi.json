@@ -11807,6 +11807,18 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "include_archived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "(fork) 同时列出已清除 (归档) 的请求",
+              "default": false,
+              "title": "Include Archived"
+            },
+            "description": "(fork) 同时列出已清除 (归档) 的请求"
           }
         ],
         "responses": {
@@ -11860,7 +11872,7 @@
           "task-groups"
         ],
         "summary": "Clear Task Groups",
-        "description": "按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).\n\n排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.\n组清空后删组行; 零散任务组与历史组同样按任务清.",
+        "description": "按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).\n\n排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.\n组清空后删组行; 零散任务组与历史组同样按任务清. 清完只剩有意保留的任务 (刮削类记录 / 翻译失败) 的组归档\n(任务与组行保留, 默认列表不再显示).",
         "operationId": "clear_task_groups",
         "requestBody": {
           "content": {
@@ -11872,6 +11884,61 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskGroupClearResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/task-groups/{group_id}/clear": {
+      "post": {
+        "tags": [
+          "task-groups"
+        ],
+        "summary": "Clear Task Group",
+        "description": "(fork) 清除单个已结束的请求: 规则与批量清除相同 (保留 / 归档 / 后裔保护); 仍有排队 / 运行中任务的请求返回 409.",
+        "operationId": "clear_task_group",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "include_failed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "同时清掉失败的任务",
+              "default": true,
+              "title": "Include Failed"
+            },
+            "description": "同时清掉失败的任务"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -45242,6 +45309,11 @@
             "type": "boolean",
             "title": "Removed",
             "default": false
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived",
+            "default": false
           }
         },
         "type": "object",
@@ -45283,6 +45355,11 @@
           "cleared": {
             "type": "integer",
             "title": "Cleared",
+            "default": 0
+          },
+          "archived": {
+            "type": "integer",
+            "title": "Archived",
             "default": 0
           },
           "skipped": {
@@ -45410,6 +45487,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived",
+            "default": false
           },
           "total": {
             "type": "integer",

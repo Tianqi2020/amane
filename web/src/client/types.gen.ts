@@ -17252,6 +17252,10 @@ export type TaskGroupClearGroup = {
      * Removed
      */
     removed?: boolean;
+    /**
+     * Archived
+     */
+    archived?: boolean;
 };
 
 /**
@@ -17280,6 +17284,10 @@ export type TaskGroupClearResponse = {
      * Cleared
      */
     cleared?: number;
+    /**
+     * Archived
+     */
+    archived?: number;
     /**
      * Skipped
      */
@@ -17378,6 +17386,10 @@ export type TaskGroupItem = {
      * Created At
      */
     created_at: string;
+    /**
+     * Archived
+     */
+    archived?: boolean;
     /**
      * Total
      */
@@ -26422,6 +26434,12 @@ export type ListTaskGroupsData = {
          * Offset
          */
         offset?: number;
+        /**
+         * Include Archived
+         *
+         * (fork) 同时列出已清除 (归档) 的请求
+         */
+        include_archived?: boolean;
     };
     url: '/api/task-groups';
 };
@@ -26484,6 +26502,43 @@ export type ClearTaskGroupsResponses = {
 };
 
 export type ClearTaskGroupsResponse = ClearTaskGroupsResponses[keyof ClearTaskGroupsResponses];
+
+export type ClearTaskGroupData = {
+    body?: never;
+    path: {
+        /**
+         * Group Id
+         */
+        group_id: number;
+    };
+    query?: {
+        /**
+         * Include Failed
+         *
+         * 同时清掉失败的任务
+         */
+        include_failed?: boolean;
+    };
+    url: '/api/task-groups/{group_id}/clear';
+};
+
+export type ClearTaskGroupErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ClearTaskGroupError = ClearTaskGroupErrors[keyof ClearTaskGroupErrors];
+
+export type ClearTaskGroupResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskGroupClearResponse;
+};
+
+export type ClearTaskGroupResponse = ClearTaskGroupResponses[keyof ClearTaskGroupResponses];
 
 export type GetTaskGroupData = {
     body?: never;
