@@ -23,6 +23,8 @@ from ...handlers.legacy_nfo import NFO_SOURCE
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
+ADOPT_REASON = "现行规则会把他补进名单, 要重刮才能写名单"
+
 
 class CostarRejudger(RowRejudger):
     kind = RejudgeKind.COSTAR
@@ -53,7 +55,12 @@ class CostarRejudger(RowRejudger):
                     outcome=outcome,
                     subject=f"{number} · {row.name}",
                     reason=reason,
-                    detail={"name": row.name, "metadata_id": row.metadata_id, "new_reason": new_reason},
+                    detail={
+                        "name": row.name,
+                        "metadata_id": row.metadata_id,
+                        "new_reason": new_reason,
+                        "adopts": reason == ADOPT_REASON,  # 现行规则会补进名单 (演员刮完后只对这类自动排重刮)
+                    },
                     snapshot=self.row_snapshot(row),
                     metadata_id=row.metadata_id,
                 )
@@ -97,7 +104,7 @@ class CostarRejudger(RowRejudger):
         )
         status, why = judge_costar(extra, CostarIdentity(verdict), confirmed_by=sites)
         if str(status) == CostarStatus.ADOPTED.value:  # 聚合模块自带一个同值枚举
-            return RejudgeOutcome.NEEDS_RESCRAPE, "现行规则会把他补进名单, 要重刮才能写名单", None
+            return RejudgeOutcome.NEEDS_RESCRAPE, ADOPT_REASON, None
         new_reason = str(why) if why is not None else None
         if new_reason != row.reason:
             return RejudgeOutcome.RETAG, f"待审原因改为 {new_reason}", new_reason
