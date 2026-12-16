@@ -623,6 +623,8 @@ def test_default_type_concurrency_limits_overview_translation() -> None:
         TaskType.JAVLIBRARY_SYNC: 1,
         TaskType.FORUM_SEARCH: 1,
         TaskType.REVIEW_REJUDGE: 1,
+        TaskType.RECOMPUTE: 1,
+        TaskType.OUTPUTS_STALE_CHECK: 1,
         TaskType.FILE_MARKS: 1,
         TaskType.SOURCES_PAGES_CHECK: 1,
         TaskType.LINEAGE_BACKFILL: 1,
