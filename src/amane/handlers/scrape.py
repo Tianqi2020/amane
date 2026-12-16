@@ -847,6 +847,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     rescue_report=[RescueSiteReport.model_validate(i) for i in result.rescue_report],
                     rescue_fields=dict(result.rescue_fields),
                     rescue_notes=[RescueNote.model_validate(i) for i in result.rescue_notes],
+                    pages_missing_sites=collector.pages_missing_sites,
                 ),
             )
 
@@ -1361,6 +1362,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_notes=[RescueNote.model_validate(i) for i in result.rescue_notes],
                 costars=[CostarEntry.model_validate(i) for i in result.costars],
                 legacy_nfo=legacy[0] if legacy is not None else None,
+                pages_missing_sites=collector.pages_missing_sites,
                 cleared_field_reviews=cleared_reviews,
                 translation_failed=translation_failed,
                 # 翻译字段全关 (暂停翻译) 时翻译器还在但什么也没翻: 不算跑过翻译, 不能盖掉此前的翻译失败标记

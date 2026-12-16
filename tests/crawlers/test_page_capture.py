@@ -84,6 +84,10 @@ async def test_records_text_responses_without_headers_or_cookies() -> None:
         "rendered",
         "truncated",
         "body",
+        "origin_kind",
+        "origin_time",
+        "origin_version",
+        "origin_detail",
     }
 
 

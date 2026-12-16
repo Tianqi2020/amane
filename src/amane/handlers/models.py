@@ -327,6 +327,8 @@ class ScrapeResult(BaseModel):
     """名单不空时漏掉的共演: 已补入的 (至少两个独立来源列了) 与待审的 (只有一个来源 / 身份定不下); 没有时不出现在载荷里."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
+    pages_missing_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """真请求拿到快照、却没有留下任何页面原文的 HTTP 站键 (爬虫漏截的路径); 没有时不出现在载荷里."""
     cleared_field_reviews: int = Field(default=0, exclude_if=lambda v: not v)
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
