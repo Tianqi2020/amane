@@ -99,6 +99,7 @@ async def test_all_placeholder_triggers_and_downloads(resource_store: ResourceSt
     assert avbase.fetch_calls == [NUMBER]
     assert sorted(web.requested) == sorted(DUGA)
     assert result.metadata.extrafanart_urls == {"dmm": GONE, AVBASE: DUGA}
+    assert list(result.metadata.extrafanart_urls) == [AVBASE, "dmm"]  # 兜底补到的站排最前: 显示与 NFO 取首组
     for url in DUGA:
         assert await resource_store.resolve(url) is not None
     assert result.raw[AVBASE][RESCUE_MARK] is True

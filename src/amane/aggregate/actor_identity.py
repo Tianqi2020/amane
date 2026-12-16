@@ -503,27 +503,41 @@ class PriorVerdict(NamedTuple):
     snapshot_fetched_at: str | None
 
 
+def prior_anchor_eligible(meta: ActorMetadata, verdict: PriorVerdict | None) -> bool:
+    """这份存着的快照有没有资格当锚: 有判定记录 (取得时间对得上)、判定为采用, 且身份不是未核对."""
+    return (
+        verdict is not None
+        and verdict.status == SiteStatus.ACCEPTED.value
+        and verdict.snapshot_fetched_at == meta.fetched_at
+        and not meta.identity_unchecked
+    )
+
+
 def prior_anchor_sites(
-    stored: Mapping[str, ActorMetadata], display_name: str, verdicts: Mapping[str, PriorVerdict]
+    stored: Mapping[str, ActorMetadata],
+    display_name: str,
+    verdicts: Mapping[str, PriorVerdict],
+    refs: Mapping[str, FilmRefs] | None = None,
 ) -> frozenset[str]:
     """存着的快照里能当锚的站 (本次不在场时用, 见 ``resolve_site_results`` 的 ``prior_anchors``).
 
     要有这份快照的判定记录 (取得时间对得上), 判定为采用 (同名异人的 ``foreign``、未采用的 ``held`` 都不算),
     且作品核对通过或页面主名就是展示名; 快照带 ``_stale`` (这次没取到) 不影响.
+    ``refs`` 给了某站的影片比对依据时, 「作品核对通过」按当前库里影片对这份快照重算, 不沿用上次的判定 (上次靠错挂的片
+    判过通过、之后一直不在场的站不能一直作证); 重算不通过 (含零重合) 就只剩「页面主名是展示名」这一条路.
     """
     key = identity_key(display_name) if display_name else ""
     out: set[str] = set()
     for site, meta in stored.items():
         verdict = verdicts.get(site)
-        if (
-            verdict is None
-            or verdict.status != SiteStatus.ACCEPTED.value
-            or verdict.snapshot_fetched_at != meta.fetched_at
-            or meta.identity_unchecked
-        ):
+        if verdict is None or not prior_anchor_eligible(meta, verdict):
             continue
         named = bool(key and meta.name and identity_key(meta.name) == key)
-        if verdict.evidence == Evidence.CONFIRMED.value or named:
+        if refs is not None and site in refs:
+            confirmed = assess_film_overlap(meta, refs[site]).evidence is Evidence.CONFIRMED
+        else:
+            confirmed = verdict.evidence == Evidence.CONFIRMED.value
+        if confirmed or named:
             out.add(site)
     return frozenset(out)
 
