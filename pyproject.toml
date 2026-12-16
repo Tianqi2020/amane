@@ -36,6 +36,7 @@ dependencies = [
     "tokenizers>=0.23.0",
     "pyobjc-framework-CoreML>=12.2.0; sys_platform == 'darwin'",
     "pymediainfo>=7,<8",
+    "psutil>=7.2.2",
 ]
 
 [project.optional-dependencies]

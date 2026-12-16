@@ -622,9 +622,12 @@
         "disabled": "已停止: 总开关被关掉"
       },
       "counts": "要处理 {{total}} 个番号, 已搜索 {{searched}}, 候选帖 {{candidates}}, 下载 {{downloaded}}, 新增链接 {{links}}",
+      "skippedNoPermission": "没有下载资格、没有点下载: {{count}} 个帖子 (每周再看一次)",
+      "skippedPaid": "附件要花点数、没有点下载: {{count}} 个帖子 (不扣点数, 不重试)",
       "skippedQuota": "板块次数用完而留到明天: {{count}} 个帖子",
       "found": "找到: {{numbers}}",
       "board": "{{name}}: 今日已用 {{used}} / {{limit}}, 剩余 {{remaining}}",
+      "boardUnknown": "{{name}}: 今日已用 {{used}} / 上限未知, 剩余未知",
       "failures": "失败: {{value}}"
     },
     "sourcesBackfill": {

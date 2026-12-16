@@ -156,12 +156,15 @@ export function ForumCard() {
         )}
         {data?.boards.map((board) => (
           <Text key={board.board_id} size="xs" c="dimmed">
-            {t("forum:card.quota.line", {
-              name: board.name || board.board_id,
-              used: board.used,
-              limit: board.daily_limit,
-              remaining: board.remaining,
-            })}
+            {t(
+              board.daily_limit == null ? "forum:card.quota.lineUnknown" : "forum:card.quota.line",
+              {
+                name: board.name || board.board_id,
+                used: board.used,
+                limit: board.daily_limit,
+                remaining: board.remaining,
+              },
+            )}
           </Text>
         ))}
         {data && data.boards.length > 0 && (

@@ -33,6 +33,7 @@
       "title": "Board quota today",
       "empty": "No quota read yet (shown after the first search)",
       "line": "{{name}}: used {{used}} / {{limit}}, {{remaining}} left",
+      "lineUnknown": "{{name}}: used {{used}} / limit unknown, remaining unknown",
       "readAt": "Read at {{time}}",
       "resetAt": "Next reset: {{time}}"
     },
@@ -70,6 +71,7 @@
       "title": "Filter"
     },
     "source": {
+      "subtitle": "External subtitle",
       "magnet": "Magnet",
       "ed2k_115_video": "ed2k video",
       "ed2k_115_archive": "ed2k archive",
@@ -77,6 +79,9 @@
       "baidu_link": "Baidu link",
       "fichier": "1fichier"
     },
+    "hasSubtitle": "Has external subtitle",
+    "subtitleDownload": "Download subtitle",
+    "subtitleName": "Saved as: {{name}}",
     "copy": "Copy",
     "copied": "Copied",
     "copyFailed": "Copy failed",
