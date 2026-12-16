@@ -227,6 +227,7 @@ async def test_guard_runs_while_browser_open_and_stops_after_close() -> None:
                 break
             await asyncio.sleep(0.005)
     assert ops.moved == [101]
+    await asyncio.sleep(0.05)  # 取消时线程里那次扫描还会跑完: 等计数稳定后再比
     count = ops.window_calls
     await asyncio.sleep(0.1)
     assert ops.window_calls == count  # 浏览器关闭后守护停了
@@ -337,5 +338,19 @@ def test_relative_profile_dir_is_resolved_before_matching(tmp_path: Path, monkey
     assert cmdline_matches(seen[0], ["camoufox.exe", f"--user-data-dir={absolute}"])
 
 
-def test_guard_loop_error_uses_the_slow_interval() -> None:
-    assert SLOW_INTERVAL_S == 0.25
+@pytest.mark.asyncio(loop_scope="function")
+async def test_guard_loop_error_uses_the_slow_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broken(FakeOps):
+        def browser_pids(self, profile_dir: Path) -> set[int]:
+            raise OSError("boom")
+
+    delays: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        delays.append(seconds)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("amane.forum.offscreen.asyncio.sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await guard_loop(Broken(), PROFILE)
+    assert delays == [SLOW_INTERVAL_S] and SLOW_INTERVAL_S == 0.25

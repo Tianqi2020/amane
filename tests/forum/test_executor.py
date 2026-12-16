@@ -722,7 +722,7 @@ async def test_mixed_failures_still_retry_tomorrow(repo: Repository, tmp_path: P
     assert row is not None and row.next_search_at is not None and row.next_search_at < NOW + timedelta(days=7)
 
 
-async def test_no_permission_is_terminal_and_not_a_consecutive_failure(repo: Repository, tmp_path: Path) -> None:
+async def test_no_permission_is_not_terminal_not_a_failure_and_retries_weekly(repo: Repository, tmp_path: Path) -> None:
     class Denied(FakeGateway):
         async def download(
             self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]
@@ -737,9 +737,41 @@ async def test_no_permission_is_terminal_and_not_a_consecutive_failure(repo: Rep
     executor, _ = make(repo, gateway, tmp_path)
     report = await executor.run()
     assert report.stopped is None and len(gateway.downloads) == len(numbers)
+    assert (report.skipped_no_permission, report.skipped_paid, report.errors) == (len(numbers), 0, 0)
     resource = await repo.forum_resource_get(f"r{numbers[0]}")
-    assert resource is not None and resource.downloaded_at is not None and resource.last_error == "no_permission"
-    assert report.skipped_paid == len(numbers)
+    assert resource is not None and resource.downloaded_at is None and resource.last_error == "no_permission"
+    row = await repo.forum_tracking_get(numbers[0])
+    assert row is not None and row.last_result == "no_links"
+    assert row.next_search_at == datetime(2026, 12, 23, 0, 0, tzinfo=BEIJING)
+
+
+class _PaidGateway(FakeGateway):
+    async def download(self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]) -> Downloaded:
+        self.downloads.append(resource_id)
+        page = ResourcePage(BOARD, "板块", (Attachment("s1", "x.zip", "1 KB", paid_evidence=True),), 5)
+        return Downloaded(page, None, rejected="paid_attachment")
+
+
+async def test_paid_verdict_is_terminal_when_the_wallet_was_read(repo: Repository, tmp_path: Path) -> None:
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, _PaidGateway({"AAA-001": [("r1", Post("AAA-001"))]}), tmp_path)
+    report = await executor.run()
+    assert report.skipped_paid == 1
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.downloaded_at is not None and resource.last_error == "paid_attachment"
+
+
+async def test_paid_verdict_is_downgraded_to_unknown_when_the_wallet_failed(repo: Repository, tmp_path: Path) -> None:
+    class NoWallet(_PaidGateway):
+        async def fetch_wallet(self) -> Wallet:
+            raise ItemFailed("wallet_unparsed")
+
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, NoWallet({"AAA-001": [("r1", Post("AAA-001"))]}), tmp_path)
+    report = await executor.run()
+    assert report.skipped_paid == 0 and report.failures.get("quota_unknown") == 1
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.downloaded_at is None and resource.last_error == "quota_unknown"
 
 
 async def test_marker_write_failure_does_not_fail_the_ingest(

@@ -60,6 +60,7 @@ def _result(report: ForumReport, *, skipped: str | None = None) -> ForumSearchRe
         downloaded=report.downloaded,
         skipped_quota=report.skipped_quota,
         skipped_paid=report.skipped_paid,
+        skipped_no_permission=report.skipped_no_permission,
         links=report.links,
         errors=report.errors,
         failures=dict(report.failures),
