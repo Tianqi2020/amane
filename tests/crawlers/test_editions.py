@@ -511,6 +511,9 @@ def test_edition_is_kept_in_the_source_snapshot() -> None:
         ("https://pics.dmm.co.jp/digital/video/h_491fsbk00006/h_491fsbk00006pl.jpg", "FSBK-006"),
         ("https://x.example/cover/ssis00123jp-1.jpg?v=2", "SSIS-123"),
         ("https://x.example/cover/SSIS_123.jpg", "ssis123"),
+        ("https://pics.dmm.co.jp/digital/video/1sdde00733/1sdde00733pl.jpg", "SDDE-733"),  # 普通版大图
+        ("https://pics.dmm.co.jp/digital/video/1sdde00733/1sdde00733ps.jpg", "SDDE-733"),
+        ("https://x.example/cover/abp-123.jpg", "ABP-123"),
     ],
 )
 def test_url_names_number_hits(url: str, number: str) -> None:
@@ -527,6 +530,11 @@ def test_url_names_number_hits(url: str, number: str) -> None:
         ("https://x.example/cover/a.jpg?id=stars813", "STARS-813"),  # 查询串不算
         ("https://x.example/cover/a.jpg", "no-digits"),
         ("https://x.example/cover/a.jpg", "12345"),
+        ("https://pics.dmm.co.jp/digital/video/1sdde00733v/1sdde00733vpl.jpg", "SDDE-733"),  # 特典版 (v) 的图
+        ("https://pics.dmm.co.jp/digital/video/1sdde00733ex/1sdde00733expl.jpg", "SDDE-733"),  # ex 版
+        ("https://x.example/cover/sdde733sp.jpg", "SDDE-733"),  # sp 版
+        ("https://x.example/cover/abp-123-4.jpg", "ABP-123"),  # 剧照序号
+        ("https://x.example/cover/abp123_2.jpg", "ABP-123"),
     ],
 )
 def test_url_names_number_misses(url: str, number: str) -> None:
