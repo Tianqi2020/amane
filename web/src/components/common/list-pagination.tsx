@@ -30,6 +30,7 @@ export function ListPagination({ totalPages, page, onChange }: ListPaginationPro
       value={page}
       onChange={onChange}
       layout="responsive"
+      getControlProps={(control) => ({ "aria-label": t(`pagination.${control}`) })}
       formatLabel={({ page: active, totalPages: total }) =>
         t("pagination.pageOf", { page: active, total })
       }

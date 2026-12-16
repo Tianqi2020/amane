@@ -21,8 +21,10 @@ from ..models import (
     FacetRuleChange,
     FacetRuleOrigin,
     Metadata,
+    SortOrder,
 )
 from ..repo_types import _utcnow
+from ..review_sort import FilmRuleSortField, order_clauses
 from ..siblings import year_of
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_dedup_reviews import SNAPSHOT_LIVE_SQL, _snapshot_match_sql
@@ -369,9 +371,15 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
         return done
 
     async def list_film_rules(
-        self, kind: FacetKind | None, *, offset: int = 0, limit: int = 50
+        self,
+        kind: FacetKind | None,
+        *,
+        offset: int = 0,
+        limit: int = 50,
+        sort: FilmRuleSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[tuple[FacetFilmRule, str | None]], int]:
-        """逐片结论 (只读): 新的在前 (按时间、编号倒序), 带影片番号; 返回 (这一页, 总数). ``kind`` 为空时片商与发行商都列."""
+        """逐片结论 (只读): 默认新的在前 (按时间、编号倒序), ``sort`` 给定时按所选列 (同键仍按默认顺序), 带影片番号; 返回 (这一页, 总数). ``kind`` 为空时片商与发行商都列."""
         if kind is not None:
             _check_kind(kind)
         kinds = [kind] if kind is not None else list(NAME_KINDS)
@@ -386,7 +394,21 @@ class FacetNamesRepoMixin(RepositoryMixinBase):
                     select(FacetFilmRule, Metadata.number)
                     .join(Metadata, col(Metadata.id) == col(FacetFilmRule.metadata_id), isouter=True)
                     .where(col(FacetFilmRule.kind).in_(kinds))
-                    .order_by(col(FacetFilmRule.created_at).desc(), col(FacetFilmRule.id).desc())
+                    .order_by(
+                        *order_clauses(
+                            {
+                                FilmRuleSortField.KIND: [col(FacetFilmRule.kind)],
+                                FilmRuleSortField.NUMBER: [col(Metadata.number)],
+                                FilmRuleSortField.SOURCE: [col(FacetFilmRule.source_name)],
+                                FilmRuleSortField.TARGET: [col(FacetFilmRule.target_name)],
+                                FilmRuleSortField.TASK: [col(FacetFilmRule.task_id)],
+                                FilmRuleSortField.TIME: [col(FacetFilmRule.created_at)],
+                            },
+                            sort,
+                            order,
+                            [col(FacetFilmRule.created_at).desc(), col(FacetFilmRule.id).desc()],
+                        )
+                    )
                     .offset(offset)
                     .limit(limit)
                 )

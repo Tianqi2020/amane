@@ -5316,6 +5316,11 @@ export type FilePhaseSummary = {
 };
 
 /**
+ * FilmRuleSortField
+ */
+export type FilmRuleSortField = 'kind' | 'number' | 'source' | 'target' | 'task' | 'time';
+
+/**
  * FlagFilterLevel
  */
 export type FlagFilterLevel = 'confirmed' | 'suspected' | 'name_only' | 'any';
@@ -5821,6 +5826,11 @@ export type ForumTrackingList = {
      */
     total: number;
 };
+
+/**
+ * ForumTrackingSortField
+ */
+export type ForumTrackingSortField = 'number' | 'status' | 'origin' | 'next_search_at' | 'last_searched_at' | 'stop_after';
 
 /**
  * ForumWindowMode
@@ -23069,6 +23079,14 @@ export type ListForumTrackingData = {
          * Offset
          */
         offset?: number;
+        /**
+         * Sort
+         */
+        sort?: ForumTrackingSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/forum/tracking';
 };
@@ -24995,6 +25013,14 @@ export type ListFilmRulesData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: FilmRuleSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/facets/film-rules';
 };
@@ -27840,6 +27866,16 @@ export type GetSavedQueryResultData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         *
+         * 按结果列名排序 (必须是结果里的列, 否则 422)
+         */
+        sort?: string | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/saved-queries/{query_id}/result';
 };

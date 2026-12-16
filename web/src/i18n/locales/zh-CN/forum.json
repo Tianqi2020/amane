@@ -112,6 +112,7 @@
         "expired": "已过追踪期"
       },
       "none": "-",
+      "removeConfirm": "不再追踪 {{number}}？",
       "remove": "不再追踪",
       "removed": "已移除",
       "empty": "追踪列表是空的",
