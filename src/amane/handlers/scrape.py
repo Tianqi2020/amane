@@ -93,6 +93,8 @@ from ..db.facet_rules import RulesByKind
 from ..db.models import (
     LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
+    FacetDedupSource,
+    FacetKind,
     IdentityResolution,
     IdentityVerdict,
     Metadata,
@@ -104,7 +106,7 @@ from ..db.models import (
     UnresolvedKind,
 )
 from ..db.raw_archive import payload_sha256
-from ..db.repo_types import MANUAL_FIELD_SOURCE, parse_genre_codes
+from ..db.repo_types import MANUAL_FIELD_SOURCE, FacetGroupDraft, parse_genre_codes
 from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
@@ -135,6 +137,7 @@ from ..observability.recorder import get_task_id
 from ..organize.duplicates import NfoSummary, nfo_summary
 from ..organize.legacy_assets import find_legacy_assets
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..parsing.actor_scrub import scrub_actor_name
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
@@ -925,6 +928,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             for note_field, notes in imported_outcome.field_notes.items():
                 if note_field not in locked_now:
                     result.field_notes.setdefault(note_field, []).extend(notes)
+
+        await self._record_year_namesakes(result, payload.number)
 
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
@@ -2724,6 +2729,45 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         result.rescue_fields, result.rescue_notes, result.rescue_accepted = {}, [], []
         result.costars = []
         return True, outcome
+
+    async def _record_year_namesakes(self, result: AggregateResult, number: str) -> None:
+        """来源给的同名区分年份 (``高瀬りな2020``, 入口已去年份, 原写法在 ``field_notes["actor_years"]``) 的落点:
+
+        - 去年份后的名字只命中一位演员: 并进这位, 带年份的原写法存成他的别名;
+        - 命中多位同名异人: 不并进任何一位, 记一条「演员重名」待审 (列出各同名演员, 原写法写在理由里); 聚合已把带年份的写法留在结果里;
+        - 没命中: 什么都不做 (新建的演员用去年份的名字).
+        失败只记日志, 不挡刮削."""
+        for entry in result.field_notes.get("actor_years", []):
+            original = entry.split(":", 2)[-1]
+            names = scrub_actor_name(original).names
+            if len(names) != 1:
+                continue
+            try:
+                hits = await self._repo.actor_name_candidates(names[0])
+                if len(hits) == 1:
+                    await self._repo.add_actor_alias_row(hits[0][0], original)
+                elif len(hits) > 1:
+                    display = list(dict.fromkeys(name for _, name in hits))
+                    if len(display) > 1:
+                        await self._repo.add_pending_facet_dedup(
+                            FacetGroupDraft(
+                                kind=FacetKind.ACTOR,
+                                names=display,
+                                reason=(
+                                    f"{number} 的来源写作「{original}」(同名区分年份); 去掉年份后「{names[0]}」命中 "
+                                    f"{len(hits)} 位演员 (id {', '.join(str(i) for i, _ in hits)}), 没有并入任何一位"
+                                ),
+                                source=FacetDedupSource.RULE,
+                            )
+                        )
+                    else:
+                        current().warning(
+                            "year namesake: same display name on several actors",
+                            name=names[0],
+                            ids=[i for i, _ in hits],
+                        )
+            except Exception as error:
+                current().warning("year namesake record failed", name=original, error=str(error))
 
     async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
         """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""

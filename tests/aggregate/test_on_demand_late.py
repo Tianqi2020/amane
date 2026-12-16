@@ -148,7 +148,7 @@ def test_provisional_rescue_fill_rules() -> None:
     a = Cand("a", _film(actors=[ACTRESS], plot="p"), {F.ACTORS, F.PLOT})
     b = Cand("b", _film(actors=[ACTRESS]), {F.ACTORS})
     c = Cand("c", _film(actors=["別人"]), {F.ACTORS})
-    male = Cand("m", _film(actors=[FilmActor(name="男優", gender="male")]), {F.ACTORS})  # type: ignore[arg-type]
+    male = Cand("m", _film(actors=[FilmActor(name="男優甲", gender="male")]), {F.ACTORS})  # type: ignore[arg-type]
     assert provisional_rescue_fill([a]) == {F.PLOT}  # 单一来源的演员不算已补
     assert provisional_rescue_fill([a, b]) == {F.PLOT, F.ACTORS}
     assert F.ACTORS not in provisional_rescue_fill([a, c])  # 没有共同名字: 互相矛盾
