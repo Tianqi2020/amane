@@ -38,6 +38,8 @@ from ..enums import (
     BrowserMode,
     CompletenessItem,
     DownloadableResource,
+    ForumSource,  # (fork)
+    ForumWindowMode,  # (fork)
     Language,
     MetadataField,
     NfoTagCategory,
@@ -2836,6 +2838,88 @@ class JavlibrarySyncConfig(SettingsModel):
         return self
 
 
+class ForumConfig(SettingsModel):
+    """(fork) 论坛下载 (x1080x / x999x): 按番号搜帖、下载附件、抽出链接清单. 登录态在专属的浏览器配置目录里, 不进设置."""
+
+    enabled: bool = Field(
+        default=False,
+        description="总开关. 关闭时不读也不请求论坛 (含每天北京时间 0:10 的定时任务); 登录窗口不受它限制",
+    )
+    base_url: str = Field(
+        default="https://www.x999x.me",
+        json_schema_extra={"x-secret": "url"},
+        description="论坛地址 (站点换域名时改)",
+    )
+    login_username: str | None = Field(
+        default=None,
+        description="登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台任务",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": ["base_url", "proxy"]},
+    )
+    login_password: str | None = Field(
+        default=None,
+        description="登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台任务",
+        json_schema_extra={"x-secret": True, "x-secret-bound-to": ["base_url", "proxy"]},
+    )
+    daily_limit_per_board: int = Field(
+        default=55,
+        ge=0,
+        le=1000,
+        description="每个板块每天自动下载的次数上限 (站方每板块每天 55 次, 北京时间 0 点重置); 0 = 不下载也不搜索 (任务直接跳过, 不发请求)",
+    )
+    cron: str = Field(
+        default="10 16 * * *",
+        description="定时搜索的 cron (UTC, 5 段); 默认 UTC 16:10 = 北京时间每天 0:10 (站方每日次数 0 点重置, 晚 10 分钟). 总开关关闭时不触发",
+    )
+    request_gap_min_s: int = Field(default=15, ge=5, le=3600, description="两次页面请求之间间隔的下限 (秒, 随机取值)")
+    request_gap_max_s: int = Field(default=30, ge=5, le=3600, description="两次页面请求之间间隔的上限 (秒, 随机取值)")
+    source_priority: list[ForumSource] = Field(
+        default_factory=lambda: [
+            ForumSource.MAGNET,
+            ForumSource.ED2K_115_VIDEO,
+            ForumSource.ED2K_115_ARCHIVE,
+            ForumSource.BAIDU_QR,
+            ForumSource.BAIDU_LINK,
+            ForumSource.FICHIER,
+        ],
+        description="链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取",
+        json_schema_extra={"x-ordered": True},
+    )
+    window_mode: ForumWindowMode = Field(
+        default=ForumWindowMode.OFFSCREEN,
+        description="后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头",
+    )
+    proxy: str | None = Field(
+        default=None,
+        json_schema_extra={"x-secret": "url"},
+        description="论坛专用代理; 空 = 直连 (这个站平时就是直连访问)",
+    )
+
+    @field_validator("cron")
+    @classmethod
+    def _valid_cron(cls, value: str) -> str:
+        text = value.strip()
+        if not croniter.is_valid(text):
+            raise ValueError(f"无效的 cron 表达式: {value}")
+        return text
+
+    @field_validator("source_priority")
+    @classmethod
+    def _unique_sources(cls, value: list[ForumSource]) -> list[ForumSource]:
+        if len(set(value)) != len(value):
+            raise ValueError("source_priority 里的来源不能重复")
+        return value
+
+    @model_validator(mode="after")
+    def _ordered_gap(self) -> Self:
+        if self.request_gap_max_s < self.request_gap_min_s:
+            raise ValueError("request_gap_max_s 不能小于 request_gap_min_s")
+        return self
+
+    def ordered_sources(self) -> list[ForumSource]:
+        """优先级顺序; 设置里没列出的来源按声明顺序排在最后."""
+        return [*self.source_priority, *(s for s in ForumSource if s not in self.source_priority)]
+
+
 class HotSettings(SettingsModel):
     """运行时可更新, 持久化到 TOML. 所有层级 extra=forbid, 未知字段须校验失败."""
 
@@ -2912,6 +2996,7 @@ class HotSettings(SettingsModel):
     performer_flag: PerformerFlagConfig = Field(default_factory=PerformerFlagConfig)  # (fork)
     ui: UiConfig = Field(default_factory=UiConfig)  # (fork)
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
+    forum: ForumConfig = Field(default_factory=ForumConfig)  # (fork)
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)  # (fork)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})

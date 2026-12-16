@@ -1,0 +1,247 @@
+"""论坛页面解析 (纯函数): 搜索结果、帖子页、会员页里内嵌的次数数据、会员接口应答.
+
+站点是 Next.js: 搜索结果与帖子页的结构取自 2026-12 的真实页面 (只对照结构, 夹具是手写的最小页面); 站方改版时只改这里.
+解析结果只含番号相关的公开信息, 不含账号、会员与页面其它文本.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from parsel import Selector
+
+_RESOURCE_HREF = re.compile(r"/resources/([A-Za-z0-9_-]+)")
+_BOARD_HREF = re.compile(r"/boards/([A-Za-z0-9_-]+)")
+_COUNT = re.compile(r"(\d+)")
+_SIZE = re.compile(r"^\s*([\d.]+)\s*([KMGT]?B)\s*$", re.IGNORECASE)
+_UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
+
+#: 页面里表示「没登录」的提示 (搜索区 / 帖子页的权限提示).
+LOGIN_REQUIRED_MARKERS = ("請先登入", "请先登录", "請先登錄")
+#: Cloudflare 人机验证页的标题.
+CHALLENGE_TITLE_MARKERS = ("just a moment", "安全驗證", "安全验证", "请稍候", "請稍候")
+#: 登出入口的字样 (只在去掉脚本与样式后的页面文字里找).
+LOGOUT_MARKERS = ("登出", "logout", "log out", "sign out")
+
+
+@dataclass(frozen=True, slots=True)
+class SearchHit:
+    resource_id: str
+    board_id: str | None
+    board_name: str | None
+    title: str
+
+
+@dataclass(frozen=True, slots=True)
+class Attachment:
+    slot_id: str
+    filename: str
+    size_text: str | None = None
+
+    @property
+    def size_bytes(self) -> int | None:
+        return parse_size(self.size_text)
+
+
+@dataclass(frozen=True, slots=True)
+class ResourcePage:
+    board_id: str | None
+    board_name: str | None
+    attachments: tuple[Attachment, ...]
+    remaining: int | None
+    """「本版今日剩餘 N 次」里的 N; 页面没有这块时为 ``None``."""
+
+
+@dataclass(frozen=True, slots=True)
+class BoardQuota:
+    name: str
+    daily_limit: int | None
+    used: int
+    pool_id: str = ""
+    """所属次数池; 同一个池的几个板块共用 ``used`` (空 = 板块自己一个池)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Wallet:
+    boards: dict[str, BoardQuota]
+    valid_until: datetime | None
+    """次数的重置时间 (站方给的带时区时间; 北京时间 0 点)."""
+    today_downloads: int
+
+
+def _text(node: Selector) -> str:
+    return " ".join(node.xpath("string(.)").get("").split())
+
+
+def parse_size(text: str | None) -> int | None:
+    """「1.9 KB」→ 字节数; 认不出为 ``None``."""
+    if not text:
+        return None
+    match = _SIZE.match(text)
+    if match is None:
+        return None
+    return int(float(match.group(1)) * _UNITS[match.group(2).upper()])
+
+
+def has_login_required_marker(html: str) -> bool:
+    return any(marker in html for marker in LOGIN_REQUIRED_MARKERS)
+
+
+def is_challenge_title(title: str) -> bool:
+    lowered = title.casefold()
+    return any(marker in lowered for marker in CHALLENGE_TITLE_MARKERS)
+
+
+def visible_text(html: str) -> str:
+    """去掉脚本与样式后的页面文字. 登录判定只看它: 页面脚本里常同时写着登录与登出字样 (JavLibrary 踩过), 源码标记没有意义."""
+    page = Selector(text=html)
+    for node in page.css("script, style, noscript"):
+        parent = node.root.getparent()
+        if parent is not None:
+            parent.remove(node.root)
+    return _text(page)
+
+
+def has_logout_marker(html: str) -> bool:
+    text = visible_text(html).casefold()
+    return any(marker in text for marker in LOGOUT_MARKERS)
+
+
+def search_results_ready(html: str) -> bool:
+    """搜索结果容器存在且不在加载中 (``aria-busy`` 为 false)."""
+    container = Selector(text=html).css("div.search-results")
+    return bool(container) and container[0].attrib.get("aria-busy") == "false"
+
+
+def parse_search_results(html: str) -> list[SearchHit]:
+    """搜索结果 → ``(帖子 id, 板块 id, 板块名, 完整标题)``, 按页面顺序、帖子 id 去重."""
+    page = Selector(text=html)
+    hits: dict[str, SearchHit] = {}
+    for row in page.css("div.search-results article.thread-row"):
+        link = row.css("a.resource-title")
+        match = _RESOURCE_HREF.search(link[0].attrib.get("href", "")) if link else None
+        if match is None or match.group(1) in hits:
+            continue
+        board = row.css("a.thread-board")
+        board_match = _BOARD_HREF.search(board[0].attrib.get("href", "")) if board else None
+        hits[match.group(1)] = SearchHit(
+            resource_id=match.group(1),
+            board_id=board_match.group(1) if board_match else None,
+            board_name=(_text(board[0]) or None) if board else None,
+            title=_text(link[0]),
+        )
+    return list(hits.values())
+
+
+def parse_resource_page(html: str) -> ResourcePage:
+    """帖子页 → 板块 (面包屑)、附件列表、本版今日剩余次数."""
+    page = Selector(text=html)
+    board_id: str | None = None
+    board_name: str | None = None
+    for link in page.css(".breadcrumb-item a"):
+        match = _BOARD_HREF.search(link.attrib.get("href", ""))
+        if match is not None:
+            board_id, board_name = match.group(1), _text(link) or None
+    attachments: list[Attachment] = []
+    for article in page.css("section#thread-attachments article.attachment"):
+        slot = article.attrib.get("data-slot-id")
+        if not slot:
+            continue
+        name_node = article.css(".file-name")
+        name = (name_node[0].attrib.get("title") or _text(name_node[0])) if name_node else ""
+        size_node = article.css(".file-meta span")
+        attachments.append(Attachment(slot, name, (_text(size_node[0]) or None) if size_node else None))
+    quota = page.css(".attach-quota b")
+    count = _COUNT.search(_text(quota[0])) if quota else None
+    return ResourcePage(board_id, board_name, tuple(attachments), int(count.group(1)) if count else None)
+
+
+def _embedded_objects(text: str, key: str) -> list[dict[str, Any]]:
+    """页面文本里 ``"<key>":{...}`` 形式的 JSON 对象 (Next.js 把数据塞进转义过的脚本字符串, 先原样找, 找不到再还原引号)."""
+    found: list[dict[str, Any]] = []
+    needle = f'"{key}":'
+    decoder = json.JSONDecoder()
+    for source in (text, text.replace('\\"', '"')):
+        pos = source.find(needle)
+        while pos >= 0:
+            index = pos + len(needle)
+            if source[index : index + 1] == "{":
+                try:
+                    value, _ = decoder.raw_decode(source, index)
+                except ValueError:
+                    value = None
+                if isinstance(value, dict):
+                    found.append(value)
+            pos = source.find(needle, pos + 1)
+        if found:
+            break
+    return found
+
+
+def _int(value: object, default: int | None = None) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+def parse_wallet(html: str) -> Wallet | None:
+    """会员页 (``/passes``) 内嵌的 ``wallet?downloads=1`` 数据 → 各板块每日上限与已用次数; 没有这块数据 (未登录 / 改版) 为 ``None``.
+
+    站方的结构是 ``pools[]``, 每个池带 ``used``, 池里 ``boards[]`` 给板块 id / 名 / 每日上限.
+    """
+    for data in _embedded_objects(html, "wallet?downloads=1"):
+        pools = data.get("pools")
+        if not isinstance(pools, list):
+            continue
+        boards: dict[str, BoardQuota] = {}
+        for pool_index, pool in enumerate(pools):
+            if not isinstance(pool, dict):
+                continue
+            pool_id = str(pool.get("pool_id") or pool.get("id") or f"pool{pool_index}")
+            used = _int(pool.get("used"), 0) or 0
+            for board in pool.get("boards") or []:
+                if not isinstance(board, dict) or not isinstance(board.get("board_id"), str):
+                    continue
+                boards[board["board_id"]] = BoardQuota(
+                    name=str(board.get("board_name") or pool.get("name") or ""),
+                    daily_limit=_int(board.get("daily_limit")),
+                    used=used,
+                    pool_id=pool_id,
+                )
+        until = data.get("valid_until")
+        valid_until: datetime | None = None
+        if isinstance(until, str):
+            try:
+                valid_until = datetime.fromisoformat(until)
+            except ValueError:
+                valid_until = None
+        return Wallet(boards, valid_until, _int(data.get("today_downloads"), 0) or 0)
+    return None
+
+
+def member_header_logged_in(response: Any) -> bool:
+    """``/api/member/header`` 的应答 (``{"status": 200, "body": {...}}``) 是否是已登录: 状态 200 且正文带会员 ``id``."""
+    if not isinstance(response, dict) or response.get("status") != 200:
+        return False
+    body = response.get("body")
+    return isinstance(body, dict) and bool(body.get("id"))
+
+
+def member_header_logged_out(response: Any) -> bool:
+    """会员接口明确说没登录: 状态 401, 或 200 但正文没有会员 ``id``. 状态 0 / 5xx / 读不到 JSON 不算 (是读不到, 不是没登录)."""
+    if not isinstance(response, dict):
+        return False
+    status = response.get("status")
+    if status == 401:
+        return True
+    if status != 200:
+        return False
+    body = response.get("body")
+    return isinstance(body, dict) and not body.get("id")
+
+
+def member_header_challenged(response: Any) -> bool:
+    """会员接口的应答是被 Cloudflare 人机验证拦下的 (不是「没登录」)."""
+    return isinstance(response, dict) and response.get("challenge") is True

@@ -1,0 +1,107 @@
+"""论坛下载 (fork) 的接口模型. 不含用户名、密码与 cookie 值."""
+
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from ...db import TaskStatus
+from ...enums import ForumSource
+from ...forum.state import LoginStatus
+from ...handlers import ForumBoardQuota, ForumSearchResult
+from .site_cookies import LoginWindowResponse
+
+
+class ForumLoginInfo(BaseModel):
+    state: LoginStatus = Field(description="程序最后一次看到的登录结论: 已登录 / 未登录 / 需要重新验证 / 未知")
+    last_login_at: float | None = Field(default=None, description="最近一次在登录窗口里登录成功的时间 (unix 秒)")
+    window: LoginWindowResponse = Field(description="登录窗口的状态")
+
+
+class ForumLastRun(BaseModel):
+    task_id: int
+    status: TaskStatus
+    finished_at: datetime | None = None
+    error: str | None = Field(default=None, description="失败原因 (已脱敏的中文说明)")
+    result: ForumSearchResult | None = Field(default=None, description="任务结果; 中途失败的任务可能只有已完成的部分")
+
+
+class ForumTrackingCounts(BaseModel):
+    total: int
+    active: int = Field(description="还在找的 (有下次搜索时间且没找到)")
+    found: int
+
+
+class ForumStatus(BaseModel):
+    enabled: bool = Field(description="总开关")
+    running: bool = Field(description="有论坛任务在排队或运行")
+    browser_busy: bool = Field(description="浏览器配置目录正被占用 (登录窗口开着或任务在跑)")
+    login: ForumLoginInfo
+    boards: list[ForumBoardQuota] = Field(description="各板块今日次数 (取最近一次读到的)")
+    boards_read_at: datetime | None = Field(default=None, description="上面这份次数读取的时间")
+    reset_at: datetime | None = Field(default=None, description="站方次数的下次重置时间 (北京时间 0 点)")
+    next_auto_run: datetime | None = Field(default=None, description="下次定时任务的时间 (总开关关着为空)")
+    tracking: ForumTrackingCounts
+    last_run: ForumLastRun | None = None
+
+
+class ForumRunResponse(BaseModel):
+    task_id: int = Field(description="提交的 FORUM_SEARCH 任务 id")
+
+
+class ForumTrackingItem(BaseModel):
+    number: str
+    origin: str = Field(description="wanted = JavLibrary「想要」清单同步来的; manual = 手动添加")
+    release_date: str | None = Field(default=None, description="片库里的发售日 (没有为空)")
+    next_search_at: datetime | None = Field(default=None, description="下次搜索时间; 空 = 不再搜索")
+    last_searched_at: datetime | None = None
+    stop_after: datetime | None = None
+    found: bool
+    last_result: str | None = Field(default=None, description="最近一次搜索的结果类别")
+
+
+class ForumTrackingList(BaseModel):
+    items: list[ForumTrackingItem]
+    total: int
+
+
+class ForumTrackingAddRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    numbers: list[str] = Field(min_length=1, max_length=200)
+    search_now: bool = Field(default=True, description="立刻排一个搜索任务 (总开关开着且没有别的论坛任务在排队时)")
+
+
+class ForumTrackingAddResponse(BaseModel):
+    added: int
+    task_id: int | None = Field(default=None, description="排了搜索任务时的任务 id; 没排 (总开关关着或已有任务) 为空")
+
+
+class ForumLinkPost(BaseModel):
+    resource_id: str
+    title: str | None = None
+
+
+class ForumLinkItem(BaseModel):
+    id: int
+    source: ForumSource
+    value: str = Field(description="链接; baidu_qr 时是图片路径 (用 image 接口取图)")
+    extract_code: str | None = None
+    unzip_password: str | None = None
+    resource_id: str
+    title: str | None = None
+    board_name: str | None = None
+    created_at: datetime | None = None
+    also_in: list[ForumLinkPost] = Field(
+        default_factory=list, description="同一个链接 (来源与内容都相同) 也出现在这些别的帖子里"
+    )
+
+
+class ForumLinkGroup(BaseModel):
+    number: str
+    links: list[ForumLinkItem]
+
+
+class ForumLinksResponse(BaseModel):
+    items: list[ForumLinkGroup]
+    total: int = Field(description="符合条件的番号总数")
+    priority: list[ForumSource] = Field(description="当前的来源优先级 (设置里的顺序)")

@@ -202,6 +202,8 @@ function resultBranch(result: TaskResult, failed: boolean, taskId: number | unde
       return <PerformerFlagRecomputeCounts result={result} />;
     case "javlibrary_sync":
       return <JavlibrarySyncCounts result={result} />;
+    case "forum_search":
+      return <ForumSearchCounts result={result} />;
     case "tag_translation_repair":
       return <TagTranslationRepairCounts result={result} />;
     case "tag_translate_leftover":
@@ -1028,6 +1030,67 @@ function JavlibrarySyncCounts({
       {failures && (
         <Text size="xs" c="red">
           {t("result.javlibrarySync.failures", { value: failures })}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "forum_search" }> }) {
+  const { t } = useTranslation("tasks");
+  if (result.skipped) {
+    // 跳过不是故障: 登录窗口占着浏览器用黄色 (下次会重试), 其余 (总开关 / 额度为 0) 用灰色
+    const tone = result.stopped === "browser_busy" ? "warning" : "neutral";
+    return (
+      <Text size="sm" c={toneColor(tone)}>
+        {t("result.forumSearch.skipped", { value: result.skipped })}
+      </Text>
+    );
+  }
+  const failures = Object.entries(result.failures ?? {})
+    .map(([category, count]) => `${category} ${count}`)
+    .join(", ");
+  return (
+    <Stack gap={4}>
+      {result.stopped && (
+        <Text size="sm" c={toneColor(result.stopped === "disabled" ? "neutral" : "danger")}>
+          {t(`result.forumSearch.stopped.${result.stopped}` as never, {
+            defaultValue: result.stopped,
+          })}
+        </Text>
+      )}
+      <Text size="xs" c="dimmed">
+        {t("result.forumSearch.counts", {
+          total: result.numbers_total ?? 0,
+          searched: result.searched ?? 0,
+          candidates: result.candidates ?? 0,
+          downloaded: result.downloaded ?? 0,
+          links: result.links ?? 0,
+        })}
+      </Text>
+      {(result.skipped_quota ?? 0) > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.forumSearch.skippedQuota", { count: result.skipped_quota })}
+        </Text>
+      )}
+      {(result.found_numbers ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.forumSearch.found", { numbers: (result.found_numbers ?? []).join(", ") })}
+        </Text>
+      )}
+      {(result.boards ?? []).map((board) => (
+        <Text key={board.board_id} size="xs" c="dimmed">
+          {t("result.forumSearch.board", {
+            name: board.name || board.board_id,
+            used: board.used,
+            limit: board.daily_limit,
+            remaining: board.remaining,
+          })}
+        </Text>
+      ))}
+      {failures && (
+        <Text size="xs" c="red">
+          {t("result.forumSearch.failures", { value: failures })}
         </Text>
       )}
     </Stack>
