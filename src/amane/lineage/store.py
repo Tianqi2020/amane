@@ -292,7 +292,29 @@ class LineageStore:
         source: str,
     ) -> list[int]:
         """存量补记一批 ``(番号, variant, 字段, 译文记录, 备注)``, 一个事务提交 (一页一次, 不逐条提交); 译文记录挂在这部片当前判定下
-        (没有判定记 0); 这个字段已有当前记录时不动. 返回每项写入的行数 (幂等: 已记录的为 0), 任一项出错整批回滚."""
+        (没有判定记 0); 这个字段已有当前记录时不动. 返回每项写入的行数 (幂等: 已记录的为 0).
+        整批失败 (某一行写不进去) 时回滚, 退回逐项各自提交: 坏的那项记 error 并按 0 行跳过, 其余照写."""
+        try:
+            return await self._write_translation_items(items, source=source)
+        except Exception:
+            if len(items) <= 1:
+                logger.exception("translation backfill item failed", items=len(items))
+                return [0] * len(items)
+        written: list[int] = []
+        for item in items:
+            try:
+                written.extend(await self._write_translation_items([item], source=source))
+            except Exception:
+                logger.exception("translation backfill item failed", number=item[0], field=item[2])
+                written.append(0)
+        return written
+
+    async def _write_translation_items(
+        self,
+        items: Sequence[tuple[str, str, str, Sequence[Mapping[str, Any]], str | None]],
+        *,
+        source: str,
+    ) -> list[int]:
         conn = await self.connection()
         written: list[int] = []
         async with self._lock:

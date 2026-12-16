@@ -92,11 +92,15 @@ class TranslationCache:
             async with self._lock:
                 if self._conn is None:
                     conn = await aiosqlite.connect(self._db_path)
-                    await conn.execute("PRAGMA journal_mode=WAL")
-                    await self._migrate(conn)
-                    # 含 U+FFFD 的译文是被截断的字节, 打开时清掉, 不等读到.
-                    await conn.execute(_PURGE_GARBLED)
-                    await conn.commit()
+                    try:
+                        await conn.execute("PRAGMA journal_mode=WAL")
+                        await self._migrate(conn)
+                        # 含 U+FFFD 的译文是被截断的字节, 打开时清掉, 不等读到.
+                        await conn.execute(_PURGE_GARBLED)
+                        await conn.commit()
+                    except BaseException:
+                        await conn.close()  # 迁移失败不留着开着的连接 (下次再开会重试)
+                        raise
                     self._conn = conn
         return self._conn
 

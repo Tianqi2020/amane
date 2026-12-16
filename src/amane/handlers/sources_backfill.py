@@ -54,6 +54,7 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..parsing.generated_tags import NfoTagRules
     from ..sources.store import SourcesStore
+    from .hot_source import HotSource
 
 logger = structlog.get_logger()
 
@@ -78,10 +79,13 @@ def _content_id(payload: object) -> str | None:
     return str(value).lower() if value else None
 
 
-def _same_edition(stored: object, observed: object) -> bool:
-    """库里 raw 快照与这次查到的是不是同一版: 两边都有内容 id 且不同才算「另一版」; 任何一边缺内容 id 无从比较, 按同一版算."""
+def _same_edition(stored: object, observed: object, *, variant: str = "") -> bool:
+    """库里 raw 快照与这次查到的是不是同一版: 两边都有内容 id 且不同才算「另一版」; 任何一边缺内容 id 无从比较, 普通片按同一版算,
+    但带 ``variant`` 的片 (特典 / 另一版) 比不了就不能认定是同一版 (番号查询默认落在基础版上)."""
     before, now = _content_id(stored), _content_id(observed)
-    return before is None or now is None or before == now
+    if before is None or now is None:
+        return not variant
+    return before == now
 
 
 class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfillResult]):
@@ -92,8 +96,12 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
         data_dir: Path | None,
         nfo_tag_rules: Sequence[NfoTagRules] = (),
         factory: CrawlerFactory | None = None,
+        hot_source: HotSource | None = None,
     ) -> None:
         super().__init__(payload_t=SourcesBackfillPayload, result_t=SourcesBackfillResult)
+        self._hot_source = hot_source
+        self._result: SourcesBackfillResult | None = None
+        """本次 (或最近一次) 运行的结果; 取消 / 崩溃 / 关停时 ``failure_result`` 据此交回, 续跑游标不丢. 任务并发上限 1, 不会串."""
         self._repo = repo
         self._data_dir = data_dir
         self._nfo_tag_rules = nfo_tag_rules
@@ -106,14 +114,15 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
         解析结果与 raw 的 ``local_nfo`` 一致落 seen 行, 不一致追加新快照; 库根不可达的库整库跳过并计数."""
         reachable: dict[int, bool] = {}
         interval = 1.0 / payload.max_per_second
-        after = payload.after_id
+        after = payload.nfo_after_id or payload.after_id
+        result.nfo_last_id = after
         while True:
             page = await self._repo.list_backfill_metadata(after, _PAGE, payload.metadata_ids)
             if not page:
                 return
             after = page[-1].id
             for row in page:
-                result.optional_last_id = max(result.optional_last_id, row.id)
+                result.nfo_last_id = row.id
                 stored = row.raw.get(NFO_SOURCE)
                 for media in await self._repo.get_media_by_metadata_id(row.id):
                     root_ok = reachable.get(media.library_id)
@@ -204,8 +213,9 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
         if SiteName.R18DEV.value not in crawlers:
             return
         priority = compile_priority([SiteName.R18DEV], {}, {})
-        video_info = VideoInfoConfig()
-        after = payload.after_id
+        video_info = self._hot_source.hot().video_info if self._hot_source is not None else VideoInfoConfig()
+        after = payload.r18dev_after_id or payload.after_id
+        result.r18dev_last_id = after
         while True:
             page = await self._repo.list_backfill_metadata(after, _PAGE, payload.metadata_ids)
             if not page:
@@ -213,7 +223,8 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             after = page[-1].id
             context = await self._repo.recheck_context([row.id for row in page])
             for row in page:
-                result.optional_last_id = max(result.optional_last_id, row.id)
+                result.r18dev_last_id = row.id
+                variant = context[row.id][0] if row.id in context else ""
                 langs = {
                     _R18_KEY_LANGUAGES[k]
                     for k in row.raw
@@ -257,7 +268,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         source="r18dev_recheck",
                     )
                     continue
-                matching = [o for o in observations if _same_edition(row.raw.get(o.key), o.payload)]
+                matching = [o for o in observations if _same_edition(row.raw.get(o.key), o.payload, variant=variant)]
                 if len(matching) < len(observations):
                     # 查到的是同号的另一版 (特典 / 重发 / 另一个条目): 不能当成这部片的当前快照写进去
                     result.r18dev_edition_mismatch += 1
@@ -379,11 +390,16 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
         async with conn.execute(f"SELECT time_basis, COUNT(*) FROM {RESOURCE_FETCHES} GROUP BY time_basis") as cur:
             result.resource_totals_by_basis = {str(basis): int(count) for basis, count in await cur.fetchall()}
 
+    def failure_result(self, payload: SourcesBackfillPayload) -> SourcesBackfillResult | None:
+        """取消 / 崩溃 / 关停时交回已攒下的结果 (含两个续跑游标 ``nfo_last_id`` / ``r18dev_last_id``); 已写进来源库的行本来就不会丢."""
+        return self._result
+
     async def handle(self, payload: SourcesBackfillPayload) -> TaskResult[SourcesBackfillResult]:
         store = sources_runtime.get_store()
         if store is None:
             return TaskResult(False, error="来源库未启用")
         result = SourcesBackfillResult()
+        self._result = result
         totals = BackfillCounts()
 
         if self._data_dir is not None:
