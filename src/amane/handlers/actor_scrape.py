@@ -647,6 +647,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     outcomes=current().site_outcomes(),
                 ),
             )
+        # 各站已查、来源没有资料: 没有失败 / 退回旧快照的站, 有站点身份核对通过, 头像、生日、简介仍空 -> 记时间 (离线重算同条件, 不联网)
+        exhausted = (
+            not failed_sites
+            and not stale_fallback
+            and any(status is SiteStatus.ACCEPTED for status in resolution.status.values())
+            and not saved.image_urls
+            and not saved.birthday
+            and not (saved.overview or "").strip()
+        )
+        await self._repo.set_actor_data_exhausted(payload.actor_id, exhausted)
         await self._save_field_reviews(
             payload.actor_id, actor, resolution, {site: meta.fetched_at for site, meta in by_site.items() if meta}
         )
@@ -924,6 +934,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         ``fetched_at``, 都没有按过期. 带失败 / 身份标记的快照由 ``retry_decision`` 另行处理, 这里只管没标记的 (``reuse``)."""
         if max_age_days <= 0 or not actor.raw:
             return set()
+        exhausted = actor.data_exhausted_at
+        if exhausted is not None:
+            if exhausted.tzinfo is None:
+                exhausted = exhausted.replace(tzinfo=UTC)
+            if datetime.now(UTC) - exhausted < timedelta(days=max_age_days):
+                return set()  # 各站已查、来源没有资料: 期内不为缺资料重抓, 满期照常重查
         store = sources_runtime.get_store()
         recorded = (
             await store.current_snapshot_times(subject_kind="actor", subject_key=str(actor.id))

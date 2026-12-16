@@ -1,0 +1,76 @@
+"""「各站已查、来源没有资料」(Actor.data_exhausted_at): 站点身份核对通过但头像、生日、简介都空时记时间; 期内不重抓, 有资料后清掉."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.crawlers.actor import ActorMetadata
+from amane.enums import ActorGender, SiteName
+from amane.handlers.models import ActorScrapePayload
+from tests.handlers.test_actor_identity_recheck import _actor, _Crawler, _Factory, _hot, _run
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+def _bare_page() -> ActorMetadata:
+    return ActorMetadata(
+        name="甲乙", film_numbers=["EX-1"], films_complete=True
+    )  # 只有名字和作品, 没有头像 / 生日 / 简介
+
+
+async def test_bare_accepted_page_marks_the_actor_as_data_exhausted(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲乙", "EX-1", gender=ActorGender.FEMALE)
+    factory = _Factory({"minnano": _Crawler(_bare_page())})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id))
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.data_exhausted_at is not None
+
+
+async def test_actor_with_a_birthday_is_not_marked_and_the_mark_is_cleared(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲乙", "EX-2", gender=ActorGender.FEMALE)
+    factory = _Factory({"minnano": _Crawler(_bare_page().model_copy(update={"film_numbers": ["EX-2"]}))})
+    hot = _hot(SiteName.MINNANO, max_age=0)
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    assert (await repo.get_actor(actor_id)).data_exhausted_at is not None  # type: ignore[union-attr]
+    page = _bare_page().model_copy(update={"film_numbers": ["EX-2"], "birthday": "1990-01-01"})
+    factory = _Factory({"minnano": _Crawler(page)})
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    assert (await repo.get_actor(actor_id)).data_exhausted_at is None  # type: ignore[union-attr]
+
+
+async def test_exhausted_within_the_window_is_not_refetched_and_after_it_is(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲乙", "EX-3", gender=ActorGender.FEMALE)
+    crawler = _Crawler(_bare_page().model_copy(update={"film_numbers": ["EX-3"]}))
+    factory = _Factory({"minnano": crawler})
+    hot = _hot(SiteName.MINNANO)
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    first = crawler.calls
+    # 快照没有取得时间时按过期算, 但「已查、没有资料」期内不重抓
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    assert crawler.calls == first
+    async with repo._write_session() as session:  # 满 30 天: 照常重查
+        row = await session.get(type(await repo.get_actor(actor_id)), actor_id)
+        row.data_exhausted_at = datetime.now(UTC) - timedelta(days=31)
+        session.add(row)
+        await session.commit()
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    assert crawler.calls > first
+
+
+async def test_offline_recompute_applies_the_same_rule_without_requests(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲乙", "EX-4", gender=ActorGender.FEMALE)
+    crawler = _Crawler(_bare_page().model_copy(update={"film_numbers": ["EX-4"]}))
+    factory = _Factory({"minnano": crawler})
+    hot = _hot(SiteName.MINNANO)
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    await repo.set_actor_data_exhausted(actor_id, False)  # 存量: 还没有这个状态
+    before = crawler.calls
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert crawler.calls == before
+    assert (await repo.get_actor(actor_id)).data_exhausted_at is not None  # type: ignore[union-attr]

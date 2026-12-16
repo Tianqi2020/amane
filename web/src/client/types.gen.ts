@@ -790,6 +790,10 @@ export type ActorResponse = {
     is_favorite?: boolean | null;
     performer_flag?: PerformerFlagInfo | null;
     /**
+     * Data Exhausted At
+     */
+    data_exhausted_at?: string | null;
+    /**
      * Updated At
      */
     updated_at?: string | null;
@@ -1049,6 +1053,10 @@ export type ActorUpdateRequest = {
      * Last Scraped At
      */
     last_scraped_at?: string | null;
+    /**
+     * Data Exhausted At
+     */
+    data_exhausted_at?: string | null;
     /**
      * Aliases
      *

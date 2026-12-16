@@ -577,6 +577,7 @@ function ActorHero({
             style={{
               borderRadius: "var(--mantine-radius-md)",
               display: "flex",
+              flexDirection: "column",
               alignItems: "center",
               justifyContent: "center",
             }}
@@ -584,6 +585,11 @@ function ActorHero({
             <Text c="dimmed" size="sm">
               {t("actors.noPhoto")}
             </Text>
+            {actor.data_exhausted_at && (
+              <Text c="dimmed" size="xs" ta="center" mt={4}>
+                {t("actors.dataExhausted")}
+              </Text>
+            )}
           </Box>
         )}
         {primaryImage && (
