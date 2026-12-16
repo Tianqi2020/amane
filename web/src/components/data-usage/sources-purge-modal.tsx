@@ -13,7 +13,7 @@ import {
 } from "@mantine/core";
 import { IconAlertCircle } from "@tabler/icons-react";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getDataUsageQueryKey,
@@ -24,8 +24,10 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { PurgePackage, PurgeReport, RestoreReport } from "@/client/types.gen";
 import { SettingsLink } from "@/components/common/settings-link";
+import { SortableTh } from "@/components/common/sortable-th";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
+import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 import { formatFileSize } from "@/lib/utils";
 import { toneColor } from "@/lib/ui-colors";
 
@@ -35,6 +37,8 @@ const STATUS_COLOR: Record<PurgePackage["status"], string> = {
   expired: toneColor("neutral"),
   missing: toneColor("danger"),
 };
+
+type PackageSortKey = "time" | "content" | "status";
 
 interface SourcesPurgeModalProps {
   opened: boolean;
@@ -54,6 +58,17 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
   const [error, setError] = useState<string | null>(null);
 
   const packages = useQuery({ ...listSourcePurgesOptions(), enabled: opened });
+  // 清除记录一次取全 (弹窗里的小表): 前端排序; 「内容」按清掉的字节数排, 「状态」按显示的文字排
+  const sort = useLocalSort<PackageSortKey>();
+  const accessors = useMemo<SortAccessors<PurgePackage, PackageSortKey>>(
+    () => ({
+      time: (entry) => entry.created_at,
+      content: (entry) => entry.bytes,
+      status: (entry) => t(`sourcesPurge.status.${entry.status}`),
+    }),
+    [t],
+  );
+  const purgeRows = useSortedRows(packages.data?.purges ?? [], accessors, sort.sortBy, sort.order);
 
   const previewMutation = useAppMutation({
     mutationOptions: purgeSourcesMutation(),
@@ -386,13 +401,17 @@ export function SourcesPurgeModal({ opened, onClose }: SourcesPurgeModalProps) {
               <Table verticalSpacing="xs">
                 <Table.Thead>
                   <Table.Tr>
-                    <Table.Th>{t("sourcesPurge.columns.time")}</Table.Th>
-                    <Table.Th>{t("sourcesPurge.columns.content")}</Table.Th>
-                    <Table.Th>{t("sourcesPurge.columns.status")}</Table.Th>
+                    <SortableTh field="time" label={t("sourcesPurge.columns.time")} {...sort} />
+                    <SortableTh
+                      field="content"
+                      label={t("sourcesPurge.columns.content")}
+                      {...sort}
+                    />
+                    <SortableTh field="status" label={t("sourcesPurge.columns.status")} {...sort} />
                     <Table.Th />
                   </Table.Tr>
                 </Table.Thead>
-                <Table.Tbody>{(packages.data?.purges ?? []).map(packageRow)}</Table.Tbody>
+                <Table.Tbody>{purgeRows.map(packageRow)}</Table.Tbody>
               </Table>
             </Table.ScrollContainer>
           </>
