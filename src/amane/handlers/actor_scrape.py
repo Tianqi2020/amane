@@ -241,25 +241,27 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         sites, gated = filter_sites_for_gender(configured, gender)
         deferred = gated if gender is ActorGender.UNKNOWN else []
 
-        # (fork) javdb 按需: 先留着不请求, 其它站出结果后看需不需要 (``actor_javdb_gate``); 旧快照照常参与
-        javdb_held = holds_javdb(
-            cfg.javdb_mode, ask=payload.ask_javdb, no_defer=payload.no_defer, sites=[*sites, *deferred]
-        )
-        # (fork, Q232) 补抓任务 (``only_sites``) 只请求被推迟的站: 其余站只读库里的快照, 没有可用快照也不请求、不记失败 (同影片的 cache_only)
+        # (fork, Q232) 点名站的任务 (``only_sites``: 补抓被推迟的站 / 站点失败重试) 只请求点名的站: 其余站只读库里的快照, 没有可用快照也不请求、不记失败
+        # (同影片的 cache_only). (B3) 单看 ``only_sites`` 就收窄, 不再要求同时带 ``no_defer``; 被点名的站不受 javdb / 只填空按需开关约束.
         snapshot_only: list[SiteName] = []
-        if payload.no_defer and payload.only_sites:
+        if payload.only_sites:
             requested = set(payload.only_sites)
             snapshot_only = [s for s in [*sites, *deferred] if str(s) not in requested]
             sites = [s for s in sites if str(s) in requested]
             deferred = [s for s in deferred if str(s) in requested]
+        named_sites = bool(payload.only_sites)
 
+        # (fork) javdb 按需: 先留着不请求 (``actor_javdb_gate``); 旧快照照常参与
+        javdb_held = holds_javdb(
+            cfg.javdb_mode, ask=payload.ask_javdb, no_defer=payload.no_defer or named_sites, sites=[*sites, *deferred]
+        )
         if javdb_held:
             sites = [s for s in sites if s is not SiteName.JAVDB]
             deferred = [s for s in deferred if s is not SiteName.JAVDB]
 
         # (fork) 只填空来源按需 (avwiki_perfect 与 sougouwiki 同主机串行限速): 先留着, 其它站出结果后档案有空 / 取值矛盾才问 (``actor_fill_gate``)
         fill_held = held_fill_sites(
-            cfg.fill_only_mode, ask=payload.ask_javdb, no_defer=payload.no_defer, sites=[*sites, *deferred]
+            cfg.fill_only_mode, ask=payload.ask_javdb, no_defer=payload.no_defer or named_sites, sites=[*sites, *deferred]
         )
         if fill_held and not [s for s in sites if s not in fill_held]:
             fill_held = []  # 站点里只剩只填空来源: 不留着, 否则没有可查的站
