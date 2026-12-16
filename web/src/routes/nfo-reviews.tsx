@@ -315,20 +315,6 @@ function NfoReviewsPage() {
   return (
     <Stack gap="md">
       <PageHeader title={t("title")} />
-      {film != null && tab !== "unresolved" && (
-        <Group gap="xs">
-          <Badge variant="light" color={toneColor("progress")}>
-            {t("filmFilter", { id: film })}
-          </Badge>
-          <Button
-            size="compact-xs"
-            variant="subtle"
-            onClick={() => void navigate({ search: { tab } })}
-          >
-            {t("filmFilterClear")}
-          </Button>
-        </Group>
-      )}
       <Tabs
         value={tab}
         onChange={(v) => {
@@ -388,6 +374,20 @@ function NfoReviewsPage() {
             {t("tabs.placeholders")}
           </Tabs.Tab>
         </ScrollTabsList>
+        {film != null && tab !== "unresolved" && (
+          <Group gap="xs" pt="md">
+            <Badge variant="light" color={toneColor("progress")}>
+              {t("filmFilter", { id: film })}
+            </Badge>
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              onClick={() => void navigate({ search: { tab } })}
+            >
+              {t("filmFilterClear")}
+            </Button>
+          </Group>
+        )}
         <Tabs.Panel value="nfo" pt="md">
           <NfoConflicts film={film} />
         </Tabs.Panel>
