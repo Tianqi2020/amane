@@ -779,7 +779,10 @@ def _names_for(crawler: object, names: Sequence[str], romaji: Sequence[str]) -> 
     if getattr(crawler, "needs_romaji_name", False) is not True or not romaji:
         return names
     have = {n.casefold() for n in names}
-    return [*names, *(r for r in romaji if r.casefold() not in have)]
+    # (fork) r18dev 的罗马字多是日本式「姓 名」, javdatabase 的演员页地址是「名-姓」: 两个词的反过来给, 爬虫第一次直取就能命中
+    # (开发版 49 个演员任务的日志里 42 个原序直取是 404、反序才命中, 每次 404 占主机门 5 秒); 少数本来就是「名 姓」的, 爬虫回退试原序, 与旧做法同样两次请求
+    flipped = [" ".join(reversed(r.split())) if len(r.split()) == 2 else r for r in romaji]
+    return [*names, *(r for r in flipped if r.casefold() not in have)]
 
 
 def _ascii_fold(text: str) -> str:  # (fork)
