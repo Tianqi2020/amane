@@ -25,6 +25,9 @@ import {
 import type { SeriesCatalogItem, SeriesCatalogSeries } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { PageHeader } from "@/components/common/page-header";
+import { SortableTh } from "@/components/common/sortable-th";
+import { useSortedRows, type SortAccessors } from "@/lib/table-sort";
+import { useUrlSort } from "@/lib/url-state";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { SeriesAlertsTab } from "@/components/series/series-alerts-tab";
 import { SeriesCounts } from "@/components/series/series-counts";
@@ -37,6 +40,9 @@ const seriesGapsSearchSchema = z.object({
   tab: z.enum(["overview", "subscriptions", "new"]).optional(),
   /** (fork) 「订阅」标签页的页码 (第 1 页不写进地址). */
   page: z.coerce.number().int().min(1).optional().catch(undefined),
+  /** (fork) 表头排序 (字段与方向); 默认顺序不写进地址. */
+  sort: z.string().optional().catch(undefined),
+  order: z.enum(["asc", "desc"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/series-gaps")({
@@ -64,6 +70,14 @@ function SeriesLink({
     </Link>
   );
 }
+
+const OVERVIEW_SORT_FIELDS = ["series", "error", "refreshed"] as const;
+type OverviewSortField = (typeof OVERVIEW_SORT_FIELDS)[number];
+const OVERVIEW_ACCESSORS: SortAccessors<SeriesCatalogItem, OverviewSortField> = {
+  series: (item) => item.series[0]?.name ?? item.name,
+  error: (item) => item.error,
+  refreshed: (item) => item.refreshed_at,
+};
 
 function SeriesGapsPage() {
   const { t } = useTranslation("seriesGaps");
@@ -103,7 +117,9 @@ function OverviewTab() {
   const { t } = useTranslation(["seriesGaps", "common"]);
   const queryClient = useQueryClient();
   const { data, isLoading } = useQuery(listSeriesCatalogsOptions());
-  const items = data?.items ?? [];
+  const { sortBy, order, onSort } = useUrlSort(OVERVIEW_SORT_FIELDS);
+  const rawItems = data?.items ?? [];
+  const items = useSortedRows(rawItems, OVERVIEW_ACCESSORS, sortBy, order);
   const unresolved = data?.unresolved ?? [];
 
   const onError = (err: unknown) =>
@@ -162,9 +178,27 @@ function OverviewTab() {
           <Table highlightOnHover verticalSpacing="xs">
             <Table.Thead>
               <Table.Tr>
-                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colSeries")}</Table.Th>
-                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colError")}</Table.Th>
-                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colRefreshed")}</Table.Th>
+                <SortableTh
+                  field="series"
+                  label={t("colSeries")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="error"
+                  label={t("colError")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="refreshed"
+                  label={t("colRefreshed")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
                 <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colActions")}</Table.Th>
               </Table.Tr>
             </Table.Thead>

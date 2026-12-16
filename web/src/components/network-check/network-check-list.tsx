@@ -3,6 +3,7 @@ import { IconRefresh } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import type { ConnectivityItemResponse, ConnectivityStatus } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { SortableTh } from "@/components/common/sortable-th";
 import {
   KIND_LABEL_KEY,
   SKIP_LABEL_KEY,
@@ -12,6 +13,7 @@ import {
 } from "@/components/network-check/network-check-meta";
 import classes from "@/components/network-check/network-check.module.css";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
+import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 
 /** 固定表格布局下单元格裁剪的可见范围, 长名称与 url 否则会撑破列宽. */
 const CELL_CLIP = { overflow: "hidden" } as const;
@@ -26,6 +28,15 @@ const STAGGER_MAX_STEPS = 10;
 function staggerDelay(index: number): string {
   return `${Math.min(index, STAGGER_MAX_STEPS) * STAGGER_STEP_MS}ms`;
 }
+
+const SORT_FIELDS = ["source", "status", "reason", "elapsed"] as const;
+type SortField = (typeof SORT_FIELDS)[number];
+const SORT_ACCESSORS: SortAccessors<ConnectivityItemResponse, SortField> = {
+  source: (item) => item.name,
+  status: (item) => item.status,
+  reason: (item) => item.reason ?? item.skip_reason,
+  elapsed: (item) => item.elapsed_ms,
+};
 
 export interface NetworkCheckListProps {
   /** 已按「不可访问优先」排序并应用筛选的结果. */
@@ -42,12 +53,15 @@ export interface NetworkCheckListProps {
  * 隐藏掉的正是耗时与原因). 两套 DOM 不同时存在, 判定只此一处, 与 `hiddenFrom="md"` 同断点.
  */
 export function NetworkCheckList({
-  items,
+  items: unsortedItems,
   busy,
   retryingSourceId,
   onRetry,
 }: NetworkCheckListProps) {
   const { t } = useTranslation("networkCheck");
+  // 点表头排序; 取消后回到父组件给的「不可访问优先」顺序. 窄屏的卡片没有表头, 也就没有排序.
+  const { sortBy, order, onSort } = useLocalSort<SortField>();
+  const items = useSortedRows(unsortedItems, SORT_ACCESSORS, sortBy, order);
   const narrow = useNarrowViewport("md");
 
   if (narrow) {
@@ -92,12 +106,38 @@ export function NetworkCheckList({
       <Table verticalSpacing="sm" horizontalSpacing="md" layout="fixed" w="100%">
         <Table.Thead>
           <Table.Tr>
-            <Table.Th w="34%">{t("columns.source")}</Table.Th>
-            <Table.Th w={110}>{t("columns.status")}</Table.Th>
-            <Table.Th>{t("columns.reason")}</Table.Th>
-            <Table.Th w={90} ta="right">
-              {t("columns.elapsed")}
-            </Table.Th>
+            <SortableTh
+              field="source"
+              label={t("columns.source")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+              w={"34%"}
+            />
+            <SortableTh
+              field="status"
+              label={t("columns.status")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+              w={110}
+            />
+            <SortableTh
+              field="reason"
+              label={t("columns.reason")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="elapsed"
+              ta="right"
+              label={t("columns.elapsed")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+              w={90}
+            />
             <Table.Th w={80} ta="right">
               {t("columns.actions")}
             </Table.Th>

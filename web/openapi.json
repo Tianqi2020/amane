@@ -3418,6 +3418,38 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/NfoReviewSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -3799,6 +3831,38 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SeriesFolderReviewSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -4099,6 +4163,38 @@
               "default": false,
               "title": "With Sources"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FacetDedupSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -4381,6 +4477,38 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/CostarSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -4581,6 +4709,38 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/IdentityReviewSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -5614,6 +5774,38 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/UnmaskSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -17032,6 +17224,17 @@
         ],
         "title": "CostarListResponse"
       },
+      "CostarSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "name",
+          "sources",
+          "reason",
+          "updated_at"
+        ],
+        "title": "CostarSortField"
+      },
       "CostarStatus": {
         "type": "string",
         "enum": [
@@ -19124,6 +19327,16 @@
           "total"
         ],
         "title": "FacetDedupReviewListResponse"
+      },
+      "FacetDedupSortField": {
+        "type": "string",
+        "enum": [
+          "kind",
+          "names",
+          "verdict",
+          "created_at"
+        ],
+        "title": "FacetDedupSortField"
       },
       "FacetDedupSource": {
         "type": "string",
@@ -24995,6 +25208,18 @@
           "total"
         ],
         "title": "IdentityReviewListResponse"
+      },
+      "IdentityReviewSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "path",
+          "differences",
+          "verdict",
+          "confidence",
+          "updated_at"
+        ],
+        "title": "IdentityReviewSortField"
       },
       "IdentityReviewStatus": {
         "type": "string",
@@ -32458,6 +32683,17 @@
         ],
         "title": "NfoReviewResolveResponse"
       },
+      "NfoReviewSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "field",
+          "verdict",
+          "confidence",
+          "updated_at"
+        ],
+        "title": "NfoReviewSortField"
+      },
       "NfoReviewStatus": {
         "type": "string",
         "enum": [
@@ -39737,6 +39973,17 @@
         ],
         "title": "SeriesFolderReviewListResponse"
       },
+      "SeriesFolderReviewSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "folder",
+          "series",
+          "status",
+          "updated_at"
+        ],
+        "title": "SeriesFolderReviewSortField"
+      },
       "SeriesFolderReviewStatus": {
         "type": "string",
         "enum": [
@@ -45485,6 +45732,15 @@
           "item"
         ],
         "title": "UnmaskResolveResponse"
+      },
+      "UnmaskSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "field",
+          "pending"
+        ],
+        "title": "UnmaskSortField"
       },
       "UnmaskSpan": {
         "properties": {

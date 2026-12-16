@@ -8,8 +8,9 @@ from ...aggregate.actor_merge import costar_pieces
 from ...crawlers.parsing import fold_number
 from ...utils.name_key import match_key
 from ...version import get_version
-from ..models import Actor, ActorAlias, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata
+from ..models import Actor, ActorAlias, ActorIdentityRecord, CostarRecord, CostarStatus, Metadata, SortOrder
 from ..repo_types import _utcnow
+from ..review_sort import CostarSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 APPROVED = "approved"
@@ -207,9 +208,16 @@ class CostarsRepoMixin(RepositoryMixinBase):
             )
 
     async def list_costar_rows(
-        self, *, status: CostarStatus | None, offset: int, limit: int, metadata_id: int | None = None
+        self,
+        *,
+        status: CostarStatus | None,
+        offset: int,
+        limit: int,
+        metadata_id: int | None = None,
+        sort: CostarSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[CostarRow], int]:
-        """跨片的共演处置记录 (待审列表用), 按影片番号与记录 id 排; 返回 (本页, 总数)."""
+        """跨片的共演处置记录 (待审列表用), 默认按影片番号与记录 id 排, ``sort`` 给定时按所选字段; 返回 (本页, 总数)."""
         base = select(CostarRecord, Metadata.number, Metadata.title).join(
             Metadata, col(Metadata.id) == col(CostarRecord.metadata_id)
         )
@@ -222,9 +230,19 @@ class CostarsRepoMixin(RepositoryMixinBase):
             count = count.where(col(CostarRecord.metadata_id) == metadata_id)
         async with self._session() as session:
             total = (await session.exec(count)).one()
-            rows = await session.exec(
-                base.order_by(col(Metadata.number), col(CostarRecord.id)).offset(offset).limit(limit)
+            clauses = order_clauses(
+                {
+                    CostarSortField.NUMBER: [col(Metadata.number)],
+                    CostarSortField.NAME: [col(CostarRecord.name)],
+                    CostarSortField.SOURCES: [func.json_array_length(col(CostarRecord.sources))],
+                    CostarSortField.REASON: [col(CostarRecord.reason)],
+                    CostarSortField.UPDATED_AT: [col(CostarRecord.updated_at)],
+                },
+                sort,
+                order,
+                [col(Metadata.number), col(CostarRecord.id)],
             )
+            rows = await session.exec(base.order_by(*clauses).offset(offset).limit(limit))
             return [CostarRow(r, number, title) for r, number, title in rows.all()], total
 
     async def get_costar_record(self, record_id: int) -> CostarRecord | None:

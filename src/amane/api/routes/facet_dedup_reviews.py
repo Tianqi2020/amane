@@ -7,7 +7,8 @@ from weakref import WeakKeyDictionary
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind
+from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, SortOrder
+from ...db.review_sort import FacetDedupSortField
 from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...handlers.tag_translation import follow_tag_translations
 from ...parsing import is_vr_tag
@@ -119,6 +120,8 @@ async def list_facet_dedup_reviews(
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     with_sources: Annotated[bool, Query()] = False,
+    sort: FacetDedupSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> FacetDedupReviewListResponse:
     """按创建时间倒序; ``status`` 可重复, 如待审、已自动合并.
 
@@ -128,7 +131,9 @@ async def list_facet_dedup_reviews(
     """
     if with_sources and limit > WITH_SOURCES_MAX_LIMIT:
         raise HTTPException(status_code=422, detail=f"带来源概要时每页最多 {WITH_SOURCES_MAX_LIMIT} 项")
-    rows, total = await repo.list_facet_dedup_reviews(statuses=status, kind=kind, offset=offset, limit=limit)
+    rows, total = await repo.list_facet_dedup_reviews(
+        statuses=status, kind=kind, offset=offset, limit=limit, sort=sort, order=order
+    )
     items = [
         _item(
             row,
