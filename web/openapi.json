@@ -11848,6 +11848,18 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "include_archived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "(fork) 同时列出已清除 (归档) 的请求",
+              "default": false,
+              "title": "Include Archived"
+            },
+            "description": "(fork) 同时列出已清除 (归档) 的请求"
           }
         ],
         "responses": {
@@ -11901,7 +11913,7 @@
           "task-groups"
         ],
         "summary": "Clear Task Groups",
-        "description": "按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).\n\n排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.\n组清空后删组行; 零散任务组与历史组同样按任务清.",
+        "description": "按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).\n\n排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.\n组清空后删组行; 零散任务组与历史组同样按任务清. 清完只剩有意保留的任务 (刮削类记录 / 翻译失败) 的组归档\n(任务与组行保留, 默认列表不再显示).",
         "operationId": "clear_task_groups",
         "requestBody": {
           "content": {
@@ -11913,6 +11925,61 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskGroupClearResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/task-groups/{group_id}/clear": {
+      "post": {
+        "tags": [
+          "task-groups"
+        ],
+        "summary": "Clear Task Group",
+        "description": "(fork) 清除单个已结束的请求: 规则与批量清除相同 (保留 / 归档 / 后裔保护); 仍有排队 / 运行中任务的请求返回 409.",
+        "operationId": "clear_task_group",
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Group Id"
+            }
+          },
+          {
+            "name": "include_failed",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "同时清掉失败的任务",
+              "default": true,
+              "title": "Include Failed"
+            },
+            "description": "同时清掉失败的任务"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -16938,6 +17005,20 @@
             "minimum": 0.0,
             "title": "Challenge Reprobe Minutes",
             "default": 10
+          },
+          "failure_pause_threshold": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Failure Pause Threshold",
+            "default": 5
+          },
+          "failure_pause_minutes": {
+            "type": "integer",
+            "maximum": 1440.0,
+            "minimum": 0.0,
+            "title": "Failure Pause Minutes",
+            "default": 30
           }
         },
         "additionalProperties": false,
@@ -26340,6 +26421,8 @@
               "browser": {
                 "backend": [],
                 "challenge_reprobe_minutes": 10,
+                "failure_pause_minutes": 30,
+                "failure_pause_threshold": 5,
                 "solver_concurrency": 2,
                 "solver_reuse_clearance": true,
                 "solver_reuse_proxy": "",
@@ -33543,7 +33626,7 @@
             },
             "type": "array",
             "title": "Gate Disabled Kinds",
-            "description": "落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 「演员身份未核实」只作提示 (站点结果没有被采用), 不论这里怎么选都不挡落盘. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理"
+            "description": "落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 「演员身份未核实」(站点结果没有被采用) 与「演员字段待审」(身高、三围、生日等取值冲突; 整理不写这些字段; 推送演员资料时本来就不看这些待审行) 只作提示, 不论这里怎么选都不挡落盘. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理"
           },
           "lockdata": {
             "type": "boolean",
@@ -45326,6 +45409,11 @@
             "type": "boolean",
             "title": "Removed",
             "default": false
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived",
+            "default": false
           }
         },
         "type": "object",
@@ -45367,6 +45455,11 @@
           "cleared": {
             "type": "integer",
             "title": "Cleared",
+            "default": 0
+          },
+          "archived": {
+            "type": "integer",
+            "title": "Archived",
             "default": 0
           },
           "skipped": {
@@ -45494,6 +45587,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived",
+            "default": false
           },
           "total": {
             "type": "integer",

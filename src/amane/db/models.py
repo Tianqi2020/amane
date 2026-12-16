@@ -463,6 +463,9 @@ class TaskGroup(SQLModel, table=True):
     """发起参数摘要 (只放排查用的标量, 不放完整载荷)."""
     status: TaskGroupStatus = Field(default=TaskGroupStatus.ACTIVE, index=True)
     created_at: datetime = Field(default_factory=_utcnow, index=True)
+    archived_at: datetime | None = Field(default=None)  # (fork)
+    """已清除 (归档) 的时间: 清除后组里只剩有意保留的任务 (刮削类记录 / 翻译失败) 时标记, 任务与组行都不删.
+    默认列表不显示已归档的组, 除非组里又有排队 / 运行中的任务, 或归档后新增了任务."""
 
 
 class Task(SQLModel, table=True):
@@ -1697,7 +1700,7 @@ class UnresolvedKind(StrEnum):
     NFO_FIELD = "nfo_field"
     """旧 NFO 导入的字段冲突待审 (``nfo_field_reviews``)."""
     ACTOR_FIELD = "actor_field"
-    """这部片的演员有字段取值待审 (``actor_field_reviews``, 冲突与疑似错人; 不含 ``actor_unverified``)."""
+    """这部片的演员有字段取值待审 (``actor_field_reviews``, 冲突与疑似错人; 不含 ``actor_unverified``); 只是提示, 不挡落盘 (整理不写演员字段, ``handlers/unresolved.py::NEVER_GATING_KINDS``)."""
     ACTOR_UNVERIFIED = "actor_unverified"
     """演员的站点结果因页面主名不是这个演员、没有作品证据而没有采用 (整条不用, 只在 ``raw`` 留快照), 身份未核实 (``actor_field_reviews`` 里 ``kind=unverified``); 只是提示, 不挡落盘 (``handlers/unresolved.py::NEVER_GATING_KINDS``)."""
     ACTOR_UNSCRAPED = "actor_unscraped"

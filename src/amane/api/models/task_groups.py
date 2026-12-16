@@ -39,6 +39,8 @@ class TaskGroupItem(BaseModel):
     params: dict = Field(default_factory=dict)
     status: TaskGroupStatus
     created_at: datetime
+    archived: bool = False  # (fork)
+    """已清除 (归档): 只有 ``include_archived`` 列表里才会出现 (或归档后又有新任务时)."""
     total: int
     counts: TaskGroupCounts
     percent: int
@@ -101,13 +103,17 @@ class TaskGroupClearGroup(BaseModel):
     """翻译失败 (影片仍是原文) 的刮削任务, 批量清除时留下 (补译成功后它不再算失败, 才可清)."""
     removed: bool = False
     """组空了, 组行也删了."""
+    archived: bool = False  # (fork)
+    """组里只剩有意保留的任务, 组已归档 (任务与组行保留, 默认列表不再显示)."""
 
 
 class TaskGroupClearResponse(BaseModel):
     cleared: int = 0
     """清空并删除的组数."""
+    archived: int = 0  # (fork)
+    """清除后只剩有意保留的任务而归档的组数 (默认列表不再显示)."""
     skipped: int = 0
-    """仍有任务留下的组数."""
+    """仍有任务留下的组数 (不含归档的)."""
     deleted_tasks: int = 0
     skipped_status: int = 0
     skipped_pending_descendants: int = 0

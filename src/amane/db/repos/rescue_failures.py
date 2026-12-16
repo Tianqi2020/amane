@@ -20,7 +20,7 @@ FAILED_STATUSES = frozenset({"failed", "timeout"})
 """``RescueSiteReport.status`` 里算「站点没答复」的取值."""
 ANSWERED_STATUSES = frozenset({"accepted", "unused", "discarded", "not_found"})
 """站点对这部片给了答复 (取到数据 / 没通过核对 / 查无此片): 解决该片该站的失败记录."""
-NO_REQUEST_REASONS = frozenset({"cooldown", "queue_timeout", "archive_budget", "archive_failed"})
+NO_REQUEST_REASONS = frozenset({"cooldown", "queue_timeout", "archive_budget", "archive_failed", "browser_paused"})
 """失败状态但其实没发请求 (存档站冷却 / 在共享门前排队超时) 或不算站点故障 (存档剧照兜底的预算用完 / 存档不可达, 见 ``handlers/archive_gap.py``): 记失败 (这部片这个站没取到), 不计入站点健康."""
 FILLED_SKIP_REASON = "nothing_to_fill"
 """``skipped`` 的这个原因 = 允许字段都已有值, 没必要请求: 此前的失败行不再有意义, 算已解决."""
@@ -115,6 +115,15 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                         if row.resolved_at is not None:
                             row.resolved_at, row.resolved_by = None, ""
                             row.first_failed_at, row.retries, row.last_retry_at = stamp, 0, None
+                        if (
+                            item.reason == "browser_paused"
+                            and row.retries > 0
+                            and row.last_retry_at is not None
+                            and row.last_retry_at >= row.last_failed_at
+                        ):
+                            # (fork, Q229) 自动补抓排出之后的这次失败是浏览器暂停造成的 (没发请求): 退回那次补抓次数.
+                            # 记完 ``last_failed_at`` 就晚于 ``last_retry_at``, 同一次补抓不会重复退.
+                            row.retries -= 1
                         row.status, row.reason, row.task_id, row.last_failed_at = (
                             item.status,
                             item.reason,
