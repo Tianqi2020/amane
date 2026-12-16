@@ -1448,6 +1448,10 @@
           "label": "Reuse Solver Clearance",
           "description": "After the solver passes a challenge, fetch later pages of the same site directly with its cookies and User-Agent; falls back to the solver on failure"
         },
+        "challenge_reprobe_minutes": {
+          "label": "Challenge Re-probe (minutes)",
+          "description": "While a challenged site is routed through the solver, let one request retry directly every this many minutes (skipped when reusable clearance exists); 0 disables"
+        },
         "solver_reuse_proxy": {
           "label": "Reuse Proxy",
           "description": "Proxy for direct clearance reuse; empty means no proxy (same egress IP as the solver)"

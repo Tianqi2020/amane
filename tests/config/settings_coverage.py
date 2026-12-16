@@ -84,6 +84,10 @@ _VIDEO_DURATION = "tests/handlers/test_video_duration.py"
 
 
 BEHAVIOR: dict[str, tuple[str, ...]] = {
+    "network.browser.challenge_reprobe_minutes": (
+        "tests/net/test_challenge_reprobe.py::test_probe_clears_memory_when_direct_works",
+        "tests/net/test_challenge_reprobe.py::test_reprobe_zero_disables",
+    ),
     # --- 抓取 ---
     "scraping.download_resources": (
         f"{_PIPELINE}::test_download_resources_gates_acquire",

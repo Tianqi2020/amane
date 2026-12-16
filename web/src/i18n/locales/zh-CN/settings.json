@@ -1448,6 +1448,10 @@
           "label": "复用过盾结果",
           "description": "solver 过盾后, 同一网站的后续请求用其 cookie 与 UA 直连取页; 失败时回退 solver"
         },
+        "challenge_reprobe_minutes": {
+          "label": "质询记忆重探间隔(分钟)",
+          "description": "被质询挡住的网站改走 solver 并记住后, 每隔这么多分钟放一个请求直连重试 (solver 有可复用的过盾记录时不重试); 0 关闭"
+        },
         "solver_reuse_proxy": {
           "label": "复用直连代理",
           "description": "直连复用所用代理; 留空不走代理(与 solver 同出口)"

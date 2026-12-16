@@ -191,3 +191,5 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `scraping.rescue_fault_threshold` | 3 | 连续失败几次判站点故障 |
 | `scraping.rescue_retry_max` | 2 | 每行自动补抓上限 |
 | `scraping.rescue_retry_batch` | 200 | 每次恢复最多补抓部数 |
+
+**质询记忆重探** (`network.browser.challenge_reprobe_minutes`, 默认 10, 0 关闭): `use_browser=auto` 的来源被 Cloudflare 质询挡住后记 12 小时改走 solver; 一时的质询 (限速 / 出口 / 指纹) 会让整段时间每个请求都白走 solver. 开着时记忆期间每隔这么多分钟放一个请求直连试探, 通了 (或 404 这类站点正常应答) 忘掉记忆, 又被拦照常转 solver 并续记; solver 手里有可复用的 clearance 时 (`BrowserPool.has_clearance`) 不探. Cloudflare 凭证复用本身是 `network.browser.solver_reuse_clearance` (默认开, 直连复用 solver 的 cf_clearance + UA, 被拦才回退); 出口须与 solver 一致, 实测 solver 与本机直连同一公网 IP, solver 的 `proxy` 参数 (trawl 1.3.1) 不生效, 所以复用必须直连 (`solver_reuse_proxy` 留空).
