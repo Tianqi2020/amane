@@ -69,6 +69,9 @@ MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.SCAN_INVALID}),
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.REFRESH}),
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.FILE_MARKS}),  # (fork) 就地改 NFO 与 poster / thumb
+    frozenset(
+        {TaskType.OUTPUTS_CHECK, TaskType.SOURCES_BACKFILL}
+    ),  # (fork) 回填的「读旧 NFO 文件」步骤读媒体库, 与成果核对互斥
 )
 """同一组里的任务类型不同时跑: 组内有一个在跑时, 其余类型本轮不认领 (留在队列里). 前者两者都会改名 / 并入分类实体与规则; 后者见注释."""
 

@@ -691,7 +691,25 @@ class DiscardMovieNfoResult(BaseModel):
 
 
 class SourcesBackfillPayload(BaseModel):
-    """把现有 ``metadata.raw`` 与第 0 期归档补进第一层来源库 (``sources.db``). 只经 `POST /sources/backfill` 提交; 可重跑, 重跑不多出行."""
+    """把现有 ``metadata.raw`` 与第 0 期归档补进第一层来源库 (``sources.db``). 只经 `POST /sources/backfill` 提交; 可重跑, 重跑不多出行.
+
+    不加 ``site_keys`` 的全量重跑会把 raw 里被处理过的值 (标题去番号前缀等) 当「更早的版本」插进取代链, 补存量时用 ``site_keys`` 限定站点.
+    """
+
+    site_keys: list[str] = Field(
+        default_factory=list,
+        description="只补这些站点键 (``local_nfo`` 或 ``r18dev:jp`` 这样的完整键, 或站名 ``r18dev``); 留空: 全部",
+    )
+    include_archive: bool = Field(default=True, description="是否补第 0 期归档 (jsonl)")
+    include_resources: bool = Field(default=True, description="是否补图片等资源的下载记录")
+    metadata_ids: list[int] = Field(default_factory=list, description="只补这些影片 (``metadata.id``); 留空: 全部")
+    read_nfo_files: bool = Field(
+        default=False, description="按库根可达性读磁盘上的旧 NFO (只读), 记一次真实观测; 默认关, 要用户决定"
+    )
+    max_per_second: int = Field(default=5, ge=1, le=200, description="读 NFO 文件的限速: 每秒最多这么多个")
+    r18dev_recheck: bool = Field(
+        default=False, description="对 r18dev 站点: 逐部重查本机镜像库并记一次真实观测 (只读镜像库, 默认关)"
+    )
 
 
 class SourcesBackfillResult(BaseModel):
@@ -717,6 +735,20 @@ class SourcesBackfillResult(BaseModel):
     """读到的 DONE 的 SCRAPE 任务记录数 (用来补抓取时间)."""
     totals_by_basis: dict[str, int] = Field(default_factory=dict)
     """回填结束时 ``snapshots`` 里各时间依据的总行数."""
+    nfo_files_read: int = 0
+    """``read_nfo_files`` 读到并解析成功的文件数."""
+    nfo_same: int = 0
+    """其中解析结果与 raw 里的 ``local_nfo`` 快照一致的 (落成 seen 行)."""
+    nfo_changed: int = 0
+    """其中与 raw 不一致的 (NAS 上的文件变过, 追加了新快照)."""
+    nfo_missing: int = 0
+    """库根可达但视频旁找不到 / 解析不了旧 NFO 的片数."""
+    unreachable_roots: int = 0
+    """库根不可达而跳过的库数."""
+    r18dev_rechecked: int = 0
+    """``r18dev_recheck`` 重查的影片数."""
+    r18dev_recheck_missing: int = 0
+    """镜像库里这次查不到的影片数 (只记尝试)."""
     resources_scanned: int = 0
     """读过的 ``resources`` 行数 (``derived:`` 与非 http(s) 网址除外)."""
     resource_rows_seen: int = 0

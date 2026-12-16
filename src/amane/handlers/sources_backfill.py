@@ -1,22 +1,29 @@
 """SOURCES_BACKFILL: 把现有 ``metadata.raw`` 的每份站点快照与第 0 期归档补进第一层来源库 (``sources.db``).
 
 只读主库与 jsonl, 只写 ``sources.db``; 可取消、可重跑 (幂等: 重跑不多出行). 抓取时间怎么补、取代关系怎么写见
-``sources/backfill.py`` 的模块说明. SCRAPE 记录是补抓取时间的依据: 补全成功做过 (有 DONE 的本任务) 之前, 批量「清除已完成」保留 SCRAPE / ACTOR_SCRAPE 记录; 做过之后它们照常可清,
-而 DONE 的本任务记录批量清除时一律留下, 作为「做过了」的依据.
+``sources/backfill.py`` 的模块说明. SCRAPE 记录是补抓取时间的依据: 批量「清除已完成」保留开始时间不早于最近一次 DONE 回填开始时间的 SCRAPE / ACTOR_SCRAPE 记录 (之后新产生的, 下一次回填要用), 更早的可清;
+而 DONE 的本任务记录批量清除时一律留下, 作为「做过了」的依据. 可选步骤: ``read_nfo_files`` (读磁盘旧 NFO) 与 ``r18dev_recheck`` (重查本机镜像库), 都默认关.
 回填前先对 ``sources.db`` 做一次在线备份 (新文件, 不动原库).
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection, Sequence
+from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
-from ..db.raw_archive import ARCHIVE_DIRNAME
+from ..aggregate.engine import aggregate, compile_priority
+from ..aggregate.models import FetchAttempt, SiteObservation
+from ..crawlers.models import SearchQuery
+from ..crawlers.sites.local_nfo import find_legacy_nfo, nfo_source_page, parse_nfo
+from ..db.raw_archive import ARCHIVE_DIRNAME, payload_sha256
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
+from ..enums import Language, MetadataField, SiteName
 from ..sources import runtime as sources_runtime
 from ..sources.backfill import (
     DOWNLOAD_TASK_TYPES,
@@ -42,6 +49,8 @@ from .models import SourcesBackfillPayload, SourcesBackfillResult
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
+    from ..config import NfoTagRules
+    from ..crawlers.factory import CrawlerFactory
     from ..db.repository import Repository
     from ..sources.store import SourcesStore
 
@@ -53,13 +62,157 @@ _PAGE = 200
 _TASK_PAGE = 500
 _BACKUP_KEEP = 5
 _ARCHIVE_BATCH = _PAGE * 5
+NFO_SOURCE = SiteName.LOCAL_NFO.value
+_R18_KEY_LANGUAGES = {"r18dev:jp": Language.JP, "r18dev:zh_cn": Language.ZH_CN}
+
+
+def site_selected(site_key: str, wanted: Collection[str]) -> bool:
+    """``wanted`` 为空表示全部; 否则站点键完全相同, 或站名 (冒号前的部分) 与某个条目相同."""
+    return not wanted or site_key in wanted or site_key.split(":", 1)[0] in wanted
 
 
 class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfillResult]):
-    def __init__(self, repo: Repository, *, data_dir: Path | None) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        *,
+        data_dir: Path | None,
+        nfo_tag_rules: Sequence[NfoTagRules] = (),
+        factory: CrawlerFactory | None = None,
+    ) -> None:
         super().__init__(payload_t=SourcesBackfillPayload, result_t=SourcesBackfillResult)
         self._repo = repo
         self._data_dir = data_dir
+        self._nfo_tag_rules = nfo_tag_rules
+        self._factory = factory
+
+    async def _read_nfo_files(
+        self, store: SourcesStore, payload: SourcesBackfillPayload, result: SourcesBackfillResult
+    ) -> None:
+        """可选步骤: 对有绑定文件的片读磁盘上的旧 NFO (只读), 记一次真实观测 (``backfill_file``, 时间就是读取时刻).
+        解析结果与 raw 的 ``local_nfo`` 一致落 seen 行, 不一致追加新快照; 库根不可达的库整库跳过并计数."""
+        reachable: dict[int, bool] = {}
+        interval = 1.0 / payload.max_per_second
+        after = 0
+        while True:
+            page = await self._repo.list_backfill_metadata(after, _PAGE, payload.metadata_ids)
+            if not page:
+                return
+            after = page[-1].id
+            for row in page:
+                stored = row.raw.get(NFO_SOURCE)
+                for media in await self._repo.get_media_by_metadata_id(row.id):
+                    root_ok = reachable.get(media.library_id)
+                    if root_ok is None:
+                        library = await self._repo.get_library(media.library_id)
+                        root_ok = library is not None and await asyncio.to_thread(Path(library.path).is_dir)
+                        reachable[media.library_id] = root_ok
+                        if not root_ok:
+                            result.unreachable_roots += 1
+                    if not root_ok:
+                        continue
+                    await asyncio.sleep(interval)
+                    read_at = datetime.now(UTC)
+                    found = await find_legacy_nfo(Path(media.path), row.number)
+                    parsed = parse_nfo(found.content, row.number, tag_rules=self._nfo_tag_rules) if found else None
+                    if found is None or parsed is None:
+                        result.nfo_missing += 1
+                        continue
+                    nfo = parsed.model_dump()
+                    result.nfo_files_read += 1
+                    if isinstance(stored, dict) and payload_sha256(stored) == payload_sha256(nfo):
+                        result.nfo_same += 1
+                    else:
+                        result.nfo_changed += 1
+                    await store.record_observations(
+                        subject_kind="movie",
+                        subject_key=row.number,
+                        observations=[
+                            SiteObservation(
+                                key=NFO_SOURCE,
+                                payload=nfo,
+                                detail_url=parsed.source_url,
+                                fetched_at=read_at,
+                                pages=[nfo_source_page(found, fetched_at=read_at)],
+                            )
+                        ],
+                        metadata_id=row.id,
+                        source="backfill_file",
+                        note="回填: 读磁盘上的旧 NFO",
+                    )
+                    break  # 一部片读到一份就够
+            await self.report_progress(result.nfo_files_read + result.nfo_missing, 0, "nfo_files")
+
+    async def _r18dev_recheck(
+        self, store: SourcesStore, payload: SourcesBackfillPayload, result: SourcesBackfillResult
+    ) -> None:
+        """可选步骤: 对 raw 里有 ``r18dev:*`` 的片重查本机镜像库 (不联网), 把这次查询记成一次真实观测 (``r18dev_recheck``):
+        内容一致落 seen 加库版本, 不一致追加新快照. 12-13 以前存量当时是哪一版库补不出来, 这里记的是「此刻」的版本."""
+        if self._factory is None:
+            return
+        crawlers = await self._factory.get_crawlers([SiteName.R18DEV.value])
+        if SiteName.R18DEV.value not in crawlers:
+            return
+        priority = compile_priority([SiteName.R18DEV], {}, {})
+        after = 0
+        while True:
+            page = await self._repo.list_backfill_metadata(after, _PAGE, payload.metadata_ids)
+            if not page:
+                return
+            after = page[-1].id
+            for row in page:
+                langs = {
+                    _R18_KEY_LANGUAGES[k]
+                    for k in row.raw
+                    if k in _R18_KEY_LANGUAGES and site_selected(k, payload.site_keys)
+                }
+                if not langs:
+                    continue
+                field_language = (
+                    {MetadataField.TITLE: Language.JP, MetadataField.PLOT: Language.ZH_CN}
+                    if langs == {Language.JP, Language.ZH_CN}
+                    else {MetadataField.TITLE: next(iter(langs))}
+                )
+                found = await aggregate(
+                    SearchQuery(number=row.number),
+                    crawlers,
+                    priority,
+                    field_language,
+                    None,
+                    multi_lang_sites=frozenset({SiteName.R18DEV}),
+                )
+                result.r18dev_rechecked += 1
+                observations = [
+                    o
+                    for o in found.observations
+                    if o.key.startswith(SiteName.R18DEV.value) and site_selected(o.key, payload.site_keys)
+                ]
+                if not observations:
+                    result.r18dev_recheck_missing += 1
+                    attempt = FetchAttempt(
+                        key=SiteName.R18DEV.value,
+                        outcome="miss",
+                        fetched_at=datetime.now(UTC),
+                        reason="r18dev_not_in_mirror",
+                    )
+                    await store.record_observations(
+                        subject_kind="movie",
+                        subject_key=row.number,
+                        observations=[],
+                        attempts=[attempt],
+                        metadata_id=row.id,
+                        source="r18dev_recheck",
+                    )
+                    continue
+                await store.record_observations(
+                    subject_kind="movie",
+                    subject_key=row.number,
+                    observations=observations,
+                    metadata_id=row.id,
+                    source="r18dev_recheck",
+                    note="回填: 重查本机 r18dev 镜像库",
+                )
+            await self.report_progress(result.r18dev_rechecked, 0, "r18dev_recheck")
 
     async def _scrape_index(self, result: SourcesBackfillResult) -> dict[int, list[ScrapeRecord]]:
         index: dict[int, list[ScrapeRecord]] = {}
@@ -171,23 +324,25 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
 
         index = await self._scrape_index(result)
         url_subjects = UrlSubjects(await self._resource_urls())
-        total = await self._repo.count_metadata_rows()
+        wanted_ids = set(payload.metadata_ids)
+        total = len(wanted_ids) if wanted_ids else await self._repo.count_metadata_rows()
         await self.report_progress(0, total, "metadata")
         after = 0
         done = 0
         while True:
-            page = await self._repo.list_backfill_metadata(after, _PAGE)
+            page = await self._repo.list_backfill_metadata(after, _PAGE, wanted_ids)
             if not page:
                 break
             items: list[BackfillItem] = []
+            stages = await self._repo.legacy_nfo_stages([row.id for row in page])
             for row in page:
                 records = index.get(row.id, [])
                 url_subjects.add_snapshots("movie", row.id, row.raw, key=row.number)
                 for site_key, snapshot in row.raw.items():
-                    if not isinstance(snapshot, dict):
+                    if not isinstance(snapshot, dict) or not site_selected(site_key, payload.site_keys):
                         continue
                     result.snapshots_seen += 1
-                    when = infer_fetch_time(records, site_key, snapshot, row.updated_at)
+                    when = infer_fetch_time(records, site_key, snapshot, row.updated_at, stages.get(row.id))
                     items.append(
                         BackfillItem(
                             subject_kind="movie",
@@ -209,7 +364,9 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             await self.report_progress(done, total, "metadata")
 
         await self.report_progress(0, 0, "archive")
-        archive_dir = self._data_dir / ARCHIVE_DIRNAME if self._data_dir is not None else None
+        archive_dir = (
+            self._data_dir / ARCHIVE_DIRNAME if self._data_dir is not None and payload.include_archive else None
+        )
         if archive_dir is not None:
             files: set[str] = set()
             lines = read_archive_rows(archive_dir)
@@ -227,6 +384,10 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         if item is None:
                             result.archive_skipped += 1
                             continue
+                        if not site_selected(item.site_key, payload.site_keys):
+                            continue
+                        if wanted_ids and item.metadata_id not in wanted_ids:
+                            continue
                         batch.append(item)
                     totals.add(await write_snapshots(store, batch))
             finally:
@@ -237,7 +398,12 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     logger.warning("sources backfill: archive reader still busy while closing")
             result.archive_files = len(files)
 
-        await self._backfill_resources(store, result, url_subjects)
+        if payload.include_resources and not wanted_ids:
+            await self._backfill_resources(store, result, url_subjects)
+        if payload.read_nfo_files and site_selected(NFO_SOURCE, payload.site_keys):
+            await self._read_nfo_files(store, payload, result)
+        if payload.r18dev_recheck:
+            await self._r18dev_recheck(store, payload, result)
 
         result.snapshots_empty = totals.empty
         result.duplicates = totals.duplicates
