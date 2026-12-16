@@ -787,6 +787,25 @@
             "trans": "译文缓存"
           }
         }
+      },
+      "parts": {
+        "label": "只重做一部分",
+        "description": "空 = 整部. 非空时不请求来源站 (只补抓里点名的除外), 其余字段保持现值",
+        "$": {
+          "options": {
+            "metadata": "元数据",
+            "images": "图片",
+            "translation": "翻译"
+          }
+        }
+      },
+      "only_sites": {
+        "label": "只补抓的站",
+        "description": "只请求这些站, 其余站只用库里的快照; 空 = 照常刮所有站"
+      },
+      "fresh_sites": {
+        "label": "强制重取的站",
+        "description": "这些站不复用库里的快照, 重新请求"
       }
     },
     "upscale": {

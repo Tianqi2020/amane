@@ -54,6 +54,13 @@ import { ListToolbar } from "@/components/common/list-toolbar";
 import { SortableTh } from "@/components/common/sortable-th";
 import { SelectionBar } from "@/components/common/selection-bar";
 import { ScrapeOverrideDialog } from "./scrape-override-dialog";
+import {
+  ScrapePartItems,
+  scrapeBody,
+  scrapeSitesChoice,
+  useScrapeSitesPicker,
+  type ScrapeChoice,
+} from "@/components/media/scrape-parts";
 import { MediaDeleteDialog } from "./media-delete-dialog";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { useResettingState } from "@/hooks/use-resetting-state";
@@ -226,6 +233,7 @@ export function LibraryMediaTable({
     toggleAllIds(ids);
   }
   const [batchScraping, setBatchScraping] = useState(false);
+  const sitesPicker = useScrapeSitesPicker();
   const [batchOrganizing, setBatchOrganizing] = useState(false);
   const [batchDeleting, setBatchDeleting] = useState(false);
   const [batchImporting, setBatchImporting] = useState(false);
@@ -306,6 +314,46 @@ export function LibraryMediaTable({
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.batchScrapeFailed")),
         color: "red",
+      });
+    } finally {
+      setBatchScraping(false);
+    }
+    clear();
+  }
+
+  /** 只重做一部分 / 只补指定站: 作用于本页勾选的行 (媒体文件); 不排自动整理. */
+  async function handleBatchScrapeParts(choice: ScrapeChoice) {
+    const ids = selectedIds;
+    setBatchScraping(true);
+    try {
+      const { data } = await batchSubmitTasks({
+        body: {
+          submissions: ids.map((id) => ({
+            type: "scrape",
+            media_id: id,
+            no_organize: true,
+            ...scrapeBody(choice),
+          })),
+        },
+        throwOnError: true,
+      });
+      invalidateTaskGroupQueries(queryClient);
+      if (data.submitted > 0) {
+        notifications.show({
+          message: t("common:toast.batchScrapeStarted", { count: data.submitted }),
+          color: notificationColor("submitted"),
+        });
+      }
+      if (data.missing > 0) {
+        notifications.show({
+          message: t("common:toast.batchScrapeFailed", { count: data.missing }),
+          color: notificationColor("error"),
+        });
+      }
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.batchScrapeFailed")),
+        color: notificationColor("error"),
       });
     } finally {
       setBatchScraping(false);
@@ -666,6 +714,21 @@ export function LibraryMediaTable({
         </Menu.Item>
         <Menu.Sub>
           <Menu.Sub.Target>
+            <Menu.Sub.Item leftSection={<IconRefresh size={14} />} disabled={disabled}>
+              {t("common:actions.scrapePartsLabel")}
+            </Menu.Sub.Item>
+          </Menu.Sub.Target>
+          <Menu.Sub.Dropdown>
+            <ScrapePartItems
+              onScrape={(choice) => void handleBatchScrapeParts(choice)}
+              onPickSites={() =>
+                sitesPicker.pick((sites) => void handleBatchScrapeParts(scrapeSitesChoice(sites)))
+              }
+            />
+          </Menu.Sub.Dropdown>
+        </Menu.Sub>
+        <Menu.Sub>
+          <Menu.Sub.Target>
             <Menu.Sub.Item leftSection={<IconCube3dSphere size={14} />} disabled={disabled}>
               {t("stereo.batch")}
             </Menu.Sub.Item>
@@ -980,6 +1043,7 @@ export function LibraryMediaTable({
           {t("empty")}
         </Text>
       )}
+      {sitesPicker.modal}
       <ScrapeOverrideDialog
         target={overrideTarget}
         saving={overrideSaving}

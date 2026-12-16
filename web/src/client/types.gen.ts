@@ -8632,6 +8632,24 @@ export type MetadataBatchScrapeRequest = {
      */
     no_organize?: boolean;
     /**
+     * Parts
+     *
+     * (fork) 只重做这几块 (metadata / images / translation), 见 ScrapeRequest.parts; 空 = 整部. 非空时默认不排自动整理
+     */
+    parts?: Array<ScrapePart>;
+    /**
+     * Only Sites
+     *
+     * (fork) 只补抓这些站, 见 ScrapeRequest.only_sites
+     */
+    only_sites?: Array<string>;
+    /**
+     * Fresh Sites
+     *
+     * (fork) 这些站强制重新请求, 见 ScrapeRequest.fresh_sites
+     */
+    fresh_sites?: Array<string>;
+    /**
      * Reimport Fields
      *
      * 只在 reimport_reset 开启时生效: 限定清行与解锁的字段, 范围外的锁与审核行不动; 空 = 全部字段
@@ -13843,6 +13861,13 @@ export type ScheduleUpdateRequest = {
 };
 
 /**
+ * ScrapePart
+ *
+ * (fork) 按部分重刮: 刮削只重做这几块, 其余字段保持库里现值, 也不为它们发请求. 空集 = 整部.
+ */
+export type ScrapePart = 'metadata' | 'images' | 'translation';
+
+/**
  * ScrapeResult
  */
 export type ScrapeResult = {
@@ -14022,6 +14047,24 @@ export type ScrapeSubmission = {
      * 同号有多个条目时指明刮哪一个 (没有文件的按条目重刮用)
      */
     variant?: string;
+    /**
+     * Parts
+     *
+     * (fork) 只重做这几块: metadata (文本字段按库里快照重新合并) / images (海报、封面、剧照、预告片重新挑选并下载; 没有封面候选时只请求没有快照的图片站) / translation (标题、简介、标签重新翻译; 复用译文缓存由 use_cache 的 trans 决定). 非空时不请求任何来源站 (only_sites 点名的除外), 范围外的字段保持现值, 且默认不排自动整理; 空 = 整部
+     */
+    parts?: Array<ScrapePart>;
+    /**
+     * Only Sites
+     *
+     * (fork) 只补抓这些站: 只有它们发请求 (绕过失败冷却), 其余站只用库里的快照, 没有快照的站不请求; 空 = 照常刮所有站. 可与 parts 同用
+     */
+    only_sites?: Array<string>;
+    /**
+     * Fresh Sites
+     *
+     * (fork) 这些站不复用库里的快照 (含记着的详情页地址), 强制重新请求; 其余站照常用缓存 (除非同时给了 only_sites)
+     */
+    fresh_sites?: Array<string>;
     /**
      * Type
      */
