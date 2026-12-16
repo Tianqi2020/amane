@@ -1,0 +1,141 @@
+"""LINEAGE_BACKFILL: 第二层存量补记 (只读主库与 ``translations.db``, 只写 ``lineage.db``; 可取消、可重跑).
+
+1. 按组字段 (``r18dev:jp`` 这类) 来源行漏写的快照哈希: 就地补回, 记进 ``lineage_repairs`` (见 ``LineageStore.repair_group_payload_sha``).
+2. 存量译文补记: 对每部片当前的标题 / 简介 / 标签, 在译文缓存里找输出完全相等的行, 找到就写一条 ``source='backfill'``、``cache_hit=1`` 的
+   翻译记录 (输入哈希、提示词哈希、模型、依据、时间都取自缓存行; 旧行时间可能为空). 同一个输出对应多条缓存行时取译文时间最近的一条并在备注里写「多条候选」.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..enums import MetadataField
+from ..lineage import runtime as lineage_runtime
+from ..lineage.recorder import TRANSLATED_FIELDS
+from .models import LineageBackfillPayload, LineageBackfillResult
+from .protocol import TaskHandler, TaskResult
+
+if TYPE_CHECKING:
+    from ..db.repository import Repository
+    from ..lineage.store import LineageStore
+    from ..llm.cache import CacheRow, TranslationCache
+
+logger = structlog.get_logger()
+
+__all__ = ["LineageBackfillHandler"]
+
+_PAGE = 200
+_BASIS_BACKFILL_UNKNOWN = "unknown"
+
+
+def _pick(candidates: list[CacheRow]) -> CacheRow:
+    """多条候选取译文时间最近的 (没有时间的排后), 再按模型名定序, 结果稳定."""
+    return max(candidates, key=lambda c: (c.translated_at or "", c.model))
+
+
+class LineageBackfillHandler(TaskHandler[LineageBackfillPayload, LineageBackfillResult]):
+    def __init__(self, repo: Repository, cache: TranslationCache | None) -> None:
+        super().__init__(payload_t=LineageBackfillPayload, result_t=LineageBackfillResult)
+        self._repo = repo
+        self._cache = cache
+
+    async def handle(self, payload: LineageBackfillPayload) -> TaskResult[LineageBackfillResult]:
+        store = lineage_runtime.get_store()
+        if store is None:
+            return TaskResult(False, error="第二层记录库未启用")
+        result = LineageBackfillResult()
+        result.group_sha_filled = await store.repair_group_payload_sha()
+        await self.report_progress(0, 0, "translations")
+        if self._cache is None:
+            return TaskResult(True, result=result)
+
+        by_field: dict[MetadataField, dict[str, list[CacheRow]]] = {}
+        for field in TRANSLATED_FIELDS:
+            index: dict[str, list[CacheRow]] = {}
+            for row in await self._cache.rows(field):
+                index.setdefault(row.translation, []).append(row)
+            by_field[field] = index
+
+        total = await self._repo.count_metadata_rows()
+        done = 0
+        after = 0
+        while True:
+            page = await self._repo.list_translation_candidates(after, _PAGE)
+            if not page:
+                break
+            for movie in page:
+                for field in TRANSLATED_FIELDS:
+                    if field is MetadataField.TAGS:
+                        items = list(movie.tags)
+                    else:
+                        value = movie.title if field is MetadataField.TITLE else movie.plot
+                        items = [value] if value else []
+                    await self._record_field(
+                        store, movie.id, movie.number, movie.variant, field, items, by_field[field], result
+                    )
+            after = page[-1].id
+            done += len(page)
+            result.metadata_scanned += len(page)
+            await self.report_progress(done, total, "translations")
+        logger.info(
+            "lineage backfill completed",
+            group_sha_filled=result.group_sha_filled,
+            matched=result.translations_matched,
+            ambiguous=result.translations_ambiguous,
+            unmatched=result.unmatched_fields,
+        )
+        return TaskResult(True, result=result)
+
+    @staticmethod
+    async def _record_field(
+        store: LineageStore,
+        metadata_id: int,
+        number: str,
+        variant: str,
+        field: MetadataField,
+        items: list[str],
+        index: dict[str, list[CacheRow]],
+        result: LineageBackfillResult,
+    ) -> None:
+        rows = []
+        ambiguous = False
+        for position, item in enumerate(items):
+            candidates = index.get(item)
+            if not candidates:
+                continue
+            ambiguous = ambiguous or len(candidates) > 1
+            chosen = _pick(candidates)
+            rows.append(
+                {
+                    "metadata_id": metadata_id,
+                    "item_index": position,
+                    "target": chosen.target,
+                    "input_sha256": chosen.text_hash,
+                    "source_key": None,
+                    "payload_sha256": None,
+                    "prompt_sha256": chosen.prompt_hash,
+                    "model": chosen.model,
+                    "model_basis": chosen.model_basis or _BASIS_BACKFILL_UNKNOWN,
+                    "output": item,
+                    "output_sha256": hashlib.sha256(item.encode("utf-8")).hexdigest(),
+                    "cache_hit": 1,
+                    "translated_at": chosen.translated_at,
+                    "retry_strategy": chosen.retry_strategy,
+                }
+            )
+        if not rows:
+            if items:
+                result.unmatched_fields += 1
+            return
+        written = await store.record_translations(
+            number, variant, field.value, rows, source="backfill", note="多条候选" if ambiguous else None
+        )
+        if written == 0:
+            result.already_recorded += 1
+            return
+        result.translations_matched += 1
+        if ambiguous:
+            result.translations_ambiguous += 1

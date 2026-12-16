@@ -430,7 +430,7 @@ class TestActorCacheBounds:
         assert await crawler.fetch(_ref("JUR-920", "山田ゆり")) is None
         assert await crawler.fetch(_ref("JUR-875", "山田ゆり")) is None
         assert requested == [url]  # 第二次不再请求
-        _at, ttl, value = film_module._ACTOR_CACHE[url]
+        _at, ttl, value, _pages = film_module._ACTOR_CACHE[url]
         assert value == (None, []) and ttl == film_module.ACTOR_NOT_FOUND_TTL < film_module.CACHE_TTL
 
     @pytest.mark.asyncio
@@ -438,22 +438,22 @@ class TestActorCacheBounds:
         url = _url("山田ゆり")
         crawler, requested = _film({url: _error(url, 404)})
         await crawler.fetch(_ref("JUR-920", "山田ゆり"))
-        at, ttl, value = film_module._ACTOR_CACHE[url]
-        film_module._ACTOR_CACHE[url] = (at - ttl - 1, ttl, value)  # 过期
+        at, ttl, value, pages = film_module._ACTOR_CACHE[url]
+        film_module._ACTOR_CACHE[url] = (at - ttl - 1, ttl, value, pages)  # 过期
         await crawler.fetch(_ref("JUR-875", "山田ゆり"))
         assert requested == [url, url]
 
     def test_size_is_bounded_and_oldest_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(film_module, "ACTOR_CACHE_MAX", 3)
         for i in range(5):
-            film_module._actor_cache_put(f"u{i}", (None, []), 3600.0)
+            film_module._actor_cache_put(f"u{i}", (None, []), 3600.0, [])
         assert list(film_module._ACTOR_CACHE) == ["u2", "u3", "u4"]
 
     def test_expired_entries_are_purged_on_write(self) -> None:
-        film_module._actor_cache_put("old", (None, []), 1.0)
-        at, ttl, value = film_module._ACTOR_CACHE["old"]
-        film_module._ACTOR_CACHE["old"] = (at - 10, ttl, value)
-        film_module._actor_cache_put("new", (None, []), 3600.0)
+        film_module._actor_cache_put("old", (None, []), 1.0, [])
+        at, ttl, value, pages = film_module._ACTOR_CACHE["old"]
+        film_module._ACTOR_CACHE["old"] = (at - 10, ttl, value, pages)
+        film_module._actor_cache_put("new", (None, []), 3600.0, [])
         assert list(film_module._ACTOR_CACHE) == ["new"]
 
 

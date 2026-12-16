@@ -29,7 +29,7 @@ from ...plugins.models import SourceTrait
 from ..actor.sites.minnano import MinnanoActorCrawler
 from ..base import Crawler, CrawlerProfile
 from ..host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
-from ..http import capture_detail, discard_captured
+from ..http import capture_detail, discard_captured, record_source_page
 from ..minnano_reuse import REUSED_MISS_DETAIL, KnownActress, MinnanoReuse, is_profile_page, too_new_for_page
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_text
@@ -376,6 +376,19 @@ class MinnanoFilmCrawler(Crawler):
                 continue
             found = await self._from_listed(number, item.url, listed, budget)
             if found is not None:
+                if (
+                    reused and page is not None
+                ):  # 结论依据是留存的演员页, 没有发请求: 把它的原文放进截取 (列表兜底时它是这份快照唯一的依据)
+                    with capture_detail():  # 详情页面并入外层 (搜索阶段的截取不算这部片的原文)
+                        record_source_page(
+                            method="GET",
+                            url=item.url,
+                            body=page.text.encode("utf-8"),
+                            content_type="text/html; charset=utf-8",
+                            origin_kind="reuse",
+                            origin_detail={"reused": "stored_page"},
+                            fetched_at=page.observed_at,
+                        )
                 return True, found
         return concluded, None
 

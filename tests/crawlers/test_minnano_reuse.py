@@ -19,7 +19,7 @@ from amane.app.runtime import build_network_stack
 from amane.config import HotSettings
 from amane.crawlers.actor import ActorMetadata
 from amane.crawlers.actor.sites.minnano import MinnanoActorCrawler, is_minnano_thumbnail
-from amane.crawlers.http import HttpClient, capture_detail
+from amane.crawlers.http import HttpClient, capture_detail, collect_details
 from amane.crawlers.minnano_reuse import MinnanoReuse, known_minnano_url
 from amane.crawlers.sites.minnano_film import MinnanoFilmCrawler
 from amane.enums import SiteName
@@ -120,6 +120,21 @@ async def test_stored_page_listing_the_title_costs_one_request(stored: Any) -> N
     assert meta is not None and meta.runtime == 150
     assert _urls(requested) == [WORK]  # 没有搜索, 没有取演员页
     assert reuse.page_reuse == 1
+
+
+@pytest.mark.asyncio
+async def test_reused_stored_page_is_put_into_the_capture_as_a_reuse_page(stored: Any) -> None:
+    """复用留存的演员页 (没发请求) 得出结论时, 那页原文以 ``origin_kind=reuse`` 进截取: 快照有页面作依据, 原时刻保留."""
+    stored(_actress_page())
+    crawler, requested, _reuse = _crawler({WORK: _work_page()})
+    with collect_details() as capture:
+        meta = await crawler.fetch(_query(actors=[_female("試験花子")]))
+    assert meta is not None
+    reused = [p for p in capture.pages if p.origin_kind == "reuse"]
+    assert len(reused) == 1
+    assert reused[0].origin_detail == {"reused": "stored_page"} and reused[0].method == "GET"
+    assert b"act-profile" in reused[0].body and reused[0].fetched_at.tzinfo is not None
+    assert _urls(requested) == [WORK]
 
 
 @pytest.mark.asyncio

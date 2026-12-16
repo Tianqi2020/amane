@@ -21,6 +21,16 @@ class BackfillMetadataRow:
 
 
 @dataclass(frozen=True, slots=True)
+class TranslationCandidateRow:
+    id: int
+    number: str
+    variant: str
+    title: str | None
+    plot: str | None
+    tags: list[str]
+
+
+@dataclass(frozen=True, slots=True)
 class BackfillTaskRow:
     id: int
     created_at: datetime
@@ -73,6 +83,22 @@ class SourcesBackfillRepoMixin(RepositoryMixinBase):
             stmt = stmt.order_by(col(Metadata.id)).limit(limit)
             rows = (await session.exec(stmt)).all()
         return [BackfillMetadataRow(int(r[0]), r[1], r[2], dict(r[3] or {})) for r in rows if r[0] is not None]
+
+    async def list_translation_candidates(self, after_id: int, limit: int) -> list[TranslationCandidateRow]:
+        """``id`` 大于 ``after_id`` 的影片的标题 / 简介 / 标签 (第二层译文补记用), 按 id 升序一页."""
+        async with self._session() as session:
+            stmt = (
+                select(Metadata.id, Metadata.number, Metadata.variant, Metadata.title, Metadata.plot, Metadata.tags)
+                .where(col(Metadata.id) > after_id)
+                .order_by(col(Metadata.id))
+                .limit(limit)
+            )
+            rows = (await session.exec(stmt)).all()
+        return [
+            TranslationCandidateRow(int(r[0]), r[1], r[2] or "", r[3], r[4], list(r[5] or []))
+            for r in rows
+            if r[0] is not None
+        ]
 
     async def legacy_nfo_stages(self, metadata_ids: Collection[int]) -> dict[int, tuple[datetime, int | None]]:
         """这些影片的刮削来历里 ``legacy_nfo`` 阶段的 (时间, 任务号); 没有该阶段的不在结果里. 只读 ``stages``, 不碰 ``values``."""
