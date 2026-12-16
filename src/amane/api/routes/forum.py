@@ -19,7 +19,7 @@ from ...enums import ForumSource
 from ...forum.auto import next_run_at
 from ...forum.codes import content_disposition, number_key, subtitle_download_name
 from ...forum.extract import SUBTITLE_SUFFIXES
-from ...forum.hub import TARGET_KEY
+from ...forum.hub import DOWNLOADS_SUBDIR, TARGET_KEY
 from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
 from ...forum.plan import ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule, select_links
 from ...handlers import ForumSearchPayload, ForumSearchResult
@@ -308,7 +308,8 @@ async def list_forum_links(
     with_subtitle = await repo.forum_subtitle_resource_ids({row.resource_id for row in rows})
     stems = await repo.forum_library_video_stems({row.number for row in rows})
     by_number: dict[str, list[LinkRow]] = {}
-    for row in rows:
+    # 同一条链接在字幕帖与普通帖里都有时, 字幕帖那条做主条目 (稳定排序: 其余顺序不变)
+    for row in sorted(rows, key=lambda r: r.resource_id not in with_subtitle):
         by_number.setdefault(row.number, []).append(row)
     groups: list[ForumLinkGroup] = []
     for key, rows_of_number in by_number.items():
@@ -362,7 +363,7 @@ async def forum_link_image(link_id: int, repo: RepoDep, config: ConfigDep) -> Fi
     if link is None or link.source != ForumSource.BAIDU_QR.value:
         raise HTTPException(status_code=404, detail="没有这张图片")
     data_dir = config.cold.data_dir
-    root = (data_dir / "forum-downloads").resolve()
+    root = (data_dir / DOWNLOADS_SUBDIR).resolve()
     try:
         path = (data_dir / link.value).resolve()
     except (OSError, ValueError) as exc:
@@ -383,7 +384,7 @@ async def forum_link_file(link_id: int, repo: RepoDep, config: ConfigDep) -> Fil
     if link is None or link.source != ForumSource.SUBTITLE.value:
         raise HTTPException(status_code=404, detail="没有这个字幕文件")
     data_dir = config.cold.data_dir
-    root = (data_dir / "forum-downloads").resolve()
+    root = (data_dir / DOWNLOADS_SUBDIR).resolve()
     try:
         path = (data_dir / link.value).resolve()
     except (OSError, ValueError) as exc:

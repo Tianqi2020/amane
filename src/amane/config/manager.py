@@ -2917,8 +2917,11 @@ class ForumConfig(SettingsModel):
         return self
 
     def ordered_sources(self) -> list[ForumSource]:
-        """优先级顺序; 设置里没列出的来源按声明顺序排在最后."""
-        return [*self.source_priority, *(s for s in ForumSource if s not in self.source_priority)]
+        """优先级顺序; 设置里没列出的来源按声明顺序排在最后, 但 ``subtitle`` (外挂字幕, 后加的来源) 没列出时排在最前."""
+        listed = list(self.source_priority)
+        if ForumSource.SUBTITLE not in listed:
+            listed.insert(0, ForumSource.SUBTITLE)
+        return [*listed, *(s for s in ForumSource if s not in listed)]
 
 
 class HotSettings(SettingsModel):

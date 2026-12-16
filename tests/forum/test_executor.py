@@ -558,8 +558,8 @@ async def test_subtitle_board_posts_are_downloaded_first(repo: Repository, tmp_p
             return [
                 SearchHit("r1", BOARD, "高清有碼", "AAA-001 a"),
                 SearchHit("r2", BOARD, "外挂字幕", "AAA-001 b"),
-                SearchHit("r3", BOARD, "高清有碼", "AAA-001 c"),
-                SearchHit("r4", BOARD, "外挂字幕", "AAA-001 d"),
+                SearchHit("r3", BOARD, "中文字幕有碼", "AAA-001 c"),  # 只含「字幕」的别的板块不提前
+                SearchHit("r4", BOARD, "外掛字幕", "AAA-001 d"),
             ]
 
     gateway = Boards({"AAA-001": [(rid, Post("AAA-001")) for rid in ("r1", "r2", "r3", "r4")]})
@@ -664,3 +664,17 @@ async def test_unknown_cost_is_retried_next_time_not_marked_downloaded(repo: Rep
     again, _ = make(repo, gateway, tmp_path)
     await again.run()
     assert gateway.downloads == ["r1", "r1"]  # 没写 downloaded_at: 下次搜索再处理
+
+
+async def test_body_links_are_ingested_even_when_the_board_quota_is_used_up(repo: Repository, tmp_path: Path) -> None:
+    wallet = Wallet({BOARD: BoardQuota("高清有碼", 55, 55)}, NOW + timedelta(hours=6), 55)
+    body = _BodyGateway({"AAA-001": [("r1", Post("AAA-001"))]}, text=MAGNET, wallet=wallet)
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, body, tmp_path)
+    report = await executor.run()
+    assert (report.links, report.skipped_quota) == (1, 0)  # 正文帖不占次数, 不因次数用完而推迟
+    plain = FakeGateway({"BBB-002": [("r2", Post("BBB-002"))]}, wallet=wallet)
+    await add_manual(repo, "BBB-002")
+    other, _ = make(repo, plain, tmp_path)
+    again = await other.run()
+    assert (again.skipped_quota, again.downloaded, plain.downloads) == (1, 0, [])  # 要点下载的照旧留到明天
