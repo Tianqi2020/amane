@@ -21,6 +21,7 @@ from pydantic_ai.models import Model
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..enums import GenreMappingAction
 from ..parsing.genre_canon import Genre, GenreKind, load_genres
+from . import offline
 from .claude_cli import ClaudeCliClient, build_cli_client
 from .model import build_model
 
@@ -159,6 +160,7 @@ class LLMGenreJudge:
                 ]
             )
         ]
+        offline.check("genre_judge")
         async with self._limiter:
             try:
                 response = await model_request(self._model, messages)
@@ -178,6 +180,7 @@ class ClaudeCliGenreJudge:
         """CLI 客户端由运行时共享, 不在这里关."""
 
     async def judge(self, items: Sequence[JudgeItem], *, with_evidence: bool) -> list[GenreVerdict] | None:
+        offline.check("genre_judge")
         text = await self._client.ask("genre", system_prompt(), build_user_prompt(items, with_evidence=with_evidence))
         return parse_verdicts(text, [item.name for item in items])
 

@@ -20,6 +20,7 @@ from pydantic_ai.models import Model
 
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..db.models import FacetKind
+from . import offline
 from .claude_cli import ClaudeCliClient, build_cli_client
 from .model import build_model
 
@@ -152,6 +153,7 @@ class LLMFacetGrouper:
                 ]
             )
         ]
+        offline.check("facet_dedup")
         async with self._limiter:
             try:
                 response = await model_request(self._model, messages)
@@ -170,6 +172,7 @@ class ClaudeCliFacetGrouper:
     async def group(
         self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
     ) -> list[FacetGroup] | None:
+        offline.check("facet_dedup")
         text = await self._client.ask(f"facet:{kind}", _system_prompt(kind), build_user_prompt(items, hints))
         return parse_groups(text, [item.name for item in items])
 
