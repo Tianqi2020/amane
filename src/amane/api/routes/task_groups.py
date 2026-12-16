@@ -60,6 +60,7 @@ def _item(
         params=group.params or {},
         status=TaskGroupStatus.ACTIVE if stats.total.remaining > 0 else TaskGroupStatus.FINISHED,
         created_at=group.created_at,
+        archived=group.archived_at is not None,  # (fork)
         total=stats.total.total,
         counts=_counts(stats.total),
         percent=stats.percent,
@@ -87,9 +88,12 @@ async def list_task_groups(
     kind: Annotated[list[TaskGroupKind] | None, Query(description="按来源筛选 (可多选)")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    include_archived: Annotated[bool, Query(description="(fork) 同时列出已清除 (归档) 的请求")] = False,
 ) -> TaskGroupListResponse:
     """一次请求一行. 进行中的排前面, 其后按创建时间倒序; 没有任务的组不列出."""
-    groups, total = await repo.list_task_groups(statuses=status, kinds=kind, limit=limit, offset=offset)
+    groups, total = await repo.list_task_groups(
+        statuses=status, kinds=kind, limit=limit, offset=offset, include_archived=include_archived
+    )
     stats = await repo.task_group_stats([g.id for g in groups if g.id is not None])
     paused = runtime.worker.is_paused
     held = TaskType.ORGANIZE in config.hot.worker.held_types
@@ -128,19 +132,15 @@ async def get_task_overview(repo: RepoDep, runtime: RuntimeDep) -> TaskOverviewR
     )
 
 
-@router.post("/clear")
-async def clear_task_groups(
-    req: Annotated[TaskGroupClearRequest, Body(...)], repo: RepoDep, config: ConfigDep
+async def _clear_groups(
+    repo: RepoDep, config: ConfigDep, group_ids: list[int] | None, *, include_failed: bool
 ) -> TaskGroupClearResponse:
-    """按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).
-
-    排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.
-    组清空后删组行; 零散任务组与历史组同样按任务清.
-    """
+    """按任务清除这些组 (``None`` = 全部); 批量与单条清除共用."""
     response = TaskGroupClearResponse()
     emptied: list[int] = []
-    for group_id in await repo.groups_with_tasks(req.group_ids):
-        outcome = await repo.clear_group_tasks(group_id, include_failed=req.include_failed)
+    archivable: list[int] = []  # (fork)
+    for group_id in await repo.groups_with_tasks(group_ids):
+        outcome = await repo.clear_group_tasks(group_id, include_failed=include_failed)
         # 记录目录按任务号清: 批量放到线程里做, 不阻塞事件循环.
         await asyncio.to_thread(_remove_task_dirs, config.cold.log_dir, outcome.deleted_ids)
         # 被后裔保护留下的行: 有排队 / 运行中后裔的算「后续未完成」, 有失败后裔的算「后续有失败」, 其余
@@ -158,10 +158,22 @@ async def clear_task_groups(
         response.skipped_translation_failed += outcome.kept_translation_failed  # (fork)
         done = outcome.remaining == 0
         resident = outcome.kind is TaskGroupKind.LOOSE  # 常驻的零散任务组清空了也不删行, 不计入「清掉的组」
+        # (fork) 组里剩下的全是有意保留的 (刮削类记录 / 翻译失败 / 后续都已完成但在组外), 没有排队 / 运行中 /
+        # 失败, 也没有后续未完成或有失败的行: 请求已经结束, 组标成已归档, 任务与组行都留着.
+        archived = (
+            not done
+            and not resident
+            and outcome.kept_status == 0
+            and kept_pending == 0
+            and kept_failed == 0
+            and outcome.kind is not None
+        )
         if done:
             emptied.append(group_id)
             if not resident:
                 response.cleared += 1
+        elif archived:
+            archivable.append(group_id)
         else:
             response.skipped += 1
         if outcome.deleted or outcome.remaining:
@@ -176,15 +188,50 @@ async def clear_task_groups(
                     skipped_retained=outcome.kept_retained,
                     skipped_translation_failed=outcome.kept_translation_failed,  # (fork)
                     removed=done and not resident,
+                    archived=archived,  # (fork)
                 )
             )
     await repo.prune_empty_task_groups(emptied)
+    response.archived = await repo.archive_task_groups(archivable)  # (fork) 只计这次新归档的
     if response.skipped_retained:
         response.note = RETAINED_TASK_NOTE
     logger.info(
-        "task groups cleared", cleared=response.cleared, skipped=response.skipped, deleted_tasks=response.deleted_tasks
+        "task groups cleared",
+        cleared=response.cleared,
+        archived=response.archived,
+        skipped=response.skipped,
+        deleted_tasks=response.deleted_tasks,
     )
     return response
+
+
+@router.post("/clear")
+async def clear_task_groups(
+    req: Annotated[TaskGroupClearRequest, Body(...)], repo: RepoDep, config: ConfigDep
+) -> TaskGroupClearResponse:
+    """按任务清除各组里已完成 (及已取消) 的任务; 失败的留下 (``include_failed`` 时一并清).
+
+    排队 / 运行中的任务绝不删. 有后续任务没清掉的行沿用单任务清除的后裔保护, 并按原因汇总.
+    组清空后删组行; 零散任务组与历史组同样按任务清. 清完只剩有意保留的任务 (刮削类记录 / 翻译失败) 的组归档
+    (任务与组行保留, 默认列表不再显示).
+    """
+    return await _clear_groups(repo, config, req.group_ids, include_failed=req.include_failed)
+
+
+@router.post("/{group_id}/clear")
+async def clear_task_group(
+    group_id: int,
+    repo: RepoDep,
+    config: ConfigDep,
+    include_failed: Annotated[bool, Query(description="同时清掉失败的任务")] = True,  # (fork)
+) -> TaskGroupClearResponse:
+    """(fork) 清除单个已结束的请求: 规则与批量清除相同 (保留 / 归档 / 后裔保护); 仍有排队 / 运行中任务的请求返回 409."""
+    if await repo.get_task_group(group_id) is None:
+        raise HTTPException(status_code=404, detail="任务分组不存在")
+    stats = await repo.task_group_stats([group_id])
+    if stats[group_id].total.remaining > 0:
+        raise HTTPException(status_code=409, detail="请求还在进行中, 不能清除")
+    return await _clear_groups(repo, config, [group_id], include_failed=include_failed)
 
 
 @router.get("/{group_id}")
