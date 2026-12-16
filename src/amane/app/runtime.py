@@ -47,6 +47,7 @@ from ..handlers import (
     NfoTagRepairHandler,
     OrganizeHandler,
     OutputsCheckHandler,
+    OutputsStaleCheckHandler,
     PerformerFlagRecomputeHandler,  # (fork)
     PerformerFlagSyncHandler,  # (fork)
     PosterUpscaleHandler,
@@ -1104,6 +1105,9 @@ def build_handlers(
         TaskType.SOURCES_PAGES_CHECK: SourcesPagesCheckHandler(),  # (fork)
         TaskType.LINEAGE_BACKFILL: LineageBackfillHandler(repo, translation_cache),  # (fork)
         TaskType.OUTPUTS_CHECK: OutputsCheckHandler(repo),
+        TaskType.OUTPUTS_STALE_CHECK: OutputsStaleCheckHandler(
+            repo, lambda: (hot_source.hot() if hot_source is not None else hot).nfo
+        ),  # (fork)
         TaskType.CLEANUP: CleanupHandler(
             repo=repo, resource_store=resource_store, video_info=hot.video_info, hot_source=hot_source
         ),

@@ -60,7 +60,8 @@ logger = structlog.get_logger()
 OUTPUTS_DB_NAME = "outputs.db"
 UNRECORDED_NAME = "outputs.unrecorded.jsonl"
 """没记进清单的写盘动作 (一行一次): 清单库写不进去时的备忘, 行数就是「有 N 次没记进清单」."""
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+"""v2 (第三层 PR-B): ``outputs`` 加 ``basis_*`` 列 (NFO 写出时的依据), 新表 ``output_staleness`` (过期检查结果). 旧库打开时补列, 已写的行一律没有依据."""
 CONTENT_LIMIT_BYTES = 256 * 1024
 """NFO / strm / 字幕这类小文本不超过此大小时存 zstd 压缩的原文."""
 BUSY_TIMEOUT_S = 1.0
@@ -69,7 +70,26 @@ WRITE_BACKOFF_S = 10.0
 
 OUTPUTS = "outputs"
 OUTPUT_CHECKS = "output_checks"
-_KNOWN_TABLES = frozenset({OUTPUTS, OUTPUT_CHECKS, "sqlite_sequence"})
+OUTPUT_STALENESS = "output_staleness"
+_KNOWN_TABLES = frozenset({OUTPUTS, OUTPUT_CHECKS, OUTPUT_STALENESS, "sqlite_sequence"})
+
+BASIS_COLUMNS = (
+    "basis_judgment_id",
+    "basis_values_digest",
+    "basis_fields",
+    "basis_sources_digest",
+    "basis_settings",
+    "basis_partial",
+)
+"""``outputs`` v2 新增的列; 只有 ``kind = nfo`` 且当前动作是写入的行才有值."""
+_BASIS_COLUMN_TYPES = {
+    "basis_judgment_id": "INTEGER",
+    "basis_values_digest": "TEXT",
+    "basis_fields": "TEXT",
+    "basis_sources_digest": "TEXT",
+    "basis_settings": "TEXT",
+    "basis_partial": "INTEGER",
+}
 
 
 class OutputKind(StrEnum):
@@ -167,12 +187,37 @@ def in_reserved_dir(path: Path | str) -> bool:
 # --- 归属上下文 ---
 
 
+def fields_digest(fields: Mapping[str, str]) -> str:
+    """逐项排序后的哈希 (字段名 + 该字段的哈希)."""
+    text = json.dumps(sorted(fields.items()), ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+@dataclass(frozen=True)
+class OutputBasis:
+    """一份 NFO 写出时的依据 (值摘要、各字段哈希、来源摘要、设置指纹); 由 ``lineage/basis.py`` 算, 随写盘记进清单的 ``basis_*`` 列.
+
+    ``fields`` 是 NFO 用到的各 Metadata 字段在写出时的哈希 (``media/nfo.py::NFO_BASIS_FIELDS``); 过期检查据此说出「哪几个字段变了」.
+    ``partial`` 为真表示这是就地补丁 (评分 / 分类改名 / 标记) 继承来的, 补丁没碰到的字段沿用原依据."""
+
+    judgment_id: int | None
+    values_digest: str
+    fields: Mapping[str, str]
+    sources_digest: str | None
+    settings: str
+    partial: bool = False
+
+
 @dataclass(frozen=True)
 class OutputOwner:
     metadata_id: int | None = None
     media_file_id: int | None = None
     number: str | None = None
     library_id: int | None = None
+    basis: OutputBasis | None = None
+    """接下来写出的 NFO 的依据 (整理写 NFO 时由调用点算好放进来); 其它种类的行不用."""
+    basis_patch: Mapping[str, str] | None = None
+    """就地补丁写的 NFO: 补丁写到的字段 -> 当前哈希. 没有 ``basis`` 时, 写入的 NFO 行继承同路径上一条当前行的依据, 标 partial, 并按它更新这些字段."""
 
 
 _owner: ContextVar[OutputOwner | None] = ContextVar("output_owner", default=None)
@@ -185,6 +230,8 @@ def output_owner(
     media_file_id: int | None = None,
     number: str | None = None,
     library_id: int | None = None,
+    basis: OutputBasis | None = None,
+    basis_patch: Mapping[str, str] | None = None,
 ) -> Generator[None]:
     """进入时声明「接下来的写盘属于哪部片」; 没给的字段沿用外层的值. 异步代码里在 ``with`` 内 ``await`` / ``to_thread`` 照常带过去."""
     outer = _owner.get()
@@ -193,6 +240,8 @@ def output_owner(
         media_file_id=media_file_id if media_file_id is not None else (outer.media_file_id if outer else None),
         number=number if number is not None else (outer.number if outer else None),
         library_id=library_id if library_id is not None else (outer.library_id if outer else None),
+        basis=basis if basis is not None else (outer.basis if outer else None),
+        basis_patch=basis_patch if basis_patch is not None else (outer.basis_patch if outer else None),
     )
     token = _owner.set(merged)
     try:
@@ -329,6 +378,7 @@ _COLUMNS = (
     "link_target",
     "content",
     "note",
+    *BASIS_COLUMNS,
 )
 
 _SCHEMA = f"""
@@ -359,7 +409,13 @@ CREATE TABLE IF NOT EXISTS {OUTPUTS} (
     content BLOB,
     note TEXT,
     superseded_by INTEGER,
-    superseded_at TEXT
+    superseded_at TEXT,
+    basis_judgment_id INTEGER,
+    basis_values_digest TEXT,
+    basis_fields TEXT,
+    basis_sources_digest TEXT,
+    basis_settings TEXT,
+    basis_partial INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_{OUTPUTS}_current ON {OUTPUTS}(path_key) WHERE superseded_by IS NULL;
 CREATE INDEX IF NOT EXISTS ix_{OUTPUTS}_path ON {OUTPUTS}(path_key);
@@ -375,13 +431,23 @@ CREATE TABLE IF NOT EXISTS {OUTPUT_CHECKS} (
     detail TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_{OUTPUT_CHECKS}_status ON {OUTPUT_CHECKS}(status);
+CREATE TABLE IF NOT EXISTS {OUTPUT_STALENESS} (
+    output_id INTEGER PRIMARY KEY,
+    checked_at TEXT NOT NULL,
+    task_id INTEGER,
+    status TEXT NOT NULL,
+    changed_fields TEXT,
+    detail TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_{OUTPUT_STALENESS}_status ON {OUTPUT_STALENESS}(status);
 """
 
 _ROW_SELECT = (
     "o.id, o.at, o.path, o.library_id, o.library_root, o.kind, o.action, o.from_path, o.to_path, o.metadata_id, "
     "o.media_file_id, o.number, o.task_id, o.code_version, o.test_mode, o.journal_seq, o.entry, o.size, o.mtime_ns, "
     "o.sha256, o.link_target, (o.content IS NOT NULL) AS has_content, o.note, o.superseded_by, o.superseded_at, "
-    "c.status AS check_status, c.checked_at AS checked_at, c.task_id AS check_task_id, c.detail AS check_detail"
+    "c.status AS check_status, c.checked_at AS checked_at, c.task_id AS check_task_id, c.detail AS check_detail, "
+    "s.status AS stale_status, s.changed_fields AS stale_fields, s.checked_at AS stale_checked_at, (o.basis_values_digest IS NOT NULL) AS has_basis"
 )
 # (fork) 列表的排序字段 (``OutputSortField`` 的值; 不能在此导入它, db.models 会循环) -> SQL 列 (白名单; 请求值不进 SQL).
 _SORT_COLUMNS = {
@@ -390,7 +456,10 @@ _SORT_COLUMNS = {
     "check_status": "c.status",
     "check_detail": "c.detail",
 }
-_ROW_FROM = f"FROM {OUTPUTS} o LEFT JOIN {OUTPUT_CHECKS} c ON c.output_id = o.id"
+_ROW_FROM = (
+    f"FROM {OUTPUTS} o LEFT JOIN {OUTPUT_CHECKS} c ON c.output_id = o.id "
+    f"LEFT JOIN {OUTPUT_STALENESS} s ON s.output_id = o.id"
+)
 
 
 def _now() -> str:
@@ -414,6 +483,8 @@ class OutputQuery:
     present_only: bool = False
     include_history: bool = False
     task_id: int | None = None
+    stale_status: str | None = None
+    """过期检查的状态 (``current`` / ``stale_values`` / ...); ``unchecked`` 表示还没做过过期检查."""
 
 
 class OutputsStore:
@@ -561,6 +632,8 @@ class OutputsStore:
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_s * 1000)}")
             conn.executescript(_SCHEMA)
+            if exists and version < 2:
+                _upgrade_to_v2(conn)
             if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         except BaseException:
@@ -689,6 +762,79 @@ class OutputsStore:
                     conn.execute("ROLLBACK")
                 raise
 
+    def save_staleness(self, rows: Sequence[tuple[int, str, int | None, str, str | None, str | None]]) -> None:
+        """过期检查结果 (output_id, 时间, 任务号, 状态, 变了的字段 (JSON), 说明) 逐条覆盖; 一批一个事务."""
+        if not rows:
+            return
+        with self._lock:
+            conn = self._connect(create=True)
+            assert conn is not None
+            self._begin_write(conn)
+            try:
+                conn.executemany(
+                    f"INSERT INTO {OUTPUT_STALENESS} (output_id, checked_at, task_id, status, changed_fields, detail) "
+                    "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(output_id) DO UPDATE SET checked_at = excluded.checked_at, "
+                    "task_id = excluded.task_id, status = excluded.status, changed_fields = excluded.changed_fields, "
+                    "detail = excluded.detail",
+                    list(rows),
+                )
+                conn.execute("COMMIT")
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    conn.execute("ROLLBACK")
+                raise
+
+    def list_stale(
+        self, query: OutputQuery, *, status: str | None, offset: int = 0, limit: int = 100
+    ) -> tuple[list[dict[str, Any]], int]:
+        """过期检查的逐条结果 (一页, 总数): 当前行里做过过期检查的 NFO; ``status`` 可为具体状态或 ``needs_rewrite`` (stale_values / stale_settings)."""
+        where, params = self._where(query)
+        glue = " AND " if where else " WHERE "
+        if status == "needs_rewrite":
+            extra = f"{glue}s.status IN ('stale_values', 'stale_settings')"
+        elif status == "unchecked":
+            extra = f"{glue}s.status IS NULL"
+        elif status is not None:
+            extra = f"{glue}s.status = ?"
+            params = [*params, status]
+        else:
+            extra = f"{glue}s.status IS NOT NULL"
+        with self._lock:
+            conn = self._connect(create=False)
+            if conn is None:
+                return [], 0
+            total = int(conn.execute(f"SELECT COUNT(*) {_ROW_FROM}{where}{extra}", params).fetchone()[0])
+            rows = conn.execute(
+                "SELECT o.id, o.path, o.library_id, o.metadata_id, o.number, s.status, s.changed_fields, s.detail, s.checked_at "
+                f"{_ROW_FROM}{where}{extra} ORDER BY o.id LIMIT ? OFFSET ?",
+                [*params, max(1, limit), max(0, offset)],
+            ).fetchall()
+            return [dict(r) for r in rows], total
+
+    def stale_candidates(self, query: OutputQuery, *, after_id: int, limit: int) -> list[dict[str, Any]]:
+        """按 id 升序取待做过期检查的行: 当前行、种类是 NFO、动作是写入 / 挪进来 (不含原文; 带 ``basis_*`` 列)."""
+        where, params = self._where(
+            OutputQuery(
+                metadata_id=query.metadata_id,
+                library_id=query.library_id,
+                library_root_key=query.library_root_key,
+                kind=OutputKind.NFO.value,
+                present_only=True,
+            )
+        )
+        glue = " AND " if where else " WHERE "
+        with self._lock:
+            conn = self._connect(create=False)
+            if conn is None:
+                return []
+            rows = conn.execute(
+                f"SELECT o.id, o.path, o.library_id, o.metadata_id, o.number, o.basis_judgment_id, o.basis_values_digest, "
+                f"o.basis_fields, o.basis_sources_digest, o.basis_settings, o.basis_partial {_ROW_FROM}{where}{glue}"
+                "o.id > ? ORDER BY o.id LIMIT ?",
+                [*params, after_id, limit],
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     # --- 读 ---
 
     @staticmethod
@@ -718,6 +864,11 @@ class OutputsStore:
         if query.task_id is not None:
             clauses.append("o.task_id = ?")
             params.append(query.task_id)
+        if query.stale_status == "unchecked":
+            clauses.append("s.status IS NULL")
+        elif query.stale_status is not None:
+            clauses.append("s.status = ?")
+            params.append(query.stale_status)
         if query.check_status == "problem":
             clauses.append("c.status IS NOT NULL AND c.status <> 'ok'")
         elif query.check_status == "unchecked":
@@ -803,6 +954,8 @@ class OutputsStore:
             "by_kind": {},
             "last_at": None,
             "check_counts": {},
+            "stale_counts": {},
+            "stale_last_at": None,
         }
         with self._lock:
             conn = self._connect(create=False)
@@ -842,7 +995,27 @@ class OutputsStore:
                     "WHERE o.superseded_by IS NULL GROUP BY c.status"
                 )
             }
+            out["stale_counts"] = {
+                r[0]: r[1]
+                for r in conn.execute(
+                    f"SELECT s.status, COUNT(*) FROM {OUTPUT_STALENESS} s JOIN {OUTPUTS} o ON o.id = s.output_id "
+                    "WHERE o.superseded_by IS NULL AND o.kind = 'nfo' GROUP BY s.status"
+                )
+            }
+            out["stale_last_at"] = conn.execute(
+                f"SELECT MAX(s.checked_at) FROM {OUTPUT_STALENESS} s JOIN {OUTPUTS} o ON o.id = s.output_id "
+                "WHERE o.superseded_by IS NULL"
+            ).fetchone()[0]
         return out
+
+
+def _upgrade_to_v2(conn: sqlite3.Connection) -> None:
+    """v1 -> v2: 补 ``basis_*`` 列 (可重复执行; 已有行的依据一律为空, 过期检查记 ``no_basis``)."""
+    have = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({OUTPUTS})")}
+    for column in BASIS_COLUMNS:
+        if column not in have:
+            with contextlib.suppress(sqlite3.OperationalError):  # 另一个连接刚补上
+                conn.execute(f"ALTER TABLE {OUTPUTS} ADD COLUMN {column} {_BASIS_COLUMN_TYPES[column]}")
 
 
 _current = OutputsStore(None)
@@ -954,7 +1127,9 @@ def _row(
     if chosen is None:
         chosen = infer_kind(display).value
     journal = get_journal()
+    basis = _basis_columns(store, owner, chosen, action, display, inherit_owner)
     return {
+        **basis,
         "at": _now(),
         "path": display,
         "path_key": output_key(display),
@@ -981,6 +1156,48 @@ def _row(
         "link_target": fingerprint.link_target if fingerprint else None,
         "content": fingerprint.content if fingerprint else None,
         "note": note,
+    }
+
+
+def _basis_columns(
+    store: OutputsStore,
+    owner: OutputOwner,
+    kind: str,
+    action: OutputAction,
+    path: str,
+    inherit_owner: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """NFO 行的依据列. 写入 (create / replace): 归属上下文给了依据就用它; 否则是就地补丁, 继承同路径上一条当前行的依据 (标 partial,
+    补丁写到的字段按 ``basis_patch`` 更新); 上一条也没有依据就空着. 挪进来 (move_in): 内容没变, 原样带上源路径那条行的依据.
+    只读清单, 不读 lineage; 出错不能挡记清单, 由 ``_guard`` 统一吞掉."""
+    if kind != OutputKind.NFO.value:
+        return {}
+    if action is OutputAction.MOVE_IN and inherit_owner is not None and inherit_owner.get("basis_values_digest"):
+        return {c: inherit_owner.get(c) for c in BASIS_COLUMNS}
+    if action not in (OutputAction.CREATE, OutputAction.REPLACE):
+        return {}
+    basis = owner.basis
+    if basis is not None:
+        return {
+            "basis_judgment_id": basis.judgment_id,
+            "basis_values_digest": basis.values_digest,
+            "basis_fields": json.dumps(dict(basis.fields), ensure_ascii=False, sort_keys=True),
+            "basis_sources_digest": basis.sources_digest,
+            "basis_settings": basis.settings,
+            "basis_partial": 1 if basis.partial else 0,
+        }
+    previous = store.current_row(output_key(path))
+    if previous is None or not previous.get("basis_values_digest"):
+        return {}
+    fields = json.loads(previous.get("basis_fields") or "{}")
+    fields.update(owner.basis_patch or {})
+    return {
+        "basis_judgment_id": previous.get("basis_judgment_id"),
+        "basis_values_digest": fields_digest(fields),
+        "basis_fields": json.dumps(fields, ensure_ascii=False, sort_keys=True),
+        "basis_sources_digest": previous.get("basis_sources_digest"),
+        "basis_settings": previous.get("basis_settings"),
+        "basis_partial": 1,
     }
 
 
