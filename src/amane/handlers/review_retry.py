@@ -1092,7 +1092,7 @@ class ReviewRetryService:
                     media_file_id=media_file_id,
                     use_cache={CacheKind.metadata, CacheKind.trans},
                     legacy_nfo=True,
-                    no_organize=True,  # 内部重刮一律不链整理 (含自动重裁, 整理只由用户本人发起)
+                    no_organize=sink.automatic,  # 自动重裁的重刮刮完也不链整理; 手动重试维持原样 (PR 249)
                     parts={
                         ScrapePart.metadata,
                         ScrapePart.images,
