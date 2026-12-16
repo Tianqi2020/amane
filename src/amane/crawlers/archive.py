@@ -27,7 +27,7 @@ from ..net.errors import FailureReason, RequestError, SourceError
 from .archive_pool import ArchiveGatePool, pooled_plan  # (fork) 多出口
 from .http import capture_response
 from .models import ArchiveRef, MediaMetadata
-from .queue_clock import current_queue_clock
+from .queue_clock import current_queue_clock, queue_wait
 
 if TYPE_CHECKING:
     from .http import HttpClient
@@ -101,6 +101,7 @@ class ArchiveGate:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._last = 0.0
+        self._next_slot = 0.0  # (fork) 发出时刻间隔模式下下一次最早的发出时刻
         self._cooldown_until = 0.0
 
     def cool_down(self, seconds: float) -> None:
@@ -124,17 +125,35 @@ class ArchiveGate:
         call: Callable[[], Awaitable[T]],
         *,
         queue_limit: float | None = None,
+        slot_paced: bool = False,
     ) -> T:
         """在门里执行 ``call``. 等锁的时间记进当前上下文的 ``QueueClock`` (若有); ``queue_limit`` (秒, ``None`` = 不限) 内
         没等到就放弃, 抛 ``SourceError(TIMEOUT, detail="queue_timeout")``; 冷却中抛 ``SourceError(RATE_LIMITED, detail="cooldown")``.
         两种放弃 ``call`` 都一次也没执行."""
         self._check_cooldown()
         await self._acquire(queue_limit)
+        if slot_paced:  # (fork) 只规定相邻两次的发出时刻至少隔 interval, 请求可以重叠 (慢响应不再拖长后面的等待)
+            try:
+                self._check_cooldown()
+                now = time.monotonic()
+                slot = max(now, self._next_slot)
+                self._next_slot = slot + interval
+            finally:
+                self._lock.release()
+            if slot > now:
+                with queue_wait():  # 等发出时刻同样算排队 (让位 / 取回时限)
+                    await _sleep(slot - now)
+            result = await call()
+            clock = current_queue_clock()
+            if clock is not None:
+                clock.abort = None
+            return result
         try:
             self._check_cooldown()  # 排队期间别人撞上了限速
             wait = self._last + interval - time.monotonic()
             if wait > 0:
-                await _sleep(wait)
+                with queue_wait():  # (fork) 等间隔也算排队
+                    await _sleep(wait)
             try:
                 result = await call()
             finally:

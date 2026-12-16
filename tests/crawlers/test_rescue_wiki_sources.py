@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Mapping
 from unittest.mock import AsyncMock
@@ -650,3 +651,28 @@ def test_minnano_searches_only_with_non_male_names() -> None:
     crawler = MinnanoFilmCrawler(HttpClient(web=AsyncMock()))
     assert crawler._names(_query(actors=[male, _female("試験花子")])) == ["試験花子"]
     assert not crawler.accepts(_query(actors=[male]))
+
+
+@pytest.mark.asyncio
+async def test_seesaawiki_gate_spaces_starts_but_lets_slow_responses_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """seesaawiki.jp 按发出时刻限速: 两次请求的发出相隔 interval, 但第二次不等第一次的响应; 其它主机仍串行."""
+    monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 1.0)
+    monkeypatch.setattr(host_gate, "SLOT_PACED_HOSTS", frozenset({"slot.example"}))
+    client = HttpClient(web=AsyncMock())
+    begun: dict[str, list[float]] = {"slot.example": [], "serial.example": []}
+
+    def slow(host: str):
+        async def call() -> None:
+            begun[host].append(time.monotonic())
+            await asyncio.sleep(0.2)
+
+        return call
+
+    for host in begun:
+        await asyncio.gather(
+            host_gate.paced(client, host, 0.05, slow(host)), host_gate.paced(client, host, 0.05, slow(host))
+        )
+    slot_gap = begun["slot.example"][1] - begun["slot.example"][0]
+    serial_gap = begun["serial.example"][1] - begun["serial.example"][0]
+    assert 0.045 <= slot_gap < 0.15  # 不等上一个响应 (0.2 秒)
+    assert serial_gap >= 0.2  # 串行: 等上一个结束再加间隔

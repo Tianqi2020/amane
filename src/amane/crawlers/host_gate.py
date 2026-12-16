@@ -22,6 +22,10 @@ MINNANO_HOST = "www.minnano-av.com"
 MINNANO_INTERVAL = 6.0
 """みんなのAV (演员页与作品页两个来源合计) 相邻请求的最小间隔 (秒)."""
 
+SLOT_PACED_HOSTS = frozenset({SEESAAWIKI_HOST})
+"""(fork) 按「发出时刻间隔」限速的主机: 相邻两次请求的发出至少隔 interval 秒, 但不等上一个响应回来 (seesaawiki.jp 单次响应约 3~4 秒,
+串行等响应时合计每次要 7 秒, 几个演员任务并发时在门前排成长队). 其余主机仍是串行且从上一次结束算起."""
+
 INTERVAL_SCALE = 1.0
 """间隔的整体倍率 (测试里置 0 免等待)."""
 
@@ -39,4 +43,4 @@ def gate_for(client: HttpClient, host: str) -> ArchiveGate:
 
 async def paced[T](client: HttpClient, host: str, interval: float, call: Callable[[], Awaitable[T]]) -> T:
     """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒."""
-    return await gate_for(client, host).run(interval * INTERVAL_SCALE, call)
+    return await gate_for(client, host).run(interval * INTERVAL_SCALE, call, slot_paced=host in SLOT_PACED_HOSTS)
