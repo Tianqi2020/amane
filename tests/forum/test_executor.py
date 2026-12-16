@@ -1,0 +1,314 @@
+"""执行器: 假站点 (``FakeGateway``) + 真实片库 (SQLite). 间隔用可注入的睡眠与随机数, 不真等."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.config import ForumConfig
+from amane.db.javlibrary_sync_models import JavlibraryWantedEntry
+from amane.db.repos import TrackingRow
+from amane.forum.errors import ForumStopped, ItemFailed, StopReason
+from amane.forum.executor import MAX_CONSECUTIVE_FAILURES, ForumExecutor
+from amane.forum.gateway import Downloaded
+from amane.forum.parse import Attachment, BoardQuota, ResourcePage, SearchHit, Wallet
+from amane.forum.plan import ORIGIN_MANUAL, ORIGIN_WANTED
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+MAGNET = "magnet:?xt=urn:btih:" + "b" * 40
+BOARD = "b-hd"
+
+
+def zip_with(text: str) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("links.txt", text)
+    return buffer.getvalue()
+
+
+@dataclass
+class Post:
+    title: str
+    board: str = BOARD
+    payload: bytes = field(default_factory=lambda: zip_with(MAGNET))
+    filename: str = "x.zip"
+    remaining: int | None = None
+
+
+class FakeGateway:
+    def __init__(
+        self,
+        posts: dict[str, list[tuple[str, Post]]] | None = None,
+        *,
+        wallet: Wallet | None = None,
+        stop_on_search: StopReason | None = None,
+        fail_search: bool = False,
+        fail_download: bool = False,
+    ) -> None:
+        self.posts = posts or {}
+        self.wallet = wallet or Wallet({BOARD: BoardQuota("高清有碼", 55, 0)}, NOW + timedelta(hours=6), 0)
+        self.stop_on_search = stop_on_search
+        self.fail_search = fail_search
+        self.fail_download = fail_download
+        self.searches: list[str] = []
+        self.downloads: list[str] = []
+        self.closed = False
+
+    async def fetch_wallet(self) -> Wallet:
+        return self.wallet
+
+    async def search(self, number: str) -> list[SearchHit]:
+        self.searches.append(number)
+        if self.stop_on_search is not None:
+            raise ForumStopped(self.stop_on_search)
+        if self.fail_search:
+            raise ItemFailed("search_timeout")
+        return [SearchHit(rid, post.board, "板块", post.title) for rid, post in self.posts.get(number, [])]
+
+    async def download(self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]) -> Downloaded:
+        post = next(p for posts in self.posts.values() for rid, p in posts if rid == resource_id)
+        page = ResourcePage(post.board, "板块", (Attachment("s1", post.filename, "1 KB"),), post.remaining)
+        if self.fail_download:
+            raise ItemFailed("download_failed")
+        if not allow(page):
+            return Downloaded(page, None)
+        self.downloads.append(resource_id)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        path = dest_dir / post.filename
+        path.write_bytes(post.payload)
+        return Downloaded(page, path)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def make(
+    repo: Repository, gateway: FakeGateway, tmp_path: Path, cfg: ForumConfig | None = None, **kw: object
+) -> tuple[ForumExecutor, list[float]]:
+    sleeps: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    executor = ForumExecutor(
+        repo,
+        gateway,
+        cfg or ForumConfig(enabled=True),
+        data_dir=tmp_path,
+        sleep=sleep,
+        uniform=lambda low, high: high,
+        now=lambda: NOW,
+        **kw,  # type: ignore[arg-type]
+    )
+    return executor, sleeps
+
+
+async def add_manual(repo: Repository, *numbers: str) -> None:
+    await repo.forum_tracking_save(
+        [TrackingRow(n, ORIGIN_MANUAL, None, NOW, NOW, stop_after=NOW + timedelta(days=90)) for n in numbers]
+    )
+
+
+async def test_found_downloads_extracts_links_and_stops_tracking(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("[SSIS-961] 標題")), ("r9", Post("ABC-001 別的片"))]})
+    await add_manual(repo, "SSIS-961")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert (report.searched, report.candidates, report.downloaded, report.links) == (1, 1, 1, 1)
+    assert report.found_numbers == ["SSIS-961"] and report.stopped is None
+    row = await repo.forum_tracking_get("SSIS-961")
+    assert row is not None and row.found and row.next_search_at is None and row.last_result == "found"
+    assert (tmp_path / "forum-downloads" / "SSIS-961" / "r1" / "x.zip").is_file()
+    items, total = await repo.forum_links_page(number=None, sources=None, limit=10, offset=0)
+    assert total == 1 and items[0].value == MAGNET and items[0].source == "magnet"
+    assert report.boards[0].used == 1 and report.boards[0].remaining == 54
+
+
+async def test_post_is_downloaded_only_once(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("SSIS-961"))]})
+    await add_manual(repo, "SSIS-961")
+    first, _ = make(repo, gateway, tmp_path)
+    await first.run()
+    await add_manual(repo, "SSIS-961")  # 重新到期 (比如用户又手动添加)
+    second, _ = make(repo, gateway, tmp_path)
+    report = await second.run()
+    assert gateway.downloads == ["r1"]
+    assert report.downloaded == 0
+
+
+async def test_no_candidates_retries_in_a_week(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("ABC-001"))]})
+    await add_manual(repo, "SSIS-961")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.candidates == 0 and gateway.downloads == []
+    row = await repo.forum_tracking_get("SSIS-961")
+    assert row is not None and not row.found and row.last_result == "no_candidates"
+    assert row.next_search_at == NOW + timedelta(days=7)
+
+
+async def test_post_without_links_does_not_count_as_found(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("SSIS-961 字幕", payload=zip_with("沒有任何連結")))]})
+    await add_manual(repo, "SSIS-961")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.downloaded == 1 and report.links == 0 and report.found_numbers == []
+    row = await repo.forum_tracking_get("SSIS-961")
+    assert row is not None and not row.found and row.last_result == "no_links"
+    assert row.next_search_at == NOW + timedelta(days=7)
+
+
+async def test_board_quota_exhausted_skips_and_retries_after_beijing_midnight(repo: Repository, tmp_path: Path) -> None:
+    wallet = Wallet({BOARD: BoardQuota("高清有碼", 55, 55)}, NOW + timedelta(hours=6), 55)
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("SSIS-961"))]}, wallet=wallet)
+    await add_manual(repo, "SSIS-961")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.skipped_quota == 1 and report.downloaded == 0 and gateway.downloads == []
+    row = await repo.forum_tracking_get("SSIS-961")
+    assert row is not None and row.last_result == "quota_skipped"
+    assert row.next_search_at == datetime(2026, 12, 17, 0, 0, tzinfo=UTC) - timedelta(hours=8)
+
+
+async def test_daily_limit_setting_caps_below_site_limit(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))], "AAA-002": [("r2", Post("AAA-002"))]})
+    await add_manual(repo, "AAA-001", "AAA-002")
+    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, daily_limit_per_board=1))
+    report = await executor.run()
+    assert gateway.downloads == ["r1"] and report.skipped_quota == 1
+    zero, _ = make(
+        repo,
+        FakeGateway({"AAA-003": [("r3", Post("AAA-003"))]}),
+        tmp_path,
+        ForumConfig(enabled=True, daily_limit_per_board=0),
+    )
+    await add_manual(repo, "AAA-003")
+    assert (await zero.run()).downloaded == 0
+
+
+async def test_page_says_no_remaining_skips_without_downloading(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("SSIS-961", remaining=0))]})
+    await add_manual(repo, "SSIS-961")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.skipped_quota == 1 and gateway.downloads == []
+
+
+@pytest.mark.parametrize("reason", [StopReason.CHALLENGE_REQUIRED, StopReason.LOGIN_REQUIRED])
+async def test_challenge_or_login_failure_stops_whole_task(
+    repo: Repository, tmp_path: Path, reason: StopReason
+) -> None:
+    gateway = FakeGateway(stop_on_search=reason)
+    await add_manual(repo, "AAA-001", "AAA-002")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.stopped is reason
+    assert gateway.searches == ["AAA-001"]  # 不再碰第二个番号
+    row = await repo.forum_tracking_get("AAA-001")
+    assert row is not None and row.last_searched_at is None  # 没搜成, 下次接着来
+
+
+async def test_consecutive_failures_stop_the_task(repo: Repository, tmp_path: Path) -> None:
+    numbers = [f"AAA-{i:03d}" for i in range(1, MAX_CONSECUTIVE_FAILURES + 3)]
+    gateway = FakeGateway(fail_search=True)
+    await add_manual(repo, *numbers)
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.stopped is StopReason.TOO_MANY_FAILURES
+    assert len(gateway.searches) == MAX_CONSECUTIVE_FAILURES
+    assert report.failures == {"search_timeout": MAX_CONSECUTIVE_FAILURES}
+    row = await repo.forum_tracking_get(numbers[0])
+    assert row is not None and row.last_result == "failed"
+
+
+async def test_download_failure_is_recorded_and_retried_next_day(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("SSIS-961"))]}, fail_download=True)
+    await add_manual(repo, "SSIS-961")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.failures == {"download_failed": 1} and report.stopped is None
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.downloaded_at is None and resource.last_error == "download_failed"
+    row = await repo.forum_tracking_get("SSIS-961")
+    assert row is not None and row.last_result == "failed" and row.next_search_at is not None
+    assert row.next_search_at < NOW + timedelta(days=7)
+
+
+async def test_malicious_attachment_is_rejected_but_post_is_remembered(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("SSIS-961", payload=b"PK\x03\x04junk"))]})
+    await add_manual(repo, "SSIS-961")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.failures == {"archive_bad_archive": 1}
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.downloaded_at is not None and resource.last_error == "archive_bad_archive"
+
+
+async def test_gaps_between_requests_use_configured_range(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))]})
+    await add_manual(repo, "AAA-001")
+    cfg = ForumConfig(enabled=True, request_gap_min_s=7, request_gap_max_s=9)
+    executor, sleeps = make(repo, gateway, tmp_path, cfg)
+    await executor.run()
+    # 请求: 次数页 (不等) -> 搜索 -> 帖子页: 后两次各等一次, 取区间上限
+    assert sleeps == [9, 9]
+
+
+async def test_tracking_syncs_from_wanted_list_with_release_dates(repo: Repository, tmp_path: Path) -> None:
+    async with repo._session() as session:
+        session.add(JavlibraryWantedEntry(number="SSIS-961", video_code="v1"))
+        session.add(JavlibraryWantedEntry(number="OLD-001", video_code="v2"))
+        await session.commit()
+    await repo.upsert_metadata("SSIS-961", release="2026-12-14")
+    await repo.upsert_metadata("OLD-001", release="2026-01-01")
+    executor, _ = make(repo, FakeGateway(), tmp_path)
+    await executor.run()
+    fresh = await repo.forum_tracking_get("SSIS-961")
+    old = await repo.forum_tracking_get("OLD-001")
+    assert fresh is not None and fresh.origin == ORIGIN_WANTED and fresh.release_date == date(2026, 12, 14)
+    assert fresh.next_search_at == datetime(2026, 12, 21, tzinfo=UTC)
+    assert old is not None and old.next_search_at is None and old.last_result == "expired"
+    # 不再想要: 追踪项随之删除; 手动项保留
+    async with repo._session() as session:
+        await session.delete(await session.get(JavlibraryWantedEntry, "SSIS-961"))
+        await session.commit()
+    await add_manual(repo, "MAN-001")
+    again, _ = make(repo, FakeGateway(), tmp_path)
+    await again.run()
+    assert await repo.forum_tracking_get("SSIS-961") is None
+    assert await repo.forum_tracking_get("MAN-001") is not None
+
+
+async def test_manual_numbers_are_searched_even_when_not_due(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("SSIS-961"))]})
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run(["ssis-961"])
+    assert gateway.searches == ["SSIS-961"] and report.found_numbers == ["SSIS-961"]
+
+
+async def test_disabled_midway_stops(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway()
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path, is_enabled=lambda: False)
+    report = await executor.run()
+    assert report.stopped is StopReason.DISABLED and gateway.searches == []
+
+
+async def test_nothing_due_does_not_touch_the_site(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway()
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.numbers_total == 0 and gateway.searches == []
