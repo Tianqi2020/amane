@@ -1,0 +1,123 @@
+"""规则变更登记表 (台账 Q182 ③): 改了「数据规则」的变更登记在这里, 并能数出每条规则还有多少对象没按新规则重跑过.
+
+数据规则变了 (身份判定、字段取舍、演员核对 ...) 之后, 库里的存量要重跑对应任务才会按新规则重新生成; 登记表让
+「哪些规则已经落到存量上、哪些还没有」可查, 而不是靠人记 (见 ``GET /api/lineage/rule-changes``).
+
+**判断「某个对象按新规则处理过没有」** (取不到比对象更细的「按哪条规则」记录, 只能比时间):
+
+- 影片: 第二层 ``identity_judgments`` 里这部片 (``metadata_id``) 最近一次判定的 ``created_at``. 每次刮削 / 窄化 / 用户点选都会
+  写一条判定, 所以它就是「最后一次按规则处理」的时间; 不用 ``Metadata.updated_at`` (任何手改都会动它). 没有任何判定记录的
+  (旧数据、第二层写失败) 一律算「还没重跑」.
+- 演员: 第二层不记演员, 用「该演员最近一次完成 (DONE) 的 ``actor_scrape`` 任务的 ``finished_at``」.
+
+比较口径是 ``对象最近处理时间 < 规则生效时间`` (生效时间取合入主线的时刻). **局限**: 这是时间比较, 不是「这次处理确实用了这条规则」的记录:
+(1) 只刮削了却没走到这条规则的分支, 也算已重跑 (规则的影响面不是全体对象时, 数字偏小); (2) 批量清除任务记录会让演员
+被算成未重跑 (数字偏大, 刮削 / 演员刮削任务在补全来源库做过之前本来就保留); (3) 判定记录晚于规则生效但跑的是旧进程
+(开发版没重启) 时会被算成已重跑. 要精确到「用了哪条规则」, 得在判定行里记规则版本, 本期不做.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Literal
+
+from ..db.models import TaskType
+from .store import JUDGMENTS
+
+if TYPE_CHECKING:
+    from ..db.repository import Repository
+    from .store import LineageStore
+
+Subject = Literal["movie", "actor"]
+
+
+@dataclass(frozen=True, slots=True)
+class RuleChange:
+    id: str
+    """登记编号, 如 ``PR125``; 全表唯一."""
+    title: str
+    effective_at: datetime
+    """规则生效时间 (UTC): 合入主线的时刻. 早于它处理过的对象是按旧规则算的."""
+    commit: str
+    """合入提交 (主线上的 merge 提交短哈希)."""
+    subject: Subject
+    """影响的对象: 影片 / 演员."""
+    rerun_task: TaskType
+    """要重跑的任务类型."""
+    note: str = ""
+
+
+RULE_CHANGES: tuple[RuleChange, ...] = (
+    RuleChange(
+        id="PR125",
+        title="演员身份核对",
+        effective_at=datetime(2026, 12, 10, 5, 4, 35, tzinfo=UTC),
+        commit="869b7b51",
+        subject="actor",
+        rerun_task=TaskType.ACTOR_SCRAPE,
+    ),
+    RuleChange(
+        id="PR142",
+        title="身份判定第二期",
+        effective_at=datetime(2026, 12, 12, 0, 27, 18, tzinfo=UTC),
+        commit="903e55dc",
+        subject="movie",
+        rerun_task=TaskType.SCRAPE,
+    ),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RuleChangeStatus:
+    change: RuleChange
+    total: int
+    """该类对象总数 (影片: 未弃置的; 演员: 全部)."""
+    pending: int | None
+    """还没按新规则重跑过的对象数; 取不到依据 (第二层不可用) 时为 ``None``."""
+
+
+def _parse(value: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+async def _last_judgment_times(store: LineageStore) -> dict[int, datetime]:
+    conn = await store.connection()
+    out: dict[int, datetime] = {}
+    async with conn.execute(
+        f"SELECT metadata_id, MAX(created_at) FROM {JUDGMENTS} WHERE metadata_id IS NOT NULL GROUP BY metadata_id"
+    ) as cursor:
+        for metadata_id, created in await cursor.fetchall():
+            if (when := _parse(created)) is not None:
+                out[int(metadata_id)] = when
+    return out
+
+
+async def rule_change_statuses(
+    repo: Repository, store: LineageStore | None, changes: tuple[RuleChange, ...] = RULE_CHANGES
+) -> list[RuleChangeStatus]:
+    """每条规则变更的未重跑对象数 (只读)."""
+    movie_ids = await repo.live_metadata_ids() if any(c.subject == "movie" for c in changes) else []
+    actor_ids = await repo.all_actor_ids() if any(c.subject == "actor" for c in changes) else []
+    movie_times = await _last_judgment_times(store) if store is not None and movie_ids else None
+    actor_times = (
+        await repo.last_done_task_times(TaskType.ACTOR_SCRAPE, "actor_id")
+        if any(c.subject == "actor" for c in changes)
+        else {}
+    )
+    out: list[RuleChangeStatus] = []
+    for change in changes:
+        if change.subject == "movie":
+            ids, times = movie_ids, movie_times
+        else:
+            ids, times = actor_ids, actor_times
+        if times is None:
+            out.append(RuleChangeStatus(change, len(ids), None if ids else 0))
+            continue
+        pending = sum(1 for i in ids if (t := times.get(i)) is None or t < change.effective_at)
+        out.append(RuleChangeStatus(change, len(ids), pending))
+    return out

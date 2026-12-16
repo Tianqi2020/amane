@@ -19,6 +19,7 @@ from ..aggregate.actor_identity import (
     known_name_origins,
     merge_actor_checked,
     page_entity_names,
+    prior_anchor_eligible,
     prior_anchor_sites,
     resolve_site_results,
 )
@@ -375,7 +376,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             profile_sites,
             known_names=known_name_origins(await self._repo.get_actor_aliases(payload.actor_id), stored),
             blind_sites={str(site) for site in released_blind},
-            prior_anchors=prior_anchor_sites(stored, actor.name, verdicts),
+            prior_anchors=prior_anchor_sites(
+                stored,
+                actor.name,
+                verdicts,
+                await self._prior_film_refs(actor.id or payload.actor_id, stored, by_site, verdicts),
+            ),
         )
         # 本次结果优先写回, 空位由库内值兜底.
         site_agg = merge_actor_checked(
@@ -554,6 +560,26 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             task_id=get_task_id(),
             note=note,
         )
+
+    async def _prior_film_refs(
+        self,
+        actor_id: int,
+        stored: Mapping[str, ActorMetadata],
+        results: Mapping[str, ActorMetadata | None],
+        verdicts: Mapping[str, PriorVerdict],
+    ) -> dict[str, FilmRefs]:
+        """本次不在场、但存着带作品列表快照的站: 按当前库里影片给出比对依据, 供 ``prior_anchor_sites`` 重算作品证据.
+        没有资格当锚的快照 (没有判定记录、未采用等, 见 ``prior_anchor_eligible``) 不查库."""
+        refs: dict[str, FilmRefs] = {}
+        present = [meta for meta in results.values() if meta is not None]
+        for site, meta in stored.items():
+            if results.get(site) is not None or not (meta.film_numbers or meta.film_titles):
+                continue
+            if not prior_anchor_eligible(meta, verdicts.get(site)):
+                continue
+            others = await self._stage_names.entity_ids_named(page_entity_names(meta, present))
+            refs[site] = await self._repo.get_actor_film_refs(actor_id, [*others])
+        return refs
 
     async def _resolve_identity(
         self,

@@ -99,7 +99,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | HMV 来源 (`crawlers/sites/hmv.py`, 有码默认路由末位、默认按需抓取) | 无对应来源; 上游改默认路由、`on_demand` 默认值机制或 `SiteName` 时受影响 | [content-routes.md](content-routes.md), [crawlers.md](crawlers.md) |
 | 徽标 `Badge` 全局不转大写 (`theme.ts`) | 沿用 Mantine 默认大写 | [frontend.md](frontend.md) |
 | 冲突审核「重审」 (`reviews/rejudge/`, `TaskType.REVIEW_REJUDGE`, 日志表 `review_rejudge_log`, `FacetDedupStatus` / `CostarStatus` 的 `WITHDRAWN`, `review_retry.py` 抽出 `plan_rule_pass` / `finish_rule_pass`, `merge_facet_group` 与 `_void_sougouwiki_pending` 的可选参数) | 无对应设计; 上游改 NFO 重试的规则层、分类重名合并、审核表状态枚举、`TaskType` 与 worker 并发表时受影响 | [review-rejudge.md](review-rejudge.md) |
-| 按需站少走一次: 触发原因补不了不请求、javdb 放第三段第二轮 (`aggregate/on_demand_gate.py`, `SiteConfig.on_demand_late`, `engine._collect_rescue` 抽出 `_run_round`) | 按需站同一轮并发请求, 只要允许字段里有空就请求 | [crawlers.md](crawlers.md) |
+| 按需站少走一次: 触发原因补不了不请求、javdb 放第三段第二轮 (`aggregate/on_demand_gate.py`, `SiteConfig.on_demand_late`, `engine._collect_rescue` 抽出 `_run_round`); 按需站 `nothing_to_fill` / `trigger_unfillable` 跳过只写报告、不置 `state.fetched` 为 `None` (旧快照交 `_freeze_unrequested_on_demand` 冻结) | 按需站同一轮并发请求, 只要允许字段里有空就请求 | [crawlers.md](crawlers.md) |
 | 工作位软让位 (`scheduler/slot_park.py`, `WorkerConfig.max_parked`, `QueueClock.listener`, solver 等待记排队) | 排队等限速也占着工作位 | [task-system.md](task-system.md) |
 | 代理池 (`net/proxy_pool.py`、`crawlers/archive_pool.py`、`NetworkConfig.proxy_exits`、`SiteConfig` 的 `proxy_exits` / `rate_limit_scope` / `sticky_exit` / `exit_region`、`WebClient._send` 的出口选择与换出口、`AppRuntime.exit_health`、`HttpExchangeMeta.exit` 与 `record_http(exit=)`、`archive._gated(..., *, url)` 与 `archive_still` 的 `url` 参数、`secret_scrub` 对所有 URL 值登记其中的凭据) | 一个全局代理 `network.proxy` 与站点 `proxy`, 无出口选择; 存档只有单个 `ArchiveGate` | [proxy-pool.md](proxy-pool.md), [crawlers.md](crawlers.md) |
 | 分类详情主体在 `web/src/components/media/facet-detail-view.tsx` (路由 `catalog.$kind_.$facetId.tsx` 只是薄壳, 系列补全的 `series-gaps_.$facetId.tsx` 也复用); 演员详情页头在 `web/src/components/media/actor-detail-header.tsx` | 主体与页头写在路由文件里 | 上游改这两个路由文件时, 把改动移植到对应的新文件 |
@@ -107,6 +107,14 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 共演名单清洗与补抓收窄 (`crawlers/cast_names.py`, `aggregate/costar_gate.py`, `engine` 的 `costar_narrow`, 设置 `scraping.costar_gap_narrow`) | 共演缺口触发整批兜底站 | [crawlers.md](crawlers.md) |
 | 兜底站失败记录 (表 `rescue_failures` / `rescue_site_health`, `handlers/rescue_failures.py`, `db/repos/rescue_failures.py`, `lineage/site_gaps.py` 的 `source="rescue"`, 设置 `scraping.rescue_*`) | 兜底站失败只写日志 | [lineage.md](lineage.md) |
 | 图片待审「本地已有」图的只读读取 (`api/routes/unresolved_reviews.py` 的 `/reviews/images/{id}/local`) | 无 | [review-rejudge.md](review-rejudge.md) |
+| 代理端点 `/resources/proxy` 的「已下架」判定随 coalesce 共享给并发等待方, 上游答 404 / 410 回 404 并进负缓存 (`api/routes/resources.py`, `app/proxy_failure_cache.py`; Q208) | 失败一律 502, 各请求自己判定 | [api.md](api.md) |
+| r18 镜像同片商品查询在一次刮削内共用, `anchor_cid` 先查成锚点行再与整行锚点走同一路径 (`crawlers/r18dev/edition_cache.py`, `edition_lookup.py`; Q179) | 无对应设计; 上游改 `find_edition_rows` 或 DMM 版次选择时受影响 | [crawlers.md](crawlers.md) |
+| 下载失败 404 / 410 记 WARNING 而非 ERROR (`WebClient.download`; Q220) | 一律 ERROR | [crawlers.md](crawlers.md) |
+| HEAD 核对: 同主机连续 3 次 405 后 6 小时内不再发, 交回 `RemoteInfo.skipped` (`WebClient.head_info`, `ResourceStore` 记「跳过」; Q221) | 每次都发 HEAD | [crawlers.md](crawlers.md) |
+| 上游占位图记录落盘跨重启保留, 变动合并延迟写盘, 关闭时 flush (`ResourceStore._mark_placeholder_dirty` / `flush_placeholder_memory`, `upstream_placeholders.json`; Q201) | 只放内存 | [data-model.md](data-model.md) |
+| 演员身份核对: 不在场站的锚按当前库里影片重算, 清空档案同时删身份判定记录 (`aggregate/actor_identity.py::prior_anchor_sites`, `db/repos/facets.py`; Q198) | 沿用上次的判定 | [crawlers.md](crawlers.md) |
+| 用户手动发起的管理类任务入队优先级高一级 (`api/support/task_resolve.py::MANAGEMENT_TASK_TYPES`; Q224) | 一律优先级 0 | [task-system.md](task-system.md) |
+| 规则变更登记表与只读接口 (`lineage/rule_changes.py`, `api/routes/lineage.py`; Q182 ③) | 无对应设计; 上游改 `lineage.db` 判定表结构时受影响 | [lineage.md](lineage.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

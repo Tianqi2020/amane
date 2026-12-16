@@ -2,6 +2,7 @@
 
 import asyncio
 import random
+import time
 import tracemalloc
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -837,6 +838,21 @@ class TestStreamingDownload:
         assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("status", "level"), [(404, "warning"), (410, "warning"), (429, "error")])
+    async def test_download_http_error_log_level(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status: int, level: str
+    ):
+        """Q220: 404 / 410 (下架、没有该画质) 是预期结果, 记 WARNING; 429 等真失败仍记 ERROR."""
+        client = _blocked_client(
+            monkeypatch, _StubSession(_StubResponse(url="https://pics.example/a.mp4", status=status))
+        )
+        with structlog.testing.capture_logs() as logs:
+            assert await client.download("https://pics.example/a.mp4", tmp_path / "a.mp4") is False
+        failed = [e for e in logs if e["event"] == "download failed"]
+        assert [e["log_level"] for e in failed] == [level]
+        assert failed[0]["status"] == status
+
+    @pytest.mark.asyncio
     async def test_length_mismatch_fails(self, monkeypatch: pytest.MonkeyPatch, tmp_path):
         """正文比声明长: 校验失败, 不留文件."""
         session = _RangeStubSession(_STREAM_BODY, declare_length=len(_STREAM_BODY) - 10)
@@ -1599,6 +1615,46 @@ class TestRemoteInfoAndHead:
         assert info is not None
         assert info.status == 405
         assert not [e for e in logs if e["log_level"] == "error"]
+        assert len(session.calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_host_with_repeated_405_is_not_probed_again(self, monkeypatch: pytest.MonkeyPatch):
+        """Q221: 某主机对 HEAD 连续 3 次回 405 (期间没有成功) 后暂不再发 HEAD, 交回 skipped 的 405; 别的主机照常; 6 小时后重试."""
+        session = _StubSession(_StubResponse(url=self.URL, status=405))
+        client = _blocked_client(monkeypatch, session)
+        for _ in range(3):
+            info = await client.head_info(self.URL)
+            assert info is not None and info.status == 405 and not info.skipped
+        assert len(session.calls) == 3
+
+        skipped = await client.head_info("https://pics.example/b.jpg")
+        assert skipped is not None and skipped.skipped and skipped.status == 405
+        assert len(session.calls) == 3  # 没有再发
+
+        other = _StubSession(_StubResponse(url="https://other.example/a.jpg", status=200))
+        stub_web_session(monkeypatch, client, other)
+        assert await client.head_info("https://other.example/a.jpg") is not None
+        assert len(other.calls) == 1
+
+        assert client._head_skip_until["pics.example"] - time.monotonic() == pytest.approx(6 * 3600, abs=60)
+        client._head_skip_until["pics.example"] = time.monotonic() - 1  # 6 小时过去
+        stub_web_session(monkeypatch, client, session)
+        retried = await client.head_info(self.URL)
+        assert retried is not None and not retried.skipped
+        assert len(session.calls) == 4
+
+    @pytest.mark.asyncio
+    async def test_405_streak_is_cleared_by_success(self, monkeypatch: pytest.MonkeyPatch):
+        """Q221: 中间有一次成功, 连续计数清零: 405 / 405 / 200 / 405 / 405 之后仍照常发 HEAD."""
+        statuses = [405, 405, 200, 405, 405]
+        client = _blocked_client(monkeypatch, _StubSession(_StubResponse(url=self.URL, status=405)))
+        for status in statuses:
+            stub_web_session(monkeypatch, client, _StubSession(_StubResponse(url=self.URL, status=status)))
+            info = await client.head_info(self.URL)
+            assert info is not None and not info.skipped
+        session = _StubSession(_StubResponse(url=self.URL, status=200))
+        stub_web_session(monkeypatch, client, session)
+        assert (await client.head_info(self.URL)) is not None
         assert len(session.calls) == 1
 
     @pytest.mark.asyncio

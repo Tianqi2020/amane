@@ -16,6 +16,7 @@ import pytest
 from amane.crawlers.editions import EditionKind, pick_by_duration
 from amane.crawlers.models import FileDuration, SearchQuery
 from amane.crawlers.r18dev import R18Repository, to_metadata
+from amane.crawlers.r18dev.edition_cache import edition_rows_scope
 from amane.crawlers.r18dev.edition_rows import EVIDENCE_ONLY_KEY, to_product
 from amane.crawlers.r18dev.models import R18Video, R18VideoDetail
 from amane.crawlers.sites import r18dev as r18dev_site
@@ -75,10 +76,16 @@ class _FakeSession:
         by_dvd: list[dict],
         by_key: list[dict],
         by_maker: list[dict] | None = None,
+        by_cid: list[dict] | None = None,
         cast: list[tuple[str, int]] | None = None,
         fail_on: str | None = None,
     ) -> None:
-        self._rows = {"upper(dvd_id) >=": by_dvd, "ANY(:keys)": by_key, "maker_id = :maker": by_maker or []}
+        self._rows = {
+            "WHERE content_id = :cid": by_cid or [],
+            "upper(dvd_id) >=": by_dvd,
+            "ANY(:keys)": by_key,
+            "maker_id = :maker": by_maker or [],
+        }
         self._cast = cast or []
         self._fail_on = fail_on
         self.calls: list[tuple[str, Mapping[str, Any]]] = []
@@ -242,6 +249,32 @@ class TestFindEditionRows:
             "content_id ~* :pattern" in sql and "ORDER BY release_date ASC NULLS LAST, content_id, service_code" in sql
         )
         assert re.match(params["pattern"], "1sdde00733v") and not re.match(params["pattern"], "1sdde07330")
+
+    async def test_anchor_cid_and_anchor_row_give_same_rows(self) -> None:
+        """Q179: DMM 只传 cid、r18dev 传整行, 两种调用结果一致 (cid 先查成锚点行); 共用缓存时后到的拿到同一份."""
+        by_key = [_DIGITAL, _DIGITAL_V, _MONO, _MONO_V]
+        with_row = await R18Repository(_session(by_cid=[_DIGITAL])).find_edition_rows(  # type: ignore[arg-type]
+            "SDDE-733", anchor=_DIGITAL
+        )
+        session = _session(by_cid=[_DIGITAL], by_key=by_key)
+        with_cid = await R18Repository(session).find_edition_rows("SDDE-733", anchor_cid="1sdde00733")  # type: ignore[arg-type]
+        assert with_cid == with_row
+        assert any("WHERE content_id = :cid" in sql for sql, _ in session.calls)
+        with edition_rows_scope():
+            session = _session(by_cid=[_DIGITAL], by_key=by_key)
+            first = await R18Repository(session).find_edition_rows("SDDE-733", anchor_cid="1sdde00733")  # type: ignore[arg-type]
+            n = len(session.calls)
+            second = await R18Repository(session).find_edition_rows("SDDE-733", anchor=_DIGITAL)  # type: ignore[arg-type]
+            assert first == second
+            assert len(session.calls) == n  # 命中缓存, 不再查询
+
+    async def test_anchor_cid_without_mirror_row_is_not_cached(self) -> None:
+        with edition_rows_scope():
+            session = _session()  # 镜像里没有这个 cid
+            await R18Repository(session).find_edition_rows("SDDE-733", anchor_cid="1sdde99999")  # type: ignore[arg-type]
+            first_calls = len(session.calls)
+            await R18Repository(session).find_edition_rows("SDDE-733", anchor_cid="1sdde99999")  # type: ignore[arg-type]
+            assert len(session.calls) > first_calls  # 第二次重新查, 没有写缓存
 
     async def test_unparseable_number_and_limit(self) -> None:
         assert await R18Repository(_session()).find_edition_rows("123") == []  # type: ignore[arg-type]

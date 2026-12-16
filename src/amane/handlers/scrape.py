@@ -81,6 +81,7 @@ from ..config import NfoConfig
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
+from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
@@ -419,7 +420,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         # 裁决上下文: 留存的答复记上文件与任务, 写库后补条目 id; ``readjudicate`` 时不复用留存.
         roster = await self._cast_roster.keys()  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)
-        with ruling_scope(media_file_id=payload.media_file_id, force=payload.readjudicate), cast_roster_scope(roster):
+        with (
+            ruling_scope(media_file_id=payload.media_file_id, force=payload.readjudicate),
+            cast_roster_scope(roster),
+            edition_rows_scope(),
+        ):
             return await self._handle(payload)
 
     async def _handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
@@ -999,6 +1004,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 thumb_out = materialized.thumb_urls
                 trailer_out = materialized.trailer_urls
                 self._note_materialized_origins(result.metadata, materialized.origins)
+                if materialized.extrafanart_urls is not None:  # (fork) 剧照取实际下到图的那一组 (显示与 NFO 取首组)
+                    result.metadata.extrafanart_urls = materialized.extrafanart_urls
                 images_materialized = True
                 source_hashes = {  # (fork) 下架片剧照兜底: 剧照全部失效时再请求只补剧照的兜底来源并重下
                     **source_hashes,
