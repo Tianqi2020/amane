@@ -29,7 +29,7 @@ from ...parsing.file_info import ContentType
 from ...plugins.models import SourceTrait
 from ..actor.sites.avwiki_perfect import WIKI_PATH, WikiWork, actor_page_works, film_number, page_url, parse_works
 from ..base import Crawler, CrawlerProfile
-from ..http import capture_detail
+from ..http import CapturedPage, capture_detail, replay_captured
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import is_same_name, prefix_digits, select_number_index
 from ..seesaawiki import encode_page_name, get_wiki_html
@@ -57,24 +57,39 @@ LABEL_PAGES: dict[str, tuple[str, ...]] = {
     "CPDE": ("最強属性",),
 }
 
-_CACHE: dict[str, tuple[float, list[WikiWork]]] = {}
-_ACTOR_CACHE: dict[str, tuple[float, float, tuple[str | None, list[WikiWork]]]] = {}
-"""(fork) 演员页缓存: 页地址 → (写入时刻, 有效秒数, 解析结果). 键是演员名, 数量不设上限会越积越多, 见 ``_actor_cache_put``."""
+_CACHE: dict[str, tuple[float, list[WikiWork], list[CapturedPage]]] = {}
+_ACTOR_CACHE: dict[str, tuple[float, float, tuple[str | None, list[WikiWork]], list[CapturedPage]]] = {}
+"""(fork) 演员页缓存: 页地址 → (写入时刻, 有效秒数, 解析结果, 当初截到的页面; 命中时靠它把原文放回当前截取). 键是演员名, 数量不设上限会越积越多, 见 ``_actor_cache_put``."""
 ACTOR_CACHE_MAX = 256
 """演员页缓存最多这么多条; 超出先清过期项, 还超就丢最早写入的."""
 ACTOR_NOT_FOUND_TTL = 600.0
 """演员页 404 的缓存秒数 (短于正常页的 ``CACHE_TTL``): 同一批影片反复问同一个查无此页的艺名不再逐次请求, 站点补页后也很快能取到."""
 
 
-def _actor_cache_put(url: str, value: tuple[str | None, list[WikiWork]], ttl: float) -> None:
+def _actor_cache_put(url: str, value: tuple[str | None, list[WikiWork]], ttl: float, pages: list[CapturedPage]) -> None:
     """(fork) 写演员页缓存并限制条数: 先清过期项, 仍超过 ``ACTOR_CACHE_MAX`` 就丢最早写入的."""
     now = time.monotonic()
-    for key in [k for k, (at, life, _) in _ACTOR_CACHE.items() if now - at >= life]:
+    for key in [k for k, (at, life, _, _p) in _ACTOR_CACHE.items() if now - at >= life]:
         del _ACTOR_CACHE[key]
     _ACTOR_CACHE.pop(url, None)
-    _ACTOR_CACHE[url] = (now, ttl, value)
+    _ACTOR_CACHE[url] = (now, ttl, value, pages)
     while len(_ACTOR_CACHE) > ACTOR_CACHE_MAX:
         del _ACTOR_CACHE[next(iter(_ACTOR_CACHE))]
+
+
+PAGE_CACHE_MAX = 128
+"""作品页缓存 (每条带当初截到的页面原文) 最多这么多条; 写入时先清过期项, 还超就丢最早写入的."""
+
+
+def _cache_put(url: str, works: list[WikiWork], pages: list[CapturedPage]) -> None:
+    """写作品页缓存并限制条数 (同 ``_actor_cache_put``)."""
+    now = time.monotonic()
+    for key in [k for k, (at, _w, _p) in _CACHE.items() if now - at >= CACHE_TTL]:
+        del _CACHE[key]
+    _CACHE.pop(url, None)
+    _CACHE[url] = (now, works, pages)
+    while len(_CACHE) > PAGE_CACHE_MAX:
+        del _CACHE[next(iter(_CACHE))]
 
 
 def clear_cache() -> None:
@@ -201,31 +216,35 @@ class AvWikiPerfectFilmCrawler(Crawler):
         """取一页演员页并解析; 404 / 不是演员页给 ``(None, [])``. 缓存命中不扣额度."""
         cached = _ACTOR_CACHE.get(url)
         if cached is not None and time.monotonic() - cached[0] < cached[1]:
+            replay_captured(cached[3], reused="process_cache")
             return cached[2]
         budget.spend()
-        try:
-            text = await get_wiki_html(self.client, url, cookies=self.cookies)
-        except RequestError as exc:
-            if exc.reason is FailureReason.NOT_FOUND:
-                _actor_cache_put(url, (None, []), ACTOR_NOT_FOUND_TTL)  # (fork) 404 也短期缓存
-                return None, []
-            raise
+        with capture_detail() as capture:  # 内层: 记下这一页并入外层; 缓存里留一份, 命中时放回
+            try:
+                text = await get_wiki_html(self.client, url, cookies=self.cookies)
+            except RequestError as exc:
+                if exc.reason is FailureReason.NOT_FOUND:
+                    _actor_cache_put(url, (None, []), ACTOR_NOT_FOUND_TTL, list(capture.pages))  # (fork) 404 也短期缓存
+                    return None, []
+                raise
         parsed = actor_page_works(text)
-        _actor_cache_put(url, parsed, CACHE_TTL)  # (fork)
+        _actor_cache_put(url, parsed, CACHE_TTL, list(capture.pages))  # (fork)
         return parsed
 
     async def _works(self, url: str, budget: _Budget) -> list[WikiWork] | None:
         """取一页并解析作品行; 404 返回 ``None``. 缓存命中不扣额度."""
         cached = _CACHE.get(url)
         if cached is not None and time.monotonic() - cached[0] < CACHE_TTL:
+            replay_captured(cached[2], reused="process_cache")
             return cached[1]
         budget.spend()
-        try:
-            text = await get_wiki_html(self.client, url, cookies=self.cookies)
-        except RequestError as exc:
-            if exc.reason is FailureReason.NOT_FOUND:
-                return None
-            raise
+        with capture_detail() as capture:
+            try:
+                text = await get_wiki_html(self.client, url, cookies=self.cookies)
+            except RequestError as exc:
+                if exc.reason is FailureReason.NOT_FOUND:
+                    return None
+                raise
         works = parse_works(Selector(text=text))
-        _CACHE[url] = (time.monotonic(), works)
+        _cache_put(url, works, list(capture.pages))
         return works

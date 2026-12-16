@@ -18,8 +18,10 @@ import { Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  checkSourcePagesMutation,
   clearDataUsageItemsMutation,
   getDataUsageQueryKey,
+  lineageBackfillMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { DataClearResult } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
@@ -101,6 +103,16 @@ export function DataUsagePanel() {
     },
   });
 
+  // 来源库 / 第二层维护: 都是后台任务, 提交后在任务页看结果
+  const pagesCheckMutation = useAppMutation({
+    mutationOptions: checkSourcePagesMutation(),
+    successToast: t("maintenance.submitted"),
+  });
+  const lineageBackfillTask = useAppMutation({
+    mutationOptions: lineageBackfillMutation(),
+    successToast: t("maintenance.submitted"),
+  });
+
   function toggleItem(key: string) {
     setSelected((prev) => {
       const next = new Set(prev);
@@ -176,6 +188,31 @@ export function DataUsagePanel() {
           {t("moved.placeholders")}
         </Link>
       </Text>
+
+      <Group gap="xs" data-testid="sources-maintenance">
+        <Tooltip label={t("maintenance.pagesCheckHint")} multiline maw={320}>
+          <Button
+            size="xs"
+            variant="default"
+            loading={pagesCheckMutation.isPending}
+            disabled={runningTasks > 0}
+            onClick={() => pagesCheckMutation.mutate({})}
+          >
+            {t("maintenance.pagesCheck")}
+          </Button>
+        </Tooltip>
+        <Tooltip label={t("maintenance.lineageBackfillHint")} multiline maw={320}>
+          <Button
+            size="xs"
+            variant="default"
+            loading={lineageBackfillTask.isPending}
+            disabled={runningTasks > 0}
+            onClick={() => lineageBackfillTask.mutate({})}
+          >
+            {t("maintenance.lineageBackfill")}
+          </Button>
+        </Tooltip>
+      </Group>
 
       {error ? (
         <Alert icon={<IconAlertCircle size={18} />} color={toneColor("danger")} variant="light">
@@ -340,7 +377,12 @@ export function DataUsagePanel() {
             items={confirming ? chosen : []}
             pending={clearMutation.isPending}
             onCancel={() => setConfirming(false)}
-            onConfirm={() => clearMutation.mutate({ body: { keys: chosen.map((i) => i.key) } })}
+            onConfirm={(confirmLossy) =>
+              clearMutation.mutate({
+                // 直接传确认框里勾选框的状态.
+                body: { keys: chosen.map((i) => i.key), confirm_lossy: confirmLossy },
+              })
+            }
           />
         </>
       )}

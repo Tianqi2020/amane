@@ -121,3 +121,29 @@ def test_nfo_backup_rollback_goes_through_fsops_and_is_recorded(
     rows = rows_by_name(store)
     assert rows["a.nfo"]["action"] == "move_in" and rows["a.nfo"]["library_root"] == str(root)
     assert rows["a.nfo.bak"]["action"] == "move_out"
+
+
+def test_extra_backup_is_moved_back_when_the_replace_fails(
+    store: OutputsStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """已有 .bak 时现有 NFO 另存成额外备份; 之后替换失败, 额外备份也要挪回原名 (不能让 NFO 消失)."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    nfo = root / "a.nfo"
+    nfo.write_text("current user nfo", encoding="utf-8")
+    (root / "a.nfo.bak").write_text("older", encoding="utf-8")
+    real_replace = Path.replace
+
+    def failing_replace(self: Path, target: Path | str) -> Path:
+        if self.name.endswith(".tmp"):
+            raise OSError("sharing violation")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", failing_replace)
+    with pytest.raises(OSError, match="sharing violation"):
+        _write_nfo_bytes(nfo, b"new", backup=True, library_root=root)
+    monkeypatch.undo()
+
+    assert nfo.read_text(encoding="utf-8") == "current user nfo"
+    assert (root / "a.nfo.bak").read_text(encoding="utf-8") == "older"
+    assert not list(root.glob("a.nfo.*.bak"))

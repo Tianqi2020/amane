@@ -383,9 +383,9 @@ async def test_screen_notes_of_a_locked_field_are_not_merged_into_lineage_steps(
     captured: list[dict[str, list[str]]] = []
     real = ScrapeHandler._record_lineage
 
-    async def spy(self, meta, result, bound, payload):
+    async def spy(self, meta, result, bound, payload, *rest):
         captured.append({k: list(v) for k, v in result.field_notes.items()})
-        return await real(self, meta, result, bound, payload)
+        return await real(self, meta, result, bound, payload, *rest)
 
     monkeypatch.setattr(ScrapeHandler, "_record_lineage", spy)
 

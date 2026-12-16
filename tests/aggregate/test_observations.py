@@ -354,3 +354,25 @@ async def test_only_miss_attempts_carry_search_pages() -> None:
     mismatch = got["javbus:ja"]
     assert mismatch.outcome == "clue_mismatch"
     assert "https://x.test/search?q=X" not in [p.url for p in mismatch.pages]
+
+
+@pytest.mark.asyncio
+async def test_http_site_without_any_page_is_listed_and_warned() -> None:
+    """HTTP 站取到了结果却没有页面 (爬虫漏截): 收集器列出这个站, 引擎记一条 warning; 有页面的站不列."""
+    from structlog.testing import capture_logs
+
+    from amane.aggregate.models import ObservationCollector
+
+    meta = _full_metadata(number="X", plot="<p>简介</p>")
+    with capture_logs() as logs:
+        missing = await execute_graph(_graph(DB), {K1: MockCrawler(meta)}, SearchQuery("X"))
+        present = await execute_graph(_graph(DB), {K1: PageCrawler(meta)}, SearchQuery("X"))
+    warned = [e for e in logs if e["event"] == "observation without page"]
+    assert [e["key"] for e in warned] == [K1]  # 只有没留页面的那次
+
+    only_missing, only_present = ObservationCollector(), ObservationCollector()
+    for obs in missing.observations:
+        only_missing.add_observation(obs)
+    for obs in present.observations:
+        only_present.add_observation(obs)
+    assert only_missing.pages_missing_sites == [K1] and only_present.pages_missing_sites == []

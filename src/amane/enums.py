@@ -309,6 +309,8 @@ class TaskType(StrEnum):
     LEGACY_CLEANUP = "legacy_cleanup"
     DISCARD_MOVIE_NFO = "discard_movie_nfo"
     SOURCES_BACKFILL = "sources_backfill"
+    SOURCES_PAGES_CHECK = "sources_pages_check"  # (fork)
+    LINEAGE_BACKFILL = "lineage_backfill"  # (fork)
     FACET_NAMES_SYNC = "facet_names_sync"
     OUTPUTS_CHECK = "outputs_check"
     PERFORMER_FLAG_SYNC = "performer_flag_sync"  # (fork)

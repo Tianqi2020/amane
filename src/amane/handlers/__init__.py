@@ -15,6 +15,7 @@ from .forum_search import *  # (fork)
 from .genre_canon import *
 from .javlibrary_sync import *  # (fork)
 from .legacy_cleanup import *
+from .lineage_backfill import *
 from .models import *
 from .nfo_field_sync import *
 from .nfo_tag_repair import *
@@ -31,6 +32,7 @@ from .scrape import *
 from .semantic import *
 from .series_refresh import *
 from .sources_backfill import *
+from .sources_pages_check import *
 from .tag_translate_leftover import *
 from .tag_translation_repair import *
 from .test_mode import *
