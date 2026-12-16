@@ -177,3 +177,73 @@ async def test_changing_the_model_re_translates_and_keeps_both(tmp_path: Path) -
     assert [e.cache_hit for e in events] == [False]
     assert {r.translation for r in await cache.rows(F)} == {"旧模型译文", "新模型译文"}
     await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_migration_survives_a_leftover_half_built_table(tmp_path: Path) -> None:
+    """上次升级被打断留下 ``translations_v2_new`` (甚至带半截行): 这次不报错, 照常升级且行不丢."""
+    path = tmp_path / "translations.db"
+    _make_v1(path, rows=3)
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE translations_v2_new (text_hash TEXT)")
+    conn.execute("INSERT INTO translations_v2_new VALUES ('half')")
+    conn.commit()
+    conn.close()
+    cache = TranslationCache(path)
+    assert len(await cache.rows(MetadataField.PLOT)) == 3
+    await cache.close()
+    conn = sqlite3.connect(path)
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    conn.close()
+    assert "translations_v2_new" not in names and any(n.startswith("translations_v1_") for n in names)
+
+
+@pytest.mark.asyncio
+async def test_failed_migration_rolls_back_as_a_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """搬行之后、改名之前出错: 整个升级回滚, 库仍是原来的 v1, 下次能再升级."""
+    path = tmp_path / "translations.db"
+    _make_v1(path, rows=2)
+
+    async def boom(conn: object) -> None:
+        raise RuntimeError("killed midway")
+
+    monkeypatch.setattr(TranslationCache, "_recover_old_v2_tables", classmethod(lambda cls, conn: boom(conn)))
+    cache = TranslationCache(path)
+    with pytest.raises(RuntimeError, match="killed midway"):
+        await cache.rows(MetadataField.PLOT)
+    conn = sqlite3.connect(path)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(translations)")}
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    conn.close()
+    assert cols == {"text_hash", "target", "field", "prompt_hash", "translation"}
+    assert names == {"translations"}  # 没有残留的 v2_new / 备份表
+    monkeypatch.undo()
+    again = TranslationCache(path)
+    assert len(await again.rows(MetadataField.PLOT)) == 2
+    await again.close()
+
+
+@pytest.mark.asyncio
+async def test_old_v2_tables_renamed_by_older_code_are_recovered(tmp_path: Path) -> None:
+    """正式版旧代码把 v2 表当「列对不上」改名成 ``translations_old_*`` 再切回来: v2 行并回当前表, 不整库重译."""
+    path = tmp_path / "translations.db"
+    cache = TranslationCache(path)
+    await cache.put("Hello", T, F, "sys", "你好", "model-a")
+    await cache.close()
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE translations RENAME TO translations_old_20260101T000000Z")
+    conn.execute(
+        "CREATE TABLE translations (text_hash TEXT NOT NULL, target TEXT NOT NULL, field TEXT NOT NULL,"
+        " prompt_hash TEXT NOT NULL, translation TEXT NOT NULL, PRIMARY KEY (text_hash, target, field, prompt_hash))"
+    )
+    conn.execute("PRAGMA user_version = 0")
+    conn.commit()
+    conn.close()
+    again = TranslationCache(path)
+    assert _tr(await again.get("Hello", T, F, "sys", "model-a")) == "你好"
+    await again.close()
+    conn = sqlite3.connect(path)
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    conn.close()
+    assert not any(n.startswith("translations_old_") for n in names)
+    assert any(n.startswith("translations_recovered_") for n in names)
