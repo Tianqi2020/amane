@@ -61,7 +61,7 @@ from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
 from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
 from ..scheduler.service import WatcherService
-from ..scheduler.worker import MAX_INTERRUPTS, REQUEUE_ON_SHUTDOWN, RESTART_COUNTED, AsyncWorker
+from ..scheduler.worker import INTERRUPT_GRACE_SECONDS, MAX_INTERRUPTS, REQUEUE_ON_SHUTDOWN, RESTART_COUNTED, AsyncWorker
 from ..semantic import SemanticService
 from ..sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from ..sources import runtime as sources_runtime
@@ -408,7 +408,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 补排经 enqueue_organize 去重: 只有带 media_file_ids、选项相同的排队整理算覆盖; 放回的原任务按目录 / 整库时
     # 仍会另建, 同一部片可能被先后整理两次 (重复写一次 NFO, 无害).
     requeued, failed = await repo.recover_interrupted_tasks(
-        REQUEUE_ON_SHUTDOWN, count_types=RESTART_COUNTED, max_interrupts=MAX_INTERRUPTS
+        REQUEUE_ON_SHUTDOWN, count_types=RESTART_COUNTED,
+        max_interrupts=MAX_INTERRUPTS,
+        grace_seconds=INTERRUPT_GRACE_SECONDS,
     )
     if requeued or failed:
         logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)

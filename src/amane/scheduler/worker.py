@@ -116,6 +116,9 @@ RESTART_COUNTED: tuple[TaskType, ...] = tuple(
     t for t in REQUEUE_REASONS if t not in (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
 )
 MAX_INTERRUPTS = 3
+INTERRUPT_GRACE_SECONDS = 120.0
+"""(B8) 计数类型的任务认领后撑过这么久、或期间有过进度, 它的「被中断次数」(``retries``) 清零: 只有「一跑就崩」(不到这么久、没进展就被打断)
+才算一次中断, 连续 ``MAX_INTERRUPTS`` 次才改标失败. 长任务被开发版强杀重启打断多少次都不会因此失败."""
 
 _DEFAULT_SHUTDOWN_TIMEOUT = 3  # 与热配置 worker.shutdown_timeout 的默认值一致; 桌面壳 5 秒后强杀, 取更大的值没有意义
 # 关闭时等待主循环 (含尚未结算的认领) 退出的兜底阈值; 正常路径只等它自己退出.
@@ -518,7 +521,25 @@ class AsyncWorker:
                 self._done_queue.put_nowait(task_id)
                 return
 
+            alive_marked = False
+
+            async def _mark_alive() -> None:
+                """(B8) 这次运行已撑过宽限期或有了进展: 清掉累计的被中断次数 (只对计数类型, 每次运行只清一次)."""
+                nonlocal alive_marked
+                if alive_marked or task.type not in RESTART_COUNTED:
+                    return
+                alive_marked = True
+                try:
+                    await self._repo.clear_interrupt_count(task_id)
+                except Exception:
+                    logger.warning("clear interrupt count failed", task_id=task_id, exc_info=True)
+
+            async def _alive_after_grace() -> None:
+                await asyncio.sleep(INTERRUPT_GRACE_SECONDS)
+                await _mark_alive()
+
             async def _report_progress(current_val: int, total: int, message: str = "") -> None:
+                await _mark_alive()
                 if self._event_bus:
                     await self._event_bus.emit(
                         EventType.TASK_PROGRESS,
@@ -587,6 +608,7 @@ class AsyncWorker:
                     logger.exception("task recorder finalize failed", task_id=task_id)
                     rec.close()
 
+            grace_timer = asyncio.create_task(_alive_after_grace(), name=f"interrupt-grace-{task_id}")
             try:
                 try:
                     result = await handler.handle(typed_payload)
@@ -666,6 +688,7 @@ class AsyncWorker:
 
                 self._done_queue.put_nowait(task_id)
             finally:
+                grace_timer.cancel()
                 if rec is not None:
                     self._active_recorders.pop(task_id, None)
                     rec.close()
