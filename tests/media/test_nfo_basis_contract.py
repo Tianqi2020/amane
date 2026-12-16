@@ -174,3 +174,17 @@ async def test_render_settings_fingerprint_matches_what_changes_the_render(tmp_p
         opts = base_opts.model_copy(update={name: value})
         assert render_settings_fingerprint(opts) == base_print, name
         assert await _render(tmp_path, _meta(), opts) == base_text, name
+
+
+EXPECTED_NOT_RENDER = {"backup_existing", "duplicate_check", "gate_disabled_kinds", "series_folder_check"}
+"""只管整理 / 备份 / 查重流程、不改变写出内容的 NfoConfig 字段."""
+
+
+def test_every_nfo_config_field_is_classified_as_render_or_not() -> None:
+    """NfoConfig 的每个字段要么在 NFO_RENDER_SETTINGS (进设置指纹), 要么明确列为不影响渲染. 新增字段不归类这里就红 (G4)."""
+    not_render = set(NfoConfig.model_fields) - set(NFO_RENDER_SETTINGS)
+    assert set(NFO_RENDER_SETTINGS) <= set(NfoConfig.model_fields)
+    assert not_render == EXPECTED_NOT_RENDER, (
+        f"NfoConfig 有新字段没归类: {sorted(not_render - EXPECTED_NOT_RENDER)}; 已归类的字段不见了: {sorted(EXPECTED_NOT_RENDER - not_render)}. "
+        "影响 NFO 内容的放进 media/nfo.py::NFO_RENDER_SETTINGS (并升 NFO_RENDER_VERSION), 不影响的加进 EXPECTED_NOT_RENDER."
+    )
