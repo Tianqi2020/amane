@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from amane.aggregate import AggregatedMetadata
 from amane.aggregate.unmask import original_sha256
+from amane.aggregate.unmask_llm import UnmaskRuling
 from amane.config import HotSettings, ScrapingConfig
 from amane.crawlers.models import FetchOptions, FileDuration, MediaMetadata, SearchQuery
 from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType
@@ -1827,6 +1828,48 @@ class TestScrapeUnmask:
             [title_row] = [r for r in rows if r.field is MetadataField.TITLE]
             assert title_row.original == "痴●電車で女子●生と"
             assert [s["status"] for s in title_row.spans] == ["applied", "review"]
+
+    @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("confidence", "title", "pending", "method"),
+        [(0.9, "痴漢電車で女子校生と", 0, "llm"), (0.5, "痴漢電車で女子●生と", 1, None)],
+    )
+    async def test_llm_adjudicates_ambiguous_masks(
+        self, repo: Repository, resource_store, confidence: float, title: str, pending: int, method: str | None
+    ):
+        """规则与证据定不下的「女子●生」(中/校/高) 问大模型: 把握度达门槛才采用, 记 method=llm、把握度与理由; 否则仍待审."""
+
+        class _Asker:
+            asked = 0
+
+            async def adjudicate_unmask(self, number, title, questions):
+                _Asker.asked += 1
+                return {
+                    q.id: UnmaskRuling(id=q.id, choice="校", confidence=confidence, reason="制服") for q in questions
+                }
+
+            async def adjudicate(self, number, conflicts):
+                return {}
+
+        config = HotSettings()
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": _MaskedCrawler()}),
+            resource_store=resource_store,
+            pipeline_config=config,
+            adjudicator=_Asker(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        await h.handle(ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED))
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.id is not None
+        assert meta.title == title and _Asker.asked == 1
+        [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
+        assert row.pending == pending
+        last = row.spans[-1]
+        assert last["method"] == method
+        if method:
+            assert last["confidence"] == confidence and "制服" in last["reason"]
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_rescrape_replaces_records_and_skips_locked(self, repo: Repository, resource_store):

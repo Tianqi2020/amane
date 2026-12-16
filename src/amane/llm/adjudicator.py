@@ -27,6 +27,15 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, U
 from pydantic_ai.models import Model
 
 from ..aggregate.reconcile import LIST_FIELDS, FieldComparison, FieldValue
+from ..aggregate.unmask_llm import (
+    SYSTEM_PROMPT as UNMASK_SYSTEM_PROMPT,
+)
+from ..aggregate.unmask_llm import (
+    UnmaskQuestion,
+    UnmaskRuling,
+)
+from ..aggregate.unmask_llm import build_user_prompt as build_unmask_prompt
+from ..aggregate.unmask_llm import parse_rulings as parse_unmask_rulings
 from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..enums import FAILURE_REASON_PREFIX, MetadataField
@@ -560,6 +569,22 @@ class _BaseAdjudicator:
     async def adjudicate(self, number: str, conflicts: Sequence[FieldComparison]) -> dict[MetadataField, Ruling]:
         rulings = await self.try_adjudicate(number, conflicts)
         return rulings if rulings is not None else _failed(conflicts)
+
+    async def adjudicate_unmask(
+        self, number: str, title: str, questions: Sequence[UnmaskQuestion]
+    ) -> dict[int, UnmaskRuling] | None:
+        """打码还原的裁决 (``aggregate/unmask_llm.py``): 每题在候选里选一个; 请求失败或答复不是约定的 JSON 返回 None."""
+        if not questions:
+            return {}
+        text = await self._ask_kept(
+            number,
+            UNMASK_SYSTEM_PROMPT,
+            build_unmask_prompt(number, title, questions),
+            fields=["unmask"],
+            kind="unmask",
+            accept=lambda t: parse_unmask_rulings(t, questions) is not None,
+        )
+        return parse_unmask_rulings(text, questions)
 
     async def _ask_identity(
         self, number: str, conflicts: Sequence[FieldComparison], question: IdentityQuestion
