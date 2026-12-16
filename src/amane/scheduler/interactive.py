@@ -24,12 +24,6 @@ logger = structlog.get_logger()
 
 INTERACTIVE_TYPES: frozenset[TaskType] = frozenset(
     {
-        TaskType.REVIEW_REJUDGE,
-        TaskType.ACTOR_DUP_MERGE,
-        TaskType.FACET_DEDUP,
-        TaskType.FACET_NAMES_SYNC,
-        TaskType.GENRE_CANONICALIZE,
-        TaskType.TAG_TRANSLATE_LEFTOVER,
         TaskType.OUTPUTS_CHECK,
         TaskType.SOURCES_BACKFILL,
         TaskType.PERFORMER_FLAG_SYNC,
@@ -43,7 +37,8 @@ INTERACTIVE_TYPES: frozenset[TaskType] = frozenset(
         TaskType.ACTOR_OVERVIEW_TRANSLATE,
     }
 )
-"""用户手动点出来的类型. 自动派生的 (刮削后继、自动查重排出的合并、重审排出的刮削) 不走这里."""
+"""用户手动点出来的类型. 自动派生的 (刮削后继、自动查重排出的合并、重审排出的刮削) 不走这里. 库内管理类任务 (重审、查重、名称同步、标签整理等)
+另有 ``api/support/task_resolve.submission_priority`` (管理任务优先, 优先级 1), 不在这里重复."""
 
 MAX_INTERACTIVE_BATCH = 3
 """同一次提交里同一类型超过这么多个就当批量 (例如一次提交 100 个演员刮削), 不提档."""
@@ -56,26 +51,12 @@ def interactive_priority(hot: HotSettings, task_type: TaskType, count: int = 1) 
     return hot.worker.interactive_priority
 
 
-ALWAYS_ALIGNED: frozenset[TaskType] = frozenset({TaskType.REVIEW_REJUDGE})
-"""启动时排队中的这些类型一律提档 (重审没有批量排队的用法)."""
-DRY_RUN_ALIGNED: frozenset[TaskType] = frozenset(
-    {
-        TaskType.ACTOR_DUP_MERGE,
-        TaskType.FACET_DEDUP,
-        TaskType.FACET_NAMES_SYNC,
-        TaskType.GENRE_CANONICALIZE,
-        TaskType.TAG_TRANSLATE_LEFTOVER,
-    }
-)
-"""这五种带 ``dry_run`` 的预演由用户手动点出来; 它们的真执行 (``dry_run`` 为假) 也可能由自动查重排出, 不动."""
-
-
 async def align_queued_priorities(repo: Repository, hot: HotSettings) -> int:
-    """(fork) 启动时校正排队中的存量 (出错只记日志, 不挡启动): 提档到设置值; 设置为 0 时把本功能留下的 10 改回 0."""
+    """(fork) 启动时校正排队中的存量 (出错只记日志, 不挡启动): 设置为 0 (关闭) 时把本功能留下的 10 改回 0; 其余不动 (入队时已按设置定)."""
+    if hot.worker.interactive_priority > 0:
+        return 0
     try:
-        changed = await repo.align_interactive_priority(
-            hot.worker.interactive_priority, always=ALWAYS_ALIGNED, when_dry_run=DRY_RUN_ALIGNED
-        )
+        changed = await repo.align_interactive_priority(hot.worker.interactive_priority)
     except Exception:
         logger.warning("interactive priority align failed", exc_info=True)
         return 0

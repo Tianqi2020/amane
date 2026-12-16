@@ -21,11 +21,12 @@ def _hot(value: int) -> HotSettings:
 @pytest.mark.parametrize(
     ("value", "task_type", "count", "expected"),
     [
-        (10, TaskType.REVIEW_REJUDGE, 1, 10),
+        (10, TaskType.ACTOR_SCRAPE, 1, 10),
+        (10, TaskType.REVIEW_REJUDGE, 1, 0),  # 管理类任务另走 submission_priority
         (10, TaskType.ACTOR_SCRAPE, 3, 10),
         (10, TaskType.ACTOR_SCRAPE, 100, 0),  # 大批量不提档
         (10, TaskType.SCRAPE, 1, 0),  # 刮削 (含重审排出的后续) 不提档
-        (0, TaskType.REVIEW_REJUDGE, 1, 0),  # 关闭
+        (0, TaskType.ACTOR_SCRAPE, 1, 0),  # 关闭
         (25, TaskType.DISCARD, 1, 25),
     ],
 )
@@ -34,12 +35,12 @@ def test_interactive_priority(value: int, task_type: TaskType, count: int, expec
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_align_queued_priorities_up_and_back(repo: Repository) -> None:
-    rejudge = await repo.create_task(TaskType.REVIEW_REJUDGE, {"kind": "image"})
+async def test_align_queued_priorities_resets_legacy_when_disabled(repo: Repository) -> None:
+    actor = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 1}, priority=10)
     scrape = await repo.create_task(TaskType.SCRAPE, {"number": "A-1"})
-    assert await align_queued_priorities(repo, _hot(10)) == 1
-    assert (await repo.get_task(rejudge.id)).priority == 10  # type: ignore[union-attr, arg-type]
-    assert (await repo.get_task(scrape.id)).priority == 0  # type: ignore[union-attr, arg-type]
+    assert await align_queued_priorities(repo, _hot(10)) == 0
+    assert (await repo.get_task(actor.id)).priority == 10  # type: ignore[union-attr, arg-type]
     assert await align_queued_priorities(repo, _hot(0)) == 1  # 关闭: 存量的 10 改回 0
-    assert (await repo.get_task(rejudge.id)).priority == 0  # type: ignore[union-attr, arg-type]
-    assert (await repo.get_task(rejudge.id)).status is TaskStatus.QUEUED  # type: ignore[union-attr, arg-type]
+    assert (await repo.get_task(actor.id)).priority == 0  # type: ignore[union-attr, arg-type]
+    assert (await repo.get_task(actor.id)).status is TaskStatus.QUEUED  # type: ignore[union-attr, arg-type]
+    assert (await repo.get_task(scrape.id)).priority == 0  # type: ignore[union-attr, arg-type]

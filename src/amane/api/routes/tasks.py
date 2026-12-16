@@ -463,7 +463,9 @@ async def _resolve_batch_submission(
     if isinstance(submission, ActorScrapeSubmission):
         if submission.actor_id not in known_actors:
             return None
-        return TaskType.ACTOR_SCRAPE, ActorScrapePayload(actor_id=submission.actor_id, use_cache=submission.use_cache)
+        return TaskType.ACTOR_SCRAPE, ActorScrapePayload(
+            actor_id=submission.actor_id, use_cache=submission.use_cache, ask_javdb=submission.ask_javdb
+        )  # (fork) javdb 按需: 只有单个演员页的提交带 ask_javdb
     return await resolve_submission(submission, repo)
 
 

@@ -4,7 +4,7 @@
 
 - 其它站一个都没命中;
 - gfriends / minnano / avbase 都没给头像 (javdb 的头像是兜底);
-- 用户在界面上手动重刮这个演员 (``ActorScrapePayload.ask_javdb``), 或这是补抓任务 (``no_defer``).
+- 用户在单个演员页手动重刮这个演员 (``ActorScrapePayload.ask_javdb``: 演员页的提交与 ``POST /actors/{id}/scrape`` 设, ``/tasks/batch/submit`` 默认不设), 或这是补抓任务 (``no_defer``).
 
 批量触发 (影片刮削后自动排的、全库重刮) 不带 ``ask_javdb``, 默认不问. javdb 已有的旧快照照常参与合并 (不请求, 当缓存用).
 批量排的补抓任务 (``actor-deferred:<id>``) 只给满足上面前两条的演员留着; ``cancel_unneeded_followups`` 在启动时把队列里不满足的撤掉.

@@ -605,39 +605,20 @@ class TasksRepoMixin(RepositoryMixinBase):
             )
             return [(tid, int(p["actor_id"])) for tid, p in rows.all() if tid is not None and "actor_id" in p]
 
-    async def align_interactive_priority(  # (fork) 交互任务提档的存量校正 (``scheduler/interactive.py``)
-        self,
-        value: int,
-        *,
-        always: Collection[TaskType],
-        when_dry_run: Collection[TaskType],
-        legacy_marker: int = 10,
-    ) -> int:
-        """排队中的交互任务按设置校正优先级; 返回改动的行数.
-
-        ``value`` > 0: ``always`` 类型的排队任务, 以及 ``when_dry_run`` 类型里 ``dry_run=true`` 的预演, 优先级提到 ``value`` (已不低于它的不动);
-        ``value`` = 0 (功能关闭): 优先级等于 ``legacy_marker`` (本功能的默认值, 只有它会用) 的排队任务改回 0."""
+    async def align_interactive_priority(
+        self, value: int, *, legacy_marker: int = 10
+    ) -> int:  # (fork) ``scheduler/interactive.py``
+        """交互任务提档关闭 (``value`` = 0) 时, 排队中优先级等于 ``legacy_marker`` (本功能的默认值, 只有它会用) 的任务改回 0; 返回改动的行数."""
+        if value != 0:
+            return 0
         async with self._write_session() as session:
-            queued = col(Task.status) == TaskStatus.QUEUED
-            if value > 0:
-                total = 0
-                for clause in (
-                    col(Task.type).in_(list(always)),
-                    and_(
-                        col(Task.type).in_(list(when_dry_run)), func.json_extract(col(Task.payload), "$.dry_run") == 1
-                    ),
-                ):
-                    result = await session.exec(
-                        update(Task).where(queued, clause, col(Task.priority) < value).values(priority=value)  # type: ignore[arg-type]
-                    )
-                    total += result.rowcount  # type: ignore[attr-defined]
-            else:
-                result = await session.exec(
-                    update(Task).where(queued, col(Task.priority) == legacy_marker).values(priority=0)  # type: ignore[arg-type]
-                )
-                total = result.rowcount  # type: ignore[attr-defined]
+            result = await session.exec(
+                update(Task)
+                .where(col(Task.status) == TaskStatus.QUEUED, col(Task.priority) == legacy_marker)  # type: ignore[arg-type]
+                .values(priority=0)
+            )
             await session.commit()
-        return total
+            return result.rowcount  # type: ignore[attr-defined]
 
     async def create_task_if_none_active(
         self, task_type: TaskType, payload: dict[str, object] | BaseModel, priority: int = 0

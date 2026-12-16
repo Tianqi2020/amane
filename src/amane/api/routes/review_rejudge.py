@@ -14,7 +14,6 @@ from ...handlers.models import ReviewRejudgePayload
 from ...reviews.rejudge import service
 from ...reviews.rejudge.protocol import RejudgeKind, RejudgeScope
 from ...reviews.rejudge.registry import build_rejudger, implemented_kinds
-from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep
 from ..models.review_rejudge import (
     RejudgeBatchUndoResponse,
@@ -172,7 +171,6 @@ async def rejudge_reviews(kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep,
                 ReviewRejudgePayload(
                     kind=kind, ids=req.ids, metadata_ids=req.metadata_ids, dry_run=True, all_samples=req.all_samples
                 ),
-                priority=interactive_priority(config.hot, TaskType.REVIEW_REJUDGE),  # (fork) 交互任务提档
             )
             return RejudgeResponse(preview_task_id=task.id)
         done = await service.preview(rejudger, scope, all_samples=req.all_samples)
@@ -200,7 +198,6 @@ async def rejudge_reviews(kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep,
                 rescrape_needed=req.rescrape_needed,
                 sync_nfo=req.sync_nfo,
             ),
-            priority=interactive_priority(config.hot, TaskType.REVIEW_REJUDGE),  # (fork) 交互任务提档
         )
         return RejudgeResponse(task_id=task.id)
     if not req.confirm or not req.token:
@@ -217,7 +214,5 @@ async def rejudge_reviews(kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep,
         rescrape_needed=req.rescrape_needed,
         sync_nfo=req.sync_nfo,
     )
-    task = await repo.create_task(
-        TaskType.REVIEW_REJUDGE, payload, priority=interactive_priority(config.hot, TaskType.REVIEW_REJUDGE)
-    )  # (fork) 交互任务提档
+    task = await repo.create_task(TaskType.REVIEW_REJUDGE, payload)
     return RejudgeResponse(task_id=task.id)

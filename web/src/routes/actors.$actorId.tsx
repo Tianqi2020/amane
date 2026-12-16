@@ -392,7 +392,7 @@ function ActorDetailPage() {
           onApplyLocks={applyLocks}
           onScrape={(useCache) =>
             scrapeMutation.mutate({
-              body: { submissions: [{ type: "actor_scrape", actor_id: id, use_cache: useCache }] },
+              body: { submissions: [{ type: "actor_scrape", actor_id: id, use_cache: useCache, ask_javdb: true }] },
             })
           }
           onEdit={() => setEditOpen(true)}
