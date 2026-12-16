@@ -1484,6 +1484,14 @@
           "label": "Challenge Re-probe (minutes)",
           "description": "While a challenged site is routed through the solver, let one request retry directly every this many minutes (skipped when reusable clearance exists); 0 disables"
         },
+        "failure_pause_threshold": {
+          "label": "Failure Pause Threshold",
+          "description": "After this many consecutive failures where every backend returns no usable page for a site, pause browser fetches for it; 0 disables"
+        },
+        "failure_pause_minutes": {
+          "label": "Failure Pause (minutes)",
+          "description": "While paused, fetches for the site fail immediately without sending requests; the film is recorded as a failed rescue site and retried automatically after recovery. After expiry one probe is let through; another failure doubles the pause (up to 8x); 0 disables"
+        },
         "solver_reuse_proxy": {
           "label": "Reuse Proxy",
           "description": "Proxy for direct clearance reuse; empty means no proxy (same egress IP as the solver)"

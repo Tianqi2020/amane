@@ -1831,3 +1831,65 @@ async def test_solver_without_queue_clock_just_runs():
     web = _SolverWeb(_solver_responder)
     solver = SolverBackend(web_provider=lambda: web, url="http://solver.test:8191", default_timeout=1000)  # type: ignore[arg-type]
     assert await solver.get_page("https://a.example/1", scope="site-a") == ("<html>https://a.example/1</html>", None)
+
+
+def _paused_pool(monkeypatch: pytest.MonkeyPatch, backend: _ScriptedBackend, *, threshold: int = 3) -> BrowserPool:
+    pool = BrowserPool(
+        default_backends=[_P],
+        solver_url="http://solver.test:8191",
+        proxy=None,
+        web_client=_FakeWeb([]),  # type: ignore[arg-type]
+        timeout_ms=1000,
+        failure_pause_threshold=threshold,
+        failure_pause_s=60.0,
+    )
+    _install(monkeypatch, pool, {_P: backend})
+    return pool
+
+
+@pytest.mark.asyncio
+async def test_pool_pauses_scope_after_consecutive_failures_and_probes_after_expiry(monkeypatch: pytest.MonkeyPatch):
+    """Q229: 连续失败满阈值后暂停该来源 (不再调用后端, 返回挑战未解决); 到期放一个请求试探, 通了解除."""
+    now = [1000.0]
+    monkeypatch.setattr("amane.net.browser.time.monotonic", lambda: now[0])
+    backend = _ScriptedBackend([(None, _TIMEOUT)])
+    pool = _paused_pool(monkeypatch, backend)
+
+    for _ in range(3):
+        assert await pool.get_page("https://a.example/", scope="a") == (None, _TIMEOUT)
+    assert backend.calls == 3
+    assert pool.pause_remaining("a") == 60.0
+
+    html, failure = await pool.get_page("https://a.example/", scope="a")  # 暂停中: 不调用后端
+    assert html is None
+    assert failure is not None
+    assert failure.reason is FailureReason.CLOUDFLARE_CHALLENGE
+    assert backend.calls == 3
+    assert await pool.get_page("https://b.example/", scope="b") == (None, _TIMEOUT)  # 别的来源不受影响
+    assert backend.calls == 4
+
+    now[0] += 61
+    backend._results = [("<html>ok</html>", None)]
+    assert await pool.get_page("https://a.example/", scope="a") == ("<html>ok</html>", None)  # 试探通了
+    assert pool.pause_remaining("a") == 0.0
+    assert await pool.get_page("https://a.example/", scope="a") == ("<html>ok</html>", None)
+
+
+@pytest.mark.asyncio
+async def test_pool_pause_doubles_when_probe_fails_and_zero_disables(monkeypatch: pytest.MonkeyPatch):
+    now = [1000.0]
+    monkeypatch.setattr("amane.net.browser.time.monotonic", lambda: now[0])
+    backend = _ScriptedBackend([(None, _TIMEOUT)])
+    pool = _paused_pool(monkeypatch, backend, threshold=2)
+    for _ in range(2):
+        await pool.get_page("https://a.example/", scope="a")
+    now[0] += 61
+    await pool.get_page("https://a.example/", scope="a")  # 试探失败
+    assert backend.calls == 3
+    assert pool.pause_remaining("a") == 120.0  # 翻倍
+
+    off = _paused_pool(monkeypatch, backend, threshold=0)
+    before = backend.calls
+    for _ in range(5):
+        await off.get_page("https://a.example/", scope="a")
+    assert backend.calls == before + 5  # 关闭时不暂停
