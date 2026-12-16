@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from compression import zstd
@@ -43,7 +44,7 @@ RUN_COLUMNS = (
 RESULT_COLUMNS = (
     "run_id TEXT NOT NULL, metadata_id INTEGER NOT NULL, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', "
     "status TEXT NOT NULL, changed_fields TEXT, needs_model TEXT, locked_fields TEXT, blocked_side_effects TEXT, "
-    "raw_only_sites TEXT, sources_only_sites TEXT, detail BLOB, error TEXT"
+    "raw_only_sites TEXT, sources_only_sites TEXT, changed_sites TEXT, spelling_only TEXT, digest TEXT, detail BLOB, error TEXT"
 )
 RUN_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{RUNS}_run ON {RUNS}(run_id)",)
 RESULT_INDEXES = (
@@ -290,6 +291,14 @@ async def save_results(store: LineageStore, rows: Sequence[Mapping[str, Any]]) -
     await ao.append_rows(conn, RESULTS, rows, key_columns=("metadata_id",), source="recompute", decided_by="system")
 
 
+def candidate_digest(cmp: Comparison) -> str:
+    """可采用的候选摘要: 可改字段 (``changed``) 的候选值哈希. 采用时核对它还等于审过的那份, 不等 (之后又重算过) 就拒绝."""
+    text = json.dumps(
+        {n: cmp.detail[n]["candidate"] for n in sorted(cmp.changed)}, ensure_ascii=False, default=str, sort_keys=True
+    )
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 def result_row(
     *,
     run_id: str,
@@ -301,6 +310,7 @@ def result_row(
     blocked_side_effects: Sequence[str] = (),
     raw_only_sites: Sequence[str] = (),
     sources_only_sites: Sequence[str] = (),
+    changed_sites: Sequence[str] = (),
     error: str | None = None,
 ) -> dict[str, Any]:
     cmp = comparison
@@ -316,6 +326,9 @@ def result_row(
         "blocked_side_effects": _j(list(blocked_side_effects)),
         "raw_only_sites": _j(list(raw_only_sites)),
         "sources_only_sites": _j(list(sources_only_sites)),
+        "changed_sites": _j(list(changed_sites)),
+        "spelling_only": _j(cmp.spelling_only) if cmp else "[]",
+        "digest": candidate_digest(cmp) if cmp is not None and cmp.status == "differs" else None,
         "detail": pack_detail(cmp.detail) if cmp is not None and cmp.status == "differs" and cmp.detail else None,
         "error": error,
     }
@@ -330,6 +343,8 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         "blocked_side_effects",
         "raw_only_sites",
         "sources_only_sites",
+        "changed_sites",
+        "spelling_only",
     ):
         out[key] = json.loads(row.get(key) or "[]")
     if with_detail:
@@ -369,14 +384,28 @@ async def list_results(
     offset: int = 0,
     limit: int = 50,
 ) -> tuple[list[dict[str, Any]], int]:
-    """某次运行的当前结果行 (被后来的运行取代的不算), 按番号排; ``field_name`` 筛 ``changed_fields`` 含该字段的. 返回 (一页, 总数)."""
+    """某次运行的当前结果行 (被后来的运行取代的不算), 按番号排; ``field_name`` 筛 ``changed_fields`` 含该字段的. 返回 (一页, 总数).
+    过滤与分页都在 SQL 里做 (不把整次运行的结果拉进内存); 不取 ``detail`` 大字段."""
     conn = await store.connection()
-    where = {"run_id": run_id, **({"status": status} if status else {})}
-    rows = await ao.current_rows(conn, RESULTS, where, order_by="number")
-    items = [_decode(r, with_detail=False) for r in rows]
+    async with conn.execute(f"PRAGMA table_info({RESULTS})") as cur:
+        columns = [str(r[1]) for r in await cur.fetchall() if str(r[1]) != "detail"]
+    clauses = ["superseded_by IS NULL", "run_id = ?"]
+    params: list[Any] = [run_id]
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
     if field_name:
-        items = [r for r in items if field_name in r["changed_fields"]]
-    return items[offset : offset + limit], len(items)
+        clauses.append("EXISTS (SELECT 1 FROM json_each(changed_fields) WHERE value = ?)")
+        params.append(field_name)
+    where = " AND ".join(clauses)
+    async with conn.execute(f"SELECT COUNT(*) FROM {RESULTS} WHERE {where}", params) as cur:
+        total = int((await cur.fetchone())[0])  # type: ignore[index]
+    async with conn.execute(
+        f"SELECT {', '.join(columns)} FROM {RESULTS} WHERE {where} ORDER BY number, id LIMIT ? OFFSET ?",
+        [*params, max(1, limit), max(0, offset)],
+    ) as cur:
+        rows = [dict(zip(columns, r, strict=True)) for r in await cur.fetchall()]
+    return [_decode(r, with_detail=False) for r in rows], total
 
 
 async def get_result(store: LineageStore, metadata_id: int) -> dict[str, Any] | None:
