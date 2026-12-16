@@ -183,6 +183,7 @@ from .legacy_nfo import (
     judge_identity,
     memo_from_reviews,
     narrowed_note,
+    rule_identity_note,
 )
 from .models import (
     ActorScrapePayload,
@@ -2075,6 +2076,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         outcome.identity = judge_identity(
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
         )
+        if outcome.identity is None and (
+            note := rule_identity_note(assessment, comparisons, identity, file_duration=file_duration)
+        ):  # 大模型答不了、规则判同一部: 依据留在第二层, 用户查得到
+            outcome.field_notes.setdefault(str(MetadataField.TITLE), []).append(note)
         outcome.identity_confirmed = (
             assessment.large
             and identity is not None
