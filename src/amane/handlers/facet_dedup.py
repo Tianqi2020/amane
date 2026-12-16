@@ -27,7 +27,7 @@ import asyncio
 import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 
@@ -439,19 +439,79 @@ class MaskVerdict:
     evidence: str = ""
 
 
-def mask_auto_verdict(
-    match: MaskMatch, names: Sequence[str], series_ids: Mapping[str, set[str]], series_studios: Mapping[str, set[str]]
-) -> MaskVerdict:
-    """``MaskMatch`` 加上系列的 DMM 编号与片商后, 能不能自动合并 (系列查重才有编号与片商, 别的分类这两项为空).
+@dataclass(frozen=True)
+class SeriesEvidence:
+    """系列打码合并的判定依据 (只有系列查重才有; 别的分类全空)."""
+
+    ids: Mapping[str, set[str]] = field(default_factory=dict)
+    """系列名 → DMM 系列编号 (含只靠通配得到的)."""
+    wildcard_ids: Mapping[str, set[str]] = field(default_factory=dict)
+    """系列名 → 其中只靠「DMM 写法是它的通配写法」得到的编号 (不是 DMM 写法与它逐字一致): 循环证据, 不当放行依据."""
+    studios: Mapping[str, set[str]] = field(default_factory=dict)
+    titles: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    """系列名 → 它下面每部影片的片名."""
+
+
+async def load_series_evidence(repo: Repository) -> tuple[SeriesEvidence, dict[str, set[str]]]:
+    """系列的编号 / 片商 / 片名; 第二项是 DMM 编号 → DMM 当前写法 (查重自己用)."""
+    series_ids, dmm_names, wildcard_ids = await load_series_ids(repo)
+    films = await repo.list_series_title_films()
+    return (
+        SeriesEvidence(
+            series_ids,
+            wildcard_ids,
+            await repo.list_series_studios(),
+            {name: [title for _n, title, _a in rows] for name, rows in films.items()},
+        ),
+        dmm_names,
+    )
+
+
+def _mask_segments(masked_key: str, full_key: str) -> list[str]:
+    """打码处在完整写法里对应的各段 (``彼女の○○さん`` 对 ``彼女の同僚さん`` 得到 ``同僚``)."""
+    out: list[str] = []
+    begin: int | None = None
+    for index, ch in enumerate([*masked_key, ""]):
+        if ch in MASK_CHARS:
+            begin = index if begin is None else begin
+        elif begin is not None:
+            out.append(full_key[begin:index])
+            begin = None
+    return out
+
+
+def _titles_carry_segments(match: MaskMatch, titles: Mapping[str, Sequence[str]]) -> bool:
+    """打码写法下每部片的片名都含「把打码换成完整写法的那一段」: 占位符 / 遮数字能放行的核对 (名字差一段的片名里应该真有这一段)."""
+    full_keys = [match_key(n) for n in match.full]
+    seen = False
+    for masked in match.masked:
+        masked_key = match_key(masked)
+        fulls = [k for k in full_keys if len(k) == len(masked_key)]
+        if not fulls:
+            return False
+        segments = _mask_segments(masked_key, fulls[0])
+        for title in titles.get(masked, ()):
+            seen = True
+            key = match_key(title)
+            if not all(seg and seg in key for seg in segments):
+                return False
+    return seen
+
+
+def mask_auto_verdict(match: MaskMatch, names: Sequence[str], evidence: SeriesEvidence | None = None) -> MaskVerdict:
+    """``MaskMatch`` 加上系列的 DMM 编号、片商与片名后, 能不能自动合并 (系列查重才有这些; 别的分类 ``evidence`` 为空).
 
     - 有编号冲突 (两个名字各有 DMM 系列编号且没有相同的) 或片商冲突 (片商集合不相交): 不自动合并, 说明写进理由 (与 ``_id_conflict`` / ``_studio_conflict`` 同口径).
     - ``match.auto`` (词表唯一还原 / 和谐打码只对上一个完整写法): 没有冲突就自动合并.
-    - ``match.conditional`` (占位符 ○ / 遮的是数字): 另外要同一个 DMM 系列编号, 或有共同片商才自动合并.
+    - ``match.conditional`` (占位符 ○ / 遮数字) 要同时满足: 两边有同一个 DMM 系列编号, 且这个编号是 DMM 写法与系列名逐字一致得来的
+      (排除 ``wildcard_ids``: 靠通配得到的编号只是 ○○ 与具体名对上, 是循环证据); 打码写法下每部片的片名都含打码处对应的那一段 (``_titles_carry_segments``).
+      共同片商不能单独放行.
     - 对上几个完整写法的 (``ambiguous``) 一律不自动."""
     if match.ambiguous:
         return MaskVerdict(False)
-    ids = [series_ids[n] for n in names if series_ids.get(n)]
-    studios = [series_studios[n] for n in names if series_studios.get(n)]
+    ev = evidence or SeriesEvidence()
+    ids = [ev.ids[n] for n in names if ev.ids.get(n)]
+    studios = [ev.studios[n] for n in names if ev.studios.get(n)]
     if any(not (a & b) for i, a in enumerate(ids) for b in ids[i + 1 :]):
         return MaskVerdict(False, conflict="两个写法的 DMM 系列编号不同")
     if any(not (a & b) for i, a in enumerate(studios) for b in studios[i + 1 :]):
@@ -460,15 +520,19 @@ def mask_auto_verdict(
         return MaskVerdict(True)
     if not match.conditional:
         return MaskVerdict(False)
-    masked_ids = set().union(*(series_ids.get(n, set()) for n in match.masked))
-    full_ids = set().union(*(series_ids.get(n, set()) for n in match.full))
-    if masked_ids & full_ids:
-        return MaskVerdict(True, evidence="同一个 DMM 系列编号")
-    masked_studios = set().union(*(series_studios.get(n, set()) for n in match.masked))
-    full_studios = set().union(*(series_studios.get(n, set()) for n in match.full))
-    if masked_studios & full_studios:
-        return MaskVerdict(True, evidence="有共同片商 (" + "、".join(sorted(masked_studios & full_studios)) + ")")
-    return MaskVerdict(False)
+
+    def exact(group: frozenset[str]) -> set[str]:
+        return set().union(*(ev.ids.get(n, set()) - ev.wildcard_ids.get(n, set()) for n in group))
+
+    shared = exact(match.masked) & exact(match.full)
+    if not shared:
+        return MaskVerdict(False)
+    if not _titles_carry_segments(match, ev.titles):
+        return MaskVerdict(False, conflict="打码写法下有影片的片名里没有打码处对应的那一段")
+    return MaskVerdict(
+        True,
+        evidence=f"同一个 DMM 系列编号 {'、'.join(sorted(shared))} (DMM 写法与系列名逐字一致), 且每部片的片名都含打码处对应的字",
+    )
 
 
 class _Run:
@@ -493,6 +557,7 @@ class _Run:
         """DMM 系列编号 → DMM 快照当前给的系列写法 (核对过是库里的某个系列)."""
         self.wildcard_ids: dict[str, set[str]] = {}
         """系列名 → 其中只靠「DMM 快照名是库里名字的通配写法」才得到的编号 (不是名字相同): 只能说明同属一个 DMM 系列名, 不是同一个系列的铁证."""
+        self.evidence = SeriesEvidence()
         self.series_studios: dict[str, set[str]] = {}
         """系列名 → 它下面影片的片商集合 (只有系列查重才有)."""
 
@@ -531,6 +596,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         if payload.kind == FacetKind.SERIES:
             await self._load_series_ids(run)
             run.series_studios = await self._repo.list_series_studios()
+            run.evidence = (await load_series_evidence(self._repo))[0]
             await self._merge_series_id(run, await self._live(run), declined)
         if payload.kind != FacetKind.TAG:
             await self._merge_variant_key(run, await self._live(run), declined)
@@ -860,6 +926,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 logger.info("series id group with wildcard and several full names, skipped", series_id=series_id)
                 continue
             if masked and len(fulls) == 1:
+                # 与打码查重同一套判定 (``mask_auto_verdict``): 同一组名字两条路径结论一致; 对不上打码规则 (如长度不同) 才退回待审.
+                options = UnmaskOptions(
+                    lexicon_auto=self._hot.unmask.lexicon_auto,
+                    maker_masks=self._hot.unmask.maker_masks,
+                    minor_words=self._hot.unmask.minor_words,
+                )
+                names_here = {e.name for e in members}
+                matches = [m for m in mask_candidates(list(members), options) if (m.masked | m.full) >= names_here]
+                if matches and self._hot.unmask.enabled:
+                    await self._record_mask_match(run, matches[0], by_name, declined, same_series_id=True)
+                    continue
                 await self._record_group(
                     run,
                     members,
@@ -1071,37 +1148,51 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         )
         by_name = {entity.name: entity for entity in entities}
         for match in mask_candidates(entities, options):
-            names = sorted(match.masked | match.full)
-            if self._declined(names, declined) or self._distinct_genres(names):
-                run.result.skipped += 1
-                continue
-            full = self._ranked(run.kind, [by_name[name] for name in match.full])
-            masked = self._ranked(run.kind, [by_name[name] for name in match.masked])
-            members = [*full, *masked]
-            canonical = self._canonical(run.kind, full)
-            draft = FacetGroupDraft(
-                kind=run.kind,
-                names=[e.name for e in members],
-                suggested_canonical=None if match.ambiguous else canonical,
-                reason=match.reason,
-                source=FacetDedupSource.UNMASK,
-            )
-            verdict = mask_auto_verdict(match, names, run.series_ids, run.series_studios)
-            if match.quiet and not verdict.auto:
-                continue  # 开头 / 结尾的占位写法没有佐证就不提
-            if verdict.conflict:
-                draft.reason = f"{match.reason}; {verdict.conflict}, 需要人工确认"
-            elif verdict.evidence:
-                draft.reason = f"{match.reason}; 已满足自动合并条件: {verdict.evidence}"
-            if (
-                verdict.auto
-                and self._config.auto_merge
-                and not run.auto_only_key
-                and not self._overlaps_declined(names, declined)
-            ):
-                await self._auto_merge(run, draft, canonical)
-            else:
-                run.pending.append((draft, {e.name: e.count for e in members}))
+            await self._record_mask_match(run, match, by_name, declined)
+
+    async def _record_mask_match(
+        self,
+        run: _Run,
+        match: MaskMatch,
+        by_name: Mapping[str, FacetDedupEntity],
+        declined: Sequence[frozenset[str]],
+        *,
+        same_series_id: bool = False,
+    ) -> None:
+        """一组打码写法: 按 ``mask_auto_verdict`` 自动合并或进待审 (打码查重与「同 DMM 编号」两条路径共用)."""
+        names = sorted(match.masked | match.full)
+        if self._declined(names, declined) or self._distinct_genres(names):
+            run.result.skipped += 1
+            return
+        full = self._ranked(run.kind, [by_name[name] for name in match.full])
+        masked = self._ranked(run.kind, [by_name[name] for name in match.masked])
+        members = [*full, *masked]
+        canonical = self._canonical(run.kind, full)
+        draft = FacetGroupDraft(
+            kind=run.kind,
+            names=[e.name for e in members],
+            suggested_canonical=None if match.ambiguous else canonical,
+            reason=match.reason,
+            source=FacetDedupSource.UNMASK,
+        )
+        verdict = mask_auto_verdict(match, names, run.evidence)
+        if (
+            match.quiet and not verdict.auto and not same_series_id
+        ):  # 开头 / 结尾的占位写法没有佐证就不提; 同 DMM 编号已是线索
+            return
+        if verdict.conflict:
+            draft.reason = f"{match.reason}; {verdict.conflict}, 需要人工确认"
+        elif verdict.evidence:
+            draft.reason = f"{match.reason}; 已满足自动合并条件: {verdict.evidence}"
+        if (
+            verdict.auto
+            and self._config.auto_merge
+            and not run.auto_only_key
+            and not self._overlaps_declined(names, declined)
+        ):
+            await self._auto_merge(run, draft, canonical)
+        else:
+            run.pending.append((draft, {e.name: e.count for e in members}))
 
     async def _merge_similar(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
