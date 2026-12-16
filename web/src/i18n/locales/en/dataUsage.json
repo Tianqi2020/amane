@@ -1,5 +1,12 @@
 {
   "title": "Data Management",
+  "maintenance": {
+    "submitted": "Submitted; see the result on the Tasks page",
+    "pagesCheck": "Verify page originals",
+    "pagesCheckHint": "Reconcile page originals in the source store: hash-only, claimed-but-lost, snapshots without pages. Read-only.",
+    "lineageBackfill": "Backfill lineage layer",
+    "lineageBackfillHint": "Fill group snapshot hashes and record existing translations from the translation cache. Safe to re-run."
+  },
   "moved": {
     "prefix": "Output manifest check and placeholder review moved to NFO conflict review:",
     "outputs": "Output manifest",
@@ -124,7 +131,7 @@
     },
     "translation_cache": {
       "name": "Translation cache",
-      "note": "Texts already translated. Clearing means translating them again, which uses LLM quota, and a different model may not reproduce the same translations."
+      "note": "Texts already translated (kept per model). After clearing, translations of films already in the library can still be traced in the layer-2 records, but a re-scrape calls the model again, and a different model may not reproduce the same translations."
     },
     "semantic_index": {
       "name": "Semantic search index",

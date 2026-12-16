@@ -1,5 +1,6 @@
 """任务页的翻译失败提示: 列表项标记、按「有翻译失败」筛选、组计数."""
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
@@ -25,12 +26,18 @@ _FAILED_RESULT = {
 _CLEAN_RESULT = {"type": "scrape", "field_sources": {}, "failed_sites": []}
 
 
+# 回填按「完成时间晚于最近一次回填开始」保留刮削记录: 这里的刮削都在回填开始之前完成, 才算被补进过来源库
+_BEFORE_BACKFILL = datetime.now(UTC) - timedelta(hours=1)
+
+
 async def _done_scrape(repo: Repository, number: str, result: dict) -> int:
     task = await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": number})
     assert task.id is not None
     async with repo._write_session() as session:
         await session.exec(
-            update(Task).where(col(Task.id) == task.id).values(status=TaskStatus.DONE, result=result)  # type: ignore[arg-type]
+            update(Task)
+            .where(col(Task.id) == task.id)
+            .values(status=TaskStatus.DONE, result=result, finished_at=_BEFORE_BACKFILL)  # type: ignore[arg-type]
         )
         await session.commit()
     return task.id
@@ -215,7 +222,9 @@ async def _backfill_done(repo: Repository) -> None:
     task = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
     assert task.id is not None
     async with repo._write_session() as session:
-        await session.exec(update(Task).where(col(Task.id) == task.id).values(status=TaskStatus.DONE))  # type: ignore[arg-type]
+        await session.exec(
+            update(Task).where(col(Task.id) == task.id).values(status=TaskStatus.DONE, started_at=datetime.now(UTC))
+        )  # type: ignore[arg-type]
         await session.commit()
 
 
@@ -230,7 +239,9 @@ async def test_group_clear_keeps_translation_failed_scrapes(
     for task_id, result in ((bad.id, _FAILED_RESULT), (good.id, _CLEAN_RESULT)):
         async with repo._write_session() as session:
             await session.exec(
-                update(Task).where(col(Task.id) == task_id).values(status=TaskStatus.DONE, result=result)  # type: ignore[arg-type]
+                update(Task)
+                .where(col(Task.id) == task_id)
+                .values(status=TaskStatus.DONE, result=result, finished_at=_BEFORE_BACKFILL)  # type: ignore[arg-type]
             )
             await session.commit()
 

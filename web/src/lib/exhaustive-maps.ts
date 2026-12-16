@@ -143,6 +143,8 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "discard_restore",
   "discard_movie_nfo",
   "sources_backfill",
+  "sources_pages_check",
+  "lineage_backfill",
   "outputs_check",
   "semantic_index",
   "semantic_benchmark",
@@ -402,6 +404,7 @@ export const PERFORMER_CATEGORIES = exhaustiveTuple<PerformerCategory>()(
 
 /** 论坛链接的来源; 顺序即默认显示顺序 (与后端 ForumSource 对齐). */
 export const FORUM_SOURCES = exhaustiveTuple<ForumSource>()(
+  "subtitle",
   "magnet",
   "ed2k_115_video",
   "ed2k_115_archive",

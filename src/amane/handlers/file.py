@@ -47,7 +47,7 @@ from ..media import (
 )
 from ..media import write_nfo as write_nfo_file
 from ..media.archive_still import archive_refs  # (fork) 下架片剧照存档兜底
-from ..media.nfo_backup import backup_existing_nfo
+from ..media.nfo_backup import NfoBackupOutcome, backup_existing_nfo
 from ..media.pipeline import TRAILER_MAX_BYTES
 from ..media.placeholders import size_policy_from_config
 from ..media.resource_store import VIDEO_KIND, internal_url_hash
@@ -677,6 +677,8 @@ class FileOperationsResult:
     error: str | None = None
     legacy_resources: list[str] = field(default_factory=list)
     """线上没有可用资源、改用源目录旧文件的资源类别 (thumb / poster / fanart / trailer / extrafanart)."""
+    nfo_extra_backup: bool = False
+    """覆盖前把现有 NFO 另存成了 ``X.nfo.<sha12>.bak`` (已有 ``.bak`` 且内容不同、现有 NFO 又不是 Amane 写的)."""
 
 
 @owned_by(
@@ -799,6 +801,7 @@ async def execute_file_operations(
         return FileOperationsResult(outcome=PlaceOutcome.CONFLICT, conflict_target=org_result.dest)
 
     subtitle_conflicts: list[SubtitleConflict] = []
+    nfo_extra_backup = False
     try:
         # 写链接; 失败仍带 dest, 以便回写 MediaFile.path.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and paths.link is not None:
@@ -826,7 +829,12 @@ async def execute_file_operations(
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and write_nfo:
             nfo_options = config.nfo if config is not None else NfoConfig()
             if nfo_options.backup_existing:
-                await backup_existing_nfo(paths.nfo, library_root=library_root)
+                nfo_extra_backup = (
+                    await backup_existing_nfo(
+                        paths.nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
+                    )
+                    is NfoBackupOutcome.EXTRA_BACKUP
+                )
             await write_nfo_file(
                 metadata,
                 paths.nfo,
@@ -880,6 +888,7 @@ async def execute_file_operations(
             dest=org_result.dest,
             subtitle_conflicts=subtitle_conflicts,
             legacy_resources=legacy_used,
+            nfo_extra_backup=nfo_extra_backup,
         )
     logger.debug("file operations failed", number=metadata.number, error=org_result.error)
     return FileOperationsResult(outcome=PlaceOutcome.FAILED, error=org_result.error)
@@ -2083,6 +2092,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
         legacy_batch = TrashBatch.start(TrashBatchKind.LEGACY_CLEANUP)
         legacy_cleaned = 0
         legacy_problems = 0
+        nfo_extra_backups = 0
         # 只有移动方式会移走源文件, 复制 / 硬链接 / 符号链接不腾空目录.
         prune_candidates: set[Path] = set()
         collect_prune = payload.prune_empty_dirs and library.move_mode is MoveMode.MOVE
@@ -2359,6 +2369,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 misfit += 1
                             else:
                                 organized += 1
+                            nfo_extra_backups += int(fop_result.nfo_extra_backup)
                             cleanup_note = ""
                             organized_note = _organized_note(
                                 dest_library.name if dest_library is not None else "",
@@ -2468,6 +2479,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
             pruned_dirs=pruned_dirs,
             legacy_cleaned=legacy_cleaned,
             legacy_cleanup_problems=legacy_problems,
+            nfo_extra_backups=nfo_extra_backups,
             cancelled_after_finish=cancel_after_finish,
         )
 
@@ -2484,6 +2496,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 conflicts=conflicts,
                 legacy_cleaned=legacy_cleaned,
                 legacy_cleanup_problems=legacy_problems,
+                nfo_extra_backups=nfo_extra_backups,
                 cancelled_after_finish=cancel_after_finish,
             ),
         )

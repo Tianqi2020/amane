@@ -22,11 +22,13 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.repos import LinkRow, ResourceRow, TrackingRow
-from ..enums import ForumSource
-from .codes import number_key, safe_dir_name, safe_filename, title_matches_number
+from .backfill import MARKER_NAME, backfill_local
+from .codes import number_key, safe_dir_name, title_matches_number
 from .errors import ForumStopped, ItemFailed, StopReason
-from .extract import ArchiveRejected, extract_attachment
+from .extract import ArchiveRejected, extract_attachment, extract_text
 from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
+from .hub import DOWNLOADS_SUBDIR
+from .ingest import relative_path, store_extraction
 from .plan import (
     ORIGIN_MANUAL,
     ORIGIN_WANTED,
@@ -51,7 +53,7 @@ logger = structlog.get_logger()
 
 MAX_CONSECUTIVE_FAILURES = 5
 """连续这么多个项目失败就停 (多半是站点或登录有问题, 继续只会打扰站点)."""
-DOWNLOADS_DIR = "forum-downloads"
+DOWNLOADS_DIR = DOWNLOADS_SUBDIR
 """下载物与二维码图片放在 ``<data_dir>/forum-downloads/<番号>/<帖子 id>/`` 下."""
 
 RESULT_NO_LINKS = "no_links"
@@ -60,16 +62,26 @@ type Sleep = Callable[[float], Awaitable[None]]
 type Progress = Callable[[int, int, str], Awaitable[None]]
 
 
+SUBTITLE_BOARD_MARKS = ("外挂字幕", "外掛字幕")
+"""板块名含这些词的是「外挂字幕」板块 (只认这个全名, 免得别的含「字幕」的板块也被提前), 那里的帖附件 zip 里有字幕文件: 优先下载 (用户 12-16: 有外挂字幕的版本优先)."""
+
+
+def subtitle_first(hits: Sequence[SearchHit]) -> list[SearchHit]:
+    """候选帖排序: 板块名含「外挂字幕」的在前, 其余保持原顺序 (稳定排序); 次数不够时优先把次数花在字幕帖上."""
+    return sorted(hits, key=lambda hit: not any(mark in (hit.board_name or "") for mark in SUBTITLE_BOARD_MARKS))
+
+
 @dataclass(frozen=True, slots=True)
 class BoardUsage:
     board_id: str
     name: str
-    daily_limit: int
+    daily_limit: int | None
+    """站方每日上限; ``None`` = 没读到 (次数数据读不到时), 界面显示「未知」."""
     used: int
 
     @property
-    def remaining(self) -> int:
-        return max(0, self.daily_limit - self.used)
+    def remaining(self) -> int | None:
+        return None if self.daily_limit is None else max(0, self.daily_limit - self.used)
 
 
 @dataclass(slots=True)
@@ -78,6 +90,10 @@ class ForumReport:
     candidates: int = 0
     downloaded: int = 0
     skipped_quota: int = 0
+    skipped_paid: int = 0
+    """附件要花点数而没点下载的帖子数."""
+    skipped_no_permission: int = 0
+    """附件写明没有下载资格而没点下载的帖子数 (每周再看一次)."""
     links: int = 0
     errors: int = 0
     failures: dict[str, int] = field(default_factory=dict)
@@ -123,6 +139,7 @@ class ForumExecutor:
         """次数池 id → 今日已用次数."""
         self._pool_of: dict[str, str] = {}
         self._site_limit: dict[str, int | None] = {}
+        self._wallet_read = False  # 会员页没读到任何板块时, 付费判定一律降为 quota_unknown
         self._board_names: dict[str, str] = {}
         self._consecutive = 0
         self._number_failures = 0
@@ -151,6 +168,7 @@ class ForumExecutor:
     async def _run(self, numbers: Sequence[str] | None) -> None:
         manual = [number_key(n) for n in numbers or () if n.strip()]
         await self._sync_tracking(manual)
+        await self._backfill()
         if self._cfg.daily_limit_per_board <= 0:
             self.report.skipped = "每板块每天自动下载次数设成了 0, 本次不搜索也不下载"
             return
@@ -165,6 +183,32 @@ class ForumExecutor:
             if self._progress is not None:
                 await self._progress(done, len(due), row.number)
             await self._process(row)
+
+    async def _backfill(self) -> None:
+        """存量补处理 (只读本地文件, 不联网): 以前没抽出来的种子 / 字幕按现行规则补上. 出任何问题只记日志."""
+        try:
+            result = await backfill_local(self._repo, self._data_dir)
+            self.report.links += result.links
+            for number in sorted(result.numbers or ()):
+                row = await self._repo.forum_tracking_get(number)
+                if row is not None and not row.found:
+                    await self._repo.forum_tracking_save(
+                        [
+                            TrackingRow(
+                                number,
+                                row.origin,
+                                row.release_date,
+                                row.added_at,
+                                None,
+                                row.last_searched_at,
+                                row.stop_after,
+                                True,
+                                RESULT_FOUND,
+                            )
+                        ]
+                    )
+        except Exception as exc:
+            logger.warning("forum backfill crashed", error_class=type(exc).__name__)
 
     # --- 追踪项 ---
 
@@ -253,6 +297,7 @@ class ForumExecutor:
             logger.warning("forum wallet unavailable", result=failure.category)
             self.report.fail(failure.category)
             return
+        self._wallet_read = bool(wallet.boards)
         self._apply_wallet(wallet)
 
     def _apply_wallet(self, wallet: Wallet) -> None:
@@ -283,7 +328,7 @@ class ForumExecutor:
             BoardUsage(
                 board_id,
                 self._board_names.get(board_id, ""),
-                self._site_limit.get(board_id) or 0,
+                self._site_limit.get(board_id),
                 self._used.get(self._pool(board_id), 0),
             )
             for board_id in boards
@@ -347,13 +392,14 @@ class ForumExecutor:
         await self._pace()
         hits = await self._gateway.search(number)
         self.report.searched += 1
-        candidates = [hit for hit in hits if title_matches_number(hit.title, number)]
+        candidates = subtitle_first([hit for hit in hits if title_matches_number(hit.title, number)])
         self.report.candidates += len(candidates)
         logger.info("forum searched", number=number, hits=len(hits), candidates=len(candidates))
         if not candidates:
             return RESULT_NO_CANDIDATES, False
         skipped = False
         failed = False
+        unknown_only = True  # 失败的候选全是 quota_unknown (判断不了是否免费): 每周重试, 不每天
         for hit in candidates:
             existing = await self._repo.forum_resource_get(hit.resource_id)
             if existing is not None and existing.downloaded_at is not None:
@@ -363,6 +409,7 @@ class ForumExecutor:
             except ItemFailed as failure:
                 self.report.fail(failure.category)
                 failed = True
+                unknown_only = unknown_only and failure.category == "quota_unknown"
                 self._number_failures += 1
                 self._consecutive += 1
                 logger.warning(
@@ -382,12 +429,14 @@ class ForumExecutor:
             return RESULT_FOUND, True
         if skipped:
             return RESULT_QUOTA_SKIPPED, False
+        if failed and unknown_only:
+            return RESULT_NO_LINKS, False
         return (RESULT_FAILED if failed else RESULT_NO_LINKS), False
 
     async def _download(self, number: str, hit: SearchHit) -> bool:
         """下载一个候选帖并入库; 返回是否真的下载了 (``False`` = 板块次数用完, 留到明天)."""
         board_id = hit.board_id
-        if self._exhausted(board_id):
+        if board_id and self._exhausted(board_id):  # 板块次数用完就不打开页面 (正文帖也推迟到明天)
             self.report.skipped_quota += 1
             await self._remember_skipped(number, hit)
             return False
@@ -404,10 +453,37 @@ class ForumExecutor:
 
         await self._pace()
         downloaded = await self._gateway.download(hit.resource_id, dest, allow=allow)
+        if downloaded.body_text is not None:
+            await self._ingest_body(
+                number, hit, downloaded.page, downloaded.body_text
+            )  # 链接在正文: 没点下载, 不占次数
+            return True
+        if downloaded.rejected == "paid_attachment" and not self._wallet_read:
+            logger.warning("forum paid verdict downgraded: wallet unread", resource=hit.resource_id)
+            raise ItemFailed("quota_unknown")  # 会员页没读到板块 (会员可能到期, 免费板块也会显示点数价): 不记付费终态
+        if downloaded.rejected == "no_permission":
+            self.report.skipped_no_permission += 1  # 不是错误, 也不计入连续失败; 不记 downloaded_at, 下周再看
+            await self._repo.forum_resource_save(
+                ResourceRow(
+                    hit.resource_id,
+                    number_key(number),
+                    hit.board_id or downloaded.page.board_id,
+                    hit.board_name or downloaded.page.board_name,
+                    hit.title,
+                    last_error="no_permission",
+                )
+            )
+            logger.warning("forum attachment no permission", number=number, resource=hit.resource_id)
+            return True
         if downloaded.rejected is not None:
             await self._reject(number, hit, downloaded)
             return True
         if downloaded.path is None:
+            if downloaded.page.remaining == 0:  # 页面上写着剩余 0: 这个次数池记成已用满
+                page_board = board_id or downloaded.page.board_id
+                if page_board:
+                    pool = self._pool(page_board)
+                    self._used[pool] = max(self._used.get(pool, 0), self._limit(page_board))
             self.report.skipped_quota += 1
             await self._remember_skipped(number, hit)
             return False
@@ -426,7 +502,10 @@ class ForumExecutor:
         if downloaded.charged and board:
             pool = self._pool(board)
             self._used[pool] = self._used.get(pool, 0) + 1
-        self.report.fail(downloaded.rejected or "rejected")
+        if downloaded.rejected == "paid_attachment":
+            self.report.skipped_paid += 1  # 不是错误 (也不计入连续失败): 站点正常, 只是这个附件要花点数
+        else:
+            self.report.fail(downloaded.rejected or "rejected")
         await self._repo.forum_resource_save(
             ResourceRow(
                 hit.resource_id,
@@ -447,37 +526,42 @@ class ForumExecutor:
             )
         )
 
+    async def _ingest_body(self, number: str, hit: SearchHit, page: ResourcePage, text: str) -> None:
+        """没有附件区、链接写在第一楼正文里: 直接从正文文字抽链接入库 (没有下载物)."""
+        key = number_key(number)
+        found, password = extract_text(text)
+        links = [
+            LinkRow(key, hit.resource_id, link.source.value, link.value, link.extract_code, password) for link in found
+        ]
+        added = await self._repo.forum_links_add(links)
+        self.report.links += added
+        await self._repo.forum_resource_save(
+            ResourceRow(
+                hit.resource_id,
+                key,
+                hit.board_id or page.board_id,
+                hit.board_name or page.board_name,
+                hit.title,
+                downloaded_at=self._now(),
+            )
+        )
+        logger.info("forum body links ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
+
     async def _ingest(self, number: str, hit: SearchHit, page: ResourcePage, path: Path) -> None:
         """读下载物 (限大小)、抽链接、存二维码图片, 全部入库. 下载物解析失败不算帖子失败: 文件已下载, 记下原因."""
         key = number_key(number)
-        relative = _relative(path, self._data_dir)
+        relative = relative_path(path, self._data_dir)
         error: str | None = None
         links: list[LinkRow] = []
         try:
             if path.stat().st_size > MAX_ATTACHMENT_BYTES:
                 raise ArchiveRejected("too_large")
             extraction = extract_attachment(path.name, path.read_bytes())
-            links = [
-                LinkRow(
-                    key, hit.resource_id, link.source.value, link.value, link.extract_code, extraction.unzip_password
-                )
-                for link in extraction.links
-            ]
-            for index, image in enumerate(extraction.images, start=1):
-                target = path.parent / f"qr-{index}{Path(safe_filename(image.filename)).suffix.casefold()}"
-                await asyncio.to_thread(target.write_bytes, image.data)
-                links.append(
-                    LinkRow(
-                        key,
-                        hit.resource_id,
-                        ForumSource.BAIDU_QR.value,
-                        _relative(target, self._data_dir),
-                        image.extract_code,
-                        extraction.unzip_password,
-                    )
-                )
+            links = await store_extraction(
+                extraction, number_key=key, resource_id=hit.resource_id, dest_dir=path.parent, data_dir=self._data_dir
+            )
         except ArchiveRejected as rejected:
-            error = f"archive_{rejected.reason}"
+            error = rejected.reason if rejected.reason == "torrent_unparsable" else f"archive_{rejected.reason}"
             logger.warning("forum attachment rejected", number=key, resource=hit.resource_id, reason=rejected.reason)
         except OSError as exc:
             error = "read_failed"
@@ -506,11 +590,8 @@ class ForumExecutor:
             )
         )
         logger.info("forum resource ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
-
-
-def _relative(path: Path, root: Path) -> str:
-    """相对 ``data_dir`` 的路径 (统一用 ``/`` 分隔); 不在其下时只留文件名."""
-    try:
-        return path.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return path.name
+        if error is None:
+            try:  # 入库之后才写标记 (写失败不能让入库失败)
+                await asyncio.to_thread((path.parent / MARKER_NAME).write_text, "1", "utf-8")
+            except OSError as exc:
+                logger.warning("forum reprocessed marker not written", error=type(exc).__name__)

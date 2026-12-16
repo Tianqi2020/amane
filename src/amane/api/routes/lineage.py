@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import TaskType
 from ...enums import MetadataField
-from ...handlers import ScrapePayload
+from ...handlers import LineageBackfillPayload, ScrapePayload
 from ...lineage import append_only as ao
 from ...lineage.recorder import BARRED_STATES, site_state
 from ...lineage.rule_changes import rule_change_statuses
@@ -17,9 +17,11 @@ from ...lineage.site_gaps import GAP_STATES, list_site_gaps
 from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS, payload_sha256
 from ...lineage.trace import TraceQuery, selfcheck, trace
 from ...parsing import ContentType
-from ..deps import RepoDep, RuntimeDep
+from ...scheduler.interactive import interactive_priority
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.lineage import (
     GapState,
+    LineageBackfillResponse,
     LineageChooseSourceRequest,
     LineageChooseSourceResponse,
     LineageDisagreement,
@@ -213,6 +215,24 @@ async def lineage_site_gaps_rescrape(
     task_ids = [t.id for t in tasks if t.id is not None]
     logger.info("site gaps rescrape submitted", site=req.site, submitted=len(task_ids))
     return LineageRescrapeResponse(submitted=len(task_ids), missing=0, task_ids=task_ids)
+
+
+@router.post("/backfill", status_code=202)
+async def lineage_backfill(repo: RepoDep, config: ConfigDep) -> LineageBackfillResponse:
+    """提交 ``LINEAGE_BACKFILL``: 补正按组字段来源行的快照哈希, 并给存量译文补记翻译记录 (只读主库与译文缓存, 只写 ``lineage.db``).
+
+    可取消、可重跑 (幂等). 已有同类任务在排队或运行时 409. 只经此端点入队, 只能由用户触发.
+    """
+    task = await repo.create_task_if_none_active(
+        TaskType.LINEAGE_BACKFILL,
+        LineageBackfillPayload(),
+        priority=interactive_priority(config.hot, TaskType.LINEAGE_BACKFILL),
+    )
+    if task is None:
+        raise HTTPException(status_code=409, detail="已有第二层补记任务在排队或运行")
+    assert task.id is not None
+    logger.info("lineage backfill submitted", task_id=task.id)
+    return LineageBackfillResponse(task_id=task.id)
 
 
 @router.get("/movie/{metadata_id}")

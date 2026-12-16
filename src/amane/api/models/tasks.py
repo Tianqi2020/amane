@@ -36,6 +36,7 @@ from ...handlers import (
     JavlibrarySyncResult,  # (fork)
     LegacyCleanupPayload,
     LegacyCleanupResult,
+    LineageBackfillResult,
     NfoFieldSyncResult,
     NfoTagRepairPayload,
     NfoTagRepairResult,
@@ -63,6 +64,7 @@ from ...handlers import (
     SeriesRefreshPayload,
     SeriesRefreshResult,
     SourcesBackfillResult,
+    SourcesPagesCheckResult,
     TagTranslateLeftoverPayload,
     TagTranslateLeftoverResult,
     TagTranslationRepairPayload,
@@ -124,6 +126,8 @@ TaskResultPayload = Annotated[
     | DiscardRestoreResult
     | DiscardMovieNfoResult
     | SourcesBackfillResult
+    | LineageBackfillResult
+    | SourcesPagesCheckResult
     | OutputsCheckResult
     | FacetDedupResult
     | FacetNamesSyncResult

@@ -309,6 +309,8 @@ class TaskType(StrEnum):
     LEGACY_CLEANUP = "legacy_cleanup"
     DISCARD_MOVIE_NFO = "discard_movie_nfo"
     SOURCES_BACKFILL = "sources_backfill"
+    SOURCES_PAGES_CHECK = "sources_pages_check"  # (fork)
+    LINEAGE_BACKFILL = "lineage_backfill"  # (fork)
     FACET_NAMES_SYNC = "facet_names_sync"
     OUTPUTS_CHECK = "outputs_check"
     PERFORMER_FLAG_SYNC = "performer_flag_sync"  # (fork)
@@ -393,6 +395,8 @@ class ForumSource(StrEnum):
     BAIDU_QR = "baidu_qr"
     """百度转存二维码图片 (值是图片相对路径, 提取码在 ``extract_code``)."""
     BAIDU_LINK = "baidu_link"
+    SUBTITLE = "subtitle"
+    """外挂字幕文件 (``.srt`` 等, 值是文件相对路径, 用 ``/links/{id}/file`` 取)."""
 
 
 class ForumWindowMode(StrEnum):

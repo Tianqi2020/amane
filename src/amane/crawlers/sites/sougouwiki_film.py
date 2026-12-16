@@ -30,7 +30,7 @@ from ..actor.sites.sougouwiki import _ENCODING, SougouWork, page_url, parse_page
 from ..base import Crawler, CrawlerProfile
 from ..cast_names import clean_cast_names  # (fork)
 from ..host_gate import SEESAAWIKI_HOST, SEESAAWIKI_INTERVAL, paced
-from ..http import capture_detail, discard_captured
+from ..http import capture_detail, discard_captured, replay_captured
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import is_same_name
 from ..work_number import canonical_number
@@ -88,7 +88,23 @@ class TablePage:
     """页内「作品一覧」链接 (厂牌的总览页)."""
 
 
-_CACHE: dict[str, tuple[float, TablePage]] = {}
+_CACHE: dict[str, tuple[float, TablePage, list[CapturedPage]]] = {}
+"""网址 -> (写入时刻, 解析结果, 当初截到的页面): 命中时没有请求, 靠留着的页面把原文放回当前截取 (``replay_captured``)."""
+
+
+PAGE_CACHE_MAX = 128
+"""页面缓存 (每条带当初截到的页面原文) 最多这么多条; 写入时先清过期项, 还超就丢最早写入的."""
+
+
+def _cache_put(url: str, page: TablePage, pages: list[CapturedPage]) -> None:
+    """写页面缓存并限制条数."""
+    now = time.monotonic()
+    for key in [k for k, (at, _t, _p) in _CACHE.items() if now - at >= CACHE_TTL]:
+        del _CACHE[key]
+    _CACHE.pop(url, None)
+    _CACHE[url] = (now, page, pages)
+    while len(_CACHE) > PAGE_CACHE_MAX:
+        del _CACHE[next(iter(_CACHE))]
 
 
 def clear_cache() -> None:
@@ -390,10 +406,11 @@ class SougouWikiFilmCrawler(Crawler):
     async def _table_page(self, url: str, budget: _Budget) -> TablePage | None:
         cached = _CACHE.get(url)
         if cached is not None and time.monotonic() - cached[0] < CACHE_TTL:
+            budget.pages_by_url.setdefault(url, []).extend(replay_captured(cached[2], reused="process_cache"))
             return cached[1]
         text = await self._get(url, budget)
         if text is None:
             return None
         page = parse_table_page(text)
-        _CACHE[url] = (time.monotonic(), page)
+        _cache_put(url, page, list(budget.pages_by_url.get(url, [])))
         return page

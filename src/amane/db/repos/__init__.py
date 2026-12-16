@@ -54,7 +54,7 @@ from .series_catalogs import (
     UnresolvedSeries,
 )
 from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
-from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin
+from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin, TranslationCandidateRow
 from .tag_translations import TagTranslationsRepoMixin
 from .task_groups import TaskGroupsRepoMixin
 from .tasks import TasksRepoMixin
@@ -142,6 +142,7 @@ __all__ = [
     "TaskGroupsRepoMixin",
     "TasksRepoMixin",
     "TrackingRow",
+    "TranslationCandidateRow",
     "UnmaskDecisionInput",
     "UnmaskRecordRow",
     "UnmaskRepoMixin",

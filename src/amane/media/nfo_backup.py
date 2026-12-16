@@ -1,30 +1,114 @@
 """整理覆盖 NFO 前的备份, 以及按视频还原备份. 只动 NFO 文件, 不碰数据库.
 
-备份只做一次: 备份已存在时说明原件早已保存, 现有 NFO 是 Amane 写的, 直接覆盖.
+``X.nfo.bak`` 是「那一份」备份, 只做一次. 备份已存在时, 现有 NFO 若是 Amane 写的就直接覆盖; 不是 Amane 写的 (用户后来又放了一份、改过)
+又与备份内容不同, 覆盖会丢它: 先按内容哈希另存一份 ``X.nfo.<sha12>.bak``. 这个名字不以 ``.nfo.bak`` 结尾, ``is_nfo_backup`` /
+``find_legacy_nfo`` / 还原都认不出它, 现有行为不变, 它只是留给人的安全副本.
 """
 
+import hashlib
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
 import structlog
 
 from ..library import fsops
-from ..parsing.nfo_files import NFO_SUFFIX, is_nfo, is_nfo_backup, nfo_backup_path
+from ..parsing.nfo_files import NFO_SUFFIX, is_nfo, is_nfo_backup, mirror_source_name, nfo_backup_path
+from ..sources.safeopen import DatabaseUnavailable
 from ..utils.threads import in_thread
 
 logger = structlog.get_logger()
 
+type AmaneOutputCheck = Callable[[Path, str], bool]
+"""``(NFO 路径, 现有 NFO 的 sha256) -> 是不是 Amane 写出来的``; 由调用方按成果清单判定."""
+
+_EXTRA_SHA_LENGTHS = (12, 16, 64)
+
+
+class NfoBackupOutcome(StrEnum):
+    NONE = "none"
+    """没有现有 NFO, 什么也没做."""
+    BACKED_UP = "backed_up"
+    """改名成了 ``.nfo.bak`` (第一份备份)."""
+    SKIPPED_OWN = "skipped_own"
+    """现有 NFO 是 Amane 写的, 不建备份、直接覆盖."""
+    SAME_AS_BACKUP = "same_as_backup"
+    """已有的备份 (或同哈希的额外备份) 与现有 NFO 内容相同, 不另存."""
+    EXTRA_BACKUP = "extra_backup"
+    """已有备份但内容不同, 现有 NFO 另存成了 ``X.nfo.<sha>.bak``."""
+
+
+def _sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    except OSError:
+        return None
+
+
+def _is_own(nfo_path: Path, content: bytes, sha: str, is_amane_output: AmaneOutputCheck | None) -> bool:
+    if mirror_source_name(content) is not None:
+        return True
+    if is_amane_output is None:
+        return False
+    try:
+        return is_amane_output(nfo_path, sha)
+    except DatabaseUnavailable:
+        return False  # 成果清单打不开: 宁可多备一份
+
+
+@dataclass(frozen=True, slots=True)
+class NfoBackup:
+    """``backup_nfo`` 的结果: 做了什么, 以及现有 NFO 实际被挪到的路径 (没挪为 ``None``; 写入失败时据此挪回去)."""
+
+    outcome: NfoBackupOutcome
+    moved_to: Path | None = None
+
+
+class NfoBackupError(RuntimeError):
+    """完整哈希的备份名也被另一份内容占着 (不可能发生, 除非 SHA-256 碰撞)."""
+
 
 @in_thread
-def backup_existing_nfo(nfo_path: Path, *, library_root: Path | None = None) -> bool:
-    """``nfo_path`` 已存在且尚无备份时改名为备份; 返回是否改名."""
+def backup_nfo(
+    nfo_path: Path, *, library_root: Path | None = None, is_amane_output: AmaneOutputCheck | None = None
+) -> NfoBackup:
+    """覆盖 ``nfo_path`` 之前保住旧内容, 返回做了什么与挪到了哪 (见 ``NfoBackup``)."""
+    if not nfo_path.is_file():
+        return NfoBackup(NfoBackupOutcome.NONE)
+    try:
+        content = nfo_path.read_bytes()
+    except OSError:
+        return NfoBackup(NfoBackupOutcome.NONE)
+    sha = hashlib.sha256(content).hexdigest()
     backup = nfo_backup_path(nfo_path)
-    if not nfo_path.is_file() or backup.exists():
-        return False
-    fsops.move(nfo_path, backup, library_root=library_root, mover=fsops.rename)
-    logger.info("nfo backed up", path=str(nfo_path), backup=str(backup))
-    return True
+    if not backup.exists():
+        if _is_own(nfo_path, content, sha, is_amane_output):
+            return NfoBackup(NfoBackupOutcome.SKIPPED_OWN)
+        fsops.move(nfo_path, backup, library_root=library_root, mover=fsops.rename)
+        logger.info("nfo backed up", path=str(nfo_path), backup=str(backup))
+        return NfoBackup(NfoBackupOutcome.BACKED_UP, backup)
+    if _sha256(backup) == sha:
+        return NfoBackup(NfoBackupOutcome.SAME_AS_BACKUP)
+    if _is_own(nfo_path, content, sha, is_amane_output):
+        return NfoBackup(NfoBackupOutcome.SKIPPED_OWN)
+    for length in _EXTRA_SHA_LENGTHS:  # 同名文件已存在: 哈希相同就是同一份, 不同 (前缀撞了) 改用更长的哈希
+        extra = nfo_path.with_name(f"{nfo_path.name}.{sha[:length]}{'.bak'}")
+        if not extra.exists():
+            fsops.move(nfo_path, extra, library_root=library_root, mover=fsops.rename)
+            logger.info("nfo extra backup", path=str(nfo_path), backup=str(extra))
+            return NfoBackup(NfoBackupOutcome.EXTRA_BACKUP, extra)
+        if _sha256(extra) == sha:
+            return NfoBackup(NfoBackupOutcome.SAME_AS_BACKUP)
+    raise NfoBackupError("完整哈希的备份名也被另一份内容占着")  # pragma: no cover
+
+
+@in_thread
+def backup_existing_nfo(
+    nfo_path: Path, *, library_root: Path | None = None, is_amane_output: AmaneOutputCheck | None = None
+) -> NfoBackupOutcome:
+    """``backup_nfo`` 只返回做了什么的版本."""
+    return backup_nfo.sync(nfo_path, library_root=library_root, is_amane_output=is_amane_output).outcome
 
 
 class RestoreOutcome(StrEnum):

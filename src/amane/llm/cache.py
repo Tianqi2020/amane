@@ -1,18 +1,24 @@
-"""翻译结果缓存. 独立 SQLite, 不写入主 ``amane.db``, 不经 Alembic.
+"""翻译结果缓存. 独立 SQLite, 不写入主 ``amane.db``, 不经 Alembic; 表结构版本记在 ``PRAGMA user_version``.
 
-仅 ``CREATE TABLE IF NOT EXISTS``; 删除文件即清空, 下次自动重建. 表结构变化时旧表改名保留, 不删. 与 per-site 爬取缓存正交.
+删除文件即清空, 下次自动重建. 表结构变化时旧表改名保留, 不删 (v1 迁移后旧表留作 ``translations_v1_<UTC>``). 与 per-site 爬取缓存正交.
 
-缓存键 = (源文本 hash, 目标语言, 字段, system 提示词 hash):
+缓存键 = (源文本 hash, 目标语言, 字段, system 提示词 hash, 模型):
 - 不含 number: 译文只取决于文本本身, 跨番号去重.
 - 含 field: 不同字段使用不同字段说明, 输出与字段相关.
 - 含提示词 hash: 自定义提示词与内置提示词的改动都会改变实际 system 内容, 旧译文随即失效.
-- 不含 model/temperature: 换模型重译时删除缓存文件.
+- 含模型: 换模型后只命中同模型的译文, 旧译文留在表里 (可对比、不丢); 不含 temperature.
+
+每行另记译文时间 (``translated_at``)、模型依据 (``model_basis``: ``observed`` 本次调用 / ``remembered`` 回写 / ``inferred_provenance``
+按刮削来历推断的旧行 / ``unknown``) 与重问策略. ``meta`` 表记一次性的动作 (旧行标注模型).
 
 会话级: 单连接经 aiosqlite 内部串行化, 不随 HotSettings 热重载重建.
 """
 
 import asyncio
 import hashlib
+import json
+from collections.abc import Collection
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,20 +29,55 @@ from ..enums import Language, MetadataField
 
 logger = structlog.get_logger()
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS translations (
-    text_hash   TEXT NOT NULL,
-    target      TEXT NOT NULL,
-    field       TEXT NOT NULL,
-    prompt_hash TEXT NOT NULL,
-    translation TEXT NOT NULL,
-    PRIMARY KEY (text_hash, target, field, prompt_hash)
+SCHEMA_VERSION = 2
+BASIS_OBSERVED = "observed"
+BASIS_REMEMBERED = "remembered"
+BASIS_INFERRED = "inferred_provenance"
+BASIS_UNKNOWN = "unknown"
+LEGACY_MODEL_KEY = "legacy_model_labelled"
+
+_TABLE_V2 = """
+CREATE TABLE {name} (
+    text_hash      TEXT NOT NULL,
+    target         TEXT NOT NULL,
+    field          TEXT NOT NULL,
+    prompt_hash    TEXT NOT NULL,
+    model          TEXT NOT NULL,
+    translation    TEXT NOT NULL,
+    translated_at  TEXT,
+    model_basis    TEXT,
+    retry_strategy TEXT,
+    PRIMARY KEY (text_hash, target, field, prompt_hash, model)
 )
 """
+_META = "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
 
 _PURGE_GARBLED = "DELETE FROM translations WHERE instr(translation, char(65533)) > 0"
 
-_COLUMNS: frozenset[str] = frozenset({"text_hash", "target", "field", "prompt_hash", "translation"})
+_V1_COLUMNS: frozenset[str] = frozenset({"text_hash", "target", "field", "prompt_hash", "translation"})
+_V2_COLUMNS: frozenset[str] = _V1_COLUMNS | {"model", "translated_at", "model_basis", "retry_strategy"}
+
+
+@dataclass(frozen=True, slots=True)
+class CachedTranslation:
+    """缓存命中."""
+
+    translation: str
+    translated_at: str | None
+    model: str
+    model_basis: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CacheRow:
+    translation: str
+    text_hash: str
+    prompt_hash: str
+    model: str
+    model_basis: str | None
+    translated_at: str | None
+    target: str
+    retry_strategy: str | None
 
 
 class TranslationCache:
@@ -51,56 +92,182 @@ class TranslationCache:
             async with self._lock:
                 if self._conn is None:
                     conn = await aiosqlite.connect(self._db_path)
-                    await conn.execute("PRAGMA journal_mode=WAL")
-                    await self._drop_foreign_schema(conn)
-                    await conn.execute(_SCHEMA)
-                    # 含 U+FFFD 的译文是被截断的字节, 打开时清掉, 不等读到.
-                    await conn.execute(_PURGE_GARBLED)
-                    await conn.commit()
+                    try:
+                        await conn.execute("PRAGMA journal_mode=WAL")
+                        await self._migrate(conn)
+                        # 含 U+FFFD 的译文是被截断的字节, 打开时清掉, 不等读到.
+                        await conn.execute(_PURGE_GARBLED)
+                        await conn.commit()
+                    except BaseException:
+                        await conn.close()  # 迁移失败不留着开着的连接 (下次再开会重试)
+                        raise
                     self._conn = conn
         return self._conn
 
     @staticmethod
-    async def _drop_foreign_schema(conn: aiosqlite.Connection) -> None:
-        """旧版键不含提示词, 列集合不符时重建. 旧表不删, 改名保留 (``translations_old_<UTC 时间>``):
-        换了模型可能复现不出同样的译文, 旧译文不能随表结构变化就丢掉; 之后由 ``_SCHEMA`` 建新表."""
+    async def _table_names(conn: aiosqlite.Connection) -> set[str]:
+        async with conn.execute("SELECT name FROM sqlite_master WHERE type='table'") as cur:
+            return {str(row[0]) async for row in cur}
+
+    @staticmethod
+    def _free_name(base: str, taken: set[str]) -> str:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        name = f"{base}_{stamp}"
+        suffix = 1
+        while name in taken:
+            suffix += 1
+            name = f"{base}_{stamp}_{suffix}"
+        return name
+
+    @classmethod
+    async def _migrate(cls, conn: aiosqlite.Connection) -> None:
+        """建表或升到 v2: 全程在一个事务里 (中途失败或进程被杀都整体回滚, 不会留下半成品让库打不开). v1 (五列) 的行原样搬进新表
+        (``model=''``, 依据 ``unknown``, 时间为空), 旧表改名保留; 列集合对不上任何版本的更早的表 (键不含提示词) 只改名保留, 不搬行
+        (译文与现行提示词对不上). 不整表弃用: 否则升级会让整库重译. 另: 旧版代码把 v2 表当「列对不上」改名成 ``translations_old_*`` 的
+        (从新版切回旧版又切回来), 带 v2 列的那些表的行并回当前表, 表改名成 ``translations_recovered_*``."""
+        await conn.execute("BEGIN IMMEDIATE")
+        try:
+            await cls._migrate_in_transaction(conn)
+        except BaseException:
+            await conn.rollback()
+            raise
+        await conn.commit()
+
+    @classmethod
+    async def _migrate_in_transaction(cls, conn: aiosqlite.Connection) -> None:
+        async with conn.execute("PRAGMA user_version") as cur:
+            version = int((await cur.fetchone() or (0,))[0])
         async with conn.execute("PRAGMA table_info(translations)") as cur:
             columns = {str(row[1]) async for row in cur}
-        if columns and columns != _COLUMNS:
-            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-            async with conn.execute("SELECT name FROM sqlite_master WHERE type='table'") as cur:
-                taken = {str(row[0]) async for row in cur}
-            name = f"translations_old_{stamp}"
-            suffix = 1
-            while name in taken:
-                suffix += 1
-                name = f"translations_old_{stamp}_{suffix}"
-            await conn.execute(f'ALTER TABLE translations RENAME TO "{name}"')
-            logger.warning("translation cache table kept under new name", reason="incompatible schema", renamed_to=name)
+        taken = await cls._table_names(conn)
+        if columns and columns != _V2_COLUMNS:
+            if columns == _V1_COLUMNS:
+                kept = cls._free_name("translations_v1", taken)
+                await conn.execute("DROP TABLE IF EXISTS translations_v2_new")  # 上次被打断留下的半成品
+                await conn.execute(_TABLE_V2.format(name="translations_v2_new"))
+                await conn.execute(
+                    "INSERT INTO translations_v2_new (text_hash, target, field, prompt_hash, model, translation, model_basis)"
+                    " SELECT text_hash, target, field, prompt_hash, '', translation, ? FROM translations",
+                    (BASIS_UNKNOWN,),
+                )
+                await conn.execute(f'ALTER TABLE translations RENAME TO "{kept}"')
+                await conn.execute("ALTER TABLE translations_v2_new RENAME TO translations")
+                logger.warning("translation cache upgraded to v2", old_table_kept_as=kept)
+            else:
+                kept = cls._free_name("translations_old", taken)
+                await conn.execute(f'ALTER TABLE translations RENAME TO "{kept}"')
+                await conn.execute(_TABLE_V2.format(name="translations"))
+                logger.warning(
+                    "translation cache table kept under new name", reason="incompatible schema", renamed_to=kept
+                )
+        elif not columns:
+            await conn.execute(_TABLE_V2.format(name="translations"))
+        await cls._recover_old_v2_tables(conn)
+        await conn.execute(_META)
+        if version != SCHEMA_VERSION:
+            await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    @classmethod
+    async def _recover_old_v2_tables(cls, conn: aiosqlite.Connection) -> None:
+        taken = await cls._table_names(conn)
+        for name in sorted(n for n in taken if n.startswith("translations_old_")):
+            async with conn.execute(f'PRAGMA table_info("{name}")') as cur:
+                columns = {str(row[1]) async for row in cur}
+            if columns != _V2_COLUMNS:
+                continue
+            fields = (
+                "text_hash, target, field, prompt_hash, model, translation, translated_at, model_basis, retry_strategy"
+            )
+            cur = await conn.execute(f'INSERT OR IGNORE INTO translations ({fields}) SELECT {fields} FROM "{name}"')
+            recovered = cls._free_name("translations_recovered", taken)
+            taken.add(recovered)
+            await conn.execute(f'ALTER TABLE "{name}" RENAME TO "{recovered}"')
+            logger.warning("translation cache rows recovered from old table", table=name, rows=cur.rowcount)
 
     @staticmethod
     def _hash(text: str) -> str:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
-    async def get(self, text: str, target: Language, field: MetadataField, system_prompt: str) -> str | None:
+    async def get(
+        self, text: str, target: Language, field: MetadataField, system_prompt: str, model: str
+    ) -> CachedTranslation | None:
+        """只按同模型命中;"""
         conn = await self._ensure()
         async with conn.execute(
-            "SELECT translation FROM translations WHERE text_hash=? AND target=? AND field=? AND prompt_hash=?",
-            (self._hash(text), target, field, self._hash(system_prompt)),
+            "SELECT translation, translated_at, model, model_basis FROM translations"
+            " WHERE text_hash=? AND target=? AND field=? AND prompt_hash=? AND model=?",
+            (self._hash(text), target, field, self._hash(system_prompt), model),
         ) as cur:
             row = await cur.fetchone()
-        return row[0] if row else None
+        return CachedTranslation(row[0], row[1], row[2], row[3]) if row else None
 
     async def put(
-        self, text: str, target: Language, field: MetadataField, system_prompt: str, translation: str
-    ) -> None:
+        self,
+        text: str,
+        target: Language,
+        field: MetadataField,
+        system_prompt: str,
+        translation: str,
+        model: str,
+        *,
+        model_basis: str = BASIS_OBSERVED,
+        retry_strategy: str | None = None,
+    ) -> datetime:
+        """写入 (同键覆盖), 译文时间记当前; 返回这个时间."""
         conn = await self._ensure()
+        now = datetime.now(UTC)
         await conn.execute(
             "INSERT OR REPLACE INTO translations"
-            " (text_hash, target, field, prompt_hash, translation) VALUES (?, ?, ?, ?, ?)",
-            (self._hash(text), target, field, self._hash(system_prompt), translation),
+            " (text_hash, target, field, prompt_hash, model, translation, translated_at, model_basis, retry_strategy)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                self._hash(text),
+                target,
+                field,
+                self._hash(system_prompt),
+                model,
+                translation,
+                now.isoformat(),
+                model_basis,
+                retry_strategy,
+            ),
         )
         await conn.commit()
+        return now
+
+    async def label_legacy_models(self, models: Collection[str]) -> int:
+        """把迁移来的旧行 (``model=''``) 标成刮削来历里记的模型: 只在全库只有一个模型时标 (依据 ``inferred_provenance``), 不唯一保持
+        ``unknown``. 只跑一次 (结果记在 ``meta.legacy_model_labelled``); 返回标注的行数."""
+        if self._conn is None and not Path(self._db_path).is_file():
+            return 0  # 没启用翻译就没有缓存文件, 不为标注而新建
+        conn = await self._ensure()
+        async with conn.execute("SELECT 1 FROM meta WHERE key=?", (LEGACY_MODEL_KEY,)) as cur:
+            if await cur.fetchone() is not None:
+                return 0
+        distinct = sorted({m for m in models if m})
+        labelled = 0
+        if len(distinct) == 1:
+            cur = await conn.execute(
+                "UPDATE OR IGNORE translations SET model=?, model_basis=? WHERE model=''", (distinct[0], BASIS_INFERRED)
+            )
+            labelled = max(0, cur.rowcount)
+        record = {"model": distinct[0] if len(distinct) == 1 else None, "candidates": len(distinct), "rows": labelled}
+        await conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            (LEGACY_MODEL_KEY, json.dumps({**record, "at": datetime.now(UTC).isoformat()})),
+        )
+        await conn.commit()
+        return labelled
+
+    async def rows(self, field: MetadataField) -> list[CacheRow]:
+        """某字段的全部行 (第二层补记用)."""
+        conn = await self._ensure()
+        async with conn.execute(
+            "SELECT translation, text_hash, prompt_hash, model, model_basis, translated_at, target, retry_strategy"
+            " FROM translations WHERE field=?",
+            (field,),
+        ) as cur:
+            return [CacheRow(*row) async for row in cur]
 
     async def has_output(self, text: str, field: MetadataField) -> bool:
         """某条译文输出恰为 ``text`` (任一目标语言): 用来认出库里的值是不是翻译留下的."""

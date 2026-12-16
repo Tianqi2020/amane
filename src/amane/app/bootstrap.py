@@ -113,6 +113,19 @@ def build_safe_dirs(cold: ColdSettings, repo_watch_paths: list[str]) -> list[Pat
     return list(dirs)
 
 
+async def label_legacy_translations(repo: Repository, cache: TranslationCache) -> None:
+    """译文缓存升到 v2 后, 旧行的模型是空的: 刮削来历里翻译阶段记的模型全库只有一个时, 旧行标成它 (依据 ``inferred_provenance``);
+    不唯一就保持 ``unknown``. 只跑一次; 失败只记日志, 不挡启动."""
+    try:
+        models = await repo.translate_stage_models()
+        labelled = await cache.label_legacy_models(models)
+    except Exception:
+        logger.error("labelling legacy translations failed", exc_info=True)
+        return
+    if labelled:
+        logger.info("legacy translations labelled", rows=labelled, models=sorted(models))
+
+
 @dataclass
 class AppSession:
     runtime: AppRuntime
@@ -461,6 +474,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         repo, hot
     )  # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)
     await cancel_unneeded_followups(repo, hot)  # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
+    await label_legacy_translations(repo, translation_cache)  # (fork) 译文缓存旧行标上刮削来历里记的模型 (只跑一次)
     worker.start()
     await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).

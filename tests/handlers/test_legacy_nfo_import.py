@@ -1404,3 +1404,51 @@ async def test_masked_nfo_plot_rule_off_when_unmask_disabled(
     assert F.PLOT in {f for call in adjudicator.calls for f in call}
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None and meta.plot == "在电车上被痴●的少女。"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amane_wrote_it", [True, False])
+async def test_own_output_nfo_is_not_recorded_as_a_legacy_snapshot(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, amane_wrote_it: bool
+) -> None:
+    """成果清单里该 NFO 当前就是同哈希的 Amane 写入: 导入照常用它比对, 但不记旧 NFO 快照, 只记 ``own_output`` 尝试; 不是 Amane 写的才记快照."""
+    from pathlib import Path as _P
+
+    from amane.aggregate.models import AggregateResult, ObservationCollector
+    from amane.library import outputs
+
+    store = outputs.OutputsStore(tmp_path / "_data" / "outputs.db")
+    store.version_source = lambda: "test-version"
+    previous = outputs.set_outputs(store)
+    try:
+        handler = ScrapeHandler(
+            repo=repo,
+            factory=MultiFactory({}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
+        )
+        media_id = await _big_media(repo, tmp_path)
+        media = await repo.get_media_file(media_id)
+        assert media is not None
+        if amane_wrote_it:
+            nfo = _P(media.path).with_suffix(".nfo")
+            outputs.record_write(nfo, kind=outputs.OutputKind.NFO, library_root=tmp_path, existed=False)
+        result = AggregateResult(
+            metadata=AggregatedMetadata(number="ABC-123", title="日本語タイトル", runtime=100),
+            field_sources={},
+            failed_sites=[],
+            sites_queried=[],
+            raw={},
+            log="",
+        )
+        collector = ObservationCollector()
+        summary = await handler._import_legacy_nfo(
+            "ABC-123", media.path, result, 100 * 60, min_confidence=0.8, collector=collector
+        )
+        assert not isinstance(summary, str)
+        keys = [o.key for o in collector.observations]
+        reasons = [a.reason for a in collector.attempts]
+        assert (keys, reasons) == (([], ["own_output"]) if amane_wrote_it else (["local_nfo"], []))
+    finally:
+        outputs.set_outputs(previous)
+        store.close()

@@ -121,6 +121,8 @@ export const ActorDupGroupItemSchema = {
             enum: [
                 'merge',
                 'pending',
+                'decline',
+                'withdraw',
                 'none'
             ],
             title: 'Action'
@@ -246,6 +248,16 @@ export const ActorDupMergeResultSchema = {
         declined: {
             type: 'integer',
             title: 'Declined',
+            default: 0
+        },
+        auto_declined: {
+            type: 'integer',
+            title: 'Auto Declined',
+            default: 0
+        },
+        withdrawn: {
+            type: 'integer',
+            title: 'Withdrawn',
             default: 0
         },
         stale: {
@@ -3676,6 +3688,11 @@ export const DataClearRequestSchema = {
             },
             type: 'array',
             title: 'Keys'
+        },
+        confirm_lossy: {
+            type: 'boolean',
+            title: 'Confirm Lossy',
+            default: false
         }
     },
     type: 'object',
@@ -8878,9 +8895,16 @@ export const ForumBoardQuotaSchema = {
             title: 'Name'
         },
         daily_limit: {
-            type: 'integer',
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
             title: 'Daily Limit',
-            description: '站方每日上限'
+            description: '站方每日上限; 没读到次数数据时为空 (显示「未知」)'
         },
         used: {
             type: 'integer',
@@ -8888,17 +8912,23 @@ export const ForumBoardQuotaSchema = {
             description: '今日已用 (含本次任务下载的)'
         },
         remaining: {
-            type: 'integer',
-            title: 'Remaining'
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Remaining',
+            description: '今日剩余; 上限未知时为空'
         }
     },
     type: 'object',
     required: [
         'board_id',
         'name',
-        'daily_limit',
-        'used',
-        'remaining'
+        'used'
     ],
     title: 'ForumBoardQuota'
 } as const;
@@ -9075,6 +9105,12 @@ export const ForumLinkGroupSchema = {
             type: 'string',
             title: 'Number'
         },
+        has_subtitle: {
+            type: 'boolean',
+            title: 'Has Subtitle',
+            description: '这个番号有带外挂字幕文件的帖子',
+            default: false
+        },
         links: {
             items: {
                 $ref: '#/components/schemas/ForumLinkItem'
@@ -9103,7 +9139,7 @@ export const ForumLinkItemSchema = {
         value: {
             type: 'string',
             title: 'Value',
-            description: '链接; baidu_qr 时是图片路径 (用 image 接口取图)'
+            description: '链接; baidu_qr 时是图片路径 (用 image 接口取图), subtitle 时是字幕文件路径 (用 file 接口下载)'
         },
         extract_code: {
             anyOf: [
@@ -9164,6 +9200,24 @@ export const ForumLinkItemSchema = {
                 }
             ],
             title: 'Created At'
+        },
+        has_subtitle: {
+            type: 'boolean',
+            title: 'Has Subtitle',
+            description: '这条链接所在的帖子带外挂字幕文件',
+            default: false
+        },
+        suggested_filename: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suggested Filename',
+            description: '字幕条目: 下载时建议的文件名 (片库有这个番号的影片时是它的视频文件名 + 字幕后缀, 否则是规范番号 + 后缀)'
         },
         also_in: {
             items: {
@@ -9342,6 +9396,16 @@ export const ForumSearchResultSchema = {
             title: 'Skipped Quota',
             default: 0
         },
+        skipped_paid: {
+            type: 'integer',
+            title: 'Skipped Paid',
+            default: 0
+        },
+        skipped_no_permission: {
+            type: 'integer',
+            title: 'Skipped No Permission',
+            default: 0
+        },
         links: {
             type: 'integer',
             title: 'Links',
@@ -9398,7 +9462,8 @@ export const ForumSourceSchema = {
         'ed2k_115_archive',
         'fichier',
         'baidu_qr',
-        'baidu_link'
+        'baidu_link',
+        'subtitle'
     ],
     title: 'ForumSource',
     description: '(fork) 论坛下载抽出的链接来源 (清单里的「源」).'
@@ -15479,6 +15544,64 @@ export const LibraryUpdateRequestSchema = {
     title: 'LibraryUpdateRequest'
 } as const;
 
+export const LineageBackfillResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id',
+            description: '提交的 LINEAGE_BACKFILL 任务 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'LineageBackfillResponse'
+} as const;
+
+export const LineageBackfillResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'lineage_backfill',
+            title: 'Type',
+            default: 'lineage_backfill'
+        },
+        group_sha_filled: {
+            type: 'integer',
+            title: 'Group Sha Filled',
+            default: 0
+        },
+        metadata_scanned: {
+            type: 'integer',
+            title: 'Metadata Scanned',
+            default: 0
+        },
+        translations_matched: {
+            type: 'integer',
+            title: 'Translations Matched',
+            default: 0
+        },
+        translations_ambiguous: {
+            type: 'integer',
+            title: 'Translations Ambiguous',
+            default: 0
+        },
+        unmatched_fields: {
+            type: 'integer',
+            title: 'Unmatched Fields',
+            default: 0
+        },
+        already_recorded: {
+            type: 'integer',
+            title: 'Already Recorded',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'LineageBackfillResult'
+} as const;
+
 export const LineageChooseSourceRequestSchema = {
     properties: {
         field: {
@@ -20611,6 +20734,11 @@ export const OrganizeResultSchema = {
             title: 'Legacy Cleanup Problems',
             default: 0
         },
+        nfo_extra_backups: {
+            type: 'integer',
+            title: 'Nfo Extra Backups',
+            default: 0
+        },
         cancelled_after_finish: {
             type: 'boolean',
             title: 'Cancelled After Finish',
@@ -21610,6 +21738,168 @@ export const OverviewTranslationStatusSchema = {
         'skipped'
     ],
     title: 'OverviewTranslationStatus'
+} as const;
+
+export const PagesCheckItemRowSchema = {
+    properties: {
+        category: {
+            type: 'string',
+            title: 'Category'
+        },
+        site_key: {
+            type: 'string',
+            title: 'Site Key'
+        },
+        subject_kind: {
+            type: 'string',
+            title: 'Subject Kind'
+        },
+        subject_key: {
+            type: 'string',
+            title: 'Subject Key'
+        },
+        snapshot_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Snapshot Id'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id'
+        },
+        page_sha256: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Page Sha256'
+        },
+        url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Url'
+        }
+    },
+    type: 'object',
+    required: [
+        'category',
+        'site_key',
+        'subject_kind',
+        'subject_key'
+    ],
+    title: 'PagesCheckItemRow'
+} as const;
+
+export const PagesCheckItemsResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            description: '按类别 / 站点过滤后的总数 (实时核对的结果, 可能与任务当时的结果略有出入)'
+        },
+        page: {
+            type: 'integer',
+            title: 'Page'
+        },
+        page_size: {
+            type: 'integer',
+            title: 'Page Size'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/PagesCheckItemRow'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id',
+        'total',
+        'page',
+        'page_size',
+        'items'
+    ],
+    title: 'PagesCheckItemsResponse'
+} as const;
+
+export const PagesCheckRescrapeRequestSchema = {
+    properties: {
+        category: {
+            type: 'string',
+            title: 'Category',
+            description: '要补抓的类别: hash_only_orphan / lost / snapshot_no_page_backfill / snapshot_no_page_observed'
+        },
+        site: {
+            type: 'string',
+            title: 'Site',
+            description: '站点键 (``javlibrary``、``r18dev:jp`` 等); 补抓只请求这个站'
+        },
+        limit: {
+            type: 'integer',
+            maximum: 500,
+            minimum: 1,
+            title: 'Limit',
+            description: '最多补抓几部 (按番号去重后, 跳过已有排队中或运行中刮削的番号)',
+            default: 50
+        }
+    },
+    type: 'object',
+    required: [
+        'category',
+        'site'
+    ],
+    title: 'PagesCheckRescrapeRequest'
+} as const;
+
+export const PagesCheckRescrapeResponseSchema = {
+    properties: {
+        submitted: {
+            type: 'integer',
+            title: 'Submitted'
+        },
+        task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'submitted',
+        'task_ids'
+    ],
+    title: 'PagesCheckRescrapeResponse'
 } as const;
 
 export const PathTemplatePlaceholderSchema = {
@@ -26156,6 +26446,13 @@ export const ScrapeResultSchema = {
                 }
             ]
         },
+        pages_missing_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Pages Missing Sites'
+        },
         cleared_field_reviews: {
             type: 'integer',
             title: 'Cleared Field Reviews',
@@ -29701,6 +29998,89 @@ export const SourceSeriesInfoSchema = {
     description: '一个来源 (站点或 local_nfo) 的原始数据里与系列校验有关的字段.'
 } as const;
 
+export const SourcesBackfillPayloadSchema = {
+    properties: {
+        site_keys: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Site Keys',
+            description: '只补这些站点键 (``local_nfo`` 或 ``r18dev:jp`` 这样的完整键, 或站名 ``r18dev``); 留空: 全部'
+        },
+        include_archive: {
+            type: 'boolean',
+            title: 'Include Archive',
+            description: '是否补第 0 期归档 (jsonl)',
+            default: true
+        },
+        include_resources: {
+            type: 'boolean',
+            title: 'Include Resources',
+            description: '是否补图片等资源的下载记录',
+            default: true
+        },
+        metadata_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Metadata Ids',
+            description: '只补这些影片 (``metadata.id``); 留空: 全部'
+        },
+        read_nfo_files: {
+            type: 'boolean',
+            title: 'Read Nfo Files',
+            description: '按库根可达性读磁盘上的旧 NFO (只读), 记一次真实观测; 默认关, 要用户决定',
+            default: false
+        },
+        max_per_second: {
+            type: 'integer',
+            maximum: 200,
+            minimum: 1,
+            title: 'Max Per Second',
+            description: '读 NFO 文件的限速: 每秒最多这么多个',
+            default: 5
+        },
+        r18dev_recheck: {
+            type: 'boolean',
+            title: 'R18Dev Recheck',
+            description: '对 r18dev 站点: 逐部重查本机镜像库并记一次真实观测 (只读镜像库, 默认关)',
+            default: false
+        },
+        all_sites: {
+            type: 'boolean',
+            title: 'All Sites',
+            description: '不限定站点 (``site_keys`` 留空) 的全量回填必须显式给 true; 接口层校验, 否则 422',
+            default: false
+        },
+        nfo_after_id: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Nfo After Id',
+            description: '读 NFO 文件从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``nfo_last_id``)',
+            default: 0
+        },
+        r18dev_after_id: {
+            type: 'integer',
+            minimum: 0,
+            title: 'R18Dev After Id',
+            description: '重查 r18dev 从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``r18dev_last_id``)',
+            default: 0
+        },
+        after_id: {
+            type: 'integer',
+            minimum: 0,
+            title: 'After Id',
+            description: '旧写法: 两个可选步骤共用的续跑起点; ``nfo_after_id`` / ``r18dev_after_id`` 非 0 时以它们为准',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'SourcesBackfillPayload',
+    description: '把现有 ``metadata.raw`` 与第 0 期归档补进第一层来源库 (``sources.db``). 只经 `POST /sources/backfill` 提交; 可重跑, 重跑不多出行.\n\n不加 ``site_keys`` 的全量重跑会把 raw 里被处理过的值 (标题去番号前缀等) 当「更早的版本」插进取代链, 补存量时用 ``site_keys`` 限定站点.'
+} as const;
+
 export const SourcesBackfillResponseSchema = {
     properties: {
         task_id: {
@@ -29783,6 +30163,61 @@ export const SourcesBackfillResultSchema = {
             type: 'object',
             title: 'Totals By Basis'
         },
+        nfo_files_read: {
+            type: 'integer',
+            title: 'Nfo Files Read',
+            default: 0
+        },
+        nfo_same: {
+            type: 'integer',
+            title: 'Nfo Same',
+            default: 0
+        },
+        nfo_changed: {
+            type: 'integer',
+            title: 'Nfo Changed',
+            default: 0
+        },
+        nfo_missing: {
+            type: 'integer',
+            title: 'Nfo Missing',
+            default: 0
+        },
+        unreachable_roots: {
+            type: 'integer',
+            title: 'Unreachable Roots',
+            default: 0
+        },
+        r18dev_rechecked: {
+            type: 'integer',
+            title: 'R18Dev Rechecked',
+            default: 0
+        },
+        r18dev_recheck_missing: {
+            type: 'integer',
+            title: 'R18Dev Recheck Missing',
+            default: 0
+        },
+        r18dev_edition_mismatch: {
+            type: 'integer',
+            title: 'R18Dev Edition Mismatch',
+            default: 0
+        },
+        nfo_own_output: {
+            type: 'integer',
+            title: 'Nfo Own Output',
+            default: 0
+        },
+        nfo_last_id: {
+            type: 'integer',
+            title: 'Nfo Last Id',
+            default: 0
+        },
+        r18dev_last_id: {
+            type: 'integer',
+            title: 'R18Dev Last Id',
+            default: 0
+        },
         resources_scanned: {
             type: 'integer',
             title: 'Resources Scanned',
@@ -29859,6 +30294,67 @@ export const SourcesConfigSchema = {
     type: 'object',
     title: 'SourcesConfig',
     description: '第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.\n\n清理默认只在数据管理页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,\n保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清.'
+} as const;
+
+export const SourcesPagesCheckResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id',
+            description: '提交的 SOURCES_PAGES_CHECK 任务 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'SourcesPagesCheckResponse'
+} as const;
+
+export const SourcesPagesCheckResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'sources_pages_check',
+            title: 'Type',
+            default: 'sources_pages_check'
+        },
+        totals: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Totals',
+            description: '五类各多少'
+        },
+        by_site: {
+            additionalProperties: {
+                additionalProperties: {
+                    type: 'integer'
+                },
+                type: 'object'
+            },
+            type: 'object',
+            title: 'By Site',
+            description: '类别 -> 站点键 -> 数量'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/PagesCheckItemRow'
+            },
+            type: 'array',
+            title: 'Items',
+            description: '明细 (每类最多 500 条, 完整列表走接口分页)'
+        },
+        pages_without_store: {
+            type: 'boolean',
+            title: 'Pages Without Store',
+            description: '没接原文库, 无法核对',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'SourcesPagesCheckResult'
 } as const;
 
 export const SourcesPurgeListResponseSchema = {
@@ -32251,6 +32747,12 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/SourcesBackfillResult'
                         },
                         {
+                            $ref: '#/components/schemas/LineageBackfillResult'
+                        },
+                        {
+                            $ref: '#/components/schemas/SourcesPagesCheckResult'
+                        },
+                        {
                             $ref: '#/components/schemas/OutputsCheckResult'
                         },
                         {
@@ -32318,6 +32820,7 @@ export const TaskResponseSchema = {
                             genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
                             javlibrary_sync: '#/components/schemas/JavlibrarySyncResult',
                             legacy_cleanup: '#/components/schemas/LegacyCleanupResult',
+                            lineage_backfill: '#/components/schemas/LineageBackfillResult',
                             nfo_field_sync: '#/components/schemas/NfoFieldSyncResult',
                             nfo_tag_repair: '#/components/schemas/NfoTagRepairResult',
                             organize: '#/components/schemas/OrganizeResult',
@@ -32335,6 +32838,7 @@ export const TaskResponseSchema = {
                             semantic_index: '#/components/schemas/SemanticIndexResult',
                             series_refresh: '#/components/schemas/SeriesRefreshResult',
                             sources_backfill: '#/components/schemas/SourcesBackfillResult',
+                            sources_pages_check: '#/components/schemas/SourcesPagesCheckResult',
                             tag_translate_leftover: '#/components/schemas/TagTranslateLeftoverResult',
                             tag_translation_repair: '#/components/schemas/TagTranslationRepairResult',
                             test_mode_undo: '#/components/schemas/TestModeUndoResult',
@@ -32525,6 +33029,8 @@ export const TaskTypeSchema = {
         'legacy_cleanup',
         'discard_movie_nfo',
         'sources_backfill',
+        'sources_pages_check',
+        'lineage_backfill',
         'facet_names_sync',
         'outputs_check',
         'performer_flag_sync',

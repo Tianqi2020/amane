@@ -418,18 +418,46 @@ async def test_batch_delete_splits_failed_descendant_skips(repo: Repository, tmp
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_scrape_retention_active_follows_done_backfill(repo: Repository) -> None:
-    assert await repo.scrape_retention_active() is True
+async def test_last_backfill_started_at_follows_done_backfill(repo: Repository) -> None:
+    assert await repo.last_backfill_started_at() is None
     queued = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
     assert queued.id is not None
-    assert await repo.scrape_retention_active() is True  # 只排队 / 没成功: 仍保留
+    assert await repo.last_backfill_started_at() is None  # 只排队 / 没成功: 还没做过
     await repo.claim_next_task()
     await repo.fail_task(queued.id, error="boom")
-    assert await repo.scrape_retention_active() is True
+    assert await repo.last_backfill_started_at() is None
     done = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
     assert done.id is not None
     await finish_task(repo, done.id)
-    assert await repo.scrape_retention_active() is False
+    assert await repo.last_backfill_started_at() is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_scrape_finished_after_the_backfill_is_still_retained(repo: Repository, tmp_path: Path) -> None:
+    """保留按任务判断: 回填之前完成的刮削记录可清, 回填之后新产生的在下一次回填前照样保留."""
+    before = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
+    actor_before = await repo.create_task(task_type=TaskType.ACTOR_SCRAPE, payload={})
+    assert before.id is not None and actor_before.id is not None
+    await finish_task(repo, before.id)
+    await finish_task(repo, actor_before.id)
+    backfill = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
+    assert backfill.id is not None
+    await finish_task(repo, backfill.id)
+    after = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
+    assert after.id is not None
+    await finish_task(repo, after.id)
+    result = await execute_task_batch(
+        action=TaskBatchAction.DELETE,
+        repo=repo,
+        cancel_task=_cancel(),
+        log_dir=tmp_path,
+        task_ids=None,
+        statuses=[TaskStatus.DONE],
+        task_types=None,
+    )
+    assert result.affected == 2 and result.skipped_retained == 1
+    assert await repo.get_task(before.id) is None and await repo.get_task(actor_before.id) is None
+    assert await repo.get_task(after.id) is not None
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -437,9 +465,10 @@ async def test_batch_filter_delete_keeps_done_backfill_and_clears_scrape_once_do
     repo: Repository, tmp_path: Path
 ) -> None:
     scrape = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
-    backfill = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
-    assert scrape.id is not None and backfill.id is not None
+    assert scrape.id is not None
     await finish_task(repo, scrape.id)
+    backfill = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload={})
+    assert backfill.id is not None
     first = await execute_task_batch(
         action=TaskBatchAction.DELETE,
         repo=repo,

@@ -12,6 +12,7 @@ from amane.aggregate.actor_dup import (
     DupGroup,
     FilmCredits,
     Verdict,
+    WeakKind,
     is_group_name,
     judge_actor_duplicates,
     normalize_id,
@@ -626,3 +627,124 @@ def test_listing_owner_with_a_shared_alias_counts_as_co_appearance() -> None:
     assert _sole(judge_actor_duplicates(inputs, credits)).verdict is Verdict.WEAK
     plain = FilmCredits(numbers={100: "N"}, sites={100: {"local_nfo": ("测试甲",), "javbus": ("测试乙",)}})
     assert _sole(judge_actor_duplicates(inputs, plain)).verdict is Verdict.STRONG
+
+
+# --- 第六批续五: 免交叉署名 / 明确不是同一人 / 候选类别 ---
+
+
+def test_no_comparable_films_waives_cross_credit() -> None:
+    """一方在库里没有作品: 交叉署名无从佐证, 站 id 判强的照样强 (记 waived, 调用方再核性别与名单分列)."""
+    group = _sole(
+        judge_actor_duplicates(
+            [_a(1, "测试甲", ids=STRONG_IDS), _a(2, "测试乙", ids=STRONG_IDS, films=0)], FilmCredits()
+        )
+    )
+    assert group.verdict is Verdict.STRONG and group.waived
+    assert any("免这一条" in line for line in group.evidence)
+
+
+def test_waiver_does_not_apply_when_both_have_films() -> None:
+    group = _sole(judge_actor_duplicates(_pair(), FilmCredits()))
+    assert group.verdict is Verdict.WEAK and not group.waived
+    assert "没有交叉署名佐证" in group.weak_reasons
+
+
+def test_waiver_does_not_rescue_weak_id_evidence() -> None:
+    """只有 1 个站点组一致 (或有矛盾) 的不因为没作品而变强."""
+    one = [_a(1, "测试甲", ids=MINNANO), _a(2, "测试乙", ids=MINNANO, films=0)]
+    assert _sole(judge_actor_duplicates(one, FilmCredits())).verdict is Verdict.WEAK
+    conflict = [
+        _a(1, "测试甲", ids={**STRONG_IDS, "wikidata": "Q1"}),
+        _a(2, "测试乙", ids={**STRONG_IDS, "wikidata": "Q2"}, films=0),
+    ]
+    assert _sole(judge_actor_duplicates(conflict, FilmCredits())).verdict is Verdict.WEAK
+
+
+_IMG = {"gfriends": "https://github.com/gfriends/gfriends/blob/master/Content/2-X/%E6%9C%89%E6%9C%AC.jpg"}
+"""同一个头像文件: 让两个站点 id 全不同的实体成为候选 (没有别名互相提到)."""
+
+
+def _different(**ids_b: str) -> tuple[ActorDupInput, ActorDupInput]:
+    a = _a(1, "测试甲", ids={"minnano": "100", "javdb": "AAAA"}, source_urls=_IMG)
+    b = _a(2, "测试乙", ids=ids_b, source_urls=dict(_IMG))
+    return a, b
+
+
+def test_two_site_groups_with_different_ids_and_no_agreement_means_different_people() -> None:
+    a, b = _different(minnano="200", javdb="BBBB")
+    group = _sole(judge_actor_duplicates([a, b]))
+    assert group.verdict is Verdict.WEAK and group.weak_kind is WeakKind.DIFFERENT
+    assert any("不是同一个人" in r for r in group.weak_reasons)
+
+
+def test_one_group_different_or_mixed_agreement_stays_manual() -> None:
+    a, b = _different(minnano="200")  # 只有 minnano 一组不同
+    assert _sole(judge_actor_duplicates([a, b])).weak_kind is not WeakKind.DIFFERENT
+    a, b = _different(minnano="100", javdb="BBBB")  # minnano 一致 + javdb 不同: id 一致与不同并存
+    assert _sole(judge_actor_duplicates([a, b])).weak_kind is not WeakKind.DIFFERENT
+
+
+def test_avbase_and_wikipedia_count_as_one_source_for_different_people() -> None:
+    a = _a(1, "测试甲", ids={"avbase": "1", "wikidata": "Q1"}, aliases=("测试乙",))
+    b = _a(2, "测试乙", ids={"avbase": "2", "wikidata": "Q2"})
+    assert _sole(judge_actor_duplicates([a, b])).weak_kind is not WeakKind.DIFFERENT
+
+
+def test_image_only_and_alias_only_are_classified() -> None:
+    url = {"gfriends": "https://github.com/gfriends/gfriends/blob/master/Content/2-X/%E6%9C%89%E6%9C%AC.jpg"}
+    image = _only(judge_actor_duplicates([_a(1, source_urls=url), _a(2, source_urls=dict(url))]))
+    assert image.weak_kind is WeakKind.IMAGE_ONLY
+    alias = _only(judge_actor_duplicates([_a(1, "角名つむぎ"), _a(2, "乙葉つむぎ", aliases=("角名つむぎ",))]))
+    assert alias.weak_kind is WeakKind.ALIAS_ONLY
+
+
+def test_names_listed_by_either_side_block_different_people_verdict() -> None:
+    """一方的库里别名或可信页面列着对方的展示名: 资料站把两个名字放在一起, 不自动判不同人, 留待审."""
+    ids_a, ids_b = {"minnano": "100", "javdb": "AAAA"}, {"minnano": "200", "javdb": "BBBB"}
+    by_alias = [_a(1, "测试甲", ids=ids_a, aliases=("测试乙",)), _a(2, "测试乙", ids=ids_b)]
+    assert _only(judge_actor_duplicates(by_alias)).weak_kind is not WeakKind.DIFFERENT
+    by_page = [
+        _a(1, "测试甲", ids=ids_a, source_urls=_IMG),
+        _a(2, "测试乙", ids=ids_b, source_urls=dict(_IMG), page_aliases={"minnano": ("测试甲",)}),
+    ]
+    assert _only(judge_actor_duplicates(by_page)).weak_kind is not WeakKind.DIFFERENT
+    # 列着名字的站身份核对没通过: 不算
+    failed = [
+        _a(1, "测试甲", ids=ids_a, source_urls=_IMG),
+        _a(
+            2,
+            "测试乙",
+            ids=ids_b,
+            source_urls=dict(_IMG),
+            page_aliases={"wikipedia": ("测试甲",)},
+            identity_failed_sites=frozenset({"wikipedia"}),
+        ),
+    ]
+    assert _only(judge_actor_duplicates(failed)).weak_kind is WeakKind.DIFFERENT
+
+
+def test_weak_name_side_only_counts_ids_of_sites_with_film_overlap() -> None:
+    """弱名 (短假名 / 不含汉字假名 / 多人共用) 的一方: 按名搜到的页面不算数, 只认身份核对有作品重合的站的 id 下「不同人」的结论."""
+    ids_a, ids_b = {"minnano": "100", "javdb": "AAAA"}, {"minnano": "200", "javdb": "BBBB"}
+    for weak in ("れおな", "Reona"):
+        plain = [_a(1, "测试甲", ids=ids_a, source_urls=_IMG), _a(2, weak, ids=ids_b, source_urls=dict(_IMG))]
+        assert _only(judge_actor_duplicates(plain)).weak_kind is not WeakKind.DIFFERENT
+        one = [
+            _a(1, "测试甲", ids=ids_a, source_urls=_IMG, confirmed_sites=frozenset({"minnano", "javdb"})),
+            _a(2, weak, ids=ids_b, source_urls=dict(_IMG), confirmed_sites=frozenset({"minnano"})),
+        ]
+        assert _only(judge_actor_duplicates(one)).weak_kind is not WeakKind.DIFFERENT  # javdb 没有作品重合: 只剩一组
+        both = [
+            _a(1, "测试甲", ids=ids_a, source_urls=_IMG, confirmed_sites=frozenset({"minnano", "javdb"})),
+            _a(2, weak, ids=ids_b, source_urls=dict(_IMG), confirmed_sites=frozenset({"minnano", "javdb"})),
+        ]
+        assert _only(judge_actor_duplicates(both)).weak_kind is WeakKind.DIFFERENT
+
+
+def test_alias_shared_by_other_actors_is_a_weak_name_for_different_people() -> None:
+    ids_a, ids_b = {"minnano": "100", "javdb": "AAAA"}, {"minnano": "200", "javdb": "BBBB"}
+    a = _a(1, "测试甲", ids=ids_a, source_urls=_IMG)
+    b = _a(2, "测试乙", ids=ids_b, source_urls=dict(_IMG))
+    crowd = [_a(3, "路人丙", aliases=("测试乙",)), _a(4, "路人丁", aliases=("测试乙",))]
+    groups = [g for g in judge_actor_duplicates([a, b, *crowd]) if set(g.members) == {1, 2}]
+    assert groups and all(g.weak_kind is not WeakKind.DIFFERENT for g in groups)

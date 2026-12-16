@@ -14,7 +14,8 @@
 from __future__ import annotations
 
 import sqlite3
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal, cast
 
 import structlog
 
@@ -36,6 +37,8 @@ from ..observability.recorder import get_task_id
 from ..sources import runtime as sources_runtime
 from ..sources.safeopen import DatabaseUnavailable
 from ..sources.store import StoreClosedError
+from .actor_dup_refine import Refined, RefinedAction, conflicting_merges, demote, refine_group, weak_of
+from .actor_stage_name import StageNameUpdater
 from .models import ActorDupGroupItem, ActorDupMember, ActorDupMergePayload, ActorDupMergeResult
 from .nfo_field_sync import nfo_sync_payload
 from .protocol import TaskHandler, TaskResult
@@ -53,6 +56,15 @@ __all__ = ["ActorDupMergeHandler"]
 
 _RESULT_GROUP_LIMIT = 500
 """任务结果里最多带多少组明细 (计数照实统计)."""
+
+
+@dataclass
+class _Plan:
+    group: DupGroup
+    names: list[str]
+    refined: Refined | None
+    action: RefinedAction
+    user_declined: bool = False
 
 
 class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult]):
@@ -106,25 +118,56 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             dry_run=payload.dry_run, actors_checked=len(inputs), credits_checked=credits is not None
         )
         total = len(groups)
+        updater = StageNameUpdater(self._repo, self._hot)
+        plans: list[_Plan] = []
         for index, group in enumerate(groups):
             await self.report_progress(index, total, "actor_dup_merge")
-            group = self._demote(group, by_id, declined)
+            names = [by_id[m].name for m in group.members]
+            if any(frozenset(names) <= known for known in declined):  # 整组都在用户驳回过的集合里
+                plans.append(_Plan(group, names, None, RefinedAction.PENDING, user_declined=True))
+                continue
+            refined = await refine_group(group, by_id, updater)
+            group = demote(refined.group, by_id, declined)
+            action = refined.action
+            if action is RefinedAction.MERGE and group.verdict is not Verdict.STRONG:
+                action = RefinedAction.PENDING  # 合并前被降级 (锁定字段 / 用户亲手定名 / 驳回过)
+            plans.append(_Plan(group, names, refined, action))
+        # 同一个演员出现在 >=2 个要合并的组里: 各组之间两两再核硬反证, 任一对冲突整个连通块都转待审
+        merging = {i: p.group.members for i, p in enumerate(plans) if p.action is RefinedAction.MERGE}
+        for i, why in (await conflicting_merges(merging, by_id, updater)).items():
+            plan = plans[i]
+            plan.group = weak_of(plan.group, [why])
+            plan.action = RefinedAction.PENDING
+        for plan in plans:
+            group, names, refined = plan.group, plan.names, plan.refined
+            if plan.user_declined or refined is None:
+                item = self._item(group, by_id, "none")
+                item.outcome = None if payload.dry_run else "declined"
+                result.declined += 0 if payload.dry_run else 1
+                result.weak += 1 if group.verdict is Verdict.WEAK else 0
+                result.strong += 1 if group.verdict is Verdict.STRONG else 0
+                if len(result.groups) < _RESULT_GROUP_LIMIT:
+                    result.groups.append(item)
+                continue
+            action = plan.action
+            if action is RefinedAction.PENDING and group.verdict is Verdict.WEAK:
+                group.weak_reasons = list(dict.fromkeys([*group.weak_reasons, *refined.reasons]))
             if credits is None:  # 预演: 降级原因是「没核」, 不是「核过没有」
                 group.weak_reasons = [
                     NO_CREDIT_STORE_REASON if r == NO_CROSS_CREDIT_REASON else r for r in group.weak_reasons
                 ]
+            if action in (RefinedAction.DECLINE, RefinedAction.WITHDRAW):
+                result.auto_declined += action is RefinedAction.DECLINE
+                result.withdrawn += action is RefinedAction.WITHDRAW
             if group.verdict is Verdict.STRONG:
                 result.strong += 1
             else:
                 result.weak += 1
-            names = [by_id[m].name for m in group.members]
-            item = self._item(group, by_id)
-            if any(frozenset(names) <= known for known in declined):  # 整组都在用户驳回过的集合里
-                item.action = "none"
-                item.outcome = None if payload.dry_run else "declined"
-                result.declined += 0 if payload.dry_run else 1
-            elif not payload.dry_run:
-                await self._execute(group, by_id, names, item, result)
+            item = self._item(group, by_id, action.value)
+            if action in (RefinedAction.DECLINE, RefinedAction.WITHDRAW):
+                item.reasons = refined.reasons
+            if not payload.dry_run:
+                await self._execute(group, by_id, names, item, result, refined)
             if len(result.groups) < _RESULT_GROUP_LIMIT:
                 result.groups.append(item)
         await self.report_progress(total, total, "actor_dup_merge")
@@ -143,41 +186,14 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         return TaskResult(success=True, result=result)
 
     @staticmethod
-    def _demote(group: DupGroup, by_id: Mapping[int, ActorDupInput], declined: Sequence[frozenset[str]]) -> DupGroup:
-        """强证据也不自动合并的情形转待审: 用户驳回 / 撤销过组里的某一对 (或某个驳回集合是这组名字的子集); 任一方有锁定字段 (合并会改它);
-        任一方的展示名是用户亲手定的. 整组降级, 不拆."""
-        if group.verdict is not Verdict.STRONG:
-            return group
-        names = frozenset(by_id[m].name for m in group.members)
-        reasons: list[str] = []
-        if any(len(names & known) >= 2 and not names <= known for known in declined):
-            reasons.append("组里有成员对被用户驳回 / 撤销过, 不自动合并")
-        for member in group.members:
-            actor = by_id[member]
-            if actor.locked_fields:
-                reasons.append(f"{actor.name} 有被锁定的字段 ({', '.join(sorted(actor.locked_fields))}), 不自动合并")
-            if actor.name_pinned:
-                reasons.append(f"{actor.name} 的展示名是用户亲手定的, 不自动合并")
-        if not reasons:
-            return group
-        return DupGroup(
-            Verdict.WEAK,
-            group.members,
-            group.primary,
-            evidence=group.evidence,
-            weak_reasons=["强证据, 但" + "; ".join(reasons)],
-            agree_groups=group.agree_groups,
-        )
-
-    @staticmethod
-    def _item(group: DupGroup, by_id: Mapping[int, ActorDupInput]) -> ActorDupGroupItem:
+    def _item(group: DupGroup, by_id: Mapping[int, ActorDupInput], action: str) -> ActorDupGroupItem:
         def member(i: int) -> ActorDupMember:
             return ActorDupMember(id=i, name=by_id[i].name, films=len(by_id[i].films))
 
         strong = group.verdict is Verdict.STRONG
         return ActorDupGroupItem(
             verdict="strong" if strong else "weak",
-            action="merge" if strong else "pending",
+            action=cast("Literal['merge', 'pending', 'decline', 'withdraw', 'none']", action),
             primary=member(group.primary),
             sources=[member(i) for i in group.sources],
             evidence=list(group.evidence),
@@ -188,8 +204,12 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
     def _draft(group: DupGroup, by_id: Mapping[int, ActorDupInput], names: list[str]) -> FacetGroupDraft:
         primary = by_id[group.primary]
         if group.verdict is Verdict.STRONG:
+            basis = group.basis or (
+                f"独立站点组 {', '.join(group.agree_groups)} 一致, 无矛盾, "
+                + ("一方在库里没有作品, 交叉署名无从佐证 (已核性别与名单分列)" if group.waived else "有交叉署名佐证")
+            )
             why = (
-                f"站点 id 核对 (Q185): 强证据 (独立站点组 {', '.join(group.agree_groups)} 一致, 无矛盾, 有交叉署名佐证); "
+                f"站点 id 核对 (Q185): 强证据 ({basis}); "
                 f"主实体 {primary.name} (id {primary.id}, 影片数多者, 打平取 id 小者). "
             )
         else:
@@ -203,6 +223,46 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             source=FacetDedupSource.SITE_ID,
         )
 
+    async def _settle(
+        self,
+        refined: Refined,
+        draft: FacetGroupDraft,
+        names: list[str],
+        item: ActorDupGroupItem,
+        result: ActorDupMergeResult,
+    ) -> None:
+        """记为「不是同一人」(已有同组待审行就改记它, 没有就先记一条再改) 或撤回已有待审行; 都写重审日志, 可在日志页撤销."""
+        from ..reviews.rejudge.facet_dedup import FacetDedupRejudger  # 惰性导入: 重审模块反过来依赖本包
+        from ..reviews.rejudge.protocol import RejudgeContext, RejudgeOutcome, RejudgeVerdict
+
+        decline = refined.action is RefinedAction.DECLINE
+        row = await self._repo.find_pending_facet_dedup(FacetKind.ACTOR, names)
+        if row is None and decline:
+            row = await self._repo.add_pending_facet_dedup(draft)
+        if row is None or row.id is None:
+            if decline and len(await self._repo.get_actors_by_names(names)) < len(names):
+                item.outcome = "stale"
+                result.stale += 1
+            else:
+                item.outcome = "nothing"
+            return
+        rejudger = FacetDedupRejudger(self._repo, self._hot)
+        reason = "; ".join(refined.reasons) or ("明确不是同一人" if decline else "不构成候选")
+        verdict = RejudgeVerdict(
+            row_id=row.id,
+            outcome=RejudgeOutcome.AUTO if decline else RejudgeOutcome.WITHDRAW,
+            subject=f"actor: {' / '.join(names)}",
+            reason=reason,
+            detail={"source": FacetDedupSource.SITE_ID.value, "decline": decline, "names": names},
+            snapshot=rejudger.row_snapshot(row),
+        )
+        applied = await rejudger.apply(verdict, RejudgeContext(self._repo, self._hot, task_id=get_task_id()))
+        if applied.applied:
+            item.outcome = "auto_declined" if decline else "withdrawn"
+        else:
+            item.outcome = "stale"
+            result.stale += 1
+
     async def _execute(
         self,
         group: DupGroup,
@@ -210,8 +270,12 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         names: list[str],
         item: ActorDupGroupItem,
         result: ActorDupMergeResult,
+        refined: Refined,
     ) -> None:
         draft = self._draft(group, by_id, names)
+        if refined.action in (RefinedAction.DECLINE, RefinedAction.WITHDRAW):
+            await self._settle(refined, draft, names, item, result)
+            return
         if group.verdict is not Verdict.STRONG:
             added = await self._repo.add_pending_facet_dedup(draft)
             if added is not None:
