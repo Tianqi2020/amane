@@ -429,6 +429,10 @@ class ActorAliasMatch:
         return f"{ACTOR_ALIAS_MATCH_NOTE}:{self.nfo_name}|{self.online_name}|#{self.entity_id}"
 
 
+ALIAS_SAME_REASON = "演员别名表认为两边是同一批人"
+"""规则 1 的理由开头: 两边名单按别名归一后是同一批人; 取值的来源因此仍记网上的站, 不记旧 NFO (``legacy_nfo.apply_import``)."""
+
+
 ACTOR_ALIAS_MATCH_NOTE = "actor_alias_match"
 """写进 ``field_notes["actors"]`` 的前缀, 后接 ``旧 NFO 名|网上名|#实体 id``."""
 
