@@ -100,6 +100,8 @@
     "discard_restore": "Undo discard",
     "discard_movie_nfo": "Backfill movie.nfo",
     "sources_backfill": "Backfill source store",
+    "sources_pages_check": "Verify page originals",
+    "lineage_backfill": "Backfill lineage layer",
     "outputs_check": "Verify output manifest",
     "semantic_index": "Semantic index",
     "semantic_benchmark": "Benchmark",
@@ -712,6 +714,27 @@
       },
       "backup": "Backup before backfill: {{path}}"
     },
+    "sourcesPagesCheck": {
+      "totals": "{{category}} {{value}}",
+      "category": {
+        "hash_only_unchanged": "Hash only (content unchanged, normal)",
+        "hash_only_orphan": "Hash only (no original at all, can re-fetch)",
+        "lost": "Claims a stored original that is missing",
+        "snapshot_no_page_observed": "Live snapshot without page (crawler gap)",
+        "snapshot_no_page_backfill": "Backfilled snapshot without page"
+      },
+      "none": "No problems found",
+      "withoutStore": "Page store not attached; cannot verify",
+      "truncated": "At most 500 items per category are listed"
+    },
+    "lineageBackfill": {
+      "groupSha": "Group hashes filled {{value}}",
+      "translations": "Translations recorded {{value}}",
+      "ambiguous": "Multiple candidates {{value}}",
+      "unmatched": "Unmatched {{value}}",
+      "already": "Already recorded {{value}}",
+      "scanned": "Scanned {{value}} movies"
+    },
     "outputsCheck": {
       "scanned": "{{value}} files checked",
       "ok": "{{value}} match",
@@ -762,6 +785,8 @@
       "discard_restore": "Undo discard",
       "discard_movie_nfo": "Backfill movie.nfo",
       "sources_backfill": "Backfill source store",
+      "sources_pages_check": "Verify page originals",
+      "lineage_backfill": "Backfill lineage layer",
       "outputs_check": "Verify output manifest",
       "semantic_index": "Semantic index",
       "semantic_benchmark": "Benchmark",
