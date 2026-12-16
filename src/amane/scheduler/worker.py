@@ -84,7 +84,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SCRAPE: "只读网络, 结果写库幂等",
     TaskType.ACTOR_SCRAPE: "只读网络, 结果写库幂等",
     TaskType.ORGANIZE: "按库内记录逐个文件收尾, 重跑只处理没整理完的 (整理意图启动时另有对账)",
-    TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 在完成事务里一次性创建且对已有排队 / 运行中的去重",
+    TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 与 FILE_MARKS 在完成事务里一次性创建且对已有排队 / 运行中的去重 (已知缺口: 中途被打断时, 已写库的中字变化不再派生 FILE_MARKS, 见 docs/dev/task-system.md)",
     TaskType.SERIES_REFRESH: "只写系列清单表与数据目录里的图片缓存, 不动媒体库文件, 清单按系列 ID 合并, 重跑结果相同",
     TaskType.PERFORMER_FLAG_SYNC: "把名单来源整份同步进 performer-lists.db 再排重算, 不动文件, 重跑覆盖同一份",
     TaskType.PERFORMER_FLAG_RECOMPUTE: "只用已存名单全量重算标记表, 全进程内有锁, 重跑结果相同",
@@ -93,6 +93,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.VIDEO_INFO_BACKFILL: "只读容器头, 每读完一个写库, 已有片长的跳过 (中断后重提即接着做)",
     TaskType.SOURCES_BACKFILL: "只读主库写 sources.db, 幂等 (重跑不多出行), 回填前另存新备份",
     TaskType.SEMANTIC_INDEX: "按 (resource_url, content_hash) 全量比对, 只算缺的 / 变了的向量, 重跑只补没做完的",
+    TaskType.SEMANTIC_BENCHMARK: "本机抽样测速, 不写向量库, 重跑只是再测一次",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
 # (fork, Q229 复审) 启动清扫放回时计「被中断次数」(``retries``)、满 ``MAX_INTERRUPTS`` 次改标失败的类型 = 白名单里除逐片刮削外的类型.

@@ -6,6 +6,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field  # (fork)
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 from structlog.contextvars import bind_contextvars
@@ -285,12 +286,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     known_urls[SiteName.MINNANO.value] = url
         if payload.no_defer:  # (fork, Q230) 补抓任务带着放弃前已搜到的详情页网址: 直接取页, 不再搜索
             known_urls.update({site: url for site, url in payload.known_urls.items() if site in DEFERRABLE_SITES})
-            if (
-                SiteName.JAVDB.value not in known_urls
-            ):  # 兜底: 库里已记着 javdb 演员页网址就直接取页 (旧补抓任务没带网址)
-                recorded = actor_raw.get(SiteName.JAVDB.value)
-                recorded_url = recorded.get("source_url") if isinstance(recorded, dict) else None
-                if isinstance(recorded_url, str) and recorded_url.startswith("http"):
+            if SiteName.JAVDB.value not in known_urls and actor.id is not None:
+                # 兜底 (旧补抓任务没带网址): 库里已记着 javdb 演员页网址就直接取页. 只信身份判定通过 (accepted) 的快照 (同 minnano),
+                # 冷却 / 待重取的快照不用, 网址必须是配置的 javdb 站点下的 /actors/ 页 (快照里的网址可能来自别的站或被改过).
+                recorded_url = await self._recorded_javdb_url(actor.id, actor_raw)
+                if recorded_url is not None:
                     known_urls[SiteName.JAVDB.value] = recorded_url
         rec.info(
             "actor scrape started",
@@ -872,6 +872,24 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ],
             keep_sites=[site for site in _recorded_snapshots(actor.raw) if site not in resolution.assessments],
         )
+
+    async def _recorded_javdb_url(self, actor_id: int, actor_raw: Mapping[str, object]) -> str | None:
+        """库里记的 javdb 演员页网址; 身份不是 accepted、快照在冷却 / 待重取、网址不在 javdb 站点的 ``/actors/`` 下时返回 ``None`` (Q229 复审 4)."""
+        snapshot = actor_raw.get(SiteName.JAVDB.value)
+        recorded = snapshot.get("source_url") if isinstance(snapshot, dict) else None
+        if not isinstance(recorded, str) or retry_decision(snapshot) in ("skip", "refetch"):
+            return None
+        records = await self._repo.list_actor_identity_records(actor_id)
+        if not any(r.site == SiteName.JAVDB.value and r.status == "accepted" for r in records):
+            return None
+        crawler = (await self._factory.get_actor_crawlers([SiteName.JAVDB])).get(SiteName.JAVDB)
+        base_url = getattr(crawler, "base_url", None)
+        if not isinstance(base_url, str) or not base_url:
+            return None
+        got, want = urlsplit(recorded.strip()), urlsplit(base_url)
+        if got.scheme not in ("http", "https") or got.netloc.lower() != want.netloc.lower():
+            return None
+        return recorded.strip() if got.path.startswith("/actors/") else None
 
     async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> tuple[int, int]:
         """sougouwiki 结果被采信时按它切换展示名并处理重复演员; 返回 (之后要推送到媒体服务器的演员 id, 因只靠多人共用别名而没提出待审的对数)."""
