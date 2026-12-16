@@ -50,6 +50,7 @@ from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..parsing.actor_scrub import scrub_actor_name
 from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
 from ..utils.name_key import is_placeholder_name
 from ..utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate, strip_title_noise
@@ -423,6 +424,7 @@ async def aggregate(
 
     apply_special_edition_tag(state.result, state.usable, allowed_sites=field_priority.get(MetadataField.TAGS))
     _sanitize_aggregated_lists(state.result)
+    _restore_ambiguous_year_names(state)
     warnings = actor_completeness_warnings(
         raw, state.result.field_sources.get(MetadataField.ACTORS), len(state.result.actors), state.primary_actors
     )
@@ -2705,6 +2707,26 @@ def _merge_on_demand_scores(state: ExecutionState) -> None:
             # 旧快照的评分已随字段链进了评分表: 这次取回的新评分取代它.
             state.result.scores = [item for item in state.result.scores if item.site != cand.key]
             _add_score(state, cand.key, cand.data)
+
+
+def _restore_ambiguous_year_names(state: ExecutionState) -> None:
+    """来源给的同名区分年份 (``高瀬りな2020``) 在入口 (``parsing/actor_scrub.py``) 已去掉; 去掉后的名字在演员库里命中多个同名异人时
+    单凭名字定不下是谁, 这时恢复带年份的写法留在结果里 (注记 ``actor_year_kept``), 不并进任何一个同名者, 由后续的人工核对处理.
+    库里没有同名异人 (没命中或只命中一个) 就保持去掉年份的名字, 并进同名的那一位."""
+    for data in state.usable.values():
+        if data is None:
+            continue
+        for original in data.placeholder_values.get("actor_years", []):
+            bare = scrub_actor_name(original).names
+            if len(bare) != 1 or not state.actor_identity.get(bare[0], ActorEntity()).ambiguous:
+                continue
+            for item in state.result.actors:
+                if item.name == bare[0]:
+                    item.name = original
+                    sources = state.result.item_sources.get("actors", {})
+                    if bare[0] in sources:
+                        sources[original] = sources.pop(bare[0])
+                    state.field_notes.setdefault("actors", []).append(f"actor_year_kept:{original}")
 
 
 def _with_placeholder_notes(state: ExecutionState) -> dict[str, list[str]]:

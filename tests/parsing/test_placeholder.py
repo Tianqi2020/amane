@@ -8,6 +8,8 @@ from amane.aggregate.engine import _with_placeholder_notes
 from amane.crawlers.actor import ActorMetadata
 from amane.crawlers.actor.sites.sougouwiki import split_title_names
 from amane.crawlers.models import FilmActor, MediaMetadata
+from amane.enums import ActorGender
+from amane.parsing.actor_scrub import scrub_actor_name
 from amane.parsing.alias_clean import clean_actor_alias
 from amane.parsing.placeholder import is_placeholder, is_placeholder_label, is_single_latin_letter
 
@@ -76,13 +78,13 @@ def test_label_fields() -> None:
     meta = MediaMetadata(
         number="MIDD-351", directors=["003", "X", "山田太郎"], series="B", studio="----", publisher="S1"
     )
-    assert meta.directors == ["山田太郎"]
+    assert meta.directors == ["X", "山田太郎"]  # X 是 DMM 登记的真实艺名
     assert meta.series == "B"  # 通用判定不动单字母系列, javbus 解析器针对来源处理
     assert meta.studio is None
     assert meta.publisher == "S1"
     assert is_single_latin_letter("B")
     assert not is_single_latin_letter("S1")
-    assert meta.placeholder_values["directors"] == ["003", "X"]
+    assert meta.placeholder_values["directors"] == ["003"]
     assert not is_placeholder_label("素人")
     assert not is_placeholder_label("雫")
     assert not is_placeholder_label("S1 NO.1 STYLE")
@@ -142,3 +144,72 @@ def test_sougouwiki_title_sections() -> None:
     ]
     assert split_title_names("篠宮花音／田中華恋*1／小幡舞弓（おばたまゆみ）*2") == ["篠宮花音", "田中華恋", "小幡舞弓"]
     assert split_title_names("杏／葵／旧名") == ["杏", "葵", "旧名"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "gender", "names"),
+    [
+        ("総勢3人", ActorGender.FEMALE, []),
+        ("他5名", ActorGender.FEMALE, []),
+        ("黒人", ActorGender.MALE, []),
+        ("汁系", ActorGender.MALE, []),
+        ("ザーメン二郎", ActorGender.MALE, []),
+        ("カナ＆ミホ", ActorGender.FEMALE, ["カナ", "ミホ"]),
+        ("ナナ&ユカ", ActorGender.FEMALE, ["ナナ", "ユカ"]),
+        ("リリー・ハート", ActorGender.FEMALE, ["リリー・ハート"]),
+        ("メロディー・雛・マークス", ActorGender.FEMALE, ["メロディー・雛・マークス"]),
+        ("A・Mさん", ActorGender.FEMALE, []),
+        ("池袋Rちゃん", ActorGender.FEMALE, []),
+        ("渋谷Aちゃん", ActorGender.FEMALE, []),
+        ("さくらちゃん", ActorGender.FEMALE, ["さくらちゃん"]),
+        ("れおな[TS]", ActorGender.FEMALE, ["れおな"]),
+        ("真央♪", ActorGender.FEMALE, ["真央"]),
+        ("るるちゃ。", ActorGender.FEMALE, ["るるちゃ。"]),
+        ("高瀬りな2020", ActorGender.FEMALE, ["高瀬りな"]),
+        ("松嶋葵（2014）", ActorGender.FEMALE, ["松嶋葵"]),
+        ("佐々木玲奈(2013)", ActorGender.FEMALE, ["佐々木玲奈"]),
+        ("@LISA", ActorGender.FEMALE, ["@LISA"]),
+        ("葵", ActorGender.FEMALE, ["葵"]),
+        ("杏", ActorGender.FEMALE, ["杏"]),
+        ("雫", ActorGender.FEMALE, ["雫"]),
+        ("ザーメン", ActorGender.FEMALE, ["ザーメン"]),
+    ],
+)
+def test_scrub_actor_name(raw: str, gender: ActorGender, names: list[str]) -> None:
+    assert scrub_actor_name(raw, gender).names == names
+
+
+def test_scrub_records_marks_and_years_in_metadata() -> None:
+    meta = MediaMetadata(
+        number="STSK-112",
+        actors=[
+            FilmActor(name="れおな[TS]"),
+            FilmActor(name="カナ＆ミホ"),
+            FilmActor(name="高瀬りな2020"),
+            FilmActor(name="黒人"),
+        ],
+    )
+    assert [a.name for a in meta.actors] == ["れおな", "カナ", "ミホ", "高瀬りな"]
+    assert meta.placeholder_values["actor_marks"] == ["れおな:TS"]
+    assert meta.placeholder_values["actor_years"] == ["高瀬りな2020"]
+    assert meta.placeholder_values["actors"] == ["黒人"]
+    again = MediaMetadata(**meta.model_dump())
+    assert [a.name for a in again.actors] == [a.name for a in meta.actors]
+
+
+def test_year_name_restored_when_library_has_namesakes() -> None:
+    from amane.aggregate.actor_merge import ActorEntity
+    from amane.aggregate.engine import _restore_ambiguous_year_names
+    from amane.aggregate.models import AggregatedMetadata
+
+    def run(entity: ActorEntity) -> list[str]:
+        meta = MediaMetadata(number="NCYF-021", actors=[FilmActor(name="高瀬りな2020")])
+        result = AggregatedMetadata(number="NCYF-021", actors=list(meta.actors))
+        state = SimpleNamespace(
+            usable={"javdb": meta}, actor_identity={"高瀬りな": entity}, result=result, field_notes={}
+        )
+        _restore_ambiguous_year_names(state)  # type: ignore[arg-type]
+        return [a.name for a in result.actors]
+
+    assert run(ActorEntity(ids=frozenset({291}))) == ["高瀬りな"]
+    assert run(ActorEntity(ambiguous=True)) == ["高瀬りな2020"]

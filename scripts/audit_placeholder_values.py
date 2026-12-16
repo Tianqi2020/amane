@@ -12,16 +12,21 @@ import json
 import sqlite3
 import sys
 
+from amane.enums import ActorGender
+from amane.parsing.actor_scrub import scrub_actor_name
 from amane.parsing.alias_clean import clean_actor_alias
-from amane.parsing.placeholder import is_placeholder, is_placeholder_label
+from amane.parsing.placeholder import is_placeholder_label
 
 
 def audit(con: sqlite3.Connection) -> dict[str, list[tuple[int | str, str]]]:
     """各类问题 -> [(id 或番号, 原值)]."""
     found: dict[str, list[tuple[int | str, str]]] = {}
-    for actor_id, name in con.execute("select id, name from actors"):
-        if is_placeholder(name):
-            found.setdefault("演员名是占位符", []).append((actor_id, name))
+    for actor_id, name, gender in con.execute("select id, name, gender from actors"):
+        scrubbed = scrub_actor_name(name, ActorGender(str(gender).lower()) if gender else ActorGender.UNKNOWN)
+        if scrubbed.reason is not None:
+            found.setdefault(f"演员名不是人名 ({scrubbed.reason})", []).append((actor_id, name))
+        elif scrubbed.names != [name]:
+            found.setdefault("演员名带标记 / 年份 / 连写", []).append((actor_id, name))
     for actor_id, name in con.execute("select actor_id, name from actor_aliases"):
         cleaned = clean_actor_alias(name)
         if cleaned != name:
