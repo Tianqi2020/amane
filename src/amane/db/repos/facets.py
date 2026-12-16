@@ -669,6 +669,48 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 found.add(film_id)
         return found
 
+    async def get_pair_cast_context(self, first_id: int, second_id: int) -> tuple[list[str], list[str]]:
+        """两个演员的名下影片里: (某个来源的出演名单把两人分开列的番号, 库里挂着多名演员的番号).
+
+        分开列 = 同一个来源快照 (旧 NFO 不算) 的同一份名单里, 两边各自独有的名字 (名字加别名, 双方共有的不算) 同时出现 (有冲突, 交人工: 站点也可能把同一人的新旧名分列);
+        多名演员的片名单可能不全, 作品证据不采 (第二条证据用, ``aggregate/actor_second_evidence.py``)."""
+        ids = [first_id, second_id]
+        async with self._session() as session:
+            names: dict[int, set[str]] = {i: set() for i in ids}
+            display: dict[int, str] = {}
+            for owner, name in (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(ids)))).all():
+                if owner is not None:
+                    names[owner].add(match_key(name))
+                    display[owner] = match_key(name)
+            for owner, name in (
+                await session.exec(
+                    select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(ids))
+                )
+            ).all():
+                if owner is not None:
+                    names[owner].add(match_key(name))
+            # 别名被污染 (一方别名里收着对方的展示名) 时, 对方的展示名不算这一方的名字, 否则名单分开列也认不出
+            names[first_id].discard(display.get(second_id, ""))
+            names[second_id].discard(display.get(first_id, ""))
+            films = select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(ids))
+            apart: list[str] = []
+            for number, raw in (
+                await session.exec(select(Metadata.number, Metadata.raw).where(col(Metadata.id).in_(films)))
+            ).all():
+                if listed_apart(cast_list_keys(current_sources(raw)), names[first_id], names[second_id]):
+                    apart.append(str(number))
+            cast_count = func.count(col(MetadataActor.actor_id).distinct())
+            multi = (
+                await session.exec(
+                    select(Metadata.number)
+                    .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                    .where(col(Metadata.id).in_(films))
+                    .group_by(col(Metadata.id), col(Metadata.number))
+                    .having(cast_count > 1)
+                )
+            ).all()
+        return apart, [str(n) for n in multi]
+
     async def get_actor_solo_film_numbers(self, actor_id: int, others: Sequence[int]) -> list[str]:
         """该演员出演、且 ``others`` 里的演员都没出演的影片番号 (按番号升序); ``others`` 里的 ``actor_id`` 自身被忽略."""
         excluded = [other for other in dict.fromkeys(others) if other != actor_id]

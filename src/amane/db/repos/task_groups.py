@@ -226,13 +226,23 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
         kinds: Iterable[TaskGroupKind] | None = None,
         limit: int = 50,
         offset: int = 0,
+        include_archived: bool = False,  # (fork)
     ) -> tuple[list[TaskGroup], int]:
         """只列有任务的组. 进行中的排前面, 其后按创建时间倒序.
 
         状态筛选与排序都按组内实际任务判定 (有排队 / 运行中的任务即进行中), 不读缓存的 ``status`` 列.
+        已归档的组默认不列 (``include_archived`` 时列); 归档后组里又有排队 / 运行中或新增了任务的照常列出.
         """
         active = _has_task(col(TaskGroup.id), col(Task.status).in_(_ACTIVE))
         stmt: Select = select(TaskGroup).where(_has_task(col(TaskGroup.id)))
+        if not include_archived:  # (fork)
+            stmt = stmt.where(
+                or_(
+                    col(TaskGroup.archived_at).is_(None),
+                    active,
+                    _has_task(col(TaskGroup.id), col(Task.created_at) > col(TaskGroup.archived_at)),
+                )
+            )
         wanted = set(statuses or ())
         if wanted == {TaskGroupStatus.ACTIVE}:
             stmt = stmt.where(active)
@@ -602,6 +612,25 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             outcome.deleted_ids.extend(still)
         outcome.remaining = int(total or 0) - outcome.deleted
         return outcome
+
+    async def archive_task_groups(self, group_ids: Iterable[int]) -> int:  # (fork)
+        """把这些组标成已归档 (任务与组行都保留, 只是默认列表不再显示); 已归档的与常驻零散任务组不动, 返回标记数."""
+        marked = 0
+        now = _utcnow()
+        async with self._write_session() as session:
+            for chunk in chunks(list(dict.fromkeys(group_ids))):
+                result = await session.exec(
+                    update(TaskGroup)
+                    .where(
+                        col(TaskGroup.id).in_(chunk),
+                        col(TaskGroup.kind) != TaskGroupKind.LOOSE,
+                        col(TaskGroup.archived_at).is_(None),
+                    )
+                    .values(archived_at=now)
+                )
+                marked += result.rowcount or 0
+            await session.commit()
+        return marked
 
     async def prune_empty_task_groups(self, group_ids: Iterable[int] | None = None) -> int:
         """删掉已没有任务的组 (常驻的零散任务组保留); ``None`` 扫全部; 返回删除数."""

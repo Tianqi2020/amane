@@ -586,16 +586,16 @@ async def test_worker_crash_with_broken_failure_result(repo: Repository) -> None
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_worker_cancel_keeps_failure_result(repo: Repository) -> None:
-    """取消同样落库 handler 补的失败载荷."""
+    """取消同样落库 handler 补的失败载荷 (用不在重启放回队列白名单里的类型: 白名单里的类型被关停取消时保持 RUNNING)."""
 
     class BlockingWithResultHandler(BlockingHandler):
         def failure_result(self, payload: dict):
             return {"type": "refresh", "added": 0, "removed": 0, "scrape": 0}
 
     handler = BlockingWithResultHandler()
-    worker = AsyncWorker(repo=repo, handlers={TaskType.REFRESH: handler}, poll_interval=0.05, shutdown_timeout=0)
+    worker = AsyncWorker(repo=repo, handlers={TaskType.CLEANUP: handler}, poll_interval=0.05, shutdown_timeout=0)
 
-    t = await repo.create_task(TaskType.REFRESH, payload={"library_id": 1})
+    t = await repo.create_task(TaskType.CLEANUP, payload={"library_id": 1})
     assert t.id is not None
     worker.start()
     await asyncio.wait_for(handler.started.wait(), timeout=5)
@@ -804,3 +804,45 @@ async def test_worker_records_error_kind_on_failure(repo: Repository) -> None:  
     fetched = await repo.get_task(t.id)
     assert fetched is not None and fetched.status == TaskStatus.FAILED
     assert fetched.result == {RESULT_ERROR_KIND_KEY: "target_missing"}
+
+
+def test_requeue_whitelist_has_a_reason_per_type_and_excludes_file_mutating_types() -> None:
+    """重启后放回队列的白名单: 每个类型写明理由; 会动文件 / 重跑会重复写的类型一律不在内."""
+    reasons = worker_module.REQUEUE_REASONS
+    assert tuple(reasons) == worker_module.REQUEUE_ON_SHUTDOWN
+    assert all(reason.strip() for reason in reasons.values())
+    assert {TaskType.SERIES_REFRESH, TaskType.REFRESH, TaskType.PERFORMER_FLAG_RECOMPUTE} <= set(reasons)
+    for mutating in (
+        TaskType.POSTER_UPSCALE,
+        TaskType.UPSCALE,
+        TaskType.FACET_DEDUP,
+        TaskType.DELETE,
+        TaskType.DISCARD,
+        TaskType.JAVLIBRARY_SYNC,
+        TaskType.FORUM_SEARCH,
+        TaskType.ACTOR_PUSH,
+        TaskType.FILE_MARKS,
+        TaskType.NFO_FIELD_SYNC,
+    ):
+        assert mutating not in reasons
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restart_requeues_series_refresh_but_fails_poster_upscale(repo: Repository) -> None:
+    refresh = await repo.create_task(TaskType.SERIES_REFRESH, payload={})
+    upscale = await repo.create_task(TaskType.POSTER_UPSCALE, payload={})
+    for task in (refresh, upscale):
+        assert task.id is not None
+    async with repo._write_session() as session:  # 模拟被强杀时留下的 RUNNING
+        for task in (refresh, upscale):
+            row = await session.get(type(task), task.id)
+            assert row is not None
+            row.status = TaskStatus.RUNNING
+            session.add(row)
+        await session.commit()
+
+    assert await repo.recover_interrupted_tasks(worker_module.REQUEUE_ON_SHUTDOWN) == (1, 1)
+    assert refresh.id is not None and upscale.id is not None
+    after_refresh, after_upscale = await repo.get_task(refresh.id), await repo.get_task(upscale.id)
+    assert after_refresh is not None and after_refresh.status == TaskStatus.QUEUED
+    assert after_upscale is not None and after_upscale.status == TaskStatus.FAILED
