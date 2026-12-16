@@ -165,8 +165,11 @@ def test_known_secret_fields_are_annotated() -> None:
         "r18.read_password",
         "discard.password",
         "discard.previous_passwords[]",
+        "forum.login_username",
+        "forum.login_password",
     ):
         assert paths.get(path) is True, path
+    assert paths["forum.base_url"] == "url" and paths["forum.proxy"] == "url"
     assert paths["r18.dsn"] == "dsn"
     assert paths["network.proxy"] == "url"
     assert paths["llm.local_service.env"] == "env"
@@ -353,6 +356,11 @@ def fake_hot() -> HotSettings:
             "r18": {"dsn": f"postgresql://admin:{SECRETS['dsn']}@db:5432/r18", "read_password": SECRETS["read"]},
             "discard": {"password": SECRETS["rar"], "previous_passwords": [SECRETS["old"]]},
             "network": {"proxy": f"socks5://u:{SECRETS['proxy']}@127.0.0.1:1080"},
+            "forum": {
+                "base_url": "https://forum.example.test",
+                "login_username": "FAKE-FORUM-USER-15",
+                "login_password": "FAKE-FORUM-PASS-16",
+            },
             "plugins": {"p": {"config": {"api_key": SECRETS["plugin"], "region": "us"}}},
         }
     )
@@ -365,7 +373,13 @@ def _current() -> dict[str, Any]:
 def test_redact_hides_every_secret_and_keeps_the_rest() -> None:
     out = redact_urls_fallback(redact_secrets(HotSettings, _current()))
     text = repr(out)
-    for value in (*SECRETS.values(), "FAKE-AGENT-KEY-13", "FAKE-NFO-KEY-14"):
+    for value in (
+        *SECRETS.values(),
+        "FAKE-AGENT-KEY-13",
+        "FAKE-NFO-KEY-14",
+        "FAKE-FORUM-USER-15",
+        "FAKE-FORUM-PASS-16",
+    ):
         assert value not in text
     assert out["scraping"]["site_config"]["javdb"]["cookie"] == {"sid": SECRET_PLACEHOLDER}
     assert out["scraping"]["site_config"]["theporndb"]["api_token"] == SECRET_PLACEHOLDER
@@ -527,6 +541,31 @@ def test_unchanged_address_keeps_secret(section: str, addr: str, secret: str) ->
     current = _current()
     out = restore_secrets(HotSettings, {section: {addr: current[section][addr], secret: SECRET_PLACEHOLDER}}, current)
     assert out[section][secret] == current[section][secret]
+
+
+def test_forum_address_change_needs_both_credentials_rewritten() -> None:
+    """论坛的账号与密码都绑定在 base_url / proxy 上: 只改地址、或只重写其中一个都不行 (防止把凭据发到别处)."""
+    new = "https://new.example.test"
+    for patch in (
+        {"base_url": new},
+        {"base_url": new, "login_username": "FAKE-NEW-USER"},
+        {"base_url": new, "login_password": "FAKE-NEW-PASS", "login_username": SECRET_PLACEHOLDER},
+    ):
+        with pytest.raises(SecretConfigError):
+            restore_secrets(HotSettings, {"forum": patch}, _current())
+    out = restore_secrets(
+        HotSettings,
+        {"forum": {"base_url": new, "login_username": "FAKE-NEW-USER", "login_password": "FAKE-NEW-PASS"}},
+        _current(),
+    )
+    assert out["forum"]["login_password"] == "FAKE-NEW-PASS"
+    same = _current()
+    kept = restore_secrets(
+        HotSettings,
+        {"forum": {"base_url": same["forum"]["base_url"], "login_username": SECRET_PLACEHOLDER}},
+        same,
+    )
+    assert kept["forum"]["login_username"] == same["forum"]["login_username"]
 
 
 def test_site_base_url_is_bound_to_cookie_and_api_token() -> None:
