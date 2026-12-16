@@ -1,7 +1,5 @@
 import { Stack } from "@mantine/core";
-import { useEffect, useRef, type ReactNode } from "react";
-import { useTranslation } from "react-i18next";
-import { PageHeader } from "@/components/common/page-header";
+import { useEffect, useRef } from "react";
 import { BrowserBackendPanel } from "@/components/network-check/browser-backend-panel";
 import { NetworkCheckPanel } from "@/components/network-check/network-check-panel";
 import { useNetworkCheck } from "@/hooks/use-network-check";
@@ -9,11 +7,10 @@ import { useNetworkCheck } from "@/hooks/use-network-check";
 /**
  * 网络检测.
  * 进入即检测: 没有结论时首屏直接是检测中 (圈 + 骨架行), 不留一个只有按钮、不承载信息的屏.
- * 页头只有标题, 页面自己说明自己是什么; 检测入口跟随结果 —— 有结果时在汇总里挨着「上次检测」,
+ * 页头 (标题「系统」+ 分页切换) 由系统页统一渲染; 检测入口跟随结果 —— 有结果时在汇总里挨着「上次检测」,
  * 只有请求本身失败 (端点 4xx/5xx) 时才回到正中那个按钮, 同屏只有一个.
  */
-export function NetworkCheckPage({ tabs }: { tabs?: ReactNode }) {
-  const { t } = useTranslation("networkCheck");
+export function NetworkCheckPage() {
   const { report, checking, retryingSourceId, failed, check, retry } = useNetworkCheck();
   // 全量检测与行内重试共用同一个 mutation: 任一在途时就禁止发起第二个请求, 否则行状态会与实际请求错位.
   const busy = checking || retryingSourceId != null;
@@ -30,10 +27,6 @@ export function NetworkCheckPage({ tabs }: { tabs?: ReactNode }) {
 
   return (
     <Stack gap="lg">
-      {/* (fork) 界面统一: 标题区用 PageHeader, 去掉限宽. */}
-      <PageHeader title={t("title")} />
-      {tabs}
-
       <BrowserBackendPanel />
 
       <NetworkCheckPanel
