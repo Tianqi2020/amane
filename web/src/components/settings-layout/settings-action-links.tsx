@@ -43,6 +43,8 @@ const PAGE_ACTIONS: Record<string, readonly ActionEntry[]> = {
   unmask: [{ target: { to: "/nfo-reviews", tab: "unmask" }, labelKey: "unmaskReviews" }],
   data: [{ target: { to: "/system", tab: "data" }, labelKey: "dataPage" }],
   cleanup: [{ target: { to: "/system", tab: "data" }, labelKey: "dataPage" }],
+  // (fork) 「给已弃置影片补写 movie.nfo」从设置页挪到任务页的「更多」菜单
+  discard: [{ target: { to: "/tasks" }, labelKey: "discardMovieNfoAt" }],
   network: [{ target: { to: "/system", tab: "network" }, labelKey: "toNetwork" }],
 };
 

@@ -23,6 +23,7 @@ import {
   IconChevronDown,
   IconChevronUp,
   IconDots,
+  IconFileText,
   IconFilter,
   IconLanguageOff,
   IconPlugConnectedX,
@@ -61,6 +62,7 @@ import { FilterToggleButton } from "@/components/task/filter-toggle-button";
 import { HeldBanner } from "@/components/task/held-banner";
 import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskGroupPanel } from "@/components/task/task-group-panel";
+import { useDiscardMovieNfo } from "@/components/metadata/discard-movie-nfo-card"; // (fork)
 import { SchedulesPage } from "@/components/schedule/schedules-page"; // (fork)
 import { TaskSubmitModal } from "@/components/task/task-submit-modal";
 import { TaskViewSwitch } from "@/components/task/task-view-switch"; // (fork)
@@ -303,6 +305,7 @@ function TasksPage() {
   const limit = useUIStore((s) => s.pageSizes.tasks);
 
   const [submitOpen, setSubmitOpen] = useState(false);
+  const discardNfo = useDiscardMovieNfo(); // (fork) 原在设置页「弃置」一节
   const statusKey = (search.status ?? []).join(",");
   const typeKey = (search.type ?? []).join(",");
   const listKey = `${search.page}:${statusKey}:${typeKey}:${search.translationFailed === true}:${search.rescueFailed === true}`;
@@ -817,6 +820,13 @@ function TasksPage() {
                 <Menu.Item leftSection={<IconPlus size={14} />} onClick={() => setSubmitOpen(true)}>
                   {t("common:actions.submit")}
                 </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconFileText size={14} />}
+                  disabled={discardNfo.pending}
+                  onClick={() => void discardNfo.start()}
+                >
+                  {discardNfo.label}
+                </Menu.Item>
               </Menu.Dropdown>
             </Menu>
           </Group>
@@ -865,6 +875,13 @@ function TasksPage() {
                         onClick={() => setSubmitOpen(true)}
                       >
                         {t("actions.submit")}
+                      </Menu.Item>
+                      <Menu.Item
+                        leftSection={<IconFileText size={14} />}
+                        disabled={discardNfo.pending}
+                        onClick={() => void discardNfo.start()}
+                      >
+                        {discardNfo.label}
                       </Menu.Item>
                     </Menu.Dropdown>
                   </Menu>
@@ -1018,6 +1035,7 @@ function TasksPage() {
       ) : null}
 
       <TaskSubmitModal opened={submitOpen} onClose={() => setSubmitOpen(false)} />
+      {discardNfo.dialog}
     </Stack>
   );
 }
