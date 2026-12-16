@@ -6,7 +6,9 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name
+from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.duration import is_far_duration, judge_duration_group
+from ..parsing.placeholder import is_placeholder_label
 from ..utils.dates import normalize_calendar_date
 from .editions import EditionRef
 
@@ -242,6 +244,45 @@ class MediaMetadata(BaseModel):
             else:
                 out.append(item)
         return out
+
+    # 来源给的占位值 (演员名 ``-`` ``＊＊＊`` ``[[]]`` ``不明``, 导演 ``003``, 系列 ``B`` ...), 构造时从对应字段里滤掉, 原文按字段名记在这里供追溯;
+    # 空时不写进快照 (旧快照的哈希不变). 判定见 ``parsing/placeholder.py``.
+    placeholder_values: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def _drop_placeholders(self) -> MediaMetadata:
+        dropped: dict[str, list[str]] = {}
+        rewritten: list[str] = []
+        marks: list[str] = []
+        years: list[str] = []
+        out: list[FilmActor] = []
+        for item in self.actors:
+            scrubbed = scrub_actor_name(item.name, item.gender)
+            if scrubbed.reason is not None:
+                dropped.setdefault("actors", []).append(item.name)
+                continue
+            marks.extend(f"{scrubbed.names[0]}:{tag}" for tag in scrubbed.marks)
+            years.extend(scrubbed.years)
+            if scrubbed.names != [item.name]:
+                rewritten.append(f"{item.name}→{'＆'.join(scrubbed.names)}")
+            out.extend(FilmActor(name=n, gender=item.gender) for n in scrubbed.names)
+        if rewritten or dropped.get("actors"):
+            self.actors = out
+        dropped.update(
+            {k: v for k, v in (("actors_rewritten", rewritten), ("actor_marks", marks), ("actor_years", years)) if v}
+        )
+        kept_directors = [name for name in self.directors if not is_placeholder_label(name)]
+        if len(kept_directors) != len(self.directors):
+            dropped["directors"] = [name for name in self.directors if is_placeholder_label(name)]
+            self.directors = kept_directors
+        for key in ("series", "studio", "publisher"):
+            value = getattr(self, key)
+            if value is not None and is_placeholder_label(value):
+                dropped[key] = [value]
+                setattr(self, key, None)
+        for key, names in dropped.items():
+            self.placeholder_values[key] = list(dict.fromkeys([*self.placeholder_values.get(key, []), *names]))
+        return self
 
     @field_validator("score_count", mode="after")
     @classmethod

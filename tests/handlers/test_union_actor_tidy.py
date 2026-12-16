@@ -376,12 +376,12 @@ async def test_pipeline_union_leaves_out_the_male_and_the_second_spelling(
 ) -> None:
     """大模型判并集: 演员库标男的 男優 与 旧写法 (网上写法的别名) 都不进最终名单; 判定行存完整旧 NFO 名单, 去掉的人记在证据里;
     重刮 (带文件) 与普通刮削程序自己算出同一个结果."""
-    await _make_actor(repo, "男優", ActorGender.MALE)
+    await _make_actor(repo, "男優甲", ActorGender.MALE)
     await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
-    names = ["共同演员", "旧艺名", "男優"]
+    names = ["共同演员", "旧艺名", "男優甲"]
     (video.parent / "ABC-123.nfo").write_text(
         NFO_TEMPLATE.format(actors="".join(f"<actor><name>{n}</name></actor>" for n in names)), encoding="utf-8"
     )
@@ -397,7 +397,7 @@ async def test_pipeline_union_leaves_out_the_male_and_the_second_spelling(
         results.append((meta.actors, row.status, row.choice, row.evidence.get(DROPPED_ACTORS_KEY)))
     assert results[0][0] == ["共同演员", "新艺名", "另一人"]
     assert results[0][1:3] == (NfoReviewStatus.LLM, NfoReviewChoice.UNION)
-    assert sorted(results[0][3] or []) == ["旧艺名", "男優"]
+    assert sorted(results[0][3] or []) == ["旧艺名", "男優甲"]
     assert len({str(r) for r in results}) == 1
     assert row is not None and row.nfo_value == names
     assert effective_nfo_value(row) == ["共同演员"]
@@ -409,12 +409,12 @@ async def test_pipeline_rule_1b_still_records_the_removed_male_and_old_spelling(
 ) -> None:
     """规则 1b 开着: 旧 NFO 去掉男演员与旧写法后被网上完整包含 -> 直接采用网上 (不问大模型), 证据里仍记下被去掉的人,
     判定行存完整旧 NFO 名单; 带文件重刮与普通刮削结果一致."""
-    await _make_actor(repo, "男優", ActorGender.MALE)
+    await _make_actor(repo, "男優甲", ActorGender.MALE)
     await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
-    names = ["共同演员", "旧艺名", "男優"]
+    names = ["共同演员", "旧艺名", "男優甲"]
     (video.parent / "ABC-123.nfo").write_text(
         NFO_TEMPLATE.format(actors="".join(f"<actor><name>{n}</name></actor>" for n in names)), encoding="utf-8"
     )
@@ -431,7 +431,7 @@ async def test_pipeline_rule_1b_still_records_the_removed_male_and_old_spelling(
     assert F.ACTORS not in [f for call in asked.calls for f in call]  # 没问大模型
     assert results[0][0] == ["共同演员", "新艺名", "另一人"]
     assert results[0][1:3] == (NfoReviewStatus.LLM, NfoReviewChoice.ONLINE)
-    assert results[0][3] == ["男優"]  # 去掉的男演员留痕
+    assert results[0][3] == ["男優甲"]  # 去掉的男演员留痕
     assert row is not None and "旧艺名 = 新艺名" in row.reason  # 旧写法与网上写法是同一人, 留在理由里
     assert len({str(r) for r in results}) == 1
     assert row.nfo_value == names
@@ -457,11 +457,11 @@ async def test_review_retry_applies_the_same_tidy(
     """审核页重试重建比对时也先去掉男演员 (与刮削同一套): 旧 NFO [甲, 男優] 对网上 [甲] -> 去掉男優后两边一致, 取网上的 (并集也不带男優)."""
     from amane.handlers.review_retry import ReviewRetryService, _Sink
 
-    media_id = await _media(repo, tmp_path, ["甲", "男優"])
+    media_id = await _media(repo, tmp_path, ["甲", "男優甲"])
     await _handler(repo, resource_store, _Crawler(["甲", "乙"]), None).handle(_payload(media_id))
     meta, row = await _actor_state(repo)
     assert row is not None and meta.id is not None
-    await _make_actor(repo, "男優", ActorGender.MALE)
+    await _make_actor(repo, "男優甲", ActorGender.MALE)
     asked = FakeAdjudicator(Choice.UNION)
     service = ReviewRetryService(repo, lambda: asked, lambda: 0.5)
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
@@ -635,10 +635,10 @@ async def test_revoked_duplicate_suspect_stays_out_of_the_list(
 @pytest.mark.asyncio
 async def test_pending_screen_falls_back_to_the_old_list_minus_only_the_males() -> None:
     """并进来的人没过「写过」筛选转待审: 名单沿用旧 NFO, 只去掉男演员; 同一人的另一种写法 (疑似) 照旧留在里面, 不另记疑似."""
-    ctx = _ctx({"旧艺名": {1}, "新艺名": {1}}, males={"男優"})
-    tidy = await _tidy(["男優", "旧艺名", "无人写"], ["新艺名", "乙"], {"dmm": ["新艺名", "乙"]}, ctx)
+    ctx = _ctx({"旧艺名": {1}, "新艺名": {1}}, males={"男優甲"})
+    tidy = await _tidy(["男優甲", "旧艺名", "无人写"], ["新艺名", "乙"], {"dmm": ["新艺名", "乙"]}, ctx)
     assert tidy.ruling is not None and tidy.ruling.choice is Choice.UNDECIDED
-    assert tidy.removed == ["男優"] and tidy.males == ["男優"]
+    assert tidy.removed == ["男優甲"] and tidy.males == ["男優甲"]
     assert not tidy.suspects and not tidy.merged
 
 
@@ -693,15 +693,15 @@ SCENARIOS = {
     },
     # 并进来的人没人写过: 转待审, 名单退回旧 NFO 去掉男演员 (U15)
     "screened": {
-        "nfo": ["男優", "共同演员", "无人写"],
+        "nfo": ["男優甲", "共同演员", "无人写"],
         "online": ["共同演员", "新艺名"],
         "ids": ({}, {}),
-        "males": ("男優",),
+        "males": ("男優甲",),
         "expect": {
             "actors": ["共同演员", "无人写"],
             "status": NfoReviewStatus.PENDING,
             "choice": None,
-            "dropped": ["男優"],
+            "dropped": ["男優甲"],
             "merged": None,
             "suspect": None,
             "costars": [],
@@ -778,9 +778,9 @@ async def test_scrape_and_review_retry_reach_the_same_actor_conclusion_and_evide
 def test_adopted_extras_pick_nfo_names_missing_from_the_final_list_and_skip_males() -> None:
     from amane.handlers.conflict_rules import adopted_extras
 
-    nfo = ["共同演员", "旧艺名", "男優", "没采纳"]
-    extra, blocked = adopted_extras(["旧艺名", "男優"], nfo, ["男優"], ["共同演员", "新艺名"])
-    assert (extra, blocked) == (["旧艺名"], ["男優"])
+    nfo = ["共同演员", "旧艺名", "男優甲", "没采纳"]
+    extra, blocked = adopted_extras(["旧艺名", "男優甲"], nfo, ["男優甲"], ["共同演员", "新艺名"])
+    assert (extra, blocked) == (["旧艺名"], ["男優甲"])
     # 已在最终名单里 (比对键相同) 的不重复补
     assert adopted_extras(["旧艺名"], nfo, [], ["旧艺名"]) == ([], [])
 
@@ -818,8 +818,8 @@ async def test_adopted_costar_with_male_evidence_is_not_added_and_says_why(
     from amane.db.models import CostarRecord, CostarStatus
     from amane.handlers.review_retry import ReviewRetryService, _Sink
 
-    await _make_actor(repo, "男優", ActorGender.MALE)
-    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, ["共同演员", "男優"])))
+    await _make_actor(repo, "男優甲", ActorGender.MALE)
+    media = await repo.create_media_file(library_id=1, path=str(_write_nfo(tmp_path, ["共同演员", "男優甲"])))
     assert media.id is not None
     crawler = _Crawler(["共同演员", "另一人"])
     first = FakeAdjudicator(Choice.ONLINE) if path == "scrape" else None
@@ -829,7 +829,12 @@ async def test_adopted_costar_with_male_evidence_is_not_added_and_says_why(
     async with repo._write_session() as session:
         session.add(
             CostarRecord(
-                metadata_id=meta.id, name="男優", status=CostarStatus.ADOPTED, reason="approved", sources=[], groups=[]
+                metadata_id=meta.id,
+                name="男優甲",
+                status=CostarStatus.ADOPTED,
+                reason="approved",
+                sources=[],
+                groups=[],
             )
         )
         await session.commit()
@@ -841,9 +846,9 @@ async def test_adopted_costar_with_male_evidence_is_not_added_and_says_why(
         asked = FakeAdjudicator(Choice.ONLINE)
         await ReviewRetryService(repo, lambda: asked, lambda: 0.5)._retry_fields(asked, meta.id, [row], _Sink(), [])
     meta, row = await _actor_state(repo)
-    assert "男優" not in meta.actors and "共同演员" in meta.actors
+    assert "男優甲" not in meta.actors and "共同演员" in meta.actors
     assert row is not None
-    assert row.evidence.get("_legacy_actors_adopted_male") == ["男優: 采纳过, 但有男性证据, 不补入"]
+    assert row.evidence.get("_legacy_actors_adopted_male") == ["男優甲: 采纳过, 但有男性证据, 不补入"]
 
 
 @pytest.mark.asyncio
