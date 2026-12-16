@@ -155,12 +155,87 @@ async def test_whole_name_rule_applies_before_split() -> None:
     assert result.metadata.publisher == "New Co"
 
 
+# 开发库里 妄想族 / エマニエル 两个日文上级各自指向的英文上级的规则条数 (固定当前并入结果)
+REAL_PAIRS = (
+    [(f"社{i}/妄想族", f"Co{i}/Mousouzoku") for i in range(69)]
+    + [(f"社{i}/妄想族", f"Co{i}/Daydreamers") for i in range(22)]
+    + [(f"社{i}/妄想族", f"Co{i}/Daydream Tribe") for i in range(22)]
+    + [(f"社{i}/妄想族", f"Co{i}/HERO") for i in range(6)]
+    + [(f"社{i}/妄想族", f"Co{i}/Daydream Family") for i in range(3)]
+    + [(f"社{i}/妄想族", f"Co{i}/The Daydream Tribe") for i in range(3)]
+    + [(f"社{i}/妄想族", f"Co{i}/Daydream") for i in range(2)]
+    + [(f"社{i}/妄想族", f"Co{i}/Daydream Tribes") for i in range(2)]
+    + [(f"社{i}/妄想族", f"Co{i}/Daydream Group") for i in range(2)]
+    + [("社X/妄想族", "CoX/Dreamers")]
+    + [(f"局{i}/エマニエル", f"Bu{i}/Emmanuelle") for i in range(27)]
+    + [(f"局{i}/エマニエル", f"Bu{i}/HERO") for i in range(2)]
+    + [("局X/エマニエル", "BuX/Emanuel")]
+)
+
+
+def test_pinned_unification_of_real_data_shape() -> None:
+    """当前库里的并入结果: 妄想族系 8 个写法 → Mousouzoku, エマニエル → Emmanuelle; HERO / 只出现 1 次的写法不并."""
+    canonical = MakerLexicon.build([], REAL_PAIRS).canonical
+    assert {k for k, v in canonical.items() if v == "Mousouzoku"} == {
+        _key(n)
+        for n in (
+            "妄想族",
+            "Daydreamers",
+            "Daydream Tribe",
+            "Daydream Family",
+            "The Daydream Tribe",
+            "Daydream",
+            "Daydream Tribes",
+            "Daydream Group",
+        )
+    }
+    assert {k for k, v in canonical.items() if v == "Emmanuelle"} == {_key("エマニエル")}
+    assert len(canonical) == 9
+
+
 @pytest.mark.asyncio
-async def test_manual_rule_target_not_split() -> None:
-    lexicon = MakerLexicon.build(["A社/妄想族", "B社/妄想族"], PAIRS, manual_targets=["用户定/妄想族"])
-    norm = normalize_makers({"dmm": _meta("x", "x")}, lexicon)
-    assert norm.split_final(MetadataField.STUDIO, "用户定/妄想族") == ("用户定/妄想族", [])
-    assert norm.split_final(MetadataField.STUDIO, "别人/妄想族")[0] == "Mousouzoku"
+async def test_publisher_pkpd_shape_is_split_even_when_a_manual_rule_targets_the_composite() -> None:
+    """PKPD-185: 手动规则「パコパコ団とゆかいな仲间たち → …仲間たち/妄想族」的目标本身是复合名, 也要拆开 (发行商取品牌段)."""
+    from amane.db.facet_rules import RuleEntry
+    from amane.db.models import FacetRuleAction
+    from tests.aggregate.test_engine import _rule_loader, _rules
+
+    target = "パコパコ団とゆかいな仲間たち/妄想族"
+    rules = _rules(
+        {("publisher", "パコパコ団とゆかいな仲间たち"): RuleEntry(FacetRuleAction.ALIAS, target_name=target)}
+    )
+    routes = defaultdict(lambda: [DMM])
+    crawlers = {str(DMM): MockCrawler(_meta(target, "パコパコ団とゆかいな仲间たち"))}
+    lexicon = MakerLexicon.build([target, "別社/妄想族"], REAL_PAIRS)
+    result = await aggregate(
+        SearchQuery("PKPD-185"), crawlers, routes, maker_lexicon=lexicon, load_rules=_rule_loader(rules)
+    )
+    assert result.metadata.publisher == "パコパコ団とゆかいな仲間たち"
+    assert result.metadata.studio == "Mousouzoku"
+
+
+@pytest.mark.asyncio
+async def test_studio_unified_by_raw_japanese_parent_not_by_mapped_english() -> None:
+    """AQSH-122: 原值「アクアモール/エマニエル」被规则映射成「Aquamall/Hero」, 上级按原值的エマニエル统一成 Emmanuelle, 不落成 Hero."""
+    from amane.db.facet_rules import RuleEntry
+    from amane.db.models import FacetRuleAction
+    from tests.aggregate.test_engine import _rule_loader, _rules
+
+    raw = "アクアモール/エマニエル"
+    rules = _rules(
+        {
+            ("studio", raw): RuleEntry(FacetRuleAction.ALIAS, target_name="Aquamall/Hero"),
+            ("publisher", raw): RuleEntry(FacetRuleAction.ALIAS, target_name="Aquamall/Hero"),
+        }
+    )
+    routes = defaultdict(lambda: [DMM])
+    crawlers = {str(DMM): MockCrawler(_meta(raw, raw))}
+    lexicon = MakerLexicon.build([raw, "別局/エマニエル", "Aaa Co/Hero", "Bbb Co/Hero"], REAL_PAIRS)
+    result = await aggregate(
+        SearchQuery("AQSH-122"), crawlers, routes, maker_lexicon=lexicon, load_rules=_rule_loader(rules)
+    )
+    assert result.metadata.studio == "Emmanuelle"
+    assert result.metadata.publisher == "Aquamall"
 
 
 async def _seed_two_hubs(repo) -> None:

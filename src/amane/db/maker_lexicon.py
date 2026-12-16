@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import weakref
+from collections.abc import Iterable
 from typing import Any
 
 import structlog
@@ -12,8 +13,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..aggregate.maker_composite import MakerLexicon, parse_composite, siblings_from_raw
 from ..enums import MetadataField
+from ..utils.name_key import match_key
 from .facet_rules import RulesByKind
-from .models import FacetKind, FacetRule, FacetRuleOrigin, Metadata, Publisher, Studio
+from .models import FacetKind, FacetRule, Metadata, Publisher, Studio
 
 logger = structlog.get_logger()
 
@@ -21,12 +23,12 @@ _TTL = 120.0
 _CACHE: weakref.WeakKeyDictionary[Any, tuple[float, MakerLexicon]] = weakref.WeakKeyDictionary()
 
 
-async def load_maker_lexicon(session: AsyncSession) -> MakerLexicon:
+async def load_maker_lexicon(session: AsyncSession, *, fresh: bool = False) -> MakerLexicon:
     """库里已有的片商 / 发行商写法 (影片、实体表、自动规则的来源名与目标名) 与片商规则里复合名成对的上级写法; 只读, 同一引擎 120 秒内共用缓存."""
     engine = session.get_bind()
     cached = _CACHE.get(engine)
     now = time.monotonic()
-    if cached is not None and now - cached[0] < _TTL:
+    if not fresh and cached is not None and now - cached[0] < _TTL:
         return cached[1]
     names: list[str | None] = []
     for column in (Metadata.studio, Metadata.publisher):
@@ -35,22 +37,32 @@ async def load_maker_lexicon(session: AsyncSession) -> MakerLexicon:
     names.extend((await session.exec(select(col(Publisher.name)))).all())
     kinds = [FacetKind.STUDIO, FacetKind.PUBLISHER]
     pairs: list[tuple[str, str | None]] = []
-    manual: list[str | None] = []
-    for kind, source, target, origin in (
+    for kind, source, target in (
         await session.exec(
-            select(
-                col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.target_name), col(FacetRule.origin)
-            ).where(col(FacetRule.kind).in_(kinds))
+            select(col(FacetRule.kind), col(FacetRule.source_name), col(FacetRule.target_name)).where(
+                col(FacetRule.kind).in_(kinds)
+            )
         )
     ).all():
-        if origin == FacetRuleOrigin.MANUAL:
-            manual.append(target)
         names.extend((source, target))
         if kind == FacetKind.STUDIO:
             pairs.append((source, target))
-    lexicon = MakerLexicon.build(names, pairs, manual)
+    lexicon = MakerLexicon.build(names, pairs)
     _CACHE[engine] = (now, lexicon)
+    if lexicon.canonical:
+        groups: dict[str, list[str]] = {}
+        for key, unified in sorted(lexicon.canonical.items()):
+            groups.setdefault(unified, []).append(key)
+        logger.info("maker parent spellings unified", groups=groups)
     return lexicon
+
+
+def _raw_value(meta: Metadata, name: str) -> str | None:
+    """dmm 快照里这个字段的原值 (有复合写法的原值是统一上级的依据)."""
+    for key, snap in (meta.raw or {}).items():
+        if str(key).split(":", 1)[0] == "dmm" and isinstance(snap, dict) and isinstance(snap.get(name), str):
+            return snap[name]
+    return None
 
 
 def _locked(meta: Metadata, field_name: str) -> bool:
@@ -79,9 +91,19 @@ async def split_composite_makers(
             continue
         if before_rules.get(name) == value:
             continue  # 规则没改过这个值: 取值层已经判过 (拿不准的保持原样), 这里不重判
-        new, notes = helper.split_final(field_name, value)
+        new, notes = helper.split_final(field_name, value, _raw_value(meta, name))
         if notes and new and new != value:
             setattr(meta, name, new)
             logger.info(
                 "composite maker split at write", number=meta.number, field=name, before=value, after=new, notes=notes
             )
+
+
+def split_parent_names(lexicon: MakerLexicon, names: Iterable[str]) -> list[str]:
+    """库里这些名字里, 本身就是拆出来的上级片商 (妄想族 / Mousouzoku 等, 后段挂在多个牌子之后, 或是统一后的写法) 的名字.
+
+    「同步片商 / 厂牌名」要把它们排除在名字比对与按片反查之外: r18dev 的片商表里没有这些上级名, 不排除的话按片反查会把每部片改回自己牌子的复合显示名."""
+    unified = {match_key(v) for v in lexicon.canonical.values()}
+    return sorted(
+        {n for n in names if (k := match_key(n)) in lexicon.parents or k in lexicon.canonical or k in unified}
+    )
