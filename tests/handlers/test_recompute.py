@@ -176,6 +176,43 @@ async def test_one_failure_does_not_stop_the_batch_and_resume_continues(
 
 
 @pytest.mark.asyncio
+async def test_cancel_mid_batch_never_moves_the_cursor_past_unsaved_results(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """取消发生在一批中间: 游标与计数只含已写进结果表的片, 续跑从那里接着做, 没有片被跳过."""
+    import asyncio
+
+    lineage, _ = layers
+    first = await _first_scrape(repo, resource_store)
+    handler, _ = _recompute(repo, resource_store)
+    real = handler._one
+    calls = 0
+
+    async def cancelling(*args: object, **kwargs: object) -> dict:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise asyncio.CancelledError
+        return await real(*args, **kwargs)  # type: ignore[arg-type]
+
+    handler._one = cancelling  # type: ignore[method-assign]
+    ids = [first, first + 500, first + 501]
+    with pytest.raises(asyncio.CancelledError):
+        await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=2, max_per_second=200))
+    runs = await store_api.list_runs(lineage)
+    run = runs[0]
+    assert run["state"] == "interrupted"
+    assert run["last_id"] == first + 500 and run["counts"]["done"] == 2  # 第一批 (2 部) 已落表, 第三部没做完不算
+    assert await store_api.get_result(lineage, first + 501) is None
+    handler._one = real  # type: ignore[method-assign]
+    done = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=2, run_id=run["run_id"], max_per_second=200)
+    )
+    assert done.result is not None and done.result.done == 3
+    assert await store_api.get_result(lineage, first + 501) is not None
+
+
+@pytest.mark.asyncio
 async def test_rule_change_scope_selects_only_movies_not_yet_rerun(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
