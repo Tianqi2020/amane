@@ -67,6 +67,8 @@ class Side:
     films: frozenset[str] = frozenset()
     confirmed: frozenset[str] = frozenset()
     """身份核对里有作品重合的站 (页面确实是这一方)."""
+    gender: str | None = None
+    """``female`` / ``male`` / ``unknown`` (未知或没给按未知)."""
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,8 @@ class SecondEvidence:
     contradictions: tuple[str, ...] = ()
     """反证 (有则不自动处理)."""
     groups: frozenset[str] = field(default_factory=frozenset)
+    snapshot_count: int = 0
+    """比对用的可信快照份数 (两边合计); 为 0 说明没有其它站的快照可比."""
 
     @property
     def ok(self) -> bool:
@@ -126,17 +130,42 @@ def _site_id(site: str, meta: ActorMetadata) -> str | None:
     return normalize_id(key, meta.provider_ids.get(key))
 
 
-def find_second_evidence(a: Side, b: Side, *, weak_names: Collection[str] = ()) -> SecondEvidence:
-    """两个演员之间的第二条独立证据 (规则见模块说明). ``weak_names``: 短假名 / 多人共用的名字, 不当名字互认的证据."""
+def gender_contradiction(a: Side, b: Side) -> str | None:
+    """两边性别都已知且不同 (一方男一方女): 不是同一个人."""
+    known = {"female", "male"}
+    if a.gender in known and b.gender in known and a.gender != b.gender:
+        return f"性别不同 ({a.name}: {a.gender} / {b.name}: {b.gender})"
+    return None
+
+
+def find_second_evidence(
+    a: Side,
+    b: Side,
+    *,
+    weak_names: Collection[str] = (),
+    apart: Collection[str] = (),
+    multi_cast: Collection[str] = (),
+) -> SecondEvidence:
+    """两个演员之间的第二条独立证据 (规则见模块说明).
+
+    ``weak_names``: 弱名 (短假名 / 多人共用 / 太短或不含汉字假名), 不当名字互认的证据, 且这一方的站点 id / 作品表要有作品重合才算页面是它;
+    ``apart``: 某个来源的出演名单把两人分开列的影片番号 (有就是反证); ``multi_cast``: 库里挂着多名演员、名单可能不全的影片番号, 不当作品证据.
+    """
     items: list[Evidence2] = []
     contradictions: list[str] = []
+    if (gender := gender_contradiction(a, b)) is not None:
+        contradictions.append(gender)
+    if apart:
+        contradictions.append(f"出演名单把两人分开列 ({len(apart)} 部, 例 {min(apart)})")
     weak = {k for n in weak_names if (k := match_key(n))}
 
     keys = {a.name: match_key(a.name), b.name: match_key(b.name)}
 
     def is_side(side: Side, site: str, meta: ActorMetadata) -> bool:
-        """这个站的页面确实是 ``side``: 核对有作品重合, 或页面上列着它自己的名字."""
-        return site in side.confirmed or keys[side.name] in _page_names(meta)
+        """这个站的页面确实是 ``side``: 核对有作品重合, 或页面上列着它自己的名字 (弱名只认作品重合: 按名搜到的页面说明不了什么)."""
+        if site in side.confirmed:
+            return True
+        return keys[side.name] not in weak and keys[side.name] in _page_names(meta)
 
     # alias: 某站的页面同时列出两边的名字
     if keys[a.name] and keys[b.name] and not ({keys[a.name], keys[b.name]} & weak):
@@ -160,7 +189,7 @@ def find_second_evidence(a: Side, b: Side, *, weak_names: Collection[str] = ()) 
 
     # films: 一方的页面作品表里有另一方独有的影片
     for owner, other in ((a, b), (b, a)):
-        solo = other.films - owner.films
+        solo = other.films - owner.films - fold_all(multi_cast)
         if not solo:
             continue
         for site, meta in owner.snapshots.items():
@@ -171,7 +200,7 @@ def find_second_evidence(a: Side, b: Side, *, weak_names: Collection[str] = ()) 
                 )
 
     groups = frozenset(e.group for e in items)
-    return SecondEvidence(tuple(items), tuple(contradictions), groups)
+    return SecondEvidence(tuple(items), tuple(contradictions), groups, len(a.snapshots) + len(b.snapshots))
 
 
 def fold_all(numbers: Iterable[str]) -> frozenset[str]:
