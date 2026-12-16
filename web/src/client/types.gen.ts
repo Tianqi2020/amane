@@ -14150,6 +14150,12 @@ export type ScrapingConfig = {
      */
     rescue_auto_retry?: boolean;
     /**
+     * Avwiki Alt Slug
+     *
+     * AV-wiki (av-wiki.net) 兜底来源按番号拼的作品页网址第一种写法 (/ipx-193/) 打不开时, 再试 FANZA 品番写法 (/ipx00193/); 多一次请求, 页面品番核对不变. 关闭后只试第一种
+     */
+    avwiki_alt_slug?: boolean;
+    /**
      * Rescue Resolve Filled
      *
      * 兜底失败行自动结案: 想补的字段现在都已有值 (别的站补齐了) 的未解决行, 启动时与每次刮削写库后标成已解决 (resolved_by=filled_elsewhere; 只算共演以外的缺口). 关闭后不再自动结案; 已结案的用 POST /api/maintenance/rescue-filled/revert 恢复成未解决
@@ -19075,6 +19081,14 @@ export type WorkerConfig = {
     type_concurrency?: {
         [key in TaskType]?: number;
     };
+    /**
+     * Fair Share
+     */
+    fair_share?: boolean;
+    /**
+     * Fair Share Slots
+     */
+    fair_share_slots?: number;
     /**
      * Max Parked
      */

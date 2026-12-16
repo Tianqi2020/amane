@@ -9602,6 +9602,7 @@ export const HotSettingsSchema = {
                 costar_supplement: true,
                 costar_gap_narrow: true,
                 rescue_auto_retry: true,
+                avwiki_alt_slug: true,
                 rescue_resolve_filled: true,
                 rescue_fault_threshold: 3,
                 rescue_retry_max: 2,
@@ -11240,6 +11241,8 @@ export const HotSettingsSchema = {
                 shutdown_timeout: 3,
                 start_interval_exempt_types: [],
                 type_concurrency: {},
+                fair_share: true,
+                fair_share_slots: 2,
                 interactive_priority: 10,
                 held_types: []
             }
@@ -25737,6 +25740,12 @@ export const ScrapingConfigSchema = {
             description: '兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, 自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, 每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓',
             default: true
         },
+        avwiki_alt_slug: {
+            type: 'boolean',
+            title: 'Avwiki Alt Slug',
+            description: 'AV-wiki (av-wiki.net) 兜底来源按番号拼的作品页网址第一种写法 (/ipx-193/) 打不开时, 再试 FANZA 品番写法 (/ipx00193/); 多一次请求, 页面品番核对不变. 关闭后只试第一种',
+            default: true
+        },
         rescue_resolve_filled: {
             type: 'boolean',
             title: 'Rescue Resolve Filled',
@@ -34278,6 +34287,18 @@ export const WorkerConfigSchema = {
             },
             type: 'object',
             title: 'Type Concurrency'
+        },
+        fair_share: {
+            type: 'boolean',
+            title: 'Fair Share',
+            default: true
+        },
+        fair_share_slots: {
+            type: 'integer',
+            maximum: 16,
+            minimum: 1,
+            title: 'Fair Share Slots',
+            default: 2
         },
         max_parked: {
             anyOf: [
