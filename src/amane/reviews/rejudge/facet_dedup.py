@@ -15,11 +15,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import ValidationError
 
-from ...aggregate.actor_dup import judge_actor_duplicates
+from ...aggregate.actor_dup import (
+    NO_CROSS_CREDIT_REASON,
+    ActorDupInput,
+    DupGroup,
+    FilmCredits,
+    Verdict,
+    judge_actor_duplicates,
+)
 from ...aggregate.actor_second_evidence import UNTRUSTED_STATUSES
 from ...aggregate.unmask import MASK_CHARS, UnmaskOptions
 from ...crawlers.actor import ActorMetadata
@@ -27,6 +35,7 @@ from ...db.actor_person import locked_fields_of
 from ...db.models import Actor, FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ...db.repo_types import FacetDedupEntity, _utcnow
 from ...enums import ActorField, SiteName
+from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, StageNameUpdater
 from ...handlers.facet_dedup import mask_candidates
 from ...handlers.nfo_field_sync import nfo_sync_payload
@@ -42,6 +51,7 @@ from .protocol import (
 )
 
 WITHDRAW_PREFIX = "重审撤回: "
+DECLINE_PREFIX = "按现行规则记为不是同一人: "
 _UNTRUSTED = UNTRUSTED_STATUSES
 _SOUGOUWIKI = str(SiteName.SOUGOUWIKI)
 
@@ -56,6 +66,13 @@ def _meta_of(actor: Actor) -> ActorMetadata | None:
         return None
 
 
+@dataclass
+class _DupIndex:
+    by_id: dict[int, ActorDupInput]
+    groups: dict[frozenset[str], DupGroup]
+    updater: StageNameUpdater
+
+
 class FacetDedupRejudger(RowRejudger):
     kind = RejudgeKind.FACET_DEDUP
     table = "facet_dedup_reviews"
@@ -68,16 +85,16 @@ class FacetDedupRejudger(RowRejudger):
     async def judge_rows(self, rows: Sequence[FacetDedupReview]) -> list[RejudgeVerdict]:
         updater = StageNameUpdater(self._repo, self._hot)
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
-        dup_pairs: set[frozenset[str]] | None = None
+        dup_index: _DupIndex | None = None
         out: list[RejudgeVerdict] = []
         for row in rows:
             assert row.id is not None
             if row.source is FacetDedupSource.SOUGOUWIKI and row.kind is FacetKind.ACTOR:
                 outcome, reason, detail = await self._judge_sougouwiki(row, updater, declined)
             elif row.source is FacetDedupSource.SITE_ID and row.kind is FacetKind.ACTOR:
-                if dup_pairs is None:
-                    dup_pairs = await self._dup_pairs()
-                outcome, reason, detail = await self._judge_site_id(row, dup_pairs)
+                if dup_index is None:
+                    dup_index = await self._dup_index(updater)
+                outcome, reason, detail = await self._judge_site_id(row, dup_index, declined)
             elif row.source is FacetDedupSource.UNMASK and row.kind is not FacetKind.ACTOR:
                 outcome, reason, detail = self._judge_unmask_group(row)
             else:
@@ -95,6 +112,24 @@ class FacetDedupRejudger(RowRejudger):
                     detail={"source": row.source.value, **detail},
                     snapshot=self.row_snapshot(row),
                 )
+            )
+        if dup_index is not None:
+            out = await self._cross_check_merges(out, dup_index)
+        return out
+
+    async def _cross_check_merges(self, verdicts: list[RejudgeVerdict], index: _DupIndex) -> list[RejudgeVerdict]:
+        """同一个演员出现在 >=2 条要自动合并的行里 (甲/乙、甲/丙 各自判强, 合并后乙丙也成了同一人): 行与行之间两两再核硬反证, 有冲突整块转保留."""
+        merges = {
+            i: [int(m) for m in v.detail["ids"]]
+            for i, v in enumerate(verdicts)
+            if v.outcome is RejudgeOutcome.AUTO and not v.detail.get("decline") and "ids" in v.detail
+        }
+        if not merges:
+            return verdicts
+        out = list(verdicts)
+        for i, why in (await conflicting_merges(merges, index.by_id, index.updater)).items():
+            out[i] = replace(
+                out[i], outcome=RejudgeOutcome.KEEP, reason=why, detail={"source": out[i].detail["source"]}
             )
         return out
 
@@ -194,7 +229,8 @@ class FacetDedupRejudger(RowRejudger):
             return RejudgeOutcome.KEEP, f"{owner.name} 的别名被锁定, 现行规则不处理", {}
         if await self._repo.facet_name_pinned(FacetKind.ACTOR, owner.name):
             return RejudgeOutcome.KEEP, f"{owner.name} 的展示名是用户亲手定的, 不自动合并", {}
-        if hard := await updater.hard_contradictions(owner.id, other.id):
+        check = await updater.pair_check(owner.id, other.id)
+        if hard := check.hard:
             return (
                 RejudgeOutcome.KEEP,
                 f"有冲突: {'; '.join(hard)}, 现行规则不自动合并, 仍交人工",
@@ -202,7 +238,7 @@ class FacetDedupRejudger(RowRejudger):
             )
         second_summary = ""
         if evidence < MIN_MERGE_FILMS:
-            second = await updater.second_evidence(owner.id, other.id)
+            second = check.second
             if not second.ok:
                 if second.contradictions:
                     why = f"有反证: {'; '.join(second.contradictions)}"
@@ -218,7 +254,7 @@ class FacetDedupRejudger(RowRejudger):
                     {"evidence": evidence, "contradictions": list(second.contradictions)},
                 )
             second_summary = second.summary()
-        elif note := await updater.apart_override_note(owner.id, other.id):
+        elif note := check.note:
             second_summary = note
         # 标准名按现行规则: 页面记载的现名与展示名不是同一写法 / 异体字时, 先改成现名再合并.
         current = (meta.current_name or "").strip()
@@ -236,46 +272,88 @@ class FacetDedupRejudger(RowRejudger):
             {"evidence": evidence, "canonical": canonical, "names": names, "second_evidence": second_summary},
         )
 
-    async def _dup_pairs(self) -> set[frozenset[str]]:
-        """现行规则 (不核交叉署名) 下的候选重复: 每组里两两的展示名对."""
+    async def _dup_index(self, updater: StageNameUpdater) -> _DupIndex:
+        """现行规则下的候选重复 (离线: 不核交叉署名, 用空署名当「核过没有」, 要靠署名才强的组一律判成弱): 每对展示名 -> 候选组."""
         inputs = await self._repo.list_actor_dup_inputs()
-        by_id = {a.id: a.name for a in inputs}
-        pairs: set[frozenset[str]] = set()
-        for group in judge_actor_duplicates(inputs):
-            members = [by_id[m] for m in group.members if m in by_id]
+        by_id = {a.id: a for a in inputs}
+        groups: dict[frozenset[str], DupGroup] = {}
+        for group in judge_actor_duplicates(inputs, FilmCredits()):
+            members = [by_id[m].name for m in group.members if m in by_id]
             for i, a in enumerate(members):
                 for b in members[i + 1 :]:
-                    pairs.add(frozenset((a, b)))
-        return pairs
+                    groups.setdefault(frozenset((a, b)), group)
+        return _DupIndex(by_id, groups, updater)
 
     async def _judge_site_id(
-        self, row: FacetDedupReview, pairs: set[frozenset[str]]
+        self, row: FacetDedupReview, index: _DupIndex, declined: Sequence[frozenset[str]]
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         names = list(dict.fromkeys(row.names))
         found = {a.name for a in await self._repo.get_actors_by_names(names)}
         if len(found) < len(names):
             return RejudgeOutcome.WITHDRAW, "名字已不存在 (被合并 / 改名)", {}
+        if any(frozenset(names) <= known for known in declined):
+            return RejudgeOutcome.WITHDRAW, "用户已判过这两个名字不是同一个 (或合并后撤销过)", {}
         wanted = [frozenset((a, b)) for i, a in enumerate(names) for b in names[i + 1 :]]
-        if any(p in pairs for p in wanted):
+        group = next((index.groups[p] for p in wanted if p in index.groups), None)
+        if group is None:
             return (
-                RejudgeOutcome.KEEP,
-                "现行规则下仍是候选重复; 离线不核交叉署名, 不自动合并 (要跑演员重复核对任务)",
+                RejudgeOutcome.WITHDRAW,
+                "现行规则下这两个演员已不是疑似重复 (站点 id 不再一致 / 别名关联已不成立)",
                 {},
             )
-        return RejudgeOutcome.WITHDRAW, "现行规则下这两个演员已不是疑似重复 (站点 id 不再一致 / 别名关联已不成立)", {}
+        if len(names) != 2 or len(group.members) != 2:
+            return RejudgeOutcome.KEEP, "名字组不是两个名字 / 候选组多于两人, 离线不重判", {}
+        refined = await refine_group(group, index.by_id, index.updater)
+        evidence = list(group.evidence)
+        match refined.action:
+            case RefinedAction.DECLINE:
+                return (
+                    RejudgeOutcome.AUTO,
+                    "明确不是同一人: " + "; ".join(refined.reasons),
+                    {"decline": True, "names": names, "evidence": evidence},
+                )
+            case RefinedAction.WITHDRAW:
+                return RejudgeOutcome.WITHDRAW, "; ".join(refined.reasons), {"evidence": evidence}
+            case RefinedAction.MERGE:
+                merged = demote(refined.group, index.by_id, declined)
+                if merged.verdict is not Verdict.STRONG:
+                    return RejudgeOutcome.KEEP, "; ".join(merged.weak_reasons), {}
+                canonical = index.by_id[merged.primary].name
+                basis = merged.basis or "站点 id 一致 (一方在库里没有作品, 交叉署名无从佐证, 已核性别与名单分列)"
+                return (
+                    RejudgeOutcome.AUTO,
+                    f"按现行规则 (演员重复核对): {basis}, 合并成 {canonical}",
+                    {"names": names, "canonical": canonical, "evidence": merged.evidence, "ids": list(merged.members)},
+                )
+            case _:
+                if NO_CROSS_CREDIT_REASON in group.weak_reasons:
+                    return (
+                        RejudgeOutcome.KEEP,
+                        "现行规则下仍是候选重复; 离线不核交叉署名, 不自动合并 (要跑演员重复核对任务)",
+                        {},
+                    )
+                return (
+                    RejudgeOutcome.KEEP,
+                    "现行规则下仍是候选重复: " + "; ".join(refined.reasons or group.weak_reasons),
+                    {},
+                )
 
     # --- 写 ---
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[FacetDedupReview], None]:
         def mutate(row: FacetDedupReview) -> None:
-            row.status = FacetDedupStatus.WITHDRAWN
-            row.reason = f"{WITHDRAW_PREFIX}{verdict.reason} | {row.reason}"
+            if verdict.detail.get("decline"):  # 明确不是同一人: 与用户点「不是同一人」同效果 (以后不再提), 日志里可撤销
+                row.status = FacetDedupStatus.REJECTED
+                row.reason = f"{DECLINE_PREFIX}{verdict.reason} | {row.reason}"
+            else:
+                row.status = FacetDedupStatus.WITHDRAWN
+                row.reason = f"{WITHDRAW_PREFIX}{verdict.reason} | {row.reason}"
             row.decided_at = _utcnow()
 
         return mutate
 
     async def apply(self, verdict: RejudgeVerdict, ctx: RejudgeContext) -> ApplyResult:
-        if verdict.outcome is not RejudgeOutcome.AUTO:
+        if verdict.outcome is not RejudgeOutcome.AUTO or verdict.detail.get("decline"):
             return await super().apply(verdict, ctx)
         row = (await ctx.repo.rejudge_rows(self.table, ids=[verdict.row_id]) or [None])[0]
         if row is None or self.row_snapshot(row) != verdict.snapshot or row.status is not FacetDedupStatus.PENDING:

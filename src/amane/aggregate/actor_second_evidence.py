@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -34,6 +34,7 @@ __all__ = [
     "SITE_ID_KEYS",
     "UNTRUSTED_STATUSES",
     "Evidence2",
+    "PairCast",
     "SecondEvidence",
     "Side",
     "find_second_evidence",
@@ -59,6 +60,20 @@ _MAX_SHOWN = 3
 
 SOFT_OVERRIDE_GROUPS = 2
 """名单分列 (软反证) 被推翻至少要有几个独立站点组的别名互列."""
+
+SOFT_OVERRIDE_HARD_SOURCES = 2
+"""同一部片有几个来源都把两人分开列, 就是硬反证 (只有一个来源分列、其它来源只列其中一人才允许被推翻)."""
+
+
+class PairCast(NamedTuple):
+    """两个演员名下影片的出演名单情况 (``Repository.get_pair_cast_context``)."""
+
+    apart: list[str]
+    """某个来源的出演名单把两人分开列的番号."""
+    multi: list[str]
+    """库里挂着多名演员的番号 (名单可能不全, 作品证据不采)."""
+    hard: list[str]
+    """``apart`` 里 >=2 个来源都分开列的番号 (硬反证)."""
 
 
 @dataclass(frozen=True)
@@ -95,9 +110,9 @@ class SecondEvidence:
     """反证 (有则不自动处理)."""
     groups: frozenset[str] = field(default_factory=frozenset)
     snapshot_count: int = 0
+    """比对用的可信快照份数 (两边合计); 为 0 说明没有其它站的快照可比."""
     note: str = ""
     """名单分列被多站别名推翻时的说明 (写进合并理由)."""
-    """比对用的可信快照份数 (两边合计); 为 0 说明没有其它站的快照可比."""
 
     @property
     def ok(self) -> bool:
@@ -150,11 +165,13 @@ def find_second_evidence(
     weak_names: Collection[str] = (),
     apart: Collection[str] = (),
     multi_cast: Collection[str] = (),
+    apart_hard: Collection[str] = (),
 ) -> SecondEvidence:
     """两个演员之间的第二条独立证据 (规则见模块说明).
 
     ``weak_names``: 弱名 (短假名 / 多人共用 / 太短或不含汉字假名), 不当名字互认的证据, 且这一方的站点 id / 作品表要有作品重合才算页面是它;
-    ``apart``: 某个来源的出演名单把两人分开列的影片番号 (软反证: 站点常把新旧艺名都列进名单, 有 >=2 个独立站点组的页面互列两名时被推翻, 否则算反证); ``multi_cast``: 库里挂着多名演员、名单可能不全的影片番号, 不当作品证据.
+    ``apart``: 某个来源的出演名单把两人分开列的影片番号 (软反证: 站点常把新旧艺名都列进名单, 有 >=2 个独立站点组的页面互列两名时被推翻, 否则算反证); ``multi_cast``: 库里挂着多名演员、名单可能不全的影片番号, 不当作品证据;
+    ``apart_hard``: ``apart`` 里被 >=2 个来源都分开列的影片 (硬反证: 多个来源各自把两人分开列, 不是单个站点的写法习惯, 别名互列也推翻不了).
     """
     items: list[Evidence2] = []
     contradictions: list[str] = []
@@ -203,7 +220,11 @@ def find_second_evidence(
                 )
 
     note = ""
-    if apart:
+    if apart_hard:
+        contradictions.append(
+            f"出演名单被 {SOFT_OVERRIDE_HARD_SOURCES} 个以上来源都分开列 ({len(apart_hard)} 部, 例 {min(apart_hard)}), 别名互列也推翻不了"
+        )
+    elif apart:
         alias_groups = sorted({e.group for e in items if e.kind == "alias"})
         if len(alias_groups) >= SOFT_OVERRIDE_GROUPS:
             note = f"名单分列 ({len(apart)} 部, 例 {min(apart)}) 被 {len(alias_groups)} 站别名推翻 ({'、'.join(alias_groups)})"

@@ -1985,8 +1985,9 @@ class ActorDupMember(BaseModel):
 
 class ActorDupGroupItem(BaseModel):
     verdict: Literal["strong", "weak"]
-    action: Literal["merge", "pending", "none"]
-    """预演时是计划动作; 真跑时是实际动作的意图, 结果见 ``outcome``. ``none``: 用户判过不是同一个 (或合并后撤销过), 不再提."""
+    action: Literal["merge", "pending", "decline", "withdraw", "none"]
+    """预演时是计划动作; 真跑时是实际动作的意图, 结果见 ``outcome``. ``decline``: 按现行规则明确不是同一个人, 记为「不是同一人」;
+    ``withdraw``: 不构成候选 (只有头像文件一致), 撤回已有待审; ``none``: 用户判过不是同一个 (或合并后撤销过), 不再提."""
     primary: ActorDupMember
     sources: list[ActorDupMember]
     """被并入主实体的一方 (弱证据只是候选, 并不会并)."""
@@ -1994,7 +1995,8 @@ class ActorDupGroupItem(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     """降为待审的原因 (强证据为空)."""
     outcome: str | None = None
-    """真跑的结果: ``merged`` / ``pending_added`` / ``pending_exists`` / ``declined`` / ``stale`` (名字对不上现状); 预演为空."""
+    """真跑的结果: ``merged`` / ``pending_added`` / ``pending_exists`` / ``declined`` (用户判过) / ``auto_declined`` / ``withdrawn`` /
+    ``nothing`` (要撤回但没有待审行) / ``stale`` (名字对不上现状); 预演为空."""
 
 
 class ActorDupMergeResult(BaseModel):
@@ -2010,6 +2012,10 @@ class ActorDupMergeResult(BaseModel):
     """被并掉的实体数."""
     pending_added: int = 0
     declined: int = 0
+    auto_declined: int = 0
+    """按现行规则明确不是同一个人、记为「不是同一人」的 (含已有待审行改记; 预演为计划数)."""
+    withdrawn: int = 0
+    """不构成候选 (只有头像文件一致) 撤回的 (预演为计划数)."""
     stale: int = 0
     nfo_sync_tasks: int = 0
     groups: list[ActorDupGroupItem] = Field(default_factory=list)

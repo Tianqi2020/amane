@@ -16,8 +16,9 @@ from dataclasses import dataclass
 
 import structlog
 
-from ..aggregate.actor_dup import is_weak_name
+from ..aggregate.actor_dup import is_short_kana, is_weak_name
 from ..aggregate.actor_second_evidence import (
+    PairCast,
     SecondEvidence,
     Side,
     find_second_evidence,
@@ -44,17 +45,6 @@ __all__ = ["MIN_MERGE_FILMS", "StageNameOutcome", "StageNameUpdater", "common_fi
 MIN_MERGE_FILMS = 2
 """自动并入另一个演员至少要有的独立作品数; 不足的进待审."""
 
-SHORT_KANA_MAX = 3
-"""「只有名没有姓」的短假名名字最多几个假名 (は る か / り ん / れ お な): 重名太多, 单独不能证明是同一人."""
-
-
-def is_short_kana(name: str) -> bool:
-    """名字只由 ``SHORT_KANA_MAX`` 个以内的假名 (含长音符) 组成, 没有汉字 / 字母: 只有名没有姓, 不能当同一人的证据."""
-    text = "".join(name.split())
-    return 0 < len(text) <= SHORT_KANA_MAX and all(
-        "\u3041" <= ch <= "\u3096" or "\u30a1" <= ch <= "\u30fa" or ch == "\u30fc" for ch in text
-    )
-
 
 def common_film_count(library: Iterable[str], listed: Iterable[str]) -> int:
     """两份番号 (按番号规范化后) 的交集大小."""
@@ -78,6 +68,20 @@ async def alias_is_shared(repo: Repository, name: str, *, ignore: Collection[str
         if a.name != name and match_key(a.name) != key and a.name not in skip
     ]
     return len({a.id for a in via_alias}) >= 2
+
+
+@dataclass(frozen=True)
+class PairCheck:
+    """``StageNameUpdater.pair_check`` 的结果."""
+
+    second: SecondEvidence
+    hard: list[str]
+    """硬冲突 (性别不同 / 名单分列没被推翻); 非空就不自动合并."""
+
+    @property
+    def note(self) -> str:
+        """名单分列被多站别名推翻时的说明 (写进合并理由); 没有分列或没被推翻为空."""
+        return self.second.note
 
 
 @dataclass
@@ -149,8 +153,8 @@ class StageNameUpdater:
                 if not self._declined([actor.name, holder.name], declined):
                     reason = "sougouwiki 记载的最新艺名已是另一个演员的名字"
                     own_evidence = await self._evidence(holder.id, page_ids, listed)
-                    ctx = await self.pair_context(actor_id, holder.id)
-                    conflict = await self.hard_contradictions(actor_id, holder.id, ctx)
+                    check = await self.pair_check(actor_id, holder.id)
+                    conflict = check.hard
                     # 先看连接强弱 (与重审同口径: 弱连接不提也不并), 再看冲突
                     skip = (
                         own_evidence < MIN_MERGE_FILMS
@@ -161,9 +165,9 @@ class StageNameUpdater:
                     elif conflict:
                         reason = ""  # 有冲突 (性别不同 / 名单分开列): 不自动合并, 提待审交人工
                     elif own_evidence < MIN_MERGE_FILMS:
-                        second = await self.second_evidence(actor_id, holder.id, ctx)
+                        second = check.second
                         reason = f"{reason}; 第二条独立证据: {second.summary()}" if second.ok else ""
-                    elif note := await self.apart_override_note(actor_id, holder.id, ctx):
+                    elif note := check.note:
                         reason = f"{reason}; {note}"
                     if skip:
                         outcome.shared_alias_skipped += 1
@@ -196,8 +200,8 @@ class StageNameUpdater:
                 if self._declined([final, other.name], declined):
                     continue
                 evidence = await self._evidence(other.id, page_ids, listed)
-                ctx = await self.pair_context(actor_id, other.id)
-                conflict = await self.hard_contradictions(actor_id, other.id, ctx)
+                check = await self.pair_check(actor_id, other.id)
+                conflict = check.hard
                 if conflict:  # 有冲突 (性别不同 / 名单分开列): 不自动合并, 提待审交人工 (连接可靠时才提)
                     if await self._link_is_sound(other, meta, evidence, final):
                         await self._add_pending(outcome, [final, other.name], conflict)
@@ -207,13 +211,13 @@ class StageNameUpdater:
                 reason = (
                     "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同" if evidence >= MIN_MERGE_FILMS else ""
                 )
-                if reason and (note := await self.apart_override_note(actor_id, other.id, ctx)):
+                if reason and (note := check.note):
                     reason = f"{reason}; {note}"
                 sound = bool(reason) or await self._link_is_sound(
                     other, meta, evidence
                 )  # (fork) 多人共用的短别名单独不算身份连接
                 if sound and not reason:
-                    second = await self.second_evidence(actor_id, other.id, ctx)
+                    second = check.second
                     if second.ok:
                         reason = f"sougouwiki 标题里的另一个艺名, 独立作品 {evidence} 部, 另有第二条独立证据: {second.summary()}"
                 if reason:
@@ -285,48 +289,39 @@ class StageNameUpdater:
         films = fold_all(await self._repo.get_actor_film_numbers(actor.id))
         return Side(actor.name, trusted_snapshots(actor.raw, statuses), films, confirmed, str(actor.gender.value))
 
-    async def pair_context(self, first_id: int, second_id: int) -> tuple[list[str], list[str]]:
-        """(出演名单把两人分开列的番号, 库里挂多名演员的番号); 一次取好, 反证与第二条证据共用."""
+    async def pair_context(self, first_id: int, second_id: int) -> PairCast:
+        """出演名单把两人分开列的番号 / 库里挂多名演员的番号 / 多个来源都分开列的番号; 一次取好, 反证与第二条证据共用."""
         return await self._repo.get_pair_cast_context(first_id, second_id)
 
-    async def second_evidence(
-        self, first_id: int, second_id: int, context: tuple[list[str], list[str]] | None = None
-    ) -> SecondEvidence:
-        """两个演员之间的第二条独立证据 (只读库里已存的快照, 不联网); 演员不存在时为空."""
+    async def pair_check(self, first_id: int, second_id: int) -> PairCheck:
+        """一对演员的第二条证据与硬反证 (性别 / 名单分列), 只取一次出演名单、只算一次第二条证据, 调用方按需取用."""
         first, second = await self._repo.get_actor(first_id), await self._repo.get_actor(second_id)
         if first is None or second is None:
-            return SecondEvidence()
+            return PairCheck(SecondEvidence(), [])
+        ctx = await self.pair_context(first_id, second_id)
+        side_a, side_b = await self._side(first), await self._side(second)
         pair = (first.name, second.name)
         weak = [
             n for n in pair if is_weak_name(n) or is_short_kana(n) or await alias_is_shared(self._repo, n, ignore=pair)
         ]
-        apart, multi = context or await self.pair_context(first_id, second_id)
-        return find_second_evidence(
-            await self._side(first), await self._side(second), weak_names=weak, apart=apart, multi_cast=multi
+        evidence = find_second_evidence(
+            side_a, side_b, weak_names=weak, apart=ctx.apart, multi_cast=ctx.multi, apart_hard=ctx.hard
         )
+        hard: list[str] = []
+        if (g := gender_contradiction(side_a, side_b)) is not None:
+            hard.append(g)
+        if ctx.apart and not evidence.note:  # 名单分列是软反证, 被多站别名推翻 (note) 才放行; 多个来源都分列则推翻不了
+            hard.append(f"出演名单把两人分开列 ({len(ctx.apart)} 部, 例 {min(ctx.apart)})")
+        return PairCheck(evidence, hard)
 
-    async def hard_contradictions(
-        self, first_id: int, second_id: int, context: tuple[list[str], list[str]] | None = None
-    ) -> list[str]:
+    async def second_evidence(self, first_id: int, second_id: int) -> SecondEvidence:
+        """两个演员之间的第二条独立证据 (只读库里已存的快照, 不联网); 演员不存在时为空."""
+        return (await self.pair_check(first_id, second_id)).second
+
+    async def hard_contradictions(self, first_id: int, second_id: int) -> list[str]:
         """不论独立作品够不够都不能自动合并的冲突 (交人工): 性别不同; 某个来源的出演名单把两人分开列且没被多站别名推翻
         (名单分列是软反证, 见 ``find_second_evidence``)."""
-        first, second = await self._repo.get_actor(first_id), await self._repo.get_actor(second_id)
-        if first is None or second is None:
-            return []
-        out: list[str] = []
-        if (g := gender_contradiction(await self._side(first), await self._side(second))) is not None:
-            out.append(g)
-        ctx = context or await self.pair_context(first_id, second_id)
-        if ctx[0] and not (await self.second_evidence(first_id, second_id, ctx)).note:
-            out.append(f"出演名单把两人分开列 ({len(ctx[0])} 部, 例 {min(ctx[0])})")
-        return out
-
-    async def apart_override_note(
-        self, first_id: int, second_id: int, context: tuple[list[str], list[str]] | None = None
-    ) -> str:
-        """名单分列被多站别名推翻时的说明 (没有分列或没被推翻为空), 写进合并理由."""
-        ctx = context or await self.pair_context(first_id, second_id)
-        return (await self.second_evidence(first_id, second_id, ctx)).note if ctx[0] else ""
+        return (await self.pair_check(first_id, second_id)).hard
 
     @staticmethod
     def _draft(names: list[str], reason: str, canonical: str) -> FacetGroupDraft:
