@@ -15,11 +15,11 @@ from ...db import TaskStatus
 from ...db.models import TaskType
 from ...db.repos import LinkRow, TrackingRow
 from ...enums import ForumSource
-from ...forum.auto import next_run_after
+from ...forum.auto import next_run_at
 from ...forum.codes import number_key
 from ...forum.hub import TARGET_KEY
 from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
-from ...forum.plan import ORIGIN_MANUAL, initial_schedule, select_links
+from ...forum.plan import ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule, select_links
 from ...handlers import ForumSearchPayload, ForumSearchResult
 from ...net.cookie_import import site_hosts
 from ...net.login_window import LoginCookie, LoginWindowStatus
@@ -29,6 +29,7 @@ from ..models.forum import (
     ForumLastRun,
     ForumLinkGroup,
     ForumLinkItem,
+    ForumLinkPost,
     ForumLinksResponse,
     ForumLoginInfo,
     ForumRunResponse,
@@ -154,7 +155,6 @@ async def _status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Foru
     state = hub.state.get()
     return ForumStatus(
         enabled=cfg.enabled,
-        base_url=cfg.base_url,
         running=bool(active),
         browser_busy=hub.lock.held,
         login=ForumLoginInfo(
@@ -165,7 +165,7 @@ async def _status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Foru
         boards=boards_result.boards if boards_result is not None else [],
         boards_read_at=boards_at,
         reset_at=boards_result.reset_at if boards_result is not None else None,
-        next_auto_run=next_run_after(datetime.now(UTC)) if cfg.enabled else None,
+        next_auto_run=next_run_at(cfg.cron, datetime.now(UTC)) if cfg.enabled else None,
         tracking=ForumTrackingCounts(**counts),
         last_run=last_run,
     )
@@ -245,7 +245,13 @@ async def add_forum_tracking(
 @router.delete("/tracking/{number}")
 async def delete_forum_tracking(number: str, repo: RepoDep) -> dict[str, int]:
     """不再追踪这个番号 (已抽出的链接保留)."""
-    removed = await repo.forum_tracking_delete([number])
+    row = await repo.forum_tracking_get(number_key(number))
+    if row is not None and row.origin == ORIGIN_WANTED:
+        # 想要来源的项每次任务都会从想要清单同步回来, 删了没用: 要在 JavLibrary 上取消想要
+        raise HTTPException(
+            status_code=409, detail="这个番号来自 JavLibrary 的「想要」清单, 请在 JavLibrary 上取消想要"
+        )
+    removed = await repo.forum_tracking_delete([number_key(number)])
     if not removed:
         raise HTTPException(status_code=404, detail="没有这个追踪项")
     return {"removed": removed}
@@ -274,7 +280,20 @@ async def list_forum_links(
     for row in rows:
         by_number.setdefault(row.number, []).append(row)
     groups: list[ForumLinkGroup] = []
-    for key, items in by_number.items():
+    for key, rows_of_number in by_number.items():
+        # 同番号不同帖子里的同一条链接 (来源与内容都相同) 只留一条, 别的帖子记在 also_in 里
+        merged: dict[tuple[str, str], LinkRow] = {}
+        also: dict[tuple[str, str], list[ForumLinkPost]] = {}
+        for link in rows_of_number:
+            dup_key = (link.source, link.value)
+            if dup_key not in merged:
+                merged[dup_key] = link
+            else:
+                post = resources.get(link.resource_id)
+                also.setdefault(dup_key, []).append(
+                    ForumLinkPost(resource_id=link.resource_id, title=post.title if post else None)
+                )
+        items = list(merged.values())
         chosen = select_links(items, lambda link: link.source, priority, first_only=first_only)
         groups.append(
             ForumLinkGroup(
@@ -290,6 +309,7 @@ async def list_forum_links(
                         title=resources[link.resource_id].title if link.resource_id in resources else None,
                         board_name=resources[link.resource_id].board_name if link.resource_id in resources else None,
                         created_at=link.created_at,
+                        also_in=also.get((link.source, link.value), []),
                     )
                     for link in chosen
                 ],
@@ -313,4 +333,4 @@ async def forum_link_image(link_id: int, repo: RepoDep, config: ConfigDep) -> Fi
     media_type = _IMAGE_SUFFIXES.get(path.suffix.casefold())
     if media_type is None or not path.is_relative_to(root) or not path.is_file():
         raise HTTPException(status_code=404, detail="没有这张图片")
-    return FileResponse(Path(path), media_type=media_type)
+    return FileResponse(Path(path), media_type=media_type, headers={"X-Content-Type-Options": "nosniff"})

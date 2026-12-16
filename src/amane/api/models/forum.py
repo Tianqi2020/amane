@@ -33,7 +33,6 @@ class ForumTrackingCounts(BaseModel):
 
 class ForumStatus(BaseModel):
     enabled: bool = Field(description="总开关")
-    base_url: str
     running: bool = Field(description="有论坛任务在排队或运行")
     browser_busy: bool = Field(description="浏览器配置目录正被占用 (登录窗口开着或任务在跑)")
     login: ForumLoginInfo
@@ -77,6 +76,11 @@ class ForumTrackingAddResponse(BaseModel):
     task_id: int | None = Field(default=None, description="排了搜索任务时的任务 id; 没排 (总开关关着或已有任务) 为空")
 
 
+class ForumLinkPost(BaseModel):
+    resource_id: str
+    title: str | None = None
+
+
 class ForumLinkItem(BaseModel):
     id: int
     source: ForumSource
@@ -87,6 +91,9 @@ class ForumLinkItem(BaseModel):
     title: str | None = None
     board_name: str | None = None
     created_at: datetime | None = None
+    also_in: list[ForumLinkPost] = Field(
+        default_factory=list, description="同一个链接 (来源与内容都相同) 也出现在这些别的帖子里"
+    )
 
 
 class ForumLinkGroup(BaseModel):

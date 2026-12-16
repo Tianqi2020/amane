@@ -18,7 +18,7 @@ from amane.forum.errors import ForumStopped, ItemFailed, StopReason
 from amane.forum.executor import MAX_CONSECUTIVE_FAILURES, ForumExecutor
 from amane.forum.gateway import Downloaded
 from amane.forum.parse import Attachment, BoardQuota, ResourcePage, SearchHit, Wallet
-from amane.forum.plan import ORIGIN_MANUAL, ORIGIN_WANTED
+from amane.forum.plan import BEIJING, ORIGIN_MANUAL, ORIGIN_WANTED
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -163,7 +163,7 @@ async def test_no_candidates_retries_in_a_week(repo: Repository, tmp_path: Path)
     assert report.candidates == 0 and gateway.downloads == []
     row = await repo.forum_tracking_get("SSIS-961")
     assert row is not None and not row.found and row.last_result == "no_candidates"
-    assert row.next_search_at == NOW + timedelta(days=7)
+    assert row.next_search_at == datetime(2026, 12, 23, 0, 0, tzinfo=BEIJING)
 
 
 async def test_post_without_links_does_not_count_as_found(repo: Repository, tmp_path: Path) -> None:
@@ -174,7 +174,7 @@ async def test_post_without_links_does_not_count_as_found(repo: Repository, tmp_
     assert report.downloaded == 1 and report.links == 0 and report.found_numbers == []
     row = await repo.forum_tracking_get("SSIS-961")
     assert row is not None and not row.found and row.last_result == "no_links"
-    assert row.next_search_at == NOW + timedelta(days=7)
+    assert row.next_search_at == datetime(2026, 12, 23, 0, 0, tzinfo=BEIJING)
 
 
 async def test_board_quota_exhausted_skips_and_retries_after_beijing_midnight(repo: Repository, tmp_path: Path) -> None:
@@ -323,3 +323,97 @@ async def test_nothing_due_does_not_touch_the_site(repo: Repository, tmp_path: P
     executor, _ = make(repo, gateway, tmp_path)
     report = await executor.run()
     assert report.numbers_total == 0 and gateway.searches == []
+
+
+def _zip_with_entry_bytes(corrupt: bytes) -> bytes:
+    """一个只有 links.txt 的 zip, 把压缩数据开头换成 ``corrupt`` (条目头与中央目录保持有效)."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("links.txt", MAGNET * 20)
+    data = bytearray(buffer.getvalue())
+    offset = 30 + len("links.txt")
+    data[offset : offset + len(corrupt)] = corrupt
+    return bytes(data)
+
+
+async def test_corrupt_archive_never_crashes_and_post_is_remembered(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001", payload=_zip_with_entry_bytes(b"\xff\xff\xff\xff")))]})
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.stopped is None and report.downloaded == 1 and report.links == 0
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.downloaded_at is not None  # 不会每天重复下载并扣次数
+    assert gateway.downloads == ["r1"]
+
+
+async def test_unexpected_error_fails_only_that_number(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))], "AAA-002": [("r2", Post("AAA-002"))]})
+    await add_manual(repo, "AAA-001", "AAA-002")
+    original = repo.forum_number_has_links
+
+    async def boom(number: str) -> bool:
+        if number == "AAA-001":
+            raise RuntimeError("db exploded")
+        return await original(number)
+
+    monkeypatch.setattr(repo, "forum_number_has_links", boom)
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.stopped is None and report.failures == {"unexpected_error": 1}
+    assert report.found_numbers == ["AAA-002"]  # 下一个番号照常处理
+    row = await repo.forum_tracking_get("AAA-001")
+    assert row is not None and row.last_result == "failed" and row.next_search_at is not None
+
+
+async def test_login_stop_is_not_swallowed_by_the_per_number_guard(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway(stop_on_search=StopReason.LOGIN_REQUIRED)
+    await add_manual(repo, "AAA-001", "AAA-002")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.stopped is StopReason.LOGIN_REQUIRED and gateway.searches == ["AAA-001"]
+
+
+async def test_zero_daily_limit_does_not_search_at_all(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))]})
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, daily_limit_per_board=0))
+    report = await executor.run()
+    assert report.skipped and gateway.searches == [] and report.numbers_total == 0
+    row = await repo.forum_tracking_get("AAA-001")
+    assert row is not None and row.last_searched_at is None and row.next_search_at == NOW
+
+
+async def test_empty_wanted_list_does_not_delete_wanted_tracking(repo: Repository, tmp_path: Path) -> None:
+    await repo.forum_tracking_save(
+        [TrackingRow("OLD-001", ORIGIN_WANTED, None, NOW, NOW + timedelta(days=3), stop_after=NOW + timedelta(days=80))]
+    )
+    executor, _ = make(repo, FakeGateway(), tmp_path)
+    await executor.run()  # 想要表是空的 (从没同步过, 或同步异常)
+    assert await repo.forum_tracking_get("OLD-001") is not None
+
+
+async def test_boards_in_one_pool_share_the_used_count(repo: Repository, tmp_path: Path) -> None:
+    wallet = Wallet(
+        {
+            "b-a": BoardQuota("板塊甲", 55, 54, "pool1"),
+            "b-b": BoardQuota("板塊乙", 55, 54, "pool1"),
+        },
+        NOW + timedelta(hours=6),
+        54,
+    )
+    gateway = FakeGateway(
+        {
+            "AAA-001": [("r1", Post("AAA-001", board="b-a"))],
+            "AAA-002": [("r2", Post("AAA-002", board="b-b"))],
+        },
+        wallet=wallet,
+    )
+    await add_manual(repo, "AAA-001", "AAA-002")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    # 池里只剩 1 次: 第一个下载后, 另一个板块也已没有次数 (按池记, 不是各板块各记各的)
+    assert gateway.downloads == ["r1"] and report.skipped_quota == 1
+    assert {b.board_id: b.used for b in report.boards} == {"b-a": 55, "b-b": 55}

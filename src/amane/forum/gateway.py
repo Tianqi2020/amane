@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
     from .parse import ResourcePage, SearchHit, Wallet
 
-MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024
 """附件大小上限: 论坛的链接附件只有几 KB; 声明的大小或实际下载的大小超过它就不要 (下载物是不可信数据)."""
 
 

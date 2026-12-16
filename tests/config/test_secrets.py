@@ -53,6 +53,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "facet_names.exclude.studio[]",
         "feature_tags.favorite",
         "javlibrary_sync.cron",  # 定时表达式, 不是凭据
+        "forum.cron",  # 定时表达式, 不是凭据
         "library_defaults.extrafanart_name_template",
         "library_defaults.extrafanart_template",
         "library_defaults.fanart_template",

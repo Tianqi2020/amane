@@ -28,6 +28,7 @@ from .parse import (
     is_challenge_title,
     member_header_challenged,
     member_header_logged_in,
+    member_header_logged_out,
     parse_resource_page,
     parse_search_results,
     parse_wallet,
@@ -99,9 +100,13 @@ class ForumBrowser:
             self._hub.profile_dir.mkdir(parents=True, exist_ok=True)
             context = await stack.enter_async_context(self._hub.launcher(self._hub.profile_dir, self._options))
             self._page = context.pages[0] if context.pages else await context.new_page()
-        except Exception as exc:
+        except BaseException as exc:
+            # 启动途中被取消 (CancelledError) 也要关浏览器、放锁, 否则配置目录一直占着; 只有普通异常才转成「起不来」
             await _close_quietly(stack)
+            self._page = None
             self._hub.lock.release()
+            if not isinstance(exc, Exception):
+                raise
             logger.warning("forum browser not started", error_class=type(exc).__name__)
             raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
         self._stack = stack
@@ -150,26 +155,44 @@ class ForumBrowser:
                 await self._sleep(CHALLENGE_POLL_S)
         raise ForumStopped(StopReason.CHALLENGE_REQUIRED)
 
-    async def _member_logged_in(self, page: Any) -> bool:
-        """会员接口是否说已登录; 被人机验证拦下按验证处理 (停任务), 不当成没登录."""
+    async def _content(self, page: Any) -> str:
+        """页面 HTML; 页面正在跳转等读不到时是这一项失败, 浏览器没了才停整个任务."""
+        try:
+            return await page.content()
+        except Exception as exc:
+            if type(exc).__name__ == _TARGET_CLOSED:
+                raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
+            raise ItemFailed("page_content_failed") from exc
+
+    async def _member_logged_out(self, page: Any) -> bool:
+        """会员接口是否明确说没登录. 被人机验证拦下按验证处理 (停任务); 读不到 / 5xx 不算没登录, 抛 ``ItemFailed``."""
         try:
             response = await page.evaluate(MEMBER_HEADER_JS)
-        except Exception:
-            return False
+        except Exception as exc:
+            if type(exc).__name__ == _TARGET_CLOSED:
+                raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
+            raise ItemFailed("member_check_failed") from exc
         if member_header_challenged(response):
             raise ForumStopped(StopReason.CHALLENGE_REQUIRED)
-        return member_header_logged_in(response)
+        if member_header_logged_in(response):
+            return False
+        if member_header_logged_out(response):
+            return True
+        raise ItemFailed("member_check_failed")
 
     async def _require_login(self, page: Any, html: str) -> None:
-        """页面上没有想要的内容时区分: 登录失效 (停任务) 还是别的 (交给调用方当作这一项失败)."""
-        if has_login_required_marker(html) or not await self._member_logged_in(page):
+        """页面上没有想要的内容时区分: 登录失效 (停任务) 还是别的 (这一项失败).
+
+        只有明确证据才判登录失效: 页面带「請先登入」, 或会员接口明确说没登录.
+        """
+        if has_login_required_marker(html) or await self._member_logged_out(page):
             raise ForumStopped(StopReason.LOGIN_REQUIRED)
 
     # --- ForumGateway ---
 
     async def fetch_wallet(self) -> Wallet:
         page = await self._open("/passes")
-        html = await page.content()
+        html = await self._content(page)
         wallet = parse_wallet(html)
         if wallet is None:
             await self._require_login(page, html)
@@ -183,9 +206,9 @@ class ForumBrowser:
         except Exception as exc:
             if type(exc).__name__ == _TARGET_CLOSED:
                 raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
-            await self._require_login(page, await page.content())
+            await self._require_login(page, await self._content(page))
             raise ItemFailed("search_timeout") from exc
-        html = await page.content()
+        html = await self._content(page)
         hits = parse_search_results(html)
         if not hits:
             await self._require_login(page, html)  # 没登录时搜索区只显示「請先登入」, 看起来像「没有结果」
@@ -198,9 +221,9 @@ class ForumBrowser:
         except Exception as exc:
             if type(exc).__name__ == _TARGET_CLOSED:
                 raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
-            await self._require_login(page, await page.content())
+            await self._require_login(page, await self._content(page))
             raise ItemFailed("no_attachment") from exc
-        parsed = parse_resource_page(await page.content())
+        parsed = parse_resource_page(await self._content(page))
         if not parsed.attachments:
             raise ItemFailed("no_attachment")
         if not allow(parsed):
