@@ -141,6 +141,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.rescue_auto_retry": (
         "tests/handlers/test_rescue_failures.py::test_record_report_queues_retries_on_recovery_and_respects_the_switch",
     ),
+    "scraping.rescue_resolve_filled": (
+        "tests/handlers/test_rescue_filled.py::test_costar_only_rows_are_skipped_and_the_switch_turns_it_off",
+    ),
     "scraping.rescue_fault_threshold": (
         "tests/handlers/test_rescue_failures.py::test_site_fault_and_recovery_are_counted_per_request",
     ),
@@ -459,7 +462,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "worker.interactive_priority": (
         "tests/scheduler/test_interactive_priority.py::test_interactive_priority",
-        "tests/scheduler/test_interactive_priority.py::test_align_queued_priorities_up_and_back",
+        "tests/scheduler/test_interactive_priority.py::test_align_queued_priorities_resets_legacy_when_disabled",
     ),
     "reviews.rejudge_frozen_scope": (
         "tests/api/test_review_rejudge_frozen.py::test_row_added_after_preview_does_not_void_frozen_run",

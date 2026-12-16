@@ -194,6 +194,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `reviews.rejudge_frozen_scope` | 开 | 重审预估时冻结判过的行 (`review_rejudge_previews`, 保留 24 小时), 执行按行核对, 变动的行只跳过 (`reviews/rejudge/frozen.py`) |
 | `scraping.costar_gap_narrow` | 开 | 共演缺口只问完整名单站, 两站一致即停 |
 | `scraping.rescue_auto_retry` | 开 | 站点恢复后自动补抓兜底失败行 |
+| `scraping.rescue_resolve_filled` | 开 | 兜底失败行想补的字段都已有值时自动结案 (`resolved_by=filled_elsewhere`, 不含 `costar_only` 行); 启动与每次刮削写库后跑; 撤销 `POST /api/maintenance/rescue-filled/revert` |
 | `scraping.rescue_fault_threshold` | 3 | 连续失败几次判站点故障 |
 | `scraping.rescue_retry_max` | 2 | 每行自动补抓上限 |
 | `scraping.rescue_retry_batch` | 200 | 每次恢复最多补抓部数 |

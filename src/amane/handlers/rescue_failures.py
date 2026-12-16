@@ -123,7 +123,7 @@ async def record_rescue_report(
         result = await repo.record_rescue_outcomes(
             meta.id, task_id, outcomes, fault_threshold=hot.scraping.rescue_fault_threshold
         )
-        await resolve_filled_elsewhere(repo, [meta.id])  # (fork) 想补的字段已被别的站补齐的失败行标成已解决
+        await resolve_filled_elsewhere(repo, hot, [meta.id])  # (fork) 想补的字段已被别的站补齐的失败行标成已解决
         for site in result.faulty_sites:
             current().warning("rescue site judged faulty", site=site, threshold=hot.scraping.rescue_fault_threshold)
         for site in result.recovered_sites:
@@ -175,10 +175,15 @@ async def schedule_recovered_retries(repo: Repository, hot: HotSettings, site: s
 FILLED_ELSEWHERE = "filled_elsewhere"
 
 
-async def resolve_filled_elsewhere(repo: Repository, metadata_ids: Collection[int] | None = None) -> int:
-    """把「想补的字段都已有值」的未解决失败行标成已解决; 返回行数. 出错只记日志."""
+async def resolve_filled_elsewhere(
+    repo: Repository, hot: HotSettings, metadata_ids: Collection[int] | None = None
+) -> int:
+    """把「想补的字段都已有值」的未解决失败行标成已解决; 返回行数. 设置 ``scraping.rescue_resolve_filled`` 关闭时不做;
+    只共演缺口触发的行 (``costar_only``, 缺的是共演名单不是字段) 不动. 出错只记日志."""
+    if not hot.scraping.rescue_resolve_filled:
+        return 0
     try:
-        rows = await repo.unresolved_rescue_failures(metadata_ids=metadata_ids)
+        rows = [row for row in await repo.unresolved_rescue_failures(metadata_ids=metadata_ids) if not row.costar_only]
         done: list[int] = []
         by_meta: dict[int, list[int]] = {}
         for row in rows:

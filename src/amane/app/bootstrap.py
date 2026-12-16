@@ -438,7 +438,9 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 resume_pending = True
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
     await align_queued_priorities(repo, hot)  # (fork) 交互任务提档: 排队中的存量按设置校正
-    await resolve_filled_elsewhere(repo)  # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决
+    await resolve_filled_elsewhere(
+        repo, hot
+    )  # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)
     await cancel_unneeded_followups(repo, hot)  # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
     worker.start()
     await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发

@@ -1008,6 +1008,14 @@ class ScrapingConfig(SettingsModel):
             "每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓"
         ),
     )
+    rescue_resolve_filled: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "兜底失败行自动结案: 想补的字段现在都已有值 (别的站补齐了) 的未解决行, 启动时与每次刮削写库后标成已解决 "
+            "(resolved_by=filled_elsewhere; 只算共演以外的缺口). 关闭后不再自动结案; 已结案的用 "
+            "POST /api/maintenance/rescue-filled/revert 恢复成未解决"
+        ),
+    )
     rescue_fault_threshold: int = Field(  # (fork)
         default=3,
         ge=1,
