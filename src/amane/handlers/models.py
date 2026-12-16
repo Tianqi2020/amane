@@ -712,6 +712,51 @@ class SourcesBackfillPayload(BaseModel):
     )
 
 
+class SourcesPagesCheckPayload(BaseModel):
+    """页面原文对账 (只读, 只写任务结果): ``page_fetches`` 里记着的页面哈希在原文库里有没有正文, 当前快照有没有页面. 只经 `POST /sources/pages-check` 提交."""
+
+
+class PagesCheckItemResult(BaseModel):
+    category: str
+    site_key: str
+    subject_kind: str
+    subject_key: str
+    snapshot_id: int | None = None
+    metadata_id: int | None = None
+    page_sha256: str | None = None
+    url: str | None = None
+
+
+class SourcesPagesCheckResult(BaseModel):
+    type: Literal[TaskType.SOURCES_PAGES_CHECK] = TaskType.SOURCES_PAGES_CHECK
+    totals: dict[str, int] = Field(default_factory=dict, description="五类各多少")
+    by_site: dict[str, dict[str, int]] = Field(default_factory=dict, description="类别 -> 站点键 -> 数量")
+    items: list[PagesCheckItemResult] = Field(
+        default_factory=list, description="明细 (每类最多 500 条, 完整列表走接口分页)"
+    )
+    pages_without_store: bool = Field(default=False, description="没接原文库, 无法核对")
+
+
+class LineageBackfillPayload(BaseModel):
+    """第二层补记: 补正按组字段来源行的快照哈希, 并给存量译文补记翻译记录. 只读主库与 ``translations.db``, 只写 ``lineage.db``; 可重跑 (幂等).
+    只经 `POST /api/lineage/backfill` 提交."""
+
+
+class LineageBackfillResult(BaseModel):
+    type: Literal[TaskType.LINEAGE_BACKFILL] = TaskType.LINEAGE_BACKFILL
+    group_sha_filled: int = 0
+    """补回快照哈希的来源行数 (``r18dev:jp`` 这类按组字段); 重复跑为 0."""
+    metadata_scanned: int = 0
+    translations_matched: int = 0
+    """补记了译文记录的字段数 (标签按一个字段算)."""
+    translations_ambiguous: int = 0
+    """其中同一个输出对应多条缓存行的字段数 (取最近的一条, 备注写「多条候选」)."""
+    unmatched_fields: int = 0
+    """库里有值但缓存里找不到同样输出的字段数 (原文本来就是中文、手改、缓存已清等)."""
+    already_recorded: int = 0
+    """已经有当前译文记录而跳过的字段数."""
+
+
 class SourcesBackfillResult(BaseModel):
     type: Literal[TaskType.SOURCES_BACKFILL] = TaskType.SOURCES_BACKFILL
     metadata_scanned: int = 0

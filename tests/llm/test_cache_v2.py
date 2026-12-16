@@ -95,7 +95,7 @@ async def test_legacy_rows_are_labelled_only_when_the_model_is_unique(
     cache = TranslationCache(path)
     assert await cache.label_legacy_models(models) == labelled_rows
     rows = await cache.rows(MetadataField.PLOT)
-    assert {r[3] for r in rows} == {labelled_model}
+    assert {r.model for r in rows} == {labelled_model}
     assert await cache.label_legacy_models({"later-model"}) == 0  # 只跑一次: 之后来历变了也不再标
     await cache.close()
     conn = sqlite3.connect(path)
@@ -162,5 +162,5 @@ async def test_changing_the_model_re_translates_and_keeps_both(tmp_path: Path) -
     with translation_log() as events:
         assert await new.translate("Hello world", T, F) == "新模型译文"
     assert [e.cache_hit for e in events] == [False]
-    assert {r[0] for r in await cache.rows(F)} == {"旧模型译文", "新模型译文"}
+    assert {r.translation for r in await cache.rows(F)} == {"旧模型译文", "新模型译文"}
     await cache.close()

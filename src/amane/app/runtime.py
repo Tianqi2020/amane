@@ -42,6 +42,7 @@ from ..handlers import (
     LegacyCleanupHandler,
     LegacyCleanupStore,
     LibraryTaskLocks,
+    LineageBackfillHandler,
     NfoFieldSyncHandler,
     NfoTagRepairHandler,
     OrganizeHandler,
@@ -59,6 +60,7 @@ from ..handlers import (
     SemanticIndexHandler,
     SeriesRefreshHandler,
     SourcesBackfillHandler,
+    SourcesPagesCheckHandler,
     TagTranslateLeftoverHandler,
     TagTranslationRepairHandler,
     TestModeUndoHandler,
@@ -1092,6 +1094,8 @@ def build_handlers(
         TaskType.SOURCES_BACKFILL: SourcesBackfillHandler(
             repo, data_dir=state_dir, nfo_tag_rules=[hot.nfo.tags, NfoConfig().tags], factory=factory
         ),
+        TaskType.SOURCES_PAGES_CHECK: SourcesPagesCheckHandler(),  # (fork)
+        TaskType.LINEAGE_BACKFILL: LineageBackfillHandler(repo, translation_cache),  # (fork)
         TaskType.OUTPUTS_CHECK: OutputsCheckHandler(repo),
         TaskType.CLEANUP: CleanupHandler(
             repo=repo, resource_store=resource_store, video_info=hot.video_info, hot_source=hot_source

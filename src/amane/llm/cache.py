@@ -68,6 +68,18 @@ class CachedTranslation:
     model_basis: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class CacheRow:
+    translation: str
+    text_hash: str
+    prompt_hash: str
+    model: str
+    model_basis: str | None
+    translated_at: str | None
+    target: str
+    retry_strategy: str | None
+
+
 class TranslationCache:
     def __init__(self, db_path: Path | str) -> None:
         self._db_path = str(db_path)
@@ -212,13 +224,15 @@ class TranslationCache:
         await conn.commit()
         return labelled
 
-    async def rows(self, field: MetadataField) -> list[tuple[str, str, str, str, str | None]]:
-        """某字段的全部行 (译文, 文本哈希, 提示词哈希, 模型, 译文时间): 第二层补记用."""
+    async def rows(self, field: MetadataField) -> list[CacheRow]:
+        """某字段的全部行 (第二层补记用)."""
         conn = await self._ensure()
         async with conn.execute(
-            "SELECT translation, text_hash, prompt_hash, model, translated_at FROM translations WHERE field=?", (field,)
+            "SELECT translation, text_hash, prompt_hash, model, model_basis, translated_at, target, retry_strategy"
+            " FROM translations WHERE field=?",
+            (field,),
         ) as cur:
-            return [(r[0], r[1], r[2], r[3], r[4]) async for r in cur]
+            return [CacheRow(*row) async for row in cur]
 
     async def has_output(self, text: str, field: MetadataField) -> bool:
         """某条译文输出恰为 ``text`` (任一目标语言): 用来认出库里的值是不是翻译留下的."""
