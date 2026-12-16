@@ -433,3 +433,6 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 ## 自动查重推迟的持久标记 (fork)
 
 `PostBatchDedup` 推迟触发时在分组参数写 `post_dedup_pending` (库里持久); 启动时 `bootstrap` 在 `worker.start()` 后调用 `resume()` 补触发 (`pending_post_dedup_groups()`), 重启不丢.
+
+
+**演员站点失败定期重排 (`handlers/actor_retry.py::ActorRetryScheduler`, fork)**: 演员某个站最近一次请求失败 (快照带失败类 `_stale`, 如 age_verification / cloudflare_challenge / timeout / rate_limited), `aggregate/stale.py::RETRY_COOLDOWN` 里该原因的冷却 (如 24 小时) 一过 (`retry_decision == "retry"`), 缓存模式虽然会在下次演员刮削时重试, 但没有任务触发它; 这个调度器补上: 每 10 分钟一轮, 任务队列暂停或排队的 `ACTOR_SCRAPE` 多于 20 个时不排, 每轮最多 20 个, 优先级 -2, 排 `ACTOR_SCRAPE` + `only_sites=[该站]` (其余站只用库里快照); 每位演员每站最多 3 次, 次数落 `actor_site_retries`; 查无此人 / 没有可用资料 (`not_found` / `no_usable_metadata`) 不排 (走每月更新); 受 `actor_scraping.auto_scrape` 开关管. 写法与影片兜底的 `rescue_backoff.py` 一致 (同样的轮询、忙闲与批量上限), 两者互不依赖, 合并时可抽成同一个调度基类.
