@@ -121,6 +121,8 @@ export const ActorDupGroupItemSchema = {
             enum: [
                 'merge',
                 'pending',
+                'decline',
+                'withdraw',
                 'none'
             ],
             title: 'Action'
@@ -246,6 +248,16 @@ export const ActorDupMergeResultSchema = {
         declined: {
             type: 'integer',
             title: 'Declined',
+            default: 0
+        },
+        auto_declined: {
+            type: 'integer',
+            title: 'Auto Declined',
+            default: 0
+        },
+        withdrawn: {
+            type: 'integer',
+            title: 'Withdrawn',
             default: 0
         },
         stale: {

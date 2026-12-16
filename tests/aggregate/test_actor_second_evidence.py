@@ -151,3 +151,13 @@ def test_gender_and_site_id_stay_hard_even_when_apart_is_overridden() -> None:
         _side("甲", {"minnano": page, "javdb": page}), _side("乙", {"minnano": other}), apart=["AAA-001"]
     )
     assert not ev.ok and any("站点 id 不同" in c for c in ev.contradictions)
+
+
+def test_cast_list_apart_by_two_sources_is_hard_even_with_two_alias_groups() -> None:
+    """软反证的护栏: 只有一个来源把两人分开列才允许被推翻; >=2 个来源都分开列 (apart_hard) 别名互列也推翻不了."""
+    page = _meta("甲", ["乙"])
+    sides = (_side("甲", {"minnano": page, "javdb": page}), _side("乙", {}))
+    soft = find_second_evidence(*sides, apart=["AAA-001"])
+    assert soft.ok and soft.note
+    hard = find_second_evidence(*sides, apart=["AAA-001"], apart_hard=["AAA-001"])
+    assert not hard.ok and not hard.note and "别名互列也推翻不了" in hard.contradictions[0]
