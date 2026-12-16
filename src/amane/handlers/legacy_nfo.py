@@ -521,6 +521,24 @@ def identity_context(comparisons: Sequence[FieldComparison], shown: Sequence[dic
     ]
 
 
+RULE_SAME_FILM_NOTE = "identity_rule_same_film"
+"""写进 ``field_notes["title"]`` (第二层 ``steps``) 的前缀, 后接规则依据: 大模型答不了、按规则认定同一部而没留待审时, 依据留在这里."""
+
+
+def rule_identity_note(
+    assessment: DifferenceAssessment,
+    comparisons: Sequence[FieldComparison],
+    identity: IdentityRuling | None,
+    *,
+    file_duration: float | None,
+) -> str | None:
+    """``judge_identity`` 因大模型答不了、规则判同一部而返回 ``None`` 时, 返回要留痕的说明 (否则 ``None``); 条件与 ``judge_identity`` 一致."""
+    if not assessment.large or not (identity is None or identity.failed):
+        return None
+    basis = rule_same_film(comparisons, file_duration)
+    return f"{RULE_SAME_FILM_NOTE}:{basis}" if basis is not None else None
+
+
 def judge_identity(
     assessment: DifferenceAssessment,
     comparisons: Sequence[FieldComparison],
