@@ -123,6 +123,7 @@ from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, Translati
 from ..llm.rulings import attach_scope_metadata, ruling_scope
 from ..llm.term_guard import compiled_term, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
+from ..llm.translation_log import TranslationEvent, translation_log
 from ..media import RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
 from ..media.placeholders import size_policy_from_config
@@ -947,7 +948,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         translation_failed: list[str] = []
         translation_failures: list[TranslationFailure] = []
         plot_kept_terms: list[str] = []
-        with collect_failures() as recorder:
+        with collect_failures() as recorder, translation_log() as translation_events:
             if translator is not None and scope.translates:  # (fork)
                 translation_failed = await self._translate_metadata(
                     result.metadata,
@@ -1172,7 +1173,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         assert meta.id is not None
         await attach_scope_metadata(meta.id)
-        await self._record_lineage(meta, result, bound, payload)
+        await self._record_lineage(meta, result, bound, payload, translation_events)
         self._check_layer_hashes(source_hashes, meta, payload.number)
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw).
         await self._repo.replace_costar_records(meta.id, result.costars)
@@ -1495,7 +1496,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().warning("sources and lineage snapshot hashes differ", number=number, sites=sorted(mismatched))
 
     async def _record_lineage(
-        self, meta: Metadata, result: AggregateResult, bound: MediaFile | None, payload: ScrapePayload
+        self,
+        meta: Metadata,
+        result: AggregateResult,
+        bound: MediaFile | None,
+        payload: ScrapePayload,
+        translations: Sequence[TranslationEvent] = (),
     ) -> None:
         """第二层: 写这次刮削的判定、逐站结论与每个库值的来源. 写失败只记 error, 不挡刮削, 指针不更新 (自检会列出这部片)."""
         store = lineage_runtime.get_store()
@@ -1519,6 +1525,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 # (fork) 按部分重刮: 范围外字段沿用上一条判定
                 keep_fields=[str(f) for f in PartsScope.of(payload).keep_fields],
                 keep_links=PartsScope.of(payload).keep_links,
+                translations=translations,
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
         except Exception:

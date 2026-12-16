@@ -9,6 +9,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from ..enums import Language, MetadataField
 
@@ -24,18 +25,18 @@ class TranslationCoalescer:
     """
 
     def __init__(self) -> None:
-        self._pending: dict[TranslationKey, asyncio.Future[str | None]] = {}
+        self._pending: dict[TranslationKey, asyncio.Future[Any]] = {}
 
-    async def run(self, key: TranslationKey, produce: Callable[[], Awaitable[str | None]]) -> str | None:
+    async def run[T](self, key: TranslationKey, produce: Callable[[], Awaitable[T | None]]) -> T | None:
         pending = self._pending.get(key)
         if pending is not None:
             return await pending
         return await self._lead(key, produce)
 
-    async def _lead(self, key: TranslationKey, produce: Callable[[], Awaitable[str | None]]) -> str | None:
-        pending: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+    async def _lead[T](self, key: TranslationKey, produce: Callable[[], Awaitable[T | None]]) -> T | None:
+        pending: asyncio.Future[T | None] = asyncio.get_running_loop().create_future()
         self._pending[key] = pending
-        result: str | None = None
+        result: T | None = None
         try:
             result = await produce()
             return result
