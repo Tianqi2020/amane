@@ -643,3 +643,24 @@ async def test_run_backfills_before_anything_else_and_marks_found(repo: Reposito
     assert report.links == 1 and gateway.searches == []  # 没联网
     tracking = await repo.forum_tracking_get("AAA-001")
     assert tracking is not None and tracking.found
+
+
+async def test_unknown_cost_is_retried_next_time_not_marked_downloaded(repo: Repository, tmp_path: Path) -> None:
+    class Unknown(FakeGateway):
+        async def download(
+            self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]
+        ) -> Downloaded:
+            self.downloads.append(resource_id)
+            raise ItemFailed("quota_unknown")
+
+    gateway = Unknown({"AAA-001": [("r1", Post("AAA-001"))]})
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.failures == {"quota_unknown": 1}
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.downloaded_at is None and resource.last_error == "quota_unknown"
+    await add_manual(repo, "AAA-001")
+    again, _ = make(repo, gateway, tmp_path)
+    await again.run()
+    assert gateway.downloads == ["r1", "r1"]  # 没写 downloaded_at: 下次搜索再处理

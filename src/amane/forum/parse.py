@@ -24,10 +24,12 @@ _UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 LOGIN_REQUIRED_MARKERS = ("請先登入", "请先登录", "請先登錄")
 #: Cloudflare 人机验证页的标题.
 CHALLENGE_TITLE_MARKERS = ("just a moment", "安全驗證", "安全验证", "请稍候", "請稍候")
-#: 免费 (按次数) 附件的字样: 附件块里要有其一, 且附件区有「本版今日剩餘」; 付费附件写「N 點下載」+ 原價, 没有这些.
-QUOTA_FREE_MARKERS = ("額度免費", "额度免费", "按次數下載", "按次数下载")
-QUOTA_REMAINING_MARKERS = ("本版今日剩餘", "本版今日剩余")
-_PAID_MARKER = re.compile(r"\d+\s*[點点]\s*下載|\d+\s*[點点]\s*下载")
+#: 要点的下载按钮上写「按次數下載」才是额度免费 (按次数下载, 不扣点数); 付费的写「N 點下載」. 「額度免費」在价目表里 (给所有身份看), 只当旁证.
+QUOTA_BUTTON_MARKERS = ("按次數下載", "按次数下载")
+#: 付费证据: 「N 點下載」「N 點數下載」「N 点数下载」等写法.
+_PAID_PATTERN = re.compile(r"\d+\s*[點点][數数]?\s*下[載载]")
+#: 点击会花钱的字样 (只在按钮与文件信息行里找; 价目表里给别的身份看的「原價」不算).
+PAID_WORDS = ("原價", "原价", "積分", "积分", "購買", "购买", "使用點", "使用点", "扣點", "扣点")
 #: 登出入口的字样 (只在去掉脚本与样式后的页面文字里找).
 LOGOUT_MARKERS = ("登出", "logout", "log out", "sign out")
 
@@ -46,7 +48,9 @@ class Attachment:
     filename: str
     size_text: str | None = None
     quota_free: bool = False
-    """是否「額度免費」附件 (按次数下载, 不扣点数). 页面上判断不了时一律是 ``False`` (当作付费, 不点)."""
+    """要点的那个下载按钮 (``.file-get button``, 恰好 1 个) 写「按次數下載」且附件块没有任何付费证据. 判断不了时一律是 ``False`` (不点)."""
+    paid_evidence: bool = False
+    """有明确的付费证据 (「N 點下載」「原價」「積分」「購買」等); 与 ``quota_free`` 都为 ``False`` 的是判断不了的."""
 
     @property
     def size_bytes(self) -> int | None:
@@ -154,24 +158,36 @@ def parse_resource_page(html: str) -> ResourcePage:
             board_id, board_name = match.group(1), _text(link) or None
     attachments: list[Attachment] = []
     section = page.css("section#thread-attachments")
-    has_remaining = bool(section) and any(marker in _text(section[0]) for marker in QUOTA_REMAINING_MARKERS)
-    for article in page.css("section#thread-attachments article.attachment"):
+    for article in section.css("article.attachment") if section else []:
         slot = article.attrib.get("data-slot-id")
         if not slot:
             continue
         name_node = article.css(".file-name")
         name = (name_node[0].attrib.get("title") or _text(name_node[0])) if name_node else ""
         size_node = article.css(".file-meta span")
-        article_text = _text(article)
-        free = (
-            has_remaining
-            and any(marker in article_text for marker in QUOTA_FREE_MARKERS)
-            and _PAID_MARKER.search(article_text) is None
+        attachments.append(
+            Attachment(slot, name, (_text(size_node[0]) or None) if size_node else None, *classify_attachment(article))
         )
-        attachments.append(Attachment(slot, name, (_text(size_node[0]) or None) if size_node else None, free))
-    quota = page.css(".attach-quota b")
+    quota = section.css(".attach-quota") if section else []
     count = _COUNT.search(_text(quota[0])) if quota else None
     return ResourcePage(board_id, board_name, tuple(attachments), int(count.group(1)) if count else None)
+
+
+def button_verdict(text: str) -> str:
+    """下载按钮上的文字 → ``free`` (「按次數下載」且没有付费字样) / ``paid`` (有付费证据) / ``unknown``."""
+    if _PAID_PATTERN.search(text) or any(word in text for word in PAID_WORDS):
+        return "paid"
+    return "free" if any(marker in text for marker in QUOTA_BUTTON_MARKERS) else "unknown"
+
+
+def classify_attachment(article: Selector) -> tuple[bool, bool]:
+    """一个附件块 → ``(额度免费, 有付费证据)``. 钱: 只看真正要点的按钮, 价目表里的「額度免費」不能当依据."""
+    buttons = [_text(button) for button in article.css(".file-get button")]
+    info = " ".join([*buttons, *(_text(node) for node in article.css(".file-meta"))])
+    paid = _PAID_PATTERN.search(_text(article)) is not None or any(word in info for word in PAID_WORDS)
+    if not paid and len(buttons) == 1 and button_verdict(buttons[0]) == "free":
+        return True, False
+    return False, paid or any(button_verdict(text) == "paid" for text in buttons)
 
 
 def parse_post_body_text(html: str) -> str:
