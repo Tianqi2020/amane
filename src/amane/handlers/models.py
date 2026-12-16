@@ -1650,6 +1650,8 @@ class FacetDedupResult(BaseModel):
     """连续失败过多, 提前结束了艺名核对."""
     name_check_unavailable: bool = False
     """sougouwiki 来源不可用, 没有核对艺名."""
+    near_oversized: int = 0
+    """相近写法连成的组超过上限 (名字太多) 而没有提出的组数."""
 
 
 # --- NFO TAG REPAIR ---
