@@ -62,6 +62,8 @@ class MaterializedImages:
     """物化产生的本地地址 -> 它出自的原始网址 (裁切出的海报指回被裁的封面); 原样保留的网址不在里面."""
     ratio_notes: dict[str, list[str]] = field(default_factory=dict)
     """来源取舍留痕: 字段名 (``thumb_urls`` / ``poster_urls``) -> ``RatioTrace.notes()``; 没做取舍判断、或最终用的不是判过的那张的字段不在里面."""
+    extrafanart_urls: dict[str, list[str]] | None = None  # (fork) 剧照按实际下到的站排序
+    """实际下到剧照的站排到最前的分组 (与海报的 ``_winner_first`` 同理: 显示与写 NFO 取首组); 没下载剧照或没有站下到时为 ``None``, 调用方保持原样."""
     extrafanart_report: ExtrafanartReport | None = None  # (fork) 下架片剧照兜底
     """这次剧照下载的逐张结果 (没下载剧照时为 ``None``); 刮削按 ``all_gone`` 决定要不要请求只补剧照的兜底来源."""
 
@@ -75,6 +77,13 @@ def _winner_first(urls: list[str], winner: str | None, demoted: Collection[str] 
     ``demoted`` (比例不符被换掉的候选) 排在其余候选之后: 后续回退不能让它们抢在合格的候选前面."""
     rest = [u for u in urls if u != winner]
     return ([winner] if winner else []) + [u for u in rest if u not in demoted] + [u for u in rest if u in demoted]
+
+
+def winner_site_first(groups: dict[str, list[str]] | None, winner: str | None) -> dict[str, list[str]] | None:
+    """剧照分组: 实际下到图的站前置, 其余站保序随后. 无需调整 (没有 winner、不在分组里、已是首组) 返回 ``None``."""
+    if not groups or winner is None or winner not in groups or next(iter(groups)) == winner:
+        return None
+    return {winner: groups[winner], **{k: v for k, v in groups.items() if k != winner}}
 
 
 TRAILER_MAX_BYTES = 2 * 1024**3
@@ -430,7 +439,7 @@ async def _materialize_images(
 
     只能经 ``materialize_images`` 调用: 预告片 / 剧照的后台任务由它创建与收回, 直接调用时这两类不会下载.
     候选按序尝试, 命中即停; 未命中的候选保序留在尾部, 供来源恢复后重试.
-    extrafanart 仅下载到 Resource, 站点分组结构不重排.
+    extrafanart 仅下载到 Resource; 站点分组里实际下到图的站由返回值的 ``extrafanart_urls`` 前置 (``winner_site_first``), 其余站保序随后.
     海报裁切只对 ``allows_poster_crop`` 放行的类型执行; 开启 ``verify_cover`` 时封面按
     ``_acquire_cover`` 挑选, 选不出封套扫描图就不裁切, 海报改取剧照首张或来源海报中的竖版图.
     ``fallback_poster_urls`` 是降级站 (同作品、不同商品) 的海报: 只在上面的流程走完海报仍是空的 (没有来源海报, 且裁切没成功、
@@ -636,6 +645,7 @@ async def _materialize_images(
         poster_urls=result_poster_urls,
         thumb_urls=_winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls),
         trailer_urls=_winner_first(trailer_urls, trailer_winner),
+        extrafanart_urls=winner_site_first(extrafanart_urls, extrafanart_report.winner if extrafanart_report else None),
         origins=origins,
         ratio_notes=ratio_notes,
         extrafanart_report=extrafanart_report,  # (fork) 下架片剧照兜底

@@ -52,7 +52,7 @@ _LANG_NAME: dict[Language, str] = {
 
 _FIELD_HINT: dict[MetadataField, str] = {
     MetadataField.TITLE: "这是一部影片的标题, 翻译应简洁自然, 保留专有名词与番号.",
-    MetadataField.PLOT: "这是一部影片的简介, 完整通顺地翻译全部内容.",
+    MetadataField.PLOT: "这是一部影片的简介, 完整通顺地翻译全部内容. 简介里【】括起来的宣传语 (宣传标题、卖点语句) 也要照译, 不要原样保留; 只有作品名、社团名、作者名等专有名词保持原写法.",
     MetadataField.TAGS: "这是影片的类型标签, 是简短的词或短语. 按影片类型的通用叫法翻译, 保持短语形式, 不要解释. 输入可能已是中文, 已是自然的简体中文就原样输出.",
 }
 

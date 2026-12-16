@@ -23947,6 +23947,88 @@ export const RoutineTypeSchema = {
     title: 'RoutineType'
 } as const;
 
+export const RuleChangeItemSchema = {
+    properties: {
+        id: {
+            type: 'string',
+            title: 'Id'
+        },
+        title: {
+            type: 'string',
+            title: 'Title'
+        },
+        effective_at: {
+            type: 'string',
+            title: 'Effective At'
+        },
+        commit: {
+            type: 'string',
+            title: 'Commit'
+        },
+        subject: {
+            type: 'string',
+            enum: [
+                'movie',
+                'actor'
+            ],
+            title: 'Subject'
+        },
+        rerun_task: {
+            type: 'string',
+            title: 'Rerun Task'
+        },
+        note: {
+            type: 'string',
+            title: 'Note'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        pending: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Pending'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'title',
+        'effective_at',
+        'commit',
+        'subject',
+        'rerun_task',
+        'note',
+        'total',
+        'pending'
+    ],
+    title: 'RuleChangeItem'
+} as const;
+
+export const RuleChangesResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/RuleChangeItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'RuleChangesResponse'
+} as const;
+
 export const RuntimePathsSchema = {
     properties: {
         data_dir: {
