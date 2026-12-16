@@ -174,12 +174,17 @@ export const PosterCard = memo(function PosterCard({
           <Text size="sm" fw={600} ff="monospace" lineClamp={1}>
             {item.number}
           </Text>
-          {item.title && (
-            <Text size="xs" c="dimmed" lineClamp={2} title={item.title}>
-              {item.title}
-            </Text>
-          )}
-          {actorsLabel && (
+          {/* (fork) 标题固定占两行、演员行没有也占位: 同一行卡片等高. */}
+          <Text
+            size="xs"
+            c="dimmed"
+            lineClamp={2}
+            title={item.title ?? undefined}
+            style={{ minHeight: "2lh" }}
+          >
+            {item.title}
+          </Text>
+          {actorsLabel ? (
             <Group gap={5} wrap="nowrap" align="center" title={actorsLabel}>
               <Box
                 style={{
@@ -209,6 +214,8 @@ export const PosterCard = memo(function PosterCard({
                 {actorsLabel}
               </Text>
             </Group>
+          ) : (
+            <Box h={18} aria-hidden />
           )}
         </Stack>
       </Card>
