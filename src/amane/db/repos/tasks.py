@@ -401,15 +401,26 @@ async def _active_exclusive_ids(session: AsyncSession, task_type: TaskType, fiel
     """
     path = f"$.{field}"
     extracted = func.json_extract(col(Task.payload), path)
-    stmt = select(extracted, col(Task.id)).where(
+    stmt = select(extracted, col(Task.id), col(Task.status)).where(
         col(Task.type) == task_type,
         col(Task.status).in_(_ACTIVE_STATUSES),
         func.json_type(col(Task.payload), path) == "integer",
     )
     out: dict[int, int] = {}
-    for value, task_id in (await session.exec(stmt)).all():
+    queued: set[int] = set()
+    for value, task_id, status in (await session.exec(stmt)).all():
         assert task_id is not None
-        out[int(value)] = task_id
+        key = int(value)
+        # (fork, 问题 13) 同一键同时有 RUNNING 与 QUEUED 两条时 (运行中又为完整刮削另排了一条) 确定地取 QUEUED 那条来复用:
+        # 它还没开始读载荷, 合并才有效; 取到 RUNNING 那条会让新请求被已读走载荷的任务吞掉.
+        if status == TaskStatus.QUEUED:
+            if key in queued:
+                out[key] = min(out[key], task_id)
+            else:
+                queued.add(key)
+                out[key] = task_id
+        elif key not in queued:
+            out[key] = task_id
     return out
 
 
@@ -460,11 +471,13 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 existing is not None
                 and existing.type == TaskType.ACTOR_SCRAPE
                 and existing.status == TaskStatus.RUNNING
-                and existing.payload.get("only_sites")
-                and not row.payload.get("only_sites")
+                and (
+                    (existing.payload.get("only_sites") and not row.payload.get("only_sites"))
+                    or (existing.payload.get("offline") is True and not row.payload.get("offline"))
+                )
             ):
-                # (fork, Q229 复审) 在跑的是只补抓部分站的跟进任务: 用户要的完整重刮不能被它顶替 (载荷在运行中已读走, 改了也不生效), 另排一条;
-                # 串行键 (``_SERIAL_FIELDS``) 保证两条不同时刮同一个演员.
+                # (fork, Q229 复审) 在跑的是只补抓部分站的跟进任务 / 只用快照的离线重算: 用户要的完整重刮 (要联网) 不能被它顶替
+                # (载荷在运行中已读走, 改了也不生效), 另排一条; 串行键 (``_SERIAL_FIELDS``) 保证两条不同时刮同一个演员.
                 existing = None
             if existing is not None:
                 # 被多个请求共享的互斥任务 (如演员刮削) 只留首个组: 计数按 group_id 记, 后来的请求不改归属.
@@ -476,7 +489,11 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     session.add(existing)
                 # (fork) 排队中的月度核对 (only_changed) 被一次普通刮削请求复用时, 以新请求的载荷为准, 去掉 only_changed,
                 # 免得用户要的完整流程被核对模式「全部没变就跳过」吞掉. 反方向不动: 完整任务不降级成核对.
-                if (
+                # (fork, B2) 新来的是离线重算 (只用快照) 时只复用已有任务、不改它的载荷: 已有任务本来就会做更多的事, 换成 offline 会让它不联网.
+                incoming_offline = row.payload.get("offline") is True
+                if incoming_offline:
+                    pass
+                elif (
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
                     and existing.payload.get("only_changed") is True
