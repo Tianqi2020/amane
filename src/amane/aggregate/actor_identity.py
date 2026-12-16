@@ -503,6 +503,16 @@ class PriorVerdict(NamedTuple):
     snapshot_fetched_at: str | None
 
 
+def prior_anchor_eligible(meta: ActorMetadata, verdict: PriorVerdict | None) -> bool:
+    """这份存着的快照有没有资格当锚: 有判定记录 (取得时间对得上)、判定为采用, 且身份不是未核对."""
+    return (
+        verdict is not None
+        and verdict.status == SiteStatus.ACCEPTED.value
+        and verdict.snapshot_fetched_at == meta.fetched_at
+        and not meta.identity_unchecked
+    )
+
+
 def prior_anchor_sites(
     stored: Mapping[str, ActorMetadata],
     display_name: str,
@@ -520,12 +530,7 @@ def prior_anchor_sites(
     out: set[str] = set()
     for site, meta in stored.items():
         verdict = verdicts.get(site)
-        if (
-            verdict is None
-            or verdict.status != SiteStatus.ACCEPTED.value
-            or verdict.snapshot_fetched_at != meta.fetched_at
-            or meta.identity_unchecked
-        ):
+        if verdict is None or not prior_anchor_eligible(meta, verdict):
             continue
         named = bool(key and meta.name and identity_key(meta.name) == key)
         if refs is not None and site in refs:

@@ -1,5 +1,6 @@
 """测试资源 serve 端点 (哑文件服务 + 外链反代)."""
 
+import asyncio
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
@@ -127,6 +128,30 @@ class TestProxyImage:
         assert (await client.get(f"resources/proxy?url={url}")).status_code == status
         assert (await client.get(f"resources/proxy?url={url}")).status_code == status  # 负缓存命中, 状态码一致
         assert mock_store.acquire.await_count == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_concurrent_gone_requests_share_verdict(
+        self, client: AsyncClient, app, monkeypatch, public_dns: None
+    ):
+        """Q208: 同网址并发请求合并后只有一个真正下载, 其余也要得到「已下架」, 不能冲掉负缓存里的 gone 标记."""
+        mock_store = AsyncMock()
+        mock_store.resolve = AsyncMock(return_value=None)
+
+        async def acquire(url: str, *args: object, verdict_out: list[str], **kwargs: object) -> None:
+            await asyncio.sleep(0.1)
+            verdict_out.append("source_gone")
+
+        mock_store.acquire = AsyncMock(side_effect=acquire)
+        mock_store.is_upstream_placeholder = MagicMock(return_value=False)
+        monkeypatch.setattr(app.state.runtime, "resource_store", mock_store)
+
+        url = "http://example.com/gone-concurrent.jpg"
+        responses = await asyncio.gather(*(client.get(f"resources/proxy?url={url}") for _ in range(3)))
+        assert [r.status_code for r in responses] == [404, 404, 404]
+        assert mock_store.acquire.await_count == 1
+        cache = app.state.runtime.proxy_failure_cache
+        assert cache.is_blocked(url)
+        assert cache.is_gone(url)
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_upstream_placeholder_answers_404_without_refetch(

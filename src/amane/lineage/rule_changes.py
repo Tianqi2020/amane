@@ -87,13 +87,13 @@ def _parse(value: str) -> datetime | None:
 
 async def _last_judgment_times(store: LineageStore) -> dict[int, datetime]:
     conn = await store.connection()
-    cursor = await conn.execute(
-        f"SELECT metadata_id, MAX(created_at) FROM {JUDGMENTS} WHERE metadata_id IS NOT NULL GROUP BY metadata_id"
-    )
     out: dict[int, datetime] = {}
-    for metadata_id, created in await cursor.fetchall():
-        if (when := _parse(created)) is not None:
-            out[int(metadata_id)] = when
+    async with conn.execute(
+        f"SELECT metadata_id, MAX(created_at) FROM {JUDGMENTS} WHERE metadata_id IS NOT NULL GROUP BY metadata_id"
+    ) as cursor:
+        for metadata_id, created in await cursor.fetchall():
+            if (when := _parse(created)) is not None:
+                out[int(metadata_id)] = when
     return out
 
 
