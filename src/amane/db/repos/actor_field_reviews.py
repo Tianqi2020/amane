@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from sqlmodel import col, select
 
-from ...enums import ActorField, ActorGender
+from ...enums import LIBRARY_SITE, ActorField, ActorGender
 from ...utils.name_key import match_key
 from ..actor_overview import source_hash
 from ..actor_person import locked_fields_of
@@ -98,8 +98,13 @@ class ActorCorrectionResult:
 
 
 def draft_fingerprint(draft: ActorFieldReviewDraft) -> str:
-    """候选取值集合 (不含站点归属与库里现值) 的摘要: 候选变了才算新的待审."""
-    values = sorted(str(v) for v in draft.candidates)
+    """候选取值集合 (不含站点归属与库里现值) 的摘要: 候选变了才算新的待审.
+
+    只有「库内」一方给出的取值不算候选 (Q207 起库内值也作为一票记进候选, 但它不是新来源给出的取值; 不排除的话,
+    本改动前用户已结案 (kept) 的行指纹会对不上而被重开)."""
+    values = sorted(
+        str(v) for v, sites in draft.candidates.items() if not sites or any(s != LIBRARY_SITE for s in sites)
+    )
     return hashlib.sha256((f"{draft.kind.value}\n{draft.field}\n" + "\n".join(values)).encode()).hexdigest()[:16]
 
 
@@ -208,88 +213,9 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
 
         字段已锁、别名已锁、行已不在、值已是目标值的项跳过并报告; 可重复执行.
         """
-        result = ActorCorrectionResult()
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            for draft in drafts:
-                actor = await session.get(Actor, draft.actor_id)
-                label = f"{draft.actor_id}:{draft.kind}:{draft.target}"
-                if actor is None:
-                    result.skipped.append(f"{label} 演员不存在")
-                    continue
-                locked = locked_fields_of(actor)
-                if draft.kind == "alias":
-                    if ActorField.ALIASES in locked:
-                        result.skipped.append(f"{label} 别名已锁")
-                        continue
-                    row = (
-                        await session.exec(
-                            select(ActorAlias).where(
-                                col(ActorAlias.actor_id) == draft.actor_id, col(ActorAlias.name) == draft.target
-                            )
-                        )
-                    ).first()
-                    if row is None:
-                        result.skipped.append(f"{label} 别名已不在")
-                        continue
-                    session.add(
-                        ActorCorrection(
-                            batch_id=batch_id,
-                            actor_id=draft.actor_id,
-                            kind="alias",
-                            target=draft.target,
-                            old_value=row.name,
-                            old_position=row.position,
-                            reason=draft.reason,
-                            evidence=draft.evidence,
-                            applied_by=applied_by,
-                        )
-                    )
-                    await session.delete(row)
-                elif draft.kind == "field" and draft.target in CORRECTION_FIELDS:
-                    if ActorField(draft.target) in locked:
-                        result.skipped.append(f"{label} 字段已锁")
-                        continue
-                    current = getattr(actor, draft.target)
-                    sources = dict(actor.field_sources or {})
-                    new_value = _coerce_correction_value(draft.target, draft.new_value)
-                    if current == new_value and not (
-                        draft.sync_source and sources.get(draft.target) != draft.new_source
-                    ):  # (fork) 值已是目标值, 来源也对
-                        result.skipped.append(f"{label} 已是目标值")
-                        continue
-                    correction = ActorCorrection(
-                        batch_id=batch_id,
-                        actor_id=draft.actor_id,
-                        kind="field",
-                        target=draft.target,
-                        old_value={"value": current, "source": sources.get(draft.target)},
-                        new_value=draft.new_value,
-                        reason=draft.reason,
-                        evidence=draft.evidence,
-                        applied_by=applied_by,
-                    )
-                    session.add(correction)
-                    await session.flush()
-                    if correction.id is not None:
-                        result.ids.append(correction.id)
-                    if draft.target == "overview" and draft.sync_source and isinstance(current, str):
-                        # (fork) 撤回简介: 对应原文的译文一并清掉 (译文按原文哈希存, 留着会在撤回后仍被当成这位演员的内容)
-                        stale = await session.get(ActorOverviewTranslation, (draft.actor_id, source_hash(current)))
-                        if stale is not None:
-                            await session.delete(stale)
-                    setattr(actor, draft.target, new_value)
-                    if draft.new_source:
-                        sources[draft.target] = draft.new_source
-                    elif draft.sync_source:  # (fork)
-                        sources.pop(draft.target, None)
-                    actor.field_sources = sources
-                    actor.updated_at = _utcnow()
-                    session.add(actor)
-                else:
-                    result.skipped.append(f"{label} 不支持")
-                    continue
-                result.done += 1
+            result = await apply_corrections_in_session(session, batch_id, drafts, applied_by=applied_by)
             await session.commit()
         return result
 
@@ -304,6 +230,93 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             result = await revert_corrections_in_session(session, batch_id, only_ids=only_ids)
             await session.commit()
         return result
+
+
+async def apply_corrections_in_session(
+    session: AsyncSession, batch_id: str, drafts: Sequence[ActorCorrectionDraft], *, applied_by: str
+) -> ActorCorrectionResult:
+    """``apply_actor_corrections`` 的核心: 在调用方已持写锁的会话里改并记纠正行, 不提交 (调用方与别的写入同一事务)."""
+    result = ActorCorrectionResult()
+    for draft in drafts:
+        actor = await session.get(Actor, draft.actor_id)
+        label = f"{draft.actor_id}:{draft.kind}:{draft.target}"
+        if actor is None:
+            result.skipped.append(f"{label} 演员不存在")
+            continue
+        locked = locked_fields_of(actor)
+        if draft.kind == "alias":
+            if ActorField.ALIASES in locked:
+                result.skipped.append(f"{label} 别名已锁")
+                continue
+            row = (
+                await session.exec(
+                    select(ActorAlias).where(
+                        col(ActorAlias.actor_id) == draft.actor_id, col(ActorAlias.name) == draft.target
+                    )
+                )
+            ).first()
+            if row is None:
+                result.skipped.append(f"{label} 别名已不在")
+                continue
+            session.add(
+                ActorCorrection(
+                    batch_id=batch_id,
+                    actor_id=draft.actor_id,
+                    kind="alias",
+                    target=draft.target,
+                    old_value=row.name,
+                    old_position=row.position,
+                    reason=draft.reason,
+                    evidence=draft.evidence,
+                    applied_by=applied_by,
+                )
+            )
+            await session.delete(row)
+        elif draft.kind == "field" and draft.target in CORRECTION_FIELDS:
+            if ActorField(draft.target) in locked:
+                result.skipped.append(f"{label} 字段已锁")
+                continue
+            current = getattr(actor, draft.target)
+            sources = dict(actor.field_sources or {})
+            new_value = _coerce_correction_value(draft.target, draft.new_value)
+            if current == new_value and not (
+                draft.sync_source and sources.get(draft.target) != draft.new_source
+            ):  # (fork) 值已是目标值, 来源也对
+                result.skipped.append(f"{label} 已是目标值")
+                continue
+            correction = ActorCorrection(
+                batch_id=batch_id,
+                actor_id=draft.actor_id,
+                kind="field",
+                target=draft.target,
+                old_value={"value": current, "source": sources.get(draft.target)},
+                new_value=draft.new_value,
+                reason=draft.reason,
+                evidence=draft.evidence,
+                applied_by=applied_by,
+            )
+            session.add(correction)
+            await session.flush()
+            if correction.id is not None:
+                result.ids.append(correction.id)
+            if draft.target == "overview" and draft.sync_source and isinstance(current, str):
+                # (fork) 撤回简介: 对应原文的译文一并清掉 (译文按原文哈希存, 留着会在撤回后仍被当成这位演员的内容)
+                stale = await session.get(ActorOverviewTranslation, (draft.actor_id, source_hash(current)))
+                if stale is not None:
+                    await session.delete(stale)
+            setattr(actor, draft.target, new_value)
+            if draft.new_source:
+                sources[draft.target] = draft.new_source
+            elif draft.sync_source:  # (fork)
+                sources.pop(draft.target, None)
+            actor.field_sources = sources
+            actor.updated_at = _utcnow()
+            session.add(actor)
+        else:
+            result.skipped.append(f"{label} 不支持")
+            continue
+        result.done += 1
+    return result
 
 
 async def revert_corrections_in_session(
