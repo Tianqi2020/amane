@@ -24,9 +24,14 @@ pytestmark = pytest.mark.asyncio(loop_scope="function")
 BASE = "https://forum.invalid"
 SEARCH_HTML = """<div class="search-results" aria-busy="false"><article class="thread-row">
 <a class="thread-board" href="/boards/b1">版</a><a class="resource-title" href="/resources/r1">SSIS-961</a></article></div>"""
-RESOURCE_HTML = """<section id="thread-attachments"><article class="attachment" data-slot-id="s1">
-<span class="file-name">a.zip</span><div class="file-meta"><span>1 KB</span></div></article></section>
-<ol><li class="breadcrumb-item"><a href="/boards/b1">版</a></li></ol><div class="attach-quota"><b>5</b></div>"""
+RESOURCE_HTML = """<section id="thread-attachments"><div class="attach-quota"><span>本版今日剩餘</span><b>5 次</b></div>
+<article class="attachment" data-slot-id="s1">
+<span class="file-name">a.zip</span><div class="file-meta"><span>1 KB</span></div>
+<div class="file-get"><button><span>按次數下載</span></button></div><div class="price-tiers"><strong>額度免費</strong><s>4 點</s></div></article></section>
+<ol><li class="breadcrumb-item"><a href="/boards/b1">版</a></li></ol>"""
+PAID_HTML = """<section id="thread-attachments"><article class="attachment" data-slot-id="s1">
+<span class="file-name">a.txt</span><div class="file-meta"><span>262 B</span><span>原價 <s>8</s></span></div>
+<div class="file-get"><button><span>4 點下載</span></button></div></article></section>"""
 WALLET_HTML = '"wallet?downloads=1":{"pools":[{"name":"p","used":1,"boards":[{"board_id":"b1","board_name":"版","daily_limit":55}]}]}'
 
 
@@ -64,6 +69,13 @@ class FakePage:
         self.body = ""
         self.evaluate_error: Exception | None = None
         self.content_error: Exception | None = None
+        self.dialog = False
+        self.keys: list[str] = []
+        self.keyboard = _Keyboard(self)
+        self.download_error: Exception | None = None
+
+    async def query_selector(self, selector: str) -> Any:
+        return object() if self.dialog and "dialog" in selector else None
 
     async def goto(self, url: str, **_: Any) -> None:
         self.goto_urls.append(url)
@@ -100,12 +112,21 @@ class FakePage:
                 return _Pending(page.download)
 
             async def __aexit__(self, *exc: object) -> None:
-                return None
+                if page.download_error is not None:
+                    raise page.download_error
 
         return _Ctx()
 
     async def click(self, selector: str) -> None:
         self.clicks.append(selector)
+
+
+class _Keyboard:
+    def __init__(self, page: FakePage) -> None:
+        self._page = page
+
+    async def press(self, key: str) -> None:
+        self._page.keys.append(key)
 
 
 class FakeContext:
@@ -392,3 +413,44 @@ async def test_page_content_failures_are_item_failures_or_browser_gone(tmp_path:
     with pytest.raises(ForumStopped) as gone:
         await browser.search("SSIS-961")
     assert gone.value.reason is StopReason.BROWSER_UNAVAILABLE
+
+
+async def test_paid_attachment_is_never_clicked(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": PAID_HTML})
+    hub, _ = make_hub(tmp_path, page)
+    result = await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert result.rejected == "paid_attachment" and result.path is None and not result.charged
+    assert page.clicks == []
+
+
+async def test_attachment_without_free_markers_counts_as_paid(tmp_path: Path) -> None:
+    # 有「額度免費」但页面没有「本版今日剩餘」: 判断不了, 当付费
+    html = RESOURCE_HTML.replace("本版今日剩餘", "x")
+    page = FakePage({"/resources/r1": html})
+    hub, _ = make_hub(tmp_path, page)
+    result = await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert result.rejected == "paid_attachment" and page.clicks == []
+    bare = RESOURCE_HTML.replace("按次數下載", "下載").replace("額度免費", "")
+    page2 = FakePage({"/resources/r1": bare})
+    hub2, _ = make_hub(tmp_path, page2)
+    result2 = await make_browser(hub2).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert result2.rejected == "paid_attachment" and page2.clicks == []
+
+
+async def test_paid_check_comes_before_quota_check(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": PAID_HTML})
+    hub, _ = make_hub(tmp_path, page)
+    result = await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: False)
+    assert result.rejected == "paid_attachment"
+
+
+async def test_dialog_after_click_is_escaped_not_confirmed(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": RESOURCE_HTML})
+    page.dialog = True
+    page.download_error = TimeoutError()
+    hub, _ = make_hub(tmp_path, page)
+    with pytest.raises(ItemFailed) as raised:
+        await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert raised.value.category == "download_failed"
+    assert page.keys == ["Escape"]
+    assert len(page.clicks) == 1  # 只有最初那一次点击, 弹窗里什么也没点
