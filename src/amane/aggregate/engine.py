@@ -32,7 +32,11 @@ from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
 from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
-from ..crawlers.queue_clock import QueueClock, bind_queue_clock
+from ..crawlers.queue_clock import (
+    QueueClock,
+    bind_queue_clock,
+    current_queue_clock,  # (fork, Q229)
+)
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
@@ -45,7 +49,11 @@ from ..db.facet_rules import (
 )
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
-from ..net.errors import FailureReason, SourceError
+from ..net.errors import (
+    BROWSER_PAUSED_DETAIL,  # (fork, Q229)
+    FailureReason,
+    SourceError,
+)
 from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
@@ -2101,6 +2109,12 @@ async def _fetch_one(
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason
+            if exc.detail == BROWSER_PAUSED_DETAIL:
+                # (fork, Q229) 浏览器池因连续过盾失败暂停了这个来源: 没发请求. 第一层不记尝试; 门的时间钟记原因, 兜底报告据此写
+                # ``browser_paused`` (记失败行、恢复后补抓, 不计站点健康).
+                if (clock := current_queue_clock()) is not None:
+                    clock.abort = BROWSER_PAUSED_DETAIL
+                raise
             if exc.detail in SKIP_DETAILS:
                 # 熔断 / 账号停用 / 请求预算用完 / 逐请求闸门拦下: 都是「没发请求」, 同样冻结 (原因记进 skip_reasons, 第二层逐站结论据此标注);
                 # 第一层 fetch_attempts 只记真发出去的请求, 这里不写.
@@ -2533,8 +2547,8 @@ async def _collect_rescue(
                     # 最终失败就是在共享门前排队超过上限 (一次请求也没发出去): 与取回超时区分开.
                     state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, "queue_timeout")
                     continue
-                if gate_reason == "cooldown":
-                    state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.FAILED, "cooldown")
+                if gate_reason in ("cooldown", BROWSER_PAUSED_DETAIL):
+                    state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.FAILED, gate_reason)
                     continue
                 state.rescue_reports[key] = RescueSiteReport(
                     node.site,
@@ -2735,7 +2749,11 @@ def _rescue_keys(state: ExecutionState) -> set[SourceKey]:
 
 def _gate_abort_reason(clock: QueueClock, failure: FailureReason | None) -> str | None:
     """最终失败确实出在共享门上 (排队超限 / 限速冷却) 时给出原因; 门放弃过、但后来请求成功或别的原因失败时不算."""
-    expected = {"queue_timeout": FailureReason.TIMEOUT, "cooldown": FailureReason.RATE_LIMITED}.get(clock.abort or "")
+    expected = {
+        "queue_timeout": FailureReason.TIMEOUT,
+        "cooldown": FailureReason.RATE_LIMITED,
+        BROWSER_PAUSED_DETAIL: FailureReason.CLOUDFLARE_CHALLENGE,
+    }.get(clock.abort or "")
     return clock.abort if expected is not None and failure is expected else None
 
 

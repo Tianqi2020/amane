@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import types
 from collections.abc import Callable, Sequence
 from contextlib import AsyncExitStack
 from typing import Any
@@ -1851,7 +1852,9 @@ def _paused_pool(monkeypatch: pytest.MonkeyPatch, backend: _ScriptedBackend, *, 
 async def test_pool_pauses_scope_after_consecutive_failures_and_probes_after_expiry(monkeypatch: pytest.MonkeyPatch):
     """Q229: 连续失败满阈值后暂停该来源 (不再调用后端, 返回挑战未解决); 到期放一个请求试探, 通了解除."""
     now = [1000.0]
-    monkeypatch.setattr("amane.net.browser.time.monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        "amane.net.browser.time", types.SimpleNamespace(monotonic=lambda: now[0])
+    )  # 只替换本模块的时钟, 不动事件循环的
     backend = _ScriptedBackend([(None, _TIMEOUT)])
     pool = _paused_pool(monkeypatch, backend)
 
@@ -1878,7 +1881,9 @@ async def test_pool_pauses_scope_after_consecutive_failures_and_probes_after_exp
 @pytest.mark.asyncio
 async def test_pool_pause_doubles_when_probe_fails_and_zero_disables(monkeypatch: pytest.MonkeyPatch):
     now = [1000.0]
-    monkeypatch.setattr("amane.net.browser.time.monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        "amane.net.browser.time", types.SimpleNamespace(monotonic=lambda: now[0])
+    )  # 只替换本模块的时钟, 不动事件循环的
     backend = _ScriptedBackend([(None, _TIMEOUT)])
     pool = _paused_pool(monkeypatch, backend, threshold=2)
     for _ in range(2):
@@ -1893,3 +1898,73 @@ async def test_pool_pause_doubles_when_probe_fails_and_zero_disables(monkeypatch
     for _ in range(5):
         await off.get_page("https://a.example/", scope="a")
     assert backend.calls == before + 5  # 关闭时不暂停
+
+
+class _HangingBackend:
+    async def get_page(self, url: str, **kwargs: Any) -> BrowserPageResult:
+        await asyncio.sleep(60)
+        return "<html>late</html>", None
+
+    async def close(self) -> None:
+        pass
+
+
+@pytest.mark.asyncio
+async def test_pool_counts_outer_cancellation_after_a_backend_failed_toward_pause(monkeypatch: pytest.MonkeyPatch):
+    """Q229: 兜底阶段的外层时限取消取页 (第一个后端失败、第二个挂住): 这种取消算一次失败, 凑够阈值进入暂停;
+    链里还没有后端失败的取消不算."""
+    now = [1000.0]
+    monkeypatch.setattr(
+        "amane.net.browser.time", types.SimpleNamespace(monotonic=lambda: now[0])
+    )  # 只替换本模块的时钟, 不动事件循环的
+    pool = BrowserPool(
+        default_backends=[_P, _C],
+        solver_url="http://solver.test:8191",
+        proxy=None,
+        web_client=_FakeWeb([]),  # type: ignore[arg-type]
+        timeout_ms=1000,
+        failure_pause_threshold=2,
+        failure_pause_s=60.0,
+    )
+    _install(monkeypatch, pool, {_P: _ScriptedBackend([(None, _TIMEOUT)]), _C: _HangingBackend()})
+
+    for _ in range(2):
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(pool.get_page("https://a.example/", scope="a"), timeout=0.2)
+    assert pool.paused("a")
+
+    hang_first = BrowserPool(
+        default_backends=[_C],
+        solver_url="http://solver.test:8191",
+        proxy=None,
+        web_client=_FakeWeb([]),  # type: ignore[arg-type]
+        timeout_ms=1000,
+        failure_pause_threshold=1,
+        failure_pause_s=60.0,
+    )
+    _install(monkeypatch, hang_first, {_C: _HangingBackend()})
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(hang_first.get_page("https://a.example/", scope="a"), timeout=0.2)
+    assert not hang_first.paused("a")
+
+
+@pytest.mark.asyncio
+async def test_pause_message_is_fixed_and_bypass_skips_the_pause(monkeypatch: pytest.MonkeyPatch):
+    from amane.net.challenge import pause_bypass
+    from amane.net.errors import BROWSER_PAUSED_DETAIL
+
+    backend = _ScriptedBackend([(None, _TIMEOUT)])
+    pool = _paused_pool(monkeypatch, backend, threshold=1)
+    await pool.get_page("https://a.example/", scope="a")
+    html, failure = await pool.get_page("https://a.example/", scope="a")
+    assert html is None and failure is not None and failure.message == BROWSER_PAUSED_DETAIL
+    assert backend.calls == 1
+
+    token = pause_bypass.set(True)
+    try:
+        assert not pool.paused("a")
+        await pool.get_page("https://a.example/", scope="a")  # 用户主动检查: 照常发请求
+    finally:
+        pause_bypass.reset(token)
+    assert backend.calls == 2
+    assert pool.paused("a")  # 绕过的请求不改变暂停状态
