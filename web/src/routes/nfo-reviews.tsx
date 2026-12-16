@@ -18,6 +18,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import {
+  getPlaceholderReviewOptions,
   listNfoReviewsOptions,
   listNfoReviewsQueryKey,
   listUnresolvedQueryKey,
@@ -47,6 +48,8 @@ import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
+import { OutputsCard } from "@/components/data-usage/outputs-card"; // (fork)
+import { PlaceholderReviewCard } from "@/components/data-usage/placeholder-review-card"; // (fork)
 import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews";
 import { UnmaskReviews, useUnmaskPendingCount } from "@/components/reviews/unmask-reviews";
 import { ImageReviews, useImageReviewPendingCount } from "@/components/reviews/image-reviews";
@@ -70,6 +73,8 @@ const TABS = [
   "unmask",
   "unresolved",
   "images",
+  "outputs",
+  "placeholders",
 ] as const;
 
 const nfoReviewsSearchSchema = z.object({
@@ -316,6 +321,7 @@ function NfoReviewsPage() {
   const unmaskPending = useUnmaskPendingCount();
   const imagePending = useImageReviewPendingCount();
   const unresolvedBlocked = useUnresolvedBlockedCount();
+  const placeholderPending = useQuery(getPlaceholderReviewOptions()).data?.suspects.length ?? 0;
   return (
     <Stack gap="md">
       <PageHeader title={t("title")} />
@@ -380,6 +386,17 @@ function NfoReviewsPage() {
           >
             {t("tabs.images")}
           </Tabs.Tab>
+          <Tabs.Tab value="outputs">{t("tabs.outputs")}</Tabs.Tab>
+          <Tabs.Tab
+            value="placeholders"
+            rightSection={
+              placeholderPending > 0 ? (
+                <CountBadge count={placeholderPending} color={toneColor("warning")} />
+              ) : undefined
+            }
+          >
+            {t("tabs.placeholders")}
+          </Tabs.Tab>
         </ScrollTabsList>
         <Tabs.Panel value="nfo" pt="md">
           <NfoConflicts film={film} />
@@ -407,6 +424,13 @@ function NfoReviewsPage() {
         </Tabs.Panel>
         <Tabs.Panel value="images" pt="md">
           <ImageReviews film={film} />
+        </Tabs.Panel>
+        {/* (fork) 原在数据管理页: 成果清单核对、占位图审核. */}
+        <Tabs.Panel value="outputs" pt="md">
+          <OutputsCard />
+        </Tabs.Panel>
+        <Tabs.Panel value="placeholders" pt="md">
+          <PlaceholderReviewCard />
         </Tabs.Panel>
       </Tabs>
     </Stack>

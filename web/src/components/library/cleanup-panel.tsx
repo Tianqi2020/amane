@@ -21,9 +21,11 @@ interface CleanupPanelProps {
   library: LibraryResponse;
   opened: boolean;
   onClose: () => void;
+  /** (fork) 嵌在「清理」弹窗的页签里: 只渲染内容, 不自带 Modal. */
+  embedded?: boolean;
 }
 
-export function CleanupPanel({ library, opened, onClose }: CleanupPanelProps) {
+export function CleanupPanel({ library, opened, onClose, embedded = false }: CleanupPanelProps) {
   const { t } = useTranslation(["library", "common"]);
   const [tab, setTab] = useState<string | null>("rules");
   // 回收目录是历史遗留: 里面没东西时连页签都不渲染, 用户看不到它; 有遗留才出现.
@@ -35,8 +37,8 @@ export function CleanupPanel({ library, opened, onClose }: CleanupPanelProps) {
   });
   const trash = trashQuery.data?.exists ? trashQuery.data : null;
 
-  return (
-    <Modal opened={opened} onClose={onClose} title={t("cleanup.title")} size="xl" centered>
+  const body = (
+    <>
       {trash ? (
         <Tabs value={tab} onChange={setTab} keepMounted={false}>
           <Tabs.List mb="sm">
@@ -64,6 +66,12 @@ export function CleanupPanel({ library, opened, onClose }: CleanupPanelProps) {
           <RulesTab library={library} enabled={opened} onDone={onClose} />
         </Box>
       )}
+    </>
+  );
+  if (embedded) return body;
+  return (
+    <Modal opened={opened} onClose={onClose} title={t("cleanup.title")} size="xl" centered>
+      {body}
     </Modal>
   );
 }
