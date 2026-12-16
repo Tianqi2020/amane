@@ -1031,6 +1031,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         thumb_out = result.metadata.thumb_urls
         trailer_out = result.metadata.trailer_urls
         images_materialized = False
+        # (Q235) 用缓存重刮 (use_cache 含 metadata, 含按部分重刮) 时, 本地已有同网址的完好图片直接复用, 不再对每张图发 HEAD 核对远端;
+        # 只有网址变了 / 文件缺失 / 损坏 / 用户要求强制刷新 (use_cache 不含 metadata) 才请求.
+        revalidate_images = not use_metadata_cache
         # 图片步开始前重取设置与网络栈; 来历记这一步实际用的那份.
         images_hot = self._hot()
         web_client = self._current_web_client()
@@ -1067,6 +1070,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         content_type=content_type,
                         extrafanart_urls=result.metadata.extrafanart_urls,
                         fallback_poster_urls=list(result.metadata.poster_fallback),
+                        revalidate_remote=revalidate_images,
                         ratio_gate=RatioGate(  # (fork) 来源取舍: 排在 DMM 前面的图宽高比要与 DMM 一致
                             thumb_sources=result.metadata.item_sources.get("thumb_urls", {}),
                             poster_sources=result.metadata.item_sources.get("poster_urls", {}),
@@ -1107,6 +1111,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         metadata_id=prior.id if prior is not None else None,
                         task_id=get_task_id(),
                         record_sources=lambda c: self._record_sources(c, payload, variant),
+                        revalidate_remote=revalidate_images,
                     ),
                 }
                 had_archive_gap = (
