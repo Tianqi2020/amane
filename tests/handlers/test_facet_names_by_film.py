@@ -859,17 +859,98 @@ async def test_film_already_renamed_to_the_new_name_meanwhile_counts_as_done(
     assert await _names(repo, FacetKind.STUDIO) == {"K M Produce": 1, "Real Works": 1}
 
 
-async def test_split_parent_name_is_not_rewritten_back_to_a_composite(repo: Repository, tmp_path: Path) -> None:
-    """拆出来的上级片商 (妄想族, 后段挂在多个牌子后) 不参与按片反查: 同步后不会被逐片改回自己牌子的复合显示名."""
-    await _film(repo, "WANZ-001", "妄想族")
-    await _film(repo, "NANP-001", "妄想族")
-    await _film(repo, "KMP-001", "甲社 Co/妄想族")
-    await _film(repo, "KMP-002", "乙社 Co/妄想族")
-    r18 = FakeR18(MAKERS, LABELS, [video("WANZ-001", maker=1), video("NANP-001", maker=2)])
+MAKERS_COMPOSITE = [
+    *MAKERS,
+    (10, "妄想族", "Mousouzoku"),
+    (12, "FALENO TUBE", "FALENO TUBE"),
+    (14, "復刻版", "Fukkokuban"),
+]
+LABELS_COMPOSITE = [
+    *LABELS,
+    (10, "パコパコ団とゆかいな仲間たち", "Pakopako Gang"),
+    (11, "ゴールド", "Gold"),
+    (12, ".WorKs", ".WorKs"),
+]
+
+
+async def _hubs(repo: Repository) -> None:
+    """库里先有两家以上挂在 妄想族 / FALENO TUBE 之下的牌子 (确认后段是片商), 以及单名的 FALENO TUBE."""
+    await _film(repo, "HUB-001", "FALENO TUBE", ".WorKs")
+    await _film(repo, "HUB-002", "FALENO TUBE", ".WorKs")
+    await _film(repo, "HUB-003", "甲社 Co/妄想族", "甲社 Co")
+    await _film(repo, "HUB-004", "乙社 Co/妄想族", "乙社 Co")
+
+
+async def _dmm_raw(repo: Repository, number: str, **spellings: str) -> None:
+    """这部片的 DMM 快照里的原始写法 (库里存的是拆好的值, 快照保留 DMM 的复合写法)."""
+    async with lineage_write("test"), repo._write_session() as session:
+        meta = (await session.exec(select(Metadata).where(col(Metadata.number) == number))).one()
+        meta.raw = {"dmm": dict(spellings)}
+        session.add(meta)
+        await session.commit()
+
+
+async def _everything(repo: Repository) -> tuple[dict[str, int], dict[str, int]]:
+    return await _names(repo, FacetKind.STUDIO), await _names(repo, FacetKind.PUBLISHER)
+
+
+async def test_sync_never_writes_composite_targets_for_split_names(repo: Repository, tmp_path: Path) -> None:
+    """发行商 パコパコ団 / ゴールド 与 单牌子上级 FALENO TUBE / .WorKs: 同步不把拆好的名字改回复合名 (不写规则、不改名、不写逐片结论)."""
+    await _hubs(repo)
+    await _film(repo, "PKPD-185", "妄想族", "パコパコ団とゆかいな仲間たち")
+    await _film(repo, "GOLD-001", "妄想族", "ゴールド")
+    await _film(repo, "GOLD-002", "妄想族", "ゴールド")
+    for number, studio, publisher in (
+        ("PKPD-185", "パコパコ団とゆかいな仲間たち/妄想族", "パコパコ団とゆかいな仲間たち/妄想族"),
+        ("GOLD-001", "ゴールド/妄想族", "ゴールド/妄想族"),
+        ("GOLD-002", "ゴールド/妄想族", "ゴールド/妄想族"),
+        ("HUB-001", ".WorKs/FALENO TUBE", ".WorKs/FALENO TUBE"),
+        ("HUB-002", ".WorKs/FALENO TUBE", ".WorKs/FALENO TUBE"),
+    ):
+        await _dmm_raw(repo, number, studio=studio, publisher=publisher)
+    r18 = FakeR18(
+        MAKERS_COMPOSITE,
+        LABELS_COMPOSITE,
+        [
+            video("PKPD-185", maker=10, label=10),
+            video("GOLD-001", maker=10, label=11),
+            video("GOLD-002", maker=10, label=11),
+            video("HUB-001", maker=12, label=12),
+            video("HUB-002", maker=12, label=12),
+        ],
+    )
     handler = _handler(repo, r18, tmp_path)
+    for _ in range(2):
+        await _run(handler)
+        studios, publishers = await _everything(repo)
+        assert not [
+            n
+            for n in (*studios, *publishers)
+            if "/" in n
+            and ("妄想族" in n and n.split("/")[0] in {"パコパコ団とゆかいな仲間たち", "ゴールド", ".WorKs"})
+        ]
+        assert publishers.get("パコパコ団とゆかいな仲間たち") == 1 and publishers.get("ゴールド") == 2
+        assert publishers.get(".WorKs") == 2 and studios.get("FALENO TUBE") == 2
+    async with repo._session() as session:
+        rules = (await session.exec(select(FacetRule))).all()
+        assert not [
+            r for r in rules if r.target_name and "/" in r.target_name and r.target_name.split("/")[0] == r.source_name
+        ]
 
-    outcome = await _run(handler)
 
-    names = await _names(repo, FacetKind.STUDIO)
-    assert names["妄想族"] == 2
-    assert outcome.studio.film_changes == 0
+async def test_sync_keeps_normal_english_rules_and_rewrite_is_stable(repo: Repository, tmp_path: Path) -> None:
+    """復刻版 → Fukkokuban 这类正常 r18dev 规则同步后仍在; 同步后再写一次同样的复合值, 落库结果不变."""
+    await _hubs(repo)
+    await _film(repo, "FUKU-001", "復刻版")
+    await _film(repo, "FUKU-002", "復刻版")
+    r18 = FakeR18(MAKERS_COMPOSITE, LABELS_COMPOSITE, [video("FUKU-001", maker=14), video("FUKU-002", maker=14)])
+    handler = _handler(repo, r18, tmp_path)
+    await _run(handler)
+    assert (await _rules(repo, FacetKind.STUDIO)).get("復刻版") == ("Fukkokuban", "r18dev")
+    await _run(handler)
+    assert (await _rules(repo, FacetKind.STUDIO)).get("復刻版") == ("Fukkokuban", "r18dev")
+    before = await _everything(repo)
+    for _ in range(2):  # 同步之后再写一次拆好的值 (重刮的结果): 不被规则改回复合名
+        again = await repo.upsert_metadata("HUB-005", studio="妄想族", publisher="丙社 Co", release="2020-06-01")
+        assert (again.studio, again.publisher) == ("Mousouzoku", "丙社 Co")
+    assert before[0].get("Fukkokuban") == 2
