@@ -110,3 +110,26 @@ async def test_stock_scan_finds_and_relinks_films_without_any_trigger(repo: Repo
     async with repo._write_session() as session:  # 再扫一遍没有可补的
         assert await relink_unlinked_actor_films(session, await film_ids_with_unlinked_actor_names(session)) == []
         await session.commit()
+
+
+async def test_candidate_scan_runs_after_commit_outside_the_write_lock(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B11: 找「名单里有这些名字的影片」要扫全部影片, 在提交后另做, 不在触发它的事务的写锁里; 一次提交里的名字合并成一批, 结果照常补挂."""
+    import amane.db.repos.facet_helpers as helpers
+
+    await _unlinked_film(repo)
+    await repo.upsert_metadata("R-2", actors=["新名"])
+    [owner] = await repo.get_actors_by_names(["新名"])
+    assert owner.id is not None
+    original = helpers.film_ids_with_actor_names
+    seen: list[tuple[bool, tuple[str, ...]]] = []
+
+    async def spy(session: object, names: object) -> list[int]:
+        seen.append((repo._write_lock.locked(), tuple(sorted(names))))  # type: ignore[arg-type]
+        return await original(session, names)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(helpers, "film_ids_with_actor_names", spy)
+    assert await repo.add_actor_alias(owner.id, "旧名")
+    assert seen == [(False, ("旧名",))]  # 只扫一次, 且扫描时没有持写锁
+    assert await _linked(repo, "R-1") == ["甲", "新名"]

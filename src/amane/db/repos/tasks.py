@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
@@ -34,7 +35,14 @@ from ..models import (
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..task_group_context import current_group_id
-from .base import ENQUEUED_GROUPS_KEY, PERFORMER_FLAG_PENDING_KEY, RepositoryMixinBase, chunks
+from .base import (
+    ENQUEUED_GROUPS_KEY,
+    PERFORMER_FLAG_PENDING_KEY,
+    RELINK_AFTER_COMMIT_KEY,
+    RepositoryMixinBase,
+    acquire_write_lock,
+    chunks,
+)
 from .rescue_failures import rescue_failed_clause  # (fork)
 
 logger = structlog.get_logger()
@@ -658,6 +666,32 @@ async def _queue_performer_flag_recompute(session: AsyncSession) -> tuple[bool, 
 
 
 class TasksRepoMixin(RepositoryMixinBase):
+    async def _relink_after_commit(self, names: Iterable[str]) -> None:
+        """(B11) 提交后补挂: 名字刚能解析到演员实体, 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字).
+
+        先在只读会话里找候选影片 (全表扫描, 不占写锁), 再开一个短写事务只对候选影片重做关联; 一次提交里记下的名字合并成一批.
+        提交已完成, 这里出错只记日志、不影响调用方 (下次触发或「补挂未挂上的演员」会再补).
+        """
+        from .facet_helpers import film_ids_with_actor_names, relink_unlinked_actor_films
+
+        wanted = sorted(set(names))
+        try:
+            async with self._session() as read_session:
+                candidates = await film_ids_with_actor_names(read_session, wanted)
+            if not candidates:
+                return
+            async with self._write_session() as session:
+                await acquire_write_lock(session)
+                relinked = await relink_unlinked_actor_films(session, candidates)
+                session.info.pop(RELINK_NAMES_KEY, None)  # 补挂里新建的实体不再引出下一轮
+                await session.commit()
+            if relinked:
+                logger.info("unlinked actor names relinked", names=wanted, films=len(relinked))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("unlinked actor names relink failed", names=wanted, exc_info=True)
+
     async def _enqueue_created_actors(self, session: AsyncSession) -> None:
         """提交前钩子 (见 ``_write_session``): 本事务新建的演员排 ACTOR_SCRAPE, 与写入同事务.
 
@@ -671,13 +705,9 @@ class TasksRepoMixin(RepositoryMixinBase):
             self.mark_performer_flags_pending()  # (fork)
         relink_names = session.info.pop(RELINK_NAMES_KEY, None)
         if relink_names:
-            # 名字刚能解析到演员实体 (新建实体 / 加别名 / 展示名互换): 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字), 同一事务.
-            from .facet_helpers import relink_unlinked_actor_names
-
-            relinked = await relink_unlinked_actor_names(session, relink_names)
-            if relinked:
-                logger.info("unlinked actor names relinked", names=sorted(relink_names), films=len(relinked))
-            session.info.pop(RELINK_NAMES_KEY, None)  # 补挂里新建的实体不再引出下一轮
+            # 名字刚能解析到演员实体 (新建实体 / 加别名 / 展示名互换): 名单里有它却没挂上的影片要补挂 (Q185 旧 NFO 独有的名字).
+            # (B11) 找这些影片要扫全部影片的名单 (O(全部影片)), 不在这个事务的写锁里做: 只记下名字, 提交后 ``_relink_after_commit`` 另做.
+            session.info.setdefault(RELINK_AFTER_COMMIT_KEY, set()).update(relink_names)
         created = session.info.pop(CREATED_ACTORS_KEY, None)
         gate = self._actor_scrape_gate
         recheck = session.info.pop(IDENTITY_RECHECK_KEY, None)
