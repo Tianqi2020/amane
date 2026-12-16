@@ -231,24 +231,58 @@ async def test_rule_change_scope_selects_only_movies_not_yet_rerun(
     assert rows is not None and rows[0] == 1
 
 
-def test_compare_ignores_spelling_noise_and_marks_locked_and_needs_model() -> None:
+def _outcome(**kw: object):
     from amane.aggregate.models import AggregatedMetadata
-    from amane.db.models import Metadata
     from amane.handlers.scrape_sandbox import SandboxOutcome
+
+    cand = AggregatedMetadata(number="X-1", **kw)  # type: ignore[arg-type]
+    return cand, SandboxOutcome(metadata=cand, field_sources={}, item_sources={})
+
+
+def test_compare_is_exact_marks_spelling_only_locked_and_needs_model() -> None:
+    from amane.db.models import Metadata
 
     stored = Metadata(
         number="X-1", title="旧标题", studio="ＳＯＤ", tags=["巨乳"], locked_fields=["plot"], plot="手写简介"
     )
-    cand = AggregatedMetadata(number="X-1", title="旧标题", studio="sod", tags=["巨乳"], plot="新简介")
-    outcome = SandboxOutcome(metadata=cand, field_sources={}, item_sources={})
+    cand, outcome = _outcome(title="旧标题", studio="sod", tags=["巨乳"], plot="新简介")
     cmp = store_api.compare(stored, outcome, HotSettings().rating)
-    assert (
-        cmp.status == "same" and cmp.changed == [] and cmp.locked == ["plot"]
-    )  # 全半角 / 大小写不算不同; 锁定的不计入
+    # S4: 写法不同 (全半角 / 大小写) 不再当 same: 算差异, 另标 spelling_only; 锁定的不计入
+    assert cmp.status == "differs" and cmp.changed == ["studio"] and cmp.spelling_only == ["studio"]
+    assert cmp.locked == ["plot"] and cmp.detail["studio"]["spelling_only"] is True
+    # 名单逐项、按顺序精确比: 顺序不同也是差异 (不是写法差异)
+    stored2 = Metadata(number="X-1", tags=["甲", "乙"])
+    _, outcome2 = _outcome(tags=["乙", "甲"])
+    cmp2 = store_api.compare(stored2, outcome2, HotSettings().rating)
+    assert cmp2.changed == ["tags"] and cmp2.spelling_only == []
+    _, outcome2b = _outcome(tags=["ab"])
+    cmp2b = store_api.compare(Metadata(number="X-1", tags=["ＡＢ"]), outcome2b, HotSettings().rating)
+    assert cmp2b.changed == ["tags"] and cmp2b.spelling_only == ["tags"]
+    # 完全相同才是 same
+    stored3 = Metadata(number="X-1", title="T", tags=["甲"], studio="S")
+    _, outcome3 = _outcome(title="T", tags=["甲"], studio="S")
+    assert store_api.compare(stored3, outcome3, HotSettings().rating).status == "same"
 
     cand.title = "新标题"
-    outcome = SandboxOutcome(metadata=cand, field_sources={}, item_sources={})
     cmp = store_api.compare(stored, outcome, HotSettings().rating, labels=["translate:title"])
-    assert (
-        cmp.status == "needs_model" and "title" in cmp.needs_model and cmp.changed == []
-    )  # 要模型才算得出的字段不计入差异
+    assert cmp.needs_model == ["title"] or "title" in cmp.needs_model
+    assert "title" not in cmp.changed  # 要模型才算得出的字段不计入差异
+
+
+def test_needs_model_label_mapping_covers_unmask_and_identity() -> None:
+    """S3: ``adjudicate:unmask`` 影响标题 / 简介 / 系列; 身份裁决 (不带字段) 与不认识的标签让整部片标 needs_model."""
+    assert store_api.needs_model_fields(["adjudicate:unmask"]) == {"title", "plot", "series"}
+    assert store_api.needs_model_fields(["adjudicate:title,plot"]) == {"title", "plot"}
+    assert store_api.needs_model_fields(["adjudicate"]) == set(store_api.COMPARED_FIELDS)
+    assert store_api.needs_model_fields(["cli:whatever"]) == set(store_api.COMPARED_FIELDS)
+    assert store_api.needs_model_fields(["translate:title"]) == {"title"}
+    assert store_api.needs_model_fields(["genre_judge"]) == {"tags"}
+
+
+def test_compared_fields_are_exactly_the_recorded_fields_minus_images() -> None:
+    """S4 合同: 重算比较的字段 = 第二层登记的字段 (RECORDED) 减去图片 / 预告地址; 不比较的字段名与登记名一致."""
+    from amane.lineage import fields as lineage_fields
+
+    images = {"poster_urls", "thumb_urls", "trailer_urls", "extrafanart_urls"}
+    assert set(store_api.NOT_COMPARED_FIELDS) == images
+    assert set(store_api.COMPARED_FIELDS) == set(lineage_fields.RECORDED) - images
