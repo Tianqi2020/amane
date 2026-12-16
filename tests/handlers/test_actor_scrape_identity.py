@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -55,7 +55,7 @@ async def _actor_with_films(repo: Repository, name: str, numbers: list[str]) -> 
     return actor.id
 
 
-async def _scrape(repo: Repository, actor_id: int, sites: dict[SiteName, ActorMetadata | None]) -> None:
+async def _scrape(repo: Repository, actor_id: int, sites: Mapping[SiteName, ActorMetadata | None]) -> None:
     factory = _Factory({str(site): _Crawler(meta) for site, meta in sites.items()})
     handler = ActorScrapeHandler(repo, factory, AsyncMock(), _hot(*sites), web_client=None)
     result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
