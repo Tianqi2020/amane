@@ -9296,6 +9296,11 @@ export const ForumSearchResultSchema = {
             title: 'Skipped Quota',
             default: 0
         },
+        skipped_paid: {
+            type: 'integer',
+            title: 'Skipped Paid',
+            default: 0
+        },
         links: {
             type: 'integer',
             title: 'Links',

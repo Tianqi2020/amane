@@ -78,6 +78,8 @@ class ForumReport:
     candidates: int = 0
     downloaded: int = 0
     skipped_quota: int = 0
+    skipped_paid: int = 0
+    """附件要花点数 (或判断不了是否免费) 而没点下载的帖子数."""
     links: int = 0
     errors: int = 0
     failures: dict[str, int] = field(default_factory=dict)
@@ -426,7 +428,10 @@ class ForumExecutor:
         if downloaded.charged and board:
             pool = self._pool(board)
             self._used[pool] = self._used.get(pool, 0) + 1
-        self.report.fail(downloaded.rejected or "rejected")
+        if downloaded.rejected == "paid_attachment":
+            self.report.skipped_paid += 1  # 不是错误: 站点正常, 只是这个附件要花点数
+        else:
+            self.report.fail(downloaded.rejected or "rejected")
         await self._repo.forum_resource_save(
             ResourceRow(
                 hit.resource_id,

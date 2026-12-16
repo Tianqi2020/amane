@@ -1073,6 +1073,11 @@ function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "fo
           {t("result.forumSearch.skippedQuota", { count: result.skipped_quota })}
         </Text>
       )}
+      {(result.skipped_paid ?? 0) > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.forumSearch.skippedPaid", { count: result.skipped_paid })}
+        </Text>
+      )}
       {(result.found_numbers ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
           {t("result.forumSearch.found", { numbers: (result.found_numbers ?? []).join(", ") })}

@@ -5622,6 +5622,10 @@ export type ForumSearchResult = {
      */
     skipped_quota?: number;
     /**
+     * Skipped Paid
+     */
+    skipped_paid?: number;
+    /**
      * Links
      */
     links?: number;
