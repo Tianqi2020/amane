@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..sources import runtime as sources_runtime
 from ..sources.pages_check import CATEGORIES, check_pages
-from .models import PagesCheckItemResult, SourcesPagesCheckPayload, SourcesPagesCheckResult
+from .models import PagesCheckItemRow, SourcesPagesCheckPayload, SourcesPagesCheckResult
 from .protocol import TaskHandler, TaskResult
 
 __all__ = ["SourcesPagesCheckHandler"]
@@ -24,13 +24,13 @@ class SourcesPagesCheckHandler(TaskHandler[SourcesPagesCheckPayload, SourcesPage
         # 全量计数一遍; 明细每类各取前 500 条 (每类单独跑一遍过滤太慢, 这里一遍取全再按类截断)
         report = await check_pages(store, limit=None)
         per_category: dict[str, int] = dict.fromkeys(CATEGORIES, 0)
-        items: list[PagesCheckItemResult] = []
+        items: list[PagesCheckItemRow] = []
         for item in report.items:
             if per_category[item.category] >= ITEMS_PER_CATEGORY:
                 continue
             per_category[item.category] += 1
             items.append(
-                PagesCheckItemResult(
+                PagesCheckItemRow(
                     category=item.category,
                     site_key=item.site_key,
                     subject_kind=item.subject_kind,

@@ -42,5 +42,12 @@ def test_renaming_tasks_do_not_block_each_other() -> None:
 
 
 def test_unrelated_tasks_are_not_blocked_by_check() -> None:
-    assert blocked_while_running(TaskType.OUTPUTS_CHECK) == set(RENAMING)
+    # 补全来源库 (SOURCES_BACKFILL) 与核对互斥是另一类原因 (它们读同一批文件), 单独测
+    assert blocked_while_running(TaskType.OUTPUTS_CHECK) == set(RENAMING) | {TaskType.SOURCES_BACKFILL}
+
+
+def test_sources_backfill_and_check_never_run_together() -> None:
+    assert TaskType.OUTPUTS_CHECK in blocked_while_running(TaskType.SOURCES_BACKFILL)
+    assert TaskType.SOURCES_BACKFILL in blocked_while_running(TaskType.OUTPUTS_CHECK)
+    assert TaskType.ORGANIZE not in blocked_while_running(TaskType.SOURCES_BACKFILL)
     assert all(TaskType.OUTPUTS_CHECK in group for group in MUTUALLY_EXCLUSIVE_TYPES[1:])
