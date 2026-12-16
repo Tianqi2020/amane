@@ -153,12 +153,15 @@ class TestConcurrentCollect:
 
 class TestNoReference:
     @pytest.mark.asyncio
-    async def test_no_main_data_requests_nothing(self) -> None:
+    async def test_no_main_data_still_requests_but_single_result_needs_review(self) -> None:
+        # 主链全落空: 兜底照常请求 (旧行为是整段跳过); 只有一个兜底站给结果、没有别的印证 -> 不写字段, 转身份待审.
         rescue = MockCrawler(_film(plot="x"))
         result = await _run({DMM: MockCrawler(None), DB: MockCrawler(None), WB: rescue}, [WB])
-        assert rescue.fetch_calls == []
+        assert len(rescue.fetch_calls) == 1
         (report,) = result.rescue_report
-        assert report["status"] == "skipped" and report["reason"] == "no_reference"
+        assert report["status"] == "discarded" and report["reason"] == "rescue_unverified"
+        assert result.metadata.plot is None
+        assert [d["site"] for d in result.identity_disputes] == [WB]
 
 
 class TestNotFoundIsNotAFailure:
