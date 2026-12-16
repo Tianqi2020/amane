@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
-from ..crawlers.editions import EditionKind, image_cid, is_reissue_cid
+from ..crawlers.editions import EditionKind, image_cid, is_reissue_cid, source_edition
 from ..crawlers.models import MediaMetadata
 from .actor_merge import site_group
 from .identity import DATE_AGREE_DAYS, parse_date
@@ -72,7 +72,8 @@ def is_reissue_snapshot(key: str, data: MediaMetadata) -> bool:
     """这个快照的实体日是再版日: 已另存 ``release_reissue``、快照版次是包装 / 再版, 或 DMM 商品图的 cid 带再版后缀 (旧快照没有前者)."""
     if data.release_reissue:
         return True
-    if data.edition is not None and data.edition.kind in _REISSUE_EDITIONS:
+    own = source_edition(data.edition)  # 引擎推断后写进旧快照的版次不算来源事实
+    if own is not None and own.kind in _REISSUE_EDITIONS:
         return True
     if key.split(":", 1)[0] != "dmm":
         return False

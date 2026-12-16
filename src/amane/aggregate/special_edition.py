@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..crawlers.editions import EditionBasis, EditionKind, has_special_suffix, special_marker, url_cid
+from ..crawlers.editions import EditionBasis, EditionKind, has_special_suffix, source_edition, special_marker, url_cid
 from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from ..enums import MetadataField
 from ..observability import current
@@ -49,7 +49,8 @@ def has_special_edition(
         if source is not None and allowed_sites is not None and source.split(":", 1)[0] not in allowed_sites:
             continue
         snapshot = fetched.get(source) if source is not None else None
-        if snapshot is not None and snapshot.edition is not None and snapshot.edition.kind is EditionKind.SPECIAL:
+        own = source_edition(snapshot.edition) if snapshot is not None else None
+        if own is not None and own.kind is EditionKind.SPECIAL:
             return True
     return False
 
