@@ -666,18 +666,100 @@ async def test_unknown_cost_is_retried_next_time_not_marked_downloaded(repo: Rep
     assert gateway.downloads == ["r1", "r1"]  # 没写 downloaded_at: 下次搜索再处理
 
 
-async def test_body_links_are_ingested_even_when_the_board_quota_is_used_up(repo: Repository, tmp_path: Path) -> None:
+async def test_exhausted_board_skips_even_body_posts_without_opening_the_page(repo: Repository, tmp_path: Path) -> None:
     wallet = Wallet({BOARD: BoardQuota("高清有碼", 55, 55)}, NOW + timedelta(hours=6), 55)
     body = _BodyGateway({"AAA-001": [("r1", Post("AAA-001"))]}, text=MAGNET, wallet=wallet)
     await add_manual(repo, "AAA-001")
     executor, _ = make(repo, body, tmp_path)
     report = await executor.run()
-    assert (report.links, report.skipped_quota) == (1, 0)  # 正文帖不占次数, 不因次数用完而推迟
-    plain = FakeGateway({"BBB-002": [("r2", Post("BBB-002"))]}, wallet=wallet)
-    await add_manual(repo, "BBB-002")
-    other, _ = make(repo, plain, tmp_path)
-    again = await other.run()
-    assert (again.skipped_quota, again.downloaded, plain.downloads) == (1, 0, [])  # 要点下载的照旧留到明天
+    assert (report.links, report.skipped_quota, body.downloads) == (0, 1, [])  # 板块次数用完: 不打开页面, 推迟到明天
+    row = await repo.forum_tracking_get("AAA-001")
+    assert row is not None and row.last_result == "quota_skipped"
+
+
+async def test_page_without_remaining_marks_the_pool_as_used_up(repo: Repository, tmp_path: Path) -> None:
+    class ZeroLeft(FakeGateway):
+        async def download(
+            self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]
+        ) -> Downloaded:
+            self.downloads.append(resource_id)
+            page = ResourcePage(BOARD, "板块", (Attachment("s1", "x.zip", "1 KB"),), 0)
+            return Downloaded(page, None)  # 没调 allow: 执行器自己要把次数池记成用满
+
+    gateway = ZeroLeft({"AAA-001": [("r1", Post("AAA-001"))], "AAA-002": [("r2", Post("AAA-002"))]})
+    await add_manual(repo, "AAA-001", "AAA-002")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert gateway.downloads == ["r1"]  # 第二个番号没打开页面
+    assert report.skipped_quota == 2
+
+
+async def test_candidates_all_quota_unknown_retry_weekly(repo: Repository, tmp_path: Path) -> None:
+    class Unknown(FakeGateway):
+        async def download(
+            self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]
+        ) -> Downloaded:
+            raise ItemFailed("quota_unknown")
+
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, Unknown({"AAA-001": [("r1", Post("AAA-001")), ("r2", Post("AAA-001 v2"))]}), tmp_path)
+    await executor.run()
+    row = await repo.forum_tracking_get("AAA-001")
+    assert row is not None and row.next_search_at == datetime(2026, 12, 23, 0, 0, tzinfo=BEIJING)
+
+
+async def test_mixed_failures_still_retry_tomorrow(repo: Repository, tmp_path: Path) -> None:
+    class Mixed(FakeGateway):
+        async def download(
+            self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]
+        ) -> Downloaded:
+            raise ItemFailed("quota_unknown" if resource_id == "r1" else "download_failed")
+
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, Mixed({"AAA-001": [("r1", Post("AAA-001")), ("r2", Post("AAA-001 v2"))]}), tmp_path)
+    await executor.run()
+    row = await repo.forum_tracking_get("AAA-001")
+    assert row is not None and row.next_search_at is not None and row.next_search_at < NOW + timedelta(days=7)
+
+
+async def test_no_permission_is_terminal_and_not_a_consecutive_failure(repo: Repository, tmp_path: Path) -> None:
+    class Denied(FakeGateway):
+        async def download(
+            self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]
+        ) -> Downloaded:
+            self.downloads.append(resource_id)
+            page = ResourcePage(BOARD, "板块", (Attachment("s1", "x.zip", "1 KB", no_permission=True),), 5)
+            return Downloaded(page, None, rejected="no_permission")
+
+    numbers = [f"AAA-{i:03d}" for i in range(1, MAX_CONSECUTIVE_FAILURES + 3)]
+    gateway = Denied({n: [(f"r{n}", Post(n))] for n in numbers})
+    await add_manual(repo, *numbers)
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.stopped is None and len(gateway.downloads) == len(numbers)
+    resource = await repo.forum_resource_get(f"r{numbers[0]}")
+    assert resource is not None and resource.downloaded_at is not None and resource.last_error == "no_permission"
+    assert report.skipped_paid == len(numbers)
+
+
+async def test_marker_write_failure_does_not_fail_the_ingest(
+    repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = Path.write_text
+
+    def boom(self: Path, *args: object, **kwargs: object) -> int:
+        if self.name.startswith(".reprocessed"):
+            raise PermissionError("denied")
+        return original(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "write_text", boom)
+    gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))]})
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert (report.links, report.errors) == (1, 0)
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.downloaded_at is not None and resource.last_error is None
 
 
 async def test_ingest_writes_the_reprocessed_marker_only_on_success(repo: Repository, tmp_path: Path) -> None:

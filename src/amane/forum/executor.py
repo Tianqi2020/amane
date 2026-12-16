@@ -91,7 +91,7 @@ class ForumReport:
     downloaded: int = 0
     skipped_quota: int = 0
     skipped_paid: int = 0
-    """附件要花点数 (或判断不了是否免费) 而没点下载的帖子数."""
+    """附件要花点数 / 没有下载资格 (或判断不了是否免费) 而没点下载的帖子数."""
     links: int = 0
     errors: int = 0
     failures: dict[str, int] = field(default_factory=dict)
@@ -395,6 +395,7 @@ class ForumExecutor:
             return RESULT_NO_CANDIDATES, False
         skipped = False
         failed = False
+        unknown_only = True  # 失败的候选全是 quota_unknown (判断不了是否免费): 每周重试, 不每天
         for hit in candidates:
             existing = await self._repo.forum_resource_get(hit.resource_id)
             if existing is not None and existing.downloaded_at is not None:
@@ -404,6 +405,7 @@ class ForumExecutor:
             except ItemFailed as failure:
                 self.report.fail(failure.category)
                 failed = True
+                unknown_only = unknown_only and failure.category == "quota_unknown"
                 self._number_failures += 1
                 self._consecutive += 1
                 logger.warning(
@@ -423,11 +425,17 @@ class ForumExecutor:
             return RESULT_FOUND, True
         if skipped:
             return RESULT_QUOTA_SKIPPED, False
+        if failed and unknown_only:
+            return RESULT_NO_LINKS, False
         return (RESULT_FAILED if failed else RESULT_NO_LINKS), False
 
     async def _download(self, number: str, hit: SearchHit) -> bool:
         """下载一个候选帖并入库; 返回是否真的下载了 (``False`` = 板块次数用完, 留到明天)."""
-        board_id = hit.board_id  # 板块次数用完也要打开页面 (``allow`` 判不下载): 正文里有链接的帖不占次数, 不该被推迟
+        board_id = hit.board_id
+        if board_id and self._exhausted(board_id):  # 板块次数用完就不打开页面 (正文帖也推迟到明天)
+            self.report.skipped_quota += 1
+            await self._remember_skipped(number, hit)
+            return False
         dest = self._data_dir / DOWNLOADS_DIR / safe_dir_name(number) / safe_dir_name(hit.resource_id)
 
         def allow(page: ResourcePage) -> bool:
@@ -450,6 +458,11 @@ class ForumExecutor:
             await self._reject(number, hit, downloaded)
             return True
         if downloaded.path is None:
+            if downloaded.page.remaining == 0:  # 页面上写着剩余 0: 这个次数池记成已用满
+                page_board = board_id or downloaded.page.board_id
+                if page_board:
+                    pool = self._pool(page_board)
+                    self._used[pool] = max(self._used.get(pool, 0), self._limit(page_board))
             self.report.skipped_quota += 1
             await self._remember_skipped(number, hit)
             return False
@@ -468,8 +481,8 @@ class ForumExecutor:
         if downloaded.charged and board:
             pool = self._pool(board)
             self._used[pool] = self._used.get(pool, 0) + 1
-        if downloaded.rejected == "paid_attachment":
-            self.report.skipped_paid += 1  # 不是错误: 站点正常, 只是这个附件要花点数
+        if downloaded.rejected in {"paid_attachment", "no_permission"}:
+            self.report.skipped_paid += 1  # 不是错误 (也不计入连续失败): 站点正常, 只是这个附件要花点数 / 没有下载资格
         else:
             self.report.fail(downloaded.rejected or "rejected")
         await self._repo.forum_resource_save(
@@ -541,10 +554,6 @@ class ForumExecutor:
             )
         if error is not None:
             self.report.fail(error)
-        else:
-            await asyncio.to_thread(
-                (path.parent / MARKER_NAME).write_text, "1", "utf-8"
-            )  # 已按现行规则抽过, 存量补处理不必再读
         added = await self._repo.forum_links_add(links)
         self.report.links += added
         await self._repo.forum_resource_save(
@@ -560,3 +569,8 @@ class ForumExecutor:
             )
         )
         logger.info("forum resource ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
+        if error is None:
+            try:  # 入库之后才写标记 (写失败不能让入库失败)
+                await asyncio.to_thread((path.parent / MARKER_NAME).write_text, "1", "utf-8")
+            except OSError as exc:
+                logger.warning("forum reprocessed marker not written", error=type(exc).__name__)
