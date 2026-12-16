@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 import structlog
 from pydantic import BaseModel
-from sqlalchemy import and_, asc, bindparam, func, insert, or_, text, update
+from sqlalchemy import and_, asc, bindparam, case, func, insert, or_, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -55,6 +55,7 @@ _EXCLUSIVE_FIELDS: dict[TaskType, str] = {
 _SERIAL_FIELDS: dict[TaskType, str] = {
     TaskType.REFRESH: "library_id",
     TaskType.FACET_DEDUP: "kind",  # (fork) 同一分类的查重一个接一个跑 (手动提交与批量刮削后自动排的可能撞上)
+    TaskType.ACTOR_SCRAPE: "actor_id",  # (fork, Q229 复审) 完整重刮与补抓 (only_sites) 分成两条行时不同时刮同一个演员
 }
 """同一个键同一时刻只跑一个的类型 (台账 Q195): 有同类型同键的任务在跑时, 排队中的那个本轮不认领, 等前一个跑完.
 
@@ -434,6 +435,16 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
             key = (row.task_type, value)
             existing_id = active[row.task_type].get(value)
             existing = reused.get(existing_id) if existing_id is not None else None
+            if (
+                existing is not None
+                and existing.type == TaskType.ACTOR_SCRAPE
+                and existing.status == TaskStatus.RUNNING
+                and existing.payload.get("only_sites")
+                and not row.payload.get("only_sites")
+            ):
+                # (fork, Q229 复审) 在跑的是只补抓部分站的跟进任务: 用户要的完整重刮不能被它顶替 (载荷在运行中已读走, 改了也不生效), 另排一条;
+                # 串行键 (``_SERIAL_FIELDS``) 保证两条不同时刮同一个演员.
+                existing = None
             if existing is not None:
                 # 被多个请求共享的互斥任务 (如演员刮削) 只留首个组: 计数按 group_id 记, 后来的请求不改归属.
                 if row.root_task_id is not None and existing.root_task_id is None:
@@ -457,8 +468,9 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 elif (
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
-                    and existing.payload.get("no_defer") is True
+                    and (existing.payload.get("no_defer") is True or existing.payload.get("only_sites"))
                     and not row.payload.get("no_defer")
+                    and not row.payload.get("only_sites")
                 ):
                     existing.payload = dict(row.payload)
                     existing.priority = max(existing.priority, row.priority)
@@ -1193,20 +1205,51 @@ class TasksRepoMixin(RepositoryMixinBase):
         requeue_types: Iterable[TaskType] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE),
         *,
         error: str = "上次运行异常退出, 任务被中断",
+        count_types: Iterable[TaskType] = (),
+        max_interrupts: int = 3,
     ) -> tuple[int, int]:
         """清扫残留的 RUNNING: 启动时 (进程被强杀, 没走优雅关停) 须在 worker 认领前调用; 优雅关停在全部 worker 处置完后调用.
 
         ``requeue_types`` 只读网络、重跑无副作用, 放回 QUEUED (清 started_at, 不加 retries) 自动重跑;
         其余类型可能已半途改过文件, 标 FAILED (``error`` 为失败原因) 交人工处理. 返回 (放回队列数, 标失败数).
+
+        (fork, Q229 复审) ``count_types`` 里的类型放回时 ``retries`` 加 1, 加完达到 ``max_interrupts`` 就改标 FAILED (防止某个任务每次一跑就
+        把进程弄崩、启动清扫又放回去的崩溃循环). 只在启动清扫 (上次是强杀 / 崩溃) 时传; 优雅关停不是崩溃, 不计数.
         """
         types = list(requeue_types)
+        counted = [t for t in count_types if t in types]
         async with self._write_session() as session:
             requeued = 0
+            looped = 0
+            if counted:
+                result = await session.exec(
+                    update(Task)
+                    .where(
+                        col(Task.status) == TaskStatus.RUNNING,
+                        col(Task.type).in_(counted),
+                        col(Task.retries) + 1 >= max_interrupts,
+                    )
+                    .values(
+                        {
+                            col(Task.status): TaskStatus.FAILED,
+                            col(Task.error): f"{error} (已连续被中断 {max_interrupts} 次, 不再自动重跑)",
+                            col(Task.finished_at): _utcnow(),
+                            col(Task.retries): col(Task.retries) + 1,
+                        }
+                    )
+                )
+                looped = result.rowcount
             if types:
                 result = await session.exec(
                     update(Task)
                     .where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(types))
-                    .values({col(Task.status): TaskStatus.QUEUED, col(Task.started_at): None})
+                    .values(
+                        {
+                            col(Task.status): TaskStatus.QUEUED,
+                            col(Task.started_at): None,
+                            col(Task.retries): col(Task.retries) + case((col(Task.type).in_(counted), 1), else_=0),
+                        }
+                    )
                 )
                 requeued = result.rowcount
             result = await session.exec(
@@ -1221,7 +1264,7 @@ class TasksRepoMixin(RepositoryMixinBase):
                 )
             )
             await session.commit()
-            return requeued, result.rowcount
+            return requeued, result.rowcount + looped
 
     async def active_exclusive_ids(self, task_types: Iterable[TaskType], key: str, ids: Sequence[int]) -> set[int]:
         """载荷整数键 ``key`` 落在 ``ids`` 里、且仍在排队或运行的任务的键值; 只查本批 id, 不受条数上限影响."""
