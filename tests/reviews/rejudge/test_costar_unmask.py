@@ -66,18 +66,18 @@ async def test_costar_withdraw_retag_and_rescrape(repo: Repository) -> None:
 
 
 async def test_unmask_only_counts(repo: Repository) -> None:
+    """标签补回不在离线重算范围: 词表版本变了要重刮, 没变保持; 文本字段仍有人工才能定的处也保持."""
     from amane.aggregate.unmask import load_lexicon
-    from amane.db.repo_types import _utcnow  # noqa: F401
 
-    meta = await repo.upsert_metadata("UM-1", title="強●")
+    meta = await repo.upsert_metadata("UM-1", title="妖●な人妻")
     assert meta.id is not None
     async with repo._write_session() as session:
         session.add(
             UnmaskRecord(
                 metadata_id=meta.id,
-                field=MetadataField.TITLE,
-                original="強●",
-                restored="強●",
+                field=MetadataField.TAGS,
+                original="x",
+                restored="x",
                 pending=1,
                 lexicon_version="old",
             )
@@ -85,9 +85,9 @@ async def test_unmask_only_counts(repo: Repository) -> None:
         session.add(
             UnmaskRecord(
                 metadata_id=meta.id,
-                field=MetadataField.PLOT,
-                original="●●",
-                restored="●●",
+                field=MetadataField.TITLE,
+                original="妖●な人妻",  # 单一候选但紧挨的汉字不在词里: 新规则下仍要人看
+                restored="妖●な人妻",
                 pending=1,
                 lexicon_version=load_lexicon().version,
             )
