@@ -103,6 +103,19 @@ async def _undo_entry(repo: RepoDep, entry: ReviewRejudgeLog) -> ReviewRejudgeLo
             return await repo.undo_nfo_value_rejudge(entry.id)
         if any(f.get("undo") == "unmask_value" for f in entry.follow_ups):
             return await repo.undo_unmask_rejudge(entry.id)
+        corrections = next((f for f in entry.follow_ups if f.get("undo") == "actor_corrections"), None)
+        if corrections is not None:
+            if entry.undone_at is not None:
+                raise HTTPException(409, detail="这条重审改动已经撤销")
+            # 先还原演员的值 (演员值在重审之后又被改过的跳过, 这时整条不撤, 什么都不动), 再还原审核行
+            reverted = await repo.revert_actor_corrections(
+                str(corrections["batch"]), only_ids=[int(i) for i in corrections.get("ids", [])]
+            )
+            if reverted.skipped:
+                raise HTTPException(
+                    409, detail="演员的值在重审之后又被改动过, 不能直接撤销: " + "; ".join(reverted.skipped)
+                )
+            return await repo.undo_rejudge_columns(entry.id)
         return await repo.undo_rejudge_columns(entry.id)
     except RejudgeLogNotFound as exc:
         raise HTTPException(404, detail="重审日志不存在") from exc
