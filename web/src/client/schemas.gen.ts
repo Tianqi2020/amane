@@ -31350,6 +31350,11 @@ export const TaskGroupClearGroupSchema = {
             type: 'boolean',
             title: 'Removed',
             default: false
+        },
+        archived: {
+            type: 'boolean',
+            title: 'Archived',
+            default: false
         }
     },
     type: 'object',
@@ -31393,6 +31398,11 @@ export const TaskGroupClearResponseSchema = {
         cleared: {
             type: 'integer',
             title: 'Cleared',
+            default: 0
+        },
+        archived: {
+            type: 'integer',
+            title: 'Archived',
             default: 0
         },
         skipped: {
@@ -31522,6 +31532,11 @@ export const TaskGroupItemSchema = {
             type: 'string',
             format: 'date-time',
             title: 'Created At'
+        },
+        archived: {
+            type: 'boolean',
+            title: 'Archived',
+            default: false
         },
         total: {
             type: 'integer',
