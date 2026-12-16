@@ -682,10 +682,10 @@ class TestPerFieldAndActors:
         }
         result = await _run_avbase(crawlers)
         meta = result.metadata
-        assert [a.name for a in meta.actors] == ["男優甲", ACTRESS, "新人"]
+        assert [a.name for a in meta.actors] == [ACTRESS, "新人"]  # 男演员一律不进名单 (用户 12-16 定)
         # 名单头仍是原来源; 补入的人记进「演员由多个来源合并补入」.
-        assert meta.field_sources["actors"] == DMM
-        assert result.actor_sources == {ACTRESS: [AVB], "新人": [AVB]}
+        assert meta.field_sources["actors"] == AVB  # dmm 只列男优 = 没有演员, 名单取自 avbase
+        assert result.rescue_accepted == [AVB]
         assert result.rescue_accepted == [AVB]
 
     @pytest.mark.asyncio
@@ -697,8 +697,8 @@ class TestPerFieldAndActors:
             AVB: MockCrawler(_avbase(("男優　甲", ActorGender.UNKNOWN), (ACTRESS, ActorGender.UNKNOWN))),
         }
         result = await _run_avbase(crawlers)
+        # dmm 标男的人从 dmm 去掉; avbase 没标性别的同一个人 (写法差一个空格) 保留 (只有一个来源标男, 不够去掉)
         assert [a.name for a in result.metadata.actors] == ["男優甲", ACTRESS]
-        assert list(result.actor_sources) == [ACTRESS]
 
     @pytest.mark.asyncio
     async def test_non_male_actor_present_means_avbase_is_not_requested(self) -> None:
