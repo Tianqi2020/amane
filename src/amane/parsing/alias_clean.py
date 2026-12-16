@@ -17,16 +17,18 @@
 6. (fork, 2026-12-16 按开发库全部别名与 minnano 缓存 2286 行别名核过, 补第 5 条漏掉的):
    名字后跟「」『』里的所属 / 来源 (``井上理香子「フェアリーズ」``) 去掉注记留名字; 带伏字 (〇◯●○)、♀♂、※、…或其余「」『』的丢弃
    (``♀251女子大生か◯ちゃん``、``※女優名勝手に変更するな!``); 方括号不动 (``KAHO[夏帆]`` 里是另一种写法); 末尾单个「?」是真名不明的标记, 丢弃; 名字里有字母之后紧跟编号
-   (``あや美人魔女85``、``県立商業科3美術部``, ``2世`` 除外) 丢弃; 括号组之后还接着三个字以上 (``外川さん(仮)OLちゃん。``,
-   括号里是读音的不算) 丢弃; 带假名或汉字、去掉末尾读音括号与「・」后超过 ``_MAX_KANJI_NAME`` 字的丢弃 (最长的真名写法约 16 字,
+   (``あや美人魔女85``、``県立商業科3美術部``; ``2世`` ``2代目`` 与结尾年份除外) 丢弃; 括号组之后还接着五个字以上 (``外川さん(仮)OLちゃん。``,
+   括号里是读音的不算) 丢弃, 开头的括号注记 (``（旧）佐藤遥希``) 去掉后重新清洗; 带假名或汉字、去掉末尾读音括号与「・」后超过 ``_MAX_KANJI_NAME`` 字的丢弃 (最长的真名写法约 16 字,
    如「祐天寺ドレミファ千歳可愛衣夏菜子」; 纯假名不按长度算, 那多半是读音或外国人名的片假名写法).
 
 保留: 单字艺名、``@LISA`` 这类带符号的名字、``神乃るな（かみのるな）`` 这类成对括号的写法 (由 ``split_actor_aliases`` 拆读音)、
-``〜2世`` 这类名字里的数字 (数字只在紧挨「vol / file / # / TV / 発禁」之类系列词时才算标题).
+``〜2世`` ``〜2代目`` 这类名字里的数字、同名区分的结尾年份 (``高瀬りな2020``, 见 ``handlers/scrape.py::_record_year_namesakes``);
+数字在第 5 条只认紧挨「vol / file / # / TV / 発禁」之类系列词的, 第 6 条再认「三个字以上的名字之后紧跟编号」.
 """
 
 import re
 
+from .actor_name import _EAST_ASIAN_NAME_CHAR
 from .placeholder import is_placeholder
 
 _FOOTNOTE = re.compile(r"\s*[*＊]\s*[0-9０-９]+\s*$")
@@ -43,12 +45,16 @@ _TITLE_LIKE = re.compile(
 _MAX_ALIAS_LENGTH = 30
 # (fork) 第 6 条
 _ANNOTATION_TAIL = re.compile(r"^(?P<head>.+?)\s*[「『][^「」『』]*[」』]$")
-_TITLE_MARKS = re.compile(r"[〇◯●○♀♂※…「」『』]")
+_LEADING_GROUP = re.compile(r"^[（(][^（）()]*[）)]\s*(?P<rest>.+)$")
+# minnano 等解析时先做 NFKC, 「…」会变成「...」.
+_TITLE_MARKS = re.compile(r"[〇◯●○♀♂※…「」『』]|\.{3}")
 _READING_TAIL = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
-_EMBEDDED_NUMBER = re.compile(r"[^\W\d_]{3,}[0-9０-９]+(?!世)")
+# 占有量词: 数字串不回退, ``相川みゆ12世`` 不会被拆成「相川みゆ1」+「2世」.
+_EMBEDDED_NUMBER = re.compile(r"[^\W\d_]{3,}(?P<num>[0-9０-９]++)(?!世|代目)")
+_YEAR = re.compile(r"(?:19|20|１９|２０)[0-9０-９]{2}")
 _TEXT_AFTER_GROUP = re.compile(r"[（(](?P<inner>[^（）()]*)[）)](?P<after>[^（）()]+)$")
-_KANA_ONLY = re.compile(r"[\u3040-\u30ffー\s/／]*")
-_KANA_OR_KANJI = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
+_READING_ONLY = re.compile(r"[\u3040-\u30ffー\uff66-\uff9d\s/／・]*|[A-Za-z\s.'\-/／]*")
+_KANA_ONLY = re.compile(r"[\u3040-\u30ffー\uff66-\uff9d\s/／]*")
 _MAX_KANJI_NAME = 16
 
 
@@ -86,6 +92,11 @@ def clean_actor_alias(value: str) -> str | None:
     text = value.strip()
     while (stripped := _FOOTNOTE.sub("", text)) != text:
         text = stripped
+    # (fork) 第 6 条: 名字后的「」注记、开头的括号注记 (``（旧）佐藤遥希``) 去掉, 剩下的整条重新清洗 (幂等: 下次进来就没有注记了)
+    if (annotated := _ANNOTATION_TAIL.match(text)) is not None:
+        return clean_actor_alias(annotated.group("head"))
+    if (leading := _LEADING_GROUP.match(text)) is not None:
+        return clean_actor_alias(leading.group("rest"))
     if has_section_label(text):
         return None
     text = _balance(text)
@@ -93,8 +104,6 @@ def clean_actor_alias(value: str) -> str | None:
         return None
     if len(text) > _MAX_ALIAS_LENGTH or _TITLE_LIKE.search(text):
         return None
-    if (annotated := _ANNOTATION_TAIL.match(text)) is not None:
-        text = annotated.group("head").strip()
     return None if _looks_like_title(text) else text
 
 
@@ -103,12 +112,20 @@ def _looks_like_title(text: str) -> bool:
     if _TITLE_MARKS.search(text) or (len(text) > 1 and text[-1] in "?？"):
         return True
     after = _TEXT_AFTER_GROUP.search(text)
-    if after is not None and len(after.group("after").strip()) >= 3 and not _KANA_ONLY.fullmatch(after.group("inner")):
-        return True
+    if (
+        after is not None
+        and len(after.group("after").strip()) >= 5
+        and not _READING_ONLY.fullmatch(after.group("inner"))
+    ):
+        return True  # 括号组之后还接着正文 (``外川さん(仮)OLちゃん。``); 括号里是读音、后面只是短名字的不算
     core = text
     while (stripped := _READING_TAIL.sub("", core)) != core:
         core = stripped
     core = re.sub(r"[・\s]", "", core)
-    if _KANA_OR_KANJI.search(core) and _EMBEDDED_NUMBER.search(core):
+    if not _EAST_ASIAN_NAME_CHAR.search(core):
+        return False
+    for match in _EMBEDDED_NUMBER.finditer(core):
+        if match.end() == len(core) and _YEAR.fullmatch(match.group("num")):
+            continue  # 同名区分的结尾年份 (``高瀬りな2020``)
         return True
-    return bool(_KANA_OR_KANJI.search(core)) and not _KANA_ONLY.fullmatch(core) and len(core) > _MAX_KANJI_NAME
+    return not _KANA_ONLY.fullmatch(core) and len(core) > _MAX_KANJI_NAME
