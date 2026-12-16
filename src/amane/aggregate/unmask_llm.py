@@ -200,6 +200,7 @@ def cached_rulings(
                 and span.masked == question.masked
                 and span.method is UnmaskMethod.LLM
                 and span.status is UnmaskStatus.APPLIED
+                and tuple(span.options) == question.options
                 and span.fill in question.options
                 and span.confidence is not None
             ):

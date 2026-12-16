@@ -3,6 +3,7 @@
 import hashlib
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from sqlmodel import col, select
 
@@ -22,6 +23,9 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
+
+if TYPE_CHECKING:
+    from sqlmodel.ext.asyncio.session import AsyncSession
 
 AUTO_MAJORITY = "auto_majority"
 """``ActorFieldReview.resolution``: 按独立来源票数严格多的一方自动定了 (重审执行时采用, 可在审核页改判)."""
@@ -295,65 +299,69 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
         """按批次还原 (后做的先还原). 字段当前值不再是当时写入的值、别名名字已被占用的项跳过并报告, 不覆盖之后的改动.
 
         ``only_ids`` (fork): 只还原这批里这些纠正行 (按站还原用)."""
-        result = ActorCorrectionResult()
         async with self._write_session() as session:
             await acquire_write_lock(session)
-            stmt = (
-                select(ActorCorrection)
-                .where(col(ActorCorrection.batch_id) == batch_id, col(ActorCorrection.reverted_at).is_(None))
-                .order_by(col(ActorCorrection.id).desc())
-            )
-            if only_ids is not None:
-                stmt = stmt.where(col(ActorCorrection.id).in_(list(only_ids)))
-            rows = (await session.exec(stmt)).all()
-            for row in rows:
-                label = f"{row.actor_id}:{row.kind}:{row.target}"
-                actor = await session.get(Actor, row.actor_id)
-                if actor is None:
-                    result.skipped.append(f"{label} 演员已不存在")
-                    continue
-                if row.kind == "alias":
-                    name = str(row.old_value)
-                    taken = (
-                        await session.exec(
-                            select(ActorAlias.id).where(
-                                col(ActorAlias.actor_id) == row.actor_id, col(ActorAlias.name) == name
-                            )
-                        )
-                    ).first()
-                    if ActorField.ALIASES in locked_fields_of(actor):
-                        result.skipped.append(f"{label} 别名已锁定")
-                        continue
-                    if taken is not None or name == actor.name:
-                        # 名字已经在了, 等同已还原: 标记处理过, 不再每次重报.
-                        row.reverted_at = _utcnow()
-                        session.add(row)
-                        result.skipped.append(f"{label} 名字已存在, 视为已还原")
-                        continue
-                    session.add(
-                        ActorAlias(
-                            actor_id=row.actor_id, name=name, position=row.old_position or 0, match_key=match_key(name)
-                        )
-                    )
-                elif row.kind == "field" and row.target in CORRECTION_FIELDS and isinstance(row.old_value, dict):
-                    if getattr(actor, row.target) != _coerce_correction_value(row.target, row.new_value):
-                        result.skipped.append(f"{label} 当前值已不是当时写入的值")
-                        continue
-                    old = row.old_value
-                    setattr(actor, row.target, _coerce_correction_value(row.target, old.get("value")))
-                    sources = dict(actor.field_sources or {})
-                    if old.get("source"):
-                        sources[row.target] = old["source"]
-                    else:
-                        sources.pop(row.target, None)
-                    actor.field_sources = sources
-                    actor.updated_at = _utcnow()
-                    session.add(actor)
-                else:
-                    result.skipped.append(f"{label} 不支持")
-                    continue
-                row.reverted_at = _utcnow()
-                session.add(row)
-                result.done += 1
+            result = await revert_corrections_in_session(session, batch_id, only_ids=only_ids)
             await session.commit()
         return result
+
+
+async def revert_corrections_in_session(
+    session: AsyncSession, batch_id: str, *, only_ids: Collection[int] | None = None
+) -> ActorCorrectionResult:
+    """``revert_actor_corrections`` 的核心: 在调用方已持写锁的会话里还原, 不提交 (调用方与别的写入同一事务)."""
+    result = ActorCorrectionResult()
+    stmt = (
+        select(ActorCorrection)
+        .where(col(ActorCorrection.batch_id) == batch_id, col(ActorCorrection.reverted_at).is_(None))
+        .order_by(col(ActorCorrection.id).desc())
+    )
+    if only_ids is not None:
+        stmt = stmt.where(col(ActorCorrection.id).in_(list(only_ids)))
+    rows = (await session.exec(stmt)).all()
+    for row in rows:
+        label = f"{row.actor_id}:{row.kind}:{row.target}"
+        actor = await session.get(Actor, row.actor_id)
+        if actor is None:
+            result.skipped.append(f"{label} 演员已不存在")
+            continue
+        if row.kind == "alias":
+            name = str(row.old_value)
+            taken = (
+                await session.exec(
+                    select(ActorAlias.id).where(col(ActorAlias.actor_id) == row.actor_id, col(ActorAlias.name) == name)
+                )
+            ).first()
+            if ActorField.ALIASES in locked_fields_of(actor):
+                result.skipped.append(f"{label} 别名已锁定")
+                continue
+            if taken is not None or name == actor.name:
+                # 名字已经在了, 等同已还原: 标记处理过, 不再每次重报.
+                row.reverted_at = _utcnow()
+                session.add(row)
+                result.skipped.append(f"{label} 名字已存在, 视为已还原")
+                continue
+            session.add(
+                ActorAlias(actor_id=row.actor_id, name=name, position=row.old_position or 0, match_key=match_key(name))
+            )
+        elif row.kind == "field" and row.target in CORRECTION_FIELDS and isinstance(row.old_value, dict):
+            if getattr(actor, row.target) != _coerce_correction_value(row.target, row.new_value):
+                result.skipped.append(f"{label} 当前值已不是当时写入的值")
+                continue
+            old = row.old_value
+            setattr(actor, row.target, _coerce_correction_value(row.target, old.get("value")))
+            sources = dict(actor.field_sources or {})
+            if old.get("source"):
+                sources[row.target] = old["source"]
+            else:
+                sources.pop(row.target, None)
+            actor.field_sources = sources
+            actor.updated_at = _utcnow()
+            session.add(actor)
+        else:
+            result.skipped.append(f"{label} 不支持")
+            continue
+        row.reverted_at = _utcnow()
+        session.add(row)
+        result.done += 1
+    return result
