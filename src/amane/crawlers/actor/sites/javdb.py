@@ -36,6 +36,8 @@ _GENDER_TOKENS: dict[str, ActorGender] = {
 
 
 class JavDBActorCrawler(ActorCrawler):
+    accepts_known_url = True  # (fork, Q230) 排队放弃后的补抓任务带搜索到的详情页网址, 直接取页
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(

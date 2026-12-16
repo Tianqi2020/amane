@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.config import ActorScrapingConfig, HotSettings
-from amane.crawlers.actor import ActorFetcher, ActorMetadata
+from amane.crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata
 from amane.crawlers.queue_clock import QueueClock, queue_wait
 from amane.db.models import FacetKind, Task, TaskStatus, TaskType
 from amane.enums import ActorGender, SiteName
@@ -30,6 +30,7 @@ from amane.observability.models import SiteOutcomeKind
 from amane.observability.recorder import Recorder
 
 if TYPE_CHECKING:
+    from amane.crawlers.base import CrawlerProfile
     from amane.db.repository import Repository
 
 
@@ -272,3 +273,67 @@ async def test_deferred_javdb_falls_back_to_stored_snapshot_even_without_cache(
     again = await _run(handler, follow_payload, hot, tmp_path)
     assert again.success
     assert javdb.calls == calls + 1  # 刚记过失败冷却也要真的请求一次
+
+
+class _SearchThenScrape(ActorCrawler):
+    """javdb 的形状: 搜索一次请求 (不排队), 取详情页一次请求 (排队); 记录各自的次数."""
+
+    accepts_known_url = True
+    detail_url = "https://javdb.example/actors/abc"
+
+    def __init__(self, meta: ActorMetadata, *, scrape_queue: float):
+        self._meta = meta
+        self.scrape_queue = scrape_queue
+        self.searches = 0
+        self.scrapes: list[str] = []
+        self.name = SiteName.JAVDB
+        self.client = None
+
+    @classmethod
+    def profile(cls) -> CrawlerProfile:  # pragma: no cover - 不用
+        raise NotImplementedError
+
+    async def _search(self, name: str) -> str | None:
+        self.searches += 1
+        return self.detail_url
+
+    async def _scrape(self, url: str) -> ActorMetadata | None:
+        self.scrapes.append(url)
+        if self.scrape_queue:
+            with queue_wait():
+                await asyncio.sleep(self.scrape_queue)
+        return self._meta
+
+    async def _guarded(self, call):  # type: ignore[no-untyped-def]
+        return await call()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_followup_after_queue_giveup_skips_search_and_fetches_detail_page_only(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """Q230: 搜索已完成、取详情页排队超限而放弃时, 搜到的网址带进补抓任务; 补抓只发详情页请求, 不再搜索."""
+    actor_id = await _actor(repo, "Alice")
+    javdb = _SearchThenScrape(
+        ActorMetadata(
+            name="Alice", aliases=["中文别名"], gender=ActorGender.FEMALE, source_url=_SearchThenScrape.detail_url
+        ),
+        scrape_queue=30.0,
+    )
+    crawlers, _ = _crawlers(javdb)  # type: ignore[arg-type]
+    hot = _hot(defer_max_wait_seconds=1)
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot)
+
+    first = await _run(handler, ActorScrapePayload(actor_id=actor_id), hot, tmp_path)
+    assert first.result is not None
+    assert first.result.failed_sites == ["javdb"]
+    assert javdb.searches == 1
+    follow_payload = ActorScrapePayload.model_validate(first.followups[0].payload)
+    assert follow_payload.known_urls == {"javdb": _SearchThenScrape.detail_url}
+
+    javdb.scrape_queue = 0.0
+    again = await _run(handler, follow_payload, hot, tmp_path)
+    assert again.success
+    assert javdb.searches == 1  # 补抓没有再搜索
+    assert javdb.scrapes[-1] == _SearchThenScrape.detail_url
+    assert "中文别名" in await repo.get_actor_aliases(actor_id)

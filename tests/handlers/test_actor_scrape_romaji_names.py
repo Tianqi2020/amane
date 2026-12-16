@@ -1,5 +1,6 @@
-"""Q227: javdatabase 等要罗马字名的来源, 查找名里已有的拉丁「姓 名」要换成「名 姓」先试."""
+"""Q227: javdatabase 等要罗马字名的来源. r18dev 罗马字是「名 姓」, 与演员页地址同序, 原样用; 查找名里同词集的拉丁名换成罗马字写法."""
 
+from amane.crawlers.actor.sites.javdatabase import slug_candidates
 from amane.handlers.actor_scrape import _names_for
 
 
@@ -11,23 +12,23 @@ class _Plain:
     pass
 
 
-def test_latin_lookup_name_in_family_given_order_is_flipped_first() -> None:
-    # 真实数据: 别的来源存了 Onodera Mayu, r18dev 罗马字也是 Onodera Mayu; javdatabase 演员页是 /idols/mayu-onodera/.
-    got = _names_for(_Romaji(), ["小野寺真優", "Onodera Mayu"], ["Onodera Mayu"])
+def test_romaji_used_in_original_order_first_slug_matches() -> None:
+    got = _names_for(_Romaji(), ["堀沢茉由"], ["Mayu Horisawa"])
+    assert got == ["堀沢茉由", "Mayu Horisawa"]
+    assert slug_candidates(got[1])[0] == "mayu-horisawa"
+
+
+def test_family_given_latin_lookup_name_replaced_by_romaji_order() -> None:
+    # 别的来源存了 Onodera Mayu (姓 名); r18dev 罗马字 Mayu Onodera; javdatabase 演员页 /idols/mayu-onodera/.
+    got = _names_for(_Romaji(), ["小野寺真優", "Onodera Mayu"], ["Mayu Onodera"])
     assert got == ["小野寺真優", "Mayu Onodera"]
+    assert slug_candidates(got[1])[0] == "mayu-onodera"
 
 
-def test_romaji_only_is_appended_flipped() -> None:
-    assert _names_for(_Romaji(), ["ジューン・ラブジョイ"], ["Lovejoy June"]) == ["ジューン・ラブジョイ", "June Lovejoy"]
-
-
-def test_latin_name_not_matching_romaji_kept() -> None:
-    got = _names_for(_Romaji(), ["Aoi Amano", "天野碧"], ["Amano Aoi"])
-    # 已是「名 姓」的同词集名也统一成罗马字反序 (同一个人, 爬虫按词集去重), 不重复追加
-    assert got == ["Aoi Amano", "天野碧"]
-    assert _names_for(_Romaji(), ["Jane Doe"], ["Amano Aoi"]) == ["Jane Doe", "Aoi Amano"]
+def test_unrelated_latin_name_kept_and_romaji_appended() -> None:
+    assert _names_for(_Romaji(), ["Jane Doe"], ["Aoi Amano"]) == ["Jane Doe", "Aoi Amano"]
 
 
 def test_other_sources_untouched_and_no_romaji_untouched() -> None:
-    assert _names_for(_Plain(), ["Onodera Mayu"], ["Onodera Mayu"]) == ["Onodera Mayu"]
+    assert _names_for(_Plain(), ["Onodera Mayu"], ["Mayu Onodera"]) == ["Onodera Mayu"]
     assert _names_for(_Romaji(), ["Onodera Mayu"], []) == ["Onodera Mayu"]
