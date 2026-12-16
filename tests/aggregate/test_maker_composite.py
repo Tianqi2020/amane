@@ -5,7 +5,7 @@ from collections import defaultdict
 import pytest
 
 from amane.aggregate import aggregate
-from amane.aggregate.maker_composite import MakerLexicon, normalize_makers, parse_composite
+from amane.aggregate.maker_composite import MakerLexicon, _key, normalize_makers, parse_composite
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.enums import MetadataField, SiteName
 from tests.aggregate.test_engine import MockCrawler
@@ -98,19 +98,124 @@ async def test_series_never_taken_from_local_nfo_but_rescue_series_is() -> None:
     assert result.raw[str(SiteName.LOCAL_NFO)]["series"].endswith("旧系列")  # 原始快照保留
 
 
+PAIRS = (
+    [(f"社{i}/妄想族", f"Co{i}/Mousouzoku") for i in range(6)]
+    + [(f"局{i}/妄想族", f"Co{i}/Daydreamers") for i in range(3)]
+    + [
+        ("他社/妄想族", "Ta Co/HERO"),
+        ("甲社/妄想族", "Kou Co/Daydream Tribe"),
+        ("乙社/妄想族", "Otsu Co/Daydream Tribe"),
+    ]
+)
+
+
+def test_canonical_parent_unified_by_dominant_spelling() -> None:
+    lexicon = MakerLexicon.build([], PAIRS)
+    assert lexicon.canonical[_key("妄想族")] == "Mousouzoku"
+    assert lexicon.canonical[_key("Daydreamers")] == "Mousouzoku"
+    assert _key("HERO") not in lexicon.canonical  # 只出现一次: 不当同一家
+
+
 @pytest.mark.asyncio
-async def test_persist_layer_splits_rule_target_composite(repo) -> None:
-    """规则别名的目标是 DMM 复合写法时, 落库前再拆一次."""
+async def test_dmm_japanese_composite_ends_as_single_english_parent() -> None:
+    """DMM 的日文复合值没有整条规则时, 拆出的上级按库内统一成同一个英文写法 (同一家公司只剩一个写法)."""
+    from tests.aggregate.test_engine import _rule_loader, _rules
+
+    routes = defaultdict(lambda: [DMM])
+    crawlers = {str(DMM): MockCrawler(_meta("新社/妄想族", "新社/妄想族"))}
+    lexicon = MakerLexicon.build(["A社/妄想族", "B社/妄想族"], PAIRS)
+    result = await aggregate(
+        SearchQuery("X-1"), crawlers, routes, maker_lexicon=lexicon, load_rules=_rule_loader(_rules())
+    )
+    assert result.metadata.studio == "Mousouzoku"
+    assert result.metadata.publisher == "新社"
+    assert any(n.startswith("composite_parent:") for n in result.field_notes["studio"])
+
+
+@pytest.mark.asyncio
+async def test_whole_name_rule_applies_before_split() -> None:
+    """复合名有整条规则 (英文映射) 时先套规则; 目标是复合写法就再按口径拆, 上级仍统一."""
+    from amane.db.facet_rules import RuleEntry
+    from amane.db.models import FacetRuleAction
+    from tests.aggregate.test_engine import _rule_loader, _rules
+
+    rules = _rules(
+        {
+            ("studio", "新社/妄想族"): RuleEntry(FacetRuleAction.ALIAS, target_name="New Co/Daydream Tribe"),
+            ("publisher", "新社/妄想族"): RuleEntry(FacetRuleAction.ALIAS, target_name="New Co/Daydream Tribe"),
+        }
+    )
+    routes = defaultdict(lambda: [DMM])
+    crawlers = {str(DMM): MockCrawler(_meta("新社/妄想族", "新社/妄想族"))}
+    lexicon = MakerLexicon.build(["A社/妄想族", "B社/妄想族", "Cee Co/Daydream Tribe", "Dee Co/Daydream Tribe"], PAIRS)
+    result = await aggregate(
+        SearchQuery("X-1"), crawlers, routes, maker_lexicon=lexicon, load_rules=_rule_loader(rules)
+    )
+    assert result.metadata.studio == "Mousouzoku"
+    assert result.metadata.publisher == "New Co"
+
+
+@pytest.mark.asyncio
+async def test_manual_rule_target_not_split() -> None:
+    lexicon = MakerLexicon.build(["A社/妄想族", "B社/妄想族"], PAIRS, manual_targets=["用户定/妄想族"])
+    norm = normalize_makers({"dmm": _meta("x", "x")}, lexicon)
+    assert norm.split_final(MetadataField.STUDIO, "用户定/妄想族") == ("用户定/妄想族", [])
+    assert norm.split_final(MetadataField.STUDIO, "别人/妄想族")[0] == "Mousouzoku"
+
+
+async def _seed_two_hubs(repo) -> None:
     from amane.db.models import Metadata
-    from amane.db.repos.facet_helpers import split_composite_makers
 
     async with repo._session() as session:
         session.add(Metadata(number="A-1", title="t", studio="B社/妄想族", publisher="B社/妄想族"))
         session.add(Metadata(number="A-2", title="t", studio="C社/妄想族", publisher="C社/妄想族"))
-        await session.flush()
-        meta = Metadata(number="A-3", title="t", studio="パコ団/妄想族", publisher="パコ団/妄想族")
-        await split_composite_makers(session, meta)
-        assert (meta.studio, meta.publisher) == ("妄想族", "パコ団")
-        keep = Metadata(number="A-4", title="t", studio="ACDC/ロック社", publisher=None)
-        await split_composite_makers(session, keep)
-        assert keep.studio == "ACDC/ロック社"
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_persist_split_only_on_scrape_write(repo) -> None:
+    """落库兜底拆分只在刮削写入 (upsert) 生效; 手动写入 / 锁定的字段 / 来源是手动的字段不拆."""
+    from amane.db.models import Metadata
+    from amane.db.repo_types import WriteMode
+
+    await _seed_two_hubs(repo)
+    composite = "Fuck Group And Fun Friends/Daydreamers"
+    await repo.upsert_metadata(number="Z-1", title="t", studio=composite, publisher=composite)
+    async with repo._session() as session:
+        from sqlmodel import select
+
+        row = (await session.exec(select(Metadata).where(Metadata.number == "Z-1"))).one()
+        manual_id = row.id
+        row.studio, row.publisher = composite, composite
+        session.add(row)
+        await session.commit()
+    # 手动改标题 / 写 user_rating 不碰片商
+    await repo.update_metadata(manual_id, mode=WriteMode.MANUAL, user_rating=8.0)
+    await repo.update_metadata(manual_id, mode=WriteMode.MANUAL, title="新标题")
+    got = (await repo.get_metadata_by_ids([manual_id]))[0]
+    assert (got.studio, got.publisher) == (composite, composite)
+    # 手动写复合片商 (自动加锁) 同样原样保留
+    await repo.update_metadata(manual_id, mode=WriteMode.MANUAL, studio="Foo/Daydreamers")
+    got = (await repo.get_metadata_by_ids([manual_id]))[0]
+    assert got.studio == "Foo/Daydreamers"
+
+
+@pytest.mark.asyncio
+async def test_persist_layer_skips_locked_and_manual_fields(repo) -> None:
+    from amane.db.maker_lexicon import split_composite_makers
+    from amane.db.models import Metadata
+
+    await _seed_two_hubs(repo)
+    async with repo._session() as session:
+        meta = Metadata(
+            number="A-3", title="t", studio="パコ団/妄想族", publisher="パコ団/妄想族", locked_fields=["studio"]
+        )
+        meta.field_sources = {"publisher": "manual"}
+        await split_composite_makers(session, meta, {}, {"studio": "x", "publisher": "x"})
+        assert (meta.studio, meta.publisher) == ("パコ団/妄想族", "パコ団/妄想族")
+        free = Metadata(number="A-4", title="t", studio="パコ団/妄想族", publisher="パコ団/妄想族")
+        await split_composite_makers(session, free, {}, {"studio": "x", "publisher": "x"})
+        assert (free.studio, free.publisher) == ("妄想族", "パコ団")
+        same = Metadata(number="A-5", title="t", studio="ACDC/ロック社", publisher=None)
+        await split_composite_makers(session, same, {}, {"studio": "ACDC/ロック社", "publisher": None})
+        assert same.studio == "ACDC/ロック社"

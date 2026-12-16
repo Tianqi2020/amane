@@ -1598,3 +1598,49 @@ async def test_leading_or_trailing_placeholder_without_evidence_is_not_proposed(
 
     rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert not [r for r in rows if r.source is FacetDedupSource.UNMASK]
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_harmonized_pair_decided_like_mask_path(repo: Repository) -> None:
+    """同 DMM 编号、和谐打码 (●) 对唯一完整写法: 与打码查重同一判定 (自动合并), 不再因走「同编号」路径一律待审."""
+    await _series_films(
+        repo,
+        [
+            ("A-1", "彼女のお姉さんは巨乳", "t", "100"),
+            ("A-2", "彼女のお姉さんは巨乳", "t", "100"),
+            ("B-1", "彼女の●●さんは巨乳", "t", "100"),
+        ],
+    )
+    await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert pending == []
+    assert await _entity_names(repo, FacetKind.SERIES) == ["彼女のお姉さんは巨乳"]
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_placeholder_needs_titles_to_carry_the_full_text(repo: Repository) -> None:
+    """占位符 (○○): 同编号 (DMM 写法与系列名逐字一致) 且每部片名都含对应字才自动合并, 片名对不上的待审."""
+    good = [
+        ("A-1", "町内キャンプNTR", "t", "9"),
+        ("B-1", "○○キャンプNTR", "町内キャンプNTR 夏の巻", "9"),
+    ]
+    await _series_films(repo, good)
+    await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert pending == []
+    assert await _entity_names(repo, FacetKind.SERIES) == ["町内キャンプNTR"]
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_placeholder_with_other_title_stays_pending(repo: Repository) -> None:
+    await _series_films(
+        repo,
+        [
+            ("A-1", "町内キャンプNTR", "t", "9"),
+            ("B-1", "○○キャンプNTR", "同窓会キャンプNTR", "9"),
+        ],
+    )
+    await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [sorted(r.names) for r in pending] == [["○○キャンプNTR", "町内キャンプNTR"]]
+    assert sorted(await _entity_names(repo, FacetKind.SERIES)) == ["○○キャンプNTR", "町内キャンプNTR"]

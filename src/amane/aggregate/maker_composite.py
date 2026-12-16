@@ -19,7 +19,7 @@ DMM 对挂在上级片商 (妄想族、エマニエル、FALENO TUBE 等) 名下
 from __future__ import annotations
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
@@ -86,15 +86,26 @@ def _key(text: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class MakerLexicon:
-    """库里已经出现过的片商 / 发行商写法, 判定复合写法的后段是不是一家片商用 (只存比对键, 不存名字)."""
+    """库里已经出现过的片商 / 发行商写法, 判定复合写法的后段是不是一家片商用 (只存比对键, 不存名字); 另存上级片商的统一写法."""
 
     standalone: frozenset[str] = frozenset()
     """不含斜杠的单名的比对键."""
     parents: frozenset[str] = frozenset()
     """在两个以上不同前段之后出现过的后段的比对键."""
+    manual_targets: frozenset[str] = frozenset()
+    """用户手动写的规则 (合并 / 改名) 的目标名的比对键: 用户定的写法, 不再二次拆."""
+    canonical: Mapping[str, str] = field(default_factory=dict)
+    """上级片商各种写法 (比对键) → 统一写法. 同一家上级在规则里有日文与好几种英文写法 (妄想族 / Mousouzoku / Daydreamers…),
+    按规则里「复合名 → 复合名」成对出现的关系归成一家, 统一写法取非日文里出现最多的 (片商英文优先, 用户 12-12 定); 并列第一或组太大的不统一 (拿不准)."""
 
     @classmethod
-    def build(cls, names: Iterable[str | None]) -> MakerLexicon:
+    def build(
+        cls,
+        names: Iterable[str | None],
+        rule_pairs: Iterable[tuple[str, str | None]] = (),
+        manual_targets: Iterable[str | None] = (),
+    ) -> MakerLexicon:
+        """``names`` 库里的片商 / 发行商写法; ``rule_pairs`` 片商规则的 (来源名, 目标名), 用来把上级片商的各种写法归成一家."""
         standalone: set[str] = set()
         brands_by_parent: dict[str, set[str]] = defaultdict(set)
         for name in names:
@@ -107,7 +118,52 @@ class MakerLexicon:
                 continue
             brands_by_parent[_key(parsed.parent)].add(_key(parsed.brand))
         parents = {key for key, brands in brands_by_parent.items() if len(brands) >= 2}
-        return cls(frozenset(standalone), frozenset(parents))
+        return cls(
+            frozenset(standalone),
+            frozenset(parents),
+            frozenset(_key(t) for t in manual_targets if t),
+            _canonical_parents(rule_pairs),
+        )
+
+
+_MIN_DOMINANT = 3
+"""一家上级的日文写法至少有这么多条规则指向同一个英文写法才当作「它的英文名」."""
+
+
+def _canonical_parents(rule_pairs: Iterable[tuple[str, str | None]]) -> dict[str, str]:
+    """规则里「复合来源名 → 复合目标名」成对出现的上级写法, 归成「一家一个写法」, 返回 写法比对键 → 统一写法.
+
+    - 一个来源上级 (妄想族) 指向的目标上级里最多的那个 (严格多于第二名、至少占三分之一) (Mousouzoku) 当它的英文名 (数量至少 ``_MIN_DOMINANT``, 没有多数的不统一).
+    - 目标里别的写法 (Daydream Tribe / Daydreamers…) 只有来自这一个来源上级、且至少出现两次, 也归到这个英文名;
+      同一个写法来自好几个来源上级的 (多半是别家片商, 或 r18dev 个别误挂) 不动."""
+    by_source: dict[str, Counter[str]] = defaultdict(Counter)
+    by_target: dict[str, Counter[str]] = defaultdict(Counter)
+    shown: dict[str, str] = {}
+    for source, target in rule_pairs:
+        ps, pt = parse_composite(source), parse_composite(target)
+        if ps is None or pt is None:
+            continue
+        ks, kt = _key(ps.parent), _key(pt.parent)
+        shown.setdefault(ks, ps.parent)
+        shown.setdefault(kt, pt.parent)
+        by_source[ks][kt] += 1
+        by_target[kt][ks] += 1
+    dominant: dict[str, str] = {}
+    for ks, counter in by_source.items():
+        ranked = counter.most_common(2)
+        top, count = ranked[0]
+        if count >= _MIN_DOMINANT and (len(ranked) == 1 or count > ranked[1][1]) and count * 3 >= sum(counter.values()):
+            dominant[ks] = top
+    out: dict[str, str] = {}
+    for ks, kt in dominant.items():
+        if ks != kt:
+            out[ks] = shown[kt]
+    for kt, sources in by_target.items():
+        if len(sources) == 1 and sum(sources.values()) >= 2:
+            (ks,) = sources
+            if ks in dominant and dominant[ks] != kt:
+                out[kt] = shown[dominant[ks]]
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,15 +208,26 @@ class NormalizedMakers:
     """这部片所有来源给的单名 (比对键)."""
     lexicon: MakerLexicon | None = None
 
-    def split_resolved(self, field_name: MetadataField, value: str | None) -> str | None:
-        """规则 (别名) 套用之后的值若又是复合写法 (规则的目标是 DMM 复合写法), 按同一口径再拆一次."""
-        parsed = parse_composite(value)
-        if parsed is None or not decide(parsed, self.siblings, self.lexicon).split:
-            return value
-        return split_value(field_name, parsed)
-
     def note(self, cache_key: str, field_name: MetadataField) -> str | None:
         return f"composite_split:{cache_key}" if (cache_key, field_name) in self.split else None
+
+    def split_final(self, field_name: MetadataField, value: str | None) -> tuple[str | None, list[str]]:
+        """规则 (别名) 套用之后的值若是复合写法 (规则的目标常是 DMM 复合写法) 按同一口径拆; 片商拆出的上级再统一成一个写法.
+
+        返回 (值, 依据): 依据 ``composite_split`` 与 ``composite_parent:<统一写法>``. 不是复合写法的值不动."""
+        parsed = parse_composite(value)
+        if parsed is None or not decide(parsed, self.siblings, self.lexicon).split:
+            return value, []
+        if value is not None and self.lexicon is not None and _key(value) in self.lexicon.manual_targets:
+            return value, []
+        out = split_value(field_name, parsed)
+        notes = ["composite_split"]
+        if field_name == MetadataField.STUDIO and self.lexicon is not None:
+            unified = self.lexicon.canonical.get(_key(out))
+            if unified is not None and unified != out:
+                out = unified
+                notes.append(f"composite_parent:{unified}")
+        return out, notes
 
 
 def normalize_makers(

@@ -38,7 +38,13 @@ from ...db.repo_types import _utcnow
 from ...enums import ActorField, SiteName
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, StageNameUpdater
-from ...handlers.facet_dedup import load_series_ids, mask_auto_verdict, mask_candidates
+from ...handlers.facet_dedup import (
+    FacetDedupHandler,
+    SeriesEvidence,
+    load_series_evidence,
+    mask_auto_verdict,
+    mask_candidates,
+)
 from ...handlers.nfo_field_sync import nfo_sync_payload
 from ...utils.jp_variants import to_standard
 from ...utils.name_key import match_key
@@ -87,7 +93,7 @@ class FacetDedupRejudger(RowRejudger):
         updater = StageNameUpdater(self._repo, self._hot)
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
         dup_index: _DupIndex | None = None
-        series_ctx: tuple[dict[str, set[str]], dict[str, set[str]]] | None = None
+        series_ctx: SeriesEvidence | None = None
         out: list[RejudgeVerdict] = []
         for row in rows:
             assert row.id is not None
@@ -137,13 +143,12 @@ class FacetDedupRejudger(RowRejudger):
             )
         return out
 
-    async def _series_context(self) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-        """系列的 DMM 编号与片商 (自动合并的冲突 / 佐证判定用; 别的分类用不到, 只在有打码行时读一次)."""
-        series_ids, _dmm, _wild = await load_series_ids(self._repo)
-        return series_ids, await self._repo.list_series_studios()
+    async def _series_context(self) -> SeriesEvidence:
+        """系列的 DMM 编号 / 片商 / 片名 (自动合并的冲突与佐证判定用; 只在有打码行时读一次)."""
+        return (await load_series_evidence(self._repo))[0]
 
     async def _judge_unmask_group(
-        self, row: FacetDedupReview, ctx: tuple[dict[str, set[str]], dict[str, set[str]]]
+        self, row: FacetDedupReview, ctx: SeriesEvidence
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         """打码 / 通配写法组 (非演员): 按现行规则 (``mask_candidates`` + ``mask_auto_verdict``) 对组内名字重算.
 
@@ -169,8 +174,14 @@ class FacetDedupRejudger(RowRejudger):
         for match in mine:
             if match.ambiguous or not (match.masked | match.full) >= names:
                 continue
-            verdict = mask_auto_verdict(match, sorted(match.masked | match.full), ctx[0], ctx[1])
+            verdict = mask_auto_verdict(match, sorted(match.masked | match.full), ctx)
             if verdict.auto:
+                # 与分类查重同口径: 关了自动合并 (``facet_dedup.auto_merge``) 或用户判过不是同一个的组不自动合并.
+                if not self._hot.facet_dedup.auto_merge:
+                    return RejudgeOutcome.KEEP, "现行规则本可自动合并, 但「自动合并」设置已关闭, 保持待审", {}
+                declined = await self._repo.list_facet_dedup_declined(row.kind)
+                if FacetDedupHandler._overlaps_declined(sorted(names), declined):
+                    return RejudgeOutcome.KEEP, "用户判过其中的名字不是同一个, 不自动合并", {}
                 ranked = sorted(match.full, key=lambda n: (-live[n].count, live[n].id))
                 canonical = ranked[0]
                 basis = verdict.evidence or match.reason
