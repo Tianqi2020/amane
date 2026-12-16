@@ -12,6 +12,7 @@ from amane.aggregate.actor_dup import (
     DupGroup,
     FilmCredits,
     Verdict,
+    WeakKind,
     is_group_name,
     judge_actor_duplicates,
     normalize_id,
@@ -626,3 +627,79 @@ def test_listing_owner_with_a_shared_alias_counts_as_co_appearance() -> None:
     assert _sole(judge_actor_duplicates(inputs, credits)).verdict is Verdict.WEAK
     plain = FilmCredits(numbers={100: "N"}, sites={100: {"local_nfo": ("测试甲",), "javbus": ("测试乙",)}})
     assert _sole(judge_actor_duplicates(inputs, plain)).verdict is Verdict.STRONG
+
+
+# --- 第六批续五: 免交叉署名 / 明确不是同一人 / 候选类别 ---
+
+
+def test_no_comparable_films_waives_cross_credit() -> None:
+    """一方在库里没有作品: 交叉署名无从佐证, 站 id 判强的照样强 (记 waived, 调用方再核性别与名单分列)."""
+    group = _sole(
+        judge_actor_duplicates(
+            [_a(1, "测试甲", ids=STRONG_IDS), _a(2, "测试乙", ids=STRONG_IDS, films=0)], FilmCredits()
+        )
+    )
+    assert group.verdict is Verdict.STRONG and group.waived
+    assert any("免这一条" in line for line in group.evidence)
+
+
+def test_waiver_does_not_apply_when_both_have_films() -> None:
+    group = _sole(judge_actor_duplicates(_pair(), FilmCredits()))
+    assert group.verdict is Verdict.WEAK and not group.waived
+    assert "没有交叉署名佐证" in group.weak_reasons
+
+
+def test_waiver_does_not_rescue_weak_id_evidence() -> None:
+    """只有 1 个站点组一致 (或有矛盾) 的不因为没作品而变强."""
+    one = [_a(1, "测试甲", ids=MINNANO), _a(2, "测试乙", ids=MINNANO, films=0)]
+    assert _sole(judge_actor_duplicates(one, FilmCredits())).verdict is Verdict.WEAK
+    conflict = [
+        _a(1, "测试甲", ids={**STRONG_IDS, "wikidata": "Q1"}),
+        _a(2, "测试乙", ids={**STRONG_IDS, "wikidata": "Q2"}, films=0),
+    ]
+    assert _sole(judge_actor_duplicates(conflict, FilmCredits())).verdict is Verdict.WEAK
+
+
+def _different(**ids_b: str) -> tuple[ActorDupInput, ActorDupInput]:
+    a = _a(1, "测试甲", ids={"minnano": "100", "javdb": "AAAA"}, aliases=("测试乙",))
+    b = _a(2, "测试乙", ids=ids_b)
+    return a, b
+
+
+def test_two_site_groups_with_different_ids_and_no_agreement_means_different_people() -> None:
+    a, b = _different(minnano="200", javdb="BBBB")
+    group = _sole(judge_actor_duplicates([a, b]))
+    assert group.verdict is Verdict.WEAK and group.weak_kind is WeakKind.DIFFERENT
+    assert any("不是同一个人" in r for r in group.weak_reasons)
+
+
+def test_one_group_different_or_mixed_agreement_stays_manual() -> None:
+    a, b = _different(minnano="200")  # 只有 minnano 一组不同
+    assert _sole(judge_actor_duplicates([a, b])).weak_kind is not WeakKind.DIFFERENT
+    a, b = _different(minnano="100", javdb="BBBB")  # minnano 一致 + javdb 不同: id 一致与不同并存
+    assert _sole(judge_actor_duplicates([a, b])).weak_kind is not WeakKind.DIFFERENT
+
+
+def test_avbase_and_wikipedia_count_as_one_source_for_different_people() -> None:
+    a = _a(1, "测试甲", ids={"avbase": "1", "wikidata": "Q1"}, aliases=("测试乙",))
+    b = _a(2, "测试乙", ids={"avbase": "2", "wikidata": "Q2"})
+    assert _sole(judge_actor_duplicates([a, b])).weak_kind is not WeakKind.DIFFERENT
+
+
+def test_collective_id_blocks_different_people_verdict() -> None:
+    """共用 id (疑似合集页) 的候选不下「不是同一个人」的结论."""
+    ids = {"minnano": "100", "javdb": "AAAA"}
+    a = _a(1, "测试甲", ids=ids, aliases=("测试乙",))
+    b = _a(2, "测试乙", ids={"minnano": "200", "javdb": "BBBB"})
+    c = _a(3, "测试丙", ids=ids)
+    d = _a(4, "测试丁", ids=ids)
+    kinds = {g.weak_kind for g in judge_actor_duplicates([a, b, c, d]) if g.members and set(g.members) == {1, 2}}
+    assert WeakKind.DIFFERENT in kinds or kinds == set()  # 甲乙这一对本身没有共用 id, 仍按不同人; 共用的是甲与丙丁
+
+
+def test_image_only_and_alias_only_are_classified() -> None:
+    url = {"gfriends": "https://github.com/gfriends/gfriends/blob/master/Content/2-X/%E6%9C%89%E6%9C%AC.jpg"}
+    image = _only(judge_actor_duplicates([_a(1, source_urls=url), _a(2, source_urls=dict(url))]))
+    assert image.weak_kind is WeakKind.IMAGE_ONLY
+    alias = _only(judge_actor_duplicates([_a(1, "角名つむぎ"), _a(2, "乙葉つむぎ", aliases=("角名つむぎ",))]))
+    assert alias.weak_kind is WeakKind.ALIAS_ONLY

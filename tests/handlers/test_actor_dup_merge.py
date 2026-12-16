@@ -715,3 +715,59 @@ async def test_dry_run_reports_credits_checked(repo: Repository, sources: Source
     await _actor(repo, "测试乙", ["B-1"], provider_ids=STRONG)
     result = await _run(repo, sources, dry_run=True, cross=False)
     assert result.credits_checked and result.groups[0].reasons == ["没有交叉署名佐证"]
+
+
+async def test_real_run_records_clear_different_people_as_declined_and_logs_it(
+    repo: Repository, sources: SourcesStore
+) -> None:
+    """两个独立站点组 (minnano、javdb) 的 id 都不同、没有任何一个一致: 记为「不是同一人」(以后不再提), 写重审日志可撤销."""
+    ids_a = {"minnano": "https://www.minnano-av.com/actress1.html", "javdb": "AAAA"}
+    ids_b = {"minnano": "https://www.minnano-av.com/actress2.html", "javdb": "BBBB"}
+    await _actor(repo, "测试乙", ["B-1"], provider_ids=ids_b)
+    await _actor(repo, "测试甲", ["A-1"], provider_ids=ids_a, aliases=["测试乙"])
+    dry = await _run(repo, sources, dry_run=True)
+    assert dry.auto_declined == 1 and dry.groups[0].action == "decline"
+    result = await _run(repo, sources, dry_run=False)
+    assert result.groups[0].outcome == "auto_declined" and result.auto_declined == 1 and result.pending_added == 0
+    [review] = (await repo.list_facet_dedup_reviews())[0]
+    assert review.status is FacetDedupStatus.REJECTED and "不是同一人" in review.reason
+    [entry] = (await repo.list_rejudge_log(kind="facet_dedup"))[0]
+    assert entry.outcome == "auto"
+    again = await _run(repo, sources, dry_run=False)  # 以后不再提
+    assert again.groups[0].outcome == "declined"
+
+
+async def test_real_run_settles_an_existing_pending_row_for_different_people(
+    repo: Repository, sources: SourcesStore
+) -> None:
+    ids_a = {"minnano": "https://www.minnano-av.com/actress1.html", "javdb": "AAAA"}
+    ids_b = {"minnano": "https://www.minnano-av.com/actress2.html", "javdb": "BBBB"}
+    await _actor(repo, "测试乙", ["B-1"], provider_ids=ids_b)
+    await _actor(repo, "测试甲", ["A-1"], provider_ids=ids_a, aliases=["测试乙"])
+    from amane.db.repo_types import FacetGroupDraft
+
+    pending = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=["测试甲", "测试乙"],
+            suggested_canonical="测试甲",
+            reason="旧",
+            source=FacetDedupSource.SITE_ID,
+        )
+    )
+    assert pending is not None
+    await _run(repo, sources, dry_run=False)
+    rows = (await repo.list_facet_dedup_reviews())[0]
+    assert len(rows) == 1 and rows[0].id == pending.id and rows[0].status is FacetDedupStatus.REJECTED
+
+
+async def test_real_run_withdraws_avatar_only_candidates_without_adding_pending(
+    repo: Repository, sources: SourcesStore
+) -> None:
+    url = "https://github.com/gfriends/gfriends/blob/master/Content/2-X/%E6%9C%89%E6%9C%AC.jpg"
+    for name, number in (("测试甲", "A-1"), ("测试乙", "B-1")):
+        actor_id = await _actor(repo, name, [number])
+        await repo.update_actor(actor_id, source_urls={"gfriends": url})
+    result = await _run(repo, sources, dry_run=False)
+    assert result.withdrawn == 1 and result.groups[0].action == "withdraw" and result.pending_added == 0
+    assert (await repo.list_facet_dedup_reviews())[1] == 0
