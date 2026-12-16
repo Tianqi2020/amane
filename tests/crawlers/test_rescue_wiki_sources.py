@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import time
 from collections.abc import Mapping
 from unittest.mock import AsyncMock
@@ -654,25 +655,34 @@ def test_minnano_searches_only_with_non_male_names() -> None:
 
 
 @pytest.mark.asyncio
-async def test_seesaawiki_gate_spaces_starts_but_lets_slow_responses_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """seesaawiki.jp 按发出时刻限速: 两次请求的发出相隔 interval, 但第二次不等第一次的响应; 其它主机仍串行."""
+async def test_slot_paced_host_spaces_starts_overlaps_responses_and_caps_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """按发出时刻限速的主机: 发出相隔 interval、不等上一个响应、同时在途不超过上限; 其它主机仍串行."""
     monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 1.0)
-    monkeypatch.setattr(host_gate, "SLOT_PACED_HOSTS", frozenset({"slot.example"}))
+    monkeypatch.setattr(host_gate, "SLOT_PACED_HOSTS", {"slot.example": 0.05})
+    monkeypatch.setattr(host_gate, "SLOT_MAX_IN_FLIGHT", 2)
     client = HttpClient(web=AsyncMock())
     begun: dict[str, list[float]] = {"slot.example": [], "serial.example": []}
+    running = 0
+    peak = 0
 
     def slow(host: str):
         async def call() -> None:
+            nonlocal running, peak
             begun[host].append(time.monotonic())
-            await asyncio.sleep(0.2)
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.3)
+            running -= 1
 
         return call
 
-    for host in begun:
-        await asyncio.gather(
-            host_gate.paced(client, host, 0.05, slow(host)), host_gate.paced(client, host, 0.05, slow(host))
-        )
-    slot_gap = begun["slot.example"][1] - begun["slot.example"][0]
-    serial_gap = begun["serial.example"][1] - begun["serial.example"][0]
-    assert 0.045 <= slot_gap < 0.15  # 不等上一个响应 (0.2 秒)
-    assert serial_gap >= 0.2  # 串行: 等上一个结束再加间隔
+    await asyncio.gather(*(host_gate.paced(client, "slot.example", 3.0, slow("slot.example")) for _ in range(4)))
+    await asyncio.gather(*(host_gate.paced(client, "serial.example", 0.05, slow("serial.example")) for _ in range(2)))
+    starts = begun["slot.example"]
+    assert all(b - a >= 0.045 for a, b in itertools.pairwise(starts))  # 用的是主机表里的间隔, 不是调用方传的 3 秒
+    assert starts[1] - starts[0] < 0.2  # 不等上一个响应 (0.3 秒)
+    assert peak == 2  # 在途上限: 4 个请求最多同时 2 个
+    assert starts[2] - starts[0] >= 0.29  # 第 3 个要等前面有一个结束
+    assert begun["serial.example"][1] - begun["serial.example"][0] >= 0.3  # 串行: 等上一个结束再加间隔

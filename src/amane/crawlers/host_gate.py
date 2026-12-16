@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
@@ -22,9 +22,14 @@ MINNANO_HOST = "www.minnano-av.com"
 MINNANO_INTERVAL = 6.0
 """みんなのAV (演员页与作品页两个来源合计) 相邻请求的最小间隔 (秒)."""
 
-SLOT_PACED_HOSTS = frozenset({SEESAAWIKI_HOST})
-"""(fork) 按「发出时刻间隔」限速的主机: 相邻两次请求的发出至少隔 interval 秒, 但不等上一个响应回来 (seesaawiki.jp 单次响应约 3~4 秒,
-串行等响应时合计每次要 7 秒, 几个演员任务并发时在门前排成长队). 其余主机仍是串行且从上一次结束算起."""
+SLOT_PACED_HOSTS: Mapping[str, float] = {SEESAAWIKI_HOST: 5.0}
+"""(fork) 按「发出时刻间隔」限速的主机 -> 相邻两次请求发出的最小间隔 (秒): 不等上一个响应回来就可以发下一个, 但同时在途最多
+``SLOT_MAX_IN_FLIGHT`` 个. seesaawiki.jp 单次响应约 3~4 秒, 旧做法 (串行、响应结束后再隔 3 秒) 每次合计约 6~7 秒, 几个演员任务并发时在
+门前排成长队. 新做法发出间隔 5 秒、在途最多 2 个: 请求频率上限是每 5 秒一次 (0.2 次/秒), 低于旧做法的名义上限 (响应很快时每 3 秒多
+一次); 但响应约 3.4 秒的常态下, 旧做法约每 6.4 秒一次、新做法每 5 秒一次, 略高于旧做法的实际速率 (``docs/dev/proxy-pool.md``). 其余主机仍是
+串行且从上一次结束算起."""
+SLOT_MAX_IN_FLIGHT = 2
+"""发出时刻间隔模式下同一主机同时在途的请求数上限."""
 
 INTERVAL_SCALE = 1.0
 """间隔的整体倍率 (测试里置 0 免等待)."""
@@ -43,4 +48,8 @@ def gate_for(client: HttpClient, host: str) -> ArchiveGate:
 
 async def paced[T](client: HttpClient, host: str, interval: float, call: Callable[[], Awaitable[T]]) -> T:
     """在主机门里执行 ``call``: 与上一次该主机的请求至少相隔 ``interval`` 秒."""
-    return await gate_for(client, host).run(interval * INTERVAL_SCALE, call, slot_paced=host in SLOT_PACED_HOSTS)
+    slot_interval = SLOT_PACED_HOSTS.get(host)
+    gate = gate_for(client, host)
+    if slot_interval is None:
+        return await gate.run(interval * INTERVAL_SCALE, call)
+    return await gate.run(slot_interval * INTERVAL_SCALE, call, slot_paced=True, max_in_flight=SLOT_MAX_IN_FLIGHT)
