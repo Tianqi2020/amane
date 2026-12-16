@@ -1,8 +1,9 @@
 """离线重算 (``RECOMPUTE``) 的比较口径与结果存放 (第二层 ``lineage.db`` 的 ``recompute_runs`` / ``recompute_results``).
 
 **比较** (``compare``): 沙盒里按当前规则与第一层快照算出的值 (``AggregatedMetadata``) 对照主库里这部片当前写着的值; 只比「刮削会写进库」的文本 / 数值 /
-名单字段, 图片与预告地址 (``poster_urls`` / ``thumb_urls`` / ``trailer_urls`` / ``extrafanart``) 要物化才定下来, v1 不比, 列进 ``not_compared``.
-名字类字段 (片商 / 发行商 / 系列 / 导演 / 演员 / 标签) 按 ``match_key`` 比较, 写法差异 (全半角、大小写、简繁) 不算不同; 综合评分按当前评分设置重新派生.
+名单字段, 图片与预告地址 (``poster_urls`` / ``thumb_urls`` / ``trailer_urls`` / ``extrafanart_urls``) 要物化才定下来, v1 不比, 列进 ``not_compared``.
+比较是精确的 (名单按 lineage 的 ``expand`` 逐项、按顺序比); 名字类字段 (片商 / 发行商 / 系列 / 导演 / 演员 / 标签) 只有写法不同 (``match_key`` 相同: 全半角、大小写、简繁) 的
+另标 ``spelling_only`` (仍算差异, 不当 same, 界面单独标出, 方便人审); 综合评分按当前评分设置重新派生.
 锁定的字段重算也不会改, 单列为 ``locked`` (不计入 ``changed``); 需要模型才算得出的字段 (闸门记下的 ``translate:<字段>`` 等) 单列为 ``needs_model``, 也不计入.
 
 **存放**: 两张表按第二层的只追加格式 (``lineage/append_only.py``) 建在 ``lineage.db`` 里, 重算不写 ``field_values`` / ``identity_judgments``:
@@ -58,8 +59,11 @@ NAME_LIST_FIELDS = ("actors", "tags", "directors")
 PLAIN_FIELDS = ("title", "release", "release_physical", "release_digital", "runtime", "plot")
 DICT_FIELDS = ("external_ids", "source_urls")
 COMPARED_FIELDS: tuple[str, ...] = (*PLAIN_FIELDS, *NAME_FIELDS, *NAME_LIST_FIELDS, "scores", "rating", *DICT_FIELDS)
-NOT_COMPARED_FIELDS: tuple[str, ...] = ("poster_urls", "thumb_urls", "trailer_urls", "extrafanart")
+NOT_COMPARED_FIELDS: tuple[str, ...] = ("poster_urls", "thumb_urls", "trailer_urls", "extrafanart_urls")
 """v1 不比较: 地址要等物化 (下载 / 裁切) 才定下来, 重算停在物化之前."""
+
+UNMASK_FIELDS = ("title", "plot", "series")
+"""打码还原裁决 (``adjudicate:unmask``) 会改的字段."""
 
 _LOCK_NAME: dict[str, str] = {
     "release_physical": MetadataField.RELEASE,
@@ -75,18 +79,24 @@ def lock_name(field_name: str) -> str:
 
 
 def needs_model_fields(labels: Sequence[str]) -> set[str]:
-    """闸门记下的步骤标签对应哪些比较字段: ``translate:title`` -> title; ``adjudicate:a,b`` -> a, b; 标签翻译 / 分组 / 查重类 -> 标签 / 演员."""
+    """闸门记下的步骤标签对应哪些比较字段: ``translate:title`` -> title; ``adjudicate:a,b`` -> a, b; ``adjudicate:unmask`` (打码还原) -> title / plot / series;
+    标签类别判定 -> 标签; 分类查重 -> 标签 / 演员 / 导演 / 片商 / 发行商 / 系列. **身份裁决** (``adjudicate`` 不带字段) 与不认识的标签 (含 ``cli:*``) 影响整部片
+    取哪些来源, 保守地让全部比较字段都标 needs_model."""
     out: set[str] = set()
     for label in labels:
         head, _, tail = label.partition(":")
-        if head in {"translate", "adjudicate"}:
-            out.update(part for part in tail.split(",") if part)
-            if head == "translate" and not tail:
-                out.update(("title", "plot"))
+        parts = [part for part in tail.split(",") if part]
+        if head == "translate":
+            out.update(parts or ("title", "plot"))
+        elif head == "adjudicate" and parts:
+            for part in parts:
+                out.update(UNMASK_FIELDS if part == "unmask" else (part,))
         elif head == "genre_judge":
             out.add("tags")
         elif head == "facet_dedup":
             out.update(("tags", "actors", "directors", "studio", "publisher", "series"))
+        else:  # 身份裁决 / 不认识的标签: 整部片都不能下结论
+            out.update(COMPARED_FIELDS)
     return {("tags" if name in {"genre", "genres"} else name) for name in out}
 
 
@@ -135,11 +145,11 @@ def stored_values(stored: Metadata) -> dict[str, Any]:
 
 
 def _equal(name: str, stored: Any, candidate: Any) -> bool:
+    """精确比较 (写法不同不算相等); 名单按顺序逐项比."""
     if name in NAME_LIST_FIELDS:
-        return _keys(list(stored or [])) == _keys(list(candidate or []))
+        return [str(x) for x in (stored or [])] == [str(x) for x in (candidate or [])]
     if name in NAME_FIELDS:
-        a, b = _text(stored), _text(candidate)
-        return (match_key(a) if a else None) == (match_key(b) if b else None)
+        return _text(stored) == _text(candidate)
     if name == "rating":
         if stored is None or candidate is None:
             return stored is None and candidate is None
@@ -155,6 +165,16 @@ def _equal(name: str, stored: Any, candidate: Any) -> bool:
     return _text(stored) == _text(candidate)
 
 
+def _spelling_only(name: str, stored: Any, candidate: Any) -> bool:
+    """名字类字段: 精确比较不同, 但 ``match_key`` 逐项相同 (只是写法不同)."""
+    if name in NAME_LIST_FIELDS:
+        return _keys(list(stored or [])) == _keys(list(candidate or []))
+    if name in NAME_FIELDS:
+        a, b = _text(stored), _text(candidate)
+        return a is not None and b is not None and match_key(a) == match_key(b)
+    return False
+
+
 @dataclass
 class Comparison:
     status: Status
@@ -164,6 +184,8 @@ class Comparison:
     needs_model: list[str] = field(default_factory=list)
     """需要模型才算得出的比较字段 (没法比, 不计入 ``changed``)."""
     labels: list[str] = field(default_factory=list)
+    spelling_only: list[str] = field(default_factory=list)
+    """``changed`` 里只有写法不同 (``match_key`` 相同) 的字段, 界面单独标出."""
     detail: dict[str, dict[str, Any]] = field(default_factory=dict)
     """``changed`` 与 ``locked`` 字段的 ``{stored, candidate}``."""
 
@@ -188,8 +210,18 @@ def compare(
             continue
         if _equal(name, have[name], want[name]):
             continue
-        result.detail[name] = {"stored": have[name], "candidate": want[name]}
-        (result.locked if lock_name(name) in locked_now else result.changed).append(name)
+        spelling = _spelling_only(name, have[name], want[name])
+        result.detail[name] = {
+            "stored": have[name],
+            "candidate": want[name],
+            **({"spelling_only": True} if spelling else {}),
+        }
+        if lock_name(name) in locked_now:
+            result.locked.append(name)
+            continue
+        result.changed.append(name)
+        if spelling:
+            result.spelling_only.append(name)
     if result.changed:
         result.status = "differs"
     elif labels:
