@@ -837,7 +837,7 @@ async def execute_file_operations(
                     is NfoBackupOutcome.EXTRA_BACKUP
                 )
             # 第三层依据: 这份 NFO 依据的值 / 来源 / 设置 (读不到第二层时为空, 不挡写盘).
-            basis = await basis_for(metadata, nfo_options)
+            basis = await basis_for(metadata, nfo_options, actor_genders)
             with output_owner(basis=basis):
                 await write_nfo_file(
                     metadata,

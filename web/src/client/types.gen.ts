@@ -11699,8 +11699,10 @@ export type OutputsStaleItem = {
     number?: string | null;
     /**
      * Status
+     *
+     * 过期检查状态; 空表示还没检查过 (status=unchecked 时)
      */
-    status: string;
+    status?: string | null;
     /**
      * Changed Fields
      */
@@ -11712,7 +11714,7 @@ export type OutputsStaleItem = {
     /**
      * Checked At
      */
-    checked_at: string;
+    checked_at?: string | null;
 };
 
 /**

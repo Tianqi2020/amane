@@ -75,7 +75,8 @@ class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStal
                 if metadata_id is not None and metadata_id not in cache:
                     cache[metadata_id] = await self._repo.get_metadata(metadata_id)
                 metadata = cache.get(metadata_id) if metadata_id is not None else None
-                verdict = await classify(row, metadata, options)
+                genders = await self._repo.get_film_actor_genders(metadata) if metadata is not None else None
+                verdict = await classify(row, metadata, options, genders)
                 result.checked += 1
                 result.counts[verdict.status] = result.counts.get(verdict.status, 0) + 1
                 lib_key = str(row["library_id"]) if row.get("library_id") is not None else "unknown"
