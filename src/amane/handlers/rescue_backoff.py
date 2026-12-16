@@ -6,6 +6,7 @@ archive_budget, javlibrary 的 fetch_timeout; 它们本来就不计入站点健�
 - 对象: 未解决、不是只为共演缺口、当时想补的字段 (``wanted``) 现在仍为空的失败行, 影片没被弃置;
 - 退避: 距上次失败 / 上次补抓满 ``BACKOFF`` (1 小时、6 小时、24 小时) 才到期, 次数上限沿用 ``scraping.rescue_retry_max``
   (默认 2 次, 即只用前两档), 与站点恢复补抓共用 ``retries`` 计数;
+- 想补的字段已经有值的行直接结案 (``resolved_by=nothing_to_fill``), 影片按到期的行批量读取 (B12);
 - 站点此刻被判故障的不排 (等它恢复, 走恢复补抓), 避免对着挂掉的站空转;
 - 不挤占正常队列: 任务优先级 ``-2`` (低于普通刮削与维护任务的 ``-1``), 队列里排队的刮削已多于 ``BUSY_QUEUED`` 时这一轮不排,
   每轮最多 ``BATCH`` 部; 任务队列暂停时不排;
@@ -29,6 +30,7 @@ from .models import ScrapePayload
 from .rescue_failures import empty_wanted_fields
 
 if TYPE_CHECKING:
+    from ..db.rescue_failure_models import RescueFailure
     from ..config.manager import HotSettings
     from ..db.repository import Repository
 
@@ -42,6 +44,8 @@ BATCH = 20
 BUSY_QUEUED = 20
 """队列里排队的刮削任务多于这个数时这一轮不排."""
 PRIORITY = -2
+NOTHING_TO_FILL = "nothing_to_fill"
+"""失败行结案原因: 想补的字段已经有值 (B12)."""
 
 
 def _aware(value: datetime) -> datetime:
@@ -65,13 +69,26 @@ async def schedule_backoff_retries(
     faulty = {row.site for row in await repo.rescue_site_health() if row.faulty_since is not None}
     payloads: list[ScrapePayload] = []
     picked: list[int] = []
+    due_rows: list[RescueFailure] = []
     for row in await repo.unresolved_rescue_failures():
         if row.id is None or row.costar_only or row.retries >= scraping.rescue_retry_max or row.site in faulty:
             continue
         if stamp < due_at(row.last_failed_at, row.last_retry_at, row.retries):
             continue
-        meta = await repo.get_metadata(row.metadata_id)
-        if meta is None or meta.discarded_at is not None or not empty_wanted_fields(meta, row.wanted):
+        due_rows.append(row)
+    # (B12) 到期的行一次批量读影片 (原来逐行 get_metadata, 失败行多时是 N+1)
+    films = {m.id: m for m in await repo.get_metadata_by_ids([row.metadata_id for row in due_rows])}
+    nothing_to_fill: list[int] = []
+    for row in due_rows:
+        assert row.id is not None
+        meta = films.get(row.metadata_id)
+        if meta is None or meta.discarded_at is not None:
+            continue
+        if not empty_wanted_fields(meta, row.wanted):
+            # (B12) 想补的字段已经有值了: 这行失败记录没有用了, 直接结案 (不然每一轮都要再读一遍影片、再判一遍)
+            nothing_to_fill.append(row.id)
+            continue
+        if len(payloads) >= limit:
             continue
         payloads.append(
             ScrapePayload(
@@ -84,8 +101,8 @@ async def schedule_backoff_retries(
             )
         )
         picked.append(row.id)
-        if len(payloads) >= limit:
-            break
+    if nothing_to_fill:
+        await repo.resolve_rescue_failures(nothing_to_fill, NOTHING_TO_FILL, now=stamp)
     if not payloads:
         return 0
     await repo.create_tasks(TaskType.SCRAPE, payloads, priority=PRIORITY)
