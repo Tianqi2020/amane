@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...agent import AgentService
 from ...agent.sql import SqlSandboxError, as_id_subquery_sql
-from ...db.models import SavedQueryEntity
+from ...db.models import SavedQueryEntity, SortOrder
 from ...db.repo_types import SavedQueryUpdates
 from ...db.repository import Repository
 from ...utils.model import to_resp
@@ -19,6 +19,7 @@ from ..models.saved_queries import (
     SavedQueryResultResponse,
     SavedQueryUpdateRequest,
 )
+from ..result_sort import sort_result_rows  # (fork)
 
 router = APIRouter(tags=["saved-queries"])
 
@@ -123,6 +124,8 @@ async def get_saved_query_result(
     repo: RepoDep,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=5000)] = 100,
+    sort: Annotated[str | None, Query(description="按结果列名排序 (必须是结果里的列, 否则 422)")] = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> SavedQueryResultResponse:
     query = await repo.get_saved_query(query_id)
     if query is None:
@@ -132,10 +135,16 @@ async def get_saved_query_result(
     except Exception as exc:
         raise HTTPException(400, detail=f"执行查询失败: {exc}") from exc
 
+    rows = cached.rows
+    if sort is not None:  # (fork) 表头排序: 在整份缓存结果上排, 再分页, 翻页接得上
+        try:
+            rows = sort_result_rows(rows, cached.columns, sort, order)
+        except KeyError:
+            raise HTTPException(422, detail=f"没有这一列: {sort}") from None
     return SavedQueryResultResponse(
         saved_query_id=query_id,
         columns=cached.columns,
-        rows=cached.rows[offset : offset + limit],
+        rows=rows[offset : offset + limit],
         offset=offset,
         limit=limit,
         total=len(cached.rows),
