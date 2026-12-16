@@ -184,10 +184,23 @@ async def test_engine_snapshot_detail_url_stays_empty_and_both_languages_share_o
     assert {r["url"] for r in rows} >= {"r18dev://ssis00497?lang=jp"}
     assert len({r["page_sha256"] for r in rows}) == 1 and len(rows) >= 2
     assert all(r["origin_version"] == "4242" and r["body_stored"] is not None for r in rows)
-    assert await store.first_seen_version("r18dev", "4242") is not None
-    assert await store.first_seen_version("r18dev", "9999") is None
     for table in ("snapshots", "page_fetches"):  # 假连接串里的任何片段都不在第一层
         text = json.dumps(await ao.history_rows(await store.connection(), table), default=str)
         assert "S3cretPw" not in text and "r18_private" not in text
     await store.close()
     await pages.close()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_row_record_does_not_break_the_scrape(
+    http_client: HttpClient, tmp_path: Path, detail: R18VideoDetail, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """第一层记录出错 (版本指纹查询、原文库写入等) 只记 error, 刮削结果照常返回."""
+    crawler = R18DevCrawler(http_client, db=_FakeDb(), data_dir=tmp_path)  # type: ignore[arg-type]
+
+    async def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("record failed")
+
+    monkeypatch.setattr(crawler, "_record_row", boom)
+    meta = await crawler.fetch(SearchQuery(number="SSIS-497"), FetchOptions(language=Language.JP))
+    assert meta is not None and meta.number

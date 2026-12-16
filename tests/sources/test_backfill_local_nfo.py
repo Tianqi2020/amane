@@ -298,3 +298,50 @@ async def test_backfill_is_mutually_exclusive_with_outputs_check() -> None:
     from amane.scheduler.worker import MUTUALLY_EXCLUSIVE_TYPES
 
     assert frozenset({TaskType.OUTPUTS_CHECK, TaskType.SOURCES_BACKFILL}) in MUTUALLY_EXCLUSIVE_TYPES
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_read_nfo_files_skips_a_file_amane_wrote_itself_and_records_an_attempt(
+    repo: Repository, store: SourcesStore, tmp_path: Path
+) -> None:
+    """成果清单里该路径当前就是同哈希的 Amane 写入: 不是外部来源, 不记快照, 只记一条 ``own_output`` 尝试."""
+    from amane.library import outputs
+
+    created = outputs.OutputsStore(tmp_path / "_data" / "outputs.db")
+    created.version_source = lambda: "test-version"
+    previous = outputs.set_outputs(created)
+    try:
+        await _with_file(repo, tmp_path, NFO_CHANGED)
+        nfo = tmp_path / "lib" / "AAA-001.nfo"
+        outputs.record_write(nfo, kind=outputs.OutputKind.NFO, library_root=tmp_path / "lib", existed=False)
+        result = await _handler(repo).handle(_payload())
+        assert result.result is not None
+        assert (result.result.nfo_own_output, result.result.nfo_changed, result.result.nfo_same) == (1, 0, 0)
+        assert [s for s in await _rows(store) if s["site_key"] == "local_nfo" and s["time_basis"] == "observed"] == []
+        attempts = await _rows(store, "fetch_attempts")
+        assert [a["reason"] for a in attempts if a["site_key"] == "local_nfo"] == ["own_output"]
+        assert await _rows(store, "page_fetches") == []
+    finally:
+        outputs.set_outputs(previous)
+        created.close()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_read_nfo_files_resumes_after_the_last_id(repo: Repository, store: SourcesStore, tmp_path: Path) -> None:
+    """``after_id`` 从上一轮读到的最后一部之后接着读 (结果里带 ``optional_last_id``)."""
+    first_id = await _with_file(repo, tmp_path, NFO_CHANGED)
+    second = await repo.upsert_metadata("BBB-002", title="T", raw={"local_nfo": {"number": "BBB-002", "title": "标题"}})
+    assert second.id is not None and second.id > first_id
+    library = (await repo.list_libraries())[0]
+    assert library.id is not None
+    root = tmp_path / "lib"
+    await repo.create_media_file(library.id, path=str(root / "BBB-002.mp4"), number="BBB-002", metadata_id=second.id)
+    (root / "BBB-002.nfo").write_bytes(b"<movie><num>BBB-002</num><title>BBB-002 \xe6\x96\xb0</title></movie>")
+
+    whole = await _handler(repo).handle(_payload())
+    assert whole.result is not None and whole.result.nfo_files_read == 2
+    assert whole.result.optional_last_id == second.id
+
+    rest = await _handler(repo).handle(_payload(after_id=first_id))
+    assert rest.result is not None and rest.result.nfo_files_read == 1
+    assert rest.result.optional_last_id == second.id

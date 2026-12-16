@@ -62,6 +62,17 @@ def _structlog_without_logger_cache(monkeypatch: pytest.MonkeyPatch) -> None:  #
 
 
 @pytest.fixture(autouse=True)
+def _origin_detail_whitelist_is_never_hit() -> Iterator[None]:  # (fork)
+    """第一层页面行的 ``origin_detail`` 写入时丢掉白名单外的键并记 error; 测试里捕到这条日志说明有来源把不该写的键放进来了, 直接判失败."""
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        yield
+    dropped = [e for e in logs if e.get("event") == "origin_detail keys outside whitelist dropped"]
+    assert not dropped, f"origin_detail 里有白名单外的键: {dropped}"
+
+
+@pytest.fixture(autouse=True)
 def _reset_watch_suspension() -> Iterator[None]:
     """进程级单例的暂停状态不跨用例: 撤回会暂停全部库根, 宽限靠 call_later 解除, 用例结束事件循环已关."""
     suspension = get_watch_suspension()

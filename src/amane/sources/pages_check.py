@@ -15,9 +15,14 @@ r18dev (镜像库页) 与旧 NFO (文件页) 的快照不在「没有页面」�
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+import aiosqlite
+
+from .safeopen import sqlite_uri
 from .store import FETCH_ATTEMPTS, PAGE_FETCHES, SNAPSHOT_SEEN, SNAPSHOTS
 
 if TYPE_CHECKING:
@@ -102,12 +107,46 @@ async def check_pages(
     limit: int | None = 500,
     offset: int = 0,
 ) -> PagesCheckReport:
-    """全量核对一遍; ``category`` / ``site`` 过滤明细 (计数始终是全量); ``limit`` / ``offset`` 取明细的一页 (``limit=None`` 取全部)."""
+    """全量核对一遍; ``category`` / ``site`` 过滤明细 (计数始终是全量); ``limit`` / ``offset`` 取明细的一页 (``limit=None`` 取全部).
+    用单开的只读连接 (``mode=ro``) 读来源库, 长时间扫表不占写连接, 也不可能改数据; 库文件还不存在时当没有数据."""
     report = PagesCheckReport()
     if store.pages is None:
         report.pages_without_store = True
         return report
-    conn = await store.connection()
+    path = Path(store.path)
+    if not path.is_file():
+        return report
+    async with aiosqlite.connect(sqlite_uri(path, "ro"), uri=True) as conn:
+        await _check_with(conn, store, report, category=category, site=site, limit=limit, offset=offset)
+    return report
+
+
+_REPORT_CACHE_MAX = 2
+_reports: OrderedDict[int, PagesCheckReport] = OrderedDict()
+
+
+def remember_report(task_id: int, report: PagesCheckReport) -> None:
+    """记下一次核对任务的完整结果 (明细翻页不重跑); 只留最近几次."""
+    _reports[task_id] = report
+    _reports.move_to_end(task_id)
+    while len(_reports) > _REPORT_CACHE_MAX:
+        _reports.popitem(last=False)
+
+
+def cached_report(task_id: int) -> PagesCheckReport | None:
+    return _reports.get(task_id)
+
+
+async def _check_with(
+    conn: aiosqlite.Connection,
+    store: SourcesStore,
+    report: PagesCheckReport,
+    *,
+    category: str | None,
+    site: str | None,
+    limit: int | None,
+    offset: int,
+) -> None:
     seen_so_far = 0
 
     def keep(item: PageCheckItem) -> bool:
@@ -209,4 +248,3 @@ async def check_pages(
             which = SNAPSHOT_NO_PAGE_OBSERVED if basis == "observed" else SNAPSHOT_NO_PAGE_BACKFILL
             item = PageCheckItem(which, site_key, kind, subject, int(snapshot_id), metadata_id)
             report.add(item, keep=keep(item))
-    return report

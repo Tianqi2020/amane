@@ -69,6 +69,13 @@ class ObservationCollector:
         self._seen.add(id(item))
         self.observations.append(item)
 
+    def add_attempt(self, item: FetchAttempt) -> None:
+        """追加一条尝试; 同站、同结果、同原因的已有一条 (试判与正式导入读同一份旧 NFO 都找不到) 就不重复记."""
+        if any(a.key == item.key and a.outcome == item.outcome and a.reason == item.reason for a in self.attempts):
+            return
+        self._seen.add(id(item))
+        self.attempts.append(item)
+
     def absorb(self, result: AggregateResult) -> None:
         for item in result.observations:
             if id(item) not in self._seen:
