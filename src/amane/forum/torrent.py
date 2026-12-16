@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -93,18 +94,40 @@ class _Parser:
         return result, pos + 1, span
 
 
-def _decode_name(raw: bytes, declared: bytes | None) -> str:
-    """种子名: 先按种子自己声明的 ``encoding`` 字段解, 再试 UTF-8, 再回退 GB18030; 都不行时用替换符 (国内站的种子常是 GBK)."""
-    candidates = []
+_ALLOWED_ENCODINGS = frozenset(
+    codecs.lookup(name).name
+    for name in ("utf-8", "gbk", "gb2312", "gb18030", "big5", "shift_jis", "cp932", "euc-jp", "euc-kr", "latin-1")
+)
+MAX_NAME_CHARS = 255
+
+
+def _allowed_encoding(declared: bytes) -> str | None:
+    """种子声明的 ``encoding`` 只认白名单 (不让种子挑 punycode、rot13 之类的编解码器); 认不出为 ``None``."""
+    try:
+        name = codecs.lookup(declared.decode("ascii").strip()).name
+    except LookupError, UnicodeError, ValueError:  # 含 NUL 的名字 lookup 会抛 ValueError
+        return None
+    return name if name in _ALLOWED_ENCODINGS else None
+
+
+def _decode_name(raw: bytes, declared: bytes | None) -> str | None:
+    """种子名: 先按种子声明 (白名单内) 的 ``encoding`` 解, 再试 UTF-8, 再回退 GB18030; 都不行时用替换符. 名字只用来做展示名, 解不出就是 ``None``."""
+    candidates: list[str] = []
     if declared:
-        candidates.append(declared.decode("ascii", errors="ignore").strip() or "utf-8")
+        allowed = _allowed_encoding(declared)
+        if allowed:
+            candidates.append(allowed)
     candidates += ["utf-8", "gb18030"]
-    for encoding in candidates:
-        try:
-            return raw.decode(encoding).strip()
-        except LookupError, UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", errors="replace").strip()
+    try:
+        for encoding in candidates:
+            try:
+                text = raw.decode(encoding)
+            except UnicodeError:
+                continue
+            return text.replace("\x00", "").strip()[:MAX_NAME_CHARS]
+        return raw.decode("utf-8", errors="replace").replace("\x00", "").strip()[:MAX_NAME_CHARS]
+    except LookupError, UnicodeError, ValueError:
+        return None
 
 
 def parse_torrent(data: bytes) -> TorrentInfo:

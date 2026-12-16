@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 FAST_INTERVAL_S = 0.08
-SLOW_INTERVAL_S = 0.75
+SLOW_INTERVAL_S = 0.25
 STABLE_SWEEPS = 5
 """连续这么多次扫描窗口都已在屏外、没有要挪的, 就算稳定, 间隔放宽."""
 PID_REFRESH_S = 3.0
@@ -98,12 +98,21 @@ def cmdline_matches(profile_dir: Path | str, cmdline: Sequence[str] | str) -> bo
     return False
 
 
+def _absolute(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except OSError:
+        return path.absolute()
+
+
 class Guard:
     """守护的状态机 (时间可注入): 缓存进程号, 决定何时重新枚举与下一次睡多久."""
 
     def __init__(self, ops: WindowOps, profile_dir: Path, clock: Callable[[], float] = time.monotonic) -> None:
         self.ops = ops
-        self.profile_dir = profile_dir
+        self.profile_dir = _absolute(
+            profile_dir
+        )  # Playwright 把相对路径转成绝对再放进命令行 (data_dir 默认 ``./data``)
         self.clock = clock
         self.started = clock()
         self.pids: set[int] = set()
@@ -170,7 +179,7 @@ async def guard_loop(
     """一直扫, 直到被取消. 每次扫描放进线程 (Win32 与进程枚举会阻塞); 出任何异常只记日志, 不让守护死掉. ``scale`` 只给测试压缩间隔."""
     guard = Guard(ops, profile_dir, clock)
     while True:
-        delay = FAST_INTERVAL_S
+        delay = SLOW_INTERVAL_S  # 扫描出异常时按慢档走, 不回快档 (每次全量进程枚举)
         try:
             delay = await asyncio.to_thread(guard.sweep)
         except Exception as exc:
