@@ -18,12 +18,12 @@ import type { ForumLastRun, LoginStatus, LoginWindowResponse } from "@/client/ty
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor, toneColor, type StatusTone } from "@/lib/ui-colors";
 
-/** 登录状态徽标颜色: 已登录 teal, 要处理 (未登录 / 需验证) yellow 与 red, 未知 gray. */
-const LOGIN_STATE_COLOR: Record<LoginStatus, string> = {
-  unknown: "gray",
-  logged_in: "teal",
-  logged_out: "red",
-  needs_verify: "yellow",
+/** 登录状态徽标颜色: 已登录成功, 未登录是故障 (红), 需验证要注意 (黄), 未知中性. */
+const LOGIN_STATE_TONE: Record<LoginStatus, StatusTone> = {
+  unknown: "neutral",
+  logged_in: "success",
+  logged_out: "danger",
+  needs_verify: "warning",
 };
 
 function formatTime(value: string | number | null | undefined): string {
@@ -105,7 +105,7 @@ export function ForumCard() {
             {t("forum:card.login.title")}
           </Text>
           {login && (
-            <Badge color={LOGIN_STATE_COLOR[login.state]} variant="light">
+            <Badge color={toneColor(LOGIN_STATE_TONE[login.state])} variant="light">
               {t(`forum:card.login.state.${login.state}`)}
             </Badge>
           )}
@@ -194,7 +194,7 @@ export function ForumCard() {
         <Button
           size="xs"
           variant="default"
-          leftSection={<IconExternalLink size={14} />}
+          leftSection={<IconExternalLink size={16} />}
           onClick={() => void navigate({ to: "/forum-links" })}
         >
           {t("forum:card.openLinks")}

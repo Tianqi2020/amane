@@ -34,6 +34,7 @@ import {
   updateSavedQueryMutation,
 } from "@/client/@tanstack/react-query.gen";
 import { FormModal } from "@/components/common/form-modal";
+import { SortableTh } from "@/components/common/sortable-th";
 import { PageHeader } from "@/components/common/page-header";
 import { ListPagination } from "@/components/common/list-pagination";
 import { PageSizeSelect } from "@/components/common/page-size-select";
@@ -54,10 +55,14 @@ import {
   SAVED_QUERY_ENTITY_LABEL_KEY,
 } from "@/lib/saved-query/display";
 import { downloadSavedQueryResult } from "@/lib/saved-query/download";
+import { useUrlSort } from "@/lib/url-state";
 import { useUIStore } from "@/stores/ui";
 
 const savedQuerySearchSchema = z.object({
   page: z.coerce.number().int().min(1).catch(1).default(1),
+  /** (fork) 结果表的表头排序: 列名与方向 (列是动态的, 服务端按结果里的列校验); 默认顺序不写进地址. */
+  sort: z.string().optional().catch(undefined),
+  order: z.enum(["asc", "desc"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/saved-queries/$queryId")({
@@ -88,9 +93,15 @@ function SavedQueryDataPage() {
   const resultQuery = useQuery({
     ...getSavedQueryResultOptions({
       path: { query_id: id },
-      query: { offset: (search.page - 1) * pageSize, limit: pageSize },
+      query: {
+        offset: (search.page - 1) * pageSize,
+        limit: pageSize,
+        sort: search.sort,
+        order: search.sort ? search.order : undefined,
+      },
     }),
     enabled: metaQuery.isSuccess,
+    placeholderData: (previous) => previous,
   });
 
   function invalidateQueries() {
@@ -149,6 +160,7 @@ function SavedQueryDataPage() {
   const total = resultQuery.data?.total ?? 0;
   const columns = resultQuery.data?.columns ?? [];
   const rows = resultQuery.data?.rows ?? [];
+  const { sortBy, order, onSort } = useUrlSort<string>(columns);
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const rangeStart = total === 0 ? 0 : (search.page - 1) * pageSize + 1;
   const rangeEnd = Math.min(total, search.page * pageSize);
@@ -324,9 +336,14 @@ function SavedQueryDataPage() {
               <Table.Thead>
                 <Table.Tr>
                   {columns.map((c) => (
-                    <Table.Th key={c} fz="xs" ff="monospace">
-                      {c}
-                    </Table.Th>
+                    <SortableTh
+                      key={c}
+                      field={c}
+                      label={c}
+                      sortBy={sortBy}
+                      order={order}
+                      onSort={onSort}
+                    />
                   ))}
                 </Table.Tr>
               </Table.Thead>
