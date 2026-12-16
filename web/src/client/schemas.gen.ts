@@ -1409,6 +1409,12 @@ export const ActorScrapeSubmissionSchema = {
             uniqueItems: true,
             title: 'Use Cache',
             description: '启用的缓存种类 (metadata: 复用 Actor.raw; trans: 预留译文). 空集 = 全部强制刷新'
+        },
+        ask_javdb: {
+            type: 'boolean',
+            title: 'Ask Javdb',
+            description: '(fork) 用户在单个演员页手动重刮: javdb 按需模式下也请求 javdb; 批量提交不设 (默认不问)',
+            default: false
         }
     },
     additionalProperties: false,
@@ -1462,12 +1468,6 @@ export const ActorScrapingConfigSchema = {
             title: 'Javdb Mode',
             description: 'javdb 在演员刮削里的用法: on_demand = 只在其它站都没命中、缺头像、或用户手动重刮时才请求 (已有的 javdb 旧快照照常参与); always = 每次都请求 (旧行为)',
             default: 'on_demand'
-        },
-        vote_tiebreak_by_order: {
-            type: 'boolean',
-            title: 'Vote Tiebreak By Order',
-            description: '生日与身材多来源取值同票时按资料来源顺序取先出现的站 (关闭则同票算冲突, 保留库内原值并记待审)',
-            default: true
         },
         download_images: {
             type: 'boolean',
@@ -9564,6 +9564,7 @@ export const HotSettingsSchema = {
                 costar_supplement: true,
                 costar_gap_narrow: true,
                 rescue_auto_retry: true,
+                rescue_resolve_filled: true,
                 rescue_fault_threshold: 3,
                 rescue_retry_max: 2,
                 rescue_retry_batch: 200,
@@ -11037,7 +11038,6 @@ export const HotSettingsSchema = {
                     'gfriends'
                 ],
                 javdb_mode: 'on_demand',
-                vote_tiebreak_by_order: true,
                 download_images: true,
                 auto_scrape: true,
                 auto_push: false,
@@ -23620,6 +23620,21 @@ export const RescrapeTargetSchema = {
     description: '滚动补刮选取的实体种类. 每个已选项各自选取 limit 条.'
 } as const;
 
+export const RescueFilledRevertResponseSchema = {
+    properties: {
+        reopened: {
+            type: 'integer',
+            title: 'Reopened',
+            description: '恢复成未解决的兜底失败行数 (resolved_by=filled_elsewhere 的)'
+        }
+    },
+    type: 'object',
+    required: [
+        'reopened'
+    ],
+    title: 'RescueFilledRevertResponse'
+} as const;
+
 export const RescueNoteSchema = {
     properties: {
         kind: {
@@ -25563,6 +25578,12 @@ export const ScrapingConfigSchema = {
             type: 'boolean',
             title: 'Rescue Auto Retry',
             description: '兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, 自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, 每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓',
+            default: true
+        },
+        rescue_resolve_filled: {
+            type: 'boolean',
+            title: 'Rescue Resolve Filled',
+            description: '兜底失败行自动结案: 想补的字段现在都已有值 (别的站补齐了) 的未解决行, 启动时与每次刮削写库后标成已解决 (resolved_by=filled_elsewhere; 只算共演以外的缺口). 关闭后不再自动结案; 已结案的用 POST /api/maintenance/rescue-filled/revert 恢复成未解决',
             default: true
         },
         rescue_fault_threshold: {

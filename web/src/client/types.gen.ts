@@ -891,6 +891,12 @@ export type ActorScrapeSubmission = {
      * 启用的缓存种类 (metadata: 复用 Actor.raw; trans: 预留译文). 空集 = 全部强制刷新
      */
     use_cache?: Array<CacheKind>;
+    /**
+     * Ask Javdb
+     *
+     * (fork) 用户在单个演员页手动重刮: javdb 按需模式下也请求 javdb; 批量提交不设 (默认不问)
+     */
+    ask_javdb?: boolean;
 };
 
 /**
@@ -917,12 +923,6 @@ export type ActorScrapingConfig = {
      * javdb 在演员刮削里的用法: on_demand = 只在其它站都没命中、缺头像、或用户手动重刮时才请求 (已有的 javdb 旧快照照常参与); always = 每次都请求 (旧行为)
      */
     javdb_mode?: 'on_demand' | 'always';
-    /**
-     * Vote Tiebreak By Order
-     *
-     * 生日与身材多来源取值同票时按资料来源顺序取先出现的站 (关闭则同票算冲突, 保留库内原值并记待审)
-     */
-    vote_tiebreak_by_order?: boolean;
     /**
      * Download Images
      */
@@ -12984,6 +12984,18 @@ export type RescrapeSubmission = {
 export type RescrapeTarget = 'metadata' | 'actor';
 
 /**
+ * RescueFilledRevertResponse
+ */
+export type RescueFilledRevertResponse = {
+    /**
+     * Reopened
+     *
+     * 恢复成未解决的兜底失败行数 (resolved_by=filled_elsewhere 的)
+     */
+    reopened: number;
+};
+
+/**
  * RescueNote
  *
  * 第三段交叉验证的提示.
@@ -14050,6 +14062,12 @@ export type ScrapingConfig = {
      * 兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, 自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, 每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓
      */
     rescue_auto_retry?: boolean;
+    /**
+     * Rescue Resolve Filled
+     *
+     * 兜底失败行自动结案: 想补的字段现在都已有值 (别的站补齐了) 的未解决行, 启动时与每次刮削写库后标成已解决 (resolved_by=filled_elsewhere; 只算共演以外的缺口). 关闭后不再自动结案; 已结案的用 POST /api/maintenance/rescue-filled/revert 恢复成未解决
+     */
+    rescue_resolve_filled?: boolean;
     /**
      * Rescue Fault Threshold
      *
@@ -19751,6 +19769,22 @@ export type CleanupOrphansResponses = {
 };
 
 export type CleanupOrphansResponse = CleanupOrphansResponses[keyof CleanupOrphansResponses];
+
+export type RevertRescueFilledData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/maintenance/rescue-filled/revert';
+};
+
+export type RevertRescueFilledResponses = {
+    /**
+     * Successful Response
+     */
+    200: RescueFilledRevertResponse;
+};
+
+export type RevertRescueFilledResponse = RevertRescueFilledResponses[keyof RevertRescueFilledResponses];
 
 export type GetPlaceholderReviewData = {
     body?: never;

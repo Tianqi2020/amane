@@ -945,6 +945,10 @@
             "trans": "Translation cache"
           }
         }
+      },
+      "ask_javdb": {
+        "label": "Ask javdb",
+        "description": "Manual rescrape from a single actor page also asks javdb in on-demand mode; batch submits leave it off"
       }
     },
     "number": "Number",
