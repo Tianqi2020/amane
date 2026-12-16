@@ -4,27 +4,27 @@ from pathlib import Path
 
 import pytest
 
-from amane.media.nfo_backup import RestoreOutcome, backup_existing_nfo, restore_nfo_backup
+from amane.media.nfo_backup import NfoBackupOutcome, RestoreOutcome, backup_existing_nfo, restore_nfo_backup
 
 
 @pytest.mark.parametrize(
     ("setup", "expected"),
     [
-        ("missing", False),
+        ("missing", NfoBackupOutcome.NONE),
         # 同名目录不是 NFO, 不能被改名成备份.
-        ("dir", False),
-        ("file", True),
+        ("dir", NfoBackupOutcome.NONE),
+        ("file", NfoBackupOutcome.BACKED_UP),
     ],
 )
 @pytest.mark.asyncio
-async def test_backup_existing_nfo(tmp_path: Path, setup: str, expected: bool) -> None:
+async def test_backup_existing_nfo(tmp_path: Path, setup: str, expected: NfoBackupOutcome) -> None:
     nfo = tmp_path / "ABC-123.nfo"
     if setup == "dir":
         nfo.mkdir()
     elif setup == "file":
         nfo.write_text("原件", encoding="utf-8")
     assert await backup_existing_nfo(nfo) is expected
-    assert (tmp_path / "ABC-123.nfo.bak").exists() is expected
+    assert (tmp_path / "ABC-123.nfo.bak").exists() is (expected is NfoBackupOutcome.BACKED_UP)
 
 
 @pytest.mark.asyncio

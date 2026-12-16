@@ -624,6 +624,8 @@ def test_default_type_concurrency_limits_overview_translation() -> None:
         TaskType.FORUM_SEARCH: 1,
         TaskType.REVIEW_REJUDGE: 1,
         TaskType.FILE_MARKS: 1,
+        TaskType.SOURCES_PAGES_CHECK: 1,
+        TaskType.LINEAGE_BACKFILL: 1,
         TaskType.ACTOR_SCRAPE: 4,
     }
     assert HotSettings().worker.type_concurrency == {}

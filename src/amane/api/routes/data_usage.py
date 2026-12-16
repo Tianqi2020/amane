@@ -34,9 +34,9 @@ async def get_data_usage(
 
 @router.post("/clear")
 async def clear_data_usage_items(body: DataClearRequest, runtime: RuntimeDep) -> DataClearResponse:
-    """按条目 key 清除. 含不可清或未知条目整批 422; 有任务在执行且含需要空闲 worker 的条目整批 409."""
+    """按条目 key 清除. 含不可清或未知条目、或含 ``lossy`` 条目而没带 ``confirm_lossy`` 整批 422; 有任务在执行且含需要空闲 worker 的条目整批 409."""
     try:
-        return await clear_data_usage(runtime, body.keys)
+        return await clear_data_usage(runtime, body.keys, confirm_lossy=body.confirm_lossy)
     except DataUsageRefusal as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except DataUsageBusy as exc:

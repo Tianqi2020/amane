@@ -4,21 +4,26 @@ override ``fetch()``. PG 未配置 (``db is None``) 或查询失败时返回 Non
 不允许把 ``RequestError`` 当作 None — 本源无 HTTP, 查询异常在本函数内降级.
 """
 
+import json
 import time
 from typing import TYPE_CHECKING, override
 
-from ...enums import SiteName
+from ...enums import Language, SiteName
 from ...net.connectivity import ConnectivityOutcome, SkipReason
 from ...plugins.models import SourceTrait
 from ..base import Crawler, CrawlerProfile
-from ..http import capture_detail
+from ..http import capture_detail, record_source_page
 from ..models import FetchOptions, MediaMetadata, SearchQuery
 from ..r18dev import R18Repository, content_id_candidates, to_metadata
+from ..r18dev_version import mirror_version
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ...config import SiteConfig
     from ..http import HttpClient
     from ..r18dev import R18Database
+    from ..r18dev.models import R18VideoDetail
 
 
 class R18DevCrawler(Crawler):
@@ -29,9 +34,16 @@ class R18DevCrawler(Crawler):
             name=SiteName.R18DEV, base_url="https://r18.dev", traits=frozenset({SourceTrait.MULTI_LANGUAGE})
         )
 
-    def __init__(self, client: HttpClient, config: SiteConfig | None = None, db: R18Database | None = None):
+    def __init__(
+        self,
+        client: HttpClient,
+        config: SiteConfig | None = None,
+        db: R18Database | None = None,
+        data_dir: Path | None = None,
+    ):
         super().__init__(client, config=config)
         self._db = db
+        self._data_dir = data_dir
 
     @override
     async def check_connectivity(self) -> ConnectivityOutcome:
@@ -67,6 +79,10 @@ class R18DevCrawler(Crawler):
             self.logger.info("miss", duration_s=elapsed)
             return None
 
+        try:
+            await self._record_row(detail, language)
+        except Exception as exc:  # 第一层记录失败不能影响刮削
+            self.logger.error("record source row failed", error=str(exc))
         result = to_metadata(detail, query.number, language)
         self.logger.debug(
             "detail aggregated",
@@ -81,6 +97,31 @@ class R18DevCrawler(Crawler):
         )
         self.logger.info("hit", content_id=detail.video.content_id, title=result.title, duration_s=elapsed)
         return result
+
+    async def _record_row(self, detail: R18VideoDetail, language: Language | None) -> None:
+        """镜像库里取到的这一行记进第一层 (``db`` 页面): 正文是原始行的规范 JSON (改了 ``to_metadata`` 也能重解析), 带库版本与导入时间.
+        连接串与库名不写 (``origin_detail`` 只放白名单键)."""
+        if self._db is None:
+            return
+        version = await mirror_version(self._db, self._data_dir)
+        content_id = detail.video.content_id
+        body = json.dumps(detail.model_dump(mode="json"), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        record_source_page(
+            method="DB",
+            url=f"r18dev://{content_id}?lang={language.value if language is not None else 'default'}",
+            body=body.encode("utf-8"),
+            content_type="application/json",
+            origin_kind="db",
+            origin_time=version.imported_at,
+            origin_version=str(version.fingerprint) if version.fingerprint is not None else None,
+            origin_detail={
+                "content_id": content_id,
+                "dvd_id": detail.video.dvd_id,
+                "imported_at_basis": version.basis,
+                "dump_etag": version.etag,
+                "dump_last_modified": version.last_modified,
+            },
+        )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         return None

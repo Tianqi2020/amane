@@ -83,6 +83,10 @@ class LineageRescrapeResponse(BaseModel):
     task_ids: list[int]
 
 
+class LineageBackfillResponse(BaseModel):
+    task_id: int = Field(description="提交的 LINEAGE_BACKFILL 任务 id")
+
+
 class LineageFieldSource(BaseModel):
     """影片详情「字段来源」面板的一行."""
 

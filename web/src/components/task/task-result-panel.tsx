@@ -192,6 +192,10 @@ function resultBranch(result: TaskResult, failed: boolean, taskId: number | unde
       return <VideoInfoCounts result={result} />;
     case "sources_backfill":
       return <SourcesBackfillCounts result={result} />;
+    case "sources_pages_check":
+      return <SourcesPagesCheckCounts result={result} />;
+    case "lineage_backfill":
+      return <LineageBackfillCounts result={result} />;
     case "outputs_check":
       return <OutputsCheckCounts result={result} />;
     case "actor_dup_merge":
@@ -1229,6 +1233,83 @@ function SourcesBackfillCounts({
           {t("result.sourcesBackfill.backup", { path: result.backup })}
         </Text>
       ) : null}
+    </Stack>
+  );
+}
+
+function SourcesPagesCheckCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "sources_pages_check" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const totals = Object.entries(result.totals ?? {}).filter(([, value]) => value > 0);
+  const bySite = result.by_site ?? {};
+  return (
+    <Stack gap={4}>
+      {result.pages_without_store ? (
+        <Text size="xs" c="dimmed">
+          {t("result.sourcesPagesCheck.withoutStore")}
+        </Text>
+      ) : totals.length === 0 ? (
+        <Badge variant="light" color="teal">
+          {t("result.sourcesPagesCheck.none")}
+        </Badge>
+      ) : (
+        totals.map(([category, value]) => (
+          <Stack key={category} gap={2}>
+            <Badge variant="light" color={category === "lost" ? "red" : "yellow"}>
+              {t("result.sourcesPagesCheck.totals", {
+                category: t(`result.sourcesPagesCheck.category.${category}`, {
+                  defaultValue: category,
+                }),
+                value,
+              })}
+            </Badge>
+            <Text size="xs" c="dimmed">
+              {Object.entries(bySite[category] ?? {})
+                .map(([site, count]) => `${site} ${count}`)
+                .join(" · ")}
+            </Text>
+          </Stack>
+        ))
+      )}
+    </Stack>
+  );
+}
+
+function LineageBackfillCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "lineage_backfill" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  return (
+    <Stack gap={4}>
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.lineageBackfill.groupSha", { value: result.group_sha_filled ?? 0 })}
+        </Badge>
+        <Badge variant="light" color="teal">
+          {t("result.lineageBackfill.translations", { value: result.translations_matched ?? 0 })}
+        </Badge>
+        {(result.translations_ambiguous ?? 0) > 0 && (
+          <Badge variant="light" color="yellow">
+            {t("result.lineageBackfill.ambiguous", { value: result.translations_ambiguous ?? 0 })}
+          </Badge>
+        )}
+        {(result.unmatched_fields ?? 0) > 0 && (
+          <Badge variant="light" color="gray">
+            {t("result.lineageBackfill.unmatched", { value: result.unmatched_fields ?? 0 })}
+          </Badge>
+        )}
+        <Badge variant="outline" color="gray">
+          {t("result.lineageBackfill.already", { value: result.already_recorded ?? 0 })}
+        </Badge>
+      </Group>
+      <Text size="xs" c="dimmed">
+        {t("result.lineageBackfill.scanned", { value: result.metadata_scanned ?? 0 })}
+      </Text>
     </Stack>
   );
 }

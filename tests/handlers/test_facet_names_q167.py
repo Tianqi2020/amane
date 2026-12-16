@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from sqlmodel import col, select
 
+from amane.crawlers.r18dev_version import imported_at
 from amane.db.models import FacetKind, FacetRule
-from amane.handlers.facet_names_sync import imported_at
 from tests.handlers.test_facet_names_by_film import _evidence, video
 from tests.handlers.test_facet_names_sync import FakeR18, _handler, _names, _rules, _run
 
