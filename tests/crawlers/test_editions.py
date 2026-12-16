@@ -22,6 +22,7 @@ from amane.crawlers.editions import (
     special_marker,
     special_title,
     tight_runtime,
+    url_names_number,
 )
 from amane.crawlers.models import FileDuration, MediaMetadata
 from amane.crawlers.r18dev.edition_rows import (
@@ -500,3 +501,33 @@ def test_edition_is_kept_in_the_source_snapshot() -> None:
     assert MediaMetadata.model_validate(dumped).edition == ref
     legacy = {key: value for key, value in dumped.items() if key != "edition"}
     assert MediaMetadata.model_validate(legacy).edition is None
+
+
+@pytest.mark.parametrize(
+    ("url", "number"),
+    [
+        ("https://pics.dmm.co.jp/mono/movie/adult/1stars813/1stars813pl.jpg", "STARS-813"),
+        ("https://pics.dmm.co.jp/digital/video/1dt-vdd174/1DT-VDD174.jpg", "VDD-174"),
+        ("https://pics.dmm.co.jp/digital/video/h_491fsbk00006/h_491fsbk00006pl.jpg", "FSBK-006"),
+        ("https://x.example/cover/ssis00123jp-1.jpg?v=2", "SSIS-123"),
+        ("https://x.example/cover/SSIS_123.jpg", "ssis123"),
+    ],
+)
+def test_url_names_number_hits(url: str, number: str) -> None:
+    assert url_names_number(url, number)
+
+
+@pytest.mark.parametrize(
+    ("url", "number"),
+    [
+        ("https://pics.dmm.co.jp/mono/movie/adult/1stars8130/1stars8130pl.jpg", "STARS-813"),  # 813 vs 8130
+        ("https://pics.dmm.co.jp/mono/movie/adult/1stars814/1stars814pl.jpg", "STARS-813"),  # 同前缀不同号
+        ("https://pics.dmm.co.jp/mono/movie/adult/1ssis123/1ssis123pl.jpg", "SIS-123"),  # 前缀被字母包住
+        ("https://stars813.example.com/cover/abc.jpg", "STARS-813"),  # 域名不算
+        ("https://x.example/cover/a.jpg?id=stars813", "STARS-813"),  # 查询串不算
+        ("https://x.example/cover/a.jpg", "no-digits"),
+        ("https://x.example/cover/a.jpg", "12345"),
+    ],
+)
+def test_url_names_number_misses(url: str, number: str) -> None:
+    assert not url_names_number(url, number)
