@@ -3,7 +3,6 @@ import {
   Button,
   Group,
   Loader,
-  Modal,
   Select,
   Stack,
   Table,
@@ -12,14 +11,7 @@ import {
   TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import {
-  IconCheck,
-  IconPencil,
-  IconRestore,
-  IconSearch,
-  IconTags,
-  IconX,
-} from "@tabler/icons-react";
+import { IconCheck, IconPencil, IconRestore, IconSearch, IconX } from "@tabler/icons-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -40,8 +32,24 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListPagination } from "@/components/common/list-pagination";
+import { SortableTh } from "@/components/common/sortable-th";
+import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 
 const PAGE_SIZE = 20;
+
+// (fork) 两张表接口一次取全, 前端排序 (类别表的分页在排序、搜索之后切).
+type ReviewSortField = "tag" | "films" | "suggest";
+const REVIEW_ACCESSORS: SortAccessors<GenreReviewItem, ReviewSortField> = {
+  tag: (item) => item.source_name,
+  films: (item) => item.film_count,
+  suggest: (item) => item.suggested_name,
+};
+type CatalogSortField = "ja" | "zh_cn" | "zh_tw";
+const CATALOG_ACCESSORS: SortAccessors<GenreItem, CatalogSortField> = {
+  ja: (item) => item.ja,
+  zh_cn: (item) => item.zh_cn,
+  zh_tw: (item) => item.zh_tw,
+};
 
 function useErrorToast() {
   const { t } = useTranslation("common");
@@ -62,7 +70,9 @@ function ConvergeTab() {
     refetchInterval: 3_000,
   });
   const lastDone = useQuery({
-    ...listTasksOptions({ query: { type: ["genre_canonicalize"], status: ["done"], limit: 1 } }),
+    ...listTasksOptions({
+      query: { type: ["genre_canonicalize"], status: ["done"], limit: 1 },
+    }),
     refetchInterval: 3_000,
   });
   const doneId = lastDone.data?.items[0]?.id;
@@ -73,7 +83,10 @@ function ConvergeTab() {
   const submit = useMutation({
     ...submitTaskMutation(),
     onSuccess: () => {
-      notifications.show({ color: "blue", message: t("genreCanon.converge.submitted") });
+      notifications.show({
+        color: "blue",
+        message: t("genreCanon.converge.submitted"),
+      });
       void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
     },
     onError,
@@ -88,7 +101,9 @@ function ConvergeTab() {
       confirmLabel: t("genreCanon.converge.run"),
     });
     if (ok)
-      submit.mutate({ body: { type: "genre_canonicalize", dry_run: false, confirm_all: true } });
+      submit.mutate({
+        body: { type: "genre_canonicalize", dry_run: false, confirm_all: true },
+      });
   };
   return (
     <Stack gap="sm">
@@ -101,7 +116,11 @@ function ConvergeTab() {
           size="xs"
           loading={submit.isPending}
           disabled={running}
-          onClick={() => submit.mutate({ body: { type: "genre_canonicalize", dry_run: true } })}
+          onClick={() =>
+            submit.mutate({
+              body: { type: "genre_canonicalize", dry_run: true },
+            })
+          }
         >
           {t("genreCanon.converge.preview")}
         </Button>
@@ -154,10 +173,19 @@ function ReviewRow({
     onSuccess: () => {
       // 判定写成手动行后, 对挂这个标签的影片重算并写库 (不碰 NFO).
       submit.mutate({
-        body: { type: "genre_canonicalize", tags: [item.source_name], use_llm: false },
+        body: {
+          type: "genre_canonicalize",
+          tags: [item.source_name],
+          use_llm: false,
+        },
       });
-      notifications.show({ color: "teal", message: t("genreCanon.review.applied") });
-      void queryClient.invalidateQueries({ queryKey: listGenreReviewsOptions().queryKey });
+      notifications.show({
+        color: "teal",
+        message: t("genreCanon.review.applied"),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: listGenreReviewsOptions().queryKey,
+      });
       void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
     },
     onError,
@@ -225,7 +253,10 @@ function ReviewRow({
 
 function ReviewTab() {
   const { t } = useTranslation("metadata");
-  const reviews = useQuery({ ...listGenreReviewsOptions(), placeholderData: keepPreviousData });
+  const reviews = useQuery({
+    ...listGenreReviewsOptions(),
+    placeholderData: keepPreviousData,
+  });
   const genres = useQuery(listGenresOptions());
   const options = useMemo(() => {
     const base = [
@@ -240,7 +271,9 @@ function ReviewTab() {
       }));
     return [...base, ...mapped];
   }, [genres.data, t]);
-  const items = reviews.data?.items ?? [];
+  const rawItems = reviews.data?.items ?? [];
+  const { sortBy, order, onSort } = useLocalSort<ReviewSortField>();
+  const items = useSortedRows(rawItems, REVIEW_ACCESSORS, sortBy, order);
   return (
     <Stack gap="sm">
       <Text size="sm" c="dimmed">
@@ -249,9 +282,27 @@ function ReviewTab() {
       <Table>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>{t("genreCanon.review.tag")}</Table.Th>
-            <Table.Th>{t("genreCanon.review.films")}</Table.Th>
-            <Table.Th>{t("genreCanon.review.suggest")}</Table.Th>
+            <SortableTh
+              field="tag"
+              label={t("genreCanon.review.tag")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="films"
+              label={t("genreCanon.review.films")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="suggest"
+              label={t("genreCanon.review.suggest")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
             <Table.Th>{t("genreCanon.review.decision")}</Table.Th>
             <Table.Th />
           </Table.Tr>
@@ -287,7 +338,9 @@ function GenreRow({ item }: { item: GenreItem }) {
           ? t("genreCanon.catalog.saved", { count: renamed })
           : t("genreCanon.catalog.savedNoRename"),
     });
-    void queryClient.invalidateQueries({ queryKey: listGenresOptions().queryKey });
+    void queryClient.invalidateQueries({
+      queryKey: listGenresOptions().queryKey,
+    });
     void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
   };
   const save = useMutation({
@@ -402,14 +455,19 @@ function CatalogTab() {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const genres = useQuery(listGenresOptions());
+  const { sortBy, order, onSort: toggleSort } = useLocalSort<CatalogSortField>();
+  const onSort = (field: CatalogSortField) => {
+    toggleSort(field);
+    setPage(1);
+  };
+  const sorted = useSortedRows(genres.data?.items ?? [], CATALOG_ACCESSORS, sortBy, order);
   const filtered = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    const all = genres.data?.items ?? [];
-    if (!needle) return all;
-    return all.filter((g) =>
+    if (!needle) return sorted;
+    return sorted.filter((g) =>
       [g.ja, g.jl_zh, g.zh_cn, g.zh_tw, g.en].some((name) => name.toLowerCase().includes(needle)),
     );
-  }, [genres.data, search]);
+  }, [sorted, search]);
   const pageItems = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   return (
     <Stack gap="sm">
@@ -428,9 +486,27 @@ function CatalogTab() {
       <Table>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>{t("genreCanon.catalog.ja")}</Table.Th>
-            <Table.Th>{t("genreCanon.catalog.zhCn")}</Table.Th>
-            <Table.Th>{t("genreCanon.catalog.zhTw")}</Table.Th>
+            <SortableTh
+              field="ja"
+              label={t("genreCanon.catalog.ja")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="zh_cn"
+              label={t("genreCanon.catalog.zhCn")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="zh_tw"
+              label={t("genreCanon.catalog.zhTw")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
             <Table.Th />
             <Table.Th />
           </Table.Tr>
@@ -450,48 +526,30 @@ function CatalogTab() {
   );
 }
 
-/** 标签类别表: 按 JavLibrary 类别表收敛标签 (先预览再执行), 待审映射的判定, 类别显示名的编辑. */
-export function GenreCanonButton() {
+/** 标签类别表 (标签管理的「类别」页签): 按 JavLibrary 类别表收敛标签 (先预览再执行), 待审映射的判定, 类别显示名的编辑. */
+export function GenreCanonBody() {
   const { t } = useTranslation("metadata");
-  const [opened, setOpened] = useState(false);
   return (
-    <>
-      <Button
-        variant="default"
-        leftSection={<IconTags size={16} />}
-        onClick={() => setOpened(true)}
-      >
-        {t("genreCanon.open")}
-      </Button>
-      <Modal
-        opened={opened}
-        onClose={() => setOpened(false)}
-        title={t("genreCanon.title")}
-        size="xl"
-        centered
-      >
-        <Stack gap="sm">
-          <Text size="sm" c="dimmed">
-            {t("genreCanon.intro")}
-          </Text>
-          <Tabs defaultValue="converge" keepMounted={false}>
-            <Tabs.List>
-              <Tabs.Tab value="converge">{t("genreCanon.tabs.converge")}</Tabs.Tab>
-              <Tabs.Tab value="review">{t("genreCanon.tabs.review")}</Tabs.Tab>
-              <Tabs.Tab value="catalog">{t("genreCanon.tabs.catalog")}</Tabs.Tab>
-            </Tabs.List>
-            <Tabs.Panel value="converge" pt="sm">
-              <ConvergeTab />
-            </Tabs.Panel>
-            <Tabs.Panel value="review" pt="sm">
-              <ReviewTab />
-            </Tabs.Panel>
-            <Tabs.Panel value="catalog" pt="sm">
-              <CatalogTab />
-            </Tabs.Panel>
-          </Tabs>
-        </Stack>
-      </Modal>
-    </>
+    <Stack gap="sm">
+      <Text size="sm" c="dimmed">
+        {t("genreCanon.intro")}
+      </Text>
+      <Tabs defaultValue="converge" variant="pills" keepMounted={false}>
+        <Tabs.List>
+          <Tabs.Tab value="converge">{t("genreCanon.tabs.converge")}</Tabs.Tab>
+          <Tabs.Tab value="review">{t("genreCanon.tabs.review")}</Tabs.Tab>
+          <Tabs.Tab value="catalog">{t("genreCanon.tabs.catalog")}</Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="converge" pt="sm">
+          <ConvergeTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="review" pt="sm">
+          <ReviewTab />
+        </Tabs.Panel>
+        <Tabs.Panel value="catalog" pt="sm">
+          <CatalogTab />
+        </Tabs.Panel>
+      </Tabs>
+    </Stack>
   );
 }

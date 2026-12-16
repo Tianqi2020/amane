@@ -7,6 +7,8 @@ from fastapi import APIRouter, Query
 from starlette.status import HTTP_202_ACCEPTED
 
 from ...build_info import code_version
+from ...db.models import SortOrder
+from ...db.review_sort import StaleProvenanceSortField
 from ...observability.provenance import ProvenanceStage, changed_keys, snapshots
 from ..deps import ConfigDep, RepoDep
 from ..models.provenance import (
@@ -52,10 +54,14 @@ async def stale_provenance(
     stage: ProvenanceStage,
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    sort: StaleProvenanceSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> StaleProvenanceResponse:
     """该步骤记录的指纹与当前不同的影片, 按影片 id 升序."""
     current = snapshots(config.hot, [stage])[stage]
-    rows, total = await repo.list_stale_provenance(stage.value, current.fingerprint, limit=limit, offset=offset)
+    rows, total = await repo.list_stale_provenance(
+        stage.value, current.fingerprint, limit=limit, offset=offset, sort=sort, order=order
+    )
     return StaleProvenanceResponse(
         stage=stage,
         fingerprint=current.fingerprint,
