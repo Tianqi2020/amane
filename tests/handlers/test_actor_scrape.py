@@ -81,7 +81,10 @@ class _ScriptedActorCrawler:
 def hot() -> HotSettings:
     return HotSettings(
         actor_scraping=ActorScrapingConfig(
-            profile_sites=[SiteName.MINNANO], image_sites=[SiteName.GFRIENDS], download_images=False
+            profile_sites=[SiteName.MINNANO],
+            image_sites=[SiteName.GFRIENDS],
+            download_images=False,
+            vote_tiebreak_by_order=False,
         )
     )
 

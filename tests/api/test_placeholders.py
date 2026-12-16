@@ -231,15 +231,15 @@ async def test_scan_auto_rule_shared_url_follows_setting(
     await repo.upsert_metadata("ABC-012", poster_urls=[shared])
 
     body = (await client.post("placeholders/scan", json={"mark": True})).json()
-    verdicts = [v for v in body["auto_verdicts"] if v["rule"] == "shared_url"]
-    snapshot = store.ledger.snapshot()
+    hits = [h for h in body["placeholders"] if h["why"] == "shared_url"]
+    row = await store.get_by_url(shared)
     if not auto:
-        assert verdicts == []
-        assert snapshot["confirmed_placeholder"] == {}
+        assert hits == []
+        assert row is not None and "placeholder" not in row.meta
         return
-    assert [v["verdict"] for v in verdicts] == ["placeholder"]
-    [entry] = snapshot["confirmed_placeholder"].values()
-    assert entry["by"] == "auto:shared_url"
+    assert [h["url"] for h in hits] == [shared]
+    assert row is not None and row.meta["placeholder"]["by"] == "auto:shared_url"
     undo = await client.post("placeholders/auto-undo", json={"rule": "shared_url"})
     assert undo.status_code == 200
-    assert store.ledger.snapshot()["confirmed_placeholder"] == {}
+    row = await store.get_by_url(shared)
+    assert row is not None and "placeholder" not in row.meta

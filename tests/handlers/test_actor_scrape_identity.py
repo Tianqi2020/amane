@@ -40,7 +40,11 @@ class _Factory:
 def _hot(*sites: SiteName) -> HotSettings:
     return HotSettings(
         actor_scraping=ActorScrapingConfig(
-            profile_sites=list(sites), image_sites=[], download_images=False, javdb_mode="always"
+            profile_sites=list(sites),
+            image_sites=[],
+            download_images=False,
+            javdb_mode="always",
+            vote_tiebreak_by_order=False,
         )
     )
 
@@ -106,7 +110,7 @@ async def test_same_name_other_person_is_blocked(repo: Repository) -> None:
 async def test_rename_with_continuous_works_is_adopted(repo: Repository, old: str, new: str) -> None:
     actor_id = await _actor_with_films(repo, old, ["AAA-001", "AAA-002", "AAA-003"])
     renamed = ActorMetadata(name=new, aliases=[old], birthday="1999-05-05", film_numbers=["AAA-002", "QQQ-9"])
-    wiki = ActorMetadata(name=old, birthday="1998-04-04")
+    wiki = ActorMetadata(name=old, birthday="1999-04-04")
     await _scrape(repo, actor_id, {SiteName.MINNANO: renamed, SiteName.WIKIPEDIA: wiki})
 
     actor = await repo.get_actor(actor_id)

@@ -193,10 +193,7 @@ async def hires_upgrade(
 ) -> tuple[str, Size | None]:
     """当选的来源海报不到 ``HIRES_HEIGHT`` 时, 最多再试一张 aws 的 ps: 高度 >= 当选者 × ``HIRES_GAIN``、竖版正面、过得了宽高比取舍才换.
 
-    返回 ``(url, size)``; 不换时原样返回 ``(winner, winner_size)`` (尺寸在这里补量)."""
-    if winner_size is None:
-        local = await store.acquire(winner, client, recheck_hours=recheck_hours, kind="poster", size_policy=size_policy)
-        winner_size = await sizes_unscaled(store, winner, local)
+    返回 ``(url, size)``; 不换时原样返回 ``(winner, winner_size)`` (尺寸量不出时不换)."""
     if winner_size is None or winner_size[1] >= HIRES_HEIGHT:
         return winner, winner_size
     candidate = next((u for u in urls if u != winner and is_aws_ps(u) and (failed is None or u not in failed)), None)

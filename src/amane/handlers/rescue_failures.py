@@ -14,6 +14,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+import structlog
+
 from ..db.repos import RescueOutcome, RescueRecordResult
 from ..db.repos.rescue_failures import FAILED_STATUSES
 from ..enums import MetadataField, TaskType
@@ -21,7 +23,11 @@ from ..observability import current
 from ..parsing import ContentType
 from .models import ScrapePayload
 
+logger = structlog.get_logger()
+
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from ..config.manager import HotSettings
     from ..db.models import Metadata
     from ..db.repository import Repository
@@ -117,6 +123,7 @@ async def record_rescue_report(
         result = await repo.record_rescue_outcomes(
             meta.id, task_id, outcomes, fault_threshold=hot.scraping.rescue_fault_threshold
         )
+        await resolve_filled_elsewhere(repo, [meta.id])  # (fork) 想补的字段已被别的站补齐的失败行标成已解决
         for site in result.faulty_sites:
             current().warning("rescue site judged faulty", site=site, threshold=hot.scraping.rescue_fault_threshold)
         for site in result.recovered_sites:
@@ -159,3 +166,36 @@ async def schedule_recovered_retries(repo: Repository, hot: HotSettings, site: s
     await repo.create_tasks(TaskType.SCRAPE, payloads)
     await repo.mark_rescue_retried(picked)
     return len(payloads)
+
+
+# --- (fork) 想补的字段已被别的站补齐的失败行标成已解决 ---
+# 不标的话任务页「兜底站失败」徽标与筛选永远算着这些行. 判据同站点缺口接口: ``wanted`` 里每个字段都已有值才算; ``wanted`` 为空的行不动.
+# 接入点: 启动时全库跑一次 (``bootstrap``), 每次刮削写库后对这部片跑一遍 (``record_rescue_report``). 撤销: ``revert_filled_elsewhere``.
+
+FILLED_ELSEWHERE = "filled_elsewhere"
+
+
+async def resolve_filled_elsewhere(repo: Repository, metadata_ids: Collection[int] | None = None) -> int:
+    """把「想补的字段都已有值」的未解决失败行标成已解决; 返回行数. 出错只记日志."""
+    try:
+        rows = await repo.unresolved_rescue_failures(metadata_ids=metadata_ids)
+        done: list[int] = []
+        by_meta: dict[int, list[int]] = {}
+        for row in rows:
+            if row.wanted and row.id is not None:
+                by_meta.setdefault(row.metadata_id, []).append(row.id)
+        wanted_of = {row.id: row.wanted for row in rows}
+        for metadata_id, ids in by_meta.items():
+            meta = await repo.get_metadata(metadata_id)
+            if meta is None:
+                continue
+            done.extend(i for i in ids if not empty_wanted_fields(meta, list(wanted_of[i])))
+        return await repo.resolve_rescue_failures(done, FILLED_ELSEWHERE)
+    except Exception:
+        logger.warning("resolve filled rescue failures failed", exc_info=True)
+        return 0
+
+
+async def revert_filled_elsewhere(repo: Repository) -> int:
+    """撤销: ``resolved_by='filled_elsewhere'`` 的行恢复成未解决."""
+    return await repo.reopen_rescue_failures(FILLED_ELSEWHERE)

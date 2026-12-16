@@ -701,6 +701,8 @@ async def _materialize_images(
             local_thumb = thumb_local
 
             async def crop_producer(dest: Path) -> bool:
+                if force_crop is None:
+                    return crop_poster(local_thumb, dest, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality)
                 return crop_from_cover(
                     local_thumb, dest, padded=padded, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality
                 )
