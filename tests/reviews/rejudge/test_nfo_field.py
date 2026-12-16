@@ -201,3 +201,69 @@ async def test_undo_of_an_unlock_only_rejudge_restores_the_lock(repo: Repository
     back = await repo.get_metadata(meta_id)
     assert back is not None and list(back.locked_fields) == ["actors"]
     assert back.actors == ["旧艺名"]
+
+
+async def _legacy_actor_row(
+    repo: Repository, number: str, *, nfo: list[str], online: list[str], sites: dict[str, list[str]]
+) -> tuple[int, int]:
+    """旧 NFO 独有演员的待审: 旧 NFO 名单 ``nfo``, 网上合并名单 ``online``, 各站原始名单 ``sites`` (站键 -> 名字)."""
+    raw: dict[str, object] = {
+        site: {"number": number, "actors": [{"name": n} for n in names]} for site, names in sites.items()
+    }
+    raw[NFO_SOURCE] = {"number": number, "actors": [{"name": n} for n in nfo]}
+    meta = await repo.upsert_metadata(number, title="标题", actors=nfo, raw=raw, field_sources={"actors": NFO_SOURCE})
+    assert meta.id is not None
+    await repo.replace_nfo_reviews(
+        meta.id,
+        [
+            NfoFieldReview(
+                metadata_id=0,
+                field=F.ACTORS,
+                status=NfoReviewStatus.PENDING,
+                nfo_value=nfo,
+                online_value=online,
+                evidence=dict(sites),
+                reason="兜底规则: 旧 NFO 独有的演员 乙 (没有任何站写过) 不在网上名单里, 待人工确认 (期间沿用旧 NFO)",
+            )
+        ],
+    )
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    return meta.id, next(r.review.id for r in rows if r.review.id is not None)
+
+
+async def test_legacy_only_actor_nobody_wrote_is_dropped_and_the_online_list_adopted(repo: Repository) -> None:
+    """第六批: 旧 NFO 独有、没有任何站写过的演员不算证据: 去掉, 采用网上名单 (规则结案, 写明原因, 可撤销)."""
+    meta_id, row_id = await _legacy_actor_row(
+        repo, "LEG-1", nfo=["甲", "乙"], online=["甲", "丙"], sites={"javbus": ["甲", "丙"]}
+    )
+    hot = _hot()
+    p = await preview(repo, RejudgeKind.NFO_FIELD, hot)
+    assert outcome_of(p, row_id) is RejudgeOutcome.AUTO
+    result = await run(repo, RejudgeKind.NFO_FIELD, hot, token=p.token)
+    assert result.applied == {"auto": 1}
+    [row] = [r.review for r in (await repo.list_nfo_reviews(metadata_id=meta_id, limit=10))[0]]
+    assert row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE
+    assert "旧 NFO 单独不算证据" in row.reason and "乙" in row.reason
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.actors == ["甲", "丙"]
+    await assert_no_forbidden_tasks(repo)
+
+    [entry] = (await repo.list_rejudge_log(kind="nfo_field"))[0]
+    await repo.undo_nfo_value_rejudge(entry.id)  # type: ignore[arg-type]
+    back = await repo.get_metadata(meta_id)
+    assert back is not None and back.actors == ["甲", "乙"]
+    [again] = [r.review for r in (await repo.list_nfo_reviews(metadata_id=meta_id, limit=10))[0]]
+    assert again.status is NfoReviewStatus.PENDING
+
+
+async def test_legacy_only_actor_written_by_two_groups_is_not_touched(repo: Repository) -> None:
+    """两个独立站点组都写过的旧 NFO 演员有原始写法保护, 不在这里去掉 (规则筛选不触发, 照旧由大模型 / 人工定)."""
+    _meta_id, row_id = await _legacy_actor_row(
+        repo,
+        "LEG-2",
+        nfo=["甲", "乙"],
+        online=["甲", "丙"],
+        sites={"javbus": ["甲", "丙", "乙"], "javdb": ["甲", "乙"]},
+    )
+    p = await preview(repo, RejudgeKind.NFO_FIELD, _hot())
+    assert outcome_of(p, row_id) is not RejudgeOutcome.AUTO
