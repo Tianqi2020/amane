@@ -11,6 +11,7 @@ from typing import Any
 
 from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import (
+    ALIAS_SAME_REASON,
     DifferenceAssessment,
     FieldComparison,
     FieldValue,
@@ -317,6 +318,13 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
     nfo_value = effective_nfo_value(review)
     if from_nfo and _same_value(review.field, current, nfo_value, ctx):
         return True
+    if (
+        review.field is MetadataField.ACTORS
+        and review.choice is NfoReviewChoice.NFO
+        and ALIAS_SAME_REASON in review.reason
+        and _same_value(review.field, current, nfo_value, ctx)
+    ):
+        return True  # 别名归一后同一批人: 来源记网上的站, 值仍是导入写下的旧 NFO 写法
     match review.choice:
         case NfoReviewChoice.ONLINE:
             return _same_value(review.field, current, review.online_value, ctx)
@@ -346,6 +354,8 @@ def import_untouched(meta: Metadata, review: NfoFieldReview, ctx: UntouchedConte
 def fill_from_nfo(meta: AggregatedMetadata, c: FieldComparison) -> None:
     """网上没有值、只有旧 NFO 有值的字段: 取旧 NFO 的值, 来源记旧 NFO. 不需要裁决, 比对失败时也靠它补上这类字段."""
     assert c.verdict is Verdict.NFO_ONLY and c.nfo is not None
+    if c.field is MetadataField.ACTORS:
+        return  # 演员: 网上没有名单时旧 NFO 的人不直接写进名单 (旧 NFO 不是可靠来源), 由 apply_import 转待审
     set_field(meta, c.field, c.nfo)
     if _written_empty(meta, c.field):
         return  # 写下的值为空 (导演全是占位值被滤掉): 没有值就不记来源
@@ -377,6 +387,22 @@ def apply_import(
             case Verdict.EMPTY | Verdict.AGREE:
                 continue
             case Verdict.NFO_ONLY:
+                if c.field is MetadataField.ACTORS and isinstance(c.nfo, list):
+                    # 网上完全没有演员: 旧 NFO 的人不采用, 转待审 (用户规则「旧 NFO 不是可靠的信息源」).
+                    outcome.reviews.append(
+                        NfoFieldReview(
+                            metadata_id=0,
+                            field=c.field,
+                            status=NfoReviewStatus.PENDING,
+                            choice=None,
+                            nfo_value=c.nfo,
+                            online_value=None,
+                            evidence=dict(c.evidence),
+                            confidence=None,
+                            reason=f"{LEGACY_ONLY_ACTORS_REASON}: 网上没有演员, 只有旧 NFO 有 {'、'.join(map(str, c.nfo))}, 没有采用",
+                        )
+                    )
+                    continue
                 fill_from_nfo(meta, c)
             case Verdict.RULED:
                 assert c.nfo is not None and c.decided is not None
@@ -437,7 +463,7 @@ def apply_import(
                     site = majority_site(c.evidence, value)
                     if site is not None:
                         meta.field_sources[str(c.field)] = site
-                elif choice is not NfoReviewChoice.ONLINE:
+                elif choice is not NfoReviewChoice.ONLINE and not _alias_same_ruling(c, ruling):
                     meta.field_sources[str(c.field)] = NFO_SOURCE
                 outcome.reviews.append(
                     NfoFieldReview(
@@ -455,6 +481,15 @@ def apply_import(
                     )
                 )
     return outcome
+
+
+LEGACY_ONLY_ACTORS_REASON = "旧 NFO 演员待审"
+"""旧 NFO 有、网上没有的演员 (网上整份没有演员的片) 的待审行理由开头."""
+
+
+def _alias_same_ruling(c: FieldComparison, ruling: Ruling | None) -> bool:
+    """演员名单按别名归一后与网上相同 (规则 1): 值是同一批人, 来源仍记网上的站 (聚合已写下), 不记旧 NFO."""
+    return c.field is MetadataField.ACTORS and ruling is not None and ruling.rule and ALIAS_SAME_REASON in ruling.reason
 
 
 def _reason(ruling: Ruling | None, value: FieldValue, choice: NfoReviewChoice | None) -> str:
