@@ -56,6 +56,7 @@ from ..utils.name_variants import (
     has_han,
     variant_matches,
 )
+from ..utils.series_name_check import SeriesFilm, series_name_problem
 from .actor_scrape import ActorCrawlerFactoryLike
 from .actor_stage_name import StageNameUpdater
 from .genre_canon import GenreCanonService, tag_target
@@ -71,9 +72,9 @@ __all__ = ["FacetDedupHandler", "MaskMatch", "mask_candidates", "rule_candidates
 _BATCH = 300
 _MIN_AFFIX = 3
 _MAX_CANDIDATE = 8
+"""规则候选一组最多这么多个名字; 更多的前后缀撞车太含糊, 留给大模型从整份名单里判断."""
 _NEAR_KINDS = frozenset({FacetKind.SERIES, FacetKind.DIRECTOR, FacetKind.STUDIO, FacetKind.PUBLISHER})
 """最后再找只差一两个字的写法的分类; 演员与标签不做 (演员有读音与艺名核对, 标签有类别表)."""
-"""规则候选一组最多这么多个名字; 更多的前后缀撞车太含糊, 留给大模型从整份名单里判断."""
 _PAREN = re.compile(r"^(.+)\((.+)\)$")
 _NAME_CHECK_SITE = SiteName.SOUGOUWIKI
 _NAME_CHECK_TTL = timedelta(days=30)
@@ -291,13 +292,11 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 held = {name for draft, _counts in run.pending for name in draft.names}
                 remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
             await self._merge_similar(run, remaining, declined)
-<<<<<<< HEAD
-            await self._save_pending(run)
-=======
             if payload.kind in _NEAR_KINDS:
                 await self._add_near_drafts(run, declined)
-            await self._repo.replace_pending_facet_dedup(payload.kind, run.pending)
->>>>>>> 7d4aa3d5 (wip: 名称查重加日文新旧字形键、DMM 系列编号证据与相近写法待审)
+            if payload.kind == FacetKind.SERIES:
+                await self._flag_series_names(run, declined)
+            await self._save_pending(run)
             run.result.pending = len(run.pending)
         await self.report_progress(3, 3, "完成")
         return TaskResult(success=True, result=run.result)
@@ -527,7 +526,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             return
         canonical = self._canonical(run.kind, ranked)
         draft = FacetGroupDraft(kind=run.kind, names=names, suggested_canonical=canonical, reason=reason, source=source)
-        if auto and self._config.auto_merge and not self._overlaps_declined(names, declined):
+        if auto and not run.auto_only_key and self._config.auto_merge and not self._overlaps_declined(names, declined):
             await self._auto_merge(run, draft, canonical)
         else:
             run.pending.append((draft, {e.name: e.count for e in ranked}))
@@ -550,7 +549,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 members,
                 declined,
                 reason=f"DMM 系列编号 {series_id} 相同: {listed}",
-                source=FacetDedupSource.SITE_ID,
+                source=FacetDedupSource.KEY,
                 auto=True,
             )
 
@@ -589,7 +588,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
 
     async def _add_near_drafts(self, run: _Run, declined: Sequence[frozenset[str]]) -> None:
         """只差一两个字的写法 (规则见 ``utils/name_variant_key.py``) 进待审, 写明差在哪里; 已在待审组里的不重复提."""
-        entities = [e for e in await self._live(run) if e.name not in run.merged]
+        entities = [
+            e for e in await self._live(run) if e.name not in run.merged and not any(c in e.name for c in MASK_CHARS)
+        ]  # 打码写法归打码还原那一步管
         by_key: dict[str, list[FacetDedupEntity]] = defaultdict(list)
         for entity in entities:
             by_key[variant_key(entity.name)].append(entity)
@@ -605,8 +606,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             parent[root(second)] = root(first)
             reasons[f"{first}\0{second}"].append(reason)
         groups: dict[str, set[str]] = defaultdict(set)
-        for key in parent:
-            groups[root(key)].add(key)
+        for first, second in (pair.split("\0") for pair in reasons):
+            groups[root(first)].update((first, second))
         for keys in groups.values():
             members = [e for key in sorted(keys) for e in by_key[key]]
             names = [e.name for e in members]
@@ -623,6 +624,25 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 auto=False,
                 reason="、".join(dict.fromkeys(found)) + ", 需要人工确认",
             )
+
+    async def _flag_series_names(self, run: _Run, declined: Sequence[frozenset[str]]) -> None:
+        """系列名本身有问题的 (片名 / 番号被当成系列、过短, 规则见 ``utils/series_name_check.py``) 进待审, 一条一个名字.
+
+        这类待审不能合并 (合并要至少两个写法), 只能「不是同一个」驳回 = 确认这个系列名没问题, 以后不再提."""
+        films = await self._repo.list_series_films()
+        for entity in await self._live(run):
+            if entity.name in run.merged or self._declined([entity.name], declined):
+                continue
+            problem = series_name_problem(entity.name, [SeriesFilm(n, t, a) for n, t, a in films.get(entity.name, [])])
+            if problem is None:
+                continue
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=[entity.name],
+                reason=f"{problem}; 需要人工确认, 不自动改动",
+                source=FacetDedupSource.RULE,
+            )
+            run.pending.append((draft, {entity.name: entity.count}))
 
     def _canonical(self, kind: FacetKind, ranked: Sequence[FacetDedupEntity]) -> str:
         """标准名: 排最前的写法; 标签组里没有已是目标字形的写法时取它转换后的写法 (VR 固定写法除外)."""

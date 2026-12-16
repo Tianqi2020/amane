@@ -983,3 +983,159 @@ async def test_auto_only_key_keeps_glyph_variant_director_names_pending(repo: Re
     pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert [sorted(r.names) for r in pending] == [["叶山", "葉山"]]
     assert "字形" in (pending[0].reason or "")
+
+
+async def _series_films(repo: Repository, films: Sequence[tuple[str, str, str, str | None]]) -> None:
+    """``(番号, 系列名, 片名, DMM 系列编号)``: 造系列实体与影片, 有编号的把 dmm 快照写成同名同编号."""
+    from amane.db.models import Series
+
+    async with repo._write_session() as session:
+        for name in dict.fromkeys(series for _n, series, _t, _i in films):
+            session.add(Series(name=name))
+        for number, series, title, series_id in films:
+            raw = {"dmm": {"series": series, "series_id": series_id}} if series_id else {}
+            session.add(Metadata(number=number, series=series, title=title, raw=raw))
+        await session.commit()
+
+
+async def _series_run(repo: Repository, **dedup: object) -> None:
+    config = FacetDedupConfig(**dedup)  # type: ignore[arg-type]
+    await FacetDedupHandler(repo, _hot(config)).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_series_id_merges_different_spellings(repo: Repository) -> None:
+    await _series_films(
+        repo,
+        [
+            ("A-1", "ソープ嬢の誘惑", "t", "100"),
+            ("A-2", "ソープ嬢の誘惑", "t", "100"),
+            ("A-3", "ソープ嬢の誘惑!", "t", "100"),
+            ("B-1", "全然違う系列名です", "t", "200"),
+        ],
+    )
+    await _series_run(repo, auto_merge=True)
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.status is FacetDedupStatus.AUTO_MERGED
+    assert "DMM 系列编号 100" in row.reason
+    assert sorted(row.names) == sorted(["ソープ嬢の誘惑", "ソープ嬢の誘惑!"])
+    assert row.decided_canonical == "ソープ嬢の誘惑"
+    assert await _entity_names(repo, FacetKind.SERIES) == sorted(["全然違う系列名です", "ソープ嬢の誘惑"])
+
+
+@pytest.mark.asyncio
+async def test_different_dmm_series_ids_never_merge_even_if_glyphs_match(repo: Repository) -> None:
+    await _series_films(
+        repo,
+        [("A-1", "気持ち学園物語", "t", "100"), ("A-2", "氣持ち學園物語", "t", "200")],
+    )
+    await _series_run(repo, auto_merge=True)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert all(r.status is not FacetDedupStatus.AUTO_MERGED for r in rows)
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 2
+
+
+@pytest.mark.asyncio
+async def test_old_and_new_glyphs_merge_without_ids(repo: Repository) -> None:
+    await _series_films(repo, [("A-1", "気持ち学園物語", "t", None), ("A-2", "氣持ち學園物語", "t", None)])
+    await _series_run(repo, auto_merge=True)
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.status is FacetDedupStatus.AUTO_MERGED
+    assert "字体" in row.reason
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_glyph_only_goes_pending(repo: Repository) -> None:
+    await _series_films(repo, [("A-1", "芸能界の秘密", "t", None), ("A-2", "藝能界の秘密", "t", None)])
+    await _series_run(repo, auto_merge=True)
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.status is FacetDedupStatus.PENDING
+    assert "芸 / 藝" in row.reason
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 2
+
+
+@pytest.mark.asyncio
+async def test_misused_quote_between_letters_merges(repo: Repository) -> None:
+    await _series_films(repo, [("A-1", "OFFICE K」S", "t", None), ("A-2", "OFFICE K’S", "t", None)])
+    await _series_run(repo, auto_merge=True)
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.status is FacetDedupStatus.AUTO_MERGED
+
+
+@pytest.mark.asyncio
+async def test_actor_glyph_variants_only_go_pending(repo: Repository) -> None:
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        session.add(Actor(name="広瀬ゆり"))
+        session.add(Actor(name="廣瀬ゆり"))
+        await session.commit()
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.ACTOR))
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert all(r.status is not FacetDedupStatus.AUTO_MERGED for r in rows)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "wanted"),
+    [
+        ("スーパーモデル学園", "スパーモデル学園", "长音"),
+        ("ブラック企業物語", "ブラツク企業物語", "小假名"),
+        ("駅前痴漢電車大全集1", "駅前痴漢電車大全集2", "末尾数字"),
+        ("宝瀬博教物語", "宮瀬博教物語", "一个汉字"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_near_spellings_go_pending_with_the_difference(
+    repo: Repository, first: str, second: str, wanted: str
+) -> None:
+    await _series_films(repo, [("A-1", first, "t", None), ("A-2", first, "t", None), ("A-3", second, "t", None)])
+    await _series_run(repo, auto_merge=True)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    near = [r for r in rows if len(r.names) == 2]
+    assert len(near) == 1
+    assert near[0].status is FacetDedupStatus.PENDING
+    assert wanted in near[0].reason
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 2
+
+
+@pytest.mark.asyncio
+async def test_near_spellings_with_different_dmm_ids_are_not_proposed(repo: Repository) -> None:
+    await _series_films(repo, [("A-1", "駅前痴漢電車大全集1", "t", "1"), ("A-2", "駅前痴漢電車大全集2", "t", "2")])
+    await _series_run(repo, auto_merge=True)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert not [r for r in rows if len(r.names) == 2]
+
+
+@pytest.mark.asyncio
+async def test_series_that_are_a_title_or_too_short_go_pending_as_single_names(repo: Repository) -> None:
+    await _series_films(
+        repo,
+        [
+            ("PRED-765", "大学に入り直した妻の寝取られ話。", "大学に入り直した妻の寝取られ話。", None),
+            ("NHDTB-702", "B", "何かの片名です", None),
+            ("SSIS-001", "SSIS-001", "なにか", None),
+            ("U-1", "実在する本物の系列", "実在する本物の系列 第一話", None),
+            ("U-2", "実在する本物の系列", "実在する本物の系列 第二話", None),
+        ],
+    )
+    await _series_run(repo, auto_merge=True)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    flagged = {r.names[0]: r for r in rows if len(r.names) == 1}
+    assert set(flagged) == {"大学に入り直した妻の寝取られ話。", "B", "SSIS-001"}
+    assert all(r.status is FacetDedupStatus.PENDING for r in flagged.values())
+    assert "片名" in flagged["大学に入り直した妻の寝取られ話。"].reason
+    assert "过短" in flagged["B"].reason
+    assert "番号" in flagged["SSIS-001"].reason
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 4
+
+
+@pytest.mark.asyncio
+async def test_rejected_single_series_flag_is_not_proposed_again(repo: Repository) -> None:
+    await _series_films(repo, [("NHDTB-702", "B", "何かの片名です", None)])
+    await _series_run(repo)
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.id is not None
+    await repo.reject_facet_dedup(row.id)
+    await _series_run(repo)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.status for r in rows] == [FacetDedupStatus.REJECTED]
