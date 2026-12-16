@@ -591,6 +591,7 @@ class AppRuntime:
                 self.get_review_retry,
                 self.current_cooldown_until,
                 lambda: self.current_adjudicator() is not None,
+                lambda: self.worker.is_paused,
             )
         self.cooldown_retry.start()
 

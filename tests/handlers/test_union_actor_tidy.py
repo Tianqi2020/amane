@@ -175,13 +175,6 @@ async def _seed_legacy_suspect(repo: Repository, metadata_id: int) -> CostarReco
     return next(r for r in await repo.list_costar_records(metadata_id) if r.reason == "duplicate_suspect")
 
 
-@pytest.fixture
-def no_superset_rule(monkeypatch: pytest.MonkeyPatch) -> None:
-    """这几条测的是「大模型判了之后」的名单收口 (去男演员 / 同一人去重 / 采纳): 旧 NFO 去掉男演员与别名后被网上完整包含时,
-    规则 1b 会先于大模型直接采用网上, 不会走到收口; 这里关掉它, 让冲突照旧交给大模型 (规则 1b 自己的测试在 test_conflict_rules.py)."""
-    monkeypatch.setattr("amane.handlers.conflict_rules.online_superset_rule", lambda *args, **kwargs: None)
-
-
 @pytest.mark.asyncio
 async def test_suspect_pairs_are_dropped_from_the_value_but_reach_the_costar_review(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, no_superset_rule: None
@@ -408,6 +401,40 @@ async def test_pipeline_union_leaves_out_the_male_and_the_second_spelling(
     assert len({str(r) for r in results}) == 1
     assert row is not None and row.nfo_value == names
     assert effective_nfo_value(row) == ["共同演员"]
+
+
+@pytest.mark.asyncio
+async def test_pipeline_rule_1b_still_records_the_removed_male_and_old_spelling(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """规则 1b 开着: 旧 NFO 去掉男演员与旧写法后被网上完整包含 -> 直接采用网上 (不问大模型), 证据里仍记下被去掉的人,
+    判定行存完整旧 NFO 名单; 带文件重刮与普通刮削结果一致."""
+    await _make_actor(repo, "男優", ActorGender.MALE)
+    await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
+    video = tmp_path / "ABC-123" / "ABC-123.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    names = ["共同演员", "旧艺名", "男優"]
+    (video.parent / "ABC-123.nfo").write_text(
+        NFO_TEMPLATE.format(actors="".join(f"<actor><name>{n}</name></actor>" for n in names)), encoding="utf-8"
+    )
+    media = await repo.create_media_file(library_id=1, path=str(video))
+    assert media.id is not None
+    asked = FakeAdjudicator(Choice.UNION)
+    handler = _handler(repo, resource_store, _Crawler(["共同演员", "新艺名", "另一人"]), asked)
+    results = []
+    for step in ("file", "plain", "file"):
+        await handler.handle(_payload(media.id) if step == "file" else _plain())
+        meta, row = await _actor_state(repo)
+        assert row is not None
+        results.append((meta.actors, row.status, row.choice, row.evidence.get(DROPPED_ACTORS_KEY)))
+    assert F.ACTORS not in [f for call in asked.calls for f in call]  # 没问大模型
+    assert results[0][0] == ["共同演员", "新艺名", "另一人"]
+    assert results[0][1:3] == (NfoReviewStatus.LLM, NfoReviewChoice.ONLINE)
+    assert results[0][3] == ["男優"]  # 去掉的男演员留痕
+    assert row is not None and "旧艺名 = 新艺名" in row.reason  # 旧写法与网上写法是同一人, 留在理由里
+    assert len({str(r) for r in results}) == 1
+    assert row.nfo_value == names
 
 
 @pytest.mark.asyncio

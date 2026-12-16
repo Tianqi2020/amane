@@ -171,11 +171,18 @@ def online_superset_rule(
     extra = [n for n, hit in zip(_names(c.online), covered, strict=True) if not hit]
     if not extra:
         return None
+    pairs = [
+        f"{a} = {b}"
+        for a in nfo_names
+        for b in _names(c.online)
+        if a != b and _overlap(_groups([a], ids), _groups([b], ids))
+    ]
+    same = f"; 旧 NFO 与网上写法不同的同一人: {'; '.join(pairs)}" if pairs else ""
     return Ruling(
         choice=Choice.ONLINE,
         confidence=1.0,
         rule=True,
-        reason=f"{AUTO_RULE_PREFIX} 网上名单完整包含旧 NFO 的全部演员, 只多出 {'、'.join(extra)} (旧 NFO 漏人), 采用网上",
+        reason=f"{AUTO_RULE_PREFIX} 网上名单完整包含旧 NFO 的全部演员, 只多出 {'、'.join(extra)} (旧 NFO 漏人), 采用网上{same}",
     )
 
 

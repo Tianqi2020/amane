@@ -53,6 +53,7 @@ class CooldownRetryScheduler:
         get_service: Callable[[], ReviewRetryService],
         get_cooldown_until: Callable[[], datetime | None],
         adjudicator_ready: Callable[[], bool],
+        worker_paused: Callable[[], bool] = lambda: False,
         *,
         poll_seconds: float = POLL_SECONDS,
         min_interval: float = MIN_INTERVAL_SECONDS,
@@ -63,6 +64,7 @@ class CooldownRetryScheduler:
         self._get_service = get_service
         self._get_cooldown_until = get_cooldown_until
         self._adjudicator_ready = adjudicator_ready
+        self._worker_paused = worker_paused
         self._poll = poll_seconds
         self._min_interval = min_interval
         self._batch_limit = batch_limit
@@ -106,6 +108,8 @@ class CooldownRetryScheduler:
             return None
         if not self._armed:
             return None
+        if self._worker_paused():
+            return None  # 任务队列暂停 (用户或启动时等待决定): 不在这时自己重问, 保持待查
         if self._last_run is not None and self._clock() - self._last_run < self._min_interval:
             return None  # 节流: 保持待查, 下次再看
         if not self._adjudicator_ready():

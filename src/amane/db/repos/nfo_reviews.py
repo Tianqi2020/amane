@@ -103,7 +103,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
     async def list_quota_failed_reviews(self) -> tuple[list[int], list[int]]:
         """因额度 (冷却中 / 用尽) 没裁决成的待审条目: (字段审核 id, 身份审核 id), 各按 id 升序.
 
-        只挑失败原因属于额度的: 字段审核 ``PENDING`` 且没有把握度、理由正是 ``QUOTA_FAILURE_REASONS`` 之一;
+        只挑失败原因属于额度的: 字段审核 ``PENDING`` 且没有把握度、理由以 ``QUOTA_FAILURE_REASONS`` 之一开头 (允许带后缀);
         身份审核 ``PENDING`` 的 NFO 类、判定为 ``UNAVAILABLE`` 且理由同上. 其它原因 (找不到 claude、内容审核拦截、
         答复无法解析) 与大模型自己的结论都不算, 它们重问不会有变化.
         """
@@ -114,7 +114,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     .where(
                         col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
                         col(NfoFieldReview.confidence).is_(None),
-                        col(NfoFieldReview.reason).in_(QUOTA_FAILURE_REASONS),
+                        or_(*(col(NfoFieldReview.reason).startswith(r) for r in QUOTA_FAILURE_REASONS)),
                     )
                     .order_by(col(NfoFieldReview.id))
                 )
@@ -126,7 +126,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                         col(IdentityReview.status) == IdentityReviewStatus.PENDING,
                         col(IdentityReview.kind) == IdentityReviewKind.NFO,
                         col(IdentityReview.verdict) == IdentityVerdict.UNAVAILABLE,
-                        col(IdentityReview.reason).in_(QUOTA_FAILURE_REASONS),
+                        or_(*(col(IdentityReview.reason).startswith(r) for r in QUOTA_FAILURE_REASONS)),
                     )
                     .order_by(col(IdentityReview.id))
                 )

@@ -388,6 +388,28 @@ async def test_unlocked_title_with_locked_note_is_rejudged_on_both_paths(
 
 
 @pytest.mark.asyncio
+async def test_unlocked_actors_with_locked_note_stay_consistent_without_llm(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, no_superset_rule: None
+) -> None:
+    """Q13: 没有大模型时, 盖了「字段被手改」的演员待审行在解锁后: 普通刮削不套兜底规则, 与带文件导入一致, 交替不变.
+
+    夹具里旧 NFO 被网上完整包含, 规则 1b 会直接结案, 所以这里关掉规则 1b, 保留对这条待审路径的覆盖."""
+    media_id = await _actors_case(repo, tmp_path)
+    handler = _handler(repo, resource_store, ThreeActorCrawler(), None)
+    await handler.handle(_payload(media_id, reset=False))
+    meta_id = await _lock_then_unlock(repo, resource_store, ThreeActorCrawler(), F.ACTORS)
+
+    seen = []
+    for step in ("plain", "file", "plain", "file"):
+        await handler.handle(_payload(media_id, reset=False) if step == "file" else _plain())
+        row = await _actor_row(repo, meta_id)
+        seen.append(((await _meta(repo)).actors, row.status, row.reason))
+
+    assert len(set(map(str, seen))) == 1
+    assert seen[0] == (["演员甲", "演员乙"], NfoReviewStatus.PENDING, "")
+
+
+@pytest.mark.asyncio
 async def test_plain_scrape_reasks_llm_for_empty_reason_pending_row(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:

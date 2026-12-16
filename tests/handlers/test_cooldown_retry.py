@@ -249,3 +249,144 @@ async def test_no_adjudicator_means_no_attempt(repo: Repository) -> None:
 
     assert await scheduler.tick() is None
     assert fake.calls == []
+
+
+# --- 审核修补第 1 轮 ---
+
+
+async def _held_identity(
+    repo: Repository,
+    number: str,
+    reason: str,
+    differences: list[dict[str, object]],
+    *,
+    auto_organize: bool = True,
+) -> tuple[int, int, int]:
+    meta = await repo.upsert_metadata(number, title=number)
+    library = await repo.create_library(name=f"hl-{number}", path=f"/hl-{number}", auto_organize=auto_organize)
+    assert meta.id is not None and library.id is not None
+    media = await repo.create_media_file(library_id=library.id, path=f"/hl-{number}/{number}.mp4", metadata_id=meta.id)
+    assert media.id is not None
+    held = await repo.hold_identity(
+        media.id,
+        meta.id,
+        verdict=IdentityVerdict.UNAVAILABLE,
+        confidence=None,
+        reason=reason,
+        file_duration=7200.0,
+        difference_reasons=["file_runtime"],
+        differences=differences,
+    )
+    assert held.id is not None
+    return meta.id, media.id, held.id
+
+
+async def _assert_no_organize_even_after_rescrape(
+    repo: Repository, resource_store: object, submission: object, media_id: int
+) -> None:
+    from amane.db.models import TaskType
+    from amane.handlers.models import ScrapePayload
+    from tests.handlers.test_legacy_nfo_import import _handler
+
+    task_ids = submission.rescrape_task_ids  # type: ignore[attr-defined]
+    assert len(task_ids) == 1
+    task = await repo.get_task(task_ids[0])
+    assert task is not None and task.payload["no_organize"] is True
+    payload = ScrapePayload.model_validate(task.payload)
+    media = await repo.get_media_file(media_id)
+    followups = await _handler(repo, resource_store, object(), None)._auto_organize_followups(payload, media)  # type: ignore[arg-type]
+    assert followups == []  # 刮完也不链整理
+    assert await repo.list_tasks(task_types=[TaskType.ORGANIZE]) == []
+
+
+async def test_automatic_identity_rescrape_never_chains_organize(repo: Repository, resource_store: object) -> None:
+    from amane.db.models import TaskType
+    from tests.api.test_nfo_review_retry import FakeAdjudicator as RetryFake
+
+    # 摘要不足: 重建不了问题, 退回带旧 NFO 的重刮.
+    old = [{"field": "runtime", "nfo": 120, "online": 90}]
+    _, media_id, review_id = await _held_identity(repo, "R-1", COOLING, old)
+    service = _service(repo, RetryFake())
+    submission = await service.submit(identity_review_ids=[review_id], automatic=True)
+    await _assert_no_organize_even_after_rescrape(repo, resource_store, submission, media_id)
+
+    # 手动重试: 维持原样 (重刮不带 no_organize).
+    _, _, manual_id = await _held_identity(repo, "R-2", COOLING, old)
+    manual = await service.submit(identity_review_ids=[manual_id])
+    [tid] = manual.rescrape_task_ids
+    task = await repo.get_task(tid)
+    assert task is not None and task.type is TaskType.SCRAPE and not task.payload.get("no_organize")
+
+
+async def test_automatic_identity_narrowed_rescrape_never_chains_organize(
+    repo: Repository, resource_store: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from amane.llm.adjudicator import IdentityRuling, SameFilm
+    from tests.api.test_nfo_review_retry import FakeAdjudicator as RetryFake
+    from tests.api.test_nfo_review_retry import complete_differences
+
+    monkeypatch.setattr("amane.handlers.review_retry._nfo_consistent_sites", _true)
+    fake = RetryFake(identity=IdentityRuling(same_film=SameFilm.NO, confidence=0.95, reason="不是这部"))
+    _, media_id, review_id = await _held_identity(repo, "R-3", COOLING, complete_differences())
+    submission = await _service(repo, fake).submit(identity_review_ids=[review_id], automatic=True)
+    await _assert_no_organize_even_after_rescrape(repo, resource_store, submission, media_id)
+
+
+async def _true(*args: object, **kwargs: object) -> bool:
+    return True
+
+
+async def test_quota_reasons_with_suffix_are_picked_and_the_suffix_survives(repo: Repository) -> None:
+    from amane.db.models import LOCKED_FIELD_NOTE  # noqa: F401  (带后缀的理由形如「前缀 [说明]」)
+
+    field_id = await _title_row(repo, "X-1", COOLING + " [采纳过的 男優 有男性证据, 不补入]")
+    _, _, ident = await _held_identity(repo, "X-2", EXHAUSTED + "\n另一段说明", [], auto_organize=False)
+    await _title_row(repo, "X-3", "裁决请求失败：额度没了之类的别的话")
+
+    fields, identities = await repo.list_quota_failed_reviews()
+
+    assert fields == [field_id] and identities == [ident]
+    # 仍请求失败: 只换开头那段, 后缀保留.
+    fake = FakeAdjudicator()
+    fake.fail = True
+    await _service(repo, fake).submit(field_review_ids=[field_id], automatic=True)
+    row = await repo.get_nfo_review(field_id)
+    assert row is not None and row.reason.endswith(" [采纳过的 男優 有男性证据, 不补入]")
+    assert not row.reason.startswith(COOLING)
+
+
+async def test_automatic_identity_failure_swaps_the_reason_but_keeps_the_rest(repo: Repository) -> None:
+    from tests.api.test_nfo_review_retry import FakeAdjudicator as RetryFake
+    from tests.api.test_nfo_review_retry import complete_differences
+
+    fake = RetryFake()
+    fake.fail = True
+    diffs = complete_differences()
+    _, _, review_id = await _held_identity(repo, "F-1", COOLING + "\n补充说明", diffs, auto_organize=False)
+
+    await _service(repo, fake).submit(identity_review_ids=[review_id], automatic=True)
+
+    row = await repo.get_identity_review(review_id)
+    assert row is not None and row.status is IdentityReviewStatus.PENDING
+    assert row.verdict is IdentityVerdict.UNAVAILABLE and row.differences == diffs
+    assert row.reason == FAILURE_REASON_PREFIX + "答复无法解析\n补充说明"
+    # 手动重试: 请求失败不动记录 (旧行为).
+    _, _, manual_id = await _held_identity(repo, "F-2", COOLING, diffs, auto_organize=False)
+    await _service(repo, fake).submit(identity_review_ids=[manual_id])
+    manual = await repo.get_identity_review(manual_id)
+    assert manual is not None and manual.reason == COOLING
+
+
+async def test_paused_worker_skips_the_round(repo: Repository) -> None:
+    await _title_row(repo, "P-1", COOLING)
+    fake = FakeAdjudicator({F.TITLE: Ruling(choice=Choice.ONLINE, confidence=0.9, reason="ok")})
+    service = _service(repo, fake)
+    paused = [True]
+    scheduler = CooldownRetryScheduler(
+        repo, lambda: service, _Cooldown(), lambda: True, lambda: paused[0], min_interval=60.0, clock=_Clock()
+    )
+
+    assert await scheduler.tick() is None and fake.calls == []
+    paused[0] = False  # 恢复后接着查 (保持待查)
+    result = await scheduler.tick()
+    assert result is not None and result.submitted_fields == 1
