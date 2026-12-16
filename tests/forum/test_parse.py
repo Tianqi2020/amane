@@ -6,6 +6,7 @@ import pytest
 
 from amane.forum.parse import (
     Attachment,
+    button_verdict,
     has_login_required_marker,
     has_logout_marker,
     is_challenge_title,
@@ -41,6 +42,7 @@ RESOURCE = """
   <li class="breadcrumb-item"><a href="/boards/b-hd">高清有碼</a></li>
 </ol></nav>
 <section id="thread-attachments">
+  <div class="attach-quota">本版今日剩餘 <b>47</b> 次</div>
   <article class="attachment" data-slot-id="slot_1">
     <span class="file-name" title="ssis00961.zip">ssis00961.zip</span>
     <div class="file-meta"><span>1.9 KB</span></div>
@@ -51,7 +53,6 @@ RESOURCE = """
   </article>
   <article class="attachment"><span class="file-name">無 slot</span></article>
 </section>
-<div class="attach-quota">本版今日剩餘 <b>47</b> 次</div>
 """
 
 WALLET = (
@@ -175,3 +176,106 @@ def test_member_header_challenged() -> None:
     assert member_header_challenged({"status": 403, "challenge": True, "body": None})
     assert not member_header_challenged({"status": 200, "challenge": False})
     assert not member_header_challenged(None)
+
+
+def _attachment_html(
+    inner: str, quota: str = '<div class="attach-quota"><span>本版今日剩餘</span><b>55 次</b></div>'
+) -> str:
+    return f'<section id="thread-attachments">{quota}<article class="attachment" data-slot-id="s1">{inner}</article></section>'
+
+
+def _verdict(inner: str) -> tuple[bool, bool]:
+    attachment = parse_resource_page(_attachment_html(inner)).attachments[0]
+    return attachment.quota_free, attachment.paid_evidence
+
+
+TIERS_FREE = '<div class="price-tiers"><strong>額度免費</strong><s>4 點</s></div>'
+
+
+def test_quota_free_needs_the_clicked_button_to_say_so() -> None:
+    free = f'<span class="file-name">a.zip</span><div class="file-get"><button>按次數下載</button></div>{TIERS_FREE}'
+    assert _verdict(free) == (True, False)
+    assert _verdict(free.replace("按次數下載", "按次数下载")) == (True, False)
+    # 价目表写着额度免费, 但要点的按钮是别的: 不免费
+    for button in ("下載 4 點", "購買下載（4 點）", "使用點數下載", "4 點數下載", "4 积分下载", "4 點下載"):
+        inner = f'<div class="file-get"><button>{button}</button></div>{TIERS_FREE}'
+        assert _verdict(inner)[0] is False, button
+        assert _verdict(inner)[1] is True, button
+
+
+def test_button_count_must_be_exactly_one() -> None:
+    two = f'<div class="file-get"><button>按次數下載</button><button>按次數下載</button></div>{TIERS_FREE}'
+    none = f'<div class="file-get"></div>{TIERS_FREE}'
+    assert _verdict(two) == (False, False)
+    assert _verdict(none) == (False, False)
+
+
+def test_paid_evidence_in_file_meta_or_text_blocks_free() -> None:
+    meta = '<div class="file-meta"><span>262 B</span><span>原價 <s>8</s></span></div><div class="file-get"><button>按次數下載</button></div>'
+    assert _verdict(meta) == (False, False)  # 证据不在按钮上: 不免费, 但也不算明确付费 (判断不了)
+    text = '<div class="file-get"><button>按次數下載</button></div><p>4 點下載</p>'
+    assert _verdict(text) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "button",
+    [
+        "按次數下載（需 4 點）",
+        "按次數下載 4點",
+        "按次數下載 / 4 點",
+        "按次數下載 扣點數",
+        "按次數下載(扣1次)",
+        "按次数下载 4点",
+        "升級會員後按次數下載",
+    ],
+)
+def test_quota_wording_with_any_paid_signal_is_unknown_not_free_and_not_paid(button: str) -> None:
+    inner = f'<div class="file-get"><button>{button}</button></div>{TIERS_FREE}'
+    attachment = parse_resource_page(_attachment_html(inner)).attachments[0]
+    assert (attachment.quota_free, attachment.paid_evidence, attachment.no_permission) == (False, False, False)
+
+
+def test_lone_kou_character_is_not_paid_evidence_but_kou_dian_is() -> None:
+    assert button_verdict("扣") == "unknown"
+    assert button_verdict("扣點下載") == "paid"
+    assert button_verdict("扣点下载") == "paid"
+    assert button_verdict("4 點下載") == "paid"
+    assert button_verdict("按次數下載") == "free"
+
+
+@pytest.mark.parametrize("button", ["無下載資格", "无下载资格", "升級", "升级会员"])
+def test_no_permission_buttons_without_quota_wording(button: str) -> None:
+    inner = f'<div class="file-get"><button>{button}</button></div>{TIERS_FREE}'
+    attachment = parse_resource_page(_attachment_html(inner)).attachments[0]
+    assert (attachment.quota_free, attachment.paid_evidence, attachment.no_permission) == (False, False, True)
+
+
+@pytest.mark.parametrize(
+    ("quota", "remaining"),
+    [
+        ("每日 60 次，本版今日剩餘 0 次", 0),
+        ("12/16 本版今日剩餘 0 次", 0),
+        ("已用 3 次", None),
+        ("每日 60 次", None),
+        ("本版今日剩餘 7 次", 7),
+        ("本版今日剩余：23 次", 23),
+    ],
+)
+def test_remaining_only_reads_the_board_remaining_phrase(quota: str, remaining: int | None) -> None:
+    html = _attachment_html("<span>x</span>", quota=f'<div class="attach-quota">{quota}</div>')
+    assert parse_resource_page(html).remaining == remaining
+
+
+def test_remaining_comes_from_the_attachment_section_only() -> None:
+    outside = '<div class="attach-quota"><b>9 次</b></div>' + _attachment_html("<span>x</span>", quota="")
+    assert parse_resource_page(outside).remaining is None
+    assert parse_resource_page(_attachment_html("<span>x</span>")).remaining == 55
+    zero = _attachment_html("<span>x</span>", quota='<div class="attach-quota">本版今日剩餘 0 次</div>')
+    assert parse_resource_page(zero).remaining == 0
+    nothing = _attachment_html("<span>x</span>", quota='<div class="attach-quota">本版今日剩餘</div>')
+    assert parse_resource_page(nothing).remaining is None
+
+
+def test_attachments_outside_the_section_are_ignored() -> None:
+    html = '<article class="attachment" data-slot-id="evil"></article>' + _attachment_html("<span>x</span>")
+    assert [a.slot_id for a in parse_resource_page(html).attachments] == ["s1"]
