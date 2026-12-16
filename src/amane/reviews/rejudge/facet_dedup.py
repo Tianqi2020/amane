@@ -153,7 +153,7 @@ class FacetDedupRejudger(RowRejudger):
         page_ids = await updater.page_entity_ids(meta)
         evidence = await updater.evidence(other.id, page_ids, meta.film_numbers)
         # 独立作品够多 (>= MIN_MERGE_FILMS) 时生成待审的路径本来就直接合并, 不看连接强弱; 这里同口径.
-        weak = await updater.link_weakness(other, meta, evidence) if evidence < MIN_MERGE_FILMS else None
+        weak = await updater.link_weakness(other, meta, evidence, owner.name) if evidence < MIN_MERGE_FILMS else None
         if weak is not None:
             return RejudgeOutcome.WITHDRAW, weak, {"evidence": evidence}
         if ActorField.ALIASES in locked_fields_of(owner):
@@ -184,6 +184,8 @@ class FacetDedupRejudger(RowRejudger):
                     {"evidence": evidence, "contradictions": list(second.contradictions)},
                 )
             second_summary = second.summary()
+        elif note := await updater.apart_override_note(owner.id, other.id):
+            second_summary = note
         # 标准名按现行规则: 页面记载的现名与展示名不是同一写法 / 异体字时, 先改成现名再合并.
         current = (meta.current_name or "").strip()
         renames_to_current = (

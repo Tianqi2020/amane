@@ -130,3 +130,24 @@ def test_multi_cast_films_are_not_film_evidence() -> None:
     other = _side("乙", {}, films=["BBB-002"])
     assert find_second_evidence(owner, other).ok
     assert not find_second_evidence(owner, other, multi_cast=["BBB-002"]).ok
+
+
+def test_cast_list_apart_is_overridden_by_two_alias_groups() -> None:
+    """名单分列是软反证: 两个独立站点组的页面都互列两名就推翻 (站点常把新旧艺名都列进名单), 只有一站则仍是反证."""
+    page = _meta("甲", ["乙"])
+    one = find_second_evidence(_side("甲", {"minnano": page}), _side("乙", {}), apart=["AAA-001"])
+    assert not one.ok and "分开列" in one.contradictions[0]
+    two = find_second_evidence(_side("甲", {"minnano": page, "javdb": page}), _side("乙", {}), apart=["AAA-001"])
+    assert two.ok and "被 2 站别名推翻" in two.note and not two.contradictions
+    # avbase 与 wikipedia 同组, 只算一站
+    same = find_second_evidence(_side("甲", {"avbase": page, "wikipedia": page}), _side("乙", {}), apart=["AAA-001"])
+    assert not same.ok
+
+
+def test_gender_and_site_id_stay_hard_even_when_apart_is_overridden() -> None:
+    page = _meta("甲", ["乙"], ids={"minnano": "actress1"})
+    other = _meta("乙", ["甲"], ids={"minnano": "actress2"})
+    ev = find_second_evidence(
+        _side("甲", {"minnano": page, "javdb": page}), _side("乙", {"minnano": other}), apart=["AAA-001"]
+    )
+    assert not ev.ok and any("站点 id 不同" in c for c in ev.contradictions)
