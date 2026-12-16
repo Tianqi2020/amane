@@ -160,7 +160,6 @@ from .conflict_rules import (
     adopted_extras,
     apply_conflict_rules,
     apply_fallback_rules,
-    duplicate_costar_entry,
     genders_from_raw,
     is_adopted,
     male_actor_names,
@@ -2146,16 +2145,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     @staticmethod
     def _add_duplicate_costars(result: AggregateResult, outcome: ImportOutcome | None) -> None:
-        """疑似同一人而没并进名单的旧 NFO 演员记成共演待审 (``duplicate_suspect``): 审核页看得到, 采纳 = 另一个人补进名单."""
+        """共演待审的收尾 (名单里已有的清掉、采纳过的标已补入).
+
+        (fork) 不再把「疑似同一人而没并进名单的旧 NFO 演员」记成共演待审 (``duplicate_suspect``, Q207 同批用户定): 旧 NFO 不是可靠来源,
+        不进待审; 这类人照旧不并进名单, 也就没有「采纳 = 把另一个人补进名单」的入口. 存量 ``duplicate_suspect`` 行由共演重审撤回."""
         # (fork) 第六批 D 路: 共演待审是聚合阶段 (名单还没并入旧 NFO 的人) 记的; 导入之后他已经在最终名单里 (旧 NFO 里也有他) 的, 补他进名单
         # 什么都不会改变, 待审没有可定的事 (HUNT-978 的「鶴田かな」: avbase 列了她, 名单后来由旧 NFO 并进了她), 这里清掉.
         ScrapeHandler._drop_listed_costars(result)
         if outcome is None:
             return
-        for name, other in outcome.duplicate_suspects.items():
-            if any(c.get("name") == name for c in result.costars):
-                continue
-            result.costars.append(duplicate_costar_entry(name, other))
         # (fork) 共演待审: 用户采纳过、聚合时来源里找不到的人 (``source_gone``): 如果他在旧 NFO 名单里, 导入这一步已经把他补进了最终名单
         # (``adopted:<名字>``), 他其实在名单里. 聚合发生在导入之前, 看不到旧 NFO 补的人, 这里改回 ``adopted`` (界面的「已补入」才是真的).
         added = [

@@ -12,12 +12,14 @@ from structlog.contextvars import bind_contextvars
 from ..aggregate import first_known_gender, merge_actor_scrape_result
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
+    VOTE_FIELDS,
     FieldVote,
     FilmRefs,
     PriorVerdict,
     Resolution,
     SiteStatus,
     known_name_origins,
+    library_values,
     merge_actor_checked,
     page_entity_names,
     prior_anchor_eligible,
@@ -383,6 +385,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             profile_sites,
             known_names=known_name_origins(await self._repo.get_actor_aliases(payload.actor_id), stored),
             blind_sites={str(site) for site in released_blind},
+            library=library_values(
+                {name: getattr(actor, name, None) for name in VOTE_FIELDS},
+                actor.field_sources or {},
+                [site for site, meta in by_site.items() if meta is not None],
+                locked=locked_fields_of(actor),
+            ),
             prior_anchors=prior_anchor_sites(
                 stored,
                 actor.name,
@@ -598,6 +606,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         known_names: Mapping[str, frozenset[str]] | None = None,
         blind_sites: Collection[str] = (),
         prior_anchors: Collection[str] = (),
+        library: Mapping[str, object] | None = None,
     ) -> Resolution:
         """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()
@@ -616,6 +625,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             known_names=known_names,
             blind_sites=blind_sites,
             prior_anchors=prior_anchors,
+            library=library,
         )
         for site, status in resolution.status.items():
             if status is not SiteStatus.ACCEPTED:

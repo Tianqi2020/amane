@@ -3,9 +3,10 @@
 只用库里已存的数据 (演员资料里各站的原始快照、身份核对记录、库里影片), 不联网、不调大模型、不碰整理:
 
 - **字段冲突 (CONFLICT)**: 先看给出候选取值的站点快照还在不在 (都不在了就撤回). 然后按「独立来源票数」重判
-  (``aggregate/actor_identity.py::vote_fields`` 同一套: 互相抄的站算一票、有作品佐证的组优先):
-  票数严格多的一方胜 -> ``auto_majority``; 身体数据 (身高 / 三围) 平票 -> 按演员资料来源顺序取优先站的值 -> ``auto_priority``;
-  生日平票仍待人工审 (生日只有一个真值). 判定结果为自动时, 把胜出的值经 ``actor_corrections`` 写进演员 (可按批次还原, 字段已锁的不动),
+  (``aggregate/actor_identity.py::vote_fields`` 同一套: 互相抄的站算一票、有作品佐证的组优先; 库里已有的值,
+  来源是真实站点 / 手填的, 作为「库内」一票参与, 来源是旧 NFO 或查不出的不算):
+  票数严格多的一方胜 -> ``auto_majority`` (库内值一方胜 = 保留库内值, 不写演员); 生日与身体数据平票 -> 按演员资料来源顺序取优先站的值
+  -> ``auto_priority``; 但库内值卷进平票时不让来源覆盖它 (生日差 1 年以上、身体数据差出容差仍待人工审). 判定结果为自动时, 把胜出的值经 ``actor_corrections`` 写进演员 (可按批次还原, 字段已锁的不动),
   审核行记为已结案并保留各方候选, 用户可在审核页改判.
 - **疑似错人 (SUSPECT)**: 不动 (只在快照已不在时撤回).
 - **身份未核实 (UNVERIFIED)**: 用站点快照里的作品表与库里现有影片重新比对; 现在有重合 = 有了作品证据, 要重做一次演员刮削 (带缓存) 才能核实采用,
@@ -14,23 +15,33 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from ...aggregate.actor_identity import (
+    LIBRARY_SITE,
     TIEBREAK_FIELDS,
     VOTE_FIELDS,
     Evidence,
     FieldVote,
     assess_film_overlap,
+    library_values,
     vote_fields,
 )
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldReviewStatus
-from ...db.repos.actor_field_reviews import AUTO_MAJORITY, AUTO_PRIORITY, ActorCorrectionDraft
+from ...db.repos.actor_field_reviews import (
+    AUTO_MAJORITY,
+    AUTO_PRIORITY,
+    ActorCorrectionDraft,
+    apply_corrections_in_session,
+)
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
+
+if TYPE_CHECKING:
+    from sqlmodel.ext.asyncio.session import AsyncSession
 
 ACTOR_FIELD_WITHDRAWN = "rejudge_withdrawn"
 _NUMERIC_FIELDS = frozenset({"height", "bust", "waist", "hip"})
@@ -42,6 +53,7 @@ def vote_for_candidates(
     *,
     order: Sequence[str],
     confirmed_sites: frozenset[str] = frozenset(),
+    library_value: object | None = None,
 ) -> FieldVote | None:
     """用审核行存的候选 (取值 -> 站点) 按现行计票规则重新定一次; 字段不参与计票或取值解析不了返回 ``None``.
 
@@ -55,12 +67,18 @@ def vote_for_candidates(
         except ValueError:
             return None
         for site in sites:
+            if site == LIBRARY_SITE:
+                library_value = parsed
+                continue
             results[site] = ActorMetadata.model_validate({"name": "", field: parsed})
     if not results:
         return None
     full_order = [*order, *(site for site in results if site not in order)]
     evidence = {site: (Evidence.CONFIRMED if site in confirmed_sites else Evidence.NONE) for site in results}
-    return vote_fields(results, evidence, order=full_order, fields=[field], tiebreak_fields=TIEBREAK_FIELDS).get(field)
+    library = {field: library_value} if library_value is not None else None
+    return vote_fields(
+        results, evidence, order=full_order, fields=[field], tiebreak_fields=TIEBREAK_FIELDS, library=library
+    ).get(field)
 
 
 class ActorFieldRejudger(RowRejudger):
@@ -120,25 +138,40 @@ class ActorFieldRejudger(RowRejudger):
         if row.field in locked_fields_of(actor):
             return RejudgeOutcome.WITHDRAW, "这个字段已被人工锁定, 以锁定值为准", {}
         confirmed = frozenset(r.site for r in records if r.evidence == Evidence.CONFIRMED.value)
-        vote = vote_for_candidates(row.field, row.candidates, order=order, confirmed_sites=confirmed)
+        library = library_values(
+            {row.field: getattr(actor, row.field, None)},
+            actor.field_sources or {},
+            [s for s in sites if s != LIBRARY_SITE],
+            fields=[row.field],
+        ).get(row.field)
+        vote = vote_for_candidates(
+            row.field, row.candidates, order=order, confirmed_sites=confirmed, library_value=library
+        )
         if vote is None:
             return RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
         if vote.conflict:
             return (
                 RejudgeOutcome.KEEP,
-                "各方独立来源票数仍相同" + ("" if row.field in TIEBREAK_FIELDS else ", 生日只能人工定"),
+                "各方独立来源票数仍相同, 且库内值卷在其中 (与库内值差得多又没有作品佐证, 不让来源覆盖), 只能人工定"
+                if LIBRARY_SITE in {s for given in vote.candidates.values() for s in given}
+                else "各方独立来源票数仍相同",
                 {},
             )
         resolution = AUTO_PRIORITY if vote.tiebreak else AUTO_MAJORITY
+        kept_library = vote.winner_site == LIBRARY_SITE
         how = (
-            f"独立来源票数相同, 身体数据按资料来源顺序取 {vote.winner_site} 的值"
+            f"独立来源票数相同, 按资料来源顺序取 {vote.winner_site} 的值"
             if vote.tiebreak
-            else f"独立来源票数严格多的一方胜 ({vote.winner_site} 一方)"
+            else (
+                "库内值一方票数严格多, 保留库内值"
+                if kept_library
+                else f"独立来源票数严格多的一方胜 ({vote.winner_site} 一方)"
+            )
         )
         detail = {
             "resolution": resolution,
             "field": row.field,
-            "winner": vote.winner,
+            "winner": None if kept_library else vote.winner,  # 保留库内值: 不写演员, 只结案
             "winner_site": vote.winner_site,
             "actor_id": row.actor_id,
         }
@@ -178,34 +211,38 @@ class ActorFieldRejudger(RowRejudger):
 
         return mutate
 
-    async def apply(self, verdict: RejudgeVerdict, ctx: RejudgeContext) -> ApplyResult:
-        result = await super().apply(verdict, ctx)
-        if not result.applied or verdict.outcome is not RejudgeOutcome.AUTO:
-            return result
-        # 行已结案: 胜出的值经 actor_corrections 写进演员 (记原值与依据, 可按批次还原; 值已相同或字段已锁的自动跳过)
+    def in_transaction_for(
+        self, verdict: RejudgeVerdict, ctx: RejudgeContext
+    ) -> Callable[[AsyncSession], Awaitable[Sequence[dict[str, Any]]]] | None:
+        """AUTO 采用来源的值: 写纠正行与审核行结案、重审日志同一个写事务 (一起成功或一起回滚, 不会行已结案而演员的值没改).
+
+        胜出的值经 ``actor_corrections`` 写进演员 (记原值与依据, 可按批次还原; 值已相同或字段已锁的自动跳过); 日志的 follow_ups
+        记下批次与纠正行, 撤销时连演员的值一并还原."""
         detail = verdict.detail
         winner = detail.get("winner")
-        if winner is None:
-            return result
+        if verdict.outcome is not RejudgeOutcome.AUTO or winner is None:
+            return None
         batch = f"rejudge-actor-field-{ctx.task_id or 'manual'}"
-        corrected = await ctx.repo.apply_actor_corrections(
-            batch,
-            [
-                ActorCorrectionDraft(
-                    kind="field",
-                    actor_id=int(detail["actor_id"]),
-                    target=str(detail["field"]),
-                    new_value=winner,
-                    reason=verdict.reason,
-                    evidence={"resolution": detail.get("resolution"), "winner_site": detail.get("winner_site")},
-                    new_source=str(detail["winner_site"]) if detail.get("winner_site") else None,
-                )
-            ],
-            applied_by="review_rejudge",
+        draft = ActorCorrectionDraft(
+            kind="field",
+            actor_id=int(detail["actor_id"]),
+            target=str(detail["field"]),
+            new_value=winner,
+            reason=verdict.reason,
+            evidence={"resolution": detail.get("resolution"), "winner_site": detail.get("winner_site")},
+            new_source=str(detail["winner_site"]) if detail.get("winner_site") else None,
         )
-        if corrected.ids and result.log_ids:  # 日志记下批次与纠正行, 撤销时连演员的值一并还原
-            await ctx.repo.append_rejudge_follow_ups(
-                result.log_ids[0], [{"undo": "actor_corrections", "batch": batch, "ids": corrected.ids}]
-            )
-            result.follow_ups.append({"undo": "actor_corrections", "batch": batch, "ids": corrected.ids})
+
+        async def write(session: AsyncSession) -> Sequence[dict[str, Any]]:
+            corrected = await apply_corrections_in_session(session, batch, [draft], applied_by="review_rejudge")
+            return [{"undo": "actor_corrections", "batch": batch, "ids": corrected.ids}] if corrected.ids else []
+
+        return write
+
+    async def apply(self, verdict: RejudgeVerdict, ctx: RejudgeContext) -> ApplyResult:
+        result = await super().apply(verdict, ctx)
+        if result.applied and result.log_ids:
+            log = await ctx.repo.get_rejudge_log(result.log_ids[0])
+            if log is not None:
+                result.follow_ups.extend(log.follow_ups)
         return result

@@ -43,7 +43,7 @@ def _hot(*sites: SiteName) -> HotSettings:
     )
 
 
-async def _actor_with_films(repo: Repository, name: str, numbers: list[str]) -> int:
+async def _actor_with_films(repo: Repository, name: str, numbers: list[str], library_source: str | None = None) -> int:
     for number in numbers:
         await repo.upsert_metadata(number=number, actors=[name], release="2020-03-01")
     actors, _ = await repo.list_facets(FacetKind.ACTOR)
@@ -51,6 +51,8 @@ async def _actor_with_films(repo: Repository, name: str, numbers: list[str]) -> 
     assert actor is not None and actor.id is not None
     actor.gender = ActorGender.FEMALE
     actor.birthday = "1987-12-25"
+    if library_source is not None:
+        actor.field_sources = {"birthday": library_source}
     await repo.save_actor(actor)
     return actor.id
 
@@ -117,7 +119,8 @@ async def test_rename_with_continuous_works_is_adopted(repo: Repository, old: st
 
 
 async def test_two_independent_groups_in_conflict_keep_stored_value_and_leave_a_review(repo: Repository) -> None:
-    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    # 库内生日来源是手填 (算「库内」一票): 与两个站各差很多, 库内值卷进平票, 不让来源覆盖, 转待审
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="manual")
     a = ActorMetadata(name="Alice", birthday="1993-11-11", aliases=["a-only"])
     b = ActorMetadata(name="Alice", birthday="1990-02-02")
     await _scrape(repo, actor_id, {SiteName.MINNANO: a, SiteName.JAVDB: b})
@@ -127,7 +130,7 @@ async def test_two_independent_groups_in_conflict_keep_stored_value_and_leave_a_
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert review.field == "birthday" and review.kind is ActorFieldReviewKind.CONFLICT
     assert review.status is ActorFieldReviewStatus.PENDING and review.kept_value == "1987-12-25"
-    assert review.candidates == {"1993-11-11": ["minnano"], "1990-02-02": ["javdb"]}
+    assert review.candidates == {"1993-11-11": ["minnano"], "1990-02-02": ["javdb"], "1987-12-25": ["库内"]}
 
     # 下一次刮削没有冲突了: 待审行随之清掉.
     await _scrape(
@@ -139,7 +142,7 @@ async def test_two_independent_groups_in_conflict_keep_stored_value_and_leave_a_
 
 
 async def test_copying_sites_do_not_outvote_an_independent_source(repo: Repository) -> None:
-    """avbase 与 wikipedia 一致只算一票, 与 minnano 打平: 保留库内值并标待审."""
+    """avbase 与 wikipedia 一致只算一票, 与 minnano 打平 (库内值来源不明不算票): 按来源顺序取 minnano, 记已结案."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     await _scrape(
         repo,
@@ -151,12 +154,17 @@ async def test_copying_sites_do_not_outvote_an_independent_source(repo: Reposito
         },
     )
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1987-12-25"
-    assert [r.field for r in await repo.list_actor_field_reviews(actor_id=actor_id)] == ["birthday"]
+    assert actor is not None and actor.birthday == "1993-11-11"
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert (review.field, review.status, review.resolution) == (
+        "birthday",
+        ActorFieldReviewStatus.RESOLVED,
+        "auto_priority",
+    )
 
 
 async def test_body_data_tie_is_adopted_by_source_order_and_recorded_resolved(repo: Repository) -> None:
-    """身体数据票数相同: 不进待审, 按资料来源顺序采用优先站的值, 记一行已结案 (auto_priority) 保留各方候选; 生日打平仍待审."""
+    """身体数据票数相同: 不进待审, 按资料来源顺序采用优先站的值, 记一行已结案 (auto_priority) 保留各方候选; 生日平票同样按来源顺序 (Q207)."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     await _scrape(
         repo,
@@ -168,9 +176,9 @@ async def test_body_data_tie_is_adopted_by_source_order_and_recorded_resolved(re
     )
     actor = await repo.get_actor(actor_id)
     assert actor is not None and actor.hip == 99 and actor.field_sources["hip"] == "minnano"
-    assert actor.birthday == "1987-12-25"  # 生日平票: 保留库内值
+    assert actor.birthday == "1993-11-11"  # 生日平票 (库内值来源不明, 不算票): 按来源顺序取 minnano
     reviews = {r.field: r for r in await repo.list_actor_field_reviews(actor_id=actor_id)}
-    assert reviews["birthday"].status is ActorFieldReviewStatus.PENDING
+    assert reviews["birthday"].status is ActorFieldReviewStatus.RESOLVED
     hip = reviews["hip"]
     assert (hip.status, hip.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_priority")
     assert hip.candidates == {"99": ["minnano"], "88": ["javdb"]} and hip.kept_value == 99

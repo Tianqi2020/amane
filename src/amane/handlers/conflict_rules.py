@@ -42,7 +42,6 @@ from ..aggregate.actor_merge import (
     site_group,
 )
 from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
-from ..aggregate.rescue import CostarReason, CostarStatus
 from ..aggregate.unmask import has_word_mask
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender, MetadataField
@@ -520,18 +519,6 @@ def _bracket_linked(a: str, b: str, lists: Mapping[str, Sequence[str]]) -> bool:
             if keys & keys_a and keys & keys_b:
                 return True
     return False
-
-
-def duplicate_costar_entry(name: str, other: str) -> dict[str, Any]:
-    """疑似同一人的旧 NFO 演员的共演待审记录 (``aggregate.rescue.costar_entry`` 同一结构)."""
-    return {
-        "name": name,
-        "status": str(CostarStatus.PENDING),
-        "reason": str(CostarReason.DUPLICATE_SUSPECT),
-        "sources": ["local_nfo"],
-        "groups": [],
-        "written": {"local_nfo": name, "_duplicate_of": other},
-    }
 
 
 async def male_actor_names(names: Sequence[str], ctx: RuleContext | None) -> list[str]:

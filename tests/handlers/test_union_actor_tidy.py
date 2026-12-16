@@ -33,6 +33,7 @@ from tests.handlers.test_nfo_snapshot_scrape import _plain
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from amane.db.models import CostarRecord
     from amane.db.repository import Repository
     from amane.media import ResourceStore
 
@@ -144,11 +145,29 @@ async def test_bracket_old_name_written_by_a_site_dedupes_directly() -> None:
     assert tidy.merged == {"善場まみ": ("茉城まみ", "bracket")} and not tidy.suspects
 
 
+async def _seed_legacy_suspect(repo: Repository, metadata_id: int) -> CostarRecord:
+    """刮削不再产生 ``duplicate_suspect`` 共演待审; 用户在旧版本里已经有的这类行直接写一条, 验证采纳 / 撤回对存量行仍然有效."""
+    await repo.add_costar_suspects(
+        metadata_id,
+        [
+            {
+                "name": "旧艺名",
+                "status": "pending",
+                "reason": "duplicate_suspect",
+                "sources": ["local_nfo"],
+                "groups": [],
+                "written": {"local_nfo": "旧艺名", "_duplicate_of": "新艺名"},
+            }
+        ],
+    )
+    return next(r for r in await repo.list_costar_records(metadata_id) if r.reason == "duplicate_suspect")
+
+
 @pytest.mark.asyncio
 async def test_suspect_pairs_are_dropped_from_the_value_but_reach_the_costar_review(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """经 ScrapeHandler: 只靠别名表认作同一人的旧 NFO 演员, 名单里只有网上写法, 共演表里多一条待审 duplicate_suspect."""
+    """经 ScrapeHandler: 只靠别名表认作同一人的旧 NFO 演员, 名单里只有网上写法, 共演表里不再记待审 duplicate_suspect (证据里仍留痕)."""
     await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
@@ -163,8 +182,9 @@ async def test_suspect_pairs_are_dropped_from_the_value_but_reach_the_costar_rev
     await handler.handle(_payload(media.id))
     meta, row = await _actor_state(repo)
     assert meta.actors == ["共同演员", "新艺名", "另一人"] and row is not None and meta.id is not None
+    # Q207 同批: 旧 NFO 不是可靠来源, 疑似同一人的旧 NFO 演员不再进共演待审 (只在裁决记录的证据里留痕)
     suspects = [r for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect"]
-    assert [(r.name, r.status.value) for r in suspects] == [("旧艺名", "pending")]
+    assert suspects == []
     assert row.evidence["_legacy_actors_duplicate_suspect"] == ["旧艺名 ≈ 新艺名"]
 
 
@@ -526,7 +546,7 @@ async def test_adopted_duplicate_suspect_survives_a_rescrape(
     await handler.handle(_payload(media.id))
     meta, _ = await _actor_state(repo)
     assert meta.id is not None and "旧艺名" not in meta.actors
-    record = next(r for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect")
+    record = await _seed_legacy_suspect(repo, meta.id)
     assert record.id is not None
     await repo.set_costar_decision(record.id, CostarStatus.ADOPTED)
 
@@ -555,7 +575,7 @@ async def test_revoked_duplicate_suspect_stays_out_of_the_list(
     await handler.handle(_payload(media.id))
     meta, _ = await _actor_state(repo)
     assert meta.id is not None
-    record = next(r for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect")
+    record = await _seed_legacy_suspect(repo, meta.id)
     assert record.id is not None
     await repo.set_costar_decision(record.id, CostarStatus.REVOKED)
     await handler.handle(_payload(media.id))
@@ -621,7 +641,7 @@ SCENARIOS = {
             "dropped": ["旧艺名"],
             "merged": None,
             "suspect": ["旧艺名 ≈ 新艺名"],
-            "costars": ["旧艺名"],
+            "costars": [],
             "reason_has": "旧艺名 疑似与网上名单是同一人",
         },
     },
@@ -736,7 +756,7 @@ async def test_adopted_costar_is_in_the_list_whatever_the_ruling(
     await _handler(repo, resource_store, crawler, FakeAdjudicator(Choice.UNION)).handle(_payload(media.id))
     meta, _ = await _actor_state(repo)
     assert meta.id is not None
-    record = next(r for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect")
+    record = await _seed_legacy_suspect(repo, meta.id)
     assert record.id is not None
     await repo.set_costar_decision(record.id, CostarStatus.ADOPTED)
     await _handler(repo, resource_store, crawler, FakeAdjudicator(choice)).handle(_payload(media.id))
@@ -829,7 +849,7 @@ async def _adopt_alias_only_suspect(
     await handler.handle(_payload(media.id))
     meta, _ = await _actor_state(repo)
     assert meta.id is not None and "旧艺名" not in meta.actors
-    record = next(r for r in await repo.list_costar_records(meta.id) if r.reason == "duplicate_suspect")
+    record = await _seed_legacy_suspect(repo, meta.id)
     assert record.id is not None
     await repo.set_costar_decision(record.id, CostarStatus.ADOPTED)
     return media.id, new.id, handler
@@ -1198,3 +1218,15 @@ def test_source_gone_adopted_costar_becomes_adopted_when_the_legacy_nfo_put_him_
     outcome = SimpleNamespace(duplicate_suspects={}, field_notes={"actors": ["adopted:旧艺名"]})
     ScrapeHandler._add_duplicate_costars(result, outcome)  # type: ignore[arg-type]
     assert [c["status"] for c in result.costars] == ["adopted", "source_gone", "pending"]
+
+
+def test_duplicate_suspects_no_longer_produce_costar_entries() -> None:
+    """旧 NFO 疑似同一人的演员不再记共演待审 (旧 NFO 不是可靠来源)."""
+    from types import SimpleNamespace
+
+    from amane.handlers.scrape import ScrapeHandler
+
+    result = SimpleNamespace(costars=[], metadata=SimpleNamespace(actors=[]))
+    outcome = SimpleNamespace(duplicate_suspects={"旧艺名": "新艺名"}, field_notes={})
+    ScrapeHandler._add_duplicate_costars(result, outcome)  # type: ignore[arg-type]
+    assert result.costars == []

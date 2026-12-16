@@ -1,7 +1,8 @@
-"""演员字段待审的重审: 独立来源多数表决 / 身体数据平票按来源顺序 / 生日平票仍待审 / 身份未核实的作品表复核."""
+"""演员字段待审的重审: 独立来源多数表决 / 生日与身体数据平票按来源顺序 / 库内值参与表决 / 身份未核实的作品表复核."""
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING
 
 import pytest
@@ -37,7 +38,7 @@ def test_vote_copying_group_ties_with_a_single_site() -> None:
     vote = vote_for_candidates(
         "birthday", {"1990-01-01": ["minnano"], "1991-01-01": ["avbase", "wikipedia"]}, order=ORDER
     )
-    assert vote is not None and vote.conflict and vote.winner is None  # 生日平票仍冲突
+    assert vote is not None and not vote.conflict and vote.tiebreak == "priority"  # 生日平票按来源顺序
 
 
 def test_vote_body_data_tie_uses_source_order() -> None:
@@ -58,7 +59,7 @@ def test_vote_work_evidence_breaks_the_tie_before_order() -> None:
 def test_vote_unknown_field_or_bad_value() -> None:
     assert vote_for_candidates("cup", {"E": ["a"]}, order=ORDER) is None
     assert vote_for_candidates("hip", {"abc": ["minnano"]}, order=ORDER) is None
-    assert "birthday" not in TIEBREAK_FIELDS
+    assert "birthday" in TIEBREAK_FIELDS
 
 
 async def _actor(repo: Repository, name: str, **fields: object) -> int:
@@ -105,7 +106,7 @@ async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> No
     await assert_no_forbidden_tasks(repo)
 
 
-async def test_conflict_body_tie_adopts_priority_site_birthday_tie_stays(repo: Repository) -> None:
+async def test_conflict_body_and_birthday_ties_adopt_priority_site(repo: Repository) -> None:
     actor_id = await _actor(repo, "乙", hip=88, birthday="1980-01-01", raw=_raw("minnano", "javdb"))
     await repo.replace_actor_field_reviews(
         actor_id,
@@ -123,13 +124,16 @@ async def test_conflict_body_tie_adopts_priority_site_birthday_tie_stays(repo: R
         ],
     )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
-    assert _nz(p.counts) == {"auto": 1, "keep": 1}
+    assert _nz(p.counts) == {"auto": 2}  # 库内值没有来源记录, 不算一票: 生日平票也按来源顺序取
     await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
     rows = {r.field: r for r in await repo.list_actor_field_reviews(actor_id=actor_id)}
     assert (rows["hip"].status, rows["hip"].resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_priority")
-    assert rows["birthday"].status is ActorFieldReviewStatus.PENDING
+    assert (rows["birthday"].status, rows["birthday"].resolution) == (
+        ActorFieldReviewStatus.RESOLVED,
+        "auto_priority",
+    )
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.hip == 99 and actor.birthday == "1980-01-01"
+    assert actor is not None and actor.hip == 99 and actor.birthday == "1981-01-01"
 
 
 async def test_locked_field_is_withdrawn_not_overwritten(repo: Repository) -> None:
@@ -171,3 +175,80 @@ async def test_unverified_site_with_new_overlap_needs_rescrape(repo: Repository)
     assert all(
         r.status is ActorFieldReviewStatus.PENDING for r in await repo.list_actor_field_reviews(actor_id=actor_id)
     )
+
+
+async def _birthday_row(
+    repo: Repository, name: str, library_source: str | None, candidates: dict[str, list[str]]
+) -> int:
+    actor_id = await _actor(repo, name, birthday="1980-01-01", raw=_raw("minnano", "javdb"))
+    if library_source is not None:
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        actor.field_sources = {"birthday": library_source}
+        await repo.save_actor(actor)
+    await repo.replace_actor_field_reviews(
+        actor_id, [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, candidates, "1980-01-01", "冲突")]
+    )
+    return actor_id
+
+
+async def test_library_birthday_from_real_site_breaks_tie_and_is_kept(repo: Repository) -> None:
+    """库内值 (来源 sougouwiki, 本次不在场) 与 javdb 一致: 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
+    actor_id = await _birthday_row(repo, "戊", "sougouwiki", {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]})
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    assert _nz(p.counts) == {"auto": 1}
+    await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_majority")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1980-01-01"
+
+
+async def test_library_birthday_far_from_both_sources_stays_pending(repo: Repository) -> None:
+    """库内值 (手填来源) 与两个来源都差很多: 三方各一票, 库内值卷在平票里, 不让来源按顺序覆盖, 仍待人工审."""
+    actor_id = await _birthday_row(repo, "己", "manual", {"1985-01-01": ["javdb"], "1990-05-05": ["minnano"]})
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    assert _nz(p.counts) == {"keep": 1}
+    await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.status is ActorFieldReviewStatus.PENDING
+
+
+@pytest.mark.parametrize("source", ["local_nfo", None])
+async def test_library_birthday_from_legacy_nfo_or_unknown_is_not_a_vote(repo: Repository, source: str | None) -> None:
+    actor_id = await _birthday_row(repo, f"庚{source}", source, {"1985-01-01": ["javdb"], "1990-05-05": ["minnano"]})
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    assert _nz(p.counts) == {"auto": 1}  # 不算一票: 两站平票按来源顺序 (minnano)
+    await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1990-05-05"
+
+
+async def test_auto_write_is_one_transaction(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """写纠正行失败时审核行不结案、不记日志 (同一个写事务回滚)."""
+    from amane.reviews.rejudge import actor_field
+
+    async def boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(actor_field, "apply_corrections_in_session", boom)
+    actor_id = await _birthday_row(repo, "辛", None, {"1985-01-01": ["javdb"], "1990-05-05": ["minnano"]})
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    with contextlib.suppress(RuntimeError):
+        await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.status is ActorFieldReviewStatus.PENDING
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1980-01-01"
+    logs, _ = await repo.list_rejudge_log(kind=RejudgeKind.ACTOR_FIELD.value)
+    assert logs == []
+
+
+def test_library_values_rules() -> None:
+    from amane.aggregate.actor_identity import library_values
+
+    cur = {"birthday": "1980-01-01", "hip": 88, "height": None}
+    assert library_values(cur, {"birthday": "sougouwiki", "hip": "javdb"}, ["javdb"]) == {"birthday": "1980-01-01"}
+    assert library_values(cur, {"birthday": "local_nfo", "hip": "manual"}, []) == {"hip": 88}
+    assert library_values(cur, {}, []) == {}
+    assert library_values(cur, {"birthday": "manual"}, [], locked=["birthday"]) == {}

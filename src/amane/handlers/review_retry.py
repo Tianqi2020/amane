@@ -85,7 +85,6 @@ from .conflict_rules import (
     adopted_extras,
     apply_conflict_rules,
     apply_fallback_rules,
-    duplicate_costar_entry,
     genders_from_raw,
     load_actor_identity,
     male_actor_names,
@@ -833,11 +832,7 @@ class ReviewRetryService:
             return results
         done = await finish_rule_pass(plan, asked_rulings, min_confidence=self._get_min_confidence())
         screens, tidies = done.screens, done.tidies
-        for tidy in tidies.values():
-            if tidy.suspects:
-                await self._repo.add_costar_suspects(
-                    metadata_id, [duplicate_costar_entry(n, o) for n, o in tidy.suspects.items()]
-                )
+        # (fork) 疑似同一人的旧 NFO 演员不再记共演待审 (旧 NFO 不是可靠来源, 用户 12-16 定)
         results.extend(items(done.failed, NfoRetryOutcome.FAILED))
         usable, comparisons = done.reviews, done.comparisons
         genders = genders_from_raw(raw)

@@ -231,7 +231,7 @@ class TestIndependentVotes:
         assert vote.winner == "1976-12-21"
 
     def test_body_data_tie_takes_the_first_site_in_order(self):
-        """身体数据票数相同: 按资料来源顺序取优先站的值 (不算冲突), 生日打平仍是冲突."""
+        """身体数据与生日票数相同: 按资料来源顺序取优先站的值 (不算冲突; 生日从 Q207 起也如此)."""
         results = {
             "javdb": ActorMetadata(name="X", hip=88, birthday="1990-01-01"),
             "minnano": ActorMetadata(name="X", hip=99, birthday="1991-01-01"),
@@ -241,7 +241,8 @@ class TestIndependentVotes:
         assert votes["hip"].conflict is False and votes["hip"].winner == 99
         assert votes["hip"].winner_site == "minnano" and votes["hip"].tiebreak == "priority"
         assert votes["hip"].candidates == {"88": ("javdb",), "99": ("minnano",)}  # 各方候选保留
-        assert votes["birthday"].conflict is True and votes["birthday"].winner is None
+        assert votes["birthday"].conflict is False and votes["birthday"].winner == "1991-01-01"
+        assert votes["birthday"].tiebreak == "priority"
 
     def test_body_data_strict_majority_is_not_a_tiebreak(self):
         results = {
@@ -278,16 +279,16 @@ class TestIndependentVotes:
         resolution = _resolve(results, LIBRARY, name="X")
         assert resolution.votes["birthday"].winner == "1993-11-11"
 
-    def test_two_groups_in_conflict_keep_the_stored_value_and_leave_a_review(self):
+    def test_two_groups_in_tie_take_the_first_site_in_order_and_leave_a_closed_record(self):
         results = {
             "minnano": ActorMetadata(name="X", birthday="1993-11-11"),
             "wikipedia": ActorMetadata(name="X", birthday="1987-12-25"),
         }
         resolution = _resolve(results, LIBRARY, name="X")
-        assert [vote.field for vote in resolution.conflicts] == ["birthday"]
+        assert resolution.conflicts == []  # 生日平票也按来源顺序取 (Q207), 不再进待审
+        assert [vote.field for vote in resolution.tiebreaks] == ["birthday"]
         out = _merge(results, resolution)
-        # 冲突的字段不取任何一边; 调用方的 merge_actor_scrape_result 让库内值兜底.
-        assert out.birthday is None and "birthday" not in out.field_sources
+        assert out.birthday == "1993-11-11" and out.field_sources["birthday"] == "minnano"
 
     def test_pages_named_after_someone_else_are_held_and_give_no_alias(self):
         """没有作品证据、两个页面的主名都不是库里的名字: 谁也不采用, 别名一个不进库, 记待审."""
@@ -789,20 +790,72 @@ class TestJavdatabaseBirthdayConflict:
         ("library", "page"),
         [
             ("1999-04-10", "2001-05-25"),  # 差 2 年 (九野ひなの 实测)
-            ("2002-02-27", "2001-04-09"),  # 差约 1 年 (横宮七海 实测)
-            ("2001-02-08", "2001-05-30"),  # 差不到 1 年 (松岡美桜 实测)
+            ("2002-06-27", "2001-04-09"),  # 差 1 年多 (横宮七海 实测约 324 天, 这里取 1 年以上)
         ],
     )
-    def test_conflicting_birthday_is_not_written_and_goes_to_review(self, library: str, page: str) -> None:
-        """两边都没有作品佐证: 不挑一方, 本次不贡献生日 (调用方保留库内原值), 记字段冲突待审."""
-        results = self._results(library, page)
-        res = resolve_site_results(results, FilmRefs(), display_name="九野ひなの", order=self.ORDER_JDB)
+    def test_single_new_source_far_from_library_birthday_goes_to_review(self, library: str, page: str) -> None:
+        """库内值 (来源是真实站点 / 手填、本次不在场) 与单一新来源差 1 年以上、没有作品佐证: 不覆盖库内值, 转字段冲突待审."""
+        results: dict[str, ActorMetadata | None] = {
+            "javdatabase": ActorMetadata(name="九野ひなの", birthday=page, film_numbers=["ZZZ-900", "ZZZ-901"])
+        }
+        res = resolve_site_results(
+            results, FilmRefs(), display_name="九野ひなの", order=self.ORDER_JDB, library={"birthday": library}
+        )
         vote = res.votes["birthday"]
         assert vote.conflict and vote.winner is None
-        assert dict(vote.candidates) == {library: ("minnano",), page: ("javdatabase",)}
-        assert [v.field for v in res.conflicts] == ["birthday"]  # 进现有字段审核 (ActorFieldReviewKind.CONFLICT)
+        assert dict(vote.candidates) == {page: ("javdatabase",), library: ("库内",)}
+        assert [v.field for v in res.conflicts] == ["birthday"]
         merged = merge_actor_checked(results, res, profile_sites=self.ORDER_JDB, image_sites=[])
         assert merged.birthday is None and "birthday" not in merged.field_sources
+
+    def test_single_new_source_close_to_library_birthday_still_overwrites(self) -> None:
+        """差不到 1 年 (松岡美桜 实测): 算小修正, 平票时来源改库内值 (与以前一致)."""
+        results: dict[str, ActorMetadata | None] = {
+            "javdatabase": ActorMetadata(name="松岡美桜", birthday="2001-05-30", film_numbers=["ZZZ-900"])
+        }
+        res = resolve_site_results(
+            results, FilmRefs(), display_name="松岡美桜", order=self.ORDER_JDB, library={"birthday": "2001-02-08"}
+        )
+        vote = res.votes["birthday"]
+        assert not vote.conflict and vote.winner == "2001-05-30" and vote.winner_site == "javdatabase"
+
+    def test_library_birthday_breaks_tie_between_two_sources(self) -> None:
+        results: dict[str, ActorMetadata | None] = {
+            "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+            "javdatabase": ActorMetadata(name="X", birthday="1992-02-02"),
+        }
+        res = resolve_site_results(
+            results, FilmRefs(), display_name="X", order=self.ORDER_JDB, library={"birthday": "1992-02-02"}
+        )
+        assert res.votes["birthday"].winner == "1992-02-02" and not res.conflicts
+
+    def test_library_wins_leaves_value_to_library(self) -> None:
+        """库内值一方胜 (两个站都不同意、各自一票对不过库内 + 一站): 不写生日, 来源不是库内."""
+        results: dict[str, ActorMetadata | None] = {
+            "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
+            "javdatabase": ActorMetadata(name="X", birthday="1992-02-02"),
+        }
+        res = resolve_site_results(
+            results, FilmRefs(), display_name="X", order=self.ORDER_JDB, library={"birthday": "1990-01-01"}
+        )
+        assert res.votes["birthday"].winner == "1990-01-01"
+        merged = merge_actor_checked(results, res, profile_sites=self.ORDER_JDB, image_sites=[])
+        assert merged.birthday == "1990-01-01"
+
+    def test_two_sources_tie_without_library_uses_source_order(self) -> None:
+        results = self._results("1999-04-10", "2001-05-25")
+        res = resolve_site_results(results, FilmRefs(), display_name="九野ひなの", order=self.ORDER_JDB)
+        vote = res.votes["birthday"]
+        assert not vote.conflict and vote.winner == "1999-04-10" and vote.tiebreak == "priority"
+
+    def test_body_data_library_tie_beyond_tolerance_goes_to_review(self) -> None:
+        results: dict[str, ActorMetadata | None] = {"javdatabase": ActorMetadata(name="X", hip=95)}
+        res = resolve_site_results(results, FilmRefs(), display_name="X", order=self.ORDER_JDB, library={"hip": 88})
+        assert res.votes["hip"].conflict
+        near = resolve_site_results(
+            results, FilmRefs(), display_name="X", order=self.ORDER_JDB, library={"hip": 93}
+        )  # 容差内算同一个值
+        assert not near.votes["hip"].conflict and near.votes["hip"].winner == 95
 
     def test_other_source_with_film_overlap_outvotes_javdatabase_birthday(self) -> None:
         """别的来源有作品重合 (CONFIRMED) 而 javdatabase 零重合: 平票时有佐证的一边胜, javdatabase 的生日不被采用."""
