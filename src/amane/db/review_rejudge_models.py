@@ -53,3 +53,20 @@ class ReviewRejudgeLog(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_utcnow)
     undone_at: datetime | None = None
     undo_note: str = ""
+
+
+class ReviewRejudgePreview(SQLModel, table=True):
+    """预估时冻结的范围 (第六批): 预估判过的行 (行 id、行版本、判定结果), 执行只处理这些行, 预估之后新出现的行不在这次重审里.
+
+    保留 24 小时 (``PREVIEW_TTL``), 过期由写入新预估时顺手清掉; 过期或不存在的 ``preview_id`` 执行时返回 409."""
+
+    __tablename__ = "review_rejudge_previews"  # type: ignore[assignment]
+    __table_args__ = (Index("ix_review_rejudge_previews_created", "created_at"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    kind: str
+    scope: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
+    """预估的范围 (``ids`` / ``metadata_ids``)."""
+    rows: list[list[Any]] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
+    """``[行 id, 行版本, 判定结果]`` 列表."""
+    created_at: datetime = Field(default_factory=_utcnow)

@@ -17,6 +17,7 @@ from ...javlibrary_sync.codes import fold_key
 from ...javlibrary_sync.evidence import deleted_numbers
 from ...javlibrary_sync.executor import DELETE_SPIKE_MIN, DELETE_SPIKE_RATIO
 from ...javlibrary_sync.plan import FilmStatus, LedgerMarks, Plan, plan_actions
+from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.javlibrary_sync import (
     IncludeDeletedRequest,
@@ -114,7 +115,11 @@ async def run_javlibrary_sync(repo: RepoDep, config: ConfigDep) -> JavlibrarySyn
     """立即同步. 总开关关着 409; 已有同步任务在排队或运行时 409."""
     if not config.hot.javlibrary_sync.enabled:
         raise HTTPException(status_code=409, detail="JavLibrary 同步未启用")
-    task = await repo.create_task_if_none_active(TaskType.JAVLIBRARY_SYNC, JavlibrarySyncPayload())
+    task = await repo.create_task_if_none_active(
+        TaskType.JAVLIBRARY_SYNC,
+        JavlibrarySyncPayload(),
+        priority=interactive_priority(config.hot, TaskType.JAVLIBRARY_SYNC),  # (fork) 交互任务提档
+    )
     if task is None or task.id is None:
         raise HTTPException(status_code=409, detail="已有同步任务在排队或运行")
     logger.info("javlibrary sync submitted", task_id=task.id)

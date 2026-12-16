@@ -26,6 +26,12 @@
 
 剧照兜底 (`media/archive_still.py`) 遇到限速不立刻放弃: 预算内等最早恢复的出口 (`recovery_wait`) 再试, 单次最多等 60 秒 (`ARCHIVE_WAIT_MAX`, 等待记进排队时间钟), 等不起才停, 没下完的在 `wayback_stills` 站点缺口里记下 (来源追溯的站点缺口可手动补抓).
 
+## 主机门
+
+`crawlers/host_gate.paced` 给各站点按主机限速 (同一出站通道上同一主机共用一个 `ArchiveGate`, 跨任务共享): 默认串行, 相邻请求在上一次结束后至少隔 `interval` 秒. 等门的时间记进取回的排队时间 (`QueueClock`), 不计入取回用时.
+
+`SLOT_PACED_HOSTS` 里的主机 (现为 seesaawiki.jp) 改按「发出时刻」限速: 相邻两次请求的发出至少隔 5 秒, 同时在途最多 1 个 (`SLOT_MAX_IN_FLIGHT`), 所以请求不会叠在一起, 频率上限每 5 秒一次 (0.2 次/秒), 低于旧做法的名义上限 (串行、响应一结束隔 3 秒就发, 响应很快时每 3 秒多一次). 开发版日志里 seesaawiki 响应平均约 3.4 秒, 旧做法实际约每 6.4 秒一次 (响应加 3 秒), 新做法每 5 秒一次, 差别只在省掉响应后再等 3 秒那段. 遇到 429 给这个门记冷却 (取 `Retry-After`, 没有就 60 秒, 封顶 3600 秒; 同存档门的 `cool_down`): 冷却期内排队中的和新来的请求直接以 `rate_limited` (`detail="cooldown"`) 失败.
+
 ## 观测与界面
 
 - http exchange 的 `exit` 字段: 池内记出口名, 池外记 `direct` / `site` / `global`. 日志只写出口名, 不写地址; `ExitSpec.proxy` 不进 `repr`; 池出口地址里的 `?token=` 之类 query 凭据由 `secret_scrub` 登记脱敏.

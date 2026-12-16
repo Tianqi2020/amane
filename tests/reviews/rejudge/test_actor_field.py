@@ -41,12 +41,20 @@ def test_vote_copying_group_ties_with_a_single_site() -> None:
 
 
 def test_vote_body_data_tie_uses_source_order() -> None:
-    cand = {"88": ["javdb"], "99": ["minnano"]}
+    cand = {"88": ["javdb"], "92": ["minnano"]}
     vote = vote_for_candidates("hip", cand, order=ORDER)
-    assert vote is not None and vote.winner == 99 and vote.winner_site == "minnano" and vote.tiebreak == "priority"
+    assert vote is not None and vote.winner == 92 and vote.winner_site == "minnano" and vote.tiebreak == "priority"
     # 来源顺序换了, 取值跟着换
     flipped = vote_for_candidates("hip", cand, order=["javdb", "minnano"])
     assert flipped is not None and flipped.winner == 88
+    # 差得太多 (超过上限) 不按顺序取, 仍是冲突
+    wide = vote_for_candidates("hip", {"86": ["javdb"], "92": ["minnano"]}, order=ORDER)
+    assert wide is not None and wide.conflict
+
+
+def test_vote_skips_the_stored_value_pseudo_site() -> None:
+    vote = vote_for_candidates("bust", {"90": ["minnano"], "86": ["库内现值"], "85": ["javdb"]}, order=ORDER)
+    assert vote is not None and vote.tiebreak == "priority" and set(vote.candidates) == {"90", "85"}
 
 
 def test_vote_work_evidence_breaks_the_tie_before_order() -> None:
@@ -101,17 +109,19 @@ async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> No
     assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_majority")
     assert row.candidates == {"1980-01-01": ["minnano"], "1990-05-05": ["javdb", "avbase"]}  # 各方候选保留
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.birthday == "1990-05-05" and actor.field_sources["birthday"] == "javdb"
+    assert (
+        actor is not None and actor.birthday == "1990-05-05" and actor.field_sources["birthday"] == "avbase"
+    )  # 默认资料来源顺序里 avbase 在 javdb 前
     await assert_no_forbidden_tasks(repo)
 
 
 async def test_conflict_body_tie_adopts_priority_site_birthday_tie_stays(repo: Repository) -> None:
-    actor_id = await _actor(repo, "乙", hip=88, birthday="1980-01-01", raw=_raw("minnano", "javdb"))
+    actor_id = await _actor(repo, "乙", birthday="1980-01-01", raw=_raw("minnano", "javdb"))
     await repo.replace_actor_field_reviews(
         actor_id,
         [
             ActorFieldReviewDraft(
-                "hip", ActorFieldReviewKind.CONFLICT, {"88": ["javdb"], "99": ["minnano"]}, 88, "冲突"
+                "hip", ActorFieldReviewKind.CONFLICT, {"88": ["javdb"], "92": ["minnano"]}, None, "冲突"
             ),
             ActorFieldReviewDraft(
                 "birthday",
@@ -129,7 +139,56 @@ async def test_conflict_body_tie_adopts_priority_site_birthday_tie_stays(repo: R
     assert (rows["hip"].status, rows["hip"].resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_priority")
     assert rows["birthday"].status is ActorFieldReviewStatus.PENDING
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.hip == 99 and actor.birthday == "1980-01-01"
+    assert actor is not None and actor.hip == 92 and actor.birthday == "1980-01-01"
+
+
+async def _bust_row(repo: Repository, name: str, stored: int, candidates: dict[str, list[str]]) -> int:
+    actor_id = await _actor(repo, name, bust=stored, raw=_raw("minnano", "javdb"), field_sources={"bust": "manual"})
+    await repo.replace_actor_field_reviews(
+        actor_id, [ActorFieldReviewDraft("bust", ActorFieldReviewKind.CONFLICT, candidates, stored, "冲突")]
+    )
+    return actor_id
+
+
+async def test_conflict_body_tie_keeps_stored_value_when_it_is_one_side(repo: Repository) -> None:
+    """梨杏なつ bust: 候选 90 (minnano) / 86 (javdb), 库内 86: 重审后仍是 86, 来源不变, 行按自动结案."""
+    actor_id = await _bust_row(repo, "梨杏なつ", 86, {"90": ["minnano"], "86": ["javdb"]})
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    assert _nz(p.counts) == {"auto": 1}
+    await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_priority")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.bust == 86 and actor.field_sources["bust"] == "manual"
+
+
+async def test_conflict_body_tie_stays_pending_when_stored_value_is_on_neither_side(repo: Repository) -> None:
+    actor_id = await _bust_row(repo, "丙", 80, {"90": ["minnano"], "86": ["javdb"]})
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    assert _nz(p.counts) == {"keep": 1}
+    await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.status is ActorFieldReviewStatus.PENDING
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.bust == 80
+
+
+async def test_single_source_birthday_row_with_stored_pseudo_site_stays(repo: Repository) -> None:
+    actor_id = await _actor(repo, "丁", birthday="1987-12-25", raw=_raw("minnano"))
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [
+            ActorFieldReviewDraft(
+                "birthday",
+                ActorFieldReviewKind.CONFLICT,
+                {"1993-11-11": ["minnano"], "1987-12-25": ["库内现值"]},
+                "1987-12-25",
+                "冲突",
+            )
+        ],
+    )
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    assert _nz(p.counts) == {"keep": 1}
 
 
 async def test_locked_field_is_withdrawn_not_overwritten(repo: Repository) -> None:

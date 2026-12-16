@@ -9,8 +9,15 @@ from fastapi import APIRouter, Body, HTTPException
 from ...db.models import FacetKind
 from ...db.repos import ORPHAN_KINDS, OrphanCleanupBusy, OrphanKindScan
 from ...db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
+from ...handlers.rescue_failures import revert_filled_elsewhere  # (fork)
 from ..deps import ConfigDep, RepoDep
-from ..models.maintenance import OrphanCleanupRequest, OrphanCleanupResponse, OrphanItem, OrphanKindReport
+from ..models.maintenance import (
+    OrphanCleanupRequest,
+    OrphanCleanupResponse,
+    OrphanItem,
+    OrphanKindReport,
+    RescueFilledRevertResponse,
+)
 
 logger = structlog.get_logger()
 
@@ -78,3 +85,10 @@ async def cleanup_orphans(
         deleted_total=sum(deleted.values()),
         backup=str(backup),
     )
+
+
+@router.post("/rescue-filled/revert")
+async def revert_rescue_filled(repo: RepoDep) -> RescueFilledRevertResponse:  # (fork)
+    """撤销「兜底失败行自动结案」: ``resolved_by=filled_elsewhere`` 的行恢复成未解决 (``scraping.rescue_resolve_filled`` 仍开着时
+    下次启动或下次刮削写库后会再结案, 要长期保留先关掉这个设置)."""
+    return RescueFilledRevertResponse(reopened=await revert_filled_elsewhere(repo))
