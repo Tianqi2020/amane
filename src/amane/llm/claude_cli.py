@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 import structlog
 
 from ..config import NfoImportConfig
+from ..enums import QUOTA_COOLDOWN_FAILURE, QUOTA_EXHAUSTED_FAILURE
 
 logger = structlog.get_logger()
 
@@ -289,6 +290,12 @@ class ClaudeCliClient:
             raw_error=raw_error[:_LIMIT_LOG_CHARS],  # 原始报错 (排查是真到顶还是误判)
         )
 
+    @property
+    def cooldown_until(self) -> datetime | None:
+        """额度冷却的结束时刻 (含时区); 没在冷却或已结束时为 None."""
+        until = self._cooldown_until
+        return until if until is not None and datetime.now().astimezone() < until else None
+
     def cooling_down(self) -> bool:
         return self._cooldown_until is not None and datetime.now().astimezone() < self._cooldown_until
 
@@ -299,7 +306,7 @@ class ClaudeCliClient:
     async def ask_answer(self, label: str, system: str, user: str) -> CliAnswer:
         """同 ``ask``, 另带实际作答的模型."""
         if self.cooling_down():
-            return CliAnswer(None, failure="额度冷却中")
+            return CliAnswer(None, failure=QUOTA_COOLDOWN_FAILURE)
         exe = self._executable()
         if exe is None:
             if not self._missing_logged:
@@ -310,14 +317,14 @@ class ClaudeCliClient:
             outcome = _Outcome()
             for attempt in range(1, _ATTEMPTS + 1):
                 if self.cooling_down():
-                    return CliAnswer(None, failure="额度冷却中")
+                    return CliAnswer(None, failure=QUOTA_COOLDOWN_FAILURE)
                 started = time.monotonic()
                 outcome = await asyncio.to_thread(self._run, exe, system, user)
                 if outcome.text is not None:
                     return CliAnswer(outcome.text, outcome.model)
                 if outcome.limited:
                     self._enter_cooldown(outcome.limited_until, outcome.error)
-                    return CliAnswer(None, failure="额度用尽")
+                    return CliAnswer(None, failure=QUOTA_EXHAUSTED_FAILURE)
                 if outcome.category == "内容审核拦截":
                     # 同样的请求重试必定再被拦, 不再重试.
                     logger.warning("claude cli request blocked", label=label, error=outcome.error)
