@@ -2414,9 +2414,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     unscaled=unscaled,
                     local_cover=local_cover,
                     keep_existing=scraping.keep_existing_images,
+                    number=meta.number,
                 )
             if check.checked:
-                await self._repo.replace_image_reviews(meta.id, check.findings, checked=check.checked)
+                await self._repo.replace_image_reviews(
+                    meta.id, check.findings, checked=check.checked, notes=check.notes
+                )
         except Exception:
             current().warning("cover check failed", number=meta.number, exc_info=True)
 
