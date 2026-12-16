@@ -10,9 +10,10 @@ from ...aggregate.unmask import Decisions, FieldUnmask, SpanDecision
 from ...aggregate.unmask_tags import TagRestore
 from ...build_info import code_version
 from ...enums import MetadataField, UnmaskDecisionAction
-from ..models import Metadata, UnmaskDecision, UnmaskRecord
+from ..models import Metadata, SortOrder, UnmaskDecision, UnmaskRecord
 from ..raw_archive import payload_sha256
 from ..repo_types import _utcnow
+from ..review_sort import UnmaskSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock
 
 REVOKED = 0
@@ -181,8 +182,10 @@ class UnmaskRepoMixin(RepositoryMixinBase):
         metadata_id: int | None = None,
         offset: int = 0,
         limit: int = 50,
+        sort: UnmaskSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[UnmaskRecordRow], int]:
-        """当前有效的还原记录 (带番号与库里标题), 按条目、字段排序; 返回本页与总数."""
+        """当前有效的还原记录 (带番号与库里标题), 默认按条目、字段排序, ``sort`` 给定时按所选字段; 返回本页与总数."""
         conditions: list[ColumnElement[bool]] = [col(UnmaskRecord.superseded_at).is_(None)]
         if pending_only:
             conditions.append(col(UnmaskRecord.pending) > 0)
@@ -190,12 +193,22 @@ class UnmaskRepoMixin(RepositoryMixinBase):
             conditions.append(col(UnmaskRecord.field) == field)
         if metadata_id is not None:
             conditions.append(col(UnmaskRecord.metadata_id) == metadata_id)
+        clauses = order_clauses(
+            {
+                UnmaskSortField.NUMBER: [col(Metadata.number)],
+                UnmaskSortField.FIELD: [col(UnmaskRecord.field)],
+                UnmaskSortField.PENDING: [col(UnmaskRecord.pending)],
+            },
+            sort,
+            order,
+            [col(UnmaskRecord.metadata_id), col(UnmaskRecord.field)],
+        )
         async with self._session() as session:
             stmt = (
                 select(UnmaskRecord, Metadata.number, Metadata.title)
                 .join(Metadata, col(Metadata.id) == col(UnmaskRecord.metadata_id))
                 .where(*conditions)
-                .order_by(col(UnmaskRecord.metadata_id), col(UnmaskRecord.field))
+                .order_by(*clauses)
                 .offset(offset)
                 .limit(limit)
             )
