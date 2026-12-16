@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import dataclasses
+import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -372,6 +373,15 @@ def set_alert_sink(sink: _AlertSink | None) -> None:
 def alert_sink() -> _AlertSink | None:
     """当前的系统告警栏; 没装配 (测试) 时为 None."""
     return _alert_sink
+
+
+def year_alias(original: str, bare: str) -> str:
+    """同名区分年份的写法 → 别名: 统一成 ``名字（年份）`` (全角括号, ``clean_actor_alias`` 放行, 不会被演员刮削的别名清洗再清掉)."""
+    match = re.search(r"((?:19|20)\d{2})", original[len(bare) :]) if original.startswith(bare) else None
+    return f"{bare}（{match.group(1)}）" if match else original
+
+
+_RULE_REVIEW_FIELDS = frozenset(str(f) for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS))
 
 
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
@@ -2351,9 +2361,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         skip = {
             MetadataField(str(name))
             for name in (*held_by_lock, *preserved_by_scope, *(scope.keep_fields if scope.active else ()))
-            if str(name) in {str(MetadataField.RELEASE), str(MetadataField.TITLE)}
+            if str(name) in _RULE_REVIEW_FIELDS
         }
-        skip |= {f for f in (MetadataField.RELEASE, MetadataField.TITLE) if str(f) in locked}
+        skip |= {f for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS) if str(f) in locked}
         reviews = [
             NfoFieldReview(
                 metadata_id=0,
@@ -2369,7 +2379,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             for item in result.rule_reviews
         ]
         await self._repo.sync_rule_reviews(
-            meta.id, reviews, managed=(MetadataField.RELEASE, MetadataField.TITLE), skip=skip
+            meta.id, reviews, managed=(MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS), skip=skip
         )
 
     @staticmethod
@@ -2905,7 +2915,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def _record_year_namesakes(self, result: AggregateResult, number: str) -> None:
         """来源给的同名区分年份 (``高瀬りな2020``, 入口已去年份, 原写法在 ``field_notes["actor_years"]``) 的落点:
 
-        - 去年份后的名字只命中一位演员: 并进这位, 带年份的原写法存成他的别名;
+        - 去年份后的名字只命中一位演员: 有佐证 (这个年份写法已是他的别名, 或他在别的影片的来源快照里也写成同一个写法) 才并进他,
+          带年份的原写法统一成全角括号 (``名字（2013）``, ``alias_clean`` 放行) 存成别名; 没有佐证记「演员重名」待审, 不自动加;
         - 命中多位同名异人: 不并进任何一位, 记一条「演员重名」待审 (列出各同名演员, 原写法写在理由里); 聚合已把带年份的写法留在结果里;
         - 没命中: 什么都不做 (新建的演员用去年份的名字).
         失败只记日志, 不挡刮削."""
@@ -2914,10 +2925,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             names = scrub_actor_name(original).names
             if len(names) != 1:
                 continue
+            alias = year_alias(original, names[0])
             try:
                 hits = await self._repo.actor_name_candidates(names[0])
                 if len(hits) == 1:
-                    await self._repo.add_actor_alias_row(hits[0][0], original)
+                    if await self._repo.actor_year_form_evidence(hits[0][0], {original, alias}, number):
+                        await self._repo.add_actor_alias_row(hits[0][0], alias)
+                    else:
+                        await self._repo.add_pending_facet_dedup(
+                            FacetGroupDraft(
+                                kind=FacetKind.ACTOR,
+                                names=[hits[0][1]],
+                                reason=(
+                                    f"{number} 的来源写作「{original}」(同名区分年份); 去掉年份后「{names[0]}」只命中一位演员 "
+                                    f"(id {hits[0][0]}), 但没有作品重合等佐证, 没有自动并入"
+                                ),
+                                source=FacetDedupSource.RULE,
+                            )
+                        )
                 elif len(hits) > 1:
                     display = list(dict.fromkeys(name for _, name in hits))
                     if len(display) > 1:
@@ -2944,8 +2969,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
         """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
         found = await self._repo.actor_entities_with_ambiguity(names)
+        confirmed = await self._repo.actor_gender_confirmed_names(
+            [name for name, (_, gender, ambiguous) in found.items() if gender is ActorGender.MALE and not ambiguous]
+        )
+        flagged = set(await self._repo.actor_performer_flags(sorted({i for ids, _, _ in found.values() for i in ids})))
         return {
-            name: ActorEntity(ids=ids, gender=gender, ambiguous=ambiguous)
+            name: ActorEntity(
+                ids=ids,
+                gender=gender,
+                ambiguous=ambiguous,
+                gender_confirmed=name in confirmed,
+                protected=bool(ids & flagged),
+            )
             for name, (ids, gender, ambiguous) in found.items()
         }
 

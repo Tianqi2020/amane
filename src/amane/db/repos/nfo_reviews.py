@@ -11,6 +11,7 @@ from ..models import (
     LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
     RULE_REVIEW_EDITION,
+    RULE_REVIEW_MALE,
     RULE_REVIEW_RELEASE,
     Actor,
     ActorAlias,
@@ -268,7 +269,7 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         只动 ``managed`` 字段里 ``PENDING`` 且理由以 ``规则: <标记>`` 开头的行: 先删掉旧的, 再插入这次的; 同字段已有别的行
         (人工处理过的 / 旧 NFO 判定) 时不另插. ``skip`` 里的字段 (被锁 / 不在本次重刮范围) 一概不碰.
         """
-        tags = (RULE_REVIEW_RELEASE, RULE_REVIEW_EDITION)
+        tags = (RULE_REVIEW_RELEASE, RULE_REVIEW_EDITION, RULE_REVIEW_MALE)
         fields = set(managed) - set(skip)
         if not fields:
             return

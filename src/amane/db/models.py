@@ -1265,6 +1265,7 @@ RULE_REASON_PREFIX = "规则:"
 
 RULE_REVIEW_RELEASE = "发售日单一来源"
 RULE_REVIEW_EDITION = "版次待定"
+RULE_REVIEW_MALE = "男演员待审"
 """(fork) 聚合规则直接转人工的待审行 (没有旧 NFO 也建; ``reason`` 以 ``规则: <标记>`` 开头, 重刮时只替换这类行)."""
 
 

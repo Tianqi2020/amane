@@ -54,7 +54,7 @@ from ..db.facet_rules import (
     r18_ids_from_snapshots,
     resolve_field_value,
 )
-from ..db.models import RULE_REASON_PREFIX, RULE_REVIEW_EDITION, RULE_REVIEW_RELEASE, FacetKind
+from ..db.models import RULE_REASON_PREFIX, RULE_REVIEW_EDITION, RULE_REVIEW_MALE, RULE_REVIEW_RELEASE, FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.errors import (
     BROWSER_PAUSED_DETAIL,  # (fork, Q229)
@@ -79,16 +79,20 @@ from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
     NON_INDEPENDENT_SITES,
+    TRANS_REVIEW_REASON,
     ActorEntity,
     ExtraCostar,
+    MaleDispute,
     _Matcher,
     costar_matcher,
-    drop_male_actors,
     find_extra_costars,
     gender_key,
     is_capped_javlibrary,
+    is_trans_film,
     lists_overlap,
     merge_actor_lists,
+    protected_names_from_marks,
+    screen_male_actors,
     site_group,
 )
 from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
@@ -755,6 +759,10 @@ class ExecutionState:
     """本次第三段是因共演缺口 (``costar_gap``) 触发的, 或名单里还缺用户采纳过的人."""
     costar_approved_missing: bool = False
     """用户采纳过的人不在名单里 (要靠第三段找回来): 此时存档站也照常请求, 他可能就是从存档来源采纳的."""
+    trans_reviews: list[str] = _f(default_factory=list)
+    """变性题材片里标男、没确认是男优的人 (名单里保留, 转待审)."""
+    male_disputes: list[MaleDispute] = _f(default_factory=list)
+    """一个来源标男、另一个来源列为女演员的人 (名单里保留, 转待审)."""
     costars: list[dict[str, Any]] = _f(default_factory=list)
     """名单之外的非男共演的处置 (``rescue.costar_entry``): 已补入 / 待审."""
 
@@ -1630,10 +1638,17 @@ def _romanized(resolved: ResolvedField) -> bool:
     return bool(texts) and all(is_romanized(t) for t in texts)
 
 
-MALE_ONLY_NOTE = "only_male_actors"
-"""``field_notes['actors']``: 名单里只有男演员, 剔除后会变空, 所以原样保留, 留给人工看."""
+FEMALE_UNKNOWN_NOTE = "female_unknown"
+"""``field_notes['actors']``: 去掉男演员后名单为空 (女演员不详): 保留空名单, 不留男演员, 免得与变性演员的片混在一起."""
 MALE_REMOVED_NOTE = "male_removed:"
 """``field_notes['actors']`` 里记「只留女演员」剔除了谁的前缀 (后接用「、」连的名字)."""
+MALE_DISPUTED_NOTE = "male_disputed:"
+"""``field_notes['actors']``: 一个来源标男、另一个来源列为女演员的人 (名单里保留, 另转待审)."""
+MALE_UNCONFIRMED_NOTE = "male_unconfirmed:"
+"""``field_notes['actors']``: 只在一个来源标男、别的来源没标性别的人 (从标男的来源去掉, 别处写法保留)."""
+TRANS_REVIEW_NOTE = "trans_film_male:"
+"""``field_notes['actors']``: 变性题材片里标男、没确认是男优的人 (保留, 转待审)."""
+_MALE_NOTES = (MALE_REMOVED_NOTE, MALE_DISPUTED_NOTE, MALE_UNCONFIRMED_NOTE, TRANS_REVIEW_NOTE)
 
 
 def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
@@ -1649,7 +1664,39 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     ]
     if not sources:
         return
-    merged = merge_actor_lists(sources, state.actor_identity)
+    # 男演员一律不进片库名单 (用户 12-16 定): 先逐来源去掉男演员, 再在剩下的来源之间比较、挑名单 (只剩男演员的来源等于没有演员).
+    # 男演员实体本身不删 (之后成孤儿, 由孤儿清理按规则处理). 去掉的人记进 field_notes.
+    snapshots = [data for data in state.usable.values() if data is not None]
+    screen = screen_male_actors(
+        sources,
+        state.actor_identity,
+        marked=protected_names_from_marks(
+            m for data in snapshots for m in data.placeholder_values.get("actor_marks", [])
+        ),
+        trans_film=is_trans_film(
+            [*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)]
+        ),
+    )
+    state.male_disputes = list(screen.disputed)
+    state.trans_reviews = list(screen.trans_review)
+    notes = [
+        n for n in state.field_notes.get(str(field), []) if n != FEMALE_UNKNOWN_NOTE and not n.startswith(_MALE_NOTES)
+    ]
+    if screen.removed:
+        notes.append(f"{MALE_REMOVED_NOTE}{'、'.join(screen.removed)}")
+    notes.extend(f"{MALE_DISPUTED_NOTE}{d.name}" for d in screen.disputed)
+    notes.extend(f"{TRANS_REVIEW_NOTE}{name}" for name in screen.trans_review)
+    notes.extend(f"{MALE_UNCONFIRMED_NOTE}{name}" for name in screen.unconfirmed)
+    if not screen.sources:
+        notes.append(FEMALE_UNKNOWN_NOTE)
+        state.field_notes[str(field)] = notes
+        state.result.actors = []
+        state.result.item_sources["actors"] = {}
+        state.primary_actors = []
+        state.actor_sources = {}
+        state.actor_merge_warnings = []
+        return
+    merged = merge_actor_lists(screen.sources, state.actor_identity)
     if state.suppressed_costars:
         # 用户撤回过的补入共演: 主选名单里的人不动, 合并补进来的这些人去掉 (按演员库同一人比对, 不只比名字).
         matcher = _Matcher(state.actor_identity)
@@ -1661,16 +1708,6 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         ]
         kept = {item.name for item in merged.actors}
         merged.added_by = {name: keys for name, keys in merged.added_by.items() if name in kept}
-    # 片库只留女演员 (用户 12-16 定, 与写进 NFO 的结果一致): 任一来源标了男、或演员库里这个人的实体性别是男的, 从名单剔除; 性别未知的保留.
-    # 男演员实体本身不删 (之后成孤儿, 由孤儿清理按规则处理). 剔除的人记进 field_notes.
-    males = drop_male_actors(merged, sources, state.actor_identity)
-    notes = [
-        n for n in state.field_notes.get(str(field), []) if not n.startswith(MALE_REMOVED_NOTE) and n != MALE_ONLY_NOTE
-    ]
-    if males:
-        notes.append(f"{MALE_REMOVED_NOTE}{'、'.join(males)}")
-    elif merged.actors and all(item.gender == ActorGender.MALE for item in merged.actors):
-        notes.append(MALE_ONLY_NOTE)
     if notes:
         state.field_notes[str(field)] = notes
     else:
@@ -2074,6 +2111,28 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                     f"{RULE_REASON_PREFIX} {RULE_REVIEW_RELEASE}: 取值来自 {chosen_site} 的 {review.chosen}, "
                     f"只有它一个独立来源, 与别的来源相差一年以上: {'; '.join(gaps)}; 转人工审 (值照取)"
                 ),
+            }
+        )
+    if state.male_disputes or state.trans_reviews:
+        names = [d.name for d in state.male_disputes]
+        evidence = {
+            d.name: f"男: {'、'.join(k.split(':', 1)[0] for k in d.male_in)}; 女: {'、'.join(k.split(':', 1)[0] for k in d.female_in)}"
+            for d in state.male_disputes
+        }
+        evidence.update(dict.fromkeys(state.trans_reviews, TRANS_REVIEW_REASON))
+        parts = []
+        if names:
+            parts.append(f"{'、'.join(names)} 在一个来源标男、另一个来源列为女演员, 没有去掉")
+        if state.trans_reviews:
+            parts.append(f"{'、'.join(state.trans_reviews)}: {TRANS_REVIEW_REASON}, 没有去掉")
+        out.append(
+            {
+                "field": str(MetadataField.ACTORS),
+                "tag": RULE_REVIEW_MALE,
+                "value": [a.name for a in state.result.actors],
+                "alternative": [*names, *state.trans_reviews],
+                "evidence": evidence,
+                "reason": f"{RULE_REASON_PREFIX} {RULE_REVIEW_MALE}: {'; '.join(parts)} (名单照常保留); 转人工审",
             }
         )
     edition = state.edition
