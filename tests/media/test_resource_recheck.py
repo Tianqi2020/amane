@@ -630,17 +630,72 @@ class TestUpstreamPlaceholderMemory:
         client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
         assert await resource_store.acquire(url, _wc(client)) is None
         assert resource_store.is_upstream_placeholder(url)
-        real = module.time.monotonic
-        monkeypatch.setattr(module.time, "monotonic", lambda: real() + module.PLACEHOLDER_RETRY_HOURS * 3600 + 1)
+        real = module.time.time
+        monkeypatch.setattr(module.time, "time", lambda: real() + module.PLACEHOLDER_RETRY_HOURS * 3600 + 1)
         assert await resource_store.acquire(url, _wc(_Client(_png("blue")))) is not None
         assert not resource_store.is_upstream_placeholder(url)
+
+    @pytest.mark.asyncio
+    async def test_placeholder_memory_survives_restart(
+        self, resource_store: ResourceStore, resource_engine, tmp_path
+    ) -> None:
+        """Q201 复发: 重启 (新 ResourceStore, 同数据目录) 后 24 小时内仍不再去上游取同一占位网址."""
+        url = "https://pics.dmm.co.jp/digital/video/x/x-8.jpg"
+        client = _Client(_png())
+        client.redirect_to = "https://pics.dmm.com/mono/movie/n/now_printing/now_printing.jpg"
+        assert await resource_store.acquire(url, _wc(client)) is None
+        assert len(client.downloads) == 1
+        resource_store.flush_placeholder_memory()  # 关闭时的落盘 (平时去抖几秒合并写)
+
+        restarted = ResourceStore(engine=resource_engine, base_dir=tmp_path / "resources")
+        assert restarted.is_upstream_placeholder(url)
+        assert await restarted.acquire(url, _wc(client)) is None
+        assert len(client.downloads) == 1
+
+    @pytest.mark.asyncio
+    async def test_placeholder_memory_writes_are_coalesced(self, resource_store: ResourceStore, tmp_path) -> None:
+        """占位记录变动打脏标记, 去抖期内的多次变动只写一次盘; 关闭时 flush 立刻写出."""
+        from amane.media import resource_store as module
+
+        path = tmp_path / module._PLACEHOLDER_MEMORY_FILE
+        path.unlink(missing_ok=True)
+        saves: list[int] = []
+        original = resource_store._save_placeholder_memory
+        resource_store._save_placeholder_memory = lambda: (saves.append(1), original())[1]  # type: ignore[method-assign]
+        for n in range(5):
+            resource_store._note_upstream_placeholder(f"https://h/{n}.jpg")
+        assert saves == [] and not path.exists()  # 还没写
+        resource_store.flush_placeholder_memory()
+        assert saves == [1] and path.exists()
+        resource_store.flush_placeholder_memory()
+        assert saves == [1]  # 没有新变动不重写
+
+    def test_placeholder_memory_file_drops_expired_and_garbage(
+        self, resource_store: ResourceStore, resource_engine, tmp_path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """落盘的占位记录: 过期的不读回, 文件损坏当空表."""
+        import time as _time
+
+        from amane.media import resource_store as module
+
+        path = tmp_path / module._PLACEHOLDER_MEMORY_FILE
+        old, new = "https://h/old.jpg", "https://h/new.jpg"
+        path.write_text(
+            f'{{"{old}": {_time.time() - module.PLACEHOLDER_RETRY_HOURS * 3600 - 5}, "{new}": {_time.time()}}}',
+            encoding="utf-8",
+        )
+        store = ResourceStore(engine=resource_engine, base_dir=tmp_path / "resources")
+        assert store.is_upstream_placeholder(new)
+        assert not store.is_upstream_placeholder(old)
+        path.write_text("{not json", encoding="utf-8")
+        assert not ResourceStore(engine=resource_engine, base_dir=tmp_path / "resources").is_upstream_placeholder(new)
 
     def test_placeholder_memory_expires(self, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch) -> None:
         """记下的占位过了 ``PLACEHOLDER_RETRY_HOURS`` 作废, 进程不重启也会再去取."""
         from amane.media import resource_store as module
 
         now = [1000.0]
-        monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(module.time, "time", lambda: now[0])
         url = "https://pics.dmm.co.jp/digital/video/x/x-4.jpg"
         resource_store._note_upstream_placeholder(url)
         now[0] += module.PLACEHOLDER_RETRY_HOURS * 3600 - 1

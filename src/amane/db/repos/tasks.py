@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from datetime import datetime
+from contextlib import suppress
+from datetime import UTC, datetime
 from typing import NamedTuple
 
 import structlog
@@ -17,6 +18,7 @@ from sqlmodel.sql.expression import SelectOfScalar
 from ..actor_lookup import CREATED_ACTORS_KEY
 from ..models import (
     RESULT_RETRIED_BY_KEY,
+    Actor,
     MediaFile,
     Metadata,
     SortOrder,
@@ -1619,3 +1621,38 @@ class TasksRepoMixin(RepositoryMixinBase):
                 deleted += result.rowcount or 0
             await session.commit()
             return deleted
+
+    # 规则变更登记表 (``lineage/rule_changes.py``) 用: 只读.
+
+    async def live_metadata_ids(self) -> list[int]:
+        """未弃置的条目 id."""
+        async with self._session() as session:
+            result = await session.exec(select(Metadata.id).where(col(Metadata.discarded_at).is_(None)))
+            return [i for i in result.all() if i is not None]
+
+    async def all_actor_ids(self) -> list[int]:
+        async with self._session() as session:
+            result = await session.exec(select(Actor.id))
+            return [i for i in result.all() if i is not None]
+
+    async def last_done_task_times(self, task_type: TaskType, payload_key: str) -> dict[int, datetime]:
+        """``task_type`` 的 DONE 任务里, 按载荷 ``payload_key`` (整数 id) 分组的最近完成时间 (UTC)."""
+        key = func.json_extract(col(Task.payload), f"$.{payload_key}")
+        async with self._session() as session:
+            result = await session.exec(
+                select(key, func.max(col(Task.finished_at)))
+                .where(
+                    col(Task.type) == task_type,
+                    col(Task.status) == TaskStatus.DONE,
+                    col(Task.finished_at).is_not(None),
+                    key.is_not(None),
+                )
+                .group_by(key)
+            )
+            out: dict[int, datetime] = {}
+            for raw_key, finished in result.all():
+                if finished is None:
+                    continue
+                with suppress(TypeError, ValueError):
+                    out[int(raw_key)] = finished if finished.tzinfo else finished.replace(tzinfo=UTC)
+            return out
