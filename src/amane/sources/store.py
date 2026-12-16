@@ -629,7 +629,9 @@ class SourcesStore:
         if metadata_id is not None:
             for _, _, site, order, blob in await self._movie_rows("metadata_id", [metadata_id]):
                 offer(site, order, blob)
-        for _, mid, site, order, blob in await self._movie_rows("subject_key", list(dict.fromkeys([number, number.upper()]))):
+        for _, mid, site, order, blob in await self._movie_rows(
+            "subject_key", list(dict.fromkeys([number, number.upper()]))
+        ):
             if mid is None or metadata_id is None or int(mid) == metadata_id:
                 offer(site, order, blob)
         return {site: decode_payload(blob) for site, (_, blob) in sorted(latest.items())}
