@@ -402,6 +402,8 @@ async def test_auto_source_falls_back_to_direct_when_browser_is_paused(mock_web,
     assert await view.get_html(_URL) == "<html>direct</html>"
     mock_browser.get_page.assert_not_awaited()
     assert "minnano" in memory  # 记忆照留
+    # Q229 复审 6: 暂停期间的回退直连遇到质询要快速失败 (不换指纹重试拖时间)
+    assert mock_web.get_text.await_args.kwargs["challenge_fails_fast"] is True
 
 
 @pytest.mark.asyncio

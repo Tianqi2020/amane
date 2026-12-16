@@ -592,7 +592,13 @@ class HttpClient:
                 if exc.detail == BROWSER_PAUSED_DETAIL:
                     # (fork, Q229) 浏览器被失败暂停 (没发请求): 记忆照留, 这次回退直连试一次 (直连也被挡就照常抛)
                     return await self._direct_html(
-                        url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for, may_escalate=False
+                        url,
+                        headers=headers,
+                        cookies=cookies,
+                        encoding=encoding,
+                        wait_for=wait_for,
+                        may_escalate=False,
+                        fail_fast=True,  # 记忆说这站有质询, 直连多半还是被挡: 遇到质询立刻失败, 不换指纹重试拖时间
                     )
                 if exc.reason is FailureReason.CLOUDFLARE_CHALLENGE:
                     raise
@@ -624,11 +630,12 @@ class HttpClient:
         wait_for: str | None,
         may_escalate: bool,
         probe: bool = False,
+        fail_fast: bool = False,
     ) -> str:
         scope = self._scope(url)
         signature = self._signature()
-        # 只有调用方真能转浏览器时, 直连层才对质询快速失败 (否则换指纹 / 重试照旧).
-        fast = may_escalate and self._policy.can_escalate()
+        # 只有调用方真能转浏览器时, 直连层才对质询快速失败 (否则换指纹 / 重试照旧); (fork, Q229) ``fail_fast`` 强制快速失败 (浏览器暂停期间的回退直连).
+        fast = fail_fast or (may_escalate and self._policy.can_escalate())
         mark = _captured_count()
         try:
             text = await self._web.get_text(
