@@ -15,6 +15,11 @@ from pydantic import ValidationError
 SELECTOR_TIMEOUT = "browser selector timeout"
 
 
+BROWSER_PAUSED_DETAIL = "browser_paused"
+"""``SourceError.detail`` / 失败原因: 来源因连续过盾失败被浏览器池暂停, 这次没发出任何请求 (``BrowserPool`` 的失败暂停, Q229); 与
+``cooldown`` / ``queue_timeout`` 同类, 记失败行、恢复后补抓, 但不计入站点健康, 第一层不记尝试."""
+
+
 class FailureKind(StrEnum):
     """语义在 kind/status, message 仅供展示."""
 

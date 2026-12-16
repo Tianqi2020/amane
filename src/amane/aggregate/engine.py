@@ -26,13 +26,18 @@ from structlog.contextvars import bind_contextvars
 
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
+from ..crawlers.editions import is_edition_label_series  # (fork)
 from ..crawlers.hint import hint_conflict
 from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
 from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
-from ..crawlers.queue_clock import QueueClock, bind_queue_clock
+from ..crawlers.queue_clock import (
+    QueueClock,
+    bind_queue_clock,
+    current_queue_clock,  # (fork, Q229)
+)
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
@@ -45,13 +50,17 @@ from ..db.facet_rules import (
 )
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
-from ..net.errors import FailureReason, SourceError
+from ..net.errors import (
+    BROWSER_PAUSED_DETAIL,  # (fork, Q229)
+    FailureReason,
+    SourceError,
+)
 from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
-from ..utils.name_key import is_placeholder_name
+from ..utils.name_key import is_placeholder_name, strip_custom_marker  # (fork)
 from ..utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate, strip_title_noise
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
@@ -567,7 +576,7 @@ class ExecutionState:
     actor_merge_warnings: list[str] = _f(default_factory=list)
     """演员合并遇到分不清的情形时记下的提示."""
     field_notes: dict[str, list[str]] = _f(default_factory=dict)
-    """字段 → 取值原因 (进 ``AggregateResult.field_notes``): 目前只有日文口径字段只有罗马字候选时记 ``romanized_only:<来源>``."""
+    """字段 → 取值原因 (进 ``AggregateResult.field_notes``): 日文口径字段只有罗马字候选时记 ``romanized_only:<来源>``; 系列取值跳过版本标记型系列时记 ``edition_label:<来源>``."""
     sites_queried: list[SourceKey] = _f(default_factory=list)
     result: AggregatedMetadata = _f(default_factory=lambda: AggregatedMetadata(number=""))
     excluded: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
@@ -1421,6 +1430,10 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             resolved = resolve_field_value(field, data, applicable)
             if resolved.empty:
                 continue
+            if field == MetadataField.SERIES and is_edition_label_series(resolved.value):  # (fork)
+                # リマスター版的「系列」是版本 / 企划标记 (AIリマスター（片商）), 不当系列; 链上别的来源给了原作系列就取它.
+                state.field_notes.setdefault(str(field), []).append(f"edition_label:{cache_key}")
+                continue
             if field in JP_PREFERRED_FIELDS and graph.field_language.get(field) == Language.JP and _romanized(resolved):
                 # 日文口径的字段: 罗马字候选排到所有含日文的候选之后, 链上没有别的写法时才用它.
                 if romanized is None:
@@ -1856,6 +1869,9 @@ def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
     """
     meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
     meta.title = strip_number_prefix(meta.title, meta.number)
+    if meta.series:  # (fork)
+        # 「(自定义)」是旧库文件夹 / 旧 NFO 的手加标记, 不是系列名的一部分
+        meta.series = strip_custom_marker(meta.series)
     return meta
 
 
@@ -2101,6 +2117,12 @@ async def _fetch_one(
         except SourceError as exc:
             if failures is not None:
                 failures[node.cache_key] = exc.reason
+            if exc.detail == BROWSER_PAUSED_DETAIL:
+                # (fork, Q229) 浏览器池因连续过盾失败暂停了这个来源: 没发请求. 第一层不记尝试; 门的时间钟记原因, 兜底报告据此写
+                # ``browser_paused`` (记失败行、恢复后补抓, 不计站点健康).
+                if (clock := current_queue_clock()) is not None:
+                    clock.abort = BROWSER_PAUSED_DETAIL
+                raise
             if exc.detail in SKIP_DETAILS:
                 # 熔断 / 账号停用 / 请求预算用完 / 逐请求闸门拦下: 都是「没发请求」, 同样冻结 (原因记进 skip_reasons, 第二层逐站结论据此标注);
                 # 第一层 fetch_attempts 只记真发出去的请求, 这里不写.
@@ -2539,8 +2561,8 @@ async def _collect_rescue(
                     # 最终失败就是在共享门前排队超过上限 (一次请求也没发出去): 与取回超时区分开.
                     state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.TIMEOUT, "queue_timeout")
                     continue
-                if gate_reason == "cooldown":
-                    state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.FAILED, "cooldown")
+                if gate_reason in ("cooldown", BROWSER_PAUSED_DETAIL):
+                    state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.FAILED, gate_reason)
                     continue
                 state.rescue_reports[key] = RescueSiteReport(
                     node.site,
@@ -2741,7 +2763,11 @@ def _rescue_keys(state: ExecutionState) -> set[SourceKey]:
 
 def _gate_abort_reason(clock: QueueClock, failure: FailureReason | None) -> str | None:
     """最终失败确实出在共享门上 (排队超限 / 限速冷却) 时给出原因; 门放弃过、但后来请求成功或别的原因失败时不算."""
-    expected = {"queue_timeout": FailureReason.TIMEOUT, "cooldown": FailureReason.RATE_LIMITED}.get(clock.abort or "")
+    expected = {
+        "queue_timeout": FailureReason.TIMEOUT,
+        "cooldown": FailureReason.RATE_LIMITED,
+        BROWSER_PAUSED_DETAIL: FailureReason.CLOUDFLARE_CHALLENGE,
+    }.get(clock.abort or "")
     return clock.abort if expected is not None and failure is expected else None
 
 

@@ -32,10 +32,18 @@ from urllib.parse import urlparse
 import structlog
 
 from ..enums import BrowserMode
-from ..net.challenge import ChallengeMemory, cookie_signature
+from ..net.challenge import ChallengeMemory, cookie_signature, pause_bypass
 from ..net.connectivity import ConnectivityOutcome, probe_get
 from ..net.cookie_import import expired_names, registered_domain
-from ..net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
+from ..net.errors import (
+    BROWSER_PAUSED_DETAIL,
+    FailureKind,
+    FailureReason,
+    RequestError,
+    RequestFailure,
+    SourceError,
+    classify_block,
+)
 from ..net.recording import bind_page_sink, get_page_sink, reset_page_sink
 from ..net.site_session import SessionStore, SiteSession, last_send_seq, probe_active, resolve_suspend_until
 from .login_probe import LoginProbe, LoginState, detect_login_state, detect_suspension
@@ -652,6 +660,11 @@ class HttpClient:
             try:
                 return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
             except RequestError as exc:
+                if exc.detail == BROWSER_PAUSED_DETAIL:
+                    # (fork, Q229) 浏览器被失败暂停 (没发请求): 记忆照留, 这次回退直连试一次 (直连也被挡就照常抛)
+                    return await self._direct_html(
+                        url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for, may_escalate=False
+                    )
                 if exc.reason is FailureReason.CLOUDFLARE_CHALLENGE:
                     raise
                 # 后端不可用 / 取页失败 (不是质询没过): 忘掉记忆, 直连试一次, 此次不再转浏览器.
@@ -822,6 +835,17 @@ class HttpClient:
         # 未配置后端或获取失败抛 RequestError; 拦截页抛 SourceError.
         if self._browser is None:
             raise RequestError(url, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser backend disabled"))
+        # (fork, Q229) 来源被失败暂停时在占名额、排限速队之前就拒绝 (池里还会再判一次, 兜住排队期间才暂停的请求)
+        paused = getattr(self._browser, "paused", None)
+        if callable(paused) and paused(self._scope(url)) is True:
+            raise RequestError(
+                url,
+                RequestFailure(
+                    kind=FailureKind.UNEXPECTED,
+                    message=BROWSER_PAUSED_DETAIL,
+                    reason=FailureReason.CLOUDFLARE_CHALLENGE,
+                ),
+            )
         # 并发名额先于限速许可 (同直连请求); 渲染也受站点 max_concurrency 约束.
         async with self._render_slot(url):
             await self._web.acquire(url)
@@ -878,10 +902,13 @@ class HttpClient:
     async def _check_rendered(
         self, url: str, *, headers: dict[str, str] | None, cookies: dict[str, str] | None
     ) -> ConnectivityOutcome:
+        token = pause_bypass.set(True)  # (fork, Q229) 用户主动的连接测试不受失败暂停限制
         try:
             await self._render(url, headers=headers, cookies=cookies, network_idle=False)
         except SourceError as exc:
             return ConnectivityOutcome.failed(exc.reason, url=exc.url or url, http_status=exc.http_status)
+        finally:
+            pause_bypass.reset(token)
         return ConnectivityOutcome.ok(url, None)
 
     def _render_slot(self, url: str) -> AbstractAsyncContextManager[Any]:

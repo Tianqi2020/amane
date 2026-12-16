@@ -12,8 +12,9 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 
 from ...db import TaskStatus
-from ...db.models import TaskType
+from ...db.models import SortOrder, TaskType
 from ...db.repos import LinkRow, TrackingRow
+from ...db.review_sort import ForumTrackingSortField
 from ...enums import ForumSource
 from ...forum.auto import next_run_at
 from ...forum.codes import number_key
@@ -200,9 +201,11 @@ async def list_forum_tracking(
     repo: RepoDep,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
+    sort: ForumTrackingSortField | None = None,
+    order: SortOrder | None = None,
 ) -> ForumTrackingList:
-    """追踪列表: 还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后."""
-    rows, total = await repo.forum_tracking_list(limit=limit, offset=offset)
+    """追踪列表: 默认还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后; 传 ``sort`` 时按所选列."""
+    rows, total = await repo.forum_tracking_list(limit=limit, offset=offset, sort=sort, order=order)
     return ForumTrackingList(items=[_tracking_item(row) for row in rows], total=total)
 
 

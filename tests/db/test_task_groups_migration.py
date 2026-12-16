@@ -2,6 +2,7 @@
 
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from alembic import command
@@ -14,6 +15,7 @@ from tests.helpers import alembic_config
 
 _PREVIOUS = "f139729271a5"
 _TARGET = "06c77c47af29"
+_ARCHIVED = "a7d3e91c4b58"
 
 
 @pytest.fixture
@@ -50,7 +52,9 @@ def test_backfill_into_history_group(alembic_cfg: Config) -> None:
 
     # 经 ORM 读回: 枚举落库的是成员名, 读得出来.
     with Session(engine) as session:
-        by_kind = {g.kind: g for g in session.exec(select(TaskGroup)).all()}
+        # 只取迁移当时已有的列: 之后的迁移 (archived_at) 在这个版本上还没加.
+        rows = session.exec(select(TaskGroup.id, TaskGroup.kind, TaskGroup.status)).all()
+        by_kind = {kind: SimpleNamespace(id=gid, status=status) for gid, kind, status in rows}
     assert set(by_kind) == {TaskGroupKind.HISTORY, TaskGroupKind.LOOSE}
     history = by_kind[TaskGroupKind.HISTORY]
     assert history.id in groups
@@ -66,7 +70,7 @@ def test_empty_database_has_only_loose_group(alembic_cfg: Config) -> None:
     assert url is not None
     engine = create_engine(url)
     with Session(engine) as session:
-        kinds = [g.kind for g in session.exec(select(TaskGroup)).all()]
+        kinds = list(session.exec(select(TaskGroup.kind)).all())
     assert kinds == [TaskGroupKind.LOOSE]
     engine.dispose()
 
@@ -129,4 +133,25 @@ def test_review_tables_get_group_id_and_task_groups_never_reuse_ids(alembic_cfg:
     with engine.connect() as conn:
         assert "group_id" not in {row[1] for row in conn.execute(text("PRAGMA table_info(identity_reviews)"))}
     command.upgrade(alembic_cfg, _TARGET)
+    engine.dispose()
+
+
+def test_archived_at_column_is_added_and_removed(alembic_cfg: Config) -> None:
+    command.upgrade(alembic_cfg, _TARGET)
+    url = alembic_cfg.get_main_option("sqlalchemy.url")
+    assert url is not None
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO task_groups (kind, title, params, status, created_at) VALUES ('SCAN', 'x', '{}', 'FINISHED', CURRENT_TIMESTAMP)"
+            )
+        )
+    command.upgrade(alembic_cfg, _ARCHIVED)
+    with engine.connect() as conn:
+        assert "archived_at" in {row[1] for row in conn.execute(text("PRAGMA table_info(task_groups)"))}
+        assert conn.execute(text("SELECT COUNT(*) FROM task_groups WHERE archived_at IS NOT NULL")).scalar_one() == 0
+    command.downgrade(alembic_cfg, _TARGET)
+    with engine.connect() as conn:
+        assert "archived_at" not in {row[1] for row in conn.execute(text("PRAGMA table_info(task_groups)"))}
     engine.dispose()

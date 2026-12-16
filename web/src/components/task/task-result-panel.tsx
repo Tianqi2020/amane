@@ -1093,7 +1093,7 @@ function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "fo
         </Text>
       ))}
       {failures && (
-        <Text size="xs" c="red">
+        <Text size="xs" c={toneColor("danger")}>
           {t("result.forumSearch.failures", { value: failures })}
         </Text>
       )}
