@@ -290,10 +290,25 @@ async def test_offline_scrape_refuses_to_write_when_a_field_needs_the_model(
         pipeline_config=hot([DMM, BUS]),
         translator=translator,
     )
+    written_by: list[str] = []
+
+    async def no_unlock(*_a: object, **_k: object) -> None:
+        written_by.append("release_stale_locks")
+
+    def no_health(*_a: object, **_k: object) -> None:
+        written_by.append("note_translation_health")
+
+    handler._release_stale_locks = no_unlock  # type: ignore[method-assign]
+    handler._note_translation_health = no_health  # type: ignore[method-assign]
+    unknown_before = len(await repo.list_genre_mappings()) if hasattr(repo, "list_genre_mappings") else 0
     result = await handler.handle(
         ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
     )
     assert result.success is False and result.error is not None and "translate:title" in result.error
+    # S1: 确定不需要模型之前什么都不写: 不解锁、不记翻译健康、不登记类别映射 / 译名
+    assert written_by == []
+    if hasattr(repo, "list_genre_mappings"):
+        assert len(await repo.list_genre_mappings()) == unknown_before
     after = await repo.get_metadata(metadata_id)
     assert before is not None and after is not None
     assert after.title == "库里原有的译文标题" and after.updated_at == before.updated_at
