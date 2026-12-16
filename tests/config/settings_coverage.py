@@ -376,6 +376,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "actor_scraping.defer_max_wait_seconds": (
         "tests/handlers/test_actor_defer.py::test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fields",
     ),
+    "actor_scraping.javdb_mode": (
+        "tests/handlers/test_actor_javdb_gate.py::test_on_demand_skips_javdb_unless_needed_or_asked",
+        "tests/handlers/test_actor_defer.py::test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fields",
+    ),
+    "actor_scraping.vote_tiebreak_by_order": (
+        "tests/handlers/test_actor_javdb_gate.py::test_tie_goes_to_earlier_site_when_enabled_and_conflicts_when_not",
+    ),
     "actor_scraping.withdraw_untrusted": (
         "tests/handlers/test_actor_withdraw.py::test_scrape_withdraws_held_site_data_and_can_revert",
     ),
@@ -453,6 +460,20 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
     ),
+    "worker.interactive_priority": (
+        "tests/scheduler/test_interactive_priority.py::test_interactive_priority",
+        "tests/scheduler/test_interactive_priority.py::test_align_queued_priorities_up_and_back",
+    ),
+    "reviews.rejudge_frozen_scope": (
+        "tests/api/test_review_rejudge_frozen.py::test_row_added_after_preview_does_not_void_frozen_run",
+        "tests/api/test_review_rejudge_frozen.py::test_switch_off_keeps_whole_batch_check",
+    ),
+    "scraping.poster_min_height": (
+        "tests/media/test_poster_pick.py::test_front_path_skips_small_poster_for_taller",
+        "tests/media/test_poster_pick.py::test_settings_off_restores_old_behaviour",
+    ),
+    "scraping.poster_prefer_hires": ("tests/media/test_poster_pick.py::test_prefer_hires_switch",),
+    "scraping.placeholder_auto": ("tests/api/test_placeholders.py::test_scan_auto_rule_shared_url_follows_setting",),
     "worker.max_parked": (
         "tests/scheduler/test_slot_park.py::test_max_parked_zero_behaves_like_upstream",
         "tests/scheduler/test_slot_park.py::test_parked_task_frees_a_slot_and_resume_blocks_further_claims",

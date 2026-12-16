@@ -1348,6 +1348,70 @@
         }
       }
     },
+    "/api/placeholders/auto-undo": {
+      "post": {
+        "tags": [
+          "placeholders"
+        ],
+        "summary": "Undo Auto Rule",
+        "description": "(fork) 撤销一条自动规则: 它的自动裁决移回待审清单, 它打的占位标记去掉 (不动文件). 要让它不再自动判, 关设置 scraping.placeholder_auto.",
+        "operationId": "undo_auto_rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaceholderAutoUndoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaceholderAutoUndoResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/images/poster-audit": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Get Poster Audit",
+        "description": "只读: 当前海报高度低于 ``poster_min_height``、``poster_prefer_hires`` 开着时可能换成更高清的、候选里有占位网址的影片.",
+        "operationId": "get_poster_audit",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PosterAuditResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/media": {
       "get": {
         "tags": [
@@ -15079,6 +15143,22 @@
             "description": "头像来源顺序 (优先于资料来源附图); 仅演员头像来源",
             "x-ordered": true
           },
+          "javdb_mode": {
+            "type": "string",
+            "enum": [
+              "on_demand",
+              "always"
+            ],
+            "title": "Javdb Mode",
+            "description": "javdb 在演员刮削里的用法: on_demand = 只在其它站都没命中、缺头像、或用户手动重刮时才请求 (已有的 javdb 旧快照照常参与); always = 每次都请求 (旧行为)",
+            "default": "on_demand"
+          },
+          "vote_tiebreak_by_order": {
+            "type": "boolean",
+            "title": "Vote Tiebreak By Order",
+            "description": "生日与身材多来源取值同票时按资料来源顺序取先出现的站 (关闭则同票算冲突, 保留库内原值并记待审)",
+            "default": true
+          },
           "download_images": {
             "type": "boolean",
             "title": "Download Images",
@@ -22852,6 +22932,9 @@
               "cover_ratio_tolerance": 0.03,
               "poster_ratio_tolerance": 0.05,
               "poster_crop_skip_ratio": 0.9,
+              "placeholder_auto": true,
+              "poster_min_height": 400,
+              "poster_prefer_hires": true,
               "jpeg_quality": 95,
               "content_routes": {
                 "amateur": [
@@ -24424,17 +24507,19 @@
             "default": {
               "profile_sites": [
                 "minnano",
-                "javdb",
-                "wikipedia",
-                "theporndb",
                 "avbase",
-                "sougouwiki",
                 "javdatabase",
-                "avwiki_perfect"
+                "wikipedia",
+                "avwiki_perfect",
+                "sougouwiki",
+                "theporndb",
+                "javdb"
               ],
               "image_sites": [
                 "gfriends"
               ],
+              "javdb_mode": "on_demand",
+              "vote_tiebreak_by_order": true,
               "download_images": true,
               "auto_scrape": true,
               "auto_push": false,
@@ -24598,6 +24683,7 @@
               "shutdown_timeout": 3.0,
               "start_interval_exempt_types": [],
               "type_concurrency": {},
+              "interactive_priority": 10,
               "held_types": []
             }
           },
@@ -24641,6 +24727,9 @@
           },
           "file_marks": {
             "$ref": "#/components/schemas/FileMarksConfig"
+          },
+          "reviews": {
+            "$ref": "#/components/schemas/ReviewsConfig"
           },
           "plugins": {
             "additionalProperties": {
@@ -34218,6 +34307,81 @@
         "type": "object",
         "title": "PerformerFlagSyncResult"
       },
+      "PlaceholderAutoUndoRequest": {
+        "properties": {
+          "rule": {
+            "type": "string",
+            "enum": [
+              "calibrated",
+              "same_as_other_site",
+              "shared_url"
+            ],
+            "title": "Rule"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule"
+        ],
+        "title": "PlaceholderAutoUndoRequest"
+      },
+      "PlaceholderAutoUndoResponse": {
+        "properties": {
+          "reverted_verdicts": {
+            "type": "integer",
+            "title": "Reverted Verdicts",
+            "description": "从裁决表移回待审清单的条数"
+          },
+          "unmarked_rows": {
+            "type": "integer",
+            "title": "Unmarked Rows",
+            "description": "去掉占位标记的资源行数"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reverted_verdicts",
+          "unmarked_rows"
+        ],
+        "title": "PlaceholderAutoUndoResponse"
+      },
+      "PlaceholderAutoVerdict": {
+        "properties": {
+          "rule": {
+            "type": "string",
+            "title": "Rule"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "placeholder",
+              "normal"
+            ],
+            "title": "Verdict"
+          },
+          "basis": {
+            "type": "string",
+            "title": "Basis"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule",
+          "sha256",
+          "url",
+          "verdict",
+          "basis"
+        ],
+        "title": "PlaceholderAutoVerdict"
+      },
       "PlaceholderMinBytes": {
         "properties": {
           "cover": {
@@ -34402,6 +34566,22 @@
             "type": "boolean",
             "title": "Truncated",
             "description": "清单超过 500 条时只返回前 500 条"
+          },
+          "calibrated": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Calibrated",
+            "description": "按数据自动校准过的图源 (主机|类别); 关了 scraping.placeholder_auto 时为空"
+          },
+          "auto_verdicts": {
+            "items": {
+              "$ref": "#/components/schemas/PlaceholderAutoVerdict"
+            },
+            "type": "array",
+            "title": "Auto Verdicts",
+            "description": "自动裁决 (小图与同片别站封面比 dHash); mark=true 时已写进清单"
           }
         },
         "type": "object",
@@ -34772,6 +34952,81 @@
           "config_schema"
         ],
         "title": "PluginResponse"
+      },
+      "PosterAuditItem": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "variant": {
+            "type": "string",
+            "title": "Variant",
+            "default": ""
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Height",
+            "description": "当前物化海报的高度 (像素); 没物化或读不出为空"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons",
+            "description": "below_min (低于 scraping.poster_min_height) / hires_candidate (高度不到 1000 而候选里有没试过的 DMM 高清 ps) / placeholder_url (候选里有占位网址)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "number",
+          "reasons"
+        ],
+        "title": "PosterAuditItem"
+      },
+      "PosterAuditResponse": {
+        "properties": {
+          "scanned": {
+            "type": "integer",
+            "title": "Scanned"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PosterAuditItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scanned",
+          "total",
+          "items",
+          "truncated"
+        ],
+        "title": "PosterAuditResponse"
       },
       "PosterUpscaleResult": {
         "properties": {
@@ -36096,6 +36351,18 @@
           "token": {
             "type": "string",
             "title": "Token"
+          },
+          "preview_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Id",
+            "description": "冻结范围的编号 (设置 reviews.rejudge_frozen_scope 开着时); 执行时带上"
           }
         },
         "type": "object",
@@ -36149,6 +36416,17 @@
           "token": {
             "type": "string",
             "title": "Token"
+          },
+          "preview_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Id"
           }
         },
         "type": "object",
@@ -36217,6 +36495,18 @@
             ],
             "title": "Token",
             "description": "预估返回的摘要; 执行时与现状核对, 不一致返回 409「预估已过期」"
+          },
+          "preview_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Id",
+            "description": "预估返回的冻结范围编号 (设置 reviews.rejudge_frozen_scope 开着时优先于 token): 只重审预估判过的行, 预估后变动的行跳过; 编号不存在或已过期返回 409"
           },
           "confirm": {
             "type": "boolean",
@@ -36979,6 +37269,13 @@
             "title": "Skipped Changed",
             "default": 0
           },
+          "skipped_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Skipped Ids"
+          },
           "skipped_groups": {
             "items": {
               "type": "string"
@@ -37029,6 +37326,20 @@
         },
         "type": "object",
         "title": "ReviewRejudgeResult"
+      },
+      "ReviewsConfig": {
+        "properties": {
+          "rejudge_frozen_scope": {
+            "type": "boolean",
+            "title": "Rejudge Frozen Scope",
+            "description": "重审「预估后执行」按预估冻结的范围做: 预估时存下判过的行, 执行只处理这些行, 批量刮削在跑时新建的待审行不再让整批作废 (409 / 过期); 预估后被改动的行只跳过这一行并列出。关闭后回到整批核对 (预估后只要有一行变化, 整批作废)",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ReviewsConfig",
+        "description": "(fork) 冲突审核的通用设置."
       },
       "RoutineType": {
         "type": "string",
@@ -38185,6 +38496,23 @@
             "minimum": 0.5,
             "title": "Poster Crop Skip Ratio",
             "default": 0.9
+          },
+          "placeholder_auto": {
+            "type": "boolean",
+            "title": "Placeholder Auto",
+            "default": true
+          },
+          "poster_min_height": {
+            "type": "integer",
+            "maximum": 2000.0,
+            "minimum": 0.0,
+            "title": "Poster Min Height",
+            "default": 400
+          },
+          "poster_prefer_hires": {
+            "type": "boolean",
+            "title": "Poster Prefer Hires",
+            "default": true
           },
           "jpeg_quality": {
             "type": "integer",
@@ -46723,6 +47051,13 @@
               }
             ],
             "title": "Max Parked"
+          },
+          "interactive_priority": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Interactive Priority",
+            "default": 10
           },
           "held_types": {
             "items": {

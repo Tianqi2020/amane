@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationIn
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
+from ..crawlers.actor.profile_order import default_profile_sites  # (fork)
 from ..crawlers.actor.sites.wikipedia import WIKI_LANGUAGES
 from ..crawlers.site_roles import (
     ACTOR_IMAGE_SITES,
@@ -911,6 +912,18 @@ class ScrapingConfig(SettingsModel):
     """海报裁剪跳过阈值. 当 poster 候选高度已达 thumb 高度的此比例以上时, 视为候选够用, 不再从 thumb 裁剪
     (裁剪有错位风险, 非必要不做). 默认 0.9."""
 
+    placeholder_auto: bool = True  # (fork) 占位图自动规则
+    """占位图扫描 (``POST /api/placeholders/scan``) 时按数据自动校准图源、小图与同片别站的封面比对后自动裁决、同一网址被多个番号共用判占位
+    (``media/placeholder_auto.py``). 关闭后扫描不再自动判; 已有的自动裁决用 ``POST /api/placeholders/auto-undo`` 撤销."""
+
+    poster_min_height: int = Field(default=400, ge=0, le=2000)  # (fork) 海报小图下限
+    """来源海报下载后高度低于它不当选, 继续找够高的候选, 都不够高且不能裁切时才用小图兜底 (任务日志 ``poster below min height``).
+    同时: 管线入口丢掉 pics 图床的 ps, 封套宽高比上限放宽到 1.65 并认 4:3 封套 (``CoverKind.JACKET_PADDED``), 不允许自动裁切的类型在
+    来源海报全是小图时从封套封面裁切 (``media/poster_pick.py``). 0 为关闭, 回到旧行为."""
+
+    poster_prefer_hires: bool = True  # (fork) 海报高清优先
+    """当选的来源海报高度不到 1000 时, 多试一张没试过的 DMM 高清图床 ps, 高度达 1.5 倍且是竖版正面、过得了宽高比取舍就换成它; 关闭回到旧行为."""
+
     jpeg_quality: int = Field(
         default=95, ge=50, le=100, json_schema_extra={"x-hidden": True, **_apply(ApplyTiming.NEW_ITEMS)}
     )
@@ -1461,6 +1474,11 @@ class WorkerConfig(SettingsModel):
     def effective_max_parked(self) -> int:
         """实际的让位上限: 留空取 ``max(2, concurrency // 2)``."""
         return max(2, self.concurrency // 2) if self.max_parked is None else self.max_parked
+
+    interactive_priority: int = Field(default=10, ge=0, le=100)  # (fork) 交互任务排在批量刮削前面
+    """(fork) 用户在界面上手动点出来的任务 (重审、手动查重 / 同步、弃置、系列刷新、单个演员刮削等, 见 ``scheduler/interactive.py``) 入队时的优先级;
+    批量刮削、自动查重排出的任务保持 0. 0 = 关闭 (同上游: 与批量刮削按创建时间排队). 暂停、``held_types``、互斥组、类型上限、``start_interval``
+    对它们照常生效. 路由每次读设置, 改动即时生效; 排队中的存量在启动时按本设置校正."""
 
     held_types: list[TaskType] = Field(default_factory=list)
     """列在这里的任务类型不被 worker 认领 (排队中的留在队列里), 已在运行的不受影响; 改动即时生效, 无需重启.
@@ -2437,6 +2455,18 @@ class VideoInfoConfig(SettingsModel):
     )
 
 
+class ReviewsConfig(SettingsModel):
+    """(fork) 冲突审核的通用设置."""
+
+    rejudge_frozen_scope: bool = Field(
+        default=True,
+        description=(
+            "重审「预估后执行」按预估冻结的范围做: 预估时存下判过的行, 执行只处理这些行, 批量刮削在跑时新建的待审行不再让整批作废 (409 / 过期); "
+            "预估后被改动的行只跳过这一行并列出。关闭后回到整批核对 (预估后只要有一行变化, 整批作废)"
+        ),
+    )
+
+
 class FileMarksConfig(SettingsModel):
     """(fork) 更新模式的自动「更新文件标记」: 扫描发现已整理影片的生效中字值变了, 就排一个任务就地校正 NFO 与 poster / thumb 角标."""
 
@@ -2507,7 +2537,7 @@ class ActorScrapingConfig(SettingsModel):
     """资料来源顺序填空, 头像来源优先."""
 
     profile_sites: list[SiteName] = Field(
-        default_factory=lambda: list(ACTOR_PROFILE_SITES),
+        default_factory=lambda: default_profile_sites(ACTOR_PROFILE_SITES),  # (fork) 顺序见 profile_order.py
         json_schema_extra=site_list_schema(ACTOR_PROFILE_SITES, ordered=True),
         description="资料来源顺序 (单源字段填空优先级); 仅演员资料来源",
     )
@@ -2515,6 +2545,17 @@ class ActorScrapingConfig(SettingsModel):
         default_factory=lambda: list(ACTOR_IMAGE_SITES),
         json_schema_extra=site_list_schema(ACTOR_IMAGE_SITES, ordered=True),
         description="头像来源顺序 (优先于资料来源附图); 仅演员头像来源",
+    )
+    javdb_mode: Literal["on_demand", "always"] = Field(  # (fork)
+        default="on_demand",
+        description=(
+            "javdb 在演员刮削里的用法: on_demand = 只在其它站都没命中、缺头像、或用户手动重刮时才请求 "
+            "(已有的 javdb 旧快照照常参与); always = 每次都请求 (旧行为)"
+        ),
+    )
+    vote_tiebreak_by_order: bool = Field(  # (fork)
+        default=True,
+        description="生日与身材多来源取值同票时按资料来源顺序取先出现的站 (关闭则同票算冲突, 保留库内原值并记待审)",
     )
     download_images: bool = True
     auto_scrape: bool = True
@@ -2831,6 +2872,7 @@ class HotSettings(SettingsModel):
     ui: UiConfig = Field(default_factory=UiConfig)  # (fork)
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
+    reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)  # (fork)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod

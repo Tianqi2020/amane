@@ -1,0 +1,174 @@
+"""javdb 按需 (``actor_scraping.javdb_mode``) 与演员资料多源表决的补充规则 (``aggregate/actor_vote.py``)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import pytest
+
+from amane.aggregate.actor_identity import resolve_site_results
+from amane.aggregate.actor_vote import guard_single_source_birthday, minority_conflicts
+from amane.config import ActorScrapingConfig, HotSettings
+from amane.crawlers.actor import ActorMetadata
+from amane.db.models import TaskType
+from amane.enums import ActorGender, SiteName
+from amane.handlers.actor_javdb_gate import (
+    REASON_NO_AVATAR,
+    REASON_NO_HIT,
+    cancel_unneeded_followups,
+    holds_javdb,
+    javdb_reason,
+    reason_from_raw,
+)
+from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.models import ActorScrapePayload
+
+from .test_actor_defer import _actor, _crawlers, _Factory, _Fake, _hot, _run
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+def _meta(**kw: object) -> ActorMetadata:
+    return ActorMetadata(name="Alice", **kw)  # type: ignore[arg-type]
+
+
+def test_reason_needs_javdb_only_without_hit_or_avatar() -> None:
+    avatar = _meta(image_urls=["https://img/a.jpg"])
+    assert javdb_reason({SiteName.MINNANO: None}, ask=False, no_defer=False) == REASON_NO_HIT
+    assert javdb_reason({SiteName.MINNANO: _meta()}, ask=False, no_defer=False) == REASON_NO_AVATAR
+    assert javdb_reason({SiteName.MINNANO: _meta(), SiteName.WIKIPEDIA: avatar}, ask=False, no_defer=False) == (
+        REASON_NO_AVATAR  # 头像只认 gfriends / minnano / avbase
+    )
+    assert javdb_reason({SiteName.GFRIENDS: avatar}, ask=False, no_defer=False) is None
+    assert javdb_reason({SiteName.GFRIENDS: avatar}, ask=True, no_defer=False) is not None  # 手动重刮
+    assert javdb_reason({SiteName.GFRIENDS: avatar}, ask=False, no_defer=True) is not None  # 补抓任务
+
+
+def test_holds_javdb_only_in_on_demand_batch_runs() -> None:
+    sites = [SiteName.MINNANO, SiteName.JAVDB]
+    assert holds_javdb("on_demand", ask=False, no_defer=False, sites=sites)
+    assert not holds_javdb("always", ask=False, no_defer=False, sites=sites)
+    assert not holds_javdb("on_demand", ask=True, no_defer=False, sites=sites)
+    assert not holds_javdb("on_demand", ask=False, no_defer=True, sites=sites)
+    assert not holds_javdb("on_demand", ask=False, no_defer=False, sites=[SiteName.MINNANO])
+
+
+def test_reason_from_raw_ignores_javdb_and_stale_snapshots() -> None:
+    assert reason_from_raw({"javdb": {"name": "A", "image_urls": ["u"]}}) == REASON_NO_HIT
+    assert reason_from_raw({"minnano": {"name": "A", "_stale": True, "image_urls": ["u"]}}) == REASON_NO_HIT
+    assert reason_from_raw({"minnano": {"name": "A", "image_urls": []}}) == REASON_NO_AVATAR
+    assert reason_from_raw({"minnano": {"name": "A", "image_urls": ["u"]}}) is None
+
+
+def _resolve(results: dict[str, ActorMetadata], order: list[str], *, tiebreak: bool):
+    return resolve_site_results(results, {}, display_name="Alice", order=order, tiebreak_by_order=tiebreak)
+
+
+def test_tie_goes_to_earlier_site_when_enabled_and_conflicts_when_not() -> None:
+    results = {
+        "minnano": _meta(birthday="2000-01-01"),
+        "javdatabase": _meta(birthday="2000-01-02"),
+    }
+    order = ["minnano", "javdatabase"]
+    on = _resolve(results, order, tiebreak=True)
+    assert on.votes["birthday"].winner == "2000-01-01"
+    assert not on.conflicts
+    off = _resolve(results, order, tiebreak=False)
+    assert [v.field for v in off.conflicts] == ["birthday"]
+
+
+def test_more_sources_win_over_order() -> None:
+    results = {
+        "minnano": _meta(height=150),
+        "javdatabase": _meta(height=160),
+        "avwiki_perfect": _meta(height=160),
+    }
+    res = _resolve(results, ["minnano", "javdatabase", "avwiki_perfect"], tiebreak=True)
+    assert res.votes["height"].winner == 160
+
+
+def test_minority_far_from_winner_is_flagged() -> None:
+    results = {
+        "minnano": _meta(height=160, birthday="2000-01-01"),
+        "javdatabase": _meta(height=161, birthday="2000-01-01"),
+        "avwiki_perfect": _meta(height=170, birthday="2003-05-05"),
+    }
+    res = _resolve(results, ["minnano", "javdatabase", "avwiki_perfect"], tiebreak=True)
+    assert {v.field for v in minority_conflicts(res)} == {"height", "birthday"}
+    near = _resolve(
+        {"minnano": _meta(height=160), "javdatabase": _meta(height=163), "x": _meta(height=160)},
+        ["minnano", "javdatabase", "x"],
+        tiebreak=True,
+    )
+    assert minority_conflicts(near) == []
+
+
+def test_single_source_birthday_far_from_stored_becomes_conflict() -> None:
+    res = _resolve({"minnano": _meta(birthday="1995-03-03")}, ["minnano"], tiebreak=True)
+    assert not guard_single_source_birthday(res, "1995-09-09")  # 差不到一年: 照常采用
+    assert guard_single_source_birthday(res, "1999-01-01")
+    assert res.votes["birthday"].conflict
+    assert not guard_single_source_birthday(
+        _resolve({"minnano": _meta(birthday="1995-03-03")}, ["minnano"], tiebreak=True), None
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_on_demand_skips_javdb_unless_needed_or_asked(repo: Repository, tmp_path: Path) -> None:
+    actor_id = await _actor(repo, "Alice")
+    javdb = _Fake(_meta(aliases=["中文别名"], gender=ActorGender.FEMALE))
+    crawlers, _ = _crawlers(javdb)
+    hot = _hot(javdb_mode="on_demand")
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot)
+
+    batch = await _run(handler, ActorScrapePayload(actor_id=actor_id), hot, tmp_path)  # gfriends 给了头像
+    assert batch.success
+    assert javdb.calls == 0
+
+    manual = await _run(handler, ActorScrapePayload(actor_id=actor_id, ask_javdb=True), hot, tmp_path)
+    assert manual.success
+    assert javdb.calls == 1
+    assert "中文别名" in await repo.get_actor_aliases(actor_id)
+
+    # javdb 已有旧快照: 批量再刮也不请求, 旧快照照常参与
+    again = await _run(handler, ActorScrapePayload(actor_id=actor_id, use_cache=set()), hot, tmp_path)
+    assert again.success
+    assert javdb.calls == 1
+    assert "中文别名" in await repo.get_actor_aliases(actor_id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_on_demand_asks_javdb_when_no_avatar(repo: Repository, tmp_path: Path) -> None:
+    actor_id = await _actor(repo, "Bob")
+    javdb = _Fake(_meta(aliases=["別名"]))
+    crawlers, _ = _crawlers(javdb)
+    crawlers["gfriends"] = _Fake(None)
+    hot = _hot(javdb_mode="on_demand")
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot)
+    result = await _run(handler, ActorScrapePayload(actor_id=actor_id), hot, tmp_path)
+    assert result.success
+    assert javdb.calls == 1  # minnano 命中但没头像, gfriends 没命中
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_startup_cleanup_cancels_followups_that_no_longer_qualify(repo: Repository) -> None:
+    hot = HotSettings(actor_scraping=ActorScrapingConfig(javdb_mode="on_demand"))
+    ok = await _actor(repo, "Carol")
+    bad = await _actor(repo, "Dave")
+    for actor_id, avatar in ((ok, False), (bad, True)):
+        actor = await repo.get_actor(actor_id)
+        assert actor is not None
+        actor.raw = {"minnano": {"name": "x", "image_urls": ["u"] if avatar else []}}
+        await repo.save_actor(actor)
+        await repo.create_task(
+            task_type=TaskType.ACTOR_SCRAPE, payload=ActorScrapePayload(actor_id=actor_id, no_defer=True)
+        )
+    done = await cancel_unneeded_followups(repo, hot)
+    assert (done.kept, done.cancelled) == (1, 1)
+    left = await repo.list_queued_deferred_actor_scrapes()
+    assert [a for _, a in left] == [ok]
+    off = await cancel_unneeded_followups(repo, HotSettings(actor_scraping=ActorScrapingConfig(javdb_mode="always")))
+    assert off.cancelled == 0

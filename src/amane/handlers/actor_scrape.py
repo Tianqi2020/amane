@@ -22,6 +22,7 @@ from ..aggregate.actor_identity import (
     prior_anchor_sites,
     resolve_site_results,
 )
+from ..aggregate.actor_vote import guard_single_source_birthday, minority_conflicts  # (fork)
 from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
 from ..aggregate.models import FetchAttempt, SiteObservation
 from ..aggregate.stale import (
@@ -55,6 +56,7 @@ from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
+from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
 from .actor_refresh import snapshot_unchanged  # (fork)
@@ -214,6 +216,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         sites, gated = filter_sites_for_gender(configured, gender)
         deferred = gated if gender is ActorGender.UNKNOWN else []
 
+        # (fork) javdb 按需: 先留着不请求, 其它站出结果后看需不需要 (``actor_javdb_gate``); 旧快照照常参与
+        javdb_held = holds_javdb(
+            cfg.javdb_mode, ask=payload.ask_javdb, no_defer=payload.no_defer, sites=[*sites, *deferred]
+        )
+        if javdb_held:
+            sites = [s for s in sites if s is not SiteName.JAVDB]
+            deferred = [s for s in deferred if s is not SiteName.JAVDB]
+
         if not sites:
             return TaskResult(success=False, error=f"没有适用于性别 {gender} 的演员刮削站点")
 
@@ -334,6 +344,23 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             rec.update_summary(eligible_sites=[*sites, *second])
             await _fetch_phase(second)
 
+        if javdb_held:  # (fork) javdb 按需
+            why = javdb_reason(results, ask=False, no_defer=False)
+            if why is not None:
+                rec.info("actor javdb requested on demand", reason=why)
+                rec.update_summary(javdb_reason=why)
+                await _fetch_phase([SiteName.JAVDB])
+                second = [*second, SiteName.JAVDB]
+            else:
+                legacy_javdb = _actor_from_raw(actor_raw.get(SiteName.JAVDB.value))
+                if legacy_javdb is not None and retry_decision(actor_raw[SiteName.JAVDB.value]) not in (
+                    "skip",
+                    "refetch",
+                ):
+                    results[SiteName.JAVDB] = legacy_javdb
+                    cache_hits.add(SiteName.JAVDB.value)
+                    second = [*second, SiteName.JAVDB]  # 旧快照照常参与合并
+
         queried = {*sites, *second} - not_configured
         if not_configured or second:
             rec.update_summary(sites_queried=[s for s in [*sites, *second] if s in queried])
@@ -377,6 +404,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             blind_sites={str(site) for site in released_blind},
             prior_anchors=prior_anchor_sites(stored, actor.name, verdicts),
         )
+        if cfg.vote_tiebreak_by_order and guard_single_source_birthday(resolution, actor.birthday):  # (fork) Q207
+            rec.warning("actor single-source birthday differs from stored, kept stored", actor_id=payload.actor_id)
         # 本次结果优先写回, 空位由库内值兜底.
         site_agg = merge_actor_checked(
             by_site,
@@ -582,6 +611,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             known_names=known_names,
             blind_sites=blind_sites,
             prior_anchors=prior_anchors,
+            tiebreak_by_order=self._config.actor_scraping.vote_tiebreak_by_order,  # (fork)
         )
         for site, status in resolution.status.items():
             if status is not SiteStatus.ACCEPTED:
@@ -612,6 +642,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             for vote in resolution.conflicts
         ]
+        drafts.extend(  # (fork) 表决有胜者但少数来源差得太多
+            ActorFieldReviewDraft(
+                field=vote.field,
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
+                kept_value=_scalar_of(getattr(actor, vote.field, None)),
+                reason="少数来源与表决结果差距过大 (生日差一年以上 / 身高差 5 厘米以上), 已按多数取值, 请核对",
+            )
+            for vote in minority_conflicts(resolution)
+        )
         drafts.extend(
             ActorFieldReviewDraft(
                 field=f"source:{site}",

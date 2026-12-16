@@ -912,6 +912,18 @@ export type ActorScrapingConfig = {
      */
     image_sites?: Array<'gfriends'>;
     /**
+     * Javdb Mode
+     *
+     * javdb 在演员刮削里的用法: on_demand = 只在其它站都没命中、缺头像、或用户手动重刮时才请求 (已有的 javdb 旧快照照常参与); always = 每次都请求 (旧行为)
+     */
+    javdb_mode?: 'on_demand' | 'always';
+    /**
+     * Vote Tiebreak By Order
+     *
+     * 生日与身材多来源取值同票时按资料来源顺序取先出现的站 (关闭则同票算冲突, 保留库内原值并记待审)
+     */
+    vote_tiebreak_by_order?: boolean;
+    /**
      * Download Images
      */
     download_images?: boolean;
@@ -5703,6 +5715,7 @@ export type HotSettings = {
     ui?: UiConfig;
     javlibrary_sync?: JavlibrarySyncConfig;
     file_marks?: FileMarksConfig;
+    reviews?: ReviewsConfig;
     /**
      * Plugins
      */
@@ -11280,6 +11293,60 @@ export type PerformerFlagSyncResult = {
 };
 
 /**
+ * PlaceholderAutoUndoRequest
+ */
+export type PlaceholderAutoUndoRequest = {
+    /**
+     * Rule
+     */
+    rule: 'calibrated' | 'same_as_other_site' | 'shared_url';
+};
+
+/**
+ * PlaceholderAutoUndoResponse
+ */
+export type PlaceholderAutoUndoResponse = {
+    /**
+     * Reverted Verdicts
+     *
+     * 从裁决表移回待审清单的条数
+     */
+    reverted_verdicts: number;
+    /**
+     * Unmarked Rows
+     *
+     * 去掉占位标记的资源行数
+     */
+    unmarked_rows: number;
+};
+
+/**
+ * PlaceholderAutoVerdict
+ */
+export type PlaceholderAutoVerdict = {
+    /**
+     * Rule
+     */
+    rule: string;
+    /**
+     * Sha256
+     */
+    sha256: string;
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Verdict
+     */
+    verdict: 'placeholder' | 'normal';
+    /**
+     * Basis
+     */
+    basis: string;
+};
+
+/**
  * PlaceholderMinBytes
  *
  * 各类图片「疑似占位图」的大小下限 (字节), 0 为这一类不按大小判. 默认值依据开发库的大小分布 (封面 p1 130 KB、
@@ -11414,6 +11481,18 @@ export type PlaceholderScanResponse = {
      * 清单超过 500 条时只返回前 500 条
      */
     truncated: boolean;
+    /**
+     * Calibrated
+     *
+     * 按数据自动校准过的图源 (主机|类别); 关了 scraping.placeholder_auto 时为空
+     */
+    calibrated?: Array<string>;
+    /**
+     * Auto Verdicts
+     *
+     * 自动裁决 (小图与同片别站封面比 dHash); mark=true 时已写进清单
+     */
+    auto_verdicts?: Array<PlaceholderAutoVerdict>;
 };
 
 /**
@@ -11657,6 +11736,58 @@ export type PluginResponse = {
      * Path
      */
     path?: string | null;
+};
+
+/**
+ * PosterAuditItem
+ */
+export type PosterAuditItem = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
+    /**
+     * Height
+     *
+     * 当前物化海报的高度 (像素); 没物化或读不出为空
+     */
+    height?: number | null;
+    /**
+     * Reasons
+     *
+     * below_min (低于 scraping.poster_min_height) / hires_candidate (高度不到 1000 而候选里有没试过的 DMM 高清 ps) / placeholder_url (候选里有占位网址)
+     */
+    reasons: Array<string>;
+};
+
+/**
+ * PosterAuditResponse
+ */
+export type PosterAuditResponse = {
+    /**
+     * Scanned
+     */
+    scanned: number;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Items
+     */
+    items: Array<PosterAuditItem>;
+    /**
+     * Truncated
+     */
+    truncated: boolean;
 };
 
 /**
@@ -12536,6 +12667,12 @@ export type RejudgePreviewItem = {
      * Token
      */
     token: string;
+    /**
+     * Preview Id
+     *
+     * 冻结范围的编号 (设置 reviews.rejudge_frozen_scope 开着时); 执行时带上
+     */
+    preview_id?: number | null;
 };
 
 /**
@@ -12575,6 +12712,10 @@ export type RejudgePreviewSnapshot = {
      * Token
      */
     token: string;
+    /**
+     * Preview Id
+     */
+    preview_id?: number | null;
 };
 
 /**
@@ -12611,6 +12752,12 @@ export type RejudgeRequest = {
      * 预估返回的摘要; 执行时与现状核对, 不一致返回 409「预估已过期」
      */
     token?: string | null;
+    /**
+     * Preview Id
+     *
+     * 预估返回的冻结范围编号 (设置 reviews.rejudge_frozen_scope 开着时优先于 token): 只重审预估判过的行, 预估后变动的行跳过; 编号不存在或已过期返回 409
+     */
+    preview_id?: number | null;
     /**
      * Confirm
      *
@@ -13108,6 +13255,10 @@ export type ReviewRejudgeResult = {
      */
     skipped_changed?: number;
     /**
+     * Skipped Ids
+     */
+    skipped_ids?: Array<number>;
+    /**
      * Skipped Groups
      */
     skipped_groups?: Array<string>;
@@ -13128,6 +13279,20 @@ export type ReviewRejudgeResult = {
      */
     stale?: boolean;
     preview?: RejudgePreviewSnapshot | null;
+};
+
+/**
+ * ReviewsConfig
+ *
+ * (fork) 冲突审核的通用设置.
+ */
+export type ReviewsConfig = {
+    /**
+     * Rejudge Frozen Scope
+     *
+     * 重审「预估后执行」按预估冻结的范围做: 预估时存下判过的行, 执行只处理这些行, 批量刮削在跑时新建的待审行不再让整批作废 (409 / 过期); 预估后被改动的行只跳过这一行并列出。关闭后回到整批核对 (预估后只要有一行变化, 整批作废)
+     */
+    rejudge_frozen_scope?: boolean;
 };
 
 /**
@@ -13827,6 +13992,18 @@ export type ScrapingConfig = {
      * Poster Crop Skip Ratio
      */
     poster_crop_skip_ratio?: number;
+    /**
+     * Placeholder Auto
+     */
+    placeholder_auto?: boolean;
+    /**
+     * Poster Min Height
+     */
+    poster_min_height?: number;
+    /**
+     * Poster Prefer Hires
+     */
+    poster_prefer_hires?: boolean;
     /**
      * Jpeg Quality
      */
@@ -18774,6 +18951,10 @@ export type WorkerConfig = {
      */
     max_parked?: number | null;
     /**
+     * Interactive Priority
+     */
+    interactive_priority?: number;
+    /**
      * Held Types
      */
     held_types?: Array<TaskType>;
@@ -19639,6 +19820,47 @@ export type ScanPlaceholdersResponses = {
 };
 
 export type ScanPlaceholdersResponse = ScanPlaceholdersResponses[keyof ScanPlaceholdersResponses];
+
+export type UndoAutoRuleData = {
+    body: PlaceholderAutoUndoRequest;
+    path?: never;
+    query?: never;
+    url: '/api/placeholders/auto-undo';
+};
+
+export type UndoAutoRuleErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UndoAutoRuleError = UndoAutoRuleErrors[keyof UndoAutoRuleErrors];
+
+export type UndoAutoRuleResponses = {
+    /**
+     * Successful Response
+     */
+    200: PlaceholderAutoUndoResponse;
+};
+
+export type UndoAutoRuleResponse = UndoAutoRuleResponses[keyof UndoAutoRuleResponses];
+
+export type GetPosterAuditData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/images/poster-audit';
+};
+
+export type GetPosterAuditResponses = {
+    /**
+     * Successful Response
+     */
+    200: PosterAuditResponse;
+};
+
+export type GetPosterAuditResponse = GetPosterAuditResponses[keyof GetPosterAuditResponses];
 
 export type ListMediaData = {
     body?: never;

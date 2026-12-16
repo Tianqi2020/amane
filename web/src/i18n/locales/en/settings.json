@@ -71,7 +71,8 @@
       "r18": "r18.dev database",
       "other": "Other (ungrouped)",
       "javlibrary_sync": "JavLibrary sync",
-      "ui": "Visible features"
+      "ui": "Visible features",
+      "reviews": "Review re-judge"
     },
     "blocks": {
       "sourceOrder": "Source order & values",
@@ -1200,6 +1201,18 @@
             "plot": "Plot"
           }
         }
+      },
+      "poster_min_height": {
+        "label": "Minimum poster height (px)",
+        "description": "Poster candidates shorter than this are not chosen first (thumbnails and tiny images sink or are dropped; covers with a relaxed ratio can feed a poster crop); if none is tall enough the largest is used and the reason is recorded. 0 = off (old behaviour)"
+      },
+      "poster_prefer_hires": {
+        "label": "Prefer high-resolution posters",
+        "description": "Switch to a clearly sharper poster of the same movie (height >= 1000 and at least 1.5x the current one); off keeps the current poster"
+      },
+      "placeholder_auto": {
+        "label": "Automatic placeholder rules",
+        "description": "Calibrate image-host sizes from data, compare small images with other sites' covers, and treat a URL shared by several numbers as a placeholder; verdicts are recorded and can be undone per rule. Off leaves everything in the review list"
       }
     },
     "media_server": {
@@ -1735,6 +1748,10 @@
       "shutdown_timeout": {
         "label": "Shutdown Timeout",
         "description": "Maximum time to wait for active tasks on shutdown (seconds)"
+      },
+      "interactive_priority": {
+        "label": "Priority of hand-started tasks",
+        "description": "Tasks you start by hand in the UI (re-judge, dedup, actor scrape, ... up to 3 at a time) queue ahead of bulk scrapes; pause, held types, exclusion groups and the start interval still apply. 0 = off (old behaviour)"
       }
     },
     "watcher": {
@@ -2184,6 +2201,18 @@
       "withdraw_untrusted": {
         "label": "Withdraw data from untrusted sites",
         "description": "When a site is judged not to be this actor, undo what it wrote earlier (aliases moved out, fields rolled back or cleared); originals are kept in the corrections log and can be restored; locked items are untouched"
+      },
+      "javdb_mode": {
+        "label": "How javdb is used",
+        "description": "On demand = ask javdb only when no other site hits, no avatar was found, or you rescrape by hand (an existing javdb snapshot still takes part); Always = every actor scrape (old behaviour)",
+        "options": {
+          "on_demand": "On demand",
+          "always": "Always"
+        }
+      },
+      "vote_tiebreak_by_order": {
+        "label": "Break vote ties by source order",
+        "description": "On a tie between sources for birthday or measurements take the earlier site in the profile order; a single source whose birthday differs from the stored one by a year or more is not applied and goes to review; off treats a tie as a conflict"
       }
     },
     "plugins": {
@@ -2695,6 +2724,12 @@
             "playback": "Online playback"
           }
         }
+      }
+    },
+    "reviews": {
+      "rejudge_frozen_scope": {
+        "label": "Freeze the re-judge preview scope",
+        "description": "A re-judge runs on the rows the preview judged; rows added later do not void the batch and changed rows are skipped alone (listed in the result). Off checks the whole batch and needs a new preview after any change"
       }
     }
   },

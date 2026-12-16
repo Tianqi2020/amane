@@ -252,6 +252,7 @@ def vote_fields(
     order: Sequence[str],
     fields: Sequence[str] = VOTE_FIELDS,
     preferred: Collection[str] = (),
+    tiebreak_by_order: bool = False,  # (fork)
 ) -> dict[str, FieldVote]:
     """按独立来源组计票. 只返回至少有一个来源给出值的字段.
 
@@ -288,6 +289,9 @@ def vote_fields(
         candidates = {str(reps[i]): tuple(sites_of[i]) for i in range(len(reps))}
         best = max((score[i], confirmed[i], named[i]) for i in score)
         top = [i for i in score if (score[i], confirmed[i], named[i]) == best]
+        if tiebreak_by_order and len(top) > 1:  # (fork) 同票按 profile_sites 顺序: 先出现的站所在的取值胜
+            first = min(top, key=lambda i: min(order.index(s) for s in sites_of[i]))
+            top = [first]
         if len(top) == 1:
             votes[name] = FieldVote(name, reps[top[0]], False, candidates, sites_of[top[0]][0])
         else:
@@ -345,6 +349,7 @@ def resolve_site_results(
     known_names: Mapping[str, frozenset[str]] | None = None,
     blind_sites: Collection[str] = (),
     prior_anchors: Collection[str] = (),
+    tiebreak_by_order: bool = False,  # (fork)
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -404,7 +409,7 @@ def resolve_site_results(
     counter_sites = {site for site, a in res.assessments.items() if a.counter}
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
-    votes = vote_fields(usable, evidence, order=order, preferred=prefer)
+    votes = vote_fields(usable, evidence, order=order, preferred=prefer, tiebreak_by_order=tiebreak_by_order)
 
     # 无证据、冲突、名字孤立: 视同错人. 冲突各方都孤立时谁也不判.
     suspects: set[str] = set()
@@ -454,7 +459,13 @@ def resolve_site_results(
     res.unvouched_sites = frozenset(unvouched)
     usable = {site: meta for site, meta in usable.items() if site not in unvouched}
     dropped = suspects | unvouched
-    res.votes = vote_fields(usable, evidence, order=order, preferred=prefer & usable.keys()) if dropped else votes
+    res.votes = (
+        vote_fields(
+            usable, evidence, order=order, preferred=prefer & usable.keys(), tiebreak_by_order=tiebreak_by_order
+        )
+        if dropped
+        else votes
+    )
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable

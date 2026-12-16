@@ -39,7 +39,9 @@ class _Factory:
 
 def _hot(*sites: SiteName) -> HotSettings:
     return HotSettings(
-        actor_scraping=ActorScrapingConfig(profile_sites=list(sites), image_sites=[], download_images=False)
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=list(sites), image_sites=[], download_images=False, javdb_mode="always"
+        )
     )
 
 

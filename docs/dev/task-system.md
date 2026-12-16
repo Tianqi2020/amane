@@ -292,6 +292,10 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 清扫必须只在全部 worker 处置完成后执行一次: `recover_interrupted_tasks` 是全库操作, 逐个 worker 清扫会把其它 worker 的运行中任务标为失败, 其完成事务随后因状态不再是 RUNNING 而静默丢弃. 等待主循环退出须在清扫之前, 否则认领尚未提交的行可能晚于清扫提交而永久 RUNNING; 该行也可能因取消落在事务提交等待中而无法被清扫覆盖, 由人工取消处置. `stop_workers(closing=False)` 供测试夹具使用: 不置关闭态, 其余步骤相同.
 
+### 交互任务提档 (fork)
+
+用户在界面上手动点出来的任务 (`scheduler/interactive.py` 的 `INTERACTIVE_TYPES`: 重审、查重、演员刮削等) 入队时取优先级 `worker.interactive_priority` (默认 10), 排在批量刮削前面; 同一次提交里同类型超过 3 个当批量, 不提档; 自动派生的任务 (刮削后继、自动查重排出的合并、重审排出的刮削) 仍是 0. 只改入队时的优先级: 认领顺序 (`priority DESC, created_at ASC`)、暂停与 `held_types`、互斥组、`type_concurrency` 与 `start_interval` 都不变. 启动时 (`align_queued_priorities`) 按设置校正排队中的存量, 设为 0 则把本功能留下的 10 改回 0.
+
 ## 即时提交与定时提交
 
 **即时** (`POST /tasks`): 接收 `TaskSubmission` (含全部即时 type), 经 `resolve_submission` 得到 `(TaskType, Payload)` 后建 Task. REFRESH / ORGANIZE / SCAN_INVALID 只接受 `library_id`, resolve 时由 library 派生 `path` (submission 可显式覆盖) 与 `recursive` / `patterns`; ORGANIZE 还可带 `media_file_ids`, 与显式 `path` 互斥且不含扫描字段. SCRAPE 采用 number / media_id, 二者可同时提交; **`content_type` 可空**, 为空时仅 media_id 按文件路径解析, 有 number 时按番号推断. 覆盖只作用于这一次 `POST /tasks`. ACTOR_SCRAPE 采用 `actor_id`.
