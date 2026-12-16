@@ -27,11 +27,13 @@ import type {
   MetadataField,
   NfoReviewChoice,
   NfoReviewItem,
+  NfoReviewSortField,
   NfoReviewStatus,
 } from "@/client/types.gen";
 import { CountBadge } from "@/components/common/count-badge";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { PageHeader } from "@/components/common/page-header";
+import { SortableTh } from "@/components/common/sortable-th";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import {
   FacetDedupReviews,
@@ -55,7 +57,7 @@ import {
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
-import { useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { OriginLink } from "@/components/common/origin-link";
 
 const TABS = [
@@ -80,6 +82,9 @@ const nfoReviewsSearchSchema = z.object({
   status: z.string().optional().catch(undefined),
   view: z.string().optional().catch(undefined),
   page: z.coerce.number().int().min(1).optional().catch(undefined),
+  /** (fork) 表头排序 (字段与方向); 默认顺序不写进地址. */
+  sort: z.string().optional().catch(undefined),
+  order: z.enum(["asc", "desc"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/nfo-reviews")({
@@ -89,6 +94,7 @@ export const Route = createFileRoute("/nfo-reviews")({
 });
 
 const PAGE_SIZE = 50;
+const SORT_FIELDS = ["number", "field", "verdict"] as const satisfies readonly NfoReviewSortField[];
 const STATUSES = ["pending", "llm", "manual"] as const satisfies readonly NfoReviewStatus[];
 
 type NfoValue = NfoReviewItem["nfo_value"];
@@ -412,6 +418,7 @@ function NfoConflicts({ film }: { film?: number }) {
   const queryClient = useQueryClient();
   const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
   const [page, setPage] = useUrlPage();
+  const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
   const [customTarget, setCustomTarget] = useState<NfoReviewItem | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const retry = useReviewRetry();
@@ -422,6 +429,8 @@ function NfoConflicts({ film }: { film?: number }) {
         status,
         offset: (page - 1) * PAGE_SIZE,
         limit: PAGE_SIZE,
+        sort: sortBy,
+        order,
         ...(film != null ? { metadata_id: film } : {}),
       },
     }),
@@ -531,11 +540,32 @@ function NfoConflicts({ film }: { film?: number }) {
                     />
                   </Table.Th>
                 )}
-                <Table.Th w={150}>{t("columns.number")}</Table.Th>
-                <Table.Th w={100}>{t("columns.field")}</Table.Th>
+                <SortableTh
+                  field="number"
+                  label={t("columns.number")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                  w={150}
+                />
+                <SortableTh
+                  field="field"
+                  label={t("columns.field")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                  w={100}
+                />
                 <Table.Th>{t("columns.nfo")}</Table.Th>
                 <Table.Th>{t("columns.online")}</Table.Th>
-                <Table.Th w={180}>{t("columns.verdict")}</Table.Th>
+                <SortableTh
+                  field="verdict"
+                  label={t("columns.verdict")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                  w={180}
+                />
                 <Table.Th w={320}>{t("columns.actions")}</Table.Th>
               </Table.Tr>
             </Table.Thead>

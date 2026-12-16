@@ -19,7 +19,9 @@ from ..models import (
     Metadata,
     NfoFieldReview,
     NfoReviewStatus,
+    SortOrder,
 )
+from ..review_sort import NfoReviewSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
 
@@ -263,8 +265,10 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
         metadata_id: int | None = None,
         offset: int = 0,
         limit: int = 50,
+        sort: NfoReviewSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[NfoReviewRow], int]:
-        """按条目、字段排序; 返回本页与总数."""
+        """默认按条目、字段排序, ``sort`` 给定时按所选字段; 返回本页与总数."""
         async with self._session() as session:
             base = select(NfoFieldReview, Metadata.number, Metadata.title).join(
                 Metadata, col(Metadata.id) == col(NfoFieldReview.metadata_id)
@@ -276,7 +280,19 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
             if metadata_id is not None:
                 base = base.where(col(NfoFieldReview.metadata_id) == metadata_id)
                 count_stmt = count_stmt.where(col(NfoFieldReview.metadata_id) == metadata_id)
-            stmt = base.order_by(col(NfoFieldReview.metadata_id), col(NfoFieldReview.id)).offset(offset).limit(limit)
+            clauses = order_clauses(
+                {
+                    NfoReviewSortField.NUMBER: [col(Metadata.number)],
+                    NfoReviewSortField.FIELD: [col(NfoFieldReview.field)],
+                    NfoReviewSortField.VERDICT: [col(NfoFieldReview.status), col(NfoFieldReview.choice)],
+                    NfoReviewSortField.CONFIDENCE: [col(NfoFieldReview.confidence)],
+                    NfoReviewSortField.UPDATED_AT: [col(NfoFieldReview.updated_at)],
+                },
+                sort,
+                order,
+                [col(NfoFieldReview.metadata_id), col(NfoFieldReview.id)],
+            )
+            stmt = base.order_by(*clauses).offset(offset).limit(limit)
             rows = (await session.exec(stmt)).all()
             total = (await session.exec(count_stmt)).one()
             return [NfoReviewRow(review=r, number=number, title=title) for r, number, title in rows], total
