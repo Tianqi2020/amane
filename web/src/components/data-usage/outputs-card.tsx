@@ -294,7 +294,7 @@ function StaleDetails() {
     <Stack gap="xs" data-testid="outputs-stale">
       <Text size="xs" c="dimmed">
         {t("outputs.stale.note")}{" "}
-        <Text size="xs" component={Link} to="/libraries">
+        <Text size="xs" component={Link} to="/meta">
           {t("outputs.stale.goLibraries")}
         </Text>
       </Text>
@@ -309,13 +309,23 @@ function StaleDetails() {
         <Table.Tbody>
           {items.map((item) => (
             <Table.Tr key={item.id}>
-              <Table.Td>{item.number ?? "—"}</Table.Td>
+              <Table.Td>
+                {item.metadata_id != null ? (
+                  <Link to="/meta/$metadataId" params={{ metadataId: String(item.metadata_id) }}>
+                    {item.number ?? "—"}
+                  </Link>
+                ) : (
+                  (item.number ?? "—")
+                )}
+              </Table.Td>
               <Table.Td>
                 {item.changed_fields && item.changed_fields.length > 0
                   ? item.changed_fields
                       .map((f) => t(`outputs.stale.fields.${f}`, { defaultValue: f }))
                       .join("、")
-                  : t(`outputs.stale.status.${item.status}`, { defaultValue: item.status })}
+                  : t(`outputs.stale.status.${item.status ?? "unknown"}`, {
+                      defaultValue: item.status ?? "",
+                    })}
               </Table.Td>
               <Table.Td style={{ wordBreak: "break-all" }}>{item.path}</Table.Td>
             </Table.Tr>

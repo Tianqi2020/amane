@@ -339,11 +339,13 @@
       "status": {
         "current": "Current",
         "stale_values": "Values changed",
+        "unknown": "Unchecked",
         "stale_settings": "Settings changed",
         "sources_changed_only": "Only sources changed",
         "no_basis": "No basis",
         "metadata_gone": "Movie gone",
-        "lineage_unavailable": "Lineage unavailable"
+        "lineage_unavailable": "Lineage unavailable",
+        "unknown": ""
       },
       "fields": {
         "number": "Number",
@@ -368,7 +370,7 @@
       "show": "Needs rewrite {{value}}",
       "hide": "Hide needs rewrite",
       "note": "Listed only; nothing is queued for organizing (organizing is only ever started by you). Review, then organize from the libraries as needed.",
-      "goLibraries": "Go to libraries",
+      "goLibraries": "Go to library (organizing is started by you there)",
       "columns": {
         "number": "Number",
         "fields": "Changed fields"

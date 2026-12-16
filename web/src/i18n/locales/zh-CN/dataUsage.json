@@ -339,11 +339,13 @@
       "status": {
         "current": "最新",
         "stale_values": "值变了",
+        "unknown": "未检查",
         "stale_settings": "设置变了",
         "sources_changed_only": "只有来源变了",
         "no_basis": "没有依据",
         "metadata_gone": "影片不在库",
-        "lineage_unavailable": "第二层不可用"
+        "lineage_unavailable": "第二层不可用",
+        "unknown": ""
       },
       "fields": {
         "number": "番号",
@@ -368,7 +370,7 @@
       "show": "需要重写 {{value}}",
       "hide": "收起需要重写",
       "note": "这里只列出来, 不会自动排整理 (整理只由你本人发起); 看过后在片库里按需整理.",
-      "goLibraries": "去片库",
+      "goLibraries": "去片库 (整理由你在片库里自己发起)",
       "columns": {
         "number": "番号",
         "fields": "变了的字段"
