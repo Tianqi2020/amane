@@ -2711,6 +2711,8 @@ def _with_placeholder_notes(state: ExecutionState) -> dict[str, list[str]]:
     """``field_notes`` 加上「来源给了占位值被滤掉」注记 ``placeholder:<来源>:<原文>`` (按字段归入 actors / directors / series ...; 原文在快照的 ``placeholder_values``)."""
     notes = {k: list(v) for k, v in state.field_notes.items()}
     for key, data in state.usable.items():
+        if data is None:
+            continue
         for field_name, names in data.placeholder_values.items():
             notes.setdefault(field_name, []).extend(f"placeholder:{key}:{name}" for name in names)
     return notes
