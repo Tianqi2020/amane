@@ -2032,6 +2032,49 @@ class JavlibrarySyncResult(BaseModel):
     """删除刹车拦下的「删掉的片」部数 (本次没处理, 等用户确认); 没触发为 0."""
 
 
+# --- FORUM SEARCH (fork) ---
+
+
+class ForumSearchPayload(BaseModel):
+    """论坛按番号搜帖、下载附件、抽出链接. ``numbers`` 给了就只搜这些 (手动指定, 立刻搜); 空 = 处理全部到期的追踪项."""
+
+    numbers: list[str] = Field(default_factory=list)
+
+
+class ForumBoardQuota(BaseModel):
+    board_id: str
+    name: str
+    daily_limit: int = Field(description="站方每日上限")
+    used: int = Field(description="今日已用 (含本次任务下载的)")
+    remaining: int
+
+
+class ForumSearchResult(BaseModel):
+    type: Literal[TaskType.FORUM_SEARCH] = TaskType.FORUM_SEARCH
+    skipped: str | None = None
+    """没有运行的原因 (总开关关闭 / 登录窗口占着浏览器); 运行了为空."""
+    stopped: str | None = None
+    """中途停下的原因类别 (``forum.errors.StopReason``: 登录失效 / 人机验证没过 / 连续失败 ...); 做完为空. 停下后下次运行接着做."""
+    numbers_total: int = 0
+    """本次要处理的番号数."""
+    searched: int = 0
+    candidates: int = 0
+    """标题里含该番号的帖子数."""
+    downloaded: int = 0
+    skipped_quota: int = 0
+    """因板块次数用完而没下载的帖子数 (留到明天)."""
+    links: int = 0
+    """新抽出的链接数."""
+    errors: int = 0
+    failures: dict[str, int] = Field(default_factory=dict)
+    found_numbers: list[str] = Field(default_factory=list)
+    """本次找到链接的番号."""
+    boards: list[ForumBoardQuota] = Field(default_factory=list)
+    """任务读到 / 更新后的各板块今日次数."""
+    reset_at: datetime | None = None
+    """站方次数的下次重置时间 (北京时间 0 点)."""
+
+
 # --- REVIEW REJUDGE (fork) ---
 
 

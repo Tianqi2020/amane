@@ -1,0 +1,314 @@
+"""论坛下载 (fork): 登录窗口、状态、手动触发、追踪列表、链接清单与二维码图片.
+
+账号密码只存设置里 (``forum.login_username`` / ``login_password``, 只写不回显); 登录态留在浏览器配置目录里, 这里的响应与日志都不含用户名、密码与 cookie 值.
+"""
+
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated
+
+import structlog
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
+
+from ...db import TaskStatus
+from ...db.models import TaskType
+from ...db.repos import LinkRow, TrackingRow
+from ...enums import ForumSource
+from ...forum.auto import next_run_after
+from ...forum.codes import number_key
+from ...forum.hub import TARGET_KEY
+from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
+from ...forum.plan import ORIGIN_MANUAL, initial_schedule, select_links
+from ...handlers import ForumSearchPayload, ForumSearchResult
+from ...net.cookie_import import site_hosts
+from ...net.login_window import LoginCookie, LoginWindowStatus
+from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
+from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..models.forum import (
+    ForumLastRun,
+    ForumLinkGroup,
+    ForumLinkItem,
+    ForumLinksResponse,
+    ForumLoginInfo,
+    ForumRunResponse,
+    ForumStatus,
+    ForumTrackingAddRequest,
+    ForumTrackingAddResponse,
+    ForumTrackingCounts,
+    ForumTrackingItem,
+    ForumTrackingList,
+)
+from ..models.site_cookies import LoginWindowResponse
+
+logger = structlog.get_logger()
+
+router = APIRouter(prefix="/forum", tags=["forum"])
+
+_ACTIVE = (TaskStatus.QUEUED, TaskStatus.RUNNING)
+_IMAGE_SUFFIXES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+_RECENT_TASKS = 10
+
+
+def _window_response(status: LoginWindowStatus) -> LoginWindowResponse:
+    return LoginWindowResponse(
+        site=status.site,
+        state=status.state,
+        started_at=status.started_at,
+        finished_at=status.finished_at,
+        reason=status.reason,
+        cookie_names=list(status.cookie_names),
+    )
+
+
+def _require_hub(runtime: RuntimeDep):
+    if runtime.forum is None:
+        raise HTTPException(status_code=503, detail="论坛下载未初始化")
+    return runtime.forum
+
+
+def _tracking_item(row: TrackingRow) -> ForumTrackingItem:
+    return ForumTrackingItem(
+        number=row.number,
+        origin=row.origin,
+        release_date=row.release_date.isoformat() if row.release_date else None,
+        next_search_at=row.next_search_at,
+        last_searched_at=row.last_searched_at,
+        stop_after=row.stop_after,
+        found=row.found,
+        last_result=row.last_result,
+    )
+
+
+# -- 登录窗口 ------------------------------------------------------------------
+
+
+@router.get("/login", response_model=LoginWindowResponse)
+async def get_login_window(runtime: RuntimeDep) -> LoginWindowResponse:
+    """登录窗口的当前状态 (界面每 2 秒轮询)."""
+    return _window_response(runtime.login_windows.status(TARGET_KEY))
+
+
+@router.post("/login", response_model=LoginWindowResponse)
+async def start_login_window(config: ConfigDep, runtime: RuntimeDep) -> LoginWindowResponse:
+    """弹出浏览器窗口, 用设置里的账号密码预填登录页; 人机验证与点登录都由用户自己做. 已有窗口在跑时返回它的状态.
+
+    登录成功后只记录最近登录时间 (登录态留在论坛专属的浏览器配置目录里, 不存进设置). 只在用户点按钮时调用, 程序不会自动触发.
+    """
+    hub = _require_hub(runtime)
+    cfg = config.hot.forum
+    if not cfg.login_username or not cfg.login_password:
+        raise HTTPException(status_code=422, detail="missing_credentials")
+    if hub.lock.held and runtime.login_windows.status(TARGET_KEY).state.value != "running":
+        raise HTTPException(status_code=409, detail="browser_busy")
+
+    async def on_success(cookies: list[LoginCookie]) -> None:
+        hub.mark_logged_in()
+        logger.info("forum login window succeeded")
+
+    status = runtime.login_windows.start(
+        TARGET_KEY,
+        login_url=cfg.base_url.rstrip("/") + LOGIN_PATH,
+        form=FORUM_LOGIN_FORM,
+        probe=FORUM_LOGIN_PROBE,
+        username=cfg.login_username,
+        password=cfg.login_password,
+        hosts=site_hosts([cfg.base_url]),
+        profile_dir=hub.profile_dir,
+        proxy=cfg.proxy or None,
+        on_success=on_success,
+        launcher=hub.login_launcher(),
+        login_check=forum_logged_in,
+    )
+    return _window_response(status)
+
+
+@router.delete("/login", response_model=LoginWindowResponse)
+async def cancel_login_window(runtime: RuntimeDep) -> LoginWindowResponse:
+    """关闭登录窗口 (没有在跑的窗口时什么也不做)."""
+    return _window_response(await runtime.login_windows.cancel(TARGET_KEY))
+
+
+# -- 状态与手动触发 ------------------------------------------------------------
+
+
+async def _status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> ForumStatus:
+    hub = _require_hub(runtime)
+    cfg = config.hot.forum
+    active = await repo.find_tasks(statuses=_ACTIVE, task_types=[TaskType.FORUM_SEARCH])
+    recent = await repo.list_tasks(task_types=[TaskType.FORUM_SEARCH], limit=_RECENT_TASKS)
+    last_run: ForumLastRun | None = None
+    boards_result: ForumSearchResult | None = None
+    boards_at: datetime | None = None
+    for index, task in enumerate(recent):
+        if task.id is None:
+            continue
+        result = ForumSearchResult.model_validate(task.result) if task.result else None
+        if index == 0:
+            last_run = ForumLastRun(
+                task_id=task.id, status=task.status, finished_at=task.finished_at, error=task.error, result=result
+            )
+        if boards_result is None and result is not None and result.boards:
+            boards_result, boards_at = result, task.finished_at
+    counts = await repo.forum_tracking_counts()
+    state = hub.state.get()
+    return ForumStatus(
+        enabled=cfg.enabled,
+        base_url=cfg.base_url,
+        running=bool(active),
+        browser_busy=hub.lock.held,
+        login=ForumLoginInfo(
+            state=state.status,
+            last_login_at=state.last_login_at,
+            window=_window_response(runtime.login_windows.status(TARGET_KEY)),
+        ),
+        boards=boards_result.boards if boards_result is not None else [],
+        boards_read_at=boards_at,
+        reset_at=boards_result.reset_at if boards_result is not None else None,
+        next_auto_run=next_run_after(datetime.now(UTC)) if cfg.enabled else None,
+        tracking=ForumTrackingCounts(**counts),
+        last_run=last_run,
+    )
+
+
+@router.get("/status")
+async def forum_status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> ForumStatus:
+    return await _status(repo, config, runtime)
+
+
+@router.post("/run", status_code=202)
+async def run_forum_search(repo: RepoDep, config: ConfigDep) -> ForumRunResponse:
+    """立即处理全部到期的追踪项. 总开关关着 409; 已有论坛任务在排队或运行时 409."""
+    if not config.hot.forum.enabled:
+        raise HTTPException(status_code=409, detail="论坛下载未启用")
+    task = await repo.create_task_if_none_active(
+        TaskType.FORUM_SEARCH,
+        ForumSearchPayload(),
+        priority=interactive_priority(config.hot, TaskType.FORUM_SEARCH),
+    )
+    if task is None or task.id is None:
+        raise HTTPException(status_code=409, detail="已有论坛任务在排队或运行")
+    logger.info("forum search submitted", task_id=task.id)
+    return ForumRunResponse(task_id=task.id)
+
+
+# -- 追踪列表 ------------------------------------------------------------------
+
+
+@router.get("/tracking")
+async def list_tracking(
+    repo: RepoDep,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ForumTrackingList:
+    """追踪列表: 还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后."""
+    rows, total = await repo.forum_tracking_list(limit=limit, offset=offset)
+    return ForumTrackingList(items=[_tracking_item(row) for row in rows], total=total)
+
+
+@router.post("/tracking", status_code=202)
+async def add_tracking(req: ForumTrackingAddRequest, repo: RepoDep, config: ConfigDep) -> ForumTrackingAddResponse:
+    """手动添加要找的番号 (立即到期, 找到后自动停止追踪). ``search_now`` 且总开关开着时顺带排一个只搜这些番号的任务."""
+    numbers = list(dict.fromkeys(number_key(n) for n in req.numbers if n.strip()))
+    if not numbers:
+        raise HTTPException(status_code=422, detail="numbers 不能为空")
+    now = datetime.now(UTC)
+    releases = await repo.forum_release_dates(numbers)
+    schedule = initial_schedule(ORIGIN_MANUAL, None, now)
+    await repo.forum_tracking_save(
+        [
+            TrackingRow(
+                number,
+                ORIGIN_MANUAL,
+                releases.get(number),
+                now,
+                schedule.next_search_at,
+                stop_after=schedule.stop_after,
+            )
+            for number in numbers
+        ]
+    )
+    task_id: int | None = None
+    if req.search_now and config.hot.forum.enabled:
+        task = await repo.create_task_if_none_active(
+            TaskType.FORUM_SEARCH,
+            ForumSearchPayload(numbers=numbers),
+            priority=interactive_priority(config.hot, TaskType.FORUM_SEARCH),
+        )
+        task_id = task.id if task is not None else None
+    logger.info("forum tracking added", count=len(numbers), task_id=task_id)
+    return ForumTrackingAddResponse(added=len(numbers), task_id=task_id)
+
+
+@router.delete("/tracking/{number}")
+async def delete_tracking(number: str, repo: RepoDep) -> dict[str, int]:
+    """不再追踪这个番号 (已抽出的链接保留)."""
+    removed = await repo.forum_tracking_delete([number])
+    if not removed:
+        raise HTTPException(status_code=404, detail="没有这个追踪项")
+    return {"removed": removed}
+
+
+# -- 链接清单 ------------------------------------------------------------------
+
+
+@router.get("/links")
+async def list_links(
+    repo: RepoDep,
+    config: ConfigDep,
+    number: str | None = None,
+    source: Annotated[list[ForumSource] | None, Query()] = None,
+    first_only: bool = False,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ForumLinksResponse:
+    """链接清单, 按番号分组 (新抽出的番号在前). ``source`` 可重复, 只留这些来源; ``first_only`` 每个番号只留优先级最高且有结果的那个来源 (顺序见设置 ``forum.source_priority``)."""
+    priority = config.hot.forum.ordered_sources()
+    rows, total = await repo.forum_links_page(
+        number=number, sources=[s.value for s in source] if source else None, limit=limit, offset=offset
+    )
+    resources = await repo.forum_resources_by_ids({row.resource_id for row in rows})
+    by_number: dict[str, list[LinkRow]] = {}
+    for row in rows:
+        by_number.setdefault(row.number, []).append(row)
+    groups: list[ForumLinkGroup] = []
+    for key, items in by_number.items():
+        chosen = select_links(items, lambda link: link.source, priority, first_only=first_only)
+        groups.append(
+            ForumLinkGroup(
+                number=key,
+                links=[
+                    ForumLinkItem(
+                        id=link.id or 0,
+                        source=ForumSource(link.source),
+                        value=link.value,
+                        extract_code=link.extract_code,
+                        unzip_password=link.unzip_password,
+                        resource_id=link.resource_id,
+                        title=resources[link.resource_id].title if link.resource_id in resources else None,
+                        board_name=resources[link.resource_id].board_name if link.resource_id in resources else None,
+                        created_at=link.created_at,
+                    )
+                    for link in chosen
+                ],
+            )
+        )
+    return ForumLinksResponse(items=groups, total=total, priority=priority)
+
+
+@router.get("/links/{link_id}/image")
+async def link_image(link_id: int, repo: RepoDep, config: ConfigDep) -> FileResponse:
+    """百度二维码图片. 只读 ``forum-downloads`` 目录下的图片文件, 路径解析后不在该目录内一律 404 (防路径穿越)."""
+    link = await repo.forum_link_get(link_id)
+    if link is None or link.source != ForumSource.BAIDU_QR.value:
+        raise HTTPException(status_code=404, detail="没有这张图片")
+    data_dir = config.cold.data_dir
+    root = (data_dir / "forum-downloads").resolve()
+    try:
+        path = (data_dir / link.value).resolve()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="没有这张图片") from exc
+    media_type = _IMAGE_SUFFIXES.get(path.suffix.casefold())
+    if media_type is None or not path.is_relative_to(root) or not path.is_file():
+        raise HTTPException(status_code=404, detail="没有这张图片")
+    return FileResponse(Path(path), media_type=media_type)

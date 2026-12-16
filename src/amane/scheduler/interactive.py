@@ -28,6 +28,7 @@ INTERACTIVE_TYPES: frozenset[TaskType] = frozenset(
         TaskType.SOURCES_BACKFILL,
         TaskType.PERFORMER_FLAG_SYNC,
         TaskType.JAVLIBRARY_SYNC,
+        TaskType.FORUM_SEARCH,
         TaskType.DISCARD,
         TaskType.DISCARD_RESTORE,
         TaskType.DISCARD_MOVIE_NFO,
