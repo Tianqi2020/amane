@@ -57,13 +57,13 @@ def _stray_brackets(name: str) -> str:
     return "".join(out)
 
 
-_TAIL_PUNCT = "。!?！？…‥"
+TAIL_PUNCT = "。!?！？…‥"
 """句末标点 (``match_key`` 的 NFKC 已把全角 ！？ 折成半角, 这里两种都列以防万一); 只在名字末尾忽略, 中间的照常比较."""
 
 
 def _fold_key(name: str, table: dict[int, str]) -> str:
     key = match_key(_stray_brackets(strip_custom_marker(name)).translate(table))
-    stripped = key.rstrip(_TAIL_PUNCT)
+    stripped = key.rstrip(TAIL_PUNCT)
     return stripped or key
 
 
@@ -157,4 +157,4 @@ def near_pairs(keys: Iterable[str]) -> list[tuple[str, str, str]]:
     return [(first, second, reason) for (first, second), reason in sorted(found.items())]
 
 
-__all__ = ["TABLE_FILE", "loose_key", "near_difference", "near_pairs", "variant_key"]
+__all__ = ["TABLE_FILE", "TAIL_PUNCT", "loose_key", "near_difference", "near_pairs", "variant_key"]
