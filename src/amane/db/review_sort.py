@@ -77,6 +77,24 @@ class StaleProvenanceSortField(StrEnum):
     RECORDED_AT = "recorded_at"
 
 
+class ForumTrackingSortField(StrEnum):
+    NUMBER = "number"
+    STATUS = "status"
+    ORIGIN = "origin"
+    NEXT_SEARCH_AT = "next_search_at"
+    LAST_SEARCHED_AT = "last_searched_at"
+    STOP_AFTER = "stop_after"
+
+
+class FilmRuleSortField(StrEnum):
+    KIND = "kind"
+    NUMBER = "number"
+    SOURCE = "source"
+    TARGET = "target"
+    TASK = "task"
+    TIME = "time"
+
+
 def order_clauses[E: StrEnum](
     columns: Mapping[E, Sequence[Any]],
     sort: E | None,
