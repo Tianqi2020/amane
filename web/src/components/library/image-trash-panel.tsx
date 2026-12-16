@@ -35,6 +35,8 @@ import { confirm } from "@/lib/confirm";
 import { formatFileSize } from "@/lib/utils";
 
 interface ImageTrashPanelProps {
+  /** (fork) 嵌在「清理」弹窗的页签里: 只渲染内容, 不自带 Modal. */
+  embedded?: boolean;
   library: LibraryResponse;
   opened: boolean;
   onClose: () => void;
@@ -94,7 +96,12 @@ interface VisibleBatch {
   entries: TrashEntry[];
 }
 
-export function ImageTrashPanel({ library, opened, onClose }: ImageTrashPanelProps) {
+export function ImageTrashPanel({
+  library,
+  opened,
+  onClose,
+  embedded = false,
+}: ImageTrashPanelProps) {
   const { t } = useTranslation(["library", "common"]);
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
@@ -215,8 +222,8 @@ export function ImageTrashPanel({ library, opened, onClose }: ImageTrashPanelPro
 
   const total = query.data?.batches.reduce((sum, batch) => sum + batch.entries.length, 0) ?? 0;
 
-  return (
-    <Modal opened={opened} onClose={onClose} title={t("imageTrash.title")} size="xl" centered>
+  const content = (
+    <>
       {query.isLoading ? (
         <Center h={200}>
           <Loader size="sm" />
@@ -359,6 +366,12 @@ export function ImageTrashPanel({ library, opened, onClose }: ImageTrashPanelPro
           </ScrollArea>
         </Stack>
       )}
+    </>
+  );
+  if (embedded) return content;
+  return (
+    <Modal opened={opened} onClose={onClose} title={t("imageTrash.title")} size="xl" centered>
+      {content}
     </Modal>
   );
 }
