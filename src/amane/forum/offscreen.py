@@ -234,13 +234,13 @@ class Win32WindowOps:
         import ctypes
         from ctypes import wintypes
 
+        if sys.platform != "win32":  # 也让类型检查在非 Windows 上认得 WinDLL / WINFUNCTYPE
+            raise OSError("Win32WindowOps 只在 Windows 上可用")
         self._ctypes = ctypes
         self._wintypes = wintypes
         user32 = ctypes.WinDLL("user32", use_last_error=True)
-        user32.EnumWindows.argtypes = [
-            ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM),
-            wintypes.LPARAM,
-        ]
+        self._enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [self._enum_proc, wintypes.LPARAM]
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         user32.IsWindowVisible.argtypes = [wintypes.HWND]
         user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
@@ -284,7 +284,7 @@ class Win32WindowOps:
                     windows.append(WindowInfo(int(hwnd or 0), rect.left, rect.top))
             return True
 
-        user32.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(callback), 0)
+        user32.EnumWindows(self._enum_proc(callback), 0)
         return windows
 
     def move_offscreen(self, handle: int) -> None:
