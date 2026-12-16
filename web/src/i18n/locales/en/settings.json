@@ -2792,6 +2792,7 @@
         "description": "Earlier wins. The Forum links page's first source with results option follows this order",
         "$": {
           "options": {
+            "subtitle": "External subtitle",
             "magnet": "Magnet",
             "ed2k_115_video": "ed2k (115 video)",
             "ed2k_115_archive": "ed2k (115 archive)",
