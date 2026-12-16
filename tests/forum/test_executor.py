@@ -13,7 +13,7 @@ import pytest
 
 from amane.config import ForumConfig
 from amane.db.javlibrary_sync_models import JavlibraryWantedEntry
-from amane.db.repos import TrackingRow
+from amane.db.repos import ResourceRow, TrackingRow
 from amane.forum.errors import ForumStopped, ItemFailed, StopReason
 from amane.forum.executor import MAX_CONSECUTIVE_FAILURES, ForumExecutor
 from amane.forum.gateway import Downloaded
@@ -581,3 +581,65 @@ async def test_subtitle_files_are_stored_and_listed_as_links(repo: Repository, t
     assert (tmp_path / rows[0].value).read_bytes() == SRT
     assert not (tmp_path / "forum-downloads" / "AAA-001" / "evil.srt").exists()
     assert await repo.forum_subtitle_resource_ids(["r1", "r2"]) == {"r1"}
+
+
+async def test_backfill_reads_local_files_only_and_is_idempotent(repo: Repository, tmp_path: Path) -> None:
+    from amane.forum.backfill import MARKER_NAME, backfill_local
+
+    folder = tmp_path / "forum-downloads" / "AAA-001"
+    (folder / "r1").mkdir(parents=True)
+    (folder / "r2").mkdir(parents=True)
+    (folder / "r1" / "a.torrent").write_bytes(b"d4:infod6:lengthi1e4:name3:abcee")
+    (folder / "r2" / "b.zip").write_bytes(zip_files({"s.srt": SRT, "links.txt": MAGNET.encode()}))
+    for rid, name, error in (("r1", "a.torrent", "archive_unsupported"), ("r2", "b.zip", None)):
+        await repo.forum_resource_save(
+            ResourceRow(
+                rid,
+                "AAA-001",
+                BOARD,
+                "板块",
+                "t",
+                downloaded_at=NOW,
+                download_file=f"forum-downloads/AAA-001/{rid}/{name}",
+                last_error=error,
+            )
+        )
+    await repo.forum_resource_save(  # 下载文件指到 forum-downloads 之外: 不读
+        ResourceRow("r3", "AAA-001", BOARD, "板块", "t", downloaded_at=NOW, download_file="../outside.zip")
+    )
+    first = await backfill_local(repo, tmp_path)
+    assert first.resources == 2 and first.links == 3 and first.numbers == {"AAA-001"}
+    sources = sorted(
+        r.source for r in (await repo.forum_links_page(number="AAA-001", sources=None, limit=10, offset=0))[0]
+    )
+    assert sources == ["magnet", "magnet", "subtitle"]
+    torrent_resource = await repo.forum_resource_get("r1")
+    assert torrent_resource is not None and torrent_resource.last_error is None
+    assert (folder / "r1" / MARKER_NAME).exists() and (folder / "r2" / "s.srt").read_bytes() == SRT
+    again = await backfill_local(repo, tmp_path)
+    assert again.resources == 0 and again.links == 0
+
+
+async def test_run_backfills_before_anything_else_and_marks_found(repo: Repository, tmp_path: Path) -> None:
+    folder = tmp_path / "forum-downloads" / "AAA-001" / "r1"
+    folder.mkdir(parents=True)
+    (folder / "a.torrent").write_bytes(b"d4:infod6:lengthi1e4:name3:abcee")
+    await repo.forum_resource_save(
+        ResourceRow(
+            "r1",
+            "AAA-001",
+            BOARD,
+            "板块",
+            "t",
+            downloaded_at=NOW,
+            download_file="forum-downloads/AAA-001/r1/a.torrent",
+            last_error="archive_unsupported",
+        )
+    )
+    await add_manual(repo, "AAA-001")
+    gateway = FakeGateway()
+    executor, _ = make(repo, gateway, tmp_path, ForumConfig(enabled=True, daily_limit_per_board=0))
+    report = await executor.run()
+    assert report.links == 1 and gateway.searches == []  # 没联网
+    tracking = await repo.forum_tracking_get("AAA-001")
+    assert tracking is not None and tracking.found

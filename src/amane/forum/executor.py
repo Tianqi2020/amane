@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.repos import LinkRow, ResourceRow, TrackingRow
+from .backfill import backfill_local
 from .codes import number_key, safe_dir_name, title_matches_number
 from .errors import ForumStopped, ItemFailed, StopReason
 from .extract import ArchiveRejected, extract_attachment, extract_text
@@ -163,6 +164,7 @@ class ForumExecutor:
     async def _run(self, numbers: Sequence[str] | None) -> None:
         manual = [number_key(n) for n in numbers or () if n.strip()]
         await self._sync_tracking(manual)
+        await self._backfill()
         if self._cfg.daily_limit_per_board <= 0:
             self.report.skipped = "每板块每天自动下载次数设成了 0, 本次不搜索也不下载"
             return
@@ -177,6 +179,33 @@ class ForumExecutor:
             if self._progress is not None:
                 await self._progress(done, len(due), row.number)
             await self._process(row)
+
+    async def _backfill(self) -> None:
+        """存量补处理 (只读本地文件, 不联网): 以前没抽出来的种子 / 字幕按现行规则补上. 出任何问题只记日志."""
+        try:
+            result = await backfill_local(self._repo, self._data_dir)
+            self.report.links += result.links
+            now = self._now()
+            for number in sorted(result.numbers or ()):
+                row = await self._repo.forum_tracking_get(number)
+                if row is not None and not row.found:
+                    await self._repo.forum_tracking_save(
+                        [
+                            TrackingRow(
+                                number,
+                                row.origin,
+                                row.release_date,
+                                row.added_at,
+                                None,
+                                now,
+                                row.stop_after,
+                                True,
+                                RESULT_FOUND,
+                            )
+                        ]
+                    )
+        except Exception as exc:
+            logger.warning("forum backfill crashed", error_class=type(exc).__name__)
 
     # --- 追踪项 ---
 
