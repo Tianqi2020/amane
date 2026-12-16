@@ -5,7 +5,6 @@ import {
   Checkbox,
   Group,
   Menu,
-  Modal,
   Skeleton,
   Stack,
   Switch,
@@ -30,6 +29,7 @@ import { useTranslation } from "react-i18next";
 import { listAllFeedItemsQueryKey, listFeedsQueryKey } from "@/client/@tanstack/react-query.gen";
 import { deleteFeed, pollFeed, updateFeed } from "@/client/sdk.gen";
 import type { FeedResponse, SortOrder } from "@/client/types.gen";
+import { FormModal } from "@/components/common/form-modal";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SelectionBar } from "@/components/common/selection-bar";
@@ -291,11 +291,14 @@ export function FeedSourcesTable({
 
   return (
     <>
-      <Modal
+      <FormModal
         opened={keywordOpen}
         onClose={() => setKeywordOpen(false)}
         title={t("keywordDialog.title")}
-        centered
+        size="simple"
+        submitting={batchKind === "keywords"}
+        submitLabel={t("keywordDialog.apply")}
+        onSubmit={() => void handleIgnoreKeywords()}
       >
         <Stack gap="md">
           <Textarea
@@ -314,16 +317,8 @@ export function FeedSourcesTable({
             checked={keywordReplace}
             onChange={(event) => setKeywordReplace(event.currentTarget.checked)}
           />
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setKeywordOpen(false)}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button loading={batchKind === "keywords"} onClick={() => void handleIgnoreKeywords()}>
-              {t("keywordDialog.apply")}
-            </Button>
-          </Group>
         </Stack>
-      </Modal>
+      </FormModal>
       <ListToolbar
         totalPages={totalPages}
         page={page}
