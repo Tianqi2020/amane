@@ -107,6 +107,14 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 共演名单清洗与补抓收窄 (`crawlers/cast_names.py`, `aggregate/costar_gate.py`, `engine` 的 `costar_narrow`, 设置 `scraping.costar_gap_narrow`) | 共演缺口触发整批兜底站 | [crawlers.md](crawlers.md) |
 | 兜底站失败记录 (表 `rescue_failures` / `rescue_site_health`, `handlers/rescue_failures.py`, `db/repos/rescue_failures.py`, `lineage/site_gaps.py` 的 `source="rescue"`, 设置 `scraping.rescue_*`) | 兜底站失败只写日志 | [lineage.md](lineage.md) |
 | 图片待审「本地已有」图的只读读取 (`api/routes/unresolved_reviews.py` 的 `/reviews/images/{id}/local`) | 无 | [review-rejudge.md](review-rejudge.md) |
+| 代理端点 `/resources/proxy` 的「已下架」判定随 coalesce 共享给并发等待方, 上游答 404 / 410 回 404 并进负缓存 (`api/routes/resources.py`, `app/proxy_failure_cache.py`; Q208) | 失败一律 502, 各请求自己判定 | [api.md](api.md) |
+| r18 镜像同片商品查询在一次刮削内共用, `anchor_cid` 先查成锚点行再与整行锚点走同一路径 (`crawlers/r18dev/edition_cache.py`, `edition_lookup.py`; Q179) | 无对应设计; 上游改 `find_edition_rows` 或 DMM 版次选择时受影响 | [crawlers.md](crawlers.md) |
+| 下载失败 404 / 410 记 WARNING 而非 ERROR (`WebClient.download`; Q220) | 一律 ERROR | [crawlers.md](crawlers.md) |
+| HEAD 核对: 同主机连续 3 次 405 后 6 小时内不再发, 交回 `RemoteInfo.skipped` (`WebClient.head_info`, `ResourceStore` 记「跳过」; Q221) | 每次都发 HEAD | [crawlers.md](crawlers.md) |
+| 上游占位图记录落盘跨重启保留, 变动合并延迟写盘, 关闭时 flush (`ResourceStore._mark_placeholder_dirty` / `flush_placeholder_memory`, `upstream_placeholders.json`; Q201) | 只放内存 | [data-model.md](data-model.md) |
+| 演员身份核对: 不在场站的锚按当前库里影片重算, 清空档案同时删身份判定记录 (`aggregate/actor_identity.py::prior_anchor_sites`, `db/repos/facets.py`; Q198) | 沿用上次的判定 | [crawlers.md](crawlers.md) |
+| 用户手动发起的管理类任务入队优先级高一级 (`api/support/task_resolve.py::MANAGEMENT_TASK_TYPES`; Q224) | 一律优先级 0 | [task-system.md](task-system.md) |
+| 规则变更登记表与只读接口 (`lineage/rule_changes.py`, `api/routes/lineage.py`; Q182 ③) | 无对应设计; 上游改 `lineage.db` 判定表结构时受影响 | [lineage.md](lineage.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

@@ -2587,7 +2587,10 @@ async def _collect_rescue(
             await _run_round(batch, partial if index == 0 else copy.deepcopy(state.result))
             if _agreed(graph, state):
                 for node in early[(index + 1) * COSTAR_ASKED_AT_ONCE :]:
-                    state.fetched[node.cache_key] = None
+                    if (
+                        node.site not in on_demand
+                    ):  # (fork) 按需站不动 state.fetched, 同 ``nothing_to_fill`` 一支 (Q219)
+                        state.fetched[node.cache_key] = None
                     state.rescue_reports[node.cache_key] = RescueSiteReport(
                         node.site, node.cache_key, RescueStatus.SKIPPED, COSTAR_AGREED
                     )

@@ -68,6 +68,8 @@ logger = structlog.get_logger()
 #: 内存里最多记多少个「上游只给占位图」的网址 (见 ``ResourceStore.is_upstream_placeholder``).
 _UPSTREAM_PLACEHOLDER_MEMORY = 4096
 _PLACEHOLDER_MEMORY_FILE = "upstream_placeholders.json"
+_PLACEHOLDER_FLUSH_SECONDS = 5.0
+"""(fork) 占位记录变动后最多延迟这么久合并写盘一次."""
 
 RESOURCE_URL_PREFIX = "/api/resources"
 
@@ -276,6 +278,8 @@ class ResourceStore:
         # 重启后的第一次打开详情页又去上游取一遍 (Q201 复发).
         self._upstream_placeholders: OrderedDict[str, float] = OrderedDict()
         self._placeholder_memory_path = base_dir.parent / _PLACEHOLDER_MEMORY_FILE
+        self._placeholder_dirty = False  # (fork) 占位记录有未落盘的变动
+        self._placeholder_flush_handle: asyncio.TimerHandle | None = None
         self._write_lock = write_lock if write_lock is not None else asyncio.Lock()
         self._base_dir = base_dir
         self._guards: dict[str, _LockEntry] = {}
@@ -721,7 +725,7 @@ class ResourceStore:
                 await _replace_with_retry(tmp, dest)
                 await session.commit()
             if self._upstream_placeholders.pop(url, None) is not None:  # 拿到了正常内容, 以前记下的占位作废
-                self._save_placeholder_memory()
+                self._mark_placeholder_dirty()
             # 第一层观测 (旁路, 失败只记 error): 首次采用 ok; 已有记录的重下按内容有没有变分开记.
             await rc.note_resource_fetch(
                 url,
@@ -806,7 +810,7 @@ class ResourceStore:
         )
 
     def _load_placeholder_memory(self) -> None:
-        """读回上次运行记下的占位网址 (过期的丢掉). 文件缺失 / 损坏都当空表: 只是少一层节流, 不影响正确性."""
+        """(fork) 读回上次运行记下的占位网址 (过期的丢掉). 文件缺失 / 损坏都当空表: 只是少一层节流, 不影响正确性."""
         try:
             raw = json.loads(self._placeholder_memory_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -825,7 +829,31 @@ class ResourceStore:
         for t, u in fresh[-_UPSTREAM_PLACEHOLDER_MEMORY:]:
             self._upstream_placeholders[u] = t
 
+    def _mark_placeholder_dirty(self) -> None:
+        """(fork) 占位记录有变动: 打脏标记, 延迟 ``_PLACEHOLDER_FLUSH_SECONDS`` 合并写盘一次 (批量刮削时每张占位图都全量写会很频繁).
+        没有运行中的事件循环 (同步调用 / 测试) 时立即写."""
+        self._placeholder_dirty = True
+        if self._placeholder_flush_handle is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.flush_placeholder_memory()
+            return
+        self._placeholder_flush_handle = loop.call_later(_PLACEHOLDER_FLUSH_SECONDS, self.flush_placeholder_memory)
+
+    def flush_placeholder_memory(self) -> None:
+        """(fork) 把未落盘的占位记录写盘 (进程关闭时也调一次, 不丢去抖期内的变动)."""
+        if self._placeholder_flush_handle is not None:
+            self._placeholder_flush_handle.cancel()
+            self._placeholder_flush_handle = None
+        if not self._placeholder_dirty:
+            return
+        self._placeholder_dirty = False
+        self._save_placeholder_memory()
+
     def _save_placeholder_memory(self) -> None:
+        """(fork) 原子写 (临时文件 + 替换) 占位记录."""
         tmp = self._placeholder_memory_path.with_name(f"{_PLACEHOLDER_MEMORY_FILE}.{os.getpid()}.tmp")
         try:
             tmp.write_text(json.dumps(self._upstream_placeholders, ensure_ascii=False), encoding="utf-8")
@@ -840,7 +868,7 @@ class ResourceStore:
         self._upstream_placeholders.move_to_end(url)
         while len(self._upstream_placeholders) > _UPSTREAM_PLACEHOLDER_MEMORY:
             self._upstream_placeholders.popitem(last=False)
-        self._save_placeholder_memory()
+        self._mark_placeholder_dirty()
 
     def is_upstream_placeholder(self, url: str, *, recheck_hours: float | None = None) -> bool:
         """近 ``PLACEHOLDER_RETRY_HOURS`` 内下载这个网址时上游只给了占位图 (NOW PRINTING 等).
@@ -858,7 +886,7 @@ class ResourceStore:
         if time.time() - noted >= window * 3600:
             if window >= PLACEHOLDER_RETRY_HOURS:
                 del self._upstream_placeholders[url]
-                self._save_placeholder_memory()
+                self._mark_placeholder_dirty()
             return False
         return True
 
@@ -980,7 +1008,11 @@ class ResourceStore:
                 http_status=info.status if info is not None else None,
                 content_type=info.content_type if info is not None else None,
                 size=info.length if info is not None else None,
-                detail={"local_sha256": record.content_hash, **(detail or {})},
+                detail={
+                    "local_sha256": record.content_hash,
+                    **({"skipped": "head_unsupported"} if info is not None and info.skipped else {}),  # (fork) Q221
+                    **(detail or {}),
+                },
             )
 
         if info is not None:
