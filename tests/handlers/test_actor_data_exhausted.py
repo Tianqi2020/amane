@@ -75,7 +75,28 @@ async def test_offline_recompute_applies_the_same_rule_without_requests(repo: Re
     before = crawler.calls
     await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, offline=True))
     assert crawler.calls == before
-    assert (await repo.get_actor(actor_id)).data_exhausted_at is not None  # type: ignore[union-attr]
+    # (B14) 离线重算没联网查过, 不能新写「已查、没有资料」; 只有联网刮过的才记
+    assert (await repo.get_actor(actor_id)).data_exhausted_at is None  # type: ignore[union-attr]
+
+
+async def test_offline_recompute_keeps_existing_mark_and_clears_it_once_data_exists(repo: Repository) -> None:
+    """B14: 联网查过记下的标记, 离线重算原样保留 (不刷新时间); 快照有了资料时离线重算会清掉它."""
+    actor_id = await _actor(repo, "甲乙", "EX-9", gender=ActorGender.FEMALE)
+    crawler = _Crawler(_bare_page().model_copy(update={"film_numbers": ["EX-9"]}))
+    factory = _Factory({"minnano": crawler})
+    hot = _hot(SiteName.MINNANO)
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))  # 联网查过: 记下
+    marked = (await repo.get_actor(actor_id)).data_exhausted_at  # type: ignore[union-attr]
+    assert marked is not None
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert (await repo.get_actor(actor_id)).data_exhausted_at == marked  # type: ignore[union-attr]
+    # 快照里有了生日: 离线重算清掉标记
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {"minnano": {**dict(actor.raw["minnano"]), "birthday": "2000-01-01"}}
+    await repo.save_actor(actor)
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert (await repo.get_actor(actor_id)).data_exhausted_at is None  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize(
