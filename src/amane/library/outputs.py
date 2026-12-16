@@ -633,6 +633,17 @@ class OutputsStore:
             ).fetchone()
             return dict(row) if row is not None else None
 
+    def rows_with_sha(self, key: str, sha256: str) -> list[dict[str, Any]]:
+        """这个路径键上内容哈希相同的全部行 (含已被取代的), 新的在前; ``is_recorded_file`` 追来源用."""
+        with self._lock:
+            conn = self._connect(create=False)
+            if conn is None:
+                return []
+            rows = conn.execute(
+                f"SELECT * FROM {OUTPUTS} WHERE path_key = ? AND sha256 = ? ORDER BY id DESC", (key, sha256)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def current_under(self, key: str) -> list[dict[str, Any]]:
         """路径键在 ``key`` 之下 (不含自己) 的当前行, 含原文; 目录被挪走 / 删除时用."""
         prefix = key.rstrip(os.sep) + os.sep
@@ -861,10 +872,29 @@ def set_outputs(store: OutputsStore) -> OutputsStore:
     return previous
 
 
+_TRACE_DEPTH = 4
+
+
 def is_recorded_file(path: Path | str, sha256: str) -> bool:
-    """成果清单里这个路径的当前行是不是内容哈希相同的一个文件: 即「磁盘上现在的这份是 Amane 写的」. 清单打不开时抛 ``DatabaseUnavailable``."""
+    """成果清单里这个路径的当前行是不是内容哈希相同的一个文件, 且这份内容是 Amane 写出来的: 即「磁盘上现在的这份是 Amane 写的」.
+    只有当前行是 ``create`` / ``replace`` 才算; ``move_in`` (含从 ``.bak`` 还原回来的用户原文) 要顺着 ``from_path`` 追到同哈希的
+    ``create`` / ``replace`` 才算, 追不到就不是 (还原的用户原文不能被当成 Amane 的产物覆盖). 清单打不开时抛 ``DatabaseUnavailable``."""
     row = _current.current_row(output_key(path))
-    return row is not None and row.get("entry") == "file" and row.get("sha256") == sha256
+    if row is None or row.get("entry") != "file" or row.get("sha256") != sha256:
+        return False
+    return _written_by_amane(row, sha256, _TRACE_DEPTH)
+
+
+def _written_by_amane(row: Mapping[str, Any], sha256: str, depth: int) -> bool:
+    action = row.get("action")
+    if action in (OutputAction.CREATE.value, OutputAction.REPLACE.value):
+        return True
+    source = row.get("from_path")
+    if action != OutputAction.MOVE_IN.value or not source or depth <= 0:
+        return False
+    return any(
+        _written_by_amane(earlier, sha256, depth - 1) for earlier in _current.rows_with_sha(output_key(source), sha256)
+    )
 
 
 def tracking() -> bool:
