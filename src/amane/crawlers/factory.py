@@ -16,7 +16,7 @@ from .actor import ActorFetcher, GFriendsActorCrawler, actor_registry
 from .base import Crawler
 from .registry import registry
 from .series import SeriesCatalogSource
-from .sites import DmmCrawler, LocalNfoCrawler, R18DevCrawler
+from .sites import DmmCrawler, LocalNfoCrawler, MinnanoFilmCrawler, R18DevCrawler
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from .actor import ActorCrawler
     from .connectivity import ConnectivityProbe
     from .http import HttpClient
+    from .minnano_reuse import MinnanoReuse
     from .r18dev import R18Database
 
 logger = structlog.get_logger()
@@ -94,6 +95,7 @@ class CrawlerFactory:
         plugin_manager: PluginManager | None = None,
         plugin_configs: dict[str, PluginConfig] | None = None,
         nfo_tag_rules: Sequence[NfoTagRules] = (),
+        minnano_reuse: MinnanoReuse | None = None,  # (fork) minnano 已抓过的演员页不再重抓
     ):
         self._http = http_client
         self._site_configs: dict[str, SiteConfig] = {str(k): v for k, v in (site_configs or {}).items()}
@@ -103,6 +105,7 @@ class CrawlerFactory:
         self._plugin_manager = plugin_manager
         self._plugin_configs = plugin_configs or {}
         self._nfo_tag_rules = nfo_tag_rules
+        self._minnano_reuse = minnano_reuse
         self._instances: dict[str, Crawler | FilmSourceProvider] = {}
         self._actor_instances: dict[str, ActorCrawler] = {}
 
@@ -132,6 +135,8 @@ class CrawlerFactory:
                 instance = DmmCrawler(client=client, config=site_config, r18_db=self._r18_db)
             elif cls is LocalNfoCrawler:
                 instance = LocalNfoCrawler(client=client, config=site_config, tag_rules=self._nfo_tag_rules)
+            elif cls is MinnanoFilmCrawler:  # (fork)
+                instance = MinnanoFilmCrawler(client=client, config=site_config, reuse=self._minnano_reuse)
             else:
                 instance = cls(client=client, config=site_config)
             self._instances[name] = instance

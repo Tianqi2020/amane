@@ -276,6 +276,22 @@ async def test_worker_max_parked_defaults_to_concurrency_and_rebuilds(
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_minnano_reuse_setting_reaches_factory_at_startup_and_on_rebuild(
+    swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime],
+) -> None:
+    """(fork) scraping.minnano_film_page_reuse_days: 启动 (bootstrap) 与热重载重建 (_rebuild) 两处都把库与天数交给爬虫工厂."""
+    _client, _blocker, runtime = swap_client
+    first = runtime.factory._minnano_reuse
+    assert first is not None and first.days == 30
+    runtime.config.update({"scraping": {"minnano_film_page_reuse_days": 7}})
+    await runtime.apply_rebuild()
+    assert runtime.factory._minnano_reuse is not None and runtime.factory._minnano_reuse.days == 7
+    runtime.config.update({"scraping": {"minnano_film_page_reuse_days": 0}})
+    await runtime.apply_rebuild()
+    assert runtime.factory._minnano_reuse is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_library_locks_shared_across_workers(
     swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime],
 ) -> None:
