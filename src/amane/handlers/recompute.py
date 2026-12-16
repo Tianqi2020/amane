@@ -90,6 +90,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         rating_cfg = self._rating_config()
 
         async def save(state: str, last_id: int | None) -> None:
+            """游标与计数只反映「结果已写进结果表」的那些片 (committed), 取消 / 崩溃时不会越过没保存的结果."""
             await store_api.save_run(
                 lineage,
                 run_id=run_id,
@@ -111,18 +112,22 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         try:
             for start in range(0, len(ids), payload.batch):
                 rows = []
+                pending: Counter[str] = Counter()
+                batch_last = last_id
                 for metadata_id in ids[start : start + payload.batch]:
                     row = await self._one(metadata_id, payload, sources, rating_cfg, run_id)
                     rows.append(row)
-                    counts[row["status"]] += 1
-                    counts["done"] += 1
+                    pending[row["status"]] += 1
+                    pending["done"] += 1
                     for name in _loads(row["changed_fields"]):
-                        counts[f"field:{name}"] += 1
+                        pending[f"field:{name}"] += 1
                     for name in _loads(row["blocked_side_effects"]):
-                        counts[f"blocked:{name}"] += 1
-                    last_id = metadata_id
+                        pending[f"blocked:{name}"] += 1
+                    batch_last = metadata_id
                     await asyncio.sleep(1 / payload.max_per_second)
-                await store_api.save_results(lineage, rows)
+                await asyncio.shield(store_api.save_results(lineage, rows))
+                counts.update(pending)  # 结果落表之后才推进计数与游标
+                last_id = batch_last
                 await save("running", last_id)
                 await self.report_progress(int(counts["done"]), total, "recompute")
         except asyncio.CancelledError:
