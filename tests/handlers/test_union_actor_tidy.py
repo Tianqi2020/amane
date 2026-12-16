@@ -941,9 +941,9 @@ async def test_adopted_alias_only_name_reaches_the_list_on_rescrape_and_stays(
     captured: list[dict[str, list[str]]] = []
     real = ScrapeHandler._record_lineage
 
-    async def spy(self, meta, result, bound, payload):
+    async def spy(self, meta, result, bound, payload, *rest):
         captured.append({k: list(v) for k, v in result.field_notes.items()})
-        return await real(self, meta, result, bound, payload)
+        return await real(self, meta, result, bound, payload, *rest)
 
     monkeypatch.setattr(ScrapeHandler, "_record_lineage", spy)
     handler = _handler(repo, resource_store, _Crawler(["共同演员", "新艺名", "另一人"]), FakeAdjudicator(choice))

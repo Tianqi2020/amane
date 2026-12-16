@@ -20,17 +20,14 @@
 """
 
 import asyncio
-import json
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 from weakref import WeakKeyDictionary
 
 import structlog
-from sqlalchemy import text
 
 from ..build_info import code_version
 from ..config import DB_FILENAME, FacetNamesConfig, HotSettings
@@ -43,6 +40,7 @@ from ..crawlers.r18dev.names import (
     load_dvd_ids,
     same_dvd_film,
 )
+from ..crawlers.r18dev_version import r18_fingerprint, resolve_imported_at
 from ..db.facet_names import (
     R18_TABLES,
     ByFilmPlan,
@@ -118,10 +116,6 @@ _BACKUP_SUBDIR = "facet-names"
 REFUSE_REMOVED_RATIO = 0.2
 REFUSE_REMOVED_MIN = 50
 """要删的自动规则超过现有的 20% 且超过 50 条时拒绝执行 (r18dev 数据包被换成不完整的表时不会整批清掉规则)."""
-STATE_FILENAME = "r18_import.json"
-"""r18dev 导入器记已导入版本的文件 (``handlers/r18_import.py``); 它的修改时间就是数据包的导入时间."""
-SEEN_FILENAME = "r18_seen.json"
-"""没有导入器的状态文件 (数据包是手工导入的, 或导入时远程探测失败没写状态) 时, 第一次见到这个 r18dev 库 (按库指纹) 的时间记在这里."""
 
 
 def orders(config: FacetNamesConfig) -> dict[FacetKind, list[NameSource]]:
@@ -138,56 +132,6 @@ def facet_names_followup() -> FollowupTask:
         task_type=TaskType.FACET_NAMES_SYNC,
         payload=FacetNamesSyncPayload().model_dump(mode="json"),
     )
-
-
-def imported_at(state_dir: Path | None) -> str | None:
-    """数据包的导入时间: 导入器写已导入版本的状态文件的修改时间; 没有这个文件为 ``None``."""
-    if state_dir is None:
-        return None
-    try:
-        stamp = (state_dir / STATE_FILENAME).stat().st_mtime
-    except OSError:
-        return None
-    return datetime.fromtimestamp(stamp, UTC).isoformat(timespec="seconds")
-
-
-async def resolve_imported_at(
-    db: R18Database, state_dir: Path | None, *, persist: bool
-) -> tuple[str | None, str | None]:
-    """数据包的导入时间与它的来源 (``state_file`` / ``first_seen``).
-
-    导入器写的状态文件 (``r18_import.json``) 的修改时间优先; 没有这个文件 (手工导入的数据包不经过导入器) 时取 r18dev 库指纹第一次被见到的时间
-    (``r18_seen.json``, 指纹换了就重记; ``persist`` 为假 (预演) 时只读不写); 两个都取不到才是 ``(None, None)``. 「第一次见到」晚于或等于真正的导入时间.
-    """
-    stamp = imported_at(state_dir)
-    if stamp is not None:
-        return stamp, "state_file"
-    if state_dir is None:
-        return None, None
-    fingerprint = await _r18_fingerprint(db)
-    if fingerprint is None:
-        return None, None
-    path = state_dir / SEEN_FILENAME
-    try:
-        seen = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
-        seen = None
-    if (
-        isinstance(seen, dict)
-        and seen.get("fingerprint") == str(fingerprint)
-        and isinstance(seen.get("first_seen"), str)
-    ):
-        return seen["first_seen"], "first_seen"
-    now = datetime.now(UTC).isoformat(timespec="seconds")
-    if persist:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps({"fingerprint": str(fingerprint), "first_seen": now}), encoding="utf-8", newline="\n"
-            )
-        except OSError:
-            logger.warning("r18dev first-seen stamp could not be saved", path=str(path), exc_info=True)
-    return now, "first_seen"
 
 
 @dataclass
@@ -212,21 +156,9 @@ _DERIVED_CACHE: WeakKeyDictionary[R18Database, dict[tuple[FacetKind, str], _R18D
 """按 r18dev 数据包缓存 (库指纹 + ``imported_at``): 数据包换了才重算; 两个都取不到时不缓存."""
 
 
-async def _r18_fingerprint(db: R18Database) -> int | None:
-    """r18dev 库本身的指纹 (``pg_database.oid``): 导入是「灌临时库再改名」, 每次导入都会变; 查不到为 ``None``."""
-    try:
-        async with db.session() as session:
-            result = await session.execute(text("SELECT oid FROM pg_database WHERE datname = current_database()"))
-            rows = result.all()
-        return int(rows[0][0]) if rows and rows[0][0] is not None else None
-    except Exception as exc:  # 只是缓存键, 查不到就退回只看导入时间
-        logger.debug("r18dev fingerprint unavailable", error=str(exc))
-        return None
-
-
 async def _r18_derived(db: R18Database, kind: FacetKind, rows: list[R18Row], stamp: str | None) -> _R18Derived:
     """``stamp`` 是导入时间; 缓存键 = r18dev 库指纹 + 导入时间 (任何一个换了都重算), 两个都取不到时不缓存."""
-    fingerprint = await _r18_fingerprint(db)
+    fingerprint = await r18_fingerprint(db)
     key = (
         None
         if fingerprint is None and stamp is None

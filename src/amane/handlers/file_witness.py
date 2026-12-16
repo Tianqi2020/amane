@@ -126,7 +126,7 @@ async def build_file_witness(
     if bound is not None:
         found = await find_legacy_nfo(Path(bound.path), number)
         if found is not None:
-            nfo = parse_nfo(found[1], number, tag_rules=list(tag_rules))
+            nfo = parse_nfo(found.content, number, tag_rules=list(tag_rules))
     if nfo is None and prior is not None:
         snapshot = current_sources(prior.raw).get(NFO_SOURCE)
         if isinstance(snapshot, Mapping):

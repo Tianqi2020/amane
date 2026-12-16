@@ -138,8 +138,8 @@ def nfo_summary(media: MediaFile, trailer_pattern: str | None = None) -> NfoSumm
     try:
         # 备份 (.nfo.bak) 是整理前的旧 NFO, 反映文件本身是哪部片; amane 重写的 NFO 是网上数据, 放后面.
         for path in reversed(_nfo_candidates(Path(media.path), trailer_pattern)):
-            content = _read_limited(path)
-            parsed = parse_nfo(content, media.number or "") if content is not None else None
+            read = _read_limited(path)
+            parsed = parse_nfo(read[0], media.number or "") if read is not None else None
             if parsed is None:
                 continue
             year = _YEAR_RE.search(parsed.release or "")

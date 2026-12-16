@@ -3,13 +3,18 @@ from typing import Self
 from pydantic import BaseModel, Field, model_validator
 
 from ...config.manager import SourcesPurgeScope
+from ...handlers.models import PagesCheckItemRow
 from ...sources.purge import PurgePackage, PurgeReport, RestoreReport
 
 __all__ = [
+    "PagesCheckItemsResponse",
+    "PagesCheckRescrapeRequest",
+    "PagesCheckRescrapeResponse",
     "PurgePackage",
     "PurgeReport",
     "RestoreReport",
     "SourcesBackfillResponse",
+    "SourcesPagesCheckResponse",
     "SourcesPurgeListResponse",
     "SourcesPurgeRequest",
 ]
@@ -60,3 +65,30 @@ class SourcesPurgeListResponse(BaseModel):
 
 class SourcesBackfillResponse(BaseModel):
     task_id: int = Field(description="提交的 SOURCES_BACKFILL 任务 id")
+
+
+class SourcesPagesCheckResponse(BaseModel):
+    task_id: int = Field(description="提交的 SOURCES_PAGES_CHECK 任务 id")
+
+
+class PagesCheckItemsResponse(BaseModel):
+    task_id: int
+    total: int = Field(description="按类别 / 站点过滤后的总数 (实时核对的结果, 可能与任务当时的结果略有出入)")
+    page: int
+    page_size: int
+    items: list[PagesCheckItemRow]
+
+
+class PagesCheckRescrapeRequest(BaseModel):
+    category: str = Field(
+        description="要补抓的类别: hash_only_orphan / lost / snapshot_no_page_backfill / snapshot_no_page_observed"
+    )
+    site: str = Field(description="站点键 (``javlibrary``、``r18dev:jp`` 等); 补抓只请求这个站")
+    limit: int = Field(
+        default=50, ge=1, le=500, description="最多补抓几部 (按番号去重后, 跳过已有排队中或运行中刮削的番号)"
+    )
+
+
+class PagesCheckRescrapeResponse(BaseModel):
+    submitted: int
+    task_ids: list[int]

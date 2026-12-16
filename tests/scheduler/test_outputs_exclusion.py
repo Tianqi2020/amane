@@ -34,13 +34,29 @@ def test_check_and_renaming_tasks_never_run_together(renaming: TaskType) -> None
     assert renaming in blocked_while_running(TaskType.OUTPUTS_CHECK)
 
 
+@pytest.mark.parametrize("renaming", RENAMING)
+def test_sources_backfill_and_renaming_tasks_never_run_together(renaming: TaskType) -> None:
+    """回填 (读媒体库里的旧 NFO) 与核对互斥的那一串会改名 / 挪文件的任务逐对互斥, 不只和核对."""
+    assert TaskType.SOURCES_BACKFILL in blocked_while_running(renaming)
+    assert renaming in blocked_while_running(TaskType.SOURCES_BACKFILL)
+
+
 def test_renaming_tasks_do_not_block_each_other() -> None:
     """成对而不并成一组: 整理与删除同时在跑时, 整理仍可认领新任务, 只有核对被挡."""
     blocked = blocked_while_running(TaskType.ORGANIZE, TaskType.DELETE)
-    assert blocked == {TaskType.OUTPUTS_CHECK}
+    assert blocked == {TaskType.OUTPUTS_CHECK, TaskType.SOURCES_BACKFILL}
     assert TaskType.ORGANIZE not in blocked
 
 
 def test_unrelated_tasks_are_not_blocked_by_check() -> None:
-    assert blocked_while_running(TaskType.OUTPUTS_CHECK) == set(RENAMING)
-    assert all(TaskType.OUTPUTS_CHECK in group for group in MUTUALLY_EXCLUSIVE_TYPES[1:])
+    # 补全来源库 (SOURCES_BACKFILL) 与核对互斥是另一类原因 (它们读同一批文件), 单独测
+    assert blocked_while_running(TaskType.OUTPUTS_CHECK) == set(RENAMING) | {TaskType.SOURCES_BACKFILL}
+    assert blocked_while_running(TaskType.SOURCES_BACKFILL) == set(RENAMING) | {TaskType.OUTPUTS_CHECK}
+
+
+def test_sources_backfill_and_check_never_run_together() -> None:
+    assert TaskType.OUTPUTS_CHECK in blocked_while_running(TaskType.SOURCES_BACKFILL)
+    assert TaskType.SOURCES_BACKFILL in blocked_while_running(TaskType.OUTPUTS_CHECK)
+    assert all(
+        TaskType.OUTPUTS_CHECK in group or TaskType.SOURCES_BACKFILL in group for group in MUTUALLY_EXCLUSIVE_TYPES[1:]
+    )

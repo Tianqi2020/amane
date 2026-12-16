@@ -99,6 +99,16 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
             session.add(row)
             await session.commit()
 
+    async def translate_stage_models(self) -> set[str]:
+        """刮削来历里翻译阶段记的模型名 (``values.translate."llm.model"``) 的全部取值; 只读这一个键, ``values`` 里别的键 (含已脱敏的密钥键名) 不碰."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(func.json_extract(col(ScrapeProvenance.values), '$.translate."llm.model"')).distinct()
+                )
+            ).all()
+        return {str(r) for r in rows if isinstance(r, str) and r}
+
     async def get_provenance(self, metadata_id: int) -> ScrapeProvenance | None:
         async with self._session() as session:
             return await session.get(ScrapeProvenance, metadata_id)
