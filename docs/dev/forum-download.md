@@ -10,11 +10,19 @@
 
 ## 登录与浏览器
 
-- 站点有人机验证, 只能用真实浏览器 (camoufox) 过, 配置目录固定在数据目录下. 后台任务默认 `window_mode=offscreen`: 有窗口但放在屏幕外 (往配置目录的 `xulstore.json` 写窗口位置); Linux 无显示时用虚拟显示. 无头模式多半过不了验证.
+- 站点有人机验证, 只能用真实浏览器 (camoufox) 过, 配置目录固定在数据目录下. 后台任务默认 `window_mode=offscreen`: 有窗口但放在屏幕外: 往配置目录的 `xulstore.json` 写窗口位置 (真机实测 Windows 上无效, Firefox 会把窗口拉回屏幕内), 所以 Windows 上另有后台守护 `offscreen.py` (浏览器关闭时停止; `visible` / `headless` 与非 Windows 不启动): 每 80 ms 扫一次本进程后代里 `camoufox.exe` 且命令行含**本次配置目录**的进程, 把它们可见窗口还原并挪到 (-32000, -32000); 别的浏览器窗口 (如 JavLibrary 登录窗口) 不碰. 浏览器刚启动到第一次被挪走之间窗口可能闪一下. Linux 无显示时用虚拟显示. 无头模式多半过不了验证.
 - 登录窗口复用 `LoginWindowManager`, 只做了向后兼容的扩展: `LoginForm.form_optional` (表单找不到不判失败)、`launcher` 与 `login_check` 两个可注入参数. JavLibrary 的行为不变. 登录窗口固定可见; 账号密码由登录窗口自动预填, 人机验证和点登录由用户完成, 后台任务从不输入账号密码.
 - 浏览器配置目录用 `ProfileLock` 互斥: 登录窗口抢不到时返回 409 `browser_busy`, 后台任务抢不到时跳过本次 (`BROWSER_BUSY`; 任务结果带 `skipped` 与 `stopped=browser_busy`, 界面用黄色提示, 不显示成无事发生). 启动浏览器途中被取消也会关浏览器并放锁.
 - 只有明确证据才判登录失效: 页面带「請先登入」, 或会员接口 401 / 200 但无会员 `id`. 接口读不到 (异常、状态 0、5xx) 与页面读取失败都只是这一项失败.
 - 登录状态落盘 `<data_dir>/forum-state.json` (状态与最近登录时间, 不含账号密码与 cookie). 登录失效发告警 `forum_login_required`, 人机验证过不去发 `forum_challenge_required`, 二者都使整个任务立即停止, 不重试.
+
+## 下载与付费保护
+
+- **钱**: 只点「額度免費」的附件 (附件块里有「額度免費」或「按次數下載」, 且附件区有「本版今日剩餘」, 且没有「N 點下載」). 付费附件与判断不了的一律不点, 返回 `rejected="paid_attachment"` (终态, 不扣次数, 不重试, 不算错误, 计入任务结果的 `skipped_paid`). 点击后若出现弹窗而没有下载, 不点弹窗里的任何按钮, 按 Escape 关掉, 记 `download_failed` (日志 `dialog_appeared=True`).
+- 会员页 `/passes` 的次数数据是页面载入后才内嵌的: 等到页面含 `wallet?downloads=1` (最多 20 秒) 再读; 没读到次数时各板块上限与剩余是 `null` (界面显示「未知」).
+- 附件类型: zip (抽 `.txt` 里的链接、百度二维码图片、字幕文件 `.srt .ass .ssa .vtt .sub`)、纯文本、`.torrent` (最小 bencode 解析取 infohash, 生成磁力链接 `ForumSource.MAGNET`; 解析不了记 `torrent_unparsable`)、字幕文件本身.
+- 没有附件区的帖 (如 BT 綜合區, 磁力写在正文): 附件区等待超时或附件区为空时, 只解析第一楼 (`article#first-post .post-text`) 的正文, 抽出链接就入库 (不点任何东西、不扣次数); 回复、导航、签名里的链接不收; 没有链接才是 `no_attachment`.
+- **外挂字幕优先** (用户 12-16): 板块名含「字幕」的候选帖先下载; 字幕文件作为来源 `subtitle` 入库 (值是 `forum-downloads` 下的相对路径), 接口 `GET /forum/links/{id}/file` 下载 (`attachment`, 防穿越, 只放行字幕后缀); 建议文件名: 片库里已有这个番号的影片 (只读 `media_files`) 就用其视频文件名 + 字幕后缀, 否则规范番号 + 后缀 (非 ASCII 字符写 RFC 5987 `filename*`, 磁盘上仍是安全文件名). 链接清单里带字幕文件的帖子的链接 (字幕、同帖的视频地址与磁力) 排在最前, `first_only` 时字幕文件一律保留、其余来源优先从带字幕的帖子里取.
 
 ## 排期与配额
 
