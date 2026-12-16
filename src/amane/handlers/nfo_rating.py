@@ -78,7 +78,7 @@ async def _update_one(
         path_error = f"附属文件路径渲染失败, 按视频旁口径查找 NFO: {exc}"
 
     # 就地补丁只改 <rating>: 成果清单里这份 NFO 的依据继承原来的, 只把评分字段更新为当前值 (标 partial).
-    with output_owner(basis_patch={"score": basis_field_hashes(metadata)["score"]}):
+    with output_owner(basis_patch={"score": (None, basis_field_hashes(metadata)["score"])}):
         result = await patch_nfo_rating(
             video,
             rating=rating,

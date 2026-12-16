@@ -38,6 +38,7 @@ _NON_LLM_TASKS = (
     "r18_import",
     "facet_names_sync",
     "outputs_check",
+    "outputs_stale_check",  # (fork) 只读清单 / 第二层 / 主库, 不调模型
     "performer_flag_sync",  # (fork)
     "performer_flag_recompute",  # (fork)
     "nfo_field_sync",

@@ -6,18 +6,19 @@
 勾选「同时按模板整理」时, 补丁之后对视频模板用到相关占位符的库提交整理 (会挪动文件夹).
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
 
-from ..config import HotSettings
+from ..config import HotSettings, NfoConfig
 from ..db.models import FacetKind, Library, MediaFile, Metadata, TaskType
 from ..db.repo_types import FacetRename, MetadataFacetChange
+from ..enums import ActorGender
 from ..library.outputs import media_arg, output_owner, owned_by
-from ..media.nfo import basis_field_hashes
+from ..media.nfo import basis_field_values, hash_value
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_facet_renames
 from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
@@ -30,6 +31,32 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
+
+
+def _basis_patch(
+    metadata: Metadata, renames: Sequence[FacetRename], genders: Mapping[str, ActorGender], options: NfoConfig
+) -> dict[str, tuple[str | None, str]]:
+    """分类改名补丁的依据更新: 字段 -> (改前哈希, 改后哈希). 改前取值 = 现在的取值把改名倒回去 (新名换回旧名, 去掉随新名带出的其余名字);
+    上一行记的哈希不等于改前哈希 (补丁前就已过期, 或多个旧名合并成一个新名无法倒推) 时不更新, 该字段仍按过期算."""
+    after = basis_field_values(metadata, actor_genders=genders, options=options)
+    out: dict[str, tuple[str | None, str]] = {}
+    for name in {_BASIS_FIELD[r.kind] for r in renames if r.kind in _BASIS_FIELD}:
+        current = after[name]
+        if isinstance(current, list):
+            undone = list(current)
+            for r in renames:
+                if _BASIS_FIELD.get(r.kind) != name:
+                    continue
+                undone = [item for item in undone if item not in r.extra]
+                undone = [r.old if item == r.new else item for item in undone]
+        else:
+            undone = current
+            for r in renames:
+                if _BASIS_FIELD.get(r.kind) == name and undone == r.new:
+                    undone = r.old
+        out[name] = (hash_value(undone), hash_value(current))
+    return out
+
 
 _BASIS_FIELD: dict[FacetKind, str] = {
     FacetKind.ACTOR: "actors",
@@ -153,10 +180,9 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
             return FileMarksNfoOutcome.SKIPPED_LINK
         nfo_path = await self._nfo_path(media, metadata, library) if metadata is not None else None
         # 就地补丁只改分类改名涉及的元素: 这份 NFO 的依据继承原来的, 涉及的字段更新为当前值 (标 partial).
-        patch: dict[str, str] | None = None
+        patch: dict[str, tuple[str | None, str]] | None = None
         if metadata is not None:
-            hashes = basis_field_hashes(metadata)
-            patch = {_BASIS_FIELD[r.kind]: hashes[_BASIS_FIELD[r.kind]] for r in renames if r.kind in _BASIS_FIELD}
+            patch = _basis_patch(metadata, renames, await self._repo.get_film_actor_genders(metadata), self._hot.nfo)
         try:
             with output_owner(basis_patch=patch):
                 found: FileMarksNfoResult = await patch_nfo_facet_renames(

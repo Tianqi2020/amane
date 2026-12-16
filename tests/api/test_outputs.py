@@ -184,3 +184,22 @@ async def test_stale_check_submits_one_task_and_lists_results(
     assert summary["stale_counts"] == {"stale_values": 1}
     item = (await client.get("outputs", params={"metadata_id": 11})).json()["items"][0]
     assert item["stale_status"] == "stale_values" and item["has_basis"] is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stale_list_unchecked_returns_rows_with_empty_status(
+    client: AsyncClient, store: OutputsStore, tmp_path: Path
+) -> None:
+    """M3: status=unchecked 列出还没做过过期检查的 NFO, status / checked_at 为空, 不能 500."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    nfo = root / "u.nfo"
+    with output_owner(metadata_id=21, number="U-1"):
+        fsops.create(nfo, lambda: nfo.write_text("x"), library_root=root)
+    response = await client.get("outputs/stale", params={"status": "unchecked"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    item = body["items"][0]
+    assert item["number"] == "U-1" and item["status"] is None and item["checked_at"] is None
+    assert item["changed_fields"] == []

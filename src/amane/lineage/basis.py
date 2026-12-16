@@ -29,6 +29,7 @@ from .store import VERDICTS
 if TYPE_CHECKING:
     from ..config import NfoConfig
     from ..db.models import Metadata
+    from ..enums import ActorGender
     from .store import LineageStore
 
 logger = structlog.get_logger()
@@ -54,14 +55,16 @@ async def sources_digest(store: LineageStore, judgment_id: int | None) -> str | 
     return hashlib.sha256(text.encode()).hexdigest()[:24]
 
 
-async def basis_for(metadata: Metadata, options: NfoConfig | None) -> OutputBasis | None:
+async def basis_for(
+    metadata: Metadata, options: NfoConfig | None, actor_genders: Mapping[str, ActorGender] | None = None
+) -> OutputBasis | None:
     """这部片现在写 NFO 的依据; 第二层不可用或读失败返回 ``None`` (不挡写盘)."""
     store = lineage_runtime.get_store()
     if store is None:
         return None
     try:
         sources = await sources_digest(store, metadata.lineage_judgment_id)
-        fields = basis_field_hashes(metadata)
+        fields = basis_field_hashes(metadata, actor_genders=actor_genders, options=options)
         return OutputBasis(
             judgment_id=metadata.lineage_judgment_id,
             values_digest=fields_digest(fields),
@@ -93,14 +96,21 @@ class StaleVerdict:
     detail: str | None = None
 
 
-async def classify(row: Mapping[str, Any], metadata: Metadata | None, options: NfoConfig | None) -> StaleVerdict:
+async def classify(
+    row: Mapping[str, Any],
+    metadata: Metadata | None,
+    options: NfoConfig | None,
+    actor_genders: Mapping[str, ActorGender] | None = None,
+) -> StaleVerdict:
     """一份 NFO 的当前清单行 (带 ``basis_*`` 列) 对照主库现状: 值有没有变、设置有没有变、来源有没有变. 只读主库对象与第二层, 不读 NAS."""
+    if row.get("metadata_id") is None:
+        return StaleVerdict("no_basis", detail="这一行没有归属影片, 无从比对")
     if metadata is None:
         return StaleVerdict("metadata_gone", detail="影片已不在库里")
     if not row.get("basis_values_digest"):
         return StaleVerdict("no_basis", detail="写出时没有记依据 (早于依据功能, 或当时读不到第二层)")
     written: dict[str, str] = json.loads(row.get("basis_fields") or "{}")
-    current = basis_field_hashes(metadata)
+    current = basis_field_hashes(metadata, actor_genders=actor_genders, options=options)
     changed = sorted(name for name, digest in current.items() if name in written and written[name] != digest)
     if changed:
         return StaleVerdict("stale_values", changed, "值变了: " + "、".join(changed))
