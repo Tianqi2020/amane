@@ -36,6 +36,7 @@ from ..aggregate.actor_merge import (
 )
 from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
 from ..aggregate.identity import build_views, released_status
+from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
@@ -688,6 +689,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 multi_lang_sites=self._multi_language_sources,
                 deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
                 load_rules=self._load_rules,
+                maker_lexicon=await self._maker_lexicon(),  # (fork)
                 rescue_sites=rescue_sites,
                 rescue_fields=rescue_fields,
                 load_actor_identity=self._load_actor_identity,
@@ -743,6 +745,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         multi_lang_sites=self._multi_language_sources,
                         deferred_sites=frozenset(name for name in kept if name in self._partial_sources),
                         load_rules=self._load_rules,
+                        maker_lexicon=await self._maker_lexicon(),  # (fork)
                         on_demand_sites=on_demand,
                     )
                     collector.absorb(narrowed)
@@ -1652,6 +1655,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             None,
             multi_lang_sites=self._multi_language_sources,
             load_rules=self._load_rules,
+            maker_lexicon=await self._maker_lexicon(),  # (fork)
         )
         if collector is not None:
             collector.absorb(fallback)  # 兜底没取到数据直接返回时, 这次兜底的尝试 (local_nfo 的 miss / 出错) 也要记
@@ -2803,6 +2807,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         except Exception as error:
             current().warning("actor identity lookup failed, comparing by name only", error=str(error), exc_info=True)
             return {}
+
+    async def _maker_lexicon(self) -> MakerLexicon | None:
+        """片商 / 发行商复合写法拆分的库内佐证; 读取失败只记日志 (这时只凭同片别的来源确认)."""
+        try:
+            return await self._repo.maker_lexicon()
+        except Exception:
+            current().warning("maker lexicon unavailable, splitting by same-film evidence only")
+            return None
 
     async def _load_rules(self, names: RuleQuery) -> RulesByKind | None:
         """按本次候选名取治理规则, 供聚合在取值前折叠分类字段.

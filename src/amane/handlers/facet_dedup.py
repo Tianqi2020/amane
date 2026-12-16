@@ -18,6 +18,8 @@
 系列名开头的「(自定义)」标记 (旧库文件夹 / 旧 NFO 手加) 统一去掉: 没有同名系列的直接改名, 有的并入 (可在审核页撤销); 末尾的句末标点 (。！？) 不算差异.
 括号注记写法 (``A（B）`` 与 ``A``) 一定进审核 (大模型没分组也不丢), 只与 ``A`` 成对, 括号里的上级厂牌不拉进来; 系列另有「高相似名字对」候选 (``similar_pairs``).
 通配 (○○) 对上几个不同的完整写法且词表定不了的 (多种意思), 逐个完整写法各提一条待审并且不给建议名.
+只对上一个完整写法时: 和谐打码 (● × * 等, 没打码的字逐字相同) 直接自动合并; 占位符 (○〇◯) 或遮的是数字的, 要同 DMM 系列编号或有共同片商才自动合并;
+系列的 DMM 编号或片商有冲突的一律不自动 (``mask_auto_verdict``, 依据写进待审 / 合并记录的理由).
 演员另有一步: 逐个到 sougouwiki 核对艺名 (``facet_dedup.actor_name_check``), 改成最新艺名并处理重复的演员, 规则见 ``actor_stage_name.py``.
 """
 
@@ -31,6 +33,7 @@ from difflib import SequenceMatcher
 
 import structlog
 
+from ..aggregate.maker_composite import parse_composite
 from ..aggregate.unmask import (
     MASK_CHARS,
     Lexicon,
@@ -75,7 +78,16 @@ from .tag_translation import follow_tag_translations
 
 logger = structlog.get_logger()
 
-__all__ = ["FacetDedupHandler", "MaskMatch", "mask_candidates", "paren_note_pairs", "rule_candidates", "similar_pairs"]
+__all__ = [
+    "FacetDedupHandler",
+    "MaskMatch",
+    "MaskVerdict",
+    "mask_auto_verdict",
+    "mask_candidates",
+    "paren_note_pairs",
+    "rule_candidates",
+    "similar_pairs",
+]
 
 _BATCH = 300
 _MIN_AFFIX = 3
@@ -244,6 +256,19 @@ class MaskMatch:
     reason: str
     ambiguous: bool = False
     """打码 / 通配写法能对上几个不同的完整写法且词表定不了: 不给建议名, 一个完整写法一条."""
+    quiet: bool = False
+    """打码在开头 / 结尾或挨着空白 (「○○キャンプNTR」「デカ尻○○」多是占位写法): 只有满足自动合并条件 (同 DMM 系列编号或共同片商且无冲突) 才提, 否则不提 (不增加待审)."""
+    conditional: bool = False
+    """只对上一个完整写法, 但打码是占位符 (○〇◯, 代表可变部分) 或遮的是数字 (「●本番」对「3本番」), 不能只凭写法定: 同 DMM 系列编号或有共同片商、
+    且没有编号 / 片商冲突时才自动合并 (``mask_auto_ok``), 否则待审."""
+
+
+PLACEHOLDER_CHARS = frozenset("○〇◯")
+"""占位符: 旧文件夹或 DMM 用它代表系列名里可变的部分 (「○○キャンプNTR」「デカ尻○○」); 其余 MASK_CHARS 是和谐打码 (女子●生 = 校)."""
+
+
+def _masked_positions(key: str) -> list[int]:
+    return [i for i, ch in enumerate(key) if ch in MASK_CHARS]
 
 
 def _wildcard_equal(masked: str, full: str) -> bool:
@@ -323,12 +348,127 @@ def mask_candidates(
                             )
                         )
                 continue
+            if len(fulls) == 1 and lexicon_key is None:
+                # 词表对打码处没有结论, 但库里只有一个完整写法对得上 (没打码的字逐字相同): 和谐打码 (● × * 等) 视为同一个名字, 自动合并;
+                # 占位符 (○〇◯) 或遮的是数字的 (「●本番」可能是 3 也可能是 5) 要有同系列 / 同片商佐证 (``mask_auto_ok``).
+                full_key = fulls[0]
+                positions = _masked_positions(key)
+                placeholder = any(key[i] in PLACEHOLDER_CHARS for i in positions)
+                digits = all(full_key[i].isdigit() for i in positions)
+                full = frozenset(e.name for e in by_key[full_key])
+                if len(masked) + len(full) <= _MAX_CANDIDATE:
+                    if placeholder or digits:
+                        kind_note = "占位符 (○ 代表可变部分)" if placeholder else "遮的是数字"
+                        found.append(
+                            MaskMatch(
+                                masked,
+                                full,
+                                False,
+                                f"打码写法只对上一个完整写法, 但{kind_note}, 要同 DMM 系列编号或有共同片商才自动合并, 现在没有这样的佐证, 需要人工确认",
+                                conditional=True,
+                            )
+                        )
+                    else:
+                        found.append(
+                            MaskMatch(
+                                masked,
+                                full,
+                                True,
+                                "和谐打码只对上一个完整写法, 没打码的字逐字相同, 按词表之外的规则判为同一个名字",
+                            )
+                        )
+                continue
+        elif len(fulls) == 1 and lexicon_key is None:
+            # 打码在开头 / 结尾或挨着空白: 只对上一个完整写法时, 有同系列 / 同片商佐证才提 (``quiet``), 对上多个的不提.
+            positions = _masked_positions(key)
+            if all(key[i] in _SEPARATOR_MASKS for i in positions):
+                continue
+            full = frozenset(e.name for e in by_key[fulls[0]])
+            if len(masked) + len(full) <= _MAX_CANDIDATE:
+                found.append(
+                    MaskMatch(
+                        masked,
+                        full,
+                        False,
+                        "打码写法只对上一个完整写法, 占位符在开头 / 结尾, 要同 DMM 系列编号或有共同片商才自动合并",
+                        quiet=True,
+                        conditional=True,
+                    )
+                )
+            continue
         else:
             continue
         full = frozenset(e.name for f in fulls for e in by_key[f])
         if len(masked) + len(full) <= _MAX_CANDIDATE:
             found.append(MaskMatch(masked, full, False, reason))
     return found
+
+
+async def load_series_ids(
+    repo: Repository,
+) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, set[str]]]:
+    """系列名 → DMM 系列编号 / DMM 编号 → DMM 当前写法 / 只靠通配得到的编号. 快照里的系列名与库里的系列名 ``variant_key`` 相同时, 才把它的编号算给库里这个系列."""
+    series_ids: dict[str, set[str]] = {}
+    dmm_names: dict[str, set[str]] = {}
+    wildcard_ids: dict[str, set[str]] = {}
+    exact: set[tuple[str, str]] = set()
+    wildcard: set[tuple[str, str]] = set()
+    for series, site, site_name, site_id in await repo.list_series_site_ids():
+        if variant_key(site_name) == variant_key(series):
+            exact.add((series, site_id))
+        elif _wildcard_either(match_key(site_name), match_key(series)):
+            # 通配也算: DMM 自己把系列名打码 (「○○キャンプNTR」), 库里按文件夹写成具体名 (「町内キャンプNTR」), 编号仍是同一个;
+            # 但这只说明它们同属 DMM 的一个系列名 (○○ 可以是 CA 也可以是 人妻), 单靠它不是同一个系列的铁证, 记在 ``wildcard_ids``.
+            wildcard.add((series, site_id))
+        else:
+            continue
+        series_ids.setdefault(series, set()).add(site_id)
+        if site == "dmm":
+            dmm_names.setdefault(site_id, set()).add(site_name)
+    for series, site_id in wildcard - exact:
+        wildcard_ids.setdefault(series, set()).add(site_id)
+    return series_ids, dmm_names, wildcard_ids
+
+
+@dataclass(frozen=True)
+class MaskVerdict:
+    """一组打码写法能不能自动合并: ``auto``; ``conflict`` 是挡住自动合并的原因 (编号 / 片商冲突), ``evidence`` 是条件型靠什么放行."""
+
+    auto: bool
+    conflict: str = ""
+    evidence: str = ""
+
+
+def mask_auto_verdict(
+    match: MaskMatch, names: Sequence[str], series_ids: Mapping[str, set[str]], series_studios: Mapping[str, set[str]]
+) -> MaskVerdict:
+    """``MaskMatch`` 加上系列的 DMM 编号与片商后, 能不能自动合并 (系列查重才有编号与片商, 别的分类这两项为空).
+
+    - 有编号冲突 (两个名字各有 DMM 系列编号且没有相同的) 或片商冲突 (片商集合不相交): 不自动合并, 说明写进理由 (与 ``_id_conflict`` / ``_studio_conflict`` 同口径).
+    - ``match.auto`` (词表唯一还原 / 和谐打码只对上一个完整写法): 没有冲突就自动合并.
+    - ``match.conditional`` (占位符 ○ / 遮的是数字): 另外要同一个 DMM 系列编号, 或有共同片商才自动合并.
+    - 对上几个完整写法的 (``ambiguous``) 一律不自动."""
+    if match.ambiguous:
+        return MaskVerdict(False)
+    ids = [series_ids[n] for n in names if series_ids.get(n)]
+    studios = [series_studios[n] for n in names if series_studios.get(n)]
+    if any(not (a & b) for i, a in enumerate(ids) for b in ids[i + 1 :]):
+        return MaskVerdict(False, conflict="两个写法的 DMM 系列编号不同")
+    if any(not (a & b) for i, a in enumerate(studios) for b in studios[i + 1 :]):
+        return MaskVerdict(False, conflict="两个写法下的片商没有交集")
+    if match.auto:
+        return MaskVerdict(True)
+    if not match.conditional:
+        return MaskVerdict(False)
+    masked_ids = set().union(*(series_ids.get(n, set()) for n in match.masked))
+    full_ids = set().union(*(series_ids.get(n, set()) for n in match.full))
+    if masked_ids & full_ids:
+        return MaskVerdict(True, evidence="同一个 DMM 系列编号")
+    masked_studios = set().union(*(series_studios.get(n, set()) for n in match.masked))
+    full_studios = set().union(*(series_studios.get(n, set()) for n in match.full))
+    if masked_studios & full_studios:
+        return MaskVerdict(True, evidence="有共同片商 (" + "、".join(sorted(masked_studios & full_studios)) + ")")
+    return MaskVerdict(False)
 
 
 class _Run:
@@ -415,6 +555,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 await self._add_near_drafts(run, declined)
             if payload.kind == FacetKind.SERIES:
                 await self._flag_series_names(run, declined)
+            if payload.kind in (FacetKind.STUDIO, FacetKind.PUBLISHER):
+                await self._flag_composite_makers(run, declined)
             await self._save_pending(run)
             run.result.pending = len(run.pending)
         await self.report_progress(3, 3, "完成")
@@ -656,22 +798,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
 
     async def _load_series_ids(self, run: _Run) -> None:
         """快照里的系列名与库里的系列名 ``variant_key`` 相同时, 才把它的 DMM 系列编号算给库里这个系列."""
-        exact: set[tuple[str, str]] = set()
-        wildcard: set[tuple[str, str]] = set()
-        for series, site, site_name, site_id in await self._repo.list_series_site_ids():
-            if variant_key(site_name) == variant_key(series):
-                exact.add((series, site_id))
-            elif _wildcard_either(match_key(site_name), match_key(series)):
-                # 通配也算: DMM 自己把系列名打码 (「○○キャンプNTR」), 库里按文件夹写成具体名 (「町内キャンプNTR」), 编号仍是同一个;
-                # 但这只说明它们同属 DMM 的一个系列名 (○○ 可以是 CA 也可以是 人妻), 单靠它不是同一个系列的铁证, 记在 ``wildcard_ids``.
-                wildcard.add((series, site_id))
-            else:
-                continue
-            run.series_ids.setdefault(series, set()).add(site_id)
-            if site == "dmm":
-                run.dmm_names.setdefault(site_id, set()).add(site_name)
-        for series, site_id in wildcard - exact:
-            run.wildcard_ids.setdefault(series, set()).add(site_id)
+        run.series_ids, run.dmm_names, run.wildcard_ids = await load_series_ids(self._repo)
 
     @staticmethod
     def _studio_conflict(run: _Run, names: Sequence[str]) -> bool:
@@ -879,6 +1006,23 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             )
             run.pending.append((draft, {entity.name: entity.count}))
 
+    async def _flag_composite_makers(self, run: _Run, declined: Sequence[frozenset[str]]) -> None:
+        """库里还留着的「品牌/上级」复合写法 (取值层没能确认后段是一家片商, 见 ``aggregate/maker_composite.py``) 进待审, 一条一个名字.
+
+        这类待审不能合并 (合并要至少两个写法), 只能「不是同一个」驳回 = 确认这个名字本来就带斜杠 (如 AC/DC), 以后不再提."""
+        for entity in await self._live(run):
+            parsed = parse_composite(entity.name)
+            if parsed is None or entity.name in run.merged or frozenset([entity.name]) in declined:
+                continue
+            part = parsed.parent if run.kind == FacetKind.STUDIO else parsed.brand
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=[entity.name],
+                reason=f"复合写法「品牌/上级片商」, 但没能确认「{parsed.parent}」是一家片商, 没有自动拆开 (拆开后{'片商' if run.kind == FacetKind.STUDIO else '发行商'}应为「{part}」); 需要人工确认, 不自动改动",
+                source=FacetDedupSource.RULE,
+            )
+            run.pending.append((draft, {entity.name: entity.count}))
+
     def _canonical(self, kind: FacetKind, ranked: Sequence[FacetDedupEntity]) -> str:
         """标准名: 排最前的写法; 标签组里没有已是目标字形的写法时取它转换后的写法 (VR 固定写法除外)."""
         name = ranked[0].name
@@ -942,8 +1086,15 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 reason=match.reason,
                 source=FacetDedupSource.UNMASK,
             )
+            verdict = mask_auto_verdict(match, names, run.series_ids, run.series_studios)
+            if match.quiet and not verdict.auto:
+                continue  # 开头 / 结尾的占位写法没有佐证就不提
+            if verdict.conflict:
+                draft.reason = f"{match.reason}; {verdict.conflict}, 需要人工确认"
+            elif verdict.evidence:
+                draft.reason = f"{match.reason}; 已满足自动合并条件: {verdict.evidence}"
             if (
-                match.auto
+                verdict.auto
                 and self._config.auto_merge
                 and not run.auto_only_key
                 and not self._overlaps_declined(names, declined)
