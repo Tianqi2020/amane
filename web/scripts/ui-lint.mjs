@@ -129,6 +129,13 @@ const RULES = [
       ),
   },
   {
+    id: "nested-page-header",
+    desc: "带分页的页面: 页头 (PageHeader) 由路由页统一渲染, components/** 里的分页内容组件不得自己渲染; 分页自己的计数与操作放进 TabToolbar",
+    files: /components[\\/].*\.tsx$/,
+    skip: /components[\\/]common[\\/]page-header\.tsx$/,
+    find: (t) => openTags(t, "PageHeader").map((x) => x.index),
+  },
+  {
     id: "zh-fullwidth-comma",
     desc: "zh-CN 文案标点跟上游: 逗号用半角「, 」",
     files: /i18n[\\/]locales[\\/]zh-CN[\\/][^\\/]+\.json$/,
