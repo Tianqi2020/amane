@@ -21,6 +21,7 @@ from ...observability import current
 from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
+from ..editions import EditionBasis, EditionRef, cid_edition_kind, image_cid, is_reissue_cid
 from ..hint import actors_match, hint_conflict, hint_matches, release_years, year_gap
 from ..http import RequestError, capture_detail
 from ..models import (
@@ -196,12 +197,14 @@ def merge_digital_mono(digital: MediaMetadata, mono: MediaMetadata) -> MediaMeta
     实物), 配信的接后兜底; 其余字段以配信为主, 配信缺的用通販补 (通販页没有预告片).
     """
     release_digital = digital.release_digital or digital.release
-    release_physical = mono.release_physical or mono.release
+    # (fork) 再版商品 (``release_reissue``) 的日子是重新上架日, 不当实体日; 通販页没声明种类的 ``release`` 也不能拿来顶.
+    release_physical = mono.release_physical or (None if mono.release_reissue else mono.release)
     return digital.model_copy(
         update={
             "release": release_physical or release_digital,
             "release_physical": release_physical,
             "release_digital": release_digital,
+            "release_reissue": mono.release_reissue or digital.release_reissue,
             "thumb_urls": _dedupe([*mono.thumb_urls, *digital.thumb_urls]),
             "poster_urls": _dedupe([*mono.poster_urls, *digital.poster_urls]),
             "title": digital.title or mono.title,
@@ -830,7 +833,8 @@ class DmmCrawler(Crawler):
 
     @staticmethod
     def _selection_key(url: str, exact_ids: frozenset[str]) -> tuple[int, int, str]:
-        """候选选择键, 值大者优先: 分类优先级 > 番号完全相等 > URL 字典序.
+        """候选选择键, 值大者优先: 番号完全相等的普通版 > 分类优先级 > URL 字典序 ((fork) 原先分类在前: 带 ``so`` / ``dod`` 后缀的通販再版
+        会压过配信的普通版, 取到再版日与再版封面).
 
         ``exact_ids`` 为检索番号的零填充与去填充两种形态. 详情 URL 的内容标识原样或去掉站点前缀后
         与之相等时, 优先于 ``sora00652a`` / ``118abp313dod`` 一类带后缀变体. 末位键保证同优先级
@@ -839,7 +843,7 @@ class DmmCrawler(Crawler):
         priority = _CATEGORY_PRIORITY.get(_parse_category(url), 0)
         content_id = DmmCrawler._url_content_id(url)
         exact = 1 if content_id is not None and {content_id, _strip_cid_prefix(content_id)} & exact_ids else 0
-        return (priority, exact, url)
+        return (exact, priority, url)
 
     @staticmethod
     def _url_content_id(url: str) -> str | None:
@@ -848,6 +852,27 @@ class DmmCrawler(Crawler):
         return match.group(1).lower() if match else None
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        result = await self._scrape_page(url, options)
+        return self._label_suffix_edition(result, url)
+
+    @staticmethod
+    def _label_suffix_edition(result: MediaMetadata | None, url: str) -> MediaMetadata | None:
+        """(fork) 选中的商品编号带版次后缀 (只剩带后缀的商品时): 按后缀标上对应的版次 (已按文件片长标过的不动)."""
+        if result is None or result.edition is not None:
+            return result
+        cid = DmmCrawler._url_content_id(url)
+        kind = cid_edition_kind(cid) if cid else None
+        if cid is None or kind is None:
+            return result
+        return result.model_copy(
+            update={
+                "edition": EditionRef(
+                    kind=kind, product_id=cid, runtime=result.runtime, basis=EditionBasis.MIRROR_SIBLING
+                )
+            }
+        )
+
+    async def _scrape_page(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         category = _parse_category(url)
         match category:
             case Category.FANZA_TV:
@@ -971,6 +996,7 @@ class DmmCrawler(Crawler):
         )
         digital = self._parse_release(digital_raw)
         sale = self._parse_release(sale_raw)
+        release_reissue: str | None = None
         if _parse_category(url) is Category.MONO:
             release_physical, release_digital = sale, digital
         else:
@@ -1056,6 +1082,13 @@ class DmmCrawler(Crawler):
         thumb_urls = image_candidates(cover_url) if cover_url else []
         poster_urls = poster_candidates(cover_url)
 
+        # (fork) 通販商品的图片 cid 带 so / dod 等后缀 (7gvg268 抓到的是 DOD 重制 7gvg268so): 页上的「発売日」是重新上架日,
+        # 另存 ``release_reissue``, 不进实体发售日 (GVG-268: 原版 2016-02-18, 抓到的 2018-10-18).
+        shown_cid = image_cid(cover_url) if cover_url else None
+        if release_physical and (is_reissue_cid(number_raw) or (shown_cid is not None and is_reissue_cid(shown_cid))):
+            release_reissue, release_physical = release_physical, None
+            release = release_digital
+
         extrafanart = _extrafanart_urls(html)
 
         plot = "\n".join(extract_all_texts(html, CSSSelector(".wrapper-detailContents~div>p.mg-b20::text")))
@@ -1085,6 +1118,7 @@ class DmmCrawler(Crawler):
             release=release,
             release_physical=release_physical,
             release_digital=release_digital,
+            release_reissue=release_reissue,
             runtime=runtime,
             tags=tags,
             series=series or None,

@@ -159,7 +159,12 @@ async def test_excluded_other_film_never_leaks_and_a_deliberate_leak_is_traceabl
     assert dates and all(
         r["origin"] == "site" and (r["source_key"] or "").split(":")[0] in {DMM, "r18dev"} for r in dates
     )
-    assert not [r for r in await _rows(store) if r["origin"] == "unsourced"]
+    # 程序按版次判定追加的「特典版」标签不是哪个站给的值 (故意泄漏时被排除站的特典版标题也进了取值, 按版次判定加了标签): 不算无来源.
+    assert not [
+        r
+        for r in await _rows(store)
+        if r["origin"] == "unsourced" and not (r["field"] == "tags" and "特典版" in str(r["value"]))
+    ]
     assert leaked.suspect_sites[NUMBER] and set(leaked.suspect_sites[NUMBER]) <= {DMM, "r18dev"}
 
 

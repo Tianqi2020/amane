@@ -9,7 +9,13 @@ import pytest
 from amane.aggregate.actor_merge import ActorEntity
 from amane.aggregate.disagreement import find_field_disagreements
 from amane.aggregate.models import AggregatedMetadata
-from amane.aggregate.reconcile import FieldComparison, Verdict, assess_difference, name_lists_share_person
+from amane.aggregate.reconcile import (
+    RULE_RELEASE_ONLINE,
+    FieldComparison,
+    Verdict,
+    assess_difference,
+    name_lists_share_person,
+)
 from amane.config import HotSettings, NfoImportConfig
 from amane.crawlers.models import FilmActor, MediaMetadata
 from amane.db.models import IdentityResolution, IdentityReviewStatus, IdentityVerdict
@@ -332,7 +338,12 @@ def test_alias_explainable_release_gap_is_not_corroboration() -> None:
     """日期 RULED 但差距可解释 (网上只有配信日、相差 180 天内) 只是不算冲突, 不算正面一致:
     别名交上 + 片商一致 + 时长缺失 时佐证只有 1 项, 仍报演员无交集 (监视线程复核 PR 199)."""
     explainable = FieldComparison(
-        field=MetadataField.RELEASE, verdict=Verdict.RULED, nfo="2024-01-01", online="2024-03-01", decided="2024-01-01"
+        field=MetadataField.RELEASE,
+        verdict=Verdict.RULED,
+        nfo="2024-01-01",
+        online="2024-03-01",
+        decided="2024-03-01",
+        rule=RULE_RELEASE_ONLINE,
     )
     identity = {"蜜美杏": ActorEntity(ids=frozenset({7})), "藤井蘭々": ActorEntity(ids=frozenset({7}))}
     cmp = _cmp(["蜜美杏"], ["藤井蘭々"])

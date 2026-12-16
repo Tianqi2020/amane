@@ -1324,6 +1324,27 @@ class TasksRepoMixin(RepositoryMixinBase):
             result = await session.exec(stmt)
             return list(result.all())
 
+    async def auto_retranslate_history(self) -> dict[int, tuple[int, datetime]]:
+        """(fork) 自动重译的历史: ``{media_file_id: (已排次数, 最近一次排的时间)}``.
+
+        来自「自动」翻译重译组 (``TaskGroupKind.RETRANSLATE`` 且 ``params.auto``) 下的刮削任务, 存在库里, 重启不清零.
+        """
+        async with self._session() as session:
+            groups = (
+                await session.exec(select(TaskGroup).where(col(TaskGroup.kind) == TaskGroupKind.RETRANSLATE))
+            ).all()
+            auto_ids = [g.id for g in groups if g.id is not None and g.params.get("auto")]
+            out: dict[int, tuple[int, datetime]] = {}
+            for chunk in chunks(auto_ids):
+                rows = (await session.exec(select(Task).where(col(Task.group_id).in_(chunk)))).all()
+                for task in rows:
+                    media_id = task.payload.get("media_file_id") if isinstance(task.payload, dict) else None
+                    if not isinstance(media_id, int):
+                        continue
+                    count_so_far, last = out.get(media_id, (0, task.created_at))
+                    out[media_id] = (count_so_far + 1, max(last, task.created_at))
+            return out
+
     async def count_tasks(
         self,
         statuses: Iterable[TaskStatus] | None = None,
