@@ -13,7 +13,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_identity import FilmRefs, build_film_refs, cast_list_keys, listed_apart
-from ...aggregate.actor_merge import FEMALE_ONLY_ACTOR_SITES, GenderEvidence, film_gender_labels, name_keys
+from ...aggregate.actor_merge import FEMALE_ONLY_ACTOR_SITES, GenderEvidence, film_gender_labels, name_keys, site_group
 from ...aggregate.actor_second_evidence import PairCast
 from ...aggregate.stale import current_sources
 from ...enums import ActorField, ActorGender
@@ -699,8 +699,14 @@ class FacetsRepoMixin(RepositoryMixinBase):
             for number, raw in (
                 await session.exec(select(Metadata.number, Metadata.raw).where(col(Metadata.id).in_(films)))
             ).all():
-                lists = cast_list_keys(current_sources(raw))
-                sources = sum(listed_apart([one], names[first_id], names[second_id]) for one in lists)
+                # 独立来源组数 (r18dev 的各语言节点与 DMM 同源算一组), 不是快照份数
+                sources = len(
+                    {
+                        site_group(site)
+                        for site, snap in current_sources(raw).items()
+                        if listed_apart(cast_list_keys({site: snap}), names[first_id], names[second_id])
+                    }
+                )
                 if sources:
                     apart.append(str(number))
                 if sources >= 2:

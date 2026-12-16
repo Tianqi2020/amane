@@ -31,6 +31,7 @@ async def _actor(
     aliases: tuple[str, ...] = (),
     gender: ActorGender = ActorGender.FEMALE,
     source_urls: dict[str, str] | None = None,
+    birthday: str | None = None,
 ) -> int:
     """演员 + 各站页面快照 (``pages``: 站 -> {别名, provider_ids}; 页面主名就是展示名) + 通过的身份核对记录."""
     if films:
@@ -43,7 +44,9 @@ async def _actor(
     [actor] = await repo.get_actors_by_names([name])
     assert actor.id is not None
     raw = {site: {"name": name, **page} for site, page in (pages or {}).items()}
-    await repo.update_actor(actor.id, aliases=list(aliases), raw=raw, gender=gender, source_urls=source_urls or {})
+    await repo.update_actor(
+        actor.id, aliases=list(aliases), raw=raw, gender=gender, source_urls=source_urls or {}, birthday=birthday
+    )
     await repo.replace_actor_identity_records(
         actor.id, [ActorIdentityDraft(site, "confirmed", "accepted", 1, 5, "测试", {}, None) for site in raw]
     )
@@ -132,13 +135,19 @@ async def test_strong_ids_with_films_on_both_sides_still_need_the_online_credit_
 async def test_different_ids_in_two_site_groups_are_recorded_as_not_the_same_person_and_can_be_undone(
     repo: Repository,
 ) -> None:
-    await _actor(repo, "测试乙", 1, pages={"minnano": _page([], minnano="actress2"), "javdb": _page([], javdb="BBBB")})
+    await _actor(
+        repo,
+        "测试乙",
+        1,
+        pages={"minnano": _page([], minnano="actress2"), "javdb": _page([], javdb="BBBB")},
+        source_urls={"gfriends": GFRIENDS},
+    )
     await _actor(
         repo,
         "测试甲",
         2,
         pages={"minnano": _page([], minnano="actress1"), "javdb": _page([], javdb="AAAA")},
-        aliases=("测试乙",),
+        source_urls={"gfriends": GFRIENDS},
     )
     row = await _row(repo, "测试甲", "测试乙")
     p = await preview(repo, RejudgeKind.FACET_DEDUP)
@@ -161,8 +170,12 @@ async def test_different_ids_in_two_site_groups_are_recorded_as_not_the_same_per
 
 
 async def test_one_site_group_with_different_id_is_not_decided(repo: Repository) -> None:
-    await _actor(repo, "测试乙", 1, pages={"minnano": _page([], minnano="actress2")})
-    await _actor(repo, "测试甲", 2, pages={"minnano": _page([], minnano="actress1")}, aliases=("测试乙",))
+    await _actor(
+        repo, "测试乙", 1, pages={"minnano": _page([], minnano="actress2")}, source_urls={"gfriends": GFRIENDS}
+    )
+    await _actor(
+        repo, "测试甲", 2, pages={"minnano": _page([], minnano="actress1")}, source_urls={"gfriends": GFRIENDS}
+    )
     row = await _row(repo, "测试甲", "测试乙")
     assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP), row) is RejudgeOutcome.KEEP
 
@@ -181,3 +194,53 @@ async def test_only_the_same_avatar_file_is_not_evidence_and_is_withdrawn(repo: 
     assert frozenset({"测试甲", "测试乙"}) not in await repo.list_facet_dedup_declined(
         FacetKind.ACTOR
     )  # 撤回不等于「不是同一人」
+
+
+async def test_names_listed_together_block_the_different_people_verdict(repo: Repository) -> None:
+    """一方的库里别名列着对方的展示名 (资料站把两个名字放在一起): 即使两个站点组 id 都不同也不自动判不同人."""
+    await _actor(
+        repo,
+        "测试乙",
+        1,
+        pages={"minnano": _page([], minnano="actress2"), "javdb": _page([], javdb="BBBB")},
+        source_urls={"gfriends": GFRIENDS},
+    )
+    await _actor(
+        repo,
+        "测试甲",
+        2,
+        pages={"minnano": _page([], minnano="actress1"), "javdb": _page([], javdb="AAAA")},
+        aliases=("测试乙",),
+    )
+    row = await _row(repo, "测试甲", "测试乙")
+    assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP), row) is RejudgeOutcome.KEEP
+
+
+async def test_one_actor_in_two_merges_needs_the_other_two_to_agree_as_well(repo: Repository) -> None:
+    """甲/乙、甲/丙各自判强, 但乙丙生日不同 (合并后会变成同一人): 两条都转保留, 理由写明."""
+    pages = {
+        "minnano": _page(["测试乙", "测试丙"], minnano="actress1"),
+        "javdb": _page(["测试乙", "测试丙"], javdb="AAAA"),
+    }
+    await _actor(repo, "测试乙", 1, birthday="1990-01-01")
+    await _actor(repo, "测试丙", 1, birthday="1991-02-02")
+    await _actor(repo, "测试甲", 3, pages=pages, aliases=("测试乙", "测试丙"))
+    first = await _row(repo, "测试甲", "测试乙")
+    second = await _row(repo, "测试甲", "测试丙")
+    p = await preview(repo, RejudgeKind.FACET_DEDUP)
+    assert outcome_of(p, first) is RejudgeOutcome.KEEP and outcome_of(p, second) is RejudgeOutcome.KEEP
+    assert "同一个演员出现在多个要合并的组里" in p.samples["keep"][0].reason
+
+
+async def test_one_actor_in_two_merges_without_conflict_merges_both(repo: Repository) -> None:
+    pages = {
+        "minnano": _page(["测试乙", "测试丙"], minnano="actress1"),
+        "javdb": _page(["测试乙", "测试丙"], javdb="AAAA"),
+    }
+    await _actor(repo, "测试乙", 1)
+    await _actor(repo, "测试丙", 1)
+    await _actor(repo, "测试甲", 3, pages=pages, aliases=("测试乙", "测试丙"))
+    first = await _row(repo, "测试甲", "测试乙")
+    second = await _row(repo, "测试甲", "测试丙")
+    p = await preview(repo, RejudgeKind.FACET_DEDUP)
+    assert outcome_of(p, first) is RejudgeOutcome.AUTO and outcome_of(p, second) is RejudgeOutcome.AUTO

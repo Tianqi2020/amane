@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import ValidationError
@@ -35,7 +35,7 @@ from ...db.actor_person import locked_fields_of
 from ...db.models import Actor, FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ...db.repo_types import FacetDedupEntity, _utcnow
 from ...enums import ActorField, SiteName
-from ...handlers.actor_dup_refine import RefinedAction, demote, refine_group
+from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, StageNameUpdater
 from ...handlers.facet_dedup import mask_candidates
 from ...handlers.nfo_field_sync import nfo_sync_payload
@@ -112,6 +112,24 @@ class FacetDedupRejudger(RowRejudger):
                     detail={"source": row.source.value, **detail},
                     snapshot=self.row_snapshot(row),
                 )
+            )
+        if dup_index is not None:
+            out = await self._cross_check_merges(out, dup_index)
+        return out
+
+    async def _cross_check_merges(self, verdicts: list[RejudgeVerdict], index: _DupIndex) -> list[RejudgeVerdict]:
+        """同一个演员出现在 >=2 条要自动合并的行里 (甲/乙、甲/丙 各自判强, 合并后乙丙也成了同一人): 行与行之间两两再核硬反证, 有冲突整块转保留."""
+        merges = {
+            i: [int(m) for m in v.detail["ids"]]
+            for i, v in enumerate(verdicts)
+            if v.outcome is RejudgeOutcome.AUTO and not v.detail.get("decline") and "ids" in v.detail
+        }
+        if not merges:
+            return verdicts
+        out = list(verdicts)
+        for i, why in (await conflicting_merges(merges, index.by_id, index.updater)).items():
+            out[i] = replace(
+                out[i], outcome=RejudgeOutcome.KEEP, reason=why, detail={"source": out[i].detail["source"]}
             )
         return out
 
@@ -305,7 +323,7 @@ class FacetDedupRejudger(RowRejudger):
                 return (
                     RejudgeOutcome.AUTO,
                     f"按现行规则 (演员重复核对): {basis}, 合并成 {canonical}",
-                    {"names": names, "canonical": canonical, "evidence": merged.evidence},
+                    {"names": names, "canonical": canonical, "evidence": merged.evidence, "ids": list(merged.members)},
                 )
             case _:
                 if NO_CROSS_CREDIT_REASON in group.weak_reasons:

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 
 import structlog
@@ -36,7 +37,7 @@ from ..observability.recorder import get_task_id
 from ..sources import runtime as sources_runtime
 from ..sources.safeopen import DatabaseUnavailable
 from ..sources.store import StoreClosedError
-from .actor_dup_refine import Refined, RefinedAction, demote, refine_group
+from .actor_dup_refine import Refined, RefinedAction, conflicting_merges, demote, refine_group, weak_of
 from .actor_stage_name import StageNameUpdater
 from .models import ActorDupGroupItem, ActorDupMember, ActorDupMergePayload, ActorDupMergeResult
 from .nfo_field_sync import nfo_sync_payload
@@ -55,6 +56,15 @@ __all__ = ["ActorDupMergeHandler"]
 
 _RESULT_GROUP_LIMIT = 500
 """任务结果里最多带多少组明细 (计数照实统计)."""
+
+
+@dataclass
+class _Plan:
+    group: DupGroup
+    names: list[str]
+    refined: Refined | None
+    action: RefinedAction
+    user_declined: bool = False
 
 
 class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult]):
@@ -109,10 +119,28 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
         )
         total = len(groups)
         updater = StageNameUpdater(self._repo, self._hot)
+        plans: list[_Plan] = []
         for index, group in enumerate(groups):
             await self.report_progress(index, total, "actor_dup_merge")
             names = [by_id[m].name for m in group.members]
             if any(frozenset(names) <= known for known in declined):  # 整组都在用户驳回过的集合里
+                plans.append(_Plan(group, names, None, RefinedAction.PENDING, user_declined=True))
+                continue
+            refined = await refine_group(group, by_id, updater)
+            group = demote(refined.group, by_id, declined)
+            action = refined.action
+            if action is RefinedAction.MERGE and group.verdict is not Verdict.STRONG:
+                action = RefinedAction.PENDING  # 合并前被降级 (锁定字段 / 用户亲手定名 / 驳回过)
+            plans.append(_Plan(group, names, refined, action))
+        # 同一个演员出现在 >=2 个要合并的组里: 各组之间两两再核硬反证, 任一对冲突整个连通块都转待审
+        merging = {i: p.group.members for i, p in enumerate(plans) if p.action is RefinedAction.MERGE}
+        for i, why in (await conflicting_merges(merging, by_id, updater)).items():
+            plan = plans[i]
+            plan.group = weak_of(plan.group, [why])
+            plan.action = RefinedAction.PENDING
+        for plan in plans:
+            group, names, refined = plan.group, plan.names, plan.refined
+            if plan.user_declined or refined is None:
                 item = self._item(group, by_id, "none")
                 item.outcome = None if payload.dry_run else "declined"
                 result.declined += 0 if payload.dry_run else 1
@@ -121,11 +149,7 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
                 if len(result.groups) < _RESULT_GROUP_LIMIT:
                     result.groups.append(item)
                 continue
-            refined = await refine_group(group, by_id, updater)
-            group = demote(refined.group, by_id, declined)
-            action = refined.action
-            if action is RefinedAction.MERGE and group.verdict is not Verdict.STRONG:
-                action = RefinedAction.PENDING  # 合并前被降级 (锁定字段 / 用户亲手定名 / 驳回过)
+            action = plan.action
             if action is RefinedAction.PENDING and group.verdict is Verdict.WEAK:
                 group.weak_reasons = list(dict.fromkeys([*group.weak_reasons, *refined.reasons]))
             if credits is None:  # 预演: 降级原因是「没核」, 不是「核过没有」
