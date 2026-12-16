@@ -2366,7 +2366,10 @@ async def _collect_rescue(
         wanted = allowed[node.site] & (base_empty if is_on_demand else empty)
         if not wanted and not (is_on_demand and (identity_wanted or stale_wanted)):
             # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
-            state.fetched[node.cache_key] = None
+            # (fork) 按需站只记报告, 不动 ``state.fetched``: 旧快照留在 usable 与 raw 里由 ``_freeze_unrequested_on_demand`` 冻结
+            # (置 None 会让同轮别的按需站重组时丢掉它给过的剧照 / 图片地址 / 日期, field_sources 仍指向它而 raw 里没有 Q219).
+            if node.site not in on_demand:
+                state.fetched[node.cache_key] = None
             state.rescue_reports[node.cache_key] = RescueSiteReport(
                 node.site, node.cache_key, RescueStatus.SKIPPED, "nothing_to_fill"
             )
@@ -2584,7 +2587,10 @@ async def _collect_rescue(
             await _run_round(batch, partial if index == 0 else copy.deepcopy(state.result))
             if _agreed(graph, state):
                 for node in early[(index + 1) * COSTAR_ASKED_AT_ONCE :]:
-                    state.fetched[node.cache_key] = None
+                    if (
+                        node.site not in on_demand
+                    ):  # (fork) 按需站不动 state.fetched, 同 ``nothing_to_fill`` 一支 (Q219)
+                        state.fetched[node.cache_key] = None
                     state.rescue_reports[node.cache_key] = RescueSiteReport(
                         node.site, node.cache_key, RescueStatus.SKIPPED, COSTAR_AGREED
                     )

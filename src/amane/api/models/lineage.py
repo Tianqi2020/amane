@@ -181,3 +181,22 @@ class SiteGapsRescrapeRequest(BaseModel):
     """只补这些番号 (在清单里的才排); 空 = 清单里全部."""
     limit: int | None = Field(default=None, ge=1)
     """最多排这么多部 (按库 id 升序); 空 = 不限. 配合限速分批补抓."""
+
+
+class RuleChangeItem(BaseModel):
+    id: str
+    title: str
+    effective_at: str
+    """规则生效时间 (UTC, ISO)."""
+    commit: str
+    subject: Literal["movie", "actor"]
+    rerun_task: str
+    """要重跑的任务类型 (``TaskType`` 取值)."""
+    note: str
+    total: int
+    pending: int | None
+    """还没按新规则重跑过的对象数; 第二层不可用而判不出时为空. 判定口径与局限见 ``lineage.rule_changes``."""
+
+
+class RuleChangesResponse(BaseModel):
+    items: list[RuleChangeItem]

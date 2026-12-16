@@ -12,6 +12,7 @@ from ...enums import MetadataField
 from ...handlers import ScrapePayload
 from ...lineage import append_only as ao
 from ...lineage.recorder import BARRED_STATES, site_state
+from ...lineage.rule_changes import rule_change_statuses
 from ...lineage.site_gaps import GAP_STATES, list_site_gaps
 from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS, payload_sha256
 from ...lineage.trace import TraceQuery, selfcheck, trace
@@ -31,6 +32,8 @@ from ..models.lineage import (
     LineageTraceRequest,
     LineageTraceResponse,
     LineageTraceRow,
+    RuleChangeItem,
+    RuleChangesResponse,
     SiteGapItem,
     SiteGapsRescrapeRequest,
     SiteGapsResponse,
@@ -123,6 +126,28 @@ async def lineage_rescrape(req: LineageRescrapeRequest, repo: RepoDep) -> Lineag
 
 def _site_routes(runtime: RuntimeDep) -> dict[str, list[str]]:
     return {str(ct): [str(s) for s in sites] for ct, sites in runtime.config.hot.scraping.content_routes.items()}
+
+
+@router.get("/rule-changes", response_model=RuleChangesResponse)
+async def lineage_rule_changes(repo: RepoDep, runtime: RuntimeDep) -> RuleChangesResponse:
+    """规则变更登记表: 每条数据规则变更还有多少对象没按新规则重跑过; 只读. 口径与局限见 ``lineage.rule_changes``."""
+    statuses = await rule_change_statuses(repo, runtime.lineage_store)
+    return RuleChangesResponse(
+        items=[
+            RuleChangeItem(
+                id=s.change.id,
+                title=s.change.title,
+                effective_at=s.change.effective_at.isoformat(timespec="seconds"),
+                commit=s.change.commit,
+                subject=s.change.subject,
+                rerun_task=str(s.change.rerun_task),
+                note=s.change.note,
+                total=s.total,
+                pending=s.pending,
+            )
+            for s in statuses
+        ]
+    )
 
 
 @router.get("/site-gaps", response_model=SiteGapsResponse)
