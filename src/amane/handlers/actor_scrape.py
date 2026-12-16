@@ -412,7 +412,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
         settle_ties_against_stored(
-            resolution, {f: getattr(actor, f) for f in ("height", "bust", "waist", "hip")}
+            resolution, {f: getattr(actor, f) for f in ("height", "bust", "waist", "hip")}, actor.field_sources
         )  # (fork)
         if guard_single_source_birthday(resolution, actor.birthday):  # (fork) Q207: 不跟任何开关, 一直开着
             rec.warning("actor single-source birthday differs from stored, kept stored", actor_id=payload.actor_id)

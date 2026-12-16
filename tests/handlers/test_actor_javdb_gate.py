@@ -82,12 +82,13 @@ def test_body_tie_respects_stored_value(field: str, sides: tuple[int, int], stor
     results = {"minnano": _meta(**{field: sides[0]}), "javdatabase": _meta(**{field: sides[1]})}
     res = _resolve(results, ["minnano", "javdatabase"])
     assert res.votes[field].tiebreak == "priority"
-    settle_ties_against_stored(res, {field: stored})
+    settle_ties_against_stored(res, {field: stored}, {field: "manual"})
     vote = res.votes[field]
     if expected is None:
         assert vote.conflict and vote.winner is None and "库内现值" in str(vote.candidates)
     else:
         assert vote.winner == expected and vote.tiebreak == "stored" and not vote.conflict
+        assert vote.winner_site == "manual"  # 沿用库内原有来源, 不记成同票一方的站
     settle_ties_against_stored(_resolve(results, ["minnano", "javdatabase"]), {})  # 库内为空: 不动
 
 
