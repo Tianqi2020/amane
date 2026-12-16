@@ -1490,6 +1490,14 @@ class ActorScrapePayload(BaseModel):
             "身份未定的演员自动排的就是这种; 没有快照的站不查)"
         ),
     )
+    no_organize: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description=(
+            "(fork, B7) 自动排出的演员刮削 (站点重试 / 离线重算 / 补抓) 结束时不替被「演员资料未刮削」挡住的影片补排整理; "
+            "用户手动发起的演员刮削不带它. 离线重算 (``offline``) 一律视同带它"
+        ),
+    )
 
 
 class ActorScrapeResult(BaseModel):

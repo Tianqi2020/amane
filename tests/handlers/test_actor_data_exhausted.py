@@ -76,3 +76,36 @@ async def test_offline_recompute_applies_the_same_rule_without_requests(repo: Re
     await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, offline=True))
     assert crawler.calls == before
     assert (await repo.get_actor(actor_id)).data_exhausted_at is not None  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(
+    ("payload_kwargs", "expect_requeue"),
+    [
+        ({}, True),  # 用户手动发起的演员刮削保持原样
+        ({"offline": True}, False),  # 离线重算
+        ({"no_organize": True}, False),  # actor_retry / 补抓
+        ({"only_sites": ["minnano"], "no_organize": True}, False),
+    ],
+)
+async def test_automatic_actor_tasks_do_not_requeue_organize(
+    repo: Repository,
+    monkeypatch: pytest.MonkeyPatch,
+    payload_kwargs: dict[str, object],
+    expect_requeue: bool,
+) -> None:
+    """B7: 自动排出的演员刮削 (离线重算 / 站点重试 / 补抓) 结束时不补排整理; 手动的照旧补排."""
+    calls: list[int] = []
+
+    async def spy(_repo: object, _config: object, actor_id: int) -> None:
+        calls.append(actor_id)
+
+    monkeypatch.setattr("amane.handlers.actor_scrape.requeue_organize_for_actor", spy)
+    actor_id = await _actor(repo, "甲乙", "EX-7", gender=ActorGender.FEMALE)
+    crawler = _Crawler(_bare_page().model_copy(update={"film_numbers": ["EX-7"]}))
+    factory = _Factory({"minnano": crawler})
+    hot = _hot(SiteName.MINNANO)
+    if payload_kwargs.get("offline"):
+        await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))  # 先有快照可供离线重算
+        calls.clear()
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, **payload_kwargs))  # type: ignore[arg-type]
+    assert calls == ([actor_id] if expect_requeue else [])
