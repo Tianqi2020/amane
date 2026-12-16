@@ -458,7 +458,7 @@ async def aggregate(
         duration_relations={site: str(rel) for site, rel in state.duration.items()},
         released_invalid=dict(state.released_invalid),
         main_sites=list(state.main_sites),
-        field_notes={k: list(v) for k, v in state.field_notes.items()},
+        field_notes={k: list(v) for k, v in _with_placeholder_notes(state).items()},
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
         clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
@@ -2705,6 +2705,15 @@ def _merge_on_demand_scores(state: ExecutionState) -> None:
             # 旧快照的评分已随字段链进了评分表: 这次取回的新评分取代它.
             state.result.scores = [item for item in state.result.scores if item.site != cand.key]
             _add_score(state, cand.key, cand.data)
+
+
+def _with_placeholder_notes(state: ExecutionState) -> dict[str, list[str]]:
+    """``field_notes`` 加上「来源给了占位值被滤掉」注记 ``placeholder:<来源>:<原文>`` (按字段归入 actors / directors / series ...; 原文在快照的 ``placeholder_values``)."""
+    notes = {k: list(v) for k, v in state.field_notes.items()}
+    for key, data in state.usable.items():
+        for field_name, names in data.placeholder_values.items():
+            notes.setdefault(field_name, []).extend(f"placeholder:{key}:{name}" for name in names)
+    return notes
 
 
 def _freeze_unrequested_on_demand(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
