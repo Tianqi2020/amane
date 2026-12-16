@@ -3,7 +3,11 @@ import { useElementSize } from "@mantine/hooks";
 import { useEffect } from "react";
 import { useRatioRefresh } from "@/hooks/use-ratio-refresh";
 import { adaptiveShortEdge, adaptiveTileWidth, layoutAdaptiveRows } from "@/lib/media/adaptive";
-import { posterEntries, type PosterEntriesSource } from "@/lib/media/poster-image";
+import {
+  DEFAULT_POSTER_RATIO,
+  posterEntries,
+  type PosterEntriesSource,
+} from "@/lib/media/poster-image";
 import { PosterCard } from "./poster-card";
 
 /** 与列宽相等的栅格 (`SimpleGrid` 的 md 间距) 对齐. */
@@ -20,6 +24,16 @@ let lastContainerSize: { viewport: number; container: number } | null = null;
 
 function cachedContainerWidth(): number {
   return lastContainerSize?.viewport === window.innerWidth ? lastContainerSize.container : 0;
+}
+
+/**
+ * (fork) 接近标准竖版比例的海报一律按标准比例显示 (裁掉几个像素), 同一行竖版卡片等高;
+ * 明显不同的比例 (横版、方图、细长图) 照原比例.
+ */
+const PORTRAIT_SNAP = 0.08;
+
+function displayRatio(ratio: number): number {
+  return Math.abs(ratio - DEFAULT_POSTER_RATIO) <= PORTRAIT_SNAP ? DEFAULT_POSTER_RATIO : ratio;
 }
 
 /** 两种栅格共用的入参. */
@@ -51,7 +65,10 @@ export function AdaptivePosterGrid({ actorBirthday, selection, ...source }: Post
   }, [width]);
 
   const containerWidth = width > 0 ? width : cachedContainerWidth();
-  const entries = posterEntries(source);
+  const entries = posterEntries(source).map((entry) => ({
+    ...entry,
+    ratio: displayRatio(entry.ratio),
+  })); // (fork)
   const shortEdge = adaptiveShortEdge(containerWidth);
   const rows = layoutAdaptiveRows(
     entries.map((entry) => entry.ratio),
