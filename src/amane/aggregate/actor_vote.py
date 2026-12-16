@@ -68,9 +68,11 @@ def guard_single_source_birthday(resolution: Resolution, current_birthday: str |
     return True
 
 
-def settle_ties_against_stored(resolution: Resolution, stored: Mapping[str, int | None]) -> None:
+def settle_ties_against_stored(
+    resolution: Resolution, stored: Mapping[str, int | None], stored_sources: Mapping[str, str] | None = None
+) -> None:
     """身体数据同票 (``tiebreak`` 非空) 的字段对照库内现值: 现值在容差内等于其中一方, 胜者改成库内现值 (``tiebreak="stored"``, 不改值);
-    库内有值但不是任何一方, 转冲突 (候选里加「库内现值」, 不改值); 库内为空保持按来源顺序取的胜者."""
+    库内有值但不是任何一方, 转冲突 (候选里加「库内现值」, 不改值); 库内为空保持按来源顺序取的胜者. 保留库内值时 ``winner_site`` 沿用库内原有的来源 (``stored_sources``, 即 ``Actor.field_sources``), 不记成同票一方的站."""
     for name, vote in list(resolution.votes.items()):
         current_value = stored.get(name)
         if not vote.tiebreak or current_value is None:
@@ -81,7 +83,7 @@ def settle_ties_against_stored(resolution: Resolution, stored: Mapping[str, int 
         )
         if side is not None:
             resolution.votes[name] = replace(
-                vote, winner=current_value, winner_site=vote.candidates[side][0], tiebreak="stored"
+                vote, winner=current_value, winner_site=(stored_sources or {}).get(name), tiebreak="stored"
             )
         else:
             candidates = {**{k: tuple(v) for k, v in vote.candidates.items()}, str(current_value): ("库内现值",)}

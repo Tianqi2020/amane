@@ -686,3 +686,33 @@ async def test_slot_paced_host_spaces_starts_overlaps_responses_and_caps_in_flig
     assert peak == 2  # 在途上限: 4 个请求最多同时 2 个
     assert starts[2] - starts[0] >= 0.29  # 第 3 个要等前面有一个结束
     assert begun["serial.example"][1] - begun["serial.example"][0] >= 0.3  # 串行: 等上一个结束再加间隔
+
+
+def test_seesaawiki_is_slot_paced_with_one_in_flight() -> None:
+    assert host_gate.SLOT_PACED_HOSTS == {host_gate.SEESAAWIKI_HOST: 5.0}
+    assert host_gate.SLOT_MAX_IN_FLIGHT == 1
+
+
+@pytest.mark.asyncio
+async def test_slot_paced_host_cools_down_after_429(monkeypatch: pytest.MonkeyPatch) -> None:
+    """429: 门记冷却, 之后的请求不再发出, 直接以 rate_limited (cooldown) 失败; 其它主机不受影响."""
+    from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
+
+    monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 0.0)
+    monkeypatch.setattr(host_gate, "SLOT_PACED_HOSTS", {"slot.example": 0.0})
+    client = HttpClient(web=AsyncMock())
+
+    async def limited() -> None:
+        raise RequestError(
+            "https://slot.example/x", RequestFailure(FailureKind.HTTP_STATUS, "429", status=429, retry_after=30)
+        )
+
+    with pytest.raises(RequestError):
+        await host_gate.paced(client, "slot.example", 3.0, limited)
+    assert host_gate.gate_for(client, "slot.example").cooldown_remaining() > 25
+    sent = AsyncMock(return_value="ok")
+    with pytest.raises(SourceError) as exc_info:
+        await host_gate.paced(client, "slot.example", 3.0, sent)
+    assert exc_info.value.reason is FailureReason.RATE_LIMITED
+    sent.assert_not_awaited()
+    assert await host_gate.paced(client, "other.example", 0.0, AsyncMock(return_value="ok")) == "ok"

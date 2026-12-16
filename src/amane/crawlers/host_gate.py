@@ -10,7 +10,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
-from .archive import ArchiveGate
+from ..net.errors import RequestError
+from .archive import COOLDOWN_DEFAULT, COOLDOWN_MAX, ArchiveGate
 
 if TYPE_CHECKING:
     from .http import HttpClient
@@ -25,10 +26,11 @@ MINNANO_INTERVAL = 6.0
 SLOT_PACED_HOSTS: Mapping[str, float] = {SEESAAWIKI_HOST: 5.0}
 """(fork) 按「发出时刻间隔」限速的主机 -> 相邻两次请求发出的最小间隔 (秒): 不等上一个响应回来就可以发下一个, 但同时在途最多
 ``SLOT_MAX_IN_FLIGHT`` 个. seesaawiki.jp 单次响应约 3~4 秒, 旧做法 (串行、响应结束后再隔 3 秒) 每次合计约 6~7 秒, 几个演员任务并发时在
-门前排成长队. 新做法发出间隔 5 秒、在途最多 2 个: 请求频率上限是每 5 秒一次 (0.2 次/秒), 低于旧做法的名义上限 (响应很快时每 3 秒多
-一次); 但响应约 3.4 秒的常态下, 旧做法约每 6.4 秒一次、新做法每 5 秒一次, 略高于旧做法的实际速率 (``docs/dev/proxy-pool.md``). 其余主机仍是
-串行且从上一次结束算起."""
-SLOT_MAX_IN_FLIGHT = 2
+门前排成长队. 新做法发出间隔 5 秒、在途最多 1 个 (即发出间隔取「5 秒」与「上一个响应结束」中晚的那个: 请求不会叠在一起, 频率上限每 5 秒一次,
+低于旧做法的名义上限 (响应很快时每 3 秒多一次); 响应约 3.4 秒的常态下与旧做法的实际速率 (约每 6.4 秒一次) 相比, 差别只在省掉响应后
+再等 3 秒的那段). 遇到 429 给这个门记冷却 (同存档门): 冷却期内排队中的和新来的请求直接以 ``rate_limited`` 失败. 其余主机仍是串行且
+从上一次结束算起."""
+SLOT_MAX_IN_FLIGHT = 1
 """发出时刻间隔模式下同一主机同时在途的请求数上限."""
 
 INTERVAL_SCALE = 1.0
@@ -52,4 +54,14 @@ async def paced[T](client: HttpClient, host: str, interval: float, call: Callabl
     gate = gate_for(client, host)
     if slot_interval is None:
         return await gate.run(interval * INTERVAL_SCALE, call)
-    return await gate.run(slot_interval * INTERVAL_SCALE, call, slot_paced=True, max_in_flight=SLOT_MAX_IN_FLIGHT)
+
+    async def guarded() -> T:
+        try:
+            return await call()
+        except RequestError as exc:
+            if exc.http_status == 429:  # 限速: 门冷却 (取 Retry-After, 没有就 COOLDOWN_DEFAULT, 封顶 COOLDOWN_MAX)
+                retry_after = exc.failure.retry_after if exc.failure else None
+                gate.cool_down(min(retry_after if retry_after is not None else COOLDOWN_DEFAULT, COOLDOWN_MAX))
+            raise
+
+    return await gate.run(slot_interval * INTERVAL_SCALE, guarded, slot_paced=True, max_in_flight=SLOT_MAX_IN_FLIGHT)

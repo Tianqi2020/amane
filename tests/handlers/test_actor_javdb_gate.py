@@ -73,9 +73,9 @@ def test_body_tie_goes_to_earlier_site_but_birthday_tie_is_conflict() -> None:
 @pytest.mark.parametrize(
     ("field", "sides", "stored", "expected"),
     [
-        ("bust", (93, 83), 83, 83),  # 梨杏なつ 型: 库内值是同票的一方 -> 保留
+        ("bust", (88, 83), 83, 83),  # 梨杏なつ 型: 库内值是同票的一方 -> 保留
         ("hip", (93, 88), 88, 88),  # 吉沢明歩 型: 同上, 且库内不是优先站的值
-        ("waist", (58, 66), 62, None),  # 春菜はな 型: 库内值不是任何一方 -> 转冲突待审, 不改值
+        ("waist", (56, 61), 65, None),  # 库内值不是任何一方 -> 转冲突待审, 不改值
     ],
 )
 def test_body_tie_respects_stored_value(field: str, sides: tuple[int, int], stored: int, expected: int | None) -> None:
@@ -180,3 +180,20 @@ async def test_startup_cleanup_cancels_followups_that_no_longer_qualify(repo: Re
     assert [a for _, a in left] == [ok]
     off = await cancel_unneeded_followups(repo, HotSettings(actor_scraping=ActorScrapingConfig(javdb_mode="always")))
     assert off.cancelled == 0
+
+
+@pytest.mark.parametrize(
+    ("field", "sides"),
+    [("hip", (92, 86)), ("waist", (92, 58)), ("hip", (108, 85)), ("height", (150, 155))],
+)
+def test_body_tie_with_a_big_gap_is_a_conflict(field: str, sides: tuple[int, int]) -> None:
+    """吉沢明歩 hip 92/86、春菜はな waist 92/58 与 hip 108/85 型: 同票差得太多不按顺序取, 记待审 (即使库内为空)."""
+    res = _resolve(
+        {"minnano": _meta(**{field: sides[0]}), "javdatabase": _meta(**{field: sides[1]})}, ["minnano", "javdatabase"]
+    )
+    assert [v.field for v in res.conflicts] == [field] and not res.tiebreaks
+
+
+def test_body_tie_within_the_gap_still_goes_by_order() -> None:
+    res = _resolve({"minnano": _meta(hip=90), "javdatabase": _meta(hip=85)}, ["minnano", "javdatabase"])
+    assert res.votes["hip"].winner == 90 and res.votes["hip"].tiebreak == "priority"

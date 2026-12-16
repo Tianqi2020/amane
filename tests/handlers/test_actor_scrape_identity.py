@@ -286,14 +286,14 @@ async def test_body_tie_keeps_stored_value_when_it_is_one_side_and_records_an_au
 
 async def test_body_tie_with_stored_value_on_neither_side_stays_pending(repo: Repository) -> None:
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
-    await _set_actor(repo, actor_id, waist=62)
+    await _set_actor(repo, actor_id, waist=65)
     sites: dict[SiteName, ActorMetadata | None] = {
-        SiteName.MINNANO: ActorMetadata(name="Alice", waist=58),
-        SiteName.JAVDB: ActorMetadata(name="Alice", waist=66),
+        SiteName.MINNANO: ActorMetadata(name="Alice", waist=56),
+        SiteName.JAVDB: ActorMetadata(name="Alice", waist=61),
     }
     await _scrape(repo, actor_id, sites)
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.waist == 62
+    assert actor is not None and actor.waist == 65
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert review.field == "waist" and review.status is ActorFieldReviewStatus.PENDING
 
@@ -302,7 +302,7 @@ async def test_body_tie_does_not_override_a_user_resolved_row(repo: Repository) 
     """用户已结案 (保留库内现值) 且候选没变: 平票不按来源顺序取值."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     sites: dict[SiteName, ActorMetadata | None] = {
-        SiteName.MINNANO: ActorMetadata(name="Alice", bust=93),
+        SiteName.MINNANO: ActorMetadata(name="Alice", bust=88),
         SiteName.JAVDB: ActorMetadata(name="Alice", bust=83),
     }
     # 库内没有 bust: 第一次刮削按来源顺序取 93 (自动行); 改成「用户已处理」的待审行再刮一次
@@ -312,7 +312,7 @@ async def test_body_tie_does_not_override_a_user_resolved_row(repo: Repository) 
             ActorFieldReviewDraft(
                 field="bust",
                 kind=ActorFieldReviewKind.CONFLICT,
-                candidates={"93": ["minnano"], "83": ["javdb"]},
+                candidates={"88": ["minnano"], "83": ["javdb"]},
                 kept_value=None,
                 reason="x",
             )
