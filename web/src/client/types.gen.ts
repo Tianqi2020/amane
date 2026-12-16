@@ -5344,9 +5344,9 @@ export type ForumBoardQuota = {
     /**
      * Daily Limit
      *
-     * 站方每日上限
+     * 站方每日上限; 没读到次数数据时为空 (显示「未知」)
      */
-    daily_limit: number;
+    daily_limit?: number | null;
     /**
      * Used
      *
@@ -5355,8 +5355,10 @@ export type ForumBoardQuota = {
     used: number;
     /**
      * Remaining
+     *
+     * 今日剩余; 上限未知时为空
      */
-    remaining: number;
+    remaining?: number | null;
 };
 
 /**
