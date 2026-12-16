@@ -243,3 +243,21 @@ async def test_alias_shared_by_several_actors_is_not_evidence(repo: Repository) 
     p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
     assert outcome_of(p, row.id) is RejudgeOutcome.WITHDRAW
     assert "共用" in p.samples["withdraw"][0].reason
+
+
+async def test_short_kana_display_name_is_not_a_weak_link(repo: Repository) -> None:
+    """展示名本身就是短假名的演员 (つぼみ): 页面主名与展示名一致, 不是靠别名命中, 有佐证作品时连接可靠;
+    短假名只是页面别名里列的 (命中的是别人名下的别名) 时仍算弱连接."""
+    from amane.handlers.actor_stage_name import StageNameUpdater
+
+    await _sougou_pair(repo, "初美沙希", "つぼみ", a_films=1, b_films=1)
+    [tsubomi] = await repo.get_actors_by_names(["つぼみ"])
+    [hatsumi] = await repo.get_actors_by_names(["初美沙希"])
+    updater = StageNameUpdater(repo, _hot())
+    meta = ActorMetadata(name="つぼみ", aliases=["蕾"], film_numbers=["B-0"])
+    assert await updater.link_weakness(tsubomi, meta, 1) is None  # 页面主名就是展示名本身
+    # 页面把短假名当别名列, 命中的是初美沙希名下的别名 (不是 つぼみ 的展示名): 仍是弱连接
+    await repo.add_actor_alias(hatsumi.id, "はるか")  # type: ignore[arg-type]
+    meta2 = ActorMetadata(name="某人", aliases=["はるか"], film_numbers=["B-0"])
+    weak = await updater.link_weakness(hatsumi, meta2, 1)
+    assert weak is not None and "短假名" in weak
