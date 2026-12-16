@@ -11587,9 +11587,9 @@ export type OverviewTranslateCountResponse = {
 export type OverviewTranslationStatus = 'ok' | 'failed' | 'skipped';
 
 /**
- * PagesCheckItemResult
+ * PagesCheckItemRow
  */
-export type PagesCheckItemResult = {
+export type PagesCheckItemRow = {
     /**
      * Category
      */
@@ -11649,7 +11649,7 @@ export type PagesCheckItemsResponse = {
     /**
      * Items
      */
-    items: Array<PagesCheckItemResult>;
+    items: Array<PagesCheckItemRow>;
 };
 
 /**
@@ -16621,7 +16621,7 @@ export type SourcesPagesCheckResult = {
      *
      * 明细 (每类最多 500 条, 完整列表走接口分页)
      */
-    items?: Array<PagesCheckItemResult>;
+    items?: Array<PagesCheckItemRow>;
     /**
      * Pages Without Store
      *
