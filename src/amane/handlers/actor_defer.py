@@ -87,6 +87,7 @@ def deferred_followups(
                 actor_id=actor_id,
                 no_defer=True,
                 known_urls={site: url for site, url in (found_urls or {}).items() if site in sites},
+                only_sites=sorted(sites),  # Q232: 补抓只请求被推迟的站, 其它站用库里快照
             ).model_dump(mode="json"),
             priority=FOLLOWUP_PRIORITY,
         )
