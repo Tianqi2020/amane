@@ -612,3 +612,24 @@ async def test_unparsable_identity_then_timed_out_group_keeps_parse_reason(fake_
     )
     assert result.identity.failed and result.identity.reason == "裁决请求失败：答复无法解析"
     assert result.rulings[F.TITLE].failed
+
+
+def test_env_strips_inherited_claude_session_vars(monkeypatch: pytest.MonkeyPatch) -> None:
+    """从 Claude 会话里重启的开发版会继承会话变量; 子进程不能带着它们, 否则会用那个会话的账号."""
+    from amane.llm.claude_cli import ClaudeCliClient
+
+    for k, v in {
+        "CLAUDE_CODE_OAUTH_TOKEN": "x",
+        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH": "1",
+        "CLAUDE_CODE_ACCOUNT_UUID": "u",
+        "CLAUDE_AGENT_SDK_VERSION": "1",
+        "CLAUDECODE": "1",
+        "ANTHROPIC_API_KEY": "k",
+        "CLAUDE_CONFIG_DIR": "C:/cfg",
+        "AMANE_KEEP_ME": "1",
+    }.items():
+        monkeypatch.setenv(k, v)
+    env = ClaudeCliClient(model="m")._env()
+    assert not [k for k in env if k.startswith(("CLAUDE_CODE_", "CLAUDE_AGENT_SDK_"))]
+    assert "CLAUDECODE" not in env and "ANTHROPIC_API_KEY" not in env
+    assert env["CLAUDE_CONFIG_DIR"] == "C:/cfg" and env["AMANE_KEEP_ME"] == "1"
