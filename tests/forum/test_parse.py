@@ -199,7 +199,7 @@ def test_quota_free_needs_the_clicked_button_to_say_so() -> None:
     for button in ("下載 4 點", "購買下載（4 點）", "使用點數下載", "4 點數下載", "4 积分下载", "4 點下載"):
         inner = f'<div class="file-get"><button>{button}</button></div>{TIERS_FREE}'
         assert _verdict(inner)[0] is False, button
-        assert _verdict(inner)[1] is True or button == "下載 4 點", button
+        assert _verdict(inner)[1] is True, button
 
 
 def test_button_count_must_be_exactly_one() -> None:
@@ -211,9 +211,48 @@ def test_button_count_must_be_exactly_one() -> None:
 
 def test_paid_evidence_in_file_meta_or_text_blocks_free() -> None:
     meta = '<div class="file-meta"><span>262 B</span><span>原價 <s>8</s></span></div><div class="file-get"><button>按次數下載</button></div>'
-    assert _verdict(meta) == (False, True)
+    assert _verdict(meta) == (False, False)  # 证据不在按钮上: 不免费, 但也不算明确付费 (判断不了)
     text = '<div class="file-get"><button>按次數下載</button></div><p>4 點下載</p>'
-    assert _verdict(text) == (False, True)
+    assert _verdict(text) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "button",
+    [
+        "按次數下載（需 4 點）",
+        "按次數下載 4點",
+        "按次數下載 / 4 點",
+        "按次數下載 扣點數",
+        "按次數下載 (扣 4)",
+        "按次数下载 4点",
+    ],
+)
+def test_button_with_a_point_price_is_never_free_even_with_the_quota_wording(button: str) -> None:
+    inner = f'<div class="file-get"><button>{button}</button></div>{TIERS_FREE}'
+    assert _verdict(inner) == (False, True)
+
+
+@pytest.mark.parametrize("button", ["升級會員後按次數下載", "无下载资格", "無下載資格", "升级后按次数下载"])
+def test_upgrade_or_no_permission_buttons_are_not_free_and_are_no_permission(button: str) -> None:
+    inner = f'<div class="file-get"><button>{button}</button></div>{TIERS_FREE}'
+    attachment = parse_resource_page(_attachment_html(inner)).attachments[0]
+    assert (attachment.quota_free, attachment.paid_evidence, attachment.no_permission) == (False, False, True)
+
+
+@pytest.mark.parametrize(
+    ("quota", "remaining"),
+    [
+        ("每日 60 次，本版今日剩餘 0 次", 0),
+        ("12/16 本版今日剩餘 0 次", 0),
+        ("已用 3 次", None),
+        ("每日 60 次", None),
+        ("本版今日剩餘 7 次", 7),
+        ("本版今日剩余：23 次", 23),
+    ],
+)
+def test_remaining_only_reads_the_board_remaining_phrase(quota: str, remaining: int | None) -> None:
+    html = _attachment_html("<span>x</span>", quota=f'<div class="attach-quota">{quota}</div>')
+    assert parse_resource_page(html).remaining == remaining
 
 
 def test_remaining_comes_from_the_attachment_section_only() -> None:

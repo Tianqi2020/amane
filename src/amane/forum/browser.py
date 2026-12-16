@@ -279,9 +279,10 @@ class ForumBrowser:
         # 钱: 只点要点的按钮上写「按次數下載」的附件 (多个附件时取第一个这样的, 判定与点击是同一个 slot)
         free = next((a for a in parsed.attachments if a.quota_free), None)
         if free is None or parsed.remaining is None:
-            if free is None and any(a.paid_evidence for a in parsed.attachments):
-                logger.warning("forum attachment is paid, not clicked", resource=resource_id)
-                return Downloaded(parsed, None, rejected="paid_attachment")  # 终态: 不扣次数, 不重试
+            verdict = _terminal_verdict(parsed)
+            if free is None and verdict is not None:
+                logger.warning("forum attachment not downloadable, not clicked", resource=resource_id, result=verdict)
+                return Downloaded(parsed, None, rejected=verdict)  # 终态: 不扣次数, 不重试
             logger.warning("forum attachment cost unknown, not clicked", resource=resource_id)
             raise ItemFailed("quota_unknown")  # 判断不了: 不点, 不记 downloaded_at, 下次搜索再处理
         attachment = free
@@ -296,11 +297,8 @@ class ForumBrowser:
         selector = (
             f'section#thread-attachments article.attachment[data-slot-id="{attachment.slot_id}"] .file-get button'
         )
-        verdict = await self._verify_button(page, selector, resource_id)
-        if verdict == "paid":
-            return Downloaded(parsed, None, rejected="paid_attachment")
-        if verdict != "free":
-            raise ItemFailed("quota_unknown")
+        if await self._verify_button(page, selector, resource_id) != "free":
+            raise ItemFailed("quota_unknown")  # 静态解析说免费、实时按钮不是: 判断不了, 不点 (不记付费终态)
         try:
             async with page.expect_download(timeout=DOWNLOAD_TIMEOUT_MS) as pending:
                 await page.click(selector)  # 只点一次
@@ -318,6 +316,16 @@ class ForumBrowser:
             target.unlink(missing_ok=True)
             return Downloaded(parsed, None, rejected="attachment_too_large", charged=True)  # 已下载已扣次数; 终态
         return Downloaded(parsed, target)
+
+
+def _terminal_verdict(parsed: ResourcePage) -> str | None:
+    """没有可点的免费附件时的终态: 所有附件的按钮都写着付费 → ``paid_attachment``; 都是付费或没权限 (至少一个没权限) → ``no_permission``; 其余判断不了为 ``None``."""
+    attachments = parsed.attachments
+    if attachments and all(a.paid_evidence for a in attachments):
+        return "paid_attachment"
+    if attachments and all(a.paid_evidence or a.no_permission for a in attachments):
+        return "no_permission"
+    return None
 
 
 def _body_links_page(html: str) -> Downloaded | None:
