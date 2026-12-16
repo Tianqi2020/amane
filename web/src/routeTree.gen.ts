@@ -27,6 +27,7 @@ import { Route as SavedQueriesRouteImport } from './routes/saved-queries'
 import { Route as SchedulesRouteImport } from './routes/schedules'
 import { Route as SeriesGapsRouteImport } from './routes/series-gaps'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as SystemRouteImport } from './routes/system'
 import { Route as TasksRouteImport } from './routes/tasks'
 import { Route as ActorsIndexRouteImport } from './routes/actors.index'
 import { Route as ActorsActorIdRouteImport } from './routes/actors.$actorId'
@@ -133,6 +134,11 @@ const SettingsRoute = SettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SystemRoute = SystemRouteImport.update({
+  id: '/system',
+  path: '/system',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TasksRoute = TasksRouteImport.update({
   id: '/tasks',
   path: '/tasks',
@@ -228,6 +234,7 @@ export interface FileRoutesByFullPath {
   '/schedules': typeof SchedulesRoute
   '/series-gaps': typeof SeriesGapsRoute
   '/settings': typeof SettingsRoute
+  '/system': typeof SystemRoute
   '/tasks': typeof TasksRoute
   '/actors/$actorId': typeof ActorsActorIdRoute
   '/catalog/$kind': typeof CatalogKindRoute
@@ -257,6 +264,7 @@ export interface FileRoutesByTo {
   '/schedules': typeof SchedulesRoute
   '/series-gaps': typeof SeriesGapsRoute
   '/settings': typeof SettingsRoute
+  '/system': typeof SystemRoute
   '/tasks': typeof TasksRoute
   '/actors/$actorId': typeof ActorsActorIdRoute
   '/catalog/$kind': typeof CatalogKindRoute
@@ -293,6 +301,7 @@ export interface FileRoutesById {
   '/schedules': typeof SchedulesRoute
   '/series-gaps': typeof SeriesGapsRoute
   '/settings': typeof SettingsRoute
+  '/system': typeof SystemRoute
   '/tasks': typeof TasksRoute
   '/actors/$actorId': typeof ActorsActorIdRoute
   '/catalog/$kind': typeof CatalogKindRoute
@@ -330,6 +339,7 @@ export interface FileRouteTypes {
     | '/schedules'
     | '/series-gaps'
     | '/settings'
+    | '/system'
     | '/tasks'
     | '/actors/$actorId'
     | '/catalog/$kind'
@@ -359,6 +369,7 @@ export interface FileRouteTypes {
     | '/schedules'
     | '/series-gaps'
     | '/settings'
+    | '/system'
     | '/tasks'
     | '/actors/$actorId'
     | '/catalog/$kind'
@@ -394,6 +405,7 @@ export interface FileRouteTypes {
     | '/schedules'
     | '/series-gaps'
     | '/settings'
+    | '/system'
     | '/tasks'
     | '/actors/$actorId'
     | '/catalog/$kind'
@@ -430,6 +442,7 @@ export interface RootRouteChildren {
   SchedulesRoute: typeof SchedulesRoute
   SeriesGapsRoute: typeof SeriesGapsRoute
   SettingsRoute: typeof SettingsRoute
+  SystemRoute: typeof SystemRoute
   TasksRoute: typeof TasksRoute
   SeriesGapsFacetIdRoute: typeof SeriesGapsFacetIdRoute
 }
@@ -560,6 +573,13 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/system': {
+      id: '/system'
+      path: '/system'
+      fullPath: '/system'
+      preLoaderRoute: typeof SystemRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/tasks': {
@@ -769,6 +789,7 @@ const rootRouteChildren: RootRouteChildren = {
   SchedulesRoute: SchedulesRoute,
   SeriesGapsRoute: SeriesGapsRoute,
   SettingsRoute: SettingsRoute,
+  SystemRoute: SystemRoute,
   TasksRoute: TasksRoute,
   SeriesGapsFacetIdRoute: SeriesGapsFacetIdRoute,
 }

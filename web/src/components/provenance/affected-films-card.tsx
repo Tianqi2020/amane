@@ -17,7 +17,7 @@ import { notifications } from "@mantine/notifications";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ProvenanceStage } from "@/client/types.gen";
+import type { ProvenanceStage, StaleProvenanceSortField } from "@/client/types.gen";
 import {
   PROVENANCE_PAGE_SIZE,
   useProvenanceSummary,
@@ -26,9 +26,13 @@ import {
 } from "@/hooks/use-provenance";
 import { extractErrorMessage } from "@/lib/api-error";
 import { ListPagination } from "@/components/common/list-pagination";
+import { SortableTh } from "@/components/common/sortable-th";
+import { useLocalSort } from "@/lib/table-sort";
 import { toneColor } from "@/lib/ui-colors";
 
 const SHOWN_KEYS = 3;
+// (fork) 排序字段即接口的 StaleProvenanceSortField; 服务端分页, 排序交给接口 (改动项由接口算出, 不排).
+type SortField = StaleProvenanceSortField;
 
 export function useStageLabels(): Record<ProvenanceStage, string> {
   const { t } = useTranslation("settings");
@@ -62,6 +66,11 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
   const [opened, setOpened] = useState(false);
   const [stage, setStage] = useState<ProvenanceStage | null>(null);
   const [page, setPage] = useState(1);
+  const { sortBy, order, onSort: toggleSort } = useLocalSort<SortField>();
+  const onSort = (field: SortField) => {
+    toggleSort(field);
+    setPage(1);
+  };
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [allStale, setAllStale] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -80,7 +89,7 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
     if (appliedFocus) rootRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
   }, [appliedFocus]);
 
-  const stale = useStaleProvenance(opened ? stage : null, page);
+  const stale = useStaleProvenance(opened ? stage : null, page, sortBy, order);
   const redo = useRedoProvenanceStage((result) => {
     const parts = [t("provenance.result.dispatched", { count: result.dispatched })];
     if (result.already_queued > 0) {
@@ -88,7 +97,10 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
     }
     if (result.no_file > 0) parts.push(t("provenance.result.noFile", { count: result.no_file }));
     if (result.missing > 0) parts.push(t("provenance.result.missing", { count: result.missing }));
-    notifications.show({ color: "teal", message: parts.join(t("provenance.result.separator")) });
+    notifications.show({
+      color: "teal",
+      message: parts.join(t("provenance.result.separator")),
+    });
     setSelected(new Set());
     setAllStale(false);
   });
@@ -176,12 +188,16 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
                     </Table.Td>
                     <Table.Td>
                       <Text size="sm" c={item.stale_settings > 0 ? undefined : "dimmed"}>
-                        {t("provenance.settingsChanged", { count: item.stale_settings })}
+                        {t("provenance.settingsChanged", {
+                          count: item.stale_settings,
+                        })}
                       </Text>
                     </Table.Td>
                     <Table.Td>
                       <Text size="sm" c={item.stale_code > 0 ? undefined : "dimmed"}>
-                        {t("provenance.codeChanged", { count: item.stale_code })}
+                        {t("provenance.codeChanged", {
+                          count: item.stale_code,
+                        })}
                       </Text>
                     </Table.Td>
                     <Table.Td ta="right">
@@ -226,8 +242,20 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
                           onChange={(event) => togglePage(event.currentTarget.checked)}
                         />
                       </Table.Th>
-                      <Table.Th>{t("provenance.col.number")}</Table.Th>
-                      <Table.Th>{t("provenance.col.recordedAt")}</Table.Th>
+                      <SortableTh
+                        field="number"
+                        label={t("provenance.col.number")}
+                        sortBy={sortBy}
+                        order={order}
+                        onSort={onSort}
+                      />
+                      <SortableTh
+                        field="recorded_at"
+                        label={t("provenance.col.recordedAt")}
+                        sortBy={sortBy}
+                        order={order}
+                        onSort={onSort}
+                      />
                       <Table.Th>{t("provenance.col.changedKeys")}</Table.Th>
                     </Table.Tr>
                   </Table.Thead>
@@ -278,7 +306,9 @@ export function AffectedFilmsCard({ focus }: AffectedFilmsCardProps) {
                 <Text size="sm">
                   {allStale
                     ? t("provenance.allSelected", { count: staleCount })
-                    : t("provenance.pageSelected", { count: pageIds.length })}{" "}
+                    : t("provenance.pageSelected", {
+                        count: pageIds.length,
+                      })}{" "}
                   <Anchor
                     component="button"
                     type="button"

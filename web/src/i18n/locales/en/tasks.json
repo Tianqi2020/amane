@@ -1230,6 +1230,7 @@
   },
   "title": "Tasks",
   "toolbar": {
+    "more": "More",
     "cancel": "Cancel",
     "retryFailed": "Retry failed",
     "clearDone": "Clear done",
