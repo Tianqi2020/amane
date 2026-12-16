@@ -2681,3 +2681,26 @@ class TestRecoverInterruptedTasks:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_sweep_when_nothing_running(self, repo: Repository):
         assert await repo.recover_interrupted_tasks() == (0, 0)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_long_running_task_survives_repeated_interruptions(repo: Repository) -> None:
+    """B8: 每次被打断前都撑过宽限期 (worker 已清零次数) 的长任务, 被打断多少次都不会因计数失败; 一跑就崩的才累计到 3 次失败."""
+    long_task = await repo.create_task(task_type=TaskType.REFRESH, payload={})
+    crashing = await repo.create_task(task_type=TaskType.OUTPUTS_CHECK, payload={})
+    assert long_task.id is not None and crashing.id is not None
+    requeue = (TaskType.REFRESH, TaskType.OUTPUTS_CHECK)
+    counted = requeue
+    for _ in range(5):
+        await repo.claim_next_task()
+        await repo.claim_next_task()
+        # 长任务撑过宽限期 (或有进度): worker 把累计次数清零; 一跑就崩的没有
+        await repo.clear_interrupt_count(long_task.id)
+        await repo.recover_interrupted_tasks(requeue, count_types=counted, max_interrupts=3, grace_seconds=120)
+        row = await repo.get_task(long_task.id)
+        assert row is not None and row.status == TaskStatus.QUEUED
+    assert (await repo.get_task(long_task.id)).retries == 1  # type: ignore[union-attr]  # 只留本次这一次
+    crashed = await repo.get_task(crashing.id)
+    assert crashed is not None and crashed.status == TaskStatus.FAILED and crashed.retries == 3
+    assert crashed.error is not None and "120" in crashed.error and "3" in crashed.error
+    assert await repo.clear_interrupt_count(long_task.id) is False  # 排队中的行不动

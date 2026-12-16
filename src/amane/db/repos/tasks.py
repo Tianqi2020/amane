@@ -1289,6 +1289,17 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return bool(updated.rowcount)
 
+    async def clear_interrupt_count(self, task_id: int) -> bool:
+        """(B8) 运行中的任务撑过宽限期或有了进度: 把累计的被中断次数 (``retries``) 清零; 返回是否改了行. 只动仍为 RUNNING 且次数非零的行."""
+        async with self._write_session() as session:
+            updated = await session.exec(
+                update(Task)
+                .where(col(Task.id) == task_id, col(Task.status) == TaskStatus.RUNNING, col(Task.retries) > 0)
+                .values(retries=0)
+            )
+            await session.commit()
+            return bool(updated.rowcount)
+
     async def recover_interrupted_tasks(
         self,
         requeue_types: Iterable[TaskType] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE),
@@ -1296,6 +1307,7 @@ class TasksRepoMixin(RepositoryMixinBase):
         error: str = "上次运行异常退出, 任务被中断",
         count_types: Iterable[TaskType] = (),
         max_interrupts: int = 3,
+        grace_seconds: float | None = None,
     ) -> tuple[int, int]:
         """清扫残留的 RUNNING: 启动时 (进程被强杀, 没走优雅关停) 须在 worker 认领前调用; 优雅关停在全部 worker 处置完后调用.
 
@@ -1304,6 +1316,8 @@ class TasksRepoMixin(RepositoryMixinBase):
 
         (fork, Q229 复审) ``count_types`` 里的类型放回时 ``retries`` 加 1, 加完达到 ``max_interrupts`` 就改标 FAILED (防止某个任务每次一跑就
         把进程弄崩、启动清扫又放回去的崩溃循环). 只在启动清扫 (上次是强杀 / 崩溃) 时传; 优雅关停不是崩溃, 不计数.
+        (B8) 这个 ``retries`` 是「连续一跑就崩的次数」而不是累计次数: worker 在任务撑过宽限期 (``INTERRUPT_GRACE_SECONDS``) 或有了进度时
+        调 ``clear_interrupt_count`` 清零, 所以长任务被强杀重启多少次都不会攒到上限. ``grace_seconds`` 只用于错误文案.
         """
         types = list(requeue_types)
         counted = [t for t in count_types if t in types]
@@ -1321,7 +1335,9 @@ class TasksRepoMixin(RepositoryMixinBase):
                     .values(
                         {
                             col(Task.status): TaskStatus.FAILED,
-                            col(Task.error): f"{error} (已连续被中断 {max_interrupts} 次, 不再自动重跑)",
+                            col(Task.error): f"{error} (连续 {max_interrupts} 次一跑就被中断"
+                            + (f", 每次都不到 {grace_seconds:g} 秒、没有进展" if grace_seconds else "")
+                            + ", 不再自动重跑)",
                             col(Task.finished_at): _utcnow(),
                             col(Task.retries): col(Task.retries) + 1,
                         }
