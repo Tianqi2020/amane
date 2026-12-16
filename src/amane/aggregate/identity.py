@@ -209,6 +209,12 @@ class SiteView:
     """发行商 / 厂牌 (``publisher``) 的比对键."""
     studio_text: str | None = None
     publisher_text: str | None = None
+    number_lead: str = ""
+    """站点自己登记的番号开头的数字段 (mgstage 的 ``459TEN-019`` 为 ``459``); 其它站按检索番号写, 通常为空.
+    与主来源的不同 = 站点用「前缀不同」的番号对上了这部片 (只是尾号相同, 可能是另一部), 收下前要有正面印证."""
+
+
+_LEAD_DIGITS = re.compile(r"^\s*(\d+)(?=[A-Za-z])")
 
 
 _MAKER_NOISE = re.compile(r"(株式会社|有限会社|\(株\)|㈱|inc\.?|co\.?,?\s*ltd\.?|ltd\.?)", re.IGNORECASE)
@@ -248,7 +254,18 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
         if meta is None or site == LOCAL_NFO:
             continue
         acc = merged.setdefault(
-            site, {"dates": [], "runtime": None, "actors": {}, "males": set(), "titles": [], "release_text": None, "studio": None, "publisher": None}
+            site,
+            {
+                "dates": [],
+                "runtime": None,
+                "actors": {},
+                "males": set(),
+                "titles": [],
+                "release_text": None,
+                "studio": None,
+                "publisher": None,
+                "lead": "",
+            },
         )
         for value in (meta.release_physical, meta.release_digital, meta.release):
             parsed = parse_date(value)
@@ -266,6 +283,8 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                     acc["males"].add(key)
         if meta.title:
             acc["titles"].append(meta.title)
+        if not acc["lead"] and (lead := _LEAD_DIGITS.match(meta.number or "")) is not None:
+            acc["lead"] = lead.group(1)
         acc["studio"] = acc["studio"] or meta.studio
         acc["publisher"] = acc["publisher"] or meta.publisher
     views: list[SiteView] = []
@@ -289,6 +308,7 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                 publishers=frozenset(k for k in (norm_maker(acc["publisher"]),) if k),
                 studio_text=acc["studio"],
                 publisher_text=acc["publisher"],
+                number_lead=acc["lead"],
             )
         )
     return views
@@ -355,6 +375,25 @@ def _compare_title(a: SiteView, b: SiteView) -> bool | None:
     if dice < TITLE_CONFLICT_DICE:
         return False
     return None
+
+
+def same_film_strict(a: SiteView, b: SiteView) -> bool:
+    """判为同一片 (``Relation.SAME``); 两站登记的番号开头数字段不同 (459TEN-019 对 TEN-019, 前缀不同) 时, 两项一致之外
+    还要有片商 / 演员 / 标题之一: 只有日期与片长一致不够 (尾号相同的另一部片也常撞上)."""
+    pair = compare_views(a, b)
+    if pair.relation is not Relation.SAME:
+        return False
+    if a.number_lead == b.number_lead:
+        return True
+    return bool({Dimension.ACTORS, Dimension.TITLE} & set(pair.agree)) or _maker_agrees(a, b)
+
+
+def _maker_agrees(a: SiteView, b: SiteView) -> bool:
+    """两站片商 (或发行商) 都有且相同或互相包含: 正面印证 (不进 ``compare_views`` 的一致维度, 只给「前缀不同」的站收下时用)."""
+    for x, y in ((a.studios, b.studios), (a.publishers, b.publishers)):
+        if any(m == n or m in n or n in m for m in x for n in y if m and n):
+            return True
+    return False
 
 
 def _compare_maker(a: SiteView, b: SiteView) -> bool | None:
@@ -572,11 +611,7 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
                 a
                 for a in auth
                 if a.site in proven_set
-                or any(
-                    compare_views(a, b).relation is Relation.SAME
-                    for b in auth
-                    if b is not a and site_group(b.site) != site_group(a.site)
-                )
+                or any(same_film_strict(a, b) for b in auth if b is not a and site_group(b.site) != site_group(a.site))
             ]
         )
         if not confirmed:
@@ -586,13 +621,24 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
             confirmed = [a for a in auth if site_group(a.site) == lead]
             single_anchor = True
         anchors = {a.site for a in confirmed}
-        main_views = list(auth)
-        main_views.extend(
-            v
-            for v in views
-            if v.site not in AUTHORITATIVE_SITES
-            and any(compare_views(a, v).relation is Relation.SAME for a in confirmed)
-        )
+        anchor_groups = {site_group(a.site) for a in confirmed}
+
+        def verified(v: SiteView) -> bool:
+            """与主来源同组 (dmm 家族同源), 或与某个已确认的锚判为同一片 (至少两项正面印证).
+
+            站点登记的番号开头多一段数字 (前缀不同, 如 459TEN-019 对 TEN-019) 时, 两项印证里还要有片商 / 演员 / 标题之一:
+            只有日期与片长一致不够 (尾号相同的另一部片也常撞上)."""
+            if site_group(v.site) in anchor_groups or any(same_film_strict(a, v) for a in confirmed):
+                return True
+            if v.number_lead and all(a.number_lead != v.number_lead for a in confirmed):
+                return False  # 前缀不同又没有正面印证
+            # 与锚没有任何一维可比 (只有文字字段): 无从怀疑, 照旧进主群; 有可比的维度却没凑够印证 (UNSURE) 才降级.
+            return not any(pair.agree or pair.conflict for pair in (compare_views(a, v) for a in confirmed))
+
+        # 权威站也要和锚互相印证才进主群: 比不出 (UNSURE: 标题不可比、日期落在中间区间、没有演员) 的权威站只记存疑
+        # (BUG: mgstage 的 459TEN-019 是另一部片, 与 dmm 的 h_859ten00019 比出 UNSURE 却直接进了主群, 海报被它抢走).
+        main_views = [v for v in auth if verified(v)]
+        main_views.extend(v for v in views if v.site not in AUTHORITATIVE_SITES and verified(v))
         main_views.sort(key=lambda m: order[m.site])
         main_sites = {m.site for m in main_views}
         by_site = {v.site: v for v in views}
@@ -604,6 +650,17 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
             if cand is not None:
                 excluded[v.site] = cand
         disputed = {}
+        # 没印证、也没被排除的权威站降级并记存疑 (身份待审): 不供商品字段与图片 (别的站都没有时才兜底).
+        # 非权威的聚合站不动 (它们比不出时很常见, 降级会让缓存模式反复重抓).
+        demoted: dict[str, SiteExclusion] = {}
+        for v in views:
+            if v.site in main_sites or v.site in excluded or v.site not in AUTHORITATIVE_SITES:
+                continue
+            pairs = [(m, compare_views(m, v)) for m in main_views]
+            weak = _build(v, main_views, pairs, [], needs_review=True)
+            weak.basis = "unverified"
+            demoted[v.site] = weak
+            disputed[v.site] = dataclasses.replace(weak)
         deferred: dict[str, SiteExclusion] = {}
         if single_anchor:
             # 只有一组权威站作锚、而将被排除的聚合站有 >=2 个且彼此同一片: 更可能是锚自己认错了, 不排除, 只记存疑.
@@ -620,6 +677,7 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
             disputed=disputed,
             settled=not disputed,
             deferred=deferred,
+            demoted=demoted,
         )
 
     parent = {v.site: v.site for v in views}
@@ -1113,7 +1171,9 @@ def judge_sites(
     proven_all = {*proven, *screen.matched, *released}
     judgement = _judge_with_witness(views, first_site, witness, proven_all, screen)
     judgement.duration = dict(screen.relations)
-    judgement.demoted = {site: ex for site, ex in screen.demoted.items() if site not in judgement.excluded}
+    judgement.demoted = {
+        site: ex for site, ex in {**judgement.demoted, **screen.demoted}.items() if site not in judgement.excluded
+    }
     if screen.excluded:
         judgement.excluded = {**judgement.excluded, **screen.excluded}
         if judgement.witness is None or judgement.witness.decision is WitnessDecision.NONE:

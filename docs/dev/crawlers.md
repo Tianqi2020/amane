@@ -91,6 +91,15 @@ CrawlerFactory (缓存实例)
 
 验收用 `Temp\NAS-Emby\bug023\find_collisions.py` (只读开发库, 输出 suspects.csv): 修复后重刮疑似片 (`BUG-023`、`BUG-004` 等), 看日志里 `primary chosen by file duration` 的 `basis`、`same number, several films, undecided`, 以及结果的发行日 / 片长 / 片商是否与文件旁旧 NFO 和文件时长一致.
 
+### 图文混刮: 权威站要和主来源互相印证才进主群 (fork, TEN-019)
+
+mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部片, 却因为尾号相同、日期差落在中间区间、片长一致、标题与演员比不出而被判 UNSURE, 以前权威站 UNSURE 也直接进主群, 它的大海报因此抢走了 DMM 的小海报. 现在 (`aggregate/identity.py::_judge_plain`):
+
+- 权威站进主群的条件是: 与锚同站点组 (dmm 家族同源: dmm / r18dev / wayback_dmm), 或与已确认的锚判为同一片 (`same_film_strict`, 至少两项正面印证). 比不出的权威站**降级** (`Judgement.demoted`, `basis=unverified`) 并记**存疑** (`disputed`, 身份待审): 商品字段 (片长 / 发行日 / 片商 / 发行商) 与图片 / 预告 / 评分只在别的站都没有时才兜底, 海报在别的站有封面时留空由封面裁切 (`_assemble_url_fields` 的既有降级路径, 候选表里本来就不含降级站的图, 所以 `lift_to_min_height` / `hires_upgrade` / 比例门等只看尺寸的步骤拿不到它的图).
+- 「前缀不同」: 站点登记的番号开头多一段数字 (`SiteView.number_lead`, 459TEN-019 的 `459`) 与锚不同时, 两项一致之外还要有片商 (`_maker_agrees`) / 演员 / 标题之一才收.
+- 非权威聚合站不降级 (它们比不出很常见, 降级会让缓存模式反复重抓); 第二段新增的站走 `judge_new_sites`, 本次未改.
+- 值来自被排除 / 定不下的站时, `lineage/recorder.py` 当场记 warning (`lineage: value taken from a barred source`), 自检 `barred_source` 同样列出, 不再只留 `barred:` 步骤.
+
 ## 评估过未接入的来源
 
 - **Archive.today**: 不接. 2026-12-10 直连 (家宽出口)、普通 HTTP 请求, 第一个请求 `archive.ph/timemap/<DMM 网址>` 就 302 到 archive.li, 返回 Google reCAPTCHA 安全检查页; 总共只发了 2 个请求 (间隔 8 秒), 第一个就弹, 不是速率引起. 根因: 站点对非浏览器的自动访问一律出 reCAPTCHA (不是 Cloudflare 的 JS 挑战, trawl 这类过盾服务也解不了). 没试且不试: 换出口、换镜像 (archive.is / .md)、浏览器后端 -- 这些都是为了让人机验证放行, 属于绕过验证码, 不做. 需要时只能由用户自己在浏览器里查. Wayback 已覆盖同类需求.

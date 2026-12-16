@@ -261,6 +261,7 @@ async def selfcheck(
             for r in rows:
                 v = verdicts.get((r["judgment_id"], r["source_key"] or ""))
                 if r["origin"] == "site" and v in BARRED_VERDICTS:
+                    # 已报问题: 值来自被排除 / 定不下的站 (写入时 recorder 另有 warning), 一键重刮该站后再查
                     issues.append(
                         SelfCheckIssue(number, variant, "barred_source", name, f"值来自 {r['source_key']} (判定 {v})")
                     )
