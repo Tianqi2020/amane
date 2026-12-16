@@ -112,6 +112,9 @@ def test_strip_sku_prefix_keeps_non_prefixed_ids(sku_id: str, expected: str) -> 
     [
         (["GOOEABF-001", "TKTABF-001"], "TKTABF-001", "ABF-001"),
         (["TKTABP-546"], "TKTABP-546", "ABP-546"),
+        # 生写真3枚付き: 有的片只以 SHA 前缀在售 (官网 SHAAKA-045), 不认前缀就找不到这部片.
+        (["SHAAKA-045"], "SHAAKA-045", "AKA-045"),
+        (["SHAAKA-046", "TKTAKA-046"], "TKTAKA-046", "AKA-046"),
         ([], None, None),
         (["", ""], None, None),
     ],

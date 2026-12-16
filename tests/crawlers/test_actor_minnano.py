@@ -108,3 +108,44 @@ def test_parse_detail_without_profile() -> None:
 def test_parse_detail_without_name() -> None:
     page = '<div class="act-profile"><table><tr><td><h2>（AV女優）</h2></td></tr></table></div>'
     assert parse_minnano_detail(page, page_url="u", base_url="https://www.minnano-av.com") is None
+
+
+def _alias_row(text: str) -> str:
+    return f"<tr><td><span>別名</span><p>{text}</p></td></tr>"
+
+
+def test_alias_rows_that_are_work_titles_are_not_aliases() -> None:
+    """(fork) 2026-12 实例 (戸川なみ 的页面): 「別名」行里混着作品名、素人片的出演称呼; 连读音一起不要, 真的别名与「姓 名」写法照留."""
+    rows = "".join(
+        _alias_row(text)
+        for text in (
+            "中野まこ （なかのまこ / Nakano Mako）",
+            "中原眞子 （ / ）",
+            "山村 れい （ / ）",
+            "Nanako Asahina（Japornxxx） （ななこあさひな / ）",
+            "設楽りさ 東京恋人 （したらりさ / ）",
+            "美人妻 昼下がりの変態黒パンスト倶楽部 なみさん （ / ）",
+            "「おばさんレンタル」サービスリターンズ03 （ / ）",
+            "外川さん（仮） OLちゃん。 （ / ）",
+            "(注)女優名変更するな！！”宇野かな美”はあくまで別名！！ （かなやうの / ）",
+        )
+    )
+    page = (
+        '<div class="act-profile"><table><tr><td><h2>戸川なみ （とがわなみ / Togawa Nami）</h2></td></tr>'
+        f"{rows}</table></div>"
+    )
+    meta = parse_minnano_detail(page, page_url="u", base_url="https://www.minnano-av.com")
+    assert meta is not None
+    assert "したらりさ" not in meta.aliases
+    assert "かなやうの" not in meta.aliases
+    assert meta.aliases == [
+        "とがわなみ",
+        "Togawa Nami",
+        "中野まこ",
+        "なかのまこ",
+        "Nakano Mako",
+        "中原眞子",
+        "山村れい",
+        "Nanako Asahina",
+        "ななこあさひな",
+    ]
