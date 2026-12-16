@@ -21,7 +21,7 @@ from amane.utils.dates import normalize_calendar_date
 
 from ...base import CrawlerProfile
 from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
-from ...http import capture_detail, capture_response
+from ...http import capture_detail, discard_captured
 from ...parsing import extract_text, is_same_name, normalize_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -92,15 +92,16 @@ class MinnanoActorCrawler(ActorCrawler):
         return self._pick_search_hit(html, name), None
 
     async def _fetch(self, name: str) -> ActorMetadata | None:
-        # (fork) 搜索精确命中时应答本身就是演员页: 直接解析, 不再取第二次; 第一层原文记成演员页网址 (不是搜索网址)
-        url, text = await self._search_page(name)
-        if not url:
-            return None
+        # (fork) 搜索精确命中时应答本身就是演员页: 直接解析, 不再取第二次. 搜索请求放进 ``capture_detail()``: 精确命中就保留这条真实
+        # 记录 (网址是搜索地址, 状态码 / 终址 / 渲染标记按实际值), 不是精确命中 (搜索结果列表) 或没找到就撤掉
+        with capture_detail() as search_capture:
+            url, text = await self._search_page(name)
         if text is None:
+            discard_captured(search_capture.pages)
+            if not url:
+                return None
             return await self._scrape(url)
-        with capture_detail():
-            capture_response(method="GET", url=url, http_status=200, content_type="text/html", body=text.encode())
-        return parse_minnano_detail(text, page_url=url, base_url=self.base_url)
+        return parse_minnano_detail(text, page_url=url or "", base_url=self.base_url)
 
     def _search_url(self, name: str) -> str:
         return f"{self.base_url}/search_result.php?search_scope=actress&search_word={quote(name)}&search=Go"

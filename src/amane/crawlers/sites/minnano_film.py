@@ -208,7 +208,7 @@ class _Budget:
     total: int
     used: int = field(default=0)
     reused: bool = field(default=False)
-    """(fork) 有一个「没找到」的结论靠留存页 / 缓存页得出 (没发请求)."""
+    """(fork) 有一个「没找到」的结论靠留存页 / 缓存页得出; 最终只有这部片完全没发请求 (``used == 0``) 才记 ``not_found_reused``."""
     releases: tuple[str | None, ...] = field(default=())
     """(fork) 本片的发售日 (参照里的 release / release_digital / release_physical), 新片不拿旧页判未命中."""
 
@@ -269,7 +269,9 @@ class MinnanoFilmCrawler(Crawler):
             if found is not None:
                 return found
         # (fork) 靠留存页 / 缓存页判的未命中, 第一层 fetch_attempts 的 reason 记 ``not_found_reused`` (兜底报告里照旧算 NOT_FOUND)
-        raise SourceError(FailureReason.NOT_FOUND, detail=REUSED_MISS_DETAIL if budget.reused else query.number)
+        raise SourceError(
+            FailureReason.NOT_FOUND, detail=REUSED_MISS_DETAIL if budget.reused and budget.used == 0 else query.number
+        )
 
     @override
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:

@@ -514,6 +514,33 @@ async def test_engine_records_reused_miss_reason() -> None:
 # ----- 演员搜索精确命中: 不再取第二次 -----
 
 
+def _recording_web(pages: dict[str, str], *, final: str | None = None) -> tuple[AsyncMock, list[str]]:
+    """假 WebClient: 像真的那样把每个应答交给当前的页面截取器 (``net.recording``), 带实际的终址."""
+    from amane.net.recording import get_page_sink
+
+    requested: list[str] = []
+
+    async def get_text(url: str, **_kw: object) -> str:
+        requested.append(url)
+        text = pages[url]
+        sink = get_page_sink()
+        if sink is not None:
+            sink(
+                method="GET",
+                url=url,
+                final_url=final,
+                http_status=200,
+                content_type="text/html",
+                body=text.encode(),
+                rendered=False,
+            )
+        return text
+
+    web = AsyncMock()
+    web.get_text.side_effect = get_text
+    return web, requested
+
+
 def _exact_hit_page() -> str:
     return (
         '<html><head><link rel="canonical" href="https://www.minnano-av.com/actress1.html"/></head><body>'
@@ -526,23 +553,35 @@ async def test_exact_search_hit_is_parsed_without_a_second_request() -> None:
     from amane.crawlers.http import collect_details
 
     search = "https://www.minnano-av.com/search_result.php?search_scope=actress&search_word=%E8%A9%A6%E9%A8%93%E8%8A%B1%E5%AD%90&search=Go"
-    web, requested = _web({search: _exact_hit_page()})
+    web, requested = _recording_web({search: _exact_hit_page()}, final=ACTRESS)
     crawler = MinnanoActorCrawler(HttpClient(web=web))
     with collect_details() as collector:
         meta = await crawler.fetch("試験花子")
     assert meta is not None and meta.name == "試験花子" and meta.source_url == ACTRESS
-    assert _urls(requested) == [search]  # 1 次请求
-    # 第一层原文记成演员页网址 (canonical), 不是搜索网址
-    assert [p.url for p in collector.pages] == [ACTRESS]
+    assert requested == [search]  # 1 次请求
+    # 第一层原文是真实的搜索请求记录: 网址是搜索地址, 终址 / 状态码 / 类型 / 渲染标记按实际值; 演员页网址在快照的 source_url
+    (page,) = collector.pages
+    assert (page.url, page.final_url, page.http_status, page.content_type, page.rendered) == (
+        search,
+        ACTRESS,
+        200,
+        "text/html",
+        False,
+    )
+    assert page.body == _exact_hit_page().encode()
 
 
 @pytest.mark.asyncio
-async def test_non_exact_search_hit_still_takes_two_requests() -> None:
+async def test_non_exact_search_hit_takes_two_requests_and_keeps_only_the_actress_page() -> None:
+    from amane.crawlers.http import collect_details
+
     search = "https://www.minnano-av.com/search_result.php?search_scope=actress&search_word=%E8%A9%A6%E9%A8%93%E8%8A%B1%E5%AD%90&search=Go"
-    web, requested = _web({search: _search_page(("actress1.html", "試験花子")), ACTRESS: _exact_hit_page()})
+    web, requested = _recording_web({search: _search_page(("actress1.html", "試験花子")), ACTRESS: _exact_hit_page()})
     crawler = MinnanoActorCrawler(HttpClient(web=web))
-    meta = await crawler.fetch("試験花子")
-    assert meta is not None and _urls(requested) == [search, ACTRESS]
+    with collect_details() as collector:
+        meta = await crawler.fetch("試験花子")
+    assert meta is not None and requested == [search, ACTRESS]
+    assert [p.url for p in collector.pages] == [ACTRESS]  # 搜索结果列表页不留
 
 
 # ----- 演员刮削: 只用判定通过的已知网址 -----
@@ -582,3 +621,68 @@ async def test_handler_uses_known_url_only_for_accepted_identity(repo: Any, stat
     handler = ActorScrapeHandler(repo, _FakeFactory(cast("dict", {"minnano": crawler})), AsyncMock(), hot)
     await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
     assert (crawler.searches == 0) is uses_known
+
+
+@pytest.mark.asyncio
+async def test_stored_page_is_found_after_many_unchanged_observations_with_different_bytes(
+    real_store: SourcesStore,
+) -> None:
+    """资料相同、页面字节不同, 连续观测 6 次: 只有第一次存了正文, 第 6 次仍能取回."""
+    from amane.aggregate.models import SiteObservation
+    from amane.crawlers.http import PageCapture
+
+    payload = ActorMetadata(name="試験花子", source_url=ACTRESS).model_dump(exclude_none=False)
+    first: bytes | None = None
+    for n in range(6):
+        cap = PageCapture()
+        body = f"<html>actress {n}</html>".encode()
+        first = first or body
+        cap(
+            method="GET",
+            url=ACTRESS,
+            final_url=None,
+            http_status=200,
+            content_type="text/html",
+            body=body,
+            rendered=False,
+        )
+        obs = SiteObservation(
+            key="minnano",
+            payload=payload,
+            detail_url=ACTRESS,
+            fetched_at=datetime.now(UTC) + timedelta(minutes=n),
+            pages=list(cap.pages),
+        )
+        await real_store.record_observations(subject_kind="actor", subject_key="9", observations=[obs], actor_id=9)
+    found = await real_store.stored_detail_page(
+        subject_kind="actor", subject_key="9", site_key="minnano", detail_url=ACTRESS
+    )
+    assert found is not None and found[0] == first
+
+
+@pytest.mark.asyncio
+async def test_fresh_page_is_trusted_even_for_a_new_release(stored: Any) -> None:
+    """1 天内的页 (含进程缓存) 不做新片判断: 同一位演员的第二部新片不再取实时页."""
+    stored(_actress_page(listed=(("av101.html", "tsta00999", "別の作品"),)), age=timedelta(hours=2))
+    crawler, requested, _ = _crawler({})
+    released = datetime.now(UTC).date().isoformat()
+    with pytest.raises(SourceError):
+        await crawler.fetch(_q_released(released))
+    assert requested == []
+
+
+@pytest.mark.asyncio
+async def test_not_found_reused_only_when_no_request_was_sent(stored: Any) -> None:
+    """两位演员: 一位靠留存页判未命中 (0 请求), 另一位没有已知页面要实时搜索 → 记普通 not_found."""
+    stored(_actress_page(listed=(("av101.html", "tsta00999", "別の作品"),)))
+    web, requested = _web({})
+    other_search = (
+        "https://www.minnano-av.com/search_result.php?search_scope=actress&search_word=%E4%BB%96%E4%BA%BA&search=Go"
+    )
+    web, requested = _web({other_search: _search_page()})
+    repo = _Repo({"試験花子": [_actor()]})
+    reuse = MinnanoReuse(cast("Any", repo), days=30)
+    crawler = MinnanoFilmCrawler(HttpClient(web=web), reuse=reuse)
+    with pytest.raises(SourceError) as info:
+        await crawler.fetch(_query(actors=[_female("試験花子"), _female("他人")]))
+    assert requested and info.value.detail == "TSTA-123"

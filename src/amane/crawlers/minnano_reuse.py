@@ -49,7 +49,10 @@ NEW_RELEASE_MARGIN = timedelta(days=7)
 """片的发售日不早于「页面观测时刻 − 这段时间」就不拿这页判未命中 (页面可能还没列到新片)."""
 _PROFILE_MARK = "act-profile"
 REUSED_MISS_DETAIL = "not_found_reused"
-"""靠留存页 / 缓存页判的未命中 (没发请求) 的 ``SourceError.detail``; 第一层 fetch_attempts 的 reason 据此记 ``not_found_reused``."""
+"""靠留存页 / 缓存页判的未命中、且这部片**完全没发请求**的 ``SourceError.detail``; 第一层 fetch_attempts 的 reason 据此记 ``not_found_reused``
+(只要有一位演员实时搜索 / 取过页, 就是普通的 not_found)."""
+FRESH_PAGE_AGE = timedelta(days=1)
+"""观测不超过这么久的页 (含进程缓存) 不做「新片 − 7 天」判断: 同一位演员的第二部新片不必再取一次实时页."""
 """进程内缓存的页数上限 (LRU); 一页约几十到两百 KB."""
 _MAX_ACTORS_PER_NAME = 4
 """一个名字最多看几位库内同名演员 (再多说明名字太泛, 不按库里的记录走)."""
@@ -77,6 +80,8 @@ def is_profile_page(text: str) -> bool:
 
 def too_new_for_page(releases: Sequence[str | None], observed_at: datetime) -> bool:
     """片的发售日 (任一个) 不早于页面观测时刻 − 7 天: 页面可能还没列到它. 发售日都读不出来时视为不新 (照常用页面)."""
+    if datetime.now(UTC) - observed_at <= FRESH_PAGE_AGE:
+        return False
     cutoff = (observed_at - NEW_RELEASE_MARGIN).date()
     for value in releases:
         if not value:

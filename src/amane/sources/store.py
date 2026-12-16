@@ -516,7 +516,8 @@ class SourcesStore:
         """某个对象 (如一位演员) 在某站当前快照的最新一份留存页面原文, 和这份快照**最后一次观测**的时刻 (快照取得时刻与它的
         ``snapshot_seen`` 里最晚的 ``seen_at`` 取晚者: 内容没变就是资料没变, 页面仍然有效); 没有留存、库不可用、出错都返回 ``None``.
 
-        只读: 当前快照 (没被取代的) 及其 ``snapshot_seen`` 关联的页面里, 正文哈希非空且原文库里取得到的最新一份.
+        只读: 当前快照 (没被取代的) 及其 ``snapshot_seen`` 关联的页面里, 正文哈希非空且原文库里取得到的最新一份. **不设行数上限**:
+        演员页每次取回的字节都可能不同, 资料不变时来源库只记哈希不存正文, 最新的若干行没有正文, 要往前找到真存了正文的那一行.
         """
         if self._pages is None:
             return None
@@ -528,7 +529,7 @@ class SourcesStore:
                 "FROM snapshots s JOIN page_fetches pf ON pf.snapshot_id = s.id "
                 "WHERE s.subject_kind = ? AND s.subject_key = ? AND s.site_key = ? AND s.detail_url = ? "
                 "AND s.superseded_by IS NULL AND pf.superseded_by IS NULL AND pf.truncated = 0 "
-                "AND pf.page_sha256 IS NOT NULL ORDER BY pf.fetched_at DESC, pf.id DESC LIMIT 3",
+                "AND pf.page_sha256 IS NOT NULL ORDER BY pf.fetched_at DESC, pf.id DESC",
                 (subject_kind, subject_key, site_key, normalize_detail_url(detail_url)),
             ) as cur:
                 rows = [(str(r[0]), str(r[1]), str(r[2]) if r[2] else None) for r in await cur.fetchall()]
