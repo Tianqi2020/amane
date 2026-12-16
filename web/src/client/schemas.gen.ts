@@ -2400,6 +2400,13 @@ export const BrowserConfigSchema = {
             title: 'Solver Reuse Proxy',
             default: '',
             'x-secret': 'url'
+        },
+        challenge_reprobe_minutes: {
+            type: 'integer',
+            maximum: 1440,
+            minimum: 0,
+            title: 'Challenge Reprobe Minutes',
+            default: 10
         }
     },
     additionalProperties: false,
@@ -11112,6 +11119,7 @@ export const HotSettingsSchema = {
                 max_clients: 50,
                 browser: {
                     backend: [],
+                    challenge_reprobe_minutes: 10,
                     solver_concurrency: 2,
                     solver_reuse_clearance: true,
                     solver_reuse_proxy: '',
