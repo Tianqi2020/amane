@@ -347,7 +347,14 @@ def fill_from_nfo(meta: AggregatedMetadata, c: FieldComparison) -> None:
     """网上没有值、只有旧 NFO 有值的字段: 取旧 NFO 的值, 来源记旧 NFO. 不需要裁决, 比对失败时也靠它补上这类字段."""
     assert c.verdict is Verdict.NFO_ONLY and c.nfo is not None
     set_field(meta, c.field, c.nfo)
+    if _written_empty(meta, c.field):
+        return  # 写下的值为空 (导演全是占位值被滤掉): 没有值就不记来源
     meta.field_sources[str(c.field)] = NFO_SOURCE
+
+
+def _written_empty(meta: AggregatedMetadata, name: MetadataField) -> bool:
+    value = getattr(meta, str(name), None)
+    return value is None or value == "" or value == []
 
 
 def apply_import(
@@ -361,16 +368,38 @@ def apply_import(
     outcome = ImportOutcome()
     for c in comparisons:
         match c.verdict:
-            case Verdict.EMPTY | Verdict.AGREE | Verdict.ONLINE_ONLY:
+            case Verdict.ONLINE_ONLY:
+                # 聚合结果里没有、证据里某个身份通过的站有值: 取该站的值, 不用旧 NFO (旧 NFO 不是可靠来源).
+                if c.online_source is not None and c.online is not None and _written_empty(meta, c.field):
+                    set_field(meta, c.field, c.online)
+                    meta.field_sources[str(c.field)] = c.online_source
+                continue
+            case Verdict.EMPTY | Verdict.AGREE:
                 continue
             case Verdict.NFO_ONLY:
                 fill_from_nfo(meta, c)
             case Verdict.RULED:
                 assert c.nfo is not None and c.decided is not None
                 set_field(meta, c.field, c.decided)
-                # 取网上实体日时来源仍是该站; 沿用旧 NFO 时来源改记旧 NFO. 不加锁: 规则每次带旧 NFO 的刮削都会重算.
+                # 取值来源仍是给出该值的网上站 (不加锁: 规则每次带旧 NFO 的刮削都会重算); 值等于旧 NFO 时来源改记旧 NFO.
                 if c.decided == c.nfo:
                     meta.field_sources[str(c.field)] = NFO_SOURCE
+                if c.needs_review:
+                    # 与旧 NFO 相差太大: 值照网上取, 另留一条待人工审的行 (旧 NFO 不参与定值).
+                    outcome.reviews.append(
+                        NfoFieldReview(
+                            metadata_id=0,
+                            field=c.field,
+                            status=NfoReviewStatus.PENDING,
+                            choice=None,
+                            nfo_value=c.nfo,
+                            online_value=c.online,
+                            evidence=dict(c.evidence),
+                            confidence=None,
+                            reason=f"{RULE_REASON_PREFIX} {c.rule}; 旧 NFO 与网上相差一年以上, 转人工审",
+                        )
+                    )
+                    continue
                 outcome.reviews.append(
                     NfoFieldReview(
                         metadata_id=0,

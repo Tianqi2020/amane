@@ -1,0 +1,128 @@
+"""(fork) 发售日取值: 兜底站的实体日也参与取值、再版日不当实体日、站间不一致按独立站点票数取、单一来源与别处相差一年以上转人工审."""
+
+import pytest
+
+from amane.aggregate.release_dates import DateSource, is_reissue_snapshot, pick_dates, source_of
+from amane.crawlers.editions import EditionKind, EditionRef, image_cid, is_reissue_cid
+from amane.crawlers.models import MediaMetadata
+from amane.crawlers.sites.dmm import merge_digital_mono
+from tests.aggregate.test_engine import MockCrawler
+from tests.aggregate.test_rescue import WB, _film, _gone_dmm_crawlers, _run
+
+
+def _src(
+    key: str, physical: str | None = None, digital: str | None = None, undeclared: str | None = None
+) -> DateSource:
+    return DateSource(key, physical, digital, undeclared)
+
+
+class TestPick:
+    def test_gvg268_reissue_cid_is_not_the_entity_date(self) -> None:
+        """GVG-268: 抓到的通販 cid 7gvg268 实际是 DOD 重制 (图片 cid 7gvg268so), 日期 2018-10-18; r18dev 给原版 2016-02-18."""
+        dmm = MediaMetadata(
+            number="GVG-268",
+            release="2018-10-18",
+            release_physical="2018-10-18",
+            thumb_urls=["https://pics.dmm.co.jp/mono/movie/adult/7gvg268so/7gvg268sopl.jpg"],
+        )
+        r18 = MediaMetadata(number="GVG-268", release="2016-02-18", release_physical="2016-02-18")
+        sources = [s for k, d in (("dmm", dmm), ("r18dev:ja", r18)) if (s := source_of(k, d)) is not None]
+        picked = pick_dates(sources)
+        assert picked.physical == ("2016-02-18", "r18dev:ja")
+        assert picked.reissue == ("2018-10-18", "dmm")
+
+    @pytest.mark.parametrize("number", ["GAJK-001", "REAL-816", "REAL-825", "MDBK-222"])
+    def test_relisted_dmm_date_dropped_when_another_site_is_near_the_digital_date(self, number: str) -> None:
+        """DMM 重新上架: 实体日比自己的配信日晚两年, 别的独立站的实体日接近该配信日, 丢掉 DMM 的实体日."""
+        dmm = _src("dmm", physical="2019-05-10", digital="2017-03-03")
+        other = _src("javlibrary", physical="2017-03-24")
+        picked = pick_dates([dmm, other])
+        assert picked.physical == ("2017-03-24", "javlibrary"), number
+        assert picked.dropped == [("dmm", "2019-05-10")]
+
+    def test_relisted_date_kept_when_nobody_else_has_an_entity_date(self) -> None:
+        picked = pick_dates([_src("dmm", physical="2019-05-10", digital="2017-03-03")])
+        assert picked.physical == ("2019-05-10", "dmm")
+
+    def test_javbus_undeclared_date_is_not_an_entity_date(self) -> None:
+        picked = pick_dates([_src("javbus", undeclared="2019-01-01"), _src("dmm", digital="2019-01-01")])
+        assert picked.physical is None
+        assert picked.digital == ("2019-01-01", "dmm")
+
+    def test_disagreement_takes_earliest_supported_by_two_independent_sites(self) -> None:
+        sources = [
+            _src("dmm", physical="2018-06-01"),
+            _src("javlibrary", physical="2016-02-18"),
+            _src("sougouwiki_film", physical="2016-02-20"),
+            _src("official", physical="2018-06-01"),
+        ]
+        assert pick_dates(sources).physical == ("2016-02-18", "javlibrary")
+
+    def test_dmm_and_r18dev_are_one_independent_source(self) -> None:
+        """dmm 与 r18dev 数据同源, 只算一票: 它们给的较早日期没有第二个独立来源支持, 按取值顺序取第一个."""
+        sources = [
+            _src("dmm", physical="2018-06-01"),
+            _src("r18dev:ja", physical="2016-02-18"),
+            _src("javdb", physical="2018-06-02"),
+        ]
+        assert pick_dates(sources).physical == ("2018-06-01", "dmm")
+
+    def test_nsps123_single_official_date_disagreeing_with_others_goes_to_review(self) -> None:
+        sources = [
+            _src("official", physical="2013-05-01"),
+            _src("dmm", digital="2011-04-01"),
+            _src("javbus", undeclared="2011-04-01"),
+        ]
+        picked = pick_dates(sources)
+        assert picked.physical == ("2013-05-01", "official")
+        assert picked.review is not None
+        assert picked.review.chosen_key == "official"
+        assert set(picked.review.others) == {"dmm", "javbus"}
+
+    def test_two_independent_supporters_do_not_need_review(self) -> None:
+        sources = [
+            _src("dmm", physical="2013-05-01"),
+            _src("official", physical="2013-05-03"),
+            _src("javbus", undeclared="2011-04-01"),
+        ]
+        assert pick_dates(sources).review is None
+
+    def test_only_reissue_date_is_last_resort(self) -> None:
+        data = MediaMetadata(number="X", release_reissue="2019-01-01")
+        picked = pick_dates([s for s in [source_of("dmm", data)] if s])
+        assert picked.physical is None and picked.digital is None
+        assert picked.reissue == ("2019-01-01", "dmm")
+
+
+class TestReissueDetection:
+    def test_cid_helpers(self) -> None:
+        assert image_cid("https://pics.dmm.co.jp/mono/movie/adult/7gvg268so/7gvg268sopl.jpg") == "7gvg268so"
+        assert is_reissue_cid("7gvg268so") and is_reissue_cid("1gvg00268dod")
+        assert not is_reissue_cid("7gvg268") and not is_reissue_cid("1sdms00491ai")
+
+    def test_edition_kind_marks_reissue_for_any_site(self) -> None:
+        data = MediaMetadata(
+            number="X",
+            release_physical="2020-01-01",
+            edition=EditionRef(kind=EditionKind.REISSUE, product_id="x"),
+        )
+        assert is_reissue_snapshot("dmm", data)
+        assert source_of("dmm", data) == DateSource("dmm", None, None, None, "2020-01-01")
+
+    def test_merge_digital_mono_keeps_reissue_out_of_physical(self) -> None:
+        digital = MediaMetadata(number="X", release="2016-02-18", release_digital="2016-02-18")
+        mono = MediaMetadata(number="X", release="2018-10-18", release_reissue="2018-10-18")
+        merged = merge_digital_mono(digital, mono)
+        assert merged.release_physical is None
+        assert merged.release == "2016-02-18"
+        assert merged.release_reissue == "2018-10-18"
+
+
+@pytest.mark.asyncio
+async def test_rescue_site_entity_date_overrides_the_chain_date() -> None:
+    """兜底站 (存档 DMM) 的实体日参与取值: 前两段只有没声明种类的日期时, 实体日压过它, 来源指向兜底站."""
+    rescue = MockCrawler(_film(release="2018-08-17", release_physical="2018-08-17", plot="あらすじ"))
+    result = await _run(_gone_dmm_crawlers(rescue))
+    meta = result.metadata
+    assert (meta.release, meta.release_physical) == ("2018-08-17", "2018-08-17")
+    assert meta.field_sources["release"] == WB

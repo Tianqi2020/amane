@@ -493,16 +493,25 @@ async def test_no_llm_small_difference_not_held(
 
 
 @pytest.mark.parametrize(
-    ("nfo_release", "release", "source", "decided_source", "choice"),
+    ("nfo_release", "release", "source", "decided_source", "choice", "status"),
     [
-        # 网上有实体日: 用实体日, 来源仍是网上.
-        ("2024-01-01", "2025-07-24", "dmm", "dmm", NfoReviewChoice.ONLINE),
-        # 网上只有配信日: 沿用旧 NFO, 来源改记旧 NFO.
-        ("2024-01-01", "2025-06-17", "dmm", "local_nfo", NfoReviewChoice.NFO),
+        # 网上有实体日, 与旧 NFO 相差一年以上: 取实体日, 来源仍是网上, 另转人工审 (旧 NFO 不参与定值).
+        ("2024-01-01", "2025-07-24", "dmm", "dmm", None, NfoReviewStatus.PENDING),
+        # 网上有实体日, 相差不到一年: 取实体日, 规则定值.
+        ("2025-03-01", "2025-07-24", "dmm", "dmm", NfoReviewChoice.ONLINE, NfoReviewStatus.LLM),
+        # 网上只有配信日: 取网上 (旧 NFO 不是依据, 不再沿用), 来源仍是网上.
+        ("2025-03-01", "2025-06-17", "dmm", "dmm", NfoReviewChoice.ONLINE, NfoReviewStatus.LLM),
+        # 网上只有配信日且与旧 NFO 相差一年以上: 取网上, 转人工审.
+        ("2024-01-01", "2025-06-17", "dmm", "dmm", None, NfoReviewStatus.PENDING),
     ],
 )
 def test_apply_import_release_ruled_by_rule(
-    nfo_release: str, release: str, source: str, decided_source: str, choice: NfoReviewChoice
+    nfo_release: str,
+    release: str,
+    source: str,
+    decided_source: str,
+    choice: NfoReviewChoice | None,
+    status: NfoReviewStatus,
 ) -> None:
     physical = "2025-07-24" if release == "2025-07-24" else None
     meta = AggregatedMetadata(
@@ -518,13 +527,13 @@ def test_apply_import_release_ruled_by_rule(
 
     outcome = apply_import(meta, [comparison], {}, min_confidence=0.8)
 
-    assert meta.release == (physical or nfo_release)
+    assert meta.release == (physical or release)
     assert meta.field_sources["release"] == decided_source
     [review] = outcome.reviews
-    # 规则定值不留待审, 也没有大模型把握度.
-    assert (review.status, review.choice, review.confidence) == (NfoReviewStatus.LLM, choice, None)
+    # 规则定值没有大模型把握度; 相差一年以上的转人工审 (待审行), 值仍是网上的.
+    assert (review.status, review.choice, review.confidence) == (status, choice, None)
     assert review.reason.startswith("规则:")
-    assert outcome.pending == 0
+    assert outcome.pending == (1 if status is NfoReviewStatus.PENDING else 0)
 
 
 class DatesCrawler:
@@ -551,6 +560,8 @@ class DatesCrawler:
 async def test_release_never_goes_to_llm(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, nfo_release: str, stored_release: str
 ) -> None:
+    # 旧 NFO 与网上相差一年以上 (nfo_differs): 值取网上, 另转人工审 (待审行), 不问大模型.
+    expected_pending = ["release"] if nfo_release == "2024-01-01" else []
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
@@ -570,7 +581,7 @@ async def test_release_never_goes_to_llm(
     assert meta is not None
     assert (meta.release, meta.release_physical, meta.release_digital) == (stored_release, "2025-07-24", "2025-06-17")
     assert result.result is not None and result.result.legacy_nfo is not None
-    assert result.result.legacy_nfo.pending_review == []
+    assert result.result.legacy_nfo.pending_review == expected_pending
 
 
 def test_difference_summary_includes_ruled_release() -> None:
