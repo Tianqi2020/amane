@@ -27,16 +27,47 @@ def cookie_signature(cookies: Mapping[str, str] | None) -> str:
 
 
 class ChallengeMemory:
-    def __init__(self, *, ttl_s: float = DEFAULT_CHALLENGE_TTL_S, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        *,
+        ttl_s: float = DEFAULT_CHALLENGE_TTL_S,
+        reprobe_s: float = 0.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._ttl_s = ttl_s
+        self._reprobe_s = reprobe_s
         self._clock = clock
         self._entries: dict[str, tuple[float, str]] = {}
+        self._next_probe: dict[str, float] = {}
 
     def add(self, scope: str, signature: str = "") -> None:
-        self._entries[scope] = (self._clock() + self._ttl_s, signature)
+        now = self._clock()
+        self._entries[scope] = (now + self._ttl_s, signature)
+        if self._reprobe_s > 0:
+            self._next_probe[scope] = now + self._reprobe_s
+
+    def probe_pending(self, scope: str, signature: str = "") -> bool:
+        """同 ``probe_due`` 但不消耗这次重探机会."""
+        return (
+            self._reprobe_s > 0 and self.active(scope, signature) and self._clock() >= self._next_probe.get(scope, 0.0)
+        )
+
+    def probe_due(self, scope: str, signature: str = "") -> bool:
+        """记忆仍有效、但已过了重探间隔: 返回真并把下次重探推后 (同一时刻只放行一个请求去直连试探).
+
+        质询常是一时的 (限速 / 出口 / 指纹), 记忆却要保持 12 小时, 期间每个请求都白走一趟 solver; 间隔 ``reprobe_s`` 为 0 时关闭.
+        """
+        if self._reprobe_s <= 0 or not self.active(scope, signature):
+            return False
+        now = self._clock()
+        if now < self._next_probe.get(scope, 0.0):
+            return False
+        self._next_probe[scope] = now + self._reprobe_s
+        return True
 
     def discard(self, scope: str) -> None:
         self._entries.pop(scope, None)
+        self._next_probe.pop(scope, None)
 
     def active(self, scope: str, signature: str = "") -> bool:
         """该来源在此 cookie 签名下仍记着被质询挡住, 且未过期."""
@@ -46,6 +77,7 @@ class ChallengeMemory:
         expires, recorded = entry
         if self._clock() >= expires or recorded != signature:
             del self._entries[scope]
+            self._next_probe.pop(scope, None)
             return False
         return True
 
