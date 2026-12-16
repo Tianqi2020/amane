@@ -22,11 +22,17 @@ from zoneinfo import ZoneInfo
 import structlog
 
 from ..config import NfoImportConfig
+from ..enums import QUOTA_COOLDOWN_FAILURE, QUOTA_EXHAUSTED_FAILURE
 
 logger = structlog.get_logger()
 
-_STRIPPED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
+_STRIPPED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDECODE")
 """去掉这些变量, 确保走订阅登录而不是被它们改走 API."""
+
+_STRIPPED_ENV_PREFIXES = ("CLAUDE_CODE_", "CLAUDE_AGENT_SDK_")
+"""以这些开头的变量也去掉: 开发版常由某个 Claude 会话起的脚本重启, 会继承那个会话的变量 (宿主授权、会话账号、
+OAuth 令牌等). 子进程 ``claude`` 读到它们就会用那个会话的身份 (可能是已换掉的旧账号) 而不是本机登录的订阅,
+12-16 就因此在本机已换号后仍拿到旧账号的「本周到顶」. 去掉后一律按本机 ``claude`` 的登录走 (``CLAUDE_CONFIG_DIR`` 保留)."""
 
 _LIMIT_PATTERNS = (
     re.compile(r"you(?:'|\u2019)?ve hit your\b"),  # "You've hit your limit · resets 3pm (...)"
@@ -212,7 +218,9 @@ class ClaudeCliClient:
         return shutil.which(self._path or "claude")
 
     def _env(self) -> dict[str, str]:
-        return {k: v for k, v in os.environ.items() if k not in _STRIPPED_ENV}
+        return {
+            k: v for k, v in os.environ.items() if k not in _STRIPPED_ENV and not k.startswith(_STRIPPED_ENV_PREFIXES)
+        }
 
     def _args(self, exe: str, system: str) -> list[str]:
         args = [
@@ -289,6 +297,12 @@ class ClaudeCliClient:
             raw_error=raw_error[:_LIMIT_LOG_CHARS],  # 原始报错 (排查是真到顶还是误判)
         )
 
+    @property
+    def cooldown_until(self) -> datetime | None:
+        """额度冷却的结束时刻 (含时区); 没在冷却或已结束时为 None."""
+        until = self._cooldown_until
+        return until if until is not None and datetime.now().astimezone() < until else None
+
     def cooling_down(self) -> bool:
         return self._cooldown_until is not None and datetime.now().astimezone() < self._cooldown_until
 
@@ -299,7 +313,7 @@ class ClaudeCliClient:
     async def ask_answer(self, label: str, system: str, user: str) -> CliAnswer:
         """同 ``ask``, 另带实际作答的模型."""
         if self.cooling_down():
-            return CliAnswer(None, failure="额度冷却中")
+            return CliAnswer(None, failure=QUOTA_COOLDOWN_FAILURE)
         exe = self._executable()
         if exe is None:
             if not self._missing_logged:
@@ -310,14 +324,14 @@ class ClaudeCliClient:
             outcome = _Outcome()
             for attempt in range(1, _ATTEMPTS + 1):
                 if self.cooling_down():
-                    return CliAnswer(None, failure="额度冷却中")
+                    return CliAnswer(None, failure=QUOTA_COOLDOWN_FAILURE)
                 started = time.monotonic()
                 outcome = await asyncio.to_thread(self._run, exe, system, user)
                 if outcome.text is not None:
                     return CliAnswer(outcome.text, outcome.model)
                 if outcome.limited:
                     self._enter_cooldown(outcome.limited_until, outcome.error)
-                    return CliAnswer(None, failure="额度用尽")
+                    return CliAnswer(None, failure=QUOTA_EXHAUSTED_FAILURE)
                 if outcome.category == "内容审核拦截":
                     # 同样的请求重试必定再被拦, 不再重试.
                     logger.warning("claude cli request blocked", label=label, error=outcome.error)

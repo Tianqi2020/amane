@@ -4,13 +4,14 @@ import asyncio
 import logging
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx2 as httpx
 import structlog
 
-from ..aggregate.reconcile import FieldValue
+from ..aggregate.reconcile import FieldValue, OrderRule
 from ..config import NfoConfig, NfoLlmProvider, R18Config, RatingConfig, VideoInfoConfig
 from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
@@ -63,12 +64,13 @@ from ..handlers import (
     VideoInfoBackfillHandler,
 )
 from ..handlers.duration_review import check_durations
+from ..handlers.genre_canon import tag_target
 from ..handlers.performer_flag_sync import PENDING_FILENAME  # (fork)
 from ..library import InventoryStore
 from ..library.journal import get_journal
 from ..lineage.store import LineageStore
 from ..llm import TranslationCache, TranslationCoalescer, build_translator
-from ..llm.adjudicator import build_adjudicator
+from ..llm.adjudicator import ClaudeCliAdjudicator, build_adjudicator
 from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
 from ..llm.genre_judge import build_genre_judge
@@ -99,6 +101,7 @@ if TYPE_CHECKING:
     from ..db.embeddings import EmbeddingStore
     from ..db.repository import Repository
     from ..events import EventBus
+    from ..handlers.cooldown_retry import CooldownRetryScheduler
     from ..handlers.hot_source import HotSource
     from ..handlers.protocol import TaskHandler
     from ..handlers.review_retry import ReviewRetryService
@@ -106,6 +109,7 @@ if TYPE_CHECKING:
     from ..llm.adjudicator import ConflictAdjudicator
     from ..llm.local_service import LocalServiceManager
     from ..media import ResourceStore
+    from ..parsing import ContentType
     from ..release import ReleaseChecker
     from ..scheduler.feeds import FeedService
     from ..scheduler.service import WatcherService
@@ -469,7 +473,9 @@ class AppRuntime:
     llm_service: LocalServiceManager | None = None
     """本机翻译服务 (Ollama) 的启停与日志; 只响应界面操作, 不自动拉起."""
     review_retry: ReviewRetryService | None = None
-    """审核页「重试」的执行与进度; 首次使用时由接口层创建."""
+    """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
+    cooldown_retry: CooldownRetryScheduler | None = None
+    """额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (``handlers/cooldown_retry.py``); 启动编排里挂上, 关闭时停."""
     resume_pending: bool = False
     resume_scope: frozenset[int] = frozenset()
     """启动清扫后排队的刮削 / 整理 / 演员刮削 / 刷新的 id 集合: 待决定的恢复只处理它们."""
@@ -553,6 +559,48 @@ class AppRuntime:
         """当前 worker 的刮削处理器所用的裁决器 (随热配置重建而更新); 未启用或缺密钥时为 None."""
         handler = self.worker.handler(TaskType.SCRAPE)
         return handler.adjudicator if isinstance(handler, ScrapeHandler) else None
+
+    def current_cooldown_until(self) -> datetime | None:
+        """当前 Claude CLI 裁决器的额度冷却结束时刻 (没有 CLI 裁决器或没在冷却时为 None)."""
+        adjudicator = self.current_adjudicator()
+        return adjudicator.client.cooldown_until if isinstance(adjudicator, ClaudeCliAdjudicator) else None
+
+    def get_review_retry(self) -> ReviewRetryService:
+        """审核页「重试」用的服务 (首次使用时创建, 之后复用同一个: 忙碌标记与进度按整个应用算)."""
+        if self.review_retry is None:
+            from ..handlers.review_retry import ReviewRetryService
+
+            def order_rule(content_type: ContentType) -> OrderRule:
+                hot = self.config.hot
+                return OrderRule(
+                    frozenset(hot.nfo_import.order_fields), tuple(hot.scraping.content_routes.get(content_type, ()))
+                )
+
+            self.review_retry = ReviewRetryService(
+                self.repo,
+                lambda: self.current_adjudicator(),
+                lambda: self.config.hot.nfo_import.min_confidence,
+                lambda field, value, number: self.translate_value(field, value, number),
+                get_tag_rules=lambda: [self.config.hot.nfo.tags, NfoConfig().tags],
+                get_order_rule=order_rule,
+                get_tag_target=lambda: tag_target(self.config.hot),
+                get_translator=lambda: self.hot_source.translator() if self.hot_source is not None else None,
+            )
+        return self.review_retry
+
+    def start_cooldown_retry(self) -> None:
+        """挂上并启动冷却后自动重裁 (幂等)."""
+        if self.cooldown_retry is None:
+            from ..handlers.cooldown_retry import CooldownRetryScheduler
+
+            self.cooldown_retry = CooldownRetryScheduler(
+                self.repo,
+                self.get_review_retry,
+                self.current_cooldown_until,
+                lambda: self.current_adjudicator() is not None,
+                lambda: self.worker.is_paused,
+            )
+        self.cooldown_retry.start()
 
     async def translate_value(
         self, field: MetadataField, value: FieldValue, number: str = ""
@@ -891,6 +939,8 @@ class AppRuntime:
                     await worker.wait_stopped()
             for worker in workers:
                 await worker.shutdown_active()
+            if self.cooldown_retry is not None:
+                await self.cooldown_retry.aclose()
             if self.review_retry is not None:
                 await self.review_retry.aclose()
             # 刮削类放回队列, 下次启动自动重跑 (uvicorn --reload 的重载也走这里); 其余标失败.

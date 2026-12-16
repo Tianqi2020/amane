@@ -2217,8 +2217,8 @@ async def _guarded_rescue(
     unavailable = {
         name: "no_allowed_fields" for name in dict.fromkeys(ordered) if name in crawlers and not allowed[name]
     }
-    cache_only = _CACHE_ONLY_SITES.get()
-    names = [name for name in dict.fromkeys(ordered) if name in crawlers and allowed[name] and name not in cache_only]
+    # (fork) 只读快照的兜底站 (只补抓指定站 / 按部分重刮) 也留在名单里: ``_fetch_one`` 对它们只复用库里快照 (记入 ``frozen_sites``), 不发请求.
+    names = [name for name in dict.fromkeys(ordered) if name in crawlers and allowed[name]]
     if not names:
         # 没有兜底来源可请求: 前两段只有单个站点组列了的共演 (主合并不再单凭一个站点组并进名单, Q178) 仍要记成待审, 不能无声无息消失.
         try:
@@ -2508,6 +2508,12 @@ async def _collect_rescue(
             data = None if error is not None else task.result()[1]
             if error is not None:
                 current().warning("rescue source raised", site=node.site, number=query.number, error=repr(error))
+            if data is None and node.site in _CACHE_ONLY_SITES.get():
+                # (fork) 这个兜底站这次只读快照 (没点名): 库里没有可用快照就当没取到, 不是请求失败.
+                if not is_on_demand:
+                    state.fetched[key] = None
+                state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.SKIPPED, "cache_only")
+                continue
             if data is None:
                 # 按需站请求失败: 前两段的旧快照继续参与聚合 (不丢字段), 记成沿用旧快照 (库里照旧保留并打失败标记).
                 retained = _retain_on_demand(state, key, is_on_demand)

@@ -549,6 +549,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 登记进后台集合, 与整理触发的清理互斥, 关闭时由 ``cancel_background_sweeps`` 取消.
     schedule_trailer_sweep(resource_store, repo, lambda: hot, startup=True)
 
+    runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
+
     logger.info("amane service ready")
     return AppSession(
         runtime=runtime,

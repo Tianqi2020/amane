@@ -16525,6 +16525,31 @@ export const MetadataBatchScrapeRequestSchema = {
             description: '这批重刮不排自动整理',
             default: false
         },
+        parts: {
+            items: {
+                $ref: '#/components/schemas/ScrapePart'
+            },
+            type: 'array',
+            uniqueItems: true,
+            title: 'Parts',
+            description: '(fork) 只重做这几块 (metadata / images / translation), 见 ScrapeRequest.parts; 空 = 整部. 非空时默认不排自动整理'
+        },
+        only_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Only Sites',
+            description: '(fork) 只补抓这些站, 见 ScrapeRequest.only_sites'
+        },
+        fresh_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Fresh Sites',
+            description: '(fork) 这些站强制重新请求, 见 ScrapeRequest.fresh_sites'
+        },
         reimport_fields: {
             items: {
                 $ref: '#/components/schemas/MetadataField'
@@ -25075,6 +25100,17 @@ export const ScheduleUpdateRequestSchema = {
     description: 'PATCH 请求体. ``submission`` 由路由校验后写入 payload, 其 type 须与计划的 task_type 一致;\n修改 task_type 须删除后重建.'
 } as const;
 
+export const ScrapePartSchema = {
+    type: 'string',
+    enum: [
+        'metadata',
+        'images',
+        'translation'
+    ],
+    title: 'ScrapePart',
+    description: '(fork) 按部分重刮: 刮削只重做这几块, 其余字段保持库里现值, 也不为它们发请求. 空集 = 整部.'
+} as const;
+
 export const ScrapeResultSchema = {
     properties: {
         type: {
@@ -25384,6 +25420,31 @@ export const ScrapeSubmissionSchema = {
             title: 'Variant',
             description: '同号有多个条目时指明刮哪一个 (没有文件的按条目重刮用)',
             default: ''
+        },
+        parts: {
+            items: {
+                $ref: '#/components/schemas/ScrapePart'
+            },
+            type: 'array',
+            uniqueItems: true,
+            title: 'Parts',
+            description: '(fork) 只重做这几块: metadata (文本字段按库里快照重新合并) / images (海报、封面、剧照、预告片重新挑选并下载; 没有封面候选时只请求没有快照的图片站) / translation (标题、简介、标签重新翻译; 复用译文缓存由 use_cache 的 trans 决定). 非空时不请求任何来源站 (only_sites 点名的除外), 范围外的字段保持现值, 且默认不排自动整理; 空 = 整部'
+        },
+        only_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Only Sites',
+            description: '(fork) 只补抓这些站: 只有它们发请求 (绕过失败冷却), 其余站只用库里的快照, 没有快照的站不请求; 空 = 照常刮所有站. 可与 parts 同用'
+        },
+        fresh_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Fresh Sites',
+            description: '(fork) 这些站不复用库里的快照 (含记着的详情页地址), 强制重新请求; 其余站照常用缓存 (除非同时给了 only_sites)'
         },
         type: {
             type: 'string',

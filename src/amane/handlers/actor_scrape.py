@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
@@ -871,11 +872,20 @@ def _names_for(crawler: object, names: Sequence[str], romaji: Sequence[str]) -> 
     """需要罗马字名的来源: 原查找名之后追加 r18dev 罗马字名 (已在查找名里的不重复); 其它来源原样."""
     if getattr(crawler, "needs_romaji_name", False) is not True or not romaji:
         return names
-    have = {n.casefold() for n in names}
     # (fork) r18dev 的罗马字多是日本式「姓 名」, javdatabase 的演员页地址是「名-姓」: 两个词的反过来给, 爬虫第一次直取就能命中
     # (开发版 49 个演员任务的日志里 42 个原序直取是 404、反序才命中, 每次 404 占主机门 5 秒); 少数本来就是「名 姓」的, 爬虫回退试原序, 与旧做法同样两次请求
     flipped = [" ".join(reversed(r.split())) if len(r.split()) == 2 else r for r in romaji]
+    # (fork) Q227: 查找名里别的来源存的拉丁名多半也是「姓 名」(如 Onodera Mayu), 排在前面先被拿去查就 404; 爬虫按词集去重,
+    # 后面追加的反序名同一个人轮不到. 与罗马字名同词集的拉丁查找名就地换成反序 (名 姓), 爬虫回退仍会试原序.
+    by_words = {_word_key(f): f for f in flipped if len(f.split()) == 2}
+    names = [by_words.get(_word_key(n), n) if n.isascii() else n for n in names]
+    have = {n.casefold() for n in names}
     return [*names, *(r for r in flipped if r.casefold() not in have)]
+
+
+def _word_key(name: str) -> tuple[str, ...]:  # (fork)
+    """拉丁名的词集 (小写、去标点、排序): 姓名序不同的写法同键."""
+    return tuple(sorted(re.findall(r"[a-z0-9]+", name.casefold())))
 
 
 def _ascii_fold(text: str) -> str:  # (fork)

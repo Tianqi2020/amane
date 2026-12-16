@@ -25,6 +25,7 @@ from amane.handlers.conflict_rules import (
     fallback_rule,
     masked_plot_rule,
     needs_fallback,
+    online_superset_rule,
 )
 from amane.handlers.legacy_nfo import apply_import, chosen_value, import_untouched
 from amane.llm.adjudicator import (
@@ -331,6 +332,62 @@ async def test_rule1_alias_is_applied_before_the_model() -> None:
     split = _actors(["甲", "乙"], ["甲", "丙"], {"javlibrary": ["甲", "丙"]})
     decided, rest = await apply_conflict_rules([split, TAGS], _ctx())
     assert decided == {} and [c.field for c in rest] == [F.ACTORS, F.TAGS]
+
+
+@pytest.mark.asyncio
+async def test_online_superset_is_adopted_without_asking_the_model() -> None:
+    """IPX-193 / AP-742: 网上名单完整包含旧 NFO 全部演员、只是多出几位 -> 规则直接采用网上."""
+    c = _actors(
+        ["相沢みなみ"],
+        ["相沢みなみ", "持田茜", "戸田ゆりあ"],
+        {"javlibrary": ["相沢みなみ", "持田茜", "戸田ゆりあ"]},
+    )
+    decided, rest = await apply_conflict_rules([c], _ctx())
+    assert rest == []
+    ruling = decided[F.ACTORS]
+    assert ruling.choice is Choice.ONLINE and ruling.rule and ruling.confidence == 1.0
+    assert "持田茜" in ruling.reason and "戸田ゆりあ" in ruling.reason and ruling.reason.startswith(AUTO_RULE_PREFIX)
+
+
+@pytest.mark.asyncio
+async def test_online_superset_uses_alias_ids_and_bracket_names() -> None:
+    # NFO 写旧艺名, 网上写新艺名 (演员库同一 id) 并多出一人.
+    c = _actors(["永井みひな", "甲"], ["あずみひな", "甲", "乙"], {})
+    decided, _ = await apply_conflict_rules([c], _ctx({"永井みひな": 27, "あずみひな": 27}))
+    assert decided[F.ACTORS].choice is Choice.ONLINE
+    # 网上「新名（旧名）」与 NFO 旧名对得上.
+    c = _actors(["寺田ここの"], ["夏向ここの（寺田ここの）", "乙"], {})
+    decided, _ = await apply_conflict_rules([c], _ctx())
+    assert decided[F.ACTORS].choice is Choice.ONLINE
+
+
+@pytest.mark.asyncio
+async def test_online_superset_does_not_apply_in_other_cases() -> None:
+    # NFO 有网上没有的人: 不是超集.
+    assert online_superset_rule(_actors(["甲", "乙"], ["甲", "丙"], {}), {}, {}) is None
+    # 两边相同、网上没有多出的人.
+    assert online_superset_rule(_actors(["甲", "乙"], ["乙", "甲"], {}), {}, {}) is None
+    # NFO 比网上多.
+    assert online_superset_rule(_actors(["甲", "乙"], ["甲"], {}), {}, {}) is None
+    # NFO 为空.
+    assert online_superset_rule(_actors([], ["甲"], {}), {}, {}) is None
+    # NFO 全是男演员: 与兜底规则同一前提, 留给模型.
+    male = {"甲": ActorGender.MALE}
+    assert online_superset_rule(_actors(["甲"], ["甲", "乙"], {}), {}, male) is None
+    # 只有一部分是男演员不挡.
+    assert online_superset_rule(_actors(["甲", "丙"], ["甲", "丙", "乙"], {}), {}, male) is not None
+    # 其它字段与未接演员库的上下文不套规则.
+    decided, rest = await apply_conflict_rules([TAGS], _ctx())
+    assert decided == {} and rest == [TAGS]
+
+
+@pytest.mark.asyncio
+async def test_online_superset_respects_raw_snapshot_genders() -> None:
+    c = _actors(["甲"], ["甲", "乙"], {})
+    ctx = _ctx()
+    ctx.raw_genders = {"甲": ActorGender.MALE}
+    decided, rest = await apply_conflict_rules([c], ctx)
+    assert decided == {} and rest == [c]
 
 
 @pytest.mark.asyncio
