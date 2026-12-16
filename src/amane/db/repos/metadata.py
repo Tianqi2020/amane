@@ -705,10 +705,10 @@ class MetadataRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
             return {row_id: bool(vr) for row_id, vr in rows if row_id is not None}
 
-    async def maker_lexicon(self) -> MakerLexicon:  # (fork)
+    async def maker_lexicon(self, *, fresh: bool = False) -> MakerLexicon:  # (fork)
         """库里已有的片商 / 发行商写法, 判定复合写法「品牌/上级」能不能拆用 (``aggregate/maker_composite``); 只读, 短时间内共用缓存."""
         async with self._session() as session:
-            return await load_maker_lexicon(session)
+            return await load_maker_lexicon(session, fresh=fresh)
 
     async def load_rules_for_names(self, names: Mapping[FacetKind, Sequence[str]]) -> RulesByKind:
         """按候选名定向读取治理规则; 刮削在取值前用它折叠分类字段.
@@ -807,7 +807,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     rules_by_kind,
                     align_keys=True,
                     tag_glyph_target=tag_glyph_target,
-                    split_makers=True,
+                    split_makers=True,  # (fork)
                 )
                 await sync_metadata_facets(session, existing)
                 await prune_dropped_facets(session, prior_names, existing)
@@ -830,7 +830,12 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     session, meta, actor_genders, rules_by_kind, align_keys=True, legacy_unlink=True
                 )
                 await apply_facet_rules_to_metadata(
-                    session, meta, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target, split_makers=True
+                    session,
+                    meta,
+                    rules_by_kind,
+                    align_keys=True,
+                    tag_glyph_target=tag_glyph_target,
+                    split_makers=True,  # (fork)
                 )
                 await sync_metadata_facets(session, meta)
                 session.info.pop(CREATED_ACTORS_KEY, None)

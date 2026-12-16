@@ -857,3 +857,19 @@ async def test_film_already_renamed_to_the_new_name_meanwhile_counts_as_done(
     outcome = await handler.handle(FacetNamesSyncPayload())
     assert outcome.success and outcome.result is not None and outcome.result.studio.rejected == 0
     assert await _names(repo, FacetKind.STUDIO) == {"K M Produce": 1, "Real Works": 1}
+
+
+async def test_split_parent_name_is_not_rewritten_back_to_a_composite(repo: Repository, tmp_path: Path) -> None:
+    """拆出来的上级片商 (妄想族, 后段挂在多个牌子后) 不参与按片反查: 同步后不会被逐片改回自己牌子的复合显示名."""
+    await _film(repo, "WANZ-001", "妄想族")
+    await _film(repo, "NANP-001", "妄想族")
+    await _film(repo, "KMP-001", "甲社 Co/妄想族")
+    await _film(repo, "KMP-002", "乙社 Co/妄想族")
+    r18 = FakeR18(MAKERS, LABELS, [video("WANZ-001", maker=1), video("NANP-001", maker=2)])
+    handler = _handler(repo, r18, tmp_path)
+
+    outcome = await _run(handler)
+
+    names = await _names(repo, FacetKind.STUDIO)
+    assert names["妄想族"] == 2
+    assert outcome.studio.film_changes == 0

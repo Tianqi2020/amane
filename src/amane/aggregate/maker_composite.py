@@ -21,9 +21,10 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..crawlers.models import MediaMetadata
+from ..db.facet_rules import ResolvedField, RulesBySource, resolve_name
 from ..enums import MetadataField
 from ..utils.name_key import match_key
 
@@ -34,6 +35,7 @@ __all__ = [
     "decide",
     "normalize_makers",
     "parse_composite",
+    "split_resolved_maker",
     "split_value",
 ]
 
@@ -92,8 +94,6 @@ class MakerLexicon:
     """不含斜杠的单名的比对键."""
     parents: frozenset[str] = frozenset()
     """在两个以上不同前段之后出现过的后段的比对键."""
-    manual_targets: frozenset[str] = frozenset()
-    """用户手动写的规则 (合并 / 改名) 的目标名的比对键: 用户定的写法, 不再二次拆."""
     canonical: Mapping[str, str] = field(default_factory=dict)
     """上级片商各种写法 (比对键) → 统一写法. 同一家上级在规则里有日文与好几种英文写法 (妄想族 / Mousouzoku / Daydreamers…),
     按规则里「复合名 → 复合名」成对出现的关系归成一家, 统一写法取非日文里出现最多的 (片商英文优先, 用户 12-12 定); 并列第一或组太大的不统一 (拿不准)."""
@@ -103,7 +103,6 @@ class MakerLexicon:
         cls,
         names: Iterable[str | None],
         rule_pairs: Iterable[tuple[str, str | None]] = (),
-        manual_targets: Iterable[str | None] = (),
     ) -> MakerLexicon:
         """``names`` 库里的片商 / 发行商写法; ``rule_pairs`` 片商规则的 (来源名, 目标名), 用来把上级片商的各种写法归成一家."""
         standalone: set[str] = set()
@@ -121,7 +120,6 @@ class MakerLexicon:
         return cls(
             frozenset(standalone),
             frozenset(parents),
-            frozenset(_key(t) for t in manual_targets if t),
             _canonical_parents(rule_pairs),
         )
 
@@ -211,23 +209,49 @@ class NormalizedMakers:
     def note(self, cache_key: str, field_name: MetadataField) -> str | None:
         return f"composite_split:{cache_key}" if (cache_key, field_name) in self.split else None
 
-    def split_final(self, field_name: MetadataField, value: str | None) -> tuple[str | None, list[str]]:
-        """规则 (别名) 套用之后的值若是复合写法 (规则的目标常是 DMM 复合写法) 按同一口径拆; 片商拆出的上级再统一成一个写法.
+    def split_final(
+        self, field_name: MetadataField, value: str | None, raw: str | None = None
+    ) -> tuple[str | None, list[str]]:
+        """规则 (别名) 套用之后的值若是复合写法 (规则的目标常是 DMM 复合写法, 含用户手动写的) 按同一口径拆; 片商拆出的上级再统一成一个写法.
 
+        ``raw`` 是来源给的原值: 原值本身能拆时, 上级先按原值的上级 (日文, 如 エマニエル) 取统一写法, 取不到再看规则映射后的上级
+        (映射可能把同一家映成别的名, 如 エマニエル → Hero).
         返回 (值, 依据): 依据 ``composite_split`` 与 ``composite_parent:<统一写法>``. 不是复合写法的值不动."""
         parsed = parse_composite(value)
         if parsed is None or not decide(parsed, self.siblings, self.lexicon).split:
             return value, []
-        if value is not None and self.lexicon is not None and _key(value) in self.lexicon.manual_targets:
-            return value, []
         out = split_value(field_name, parsed)
         notes = ["composite_split"]
         if field_name == MetadataField.STUDIO and self.lexicon is not None:
-            unified = self.lexicon.canonical.get(_key(out))
+            unified = None
+            raw_parsed = parse_composite(raw)
+            if raw_parsed is not None and decide(raw_parsed, self.siblings, self.lexicon).split:
+                unified = self.lexicon.canonical.get(_key(raw_parsed.parent))
+            if unified is None:
+                unified = self.lexicon.canonical.get(_key(out))
             if unified is not None and unified != out:
                 out = unified
                 notes.append(f"composite_parent:{unified}")
         return out, notes
+
+
+def split_resolved_maker(
+    field_name: MetadataField,
+    raw: str | None,
+    resolved: ResolvedField,
+    makers: NormalizedMakers,
+    rules: RulesBySource,
+) -> tuple[ResolvedField, list[str]]:
+    """片商 / 发行商先按整条写法套规则 (复合名也有英文映射规则), 套完仍是复合写法再拆 (``NormalizedMakers.split_final``);
+    拆出的片商上级再套一次名字规则 (没有规则时由库内统一写法归成一家). 返回 (结果, 依据)."""
+    value, notes = makers.split_final(field_name, resolved.value, raw)
+    if not notes or value is None:
+        return resolved, []
+    if not any(n.startswith("composite_parent:") for n in notes):
+        mapped = resolve_name(value, rules)
+        if mapped and mapped != value and parse_composite(mapped) is None:
+            value = mapped
+    return replace(resolved, value=value), notes
 
 
 def normalize_makers(
