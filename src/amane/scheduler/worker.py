@@ -76,9 +76,25 @@ logger = structlog.get_logger()
 
 CANCEL_ERROR = TASK_CANCEL_ERROR
 SHUTDOWN_ERROR = "应用关闭, 任务被中断"
-# 优雅关停时放回队列的类型: 重跑无副作用 (刮削只读网络; 整理按库内记录逐个文件收尾, 重跑只处理没整理完的).
-# 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回.
-REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE, TaskType.ORGANIZE)
+# 被中断 (优雅关停或强杀重启) 后放回队列自动重跑的类型白名单: 只收「重跑无害」的, 每个类型写明理由 (逐个核对过处理器的副作用).
+# 被关停取消时保持 RUNNING, 由 ``recover_interrupted_tasks`` 放回; 不在表里的类型标 FAILED, 交人工处理.
+# 不收: 会动文件 / 整理落盘以外的写入、或半途改过数据重跑会重复写的 (POSTER_UPSCALE 就地覆盖原图, FACET_DEDUP / GENRE_CANONICALIZE / 各类改名合并
+# 与 NFO 补救边改库边排 NFO 同步, JAVLIBRARY_SYNC 写用户账号, FORUM_SEARCH 下载附件, ACTOR_PUSH 写媒体服务器, DELETE / DISCARD 类).
+REQUEUE_REASONS: dict[TaskType, str] = {
+    TaskType.SCRAPE: "只读网络, 结果写库幂等",
+    TaskType.ACTOR_SCRAPE: "只读网络, 结果写库幂等",
+    TaskType.ORGANIZE: "按库内记录逐个文件收尾, 重跑只处理没整理完的 (整理意图启动时另有对账)",
+    TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 在完成事务里一次性创建且对已有排队 / 运行中的去重",
+    TaskType.SERIES_REFRESH: "只写系列清单表与数据目录里的图片缓存, 不动媒体库文件, 清单按系列 ID 合并, 重跑结果相同",
+    TaskType.PERFORMER_FLAG_SYNC: "把名单来源整份同步进 performer-lists.db 再排重算, 不动文件, 重跑覆盖同一份",
+    TaskType.PERFORMER_FLAG_RECOMPUTE: "只用已存名单全量重算标记表, 全进程内有锁, 重跑结果相同",
+    TaskType.SCAN_INVALID: "只读遍历, 只产出清单",
+    TaskType.OUTPUTS_CHECK: "只读核对, 只写核对结果行 (按行覆盖), 不改 NAS",
+    TaskType.VIDEO_INFO_BACKFILL: "只读容器头, 每读完一个写库, 已有片长的跳过 (中断后重提即接着做)",
+    TaskType.SOURCES_BACKFILL: "只读主库写 sources.db, 幂等 (重跑不多出行), 回填前另存新备份",
+    TaskType.SEMANTIC_INDEX: "按 (resource_url, content_hash) 全量比对, 只算缺的 / 变了的向量, 重跑只补没做完的",
+}
+REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
 
 _DEFAULT_SHUTDOWN_TIMEOUT = 3  # 与热配置 worker.shutdown_timeout 的默认值一致; 桌面壳 5 秒后强杀, 取更大的值没有意义
 # 关闭时等待主循环 (含尚未结算的认领) 退出的兜底阈值; 正常路径只等它自己退出.

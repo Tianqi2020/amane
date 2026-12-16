@@ -2407,6 +2407,20 @@ export const BrowserConfigSchema = {
             minimum: 0,
             title: 'Challenge Reprobe Minutes',
             default: 10
+        },
+        failure_pause_threshold: {
+            type: 'integer',
+            maximum: 100,
+            minimum: 0,
+            title: 'Failure Pause Threshold',
+            default: 5
+        },
+        failure_pause_minutes: {
+            type: 'integer',
+            maximum: 1440,
+            minimum: 0,
+            title: 'Failure Pause Minutes',
+            default: 30
         }
     },
     additionalProperties: false,
@@ -11974,6 +11988,8 @@ export const HotSettingsSchema = {
                 browser: {
                     backend: [],
                     challenge_reprobe_minutes: 10,
+                    failure_pause_minutes: 30,
+                    failure_pause_threshold: 5,
                     solver_concurrency: 2,
                     solver_reuse_clearance: true,
                     solver_reuse_proxy: '',

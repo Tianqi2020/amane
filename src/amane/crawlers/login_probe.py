@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from parsel import Selector
 
+from ..net.challenge import pause_bypass
 from ..net.errors import FailureReason, SourceError
 
 if TYPE_CHECKING:
@@ -182,6 +183,7 @@ async def check_login(
     """用来源当前的请求栈 (站点代理、浏览器决策、cookie 合并) 取探测页并判定."""
     url = base_url.rstrip("/") + probe.path
     sent = client.cookie_names(url, cookies)
+    token = pause_bypass.set(True)  # (fork, Q229) 用户主动的登录检测不受浏览器失败暂停限制
     try:
         html = await client.get_html(url, cookies=cookies, headers=headers)
     except SourceError as exc:
@@ -194,6 +196,8 @@ async def check_login(
         }
         reason = LoginUnknownReason.BLOCKED if blocked else LoginUnknownReason.NETWORK
         return LoginCheck(LoginState.UNKNOWN, url=url, reason=reason, failure=exc.reason, sent_cookies=sent)
+    finally:
+        pause_bypass.reset(token)
     state, marker = detect_login_state(html, probe)
     if state is LoginState.UNKNOWN:
         return LoginCheck(state, url=url, reason=LoginUnknownReason.NO_MARKER, sent_cookies=sent)
