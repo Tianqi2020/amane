@@ -19,6 +19,7 @@ from pydantic_ai.settings import ModelSettings
 from ..enums import ApiType, Language, MetadataField
 from ..utils import zhconv
 from ..utils.language import is_garbled, needs_llm_translation, tag_needs_translation
+from ..utils.text import decode_entities, has_entity
 from .adjudicator import is_refusal
 from .cache import TranslationCache
 from .coalescer import TranslationCoalescer
@@ -348,7 +349,17 @@ class LLMTranslator:
         result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
         if not result:
             return None
+        # (fork) 原文没有实体而译文有 (模型把 ' 写成 &#39; 之类): 先解码; 解码后仍有实体残留就当无效, 走重问.
+        entity_left = False
+        if has_entity(result) and not has_entity(text):
+            result = decode_entities(result)
+            entity_left = has_entity(result)
         invalid = invalid_translation_reason(result, text, system_prompt, target)
+        if invalid is None and entity_left:
+            invalid = "html_entity"
+        if invalid is None and is_garbled(result):
+            # (fork) 译文混进解码失败的字符 (U+FFFD): 同样换提示词再问一次, 不一次就放弃.
+            invalid = "replacement_character"
         retry_tag: str | None = None  # 走过重问时的策略标识, 之后的失败记录都带上
         if invalid is not None:
             retry_tag = RETRY_STRATEGY
@@ -370,10 +381,14 @@ class LLMTranslator:
             )
             if not result:
                 return None
+            if has_entity(result) and not has_entity(text):
+                result = decode_entities(result)
             # 回显判定覆盖重问的 system 与 user 指令, 也覆盖首次的提示词.
             invalid = invalid_translation_reason(
                 result, text, f"{retry_system} {retry_user}", target
             ) or invalid_translation_reason(result, text, system_prompt, target)
+            if invalid is None and has_entity(result) and not has_entity(text):
+                invalid = "html_entity"
             if invalid is not None:
                 logger.warning(
                     "translation still invalid, dropped", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
