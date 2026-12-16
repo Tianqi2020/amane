@@ -32,6 +32,7 @@
     "sources": "Sources",
     "r18": "r18.dev database",
     "javlibrary_sync": "JavLibrary sync",
+    "forum": "Forum download",
     "ui": "Visible features"
   },
   "layout": {
@@ -69,6 +70,7 @@
       "r18": "r18.dev database",
       "other": "Other (ungrouped)",
       "javlibrary_sync": "JavLibrary sync",
+      "forum": "Forum download",
       "ui": "Visible features",
       "reviews": "Review re-judge"
     },
@@ -109,7 +111,8 @@
     "sources": "Retention cleanup for the first-layer source store (site snapshot observations and detail-page originals). By default cleanup only runs by hand on the Data page (at most once a day automatically when auto cleanup is on); removed content is first packed into a recovery package that can be restored in one click for the number of days set under Trash. With the default scope (superseded old versions only) current snapshots are not removed; snapshots the second layer (field provenance) still references are kept; nothing is removed while test mode is on",
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
-    "javlibrary_sync": "Marks films you own as Owned / Watched on your JavLibrary account (discarded films keep Owned only) and stores your Wanted list. Writes go through the solver one film at a time, 15-30 s apart, and share the site's request budget with scraping. Off by default: the write endpoint's parameters still need a live check"
+    "javlibrary_sync": "Marks films you own as Owned / Watched on your JavLibrary account (discarded films keep Owned only) and stores your Wanted list. Writes go through the solver one film at a time, 15-30 s apart, and share the site's request budget with scraping. Off by default: the write endpoint's parameters still need a live check",
+    "forum": "Searches the forum (x1080x / x999x) by film number, downloads the first attachment of each post (a few-KB archive) and extracts the download links into the Forum links page. Uses your own account and goes slowly (a random 15-30 s between requests); each board allows at most 55 automatic downloads a day (the site's own quota, reset at 00:00 Beijing time). Off by default. Never downloads the films themselves and never opens or submits any link"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -1596,7 +1599,8 @@
           "nfo_tag_repair": "Clean legacy NFO tags",
           "actor_overview_translate": "Translate actor bios",
           "review_rejudge": "Re-judge pending reviews",
-          "javlibrary_sync": "Sync JavLibrary account"
+          "javlibrary_sync": "Sync JavLibrary account",
+          "forum_search": "Forum search and download"
         },
         "$": {
           "options": {
@@ -1636,7 +1640,8 @@
             "nfo_tag_repair": "Clean legacy NFO tags",
             "actor_overview_translate": "Translate actor bios",
             "review_rejudge": "Re-judge pending reviews",
-            "javlibrary_sync": "Sync JavLibrary account"
+            "javlibrary_sync": "Sync JavLibrary account",
+            "forum_search": "Forum search and download"
           }
         }
       },
@@ -1678,7 +1683,8 @@
           "video_info_backfill": "Video info backfill",
           "tag_translate_leftover": "Translate leftover tags",
           "nfo_tag_repair": "Clean legacy NFO tags",
-          "javlibrary_sync": "Sync JavLibrary account"
+          "javlibrary_sync": "Sync JavLibrary account",
+          "forum_search": "Forum search and download"
         }
       },
       "start_interval_exempt_types": {
@@ -1721,7 +1727,8 @@
           "nfo_tag_repair": "Clean legacy NFO tags",
           "actor_overview_translate": "Translate actor overview",
           "review_rejudge": "Re-judge pending reviews",
-          "javlibrary_sync": "Sync JavLibrary account"
+          "javlibrary_sync": "Sync JavLibrary account",
+          "forum_search": "Forum search and download"
         },
         "$": {
           "options": {
@@ -1761,7 +1768,8 @@
             "nfo_tag_repair": "Clean legacy NFO tags",
             "actor_overview_translate": "Translate actor overview",
             "review_rejudge": "Re-judge pending reviews",
-            "javlibrary_sync": "Sync JavLibrary account"
+            "javlibrary_sync": "Sync JavLibrary account",
+            "forum_search": "Forum search and download"
           }
         }
       },
@@ -2740,6 +2748,67 @@
       "cron": {
         "label": "Schedule (cron)",
         "description": "Five-field cron in local time, default 04:00 daily. Does nothing while the master switch is off"
+      }
+    },
+    "forum": {
+      "enabled": {
+        "label": "Enable forum download",
+        "description": "Master switch. While off, the forum is neither read nor requested and the daily 00:10 (Beijing) automatic search is not queued; the login window is not affected"
+      },
+      "base_url": {
+        "label": "Forum address",
+        "description": "Change when the site moves to another domain. Changing it requires re-entering the account and password"
+      },
+      "login_username": {
+        "label": "Account",
+        "description": "Only filled in by the login window when you click Login; never used by background tasks. Write-only: shown as set, never echoed"
+      },
+      "login_password": {
+        "label": "Password",
+        "description": "Same as above, write-only"
+      },
+      "daily_limit_per_board": {
+        "label": "Automatic downloads per board per day",
+        "description": "The site allows 55 per board per day; lower it to keep some for manual use. 0 = neither download nor search (the task is skipped without any request)"
+      },
+      "request_gap_min_s": {
+        "label": "Minimum request gap (s)",
+        "description": "A random wait between two page requests, between the minimum and the maximum"
+      },
+      "request_gap_max_s": {
+        "label": "Maximum request gap (s)",
+        "description": "Must not be below the minimum"
+      },
+      "source_priority": {
+        "label": "Link source priority",
+        "description": "Earlier wins. The Forum links page's first source with results option follows this order",
+        "$": {
+          "options": {
+            "magnet": "Magnet",
+            "ed2k_115_video": "ed2k (115 video)",
+            "ed2k_115_archive": "ed2k (115 archive)",
+            "baidu_qr": "Baidu Netdisk QR",
+            "baidu_link": "Baidu Netdisk link",
+            "fichier": "1fichier"
+          }
+        }
+      },
+      "window_mode": {
+        "label": "Browser window for background tasks",
+        "description": "The site's human check cannot be passed headless, so the default is Off-screen: a real window placed outside the screen. Visible puts it on screen; Headless opens no window (the check usually fails). The login window is always visible",
+        "options": {
+          "offscreen": "Off-screen (recommended)",
+          "visible": "Visible",
+          "headless": "Headless"
+        }
+      },
+      "proxy": {
+        "label": "Forum-only proxy",
+        "description": "Empty = direct connection (this site is normally browsed directly)"
+      },
+      "cron": {
+        "label": "Scheduled search time (cron, UTC)",
+        "description": "5-field cron in UTC; the default 10 16 * * * is 00:10 Beijing time every day (the site's quota resets at 00:00 Beijing time). Not triggered while the master switch is off; changes apply immediately"
       }
     },
     "ui": {

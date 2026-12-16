@@ -19,6 +19,7 @@ from .facet_dedup_reviews import DEDUP_KINDS, FacetDedupReviewsRepoMixin
 from .facet_names import FacetNamesRepoMixin
 from .facets import FacetsRepoMixin
 from .feeds import FeedsRepoMixin
+from .forum import ForumRepoMixin, LinkRow, ResourceRow, TrackingRow  # (fork)
 from .genres import GenresRepoMixin
 from .identity_reviews import (
     IdentityAlreadyResolved,
@@ -82,6 +83,7 @@ __all__ = [
     "FacetNamesRepoMixin",
     "FacetsRepoMixin",
     "FeedsRepoMixin",
+    "ForumRepoMixin",
     "GenresRepoMixin",
     "IdentityAlreadyResolved",
     "IdentityNotRejudgeable",
@@ -96,6 +98,7 @@ __all__ = [
     "LibrariesRepoMixin",
     "LibraryCover",
     "LibrarySyncView",
+    "LinkRow",
     "MediaRepoMixin",
     "MetadataRepoMixin",
     "NfoReviewRow",
@@ -117,6 +120,7 @@ __all__ = [
     "RescueFailuresRepoMixin",  # (fork)
     "RescueOutcome",  # (fork)
     "RescueRecordResult",  # (fork)
+    "ResourceRow",
     "ReviewRejudgeRepoMixin",  # (fork)
     "SchedulesRepoMixin",
     "SeriesAlert",
@@ -135,6 +139,7 @@ __all__ = [
     "TagTranslationsRepoMixin",
     "TaskGroupsRepoMixin",
     "TasksRepoMixin",
+    "TrackingRow",
     "UnmaskDecisionInput",
     "UnmaskRecordRow",
     "UnmaskRepoMixin",

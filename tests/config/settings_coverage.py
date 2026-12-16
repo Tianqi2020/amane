@@ -363,6 +363,22 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "javlibrary_sync.cron": (
         "tests/javlibrary_sync/test_auto_handler.py::test_tick_disabled_never_queues_and_cron_change_recomputes",
     ),
+    # --- 论坛下载 (fork) ---
+    "forum.enabled": (
+        "tests/forum/test_handler_auto.py::test_disabled_never_touches_the_site",
+        "tests/forum/test_handler_auto.py::test_auto_disabled_never_queues_and_skips_active",
+        "tests/api/test_forum.py::test_run_refused_while_disabled_and_no_duplicate",
+    ),
+    "forum.base_url": ("tests/forum/test_browser.py::test_base_url_decides_the_visited_address",),
+    "forum.login_username": ("tests/api/test_forum.py::test_login_requires_credentials_and_runs_with_visible_window",),
+    "forum.login_password": ("tests/api/test_forum.py::test_login_requires_credentials_and_runs_with_visible_window",),
+    "forum.cron": ("tests/forum/test_handler_auto.py::test_auto_follows_the_cron_setting_in_utc",),
+    "forum.daily_limit_per_board": ("tests/forum/test_executor.py::test_daily_limit_setting_caps_below_site_limit",),
+    "forum.request_gap_min_s": ("tests/forum/test_executor.py::test_gaps_between_requests_use_configured_range",),
+    "forum.request_gap_max_s": ("tests/forum/test_executor.py::test_gaps_between_requests_use_configured_range",),
+    "forum.source_priority": ("tests/api/test_forum.py::test_first_only_follows_the_priority_setting",),
+    "forum.window_mode": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),
+    "forum.proxy": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),
     "performer_flag.enabled": (
         "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",
         "tests/performer_flag/test_sync_and_handler.py::test_scrape_and_alias_changes_only_mark_pending_recompute_is_queued_by_auto_loop",

@@ -49,6 +49,7 @@ class Repository(
     repos.OrphansRepoMixin,
     repos.ActorRefreshRepoMixin,  # (fork)
     repos.JavlibrarySyncRepoMixin,  # (fork)
+    repos.ForumRepoMixin,  # (fork)
     repos.PerformerFlagsRepoMixin,  # (fork)
     repos.PostBatchDedupRepoMixin,  # (fork)
     repos.CastRosterRepoMixin,  # (fork)

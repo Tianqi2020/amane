@@ -74,6 +74,7 @@
     "feeds": "订阅",
     "feedSources": "订阅源",
     "savedQueries": "查询预设",
+    "forumLinks": "链接清单",
     "manual": "用户手册",
     "agent": "Amane",
     "groups": {
@@ -248,6 +249,14 @@
     "scanOnlyDuplicates": {
       "title": "「{{library}}」里有 {{groups}} 组同番号文件",
       "body": "这个库只扫描、不整理, 所以只提醒、不搁置也不动文件。{{detail}}。每组列出所在库、路径与版本判定（版本／判定来源）；重复处理掉后下一次扫描自动清掉这条提醒。"
+    },
+    "forumLoginRequired": {
+      "title": "论坛登录已失效",
+      "body": "论坛下载已停止 (不再发请求)。请到设置 > 论坛点「登录」, 在弹出的窗口里重新登录; 登录成功后下次搜索自动恢复。"
+    },
+    "forumChallengeRequired": {
+      "title": "论坛需要重新做人机验证",
+      "body": "论坛下载被人机验证挡住, 已停止 (不重试)。请到设置 > 论坛点「登录」, 在弹出的窗口里过一次验证。"
     },
     "missingDependency": {
       "title": "缺少可选依赖：{{package}}",

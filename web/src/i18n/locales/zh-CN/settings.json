@@ -32,6 +32,7 @@
     "sources": "来源库",
     "r18": "r18.dev 数据库",
     "javlibrary_sync": "JavLibrary 同步",
+    "forum": "论坛下载",
     "ui": "显示的功能"
   },
   "layout": {
@@ -69,6 +70,7 @@
       "r18": "r18.dev 数据库",
       "other": "其它（未分组）",
       "javlibrary_sync": "JavLibrary 同步",
+      "forum": "论坛下载",
       "ui": "显示的功能",
       "reviews": "审核重审"
     },
@@ -109,7 +111,8 @@
     "sources": "第一层来源库 (站点快照观测与详情页原文) 的保留期清理. 默认只在「数据管理」页手动清, 打开自动清理后每天最多自动清一次; 被清的内容先打成回收包, 在「回收站」设的保留天数内可一键还原. 默认范围 (只删被替换的旧版本) 下当前快照不清; 第二层 (字段来源) 当前仍引用的快照不清; 测试模式开着时不清",
     "facet_names": "同一个牌子 (按 r18dev 的 maker_id / label_id, 不看写法) 在库里只用一个名字. 口径: 片商用 r18dev 英文名, 厂牌 (发行商) 用日文名 (DMM 本来写英文的照原样), 以后手动加了中文名的中文优先; 系列、导演、演员一律日文, 不在这里管. 认不出来或对应不唯一的保持原名, 在分类页「片商 / 发行商名」的「未映射」里列出来补表. 需要配置 r18dev 本地库, 没配置时不做事. 只改数据库, 不写 NFO、不触发整理",
     "performer_flag": "标记可能含变性人、伪娘或女装男性演员的影片与演员, 在片库里提示依据并可筛选. 只标记、不删片、不弃置. 依据来自 av-somurie 与 NHpedia 的演员名单、DMM 原始类目; 同步时按每个主机间隔不小于 10 秒的速度取页, 遇到 403 / 429 / 验证页立即停止. 单名 (纯假名不超过 3 字或纯罗马字) 只是同名时不提示",
-    "javlibrary_sync": "把片库里有的片在 JavLibrary 账号上标成「已拥有」「看过了」(弃置的片只留「已拥有」), 并把「我想要」清单存下来. 写入经过滤服务一部一部做, 每部间隔 15~30 秒, 与刮削共用站点的请求预算. 默认关闭: 写接口的参数还需要实测核对"
+    "javlibrary_sync": "把片库里有的片在 JavLibrary 账号上标成「已拥有」「看过了」(弃置的片只留「已拥有」), 并把「我想要」清单存下来. 写入经过滤服务一部一部做, 每部间隔 15~30 秒, 与刮削共用站点的请求预算. 默认关闭: 写接口的参数还需要实测核对",
+    "forum": "到论坛 (x1080x / x999x) 按番号搜帖, 下载帖子的第一个附件 (几 KB 的压缩包), 抽出里面的下载链接放进「链接清单」页. 只用你自己的账号, 请求节奏慢 (两次请求之间随机等 15~30 秒), 每个板块每天最多自动下载 55 次 (站方的次数, 北京时间 0 点重置). 默认关闭. 不下载影片本身, 也不自动打开或提交任何链接"
   },
   "config": {
     "loadError": "加载配置失败"
@@ -1596,7 +1599,8 @@
           "nfo_tag_repair": "清理旧 NFO 标签",
           "actor_overview_translate": "翻译演员简介",
           "review_rejudge": "重审待审行",
-          "javlibrary_sync": "同步 JavLibrary 账号"
+          "javlibrary_sync": "同步 JavLibrary 账号",
+          "forum_search": "论坛搜索与下载"
         },
         "$": {
           "options": {
@@ -1636,7 +1640,8 @@
             "nfo_tag_repair": "清理旧 NFO 标签",
             "actor_overview_translate": "翻译演员简介",
             "review_rejudge": "重审待审行",
-            "javlibrary_sync": "同步 JavLibrary 账号"
+            "javlibrary_sync": "同步 JavLibrary 账号",
+            "forum_search": "论坛搜索与下载"
           }
         }
       },
@@ -1678,7 +1683,8 @@
           "video_info_backfill": "补读视频信息",
           "tag_translate_leftover": "翻译残留标签",
           "nfo_tag_repair": "清理旧 NFO 标签",
-          "javlibrary_sync": "同步 JavLibrary 账号"
+          "javlibrary_sync": "同步 JavLibrary 账号",
+          "forum_search": "论坛搜索与下载"
         }
       },
       "start_interval_exempt_types": {
@@ -1721,7 +1727,8 @@
           "nfo_tag_repair": "清理旧 NFO 标签",
           "actor_overview_translate": "翻译演员简介",
           "review_rejudge": "重审待审行",
-          "javlibrary_sync": "同步 JavLibrary 账号"
+          "javlibrary_sync": "同步 JavLibrary 账号",
+          "forum_search": "论坛搜索与下载"
         },
         "$": {
           "options": {
@@ -1761,7 +1768,8 @@
             "nfo_tag_repair": "清理旧 NFO 标签",
             "actor_overview_translate": "翻译演员简介",
             "review_rejudge": "重审待审行",
-            "javlibrary_sync": "同步 JavLibrary 账号"
+            "javlibrary_sync": "同步 JavLibrary 账号",
+            "forum_search": "论坛搜索与下载"
           }
         }
       },
@@ -2740,6 +2748,67 @@
       "cron": {
         "label": "定时 (cron)",
         "description": "5 段 cron, 本机时间, 默认每天凌晨 4 点. 总开关关着时不触发"
+      }
+    },
+    "forum": {
+      "enabled": {
+        "label": "启用论坛下载",
+        "description": "总开关. 关闭时不读也不请求论坛, 每天北京时间 0:10 的自动搜索也不会排; 登录窗口不受它限制"
+      },
+      "base_url": {
+        "label": "论坛地址",
+        "description": "站点换域名时改. 改了地址要同时重新填写账号和密码"
+      },
+      "login_username": {
+        "label": "账号",
+        "description": "只在你点「登录」时由登录窗口自动填写, 不用于后台任务; 保存后只显示已设置, 不回显"
+      },
+      "login_password": {
+        "label": "密码",
+        "description": "同上, 只写不回显"
+      },
+      "daily_limit_per_board": {
+        "label": "每板块每天自动下载次数",
+        "description": "站方每板块每天 55 次, 想留几次手动用就调小; 0 = 不下载也不搜索 (任务直接跳过, 不发请求)"
+      },
+      "request_gap_min_s": {
+        "label": "请求间隔下限 (秒)",
+        "description": "两次页面请求之间随机等待, 取值在下限与上限之间"
+      },
+      "request_gap_max_s": {
+        "label": "请求间隔上限 (秒)",
+        "description": "不能小于下限"
+      },
+      "source_priority": {
+        "label": "链接来源优先级",
+        "description": "靠前的优先. 链接清单的「只显示第一个有结果的源」按这个顺序取",
+        "$": {
+          "options": {
+            "magnet": "磁力",
+            "ed2k_115_video": "ed2k (115 视频)",
+            "ed2k_115_archive": "ed2k (115 压缩包)",
+            "baidu_qr": "百度网盘二维码",
+            "baidu_link": "百度网盘链接",
+            "fichier": "1fichier"
+          }
+        }
+      },
+      "window_mode": {
+        "label": "后台任务的浏览器窗口",
+        "description": "站点的人机验证在无头模式下过不去, 所以默认用「屏外」: 有窗口但放在屏幕外, 不打扰你. 「显示」直接放在屏幕上, 「无头」不开窗口 (多半过不了验证). 登录窗口始终显示在屏幕上",
+        "options": {
+          "offscreen": "屏外 (推荐)",
+          "visible": "显示",
+          "headless": "无头"
+        }
+      },
+      "proxy": {
+        "label": "论坛专用代理",
+        "description": "留空 = 直连 (这个站平时就是直连访问)"
+      },
+      "cron": {
+        "label": "定时搜索时间 (cron, UTC)",
+        "description": "5 段 cron, 按 UTC 写; 默认 10 16 * * * = 北京时间每天 0:10 (站方次数在北京时间 0 点重置, 晚 10 分钟). 总开关关闭时不触发; 改后立即按新值重算"
       }
     },
     "ui": {
