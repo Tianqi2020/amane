@@ -14,6 +14,12 @@
 4. 占位值 (空、纯符号、纯数字、``不明`` 等, 见 ``parsing/placeholder.py``) 丢弃.
 5. 像作品标题 / 角色备注的 (``ママ友喰い無限ループvol.17じゅん``、``タダマンFile23とわ``、``ラグジュTV1727``、含 ``!!`` 或「歳」的长句、
    过长) 丢弃. 这条是启发式: 宁可漏掉也不误删真名, 因此只认带编号的系列标题与明显的句子.
+6. (fork, 2026-12-16 按开发库全部别名与 minnano 缓存 2286 行别名核过, 补第 5 条漏掉的):
+   名字后跟「」『』里的所属 / 来源 (``井上理香子「フェアリーズ」``) 去掉注记留名字; 带伏字 (〇◯●○)、♀♂、※、…或其余「」『』的丢弃
+   (``♀251女子大生か◯ちゃん``、``※女優名勝手に変更するな!``); 方括号不动 (``KAHO[夏帆]`` 里是另一种写法); 末尾单个「?」是真名不明的标记, 丢弃; 名字里有字母之后紧跟编号
+   (``あや美人魔女85``、``県立商業科3美術部``, ``2世`` 除外) 丢弃; 括号组之后还接着三个字以上 (``外川さん(仮)OLちゃん。``,
+   括号里是读音的不算) 丢弃; 带假名或汉字、去掉末尾读音括号与「・」后超过 ``_MAX_KANJI_NAME`` 字的丢弃 (最长的真名写法约 16 字,
+   如「祐天寺ドレミファ千歳可愛衣夏菜子」; 纯假名不按长度算, 那多半是读音或外国人名的片假名写法).
 
 保留: 单字艺名、``@LISA`` 这类带符号的名字、``神乃るな（かみのるな）`` 这类成对括号的写法 (由 ``split_actor_aliases`` 拆读音)、
 ``〜2世`` 这类名字里的数字 (数字只在紧挨「vol / file / # / TV / 発禁」之类系列词时才算标题).
@@ -35,6 +41,15 @@ _TITLE_LIKE = re.compile(
     re.IGNORECASE,
 )
 _MAX_ALIAS_LENGTH = 30
+# (fork) 第 6 条
+_ANNOTATION_TAIL = re.compile(r"^(?P<head>.+?)\s*[「『][^「」『』]*[」』]$")
+_TITLE_MARKS = re.compile(r"[〇◯●○♀♂※…「」『』]")
+_READING_TAIL = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
+_EMBEDDED_NUMBER = re.compile(r"[^\W\d_]{3,}[0-9０-９]+(?!世)")
+_TEXT_AFTER_GROUP = re.compile(r"[（(](?P<inner>[^（）()]*)[）)](?P<after>[^（）()]+)$")
+_KANA_ONLY = re.compile(r"[\u3040-\u30ffー\s/／]*")
+_KANA_OR_KANJI = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
+_MAX_KANJI_NAME = 16
 
 
 def _balance(text: str) -> str:
@@ -78,4 +93,22 @@ def clean_actor_alias(value: str) -> str | None:
         return None
     if len(text) > _MAX_ALIAS_LENGTH or _TITLE_LIKE.search(text):
         return None
-    return text
+    if (annotated := _ANNOTATION_TAIL.match(text)) is not None:
+        text = annotated.group("head").strip()
+    return None if _looks_like_title(text) else text
+
+
+def _looks_like_title(text: str) -> bool:
+    """(fork) 第 6 条: 作品标题、出演称呼、伏字名、编辑留言."""
+    if _TITLE_MARKS.search(text) or (len(text) > 1 and text[-1] in "?？"):
+        return True
+    after = _TEXT_AFTER_GROUP.search(text)
+    if after is not None and len(after.group("after").strip()) >= 3 and not _KANA_ONLY.fullmatch(after.group("inner")):
+        return True
+    core = text
+    while (stripped := _READING_TAIL.sub("", core)) != core:
+        core = stripped
+    core = re.sub(r"[・\s]", "", core)
+    if _KANA_OR_KANJI.search(core) and _EMBEDDED_NUMBER.search(core):
+        return True
+    return bool(_KANA_OR_KANJI.search(core)) and not _KANA_ONLY.fullmatch(core) and len(core) > _MAX_KANJI_NAME

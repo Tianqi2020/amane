@@ -9,6 +9,8 @@ robots 禁 ``/*search?`` ``/*/e/`` ``/*/diff/`` ``/wiki/``, 所以**只取 ``/d/
 - 路径 B (没有演员名时): 厂牌页 ``/d/<厂牌名>`` (取参照的 レーベル, 其次片商) 列出号段子页 (「S1 NO.1 STYLE 21」= SSIS 001〜200);
   选覆盖本番号的子页取一次, 表格行是「品番 / 标题 / 出演者 / 发售日」. 厂牌页本身若就是作品表则直接找; 解析不出号段子页时放弃, 不猜页名.
   出演栏写「?」= 没有演员信息 (不当作名字); 品番格里带「出演順」时演员顺序即出演顺序.
+  wiki 上还没有页面的演员: 名字是普通文字 (常是灰字黄底), 后面跟一个「?」新建链接 (``/e/add?pagename=<名字>``);
+  名字从该链接的 pagename 参数里取 (EUC-JP), 链接文字「?」本身不是名字.
 
 名字或厂牌名不能按 EUC-JP 编码时不发请求 (跳过, 不算失败). 进程内缓存厂牌页与号段子页 (1 小时).
 """
@@ -19,6 +21,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, override
+from urllib.parse import parse_qs, urlsplit
 
 from parsel import Selector
 
@@ -55,6 +58,8 @@ _DATE_HEADS = ("RELEASE", "発売", "配信")
 _NO_CAST = frozenset({"?", "？", ""})
 _ORDERED_MARK = "出演順"
 _DIR = "/w/sougouwiki/d/"
+_ADD_PAGE = "/e/add?"
+"""「?」新建页面链接: 演员在 wiki 上还没有页面."""
 _MIN_RANGE_CELLS = 3
 
 
@@ -131,17 +136,26 @@ def _normalize_date(text: str) -> str | None:
     return f"{match.group(1)}-{int(match.group(2)):02d}-{int(match.group(3)):02d}" if match else None
 
 
+def _anchor_name(anchor: Selector) -> str:
+    """出演栏里的一个链接 → 名字. 演员还没有页面时链接是「?」新建链接, 名字在它的 pagename 参数里."""
+    href = anchor.xpath("@href").get("")
+    if _ADD_PAGE in href:
+        return parse_qs(urlsplit(href).query, encoding=_ENCODING).get("pagename", [""])[0].strip()
+    return _text(anchor)
+
+
 def _cast_of(cell: Selector) -> tuple[str, ...]:
-    """出演栏: 链接文字 (没有链接时按「／」切); 「?」= 没有演员信息."""
+    """出演栏: 链接里的名字 (含没有页面的演员, 见 ``_anchor_name``; 没有链接时按「／」切); 「?」= 没有演员信息."""
     plain = _text(cell)
     if plain in _NO_CAST:
         return ()
-    names = [n.strip() for n in cell.xpath(".//a/text()").getall() if n.strip()]
+    names = [name for anchor in cell.xpath(".//a") if (name := _anchor_name(anchor))]
     if not names:
         names = [n.strip() for n in re.split(r"[／/、,]", plain) if n.strip()]
     names = [re.sub(r"^[^：:]{1,6}[：:]", "", n) for n in names]
     names = [clean for n in names for clean in clean_cast_names(n, known=names)]  # (fork) 备注与连写的清洗 (台账 Q213)
-    return tuple(dict.fromkeys(n for n in names if n and n not in _NO_CAST))
+    # 「?(杏さん)」「? 計3名」: 以「?」开头 = 真名不明 (括号里是片中化名或人数), 不是名字.
+    return tuple(dict.fromkeys(n for n in names if n and n not in _NO_CAST and not n.startswith(("?", "？"))))
 
 
 def _strip_cast_suffix(title: str, cast: tuple[str, ...]) -> str:
