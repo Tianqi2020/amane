@@ -21,7 +21,7 @@ from amane.utils.dates import normalize_calendar_date
 
 from ...base import CrawlerProfile
 from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
-from ...http import capture_detail
+from ...http import capture_detail, capture_response
 from ...parsing import extract_text, is_same_name, normalize_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -65,6 +65,11 @@ class MinnanoActorCrawler(ActorCrawler):
         )
 
     async def _search(self, name: str) -> str | None:
+        return (await self._search_page(name))[0]
+
+    async def _search_page(self, name: str) -> tuple[str | None, str | None]:
+        """搜索 → ``(演员页网址, 演员页原文)``. 精确命中时站点直接给演员页 (搜索请求的应答就是演员页), 原文随网址一并返回, 调用方不必
+        再取一次; 否则原文为 ``None``."""
         search_url = self._search_url(name)
         # 与按作品查的 minnano_film 来源同一主机: 经主机门合计限速.
         text = await paced(
@@ -77,17 +82,25 @@ class MinnanoActorCrawler(ActorCrawler):
             detail = extract_text(html, '//link[@rel="canonical"]/@href') or extract_text(
                 html, '//meta[@property="og:url"]/@content'
             )
-            if detail:
-                return detail
-            # 未命中则从头像路径回退.
-            img = extract_text(html, '//div[contains(@class,"thumb")]//img[contains(@src,"p_actress")]/@src')
-            if img:
-                m = re.search(r"/(\d+)\.jpg", img)
-                if m:
-                    return f"{self.base_url}/actress{m.group(1)}.html"
-            return None
+            if not detail:
+                # 未命中则从头像路径回退.
+                img = extract_text(html, '//div[contains(@class,"thumb")]//img[contains(@src,"p_actress")]/@src')
+                m = re.search(r"/(\d+)\.jpg", img) if img else None
+                detail = f"{self.base_url}/actress{m.group(1)}.html" if m else None
+            return detail, (text if detail else None)
 
-        return self._pick_search_hit(html, name)
+        return self._pick_search_hit(html, name), None
+
+    async def _fetch(self, name: str) -> ActorMetadata | None:
+        # (fork) 搜索精确命中时应答本身就是演员页: 直接解析, 不再取第二次; 第一层原文记成演员页网址 (不是搜索网址)
+        url, text = await self._search_page(name)
+        if not url:
+            return None
+        if text is None:
+            return await self._scrape(url)
+        with capture_detail():
+            capture_response(method="GET", url=url, http_status=200, content_type="text/html", body=text.encode())
+        return parse_minnano_detail(text, page_url=url, base_url=self.base_url)
 
     def _search_url(self, name: str) -> str:
         return f"{self.base_url}/search_result.php?search_scope=actress&search_word={quote(name)}&search=Go"

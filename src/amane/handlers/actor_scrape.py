@@ -265,6 +265,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )  # (fork) 核对模式也要读旧快照
 
         actor_raw = dict(actor.raw or {})  # (fork) 放一边时退回的旧快照 (不看 use_cache)
+        # (fork) 已知的 minnano 演员页网址只在身份判定为 accepted 时用 (held / suspect / foreign 的页面可能是别人的)
+        known_urls: dict[str, str] = {}
+        if SiteName.MINNANO in sites and actor.id is not None:
+            records = await self._repo.list_actor_identity_records(actor.id)
+            if any(r.site == SiteName.MINNANO.value and r.status == "accepted" for r in records):
+                url = known_minnano_url(actor_raw)
+                if url is not None:
+                    known_urls[SiteName.MINNANO.value] = url
         rec.info(
             "actor scrape started",
             name=actor.name,
@@ -323,6 +331,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         attempts=attempts,
                         only_changed=payload.only_changed,  # (fork)
                         legacy_raw=actor_raw,  # (fork)
+                        known_url=known_urls.get(str(site)),  # (fork)
                         force_retry=payload.no_defer and str(site) in DEFERRABLE_SITES,  # (fork)
                         queue=QueueLimit(  # (fork)
                             clocks[str(site)],
@@ -900,6 +909,7 @@ async def _fetch_site(
     queue: QueueLimit | None = None,  # (fork)
     legacy_raw: Mapping[str, object] | None = None,  # (fork)
     force_retry: bool = False,  # (fork)
+    known_url: str | None = None,  # (fork) 库里已记、身份判定通过的详情页网址 (``accepts_known_url`` 的来源跳过搜索)
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
@@ -910,7 +920,9 @@ async def _fetch_site(
     请求到的内容与库里快照相同 (``handlers/actor_refresh.py::snapshot_unchanged``) 时返回库里快照并按缓存命中处理 (库里原样不动).
 
     ``observations`` / ``attempts`` 给出时收第一层观测 (与影片同口径): 真请求拿到快照记进前者 (缓存复用的不收), 没找到 / 出错记进后者.
-    **只记快照与尝试, 不存原文页** (D1 = a 只存影片详情页): 演员爬虫没有「搜索 / 详情」两段, 分不出哪一次是详情页, 所以不截页面.
+    **原文页只存声明了详情阶段截取的来源** (D1 = a 放宽到 minnano): 其它演员爬虫没有「搜索 / 详情」两段, 分不出哪一次是详情页, 不截;
+    minnano 的演员页 (``capture_detail``) 随快照存进第一层, 给作品兜底来源 ``minnano_film`` 复用; 失败尝试 (``attempts``) 仍不带页面.
+    ``known_url`` 给出时先直接取该页 (跳过搜索), 名字对不上或取不到就退回按名字搜索.
     """
     rec = current()
     snapshot = raw_cache.get(site)
@@ -993,27 +1005,26 @@ async def _fetch_site(
             raise
 
     async def _by_known_url() -> ActorMetadata | None:
-        """(fork) 库里已记有这位演员在本站的详情页网址 (``Actor.raw``): 直接取页, 跳过搜索. 取到的名字 / 别名与查找名都对不上 (或页面
-        取不到) 时当作没用上, 退回按名字搜索."""
-        if not (isinstance(crawler, ActorCrawler) and crawler.accepts_known_url and legacy_raw is not None):
-            return None
-        url = known_minnano_url(legacy_raw) if site == SiteName.MINNANO else None
-        if url is None:
+        """(fork) 库里已记有这位演员在本站的详情页网址且身份判定通过 (``known_url``): 直接取页, 跳过搜索. 取到的名字 / 别名与查找名
+        都对不上 (或页面取不到) 时当作没用上, 退回按名字搜索, 这次取到的页面也不留."""
+        if known_url is None or not (isinstance(crawler, ActorCrawler) and crawler.accepts_known_url):
             return None
         try:
-            meta = await crawler.fetch_known(url)
+            meta = await crawler.fetch_known(known_url)
         except SourceError as exc:
             if exc.reason not in _LOOKUP_MISS_REASONS:
                 raise
+            collector.pages.clear()
             return None
         if meta is None:
+            collector.pages.clear()
             return None
         found = {n for n in (meta.name, *meta.aliases) if n}
         if not any(is_same_name(known, wanted) for known in found for wanted in names):
-            rec.info("actor known url mismatch, falling back to search", site=site, url=url)
+            rec.info("actor known url mismatch, falling back to search", site=site, url=known_url)
             collector.pages.clear()
             return None
-        rec.info("actor known url used: search skipped", site=site, url=url, est_saved_requests=1)
+        rec.info("actor known url used: search skipped", site=site, url=known_url)
         return meta
 
     async def _lookup_names() -> ActorMetadata | None:

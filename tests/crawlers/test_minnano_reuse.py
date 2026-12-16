@@ -48,6 +48,11 @@ class _Repo:
         self._actors = actors
         self.lookups = 0
 
+    async def list_actor_identity_records(self, actor_id: int) -> list[Any]:
+        actor = next((a for group in self._actors.values() for a in group if a.id == actor_id), None)
+        status = getattr(actor, "minnano_status", "accepted")
+        return [SimpleNamespace(site="minnano", status=status)]
+
     async def find_actors_like_name(self, name: str, **_kw: object) -> list[Any]:
         self.lookups += 1
         return self._actors.get(name, [])
@@ -65,9 +70,9 @@ class _Store:
         return (self.page.encode(), self.fetched_at) if self.page is not None else None
 
 
-def _actor(actor_id: int = 1, url: str | None = ACTRESS) -> SimpleNamespace:
+def _actor(actor_id: int = 1, url: str | None = ACTRESS, status: str = "accepted") -> SimpleNamespace:
     raw = {"minnano": {"name": "試験花子", "source_url": url}} if url else {}
-    return SimpleNamespace(id=actor_id, raw=raw)
+    return SimpleNamespace(id=actor_id, raw=raw, minnano_status=status)
 
 
 def _crawler(
@@ -104,7 +109,7 @@ async def test_stored_page_without_the_title_is_a_miss_with_zero_requests(stored
         await crawler.fetch(_query(actors=[_female("試験花子")]))
     assert info.value.reason is FailureReason.NOT_FOUND
     assert requested == []
-    assert (reuse.page_reuse, reuse.url_reuse, reuse.saved_requests) == (1, 0, 2)
+    assert (reuse.page_reuse, reuse.url_reuse, reuse.saved_requests) == (1, 0, 1)
 
 
 @pytest.mark.asyncio
@@ -125,7 +130,7 @@ async def test_known_url_without_stored_page_skips_the_search(stored: Any) -> No
     assert meta is not None
     assert _urls(requested) == [ACTRESS, WORK]  # 少了搜索那一次
     assert SEARCH not in _urls(requested)
-    assert (reuse.page_reuse, reuse.url_reuse, reuse.saved_requests) == (0, 1, 1)
+    assert (reuse.page_reuse, reuse.url_reuse, reuse.saved_requests) == (0, 1, 0)
 
 
 @pytest.mark.asyncio
@@ -205,9 +210,9 @@ class _KnownCrawler(MinnanoActorCrawler):
         super().__init__(HttpClient(web=AsyncMock()))
         self.meta, self.searches, self.scrapes = meta, 0, []
 
-    async def _search(self, name: str) -> str | None:
+    async def _search_page(self, name: str) -> tuple[str | None, str | None]:
         self.searches += 1
-        return ACTRESS
+        return ACTRESS, None
 
     async def _scrape(self, url: str) -> ActorMetadata | None:
         self.scrapes.append(url)
@@ -230,7 +235,7 @@ async def test_actor_scrape_with_known_url_skips_the_search() -> None:
 
     crawler = _KnownCrawler(ActorMetadata(name="試験花子", source_url=ACTRESS))
     raw = {"minnano": {"name": "試験花子", "source_url": ACTRESS, "_stale": {"reason": "timeout", "at": "x"}}}
-    meta, hit = await _fetch_site(SiteName.MINNANO, crawler, ["試験花子"], {}, legacy_raw=raw)
+    meta, hit = await _fetch_site(SiteName.MINNANO, crawler, ["試験花子"], {}, legacy_raw=raw, known_url=ACTRESS)
     assert meta is not None and hit is False
     assert crawler.searches == 0 and crawler.scrapes == [ACTRESS]
 
@@ -241,7 +246,7 @@ async def test_actor_scrape_known_url_name_mismatch_falls_back_to_search() -> No
 
     crawler = _KnownCrawler(ActorMetadata(name="別人", source_url=ACTRESS))
     raw = {"minnano": {"name": "試験花子", "source_url": ACTRESS}}
-    await _fetch_site(SiteName.MINNANO, crawler, ["試験花子"], {}, legacy_raw=raw)
+    await _fetch_site(SiteName.MINNANO, crawler, ["試験花子"], {}, legacy_raw=raw, known_url=ACTRESS)
     assert crawler.searches == 1 and crawler.scrapes == [ACTRESS, ACTRESS]
 
 
@@ -250,7 +255,7 @@ async def test_actor_scrape_without_known_url_searches() -> None:
     from amane.handlers.actor_scrape import _fetch_site
 
     crawler = _KnownCrawler(ActorMetadata(name="試験花子", source_url=ACTRESS))
-    await _fetch_site(SiteName.MINNANO, crawler, ["試験花子"], {}, legacy_raw={})
+    await _fetch_site(SiteName.MINNANO, crawler, ["試験花子"], {}, legacy_raw={}, known_url=None)
     assert crawler.searches == 1
 
 
@@ -285,6 +290,16 @@ async def test_actor_page_is_stored_with_the_snapshot_and_read_back(real_store: 
         subject_kind="actor", subject_key="7", site_key="minnano", detail_url=ACTRESS
     )
     assert found is not None and found[0] == b"<html>actress</html>"
+    # 内容没变的后一次观测 (只写 snapshot_seen) 把「最后一次观测」往后推, 页面原文仍是第一次存的那份
+    later = datetime.now(UTC) + timedelta(days=3)
+    again = SiteObservation(
+        key="minnano", payload=obs.payload, detail_url=ACTRESS, fetched_at=later, pages=list(collector.pages)
+    )
+    await real_store.record_observations(subject_kind="actor", subject_key="7", observations=[again], actor_id=7)
+    seen = await real_store.stored_detail_page(
+        subject_kind="actor", subject_key="7", site_key="minnano", detail_url=ACTRESS
+    )
+    assert seen is not None and seen[0] == found[0] and seen[1] > found[1]
     assert (
         await real_store.stored_detail_page(
             subject_kind="actor", subject_key="8", site_key="minnano", detail_url=ACTRESS
@@ -380,3 +395,190 @@ async def test_stored_page_validity_follows_the_setting(stored: Any) -> None:
     crawler, requested, _ = _crawler({ACTRESS: _actress_page(), WORK: _work_page()}, days=30)
     await crawler.fetch(_query(actors=[_female("試験花子")]))
     assert _urls(requested) == [ACTRESS, WORK]
+
+
+# ----- 审核后补的规则 -----
+
+
+def _q_released(release: str | None) -> Any:
+    from amane.aggregate.models import AggregatedMetadata
+    from amane.crawlers.models import SearchQuery
+
+    return SearchQuery(
+        "TSTA-123",
+        content_type=_query().content_type,
+        partial_result=AggregatedMetadata(
+            number="TSTA-123", actors=[_female("試験花子")], release=release, release_digital=None
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["held", "suspect", "foreign", "unchecked"])
+async def test_only_accepted_identity_is_reused(stored: Any, status: str) -> None:
+    stored(_actress_page(listed=(("av101.html", "tsta00999", "別の作品"),)))
+    pages = {SEARCH: _search_page(("actress1.html", "試験花子")), ACTRESS: _actress_page(), WORK: _work_page()}
+    crawler, requested, reuse = _crawler(pages, actors=[_actor(status=status)])
+    assert await crawler.fetch(_query(actors=[_female("試験花子")])) is not None
+    assert _urls(requested)[0] == SEARCH  # 没走复用, 照原流程搜索
+    assert (reuse.page_reuse, reuse.url_reuse) == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_new_release_does_not_trust_an_old_page(stored: Any) -> None:
+    """发售日不早于「页面观测时刻 − 7 天」: 旧页不下结论, 改取实时页 (这次的页列着这部片, 所以命中)."""
+    stored(_actress_page(listed=(("av101.html", "tsta00999", "別の作品"),)), age=timedelta(days=2))
+    crawler, requested, _ = _crawler({ACTRESS: _actress_page(), WORK: _work_page()})
+    released = (datetime.now(UTC) - timedelta(days=3)).date().isoformat()
+    assert await crawler.fetch(_q_released(released)) is not None
+    assert _urls(requested) == [ACTRESS, WORK]
+
+
+@pytest.mark.asyncio
+async def test_old_release_trusts_the_stored_page(stored: Any) -> None:
+    stored(_actress_page(listed=(("av101.html", "tsta00999", "別の作品"),)), age=timedelta(days=2))
+    crawler, requested, _ = _crawler({})
+    with pytest.raises(SourceError):
+        await crawler.fetch(_q_released("2020-01-01"))
+    assert requested == []
+
+
+@pytest.mark.asyncio
+async def test_memory_cache_expires_after_12_hours_and_store_wins_when_newer(stored: Any) -> None:
+    from amane.crawlers.minnano_reuse import KnownActress
+
+    stored(None)
+    reuse = MinnanoReuse(cast("Any", _Repo({})), days=30)
+    known = KnownActress(url=ACTRESS, actor_id=1)
+    reuse._memory[ACTRESS] = (datetime.now(UTC) - timedelta(hours=13), "old")
+    assert await reuse.stored_page(known) is None and ACTRESS not in reuse._memory
+    reuse._memory[ACTRESS] = (datetime.now(UTC) - timedelta(hours=11), "memory")
+    page = await reuse.stored_page(known)
+    assert page is not None and page.text == "memory"
+    stored("from-store", age=timedelta(hours=1))  # 来源库的观测更晚: 以它为准
+    page = await reuse.stored_page(known)
+    assert page is not None and page.text == "from-store"
+
+
+_EMPTY_PROFILE = '<html><body><div class="act-profile"><h2>試験花子</h2></div></body></html>'
+
+
+@pytest.mark.asyncio
+async def test_profile_page_with_zero_cards_is_a_valid_miss(stored: Any) -> None:
+    stored(_EMPTY_PROFILE)
+    crawler, requested, _reuse = _crawler({})
+    with pytest.raises(SourceError) as info:
+        await crawler.fetch(_query(actors=[_female("試験花子")]))
+    assert requested == [] and info.value.detail == "not_found_reused"  # 0 次请求, 不重取, 不搜索
+    # 没有留存页时实时取一次: 0 张卡片的页也是有效页, 不再搜索
+    stored(None)
+    crawler, requested, _ = _crawler({ACTRESS: _EMPTY_PROFILE})
+    with pytest.raises(SourceError) as info:
+        await crawler.fetch(_query(actors=[_female("試験花子")]))
+    assert _urls(requested) == [ACTRESS] and info.value.detail == "TSTA-123"  # 实时页判的未命中不算 reused
+
+
+@pytest.mark.asyncio
+async def test_page_without_act_profile_counts_as_not_fetched(stored: Any) -> None:
+    stored("<html><body>blocked</body></html>")
+    pages = {
+        ACTRESS: "<html><body>blocked</body></html>",
+        SEARCH: _search_page(("actress1.html", "試験花子")),
+        WORK: _work_page(),
+    }
+    crawler, requested, _ = _crawler(pages)
+    # 留存页不是演员页 → 取实时页 (也不是) → 没取到, 退回原来的搜索 (搜索结果指向同一地址, 页面仍不是演员页, 最终未命中)
+    with pytest.raises(SourceError):
+        await crawler.fetch(_query(actors=[_female("試験花子")]))
+    assert _urls(requested)[:2] == [ACTRESS, SEARCH]
+
+
+@pytest.mark.asyncio
+async def test_engine_records_reused_miss_reason() -> None:
+    from collections import defaultdict
+
+    from amane.aggregate import build_graph, execute_graph
+    from amane.crawlers.minnano_reuse import REUSED_MISS_DETAIL
+    from amane.crawlers.models import SearchQuery
+    from tests.aggregate.test_engine import DB, K1
+
+    class Reusing:
+        async def fetch(self, query: Any, options: Any = None) -> None:
+            raise SourceError(FailureReason.NOT_FOUND, detail=REUSED_MISS_DETAIL)
+
+    state = await execute_graph(build_graph(defaultdict(lambda: [DB]), {}), {K1: Reusing()}, SearchQuery("X"))
+    (att,) = state.attempts
+    assert (att.outcome, att.reason) == ("miss", "not_found_reused")
+
+
+# ----- 演员搜索精确命中: 不再取第二次 -----
+
+
+def _exact_hit_page() -> str:
+    return (
+        '<html><head><link rel="canonical" href="https://www.minnano-av.com/actress1.html"/></head><body>'
+        '<div class="act-profile"><h2>試験花子</h2></div></body></html>'
+    )
+
+
+@pytest.mark.asyncio
+async def test_exact_search_hit_is_parsed_without_a_second_request() -> None:
+    from amane.crawlers.http import collect_details
+
+    search = "https://www.minnano-av.com/search_result.php?search_scope=actress&search_word=%E8%A9%A6%E9%A8%93%E8%8A%B1%E5%AD%90&search=Go"
+    web, requested = _web({search: _exact_hit_page()})
+    crawler = MinnanoActorCrawler(HttpClient(web=web))
+    with collect_details() as collector:
+        meta = await crawler.fetch("試験花子")
+    assert meta is not None and meta.name == "試験花子" and meta.source_url == ACTRESS
+    assert _urls(requested) == [search]  # 1 次请求
+    # 第一层原文记成演员页网址 (canonical), 不是搜索网址
+    assert [p.url for p in collector.pages] == [ACTRESS]
+
+
+@pytest.mark.asyncio
+async def test_non_exact_search_hit_still_takes_two_requests() -> None:
+    search = "https://www.minnano-av.com/search_result.php?search_scope=actress&search_word=%E8%A9%A6%E9%A8%93%E8%8A%B1%E5%AD%90&search=Go"
+    web, requested = _web({search: _search_page(("actress1.html", "試験花子")), ACTRESS: _exact_hit_page()})
+    crawler = MinnanoActorCrawler(HttpClient(web=web))
+    meta = await crawler.fetch("試験花子")
+    assert meta is not None and _urls(requested) == [search, ACTRESS]
+
+
+# ----- 演员刮削: 只用判定通过的已知网址 -----
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "uses_known"), [("accepted", True), ("held", False), ("suspect", False)])
+async def test_handler_uses_known_url_only_for_accepted_identity(repo: Any, status: str, uses_known: bool) -> None:
+    from amane.config import ActorScrapingConfig
+    from amane.db.repos.actor_field_reviews import ActorIdentityDraft as Draft
+    from amane.handlers.actor_scrape import ActorScrapeHandler
+    from amane.handlers.models import ActorScrapePayload
+    from tests.handlers.test_actor_scrape import _FakeFactory
+    from tests.sources.test_actor_scrape_sources import _actor as make_actor
+
+    actor_id = await make_actor(repo, "試験花子")
+    actor = await repo.get_actor(actor_id)
+    actor.raw = {"minnano": {"name": "試験花子", "source_url": ACTRESS}}
+    await repo.save_actor(actor)
+    await repo.replace_actor_identity_records(
+        actor_id,
+        [
+            Draft(
+                site="minnano",
+                evidence="confirmed",
+                status=status,
+                common_films=1,
+                listed_films=1,
+                reason="",
+                detail={},
+                snapshot_fetched_at=None,
+            )
+        ],
+    )
+    crawler = _KnownCrawler(ActorMetadata(name="試験花子", source_url=ACTRESS))
+    hot = HotSettings(actor_scraping=ActorScrapingConfig(profile_sites=[SiteName.MINNANO], download_images=False))
+    handler = ActorScrapeHandler(repo, _FakeFactory(cast("dict", {"minnano": crawler})), AsyncMock(), hot)
+    await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    assert (crawler.searches == 0) is uses_known

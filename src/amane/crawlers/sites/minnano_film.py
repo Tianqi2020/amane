@@ -30,7 +30,7 @@ from ..actor.sites.minnano import MinnanoActorCrawler
 from ..base import Crawler, CrawlerProfile
 from ..host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
 from ..http import capture_detail, discard_captured
-from ..minnano_reuse import KnownActress, MinnanoReuse
+from ..minnano_reuse import REUSED_MISS_DETAIL, KnownActress, MinnanoReuse, is_profile_page, too_new_for_page
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_text
 from ..work_number import canonical_number
@@ -207,6 +207,10 @@ def parse_work_page(text: str, url: str) -> MediaMetadata | None:
 class _Budget:
     total: int
     used: int = field(default=0)
+    reused: bool = field(default=False)
+    """(fork) 有一个「没找到」的结论靠留存页 / 缓存页得出 (没发请求)."""
+    releases: tuple[str | None, ...] = field(default=())
+    """(fork) 本片的发售日 (参照里的 release / release_digital / release_physical), 新片不拿旧页判未命中."""
 
     @property
     def left(self) -> bool:
@@ -254,6 +258,9 @@ class MinnanoFilmCrawler(Crawler):
     async def fetch(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
         # 只截作品详情页 (``_by_actress`` 里取 work_url 那一次); 女优检索页与女优页不存 (D1 = a).
         budget = _Budget(MAX_REQUESTS)
+        reference = query.partial_result
+        if reference is not None:  # (fork)
+            budget.releases = (reference.release, reference.release_digital, reference.release_physical)
         actress = MinnanoActorCrawler(self.client, self.config)
         for name in self._names(query):
             if not budget.left:
@@ -261,7 +268,8 @@ class MinnanoFilmCrawler(Crawler):
             found = await self._by_actress(query.number, name, actress, budget)
             if found is not None:
                 return found
-        raise SourceError(FailureReason.NOT_FOUND, detail=query.number)
+        # (fork) 靠留存页 / 缓存页判的未命中, 第一层 fetch_attempts 的 reason 记 ``not_found_reused`` (兜底报告里照旧算 NOT_FOUND)
+        raise SourceError(FailureReason.NOT_FOUND, detail=REUSED_MISS_DETAIL if budget.reused else query.number)
 
     @override
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
@@ -296,6 +304,8 @@ class MinnanoFilmCrawler(Crawler):
                 handled, found = await self._by_known(number, known, budget, reuse)
                 if handled:
                     return found
+        if not budget.left:  # (fork) 前面的演员已用完额度
+            return None
         search_url = actress._search_url(name)
         text = await self._get(search_url, budget)
         if text is None:
@@ -327,29 +337,36 @@ class MinnanoFilmCrawler(Crawler):
     async def _by_known(
         self, number: str, known: list[KnownActress], budget: _Budget, reuse: MinnanoReuse
     ) -> tuple[bool, MediaMetadata | None]:
-        """(fork) 用库里已知的演员页判断本番号. 返回 ``(是否已得出结论, 结果)``: 已知的页面都取不到 (404 / 额度用完 / 解析不出作品) 时
-        结论为 False, 调用方走原来的搜索流程. 留存页在有效期内、列表里没有这部片 = 直接未命中, 不发请求; 有 = 只取作品页."""
+        """(fork) 用库里已知 (身份判定通过) 的演员页判断本番号. 返回 ``(是否已得出结论, 结果)``; 没有结论时调用方走原来的搜索流程.
+
+        页面来源依次: 有效期内的留存页 / 缓存页 (不发请求) → 实时取演员页 (跳过搜索). 留存页在有效期内、有 ``div.act-profile``、
+        列表里没有这部片 = 直接未命中, 0 次请求 (0 张作品卡片的演员页也是有效页); 有 = 只取作品页. 片的发售日不早于页面观测时刻 − 7 天时
+        不拿旧页下结论, 改取实时页. 页面不是演员页 (没有 ``div.act-profile``) / 404 / 额度用完 = 没取到, 不下结论."""
         concluded = False
         for item in known:
-            works: list[ListedWork] = []
+            works: list[ListedWork] | None = None
+            reused = False
             page = await reuse.stored_page(item)
-            reused = page is not None
-            if page is not None:
+            if (
+                page is not None
+                and is_profile_page(page.text)
+                and not too_new_for_page(budget.releases, page.observed_at)
+            ):
                 works = parse_actress_page(page.text)
-            if not works:  # 没有留存 / 留存页解析不出作品: 只取演员页 (跳过搜索)
-                reused = False
+                reused = True
+            if works is None:  # 没有可用的留存页: 只取演员页 (跳过搜索)
                 if not budget.left:
                     continue
                 text = await self._get(item.url, budget)
-                if text is None:
+                if text is None or not is_profile_page(text):
                     continue
                 reuse.remember(item.url, text)
                 works = parse_actress_page(text)
-                if not works:
-                    continue
             listed = find_listed(works, number)
             if reused:
                 reuse.note_page_reuse(url=item.url, number=number, found=listed is not None)
+                if listed is None:
+                    budget.reused = True
             else:
                 reuse.note_url_reuse(url=item.url, number=number)
             concluded = True
