@@ -401,3 +401,74 @@ async def test_sougouwiki_film_miss_keeps_no_pages() -> None:
     with collect_details() as capture, pytest.raises(SourceError):
         await crawler.fetch(_query(publisher=LABEL))
     assert capture.pages == []
+
+
+# ---------------------------------------------------------------- 进程缓存命中也带页面 (W6)
+
+
+@pytest.mark.asyncio
+async def test_sougouwiki_film_cache_hit_replays_the_stored_pages() -> None:
+    """命中进程内缓存时没有请求, 靠缓存里留着的页面把原文放回当前截取: ``origin_kind=reuse``, 原时刻保留, 原文与首次相同."""
+    clear_cache()
+    web = _wiki_web(
+        {_label_url(LABEL): _label_page(), SUB_URL: _sub_page()},
+    )
+    crawler = SougouWikiFilmCrawler(HttpClient(web=web, browser_mode=BrowserMode.OFF))
+    with collect_details() as first:
+        assert await crawler.fetch(_query(publisher=LABEL)) is not None
+    requests_before = web.request.await_count  # type: ignore[attr-defined]
+    with collect_details() as second:
+        assert await crawler.fetch(_query(publisher=LABEL)) is not None
+    assert web.request.await_count == requests_before  # type: ignore[attr-defined]  # 第二次一个请求也没发
+    assert [p.url for p in second.pages] == [p.url for p in first.pages] == [SUB_URL]
+    replayed = second.pages[0]
+    assert (replayed.origin_kind, replayed.origin_detail) == ("reuse", {"reused": "process_cache"})
+    assert replayed.body == first.pages[0].body and replayed.fetched_at == first.pages[0].fetched_at
+    assert first.pages[0].origin_kind == "http" or first.pages[0].origin_kind is None
+    clear_cache()
+
+
+@pytest.mark.asyncio
+async def test_avwiki_perfect_actor_page_cache_hit_replays_the_stored_pages() -> None:
+    """演员页缓存同样: 第二次命中不请求, 但页面放回当前截取."""
+    from unittest.mock import AsyncMock as _AsyncMock
+
+    from amane.aggregate.models import AggregatedMetadata
+    from amane.crawlers.http import record_source_page
+    from amane.crawlers.models import FilmActor
+    from amane.crawlers.sites import avwiki_perfect as film_module
+    from amane.enums import ActorGender
+
+    film_module.clear_cache()
+    requested: list[str] = []
+
+    async def get_html(url: str, **_: object) -> str:
+        requested.append(url)
+        record_source_page(
+            method="GET", url=url, body=b"<html>actor</html>", content_type="text/html", origin_kind="http"
+        )
+        return "<html><body>actor</body></html>"
+
+    client = _AsyncMock(spec=HttpClient)
+    client.get_html.side_effect = get_html
+    crawler = film_module.AvWikiPerfectFilmCrawler(client=client)
+    query = SearchQuery(
+        "JUR-920",
+        partial_result=AggregatedMetadata(
+            number="JUR-920", actors=[FilmActor(name="山田ゆり", gender=ActorGender.FEMALE)]
+        ),
+    )
+
+    async def run() -> list:
+        with collect_details() as cap:
+            await crawler.fetch(query)
+        return list(cap.pages)
+
+    first = await run()
+    seen = list(requested)
+    second = await run()
+    assert first and requested == seen  # 第二次没有新请求
+    assert sorted(p.url for p in second) == sorted(p.url for p in first)
+    assert {p.origin_kind for p in second} == {"reuse"}
+    assert all(p.origin_detail == {"reused": "process_cache"} for p in second)
+    film_module.clear_cache()
