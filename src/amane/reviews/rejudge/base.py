@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from typing import Any
+from collections.abc import Awaitable, Callable, Sequence
+from typing import TYPE_CHECKING, Any
 
 from ...db.repository import Repository
 from .protocol import (
@@ -15,6 +15,9 @@ from .protocol import (
     RejudgeVerdict,
 )
 from .rows import snapshot_of
+
+if TYPE_CHECKING:
+    from sqlmodel.ext.asyncio.session import AsyncSession
 
 
 class RowRejudger:
@@ -66,6 +69,12 @@ class RowRejudger:
         rows = await self._repo.rejudge_rows(self.table, where=self.pending_where(), ids=ids)
         return await self.judge_rows(rows)
 
+    def in_transaction_for(
+        self, verdict: RejudgeVerdict, ctx: RejudgeContext
+    ) -> Callable[[AsyncSession], Awaitable[Sequence[dict[str, Any]]]] | None:
+        """要和改行放进同一个写事务的后半段 (如写演员字段); 返回的 follow_ups 记进日志. 默认没有."""
+        return None
+
     async def apply(self, verdict: RejudgeVerdict, ctx: RejudgeContext) -> ApplyResult:
         if verdict.outcome not in (RejudgeOutcome.AUTO, RejudgeOutcome.WITHDRAW, RejudgeOutcome.RETAG):
             return ApplyResult(applied=False)
@@ -80,5 +89,6 @@ class RowRejudger:
             mutate=self.mutate_for(verdict),
             outcome=verdict.outcome.value,
             reason=verdict.reason,
+            in_transaction=self.in_transaction_for(verdict, ctx),
         )
         return ApplyResult(applied=log_id is not None, log_ids=[log_id] if log_id is not None else [])

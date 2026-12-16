@@ -162,6 +162,125 @@ async def test_usage_limit_enters_cooldown_once(fake_run: Any, tmp_path: Any) ->
     assert client.cooling_down()
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "API Error: 429 rate limit exceeded, please retry",
+        "Request failed; the file resets every day at midnight",
+        "rate limit",
+        "Server is overloaded, try again later. Connection resets by peer",
+        "context window limit exceeded",
+    ],
+)
+def test_broad_words_are_not_usage_limit(text: str) -> None:
+    from amane.llm.claude_cli import is_usage_limited
+
+    assert not is_usage_limited(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "You've hit your limit \u00b7 resets 3pm (America/Toronto)",
+        "You\u2019ve hit your usage limit",
+        "Claude AI usage limit reached|1796731200",
+        "Credit balance is too low",
+        "5-hour limit reached \u2219 resets 9am",
+    ],
+)
+def test_real_cli_limit_formats_are_usage_limit(text: str) -> None:
+    from amane.llm.claude_cli import is_usage_limited
+
+    assert is_usage_limited(text)
+
+
+def test_parse_dated_weekly_reset() -> None:
+    from zoneinfo import ZoneInfo
+
+    from amane.llm.claude_cli import is_usage_limited
+
+    text = "You've hit your weekly limit \u00b7 resets Dec 18, 11am (America/Halifax)"
+    assert is_usage_limited(text)
+    now = datetime(2026, 12, 16, 5, 0, tzinfo=ZoneInfo("America/Toronto"))
+    at = parse_reset_time(text, now)
+    assert at == datetime(2026, 12, 18, 11, 0, tzinfo=ZoneInfo("America/Halifax"))
+    # 刚过 (早不到半年): 仍是那个时刻, 调用方按最小冷却; 早了半年以上才是明年
+    late = datetime(2026, 12, 20, 5, 0, tzinfo=ZoneInfo("America/Halifax"))
+    assert parse_reset_time(text, late) == datetime(2026, 12, 18, 11, 0, tzinfo=ZoneInfo("America/Halifax"))
+    far = datetime(2027, 8, 1, 5, 0, tzinfo=ZoneInfo("America/Halifax"))
+    assert parse_reset_time(text, far) == datetime(2027, 12, 18, 11, 0, tzinfo=ZoneInfo("America/Halifax"))
+    assert parse_reset_time("resets Dec 18 (America/Halifax)", now) == datetime(
+        2026, 12, 18, 0, 0, tzinfo=ZoneInfo("America/Halifax")
+    )
+    assert parse_reset_time("resets Dec 18, 11:30pm", now) is not None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_429_status_enters_cooldown_until_dated_reset(fake_run: Any, tmp_path: Any) -> None:
+    import json
+
+    body = json.dumps(
+        {
+            "type": "result",
+            "is_error": True,
+            "api_error_status": 429,
+            "result": "You've hit your weekly limit \u00b7 resets Dec 18, 11am (America/Halifax)",
+        }
+    ).encode()
+    fake_run(_done(body, 1))
+    client = _client(tmp_path)
+    assert await client.ask("A-1", "s", "u") is None
+    assert client.cooling_down()
+    assert client._cooldown_until is not None
+    assert client._cooldown_until - datetime.now().astimezone() > timedelta(minutes=31)  # 不再是默认 30 分钟
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_429_without_limit_text_does_not_cool_down(fake_run: Any, tmp_path: Any) -> None:
+    body = json.dumps(
+        {"type": "result", "is_error": True, "api_error_status": 429, "result": "Server busy, slow down"}
+    ).encode()
+    fake = fake_run(_done(body, 1))
+    client = _client(tmp_path)
+    assert await client.ask("A-1", "s", "u") is None
+    assert not client.cooling_down()
+    assert len(fake.calls) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_just_passed_dated_reset_gets_minimum_cooldown(fake_run: Any, tmp_path: Any) -> None:
+    yesterday = datetime.now(UTC) - timedelta(days=1)
+    text = f"You've hit your weekly limit \u00b7 resets {yesterday:%b} {yesterday.day}, 12am (UTC)"
+    body = json.dumps({"type": "result", "is_error": True, "api_error_status": 429, "result": text}).encode()
+    fake_run(_done(body, 1))
+    client = _client(tmp_path)
+    now = datetime.now().astimezone()
+    assert await client.ask("A-1", "s", "u") is None
+    assert client._cooldown_until is not None
+    assert (
+        timedelta(seconds=30) < client._cooldown_until - now <= timedelta(minutes=2)
+    )  # 最小冷却, 不是 30 分钟也不是一年后
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cooldown_logs_raw_error_head(fake_run: Any, tmp_path: Any) -> None:
+    fake_run(_done(_stdout("You've hit your limit \u00b7 resets 3pm (America/Toronto) " + "x" * 800, is_error=True), 1))
+    with capture_logs() as logs:
+        assert await _client(tmp_path).ask("A-1", "s", "u") is None
+    warning = next(e for e in logs if e["log_level"] == "warning")
+    assert warning["raw_error"].startswith("You've hit your limit")
+    assert len(warning["raw_error"]) == 500
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_broad_word_failure_does_not_cool_down(fake_run: Any, tmp_path: Any) -> None:
+    fake = fake_run(_done(_stdout("API Error: rate limit exceeded", is_error=True), 1))
+    client = _client(tmp_path)
+    assert await client.ask("A-1", "s", "u") is None
+    assert not client.cooling_down()
+    assert len(fake.calls) == 2  # 照常重试, 没进冷却
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_concurrent_limit_hits_log_once(fake_run: Any, tmp_path: Any) -> None:
     fake = fake_run(_done(b"", 1, b"Claude AI usage limit reached"), delay=0.05)
