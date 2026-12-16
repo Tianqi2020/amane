@@ -43,6 +43,8 @@ class RescueRecordResult:
     """这次从故障状态恢复的站 (连续失败达阈值后首次有答复)."""
     faulty_sites: tuple[str, ...] = ()
     """这次新判为故障的站."""
+    answered_sites: tuple[str, ...] = ()
+    """(fork, Q229) 这次有答复的站 (含没发生故障转换的): 浏览器暂停期间记下的失败行靠它在站点首次有答复时补抓."""
 
 
 def rescue_failed_clause() -> ColumnElement[bool]:
@@ -68,6 +70,7 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
         stamp = now or datetime.now(UTC)
         recovered: list[str] = []
         faulty: list[str] = []
+        answered: list[str] = []
         async with self._write_session() as session:
             for item in outcomes:
                 failed = item.status in FAILED_STATUSES
@@ -142,6 +145,7 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                         faulty.append(item.site)
                     session.add(health)
                     continue
+                answered.append(item.site)
                 if row is not None and row.resolved_at is None:
                     row.resolved_at = stamp
                     row.resolved_by = "not_found" if item.status == "not_found" else "answered"
@@ -156,15 +160,19 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                 session.add(health)
             await session.commit()
         return RescueRecordResult(
-            recovered_sites=tuple(dict.fromkeys(recovered)), faulty_sites=tuple(dict.fromkeys(faulty))
+            recovered_sites=tuple(dict.fromkeys(recovered)),
+            faulty_sites=tuple(dict.fromkeys(faulty)),
+            answered_sites=tuple(dict.fromkeys(answered)),
         )
 
     async def unresolved_rescue_failures(
-        self, site: str | None = None, *, metadata_ids: Collection[int] | None = None
+        self, site: str | None = None, *, metadata_ids: Collection[int] | None = None, reason: str | None = None
     ) -> list[RescueFailure]:
         stmt = select(RescueFailure).where(col(RescueFailure.resolved_at).is_(None))
         if site is not None:
             stmt = stmt.where(RescueFailure.site == site)
+        if reason is not None:
+            stmt = stmt.where(RescueFailure.reason == reason)
         if metadata_ids is not None:
             stmt = stmt.where(col(RescueFailure.metadata_id).in_(list(metadata_ids)))
         async with self._session() as session:

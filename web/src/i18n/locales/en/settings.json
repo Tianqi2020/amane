@@ -911,7 +911,7 @@
       },
       "rescue_auto_retry": {
         "label": "Retry fallback sites after recovery",
-        "description": "When a fallback source failed for a title (challenge, 403, timeout, 429, network error; not-found does not count) and the site later answers again (judged recovered), queue a scrape that re-queries only that site (no organizing) for titles whose wanted fields are still empty. When off, retry manually from the site gaps in source lineage"
+        "description": "When a fallback source failed for a title (challenge, 403, timeout, 429, network error; not-found does not count) and the site later answers again (judged recovered), queue a scrape that re-queries only that site (no organizing) for titles whose wanted fields are still empty. Failures recorded while the browser was paused after repeated failures (no request was sent) are also retried once the site first answers. When off, retry manually from the site gaps in source lineage"
       },
       "avwiki_alt_slug": {
         "label": "AV-wiki alternate URL spelling",
