@@ -4,6 +4,8 @@
   (``actor_identity_records``)、影片关联与「用户判过 / 钉住」按 ``StageNameUpdater`` 的口径重判, 两个方向都试 (页面可能属于任一方):
   无快照 -> 需重刮 (演员刮削); 名字已不存在 / 用户判过不是同一个 / 页面所属演员的 sougouwiki 结果未被采信 / 页面标题已不列出另一方 -> 撤回;
   结果被采信、别名未锁、没被钉住、独立作品佐证不少于 ``MIN_MERGE_FILMS`` -> 自动合并 (``archive_actors=True``, 可撤销, 默认不排 NFO 同步);
+  独立作品不足时看**第二条独立证据** (``aggregate/actor_second_evidence.py``, 只读库里已存的其它站快照): 另一个站点组的页面同时列出两边的名字 /
+  站点 id 一致 / 页面作品表列出对方独有的影片, 任一成立且没有反证 (同站 id 不同) 同样自动合并, 依据写进合并记录; 没有或有反证的仍交人工;
   其余不动.
 - 一方在库里没有作品 (``has_no_films``) 的撤回规则只作用于 ``sougouwiki`` 来源; ``site_id`` 来源的待审不看作品数 (站点 id 一致本身就是证据).
 - ``site_id`` (资料站 id 核对): 用 ``judge_actor_duplicates`` 对全库重判 (不核交叉署名, 所以不会自动合并); 这两个演员已不在任何候选组里 -> 撤回.
@@ -17,6 +19,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from ...aggregate.actor_dup import judge_actor_duplicates
+from ...aggregate.actor_second_evidence import UNTRUSTED_STATUSES
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.models import Actor, FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
@@ -36,7 +39,7 @@ from .protocol import (
 )
 
 WITHDRAW_PREFIX = "重审撤回: "
-_UNTRUSTED = frozenset({"held", "suspect", "foreign", "unchecked"})
+_UNTRUSTED = UNTRUSTED_STATUSES
 _SOUGOUWIKI = str(SiteName.SOUGOUWIKI)
 
 
@@ -157,12 +160,23 @@ class FacetDedupRejudger(RowRejudger):
             return RejudgeOutcome.KEEP, f"{owner.name} 的别名被锁定, 现行规则不处理", {}
         if await self._repo.facet_name_pinned(FacetKind.ACTOR, owner.name):
             return RejudgeOutcome.KEEP, f"{owner.name} 的展示名是用户亲手定的, 不自动合并", {}
+        second_summary = ""
         if evidence < MIN_MERGE_FILMS:
-            return (
-                RejudgeOutcome.KEEP,
-                f"独立作品佐证 {evidence} 部, 不足 {MIN_MERGE_FILMS} 部, 仍交人工",
-                {"evidence": evidence},
-            )
+            second = await updater.second_evidence(owner.id, other.id)
+            if not second.ok:
+                why = (
+                    f"有反证: {'; '.join(second.contradictions)}"
+                    if second.contradictions
+                    else "库里没有其它站的快照能再佐证 (要等演员刮削补快照)"
+                    if not second.items
+                    else "没有第二条独立证据"
+                )
+                return (
+                    RejudgeOutcome.KEEP,
+                    f"独立作品佐证 {evidence} 部, 不足 {MIN_MERGE_FILMS} 部, {why}, 仍交人工",
+                    {"evidence": evidence, "contradictions": list(second.contradictions)},
+                )
+            second_summary = second.summary()
         # 标准名按现行规则: 页面记载的现名与展示名不是同一写法 / 异体字时, 先改成现名再合并.
         current = (meta.current_name or "").strip()
         renames_to_current = (
@@ -172,10 +186,11 @@ class FacetDedupRejudger(RowRejudger):
             and to_standard(current) != to_standard(owner.name)
         )
         canonical = current if renames_to_current else owner.name
+        basis = f"另有第二条独立证据 ({second_summary})" if second_summary else ""
         return (
             RejudgeOutcome.AUTO,
-            f"按现行规则: 页面结果已采信, 独立作品佐证 {evidence} 部, 合并成 {canonical}",
-            {"evidence": evidence, "canonical": canonical, "names": names},
+            f"按现行规则: 页面结果已采信, 独立作品佐证 {evidence} 部{', ' + basis if basis else ''}, 合并成 {canonical}",
+            {"evidence": evidence, "canonical": canonical, "names": names, "second_evidence": second_summary},
         )
 
     async def _dup_pairs(self) -> set[frozenset[str]]:

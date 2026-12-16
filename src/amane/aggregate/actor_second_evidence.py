@@ -1,0 +1,179 @@
+"""分类重名 (sougouwiki 标题里的另一个艺名) 的「第二条独立证据」: 纯函数, 不读库, 不联网.
+
+sougouwiki 页面标题把两个演员列成同一人, 但各自只有 1 部独立作品时 (``MIN_MERGE_FILMS`` = 2), 光靠它不够自动合并.
+这里在库里**已存的其它站点快照** (``Actor.raw``) 里找第二条证据; 与 sougouwiki 不同站点组 (``source_group``) 的任一站成立即可:
+
+- ``alias``: 某站的页面 (主名 / 现名 / 别名) 同时列出两边的展示名 (页面那位同时叫这两个名字);
+- ``site_id``: 两边在同一个站里是同一个站点 id (同一个人的页面);
+- ``films``: 一方在某站的页面作品表里, 列出另一方独有的影片 (那站把两边的作品署成同一个人).
+
+只认**可信的快照**: 身份核对记录 (``actor_identity_records``) 里该站不是 ``held`` / ``suspect`` / ``foreign`` / ``unchecked``
+(没有记录的站不算: 离线判不出它说的是不是这个人). sougouwiki 自己、gfriends (只按名字找图, 不是独立站)、旧 NFO 不当证据.
+站点 id 与作品表还要「页面确实是这一方」: 该站身份核对有作品重合, 或页面上列着这一方自己的名字.
+javdatabase 的 id 是按名字生成的 (每个艺名一条, 同一个人的两个艺名 id 不同), 不参与 id 比对.
+
+反证优先 (有就一律不自动处理, 仍交人工): 两边在同一个站里站点 id 明确不同 (两个页面, 不是同一个人).
+被当证据的名字本身是短假名 / 多人共用别名 (``weak_names``, 调用方按现行口径给出) 时, ``alias`` 不成立.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Literal
+
+from ..crawlers.actor import ActorMetadata
+from ..crawlers.parsing import fold_number
+from ..enums import SiteName
+from ..utils.name_key import match_key
+from .actor_dup import is_group_name, normalize_id
+from .actor_identity import source_group
+
+__all__ = [
+    "EXCLUDED_SITES",
+    "SITE_ID_KEYS",
+    "UNTRUSTED_STATUSES",
+    "Evidence2",
+    "SecondEvidence",
+    "Side",
+    "find_second_evidence",
+    "trusted_snapshots",
+]
+
+UNTRUSTED_STATUSES: frozenset[str] = frozenset({"held", "suspect", "foreign", "unchecked"})
+"""身份核对记录里不可信的状态 (与 ``reviews/rejudge/facet_dedup.py`` 同一口径)."""
+
+EXCLUDED_SITES: frozenset[str] = frozenset({str(SiteName.SOUGOUWIKI), str(SiteName.GFRIENDS), "local_nfo"})
+"""不当第二条证据的站: sougouwiki 是被补强的那一条; gfriends 只按名字找图; 旧 NFO 不是可靠来源."""
+
+SITE_ID_KEYS: Mapping[str, str] = {
+    "minnano": "minnano",
+    "javdb": "javdb",
+    "avbase": "avbase",
+    "theporndb": "theporndb",
+    "wikipedia": "wikidata",
+}
+"""站 -> 该站快照里代表「同一个页面」的 provider_ids 键."""
+
+_MAX_SHOWN = 3
+
+
+@dataclass(frozen=True)
+class Side:
+    """比对的一方: 展示名、可信的站点快照 (站 -> 快照)、库里出演的影片 (折叠后的番号)."""
+
+    name: str
+    snapshots: Mapping[str, ActorMetadata]
+    films: frozenset[str] = frozenset()
+    confirmed: frozenset[str] = frozenset()
+    """身份核对里有作品重合的站 (页面确实是这一方)."""
+
+
+@dataclass(frozen=True)
+class Evidence2:
+    kind: Literal["alias", "site_id", "films"]
+    site: str
+    detail: str
+
+    @property
+    def group(self) -> str:
+        return source_group(self.site)
+
+    def describe(self) -> str:
+        return f"{self.site}: {self.detail}"
+
+
+@dataclass(frozen=True)
+class SecondEvidence:
+    items: tuple[Evidence2, ...] = ()
+    contradictions: tuple[str, ...] = ()
+    """反证 (有则不自动处理)."""
+    groups: frozenset[str] = field(default_factory=frozenset)
+
+    @property
+    def ok(self) -> bool:
+        """有至少一个独立站点组的证据, 且没有反证."""
+        return bool(self.groups) and not self.contradictions
+
+    def summary(self) -> str:
+        shown = "; ".join(e.describe() for e in self.items[:_MAX_SHOWN])
+        more = f" 等共 {len(self.items)} 条" if len(self.items) > _MAX_SHOWN else ""
+        return f"{shown}{more}"
+
+
+def trusted_snapshots(raw: Mapping[str, object] | None, statuses: Mapping[str, str]) -> dict[str, ActorMetadata]:
+    """``Actor.raw`` 里可信的站点快照 (见模块说明); 解析失败或不是字典的忽略. ``statuses``: 站 -> 身份核对状态."""
+    out: dict[str, ActorMetadata] = {}
+    for site, payload in (raw or {}).items():
+        status = statuses.get(site)
+        if site in EXCLUDED_SITES or status is None or status in UNTRUSTED_STATUSES or not isinstance(payload, dict):
+            continue
+        try:
+            out[site] = ActorMetadata.model_validate(payload)
+        except ValueError:
+            continue
+    return out
+
+
+def _page_names(meta: ActorMetadata) -> set[str]:
+    return {k for n in (meta.name, meta.current_name, *meta.aliases) if n and (k := match_key(n))}
+
+
+def _site_id(site: str, meta: ActorMetadata) -> str | None:
+    key = SITE_ID_KEYS.get(site)
+    if key is None or is_group_name(meta.name):
+        return None
+    return normalize_id(key, meta.provider_ids.get(key))
+
+
+def find_second_evidence(a: Side, b: Side, *, weak_names: Collection[str] = ()) -> SecondEvidence:
+    """两个演员之间的第二条独立证据 (规则见模块说明). ``weak_names``: 短假名 / 多人共用的名字, 不当名字互认的证据."""
+    items: list[Evidence2] = []
+    contradictions: list[str] = []
+    weak = {k for n in weak_names if (k := match_key(n))}
+
+    keys = {a.name: match_key(a.name), b.name: match_key(b.name)}
+
+    def is_side(side: Side, site: str, meta: ActorMetadata) -> bool:
+        """这个站的页面确实是 ``side``: 核对有作品重合, 或页面上列着它自己的名字."""
+        return site in side.confirmed or keys[side.name] in _page_names(meta)
+
+    # alias: 某站的页面同时列出两边的名字
+    if keys[a.name] and keys[b.name] and not ({keys[a.name], keys[b.name]} & weak):
+        for owner, other in ((a, b), (b, a)):
+            for site, meta in owner.snapshots.items():
+                names = _page_names(meta)
+                if keys[owner.name] in names and keys[other.name] in names:
+                    items.append(
+                        Evidence2("alias", site, f"{owner.name} 的页面同时列出「{owner.name}」「{other.name}」")
+                    )
+
+    # site_id: 同一个站的站点 id 一致 (证据) / 不同 (反证)
+    for site in sorted(a.snapshots.keys() & b.snapshots.keys()):
+        id_a, id_b = _site_id(site, a.snapshots[site]), _site_id(site, b.snapshots[site])
+        if id_a is None or id_b is None:
+            continue
+        if id_a != id_b:
+            contradictions.append(f"{site} 的站点 id 不同 ({a.name}: {id_a} / {b.name}: {id_b})")
+        elif is_side(a, site, a.snapshots[site]) and is_side(b, site, b.snapshots[site]):
+            items.append(Evidence2("site_id", site, f"站点 id 一致 ({id_a})"))
+
+    # films: 一方的页面作品表里有另一方独有的影片
+    for owner, other in ((a, b), (b, a)):
+        solo = other.films - owner.films
+        if not solo:
+            continue
+        for site, meta in owner.snapshots.items():
+            hit = sorted(solo & {fold_number(n) for n in meta.film_numbers if n})
+            if hit and is_side(owner, site, meta):
+                items.append(
+                    Evidence2("films", site, f"{owner.name} 的作品表列出 {other.name} 的 {len(hit)} 部 ({hit[0]})")
+                )
+
+    groups = frozenset(e.group for e in items)
+    return SecondEvidence(tuple(items), tuple(contradictions), groups)
+
+
+def fold_all(numbers: Iterable[str]) -> frozenset[str]:
+    """库里影片番号折叠成比对键."""
+    return frozenset(fold_number(n) for n in numbers)
