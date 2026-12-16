@@ -283,6 +283,7 @@
     "tagPage": "tag page",
     "actorsPage": "actors page",
     "unmaskReviews": "Review unmasked names",
+    "discardMovieNfoAt": "Back-fill movie.nfo for discarded films (Tasks page)",
     "dataPage": "Clean up in Data"
   },
   "featureHidden": {
