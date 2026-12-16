@@ -9,6 +9,8 @@ from ..shielded import PRE_COMMIT_KEY
 
 #: 写会话 ``info`` 里本事务入队任务所属分组 (``set[int]``) 的键, 提交后据此通知分组计数.
 ENQUEUED_GROUPS_KEY = "enqueued_group_ids"
+RELINK_AFTER_COMMIT_KEY = "relink_names_after_commit"
+"""(B11) 提交前钩子记下的「待补挂名字」: 提交后另开事务补挂, 不在首个事务的写锁里扫全表."""
 PERFORMER_FLAG_PENDING_KEY = "performer_flag_pending_actors"  # (fork)
 """写会话 ``info`` 里「改了别名、标记待重算」的演员 id 集合; 提交前钩子把它们并进一条排队中的 PERFORMER_FLAG_RECOMPUTE."""
 
@@ -74,10 +76,16 @@ class RepositoryMixinBase:
             session.info[PRE_COMMIT_KEY] = self._enqueue_created_actors
             yield session
             groups = session.info.pop(ENQUEUED_GROUPS_KEY, None)
+            relink = session.info.pop(RELINK_AFTER_COMMIT_KEY, None)
         if groups:
             self._notify_groups(groups)
+        if relink:
+            await self._relink_after_commit(relink)
 
     async def _enqueue_created_actors(self, session: AsyncSession) -> None:
+        raise NotImplementedError
+
+    async def _relink_after_commit(self, names: Iterable[str]) -> None:
         raise NotImplementedError
 
     def _notify_groups(self, group_ids: Iterable[int | None]) -> None:
