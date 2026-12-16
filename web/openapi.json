@@ -4744,6 +4744,28 @@
         }
       }
     },
+    "/api/lineage/rule-changes": {
+      "get": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Rule Changes",
+        "description": "规则变更登记表: 每条数据规则变更还有多少对象没按新规则重跑过; 只读. 口径与局限见 ``lineage.rule_changes``.",
+        "operationId": "lineage_rule_changes",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleChangesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/lineage/site-gaps": {
       "get": {
         "tags": [
@@ -37043,6 +37065,86 @@
           "actor_refresh"
         ],
         "title": "RoutineType"
+      },
+      "RuleChangeItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "effective_at": {
+            "type": "string",
+            "title": "Effective At"
+          },
+          "commit": {
+            "type": "string",
+            "title": "Commit"
+          },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "movie",
+              "actor"
+            ],
+            "title": "Subject"
+          },
+          "rerun_task": {
+            "type": "string",
+            "title": "Rerun Task"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "effective_at",
+          "commit",
+          "subject",
+          "rerun_task",
+          "note",
+          "total",
+          "pending"
+        ],
+        "title": "RuleChangeItem"
+      },
+      "RuleChangesResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RuleChangeItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "RuleChangesResponse"
       },
       "RuntimePaths": {
         "properties": {
