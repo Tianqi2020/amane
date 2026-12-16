@@ -40,6 +40,7 @@ def win(handle: int, left: int, top: int, width: int = 800, height: int = 600) -
 
 class FakeOps:
     def __init__(self) -> None:
+        self.virtual_left = 0
         self.virtual_right = 1920
         self.stuck: set[int] = set()  # 挪不走的窗口
         self.foreground: tuple[int, int] = (9001, 4242)  # 用户的窗口 (进程 4242)
@@ -76,8 +77,8 @@ class FakeOps:
                     return window
         return None
 
-    def virtual_screen_right(self) -> int:
-        return self.virtual_right
+    def virtual_screen_bounds(self) -> tuple[int, int]:
+        return self.virtual_left, self.virtual_right
 
     def foreground_window(self) -> tuple[int, int]:
         return self.foreground
@@ -134,10 +135,13 @@ def test_window_already_offscreen_is_not_moved_again() -> None:
 def test_offscreen_judgement_uses_virtual_screen_extent() -> None:
     from amane.forum.offscreen import is_offscreen
 
-    assert is_offscreen(win(1, -800, 0), 1920)  # 右边缘正好 0
-    assert not is_offscreen(win(1, -799, 0), 1920)
-    assert is_offscreen(win(1, 3000, 0), 2560)  # 两块屏: 在第二块右边
-    assert not is_offscreen(win(1, 2000, 0), 3840)  # 在第二块屏上, 不能算屏外
+    assert is_offscreen(win(1, -800, 0), (0, 1920))  # 右边缘正好 0
+    assert not is_offscreen(win(1, -799, 0), (0, 1920))
+    assert is_offscreen(win(1, 3000, 0), (0, 2560))  # 两块屏: 在第二块右边
+    assert not is_offscreen(win(1, 2000, 0), (0, 3840))  # 在第二块屏上, 不能算屏外
+    # 主屏左边还有一块屏: 虚拟屏幕从 -1920 开始, 那块屏上的窗口不算屏外
+    assert not is_offscreen(win(1, -1500, 0), (-1920, 1920))
+    assert is_offscreen(win(1, -32000, -32000), (-1920, 1920))
 
 
 def test_move_failure_warns_once_and_backs_off() -> None:

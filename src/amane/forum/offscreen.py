@@ -70,9 +70,13 @@ class WindowInfo:
     bottom: int
 
 
-def is_offscreen(window: WindowInfo, virtual_right: int) -> bool:
-    """窗口右边缘在原点左边 (≤ 0), 或左边缘在所有显示器最右边的右边 (≥ ``virtual_right``) 就算在屏外 (最小化的窗口在 -32000 附近)."""
-    return window.right <= 0 or window.left >= virtual_right
+def is_offscreen(window: WindowInfo, bounds: tuple[int, int]) -> bool:
+    """窗口整个在所有显示器合起来的左右范围 ``bounds = (left, right)`` 之外就算在屏外: 右边缘 ≤ 最左边, 或左边缘 ≥ 最右边.
+
+    最左边不一定是 0: 主屏左边还有显示器时虚拟屏幕从负数开始, 那块屏上的窗口不能当成屏外 (最小化的窗口在 -32000 附近).
+    """
+    left, right = bounds
+    return window.right <= left or window.left >= right
 
 
 class WindowOps(Protocol):
@@ -92,8 +96,8 @@ class WindowOps(Protocol):
         """这个窗口现在的位置 (``GetWindowRect``); 窗口没了为 ``None``."""
         ...
 
-    def virtual_screen_right(self) -> int:
-        """所有显示器合起来的最右边 (虚拟屏幕的 x + 宽)."""
+    def virtual_screen_bounds(self) -> tuple[int, int]:
+        """所有显示器合起来的左右范围: (虚拟屏幕的 x, x + 宽)."""
         ...
 
     def foreground_window(self) -> tuple[int, int]:
@@ -223,11 +227,11 @@ class Guard:
             self.stable = 0
             self.move_retry.clear()
             return self._idle_delay(now)
-        virtual_right = self.ops.virtual_screen_right()
+        bounds = self.ops.virtual_screen_bounds()
         moved = 0
         waiting = 0
         for window in windows:
-            if is_offscreen(window, virtual_right):
+            if is_offscreen(window, bounds):
                 self.move_retry.pop(window.handle, None)
                 continue
             retry = self.move_retry.get(window.handle)
@@ -236,7 +240,7 @@ class Guard:
                 continue
             self.ops.move_offscreen(window.handle)
             moved += 1
-            self._check_moved(window.handle, virtual_right, now)
+            self._check_moved(window.handle, bounds, now)
         if moved:
             self.stable = 0
             return FAST_INTERVAL_S
@@ -246,10 +250,10 @@ class Guard:
         self.stable += 1
         return SLOW_INTERVAL_S if self.stable >= STABLE_SWEEPS else FAST_INTERVAL_S
 
-    def _check_moved(self, handle: int, virtual_right: int, now: float) -> None:
+    def _check_moved(self, handle: int, bounds: tuple[int, int], now: float) -> None:
         """挪完用 ``GetWindowRect`` 核对. 还在屏内: 第一次记 warning (只记位置, 不记标题), 之后按退避间隔重试."""
         after = self.ops.window_info(handle)
-        if after is None or is_offscreen(after, virtual_right):
+        if after is None or is_offscreen(after, bounds):
             self.move_retry.pop(handle, None)
             return
         previous = self.move_retry.get(handle)
@@ -443,8 +447,9 @@ class Win32WindowOps:
             return None
         return WindowInfo(handle, rect.left, rect.top, rect.right, rect.bottom)
 
-    def virtual_screen_right(self) -> int:
-        return int(self._user32.GetSystemMetrics(SM_XVIRTUALSCREEN) + self._user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+    def virtual_screen_bounds(self) -> tuple[int, int]:
+        left = int(self._user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
+        return left, left + int(self._user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
 
     def foreground_window(self) -> tuple[int, int]:
         handle = self._user32.GetForegroundWindow()
