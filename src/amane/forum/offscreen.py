@@ -48,6 +48,8 @@ OFFSCREEN_X = -32000
 OFFSCREEN_Y = -32000
 WINDOW_WIDTH = 1280
 WINDOW_HEIGHT = 900
+FOCUS_RETRY_S = 1.0
+"""还不回焦点时的重试间隔 (别每 80 毫秒调一次)."""
 MOVE_RETRY_S = 0.5
 MOVE_RETRY_MAX_S = 8.0
 """挪不走的窗口: 第一次 0.5 秒后重试, 之后每次翻倍, 最多 8 秒."""
@@ -92,6 +94,18 @@ class WindowOps(Protocol):
 
     def virtual_screen_right(self) -> int:
         """所有显示器合起来的最右边 (虚拟屏幕的 x + 宽)."""
+        ...
+
+    def foreground_window(self) -> tuple[int, int]:
+        """当前前台窗口与它所属的进程号; 没有前台窗口为 ``(0, 0)``."""
+        ...
+
+    def is_window(self, handle: int) -> bool:
+        """这个窗口句柄还有效 (``IsWindow``)."""
+        ...
+
+    def restore_foreground(self, handle: int) -> bool:
+        """把前台还给 ``handle`` (``AttachThreadInput`` + ``SetForegroundWindow``); 返回系统是否接受."""
         ...
 
 
@@ -145,9 +159,44 @@ class Guard:
         self.warned_no_match = False
         self.warned_error = False
         self.warned_move = False
+        self.logged_focus = False
+        self.warned_focus = False
+        self.focus_retry_at = 0.0
+        self.prev_foreground, self.prev_pid = self._initial_foreground()
+        """原来的前台窗口 (浏览器启动前记下; 之后跟着最新的非浏览器前台窗口走)."""
         self.move_retry: dict[int, tuple[float, float]] = {}
         """挪不走的窗口: handle -> (下次可重试的时刻, 当前退避间隔)."""
         self.pid_enumerations = 0
+
+    def _initial_foreground(self) -> tuple[int, int]:
+        """守护起动 (浏览器启动前) 时的前台窗口与进程号 (没有为 ``(0, 0)``). 属于浏览器进程的在 ``_check_focus`` 里排除 (那时才知道进程号)."""
+        try:
+            return self.ops.foreground_window()
+        except Exception as exc:
+            self.note_error(exc)
+            return 0, 0
+
+    def _check_focus(self, now: float) -> None:
+        """前台窗口属于浏览器进程时把焦点还给原来的窗口 (原窗口没了就什么都不做); 前台是别的窗口时记下它."""
+        handle, pid = self.ops.foreground_window()
+        if not handle:
+            return
+        if pid not in self.pids:
+            self.prev_foreground, self.prev_pid = handle, pid
+            return
+        if self.prev_pid in self.pids:
+            self.prev_foreground = 0  # 记下的 "原前台窗口" 其实是浏览器自己的: 不还
+        if now < self.focus_retry_at or not self.prev_foreground or not self.ops.is_window(self.prev_foreground):
+            return
+        self.ops.restore_foreground(self.prev_foreground)
+        if self.ops.foreground_window()[1] in self.pids:
+            self.focus_retry_at = now + FOCUS_RETRY_S
+            if not self.warned_focus:
+                self.warned_focus = True
+                logger.warning("forum offscreen guard could not restore focus")
+        elif not self.logged_focus:
+            self.logged_focus = True
+            logger.info("forum offscreen guard restored focus from browser window")
 
     def _refresh_due(self, now: float) -> bool:
         if not self.pids or now - self.refreshed_at >= PID_REFRESH_S:
@@ -161,6 +210,8 @@ class Guard:
             self.pids = self.ops.browser_pids(self.profile_dir)
             self.pid_enumerations += 1
             self.refreshed_at = now
+        if self.pids:
+            self._check_focus(now)
         if not self.pids:
             self._maybe_warn_no_match(now)
             self.stable = 0
@@ -307,6 +358,7 @@ class Win32WindowOps:
     _ctypes: Any
     _wintypes: Any
     _user32: Any
+    _kernel32: Any
     _enum_proc: Any
 
     def __init__(self) -> None:
@@ -321,6 +373,7 @@ class Win32WindowOps:
         self._enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         user32.EnumWindows.argtypes = [self._enum_proc, wintypes.LPARAM]
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
         user32.IsWindowVisible.argtypes = [wintypes.HWND]
         user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         user32.SetWindowPos.argtypes = [
@@ -333,6 +386,15 @@ class Win32WindowOps:
             wintypes.UINT,
         ]
         user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetForegroundWindow.argtypes = []
+        user32.IsWindow.argtypes = [wintypes.HWND]
+        user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+        kernel32.GetCurrentThreadId.argtypes = []
+        self._kernel32 = kernel32
         self._user32 = user32
 
     def browser_pids(self, profile_dir: Path) -> set[int]:
@@ -383,3 +445,27 @@ class Win32WindowOps:
 
     def virtual_screen_right(self) -> int:
         return int(self._user32.GetSystemMetrics(SM_XVIRTUALSCREEN) + self._user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+
+    def foreground_window(self) -> tuple[int, int]:
+        handle = self._user32.GetForegroundWindow()
+        if not handle:
+            return 0, 0
+        pid = self._wintypes.DWORD()
+        self._user32.GetWindowThreadProcessId(handle, self._ctypes.byref(pid))
+        return int(handle), int(pid.value)
+
+    def is_window(self, handle: int) -> bool:
+        return bool(self._user32.IsWindow(handle))
+
+    def restore_foreground(self, handle: int) -> bool:
+        """前台线程与本线程连上输入队列再 ``SetForegroundWindow`` (否则系统多半不让后台线程抢前台), 用完断开."""
+        user32 = self._user32
+        current = self._kernel32.GetCurrentThreadId()
+        foreground = user32.GetForegroundWindow()
+        thread = user32.GetWindowThreadProcessId(foreground, None) if foreground else 0
+        attached = bool(thread) and thread != current and bool(user32.AttachThreadInput(current, thread, True))
+        try:
+            return bool(user32.SetForegroundWindow(handle))
+        finally:
+            if attached:
+                user32.AttachThreadInput(current, thread, False)
