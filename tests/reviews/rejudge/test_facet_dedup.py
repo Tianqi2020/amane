@@ -163,3 +163,83 @@ async def test_no_snapshot_needs_rescrape_and_gone_name_withdraws(repo: Reposito
         await session.commit()
     p = await preview(repo, RejudgeKind.FACET_DEDUP)
     assert outcome_of(p, added.id) is RejudgeOutcome.WITHDRAW
+
+
+async def test_is_short_kana() -> None:
+    from amane.handlers.actor_stage_name import is_short_kana
+
+    assert all(is_short_kana(n) for n in ("はるか", "りん", "れおな", "ミク", "ゆー"))
+    assert not any(is_short_kana(n) for n in ("えりりか", "初美沙希", "みおり舞", "AKARI", "", "冨安れおな"))
+
+
+async def _sougou_pair(repo: Repository, a_name: str, b_name: str, *, a_films: int, b_films: int) -> tuple[int, int]:
+    """页面标题 (甲 a_name 的页面) 列了 b_name; 两边各有若干部作品, 页面列的作品里只有 1 部是 b 独有的 -> 佐证 <2 进待审的情形."""
+    for i in range(a_films):
+        await repo.upsert_metadata(f"A-{i}", actors=[a_name])
+    for i in range(b_films):
+        await repo.upsert_metadata(f"B-{i}", actors=[b_name])
+    if not b_films:  # 没有作品的演员 (只有实体)
+        async with repo._write_session() as session:
+            session.add(Actor(name=b_name, gender=ActorGender.FEMALE))
+            await session.commit()
+    a, b = await _female(repo, a_name), await _female(repo, b_name)
+    return a, b
+
+
+async def _scrape_page(repo: Repository, actor_id: int, name: str, alias: str) -> None:
+    meta = ActorMetadata(name=name, aliases=[name, alias], film_numbers=["B-0"])
+    handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), _hot(), web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=actor_id))).success
+
+
+async def test_short_kana_alias_is_not_pending_at_all(repo: Repository) -> None:
+    """第六批 D 路: 只靠只有名没有姓的短假名 (はるか) 连到另一个演员, 生成时就不进待审."""
+    a, _b = await _sougou_pair(repo, "初美沙希", "はるか", a_films=1, b_films=1)
+    await _scrape_page(repo, a, "初美沙希", "はるか")
+    assert (await repo.list_facet_dedup_reviews())[1] == 0
+
+
+async def test_actor_without_films_is_not_pending_and_rejudge_withdraws_old_row(repo: Repository) -> None:
+    """一方在库里 0 部作品: 合并对片库没有影响. 生成时不进待审; 库里已有的旧待审行重审撤回 (写明原因)."""
+    a, _b = await _sougou_pair(repo, "甲", "乙", a_films=1, b_films=0)
+    await _scrape_page(repo, a, "甲", "乙")
+    assert (await repo.list_facet_dedup_reviews())[1] == 0
+    # 老版本留下的待审行
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=["甲", "乙"],
+            suggested_canonical="甲",
+            reason="sougouwiki 标题里的另一个艺名, 但独立作品不足以确认是同一人, 需要人工确认",
+            source=FacetDedupSource.SOUGOUWIKI,
+        )
+    )
+    assert row is not None and row.id is not None
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, row.id) is RejudgeOutcome.WITHDRAW
+    assert "没有作品" in p.samples["withdraw"][0].reason
+    await run(repo, RejudgeKind.FACET_DEDUP, _hot())
+    back = next(r for r in (await repo.list_facet_dedup_reviews())[0] if r.id == row.id)
+    assert back.status is FacetDedupStatus.WITHDRAWN
+
+
+async def test_alias_shared_by_several_actors_is_not_evidence(repo: Repository) -> None:
+    """同一个别名在库里挂在两位以上不同演员名下 (演员刮削把页面别名记到甲名下, 乙原本就挂着): 即使有 1 部独立作品也不算同一人的证据,
+    生成时不进待审; 库里已有的旧待审行重审按同口径撤回."""
+    a, b = await _sougou_pair(repo, "甲野花子", "乙川花子", a_films=1, b_films=1)
+    await repo.add_actor_alias(b, "共用名字")
+    await _scrape_page(repo, a, "甲野花子", "共用名字")
+    assert (await repo.list_facet_dedup_reviews())[1] == 0
+    row = await repo.add_pending_facet_dedup(
+        FacetGroupDraft(
+            kind=FacetKind.ACTOR,
+            names=["甲野花子", "乙川花子"],
+            suggested_canonical="甲野花子",
+            reason="sougouwiki 标题里的另一个艺名, 但独立作品不足以确认是同一人, 需要人工确认",
+            source=FacetDedupSource.SOUGOUWIKI,
+        )
+    )
+    assert row is not None and row.id is not None
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, _hot())
+    assert outcome_of(p, row.id) is RejudgeOutcome.WITHDRAW
+    assert "共用" in p.samples["withdraw"][0].reason
