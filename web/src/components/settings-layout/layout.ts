@@ -86,6 +86,7 @@ export const SETTINGS_LAYOUT = [
               "costar_gap_narrow",
               "rescue_auto_retry",
               "rescue_resolve_filled",
+              "avwiki_alt_slug",
               "rescue_fault_threshold",
               "rescue_retry_max",
               "rescue_retry_batch",
