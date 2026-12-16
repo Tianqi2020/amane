@@ -391,11 +391,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             columns.append(func.json_extract(col(Metadata.raw), f'$."{site}".series'))
             columns.append(func.json_extract(col(Metadata.raw), f'$."{site}".series_id'))
         async with self._session() as session:
-            rows = (
-                await session.exec(select(col(Metadata.series), *columns).where(col(Metadata.series).is_not(None)))
-            ).all()
+            # 列数随站点数变化, select 的重载推不出行类型, 这里按 Any 取.
+            rows: list[Any] = list(
+                (
+                    await session.exec(select(col(Metadata.series), *columns).where(col(Metadata.series).is_not(None)))
+                ).all()
+            )
         found: list[tuple[str, str, str]] = []
-        for series, *values in rows:
+        for row in rows:
+            series, values = row[0], list(row[1:])
             for index in range(0, len(values), 2):
                 site_name, site_id = values[index], values[index + 1]
                 if series and site_name and site_id is not None and str(site_id).strip():
@@ -403,7 +407,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     break
         return found
 
-    async def list_series_films(self) -> dict[str, list[tuple[str, str, list[str]]]]:
+    async def list_series_title_films(self) -> dict[str, list[tuple[str, str, list[str]]]]:
         """系列名 → 它下面每部影片的 ``(番号, 片名, 演员)``; 只给系列名自检用 (``utils/series_name_check.py``)."""
         async with self._session() as session:
             rows = (

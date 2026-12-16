@@ -629,7 +629,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         """系列名本身有问题的 (片名 / 番号被当成系列、过短, 规则见 ``utils/series_name_check.py``) 进待审, 一条一个名字.
 
         这类待审不能合并 (合并要至少两个写法), 只能「不是同一个」驳回 = 确认这个系列名没问题, 以后不再提."""
-        films = await self._repo.list_series_films()
+        films = await self._repo.list_series_title_films()
         for entity in await self._live(run):
             if entity.name in run.merged or self._declined([entity.name], declined):
                 continue
