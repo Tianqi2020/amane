@@ -207,7 +207,7 @@ async def _legacy_actor_row(
     repo: Repository, number: str, *, nfo: list[str], online: list[str], sites: dict[str, list[str]]
 ) -> tuple[int, int]:
     """旧 NFO 独有演员的待审: 旧 NFO 名单 ``nfo``, 网上合并名单 ``online``, 各站原始名单 ``sites`` (站键 -> 名字)."""
-    raw: dict[str, object] = {
+    raw: dict[str, dict[str, object]] = {
         site: {"number": number, "actors": [{"name": n} for n in names]} for site, names in sites.items()
     }
     raw[NFO_SOURCE] = {"number": number, "actors": [{"name": n} for n in nfo]}
