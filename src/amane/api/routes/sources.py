@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException
 
 from ...db.models import TaskType
 from ...handlers import SourcesBackfillPayload
+from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...sources.purge import (
     PurgeAborted,
     PurgeError,
@@ -130,13 +131,17 @@ async def restore_source_purge(purge_id: int, runtime: RuntimeDep) -> RestoreRep
 
 
 @router.post("/backfill", status_code=202)
-async def backfill_sources(repo: RepoDep) -> SourcesBackfillResponse:
+async def backfill_sources(repo: RepoDep, config: ConfigDep) -> SourcesBackfillResponse:
     """提交 ``SOURCES_BACKFILL``: 把现有 ``metadata.raw`` 与第 0 期归档补进来源库 (只读主库, 只写 ``sources.db``).
 
     可取消、可重跑 (幂等). 已有同类任务在排队或运行时 409 (查与建在同一个事务里, 并发提交只会成功一个).
     只经此端点入队, 只能由用户触发.
     """
-    task = await repo.create_task_if_none_active(TaskType.SOURCES_BACKFILL, SourcesBackfillPayload())
+    task = await repo.create_task_if_none_active(
+        TaskType.SOURCES_BACKFILL,
+        SourcesBackfillPayload(),
+        priority=interactive_priority(config.hot, TaskType.SOURCES_BACKFILL),  # (fork) 交互任务提档
+    )
     if task is None:
         raise HTTPException(status_code=409, detail="已有来源库回填任务在排队或运行")
     assert task.id is not None

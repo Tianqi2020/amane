@@ -75,5 +75,39 @@ async def test_fill_only_contributes_when_library_empty(repo: Repository, site: 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_normal_source_overrides_as_before(repo: Repository) -> None:
-    saved = await _scrape(repo, SiteName.MINNANO, fill_only=False, library_birthday="1990-01-01")
+    saved = await _scrape(
+        repo, SiteName.MINNANO, fill_only=False, library_birthday="1993-01-01"
+    )  # 差不到一年: 照常覆盖
     assert saved.birthday == "1993-08-16"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_on_demand_legacy_avwiki_snapshot_is_still_fill_only(repo: Repository) -> None:
+    """按需模式下没请求 avwiki、只用库里旧快照时, 它仍是只填空来源: 库内罩杯 D (人工) 不被旧快照里的 G 覆盖."""
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[SiteName.MINNANO, SiteName.AVBASE, SiteName.AVWIKI_PERFECT],
+            image_sites=[],
+            download_images=False,
+        )
+    )
+    await repo.upsert_metadata(number="FO-002", actors=["三上悠亜"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor = await repo.get_actor(next(a.id for a in actors if a.name == "三上悠亜"))
+    assert actor is not None and actor.id is not None
+    actor.gender = ActorGender.FEMALE
+    actor.cup = "D"
+    actor.field_sources = {"cup": "manual"}
+    actor.raw = {"avwiki_perfect": {"name": "三上悠亜", "cup": "G", "gender": "female"}}
+    await repo.save_actor(actor)
+    full = {"birthday": "1993-08-16", "height": 159, "bust": 83, "waist": 58, "hip": 85, "gender": ActorGender.FEMALE}
+    wiki = _Crawler(ActorMetadata(name="三上悠亜", cup="Z"), fill_only=True)
+    crawlers: dict[str, ActorFetcher] = {
+        "minnano": _Crawler(ActorMetadata(name="三上悠亜", **full), fill_only=False),  # type: ignore[arg-type]
+        "avbase": _Crawler(ActorMetadata(name="三上悠亜", **full), fill_only=False),  # type: ignore[arg-type]
+        "avwiki_perfect": wiki,
+    }
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot, web_client=None)
+    await handler.handle(ActorScrapePayload(actor_id=actor.id))
+    saved = await repo.get_actor(actor.id)
+    assert saved is not None and saved.cup == "D"

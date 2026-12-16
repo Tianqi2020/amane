@@ -87,6 +87,7 @@ from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
 from ..crawlers.site_roles import builtin_descriptors
+from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
@@ -650,6 +651,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             frozen_snapshots(stored.raw if stored is not None else None),
             fresh_sites([str(name) for name in payload.fresh_sites]),
             title_noise_patterns(start_hot.scraping.title_noise_patterns),
+            avwiki_alt_slug(start_hot.scraping.avwiki_alt_slug),  # (fork)
         ):
             result = await aggregate(
                 q,

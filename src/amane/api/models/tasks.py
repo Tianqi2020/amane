@@ -520,6 +520,10 @@ class ActorScrapeSubmission(StrictSubmission):
         default_factory=lambda: {CacheKind.metadata, CacheKind.trans},
         description="启用的缓存种类 (metadata: 复用 Actor.raw; trans: 预留译文). 空集 = 全部强制刷新",
     )
+    ask_javdb: bool = Field(
+        default=False,
+        description="(fork) 用户在单个演员页手动重刮: javdb 按需模式下也请求 javdb; 批量提交不设 (默认不问)",
+    )
 
 
 class ActorOverviewTranslateSubmission(StrictSubmission, ActorOverviewTranslatePayload):

@@ -15,7 +15,8 @@ from ...db.models import SeriesWorkStatus, TaskStatus, TaskType
 from ...db.repos import LibraryCover, SeriesCatalogDetail, SeriesCatalogSummary
 from ...handlers import SeriesRefreshPayload
 from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
-from ..deps import RepoDep, RuntimeDep
+from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.series_catalogs import (
     SeriesAlertCountResponse,
     SeriesAlertItem,
@@ -209,7 +210,7 @@ async def set_series_catalogs_subscription(req: SeriesSubscriptionRequest, repo:
 
 @router.post("/by-series/{series_id}/subscription")
 async def set_series_subscription(
-    series_id: int, req: SeriesSeriesSubscriptionRequest, repo: RepoDep
+    series_id: int, req: SeriesSeriesSubscriptionRequest, repo: RepoDep, config: ConfigDep
 ) -> SeriesSubscriptionResponse:
     """按本地系列订阅. 还没有清单时, 订阅会提交一个「查找该系列并订阅」的刷新任务; 取消订阅则无事可做."""
     if await repo.get_series_ref(series_id) is None:
@@ -227,7 +228,11 @@ async def set_series_subscription(
     for task in active:
         if task.payload.get("series_id") == series_id and task.payload.get("subscribe"):
             return SeriesSubscriptionResponse(changed=0, task_id=task.id)
-    task = await repo.create_task(TaskType.SERIES_REFRESH, SeriesRefreshPayload(series_id=series_id, subscribe=True))
+    task = await repo.create_task(
+        TaskType.SERIES_REFRESH,
+        SeriesRefreshPayload(series_id=series_id, subscribe=True),
+        priority=interactive_priority(config.hot, TaskType.SERIES_REFRESH),  # (fork) 交互任务提档
+    )
     return SeriesSubscriptionResponse(changed=0, task_id=task.id)
 
 
