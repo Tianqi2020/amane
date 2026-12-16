@@ -40,7 +40,8 @@ from .rescue_failures import rescue_failed_clause  # (fork)
 from .tasks import (
     _ids_with_external_descendants,
     done_backfill_clause,
-    scrape_retention_active,
+    last_backfill_started_at,
+    retained_scrapes,
     translation_failed_clause,
 )
 
@@ -531,12 +532,15 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
             await acquire_write_lock(session)
             # 刮削类任务的记录在「补全来源库」还没成功做过时保留 (补全要用各站 outcomes 补抓取时间); 判定在本事务里做.
             # DONE 的回填任务本身是「做过了」的依据, 批量清除一律不删 (落在 kept_status).
-            retained_types = list(RETAINED_TASK_TYPES) if await scrape_retention_active(session) else []
+            retained_types = list(RETAINED_TASK_TYPES)
+            retained_where = (
+                retained_scrapes(retained_types, await last_backfill_started_at(session)) if retained_types else None
+            )
             candidates_where = and_(
                 status_where, not_(done_backfill_clause()), not_(translation_failed_clause())
             )  # (fork)
-            if retained_types:
-                candidates_where = and_(candidates_where, col(Task.type).not_in(retained_types))
+            if retained_where is not None:
+                candidates_where = and_(candidates_where, not_(retained_where))
             group = await session.get(TaskGroup, group_id)
             if group is not None:
                 outcome.kind = group.kind
@@ -548,7 +552,7 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                 if i is not None
             ]
             total = (await session.exec(select(count()).select_from(Task).where(col(Task.group_id) == group_id))).one()
-            if retained_types:
+            if retained_where is not None:
                 outcome.kept_retained = int(
                     (
                         await session.exec(
@@ -557,23 +561,19 @@ class TaskGroupsRepoMixin(RepositoryMixinBase):
                             .where(
                                 col(Task.group_id) == group_id,
                                 status_where,
-                                col(Task.type).in_(retained_types),
+                                retained_where,
                             )
                         )
                     ).one()
                     or 0
                 )
-            if not retained_types:  # (fork)
-                outcome.kept_translation_failed = int(
-                    (
-                        await session.exec(
-                            select(count())
-                            .select_from(Task)
-                            .where(col(Task.group_id) == group_id, status_where, translation_failed_clause())
-                        )
-                    ).one()
-                    or 0
-                )
+            # (fork) 翻译失败的任务只数没被「保留刮削记录」算过的
+            translation_where = [col(Task.group_id) == group_id, status_where, translation_failed_clause()]
+            if retained_where is not None:
+                translation_where.append(not_(retained_where))
+            outcome.kept_translation_failed = int(
+                (await session.exec(select(count()).select_from(Task).where(*translation_where))).one() or 0
+            )
             outcome.kept_status = (
                 int(total or 0) - len(cand_ids) - outcome.kept_retained - outcome.kept_translation_failed
             )
