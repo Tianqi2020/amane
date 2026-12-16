@@ -1924,7 +1924,9 @@ _install_lineage_guard()
 
 # (fork) 变性/伪娘类演员标记的判定结果表: 模型在独立文件, 这里只登记到同一份 metadata.
 # (fork) JavLibrary 状态同步的账本与想要清单表: 模型在独立文件, 这里只登记到同一份 metadata.
+# (fork) 论坛下载的三张表 (帖子、链接、追踪): 同上.
 from . import actor_trust_models as _actor_trust_models  # noqa: E402, F401
+from . import forum_models as _forum_models  # noqa: E402, F401
 from . import javlibrary_sync_models as _javlibrary_sync_models  # noqa: E402, F401
 from . import performer_flag_models as _performer_flag_models  # noqa: E402, F401
 from . import rescue_failure_models as _rescue_failure_models  # noqa: E402, F401
