@@ -13136,6 +13136,58 @@ export type ReviewRejudgeResult = {
 export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh' | 'poster_upscale' | 'actor_refresh';
 
 /**
+ * RuleChangeItem
+ */
+export type RuleChangeItem = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Effective At
+     */
+    effective_at: string;
+    /**
+     * Commit
+     */
+    commit: string;
+    /**
+     * Subject
+     */
+    subject: 'movie' | 'actor';
+    /**
+     * Rerun Task
+     */
+    rerun_task: string;
+    /**
+     * Note
+     */
+    note: string;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Pending
+     */
+    pending: number | null;
+};
+
+/**
+ * RuleChangesResponse
+ */
+export type RuleChangesResponse = {
+    /**
+     * Items
+     */
+    items: Array<RuleChangeItem>;
+};
+
+/**
  * RuntimePaths
  *
  * 智能体可直接读取的位置; 供它自行查日志 / 配置 / 数据库, 不为这些能力做接口.
@@ -21481,6 +21533,22 @@ export type LineageRescrapeResponses = {
 };
 
 export type LineageRescrapeResponse2 = LineageRescrapeResponses[keyof LineageRescrapeResponses];
+
+export type LineageRuleChangesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/lineage/rule-changes';
+};
+
+export type LineageRuleChangesResponses = {
+    /**
+     * Successful Response
+     */
+    200: RuleChangesResponse;
+};
+
+export type LineageRuleChangesResponse = LineageRuleChangesResponses[keyof LineageRuleChangesResponses];
 
 export type LineageSiteGapsData = {
     body?: never;
