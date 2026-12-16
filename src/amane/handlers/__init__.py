@@ -24,6 +24,7 @@ from .performer_flag_sync import *  # (fork)
 from .poster_upscale import *
 from .protocol import FollowupTask, ProgressCallback, TaskHandler, TaskResult
 from .r18_import import *
+from .recompute import *
 from .refresh import *
 from .rescrape import *
 from .review_rejudge import *  # (fork)

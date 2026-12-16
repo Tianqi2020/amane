@@ -99,7 +99,7 @@ def _guarded(node: ast.AST, parents: dict[ast.AST, ast.AST], stopped: set[ast.AS
 
 def _violations(fn: ast.AsyncFunctionDef) -> tuple[list[str], int]:
     stop = _stop_index(fn)
-    stopped = set(fn.body[stop + 1 :])
+    stopped: set[ast.AST] = set(fn.body[stop + 1 :])
     parents: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(fn):
         for child in ast.iter_child_nodes(parent):

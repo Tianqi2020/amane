@@ -27,6 +27,7 @@ import structlog
 from ..build_info import code_version
 from ..db import raw_archive
 from . import append_only as ao
+from .recompute import RESULT_COLUMNS, RESULT_INDEXES, RESULTS, RUN_COLUMNS, RUN_INDEXES, RUNS
 
 logger = structlog.get_logger()
 
@@ -188,6 +189,8 @@ class LineageStore:
                             f"CREATE INDEX IF NOT EXISTS ix_{TRANSLATIONS}_judgment ON {TRANSLATIONS}(judgment_id)",
                         ),
                     )
+                    await ao.ensure_table(conn, RUNS, RUN_COLUMNS, indexes=RUN_INDEXES)  # 离线重算 (RECOMPUTE)
+                    await ao.ensure_table(conn, RESULTS, RESULT_COLUMNS, indexes=RESULT_INDEXES)
                     await _ensure_appended_columns(conn)
                     await _backfill_child_metadata_id(conn)
                     self._conn = conn

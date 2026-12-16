@@ -84,6 +84,7 @@
     "sources_pages_check": "核对页面原文",
     "lineage_backfill": "补记第二层",
     "outputs_check": "核对成果清单",
+    "recompute": "离线重算",
     "semantic_index": "语义索引",
     "semantic_benchmark": "性能测试",
     "actor_push": "推送演员",
@@ -667,6 +668,17 @@
       "already": "已记录 {{value}}",
       "scanned": "读过影片 {{value}} 部"
     },
+    "recompute": {
+      "total": "范围 {{value}} 部",
+      "done": "已算 {{value}} 部",
+      "same": "一致 {{value}}",
+      "differs": "有差异 {{value}}",
+      "needsModel": "需要模型 {{value}}",
+      "failed": "失败 {{value}}",
+      "duration": "用时 {{value}} 秒",
+      "incomplete": "没有算完, 可用同一个运行编号续跑",
+      "blocked": "沙盒跳过的写操作: {{list}}"
+    },
     "outputsCheck": {
       "scanned": "核对 {{value}} 个文件",
       "ok": "一致 {{value}}",
@@ -715,6 +727,7 @@
       "sources_pages_check": "核对页面原文",
       "lineage_backfill": "补记第二层",
       "outputs_check": "核对成果清单",
+      "recompute": "离线重算",
       "semantic_index": "语义索引",
       "semantic_benchmark": "性能测试",
       "actor_push": "推送演员",

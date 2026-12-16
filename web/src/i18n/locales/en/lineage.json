@@ -95,5 +95,52 @@
     "body": "Currently from {{chosen}}; the majority of independent sources give: {{majority}}",
     "useSite": "Use {{site}} (and lock)",
     "lockNote": "After switching, this field is locked and no longer follows scrapes; unlock it on the detail page."
+  },
+  "recompute": {
+    "title": "Offline recompute",
+    "description": "Re-run the scrape pipeline in a sandbox from the stored source snapshots with today's rules and settings, and compare with what the library has now. No network, no database writes, no files, no model calls by default. Review the differences, then adopt the ones you want.",
+    "start": "Run recompute",
+    "started": "Offline recompute submitted",
+    "startFailed": "Submit failed",
+    "scope": {
+      "label": "Scope",
+      "all": "All movies",
+      "rule_change_id": "By rule change (not yet re-run)",
+      "metadata_ids": "Specific movie ids"
+    },
+    "ruleId": "Rule change id (e.g. PR142)",
+    "ids": "Movie ids (space or comma separated)",
+    "rate": "Per second",
+    "allowModel": "Allow model calls",
+    "allowModelNote": "When on, the recompute really calls the translation / adjudication model (cost and time). Off by default: fields that need a model are only marked as needing one.",
+    "noRuns": "No runs yet.",
+    "noResults": "No matching results.",
+    "col": {
+      "run": "Run",
+      "scope": "Scope",
+      "progress": "Progress",
+      "updated": "Updated"
+    },
+    "state": {
+      "running": "Running",
+      "done": "Done",
+      "interrupted": "Interrupted (can resume)",
+      "failed": "Failed"
+    },
+    "status": {
+      "differs": "Differs",
+      "needs_model": "Needs model",
+      "failed": "Failed",
+      "same": "Same"
+    },
+    "fieldFilter": "Only movies with a difference in this field",
+    "details": "Details",
+    "needsModelSteps": "Steps that need a model: {{list}}",
+    "lockedFields": "Differs but locked fields: {{list}}",
+    "rawOnlySites": "Sites with no current snapshot in the source store (stored raw used): {{list}}",
+    "adopt": "Adopt selected ({{n}}) · scrape only, no organize",
+    "adoptNote": "Adopt re-scrapes the selected movies from the stored snapshots and writes the result (no network, no model, no organizing).",
+    "adopted": "{{n}} adopt tasks queued, {{skipped}} skipped",
+    "adoptFailed": "Adopt failed"
   }
 }

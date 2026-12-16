@@ -51,6 +51,7 @@ from ..handlers import (
     PerformerFlagSyncHandler,  # (fork)
     PosterUpscaleHandler,
     R18ImportHandler,
+    RecomputeHandler,
     RefreshHandler,
     RescrapeHandler,
     ReviewRejudgeHandler,  # (fork)
@@ -1185,6 +1186,12 @@ def build_handlers(
         ),
     }
     # state_dir 缺省回退 cwd/data (精简构造场景).
+    scrape_handler = handlers[TaskType.SCRAPE]
+    assert isinstance(scrape_handler, ScrapeHandler)
+    # (fork) 离线重算复用刮削处理器 (同一套管线, 沙盒里只算不写); 评分设置每次现取
+    handlers[TaskType.RECOMPUTE] = RecomputeHandler(
+        repo, scrape_handler, lambda: (hot_source.hot() if hot_source is not None else hot).rating
+    )
     handlers[TaskType.R18_IMPORT] = R18ImportHandler(
         config=hot.r18,
         web_client=web_client,
