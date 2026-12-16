@@ -463,6 +463,9 @@ class TaskGroup(SQLModel, table=True):
     """发起参数摘要 (只放排查用的标量, 不放完整载荷)."""
     status: TaskGroupStatus = Field(default=TaskGroupStatus.ACTIVE, index=True)
     created_at: datetime = Field(default_factory=_utcnow, index=True)
+    archived_at: datetime | None = Field(default=None)  # (fork)
+    """已清除 (归档) 的时间: 清除后组里只剩有意保留的任务 (刮削类记录 / 翻译失败) 时标记, 任务与组行都不删.
+    默认列表不显示已归档的组, 除非组里又有排队 / 运行中的任务, 或归档后新增了任务."""
 
 
 class Task(SQLModel, table=True):

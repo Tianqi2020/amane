@@ -26,6 +26,7 @@ import { getTask, listTaskGroupTasks } from "@/client/sdk.gen";
 import {
   batchSubmitTasksMutation,
   batchTasksMutation,
+  clearTaskGroupMutation,
   clearTaskGroupsMutation,
   getTaskOverviewOptions,
   listTaskGroupsOptions,
@@ -35,6 +36,7 @@ import type {
   ContentType,
   ScrapeSubmission,
   TaskBatchAction,
+  TaskGroupClearResponse,
   TaskGroupCounts,
   TaskGroupItem,
   TaskGroupStatus,
@@ -48,7 +50,8 @@ import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { FilterToggleButton } from "@/components/task/filter-toggle-button";
 import { ListPagination } from "@/components/common/list-pagination";
-import { toneColor } from "@/lib/ui-colors";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const TASK_VIEWS = ["films", "all"] as const;
 const GROUP_FILTERS = ["all", "active", "finished"] as const;
@@ -288,144 +291,12 @@ function GroupTasks({ group }: { group: TaskGroupItem }) {
   );
 }
 
-function GroupRow({ group }: { group: TaskGroupItem }) {
-  const { t } = useTranslation("tasks");
-  const etaText = useEtaText();
-  const [open, setOpen] = useState(false);
-  const counts = group.counts;
-  const source = typeof group.params?.source === "string" ? group.params.source : null;
-  const taskType = typeof group.params?.task_type === "string" ? group.params.task_type : null;
-  const kindLabel = t(`groups.kind.${group.kind}`);
-  const typeLabel = taskType ? t(`submit.types.${taskType}`, { defaultValue: kindLabel }) : null;
-  const heading = [
-    typeLabel ?? (source ? t(`groups.source.${source}`, { defaultValue: kindLabel }) : kindLabel),
-  ]
-    .concat(group.title ? [group.title] : [])
-    .join(" · ");
-  const created = new Date(group.created_at).toLocaleString();
-  const eta = etaText(group.eta_seconds);
-  const pct = (n: number | undefined) => (group.total > 0 ? ((n ?? 0) / group.total) * 100 : 0);
-
-  return (
-    <Paper withBorder radius="md" p="sm">
-      <UnstyledButton
-        onClick={() => setOpen((v) => !v)}
-        style={{ display: "block", width: "100%" }}
-        aria-expanded={open}
-      >
-        <Group gap="xs" wrap="nowrap" align="flex-start">
-          <IconChevronRight
-            size={16}
-            style={{ transform: open ? "rotate(90deg)" : undefined, flexShrink: 0, marginTop: 3 }}
-          />
-          <Stack gap={6} style={{ flex: 1, minWidth: 0 }}>
-            <Group justify="space-between" wrap="wrap" gap="xs">
-              <Text fw={600} size="sm" truncate style={{ minWidth: 0 }}>
-                {heading}
-              </Text>
-              <Group gap="xs" wrap="wrap">
-                {(group.awaiting_review ?? 0) > 0 && (
-                  <Badge size="sm" color={toneColor("warning")} variant="light">
-                    {t("groups.awaitingReview", { count: group.awaiting_review })}
-                  </Badge>
-                )}
-                {(group.translation_failed ?? 0) > 0 && (
-                  <Badge size="sm" color={toneColor("warning")} variant="light">
-                    {t("groups.translationFailed", { count: group.translation_failed })}
-                  </Badge>
-                )}
-                {(group.rescue_failed ?? 0) > 0 && (
-                  <Badge size="sm" color={toneColor("warning")} variant="light">
-                    {t("groups.rescueFailed", { count: group.rescue_failed })}
-                  </Badge>
-                )}
-                {group.organize_waiting && (
-                  <Badge size="sm" color={toneColor("warning")} variant="light">
-                    {t("groups.organizeWaiting")}
-                  </Badge>
-                )}
-                <Badge
-                  size="sm"
-                  variant="light"
-                  color={group.status === "active" ? toneColor("progress") : toneColor("neutral")}
-                >
-                  {t(`groups.status.${group.status}`)}
-                </Badge>
-              </Group>
-            </Group>
-            <Progress.Root size="sm">
-              <Progress.Section value={pct(counts.done)} color={toneColor("success")} />
-              <Progress.Section value={pct(counts.failed)} color={toneColor("danger")} />
-              <Progress.Section value={pct(counts.cancelled)} color={toneColor("neutral")} />
-              <Progress.Section
-                value={pct(counts.running)}
-                color={toneColor("progress")}
-                animated
-              />
-            </Progress.Root>
-            <Group gap="md" wrap="wrap">
-              <Text size="xs" fw={600}>
-                {group.percent}%
-              </Text>
-              <Text size="xs" c="dimmed">
-                {t("groups.counts", {
-                  done: counts.done ?? 0,
-                  failed: counts.failed ?? 0,
-                  running: counts.running ?? 0,
-                  queued: counts.queued ?? 0,
-                  total: group.total,
-                })}
-              </Text>
-              {(counts.cancelled ?? 0) > 0 && (
-                <Text size="xs" c="dimmed">
-                  {t("groups.cancelled", { count: counts.cancelled })}
-                </Text>
-              )}
-              {eta != null && (
-                <Text size="xs" c="dimmed">
-                  {t("groups.eta.label", { value: eta })}
-                </Text>
-              )}
-              <Text size="xs" c="dimmed">
-                {created}
-              </Text>
-            </Group>
-            <Group gap="xs" wrap="wrap">
-              <PhaseBadge label={t("groups.phase.scrape")} counts={group.phases.scrape} />
-              <PhaseBadge label={t("groups.phase.organize")} counts={group.phases.organize} />
-              <PhaseBadge label={t("groups.phase.actor")} counts={group.phases.actor} />
-              <PhaseBadge label={t("groups.phase.other")} counts={group.phases.other} />
-            </Group>
-          </Stack>
-        </Group>
-      </UnstyledButton>
-      <Collapse expanded={open}>{open && <GroupTasks group={group} />}</Collapse>
-    </Paper>
-  );
-}
-
-/** 任务页的分组视图: 顶部总览 + 一次请求一行的分组列表, 展开才看组内每部片. */
-export function TaskGroupPanel() {
+/** (fork) 清除结果的通知: 如实写清清了几个、归档几个、留下几个及原因 (批量与单条清除共用). */
+function useClearNotice() {
   const { t } = useTranslation(["tasks", "common"]);
   const queryClient = useQueryClient();
-  // (fork) 页码与状态筛选存进 URL (page / groupStatus), 后退或刷新后回到原位.
-  const [page, setPage] = useUrlPage();
-  const [filter, setFilter] = useUrlEnum<StatusFilter>("groupStatus", GROUP_FILTERS, "all");
-  const [includeFailed, setIncludeFailed] = useState(false);
-
-  const { data: overview } = useQuery(getTaskOverviewOptions());
-  const { data, isLoading, isError, error, refetch } = useQuery(
-    listTaskGroupsOptions({
-      query: {
-        status: filter === "all" ? undefined : [filter],
-        limit: GROUP_PAGE_SIZE,
-        offset: (page - 1) * GROUP_PAGE_SIZE,
-      },
-    }),
-  );
-  const clearMutation = useMutation({
-    ...clearTaskGroupsMutation(),
-    onSuccess: (res) => {
+  return {
+    onSuccess: (res: TaskGroupClearResponse) => {
       notifications.show({
         message: [
           t("groups.clearDone", {
@@ -433,6 +304,7 @@ export function TaskGroupPanel() {
             cleared: res.cleared ?? 0,
             skipped: res.skipped ?? 0,
           }),
+          (res.archived ?? 0) > 0 ? t("groups.clearArchived", { count: res.archived }) : null,
           (res.skipped_pending_descendants ?? 0) + (res.skipped_failed_descendants ?? 0) > 0
             ? t("groups.clearSkipped", {
                 status: res.skipped_status ?? 0,
@@ -449,17 +321,180 @@ export function TaskGroupPanel() {
         ]
           .filter(Boolean)
           .join("；"),
-        color: "blue",
+        color: notificationColor("success"),
       });
       invalidateTaskQueries(queryClient);
       invalidateTaskGroupQueries(queryClient);
     },
-    onError: (err) =>
+    onError: (err: unknown) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
+        color: notificationColor("error"),
       }),
-  });
+  };
+}
+
+function GroupRow({ group }: { group: TaskGroupItem }) {
+  const { t } = useTranslation(["tasks", "common"]);
+  const etaText = useEtaText();
+  const [open, setOpen] = useState(false);
+  const clearNotice = useClearNotice();
+  const clearOne = useMutation({ ...clearTaskGroupMutation(), ...clearNotice });
+  const finished = group.status === "finished";
+  async function handleClearOne() {
+    const ok = await confirm({
+      title: t("groups.clearOneTitle"),
+      message: t("groups.clearOneMessage"),
+      confirmLabel: t("common:actions.delete"),
+    });
+    if (!ok) return;
+    clearOne.mutate({ path: { group_id: group.id }, query: { include_failed: true } });
+  }
+  const counts = group.counts;
+  const source = typeof group.params?.source === "string" ? group.params.source : null;
+  const taskType = typeof group.params?.task_type === "string" ? group.params.task_type : null;
+  const kindLabel = t(`groups.kind.${group.kind}`);
+  const typeLabel = taskType ? t(`submit.types.${taskType}`, { defaultValue: kindLabel }) : null;
+  const heading = [
+    typeLabel ?? (source ? t(`groups.source.${source}`, { defaultValue: kindLabel }) : kindLabel),
+  ]
+    .concat(group.title ? [group.title] : [])
+    .join(" · ");
+  const created = new Date(group.created_at).toLocaleString();
+  const eta = etaText(group.eta_seconds);
+  const pct = (n: number | undefined) => (group.total > 0 ? ((n ?? 0) / group.total) * 100 : 0);
+
+  return (
+    <Paper withBorder radius="md" p="sm">
+      <Group gap="xs" wrap="nowrap" align="flex-start">
+        <UnstyledButton
+          onClick={() => setOpen((v) => !v)}
+          style={{ display: "block", flex: 1, minWidth: 0 }}
+          aria-expanded={open}
+        >
+          <Group gap="xs" wrap="nowrap" align="flex-start">
+            <IconChevronRight
+              size={16}
+              style={{ transform: open ? "rotate(90deg)" : undefined, flexShrink: 0, marginTop: 3 }}
+            />
+            <Stack gap={6} style={{ flex: 1, minWidth: 0 }}>
+              <Group justify="space-between" wrap="wrap" gap="xs">
+                <Text fw={600} size="sm" truncate style={{ minWidth: 0 }}>
+                  {heading}
+                </Text>
+                <Group gap="xs" wrap="wrap">
+                  {(group.awaiting_review ?? 0) > 0 && (
+                    <Badge size="sm" color={toneColor("warning")} variant="light">
+                      {t("groups.awaitingReview", { count: group.awaiting_review })}
+                    </Badge>
+                  )}
+                  {(group.translation_failed ?? 0) > 0 && (
+                    <Badge size="sm" color={toneColor("warning")} variant="light">
+                      {t("groups.translationFailed", { count: group.translation_failed })}
+                    </Badge>
+                  )}
+                  {(group.rescue_failed ?? 0) > 0 && (
+                    <Badge size="sm" color={toneColor("warning")} variant="light">
+                      {t("groups.rescueFailed", { count: group.rescue_failed })}
+                    </Badge>
+                  )}
+                  {group.organize_waiting && (
+                    <Badge size="sm" color={toneColor("warning")} variant="light">
+                      {t("groups.organizeWaiting")}
+                    </Badge>
+                  )}
+                  <Badge
+                    size="sm"
+                    variant="light"
+                    color={group.status === "active" ? toneColor("progress") : toneColor("neutral")}
+                  >
+                    {t(`groups.status.${group.status}`)}
+                  </Badge>
+                </Group>
+              </Group>
+              <Progress.Root size="sm">
+                <Progress.Section value={pct(counts.done)} color={toneColor("success")} />
+                <Progress.Section value={pct(counts.failed)} color={toneColor("danger")} />
+                <Progress.Section value={pct(counts.cancelled)} color={toneColor("neutral")} />
+                <Progress.Section
+                  value={pct(counts.running)}
+                  color={toneColor("progress")}
+                  animated
+                />
+              </Progress.Root>
+              <Group gap="md" wrap="wrap">
+                <Text size="xs" fw={600}>
+                  {group.percent}%
+                </Text>
+                <Text size="xs" c="dimmed">
+                  {t("groups.counts", {
+                    done: counts.done ?? 0,
+                    failed: counts.failed ?? 0,
+                    running: counts.running ?? 0,
+                    queued: counts.queued ?? 0,
+                    total: group.total,
+                  })}
+                </Text>
+                {(counts.cancelled ?? 0) > 0 && (
+                  <Text size="xs" c="dimmed">
+                    {t("groups.cancelled", { count: counts.cancelled })}
+                  </Text>
+                )}
+                {eta != null && (
+                  <Text size="xs" c="dimmed">
+                    {t("groups.eta.label", { value: eta })}
+                  </Text>
+                )}
+                <Text size="xs" c="dimmed">
+                  {created}
+                </Text>
+              </Group>
+              <Group gap="xs" wrap="wrap">
+                <PhaseBadge label={t("groups.phase.scrape")} counts={group.phases.scrape} />
+                <PhaseBadge label={t("groups.phase.organize")} counts={group.phases.organize} />
+                <PhaseBadge label={t("groups.phase.actor")} counts={group.phases.actor} />
+                <PhaseBadge label={t("groups.phase.other")} counts={group.phases.other} />
+              </Group>
+            </Stack>
+          </Group>
+        </UnstyledButton>
+        {finished && (
+          <HintedActionIcon
+            variant="light"
+            color={toneColor("danger")}
+            size="sm"
+            label={t("groups.clearOne")}
+            loading={clearOne.isPending}
+            onClick={() => void handleClearOne()}
+          >
+            <IconTrash size={14} />
+          </HintedActionIcon>
+        )}
+      </Group>
+      <Collapse expanded={open}>{open && <GroupTasks group={group} />}</Collapse>
+    </Paper>
+  );
+}
+
+/** 任务页的分组视图: 顶部总览 + 一次请求一行的分组列表, 展开才看组内每部片. */
+export function TaskGroupPanel() {
+  const { t } = useTranslation(["tasks", "common"]);
+  // (fork) 页码与状态筛选存进 URL (page / groupStatus), 后退或刷新后回到原位.
+  const [page, setPage] = useUrlPage();
+  const [filter, setFilter] = useUrlEnum<StatusFilter>("groupStatus", GROUP_FILTERS, "all");
+  const [includeFailed, setIncludeFailed] = useState(false);
+
+  const { data: overview } = useQuery(getTaskOverviewOptions());
+  const { data, isLoading, isError, error, refetch } = useQuery(
+    listTaskGroupsOptions({
+      query: {
+        status: filter === "all" ? undefined : [filter],
+        limit: GROUP_PAGE_SIZE,
+        offset: (page - 1) * GROUP_PAGE_SIZE,
+      },
+    }),
+  );
+  const clearMutation = useMutation({ ...clearTaskGroupsMutation(), ...useClearNotice() });
 
   async function handleClear() {
     const ok = await confirm({
