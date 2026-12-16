@@ -97,7 +97,10 @@ mgstage 的 `459TEN-019` (DIEGO) 与 DMM 配信 `h_859ten00019` 不是同一部�
 
 - 权威站进主群的条件是: 与锚同站点组 (dmm 家族同源: dmm / r18dev / wayback_dmm), 或与已确认的锚判为同一片 (`same_film_strict`, 至少两项正面印证). 比不出的权威站**降级** (`Judgement.demoted`, `basis=unverified`) 并记**存疑** (`disputed`, 身份待审): 商品字段 (片长 / 发行日 / 片商 / 发行商) 与图片 / 预告 / 评分只在别的站都没有时才兜底, 海报在别的站有封面时留空由封面裁切 (`_assemble_url_fields` 的既有降级路径, 候选表里本来就不含降级站的图, 所以 `lift_to_min_height` / `hires_upgrade` / 比例门等只看尺寸的步骤拿不到它的图).
 - 「前缀不同」: 站点登记的番号开头多一段数字 (`SiteView.number_lead`, 459TEN-019 的 `459`) 与锚不同时, 两项一致之外还要有片商 (`_maker_agrees`) / 演员 / 标题之一才收.
-- 非权威聚合站不降级 (它们比不出很常见, 降级会让缓存模式反复重抓); 第二段新增的站走 `judge_new_sites`, 本次未改.
+- 非权威聚合站不整体降级 (它们比不出很常见, 降级会让缓存模式反复重抓); 但与主群有硬冲突 (日期 / 片长 / 演员 / 标题任一维明确冲突) 又没有与任何主群站判为同一片的 (`image_barred_sites`), 它的图片 / 剧照 / 预告不进候选表 (`ExecutionState.image_barred`), 文字字段照旧按取值顺序取.
+- 第二段新增的站 (`_judge_phase` 的 `judge_new_sites` 分支) 同口径: 权威站没有与主群的权威锚互相印证 (含前缀不同) 的降级并记存疑 (`unverified_authorities`), 不撤销已有排除.
+- 「同源」收紧 (`same_family`): dmm 家族只有商品编号 (cid, `lineage.product.product_key_of_url`) 与锚相同 (或有一边取不出) 才免于核对; r18dev 返回另一年旧 cid (ABF-076) 时像别的站一样走核对.
+- 同号多部未定: dmm / r18dev 挑不出哪一部时 `report_undecided` 登记一条存疑 (`same_number.undecided_scope`), 刮削处理器并进站级身份核对的结论, 写成身份待审 (维度 `same_number`; 差异行 `nfo` 是文件时长, `online` 是各候选的 cid / 片商 / 日期 / 片长 / 标题), 界面按既有的站级身份待审显示, 没有新界面.
 - 值来自被排除 / 定不下的站时, `lineage/recorder.py` 当场记 warning (`lineage: value taken from a barred source`), 自检 `barred_source` 同样列出, 不再只留 `barred:` 步骤.
 
 ## 评估过未接入的来源

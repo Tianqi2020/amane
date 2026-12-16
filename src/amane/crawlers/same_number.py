@@ -5,8 +5,11 @@
 挑不准时返回「未定」, 调用方不写入这一来源的结果, 不猜.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 
 from .hint import hint_matches
 from .models import FileDuration, MediaMetadata, SearchHint
@@ -31,6 +34,8 @@ class Candidate:
     year: int | None = None
     path_clue: bool = False
     """文件名 / 目录名里出现了这个候选的片商 / 系列 / 演员."""
+    detail: str = ""
+    """展示用的一行 (cid / 片商 / 日期 / 片长 / 标题), 写进身份待审的差异行."""
     hint_match: bool = False
     """旧 NFO 线索 (年份 / 片商 / 演员) 与这个候选吻合. 只作旁证."""
 
@@ -40,6 +45,8 @@ class Selection:
     key: str | None = None
     ambiguous: bool = False
     """同号多部片仍分不出 (调用方不能写入这一来源的结果, 交身份待审)."""
+    candidates: tuple[Candidate, ...] = ()
+    """未定时片长都在容差内的候选 (写身份待审用)."""
     basis: str = ""
     """依据 (写日志): ``single`` / ``same_film`` / ``duration`` / ``path_clue`` / ``hint_with_duration``."""
 
@@ -91,7 +98,53 @@ def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration) -> Selectio
     hinted = [c for c in in_tol if c.hint_match]
     if len(hinted) == 1 and hinted[0].key == ranked[0].key and best < runner:
         return Selection(hinted[0].key, basis="hint_with_duration")
-    return Selection(ambiguous=True)
+    return Selection(ambiguous=True, candidates=tuple(in_tol))
+
+
+UNDECIDED_DIMENSION = "same_number"
+"""身份待审里「同号多部未定」的维度名 (``SiteExclusion.dimensions``)."""
+
+_UNDECIDED: ContextVar[list[dict[str, Any]] | None] = ContextVar("same_number_undecided", default=None)
+
+
+@contextmanager
+def undecided_scope() -> Generator[list[dict[str, Any]]]:
+    """块内 (含其中创建的任务) 来源报告的「同号多部未定」收进返回的列表, 由刮削处理器转成身份待审."""
+    notes: list[dict[str, Any]] = []
+    token = _UNDECIDED.set(notes)
+    try:
+        yield notes
+    finally:
+        _UNDECIDED.reset(token)
+
+
+def current_undecided() -> list[dict[str, Any]]:
+    """本次刮削里来源报告的「同号多部未定」."""
+    return list(_UNDECIDED.get() or ())
+
+
+def report_undecided(site: str, cands: Sequence[Candidate], fd: FileDuration | None) -> None:
+    """来源挑不出同号的哪一部时登记一条存疑 (形状同 ``SiteExclusion.to_dict``); 不在 ``undecided_scope`` 里时什么也不做.
+
+    差异行: ``nfo`` 是文件时长, ``online`` 是各候选的 cid / 片商 / 日期 / 片长, 界面按「标题」行显示."""
+    notes = _UNDECIDED.get()
+    if notes is None:
+        return
+    minutes = f"文件时长 {fd.seconds / 60:.1f} 分" if fd is not None else "文件时长未知"
+    notes.append(
+        {
+            "site": site,
+            "cache_keys": [],
+            "main_sites": [],
+            "conflicts_with": [],
+            "dimensions": [UNDECIDED_DIMENSION],
+            "comparisons": {},
+            "differences": [
+                {"field": "title", "nfo": minutes, "online": c.detail or c.key, "site": site} for c in cands
+            ],
+            "needs_review": True,
+        }
+    )
 
 
 def path_clue(meta: MediaMetadata, path_text: str, norm: Callable[[str | None], str]) -> bool:

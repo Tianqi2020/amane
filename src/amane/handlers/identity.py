@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..aggregate.identity import FALLBACK_DIMENSION
 from ..aggregate.reconcile import DifferenceReason
+from ..crawlers.same_number import UNDECIDED_DIMENSION
 from ..db.models import IdentityResolution, IdentityReview, IdentityReviewStatus, IdentityVerdict
 from .legacy_nfo import IdentityFinding
 
@@ -68,6 +69,7 @@ _DIMENSION_LABEL = {
     "actors": "演员",
     "title": "标题",
     FALLBACK_DIMENSION: "兜底放行",
+    UNDECIDED_DIMENSION: "同号多部未定",
 }
 
 
@@ -82,6 +84,7 @@ def source_identity_finding(
         return None
     parts: list[str] = []
     fallback_sites: list[str] = []
+    undecided_sites: list[str] = []
     differences: list[dict[str, Any]] = []
     for item in disputes:
         dimensions: list[str] = list(item.get("dimensions", []))
@@ -90,6 +93,9 @@ def source_identity_finding(
         if FALLBACK_DIMENSION in dimensions and not main:
             fallback_sites.append(item["site"])
             continue
+        if UNDECIDED_DIMENSION in dimensions and not main:
+            undecided_sites.append(item["site"])
+            continue
         labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in dimensions)
         parts.append(f"{item['site']} 与 {main} 不是同一部 ({labels})")
     lines = []
@@ -97,6 +103,11 @@ def source_identity_finding(
         lines.append(f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对: " + "; ".join(parts))
     if fallback_sites:
         lines.append(_fallback_reason(fallback_sites))
+    if undecided_sites:
+        lines.append(
+            f"{SOURCE_REASON_PREFIX}: {'、'.join(dict.fromkeys(undecided_sites))} 同一个番号有多部不同的片, 文件时长与路径线索分不出是哪一部, "
+            "这次没有写入它的结果 (候选见差异行); 须人工确认这个文件是哪一部"
+        )
     return IdentityFinding(
         verdict=IdentityVerdict.UNDECIDED,
         confidence=None,

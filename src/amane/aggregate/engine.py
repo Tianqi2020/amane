@@ -96,10 +96,12 @@ from .identity import (
     duration_screen,
     exclude_by_witness,
     exclusions_by_key,
+    image_barred_sites,
     judge_new_sites,
     judge_sites,
     protected_first_site,
     released_status,
+    unverified_authorities,
     witness_excludes_new_sites,
     witness_relation,
 )
@@ -588,6 +590,8 @@ class ExecutionState:
     """用户文件的证据 (旧 NFO / 锁定值 / 文件时长 / 用户确认), 由调用方从库里构建; 没有时站级核对只看站与站."""
     demoted: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
     """同作品、不同商品的节点 (片长与文件差很远、其余维度对得上或比不出): 取值时商品字段排到最后 (别的站都没有值才用它)."""
+    image_barred: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
+    """非权威站与主群有硬冲突又没有正面印证的节点: 图片 / 剧照 / 预告不进候选表, 文字字段照常."""
     duration: dict[str, DurationRelation] = _f(default_factory=dict)
     """每个站的片长与文件时长的关系 (文件时长未知时为空)."""
     phase1_done: bool = False
@@ -732,7 +736,12 @@ async def execute_graph(
         partial = copy.deepcopy(state.result)
         # 段间图片地址只装配第一段节点: 第二段贡献尚未取得, 它在链上的位置也无从预知.
         _assemble_url_fields(
-            graph, state.usable, partial, cache_keys={node.cache_key for node in first}, demoted=state.demoted
+            graph,
+            state.usable,
+            partial,
+            cache_keys={node.cache_key for node in first},
+            demoted=state.demoted,
+            barred=state.image_barred,
         )
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
         if _check_identity(graph, state, second, crawlers):
@@ -1057,6 +1066,28 @@ def _judge_phase(
         }
         main_views = [by_site[site] for site in state.main_sites if site in by_site]
         found, disputed = judge_new_sites(views, main_views, state.first_site)
+        # 第二段新增的站同第一段的口径: 权威站没有与主群的权威锚互相印证 (含前缀不同、cid 对不上) 的降级并记存疑,
+        # 非权威站有硬冲突又没有印证的, 图片 / 剧照 / 预告不进候选表. 这里的存疑不撤销已有排除 (比不出不是「锚错了」的证据).
+        keys = [(n.site, n.cache_key) for n in phase_nodes]
+        demoted_sites = {n.site for n in graph.nodes if n.cache_key in state.demoted}
+        unverified = {
+            s: e for s, e in unverified_authorities(views, main_views).items() if s not in found and s not in disputed
+        }
+        state.demoted.update(exclusions_by_key(unverified, keys))
+        for site, exclusion in unverified.items():
+            state.disputed.setdefault(site, exclusion)
+        state.image_barred.update(
+            exclusions_by_key(
+                {
+                    s: e
+                    for s, e in image_barred_sites(
+                        views, [m for m in main_views if m.site not in demoted_sites]
+                    ).items()
+                    if s not in found
+                },
+                keys,
+            )
+        )
     else:
         first = protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site)))
         judgement = judge_sites(views, first, None if state.judged else state.witness)
@@ -1070,6 +1101,9 @@ def _judge_phase(
         state.demoted.update(exclusions_by_key(judgement.demoted, [(n.site, n.cache_key) for n in phase_nodes]))
         state.judged = state.witness_decided
         state.held.update(exclusions_by_key(judgement.held, [(n.site, n.cache_key) for n in phase_nodes]))
+        state.image_barred.update(
+            exclusions_by_key(judgement.image_barred, [(n.site, n.cache_key) for n in phase_nodes])
+        )
         found, disputed = judgement.excluded, judgement.disputed
     # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
     # 用户文件的证据已经胜出时例外: 排除是证据定的, 不是锚定的, 第二段的权威站不撤销它.
@@ -1716,6 +1750,7 @@ def _assemble_url_fields(
     result: AggregatedMetadata,
     cache_keys: Collection[SourceKey] | None = None,
     demoted: Collection[SourceKey] = (),
+    barred: Collection[SourceKey] = (),
 ) -> None:
     """按各字段站点顺序拼接已抓结果的图片地址, 相同地址只保留首次出现. 空值与未返回的站跳过, 不改变相对顺序.
 
@@ -1729,6 +1764,8 @@ def _assemble_url_fields(
         for node in graph.field_chains[field]:
             if cache_keys is not None and node.cache_key not in cache_keys:
                 continue
+            if node.cache_key in barred:
+                continue  # 硬冲突又没有印证的非权威站: 可能是别的片, 它的图片 / 预告不进候选表
             data = fetched.get(node.cache_key)
             if data is None:
                 continue
@@ -1802,14 +1839,14 @@ def _without_demoted(values: dict[str, Any], state: ExecutionState) -> dict[str,
 def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None:
     """按各字段站点顺序拼接已抓结果. 空值与未返回的站跳过, 不改变相对顺序."""
     fetched = state.usable
-    _assemble_url_fields(graph, fetched, state.result, demoted=state.demoted)
+    _assemble_url_fields(graph, fetched, state.result, demoted=state.demoted, barred=state.image_barred)
     _resolve_release_dates(graph, state)
 
     extrafanart: dict[str, list[str]] = {}
     for node in graph.field_chains[MetadataField.EXTRAFANART]:
         ck = node.cache_key
         data = fetched.get(ck)
-        if data is not None and data.extrafanart:
+        if data is not None and data.extrafanart and ck not in state.image_barred:
             extrafanart[ck] = data.extrafanart
     state.result.extrafanart_urls = _without_demoted(extrafanart, state)
 

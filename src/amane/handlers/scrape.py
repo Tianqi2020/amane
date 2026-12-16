@@ -86,6 +86,7 @@ from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
+from ..crawlers.same_number import current_undecided, undecided_scope
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
@@ -438,6 +439,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ruling_scope(media_file_id=payload.media_file_id, force=payload.readjudicate),
             cast_roster_scope(roster),
             edition_rows_scope(),
+            undecided_scope(),
         ):
             return await self._handle(payload)
 
@@ -1209,7 +1211,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
         site_finding = merge_identity_findings(
-            source_identity_finding(result.identity_disputes, bound.duration if bound else None),
+            source_identity_finding(
+                [*result.identity_disputes, *current_undecided()],
+                bound.duration if bound else None,
+            ),
             witness_identity_finding(
                 result.witness, result.held_sources, result.excluded_sources, bound.duration if bound else None
             ),
