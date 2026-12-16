@@ -352,10 +352,10 @@ async def test_stop_workers_bounds_stuck_claim(
     real_commit = AsyncSession.commit
     blocked = False
 
-    async def marked_claim(self: Repository) -> Task | None:
+    async def marked_claim(self: Repository, *args: object, **kwargs: object) -> Task | None:
         in_claim.set(True)
         try:
-            return await real_claim(self)
+            return await real_claim(self, *args, **kwargs)
         finally:
             in_claim.set(False)
 

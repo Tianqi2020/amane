@@ -141,6 +141,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.rescue_auto_retry": (
         "tests/handlers/test_rescue_failures.py::test_record_report_queues_retries_on_recovery_and_respects_the_switch",
     ),
+    "scraping.avwiki_alt_slug": (
+        "tests/handlers/test_avwiki_alt_slug_setting.py::test_avwiki_alt_slug_setting_reaches_scrape",
+        "tests/crawlers/test_rescue_wiki_sources.py::TestAvWiki::test_switch_off_tries_only_the_first_spelling",
+    ),
     "scraping.rescue_resolve_filled": (
         "tests/handlers/test_rescue_filled.py::test_costar_only_rows_are_skipped_and_the_switch_turns_it_off",
     ),
@@ -459,6 +463,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "worker.start_interval_exempt_types": (
         "tests/scheduler/test_start_interval_exempt.py::test_exempt_type_claimed_without_waiting_scrape_keeps_interval",
+    ),
+    "worker.fair_share": (
+        "tests/scheduler/test_fair_share.py::test_lower_priority_type_gets_a_slot_while_a_big_batch_is_queued",
+        "tests/scheduler/test_fair_share.py::test_switch_off_is_strict_global_priority",
+    ),
+    "worker.fair_share_slots": (
+        "tests/scheduler/test_fair_share.py::test_lower_priority_type_gets_a_slot_while_a_big_batch_is_queued",
     ),
     "worker.type_concurrency": (
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",

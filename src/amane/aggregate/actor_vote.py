@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import date
 
@@ -65,9 +65,16 @@ def guard_single_source_birthday(resolution: Resolution, current_birthday: str |
     groups = {source_group(s) for sites in vote.candidates.values() for s in sites}
     if len(groups) != 1 or not _far("birthday", vote.winner, current_birthday):
         return False
-    candidates = {**{k: tuple(v) for k, v in vote.candidates.items()}, current_birthday: (STORED_SITE,)}
+    candidates = _with_stored(vote.candidates, current_birthday)
     resolution.votes["birthday"] = replace(vote, winner=None, conflict=True, candidates=candidates, winner_site=None)
     return True
+
+
+def _with_stored(candidates: Mapping[str, Sequence[str]], key: str) -> dict[str, tuple[str, ...]]:
+    """候选里加上「库内现值」假站点; 库内值已经是某个候选的取值时与它的真来源并列, 不覆盖."""
+    out = {k: tuple(v) for k, v in candidates.items()}
+    out[key] = (*out.get(key, ()), STORED_SITE)
+    return out
 
 
 def settle_tie_vote(
@@ -80,11 +87,16 @@ def settle_tie_vote(
         return vote
     tolerance = NUMERIC_TOLERANCE[name]
     side = next(
-        (v for v in vote.candidates if (n := _as_int(v)) is not None and abs(n - current_value) <= tolerance), None
+        (
+            v
+            for v in (vote.tied or vote.candidates)
+            if (n := _as_int(v)) is not None and abs(n - current_value) <= tolerance
+        ),
+        None,
     )
     if side is not None:
         return replace(vote, winner=current_value, winner_site=stored_source, tiebreak="stored")
-    candidates = {**{k: tuple(v) for k, v in vote.candidates.items()}, str(current_value): (STORED_SITE,)}
+    candidates = _with_stored(vote.candidates, str(current_value))
     return replace(vote, winner=None, conflict=True, candidates=candidates, winner_site=None, tiebreak="")
 
 

@@ -5,6 +5,7 @@ avwiki_perfect 声明 ``fill_only`` (只填库里和别的来源都没有的空)
 等其它站出结果后只在下面几种情况才请求 (旧快照照常参与合并, 当缓存用):
 
 - 档案字段 (生日 / 身高 / 三围 / 罩杯) 库里和其它站结果合起来仍有空;
+- 某个字段 (生日 / 身高 / 三围 / 罩杯) 只有一个独立来源给值: 多请求它一次做交叉核对 (互相抄的站算同一个来源);
 - 其它站对同一个字段给出相互矛盾的取值 (生日不同, 数值差超过容差): 多源表决要多一个独立来源;
 - 用户在单个演员页手动重刮 (``ask_javdb``) 或这是补抓任务 (``no_defer``).
 
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from ..aggregate.actor_identity import NUMERIC_TOLERANCE
+from ..aggregate.actor_identity import NUMERIC_TOLERANCE, source_group
 from ..crawlers.actor import ActorMetadata
 from ..enums import SiteName
 
@@ -27,6 +28,7 @@ FILL_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip", "c
 
 REASON_GAP = "profile_gap"
 REASON_DISPUTE = "dispute"
+REASON_SINGLE = "single_source"
 REASON_ASKED = "asked"
 
 
@@ -43,7 +45,10 @@ def fill_reason(
     """其它站的结果出来后, 要不要问只填空来源; 返回原因, 不用问返回 ``None``. ``stored`` 是库里演员现有的 ``FILL_FIELDS`` 取值."""
     if ask or no_defer:
         return REASON_ASKED
-    hits = [meta.model_dump() for site, meta in results.items() if meta is not None and site not in LAZY_FILL_SITES]
+    sited = [
+        (site, meta.model_dump()) for site, meta in results.items() if meta is not None and site not in LAZY_FILL_SITES
+    ]
+    hits = [hit for _, hit in sited]
     for field in FILL_FIELDS:
         if all(v in (None, "") for v in (stored.get(field), *(hit.get(field) for hit in hits))):
             return REASON_GAP
@@ -51,6 +56,10 @@ def fill_reason(
         given = [v for v in (hit.get(field) for hit in hits) if v not in (None, "")]
         if _disputed(field, given):
             return REASON_DISPUTE
+    for field in FILL_FIELDS:
+        groups = {source_group(site) for site, hit in sited if hit.get(field) not in (None, "")}
+        if len(groups) == 1:
+            return REASON_SINGLE
     return None
 
 

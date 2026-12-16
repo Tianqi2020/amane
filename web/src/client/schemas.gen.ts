@@ -1476,7 +1476,7 @@ export const ActorScrapingConfigSchema = {
                 'always'
             ],
             title: 'Fill Only Mode',
-            description: '只填空来源 avwiki_perfect 在演员刮削里的用法 (它与 sougouwiki 同在 seesaawiki.jp, 主机串行限速): on_demand = 只在其它站和库里合起来档案字段 (生日 / 身高 / 三围 / 罩杯) 仍有空、其它站取值互相矛盾、或手动重刮 / 补抓时才请求 (已有的旧快照照常参与); always = 每次都请求 (旧行为)',
+            description: '只填空来源 avwiki_perfect 在演员刮削里的用法 (它与 sougouwiki 同在 seesaawiki.jp, 主机串行限速): on_demand = 只在其它站和库里合起来档案字段 (生日 / 身高 / 三围 / 罩杯) 仍有空、其它站取值互相矛盾、某个字段只有一个独立来源给值、或手动重刮 / 补抓时才请求 (已有的旧快照照常参与); always = 每次都请求 (旧行为)',
             default: 'on_demand'
         },
         download_images: {

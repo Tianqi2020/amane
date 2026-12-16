@@ -155,14 +155,78 @@ class TestAvWiki:
     @pytest.mark.asyncio
     async def test_404_is_not_found(self) -> None:
         url = "https://av-wiki.net/tsta-123/"
-        web, _ = _web({url: _not_found(url)})
+        alt = "https://av-wiki.net/tsta00123/"
+        web, requested = _web({url: _not_found(url), alt: _not_found(alt)})
+        with pytest.raises(SourceError) as info:
+            await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert info.value.reason is FailureReason.NOT_FOUND
+        assert [u for u, _ in requested] == [url, alt]  # 两种写法都没有才判站内没有, 不用站内搜索
+
+    @pytest.mark.parametrize(
+        ("number", "urls"),
+        [
+            ("IPX-193", ["https://av-wiki.net/ipx-193/", "https://av-wiki.net/ipx00193/"]),
+            ("OYC-228", ["https://av-wiki.net/oyc-228/", "https://av-wiki.net/oyc00228/"]),
+            ("300MIUM-123", ["https://av-wiki.net/300mium-123/", "https://av-wiki.net/300mium00123/"]),
+            ("ABC-123456", ["https://av-wiki.net/abc-123456/", "https://av-wiki.net/abc123456/"]),
+            ("not a number", []),
+        ],
+    )
+    def test_page_urls_two_spellings(self, number: str, urls: list[str]) -> None:
+        assert avwiki.page_urls("https://av-wiki.net", number) == urls
+        assert avwiki.page_urls("https://av-wiki.net", number, alt=False) == urls[:1]
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_the_fanza_spelling_when_the_first_is_404(self) -> None:
+        first, second = "https://av-wiki.net/tsta-123/", "https://av-wiki.net/tsta00123/"
+        web, requested = _web({first: _not_found(first), second: _avwiki_page()})
+        meta = await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert meta is not None and meta.number == "TSTA-123" and meta.source_url == second
+        assert [u for u, _ in requested] == [first, second]
+
+    @pytest.mark.asyncio
+    async def test_first_spelling_hit_makes_no_second_request(self) -> None:
+        web, requested = _web({"https://av-wiki.net/tsta-123/": _avwiki_page()})
+        assert await AvWikiCrawler(HttpClient(web=web)).fetch(_query()) is not None
+        assert len(requested) == 1
+
+    @pytest.mark.asyncio
+    async def test_page_that_does_not_exist_also_tries_the_second_spelling(self) -> None:
+        """200 但没有概要表 (站内「页面不存在」) 与 404 同样处理."""
+        first, second = "https://av-wiki.net/tsta-123/", "https://av-wiki.net/tsta00123/"
+        web, requested = _web({first: "<html><body>not found</body></html>", second: _avwiki_page()})
+        meta = await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert meta is not None and [u for u, _ in requested] == [first, second]
+
+    @pytest.mark.asyncio
+    async def test_second_spelling_still_needs_the_page_number_to_match(self) -> None:
+        first, second = "https://av-wiki.net/tsta-123/", "https://av-wiki.net/tsta00123/"
+        web, _ = _web({first: _not_found(first), second: _avwiki_page(number="TSTA-124")})
         with pytest.raises(SourceError) as info:
             await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
         assert info.value.reason is FailureReason.NOT_FOUND
 
     @pytest.mark.asyncio
+    async def test_switch_off_tries_only_the_first_spelling(self) -> None:
+        first = "https://av-wiki.net/tsta-123/"
+        web, requested = _web({first: _not_found(first)})
+        with avwiki.alt_slug(False), pytest.raises(SourceError):
+            await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert [u for u, _ in requested] == [first]
+
+    @pytest.mark.asyncio
+    async def test_other_errors_do_not_try_the_second_spelling(self) -> None:
+        first = "https://av-wiki.net/tsta-123/"
+        boom = RequestError(first, RequestFailure(kind=FailureKind.HTTP_STATUS, message="503", status=503))
+        web, requested = _web({first: boom})
+        with pytest.raises((SourceError, RequestError)):
+            await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert [u for u, _ in requested] == [first]
+
+    @pytest.mark.asyncio
     async def test_page_number_must_match_the_query(self) -> None:
-        web, _ = _web({"https://av-wiki.net/tsta-123/": _avwiki_page(number="TSTA-124")})
+        alt = "https://av-wiki.net/tsta00123/"
+        web, _ = _web({"https://av-wiki.net/tsta-123/": _avwiki_page(number="TSTA-124"), alt: _not_found(alt)})
         with pytest.raises(SourceError) as info:
             await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
         assert info.value.reason is FailureReason.NOT_FOUND

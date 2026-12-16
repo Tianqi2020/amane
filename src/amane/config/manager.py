@@ -1008,6 +1008,13 @@ class ScrapingConfig(SettingsModel):
             "每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓"
         ),
     )
+    avwiki_alt_slug: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "AV-wiki (av-wiki.net) 兜底来源按番号拼的作品页网址第一种写法 (/ipx-193/) 打不开时, 再试 FANZA 品番写法 (/ipx00193/); "
+            "多一次请求, 页面品番核对不变. 关闭后只试第一种"
+        ),
+    )
     rescue_resolve_filled: bool = Field(  # (fork)
         default=True,
         description=(
@@ -1472,6 +1479,14 @@ class WorkerConfig(SettingsModel):
     内置默认另有几条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段)、演员刮削限为 4 (总速度由 javdb 限速决定,
     多开只是占着工作位排队) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
+
+    fair_share: bool = True  # (fork)
+    """(fork) 工作位公平分配: 每种有排队任务的类型至少保证 ``fair_share_slots`` 个工作位, 不让优先级高的大批量类型 (整批刮削) 把别的类型
+    (演员刮削等, 用的是另一批站点) 一直挡在后面. 交互 / 管理任务 (优先级高于 0) 照旧最先; 同一类型内部照旧按优先级排; 类型上限、
+    ``held_types``、互斥组照常生效. 关闭 = 全局严格按优先级认领 (旧行为). 改动即时生效."""
+
+    fair_share_slots: int = Field(default=2, ge=1, le=16)  # (fork)
+    """(fork) ``fair_share`` 开着时每种有排队任务的类型保底的工作位个数; 受 ``concurrency`` 与 ``type_concurrency`` 限制."""
 
     max_parked: int | None = Field(default=None, ge=0, le=64)
     """(fork) 工作位软让位 (``scheduler/slot_park.py``): 刮削第三段里取回全部在等限速排队的任务让出工作位, 最多这么多个同时让位
@@ -2565,7 +2580,7 @@ class ActorScrapingConfig(SettingsModel):
         default="on_demand",
         description=(
             "只填空来源 avwiki_perfect 在演员刮削里的用法 (它与 sougouwiki 同在 seesaawiki.jp, 主机串行限速): "
-            "on_demand = 只在其它站和库里合起来档案字段 (生日 / 身高 / 三围 / 罩杯) 仍有空、其它站取值互相矛盾、或手动重刮 / 补抓时才请求 "
+            "on_demand = 只在其它站和库里合起来档案字段 (生日 / 身高 / 三围 / 罩杯) 仍有空、其它站取值互相矛盾、某个字段只有一个独立来源给值、或手动重刮 / 补抓时才请求 "
             "(已有的旧快照照常参与); always = 每次都请求 (旧行为)"
         ),
     )

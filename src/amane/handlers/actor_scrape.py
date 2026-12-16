@@ -241,6 +241,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         fill_held = held_fill_sites(
             cfg.fill_only_mode, ask=payload.ask_javdb, no_defer=payload.no_defer, sites=[*sites, *deferred]
         )
+        if fill_held and not [s for s in sites if s not in fill_held]:
+            fill_held = []  # 站点里只剩只填空来源: 不留着, 否则没有可查的站
         fill_held_first = [s for s in sites if s in fill_held]
         fill_held_late = [s for s in deferred if s in fill_held]
         if fill_held:
@@ -389,6 +391,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 filter_sites_for_gender(fill_held_late, learned)[0] if learned is not None else list(fill_held_late)
             )
             candidates = [*fill_held_first, *late_ok]
+            if learned is None:  # 性别没学到: 暂缓站按「盲放」处理, 身份靠作品核对, 与 always 模式一致
+                released_blind |= set(late_ok)
             why_fill = fill_reason(
                 results,
                 {f: getattr(actor, f) for f in FILL_FIELDS},
@@ -408,6 +412,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     if legacy is not None and retry_decision(actor_raw[held.value]) not in ("skip", "refetch"):
                         results[held] = legacy
                         cache_hits.add(held.value)
+                        fill_only_sites.add(held.value)  # 旧快照也是只填空来源
                         second = [*second, held]  # 旧快照照常参与合并
 
         queried = {*sites, *second} - not_configured

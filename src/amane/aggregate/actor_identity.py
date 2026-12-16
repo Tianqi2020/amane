@@ -240,6 +240,8 @@ class FieldVote:
     candidates: Mapping[str, tuple[str, ...]]
     """取值 (``str``) -> 给出它的站点 (同一取值容差内的合并)."""
     winner_site: str | None = None
+    tied: tuple[str, ...] = ()
+    """票数打平时并列第一的取值 (``candidates`` 的键); 只有这些取值是「同票一方」, 其余候选 (票数更少的) 不是."""
     tiebreak: str = ""
     """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序), 这时 ``conflict`` 为假、``winner`` 有值; 调用方要记一条已结案的记录供改判."""
 
@@ -317,7 +319,9 @@ def vote_fields(
             rank = {site: i for i, site in enumerate(order)}
             pick = min(top, key=lambda i: min(rank[s] for s in sites_of[i]))
             first = min(sites_of[pick], key=lambda s: rank[s])
-            votes[name] = FieldVote(name, reps[pick], False, candidates, first, tiebreak="priority")
+            votes[name] = FieldVote(
+                name, reps[pick], False, candidates, first, tied=tuple(str(reps[i]) for i in top), tiebreak="priority"
+            )
         else:
             votes[name] = FieldVote(name, None, True, candidates)
     return votes

@@ -198,3 +198,36 @@ def test_body_tie_with_a_big_gap_is_a_conflict(field: str, sides: tuple[int, int
 def test_body_tie_within_the_gap_still_goes_by_order() -> None:
     res = _resolve({"minnano": _meta(hip=90), "javdatabase": _meta(hip=85)}, ["minnano", "javdatabase"])
     assert res.votes["hip"].winner == 90 and res.votes["hip"].tiebreak == "priority"
+
+
+def test_stored_value_must_be_one_of_the_tied_values() -> None:
+    """水野朝陽 hip 型: 88 是 1 票, 96 与 100 各 2 票并列第一; 库内 88 不是并列一方, 不能当作同票一方自动结案, 转冲突待审."""
+    order = ["minnano", "javdb", "javdatabase", "gfriends", "sougouwiki"]
+    res = _resolve(
+        {
+            "minnano": _meta(hip=88),
+            "javdb": _meta(hip=96),
+            "javdatabase": _meta(hip=100),
+            "gfriends": _meta(hip=96),
+            "sougouwiki": _meta(hip=100),
+        },
+        order,
+    )
+    vote = res.votes["hip"]
+    assert vote.tiebreak == "priority" and set(vote.tied) == {"96", "100"}
+    settle_ties_against_stored(res, {"hip": 88})
+    assert res.votes["hip"].conflict and res.votes["hip"].winner is None
+    assert res.votes["hip"].candidates["88"] == ("minnano", "库内现值")  # 真来源保留, 库内现值并列
+    # 库内是并列的一方: 保留库内值
+    again = _resolve(
+        {
+            "minnano": _meta(hip=88),
+            "javdb": _meta(hip=96),
+            "javdatabase": _meta(hip=100),
+            "gfriends": _meta(hip=96),
+            "sougouwiki": _meta(hip=100),
+        },
+        order,
+    )
+    settle_ties_against_stored(again, {"hip": 100}, {"hip": "manual"})
+    assert again.votes["hip"].winner == 100 and again.votes["hip"].tiebreak == "stored"

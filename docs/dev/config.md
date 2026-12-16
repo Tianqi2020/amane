@@ -186,15 +186,17 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `actor_scraping.defer_slow_sites` | 开 | 演员刮削里 javdb 限速排队超上限就先放一边, 排补抓任务 |
 | `actor_scraping.defer_max_wait_seconds` | 20 | 上面的排队上限 (秒) |
 | `actor_scraping.withdraw_untrusted` | 开 | 不可信来源站的别名 / 字段不写入演员 |
-| `actor_scraping.fill_only_mode` | `on_demand` | 只填空来源 avwiki_perfect (与 sougouwiki 同在 seesaawiki.jp, 主机门串行) 先不请求; 其它站和库里合起来生日 / 身高 / 三围 / 罩杯仍有空、其它站取值矛盾 (生日不同、数值差超容差)、手动重刮 (`ask_javdb`) 或补抓任务时才请求; 旧快照照常参与. `always` = 每次请求 (`handlers/actor_fill_gate.py`) |
+| `actor_scraping.fill_only_mode` | `on_demand` | 只填空来源 avwiki_perfect (与 sougouwiki 同在 seesaawiki.jp, 主机门串行) 先不请求; 其它站和库里合起来生日 / 身高 / 三围 / 罩杯仍有空、其它站取值矛盾 (生日不同、数值差超容差)、某个字段只有一个独立来源给值 (交叉核对)、手动重刮 (`ask_javdb`) 或补抓任务时才请求; 旧快照照常参与. `always` = 每次请求 (`handlers/actor_fill_gate.py`) |
 | `actor_scraping.javdb_mode` | `on_demand` | javdb 只在其它站没命中 / 缺头像 (gfriends、minnano、avbase 都没给) / 用户手动重刮 (`ask_javdb`) / 补抓任务时请求; `always` = 每次请求. 启动时撤掉队列里不满足前两条的补抓任务 (`handlers/actor_javdb_gate.py`) |
 | `scraping.poster_min_height` | 400 | 海报候选低于此高度不当首选, pics 预览缩略图丢弃, 封面放宽比例后可裁切; 0 = 旧行为 (`media/poster_pick.py`) |
 | `scraping.poster_prefer_hires` | 开 | 当选的来源海报 (不是裁切出的) 高度不到 1000 时, 多试一张没试过的 DMM aws ps; 它的高度 >= 当选者 1.5 倍、是竖版正面、过得了宽高比取舍才换; 与 `poster_min_height` 无关 (`media/poster_pick.py::hires_upgrade`) |
 | `scraping.placeholder_auto` | 开 | 占位图自动规则 (按数据校准图源、同片别站比封面、同一网址多个番号共用); 裁决留 `by`, `POST /api/placeholders/auto-undo` 按规则撤销 (`media/placeholder_auto.py`) |
+| `worker.fair_share` / `worker.fair_share_slots` | 开 / 2 | 工作位公平分配 (`scheduler/worker.py::_claim`): 优先级高于 0 的排队任务 (交互 / 管理任务) 照旧最先; 其余每种有排队任务的类型在跑个数不足 `fair_share_slots` 时先取它 (类型之间仍按优先级、创建时间), 再回到全局按优先级. 类型上限、`held_types`、互斥组、暂停照常生效; 关闭 = 严格按优先级 |
 | `worker.interactive_priority` | 10 | 用户手动提交的交互任务 (一次不超过 3 个) 入队优先级; 0 = 关闭; 只在路由入队处生效, 认领逻辑不变 (`scheduler/interactive.py`) |
 | `reviews.rejudge_frozen_scope` | 开 | 重审预估时冻结判过的行 (`review_rejudge_previews`, 保留 24 小时), 执行按行核对, 变动的行只跳过 (`reviews/rejudge/frozen.py`) |
 | `scraping.costar_gap_narrow` | 开 | 共演缺口只问完整名单站, 两站一致即停 |
 | `scraping.rescue_auto_retry` | 开 | 站点恢复后自动补抓兜底失败行 |
+| `scraping.avwiki_alt_slug` | 开 | AV-wiki (av-wiki.net) 兜底来源网址第一种写法 `/ipx-193/` 打不开 / 页面不存在时再试 FANZA 品番写法 `/ipx00193/` (多一次请求, 页面品番核对不变; 不用站内搜索) |
 | `scraping.rescue_resolve_filled` | 开 | 兜底失败行想补的字段都已有值时自动结案 (`resolved_by=filled_elsewhere`, 不含 `costar_only` 行); 启动与每次刮削写库后跑; 撤销 `POST /api/maintenance/rescue-filled/revert` |
 | `scraping.rescue_fault_threshold` | 3 | 连续失败几次判站点故障 |
 | `scraping.rescue_retry_max` | 2 | 每行自动补抓上限 |

@@ -949,8 +949,24 @@ class TasksRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(Task, task_id)
 
-    async def claim_next_task(self, exclude_types: Collection[TaskType] = ()) -> Task | None:
+    async def queued_types(self, exclude_types: Collection[TaskType] = ()) -> set[TaskType]:
+        """(fork) 有排队任务的类型 (``exclude_types`` 不算); 供 worker 公平分配工作位."""
+        query = select(col(Task.type)).where(col(Task.status) == TaskStatus.QUEUED).distinct()
+        if exclude_types:
+            query = query.where(col(Task.type).not_in(list(exclude_types)))
+        async with self._session() as session:
+            return set((await session.exec(query)).all())
+
+    async def claim_next_task(
+        self,
+        exclude_types: Collection[TaskType] = (),
+        *,
+        only_types: Collection[TaskType] | None = None,
+        min_priority: int | None = None,
+    ) -> Task | None:
         """认领优先级最高的 QUEUED 行, 标为 RUNNING; ``exclude_types`` 里的类型不参与认领 (留在队列里).
+
+        (fork) ``only_types`` 给出时只从这些类型里取; ``min_priority`` 给出时只取优先级不低于它的行 (公平分配工作位用, 见 ``scheduler/worker.py``).
 
         ``_SERIAL_FIELDS`` 里的类型: 同类型同键的任务在跑时跳过 (留在队列里, 不挡别的任务).
 
@@ -961,6 +977,10 @@ class TasksRepoMixin(RepositoryMixinBase):
             query = select(col(Task.id)).where(col(Task.status) == TaskStatus.QUEUED)
             if exclude_types:
                 query = query.where(col(Task.type).not_in(list(exclude_types)))
+            if only_types is not None:
+                query = query.where(col(Task.type).in_(list(only_types)))
+            if min_priority is not None:
+                query = query.where(col(Task.priority) >= min_priority)
             for serial_type, field in _SERIAL_FIELDS.items():
                 if serial_type not in exclude_types:
                     query = query.where(~_serial_conflict(serial_type, field))

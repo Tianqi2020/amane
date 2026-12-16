@@ -906,6 +906,10 @@
         "label": "Retry fallback sites after recovery",
         "description": "When a fallback source failed for a title (challenge, 403, timeout, 429, network error; not-found does not count) and the site later answers again (judged recovered), queue a scrape that re-queries only that site (no organizing) for titles whose wanted fields are still empty. When off, retry manually from the site gaps in source lineage"
       },
+      "avwiki_alt_slug": {
+        "label": "AV-wiki alternate URL spelling",
+        "description": "When the first AV-wiki page address built from the number (/ipx-193/) is not found, also try the FANZA content-id spelling (/ipx00193/); one extra request, the page number is still checked. Off = first spelling only"
+      },
       "rescue_resolve_filled": {
         "label": "Auto-resolve filled rescue failures",
         "description": "A rescue failure row whose wanted fields all have values now (another site filled them) is marked resolved at startup and after each scrape; rows caused only by a co-star gap are left alone. Off stops auto-resolving; resolved rows can be reopened with POST /api/maintenance/rescue-filled/revert"
@@ -1753,6 +1757,14 @@
         "label": "Shutdown Timeout",
         "description": "Maximum time to wait for active tasks on shutdown (seconds)"
       },
+      "fair_share": {
+        "label": "Fair worker-slot sharing",
+        "description": "Guarantee every task type with queued work a few worker slots, so a big scrape batch cannot keep actor scrapes and other types waiting forever; manual and management tasks still go first and order inside a type is still by priority. Off = strict priority (old behaviour)"
+      },
+      "fair_share_slots": {
+        "label": "Guaranteed slots per type",
+        "description": "How many worker slots each type with queued tasks is guaranteed while fair sharing is on (still bounded by concurrency and the per-type limits)"
+      },
       "interactive_priority": {
         "label": "Priority of hand-started tasks",
         "description": "Tasks you start by hand in the UI (re-judge, dedup, actor scrape, ... up to 3 at a time) queue ahead of bulk scrapes; pause, held types, exclusion groups and the start interval still apply. 0 = off (old behaviour)"
@@ -2216,7 +2228,7 @@
       },
       "fill_only_mode": {
         "label": "How avwiki_perfect is used",
-        "description": "On demand = ask only when the other sites and the library still leave a profile field (birthday / height / measurements / cup) empty, the other sites contradict each other, or you rescrape by hand (it shares seesaawiki.jp with sougouwiki, whose requests are serialised, so this saves one request per actor); Always = every actor scrape (old behaviour)",
+        "description": "On demand = ask only when the other sites and the library still leave a profile field (birthday / height / measurements / cup) empty, the other sites contradict each other, a field has only one independent source (cross-check), or you rescrape by hand (it shares seesaawiki.jp with sougouwiki, whose requests are serialised, so this saves one request per actor); Always = every actor scrape (old behaviour)",
         "options": {
           "on_demand": "On demand",
           "always": "Always"
