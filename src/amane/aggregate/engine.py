@@ -509,6 +509,7 @@ async def aggregate(
             else None
         ),
         field_disagreements=state.disagreements,
+        evidence_fill_sites=_evidence_fill_sites(graph, state),
         rule_reviews=_rule_reviews(state),
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
         demoted_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.demoted)],
@@ -532,6 +533,32 @@ async def aggregate(
         rescue_fields={k: list(v) for k, v in state.rescue_field_sources.items()},
         costars=list(state.costars),
     )
+
+
+_EVIDENCE_FILL_FIELDS = (MetadataField.STUDIO, MetadataField.PUBLISHER, MetadataField.SERIES)
+
+
+def _evidence_fill_sites(graph: FetchGraph, state: ExecutionState) -> dict[str, list[str]]:
+    """(fork) 旧 NFO 比对里「聚合结果为空、取证据里某站的值」只能取这里列的站: 字段链上 (已受字段黑名单与来源顺序约束)、没被排除 / held /
+    降级 / 身份存疑, 值不是重制版系列名."""
+    blocked = set(state.excluded) | set(state.held) | state.demoted_keys
+    disputed_sites = {exclusion.site for exclusion in state.disputed.values()}
+    out: dict[str, list[str]] = {}
+    for name in _EVIDENCE_FILL_FIELDS:
+        keys: list[str] = []
+        for node in graph.field_chains.get(name, []):
+            key = node.cache_key
+            data = state.fetched.get(key)
+            if data is None or key in blocked or node.site in disputed_sites:
+                continue
+            value = getattr(data, str(name), None)
+            if not value:
+                continue
+            if name is MetadataField.SERIES and (is_remaster_series(value) or is_edition_label_series(value)):
+                continue
+            keys.append(key)
+        out[str(name)] = keys
+    return out
 
 
 def _mark_details(exclusion: SiteExclusion) -> dict[str, Any]:

@@ -2027,6 +2027,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 written=written_raw(result.raw),
                 adopted=await self._repo.approved_costar_names(prior.id),
                 other_film=self._other_film(result),
+                fill_sites=result.evidence_fill_sites,
             )
         except Exception:
             current().warning("legacy nfo snapshot judging failed, plain scrape", number=number, exc_info=True)
@@ -2054,7 +2055,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """比对出错时的退路: 不问大模型、不定冲突, 只把网上没有值、只有旧 NFO 有值的字段补上 (用户锁着的字段不碰)."""
         site_raw = self._evidence(result)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
-        for c in reconcile(nfo, result.metadata if site_raw else None, site_results, None, self._other_film(result)):
+        for c in reconcile(
+            nfo,
+            result.metadata if site_raw else None,
+            site_results,
+            None,
+            self._other_film(result),
+            result.evidence_fill_sites,
+        ):
             if c.verdict is Verdict.NFO_ONLY and c.field not in skip:
                 fill_from_nfo(result.metadata, c)
         result.field_sources.update(result.metadata.field_sources)
@@ -2077,6 +2085,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         written: Mapping[str, Mapping[str, Any]] | None = None,
         adopted: Collection[str] = (),
         other_film: Mapping[str, MediaMetadata] | None = None,
+        fill_sites: Mapping[str, Sequence[str]] | None = None,
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
         """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
 
@@ -2139,7 +2148,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 screen = dataclasses.replace(screen, original=full_nfo_names)
             if screen.dropped:
                 nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
-        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order, other_film)
+        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order, other_film, fill_sites)
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
         # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
         rulings, asked = await apply_conflict_rules(conflicts, ctx)
@@ -2548,6 +2557,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             written=written_raw(result.raw),
             adopted=result.adopted_costars,
             other_film=self._other_film(result),
+            fill_sites=result.evidence_fill_sites,
         )
         self._add_duplicate_costars(result, outcome)
         if memo is not None:
@@ -2632,6 +2642,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     result.field_disagreements = narrowed.field_disagreements
                     # 窄化重聚合不跑第三段: 原先靠兜底来源补上的字段随之消失, 任务结果不能再显示它们被采用.
                     result.actor_sources = dict(narrowed.actor_sources)
+                    result.evidence_fill_sites = dict(narrowed.evidence_fill_sites)
                     result.rescue_fields, result.rescue_notes, result.rescue_accepted = {}, [], []
                     result.costars = []
                     for entry in result.rescue_report:
@@ -2652,6 +2663,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         written=written_raw(result.raw),
                         adopted=result.adopted_costars,
                         other_film=self._other_film(result),
+                        fill_sites=narrowed.evidence_fill_sites,
                     )
                     self._add_duplicate_costars(result, outcome)
                     note = narrowed_note(consistent, others)
