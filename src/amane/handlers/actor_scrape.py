@@ -71,6 +71,7 @@ from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
 from ..parsing.alias_clean import clean_actor_alias
+from ..parsing.placeholder import is_placeholder
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
@@ -216,6 +217,20 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     failed_sites=[],
                     image_count=0,
                     skipped=f"演员 {payload.actor_id} 已不存在 (排队期间被合并或删除)",
+                ),
+            )
+
+        if is_placeholder(actor.name):
+            # (Q236) 占位名 (``-`` / ``---`` / ``[[]]`` ...) 不是人, 没有页面可刮: 不发请求 (入队处已不排, 这里兜住手动 / 旧任务 / 别的入口)
+            rec.info("actor name is a placeholder, skipped", actor_id=payload.actor_id, name=actor.name)
+            return TaskResult(
+                True,
+                result=ActorScrapeResult(
+                    actor_id=payload.actor_id,
+                    field_sources={},
+                    failed_sites=[],
+                    image_count=0,
+                    skipped=f"演员名「{actor.name}」是来源的占位符, 不是人, 不刮削",
                 ),
             )
 

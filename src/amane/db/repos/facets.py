@@ -23,6 +23,7 @@ from ...aggregate.actor_merge import (
 from ...aggregate.actor_second_evidence import PairCast
 from ...aggregate.stale import current_sources
 from ...enums import ActorField, ActorGender
+from ...parsing.placeholder import is_placeholder
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
 from ...utils.text import normalize_long_text
@@ -362,11 +363,14 @@ class FacetsRepoMixin(RepositoryMixinBase):
             for failed_id, at in last_failure.items():
                 if now.replace(tzinfo=None) - at.replace(tzinfo=None) <= failed_retry_after:
                     blocked.add(failed_id)
-            rows = (await session.exec(select(Actor.id, Actor.raw).order_by(col(Actor.id)))).all()
+            rows = (await session.exec(select(Actor.id, Actor.raw, Actor.name).order_by(col(Actor.id)))).all()
         return [
             int(i)
-            for i, raw in rows
-            if i is not None and i not in blocked and all(site == "sougouwiki" for site in raw or {})
+            for i, raw, name in rows
+            if i is not None
+            and i not in blocked
+            and all(site == "sougouwiki" for site in raw or {})
+            and not is_placeholder(name)  # (Q236) 占位名 (``-`` 等) 不是人, 不排
         ]
 
     async def get_actors(self, actor_ids: Sequence[int]) -> list[Actor]:

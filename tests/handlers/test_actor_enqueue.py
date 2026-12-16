@@ -323,3 +323,58 @@ async def test_cancel_during_precommit_flush_still_commits(repo: Repository) -> 
         with pytest.raises(asyncio.CancelledError):
             await task
     assert await _queued_actor_ids(repo) == {await _actor_id(repo, "取消中")}
+
+
+@pytest.mark.asyncio
+async def test_placeholder_named_actors_are_never_enqueued(repo: Repository) -> None:
+    """Q236: 名字是占位符 (``-`` / ``---`` / ``[[]]``) 的演员, 新建入口 / 启动兜底 / 影片后继都不排演员刮削."""
+    from amane.handlers.actor_enqueue import actors_needing_scrape
+
+    hot = _gate(repo)
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="-"), Actor(name="---"), Actor(name="[[]]"), Actor(name="真人")])
+        await session.commit()
+    real = await _actor_id(repo, "真人")
+    assert await _queued_actor_ids(repo) == {real}  # 新建入口 (提交前钩子) 只给真人排, 占位名的没排
+    assert await sweep_unscraped_actors(repo, hot) == 0  # 兜底扫描也不排占位名的 (真人已排过)
+    actors = await repo.get_actors_by_names(["-", "---", "[[]]", "真人"])
+    assert actors_needing_scrape(hot, actors) == [real]
+    # 新建入口 (提交前钩子)
+    await repo.upsert_metadata("PH-001", actors=["-"])
+    await repo.add_actor_alias(real, "别号")  # 任一写事务照常提交
+    assert await _queued_actor_ids(repo) == {real}
+
+
+@pytest.mark.asyncio
+async def test_recently_scraped_empty_actor_is_not_requeued_by_film_followups(repo: Repository) -> None:
+    """Q234: 所有站都没资料的演员刮完仍没有快照, 7 天内不再被影片后继排一次 (每部带他的影片刮完都排会重复刮几百次); 超过 7 天才可再排."""
+    from datetime import UTC, datetime, timedelta
+
+    from amane.handlers.actor_enqueue import FAILED_RETRY_AFTER, actors_needing_scrape
+
+    hot = _gate(repo)
+    now = datetime.now(UTC)
+    async with repo._write_session() as session:
+        session.add_all(
+            [
+                Actor(name="刚刮过", last_scraped_at=now - timedelta(hours=3)),
+                Actor(name="很久前", last_scraped_at=now - FAILED_RETRY_AFTER - timedelta(days=1)),
+                Actor(name="没刮过"),
+            ]
+        )
+        await session.commit()
+    actors = await repo.get_actors_by_names(["刚刮过", "很久前", "没刮过"])
+    ids = {a.name: a.id for a in actors}
+    assert sorted(actors_needing_scrape(hot, actors, now=now)) == sorted([ids["很久前"], ids["没刮过"]])  # type: ignore[type-var]
+
+
+@pytest.mark.asyncio
+async def test_startup_sweep_skips_placeholder_named_actors(repo: Repository) -> None:
+    """Q236: 开关关着时建出来的占位名演员, 之后开了开关的启动兜底扫描也不给它们排."""
+    hot = HotSettings()
+    hot.actor_scraping.auto_scrape = True
+    async with repo._write_session() as session:  # 没挂开关: 提交前钩子不排
+        session.add_all([Actor(name="-"), Actor(name="＊＊＊"), Actor(name="另一个真人")])
+        await session.commit()
+    assert await sweep_unscraped_actors(repo, hot) == 1
+    assert await _queued_actor_ids(repo) == {await _actor_id(repo, "另一个真人")}

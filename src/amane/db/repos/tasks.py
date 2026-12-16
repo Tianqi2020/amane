@@ -16,6 +16,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
+from ...parsing.placeholder import is_placeholder
 from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
 from ..models import (
     RESULT_RETRIED_BY_KEY,
@@ -665,6 +666,16 @@ async def _queue_performer_flag_recompute(session: AsyncSession) -> tuple[bool, 
     return True, group
 
 
+async def _without_placeholder_actors(session: AsyncSession, actor_ids: Collection[int]) -> list[int]:
+    """去掉名字是占位符的演员 id (按批读名字)."""
+    ids = sorted({int(i) for i in actor_ids})
+    names: dict[int, str] = {}
+    for chunk in chunks(ids):
+        rows = await session.exec(select(col(Actor.id), col(Actor.name)).where(col(Actor.id).in_(chunk)))
+        names.update({int(i): n for i, n in rows.all() if i is not None})
+    return [i for i in ids if i not in names or not is_placeholder(names[i])]
+
+
 class TasksRepoMixin(RepositoryMixinBase):
     async def _relink_after_commit(self, names: Iterable[str]) -> None:
         """(B11) 提交后补挂: 名字刚能解析到演员实体, 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字).
@@ -714,6 +725,10 @@ class TasksRepoMixin(RepositoryMixinBase):
         if recheck and gate is not None and gate():
             await self._enqueue_identity_rechecks(session, {int(i) for i in recheck} - {int(i) for i in created or ()})
         if not created or gate is None or not gate():
+            return
+        # (Q236) 名字是来源占位符的 (``-`` / ``---`` ...) 不排演员刮削
+        created = await _without_placeholder_actors(session, created)
+        if not created:
             return
         group = await _resolve_group_id(session, None)
         await _insert_tasks(
