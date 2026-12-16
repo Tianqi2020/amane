@@ -651,7 +651,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             "actor scrape completed",
             field_sources=merged.field_sources,
             failed_sites=failed_sites,
-            skipped_sites_by_gender=[s for s in configured if s not in queried and s not in not_configured],
+            not_queried_sites=[s for s in configured if s not in queried and s not in not_configured],
             not_configured_sites=sorted(not_configured),
             image_count=len(merged.image_urls),
         )
