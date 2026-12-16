@@ -757,3 +757,89 @@ def test_swap_cleans_candidate_title_before_comparing() -> None:
     meta.field_sources["title"] = "dmm"
     _, _, swaps = _swap(meta, raw, {_TITLE: ["dmm", "javbus"]})
     assert swaps == []
+
+
+# --- 紧挨字检查放宽 (第六批 B 路) ---
+
+
+@pytest.mark.parametrize(
+    ("value", "restored"),
+    [
+        # 填的是片假名: 与相邻汉字是文字种类的边界, 不算「紧挨的汉字不在词里」.
+        ("ロ●娘", "ロリ娘"),
+        ("ロ●専科", "ロリ専科"),
+        ("ロ●名器娘", "ロリ名器娘"),
+        # 々 (叠字符号) 不算紧挨的汉字.
+        ("次々●す", "次々犯す"),
+    ],
+)
+def test_orphan_check_relaxed_for_script_boundary_and_iteration_mark(value: str, restored: str) -> None:
+    out, [span] = unmask_text(value, {}, DEFAULT)
+    assert out == restored
+    assert span.status is S.APPLIED and span.method is M.LEXICON
+
+
+def test_orphan_check_still_holds_for_kanji_fill_next_to_unrelated_kanji() -> None:
+    """填的是汉字、紧挨的汉字又不在词里 (「妖●な」不是幼な): 仍进审核."""
+    out, [span] = unmask_text("妖●な人妻", {}, DEFAULT)
+    assert out == "妖●な人妻" and span.status is S.REVIEW
+
+
+# --- 同片证据 ---
+
+
+def test_evidence_from_other_field_resolves_ambiguous() -> None:
+    pool = {"dmm.plot": "彼女の幼さの残る笑顔が素敵"}
+    out, [span] = unmask_text("●さの残る笑顔", {}, DEFAULT, pool=pool)
+    assert out == "幼さの残る笑顔"
+    assert span.status is S.APPLIED and span.method is M.EVIDENCE
+    assert span.sources == {"dmm.plot": "幼"} and span.options == ["幼", "犯"]
+    # 没有证据时照旧进审核.
+    out, [span] = unmask_text("●さの残る笑顔", {}, DEFAULT)
+    assert out == "●さの残る笑顔" and span.status is S.REVIEW
+
+
+def test_evidence_from_tag_with_shorter_context() -> None:
+    """标签只有「女子校生」几个字: 上下文逐步缩短到两侧各一两个字也认, 最长的有结果就不让短的推翻."""
+    out, [span] = unmask_text("拷問 お嬢様女子○生 ドM覚醒", {}, DEFAULT, pool={"dmm.tags[1]": "女子校生"})
+    assert "女子校生" in out and span.method is M.EVIDENCE and span.fill == "校"
+
+
+@pytest.mark.parametrize(
+    "pool",
+    [
+        {"dmm.plot": "彼女の幼さの残る笑顔", "official.title": "彼女の犯さの残る笑顔"},  # 证据互相矛盾
+        {"dmm.plot": "彼女の妖さの残る笑顔"},  # 填的字不在候选里
+        {"dmm.plot": "幼さ"},  # 上下文对不上 (两侧都没有足够的字)
+        {"dmm.plot": "別の文の●さの残る笑顔"},  # 对方也打码
+    ],
+)
+def test_evidence_must_be_unique_and_in_candidates(pool: dict[str, str]) -> None:
+    out, [span] = unmask_text("●さの残る笑顔", {}, DEFAULT, pool=pool)
+    assert out == "●さの残る笑顔" and span.status is S.REVIEW and span.method is None
+
+
+def test_evidence_skips_separator_masks_and_respects_minor_setting() -> None:
+    # × 多半是分隔符: 不用证据去填.
+    out, _ = unmask_text("人妻×ギャル", {}, DEFAULT, pool={"dmm.plot": "人妻xギャル"})
+    assert out == "人妻×ギャル"
+    # 关了「涉及未成年的词也还原」: 证据拼出这类词 (女子校生 不在 minor 里时才照填) 时按设置留给人定.
+    lex = load_lexicon()
+    minor = next(iter(lex.minor), None)
+    if minor is not None and len(minor) >= 3:
+        masked = minor[0] + "●" + minor[2:]
+        out, [span] = unmask_text(masked, {}, MINOR_OFF, pool={"a.b": "前" + minor + "後"})
+        assert span.status is not S.APPLIED or span.method is not M.EVIDENCE
+
+
+def test_evidence_pool_excludes_nfo_rescue_and_own_value() -> None:
+    from amane.aggregate.unmask import field_pool
+
+    raw = {
+        "dmm": {"title": "A", "tags": ["女子校生", 3], "plot": "P"},
+        "local_nfo": {"title": "旧NFO", "plot": "旧"},
+    }
+    pool = field_pool(raw, MetadataField.TITLE, "dmm")
+    assert "dmm.title" not in pool  # 本值自己那一份不算
+    assert pool["dmm.tags[0]"] == "女子校生" and pool["dmm.plot"] == "P"
+    assert not any(label.startswith("local_nfo") for label in pool)  # 旧 NFO 不当证据
