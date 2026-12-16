@@ -388,9 +388,10 @@ def test_large_files_use_size_and_mtime_with_tolerance(
     for path in (near, far):
         fsops.create(path, lambda p=path: p.write_bytes(b"0123456789"))
         assert fingerprint_of(path).sha256 is None  # type: ignore[union-attr]
-    stat = near.stat()
-    os.utime(near, ns=(stat.st_atime_ns, stat.st_mtime_ns + 4_000_000_000))  # 容差内
-    os.utime(far, ns=(stat.st_atime_ns, stat.st_mtime_ns + 6_000_000_000))  # 容差外
+    # 各按自己记下的 mtime 偏移: 两个文件创建时刻可能差 1 秒以上 (CI 慢机), 共用 near 的 mtime 会让 far 落回容差内
+    for path, offset in ((near, 4_000_000_000), (far, 6_000_000_000)):  # 容差内 / 容差外
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + offset))
 
     assert _undo_all(test_mode_journal) == [UndoStatus.SKIPPED, UndoStatus.UNDONE]
     assert far.exists() and not near.exists()
