@@ -12,6 +12,7 @@ from sqlalchemy.sql.functions import count
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ...aggregate.maker_composite import MakerLexicon
 from ...aggregate.rating import compute_rating, score_counts_from_raw
 from ...aggregate.stale import (
     IDENTITY_MARK,
@@ -84,6 +85,7 @@ from .facet_helpers import (
     cascade_delete_metadata,
     clean_actor_names,
     load_all_rules,
+    load_maker_lexicon,
     load_rules_for_names,
     resolve_scalar_facet_names,
     select_facet_link_ids,
@@ -702,6 +704,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
             stmt = select(col(Metadata.id), metadata_vr_predicate()).where(col(Metadata.id).in_(unique))
             rows = (await session.exec(stmt)).all()
             return {row_id: bool(vr) for row_id, vr in rows if row_id is not None}
+
+    async def maker_lexicon(self) -> MakerLexicon:
+        """库里已有的片商 / 发行商写法, 判定复合写法「品牌/上级」能不能拆用 (``aggregate/maker_composite``); 只读, 短时间内共用缓存."""
+        async with self._session() as session:
+            return await load_maker_lexicon(session)
 
     async def load_rules_for_names(self, names: Mapping[FacetKind, Sequence[str]]) -> RulesByKind:
         """按候选名定向读取治理规则; 刮削在取值前用它折叠分类字段.
