@@ -811,7 +811,14 @@ def test_requeue_whitelist_has_a_reason_per_type_and_excludes_file_mutating_type
     reasons = worker_module.REQUEUE_REASONS
     assert tuple(reasons) == worker_module.REQUEUE_ON_SHUTDOWN
     assert all(reason.strip() for reason in reasons.values())
-    assert {TaskType.SERIES_REFRESH, TaskType.REFRESH, TaskType.PERFORMER_FLAG_RECOMPUTE} <= set(reasons)
+    assert {
+        TaskType.SERIES_REFRESH,
+        TaskType.REFRESH,
+        TaskType.PERFORMER_FLAG_RECOMPUTE,
+        TaskType.SEMANTIC_BENCHMARK,
+    } <= set(reasons)
+    # 逐片刮削不计被中断次数 (重启脚本本身就是强杀), 其余白名单类型计
+    assert set(worker_module.RESTART_COUNTED) == set(reasons) - {TaskType.SCRAPE, TaskType.ACTOR_SCRAPE}
     for mutating in (
         TaskType.POSTER_UPSCALE,
         TaskType.UPSCALE,

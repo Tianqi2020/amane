@@ -2634,6 +2634,41 @@ class TestRecoverInterruptedTasks:
         assert (await repo.get_task(queued.id)).status == TaskStatus.QUEUED  # type: ignore[arg-type, union-attr]
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_counted_types_fail_after_repeated_interruptions(self, repo: Repository):
+        """Q229 复审 7: 计数类型每次被启动清扫放回 retries 加 1, 加到上限改标失败; 不计数的类型 (逐片刮削) 与不传 count_types (优雅关停) 不累加."""
+        refresh = await repo.create_task(task_type=TaskType.REFRESH, payload={})
+        scrape = await repo.create_task(task_type=TaskType.SCRAPE, payload={})
+        assert refresh.id is not None and scrape.id is not None
+        requeue = (TaskType.REFRESH, TaskType.SCRAPE)
+        for round_ in (1, 2):
+            await repo.claim_next_task()
+            await repo.claim_next_task()
+            assert await repo.recover_interrupted_tasks(requeue, count_types=(TaskType.REFRESH,), max_interrupts=3) == (
+                2,
+                0,
+            )
+            row = await repo.get_task(refresh.id)
+            assert row is not None and row.status == TaskStatus.QUEUED and row.retries == round_
+            assert (await repo.get_task(scrape.id)).retries == 0  # type: ignore[union-attr]
+        await repo.claim_next_task()
+        await repo.claim_next_task()
+        assert await repo.recover_interrupted_tasks(requeue, count_types=(TaskType.REFRESH,), max_interrupts=3) == (
+            1,
+            1,
+        )
+        row = await repo.get_task(refresh.id)
+        assert row is not None and row.status == TaskStatus.FAILED and row.retries == 3
+        assert row.error is not None and "3" in row.error
+        assert (await repo.get_task(scrape.id)).status == TaskStatus.QUEUED  # type: ignore[union-attr]
+        # 优雅关停 (不传 count_types) 不计数
+        graceful = await repo.create_task(task_type=TaskType.REFRESH, payload={})
+        assert graceful.id is not None
+        await repo.claim_next_task()
+        await repo.claim_next_task()
+        await repo.recover_interrupted_tasks(requeue)
+        assert (await repo.get_task(graceful.id)).retries == 0  # type: ignore[union-attr]
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_custom_error_text(self, repo: Repository):
         organize = await repo.create_task(task_type=TaskType.ORGANIZE, payload={})
         assert organize.id is not None
