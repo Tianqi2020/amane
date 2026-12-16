@@ -169,7 +169,7 @@ async def rejudge_reviews(kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep,
                 ReviewRejudgePayload(
                     kind=kind, ids=req.ids, metadata_ids=req.metadata_ids, dry_run=True, all_samples=req.all_samples
                 ),
-                MANAGEMENT_TASK_PRIORITY,  # (fork) 用户手动发起的管理类任务比刮削高一级 (Q216)
+                MANAGEMENT_TASK_PRIORITY,  # (fork) 用户手动发起的管理类任务比刮削高一级 (Q224)
             )
             return RejudgeResponse(preview_task_id=task.id)
         return RejudgeResponse(
@@ -189,5 +189,5 @@ async def rejudge_reviews(kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep,
         rescrape_needed=req.rescrape_needed,
         sync_nfo=req.sync_nfo,
     )
-    task = await repo.create_task(TaskType.REVIEW_REJUDGE, payload, MANAGEMENT_TASK_PRIORITY)  # (fork) Q216
+    task = await repo.create_task(TaskType.REVIEW_REJUDGE, payload, MANAGEMENT_TASK_PRIORITY)  # (fork) Q224
     return RejudgeResponse(task_id=task.id)
