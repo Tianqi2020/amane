@@ -5470,6 +5470,11 @@ export const FacetDedupResultSchema = {
             type: 'boolean',
             title: 'Name Check Unavailable',
             default: false
+        },
+        near_oversized: {
+            type: 'integer',
+            title: 'Near Oversized',
+            default: 0
         }
     },
     type: 'object',

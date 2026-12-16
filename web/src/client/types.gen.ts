@@ -3244,6 +3244,10 @@ export type FacetDedupResult = {
      * Name Check Unavailable
      */
     name_check_unavailable?: boolean;
+    /**
+     * Near Oversized
+     */
+    near_oversized?: number;
 };
 
 /**
