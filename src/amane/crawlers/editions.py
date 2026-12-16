@@ -520,3 +520,11 @@ def cid_edition_kind(content_id: str) -> EditionKind | None:
     if parts.suffix in SPECIAL_SUFFIXES:
         return EditionKind.SPECIAL
     return None
+
+
+_REMASTER_SERIES = re.compile(r"リマスター|ﾘﾏｽﾀｰ|re-?master", re.IGNORECASE)
+
+
+def is_remaster_series(name: str | None) -> bool:
+    """系列名是重制版商品自带的 (「AIリマスター（片商）」一类): 重制版归入原版的系列, 这样的系列名不当系列用."""
+    return bool(name) and _REMASTER_SERIES.search(name or "") is not None

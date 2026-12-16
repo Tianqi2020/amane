@@ -433,4 +433,4 @@ Agent 工具的改名与合并 (`facet_identity.py`) 不触发 NFO 同步.
 
 `PostBatchDedup` 推迟触发时在分组参数写 `post_dedup_pending` (库里持久); 启动时 `bootstrap` 在 `worker.start()` 后调用 `resume()` 补触发 (`pending_post_dedup_groups()`), 重启不丢.
 
-(fork) **翻译失败自动重译** (`scheduler/auto_retranslate.py`): 每 10 分钟查一次, 队列里没有排队 / 进行中的任务、大模型翻译已开且简介在翻译字段里时, 把简介仍含假名的影片 (同 `POST /tasks/retranslate` 的候选口径) 排成 `parts=[translation]` + `no_organize` 的刮削 (分组种类 `RETRANSLATE`, 参数 `auto: true`). 每部片退避 `1800 * 2^(n-1)` 秒、最多 3 次 (次数记在进程内, 重启重新计); 补译成功的忘掉计数. 手动入口与界面「翻译失败 N」不变.
+(fork) **翻译失败自动重译** (`scheduler/auto_retranslate.py`): 每 10 分钟查一次, 队列里没有排队 / 进行中的任务、大模型翻译已开且简介在翻译字段里时, 把简介仍含假名的影片 (同 `POST /tasks/retranslate` 的候选口径) 排成 `parts=[translation]` + `no_organize` 的刮削 (分组种类 `RETRANSLATE`, 参数 `auto: true`). 每部片退避 `1800 * 2^(n-1)` 秒、最多 3 次; **次数与上次时间存在库里** (`Repository.auto_retranslate_history`: 自动重译组 `RETRANSLATE` + `params.auto` 下的刮削任务), 开发版每次合入重启都不清零; 任务被清空 (任务页清理) 后对应片的计数随之清掉. 手动入口与界面「翻译失败 N」不变.

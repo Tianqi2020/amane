@@ -1241,6 +1241,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep=locked_here & mine,
                 preserve=unchanged | (locked_here - mine) | out_of_scope_reviews,
             )
+        await self._sync_rule_reviews(meta, result, held_by_lock, preserved_by_scope, scope)
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``): 不带旧 NFO, 只更新站级部分, 旧 NFO 的结论原样保留.
@@ -2268,6 +2269,42 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and listed(entry["name"])
             ):
                 entry["status"] = str(CostarStatus.ADOPTED)
+
+    async def _sync_rule_reviews(
+        self,
+        meta: Metadata,
+        result: AggregateResult,
+        held_by_lock: Collection[Any],
+        preserved_by_scope: Collection[Any],
+        scope: Any,
+    ) -> None:
+        """(fork) 聚合规则转人工审的字段 (发售日单一来源、版次待定) 落成待审行; 没有旧 NFO 也建, 这次不再成立的旧规则行撤掉."""
+        if meta.id is None:
+            return
+        locked = {str(name) for name in meta.locked_fields}
+        skip = {
+            MetadataField(str(name))
+            for name in (*held_by_lock, *preserved_by_scope, *(scope.keep_fields if scope.active else ()))
+            if str(name) in {str(MetadataField.RELEASE), str(MetadataField.TITLE)}
+        }
+        skip |= {f for f in (MetadataField.RELEASE, MetadataField.TITLE) if str(f) in locked}
+        reviews = [
+            NfoFieldReview(
+                metadata_id=0,
+                field=MetadataField(item["field"]),
+                status=NfoReviewStatus.PENDING,
+                choice=None,
+                nfo_value=item["alternative"],
+                online_value=item["value"],
+                evidence=dict(item["evidence"]),
+                confidence=None,
+                reason=item["reason"],
+            )
+            for item in result.rule_reviews
+        ]
+        await self._repo.sync_rule_reviews(
+            meta.id, reviews, managed=(MetadataField.RELEASE, MetadataField.TITLE), skip=skip
+        )
 
     @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:

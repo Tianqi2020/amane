@@ -26,7 +26,7 @@ from structlog.contextvars import bind_contextvars
 
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
-from ..crawlers.editions import EditionBasis, EditionKind, EditionRef, strip_edition_markers
+from ..crawlers.editions import EditionBasis, EditionKind, EditionRef, is_remaster_series, strip_edition_markers
 from ..crawlers.hint import hint_conflict
 from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
@@ -44,7 +44,7 @@ from ..db.facet_rules import (
     r18_ids_from_snapshots,
     resolve_field_value,
 )
-from ..db.models import FacetKind
+from ..db.models import RULE_REASON_PREFIX, RULE_REVIEW_EDITION, RULE_REVIEW_RELEASE, FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.errors import FailureReason, SourceError
 from ..net.site_session import SKIP_DETAILS
@@ -107,6 +107,7 @@ from .identity import (
     exclusions_by_key,
     judge_new_sites,
     judge_sites,
+    parse_date,
     protected_first_site,
     released_status,
     witness_excludes_new_sites,
@@ -439,7 +440,12 @@ async def aggregate(
         if key in raw:
             raw[key][RESCUE_MARK] = True
 
-    apply_special_edition_tag(state.result, state.usable, allowed_sites=field_priority.get(MetadataField.TAGS))
+    apply_special_edition_tag(
+        state.result,
+        state.usable,
+        allowed_sites=field_priority.get(MetadataField.TAGS),
+        kinds=state.edition.kinds if state.edition is not None else None,
+    )
     _sanitize_aggregated_lists(state.result, _corroborated_directors(state.usable))
     warnings = actor_completeness_warnings(
         raw, state.result.field_sources.get(MetadataField.ACTORS), len(state.result.actors), state.primary_actors
@@ -471,6 +477,7 @@ async def aggregate(
             else None
         ),
         field_disagreements=state.disagreements,
+        rule_reviews=_rule_reviews(state),
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
         demoted_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.demoted)],
         duration_relations={site: str(rel) for site, rel in state.duration.items()},
@@ -1454,6 +1461,12 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 if fallback is None and acceptable_text(field, value, graph.field_language, strict=False):
                     fallback = (cache_key, data)
                 continue
+            if field == MetadataField.SERIES and is_remaster_series(data.series):
+                # (fork) 重制版归入原版的系列: 「AIリマスター（片商）」这类重制版自带的系列名不当系列, 取链上原版给的系列.
+                notes = state.field_notes.setdefault(str(field), [])
+                if f"remaster_series_skipped:{cache_key}" not in notes:
+                    notes.append(f"remaster_series_skipped:{cache_key}")
+                continue
             # 取值站是 dmm / r18dev 的 (数据冲突交人看) 照常套规则; 别的站的值才按 r18dev 的牌子编号核对.
             applicable = all_rules if cache_key.split(":", 1)[0] in PRIMARY_NAME_SITES else checked_rules
             resolved = resolve_field_value(field, data, applicable)
@@ -1477,7 +1490,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
 def _refresh_editions(state: ExecutionState) -> None:
     """(fork) 按已取到的、身份通过的快照重算版次: 各快照是哪个版次、文件是哪个版次、商品级字段该取哪个版次."""
     snapshots = {key: data for key, data in state.usable.items() if data is not None}
-    if len(snapshots) < 2:
+    if not snapshots:
         state.edition = None
         return
     state.edition = decide_edition(snapshots, state.edition_facts)
@@ -1900,6 +1913,59 @@ def _release_review_disagreements(state: ExecutionState) -> list[dict[str, Any]]
             "review": True,
         }
     ]
+
+
+def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
+    """(fork) 规则转人工审的字段, 供刮削落成待审行 (没有旧 NFO 也建): 发售日单一来源与别处相差一年以上; 版次待定."""
+    out: list[dict[str, Any]] = []
+    review = state.release_review
+    if review is not None:
+        chosen_site = review.chosen_key.split(":", 1)[0]
+        values = {chosen_site: review.chosen} | {k.split(":", 1)[0]: v for k, v in review.others.items()}
+        chosen_day = parse_date(review.chosen)
+        gaps = []
+        for key, value in review.others.items():
+            day = parse_date(value)
+            if chosen_day is not None and day is not None:
+                gaps.append(f"{key.split(':', 1)[0]} {value} (差 {abs((chosen_day - day).days)} 天)")
+        out.append(
+            {
+                "field": str(MetadataField.RELEASE),
+                "tag": RULE_REVIEW_RELEASE,
+                "value": review.chosen,
+                "alternative": next(iter(review.others.values())),
+                "evidence": values,
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_RELEASE}: 取值来自 {chosen_site} 的 {review.chosen}, "
+                    f"只有它一个独立来源, 与别的来源相差一年以上: {'; '.join(gaps)}; 转人工审 (值照取)"
+                ),
+            }
+        )
+    edition = state.edition
+    if edition is not None and edition.undecided:
+        title_by_key = {
+            key: (data.title or "") for key, data in state.usable.items() if data is not None and key in edition.kinds
+        }
+        remaster = next((k for k, kind in edition.kinds.items() if kind is EditionKind.REMASTER), None)
+        evidence = {
+            key.split(":", 1)[0] if ":" in key else key: f"{kind.value}: {title_by_key.get(key, '')}".strip()
+            for key, kind in edition.kinds.items()
+        }
+        out.append(
+            {
+                "field": str(MetadataField.TITLE),
+                "tag": RULE_REVIEW_EDITION,
+                "value": state.result.title,
+                "alternative": title_by_key.get(remaster or "", "") or state.result.title,
+                "evidence": evidence,
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: 文件是普通版还是重制版 (AI リマスター) 判不准 "
+                    f"(依据: 文件名 / 片长 / 分辨率都没有定论), 商品级字段 (标题 / 发售日 / 片长 / 片商 / 封面) 暂按普通版取; "
+                    f"各来源的版次: {', '.join(f'{k}={v.value}' for k, v in edition.kinds.items())}"
+                ),
+            }
+        )
+    return out
 
 
 def _without_demoted(values: dict[str, Any], state: ExecutionState) -> dict[str, Any]:

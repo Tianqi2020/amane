@@ -126,3 +126,49 @@ def test_dmm_selection_prefers_exact_plain_over_category() -> None:
     key = lambda u: DmmCrawler._selection_key(u, exact)  # noqa: E731
     assert key(plain) > key(reissue_mono)
     assert key(mono_plain) > key(reissue_mono)
+
+
+def test_is_remaster_series() -> None:
+    from amane.crawlers.editions import is_remaster_series
+
+    assert is_remaster_series("AIリマスター（エスワン）") and is_remaster_series("Re-Master")
+    assert not is_remaster_series("人妻シリーズ") and not is_remaster_series(None)
+
+
+@pytest.mark.asyncio
+async def test_remaster_series_is_not_used_and_the_original_series_wins() -> None:
+    """(fork) 重制版归入原系列: DMM 的「AIリマスター（片商）」不当系列, 取链上别的来源给的原系列; 只有它时留空."""
+    from tests.aggregate.test_engine import MockCrawler
+    from tests.aggregate.test_rescue import BUS, DB, DMM, _film, _run
+
+    crawlers = {
+        DMM: MockCrawler(_film(series="AIリマスター（エスワン）")),
+        DB: MockCrawler(_film(series="原系列")),
+        BUS: MockCrawler(_film()),
+    }
+    result = await _run(crawlers, route=[DMM, DB, BUS])
+    assert result.metadata.series == "原系列"
+    only = await _run(
+        {
+            DMM: MockCrawler(_film(series="AIリマスター（エスワン）")),
+            DB: MockCrawler(_film()),
+            BUS: MockCrawler(_film()),
+        },
+        route=[DMM, DB, BUS],
+    )
+    assert not only.metadata.series
+
+
+def test_special_edition_tag_follows_the_decided_kind_whatever_the_site() -> None:
+    """(fork) 取值来源的快照被判为特典版 (标题 / 商品编号 / 片长) 就加「特典版」标签, 不论哪个站给出."""
+    from amane.aggregate.models import AggregatedMetadata
+    from amane.aggregate.special_edition import SPECIAL_EDITION_TAG, apply_special_edition_tag
+    from amane.crawlers.editions import EditionKind as K
+    from amane.crawlers.models import MediaMetadata
+
+    result = AggregatedMetadata(number="ABC-123")
+    result.field_sources = {"title": "mgs:ja"}
+    fetched = {"mgs:ja": MediaMetadata(number="ABC-123", title="タイトル【特典映像付き】")}
+    assert not apply_special_edition_tag(result, fetched)
+    assert apply_special_edition_tag(result, fetched, kinds={"mgs:ja": K.SPECIAL})
+    assert result.tags == [SPECIAL_EDITION_TAG]

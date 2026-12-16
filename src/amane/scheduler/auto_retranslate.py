@@ -8,13 +8,12 @@
 - 每部片有退避: 第 n 次失败后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒再试, 最多 ``MAX_ATTEMPTS`` 次, 之后留给人工;
 - 只在没有排队中 / 进行中的任务时排 (不挤占用户的任务); 大模型翻译没开 (或简介不在翻译字段里) 时不排.
 
-次数记在进程内: 重启后重新计数 (每次启动每部片最多再试 ``MAX_ATTEMPTS`` 次, 有退避).
+次数和上次时间存在库里 (``Repository.auto_retranslate_history``: 自动重译组下的任务), 重启 (开发版每次合入都会重启) 不清零.
 """
 
 import asyncio
-import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 import structlog
 
@@ -34,20 +33,20 @@ BACKOFF_BASE_SECONDS = 1800.0
 CHECK_INTERVAL_SECONDS = 600.0
 
 
-@dataclass
-class _Attempt:
-    count: int = 0
-    next_at: float = 0.0
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 class AutoRetranslate:
     def __init__(
-        self, repo: Repository, get_hot: Callable[[], HotSettings], clock: Callable[[], float] = time.monotonic
+        self,
+        repo: Repository,
+        get_hot: Callable[[], HotSettings],
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._repo = repo
         self._get_hot = get_hot
         self._clock = clock
-        self._attempts: dict[int, _Attempt] = {}
 
     def enabled(self) -> bool:
         llm = self._get_hot().llm
@@ -62,16 +61,15 @@ class AutoRetranslate:
             return 0
         now = self._clock()
         files = await self._repo.list_untranslated_plot_files()
-        # 已不在候选里 (补译成功) 的忘掉计数.
-        current = {f.media_id for f in files}
-        for media_id in list(self._attempts):
-            if media_id not in current:
-                del self._attempts[media_id]
-        due = [
-            f
-            for f in files
-            if (state := self._attempts.get(f.media_id, _Attempt())).count < MAX_ATTEMPTS and state.next_at <= now
-        ]
+        history = await self._repo.auto_retranslate_history()
+        due = []
+        for f in files:
+            count, last = history.get(f.media_id, (0, now))
+            if count >= MAX_ATTEMPTS:
+                continue
+            if count and _aware(last) + timedelta(seconds=BACKOFF_BASE_SECONDS * 2 ** (count - 1)) > now:
+                continue
+            due.append(f)
         if not due:
             return 0
         group = await self._repo.create_task_group(
@@ -91,10 +89,6 @@ class AutoRetranslate:
             for f in due
         ]
         created = await self._repo.submit_scrape_tasks(payloads, group_id=group.id)
-        for f in due:
-            state = self._attempts.setdefault(f.media_id, _Attempt())
-            state.count += 1
-            state.next_at = now + BACKOFF_BASE_SECONDS * 2 ** (state.count - 1)
         logger.info("auto retranslate queued", matched=len(due), submitted=len(created))
         return len(created)
 
