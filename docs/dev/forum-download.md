@@ -23,6 +23,7 @@
 - 附件类型: zip (抽 `.txt` 里的链接、百度二维码图片、字幕文件 `.srt .ass .ssa .vtt .sub`)、纯文本、`.torrent` (最小 bencode 解析取 infohash, 生成磁力链接 `ForumSource.MAGNET`; 解析不了记 `torrent_unparsable`)、字幕文件本身.
 - 没有附件区的帖 (如 BT 綜合區, 磁力写在正文): 附件区等待超时或附件区为空时, 只解析第一楼 (`article#first-post .post-text`) 的正文, 抽出链接就入库 (不点任何东西、不扣次数); 回复、导航、签名里的链接不收; 没有链接才是 `no_attachment`.
 - **外挂字幕优先** (用户 12-16): 板块名含「字幕」的候选帖先下载; 字幕文件作为来源 `subtitle` 入库 (值是 `forum-downloads` 下的相对路径), 接口 `GET /forum/links/{id}/file` 下载 (`attachment`, 防穿越, 只放行字幕后缀); 建议文件名: 片库里已有这个番号的影片 (只读 `media_files`) 就用其视频文件名 + 字幕后缀, 否则规范番号 + 后缀 (非 ASCII 字符写 RFC 5987 `filename*`, 磁盘上仍是安全文件名). 链接清单里带字幕文件的帖子的链接 (字幕、同帖的视频地址与磁力) 排在最前, `first_only` 时字幕文件一律保留、其余来源优先从带字幕的帖子里取.
+- **存量补处理** (`backfill.py`, 只读本地文件, 不联网): 每次论坛任务开头 (手动「立即搜索」或定时) 对已下载的 `.torrent` / zip 按现行规则重抽 (补磁力与字幕), 每个资源目录写标记文件 `.reprocessed-v1` 后不再重读, 抽规则再变时改版本号即可重跑. 没有附件区的帖要重新打开页面: 这类资源 (`last_error=no_attachment`, 没记 `downloaded_at`) 下次被搜到时本来就会再处理一次.
 
 ## 排期与配额
 
