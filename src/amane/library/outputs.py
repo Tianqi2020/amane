@@ -51,7 +51,9 @@ from .journal import HASH_LIMIT_BYTES, MTIME_TOLERANCE_NS, get_journal
 from .rules import RESERVED_DIRNAMES
 
 if TYPE_CHECKING:
+    from ..db.models import SortOrder
     from ..db.repository import Repository
+    from ..db.review_sort import OutputSortField
 
 logger = structlog.get_logger()
 
@@ -381,6 +383,13 @@ _ROW_SELECT = (
     "o.sha256, o.link_target, (o.content IS NOT NULL) AS has_content, o.note, o.superseded_by, o.superseded_at, "
     "c.status AS check_status, c.checked_at AS checked_at, c.task_id AS check_task_id, c.detail AS check_detail"
 )
+# (fork) 列表的排序字段 (``OutputSortField`` 的值; 不能在此导入它, db.models 会循环) -> SQL 列 (白名单; 请求值不进 SQL).
+_SORT_COLUMNS = {
+    "path": "o.path",
+    "kind": "o.kind",
+    "check_status": "c.status",
+    "check_detail": "c.detail",
+}
 _ROW_FROM = f"FROM {OUTPUTS} o LEFT JOIN {OUTPUT_CHECKS} c ON c.output_id = o.id"
 
 
@@ -707,16 +716,32 @@ class OutputsStore:
             params.append(query.check_status)
         return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
-    def list_rows(self, query: OutputQuery, *, offset: int = 0, limit: int = 100) -> tuple[list[dict[str, Any]], int]:
-        """(一页行, 符合条件的总数); 清单文件还没建时为空. 行不含原文 (``has_content`` 标明有没有)."""
+    def list_rows(
+        self,
+        query: OutputQuery,
+        *,
+        offset: int = 0,
+        limit: int = 100,
+        sort: OutputSortField | None = None,  # (fork)
+        order: SortOrder | None = None,  # (fork)
+    ) -> tuple[list[dict[str, Any]], int]:
+        """(一页行, 符合条件的总数); 清单文件还没建时为空. 行不含原文 (``has_content`` 标明有没有).
+
+        默认按 id 从新到旧; ``sort`` 给定时按所选字段 (空值最后), 同键仍按 id 从新到旧, 翻页才稳定.
+        """
         where, params = self._where(query)
+        order_by = "o.id DESC"
+        if sort is not None:
+            column = _SORT_COLUMNS[sort]
+            direction = "DESC" if order == "desc" else "ASC"
+            order_by = f"{column} IS NULL, {column} {direction}, o.id DESC"
         with self._lock:
             conn = self._connect(create=False)
             if conn is None:
                 return [], 0
             total = int(conn.execute(f"SELECT COUNT(*) {_ROW_FROM}{where}", params).fetchone()[0])
             rows = conn.execute(
-                f"SELECT {_ROW_SELECT} {_ROW_FROM}{where} ORDER BY o.id DESC LIMIT ? OFFSET ?",
+                f"SELECT {_ROW_SELECT} {_ROW_FROM}{where} ORDER BY {order_by} LIMIT ? OFFSET ?",
                 [*params, max(1, limit), max(0, offset)],
             ).fetchall()
             return [dict(r) for r in rows], total

@@ -13,7 +13,16 @@ from ...enums import Language
 from ...parsing import is_protected_vr_spelling
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import match_key
-from ..models import FacetKind, FacetRule, FacetRuleAction, Metadata, MetadataTag, Tag, TagTranslation
+from ..models import (
+    FacetKind,
+    FacetRule,
+    FacetRuleAction,
+    Metadata,
+    MetadataTag,
+    SortOrder,
+    Tag,
+    TagTranslation,
+)
 from ..raw_archive import get_archive_dir, record_field_changes
 from ..repo_types import (
     FacetChange,
@@ -26,6 +35,7 @@ from ..repo_types import (
     _utcnow,
     parse_genre_codes,
 )
+from ..review_sort import TagTranslationSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import LINK_FACETS, merge_link_facets, rename_link_facet, restore_facet_values, revert_rule_changes
 
@@ -84,9 +94,15 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             return row
 
     async def list_tag_translations(
-        self, *, search: str | None, offset: int, limit: int
+        self,
+        *,
+        search: str | None,
+        offset: int,
+        limit: int,
+        sort: TagTranslationSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[TagTranslation], int]:
-        """按原文或译名搜索 (不分大小写的子串), 按原文排序."""
+        """按原文或译名搜索 (不分大小写的子串), 默认按原文排序; ``sort`` 给定时按所选字段, 同键仍按原文、id 破平."""
         statement = select(TagTranslation)
         count_statement = select(func.count()).select_from(TagTranslation)
         text = (search or "").strip()
@@ -100,9 +116,17 @@ class TagTranslationsRepoMixin(RepositoryMixinBase):
             count_statement = count_statement.where(condition)
         async with self._session() as session:
             total = (await session.exec(count_statement)).one()
-            rows = await session.exec(
-                statement.order_by(col(TagTranslation.source), col(TagTranslation.id)).offset(offset).limit(limit)
+            clauses = order_clauses(
+                {
+                    TagTranslationSortField.SOURCE: [col(TagTranslation.source)],
+                    TagTranslationSortField.TRANSLATED: [col(TagTranslation.translated)],
+                    TagTranslationSortField.MANUAL: [col(TagTranslation.manual)],
+                },
+                sort,
+                order,
+                [col(TagTranslation.source), col(TagTranslation.id)],
             )
+            rows = await session.exec(statement.order_by(*clauses).offset(offset).limit(limit))
             return list(rows), total
 
     async def get_tag_translation(self, translation_id: int) -> TagTranslation | None:
