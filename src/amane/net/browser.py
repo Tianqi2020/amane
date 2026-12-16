@@ -333,6 +333,14 @@ class BrowserClient(Protocol):
     ) -> FormPostResult: ...
 
 
+@dataclass(slots=True)
+class _PauseState:
+    failures: int = 0
+    trips: int = 0
+    until: float = 0.0
+    probing: bool = False
+
+
 class BrowserPool:
     """按配置解析并缓存后端实例; 引擎惰性启动, 空列表不产生任何实例.
 
@@ -354,7 +362,12 @@ class BrowserPool:
         solver_reuse_clearance: bool = True,
         solver_reuse_proxy: str = "",
         challenge_reprobe_s: float = 0.0,
+        failure_pause_threshold: int = 0,
+        failure_pause_s: float = 0.0,
     ) -> None:
+        self._pause_threshold = failure_pause_threshold
+        self._pause_s = failure_pause_s
+        self._pause_states: dict[str, _PauseState] = {}
         self._solver_concurrency = solver_concurrency
         self._solver_reuse_clearance = solver_reuse_clearance
         self._solver_reuse_proxy = solver_reuse_proxy
@@ -400,7 +413,99 @@ class BrowserPool:
         """热重建复用本实例时同步新的 HTTP 通道 (solver 经它出站)."""
         self._web = web_client
 
+    # --- (fork, Q229) 按来源暂停: 全部后端连续失败几次后一段时间不再去试 ---
+    # 过盾失败每次要等 solver + 两个本地引擎各自超时 (实测 1~3 分钟); 站点 / 出口被判死时整批影片都白等这一趟.
+    # 连续失败 ``threshold`` 次 (全部后端都没拿到可用正文) 就暂停 ``pause_s`` 秒, 期间直接返回失败 (不发任何请求, 失败的影片照常记进
+    # 兜底站失败表, 站点恢复后自动补抓); 到期放一个请求试探, 通了解除, 又失败则暂停时间翻倍 (最多 8 倍).
+
+    def pause_remaining(self, scope: str) -> float:
+        """该来源还要暂停多少秒; 没在暂停为 0."""
+        state = self._pause_states.get(scope)
+        return max(0.0, state.until - time.monotonic()) if state is not None else 0.0
+
+    def _pause_gate(self, scope: str) -> tuple[RequestFailure | None, bool]:
+        """(拦下的失败 / None, 本次是否是到期后的试探请求)."""
+        if self._pause_threshold <= 0 or self._pause_s <= 0:
+            return None, False
+        state = self._pause_states.get(scope)
+        if state is None or state.until <= 0:
+            return None, False
+        now = time.monotonic()
+        if now < state.until or state.probing:
+            wait = max(0.0, state.until - now)
+            return (
+                RequestFailure(
+                    kind=FailureKind.UNEXPECTED,
+                    message=f"browser paused for {scope} after repeated failures; retry in {wait:.0f}s",
+                    reason=FailureReason.CLOUDFLARE_CHALLENGE,
+                ),
+                False,
+            )
+        state.probing = True
+        return None, True
+
+    def _pause_note(self, scope: str, *, ok: bool, probe: bool) -> None:
+        if self._pause_threshold <= 0 or self._pause_s <= 0:
+            return
+        state = self._pause_states.setdefault(scope, _PauseState())
+        if probe:
+            state.probing = False
+        if ok:
+            if state.trips:
+                logger.info("browser pause cleared", scope=scope, trips=state.trips)
+            self._pause_states.pop(scope, None)
+            return
+        state.failures += 1
+        if probe or state.failures >= self._pause_threshold:
+            state.trips += 1
+            seconds = min(self._pause_s * 2 ** (state.trips - 1), self._pause_s * 8)
+            state.until = time.monotonic() + seconds
+            state.failures = 0
+            logger.warning(
+                "browser paused after repeated failures", scope=scope, pause_s=round(seconds), trips=state.trips
+            )
+
     async def get_page(
+        self,
+        url: str,
+        *,
+        scope: str,
+        backend: Sequence[BrowserBackendName] | None = None,
+        cookies: Mapping[str, str] | None = None,
+        headers: Mapping[str, str] | None = None,
+        wait_for: str | None = None,
+        timeout: float | None = None,
+        network_idle_timeout: float | None = None,
+        proxy: str | None = None,
+    ) -> BrowserPageResult:
+        paused, probe = self._pause_gate(scope)
+        if paused is not None:
+            return None, paused
+        settled = False
+        try:
+            html, failure = await self._get_page_chain(
+                url,
+                scope=scope,
+                backend=backend,
+                cookies=cookies,
+                headers=headers,
+                wait_for=wait_for,
+                timeout=timeout,
+                network_idle_timeout=network_idle_timeout,
+                proxy=proxy,
+            )
+            if not is_selector_timeout(failure) and not self._closed:  # 选择器超时 / 池关闭与站点好坏无关
+                ok = html is not None and classify_block(html) not in _FAILOVER_BLOCKS
+                self._pause_note(scope, ok=ok, probe=probe)
+                settled = True
+            return html, failure
+        finally:
+            if probe and not settled:
+                state = self._pause_states.get(scope)
+                if state is not None:
+                    state.probing = False
+
+    async def _get_page_chain(
         self,
         url: str,
         *,

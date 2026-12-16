@@ -1484,6 +1484,14 @@
           "label": "质询记忆重探间隔(分钟)",
           "description": "被质询挡住的网站改走 solver 并记住后, 每隔这么多分钟放一个请求直连重试 (solver 有可复用的过盾记录时不重试); 0 关闭"
         },
+        "failure_pause_threshold": {
+          "label": "连续失败暂停阈值(次)",
+          "description": "同一网站经浏览器 / solver 连续这么多次全部后端都取不到可用页面后, 暂停对它的浏览器取页; 0 关闭"
+        },
+        "failure_pause_minutes": {
+          "label": "失败暂停时长(分钟)",
+          "description": "暂停期间该网站取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 到期放一个请求试探, 又失败则时长翻倍 (最多 8 倍); 0 关闭"
+        },
         "solver_reuse_proxy": {
           "label": "复用直连代理",
           "description": "直连复用所用代理; 留空不走代理(与 solver 同出口)"

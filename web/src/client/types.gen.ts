@@ -1396,6 +1396,14 @@ export type BrowserConfig = {
      * Challenge Reprobe Minutes
      */
     challenge_reprobe_minutes?: number;
+    /**
+     * Failure Pause Threshold
+     */
+    failure_pause_threshold?: number;
+    /**
+     * Failure Pause Minutes
+     */
+    failure_pause_minutes?: number;
 };
 
 /**
