@@ -31136,6 +31136,11 @@ export const SourcesBackfillResultSchema = {
             title: 'R18Dev Recheck Missing',
             default: 0
         },
+        r18dev_exact_hits: {
+            type: 'integer',
+            title: 'R18Dev Exact Hits',
+            default: 0
+        },
         r18dev_edition_mismatch: {
             type: 'integer',
             title: 'R18Dev Edition Mismatch',
