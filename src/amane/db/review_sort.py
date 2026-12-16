@@ -59,6 +59,24 @@ class UnmaskSortField(StrEnum):
     PENDING = "pending"
 
 
+class TagTranslationSortField(StrEnum):
+    SOURCE = "source"
+    TRANSLATED = "translated"
+    MANUAL = "manual"
+
+
+class OutputSortField(StrEnum):
+    PATH = "path"
+    KIND = "kind"
+    CHECK_STATUS = "check_status"
+    CHECK_DETAIL = "check_detail"
+
+
+class StaleProvenanceSortField(StrEnum):
+    NUMBER = "number"
+    RECORDED_AT = "recorded_at"
+
+
 def order_clauses[E: StrEnum](
     columns: Mapping[E, Sequence[Any]],
     sort: E | None,

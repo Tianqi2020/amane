@@ -18,13 +18,17 @@ import {
   submitTaskMutation,
   updateTagTranslationMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { TagTranslationItem } from "@/client/types.gen";
+import type { TagTranslationItem, TagTranslationSortField } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListPagination } from "@/components/common/list-pagination";
+import { SortableTh } from "@/components/common/sortable-th";
+import { useLocalSort } from "@/lib/table-sort";
 
 const PAGE_SIZE = 20;
+// (fork) 排序字段即接口的 TagTranslationSortField; 服务端分页, 排序交给接口.
+type SortField = TagTranslationSortField;
 
 function TranslationRow({ item }: { item: TagTranslationItem }) {
   const { t } = useTranslation(["metadata", "common"]);
@@ -36,7 +40,9 @@ function TranslationRow({ item }: { item: TagTranslationItem }) {
     ...updateTagTranslationMutation(),
     onSuccess: () => {
       setEditing(false);
-      void queryClient.invalidateQueries({ queryKey: [{ _id: "listTagTranslations" }] });
+      void queryClient.invalidateQueries({
+        queryKey: [{ _id: "listTagTranslations" }],
+      });
       void queryClient.invalidateQueries({ queryKey: [{ _id: "listFacets" }] });
     },
     onError: (err) =>
@@ -52,7 +58,10 @@ function TranslationRow({ item }: { item: TagTranslationItem }) {
       setEditing(false);
       return;
     }
-    update.mutate({ path: { translation_id: item.id }, body: { translated: trimmed } });
+    update.mutate({
+      path: { translation_id: item.id },
+      body: { translated: trimmed },
+    });
   };
 
   return (
@@ -126,7 +135,10 @@ export function RepairButton() {
   const submit = useMutation({
     ...submitTaskMutation(),
     onSuccess: () =>
-      notifications.show({ color: "blue", message: t("tagTranslation.repairSubmitted") }),
+      notifications.show({
+        color: "blue",
+        message: t("tagTranslation.repairSubmitted"),
+      }),
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
@@ -139,7 +151,10 @@ export function RepairButton() {
       message: t("tagTranslation.repairBody"),
       confirmLabel: t("tagTranslation.repair"),
     });
-    if (ok) submit.mutate({ body: { type: "tag_translation_repair", confirm_all: true } });
+    if (ok)
+      submit.mutate({
+        body: { type: "tag_translation_repair", confirm_all: true },
+      });
   };
   return (
     <Button
@@ -159,7 +174,10 @@ export function NfoTagRepairButton() {
   const submit = useMutation({
     ...submitTaskMutation(),
     onSuccess: () =>
-      notifications.show({ color: "blue", message: t("tagTranslation.nfoRepairSubmitted") }),
+      notifications.show({
+        color: "blue",
+        message: t("tagTranslation.nfoRepairSubmitted"),
+      }),
     onError: (err) =>
       notifications.show({
         message: extractErrorMessage(err, t("common:toast.operationFailed")),
@@ -197,13 +215,19 @@ export function LeftoverButtons() {
   const dryRun = useMutation({
     ...submitTaskMutation(),
     onSuccess: () =>
-      notifications.show({ color: "blue", message: t("tagTranslation.leftoverDryRunSubmitted") }),
+      notifications.show({
+        color: "blue",
+        message: t("tagTranslation.leftoverDryRunSubmitted"),
+      }),
     onError,
   });
   const submit = useMutation({
     ...submitTaskMutation(),
     onSuccess: () =>
-      notifications.show({ color: "blue", message: t("tagTranslation.leftoverSubmitted") }),
+      notifications.show({
+        color: "blue",
+        message: t("tagTranslation.leftoverSubmitted"),
+      }),
     onError,
   });
   const run = async () => {
@@ -212,7 +236,10 @@ export function LeftoverButtons() {
       message: t("tagTranslation.leftoverBody"),
       confirmLabel: t("tagTranslation.leftover"),
     });
-    if (ok) submit.mutate({ body: { type: "tag_translate_leftover", confirm_all: true } });
+    if (ok)
+      submit.mutate({
+        body: { type: "tag_translate_leftover", confirm_all: true },
+      });
   };
   return (
     <>
@@ -220,7 +247,11 @@ export function LeftoverButtons() {
         variant="default"
         size="xs"
         loading={dryRun.isPending}
-        onClick={() => dryRun.mutate({ body: { type: "tag_translate_leftover", dry_run: true } })}
+        onClick={() =>
+          dryRun.mutate({
+            body: { type: "tag_translate_leftover", dry_run: true },
+          })
+        }
       >
         {t("tagTranslation.leftoverDryRun")}
       </Button>
@@ -242,12 +273,19 @@ export function TranslationTable() {
   const { t } = useTranslation(["metadata", "common"]);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const { sortBy, order, onSort: toggleSort } = useLocalSort<SortField>();
+  const onSort = (field: SortField) => {
+    toggleSort(field);
+    setPage(1);
+  };
   const { data, isLoading, isError, error } = useQuery({
     ...listTagTranslationsOptions({
       query: {
         search: search.trim() || undefined,
         offset: (page - 1) * PAGE_SIZE,
         limit: PAGE_SIZE,
+        sort: sortBy,
+        order,
       },
     }),
     placeholderData: keepPreviousData,
@@ -271,9 +309,27 @@ export function TranslationTable() {
       <Table>
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>{t("tagTranslation.source")}</Table.Th>
-            <Table.Th>{t("tagTranslation.translated")}</Table.Th>
-            <Table.Th>{t("tagTranslation.origin")}</Table.Th>
+            <SortableTh
+              field="source"
+              label={t("tagTranslation.source")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="translated"
+              label={t("tagTranslation.translated")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="manual"
+              label={t("tagTranslation.origin")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
             <Table.Th />
           </Table.Tr>
         </Table.Thead>
