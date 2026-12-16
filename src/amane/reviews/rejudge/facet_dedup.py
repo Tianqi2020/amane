@@ -160,17 +160,24 @@ class FacetDedupRejudger(RowRejudger):
             return RejudgeOutcome.KEEP, f"{owner.name} 的别名被锁定, 现行规则不处理", {}
         if await self._repo.facet_name_pinned(FacetKind.ACTOR, owner.name):
             return RejudgeOutcome.KEEP, f"{owner.name} 的展示名是用户亲手定的, 不自动合并", {}
+        if hard := await updater.hard_contradictions(owner.id, other.id):
+            return (
+                RejudgeOutcome.KEEP,
+                f"有反证: {'; '.join(hard)}, 不是同一个人, 现行规则不自动合并, 仍交人工",
+                {"evidence": evidence, "contradictions": hard},
+            )
         second_summary = ""
         if evidence < MIN_MERGE_FILMS:
             second = await updater.second_evidence(owner.id, other.id)
             if not second.ok:
-                why = (
-                    f"有反证: {'; '.join(second.contradictions)}"
-                    if second.contradictions
-                    else "库里没有其它站的快照能再佐证 (要等演员刮削补快照)"
-                    if not second.items
-                    else "没有第二条独立证据"
-                )
+                if second.contradictions:
+                    why = f"有反证: {'; '.join(second.contradictions)}"
+                elif second.items:
+                    why = "没有第二条独立证据 (其它站的页面只是弱名, 或不能确定页面就是这一位)"
+                elif second.snapshot_count:
+                    why = "其它站有快照但没有命中 (没互列名字、站点 id 不一致、作品表没列对方独有的片)"
+                else:
+                    why = "库里没有其它站的快照能再佐证 (要等演员刮削补快照)"
                 return (
                     RejudgeOutcome.KEEP,
                     f"独立作品佐证 {evidence} 部, 不足 {MIN_MERGE_FILMS} 部, {why}, 仍交人工",

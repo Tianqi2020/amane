@@ -90,3 +90,43 @@ def test_trusted_snapshots_filters_untrusted_missing_and_excluded_sites() -> Non
         "wikipedia": "accepted",
     }
     assert set(trusted_snapshots(raw, statuses)) == {"minnano"}  # javdb 不可信, avbase 无记录, 其余被排除或写坏
+
+
+def test_gender_difference_is_contradiction() -> None:
+    page = _meta("甲", ["乙"])
+    male = Side("乙", {}, frozenset(), frozenset(), "male")
+    female = Side("甲", {"minnano": page}, frozenset(), frozenset(), "female")
+    ev = find_second_evidence(female, male)
+    assert ev.items and not ev.ok and "性别不同" in ev.contradictions[0]
+    # 一方未知不算反证
+    assert find_second_evidence(female, Side("乙", {}, gender="unknown")).ok
+
+
+def test_cast_list_listing_both_apart_is_contradiction() -> None:
+    page = _meta("甲", ["乙"])
+    ev = find_second_evidence(_side("甲", {"minnano": page}), _side("乙", {}), apart=["AAA-001"])
+    assert ev.items and not ev.ok and "分开列" in ev.contradictions[0]
+
+
+def test_weak_name_side_needs_film_overlap_for_site_id() -> None:
+    """弱名 (YURI 这类不含汉字假名): 站点 id 一致也只在该站有作品重合时才算, 页面上列着名字不够."""
+    a = _meta("YURI", ["上園ゆりか"], ids={"avbase": "4826"})
+    b = _meta("上園ゆりか", ids={"avbase": "4826"})
+    weak = ["YURI"]
+    assert not find_second_evidence(
+        _side("YURI", {"avbase": a}), _side("上園ゆりか", {"avbase": b}), weak_names=weak
+    ).ok
+    ok = find_second_evidence(
+        _side("YURI", {"avbase": a}, confirmed=["avbase"]),
+        _side("上園ゆりか", {"avbase": b}, confirmed=["avbase"]),
+        weak_names=weak,
+    )
+    assert ok.ok and [e.kind for e in ok.items] == ["site_id"]
+
+
+def test_multi_cast_films_are_not_film_evidence() -> None:
+    page = _meta("甲", films=["AAA-001", "BBB-002"])
+    owner = _side("甲", {"javdb": page}, films=["AAA-001"], confirmed=["javdb"])
+    other = _side("乙", {}, films=["BBB-002"])
+    assert find_second_evidence(owner, other).ok
+    assert not find_second_evidence(owner, other, multi_cast=["BBB-002"]).ok

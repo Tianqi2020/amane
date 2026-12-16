@@ -16,7 +16,15 @@ from dataclasses import dataclass
 
 import structlog
 
-from ..aggregate.actor_second_evidence import SecondEvidence, Side, find_second_evidence, fold_all, trusted_snapshots
+from ..aggregate.actor_dup import is_weak_name
+from ..aggregate.actor_second_evidence import (
+    SecondEvidence,
+    Side,
+    find_second_evidence,
+    fold_all,
+    gender_contradiction,
+    trusted_snapshots,
+)
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -135,10 +143,17 @@ class StageNameUpdater:
                 handled.add(holder.id)
                 if not self._declined([actor.name, holder.name], declined):
                     reason = "sougouwiki 记载的最新艺名已是另一个演员的名字"
-                    if await self._evidence(holder.id, page_ids, listed) < MIN_MERGE_FILMS:
+                    own_evidence = await self._evidence(holder.id, page_ids, listed)
+                    skip = bool(
+                        await self.hard_contradictions(actor_id, holder.id)
+                    )  # 性别不同 / 名单分开列: 不是同一个人
+                    if not skip and own_evidence < MIN_MERGE_FILMS:
+                        skip = await self._link_weakness(holder, meta, own_evidence) is not None
                         second = await self.second_evidence(actor_id, holder.id)
                         reason = f"{reason}; 第二条独立证据: {second.summary()}" if second.ok else ""
-                    if reason:
+                    if skip:
+                        outcome.shared_alias_skipped += 1
+                    elif reason:
                         merged = await self._repo.merge_facet_group(
                             FacetKind.ACTOR,
                             [actor.name, holder.name],
@@ -167,6 +182,9 @@ class StageNameUpdater:
                 if self._declined([final, other.name], declined):
                     continue
                 evidence = await self._evidence(other.id, page_ids, listed)
+                if await self.hard_contradictions(actor_id, other.id):
+                    outcome.shared_alias_skipped += 1  # 性别不同 / 出演名单分开列: 不是同一个人
+                    continue
                 reason = (
                     "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同" if evidence >= MIN_MERGE_FILMS else ""
                 )
@@ -244,15 +262,35 @@ class StageNameUpdater:
         statuses = {r.site: r.status for r in records}
         confirmed = frozenset(r.site for r in records if r.common_films >= 1)
         films = fold_all(await self._repo.get_actor_film_numbers(actor.id))
-        return Side(actor.name, trusted_snapshots(actor.raw, statuses), films, confirmed)
+        return Side(actor.name, trusted_snapshots(actor.raw, statuses), films, confirmed, str(actor.gender.value))
 
     async def second_evidence(self, first_id: int, second_id: int) -> SecondEvidence:
         """两个演员之间的第二条独立证据 (只读库里已存的快照, 不联网); 演员不存在时为空."""
         first, second = await self._repo.get_actor(first_id), await self._repo.get_actor(second_id)
         if first is None or second is None:
             return SecondEvidence()
-        weak = [n for n in (first.name, second.name) if is_short_kana(n) or await alias_is_shared(self._repo, n)]
-        return find_second_evidence(await self._side(first), await self._side(second), weak_names=weak)
+        weak = [
+            n
+            for n in (first.name, second.name)
+            if is_weak_name(n) or is_short_kana(n) or await alias_is_shared(self._repo, n)
+        ]
+        apart, multi = await self._repo.get_pair_cast_context(first_id, second_id)
+        return find_second_evidence(
+            await self._side(first), await self._side(second), weak_names=weak, apart=apart, multi_cast=multi
+        )
+
+    async def hard_contradictions(self, first_id: int, second_id: int) -> list[str]:
+        """不论独立作品够不够都不能自动合并的反证: 性别不同、某个来源的出演名单把两人分开列."""
+        first, second = await self._repo.get_actor(first_id), await self._repo.get_actor(second_id)
+        if first is None or second is None:
+            return []
+        out: list[str] = []
+        if (g := gender_contradiction(await self._side(first), await self._side(second))) is not None:
+            out.append(g)
+        apart, _multi = await self._repo.get_pair_cast_context(first_id, second_id)
+        if apart:
+            out.append(f"出演名单把两人分开列 ({len(apart)} 部, 例 {min(apart)})")
+        return out
 
     @staticmethod
     def _draft(names: list[str], reason: str, canonical: str) -> FacetGroupDraft:
