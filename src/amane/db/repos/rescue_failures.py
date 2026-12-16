@@ -20,8 +20,10 @@ FAILED_STATUSES = frozenset({"failed", "timeout"})
 """``RescueSiteReport.status`` 里算「站点没答复」的取值."""
 ANSWERED_STATUSES = frozenset({"accepted", "unused", "discarded", "not_found"})
 """站点对这部片给了答复 (取到数据 / 没通过核对 / 查无此片): 解决该片该站的失败记录."""
-NO_REQUEST_REASONS = frozenset({"cooldown", "queue_timeout", "archive_budget", "archive_failed"})
+NO_REQUEST_REASONS = frozenset({"cooldown", "queue_timeout", "archive_budget", "archive_failed", "rate_limited"})
 """失败状态但其实没发请求 (存档站冷却 / 在共享门前排队超时) 或不算站点故障 (存档剧照兜底的预算用完 / 存档不可达, 见 ``handlers/archive_gap.py``): 记失败 (这部片这个站没取到), 不计入站点健康."""
+NO_REQUEST_SITE_REASONS = frozenset({("javlibrary", "fetch_timeout")})
+"""(站, 原因): javlibrary 经过盾服务排队, 取回超时多半是排在别的请求后面, 不是站点故障, 同样不计入站点健康."""
 FILLED_SKIP_REASON = "nothing_to_fill"
 """``skipped`` 的这个原因 = 允许字段都已有值, 没必要请求: 此前的失败行不再有意义, 算已解决."""
 
@@ -123,7 +125,7 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
                         )
                         row.wanted, row.costar_only, row.source = list(item.wanted), item.costar_only, "scrape"
                         session.add(row)
-                    if item.reason in NO_REQUEST_REASONS:
+                    if item.reason in NO_REQUEST_REASONS or (item.site, item.reason) in NO_REQUEST_SITE_REASONS:
                         continue
                     health = health or RescueSiteHealth(site=item.site)
                     health.consecutive_failures += 1

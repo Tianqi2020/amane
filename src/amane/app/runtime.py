@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from ..handlers.cooldown_retry import CooldownRetryScheduler
     from ..handlers.hot_source import HotSource
     from ..handlers.protocol import TaskHandler
+    from ..handlers.rescue_backoff import RescueBackoffScheduler
     from ..handlers.review_retry import ReviewRetryService
     from ..llm import Translator
     from ..llm.adjudicator import ConflictAdjudicator
@@ -478,6 +479,8 @@ class AppRuntime:
     """本机翻译服务 (Ollama) 的启停与日志; 只响应界面操作, 不自动拉起."""
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
+    rescue_backoff: RescueBackoffScheduler | None = None
+    """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     cooldown_retry: CooldownRetryScheduler | None = None
     """额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (``handlers/cooldown_retry.py``); 启动编排里挂上, 关闭时停."""
     resume_pending: bool = False
@@ -591,6 +594,16 @@ class AppRuntime:
                 get_translator=lambda: self.hot_source.translator() if self.hot_source is not None else None,
             )
         return self.review_retry
+
+    def start_rescue_backoff(self) -> None:
+        """挂上并启动兜底失败的退避重试 (幂等)."""
+        if self.rescue_backoff is None:
+            from ..handlers.rescue_backoff import RescueBackoffScheduler
+
+            self.rescue_backoff = RescueBackoffScheduler(
+                self.repo, lambda: self.config.hot, lambda: self.worker.is_paused
+            )
+        self.rescue_backoff.start()
 
     def start_cooldown_retry(self) -> None:
         """挂上并启动冷却后自动重裁 (幂等)."""
@@ -946,6 +959,8 @@ class AppRuntime:
                 await worker.shutdown_active()
             if self.cooldown_retry is not None:
                 await self.cooldown_retry.aclose()
+            if self.rescue_backoff is not None:
+                await self.rescue_backoff.aclose()
             if self.review_retry is not None:
                 await self.review_retry.aclose()
             # 刮削类放回队列, 下次启动自动重跑 (uvicorn --reload 的重载也走这里); 其余标失败.
