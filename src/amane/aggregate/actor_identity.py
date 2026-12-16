@@ -108,6 +108,10 @@ LEGACY_NFO_SOURCE = "local_nfo"
 BIRTHDAY_NEAR_DAYS = 365
 """生日与库内值相差不到这么多天, 算同一个人的小修正 (改日、写错月), 库内值平票时来源可以改它; 超过则转冲突待审 (Q207)."""
 
+TIEBREAK_MAX_GAP = 5
+"""同票按来源顺序取值时双方允许的最大差 (取它与 2 倍容差里小的那个: 身高 4, 三围 5); 差得更大不是四舍五入或测量时间的差别,
+仍判冲突记待审, 不按顺序取."""
+
 NUMERIC_TOLERANCE: Mapping[str, int] = {"height": 2, "bust": 3, "waist": 3, "hip": 3}
 """数值字段差在容差内算同一个值 (各站四舍五入与测量时间不同), 取先到者."""
 
@@ -251,8 +255,20 @@ class FieldVote:
     candidates: Mapping[str, tuple[str, ...]]
     """取值 (``str``) -> 给出它的站点 (同一取值容差内的合并)."""
     winner_site: str | None = None
+    tied: tuple[str, ...] = ()
+    """票数打平时并列第一的取值 (``candidates`` 的键); 只有这些取值是「同票一方」, 其余候选 (票数更少的) 不是."""
     tiebreak: str = ""
     """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序), 这时 ``conflict`` 为假、``winner`` 有值; 调用方要记一条已结案的记录供改判."""
+
+
+def _tie_limit(name: str) -> int:
+    return min(TIEBREAK_MAX_GAP, 2 * NUMERIC_TOLERANCE.get(name, 0))
+
+
+def _tie_gap(name: str, values: list[object]) -> float:
+    """同票各取值的最大差; 不是数值字段 (取不出差) 视为无穷大."""
+    numbers = [v for v in values if isinstance(v, int | float)]
+    return max(numbers) - min(numbers) if len(numbers) == len(values) and numbers else float("inf")
 
 
 def _cluster_index(field_name: str, reps: list[object], value: object) -> int:
@@ -332,7 +348,8 @@ def vote_fields(
 
     每个组有一票; 组内各站给出不同取值时 (说明不是照抄), 这一票平均分给这些取值.
     得票多者胜; 平票时先看有作品佐证的组 (同样的分法) 的票数, 再看页面主名就是库里展示名的站 (``preferred``) 一边的票数;
-    仍平票即冲突, 不按站点顺序挑; 例外是 ``tiebreak_fields`` 里的字段 (生日与身体数据): 平票时取最先出现在 ``order`` 里的站所在的取值
+    仍平票即冲突, 不按站点顺序挑; 例外是 ``tiebreak_fields`` 里的字段: 生日 (Q207), 以及身体数据 (同票各取值相差不超过 ``TIEBREAK_MAX_GAP`` 与 2 倍容差里小的那个):
+    平票时取最先出现在 ``order`` 里的站所在的取值
     (``FieldVote.tiebreak == "priority"``), 不算冲突.
 
     ``library`` (字段 -> 库内已有的值, 见 ``library_values``) 作为 ``LIBRARY_SITE`` 这一独立组参与, 排在所有站之后.
@@ -390,8 +407,12 @@ def vote_fields(
                 top = library_top
         if len(top) == 1:
             win = top[0]
-            votes[name] = FieldVote(name, reps[win], False, candidates, sites_of[win][0])
-        elif name in tiebreak_fields:
+            # 库内值在胜出的一簇里: 保留库内值, 沿用它原来的来源 (调用方不写)
+            first = LIBRARY_SITE if LIBRARY_SITE in sites_of[win] else sites_of[win][0]
+            votes[name] = FieldVote(name, reps[win], False, candidates, first)
+        elif name in tiebreak_fields and (
+            name == "birthday" or _tie_gap(name, [reps[i] for i in top]) <= _tie_limit(name)
+        ):
             rank = {site: i for i, site in enumerate(order)}
             rank[LIBRARY_SITE] = len(order)
             pool = top
@@ -414,7 +435,9 @@ def vote_fields(
                 continue
             pick = min(pool, key=lambda i: min(rank[s] for s in sites_of[i]))
             first = min(sites_of[pick], key=lambda s: rank[s])
-            votes[name] = FieldVote(name, reps[pick], False, candidates, first, tiebreak="priority")
+            votes[name] = FieldVote(
+                name, reps[pick], False, candidates, first, tied=tuple(str(reps[i]) for i in top), tiebreak="priority"
+            )
         else:
             votes[name] = FieldVote(name, None, True, candidates)
     return votes

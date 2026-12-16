@@ -200,6 +200,39 @@ class RescueFailuresRepoMixin(RepositoryMixinBase):
             rows = await session.exec(select(RescueFailure.id).where(RescueFailure.task_id == task_id))
             return len(rows.all())
 
+    async def resolve_rescue_failures(  # (fork) 想补的字段已被别的站补齐 (``handlers/rescue_filled.py``)
+        self, failure_ids: Collection[int], resolved_by: str, *, now: datetime | None = None
+    ) -> int:
+        """把这些未解决的失败行标成已解决; 返回行数."""
+        ids = list(dict.fromkeys(failure_ids))
+        if not ids:
+            return 0
+        stamp = now or datetime.now(UTC)
+        total = 0
+        async with self._write_session() as session:
+            for start in range(0, len(ids), 500):
+                result = await session.exec(  # type: ignore[call-overload]
+                    update(RescueFailure)
+                    .where(
+                        col(RescueFailure.id).in_(ids[start : start + 500]), col(RescueFailure.resolved_at).is_(None)
+                    )
+                    .values(resolved_at=stamp, resolved_by=resolved_by)
+                )
+                total += result.rowcount
+            await session.commit()
+        return total
+
+    async def reopen_rescue_failures(self, resolved_by: str) -> int:
+        """撤销: ``resolved_by`` 标的已解决行恢复成未解决; 返回行数."""
+        async with self._write_session() as session:
+            result = await session.exec(  # type: ignore[call-overload]
+                update(RescueFailure)
+                .where(col(RescueFailure.resolved_by) == resolved_by, col(RescueFailure.resolved_at).is_not(None))
+                .values(resolved_at=None, resolved_by="")
+            )
+            await session.commit()
+            return result.rowcount
+
     async def mark_rescue_retried(self, failure_ids: Collection[int], *, now: datetime | None = None) -> None:
         if not failure_ids:
             return

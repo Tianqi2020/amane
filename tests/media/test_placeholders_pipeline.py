@@ -254,7 +254,10 @@ async def test_default_policy_real_sizes_normal_cover_and_poster_adopted(
     resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     cfg = HotSettings(
-        scraping=ScrapingConfig(download_resources=[DownloadableResource.thumb, DownloadableResource.poster])
+        scraping=ScrapingConfig(
+            download_resources=[DownloadableResource.thumb, DownloadableResource.poster],
+            poster_min_height=0,  # 这里只测占位判据, 不测海报高度下限
+        )
     )
     client = _BytesClient({E2E_COVER: _sized((800, 538), 150_000), E2E_POSTER: _sized((300, 420), 12_000)})
     out = await materialize_images(

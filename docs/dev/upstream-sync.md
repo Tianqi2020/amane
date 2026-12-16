@@ -98,6 +98,11 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 演员列表前端默认隐藏零作品演员 (`web/src/lib/actors/browse.ts` 默认传 `include_filmless=false`, 列表页可勾选包含; 后端 `include_filmless` 默认仍是 `true`) | 演员列表默认列出全部演员 | [api.md](api.md) |
 | HMV 来源 (`crawlers/sites/hmv.py`, 有码默认路由末位、默认按需抓取) | 无对应来源; 上游改默认路由、`on_demand` 默认值机制或 `SiteName` 时受影响 | [content-routes.md](content-routes.md), [crawlers.md](crawlers.md) |
 | 徽标 `Badge` 全局不转大写 (`theme.ts`) | 沿用 Mantine 默认大写 | [frontend.md](frontend.md) |
+| 海报挑选 (`media/poster_pick.py`, `pipeline.py` 取图分支, `cover_check.py` 的放宽比例与 `JACKET_PADDED`, `GET /api/images/poster-audit`) | 海报按来源顺序取第一张可用图 | [config.md](config.md) |
+| 占位图自动规则 (`media/placeholder_auto.py`, 清单里的 `calibrated_hosts` 与裁决 `by`, `POST /api/placeholders/auto-undo`) | 占位图只靠固定大小下限与手工裁决 | [config.md](config.md) |
+| 交互任务提档 (`scheduler/interactive.py`, 各路由入队处标 `(fork) 交互任务提档`, `worker.interactive_priority`) | 所有任务默认优先级 0 按创建时间排队 | [task-system.md](task-system.md) |
+| 重审冻结预估范围 (`reviews/rejudge/frozen.py`, 表 `review_rejudge_previews`, `ReviewRejudgePayload.preview_id`) | 重审执行整批核对, 预估后有变动整批作废 | [config.md](config.md) |
+| 演员资料多源综合 (`aggregate/actor_vote.py`, `vote_fields(tiebreak_by_order=)`, 默认 `profile_sites` 顺序 `crawlers/actor/profile_order.py`) 与 javdb 按需 (`handlers/actor_javdb_gate.py`, `ActorScrapePayload.ask_javdb`, `actor_scraping.javdb_mode`) | 资料来源按注册顺序填空, 同票算冲突; 每次演员刮削都请求 javdb | [config.md](config.md) |
 | 冲突审核「重审」 (`reviews/rejudge/`, `TaskType.REVIEW_REJUDGE`, 日志表 `review_rejudge_log`, `FacetDedupStatus` / `CostarStatus` 的 `WITHDRAWN`, `review_retry.py` 抽出 `plan_rule_pass` / `finish_rule_pass`, `merge_facet_group` 与 `_void_sougouwiki_pending` 的可选参数) | 无对应设计; 上游改 NFO 重试的规则层、分类重名合并、审核表状态枚举、`TaskType` 与 worker 并发表时受影响 | [review-rejudge.md](review-rejudge.md) |
 | 按需站少走一次: 触发原因补不了不请求、javdb 放第三段第二轮 (`aggregate/on_demand_gate.py`, `SiteConfig.on_demand_late`, `engine._collect_rescue` 抽出 `_run_round`); 按需站 `nothing_to_fill` / `trigger_unfillable` 跳过只写报告、不置 `state.fetched` 为 `None` (旧快照交 `_freeze_unrequested_on_demand` 冻结) | 按需站同一轮并发请求, 只要允许字段里有空就请求 | [crawlers.md](crawlers.md) |
 | 工作位软让位 (`scheduler/slot_park.py`, `WorkerConfig.max_parked`, `QueueClock.listener`, solver 等待记排队) | 排队等限速也占着工作位 | [task-system.md](task-system.md) |

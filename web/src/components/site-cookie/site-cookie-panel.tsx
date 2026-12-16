@@ -1,14 +1,4 @@
-import {
-  Alert,
-  Badge,
-  Button,
-  FileInput,
-  Group,
-  Modal,
-  Stack,
-  Text,
-  Textarea,
-} from "@mantine/core";
+import { Alert, Badge, Button, FileInput, Group, Stack, Text, Textarea } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -32,6 +22,7 @@ import type {
 } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { FormModal } from "@/components/common/form-modal";
 
 const COOKIE_IMPORT_MODES = ["replace", "merge"] as const;
 
@@ -280,11 +271,16 @@ export function SiteCookiePanel({ site }: { site: string }) {
         </Alert>
       )}
 
-      <Modal
+      <FormModal
         opened={opened}
         onClose={() => setOpened(false)}
         title={t("siteCookie.title")}
-        size="lg"
+        size="simple"
+        submitting={importMutation.isPending}
+        submitDisabled={text.trim() === ""}
+        submitLabel={t("siteCookie.doImport")}
+        cancelLabel={t("siteCookie.close")}
+        onSubmit={submit}
       >
         <Stack gap="md">
           <Text size="sm" c="dimmed">
@@ -340,20 +336,8 @@ export function SiteCookiePanel({ site }: { site: string }) {
               )}
             </Stack>
           )}
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setOpened(false)}>
-              {t("siteCookie.close")}
-            </Button>
-            <Button
-              loading={importMutation.isPending}
-              disabled={text.trim() === ""}
-              onClick={submit}
-            >
-              {t("siteCookie.doImport")}
-            </Button>
-          </Group>
         </Stack>
-      </Modal>
+      </FormModal>
     </Stack>
   );
 }

@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationIn
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
+from ..crawlers.actor.profile_order import default_profile_sites  # (fork)
 from ..crawlers.actor.sites.wikipedia import WIKI_LANGUAGES
 from ..crawlers.site_roles import (
     ACTOR_IMAGE_SITES,
@@ -911,6 +912,18 @@ class ScrapingConfig(SettingsModel):
     """海报裁剪跳过阈值. 当 poster 候选高度已达 thumb 高度的此比例以上时, 视为候选够用, 不再从 thumb 裁剪
     (裁剪有错位风险, 非必要不做). 默认 0.9."""
 
+    placeholder_auto: bool = True  # (fork) 占位图自动规则
+    """占位图扫描 (``POST /api/placeholders/scan``) 时按数据自动校准图源、小图与同片别站的封面比对后自动裁决、同一网址被多个番号共用判占位
+    (``media/placeholder_auto.py``). 关闭后扫描不再自动判; 已有的自动裁决用 ``POST /api/placeholders/auto-undo`` 撤销."""
+
+    poster_min_height: int = Field(default=400, ge=0, le=2000)  # (fork) 海报小图下限
+    """来源海报下载后高度低于它不当选, 继续找够高的候选, 都不够高且不能裁切时才用小图兜底 (任务日志 ``poster below min height``).
+    同时: 管线入口丢掉 pics 图床的 ps, 封套宽高比上限放宽到 1.65 并认 4:3 封套 (``CoverKind.JACKET_PADDED``), 不允许自动裁切的类型在
+    来源海报全是小图时从封套封面裁切 (``media/poster_pick.py``). 0 为关闭, 回到旧行为."""
+
+    poster_prefer_hires: bool = True  # (fork) 海报高清优先
+    """当选的来源海报高度不到 1000 时, 多试一张没试过的 DMM 高清图床 ps, 高度达 1.5 倍且是竖版正面、过得了宽高比取舍就换成它; 关闭回到旧行为."""
+
     jpeg_quality: int = Field(
         default=95, ge=50, le=100, json_schema_extra={"x-hidden": True, **_apply(ApplyTiming.NEW_ITEMS)}
     )
@@ -993,6 +1006,21 @@ class ScrapingConfig(SettingsModel):
             "兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, "
             "自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, "
             "每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓"
+        ),
+    )
+    avwiki_alt_slug: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "AV-wiki (av-wiki.net) 兜底来源按番号拼的作品页网址第一种写法 (/ipx-193/) 打不开时, 再试 FANZA 品番写法 (/ipx00193/); "
+            "多一次请求, 页面品番核对不变. 关闭后只试第一种"
+        ),
+    )
+    rescue_resolve_filled: bool = Field(  # (fork)
+        default=True,
+        description=(
+            "兜底失败行自动结案: 想补的字段现在都已有值 (别的站补齐了) 的未解决行, 启动时与每次刮削写库后标成已解决 "
+            "(resolved_by=filled_elsewhere; 只算共演以外的缺口). 关闭后不再自动结案; 已结案的用 "
+            "POST /api/maintenance/rescue-filled/revert 恢复成未解决"
         ),
     )
     rescue_fault_threshold: int = Field(  # (fork)
@@ -1359,6 +1387,10 @@ class BrowserConfig(SettingsModel):
     solver_reuse_proxy: str = Field(default="", json_schema_extra={"x-secret": "url"})
     """直连复用所用代理; 留空不走代理 (与 solver 同出口, 如 solver 与本程序在同一网络)."""
 
+    challenge_reprobe_minutes: int = Field(default=10, ge=0, le=1440)
+    """``use_browser=auto`` 的来源被质询挡住后改走浏览器 / solver 并记住 12 小时; 记住期间每隔这么多分钟放一个请求直连重试一次
+    (solver 手里有可复用的 clearance 时不重试): 通了就回到直连, 又被拦则续记. 0 关闭 (一直记满 12 小时)."""
+
     @field_validator("backend", mode="before")
     @classmethod
     def _migrate_single_backend(cls, v: object) -> object:
@@ -1396,6 +1428,9 @@ class NetworkConfig(SettingsModel):
     max_retries: int = Field(default=2, ge=0, le=10)
     """首次请求之外的重试次数 (``2`` → 最多发 3 次请求); 0 表示不重试. 名字为兼容既有配置保留."""
     max_clients: int = Field(default=50, ge=5, le=500, json_schema_extra={"x-hidden": True})
+    host_gate_actor_first: bool = True
+    """(fork) 几个来源共用一个主机门 (minnano、seesaawiki.jp、javdatabase) 时, 演员刮削的请求先于影片刮削取到下一个发出时刻;
+    影片请求等满 60 秒后与演员同级, 不会饿死. 间隔、在途上限、冷却不变. 关闭 = 全部按先来后到."""
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
 
     rate_limits: dict[str, Annotated[float, Field(gt=0, le=100)]] = Field(default_factory=dict)
@@ -1452,6 +1487,14 @@ class WorkerConfig(SettingsModel):
     多开只是占着工作位排队) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
+    fair_share: bool = True  # (fork)
+    """(fork) 工作位公平分配: 每种有排队任务的类型至少保证 ``fair_share_slots`` 个工作位, 不让优先级高的大批量类型 (整批刮削) 把别的类型
+    (演员刮削等, 用的是另一批站点) 一直挡在后面. 交互 / 管理任务 (优先级高于 0) 照旧最先; 同一类型内部照旧按优先级排; 类型上限、
+    ``held_types``、互斥组照常生效. 关闭 = 全局严格按优先级认领 (旧行为). 改动即时生效."""
+
+    fair_share_slots: int = Field(default=2, ge=1, le=16)  # (fork)
+    """(fork) ``fair_share`` 开着时每种有排队任务的类型保底的工作位个数; 受 ``concurrency`` 与 ``type_concurrency`` 限制."""
+
     max_parked: int | None = Field(default=None, ge=0, le=64)
     """(fork) 工作位软让位 (``scheduler/slot_park.py``): 刮削第三段里取回全部在等限速排队的任务让出工作位, 最多这么多个同时让位
     (让位中的任务仍是「运行中」, 只是不占并发名额, 别的任务可以先开始). 0 = 关闭 (同上游: 排队也占着工作位); 留空 = ``max(2, 并发数 // 2)``
@@ -1461,6 +1504,11 @@ class WorkerConfig(SettingsModel):
     def effective_max_parked(self) -> int:
         """实际的让位上限: 留空取 ``max(2, concurrency // 2)``."""
         return max(2, self.concurrency // 2) if self.max_parked is None else self.max_parked
+
+    interactive_priority: int = Field(default=10, ge=0, le=100)  # (fork) 交互任务排在批量刮削前面
+    """(fork) 用户在界面上手动点出来的任务 (重审、手动查重 / 同步、弃置、系列刷新、单个演员刮削等, 见 ``scheduler/interactive.py``) 入队时的优先级;
+    批量刮削、自动查重排出的任务保持 0. 0 = 关闭 (同上游: 与批量刮削按创建时间排队). 暂停、``held_types``、互斥组、类型上限、``start_interval``
+    对它们照常生效. 路由每次读设置, 改动即时生效; 排队中的存量在启动时按本设置校正."""
 
     held_types: list[TaskType] = Field(default_factory=list)
     """列在这里的任务类型不被 worker 认领 (排队中的留在队列里), 已在运行的不受影响; 改动即时生效, 无需重启.
@@ -2437,6 +2485,18 @@ class VideoInfoConfig(SettingsModel):
     )
 
 
+class ReviewsConfig(SettingsModel):
+    """(fork) 冲突审核的通用设置."""
+
+    rejudge_frozen_scope: bool = Field(
+        default=True,
+        description=(
+            "重审「预估后执行」按预估冻结的范围做: 预估时存下判过的行, 执行只处理这些行, 批量刮削在跑时新建的待审行不再让整批作废 (409 / 过期); "
+            "预估后被改动的行只跳过这一行并列出。关闭后回到整批核对 (预估后只要有一行变化, 整批作废)"
+        ),
+    )
+
+
 class FileMarksConfig(SettingsModel):
     """(fork) 更新模式的自动「更新文件标记」: 扫描发现已整理影片的生效中字值变了, 就排一个任务就地校正 NFO 与 poster / thumb 角标."""
 
@@ -2507,7 +2567,7 @@ class ActorScrapingConfig(SettingsModel):
     """资料来源顺序填空, 头像来源优先."""
 
     profile_sites: list[SiteName] = Field(
-        default_factory=lambda: list(ACTOR_PROFILE_SITES),
+        default_factory=lambda: default_profile_sites(ACTOR_PROFILE_SITES),  # (fork) 顺序见 profile_order.py
         json_schema_extra=site_list_schema(ACTOR_PROFILE_SITES, ordered=True),
         description="资料来源顺序 (单源字段填空优先级); 仅演员资料来源",
     )
@@ -2515,6 +2575,21 @@ class ActorScrapingConfig(SettingsModel):
         default_factory=lambda: list(ACTOR_IMAGE_SITES),
         json_schema_extra=site_list_schema(ACTOR_IMAGE_SITES, ordered=True),
         description="头像来源顺序 (优先于资料来源附图); 仅演员头像来源",
+    )
+    javdb_mode: Literal["on_demand", "always"] = Field(  # (fork)
+        default="on_demand",
+        description=(
+            "javdb 在演员刮削里的用法: on_demand = 只在其它站都没命中、缺头像、或用户手动重刮时才请求 "
+            "(已有的 javdb 旧快照照常参与); always = 每次都请求 (旧行为)"
+        ),
+    )
+    fill_only_mode: Literal["on_demand", "always"] = Field(  # (fork)
+        default="on_demand",
+        description=(
+            "只填空来源 avwiki_perfect 在演员刮削里的用法 (它与 sougouwiki 同在 seesaawiki.jp, 主机串行限速): "
+            "on_demand = 只在其它站和库里合起来档案字段 (生日 / 身高 / 三围 / 罩杯) 仍有空、其它站取值互相矛盾、某个字段只有一个独立来源给值、或手动重刮 / 补抓时才请求 "
+            "(已有的旧快照照常参与); always = 每次都请求 (旧行为)"
+        ),
     )
     download_images: bool = True
     auto_scrape: bool = True
@@ -2831,6 +2906,7 @@ class HotSettings(SettingsModel):
     ui: UiConfig = Field(default_factory=UiConfig)  # (fork)
     javlibrary_sync: JavlibrarySyncConfig = Field(default_factory=JavlibrarySyncConfig)  # (fork)
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
+    reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)  # (fork)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod

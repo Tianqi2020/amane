@@ -5,7 +5,6 @@ import {
   Checkbox,
   Group,
   Menu,
-  Modal,
   Stack,
   Table,
   Text,
@@ -33,6 +32,7 @@ import {
 import type { FacetKind, FacetResponse, FacetSortField, SortOrder } from "@/client/types.gen";
 import { FacetFavoriteStar } from "./facet-favorite-star";
 import { FacetRulesPanel } from "./facet-rules-panel";
+import { FormModal } from "@/components/common/form-modal";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SelectionBar } from "@/components/common/selection-bar";
@@ -418,11 +418,14 @@ export function CatalogFacetTable({
         )}
       </ListToolbar>
 
-      <Modal
+      <FormModal
         opened={identity.renameTarget != null}
         onClose={identity.closeRename}
         title={t("common:actions.edit")}
-        centered
+        size="simple"
+        submitting={identity.renamePending}
+        submitDisabled={!identity.renameValue.trim()}
+        onSubmit={identity.submitRename}
       >
         <Stack gap="md">
           <TextInput
@@ -436,20 +439,8 @@ export function CatalogFacetTable({
               showReorganize={identity.offersReorganize}
             />
           )}
-          <Group justify="flex-end">
-            <Button variant="default" onClick={identity.closeRename}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button
-              loading={identity.renamePending}
-              disabled={!identity.renameValue.trim()}
-              onClick={identity.submitRename}
-            >
-              {t("common:actions.save")}
-            </Button>
-          </Group>
         </Stack>
-      </Modal>
+      </FormModal>
     </>
   );
 }

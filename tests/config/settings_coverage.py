@@ -84,6 +84,10 @@ _VIDEO_DURATION = "tests/handlers/test_video_duration.py"
 
 
 BEHAVIOR: dict[str, tuple[str, ...]] = {
+    "network.browser.challenge_reprobe_minutes": (
+        "tests/net/test_challenge_reprobe.py::test_probe_clears_memory_when_direct_works",
+        "tests/net/test_challenge_reprobe.py::test_reprobe_zero_disables",
+    ),
     # --- 抓取 ---
     "scraping.download_resources": (
         f"{_PIPELINE}::test_download_resources_gates_acquire",
@@ -140,6 +144,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     ),
     "scraping.rescue_auto_retry": (
         "tests/handlers/test_rescue_failures.py::test_record_report_queues_retries_on_recovery_and_respects_the_switch",
+    ),
+    "scraping.avwiki_alt_slug": (
+        "tests/handlers/test_avwiki_alt_slug_setting.py::test_avwiki_alt_slug_setting_reaches_scrape",
+        "tests/crawlers/test_rescue_wiki_sources.py::TestAvWiki::test_switch_off_tries_only_the_first_spelling",
+    ),
+    "scraping.rescue_resolve_filled": (
+        "tests/handlers/test_rescue_filled.py::test_costar_only_rows_are_skipped_and_the_switch_turns_it_off",
     ),
     "scraping.rescue_fault_threshold": (
         "tests/handlers/test_rescue_failures.py::test_site_fault_and_recovery_are_counted_per_request",
@@ -376,6 +387,14 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "actor_scraping.defer_max_wait_seconds": (
         "tests/handlers/test_actor_defer.py::test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fields",
     ),
+    "actor_scraping.javdb_mode": (
+        "tests/handlers/test_actor_javdb_gate.py::test_on_demand_skips_javdb_unless_needed_or_asked",
+        "tests/handlers/test_actor_defer.py::test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fields",
+    ),
+    "actor_scraping.fill_only_mode": (
+        "tests/handlers/test_actor_fill_gate.py::test_wiki_is_skipped_when_two_sources_agree_and_asked_by_hand",
+        "tests/handlers/test_actor_fill_gate.py::test_wiki_is_asked_when_a_field_is_still_empty_or_mode_is_always",
+    ),
     "actor_scraping.withdraw_untrusted": (
         "tests/handlers/test_actor_withdraw.py::test_scrape_withdraws_held_site_data_and_can_revert",
     ),
@@ -383,6 +402,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "network.proxy": (f"{_BEHAVIOR_NEW}::test_network_proxy_reaches_requests",),
     "network.timeout": (f"{_BEHAVIOR_NEW}::test_network_timeout_reaches_requests",),
     "network.max_retries": (f"{_BEHAVIOR_NEW}::test_network_max_retries_sets_attempt_count",),
+    "network.host_gate_actor_first": (f"{_BEHAVIOR_NEW}::test_network_host_gate_actor_first_orders_gate_queue",),
     "network.tls_insecure_hosts": (
         "tests/net/test_http.py::TestTlsVerify::test_network_stack_wires_setting",
         "tests/net/test_http.py::TestTlsVerify::test_request_passes_verify_per_host",
@@ -449,10 +469,31 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "worker.start_interval_exempt_types": (
         "tests/scheduler/test_start_interval_exempt.py::test_exempt_type_claimed_without_waiting_scrape_keeps_interval",
     ),
+    "worker.fair_share": (
+        "tests/scheduler/test_fair_share.py::test_lower_priority_type_gets_a_slot_while_a_big_batch_is_queued",
+        "tests/scheduler/test_fair_share.py::test_switch_off_is_strict_global_priority",
+    ),
+    "worker.fair_share_slots": (
+        "tests/scheduler/test_fair_share.py::test_lower_priority_type_gets_a_slot_while_a_big_batch_is_queued",
+    ),
     "worker.type_concurrency": (
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_caps_one_type_but_not_others",
         "tests/scheduler/test_start_interval_exempt.py::test_type_concurrency_hot_change_applies_on_next_claim",
     ),
+    "worker.interactive_priority": (
+        "tests/scheduler/test_interactive_priority.py::test_interactive_priority",
+        "tests/scheduler/test_interactive_priority.py::test_align_queued_priorities_resets_legacy_when_disabled",
+    ),
+    "reviews.rejudge_frozen_scope": (
+        "tests/api/test_review_rejudge_frozen.py::test_row_added_after_preview_does_not_void_frozen_run",
+        "tests/api/test_review_rejudge_frozen.py::test_switch_off_keeps_whole_batch_check",
+    ),
+    "scraping.poster_min_height": (
+        "tests/media/test_poster_pick.py::test_front_path_skips_small_poster_for_taller",
+        "tests/media/test_poster_pick.py::test_settings_off_restores_old_behaviour",
+    ),
+    "scraping.poster_prefer_hires": ("tests/media/test_poster_pick.py::test_prefer_hires_switch",),
+    "scraping.placeholder_auto": ("tests/api/test_placeholders.py::test_scan_auto_rule_shared_url_follows_setting",),
     "worker.max_parked": (
         "tests/scheduler/test_slot_park.py::test_max_parked_zero_behaves_like_upstream",
         "tests/scheduler/test_slot_park.py::test_parked_task_frees_a_slot_and_resume_blocks_further_claims",

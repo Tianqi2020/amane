@@ -1409,6 +1409,12 @@ export const ActorScrapeSubmissionSchema = {
             uniqueItems: true,
             title: 'Use Cache',
             description: '启用的缓存种类 (metadata: 复用 Actor.raw; trans: 预留译文). 空集 = 全部强制刷新'
+        },
+        ask_javdb: {
+            type: 'boolean',
+            title: 'Ask Javdb',
+            description: '(fork) 用户在单个演员页手动重刮: javdb 按需模式下也请求 javdb; 批量提交不设 (默认不问)',
+            default: false
         }
     },
     additionalProperties: false,
@@ -1452,6 +1458,26 @@ export const ActorScrapingConfigSchema = {
             title: 'Image Sites',
             description: '头像来源顺序 (优先于资料来源附图); 仅演员头像来源',
             'x-ordered': true
+        },
+        javdb_mode: {
+            type: 'string',
+            enum: [
+                'on_demand',
+                'always'
+            ],
+            title: 'Javdb Mode',
+            description: 'javdb 在演员刮削里的用法: on_demand = 只在其它站都没命中、缺头像、或用户手动重刮时才请求 (已有的 javdb 旧快照照常参与); always = 每次都请求 (旧行为)',
+            default: 'on_demand'
+        },
+        fill_only_mode: {
+            type: 'string',
+            enum: [
+                'on_demand',
+                'always'
+            ],
+            title: 'Fill Only Mode',
+            description: '只填空来源 avwiki_perfect 在演员刮削里的用法 (它与 sougouwiki 同在 seesaawiki.jp, 主机串行限速): on_demand = 只在其它站和库里合起来档案字段 (生日 / 身高 / 三围 / 罩杯) 仍有空、其它站取值互相矛盾、某个字段只有一个独立来源给值、或手动重刮 / 补抓时才请求 (已有的旧快照照常参与); always = 每次都请求 (旧行为)',
+            default: 'on_demand'
         },
         download_images: {
             type: 'boolean',
@@ -2374,6 +2400,13 @@ export const BrowserConfigSchema = {
             title: 'Solver Reuse Proxy',
             default: '',
             'x-secret': 'url'
+        },
+        challenge_reprobe_minutes: {
+            type: 'integer',
+            maximum: 1440,
+            minimum: 0,
+            title: 'Challenge Reprobe Minutes',
+            default: 10
         }
     },
     additionalProperties: false,
@@ -9462,6 +9495,9 @@ export const HotSettingsSchema = {
                 cover_ratio_tolerance: 0.03,
                 poster_ratio_tolerance: 0.05,
                 poster_crop_skip_ratio: 0.9,
+                placeholder_auto: true,
+                poster_min_height: 400,
+                poster_prefer_hires: true,
                 jpeg_quality: 95,
                 content_routes: {
                     amateur: [
@@ -9573,6 +9609,8 @@ export const HotSettingsSchema = {
                 costar_supplement: true,
                 costar_gap_narrow: true,
                 rescue_auto_retry: true,
+                avwiki_alt_slug: true,
+                rescue_resolve_filled: true,
                 rescue_fault_threshold: 3,
                 rescue_retry_max: 2,
                 rescue_retry_batch: 200,
@@ -11034,17 +11072,19 @@ export const HotSettingsSchema = {
             default: {
                 profile_sites: [
                     'minnano',
-                    'javdb',
-                    'wikipedia',
-                    'theporndb',
                     'avbase',
-                    'sougouwiki',
                     'javdatabase',
-                    'avwiki_perfect'
+                    'wikipedia',
+                    'avwiki_perfect',
+                    'sougouwiki',
+                    'theporndb',
+                    'javdb'
                 ],
                 image_sites: [
                     'gfriends'
                 ],
+                javdb_mode: 'on_demand',
+                fill_only_mode: 'on_demand',
                 download_images: true,
                 auto_scrape: true,
                 auto_push: false,
@@ -11077,8 +11117,10 @@ export const HotSettingsSchema = {
                 timeout: 20,
                 max_retries: 2,
                 max_clients: 50,
+                host_gate_actor_first: true,
                 browser: {
                     backend: [],
+                    challenge_reprobe_minutes: 10,
                     solver_concurrency: 2,
                     solver_reuse_clearance: true,
                     solver_reuse_proxy: '',
@@ -11208,6 +11250,9 @@ export const HotSettingsSchema = {
                 shutdown_timeout: 3,
                 start_interval_exempt_types: [],
                 type_concurrency: {},
+                fair_share: true,
+                fair_share_slots: 2,
+                interactive_priority: 10,
                 held_types: []
             }
         },
@@ -11251,6 +11296,9 @@ export const HotSettingsSchema = {
         },
         file_marks: {
             $ref: '#/components/schemas/FileMarksConfig'
+        },
+        reviews: {
+            $ref: '#/components/schemas/ReviewsConfig'
         },
         plugins: {
             additionalProperties: {
@@ -18292,6 +18340,11 @@ export const NetworkConfigSchema = {
             default: 50,
             'x-hidden': true
         },
+        host_gate_actor_first: {
+            type: 'boolean',
+            title: 'Host Gate Actor First',
+            default: true
+        },
         browser: {
             $ref: '#/components/schemas/BrowserConfig'
         },
@@ -21059,6 +21112,84 @@ export const PerformerFlagSyncResultSchema = {
     title: 'PerformerFlagSyncResult'
 } as const;
 
+export const PlaceholderAutoUndoRequestSchema = {
+    properties: {
+        rule: {
+            type: 'string',
+            enum: [
+                'calibrated',
+                'same_as_other_site',
+                'shared_url'
+            ],
+            title: 'Rule'
+        }
+    },
+    type: 'object',
+    required: [
+        'rule'
+    ],
+    title: 'PlaceholderAutoUndoRequest'
+} as const;
+
+export const PlaceholderAutoUndoResponseSchema = {
+    properties: {
+        reverted_verdicts: {
+            type: 'integer',
+            title: 'Reverted Verdicts',
+            description: '从裁决表移回待审清单的条数'
+        },
+        unmarked_rows: {
+            type: 'integer',
+            title: 'Unmarked Rows',
+            description: '去掉占位标记的资源行数'
+        }
+    },
+    type: 'object',
+    required: [
+        'reverted_verdicts',
+        'unmarked_rows'
+    ],
+    title: 'PlaceholderAutoUndoResponse'
+} as const;
+
+export const PlaceholderAutoVerdictSchema = {
+    properties: {
+        rule: {
+            type: 'string',
+            title: 'Rule'
+        },
+        sha256: {
+            type: 'string',
+            title: 'Sha256'
+        },
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        verdict: {
+            type: 'string',
+            enum: [
+                'placeholder',
+                'normal'
+            ],
+            title: 'Verdict'
+        },
+        basis: {
+            type: 'string',
+            title: 'Basis'
+        }
+    },
+    type: 'object',
+    required: [
+        'rule',
+        'sha256',
+        'url',
+        'verdict',
+        'basis'
+    ],
+    title: 'PlaceholderAutoVerdict'
+} as const;
+
 export const PlaceholderMinBytesSchema = {
     properties: {
         cover: {
@@ -21247,6 +21378,22 @@ export const PlaceholderScanResponseSchema = {
             type: 'boolean',
             title: 'Truncated',
             description: '清单超过 500 条时只返回前 500 条'
+        },
+        calibrated: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Calibrated',
+            description: '按数据自动校准过的图源 (主机|类别); 关了 scraping.placeholder_auto 时为空'
+        },
+        auto_verdicts: {
+            items: {
+                $ref: '#/components/schemas/PlaceholderAutoVerdict'
+            },
+            type: 'array',
+            title: 'Auto Verdicts',
+            description: '自动裁决 (小图与同片别站封面比 dHash); mark=true 时已写进清单'
         }
     },
     type: 'object',
@@ -21631,6 +21778,83 @@ export const PluginResponseSchema = {
         'config_schema'
     ],
     title: 'PluginResponse'
+} as const;
+
+export const PosterAuditItemSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        variant: {
+            type: 'string',
+            title: 'Variant',
+            default: ''
+        },
+        height: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Height',
+            description: '当前物化海报的高度 (像素); 没物化或读不出为空'
+        },
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Reasons',
+            description: 'below_min (低于 scraping.poster_min_height) / hires_candidate (高度不到 1000 而候选里有没试过的 DMM 高清 ps) / placeholder_url (候选里有占位网址)'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'reasons'
+    ],
+    title: 'PosterAuditItem'
+} as const;
+
+export const PosterAuditResponseSchema = {
+    properties: {
+        scanned: {
+            type: 'integer',
+            title: 'Scanned'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/PosterAuditItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        truncated: {
+            type: 'boolean',
+            title: 'Truncated'
+        }
+    },
+    type: 'object',
+    required: [
+        'scanned',
+        'total',
+        'items',
+        'truncated'
+    ],
+    title: 'PosterAuditResponse'
 } as const;
 
 export const PosterUpscaleResultSchema = {
@@ -22980,6 +23204,18 @@ export const RejudgePreviewItemSchema = {
         token: {
             type: 'string',
             title: 'Token'
+        },
+        preview_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Preview Id',
+            description: '冻结范围的编号 (设置 reviews.rejudge_frozen_scope 开着时); 执行时带上'
         }
     },
     type: 'object',
@@ -23034,6 +23270,17 @@ export const RejudgePreviewSnapshotSchema = {
         token: {
             type: 'string',
             title: 'Token'
+        },
+        preview_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Preview Id'
         }
     },
     type: 'object',
@@ -23103,6 +23350,18 @@ export const RejudgeRequestSchema = {
             ],
             title: 'Token',
             description: '预估返回的摘要; 执行时与现状核对, 不一致返回 409「预估已过期」'
+        },
+        preview_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Preview Id',
+            description: '预估返回的冻结范围编号 (设置 reviews.rejudge_frozen_scope 开着时优先于 token): 只重审预估判过的行, 预估后变动的行跳过; 编号不存在或已过期返回 409'
         },
         confirm: {
             type: 'boolean',
@@ -23451,6 +23710,21 @@ export const RescrapeTargetSchema = {
     ],
     title: 'RescrapeTarget',
     description: '滚动补刮选取的实体种类. 每个已选项各自选取 limit 条.'
+} as const;
+
+export const RescueFilledRevertResponseSchema = {
+    properties: {
+        reopened: {
+            type: 'integer',
+            title: 'Reopened',
+            description: '恢复成未解决的兜底失败行数 (resolved_by=filled_elsewhere 的)'
+        }
+    },
+    type: 'object',
+    required: [
+        'reopened'
+    ],
+    title: 'RescueFilledRevertResponse'
 } as const;
 
 export const RescueNoteSchema = {
@@ -23885,6 +24159,13 @@ export const ReviewRejudgeResultSchema = {
             title: 'Skipped Changed',
             default: 0
         },
+        skipped_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Skipped Ids'
+        },
         skipped_groups: {
             items: {
                 type: 'string'
@@ -23935,6 +24216,21 @@ export const ReviewRejudgeResultSchema = {
     },
     type: 'object',
     title: 'ReviewRejudgeResult'
+} as const;
+
+export const ReviewsConfigSchema = {
+    properties: {
+        rejudge_frozen_scope: {
+            type: 'boolean',
+            title: 'Rejudge Frozen Scope',
+            description: '重审「预估后执行」按预估冻结的范围做: 预估时存下判过的行, 执行只处理这些行, 批量刮削在跑时新建的待审行不再让整批作废 (409 / 过期); 预估后被改动的行只跳过这一行并列出。关闭后回到整批核对 (预估后只要有一行变化, 整批作废)',
+            default: true
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'ReviewsConfig',
+    description: '(fork) 冲突审核的通用设置.'
 } as const;
 
 export const RoutineTypeSchema = {
@@ -25195,6 +25491,23 @@ export const ScrapingConfigSchema = {
             title: 'Poster Crop Skip Ratio',
             default: 0.9
         },
+        placeholder_auto: {
+            type: 'boolean',
+            title: 'Placeholder Auto',
+            default: true
+        },
+        poster_min_height: {
+            type: 'integer',
+            maximum: 2000,
+            minimum: 0,
+            title: 'Poster Min Height',
+            default: 400
+        },
+        poster_prefer_hires: {
+            type: 'boolean',
+            title: 'Poster Prefer Hires',
+            default: true
+        },
         jpeg_quality: {
             type: 'integer',
             maximum: 100,
@@ -25439,6 +25752,18 @@ export const ScrapingConfigSchema = {
             type: 'boolean',
             title: 'Rescue Auto Retry',
             description: '兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, 自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, 每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓',
+            default: true
+        },
+        avwiki_alt_slug: {
+            type: 'boolean',
+            title: 'Avwiki Alt Slug',
+            description: 'AV-wiki (av-wiki.net) 兜底来源按番号拼的作品页网址第一种写法 (/ipx-193/) 打不开时, 再试 FANZA 品番写法 (/ipx00193/); 多一次请求, 页面品番核对不变. 关闭后只试第一种',
+            default: true
+        },
+        rescue_resolve_filled: {
+            type: 'boolean',
+            title: 'Rescue Resolve Filled',
+            description: '兜底失败行自动结案: 想补的字段现在都已有值 (别的站补齐了) 的未解决行, 启动时与每次刮削写库后标成已解决 (resolved_by=filled_elsewhere; 只算共演以外的缺口). 关闭后不再自动结案; 已结案的用 POST /api/maintenance/rescue-filled/revert 恢复成未解决',
             default: true
         },
         rescue_fault_threshold: {
@@ -33977,6 +34302,18 @@ export const WorkerConfigSchema = {
             type: 'object',
             title: 'Type Concurrency'
         },
+        fair_share: {
+            type: 'boolean',
+            title: 'Fair Share',
+            default: true
+        },
+        fair_share_slots: {
+            type: 'integer',
+            maximum: 16,
+            minimum: 1,
+            title: 'Fair Share Slots',
+            default: 2
+        },
         max_parked: {
             anyOf: [
                 {
@@ -33989,6 +34326,13 @@ export const WorkerConfigSchema = {
                 }
             ],
             title: 'Max Parked'
+        },
+        interactive_priority: {
+            type: 'integer',
+            maximum: 100,
+            minimum: 0,
+            title: 'Interactive Priority',
+            default: 10
         },
         held_types: {
             items: {

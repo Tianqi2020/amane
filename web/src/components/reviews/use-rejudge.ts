@@ -182,6 +182,7 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
           confirm: true,
           metadata_ids: metadataIds,
           token: preview?.token ?? null,
+          preview_id: preview?.preview_id ?? null, // (fork) 冻结预估范围
           rescrape_needed: opts.rescrapeNeeded,
           sync_nfo: opts.syncNfo,
         },
@@ -243,6 +244,9 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
 
     const skipped = result?.type === "review_rejudge" ? (result.skipped_changed ?? 0) : 0;
     const skippedGroups = result?.type === "review_rejudge" ? (result.skipped_groups ?? []) : [];
+    // 冻结范围执行才会列出被跳过的行 id (最多 2000 个); 行数取 skipped_changed (总数), 不取列表长度
+    const skippedRows =
+      result?.type === "review_rejudge" && (result.skipped_ids ?? []).length > 0 ? skipped : 0;
     notifications.show({
       message:
         t("rejudge.done", {
@@ -253,8 +257,9 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
         }) +
         (skippedGroups.length > 0
           ? ` ${t("rejudge.groupSkipped", { num: skippedGroups.length })}`
-          : ""),
-      color: notificationColor(skippedGroups.length > 0 ? "warning" : "success"),
+          : "") +
+        (skippedRows > 0 ? ` ${t("rejudge.rowsSkipped", { num: skippedRows })}` : ""),
+      color: notificationColor(skippedGroups.length > 0 || skippedRows > 0 ? "warning" : "success"),
     });
   }, [taskId, taskStatus, task.data, queryClient, t]);
 

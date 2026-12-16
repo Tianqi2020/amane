@@ -25,6 +25,10 @@ class OrphanKindReport(BaseModel):
     deleted: int = Field(default=0, description="实际删除数; dry_run 时为 0")
 
 
+class RescueFilledRevertResponse(BaseModel):
+    reopened: int = Field(description="恢复成未解决的兜底失败行数 (resolved_by=filled_elsewhere 的)")
+
+
 class OrphanCleanupResponse(BaseModel):
     dry_run: bool
     kinds: list[OrphanKindReport]

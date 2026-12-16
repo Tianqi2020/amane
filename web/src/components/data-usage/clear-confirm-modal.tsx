@@ -1,7 +1,8 @@
-import { Button, Checkbox, Group, List, Modal, Stack, Text } from "@mantine/core";
+import { Checkbox, List, Stack, Text } from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DataUsageItem } from "@/client/types.gen";
+import { FormModal } from "@/components/common/form-modal";
 import { useUsageLabels } from "@/hooks/use-usage-labels";
 import { sumBytes } from "@/lib/data-usage";
 import { formatFileSize } from "@/lib/utils";
@@ -29,12 +30,18 @@ export function ClearConfirmModal({ items, pending, onCancel, onConfirm }: Clear
   }
 
   return (
-    <Modal
+    <FormModal
       opened={items.length > 0}
-      onClose={pending ? () => undefined : onCancel}
+      onClose={onCancel}
       title={t("confirm.title")}
-      centered
-      size="lg"
+      size="simple"
+      stickyFooter={false}
+      submitting={pending}
+      submitDisabled={lossy.length > 0 && !acknowledged}
+      submitColor={toneColor("danger")}
+      submitLabel={t("confirm.confirm")}
+      cancelLabel={t("confirm.cancel")}
+      onSubmit={onConfirm}
       // 关闭后复位勾选: 下一次打开必须重新确认.
       onExitTransitionEnd={() => setAcknowledged(false)}
     >
@@ -73,20 +80,7 @@ export function ClearConfirmModal({ items, pending, onCancel, onConfirm }: Clear
             />
           </Stack>
         ) : null}
-        <Group justify="flex-end">
-          <Button variant="default" onClick={onCancel} disabled={pending}>
-            {t("confirm.cancel")}
-          </Button>
-          <Button
-            color={toneColor("danger")}
-            loading={pending}
-            disabled={lossy.length > 0 && !acknowledged}
-            onClick={onConfirm}
-          >
-            {t("confirm.confirm")}
-          </Button>
-        </Group>
       </Stack>
-    </Modal>
+    </FormModal>
   );
 }

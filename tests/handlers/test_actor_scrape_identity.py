@@ -11,6 +11,7 @@ import pytest
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus, FacetKind
+from amane.db.repos import ActorFieldReviewDraft
 from amane.enums import ActorGender, SiteName
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
@@ -39,7 +40,12 @@ class _Factory:
 
 def _hot(*sites: SiteName) -> HotSettings:
     return HotSettings(
-        actor_scraping=ActorScrapingConfig(profile_sites=list(sites), image_sites=[], download_images=False)
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=list(sites),
+            image_sites=[],
+            download_images=False,
+            javdb_mode="always",
+        )
     )
 
 
@@ -106,7 +112,7 @@ async def test_same_name_other_person_is_blocked(repo: Repository) -> None:
 async def test_rename_with_continuous_works_is_adopted(repo: Repository, old: str, new: str) -> None:
     actor_id = await _actor_with_films(repo, old, ["AAA-001", "AAA-002", "AAA-003"])
     renamed = ActorMetadata(name=new, aliases=[old], birthday="1999-05-05", film_numbers=["AAA-002", "QQQ-9"])
-    wiki = ActorMetadata(name=old, birthday="1998-04-04")
+    wiki = ActorMetadata(name=old, birthday="1999-04-04")
     await _scrape(repo, actor_id, {SiteName.MINNANO: renamed, SiteName.WIKIPEDIA: wiki})
 
     actor = await repo.get_actor(actor_id)
@@ -170,24 +176,24 @@ async def test_body_data_tie_is_adopted_by_source_order_and_recorded_resolved(re
         repo,
         actor_id,
         {
-            SiteName.MINNANO: ActorMetadata(name="Alice", hip=99, birthday="1993-11-11"),
+            SiteName.MINNANO: ActorMetadata(name="Alice", hip=92, birthday="1993-11-11"),
             SiteName.JAVDB: ActorMetadata(name="Alice", hip=88, birthday="1990-02-02"),
         },
     )
     actor = await repo.get_actor(actor_id)
-    assert actor is not None and actor.hip == 99 and actor.field_sources["hip"] == "minnano"
+    assert actor is not None and actor.hip == 92 and actor.field_sources["hip"] == "minnano"
     assert actor.birthday == "1993-11-11"  # 生日平票 (库内值来源不明, 不算票): 按来源顺序取 minnano
     reviews = {r.field: r for r in await repo.list_actor_field_reviews(actor_id=actor_id)}
     assert reviews["birthday"].status is ActorFieldReviewStatus.RESOLVED
     hip = reviews["hip"]
     assert (hip.status, hip.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_priority")
-    assert hip.candidates == {"99": ["minnano"], "88": ["javdb"]} and hip.kept_value == 99
+    assert hip.candidates == {"92": ["minnano"], "88": ["javdb"]} and hip.kept_value == 92
     # 再刮一次候选没变: 已结案的行不重开
     await _scrape(
         repo,
         actor_id,
         {
-            SiteName.MINNANO: ActorMetadata(name="Alice", hip=99, birthday="1993-11-11"),
+            SiteName.MINNANO: ActorMetadata(name="Alice", hip=92, birthday="1993-11-11"),
             SiteName.JAVDB: ActorMetadata(name="Alice", hip=88, birthday="1990-02-02"),
         },
     )
@@ -199,7 +205,7 @@ async def test_user_kept_body_tie_is_not_overwritten_by_source_order(repo: Repos
     """用户对平票字段点过「保留」(kept) 且候选没变: 再刮不拿平票胜者覆盖库里现值, 行也不重开."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     sites = {
-        SiteName.MINNANO: ActorMetadata(name="Alice", hip=99),
+        SiteName.MINNANO: ActorMetadata(name="Alice", hip=92),
         SiteName.JAVDB: ActorMetadata(name="Alice", hip=88),
     }
     await _scrape(repo, actor_id, sites)
@@ -312,7 +318,7 @@ async def test_absent_recorder_keeps_vouching_across_absences(repo: Repository) 
 
 @pytest.mark.parametrize(
     ("field", "minnano", "javdb", "library"),
-    [("birthday", "1993-11-11", "1990-02-02", "1975-05-05"), ("hip", 99, 88, 70)],
+    [("birthday", "1993-11-11", "1990-02-02", "1975-05-05"), ("hip", 93, 88, 70)],
 )
 async def test_old_kept_row_is_not_reopened_by_the_library_candidate(
     repo: Repository, field: str, minnano: object, javdb: object, library: object
@@ -343,3 +349,97 @@ async def test_old_kept_row_is_not_reopened_by_the_library_candidate(
     again = next(r for r in await repo.list_actor_field_reviews(actor_id=actor_id) if r.field == field)
     assert (again.status, again.resolution) == (ActorFieldReviewStatus.RESOLVED, "kept")
     assert again.fingerprint == row.fingerprint
+
+
+async def _set_actor(
+    repo: Repository, actor_id: int, source: str | None = "manual", **values: int | str | None
+) -> None:
+    """设置库内值; ``source`` 是它在 ``field_sources`` 里的来源 (Q207: 手填 / 真实站点才算「库内」一票, 旧 NFO 与没有来源的不算)."""
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    for key, value in values.items():
+        setattr(actor, key, value)
+        if source is not None:
+            actor.field_sources = {**(actor.field_sources or {}), key: source}
+    await repo.save_actor(actor)
+
+
+async def test_single_source_birthday_far_from_stored_is_kept_and_names_the_stored_value(repo: Repository) -> None:
+    """只有一个独立来源给了生日、与库内差一年以上 (库内值手填, 算一票): 库内值保留, 待审行候选里带「库内」 (不跟任何开关)."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="manual")
+    await _scrape(repo, actor_id, {SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11")})
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1987-12-25"
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.field == "birthday" and review.status is ActorFieldReviewStatus.PENDING
+    assert review.candidates["1987-12-25"] == ["库内"] and review.candidates["1993-11-11"] == ["minnano"]
+
+
+@pytest.mark.parametrize("source", ["local_nfo", None])
+async def test_single_source_birthday_overrides_stored_value_from_legacy_nfo_or_unknown(
+    repo: Repository, source: str | None
+) -> None:
+    """Q207 用户更正: 库内生日来源是旧 NFO 或查不出来源时不算一票, 不触发「单一来源不覆盖」的保护, 照常按表决结果写."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source=source)
+    await _scrape(repo, actor_id, {SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11")})
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1993-11-11"
+    assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
+
+
+async def test_body_tie_keeps_stored_value_when_it_is_one_side(repo: Repository) -> None:
+    """库内值 (手填) 与 javdb 同值: 库内一票加 javdb 一票胜过 minnano, 不改值也不改来源."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    await _set_actor(repo, actor_id, hip=88)
+    sites: dict[SiteName, ActorMetadata | None] = {
+        SiteName.MINNANO: ActorMetadata(name="Alice", hip=93),
+        SiteName.JAVDB: ActorMetadata(name="Alice", hip=88),
+    }
+    await _scrape(repo, actor_id, sites)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.hip == 88 and actor.field_sources["hip"] == "manual"
+    assert [r.field for r in await repo.list_actor_field_reviews(actor_id=actor_id)] == []
+
+
+async def test_body_tie_with_stored_value_on_neither_side_stays_pending(repo: Repository) -> None:
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    await _set_actor(repo, actor_id, waist=65)
+    sites: dict[SiteName, ActorMetadata | None] = {
+        SiteName.MINNANO: ActorMetadata(name="Alice", waist=56),
+        SiteName.JAVDB: ActorMetadata(name="Alice", waist=61),
+    }
+    await _scrape(repo, actor_id, sites)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.waist == 65
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.field == "waist" and review.status is ActorFieldReviewStatus.PENDING
+
+
+async def test_body_tie_does_not_override_a_user_resolved_row(repo: Repository) -> None:
+    """用户已结案 (保留库内现值) 且候选没变: 平票不按来源顺序取值."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    sites: dict[SiteName, ActorMetadata | None] = {
+        SiteName.MINNANO: ActorMetadata(name="Alice", bust=88),
+        SiteName.JAVDB: ActorMetadata(name="Alice", bust=83),
+    }
+    # 库内没有 bust: 第一次刮削按来源顺序取 93 (自动行); 改成「用户已处理」的待审行再刮一次
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [
+            ActorFieldReviewDraft(
+                field="bust",
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={"88": ["minnano"], "83": ["javdb"]},
+                kept_value=None,
+                reason="x",
+            )
+        ],
+    )
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.id is not None
+    await repo.resolve_actor_field_review(row.id)
+    await _scrape(repo, actor_id, sites)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.bust is None
+    (after,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert after.status is ActorFieldReviewStatus.RESOLVED and after.resolution == "kept"

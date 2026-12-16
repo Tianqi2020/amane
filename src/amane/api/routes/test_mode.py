@@ -12,6 +12,7 @@ from ...handlers import TestModeUndoPayload
 from ...handlers.test_mode import entry_library
 from ...library.journal import get_journal
 from ...library.undo import clear_residues, commit_journal, find_residues, undo_roots, undo_storage_bytes
+from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
     TestModeClearResiduesResponse,
@@ -76,7 +77,7 @@ async def get_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeStatusRespo
 
 
 @router.post("/undo", status_code=202)
-async def undo_test_mode(repo: RepoDep) -> TestModeUndoResponse:
+async def undo_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeUndoResponse:
     """提交撤回任务; 同时只允许一个排队或运行."""
     if await repo.list_tasks(statuses=_ACTIVE, task_types=(TaskType.TEST_MODE_UNDO,), limit=1):
         raise HTTPException(status_code=409, detail="已有撤回任务在排队或运行")
@@ -88,7 +89,11 @@ async def undo_test_mode(repo: RepoDep) -> TestModeUndoResponse:
         )
     if not await asyncio.to_thread(get_journal().effective_entries):
         raise HTTPException(status_code=409, detail="没有可撤回的记录")
-    task = await repo.create_task(task_type=TaskType.TEST_MODE_UNDO, payload=TestModeUndoPayload())
+    task = await repo.create_task(
+        task_type=TaskType.TEST_MODE_UNDO,
+        payload=TestModeUndoPayload(),
+        priority=interactive_priority(config.hot, TaskType.TEST_MODE_UNDO),  # (fork) 交互任务提档
+    )
     assert task.id is not None
     logger.info("test mode undo submitted", task_id=task.id)
     return TestModeUndoResponse(task_id=task.id)

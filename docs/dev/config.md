@@ -72,6 +72,8 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `network.proxy_exits` (fork 代理池, 见 [proxy-pool.md](proxy-pool.md)) 的名字限小写字母 / 数字 / `_` / `-`, `direct` / `global` 保留; 站点 `proxy_exits` 里引用的名字在池里不存在只记一条 warning (只写名字), 不拒绝保存. `network.rate_limits` 的键规范化为小写主机名 (去协议、路径、端口), 与 `WebClient` 取限速器时用的 `httpx.URL(url).host` 同一写法; 值须大于 0. `watcher.media_extensions` 规范化为小写、带前导点、去重.
 
+`network.host_gate_actor_first` (fork, 默认开): 同一主机上演员与影片来源共用的主机门 (`crawlers/host_gate.py`: minnano、seesaawiki.jp、javdatabase) 排队时演员刮削的请求先取 (`ActorCrawler.fetch` 置 `priority_lock.actor_request`), 同级先来后到, 影片请求等满 60 秒 (`priority_lock.AGING_SECONDS`) 后与演员同级以防饿死; 间隔、在途上限、冷却不变. 随热重载对新建的出站通道生效; 关闭后与旧版 FIFO 完全一致. 排队实现见 `crawlers/priority_lock.py`.
+
 ## 设置表单的 schema 扩展
 
 扩展键清单与类型见 `web/src/components/schema-form/schema/types.ts`; 下列两个键是前后端契约, 后端经 `ApplyTiming` / `_visible_when` 写入, 前端在 `FieldRouter` 与 `FieldChrome` 消费:
@@ -186,8 +188,20 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `actor_scraping.defer_slow_sites` | 开 | 演员刮削里 javdb 限速排队超上限就先放一边, 排补抓任务 |
 | `actor_scraping.defer_max_wait_seconds` | 20 | 上面的排队上限 (秒) |
 | `actor_scraping.withdraw_untrusted` | 开 | 不可信来源站的别名 / 字段不写入演员 |
+| `actor_scraping.fill_only_mode` | `on_demand` | 只填空来源 avwiki_perfect (与 sougouwiki 同在 seesaawiki.jp, 主机门串行) 先不请求; 其它站和库里合起来生日 / 身高 / 三围 / 罩杯仍有空、其它站取值矛盾 (生日不同、数值差超容差)、某个字段只有一个独立来源给值 (交叉核对)、手动重刮 (`ask_javdb`) 或补抓任务时才请求; 旧快照照常参与. `always` = 每次请求 (`handlers/actor_fill_gate.py`) |
+| `actor_scraping.javdb_mode` | `on_demand` | javdb 只在其它站没命中 / 缺头像 (gfriends、minnano、avbase 都没给) / 用户手动重刮 (`ask_javdb`) / 补抓任务时请求; `always` = 每次请求. 启动时撤掉队列里不满足前两条的补抓任务 (`handlers/actor_javdb_gate.py`) |
+| `scraping.poster_min_height` | 400 | 海报候选低于此高度不当首选, pics 预览缩略图丢弃, 封面放宽比例后可裁切; 0 = 旧行为 (`media/poster_pick.py`) |
+| `scraping.poster_prefer_hires` | 开 | 当选的来源海报 (不是裁切出的) 高度不到 1000 时, 多试一张没试过的 DMM aws ps; 它的高度 >= 当选者 1.5 倍、是竖版正面、过得了宽高比取舍才换; 与 `poster_min_height` 无关 (`media/poster_pick.py::hires_upgrade`) |
+| `scraping.placeholder_auto` | 开 | 占位图自动规则 (按数据校准图源、同片别站比封面、同一网址多个番号共用); 裁决留 `by`, `POST /api/placeholders/auto-undo` 按规则撤销 (`media/placeholder_auto.py`) |
+| `worker.fair_share` / `worker.fair_share_slots` | 开 / 2 | 工作位公平分配 (`scheduler/worker.py::_claim`): 优先级高于 0 的排队任务 (交互 / 管理任务) 照旧最先; 其余每种有排队任务的类型在跑个数不足 `fair_share_slots` 时先取它 (类型之间仍按优先级、创建时间), 再回到全局按优先级. 类型上限、`held_types`、互斥组、暂停照常生效; 关闭 = 严格按优先级 |
+| `worker.interactive_priority` | 10 | 用户手动提交的交互任务 (一次不超过 3 个) 入队优先级; 0 = 关闭; 只在路由入队处生效, 认领逻辑不变 (`scheduler/interactive.py`) |
+| `reviews.rejudge_frozen_scope` | 开 | 重审预估时冻结判过的行 (`review_rejudge_previews`, 保留 24 小时), 执行按行核对, 变动的行只跳过 (`reviews/rejudge/frozen.py`) |
 | `scraping.costar_gap_narrow` | 开 | 共演缺口只问完整名单站, 两站一致即停 |
 | `scraping.rescue_auto_retry` | 开 | 站点恢复后自动补抓兜底失败行 |
+| `scraping.avwiki_alt_slug` | 开 | AV-wiki (av-wiki.net) 兜底来源网址第一种写法 `/ipx-193/` 打不开 / 页面不存在时再试 FANZA 品番写法 `/ipx00193/` (多一次请求, 页面品番核对不变; 不用站内搜索) |
+| `scraping.rescue_resolve_filled` | 开 | 兜底失败行想补的字段都已有值时自动结案 (`resolved_by=filled_elsewhere`, 不含 `costar_only` 行); 启动与每次刮削写库后跑; 撤销 `POST /api/maintenance/rescue-filled/revert` |
 | `scraping.rescue_fault_threshold` | 3 | 连续失败几次判站点故障 |
 | `scraping.rescue_retry_max` | 2 | 每行自动补抓上限 |
 | `scraping.rescue_retry_batch` | 200 | 每次恢复最多补抓部数 |
+
+**质询记忆重探** (`network.browser.challenge_reprobe_minutes`, 默认 10, 0 关闭): `use_browser=auto` 的来源被 Cloudflare 质询挡住后记 12 小时改走 solver; 一时的质询 (限速 / 出口 / 指纹) 会让整段时间每个请求都白走 solver. 开着时记忆期间每隔这么多分钟放一个请求直连试探, 通了 (或 404 这类站点正常应答) 忘掉记忆, 又被拦照常转 solver 并续记; solver 手里有可复用的 clearance 时 (`BrowserPool.has_clearance`) 不探. Cloudflare 凭证复用本身是 `network.browser.solver_reuse_clearance` (默认开, 直连复用 solver 的 cf_clearance + UA, 被拦才回退); 出口须与 solver 一致, 实测 solver 与本机直连同一公网 IP, solver 的 `proxy` 参数 (trawl 1.3.1) 不生效, 所以复用必须直连 (`solver_reuse_proxy` 留空).

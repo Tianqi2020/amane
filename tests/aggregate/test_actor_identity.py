@@ -235,13 +235,13 @@ class TestIndependentVotes:
         """身体数据与生日票数相同: 按资料来源顺序取优先站的值 (不算冲突; 生日从 Q207 起也如此)."""
         results = {
             "javdb": ActorMetadata(name="X", hip=88, birthday="1990-01-01"),
-            "minnano": ActorMetadata(name="X", hip=99, birthday="1991-01-01"),
+            "minnano": ActorMetadata(name="X", hip=92, birthday="1991-01-01"),
         }
         evidence = dict.fromkeys(results, Evidence.NONE)
         votes = vote_fields(results, evidence, order=ORDER, tiebreak_fields=TIEBREAK_FIELDS)  # type: ignore[arg-type]
-        assert votes["hip"].conflict is False and votes["hip"].winner == 99
+        assert votes["hip"].conflict is False and votes["hip"].winner == 92
         assert votes["hip"].winner_site == "minnano" and votes["hip"].tiebreak == "priority"
-        assert votes["hip"].candidates == {"88": ("javdb",), "99": ("minnano",)}  # 各方候选保留
+        assert votes["hip"].candidates == {"88": ("javdb",), "92": ("minnano",)}  # 各方候选保留
         assert votes["birthday"].conflict is False and votes["birthday"].winner == "1991-01-01"
         assert votes["birthday"].tiebreak == "priority"
 
@@ -843,7 +843,7 @@ class TestJavdatabaseBirthdayConflict:
         assert res.votes["birthday"].winner == "1992-02-02" and not res.conflicts
 
     def test_library_wins_leaves_value_to_library(self) -> None:
-        """库内值一方胜 (两个站都不同意、各自一票对不过库内 + 一站): 不写生日, 来源不是库内."""
+        """库内值一方胜 (库内值与 minnano 一致, 两票胜): 不写生日, 库内值与来源都不动."""
         results: dict[str, ActorMetadata | None] = {
             "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
             "javdatabase": ActorMetadata(name="X", birthday="1992-02-02"),
@@ -855,9 +855,9 @@ class TestJavdatabaseBirthdayConflict:
             order=self.ORDER_JDB,
             library={"birthday": LibraryValue("1990-01-01", "manual")},
         )
-        assert res.votes["birthday"].winner == "1990-01-01"
+        assert res.votes["birthday"].winner == "1990-01-01" and res.votes["birthday"].winner_site == "库内"
         merged = merge_actor_checked(results, res, profile_sites=self.ORDER_JDB, image_sites=[])
-        assert merged.birthday == "1990-01-01"
+        assert merged.birthday is None and "birthday" not in merged.field_sources  # 库内值保留, 来源也不动
 
     def test_library_from_a_site_that_spoke_again_is_not_a_vote(self) -> None:
         """库内值的来源站本次又给出了这个字段的值 (同来源组也算): 库内值不多算一票; 该站没给这个字段时仍算."""

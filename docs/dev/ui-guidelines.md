@@ -80,7 +80,8 @@
 
 - 表单弹窗用 `FormModal`: 尺寸两档 (`form` = `min(64rem, 94vw)`, `simple` = lg); 页脚右对齐「取消 default / 保存 filled」, 长表单页脚吸底; md 以下全屏; 保存中 loading, 错误显示在页脚上方. [raw-modal]
 - 确认框用 `lib/confirm` (危险动作的确认按钮 red).
-- 查看器 (剧照大图、裁切、对比来源) 可以用 `Modal`, 经审核记入基线.
+- 查看器 (剧照大图、裁切、对比来源) 可以用 `Modal`, 经审核记入基线. 第 11 批审核后基线里留下的 `Modal` 只有这几类: 工具面板的弹窗外壳 (清理、图片回收站、旧文件清理、分类名工具、规则管理; 内容是带自己按钮的面板, 且有 `embedded` 内嵌形态)、自带页脚或吸底保存条的编辑器 (演员 / 影片编辑的 `UnsavedChangesBar`、插件设置、合并来源、裁切)、只读查看或进度 (剧照、弃置 NFO 进度、文件浏览器)、多步向导 (来源清理)、动作不是「取消 / 保存」的弹窗 (用户标签「添加 / 移除」两个动作)、共享件自身 (`lib/confirm`).
+- `FormModal` 的 `submitColor`: 危险确认传 `red`, 需注意的确认 (弃置、改绑) 传 `yellow`; 确认框要自带勾选或清单时也用 `FormModal` (`submitDisabled` 控制可否确认, `onExitTransitionEnd` 复位勾选).
 - 抽屉只用于窄屏筛选 (底部) 与窄屏侧栏 (`routes/feeds.index.tsx` 的范式).
 
 ## 8. 空、加载、错误

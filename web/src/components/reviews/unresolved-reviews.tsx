@@ -5,7 +5,6 @@ import {
   Checkbox,
   Collapse,
   Group,
-  Modal,
   Paper,
   Stack,
   Text,
@@ -33,6 +32,7 @@ import type {
   UnresolvedReleaseFilter,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { FormModal } from "@/components/common/form-modal";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -423,10 +423,15 @@ export function UnresolvedReviews() {
           ))}
         </Stack>
       </ReviewTabLayout>
-      <Modal
+      <FormModal
         opened={confirm != null}
         onClose={() => setConfirm(null)}
         title={t("unresolved.requeueButton")}
+        size="simple"
+        stickyFooter={false}
+        submitting={requeue.isPending}
+        submitLabel={t("unresolved.requeueDo")}
+        onSubmit={() => requeue.mutate({ query: { dry_run: false, confirm: true } })}
       >
         <Stack gap="sm">
           <Text size="sm">
@@ -438,19 +443,8 @@ export function UnresolvedReviews() {
           <Text size="sm" c={confirm?.held ? "yellow" : "red"}>
             {confirm?.held ? t("unresolved.requeueConfirmHeld") : t("unresolved.requeueConfirmNow")}
           </Text>
-          <Group justify="flex-end" gap="xs">
-            <Button variant="default" onClick={() => setConfirm(null)}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button
-              loading={requeue.isPending}
-              onClick={() => requeue.mutate({ query: { dry_run: false, confirm: true } })}
-            >
-              {t("unresolved.requeueDo")}
-            </Button>
-          </Group>
         </Stack>
-      </Modal>
+      </FormModal>
     </>
   );
 }

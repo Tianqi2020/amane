@@ -85,6 +85,8 @@ export const SETTINGS_LAYOUT = [
               "costar_supplement",
               "costar_gap_narrow",
               "rescue_auto_retry",
+              "rescue_resolve_filled",
+              "avwiki_alt_slug",
               "rescue_fault_threshold",
               "rescue_retry_max",
               "rescue_retry_batch",
@@ -130,6 +132,9 @@ export const SETTINGS_LAYOUT = [
             fields: [
               "download_resources",
               "crop_poster",
+              "poster_min_height", // (fork) 第六批: 海报挑选
+              "poster_prefer_hires",
+              "placeholder_auto",
               "verify_cover",
               "trailer_keep_days",
               "poster_ratio",
@@ -215,6 +220,7 @@ export const SETTINGS_LAYOUT = [
         ],
       },
       { id: "performer_flag", blocks: [{ section: "performer_flag" }] },
+      { id: "reviews", blocks: [{ section: "reviews" }] }, // (fork) 审核重审
       {
         id: "javlibrary_sync",
         hidden: true,
@@ -302,8 +308,15 @@ export const SETTINGS_LAYOUT = [
         blocks: [
           {
             section: "network",
-            fields: ["proxy", "timeout", "max_retries", "tls_insecure_hosts", "browser"],
-            advanced: ["max_retries", "tls_insecure_hosts"],
+            fields: [
+              "proxy",
+              "timeout",
+              "max_retries",
+              "tls_insecure_hosts",
+              "host_gate_actor_first",
+              "browser",
+            ],
+            advanced: ["max_retries", "tls_insecure_hosts", "host_gate_actor_first"],
           },
           { section: "network", title: "proxyExits", fields: ["proxy_exits"] }, // (fork) 代理池
         ],

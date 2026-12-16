@@ -27,7 +27,8 @@ from ..net.errors import FailureReason, RequestError, SourceError
 from .archive_pool import ArchiveGatePool, pooled_plan  # (fork) 多出口
 from .http import capture_response
 from .models import ArchiveRef, MediaMetadata
-from .queue_clock import current_queue_clock
+from .priority_lock import PrioritySemaphore, actor_request
+from .queue_clock import current_queue_clock, queue_wait
 
 if TYPE_CHECKING:
     from .http import HttpClient
@@ -99,8 +100,13 @@ class ArchiveGate:
     门还有一个限速冷却 (``cool_down``): 冷却期内新来的和排队中的请求都不再发出, 直接以 ``rate_limited`` 失败."""
 
     def __init__(self) -> None:
-        self._lock = asyncio.Lock()
+        self._lock = PrioritySemaphore(
+            1
+        )  # (fork) 带优先级的锁: ``actor_first`` 开时演员请求先取, 关时与 ``asyncio.Lock`` 一样 FIFO
+        self.actor_first = False  # (fork) 演员刮削的请求在本门排队时先于影片刮削 (``host_gate.gate_for`` 按设置给)
         self._last = 0.0
+        self._next_slot = 0.0  # (fork) 发出时刻间隔模式下下一次最早的发出时刻
+        self._in_flight: PrioritySemaphore | None = None  # (fork) 发出时刻间隔模式的同时在途上限
         self._cooldown_until = 0.0
 
     def cool_down(self, seconds: float) -> None:
@@ -110,6 +116,9 @@ class ArchiveGate:
     def cooldown_remaining(self) -> float:
         """(fork) 冷却还剩几秒 (没在冷却为 0)."""
         return max(0.0, self._cooldown_until - time.monotonic())
+
+    def _high(self) -> bool:
+        return self.actor_first and actor_request.get()
 
     def _check_cooldown(self) -> None:
         if time.monotonic() < self._cooldown_until:
@@ -124,17 +133,24 @@ class ArchiveGate:
         call: Callable[[], Awaitable[T]],
         *,
         queue_limit: float | None = None,
+        slot_paced: bool = False,
+        max_in_flight: int = 2,
     ) -> T:
         """在门里执行 ``call``. 等锁的时间记进当前上下文的 ``QueueClock`` (若有); ``queue_limit`` (秒, ``None`` = 不限) 内
         没等到就放弃, 抛 ``SourceError(TIMEOUT, detail="queue_timeout")``; 冷却中抛 ``SourceError(RATE_LIMITED, detail="cooldown")``.
         两种放弃 ``call`` 都一次也没执行."""
         self._check_cooldown()
+        if (
+            slot_paced
+        ):  # (fork) 只规定相邻两次的发出时刻至少隔 interval, 请求可以重叠, 同时在途最多 ``max_in_flight`` 个
+            return await self._run_slotted(interval, call, queue_limit, max_in_flight)
         await self._acquire(queue_limit)
         try:
             self._check_cooldown()  # 排队期间别人撞上了限速
             wait = self._last + interval - time.monotonic()
             if wait > 0:
-                await _sleep(wait)
+                with queue_wait():  # (fork) 等间隔也算排队
+                    await _sleep(wait)
             try:
                 result = await call()
             finally:
@@ -146,13 +162,53 @@ class ArchiveGate:
         finally:
             self._lock.release()
 
+    async def _run_slotted[T](
+        self, interval: float, call: Callable[[], Awaitable[T]], queue_limit: float | None, max_in_flight: int
+    ) -> T:
+        """(fork) 发出时刻间隔模式: 先占一个在途名额 (最多 ``max_in_flight`` 个同时在途), 再在锁里领下一个发出时刻
+        (与上一个发出时刻至少隔 ``interval`` 秒), 锁外等到那个时刻才发; 响应回来不影响后面的发出时刻. 等名额、等发出时刻都记进排队."""
+        if self._in_flight is None:
+            self._in_flight = PrioritySemaphore(max_in_flight)
+        clock = current_queue_clock()
+        if clock is not None:
+            clock.begin()
+        try:
+            async with asyncio.timeout(queue_limit):
+                await self._in_flight.acquire(high=self._high())
+        except TimeoutError:
+            if clock is not None:
+                clock.abort = "queue_timeout"
+            raise SourceError(FailureReason.TIMEOUT, detail="queue_timeout") from None
+        finally:
+            if clock is not None:
+                clock.end()
+        try:
+            await self._acquire(queue_limit)
+            try:
+                self._check_cooldown()
+                now = time.monotonic()
+                slot = max(now, self._next_slot)
+                self._next_slot = slot + interval
+            finally:
+                self._lock.release()
+            if slot > now:
+                with queue_wait():
+                    await _sleep(slot - now)
+            result = await call()
+            clock = current_queue_clock()
+            if clock is not None:
+                clock.abort = None
+            return result
+        finally:
+            self._in_flight.release()
+
     async def _acquire(self, limit: float | None) -> None:
         clock = current_queue_clock()
         if clock is not None:
             clock.begin()
         try:
             async with asyncio.timeout(limit):
-                await self._lock.acquire()
+                await self._lock.acquire(high=self._high())
         except TimeoutError:
             if clock is not None:
                 clock.abort = "queue_timeout"

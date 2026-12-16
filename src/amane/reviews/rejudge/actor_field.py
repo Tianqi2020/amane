@@ -29,6 +29,7 @@ from ...aggregate.actor_identity import (
     library_values,
     vote_fields,
 )
+from ...aggregate.actor_vote import STORED_SITE
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldReviewStatus
@@ -60,7 +61,7 @@ def vote_for_candidates(
 
     ``order`` 是演员资料来源顺序, 候选里不在其中的站排在最后. 与刮削时共用 ``vote_fields``, 容差与分组都一致.
     ``library`` 是当前库内值与来源 (``library_values`` 判过算一票的); 候选里记着的 ``LIBRARY_SITE`` 一项是当时的库内值, 不用,
-    以现在库里的值为准."""
+    以现在库里的值为准. 候选里代表库内现值的旧假站点 (``STORED_SITE``) 同样不计票."""
     if field not in VOTE_FIELDS:
         return None
     results: dict[str, ActorMetadata] = {}
@@ -70,7 +71,7 @@ def vote_for_candidates(
         except ValueError:
             return None
         for site in sites:
-            if site == LIBRARY_SITE:
+            if site in (LIBRARY_SITE, STORED_SITE):
                 continue
             results[site] = ActorMetadata.model_validate({"name": "", field: parsed})
     if not results:

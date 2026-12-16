@@ -23,8 +23,10 @@ from ..db.repository import Repository
 from ..events import EventBus
 from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
+from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
 from ..handlers.duration_review import check_durations
 from ..handlers.file import reconcile_organize_intents
+from ..handlers.rescue_failures import resolve_filled_elsewhere  # (fork)
 from ..handlers.scan_duplicates import cancel_scan_alert_rebuilds, request_scan_alert_rebuild
 from ..handlers.scrape import set_alert_sink
 from ..javlibrary_sync.auto import JavlibrarySyncAuto  # (fork)
@@ -53,6 +55,7 @@ from ..plugins.manager import PluginManager
 from ..release import ReleaseChecker
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
+from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
 from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
 from ..scheduler.service import WatcherService
 from ..scheduler.worker import REQUEUE_ON_SHUTDOWN, AsyncWorker
@@ -435,6 +438,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
                 worker.set_paused(True)
                 resume_pending = True
                 logger.warning("unfinished tasks wait for decision", **unfinished.model_dump(exclude={"root_task_ids"}))
+    await align_queued_priorities(repo, hot)  # (fork) 交互任务提档: 排队中的存量按设置校正
+    await resolve_filled_elsewhere(
+        repo, hot
+    )  # (fork) 兜底失败行: 想补的字段已被别的站补齐的启动时标成已解决 (在交互任务校正之后、worker 启动之前)
+    await cancel_unneeded_followups(repo, hot)  # (fork) javdb 按需: 队列里不满足条件的补抓任务撤掉
     worker.start()
     await post_batch_dedup.resume()  # (fork) 重启前因全局还有刮削在跑而推迟的自动查重 (库里有「待查重」标记) 补触发
     # 兜底: 新建演员的入队曾失败 / 被开关挡住时, 没有快照也没排过任务的演员在这里补排 (尊重 auto_scrape).
