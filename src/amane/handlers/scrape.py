@@ -462,6 +462,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 启用 metadata 缓存时读取 raw 快照.
         use_metadata_cache = CacheKind.metadata in payload.use_cache or scope.active
         db_data = await self._repo.get_metadata_by_number(payload.number, variant) if use_metadata_cache else None
+        if scope.active and db_data is None:  # (fork) 没有条目就没有快照可复用, 只重做一部分无从谈起
+            rec.warning("partial rescrape without an entry", parts=sorted(str(p) for p in scope.parts))
+            return TaskResult(success=False, error=f"番号 {payload.number} 还没刮过, 不能只重做一部分, 请整部刮削")
         # 来源追溯的一键重刮: 点名的可疑站不复用库里的快照 (其余站照常用缓存), 强制重新请求.
         cache_raw = (
             {key: snap for key, snap in db_data.raw.items() if key.split(":", 1)[0] not in payload.fresh_sites}
@@ -515,10 +518,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         route = [site for site in route if str(site) not in moved]
         rescue = [site for site in rescue if site in on_demand or site not in {str(s) for s in route}]
-        if payload.only_sites or scope.active:
-            # 只补抓指定的站: 没点名的兜底来源不请求; 点名的兜底站照常按第三段的触发条件请求 (影片仍缺它能补的字段才发请求). (fork) Q214
-            only_named = {str(site) for site in fetch_sites}
-            rescue = [site for site in rescue if site in only_named]
+        # (fork) 只补抓指定的站 / 按部分重刮: 兜底链原样保留 (没点名的兜底站只读库里的快照, 不请求, 见下面的 ``cache_only_sites``),
+        # 这样兜底站补过的字段、自动补的共演与兜底快照的 ``_stale`` 都不会因为这次范围窄而被改写. 点名的兜底站照常按第三段的触发条件请求.
         if ambiguous:
             # 同号有兄弟条目却区分不了是哪一部: 站点结果可能是另一部片, 只用文件旁的旧 NFO, 不核对网上结果, 也不请求兜底来源.
             route = [SiteName.LOCAL_NFO]
@@ -662,7 +663,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的旧快照: 不论是否用缓存, 都从库里取来参与聚合.
         stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
         with (
-            cache_only_sites([str(name) for name in crawlers if str(name) not in only] if limited else ()),
+            cache_only_sites(
+                [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
+            ),
             frozen_snapshots(stored.raw if stored is not None else None),
             fresh_sites([str(name) for name in payload.fresh_sites]),
             title_noise_patterns(start_hot.scraping.title_noise_patterns),
@@ -854,9 +857,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if legacy is not None and prior is not None and prior.id is not None and locked_now:
             prior_rows, _ = await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000)
             in_scope = set(RECONCILE_FIELDS)
-            if payload.reimport_reset and payload.reimport_fields:
+            narrowed = bool(payload.reimport_reset and payload.reimport_fields)
+            if narrowed:
                 # 指定了重导字段: 范围外的字段锁、值、审核行原样保留 (只留旧行, 不插新行, 也不改 reason); 不认识的锁名跳过.
                 in_scope = set(payload.reimport_fields) & set(RECONCILE_FIELDS)
+            if scope.active:  # (fork) 按部分重刮: 范围外的字段 (值保持现值) 它们的锁与审核行也不动
+                in_scope &= set(scope.fields)
+            if narrowed or scope.active:
                 preserved_by_scope = {
                     field for field in map(_lock_field, locked_now) if field is not None and field not in in_scope
                 }
@@ -1188,12 +1195,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             current().site_outcomes(),
             {*result.frozen_sites, *result.skip_reasons},
         )
+        # (fork) 按部分重刮: 范围外字段的值没动, 它们的旧判定行也原样留着 (只重译时不改别的字段的旧 NFO 判定).
+        out_of_scope_reviews: set[MetadataField] = (
+            set(scope.keep_fields) & set(RECONCILE_FIELDS) if scope.active else set()
+        )
         if legacy is not None:
             _, outcome = legacy
             # 写库事务里核对后仍锁着的 (规划之后被改过) 与规划时就保持的字段一样, 保留原判定行.
             still_locked = {name for name in released_locks if str(name) in meta.locked_fields}
             await self._repo.replace_nfo_reviews(
-                meta.id, outcome.reviews, keep={*held_by_lock, *still_locked}, preserve=preserved_by_scope
+                meta.id,
+                outcome.reviews,
+                keep={*held_by_lock, *still_locked},
+                preserve=preserved_by_scope | out_of_scope_reviews,
             )
         elif snapshot_import is not None and snapshot_import.outcome is not None:
             outcome, old_rows = snapshot_import.outcome, snapshot_import.old_rows
@@ -1214,7 +1228,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 == (review.status, review.choice, review.nfo_value, review.online_value)
             }
             await self._repo.replace_nfo_reviews(
-                meta.id, outcome.reviews, keep=locked_here & mine, preserve=unchanged | (locked_here - mine)
+                meta.id,
+                outcome.reviews,
+                keep=locked_here & mine,
+                preserve=unchanged | (locked_here - mine) | out_of_scope_reviews,
             )
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
@@ -1271,7 +1288,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ProvenanceStage.AGGREGATE: not scope.active or ScrapePart.metadata in scope.parts,
             ProvenanceStage.TRANSLATE: scope.translates,
             ProvenanceStage.IMAGES: scope.images,
-            ProvenanceStage.LEGACY_NFO: scope.reads_text,
+            ProvenanceStage.LEGACY_NFO: scope.reconciles_nfo,
         }
         used: dict[ProvenanceStage, HotSettings] = {
             **({ProvenanceStage.AGGREGATE: start_hot} if in_scope[ProvenanceStage.AGGREGATE] else {}),
@@ -1482,6 +1499,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     *result.stale_fallback_keys,
                     *(key for key in meta.raw if key.split(":", 1)[0] in result.frozen_sites),
                 },
+                keep_fields=[
+                    str(f) for f in PartsScope.of(payload).keep_fields
+                ],  # (fork) 按部分重刮: 范围外字段沿用上一条判定
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
         except Exception:
@@ -1642,6 +1662,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         scope = set(RECONCILE_FIELDS)
         if payload.reimport_reset and payload.reimport_fields:
             scope &= set(payload.reimport_fields)
+        parts = PartsScope.of(payload)  # (fork)
+        if parts.active:
+            scope &= set(parts.fields)
         rows, _ = await self._repo.list_nfo_reviews(metadata_id=prior.id, limit=1000)
         released, _ = plan_lock_release(prior, [row.review for row in rows], scope)
         return frozenset(str(name) for name in released)

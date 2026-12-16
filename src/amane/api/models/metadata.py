@@ -276,6 +276,8 @@ class MetadataBatchScrapeRequest(BaseModel):
     def _fields_need_reset(self) -> Self:
         if self.reimport_fields and not self.reimport_reset:
             raise ValueError("reimport_fields 只在 reimport_reset 开启时生效")
+        if self.reimport_reset and self.parts and ScrapePart.metadata not in self.parts:
+            raise ValueError("reimport_reset 要重判文本字段, parts 里必须含 metadata")  # (fork)
         if self.parts and "no_organize" not in self.model_fields_set:
             self.no_organize = True  # (fork) 按部分重刮不顺带排整理
         return self

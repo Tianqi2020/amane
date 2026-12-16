@@ -16,6 +16,7 @@ from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers.models import ScrapePart
 from amane.lineage import runtime
 from amane.lineage.store import LineageStore
 from amane.lineage.trace import TraceQuery, selfcheck, trace
@@ -549,3 +550,28 @@ async def test_locked_plot_writes_no_kept_notes(
     assert plot_rows
     assert all("kept_original" not in (r["steps"] or "") for r in plot_rows)
     assert all("ヴェルフィーネクロニカ" not in r["value"] for r in plot_rows)
+
+
+@pytest.mark.asyncio
+async def test_partial_rescrape_keeps_out_of_scope_value_rows(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore
+) -> None:
+    """(fork) 按部分重刮: 范围外字段 (这里是图片) 的取值行沿用上一条判定的来源与原始网址, 不按这次聚合重新认定."""
+    data = _one_film({DMM: 147, BUS: 147, DB: 147})
+    metadata_id = await _scrape(repo, resource_store, data, minutes=147)
+    keys = ("field", "item_index", "item_group", "value", "origin", "source_key", "payload_sha256", "resource_url")
+    images = {"poster_urls", "thumb_urls", "trailer_urls", "extrafanart_urls"}
+
+    def picture(rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+        return sorted((tuple(r[k] for k in keys) for r in rows if r["field"] in images), key=repr)
+
+    before = picture(await _rows(store))
+    assert before
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None
+    handler = ScrapeHandler(repo=repo, factory=_Factory(data), resource_store=resource_store, pipeline_config=_config())
+    result = await handler.handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, parts={ScrapePart.metadata})
+    )
+    assert result.success, result.error
+    assert picture(await _rows(store)) == before

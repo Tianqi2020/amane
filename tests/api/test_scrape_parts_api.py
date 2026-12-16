@@ -10,6 +10,7 @@ from amane.api.models import ScrapeRequest
 from amane.db.models import TaskType
 from amane.db.repos.tasks import _merge_queued_scrape
 from amane.handlers.models import ScrapePart
+from amane.observability.provenance import ProvenanceStage
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -56,6 +57,28 @@ def test_request_cleans_site_names_and_rejects_unknown_parts() -> None:
     [
         ({"number": "A"}, {"number": "A", "parts": ["images"]}, {"number": "A"}),  # 整部不被部分降级
         ({"number": "A", "parts": ["images"]}, {"number": "A"}, {"number": "A"}),  # 整部取代部分
+        # 新的只含 only_sites 也是部分; 旧的整部保留, 新点名的站并进旧的 fresh_sites, 参数合并
+        (
+            {"number": "A", "use_cache": ["metadata", "trans"], "fresh_sites": ["x"]},
+            {"number": "A", "only_sites": ["dmm"], "use_cache": ["metadata"], "legacy_nfo": True, "no_organize": True},
+            {
+                "number": "A",
+                "use_cache": ["metadata"],
+                "fresh_sites": ["x", "dmm"],
+                "legacy_nfo": True,
+                "no_organize": True,
+            },
+        ),
+        (  # 旧的是只补抓指定站, 新的整部: 整部取代
+            {"number": "A", "only_sites": ["dmm"]},
+            {"number": "A", "use_cache": ["metadata"]},
+            {"number": "A", "use_cache": ["metadata"]},
+        ),
+        (  # 一方没有 parts (全部步骤): 并集也是全部步骤
+            {"number": "A", "only_sites": ["dmm"], "readjudicate": True},
+            {"number": "A", "parts": ["images"], "only_sites": ["javdb"]},
+            {"number": "A", "only_sites": ["dmm", "javdb"], "fresh_sites": [], "readjudicate": True},
+        ),
         (
             {"number": "A", "parts": ["images"], "only_sites": ["dmm"]},
             {"number": "A", "parts": ["translation"], "only_sites": ["javdb"], "use_cache": []},
@@ -106,3 +129,43 @@ async def test_metadata_batch_scrape_carries_parts(client: AsyncClient, repo: Re
     plain = await client.post("metadata/batch/scrape", json={"ids": [meta.id]})
     plain_task = await repo.get_task(plain.json()["task_ids"][0])
     assert plain_task is not None and "parts" not in plain_task.payload and not plain_task.payload.get("no_organize")
+
+
+@pytest.mark.parametrize(
+    ("body", "ok"),
+    [
+        ({"reimport_reset": True}, True),
+        ({"reimport_reset": True, "parts": ["metadata"]}, True),
+        ({"reimport_reset": True, "parts": ["metadata", "images"]}, True),
+        ({"reimport_reset": True, "parts": ["images"]}, False),
+        ({"reimport_reset": True, "parts": ["translation"]}, False),
+        ({"parts": ["images"]}, True),
+    ],
+)
+def test_batch_reimport_reset_needs_the_metadata_part(body: dict[str, Any], ok: bool) -> None:
+    from amane.api.models.metadata import MetadataBatchScrapeRequest
+
+    if ok:
+        MetadataBatchScrapeRequest.model_validate({"ids": [1], **body})
+    else:
+        with pytest.raises(ValidationError):
+            MetadataBatchScrapeRequest.model_validate({"ids": [1], **body})
+
+
+@pytest.mark.parametrize(
+    ("stage", "payload", "covered"),
+    [
+        (ProvenanceStage.LEGACY_NFO, {"legacy_nfo": True}, True),
+        (ProvenanceStage.LEGACY_NFO, {"legacy_nfo": True, "parts": ["metadata"]}, True),
+        (ProvenanceStage.LEGACY_NFO, {"legacy_nfo": True, "parts": ["images"]}, False),  # 只重做图片不读旧 NFO
+        (ProvenanceStage.LEGACY_NFO, {"legacy_nfo": True, "parts": ["translation"]}, False),
+        (ProvenanceStage.LEGACY_NFO, {"parts": ["metadata"]}, False),
+        (ProvenanceStage.IMAGES, {"parts": ["images"], "use_cache": ["metadata", "trans"]}, True),
+        (ProvenanceStage.IMAGES, {"parts": ["translation"]}, False),
+        (ProvenanceStage.TRANSLATE, {"parts": ["metadata"], "use_cache": ["metadata"]}, True),
+    ],
+)
+def test_provenance_redo_cover_check(stage: ProvenanceStage, payload: dict[str, Any], covered: bool) -> None:
+    from amane.api.support.provenance_redo import _scrape_covers
+
+    assert _scrape_covers(stage)(payload) is covered

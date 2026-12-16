@@ -162,7 +162,10 @@ async def rescrape_payload_for(repo: Repository, metadata_id: int) -> Any | None
         legacy_nfo=legacy,
         variant="" if files else meta.variant,
         no_organize=True,
-        parts={ScrapePart.metadata},  # (fork) 复核只改文本字段的判定: 按快照重新合并, 不请求来源站、不重做图片
+        parts={
+            ScrapePart.metadata,
+            ScrapePart.images,
+        },  # (fork) 复核重判字段后连带重选图片 (身份判定会改封面来源); 都按快照, 不请求来源站
     )
 
 

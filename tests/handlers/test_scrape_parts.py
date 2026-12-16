@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from amane.aggregate.stale import IDENTITY_MARK
 from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
 from amane.enums import Language, MetadataField
@@ -300,6 +301,17 @@ def test_scope_table() -> None:
         ({"a": {"title": "t"}}, True),
         ({"a": {"thumb_urls": []}, "b": "bad"}, True),
         ({"a": {"thumb_urls": ["http://x/1.jpg"]}}, False),
+        # 身份核对判为别的片 / 待审的快照给的图不算候选
+        ({"a": {"thumb_urls": ["http://x/1.jpg"], IDENTITY_MARK: {"state": "excluded"}}}, True),
+        ({"a": {"thumb_urls": ["http://x/1.jpg"], IDENTITY_MARK: {"state": "held"}}}, True),
+        ({"a": {"thumb_urls": ["http://x/1.jpg"], IDENTITY_MARK: {"state": "disputed"}}}, False),
+        (
+            {
+                "a": {"thumb_urls": ["http://x/1.jpg"], IDENTITY_MARK: {"state": "excluded"}},
+                "b": {"thumb_urls": ["http://y/1.jpg"]},
+            },
+            False,
+        ),
     ],
 )
 def test_covers_missing(raw: Any, missing: bool) -> None:
@@ -310,3 +322,35 @@ def test_sites_without_snapshot_counts_language_nodes() -> None:
     raw = {"javdb": {"x": 1}, "dmm:zh": {"x": 1}}
     assert sites_without_snapshot(raw, ["javdb", "dmm", "javbus"]) == ["javbus"]
     assert sites_without_snapshot(None, ["a"]) == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("parts", "reconciles"),
+    [
+        (set(), True),
+        ({P.metadata}, True),
+        ({P.metadata, P.images}, True),
+        ({P.translation}, False),
+        ({P.images}, False),
+    ],
+)
+def test_reconciles_nfo_only_with_the_metadata_part(parts: set[ScrapePart], reconciles: bool) -> None:
+    assert PartsScope(frozenset(parts)).reconciles_nfo is reconciles
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_partial_rescrape_of_an_unscraped_number_fails(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """条目不存在 (没刮过): 没有快照可复用, 只重做一部分直接失败并提示整部刮削; 不带 parts 照常刮."""
+    env = _env(repo, resource_store, monkeypatch, javdb=_Site("javdb title"))
+    for parts in ({P.metadata}, {P.images}, {P.translation}):
+        _new_task()
+        result = await env.handler.handle(
+            ScrapePayload(number="MIDV-123", content_type=ContentType.CENSORED, parts=parts)
+        )
+        assert result.success is False and result.error is not None and "还没刮过" in result.error
+    assert env.calls() == {"javdb": 0}
+    assert await repo.get_metadata_by_number("MIDV-123") is None
+    await env.run()
+    assert env.calls() == {"javdb": 1}

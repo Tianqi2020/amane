@@ -26,7 +26,7 @@ from ..db import raw_archive
 from . import fields as lineage_fields
 from .product import product_key_of_snapshot
 from .rows import expand, value_row
-from .store import VERDICTS, LineageStore, dumps, payload_sha256, value_hash
+from .store import VALUES, VERDICTS, LineageStore, dumps, payload_sha256, value_hash
 
 logger = structlog.get_logger()
 
@@ -108,13 +108,18 @@ def build_values(
     item_sources: Mapping[str, Mapping[str, str]] | None = None,
     item_origins: Mapping[str, str] | None = None,
     field_notes: Mapping[str, Sequence[str]] | None = None,
+    inherit: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """库里当前每个值的来源行 (列表字段逐项一行).
 
     列表字段的来源以引擎取值时逐项记下的 ``item_sources`` (字段 -> {项: 来源站键}) 为准; 没有逐项记录的项 (标签翻译后、手改、库里保留的旧值)
     才退回在快照里按值找支持它的站: 先找没被禁用的站, 找不到再找被禁用的站 (值万一进了库, 记到那个站名下, 追溯查得出来).
-    ``item_origins`` 是物化后的本地地址 -> 原始网址, 记原网址."""
+    ``item_origins`` 是物化后的本地地址 -> 原始网址, 记原网址.
+
+    ``inherit`` (字段 -> 上一条判定里该字段的取值行) 给按部分重刮用: 范围外的字段这次没动, 值没变的行沿用上一条判定记的来源、
+    快照哈希、步骤与原始网址 (``resource_url``), 不按这次聚合的结果重新认定."""
     item_sources = item_sources or {}
+    inherit = inherit or {}
     item_origins = item_origins or {}
     locked = set(meta.locked_fields or [])
     states = {key: site_state(snap) for key, snap in snapshots.items()}
@@ -128,7 +133,34 @@ def build_values(
             continue
         source = field_sources.get(name)
         origin = _origin_of(name, source, name in locked)
+        inherited = {(r.get("item_index"), r.get("item_group"), r.get("value_hash")): r for r in inherit.get(name, ())}
         for index, group, item in items:
+            kept_row = inherited.get((index, group, value_hash(item))) if name in inherit else None
+            if kept_row is not None:
+                rows.append(
+                    value_row(
+                        name,
+                        index,
+                        group,
+                        item,
+                        task_id=task_id,
+                        **{
+                            key: kept_row.get(key)
+                            for key in (
+                                "origin",
+                                "source_key",
+                                "payload_sha256",
+                                "derived_from",
+                                "steps",
+                                "locked",
+                                "resource_url",
+                                "raw_value_hash",
+                            )
+                            if kept_row.get(key) is not None
+                        },
+                    )
+                )
+                continue
             row_source = source
             steps: list[str] = list((field_notes or {}).get(name, ()))
             supporters: list[str] = []
@@ -304,8 +336,13 @@ async def record_scrape(
     decided_by: str = "system",
     settings_fingerprint: str | None = None,
     reused_sites: Collection[str] = (),
+    keep_fields: Collection[str] = (),
 ) -> int:
-    """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``)."""
+    """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``).
+
+    ``keep_fields``: 按部分重刮里范围外、保持库里现值的字段. 它们的取值行沿用上一条判定 (值没变的行原样带上来源与原始网址),
+    对不上的行至少按库里合并后的 ``meta.field_sources`` 认来源, 不用这次聚合结果的 ``field_sources`` (那是没写库的值).
+    """
     witness = result.witness or {}
     judgment = {
         "metadata_id": meta.id,
@@ -340,14 +377,27 @@ async def record_scrape(
         fresh=fresh,
         prior=prior,
     )
+    field_sources: Mapping[str, str] = result.field_sources
+    inherit: dict[str, list[Mapping[str, Any]]] = {}
+    if keep_fields:
+        stored_sources = meta.field_sources or {}
+        field_sources = {
+            **{k: v for k, v in result.field_sources.items() if k not in keep_fields},
+            **{k: stored_sources[k] for k in keep_fields if k in stored_sources},
+        }
+        for row in await store.rows(VALUES, {"number": meta.number, "variant": meta.variant or ""}):
+            if str(row.get("field")) in keep_fields:
+                inherit.setdefault(str(row["field"]), []).append(row)
+        inherit = {name: inherit.get(name, []) for name in keep_fields}
     values = build_values(
         meta,
-        result.field_sources,
+        field_sources,
         snapshots,
         task_id=task_id,
         item_sources=result.metadata.item_sources,
         item_origins=result.metadata.item_origins,
         field_notes=result.field_notes,
+        inherit=inherit,
     )
     judgment_id = await store.record_judgment(judgment, verdicts, values, source=source, decided_by=decided_by)
     # 字段分歧清单 (只记录, 不改值).

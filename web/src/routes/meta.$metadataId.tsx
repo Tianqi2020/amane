@@ -590,10 +590,12 @@ function TitleDetailPage() {
                   key: it.key,
                   label: it.label,
                   description: it.desc,
+                  group: it.key === "force" ? undefined : t("common:actions.scrapePartsLabel"),
                   onClick: () => runScrape(item.number, it.choice),
                 })),
                 {
                   key: "sites",
+                  group: t("common:actions.scrapePartsLabel"),
                   label: t("common:actions.scrapeSites"),
                   description: t("common:actions.scrapeSitesDesc"),
                   onClick: () =>

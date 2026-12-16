@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..aggregate import anchor_priority, compile_priority
+from ..aggregate.stale import IDENTITY_MARK
 from ..config.manager import HotSettings
 from ..enums import MetadataField
 from ..parsing import ContentType
@@ -44,6 +45,11 @@ class PartsScope:
     def reads_text(self) -> bool:
         """旧 NFO 导入、还原打码字词、写还原记录: 只在会改文本字段的部分里做."""
         return not self.parts or bool(self.parts & {ScrapePart.metadata, ScrapePart.translation})
+
+    @property
+    def reconciles_nfo(self) -> bool:
+        """旧 NFO 与网上逐字段核对 (判定行、来历里的旧 NFO 一步) 只跟元数据部分一起做; 只重译时旧 NFO 只当来源读, 不重判."""
+        return not self.parts or ScrapePart.metadata in self.parts
 
     @property
     def translates(self) -> bool:
@@ -96,9 +102,21 @@ def image_sites(route: Sequence[str], content_type: ContentType, hot: HotSetting
     return list(dict.fromkeys(str(site) for field in IMAGE_FIELDS for site in chains[field]))
 
 
+_BARRED_STATES = frozenset({"excluded", "held"})
+"""身份核对判为别的片 / 待审的快照不能给库值供图, 不算有封面候选 (同 ``lineage.recorder.BARRED_STATES``)."""
+
+
+def _identity_state(snap: Mapping[str, Any]) -> str | None:
+    mark = snap.get(IDENTITY_MARK)
+    return str(mark["state"]) if isinstance(mark, Mapping) and mark.get("state") else None
+
+
 def covers_missing(raw: Mapping[str, Any] | None) -> bool:
     """库里没有任何站的快照给出封面候选 (``thumb_urls``): 这时图片部分才允许为补候选发请求."""
-    return not any(isinstance(snap, Mapping) and snap.get("thumb_urls") for snap in (raw or {}).values())
+    return not any(
+        isinstance(snap, Mapping) and snap.get("thumb_urls") and _identity_state(snap) not in _BARRED_STATES
+        for snap in (raw or {}).values()
+    )
 
 
 def sites_without_snapshot(raw: Mapping[str, Any] | None, sites: Collection[str]) -> list[str]:

@@ -13,6 +13,7 @@ from amane.crawlers.models import MediaMetadata
 from amane.db.models import CostarStatus
 from amane.enums import MetadataField, SiteName
 from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers.models import ScrapePart
 from amane.net.errors import FailureReason, SourceError
 from amane.parsing import ContentType
 
@@ -577,3 +578,61 @@ async def test_failed_rescue_site_is_recorded_and_only_sites_retries_it(
     assert again.success is True
     assert wayback.calls > calls
     assert await repo.unresolved_rescue_failures("wayback_dmm") == []
+
+
+@pytest.mark.asyncio
+async def test_parts_rescrape_keeps_the_rescue_chain_intact(repo: Repository, resource_store: ResourceStore) -> None:
+    """(fork) 按部分重刮 / 点名补抓不裁兜底链: 兜底站补过的简介不变、没点名的兜底站不请求、兜底快照不被标 ``_stale``."""
+    wayback = _Crawler(_film(plot="存档里的あらすじ"))
+    factory = _Factory({"dmm": _Crawler(None), "javdb": _Crawler(_film()), "wayback_dmm": wayback})
+    handler = _handler(repo, resource_store, factory)
+    assert (await handler.handle(_payload())).success is True
+    calls = wayback.calls
+    assert calls == 1
+
+    for update in (
+        {"parts": {ScrapePart.metadata}},
+        {"parts": {ScrapePart.translation}},
+        {"only_sites": ["javdb"], "fresh_sites": ["javdb"]},
+    ):
+        result = await handler.handle(_payload().model_copy(update=update))
+        assert result.success is True and result.result is not None
+        assert wayback.calls == calls  # 没点名: 只读快照, 不请求
+        meta = await repo.get_metadata_by_number(NUMBER)
+        assert meta is not None
+        assert meta.plot == "存档里的あらすじ"
+        assert "_stale" not in meta.raw["wayback_dmm"]  # 兜底快照没被标成 not_in_route
+        assert meta.field_sources["plot"] == "wayback_dmm"
+
+
+@pytest.mark.asyncio
+async def test_parts_rescrape_keeps_supplemented_costars(repo: Repository, resource_store: ResourceStore) -> None:
+    """(fork) 自动补的共演 (第二层记录与名单) 在按部分重刮后原样还在."""
+    full = _film(
+        plot="あらすじ",
+        poster_urls=["http://dmm/p.jpg"],
+        thumb_urls=["http://dmm/t.jpg"],
+        extrafanart=["http://dmm/e1.jpg"],
+        actors=_actors("試験花子", "試験次郎"),
+    )
+    factory = _Factory(
+        {
+            "dmm": _Crawler(full),
+            "javdb": _Crawler(_film(actors=["試験花子", "試験次郎", "深月めい"])),
+            "avbase": _Crawler(_film(actors=_actors("試験花子", "試験次郎", "深月めい"))),
+        }
+    )
+    handler = _handler(repo, resource_store, factory)
+    assert (await handler.handle(_payload())).success is True
+    meta = await repo.get_metadata_by_number(NUMBER)
+    assert meta is not None and meta.id is not None
+    before = [(r.name, r.status.value) for r in await repo.list_costar_records(meta.id)]
+    assert before == [("深月めい", "adopted")]
+    avbase_calls = factory.crawlers["avbase"].calls
+
+    for update in ({"parts": {ScrapePart.metadata}}, {"parts": {ScrapePart.images}}):
+        assert (await handler.handle(_payload().model_copy(update=update))).success is True
+        assert [(r.name, r.status.value) for r in await repo.list_costar_records(meta.id)] == before
+        again = await repo.get_metadata_by_number(NUMBER)
+        assert again is not None and "深月めい" in list(again.actors)
+        assert factory.crawlers["avbase"].calls == avbase_calls

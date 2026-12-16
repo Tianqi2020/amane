@@ -324,6 +324,7 @@ async def retranslate_untranslated(req: Annotated[RetranslateRequest, Body(...)]
             media_file_id=f.media_id,
             use_cache={CacheKind.metadata, CacheKind.trans},
             legacy_nfo=queued_legacy.get(f.media_id, True),
+            no_organize=True,
             parts={ScrapePart.translation},  # (fork) 只重译: 复用各站快照, 不为它请求来源站、不重做图片
         )
         for f in files

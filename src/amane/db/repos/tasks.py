@@ -138,22 +138,54 @@ def _scope_tasks[T](
     return stmt
 
 
+def _str_list(value: object) -> list[str]:
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
+def _is_partial_scrape(payload: dict[str, object]) -> bool:
+    """按部分重刮或只补抓指定站 (其余站只用快照) 的载荷."""
+    return bool(payload.get("parts")) or bool(payload.get("only_sites"))
+
+
 def _merge_queued_scrape(old: dict[str, object], new: dict[str, object]) -> dict[str, object]:  # (fork)
-    """排队中的刮削被同一文件的新提交覆盖时按部分重刮合并: 整部不被「部分」降级, 两个「部分」取并集, 其余照新载荷."""
-    old_parts, new_parts = old.get("parts"), new.get("parts")
-    if new_parts and not old_parts:
-        return old
-    if not (new_parts and old_parts):
+    """排队中的刮削被同一文件的新提交覆盖时合并.
+
+    - 新的是整部: 取代旧的.
+    - 新的是「部分」(``parts`` 或 ``only_sites`` 非空) 而旧的是整部: 保留旧的整部, 新的 ``only_sites`` / ``fresh_sites`` 并进旧的 ``fresh_sites``
+      (整部带缓存重刮时也强制重取它们).
+    - 两个都是「部分」: ``parts`` 取并集 (有一方为空 = 全部步骤, 并集也是全部), ``only_sites`` / ``fresh_sites`` 取并集.
+    两种合并下 ``use_cache`` 取交集 (更严的一方生效), ``legacy_nfo`` / ``readjudicate`` / ``no_organize`` 取「或」.
+    """
+    if not _is_partial_scrape(new):
         return new
-    merged = dict(new)
-    for key in ("parts", "only_sites", "fresh_sites"):
-        values: list[object] = []
-        for source in (old.get(key), new.get(key)):
-            if isinstance(source, list):
-                values.extend(source)
-        merged[key] = (
-            sorted({str(v) for v in values}) if key == "parts" else list(dict.fromkeys(str(v) for v in values))
+    if not _is_partial_scrape(old):
+        merged = dict(old)
+        fresh = list(
+            dict.fromkeys(
+                [
+                    *_str_list(old.get("fresh_sites")),
+                    *_str_list(new.get("only_sites")),
+                    *_str_list(new.get("fresh_sites")),
+                ]
+            )
         )
+        if fresh:
+            merged["fresh_sites"] = fresh
+    else:
+        merged = dict(new)
+        for key in ("only_sites", "fresh_sites"):
+            merged[key] = list(dict.fromkeys([*_str_list(old.get(key)), *_str_list(new.get(key))]))
+        old_parts, new_parts = _str_list(old.get("parts")), _str_list(new.get("parts"))
+        if old_parts and new_parts:
+            merged["parts"] = sorted({*old_parts, *new_parts})
+        else:
+            merged.pop("parts", None)
+    old_cache, new_cache = old.get("use_cache"), new.get("use_cache")
+    if isinstance(old_cache, list) and isinstance(new_cache, list):
+        merged["use_cache"] = sorted(set(map(str, old_cache)) & set(map(str, new_cache)))
+    for flag in ("legacy_nfo", "readjudicate", "no_organize"):
+        if old.get(flag) or new.get(flag):
+            merged[flag] = True
     return merged
 
 

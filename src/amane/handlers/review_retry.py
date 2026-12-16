@@ -1052,7 +1052,11 @@ class ReviewRetryService:
                     media_file_id=media_file_id,
                     use_cache={CacheKind.metadata, CacheKind.trans},
                     legacy_nfo=True,
-                    parts={ScrapePart.metadata},  # (fork) 重试只重判文本字段, 不为它请求来源站、不重做图片
+                    no_organize=True,
+                    parts={
+                        ScrapePart.metadata,
+                        ScrapePart.images,
+                    },  # (fork) 重试按快照重判文本并重选图片, 不为它请求来源站
                 )
             ],
             group_id=await self._group_for(sink),
