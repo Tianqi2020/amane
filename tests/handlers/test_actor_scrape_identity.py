@@ -272,7 +272,7 @@ async def test_single_source_birthday_guard_is_always_on_and_names_the_stored_va
 async def test_body_tie_keeps_stored_value_when_it_is_one_side_and_records_an_auto_row(repo: Repository) -> None:
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     await _set_actor(repo, actor_id, hip=88)
-    sites = {
+    sites: dict[SiteName, ActorMetadata | None] = {
         SiteName.MINNANO: ActorMetadata(name="Alice", hip=93),
         SiteName.JAVDB: ActorMetadata(name="Alice", hip=88),
     }
@@ -287,7 +287,7 @@ async def test_body_tie_keeps_stored_value_when_it_is_one_side_and_records_an_au
 async def test_body_tie_with_stored_value_on_neither_side_stays_pending(repo: Repository) -> None:
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     await _set_actor(repo, actor_id, waist=62)
-    sites = {
+    sites: dict[SiteName, ActorMetadata | None] = {
         SiteName.MINNANO: ActorMetadata(name="Alice", waist=58),
         SiteName.JAVDB: ActorMetadata(name="Alice", waist=66),
     }
@@ -301,7 +301,7 @@ async def test_body_tie_with_stored_value_on_neither_side_stays_pending(repo: Re
 async def test_body_tie_does_not_override_a_user_resolved_row(repo: Repository) -> None:
     """用户已结案 (保留库内现值) 且候选没变: 平票不按来源顺序取值."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
-    sites = {
+    sites: dict[SiteName, ActorMetadata | None] = {
         SiteName.MINNANO: ActorMetadata(name="Alice", bust=93),
         SiteName.JAVDB: ActorMetadata(name="Alice", bust=83),
     }
