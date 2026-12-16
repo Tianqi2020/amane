@@ -13,7 +13,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
-from ...aggregate.reconcile import OrderRule, majority_site
+from ...aggregate.reconcile import NFO_NEVER_FIELDS, OrderRule, majority_site
 from ...config import NfoConfig
 from ...db.models import (
     Metadata,
@@ -160,7 +160,17 @@ class NfoFieldRejudger:
             tag_target=tag_target(hot),
             translator=None,
         )
-        out = [self._verdict(r, number, RejudgeOutcome.KEEP, "两边的值不全, 离线无法重判") for r in plan.unusable]
+        out = [
+            self._verdict(
+                r,
+                number,
+                RejudgeOutcome.KEEP,
+                "系列不再取旧 NFO, 这条待审不会再按旧 NFO 的值重定 (可在审核页驳回)"
+                if r.field in NFO_NEVER_FIELDS
+                else "两边的值不全, 离线无法重判",
+            )
+            for r in plan.unusable
+        ]
         out += [
             self._verdict(r, number, RejudgeOutcome.KEEP, "字段被用户锁着或值已被改过, 留待人工")
             for r in plan.user_held
