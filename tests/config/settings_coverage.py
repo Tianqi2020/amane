@@ -380,9 +380,6 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_javdb_gate.py::test_on_demand_skips_javdb_unless_needed_or_asked",
         "tests/handlers/test_actor_defer.py::test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fields",
     ),
-    "actor_scraping.vote_tiebreak_by_order": (
-        "tests/handlers/test_actor_javdb_gate.py::test_tie_goes_to_earlier_site_when_enabled_and_conflicts_when_not",
-    ),
     "actor_scraping.withdraw_untrusted": (
         "tests/handlers/test_actor_withdraw.py::test_scrape_withdraws_held_site_data_and_can_revert",
     ),

@@ -45,6 +45,7 @@ __all__ = [
     "MIN_COUNTER_FILMS",
     "MIN_FOREIGN_FILMS",
     "NUMERIC_TOLERANCE",
+    "TIEBREAK_FIELDS",
     "VOTE_FIELDS",
     "Assessment",
     "Evidence",
@@ -87,6 +88,10 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
 
 VOTE_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip")
 """参与多来源计票的字段. 出身地与罩杯各站写法 (``東京`` 与 ``東京都``) 不统一, 不计票, 仍按资料来源顺序填空."""
+
+TIEBREAK_FIELDS: tuple[str, ...] = ("height", "bust", "waist", "hip")
+"""身体数据字段: 独立来源票数相同时不进待审, 按资料来源顺序取优先站的值 (这些数值随时间变, 各站记的是不同时期, 没有谁对谁错).
+生日打平仍进待审 (生日只有一个真值)."""
 
 NUMERIC_TOLERANCE: Mapping[str, int] = {"height": 2, "bust": 3, "waist": 3, "hip": 3}
 """数值字段差在容差内算同一个值 (各站四舍五入与测量时间不同), 取先到者."""
@@ -231,6 +236,8 @@ class FieldVote:
     candidates: Mapping[str, tuple[str, ...]]
     """取值 (``str``) -> 给出它的站点 (同一取值容差内的合并)."""
     winner_site: str | None = None
+    tiebreak: str = ""
+    """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序), 这时 ``conflict`` 为假、``winner`` 有值; 调用方要记一条已结案的记录供改判."""
 
 
 def _cluster_index(field_name: str, reps: list[object], value: object) -> int:
@@ -252,13 +259,14 @@ def vote_fields(
     order: Sequence[str],
     fields: Sequence[str] = VOTE_FIELDS,
     preferred: Collection[str] = (),
-    tiebreak_by_order: bool = False,  # (fork)
+    tiebreak_fields: Collection[str] = (),
 ) -> dict[str, FieldVote]:
     """按独立来源组计票. 只返回至少有一个来源给出值的字段.
 
     每个组有一票; 组内各站给出不同取值时 (说明不是照抄), 这一票平均分给这些取值.
     得票多者胜; 平票时先看有作品佐证的组 (同样的分法) 的票数, 再看页面主名就是库里展示名的站 (``preferred``) 一边的票数;
-    仍平票即冲突, 不按站点顺序挑.
+    仍平票即冲突, 不按站点顺序挑; 例外是 ``tiebreak_fields`` 里的字段 (身体数据): 平票时取最先出现在 ``order`` 里的站所在的取值
+    (``FieldVote.tiebreak == "priority"``), 不算冲突.
     """
     votes: dict[str, FieldVote] = {}
     for name in fields:
@@ -289,11 +297,13 @@ def vote_fields(
         candidates = {str(reps[i]): tuple(sites_of[i]) for i in range(len(reps))}
         best = max((score[i], confirmed[i], named[i]) for i in score)
         top = [i for i in score if (score[i], confirmed[i], named[i]) == best]
-        if tiebreak_by_order and len(top) > 1:  # (fork) 同票按 profile_sites 顺序: 先出现的站所在的取值胜
-            first = min(top, key=lambda i: min(order.index(s) for s in sites_of[i]))
-            top = [first]
         if len(top) == 1:
             votes[name] = FieldVote(name, reps[top[0]], False, candidates, sites_of[top[0]][0])
+        elif name in tiebreak_fields:
+            rank = {site: i for i, site in enumerate(order)}
+            pick = min(top, key=lambda i: min(rank[s] for s in sites_of[i]))
+            first = min(sites_of[pick], key=lambda s: rank[s])
+            votes[name] = FieldVote(name, reps[pick], False, candidates, first, tiebreak="priority")
         else:
             votes[name] = FieldVote(name, None, True, candidates)
     return votes
@@ -325,6 +335,11 @@ class Resolution:
     def conflicts(self) -> list[FieldVote]:
         return [vote for vote in self.votes.values() if vote.conflict]
 
+    @property
+    def tiebreaks(self) -> list[FieldVote]:
+        """票数打平后按资料来源顺序定了胜者的字段 (已采用, 不进待审; 调用方记已结案的记录)."""
+        return [vote for vote in self.votes.values() if vote.tiebreak]
+
 
 def _name_keys(meta: ActorMetadata) -> set[str]:
     return {key for n in (meta.name, *meta.aliases) if n and (key := match_key(n))}
@@ -349,7 +364,6 @@ def resolve_site_results(
     known_names: Mapping[str, frozenset[str]] | None = None,
     blind_sites: Collection[str] = (),
     prior_anchors: Collection[str] = (),
-    tiebreak_by_order: bool = False,  # (fork)
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -409,7 +423,7 @@ def resolve_site_results(
     counter_sites = {site for site, a in res.assessments.items() if a.counter}
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
-    votes = vote_fields(usable, evidence, order=order, preferred=prefer, tiebreak_by_order=tiebreak_by_order)
+    votes = vote_fields(usable, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
 
     # 无证据、冲突、名字孤立: 视同错人. 冲突各方都孤立时谁也不判.
     suspects: set[str] = set()
@@ -460,9 +474,7 @@ def resolve_site_results(
     usable = {site: meta for site, meta in usable.items() if site not in unvouched}
     dropped = suspects | unvouched
     res.votes = (
-        vote_fields(
-            usable, evidence, order=order, preferred=prefer & usable.keys(), tiebreak_by_order=tiebreak_by_order
-        )
+        vote_fields(usable, evidence, order=order, preferred=prefer & usable.keys(), tiebreak_fields=TIEBREAK_FIELDS)
         if dropped
         else votes
     )

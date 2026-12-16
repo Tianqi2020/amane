@@ -40,11 +40,7 @@ class _Factory:
 
 
 async def _scrape(repo: Repository, site: SiteName, *, fill_only: bool, library_birthday: str | None):
-    hot = HotSettings(
-        actor_scraping=ActorScrapingConfig(
-            profile_sites=[site], image_sites=[], download_images=False, vote_tiebreak_by_order=False
-        )
-    )
+    hot = HotSettings(actor_scraping=ActorScrapingConfig(profile_sites=[site], image_sites=[], download_images=False))
     await repo.upsert_metadata(number="FO-001", actors=["三上悠亜"])
     actors, _ = await repo.list_facets(FacetKind.ACTOR)
     actor = await repo.get_actor(next(a.id for a in actors if a.name == "三上悠亜"))
@@ -79,5 +75,7 @@ async def test_fill_only_contributes_when_library_empty(repo: Repository, site: 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_normal_source_overrides_as_before(repo: Repository) -> None:
-    saved = await _scrape(repo, SiteName.MINNANO, fill_only=False, library_birthday="1990-01-01")
+    saved = await _scrape(
+        repo, SiteName.MINNANO, fill_only=False, library_birthday="1993-01-01"
+    )  # 差不到一年: 照常覆盖
     assert saved.birthday == "1993-08-16"

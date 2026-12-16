@@ -23,6 +23,16 @@ from ..models import (
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
 
+AUTO_MAJORITY = "auto_majority"
+"""``ActorFieldReview.resolution``: 按独立来源票数严格多的一方自动定了 (重审执行时采用, 可在审核页改判)."""
+AUTO_PRIORITY = "auto_priority"
+"""``ActorFieldReview.resolution``: 身体数据票数打平, 按演员资料来源顺序取优先站的值定了 (可在审核页改判)."""
+
+
+def is_manual_resolution(resolution: str | None) -> bool:
+    """用户人工结案 (如 ``kept``): 不是程序按规则自动定的 (``auto_*``) 也不是重审撤回的 (``rejudge_*``)."""
+    return bool(resolution) and not str(resolution).startswith(("auto_", "rejudge_"))
+
 
 @dataclass(frozen=True)
 class ActorFieldReviewDraft:
@@ -31,6 +41,8 @@ class ActorFieldReviewDraft:
     candidates: dict[str, list[str]]
     kept_value: str | int | None
     reason: str
+    resolution: str | None = None
+    """非空表示这一条程序已按规则定了 (如 ``auto_priority``), 直接记为已结案 (候选保留, 用户可在审核页看到并改判)."""
 
 
 @dataclass(frozen=True)
@@ -77,6 +89,8 @@ class ActorCorrectionResult:
     done: int = 0
     skipped: list[str] = field(default_factory=list)
     """没有执行 (或没有还原) 的项及原因."""
+    ids: list[int] = field(default_factory=list)
+    """(fork) 本次新记的纠正行 id (按批次还原时可只还原这些)."""
 
 
 def draft_fingerprint(draft: ActorFieldReviewDraft) -> str:
@@ -87,7 +101,7 @@ def draft_fingerprint(draft: ActorFieldReviewDraft) -> str:
 
 class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
     async def replace_actor_field_reviews(self, actor_id: int, drafts: Sequence[ActorFieldReviewDraft]) -> int:
-        """以这次刮削的结论整组替换该演员的待审行: 不在本次结论里的待审行删除 (已处理的行不动), 其余新建或更新. 返回待审行数."""
+        """以这次刮削的结论整组替换该演员的待审行: 不在本次结论里的待审行删除 (已处理的行不动), 其余新建或更新. 返回待审行数 (程序已按规则结案的草稿 ``resolution`` 非空, 不计入)."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             rows = (
@@ -111,9 +125,14 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     row = ActorFieldReview(
                         actor_id=actor_id, field=draft.field, kind=draft.kind, status=ActorFieldReviewStatus.PENDING
                     )
-                row.status = ActorFieldReviewStatus.PENDING  # 候选变了: 重开
-                row.resolution = None
-                row.resolved_at = None
+                if draft.resolution:  # 程序已按规则定了: 结案并记下结论 (候选保留)
+                    row.status = ActorFieldReviewStatus.RESOLVED
+                    row.resolution = draft.resolution
+                    row.resolved_at = _utcnow()
+                else:
+                    row.status = ActorFieldReviewStatus.PENDING  # 候选变了: 重开
+                    row.resolution = None
+                    row.resolved_at = None
                 row.fingerprint = fingerprint
                 row.kind = draft.kind
                 row.candidates = draft.candidates
@@ -122,7 +141,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 row.updated_at = _utcnow()
                 session.add(row)
             await session.commit()
-            return len(drafts)
+            return sum(1 for draft in drafts if not draft.resolution)
 
     async def list_actor_field_reviews(
         self, *, status: ActorFieldReviewStatus | None = None, actor_id: int | None = None
@@ -235,19 +254,21 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     ):  # (fork) 值已是目标值, 来源也对
                         result.skipped.append(f"{label} 已是目标值")
                         continue
-                    session.add(
-                        ActorCorrection(
-                            batch_id=batch_id,
-                            actor_id=draft.actor_id,
-                            kind="field",
-                            target=draft.target,
-                            old_value={"value": current, "source": sources.get(draft.target)},
-                            new_value=draft.new_value,
-                            reason=draft.reason,
-                            evidence=draft.evidence,
-                            applied_by=applied_by,
-                        )
+                    correction = ActorCorrection(
+                        batch_id=batch_id,
+                        actor_id=draft.actor_id,
+                        kind="field",
+                        target=draft.target,
+                        old_value={"value": current, "source": sources.get(draft.target)},
+                        new_value=draft.new_value,
+                        reason=draft.reason,
+                        evidence=draft.evidence,
+                        applied_by=applied_by,
                     )
+                    session.add(correction)
+                    await session.flush()
+                    if correction.id is not None:
+                        result.ids.append(correction.id)
                     if draft.target == "overview" and draft.sync_source and isinstance(current, str):
                         # (fork) 撤回简介: 对应原文的译文一并清掉 (译文按原文哈希存, 留着会在撤回后仍被当成这位演员的内容)
                         stale = await session.get(ActorOverviewTranslation, (draft.actor_id, source_hash(current)))

@@ -1,15 +1,18 @@
 """(fork) 演员资料多源表决的补充规则 (``aggregate/actor_identity.py::vote_fields`` 之外).
 
-- 少数来源冲突: 表决已经出了胜者, 但落败的取值与胜者差得太多 (生日差 >= 1 年, 身高差 >= 5 厘米), 记待审 (不改值), 供人核对.
+- 少数来源冲突: 表决 (按独立来源票数严格多) 已经出了胜者, 但落败的取值与胜者差得太多 (生日差 >= 1 年, 身高差 >= 5 厘米), 记待审 (值照胜者取),
+  供人核对. 票数打平后按来源顺序定的字段 (``FieldVote.tiebreak``) 不算, 它们另记已结案的自动行.
+- 身体数据同票 (``settle_ties_against_stored``): 库内现值是平票的一方就保留库内值; 库内有值但不是任何一方, 转冲突待审 (不改值); 库内为空才按来源顺序.
 - 单一来源改生日: 只有一个独立来源给了生日, 且与库里现有生日差 >= 1 年: 不覆盖, 转人工审 (台账 Q207); 与库里相符或库里没有则照常采用.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import date
 
-from .actor_identity import FieldVote, Resolution, source_group
+from .actor_identity import NUMERIC_TOLERANCE, FieldVote, Resolution, source_group
 
 BIRTHDAY_GAP_DAYS = 365
 HEIGHT_GAP_CM = 5
@@ -32,10 +35,10 @@ def _far(field: str, a: object, b: object) -> bool:
 
 
 def minority_conflicts(resolution: Resolution) -> list[FieldVote]:
-    """有胜者、但落败的取值差得太多的字段投票 (只生日与身高)."""
+    """表决有胜者 (不含平票后按顺序定的)、但落败的取值差得太多的字段投票 (只生日与身高)."""
     out: list[FieldVote] = []
     for vote in resolution.votes.values():
-        if vote.conflict or vote.winner is None:
+        if vote.conflict or vote.winner is None or vote.tiebreak:
             continue
         if any(
             _far(vote.field, vote.winner, value if vote.field == "birthday" else _as_int(value))
@@ -63,3 +66,25 @@ def guard_single_source_birthday(resolution: Resolution, current_birthday: str |
     candidates = {**{k: tuple(v) for k, v in vote.candidates.items()}, current_birthday: ("库内现值",)}
     resolution.votes["birthday"] = replace(vote, winner=None, conflict=True, candidates=candidates, winner_site=None)
     return True
+
+
+def settle_ties_against_stored(resolution: Resolution, stored: Mapping[str, int | None]) -> None:
+    """身体数据同票 (``tiebreak`` 非空) 的字段对照库内现值: 现值在容差内等于其中一方, 胜者改成库内现值 (``tiebreak="stored"``, 不改值);
+    库内有值但不是任何一方, 转冲突 (候选里加「库内现值」, 不改值); 库内为空保持按来源顺序取的胜者."""
+    for name, vote in list(resolution.votes.items()):
+        current_value = stored.get(name)
+        if not vote.tiebreak or current_value is None:
+            continue
+        tolerance = NUMERIC_TOLERANCE[name]
+        side = next(
+            (v for v in vote.candidates if (n := _as_int(v)) is not None and abs(n - current_value) <= tolerance), None
+        )
+        if side is not None:
+            resolution.votes[name] = replace(
+                vote, winner=current_value, winner_site=vote.candidates[side][0], tiebreak="stored"
+            )
+        else:
+            candidates = {**{k: tuple(v) for k, v in vote.candidates.items()}, str(current_value): ("库内现值",)}
+            resolution.votes[name] = replace(
+                vote, winner=None, conflict=True, candidates=candidates, winner_site=None, tiebreak=""
+            )

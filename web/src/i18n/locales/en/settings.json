@@ -2209,10 +2209,6 @@
           "on_demand": "On demand",
           "always": "Always"
         }
-      },
-      "vote_tiebreak_by_order": {
-        "label": "Break vote ties by source order",
-        "description": "On a tie between sources for birthday or measurements take the earlier site in the profile order; a single source whose birthday differs from the stored one by a year or more is not applied and goes to review; off treats a tie as a conflict"
       }
     },
     "plugins": {

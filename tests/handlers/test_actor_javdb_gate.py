@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.aggregate.actor_identity import resolve_site_results
-from amane.aggregate.actor_vote import guard_single_source_birthday, minority_conflicts
+from amane.aggregate.actor_vote import guard_single_source_birthday, minority_conflicts, settle_ties_against_stored
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorMetadata
 from amane.db.models import TaskType
@@ -63,21 +63,40 @@ def test_reason_from_raw_ignores_javdb_and_stale_snapshots() -> None:
     assert reason_from_raw({"minnano": {"name": "A", "image_urls": ["u"]}}) is None
 
 
-def _resolve(results: dict[str, ActorMetadata], order: list[str], *, tiebreak: bool):
-    return resolve_site_results(results, {}, display_name="Alice", order=order, tiebreak_by_order=tiebreak)
+def _resolve(results: dict[str, ActorMetadata], order: list[str]):
+    return resolve_site_results(results, {}, display_name="Alice", order=order)
 
 
-def test_tie_goes_to_earlier_site_when_enabled_and_conflicts_when_not() -> None:
+def test_body_tie_goes_to_earlier_site_but_birthday_tie_is_conflict() -> None:
     results = {
-        "minnano": _meta(birthday="2000-01-01"),
-        "javdatabase": _meta(birthday="2000-01-02"),
+        "minnano": _meta(birthday="2000-01-01", hip=93),
+        "javdatabase": _meta(birthday="2000-01-02", hip=88),
     }
-    order = ["minnano", "javdatabase"]
-    on = _resolve(results, order, tiebreak=True)
-    assert on.votes["birthday"].winner == "2000-01-01"
-    assert not on.conflicts
-    off = _resolve(results, order, tiebreak=False)
-    assert [v.field for v in off.conflicts] == ["birthday"]
+    res = _resolve(results, ["minnano", "javdatabase"])
+    assert res.votes["hip"].winner == 93 and res.votes["hip"].tiebreak == "priority"
+    assert [v.field for v in res.conflicts] == ["birthday"]  # 生日只有一个真值: 打平仍待审
+    assert minority_conflicts(res) == []  # 平票后按顺序定的不再另记「少数来源差距过大」
+
+
+@pytest.mark.parametrize(
+    ("field", "sides", "stored", "expected"),
+    [
+        ("bust", (93, 83), 83, 83),  # 梨杏なつ 型: 库内值是同票的一方 -> 保留
+        ("hip", (93, 88), 88, 88),  # 吉沢明歩 型: 同上, 且库内不是优先站的值
+        ("waist", (58, 66), 62, None),  # 春菜はな 型: 库内值不是任何一方 -> 转冲突待审, 不改值
+    ],
+)
+def test_body_tie_respects_stored_value(field: str, sides: tuple[int, int], stored: int, expected: int | None) -> None:
+    results = {"minnano": _meta(**{field: sides[0]}), "javdatabase": _meta(**{field: sides[1]})}
+    res = _resolve(results, ["minnano", "javdatabase"])
+    assert res.votes[field].tiebreak == "priority"
+    settle_ties_against_stored(res, {field: stored})
+    vote = res.votes[field]
+    if expected is None:
+        assert vote.conflict and vote.winner is None and "库内现值" in str(vote.candidates)
+    else:
+        assert vote.winner == expected and vote.tiebreak == "stored" and not vote.conflict
+    settle_ties_against_stored(_resolve(results, ["minnano", "javdatabase"]), {})  # 库内为空: 不动
 
 
 def test_more_sources_win_over_order() -> None:
@@ -86,7 +105,7 @@ def test_more_sources_win_over_order() -> None:
         "javdatabase": _meta(height=160),
         "avwiki_perfect": _meta(height=160),
     }
-    res = _resolve(results, ["minnano", "javdatabase", "avwiki_perfect"], tiebreak=True)
+    res = _resolve(results, ["minnano", "javdatabase", "avwiki_perfect"])
     assert res.votes["height"].winner == 160
 
 
@@ -96,24 +115,21 @@ def test_minority_far_from_winner_is_flagged() -> None:
         "javdatabase": _meta(height=161, birthday="2000-01-01"),
         "avwiki_perfect": _meta(height=170, birthday="2003-05-05"),
     }
-    res = _resolve(results, ["minnano", "javdatabase", "avwiki_perfect"], tiebreak=True)
+    res = _resolve(results, ["minnano", "javdatabase", "avwiki_perfect"])
     assert {v.field for v in minority_conflicts(res)} == {"height", "birthday"}
     near = _resolve(
         {"minnano": _meta(height=160), "javdatabase": _meta(height=163), "x": _meta(height=160)},
         ["minnano", "javdatabase", "x"],
-        tiebreak=True,
     )
     assert minority_conflicts(near) == []
 
 
 def test_single_source_birthday_far_from_stored_becomes_conflict() -> None:
-    res = _resolve({"minnano": _meta(birthday="1995-03-03")}, ["minnano"], tiebreak=True)
+    res = _resolve({"minnano": _meta(birthday="1995-03-03")}, ["minnano"])
     assert not guard_single_source_birthday(res, "1995-09-09")  # 差不到一年: 照常采用
     assert guard_single_source_birthday(res, "1999-01-01")
     assert res.votes["birthday"].conflict
-    assert not guard_single_source_birthday(
-        _resolve({"minnano": _meta(birthday="1995-03-03")}, ["minnano"], tiebreak=True), None
-    )
+    assert not guard_single_source_birthday(_resolve({"minnano": _meta(birthday="1995-03-03")}, ["minnano"]), None)
 
 
 @pytest.mark.asyncio(loop_scope="function")

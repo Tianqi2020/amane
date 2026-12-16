@@ -2553,10 +2553,6 @@ class ActorScrapingConfig(SettingsModel):
             "(已有的 javdb 旧快照照常参与); always = 每次都请求 (旧行为)"
         ),
     )
-    vote_tiebreak_by_order: bool = Field(  # (fork)
-        default=True,
-        description="生日与身材多来源取值同票时按资料来源顺序取先出现的站 (关闭则同票算冲突, 保留库内原值并记待审)",
-    )
     download_images: bool = True
     auto_scrape: bool = True
     """影片刮削成功后自动入队该片演员的 ACTOR_SCRAPE; 已刮过的 Actor 跳过."""
