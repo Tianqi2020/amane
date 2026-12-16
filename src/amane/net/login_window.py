@@ -87,6 +87,9 @@ LoginCookie = tuple[str, str, float | None]
 OnSuccess = Callable[[list[LoginCookie]], Awaitable[None]]
 
 
+LoginCheck = Callable[[Any, Any], Awaitable[bool]]
+"""(fork) 站点自己的「已登录」判定: ``(页面, 浏览器 context)`` -> 是否已登录. 给了它就取代按探测标记 / cookie 的判定 (论坛要请求会员接口核对)."""
+
 LoginLauncher = Callable[["Path", str | None], "AbstractAsyncContextManager[Any]"]
 """``(profile_dir, proxy)`` -> 异步上下文管理器, 进入得到浏览器 context, 退出关闭浏览器. 测试注入假实现."""
 
@@ -170,8 +173,13 @@ class LoginWindowManager:
         profile_dir: Path,
         proxy: str | None,
         on_success: OnSuccess,
+        launcher: LoginLauncher | None = None,
+        login_check: LoginCheck | None = None,
     ) -> LoginWindowStatus:
-        """开窗登录; 该站已有运行中的任务时原样返回它的状态. 必须在事件循环里调用."""
+        """开窗登录; 该站已有运行中的任务时原样返回它的状态. 必须在事件循环里调用.
+
+        ``launcher`` / ``login_check`` (fork) 让某个站点用自己的启动器 (论坛要先拿浏览器配置目录的锁) 与已登录判定; 不给就用管理器的与默认判定.
+        """
         task = self._tasks.get(site)
         if task is not None and not task.done():
             return self.status(site)
@@ -197,6 +205,8 @@ class LoginWindowManager:
                 profile_dir=profile_dir,
                 proxy=proxy,
                 on_success=on_success,
+                launcher=launcher or self._launcher,
+                login_check=login_check,
             ),
             name=f"login-window-{site}",
         )
@@ -242,12 +252,14 @@ class LoginWindowManager:
         profile_dir: Path,
         proxy: str | None,
         on_success: OnSuccess,
+        launcher: LoginLauncher,
+        login_check: LoginCheck | None,
     ) -> None:
         failure: _LoginFailure | None = None
         names: tuple[str, ...] | None = None
         try:
             profile_dir.mkdir(parents=True, exist_ok=True)
-            async with asyncio.timeout(self._timeout), self._launcher(profile_dir, proxy) as context:
+            async with asyncio.timeout(self._timeout), launcher(profile_dir, proxy) as context:
                 try:
                     names = await self._login(
                         context,
@@ -258,6 +270,7 @@ class LoginWindowManager:
                         password=password,
                         hosts=hosts,
                         on_success=on_success,
+                        login_check=login_check,
                     )
                 except _LoginFailure as exc:
                     failure = exc  # 先记下, 让上下文正常退出: 用户已关窗时退出会抛 TargetClosedError, 不能盖掉它
@@ -296,6 +309,7 @@ class LoginWindowManager:
         password: str,
         hosts: tuple[str, ...],
         on_success: OnSuccess,
+        login_check: LoginCheck | None = None,
     ) -> tuple[str, ...]:
         page = context.pages[0] if context.pages else await context.new_page()
         if form.success_cookie_names:
@@ -307,14 +321,15 @@ class LoginWindowManager:
         while True:
             if page.is_closed():
                 raise _LoginFailure(REASON_WINDOW_CLOSED)
-            if await self._logged_in(page, context, form, probe):
+            if await self._logged_in(page, context, form, probe, login_check):
                 break  # 持久配置里还有登录态 (或用户已自己登录完): 不必再填
             if not submitted:
                 if await self._form_visible(page, form):
                     await self._submit(page, form, username, password)
                     submitted = True
-                elif time.monotonic() > form_deadline:
+                elif time.monotonic() > form_deadline and not form.form_optional:
                     # 页面停在人机验证时表单迟迟不出现: 继续等用户做完, 超过上限才放弃.
+                    # (表单可选的站点不放弃: 窗口一直开着让用户自己输入, 表单之后出现仍会自动填.)
                     raise _LoginFailure(REASON_NO_FORM)
             await asyncio.sleep(self._poll_interval)
 
@@ -343,15 +358,20 @@ class LoginWindowManager:
             await page.click(form.submit_selector)  # 只点一次; 遇到人机验证由用户自己点
 
     @staticmethod
-    async def _logged_in(page: Any, context: Any, form: LoginForm, probe: LoginProbe) -> bool:
+    async def _logged_in(
+        page: Any, context: Any, form: LoginForm, probe: LoginProbe, login_check: LoginCheck | None = None
+    ) -> bool:
         """已登录的判定.
 
+        0. (fork) 站点给了自己的判定 (``login_check``) 就只用它.
         1. 页面内容命中 ``probe`` 的已登录标记 (与「测试登录」同一套判定, 所有声明了探测的站都适用).
         2. 站点声明了 ``login_cookie_names`` 时, 页面已离开登录页且这些 cookie 都出现也算: 有的站登录后跳转页不含已登录标记.
            没声明的站 (如 javlibrary) 不走这条, 只看标记, 以免把别的 cookie 当成登录凭据.
         取页时页面可能正在跳转, 出错就当还没登录, 下一轮再看.
         """
         try:
+            if login_check is not None:
+                return await login_check(page, context)
             if form.success_cookie_names:
                 # 站点声明了登录 cookie: 只认 cookie, 不看页面标记 (标记可能出现在未登录页面的脚本里).
                 if urlparse(page.url).path == urlparse(form.path).path:

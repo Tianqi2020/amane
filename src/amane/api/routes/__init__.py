@@ -15,6 +15,7 @@ from .facet_dedup_reviews import router as facet_dedup_reviews_router
 from .facets import router as facets_router
 from .feeds import router as feeds_router
 from .files import router as files_router
+from .forum import router as forum_router  # (fork)
 from .genres import router as genres_router
 from .health import router as health_router
 from .identity_reviews import router as identity_reviews_router
@@ -85,6 +86,7 @@ router.include_router(sources_router)
 router.include_router(outputs_router)
 router.include_router(performer_flag_router)  # (fork)
 router.include_router(javlibrary_sync_router)  # (fork)
+router.include_router(forum_router)  # (fork)
 router.include_router(unmask_records_router)
 router.include_router(unresolved_reviews_router)
 router.include_router(review_rejudge_router)  # (fork)
