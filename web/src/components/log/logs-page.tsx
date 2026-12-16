@@ -2,11 +2,10 @@ import { Badge, Button, Group, Stack, Switch, Text, TextInput, Tooltip } from "@
 import { IconAlertCircle, IconInfoCircle, IconSearch, IconTrash } from "@tabler/icons-react";
 import type { ParseKeys } from "i18next";
 import { filter, LiqeError, parse } from "liqe";
-import { useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
-import { PageHeader } from "@/components/common/page-header";
-import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
+import { TabToolbar } from "@/components/common/tab-toolbar";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { LogKvPairs } from "@/components/log/log-kv";
@@ -138,8 +137,8 @@ function LogRow({ entry }: { entry: LogEntry }) {
   );
 }
 
-/** (fork) 日志. 系统页的「日志」分页; `tabs` 是系统页的分页切换, 放在标题区下面. */
-export function LogsPage({ tabs }: { tabs?: ReactNode }) {
+/** (fork) 日志. 系统页的「日志」分页; 页头与分页切换由系统页统一渲染, 这里只有工具栏行与日志表. */
+export function LogsPage() {
   const { t } = useTranslation(["logs", "common"]);
   const entries = useLogStore((s) => s.entries);
   const clear = useLogStore((s) => s.clear);
@@ -181,32 +180,27 @@ export function LogsPage({ tabs }: { tabs?: ReactNode }) {
   }
 
   return (
-    <Stack gap="md" style={{ height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" }}>
-      <div style={{ flexShrink: 0 }}>
-        {/* (fork) 界面统一: 标题区用 PageHeader. */}
-        <PageHeader
-          title={t("title")}
-          actions={
-            <>
-              <Switch
-                label={t("actions.autoScroll")}
-                checked={autoScroll}
-                onChange={(e) => handleAutoScrollChange(e.currentTarget.checked)}
-              />
-              <Button
-                size="sm"
-                variant="light"
-                color="red"
-                leftSection={<IconTrash size={16} />}
-                onClick={clear}
-              >
-                {t("actions.clear")}
-              </Button>
-            </>
-          }
-        />
-      </div>
-      {tabs ? <div style={{ flexShrink: 0 }}>{tabs}</div> : null}
+    <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
+      <TabToolbar
+        end={
+          <>
+            <Switch
+              label={t("actions.autoScroll")}
+              checked={autoScroll}
+              onChange={(e) => handleAutoScrollChange(e.currentTarget.checked)}
+            />
+            <Button
+              size="sm"
+              variant="light"
+              color="red"
+              leftSection={<IconTrash size={16} />}
+              onClick={clear}
+            >
+              {t("actions.clear")}
+            </Button>
+          </>
+        }
+      />
 
       <Group gap="xs" style={{ flexShrink: 0 }}>
         <TextInput
