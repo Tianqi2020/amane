@@ -660,7 +660,6 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await self._save_field_reviews(
             payload.actor_id, actor, resolution, {site: meta.fetched_at for site, meta in by_site.items() if meta}
         )
-        await self._propose_cast_name_merges(actor, resolution, by_site)
         withdrawn = WithdrawOutcome(WithdrawPlan())
         final_overview = saved.overview
         if cfg.withdraw_untrusted:  # (fork) 不可信站点此前写进库里的别名与字段回撤 (可经 actor_corrections 还原)
@@ -687,6 +686,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         pushed_actor_id, shared_alias_skipped = await self._apply_stage_name(
             payload.actor_id, resolution.kept.get(SiteName.SOUGOUWIKI)
         )
+        await self._propose_cast_name_merges(
+            actor, resolution, by_site
+        )  # 放在改名 / 现名待审之后: 同一对名字已有待审时不再重复提
         await self.report_progress(progress_total, progress_total, "saved")
 
         rec.info(

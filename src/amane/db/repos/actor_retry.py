@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from sqlalchemy import String, cast, func
 from sqlalchemy import delete as sql_delete
-from sqlalchemy import func, literal
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import col, select
 
@@ -18,9 +18,7 @@ class ActorRetryRepoMixin(RepositoryMixinBase):
         """``raw`` 里带 ``_stale`` 标记的演员 (id, raw); 先在库里按文本筛一遍, 避免把全部演员的快照读出来."""
         async with self._session() as session:
             rows = await session.exec(
-                select(col(Actor.id), col(Actor.raw)).where(
-                    func.instr(func.cast(col(Actor.raw), literal("TEXT")), "_stale") > 0
-                )
+                select(col(Actor.id), col(Actor.raw)).where(func.instr(cast(col(Actor.raw), String), "_stale") > 0)
             )
             return [(int(i), dict(raw or {})) for i, raw in rows.all() if i is not None]
 
