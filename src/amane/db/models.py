@@ -1700,7 +1700,7 @@ class UnresolvedKind(StrEnum):
     NFO_FIELD = "nfo_field"
     """旧 NFO 导入的字段冲突待审 (``nfo_field_reviews``)."""
     ACTOR_FIELD = "actor_field"
-    """这部片的演员有字段取值待审 (``actor_field_reviews``, 冲突与疑似错人; 不含 ``actor_unverified``)."""
+    """这部片的演员有字段取值待审 (``actor_field_reviews``, 冲突与疑似错人; 不含 ``actor_unverified``); 只是提示, 不挡落盘 (整理不写演员字段, ``handlers/unresolved.py::NEVER_GATING_KINDS``)."""
     ACTOR_UNVERIFIED = "actor_unverified"
     """演员的站点结果因页面主名不是这个演员、没有作品证据而没有采用 (整条不用, 只在 ``raw`` 留快照), 身份未核实 (``actor_field_reviews`` 里 ``kind=unverified``); 只是提示, 不挡落盘 (``handlers/unresolved.py::NEVER_GATING_KINDS``)."""
     ACTOR_UNSCRAPED = "actor_unscraped"
