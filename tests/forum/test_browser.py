@@ -11,6 +11,7 @@ import pytest
 from amane.enums import ForumWindowMode
 from amane.forum.browser import CHALLENGE_POLL_S, CHALLENGE_WAIT_S, ForumBrowser
 from amane.forum.errors import ForumStopped, ItemFailed, StopReason
+from amane.forum.gateway import MAX_ATTACHMENT_BYTES
 from amane.forum.hub import ForumHub
 from amane.forum.profile import ForumLaunchOptions
 
@@ -263,14 +264,42 @@ async def test_download_not_allowed_does_not_click(tmp_path: Path) -> None:
 async def test_download_rejects_oversize_and_missing_attachment(tmp_path: Path) -> None:
     big = RESOURCE_HTML.replace("1 KB", "11 MB")
     hub, _ = make_hub(tmp_path, FakePage({"/resources/r1": big}))
-    with pytest.raises(ItemFailed) as raised:
-        await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
-    assert raised.value.category == "attachment_too_large"
+    declared = await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert declared.path is None and declared.rejected == "attachment_too_large" and not declared.charged
     empty = '<section id="thread-attachments"></section>'
     hub2, _ = make_hub(tmp_path, FakePage({"/resources/r1": empty}))
     with pytest.raises(ItemFailed) as none:
         await make_browser(hub2).download("r1", tmp_path / "dl", allow=lambda _page: True)
     assert none.value.category == "no_attachment"
+
+
+async def test_actual_file_over_limit_is_deleted_and_terminal(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": RESOURCE_HTML})
+    page.download = FakeDownload("big.zip", b"x" * (MAX_ATTACHMENT_BYTES + 1))
+    hub, _ = make_hub(tmp_path, page)
+    result = await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert result.path is None and result.rejected == "attachment_too_large" and result.charged
+    assert not (tmp_path / "dl" / "big.zip").exists()
+    assert page.clicks  # 点过一次下载 (站方已扣次数)
+
+
+async def test_cancel_while_closing_a_failed_launch_still_releases_the_lock(tmp_path: Path) -> None:
+    hub, _ = make_hub(tmp_path, FakePage({}), fail=RuntimeError("no display"))
+    browser = make_browser(hub)
+
+    async def cancelled_close(stack: Any) -> None:
+        raise asyncio.CancelledError
+
+    import amane.forum.browser as module
+
+    original = module._close_quietly
+    module._close_quietly = cancelled_close  # type: ignore[assignment]
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await browser.search("X-1")
+    finally:
+        module._close_quietly = original
+    assert not hub.lock.held
 
 
 async def test_download_unsafe_slot_id_is_rejected(tmp_path: Path) -> None:

@@ -23,7 +23,11 @@ class Downloaded:
     page: ResourcePage
     """打开的帖子页 (板块、附件、本版今日剩余次数)."""
     path: Path | None
-    """附件保存到的位置; ``None`` = ``allow`` 判了不下载 (没有点下载按钮, 没有扣次数)."""
+    """附件保存到的位置; ``None`` = ``allow`` 判了不下载 (没有点下载按钮, 没有扣次数), 或被 ``rejected`` 拒收."""
+    rejected: str | None = None
+    """附件被拒收的原因类别 (如 ``attachment_too_large``): 终态, 帖子记为已处理, 不再重试."""
+    charged: bool = False
+    """拒收时是否已经点了下载 (站方已扣次数)."""
 
 
 class ForumGateway(Protocol):
