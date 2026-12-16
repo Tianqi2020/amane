@@ -844,6 +844,19 @@ class ActorFieldReview(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=_utcnow)
 
 
+class ActorSiteRetry(SQLModel, table=True):
+    """演员某个站因请求失败 (age_verification / cloudflare / timeout 等) 被定时重排「只请求这个站」的次数 (``handlers/actor_retry.py``).
+
+    ``(actor_id, site)`` 唯一; 站点快照不再带失败标记 (请求成功) 后由调度器清掉, 之后再失败重新从 0 数."""
+
+    __tablename__ = "actor_site_retries"  # type: ignore[assignment]
+
+    actor_id: int = Field(foreign_key="actors.id", primary_key=True, ondelete="CASCADE")
+    site: str = Field(primary_key=True)
+    retries: int = 0
+    last_retry_at: datetime = Field(default_factory=_utcnow)
+
+
 class ActorIdentityRecord(SQLModel, table=True):
     """第二层数据: 演员刮削时对每个站点结果做身份核对的判定与依据 (原始结果仍在 ``Actor.raw``, 不因判定改动).
 

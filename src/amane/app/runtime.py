@@ -103,6 +103,7 @@ if TYPE_CHECKING:
     from ..db.embeddings import EmbeddingStore
     from ..db.repository import Repository
     from ..events import EventBus
+    from ..handlers.actor_retry import ActorRetryScheduler
     from ..handlers.cooldown_retry import CooldownRetryScheduler
     from ..handlers.hot_source import HotSource
     from ..handlers.protocol import TaskHandler
@@ -480,6 +481,8 @@ class AppRuntime:
     """本机翻译服务 (Ollama) 的启停与日志; 只响应界面操作, 不自动拉起."""
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
+    actor_retry: ActorRetryScheduler | None = None
+    """演员站点请求失败后按理由定期重排 (``handlers/actor_retry.py``); 启动编排里挂上, 关闭时停."""
     cooldown_retry: CooldownRetryScheduler | None = None
     """额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (``handlers/cooldown_retry.py``); 启动编排里挂上, 关闭时停."""
     resume_pending: bool = False
@@ -593,6 +596,14 @@ class AppRuntime:
                 get_translator=lambda: self.hot_source.translator() if self.hot_source is not None else None,
             )
         return self.review_retry
+
+    def start_actor_retry(self) -> None:
+        """挂上并启动演员站点失败后的定期重排 (幂等)."""
+        if self.actor_retry is None:
+            from ..handlers.actor_retry import ActorRetryScheduler
+
+            self.actor_retry = ActorRetryScheduler(self.repo, lambda: self.config.hot, lambda: self.worker.is_paused)
+        self.actor_retry.start()
 
     def start_cooldown_retry(self) -> None:
         """挂上并启动冷却后自动重裁 (幂等)."""
@@ -946,6 +957,8 @@ class AppRuntime:
                     await worker.wait_stopped()
             for worker in workers:
                 await worker.shutdown_active()
+            if self.actor_retry is not None:
+                await self.actor_retry.aclose()
             if self.cooldown_retry is not None:
                 await self.cooldown_retry.aclose()
             if self.review_retry is not None:
