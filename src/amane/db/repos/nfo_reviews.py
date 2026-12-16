@@ -5,7 +5,7 @@ from typing import NamedTuple
 from sqlalchemy import and_, or_
 from sqlmodel import col, delete, func, select, update
 
-from ...enums import FAILURE_REASON_PREFIX, MetadataField
+from ...enums import FAILURE_REASON_PREFIX, QUOTA_FAILURE_REASONS, MetadataField
 from ...parsing import ContentType
 from ..models import (
     LOCKED_FIELD_NOTE,
@@ -99,6 +99,39 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     if media.id is not None:
                         found[media.id] = ReadjudicateFile(media.id, media.library_id, meta.number, meta.content_type)
         return [found[key] for key in sorted(found)]
+
+    async def list_quota_failed_reviews(self) -> tuple[list[int], list[int]]:
+        """因额度 (冷却中 / 用尽) 没裁决成的待审条目: (字段审核 id, 身份审核 id), 各按 id 升序.
+
+        只挑失败原因属于额度的: 字段审核 ``PENDING`` 且没有把握度、理由正是 ``QUOTA_FAILURE_REASONS`` 之一;
+        身份审核 ``PENDING`` 的 NFO 类、判定为 ``UNAVAILABLE`` 且理由同上. 其它原因 (找不到 claude、内容审核拦截、
+        答复无法解析) 与大模型自己的结论都不算, 它们重问不会有变化.
+        """
+        async with self._session() as session:
+            fields = (
+                await session.exec(
+                    select(col(NfoFieldReview.id))
+                    .where(
+                        col(NfoFieldReview.status) == NfoReviewStatus.PENDING,
+                        col(NfoFieldReview.confidence).is_(None),
+                        col(NfoFieldReview.reason).in_(QUOTA_FAILURE_REASONS),
+                    )
+                    .order_by(col(NfoFieldReview.id))
+                )
+            ).all()
+            identities = (
+                await session.exec(
+                    select(col(IdentityReview.id))
+                    .where(
+                        col(IdentityReview.status) == IdentityReviewStatus.PENDING,
+                        col(IdentityReview.kind) == IdentityReviewKind.NFO,
+                        col(IdentityReview.verdict) == IdentityVerdict.UNAVAILABLE,
+                        col(IdentityReview.reason).in_(QUOTA_FAILURE_REASONS),
+                    )
+                    .order_by(col(IdentityReview.id))
+                )
+            ).all()
+        return [i for i in fields if i is not None], [i for i in identities if i is not None]
 
     async def actor_ids_by_match_key(self, keys: Collection[str]) -> dict[str, frozenset[int]]:
         """比对键 (``utils.name_key.match_key``: 繁简、全半角、标点不计) -> 展示名或别名的比对键与它相同的演员 id 集合. 只读."""

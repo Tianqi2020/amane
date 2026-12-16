@@ -54,7 +54,7 @@ from ..db.models import (
     NfoReviewStatus,
     TaskGroupKind,
 )
-from ..enums import Language, MetadataField, NfoRetryItemKind, NfoRetryOutcome
+from ..enums import QUOTA_FAILURE_REASONS, Language, MetadataField, NfoRetryItemKind, NfoRetryOutcome
 from ..llm.adjudicator import (
     AUTO_RULE_PREFIX,
     Adjudication,
@@ -64,6 +64,7 @@ from ..llm.adjudicator import (
     IdentityAdjudicator,
     IdentityQuestion,
     Ruling,
+    failure_reason,
 )
 from ..llm.protocol import Translator
 from ..llm.rulings import ruling_scope
@@ -172,6 +173,8 @@ class _Sink:
     group_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     counted_organize: int = 0
     """已计入批量进度的整理任务数."""
+    automatic: bool = False
+    """True = 冷却结束后的自动重裁 (``cooldown_retry``): 决定不排整理 (整理只由用户本人发起); 仍请求失败时把旧的失败理由换成新的."""
 
 
 @dataclass
@@ -574,6 +577,7 @@ class ReviewRetryService:
         identity_review_ids: Collection[int] = (),
         all_pending: bool = False,
         kind: NfoRetryItemKind | None = None,
+        automatic: bool = False,
     ) -> RetrySubmission:
         """挑出仍待审且不在重试中的条目并执行; 单元不超过 1 个时同步执行, 否则放后台."""
         want_fields = set(field_review_ids)
@@ -621,7 +625,7 @@ class ReviewRetryService:
         for review in claimed_fields:
             by_metadata.setdefault(review.metadata_id, []).append(review)
 
-        sink = _Sink()
+        sink = _Sink(automatic=automatic)
         units: list[_Unit] = [self._field_unit(metadata_id, group, sink) for metadata_id, group in by_metadata.items()]
         units.extend(self._identity_unit(ireview, sink) for ireview in claimed_identities)
 
@@ -827,7 +831,18 @@ class ReviewRetryService:
             else:
                 asked_rulings = await adjudicator.adjudicate(meta.number, plan.asked)
         if asked_rulings is None:
-            # 请求失败不是「没把握」: 不动记录.
+            # 请求失败不是「没把握」: 不动记录 (自动重裁例外: 旧理由是额度失败的, 换成这次的失败原因).
+            if sink.automatic:
+                for r in usable:
+                    if r.id is not None and r.reason in QUOTA_FAILURE_REASONS:
+                        await self._repo.settle_nfo_review(
+                            r.id,
+                            metadata_id=metadata_id,
+                            status=r.status,
+                            choice=r.choice,
+                            confidence=r.confidence,
+                            reason=failure_reason(),
+                        )
             results.extend(items(usable, NfoRetryOutcome.FAILED))
             return results
         done = await finish_rule_pass(plan, asked_rulings, min_confidence=self._get_min_confidence())
@@ -1012,6 +1027,8 @@ class ReviewRetryService:
 
     async def _enqueue_organize(self, media_files: Sequence[MediaFile], sink: _Sink) -> None:
         """为所在库开启自动整理的文件入队整理 (重写 NFO); 按文件去重, 同库的合成一个任务."""
+        if sink.automatic:
+            return
         by_library: dict[int, list[int]] = {}
         for media in media_files:
             if media.id is None or media.id in sink.organized_media:

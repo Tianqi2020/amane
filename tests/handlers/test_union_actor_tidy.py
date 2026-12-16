@@ -175,9 +175,16 @@ async def _seed_legacy_suspect(repo: Repository, metadata_id: int) -> CostarReco
     return next(r for r in await repo.list_costar_records(metadata_id) if r.reason == "duplicate_suspect")
 
 
+@pytest.fixture
+def no_superset_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    """这几条测的是「大模型判了之后」的名单收口 (去男演员 / 同一人去重 / 采纳): 旧 NFO 去掉男演员与别名后被网上完整包含时,
+    规则 1b 会先于大模型直接采用网上, 不会走到收口; 这里关掉它, 让冲突照旧交给大模型 (规则 1b 自己的测试在 test_conflict_rules.py)."""
+    monkeypatch.setattr("amane.handlers.conflict_rules.online_superset_rule", lambda *args, **kwargs: None)
+
+
 @pytest.mark.asyncio
 async def test_suspect_pairs_are_dropped_from_the_value_but_reach_the_costar_review(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, no_superset_rule: None
 ) -> None:
     """经 ScrapeHandler: 只靠别名表认作同一人的旧 NFO 演员, 名单里只有网上写法, 共演表里不再记待审 duplicate_suspect (证据里仍留痕)."""
     await _make_actor(repo, "新艺名", ActorGender.FEMALE, aliases=["旧艺名"])
@@ -372,7 +379,7 @@ async def _make_actor(repo: Repository, name: str, gender: ActorGender, aliases:
 
 @pytest.mark.asyncio
 async def test_pipeline_union_leaves_out_the_male_and_the_second_spelling(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, no_superset_rule: None
 ) -> None:
     """大模型判并集: 演员库标男的 男優 与 旧写法 (网上写法的别名) 都不进最终名单; 判定行存完整旧 NFO 名单, 去掉的人记在证据里;
     重刮 (带文件) 与普通刮削程序自己算出同一个结果."""
@@ -779,7 +786,7 @@ async def test_adopted_costar_is_in_the_list_whatever_the_ruling(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["scrape", "retry"])
 async def test_adopted_costar_with_male_evidence_is_not_added_and_says_why(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, path: str
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, path: str, no_superset_rule: None
 ) -> None:
     from amane.db.models import CostarRecord, CostarStatus
     from amane.handlers.review_retry import ReviewRetryService, _Sink
