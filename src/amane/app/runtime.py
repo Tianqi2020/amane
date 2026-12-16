@@ -609,6 +609,7 @@ class AppRuntime:
                 self.repo, lambda: self.config.hot, lambda: self.worker.is_paused
             )
         self.rescue_backoff.start()
+
     def start_actor_retry(self) -> None:
         """挂上并启动演员站点失败后的定期重排 (幂等)."""
         if self.actor_retry is None:
