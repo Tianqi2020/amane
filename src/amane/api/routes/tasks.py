@@ -42,7 +42,7 @@ from ..models.tasks import (
     task_retried_by,  # (fork)
 )
 from ..support.task_batch import execute_task_batch
-from ..support.task_resolve import resolve_submission
+from ..support.task_resolve import resolve_submission, submission_priority
 
 logger = structlog.get_logger()
 
@@ -287,7 +287,9 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, 
             library_names.get(library_id, "") if isinstance(library_id, int) else "",
             {"task_type": task_type.value, **({"library_id": library_id} if isinstance(library_id, int) else {})},
         )
-        task = await repo.create_task(task_type=task_type, payload=payload, group_id=group.id)
+        task = await repo.create_task(
+            task_type=task_type, payload=payload, priority=submission_priority(task_type), group_id=group.id
+        )  # (fork) 管理类任务高一级 (Q216)
     # mode="json": 该日志经 WS 广播时会被 json 序列化, payload 中的 set/enum 等需转为原生类型.
     logger.info("task submitted", task_id=task.id, task_type=task_type, payload=payload.model_dump(mode="json"))
     return await _to_resp(repo, task)

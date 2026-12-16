@@ -91,6 +91,29 @@ ResolvedPayload = (
 )
 
 
+MANAGEMENT_TASK_TYPES = frozenset(
+    {
+        TaskType.ACTOR_DUP_MERGE,
+        TaskType.FACET_DEDUP,
+        TaskType.FACET_NAMES_SYNC,
+        TaskType.GENRE_CANONICALIZE,
+        TaskType.NFO_TAG_REPAIR,
+        TaskType.TAG_TRANSLATION_REPAIR,
+        TaskType.TAG_TRANSLATE_LEFTOVER,
+        TaskType.REVIEW_REJUDGE,
+    }
+)
+"""(fork) 用户手动发起的库内管理类 / 维护类任务 (不联网刮削、不挪文件, 一次一个): 入队比普通刮削高一级, 不排在几千个刮削任务后面 (Q216)."""
+
+MANAGEMENT_TASK_PRIORITY = 1
+"""普通刮削是 0; 调度按 ``priority`` 降序认领. 只有用户经提交入口 / 重审接口手动发起的才用, 刮削后继与自动排的任务不用."""
+
+
+def submission_priority(task_type: TaskType) -> int:
+    """用户手动提交某类任务的入队优先级: 管理类高一级, 其余 0."""
+    return MANAGEMENT_TASK_PRIORITY if task_type in MANAGEMENT_TASK_TYPES else 0
+
+
 async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[TaskType, ResolvedPayload]:
     match req:
         case RefreshSubmission():
