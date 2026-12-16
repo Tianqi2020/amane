@@ -41,7 +41,7 @@ import structlog
 from ..crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from ..crawlers.queue_clock import QueueClock, bind_queue_clock
 from ..enums import MetadataField, SiteName
-from ..net.errors import FailureReason
+from ..net.errors import BROWSER_PAUSED_DETAIL, FailureReason
 from .engine import (
     RESCUE_TIMEOUT,
     CrawlerLike,
@@ -425,8 +425,8 @@ async def _fetch(
     gate = _gate_abort_reason(clock, failures.get(key))
     if gate == "queue_timeout":
         report = _report(site, key, RescueStatus.TIMEOUT, "queue_timeout")
-    elif gate == "cooldown":
-        report = _report(site, key, RescueStatus.FAILED, "cooldown")
+    elif gate in ("cooldown", BROWSER_PAUSED_DETAIL):
+        report = _report(site, key, RescueStatus.FAILED, gate)
     else:
         report = _report(
             site,
