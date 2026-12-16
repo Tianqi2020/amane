@@ -105,7 +105,7 @@ from ..enums import ActorGender, DownloadableResource, Language, MetadataField, 
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
-from ..llm.adjudicator import Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
+from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
     FailureEvent,
@@ -1917,6 +1917,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
         # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
         rulings, asked = await apply_conflict_rules(conflicts, ctx)
+        if screen is not None and screen.dropped and screen.covered:
+            # 去掉旧 NFO 独有的人之后, 剩下的都在网上名单里: 网上名单就是全部取舍, 不问模型 (旧 NFO 单独不算证据).
+            actor_conflict = next((c for c in asked if c.field is MetadataField.ACTORS), None)
+            if actor_conflict is not None:
+                asked = [c for c in asked if c is not actor_conflict]
+                rulings[MetadataField.ACTORS] = Ruling(
+                    choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}"
+                )
         if screen is not None and screen.pending:
             # 转待审: 演员冲突不交模型也不套规则, 留待人工 (期间沿用旧 NFO).
             actor_conflict = next((c for c in asked if c.field is MetadataField.ACTORS), None)

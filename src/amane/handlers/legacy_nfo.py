@@ -18,6 +18,7 @@ from ..aggregate.reconcile import (
     majority_site,
     majority_value,
     norm_text,
+    rule_same_film,
 )
 from ..crawlers.models import FilmActor
 from ..db.models import (
@@ -533,6 +534,10 @@ def judge_identity(
     ``identity`` 为 None 表示没有能回答身份问题的裁决器.
     """
     if not assessment.large:
+        return None
+    if (identity is None or identity.failed) and rule_same_film(comparisons, file_duration) is not None:
+        # 大模型答不了 (没配 / 请求失败 / 内容审核拦截 / 答复无法解析): 标题、发行日、时长都对得上的, 按规则认定是同一部, 不留待审
+        # (用户 2026-12-16 第六批; 规则判不了的才记「不可用」待审). 大模型明确答了的 (是 / 不是 / 判不了) 不动.
         return None
     if identity is None:
         verdict, confidence, reason = IdentityVerdict.UNAVAILABLE, None, ""
