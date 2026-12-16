@@ -41,6 +41,8 @@ Settings 的表单由 `HotSettings` schema 自动生成; 左侧的分组、每�
 
 **列表默认**: 侧栏「片库 / 演员 / 订阅」按钮携带 `lib/nav-defaults.ts` 白名单内的默认列表参数 (排序、筛选、视图; 存于 ui store), 点击时经路由跳转整体替换 search, 因此 URL 仍是列表态的唯一事实来源 —— 页面内清除的筛选不会被默认重新写入. 随机排序的种子不进默认: 它是当次浏览的临时态, 每次从侧栏进入都重新抽取. 随机排序只在片库栅格视图有入口 (排序菜单), 列表视图经表头排序没有该项; 演员详情页复用同一份排序项但会过滤掉需要种子的项 (`lib/media/browse.ts` 的 `sortOptionsWithoutSeeded`), 新增消费方须照此处理. Mantine 的多态 props 把 `component={Link}` 的 `search` 收窄成 `never`, 参数只能这样送入; 中键与修饰键保留浏览器行为, 打开的地址因此不带默认参数.
 
+**表头排序**: 数据表一律用 `SortableTh`; 状态写进 URL 的 `sort` / `order` (`lib/url-state.ts::useUrlSort`, 路由须在 `validateSearch` 声明, 改排序回第 1 页, 取消排序回到接口默认顺序). 服务端分页的表必须把 `sort` / `order` 交给接口 (只排当前页会误导), 白名单字段枚举在 `db/review_sort.py`; 一次取全的表用 `lib/table-sort.ts` 前端排序 (空值恒排最后). 弹窗与嵌在别页的小表用 `useLocalSort`, 不进地址.
+
 **列表筛选**: 片库与演员筛选写入 URL, 桌面面板开关按页持久化. 演员范围实时校验, 按 Enter 或离开输入组提交. 单项组不保留匹配方式; 清空保留排序与视图, 演员空性别表示不限.
 
 **入口分流**: 非演员实体进 `/catalog/$kind/$facetId`, 演员进 `/actors/$actorId` (演员不进入 `/catalog`); `FacetBadge` 默认深链分类, 筛选深链 `/meta`.
