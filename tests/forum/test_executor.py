@@ -13,7 +13,7 @@ import pytest
 
 from amane.config import ForumConfig
 from amane.db.javlibrary_sync_models import JavlibraryWantedEntry
-from amane.db.repos import ResourceRow, TrackingRow
+from amane.db.repos import TrackingRow
 from amane.forum.errors import ForumStopped, ItemFailed, StopReason
 from amane.forum.executor import MAX_CONSECUTIVE_FAILURES, ForumExecutor
 from amane.forum.gateway import Downloaded
@@ -510,3 +510,31 @@ async def test_unparsable_torrent_is_recorded_not_a_crash(repo: Repository, tmp_
     assert report.failures == {"torrent_unparsable": 1} and report.stopped is None
     resource = await repo.forum_resource_get("r1")
     assert resource is not None and resource.last_error == "torrent_unparsable" and resource.downloaded_at is not None
+
+
+class _BodyGateway(FakeGateway):
+    def __init__(self, *args: object, text: str, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self.text = text
+
+    async def download(self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]) -> Downloaded:
+        self.downloads.append(resource_id)
+        return Downloaded(ResourcePage(BOARD, "板块", (), None), None, body_text=self.text)
+
+
+async def test_body_links_are_ingested_without_using_quota(repo: Repository, tmp_path: Path) -> None:
+    text = f"下載地址\n{MAGNET}\ned2k://|file|a.mp4|100|{'A' * 32}|/\n解壓密碼: pw1"
+    gateway = _BodyGateway({"AAA-001": [("r1", Post("AAA-001"))]}, text=text)
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert (report.links, report.downloaded, report.errors) == (2, 0, 0)
+    assert report.boards[0].used == 0  # 没点下载, 不占次数
+    rows = (await repo.forum_links_page(number="AAA-001", sources=None, limit=10, offset=0))[0]
+    assert sorted(r.source for r in rows) == ["ed2k_115_video", "magnet"] and {r.unzip_password for r in rows} == {
+        "pw1"
+    }
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.downloaded_at is not None and resource.download_file is None
+    tracking = await repo.forum_tracking_get("AAA-001")
+    assert tracking is not None and tracking.found

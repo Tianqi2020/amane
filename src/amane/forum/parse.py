@@ -174,6 +174,21 @@ def parse_resource_page(html: str) -> ResourcePage:
     return ResourcePage(board_id, board_name, tuple(attachments), int(count.group(1)) if count else None)
 
 
+def parse_post_body_text(html: str) -> str:
+    """帖子页**第一楼正文**的文字 (含正文里的链接地址); 回复、站点导航、签名不取. 找不到第一楼容器时为空串.
+
+    站方结构: ``article#first-post`` 里 ``.post-text`` 是正文 (``.author-signature`` 在它外面). 文本节点逐个换行连接 (代码框里每条链接单独一行).
+    """
+    page = Selector(text=html)
+    container = page.css("article#first-post .post-text")
+    if not container:
+        return ""
+    node = container[0]
+    parts = [text.strip() for text in node.xpath(".//text()").getall() if text.strip()]
+    parts.extend(href for href in node.xpath(".//a/@href").getall() if href.strip())
+    return "\n".join(parts)
+
+
 def _embedded_objects(text: str, key: str) -> list[dict[str, Any]]:
     """页面文本里 ``"<key>":{...}`` 形式的 JSON 对象 (Next.js 把数据塞进转义过的脚本字符串, 先原样找, 找不到再还原引号)."""
     found: list[dict[str, Any]] = []
