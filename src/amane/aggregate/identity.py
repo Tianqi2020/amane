@@ -209,6 +209,8 @@ class SiteView:
     """发行商 / 厂牌 (``publisher``) 的比对键."""
     studio_text: str | None = None
     publisher_text: str | None = None
+    product: str = ""
+    """DMM 一系网址里的商品编号 (``lineage.product.product_key_of_url``); 空 = 不是 DMM 一系或取不出."""
     number_lead: str = ""
     """站点自己登记的番号开头的数字段 (mgstage 的 ``459TEN-019`` 为 ``459``); 其它站按检索番号写, 通常为空.
     与主来源的不同 = 站点用「前缀不同」的番号对上了这部片 (只是尾号相同, 可能是另一部), 收下前要有正面印证."""
@@ -265,6 +267,7 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                 "studio": None,
                 "publisher": None,
                 "lead": "",
+                "product": "",
             },
         )
         for value in (meta.release_physical, meta.release_digital, meta.release):
@@ -283,6 +286,10 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                     acc["males"].add(key)
         if meta.title:
             acc["titles"].append(meta.title)
+        if not acc["product"] and meta.source_url:
+            from ..lineage.product import product_key_of_url  # 延迟导入: lineage 包反过来依赖 aggregate
+
+            acc["product"] = product_key_of_url(meta.source_url, meta.number) or ""
         if not acc["lead"] and (lead := _LEAD_DIGITS.match(meta.number or "")) is not None:
             acc["lead"] = lead.group(1)
         acc["studio"] = acc["studio"] or meta.studio
@@ -309,6 +316,7 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                 studio_text=acc["studio"],
                 publisher_text=acc["publisher"],
                 number_lead=acc["lead"],
+                product=acc["product"],
             )
         )
     return views
@@ -386,6 +394,60 @@ def same_film_strict(a: SiteView, b: SiteView) -> bool:
     if a.number_lead == b.number_lead:
         return True
     return bool({Dimension.ACTORS, Dimension.TITLE} & set(pair.agree)) or _maker_agrees(a, b)
+
+
+def same_family(a: SiteView, b: SiteView) -> bool:
+    """同一站点组 (dmm / r18dev / wayback_dmm 同源), 且商品编号 (cid) 没有对不上: 两边都取得出商品编号而不同时 (r18dev 返回了另一年的旧 cid)
+    不算同源, 要像别的站一样核对."""
+    if site_group(a.site) != site_group(b.site):
+        return False
+    return not (a.product and b.product and a.product != b.product)
+
+
+def is_verified(v: SiteView, confirmed: Sequence[SiteView]) -> bool:
+    """权威站 ``v`` 能不能进主群 (锚是 ``confirmed``): 与某个锚同源 (``same_family``), 或与它判为同一片 (``same_film_strict``, 至少两项正面印证).
+
+    站点登记的番号开头多一段数字 (前缀不同, 如 459TEN-019 对 TEN-019) 时, 两项印证里还要有片商 / 演员 / 标题之一;
+    与锚没有任何一维可比 (只有文字字段) 的无从怀疑, 照旧算数; 有可比的维度却没凑够印证 (UNSURE) 的不算."""
+    if any(same_family(a, v) for a in confirmed) or any(same_film_strict(a, v) for a in confirmed):
+        return True
+    if v.number_lead and all(a.number_lead != v.number_lead for a in confirmed):
+        return False
+    return not any(pair.agree or pair.conflict for pair in (compare_views(a, v) for a in confirmed))
+
+
+def unverified_authorities(views: Sequence[SiteView], main_views: Sequence[SiteView]) -> dict[str, SiteExclusion]:
+    """第二段新增的权威站里没能与主群的权威锚互相印证的 (见 ``is_verified``): 记成存疑 (``basis=unverified``), 调用方降级它."""
+    anchors = [m for m in main_views if m.site in AUTHORITATIVE_SITES]
+    out: dict[str, SiteExclusion] = {}
+    if not anchors:
+        return out
+    main_sites = {m.site for m in main_views}
+    for v in views:
+        if v.site in main_sites or v.site not in AUTHORITATIVE_SITES or is_verified(v, anchors):
+            continue
+        weak = _build(v, main_views, [(m, compare_views(m, v)) for m in main_views], [], needs_review=True)
+        weak.basis = "unverified"
+        out[v.site] = weak
+    return out
+
+
+def image_barred_sites(views: Sequence[SiteView], main_views: Sequence[SiteView]) -> dict[str, SiteExclusion]:
+    """非权威站里与主群有硬冲突 (日期 / 片长 / 演员 / 标题任一维明确冲突), 又没有与任何主群站判为同一片的: 它的图片 / 剧照 / 预告不进候选表
+    (文字字段照常按取值顺序). 不整体降级: 这类站比不出很常见, 降级会让缓存模式反复重抓."""
+    main_sites = {m.site for m in main_views}
+    out: dict[str, SiteExclusion] = {}
+    for v in views:
+        if v.site in main_sites or v.site in AUTHORITATIVE_SITES:
+            continue
+        pairs = [(m, compare_views(m, v)) for m in main_views]
+        hard = [(m, p) for m, p in pairs if p.conflict]
+        if not main_views or not hard or any(p.relation is Relation.SAME for _, p in pairs):
+            continue
+        ex = _build(v, main_views, pairs, hard, needs_review=False)
+        ex.basis = "image_barred"
+        out[v.site] = ex
+    return out
 
 
 def _maker_agrees(a: SiteView, b: SiteView) -> bool:
@@ -479,6 +541,8 @@ class Judgement:
     """主群是否已定; 未定时第二段新站不再做排除."""
     deferred: dict[str, SiteExclusion] = field(default_factory=dict)
     """推迟确定排除的站 (单权威锚 + 聚合站扎堆): 已记成存疑, 第二段若有权威站与锚判为同一片, 再改成确定排除."""
+    image_barred: dict[str, SiteExclusion] = field(default_factory=dict)
+    """非权威站与主群有硬冲突又没有任何正面印证: 它的图片 / 剧照 / 预告不进候选表, 文字字段照常 (见 ``image_barred_sites``)."""
     held: dict[str, SiteExclusion] = field(default_factory=dict)
     """用户文件的证据定不下来时, 与它判为不同片的站: 不排除 (快照留着), 但不给任何影片字段供值, 也不进共演补充; 记身份待审."""
     witness: WitnessReport | None = None
@@ -605,7 +669,7 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
         # 也只有与已确认的锚判为不同片才会被排除, 否则宁可一个都不排.
         single_anchor = len({site_group(a.site) for a in auth}) == 1
         confirmed = (
-            list(auth)
+            [a for a in auth if same_family(auth[0], a)]  # 商品编号 (cid) 对不上的同源站 (r18dev 的另一年旧 cid) 不算锚
             if single_anchor
             else [
                 a
@@ -618,22 +682,12 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
             # 组与组之间比不出结论 (没有互证、也没有判为不同片): 退回单锚模式, 用路由最前的那组作锚, 并保留扎堆保险.
             # (dmm 与 r18dev 同组, 只有这两个权威站时没有「另一组」可互证, 不能因此整批不定.)
             lead = site_group(auth[0].site)
-            confirmed = [a for a in auth if site_group(a.site) == lead]
+            confirmed = [a for a in auth if site_group(a.site) == lead and same_family(auth[0], a)]
             single_anchor = True
         anchors = {a.site for a in confirmed}
-        anchor_groups = {site_group(a.site) for a in confirmed}
 
         def verified(v: SiteView) -> bool:
-            """与主来源同组 (dmm 家族同源), 或与某个已确认的锚判为同一片 (至少两项正面印证).
-
-            站点登记的番号开头多一段数字 (前缀不同, 如 459TEN-019 对 TEN-019) 时, 两项印证里还要有片商 / 演员 / 标题之一:
-            只有日期与片长一致不够 (尾号相同的另一部片也常撞上)."""
-            if site_group(v.site) in anchor_groups or any(same_film_strict(a, v) for a in confirmed):
-                return True
-            if v.number_lead and all(a.number_lead != v.number_lead for a in confirmed):
-                return False  # 前缀不同又没有正面印证
-            # 与锚没有任何一维可比 (只有文字字段): 无从怀疑, 照旧进主群; 有可比的维度却没凑够印证 (UNSURE) 才降级.
-            return not any(pair.agree or pair.conflict for pair in (compare_views(a, v) for a in confirmed))
+            return is_verified(v, confirmed)
 
         # 权威站也要和锚互相印证才进主群: 比不出 (UNSURE: 标题不可比、日期落在中间区间、没有演员) 的权威站只记存疑
         # (BUG: mgstage 的 459TEN-019 是另一部片, 与 dmm 的 h_859ten00019 比出 UNSURE 却直接进了主群, 海报被它抢走).
@@ -1174,6 +1228,11 @@ def judge_sites(
     judgement.demoted = {
         site: ex for site, ex in {**judgement.demoted, **screen.demoted}.items() if site not in judgement.excluded
     }
+    # 与主群有硬冲突的非权威站, 图片不进候选表; 参照只用没被降级 / 排除的主群站 (降级的站自己就是错的商品, 不能拿来排别人).
+    refs = [v for v in views if v.site in judgement.main and v.site not in judgement.demoted]
+    judgement.image_barred = image_barred_sites(
+        [v for v in views if v.site not in judgement.excluded and v.site not in screen.excluded], refs
+    )
     if screen.excluded:
         judgement.excluded = {**judgement.excluded, **screen.excluded}
         if judgement.witness is None or judgement.witness.decision is WitnessDecision.NONE:

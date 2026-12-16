@@ -35,7 +35,7 @@ from ..models import (
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from ..r18dev.repository import R18Repository
-from ..same_number import Candidate, Selection, hint_supports, path_clue, select_by_evidence
+from ..same_number import Candidate, Selection, hint_supports, path_clue, report_undecided, select_by_evidence
 from ..work_number import split_cid_number, split_digital_cid
 from .dmm_api import (
     SERIES_PAGE_SIZE,
@@ -404,6 +404,7 @@ class DmmCrawler(Crawler):
                 selection = await self._pick_by_duration(urls, query, exact_ids, options, cache)
                 if selection.ambiguous:
                     # 同号多部片, 片长 / 路径线索都分不出是哪一部: 不猜, 这一来源这次不写入, 交身份待审 (其余来源与兜底照常).
+                    report_undecided("dmm", selection.candidates, query.file_duration)
                     self._note_partial("same number, several films, undecided", primary, None)
                     current().warning("dmm: same number undecided, not written", number=query.number, first=primary)
                     return None
@@ -608,6 +609,10 @@ class DmmCrawler(Crawler):
             cands.append(
                 Candidate(
                     key=url,
+                    detail=(
+                        f"{self._url_content_id(url)} / {page.studio or '-'} / {page.release or '-'} / "
+                        f"{page.runtime or '-'} 分 / {page.title or '-'}"
+                    ),
                     runtime=page.runtime,
                     maker=_norm_text(page.studio),
                     year=min(years) if years else None,

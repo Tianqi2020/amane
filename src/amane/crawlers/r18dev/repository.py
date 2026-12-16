@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..editions import EditionRef, tight_runtime
-from ..same_number import Candidate, Selection, is_distinct, select_by_evidence
+from ..same_number import Candidate, Selection, is_distinct, report_undecided, select_by_evidence
 from ..work_number import split_cid_number
 from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail
 
@@ -126,6 +126,10 @@ def select_row_film(rows: Sequence[dict], file_duration: FileDuration, hint: Sea
     cands = [
         Candidate(
             key=_row_key(row),
+            detail=(
+                f"{row.get('content_id')} / 片商 {row.get('maker_id') or '-'} / {row.get('release_date') or '-'} / "
+                f"{row.get('runtime_mins') or '-'} 分 / {row.get('title_ja') or '-'}"
+            ),
             runtime=row.get("runtime_mins"),
             maker=str(row["maker_id"]) if row.get("maker_id") is not None else "",
             year=_row_year(row),
@@ -252,6 +256,7 @@ class R18Repository:
             selection = select_row_film(rows, file_duration, hint)
             if selection.ambiguous:
                 logger.warning("same number, several films, undecided", number=number)
+                report_undecided("r18dev", selection.candidates, file_duration)
                 return None
             if selection.key is not None:
                 rows = rows_of_same_film(rows, selection.key)
