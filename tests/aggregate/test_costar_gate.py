@@ -113,6 +113,33 @@ class TestEngine:
         assert _report(result)[AVW] == ("skipped", "costar_agreed")
 
     @pytest.mark.asyncio
+    async def test_agreed_batch_leaves_the_on_demand_site_unrequested(self) -> None:
+        """Q219 同类: 共演名单一致而不请求后面的站时, 其中待复查的按需站只记报告 (state.fetched 不置 None), 不请求."""
+        from amane.aggregate import frozen_snapshots
+
+        old = _film(actors=_f(A, B, C)).model_dump()
+        old["_identity"] = {"state": "held", "at": "2026-12-12T00:00:00+00:00", "details": {}}
+        later = {AVW: MockCrawler(_film(actors=_f(A, B, C))), MNF: MockCrawler(_film(actors=_f(A, B, C)))}
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B, C])),
+            AVB: MockCrawler(_film(actors=_f(A, B, C))),
+            SGW: MockCrawler(_film(actors=_f(A, B, C))),
+            **later,
+        }
+        with frozen_snapshots({AVW: old}):
+            result = await aggregate(
+                SearchQuery(NUMBER),
+                crawlers,
+                _priority([DMM, DB, BUS]),
+                rescue_sites=[AVB, SGW, AVW, MNF],
+                on_demand_sites=frozenset({AVW}),
+                cache={AVW: old},
+            )
+        assert _report(result)[AVW] == ("skipped", "costar_agreed")
+        assert not later[AVW].fetch_calls
+
+    @pytest.mark.asyncio
     async def test_disagreeing_first_pair_asks_the_next_batch(self) -> None:
         later = {AVW: MockCrawler(_film(actors=_f(A, B, C))), MNF: MockCrawler(_film(actors=_f(A, B, C)))}
         crawlers = {
