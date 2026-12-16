@@ -1536,8 +1536,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             if field == MetadataField.SERIES and is_remaster_series(data.series):
                 # (fork) 重制版归入原版的系列: 「AIリマスター（片商）」这类重制版自带的系列名不当系列, 取链上原版给的系列.
                 notes = state.field_notes.setdefault(str(field), [])
-                if f"remaster_series_skipped:{cache_key}" not in notes:
-                    notes.append(f"remaster_series_skipped:{cache_key}")
+                if f"edition_label:{cache_key}" not in notes:
+                    notes.append(f"edition_label:{cache_key}")
                 continue
             # 取值站是 dmm / r18dev 的 (数据冲突交人看) 照常套规则; 别的站的值才按 r18dev 的牌子编号核对.
             applicable = all_rules if cache_key.split(":", 1)[0] in PRIMARY_NAME_SITES else checked_rules
