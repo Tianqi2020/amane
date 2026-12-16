@@ -25,6 +25,15 @@
     "scrapeForce": "强制刮削",
     "scrapeForceDesc": "重新获取全部来源(覆盖缓存)",
     "scrapeMore": "更多刮削方式",
+    "scrapePartsLabel": "只重做一部分",
+    "scrapeImages": "只重取图片",
+    "scrapeImagesDesc": "按现有快照重新挑选海报、封面、剧照; 没有封面候选时只补抓没有快照的站",
+    "scrapeTranslation": "只重译",
+    "scrapeTranslationDesc": "标题、简介、标签重新翻译 (不用译文缓存), 不请求来源站",
+    "scrapeMetadata": "只重新合并",
+    "scrapeMetadataDesc": "按现有快照重新合并文本字段, 不请求来源站",
+    "scrapeSites": "只补指定站...",
+    "scrapeSitesDesc": "只请求选中的站, 其余站用已有快照",
     "moveUp": "上移",
     "moveDown": "下移",
     "previous": "上一个",
@@ -287,5 +296,13 @@
   "featureHidden": {
     "notice": "此功能已在设置中隐藏入口, 仍可通过当前地址使用.",
     "open": "在设置中重新显示"
+  },
+  "scrapeSites": {
+    "title": "只补指定站",
+    "label": "来源站",
+    "hint": "选中的站强制重新请求, 没选的站只用已有快照, 不发请求",
+    "placeholder": "选择要请求的站",
+    "none": "没有可选的站",
+    "submit": "开始刮削"
   }
 }

@@ -5479,7 +5479,7 @@ export const getTaskChildrenInfiniteOptions = (options: Options<GetTaskChildrenD
 /**
  * Retranslate Untranslated
  *
- * 简介仍含假名 (译文失败留日文) 的影片重新刮削: 复用各站快照, 只对没缓存的重新翻译.
+ * 简介仍含假名 (译文失败留日文) 的影片只重译 (``parts=[translation]``): 复用各站快照, 不请求来源站, 只对没缓存的重新翻译.
  *
  * 失败的译文不进缓存, 所以会重译. 该文件已有排队刮削时沿用其 ``legacy_nfo``, 没有则开启.
  */

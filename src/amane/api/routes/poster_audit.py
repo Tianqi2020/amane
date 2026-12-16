@@ -1,4 +1,4 @@
-"""(fork) 海报体检: 列出该按新规则重取海报的影片 (``media/poster_pick.py``). 重取用现有的 ``POST /tasks/batch/submit`` (刮削, 带缓存, 不整理)."""
+"""(fork) 海报体检: 列出该按新规则重取海报的影片 (``media/poster_pick.py``). 重取用 ``POST /tasks/batch/submit`` 或 ``POST /metadata/batch/scrape`` 带 ``parts=["images"]`` (只重新挑选并下载图片, 不请求来源站, 不整理)."""
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
