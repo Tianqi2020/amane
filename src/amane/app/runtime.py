@@ -22,6 +22,7 @@ from ..crawlers.r18dev import R18Database
 from ..crawlers.r18dev.readings import R18ReadingSource
 from ..db.models import TaskType
 from ..enums import MetadataField, SiteName
+from ..forum.hub import ForumHub  # (fork)
 from ..handlers import (
     ActorDupMergeHandler,
     ActorOverviewTranslateHandler,
@@ -35,6 +36,7 @@ from ..handlers import (
     FacetDedupHandler,
     FacetNamesSyncHandler,
     FileMarksHandler,  # (fork)
+    ForumSearchHandler,  # (fork)
     GenreCanonicalizeHandler,
     JavlibrarySyncHandler,  # (fork)
     LegacyCleanupHandler,
@@ -468,6 +470,8 @@ class AppRuntime:
     """(fork) 代理池出口的冷却 / 不可达记录; 会话级, 热重载时复用同一实例 (见 ``net/proxy_pool.py``)."""
     login_windows: LoginWindowManager = field(default_factory=LoginWindowManager)
     """站点「登录窗口」(用户点按钮才开的浏览器窗口); 进程级, 关闭时一并关掉."""
+    forum: ForumHub | None = None
+    """(fork) 论坛下载的进程内共用件 (浏览器配置目录的锁、登录状态记录、启动器); 论坛的登录窗口也经 ``login_windows`` (站点键 ``forum:x999x``)."""
     alerts: AlertBoard = field(default_factory=AlertBoard)
     """系统告警栏 (站点登录失效、缺可选依赖), 界面经 ``GET /api/system/alerts`` 显示."""
     llm_service: LocalServiceManager | None = None
@@ -694,6 +698,7 @@ class AppRuntime:
                 hot_source=self.hot_source,
                 sources_store=self.sources_store,
                 raw_page_store=self.raw_page_store,
+                forum=self.forum,
             ),
             concurrency=hot.worker.concurrency,
             external_active=self._retiring_active_count,
@@ -1007,6 +1012,7 @@ def build_handlers(
     ruling_store: RulingStore | None = None,
     sources_store: SourcesStore | None = None,
     raw_page_store: RawPageStore | None = None,
+    forum: ForumHub | None = None,
 ) -> dict[TaskType, TaskHandler[Any, Any]]:
     # 未启用/缺密钥时 translator 为 None, ScrapeHandler 跳过翻译.
     # 经 _rebuild() 热重载; 代理沿用 network.proxy.
@@ -1131,6 +1137,13 @@ def build_handlers(
         TaskType.REVIEW_REJUDGE: ReviewRejudgeHandler(repo, hot, hot_source=hot_source),  # (fork)
         TaskType.JAVLIBRARY_SYNC: JavlibrarySyncHandler(  # (fork)
             repo, hot, factory, sources_store=sources_store, raw_page_store=raw_page_store, hot_source=hot_source
+        ),
+        TaskType.FORUM_SEARCH: ForumSearchHandler(  # (fork)
+            repo,
+            hot,
+            forum,
+            data_dir=state_dir if state_dir is not None else Path("./data"),
+            hot_source=hot_source,
         ),
         TaskType.TAG_TRANSLATION_REPAIR: TagTranslationRepairHandler(repo, hot),
         TaskType.NFO_TAG_REPAIR: NfoTagRepairHandler(repo, hot),

@@ -29,6 +29,7 @@ from amane.handlers.models import (
     FacetNamesKindOutcome,
     FacetNamesSyncResult,
     FileMarksTaskResult,
+    ForumSearchResult,
     GenreCanonicalizeResult,
     JavlibrarySyncResult,
     LegacyCleanupResult,
@@ -207,6 +208,10 @@ RESULT_CASES = [
     pytest.param(
         JavlibrarySyncResult(added=2, removed=1, failures={"http_500": 1}, wanted_added=3),
         id="javlibrary_sync",
+    ),
+    pytest.param(
+        ForumSearchResult(numbers_total=3, searched=2, downloaded=1, links=4, found_numbers=["SSIS-001"]),
+        id="forum_search",
     ),
     pytest.param(
         ActorDupMergeResult(actors_checked=9, strong=1, weak=1, merged_groups=1, merged_actors=1), id="actor_dup_merge"

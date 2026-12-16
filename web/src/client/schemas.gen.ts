@@ -8808,6 +8808,832 @@ export const FootprintNoticeKindSchema = {
     description: '未能纳入清单的项. 只给码与参数, 文案由面板按界面语言给出.'
 } as const;
 
+export const ForumBoardQuotaSchema = {
+    properties: {
+        board_id: {
+            type: 'string',
+            title: 'Board Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        daily_limit: {
+            type: 'integer',
+            title: 'Daily Limit',
+            description: '站方每日上限'
+        },
+        used: {
+            type: 'integer',
+            title: 'Used',
+            description: '今日已用 (含本次任务下载的)'
+        },
+        remaining: {
+            type: 'integer',
+            title: 'Remaining'
+        }
+    },
+    type: 'object',
+    required: [
+        'board_id',
+        'name',
+        'daily_limit',
+        'used',
+        'remaining'
+    ],
+    title: 'ForumBoardQuota'
+} as const;
+
+export const ForumConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '总开关. 关闭时不读也不请求论坛 (含每天北京时间 0:10 的定时任务); 登录窗口不受它限制',
+            default: false
+        },
+        base_url: {
+            type: 'string',
+            title: 'Base Url',
+            description: '论坛地址 (站点换域名时改)',
+            default: 'https://www.x999x.me',
+            'x-secret': 'url'
+        },
+        login_username: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Login Username',
+            description: '登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台任务',
+            'x-secret': true,
+            'x-secret-bound-to': [
+                'base_url',
+                'proxy'
+            ]
+        },
+        login_password: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Login Password',
+            description: '登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台任务',
+            'x-secret': true,
+            'x-secret-bound-to': [
+                'base_url',
+                'proxy'
+            ]
+        },
+        daily_limit_per_board: {
+            type: 'integer',
+            maximum: 1000,
+            minimum: 0,
+            title: 'Daily Limit Per Board',
+            description: '每个板块每天自动下载的次数上限 (站方每板块每天 55 次, 北京时间 0 点重置); 0 = 不下载也不搜索 (任务直接跳过, 不发请求)',
+            default: 55
+        },
+        cron: {
+            type: 'string',
+            title: 'Cron',
+            description: '定时搜索的 cron (UTC, 5 段); 默认 UTC 16:10 = 北京时间每天 0:10 (站方每日次数 0 点重置, 晚 10 分钟). 总开关关闭时不触发',
+            default: '10 16 * * *'
+        },
+        request_gap_min_s: {
+            type: 'integer',
+            maximum: 3600,
+            minimum: 5,
+            title: 'Request Gap Min S',
+            description: '两次页面请求之间间隔的下限 (秒, 随机取值)',
+            default: 15
+        },
+        request_gap_max_s: {
+            type: 'integer',
+            maximum: 3600,
+            minimum: 5,
+            title: 'Request Gap Max S',
+            description: '两次页面请求之间间隔的上限 (秒, 随机取值)',
+            default: 30
+        },
+        source_priority: {
+            items: {
+                $ref: '#/components/schemas/ForumSource'
+            },
+            type: 'array',
+            title: 'Source Priority',
+            description: '链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取',
+            'x-ordered': true
+        },
+        window_mode: {
+            $ref: '#/components/schemas/ForumWindowMode',
+            description: '后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头',
+            default: 'offscreen'
+        },
+        proxy: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Proxy',
+            description: '论坛专用代理; 空 = 直连 (这个站平时就是直连访问)',
+            'x-secret': 'url'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'ForumConfig',
+    description: '(fork) 论坛下载 (x1080x / x999x): 按番号搜帖、下载附件、抽出链接清单. 登录态在专属的浏览器配置目录里, 不进设置.'
+} as const;
+
+export const ForumLastRunSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        },
+        status: {
+            $ref: '#/components/schemas/TaskStatus'
+        },
+        finished_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Finished At'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error',
+            description: '失败原因 (已脱敏的中文说明)'
+        },
+        result: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ForumSearchResult'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '任务结果; 中途失败的任务可能只有已完成的部分'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id',
+        'status'
+    ],
+    title: 'ForumLastRun'
+} as const;
+
+export const ForumLinkGroupSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        links: {
+            items: {
+                $ref: '#/components/schemas/ForumLinkItem'
+            },
+            type: 'array',
+            title: 'Links'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'links'
+    ],
+    title: 'ForumLinkGroup'
+} as const;
+
+export const ForumLinkItemSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        source: {
+            $ref: '#/components/schemas/ForumSource'
+        },
+        value: {
+            type: 'string',
+            title: 'Value',
+            description: '链接; baidu_qr 时是图片路径 (用 image 接口取图)'
+        },
+        extract_code: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Extract Code'
+        },
+        unzip_password: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Unzip Password'
+        },
+        resource_id: {
+            type: 'string',
+            title: 'Resource Id'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        board_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Board Name'
+        },
+        created_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Created At'
+        },
+        also_in: {
+            items: {
+                $ref: '#/components/schemas/ForumLinkPost'
+            },
+            type: 'array',
+            title: 'Also In',
+            description: '同一个链接 (来源与内容都相同) 也出现在这些别的帖子里'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'source',
+        'value',
+        'resource_id'
+    ],
+    title: 'ForumLinkItem'
+} as const;
+
+export const ForumLinkPostSchema = {
+    properties: {
+        resource_id: {
+            type: 'string',
+            title: 'Resource Id'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        }
+    },
+    type: 'object',
+    required: [
+        'resource_id'
+    ],
+    title: 'ForumLinkPost'
+} as const;
+
+export const ForumLinksResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/ForumLinkGroup'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            description: '符合条件的番号总数'
+        },
+        priority: {
+            items: {
+                $ref: '#/components/schemas/ForumSource'
+            },
+            type: 'array',
+            title: 'Priority',
+            description: '当前的来源优先级 (设置里的顺序)'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total',
+        'priority'
+    ],
+    title: 'ForumLinksResponse'
+} as const;
+
+export const ForumLoginInfoSchema = {
+    properties: {
+        state: {
+            $ref: '#/components/schemas/LoginStatus',
+            description: '程序最后一次看到的登录结论: 已登录 / 未登录 / 需要重新验证 / 未知'
+        },
+        last_login_at: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Login At',
+            description: '最近一次在登录窗口里登录成功的时间 (unix 秒)'
+        },
+        window: {
+            $ref: '#/components/schemas/LoginWindowResponse',
+            description: '登录窗口的状态'
+        }
+    },
+    type: 'object',
+    required: [
+        'state',
+        'window'
+    ],
+    title: 'ForumLoginInfo'
+} as const;
+
+export const ForumRunResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id',
+            description: '提交的 FORUM_SEARCH 任务 id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'ForumRunResponse'
+} as const;
+
+export const ForumSearchResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'forum_search',
+            title: 'Type',
+            default: 'forum_search'
+        },
+        skipped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Skipped'
+        },
+        stopped: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stopped'
+        },
+        numbers_total: {
+            type: 'integer',
+            title: 'Numbers Total',
+            default: 0
+        },
+        searched: {
+            type: 'integer',
+            title: 'Searched',
+            default: 0
+        },
+        candidates: {
+            type: 'integer',
+            title: 'Candidates',
+            default: 0
+        },
+        downloaded: {
+            type: 'integer',
+            title: 'Downloaded',
+            default: 0
+        },
+        skipped_quota: {
+            type: 'integer',
+            title: 'Skipped Quota',
+            default: 0
+        },
+        links: {
+            type: 'integer',
+            title: 'Links',
+            default: 0
+        },
+        errors: {
+            type: 'integer',
+            title: 'Errors',
+            default: 0
+        },
+        failures: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Failures'
+        },
+        found_numbers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Found Numbers'
+        },
+        boards: {
+            items: {
+                $ref: '#/components/schemas/ForumBoardQuota'
+            },
+            type: 'array',
+            title: 'Boards'
+        },
+        reset_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reset At'
+        }
+    },
+    type: 'object',
+    title: 'ForumSearchResult'
+} as const;
+
+export const ForumSourceSchema = {
+    type: 'string',
+    enum: [
+        'magnet',
+        'ed2k_115_video',
+        'ed2k_115_archive',
+        'fichier',
+        'baidu_qr',
+        'baidu_link'
+    ],
+    title: 'ForumSource',
+    description: '(fork) 论坛下载抽出的链接来源 (清单里的「源」).'
+} as const;
+
+export const ForumStatusSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            description: '总开关'
+        },
+        running: {
+            type: 'boolean',
+            title: 'Running',
+            description: '有论坛任务在排队或运行'
+        },
+        browser_busy: {
+            type: 'boolean',
+            title: 'Browser Busy',
+            description: '浏览器配置目录正被占用 (登录窗口开着或任务在跑)'
+        },
+        login: {
+            $ref: '#/components/schemas/ForumLoginInfo'
+        },
+        boards: {
+            items: {
+                $ref: '#/components/schemas/ForumBoardQuota'
+            },
+            type: 'array',
+            title: 'Boards',
+            description: '各板块今日次数 (取最近一次读到的)'
+        },
+        boards_read_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Boards Read At',
+            description: '上面这份次数读取的时间'
+        },
+        reset_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reset At',
+            description: '站方次数的下次重置时间 (北京时间 0 点)'
+        },
+        next_auto_run: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Next Auto Run',
+            description: '下次定时任务的时间 (总开关关着为空)'
+        },
+        tracking: {
+            $ref: '#/components/schemas/ForumTrackingCounts'
+        },
+        last_run: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ForumLastRun'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: [
+        'enabled',
+        'running',
+        'browser_busy',
+        'login',
+        'boards',
+        'tracking'
+    ],
+    title: 'ForumStatus'
+} as const;
+
+export const ForumTrackingAddRequestSchema = {
+    properties: {
+        numbers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            maxItems: 200,
+            minItems: 1,
+            title: 'Numbers'
+        },
+        search_now: {
+            type: 'boolean',
+            title: 'Search Now',
+            description: '立刻排一个搜索任务 (总开关开着且没有别的论坛任务在排队时)',
+            default: true
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: [
+        'numbers'
+    ],
+    title: 'ForumTrackingAddRequest'
+} as const;
+
+export const ForumTrackingAddResponseSchema = {
+    properties: {
+        added: {
+            type: 'integer',
+            title: 'Added'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id',
+            description: '排了搜索任务时的任务 id; 没排 (总开关关着或已有任务) 为空'
+        }
+    },
+    type: 'object',
+    required: [
+        'added'
+    ],
+    title: 'ForumTrackingAddResponse'
+} as const;
+
+export const ForumTrackingCountsSchema = {
+    properties: {
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        active: {
+            type: 'integer',
+            title: 'Active',
+            description: '还在找的 (有下次搜索时间且没找到)'
+        },
+        found: {
+            type: 'integer',
+            title: 'Found'
+        }
+    },
+    type: 'object',
+    required: [
+        'total',
+        'active',
+        'found'
+    ],
+    title: 'ForumTrackingCounts'
+} as const;
+
+export const ForumTrackingItemSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        origin: {
+            type: 'string',
+            title: 'Origin',
+            description: 'wanted = JavLibrary「想要」清单同步来的; manual = 手动添加'
+        },
+        release_date: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Release Date',
+            description: '片库里的发售日 (没有为空)'
+        },
+        next_search_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Next Search At',
+            description: '下次搜索时间; 空 = 不再搜索'
+        },
+        last_searched_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Searched At'
+        },
+        stop_after: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stop After'
+        },
+        found: {
+            type: 'boolean',
+            title: 'Found'
+        },
+        last_result: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Result',
+            description: '最近一次搜索的结果类别'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'origin',
+        'found'
+    ],
+    title: 'ForumTrackingItem'
+} as const;
+
+export const ForumTrackingListSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/ForumTrackingItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'ForumTrackingList'
+} as const;
+
+export const ForumWindowModeSchema = {
+    type: 'string',
+    enum: [
+        'offscreen',
+        'visible',
+        'headless'
+    ],
+    title: 'ForumWindowMode',
+    description: '(fork) 论坛后台任务的浏览器窗口方式.'
+} as const;
+
 export const GenreCanonicalizeResultSchema = {
     properties: {
         type: {
@@ -11294,6 +12120,9 @@ export const HotSettingsSchema = {
         },
         javlibrary_sync: {
             $ref: '#/components/schemas/JavlibrarySyncConfig'
+        },
+        forum: {
+            $ref: '#/components/schemas/ForumConfig'
         },
         file_marks: {
             $ref: '#/components/schemas/FileMarksConfig'
@@ -15591,6 +16420,17 @@ export const LoginStateSchema = {
         'unknown'
     ],
     title: 'LoginState'
+} as const;
+
+export const LoginStatusSchema = {
+    type: 'string',
+    enum: [
+        'unknown',
+        'logged_in',
+        'logged_out',
+        'needs_verify'
+    ],
+    title: 'LoginStatus'
 } as const;
 
 export const LoginUnknownReasonSchema = {
@@ -31345,6 +32185,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/JavlibrarySyncResult'
                         },
                         {
+                            $ref: '#/components/schemas/ForumSearchResult'
+                        },
+                        {
                             $ref: '#/components/schemas/NfoFieldSyncResult'
                         },
                         {
@@ -31381,6 +32224,7 @@ export const TaskResponseSchema = {
                             facet_dedup: '#/components/schemas/FacetDedupResult',
                             facet_names_sync: '#/components/schemas/FacetNamesSyncResult',
                             file_marks: '#/components/schemas/FileMarksTaskResult',
+                            forum_search: '#/components/schemas/ForumSearchResult',
                             genre_canonicalize: '#/components/schemas/GenreCanonicalizeResult',
                             javlibrary_sync: '#/components/schemas/JavlibrarySyncResult',
                             legacy_cleanup: '#/components/schemas/LegacyCleanupResult',
@@ -31596,6 +32440,7 @@ export const TaskTypeSchema = {
         'performer_flag_sync',
         'performer_flag_recompute',
         'javlibrary_sync',
+        'forum_search',
         'file_marks',
         'actor_dup_merge',
         'review_rejudge'

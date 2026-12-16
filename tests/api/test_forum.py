@@ -1,0 +1,337 @@
+"""/api/forum/*: 登录窗口 (假 launcher)、状态、手动触发、追踪、链接清单与二维码图片. 不启动真实浏览器."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from amane.db.models import TaskType
+from amane.db.repos import LinkRow, ResourceRow, TrackingRow
+from amane.forum.plan import ORIGIN_MANUAL
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient
+
+    from amane.db.repository import Repository
+    from amane.forum.profile import ForumLaunchOptions
+
+USER = "FAKE-FORUM-USER"
+PASSWORD = "FAKE-FORUM-PASSWORD"
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+async def _configure(client: AsyncClient, **forum: Any) -> None:
+    resp = await client.patch("config", json={"forum": forum})
+    assert resp.status_code == 200, resp.text
+
+
+class _Page:
+    def __init__(self) -> None:
+        self.url = "https://www.x999x.me/login"
+        self.logged_in = False
+
+    def is_closed(self) -> bool:
+        return False
+
+    async def goto(self, url: str, **_: Any) -> None:
+        return None
+
+    async def wait_for_selector(self, selector: str, **_: Any) -> None:
+        return None
+
+    async def fill(self, selector: str, value: str) -> None:
+        self.logged_in = True
+        self.url = "https://www.x999x.me/"  # 假站点: 填完即登录并跳回首页
+
+    async def content(self) -> str:
+        return "<a>登出</a>" if self.logged_in else "<a>登入</a>"
+
+    async def evaluate(self, script: str) -> Any:
+        return {"status": 200, "challenge": False, "body": {"id": "u1"} if self.logged_in else None}
+
+    async def click(self, selector: str) -> None:
+        return None
+
+
+class _Context:
+    def __init__(self, page: _Page) -> None:
+        self.pages = [page]
+
+    async def new_page(self) -> _Page:
+        return self.pages[0]
+
+    async def cookies(self) -> list[dict[str, Any]]:
+        return []
+
+
+def _fake_browser(app: FastAPI) -> list[Any]:
+    """把论坛的真启动器换成假的 (记录每次启动选项)."""
+    launched: list[Any] = []
+    page = _Page()
+
+    def launcher(profile_dir: Path, options: ForumLaunchOptions) -> Any:
+        @asynccontextmanager
+        async def session() -> AsyncIterator[_Context]:
+            launched.append(options)
+            yield _Context(page)
+
+        return session()
+
+    app.state.runtime.forum.launcher = launcher
+    from amane.net.login_window import LoginWindowManager
+
+    app.state.runtime.login_windows = LoginWindowManager(
+        timeout=5, poll_interval=0.01, form_wait=1, display_check=lambda: True
+    )
+    return launched
+
+
+async def _wait_login(client: AsyncClient) -> dict[str, Any]:
+    for _ in range(300):
+        body = (await client.get("forum/login")).json()
+        if body["state"] != "running":
+            return body  # type: ignore[no-any-return]
+        await asyncio.sleep(0.01)
+    raise AssertionError("login window did not finish")
+
+
+async def test_login_requires_credentials_and_runs_with_visible_window(client: AsyncClient, app: FastAPI) -> None:
+    launched = _fake_browser(app)
+    missing = await client.post("forum/login")
+    assert missing.status_code == 422 and missing.json()["detail"] == "missing_credentials"
+    await _configure(client, login_username=USER, login_password=PASSWORD)
+    started = await client.post("forum/login")
+    assert started.status_code == 200 and started.json()["site"] == "forum:x999x"
+    body = await _wait_login(client)
+    assert body["state"] == "succeeded", body
+    assert [o.window_mode.value for o in launched] == ["visible"]
+    status = (await client.get("forum/status")).json()
+    assert status["login"]["state"] == "logged_in" and status["login"]["last_login_at"] is not None
+    for text in (started.text, str(body), str(status)):
+        assert USER not in text and PASSWORD not in text
+    assert not app.state.runtime.forum.lock.held
+
+
+async def test_login_cancel_and_busy(client: AsyncClient, app: FastAPI) -> None:
+    _fake_browser(app)
+    await _configure(client, login_username=USER, login_password=PASSWORD)
+    assert app.state.runtime.forum.lock.try_acquire()  # 后台任务占着浏览器
+    busy = await client.post("forum/login")
+    assert busy.status_code == 409 and busy.json()["detail"] == "browser_busy"
+    app.state.runtime.forum.lock.release()
+    cancelled = await client.delete("forum/login")
+    assert cancelled.status_code == 200
+
+
+async def test_status_defaults_and_secret_fields_never_echoed(client: AsyncClient, app: FastAPI) -> None:
+    status = (await client.get("forum/status")).json()
+    assert status["enabled"] is False and status["running"] is False and status["boards"] == []
+    assert status["login"]["state"] == "unknown" and status["next_auto_run"] is None and status["last_run"] is None
+    assert status["tracking"] == {"total": 0, "active": 0, "found": 0}
+    await _configure(client, login_username=USER, login_password=PASSWORD, enabled=True)
+    config_text = (await client.get("config")).text
+    assert USER not in config_text and PASSWORD not in config_text
+    assert (await client.get("forum/status")).json()["next_auto_run"] is not None
+
+
+async def test_run_refused_while_disabled_and_no_duplicate(
+    client: AsyncClient, app: FastAPI, stop_worker: None
+) -> None:
+    assert (await client.post("forum/run")).status_code == 409
+    await _configure(client, enabled=True)
+    first = await client.post("forum/run")
+    assert first.status_code == 202 and first.json()["task_id"] > 0
+    assert (await client.post("forum/run")).status_code == 409
+    assert (await client.get("forum/status")).json()["running"] is True
+
+
+async def test_tracking_add_list_delete_and_search_now(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    await _configure(client, enabled=True)
+    added = await client.post("forum/tracking", json={"numbers": ["ssis-961", "SSIS-961", " ", "abp-001"]})
+    assert added.status_code == 202 and added.json()["added"] == 2 and added.json()["task_id"] is not None
+    task = await repo.get_task(added.json()["task_id"])
+    assert task is not None and task.type is TaskType.FORUM_SEARCH
+    assert task.payload["numbers"] == ["SSIS-961", "ABP-001"]
+    listed = (await client.get("forum/tracking")).json()
+    assert listed["total"] == 2 and {i["number"] for i in listed["items"]} == {"SSIS-961", "ABP-001"}
+    assert all(i["origin"] == "manual" and not i["found"] and i["next_search_at"] for i in listed["items"])
+    assert (await client.delete("forum/tracking/SSIS-961")).json() == {"removed": 1}
+    assert (await client.delete("forum/tracking/SSIS-961")).status_code == 404
+    assert (await client.post("forum/tracking", json={"numbers": []})).status_code == 422
+    assert (await client.post("forum/tracking", json={"numbers": ["x"], "extra": 1})).status_code == 422
+
+
+async def test_tracking_add_without_search_when_disabled(client: AsyncClient) -> None:
+    added = await client.post("forum/tracking", json={"numbers": ["ABP-001"]})
+    assert added.status_code == 202 and added.json() == {"added": 1, "task_id": None}
+
+
+async def _seed_links(repo: Repository, tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    for number, rid in (("SSIS-961", "r1"), ("ABP-001", "r2")):
+        await repo.forum_resource_save(
+            ResourceRow(rid, number, "b1", "高清有碼", f"[{number}] 標題", downloaded_at=now)
+        )
+    await repo.forum_links_add(
+        [
+            LinkRow("SSIS-961", "r1", "ed2k_115_video", "ed2k://|file|a.mp4|1|" + "A" * 32 + "|/", None, "pw1"),
+            LinkRow("SSIS-961", "r1", "magnet", "magnet:?xt=urn:btih:" + "c" * 40, None, "pw1"),
+            LinkRow("SSIS-961", "r1", "baidu_qr", "forum-downloads/SSIS-961/r1/qr-1.png", "82af", "pw1"),
+            LinkRow("ABP-001", "r2", "fichier", "https://1fichier.com/?abc", None, None),
+        ]
+    )
+    folder = tmp_path / "data" / "forum-downloads" / "SSIS-961" / "r1"
+    folder.mkdir(parents=True)
+    (folder / "qr-1.png").write_bytes(b"\x89PNG\r\n\x1a\nxx")
+
+
+async def test_links_grouping_filters_and_first_only(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
+    await _seed_links(repo, tmp_path)
+    everything = (await client.get("forum/links")).json()
+    assert everything["total"] == 2
+    groups = {g["number"]: g for g in everything["items"]}
+    assert [link["source"] for link in groups["SSIS-961"]["links"]] == ["magnet", "ed2k_115_video", "baidu_qr"]
+    assert (
+        groups["SSIS-961"]["links"][0]["title"] == "[SSIS-961] 標題"
+        and groups["SSIS-961"]["links"][0]["unzip_password"] == "pw1"
+    )
+    assert everything["priority"][0] == "magnet"
+    only_qr = (await client.get("forum/links", params={"source": ["baidu_qr", "fichier"]})).json()
+    assert {g["number"]: [link["source"] for link in g["links"]] for g in only_qr["items"]} == {
+        "SSIS-961": ["baidu_qr"],
+        "ABP-001": ["fichier"],
+    }
+    first = (await client.get("forum/links", params={"first_only": True})).json()
+    assert {g["number"]: [link["source"] for link in g["links"]] for g in first["items"]} == {
+        "SSIS-961": ["magnet"],
+        "ABP-001": ["fichier"],
+    }
+    by_number = (await client.get("forum/links", params={"number": "ssis-961"})).json()
+    assert [g["number"] for g in by_number["items"]] == ["SSIS-961"]
+    assert (await client.get("forum/links", params={"source": "nonsense"})).status_code == 422
+
+
+async def test_first_only_follows_the_priority_setting(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
+    await _seed_links(repo, tmp_path)
+    await _configure(client, source_priority=["baidu_qr", "magnet"])
+    body = (await client.get("forum/links", params={"first_only": True})).json()
+    assert {g["number"]: [link["source"] for link in g["links"]] for g in body["items"]}["SSIS-961"] == ["baidu_qr"]
+    assert (await client.patch("config", json={"forum": {"source_priority": ["magnet", "magnet"]}})).status_code == 422
+
+
+async def test_qr_image_served_and_path_traversal_refused(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    await _seed_links(repo, tmp_path)
+    links = (await client.get("forum/links", params={"source": "baidu_qr"})).json()["items"][0]["links"]
+    ok = await client.get(f"forum/links/{links[0]['id']}/image")
+    assert ok.status_code == 200 and ok.headers["content-type"] == "image/png" and ok.content.startswith(b"\x89PNG")
+    secret = tmp_path / "data" / "secret.png"
+    secret.write_bytes(b"\x89PNG\r\n\x1a\nsecret")
+    await repo.forum_links_add(
+        [
+            LinkRow("EVIL-001", "r1", "baidu_qr", "forum-downloads/../secret.png", None, None),
+            LinkRow("EVIL-002", "r1", "baidu_qr", str(secret), None, None),
+            LinkRow("EVIL-003", "r1", "baidu_qr", "forum-downloads/SSIS-961/r1/qr-1.txt", None, None),
+            LinkRow("EVIL-004", "r1", "magnet", "forum-downloads/SSIS-961/r1/qr-1.png", None, None),
+        ]
+    )
+    page = (await client.get("forum/links", params={"number": "EVIL", "limit": 10})).json()
+    ids = [
+        link["id"]
+        for g in (await client.get("forum/links", params={"limit": 50})).json()["items"]
+        for link in g["links"]
+        if g["number"].startswith("EVIL")
+    ]
+    assert len(ids) == 4 and page is not None
+    for link_id in ids:
+        assert (await client.get(f"forum/links/{link_id}/image")).status_code == 404
+    assert (await client.get("forum/links/99999/image")).status_code == 404
+
+
+async def test_status_reports_boards_from_latest_run_and_last_run(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    task = await repo.create_task(TaskType.FORUM_SEARCH, {"numbers": []})
+    assert task.id is not None
+    now = datetime.now(UTC)
+    result = {
+        "type": "forum_search",
+        "searched": 2,
+        "boards": [{"board_id": "b1", "name": "高清有碼", "daily_limit": 55, "used": 3, "remaining": 52}],
+        "reset_at": (now + timedelta(hours=3)).isoformat(),
+    }
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == task.id
+    assert await repo.complete_task(task.id, result)
+    status = (await client.get("forum/status")).json()
+    assert status["last_run"]["task_id"] == task.id and status["last_run"]["status"] == "done"
+    assert status["last_run"]["result"]["searched"] == 2
+    assert status["boards"] == [{"board_id": "b1", "name": "高清有碼", "daily_limit": 55, "used": 3, "remaining": 52}]
+    assert status["reset_at"] is not None and status["boards_read_at"] is not None
+    assert status["running"] is False
+    await repo.forum_tracking_save(
+        [TrackingRow("AAA-001", ORIGIN_MANUAL, None, now, now, stop_after=now + timedelta(days=1))]
+    )
+    assert (await client.get("forum/status")).json()["tracking"] == {"total": 1, "active": 1, "found": 0}
+
+
+async def test_wanted_tracking_cannot_be_deleted_but_manual_can(client: AsyncClient, repo: Repository) -> None:
+    now = datetime.now(UTC)
+    await repo.forum_tracking_save(
+        [
+            TrackingRow("WNT-001", "wanted", None, now, now, stop_after=now + timedelta(days=9)),
+            TrackingRow("MAN-001", ORIGIN_MANUAL, None, now, now, stop_after=now + timedelta(days=9)),
+        ]
+    )
+    refused = await client.delete("forum/tracking/WNT-001")
+    assert refused.status_code == 409 and "JavLibrary" in refused.json()["detail"]
+    assert await repo.forum_tracking_get("WNT-001") is not None
+    assert (await client.delete("forum/tracking/man-001")).json() == {"removed": 1}
+
+
+async def test_status_does_not_expose_the_forum_address(client: AsyncClient) -> None:
+    await _configure(client, base_url="https://forum.example.test")
+    body = (await client.get("forum/status")).text
+    assert "base_url" not in body and "forum.example.test" not in body
+
+
+async def test_same_link_in_two_posts_is_listed_once_with_the_other_posts(
+    client: AsyncClient, repo: Repository
+) -> None:
+    now = datetime.now(UTC)
+    magnet = "magnet:?xt=urn:btih:" + "d" * 40
+    for rid in ("r1", "r2"):
+        await repo.forum_resource_save(ResourceRow(rid, "SSIS-961", "b1", "板", f"帖 {rid}", downloaded_at=now))
+    await repo.forum_links_add(
+        [
+            LinkRow("SSIS-961", "r1", "magnet", magnet, None, None),
+            LinkRow("SSIS-961", "r2", "magnet", magnet, None, None),
+            LinkRow("SSIS-961", "r2", "fichier", "https://1fichier.com/?zzz", None, None),
+        ]
+    )
+    group = (await client.get("forum/links")).json()["items"][0]
+    magnets = [link for link in group["links"] if link["source"] == "magnet"]
+    assert len(magnets) == 1 and len(group["links"]) == 2
+    others = {post["resource_id"] for link in magnets for post in link["also_in"]}
+    assert others | {magnets[0]["resource_id"]} == {"r1", "r2"}
+
+
+async def test_qr_image_response_forbids_content_sniffing(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    await _seed_links(repo, tmp_path)
+    links = (await client.get("forum/links", params={"source": "baidu_qr"})).json()["items"][0]["links"]
+    resp = await client.get(f"forum/links/{links[0]['id']}/image")
+    assert resp.headers["x-content-type-options"] == "nosniff"
