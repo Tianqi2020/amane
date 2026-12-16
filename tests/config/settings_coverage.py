@@ -88,6 +88,14 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/net/test_challenge_reprobe.py::test_probe_clears_memory_when_direct_works",
         "tests/net/test_challenge_reprobe.py::test_reprobe_zero_disables",
     ),
+    "network.browser.failure_pause_threshold": (
+        "tests/net/test_browser.py::test_pool_pauses_scope_after_consecutive_failures_and_probes_after_expiry",
+        "tests/net/test_browser.py::test_pool_pause_doubles_when_probe_fails_and_zero_disables",
+    ),
+    "network.browser.failure_pause_minutes": (
+        "tests/net/test_browser.py::test_pool_pauses_scope_after_consecutive_failures_and_probes_after_expiry",
+        "tests/net/test_browser.py::test_pool_pause_doubles_when_probe_fails_and_zero_disables",
+    ),
     # --- 抓取 ---
     "scraping.download_resources": (
         f"{_PIPELINE}::test_download_resources_gates_acquire",
