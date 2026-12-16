@@ -238,3 +238,22 @@ async def test_explicit_delete_of_done_backfill_still_works(
     res = (await client.post("tasks/batch", json={"action": "delete", "task_ids": [backfill]})).json()
     assert res["affected"] == 1
     assert await repo.get_task(backfill) is None
+
+
+@pytest.mark.parametrize(
+    ("payload", "advances"),
+    [
+        ({}, True),
+        ({"include_archive": True, "site_keys": [], "metadata_ids": []}, True),
+        ({"site_keys": ["local_nfo"]}, False),  # 只补一个站: 没把各站刮削结果补进来源库
+        ({"metadata_ids": [3]}, False),
+        ({"include_archive": False}, False),  # 没补第 0 期归档
+    ],
+)
+async def test_only_a_full_scope_backfill_advances_the_retention_cutoff(
+    repo: Repository, payload: dict[str, object], advances: bool
+) -> None:
+    task = await repo.create_task(task_type=TaskType.SOURCES_BACKFILL, payload=payload)
+    assert task.id is not None
+    await finish_task(repo, task.id)
+    assert (await repo.last_backfill_started_at() is not None) is advances

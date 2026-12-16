@@ -19,8 +19,9 @@ import structlog
 
 from ..aggregate.engine import aggregate, compile_priority
 from ..aggregate.models import FetchAttempt, SiteObservation
-from ..crawlers.models import SearchQuery
-from ..crawlers.sites.local_nfo import find_legacy_nfo, nfo_source_page, parse_nfo
+from ..config import VideoInfoConfig
+from ..crawlers.models import FileDuration, SearchHint, SearchQuery
+from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.raw_archive import ARCHIVE_DIRNAME, payload_sha256
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import Language, MetadataField, SiteName
@@ -71,6 +72,18 @@ def site_selected(site_key: str, wanted: Collection[str]) -> bool:
     return not wanted or site_key in wanted or site_key.split(":", 1)[0] in wanted
 
 
+def _content_id(payload: object) -> str | None:
+    """r18dev 快照里的内容 id (``external_id``, 是镜像库里那一行的 ``content_id``)."""
+    value = payload.get("external_id") if isinstance(payload, dict) else None
+    return str(value).lower() if value else None
+
+
+def _same_edition(stored: object, observed: object) -> bool:
+    """库里 raw 快照与这次查到的是不是同一版: 两边都有内容 id 且不同才算「另一版」; 任何一边缺内容 id 无从比较, 按同一版算."""
+    before, now = _content_id(stored), _content_id(observed)
+    return before is None or now is None or before == now
+
+
 class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfillResult]):
     def __init__(
         self,
@@ -93,13 +106,14 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
         解析结果与 raw 的 ``local_nfo`` 一致落 seen 行, 不一致追加新快照; 库根不可达的库整库跳过并计数."""
         reachable: dict[int, bool] = {}
         interval = 1.0 / payload.max_per_second
-        after = 0
+        after = payload.after_id
         while True:
             page = await self._repo.list_backfill_metadata(after, _PAGE, payload.metadata_ids)
             if not page:
                 return
             after = page[-1].id
             for row in page:
+                result.optional_last_id = max(result.optional_last_id, row.id)
                 stored = row.raw.get(NFO_SOURCE)
                 for media in await self._repo.get_media_by_metadata_id(row.id):
                     root_ok = reachable.get(media.library_id)
@@ -119,6 +133,20 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         result.nfo_missing += 1
                         continue
                     nfo = parsed.model_dump()
+                    if await is_own_output(found):
+                        # Amane 自己写的 NFO 不是外部来源: 不记旧 NFO 快照, 只留一条尝试
+                        result.nfo_own_output += 1
+                        await store.record_observations(
+                            subject_kind="movie",
+                            subject_key=row.number,
+                            observations=[],
+                            attempts=[
+                                FetchAttempt(key=NFO_SOURCE, outcome="miss", fetched_at=read_at, reason="own_output")
+                            ],
+                            metadata_id=row.id,
+                            source="backfill_file",
+                        )
+                        break
                     result.nfo_files_read += 1
                     if isinstance(stored, dict) and payload_sha256(stored) == payload_sha256(nfo):
                         result.nfo_same += 1
@@ -143,6 +171,28 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     break  # 一部片读到一份就够
             await self.report_progress(result.nfo_files_read + result.nfo_missing, 0, "nfo_files")
 
+    async def _recheck_query(
+        self, metadata_id: int, number: str, context: tuple[str, str | None] | None, video_info: VideoInfoConfig
+    ) -> SearchQuery:
+        """按刮削的方式构造查询: 年份线索取自这部片的发行日期, 片长取自它绑定的媒体文件 (同号异片时据此挑对的那部)."""
+        release = context[1] if context else None
+        year = int(release[:4]) if release and release[:4].isdigit() else None
+        seconds: float | None = None
+        for media in await self._repo.get_media_by_metadata_id(metadata_id):
+            if media.id is not None:
+                seconds = await self._repo.copy_duration(media.id)
+                if seconds:
+                    break
+        return SearchQuery(
+            number,
+            hint=SearchHint(year=year) if year is not None else None,
+            file_duration=FileDuration(
+                seconds, video_info.duration_tolerance_percent, video_info.duration_tolerance_minutes
+            )
+            if seconds
+            else None,
+        )
+
     async def _r18dev_recheck(
         self, store: SourcesStore, payload: SourcesBackfillPayload, result: SourcesBackfillResult
     ) -> None:
@@ -154,13 +204,16 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
         if SiteName.R18DEV.value not in crawlers:
             return
         priority = compile_priority([SiteName.R18DEV], {}, {})
-        after = 0
+        video_info = VideoInfoConfig()
+        after = payload.after_id
         while True:
             page = await self._repo.list_backfill_metadata(after, _PAGE, payload.metadata_ids)
             if not page:
                 return
             after = page[-1].id
+            context = await self._repo.recheck_context([row.id for row in page])
             for row in page:
+                result.optional_last_id = max(result.optional_last_id, row.id)
                 langs = {
                     _R18_KEY_LANGUAGES[k]
                     for k in row.raw
@@ -174,7 +227,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     else {MetadataField.TITLE: next(iter(langs))}
                 )
                 found = await aggregate(
-                    SearchQuery(number=row.number),
+                    await self._recheck_query(row.id, row.number, context.get(row.id), video_info),
                     crawlers,
                     priority,
                     field_language,
@@ -204,10 +257,31 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         source="r18dev_recheck",
                     )
                     continue
+                matching = [o for o in observations if _same_edition(row.raw.get(o.key), o.payload)]
+                if len(matching) < len(observations):
+                    # 查到的是同号的另一版 (特典 / 重发 / 另一个条目): 不能当成这部片的当前快照写进去
+                    result.r18dev_edition_mismatch += 1
+                    await store.record_observations(
+                        subject_kind="movie",
+                        subject_key=row.number,
+                        observations=[],
+                        attempts=[
+                            FetchAttempt(
+                                key=SiteName.R18DEV.value,
+                                outcome="miss",
+                                fetched_at=datetime.now(UTC),
+                                reason="edition_mismatch",
+                            )
+                        ],
+                        metadata_id=row.id,
+                        source="r18dev_recheck",
+                    )
+                if not matching:
+                    continue
                 await store.record_observations(
                     subject_kind="movie",
                     subject_key=row.number,
-                    observations=observations,
+                    observations=matching,
                     metadata_id=row.id,
                     source="r18dev_recheck",
                     note="回填: 重查本机 r18dev 镜像库",

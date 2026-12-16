@@ -343,10 +343,18 @@ def _exclusive_value(payload: dict[str, object], field: str) -> int | None:
 
 
 async def last_backfill_started_at(session: AsyncSession) -> datetime | None:
-    """最近一次 DONE 的 ``SOURCES_BACKFILL`` 任务的开始时间; 还没有成功做过为 ``None``."""
+    """最近一次 DONE 的**全范围** ``SOURCES_BACKFILL`` 任务的开始时间; 还没有成功做过为 ``None``. 全范围 = 没限定站点
+    (``site_keys`` 空)、没限定影片 (``metadata_ids`` 空) 且补了第 0 期归档 (``include_archive`` 不是 false): 只补一个站 / 几部片的
+    回填没有把各站刮削结果补进来源库, 不能让刮削记录因它被当成「已补进去」而可清."""
+    payload = col(Task.payload)
+    full_scope = and_(
+        func.coalesce(func.json_array_length(func.json_extract(payload, "$.site_keys")), 0) == 0,
+        func.coalesce(func.json_array_length(func.json_extract(payload, "$.metadata_ids")), 0) == 0,
+        func.coalesce(func.json_extract(payload, "$.include_archive"), 1) != 0,
+    )
     row = await session.exec(
         select(func.max(coalesce(col(Task.started_at), col(Task.created_at)))).where(
-            col(Task.type) == TaskType.SOURCES_BACKFILL, col(Task.status) == TaskStatus.DONE
+            col(Task.type) == TaskType.SOURCES_BACKFILL, col(Task.status) == TaskStatus.DONE, full_scope
         )
     )
     return row.first()

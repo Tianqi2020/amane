@@ -1,8 +1,8 @@
 """r18dev 本机镜像库的版本: 库指纹 (``pg_database.oid``)、数据包导入时间与导入器记下的远端 ETag.
 
 第一层 (``sources.db``) 的 r18dev 页面记录靠它: 页面的 ``origin_version`` 是指纹, ``origin_time`` 是导入时间. 导入是「灌临时库再改名」,
-每次导入指纹都会变. 导入时间只取导入器状态文件 (``r18_import.json``) 的修改时间; 没有状态文件 (手工导入的数据包) 时为空, 「第一次见到」由第一层自己的
-记录推出 (``SourcesStore.first_seen_version``), 不再写 ``r18_seen.json`` (那份只给片商名同步的 ``resolve_imported_at`` 用).
+每次导入指纹都会变. 导入时间只取导入器状态文件 (``r18_import.json``) 的修改时间; 没有状态文件 (手工导入的数据包) 时为空; 这里不再写 ``r18_seen.json`` (那份只给片商名同步的
+``resolve_imported_at`` 用), 页面的 ``origin_version`` 在第一层里按 ``fetched_at`` 自然记下每个版本第一次出现的时刻.
 **连接串与库名不出现在这里的任何返回值里**; 状态文件只读 ``etag`` / ``last_modified`` 两个键 (它还带下载地址, 不碰).
 """
 
