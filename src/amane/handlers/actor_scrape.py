@@ -272,6 +272,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             stored_sites = {str(site) for site, snap in (actor.raw or {}).items() if _actor_from_raw(snap) is not None}
             sites = [s for s in sites if str(s) in stored_sites]
             deferred = [s for s in deferred if str(s) in stored_sites]
+            if not sites:
                 return TaskResult(
                     True,
                     result=ActorScrapeResult(
