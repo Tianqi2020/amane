@@ -106,6 +106,7 @@
       "label": "Scope",
       "all": "All movies",
       "rule_change_id": "By rule change (not yet re-run)",
+      "stale_since": "Last judged before a given time",
       "metadata_ids": "Specific movie ids"
     },
     "ruleId": "Rule change id (e.g. PR142)",
@@ -139,8 +140,43 @@
     "lockedFields": "Differs but locked fields: {{list}}",
     "rawOnlySites": "Sites with no current snapshot in the source store (stored raw used): {{list}}",
     "adopt": "Adopt selected ({{n}}) · scrape only, no organize",
-    "adoptNote": "Adopt re-scrapes the selected movies from the stored snapshots and writes the result (no network, no model, no organizing).",
+    "adoptNote": "Adopt re-scrapes the selected movies from the stored snapshots and writes the result (no network, no model, no organizing). Note: adopting is not purely offline; it downloads / materializes images and may queue follow-up tasks such as actor scraping.",
     "adopted": "{{n}} adopt tasks queued, {{skipped}} skipped",
-    "adoptFailed": "Adopt failed"
+    "adoptFailed": "Adopt failed",
+    "staleSince": "Judged before (local time)",
+    "resume": "Resume",
+    "spellingOnly": "spelling only",
+    "changedSites": "Sites whose current source snapshot differs from the stored one: {{list}}",
+    "adoptStale": "{{n}} result(s) were recomputed again after you reviewed them; adoption refused, refresh and review again.",
+    "adoptConfirmTitle": "Adopt the selected recompute results?",
+    "adoptConfirmMessage": "{{n}} selected movie(s) will be re-scraped and written (no organizing). This step goes online to download images and may queue follow-up tasks such as actor scraping; it is not purely offline.",
+    "adoptConfirmLabel": "Adopt",
+    "latestOnlyNote": "Only the latest recompute result is kept per movie: once another run recomputes the same movie, it no longer shows here.",
+    "adoptNetworkNote": "Note: adopting is not purely offline; it downloads / materializes images and may queue follow-up tasks such as actor scraping.",
+    "fields": {
+      "title": "Title",
+      "release": "Release date",
+      "release_physical": "Physical release",
+      "release_digital": "Digital release",
+      "runtime": "Runtime",
+      "plot": "Plot",
+      "studio": "Studio",
+      "publisher": "Publisher",
+      "series": "Series",
+      "actors": "Actors",
+      "tags": "Tags",
+      "directors": "Directors",
+      "scores": "Site scores",
+      "rating": "Blended rating",
+      "external_ids": "External IDs",
+      "source_urls": "Source URLs"
+    },
+    "steps": {
+      "translate": "Translation",
+      "adjudicate": "Adjudication",
+      "genre_judge": "Genre judging",
+      "facet_dedup": "Facet dedup",
+      "cli": "Local model"
+    }
   }
 }

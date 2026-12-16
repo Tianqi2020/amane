@@ -24,14 +24,17 @@ import {
   recomputeListRunsQueryKey,
   recomputeStartMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { RecomputeRunItem } from "@/client/types.gen";
+import type { RecomputeResultItem, RecomputeRunItem } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListPagination } from "@/components/common/list-pagination";
+import { SelectionBar } from "@/components/common/selection-bar";
+import { useIdSelection } from "@/hooks/use-id-selection";
+import { confirm } from "@/lib/confirm";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 
-const SCOPES = ["all", "rule_change_id", "metadata_ids"] as const;
+const SCOPES = ["all", "rule_change_id", "stale_since", "metadata_ids"] as const;
 type Scope = (typeof SCOPES)[number];
 const STATUSES = ["differs", "needs_model", "failed", "same"] as const;
 type Status = (typeof STATUSES)[number];
@@ -44,6 +47,12 @@ function statusColor(status: string): string {
   return toneColor("neutral");
 }
 
+/** 字段名走 i18n (没有翻译的原样显示). */
+function useFieldLabel() {
+  const { t } = useTranslation("lineage");
+  return (name: string) => t(`recompute.fields.${name}`, { defaultValue: name });
+}
+
 function show(value: unknown): string {
   if (value === null || value === undefined) return "—";
   return typeof value === "string" ? value : JSON.stringify(value);
@@ -51,6 +60,7 @@ function show(value: unknown): string {
 
 function ResultDetail({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("lineage");
+  const fieldLabel = useFieldLabel();
   const { data } = useQuery(recomputeGetResultOptions({ path: { metadata_id: metadataId } }));
   if (!data) return null;
   const entries = Object.entries(data.detail ?? {});
@@ -63,26 +73,55 @@ function ResultDetail({ metadataId }: { metadataId: number }) {
       )}
       {entries.map(([name, diff]) => (
         <Text key={name} size="xs" style={{ wordBreak: "break-all" }}>
-          <b>{name}</b>: {show(diff.stored)} → {show(diff.candidate)}
+          <b>{fieldLabel(name)}</b>: {show(diff.stored)} → {show(diff.candidate)}
+          {(data.spelling_only ?? []).includes(name) ? ` (${t("recompute.spellingOnly")})` : ""}
         </Text>
       ))}
       {(data.needs_model ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
-          {t("recompute.needsModelSteps", { list: (data.needs_model ?? []).join(", ") })}
+          {t("recompute.needsModelSteps", {
+            list: (data.needs_model ?? [])
+              .map((step) =>
+                t(`recompute.steps.${step.split(":")[0]}`, {
+                  defaultValue: step,
+                }),
+              )
+              .join(", "),
+          })}
         </Text>
       )}
       {(data.locked_fields ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
-          {t("recompute.lockedFields", { list: (data.locked_fields ?? []).join(", ") })}
+          {t("recompute.lockedFields", {
+            list: (data.locked_fields ?? []).map(fieldLabel).join(", "),
+          })}
+        </Text>
+      )}
+      {(data.changed_sites ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("recompute.changedSites", {
+            list: (data.changed_sites ?? []).join(", "),
+          })}
         </Text>
       )}
       {(data.raw_only_sites ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
-          {t("recompute.rawOnlySites", { list: (data.raw_only_sites ?? []).join(", ") })}
+          {t("recompute.rawOnlySites", {
+            list: (data.raw_only_sites ?? []).join(", "),
+          })}
         </Text>
       )}
     </Stack>
   );
+}
+
+function activeScopeKey(runId: string | null, status: string, field: string): string {
+  return `${runId ?? ""}|${status}|${field.trim()}`;
+}
+
+function resumable(run: RecomputeRunItem): boolean {
+  // 指定影片 id 的范围没有存 id 列表 (只存个数), 续跑不了; 其它范围用 run_id 接着做.
+  return (run.state === "interrupted" || run.state === "failed") && run.scope !== "metadata_ids";
 }
 
 function RunSummary({ run }: { run: RecomputeRunItem }) {
@@ -119,10 +158,17 @@ export function RecomputePanel() {
   const [status, setStatus] = useState<Status>("differs");
   const [fieldFilter, setFieldFilter] = useState("");
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [staleSince, setStaleSince] = useState("");
   const [open, setOpen] = useState<number | null>(null);
+  // 选择只作用于可见集合: 换运行 / 状态 / 字段筛选即清空, 翻页也清空 (采用只对看得见的行).
+  const { selected, selectedIds, toggleOne, clear } = useIdSelection(
+    `${activeScopeKey(runId, status, fieldFilter)}`,
+  );
 
-  const runs = useQuery({ ...recomputeListRunsOptions(), refetchInterval: 5000 });
+  const runs = useQuery({
+    ...recomputeListRunsOptions(),
+    refetchInterval: 5000,
+  });
   const activeRun = runId ?? runs.data?.items[0]?.run_id ?? null;
   const results = useQuery({
     ...recomputeListResultsOptions({
@@ -140,8 +186,13 @@ export function RecomputePanel() {
   const startRun = useMutation({
     ...recomputeStartMutation(),
     onSuccess: () => {
-      notifications.show({ color: notificationColor("success"), message: t("recompute.started") });
-      void queryClient.invalidateQueries({ queryKey: recomputeListRunsQueryKey() });
+      notifications.show({
+        color: notificationColor("success"),
+        message: t("recompute.started"),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: recomputeListRunsQueryKey(),
+      });
     },
     onError: (error) =>
       notifications.show({
@@ -154,9 +205,16 @@ export function RecomputePanel() {
     onSuccess: (data) => {
       notifications.show({
         color: notificationColor("success"),
-        message: t("recompute.adopted", { n: data.submitted, skipped: data.skipped?.length ?? 0 }),
+        message:
+          t("recompute.adopted", {
+            n: data.submitted,
+            skipped: data.skipped?.length ?? 0,
+          }) +
+          ((data.stale?.length ?? 0) > 0
+            ? ` ${t("recompute.adoptStale", { n: data.stale?.length ?? 0 })}`
+            : ""),
       });
-      setSelected(new Set());
+      clear();
     },
     onError: (error) =>
       notifications.show({
@@ -174,6 +232,8 @@ export function RecomputePanel() {
       body: {
         scope,
         rule_change_id: scope === "rule_change_id" ? ruleId.trim() || null : null,
+        stale_since:
+          scope === "stale_since" && staleSince ? new Date(staleSince).toISOString() : null,
         metadata_ids: scope === "metadata_ids" ? ids : [],
         allow_model_calls: allowModel,
         max_per_second: typeof rate === "number" ? rate : 10,
@@ -181,7 +241,37 @@ export function RecomputePanel() {
     });
   };
 
-  const items = results.data?.items ?? [];
+  const items: RecomputeResultItem[] = results.data?.items ?? [];
+  const resume = (run: RecomputeRunItem) => {
+    const params = run.params ?? {};
+    startRun.mutate({
+      body: {
+        scope: run.scope as Scope,
+        rule_change_id: (params.rule_change_id as string | null | undefined) ?? null,
+        stale_since: (params.stale_since as string | null | undefined) ?? null,
+        allow_model_calls: Boolean(params.allow_model_calls),
+        max_per_second: typeof params.max_per_second === "number" ? params.max_per_second : 10,
+        run_id: run.run_id,
+      },
+    });
+  };
+
+  const adoptSelected = async () => {
+    const ok = await confirm({
+      title: t("recompute.adoptConfirmTitle"),
+      message: t("recompute.adoptConfirmMessage", { n: selectedIds.length }),
+      confirmLabel: t("recompute.adoptConfirmLabel"),
+      confirmColor: toneColor("warning"),
+      danger: false,
+    });
+    if (!ok) return;
+    const digests: Record<number, string> = {};
+    for (const row of items) {
+      if (selected.has(row.metadata_id) && row.digest) digests[row.metadata_id] = row.digest;
+    }
+    adopt.mutate({ body: { metadata_ids: selectedIds, digests } });
+  };
+
   const total = results.data?.total ?? 0;
   const adoptable = status === "differs";
 
@@ -199,7 +289,10 @@ export function RecomputePanel() {
             label={t("recompute.scope.label")}
             value={scope}
             onChange={(v) => setScope((v as Scope | null) ?? "all")}
-            data={SCOPES.map((s) => ({ value: s, label: t(`recompute.scope.${s}`) }))}
+            data={SCOPES.map((s) => ({
+              value: s,
+              label: t(`recompute.scope.${s}`),
+            }))}
             allowDeselect={false}
             w={220}
           />
@@ -209,6 +302,15 @@ export function RecomputePanel() {
               value={ruleId}
               onChange={(e) => setRuleId(e.currentTarget.value)}
               w={160}
+            />
+          )}
+          {scope === "stale_since" && (
+            <TextInput
+              type="datetime-local"
+              label={t("recompute.staleSince")}
+              value={staleSince}
+              onChange={(e) => setStaleSince(e.currentTarget.value)}
+              w={220}
             />
           )}
           {scope === "metadata_ids" && (
@@ -253,6 +355,7 @@ export function RecomputePanel() {
                   <Table.Th>{t("recompute.col.scope")}</Table.Th>
                   <Table.Th>{t("recompute.col.progress")}</Table.Th>
                   <Table.Th>{t("recompute.col.updated")}</Table.Th>
+                  <Table.Th />
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
@@ -264,17 +367,33 @@ export function RecomputePanel() {
                     onClick={() => {
                       setRunId(run.run_id);
                       setPage(1);
-                      setSelected(new Set());
                     }}
                   >
                     <Table.Td>{run.run_id}</Table.Td>
                     <Table.Td>
-                      {t(`recompute.scope.${run.scope}`, { defaultValue: run.scope })}
+                      {t(`recompute.scope.${run.scope}`, {
+                        defaultValue: run.scope,
+                      })}
                     </Table.Td>
                     <Table.Td>
                       <RunSummary run={run} />
                     </Table.Td>
                     <Table.Td>{run.finished_at ?? run.created_at}</Table.Td>
+                    <Table.Td>
+                      {resumable(run) && (
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          loading={startRun.isPending}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            resume(run);
+                          }}
+                        >
+                          {t("recompute.resume")}
+                        </Button>
+                      )}
+                    </Table.Td>
                   </Table.Tr>
                 ))}
               </Table.Tbody>
@@ -292,7 +411,6 @@ export function RecomputePanel() {
                   onChange={(next) => {
                     setStatus(next);
                     setPage(1);
-                    setSelected(new Set());
                   }}
                   getLabel={(s) => t(`recompute.status.${s}`)}
                 />
@@ -307,16 +425,18 @@ export function RecomputePanel() {
                 />
               </Group>
               {adoptable && (
-                <Button
-                  size="xs"
-                  variant="light"
-                  color={toneColor("warning")}
-                  disabled={selected.size === 0}
-                  loading={adopt.isPending}
-                  onClick={() => adopt.mutate({ body: { metadata_ids: [...selected] } })}
-                >
-                  {t("recompute.adopt", { n: selected.size })}
-                </Button>
+                <SelectionBar count={selectedIds.length}>
+                  <Button
+                    size="xs"
+                    variant="light"
+                    color={toneColor("warning")}
+                    disabled={selectedIds.length === 0}
+                    loading={adopt.isPending}
+                    onClick={() => void adoptSelected()}
+                  >
+                    {t("recompute.adopt", { n: selectedIds.length })}
+                  </Button>
+                </SelectionBar>
               )}
             </Group>
             {adoptable && (
@@ -324,6 +444,9 @@ export function RecomputePanel() {
                 {t("recompute.adoptNote")}
               </Text>
             )}
+            <Text size="xs" c="dimmed">
+              {t("recompute.latestOnlyNote")}
+            </Text>
             {items.length === 0 ? (
               <EmptyState message={t("recompute.noResults")} />
             ) : (
@@ -337,12 +460,7 @@ export function RecomputePanel() {
                             <Checkbox
                               size="xs"
                               checked={selected.has(row.metadata_id)}
-                              onChange={(e) => {
-                                const next = new Set(selected);
-                                if (e.currentTarget.checked) next.add(row.metadata_id);
-                                else next.delete(row.metadata_id);
-                                setSelected(next);
-                              }}
+                              onChange={() => toggleOne(row.metadata_id)}
                             />
                           )}
                         </Table.Td>
@@ -354,7 +472,17 @@ export function RecomputePanel() {
                         </Table.Td>
                         <Table.Td>
                           {(row.changed_fields ?? []).length > 0
-                            ? (row.changed_fields ?? []).join(", ")
+                            ? (row.changed_fields ?? [])
+                                .map(
+                                  (f) =>
+                                    t(`recompute.fields.${f}`, {
+                                      defaultValue: f,
+                                    }) +
+                                    ((row.spelling_only ?? []).includes(f)
+                                      ? ` (${t("recompute.spellingOnly")})`
+                                      : ""),
+                                )
+                                .join(", ")
                             : "—"}
                         </Table.Td>
                         <Table.Td w={90}>
@@ -382,7 +510,10 @@ export function RecomputePanel() {
             <ListPagination
               totalPages={Math.max(1, Math.ceil(total / PAGE_SIZE))}
               page={page}
-              onChange={setPage}
+              onChange={(next) => {
+                setPage(next);
+                clear();
+              }}
             />
           </Stack>
         )}
