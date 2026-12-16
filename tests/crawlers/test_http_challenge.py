@@ -370,3 +370,50 @@ def test_pool_usable_backend_reflects_engines(monkeypatch):
         ).has_usable_backend()
         is True
     )
+
+
+# ---------- (Q229) 浏览器池失败暂停 ----------
+
+
+@pytest.mark.asyncio
+async def test_paused_source_is_refused_before_the_rate_limiter(mock_web, mock_browser):
+    from amane.net.errors import BROWSER_PAUSED_DETAIL
+
+    mock_browser.paused = MagicMock(return_value=True)
+    view = _client(mock_web, mock_browser).for_source("javlibrary", SiteConfig(), needs_browser=True)
+
+    with pytest.raises(RequestError) as exc_info:
+        await view.get_html(_URL)
+
+    assert exc_info.value.detail == BROWSER_PAUSED_DETAIL
+    assert exc_info.value.reason is FailureReason.CLOUDFLARE_CHALLENGE
+    mock_web.acquire.assert_not_awaited()
+    mock_browser.get_page.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_auto_source_falls_back_to_direct_when_browser_is_paused(mock_web, mock_browser):
+    mock_browser.paused = MagicMock(return_value=True)
+    memory = ChallengeMemory()
+    memory.add("minnano")
+    mock_web.get_text.return_value = "<html>direct</html>"
+    view = _client(mock_web, mock_browser, memory).for_source("minnano", SiteConfig())
+
+    assert await view.get_html(_URL) == "<html>direct</html>"
+    mock_browser.get_page.assert_not_awaited()
+    assert "minnano" in memory  # 记忆照留
+
+
+@pytest.mark.asyncio
+async def test_connectivity_check_bypasses_the_pause(mock_web, mock_browser):
+    from amane.net.challenge import pause_bypass
+
+    seen: list[bool] = []
+    mock_browser.paused = MagicMock(side_effect=lambda scope: not pause_bypass.get())
+    view = _client(mock_web, mock_browser).for_source("javlibrary", SiteConfig(), needs_browser=True)
+
+    outcome = await view.check(_URL)
+
+    assert outcome.ok
+    mock_browser.get_page.assert_awaited()
+    assert seen == []

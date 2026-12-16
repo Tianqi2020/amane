@@ -2407,6 +2407,20 @@ export const BrowserConfigSchema = {
             minimum: 0,
             title: 'Challenge Reprobe Minutes',
             default: 10
+        },
+        failure_pause_threshold: {
+            type: 'integer',
+            maximum: 100,
+            minimum: 0,
+            title: 'Failure Pause Threshold',
+            default: 5
+        },
+        failure_pause_minutes: {
+            type: 'integer',
+            maximum: 1440,
+            minimum: 0,
+            title: 'Failure Pause Minutes',
+            default: 30
         }
     },
     additionalProperties: false,
@@ -8777,6 +8791,19 @@ export const FilePhaseSummarySchema = {
     description: '条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档.'
 } as const;
 
+export const FilmRuleSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'kind',
+        'number',
+        'source',
+        'target',
+        'task',
+        'time'
+    ],
+    title: 'FilmRuleSortField'
+} as const;
+
 export const FlagFilterLevelSchema = {
     type: 'string',
     enum: [
@@ -9626,6 +9653,19 @@ export const ForumTrackingListSchema = {
         'total'
     ],
     title: 'ForumTrackingList'
+} as const;
+
+export const ForumTrackingSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'status',
+        'origin',
+        'next_search_at',
+        'last_searched_at',
+        'stop_after'
+    ],
+    title: 'ForumTrackingSortField'
 } as const;
 
 export const ForumWindowModeSchema = {
@@ -11953,6 +11993,8 @@ export const HotSettingsSchema = {
                 browser: {
                     backend: [],
                     challenge_reprobe_minutes: 10,
+                    failure_pause_minutes: 30,
+                    failure_pause_threshold: 5,
                     solver_concurrency: 2,
                     solver_reuse_clearance: true,
                     solver_reuse_proxy: '',
@@ -19353,7 +19395,7 @@ export const NfoConfigSchema = {
             },
             type: 'array',
             title: 'Gate Disabled Kinds',
-            description: '落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 「演员身份未核实」只作提示 (站点结果没有被采用), 不论这里怎么选都不挡落盘. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理'
+            description: '落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 「演员身份未核实」(站点结果没有被采用) 与「演员字段待审」(身高、三围、生日等取值冲突; 整理不写这些字段; 推送演员资料时本来就不看这些待审行) 只作提示, 不论这里怎么选都不挡落盘. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理'
         },
         lockdata: {
             type: 'boolean',
@@ -31741,6 +31783,11 @@ export const TaskGroupClearGroupSchema = {
             type: 'boolean',
             title: 'Removed',
             default: false
+        },
+        archived: {
+            type: 'boolean',
+            title: 'Archived',
+            default: false
         }
     },
     type: 'object',
@@ -31784,6 +31831,11 @@ export const TaskGroupClearResponseSchema = {
         cleared: {
             type: 'integer',
             title: 'Cleared',
+            default: 0
+        },
+        archived: {
+            type: 'integer',
+            title: 'Archived',
             default: 0
         },
         skipped: {
@@ -31913,6 +31965,11 @@ export const TaskGroupItemSchema = {
             type: 'string',
             format: 'date-time',
             title: 'Created At'
+        },
+        archived: {
+            type: 'boolean',
+            title: 'Archived',
+            default: false
         },
         total: {
             type: 'integer',

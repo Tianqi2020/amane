@@ -78,7 +78,8 @@ async def test_unresolved_list_and_summary(client: AsyncClient, repo: Repository
     assert body["summary"]["blocked_films"] == 1 and body["summary"]["ready_films"] == 2
     assert body["summary"]["by_kind"] == {"nfo_field": 1, "image": 1}
     assert set(body["summary"]["gate_kinds"]) == {k.value for k in UnresolvedKind} - {
-        "actor_unverified"
+        "actor_unverified",
+        "actor_field",
     }  # 只作提示, 不挡
     assert body["total"] == 1
     film = body["films"][0]
@@ -160,12 +161,12 @@ async def test_actor_field_resolve(client: AsyncClient, repo: Repository) -> Non
         actor_id,
         [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1990-01-01": ["a"]}, None, "分歧")],
     )
-    body = (await client.get("reviews/unresolved")).json()
-    item = body["films"][0]["items"][0]
-    assert item["kind"] == "actor_field"
+    # 演员字段待审只作提示, 不进「落盘前确认」; 待审行仍在演员字段审核里, 照旧能处理
+    assert (await client.get("reviews/unresolved")).json()["total"] == 0
+    review = (await repo.list_actor_field_reviews(status=ActorFieldReviewStatus.PENDING))[0]
+    item = {"ref_id": review.id}
     resp = await client.post(f"reviews/actor-field/{item['ref_id']}/resolve")
     assert resp.status_code == 200 and resp.json()["status"] == "resolved"
-    assert (await client.get("reviews/unresolved")).json()["total"] == 0
     assert (await client.post("reviews/actor-field/9999/resolve")).status_code == 404
     assert (await client.post(f"reviews/actor-field/{item['ref_id']}/resolve")).status_code == 409
 
@@ -505,39 +506,22 @@ async def test_release_survives_rescan_but_not_content_change(client: AsyncClien
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_release_reblocks_when_in_place_review_changes(client: AsyncClient, repo: Repository) -> None:
-    """封面待审 / 演员字段待审是原地更新同一行: 放行后候选变了 (指纹变了) 要重新挡住."""
+    """封面待审是原地更新同一行: 放行后候选变了 (指纹变了) 要重新挡住."""
     from amane.handlers.unresolved import unresolved_gate
 
     film = await _film(repo, "KEY-002", actors=["甲"])
     await _scraped(repo)
     kinds = frozenset(UnresolvedKind)
-    async with repo._session() as session:
-        actor_id = (await session.exec(select(Actor.id).where(col(Actor.name) == "甲"))).one()
-    assert actor_id is not None
     kind = ImageReviewKind.LOW_RESOLUTION
     await repo.replace_image_reviews(film, [_finding(kind, "a", "b")], checked=[kind])
-    await repo.replace_actor_field_reviews(
-        actor_id,
-        [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1990-01-01": ["a"]}, None, "分歧")],
-    )
-    assert len(await unresolved_gate(repo, film, kinds)) == 2
+    assert len(await unresolved_gate(repo, film, kinds)) == 1
     await client.post("reviews/unresolved/release", json={"metadata_ids": [film]})
     assert await unresolved_gate(repo, film, kinds) == []
     # 同一行候选变了
     await repo.replace_image_reviews(film, [_finding(kind, "a", "c")], checked=[kind])
-    assert {i.kind for i in await unresolved_gate(repo, film, kinds)} == {
-        UnresolvedKind.IMAGE,
-        UnresolvedKind.ACTOR_FIELD,
-    }
+    assert {i.kind for i in await unresolved_gate(repo, film, kinds)} == {UnresolvedKind.IMAGE}
     state = (await repo.organize_gate_states([film], kinds))[film]
     assert [i.kind for i in state.new_items] == [UnresolvedKind.IMAGE]
-    await client.post("reviews/unresolved/release", json={"metadata_ids": [film]})
-    await repo.replace_actor_field_reviews(
-        actor_id,
-        [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1991-02-02": ["a"]}, None, "分歧")],
-    )
-    state = (await repo.organize_gate_states([film], kinds))[film]
-    assert [i.kind for i in state.new_items] == [UnresolvedKind.ACTOR_FIELD]
 
 
 @pytest.mark.asyncio(loop_scope="function")
