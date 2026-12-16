@@ -72,6 +72,7 @@ from ..db.facet_names import (
     plan_names,
     side_disagreements,
 )
+from ..db.maker_lexicon import split_parent_names  # (fork)
 from ..db.models import FacetKind, TaskType
 from ..db.repository import Repository
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
@@ -379,6 +380,10 @@ async def analyze_kind(
     in_use = await repo.in_use_scalar_names(kind)
     entities = await repo.scalar_entity_counts(kind)
     existing_auto = {name: value for name, value in auto.items() if name not in manual}
+    if (
+        kind == FacetKind.STUDIO
+    ):  # (fork) 拆出来的上级片商 (妄想族 等) 不参与名字比对与按片反查, 否则会被逐片改回复合显示名
+        exclude = [*exclude, *split_parent_names(await repo.maker_lexicon(fresh=True), [*in_use, *entities, *auto])]
     # 候选名 = 库里在用的名字 ∪ 实体表里的名字 (含没有影片的孤儿实体) ∪ 已有自动规则的来源名 (实体消失后规则也不会被删, 重跑结果不变).
     plan = plan_names(
         kind,
