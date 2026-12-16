@@ -3,10 +3,15 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from ..crawlers.models import FilmActor
+from ..enums import SiteName
 
 if TYPE_CHECKING:
     from ..crawlers.http import CapturedPage  # 运行时不导入: crawlers.http 经 config.manager 绕回 aggregate, 会成环
     from .stills_rescue import StillsContext  # (fork) 下架片剧照兜底
+
+
+NON_HTTP_SITES: frozenset[str] = frozenset({SiteName.LOCAL_NFO, SiteName.R18DEV})
+"""不发 HTTP 请求的站: 页面由它们自己用 ``record_source_page`` 记 (本机文件、镜像库行); 其余站取到结果却没有页面是漏截."""
 
 
 @dataclass
@@ -47,6 +52,12 @@ class ObservationCollector:
     observations: list[SiteObservation] = field(default_factory=list)
     attempts: list[FetchAttempt] = field(default_factory=list)
     _seen: set[int] = field(default_factory=set, repr=False)
+
+    @property
+    def pages_missing_sites(self) -> list[str]:
+        """真请求拿到快照、却没有任何页面的 HTTP 站键 (去重、按出现顺序): 爬虫漏截页面的路径会在这里暴露."""
+        missing = [o.key for o in self.observations if not o.pages and o.key.split(":", 1)[0] not in NON_HTTP_SITES]
+        return list(dict.fromkeys(missing))
 
     def absorb(self, result: AggregateResult) -> None:
         for item in result.observations:

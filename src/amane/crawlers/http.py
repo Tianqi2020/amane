@@ -83,6 +83,13 @@ class CapturedPage:
     rendered: bool
     truncated: bool
     body: bytes
+    origin_kind: str | None = None
+    """``None`` 是 HTTP 应答; 其余是不经过网络请求的原始来源: ``file`` (本机文件)、``db`` (本机镜像库行)、``reuse`` (进程内缓存 / 留存页面的复用)."""
+    origin_time: datetime | None = None
+    """来源自带的时间 (文件修改时间、镜像库导入时间)."""
+    origin_version: str | None = None
+    origin_detail: Mapping[str, Any] | None = None
+    """只放白名单键 (见 ``sources.store.ORIGIN_DETAIL_KEYS``); 不放连接串、库名之类."""
 
 
 @dataclass
@@ -159,6 +166,45 @@ def capture_detail() -> Generator[PageCapture]:
         _capture_ctx.reset(token)
         if parent is not None:
             parent.pages.extend(capture.pages)
+
+
+def record_source_page(
+    *,
+    method: str,
+    url: str,
+    body: bytes,
+    content_type: str | None,
+    origin_kind: str,
+    origin_time: datetime | None = None,
+    origin_version: str | None = None,
+    origin_detail: Mapping[str, Any] | None = None,
+    fetched_at: datetime | None = None,
+) -> CapturedPage | None:
+    """把一份不是 HTTP 应答的原始来源 (本机文件、镜像库行、进程缓存里的页面) 记进当前详情阶段的截取器 (没有就什么都不做, 返回 ``None``).
+
+    超过 ``CAPTURE_MAX_BYTES`` 同样只记元信息并标 ``truncated``. 网址原样记 (不当网络地址打码).
+    """
+    sink = _detail_sink()
+    if sink is None:
+        return None
+    truncated = len(body) > CAPTURE_MAX_BYTES
+    page = CapturedPage(
+        method=method,
+        url=url,
+        final_url=None,
+        http_status=None,
+        content_type=content_type,
+        fetched_at=fetched_at or datetime.now(UTC),
+        rendered=False,
+        truncated=truncated,
+        body=b"" if truncated else body,
+        origin_kind=origin_kind,
+        origin_time=origin_time,
+        origin_version=origin_version,
+        origin_detail=origin_detail,
+    )
+    sink.pages.append(page)
+    return page
 
 
 def discard_captured(pages: Iterable[CapturedPage]) -> None:
