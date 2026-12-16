@@ -29,7 +29,12 @@
 5 = ``resource_fetches`` 的逻辑键由 ``(url)`` 改成 ``(url, method)``, 按新键重算取代链 (``_migrate_4_to_5``), 单独升一版而不改 v4:
 版本号一旦在任何库上写过就不能再改含义, 升版本让已跑过 v4 的库也会补算;
 6 = 补列 ``restored_at`` (快照与下载记录: 还原出来的行保留期内不再被清) 与 ``page_fetches.size`` (``_migrate_5_to_6``);
-7 = ``purge_log`` 补列 ``retention_days`` (保留期改按天记; 旧行的 ``retention_months`` 原样留着不改, 新行只写天数, ``_migrate_6_to_7``).
+7 = ``purge_log`` 补列 ``retention_days`` (保留期改按天记; 旧行的 ``retention_months`` 原样留着不改, 新行只写天数, ``_migrate_6_to_7``);
+8 = ``page_fetches`` 补列 ``origin_kind`` / ``origin_time`` / ``origin_version`` / ``origin_detail`` (原始来源不是 HTTP 时的种类、来源自带的时间与版本、
+白名单键的详情) 与 ``body_stored`` (正文真存进原文库记 1, 只算了哈希记 0; 旧行为空, 由页面核对任务分类, ``_migrate_7_to_8``).
+
+``page_fetches`` 的 ``origin_kind`` 不为空 (``file`` / ``db`` / ``reuse``) 时 ``url`` 原样写入 (本机路径、``r18dev://...``, 不打码), ``origin_detail`` 只收
+``ORIGIN_DETAIL_KEYS`` 里的键.
 """
 
 from __future__ import annotations
@@ -68,7 +73,7 @@ PENDING_RESOURCE_FETCHES_MAX = 5000
 """下载记录补写队列的上限 (内存里最多排这么多行); 超过丢新来的并记 error."""
 RESOURCE_FETCH_BATCH = 200
 """补写队列每次拿写入锁最多写的行数 (一个事务), 写完放锁."""
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _SOURCES_FILES = frozenset(SOURCES_DB_NAME + suffix for suffix in _SQLITE_SUFFIXES)
@@ -83,6 +88,13 @@ RESOURCE_FETCHES = "resource_fetches"
 _KNOWN_TABLES = frozenset(
     {SNAPSHOTS, SNAPSHOT_SEEN, PAGE_FETCHES, FETCH_ATTEMPTS, PURGE_LOG, PURGED_SNAPSHOTS, RESOURCE_FETCHES}
 )
+
+ORIGIN_DETAIL_KEYS: Mapping[str, frozenset[str]] = {
+    "file": frozenset({"size", "mtime_ns", "is_backup"}),
+    "db": frozenset({"content_id", "dvd_id", "imported_at_basis", "dump_etag", "dump_last_modified"}),
+    "reuse": frozenset({"reused"}),
+}
+"""各种原始来源的 ``origin_detail`` 允许放的键. 白名单外的键写入时丢掉 (并记 error): 连接串、库名一类不许进第一层."""
 
 TIME_BASIS_OBSERVED = "observed"
 TIME_BASIS_TASK = "task"
@@ -99,7 +111,8 @@ _SEEN_COLUMNS = "snapshot_id INTEGER NOT NULL, seen_at TEXT NOT NULL, task_id IN
 _PAGE_COLUMNS = (
     "snapshot_id INTEGER, seen_id INTEGER, attempt_id INTEGER, method TEXT, url TEXT, final_url TEXT, "
     "http_status INTEGER, content_type TEXT, fetched_at TEXT NOT NULL, rendered INTEGER NOT NULL DEFAULT 0, "
-    "truncated INTEGER NOT NULL DEFAULT 0, page_sha256 TEXT, size INTEGER"
+    "truncated INTEGER NOT NULL DEFAULT 0, page_sha256 TEXT, size INTEGER, "
+    "origin_kind TEXT, origin_time TEXT, origin_version TEXT, origin_detail TEXT, body_stored INTEGER"
 )
 _ATTEMPT_COLUMNS = (
     "subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, metadata_id INTEGER, actor_id INTEGER, "
@@ -162,6 +175,21 @@ def redact_url(url: str) -> str:
 
 def _json_list(values: Sequence[str]) -> str | None:
     return json.dumps(list(values)) if values else None
+
+
+def _origin_detail_json(page: CapturedPage) -> str | None:
+    """``origin_detail`` 转 JSON, 只留该种来源白名单里的键; 白名单外的键丢掉并记 error (连接串、库名不许进第一层)."""
+    if not page.origin_detail:
+        return None
+    allowed = ORIGIN_DETAIL_KEYS.get(page.origin_kind or "", frozenset())
+    kept = {k: v for k, v in page.origin_detail.items() if k in allowed}
+    if len(kept) != len(page.origin_detail):
+        logger.error(
+            "origin_detail keys outside whitelist dropped",
+            origin_kind=page.origin_kind,
+            dropped=sorted(set(page.origin_detail) - allowed),
+        )
+    return json.dumps(kept, ensure_ascii=False, sort_keys=True, default=str) if kept else None
 
 
 def _last_status(pages: Sequence[CapturedPage]) -> int | None:
@@ -232,6 +260,8 @@ class SourcesStore:
                 await self._migrate_5_to_6(conn)
             if 0 < version < 7:
                 await self._migrate_6_to_7(conn)
+            if 0 < version < 8:
+                await self._migrate_7_to_8(conn)
             if version < SCHEMA_VERSION:
                 await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                 await conn.commit()
@@ -310,6 +340,22 @@ class SourcesStore:
         """
         await conn.execute(f"UPDATE {SNAPSHOTS} SET detail_url = '' WHERE detail_url IS NULL")
         await conn.execute(f"DROP INDEX IF EXISTS ix_{SNAPSHOTS}_key")
+        await conn.commit()
+
+    @staticmethod
+    async def _migrate_7_to_8(conn: aiosqlite.Connection) -> None:
+        """v7 -> v8: ``page_fetches`` 补列 ``origin_*`` 与 ``body_stored``. 旧行为空 (``body_stored`` 不在迁移里回算: 迁移不能依赖原文库); 可重复执行."""
+        async with conn.execute(f"PRAGMA table_info({PAGE_FETCHES})") as cur:
+            have = {r[1] for r in await cur.fetchall()}
+        for column, sql_type in (
+            ("origin_kind", "TEXT"),
+            ("origin_time", "TEXT"),
+            ("origin_version", "TEXT"),
+            ("origin_detail", "TEXT"),
+            ("body_stored", "INTEGER"),
+        ):
+            if column not in have:
+                await conn.execute(f"ALTER TABLE {PAGE_FETCHES} ADD COLUMN {column} {sql_type}")
         await conn.commit()
 
     @staticmethod
@@ -786,8 +832,11 @@ class SourcesStore:
         base = {"subject_kind": subject_kind, "subject_key": subject_key}
         ids = {"metadata_id": metadata_id, "actor_id": actor_id}
 
-        async def write_pages(pages: Sequence[CapturedPage], shas: Sequence[str | None], **link: int) -> None:
-            for page, sha in zip(pages, shas, strict=True):
+        async def write_pages(
+            pages: Sequence[CapturedPage], shas: Sequence[str | None], stored: Sequence[str | None], **link: int
+        ) -> None:
+            for page, sha, kept in zip(pages, shas, stored, strict=True):
+                native = page.origin_kind is not None  # 不是 HTTP 应答: 网址 (本机路径、r18dev://...) 原样写, 不打码
                 await ao.append_row(
                     conn,
                     PAGE_FETCHES,
@@ -797,7 +846,7 @@ class SourcesStore:
                         "attempt_id": None,
                         **link,
                         "method": page.method,
-                        "url": redact_url(page.url),
+                        "url": page.url if native else redact_url(page.url),
                         "final_url": redact_url(page.final_url) if page.final_url else None,
                         "http_status": page.http_status,
                         "content_type": page.content_type,
@@ -806,6 +855,11 @@ class SourcesStore:
                         "truncated": int(page.truncated),
                         "page_sha256": sha,
                         "size": None if page.truncated else len(page.body),
+                        "origin_kind": page.origin_kind,
+                        "origin_time": _iso(page.origin_time) if page.origin_time else None,
+                        "origin_version": page.origin_version,
+                        "origin_detail": _origin_detail_json(page),
+                        "body_stored": int(kept is not None),
                     },
                     source=source,
                     decided_by=decided_by,
@@ -820,6 +874,7 @@ class SourcesStore:
             moment: datetime,
             pages: Sequence[CapturedPage],
             shas: Sequence[str | None],
+            stored: Sequence[str | None],
             duration_ms: int | None,
             http_status: int | None = None,
             kept: Sequence[str | None] | None = None,
@@ -849,7 +904,7 @@ class SourcesStore:
                 note=note,
                 commit=False,
             )
-            await write_pages(pages, shas, attempt_id=attempt_id)
+            await write_pages(pages, shas, stored, attempt_id=attempt_id)
 
         async with self._lock:
             # 原文放进原文库也在锁内: 保留期清理持同一把锁删孤儿原文, 不会在「刚存好、行还没写」的空档里把它删掉.
@@ -885,7 +940,9 @@ class SourcesStore:
                             note=note,
                             commit=False,
                         )
-                        await write_pages(obs.pages, shas, snapshot_id=int(current[0]["id"]), seen_id=seen_id)
+                        await write_pages(
+                            obs.pages, shas, kept_shas, snapshot_id=int(current[0]["id"]), seen_id=seen_id
+                        )
                     else:
                         snapshot_id = await ao.append_row(
                             conn,
@@ -908,11 +965,18 @@ class SourcesStore:
                             note=note,
                             commit=False,
                         )
-                        await write_pages(obs.pages, shas, snapshot_id=snapshot_id)
+                        await write_pages(obs.pages, shas, kept_shas, snapshot_id=snapshot_id)
                     hashes[obs.key] = sha
                 for obs in empties:
                     await write_attempt(
-                        obs.key, "empty", None, obs.fetched_at, obs.pages, page_shas[id(obs)], obs.duration_ms
+                        obs.key,
+                        "empty",
+                        None,
+                        obs.fetched_at,
+                        obs.pages,
+                        page_shas[id(obs)],
+                        stored_shas[id(obs)],
+                        obs.duration_ms,
                     )
                 for att in attempts:
                     await write_attempt(
@@ -922,6 +986,7 @@ class SourcesStore:
                         att.fetched_at,
                         att.pages,
                         attempt_shas[id(att)][0],
+                        attempt_shas[id(att)][1],
                         att.duration_ms,
                         att.http_status,
                         attempt_shas[id(att)][1],

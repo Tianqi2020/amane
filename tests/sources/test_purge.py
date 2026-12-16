@@ -32,6 +32,7 @@ from amane.lineage import append_only as ao
 from amane.lineage.store import VALUES, VERDICTS, LineageStore
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
 from amane.sources import purge as purge_module
+from amane.sources.store import SCHEMA_VERSION
 from amane.sources.purge import (
     PurgeAborted,
     PurgeExpectation,
@@ -1612,7 +1613,7 @@ async def test_v6_database_with_the_column_already_added_upgrades_idempotently(t
     store = SourcesStore(path)
     conn = await store.connection()
     async with conn.execute("PRAGMA user_version") as cur:
-        assert (await cur.fetchone() or (0,))[0] == 7
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION
     await store.close()
     with sqlite3.connect(path) as raw:
         names = [r[1] for r in raw.execute("PRAGMA table_info(purge_log)")]
