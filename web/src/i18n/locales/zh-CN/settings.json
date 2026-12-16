@@ -2792,6 +2792,7 @@
         "description": "靠前的优先. 链接清单的「只显示第一个有结果的源」按这个顺序取",
         "$": {
           "options": {
+            "subtitle": "外挂字幕",
             "magnet": "磁力",
             "ed2k_115_video": "ed2k (115 视频)",
             "ed2k_115_archive": "ed2k (115 压缩包)",

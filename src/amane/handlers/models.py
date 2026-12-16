@@ -2072,9 +2072,9 @@ class ForumSearchPayload(BaseModel):
 class ForumBoardQuota(BaseModel):
     board_id: str
     name: str
-    daily_limit: int = Field(description="站方每日上限")
+    daily_limit: int | None = Field(default=None, description="站方每日上限; 没读到次数数据时为空 (显示「未知」)")
     used: int = Field(description="今日已用 (含本次任务下载的)")
-    remaining: int
+    remaining: int | None = Field(default=None, description="今日剩余; 上限未知时为空")
 
 
 class ForumSearchResult(BaseModel):
@@ -2091,6 +2091,10 @@ class ForumSearchResult(BaseModel):
     downloaded: int = 0
     skipped_quota: int = 0
     """因板块次数用完而没下载的帖子数 (留到明天)."""
+    skipped_paid: int = 0
+    """附件要花点数而没点下载的帖子数; 不扣次数, 不重试."""
+    skipped_no_permission: int = 0
+    """附件写明没有下载资格而没点下载的帖子数; 不扣次数, 每周再看一次."""
     links: int = 0
     """新抽出的链接数."""
     errors: int = 0

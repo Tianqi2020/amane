@@ -16,7 +16,6 @@ from parsel import Selector
 
 _RESOURCE_HREF = re.compile(r"/resources/([A-Za-z0-9_-]+)")
 _BOARD_HREF = re.compile(r"/boards/([A-Za-z0-9_-]+)")
-_COUNT = re.compile(r"(\d+)")
 _SIZE = re.compile(r"^\s*([\d.]+)\s*([KMGT]?B)\s*$", re.IGNORECASE)
 _UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 
@@ -24,6 +23,29 @@ _UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 LOGIN_REQUIRED_MARKERS = ("請先登入", "请先登录", "請先登錄")
 #: Cloudflare 人机验证页的标题.
 CHALLENGE_TITLE_MARKERS = ("just a moment", "安全驗證", "安全验证", "请稍候", "請稍候")
+#: 要点的下载按钮上写「按次數下載」才是额度免费 (按次数下载, 不扣点数); 付费的写「N 點下載」. 「額度免費」在价目表里 (给所有身份看), 只当旁证.
+QUOTA_BUTTON_MARKERS = ("按次數下載", "按次数下载")
+#: 付费证据: 「N 點下載」「N 點數下載」「N 点数下载」等写法.
+_PAID_PATTERN = re.compile(r"\d+\s*[點点][數数]?\s*下[載载]")
+#: 点击会花钱的字样 (只在按钮与文件信息行里找; 价目表里给别的身份看的「原價」不算).
+PAID_WORDS = ("原價", "原价", "積分", "积分", "購買", "购买", "使用點", "使用点", "扣點", "扣点")
+#: 按钮文字里出现点数价格 (``4 點`` / ``4點``)、点数、扣点、「扣」字样, 就不算免费 (哪怕同时写着「按次數下載」: 如「按次數下載（需 4 點）」).
+_BUTTON_PRICE = re.compile(r"\d+\s*[點点]")
+BUTTON_PAID_WORDS = (*PAID_WORDS, "點數", "点数")  # 「扣點/扣点」已在 PAID_WORDS 里; 单独一个「扣」不算付费证据
+#: 按钮上写明没有下载权限 / 要升级: 终态 ``no_permission`` (「升級會員後按次數下載」也不免费).
+BUTTON_NO_PERMISSION_WORDS = (
+    "無下載資格",
+    "无下载资格",
+    "沒有權限",
+    "没有权限",
+    "無權限",
+    "无权限",
+    "權限不足",
+    "权限不足",
+    "升級",
+    "升级",
+)
+_REMAINING = re.compile(r"本版今日剩[餘余]\D{0,5}?(\d+)")
 #: 登出入口的字样 (只在去掉脚本与样式后的页面文字里找).
 LOGOUT_MARKERS = ("登出", "logout", "log out", "sign out")
 
@@ -41,6 +63,12 @@ class Attachment:
     slot_id: str
     filename: str
     size_text: str | None = None
+    quota_free: bool = False
+    """要点的那个下载按钮 (``.file-get button``, 恰好 1 个) 写「按次數下載」且附件块没有任何付费证据. 判断不了时一律是 ``False`` (不点)."""
+    paid_evidence: bool = False
+    """要点的按钮本身写着要付费 (点数价格 / 「N 點下載」/「原價」「積分」「購買」等). 证据只出现在文件信息行或整块文字里的不算 (降为判断不了)."""
+    no_permission: bool = False
+    """要点的按钮写明没有下载权限 / 要升级 (「無下載資格」「升級」)."""
 
     @property
     def size_bytes(self) -> int | None:
@@ -147,17 +175,68 @@ def parse_resource_page(html: str) -> ResourcePage:
         if match is not None:
             board_id, board_name = match.group(1), _text(link) or None
     attachments: list[Attachment] = []
-    for article in page.css("section#thread-attachments article.attachment"):
+    section = page.css("section#thread-attachments")
+    for article in section.css("article.attachment") if section else []:
         slot = article.attrib.get("data-slot-id")
         if not slot:
             continue
         name_node = article.css(".file-name")
         name = (name_node[0].attrib.get("title") or _text(name_node[0])) if name_node else ""
         size_node = article.css(".file-meta span")
-        attachments.append(Attachment(slot, name, (_text(size_node[0]) or None) if size_node else None))
-    quota = page.css(".attach-quota b")
-    count = _COUNT.search(_text(quota[0])) if quota else None
+        attachments.append(
+            Attachment(slot, name, (_text(size_node[0]) or None) if size_node else None, *classify_attachment(article))
+        )
+    quota = section.css(".attach-quota") if section else []
+    count = (
+        _REMAINING.search(_text(quota[0])) if quota else None
+    )  # 只认「本版今日剩餘 N」, 不取整段里的第一个数字 (「每日 60 次」「12/16」「已用 3 次」)
     return ResourcePage(board_id, board_name, tuple(attachments), int(count.group(1)) if count else None)
+
+
+def button_verdict(text: str) -> str:
+    """下载按钮上的文字 → ``free`` / ``paid`` / ``no_permission`` / ``unknown``.
+
+    写「按次數下載」又带任何付费 / 点数 / 升级信号的一律 ``unknown`` (不点、不记终态: 自相矛盾, 判断不了);
+    只有付费信号、没有「按次數下載」才是 ``paid``; 升级 / 没权限字样 (没有「按次數下載」时) 是 ``no_permission``.
+    """
+    quota = any(marker in text for marker in QUOTA_BUTTON_MARKERS)
+    paid = bool(_BUTTON_PRICE.search(text) or _PAID_PATTERN.search(text) or any(w in text for w in BUTTON_PAID_WORDS))
+    denied = any(word in text for word in BUTTON_NO_PERMISSION_WORDS)
+    if quota:
+        return (
+            "unknown" if paid or denied or "扣" in text else "free"
+        )  # 带「扣」字 (如「扣1次」) 也不点, 但不当付费证据
+    if paid:
+        return "paid"
+    return "no_permission" if denied else "unknown"
+
+
+def classify_attachment(article: Selector) -> tuple[bool, bool, bool]:
+    """一个附件块 → ``(额度免费, 按钮写着付费, 按钮写着没权限)``. 钱: 只看真正要点的按钮; 价目表里的「額度免費」不能当依据.
+
+    文件信息行或整块文字里的付费字样只让附件「不算免费」, 不算明确付费 (终态): 判断不了.
+    """
+    buttons = [_text(button) for button in article.css(".file-get button")]
+    verdicts = [button_verdict(text) for text in buttons]
+    info = " ".join(_text(node) for node in article.css(".file-meta"))
+    weak = _PAID_PATTERN.search(_text(article)) is not None or any(word in info for word in PAID_WORDS)
+    free = not weak and len(buttons) == 1 and verdicts[0] == "free"
+    return free, "paid" in verdicts, "no_permission" in verdicts and "paid" not in verdicts
+
+
+def parse_post_body_text(html: str) -> str:
+    """帖子页**第一楼正文**的文字 (含正文里的链接地址); 回复、站点导航、签名不取. 找不到第一楼容器时为空串.
+
+    站方结构: ``article#first-post`` 里 ``.post-text`` 是正文 (``.author-signature`` 在它外面). 文本节点逐个换行连接 (代码框里每条链接单独一行).
+    """
+    page = Selector(text=html)
+    container = page.css("article#first-post .post-text")
+    if not container:
+        return ""
+    node = container[0]
+    parts = [text.strip() for text in node.xpath(".//text()").getall() if text.strip()]
+    parts.extend(href for href in node.xpath(".//a/@href").getall() if href.strip())
+    return "\n".join(parts)
 
 
 def _embedded_objects(text: str, key: str) -> list[dict[str, Any]]:

@@ -23,6 +23,7 @@ import structlog
 from ..enums import ForumWindowMode
 from ..net.browser import playwright_proxy
 from ..net.login_window import BROWSER_PREFS
+from .offscreen import guarded
 
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
@@ -100,7 +101,8 @@ def launch_camoufox(profile_dir: Path, options: ForumLaunchOptions) -> AbstractA
 
     if options.window_mode is not ForumWindowMode.HEADLESS:
         write_window_position(profile_dir, offscreen=options.window_mode is ForumWindowMode.OFFSCREEN)
-    return cast(
+    browser = cast(
         "AbstractAsyncContextManager[Any]",
         AsyncCamoufox(**camoufox_options(profile_dir, options, display=has_display())),
     )
+    return guarded(browser, profile_dir, options.window_mode)  # offscreen + Windows 才真的起守护
