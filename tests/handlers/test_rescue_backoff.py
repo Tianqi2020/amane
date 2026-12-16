@@ -90,3 +90,41 @@ async def test_scheduler_tick_waits_while_paused_or_busy(repo: Repository) -> No
     paused = RescueBackoffScheduler(repo, _hot, lambda: True)
     assert await paused.tick() == 0
     assert await RescueBackoffScheduler(repo, _hot, lambda: False).tick() == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rows_whose_wanted_fields_are_filled_are_closed_and_films_are_read_in_one_batch(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B12: 想补的字段已有值的失败行直接结案 (nothing_to_fill), 之后不再被每轮重判; 影片批量读取, 不再逐行 get_metadata."""
+    filled = [await repo.upsert_metadata(number=f"FIL-{i:03d}", plot="已有简介") for i in range(3)]
+    empty = await repo.upsert_metadata(number="EMP-001")
+    for movie in (*filled, empty):
+        await repo.record_rescue_outcomes(movie.id or 0, None, [_fail()], fault_threshold=99, now=_T0)
+
+    async def no_single_reads(*_a: object, **_k: object) -> None:
+        raise AssertionError("不应逐行读影片")
+
+    monkeypatch.setattr(repo, "get_metadata", no_single_reads)
+    calls = 0
+    original = repo.get_metadata_by_ids
+
+    async def counting(ids: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return await original(ids)
+
+    monkeypatch.setattr(repo, "get_metadata_by_ids", counting)
+    later = _T0 + timedelta(hours=2)
+    assert await schedule_backoff_retries(repo, _hot(), now=later) == 1  # 只有 EMP-001 还缺
+    assert calls == 1
+    open_rows = await repo.unresolved_rescue_failures()
+    assert [row.metadata_id for row in open_rows] == [empty.id]
+    async with repo._session() as session:
+        from sqlmodel import select
+
+        from amane.db.rescue_failure_models import RescueFailure
+
+        closed = (await session.exec(select(RescueFailure).where(RescueFailure.resolved_at.is_not(None)))).all()  # type: ignore[union-attr]
+    assert sorted(row.metadata_id for row in closed) == sorted(m.id or 0 for m in filled)
+    assert {row.resolved_by for row in closed} == {"nothing_to_fill"}
