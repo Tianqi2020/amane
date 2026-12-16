@@ -136,6 +136,11 @@ export function resolveSettingsLayout(root: JSONSchemaObject): ResolvedGroup[] {
   return groups;
 }
 
+/** (fork) 已并入别页的旧页 id -> 现在所在的页 (旧 section 名由下面按 section 查找, 不用登记). */
+const LEGACY_PAGE_IDS: Readonly<Record<string, string>> = {
+  checks: "nfo", // 「整理前检查」拆到 NFO 页 / 图片页 / 任务页
+};
+
 /**
  * 网址参数 `?section=` 对应的页: 先按页 id, 再按 section 名 (旧链接, 如 `?section=legacy_cleanup`)
  * 找这个 section 第一次出现的页; 都找不到时回到第一页.
@@ -147,7 +152,7 @@ export function findSettingsPage(
   // (fork) hidden 页不可作为设置页落点.
   const pages = groups.flatMap((group) => group.pages).filter((page) => !page.hidden);
   if (id) {
-    const byId = pages.find((page) => page.id === id);
+    const byId = pages.find((page) => page.id === (LEGACY_PAGE_IDS[id] ?? id));
     if (byId) return byId;
     const bySection = pages.find((page) =>
       page.blocks.some((block) => block.section === id && block.primary),
