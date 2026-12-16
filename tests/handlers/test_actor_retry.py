@@ -54,11 +54,71 @@ async def test_still_cooling_and_non_request_reasons_are_skipped(repo: Repositor
     assert await _queued(repo) == []
 
 
+async def _drop_tasks(repo: Repository) -> None:
+    """模拟排出的任务已经跑完 (从队列里拿掉)."""
+    async with repo._write_session() as session:
+        for task in (await session.exec(select(Task).where(col(Task.type) == TaskType.ACTOR_SCRAPE))).all():
+            await session.delete(task)
+        await session.commit()
+
+
 async def test_at_most_three_retries_per_actor_site(repo: Repository) -> None:
     await _actor(repo, "甲", {"javdb": _stale("timeout", 5)})
+    stamp = NOW
     for _ in range(MAX_RETRIES):
-        assert await schedule_actor_retries(repo, HotSettings(), now=NOW) == 1
+        assert await schedule_actor_retries(repo, HotSettings(), now=stamp) == 1
+        await _drop_tasks(repo)  # 上一条已跑完
+        stamp += timedelta(hours=30)  # 退避与失败冷却都已过
+    assert await schedule_actor_retries(repo, HotSettings(), now=stamp) == 0
+
+
+async def test_polling_does_not_bump_count_while_task_waits_in_queue(repo: Repository) -> None:
+    """B4: 排出的任务还没跑时, 之后每轮 (10 分钟一次) 都不再排、不加次数."""
+    actor_id = await _actor(repo, "甲", {"javdb": _stale("timeout", 5)})
+    assert await schedule_actor_retries(repo, HotSettings(), now=NOW) == 1
+    for minutes in (10, 20, 30, 600):
+        assert await schedule_actor_retries(repo, HotSettings(), now=NOW + timedelta(minutes=minutes)) == 0
+    assert (await repo.actor_site_retry_counts())[(actor_id, "javdb")] == 1
+    assert len(await _queued(repo)) == 1
+
+
+async def test_backoff_holds_the_next_retry_until_it_is_due(repo: Repository) -> None:
+    """B4: 任务跑完后, 第一次排过要等 1 小时, 第二次排过要等 6 小时才再排."""
+    actor_id = await _actor(repo, "甲", {"javdb": _stale("age_verification", 25)})
+    assert await schedule_actor_retries(repo, HotSettings(), now=NOW) == 1
+    await _drop_tasks(repo)
+    # 快照的失败冷却已过 (24 小时前就失败), 只剩退避挡着
+    assert await schedule_actor_retries(repo, HotSettings(), now=NOW + timedelta(minutes=59)) == 0
+    assert await schedule_actor_retries(repo, HotSettings(), now=NOW + timedelta(hours=1, minutes=1)) == 1
+    await _drop_tasks(repo)
+    second = NOW + timedelta(hours=1, minutes=1)
+    assert await schedule_actor_retries(repo, HotSettings(), now=second + timedelta(hours=5, minutes=59)) == 0
+    assert await schedule_actor_retries(repo, HotSettings(), now=second + timedelta(hours=6, minutes=1)) == 1
+    assert (await repo.actor_site_retry_counts())[(actor_id, "javdb")] == 3
+
+
+async def test_several_due_sites_of_one_actor_become_one_task(repo: Repository) -> None:
+    """B4: 同一演员多个站同时到期, 合成一条 only_sites=[...]; 每站各自计一次; 不补排整理."""
+    actor_id = await _actor(
+        repo, "甲", {"javdb": _stale("timeout", 5), "minnano": _stale("age_verification", 25), "ok": {"name": "甲"}}
+    )
+    assert await schedule_actor_retries(repo, HotSettings(), now=NOW) == 1
+    [task] = await _queued(repo)
+    assert task.payload["actor_id"] == actor_id
+    assert task.payload["only_sites"] == ["javdb", "minnano"]
+    assert task.payload["no_organize"] is True
+    counts = await repo.actor_site_retry_counts()
+    assert counts[(actor_id, "javdb")] == 1 and counts[(actor_id, "minnano")] == 1
+
+
+async def test_actor_with_active_scrape_is_not_retried_or_counted(repo: Repository) -> None:
+    """B4: 同一演员已有排队中的演员刮削 (哪怕是别人排的) 时不排、不计次数."""
+    actor_id = await _actor(repo, "甲", {"javdb": _stale("timeout", 5)})
+    await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": actor_id}, priority=0)
     assert await schedule_actor_retries(repo, HotSettings(), now=NOW) == 0
+    assert await repo.actor_site_retry_counts() == {}
+    [task] = await _queued(repo)
+    assert task.payload == {"actor_id": actor_id}
 
 
 async def test_count_is_cleared_once_the_site_no_longer_fails(repo: Repository) -> None:
