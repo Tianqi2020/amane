@@ -88,7 +88,7 @@ from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
-from ..crawlers.sites.local_nfo import find_legacy_nfo, nfo_source_page, parse_nfo
+from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
     LOCKED_FIELD_NOTE,
@@ -2394,7 +2394,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if found is None:
             rec.info("legacy nfo not found", video=video_path)
             if collector is not None:
-                collector.attempts.append(
+                collector.add_attempt(
                     FetchAttempt(key=NFO_SOURCE, outcome="miss", fetched_at=read_at, reason="nfo_not_found")
                 )
             return "视频旁没有找到旧 NFO"
@@ -2403,7 +2403,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if nfo is None:
             rec.warning("legacy nfo unparsable", path=str(nfo_path))
             if collector is not None:
-                collector.attempts.append(
+                collector.add_attempt(
                     FetchAttempt(
                         key=NFO_SOURCE,
                         outcome="error",
@@ -2414,7 +2414,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             return f"旧 NFO 无法解析: {nfo_path}"
         nfo_payload = nfo.model_dump()
-        if collector is not None:
+        if collector is not None and await is_own_output(found):
+            # Amane 自己写的 NFO 不是外部来源: 不记旧 NFO 快照, 只留一条尝试 (比对 / 导入照常用它)
+            collector.add_attempt(FetchAttempt(key=NFO_SOURCE, outcome="miss", fetched_at=read_at, reason="own_output"))
+        elif collector is not None:
             collector.add_observation(
                 SiteObservation(
                     key=NFO_SOURCE,

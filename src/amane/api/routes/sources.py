@@ -5,13 +5,20 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import TaskType
+from ...db.models import TaskStatus, TaskType
 from ...handlers import ScrapePayload, SourcesBackfillPayload, SourcesPagesCheckPayload
 from ...handlers.models import PagesCheckItemRow
 from ...parsing import ContentType
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...sources import runtime as sources_runtime
-from ...sources.pages_check import CATEGORIES, RESCRAPABLE, check_pages
+from ...sources.pages_check import (
+    CATEGORIES,
+    RESCRAPABLE,
+    PagesCheckReport,
+    cached_report,
+    check_pages,
+    remember_report,
+)
 from ...sources.purge import (
     PurgeAborted,
     PurgeError,
@@ -150,9 +157,15 @@ async def backfill_sources(
     只经此端点入队, 只能由用户触发. 请求体可选: ``site_keys`` 限定站点 (补存量旧 NFO 用 ``["local_nfo"]``; 不限站点的全量重跑会把 raw 里处理过的值写进第一层),
     ``include_archive`` / ``include_resources`` 关掉对应步骤, ``read_nfo_files`` (读磁盘旧 NFO) 与 ``r18dev_recheck`` (重查本机镜像库) 默认关.
     """
+    payload = body or SourcesBackfillPayload()
+    if not payload.site_keys and not payload.all_sites:
+        raise HTTPException(
+            status_code=422,
+            detail="不限定站点的全量回填会把 raw 里处理过的值写进第一层: 要限定 site_keys, 或显式传 all_sites=true",
+        )
     task = await repo.create_task_if_none_active(
         TaskType.SOURCES_BACKFILL,
-        body or SourcesBackfillPayload(),
+        payload,
         priority=interactive_priority(config.hot, TaskType.SOURCES_BACKFILL),  # (fork) 交互任务提档
     )
     if task is None:
@@ -197,7 +210,13 @@ async def source_pages_check_items(
     store = sources_runtime.get_store()
     if store is None:
         raise HTTPException(status_code=503, detail="来源库未启用")
-    report = await check_pages(store, category=category, site=site, limit=page_size, offset=(page - 1) * page_size)
+    full = cached_report(task_id)
+    if full is None:  # 进程重启过 / 缓存被挤掉: 重跑一遍并记下, 之后翻页不再重跑
+        full = await check_pages(store, limit=None)
+        remember_report(task_id, full)
+    wanted = [i for i in full.items if category in (None, i.category) and site in (None, i.site_key)]
+    first = (page - 1) * page_size
+    report = PagesCheckReport(counts=full.counts, items=wanted[first : first + page_size])
     total = sum(
         n
         for c, by_site in report.counts.items()
@@ -227,11 +246,23 @@ async def source_pages_check_items(
 
 
 @router.post("/pages-check/rescrape", status_code=202)
-async def rescrape_pages_check_items(req: PagesCheckRescrapeRequest, repo: RepoDep) -> PagesCheckRescrapeResponse:
+async def rescrape_pages_check_items(
+    req: PagesCheckRescrapeRequest, repo: RepoDep, runtime: RuntimeDep
+) -> PagesCheckRescrapeResponse:
     """按站补抓核对出的缺口 (会联网, 由用户在界面点): 对影片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.
-    只补影片 (演员快照不在此列); 同一部片只排一次."""
+    只补影片 (演员快照不在此列); 同一部片只排一次, 已有排队中或运行中的刮削的番号跳过. 每次最多 ``limit`` 部 (默认 50, 上限 500).
+    账号被站点临时停用或登录熔断时直接拒绝 (409), 同补抓站点缺口."""
     if req.category not in RESCRAPABLE:
         raise HTTPException(status_code=422, detail=f"这一类不用补抓: {req.category}")
+    base = req.site.split(":", 1)[0]
+    if runtime.sessions is not None and runtime.sessions.suspension(base) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{base} 账号被站点临时停用 (恢复时间前不请求, 重新导入 Cookie 无效): 等到期自动恢复",
+        )
+    session = runtime.sessions.get(base) if runtime.sessions is not None else None
+    if session is not None and session.circuit_open():
+        raise HTTPException(status_code=409, detail=f"{base} 登录已失效 (熔断中): 先更新 Cookie 或手动重试")
     store = sources_runtime.get_store()
     if store is None:
         raise HTTPException(status_code=503, detail="来源库未启用")
@@ -240,13 +271,16 @@ async def rescrape_pages_check_items(req: PagesCheckRescrapeRequest, repo: RepoD
     for item in report.items:
         if item.subject_kind == "movie" and item.metadata_id is not None and item.metadata_id not in ids:
             ids.append(item.metadata_id)
-    if req.limit is not None:
-        ids = ids[: req.limit]
-    base = req.site.split(":", 1)[0]
+    active = {
+        (str(t.payload.get("number")), str(t.payload.get("variant") or ""))
+        for t in await repo.find_tasks(task_types=[TaskType.SCRAPE], statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING])
+    }
     payloads: list[ScrapePayload] = []
     for metadata_id in ids:
+        if len(payloads) >= req.limit:
+            break
         meta = await repo.get_metadata(metadata_id)
-        if meta is None:
+        if meta is None or (meta.number, meta.variant or "") in active:
             continue
         payloads.append(
             ScrapePayload(

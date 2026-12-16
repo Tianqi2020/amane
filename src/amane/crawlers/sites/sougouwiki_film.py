@@ -92,6 +92,21 @@ _CACHE: dict[str, tuple[float, TablePage, list[CapturedPage]]] = {}
 """网址 -> (写入时刻, 解析结果, 当初截到的页面): 命中时没有请求, 靠留着的页面把原文放回当前截取 (``replay_captured``)."""
 
 
+PAGE_CACHE_MAX = 128
+"""页面缓存 (每条带当初截到的页面原文) 最多这么多条; 写入时先清过期项, 还超就丢最早写入的."""
+
+
+def _cache_put(url: str, page: TablePage, pages: list[CapturedPage]) -> None:
+    """写页面缓存并限制条数."""
+    now = time.monotonic()
+    for key in [k for k, (at, _t, _p) in _CACHE.items() if now - at >= CACHE_TTL]:
+        del _CACHE[key]
+    _CACHE.pop(url, None)
+    _CACHE[url] = (now, page, pages)
+    while len(_CACHE) > PAGE_CACHE_MAX:
+        del _CACHE[next(iter(_CACHE))]
+
+
 def clear_cache() -> None:
     _CACHE.clear()
 
@@ -397,5 +412,5 @@ class SougouWikiFilmCrawler(Crawler):
         if text is None:
             return None
         page = parse_table_page(text)
-        _CACHE[url] = (time.monotonic(), page, list(budget.pages_by_url.get(url, [])))
+        _cache_put(url, page, list(budget.pages_by_url.get(url, [])))
         return page

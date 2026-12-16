@@ -179,6 +179,8 @@ def record_source_page(
     origin_version: str | None = None,
     origin_detail: Mapping[str, Any] | None = None,
     fetched_at: datetime | None = None,
+    final_url: str | None = None,
+    http_status: int | None = None,
 ) -> CapturedPage | None:
     """把一份不是 HTTP 应答的原始来源 (本机文件、镜像库行、进程缓存里的页面) 记进当前详情阶段的截取器 (没有就什么都不做, 返回 ``None``).
 
@@ -191,8 +193,8 @@ def record_source_page(
     page = CapturedPage(
         method=method,
         url=url,
-        final_url=None,
-        http_status=None,
+        final_url=final_url,
+        http_status=http_status,
         content_type=content_type,
         fetched_at=fetched_at or datetime.now(UTC),
         rendered=False,
@@ -222,6 +224,8 @@ def replay_captured(pages: Iterable[CapturedPage], *, reused: str) -> list[Captu
             origin_kind="reuse",
             origin_detail={"reused": reused},
             fetched_at=page.fetched_at,
+            final_url=page.final_url,
+            http_status=page.http_status,
         )
         if replayed is not None:
             out.append(replayed)

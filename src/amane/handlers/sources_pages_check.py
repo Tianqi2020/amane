@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from ..observability.recorder import get_task_id
 from ..sources import runtime as sources_runtime
-from ..sources.pages_check import CATEGORIES, check_pages
+from ..sources.pages_check import CATEGORIES, check_pages, remember_report
 from .models import PagesCheckItemRow, SourcesPagesCheckPayload, SourcesPagesCheckResult
 from .protocol import TaskHandler, TaskResult
 
@@ -23,6 +24,9 @@ class SourcesPagesCheckHandler(TaskHandler[SourcesPagesCheckPayload, SourcesPage
         await self.report_progress(0, 0, "pages_check")
         # 全量计数一遍; 明细每类各取前 500 条 (每类单独跑一遍过滤太慢, 这里一遍取全再按类截断)
         report = await check_pages(store, limit=None)
+        task_id = get_task_id()
+        if task_id is not None:
+            remember_report(task_id, report)  # 明细翻页直接用这份, 不重跑
         per_category: dict[str, int] = dict.fromkeys(CATEGORIES, 0)
         items: list[PagesCheckItemRow] = []
         for item in report.items:

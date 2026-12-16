@@ -134,7 +134,12 @@ async def test_origin_pages_keep_their_url_and_only_whitelisted_detail(tmp_path:
         origin_detail={"content_id": "abc00123", "dsn": secret, "dump_etag": "e1"},
     )
     db = dataclasses.replace(db, method="DB", url="r18dev://abc00123?lang=ja", content_type="application/json")
-    await _record(store, [_obs([files], key="local_nfo"), _obs([db], key="r18dev:jp")])
+    with structlog.testing.capture_logs() as logs:  # 白名单外的键被丢掉并记 error (全局守卫在这里让位给这条断言)
+        await _record(store, [_obs([files], key="local_nfo"), _obs([db], key="r18dev:jp")])
+    dropped = {
+        e["origin_kind"]: e["dropped"] for e in logs if e["event"] == "origin_detail keys outside whitelist dropped"
+    }
+    assert dropped == {"file": ["password"], "db": ["dsn"]}
     by_kind = {r["origin_kind"]: r for r in await _fetches(store)}
     assert by_kind["file"]["url"] == "C:/lib/ABC-123/ABC-123.nfo?token=abc"  # 原样, 不打码
     assert by_kind["db"]["url"] == "r18dev://abc00123?lang=ja"

@@ -18,10 +18,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, override
 
 from ...enums import SiteName
+from ...library import outputs
 from ...net.connectivity import ConnectivityOutcome, SkipReason
 from ...parsing.actor_name import drop_ui_labels
 from ...parsing.generated_tags import LABEL_FIELDS, NfoTagRules, clean_imported_tags
 from ...parsing.nfo_files import NFO_BACKUP_SUFFIX, NFO_SUFFIX, is_nfo_backup, mirror_source_name, nfo_backup_path
+from ...sources.safeopen import DatabaseUnavailable
 from ...utils.text import strip_promo_boilerplate
 from ...utils.threads import in_thread
 from ..base import Crawler, CrawlerProfile
@@ -264,6 +266,18 @@ def _legacy_file(path: Path, read: tuple[bytes, os.stat_result]) -> LegacyNfoFil
         sha256=hashlib.sha256(content).hexdigest(),
         is_backup=is_nfo_backup(path),
     )
+
+
+@in_thread
+def is_own_output(found: LegacyNfoFile) -> bool:
+    """这份 NFO 是不是 Amane 自己写出来的 (成果清单里该路径当前就是同哈希的 Amane 写入): 是的话它不是外部来源, 不能记成第一层的旧 NFO 快照.
+    ``.bak`` 备份一定是用户原件; 清单打不开时按「不是」算 (宁可多记一份, 也不丢用户原件)."""
+    if found.is_backup:
+        return False
+    try:
+        return outputs.is_recorded_file(found.path, found.sha256)
+    except DatabaseUnavailable:
+        return False
 
 
 def nfo_source_page(found: LegacyNfoFile, *, fetched_at: datetime | None = None) -> CapturedPage:

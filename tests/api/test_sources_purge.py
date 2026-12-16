@@ -171,11 +171,16 @@ async def test_lineage_reference_is_reported_as_kept(client: AsyncClient) -> Non
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_backfill_submits_one_task_at_a_time(client: AsyncClient, stop_worker: None, repo: Repository) -> None:
-    first = await client.post("sources/backfill")
+    assert (await client.post("sources/backfill")).status_code == 422  # 不限站点必须显式 all_sites
+    assert (await client.post("sources/backfill", json={"all_sites": False})).status_code == 422
+    first = await client.post("sources/backfill", json={"all_sites": True})
     assert first.status_code == 202
     task = await repo.get_task(first.json()["task_id"])
     assert task is not None and task.type is TaskType.SOURCES_BACKFILL
-    assert (await client.post("sources/backfill")).status_code == 409
+    assert (await client.post("sources/backfill", json={"all_sites": True})).status_code == 409
+    assert (
+        await client.post("sources/backfill", json={"site_keys": ["local_nfo"]})
+    ).status_code == 409  # 限定站点不要求 all_sites
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -300,7 +305,7 @@ async def test_list_shows_unrecorded_packages_and_lineage_uses_the_shared_file_n
 async def test_concurrent_backfill_submissions_create_only_one_task(
     client: AsyncClient, stop_worker: None, repo: Repository
 ) -> None:
-    results = await asyncio.gather(*(client.post("sources/backfill") for _ in range(4)))
+    results = await asyncio.gather(*(client.post("sources/backfill", json={"all_sites": True}) for _ in range(4)))
     assert sorted(r.status_code for r in results) == [202, 409, 409, 409]
     tasks = await repo.list_tasks(task_types=(TaskType.SOURCES_BACKFILL,), limit=10)
     assert len(tasks) == 1
