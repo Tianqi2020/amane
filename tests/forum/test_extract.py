@@ -269,3 +269,41 @@ def test_big5_text_is_recognised_not_swallowed_by_gb18030() -> None:
     assert decode_text(simplified.encode("gb18030")) == simplified
     result = extract_attachment("l.txt", f"https://pan.baidu.com/s/1abc 提取碼：wxyz {MAGNET}".encode("big5"))
     assert any(link.extract_code == "wxyz" for link in result.links)
+
+
+def test_subtitle_files_in_zip_are_collected_with_limits() -> None:
+    srt = b"1\n00:00:01,000 --> 00:00:02,000\nhi\n"
+    result = extract_zip(
+        make_zip(
+            {
+                "hhd800.com@ssis00961.srt": srt,
+                "sub/a.ASS": b"[Script Info]",
+                "b.ssa": b"x",
+                "c.vtt": b"WEBVTT",
+                "d.sub": b"x",
+                "links.txt": MAGNET.encode(),
+                "../evil.srt": srt,
+                "/abs.srt": srt,
+                "big.srt": b"x" * (MAX_FILE_BYTES + 1),
+            }
+        )
+    )
+    assert [s.filename for s in result.subtitles] == ["hhd800.com@ssis00961.srt", "a.ASS", "b.ssa", "c.vtt", "d.sub"]
+    assert result.subtitles[0].data == srt
+    assert [link.value for link in result.links] == [MAGNET]
+    assert result.skipped == 3 and not result.empty
+
+
+def test_subtitle_total_size_counts_toward_the_limit() -> None:
+    data = make_zip({f"{i}.srt": b"x" * (MAX_FILE_BYTES - 10) for i in range(6)})
+    with pytest.raises(ArchiveRejected) as raised:
+        extract_zip(data)
+    assert raised.value.reason == "too_large"
+
+
+def test_attachment_that_is_itself_a_subtitle_is_collected() -> None:
+    result = extract_attachment("字幕/../x.srt", b"1\n")
+    assert [(s.filename, s.data) for s in result.subtitles] == [("x.srt", b"1\n")]
+    with pytest.raises(ArchiveRejected) as raised:
+        extract_attachment("big.ass", b"x" * (MAX_FILE_BYTES + 1))
+    assert raised.value.reason == "too_large"

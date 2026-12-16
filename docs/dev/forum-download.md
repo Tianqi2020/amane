@@ -10,11 +10,21 @@
 
 ## 登录与浏览器
 
-- 站点有人机验证, 只能用真实浏览器 (camoufox) 过, 配置目录固定在数据目录下. 后台任务默认 `window_mode=offscreen`: 有窗口但放在屏幕外 (往配置目录的 `xulstore.json` 写窗口位置); Linux 无显示时用虚拟显示. 无头模式多半过不了验证.
+- 站点有人机验证, 只能用真实浏览器 (camoufox) 过, 配置目录固定在数据目录下. 后台任务默认 `window_mode=offscreen`: 有窗口但放在屏幕外: 往配置目录的 `xulstore.json` 写窗口位置 (真机实测 Windows 上无效, Firefox 会把窗口拉回屏幕内), 所以 Windows 上另有后台守护 `offscreen.py` (浏览器关闭时停止; `visible` / `headless` 与非 Windows 不启动): 找出本进程后代里 `camoufox.exe` 且命令行含**本次配置目录** (按路径边界匹配, `forum-x999x` 不匹配 `forum-x999x-old`) 的进程 (进程号缓存, 只在头几秒 / 找不到窗口 / 每 3 秒重新枚举), 平时每 80 ms 只跑 `EnumWindows`, 稳定后放宽到 0.25 秒 (扫描出异常时也按 0.25 秒走, 不回快档); 配置目录先 `resolve()` 成绝对路径再匹配命令行 (Playwright 会把相对路径转成绝对, `data_dir` 默认 `./data`); 用 `SetWindowPlacement` (`SW_SHOWNOACTIVATE` + 屏外坐标) 一步把它们可见窗口挪到 (-32000, -32000), 不激活、不闪屏; 异常 / 10 秒匹配不到进程 / 守护造不出来都记 warning (后者降级为不起守护); 别的浏览器窗口 (如 JavLibrary 登录窗口) 不碰. 浏览器刚启动到第一次被挪走之间窗口可能闪一下. Linux 无显示时用虚拟显示. 无头模式多半过不了验证.
 - 登录窗口复用 `LoginWindowManager`, 只做了向后兼容的扩展: `LoginForm.form_optional` (表单找不到不判失败)、`launcher` 与 `login_check` 两个可注入参数. JavLibrary 的行为不变. 登录窗口固定可见; 账号密码由登录窗口自动预填, 人机验证和点登录由用户完成, 后台任务从不输入账号密码.
 - 浏览器配置目录用 `ProfileLock` 互斥: 登录窗口抢不到时返回 409 `browser_busy`, 后台任务抢不到时跳过本次 (`BROWSER_BUSY`; 任务结果带 `skipped` 与 `stopped=browser_busy`, 界面用黄色提示, 不显示成无事发生). 启动浏览器途中被取消也会关浏览器并放锁.
 - 只有明确证据才判登录失效: 页面带「請先登入」, 或会员接口 401 / 200 但无会员 `id`. 接口读不到 (异常、状态 0、5xx) 与页面读取失败都只是这一项失败.
 - 登录状态落盘 `<data_dir>/forum-state.json` (状态与最近登录时间, 不含账号密码与 cookie). 登录失效发告警 `forum_login_required`, 人机验证过不去发 `forum_challenge_required`, 二者都使整个任务立即停止, 不重试.
+
+## 下载与付费保护
+
+- **钱**: 只点「要点的那个按钮」写着「按次數下載」的附件 (价目表 `.price-tiers` 里的「額度免費」是给所有身份看的, 只当旁证). 免费要同时满足: 同一个附件块里 `.file-get button` 恰好 1 个、按钮文字含「按次數下載」且没有任何点数 / 付费 / 升级字样 (`\d+\s*[點点]`、「點數 / 点数」、「扣點 / 扣点」、「原價 / 積分 / 購買 / 使用點」、「升級 / 升级」任一出现就不算免费; 单独一个「扣」字不算付费证据, 但「按次數下載」旁带「扣」仍不点). 「按次數下載」又带这些字样的 (如「按次數下載（需 4 點）」「按次數下載(扣1次)」「升級會員後按次數下載」) 自相矛盾, 判 unknown (不点、不记终态); 只有付费信号、没有「按次數下載」才判 paid、文件信息行与整块文字里也没有付费字样、附件区能解析出**本版今日剩餘 N** 且 N>0 (只认 `本版今日剩[餘余]` 后面的数字, 不取整段第一个数字: 「每日 60 次」「12/16」「已用 3 次」不当剩余次数; 取不到当判断不了). 多个附件取第一个这样的, 判定与点击是同一个 slot. 点击选择器限定在 `section#thread-attachments` 里, 点击前再用 `locator` 核对恰好命中 1 个且文字仍是免费写法 (静态解析说免费、实时按钮不是 → `quota_unknown`, 不记付费终态), 读页面前先等按钮文字出现. 分类: 要点的按钮本身写着付费、且所有附件都是这样 → `rejected="paid_attachment"` (终态, 不扣次数, 不重试, 不算错误, 计入 `skipped_paid`); 付费证据只出现在文件信息行或整块文字里的, 或多附件里只有部分有付费按钮 → 判断不了; 按钮写明没有下载权限 (「無下載資格」「升級」类, 没有「按次數下載」字样) 且其余附件也都付费 / 没权限 → `rejected="no_permission"`: **不是终态**, 不写 `downloaded_at`, 只把 `last_error` 记为 `no_permission`, 不算连续失败, 该番号按每周重试 (和 `quota_unknown` 一样记 `no_links`), 任务结果单独计 `skipped_no_permission` (任务面板「没有下载资格」); 页面写明剩余 0 → 按配额跳过 (排在付费判断之前, 执行器把这个次数池记成已用满); 其余判断不了 → 不点、不记 `downloaded_at`, 记 `quota_unknown` (日志 warning), 下次搜索再处理 (另: 本次任务会员页没读到任何板块时, 所有付费判定都降为 `quota_unknown`, 不记 `paid_attachment` 终态, 因为会员到期时免费板块也可能显示点数价): 一个番号的候选全是 `quota_unknown` 时每周重试一次 (不是每天), 混有别的失败仍按次日重试. 点击后若出现可见的弹窗 (`dialog[open]` / `[role=dialog]` / `[role=alertdialog]` / `[aria-modal=true]`; 关着的 `<dialog>` 不算) 而没有下载, 不点弹窗里的任何按钮, 按 Escape 关掉, 记 `download_failed` (日志 `dialog_appeared=True`).
+- 会员页 `/passes` 的次数数据是页面载入后才内嵌的: 等到页面含 `wallet?downloads=1` (最多 20 秒) 再读; 没读到次数时各板块上限与剩余是 `null` (界面显示「未知」).
+- **预检**: 候选帖所在板块的今日次数 (按次数池) 已用完, 就不打开页面, 直接推迟到明天 (正文帖也一样; 板块次数用完的帖不会因为正文里有链接而继续处理).
+- 附件类型: zip (抽 `.txt` 里的链接、百度二维码图片、字幕文件 `.srt .ass .ssa .vtt .sub`)、纯文本、`.torrent` (最小 bencode 解析取 infohash, 生成磁力链接 `ForumSource.MAGNET`; 解析不了记 `torrent_unparsable`)、字幕文件本身.
+- 没有附件区的帖 (如 BT 綜合區, 磁力写在正文): 附件区等待超时或附件区为空时, 只解析第一楼 (`article#first-post .post-text`) 的正文, 抽出链接就入库 (不点任何东西、不扣次数); 回复、导航、签名里的链接不收; 没有链接才是 `no_attachment`.
+- **外挂字幕优先** (用户 12-16): 板块名是「外挂字幕 / 外掛字幕」的候选帖先下载 (别的板块名里带「字幕」二字的不算); 字幕文件作为来源 `subtitle` 入库 (值是 `forum-downloads` 下的相对路径), 接口 `GET /forum/links/{id}/file` 下载 (`attachment`, 防穿越, 只放行字幕后缀); 建议文件名: 片库里已有这个番号的影片 (只读 `media_files`, 不含失败 / 跳过的文件, 分段片去掉 `-cd1` 这类段号) 就用其视频文件名 + 字幕后缀, 否则规范番号 + 后缀 (非 ASCII 字符写 RFC 5987 `filename*`, 磁盘上仍是安全文件名). 链接清单里带字幕文件的帖子的链接 (字幕、同帖的视频地址与磁力) 排在最前, `first_only` 时字幕文件一律保留、其余来源优先从带字幕的帖子里取.
+- **存量补处理** (`backfill.py`, 只读本地文件, 不联网): 每次论坛任务开头 (手动「立即搜索」或定时) 对已下载的 `.torrent` / zip 按现行规则重抽 (补磁力与字幕), 每个资源目录写标记文件 `.reprocessed-v1` 后不再重读 (下载入库时也是入库之后才写标记, 写失败 `OSError` 只记 warning, 不让入库失败), 抽规则再变时改版本号即可重跑. 没有附件区的帖要重新打开页面: 这类资源 (`last_error=no_attachment`, 没记 `downloaded_at`) 下次被搜到时本来就会再处理一次.
 
 ## 排期与配额
 
@@ -26,7 +36,7 @@
 ## 任务与接口
 
 - 任务 `FORUM_SEARCH`, 并发 1, 只经 `POST /forum/run` 与 `POST /forum/tracking` 提交, 不进通用提交入口 (`TaskSubmission`).
-- 接口: 登录窗口 (`/forum/login` 的 GET / POST / DELETE)、`GET /forum/status`、`POST /forum/run`、追踪列表 (`/forum/tracking`)、链接列表 (`GET /forum/links`, 支持按番号、来源筛选与「只留第一个有结果的来源」; 同番号不同帖子里的同一链接只列一条, 别的帖子记在 `also_in`) 与二维码图片 (`/forum/links/{id}/image`).
+- 接口: 登录窗口 (`/forum/login` 的 GET / POST / DELETE)、`GET /forum/status`、`POST /forum/run`、追踪列表 (`/forum/tracking`)、链接列表 (`GET /forum/links`, 支持按番号、来源筛选与「只留第一个有结果的来源」; 同番号不同帖子里的同一链接只列一条, 别的帖子记在 `also_in`; 先按原顺序按番号分组, 只在每个番号组内部把字幕帖排前, 番号先后顺序不变) 与二维码图片 (`/forum/links/{id}/image`).
 - `/forum/status` 不返回论坛地址 (它是 x-secret 字段). 来源优先级 `forum.source_priority` 决定「只显示第一个有结果的源」的取舍, 前端设置里可拖动排序.
 
 ## 前端
