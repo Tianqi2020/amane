@@ -1,17 +1,4 @@
-import {
-  Alert,
-  Anchor,
-  Box,
-  Button,
-  Center,
-  Code,
-  Group,
-  Loader,
-  Modal,
-  Stack,
-  Text,
-  Title,
-} from "@mantine/core";
+import { Alert, Anchor, Box, Center, Code, Group, Loader, Stack, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconAlertCircle } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -27,6 +14,7 @@ import {
   type AffectedFocus,
   useStageLabels,
 } from "@/components/provenance/affected-films-card";
+import { FormModal } from "@/components/common/form-modal";
 import { isDict, type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { findSettingsPage, resolveSettingsLayout } from "@/components/settings-layout/resolve";
 import { SettingsNav, SettingsPageBody } from "@/components/settings-layout/settings-layout-view";
@@ -232,35 +220,28 @@ function SettingsPage() {
 
       <AffectedFilmsCard focus={focus} />
 
-      <Modal
+      <FormModal
         opened={rebind !== null}
         onClose={() => setRebind(null)}
         title={t("rebindConfirm.title")}
-        centered
+        size="simple"
+        stickyFooter={false}
+        submitting={saveMutation.isPending}
+        submitColor="yellow"
+        submitLabel={t("rebindConfirm.confirm")}
+        cancelLabel={t("rebindConfirm.cancel")}
+        onSubmit={() => {
+          if (rebind) void submit(rebind.key, rebind.patch, rebind.targets);
+          setRebind(null);
+        }}
       >
         <Stack gap="md">
           <Text size="sm">{t("rebindConfirm.body")}</Text>
           {rebind?.targets.map((target) => (
             <Code key={target}>{target.slice(1)}</Code>
           ))}
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setRebind(null)}>
-              {t("rebindConfirm.cancel")}
-            </Button>
-            <Button
-              color="yellow"
-              disabled={saveMutation.isPending}
-              loading={saveMutation.isPending}
-              onClick={() => {
-                if (rebind) void submit(rebind.key, rebind.patch, rebind.targets);
-                setRebind(null);
-              }}
-            >
-              {t("rebindConfirm.confirm")}
-            </Button>
-          </Group>
         </Stack>
-      </Modal>
+      </FormModal>
 
       {loading && (
         <Center py="xl">

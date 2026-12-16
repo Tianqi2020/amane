@@ -8,13 +8,13 @@
     "submit": "提交任务"
   },
   "batch": {
-    "retrySkippedPermanent": "已重试 {{count}} 个，跳过 {{skipped}} 个（对象已删除，重试必然再失败）",
+    "retrySkippedPermanent": "已重试 {{count}} 个, 跳过 {{skipped}} 个（对象已删除, 重试必然再失败）",
     "cancel": "已取消 {{count}} 个",
     "retry": "已重试 {{count}} 个",
     "delete": "已删除 {{count}} 个",
-    "deleteSkippedFailed": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务有失败，先处理或一起清除失败的任务）",
-    "deleteSkippedOther": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务不在本次清除范围内，如保留的刮削任务）",
-    "deleteSkipped": "已清 {{count}} 个，跳过 {{skipped}} 个（后续任务还没做完）"
+    "deleteSkippedFailed": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务有失败, 先处理或一起清除失败的任务）",
+    "deleteSkippedOther": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务不在本次清除范围内, 如保留的刮削任务）",
+    "deleteSkipped": "已清 {{count}} 个, 跳过 {{skipped}} 个（后续任务还没做完）"
   },
   "batchScrape": {
     "toggle": "批量刮削",
@@ -110,7 +110,7 @@
     "empty": "暂无日志",
     "loading": "日志加载中",
     "loadFailed": "日志加载失败",
-    "truncated": "日志较长，仅显示最近部分"
+    "truncated": "日志较长, 仅显示最近部分"
   },
   "reason": {
     "http_error": "请求被站点拒绝",
@@ -203,7 +203,7 @@
       "skipped": "兜底来源 {{site}}: 未请求 ({{reason}})",
       "skipReason": {
         "nothing_to_fill": "它能补的字段都已有值",
-        "filled_by_earlier": "按需抓取站（第二轮）: 触发原因要补的字段，前一轮已经补上（或预判会补上），不请求",
+        "filled_by_earlier": "按需抓取站（第二轮）: 触发原因要补的字段, 前一轮已经补上（或预判会补上）, 不请求",
         "trigger_unfillable": "按需抓取站: 触发原因要补的字段它补不了 (或已有值), 不请求",
         "no_allowed_fields": "字段黑名单或锁定字段已把它能补的字段减光",
         "number_routing": "按番号 / 参照信息判定不该查",
@@ -337,7 +337,7 @@
       "nameCheckStopped": "连续请求失败, 已提前结束艺名核对; 失败的下次查重会再核对",
       "nameCheckUnavailable": "sougouwiki 来源不可用, 没有核对艺名"
     },
-    "fileMarksDeferred": "{{count}} 个字幕刚改过或暂时读不出，稍后再扫描一次",
+    "fileMarksDeferred": "{{count}} 个字幕刚改过或暂时读不出, 稍后再扫描一次",
     "fileMarks": {
       "trigger": "触发原因: {{value}}",
       "skipped": "没有执行: {{value}}",
@@ -509,12 +509,12 @@
       "gluedUnknownSkipped": "无依据未拆 {{value}}"
     },
     "translationFailed": {
-      "title": "当时翻译失败，影片保留了原文",
+      "title": "当时翻译失败, 影片保留了原文",
       "summary": "翻译失败：{{fields}}（{{reasons}}）",
       "separator": "、",
       "item": "{{field}}：{{reason}}",
-      "times": "，{{count}} 次",
-      "hint": "点这条任务的「重试翻译」补上译文（只用已抓到的数据重新翻译，不重新抓站）；补译成功后，这个标记会消失。",
+      "times": ", {{count}} 次",
+      "hint": "点这条任务的「重试翻译」补上译文（只用已抓到的数据重新翻译, 不重新抓站）；补译成功后, 这个标记会消失。",
       "field": {
         "title": "标题",
         "plot": "简介",
@@ -648,8 +648,8 @@
     "running": "运行中",
     "done": "已完成",
     "failed": "失败",
-    "doneFailed": "已完成，后续失败 {{count}}",
-    "donePending": "已完成，后续排队 {{count}}"
+    "doneFailed": "已完成, 后续失败 {{count}}",
+    "donePending": "已完成, 后续排队 {{count}}"
   },
   "submit": {
     "typeLabel": "任务类型",
@@ -1142,7 +1142,7 @@
     "actor_refresh": {
       "only_with_works": {
         "label": "只检查有作品的演员",
-        "description": "每月检查各站演员信息，有变化才更新；站点下架的保留最后版本。关闭则检查库里全部演员。新建后默认停用，在列表里打开开关才会运行"
+        "description": "每月检查各站演员信息, 有变化才更新；站点下架的保留最后版本。关闭则检查库里全部演员。新建后默认停用, 在列表里打开开关才会运行"
       }
     },
     "nfo_tag_repair": {
@@ -1180,16 +1180,16 @@
     "summary": "上次有 {{scrape}} 个刮削、{{organize}} 个整理、{{actor}} 个演员刮削没做完",
     "refreshExtra": "（另有 {{n}} 个刷新）",
     "sentenceEnd": "。",
-    "paused": "任务队列已暂停，等你决定。",
+    "paused": "任务队列已暂停, 等你决定。",
     "continue": "继续",
     "continueHint": "接着跑队列里剩下的任务",
     "restart": "重新开始",
-    "restartHint": "取消这些任务，未整理的影片全部重新刮削，不用旧的网页缓存（译文缓存保留）；已整理落盘的不动",
+    "restartHint": "取消这些任务, 未整理的影片全部重新刮削, 不用旧的网页缓存（译文缓存保留）；已整理落盘的不动",
     "discard": "全部放弃",
     "discardTitle": "放弃全部未完成任务？",
-    "discardMessage": "上次没做完的刮削、整理、演员刮削和刷新会全部取消，不会再自动执行（清理、超分等其他任务不动）。已整理的文件不受影响。",
+    "discardMessage": "上次没做完的刮削、整理、演员刮削和刷新会全部取消, 不会再自动执行（清理、超分等其他任务不动）。已整理的文件不受影响。",
     "doneContinue": "已继续执行队列",
-    "doneRestart": "已重新开始：取消 {{cancelled}} 个任务，重新提交 {{scrapes}} 个刮削、{{refreshes}} 个刷新、{{organizes}} 个整理，{{kept}} 个已整理未重刮",
+    "doneRestart": "已重新开始：取消 {{cancelled}} 个任务, 重新提交 {{scrapes}} 个刮削、{{refreshes}} 个刷新、{{organizes}} 个整理, {{kept}} 个已整理未重刮",
     "doneDiscard": "已放弃 {{cancelled}} 个任务",
     "badge": "待决定"
   },
@@ -1246,15 +1246,15 @@
     "taskTotal": "共 {{count}} 项",
     "clearTitle": "清除已完成",
     "clearMessage": "清除各请求里已完成和已取消的任务记录？失败的、排队中和运行中的任务不动；清空后请求一并移除。",
-    "clearDone": "已清除 {{deleted}} 个任务，{{cleared}} 个请求已清空，{{skipped}} 个请求保留",
+    "clearDone": "已清除 {{deleted}} 个任务, {{cleared}} 个请求已清空, {{skipped}} 个请求保留",
     "viewGroups": "按请求",
     "viewTasks": "全部任务",
     "cancelled": "已取消 {{count}}",
     "awaitingReview": "等审核 {{count}}",
     "clearIncludeFailed": "含失败",
-    "clearRetained": "刮削任务记录暂时保留（补全来源库要用来补抓取时间），已跳过 {{count}} 个",
+    "clearRetained": "刮削任务记录暂时保留（补全来源库要用来补抓取时间）, 已跳过 {{count}} 个",
     "clearTranslationFailed": "翻译失败的刮削任务记录已保留（补译成功后才可清除）, 已跳过 {{count}} 个",
-    "clearSkipped": "留下：状态不符 {{status}}，后续未完成 {{pending}}，后续有失败 {{failed}}",
+    "clearSkipped": "留下：状态不符 {{status}}, 后续未完成 {{pending}}, 后续有失败 {{failed}}",
     "translationFailed": "翻译失败 {{count}}",
     "retranslate": "重试翻译",
     "retranslateTitle": "重试翻译失败的影片",
@@ -1264,10 +1264,10 @@
     "rescueFailed": "兜底站失败 {{count}}"
   },
   "held": {
-    "message": "已挡住：{{types}}（排队中的不会被认领，已在运行的不受影响）",
+    "message": "已挡住：{{types}}（排队中的不会被认领, 已在运行的不受影响）",
     "release": "放行",
     "confirmTitle": "放行被挡住的任务？",
-    "confirmOrganize": "将开始整理 {{count}} 个排队任务，会移动/改名库内的文件。",
+    "confirmOrganize": "将开始整理 {{count}} 个排队任务, 会移动/改名库内的文件。",
     "confirmCounts": "排队任务数：{{lines}}。"
   },
   "rescueFailed": {
@@ -1278,7 +1278,7 @@
   },
   "translationFailed": {
     "badge": "翻译失败",
-    "badgeTooltip": "这次刮削时翻译失败，影片保留了原文；展开查看字段与原因，点行末的「重试翻译」补译。补译或重刮成功后，标记会消失",
+    "badgeTooltip": "这次刮削时翻译失败, 影片保留了原文；展开查看字段与原因, 点行末的「重试翻译」补译。补译或重刮成功后, 标记会消失",
     "descendants": "翻译失败 {{count}}",
     "descendantsTooltip": "后续刮削里有 {{count}} 部翻译失败；补译或重刮成功后不再计入",
     "filter": "有翻译失败",
