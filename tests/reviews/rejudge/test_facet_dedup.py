@@ -272,3 +272,69 @@ async def test_no_films_skip_is_counted(repo: Repository) -> None:
     outcome = await StageNameUpdater(repo, _hot()).apply(a, meta)
     assert outcome.no_films_skipped == 1 and outcome.pending == 0
     assert (await repo.list_facet_dedup_reviews())[1] == 0
+
+
+async def _give_snapshot(
+    repo: Repository, actor_id: int, site: str, meta: ActorMetadata, *, status: str = "accepted", common: int = 1
+) -> None:
+    """给演员存一份其它站的快照与身份核对记录 (离线判定只读这些)."""
+    from amane.db.repos import ActorIdentityDraft
+
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.raw = {**(actor.raw or {}), site: meta.model_dump(mode="json")}
+    await repo.save_actor(actor)
+    records = [
+        ActorIdentityDraft(r.site, r.evidence, r.status, r.common_films, r.listed_films, r.reason, r.detail, None)
+        for r in await repo.list_actor_identity_records(actor_id)
+        if r.site != site
+    ]
+    records.append(ActorIdentityDraft(site, "confirmed", status, common, 5, "测试", {}, None))
+    await repo.replace_actor_identity_records(actor_id, records)
+
+
+async def test_second_site_evidence_turns_pending_into_auto_merge(repo: Repository) -> None:
+    """只有 sougouwiki 一条别名、独立作品 0 部: 待审. 另一个站点组的快照 (minnano 页面同时列出两边的名字) 补上后重审自动合并, 依据写进合并记录, 可撤销."""
+    hot = _hot()
+    a, b, row = await _pending_pair(repo)
+    assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row) is RejudgeOutcome.KEEP
+    await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲", aliases=["乙"]))
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, hot)
+    assert outcome_of(p, row) is RejudgeOutcome.AUTO
+    assert "第二条独立证据" in p.samples["auto"][0].reason and "minnano" in p.samples["auto"][0].reason
+    result = await run(repo, RejudgeKind.FACET_DEDUP, hot, token=p.token)
+    assert result.applied == {"auto": 1}
+    review = (await repo.list_facet_dedup_reviews())[0][0]
+    assert review.status is FacetDedupStatus.AUTO_MERGED and await repo.get_actor(b) is None
+    [entry] = (await repo.list_rejudge_log(kind="facet_dedup"))[0]
+    assert entry.follow_ups[0]["undo"] == "facet_group"  # 可撤销
+
+
+async def test_site_id_contradiction_keeps_pending(repo: Repository) -> None:
+    """同站 id 明确不同是反证: 即使别的站互认, 仍交人工, 理由写明."""
+    hot = _hot()
+    a, b, row = await _pending_pair(repo)
+    await _give_snapshot(
+        repo, a, "minnano", ActorMetadata(name="甲", aliases=["乙"], provider_ids={"minnano": "actress1"})
+    )
+    await _give_snapshot(repo, b, "minnano", ActorMetadata(name="乙", provider_ids={"minnano": "actress2"}))
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, hot)
+    assert outcome_of(p, row) is RejudgeOutcome.KEEP
+    assert "反证" in p.samples["keep"][0].reason
+
+
+async def test_untrusted_second_snapshot_is_not_evidence(repo: Repository) -> None:
+    """身份核对没通过的 (held) 快照不当证据."""
+    a, _b, row = await _pending_pair(repo)
+    await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲", aliases=["乙"]), status="held", common=0)
+    assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, _hot()), row) is RejudgeOutcome.KEEP
+
+
+async def test_scrape_time_auto_merges_with_second_evidence(repo: Repository) -> None:
+    """刮削时同口径: 本演员已有 minnano 快照 (页面列出两边) 时, sougouwiki 佐证不足也直接合并."""
+    a, b = await _sougou_pair(repo, "甲", "乙", a_films=1, b_films=1)
+    await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲", aliases=["乙"]))
+    await _scrape_page(repo, a, "甲", "乙")
+    review = (await repo.list_facet_dedup_reviews())[0][0]
+    assert review.status is FacetDedupStatus.AUTO_MERGED and "第二条独立证据" in review.reason
+    assert await repo.get_actor(b) is None

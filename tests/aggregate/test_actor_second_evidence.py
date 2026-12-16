@@ -1,0 +1,92 @@
+"""分类重名的第二条独立证据 (纯函数): 页面互认 / 站点 id 一致 / 作品表署名, 以及反证与不可信快照."""
+
+from __future__ import annotations
+
+from amane.aggregate.actor_second_evidence import Side, find_second_evidence, fold_all, trusted_snapshots
+from amane.crawlers.actor import ActorMetadata
+
+
+def _meta(name: str, aliases: list[str] | None = None, *, ids: dict[str, str] | None = None, films=()) -> ActorMetadata:
+    return ActorMetadata(name=name, aliases=aliases or [], provider_ids=ids or {}, film_numbers=list(films))
+
+
+def _side(name: str, snaps: dict[str, ActorMetadata], films=(), confirmed=()) -> Side:
+    return Side(name, snaps, fold_all(films), frozenset(confirmed))
+
+
+def test_page_listing_both_names_is_evidence() -> None:
+    page = _meta("甲", ["乙"])
+    ev = find_second_evidence(_side("甲", {"minnano": page}), _side("乙", {}))
+    assert ev.ok and ev.groups == {"minnano"} and [e.kind for e in ev.items] == ["alias"]
+
+
+def test_page_with_only_one_name_is_not_evidence() -> None:
+    """页面只有对方的名字、没有自己的 (搜索误中的页面): 不算名字互认."""
+    ev = find_second_evidence(_side("甲", {"minnano": _meta("乙")}), _side("乙", {}))
+    assert not ev.ok and not ev.items
+
+
+def test_same_site_id_is_evidence_only_when_page_is_each_side() -> None:
+    a = _meta("丙", ids={"minnano": "https://www.minnano-av.com/actress12.html"})
+    b = _meta("丁", ids={"minnano": "https://www.minnano-av.com/actress12.html"})
+    # 页面都不是各自的 (没有作品重合、页面也没列自己的名字): 不算
+    assert not find_second_evidence(_side("甲", {"minnano": a}), _side("乙", {"minnano": b})).ok
+    ev = find_second_evidence(
+        _side("甲", {"minnano": a}, confirmed=["minnano"]), _side("乙", {"minnano": b}, confirmed=["minnano"])
+    )
+    assert ev.ok and [e.kind for e in ev.items] == ["site_id"]
+
+
+def test_different_site_id_is_contradiction_even_with_other_evidence() -> None:
+    a = _meta("甲", ["乙"], ids={"javdb": "AAA"})
+    b = _meta("乙", ["甲"], ids={"javdb": "BBB"})
+    ev = find_second_evidence(_side("甲", {"minnano": _meta("甲", ["乙"]), "javdb": a}), _side("乙", {"javdb": b}))
+    assert ev.items and ev.contradictions and not ev.ok
+
+
+def test_javdatabase_slug_is_not_an_id() -> None:
+    """javdatabase 的 id 是按名字生成的, 同一个人的两个艺名不同, 不算反证."""
+    a = _meta("甲", ["乙"], ids={"javdatabase": "kou"})
+    b = _meta("乙", ["甲"], ids={"javdatabase": "otsu"})
+    ev = find_second_evidence(_side("甲", {"javdatabase": a}), _side("乙", {"javdatabase": b}))
+    assert ev.ok and not ev.contradictions
+
+
+def test_film_list_naming_other_sides_solo_film() -> None:
+    page = _meta("甲", films=["AAA-001", "BBB-002"])
+    owner = _side("甲", {"javdb": page}, films=["AAA-001"], confirmed=["javdb"])
+    ev = find_second_evidence(owner, _side("乙", {}, films=["BBB-002"]))
+    assert ev.ok and [e.kind for e in ev.items] == ["films"]
+    # 对方的这部片也挂在自己名下 (共演): 不是独有的, 不算
+    assert not find_second_evidence(owner, _side("乙", {}, films=["AAA-001"])).ok
+
+
+def test_weak_names_block_alias_evidence() -> None:
+    page = _meta("はるか", ["初美沙希"])
+    ev = find_second_evidence(_side("はるか", {"minnano": page}), _side("初美沙希", {}), weak_names=["はるか"])
+    assert not ev.items
+
+
+def test_avbase_and_wikipedia_count_as_one_group() -> None:
+    page = _meta("甲", ["乙"])
+    ev = find_second_evidence(_side("甲", {"avbase": page, "wikipedia": page}), _side("乙", {}))
+    assert len(ev.items) == 2 and ev.groups == {"wikipedia"}
+
+
+def test_trusted_snapshots_filters_untrusted_missing_and_excluded_sites() -> None:
+    raw = {
+        "minnano": _meta("甲").model_dump(),
+        "javdb": _meta("甲").model_dump(),
+        "avbase": _meta("甲").model_dump(),
+        "sougouwiki": _meta("甲").model_dump(),
+        "gfriends": _meta("甲").model_dump(),
+        "wikipedia": "坏数据",
+    }
+    statuses = {
+        "minnano": "accepted",
+        "javdb": "held",
+        "sougouwiki": "accepted",
+        "gfriends": "accepted",
+        "wikipedia": "accepted",
+    }
+    assert set(trusted_snapshots(raw, statuses)) == {"minnano"}  # javdb 不可信, avbase 无记录, 其余被排除或写坏
