@@ -556,6 +556,24 @@ class SourcesStore:
             row["detail"] = {}
         return row
 
+    async def first_seen_version(self, site_prefix: str, version: str) -> datetime | None:
+        """``site_prefix`` 开头的非 HTTP 来源页面 (网址 ``<站>://...``) 里, 这个 ``origin_version`` 第一次被记下的时刻 (``page_fetches.fetched_at`` 最小值);
+        没有记录 / 库不可用 / 出错返回 ``None``. r18dev 镜像库「第一次见到这个版本」由它推出, 不再另存状态文件."""
+        try:
+            conn = await self.connection()
+            scheme = f"{site_prefix}://"
+            async with conn.execute(
+                f"SELECT MIN(fetched_at) FROM {PAGE_FETCHES} WHERE origin_version = ? AND substr(url, 1, ?) = ?",
+                (version, len(scheme), scheme),
+            ) as cur:
+                row = await cur.fetchone()
+        except DatabaseUnavailable:
+            return None
+        except Exception:
+            logger.error("sources first-seen lookup failed", site=site_prefix, exc_info=True)
+            return None
+        return datetime.fromisoformat(row[0]) if row and row[0] else None
+
     async def stored_detail_page(  # (fork) 演员详情页复用 (minnano)
         self, *, subject_kind: str, subject_key: str, site_key: str, detail_url: str
     ) -> tuple[bytes, datetime] | None:
