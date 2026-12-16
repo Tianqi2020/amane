@@ -1,12 +1,14 @@
 """Windows 上把论坛后台浏览器的窗口真的放到屏幕外.
 
 ``xulstore.json`` 里写 -32000 在真机上无效 (Firefox 启动时把窗口位置拉回屏幕内, 还最大化), 所以浏览器启动后起一个后台守护:
-找出本进程的后代进程里 ``camoufox.exe`` 且命令行含**本次配置目录**的进程, 把它们可见的顶层窗口用 ``SetWindowPlacement``
-(``SW_SHOWNOACTIVATE`` + 屏外坐标) 一步挪到 (-32000, -32000): 不激活窗口, 也不会先在屏内闪一下. 别的浏览器窗口 (如 JavLibrary 登录窗口, 配置目录不同) 不碰.
+找出本进程的后代进程里 ``camoufox.exe`` 且命令行含**本次配置目录**的进程, 把它们可见的顶层窗口用 ``SetWindowPos``
+(``SWP_NOACTIVATE`` + 屏外坐标) 一步挪到 (-32000, -32000): 不激活窗口, 最大化的窗口也不先还原, 所以不闪.
+(``SetWindowPlacement`` 不行: 目标位置完全在屏外时系统会把窗口拉回可见区域, 真机实测.) 别的浏览器窗口 (如 JavLibrary 登录窗口, 配置目录不同) 不碰.
 
 开销: 枚举后代进程 (``psutil``) 很贵 (实测约 25 ms), 所以进程号缓存起来, 只在刚启动的头几秒 / 找不到窗口时 / 每 ``PID_REFRESH_S`` 秒重新枚举;
 平时每 ``FAST_INTERVAL_S`` 只跑一次 ``EnumWindows``; 窗口稳定在屏外一阵之后间隔放宽到 ``SLOW_INTERVAL_S``, 又出现屏内窗口时回到快档.
-浏览器刚启动到第一次被挪走之间窗口可能在屏幕上闪一下 (最多一个扫描间隔加窗口出现的时间).
+守护在浏览器启动**之前**就起, 跑在独立的 daemon 线程里 (``threading.Event`` 停止), 不依赖事件循环: 浏览器启动期间与事件循环忙时照样扫描.
+窗口一出现最多一个扫描间隔就被挪走. 挪完用 ``GetWindowRect`` 核对, 挪不走时记一次 warning, 之后按退避间隔重试.
 
 信号: 守护第一次出异常记 warning; 浏览器开了超过 ``NO_MATCH_WARN_S`` 秒还匹配不到进程也记 warning (只记计数, 不记命令行);
 ``ops_factory()`` 构造失败时不起守护 (记 warning), 不让整个任务停掉.
@@ -16,8 +18,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -46,9 +48,15 @@ OFFSCREEN_X = -32000
 OFFSCREEN_Y = -32000
 WINDOW_WIDTH = 1280
 WINDOW_HEIGHT = 900
-ALREADY_OFFSCREEN_BELOW = -20000
-"""窗口左上角在这个值以下就算已经在屏外 (最小化的窗口在 -32000 附近)."""
+MOVE_RETRY_S = 0.5
+MOVE_RETRY_MAX_S = 8.0
+"""挪不走的窗口: 第一次 0.5 秒后重试, 之后每次翻倍, 最多 8 秒."""
 PROCESS_NAME = "camoufox.exe"
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_NOOWNERZORDER = 0x0200
+SM_XVIRTUALSCREEN = 76
+SM_CXVIRTUALSCREEN = 78
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +64,13 @@ class WindowInfo:
     handle: int
     left: int
     top: int
+    right: int
+    bottom: int
+
+
+def is_offscreen(window: WindowInfo, virtual_right: int) -> bool:
+    """窗口右边缘在原点左边 (≤ 0), 或左边缘在所有显示器最右边的右边 (≥ ``virtual_right``) 就算在屏外 (最小化的窗口在 -32000 附近)."""
+    return window.right <= 0 or window.left >= virtual_right
 
 
 class WindowOps(Protocol):
@@ -68,7 +83,15 @@ class WindowOps(Protocol):
         ...
 
     def move_offscreen(self, handle: int) -> None:
-        """不激活地还原并挪到屏外."""
+        """不激活地挪到屏外 (最大化的窗口保持最大化, 整个挪走)."""
+        ...
+
+    def window_info(self, handle: int) -> WindowInfo | None:
+        """这个窗口现在的位置 (``GetWindowRect``); 窗口没了为 ``None``."""
+        ...
+
+    def virtual_screen_right(self) -> int:
+        """所有显示器合起来的最右边 (虚拟屏幕的 x + 宽)."""
         ...
 
 
@@ -121,6 +144,9 @@ class Guard:
         self.saw_window = False
         self.warned_no_match = False
         self.warned_error = False
+        self.warned_move = False
+        self.move_retry: dict[int, tuple[float, float]] = {}
+        """挪不走的窗口: handle -> (下次可重试的时刻, 当前退避间隔)."""
         self.pid_enumerations = 0
 
     def _refresh_due(self, now: float) -> bool:
@@ -141,20 +167,52 @@ class Guard:
             return self._idle_delay(now)
         windows = self.ops.visible_windows(self.pids)
         self.saw_window = self.saw_window or bool(windows)
-        moved = 0
-        for window in windows:
-            if window.left > ALREADY_OFFSCREEN_BELOW:
-                self.ops.move_offscreen(window.handle)
-                moved += 1
         if not windows:
             self.pids = set()  # 进程可能换了 (浏览器重启): 下次重新枚举
             self.stable = 0
+            self.move_retry.clear()
             return self._idle_delay(now)
+        virtual_right = self.ops.virtual_screen_right()
+        moved = 0
+        waiting = 0
+        for window in windows:
+            if is_offscreen(window, virtual_right):
+                self.move_retry.pop(window.handle, None)
+                continue
+            retry = self.move_retry.get(window.handle)
+            if retry is not None and now < retry[0]:
+                waiting += 1
+                continue
+            self.ops.move_offscreen(window.handle)
+            moved += 1
+            self._check_moved(window.handle, virtual_right, now)
         if moved:
             self.stable = 0
-        else:
-            self.stable += 1
+            return FAST_INTERVAL_S
+        if waiting:
+            self.stable = 0
+            return SLOW_INTERVAL_S
+        self.stable += 1
         return SLOW_INTERVAL_S if self.stable >= STABLE_SWEEPS else FAST_INTERVAL_S
+
+    def _check_moved(self, handle: int, virtual_right: int, now: float) -> None:
+        """挪完用 ``GetWindowRect`` 核对. 还在屏内: 第一次记 warning (只记位置, 不记标题), 之后按退避间隔重试."""
+        after = self.ops.window_info(handle)
+        if after is None or is_offscreen(after, virtual_right):
+            self.move_retry.pop(handle, None)
+            return
+        previous = self.move_retry.get(handle)
+        interval = MOVE_RETRY_S if previous is None else min(previous[1] * 2, MOVE_RETRY_MAX_S)
+        self.move_retry[handle] = (now + interval, interval)
+        if not self.warned_move:
+            self.warned_move = True
+            logger.warning(
+                "forum offscreen guard could not move window",
+                left=after.left,
+                top=after.top,
+                right=after.right,
+                bottom=after.bottom,
+            )
 
     def _idle_delay(self, now: float) -> float:
         """没找到进程 / 窗口: 刚启动的头几秒快速重试, 之后放慢 (别每 80 ms 枚举一次进程)."""
@@ -173,18 +231,35 @@ class Guard:
             logger.debug("forum offscreen guard failed", error_class=type(exc).__name__)
 
 
-async def guard_loop(
-    ops: WindowOps, profile_dir: Path, *, clock: Callable[[], float] = time.monotonic, scale: float = 1.0
-) -> None:
-    """一直扫, 直到被取消. 每次扫描放进线程 (Win32 与进程枚举会阻塞); 出任何异常只记日志, 不让守护死掉. ``scale`` 只给测试压缩间隔."""
-    guard = Guard(ops, profile_dir, clock)
-    while True:
-        delay = SLOW_INTERVAL_S  # 扫描出异常时按慢档走, 不回快档 (每次全量进程枚举)
-        try:
-            delay = await asyncio.to_thread(guard.sweep)
-        except Exception as exc:
-            guard.note_error(exc)
-        await asyncio.sleep(delay * scale)
+class GuardThread:
+    """守护线程 (daemon): 自己的线程里按 ``Guard.sweep`` 返回的间隔一直扫, ``stop()`` 用 ``threading.Event`` 停止.
+    不依赖事件循环. 出任何异常只记日志, 不让守护死掉. ``scale`` 只给测试压缩间隔."""
+
+    def __init__(
+        self, ops: WindowOps, profile_dir: Path, *, clock: Callable[[], float] = time.monotonic, scale: float = 1.0
+    ) -> None:
+        self.guard = Guard(ops, profile_dir, clock)
+        self.scale = scale
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="forum-offscreen-guard", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop.set()
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            delay = SLOW_INTERVAL_S  # 扫描出异常时按慢档走, 不回快档 (每次全量进程枚举)
+            try:
+                delay = self.guard.sweep()
+            except Exception as exc:
+                self.guard.note_error(exc)
+            if self._stop.wait(delay * self.scale):
+                return
 
 
 def guard_wanted(mode: ForumWindowMode, platform: str) -> bool:
@@ -201,7 +276,7 @@ async def guarded(
     ops_factory: Callable[[], WindowOps] | None = None,
     scale: float = 1.0,
 ) -> AsyncGenerator[Any]:
-    """进入 ``inner`` (浏览器); ``offscreen`` + Windows 时同时跑守护, 浏览器关闭 (退出) 时停止守护. 守护造不出来时只记 warning, 浏览器照常用."""
+    """进入 ``inner`` (浏览器); ``offscreen`` + Windows 时在**进入之前**先起守护线程, 浏览器关闭 (退出) 时停止守护. 守护造不出来时只记 warning, 浏览器照常用."""
     if not guard_wanted(mode, sys.platform if platform is None else platform):
         async with inner as context:
             yield context
@@ -213,18 +288,16 @@ async def guarded(
         async with inner as context:
             yield context
         return
-    async with inner as context:
-        task = asyncio.create_task(guard_loop(ops, profile_dir, scale=scale))
-        try:
-            yield context
-        finally:
-            task.cancel()
+    guard = GuardThread(ops, profile_dir, scale=scale)
+    guard.start()  # 先起守护再启动浏览器: 启动期间窗口一出现就被挪走
+    try:
+        async with inner as context:
             try:
-                await task
-            except asyncio.CancelledError:
-                current = asyncio.current_task()
-                if current is not None and current.cancelling():
-                    raise  # 是外层在取消我们, 不能吞掉
+                yield context
+            finally:
+                guard.stop()
+    finally:
+        guard.stop()
 
 
 class Win32WindowOps:
@@ -235,7 +308,6 @@ class Win32WindowOps:
     _wintypes: Any
     _user32: Any
     _enum_proc: Any
-    _placement_type: Any
 
     def __init__(self) -> None:
         import ctypes
@@ -251,19 +323,16 @@ class Win32WindowOps:
         user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         user32.IsWindowVisible.argtypes = [wintypes.HWND]
         user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-
-        class WindowPlacement(ctypes.Structure):
-            _fields_ = (
-                ("length", wintypes.UINT),
-                ("flags", wintypes.UINT),
-                ("showCmd", wintypes.UINT),
-                ("ptMinPosition", wintypes.POINT),
-                ("ptMaxPosition", wintypes.POINT),
-                ("rcNormalPosition", wintypes.RECT),
-            )
-
-        self._placement_type = WindowPlacement
-        user32.SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.POINTER(WindowPlacement)]
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
         self._user32 = user32
 
     def browser_pids(self, profile_dir: Path) -> set[int]:
@@ -288,20 +357,29 @@ class Win32WindowOps:
             if pid.value in pids and user32.IsWindowVisible(hwnd):
                 rect = wintypes.RECT()
                 if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                    windows.append(WindowInfo(int(hwnd or 0), rect.left, rect.top))
+                    windows.append(WindowInfo(int(hwnd or 0), rect.left, rect.top, rect.right, rect.bottom))
             return True
 
         user32.EnumWindows(self._enum_proc(callback), 0)
         return windows
 
     def move_offscreen(self, handle: int) -> None:
-        """``SetWindowPlacement`` 一步到位: ``SW_SHOWNOACTIVATE`` (还原成普通窗口, 不激活) + 屏外的普通位置, 不会先在屏内闪一下."""
-        sw_shownoactivate = 4
-        placement = self._placement_type()
-        placement.length = self._ctypes.sizeof(self._placement_type)
-        placement.showCmd = sw_shownoactivate
-        placement.rcNormalPosition.left = OFFSCREEN_X
-        placement.rcNormalPosition.top = OFFSCREEN_Y
-        placement.rcNormalPosition.right = OFFSCREEN_X + WINDOW_WIDTH
-        placement.rcNormalPosition.bottom = OFFSCREEN_Y + WINDOW_HEIGHT
-        self._user32.SetWindowPlacement(handle, self._ctypes.byref(placement))
+        """``SetWindowPos`` 一步到位: 不激活 (``SWP_NOACTIVATE``), 不动 Z 序; 最大化的窗口不先还原, 整个挪走 (真机实测)."""
+        self._user32.SetWindowPos(
+            handle,
+            None,
+            OFFSCREEN_X,
+            OFFSCREEN_Y,
+            WINDOW_WIDTH,
+            WINDOW_HEIGHT,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
+
+    def window_info(self, handle: int) -> WindowInfo | None:
+        rect = self._wintypes.RECT()
+        if not self._user32.GetWindowRect(handle, self._ctypes.byref(rect)):
+            return None
+        return WindowInfo(handle, rect.left, rect.top, rect.right, rect.bottom)
+
+    def virtual_screen_right(self) -> int:
+        return int(self._user32.GetSystemMetrics(SM_XVIRTUALSCREEN) + self._user32.GetSystemMetrics(SM_CXVIRTUALSCREEN))
