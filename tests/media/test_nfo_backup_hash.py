@@ -139,3 +139,46 @@ async def test_is_recorded_file_matches_only_a_same_hash_file_row(outputs_store:
     assert is_recorded_file(nfo, _sha("amane wrote this")) is True
     assert is_recorded_file(nfo, _sha("someone replaced it")) is False  # 内容变了: 不再是 Amane 写的那份
     assert await backup_existing_nfo(nfo, is_amane_output=is_recorded_file) is NfoBackupOutcome.SKIPPED_OWN
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_restored_user_original_is_backed_up_again_not_treated_as_amane_output(
+    outputs_store: OutputsStore, tmp_path: Path
+) -> None:
+    """备份 -> Amane 写入 -> 还原 -> 再整理: 还原回来的用户原文 (清单里是 move_in) 不是 Amane 写的, 覆盖前必须再备份."""
+    from amane.library import outputs
+
+    video = tmp_path / "ABC-123.mp4"
+    nfo = tmp_path / "ABC-123.nfo"
+    nfo.write_text("user original", encoding="utf-8")
+    assert (
+        await backup_existing_nfo(nfo, library_root=tmp_path, is_amane_output=is_recorded_file)
+        is NfoBackupOutcome.BACKED_UP
+    )
+    nfo.write_text("amane output", encoding="utf-8")
+    outputs.record_write(nfo, kind=outputs.OutputKind.NFO, library_root=tmp_path, existed=False)
+    assert await restore_nfo_backup(video, library_root=tmp_path) is not None
+    assert nfo.read_text(encoding="utf-8") == "user original"
+    assert is_recorded_file(nfo, _sha("user original")) is False  # move_in 追不到 create / replace
+
+    assert (
+        await backup_existing_nfo(nfo, library_root=tmp_path, is_amane_output=is_recorded_file)
+        is NfoBackupOutcome.BACKED_UP
+    )
+    assert (tmp_path / "ABC-123.nfo.bak").read_text(encoding="utf-8") == "user original"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_amane_output_moved_by_amane_is_still_recognised(outputs_store: OutputsStore, tmp_path: Path) -> None:
+    """Amane 写的 NFO 随目录整理被挪走 (清单里是 move_in, 来源那条同哈希是 create): 仍是 Amane 的."""
+    from amane.library import outputs
+    from amane.library.fsops import move, rename
+
+    src = tmp_path / "old" / "ABC-123.nfo"
+    src.parent.mkdir()
+    src.write_text("amane output", encoding="utf-8")
+    outputs.record_write(src, kind=outputs.OutputKind.NFO, library_root=tmp_path, existed=False)
+    dst = tmp_path / "new" / "ABC-123.nfo"
+    dst.parent.mkdir()
+    move(src, dst, library_root=tmp_path, mover=rename)
+    assert is_recorded_file(dst, _sha("amane output")) is True
