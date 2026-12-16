@@ -14123,6 +14123,12 @@ export type ScrapingConfig = {
      */
     extrafanart_archive_fallback?: boolean;
     /**
+     * Minnano Film Page Reuse Days
+     *
+     * 作品兜底来源 minnano_film 找作品时, 库里已有这位演员的 minnano 演员页 (演员刮削时存下的页面原文, 或网址) 就不再搜索重抓: 留存页距取页不超过这么多天时直接用它判断这部片在不在她的作品列表里 (不在 = 不发请求, 在 = 只取作品页); 没有留存页只有网址时跳过搜索直接取演员页. 0 为关闭 (每部片都按演员名搜索)
+     */
+    minnano_film_page_reuse_days?: number;
+    /**
      * Verify Cover
      */
     verify_cover?: boolean;

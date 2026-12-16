@@ -28,6 +28,7 @@ from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
 from ..crawlers.hint import hint_conflict
 from ..crawlers.http import CapturedPage, collect_details
+from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
 from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
@@ -2109,7 +2110,13 @@ async def _fetch_one(
                 if skip_reasons is not None and exc.detail is not None:
                     skip_reasons[site] = exc.detail
                 raise
-            _attempt("miss" if exc.reason is FailureReason.NOT_FOUND else "error", str(exc.reason), exc.http_status)
+            _attempt(
+                "miss" if exc.reason is FailureReason.NOT_FOUND else "error",
+                REUSED_MISS_DETAIL
+                if exc.detail == REUSED_MISS_DETAIL
+                else str(exc.reason),  # (fork) 靠留存页判的未命中
+                exc.http_status,
+            )
             raise
         except Exception as exc:
             _attempt("error", type(exc).__name__)

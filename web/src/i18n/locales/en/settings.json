@@ -200,6 +200,10 @@
         "label": "Restore stills from web archive",
         "description": "When no source yields any still (e.g. DMM replaced taken-down stills with a placeholder), fetch the original DMM stills from the Wayback Machine: at most the first 6 per title, two archive requests each (at least 4 seconds apart, with automatic backoff and cooldown on rate limits). Off means the archive is never requested"
       },
+      "minnano_film_page_reuse_days": {
+        "label": "Reuse stored minnano actress pages (days)",
+        "description": "When the minnano_film fallback looks up a title, an actress page already stored by actor scraping is reused instead of searching and fetching it again: a stored page no older than this many days decides whether the title is on her list (not listed = no request, listed = only the title page is fetched); with only a known page address and no stored copy, the search is skipped and the page is fetched directly. 0 turns this off (every title is searched by actress name)"
+      },
       "verify_cover": {
         "label": "Verify Cover",
         "description": "Check that the cover is a DVD jacket scan; otherwise try other sources, and skip auto-cropping the poster if none qualifies"

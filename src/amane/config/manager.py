@@ -892,6 +892,13 @@ class ScrapingConfig(SettingsModel):
         description="剧照下载时, 所有来源都没下到 (例如 DMM 下架后换成占位图) 就取 DMM 剧照在网页存档 (Wayback Machine) 里的原图副本: 每部片最多取前 6 张, 每张两次存档请求 (间隔不小于 4 秒, 遇限速自动退避与冷却); 关闭则不请求存档",
     )
 
+    minnano_film_page_reuse_days: int = Field(  # (fork) minnano 已抓过的演员页不再重抓
+        default=30,
+        ge=0,
+        le=3650,
+        description="作品兜底来源 minnano_film 找作品时, 库里已有这位演员的 minnano 演员页 (演员刮削时存下的页面原文, 或网址) 就不再搜索重抓: 留存页距取页不超过这么多天时直接用它判断这部片在不在她的作品列表里 (不在 = 不发请求, 在 = 只取作品页); 没有留存页只有网址时跳过搜索直接取演员页. 0 为关闭 (每部片都按演员名搜索)",
+    )
+
     verify_cover: bool = True
     """有码与无码挑选封面时按宽高比检查是否为封套扫描图, 不是则换下一个来源, 都不是则不自动裁切海报."""
 

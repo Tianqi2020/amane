@@ -128,8 +128,11 @@ async def test_actor_scrape_writes_snapshots_pages_and_attempts(
         "miss",
         None,  # 没有截页面, 也就没有页面上的状态码
     )
-    # D1 = a: 演员刮削只记快照与尝试, 不存原文页 (演员爬虫分不出哪一次是详情页)
-    assert await ao.history_rows(conn, "page_fetches") == [] and not snap["page_shas"]
+    # D1 = a (本分支放宽到 minnano): 演员刮削只存声明了详情阶段截取 (``capture_detail``) 的来源的页面, 目前只有 minnano 演员页,
+    # 供作品兜底来源 minnano_film 复用; 没找到的 gfriends 的页面不存 (搜索阶段的页面不进尝试记录)
+    pages = await ao.history_rows(conn, "page_fetches")
+    assert [p["url"] for p in pages] == ["https://minnano.test/Alice"] and snap["page_shas"]
+    assert not [p for p in pages if p["attempt_id"] is not None]
 
     # 内容没变: 只写 seen
     assert (await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))).success

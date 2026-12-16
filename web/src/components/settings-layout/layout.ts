@@ -106,7 +106,12 @@ export const SETTINGS_LAYOUT = [
       {
         id: "sites",
         blocks: [
-          { section: "scraping", title: "sites", fields: ["site_config"] },
+          {
+            section: "scraping",
+            title: "sites",
+            fields: ["site_config", "minnano_film_page_reuse_days"],
+            advanced: ["minnano_film_page_reuse_days"], // (fork) minnano 已抓过的演员页不再重抓
+          },
           {
             section: "network",
             title: "hostRateLimits",

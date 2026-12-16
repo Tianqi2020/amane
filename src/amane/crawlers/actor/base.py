@@ -13,6 +13,8 @@ from ..priority_lock import actor_request
 from .models import ActorMetadata
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from ...config import SiteConfig
     from ...enums import SiteName
     from ..base import CrawlerProfile
@@ -31,6 +33,9 @@ class ActorCrawler(ABC):
 
     fill_only: ClassVar[bool] = False  # (fork) javdatabase / avwiki_perfect
     """True: 只填空来源. 库里某字段已有值时 (不论来源) 它既不覆盖也不参与覆盖, 库里为空才贡献; 见 ``aggregate/actor_fill_only.py``."""
+
+    accepts_known_url: ClassVar[bool] = False  # (fork) minnano
+    """True: 库里已记有这位演员在本站的详情页网址时, 演员刮削用 ``fetch_known(url)`` 直接取页, 跳过搜索 (取到的名字与查找名对不上再退回搜索)."""
 
     @classmethod
     @abstractmethod
@@ -71,6 +76,14 @@ class ActorCrawler(ABC):
         return name.strip()
 
     async def fetch(self, name: str) -> ActorMetadata | None:
+        return await self._guarded(lambda: self._fetch(name))
+
+    async def fetch_known(
+        self, url: str
+    ) -> ActorMetadata | None:  # (fork) 已知详情页网址: 跳过搜索直接取页 (``accepts_known_url`` 的来源)
+        return await self._guarded(lambda: self._scrape(url))
+
+    async def _guarded(self, call: Callable[[], Awaitable[ActorMetadata | None]]) -> ActorMetadata | None:
         from ..base import guard_site_access, login_seq, note_login_failure
 
         client = getattr(self, "client", None)
@@ -78,7 +91,7 @@ class ActorCrawler(ABC):
         seq = login_seq(client)
         token = actor_request.set(True)  # (fork) 主机门里演员请求先于影片请求
         try:
-            return await self._fetch(name)
+            return await call()
         except SourceError as exc:
             note_login_failure(client, exc, seq)
             raise
