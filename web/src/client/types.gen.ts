@@ -13467,6 +13467,14 @@ export type RecomputeAdoptRequest = {
      * Metadata Ids
      */
     metadata_ids: Array<number>;
+    /**
+     * Digests
+     *
+     * 审过的候选摘要 (影片 id -> 结果项的 digest); 给出时与当前结果不等的拒绝采用并提示重算
+     */
+    digests?: {
+        [key: string]: string;
+    } | null;
 };
 
 /**
@@ -13483,6 +13491,12 @@ export type RecomputeAdoptResponse = {
      * 没有「有差异」的当前结果的影片 id (没排任务)
      */
     skipped?: Array<number>;
+    /**
+     * Stale
+     *
+     * 审过之后又重算过、候选摘要对不上的影片 id (没排任务, 请重新审)
+     */
+    stale?: Array<number>;
     /**
      * Task Ids
      */
@@ -13612,6 +13626,24 @@ export type RecomputeResultDetail = {
      */
     sources_only_sites?: Array<string>;
     /**
+     * Changed Sites
+     *
+     * 两处都有、但内容不同的站 (沙盒用来源库的)
+     */
+    changed_sites?: Array<string>;
+    /**
+     * Spelling Only
+     *
+     * 差异里只是写法不同的字段 (match_key 相同)
+     */
+    spelling_only?: Array<string>;
+    /**
+     * Digest
+     *
+     * 可采用候选的摘要; 采用时回传, 与当前结果不等就拒绝
+     */
+    digest?: string | null;
+    /**
      * Error
      */
     error?: string | null;
@@ -13683,6 +13715,24 @@ export type RecomputeResultItem = {
      * Sources Only Sites
      */
     sources_only_sites?: Array<string>;
+    /**
+     * Changed Sites
+     *
+     * 两处都有、但内容不同的站 (沙盒用来源库的)
+     */
+    changed_sites?: Array<string>;
+    /**
+     * Spelling Only
+     *
+     * 差异里只是写法不同的字段 (match_key 相同)
+     */
+    spelling_only?: Array<string>;
+    /**
+     * Digest
+     *
+     * 可采用候选的摘要; 采用时回传, 与当前结果不等就拒绝
+     */
+    digest?: string | null;
     /**
      * Error
      */
@@ -17213,6 +17263,10 @@ export type SourcesBackfillResult = {
      * R18Dev Recheck Missing
      */
     r18dev_recheck_missing?: number;
+    /**
+     * R18Dev Hint Conflict
+     */
+    r18dev_hint_conflict?: number;
     /**
      * R18Dev Exact Hits
      */
