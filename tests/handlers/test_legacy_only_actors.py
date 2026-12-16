@@ -314,16 +314,17 @@ async def test_no_llm_actor_row_is_stable_across_file_import_and_plain_scrape(
     if policy is LegacyActorPolicy.PENDING:
         assert seen[0][0] == ["甲", "乙"] and seen[0][1] is NfoReviewStatus.PENDING
     else:
-        # 去掉乙之后旧 NFO [甲] 与网上 [甲, 丙] 仍冲突: 没有大模型就待审, 理由仍为空.
-        assert seen[0][0] == ["甲"] and seen[0][1] is NfoReviewStatus.PENDING and seen[0][3] == ""
+        # 去掉乙之后旧 NFO 剩下的 [甲] 都在网上名单 [甲, 丙] 里: 采用网上名单, 规则定下, 不用大模型也不待审.
+        assert seen[0][0] == ["甲", "丙"] and seen[0][1] is NfoReviewStatus.LLM and seen[0][2] is NfoReviewChoice.ONLINE
         assert seen[0][4] == ["甲", "乙"] and seen[0][5][DROPPED_ACTORS_KEY] == ["乙"]
 
 
 @pytest.mark.asyncio
 async def test_original_input_pending_policy_waits_for_review_without_model(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """原输入 (旧 NFO [甲, 乙] 对网上 [甲]): 没有官方名单时转待审, 即使大模型想选网上也不问、不套兜底规则."""
+    """原输入 (旧 NFO [甲, 乙] 对网上 [甲]): 待审策略 (默认已改成去掉) 下转待审, 即使大模型想选网上也不问、不套兜底规则."""
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
@@ -444,6 +445,8 @@ async def test_review_retry_applies_the_same_screen(
     from amane.handlers.review_retry import ReviewRetryService, _Sink
 
     media_id = await _media(repo, tmp_path, ["演员甲", "那々未"])
+    # 先按待审策略刮出一条待审行 (默认策略已改成去掉), 再换策略重试.
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
     await _handler(repo, resource_store, ActorsCrawler(["演员甲"]), None).handle(_payload(media_id))
     meta, row = await _actor_state(repo)
     assert row is not None and row.id is not None and row.status is NfoReviewStatus.PENDING
@@ -684,7 +687,7 @@ def test_policy_constants_follow_the_user_rule() -> None:
     from amane.handlers import conflict_rules
 
     assert conflict_rules.LEGACY_ONLY_ACTOR_POLICY_OFFICIAL is LegacyActorPolicy.DROP
-    assert conflict_rules.LEGACY_ONLY_ACTOR_POLICY is LegacyActorPolicy.PENDING
+    assert conflict_rules.LEGACY_ONLY_ACTOR_POLICY is LegacyActorPolicy.DROP  # 用户 12-16 (第六批) 由待审改成去掉
 
 
 @pytest.mark.asyncio
@@ -721,12 +724,18 @@ async def test_adopted_name_is_kept_under_drop() -> None:
 
 
 @pytest.mark.asyncio
-async def test_without_an_official_list_the_name_goes_to_review_instead_of_being_dropped() -> None:
-    # 只有聚合站 (javbus) 给了名单、旧 NFO 多一个人: 用户的规则只针对有官方名单的片, 这里转待审、名单不动.
+async def test_without_an_official_list_the_name_is_dropped_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 只有聚合站 (javbus) 给了名单、旧 NFO 多一个人: 用户 12-16 起与有官方名单时一样去掉 (旧 NFO 单独不算证据).
     sites = {"javbus": ["甲"]}
     alone = await screen_legacy_actors(["甲", "乙"], ["甲"], sites, _ctx())
-    assert alone.pending and not alone.dropped and alone.kept == ["甲", "乙"] and list(alone.unsupported) == ["乙"]
-    assert alone.notes == [f"{NOTE_PENDING}:乙"]
+    assert alone.dropped and not alone.pending and alone.kept == ["甲"] and list(alone.unsupported) == ["乙"]
+    assert alone.covered and alone.notes == [f"{NOTE_DROPPED}:乙"]
+    assert "采用网上名单" in alone.reason and "旧 NFO 单独不算证据" in alone.reason
+    # 待审策略仍可用 (常量可改回): 名单不动、转待审.
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
+    kept = await screen_legacy_actors(["甲", "乙"], ["甲"], sites, _ctx())
+    assert kept.pending and not kept.dropped and kept.kept == ["甲", "乙"] and kept.notes == [f"{NOTE_PENDING}:乙"]
+    monkeypatch.undo()
     # 有官方名单 (片商官网) 时同样的输入去掉.
     official = await screen_legacy_actors(["甲", "乙"], ["甲"], {"official": ["甲"], **sites}, _ctx())
     assert official.dropped and official.kept == ["甲"]
@@ -771,7 +780,8 @@ def test_live_official_lists_skip_held_demoted_stale_and_non_official() -> None:
 
 
 @pytest.mark.asyncio
-async def test_held_official_snapshot_does_not_count_as_an_official_list() -> None:
+async def test_held_official_snapshot_does_not_count_as_an_official_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
     from amane.aggregate.actor_merge import live_official_lists
 
     raw = {"dmm": _snap("甲", "乙", identity="held"), "javbus": _snap("甲")}
@@ -781,7 +791,10 @@ async def test_held_official_snapshot_does_not_count_as_an_official_list() -> No
 
 
 @pytest.mark.asyncio
-async def test_official_snapshot_without_overlap_does_not_count_as_an_official_list() -> None:
+async def test_official_snapshot_without_overlap_does_not_count_as_an_official_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
     from amane.aggregate.actor_merge import live_official_lists
 
     raw = {"dmm": _snap("另一部的人"), "javbus": _snap("甲")}

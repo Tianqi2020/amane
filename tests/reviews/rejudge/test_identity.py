@@ -182,3 +182,119 @@ async def test_site_level_and_incomplete_rows_need_rescrape(repo: Repository) ->
     result = await run(repo, RejudgeKind.IDENTITY, rescrape_needed=True)
     assert len(result.follow_up_task_ids) == 2
     await assert_no_forbidden_tasks(repo)
+
+
+_VOTE_REASON = "用户文件的证据推翻了网上来源的多数 (prestige), 已排除对立站, 但没有文件时长印证, 请确认; 旧 NFO 与 {sites} ({n} 组) 同片, 对立 {m} 组; 没有文件时长印证"
+
+
+async def _vote_row(
+    repo: Repository, number: str, *, n: int, m: int, file_duration: float | None = None, nfo_rt: int = 214
+) -> int:
+    media, meta = await _file(repo, number, runtime=120, duration=None)
+    review = await repo.hold_identity(
+        media,
+        meta,
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason=_VOTE_REASON.format(sites="mgstage、javbus", n=n, m=m),
+        file_duration=file_duration,
+        difference_reasons=["witness_override"],
+        differences=[
+            {"field": "release", "nfo": "2023-03-23", "online": "2022-03-01", "site": "prestige"},
+            {"field": "runtime", "nfo": nfo_rt, "online": 190, "site": "prestige"},
+        ],
+    )
+    assert review.id is not None
+    return review.id
+
+
+async def test_witness_override_is_settled_by_the_online_majority(repo: Repository) -> None:
+    """第六批: 旧 NFO 与 >=2 个独立站点组同片且多于对立组 -> 按多数认定, 不再待审; 多数真被推翻 / 文件站在对立站一边的仍要重刮核对."""
+    hot = HotSettings()
+    majority = await _vote_row(repo, "VOTE-1", n=3, m=1)
+    tie = await _vote_row(repo, "VOTE-2", n=2, m=2)
+    one_group = await _vote_row(repo, "VOTE-3", n=1, m=0)
+    # 文件 190 分钟: 与对立站的片长相符、与旧 NFO (214) 相差很远 -> 文件站在对立站一边, 不自动认定
+    file_sides_with_opponent = await _vote_row(repo, "VOTE-4", n=3, m=1, file_duration=190 * 60.0)
+    # 文件 214 分钟与旧 NFO 相符: 照认定
+    file_sides_with_nfo = await _vote_row(repo, "VOTE-5", n=3, m=1, file_duration=214 * 60.0)
+
+    p = await preview(repo, RejudgeKind.IDENTITY, hot)
+    assert outcome_of(p, majority) is RejudgeOutcome.AUTO
+    assert outcome_of(p, file_sides_with_nfo) is RejudgeOutcome.AUTO
+    for row in (tie, one_group, file_sides_with_opponent):
+        assert outcome_of(p, row) is RejudgeOutcome.NEEDS_RESCRAPE
+
+    result = await run(repo, RejudgeKind.IDENTITY, hot, token=p.token)
+    assert result.applied == {"auto": 2}
+    done = await repo.get_identity_review(majority)
+    assert done is not None and done.status is IdentityReviewStatus.RESOLVED
+    assert done.resolution is IdentityResolution.RECHECKED
+    assert done.prior_findings and "同片" in done.prior_findings[0]["reason"]  # 旧结论留痕, 审核页能撤销
+    assert (await repo.get_identity_review(tie)).status is IdentityReviewStatus.PENDING  # type: ignore[union-attr]
+    await assert_no_forbidden_tasks(repo)
+
+
+_SAME_FILM = [
+    {"field": "title", "nfo": "最高の愛人と、最高の中出し性交。 9", "online": "最高の愛人と、最高の中出し性交。9"},
+    {"field": "actors", "nfo": ["本多由奈"], "online": ["ゆな"]},
+    {"field": "release", "nfo": "2017-01-19", "online": "2017-01-27"},
+    {"field": "runtime", "nfo": 133, "online": 130},
+    _context("studio", "PRESTIGE"),
+    _context("publisher", "雪月花"),
+]
+
+
+async def test_unavailable_model_falls_back_to_the_same_film_rule(repo: Repository) -> None:
+    """大模型被内容审核拦截 (UNAVAILABLE) 时: 标题、发行日、时长、文件时长都对得上的按规则认定同一部; 对不上的才留给大模型."""
+    hot = HotSettings()
+    media, meta = await _file(repo, "RULE-1", runtime=133, duration=132 * 60.0)
+    same = await repo.hold_identity(
+        media,
+        meta,
+        verdict=IdentityVerdict.UNAVAILABLE,
+        confidence=None,
+        reason="裁决请求失败：内容审核拦截",
+        file_duration=132 * 60.0,
+        difference_reasons=["actors_disjoint"],
+        differences=_SAME_FILM,
+    )
+    media2, meta2 = await _file(repo, "RULE-2", runtime=85, duration=None)
+    other = await repo.hold_identity(
+        media2,
+        meta2,
+        verdict=IdentityVerdict.UNAVAILABLE,
+        confidence=None,
+        reason="裁决请求失败：答复无法解析",
+        file_duration=None,
+        difference_reasons=["actors_disjoint", "multiple_fields"],
+        differences=[
+            {"field": "title", "nfo": "十周年プレミアム 近親相姦ドラマ集", "online": "緊縛飼育 危険な毒花"},
+            {"field": "actors", "nfo": ["甲"], "online": ["乙"]},
+            {"field": "release", "nfo": "2011-08-20", "online": "2019-04-01"},
+            _context("runtime", 85),
+            _context("studio", "A"),
+            _context("publisher", "B"),
+        ],
+    )
+    # 模型明确答了「判不了」的不套规则: 规则只补「没能作答」
+    media3, meta3 = await _file(repo, "RULE-3", runtime=133, duration=None)
+    decided = await repo.hold_identity(
+        media3,
+        meta3,
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason="模型判不了",
+        file_duration=None,
+        difference_reasons=["actors_disjoint"],
+        differences=_SAME_FILM,
+    )
+    assert same.id is not None and other.id is not None and decided.id is not None
+    p = await preview(repo, RejudgeKind.IDENTITY, hot)
+    assert outcome_of(p, same.id) is RejudgeOutcome.AUTO
+    assert outcome_of(p, other.id) is RejudgeOutcome.NEEDS_MODEL
+    assert outcome_of(p, decided.id) is RejudgeOutcome.NEEDS_MODEL
+    result = await run(repo, RejudgeKind.IDENTITY, hot, token=p.token)
+    assert result.applied == {"auto": 1}
+    done = await repo.get_identity_review(same.id)
+    assert done is not None and done.resolution is IdentityResolution.RECHECKED
