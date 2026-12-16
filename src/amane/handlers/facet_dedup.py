@@ -15,6 +15,9 @@
 新旧字形相同、但两个系列的片商集合不相交的 (片商不同), 与演员、导演一样进审核; 标签不做新旧字形合并 (标签多是中文译名).
 系列名本身有问题的 (片名 / 番号当系列、过短) 只出单名待审作提示, 不挡落盘, 处理动作以后由界面补. 系列、导演、片商、发行商最后再找只差一两个字的写法
 (长音、小假名、浊点、一个汉字、末尾数字等), 写明差在哪里, 一律进审核.
+系列名开头的「(自定义)」标记 (旧库文件夹 / 旧 NFO 手加) 统一去掉: 没有同名系列的直接改名, 有的并入 (可在审核页撤销); 末尾的句末标点 (。！？) 不算差异.
+括号注记写法 (``A（B）`` 与 ``A``) 一定进审核 (大模型没分组也不丢), 只与 ``A`` 成对, 括号里的上级厂牌不拉进来; 系列另有「高相似名字对」候选 (``similar_pairs``).
+通配 (○○) 对上几个不同的完整写法且词表定不了的 (多种意思), 逐个完整写法各提一条待审并且不给建议名.
 演员另有一步: 逐个到 sougouwiki 核对艺名 (``facet_dedup.actor_name_check``), 改成最新艺名并处理重复的演员, 规则见 ``actor_stage_name.py``.
 """
 
@@ -24,6 +27,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from difflib import SequenceMatcher
 
 import structlog
 
@@ -49,7 +53,7 @@ from ..net.errors import FailureReason, SourceError
 from ..parsing import is_vr_tag
 from ..parsing.genre_canon import Outcome
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
-from ..utils.name_key import has_han_or_kana, match_key
+from ..utils.name_key import has_han_or_kana, match_key, strip_custom_marker
 from ..utils.name_variant_key import loose_key, near_pairs, variant_key
 from ..utils.name_variants import (
     Reading,
@@ -71,7 +75,7 @@ from .tag_translation import follow_tag_translations
 
 logger = structlog.get_logger()
 
-__all__ = ["FacetDedupHandler", "MaskMatch", "mask_candidates", "rule_candidates"]
+__all__ = ["FacetDedupHandler", "MaskMatch", "mask_candidates", "paren_note_pairs", "rule_candidates", "similar_pairs"]
 
 _BATCH = 300
 _MIN_AFFIX = 3
@@ -80,6 +84,7 @@ _MAX_CANDIDATE = 8
 _NEAR_KINDS = frozenset({FacetKind.SERIES, FacetKind.DIRECTOR, FacetKind.STUDIO, FacetKind.PUBLISHER})
 """最后再找只差一两个字的写法的分类; 演员与标签不做 (演员有读音与艺名核对, 标签有类别表)."""
 _PAREN = re.compile(r"^(.+)\((.+)\)$")
+_TAIL_PUNCT = "。!?！？…‥"
 _NAME_CHECK_SITE = SiteName.SOUGOUWIKI
 _NAME_CHECK_TTL = timedelta(days=30)
 """sougouwiki 快照超过这么久才再核对."""
@@ -110,6 +115,7 @@ def _ranked(
         key=lambda e: (
             is_tag and not is_vr_tag(e.name),
             is_tag and not _is_target_glyph(e.name, glyph_target),
+            any(c in e.name for c in MASK_CHARS),  # 打码 / 通配写法排后: 标准名不取它
             -e.count,
             e.name != hint,
             e.id,
@@ -117,8 +123,79 @@ def _ranked(
     )
 
 
-def rule_candidates(entities: Sequence[FacetDedupEntity]) -> list[frozenset[str]]:
-    """规则候选: ``A(B)`` 拆开后与别的实体键相等的, 以及短键是长键前缀或后缀的 (短键至少 3 个字符)."""
+def paren_note_pairs(entities: Sequence[FacetDedupEntity]) -> list[frozenset[str]]:
+    """``A(B)`` 写法与同名的 ``A`` (括号前的部分) 成对: 括号里多是上级厂牌 / 发行渠道 / 读音注记 (「ゴールドバグ（バミューダ/妄想族）」与「ゴールドバグ」).
+
+    只取 ``{A(B), A}``, 不带 ``B``: ``B`` 常是另一个独立的上级厂牌, 并进来会把两家并成一家 (规则候选 ``rule_candidates`` 里的三名组留给大模型判断)."""
+    by_key: dict[str, list[FacetDedupEntity]] = {}
+    for entity in entities:
+        if entity.match_key:
+            by_key.setdefault(entity.match_key, []).append(entity)
+    found: set[frozenset[str]] = set()
+    for entity in entities:
+        parsed = _PAREN.match(entity.match_key)
+        if parsed is None:
+            continue
+        base = [other.name for other in by_key.get(parsed.group(1), []) if other.id != entity.id]
+        if base:
+            found.add(frozenset({entity.name, *base}))
+    return sorted(found, key=sorted)
+
+
+_SIM_GRAM = 3
+_SIM_MAX_BUCKET = 25
+"""出现在这么多个键以上的 3 字片段 (「中出し」「痴漢」) 太常见, 不拿来找相似对."""
+_SIM_MIN_LEN = 8
+"""短于这个长度的键不做相似对 (两三个词的短名字差一个词就是另一个系列)."""
+
+
+def similar_pairs(entities: Sequence[FacetDedupEntity], studios: Mapping[str, set[str]]) -> list[frozenset[str]]:
+    """高相似的名字对 (系列用): 前缀 / 后缀规则抓不到的「中间多了几个字」「中间少了一段」.
+
+    比对键上用最长公共块与匹配字数判: ① 短的那个整体是长的那个的子序列 (「乳首こねくり性交」⊂「乳首をず〜っとこねくりっ放し性交」),
+    且短键至少 8 个字、最长公共块至少 8 个字或两个系列有共同片商; ② 匹配字数占短键 70% 以上、最长公共块至少 6 个字, 且有共同片商.
+    要求两个系列在库里有共同片商是为了挡掉不同厂家的同类标题; 片商为空的系列只走 ① 的前一半."""
+    by_key: dict[str, list[FacetDedupEntity]] = {}
+    for entity in entities:
+        if len(entity.match_key) >= _SIM_MIN_LEN:
+            by_key.setdefault(entity.match_key, []).append(entity)
+    index: dict[str, set[str]] = defaultdict(set)
+    for key in by_key:
+        for start in range(len(key) - _SIM_GRAM + 1):
+            index[key[start : start + _SIM_GRAM]].add(key)
+    shared: set[tuple[str, str]] = set()
+    for keys in index.values():
+        if len(keys) > _SIM_MAX_BUCKET:
+            continue
+        ordered = sorted(keys)
+        shared.update((a, b) for i, a in enumerate(ordered) for b in ordered[i + 1 :])
+    pairs: list[frozenset[str]] = []
+    for first, second in sorted(shared):
+        short = min(len(first), len(second))
+        matcher = SequenceMatcher(None, first, second, autojunk=False)
+        blocks = matcher.get_matching_blocks()
+        matched = sum(b.size for b in blocks)
+        longest = max(b.size for b in blocks)
+        names_a = {e.name for e in by_key[first]}
+        names_b = {e.name for e in by_key[second]}
+        common = any(studios.get(x, set()) & studios.get(y, set()) for x in names_a for y in names_b)
+        if any(op == "replace" and i2 - i1 >= 2 and j2 - j1 >= 2 for op, i1, i2, j1, j2 in matcher.get_opcodes()):
+            continue  # 两边各换了一段 (復讐 / 脅迫スイートルーム): 是并列的不同系列, 不是同一个名字的长短写法
+        if _wildcard_either(first, second):
+            continue  # 通配与具体名 (○○ / 町内) 归打码通配那一步
+        subsequence = matched == short
+        if (subsequence and (longest >= _SIM_MIN_LEN or common)) or (
+            common and matched >= 0.7 * short and longest >= 6
+        ):
+            pairs.append(frozenset(names_a | names_b))
+    return pairs
+
+
+def rule_candidates(
+    entities: Sequence[FacetDedupEntity], studios: Mapping[str, set[str]] | None = None
+) -> list[frozenset[str]]:
+    """规则候选: ``A(B)`` 拆开后与别的实体键相等的, 以及短键是长键前缀或后缀的 (短键至少 3 个字符);
+    给了 ``studios`` (系列名 → 片商集合, 系列查重才有) 时再加高相似的名字对 (``similar_pairs``)."""
     by_key: dict[str, list[FacetDedupEntity]] = {}
     for entity in entities:
         if entity.match_key:
@@ -143,6 +220,8 @@ def rule_candidates(entities: Sequence[FacetDedupEntity]) -> list[frozenset[str]
                 group.update(entity.name for entity in by_key[long])
         if 2 <= len(group) <= _MAX_CANDIDATE:
             found.add(frozenset(group))
+    if studios is not None:
+        found.update(group for group in similar_pairs(entities, studios) if len(group) <= _MAX_CANDIDATE)
     return sorted(found, key=sorted)
 
 
@@ -160,6 +239,8 @@ class MaskMatch:
     """通配一致的完整写法 (实体名, 可能来自几个比对键)."""
     auto: bool
     reason: str
+    ambiguous: bool = False
+    """打码 / 通配写法能对上几个不同的完整写法且词表定不了: 不给建议名, 一个完整写法一条."""
 
 
 def _wildcard_equal(masked: str, full: str) -> bool:
@@ -167,6 +248,11 @@ def _wildcard_equal(masked: str, full: str) -> bool:
     return len(masked) == len(full) and all(
         (m in MASK_CHARS and not f.isspace()) or m == f for m, f in zip(masked, full, strict=True)
     )
+
+
+def _wildcard_either(first: str, second: str) -> bool:
+    """任一方是另一方的通配写法 (两边都是比对键)."""
+    return _wildcard_equal(first, second) or _wildcard_equal(second, first)
 
 
 def _inner_masks(name: str) -> bool:
@@ -210,6 +296,7 @@ def mask_candidates(
             full = frozenset(e.name for e in by_key[lexicon_key])
             found.append(MaskMatch(masked, full, True, f"打码写法按词表还原为「{restored}」, 与已有写法一致"))
             continue
+        ambiguous = False
         if lexicon_key in fulls:
             reason = f"打码处按词表是「{restored}」, 但能对上的完整写法不止一个, 需要人工确认"
         elif _inner_masks(name):
@@ -218,11 +305,27 @@ def mask_candidates(
                 if lexicon_key is not None
                 else "打码写法与已有的完整写法对得上 (没打码的字都相同), 需要人工确认"
             )
+            if len(fulls) > 1:
+                # 通配 (○○ 多是旧文件夹的占位写法) 对上几个不同的完整写法 (CA / 人妻 是两个子系列), 词表也定不了: 多种意思.
+                # 逐个完整写法各提一条, 不给建议名 (整组批准会把几个子系列并成一个); 要不要并、并进哪个由人定.
+                for single in fulls:
+                    pair = frozenset(e.name for e in by_key[single])
+                    if len(masked) + len(pair) <= _MAX_CANDIDATE:
+                        found.append(
+                            MaskMatch(
+                                masked,
+                                pair,
+                                False,
+                                f"{reason}; 这个写法能对上 {len(fulls)} 个不同的完整写法 (多种意思), 不给建议, 并进哪个要人工定",
+                                ambiguous=True,
+                            )
+                        )
+                continue
         else:
             continue
         full = frozenset(e.name for f in fulls for e in by_key[f])
         if len(masked) + len(full) <= _MAX_CANDIDATE:
-            found.append(MaskMatch(masked, full, False, reason))
+            found.append(MaskMatch(masked, full, False, reason, ambiguous=ambiguous))
     return found
 
 
@@ -277,6 +380,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         run = _Run(payload.kind, auto_only_key=payload.auto_only_key)
         declined = await self._repo.list_facet_dedup_declined(payload.kind)
         entities = await self._repo.list_facet_dedup_entities(payload.kind)
+        if payload.kind == FacetKind.SERIES and await self._strip_custom_markers(run, entities):
+            entities = await self._repo.list_facet_dedup_entities(payload.kind)
         await self.report_progress(0, 3, "按比对键合并")
         await self._merge_same_key(run, entities, declined)
         if payload.kind == FacetKind.SERIES:
@@ -310,6 +415,35 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             run.result.pending = len(run.pending)
         await self.report_progress(3, 3, "完成")
         return TaskResult(success=True, result=run.result)
+
+    async def _strip_custom_markers(self, run: _Run, entities: Sequence[FacetDedupEntity]) -> bool:
+        """系列名开头的「(自定义)」标记统一去掉 (用户 2026-12-16 定): 去掉后没有同名系列的直接改名 (可在审核页撤销);
+        有同名 (``variant_key`` 相同) 的留给后面的写法合并步骤 (自动合并, 编号 / 片商冲突时进待审). 返回是否改过名."""
+        keys = defaultdict(list)
+        for entity in entities:
+            keys[variant_key(entity.name)].append(entity)
+        changed = False
+        for entity in entities:
+            stripped = strip_custom_marker(entity.name)
+            if stripped == entity.name or len(keys[variant_key(entity.name)]) > 1:
+                continue
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=[entity.name],
+                suggested_canonical=stripped,
+                reason="系列名带「(自定义)」标记 (旧库文件夹 / 旧 NFO 手加), 统一去掉; 没有同名系列, 直接改名",
+                source=FacetDedupSource.KEY,
+            )
+            merged = await self._repo.merge_facet_group(
+                run.kind, [entity.name], stripped, review=(draft, FacetDedupStatus.AUTO_MERGED), rename_single=True
+            )
+            if merged is None:
+                run.result.skipped += 1
+                continue
+            run.result.auto_merged += 1
+            changed = True
+            await self._queue_sync(merged.change)
+        return changed
 
     async def _save_pending(self, run: _Run) -> None:
         """待审结果落库. 自动查重 (``auto_only_key``) 只追加, 不整体替换: 手动查重里大模型分出的待审组不能被没调大模型的这次冲掉."""
@@ -509,7 +643,10 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     async def _load_series_ids(self, run: _Run) -> None:
         """快照里的系列名与库里的系列名 ``variant_key`` 相同时, 才把它的 DMM 系列编号算给库里这个系列."""
         for series, site, site_name, site_id in await self._repo.list_series_site_ids():
-            if variant_key(site_name) == variant_key(series):
+            if variant_key(site_name) == variant_key(series) or _wildcard_either(
+                match_key(site_name), match_key(series)
+            ):
+                # 通配也算: DMM 自己把系列名打码 (「○○キャンプNTR」), 库里按文件夹写成具体名 (「町内キャンプNTR」), 编号仍是同一个.
                 run.series_ids.setdefault(series, set()).add(site_id)
                 if site == "dmm":
                     run.dmm_names.setdefault(site_id, set()).add(site_name)
@@ -567,6 +704,22 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             listed = "、".join(f"{e.name} ({e.count} 部)" for e in members)
             current = sorted(e.name for e in members if e.name in run.dmm_names.get(series_id, set()))
             masked = any(c in e.name for e in members for c in MASK_CHARS)  # 打码写法归打码还原那一步 / 人工, 不自动并
+            fulls = [e for e in members if not any(c in e.name for c in MASK_CHARS)]
+            if masked and len(fulls) >= 2:
+                # 同一个 DMM 系列名带通配 (○○), 库里按子系列分成了几个具体名 (CA / 人妻): 多种意思, 不提合并.
+                logger.info("series id group with wildcard and several full names, skipped", series_id=series_id)
+                continue
+            if masked and len(fulls) == 1:
+                await self._record_group(
+                    run,
+                    members,
+                    declined,
+                    reason=f"DMM 系列编号 {series_id} 相同, 打码 / 通配写法与唯一的完整写法「{fulls[0].name}」对得上: {listed}; 需要人工确认",
+                    source=FacetDedupSource.UNMASK,
+                    auto=False,
+                    prefer=fulls[0].name,
+                )
+                continue
             await self._record_group(
                 run,
                 members,
@@ -591,6 +744,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 loose[loose_key(members[0].name)].extend(members)
                 continue
             reason = "日文新字体与旧字体、繁简字形或撇号写法不同, 是同一个名字"
+            if run.kind == FacetKind.SERIES and any(strip_custom_marker(e.name) != e.name for e in members):
+                reason = "系列名带「(自定义)」标记, 去掉标记后与另一个写法相同"
+            elif {e.name.rstrip(_TAIL_PUNCT) for e in members if e.name.rstrip(_TAIL_PUNCT)} < {
+                e.name for e in members
+            }:
+                reason = "写法只差句末标点"
             auto = True
             if run.kind in (FacetKind.ACTOR, FacetKind.DIRECTOR):
                 reason, auto = f"{reason}; 人名需要人工确认", False
@@ -690,6 +849,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     def _canonical(self, kind: FacetKind, ranked: Sequence[FacetDedupEntity]) -> str:
         """标准名: 排最前的写法; 标签组里没有已是目标字形的写法时取它转换后的写法 (VR 固定写法除外)."""
         name = ranked[0].name
+        if kind == FacetKind.SERIES:
+            return strip_custom_marker(name)  # 「(自定义)」标记统一去掉, 建议名不再带它
         if kind != FacetKind.TAG or self._glyph_target is None or is_vr_tag(name):
             return name
         return to_target_glyphs(name, self._glyph_target)
@@ -744,7 +905,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=[e.name for e in members],
-                suggested_canonical=canonical,
+                suggested_canonical=None if match.ambiguous else canonical,
                 reason=match.reason,
                 source=FacetDedupSource.UNMASK,
             )
@@ -764,7 +925,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         by_name = {entity.name: entity for entity in entities}
         candidates = [
             group
-            for group in rule_candidates(entities)
+            for group in rule_candidates(entities, run.series_studios if run.kind == FacetKind.SERIES else None)
             if not self._declined(sorted(group), declined) and not self._distinct_genres(sorted(group))
         ]
         candidates.extend(
@@ -798,6 +959,30 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             live = group - run.merged
             if len(live) >= 2 and not any(live <= set(draft.names) for draft, _counts in run.pending):
                 run.pending.append(self._variant_draft(run, group, by_name, live))
+        # 括号注记写法 (A（B）与 A) 是确定性的强候选: 大模型看过没分组、或只吃掉了其中一个名字也要进审核, 不能悄悄丢掉.
+        if run.kind != FacetKind.TAG:
+            for pair in paren_note_pairs(entities):
+                live = pair - consumed - run.merged
+                if (
+                    len(live) >= 2
+                    and not self._declined(sorted(live), declined)
+                    and not self._distinct_genres(sorted(live))
+                    and not any(live <= set(draft.names) for draft, _counts in run.pending)
+                ):
+                    members = self._ranked(run.kind, [by_name[name] for name in live])
+                    run.pending.append(
+                        (
+                            FacetGroupDraft(
+                                kind=run.kind,
+                                names=[e.name for e in members],
+                                suggested_canonical=self._canonical(run.kind, members),
+                                reason="括号里是上级厂牌 / 发行渠道 / 注记的写法, 与括号前的名字多半是同一个, 需要人工确认",
+                                source=FacetDedupSource.RULE,
+                            ),
+                            {e.name: e.count for e in members},
+                        )
+                    )
+                    consumed.update(live)
         for group in candidates:
             if group in run.variants or group in evaluated or group & consumed:
                 continue
