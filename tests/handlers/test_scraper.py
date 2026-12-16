@@ -1872,6 +1872,38 @@ class TestScrapeUnmask:
             assert last["confidence"] == confidence and "制服" in last["reason"]
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_llm_unmask_answer_is_reused_on_rescrape(self, repo: Repository, resource_store):
+        """大模型定过的打码处 (同原文、同一处、选的字仍在候选里) 重刮时沿用上次答案, 不再重问, 取值与记录保持一致."""
+
+        class _Asker:
+            asked = 0
+
+            async def adjudicate_unmask(self, number, title, questions):
+                _Asker.asked += 1
+                return {q.id: UnmaskRuling(id=q.id, choice="校", confidence=0.9, reason="制服") for q in questions}
+
+            async def adjudicate(self, number, conflicts):
+                return {}
+
+        h = ScrapeHandler(
+            repo=repo,
+            factory=FakeFactory({"javdb": _MaskedCrawler()}),
+            resource_store=resource_store,
+            pipeline_config=HotSettings(),
+            adjudicator=_Asker(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        payload = ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+        await h.handle(payload)
+        await h.handle(payload)
+        meta = await repo.get_metadata_by_number("MIDV-123")
+        assert meta is not None and meta.id is not None
+        assert meta.title == "痴漢電車で女子校生と" and _Asker.asked == 1  # 第二次没有再问
+        [row] = [r for r in await repo.list_unmask_records(meta.id) if r.field is MetadataField.TITLE]
+        last = row.spans[-1]
+        assert last["method"] == "llm" and last["confidence"] == 0.9 and "制服" in last["reason"]
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_rescrape_replaces_records_and_skips_locked(self, repo: Repository, resource_store):
         """重刮后当前记录换成这次的判定; 锁定字段库里仍是旧值, 不留它的记录; 关闭后当前记录全部取代."""
         media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
