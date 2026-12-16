@@ -210,3 +210,36 @@ async def test_verdict_keeps_size_and_refuses_when_ledger_unwritable(
     resp = await client.post("placeholders/verdict", json={"sha256": "b" * 64, "verdict": "normal"})
     assert resp.status_code == 503
     assert ledger.path.read_text(encoding="utf-8") == "{ broken"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("auto", [True, False])
+async def test_scan_auto_rule_shared_url_follows_setting(
+    app: FastAPI, client: AsyncClient, repo: Repository, auto: bool
+) -> None:
+    """同一网址被两个番号当海报用: 自动规则开着时判占位并留 ``by``; 设置关掉后不自动判; 可按规则撤销."""
+    app.state.runtime.config.hot.scraping.placeholder_auto = auto
+    store = app.state.runtime.resource_store
+    shared = "https://s/shared-ps.jpg"
+
+    async def download(url: str, dest: Path, **_kwargs: object) -> bool:
+        dest.write_bytes(_bytes(40000, 4))
+        return True
+
+    assert await store.acquire(shared, AsyncMock(spec=WebClient, download=download)) is not None
+    await repo.upsert_metadata("ABC-011", poster_urls=[shared])
+    await repo.upsert_metadata("ABC-012", poster_urls=[shared])
+
+    body = (await client.post("placeholders/scan", json={"mark": True})).json()
+    verdicts = [v for v in body["auto_verdicts"] if v["rule"] == "shared_url"]
+    snapshot = store.ledger.snapshot()
+    if not auto:
+        assert verdicts == []
+        assert snapshot["confirmed_placeholder"] == {}
+        return
+    assert [v["verdict"] for v in verdicts] == ["placeholder"]
+    [entry] = snapshot["confirmed_placeholder"].values()
+    assert entry["by"] == "auto:shared_url"
+    undo = await client.post("placeholders/auto-undo", json={"rule": "shared_url"})
+    assert undo.status_code == 200
+    assert store.ledger.snapshot()["confirmed_placeholder"] == {}

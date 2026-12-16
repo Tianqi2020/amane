@@ -633,7 +633,9 @@ class ResourceStore:
                         sha256=new_hash,
                     )
                 suspect = size_policy.suspect_reason(kind, new_size, old_size) if size_policy else None
-                if suspect == "min_bytes" and not size_calibrated(url):
+                if suspect == "min_bytes" and not size_calibrated(
+                    url, kind, self._ledger.calibrated_hosts()
+                ):  # (fork) 按数据校准
                     # 默认下限只在实测校准过的主机上拒绝小图; 其他主机照常采用 (比例判据仍有效), 只请用户裁决.
                     suspect = (
                         size_policy.suspect_reason(kind, new_size, old_size, check_floor=False) if size_policy else None

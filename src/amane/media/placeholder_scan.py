@@ -7,7 +7,7 @@
   没有任何影片 / 演员引用的行类别未知, 不按大小判.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -58,6 +58,9 @@ class ScanHit:
     sha256: str | None
     usages: list[Usage] = field(default_factory=list)
     marked: bool = False
+    by: str | None = (
+        None  # (fork) 自动规则命中 (``placeholder_auto``): 打标记时写进 ``meta["placeholder"]["by"]``, 供按规则撤销
+    )
 
 
 @dataclass
@@ -173,8 +176,12 @@ async def collect_usages(repo: Repository) -> dict[str, list[Usage]]:
     return out
 
 
+Augment = Callable[[list[RowInfo], dict[str, list[Usage]], ScanReport], Awaitable[None]]
+"""(fork) 判完后、打标记前追加判定 (自动规则, 见 ``placeholder_auto``): 可往 ``report.placeholders`` 里加命中."""
+
+
 async def scan_stored_resources(
-    store: ResourceStore, repo: Repository, *, policy: SizePolicy, mark: bool = False
+    store: ResourceStore, repo: Repository, *, policy: SizePolicy, mark: bool = False, augment: Augment | None = None
 ) -> ScanReport:
     """扫全部资源行. ``mark``: 命中占位表的行打 ``meta["placeholder"]``、大小疑似与同哈希线索记进待审清单; 默认 (假) 只出清单, 不写任何东西."""
     rows = await store.list_all()
@@ -187,6 +194,8 @@ async def scan_stored_resources(
         confirmed_placeholder=ledger.confirmed_placeholder(),
         confirmed_normal=ledger.confirmed_normal(),
     )
+    if augment is not None:
+        await augment([RowInfo(r.url, r.size, r.content_hash) for r in rows], usages, report)
     if mark:
         now = datetime.now(UTC).isoformat()
         existing = {r.url: r for r in rows}
@@ -195,7 +204,10 @@ async def scan_stored_resources(
                 hit.marked = True  # 已标过, 不覆盖 detected_at
                 continue
             hit.marked = await store.patch_meta(
-                hit.url, set_={META_PLACEHOLDER: {"sha256": hit.sha256, "detected_at": now}}
+                hit.url,
+                set_={
+                    META_PLACEHOLDER: {"sha256": hit.sha256, "detected_at": now, **({"by": hit.by} if hit.by else {})}
+                },
             )
         for hit in (*report.suspects, *report.shared):
             if hit.sha256 and hit.size is not None:
