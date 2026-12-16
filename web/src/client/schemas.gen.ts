@@ -9042,6 +9042,12 @@ export const ForumLinkGroupSchema = {
             type: 'string',
             title: 'Number'
         },
+        has_subtitle: {
+            type: 'boolean',
+            title: 'Has Subtitle',
+            description: '这个番号有带外挂字幕文件的帖子',
+            default: false
+        },
         links: {
             items: {
                 $ref: '#/components/schemas/ForumLinkItem'
@@ -9070,7 +9076,7 @@ export const ForumLinkItemSchema = {
         value: {
             type: 'string',
             title: 'Value',
-            description: '链接; baidu_qr 时是图片路径 (用 image 接口取图)'
+            description: '链接; baidu_qr 时是图片路径 (用 image 接口取图), subtitle 时是字幕文件路径 (用 file 接口下载)'
         },
         extract_code: {
             anyOf: [
@@ -9131,6 +9137,24 @@ export const ForumLinkItemSchema = {
                 }
             ],
             title: 'Created At'
+        },
+        has_subtitle: {
+            type: 'boolean',
+            title: 'Has Subtitle',
+            description: '这条链接所在的帖子带外挂字幕文件',
+            default: false
+        },
+        suggested_filename: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suggested Filename',
+            description: '字幕条目: 下载时建议的文件名 (片库有这个番号的影片时是它的视频文件名 + 字幕后缀, 否则是规范番号 + 后缀)'
         },
         also_in: {
             items: {
@@ -9370,7 +9394,8 @@ export const ForumSourceSchema = {
         'ed2k_115_archive',
         'fichier',
         'baidu_qr',
-        'baidu_link'
+        'baidu_link',
+        'subtitle'
     ],
     title: 'ForumSource',
     description: '(fork) 论坛下载抽出的链接来源 (清单里的「源」).'

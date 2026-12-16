@@ -71,6 +71,7 @@
       "title": "筛选"
     },
     "source": {
+      "subtitle": "外挂字幕",
       "magnet": "磁力",
       "ed2k_115_video": "ed2k 视频",
       "ed2k_115_archive": "ed2k 压缩包",
@@ -78,6 +79,9 @@
       "baidu_link": "百度链接",
       "fichier": "1fichier"
     },
+    "hasSubtitle": "有外挂字幕",
+    "subtitleDownload": "下载字幕",
+    "subtitleName": "下载时的文件名: {{name}}",
     "copy": "复制",
     "copied": "已复制",
     "copyFailed": "复制失败",
