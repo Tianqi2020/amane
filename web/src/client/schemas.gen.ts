@@ -3466,6 +3466,18 @@ export const CostarListResponseSchema = {
     title: 'CostarListResponse'
 } as const;
 
+export const CostarSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'name',
+        'sources',
+        'reason',
+        'updated_at'
+    ],
+    title: 'CostarSortField'
+} as const;
+
 export const CostarStatusSchema = {
     type: 'string',
     enum: [
@@ -5620,6 +5632,17 @@ export const FacetDedupReviewListResponseSchema = {
         'total'
     ],
     title: 'FacetDedupReviewListResponse'
+} as const;
+
+export const FacetDedupSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'kind',
+        'names',
+        'verdict',
+        'created_at'
+    ],
+    title: 'FacetDedupSortField'
 } as const;
 
 export const FacetDedupSourceSchema = {
@@ -11591,6 +11614,19 @@ export const IdentityReviewListResponseSchema = {
         'total'
     ],
     title: 'IdentityReviewListResponse'
+} as const;
+
+export const IdentityReviewSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'path',
+        'differences',
+        'verdict',
+        'confidence',
+        'updated_at'
+    ],
+    title: 'IdentityReviewSortField'
 } as const;
 
 export const IdentityReviewStatusSchema = {
@@ -19202,6 +19238,18 @@ export const NfoReviewResolveResponseSchema = {
     title: 'NfoReviewResolveResponse'
 } as const;
 
+export const NfoReviewSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'field',
+        'verdict',
+        'confidence',
+        'updated_at'
+    ],
+    title: 'NfoReviewSortField'
+} as const;
+
 export const NfoReviewStatusSchema = {
     type: 'string',
     enum: [
@@ -20103,6 +20151,17 @@ export const OutputItemSchema = {
         'has_content'
     ],
     title: 'OutputItem'
+} as const;
+
+export const OutputSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'path',
+        'kind',
+        'check_status',
+        'check_detail'
+    ],
+    title: 'OutputSortField'
 } as const;
 
 export const OutputsCheckProblemSchema = {
@@ -26633,6 +26692,18 @@ export const SeriesFolderReviewListResponseSchema = {
     title: 'SeriesFolderReviewListResponse'
 } as const;
 
+export const SeriesFolderReviewSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'folder',
+        'series',
+        'status',
+        'updated_at'
+    ],
+    title: 'SeriesFolderReviewSortField'
+} as const;
+
 export const SeriesFolderReviewStatusSchema = {
     type: 'string',
     enum: [
@@ -28778,6 +28849,15 @@ export const StaleProvenanceResponseSchema = {
     title: 'StaleProvenanceResponse'
 } as const;
 
+export const StaleProvenanceSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'recorded_at'
+    ],
+    title: 'StaleProvenanceSortField'
+} as const;
+
 export const StereoFormatSchema = {
     type: 'string',
     enum: [
@@ -29296,6 +29376,16 @@ export const TagTranslationRepairSubmissionSchema = {
         'type'
     ],
     title: 'TagTranslationRepairSubmission'
+} as const;
+
+export const TagTranslationSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'source',
+        'translated',
+        'manual'
+    ],
+    title: 'TagTranslationSortField'
 } as const;
 
 export const TagTranslationUpdateRequestSchema = {
@@ -32516,6 +32606,16 @@ export const UnmaskResolveResponseSchema = {
         'item'
     ],
     title: 'UnmaskResolveResponse'
+} as const;
+
+export const UnmaskSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'field',
+        'pending'
+    ],
+    title: 'UnmaskSortField'
 } as const;
 
 export const UnmaskSpanSchema = {

@@ -218,6 +218,11 @@ function SettingsPage() {
     return <Navigate to="/feeds/sources" search={{ panel: "javlibrary" }} replace />;
   }
 
+  // (fork) 旧链接 (`?section=` 是已并走的旧页 id 或 section 名) 落到新位置后, 把地址改成新页 id.
+  if (!loading && !error && section && currentPage && section !== currentPage.id) {
+    return <Navigate to="/settings" search={{ section: currentPage.id }} replace />;
+  }
+
   return (
     <Stack gap="md" pb={160}>
       <Title order={2}>{t("title")}</Title>
