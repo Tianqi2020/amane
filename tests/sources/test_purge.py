@@ -32,7 +32,6 @@ from amane.lineage import append_only as ao
 from amane.lineage.store import VALUES, VERDICTS, LineageStore
 from amane.sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore, decode_payload
 from amane.sources import purge as purge_module
-from amane.sources.store import SCHEMA_VERSION
 from amane.sources.purge import (
     PurgeAborted,
     PurgeExpectation,
@@ -46,6 +45,7 @@ from amane.sources.purge import (
     SourcesPurger,
     cutoff_for,
 )
+from amane.sources.store import SCHEMA_VERSION
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
 OLD = "2026-01-01T00:00:00+00:00"
