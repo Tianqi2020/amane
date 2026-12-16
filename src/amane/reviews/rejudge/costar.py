@@ -1,7 +1,9 @@
 """共演补充待审的重审 (``costar_records`` 里 ``pending`` 的行).
 
 只用行里存的来源 / 站点组 / 写法、影片现在的演员名单、演员库与演员页作品列表 (``costar_identity_check``), 不联网:
-- 名字已在现在的演员名单里 (名单来源是旧 NFO 时不作依据, 保持), 或演员库里他现在是男性 -> 撤回 (``withdrawn``, 原因写在重审日志里, 行不删);
+- 只有旧 NFO 给出他 (``sources`` 全是旧 NFO; 旧 NFO 不是可靠来源, 不当共演证据) -> 撤回;
+- 名字 (规范化后) 或演员库里对应的实体已在现在的演员名单里 (不论名单从哪来: 补他进名单什么都不会改变), 或演员库里他现在是男性 -> 撤回
+  (``withdrawn``, 原因写在重审日志里, 行不删);
 - 现行规则 (``judge_costar``) 会把他补进名单 -> 需重刮 (补名单是写影片数据, 要重刮才由刮削路径做);
 - 仍待审但原因码变了 -> 改写原因 (``retag``); 其余保持.
 """
@@ -11,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from ...aggregate.actor_merge import ExtraCostar
+from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, name_keys
 from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names  # (fork)
 from ...crawlers.models import FilmActor
@@ -20,6 +22,8 @@ from ...handlers.cast_roster import CastRosterCache  # (fork)
 from ...handlers.legacy_nfo import NFO_SOURCE
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
+
+ADOPT_REASON = "现行规则会把他补进名单, 要重刮才能写名单"
 
 
 class CostarRejudger(RowRejudger):
@@ -51,7 +55,12 @@ class CostarRejudger(RowRejudger):
                     outcome=outcome,
                     subject=f"{number} · {row.name}",
                     reason=reason,
-                    detail={"name": row.name, "metadata_id": row.metadata_id, "new_reason": new_reason},
+                    detail={
+                        "name": row.name,
+                        "metadata_id": row.metadata_id,
+                        "new_reason": new_reason,
+                        "adopts": reason == ADOPT_REASON,  # 现行规则会补进名单 (演员刮完后只对这类自动排重刮)
+                    },
                     snapshot=self.row_snapshot(row),
                     metadata_id=row.metadata_id,
                 )
@@ -65,17 +74,21 @@ class CostarRejudger(RowRejudger):
         noted = await self._judge_noted_name(row, listed, meta)  # (fork) Q213 名字是编辑备注 / 连写
         if noted is not None:
             return noted
-        # 旧 NFO 不是可靠来源 (用户 12-15): 名单只来自 local_nfo 时, 不能据它判「已在名单」或「与名单里的人同一个」.
-        nfo_only = (meta.field_sources or {}).get("actors") == NFO_SOURCE
+        # 旧 NFO 不是可靠来源 (用户 12-15): 只有旧 NFO 给出他的, 不当共演证据, 不进待审 (第六批 D 路).
+        if row.sources and all(str(site).split(":", 1)[0] in NON_INDEPENDENT_SITES for site in row.sources):
+            return RejudgeOutcome.WITHDRAW, "只有旧 NFO 给出他, 旧 NFO 不是可靠来源, 不作共演依据", None
         ids = await self._repo.actor_ids_by_name([row.name, *listed])
-        in_list = row.name in listed
+        # 名单里已有他: 名字规范化后相同 (繁简 / 全半角 / 括号别名) 或演员库里对应同一个实体. 名单来源不论 (也含旧 NFO 导入并进来的):
+        # 补他进名单不会改变任何东西, 待审没有可定的事. 判定在聚合阶段 (名单还没并入旧 NFO 的人) 时记下的行, 之后名单变了才会留成这样.
+        mine = name_keys(row.name)
+        in_list = row.name in listed or (bool(mine) and any(mine & name_keys(n) for n in listed))
         same_person = row.name in ids and any(ids.get(n) == ids[row.name] for n in listed)
-        if (in_list or same_person) and nfo_only:
-            return RejudgeOutcome.KEEP, "只有旧 NFO 名单, 不作依据", None
+        nfo_only = (meta.field_sources or {}).get("actors") == NFO_SOURCE
+        via = "旧 NFO 导入并进名单的, 网上来源也列了他" if nfo_only else "名单来自网上来源"
         if in_list:
-            return RejudgeOutcome.WITHDRAW, "他已在现在的演员名单里 (名单来自网上来源)", None
+            return RejudgeOutcome.WITHDRAW, f"他已在现在的演员名单里 ({via})", None
         if same_person:
-            return RejudgeOutcome.WITHDRAW, "演员库里他与名单里的某人是同一个人 (名单来自网上来源)", None
+            return RejudgeOutcome.WITHDRAW, f"演员库里他与名单里的某人是同一个人 ({via})", None
         if row.name in await self._repo.actor_male_names([row.name]):
             return RejudgeOutcome.WITHDRAW, "演员库里他现在是男性", None
         if row.reason == CostarReason.DUPLICATE_SUSPECT:
@@ -91,7 +104,7 @@ class CostarRejudger(RowRejudger):
         )
         status, why = judge_costar(extra, CostarIdentity(verdict), confirmed_by=sites)
         if str(status) == CostarStatus.ADOPTED.value:  # 聚合模块自带一个同值枚举
-            return RejudgeOutcome.NEEDS_RESCRAPE, "现行规则会把他补进名单, 要重刮才能写名单", None
+            return RejudgeOutcome.NEEDS_RESCRAPE, ADOPT_REASON, None
         new_reason = str(why) if why is not None else None
         if new_reason != row.reason:
             return RejudgeOutcome.RETAG, f"待审原因改为 {new_reason}", new_reason

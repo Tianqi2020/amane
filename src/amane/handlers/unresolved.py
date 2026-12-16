@@ -10,6 +10,8 @@
 照常受 ``held_types`` 约束); ``actor_scraping.auto_scrape`` 关着时没有人会去刮演员, 这一类不挡.
 人工放行 (``organize_gate_overrides``): 放行时记下当时的未决项, 之后当前未决项全在快照里才继续放行, 出现新的就照样挡.
 变性 / 伪娘类演员标记 (``performer_flag``) 只是标记, 不进未决项, 不挡落盘.
+演员身份未核实 (``actor_unverified``) 同样只是提示: 站点结果没有被采用, 挡着不保护任何东西, 任何配置下都不挡落盘 (``NEVER_GATING_KINDS``);
+待审行仍留在 ``actor_field_reviews``, 在演员页的身份核对面板里列出.
 """
 
 from collections import Counter
@@ -37,9 +39,13 @@ KIND_LABEL: dict[UnresolvedKind, str] = {
 }
 
 
+NEVER_GATING_KINDS: frozenset[UnresolvedKind] = frozenset({UnresolvedKind.ACTOR_UNVERIFIED})
+"""只作提示、无论配置怎样都不挡落盘的类别. 写成代码而不是默认配置, 已有的用户配置 (``gate_disabled_kinds`` 是空列表也算) 同样生效."""
+
+
 def enabled_kinds(hot: HotSettings) -> frozenset[UnresolvedKind]:
-    """现在会挡落盘的类别: 全部减去 ``nfo.gate_disabled_kinds``; 演员刮削没开自动时演员资料未刮削不挡."""
-    disabled = set(hot.nfo.gate_disabled_kinds)
+    """现在会挡落盘的类别: 全部减去 ``nfo.gate_disabled_kinds`` 与 ``NEVER_GATING_KINDS``; 演员刮削没开自动时演员资料未刮削不挡."""
+    disabled = set(hot.nfo.gate_disabled_kinds) | {kind.value for kind in NEVER_GATING_KINDS}
     kinds = {kind for kind in UnresolvedKind if kind.value not in disabled}
     if not hot.actor_scraping.auto_scrape:
         kinds.discard(UnresolvedKind.ACTOR_UNSCRAPED)

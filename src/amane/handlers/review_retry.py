@@ -424,7 +424,7 @@ async def plan_rule_pass(  # (fork) 自 ``ReviewRetryService._retry_fields`` 抽
             screened[r.field] = pending_ruling(screen)
         elif screen.dropped:
             comparisons[i] = dataclasses.replace(comparison, nfo=screen.kept)
-            if values_agree(MetadataField.ACTORS, screen.kept, r.online_value):
+            if screen.covered or values_agree(MetadataField.ACTORS, screen.kept, r.online_value):
                 screened[r.field] = Ruling(
                     choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}"
                 )

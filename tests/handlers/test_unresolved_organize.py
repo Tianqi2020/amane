@@ -276,3 +276,35 @@ async def test_keep_local_choice_organizes_with_keep_existing_images(
     out = await handler.handle(OrganizePayload(library_id=lib_id, media_file_ids=[media_id]))
     assert out.result is not None and out.result.organized == 1
     assert seen == [True]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_unverified_actor_review_is_only_a_hint(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """演员身份未核实只作提示: 默认配置 (gate_disabled_kinds 为空) 也不挡落盘; 演员字段冲突照挡."""
+    lib_id, _, media_id, video = await _setup(repo, tmp_path, actors=["甲"])
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor))).one()
+        actor.last_scraped_at = datetime.now(UTC)
+        session.add(actor)
+        await session.commit()
+        actor_id = actor.id
+    assert actor_id is not None
+    await repo.replace_actor_field_reviews(
+        actor_id,
+        [ActorFieldReviewDraft("source:javdb", ActorFieldReviewKind.UNVERIFIED, {}, None, "页面主名不是这个演员")],
+    )
+    assert (await _run(repo, resource_store, lib_id, media_id)).organized == 1
+    assert not video.exists()  # 已挪进番号文件夹
+    # 待审行仍在, 作提示
+    assert [r.field for r in await repo.list_actor_field_reviews(actor_id=actor_id)] == ["source:javdb"]
+
+
+def test_enabled_kinds_never_includes_unverified() -> None:
+    from amane.db.models import UnresolvedKind
+    from amane.handlers.unresolved import enabled_kinds
+
+    assert UnresolvedKind.ACTOR_UNVERIFIED not in enabled_kinds(HotSettings())
+    assert UnresolvedKind.ACTOR_FIELD in enabled_kinds(HotSettings())
+    assert UnresolvedKind.ACTOR_UNVERIFIED not in enabled_kinds(HotSettings(nfo=NfoConfig(gate_disabled_kinds=[])))

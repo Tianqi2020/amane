@@ -12,6 +12,7 @@ from structlog.contextvars import bind_contextvars
 from ..aggregate import first_known_gender, merge_actor_scrape_result
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
+    FieldVote,
     FilmRefs,
     PriorVerdict,
     Resolution,
@@ -43,8 +44,9 @@ from ..db.actor_person import (
     filter_locked_person_data,
     locked_fields_of,
 )
-from ..db.models import Actor, ActorFieldReviewKind, TaskType
+from ..db.models import Actor, ActorFieldReviewKind, ActorFieldReviewStatus, TaskType
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
+from ..db.repos.actor_field_reviews import AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
 from ..enums import ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
 from ..net.errors import FailureReason, SourceError
@@ -55,6 +57,7 @@ from ..observability.models import SiteOutcomeKind
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
+from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
@@ -167,6 +170,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 await requeue_organize_for_actor(self._repo, self._config, actor_id)
         except Exception:
             current().warning("actor scrape follow-up failed", actor_id=actor_id, exc_info=True)
+        try:  # (fork) 第六批 D 路: 演员页作品表有了, 重判挂着他名字的待审共演
+            await recheck_costars_for_actor(self._repo, self._config, actor_id)
+        except Exception:
+            current().warning("actor costar recheck failed", actor_id=actor_id, exc_info=True)
 
     async def _scrape(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         with cast_roster_scope(await self._cast_roster.keys()):  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)
@@ -383,6 +390,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 await self._prior_film_refs(actor.id or payload.actor_id, stored, by_site, verdicts),
             ),
         )
+        await self._honor_manual_reviews(payload.actor_id, resolution)
         # 本次结果优先写回, 空位由库内值兜底.
         site_agg = merge_actor_checked(
             by_site,
@@ -624,6 +632,29 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
         return resolution
 
+    async def _honor_manual_reviews(self, actor_id: int, resolution: Resolution) -> None:
+        """用户已人工结案 (如「保留库里现值」) 且候选没变的字段, 平票按来源顺序取的胜者不再覆盖库值.
+
+        把该票改回「冲突」: 合并时该字段留空由库内值兜底; 随后记待审时指纹相同, 已结案的行不重开."""
+        ties = {name: vote for name, vote in resolution.votes.items() if vote.tiebreak}
+        if not ties:
+            return
+        rows = await self._repo.list_actor_field_reviews(actor_id=actor_id, status=ActorFieldReviewStatus.RESOLVED)
+        for row in rows:
+            vote = ties.get(row.field)
+            if vote is None or not is_manual_resolution(row.resolution):
+                continue
+            draft = ActorFieldReviewDraft(
+                field=vote.field,
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
+                kept_value=None,
+                reason="",
+            )
+            if row.fingerprint in ("", draft_fingerprint(draft)):
+                resolution.votes[vote.field] = FieldVote(vote.field, None, True, vote.candidates)
+                current().info("actor tiebreak skipped: user resolved", actor_id=actor_id, field=vote.field)
+
     async def _save_field_reviews(
         self, actor_id: int, actor: Actor, resolution: Resolution, snapshot_times: Mapping[str, str | None]
     ) -> None:
@@ -638,6 +669,17 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             for vote in resolution.conflicts
         ]
+        drafts.extend(  # 身体数据票数打平: 按资料来源顺序已采用优先站的值, 记已结案的一行 (候选保留, 可改判)
+            ActorFieldReviewDraft(
+                field=vote.field,
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
+                kept_value=_scalar_of(vote.winner),
+                reason=f"独立来源票数相同, 按资料来源顺序采用 {vote.winner_site} 的值",
+                resolution=AUTO_PRIORITY,
+            )
+            for vote in resolution.tiebreaks
+        )
         drafts.extend(
             ActorFieldReviewDraft(
                 field=f"source:{site}",

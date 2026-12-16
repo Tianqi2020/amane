@@ -12,6 +12,9 @@
    × 与 * 多半是分隔符或品牌名, 只认落在词中间的; 两侧都是片假名时不补汉字 (左邻是 ヲ ハ 等假名助词的除外);
    词不跨原值里的空白; 英文缩写 (JK) 紧挨别的字母时不填 (「F●CK」).
 4. 「強●」两候选按右侧上下文分強姦 / 強制, 其余进审核.
+5. 仍有几个候选时, 看同一部片别的字段与各来源的原始文本 (标题、简介、系列、标签的原文) 里有没有同一处上下文的未打码写法
+   (打码两侧各取几个字原样对上、中间正好是一个候选), 有就按它填 (``UnmaskMethod.EVIDENCE``, 记来源). 旧 NFO 不当证据.
+6. 再定不了的, 由调用方问大模型 (``aggregate/unmask_llm.py``, ``UnmaskMethod.LLM``): 只接受落在候选里且把握度达到门槛的答案.
 
 涉及未成年的词 (中学生、JK、ロリ 等, 词表 ``minor``) 默认和别的词一样按依据还原 (用户 12-10: 只有可能有多种意思、定不下时才人工审);
 关闭设置 ``unmask.minor_words`` 时不论依据都不自动填, 留给人定.
@@ -53,6 +56,9 @@ UNMASK_FIELDS: tuple[MetadataField, ...] = (MetadataField.TITLE, MetadataField.S
 
 _WORD_CHAR = re.compile(r"[぀-ヿ一-鿿々A-Za-z]")
 _KANJI = re.compile(r"[一-鿿々]")
+_HAN = re.compile(r"[一-鿿]")
+# 填进去的字全是片假名 / 拉丁字母时, 与相邻汉字之间是文字种类的边界 (「ロ●娘」的 リ 与 娘).
+_KANA_OR_LATIN_FILL = re.compile(r"[ァ-ヺーA-Za-z]+")
 _KATAKANA = re.compile(r"[ァ-ヺー]")
 _LATIN = re.compile(r"[A-Za-z]")
 # 夹在片假名之间也可以接汉字的假名助词 (「女ハ男ヲ目デ●ス」= 犯ス).
@@ -106,6 +112,10 @@ class UnmaskMethod(StrEnum):
     """几个词能填, 按盖住的紧邻汉字与露出字数选出一个."""
     RULE = "rule"
     """「強●」按右侧上下文定."""
+    EVIDENCE = "evidence"
+    """同一部片别的字段 / 来源的原始文本里有同一处上下文的未打码写法."""
+    LLM = "llm"
+    """几个候选都能填、也没有证据: 大模型在候选里选的 (记把握度与理由, 审核页可改判)."""
     MANUAL = "manual"
     """人工审定 (第二层 ``unmask_decisions``)."""
 
@@ -188,6 +198,8 @@ class UnmaskSpan(BaseModel):
     """未还原时建议的写法 (审核页预选, 或按设置保留的片商伏字)."""
     seen: int | None = None
     """按词表补字时, 这个打码样式在 r18dev 全库标题里出现的部数."""
+    confidence: float | None = None
+    """大模型裁决时的把握度."""
     reason: str = ""
 
 
@@ -459,8 +471,15 @@ class _Decision:
 
 
 def _orphaned(text: str, s: int, e: int, cand: _Candidate) -> bool:
-    """只露出与打码同样多的字的词, 却盖不住打码紧挨的任何一个汉字: 多半是那个汉字所在的别的词 (「妖●な」不是幼な)."""
-    neighbors = [p for p in (s - 1, e) if 0 <= p < len(text) and _KANJI.match(text[p])]
+    """只露出与打码同样多的字的词, 却盖不住打码紧挨的任何一个汉字: 多半是那个汉字所在的别的词 (「妖●な」不是幼な).
+
+    不算「紧挨的汉字」: 々 (叠字符号, 「次々●す」), 以及填进去的字全是片假名 / 拉丁字母时的汉字 (文字种类的边界,
+    「ロ●娘」的 リ 与 娘 本来就不在同一个词里).
+    """
+    fill = cand.word[s - cand.start : e - cand.start]
+    if _KANA_OR_LATIN_FILL.fullmatch(fill):
+        return False
+    neighbors = [p for p in (s - 1, e) if 0 <= p < len(text) and _HAN.match(text[p])]
     return bool(neighbors) and cand.visible == e - s and _neighbor_cover(text, s, e, cand) == 0
 
 
@@ -659,8 +678,10 @@ def unmask_text(
     options: UnmaskOptions,
     lexicon: Lexicon | None = None,
     decisions: FieldDecisions | None = None,
+    pool: Mapping[str, str] | None = None,
 ) -> tuple[str, list[UnmaskSpan]]:
     """还原 ``value`` 里的打码, 返回 (还原后的值, 每处判定). ``others`` = 来源 → 同一字段的值 (不含旧 NFO 与本值的来源).
+    ``pool`` = 标签 (``站.字段``) → 同一部片别的字段 / 来源的原始文本, 候选不止一个时找同一处上下文的未打码写法 (见模块说明第 5 条).
 
     词表里没有、也没有来源的打码 (人名品牌伏字、× 分隔符) 不记录. 原值里的空白与全角半角原样保留, 只替换打码字.
     ``decisions`` 是这份原文上的人工判定 (见 ``SpanDecision``), 对上的那处按人工的来.
@@ -672,12 +693,13 @@ def unmask_text(
         return value, []
     compact_others = {src: _compact(text).text for src, text in _comparable(value, others).items()}
     fills = _source_fills(base.text, runs, compact_others)
+    compact_pool = {label: _compact(text).text for label, text in (pool or {}).items() if text}
     chars = list(value)
     spans: list[UnmaskSpan] = []
     for s, e in runs:
         start, end = base.index[s], base.index[e - 1] + 1
         where = _Where(start, end, base.text[s:e], value[max(0, start - _CONTEXT_CHARS) : end + _CONTEXT_CHARS])
-        span = _judge(base, s, e, where, fills.get((s, e), {}), options, lex)
+        span = _judge(base, s, e, where, fills.get((s, e), {}), options, lex, compact_pool)
         if span is None:
             continue
         if decisions:
@@ -720,8 +742,94 @@ def _minor_word(text: str, s: int, e: int, fill: str, lexicon: Lexicon) -> str |
 _MINOR_REASON = "涉及未成年的词「{}」, 按设置留给人定"
 
 
+def _minor_blocked(text: str, s: int, e: int, span: UnmaskSpan, options: UnmaskOptions, lexicon: Lexicon) -> bool:
+    """关了「涉及未成年的词也还原」时, 证据定下的字若拼出这样的词就不自动填."""
+    return not options.minor_words and span.fill is not None and _minor_word(text, s, e, span.fill, lexicon) is not None
+
+
+_EVIDENCE_SIDE = 4
+"""同片证据: 打码两侧各取几个字当上下文."""
+_EVIDENCE_MIN_CONTEXT = 3
+"""两侧上下文合计至少几个字才算证据 (太短的上下文什么都对得上)."""
+
+
+def _context_side(text: str, s: int, e: int) -> tuple[str, str]:
+    """打码两侧的上下文: 各取至多 ``_EVIDENCE_SIDE`` 个字, 遇到别的打码字就截断."""
+    left = text[max(0, s - _EVIDENCE_SIDE) : s]
+    right = text[e : e + _EVIDENCE_SIDE]
+    for i in range(len(left) - 1, -1, -1):
+        if left[i] in MASK_CHARS:
+            left = left[i + 1 :]
+            break
+    for i, ch in enumerate(right):
+        if ch in MASK_CHARS:
+            right = right[:i]
+            break
+    return left, right
+
+
+def _evidence_fills(text: str, s: int, e: int, pool: Mapping[str, str], candidates: Sequence[str]) -> dict[str, str]:
+    """同一部片别的文本里这处上下文的未打码写法: 打码两侧的字原样对上, 中间等长且正好是一个候选. 返回 标签 -> 填的字.
+
+    上下文从最长 (两侧各 ``_EVIDENCE_SIDE`` 个字) 起逐步缩短, 合计不少于 ``_EVIDENCE_MIN_CONTEXT`` 个字; 打码两侧都得留下至少
+    一个字 (打码在文本开头 / 结尾时那一侧本来就没有). 最长的有结果就用它, 短的上下文不去推翻长的.
+    """
+    left, right = _context_side(text, s, e)
+    wanted = set(candidates)
+    sides = [
+        (a, b)
+        for a in range(len(left) + 1)
+        for b in range(len(right) + 1)
+        if a + b >= _EVIDENCE_MIN_CONTEXT and (a >= 1 or not left) and (b >= 1 or not right)
+    ]
+    for a, b in sorted(sides, key=lambda ab: (-(ab[0] + ab[1]), abs(ab[0] - ab[1]))):
+        pattern = re.compile(re.escape(left[len(left) - a :]) + f"(.{{{e - s}}})" + re.escape(right[:b]))
+        found: dict[str, str] = {}
+        for label, other in pool.items():
+            for match in pattern.finditer(other):
+                if match.group(1) in wanted:
+                    found.setdefault(label, match.group(1))
+        if found:
+            return found
+    return {}
+
+
+def _evidence_span(
+    where: _Where, found: Mapping[str, str], decision: _Decision, lexicon: Lexicon, options: UnmaskOptions
+) -> UnmaskSpan | None:
+    """同片证据指向唯一一个候选时的判定 (候选不止一个、证据互相矛盾时返回 None 走原判定)."""
+    distinct = sorted(set(found.values()))
+    if len(distinct) != 1:
+        return None
+    fill = distinct[0]
+    index = list(decision.options).index(fill) if fill in decision.options else -1
+    word = decision.words[index] if 0 <= index < len(decision.words) else None
+    sites = sorted({label.split(".", 1)[0] for label in found})
+    status = UnmaskStatus.APPLIED
+    labels = sorted(found)
+    shown = "、".join(labels[:3]) + (f" 等 {len(labels)} 处" if len(labels) > 3 else "")
+    reason = f"同片 {shown} 里有同一处上下文的未打码写法"
+    return where.span(
+        status,
+        fill=fill,
+        method=UnmaskMethod.EVIDENCE,
+        word=word,
+        grade=_source_grade(sites),
+        sources=dict(found),
+        options=list(decision.options),
+        reason=reason,
+    )
+
+
 def _judge(
-    base: _Compact, s: int, e: int, where: _Where, fills: Mapping[str, str], options: UnmaskOptions, lexicon: Lexicon
+    base: _Compact,
+    s: int,
+    e: int,
+    where: _Where,
+    fills: Mapping[str, str],
+    options: UnmaskOptions,
+    lexicon: Lexicon,
+    pool: Mapping[str, str] | None = None,
 ) -> UnmaskSpan | None:
     if fills:
         distinct = sorted(set(fills.values()))
@@ -752,6 +860,11 @@ def _judge(
     if decision.verdict is _Verdict.NONE:
         return None
     if decision.verdict is _Verdict.AMBIGUOUS:
+        if pool and decision.options and not any(ch in _SEPARATOR_MASKS for ch in base.text[s:e]):
+            found = _evidence_fills(base.text, s, e, pool, decision.options)
+            evidence = _evidence_span(where, found, decision, lexicon, options) if found else None
+            if evidence is not None and not _minor_blocked(base.text, s, e, evidence, options, lexicon):
+                return evidence
         return where.span(
             UnmaskStatus.REVIEW,
             options=list(decision.options),
@@ -799,7 +912,7 @@ def _field_value(meta: AggregatedMetadata, field: MetadataField) -> str | None:
     raise ValueError(f"字段 {field} 不做打码还原")
 
 
-def _set_field_value(meta: AggregatedMetadata, field: MetadataField, value: str) -> None:
+def set_field_value(meta: AggregatedMetadata, field: MetadataField, value: str) -> None:
     if field is MetadataField.TITLE:
         meta.title = value
     elif field is MetadataField.SERIES:
@@ -829,6 +942,27 @@ def field_sources_text(
     return out
 
 
+def field_pool(raw: Mapping[str, Mapping[str, object]], field: MetadataField, own: str | None) -> dict[str, str]:
+    """同一部片各来源快照里全部文本 (标题、简介、系列、标签等字段, 列表的每项各算一条): ``站.字段`` -> 文本, 当同片证据用.
+
+    与 ``field_sources_text`` 同样去掉旧 NFO、兜底来源与身份未定的站; 本值自己那一份不算.
+    """
+    out: dict[str, str] = {}
+    for key, snapshot in raw.items():
+        if base_site(key) in _NOT_A_SOURCE or is_rescue_snapshot(key, snapshot) or is_identity_marked(snapshot):
+            continue
+        for name, value in snapshot.items():
+            if key == own and name == str(field):
+                continue
+            if isinstance(value, str) and value:
+                out[f"{key}.{name}"] = value
+            elif isinstance(value, list):
+                for i, item in enumerate(value):
+                    if isinstance(item, str) and item:
+                        out[f"{key}.{name}[{i}]"] = item
+    return out
+
+
 def _legacy_guesses(value: str, others: Mapping[str, str]) -> dict[int, str]:
     """旧 NFO 的值里哪些字是 MDCx 自己补的: 别的来源在同一位置打码、通配一致. 返回 原值下标 -> 来源的打码字."""
     nfo = _compact(value)
@@ -851,12 +985,13 @@ def _unmask_legacy(
     options: UnmaskOptions,
     lexicon: Lexicon,
     decisions: FieldDecisions | None = None,
+    pool: Mapping[str, str] | None = None,
 ) -> tuple[str, list[UnmaskSpan]]:
     """取值来自旧 NFO 时, 把 MDCx 补过的位置按别的来源重新打码再判定: 能定的换成判定的字 (「強制魔」实为強姦魔),
     定不了的沿用旧 NFO 的写法并记下 (待审或没有依据)."""
     guessed = _legacy_guesses(value, others)
     remasked = "".join(guessed.get(i, ch) for i, ch in enumerate(value))
-    restored, spans = unmask_text(remasked, others, options, lexicon, decisions)
+    restored, spans = unmask_text(remasked, others, options, lexicon, decisions, pool)
     chars = list(restored)
     covered: set[int] = set()
     out: list[UnmaskSpan] = []
@@ -918,8 +1053,28 @@ def unresolved_masks(
     value = _field_value(meta, field)
     if not value or looks_chinese_not_japanese(value):
         return None
-    _, spans = unmask_text(value, field_sources_text(raw, field, meta.field_sources.get(field)), options)
+    own = meta.field_sources.get(field)
+    _, spans = unmask_text(value, field_sources_text(raw, field, own), options, pool=field_pool(raw, field, own))
     return sum(1 for span in spans if span.status is UnmaskStatus.REVIEW)
+
+
+def unmask_value(
+    value: str,
+    raw: Mapping[str, Mapping[str, object]],
+    field: MetadataField,
+    own: str | None,
+    options: UnmaskOptions,
+    decisions: FieldDecisions | None = None,
+    lexicon: Lexicon | None = None,
+) -> tuple[str, list[UnmaskSpan]]:
+    """按 ``raw`` 里各来源的文本还原一个字段的值 (``own`` 是这个值的来源键): 取值来自旧 NFO 的走旧 NFO 的规矩.
+    刮削与离线重审共用这一条路径. ``decisions`` 是这份原文上的人工判定."""
+    lex = lexicon or load_lexicon()
+    others = field_sources_text(raw, field, own)
+    pool = field_pool(raw, field, own)
+    if own is not None and base_site(own) in _NOT_A_SOURCE:
+        return _unmask_legacy(value, others, options, lex, decisions, pool)
+    return unmask_text(value, others, options, lex, decisions, pool)
 
 
 def unmask_metadata(
@@ -938,15 +1093,11 @@ def unmask_metadata(
         if not value or looks_chinese_not_japanese(value):
             continue
         own = meta.field_sources.get(field)
-        others = field_sources_text(raw, field, own)
         mine = decisions.get((field, original_sha256(value))) if decisions else None
-        if own is not None and base_site(own) in _NOT_A_SOURCE:
-            restored, spans = _unmask_legacy(value, others, options, lexicon, mine)
-        else:
-            restored, spans = unmask_text(value, others, options, lexicon, mine)
+        restored, spans = unmask_value(value, raw, field, own, options, mine, lexicon)
         if not spans:
             continue
-        _set_field_value(meta, field, restored)
+        set_field_value(meta, field, restored)
         results.append(
             FieldUnmask(field=field, original=value, restored=restored, spans=spans, lexicon_version=lexicon.version)
         )
@@ -1053,7 +1204,7 @@ def swap_masked_sources(
                     break
             if picked is not None:
                 key, text = picked
-                _set_field_value(meta, field, text)
+                set_field_value(meta, field, text)
                 meta.field_sources[str(field)] = key
                 remaining = [item for item in remaining if item.field is not field]
                 swaps.append(SourceSwap(field=field, original=own or "", replacement=key, value=text))
