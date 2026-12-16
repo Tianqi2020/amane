@@ -1,4 +1,4 @@
-import { Badge, Button, Group, Modal, Stack, Table, Text, TextInput } from "@mantine/core";
+import { Badge, Button, Group, Stack, Table, Text, TextInput } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconCheck,
@@ -120,7 +120,8 @@ function TranslationRow({ item }: { item: TagTranslationItem }) {
   );
 }
 
-function RepairButton() {
+/** (fork) 维护动作按钮: 由「标签管理」的「维护」页签挂出. */
+export function RepairButton() {
   const { t } = useTranslation(["metadata", "common"]);
   const submit = useMutation({
     ...submitTaskMutation(),
@@ -153,7 +154,7 @@ function RepairButton() {
   );
 }
 
-function NfoTagRepairButton() {
+export function NfoTagRepairButton() {
   const { t } = useTranslation(["metadata", "common"]);
   const submit = useMutation({
     ...submitTaskMutation(),
@@ -186,7 +187,7 @@ function NfoTagRepairButton() {
   );
 }
 
-function LeftoverButtons() {
+export function LeftoverButtons() {
   const { t } = useTranslation(["metadata", "common"]);
   const onError = (err: unknown) =>
     notifications.show({
@@ -236,7 +237,8 @@ function LeftoverButtons() {
   );
 }
 
-function TranslationTable() {
+/** 译名表本体 (标签管理的「译名」页签). 维护动作在「维护」页签. */
+export function TranslationTable() {
   const { t } = useTranslation(["metadata", "common"]);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
@@ -257,11 +259,6 @@ function TranslationTable() {
       <Text size="sm" c="dimmed">
         {t("tagTranslation.intro")}
       </Text>
-      <Group justify="flex-end">
-        <NfoTagRepairButton />
-        <LeftoverButtons />
-        <RepairButton />
-      </Group>
       <TextInput
         value={search}
         onChange={(e) => {
@@ -302,31 +299,5 @@ function TranslationTable() {
         <Link to="/meta">{t("tagTranslation.openMetadata")}</Link>
       </Text>
     </Stack>
-  );
-}
-
-/** 标签译名表: 原文与译名一一对应, 译名可改; 改后库里的影片与 NFO 一并更新. */
-export function TagTranslationButton() {
-  const { t } = useTranslation("metadata");
-  const [opened, setOpened] = useState(false);
-  return (
-    <>
-      <Button
-        variant="default"
-        leftSection={<IconLanguage size={16} />}
-        onClick={() => setOpened(true)}
-      >
-        {t("tagTranslation.open")}
-      </Button>
-      <Modal
-        opened={opened}
-        onClose={() => setOpened(false)}
-        title={t("tagTranslation.title")}
-        size="lg"
-        centered
-      >
-        <TranslationTable />
-      </Modal>
-    </>
   );
 }
