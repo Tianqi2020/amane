@@ -111,8 +111,14 @@ _MAX_RESUMES = 3
 """单次下载断流后用 ``Range`` 续传的次数上限; 超过即失败, 不无限重连."""
 
 _HEAD_OK_STATUSES = frozenset(range(400, 600))
-_DOWNLOAD_NOT_FOUND_STATUSES = frozenset({404, 410})
 """HEAD 探测对任何应答码都不当失败: 状态码本身就是要判的信息."""
+
+_DOWNLOAD_NOT_FOUND_STATUSES = frozenset({404, 410})  # (fork) 下载失败日志里按「预期结果」降级的状态码 (Q220)
+
+_HEAD_405_LIMIT = 3
+"""(fork) 同一主机连续这么多次 HEAD 都回 405 (期间没有成功) 才记下「不支持 HEAD」(Q221). awsimgsrc 只有约 70% 回 405, 一次不能定论."""
+_HEAD_SKIP_SECONDS = 6 * 3600.0
+"""(fork) 记下后这么久内不再对该主机发 HEAD (交回 ``skipped`` 的 405 结果); 过期后重新探测."""
 
 _CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
 
@@ -129,6 +135,8 @@ class RemoteInfo:
     final_url: str | None = None
     status: int | None = None
     content_type: str | None = None
+    skipped: bool = False
+    """(fork) 没有真的发 HEAD: 该主机近期连续回 405, 进程内暂不再探测 (Q221); ``status`` 记 405, 调用方按「无法核对」处理."""
 
 
 # (fork) 来源取舍读图片尺寸用: ``peek_bytes`` 与它的结果类型 (见 ``media/cover_ratio.py``)
@@ -519,7 +527,8 @@ class WebClient:
         self._same_origin_referer_hosts = same_origin_referer_hosts
         self._tls_insecure_hosts = frozenset(h.lower() for h in tls_insecure_hosts if h)
         self._fingerprints = _FingerprintPicker(_IMPERSONATE_OPTIONS)
-        self._head_unsupported: set[str] = set()  # 对 HEAD 回过 405 的主机 (Q221)
+        self._head_405_streak: dict[str, int] = {}  # (fork) 主机 → 连续回 405 的次数 (Q221)
+        self._head_skip_until: dict[str, float] = {}  # (fork) 主机 → 暂不发 HEAD 到何时 (monotonic) (Q221)
         self._session = AsyncSession(
             max_clients=max_clients,
             verify=True,
@@ -1118,7 +1127,8 @@ class WebClient:
     async def head_info(
         self, url: str, *, use_proxy: bool = True, egress: EgressPolicy | None = None
     ) -> RemoteInfo | None:
-        """HEAD 探测远端的 ``RemoteInfo``; 只有网络层失败 (连接 / 超时 / 出站被拒) 返回 ``None``, 不重试.
+        """HEAD 探测远端的 ``RemoteInfo``; 只有网络层失败 (连接 / 超时 / 出站被拒) 返回 ``None``, 不重试
+        (同主机连续 3 次 405 后 6 小时内不再发, 交回 ``skipped=True`` 的 405 结果).
 
         4xx / 5xx (含 405 不支持 HEAD、404 / 410 已下架、403) 不当失败: 不走通用失败路径 (不记 ERROR、不因 403 / 406
         轮换指纹), 带状态码和 content-type 原样交回, 由调用方判断. 发 ``Accept-Encoding: identity``:
@@ -1128,9 +1138,9 @@ class WebClient:
         选 HEAD 而不是「GET 后只读头就中断」: 后者在 curl 里要先建立整段传输再切断, 对大文件仍可能被上游计费 / 限速.
         """
         host = (httpx.URL(url).host or "").lower()
-        if host in self._head_unsupported:
-            # 该主机之前对 HEAD 回过 405: 进程内不再发, 调用方按「无法核对」处理 (Q221).
-            return None
+        if host and self._head_skip_until.get(host, 0.0) > time.monotonic():
+            # (fork) 该主机近期连续对 HEAD 回 405: 暂不再发, 调用方按「无法核对」处理, 第一层记「跳过」而不是网络失败 (Q221).
+            return RemoteInfo(final_url=url, status=405, skipped=True)
         try:
             resp = await self.request(
                 "HEAD",
@@ -1149,8 +1159,15 @@ class WebClient:
             info = remote_info(resp, url, head=True)
         finally:
             await self._close(resp)
-        if info.status == 405 and host:
-            self._head_unsupported.add(host)
+        if host:
+            if info.status != 405:
+                self._head_405_streak.pop(host, None)  # 一次成功就清掉计数与跳过记录
+                self._head_skip_until.pop(host, None)
+            elif (streak := self._head_405_streak.get(host, 0) + 1) >= _HEAD_405_LIMIT:
+                self._head_405_streak.pop(host, None)
+                self._head_skip_until[host] = time.monotonic() + _HEAD_SKIP_SECONDS
+            else:
+                self._head_405_streak[host] = streak
         return info
 
     # (fork) 来源取舍读图片尺寸用, 不改 ``download`` / ``request`` 的行为
@@ -1330,7 +1347,7 @@ class WebClient:
                 )
             except RequestError as e:
                 status = e.failure.status if e.failure else None
-                # 404 / 410 是上游下架或没有这个文件 (如 DMM 预告片的某档画质), 是预期结果, 不记 ERROR (Q220); 429 等真失败照旧.
+                # (fork) 404 / 410 是上游下架或没有这个文件 (如 DMM 预告片的某档画质), 是预期结果, 不记 ERROR (Q220); 429 等真失败照旧.
                 log = logger.warning if status in _DOWNLOAD_NOT_FOUND_STATUSES else logger.error
                 log("download failed", url=url, status=status, reason=e.reason, error=e.message)
                 if status_out is not None and e.failure is not None and e.failure.status is not None:

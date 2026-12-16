@@ -19,6 +19,7 @@ from ...media.resource_store import (
     URL_HASH_PATTERN,
     ResourceStore,
 )
+from ...media.stills_round import VERDICT_TRANSIENT
 from ...net.errors import EgressRejected, RequestError
 from ..deps import RuntimeDep
 from ..support.http_cache import RESOURCE_CACHE_HEADERS, format_etag, maybe_not_modified
@@ -107,11 +108,12 @@ async def proxy_image(
 
     # 同 URL 进行中的 acquire 合并为一次; 并发额度只由真正发起下载的那一方持有,
     # 否则等待同一 URL 的请求也会占额度.
-    verdicts: list[str] = []
-
-    async def _acquire() -> pathlib.Path | None:
+    # (fork) 结果连同「是否已下架」一起经 coalesce 共享给所有等待方 (Q208): verdicts 只在真正执行的那个请求里有内容,
+    # 后到的请求若自己判定会得到「未下架」, 把第一个写入的 gone 标记冲掉.
+    async def _acquire() -> tuple[pathlib.Path | None, bool]:
+        verdicts: list[str] = []
         async with runtime.proxy_downloads:
-            return await store.acquire(
+            path = await store.acquire(
                 url,
                 runtime.web_client,
                 egress=_PROXY_EGRESS,
@@ -119,14 +121,15 @@ async def proxy_image(
                 image_only=True,
                 verdict_out=verdicts,
             )
+        # 与 stills_round.classify 同口径: 上游明确答复「没有」且没有瞬时失败标记才算已下架
+        return path, path is None and CHECK_SOURCE_GONE in verdicts and VERDICT_TRANSIENT not in verdicts
 
-    local_path = await failures.coalesce(url, _acquire)
+    local_path, gone = await failures.coalesce(url, _acquire)
     if local_path is None:
         if store.is_upstream_placeholder(url):
             logger.info("proxy image is upstream placeholder", url=url)
             raise HTTPException(status_code=404, detail=_PLACEHOLDER_DETAIL)
         # 上游明确答复「没有」(404 / 410 等) 是图不存在, 不是网关故障: 回 404 (界面显示「未找到图片」), 同样进负缓存.
-        gone = CHECK_SOURCE_GONE in verdicts
         failures.remember(url, gone=gone)
         logger.warning("proxy image acquire failed", url=url, gone=gone)
         if gone:

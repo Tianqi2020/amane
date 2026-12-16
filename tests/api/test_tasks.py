@@ -225,7 +225,7 @@ class TestSubmitTask:
     @pytest.mark.parametrize(
         ("body", "priority"),
         [
-            ({"type": "actor_dup_merge"}, 1),  # 用户手动发起的管理类任务: 比普通刮削 (0) 高一级, 不排在刮削队尾 (Q216)
+            ({"type": "actor_dup_merge"}, 1),  # 用户手动发起的管理类任务: 比普通刮削 (0) 高一级, 不排在刮削队尾 (Q224)
             ({"type": "nfo_tag_repair", "confirm_all": True}, 1),
             ({"type": "genre_canonicalize", "dry_run": True}, 1),
             ({"type": "semantic_benchmark"}, 0),  # 不在管理类清单里的照旧

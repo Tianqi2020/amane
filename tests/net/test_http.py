@@ -2,6 +2,7 @@
 
 import asyncio
 import random
+import time
 import tracemalloc
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -1617,20 +1618,44 @@ class TestRemoteInfoAndHead:
         assert len(session.calls) == 1
 
     @pytest.mark.asyncio
-    async def test_host_with_405_is_not_probed_again(self, monkeypatch: pytest.MonkeyPatch):
-        """Q221: 某主机对 HEAD 回过 405 后, 进程内对它不再发 HEAD (交回 None = 无法核对), 别的主机照常."""
+    async def test_host_with_repeated_405_is_not_probed_again(self, monkeypatch: pytest.MonkeyPatch):
+        """Q221: 某主机对 HEAD 连续 3 次回 405 (期间没有成功) 后暂不再发 HEAD, 交回 skipped 的 405; 别的主机照常; 6 小时后重试."""
         session = _StubSession(_StubResponse(url=self.URL, status=405))
         client = _blocked_client(monkeypatch, session)
-        assert (await client.head_info(self.URL)).status == 405  # type: ignore[union-attr]
-        assert len(session.calls) == 1
+        for _ in range(3):
+            info = await client.head_info(self.URL)
+            assert info is not None and info.status == 405 and not info.skipped
+        assert len(session.calls) == 3
 
-        assert await client.head_info("https://pics.example/b.jpg") is None
-        assert len(session.calls) == 1  # 没有再发
+        skipped = await client.head_info("https://pics.example/b.jpg")
+        assert skipped is not None and skipped.skipped and skipped.status == 405
+        assert len(session.calls) == 3  # 没有再发
 
         other = _StubSession(_StubResponse(url="https://other.example/a.jpg", status=200))
         stub_web_session(monkeypatch, client, other)
         assert await client.head_info("https://other.example/a.jpg") is not None
         assert len(other.calls) == 1
+
+        assert client._head_skip_until["pics.example"] - time.monotonic() == pytest.approx(6 * 3600, abs=60)
+        client._head_skip_until["pics.example"] = time.monotonic() - 1  # 6 小时过去
+        stub_web_session(monkeypatch, client, session)
+        retried = await client.head_info(self.URL)
+        assert retried is not None and not retried.skipped
+        assert len(session.calls) == 4
+
+    @pytest.mark.asyncio
+    async def test_405_streak_is_cleared_by_success(self, monkeypatch: pytest.MonkeyPatch):
+        """Q221: 中间有一次成功, 连续计数清零: 405 / 405 / 200 / 405 / 405 之后仍照常发 HEAD."""
+        statuses = [405, 405, 200, 405, 405]
+        client = _blocked_client(monkeypatch, _StubSession(_StubResponse(url=self.URL, status=405)))
+        for status in statuses:
+            stub_web_session(monkeypatch, client, _StubSession(_StubResponse(url=self.URL, status=status)))
+            info = await client.head_info(self.URL)
+            assert info is not None and not info.skipped
+        session = _StubSession(_StubResponse(url=self.URL, status=200))
+        stub_web_session(monkeypatch, client, session)
+        assert (await client.head_info(self.URL)) is not None
+        assert len(session.calls) == 1
 
     @pytest.mark.asyncio
     async def test_head_403_does_not_rotate_fingerprint(self, monkeypatch: pytest.MonkeyPatch):
