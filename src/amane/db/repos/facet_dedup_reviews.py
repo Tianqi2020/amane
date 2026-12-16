@@ -618,6 +618,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 )
             ).all():
                 failed.setdefault(int(actor_id), set()).add(str(site))
+            confirmed: dict[int, set[str]] = {}
+            for actor_id, site in (
+                await session.exec(
+                    select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
+                        col(ActorIdentityRecord.status) == "accepted", col(ActorIdentityRecord.common_films) >= 1
+                    )
+                )
+            ).all():
+                confirmed.setdefault(int(actor_id), set()).add(str(site))
             pinned = set(
                 (
                     await session.exec(
@@ -659,6 +668,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     page_names=page.get(int(actor_id), {}),
                     page_aliases=page_aliases.get(int(actor_id), {}),
                     identity_failed_sites=frozenset(failed.get(int(actor_id), ())),
+                    confirmed_sites=frozenset(confirmed.get(int(actor_id), ())),
                     locked_fields=frozenset(str(f) for f in locked),
                     name_pinned=str(name) in pinned,
                 )

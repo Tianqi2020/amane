@@ -63,6 +63,7 @@ __all__ = [
     "NO_COMPARABLE_FILMS_NOTE",
     "NO_CREDIT_STORE_REASON",
     "NO_CROSS_CREDIT_REASON",
+    "SHORT_KANA_MAX",
     "SHORT_NAME_MIN_KEY",
     "SITE_KEYS",
     "STRONG_MIN_GROUPS",
@@ -71,7 +72,9 @@ __all__ = [
     "FilmCredits",
     "Verdict",
     "WeakKind",
+    "birthday_conflict",
     "is_group_name",
+    "is_short_kana",
     "is_weak_name",
     "judge_actor_duplicates",
     "normalize_id",
@@ -136,6 +139,18 @@ def is_group_name(name: str | None) -> bool:
     return bool(name and _GROUP_NAME_RE.search(unicodedata.normalize("NFKC", name)))
 
 
+SHORT_KANA_MAX = 3
+"""只由这么多个以内的假名组成的名字算「只有名没有姓」的短假名."""
+
+
+def is_short_kana(name: str) -> bool:
+    """名字只由 ``SHORT_KANA_MAX`` 个以内的假名 (含长音符) 组成, 没有汉字 / 字母: 只有名没有姓, 不能当同一人的证据."""
+    text = "".join(name.split())
+    return 0 < len(text) <= SHORT_KANA_MAX and all(
+        "\u3041" <= ch <= "\u3096" or "\u30a1" <= ch <= "\u30fa" or ch == "\u30fc" for ch in text
+    )
+
+
 def is_weak_name(name: str) -> bool:
     """展示名太短或不含汉字假名: 同名的人多, 不能只靠站点 id 判定 (``miru``、``Nia`` 一类)."""
     key = match_key(name)
@@ -177,6 +192,8 @@ class ActorDupInput:
     """站点 -> 该站页面上的别名."""
     identity_failed_sites: frozenset[str] = frozenset()
     """身份核对记录 (``actor_identity_records``) 判了不通过的站点: 这些站的 id 不计票."""
+    confirmed_sites: frozenset[str] = frozenset()
+    """身份核对通过、且与库里影片有作品重合的站点: 弱名 (短假名 / 多人共用等) 的一方只认这些站的 id (按名搜到的页面说明不了什么)."""
     locked_fields: frozenset[str] = frozenset()
     """被用户锁定的人物字段; 有任何锁定的实体不自动合并 (合并会改它的字段)."""
     name_pinned: bool = False
@@ -255,7 +272,7 @@ def _gfriends_key(source_urls: Mapping[str, str]) -> str | None:
     return unquote(url.rsplit("/", 1)[-1]).casefold() or None
 
 
-def _birthday_conflict(a: str | None, b: str | None) -> bool:
+def birthday_conflict(a: str | None, b: str | None) -> bool:
     """两边都有生日且不兼容 (一边是另一边的前缀, 如只有年份, 算兼容)."""
     if not a or not b:
         return False
@@ -320,6 +337,8 @@ class _Pair:
     """展示名太短或不含汉字假名、又没有共同作品: 同名的人多, 不自动合并."""
     conflict_groups: list[str] = field(default_factory=list)
     """站点 id 不同的站点组 (身份核对没否决的站、两边都有 id; 生日不同不在内)."""
+    names_listed: bool = False
+    """一方的可信页面 (或库里别名) 列出了对方的展示名: 两个名字被资料站放在一起, 不自动判成不同人."""
     cross_waived: bool = False
     """没有可比作品 (一方在库里 0 部): 交叉署名无从佐证, 免这一条 (``NO_COMPARABLE_FILMS_NOTE``)."""
     cross: list[tuple[str, str, str]] = field(default_factory=list)
@@ -343,10 +362,11 @@ class _Pair:
     @property
     def different_people(self) -> bool:
         """明确是不同的人: 没有任何站点 id 一致, 至少 ``NOT_SAME_MIN_GROUPS`` 个独立站点组的 id 不同 (同站 id 不同 = 两个页面);
-        有共用 id 疑似合集页的不下这个结论."""
+        有共用 id 疑似合集页、或一方的可信页面 / 库里别名列着对方展示名的不下这个结论."""
         return (
             not self.agree
             and not self.collective
+            and not self.names_listed
             and len({source_group(g) for g in self.conflict_groups}) >= NOT_SAME_MIN_GROUPS
         )
 
@@ -397,15 +417,19 @@ def _compare(
     holders: Mapping[tuple[str, str, str], set[int]],
     collective_keys: set[tuple[str, str, str]],
     credits: FilmCredits | None = None,
+    alias_holders: Mapping[str, set[int]] | None = None,
 ) -> _Pair:
     pair = _Pair(x.id, y.id)
+    weak_side = {x.id: _is_weak_side(x, y, alias_holders), y.id: _is_weak_side(y, x, alias_holders)}
     vx, vy = votes[x.id], votes[y.id]
     for group in sorted(vx.seen.keys() & vy.seen.keys()):
         sx, sy = vx.seen[group], vy.seen[group]
         for key in sorted(sx.keys() & sy.keys()):
             if sx[key] != sy[key]:
                 pair.conflicts.append(f"{group} 的 {key} 不同 ({sx[key]} / {sy[key]})")
-                if group not in pair.conflict_groups:
+                # 弱名一方只认有作品重合的站的 id; 其余站的 id 只当矛盾 (挡合并), 不拿来下「不是同一人」
+                counted = all(group in side.confirmed_sites or not weak_side[side.id] for side in (x, y))
+                if counted and group not in pair.conflict_groups:
                     pair.conflict_groups.append(group)
     for group in sorted(vx.valid.keys() & vy.valid.keys()):
         sx, sy = vx.valid[group], vy.valid[group]
@@ -419,7 +443,8 @@ def _compare(
                 )
             else:
                 pair.agree.setdefault(group, []).append(f"{key}={sx[key]}")
-    if _birthday_conflict(x.birthday, y.birthday):
+    pair.names_listed = _mentions(x, y) or _mentions(y, x)
+    if birthday_conflict(x.birthday, y.birthday):
         pair.conflicts.append(f"生日不同 ({x.birthday} / {y.birthday})")
     shared_films = sorted(x.films & y.films)
     if shared_films:
@@ -442,6 +467,32 @@ def _compare(
             pair.cross_waived = True
             pair.notes.append(NO_COMPARABLE_FILMS_NOTE)
     return pair
+
+
+def _is_weak_side(item: ActorDupInput, other: ActorDupInput, alias_holders: Mapping[str, set[int]] | None) -> bool:
+    """这一方的展示名是弱名: 太短 / 不含汉字假名 / 只有名没有姓的短假名 / 多人共用的别名 (除这一对以外至少 2 个实体的别名里有它)."""
+    if is_weak_name(item.name) or is_short_kana(item.name):
+        return True
+    holders = (alias_holders or {}).get(match_key(item.name), set()) - {item.id, other.id}
+    return len(holders) >= 2
+
+
+def _mentions(x: ActorDupInput, y: ActorDupInput) -> bool:
+    """``x`` 的库里别名或可信页面 (身份核对没否决的站) 的主名 / 别名里有 ``y`` 的展示名."""
+    key = match_key(y.name)
+    if not key:
+        return False
+    if key in _name_keys(x):
+        return True
+    for site, name in x.page_names.items():
+        if site not in x.identity_failed_sites and match_key(name) == key:
+            return True
+    return any(
+        match_key(n) == key
+        for site, names in x.page_aliases.items()
+        if site not in x.identity_failed_sites
+        for n in names
+    )
 
 
 def _name_keys(item: ActorDupInput) -> set[str]:
@@ -560,9 +611,13 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits
                 if owner != a.id:
                     candidates.add((min(owner, a.id), max(owner, a.id)))
 
+    alias_holders: dict[str, set[int]] = defaultdict(set)
+    for a in actors:
+        for k in _name_keys(a):
+            alias_holders[k].add(a.id)
     pairs: dict[tuple[int, int], _Pair] = {}
     for p, q in sorted(candidates):
-        pair = _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits)
+        pair = _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits, alias_holders)
         if not pair.agree and not pair.image_only and _alias_link(by_id[p], by_id[q]):
             pair.alias_only = True
             pair.notes.append("一边的展示名写在另一边的别名里, 没有站点 id 一致")
@@ -591,7 +646,8 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits
     for members in clusters.values():
         ordered = sorted(members)
         inner = {
-            (p, q): pairs.get((p, q)) or _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits)
+            (p, q): pairs.get((p, q))
+            or _compare(by_id[p], by_id[q], votes, holders, collective_keys, credits, alias_holders)
             for n, p in enumerate(ordered)
             for q in ordered[n + 1 :]
         }
