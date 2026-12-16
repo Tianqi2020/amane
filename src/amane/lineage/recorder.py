@@ -215,6 +215,14 @@ def build_values(
                 origin == "site" and name in lineage_fields.SCALAR_FIELDS and source is not None and source in snapshots
             ) and snapshots[source].get(name) != item:
                 steps.append("processed")
+            if any(step.startswith("barred:") for step in steps):
+                # 值来自被排除 / 定不下的站: 不只留记录, 当场报出来 (任务日志 warning; 自检 ``barred_source`` 同样列出).
+                logger.warning(
+                    "lineage: value taken from a barred source",
+                    field=name,
+                    source=row_source,
+                    steps=[step for step in steps if step.startswith("barred:")],
+                )
             row_origin = "site" if row_source and origin == "unsourced" else origin
             if row_origin == "site" and not row_source:
                 row_origin = "unsourced"

@@ -79,3 +79,42 @@ def test_maker_conflict_only_counts_together_with_another_conflict() -> None:
     # 只有片商不同、其余都一致: 片商单独不构成冲突
     lone = build_views([("dmm", _meta(**{**_RIGHT, "studio": "奉行"})), ("javdb", _meta(**_RIGHT))])
     assert not compare_views(lone[0], lone[1]).conflict
+
+
+# ---- TEN-019: mgstage 的 459TEN-019 是另一部片, 不能凭「比不出」进主群、抢走海报 ----
+
+from amane.aggregate.identity import judge_sites  # noqa: E402
+
+
+def _ten(number: str, **kw: object) -> MediaMetadata:
+    base: dict[str, object] = {"number": number, "title": "x", "release": "2019-05-01", "runtime": 85}
+    base.update(kw)
+    return MediaMetadata(**base)  # type: ignore[arg-type]
+
+
+def test_authoritative_site_that_only_looks_unsure_is_not_in_main_group() -> None:
+    """标题不可比、日期差 112 天 (中间区间)、片长一致、没有演员: UNSURE. 以前权威站直接进主群, 现在降级并记存疑."""
+    views = build_views(
+        [
+            ("dmm", _ten("TEN-019", title="", release="2019-05-01", runtime=85)),
+            ("mgstage", _ten("459TEN-019", title="", release="2019-08-21", runtime=79, studio="DIEGO")),
+        ]
+    )
+    judgement = judge_sites(views)
+    assert "mgstage" not in judgement.main and "dmm" in judgement.main
+    assert "mgstage" in judgement.demoted and "mgstage" in judgement.disputed
+    assert "mgstage" not in judgement.excluded  # 只是存疑, 没有证据排除
+
+
+def test_prefixed_number_needs_actor_title_or_maker_agreement() -> None:
+    """前缀不同的站只有日期与片长一致不够 (SAME 但没有片商 / 演员 / 标题印证): 不收."""
+    dmm = _ten("TEN-019", title="", release="2019-05-01", runtime=85)
+    weak = _ten("459TEN-019", title="", release="2019-05-10", runtime=85)
+    assert "mgstage" not in judge_sites(build_views([("dmm", dmm), ("mgstage", weak)])).main
+    # 演员也对上: 收
+    strong_dmm = _ten("TEN-019", title="", actors=["試験花子"])
+    strong = _ten("459TEN-019", title="", release="2019-05-10", actors=["試験花子"])
+    assert "mgstage" in judge_sites(build_views([("dmm", strong_dmm), ("mgstage", strong)])).main
+    # 同样的两项一致、但番号没有多出的前缀: 照旧收
+    plain = _ten("TEN-019", title="", release="2019-05-10", runtime=85)
+    assert "mgstage" in judge_sites(build_views([("dmm", dmm), ("mgstage", plain)])).main

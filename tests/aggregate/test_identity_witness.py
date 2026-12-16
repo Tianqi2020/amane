@@ -223,9 +223,11 @@ class TestSingleAnchorFallback:
             }
         )
         judgement = judge_sites(views)
-        assert judgement.settled
-        assert {"dmm", "r18dev", "mgstage"} <= set(judgement.main)
-        assert judgement.excluded == {} and judgement.disputed == {}
+        assert {"dmm", "r18dev"} <= set(judgement.main)
+        # (fork, TEN-019) 只有片长一维一致的权威站不再直接进主群: 降级并记存疑, 不供商品字段与图片; 不排除.
+        assert "mgstage" not in judgement.main and "mgstage" in judgement.demoted
+        assert set(judgement.disputed) == {"mgstage"}
+        assert judgement.excluded == {}
 
     def test_fallback_keeps_the_clustering_insurance(self) -> None:
         """退回单锚后, 将被排除的聚合站扎堆 (>= 2 个且彼此同一片) 时仍不排除, 只记存疑."""
@@ -240,7 +242,8 @@ class TestSingleAnchorFallback:
         )
         judgement = judge_sites(views)
         assert judgement.excluded == {}
-        assert set(judgement.disputed) == {"javlibrary", "javbus"}
+        # mgstage 只是比不出 (UNSURE), 同样降级存疑 (fork, TEN-019); 扎堆的聚合站照旧只记存疑.
+        assert set(judgement.disputed) == {"javlibrary", "javbus", "mgstage"}
 
 
 def test_identity_marked_and_cooling_stale_snapshot_is_skipped() -> None:
