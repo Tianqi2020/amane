@@ -2,6 +2,7 @@
 
 只在参照里有演员名时请求 (``accepts`` 看前两段的演员): 女优搜索 → 女优页 → 匹配番号的作品页, 每部最多 ``MAX_REQUESTS`` 次请求.
 robots 只许 ``search_result.php?search_scope=actress`` 一种搜索 (演员资料来源在用, 这里复用它的搜索地址与命中逻辑), 作品页与女优页允许.
+(fork) 库里已有演员的 minnano 演员页 (留存原文或网址) 时先复用, 见 ``crawlers/minnano_reuse.py``; 复用关闭 (``scraping.minnano_film_page_reuse_days`` = 0) 时即上述流程.
 走工厂给的标准客户端 (``needs_browser=False``: 普通请求三个出口都 200); 遇 Cloudflare 照客户端已有的机制处理 (站点设置的抓取方式决定,
 ``auto`` 下升级到浏览器后端), 这里不另写熔断或放弃逻辑. 同主机的请求 (含演员资料来源) 经主机门合计不快于每 ``MIN_INTERVAL`` 秒一次.
 
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import override
+from typing import TYPE_CHECKING, override
 from urllib.parse import unquote, urljoin
 
 from parsel import Selector
@@ -29,9 +30,14 @@ from ..actor.sites.minnano import MinnanoActorCrawler
 from ..base import Crawler, CrawlerProfile
 from ..host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
 from ..http import capture_detail, discard_captured
+from ..minnano_reuse import KnownActress, MinnanoReuse
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 from ..parsing import extract_text
 from ..work_number import canonical_number
+
+if TYPE_CHECKING:
+    from ...config import SiteConfig
+    from ..http import HttpClient
 
 MAX_REQUESTS = 3
 """每部最多请求次数 (搜索 + 女优页 + 作品页)."""
@@ -213,6 +219,10 @@ class _Budget:
 class MinnanoFilmCrawler(Crawler):
     """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对才补空字段."""
 
+    def __init__(self, client: HttpClient, config: SiteConfig | None = None, *, reuse: MinnanoReuse | None = None):
+        super().__init__(client, config)
+        self._reuse = reuse  # (fork) 已抓过的演员页复用; ``None`` = 关闭, 走原来的流程
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
@@ -279,6 +289,13 @@ class MinnanoFilmCrawler(Crawler):
     async def _by_actress(
         self, number: str, name: str, actress: MinnanoActorCrawler, budget: _Budget
     ) -> MediaMetadata | None:
+        reuse = self._reuse
+        if reuse is not None and reuse.enabled:  # (fork) 库里已记有这位演员的演员页: 先用留存页 / 已知网址, 不搜索
+            known = await reuse.known(name)
+            if known:
+                handled, found = await self._by_known(number, known, budget, reuse)
+                if handled:
+                    return found
         search_url = actress._search_url(name)
         text = await self._get(search_url, budget)
         if text is None:
@@ -302,26 +319,68 @@ class MinnanoFilmCrawler(Crawler):
             listed = find_listed(parse_actress_page(page_text), number)
             if listed is None:
                 continue
-            work_url = urljoin(url, listed.href)
-            if budget.left:
-                with capture_detail() as capture:
-                    work_text = await self._get(work_url, budget)
-                parsed = parse_work_page(work_text, work_url) if work_text is not None else None
-                if parsed is not None:
-                    if canonical_number(parsed.number) != canonical_number(number):
-                        discard_captured(capture.pages)
-                        continue
-                    return parsed
-                discard_captured(capture.pages)
-            # 作品页取不到 / 额度用完: 用女优页上的列表信息 (已由外链品番核对过).
-            return MediaMetadata(
-                number=number.upper(),
-                title=listed.title or None,
-                actors=[FilmActor(name=n, gender=ActorGender.UNKNOWN) for n in listed.cast],
-                studio=listed.maker,
-                publisher=listed.label,
-                release=listed.release,
-                release_physical=listed.release,
-                source_url=work_url,
-            )
+            found = await self._from_listed(number, url, listed, budget)
+            if found is not None:
+                return found
         return None
+
+    async def _by_known(
+        self, number: str, known: list[KnownActress], budget: _Budget, reuse: MinnanoReuse
+    ) -> tuple[bool, MediaMetadata | None]:
+        """(fork) 用库里已知的演员页判断本番号. 返回 ``(是否已得出结论, 结果)``: 已知的页面都取不到 (404 / 额度用完 / 解析不出作品) 时
+        结论为 False, 调用方走原来的搜索流程. 留存页在有效期内、列表里没有这部片 = 直接未命中, 不发请求; 有 = 只取作品页."""
+        concluded = False
+        for item in known:
+            works: list[ListedWork] = []
+            page = await reuse.stored_page(item)
+            reused = page is not None
+            if page is not None:
+                works = parse_actress_page(page.text)
+            if not works:  # 没有留存 / 留存页解析不出作品: 只取演员页 (跳过搜索)
+                reused = False
+                if not budget.left:
+                    continue
+                text = await self._get(item.url, budget)
+                if text is None:
+                    continue
+                reuse.remember(item.url, text)
+                works = parse_actress_page(text)
+                if not works:
+                    continue
+            listed = find_listed(works, number)
+            if reused:
+                reuse.note_page_reuse(url=item.url, number=number, found=listed is not None)
+            else:
+                reuse.note_url_reuse(url=item.url, number=number)
+            concluded = True
+            if listed is None:
+                continue
+            found = await self._from_listed(number, item.url, listed, budget)
+            if found is not None:
+                return True, found
+        return concluded, None
+
+    async def _from_listed(self, number: str, url: str, listed: ListedWork, budget: _Budget) -> MediaMetadata | None:
+        """女优页的列表里有这部片: 取作品页并核对品番; 品番对不上返回 ``None`` (试下一个候选), 取不到作品页就用列表上的信息."""
+        work_url = urljoin(url, listed.href)
+        if budget.left:
+            with capture_detail() as capture:
+                work_text = await self._get(work_url, budget)
+            parsed = parse_work_page(work_text, work_url) if work_text is not None else None
+            if parsed is not None:
+                if canonical_number(parsed.number) != canonical_number(number):
+                    discard_captured(capture.pages)
+                    return None
+                return parsed
+            discard_captured(capture.pages)
+        # 作品页取不到 / 额度用完: 用女优页上的列表信息 (已由外链品番核对过).
+        return MediaMetadata(
+            number=number.upper(),
+            title=listed.title or None,
+            actors=[FilmActor(name=n, gender=ActorGender.UNKNOWN) for n in listed.cast],
+            studio=listed.maker,
+            publisher=listed.label,
+            release=listed.release,
+            release_physical=listed.release,
+            source_url=work_url,
+        )

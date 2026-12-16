@@ -276,6 +276,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         plugin_manager=plugin_manager,
         sessions=sessions,
         exit_health=exit_health,  # (fork) 代理池
+        repo=repo,  # (fork) minnano 兜底来源复用已抓过的演员页
     )
     sessions.announce_suspensions()  # 重启前还没解除的账号停用: 告警栏照常显示, 到期前仍不请求
     web_client = stack.web_client

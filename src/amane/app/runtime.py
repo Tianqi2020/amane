@@ -16,6 +16,7 @@ from ..crawlers import actor_registry, registry
 from ..crawlers.base import CrawlerProfile
 from ..crawlers.factory import CrawlerFactory
 from ..crawlers.http import HttpClient
+from ..crawlers.minnano_reuse import MinnanoReuse  # (fork)
 from ..crawlers.r18dev import R18Database
 from ..crawlers.r18dev.readings import R18ReadingSource
 from ..db.models import TaskType
@@ -141,6 +142,7 @@ def build_network_stack(
     browser: BrowserPool | None = None,
     sessions: SessionStore | None = None,
     exit_health: ExitHealth | None = None,  # (fork) 代理池: 热重载时传入同一实例, 冷却记录跨重建保留
+    repo: Repository | None = None,  # (fork) minnano 兜底来源复用已抓过的演员页 (找演员与演员页网址); 不传 = 不复用
 ) -> NetworkStack:
     """bootstrap 与热重载共用. r18_db 为会话级只读引擎, 热重载时复用同一实例, 不随配置重建.
 
@@ -250,6 +252,11 @@ def build_network_stack(
         plugin_manager=plugin_manager,
         plugin_configs=hot.plugins,
         nfo_tag_rules=[hot.nfo.tags, NfoConfig().tags],
+        minnano_reuse=(  # (fork)
+            MinnanoReuse(repo, days=hot.scraping.minnano_film_page_reuse_days)
+            if repo is not None and hot.scraping.minnano_film_page_reuse_days > 0
+            else None
+        ),
     )
 
     return NetworkStack(
@@ -595,6 +602,7 @@ class AppRuntime:
             browser=reused_browser,
             sessions=self.sessions,
             exit_health=self.exit_health,  # (fork) 代理池: 重建时也要传, 否则冷却记录被清空
+            repo=self.repo,  # (fork) minnano 复用: 重建时也要传, 否则热重载后兜底来源退回每次搜索
         )
         self.web_client = stack.web_client
         assert self.hot_source is not None

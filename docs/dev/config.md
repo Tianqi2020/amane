@@ -74,6 +74,8 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `network.host_gate_actor_first` (fork, 默认开): 同一主机上演员与影片来源共用的主机门 (`crawlers/host_gate.py`: minnano、seesaawiki.jp、javdatabase) 排队时演员刮削的请求先取 (`ActorCrawler.fetch` 置 `priority_lock.actor_request`), 同级先来后到, 影片请求等满 60 秒 (`priority_lock.AGING_SECONDS`) 后与演员同级以防饿死; 间隔、在途上限、冷却不变. 随热重载对新建的出站通道生效; 关闭后与旧版 FIFO 完全一致. 排队实现见 `crawlers/priority_lock.py`.
 
+`scraping.minnano_film_page_reuse_days` (fork, 默认 30, 0 = 关闭): 作品兜底来源 `minnano_film` 复用库里已有的 minnano 演员页 (留存页原文有效期 / 只复用网址), 逻辑见 [crawlers.md](crawlers.md) 的 `minnano_film` 条. `CrawlerFactory` 在 `build_network_stack(..., repo=...)` 里按它建 `MinnanoReuse` (0 或没传库 = 不建), 启动 (`app/bootstrap.py`) 与热重载 (`AppRuntime._rebuild`) 两处都传库; 随热重载对新建的工厂生效.
+
 ## 设置表单的 schema 扩展
 
 扩展键清单与类型见 `web/src/components/schema-form/schema/types.ts`; 下列两个键是前后端契约, 后端经 `ApplyTiming` / `_visible_when` 写入, 前端在 `FieldRouter` 与 `FieldChrome` 消费:

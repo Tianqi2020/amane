@@ -510,6 +510,35 @@ class SourcesStore:
             row["detail"] = {}
         return row
 
+    async def stored_detail_page(  # (fork) 演员详情页复用 (minnano)
+        self, *, subject_kind: str, subject_key: str, site_key: str, detail_url: str
+    ) -> tuple[bytes, datetime] | None:
+        """某个对象 (如一位演员) 在某站当前快照的最新一份留存页面原文与它的取页时刻; 没有留存、库不可用、出错都返回 ``None``.
+
+        只读: 当前快照 (没被取代的) 及其 ``snapshot_seen`` 关联的页面里, 正文哈希非空且原文库里取得到的最新一份.
+        """
+        if self._pages is None:
+            return None
+        try:
+            conn = await self.connection()
+            async with conn.execute(
+                "SELECT pf.page_sha256, pf.fetched_at FROM snapshots s JOIN page_fetches pf ON pf.snapshot_id = s.id "
+                "WHERE s.subject_kind = ? AND s.subject_key = ? AND s.site_key = ? AND s.detail_url = ? "
+                "AND s.superseded_by IS NULL AND pf.superseded_by IS NULL AND pf.truncated = 0 "
+                "AND pf.page_sha256 IS NOT NULL ORDER BY pf.fetched_at DESC, pf.id DESC LIMIT 3",
+                (subject_kind, subject_key, site_key, normalize_detail_url(detail_url)),
+            ) as cur:
+                rows = [(str(row[0]), str(row[1])) for row in await cur.fetchall()]
+            for sha, fetched_at in rows:
+                body = await self._pages.get(sha)
+                if body is not None:
+                    return body, datetime.fromisoformat(fetched_at)
+        except DatabaseUnavailable:
+            return None
+        except Exception:
+            logger.error("sources stored page lookup failed", subject_key=subject_key, site=site_key, exc_info=True)
+        return None
+
     async def _movie_rows(
         self, column: str, values: Sequence[Any]
     ) -> list[tuple[Any, Any, str, tuple[str, int], bytes]]:

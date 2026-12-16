@@ -21,6 +21,7 @@ from amane.utils.dates import normalize_calendar_date
 
 from ...base import CrawlerProfile
 from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
+from ...http import capture_detail
 from ...parsing import extract_text, is_same_name, normalize_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -40,9 +41,18 @@ _CUP_RE = re.compile(r"([A-Z]+)カップ", re.IGNORECASE)
 _ACTRESS_HREF_RE = re.compile(r"actress\d+\.html", re.IGNORECASE)
 _WORK_DATE_RE = re.compile(r"^(\d{4})/(\d{2})/(\d{2})$")
 _MAX_TITLES = 100
+_THUMBNAIL_PATH = "/p_actress_125_125/"
+
+
+def is_minnano_thumbnail(url: str) -> bool:
+    """(fork) 是 minnano 主机上的 125px 缩略图 (``/p_actress_125_125/…``): 站点只给这一档, 同一位演员别的来源有图时不必先下载它."""
+    parts = urlsplit(url)
+    return (parts.hostname or "").lower() == MINNANO_HOST and _THUMBNAIL_PATH in parts.path
 
 
 class MinnanoActorCrawler(ActorCrawler):
+    accepts_known_url = True  # (fork) 库里已记有演员页网址时跳过搜索 (``handlers/actor_scrape.py``)
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
@@ -109,9 +119,11 @@ class MinnanoActorCrawler(ActorCrawler):
         return out
 
     async def _scrape(self, url: str) -> ActorMetadata | None:
-        text = await paced(
-            self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies)
-        )
+        # (fork) 演员页原文交给调用方的收集器 (``collect_details``), 存进第一层: 兜底来源 minnano_film 之后复用它, 不再重抓
+        with capture_detail():
+            text = await paced(
+                self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies)
+            )
         return parse_minnano_detail(text, page_url=url, base_url=self.base_url)
 
 

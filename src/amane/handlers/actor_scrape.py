@@ -41,7 +41,11 @@ from ..aggregate.stale import (
 )
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
+from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
+from ..crawlers.http import collect_details  # (fork)
+from ..crawlers.minnano_reuse import known_minnano_url  # (fork)
+from ..crawlers.parsing import is_same_name  # (fork)
 from ..crawlers.priority_lock import fetch_as_actor
 from ..crawlers.queue_clock import QueueClock  # (fork)
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
@@ -515,8 +519,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 task_id=get_task_id(),
                 sites=ResourceSites.build(extra=image_origin),
             ):
+                landed = False
                 for url in merged.image_urls:
-                    await self._resource_store.acquire(url, self._web_client, kind="actor", size_policy=policy)
+                    if landed and is_minnano_thumbnail(url):
+                        # (fork) 前面已有图落盘: 125px 缩略图 (minnano 主机门每 6 秒一次) 留在候选里, 界面要用时经图片代理按需下载
+                        rec.info("actor image skipped: minnano thumbnail (earlier image landed)", url=url)
+                        continue
+                    got = await self._resource_store.acquire(url, self._web_client, kind="actor", size_policy=policy)
+                    landed = landed or got is not None
         await self.report_progress(progress_total - 1, progress_total, "images")
 
         # 本次没真正取到的站, 库里的旧快照保留 (数据三层: 外部原始数据): 缓存命中的原样不动 (含 _ 开头的内部键,
@@ -982,9 +992,36 @@ async def _fetch_site(
             _attempt("error", type(exc).__name__)
             raise
 
+    async def _by_known_url() -> ActorMetadata | None:
+        """(fork) 库里已记有这位演员在本站的详情页网址 (``Actor.raw``): 直接取页, 跳过搜索. 取到的名字 / 别名与查找名都对不上 (或页面
+        取不到) 时当作没用上, 退回按名字搜索."""
+        if not (isinstance(crawler, ActorCrawler) and crawler.accepts_known_url and legacy_raw is not None):
+            return None
+        url = known_minnano_url(legacy_raw) if site == SiteName.MINNANO else None
+        if url is None:
+            return None
+        try:
+            meta = await crawler.fetch_known(url)
+        except SourceError as exc:
+            if exc.reason not in _LOOKUP_MISS_REASONS:
+                raise
+            return None
+        if meta is None:
+            return None
+        found = {n for n in (meta.name, *meta.aliases) if n}
+        if not any(is_same_name(known, wanted) for known in found for wanted in names):
+            rec.info("actor known url mismatch, falling back to search", site=site, url=url)
+            collector.pages.clear()
+            return None
+        rec.info("actor known url used: search skipped", site=site, url=url, est_saved_requests=1)
+        return meta
+
     async def _lookup_names() -> ActorMetadata | None:
         last_error: SourceError | None = None
         tried: set[str] = set()
+        known_meta = await _by_known_url()  # (fork)
+        if known_meta is not None:
+            return known_meta
         for name in names:
             # 不同写法落到同一个请求 (同一地址 / 检索词) 时只试一次: 异体字变体常和真名编码后相同.
             key = crawler.request_key(name) if isinstance(crawler, ActorCrawler) else name
@@ -1005,7 +1042,8 @@ async def _fetch_site(
             raise last_error
         return None
 
-    fetched = await invoke_source(site, _by_lookup_name)
+    with collect_details() as collector:  # (fork) 演员页原文 (minnano) 随快照存进第一层, 兜底来源之后复用
+        fetched = await invoke_source(site, _by_lookup_name)
     if fetched is None:
         if not attempted and not skipped:
             _attempt("miss")
@@ -1022,7 +1060,7 @@ async def _fetch_site(
                 payload=fetched.model_dump(exclude_none=False),
                 detail_url=fetched.source_url,
                 fetched_at=datetime.now(UTC),
-                pages=[],
+                pages=list(collector.pages),  # (fork) 只有声明了详情阶段截取的来源 (minnano) 才有页面
                 duration_ms=round((time.monotonic() - started_at) * 1000),
             )
         )

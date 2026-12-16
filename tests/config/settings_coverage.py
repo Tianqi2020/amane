@@ -122,6 +122,13 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.extrafanart_archive_fallback": (
         "tests/media/test_archive_still.py::test_switch_off_never_touches_archive",
     ),
+    "scraping.minnano_film_page_reuse_days": (
+        "tests/crawlers/test_minnano_reuse.py::test_zero_days_disables_reuse_in_network_stack",
+        "tests/api/test_worker_swap.py::test_minnano_reuse_setting_reaches_factory_at_startup_and_on_rebuild",
+        "tests/crawlers/test_minnano_reuse.py::test_stored_page_validity_follows_the_setting",
+        "tests/crawlers/test_minnano_reuse.py::test_zero_days_keeps_the_original_search_flow",
+        "tests/crawlers/test_minnano_reuse.py::test_stored_page_older_than_days_is_not_used",
+    ),
     "scraping.poster_ratio": (f"{_BEHAVIOR_NEW}::test_poster_ratio_sets_cropped_width",),
     "scraping.cover_ratio_tolerance": ("tests/media/test_cover_ratio.py::test_cover_tolerance_decides",),
     "scraping.poster_ratio_tolerance": ("tests/media/test_cover_ratio.py::test_poster_tolerance_decides",),
