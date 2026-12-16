@@ -262,7 +262,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
 
         # (fork) 只填空来源按需 (avwiki_perfect 与 sougouwiki 同主机串行限速): 先留着, 其它站出结果后档案有空 / 取值矛盾才问 (``actor_fill_gate``)
         fill_held = held_fill_sites(
-            cfg.fill_only_mode, ask=payload.ask_javdb, no_defer=payload.no_defer or named_sites, sites=[*sites, *deferred]
+            cfg.fill_only_mode,
+            ask=payload.ask_javdb,
+            no_defer=payload.no_defer or named_sites,
+            sites=[*sites, *deferred],
         )
         if fill_held and not [s for s in sites if s not in fill_held]:
             fill_held = []  # 站点里只剩只填空来源: 不留着, 否则没有可查的站

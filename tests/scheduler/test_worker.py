@@ -873,7 +873,9 @@ async def _set_retries(repo: Repository, task_id: int, retries: int) -> None:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_interrupt_count_resets_once_task_survives_grace(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_interrupt_count_resets_once_task_survives_grace(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """B8: 计数类型的任务撑过宽限期, 累计的被中断次数清零; 没撑过 (一跑就崩) 则保留."""
     monkeypatch.setattr(worker_module, "INTERRUPT_GRACE_SECONDS", 0.2)
     handler = BlockingHandler()

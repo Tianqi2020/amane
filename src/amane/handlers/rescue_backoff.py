@@ -30,9 +30,9 @@ from .models import ScrapePayload
 from .rescue_failures import empty_wanted_fields
 
 if TYPE_CHECKING:
-    from ..db.rescue_failure_models import RescueFailure
     from ..config.manager import HotSettings
     from ..db.repository import Repository
+    from ..db.rescue_failure_models import RescueFailure
 
 logger = structlog.get_logger(__name__)
 

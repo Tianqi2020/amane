@@ -78,7 +78,11 @@ async def schedule_actor_retries(
                 continue
             failing.add((actor_id, site))
             retries, last = state.get((actor_id, site), (0, None))
-            if retries >= MAX_RETRIES or retry_decision(snapshot, stamp) != "retry" or not retry_due(retries, last, stamp):
+            if (
+                retries >= MAX_RETRIES
+                or retry_decision(snapshot, stamp) != "retry"
+                or not retry_due(retries, last, stamp)
+            ):
                 continue
             due.setdefault(actor_id, []).append(site)
     # 站点后来取到了 (不再带失败标记): 次数清零
