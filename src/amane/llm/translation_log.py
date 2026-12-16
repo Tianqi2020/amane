@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -34,7 +34,7 @@ _LOG: ContextVar[list[TranslationEvent] | None] = ContextVar("translation_log", 
 
 
 @contextmanager
-def translation_log() -> Iterator[list[TranslationEvent]]:
+def translation_log() -> Generator[list[TranslationEvent]]:
     """收集这段代码 (及它派生的任务) 里每次影片字段翻译的记录; 没套这个上下文时不收集."""
     events: list[TranslationEvent] = []
     token = _LOG.set(events)

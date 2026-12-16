@@ -49,9 +49,9 @@ from .models import SourcesBackfillPayload, SourcesBackfillResult
 from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
-    from ..config import NfoTagRules
     from ..crawlers.factory import CrawlerFactory
     from ..db.repository import Repository
+    from ..parsing.generated_tags import NfoTagRules
     from ..sources.store import SourcesStore
 
 logger = structlog.get_logger()

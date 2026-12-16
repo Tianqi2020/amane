@@ -101,7 +101,7 @@ async def test_page_carries_version_import_time_and_whitelisted_detail(
         "dump_etag": "etag-1",
         "dump_last_modified": None,
     }
-    assert set(page.origin_detail) <= ORIGIN_DETAIL_KEYS["db"]
+    assert set(page.origin_detail or {}) <= ORIGIN_DETAIL_KEYS["db"]
     assert json.loads(page.body)["video"]["content_id"] == "ssis00497"
     assert (
         page.body
