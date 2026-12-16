@@ -1353,6 +1353,10 @@ class ActorScrapePayload(BaseModel):
         default=False,
         description="(fork) 补抓被推迟的站 (``handlers/actor_defer.py``): 不设排队上限, 一直等限速许可",
     )
+    ask_javdb: bool = Field(
+        default=False,
+        description="(fork) 用户手动重刮: javdb 按需模式下也请求 javdb (``handlers/actor_javdb_gate.py``); 批量触发不设",
+    )
 
 
 class ActorScrapeResult(BaseModel):
@@ -2048,6 +2052,11 @@ class ReviewRejudgePayload(BaseModel):
     all_samples: bool = Field(
         default=False, exclude_if=lambda v: not v, description="预估时每种结果列出全部样例"
     )  # (fork)
+    preview_id: int | None = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="预估时冻结的范围 (``review_rejudge_previews``): 只处理预估判过的行, 预估后变动的行单独跳过; 给了它就不再看 ``token``",
+    )  # (fork)
 
 
 class RejudgeSamplePayload(BaseModel):  # (fork)
@@ -2067,6 +2076,7 @@ class RejudgePreviewSnapshot(BaseModel):  # (fork)
     reasons: dict[str, int] = Field(default_factory=dict)
     rescrape_films: int = 0
     token: str
+    preview_id: int | None = None  # (fork) 冻结范围的编号, 执行时带上
 
 
 class ReviewRejudgeResult(BaseModel):
@@ -2078,6 +2088,8 @@ class ReviewRejudgeResult(BaseModel):
     """真写库的各结果计数."""
     skipped_changed: int = 0
     """判定到落库之间行已被改动而跳过的条数."""
+    skipped_ids: list[int] = Field(default_factory=list, exclude_if=lambda v: not v)  # (fork)
+    """冻结范围执行时, 预估之后变动而被跳过的审核行 id (最多 2000 个; 总数见 ``skipped_changed``)."""
     skipped_groups: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)  # (fork)
     """组合重审里整组跳过的子类别 (现判与预估不同, 含前面几组写库带来的变化): 需要重新预估再做; 没有时不出现在载荷里."""
     task_id: int | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)

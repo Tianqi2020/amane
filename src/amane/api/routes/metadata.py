@@ -33,6 +33,7 @@ from ...media import manual_crop_image
 from ...media.resource_store import ResourceStore
 from ...parsing import FilePhaseSummary as ParsedFilePhase
 from ...parsing import summarize_file_phases
+from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...semantic import SemanticUnavailable
 from ...utils.collections import unique_ids
 from ...utils.dates import normalize_calendar_date
@@ -821,6 +822,7 @@ async def discard_metadata(
     task = await repo.create_task(
         task_type=TaskType.DISCARD,
         payload=DiscardPayload(metadata_id=metadata_id, reasons=req.reasons, comment=req.comment),
+        priority=interactive_priority(config.hot, TaskType.DISCARD),  # (fork) 交互任务提档
     )
     assert task.id is not None
     logger.info("discard submitted", task_id=task.id, metadata_id=metadata_id, new_reasons=len(new_reasons))
@@ -925,7 +927,7 @@ async def get_discard_archives(metadata_id: int, repo: RepoDep, config: ConfigDe
 
 
 @router.post("/discard/movie-nfo/backfill", status_code=202)
-async def backfill_discard_movie_nfo(repo: RepoDep) -> MetadataDiscardTaskResponse:
+async def backfill_discard_movie_nfo(repo: RepoDep, config: ConfigDep) -> MetadataDiscardTaskResponse:
     """给已弃置的影片一次性补写 ``movie.nfo``; 提交 ``DISCARD_MOVIE_NFO`` (只经此端点入队, 只能由用户触发).
 
     之前弃置的片没有这份副本, Emby 里只剩番号和海报. 任务对弃置记录里仍处于弃置状态的影片逐个文件夹处理: 文件夹里
@@ -942,7 +944,11 @@ async def backfill_discard_movie_nfo(repo: RepoDep) -> MetadataDiscardTaskRespon
     )
     if active:
         raise HTTPException(status_code=409, detail="已有补写 movie.nfo 的任务在排队或运行")
-    task = await repo.create_task(task_type=TaskType.DISCARD_MOVIE_NFO, payload=DiscardMovieNfoPayload())
+    task = await repo.create_task(
+        task_type=TaskType.DISCARD_MOVIE_NFO,
+        payload=DiscardMovieNfoPayload(),
+        priority=interactive_priority(config.hot, TaskType.DISCARD_MOVIE_NFO),  # (fork) 交互任务提档
+    )
     assert task.id is not None
     logger.info("discard movie nfo backfill submitted", task_id=task.id)
     return MetadataDiscardTaskResponse(task_id=task.id)
@@ -973,6 +979,7 @@ async def restore_discard(
     task = await repo.create_task(
         task_type=TaskType.DISCARD_RESTORE,
         payload=DiscardRestorePayload(metadata_id=metadata_id, clear_only=req.clear_only),
+        priority=interactive_priority(config.hot, TaskType.DISCARD_RESTORE),  # (fork) 交互任务提档
     )
     assert task.id is not None
     logger.info("discard restore submitted", task_id=task.id, metadata_id=metadata_id, clear_only=req.clear_only)

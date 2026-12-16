@@ -22,6 +22,7 @@ from ...db.repo_types import ActorBrowseItem, ActorBrowseParams, ActorPersonFiel
 from ...enums import MetadataField
 from ...handlers import ActorOverviewTranslatePayload, ActorScrapePayload
 from ...media import manual_crop_image
+from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...utils.collections import unique_ids
 from ...utils.dates import normalize_calendar_date
 from ...utils.model import to_resp
@@ -386,7 +387,10 @@ async def scrape_actor(actor_id: int, repo: RepoDep, req: ActorScrapeRequest | N
         raise HTTPException(status_code=404, detail="演员不存在")
     body = req or ActorScrapeRequest()
     task = await repo.create_task(
-        task_type=TaskType.ACTOR_SCRAPE, payload=ActorScrapePayload(actor_id=actor_id, use_cache=body.use_cache)
+        task_type=TaskType.ACTOR_SCRAPE,
+        payload=ActorScrapePayload(
+            actor_id=actor_id, use_cache=body.use_cache, ask_javdb=True
+        ),  # (fork) javdb 按需: 手动重刮要问
     )
     logger.info("actor scrape task created", actor_id=actor_id, task_id=task.id)
     return to_resp(TaskResponse, task)
@@ -429,7 +433,7 @@ async def translate_actor_overview(
     task = await repo.create_task(
         task_type=TaskType.ACTOR_OVERVIEW_TRANSLATE,
         payload=ActorOverviewTranslatePayload(actor_ids=[actor_id], force=True, force_lang=force_lang),
-        priority=0,
+        priority=interactive_priority(config.hot, TaskType.ACTOR_OVERVIEW_TRANSLATE),  # (fork) 交互任务提档
     )
     logger.info("actor overview translate task created", actor_id=actor_id, task_id=task.id)
     return to_resp(TaskResponse, task)

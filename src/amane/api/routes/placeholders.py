@@ -4,11 +4,15 @@ import structlog
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ValidationError
 
-from ...media.placeholder_scan import ScanHit, scan_stored_resources
+from ...media.placeholder_auto import AutoReport, auto_adjudicate, undo_rule
+from ...media.placeholder_scan import RowInfo, ScanHit, ScanReport, Usage, scan_stored_resources
 from ...media.placeholders import size_policy_from_config
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.placeholders import (
     ConfirmedHash,
+    PlaceholderAutoUndoRequest,
+    PlaceholderAutoUndoResponse,
+    PlaceholderAutoVerdict,
     PlaceholderReview,
     PlaceholderScanHit,
     PlaceholderScanRequest,
@@ -90,8 +94,19 @@ async def scan_placeholders(
     ``mark=true`` 时命中占位表的行打 ``meta["placeholder"]`` (不删行、不删文件), 大小疑似的记进待审清单; 默认只出清单.
     """
     req = req or PlaceholderScanRequest()
+    policy = size_policy_from_config(config.hot.scraping)
+    auto = AutoReport()
+
+    async def augment(rows: list[RowInfo], usages: dict[str, list[Usage]], found: ScanReport) -> None:
+        # (fork) 自动校准图源 / 同片别站比封面 / 同一网址多个番号共用 (``media/placeholder_auto.py``), 设置 scraping.placeholder_auto
+        await auto_adjudicate(runtime.resource_store, repo, rows, usages, found, auto, policy=policy, apply=req.mark)
+
     report = await scan_stored_resources(
-        runtime.resource_store, repo, policy=size_policy_from_config(config.hot.scraping), mark=req.mark
+        runtime.resource_store,
+        repo,
+        policy=policy,
+        mark=req.mark,
+        augment=augment if config.hot.scraping.placeholder_auto else None,
     )
     return PlaceholderScanResponse(
         scanned=report.scanned,
@@ -99,4 +114,19 @@ async def scan_placeholders(
         suspects=[_hit(h) for h in report.suspects[:_LIST_LIMIT]],
         shared_hash=[_hit(h) for h in report.shared[:_LIST_LIMIT]],
         truncated=max(len(report.placeholders), len(report.suspects), len(report.shared)) > _LIST_LIMIT,
+        calibrated=sorted(auto.calibrated),
+        auto_verdicts=[
+            PlaceholderAutoVerdict(rule=v.rule, sha256=v.sha256, url=v.url, verdict=v.verdict, basis=v.basis)
+            for v in auto.verdicts
+        ],
     )
+
+
+@router.post("/auto-undo")
+async def undo_auto_rule(req: PlaceholderAutoUndoRequest, runtime: RuntimeDep) -> PlaceholderAutoUndoResponse:
+    """(fork) 撤销一条自动规则: 它的自动裁决移回待审清单, 它打的占位标记去掉 (不动文件). 要让它不再自动判, 关设置 scraping.placeholder_auto."""
+    try:
+        reverted, unmarked = await undo_rule(runtime.resource_store, req.rule)
+    except OSError as e:
+        raise HTTPException(status_code=503, detail=f"待审清单暂时不能写入: {e}") from e
+    return PlaceholderAutoUndoResponse(reverted_verdicts=reverted, unmarked_rows=unmarked)

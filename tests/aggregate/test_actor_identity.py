@@ -234,13 +234,13 @@ class TestIndependentVotes:
         """身体数据票数相同: 按资料来源顺序取优先站的值 (不算冲突), 生日打平仍是冲突."""
         results = {
             "javdb": ActorMetadata(name="X", hip=88, birthday="1990-01-01"),
-            "minnano": ActorMetadata(name="X", hip=99, birthday="1991-01-01"),
+            "minnano": ActorMetadata(name="X", hip=92, birthday="1991-01-01"),
         }
         evidence = dict.fromkeys(results, Evidence.NONE)
         votes = vote_fields(results, evidence, order=ORDER, tiebreak_fields=TIEBREAK_FIELDS)  # type: ignore[arg-type]
-        assert votes["hip"].conflict is False and votes["hip"].winner == 99
+        assert votes["hip"].conflict is False and votes["hip"].winner == 92
         assert votes["hip"].winner_site == "minnano" and votes["hip"].tiebreak == "priority"
-        assert votes["hip"].candidates == {"88": ("javdb",), "99": ("minnano",)}  # 各方候选保留
+        assert votes["hip"].candidates == {"88": ("javdb",), "92": ("minnano",)}  # 各方候选保留
         assert votes["birthday"].conflict is True and votes["birthday"].winner is None
 
     def test_body_data_strict_majority_is_not_a_tiebreak(self):

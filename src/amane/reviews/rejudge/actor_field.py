@@ -23,8 +23,10 @@ from ...aggregate.actor_identity import (
     Evidence,
     FieldVote,
     assess_film_overlap,
+    source_group,
     vote_fields,
 )
+from ...aggregate.actor_vote import STORED_SITE, settle_tie_vote
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldReviewStatus
@@ -45,7 +47,8 @@ def vote_for_candidates(
 ) -> FieldVote | None:
     """用审核行存的候选 (取值 -> 站点) 按现行计票规则重新定一次; 字段不参与计票或取值解析不了返回 ``None``.
 
-    ``order`` 是演员资料来源顺序, 候选里不在其中的站排在最后. 与刮削时共用 ``vote_fields``, 容差与分组都一致."""
+    ``order`` 是演员资料来源顺序, 候选里不在其中的站排在最后. 与刮削时共用 ``vote_fields``, 容差与分组都一致.
+    候选里代表库内现值的假站点 (``STORED_SITE``) 不是来源, 不计票."""
     if field not in VOTE_FIELDS:
         return None
     results: dict[str, ActorMetadata] = {}
@@ -55,6 +58,8 @@ def vote_for_candidates(
         except ValueError:
             return None
         for site in sites:
+            if site == STORED_SITE:
+                continue
             results[site] = ActorMetadata.model_validate({"name": "", field: parsed})
     if not results:
         return None
@@ -123,6 +128,18 @@ class ActorFieldRejudger(RowRejudger):
         vote = vote_for_candidates(row.field, row.candidates, order=order, confirmed_sites=confirmed)
         if vote is None:
             return RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
+        if (
+            any(STORED_SITE in given for given in row.candidates.values())
+            and len({source_group(s) for s in sites if s != STORED_SITE}) < 2
+        ):
+            return RejudgeOutcome.KEEP, "只有一个独立来源与库内现值不一致, 仍需人工核对", {}
+        if vote.tiebreak and row.field in _NUMERIC_FIELDS:  # 同票: 库内值是其中一方就保留, 不是任何一方就继续待审
+            stored = getattr(actor, row.field, None)
+            vote = settle_tie_vote(
+                row.field, vote, stored if isinstance(stored, int) else None, (actor.field_sources or {}).get(row.field)
+            )
+            if vote.conflict:
+                return RejudgeOutcome.KEEP, "同票且库内现值不是其中任何一方, 仍待人工核对", {}
         if vote.conflict:
             return (
                 RejudgeOutcome.KEEP,
@@ -131,7 +148,9 @@ class ActorFieldRejudger(RowRejudger):
             )
         resolution = AUTO_PRIORITY if vote.tiebreak else AUTO_MAJORITY
         how = (
-            f"独立来源票数相同, 身体数据按资料来源顺序取 {vote.winner_site} 的值"
+            "独立来源票数相同, 库内现值是其中一方, 保留库内值"
+            if vote.tiebreak == "stored"
+            else f"独立来源票数相同, 身体数据按资料来源顺序取 {vote.winner_site} 的值"
             if vote.tiebreak
             else f"独立来源票数严格多的一方胜 ({vote.winner_site} 一方)"
         )
