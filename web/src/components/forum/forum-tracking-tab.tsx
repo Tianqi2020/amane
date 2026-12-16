@@ -1,6 +1,6 @@
-import { Badge, Loader, Stack, Table, Text } from "@mantine/core";
+import { Alert, Badge, Button, Center, Group, Loader, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconTrash } from "@tabler/icons-react";
+import { IconAlertCircle, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -12,7 +12,8 @@ import {
 import type { ForumTrackingItem } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
-import { ListPagination } from "@/components/common/list-pagination";
+import { ListToolbar } from "@/components/common/list-toolbar";
+import { TabToolbar } from "@/components/common/tab-toolbar";
 import { extractErrorMessage } from "@/lib/api-error";
 import { notificationColor } from "@/lib/ui-colors";
 import { useUrlPage } from "@/lib/url-state";
@@ -57,81 +58,106 @@ export function ForumTrackingTab() {
   });
   const data = query.data;
   return (
-    <Stack gap="md">
-      {query.isLoading && <Loader size="sm" />}
+    <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
+      <TabToolbar
+        start={
+          data && (
+            <Text size="sm" c="dimmed">
+              {t("forum:links.tracking.count", { count: data.total })}
+            </Text>
+          )
+        }
+      />
+      {query.isLoading && (
+        <Center>
+          <Loader size="sm" />
+        </Center>
+      )}
       {query.error && (
-        <Text c="red" size="sm">
-          {extractErrorMessage(query.error, t("common:status.error"))}
-        </Text>
+        <Alert
+          color="red"
+          variant="light"
+          title={t("forum:links.loadFailed")}
+          icon={<IconAlertCircle size={16} />}
+        >
+          <Group gap="sm" wrap="wrap">
+            <Text size="sm">{extractErrorMessage(query.error, t("forum:links.loadFailed"))}</Text>
+            <Button size="xs" variant="default" onClick={() => void query.refetch()}>
+              {t("forum:links.retry")}
+            </Button>
+          </Group>
+        </Alert>
       )}
       {data && data.items.length === 0 && <EmptyState message={t("forum:links.tracking.empty")} />}
       {data && data.items.length > 0 && (
-        <Table.ScrollContainer minWidth={640}>
-          <Table highlightOnHover>
-            <Table.Thead>
-              <Table.Tr>
-                <Table.Th>{t("forum:links.tracking.number")}</Table.Th>
-                <Table.Th>{t("forum:links.tracking.status")}</Table.Th>
-                <Table.Th>{t("forum:links.tracking.origin")}</Table.Th>
-                <Table.Th>{t("forum:links.tracking.nextSearch")}</Table.Th>
-                <Table.Th>{t("forum:links.tracking.lastSearch")}</Table.Th>
-                <Table.Th>{t("forum:links.tracking.stopAfter")}</Table.Th>
-                <Table.Th />
-              </Table.Tr>
-            </Table.Thead>
-            <Table.Tbody>
-              {data.items.map((item) => (
-                <Table.Tr key={item.number}>
-                  <Table.Td>{item.number}</Table.Td>
-                  <Table.Td>
-                    <Stack gap={2} align="flex-start">
-                      <RowStatus item={item} />
-                      {item.last_result && (
-                        <Text size="xs" c="dimmed">
-                          {t(`forum:links.tracking.result.${item.last_result}` as never, {
-                            defaultValue: item.last_result,
-                          })}
-                        </Text>
-                      )}
-                    </Stack>
-                  </Table.Td>
-                  <Table.Td>
-                    {item.origin === "manual"
-                      ? t("forum:links.tracking.originManual")
-                      : t("forum:links.tracking.originWanted")}
-                  </Table.Td>
-                  <Table.Td>
-                    {formatTime(item.next_search_at) || t("forum:links.tracking.none")}
-                  </Table.Td>
-                  <Table.Td>
-                    {formatTime(item.last_searched_at) || t("forum:links.tracking.none")}
-                  </Table.Td>
-                  <Table.Td>
-                    {formatTime(item.stop_after) || t("forum:links.tracking.none")}
-                  </Table.Td>
-                  <Table.Td>
-                    <HintedActionIcon
-                      variant="subtle"
-                      color="red"
-                      label={t("forum:links.tracking.remove")}
-                      loading={drop.isPending && drop.variables?.path.number === item.number}
-                      onClick={() => drop.mutate({ path: { number: item.number } })}
-                    >
-                      <IconTrash size={16} />
-                    </HintedActionIcon>
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        </Table.ScrollContainer>
-      )}
-      {data && (
-        <ListPagination
+        <ListToolbar
           totalPages={Math.max(1, Math.ceil(data.total / PAGE_SIZE))}
           page={page}
           onChange={setPage}
-        />
+        >
+          <Table.ScrollContainer minWidth={640}>
+            <Table highlightOnHover>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>{t("forum:links.tracking.number")}</Table.Th>
+                  <Table.Th>{t("forum:links.tracking.status")}</Table.Th>
+                  <Table.Th>{t("forum:links.tracking.origin")}</Table.Th>
+                  <Table.Th>{t("forum:links.tracking.nextSearch")}</Table.Th>
+                  <Table.Th>{t("forum:links.tracking.lastSearch")}</Table.Th>
+                  <Table.Th>{t("forum:links.tracking.stopAfter")}</Table.Th>
+                  <Table.Th />
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {data.items.map((item) => (
+                  <Table.Tr key={item.number}>
+                    <Table.Td>{item.number}</Table.Td>
+                    <Table.Td>
+                      <Stack gap={2} align="flex-start">
+                        <RowStatus item={item} />
+                        {item.last_result && (
+                          <Text size="xs" c="dimmed">
+                            {t(`forum:links.tracking.result.${item.last_result}` as never, {
+                              defaultValue: item.last_result,
+                            })}
+                          </Text>
+                        )}
+                      </Stack>
+                    </Table.Td>
+                    <Table.Td>
+                      {item.origin === "manual"
+                        ? t("forum:links.tracking.originManual")
+                        : t("forum:links.tracking.originWanted")}
+                    </Table.Td>
+                    <Table.Td>
+                      {formatTime(item.next_search_at) || t("forum:links.tracking.none")}
+                    </Table.Td>
+                    <Table.Td>
+                      {formatTime(item.last_searched_at) || t("forum:links.tracking.none")}
+                    </Table.Td>
+                    <Table.Td>
+                      {formatTime(item.stop_after) || t("forum:links.tracking.none")}
+                    </Table.Td>
+                    <Table.Td>
+                      {/* 想要清单来源的项每次任务都会同步回来, 删不掉: 要到 JavLibrary 上取消想要 */}
+                      {item.origin === "manual" && (
+                        <HintedActionIcon
+                          variant="subtle"
+                          color="red"
+                          label={t("forum:links.tracking.remove")}
+                          loading={drop.isPending && drop.variables?.path.number === item.number}
+                          onClick={() => drop.mutate({ path: { number: item.number } })}
+                        >
+                          <IconTrash size={16} />
+                        </HintedActionIcon>
+                      )}
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Table.ScrollContainer>
+        </ListToolbar>
       )}
     </Stack>
   );

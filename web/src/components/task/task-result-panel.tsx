@@ -1039,8 +1039,10 @@ function JavlibrarySyncCounts({
 function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "forum_search" }> }) {
   const { t } = useTranslation("tasks");
   if (result.skipped) {
+    // 跳过不是故障: 登录窗口占着浏览器用黄色 (下次会重试), 其余 (总开关 / 额度为 0) 用灰色
+    const tone = result.stopped === "browser_busy" ? "warning" : "neutral";
     return (
-      <Text size="sm" c="dimmed">
+      <Text size="sm" c={toneColor(tone)}>
         {t("result.forumSearch.skipped", { value: result.skipped })}
       </Text>
     );
@@ -1051,7 +1053,7 @@ function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "fo
   return (
     <Stack gap={4}>
       {result.stopped && (
-        <Text size="sm" c="red">
+        <Text size="sm" c={toneColor(result.stopped === "disabled" ? "neutral" : "danger")}>
           {t(`result.forumSearch.stopped.${result.stopped}` as never, {
             defaultValue: result.stopped,
           })}

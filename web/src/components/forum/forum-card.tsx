@@ -14,9 +14,9 @@ import {
   runForumSearchMutation,
   startForumLoginMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { LoginStatus, LoginWindowResponse } from "@/client/types.gen";
+import type { ForumLastRun, LoginStatus, LoginWindowResponse } from "@/client/types.gen";
 import { extractErrorMessage } from "@/lib/api-error";
-import { notificationColor } from "@/lib/ui-colors";
+import { notificationColor, toneColor, type StatusTone } from "@/lib/ui-colors";
 
 /** 登录状态徽标颜色: 已登录 teal, 要处理 (未登录 / 需验证) yellow 与 red, 未知 gray. */
 const LOGIN_STATE_COLOR: Record<LoginStatus, string> = {
@@ -37,7 +37,7 @@ function formatTime(value: string | number | null | undefined): string {
  * 开关、账号密码、次数上限、窗口方式等字段由下面的表单负责.
  */
 export function ForumCard() {
-  const { t } = useTranslation(["forum", "common"]);
+  const { t } = useTranslation(["forum", "common", "tasks"]);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const status = useQuery({
@@ -97,7 +97,6 @@ export function ForumCard() {
 
   const login = data?.login;
   const lastRun = data?.last_run;
-  const stoppedReason = lastRun?.result?.stopped ?? undefined;
   return (
     <Stack gap="sm" mb="md">
       <Stack gap={4}>
@@ -181,16 +180,7 @@ export function ForumCard() {
         )}
       </Stack>
 
-      {stoppedReason !== undefined && lastRun && (
-        <Alert color="red" variant="light">
-          {t("forum:card.lastRunStopped", {
-            id: lastRun.task_id,
-            reason: t(`tasks:result.forumSearch.stopped.${stoppedReason}` as never, {
-              defaultValue: stoppedReason,
-            }),
-          })}
-        </Alert>
-      )}
+      {lastRun && <LastRunNote lastRun={lastRun} />}
 
       <Group gap="xs" wrap="wrap">
         <Button
@@ -230,16 +220,14 @@ export function ForumCard() {
             </Text>
           )}
           {lastRun && (
-            <Text size="xs" c={lastRun.error ? "red" : "dimmed"}>
-              {lastRun.error
-                ? lastRun.error
-                : t("forum:card.lastRun", {
-                    id: lastRun.task_id,
-                    status: lastRun.status,
-                    searched: lastRun.result?.searched ?? 0,
-                    downloaded: lastRun.result?.downloaded ?? 0,
-                    links: lastRun.result?.links ?? 0,
-                  })}
+            <Text size="xs" c="dimmed">
+              {t("forum:card.lastRun", {
+                id: lastRun.task_id,
+                status: t(`forum:card.status.${lastRun.status}`),
+                searched: lastRun.result?.searched ?? 0,
+                downloaded: lastRun.result?.downloaded ?? 0,
+                links: lastRun.result?.links ?? 0,
+              })}
             </Text>
           )}
         </Stack>
@@ -288,4 +276,29 @@ function LoginWindowNote({ window }: { window: LoginWindowResponse }) {
     default:
       return null;
   }
+}
+
+/** 中断原因的语气: 跳过类 (登录窗口占着浏览器 / 总开关关了) 不是故障, 不用红色. */
+const STOP_TONE: Record<string, StatusTone> = {
+  browser_busy: "warning",
+  disabled: "neutral",
+};
+
+/** 最近一次任务的中断 / 跳过 / 失败说明; 正常做完不出现. */
+function LastRunNote({ lastRun }: { lastRun: ForumLastRun }) {
+  const { t } = useTranslation(["forum", "tasks"]);
+  const result = lastRun.result;
+  const stopped = result?.stopped ?? null;
+  if (stopped === null && !result?.skipped && !lastRun.error) return null;
+  const tone: StatusTone =
+    stopped === null ? (lastRun.error ? "danger" : "neutral") : (STOP_TONE[stopped] ?? "danger");
+  const reason =
+    stopped === null
+      ? (result?.skipped ?? lastRun.error ?? "")
+      : t(`tasks:result.forumSearch.stopped.${stopped}` as never, { defaultValue: stopped });
+  return (
+    <Alert color={toneColor(tone)} variant="light">
+      {t("forum:card.lastRunStopped", { id: lastRun.task_id, reason })}
+    </Alert>
+  );
 }

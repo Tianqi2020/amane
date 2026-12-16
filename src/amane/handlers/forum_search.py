@@ -1,6 +1,6 @@
 """FORUM_SEARCH (fork): 论坛 (x1080x / x999x) 按番号搜帖、下载第一个附件、抽出可复制的链接清单.
 
-只经 ``POST /api/forum/run`` / ``POST /api/forum/tracking`` (手动) 与定时循环 (``forum.auto``, 每天北京时间 0:10) 提交; 总开关 ``forum.enabled`` 关着时不请求论坛.
+只经 ``POST /api/forum/run`` / ``POST /api/forum/tracking`` (手动) 与定时循环 (``forum.auto``, 按设置 ``forum.cron``, 默认北京时间每天 0:10) 提交; 总开关 ``forum.enabled`` 关着时不请求论坛.
 逻辑在 ``amane.forum.executor``; 本任务只做装配、把执行报告翻成任务结果、把登录 / 人机验证状态报给界面. 不碰片库文件, 只写三张论坛表与 ``data_dir`` 下的下载目录.
 """
 
