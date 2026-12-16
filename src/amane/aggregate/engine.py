@@ -2113,24 +2113,25 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
                 ),
             }
         )
-    if state.male_disputes or state.trans_reviews:
-        names = [d.name for d in state.male_disputes]
+    male_disputes, trans_reviews = getattr(state, "male_disputes", []), getattr(state, "trans_reviews", [])
+    if male_disputes or trans_reviews:
+        names = [d.name for d in male_disputes]
         evidence = {
             d.name: f"男: {'、'.join(k.split(':', 1)[0] for k in d.male_in)}; 女: {'、'.join(k.split(':', 1)[0] for k in d.female_in)}"
-            for d in state.male_disputes
+            for d in male_disputes
         }
-        evidence.update(dict.fromkeys(state.trans_reviews, TRANS_REVIEW_REASON))
+        evidence.update(dict.fromkeys(trans_reviews, TRANS_REVIEW_REASON))
         parts = []
         if names:
             parts.append(f"{'、'.join(names)} 在一个来源标男、另一个来源列为女演员, 没有去掉")
-        if state.trans_reviews:
-            parts.append(f"{'、'.join(state.trans_reviews)}: {TRANS_REVIEW_REASON}, 没有去掉")
+        if trans_reviews:
+            parts.append(f"{'、'.join(trans_reviews)}: {TRANS_REVIEW_REASON}, 没有去掉")
         out.append(
             {
                 "field": str(MetadataField.ACTORS),
                 "tag": RULE_REVIEW_MALE,
                 "value": [a.name for a in state.result.actors],
-                "alternative": [*names, *state.trans_reviews],
+                "alternative": [*names, *trans_reviews],
                 "evidence": evidence,
                 "reason": f"{RULE_REASON_PREFIX} {RULE_REVIEW_MALE}: {'; '.join(parts)} (名单照常保留); 转人工审",
             }

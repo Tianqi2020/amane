@@ -330,11 +330,11 @@ async def test_avbase_only_fills_actors_through_the_handler(repo: Repository, re
     result = await _handler(repo, resource_store, factory).handle(_payload())
     assert result.result is not None
     assert result.result.rescue_accepted == ["avbase"]
-    assert result.result.field_sources["actors"] == "dmm"
-    assert result.result.actor_sources == {"試験花子": ["avbase"]}
+    assert result.result.field_sources["actors"] == "avbase"  # dmm 只列男优 = 没有演员
+    assert result.result.actor_sources == {}  # 名单本身取自 avbase, 不是补入
     assert "series" not in result.result.field_sources
     meta = await repo.get_metadata_by_number(NUMBER)
-    assert meta is not None and meta.actors == ["男優甲", "試験花子"]
+    assert meta is not None and meta.actors == ["試験花子"]
     assert meta.plot == "あらすじ"
 
 
