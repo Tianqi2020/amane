@@ -187,6 +187,32 @@ async def test_body_data_tie_is_adopted_by_source_order_and_recorded_resolved(re
     assert again["hip"].status is ActorFieldReviewStatus.RESOLVED
 
 
+async def test_user_kept_body_tie_is_not_overwritten_by_source_order(repo: Repository) -> None:
+    """用户对平票字段点过「保留」(kept) 且候选没变: 再刮不拿平票胜者覆盖库里现值, 行也不重开."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    sites = {
+        SiteName.MINNANO: ActorMetadata(name="Alice", hip=99),
+        SiteName.JAVDB: ActorMetadata(name="Alice", hip=88),
+    }
+    await _scrape(repo, actor_id, sites)
+    row = next(r for r in await repo.list_actor_field_reviews(actor_id=actor_id) if r.field == "hip")
+    async with repo._write_session() as session:  # 模拟用户结案为「保留」, 库里现值是人工定的 77
+        db_row = await session.get(type(row), row.id)
+        assert db_row is not None
+        db_row.resolution = "kept"
+        session.add(db_row)
+        await session.commit()
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.hip = 77
+    await repo.save_actor(actor)
+    await _scrape(repo, actor_id, sites)
+    after = await repo.get_actor(actor_id)
+    assert after is not None and after.hip == 77
+    again = next(r for r in await repo.list_actor_field_reviews(actor_id=actor_id) if r.field == "hip")
+    assert (again.status, again.resolution) == (ActorFieldReviewStatus.RESOLVED, "kept")
+
+
 async def test_suspect_source_is_recorded(repo: Repository) -> None:
     actor_id = await _actor_with_films(repo, "つぼみ", ["AAA-001"])
     await _scrape(

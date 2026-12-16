@@ -37,13 +37,27 @@ async def recheck_costars_for_actor(repo: Repository, hot: HotSettings, actor_id
     if not mine:
         return []
     verdicts = await CostarRejudger(repo, hot).judge_rows(mine)
+    # 只排「现行规则会补进名单」的; 名字带备注 / 连写等要重刮的不在这里排 (仍由用户在审核页重审处理)
     film_ids = list(
         dict.fromkeys(
-            v.metadata_id for v in verdicts if v.outcome is RejudgeOutcome.NEEDS_RESCRAPE and v.metadata_id is not None
+            v.metadata_id
+            for v in verdicts
+            if v.outcome is RejudgeOutcome.NEEDS_RESCRAPE and v.detail.get("adopts") and v.metadata_id is not None
         )
     )
     payloads = [p for p in [await rescrape_payload_for(repo, i) for i in film_ids] if p is not None]
+    # 没有文件的影片不排 (重刮无处去重, 每次演员刮完都会重复建任务)
+    payloads = [p for p in payloads if p.media_file_id is not None]
+    # 该文件已有排队的刮削任务 (用户排好的整理 / 全量重刮 / reimport_fields 等): 不用新载荷覆盖它
+    busy = {
+        int(v)
+        for task in await repo.queued_scrape_tasks_for_files([p.media_file_id for p in payloads])
+        if isinstance(v := (task.payload or {}).get("media_file_id"), int)
+    }
+    payloads = [p for p in payloads if p.media_file_id not in busy]
+    queued_numbers = {p.number for p in payloads}
     if payloads:
         await repo.submit_scrape_tasks(payloads)
         logger.info("costar rescrape queued after actor scrape", actor_id=actor_id, films=film_ids)
-    return film_ids
+    metas = {i: await repo.get_metadata(i) for i in film_ids}
+    return [i for i in film_ids if (m := metas[i]) is not None and m.number in queued_numbers]
