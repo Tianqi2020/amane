@@ -861,6 +861,12 @@ def set_outputs(store: OutputsStore) -> OutputsStore:
     return previous
 
 
+def is_recorded_file(path: Path | str, sha256: str) -> bool:
+    """成果清单里这个路径的当前行是不是内容哈希相同的一个文件: 即「磁盘上现在的这份是 Amane 写的」. 清单打不开时抛 ``DatabaseUnavailable``."""
+    row = _current.current_row(output_key(path))
+    return row is not None and row.get("entry") == "file" and row.get("sha256") == sha256
+
+
 def tracking() -> bool:
     """清单是否启用 (调用点据此省掉不必要的磁盘查询)."""
     return _current.enabled
