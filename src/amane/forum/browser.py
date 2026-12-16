@@ -19,6 +19,7 @@ import structlog
 
 from .codes import safe_filename
 from .errors import ForumStopped, ItemFailed, StopReason
+from .extract import extract_text
 from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
 from .parse import (
     ResourcePage,
@@ -29,6 +30,7 @@ from .parse import (
     member_header_challenged,
     member_header_logged_in,
     member_header_logged_out,
+    parse_post_body_text,
     parse_resource_page,
     parse_search_results,
     parse_wallet,
@@ -235,10 +237,18 @@ class ForumBrowser:
         except Exception as exc:
             if type(exc).__name__ == _TARGET_CLOSED:
                 raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
-            await self._require_login(page, await self._content(page))
+            html = await self._content(page)
+            body = _body_links_page(html)
+            if body is not None:
+                return body  # 没有附件区、链接在正文 (如 BT 綜合區): 不点任何东西
+            await self._require_login(page, html)
             raise ItemFailed("no_attachment") from exc
-        parsed = parse_resource_page(await self._content(page))
+        html = await self._content(page)
+        parsed = parse_resource_page(html)
         if not parsed.attachments:
+            body = _body_links_page(html)
+            if body is not None:
+                return body
             raise ItemFailed("no_attachment")
         attachment = parsed.attachments[0]
         if not attachment.quota_free:
@@ -271,6 +281,15 @@ class ForumBrowser:
             target.unlink(missing_ok=True)
             return Downloaded(parsed, None, rejected="attachment_too_large", charged=True)  # 已下载已扣次数; 终态
         return Downloaded(parsed, target)
+
+
+def _body_links_page(html: str) -> Downloaded | None:
+    """第一楼正文里有可抽的链接就给出 (不下载、不扣次数); 没有为 ``None``."""
+    text = parse_post_body_text(html)
+    links, _ = extract_text(text) if text else ([], None)
+    if not links:
+        return None
+    return Downloaded(parse_resource_page(html), None, body_text=text)
 
 
 async def _dismiss_dialog(page: Any) -> bool:

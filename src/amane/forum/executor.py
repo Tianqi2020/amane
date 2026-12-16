@@ -25,7 +25,7 @@ from ..db.repos import LinkRow, ResourceRow, TrackingRow
 from ..enums import ForumSource
 from .codes import number_key, safe_dir_name, safe_filename, title_matches_number
 from .errors import ForumStopped, ItemFailed, StopReason
-from .extract import ArchiveRejected, extract_attachment
+from .extract import ArchiveRejected, extract_attachment, extract_text
 from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
 from .plan import (
     ORIGIN_MANUAL,
@@ -407,6 +407,9 @@ class ForumExecutor:
 
         await self._pace()
         downloaded = await self._gateway.download(hit.resource_id, dest, allow=allow)
+        if downloaded.body_text is not None:
+            await self._ingest_body(number, hit, downloaded.page, downloaded.body_text)  # 链接在正文: 没点下载, 不占次数
+            return True
         if downloaded.rejected is not None:
             await self._reject(number, hit, downloaded)
             return True
@@ -452,6 +455,27 @@ class ForumExecutor:
                 hit.resource_id, number, hit.board_id, hit.board_name, hit.title, last_error=RESULT_QUOTA_SKIPPED
             )
         )
+
+    async def _ingest_body(self, number: str, hit: SearchHit, page: ResourcePage, text: str) -> None:
+        """没有附件区、链接写在第一楼正文里: 直接从正文文字抽链接入库 (没有下载物)."""
+        key = number_key(number)
+        found, password = extract_text(text)
+        links = [
+            LinkRow(key, hit.resource_id, link.source.value, link.value, link.extract_code, password) for link in found
+        ]
+        added = await self._repo.forum_links_add(links)
+        self.report.links += added
+        await self._repo.forum_resource_save(
+            ResourceRow(
+                hit.resource_id,
+                key,
+                hit.board_id or page.board_id,
+                hit.board_name or page.board_name,
+                hit.title,
+                downloaded_at=self._now(),
+            )
+        )
+        logger.info("forum body links ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
 
     async def _ingest(self, number: str, hit: SearchHit, page: ResourcePage, path: Path) -> None:
         """读下载物 (限大小)、抽链接、存二维码图片, 全部入库. 下载物解析失败不算帖子失败: 文件已下载, 记下原因."""

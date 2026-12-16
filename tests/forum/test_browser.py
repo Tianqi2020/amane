@@ -482,3 +482,42 @@ async def test_wallet_wait_timeout_falls_back_to_unparsed(tmp_path: Path) -> Non
     with pytest.raises(ItemFailed) as raised:
         await make_browser(hub).fetch_wallet()
     assert raised.value.category == "wallet_unparsed"
+
+
+BODY_HASH = "a" * 40
+REPLY_HASH = "c" * 40
+BODY_HTML = f"""<nav><a href="magnet:?xt=urn:btih:{"d" * 40}">导航里的链接</a></nav>
+<div class="post-list"><article class="post" id="first-post"><div class="post-content">
+<div class="post-text"><div class="protected-text discuz-body"><div class="body-download-label"><span>下載地址：</span></div>
+<div class="discuz-code-box"><pre><code><span>magnet:?xt=urn:btih:{BODY_HASH}&amp;dn=ABC-001</span></code></pre></div></div></div>
+<div class="author-signature"><span>magnet:?xt=urn:btih:{"e" * 40}</span></div></div></article>
+<article class="post" id="reply-2"><div class="post-text">回复 magnet:?xt=urn:btih:{REPLY_HASH}</div></article></div>"""
+
+
+async def test_post_without_attachment_section_returns_body_links_without_clicking(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": BODY_HTML})
+    page.selector_fails = {"thread-attachments"}
+    hub, _ = make_hub(tmp_path, page)
+    result = await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: False)
+    assert result.path is None and result.rejected is None and page.clicks == []
+    assert result.body_text is not None
+    assert BODY_HASH in result.body_text
+    assert REPLY_HASH not in result.body_text  # 回复不收
+    assert "d" * 40 not in result.body_text and "e" * 40 not in result.body_text  # 导航与签名不收
+
+
+async def test_post_without_attachment_and_without_body_links_is_no_attachment(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": "<article id='first-post'><div class='post-text'>没有链接</div></article>"})
+    page.selector_fails = {"thread-attachments"}
+    hub, _ = make_hub(tmp_path, page)
+    with pytest.raises(ItemFailed) as raised:
+        await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert raised.value.category == "no_attachment"
+
+
+async def test_empty_attachment_section_also_falls_back_to_body(tmp_path: Path) -> None:
+    html = '<section id="thread-attachments"></section>' + BODY_HTML
+    page = FakePage({"/resources/r1": html})
+    hub, _ = make_hub(tmp_path, page)
+    result = await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert result.body_text is not None and BODY_HASH in result.body_text and page.clicks == []
