@@ -376,3 +376,26 @@ async def test_queued_scrape_tasks_for_files_filters_in_sql(repo: Repository) ->
     assert len(captured.items) == 1
     assert "json_extract" in captured.items[0] and " IN " in captured.items[0].upper()
     assert await repo.queued_scrape_tasks_for_files([]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_full_rescrape_is_not_absorbed_by_a_running_site_followup(repo: Repository) -> None:
+    """Q229 复审 3: 在跑的是只补抓部分站的跟进任务时, 用户的完整重刮另排一条, 且两条不同时跑; 完整的在跑则照常复用."""
+    followup = await repo.create_task(
+        TaskType.ACTOR_SCRAPE, {"actor_id": 41, "no_defer": True, "only_sites": ["javdb"]}, priority=-2
+    )
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == followup.id
+    [manual] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 41, "use_cache": []}], priority=0)
+    assert manual.id != followup.id
+    assert manual.payload == {"actor_id": 41, "use_cache": []}
+    # 同一演员的完整行在跑 + 跟进任务排队: 不同时跑 (串行键), 跟进请求复用到那条完整行
+    assert await repo.claim_next_task() is None  # 完整行排队中, 但同演员的跟进行还在跑
+    [again] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 41, "use_cache": []}], priority=0)
+    assert again.id == manual.id  # 完整请求之间照常合并
+    # 排队中的补抓被完整请求替换 (含 only_sites 的补抓)
+    queued = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 42, "only_sites": ["javdb"]}, priority=-2)
+    [full] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 42}], priority=0)
+    assert full.id == queued.id
+    stored = await repo.get_task(queued.id or 0)
+    assert stored is not None and "only_sites" not in stored.payload
