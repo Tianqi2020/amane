@@ -205,7 +205,7 @@ async def test_scan_classifies_sizes_and_levels(client: AsyncClient, world: Worl
 async def test_archive_is_protected_and_cannot_be_cleared(client: AsyncClient, world: World) -> None:
     items = _by_key((await client.get("data-usage")).json())
     assert items["data_dir/archive"]["clearable"] is False
-    response = await client.post("data-usage/clear", json={"keys": ["data_dir/archive"]})
+    response = await client.post("data-usage/clear", json={"keys": ["data_dir/archive"], "confirm_lossy": True})
     assert response.status_code >= 400
     assert (world.data_dir / "archive" / "raw-snapshots-202612.jsonl").exists()
 
@@ -215,7 +215,9 @@ async def test_raw_pages_is_protected_and_cannot_be_cleared(client: AsyncClient,
     items = _by_key((await client.get("data-usage")).json())
     assert items["data_dir/raw_pages"]["clearable"] is False
     assert items["data_dir/other_data"]["path"].endswith("stray.txt")  # 不再混进「其他数据」
-    response = await client.post("data-usage/clear", json={"keys": ["data_dir/raw_pages", "data_dir/database_backup"]})
+    response = await client.post(
+        "data-usage/clear", json={"keys": ["data_dir/raw_pages", "data_dir/database_backup"], "confirm_lossy": True}
+    )
     assert response.status_code >= 400
     assert (world.data_dir / "raw-pages.db").exists()
     # 整批先校验: 受保护的拒绝时, 同批里可清的也没有动.
@@ -226,7 +228,7 @@ async def test_raw_pages_is_protected_and_cannot_be_cleared(client: AsyncClient,
 async def test_sources_is_protected_and_cannot_be_cleared(client: AsyncClient, world: World) -> None:
     items = _by_key((await client.get("data-usage")).json())
     assert items["data_dir/sources"]["clearable"] is False
-    response = await client.post("data-usage/clear", json={"keys": ["data_dir/sources"]})
+    response = await client.post("data-usage/clear", json={"keys": ["data_dir/sources"], "confirm_lossy": True})
     assert response.status_code >= 400
     assert (world.data_dir / "sources.db").exists()
 
@@ -280,7 +282,7 @@ async def test_scan_partitions_resources(client: AsyncClient, world: World) -> N
 async def test_clear_rejects_invalid_and_protected_without_touching_anything(
     client: AsyncClient, world: World, keys: list[str]
 ) -> None:
-    resp = await client.post("data-usage/clear", json={"keys": keys})
+    resp = await client.post("data-usage/clear", json={"keys": keys, "confirm_lossy": True})
 
     assert resp.status_code == 422
     assert len(list(world.data_dir.glob("amane.db.pre-migrate-*"))) == 2
@@ -292,7 +294,10 @@ async def test_clear_rejects_invalid_and_protected_without_touching_anything(
 async def test_clear_files_stays_in_scope_and_keeps_running_task_logs(client: AsyncClient, world: World) -> None:
     resp = await client.post(
         "data-usage/clear",
-        json={"keys": ["data_dir/database_backup", "data_dir/gfriends_index", "log_dir/app_logs", "log_dir/task_logs"]},
+        json={
+            "keys": ["data_dir/database_backup", "data_dir/gfriends_index", "log_dir/app_logs", "log_dir/task_logs"],
+            "confirm_lossy": True,
+        },
     )
 
     assert resp.status_code == 200
@@ -321,7 +326,9 @@ async def test_clear_files_stays_in_scope_and_keeps_running_task_logs(client: As
     assert (world.log_dir / "tasks" / f"task-{world.queued_task_id}" / "task.log").is_file()
     assert not (world.log_dir / "tasks" / f"task-{world.done_task_id}").exists()
 
-    again = await client.post("data-usage/clear", json={"keys": ["data_dir/database_backup", "log_dir/task_logs"]})
+    again = await client.post(
+        "data-usage/clear", json={"keys": ["data_dir/database_backup", "log_dir/task_logs"], "confirm_lossy": True}
+    )
     assert [r["status"] for r in again.json()["results"]] == ["nothing", "nothing"]
 
 
@@ -335,7 +342,8 @@ async def test_clear_resources_goes_through_store(app: FastAPI, client: AsyncCli
     trailer_file, stale_file, image_file = (store.full_path(r) for r in (trailer, stale, image))
 
     resp = await client.post(
-        "data-usage/clear", json={"keys": ["data_dir/trailer_cache", "data_dir/unreferenced_resources"]}
+        "data-usage/clear",
+        json={"keys": ["data_dir/trailer_cache", "data_dir/unreferenced_resources"], "confirm_lossy": True},
     )
 
     assert resp.status_code == 200
@@ -348,7 +356,7 @@ async def test_clear_resources_goes_through_store(app: FastAPI, client: AsyncCli
     assert await store.get_by_url(IMAGE_URL) is not None and image_file.is_file()
     assert (world.data_dir / "resources" / "zz" / "orphan.bin").is_file()
 
-    images = await client.post("data-usage/clear", json={"keys": ["data_dir/image_cache"]})
+    images = await client.post("data-usage/clear", json={"keys": ["data_dir/image_cache"], "confirm_lossy": True})
     assert images.json()["results"][0]["removed"] == 2
     assert await store.get_by_url(IMAGE_URL) is None and not image_file.exists()
 
@@ -369,7 +377,9 @@ async def test_clear_unreferenced_resources_keeps_provenance_rows(
         assert stale is not None
         stale_file = store.full_path(stale)
 
-        resp = await client.post("data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"]})
+        resp = await client.post(
+            "data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"], "confirm_lossy": True}
+        )
 
         assert resp.status_code == 200
         kept = await store.get_by_url(STALE_URL)
@@ -391,7 +401,7 @@ async def test_clear_unreferenced_resources_skips_placed_while_ledger_has_entrie
     assert await store.mark_placed(STALE_URL, lib, test_mode=True)
     stale = await store.get_by_url(STALE_URL)
     assert stale is not None
-    await client.post("data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"]})
+    await client.post("data-usage/clear", json={"keys": ["data_dir/unreferenced_resources"], "confirm_lossy": True})
     assert store.full_path(stale).exists()  # 测试模式开着: 本机文件是唯一的一份, 不删
 
 
@@ -408,7 +418,7 @@ async def test_clear_resource_file_locked_reports_failure_and_keeps_record(
         original(self, missing_ok=missing_ok)
 
     monkeypatch.setattr(Path, "unlink", locked)
-    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/trailer_cache"]})
+    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/trailer_cache"], "confirm_lossy": True})
 
     result = resp.json()["results"][0]
     assert result["status"] == "failed"
@@ -423,20 +433,22 @@ async def test_clear_resources_refused_while_tasks_running(
     monkeypatch.setattr(AppRuntime, "running_task_count", property(lambda _self: 2))
 
     for keys in (["data_dir/image_cache"], ["data_dir/database_backup", "data_dir/sr_tools"]):
-        resp = await client.post("data-usage/clear", json={"keys": keys})
+        resp = await client.post("data-usage/clear", json={"keys": keys, "confirm_lossy": True})
         assert resp.status_code == 409
         assert "任务页" in resp.json()["detail"]
     assert len(list(world.data_dir.glob("amane.db.pre-migrate-*"))) == 2
     assert (world.data_dir / "tools").is_dir()
 
     # 不涉及 worker 的条目不受影响.
-    ok = await client.post("data-usage/clear", json={"keys": ["data_dir/database_backup"]})
+    ok = await client.post("data-usage/clear", json={"keys": ["data_dir/database_backup"], "confirm_lossy": True})
     assert ok.status_code == 200
 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_clear_tools_and_models_directories(client: AsyncClient, world: World) -> None:
-    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/sr_tools", "data_dir/semantic_models"]})
+    resp = await client.post(
+        "data-usage/clear", json={"keys": ["data_dir/sr_tools", "data_dir/semantic_models"], "confirm_lossy": True}
+    )
 
     assert [r["freed_bytes"] for r in resp.json()["results"]] == [4000, 6000]
     assert not (world.data_dir / "tools").exists()
@@ -460,7 +472,8 @@ async def test_clear_translation_cache_and_semantic_index(app: FastAPI, client: 
     assert (world.data_dir / "translations.db").stat().st_size > 0
 
     resp = await client.post(
-        "data-usage/clear", json={"keys": ["data_dir/translation_cache", "data_dir/semantic_index"]}
+        "data-usage/clear",
+        json={"keys": ["data_dir/translation_cache", "data_dir/semantic_index"], "confirm_lossy": True},
     )
 
     results = {r["key"]: r for r in resp.json()["results"]}
@@ -487,7 +500,7 @@ async def test_clear_agent_sessions_removes_rows_and_directories(
     store = runtime.agent_service.store_for(session.id)
     _write(store.root / "events.jsonl", 900)
 
-    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/agent_sessions"]})
+    resp = await client.post("data-usage/clear", json={"keys": ["data_dir/agent_sessions"], "confirm_lossy": True})
 
     result = resp.json()["results"][0]
     assert result["removed"] == 1 and result["freed_bytes"] >= 900
@@ -523,7 +536,9 @@ async def test_library_entries_need_opt_in_and_clear_trash(client: AsyncClient, 
     assert body["libraries_included"] is True
     assert any(loc["location"] == f"library:{library_id}" for loc in body["locations"])
 
-    resp = await client.post("data-usage/clear", json={"keys": [f"library:{library_id}/library_trash"]})
+    resp = await client.post(
+        "data-usage/clear", json={"keys": [f"library:{library_id}/library_trash"], "confirm_lossy": True}
+    )
 
     result = resp.json()["results"][0]
     assert (result["status"], result["freed_bytes"], result["removed"], result["moved_to_undo"]) == (
@@ -545,7 +560,9 @@ async def test_library_trash_clear_goes_through_fsops_in_test_mode(
     library_id = await _library(client, root)
     kept = _write(root / TRASH_DIRNAME / "batch" / "old.jpg", 64)
 
-    resp = await client.post("data-usage/clear", json={"keys": [f"library:{library_id}/library_trash"]})
+    resp = await client.post(
+        "data-usage/clear", json={"keys": [f"library:{library_id}/library_trash"], "confirm_lossy": True}
+    )
 
     result = resp.json()["results"][0]
     # 测试模式: 没有真删, 整个批次目录挪进 .amane_undo 并记账, 不释放空间.
@@ -578,7 +595,9 @@ async def test_unreachable_library_reports_error_per_item(client: AsyncClient, s
     bad_location = next(loc for loc in body["locations"] if loc["location"] == f"library:{bad_id}")
     assert bad_location["error"]
 
-    cleared = await client.post("data-usage/clear", json={"keys": [f"library:{bad_id}/library_trash"]})
+    cleared = await client.post(
+        "data-usage/clear", json={"keys": [f"library:{bad_id}/library_trash"], "confirm_lossy": True}
+    )
     assert cleared.status_code == 200
     assert cleared.json()["results"][0]["status"] == "nothing"
 
@@ -603,7 +622,9 @@ async def test_library_scan_timeout_is_per_library(
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_unknown_library_key_reports_failure_not_crash(client: AsyncClient, world: World) -> None:
-    resp = await client.post("data-usage/clear", json={"keys": ["library:999/library_trash", "log_dir/task_logs"]})
+    resp = await client.post(
+        "data-usage/clear", json={"keys": ["library:999/library_trash", "log_dir/task_logs"], "confirm_lossy": True}
+    )
 
     assert resp.status_code == 200
     results = {r["key"]: r for r in resp.json()["results"]}
