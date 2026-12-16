@@ -289,7 +289,7 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, 
         )
         task = await repo.create_task(
             task_type=task_type, payload=payload, priority=submission_priority(task_type), group_id=group.id
-        )  # (fork) 管理类任务高一级 (Q216)
+        )  # (fork) 管理类任务高一级 (Q224)
     # mode="json": 该日志经 WS 广播时会被 json 序列化, payload 中的 set/enum 等需转为原生类型.
     logger.info("task submitted", task_id=task.id, task_type=task_type, payload=payload.model_dump(mode="json"))
     return await _to_resp(repo, task)
