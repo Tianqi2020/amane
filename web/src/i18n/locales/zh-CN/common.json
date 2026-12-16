@@ -106,7 +106,11 @@
     "range": "第 {{start}}–{{end}} 条, 共 {{total}} 条",
     "pageSizeShort": "{{size}}/页",
     "loadedOfTotal": "已加载 {{loaded}} / {{total}}",
-    "pageOf": "第 {{page}} / {{total}} 页"
+    "pageOf": "第 {{page}} / {{total}} 页",
+    "first": "首页",
+    "previous": "上一页",
+    "next": "下一页",
+    "last": "末页"
   },
   "validation": {
     "invalid": "无效值",

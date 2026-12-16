@@ -33,7 +33,16 @@ const SORT_FIELDS = [
 function formatTime(value: string | null | undefined): string {
   if (!value) return "";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
+  // 不带秒: 窄屏上下次搜索时间与操作列要同屏放下
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleString(undefined, {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
 }
 
 function RowStatus({ item }: { item: ForumTrackingItem }) {
@@ -118,7 +127,7 @@ export function ForumTrackingTab() {
           page={page}
           onChange={setPage}
         >
-          <Table.ScrollContainer minWidth={420}>
+          <Table.ScrollContainer minWidth={340}>
             <Table highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
