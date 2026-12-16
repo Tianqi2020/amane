@@ -8,7 +8,7 @@ import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { ForumLinksTab } from "@/components/forum/forum-links-tab";
 import { ForumTrackingTab } from "@/components/forum/forum-tracking-tab";
 import { APP_SHELL_MAIN_HEIGHT } from "@/components/layout/app-shell-metrics";
-import { useUrlEnum } from "@/lib/url-state";
+import { useSearchUpdater, useUrlEnum } from "@/lib/url-state";
 
 const PANEL_STYLE: CSSProperties = {
   flex: 1,
@@ -23,6 +23,9 @@ const forumLinksSearchSchema = z.object({
   tab: z.enum(TABS).catch("links").default("links"),
   /** 当前标签页的页码 (第 1 页不写进地址). */
   page: z.coerce.number().int().min(1).optional().catch(undefined),
+  /** 追踪列表的表头排序 (字段与方向); 默认顺序不写进地址. */
+  sort: z.string().optional().catch(undefined),
+  order: z.enum(["asc", "desc"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/forum-links")({
@@ -33,14 +36,24 @@ export const Route = createFileRoute("/forum-links")({
 
 function ForumLinksPage() {
   const { t } = useTranslation("forum");
-  const [tab, setTab] = useUrlEnum("tab", TABS, "links");
+  const [tab] = useUrlEnum("tab", TABS, "links");
+  const patchSearch = useSearchUpdater();
   return (
     <Stack gap="md" style={{ height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" }}>
       <PageHeader title={t("links.title")} description={t("links.description")} />
       <Tabs
         value={tab}
         style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
-        onChange={(value) => setTab(TABS.find((item) => item === value) ?? "links")}
+        onChange={(value) => {
+          // 一次写入: 排序只属于追踪列表, 换分页时与页码一并清掉
+          const next = TABS.find((item) => item === value) ?? "links";
+          patchSearch({
+            tab: next === "links" ? undefined : next,
+            page: undefined,
+            sort: undefined,
+            order: undefined,
+          });
+        }}
       >
         <ScrollTabsList>
           {TABS.map((item) => (
