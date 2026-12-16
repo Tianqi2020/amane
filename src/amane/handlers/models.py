@@ -813,6 +813,8 @@ class SourcesBackfillResult(BaseModel):
     """``r18dev_recheck`` 重查的影片数."""
     r18dev_recheck_missing: int = 0
     """镜像库里这次查不到的影片数 (只记尝试)."""
+    r18dev_hint_conflict: int = 0
+    """镜像里查到了, 但与提示 (同号有多个条目时的年份 / 片商 / 演员) 不是同一部片被丢掉的影片数 (只记尝试 ``hint_conflict``, 不计入 ``r18dev_recheck_missing``)."""
     r18dev_exact_hits: int = 0
     """按库里快照的 content_id 精确查到 (就是库里那一版, 不过年份提示) 的影片数; 其余退回按番号查."""
     r18dev_edition_mismatch: int = 0
