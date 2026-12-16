@@ -13,6 +13,8 @@
   ``time_basis = task``, ``task_id`` 填该任务.
 - 旧 NFO 快照 (``local_nfo``): 取任务号最大的、带 ``legacy_nfo`` 的 SCRAPE 任务 (载荷 ``legacy_nfo`` 为真或结果带 ``legacy_nfo``
   摘要) 作为「导入它的任务」, 同样用它的开始时间, ``time_basis = import_inferred``.
+- 任务记录已被清除时, 取该片刮削来历 (``scrape_provenance``) 里 ``legacy_nfo`` 阶段的 ``at`` 与 ``task_id``, ``time_basis = import_inferred``,
+  ``note`` 写「取自刮削来历 legacy_nfo 阶段」.
 - 补不出的 (没有这样的任务记录, 任务已被清除; 或快照带 ``_restored_from`` 标记, 是从备份还原的、抓取时间不详):
   用 ``metadata.updated_at``, ``time_basis = import_inferred``, ``note`` 写「无任务记录」.
 
@@ -140,7 +142,11 @@ class FetchTime:
 
 
 def infer_fetch_time(
-    records: Sequence[ScrapeRecord], site_key: str, snapshot: Mapping[str, Any], updated_at: datetime
+    records: Sequence[ScrapeRecord],
+    site_key: str,
+    snapshot: Mapping[str, Any],
+    updated_at: datetime,
+    legacy_stage: tuple[datetime, int | None] | None = None,
 ) -> FetchTime:
     """一份 ``metadata.raw`` 快照的抓取时间, 规则见模块说明. ``records`` 是这部片的全部 DONE SCRAPE 记录 (任意顺序)."""
     fallback = updated_at if updated_at.tzinfo else updated_at.replace(tzinfo=UTC)
@@ -153,6 +159,10 @@ def infer_fetch_time(
             return FetchTime(
                 latest.at, TIME_BASIS_IMPORT_INFERRED, latest.task_id, f"旧 NFO 导入任务 #{latest.task_id}"
             )
+        if legacy_stage is not None:  # 任务记录已被清除时, 刮削来历的 legacy_nfo 阶段还记着导入时间
+            at, task_id = legacy_stage
+            note = "取自刮削来历 legacy_nfo 阶段" + (f" #{task_id}" if task_id is not None else "")
+            return FetchTime(at, TIME_BASIS_IMPORT_INFERRED, task_id, note)
     else:
         fetched = [r for r in records if site_key in r.fetched_sites]
         if fetched:
