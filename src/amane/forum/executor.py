@@ -64,12 +64,13 @@ type Progress = Callable[[int, int, str], Awaitable[None]]
 class BoardUsage:
     board_id: str
     name: str
-    daily_limit: int
+    daily_limit: int | None
+    """站方每日上限; ``None`` = 没读到 (次数数据读不到时), 界面显示「未知」."""
     used: int
 
     @property
-    def remaining(self) -> int:
-        return max(0, self.daily_limit - self.used)
+    def remaining(self) -> int | None:
+        return None if self.daily_limit is None else max(0, self.daily_limit - self.used)
 
 
 @dataclass(slots=True)
@@ -285,7 +286,7 @@ class ForumExecutor:
             BoardUsage(
                 board_id,
                 self._board_names.get(board_id, ""),
-                self._site_limit.get(board_id) or 0,
+                self._site_limit.get(board_id),
                 self._used.get(self._pool(board_id), 0),
             )
             for board_id in boards

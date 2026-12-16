@@ -468,3 +468,22 @@ async def test_paid_attachment_is_counted_not_an_error_and_terminal(repo: Reposi
     resource = await repo.forum_resource_get("r1")
     assert resource is not None and resource.downloaded_at is not None and resource.last_error == "paid_attachment"
     assert report.boards[0].used == 0
+
+
+class _NoWalletGateway(FakeGateway):
+    async def fetch_wallet(self) -> Wallet:
+        raise ItemFailed("wallet_unparsed")
+
+
+async def test_unread_wallet_gives_unknown_limit_and_remaining(repo: Repository, tmp_path: Path) -> None:
+    gateway = _NoWalletGateway({"AAA-001": [("r1", Post("AAA-001"))]})
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.failures == {"wallet_unparsed": 1}
+    board = report.boards[0]
+    assert (board.daily_limit, board.remaining, board.used) == (None, None, 1)
+    from amane.handlers.forum_search import _result
+
+    quota = _result(report).boards[0]
+    assert quota.daily_limit is None and quota.remaining is None and quota.used == 1
