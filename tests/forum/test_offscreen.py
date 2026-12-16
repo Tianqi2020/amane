@@ -29,7 +29,7 @@ from amane.forum.offscreen import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-PROFILE = Path("C:/data/browser-profiles/forum-x999x")
+PROFILE = Path("C:/data/browser-profiles/forum-x999x").resolve()
 
 
 class FakeOps:
@@ -320,3 +320,22 @@ def test_window_placement_struct_has_the_documented_size() -> None:
 
     ops = Win32WindowOps()
     assert ops._ctypes.sizeof(ops._placement_type) == 44
+
+
+def test_relative_profile_dir_is_resolved_before_matching(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    seen: list[Path] = []
+
+    class Recording(FakeOps):
+        def browser_pids(self, profile_dir: Path) -> set[int]:
+            seen.append(profile_dir)
+            return set()
+
+    Guard(Recording(), Path("data/browser-profiles/forum-x999x"), Clock()).sweep()
+    absolute = (tmp_path / "data" / "browser-profiles" / "forum-x999x").resolve()
+    assert seen == [absolute]
+    assert cmdline_matches(seen[0], ["camoufox.exe", f"--user-data-dir={absolute}"])
+
+
+def test_guard_loop_error_uses_the_slow_interval() -> None:
+    assert SLOW_INTERVAL_S == 0.25

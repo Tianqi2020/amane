@@ -115,3 +115,29 @@ def test_many_small_items_under_the_size_limit_still_parse() -> None:
     data = b"d4:infod5:files" + files + b"4:name1:xee"
     assert len(data) < MAX_TORRENT_BYTES
     assert parse_torrent(data).name == "x"
+
+
+@pytest.mark.parametrize(
+    "encoding", [b"punycode", b"rot13", b"utf-8\x00", b"GBK\x00x", "编码".encode(), b"", b"unicode_escape", b"hex"]
+)
+def test_declared_encoding_outside_the_whitelist_never_fails_the_parse(encoding: bytes) -> None:
+    info = parse_torrent(_torrent_with(b"abc-xyz", encoding=encoding))
+    assert info.name == "abc-xyz"  # 解名字用不了声明的编码时回退 utf-8, 整个解析不受影响
+    assert len(info.info_hash) == 40
+
+
+def test_whitelisted_encodings_are_matched_by_codec_name() -> None:
+    sjis = "日本語".encode("shift_jis")
+    assert parse_torrent(_torrent_with(sjis, encoding=b"Shift_JIS")).name == "日本語"
+    assert parse_torrent(_torrent_with(sjis, encoding=b"cp932")).name == "日本語"
+    big5 = "繁體".encode("big5")
+    assert parse_torrent(_torrent_with(big5, encoding=b"BIG5")).name == "繁體"
+
+
+def test_very_long_name_is_truncated_not_rejected() -> None:
+    info = parse_torrent(_torrent_with(b"a" * 100_000))
+    assert info.name is not None and len(info.name) == 255
+
+
+def test_nul_in_name_is_dropped() -> None:
+    assert parse_torrent(_torrent_with(b"ab\x00cd")).name == "abcd"
