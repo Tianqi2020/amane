@@ -41,9 +41,9 @@ const PAGE_ACTIONS: Record<string, readonly ActionEntry[]> = {
     },
   ],
   unmask: [{ target: { to: "/nfo-reviews", tab: "unmask" }, labelKey: "unmaskReviews" }],
-  data: [{ target: { to: "/data" }, labelKey: "dataPage" }],
-  cleanup: [{ target: { to: "/data" }, labelKey: "dataPage" }],
-  network: [{ target: { to: "/network" }, labelKey: "toNetwork" }],
+  data: [{ target: { to: "/system", tab: "data" }, labelKey: "dataPage" }],
+  cleanup: [{ target: { to: "/system", tab: "data" }, labelKey: "dataPage" }],
+  network: [{ target: { to: "/system", tab: "network" }, labelKey: "toNetwork" }],
 };
 
 export function SettingsActionLinks({ pageId }: { pageId: string }) {
