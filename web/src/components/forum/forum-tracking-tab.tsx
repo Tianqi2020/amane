@@ -9,16 +9,26 @@ import {
   listForumTrackingOptions,
   listForumTrackingQueryKey,
 } from "@/client/@tanstack/react-query.gen";
-import type { ForumTrackingItem } from "@/client/types.gen";
+import type { ForumTrackingItem, ForumTrackingSortField } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
+import { SortableTh } from "@/components/common/sortable-th";
 import { TabToolbar } from "@/components/common/tab-toolbar";
 import { extractErrorMessage } from "@/lib/api-error";
+import { confirm } from "@/lib/confirm";
 import { notificationColor } from "@/lib/ui-colors";
-import { useUrlPage } from "@/lib/url-state";
+import { useUrlPage, useUrlSort } from "@/lib/url-state";
 
 const PAGE_SIZE = 50;
+const SORT_FIELDS = [
+  "number",
+  "status",
+  "origin",
+  "next_search_at",
+  "last_searched_at",
+  "stop_after",
+] as const satisfies readonly ForumTrackingSortField[];
 
 function formatTime(value: string | null | undefined): string {
   if (!value) return "";
@@ -37,9 +47,22 @@ export function ForumTrackingTab() {
   const { t } = useTranslation(["forum", "common"]);
   const queryClient = useQueryClient();
   const [page, setPage] = useUrlPage();
-  const query = useQuery(
-    listForumTrackingOptions({ query: { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE } }),
-  );
+  const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
+  const query = useQuery({
+    ...listForumTrackingOptions({
+      query: { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, sort: sortBy, order },
+    }),
+    placeholderData: (previous) => previous,
+  });
+  const sortProps = { sortBy, order, onSort };
+  const removeItem = async (number: string) => {
+    const ok = await confirm({
+      title: t("forum:links.tracking.remove"),
+      message: t("forum:links.tracking.removeConfirm", { number }),
+      confirmLabel: t("forum:links.tracking.remove"),
+    });
+    if (ok) drop.mutate({ path: { number } });
+  };
   const drop = useMutation({
     ...deleteForumTrackingMutation(),
     onSuccess: () => {
@@ -95,16 +118,35 @@ export function ForumTrackingTab() {
           page={page}
           onChange={setPage}
         >
-          <Table.ScrollContainer minWidth={640}>
+          <Table.ScrollContainer minWidth={420}>
             <Table highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>{t("forum:links.tracking.number")}</Table.Th>
-                  <Table.Th>{t("forum:links.tracking.status")}</Table.Th>
-                  <Table.Th>{t("forum:links.tracking.origin")}</Table.Th>
-                  <Table.Th>{t("forum:links.tracking.nextSearch")}</Table.Th>
-                  <Table.Th>{t("forum:links.tracking.lastSearch")}</Table.Th>
-                  <Table.Th>{t("forum:links.tracking.stopAfter")}</Table.Th>
+                  <SortableTh field="number" label={t("forum:links.tracking.number")} {...sortProps} />
+                  <SortableTh field="status" label={t("forum:links.tracking.status")} {...sortProps} />
+                  <SortableTh
+                    field="origin"
+                    label={t("forum:links.tracking.origin")}
+                    visibleFrom="md"
+                    {...sortProps}
+                  />
+                  <SortableTh
+                    field="next_search_at"
+                    label={t("forum:links.tracking.nextSearch")}
+                    {...sortProps}
+                  />
+                  <SortableTh
+                    field="last_searched_at"
+                    label={t("forum:links.tracking.lastSearch")}
+                    visibleFrom="md"
+                    {...sortProps}
+                  />
+                  <SortableTh
+                    field="stop_after"
+                    label={t("forum:links.tracking.stopAfter")}
+                    visibleFrom="md"
+                    {...sortProps}
+                  />
                   <Table.Th />
                 </Table.Tr>
               </Table.Thead>
@@ -124,7 +166,7 @@ export function ForumTrackingTab() {
                         )}
                       </Stack>
                     </Table.Td>
-                    <Table.Td>
+                    <Table.Td visibleFrom="md">
                       {item.origin === "manual"
                         ? t("forum:links.tracking.originManual")
                         : t("forum:links.tracking.originWanted")}
@@ -132,10 +174,10 @@ export function ForumTrackingTab() {
                     <Table.Td>
                       {formatTime(item.next_search_at) || t("forum:links.tracking.none")}
                     </Table.Td>
-                    <Table.Td>
+                    <Table.Td visibleFrom="md">
                       {formatTime(item.last_searched_at) || t("forum:links.tracking.none")}
                     </Table.Td>
-                    <Table.Td>
+                    <Table.Td visibleFrom="md">
                       {formatTime(item.stop_after) || t("forum:links.tracking.none")}
                     </Table.Td>
                     <Table.Td>
@@ -146,7 +188,7 @@ export function ForumTrackingTab() {
                           color="red"
                           label={t("forum:links.tracking.remove")}
                           loading={drop.isPending && drop.variables?.path.number === item.number}
-                          onClick={() => drop.mutate({ path: { number: item.number } })}
+                          onClick={() => void removeItem(item.number)}
                         >
                           <IconTrash size={16} />
                         </HintedActionIcon>
