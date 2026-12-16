@@ -230,6 +230,13 @@ async def guarded(
 class Win32WindowOps:
     """真实现: ``psutil`` 找进程, ``ctypes`` 调 user32. 只在 Windows 上构造."""
 
+    # 在类上声明: 非 Windows 上类型检查认为 __init__ 在赋值前就 raise, 不声明会报属性不存在
+    _ctypes: Any
+    _wintypes: Any
+    _user32: Any
+    _enum_proc: Any
+    _placement_type: Any
+
     def __init__(self) -> None:
         import ctypes
         from ctypes import wintypes
