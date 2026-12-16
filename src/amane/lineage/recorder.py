@@ -291,7 +291,10 @@ def build_verdicts(
                 "site_runtime": snap.get("runtime") if isinstance(snap, Mapping) else None,
                 "conflicts_with": dumps(info.get("conflicts_with")),
                 "dimensions": dumps(info.get("dimensions")),
-                "basis": _basis(info.get("basis"), skips.get(site), state),
+                # 没有冲突维度的排除 (兜底结果一致维度不足 / 窄化丢站等) 靠 ``reason`` 说明为什么: 判定行的 basis 不能是空的.
+                "basis": _basis(
+                    info.get("basis") or (info.get("reason") if state == "excluded" else None), skips.get(site), state
+                ),
                 "strength": info.get("strength"),
                 "product_key": product_key_of_snapshot(snap) if isinstance(snap, Mapping) else None,
                 "edition": dumps(snap.get("edition")) if isinstance(snap, Mapping) else None,

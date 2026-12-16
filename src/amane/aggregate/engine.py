@@ -13,7 +13,7 @@ import copy
 import dataclasses
 import time
 from collections import defaultdict
-from collections.abc import Callable, Collection, Coroutine, Generator, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -38,7 +38,7 @@ from ..crawlers.queue_clock import (
     bind_queue_clock,
     current_queue_clock,  # (fork, Q229)
 )
-from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS
+from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS, RESCUE_SOURCE_IDS
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
     ResolvedField,
@@ -91,6 +91,7 @@ from .identity import (
     AUTHORITATIVE_SITES,
     FALLBACK_DIMENSION,
     OVERRIDE_DECISIONS,
+    RESCUE_UNVERIFIED_DIMENSION,
     DurationRelation,
     FileWitness,
     Relation,
@@ -126,6 +127,7 @@ from .rescue import (
     CostarReason,
     CostarStatus,
     RescueNoteKind,
+    RescueReason,
     RescueSiteReport,
     RescueStatus,
     RescueTrigger,
@@ -139,6 +141,7 @@ from .rescue import (
     is_image_field,
     judge_costar,
     judge_rescue,
+    judge_without_reference,
     known_male_keys,
     non_male_actors,
     rescue_note,
@@ -151,6 +154,7 @@ from .stale import (
     IDENTITY_DISPUTED,
     IDENTITY_MARK,
     identity_mark,
+    is_rescue_rejudgeable,
     retry_decision,
 )
 
@@ -487,13 +491,30 @@ async def aggregate(
 
 
 def _mark_details(exclusion: SiteExclusion) -> dict[str, Any]:
-    """``_identity`` 标记里留的摘要: 谁排的、与谁冲突、哪几维 (差异行的原值不重复存, 快照本身就是原值)."""
-    return {
+    """``_identity`` 标记里留的摘要: 谁排的、与谁冲突、哪几维 (差异行的原值不重复存, 快照本身就是原值), 以及**为什么**.
+
+    ``reason`` 一定有值: 兜底结果被丢弃时是 ``rescue_conflict`` / ``rescue_unsure`` (一致维度不足两个时冲突维度是空的, 只有理由与 ``agree`` 能说明);
+    文件时长 / 用户文件证据排除的写 ``basis``; 都没有的站间核对排除写 ``source_conflict``. 以前只存冲突项, 比不出冲突的排除标记成了空的 (Q? N 个快照).
+    """
+    reason = (
+        getattr(exclusion, "reason", None)
+        or exclusion.basis
+        or ("source_conflict" if exclusion.conflicts_with else None)
+    )
+    out: dict[str, Any] = {
         "site": exclusion.site,
         "conflicts_with": list(exclusion.conflicts_with),
         "dimensions": list(exclusion.dimensions),
         "main_sites": list(exclusion.main_sites),
+        "reason": reason or "unspecified",
     }
+    if exclusion.basis:
+        out["basis"] = exclusion.basis
+    if exclusion.comparisons:
+        out["comparisons"] = {k: {kk: list(vv) for kk, vv in v.items()} for k, v in exclusion.comparisons.items()}
+    if agree := getattr(exclusion, "agree", None):
+        out["agree"] = list(agree)
+    return out
 
 
 def _without_sites(field_priority: FieldPriority, sites: Collection[SourceName]) -> FieldPriority:
@@ -2017,6 +2038,14 @@ async def _fetch_one(
         snap: Mapping[str, Any] | None, *, record_hit: bool = True
     ) -> tuple[FetchNode, MediaMetadata | None]:
         """这个站这次没发请求: 库里的快照 (含 ``_stale``) 原样保留, 有可用的照常参与聚合, 记缓存命中; 没有就当没取到, 什么都不记."""
+        if snap and site in RESCUE_SOURCE_IDS and site not in on_demand and is_rescue_rejudgeable(snap):
+            # 兜底结果上次只因证据不够被丢 (没有冲突): 只读快照时按现行规则重新判一遍 (第三段的身份核对), 标记随新判定重写; 不记冻结.
+            try:
+                return node, _normalize_source_text(
+                    MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK})
+                )
+            except TypeError:
+                return node, None
         if frozen is not None:
             frozen.add(site)
         if not snap or retry_decision(snap) in ("skip", "refetch"):
@@ -2277,6 +2306,10 @@ async def _guarded_rescue(
         await _adopt_rescue(graph, state, load_rules, queried, rules)
     except Exception:
         current().exception("rescue adoption failed", number=query.number, sites=names)
+    try:
+        await _dmm_cdn_fallback(state, crawlers)
+    except Exception:
+        current().exception("dmm cdn image fallback failed", number=query.number)
     _merge_on_demand_scores(state)
     try:
         await _supplement_costars(graph, state, load_actor_identity, check_costar_identity)
@@ -2348,13 +2381,10 @@ async def _collect_rescue(
     current().info("rescue triggered", number=query.number, triggers=trigger_reasons, sites=list(names))
     for name, why in unavailable.items():
         state.rescue_reports[name] = RescueSiteReport(name, name, RescueStatus.SKIPPED, why)
-    references = _rescue_references(graph, state)
-    if not _comparable(references):
-        # 前两段完全没有可比的数据: 兜底结果无从核对身份, 请求也是白费 (存档站限速). 一个站都不请求.
-        for name in names:
-            state.rescue_reports[name] = RescueSiteReport(name, name, RescueStatus.SKIPPED, "no_reference")
-        current().info("rescue skipped: no comparable reference", number=query.number, sites=list(names))
-        return
+    # 前两段完全没有可比的数据时也照常请求兜底站 (主链全落空的片, 例如 DMM 下架 + 各站没收): 此时每个兜底结果拿别的独立兜底站互相印证,
+    # 凑不够就转身份待审 (``_judge_without_reference``), 不写入影片字段; 旧 NFO 不当参照.
+    if not _comparable(_rescue_references(graph, state)):
+        current().info("rescue without reference, sites cross-check each other", number=query.number, sites=list(names))
     partial = copy.deepcopy(state.result)
     # 只因共演缺口触发时只让兜底站补演员, 不借机把别的空字段也补了.
     only_costar = reasons == [RescueTrigger.COSTAR_GAP] and not approved_missing
@@ -2504,6 +2534,9 @@ async def _collect_rescue(
             )
         # 身份核对按 rescue_routes 顺序依次做: 前面通过的结果当后面的参照 (语义同串行).
         reassemble: set[SourceKey] = set()
+        # 没有可比参照 (主链全落空, 也没有前一轮通过核对的结果): 这一轮取回的结果先攒着, 循环后互相印证.
+        no_reference = not _comparable(_rescue_references(graph, state))
+        pending_unreferenced: list[tuple[FetchNode, MediaMetadata]] = []
         for node in round_nodes:
             key = node.cache_key
             task = tasks[key]
@@ -2566,6 +2599,9 @@ async def _collect_rescue(
                 )
                 continue
             state.fetched[key] = data
+            if no_reference:
+                pending_unreferenced.append((node, data))
+                continue
             # 借性别的证据只用前两段与本站自己: 前面兜底站标的性别不算.
             known_male = known_male_keys(
                 state.result.actors,
@@ -2602,6 +2638,9 @@ async def _collect_rescue(
                 number=query.number,
                 agree=[str(d) for d in verdict.agree],
             )
+        if pending_unreferenced:
+            judged = _judge_without_reference(state, pending_unreferenced, wanted_by_key, allowed_by_key)
+            reassemble |= {key for key in judged if key.split(":", 1)[0] in on_demand}
         if reassemble:
             await _reassemble_on_demand(graph, state, reassemble, load_rules, queried, rules)
         for key, why in trigger_by_key.items():
@@ -2650,6 +2689,67 @@ async def _collect_rescue(
         run_late.append(node)
     if run_late:
         await _run_round(run_late, copy.deepcopy(state.result))
+
+
+def _judge_without_reference(
+    state: ExecutionState,
+    pending: Sequence[tuple[FetchNode, MediaMetadata]],
+    wanted_by_key: Mapping[SourceKey, frozenset[MetadataField]],
+    allowed_by_key: Mapping[SourceKey, frozenset[MetadataField]],
+) -> set[SourceKey]:
+    """没有参照时的兜底身份核对 (``rescue.judge_without_reference``): 互相印证通过的进 ``rescue_candidates``, 其余记成身份待审.
+
+    没通过的不写入任何影片字段: 快照留在 ``state.fetched`` (落库时带 ``_identity`` 存疑标记, 见 ``aggregate`` 尾部), 站级存疑记进
+    ``state.disputed`` (维度 ``RESCUE_UNVERIFIED_DIMENSION``), 任务结果的 ``identity_disputes`` 与身份待审据此生成. 返回处理过的节点键.
+    """
+    male = known_male_keys(state.result.actors, *(data.actors for _, data in pending))
+    verdicts = judge_without_reference(
+        [(node.cache_key, node.site, data) for node, data in pending],
+        state.number,
+        state.witness.file_duration if state.witness is not None else None,
+        male,
+    )
+    for node, data in pending:
+        key = node.cache_key
+        verdict = verdicts[key]
+        if verdict.accepted:
+            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED)
+            state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
+            current().info(
+                "rescue result accepted without reference",
+                site=node.site,
+                number=state.number,
+                basis=verdict.basis,
+                supporters=list(verdict.supporters),
+                agree=[str(d) for d in verdict.agree],
+            )
+            continue
+        state.rescue_reports[key] = RescueSiteReport(
+            node.site, key, RescueStatus.DISCARDED, str(RescueReason.UNVERIFIED)
+        )
+        dispute = state.disputed.get(node.site)
+        if dispute is None:
+            state.disputed[node.site] = SiteExclusion(
+                site=node.site,
+                main_sites=[],
+                conflicts_with=list(verdict.conflicts_with),
+                dimensions=[RESCUE_UNVERIFIED_DIMENSION],
+                comparisons=dict(verdict.comparisons),
+                differences=[
+                    {"site": node.site, "field": RESCUE_UNVERIFIED_DIMENSION, "nfo": None, "online": state.number}
+                ],
+                needs_review=True,
+                cache_keys=[key],
+            )
+        elif key not in dispute.cache_keys:
+            dispute.cache_keys.append(key)
+        current().warning(
+            "rescue result unverified, held for identity review",
+            site=node.site,
+            number=state.number,
+            conflicts_with=list(verdict.conflicts_with),
+        )
+    return {node.cache_key for node, _ in pending}
 
 
 def _agreed(graph: FetchGraph, state: ExecutionState) -> bool:
@@ -3031,6 +3131,47 @@ async def _adopt_rescue(
         fields={name: list(keys) for name, keys in contributors.items()},
         notes=[(n["kind"], n["field"]) for n in state.rescue_notes],
     )
+
+
+async def _dmm_cdn_fallback(state: ExecutionState, crawlers: Mapping[str, CrawlerLike]) -> None:
+    """DMM 详情页已 404、但图床还在: 封面 / 海报采用之后仍为空时, 让通过身份核对的存档来源按它核对过的 cid 拼图床地址并探测.
+
+    只对已通过核对的兜底候选做 (cid 来自它的存档原页网址, 不凭番号猜); 探测到的地址作封面 / 海报候选, 来源记这个兜底站.
+    """
+    result = state.result
+    if result.thumb_urls and result.poster_urls:
+        return
+    for cand in state.rescue_candidates:
+        probe: Callable[[MediaMetadata], Awaitable[tuple[list[str], list[str]]]] | None = getattr(
+            crawlers.get(cand.node.site), "probe_cdn_images", None
+        )
+        if probe is None:
+            continue
+        thumbs, posters = await probe(cand.data)
+        key = cand.key
+        filled: list[MetadataField] = []
+        if not result.thumb_urls and thumbs and MetadataField.THUMB_URLS in cand.allowed:
+            result.thumb_urls = list(dict.fromkeys(thumbs))
+            result.item_sources["thumb_urls"] = dict.fromkeys(result.thumb_urls, key)
+            filled.append(MetadataField.THUMB_URLS)
+        if not result.poster_urls and posters and MetadataField.POSTER_URLS in cand.allowed:
+            result.poster_urls = list(dict.fromkeys(posters))
+            result.item_sources["poster_urls"] = dict.fromkeys(result.poster_urls, key)
+            filled.append(MetadataField.POSTER_URLS)
+        if not filled:
+            continue
+        report = state.rescue_reports[key]
+        for name in filled:
+            state.rescue_field_sources.setdefault(str(name), []).append(key)
+            report.fields.append(str(name))
+        report.status = RescueStatus.ACCEPTED
+        if key not in state.rescue_accepted:
+            state.rescue_accepted.append(key)
+        if cand.data.source_url:
+            result.source_urls.setdefault(key, cand.data.source_url)
+        current().info("images rebuilt from dmm cdn", number=state.number, site=key, fields=[str(f) for f in filled])
+        if result.thumb_urls and result.poster_urls:
+            return
 
 
 def _append_rescue_stills(result: AggregatedMetadata, cands: Sequence[RescueCandidate]) -> None:
