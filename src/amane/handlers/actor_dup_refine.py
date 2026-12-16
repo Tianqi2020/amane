@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from ..aggregate.actor_dup import Verdict, WeakKind
+from ..aggregate.actor_dup import Verdict, WeakKind, birthday_conflict
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -25,7 +25,15 @@ if TYPE_CHECKING:
     from ..aggregate.actor_dup import ActorDupInput, DupGroup
     from .actor_stage_name import StageNameUpdater
 
-__all__ = ["ALIAS_MERGE_GROUPS", "Refined", "RefinedAction", "demote", "refine_group"]
+__all__ = [
+    "ALIAS_MERGE_GROUPS",
+    "Refined",
+    "RefinedAction",
+    "conflicting_merges",
+    "demote",
+    "refine_group",
+    "weak_of",
+]
 
 ALIAS_MERGE_GROUPS = 2
 """「只有别名互相提到」要当强证据合并, 至少几个独立站点组的页面互列两个名字."""
@@ -64,7 +72,7 @@ async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], upda
                     for h in (await updater.pair_check(first, second)).hard
                 ]
         if hard:
-            return Refined(RefinedAction.PENDING, _weak(group, [f"有冲突: {'; '.join(hard)}"]), hard)
+            return Refined(RefinedAction.PENDING, weak_of(group, [f"有冲突: {'; '.join(hard)}"]), hard)
         return Refined(RefinedAction.MERGE, group)
     kind = group.weak_kind
     if kind is WeakKind.DIFFERENT:
@@ -105,7 +113,7 @@ async def refine_group(group: DupGroup, by_id: Mapping[int, ActorDupInput], upda
     return Refined(RefinedAction.PENDING, group, list(group.weak_reasons))
 
 
-def _weak(group: DupGroup, reasons: list[str]) -> DupGroup:
+def weak_of(group: DupGroup, reasons: list[str]) -> DupGroup:
     return type(group)(
         Verdict.WEAK,
         list(group.members),
@@ -133,4 +141,48 @@ def demote(group: DupGroup, by_id: Mapping[int, ActorDupInput], declined: Sequen
             reasons.append(f"{actor.name} 的展示名是用户亲手定的, 不自动合并")
     if not reasons:
         return group
-    return _weak(group, reasons)
+    return weak_of(group, reasons)
+
+
+async def conflicting_merges(
+    merges: Mapping[int, Sequence[int]], by_id: Mapping[int, ActorDupInput], updater: StageNameUpdater
+) -> dict[int, str]:
+    """要合并的各组里, 同一个演员出现在 >=2 个组时 (一次运行里 甲/乙、甲/丙 各自判强, 合并后乙丙也成了同一人), 把互相连着的组连成一块,
+    块里不在同一组的每两个演员再核一遍硬反证 (性别 / 名单分列 / 同站 id 不同 / 生日不同); 任一对冲突, 整块的组都转待审.
+
+    ``merges``: 组序号 -> 成员演员 id. 返回需要转待审的组序号 -> 原因."""
+    parent: dict[int, int] = {}
+
+    def find(i: int) -> int:
+        parent.setdefault(i, i)
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for members in merges.values():
+        for m in members[1:]:
+            parent[find(m)] = find(members[0])
+    blocks: dict[int, list[int]] = {}
+    for key, members in merges.items():
+        blocks.setdefault(find(members[0]), []).append(key)
+    out: dict[int, str] = {}
+    for keys in blocks.values():
+        if len(keys) < 2:
+            continue
+        actors = sorted({m for k in keys for m in merges[k]})
+        together = [set(merges[k]) for k in keys]
+        found: list[str] = []
+        for n, first in enumerate(actors):
+            for second in actors[n + 1 :]:
+                if any({first, second} <= grp for grp in together):
+                    continue  # 同一组里的一对已经各自核过
+                check = await updater.pair_check(first, second)
+                found += [f"{by_id[first].name} / {by_id[second].name}: {h}" for h in check.hard]
+                found += [f"{by_id[first].name} / {by_id[second].name}: {c}" for c in check.second.contradictions]
+                if birthday_conflict(by_id[first].birthday, by_id[second].birthday):
+                    found.append(f"{by_id[first].name} / {by_id[second].name}: 生日不同")
+        if found:
+            why = "同一个演员出现在多个要合并的组里, 组与组之间有冲突, 整块转待审: " + "; ".join(dict.fromkeys(found))
+            out.update(dict.fromkeys(keys, why))
+    return out
