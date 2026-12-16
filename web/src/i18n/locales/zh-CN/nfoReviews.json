@@ -391,6 +391,8 @@
       "lexicon": "词表唯一",
       "context": "按上下文",
       "rule": "规则",
+      "evidence": "同片其它字段 / 来源",
+      "llm": "大模型裁决",
       "manual": "人工审定"
     },
     "grade": {
