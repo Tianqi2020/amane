@@ -1156,6 +1156,7 @@
   },
   "title": "任务",
   "toolbar": {
+    "more": "更多",
     "cancel": "取消",
     "retryFailed": "重试失败",
     "clearDone": "清除已完成",
