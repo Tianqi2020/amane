@@ -64,6 +64,7 @@ from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
+from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
 from .actor_overview_translate import overview_translate_followups
@@ -236,6 +237,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             sites = [s for s in sites if s is not SiteName.JAVDB]
             deferred = [s for s in deferred if s is not SiteName.JAVDB]
 
+        # (fork) 只填空来源按需 (avwiki_perfect 与 sougouwiki 同主机串行限速): 先留着, 其它站出结果后档案有空 / 取值矛盾才问 (``actor_fill_gate``)
+        fill_held = held_fill_sites(
+            cfg.fill_only_mode, ask=payload.ask_javdb, no_defer=payload.no_defer, sites=[*sites, *deferred]
+        )
+        fill_held_first = [s for s in sites if s in fill_held]
+        fill_held_late = [s for s in deferred if s in fill_held]
+        if fill_held:
+            sites = [s for s in sites if s not in fill_held]
+            deferred = [s for s in deferred if s not in fill_held]
+
         if not sites:
             return TaskResult(success=False, error=f"没有适用于性别 {gender} 的演员刮削站点")
 
@@ -372,6 +383,32 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                     results[SiteName.JAVDB] = legacy_javdb
                     cache_hits.add(SiteName.JAVDB.value)
                     second = [*second, SiteName.JAVDB]  # 旧快照照常参与合并
+
+        if fill_held:  # (fork) 只填空来源按需
+            late_ok = (
+                filter_sites_for_gender(fill_held_late, learned)[0] if learned is not None else list(fill_held_late)
+            )
+            candidates = [*fill_held_first, *late_ok]
+            why_fill = fill_reason(
+                results,
+                {f: getattr(actor, f) for f in FILL_FIELDS},
+                ask=payload.ask_javdb,
+                no_defer=payload.no_defer,
+            )
+            if why_fill is not None and candidates:
+                rec.info(
+                    "actor fill-only sites requested on demand", reason=why_fill, sites=[str(s) for s in candidates]
+                )
+                rec.update_summary(fill_only_reason=why_fill)
+                await _fetch_phase(candidates)
+                second = [*second, *candidates]
+            else:
+                for held in candidates:
+                    legacy = _actor_from_raw(actor_raw.get(held.value))
+                    if legacy is not None and retry_decision(actor_raw[held.value]) not in ("skip", "refetch"):
+                        results[held] = legacy
+                        cache_hits.add(held.value)
+                        second = [*second, held]  # 旧快照照常参与合并
 
         queried = {*sites, *second} - not_configured
         if not_configured or second:

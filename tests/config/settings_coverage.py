@@ -383,6 +383,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_javdb_gate.py::test_on_demand_skips_javdb_unless_needed_or_asked",
         "tests/handlers/test_actor_defer.py::test_javdb_queue_over_cap_finishes_others_then_followup_fills_javdb_fields",
     ),
+    "actor_scraping.fill_only_mode": (
+        "tests/handlers/test_actor_fill_gate.py::test_wiki_is_skipped_when_profile_is_complete_and_asked_by_hand",
+        "tests/handlers/test_actor_fill_gate.py::test_wiki_is_asked_when_a_field_is_still_empty_or_mode_is_always",
+    ),
     "actor_scraping.withdraw_untrusted": (
         "tests/handlers/test_actor_withdraw.py::test_scrape_withdraws_held_site_data_and_can_revert",
     ),

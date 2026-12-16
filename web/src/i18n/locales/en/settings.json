@@ -2213,6 +2213,14 @@
           "on_demand": "On demand",
           "always": "Always"
         }
+      },
+      "fill_only_mode": {
+        "label": "How avwiki_perfect is used",
+        "description": "On demand = ask only when the other sites and the library still leave a profile field (birthday / height / measurements / cup) empty, the other sites contradict each other, or you rescrape by hand (it shares seesaawiki.jp with sougouwiki, whose requests are serialised, so this saves one request per actor); Always = every actor scrape (old behaviour)",
+        "options": {
+          "on_demand": "On demand",
+          "always": "Always"
+        }
       }
     },
     "plugins": {

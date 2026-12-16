@@ -186,6 +186,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `actor_scraping.defer_slow_sites` | 开 | 演员刮削里 javdb 限速排队超上限就先放一边, 排补抓任务 |
 | `actor_scraping.defer_max_wait_seconds` | 20 | 上面的排队上限 (秒) |
 | `actor_scraping.withdraw_untrusted` | 开 | 不可信来源站的别名 / 字段不写入演员 |
+| `actor_scraping.fill_only_mode` | `on_demand` | 只填空来源 avwiki_perfect (与 sougouwiki 同在 seesaawiki.jp, 主机门串行) 先不请求; 其它站和库里合起来生日 / 身高 / 三围 / 罩杯仍有空、其它站取值矛盾 (生日不同、数值差超容差)、手动重刮 (`ask_javdb`) 或补抓任务时才请求; 旧快照照常参与. `always` = 每次请求 (`handlers/actor_fill_gate.py`) |
 | `actor_scraping.javdb_mode` | `on_demand` | javdb 只在其它站没命中 / 缺头像 (gfriends、minnano、avbase 都没给) / 用户手动重刮 (`ask_javdb`) / 补抓任务时请求; `always` = 每次请求. 启动时撤掉队列里不满足前两条的补抓任务 (`handlers/actor_javdb_gate.py`) |
 | `scraping.poster_min_height` | 400 | 海报候选低于此高度不当首选, pics 预览缩略图丢弃, 封面放宽比例后可裁切; 0 = 旧行为 (`media/poster_pick.py`) |
 | `scraping.poster_prefer_hires` | 开 | 当选的来源海报 (不是裁切出的) 高度不到 1000 时, 多试一张没试过的 DMM aws ps; 它的高度 >= 当选者 1.5 倍、是竖版正面、过得了宽高比取舍才换; 与 `poster_min_height` 无关 (`media/poster_pick.py::hires_upgrade`) |

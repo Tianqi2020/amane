@@ -40,7 +40,11 @@ class _Factory:
 
 
 async def _scrape(repo: Repository, site: SiteName, *, fill_only: bool, library_birthday: str | None):
-    hot = HotSettings(actor_scraping=ActorScrapingConfig(profile_sites=[site], image_sites=[], download_images=False))
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=[site], image_sites=[], download_images=False, fill_only_mode="always"
+        )
+    )
     await repo.upsert_metadata(number="FO-001", actors=["三上悠亜"])
     actors, _ = await repo.list_facets(FacetKind.ACTOR)
     actor = await repo.get_actor(next(a.id for a in actors if a.name == "三上悠亜"))

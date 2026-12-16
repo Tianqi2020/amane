@@ -2213,6 +2213,14 @@
           "on_demand": "按需",
           "always": "每次"
         }
+      },
+      "fill_only_mode": {
+        "label": "avwiki_perfect 的用法",
+        "description": "按需 = 其它站和库里合起来档案字段 (生日 / 身高 / 三围 / 罩杯) 仍有空、其它站取值互相矛盾、或你手动重刮时才请求 (它与 sougouwiki 同在 seesaawiki.jp, 串行限速, 省下每位演员一次请求); 每次 = 每次演员刮削都请求 (旧行为)",
+        "options": {
+          "on_demand": "按需",
+          "always": "每次"
+        }
       }
     },
     "plugins": {
