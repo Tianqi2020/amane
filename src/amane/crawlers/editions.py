@@ -33,6 +33,7 @@ __all__ = [
     "classify",
     "edition_ref",
     "has_special_suffix",
+    "is_edition_label_series",
     "is_edition_of",
     "parse_cid",
     "pick_by_duration",
@@ -108,6 +109,16 @@ class EditionProduct:
         return self.same_number and not self.suffix
 
 
+def is_edition_label_series(name: str | None) -> bool:
+    """来源给的「系列」其实是版本 / 企划标记 (DMM 的「AIリマスター（SODクリエイト）」这类): 整个名字只由リマスター / 再編集字样与片商括号组成.
+
+    リマスター版的系列应取原作系列 (``_resolve_scalars`` 跳过这种取值, 链上别的来源给了原作系列就用它), 它本身不当系列.
+    名字里另有内容 (「リマスター姫」「リマスター学園」) 不命中."""
+    if not name:
+        return False
+    return _EDITION_LABEL_SERIES.fullmatch(unicodedata.normalize("NFKC", name).strip()) is not None
+
+
 @dataclass(frozen=True)
 class EditionPick:
     product: EditionProduct
@@ -120,6 +131,10 @@ SPECIAL_SUFFIXES = frozenset({"v", "ex", "sp"})
 _SPECIAL_TITLE = re.compile(r"特典版|特典映像|SP特典|映像特典|未公開映像|SP版", re.IGNORECASE)
 """标题里的特典标记 (NFKC 之后比). 单独的「特典」(FANZA 限定附照片 / 实物) 不算: 那是包装, 内容相同."""
 _REMASTER_TITLE = re.compile(r"リマスター")
+_EDITION_LABEL_SERIES = re.compile(
+    r"(?:AI|HD|4K|UHD)?\s*(?:リマスター|再編集)(?:版|作品|シリーズ)?\s*(?:[（(][^）)]*[）)])?",
+    re.IGNORECASE,
+)
 _FILENAME_MARKER = re.compile(
     r"(?<![A-Za-z0-9])[A-Za-z]{2,6}-?\d{2,5}(?:-(?:V|SP)|V)(?![A-Za-z0-9])",
     re.IGNORECASE,
