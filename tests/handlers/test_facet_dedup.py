@@ -840,10 +840,14 @@ async def test_actor_reading_pairs_are_pairs_not_supersets_and_rejecting_one_kee
         pytest.param(["痴●電車", "痴女電車"], [({"痴●電車"}, {"痴女電車"}, False)], id="词表还原的不是库里那个"),
         pytest.param(
             ["FALENO学●強化合宿", "FALENO学園強化合宿"],
-            [({"FALENO学●強化合宿"}, {"FALENO学園強化合宿"}, False)],
-            id="词表定不了但打码夹在字中间",
+            [({"FALENO学●強化合宿"}, {"FALENO学園強化合宿"}, True)],
+            id="词表定不了但和谐打码只对上一个完整写法自动合并",
         ),
-        pytest.param(["24人の○○", "24人の悲鳴"], [], id="打码在末尾的占位不提"),
+        pytest.param(
+            ["24人の○○", "24人の悲鳴"],
+            [({"24人の○○"}, {"24人の悲鳴"}, False)],
+            id="打码在末尾的占位只在有同系列或片商佐证时才提 (quiet)",
+        ),
         pytest.param(["美脚×競泳水着", "美脚と競泳水着"], [], id="只有分隔符不提"),
         pytest.param(["痴●白書", "痴漢白書X"], [], id="不等长不提"),
     ],
@@ -1452,8 +1456,11 @@ async def test_paren_note_publisher_pair_stays_pending_when_llm_declines(repo: R
     await handler.handle(FacetDedupPayload(kind=FacetKind.STUDIO))
 
     rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
-    assert [sorted(r.names) for r in rows] == [["ゴールドバグ", "ゴールドバグ（バミューダ/妄想族）"]]
-    assert rows[0].suggested_canonical == "ゴールドバグ"
+    pairs = [r for r in rows if len(r.names) == 2]
+    assert [sorted(r.names) for r in pairs] == [["ゴールドバグ", "ゴールドバグ（バミューダ/妄想族）"]]
+    assert pairs[0].suggested_canonical == "ゴールドバグ"
+    # 库里只有一个牌子挂在「妄想族」之后, 没能确认它是一家片商: 复合写法不自动拆, 提成单名待审
+    assert [r.names for r in rows if len(r.names) == 1] == [["バミューダ/妄想族"]]
 
 
 @pytest.mark.asyncio
@@ -1568,3 +1575,26 @@ async def test_short_studio_names_differing_by_trailing_punctuation_go_pending(r
     await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
     rows, _ = await repo.list_facet_dedup_reviews()
     assert [r.status for r in rows] == [FacetDedupStatus.PENDING] and "很短" in rows[0].reason
+
+
+@pytest.mark.asyncio
+async def test_harmonized_mask_with_single_full_name_is_auto_merged_with_reason(repo: Repository) -> None:
+    """和谐打码 (●) 只对上一个完整写法: 自动合并到完整写法, 依据写进合并记录 (可撤销)."""
+    await _series(repo, {"彼女の●●さんは巨乳と中出しOKで僕を誘惑": 2, "彼女のお姉さんは巨乳と中出しOKで僕を誘惑": 8})
+
+    result = await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    assert result.result is not None and result.result.auto_merged == 1
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert [r.suggested_canonical for r in rows] == ["彼女のお姉さんは巨乳と中出しOKで僕を誘惑"]
+    assert "和谐打码" in rows[0].reason
+
+
+@pytest.mark.asyncio
+async def test_leading_or_trailing_placeholder_without_evidence_is_not_proposed(repo: Repository) -> None:
+    await _series(repo, {"24人の○○": 1, "24人の悲鳴": 3})
+
+    await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert not [r for r in rows if r.source is FacetDedupSource.UNMASK]
