@@ -1,7 +1,5 @@
 """无前缀名为包内公开 API; 不经 ``amane.db.repos`` 导出面暴露."""
 
-import time
-import weakref
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -18,8 +16,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.actor_merge import costar_pieces, legacy_only_names
-from ...aggregate.maker_composite import MakerLexicon, decide, parse_composite, siblings_from_raw, split_value
-from ...enums import ActorField, ActorGender, Language, MetadataField
+from ...enums import ActorField, ActorGender, Language
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
 from ...parsing import is_vr_tag, split_actor_aliases
 from ...utils.collections import unique_ids
@@ -44,6 +41,7 @@ from ..facet_rules import (
     rules_from_rows,
     write_facet_field_values,
 )
+from ..maker_lexicon import split_composite_makers  # (fork)
 from ..models import (
     FAVORITE_FACET_ENTITIES,
     SCRAPE_FACET_KINDS,
@@ -1138,6 +1136,7 @@ async def apply_facet_rules_to_metadata(
     align_keys: bool = False,
     tag_glyph_target: Language | None = None,
     film_rules: bool = True,
+    split_makers: bool = False,  # (fork)
 ) -> None:
     """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用. ``film_rules`` 为假 (手动写入) 时不套逐片结论.
 
@@ -1163,8 +1162,12 @@ async def apply_facet_rules_to_metadata(
             )
     if film_rules:
         await apply_film_name_rules(session, meta)
+    before_rules = {"studio": meta.studio, "publisher": meta.publisher}  # (fork)
     apply_metadata_facet_fields(meta, rules_by_kind)
-    await split_composite_makers(session, meta)  # (fork) 规则的目标是 DMM 复合写法时再拆一次
+    if (
+        split_makers
+    ):  # (fork) 只在刮削写入时, 规则目标是 DMM 复合写法的再拆一次; 手动写入 / 字段审核不动 (见 db/maker_lexicon.py)
+        await split_composite_makers(session, meta, rules_by_kind, before_rules)
     if align_keys:
         skip_keys = {(dropped_kind, compute_match_key(source)) for dropped_kind, source, _target in dropped}
         await align_facets_to_existing(
@@ -1172,46 +1175,6 @@ async def apply_facet_rules_to_metadata(
         )
     session.add(meta)
     await session.flush()
-
-
-_LEXICON_TTL = 120.0
-_LEXICON_CACHE: weakref.WeakKeyDictionary[Any, tuple[float, MakerLexicon]] = weakref.WeakKeyDictionary()
-
-
-async def load_maker_lexicon(session: AsyncSession) -> MakerLexicon:
-    """库里已有的片商 / 发行商写法 (影片、实体表、自动规则的来源名与目标名), 判定复合写法「品牌/上级」能不能拆用 (``aggregate/maker_composite``).
-
-    只读; 同一个数据库引擎短时间内共用一份缓存 (一批刮削不为每部片读一遍)."""
-    engine = session.get_bind()
-    cached = _LEXICON_CACHE.get(engine)
-    now = time.monotonic()
-    if cached is not None and now - cached[0] < _LEXICON_TTL:
-        return cached[1]
-    names: list[str | None] = []
-    for column in (Metadata.studio, Metadata.publisher):
-        names.extend((await session.exec(select(col(column)).distinct())).all())
-    names.extend((await session.exec(select(col(Studio.name)))).all())
-    names.extend((await session.exec(select(col(Publisher.name)))).all())
-    kinds = [FacetKind.STUDIO, FacetKind.PUBLISHER]
-    for rule_col in (FacetRule.source_name, FacetRule.target_name):
-        names.extend((await session.exec(select(col(rule_col)).where(col(FacetRule.kind).in_(kinds)))).all())
-    lexicon = MakerLexicon.build(names)
-    _LEXICON_CACHE[engine] = (now, lexicon)
-    return lexicon
-
-
-async def split_composite_makers(session: AsyncSession, meta: Metadata) -> None:
-    """落库前最后一道: 片商 / 发行商还是「品牌/上级」复合写法 (规则别名的目标常是 DMM 的复合写法) 且能确认后段是一家片商时, 按口径拆开
-    (片商取上级, 发行商取品牌; 判据见 ``aggregate/maker_composite``). 手动写入不经这里."""
-    values = {f: getattr(meta, str(f), None) for f in (MetadataField.STUDIO, MetadataField.PUBLISHER)}
-    if not any(parse_composite(v) for v in values.values()):
-        return
-    lexicon = await load_maker_lexicon(session)
-    siblings = siblings_from_raw(meta.raw)
-    for field_name, value in values.items():
-        parsed = parse_composite(value)
-        if parsed is not None and decide(parsed, siblings, lexicon).split:
-            setattr(meta, str(field_name), split_value(field_name, parsed))
 
 
 async def apply_film_name_rules(session: AsyncSession, meta: Metadata) -> None:
