@@ -182,3 +182,51 @@ async def test_amane_output_moved_by_amane_is_still_recognised(outputs_store: Ou
     dst.parent.mkdir()
     move(src, dst, library_root=tmp_path, mover=rename)
     assert is_recorded_file(dst, _sha("amane output")) is True
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_repeated_backup_write_restore_round_trips_query_the_ledger_linearly(
+    outputs_store: OutputsStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一路径「备份 -> 写入 -> 还原」往返 30 次: 追来源的查询次数随往返线性增长 (每个路径键只查一次), 结果仍是用户原件."""
+    from amane.library import outputs
+
+    video = tmp_path / "ABC-123.mp4"
+    nfo = tmp_path / "ABC-123.nfo"
+    nfo.write_text("user original", encoding="utf-8")
+    calls: list[str] = []
+    real = outputs_store.rows_with_sha
+
+    def counting(key: str, sha256: str) -> list[dict[str, object]]:
+        calls.append(key)
+        return real(key, sha256)
+
+    monkeypatch.setattr(outputs_store, "rows_with_sha", counting)
+    rounds = 30
+    for _ in range(rounds):
+        await backup_existing_nfo(nfo, library_root=tmp_path, is_amane_output=is_recorded_file)
+        nfo.write_text("amane output", encoding="utf-8")
+        outputs.record_write(nfo, kind=outputs.OutputKind.NFO, library_root=tmp_path, existed=False)
+        assert await restore_nfo_backup(video, library_root=tmp_path) is not None
+        assert is_recorded_file(nfo, _sha("user original")) is False
+    assert len(calls) <= 4 * rounds  # 线性: 每轮常数次, 不随历史行数增长
+    assert nfo.read_text(encoding="utf-8") == "user original"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_amane_output_moved_many_times_is_still_recognised(outputs_store: OutputsStore, tmp_path: Path) -> None:
+    """Amane 写的 NFO 连续被整理挪动 8 次 (超过原来的 4 层上限), 仍认得是 Amane 的."""
+    from amane.library import outputs
+    from amane.library.fsops import move, rename
+
+    current = tmp_path / "d0" / "ABC-123.nfo"
+    current.parent.mkdir()
+    current.write_text("amane output", encoding="utf-8")
+    outputs.record_write(current, kind=outputs.OutputKind.NFO, library_root=tmp_path, existed=False)
+    for i in range(1, 9):
+        nxt = tmp_path / f"d{i}" / "ABC-123.nfo"
+        nxt.parent.mkdir()
+        move(current, nxt, library_root=tmp_path, mover=rename)
+        current = nxt
+    assert is_recorded_file(current, _sha("amane output")) is True
+    assert is_recorded_file(current, _sha("someone else")) is False
