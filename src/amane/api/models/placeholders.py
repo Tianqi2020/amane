@@ -73,3 +73,26 @@ class PlaceholderScanResponse(BaseModel):
         description="同一哈希出现在不同番号 / 演员名下的行 (占位图的典型特征, 待审线索)"
     )
     truncated: bool = Field(description="清单超过 500 条时只返回前 500 条")
+    calibrated: list[str] = Field(
+        default_factory=list, description="按数据自动校准过的图源 (主机|类别); 关了 scraping.placeholder_auto 时为空"
+    )
+    auto_verdicts: list[PlaceholderAutoVerdict] = Field(
+        default_factory=list, description="自动裁决 (小图与同片别站封面比 dHash); mark=true 时已写进清单"
+    )
+
+
+class PlaceholderAutoVerdict(BaseModel):
+    rule: str
+    sha256: str
+    url: str
+    verdict: Literal["placeholder", "normal"]
+    basis: str
+
+
+class PlaceholderAutoUndoRequest(BaseModel):
+    rule: Literal["calibrated", "same_as_other_site", "shared_url"]
+
+
+class PlaceholderAutoUndoResponse(BaseModel):
+    reverted_verdicts: int = Field(description="从裁决表移回待审清单的条数")
+    unmarked_rows: int = Field(description="去掉占位标记的资源行数")

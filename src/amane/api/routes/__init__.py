@@ -33,6 +33,7 @@ from .performer_flag import router as performer_flag_router  # (fork)
 from .placeholders import router as placeholders_router
 from .playback import router as playback_router
 from .plugins import router as plugins_router
+from .poster_audit import router as poster_audit_router  # (fork) 海报体检
 from .provenance import router as provenance_router
 from .proxy_exits import router as proxy_exits_router  # (fork)
 from .resources import router as resources_router
@@ -69,6 +70,7 @@ router.include_router(data_usage_router)
 router.include_router(files_router)
 router.include_router(maintenance_router)
 router.include_router(placeholders_router)
+router.include_router(poster_audit_router)  # (fork)
 router.include_router(media_router)
 router.include_router(metadata_router)
 router.include_router(nfo_reviews_router)

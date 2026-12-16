@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import itertools
 import time
 from collections.abc import Mapping
 from unittest.mock import AsyncMock
@@ -153,14 +155,78 @@ class TestAvWiki:
     @pytest.mark.asyncio
     async def test_404_is_not_found(self) -> None:
         url = "https://av-wiki.net/tsta-123/"
-        web, _ = _web({url: _not_found(url)})
+        alt = "https://av-wiki.net/tsta00123/"
+        web, requested = _web({url: _not_found(url), alt: _not_found(alt)})
+        with pytest.raises(SourceError) as info:
+            await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert info.value.reason is FailureReason.NOT_FOUND
+        assert [u for u, _ in requested] == [url, alt]  # 两种写法都没有才判站内没有, 不用站内搜索
+
+    @pytest.mark.parametrize(
+        ("number", "urls"),
+        [
+            ("IPX-193", ["https://av-wiki.net/ipx-193/", "https://av-wiki.net/ipx00193/"]),
+            ("OYC-228", ["https://av-wiki.net/oyc-228/", "https://av-wiki.net/oyc00228/"]),
+            ("300MIUM-123", ["https://av-wiki.net/300mium-123/", "https://av-wiki.net/300mium00123/"]),
+            ("ABC-123456", ["https://av-wiki.net/abc-123456/", "https://av-wiki.net/abc123456/"]),
+            ("not a number", []),
+        ],
+    )
+    def test_page_urls_two_spellings(self, number: str, urls: list[str]) -> None:
+        assert avwiki.page_urls("https://av-wiki.net", number) == urls
+        assert avwiki.page_urls("https://av-wiki.net", number, alt=False) == urls[:1]
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_the_fanza_spelling_when_the_first_is_404(self) -> None:
+        first, second = "https://av-wiki.net/tsta-123/", "https://av-wiki.net/tsta00123/"
+        web, requested = _web({first: _not_found(first), second: _avwiki_page()})
+        meta = await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert meta is not None and meta.number == "TSTA-123" and meta.source_url == second
+        assert [u for u, _ in requested] == [first, second]
+
+    @pytest.mark.asyncio
+    async def test_first_spelling_hit_makes_no_second_request(self) -> None:
+        web, requested = _web({"https://av-wiki.net/tsta-123/": _avwiki_page()})
+        assert await AvWikiCrawler(HttpClient(web=web)).fetch(_query()) is not None
+        assert len(requested) == 1
+
+    @pytest.mark.asyncio
+    async def test_page_that_does_not_exist_also_tries_the_second_spelling(self) -> None:
+        """200 但没有概要表 (站内「页面不存在」) 与 404 同样处理."""
+        first, second = "https://av-wiki.net/tsta-123/", "https://av-wiki.net/tsta00123/"
+        web, requested = _web({first: "<html><body>not found</body></html>", second: _avwiki_page()})
+        meta = await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert meta is not None and [u for u, _ in requested] == [first, second]
+
+    @pytest.mark.asyncio
+    async def test_second_spelling_still_needs_the_page_number_to_match(self) -> None:
+        first, second = "https://av-wiki.net/tsta-123/", "https://av-wiki.net/tsta00123/"
+        web, _ = _web({first: _not_found(first), second: _avwiki_page(number="TSTA-124")})
         with pytest.raises(SourceError) as info:
             await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
         assert info.value.reason is FailureReason.NOT_FOUND
 
     @pytest.mark.asyncio
+    async def test_switch_off_tries_only_the_first_spelling(self) -> None:
+        first = "https://av-wiki.net/tsta-123/"
+        web, requested = _web({first: _not_found(first)})
+        with avwiki.alt_slug(False), pytest.raises(SourceError):
+            await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert [u for u, _ in requested] == [first]
+
+    @pytest.mark.asyncio
+    async def test_other_errors_do_not_try_the_second_spelling(self) -> None:
+        first = "https://av-wiki.net/tsta-123/"
+        boom = RequestError(first, RequestFailure(kind=FailureKind.HTTP_STATUS, message="503", status=503))
+        web, requested = _web({first: boom})
+        with pytest.raises((SourceError, RequestError)):
+            await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
+        assert [u for u, _ in requested] == [first]
+
+    @pytest.mark.asyncio
     async def test_page_number_must_match_the_query(self) -> None:
-        web, _ = _web({"https://av-wiki.net/tsta-123/": _avwiki_page(number="TSTA-124")})
+        alt = "https://av-wiki.net/tsta00123/"
+        web, _ = _web({"https://av-wiki.net/tsta-123/": _avwiki_page(number="TSTA-124"), alt: _not_found(alt)})
         with pytest.raises(SourceError) as info:
             await AvWikiCrawler(HttpClient(web=web)).fetch(_query())
         assert info.value.reason is FailureReason.NOT_FOUND
@@ -650,3 +716,67 @@ def test_minnano_searches_only_with_non_male_names() -> None:
     crawler = MinnanoFilmCrawler(HttpClient(web=AsyncMock()))
     assert crawler._names(_query(actors=[male, _female("試験花子")])) == ["試験花子"]
     assert not crawler.accepts(_query(actors=[male]))
+
+
+@pytest.mark.asyncio
+async def test_slot_paced_host_spaces_starts_overlaps_responses_and_caps_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """按发出时刻限速的主机: 发出相隔 interval、不等上一个响应、同时在途不超过上限; 其它主机仍串行."""
+    monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 1.0)
+    monkeypatch.setattr(host_gate, "SLOT_PACED_HOSTS", {"slot.example": 0.05})
+    monkeypatch.setattr(host_gate, "SLOT_MAX_IN_FLIGHT", 2)
+    client = HttpClient(web=AsyncMock())
+    begun: dict[str, list[float]] = {"slot.example": [], "serial.example": []}
+    running = 0
+    peak = 0
+
+    def slow(host: str):
+        async def call() -> None:
+            nonlocal running, peak
+            begun[host].append(time.monotonic())
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.3)
+            running -= 1
+
+        return call
+
+    await asyncio.gather(*(host_gate.paced(client, "slot.example", 3.0, slow("slot.example")) for _ in range(4)))
+    await asyncio.gather(*(host_gate.paced(client, "serial.example", 0.05, slow("serial.example")) for _ in range(2)))
+    starts = begun["slot.example"]
+    assert all(b - a >= 0.045 for a, b in itertools.pairwise(starts))  # 用的是主机表里的间隔, 不是调用方传的 3 秒
+    assert starts[1] - starts[0] < 0.2  # 不等上一个响应 (0.3 秒)
+    assert peak == 2  # 在途上限: 4 个请求最多同时 2 个
+    assert starts[2] - starts[0] >= 0.29  # 第 3 个要等前面有一个结束
+    assert begun["serial.example"][1] - begun["serial.example"][0] >= 0.3  # 串行: 等上一个结束再加间隔
+
+
+def test_seesaawiki_is_slot_paced_with_one_in_flight() -> None:
+    assert host_gate.SLOT_PACED_HOSTS == {host_gate.SEESAAWIKI_HOST: 5.0}
+    assert host_gate.SLOT_MAX_IN_FLIGHT == 1
+
+
+@pytest.mark.asyncio
+async def test_slot_paced_host_cools_down_after_429(monkeypatch: pytest.MonkeyPatch) -> None:
+    """429: 门记冷却, 之后的请求不再发出, 直接以 rate_limited (cooldown) 失败; 其它主机不受影响."""
+    from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
+
+    monkeypatch.setattr(host_gate, "INTERVAL_SCALE", 0.0)
+    monkeypatch.setattr(host_gate, "SLOT_PACED_HOSTS", {"slot.example": 0.0})
+    client = HttpClient(web=AsyncMock())
+
+    async def limited() -> None:
+        raise RequestError(
+            "https://slot.example/x", RequestFailure(FailureKind.HTTP_STATUS, "429", status=429, retry_after=30)
+        )
+
+    with pytest.raises(RequestError):
+        await host_gate.paced(client, "slot.example", 3.0, limited)
+    assert host_gate.gate_for(client, "slot.example").cooldown_remaining() > 25
+    sent = AsyncMock(return_value="ok")
+    with pytest.raises(SourceError) as exc_info:
+        await host_gate.paced(client, "slot.example", 3.0, sent)
+    assert exc_info.value.reason is FailureReason.RATE_LIMITED
+    sent.assert_not_awaited()
+    assert await host_gate.paced(client, "other.example", 0.0, AsyncMock(return_value="ok")) == "ok"
