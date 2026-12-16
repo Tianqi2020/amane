@@ -8,7 +8,7 @@
   同一番号的兄弟条目 (同站、不同详情页) 因此不会互相取代. 键里的 ``detail_url`` 是 ``normalize_detail_url`` 规范化之后的网址
   (只删 ``i3_*`` / ``utm_*`` / ``dmmref`` / ``fbclid`` / ``gclid`` 等跟踪参数与 ``#fragment``, 协议与主机转小写, 其余字节与参数顺序原样保留),
   实时写入与回填共用; **原始网址在 ``page_fetches.url``** (快照正文的 ``source_url`` 是引擎规范化之后的网址, 旧 NFO ``local_nfo`` 例外:
-  它没有页面, ``source_url`` 是原网址, 不规范化). ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
+  ``source_url`` 是原网址, 不规范化; 它的页面是 NFO 文件本身 (``origin_kind=file``)). ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
 - ``snapshot_seen``: 内容没变 (同键哈希与当前行相同) 时只追加一行「某时刻站点仍是这个值」. **seen 行可能没有正文**: 内容没变时只记页面元信息
   (``page_fetches`` 的网址、状态码、大小、正文哈希), 正文不再存; 但当前行及其全部 seen 行都没存过正文 (回填出来的行、原文库当时不可用) 时,
   这次照样存一份并把正文哈希记进这条 seen.
