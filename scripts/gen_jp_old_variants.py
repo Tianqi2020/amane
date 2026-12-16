@@ -54,7 +54,9 @@ def build(text: str) -> dict[str, object]:
 
 def main() -> None:
     data = build(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    fold, ambiguous = len(data["fold"]), len(data["ambiguous"])  # type: ignore[arg-type]
+    fold_map, ambiguous_map = data["fold"], data["ambiguous"]
+    assert isinstance(fold_map, dict) and isinstance(ambiguous_map, dict)
+    fold, ambiguous = len(fold_map), len(ambiguous_map)
     _OUT.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     sys.stdout.write(f"fold={fold} ambiguous={ambiguous} -> {_OUT}\n")
 
