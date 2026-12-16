@@ -5,6 +5,10 @@
 
 佐证只数「独立作品」: 页面列出的作品里, 该演员出演、且页面那位 (本演员, 或展示名 / 别名命中页面标题艺名的其它实体) 没有出演的影片.
 多人共演的作品不算, 否则只共演过一部的另一个人也会被认成同一人.
+
+独立作品不足 (``MIN_MERGE_FILMS``) 时再看**第二条独立证据** (``aggregate/actor_second_evidence.py``): 库里已存的、与 sougouwiki 不同站点组的站点快照里,
+页面同时列出两边的名字 / 两边在同一个站里站点 id 一致 / 页面作品表列出对方独有的影片, 任一成立且没有反证 (同站 id 不同) 就同样自动合并
+(依据写进待审记录的原因, 可在审核页撤销); 没有第二条证据、或有反证的仍交人工.
 """
 
 from collections.abc import Collection, Iterable, Mapping
@@ -12,6 +16,7 @@ from dataclasses import dataclass
 
 import structlog
 
+from ..aggregate.actor_second_evidence import SecondEvidence, Side, find_second_evidence, fold_all, trusted_snapshots
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -129,15 +134,17 @@ class StageNameUpdater:
                 assert holder.id is not None
                 handled.add(holder.id)
                 if not self._declined([actor.name, holder.name], declined):
-                    if await self._evidence(holder.id, page_ids, listed) >= MIN_MERGE_FILMS:
+                    reason = "sougouwiki 记载的最新艺名已是另一个演员的名字"
+                    if await self._evidence(holder.id, page_ids, listed) < MIN_MERGE_FILMS:
+                        second = await self.second_evidence(actor_id, holder.id)
+                        reason = f"{reason}; 第二条独立证据: {second.summary()}" if second.ok else ""
+                    if reason:
                         merged = await self._repo.merge_facet_group(
                             FacetKind.ACTOR,
                             [actor.name, holder.name],
                             current,
                             review=(
-                                self._draft(
-                                    [actor.name, holder.name], "sougouwiki 记载的最新艺名已是另一个演员的名字", current
-                                ),
+                                self._draft([actor.name, holder.name], reason, current),
                                 FacetDedupStatus.AUTO_MERGED,
                             ),
                         )
@@ -160,22 +167,27 @@ class StageNameUpdater:
                 if self._declined([final, other.name], declined):
                     continue
                 evidence = await self._evidence(other.id, page_ids, listed)
-                if evidence >= MIN_MERGE_FILMS:
+                reason = (
+                    "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同" if evidence >= MIN_MERGE_FILMS else ""
+                )
+                sound = bool(reason) or await self._link_is_sound(
+                    other, meta, evidence
+                )  # (fork) 多人共用的短别名单独不算身份连接
+                if sound and not reason:
+                    second = await self.second_evidence(actor_id, other.id)
+                    if second.ok:
+                        reason = f"sougouwiki 标题里的另一个艺名, 独立作品 {evidence} 部, 另有第二条独立证据: {second.summary()}"
+                if reason:
                     merged = await self._repo.merge_facet_group(
                         FacetKind.ACTOR,
                         [final, other.name],
                         final,
-                        review=(
-                            self._draft(
-                                [final, other.name], "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同", final
-                            ),
-                            FacetDedupStatus.AUTO_MERGED,
-                        ),
+                        review=(self._draft([final, other.name], reason, final), FacetDedupStatus.AUTO_MERGED),
                     )
                     if merged is not None:
                         outcome.merged += 1
                         await self._queue_sync(merged.change)
-                elif await self._link_is_sound(other, meta, evidence):  # (fork) 多人共用的短别名单独不算身份连接
+                elif sound:
                     await self._add_pending(outcome, [final, other.name])
                 else:
                     outcome.shared_alias_skipped += 1
@@ -224,6 +236,23 @@ class StageNameUpdater:
         """页面列出的作品里, 该演员出演而页面那位 (``page_ids`` 里别的实体) 没出演的影片数."""
         solo = await self._repo.get_actor_solo_film_numbers(actor_id, [*page_ids])
         return common_film_count(solo, listed)
+
+    async def _side(self, actor: Actor) -> Side:
+        """第二条证据用的一方材料: 可信的其它站快照、库里影片、有作品重合的站."""
+        assert actor.id is not None
+        records = await self._repo.list_actor_identity_records(actor.id)
+        statuses = {r.site: r.status for r in records}
+        confirmed = frozenset(r.site for r in records if r.common_films >= 1)
+        films = fold_all(await self._repo.get_actor_film_numbers(actor.id))
+        return Side(actor.name, trusted_snapshots(actor.raw, statuses), films, confirmed)
+
+    async def second_evidence(self, first_id: int, second_id: int) -> SecondEvidence:
+        """两个演员之间的第二条独立证据 (只读库里已存的快照, 不联网); 演员不存在时为空."""
+        first, second = await self._repo.get_actor(first_id), await self._repo.get_actor(second_id)
+        if first is None or second is None:
+            return SecondEvidence()
+        weak = [n for n in (first.name, second.name) if is_short_kana(n) or await alias_is_shared(self._repo, n)]
+        return find_second_evidence(await self._side(first), await self._side(second), weak_names=weak)
 
     @staticmethod
     def _draft(names: list[str], reason: str, canonical: str) -> FacetGroupDraft:
