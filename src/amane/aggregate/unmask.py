@@ -912,7 +912,7 @@ def _field_value(meta: AggregatedMetadata, field: MetadataField) -> str | None:
     raise ValueError(f"字段 {field} 不做打码还原")
 
 
-def _set_field_value(meta: AggregatedMetadata, field: MetadataField, value: str) -> None:
+def set_field_value(meta: AggregatedMetadata, field: MetadataField, value: str) -> None:
     if field is MetadataField.TITLE:
         meta.title = value
     elif field is MetadataField.SERIES:
@@ -1097,7 +1097,7 @@ def unmask_metadata(
         restored, spans = unmask_value(value, raw, field, own, options, mine, lexicon)
         if not spans:
             continue
-        _set_field_value(meta, field, restored)
+        set_field_value(meta, field, restored)
         results.append(
             FieldUnmask(field=field, original=value, restored=restored, spans=spans, lexicon_version=lexicon.version)
         )
@@ -1204,7 +1204,7 @@ def swap_masked_sources(
                     break
             if picked is not None:
                 key, text = picked
-                _set_field_value(meta, field, text)
+                set_field_value(meta, field, text)
                 meta.field_sources[str(field)] = key
                 remaining = [item for item in remaining if item.field is not field]
                 swaps.append(SourceSwap(field=field, original=own or "", replacement=key, value=text))
