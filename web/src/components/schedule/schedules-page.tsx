@@ -2,7 +2,7 @@ import { Badge, Button, Group, Paper, Stack, Switch, Text, TextInput } from "@ma
 import { notifications } from "@mantine/notifications";
 import { IconClockPlay, IconCopy, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   createScheduleMutation,
@@ -14,7 +14,7 @@ import {
   updateScheduleMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { ScheduleCreateRequest, ScheduleResponse } from "@/client/types.gen";
-import { PageHeader } from "@/components/common/page-header";
+import { TabToolbar } from "@/components/common/tab-toolbar";
 import { FormModal } from "@/components/common/form-modal";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { CronPicker, CronSummary } from "@/components/cron-picker";
@@ -34,8 +34,8 @@ function displayCron(schedule: ScheduleResponse): string {
   return schedule.cron_local ? schedule.cron : utcExpressionToLocal(schedule.cron);
 }
 
-/** (fork) 定时任务. 任务页的「定时任务」分页; `tabs` 是任务页的视图切换, 放在标题区下面. */
-export function SchedulesPage({ tabs }: { tabs?: ReactNode }) {
+/** (fork) 定时任务. 任务页的「定时任务」分页; 页头与分页切换由任务页外壳统一渲染, 这里只有工具栏行与列表. */
+export function SchedulesPage() {
   const { t } = useTranslation(["schedules", "tasks", "common"]);
   const queryClient = useQueryClient();
   const { data, isLoading } = useQuery(listSchedulesOptions());
@@ -149,15 +149,18 @@ export function SchedulesPage({ tabs }: { tabs?: ReactNode }) {
 
   return (
     <Stack gap="md">
-      <PageHeader
-        title={t("title")}
-        actions={
+      <TabToolbar
+        start={
+          <Text size="sm" c="dimmed">
+            {t("total", { count: data?.items.length ?? 0 })}
+          </Text>
+        }
+        end={
           <Button leftSection={<IconPlus size={16} />} size="sm" onClick={() => openCreate()}>
             {t("newSchedule")}
           </Button>
         }
       />
-      {tabs}
 
       {!isLoading && (data?.items.length ?? 0) === 0 && (
         <Text c="dimmed" size="sm" ta="center" py="xl">
