@@ -35,6 +35,7 @@ def test_release_boundaries_are_beijing_midnights_in_utc() -> None:
     assert schedule.next_search_at == datetime(2026, 12, 7, 16, 0, tzinfo=UTC)  # 北京 0 点 = 前一天 UTC 16:00
     assert schedule.stop_after == datetime(2027, 3, 1, 0, 0, tzinfo=BEIJING)
     # 搜索当天的 0:10 入队时已到期, 与每周节奏 (日界对齐) 一致
+    assert schedule.next_search_at is not None
     assert schedule.next_search_at <= datetime(2026, 12, 8, 0, 10, tzinfo=BEIJING)
 
 
@@ -74,6 +75,7 @@ def test_weekly_retry_is_aligned_to_the_beijing_day_boundary_so_the_daily_slot_i
     now = datetime(2026, 12, 16, 0, 10, 30, tzinfo=BEIJING)
     nxt = next_after_search(now, None, found=False, quota_skipped=False)
     assert nxt == datetime(2026, 12, 23, 0, 0, tzinfo=BEIJING)
+    assert nxt is not None
     assert nxt <= datetime(2026, 12, 23, 0, 10, tzinfo=BEIJING)  # 下周同一天的 0:10 入队时已到期
     stop = now + timedelta(days=3)
     assert next_after_search(now, stop, found=False, quota_skipped=False) == stop  # 仍受截止约束
