@@ -25,6 +25,9 @@ class SearchHint:
     publisher: str | None = None
     actors: tuple[str, ...] = ()
     title: str | None = None
+    weak: bool = False
+    """线索只来自旧 NFO、同号没有兄弟条目 (旧 NFO 不是可靠来源): 只能给别的依据 (文件时长 / 路径线索) 作旁证, 不单独决定选哪一部,
+    也不拿它去丢弃来源结果."""
 
     @property
     def is_empty(self) -> bool:

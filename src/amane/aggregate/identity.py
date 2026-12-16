@@ -103,6 +103,8 @@ class Dimension(StrEnum):
     RUNTIME = "runtime"
     ACTORS = "actors"
     TITLE = "title"
+    MAKER = "maker"
+    """片商 / 发行商: 只作旁证 (见 ``_compare_maker``), 单独不构成冲突."""
 
 
 class Relation(StrEnum):
@@ -116,6 +118,7 @@ DIMENSION_FIELD: dict[Dimension, str] = {
     Dimension.RUNTIME: "runtime",
     Dimension.ACTORS: "actors",
     Dimension.TITLE: "title",
+    Dimension.MAKER: "studio",
 }
 """比对维度对应的元数据字段名 (身份待审的差异行用它)."""
 
@@ -200,6 +203,34 @@ class SiteView:
     release_text: str | None = None
     title_text: str | None = None
     actor_names: tuple[str, ...] = ()
+    studios: frozenset[str] = frozenset()
+    """片商 (``studio``) 的比对键 (``norm_maker``); 空 = 站点没给."""
+    publishers: frozenset[str] = frozenset()
+    """发行商 / 厂牌 (``publisher``) 的比对键."""
+    studio_text: str | None = None
+    publisher_text: str | None = None
+
+
+_MAKER_NOISE = re.compile(r"(株式会社|有限会社|\(株\)|㈱|inc\.?|co\.?,?\s*ltd\.?|ltd\.?)", re.IGNORECASE)
+
+
+def norm_maker(name: str | None) -> str:
+    """片商 / 发行商名的比对键: NFKC、小写、去公司后缀与全部标点空白. 同一片商在不同站的写法 (日文 / 罗马字 / 缩写) 无从互译,
+    比对只在两侧文字类型一致时才下冲突 (``_compare_maker``)."""
+    text = unicodedata.normalize("NFKC", name or "").casefold()
+    text = _MAKER_NOISE.sub("", text)
+    return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZCS")
+
+
+def _is_ascii_name(key: str) -> bool:
+    return key.isascii()
+
+
+def _maker_conflict(a: frozenset[str], b: frozenset[str]) -> bool:
+    """两侧都有名字, 没有一对相同或互相包含, 且存在文字类型一致 (都是 ASCII 或都含日文 / 汉字) 的一对时为冲突; 比不出为否."""
+    if not a or not b or any(x == y or x in y or y in x for x in a for y in b):
+        return False
+    return any(_is_ascii_name(x) == _is_ascii_name(y) for x in a for y in b)
 
 
 def _kana_count(text: str) -> int:
@@ -217,7 +248,7 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
         if meta is None or site == LOCAL_NFO:
             continue
         acc = merged.setdefault(
-            site, {"dates": [], "runtime": None, "actors": {}, "males": set(), "titles": [], "release_text": None}
+            site, {"dates": [], "runtime": None, "actors": {}, "males": set(), "titles": [], "release_text": None, "studio": None, "publisher": None}
         )
         for value in (meta.release_physical, meta.release_digital, meta.release):
             parsed = parse_date(value)
@@ -235,6 +266,8 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                     acc["males"].add(key)
         if meta.title:
             acc["titles"].append(meta.title)
+        acc["studio"] = acc["studio"] or meta.studio
+        acc["publisher"] = acc["publisher"] or meta.publisher
     views: list[SiteView] = []
     for site, acc in merged.items():
         title = max(acc["titles"], key=_kana_count, default=None)
@@ -252,6 +285,10 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                 release_text=acc["release_text"],
                 title_text=title,
                 actor_names=tuple(names),
+                studios=frozenset(k for k in (norm_maker(acc["studio"]),) if k),
+                publishers=frozenset(k for k in (norm_maker(acc["publisher"]),) if k),
+                studio_text=acc["studio"],
+                publisher_text=acc["publisher"],
             )
         )
     return views
@@ -320,11 +357,19 @@ def _compare_title(a: SiteView, b: SiteView) -> bool | None:
     return None
 
 
+def _compare_maker(a: SiteView, b: SiteView) -> bool | None:
+    """片商 (或发行商) 都有且明显不是同一家时 False; 其余 (相同、写法不同无从比、缺值) 一律 None: 名称写法不同不算冲突, 也从不算一致."""
+    if _maker_conflict(a.studios, b.studios) or _maker_conflict(a.publishers, b.publishers):
+        return False
+    return None
+
+
 _COMPARERS = (
     (Dimension.DATE, _compare_dates),
     (Dimension.RUNTIME, _compare_runtime),
     (Dimension.ACTORS, _compare_actors),
     (Dimension.TITLE, _compare_title),
+    (Dimension.MAKER, _compare_maker),
 )
 
 
@@ -337,6 +382,9 @@ def compare_views(a: SiteView, b: SiteView) -> PairComparison:
             agree.append(dim)
         elif verdict is False:
             conflict.append(dim)
+    if Dimension.MAKER in conflict and len(conflict) == 1:
+        # 片商不一致只作旁证: 日期 / 片长 / 演员 / 标题里没有任何冲突时不算冲突 (名称写法不同的同一片商不能让两站变成「不同片」).
+        conflict.remove(Dimension.MAKER)
     return PairComparison(a.site, b.site, tuple(agree), tuple(conflict))
 
 
@@ -418,6 +466,8 @@ def _display_value(view: SiteView, dim: Dimension) -> Any:
             return list(view.actor_names) or None
         case Dimension.TITLE:
             return view.title_text
+        case Dimension.MAKER:
+            return view.studio_text or view.publisher_text
 
 
 def _build(
@@ -690,6 +740,10 @@ def view_dims(view: SiteView) -> dict[str, Any]:
         "title_comparable": view.title_comparable,
         "title_text": view.title_text,
         "release_text": view.release_text,
+        "studios": sorted(view.studios),
+        "publishers": sorted(view.publishers),
+        "studio_text": view.studio_text,
+        "publisher_text": view.publisher_text,
     }
 
 
@@ -705,6 +759,10 @@ def view_from_dims(site: str, dims: Mapping[str, Any]) -> SiteView:
         release_text=dims.get("release_text"),
         title_text=dims.get("title_text"),
         actor_names=tuple(dims.get("actor_names", ())),
+        studios=frozenset(dims.get("studios", ())),
+        publishers=frozenset(dims.get("publishers", ())),
+        studio_text=dims.get("studio_text"),
+        publisher_text=dims.get("publisher_text"),
     )
 
 

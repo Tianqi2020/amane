@@ -1862,7 +1862,7 @@ def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
 def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery) -> bool:
     """有 hint 时, 站点结果与 hint 明显不是同一部片. 旧 NFO 来源本身就是 hint 的出处, 不过滤."""
     hint = query.hint
-    if hint is None or site == SiteName.LOCAL_NFO:
+    if hint is None or hint.weak or site == SiteName.LOCAL_NFO:  # 旧 NFO 单独来的线索不能用来丢弃来源结果
         return False
     reason = hint_conflict(meta, hint)
     if reason is None:
@@ -2550,7 +2550,22 @@ async def _collect_rescue(
                 *(m.actors for k, m in _gender_sources(state).items() if m is not None and k != key),
                 data.actors,
             )
-            verdict = judge_rescue(node.site, data, _rescue_references(graph, state), known_male)
+            verdict = judge_rescue(
+                node.site,
+                data,
+                _rescue_references(graph, state),
+                known_male,
+                state.witness.file_duration if state.witness is not None else None,
+                _rescue_supporters(graph, state, key),
+            )
+            if verdict.supported_by:
+                current().info(
+                    "rescue result kept despite conflict: matches file duration, supported by independent sources",
+                    site=node.site,
+                    number=query.number,
+                    supported_by=list(verdict.supported_by),
+                    conflicts_with=list(verdict.conflicts_with),
+                )
             if not verdict.accepted:
                 exclusion = verdict.to_exclusion()
                 exclusion.cache_keys.append(key)
@@ -2914,6 +2929,19 @@ def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteVie
     )
     witness = [basis] if basis is not None else []
     return [*(views or resolved_view(state.result)), *witness, *extra, *earlier]
+
+
+def _rescue_supporters(graph: FetchGraph, state: ExecutionState, key: str) -> list[SiteView]:
+    """兜底结果与参照冲突时可当「别的独立来源」的视图: 前两段取到、却不在主群里的站 (被排除 / 存疑的站) 与前面已通过核对的兜底结果;
+    不含这个兜底站自己, 也不含旧 NFO."""
+    main = set(state.main_sites)
+    items = [
+        (node.site, state.fetched.get(node.cache_key))
+        for node in graph.nodes
+        if node.cache_key != key and node.site not in main
+    ]
+    items += [(c.node.site, c.data) for c in state.rescue_candidates if c.node.cache_key != key]
+    return build_views(items)
 
 
 async def _adopt_rescue(

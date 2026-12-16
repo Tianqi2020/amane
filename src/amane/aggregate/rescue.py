@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from ..crawlers.models import FilmActor, MediaMetadata
+from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
+from ..crawlers.same_number import clearly_closer
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS
 from ..enums import ActorGender, MetadataField
 from .actor_merge import ExtraCostar, gender_key, site_group
@@ -33,10 +34,13 @@ from .identity import (
     TITLE_AGREE_DICE,
     TITLE_CONTAINMENT_MIN_CHARS,
     Dimension,
+    DurationRelation,
+    Relation,
     SiteExclusion,
     SiteView,
     build_views,
     compare_views,
+    duration_relation,
     norm_person_name,
     parse_date,
 )
@@ -209,6 +213,8 @@ class RescueVerdict:
     references: tuple[str, ...] = ()
     conflicts_with: tuple[str, ...] = ()
     comparisons: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    supported_by: tuple[str, ...] = ()
+    """与参照有冲突、但因文件时长吻合且有别的独立来源支持而采用时, 给出支持它的来源 (见 ``judge_rescue``)."""
 
     def to_exclusion(self) -> RescueExclusion:
         """被丢弃的兜底结果记入任务结果的排除清单 (不是审核项: ``needs_review`` 恒为假)."""
@@ -233,8 +239,40 @@ def _non_male_view(view: SiteView, known_male: Collection[str] = ()) -> SiteView
     return dataclasses.replace(view, actors=view.actors - male)
 
 
+def _independent_support(
+    site: str,
+    view: SiteView,
+    refs: Sequence[SiteView],
+    file_duration: FileDuration | None,
+    supporters: Sequence[SiteView],
+    known_male: Collection[str],
+) -> tuple[str, ...]:
+    """兜底结果与参照冲突时, 文件证据能不能把它救回来: 它的片长与文件吻合、与它冲突的参照片长都不吻合, 并且至少有一个
+    **别的独立来源** (不同站点组、不在参照里) 与它判为同一部片. 只和旧 NFO 吻合不算. 返回支持它的来源, 不成立返回空."""
+    if file_duration is None or duration_relation(file_duration, view.runtime) is not DurationRelation.MATCH:
+        return ()
+    conflicting = [r for r in refs if compare_views(_non_male_view(r, known_male), view).conflict]
+    if not clearly_closer(file_duration, view.runtime, [r.runtime for r in conflicting]):
+        return ()  # 片长分不出谁对 (120 与 131 分对 130 分的文件容差内都吻合, 要看谁明显更近): 文件时长不是证据
+    own_group = site_group(site)
+    ref_sites = {r.site for r in refs}
+    out = [
+        v.site
+        for v in supporters
+        if v.site not in ref_sites
+        and site_group(v.site) != own_group
+        and compare_views(_non_male_view(v, known_male), view).relation is Relation.SAME
+    ]
+    return tuple(dict.fromkeys(out))
+
+
 def judge_rescue(
-    site: str, meta: MediaMetadata, references: Sequence[SiteView], known_male: Collection[str] = ()
+    site: str,
+    meta: MediaMetadata,
+    references: Sequence[SiteView],
+    known_male: Collection[str] = (),
+    file_duration: FileDuration | None = None,
+    supporters: Sequence[SiteView] = (),
 ) -> RescueVerdict:
     """兜底结果 (站 ``site``) 对一组参照站视图的判定.
 
@@ -256,6 +294,20 @@ def judge_rescue(
         if pair.agree or pair.conflict
     }
     if conflict:
+        supported = _independent_support(site, view, references, file_duration, supporters, known_male)
+        if supported:
+            # 参照 (主群) 这次可能选错了片: 兜底结果与文件时长吻合、又有别的独立来源支持, 不按冲突丢弃 (只和旧 NFO 吻合不算).
+            return RescueVerdict(
+                site,
+                accepted=True,
+                reason=None,
+                agree=agree,
+                conflict=conflict,
+                references=ref_sites,
+                conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
+                comparisons=comparisons,
+                supported_by=supported,
+            )
         return RescueVerdict(
             site,
             accepted=False,
