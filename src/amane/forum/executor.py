@@ -22,11 +22,11 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.repos import LinkRow, ResourceRow, TrackingRow
-from ..enums import ForumSource
-from .codes import number_key, safe_dir_name, safe_filename, title_matches_number
+from .codes import number_key, safe_dir_name, title_matches_number
 from .errors import ForumStopped, ItemFailed, StopReason
 from .extract import ArchiveRejected, extract_attachment, extract_text
 from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
+from .ingest import relative_path, store_extraction
 from .plan import (
     ORIGIN_MANUAL,
     ORIGIN_WANTED,
@@ -58,6 +58,15 @@ RESULT_NO_LINKS = "no_links"
 
 type Sleep = Callable[[float], Awaitable[None]]
 type Progress = Callable[[int, int, str], Awaitable[None]]
+
+
+SUBTITLE_BOARD_MARK = "字幕"
+"""板块名含这个词的是「外挂字幕」板块, 那里的帖附件 zip 里有字幕文件: 优先下载 (用户 12-16: 有外挂字幕的版本优先)."""
+
+
+def subtitle_first(hits: Sequence[SearchHit]) -> list[SearchHit]:
+    """候选帖排序: 板块名含「字幕」的在前, 其余保持原顺序 (稳定排序); 次数不够时优先把次数花在字幕帖上."""
+    return sorted(hits, key=lambda hit: SUBTITLE_BOARD_MARK not in (hit.board_name or ""))
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,7 +359,7 @@ class ForumExecutor:
         await self._pace()
         hits = await self._gateway.search(number)
         self.report.searched += 1
-        candidates = [hit for hit in hits if title_matches_number(hit.title, number)]
+        candidates = subtitle_first([hit for hit in hits if title_matches_number(hit.title, number)])
         self.report.candidates += len(candidates)
         logger.info("forum searched", number=number, hits=len(hits), candidates=len(candidates))
         if not candidates:
@@ -408,7 +417,9 @@ class ForumExecutor:
         await self._pace()
         downloaded = await self._gateway.download(hit.resource_id, dest, allow=allow)
         if downloaded.body_text is not None:
-            await self._ingest_body(number, hit, downloaded.page, downloaded.body_text)  # 链接在正文: 没点下载, 不占次数
+            await self._ingest_body(
+                number, hit, downloaded.page, downloaded.body_text
+            )  # 链接在正文: 没点下载, 不占次数
             return True
         if downloaded.rejected is not None:
             await self._reject(number, hit, downloaded)
@@ -480,32 +491,16 @@ class ForumExecutor:
     async def _ingest(self, number: str, hit: SearchHit, page: ResourcePage, path: Path) -> None:
         """读下载物 (限大小)、抽链接、存二维码图片, 全部入库. 下载物解析失败不算帖子失败: 文件已下载, 记下原因."""
         key = number_key(number)
-        relative = _relative(path, self._data_dir)
+        relative = relative_path(path, self._data_dir)
         error: str | None = None
         links: list[LinkRow] = []
         try:
             if path.stat().st_size > MAX_ATTACHMENT_BYTES:
                 raise ArchiveRejected("too_large")
             extraction = extract_attachment(path.name, path.read_bytes())
-            links = [
-                LinkRow(
-                    key, hit.resource_id, link.source.value, link.value, link.extract_code, extraction.unzip_password
-                )
-                for link in extraction.links
-            ]
-            for index, image in enumerate(extraction.images, start=1):
-                target = path.parent / f"qr-{index}{Path(safe_filename(image.filename)).suffix.casefold()}"
-                await asyncio.to_thread(target.write_bytes, image.data)
-                links.append(
-                    LinkRow(
-                        key,
-                        hit.resource_id,
-                        ForumSource.BAIDU_QR.value,
-                        _relative(target, self._data_dir),
-                        image.extract_code,
-                        extraction.unzip_password,
-                    )
-                )
+            links = await store_extraction(
+                extraction, number_key=key, resource_id=hit.resource_id, dest_dir=path.parent, data_dir=self._data_dir
+            )
         except ArchiveRejected as rejected:
             error = rejected.reason if rejected.reason == "torrent_unparsable" else f"archive_{rejected.reason}"
             logger.warning("forum attachment rejected", number=key, resource=hit.resource_id, reason=rejected.reason)
@@ -536,11 +531,3 @@ class ForumExecutor:
             )
         )
         logger.info("forum resource ingested", number=key, resource=hit.resource_id, links=len(links), new=added)
-
-
-def _relative(path: Path, root: Path) -> str:
-    """相对 ``data_dir`` 的路径 (统一用 ``/`` 分隔); 不在其下时只留文件名."""
-    try:
-        return path.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return path.name

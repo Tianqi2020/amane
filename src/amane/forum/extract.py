@@ -29,6 +29,8 @@ _EOCD_SEARCH_BYTES = 22 + 65535
 
 _TEXT_SUFFIXES = frozenset({".txt"})
 _TORRENT_SUFFIX = ".torrent"
+SUBTITLE_SUFFIXES = frozenset({".srt", ".ass", ".ssa", ".vtt", ".sub"})
+"""外挂字幕文件 (``.sub`` 不要求同包有 ``.idx``, 直接收)."""
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 _IMAGE_MAGIC = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",)}
 
@@ -73,17 +75,26 @@ class ExtractedImage:
     extract_code: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ExtractedSubtitle:
+    """外挂字幕文件; ``filename`` 只是原名的 basename (落盘前由 ``ingest`` 再清洗), ``data`` 不超过单文件上限."""
+
+    filename: str
+    data: bytes
+
+
 @dataclass(slots=True)
 class Extraction:
     links: list[ExtractedLink] = field(default_factory=list)
     images: list[ExtractedImage] = field(default_factory=list)
+    subtitles: list[ExtractedSubtitle] = field(default_factory=list)
     unzip_password: str | None = None
     skipped: int = 0
     """被忽略的条目数 (不认识的类型、路径穿越、超过单文件上限、加密)."""
 
     @property
     def empty(self) -> bool:
-        return not self.links and not self.images
+        return not self.links and not self.images and not self.subtitles
 
 
 _DECODE_MARKERS = (
@@ -258,7 +269,7 @@ def extract_zip(data: bytes) -> Extraction:
                 info.is_dir()
                 or info.flag_bits & 0x1
                 or _unsafe_name(name)
-                or suffix not in _TEXT_SUFFIXES | _IMAGE_SUFFIXES
+                or suffix not in _TEXT_SUFFIXES | _IMAGE_SUFFIXES | SUBTITLE_SUFFIXES
             ):
                 if not info.is_dir():
                     result.skipped += 1
@@ -279,6 +290,8 @@ def extract_zip(data: bytes) -> Extraction:
                     if link not in result.links:
                         result.links.append(link)
                 result.unzip_password = result.unzip_password or password
+            elif suffix in SUBTITLE_SUFFIXES:
+                result.subtitles.append(ExtractedSubtitle(_base(name), content))
             else:
                 image = _qr_image(name, content)
                 if image is None:
@@ -296,6 +309,10 @@ def extract_attachment(filename: str, data: bytes) -> Extraction:
     if data.startswith((b"PK\x03\x04", b"PK\x05\x06")):
         return extract_zip(data)
     suffix = PurePosixPath(_base(filename)).suffix.casefold()
+    if suffix in SUBTITLE_SUFFIXES:
+        if len(data) > MAX_FILE_BYTES:
+            raise ArchiveRejected("too_large")
+        return Extraction(subtitles=[ExtractedSubtitle(_base(filename), data)])
     if suffix == _TORRENT_SUFFIX:
         try:
             if len(data) > MAX_TORRENT_BYTES:

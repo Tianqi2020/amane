@@ -2874,6 +2874,7 @@ class ForumConfig(SettingsModel):
     request_gap_max_s: int = Field(default=30, ge=5, le=3600, description="两次页面请求之间间隔的上限 (秒, 随机取值)")
     source_priority: list[ForumSource] = Field(
         default_factory=lambda: [
+            ForumSource.SUBTITLE,
             ForumSource.MAGNET,
             ForumSource.ED2K_115_VIDEO,
             ForumSource.ED2K_115_ARCHIVE,
