@@ -54,6 +54,8 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   discard_restore: IconArchiveOff,
   discard_movie_nfo: IconFileText,
   sources_backfill: IconDatabase,
+  sources_pages_check: IconDatabase,
+  lineage_backfill: IconDatabase,
   outputs_check: IconFileCheck,
   semantic_index: IconSparkles,
   semantic_benchmark: IconGauge,

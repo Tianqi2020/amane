@@ -1,5 +1,12 @@
 {
   "title": "数据管理",
+  "maintenance": {
+    "submitted": "已提交, 在任务页查看结果",
+    "pagesCheck": "核对页面原文",
+    "pagesCheckHint": "对账来源库的页面原文: 只有哈希、声称存了却丢了、快照没有页面. 只读, 不改数据.",
+    "lineageBackfill": "补记第二层",
+    "lineageBackfillHint": "补全按组字段来源的快照哈希, 并按译文缓存补记存量译文的记录. 可重复运行."
+  },
   "moved": {
     "prefix": "成果清单核对与占位图审核已移到「冲突审核」页:",
     "outputs": "成果清单",

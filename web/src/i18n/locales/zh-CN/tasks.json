@@ -81,6 +81,8 @@
     "discard_restore": "撤销弃置",
     "discard_movie_nfo": "补写 movie.nfo",
     "sources_backfill": "补全来源库",
+    "sources_pages_check": "核对页面原文",
+    "lineage_backfill": "补记第二层",
     "outputs_check": "核对成果清单",
     "semantic_index": "语义索引",
     "semantic_benchmark": "性能测试",
@@ -641,6 +643,27 @@
       },
       "backup": "回填前备份: {{path}}"
     },
+    "sourcesPagesCheck": {
+      "totals": "{{category}} {{value}}",
+      "category": {
+        "hash_only_unchanged": "只有哈希 (内容没变, 正常)",
+        "hash_only_orphan": "只有哈希 (没有任何原文, 可补抓)",
+        "lost": "声称存了原文却不在原文库",
+        "snapshot_no_page_observed": "实时快照没有页面 (爬虫漏截)",
+        "snapshot_no_page_backfill": "回填快照没有页面"
+      },
+      "none": "没有发现问题",
+      "withoutStore": "没接原文库, 无法核对",
+      "truncated": "明细每类最多显示 500 条"
+    },
+    "lineageBackfill": {
+      "groupSha": "补全组哈希 {{value}}",
+      "translations": "补记译文 {{value}}",
+      "ambiguous": "多条候选 {{value}}",
+      "unmatched": "对不上 {{value}}",
+      "already": "已记录 {{value}}",
+      "scanned": "读过影片 {{value}} 部"
+    },
     "outputsCheck": {
       "scanned": "核对 {{value}} 个文件",
       "ok": "一致 {{value}}",
@@ -686,6 +709,8 @@
       "discard_restore": "撤销弃置",
       "discard_movie_nfo": "补写 movie.nfo",
       "sources_backfill": "补全来源库",
+      "sources_pages_check": "核对页面原文",
+      "lineage_backfill": "补记第二层",
       "outputs_check": "核对成果清单",
       "semantic_index": "语义索引",
       "semantic_benchmark": "性能测试",
