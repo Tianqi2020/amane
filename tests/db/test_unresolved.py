@@ -218,6 +218,15 @@ async def test_tag_dedup_blocks_by_default(repo: Repository) -> None:
     assert (await repo.blocked_metadata_by_kind({UnresolvedKind.TAG_DEDUP}))[UnresolvedKind.TAG_DEDUP] == {a}
 
 
+async def test_single_name_series_hint_does_not_block(repo: Repository) -> None:
+    a = await _film(repo, "AAA-001", series="B")
+    b = await _film(repo, "AAA-002", series="系列一")
+    await _scraped(repo)
+    await _facet_review(repo, FacetKind.SERIES, ["B"], source=FacetDedupSource.RULE)
+    await _facet_review(repo, FacetKind.SERIES, ["系列一", "系列壹"], source=FacetDedupSource.RULE)
+    assert await _kinds(repo, a, b) == {b: {UnresolvedKind.FACET_DEDUP}}
+
+
 async def test_other_facets_resolve_to_films(repo: Repository) -> None:
     a = await _film(repo, "AAA-001", publisher="发行一", series="系列一", directors=["导演甲"])
     b = await _film(repo, "AAA-002", publisher="发行二")

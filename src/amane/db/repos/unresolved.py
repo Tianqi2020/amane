@@ -2,6 +2,7 @@
 
 每类的来源见 ``UnresolvedKind``. 演员类与分类类 (片商、发行商、系列、导演) 的待审挂在实体上: 挡住挂这个实体的全部影片.
 变性 / 伪娘类演员标记 (``performer_flag``) 只是标记, 不进未决项, 不挡落盘.
+分类待审只有 1 个名字的 (系列名自检: 片名 / 番号当系列、过短系列名) 只是提示, 不挡落盘; 这类单名提示的处理动作 (清空 / 改名) 以后由界面补.
 """
 
 import hashlib
@@ -188,7 +189,8 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
             col(FacetDedupReview.kind).in_(_BLOCKING_FACETS),
         )
-        return [r for r in (await session.exec(stmt)).all() if self._facet_kind(r) in kinds]
+        # 只有 1 个名字的待审是系列名自检的提示 (片名 / 番号当系列、过短), 没有可合并的写法, 不算被挡.
+        return [r for r in (await session.exec(stmt)).all() if len(r.names) >= 2 and self._facet_kind(r) in kinds]
 
     @staticmethod
     def _facet_kind(review: FacetDedupReview) -> UnresolvedKind:

@@ -5,8 +5,8 @@
   由 ``scripts/gen_jp_old_variants.py`` 从 Unicode 官方 Unihan 数据生成, 不手写条目. 键相同 = 确定是同一个名字.
 - ``loose_key``: 再把有歧义的新字体 (``弁``、``芸`` 等在中文里另有其字的) 也折掉; 只用来提待审候选.
 - ``near_difference``: 两个键只差一两个字时说明差在哪 (长音、小假名、浊点、一个汉字、末尾数字、其它), 相差太多返回 None.
-- ``near_pairs``: 在一批键里找相近的对, 用前两个字 / 后两个字分桶, 不做全量两两比较.
-  差一个字的对一定落在同一个桶里; 差两个字、且两端都改了的对会漏, 这类交给大模型分组那一步.
+- ``near_pairs``: 在一批键里找相近的对, 用「删字邻域」索引, 不做全量两两比较: 每个键生成删掉 1 个字的变体 (长度 >= 7 的再删 2 个字),
+  按变体建字典, 同一变体下的键才互为候选, 再交给 ``near_difference`` 判定; 差 1~2 个字的对不会漏.
 """
 
 import json
@@ -27,6 +27,8 @@ _SMALL_KANA = str.maketrans(
 )
 _MIN_NEAR = 4
 """短于这个长度的键不提相近 (两三个字的名字差一个字多半是另一个名字)."""
+_DEEP_LEN = 7
+"""长度达到这个值的键再生成删 2 个字的变体 (相近判定里最长的一方超过 8 个字才允许差 2 个字, 另一方至少 7 个字)."""
 
 
 @cache
@@ -56,7 +58,7 @@ def _stray_brackets(name: str) -> str:
 
 
 def variant_key(name: str) -> str:
-    """新字体折成旧字体、落单括号当撇号之后的 ``match_key``; 与 ``match_key`` 相同的名字这把键也相同."""
+    """新字体折成旧字体、落单括号当撇号之后的 ``match_key``. 它是 ``match_key`` 的再折叠, 不保证 ``match_key`` 相同就键相同 (緒/绪、餅/饼 这类字不一样)."""
     strict, _ = _tables()
     return match_key(_stray_brackets(name).translate(strict))
 
@@ -98,24 +100,45 @@ def near_difference(first: str, second: str) -> str | None:
     tail = all(i2 == len(first) and j2 == len(second) for _t, _i1, i2, _j1, j2 in ops)
     if tail and changed and all(ch.isdigit() for ch in changed):
         return "只差末尾数字, 可能是同一系列的不同期, 也可能是两个系列"
-    if len(ops) == 1 and ops[0][0] == "replace" and len(removed) == len(added) == 1 and _is_han(removed + added):
+    if (
+        len(ops) == 1
+        and ops[0][0] == "replace"
+        and len(removed) == len(added) == 1
+        and all(_is_han(ch) for ch in removed + added)
+    ):
         return "只差一个汉字, 可能是笔误"
     return f"差 {edits} 个字"
 
 
+def _deletions(key: str) -> set[str]:
+    """键本身与删掉 1 个字 (长度 >= 7 的再删 2 个字) 的所有变体."""
+    out = {key}
+    singles = {key[:i] + key[i + 1 :] for i in range(len(key))}
+    out |= singles
+    if len(key) >= _DEEP_LEN:
+        out |= {single[:i] + single[i + 1 :] for single in singles for i in range(len(single))}
+    return out
+
+
 def near_pairs(keys: Iterable[str]) -> list[tuple[str, str, str]]:
-    """一批键里相近的对 ``(键 1, 键 2, 说明)``, 键 1 < 键 2; 分桶规则见模块说明."""
-    buckets: dict[tuple[str, str], set[str]] = defaultdict(set)
+    """一批键里相近的对 ``(键 1, 键 2, 说明)``, 键 1 < 键 2; 索引规则见模块说明."""
+    index: dict[str, set[str]] = defaultdict(set)
     for key in set(keys):
         if len(key) >= _MIN_NEAR:
-            buckets[("head", key[:2])].add(key)
-            buckets[("tail", key[-2:])].add(key)
+            for variant in _deletions(key):
+                index[variant].add(key)
     found: dict[tuple[str, str], str] = {}
-    for members in buckets.values():
+    seen: set[tuple[str, str]] = set()
+    for members in index.values():
+        if len(members) < 2:
+            continue
         ordered = sorted(members)
-        for index, first in enumerate(ordered):
-            for second in ordered[index + 1 :]:
-                if (first, second) in found or abs(len(first) - len(second)) > 2:
+        for position, first in enumerate(ordered):
+            for second in ordered[position + 1 :]:
+                if (first, second) in seen:
+                    continue
+                seen.add((first, second))
+                if abs(len(first) - len(second)) > 2:
                     continue
                 reason = near_difference(first, second)
                 if reason is not None:
