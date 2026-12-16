@@ -872,29 +872,45 @@ def set_outputs(store: OutputsStore) -> OutputsStore:
     return previous
 
 
-_TRACE_DEPTH = 4
+_TRACE_LEVELS = 64
+"""追来源最多往回追的层数 (有 visited 去重, 正常远用不到; 只防清单里有环或异常长的链)."""
 
 
 def is_recorded_file(path: Path | str, sha256: str) -> bool:
     """成果清单里这个路径的当前行是不是内容哈希相同的一个文件, 且这份内容是 Amane 写出来的: 即「磁盘上现在的这份是 Amane 写的」.
-    只有当前行是 ``create`` / ``replace`` 才算; ``move_in`` (含从 ``.bak`` 还原回来的用户原文) 要顺着 ``from_path`` 追到同哈希的
-    ``create`` / ``replace`` 才算, 追不到就不是 (还原的用户原文不能被当成 Amane 的产物覆盖). 清单打不开时抛 ``DatabaseUnavailable``."""
+    只有当前行是 ``create`` / ``replace`` 才算; ``move_in`` (含从 ``.bak`` 还原回来的用户原文) 要顺着 ``from_path`` 广度优先追到同哈希的
+    ``create`` / ``replace`` 才算, 追不到就不是 (还原的用户原文不能被当成 Amane 的产物覆盖). 每个路径键只查一次, 行按 id 去重, 往返再多次查询数也线性.
+    清单打不开时抛 ``DatabaseUnavailable``."""
     row = _current.current_row(output_key(path))
     if row is None or row.get("entry") != "file" or row.get("sha256") != sha256:
         return False
-    return _written_by_amane(row, sha256, _TRACE_DEPTH)
+    return _written_by_amane(row, sha256)
 
 
-def _written_by_amane(row: Mapping[str, Any], sha256: str, depth: int) -> bool:
-    action = row.get("action")
-    if action in (OutputAction.CREATE.value, OutputAction.REPLACE.value):
-        return True
-    source = row.get("from_path")
-    if action != OutputAction.MOVE_IN.value or not source or depth <= 0:
-        return False
-    return any(
-        _written_by_amane(earlier, sha256, depth - 1) for earlier in _current.rows_with_sha(output_key(source), sha256)
-    )
+def _written_by_amane(row: Mapping[str, Any], sha256: str) -> bool:
+    seen_rows: set[Any] = set()
+    queried: set[str] = set()
+    frontier = [row]
+    for _ in range(_TRACE_LEVELS):
+        sources: list[str] = []
+        for current in frontier:
+            marker = current.get("id")
+            if marker in seen_rows:
+                continue
+            seen_rows.add(marker)
+            action = current.get("action")
+            if action in (OutputAction.CREATE.value, OutputAction.REPLACE.value):
+                return True
+            source = current.get("from_path")
+            if action == OutputAction.MOVE_IN.value and source:
+                key = output_key(source)
+                if key not in queried:
+                    queried.add(key)
+                    sources.append(key)
+        frontier = [earlier for key in sources for earlier in _current.rows_with_sha(key, sha256)]
+        if not frontier:
+            return False
+    return False
 
 
 def tracking() -> bool:

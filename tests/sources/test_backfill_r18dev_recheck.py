@@ -156,7 +156,7 @@ async def test_after_id_resumes_past_already_processed_movies(
 
     monkeypatch.setattr(R18Repository, "get_detail", fake)
     handler, _ = _handler(repo)
-    done = await handler.handle(_payload(after_id=first))
+    done = await handler.handle(_payload(r18dev_after_id=first))
     assert done.result is not None and done.result.r18dev_rechecked == 0 and calls == []
     full = await handler.handle(_payload())
-    assert full.result is not None and full.result.r18dev_rechecked == 1 and full.result.optional_last_id == first
+    assert full.result is not None and full.result.r18dev_rechecked == 1 and full.result.r18dev_last_id == first

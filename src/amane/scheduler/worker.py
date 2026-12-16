@@ -75,6 +75,7 @@ MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
         {TaskType.OUTPUTS_CHECK, TaskType.SOURCES_BACKFILL}
     ),  # (fork) 回填的「读旧 NFO 文件」步骤读媒体库, 与成果核对互斥
 )
+"""同一组里的任务类型不同时跑: 组内有一个在跑时, 其余类型本轮不认领 (留在队列里). 前者两者都会改名 / 并入分类实体与规则; 后者见注释."""
 # (fork) 回填同样读媒体库里的 NFO, 与成果核对互斥的那一串会改名 / 挪文件的任务逐对互斥 (写法同上, 以核对的那一组为准).
 MUTUALLY_EXCLUSIVE_TYPES += tuple(
     frozenset({TaskType.SOURCES_BACKFILL, other})
@@ -82,7 +83,6 @@ MUTUALLY_EXCLUSIVE_TYPES += tuple(
     if TaskType.OUTPUTS_CHECK in group
     for other in sorted(group - {TaskType.OUTPUTS_CHECK, TaskType.SOURCES_BACKFILL}, key=str)
 )
-"""同一组里的任务类型不同时跑: 组内有一个在跑时, 其余类型本轮不认领 (留在队列里). 前者两者都会改名 / 并入分类实体与规则; 后者见注释."""
 
 logger = structlog.get_logger()
 

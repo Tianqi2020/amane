@@ -16444,9 +16444,21 @@ export type SourcesBackfillPayload = {
      */
     all_sites?: boolean;
     /**
+     * Nfo After Id
+     *
+     * 读 NFO 文件从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``nfo_last_id``)
+     */
+    nfo_after_id?: number;
+    /**
+     * R18Dev After Id
+     *
+     * 重查 r18dev 从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``r18dev_last_id``)
+     */
+    r18dev_after_id?: number;
+    /**
      * After Id
      *
-     * 读 NFO 文件与重查 r18dev 两个可选步骤从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``optional_last_id``)
+     * 旧写法: 两个可选步骤共用的续跑起点; ``nfo_after_id`` / ``r18dev_after_id`` 非 0 时以它们为准
      */
     after_id?: number;
 };
@@ -16556,9 +16568,13 @@ export type SourcesBackfillResult = {
      */
     nfo_own_output?: number;
     /**
-     * Optional Last Id
+     * Nfo Last Id
      */
-    optional_last_id?: number;
+    nfo_last_id?: number;
+    /**
+     * R18Dev Last Id
+     */
+    r18dev_last_id?: number;
     /**
      * Resources Scanned
      */

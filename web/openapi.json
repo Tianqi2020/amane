@@ -44162,11 +44162,25 @@
             "description": "不限定站点 (``site_keys`` 留空) 的全量回填必须显式给 true; 接口层校验, 否则 422",
             "default": false
           },
+          "nfo_after_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Nfo After Id",
+            "description": "读 NFO 文件从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``nfo_last_id``)",
+            "default": 0
+          },
+          "r18dev_after_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "R18Dev After Id",
+            "description": "重查 r18dev 从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``r18dev_last_id``)",
+            "default": 0
+          },
           "after_id": {
             "type": "integer",
             "minimum": 0.0,
             "title": "After Id",
-            "description": "读 NFO 文件与重查 r18dev 两个可选步骤从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``optional_last_id``)",
+            "description": "旧写法: 两个可选步骤共用的续跑起点; ``nfo_after_id`` / ``r18dev_after_id`` 非 0 时以它们为准",
             "default": 0
           }
         },
@@ -44300,9 +44314,14 @@
             "title": "Nfo Own Output",
             "default": 0
           },
-          "optional_last_id": {
+          "nfo_last_id": {
             "type": "integer",
-            "title": "Optional Last Id",
+            "title": "Nfo Last Id",
+            "default": 0
+          },
+          "r18dev_last_id": {
+            "type": "integer",
+            "title": "R18Dev Last Id",
             "default": 0
           },
           "resources_scanned": {
