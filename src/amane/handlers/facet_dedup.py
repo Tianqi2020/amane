@@ -9,10 +9,18 @@
 词表能把打码唯一还原成库里那个唯一的完整写法时自动合并, 标准名取完整写法; 能对上几个完整写法、词表还原的不是它、或词表定不了但打码夹在字中间的进审核;
 打码在开头结尾或挨着空白的 (多是「24人の○○」这类占位) 与只有 × * 的 (多是分隔符) 不提. 演员不做这一步; 关闭 ``unmask.enabled`` 时也不做.
 自动查重 (批量刮削之后排的, ``auto_only_key``) 只自动合并比对键相同的: 不调大模型, 打码还原与规则候选一律进审核, 待审只追加不替换.
+比对键之外还有两把键 (``utils/name_variant_key.py``): 日文新字体折成旧字体 (``気/氣/气``)、落单括号当撇号 (``K」S``) 之后相同的,
+确定是同一个名字, 自动合并 (演员进审核); 有歧义的新字体 (``芸/藝``) 才相同的进审核. 系列另看 DMM 系列编号 (快照里的 ``series_id``):
+同一个编号下的不同写法自动合并 (标准名取 DMM 快照当前给的写法); 编号不同的两个系列不在这些步骤里合并, 也不提相近.
+新旧字形相同、但两个系列的片商集合不相交的 (片商不同), 与演员、导演一样进审核; 标签不做新旧字形合并 (标签多是中文译名).
+系列名本身有问题的 (片名 / 番号当系列、过短) 只出单名待审作提示, 不挡落盘, 处理动作以后由界面补. 系列、导演、片商、发行商最后再找只差一两个字的写法
+(长音、小假名、浊点、一个汉字、末尾数字等), 写明差在哪里, 一律进审核.
 演员另有一步: 逐个到 sougouwiki 核对艺名 (``facet_dedup.actor_name_check``), 改成最新艺名并处理重复的演员, 规则见 ``actor_stage_name.py``.
 """
 
+import asyncio
 import re
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -41,6 +49,7 @@ from ..parsing import is_vr_tag
 from ..parsing.genre_canon import Outcome
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.name_key import has_han_or_kana, match_key
+from ..utils.name_variant_key import loose_key, near_pairs, variant_key
 from ..utils.name_variants import (
     Reading,
     ReadingSource,
@@ -50,6 +59,7 @@ from ..utils.name_variants import (
     has_han,
     variant_matches,
 )
+from ..utils.series_name_check import SeriesFilm, series_name_problem
 from .actor_scrape import ActorCrawlerFactoryLike
 from .actor_stage_name import StageNameUpdater
 from .genre_canon import GenreCanonService, tag_target
@@ -66,6 +76,8 @@ _BATCH = 300
 _MIN_AFFIX = 3
 _MAX_CANDIDATE = 8
 """规则候选一组最多这么多个名字; 更多的前后缀撞车太含糊, 留给大模型从整份名单里判断."""
+_NEAR_KINDS = frozenset({FacetKind.SERIES, FacetKind.DIRECTOR, FacetKind.STUDIO, FacetKind.PUBLISHER})
+"""最后再找只差一两个字的写法的分类; 演员与标签不做 (演员有读音与艺名核对, 标签有类别表)."""
 _PAREN = re.compile(r"^(.+)\((.+)\)$")
 _NAME_CHECK_SITE = SiteName.SOUGOUWIKI
 _NAME_CHECK_TTL = timedelta(days=30)
@@ -229,6 +241,12 @@ class _Run:
         """汉字名字的外部读音 (复用给大模型组的自动合并前核对)."""
         self.merged: set[str] = set()
         """本次已自动合并掉的名字."""
+        self.series_ids: dict[str, set[str]] = {}
+        """系列名 → 快照里核对过名字的 DMM 系列编号 (只有系列查重才有)."""
+        self.dmm_names: dict[str, set[str]] = {}
+        """DMM 系列编号 → DMM 快照当前给的系列写法 (核对过是库里的某个系列)."""
+        self.series_studios: dict[str, set[str]] = {}
+        """系列名 → 它下面影片的片商集合 (只有系列查重才有)."""
 
 
 class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
@@ -260,6 +278,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         entities = await self._repo.list_facet_dedup_entities(payload.kind)
         await self.report_progress(0, 3, "按比对键合并")
         await self._merge_same_key(run, entities, declined)
+        if payload.kind == FacetKind.SERIES:
+            await self._load_series_ids(run)
+            run.series_studios = await self._repo.list_series_studios()
+            await self._merge_series_id(run, await self._live(run), declined)
+        if payload.kind != FacetKind.TAG:
+            await self._merge_variant_key(run, await self._live(run), declined)
         if payload.kind == FacetKind.ACTOR:
             # 艺名核对耗时长且随时可能被取消: 第一步的待审结果先落库.
             await self._save_pending(run)
@@ -277,6 +301,10 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 held = {name for draft, _counts in run.pending for name in draft.names}
                 remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
             await self._merge_similar(run, remaining, declined)
+            if payload.kind in _NEAR_KINDS:
+                await self._add_near_drafts(run, declined)
+            if payload.kind == FacetKind.SERIES:
+                await self._flag_series_names(run, declined)
             await self._save_pending(run)
             run.result.pending = len(run.pending)
         await self.report_progress(3, 3, "完成")
@@ -471,6 +499,192 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 run.pending.append((draft, {e.name: e.count for e in group}))
                 continue
             await self._auto_merge(run, draft, canonical)
+
+    async def _live(self, run: _Run) -> list[FacetDedupEntity]:
+        """当前库里的实体, 去掉已进待审草稿的名字."""
+        held = {name for draft, _counts in run.pending for name in draft.names}
+        return [e for e in await self._repo.list_facet_dedup_entities(run.kind) if e.name not in held]
+
+    async def _load_series_ids(self, run: _Run) -> None:
+        """快照里的系列名与库里的系列名 ``variant_key`` 相同时, 才把它的 DMM 系列编号算给库里这个系列."""
+        for series, site, site_name, site_id in await self._repo.list_series_site_ids():
+            if variant_key(site_name) == variant_key(series):
+                run.series_ids.setdefault(series, set()).add(site_id)
+                if site == "dmm":
+                    run.dmm_names.setdefault(site_id, set()).add(site_name)
+
+    @staticmethod
+    def _studio_conflict(run: _Run, names: Sequence[str]) -> bool:
+        """组里有两个系列各有片商且片商集合不相交: 多半是两家的同名系列."""
+        known = [run.series_studios[name] for name in names if run.series_studios.get(name)]
+        return any(not (first & second) for index, first in enumerate(known) for second in known[index + 1 :])
+
+    @staticmethod
+    def _id_conflict(run: _Run, names: Sequence[str]) -> bool:
+        """组里有两个名字各有 DMM 系列编号且没有一个相同: 是两个系列."""
+        known = [run.series_ids[name] for name in names if run.series_ids.get(name)]
+        return any(not (first & second) for index, first in enumerate(known) for second in known[index + 1 :])
+
+    async def _record_group(
+        self,
+        run: _Run,
+        members: Sequence[FacetDedupEntity],
+        declined: Sequence[frozenset[str]],
+        *,
+        reason: str,
+        source: FacetDedupSource,
+        auto: bool,
+        prefer: str | None = None,
+    ) -> None:
+        """一组同名候选: 用户判过不是同一个的跳过; ``auto`` 且查重允许自动合并时合并, 否则进待审. ``prefer`` 在组里时排最前 (标准名)."""
+        ranked = self._ranked(run.kind, members)
+        if prefer is not None:
+            ranked.sort(key=lambda e: e.name != prefer)  # 稳定排序: 只把它提到最前
+        names = [e.name for e in ranked]
+        if self._declined(names, declined):
+            run.result.skipped += 1
+            return
+        canonical = self._canonical(run.kind, ranked)
+        draft = FacetGroupDraft(kind=run.kind, names=names, suggested_canonical=canonical, reason=reason, source=source)
+        if auto and not run.auto_only_key and self._config.auto_merge and not self._overlaps_declined(names, declined):
+            await self._auto_merge(run, draft, canonical)
+        else:
+            run.pending.append((draft, {e.name: e.count for e in ranked}))
+
+    async def _merge_series_id(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """同一个 DMM 系列编号下的不同写法: 铁证, 自动合并. 一个名字对上几个编号的不算 (说不清是哪个)."""
+        by_name = {entity.name: entity for entity in entities}
+        by_id: dict[str, list[FacetDedupEntity]] = defaultdict(list)
+        for name, ids in run.series_ids.items():
+            if name in by_name and len(ids) == 1:
+                by_id[next(iter(ids))].append(by_name[name])
+        for series_id, members in sorted(by_id.items()):
+            if len(members) < 2:
+                continue
+            listed = "、".join(f"{e.name} ({e.count} 部)" for e in members)
+            current = sorted(e.name for e in members if e.name in run.dmm_names.get(series_id, set()))
+            masked = any(c in e.name for e in members for c in MASK_CHARS)  # 打码写法归打码还原那一步 / 人工, 不自动并
+            await self._record_group(
+                run,
+                members,
+                declined,
+                reason=f"DMM 系列编号 {series_id} 相同: {listed}" + ("; 含打码写法, 需要人工确认" if masked else ""),
+                source=FacetDedupSource.KEY,
+                auto=not masked,
+                prefer=current[0] if current else None,
+            )
+
+    async def _merge_variant_key(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """``variant_key`` 相同 (比对键不同) 的自动合并, 只有 ``loose_key`` 相同的进待审; 演员与编号冲突的系列一律进待审."""
+        strict: dict[str, list[FacetDedupEntity]] = defaultdict(list)
+        for entity in entities:
+            strict[variant_key(entity.name)].append(entity)
+        loose: dict[str, list[FacetDedupEntity]] = defaultdict(list)
+        for key in sorted(strict):
+            members = strict[key]
+            if len({e.match_key for e in members}) < 2:
+                loose[loose_key(members[0].name)].extend(members)
+                continue
+            reason = "日文新字体与旧字体、繁简字形或撇号写法不同, 是同一个名字"
+            auto = True
+            if run.kind in (FacetKind.ACTOR, FacetKind.DIRECTOR):
+                reason, auto = f"{reason}; 人名需要人工确认", False
+            elif self._id_conflict(run, [e.name for e in members]):
+                reason, auto = f"{reason}; 但 DMM 系列编号不同, 需要人工确认", False
+            elif self._studio_conflict(run, [e.name for e in members]):
+                reason, auto = f"{reason}; 但片商不同, 需要人工确认", False
+            await self._record_group(run, members, declined, reason=reason, source=FacetDedupSource.KEY, auto=auto)
+        for key in sorted(loose):
+            members = loose[key]
+            if len({variant_key(e.name) for e in members}) < 2 or self._id_conflict(run, [e.name for e in members]):
+                continue
+            await self._record_group(
+                run,
+                members,
+                declined,
+                source=FacetDedupSource.RULE,
+                auto=False,
+                reason="有个汉字的日文写法在中文里另有其字 (如 芸 / 藝、弁 / 辯), 需要人工确认",
+            )
+
+    async def _add_near_drafts(self, run: _Run, declined: Sequence[frozenset[str]]) -> None:
+        """只差一两个字的写法 (规则见 ``utils/name_variant_key.py``) 进待审, 写明差在哪里; 已在待审组里的不重复提."""
+        entities = [
+            e for e in await self._live(run) if e.name not in run.merged and not any(c in e.name for c in MASK_CHARS)
+        ]  # 打码写法归打码还原那一步管
+        by_key: dict[str, list[FacetDedupEntity]] = defaultdict(list)
+        for entity in entities:
+            by_key[variant_key(entity.name)].append(entity)
+        parent: dict[str, str] = {}
+
+        def root(key: str) -> str:
+            while parent.get(key, key) != key:
+                key = parent[key]
+            return key
+
+        def declined_pair(first: str, second: str) -> bool:
+            """两端各有一个名字同属某个用户判过「不是同一个」的集合: 这一对不用来连组."""
+            return any(
+                any(a.name in known for a in by_key[first]) and any(b.name in known for b in by_key[second])
+                for known in declined
+            )
+
+        reasons: dict[str, list[str]] = defaultdict(list)
+        pairs = await asyncio.to_thread(near_pairs, list(by_key))
+        for first, second, reason in pairs:
+            if declined_pair(first, second):
+                continue
+            parent[root(second)] = root(first)
+            reasons[f"{first}\0{second}"].append(reason)
+        groups: dict[str, set[str]] = defaultdict(set)
+        for first, second in (pair.split("\0") for pair in reasons):
+            groups[root(first)].update((first, second))
+        for keys in groups.values():
+            members = [e for key in sorted(keys) for e in by_key[key]]
+            names = [e.name for e in members]
+            if len(members) > _MAX_CANDIDATE:
+                run.result.near_oversized += 1  # 组太大 (多半是前缀撞车), 不提, 但记下来
+                continue
+            if self._distinct_genres(names) or self._id_conflict(run, names):
+                continue
+            if any(set(names) <= set(draft.names) for draft, _counts in run.pending):
+                continue
+            found = [r for pair, rs in reasons.items() if set(pair.split("\0")) <= keys for r in rs]
+            await self._record_group(
+                run,
+                members,
+                declined,
+                source=FacetDedupSource.RULE,
+                auto=False,
+                reason="、".join(dict.fromkeys(found)) + ", 需要人工确认",
+            )
+
+    async def _flag_series_names(self, run: _Run, declined: Sequence[frozenset[str]]) -> None:
+        """系列名本身有问题的 (片名 / 番号被当成系列、过短, 规则见 ``utils/series_name_check.py``) 进待审, 一条一个名字.
+
+        这类待审不能合并 (合并要至少两个写法), 只能「不是同一个」驳回 = 确认这个系列名没问题, 以后不再提."""
+        films = await self._repo.list_series_title_films()
+        for entity in await self._live(run):
+            if entity.name in run.merged or frozenset([entity.name]) in declined:
+                continue  # 单名只认完全相同的驳回 (驳回 {A, B} 不代表 A 单独没问题)
+            problem = series_name_problem(
+                entity.name,
+                [SeriesFilm(n, t, a) for n, t, a in films.get(entity.name, [])],
+                is_known_series=bool(run.series_ids.get(entity.name)),
+            )
+            if problem is None:
+                continue
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=[entity.name],
+                reason=f"{problem}; 需要人工确认, 不自动改动",
+                source=FacetDedupSource.RULE,
+            )
+            run.pending.append((draft, {entity.name: entity.count}))
 
     def _canonical(self, kind: FacetKind, ranked: Sequence[FacetDedupEntity]) -> str:
         """标准名: 排最前的写法; 标签组里没有已是目标字形的写法时取它转换后的写法 (VR 固定写法除外)."""
