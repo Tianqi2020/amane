@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.crawlers.actor import ActorMetadata
+from amane.db.models import Actor
 from amane.enums import ActorGender, SiteName
 from amane.handlers.models import ActorScrapePayload
 from tests.handlers.test_actor_identity_recheck import _actor, _Crawler, _Factory, _hot, _run
@@ -55,7 +56,8 @@ async def test_exhausted_within_the_window_is_not_refetched_and_after_it_is(repo
     await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
     assert crawler.calls == first
     async with repo._write_session() as session:  # 满 30 天: 照常重查
-        row = await session.get(type(await repo.get_actor(actor_id)), actor_id)
+        row = await session.get(Actor, actor_id)
+        assert row is not None
         row.data_exhausted_at = datetime.now(UTC) - timedelta(days=31)
         session.add(row)
         await session.commit()
