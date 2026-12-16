@@ -1,0 +1,144 @@
+"""占位值过滤: 演员名 / 别名 / 导演 / 系列等字段 (``parsing/placeholder.py``, ``parsing/alias_clean.py``) 与它们在模型构造处的接线."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from amane.aggregate.engine import _with_placeholder_notes
+from amane.crawlers.actor import ActorMetadata
+from amane.crawlers.actor.sites.sougouwiki import split_title_names
+from amane.crawlers.models import FilmActor, MediaMetadata
+from amane.parsing.alias_clean import clean_actor_alias
+from amane.parsing.placeholder import is_placeholder, is_placeholder_label, is_single_latin_letter
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "-",
+        "---",
+        "[[]]",
+        "＊＊＊",
+        "",
+        "  ",
+        "—",
+        "・",
+        "???",
+        "？",
+        "不明",
+        "素人",
+        "名無し",
+        "Unknown",
+        "N/A",
+        "出演者不明",
+        "女優不明",
+        "未定",
+    ],
+)
+def test_placeholder_actor_names(name: str) -> None:
+    assert is_placeholder(name)
+
+
+@pytest.mark.parametrize("name", ["杏", "葵", "雫", "@LISA", "A", "Rio", "ー子", "2世"])
+def test_real_actor_names_kept(name: str) -> None:
+    assert not is_placeholder(name)
+
+
+def test_media_metadata_drops_placeholder_actors_and_records_them() -> None:
+    meta = MediaMetadata(
+        number="HOIZ-098",
+        actors=[FilmActor(name="-"), FilmActor(name="＊＊＊"), FilmActor(name="杏"), FilmActor(name="@LISA")],
+    )
+    assert [a.name for a in meta.actors] == ["杏", "@LISA"]
+    assert meta.placeholder_values == {"actors": ["-", "＊＊＊"]}
+    # 记录随快照走, 旧快照重新校验 (含占位名) 同样被滤
+    again = MediaMetadata(**meta.model_dump())
+    assert [a.name for a in again.actors] == ["杏", "@LISA"]
+    stale = MediaMetadata(number="X-1", actors=["[[]]", "---"])  # type: ignore[arg-type]
+    assert stale.actors == []
+    assert "placeholder_values" not in MediaMetadata(number="X-2").model_dump()
+
+
+def test_all_placeholder_cast_means_source_has_no_actors() -> None:
+    meta = MediaMetadata(number="PKPD-122", actors=[FilmActor(name="---")])
+    assert meta.actors == []
+    assert meta.placeholder_values["actors"] == ["---"]
+
+
+def test_field_notes_record_placeholders() -> None:
+    state = SimpleNamespace(
+        field_notes={}, usable={"mousouzoku": MediaMetadata(number="A-1", actors=[FilmActor(name="-")])}
+    )
+    assert _with_placeholder_notes(state) == {"actors": ["placeholder:mousouzoku:-"]}  # type: ignore[arg-type]
+
+
+def test_label_fields() -> None:
+    meta = MediaMetadata(
+        number="MIDD-351", directors=["003", "X", "山田太郎"], series="B", studio="----", publisher="S1"
+    )
+    assert meta.directors == ["山田太郎"]
+    assert meta.series == "B"  # 通用判定不动单字母系列, javbus 解析器针对来源处理
+    assert meta.studio is None
+    assert meta.publisher == "S1"
+    assert is_single_latin_letter("B")
+    assert not is_single_latin_letter("S1")
+    assert meta.placeholder_values["directors"] == ["003", "X"]
+    assert not is_placeholder_label("素人")
+    assert not is_placeholder_label("雫")
+    assert not is_placeholder_label("S1 NO.1 STYLE")
+    assert is_placeholder_label("不明")
+
+
+@pytest.mark.parametrize(
+    ("raw", "cleaned"),
+    [
+        ("田中華恋*1", "田中華恋"),
+        ("*1", None),
+        ("4610", None),
+        ("不明", None),
+        ("内藤斐奈（ないとうあやな", "内藤斐奈"),
+        ("内藤日名子）", "内藤日名子"),
+        ("その他作品（坂谷しほ", None),
+        ("役名（椎名あゆみ", None),
+        ("イメージ", None),
+        ("ママ友喰い無限ループvol.17じゅん", None),
+        ("ラグジュTV1727", None),
+        ("おばさんレンタル」サービスリターンズ112", None),
+        ("杏", "杏"),
+        ("旧名", "旧名"),
+        ("るるちゃ。", "るるちゃ。"),
+        ("@LISA", "@LISA"),
+        ("神乃るな（かみのるな）", "神乃るな（かみのるな）"),
+        ("Miu Aikawa 2世", "Miu Aikawa 2世"),
+    ],
+)
+def test_clean_actor_alias(raw: str, cleaned: str | None) -> None:
+    assert clean_actor_alias(raw) == cleaned
+    if cleaned:
+        assert clean_actor_alias(cleaned) == cleaned
+
+
+def test_actor_metadata_aliases_cleaned_on_validate() -> None:
+    meta = ActorMetadata.model_validate(
+        {"name": "篠宮花音", "aliases": ["田中華恋*1", "田中華恋", "*1", "不明", "旧名"]}
+    )
+    assert meta.aliases == ["田中華恋", "旧名"]
+
+
+def test_sougouwiki_title_sections() -> None:
+    title = (
+        "緒方みずき（おがたみずき）／内藤斐奈（ないとうあやな／ないとうひな）／西川ともか（にしかわともか）役名（岡田瑞穂）／内藤日名子）"
+        "／アダルトサイト（澤田綾菜／内藤みのり）／その他作品（坂谷しほ／深津美和）／イメージ"
+    )
+    assert split_title_names(title) == [
+        "緒方みずき",
+        "内藤斐奈",
+        "西川ともか",
+        "内藤日名子",
+        "澤田綾菜",
+        "内藤みのり",
+        "坂谷しほ",
+        "深津美和",
+    ]
+    assert split_title_names("篠宮花音／田中華恋*1／小幡舞弓（おばたまゆみ）*2") == ["篠宮花音", "田中華恋", "小幡舞弓"]
+    assert split_title_names("杏／葵／旧名") == ["杏", "葵", "旧名"]
