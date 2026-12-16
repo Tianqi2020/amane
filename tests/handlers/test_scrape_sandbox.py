@@ -238,7 +238,7 @@ async def test_offline_scrape_writes_exactly_the_sandbox_candidate_without_netwo
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
     """采用: ``offline=True`` 的刮削正常写库, 值与沙盒算出的候选一致 (同一份快照、同一套规则), 且不联网、不调模型."""
-    lineage, sources = layers
+    sources = layers[1]
     metadata_id = await _scrape(repo, resource_store, _data())
     await repo.upsert_metadata(number=NUMBER, studio="Wrong Studio", tags=["别的标签"])  # 库里的值与快照算出的不一致
     sb = await _sandbox_for(repo, sources, metadata_id)
@@ -267,7 +267,7 @@ async def test_offline_scrape_writes_exactly_the_sandbox_candidate_without_netwo
     assert written is not None
     assert written.studio == sb.outcome.metadata.studio == "Studio B"
     assert written.tags == sb.outcome.metadata.tags
-    assert [a for a in written.actors] == [a.name for a in sb.outcome.metadata.actors]
+    assert list(written.actors) == [a.name for a in sb.outcome.metadata.actors]
     assert factory.total_fetches() == 0 and counting.calls == 0
     assert written.lineage_judgment_id is not None  # 正常走第二层
 
@@ -277,7 +277,6 @@ async def test_offline_scrape_refuses_to_write_when_a_field_needs_the_model(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], tmp_path: Path
 ) -> None:
     """要调模型才算得出的字段 (译文缓存里没有): 离线采用什么也不写, 免得没译的原文盖掉库里的译文."""
-    lineage, sources = layers
     metadata_id = await _scrape(repo, resource_store, _data())
     await repo.upsert_metadata(number=NUMBER, title="库里原有的译文标题")
     before = await repo.get_metadata(metadata_id)
