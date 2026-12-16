@@ -337,3 +337,77 @@ async def test_followup_after_queue_giveup_skips_search_and_fetches_detail_page_
     assert javdb.searches == 1  # 补抓没有再搜索
     assert javdb.scrapes[-1] == _SearchThenScrape.detail_url
     assert "中文别名" in await repo.get_actor_aliases(actor_id)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_followup_requests_only_deferred_sites_and_keeps_other_snapshots(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """Q232: 补抓任务 (带 only_sites) 只请求被推迟的 javdb; 其它站有快照按快照参与, 没快照 (查无此人) 不请求、不改标记."""
+    actor_id = await _actor(repo, "Alice")
+    javdb = _Fake(ActorMetadata(name="Alice", aliases=["中文别名"], gender=ActorGender.FEMALE), queue=30.0)
+    minnano = _Fake(ActorMetadata(name="Alice", birthday="2000-01-01", aliases=["ありす"]))
+    gfriends = _Fake(None)  # 查无此人: 没有可用快照
+    crawlers = {"minnano": minnano, "javdb": javdb, "gfriends": gfriends}
+    hot = _hot(defer_max_wait_seconds=1)
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot)
+
+    first = await _run(handler, ActorScrapePayload(actor_id=actor_id), hot, tmp_path)
+    assert first.result is not None
+    follow_payload = ActorScrapePayload.model_validate(first.followups[0].payload)
+    assert follow_payload.only_sites == ["javdb"]
+    before = await repo.get_actor(actor_id)
+    assert before is not None
+    raw_before = {site: dict(snap) for site, snap in (before.raw or {}).items() if site != "javdb"}
+    minnano_calls, gfriends_calls = minnano.calls, gfriends.calls
+
+    javdb._queue = 0.0
+    again = await _run(handler, follow_payload, hot, tmp_path)
+    assert again.success
+    assert (minnano.calls, gfriends.calls) == (minnano_calls, gfriends_calls)  # 非 javdb 站一次请求都没发
+    assert javdb.calls >= 2
+    after = await repo.get_actor(actor_id)
+    assert after is not None
+    assert {
+        site: snap for site, snap in (after.raw or {}).items() if site != "javdb"
+    } == raw_before  # 快照与 _stale 标记不变
+    assert "中文别名" in await repo.get_actor_aliases(actor_id)
+    assert after.birthday == "2000-01-01"  # minnano 的旧快照仍参与合并
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_followup_without_only_sites_keeps_old_behavior(repo: Repository, tmp_path: Path) -> None:
+    """旧的跟进任务没有站名: 照原行为, 没快照的站也重新请求."""
+    actor_id = await _actor(repo, "Alice")
+    javdb = _Fake(ActorMetadata(name="Alice", aliases=["中文别名"], gender=ActorGender.FEMALE))
+    gfriends = _Fake(None)
+    crawlers = {"minnano": _Fake(ActorMetadata(name="Alice")), "javdb": javdb, "gfriends": gfriends}
+    hot = _hot(defer_max_wait_seconds=1)
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot)
+    await _run(handler, ActorScrapePayload(actor_id=actor_id), hot, tmp_path)
+    calls = gfriends.calls
+    await _run(handler, ActorScrapePayload(actor_id=actor_id, no_defer=True), hot, tmp_path)
+    assert gfriends.calls > calls
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_no_defer_task_uses_javdb_url_recorded_in_actor_raw(repo: Repository, tmp_path: Path) -> None:
+    """Q232 兜底: 补抓任务没带网址、库里 actor.raw 已有 javdb 网址时直接取详情页, 不搜索."""
+    actor_id = await _actor(repo, "Alice")
+    javdb = _SearchThenScrape(
+        ActorMetadata(
+            name="Alice",
+            aliases=["中文别名"],
+            gender=ActorGender.FEMALE,
+            source_url=_SearchThenScrape.detail_url,
+        ),
+        scrape_queue=0.0,
+    )
+    crawlers, _ = _crawlers(javdb)  # type: ignore[arg-type]
+    hot = _hot(defer_max_wait_seconds=1)
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot)
+    await _run(handler, ActorScrapePayload(actor_id=actor_id), hot, tmp_path)
+    assert javdb.searches == 1
+    await _run(handler, ActorScrapePayload(actor_id=actor_id, no_defer=True), hot, tmp_path)
+    assert javdb.searches == 1  # 补抓没有再搜索
+    assert len(javdb.scrapes) == 2

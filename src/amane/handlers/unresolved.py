@@ -12,6 +12,8 @@
 变性 / 伪娘类演员标记 (``performer_flag``) 只是标记, 不进未决项, 不挡落盘.
 演员身份未核实 (``actor_unverified``) 同样只是提示: 站点结果没有被采用, 挡着不保护任何东西, 任何配置下都不挡落盘 (``NEVER_GATING_KINDS``);
 待审行仍留在 ``actor_field_reviews``, 在演员页的身份核对面板里列出.
+演员字段待审 (``actor_field``: 身高 / 三围 / 生日等取值冲突) 同样只是提示: 整理 (落盘) 不写演员的这些字段 (NFO 的演员条目只有名字、角色与头像),
+只有推送演员资料 (``ACTOR_PUSH``) 才写进媒体服务器的人物条目 (推送本来就不看这些待审行, 没有挡板), 所以不挡落盘; 审核页与演员页照旧列出, 待用户判定.
 """
 
 from collections import Counter
@@ -39,7 +41,7 @@ KIND_LABEL: dict[UnresolvedKind, str] = {
 }
 
 
-NEVER_GATING_KINDS: frozenset[UnresolvedKind] = frozenset({UnresolvedKind.ACTOR_UNVERIFIED})
+NEVER_GATING_KINDS: frozenset[UnresolvedKind] = frozenset({UnresolvedKind.ACTOR_UNVERIFIED, UnresolvedKind.ACTOR_FIELD})
 """只作提示、无论配置怎样都不挡落盘的类别. 写成代码而不是默认配置, 已有的用户配置 (``gate_disabled_kinds`` 是空列表也算) 同样生效."""
 
 
