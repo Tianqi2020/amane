@@ -626,6 +626,7 @@
       "skippedQuota": "板块次数用完而留到明天: {{count}} 个帖子",
       "found": "找到: {{numbers}}",
       "board": "{{name}}: 今日已用 {{used}} / {{limit}}, 剩余 {{remaining}}",
+      "boardUnknown": "{{name}}: 今日已用 {{used}} / 上限未知, 剩余未知",
       "failures": "失败: {{value}}"
     },
     "sourcesBackfill": {

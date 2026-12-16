@@ -454,3 +454,31 @@ async def test_dialog_after_click_is_escaped_not_confirmed(tmp_path: Path) -> No
     assert raised.value.category == "download_failed"
     assert page.keys == ["Escape"]
     assert len(page.clicks) == 1  # 只有最初那一次点击, 弹窗里什么也没点
+
+
+async def test_wallet_waits_for_embedded_data_before_reading(tmp_path: Path) -> None:
+    page = FakePage({"/passes": "<p>载入中</p>"})
+    waited: list[str] = []
+
+    async def wait_for_function(script: str, **_: Any) -> None:
+        waited.append(script)
+        page.body = WALLET_HTML  # 等了之后数据才出现
+
+    page.wait_for_function = wait_for_function  # type: ignore[attr-defined]
+    hub, _ = make_hub(tmp_path, page)
+    wallet = await make_browser(hub).fetch_wallet()
+    assert wallet.boards["b1"].daily_limit == 55
+    assert waited and "wallet?downloads=1" in waited[0]
+
+
+async def test_wallet_wait_timeout_falls_back_to_unparsed(tmp_path: Path) -> None:
+    page = FakePage({"/passes": "<p>载入中</p>"})
+
+    async def wait_for_function(script: str, **_: Any) -> None:
+        raise TimeoutError
+
+    page.wait_for_function = wait_for_function  # type: ignore[attr-defined]
+    hub, _ = make_hub(tmp_path, page)
+    with pytest.raises(ItemFailed) as raised:
+        await make_browser(hub).fetch_wallet()
+    assert raised.value.category == "wallet_unparsed"

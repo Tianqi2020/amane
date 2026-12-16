@@ -2062,9 +2062,9 @@ class ForumSearchPayload(BaseModel):
 class ForumBoardQuota(BaseModel):
     board_id: str
     name: str
-    daily_limit: int = Field(description="站方每日上限")
+    daily_limit: int | None = Field(default=None, description="站方每日上限; 没读到次数数据时为空 (显示「未知」)")
     used: int = Field(description="今日已用 (含本次任务下载的)")
-    remaining: int
+    remaining: int | None = Field(default=None, description="今日剩余; 上限未知时为空")
 
 
 class ForumSearchResult(BaseModel):

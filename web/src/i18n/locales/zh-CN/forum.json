@@ -33,6 +33,7 @@
       "title": "板块今日次数",
       "empty": "还没有读到过次数 (第一次搜索后显示)",
       "line": "{{name}}: 已用 {{used}} / {{limit}}, 剩余 {{remaining}}",
+      "lineUnknown": "{{name}}: 已用 {{used}} / 上限未知, 剩余未知",
       "readAt": "读取于 {{time}}",
       "resetAt": "下次重置: {{time}}"
     },
