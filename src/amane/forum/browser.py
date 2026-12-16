@@ -53,6 +53,7 @@ NAVIGATION_TIMEOUT_MS = 45_000
 SEARCH_WAIT_MS = 30_000
 ATTACHMENTS_WAIT_MS = 20_000
 WALLET_WAIT_MS = 20_000
+WALLET_POLL_MS = 500
 DOWNLOAD_TIMEOUT_MS = 60_000
 
 _SLOT_ID = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -225,7 +226,7 @@ class ForumBrowser:
     async def fetch_wallet(self) -> Wallet:
         page = await self._open("/passes")
         try:
-            await page.wait_for_function(WALLET_READY_JS, timeout=WALLET_WAIT_MS)
+            await page.wait_for_function(WALLET_READY_JS, polling=WALLET_POLL_MS, timeout=WALLET_WAIT_MS)
         except Exception as exc:
             if type(exc).__name__ == _TARGET_CLOSED:
                 raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
@@ -331,7 +332,7 @@ def _body_links_page(html: str) -> Downloaded | None:
 async def _wait_for_button_text(page: Any) -> None:
     """读页面前等下载按钮出现且文字不为空 (按钮文字是判断免费与否的依据, 页面还在渲染时会读到空); 超时照常往下走 (读到空按判断不了, 不点)."""
     try:
-        await page.wait_for_function(BUTTON_READY_JS, timeout=BUTTON_WAIT_MS)
+        await page.wait_for_function(BUTTON_READY_JS, polling=WALLET_POLL_MS, timeout=BUTTON_WAIT_MS)
     except Exception as exc:
         if type(exc).__name__ == _TARGET_CLOSED:
             raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc

@@ -678,3 +678,42 @@ async def test_body_links_are_ingested_even_when_the_board_quota_is_used_up(repo
     other, _ = make(repo, plain, tmp_path)
     again = await other.run()
     assert (again.skipped_quota, again.downloaded, plain.downloads) == (1, 0, [])  # 要点下载的照旧留到明天
+
+
+async def test_ingest_writes_the_reprocessed_marker_only_on_success(repo: Repository, tmp_path: Path) -> None:
+    from amane.forum.backfill import MARKER_NAME
+
+    good = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))]})
+    bad = FakeGateway({"BBB-002": [("r2", Post("BBB-002", payload=b"d4:info", filename="x.torrent"))]})
+    await add_manual(repo, "AAA-001", "BBB-002")
+    for gateway in (good, bad):
+        executor, _ = make(repo, gateway, tmp_path)
+        await executor.run()
+    assert (tmp_path / "forum-downloads" / "AAA-001" / "r1" / MARKER_NAME).exists()
+    assert not (tmp_path / "forum-downloads" / "BBB-002" / "r2" / MARKER_NAME).exists()
+
+
+async def test_backfill_keeps_last_searched_at(repo: Repository, tmp_path: Path) -> None:
+    folder = tmp_path / "forum-downloads" / "AAA-001" / "r1"
+    folder.mkdir(parents=True)
+    (folder / "a.torrent").write_bytes(b"d4:infod6:lengthi1e4:name3:abcee")
+    await repo.forum_resource_save(
+        ResourceRow(
+            "r1",
+            "AAA-001",
+            BOARD,
+            "板块",
+            "t",
+            downloaded_at=NOW,
+            download_file="forum-downloads/AAA-001/r1/a.torrent",
+            last_error="archive_unsupported",
+        )
+    )
+    searched = NOW - timedelta(days=3)
+    await repo.forum_tracking_save(
+        [TrackingRow("AAA-001", ORIGIN_MANUAL, None, NOW, NOW, searched, NOW + timedelta(days=90))]
+    )
+    executor, _ = make(repo, FakeGateway(), tmp_path, ForumConfig(enabled=True, daily_limit_per_board=0))
+    await executor.run()
+    row = await repo.forum_tracking_get("AAA-001")
+    assert row is not None and row.found and row.last_searched_at == searched
