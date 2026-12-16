@@ -5387,9 +5387,15 @@ export type ForumConfig = {
     /**
      * Daily Limit Per Board
      *
-     * 每个板块每天自动下载的次数上限 (站方每板块每天 55 次, 北京时间 0 点重置); 0 = 不自动下载
+     * 每个板块每天自动下载的次数上限 (站方每板块每天 55 次, 北京时间 0 点重置); 0 = 不下载也不搜索 (任务直接跳过, 不发请求)
      */
     daily_limit_per_board?: number;
+    /**
+     * Cron
+     *
+     * 定时搜索的 cron (UTC, 5 段); 默认 UTC 16:10 = 北京时间每天 0:10 (站方每日次数 0 点重置, 晚 10 分钟). 总开关关闭时不触发
+     */
+    cron?: string;
     /**
      * Request Gap Min S
      *
@@ -5498,6 +5504,26 @@ export type ForumLinkItem = {
      * Created At
      */
     created_at?: string | null;
+    /**
+     * Also In
+     *
+     * 同一个链接 (来源与内容都相同) 也出现在这些别的帖子里
+     */
+    also_in?: Array<ForumLinkPost>;
+};
+
+/**
+ * ForumLinkPost
+ */
+export type ForumLinkPost = {
+    /**
+     * Resource Id
+     */
+    resource_id: string;
+    /**
+     * Title
+     */
+    title?: string | null;
 };
 
 /**
@@ -5635,10 +5661,6 @@ export type ForumStatus = {
      * 总开关
      */
     enabled: boolean;
-    /**
-     * Base Url
-     */
-    base_url: string;
     /**
      * Running
      *

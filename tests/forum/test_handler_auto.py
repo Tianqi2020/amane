@@ -10,7 +10,7 @@ import pytest
 from amane.config import ForumConfig, HotSettings
 from amane.db.models import TaskType
 from amane.db.repos import TrackingRow
-from amane.forum.auto import ForumAuto, next_run_after
+from amane.forum.auto import ForumAuto, next_run_at
 from amane.forum.errors import StopReason
 from amane.forum.hub import ForumHub
 from amane.forum.plan import BEIJING, ORIGIN_MANUAL
@@ -117,13 +117,22 @@ async def test_failure_result_keeps_partial_progress(repo: Repository, tmp_path:
     assert handler.failure_result(ForumSearchPayload()) is not None
 
 
-def test_next_run_is_beijing_0010() -> None:
+def test_default_cron_is_beijing_0010() -> None:
+    cron = ForumConfig().cron
     now = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)  # 北京 20:00
-    nxt = next_run_after(now)
+    nxt = next_run_at(cron, now)
     assert nxt.astimezone(BEIJING) == datetime(2026, 12, 17, 0, 10, tzinfo=BEIJING)
     early = datetime(2026, 12, 15, 16, 5, tzinfo=UTC)  # 北京 00:05
-    assert next_run_after(early).astimezone(BEIJING) == datetime(2026, 12, 16, 0, 10, tzinfo=BEIJING)
-    assert next_run_after(next_run_after(early)).astimezone(BEIJING) == datetime(2026, 12, 17, 0, 10, tzinfo=BEIJING)
+    assert next_run_at(cron, early).astimezone(BEIJING) == datetime(2026, 12, 16, 0, 10, tzinfo=BEIJING)
+    assert next_run_at(cron, next_run_at(cron, early)).astimezone(BEIJING) == datetime(
+        2026, 12, 17, 0, 10, tzinfo=BEIJING
+    )
+
+
+def test_cron_setting_is_validated() -> None:
+    with pytest.raises(ValueError, match="cron"):
+        ForumConfig(cron="not a cron")
+    assert ForumConfig(cron=" 30 3 * * * ").cron == "30 3 * * *"
 
 
 async def _tasks(repo: Repository) -> list[Any]:
@@ -152,3 +161,42 @@ async def test_auto_disabled_never_queues_and_skips_active(repo: Repository) -> 
     await on.tick(t0)
     assert await on.tick(t0 + timedelta(days=2)) is None
     assert len(await _tasks(repo)) == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_auto_follows_the_cron_setting_in_utc(repo: Repository) -> None:
+    hot = _hot()
+    hot.forum = ForumConfig(enabled=True, cron="0 3 * * *")
+    auto = ForumAuto(repo, _Config(hot))  # type: ignore[arg-type]
+    t0 = datetime(2026, 12, 16, 1, 0, tzinfo=UTC)
+    assert await auto.tick(t0) is None
+    assert await auto.tick(t0 + timedelta(hours=1)) is None  # UTC 02:00, 还没到 03:00
+    queued = await auto.tick(t0 + timedelta(hours=2, minutes=1))
+    assert queued is not None
+    # 改了 cron 马上按新值重算, 不在旧的触发点入队
+    hot.forum = ForumConfig(enabled=True, cron="0 20 * * *")
+    assert await auto.tick(t0 + timedelta(hours=3)) is None
+    assert await auto.tick(t0 + timedelta(days=1, hours=2)) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_browser_busy_result_shows_skipped_and_stopped_reason(repo: Repository, tmp_path: Path) -> None:
+    handler, _ = _handler(repo, tmp_path, FakeGateway(stop_on_search=StopReason.BROWSER_BUSY))
+    await _add(repo, "AAA-001")
+    res = await handler.handle(ForumSearchPayload())
+    assert res.result is not None and res.result.stopped == "browser_busy" and res.result.skipped
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_zero_daily_limit_skips_without_any_request(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001"))]})
+    hot = HotSettings()
+    hot.forum = ForumConfig(enabled=True, daily_limit_per_board=0)
+    hub = ForumHub(tmp_path)
+    handler = ForumSearchHandler(repo, hot, hub, data_dir=tmp_path, gateway_factory=lambda _cfg: gateway)
+    await _add(repo, "AAA-001")
+    res = await handler.handle(ForumSearchPayload())
+    assert res.success and res.result is not None and res.result.skipped
+    assert gateway.searches == [] and gateway.downloads == []
+    row = await repo.forum_tracking_get("AAA-001")
+    assert row is not None and row.last_searched_at is None  # 追踪项原样保留, 不会每天重搜 90 天

@@ -52,10 +52,22 @@ def test_manual_item_ignores_release_date() -> None:
 
 def test_after_search_weekly_retry_and_found_stops() -> None:
     stop = NOW + timedelta(days=90)
-    assert next_after_search(NOW, stop, found=False, quota_skipped=False) == NOW + timedelta(days=7)
+    assert next_after_search(NOW, stop, found=False, quota_skipped=False) == datetime(
+        2026, 12, 23, 0, 0, tzinfo=BEIJING
+    )
     assert next_after_search(NOW, stop, found=True, quota_skipped=False) is None
     assert next_after_search(stop, stop, found=False, quota_skipped=False) is None
     assert next_after_search(stop + timedelta(days=1), stop, found=False, quota_skipped=True) is None
+
+
+def test_weekly_retry_is_aligned_to_the_beijing_day_boundary_so_the_daily_slot_is_not_missed() -> None:
+    # 定时任务北京时间 0:10 入队, 执行时刻 0:10:30; 直接 +7 天会落在下一周 0:10:30, 晚于那天的 0:10 入队, 要等到第 8 天
+    now = datetime(2026, 12, 16, 0, 10, 30, tzinfo=BEIJING)
+    nxt = next_after_search(now, None, found=False, quota_skipped=False)
+    assert nxt == datetime(2026, 12, 23, 0, 0, tzinfo=BEIJING)
+    assert nxt <= datetime(2026, 12, 23, 0, 10, tzinfo=BEIJING)  # 下周同一天的 0:10 入队时已到期
+    stop = now + timedelta(days=3)
+    assert next_after_search(now, stop, found=False, quota_skipped=False) == stop  # 仍受截止约束
 
 
 def test_after_search_last_search_on_deadline_day() -> None:
@@ -102,6 +114,8 @@ def test_select_links_keeps_all_links_of_the_first_source_and_unlisted_sources_l
         ("SSIS961", "SSIS-961", True),
         ("SSIS-9610", "SSIS-961", False),
         ("SSIS-96", "SSIS-961", False),
+        ("SSIS-961", "SSIS-96", False),
+        ("SSIS-961 [HD]", "SSIS-96", False),
         ("ABP-961", "SSIS-961", False),
         ("", "SSIS-961", False),
         ("SSIS-961", " ", False),

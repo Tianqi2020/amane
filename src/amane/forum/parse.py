@@ -61,6 +61,8 @@ class BoardQuota:
     name: str
     daily_limit: int | None
     used: int
+    pool_id: str = ""
+    """所属次数池; 同一个池的几个板块共用 ``used`` (空 = 板块自己一个池)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,9 +196,10 @@ def parse_wallet(html: str) -> Wallet | None:
         if not isinstance(pools, list):
             continue
         boards: dict[str, BoardQuota] = {}
-        for pool in pools:
+        for pool_index, pool in enumerate(pools):
             if not isinstance(pool, dict):
                 continue
+            pool_id = str(pool.get("pool_id") or pool.get("id") or f"pool{pool_index}")
             used = _int(pool.get("used"), 0) or 0
             for board in pool.get("boards") or []:
                 if not isinstance(board, dict) or not isinstance(board.get("board_id"), str):
@@ -205,6 +208,7 @@ def parse_wallet(html: str) -> Wallet | None:
                     name=str(board.get("board_name") or pool.get("name") or ""),
                     daily_limit=_int(board.get("daily_limit")),
                     used=used,
+                    pool_id=pool_id,
                 )
         until = data.get("valid_until")
         valid_until: datetime | None = None
@@ -223,6 +227,19 @@ def member_header_logged_in(response: Any) -> bool:
         return False
     body = response.get("body")
     return isinstance(body, dict) and bool(body.get("id"))
+
+
+def member_header_logged_out(response: Any) -> bool:
+    """会员接口明确说没登录: 状态 401, 或 200 但正文没有会员 ``id``. 状态 0 / 5xx / 读不到 JSON 不算 (是读不到, 不是没登录)."""
+    if not isinstance(response, dict):
+        return False
+    status = response.get("status")
+    if status == 401:
+        return True
+    if status != 200:
+        return False
+    body = response.get("body")
+    return isinstance(body, dict) and not body.get("id")
 
 
 def member_header_challenged(response: Any) -> bool:

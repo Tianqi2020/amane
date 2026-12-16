@@ -8898,8 +8898,14 @@ export const ForumConfigSchema = {
             maximum: 1000,
             minimum: 0,
             title: 'Daily Limit Per Board',
-            description: '每个板块每天自动下载的次数上限 (站方每板块每天 55 次, 北京时间 0 点重置); 0 = 不自动下载',
+            description: '每个板块每天自动下载的次数上限 (站方每板块每天 55 次, 北京时间 0 点重置); 0 = 不下载也不搜索 (任务直接跳过, 不发请求)',
             default: 55
+        },
+        cron: {
+            type: 'string',
+            title: 'Cron',
+            description: '定时搜索的 cron (UTC, 5 段); 默认 UTC 16:10 = 北京时间每天 0:10 (站方每日次数 0 点重置, 晚 10 分钟). 总开关关闭时不触发',
+            default: '10 16 * * *'
         },
         request_gap_min_s: {
             type: 'integer',
@@ -9099,6 +9105,14 @@ export const ForumLinkItemSchema = {
                 }
             ],
             title: 'Created At'
+        },
+        also_in: {
+            items: {
+                $ref: '#/components/schemas/ForumLinkPost'
+            },
+            type: 'array',
+            title: 'Also In',
+            description: '同一个链接 (来源与内容都相同) 也出现在这些别的帖子里'
         }
     },
     type: 'object',
@@ -9109,6 +9123,31 @@ export const ForumLinkItemSchema = {
         'resource_id'
     ],
     title: 'ForumLinkItem'
+} as const;
+
+export const ForumLinkPostSchema = {
+    properties: {
+        resource_id: {
+            type: 'string',
+            title: 'Resource Id'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        }
+    },
+    type: 'object',
+    required: [
+        'resource_id'
+    ],
+    title: 'ForumLinkPost'
 } as const;
 
 export const ForumLinksResponseSchema = {
@@ -9313,10 +9352,6 @@ export const ForumStatusSchema = {
             title: 'Enabled',
             description: '总开关'
         },
-        base_url: {
-            type: 'string',
-            title: 'Base Url'
-        },
         running: {
             type: 'boolean',
             title: 'Running',
@@ -9394,7 +9429,6 @@ export const ForumStatusSchema = {
     type: 'object',
     required: [
         'enabled',
-        'base_url',
         'running',
         'browser_busy',
         'login',
