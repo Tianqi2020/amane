@@ -27,11 +27,10 @@ from structlog.contextvars import bind_contextvars
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
 from ..crawlers.editions import (  # (fork)
-    EditionBasis,
     EditionKind,
-    EditionRef,
     is_edition_label_series,
     is_remaster_series,
+    source_edition,
     strip_edition_markers,
 )
 from ..crawlers.hint import hint_conflict
@@ -436,12 +435,21 @@ async def aggregate(
             raw[key][IDENTITY_MARK] = identity_mark("held", stamp, _mark_details(exclusion))
     # 降级 (同作品、不同商品) 与存疑的站: 数据照常当证据, 但缓存模式不复用它们 (复用缓存修不好错商品), 所以也打标记.
     if state.edition is not None:
-        # (fork) 第一层: 各站快照的版次 (来源自己标过的不动); 普通版不写 (旧快照的哈希不变).
+        # (fork) 引擎按标题 / 日期 / 片长推断出的版次不写回第一层 raw (那是来源自己的事实), 只记进 field_notes (第二层).
+        notes = state.field_notes.setdefault("edition_inferred", [])
         for key, kind in state.edition.kinds.items():
-            if key in raw and kind is not EditionKind.STANDARD and not raw[key].get("edition"):
-                raw[key]["edition"] = EditionRef(
-                    kind=kind, product_id="", basis=EditionBasis.MIRROR_SIBLING
-                ).model_dump(mode="json")
+            snapshot = state.fetched.get(key)
+            if (
+                key in raw
+                and kind is not EditionKind.STANDARD
+                and snapshot is not None
+                and source_edition(snapshot.edition) is None
+            ):
+                note = f"{key}={kind.value}"
+                if note not in notes:
+                    notes.append(note)
+        if not notes:
+            state.field_notes.pop("edition_inferred", None)
     for key, exclusion in state.demoted.items():
         if key in raw and IDENTITY_MARK not in raw[key]:
             raw[key][IDENTITY_MARK] = identity_mark(IDENTITY_DEMOTED, stamp, _mark_details(exclusion))
