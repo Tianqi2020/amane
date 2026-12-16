@@ -404,6 +404,7 @@ export const PERFORMER_CATEGORIES = exhaustiveTuple<PerformerCategory>()(
 
 /** 论坛链接的来源; 顺序即默认显示顺序 (与后端 ForumSource 对齐). */
 export const FORUM_SOURCES = exhaustiveTuple<ForumSource>()(
+  "subtitle",
   "magnet",
   "ed2k_115_video",
   "ed2k_115_archive",

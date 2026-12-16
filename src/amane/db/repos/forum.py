@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING
 
 from sqlalchemy import case, delete, func
@@ -12,7 +14,7 @@ from sqlmodel import col, select
 from ...javlibrary_sync.codes import number_key
 from ..forum_models import ForumLink, ForumResource, ForumTracking
 from ..javlibrary_sync_models import JavlibraryWantedEntry
-from ..models import Metadata, SortOrder
+from ..models import MediaFile, MediaFileStatus, Metadata, SortOrder
 from ..review_sort import ForumTrackingSortField, order_clauses
 from .base import RepositoryMixinBase, chunks
 
@@ -97,6 +99,14 @@ def _link(row: ForumLink) -> LinkRow:
         id=row.id,
         created_at=row.created_at,
     )
+
+
+_PART_SUFFIX = re.compile(r"[\s._-]*(?<![A-Za-z])(?:cd|part|pt|disc|disk)[\s._-]*\d{1,2}$", re.IGNORECASE)
+
+
+def _strip_part_suffix(stem: str) -> str:
+    """分段片 (``-cd1`` / ``part2`` ...) 的文件名去掉段号后缀: 字幕对整部片, 不带段号 (取不出别的东西时保留原样)."""
+    return _PART_SUFFIX.sub("", stem) or stem
 
 
 def parse_release_date(text: str | None) -> date | None:
@@ -271,6 +281,18 @@ class ForumRepoMixin(RepositoryMixinBase):
             found.update({row.resource_id: _resource(row) for row in rows})
         return found
 
+    async def forum_resources_downloaded(self) -> list[ResourceRow]:
+        """已下载 (有下载文件) 的帖子, 供存量补处理重新抽取."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(ForumResource).where(
+                        col(ForumResource.downloaded_at).is_not(None), col(ForumResource.download_file).is_not(None)
+                    )
+                )
+            ).all()
+        return [_resource(row) for row in rows]
+
     async def forum_resource_save(self, item: ResourceRow) -> None:
         """按帖子 id 整行写入 (没有就建, 有就覆盖); ``found_at`` 保留首次的值."""
         async with self._write_session() as session:
@@ -368,3 +390,39 @@ class ForumRepoMixin(RepositoryMixinBase):
                 await session.exec(select(ForumLink.id).where(col(ForumLink.number) == number_key(number)).limit(1))
             ).first()
         return row is not None
+
+    async def forum_subtitle_resource_ids(self, resource_ids: Collection[str]) -> set[str]:
+        """这些帖子里带外挂字幕文件 (有 ``subtitle`` 链接) 的帖子 id."""
+        found: set[str] = set()
+        for chunk in chunks(sorted(set(resource_ids))):
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(ForumLink.resource_id)
+                        .where(col(ForumLink.resource_id).in_(chunk), col(ForumLink.source) == "subtitle")
+                        .distinct()
+                    )
+                ).all()
+            found.update(rows)
+        return found
+
+    async def forum_library_video_stems(self, numbers: Collection[str]) -> dict[str, str]:
+        """片库里这些番号 (规范化) 的视频文件名 (不含目录与后缀, 去掉 ``-cd1`` 这类段号); 一个番号有多个文件时取最早登记的; 扫描失败 / 跳过的文件不算. 只读, 供字幕改名用."""
+        keys = sorted({number_key(number) for number in numbers})
+        stems: dict[str, str] = {}
+        for chunk in chunks(keys):
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(MediaFile.number, MediaFile.path)
+                        .where(
+                            func.upper(col(MediaFile.number)).in_(chunk),
+                            col(MediaFile.status).not_in([MediaFileStatus.FAILED, MediaFileStatus.SKIP]),
+                        )
+                        .order_by(col(MediaFile.id))
+                    )
+                ).all()
+            for number, path in rows:
+                if number:
+                    stems.setdefault(number_key(number), _strip_part_suffix(PureWindowsPath(path).stem))
+        return stems

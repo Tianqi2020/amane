@@ -696,7 +696,12 @@
       "counts": "{{total}} numbers to process, {{searched}} searched, {{candidates}} candidate posts, {{downloaded}} downloaded, {{links}} new links",
       "found": "Found: {{numbers}}",
       "board": "{{name}}: used {{used}} / {{limit}} today, {{remaining}} left",
+      "boardUnknown": "{{name}}: used {{used}} today / limit unknown, remaining unknown",
       "failures": "Failures: {{value}}",
+      "skippedNoPermission_one": "No download permission, not clicked: {{count}} post (checked again weekly)",
+      "skippedNoPermission_other": "No download permission, not clicked: {{count}} posts (checked again weekly)",
+      "skippedPaid_one": "Attachment costs points, not clicked: {{count}} post (nothing charged, not retried)",
+      "skippedPaid_other": "Attachment costs points, not clicked: {{count}} posts (nothing charged, not retried)",
       "skippedQuota_one": "Left for tomorrow because the board quota ran out: {{count}} post",
       "skippedQuota_other": "Left for tomorrow because the board quota ran out: {{count}} posts"
     },

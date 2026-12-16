@@ -28,6 +28,8 @@ class Downloaded:
     """附件被拒收的原因类别 (如 ``attachment_too_large``): 终态, 帖子记为已处理, 不再重试."""
     charged: bool = False
     """拒收时是否已经点了下载 (站方已扣次数)."""
+    body_text: str | None = None
+    """帖子没有附件区时, 第一楼正文的文字 (里面确有可抽的链接才给); 这种帖没有点任何东西、没有扣次数."""
 
 
 class ForumGateway(Protocol):
