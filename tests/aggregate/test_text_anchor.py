@@ -239,6 +239,7 @@ async def test_remaster_label_series_is_skipped_for_the_original_series() -> Non
     )
     assert result.metadata.series == "人間○○"
     assert result.field_sources["series"] == str(LIB)
+    assert result.field_notes["series"] == [f"edition_label:{DMM}"]
 
 
 @pytest.mark.asyncio
@@ -251,3 +252,9 @@ async def test_remaster_label_series_alone_leaves_series_empty() -> None:
 async def test_custom_marker_is_stripped_from_source_series() -> None:
     result = await _run_chain([(DMM, _meta(series="(自定义)優等生調教"))], field_language=JP)
     assert result.metadata.series == "優等生調教"
+
+
+def test_legacy_nfo_series_marker_is_stripped() -> None:
+    from amane.handlers.legacy_nfo import metadata_update
+
+    assert metadata_update(MetadataField.SERIES, "(自定义)優等生調教") == {"series": "優等生調教"}
