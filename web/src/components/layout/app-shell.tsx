@@ -18,6 +18,7 @@ import {
   IconBook,
   IconBooks,
   IconBookmark,
+  IconLink,
   IconBrandGithub,
   IconCategory,
   IconGitCompare,
@@ -91,6 +92,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/catalog", labelKey: "nav.catalog", icon: IconCategory },
       { to: "/feeds", labelKey: "nav.feeds", icon: IconRss, end: true },
       { to: "/saved-queries", labelKey: "nav.savedQueries", icon: IconBookmark },
+      { to: "/forum-links", labelKey: "nav.forumLinks", icon: IconLink }, // (fork) 论坛链接清单
     ],
   },
   {

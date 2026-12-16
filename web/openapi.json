@@ -5875,6 +5875,398 @@
         }
       }
     },
+    "/api/forum/login": {
+      "get": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "Get Forum Login",
+        "description": "登录窗口的当前状态 (界面每 2 秒轮询).",
+        "operationId": "get_forum_login",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginWindowResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "Start Forum Login",
+        "description": "弹出浏览器窗口, 用设置里的账号密码预填登录页; 人机验证与点登录都由用户自己做. 已有窗口在跑时返回它的状态.\n\n登录成功后只记录最近登录时间 (登录态留在论坛专属的浏览器配置目录里, 不存进设置). 只在用户点按钮时调用, 程序不会自动触发.",
+        "operationId": "start_forum_login",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginWindowResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "Cancel Forum Login",
+        "description": "关闭登录窗口 (没有在跑的窗口时什么也不做).",
+        "operationId": "cancel_forum_login",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginWindowResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/forum/status": {
+      "get": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "Forum Status",
+        "operationId": "forum_status",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForumStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/forum/run": {
+      "post": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "Run Forum Search",
+        "description": "立即处理全部到期的追踪项. 总开关关着 409; 已有论坛任务在排队或运行时 409.",
+        "operationId": "run_forum_search",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForumRunResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/forum/tracking": {
+      "get": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "List Forum Tracking",
+        "description": "追踪列表: 还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后.",
+        "operationId": "list_forum_tracking",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForumTrackingList"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "Add Forum Tracking",
+        "description": "手动添加要找的番号 (立即到期, 找到后自动停止追踪). ``search_now`` 且总开关开着时顺带排一个只搜这些番号的任务.",
+        "operationId": "add_forum_tracking",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForumTrackingAddRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForumTrackingAddResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/forum/tracking/{number}": {
+      "delete": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "Delete Forum Tracking",
+        "description": "不再追踪这个番号 (已抽出的链接保留).",
+        "operationId": "delete_forum_tracking",
+        "parameters": [
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "title": "Response Delete Forum Tracking"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/forum/links": {
+      "get": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "List Forum Links",
+        "description": "链接清单, 按番号分组 (新抽出的番号在前). ``source`` 可重复, 只留这些来源; ``first_only`` 每个番号只留优先级最高且有结果的那个来源 (顺序见设置 ``forum.source_priority``).",
+        "operationId": "list_forum_links",
+        "parameters": [
+          {
+            "name": "number",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Number"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ForumSource"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          },
+          {
+            "name": "first_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "First Only"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForumLinksResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/forum/links/{link_id}/image": {
+      "get": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "Forum Link Image",
+        "description": "百度二维码图片. 只读 ``forum-downloads`` 目录下的图片文件, 路径解析后不在该目录内一律 404 (防路径穿越).",
+        "operationId": "forum_link_image",
+        "parameters": [
+          {
+            "name": "link_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Link Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/unmask-records": {
       "get": {
         "tags": [
@@ -22636,6 +23028,780 @@
         "title": "FootprintNoticeKind",
         "description": "未能纳入清单的项. 只给码与参数, 文案由面板按界面语言给出."
       },
+      "ForumBoardQuota": {
+        "properties": {
+          "board_id": {
+            "type": "string",
+            "title": "Board Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "daily_limit": {
+            "type": "integer",
+            "title": "Daily Limit",
+            "description": "站方每日上限"
+          },
+          "used": {
+            "type": "integer",
+            "title": "Used",
+            "description": "今日已用 (含本次任务下载的)"
+          },
+          "remaining": {
+            "type": "integer",
+            "title": "Remaining"
+          }
+        },
+        "type": "object",
+        "required": [
+          "board_id",
+          "name",
+          "daily_limit",
+          "used",
+          "remaining"
+        ],
+        "title": "ForumBoardQuota"
+      },
+      "ForumConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "总开关. 关闭时不读也不请求论坛 (含每天北京时间 0:10 的定时任务); 登录窗口不受它限制",
+            "default": false
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url",
+            "description": "论坛地址 (站点换域名时改)",
+            "default": "https://www.x999x.me",
+            "x-secret": "url"
+          },
+          "login_username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Login Username",
+            "description": "登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台任务",
+            "x-secret": true,
+            "x-secret-bound-to": [
+              "base_url",
+              "proxy"
+            ]
+          },
+          "login_password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Login Password",
+            "description": "登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台任务",
+            "x-secret": true,
+            "x-secret-bound-to": [
+              "base_url",
+              "proxy"
+            ]
+          },
+          "daily_limit_per_board": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Daily Limit Per Board",
+            "description": "每个板块每天自动下载的次数上限 (站方每板块每天 55 次, 北京时间 0 点重置); 0 = 不自动下载",
+            "default": 55
+          },
+          "request_gap_min_s": {
+            "type": "integer",
+            "maximum": 3600.0,
+            "minimum": 5.0,
+            "title": "Request Gap Min S",
+            "description": "两次页面请求之间间隔的下限 (秒, 随机取值)",
+            "default": 15
+          },
+          "request_gap_max_s": {
+            "type": "integer",
+            "maximum": 3600.0,
+            "minimum": 5.0,
+            "title": "Request Gap Max S",
+            "description": "两次页面请求之间间隔的上限 (秒, 随机取值)",
+            "default": 30
+          },
+          "source_priority": {
+            "items": {
+              "$ref": "#/components/schemas/ForumSource"
+            },
+            "type": "array",
+            "title": "Source Priority",
+            "description": "链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取"
+          },
+          "window_mode": {
+            "$ref": "#/components/schemas/ForumWindowMode",
+            "description": "后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头",
+            "default": "offscreen"
+          },
+          "proxy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proxy",
+            "description": "论坛专用代理; 空 = 直连 (这个站平时就是直连访问)",
+            "x-secret": "url"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ForumConfig",
+        "description": "(fork) 论坛下载 (x1080x / x999x): 按番号搜帖、下载附件、抽出链接清单. 登录态在专属的浏览器配置目录里, 不进设置."
+      },
+      "ForumLastRun": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "失败原因 (已脱敏的中文说明)"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForumSearchResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "任务结果; 中途失败的任务可能只有已完成的部分"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "status"
+        ],
+        "title": "ForumLastRun"
+      },
+      "ForumLinkGroup": {
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/ForumLinkItem"
+            },
+            "type": "array",
+            "title": "Links"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "links"
+        ],
+        "title": "ForumLinkGroup"
+      },
+      "ForumLinkItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ForumSource"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value",
+            "description": "链接; baidu_qr 时是图片路径 (用 image 接口取图)"
+          },
+          "extract_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extract Code"
+          },
+          "unzip_password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unzip Password"
+          },
+          "resource_id": {
+            "type": "string",
+            "title": "Resource Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "board_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board Name"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "source",
+          "value",
+          "resource_id"
+        ],
+        "title": "ForumLinkItem"
+      },
+      "ForumLinksResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ForumLinkGroup"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "符合条件的番号总数"
+          },
+          "priority": {
+            "items": {
+              "$ref": "#/components/schemas/ForumSource"
+            },
+            "type": "array",
+            "title": "Priority",
+            "description": "当前的来源优先级 (设置里的顺序)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "priority"
+        ],
+        "title": "ForumLinksResponse"
+      },
+      "ForumLoginInfo": {
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/LoginStatus",
+            "description": "程序最后一次看到的登录结论: 已登录 / 未登录 / 需要重新验证 / 未知"
+          },
+          "last_login_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login At",
+            "description": "最近一次在登录窗口里登录成功的时间 (unix 秒)"
+          },
+          "window": {
+            "$ref": "#/components/schemas/LoginWindowResponse",
+            "description": "登录窗口的状态"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "window"
+        ],
+        "title": "ForumLoginInfo"
+      },
+      "ForumRunResponse": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id",
+            "description": "提交的 FORUM_SEARCH 任务 id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id"
+        ],
+        "title": "ForumRunResponse"
+      },
+      "ForumSearchResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "forum_search",
+            "title": "Type",
+            "default": "forum_search"
+          },
+          "skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped"
+          },
+          "stopped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped"
+          },
+          "numbers_total": {
+            "type": "integer",
+            "title": "Numbers Total",
+            "default": 0
+          },
+          "searched": {
+            "type": "integer",
+            "title": "Searched",
+            "default": 0
+          },
+          "candidates": {
+            "type": "integer",
+            "title": "Candidates",
+            "default": 0
+          },
+          "downloaded": {
+            "type": "integer",
+            "title": "Downloaded",
+            "default": 0
+          },
+          "skipped_quota": {
+            "type": "integer",
+            "title": "Skipped Quota",
+            "default": 0
+          },
+          "links": {
+            "type": "integer",
+            "title": "Links",
+            "default": 0
+          },
+          "errors": {
+            "type": "integer",
+            "title": "Errors",
+            "default": 0
+          },
+          "failures": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Failures"
+          },
+          "found_numbers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Found Numbers"
+          },
+          "boards": {
+            "items": {
+              "$ref": "#/components/schemas/ForumBoardQuota"
+            },
+            "type": "array",
+            "title": "Boards"
+          },
+          "reset_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset At"
+          }
+        },
+        "type": "object",
+        "title": "ForumSearchResult"
+      },
+      "ForumSource": {
+        "type": "string",
+        "enum": [
+          "magnet",
+          "ed2k_115_video",
+          "ed2k_115_archive",
+          "fichier",
+          "baidu_qr",
+          "baidu_link"
+        ],
+        "title": "ForumSource",
+        "description": "(fork) 论坛下载抽出的链接来源 (清单里的「源」)."
+      },
+      "ForumStatus": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "总开关"
+          },
+          "base_url": {
+            "type": "string",
+            "title": "Base Url"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running",
+            "description": "有论坛任务在排队或运行"
+          },
+          "browser_busy": {
+            "type": "boolean",
+            "title": "Browser Busy",
+            "description": "浏览器配置目录正被占用 (登录窗口开着或任务在跑)"
+          },
+          "login": {
+            "$ref": "#/components/schemas/ForumLoginInfo"
+          },
+          "boards": {
+            "items": {
+              "$ref": "#/components/schemas/ForumBoardQuota"
+            },
+            "type": "array",
+            "title": "Boards",
+            "description": "各板块今日次数 (取最近一次读到的)"
+          },
+          "boards_read_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Boards Read At",
+            "description": "上面这份次数读取的时间"
+          },
+          "reset_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset At",
+            "description": "站方次数的下次重置时间 (北京时间 0 点)"
+          },
+          "next_auto_run": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Auto Run",
+            "description": "下次定时任务的时间 (总开关关着为空)"
+          },
+          "tracking": {
+            "$ref": "#/components/schemas/ForumTrackingCounts"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ForumLastRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "base_url",
+          "running",
+          "browser_busy",
+          "login",
+          "boards",
+          "tracking"
+        ],
+        "title": "ForumStatus"
+      },
+      "ForumTrackingAddRequest": {
+        "properties": {
+          "numbers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Numbers"
+          },
+          "search_now": {
+            "type": "boolean",
+            "title": "Search Now",
+            "description": "立刻排一个搜索任务 (总开关开着且没有别的论坛任务在排队时)",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "numbers"
+        ],
+        "title": "ForumTrackingAddRequest"
+      },
+      "ForumTrackingAddResponse": {
+        "properties": {
+          "added": {
+            "type": "integer",
+            "title": "Added"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id",
+            "description": "排了搜索任务时的任务 id; 没排 (总开关关着或已有任务) 为空"
+          }
+        },
+        "type": "object",
+        "required": [
+          "added"
+        ],
+        "title": "ForumTrackingAddResponse"
+      },
+      "ForumTrackingCounts": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "active": {
+            "type": "integer",
+            "title": "Active",
+            "description": "还在找的 (有下次搜索时间且没找到)"
+          },
+          "found": {
+            "type": "integer",
+            "title": "Found"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "active",
+          "found"
+        ],
+        "title": "ForumTrackingCounts"
+      },
+      "ForumTrackingItem": {
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin",
+            "description": "wanted = JavLibrary「想要」清单同步来的; manual = 手动添加"
+          },
+          "release_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Date",
+            "description": "片库里的发售日 (没有为空)"
+          },
+          "next_search_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Search At",
+            "description": "下次搜索时间; 空 = 不再搜索"
+          },
+          "last_searched_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Searched At"
+          },
+          "stop_after": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop After"
+          },
+          "found": {
+            "type": "boolean",
+            "title": "Found"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Result",
+            "description": "最近一次搜索的结果类别"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "origin",
+          "found"
+        ],
+        "title": "ForumTrackingItem"
+      },
+      "ForumTrackingList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ForumTrackingItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ForumTrackingList"
+      },
+      "ForumWindowMode": {
+        "type": "string",
+        "enum": [
+          "offscreen",
+          "visible",
+          "headless"
+        ],
+        "title": "ForumWindowMode",
+        "description": "(fork) 论坛后台任务的浏览器窗口方式."
+      },
       "GenreCanonicalizeResult": {
         "properties": {
           "type": {
@@ -25105,6 +26271,9 @@
           },
           "javlibrary_sync": {
             "$ref": "#/components/schemas/JavlibrarySyncConfig"
+          },
+          "forum": {
+            "$ref": "#/components/schemas/ForumConfig"
           },
           "file_marks": {
             "$ref": "#/components/schemas/FileMarksConfig"
@@ -29319,6 +30488,16 @@
           "unknown"
         ],
         "title": "LoginState"
+      },
+      "LoginStatus": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "logged_in",
+          "logged_out",
+          "needs_verify"
+        ],
+        "title": "LoginStatus"
       },
       "LoginUnknownReason": {
         "type": "string",
@@ -44683,6 +45862,9 @@
                     "$ref": "#/components/schemas/JavlibrarySyncResult"
                   },
                   {
+                    "$ref": "#/components/schemas/ForumSearchResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/NfoFieldSyncResult"
                   },
                   {
@@ -44719,6 +45901,7 @@
                     "facet_dedup": "#/components/schemas/FacetDedupResult",
                     "facet_names_sync": "#/components/schemas/FacetNamesSyncResult",
                     "file_marks": "#/components/schemas/FileMarksTaskResult",
+                    "forum_search": "#/components/schemas/ForumSearchResult",
                     "genre_canonicalize": "#/components/schemas/GenreCanonicalizeResult",
                     "javlibrary_sync": "#/components/schemas/JavlibrarySyncResult",
                     "legacy_cleanup": "#/components/schemas/LegacyCleanupResult",
@@ -44928,6 +46111,7 @@
           "performer_flag_sync",
           "performer_flag_recompute",
           "javlibrary_sync",
+          "forum_search",
           "file_marks",
           "actor_dup_merge",
           "review_rejudge"

@@ -1,0 +1,113 @@
+{
+  "card": {
+    "login": {
+      "title": "论坛登录",
+      "hint": "点「登录」会弹出浏览器窗口, 并用上面保存的账号密码预填登录页; 人机验证和点登录请你自己在窗口里完成. 登录态只留在这台机器的论坛专用浏览器配置里, 不存进设置",
+      "button": "登录",
+      "cancel": "关闭窗口",
+      "lastLogin": "最近登录: {{time}}",
+      "never": "还没有登录过",
+      "state": {
+        "unknown": "未知",
+        "logged_in": "已登录",
+        "logged_out": "未登录, 需要重新登录",
+        "needs_verify": "需要重新验证"
+      },
+      "window": {
+        "running": "登录窗口已打开, 请在窗口里完成验证和登录",
+        "succeeded": "登录成功",
+        "timeout": "登录窗口超时已关闭",
+        "cancelled": "已取消",
+        "failed": "登录没有完成: {{reason}}"
+      },
+      "reason": {
+        "no_display": "这台机器没有可用的显示环境",
+        "window_closed": "窗口被关闭",
+        "ForumProfileBusy": "浏览器正被后台搜索占用, 等它结束再登录"
+      },
+      "missingCredentials": "请先在下面填写并保存账号和密码",
+      "busy": "浏览器正被后台搜索占用, 等它结束再登录",
+      "startFailed": "无法打开登录窗口"
+    },
+    "quota": {
+      "title": "板块今日次数",
+      "empty": "还没有读到过次数 (第一次搜索后显示)",
+      "line": "{{name}}: 已用 {{used}} / {{limit}}, 剩余 {{remaining}}",
+      "readAt": "读取于 {{time}}",
+      "resetAt": "下次重置: {{time}}"
+    },
+    "run": {
+      "button": "立即搜索",
+      "running": "搜索中",
+      "submitted": "已提交搜索任务",
+      "disabled": "总开关关闭时不会搜索",
+      "nextAuto": "下次自动搜索: {{time}}",
+      "failed": "提交失败"
+    },
+    "tracking": "追踪 {{total}} 部, 还在找 {{active}}, 已找到 {{found}}",
+    "lastRun": "最近一次任务 #{{id}} ({{status}}): 搜索 {{searched}}, 下载 {{downloaded}}, 新增链接 {{links}}",
+    "lastRunStopped": "最近一次任务 #{{id}} 中途停止: {{reason}}",
+    "openLinks": "打开链接清单"
+  },
+  "links": {
+    "title": "链接清单",
+    "description": "论坛搜到的下载链接, 按番号分组. 只复制、不自动打开或提交任何链接",
+    "tabs": {
+      "links": "链接",
+      "tracking": "追踪列表"
+    },
+    "filter": {
+      "number": "按番号筛选",
+      "sources": "来源",
+      "firstOnly": "只显示第一个有结果的源",
+      "firstOnlyHint": "每个番号只留优先级最高且有结果的那个来源 (顺序在设置 > 论坛里改)"
+    },
+    "source": {
+      "magnet": "磁力",
+      "ed2k_115_video": "ed2k 视频",
+      "ed2k_115_archive": "ed2k 压缩包",
+      "baidu_qr": "百度二维码",
+      "baidu_link": "百度链接",
+      "fichier": "1fichier"
+    },
+    "copy": "复制",
+    "copied": "已复制",
+    "copyFailed": "复制失败",
+    "extractCode": "提取码",
+    "unzipPassword": "解压密码",
+    "qrAlt": "百度网盘二维码",
+    "empty": "还没有搜到链接. 在上面添加番号, 或到设置 > 论坛开启并立即搜索",
+    "add": {
+      "placeholder": "输入番号, 多个用空格或逗号隔开",
+      "button": "添加并搜索",
+      "added": "已添加 {{count}} 个番号",
+      "addedQueued": "已添加 {{count}} 个番号, 并排了搜索任务",
+      "failed": "添加失败"
+    },
+    "tracking": {
+      "number": "番号",
+      "origin": "来源",
+      "originWanted": "想要清单",
+      "originManual": "手动",
+      "nextSearch": "下次搜索",
+      "lastSearch": "上次搜索",
+      "stopAfter": "追踪到",
+      "status": "状态",
+      "found": "已找到",
+      "searching": "追踪中",
+      "ended": "已结束",
+      "result": {
+        "found": "找到了",
+        "no_candidates": "没有候选帖",
+        "no_links": "有帖但没抽出链接",
+        "quota_skipped": "板块次数用完, 明天再来",
+        "failed": "失败, 明天重试",
+        "expired": "已过追踪期"
+      },
+      "none": "-",
+      "remove": "不再追踪",
+      "removed": "已移除",
+      "empty": "追踪列表是空的"
+    }
+  }
+}

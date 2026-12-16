@@ -5325,6 +5325,481 @@ export type FlagLevel = 'confirmed' | 'suspected' | 'name_only';
 export type FootprintNoticeKind = 'missing' | 'outside_root' | 'work_dir_is_root' | 'work_dir_multiple' | 'work_dir_shared' | 'snapshot_unreadable' | 'template_error';
 
 /**
+ * ForumBoardQuota
+ */
+export type ForumBoardQuota = {
+    /**
+     * Board Id
+     */
+    board_id: string;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Daily Limit
+     *
+     * 站方每日上限
+     */
+    daily_limit: number;
+    /**
+     * Used
+     *
+     * 今日已用 (含本次任务下载的)
+     */
+    used: number;
+    /**
+     * Remaining
+     */
+    remaining: number;
+};
+
+/**
+ * ForumConfig
+ *
+ * (fork) 论坛下载 (x1080x / x999x): 按番号搜帖、下载附件、抽出链接清单. 登录态在专属的浏览器配置目录里, 不进设置.
+ */
+export type ForumConfig = {
+    /**
+     * Enabled
+     *
+     * 总开关. 关闭时不读也不请求论坛 (含每天北京时间 0:10 的定时任务); 登录窗口不受它限制
+     */
+    enabled?: boolean;
+    /**
+     * Base Url
+     *
+     * 论坛地址 (站点换域名时改)
+     */
+    base_url?: string;
+    /**
+     * Login Username
+     *
+     * 登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台任务
+     */
+    login_username?: string | null;
+    /**
+     * Login Password
+     *
+     * 登录窗口自动填写的密码; 只在用户点「登录」时用, 不用于后台任务
+     */
+    login_password?: string | null;
+    /**
+     * Daily Limit Per Board
+     *
+     * 每个板块每天自动下载的次数上限 (站方每板块每天 55 次, 北京时间 0 点重置); 0 = 不自动下载
+     */
+    daily_limit_per_board?: number;
+    /**
+     * Request Gap Min S
+     *
+     * 两次页面请求之间间隔的下限 (秒, 随机取值)
+     */
+    request_gap_min_s?: number;
+    /**
+     * Request Gap Max S
+     *
+     * 两次页面请求之间间隔的上限 (秒, 随机取值)
+     */
+    request_gap_max_s?: number;
+    /**
+     * Source Priority
+     *
+     * 链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取
+     */
+    source_priority?: Array<ForumSource>;
+    /**
+     * 后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头
+     */
+    window_mode?: ForumWindowMode;
+    /**
+     * Proxy
+     *
+     * 论坛专用代理; 空 = 直连 (这个站平时就是直连访问)
+     */
+    proxy?: string | null;
+};
+
+/**
+ * ForumLastRun
+ */
+export type ForumLastRun = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+    status: TaskStatus;
+    /**
+     * Finished At
+     */
+    finished_at?: string | null;
+    /**
+     * Error
+     *
+     * 失败原因 (已脱敏的中文说明)
+     */
+    error?: string | null;
+    /**
+     * 任务结果; 中途失败的任务可能只有已完成的部分
+     */
+    result?: ForumSearchResult | null;
+};
+
+/**
+ * ForumLinkGroup
+ */
+export type ForumLinkGroup = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Links
+     */
+    links: Array<ForumLinkItem>;
+};
+
+/**
+ * ForumLinkItem
+ */
+export type ForumLinkItem = {
+    /**
+     * Id
+     */
+    id: number;
+    source: ForumSource;
+    /**
+     * Value
+     *
+     * 链接; baidu_qr 时是图片路径 (用 image 接口取图)
+     */
+    value: string;
+    /**
+     * Extract Code
+     */
+    extract_code?: string | null;
+    /**
+     * Unzip Password
+     */
+    unzip_password?: string | null;
+    /**
+     * Resource Id
+     */
+    resource_id: string;
+    /**
+     * Title
+     */
+    title?: string | null;
+    /**
+     * Board Name
+     */
+    board_name?: string | null;
+    /**
+     * Created At
+     */
+    created_at?: string | null;
+};
+
+/**
+ * ForumLinksResponse
+ */
+export type ForumLinksResponse = {
+    /**
+     * Items
+     */
+    items: Array<ForumLinkGroup>;
+    /**
+     * Total
+     *
+     * 符合条件的番号总数
+     */
+    total: number;
+    /**
+     * Priority
+     *
+     * 当前的来源优先级 (设置里的顺序)
+     */
+    priority: Array<ForumSource>;
+};
+
+/**
+ * ForumLoginInfo
+ */
+export type ForumLoginInfo = {
+    /**
+     * 程序最后一次看到的登录结论: 已登录 / 未登录 / 需要重新验证 / 未知
+     */
+    state: LoginStatus;
+    /**
+     * Last Login At
+     *
+     * 最近一次在登录窗口里登录成功的时间 (unix 秒)
+     */
+    last_login_at?: number | null;
+    /**
+     * 登录窗口的状态
+     */
+    window: LoginWindowResponse;
+};
+
+/**
+ * ForumRunResponse
+ */
+export type ForumRunResponse = {
+    /**
+     * Task Id
+     *
+     * 提交的 FORUM_SEARCH 任务 id
+     */
+    task_id: number;
+};
+
+/**
+ * ForumSearchResult
+ */
+export type ForumSearchResult = {
+    /**
+     * Type
+     */
+    type?: 'forum_search';
+    /**
+     * Skipped
+     */
+    skipped?: string | null;
+    /**
+     * Stopped
+     */
+    stopped?: string | null;
+    /**
+     * Numbers Total
+     */
+    numbers_total?: number;
+    /**
+     * Searched
+     */
+    searched?: number;
+    /**
+     * Candidates
+     */
+    candidates?: number;
+    /**
+     * Downloaded
+     */
+    downloaded?: number;
+    /**
+     * Skipped Quota
+     */
+    skipped_quota?: number;
+    /**
+     * Links
+     */
+    links?: number;
+    /**
+     * Errors
+     */
+    errors?: number;
+    /**
+     * Failures
+     */
+    failures?: {
+        [key: string]: number;
+    };
+    /**
+     * Found Numbers
+     */
+    found_numbers?: Array<string>;
+    /**
+     * Boards
+     */
+    boards?: Array<ForumBoardQuota>;
+    /**
+     * Reset At
+     */
+    reset_at?: string | null;
+};
+
+/**
+ * ForumSource
+ *
+ * (fork) 论坛下载抽出的链接来源 (清单里的「源」).
+ */
+export type ForumSource = 'magnet' | 'ed2k_115_video' | 'ed2k_115_archive' | 'fichier' | 'baidu_qr' | 'baidu_link';
+
+/**
+ * ForumStatus
+ */
+export type ForumStatus = {
+    /**
+     * Enabled
+     *
+     * 总开关
+     */
+    enabled: boolean;
+    /**
+     * Base Url
+     */
+    base_url: string;
+    /**
+     * Running
+     *
+     * 有论坛任务在排队或运行
+     */
+    running: boolean;
+    /**
+     * Browser Busy
+     *
+     * 浏览器配置目录正被占用 (登录窗口开着或任务在跑)
+     */
+    browser_busy: boolean;
+    login: ForumLoginInfo;
+    /**
+     * Boards
+     *
+     * 各板块今日次数 (取最近一次读到的)
+     */
+    boards: Array<ForumBoardQuota>;
+    /**
+     * Boards Read At
+     *
+     * 上面这份次数读取的时间
+     */
+    boards_read_at?: string | null;
+    /**
+     * Reset At
+     *
+     * 站方次数的下次重置时间 (北京时间 0 点)
+     */
+    reset_at?: string | null;
+    /**
+     * Next Auto Run
+     *
+     * 下次定时任务的时间 (总开关关着为空)
+     */
+    next_auto_run?: string | null;
+    tracking: ForumTrackingCounts;
+    last_run?: ForumLastRun | null;
+};
+
+/**
+ * ForumTrackingAddRequest
+ */
+export type ForumTrackingAddRequest = {
+    /**
+     * Numbers
+     */
+    numbers: Array<string>;
+    /**
+     * Search Now
+     *
+     * 立刻排一个搜索任务 (总开关开着且没有别的论坛任务在排队时)
+     */
+    search_now?: boolean;
+};
+
+/**
+ * ForumTrackingAddResponse
+ */
+export type ForumTrackingAddResponse = {
+    /**
+     * Added
+     */
+    added: number;
+    /**
+     * Task Id
+     *
+     * 排了搜索任务时的任务 id; 没排 (总开关关着或已有任务) 为空
+     */
+    task_id?: number | null;
+};
+
+/**
+ * ForumTrackingCounts
+ */
+export type ForumTrackingCounts = {
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Active
+     *
+     * 还在找的 (有下次搜索时间且没找到)
+     */
+    active: number;
+    /**
+     * Found
+     */
+    found: number;
+};
+
+/**
+ * ForumTrackingItem
+ */
+export type ForumTrackingItem = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Origin
+     *
+     * wanted = JavLibrary「想要」清单同步来的; manual = 手动添加
+     */
+    origin: string;
+    /**
+     * Release Date
+     *
+     * 片库里的发售日 (没有为空)
+     */
+    release_date?: string | null;
+    /**
+     * Next Search At
+     *
+     * 下次搜索时间; 空 = 不再搜索
+     */
+    next_search_at?: string | null;
+    /**
+     * Last Searched At
+     */
+    last_searched_at?: string | null;
+    /**
+     * Stop After
+     */
+    stop_after?: string | null;
+    /**
+     * Found
+     */
+    found: boolean;
+    /**
+     * Last Result
+     *
+     * 最近一次搜索的结果类别
+     */
+    last_result?: string | null;
+};
+
+/**
+ * ForumTrackingList
+ */
+export type ForumTrackingList = {
+    /**
+     * Items
+     */
+    items: Array<ForumTrackingItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * ForumWindowMode
+ *
+ * (fork) 论坛后台任务的浏览器窗口方式.
+ */
+export type ForumWindowMode = 'offscreen' | 'visible' | 'headless';
+
+/**
  * GenreCanonicalizeResult
  */
 export type GenreCanonicalizeResult = {
@@ -5738,6 +6213,7 @@ export type HotSettings = {
     performer_flag?: PerformerFlagConfig;
     ui?: UiConfig;
     javlibrary_sync?: JavlibrarySyncConfig;
+    forum?: ForumConfig;
     file_marks?: FileMarksConfig;
     reviews?: ReviewsConfig;
     /**
@@ -8103,6 +8579,11 @@ export type LoginCircuitResponse = {
  * LoginState
  */
 export type LoginState = 'logged_in' | 'logged_out' | 'unknown';
+
+/**
+ * LoginStatus
+ */
+export type LoginStatus = 'unknown' | 'logged_in' | 'logged_out' | 'needs_verify';
 
 /**
  * LoginUnknownReason
@@ -17221,6 +17702,8 @@ export type TaskResponse = {
     } & ReviewRejudgeResult) | ({
         type: 'javlibrary_sync';
     } & JavlibrarySyncResult) | ({
+        type: 'forum_search';
+    } & ForumSearchResult) | ({
         type: 'nfo_field_sync';
     } & NfoFieldSyncResult) | ({
         type: 'file_marks';
@@ -17330,7 +17813,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'forum_search' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge';
 
 /**
  * TaskWorkerHoldRequest
@@ -22414,6 +22897,253 @@ export type JavlibraryWantedResponses = {
 };
 
 export type JavlibraryWantedResponse = JavlibraryWantedResponses[keyof JavlibraryWantedResponses];
+
+export type CancelForumLoginData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/forum/login';
+};
+
+export type CancelForumLoginResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginWindowResponse;
+};
+
+export type CancelForumLoginResponse = CancelForumLoginResponses[keyof CancelForumLoginResponses];
+
+export type GetForumLoginData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/forum/login';
+};
+
+export type GetForumLoginResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginWindowResponse;
+};
+
+export type GetForumLoginResponse = GetForumLoginResponses[keyof GetForumLoginResponses];
+
+export type StartForumLoginData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/forum/login';
+};
+
+export type StartForumLoginResponses = {
+    /**
+     * Successful Response
+     */
+    200: LoginWindowResponse;
+};
+
+export type StartForumLoginResponse = StartForumLoginResponses[keyof StartForumLoginResponses];
+
+export type ForumStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/forum/status';
+};
+
+export type ForumStatusResponses = {
+    /**
+     * Successful Response
+     */
+    200: ForumStatus;
+};
+
+export type ForumStatusResponse = ForumStatusResponses[keyof ForumStatusResponses];
+
+export type RunForumSearchData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/forum/run';
+};
+
+export type RunForumSearchResponses = {
+    /**
+     * Successful Response
+     */
+    202: ForumRunResponse;
+};
+
+export type RunForumSearchResponse = RunForumSearchResponses[keyof RunForumSearchResponses];
+
+export type ListForumTrackingData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/forum/tracking';
+};
+
+export type ListForumTrackingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListForumTrackingError = ListForumTrackingErrors[keyof ListForumTrackingErrors];
+
+export type ListForumTrackingResponses = {
+    /**
+     * Successful Response
+     */
+    200: ForumTrackingList;
+};
+
+export type ListForumTrackingResponse = ListForumTrackingResponses[keyof ListForumTrackingResponses];
+
+export type AddForumTrackingData = {
+    body: ForumTrackingAddRequest;
+    path?: never;
+    query?: never;
+    url: '/api/forum/tracking';
+};
+
+export type AddForumTrackingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type AddForumTrackingError = AddForumTrackingErrors[keyof AddForumTrackingErrors];
+
+export type AddForumTrackingResponses = {
+    /**
+     * Successful Response
+     */
+    202: ForumTrackingAddResponse;
+};
+
+export type AddForumTrackingResponse = AddForumTrackingResponses[keyof AddForumTrackingResponses];
+
+export type DeleteForumTrackingData = {
+    body?: never;
+    path: {
+        /**
+         * Number
+         */
+        number: string;
+    };
+    query?: never;
+    url: '/api/forum/tracking/{number}';
+};
+
+export type DeleteForumTrackingErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteForumTrackingError = DeleteForumTrackingErrors[keyof DeleteForumTrackingErrors];
+
+export type DeleteForumTrackingResponses = {
+    /**
+     * Response Delete Forum Tracking
+     *
+     * Successful Response
+     */
+    200: {
+        [key: string]: number;
+    };
+};
+
+export type DeleteForumTrackingResponse = DeleteForumTrackingResponses[keyof DeleteForumTrackingResponses];
+
+export type ListForumLinksData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Number
+         */
+        number?: string | null;
+        /**
+         * Source
+         */
+        source?: Array<ForumSource> | null;
+        /**
+         * First Only
+         */
+        first_only?: boolean;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Offset
+         */
+        offset?: number;
+    };
+    url: '/api/forum/links';
+};
+
+export type ListForumLinksErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListForumLinksError = ListForumLinksErrors[keyof ListForumLinksErrors];
+
+export type ListForumLinksResponses = {
+    /**
+     * Successful Response
+     */
+    200: ForumLinksResponse;
+};
+
+export type ListForumLinksResponse = ListForumLinksResponses[keyof ListForumLinksResponses];
+
+export type ForumLinkImageData = {
+    body?: never;
+    path: {
+        /**
+         * Link Id
+         */
+        link_id: number;
+    };
+    query?: never;
+    url: '/api/forum/links/{link_id}/image';
+};
+
+export type ForumLinkImageErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ForumLinkImageError = ForumLinkImageErrors[keyof ForumLinkImageErrors];
+
+export type ForumLinkImageResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
 
 export type ListUnmaskRecordsData = {
     body?: never;
