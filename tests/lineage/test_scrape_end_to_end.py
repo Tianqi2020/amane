@@ -16,6 +16,7 @@ from amane.config import HotSettings
 from amane.crawlers.models import MediaMetadata
 from amane.enums import Language, MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers.models import ScrapePart
 from amane.lineage import runtime
 from amane.lineage.store import LineageStore
 from amane.lineage.trace import TraceQuery, selfcheck, trace
@@ -549,3 +550,49 @@ async def test_locked_plot_writes_no_kept_notes(
     assert plot_rows
     assert all("kept_original" not in (r["steps"] or "") for r in plot_rows)
     assert all("ヴェルフィーネクロニカ" not in r["value"] for r in plot_rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("part", [ScrapePart.metadata, ScrapePart.translation])
+async def test_partial_rescrape_keeps_out_of_scope_value_rows(
+    repo: Repository, resource_store: ResourceStore, store: LineageStore, part: ScrapePart
+) -> None:
+    """(fork) 按部分重刮: 范围外字段 (海报) 的取值行沿用上一条判定. 各站只有封面, 海报是从封面裁出的本地地址:
+    重新合并 / 重译后, 海报行的来源站、快照哈希与原始网址都不变 (按这次聚合重新认定就会丢掉原始网址)."""
+    data = {
+        BUS: _cover_only(_extras(yonaka(runtime=147), BUS)),
+        DB: _cover_only(_extras(yonaka(runtime=147), DB)),
+    }
+    sizes = {u: (800, 538) for m in data.values() for u in [*m.thumb_urls, *m.poster_urls]}
+    cfg = _config()
+    cfg.scraping.content_routes = {ContentType.CENSORED: [BUS, DB]}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=_Factory(data),
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        web_client=FakeClient(sizes),  # type: ignore[arg-type]
+    )
+    media = await repo.create_media_file(library_id=1, path=f"/media/{NUMBER}.mp4", duration=147 * 60)
+    first = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED)
+    )
+    assert first.success and first.result is not None and first.result.metadata_id is not None
+    meta = await repo.get_metadata(first.result.metadata_id)
+    assert meta is not None and meta.poster_urls and meta.poster_urls[0].startswith("/api/resources/")
+
+    def poster_rows(rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+        return [
+            (r["value"], r["origin"], r["source_key"], r["payload_sha256"], r["resource_url"])
+            for r in rows
+            if r["field"] == "poster_urls"
+        ]
+
+    before = poster_rows(await _rows(store))
+    assert before and before[0][2] == BUS and before[0][4] == f"http://{BUS}/t.jpg"
+
+    again = await handler.handle(
+        ScrapePayload(media_file_id=media.id, number=NUMBER, content_type=ContentType.CENSORED, parts={part})
+    )
+    assert again.success, again.error
+    assert poster_rows(await _rows(store)) == before

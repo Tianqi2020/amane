@@ -1,6 +1,6 @@
 import { Button, Menu, Text, type ButtonProps } from "@mantine/core";
 import { IconChevronDown } from "@tabler/icons-react";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 /** 分体按钮下拉里的一项: 标题 + 一行说明. */
 export interface SplitButtonItem {
@@ -8,6 +8,8 @@ export interface SplitButtonItem {
   label: string;
   description?: string;
   onClick: () => void;
+  /** 分组标题: 该项是组里第一项 (前一项的分组不同) 时, 前面先画分隔线和标题. */
+  group?: string;
 }
 
 interface SplitButtonProps extends Pick<ButtonProps, "size" | "variant" | "leftSection" | "color"> {
@@ -62,15 +64,23 @@ export function SplitButton({
           </Button>
         </Menu.Target>
         <Menu.Dropdown>
-          {items.map((it) => (
-            <Menu.Item key={it.key} onClick={it.onClick}>
-              <Text size="sm">{it.label}</Text>
-              {it.description ? (
-                <Text size="xs" c="dimmed">
-                  {it.description}
-                </Text>
+          {items.map((it, index) => (
+            <Fragment key={it.key}>
+              {it.group !== undefined && it.group !== items[index - 1]?.group ? (
+                <>
+                  {index > 0 ? <Menu.Divider /> : null}
+                  <Menu.Label>{it.group}</Menu.Label>
+                </>
               ) : null}
-            </Menu.Item>
+              <Menu.Item onClick={it.onClick}>
+                <Text size="sm">{it.label}</Text>
+                {it.description ? (
+                  <Text size="xs" c="dimmed">
+                    {it.description}
+                  </Text>
+                ) : null}
+              </Menu.Item>
+            </Fragment>
           ))}
         </Menu.Dropdown>
       </Menu>
