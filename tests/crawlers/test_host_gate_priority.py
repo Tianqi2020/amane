@@ -140,3 +140,32 @@ async def test_granted_then_cancelled_gives_slot_back() -> None:
     with pytest.raises(asyncio.CancelledError):
         await waiter
     await asyncio.wait_for(sem.acquire(), 1)
+
+
+@pytest.mark.asyncio
+async def test_fetch_as_actor_marks_overridden_fetch() -> None:
+    """子类重写了 ``fetch`` (如 sougouwiki / avwiki_perfect) 时, 经 ``fetch_as_actor`` 调用仍标为演员请求."""
+    from amane.crawlers.priority_lock import actor_request, fetch_as_actor
+
+    seen: list[bool] = []
+
+    class Overridden:
+        async def fetch(self, name: str, /) -> str:
+            seen.append(actor_request.get())
+            return name
+
+    assert await fetch_as_actor(Overridden(), "x") == "x"
+    assert seen == [True]
+    assert actor_request.get() is False
+
+
+def test_actor_lookup_call_sites_use_fetch_as_actor() -> None:
+    """演员刮削与艺名核对查找名的调用处都经 ``fetch_as_actor`` (防止绕开优先标记)."""
+    import inspect
+
+    from amane.handlers import actor_scrape, facet_dedup
+
+    for mod in (actor_scrape, facet_dedup):
+        src = inspect.getsource(mod)
+        assert "await crawler.fetch(name)" not in src
+        assert "fetch_as_actor(crawler, name)" in src

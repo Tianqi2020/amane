@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import time
 from contextvars import ContextVar
+from typing import Protocol
 
 AGING_SECONDS = 60.0
 """低优先级等待者等满这么久后与高优先级同级."""
@@ -68,3 +69,16 @@ class PrioritySemaphore:
                 continue
             self._value -= 1
             best.future.set_result(None)
+
+
+class _NameFetcher[T](Protocol):
+    async def fetch(self, name: str, /) -> T: ...
+
+
+async def fetch_as_actor[T](crawler: _NameFetcher[T], name: str) -> T:  # (fork)
+    """调用演员来源的 ``fetch`` 并标为演员请求: 子类重写了 ``fetch`` (sougouwiki / avwiki_perfect) 也盖得住."""
+    token = actor_request.set(True)
+    try:
+        return await crawler.fetch(name)
+    finally:
+        actor_request.reset(token)
