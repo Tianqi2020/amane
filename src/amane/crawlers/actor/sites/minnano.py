@@ -39,9 +39,12 @@ _READING_RE = re.compile(r"^(?:[ぁ-んァ-ヶー・\s]+|[A-Za-z0-9][A-Za-z0-9 .
 _READING_SEPARATOR_RE = re.compile(r"[/／]")
 # (fork) 「別名」行混着作品名与素人片的出演称呼: 日文写法中间有空格的 (「設楽りさ 東京恋人」「美人妻 昼下がりの… なみさん」) 不是艺名.
 # 空格在入库归一 (``normalize_actor_name``) 时会被收掉, 之后就分不出来, 只能在解析时认; 标点、编号、长度那几类由
-# ``parsing/alias_clean.py`` 统一挡. 拉丁字母写法 (``Nanako Asahina``) 与「姓 名」空一格的写法 (``山村 れい``) 不算.
-_LATIN_NAME_RE = re.compile(r"^[A-Za-zÀ-ɏ][A-Za-zÀ-ɏ .'\-]*$")
-_SPACED_NAME_RE = re.compile(r"^[^\s\d]{1,3}\s[^\s\d]{1,4}$")
+# ``parsing/alias_clean.py`` 统一挡. 拉丁字母写法 (``Nanako Asahina`` ``Miu Aikawa 2世``)、「姓 名」空格分开的写法
+# (``山村 れい``; 姓三字以内, 四字的只认全汉字 ``勅使河原 ゆう``, 否则「設楽りさ 東京恋人」就分不开) 与片假名「名 姓」
+# (``ジェシカ キザキ``) 不算.
+_LATIN_NAME_RE = re.compile(r"^[A-Za-zÀ-ɏ][A-Za-zÀ-ɏ .'\-]*(?:\s*\d+世)?$")
+_SPACED_NAME_RE = re.compile(r"^(?:[^\s\d]{1,3}|[\u4e00-\u9fff々]{4})\s+[^\s\d]{1,4}$")
+_KATAKANA_WORDS_RE = re.compile(r"^[ァ-ヶー・]+(?:\s+[ァ-ヶー・]+)+$")
 # T/B/W/H 缺值时标号仍留在行内, 逐项取值: 整行匹配会让一个空位带走其余各项.
 _FIGURE_RE = re.compile(r"(?<![A-Za-z])(?P<key>[TBWH])\s*(?P<value>\d+)", re.IGNORECASE)
 _CUP_RE = re.compile(r"([A-Z]+)カップ", re.IGNORECASE)
@@ -275,8 +278,8 @@ def _parse_name_line(raw: str, tags: frozenset[str]) -> tuple[str, list[str]]:
 
 def _is_work_title(alias: str) -> bool:
     """(fork) 别名行的内容是作品名、出演称呼或编辑留言: 中间有空格的日文写法, 或入库清洗会丢掉的 (``clean_actor_alias``)."""
-    spaced = (
-        re.search(r"\s", alias) is not None and not _LATIN_NAME_RE.match(alias) and not _SPACED_NAME_RE.match(alias)
+    spaced = re.search(r"\s", alias) is not None and not any(
+        pattern.match(alias) for pattern in (_LATIN_NAME_RE, _SPACED_NAME_RE, _KATAKANA_WORDS_RE)
     )
     return spaced or clean_actor_alias(normalize_actor_name(alias)) is None
 

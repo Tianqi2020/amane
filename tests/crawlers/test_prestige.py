@@ -115,6 +115,7 @@ def test_strip_sku_prefix_keeps_non_prefixed_ids(sku_id: str, expected: str) -> 
         # 生写真3枚付き: 有的片只以 SHA 前缀在售 (官网 SHAAKA-045), 不认前缀就找不到这部片.
         (["SHAAKA-045"], "SHAAKA-045", "AKA-045"),
         (["SHAAKA-046", "TKTAKA-046"], "TKTAKA-046", "AKA-046"),
+        (["SHA-001"], "SHA-001", "SHA-001"),  # 前缀后直接是分隔符: 是番号本身, 不剥
         ([], None, None),
         (["", ""], None, None),
     ],

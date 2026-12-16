@@ -326,6 +326,22 @@ class TestSougouWikiFilmParsing:
         mixed = f"<a>試験花子</a>／{alone}／<a>試験二郎子</a>"
         assert parse_table_page(_sub_page(cast_cell=mixed)).rows[0].cast == ("試験花子", "和葉のぞみ", "試験二郎子")
 
+    def test_add_link_shown_name_wins_over_pagename(self) -> None:
+        # wiki 的 [[显示名>页名]]: 页面上显示「植村まさ子」, 新建链接的 pagename 是另一个名字; 与普通链接一样取显示的写法.
+        pagename = quote("桧山えつ子".encode("euc_jp"))
+        add = f'<small><a rel="nofollow" href="https://seesaawiki.jp/w/sougouwiki/e/add?pagename={pagename}">?</a></small>'
+        cell = f'<span style="color:gray;background-color:yellow">植村まさ子</span>{add}'
+        assert parse_table_page(_sub_page(cast_cell=cell)).rows[0].cast == ("植村まさ子",)
+        bare = f'<a>試験花子</a>／<small><a href="https://seesaawiki.jp/w/sougouwiki/e/add?pagename={pagename}">?</a></small>'
+        assert parse_table_page(_sub_page(cast_cell=bare)).rows[0].cast == (
+            "試験花子",
+            "桧山えつ子",
+        )  # 没有显示名: 退回 pagename
+        broken = (
+            '<a>試験花子</a>／<small><a href="https://seesaawiki.jp/w/sougouwiki/e/add?pagename=%ff%fe">?</a></small>'
+        )
+        assert parse_table_page(_sub_page(cast_cell=broken)).rows[0].cast == ("試験花子",)  # 解码不了: 不要
+
     def test_text_outside_links_is_still_not_a_name(self) -> None:
         # 有链接时, 链接外的「2人目」「ほか計4名」之类注记照旧不当名字.
         cell = "<a>試験花子</a>／2人目／<a>試験二郎子</a>　ほか計4名"

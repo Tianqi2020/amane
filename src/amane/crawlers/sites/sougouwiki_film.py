@@ -137,11 +137,22 @@ def _normalize_date(text: str) -> str | None:
 
 
 def _anchor_name(anchor: Selector) -> str:
-    """出演栏里的一个链接 → 名字. 演员还没有页面时链接是「?」新建链接, 名字在它的 pagename 参数里."""
+    """出演栏里的一个链接 → 名字. 演员还没有页面时链接是「?」新建链接 (``<span>名字</span><small><a …/e/add?pagename=…>?</a></small>``):
+
+    名字取它前面灰底 span 里显示的写法 (与普通链接取显示文字同一口径; wiki 的 ``[[显示名>页名]]`` 会让 pagename 是另一个名字),
+    没有 span 才退回 pagename 参数; pagename 解码不了 (不是 EUC-JP) 就不要这一项.
+    """
     href = anchor.xpath("@href").get("")
-    if _ADD_PAGE in href:
-        return parse_qs(urlsplit(href).query, encoding=_ENCODING).get("pagename", [""])[0].strip()
-    return _text(anchor)
+    if _ADD_PAGE not in href:
+        return _text(anchor)
+    shown = anchor.xpath("string(parent::small/preceding-sibling::*[1][self::span])").get("").strip()
+    if shown:
+        return shown
+    try:
+        query = parse_qs(urlsplit(href).query, encoding=_ENCODING, errors="strict")
+    except UnicodeDecodeError:
+        return ""
+    return query.get("pagename", [""])[0].strip()
 
 
 def _cast_of(cell: Selector) -> tuple[str, ...]:
