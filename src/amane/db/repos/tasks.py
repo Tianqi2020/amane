@@ -138,6 +138,25 @@ def _scope_tasks[T](
     return stmt
 
 
+def _merge_queued_scrape(old: dict[str, object], new: dict[str, object]) -> dict[str, object]:  # (fork)
+    """排队中的刮削被同一文件的新提交覆盖时按部分重刮合并: 整部不被「部分」降级, 两个「部分」取并集, 其余照新载荷."""
+    old_parts, new_parts = old.get("parts"), new.get("parts")
+    if new_parts and not old_parts:
+        return old
+    if not (new_parts and old_parts):
+        return new
+    merged = dict(new)
+    for key in ("parts", "only_sites", "fresh_sites"):
+        values: list[object] = []
+        for source in (old.get(key), new.get(key)):
+            if isinstance(source, list):
+                values.extend(source)
+        merged[key] = (
+            sorted({str(v) for v in values}) if key == "parts" else list(dict.fromkeys(str(v) for v in values))
+        )
+    return merged
+
+
 def _payload_dict(payload: dict[str, object] | BaseModel) -> dict[str, object]:
     return payload.model_dump(mode="json") if isinstance(payload, BaseModel) else payload
 
@@ -772,7 +791,7 @@ class TasksRepoMixin(RepositoryMixinBase):
                 if task is None:
                     fresh.append(index)
                     continue
-                task.payload = data
+                task.payload = _merge_queued_scrape(task.payload or {}, data)  # (fork)
                 if group_id is not None or task.group_id is None:
                     task.group_id = group
                 session.add(task)

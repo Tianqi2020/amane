@@ -145,8 +145,8 @@ class RejudgeRunResult:
 
 
 async def rescrape_payload_for(repo: Repository, metadata_id: int) -> Any | None:
-    """带缓存重刮这部 (只用库里已有快照与译文缓存, 缺的站会联网; 不整理). 影片不存在返回 None."""
-    from ...handlers.models import CacheKind, ScrapePayload
+    """按部分重刮这部的文本字段 (只用库里已有快照与译文缓存, 不联网请求来源站; 不整理). 影片不存在返回 None."""
+    from ...handlers.models import CacheKind, ScrapePart, ScrapePayload
 
     meta = await repo.get_metadata(metadata_id)
     if meta is None:
@@ -162,6 +162,7 @@ async def rescrape_payload_for(repo: Repository, metadata_id: int) -> Any | None
         legacy_nfo=legacy,
         variant="" if files else meta.variant,
         no_organize=True,
+        parts={ScrapePart.metadata},  # (fork) 复核只改文本字段的判定: 按快照重新合并, 不请求来源站、不重做图片
     )
 
 

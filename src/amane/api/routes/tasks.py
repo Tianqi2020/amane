@@ -10,7 +10,7 @@ from ...app.resume import ResumeOutcome, discard_all, restart_unfinished, summar
 from ...db import MediaFile, Repository
 from ...db.models import SortOrder, Task, TaskGroupKind, TaskSortField, TaskStatus, TaskType
 from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
-from ...handlers.models import CacheKind
+from ...handlers.models import CacheKind, ScrapePart
 from ...observability import TaskLogPage, build_record_zip, read_task_log
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...utils.model import to_resp
@@ -303,7 +303,7 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, 
 
 @router.post("/retranslate")
 async def retranslate_untranslated(req: Annotated[RetranslateRequest, Body(...)], repo: RepoDep) -> RetranslateResponse:
-    """简介仍含假名 (译文失败留日文) 的影片重新刮削: 复用各站快照, 只对没缓存的重新翻译.
+    """简介仍含假名 (译文失败留日文) 的影片只重译 (``parts=[translation]``): 复用各站快照, 不请求来源站, 只对没缓存的重新翻译.
 
     失败的译文不进缓存, 所以会重译. 该文件已有排队刮削时沿用其 ``legacy_nfo``, 没有则开启.
     """
@@ -324,6 +324,7 @@ async def retranslate_untranslated(req: Annotated[RetranslateRequest, Body(...)]
             media_file_id=f.media_id,
             use_cache={CacheKind.metadata, CacheKind.trans},
             legacy_nfo=queued_legacy.get(f.media_id, True),
+            parts={ScrapePart.translation},  # (fork) 只重译: 复用各站快照, 不为它请求来源站、不重做图片
         )
         for f in files
     ]

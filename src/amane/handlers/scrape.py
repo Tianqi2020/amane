@@ -199,6 +199,7 @@ from .models import (
     OrganizePayload,
     RescueNote,
     RescueSiteReport,
+    ScrapePart,
     ScrapePayload,
     ScrapeResult,
     TranslationFailure,
@@ -207,6 +208,7 @@ from .models import (
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .rescue_failures import record_rescue_report  # (fork)
+from .scrape_parts import PartsScope, covers_missing, image_sites, sites_without_snapshot  # (fork) 按部分重刮
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
@@ -456,8 +458,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return TaskResult(success=False, error=str(exc))
         variant, hint, ambiguous = ident.variant, ident.hint, ident.ambiguous
 
+        scope = PartsScope.of(payload)  # (fork) 按部分重刮: 一律用库里的快照, 不看 use_cache 的 metadata
         # 启用 metadata 缓存时读取 raw 快照.
-        use_metadata_cache = CacheKind.metadata in payload.use_cache
+        use_metadata_cache = CacheKind.metadata in payload.use_cache or scope.active
         db_data = await self._repo.get_metadata_by_number(payload.number, variant) if use_metadata_cache else None
         # 来源追溯的一键重刮: 点名的可疑站不复用库里的快照 (其余站照常用缓存), 强制重新请求.
         cache_raw = (
@@ -473,6 +476,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 设置 nfo_import.auto_on_scrape 开启时, 只要有对应的媒体文件就按旧 NFO 导入流程走,
         # 不依赖载荷标记 (库扫描与重启前已入队的任务载荷里没有它).
         read_legacy_nfo = payload.legacy_nfo or (start_hot.nfo_import.auto_on_scrape and file is not None)
+        read_legacy_nfo = read_legacy_nfo and scope.reads_text  # (fork) 只重做图片时不读旧 NFO
         # 旧 NFO 与网上比先后用剔除 ``local_nfo`` 之前的来源顺序.
         order = OrderRule(frozenset(start_hot.nfo_import.order_fields), tuple(route or ()))
         if read_legacy_nfo and route:
@@ -482,7 +486,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         route = list(route or ())
         # 按需站 (``SiteConfig.on_demand``): 仍留在主路由的原位置 (有库里旧快照就照常参与字段聚合, 但前两段不为它发请求),
         # 第三段按触发条件决定要不要请求新数据; 点名补抓 / 点名重刮的站是用户要它请求, 不按需.
-        explicit = {*payload.only_sites, *payload.fresh_sites}
+        fetch_sites = set(payload.only_sites)
+        if scope.active and scope.images and covers_missing(db_data.raw if db_data is not None else None):  # (fork)
+            # 图片部分: 库里没有任何封面候选, 只补抓图片字段链上还没有快照的站 (有快照的站即使没给图也不再请求, 要补它们由用户点名).
+            stored_meta = (
+                db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
+            )
+            stored_raw = stored_meta.raw if stored_meta is not None else None
+            fetch_sites |= set(sites_without_snapshot(stored_raw, image_sites(route, content_type, start_hot)))
+        explicit = {*fetch_sites, *payload.fresh_sites}
         on_demand = [
             str(site)
             for site in route
@@ -503,9 +515,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         route = [site for site in route if str(site) not in moved]
         rescue = [site for site in rescue if site in on_demand or site not in {str(s) for s in route}]
-        if payload.only_sites:
+        if payload.only_sites or scope.active:
             # 只补抓指定的站: 没点名的兜底来源不请求; 点名的兜底站照常按第三段的触发条件请求 (影片仍缺它能补的字段才发请求). (fork) Q214
-            only_named = {str(site) for site in payload.only_sites}
+            only_named = {str(site) for site in fetch_sites}
             rescue = [site for site in rescue if site in only_named]
         if ambiguous:
             # 同号有兄弟条目却区分不了是哪一部: 站点结果可能是另一部片, 只用文件旁的旧 NFO, 不核对网上结果, 也不请求兜底来源.
@@ -519,6 +531,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return TaskResult(success=False, error=f"内容类型 {content_type} 没有可用来源")
         rec.info("scraping started", content_type=str(content_type), crawlers=route)
         rec.update_summary(eligible_sites=[str(s) for s in route])
+        if scope.active:  # (fork)
+            rec.update_summary(parts=sorted(str(part) for part in scope.parts), fetch_sites=sorted(fetch_sites))
 
         crawlers = await self._factory.get_crawlers(route)
         if on_demand and not any(name in crawlers for name in route if name not in on_demand):
@@ -643,11 +657,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 出站: 执行获取图 (execute_graph), 声明依赖的来源在第二段; 按 use_cache 复用 raw 快照.
         # 只补抓指定的站: 其余站只用库里的快照 (见 ``cache_only_sites``).
-        only = set(payload.only_sites)
+        only = {str(site) for site in fetch_sites}
+        limited = bool(payload.only_sites) or scope.active  # (fork)
         # 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的旧快照: 不论是否用缓存, 都从库里取来参与聚合.
         stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
         with (
-            cache_only_sites([str(name) for name in crawlers if str(name) not in only] if only else ()),
+            cache_only_sites([str(name) for name in crawlers if str(name) not in only] if limited else ()),
             frozen_snapshots(stored.raw if stored is not None else None),
             fresh_sites([str(name) for name in payload.fresh_sites]),
             title_noise_patterns(start_hot.scraping.title_noise_patterns),
@@ -765,7 +780,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     legacy_failure = imported if payload.legacy_nfo else None
                 else:
                     legacy = imported
-            if legacy is None and not ambiguous and result.raw and NFO_SOURCE not in result.raw:
+            if legacy is None and not ambiguous and result.raw and NFO_SOURCE not in result.raw and scope.reads_text:
                 # 这次没读到旧 NFO 文件 (没带文件、没开自动读取、读不到): 旧 NFO 仍是排在最后的第一层来源,
                 # 用库里存的快照走同一套比对, 网上没有的值与已判过的冲突不因这次没读文件而丢掉.
                 snapshot_import = await self._import_nfo_snapshot(
@@ -860,28 +875,31 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 还原来源站打码的字词: 旧 NFO 定下取值之后、翻译之前, 译文因此按还原后的原文出. 人工判定 (第二层) 优先.
         text_decisions, tag_decisions = decisions_by_field(
             await self._repo.list_unmask_decisions(prior.id)
-            if start_hot.unmask.enabled and prior is not None and prior.id is not None
+            if scope.reads_text and start_hot.unmask.enabled and prior is not None and prior.id is not None
             else []
         )
-        unmasked = self._unmask(result, start_hot, text_decisions)
-        unmasked = self._swap_masked_sources(
-            result,
-            unmasked,
-            field_priority,
-            field_language,
-            start_hot,
-            locked=locked_now,
-            legacy=(order, legacy[1])
-            if legacy is not None
-            else (order, snapshot_import.outcome)
-            if snapshot_import is not None and snapshot_import.outcome is not None
-            else None,
-            decisions=text_decisions,
-        )
-        unmasked = await self._llm_unmask(
-            result, unmasked, start_hot, payload.number, prior.id if prior is not None else None
-        )
-        restored_tags = await self._restore_tags(result, start_hot, tag_decisions)
+        unmasked: list[FieldUnmask] = []
+        restored_tags: TagRestore | None = None
+        if scope.reads_text:  # (fork) 只重做图片时文本字段不动, 还原打码字词与它的记录都不碰
+            unmasked = self._unmask(result, start_hot, text_decisions)
+            unmasked = self._swap_masked_sources(
+                result,
+                unmasked,
+                field_priority,
+                field_language,
+                start_hot,
+                locked=locked_now,
+                legacy=(order, legacy[1])
+                if legacy is not None
+                else (order, snapshot_import.outcome)
+                if snapshot_import is not None and snapshot_import.outcome is not None
+                else None,
+                decisions=text_decisions,
+            )
+            unmasked = await self._llm_unmask(
+                result, unmasked, start_hot, payload.number, prior.id if prior is not None else None
+            )
+            restored_tags = await self._restore_tags(result, start_hot, tag_decisions)
         # 旧 NFO 演员筛选的说明 (去掉了谁 / 没有站给名单) 进第二层 steps; 锁着的字段值不是这次取的, 不并入.
         imported_outcome = (
             legacy[1]
@@ -914,7 +932,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         translation_failures: list[TranslationFailure] = []
         plot_kept_terms: list[str] = []
         with collect_failures() as recorder:
-            if translator is not None:
+            if translator is not None and scope.translates:  # (fork)
                 translation_failed = await self._translate_metadata(
                     result.metadata,
                     translate_hot.scraping.field_language,
@@ -929,11 +947,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     kept_terms_out=plot_kept_terms,
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
-            if result.metadata.tags and await self._canonicalize_tags(
-                result.metadata, translate_hot, translator, CacheKind.trans in payload.use_cache, result.raw
+            if (
+                scope.translates
+                and result.metadata.tags
+                and await self._canonicalize_tags(
+                    result.metadata, translate_hot, translator, CacheKind.trans in payload.use_cache, result.raw
+                )
             ):
                 translation_failed.append(str(MetadataField.TAGS))
-        if translator is not None:
+        if translator is not None and scope.translates:
             translation_failures = summarize_translation_failures(translation_failed, recorder.failures)
             self._note_translation_health(translation_failures, succeeded=recorder.successes > 0, number=payload.number)
 
@@ -946,16 +968,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 notes.append(f"{MODEL_NOTE_PREFIX}{translator.model_name}")
 
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧译文留下的锁.
-        await self._release_stale_locks(
-            payload.number,
-            variant,
-            result.metadata,
-            translate_hot.scraping.field_language,
-            translator,
-            scope=set(map(str, payload.reimport_fields))
-            if payload.reimport_reset and payload.reimport_fields
-            else None,
-        )
+        if scope.translates:  # (fork)
+            await self._release_stale_locks(
+                payload.number,
+                variant,
+                result.metadata,
+                translate_hot.scraping.field_language,
+                translator,
+                scope=set(map(str, payload.reimport_fields))
+                if payload.reimport_reset and payload.reimport_fields
+                else None,
+            )
 
         # 物化到 Resource; 失败保留原始 URL.
         poster_out = result.metadata.poster_urls
@@ -966,7 +989,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         images_hot = self._hot()
         web_client = self._current_web_client()
         log_hot_change("images", start_hot, images_hot, IMAGES_SCOPES, number=payload.number)
-        if web_client is not None:
+        if web_client is not None and scope.images:  # (fork)
             try:
                 # 第一层: 下载记录要带上这部片与各网址出自的站 (``item_sources``), 由 ResourceStore 在下载处写 ``resource_fetches``.
                 with resource_context(
@@ -1126,6 +1149,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 stale=stale_plan,
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
                 release_locks=released_locks,
+                keep_fields=scope.keep_fields,  # (fork) 按部分重刮: 范围外的字段保持库里现值
+                keep_links=scope.keep_links,
             )
 
         assert meta.id is not None
@@ -1135,17 +1160,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw).
         await self._repo.replace_costar_records(meta.id, result.costars)
         # 封面核对 (落盘前确认): 各站封面差别太大 / 只有低清图 / 与已有本地图片不同, 记成封面待审. 封面字段锁着 (含用户选定过) 不核对.
-        if web_client is not None and str(MetadataField.THUMB_URLS) not in (
-            set(meta.locked_fields) | {str(f) for f in (*held_by_lock, *preserved_by_scope)}
+        if (
+            web_client is not None
+            and scope.images
+            and str(MetadataField.THUMB_URLS)
+            not in (set(meta.locked_fields) | {str(f) for f in (*held_by_lock, *preserved_by_scope)})
         ):
             await self._review_covers(meta, meta.thumb_urls, result.metadata, bound, images_hot, web_client)
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields)
-        await self._repo.record_unmask(
-            meta.id,
-            [item for item in unmasked if item.field not in locked],
-            tags=None if str(MetadataField.TAGS) in locked else restored_tags,
-        )
+        if scope.reads_text:  # (fork) 只重做图片时不动还原记录
+            await self._repo.record_unmask(
+                meta.id,
+                [item for item in unmasked if item.field not in locked],
+                tags=None if str(MetadataField.TAGS) in locked else restored_tags,
+            )
         # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
         site_finding = merge_identity_findings(
             source_identity_finding(result.identity_disputes, bound.duration if bound else None),
@@ -1233,21 +1262,28 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 来历: 记下本次实际执行的步骤, 每步各记它实际用的那份设置 (聚合与旧 NFO 为构造时那一代, 翻译 / 图片为各自开始时的).
         step_runs = (
-            (translator is not None, ProvenanceStage.TRANSLATE, translate_hot),
+            (translator is not None and scope.translates, ProvenanceStage.TRANSLATE, translate_hot),
             (images_materialized, ProvenanceStage.IMAGES, images_hot),
             (legacy is not None, ProvenanceStage.LEGACY_NFO, start_hot),
         )
+        # (fork) 按部分重刮只记范围内的步骤: 范围外的步骤这次没动, 它们的来历记录原样留着.
+        in_scope = {
+            ProvenanceStage.AGGREGATE: not scope.active or ScrapePart.metadata in scope.parts,
+            ProvenanceStage.TRANSLATE: scope.translates,
+            ProvenanceStage.IMAGES: scope.images,
+            ProvenanceStage.LEGACY_NFO: scope.reads_text,
+        }
         used: dict[ProvenanceStage, HotSettings] = {
-            ProvenanceStage.AGGREGATE: start_hot,
+            **({ProvenanceStage.AGGREGATE: start_hot} if in_scope[ProvenanceStage.AGGREGATE] else {}),
             **{stage: step_hot for ran, stage, step_hot in step_runs if ran},
         }
         # 本次没跑的可选步骤: 旧记录对应的结果已不在库里 (图片物化失败时库里已换回原始地址), 删掉, 否则一直算作受影响
         # 且重做也消不掉. aggregate 每次都记; nfo_write 归整理, 不动.
-        skipped = [stage for ran, stage, _ in step_runs if not ran]
+        skipped = [stage for ran, stage, _ in step_runs if not ran and in_scope[stage]]
         await record_provenance_by_stage(self._repo, meta.id, used, drop=skipped)
 
         # 为尚未刮削的演员扇出 ACTOR_SCRAPE.
-        actor_followups = await self._actor_scrape_followups(meta.actors)
+        actor_followups = await self._actor_scrape_followups(meta.actors) if scope.actor_followups else []  # (fork)
         # 库开启自动整理时为本次刮削的文件扇出 ORGANIZE.
         organize_followups = await self._auto_organize_followups(payload, file) if duration_checked else []
 

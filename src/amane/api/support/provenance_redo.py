@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from ...db.models import MediaFile, MediaSortField, SortOrder, TaskGroupKind
 from ...db.repository import Repository
-from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
+from ...handlers.models import CacheKind, OrganizePayload, ScrapePart, ScrapePayload
 from ...observability.provenance import ProvenanceStage
 from ...utils.collections import unique_ids
 
@@ -18,6 +18,13 @@ _CACHE_BY_STAGE: dict[ProvenanceStage, set[CacheKind]] = {
     ProvenanceStage.TRANSLATE: {CacheKind.metadata},
     ProvenanceStage.IMAGES: set(_BOTH),
     ProvenanceStage.LEGACY_NFO: set(_BOTH),
+}
+
+
+# (fork) 翻译与图片两步只重做这一块 (``ScrapePayload.parts``), 不重新合并别的字段, 也不为它请求来源站; 聚合与旧 NFO 仍整部重刮.
+_PARTS_BY_STAGE: dict[ProvenanceStage, set[ScrapePart]] = {
+    ProvenanceStage.TRANSLATE: {ScrapePart.translation},
+    ProvenanceStage.IMAGES: {ScrapePart.images},
 }
 
 
@@ -44,7 +51,20 @@ def _scrape_covers(stage: ProvenanceStage) -> Callable[[dict[str, object]], bool
     if stage is ProvenanceStage.LEGACY_NFO:
         return lambda payload: bool(payload.get("legacy_nfo"))
     required = _STRENGTH_REQUIRED[stage]
-    return lambda payload: _cache_strength(payload) <= required
+    wanted = _PARTS_BY_STAGE.get(stage, set())
+
+    def covers(payload: dict[str, object]) -> bool:
+        raw_parts = payload.get("parts")
+        if isinstance(raw_parts, list) and raw_parts:
+            # 排队的是部分重刮: 它的范围含这一步 (元数据部分顺带重译) 才算包含.
+            have = {str(item) for item in raw_parts}
+            reached = {str(p) for p in wanted} | (
+                {str(ScrapePart.metadata)} if stage is ProvenanceStage.TRANSLATE else set()
+            )
+            return bool(have & reached) and _cache_strength(payload) <= required
+        return _cache_strength(payload) <= required
+
+    return covers
 
 
 async def redo_stage(repo: Repository, stage: ProvenanceStage, metadata_ids: Sequence[int]) -> RedoOutcome:
@@ -77,6 +97,7 @@ async def redo_stage(repo: Repository, stage: ProvenanceStage, metadata_ids: Seq
             media_file_id=files[i].id if i in files else None,
             use_cache=set(_CACHE_BY_STAGE[stage]),
             legacy_nfo=stage is ProvenanceStage.LEGACY_NFO,
+            parts=set(_PARTS_BY_STAGE.get(stage, ())),  # (fork)
         )
         for i in ids
     ]

@@ -10,7 +10,8 @@ from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
 from ...db.repo_types import USER_RATING_MAX
 from ...enums import ActorGender, CompletenessItem, MetadataField
-from ...handlers import CacheKind
+from ...handlers import CacheKind, ScrapePart
+from ...handlers.scrape_parts import clean_site_names  # (fork)
 from ...library.discard import ArchiveState, UnreachableCause
 from ...parsing import ContentType, Mosaic
 from ...utils.model import anyof_extras, create_partial_model, kv
@@ -253,15 +254,30 @@ class MetadataBatchScrapeRequest(BaseModel):
         "按条目重刮没有文件, 开启时各条目改带已绑定的文件 (同按条目重刮的选法) 去读它旁边的旧 NFO, 强制读旧 NFO 且不排自动整理; 没绑文件的条目照常按番号刮, 此项不起作用",
     )
     no_organize: bool = Field(default=False, description="这批重刮不排自动整理")
+    parts: set[ScrapePart] = Field(
+        default_factory=set,
+        description="(fork) 只重做这几块 (metadata / images / translation), 见 ScrapeRequest.parts; 空 = 整部. 非空时默认不排自动整理",
+    )
+    only_sites: list[str] = Field(default_factory=list, description="(fork) 只补抓这些站, 见 ScrapeRequest.only_sites")
+    fresh_sites: list[str] = Field(
+        default_factory=list, description="(fork) 这些站强制重新请求, 见 ScrapeRequest.fresh_sites"
+    )
     reimport_fields: list[MetadataField] = Field(
         default_factory=list,
         description="只在 reimport_reset 开启时生效: 限定清行与解锁的字段, 范围外的锁与审核行不动; 空 = 全部字段",
     )
 
+    @field_validator("only_sites", "fresh_sites", mode="after")
+    @classmethod
+    def _clean_sites(cls, value: list[str]) -> list[str]:  # (fork)
+        return clean_site_names(value)
+
     @model_validator(mode="after")
     def _fields_need_reset(self) -> Self:
         if self.reimport_fields and not self.reimport_reset:
             raise ValueError("reimport_fields 只在 reimport_reset 开启时生效")
+        if self.parts and "no_organize" not in self.model_fields_set:
+            self.no_organize = True  # (fork) 按部分重刮不顺带排整理
         return self
 
 

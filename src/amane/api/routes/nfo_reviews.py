@@ -13,7 +13,7 @@ from ...db.review_sort import NfoReviewSortField
 from ...enums import MetadataField
 from ...handlers.genre_canon import tag_target
 from ...handlers.legacy_nfo import chosen_value, clean_chosen_tags, metadata_update
-from ...handlers.models import CacheKind, OrganizePayload, ScrapePayload
+from ...handlers.models import CacheKind, OrganizePayload, ScrapePart, ScrapePayload
 from ...handlers.review_retry import AdjudicatorUnavailable, ReviewRetryService
 from ...parsing import ContentType
 from ..deps import RepoDep, RuntimeDep
@@ -155,6 +155,7 @@ async def readjudicate_nfo_reviews(
             media_file_id=f.media_id,
             use_cache={CacheKind.metadata, CacheKind.trans},
             legacy_nfo=True,
+            parts={ScrapePart.metadata},  # (fork) 只重判文本字段, 不为它请求来源站、不重做图片
         )
         for f in files
     ]

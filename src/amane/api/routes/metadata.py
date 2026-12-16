@@ -407,6 +407,9 @@ async def batch_scrape_metadata(req: MetadataBatchScrapeRequest, repo: RepoDep) 
                 no_organize=req.no_organize or req.reimport_reset,
                 reimport_reset=req.reimport_reset,
                 reimport_fields=list(req.reimport_fields) if req.reimport_reset else [],
+                parts=set(req.parts),  # (fork)
+                only_sites=list(req.only_sites),
+                fresh_sites=list(req.fresh_sites),
             )
         )
     # 批量提交动辄数百条, 逐条提交会重复付出事务开销
