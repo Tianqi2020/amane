@@ -133,7 +133,7 @@ from .identity import (
     witness_excludes_new_sites,
     witness_relation,
 )
-from .models import AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
+from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
 from .on_demand_gate import (  # (fork) 按需站请求闸门
     FILLED_BY_EARLIER,
     TRIGGER_UNFILLABLE,
@@ -2457,21 +2457,27 @@ async def _fetch_one(
         # 与第一层快照, 两层算哈希用的是同一份, 口径不变. 旧 NFO (local_nfo) 没有页面, ``source_url`` 是它唯一留着的原网址: 不规范化.
         normalized.source_url = normalize_detail_url(normalized.source_url)
     if observations is not None:
+        if not captured and site not in NON_HTTP_SITES:
+            # 运行时守卫: HTTP 站取到了结果却没有任何页面, 说明有爬虫路径漏截 (命中进程缓存等); 任务摘要的 ``pages_missing_sites`` 同源
+            current().warning("observation without page", site=site, key=node.cache_key)
         # 真请求拿到的快照 (与随后写进 raw 的同一份规范值, 标记另加); 旁路收集, 不影响取值.
         observations.append(
             SiteObservation(
                 key=node.cache_key,
                 payload=normalized.model_dump(),
-                detail_url=normalized.source_url
-                or (  # 退回用详情页那一份 (最后一份) 的网址: 它没经过引擎规范化, 先打码再当快照键
-                    redact_stored_url(captured[-1].final_url or captured[-1].url) if captured else None
-                ),
+                detail_url=normalized.source_url or _http_page_url(captured),
                 fetched_at=datetime.now(UTC),
                 pages=list(captured),
                 duration_ms=round((time.monotonic() - started_at) * 1000),
             )
         )
     return node, normalized
+
+
+def _http_page_url(pages: Sequence[CapturedPage]) -> str | None:
+    """快照键用的退回网址: 最后一份 HTTP 页面 (``origin_kind is None``) 的网址, 没经过引擎规范化, 先打码. 本机文件与镜像库的页面不算 (网址不是详情页)."""
+    http_pages = [p for p in pages if p.origin_kind is None]
+    return redact_stored_url(http_pages[-1].final_url or http_pages[-1].url) if http_pages else None
 
 
 @dataclass

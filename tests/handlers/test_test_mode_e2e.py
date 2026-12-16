@@ -24,7 +24,7 @@ from amane.library.delete import delete_target
 from amane.library.journal import ChangeJournal, JournalOp, set_journal
 from amane.library.rules import TRASH_DIRNAME, UNDO_DIRNAME
 from amane.library.trash import RestoreItem, move_to_trash, restore_from_trash
-from amane.media.nfo_backup import RestoreOutcome, backup_existing_nfo, restore_nfo_backup
+from amane.media.nfo_backup import NfoBackupOutcome, RestoreOutcome, backup_existing_nfo, restore_nfo_backup
 from tests.helpers import requires_symlink, tree_snapshot
 
 if TYPE_CHECKING:
@@ -74,8 +74,8 @@ class _World:
         base = base / "Studio" / "MIDV-123" if linked else base
         (base).mkdir(parents=True, exist_ok=True)
         (base / "MIDV-123.nfo").write_text("<movie>user nfo</movie>", encoding="utf-8")
-        # 已有备份: 整理不再备份, 用户的 NFO 被直接覆盖 (测试模式下进存放处).
-        (base / "MIDV-123.nfo.bak").write_text("<movie>older original</movie>", encoding="utf-8")
+        # 已有同内容的备份: 整理不再另存, 用户的 NFO 被直接覆盖 (测试模式下进存放处).
+        (base / "MIDV-123.nfo.bak").write_text("<movie>user nfo</movie>", encoding="utf-8")
         _red(base / "thumb.jpg")
         _red(base / "poster.jpg")
         _red(base / "fanart.jpg")
@@ -152,7 +152,7 @@ async def test_organize_then_undo_restores_tree(
     assert after != before
     dest = world.dest_dir / "MIDV-123.mp4"
     assert dest.read_bytes() == b"video bytes"
-    assert (world.dest_dir / "MIDV-123.nfo.bak").read_text(encoding="utf-8") == "<movie>older original</movie>"
+    assert (world.dest_dir / "MIDV-123.nfo.bak").read_text(encoding="utf-8") == "<movie>user nfo</movie>"
     assert "新标题" in (world.dest_dir / "MIDV-123.nfo").read_text(encoding="utf-8")
     assert (world.root / TRASH_DIRNAME).is_dir()  # 被替换的旧图进了回收目录
     assert (world.root / UNDO_DIRNAME).is_dir()  # 被覆盖的 NFO 等进了存放处
@@ -173,6 +173,26 @@ async def test_organize_then_undo_restores_tree(
     assert [(f.task_type, f.payload["library_id"]) for f in result.followups] == [
         (TaskType.REFRESH, world.library.id)  # type: ignore[union-attr]
     ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_organize_over_a_different_user_nfo_keeps_an_extra_backup_and_undo_removes_it(
+    world: _World, test_mode_journal: ChangeJournal
+) -> None:
+    """已有 ``.bak`` 而内容不同、现有 NFO 又不是 Amane 写的: 另存带哈希的一份 (整理结果里计数), 撤回时一并还原."""
+    await world.build()
+    (world.dest_dir / "MIDV-123.nfo.bak").write_text("<movie>older original</movie>", encoding="utf-8")
+    before = world.snapshot()
+
+    result = await world.organize()
+
+    assert result.result is not None and result.result.nfo_extra_backups == 1
+    extras = list(world.dest_dir.glob("MIDV-123.nfo.*.bak"))
+    assert len(extras) == 1 and extras[0].read_text(encoding="utf-8") == "<movie>user nfo</movie>"
+    assert (world.dest_dir / "MIDV-123.nfo.bak").read_text(encoding="utf-8") == "<movie>older original</movie>"
+    undone = await world.undo()
+    assert undone.success is True
+    assert world.snapshot() == before
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -502,7 +522,7 @@ async def test_nfo_update_then_batch_restore_then_undo_restores_in_one_pass(
     nfo = root / "X.nfo"
     nfo.write_text("user nfo")
     before = tree_snapshot(root)
-    assert backup_existing_nfo.sync(nfo, library_root=root) is True
+    assert backup_existing_nfo.sync(nfo, library_root=root) is NfoBackupOutcome.BACKED_UP
     fsops.create(nfo, lambda: nfo.write_text("amane nfo"), library_root=root)
     assert await restore_nfo_backup(video, library_root=root) is RestoreOutcome.RESTORED
     assert nfo.read_text() == "user nfo"
@@ -550,7 +570,7 @@ async def test_intent_only_create_does_not_delete_original_left_by_skipped_backu
     video.write_bytes(b"v")
     nfo = root / "X.nfo"
     nfo.write_text("user nfo")
-    assert backup_existing_nfo.sync(nfo, library_root=root) is True
+    assert backup_existing_nfo.sync(nfo, library_root=root) is NfoBackupOutcome.BACKED_UP
     test_mode_journal.begin(JournalOp.CREATE, path=nfo, library_root=root)
     nfo.write_text("half")
     assert await restore_nfo_backup(video, library_root=root) is RestoreOutcome.RESTORED

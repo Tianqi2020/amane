@@ -327,6 +327,8 @@ class ScrapeResult(BaseModel):
     """名单不空时漏掉的共演: 已补入的 (至少两个独立来源列了) 与待审的 (只有一个来源 / 身份定不下); 没有时不出现在载荷里."""
     legacy_nfo: LegacyNfoSummary | None = Field(default=None, exclude_if=lambda v: v is None)
     """仅旧 NFO 导入时给出; 普通刮削的结果载荷保持原样."""
+    pages_missing_sites: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """真请求拿到快照、却没有留下任何页面原文的 HTTP 站键 (爬虫漏截的路径); 没有时不出现在载荷里."""
     cleared_field_reviews: int = Field(default=0, exclude_if=lambda v: not v)
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -441,6 +443,8 @@ class OrganizeResult(BaseModel):
     """「整理成功后自动清除」挪进回收目录的旧文件数 (设置默认关闭)."""
     legacy_cleanup_problems: int = 0
     """自动清除没做完的影片数 (跳过 / 失败 / 出错); 原因见工作记录与任务日志, 不影响整理结果."""
+    nfo_extra_backups: int = 0
+    """覆盖 NFO 前另存了 ``X.nfo.<sha12>.bak`` 的影片数 (已有 ``.bak`` 而内容不同、现有 NFO 不是 Amane 写的)."""
     cancelled_after_finish: bool = False
     """用户取消时最后一个文件已经挪走并提交: 整理按完成记, 只是这部片的旧文件清除等收尾没做 (Q100)."""
 
@@ -687,7 +691,85 @@ class DiscardMovieNfoResult(BaseModel):
 
 
 class SourcesBackfillPayload(BaseModel):
-    """把现有 ``metadata.raw`` 与第 0 期归档补进第一层来源库 (``sources.db``). 只经 `POST /sources/backfill` 提交; 可重跑, 重跑不多出行."""
+    """把现有 ``metadata.raw`` 与第 0 期归档补进第一层来源库 (``sources.db``). 只经 `POST /sources/backfill` 提交; 可重跑, 重跑不多出行.
+
+    不加 ``site_keys`` 的全量重跑会把 raw 里被处理过的值 (标题去番号前缀等) 当「更早的版本」插进取代链, 补存量时用 ``site_keys`` 限定站点.
+    """
+
+    site_keys: list[str] = Field(
+        default_factory=list,
+        description="只补这些站点键 (``local_nfo`` 或 ``r18dev:jp`` 这样的完整键, 或站名 ``r18dev``); 留空: 全部",
+    )
+    include_archive: bool = Field(default=True, description="是否补第 0 期归档 (jsonl)")
+    include_resources: bool = Field(default=True, description="是否补图片等资源的下载记录")
+    metadata_ids: list[int] = Field(default_factory=list, description="只补这些影片 (``metadata.id``); 留空: 全部")
+    read_nfo_files: bool = Field(
+        default=False, description="按库根可达性读磁盘上的旧 NFO (只读), 记一次真实观测; 默认关, 要用户决定"
+    )
+    max_per_second: int = Field(default=5, ge=1, le=200, description="读 NFO 文件的限速: 每秒最多这么多个")
+    r18dev_recheck: bool = Field(
+        default=False, description="对 r18dev 站点: 逐部重查本机镜像库并记一次真实观测 (只读镜像库, 默认关)"
+    )
+    all_sites: bool = Field(
+        default=False,
+        description="不限定站点 (``site_keys`` 留空) 的全量回填必须显式给 true; 接口层校验, 否则 422",
+    )
+    nfo_after_id: int = Field(
+        default=0, ge=0, description="读 NFO 文件从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``nfo_last_id``)"
+    )
+    r18dev_after_id: int = Field(
+        default=0, ge=0, description="重查 r18dev 从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``r18dev_last_id``)"
+    )
+    after_id: int = Field(
+        default=0,
+        ge=0,
+        description="旧写法: 两个可选步骤共用的续跑起点; ``nfo_after_id`` / ``r18dev_after_id`` 非 0 时以它们为准",
+    )
+
+
+class SourcesPagesCheckPayload(BaseModel):
+    """页面原文对账 (只读, 只写任务结果): ``page_fetches`` 里记着的页面哈希在原文库里有没有正文, 当前快照有没有页面. 只经 `POST /sources/pages-check` 提交."""
+
+
+class PagesCheckItemRow(BaseModel):
+    category: str
+    site_key: str
+    subject_kind: str
+    subject_key: str
+    snapshot_id: int | None = None
+    metadata_id: int | None = None
+    page_sha256: str | None = None
+    url: str | None = None
+
+
+class SourcesPagesCheckResult(BaseModel):
+    type: Literal[TaskType.SOURCES_PAGES_CHECK] = TaskType.SOURCES_PAGES_CHECK
+    totals: dict[str, int] = Field(default_factory=dict, description="五类各多少")
+    by_site: dict[str, dict[str, int]] = Field(default_factory=dict, description="类别 -> 站点键 -> 数量")
+    items: list[PagesCheckItemRow] = Field(
+        default_factory=list, description="明细 (每类最多 500 条, 完整列表走接口分页)"
+    )
+    pages_without_store: bool = Field(default=False, description="没接原文库, 无法核对")
+
+
+class LineageBackfillPayload(BaseModel):
+    """第二层补记: 补正按组字段来源行的快照哈希, 并给存量译文补记翻译记录. 只读主库与 ``translations.db``, 只写 ``lineage.db``; 可重跑 (幂等).
+    只经 `POST /api/lineage/backfill` 提交."""
+
+
+class LineageBackfillResult(BaseModel):
+    type: Literal[TaskType.LINEAGE_BACKFILL] = TaskType.LINEAGE_BACKFILL
+    group_sha_filled: int = 0
+    """补回快照哈希的来源行数 (``r18dev:jp`` 这类按组字段); 重复跑为 0."""
+    metadata_scanned: int = 0
+    translations_matched: int = 0
+    """补记了译文记录的字段数 (标签按一个字段算)."""
+    translations_ambiguous: int = 0
+    """其中同一个输出对应多条缓存行的字段数 (取最近的一条, 备注写「多条候选」)."""
+    unmatched_fields: int = 0
+    """库里有值但缓存里找不到同样输出的字段数 (原文本来就是中文、手改、缓存已清等)."""
+    already_recorded: int = 0
+    """已经有当前译文记录而跳过的字段数."""
 
 
 class SourcesBackfillResult(BaseModel):
@@ -713,6 +795,28 @@ class SourcesBackfillResult(BaseModel):
     """读到的 DONE 的 SCRAPE 任务记录数 (用来补抓取时间)."""
     totals_by_basis: dict[str, int] = Field(default_factory=dict)
     """回填结束时 ``snapshots`` 里各时间依据的总行数."""
+    nfo_files_read: int = 0
+    """``read_nfo_files`` 读到并解析成功的文件数."""
+    nfo_same: int = 0
+    """其中解析结果与 raw 里的 ``local_nfo`` 快照一致的 (落成 seen 行)."""
+    nfo_changed: int = 0
+    """其中与 raw 不一致的 (NAS 上的文件变过, 追加了新快照)."""
+    nfo_missing: int = 0
+    """库根可达但视频旁找不到 / 解析不了旧 NFO 的片数."""
+    unreachable_roots: int = 0
+    """库根不可达而跳过的库数."""
+    r18dev_rechecked: int = 0
+    """``r18dev_recheck`` 重查的影片数."""
+    r18dev_recheck_missing: int = 0
+    """镜像库里这次查不到的影片数 (只记尝试)."""
+    r18dev_edition_mismatch: int = 0
+    """镜像库里查到的是同号的另一版 (内容 id 对不上), 只记尝试 ``edition_mismatch``, 不写快照."""
+    nfo_own_output: int = 0
+    """磁盘上的 NFO 是 Amane 自己写的, 不当旧 NFO 记快照 (只记尝试 ``own_output``)."""
+    nfo_last_id: int = 0
+    """读 NFO 文件处理到的最后一部影片 id; 中断 (含取消 / 崩溃) 后填进 ``nfo_after_id`` 续跑."""
+    r18dev_last_id: int = 0
+    """重查 r18dev 处理到的最后一部影片 id; 中断后填进 ``r18dev_after_id`` 续跑."""
     resources_scanned: int = 0
     """读过的 ``resources`` 行数 (``derived:`` 与非 http(s) 网址除外)."""
     resource_rows_seen: int = 0
@@ -1992,8 +2096,9 @@ class ActorDupMember(BaseModel):
 
 class ActorDupGroupItem(BaseModel):
     verdict: Literal["strong", "weak"]
-    action: Literal["merge", "pending", "none"]
-    """预演时是计划动作; 真跑时是实际动作的意图, 结果见 ``outcome``. ``none``: 用户判过不是同一个 (或合并后撤销过), 不再提."""
+    action: Literal["merge", "pending", "decline", "withdraw", "none"]
+    """预演时是计划动作; 真跑时是实际动作的意图, 结果见 ``outcome``. ``decline``: 按现行规则明确不是同一个人, 记为「不是同一人」;
+    ``withdraw``: 不构成候选 (只有头像文件一致), 撤回已有待审; ``none``: 用户判过不是同一个 (或合并后撤销过), 不再提."""
     primary: ActorDupMember
     sources: list[ActorDupMember]
     """被并入主实体的一方 (弱证据只是候选, 并不会并)."""
@@ -2001,7 +2106,8 @@ class ActorDupGroupItem(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     """降为待审的原因 (强证据为空)."""
     outcome: str | None = None
-    """真跑的结果: ``merged`` / ``pending_added`` / ``pending_exists`` / ``declined`` / ``stale`` (名字对不上现状); 预演为空."""
+    """真跑的结果: ``merged`` / ``pending_added`` / ``pending_exists`` / ``declined`` (用户判过) / ``auto_declined`` / ``withdrawn`` /
+    ``nothing`` (要撤回但没有待审行) / ``stale`` (名字对不上现状); 预演为空."""
 
 
 class ActorDupMergeResult(BaseModel):
@@ -2017,6 +2123,10 @@ class ActorDupMergeResult(BaseModel):
     """被并掉的实体数."""
     pending_added: int = 0
     declined: int = 0
+    auto_declined: int = 0
+    """按现行规则明确不是同一个人、记为「不是同一人」的 (含已有待审行改记; 预演为计划数)."""
+    withdrawn: int = 0
+    """不构成候选 (只有头像文件一致) 撤回的 (预演为计划数)."""
     stale: int = 0
     nfo_sync_tasks: int = 0
     groups: list[ActorDupGroupItem] = Field(default_factory=list)
@@ -2073,9 +2183,9 @@ class ForumSearchPayload(BaseModel):
 class ForumBoardQuota(BaseModel):
     board_id: str
     name: str
-    daily_limit: int = Field(description="站方每日上限")
+    daily_limit: int | None = Field(default=None, description="站方每日上限; 没读到次数数据时为空 (显示「未知」)")
     used: int = Field(description="今日已用 (含本次任务下载的)")
-    remaining: int
+    remaining: int | None = Field(default=None, description="今日剩余; 上限未知时为空")
 
 
 class ForumSearchResult(BaseModel):
@@ -2092,6 +2202,10 @@ class ForumSearchResult(BaseModel):
     downloaded: int = 0
     skipped_quota: int = 0
     """因板块次数用完而没下载的帖子数 (留到明天)."""
+    skipped_paid: int = 0
+    """附件要花点数而没点下载的帖子数; 不扣次数, 不重试."""
+    skipped_no_permission: int = 0
+    """附件写明没有下载资格而没点下载的帖子数; 不扣次数, 每周再看一次."""
     links: int = 0
     """新抽出的链接数."""
     errors: int = 0

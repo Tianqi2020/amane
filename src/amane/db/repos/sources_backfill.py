@@ -1,13 +1,14 @@
 """第一层回填的只读查询: 逐页读 ``metadata.raw`` 与保留下来的 SCRAPE 任务记录. 不写库."""
 
+from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func
 from sqlmodel import col, select
 
-from ..models import Actor, Metadata, Resource, Task, TaskStatus, TaskType
+from ..models import Actor, Metadata, Resource, ScrapeProvenance, Task, TaskStatus, TaskType
 from .base import RepositoryMixinBase
 
 
@@ -17,6 +18,18 @@ class BackfillMetadataRow:
     number: str
     updated_at: datetime
     raw: dict[str, dict[str, Any]]
+
+
+@dataclass(frozen=True, slots=True)
+class TranslationCandidateRow:
+    id: int
+    number: str
+    variant: str
+    title: str | None
+    plot: str | None
+    tags: list[str]
+    model: str | None = None
+    """刮削来历里翻译阶段记的模型名 (只读 ``$.translate.\"llm.model\"`` 这一个键); 没有来历为空."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,17 +72,111 @@ class SourcesBackfillRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return int((await session.exec(select(func.count()).select_from(Metadata))).one())
 
-    async def list_backfill_metadata(self, after_id: int, limit: int) -> list[BackfillMetadataRow]:
-        """``id`` 大于 ``after_id`` 的影片, 按 id 升序一页; 只取回填要用的列."""
+    async def list_backfill_metadata(
+        self, after_id: int, limit: int, ids: Collection[int] | None = None
+    ) -> list[BackfillMetadataRow]:
+        """``id`` 大于 ``after_id`` 的影片, 按 id 升序一页; 只取回填要用的列. ``ids`` 非空时只取这些影片."""
         async with self._session() as session:
-            stmt = (
-                select(Metadata.id, Metadata.number, Metadata.updated_at, Metadata.raw)
-                .where(col(Metadata.id) > after_id)
-                .order_by(col(Metadata.id))
-                .limit(limit)
+            stmt = select(Metadata.id, Metadata.number, Metadata.updated_at, Metadata.raw).where(
+                col(Metadata.id) > after_id
             )
+            if ids:
+                stmt = stmt.where(col(Metadata.id).in_(list(ids)))
+            stmt = stmt.order_by(col(Metadata.id)).limit(limit)
             rows = (await session.exec(stmt)).all()
         return [BackfillMetadataRow(int(r[0]), r[1], r[2], dict(r[3] or {})) for r in rows if r[0] is not None]
+
+    async def recheck_context(self, ids: Collection[int]) -> dict[int, tuple[str, str | None]]:
+        """影片 id -> (``variant``, ``release``): 重查 r18dev 时按刮削的方式带年份线索与版本用."""
+        wanted = list(ids)
+        if not wanted:
+            return {}
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(Metadata.id, Metadata.variant, Metadata.release).where(col(Metadata.id).in_(wanted))
+                )
+            ).all()
+        return {int(r[0]): (r[1] or "", r[2]) for r in rows if r[0] is not None}
+
+    async def list_translation_candidates(self, after_id: int, limit: int) -> list[TranslationCandidateRow]:
+        """``id`` 大于 ``after_id`` 的影片的标题 / 简介 / 标签 (第二层译文补记用), 按 id 升序一页."""
+        async with self._session() as session:
+            head = (
+                await session.exec(
+                    select(Metadata.id, Metadata.number, Metadata.variant, Metadata.title)
+                    .where(col(Metadata.id) > after_id)
+                    .order_by(col(Metadata.id))
+                    .limit(limit)
+                )
+            ).all()  # sqlmodel 的 select 最多 4 列: 其余两列按 id 另取
+            ids = [int(r[0]) for r in head if r[0] is not None]
+            models: dict[int, str] = {
+                int(r[0]): str(r[1])
+                for r in (
+                    await session.exec(
+                        select(
+                            ScrapeProvenance.metadata_id,
+                            func.json_extract(col(ScrapeProvenance.values), '$.translate."llm.model"'),
+                        ).where(col(ScrapeProvenance.metadata_id).in_(ids))
+                    )
+                ).all()
+                if r[1]
+            }
+            rest = (
+                {
+                    int(r[0]): (r[1], r[2])
+                    for r in (
+                        await session.exec(
+                            select(Metadata.id, Metadata.plot, Metadata.tags).where(col(Metadata.id).in_(ids))
+                        )
+                    ).all()
+                    if r[0] is not None
+                }
+                if ids
+                else {}
+            )
+        return [
+            TranslationCandidateRow(
+                int(r[0]),
+                r[1],
+                r[2] or "",
+                r[3],
+                rest.get(int(r[0]), (None, None))[0],
+                list(rest.get(int(r[0]), (None, None))[1] or []),
+                models.get(int(r[0])),
+            )
+            for r in head
+            if r[0] is not None
+        ]
+
+    async def legacy_nfo_stages(self, metadata_ids: Collection[int]) -> dict[int, tuple[datetime, int | None]]:
+        """这些影片的刮削来历里 ``legacy_nfo`` 阶段的 (时间, 任务号); 没有该阶段的不在结果里. 只读 ``stages``, 不碰 ``values``."""
+        if not metadata_ids:
+            return {}
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(ScrapeProvenance.metadata_id, ScrapeProvenance.stages).where(
+                        col(ScrapeProvenance.metadata_id).in_(list(metadata_ids))
+                    )
+                )
+            ).all()
+        out: dict[int, tuple[datetime, int | None]] = {}
+        for metadata_id, stages in rows:
+            entry = (stages or {}).get("legacy_nfo")
+            if not isinstance(entry, dict) or not isinstance(entry.get("at"), str):
+                continue
+            try:
+                at = datetime.fromisoformat(entry["at"])
+            except ValueError:
+                continue
+            task_id = entry.get("task_id")
+            out[int(metadata_id)] = (
+                at if at.tzinfo else at.replace(tzinfo=UTC),
+                task_id if isinstance(task_id, int) else None,
+            )
+        return out
 
     async def list_done_scrape_tasks(self, after_id: int, limit: int) -> list[BackfillTaskRow]:
         """状态为 DONE 的 SCRAPE 任务, ``id`` 大于 ``after_id``, 按 id 升序一页."""

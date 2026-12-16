@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
@@ -23,6 +24,7 @@ from amane.aggregate.stale import IDENTITY_MARK, is_stale
 from amane.build_info import code_version
 
 from ..db import raw_archive
+from ..enums import MetadataField
 from . import fields as lineage_fields
 from .product import product_key_of_snapshot
 from .rows import expand, value_row
@@ -125,12 +127,15 @@ def build_values(
     item_origins: Mapping[str, str] | None = None,
     field_notes: Mapping[str, Sequence[str]] | None = None,
     inherit: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+    translated: Mapping[tuple[str, str], str] | None = None,
 ) -> list[dict[str, Any]]:
     """库里当前每个值的来源行 (列表字段逐项一行).
 
     列表字段的来源以引擎取值时逐项记下的 ``item_sources`` (字段 -> {项: 来源站键}) 为准; 没有逐项记录的项 (标签翻译后、手改、库里保留的旧值)
     才退回在快照里按值找支持它的站: 先找没被禁用的站, 找不到再找被禁用的站 (值万一进了库, 记到那个站名下, 追溯查得出来).
     ``item_origins`` 是物化后的本地地址 -> 原始网址, 记原网址.
+
+    ``translated`` ((字段, 值) -> ``translated:<模型>:<提示词前 12 位>``): 值正是这次某条译文的输出时, 步骤里的 ``processed`` 换成它.
 
     ``inherit`` (字段 -> 上一条判定里该字段的取值行) 给按部分重刮用: 范围外的字段这次没动, 值没变的行沿用上一条判定记的来源、
     快照哈希、步骤与原始网址 (``resource_url``), 不按这次聚合的结果重新认定."""
@@ -178,10 +183,12 @@ def build_values(
                 )
                 continue
             row_source = source
+            snap_key = None  # 按组记的字段 (``r18dev:jp``) 的快照键: 来源列保持站名, 哈希取这个组自己的快照
             steps: list[str] = list((field_notes or {}).get(name, ()))
             supporters: list[str] = []
             if name in ("scores", "external_ids", "source_urls", "extrafanart_urls") and group:
                 row_source = group.split(":", 1)[0] if group in snapshots else (group if group in states else source)
+                snap_key = group if group in snapshots else None
                 if group in states and states[group] in BARRED_STATES:
                     steps.append(f"barred:{states[group]}")
             elif name in lineage_fields.LIST_FIELDS and origin in ("site", "unsourced"):
@@ -215,6 +222,10 @@ def build_values(
                 origin == "site" and name in lineage_fields.SCALAR_FIELDS and source is not None and source in snapshots
             ) and snapshots[source].get(name) != item:
                 steps.append("processed")
+            mark = translated.get((name, item)) if translated and isinstance(item, str) else None
+            if mark is not None:
+                steps = [step for step in steps if step != "processed"]
+                steps.append(mark)
             if any(step.startswith("barred:") for step in steps):
                 # 值来自被排除 / 定不下的站: 不只留记录, 当场报出来 (任务日志 warning; 自检 ``barred_source`` 同样列出).
                 logger.warning(
@@ -226,7 +237,8 @@ def build_values(
             row_origin = "site" if row_source and origin == "unsourced" else origin
             if row_origin == "site" and not row_source:
                 row_origin = "unsourced"
-            snap = snapshots.get(row_source) if row_source else None
+            lookup = snap_key or row_source
+            snap = snapshots.get(lookup) if lookup else None
             original = item_origins.get(item) if isinstance(item, str) else None
             rows.append(
                 value_row(
@@ -349,6 +361,66 @@ def settings_fingerprint(settings: Any) -> str | None:
     return raw_archive.payload_sha256(dump(mode="json"))[:16]
 
 
+TRANSLATED_FIELDS = (MetadataField.TITLE, MetadataField.PLOT, MetadataField.TAGS)
+"""留痕的影片字段 (演员简介已有 ``actor_overview`` 记录, 不重复)."""
+
+
+def translation_marks(events: Sequence[Any]) -> dict[tuple[str, str], str]:
+    """(字段, 译文输出) -> ``translated:<模型>:<提示词前 12 位>``: 同一输出出现多次时取最后一次."""
+    return {
+        (str(e.field), e.output): f"translated:{e.model}:{e.prompt_sha256[:12]}"
+        for e in events
+        if e.field in TRANSLATED_FIELDS
+    }
+
+
+def build_translation_rows(
+    events: Sequence[Any],
+    meta: Any,
+    field_sources: Mapping[str, str],
+    snapshots: Mapping[str, Any],
+    *,
+    task_id: int | None,
+) -> list[dict[str, Any]]:
+    """这次刮削的译文记录: 只留最终落库值正好等于译文输出的那些 (没被采用的译文不记). ``source_key`` / ``payload_sha256`` 是译文输入取自的快照."""
+    current: dict[tuple[str, int], Any] = {}
+    for event in events:
+        field = str(event.field)
+        if event.field not in TRANSLATED_FIELDS:
+            continue
+        stored = getattr(meta, field, None)
+        if event.field is MetadataField.TAGS:
+            index = next((i for i, tag in enumerate(stored or []) if tag == event.output), None)
+        else:
+            index = 0 if stored == event.output else None
+        if index is not None:
+            current[(field, index)] = event
+    rows: list[dict[str, Any]] = []
+    for (field, index), event in sorted(current.items()):
+        source = field_sources.get(field)
+        snapshot = snapshots.get(source) if source else None
+        rows.append(
+            {
+                "task_id": task_id,
+                "field": field,
+                "item_index": index,
+                "target": str(event.target),
+                "input_sha256": event.input_sha256,
+                "source_key": source,
+                "payload_sha256": payload_sha256(snapshot) if isinstance(snapshot, Mapping) else None,
+                "prompt_sha256": event.prompt_sha256,
+                "model": event.model,
+                "model_basis": event.model_basis,
+                "output": event.output,
+                "output_sha256": hashlib.sha256(event.output.encode("utf-8")).hexdigest(),
+                "cache_hit": 1 if event.cache_hit else 0,
+                "translated_at": event.translated_at.isoformat() if event.translated_at else None,
+                "retry_strategy": event.retry_strategy,
+            }
+        )
+    return rows
+
+
 async def record_scrape(
     store: LineageStore,
     *,
@@ -365,6 +437,7 @@ async def record_scrape(
     reused_sites: Collection[str] = (),
     keep_fields: Collection[str] = (),
     keep_links: bool = False,
+    translations: Sequence[Any] = (),
 ) -> int:
     """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``).
 
@@ -428,8 +501,17 @@ async def record_scrape(
         item_origins=result.metadata.item_origins,
         field_notes=result.field_notes,
         inherit=inherit,
+        translated=translation_marks(translations),
     )
-    judgment_id = await store.record_judgment(judgment, verdicts, values, source=source, decided_by=decided_by)
+    judgment_id = await store.record_judgment(
+        judgment,
+        verdicts,
+        values,
+        source=source,
+        decided_by=decided_by,
+        translations=build_translation_rows(translations, meta, field_sources, snapshots, task_id=task_id),
+        keep_translation_fields=[str(f) for f in keep_fields],
+    )
     # 字段分歧清单 (只记录, 不改值).
     await store.record_disagreements(
         [

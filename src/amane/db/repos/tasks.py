@@ -346,18 +346,36 @@ def _exclusive_value(payload: dict[str, object], field: str) -> int | None:
     return raw
 
 
-async def scrape_retention_active(session: AsyncSession) -> bool:
-    """批量清除时是否还要保留刮削类任务记录 (``RETAINED_TASK_TYPES``).
-
-    保留的理由是「补全来源库」(``SOURCES_BACKFILL``) 要用这些记录的各站结果补抓取时间; 库里已有一条 DONE 的回填任务
-    就说明补全做过了, 不再保留. 调用方在自己的事务 / 会话里判定.
-    """
-    row = await session.exec(
-        select(col(Task.id))
-        .where(col(Task.type) == TaskType.SOURCES_BACKFILL, col(Task.status) == TaskStatus.DONE)
-        .limit(1)
+async def last_backfill_started_at(session: AsyncSession) -> datetime | None:
+    """最近一次 DONE 的**全范围** ``SOURCES_BACKFILL`` 任务的开始时间; 还没有成功做过为 ``None``. 全范围 = 没限定站点
+    (``site_keys`` 空)、没限定影片 (``metadata_ids`` 空) 且补了第 0 期归档 (``include_archive`` 不是 false): 只补一个站 / 几部片的
+    回填没有把各站刮削结果补进来源库, 不能让刮削记录因它被当成「已补进去」而可清."""
+    payload = col(Task.payload)
+    full_scope = and_(
+        func.coalesce(func.json_array_length(func.json_extract(payload, "$.site_keys")), 0) == 0,
+        func.coalesce(func.json_array_length(func.json_extract(payload, "$.metadata_ids")), 0) == 0,
+        func.coalesce(func.json_extract(payload, "$.include_archive"), 1) != 0,
     )
-    return row.first() is None
+    row = await session.exec(
+        select(func.max(coalesce(col(Task.started_at), col(Task.created_at)))).where(
+            col(Task.type) == TaskType.SOURCES_BACKFILL, col(Task.status) == TaskStatus.DONE, full_scope
+        )
+    )
+    return row.first()
+
+
+def retained_scrapes(types: Collection[TaskType], backfilled_at: datetime | None) -> ColumnElement[bool]:
+    """批量清除时要保留的刮削类任务 (``types`` 里的类型): 按任务判断. 补全来源库还没成功做过 (``backfilled_at`` 为空) 时全部保留;
+    做过之后, 完成时间晚于最近一次回填开始时间的任务仍保留 (它们的各站结果还没被补进来源库), 更早的可以清."""
+    in_types = col(Task.type).in_(list(types))
+    if backfilled_at is None:
+        return in_types
+    return and_(in_types, or_(col(Task.finished_at).is_(None), col(Task.finished_at) > backfilled_at))
+
+
+def scrape_retained(finished_at: datetime | None, backfilled_at: datetime | None) -> bool:
+    """``retained_scrapes`` 的逐条版本 (调用方已按类型筛过): 这条刮削类任务记录是否保留."""
+    return backfilled_at is None or finished_at is None or finished_at > backfilled_at
 
 
 def done_backfill_clause() -> ColumnElement[bool]:
@@ -1607,10 +1625,10 @@ class TasksRepoMixin(RepositoryMixinBase):
                 out[start] = (n_pending, n_failed)
         return out
 
-    async def scrape_retention_active(self) -> bool:
-        """见模块级 ``scrape_retention_active``: 还没有 DONE 的补全来源库任务时, 批量清除要保留刮削类记录."""
+    async def last_backfill_started_at(self) -> datetime | None:
+        """见模块级 ``last_backfill_started_at``: 批量清除按它判断哪些刮削类记录要保留."""
         async with self._session() as session:
-            return await scrape_retention_active(session)
+            return await last_backfill_started_at(session)
 
     async def find_tasks(
         self,

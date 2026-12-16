@@ -3,10 +3,11 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
+from ...crawlers.r18dev_version import imported_at
 from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetNameRevert, FacetSortField, SortOrder
 from ...db.repo_types import FacetBatchResult, FacetItem
 from ...db.review_sort import FilmRuleSortField  # (fork)
-from ...handlers.facet_names_sync import NAME_KINDS, excludes, imported_at, orders, unmapped_report
+from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_report
 from ...handlers.tag_translation import follow_tag_translations
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep

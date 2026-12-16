@@ -38,6 +38,8 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.JAVLIBRARY_SYNC: 1,  # (fork)
     TaskType.FORUM_SEARCH: 1,  # (fork) 一个浏览器配置目录只能一个任务用
     TaskType.REVIEW_REJUDGE: 1,  # (fork) 冲突审核重审一次一个 (会合并演员、改审核行)
+    TaskType.LINEAGE_BACKFILL: 1,  # (fork) 第二层补记一次一个
+    TaskType.SOURCES_PAGES_CHECK: 1,  # (fork) 页面原文核对一次一个 (只读)
     TaskType.FILE_MARKS: 1,  # (fork) 一次一个: 写 NFO 与图片, 大批量字幕变化时不并发压 NAS
     # (fork) 演员刮削的总速度由 javdb 的账号限速决定 (每位约 2 次请求, 每小时不过 240 次): 同时跑再多也不会更快,
     # 多出来的只在限速队列里干等并占着工作位, 别的任务 (简介翻译、重算) 排不上 (Q199: 25 个工作位全被占, 每位排队约 16 分钟).
@@ -69,8 +71,18 @@ MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.SCAN_INVALID}),
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.REFRESH}),
     frozenset({TaskType.OUTPUTS_CHECK, TaskType.FILE_MARKS}),  # (fork) 就地改 NFO 与 poster / thumb
+    frozenset(
+        {TaskType.OUTPUTS_CHECK, TaskType.SOURCES_BACKFILL}
+    ),  # (fork) 回填的「读旧 NFO 文件」步骤读媒体库, 与成果核对互斥
 )
 """同一组里的任务类型不同时跑: 组内有一个在跑时, 其余类型本轮不认领 (留在队列里). 前者两者都会改名 / 并入分类实体与规则; 后者见注释."""
+# (fork) 回填同样读媒体库里的 NFO, 与成果核对互斥的那一串会改名 / 挪文件的任务逐对互斥 (写法同上, 以核对的那一组为准).
+MUTUALLY_EXCLUSIVE_TYPES += tuple(
+    frozenset({TaskType.SOURCES_BACKFILL, other})
+    for group in MUTUALLY_EXCLUSIVE_TYPES
+    if TaskType.OUTPUTS_CHECK in group
+    for other in sorted(group - {TaskType.OUTPUTS_CHECK, TaskType.SOURCES_BACKFILL}, key=str)
+)
 
 logger = structlog.get_logger()
 
