@@ -137,6 +137,17 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             assert entry.id is not None
             return entry.id
 
+    async def append_rejudge_follow_ups(self, log_id: int, follow_ups: Sequence[dict[str, Any]]) -> None:
+        """给已记的日志补 ``follow_ups`` (改动的后半段在别的事务里完成后记下, 供撤销用)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            entry = await session.get(ReviewRejudgeLog, log_id)
+            if entry is None:
+                raise RejudgeLogNotFound(log_id)
+            entry.follow_ups = [*entry.follow_ups, *follow_ups]
+            session.add(entry)
+            await session.commit()
+
     async def get_rejudge_log(self, log_id: int) -> ReviewRejudgeLog | None:
         async with self._session() as session:
             return await session.get(ReviewRejudgeLog, log_id)

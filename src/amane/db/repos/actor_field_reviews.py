@@ -89,6 +89,8 @@ class ActorCorrectionResult:
     done: int = 0
     skipped: list[str] = field(default_factory=list)
     """没有执行 (或没有还原) 的项及原因."""
+    ids: list[int] = field(default_factory=list)
+    """(fork) 本次新记的纠正行 id (按批次还原时可只还原这些)."""
 
 
 def draft_fingerprint(draft: ActorFieldReviewDraft) -> str:
@@ -252,19 +254,21 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     ):  # (fork) 值已是目标值, 来源也对
                         result.skipped.append(f"{label} 已是目标值")
                         continue
-                    session.add(
-                        ActorCorrection(
-                            batch_id=batch_id,
-                            actor_id=draft.actor_id,
-                            kind="field",
-                            target=draft.target,
-                            old_value={"value": current, "source": sources.get(draft.target)},
-                            new_value=draft.new_value,
-                            reason=draft.reason,
-                            evidence=draft.evidence,
-                            applied_by=applied_by,
-                        )
+                    correction = ActorCorrection(
+                        batch_id=batch_id,
+                        actor_id=draft.actor_id,
+                        kind="field",
+                        target=draft.target,
+                        old_value={"value": current, "source": sources.get(draft.target)},
+                        new_value=draft.new_value,
+                        reason=draft.reason,
+                        evidence=draft.evidence,
+                        applied_by=applied_by,
                     )
+                    session.add(correction)
+                    await session.flush()
+                    if correction.id is not None:
+                        result.ids.append(correction.id)
                     if draft.target == "overview" and draft.sync_source and isinstance(current, str):
                         # (fork) 撤回简介: 对应原文的译文一并清掉 (译文按原文哈希存, 留着会在撤回后仍被当成这位演员的内容)
                         stale = await session.get(ActorOverviewTranslation, (draft.actor_id, source_hash(current)))
