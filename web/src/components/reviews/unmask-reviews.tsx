@@ -2,7 +2,7 @@ import { Badge, Button, Card, Group, Stack, Table, Text, TextInput } from "@mant
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listUnmaskRecordsOptions,
@@ -15,9 +15,11 @@ import type {
   UnmaskDecisionAction,
   UnmaskDecisionView,
   UnmaskRecordItem,
+  UnmaskSortField,
   UnmaskSpan,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -276,12 +278,15 @@ function TagSources() {
   );
 }
 
+const SORT_FIELDS = ["number", "field"] as const satisfies readonly UnmaskSortField[];
+
 /** 打码还原的依据与人工审定. 给了 ``metadataId`` 时只列这部的全部记录 (影片页用), 否则是审核页的整页列表. */
 export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [filter, setFilter] = useUrlEnum("view", FILTERS, "pending");
   const [page, setPage] = useUrlPage();
+  const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
   const single = metadataId != null;
 
   const { data, isLoading } = useQuery(
@@ -292,6 +297,8 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
             pending_only: filter === "pending",
             offset: (page - 1) * PAGE_SIZE,
             limit: PAGE_SIZE,
+            sort: sortBy,
+            order,
           },
     }),
   );
@@ -355,8 +362,28 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
         <Table verticalSpacing="sm">
           <Table.Thead>
             <Table.Tr>
-              {!single && <Table.Th w={170}>{t("columns.number")}</Table.Th>}
-              <Table.Th w={90}>{t("columns.field")}</Table.Th>
+              {!single && (
+                <SortableTh
+                  field="number"
+                  label={t("columns.number")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                  w={170}
+                />
+              )}
+              {single ? (
+                <Table.Th w={90}>{t("columns.field")}</Table.Th>
+              ) : (
+                <SortableTh
+                  field="field"
+                  label={t("columns.field")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                  w={90}
+                />
+              )}
               <Table.Th>{t("unmask.columns.evidence")}</Table.Th>
             </Table.Tr>
           </Table.Thead>

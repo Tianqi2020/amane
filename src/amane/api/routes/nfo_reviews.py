@@ -7,8 +7,9 @@ from fastapi import APIRouter, Body, HTTPException, Query
 
 from ...aggregate.reconcile import OrderRule
 from ...config import NfoConfig
-from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, TaskGroupKind
+from ...db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus, SortOrder, TaskGroupKind
 from ...db.repos import NfoReviewRow
+from ...db.review_sort import NfoReviewSortField
 from ...enums import MetadataField
 from ...handlers.genre_canon import tag_target
 from ...handlers.legacy_nfo import chosen_value, clean_chosen_tags, metadata_update
@@ -64,8 +65,12 @@ async def list_nfo_reviews(
     metadata_id: int | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    sort: NfoReviewSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> NfoReviewListResponse:
-    rows, total = await repo.list_nfo_reviews(status=status, metadata_id=metadata_id, offset=offset, limit=limit)
+    rows, total = await repo.list_nfo_reviews(
+        status=status, metadata_id=metadata_id, offset=offset, limit=limit, sort=sort, order=order
+    )
     return NfoReviewListResponse(items=[_row_item(row) for row in rows], total=total)
 
 

@@ -3,7 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
-import { useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   getMetadataOptions,
@@ -17,9 +17,11 @@ import type {
   SeriesFolderAction,
   SeriesFolderResolution,
   SeriesFolderReviewItem,
+  SeriesFolderReviewSortField,
   SeriesFolderReviewStatus,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
@@ -55,12 +57,15 @@ function folderNameFor(item: SeriesFolderReviewItem): string | null {
   return null;
 }
 
+const SORT_FIELDS = ["number", "folder"] as const satisfies readonly SeriesFolderReviewSortField[];
+
 /** 系列文件夹审核: 整理时因系列与文件夹不一致而被拦下的文件. */
 export function SeriesFolderReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
   const [page, setPage] = useUrlPage();
+  const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
   /** 正在换源的待确认项与它的完整元数据; 非空时打开对比框. */
   const [mergeTarget, setMergeTarget] = useState<{
     item: SeriesFolderReviewItem;
@@ -71,7 +76,7 @@ export function SeriesFolderReviews() {
 
   const { data, isLoading } = useQuery(
     listSeriesFolderReviewsOptions({
-      query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
+      query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE, sort: sortBy, order },
     }),
   );
   const items = data?.items ?? [];
@@ -162,8 +167,22 @@ export function SeriesFolderReviews() {
           <Table verticalSpacing="sm" highlightOnHover>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th w={170}>{t("columns.number")}</Table.Th>
-                <Table.Th w={260}>{t("series.columns.folder")}</Table.Th>
+                <SortableTh
+                  field="number"
+                  label={t("columns.number")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                  w={170}
+                />
+                <SortableTh
+                  field="folder"
+                  label={t("series.columns.folder")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                  w={260}
+                />
                 <Table.Th>{t("series.columns.sources")}</Table.Th>
                 <Table.Th w={status === "pending" ? 260 : 160}>{t("columns.actions")}</Table.Th>
               </Table.Tr>
