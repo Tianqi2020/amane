@@ -1746,6 +1746,8 @@ class ResourceStore:
                 concurrency=EXTRAFANART_CONCURRENCY,
             )
             if paths:
+                if report is not None:
+                    report.winner = site
                 return paths
         if archive_fallback:  # (fork) 下架片剧照存档兜底
             from .archive_still import acquire_archived_stills

@@ -102,6 +102,33 @@ class TestProxyImage:
         assert mock_store.acquire.await_count == 1
 
     @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("verdicts", "status"),
+        [
+            (["source_gone"], 404),  # 上游 404 / 410: 图不存在, 不是网关故障 (Q208)
+            (["changed_unfetched"], 502),  # 下载失败 / 不是图片: 仍是上游获取失败
+            ([], 502),
+        ],
+    )
+    async def test_upstream_gone_answers_404_and_is_cached(
+        self, client: AsyncClient, app, monkeypatch, public_dns: None, verdicts: list[str], status: int
+    ):
+        mock_store = AsyncMock()
+        mock_store.resolve = AsyncMock(return_value=None)
+
+        async def acquire(url: str, *args: object, verdict_out: list[str], **kwargs: object) -> None:
+            verdict_out.extend(verdicts)
+
+        mock_store.acquire = AsyncMock(side_effect=acquire)
+        mock_store.is_upstream_placeholder = MagicMock(return_value=False)
+        monkeypatch.setattr(app.state.runtime, "resource_store", mock_store)
+
+        url = "http://example.com/gone.jpg"
+        assert (await client.get(f"resources/proxy?url={url}")).status_code == status
+        assert (await client.get(f"resources/proxy?url={url}")).status_code == status  # 负缓存命中, 状态码一致
+        assert mock_store.acquire.await_count == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_upstream_placeholder_answers_404_without_refetch(
         self, client: AsyncClient, app, monkeypatch, public_dns: None
     ):

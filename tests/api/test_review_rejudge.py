@@ -63,6 +63,7 @@ async def test_preview_is_read_only_and_execution_needs_confirmation(
     assert done.status_code == 200 and done.json()["task_id"] is not None
     [task] = await repo.list_tasks(task_types=[TaskType.REVIEW_REJUDGE], limit=5)
     assert task.payload["kind"] == "image"
+    assert task.priority == 1  # 用户手动发起的管理类任务比普通刮削 (0) 高一级 (Q216)
 
     # 任务处理器 (worker 已停, 直接跑): 写库并记日志
     handler = ReviewRejudgeHandler(repo, HotSettings())
@@ -147,6 +148,7 @@ async def test_large_preview_runs_as_a_read_only_task(
     assert res.status_code == 200 and body["preview"] is None and body["task_id"] is None
     [task] = await repo.list_tasks(task_types=[TaskType.REVIEW_REJUDGE], limit=5)
     assert task.id == body["preview_task_id"] and task.payload["dry_run"] is True
+    assert task.priority == 1  # (Q216)
 
     result = await ReviewRejudgeHandler(repo, HotSettings()).handle(ReviewRejudgePayload.model_validate(task.payload))
     assert result.success and result.result is not None and result.result.preview is not None
