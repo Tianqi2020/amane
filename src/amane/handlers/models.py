@@ -932,6 +932,43 @@ class OutputsCheckResult(BaseModel):
     duration_s: float = 0.0
 
 
+# --- OUTPUTS STALE CHECK ---
+
+
+class OutputsStaleCheckPayload(BaseModel):
+    """NFO 过期检查: 成果清单里每份 NFO 写出时的依据 (值 / 来源 / 设置) 对照主库现状. 只读清单、第二层与主库, 不读 NAS, 不排整理. 只经 `POST /outputs/stale-check` 提交."""
+
+    library_id: int | None = Field(default=None, description="只检查这个库 (留空: 全部库)")
+    metadata_id: int | None = Field(default=None, description="只检查这部片 (留空: 全部)")
+
+
+class OutputsStaleProblem(BaseModel):
+    id: int = Field(description="清单行 id")
+    path: str
+    library_id: int | None = None
+    metadata_id: int | None = None
+    number: str | None = None
+    status: str = Field(description="stale_values / stale_settings")
+    changed_fields: list[str] = Field(default_factory=list, description="值变了的 NFO 字段")
+
+
+class OutputsStaleCheckResult(BaseModel):
+    type: Literal[TaskType.OUTPUTS_STALE_CHECK] = TaskType.OUTPUTS_STALE_CHECK
+    checked: int = 0
+    """检查的 NFO 当前行数."""
+    counts: dict[str, int] = Field(
+        default_factory=dict,
+        description="状态 -> 条数 (current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable)",
+    )
+    by_library: dict[str, dict[str, int]] = Field(default_factory=dict)
+    by_field: dict[str, int] = Field(default_factory=dict, description="值变了的字段 -> 涉及的 NFO 数")
+    problems: list[OutputsStaleProblem] = Field(
+        default_factory=list, description="需要重写的 NFO (最多 200 条; 完整明细按 `GET /outputs/stale` 分页看)"
+    )
+    truncated: bool = False
+    duration_s: float = 0.0
+
+
 # --- CLEANUP ---
 
 

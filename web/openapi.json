@@ -5857,6 +5857,155 @@
         }
       }
     },
+    "/api/outputs/stale-check": {
+      "post": {
+        "tags": [
+          "outputs"
+        ],
+        "summary": "Stale Check Outputs",
+        "description": "提交 ``OUTPUTS_STALE_CHECK``: 把清单里每份 NFO 写出时的依据对照主库现状 (值 / 来源 / 设置); 只读, 不读 NAS, 不排整理.\n\n已有同类任务在排队或运行时 409.",
+        "operationId": "stale_check_outputs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutputsStaleCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutputsStaleCheckResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/outputs/stale": {
+      "get": {
+        "tags": [
+          "outputs"
+        ],
+        "summary": "List Stale",
+        "description": "NFO 过期检查的逐条结果 (当前行; 要看哪几个字段变了、该不该重写). 只列结果, 不会排整理.",
+        "operationId": "list_stale",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "过期检查状态: current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable; needs_rewrite = stale_values 或 stale_settings; unchecked = 还没检查过",
+              "title": "Status"
+            },
+            "description": "过期检查状态: current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable; needs_rewrite = stale_values 或 stale_settings; unchecked = 还没检查过"
+          },
+          {
+            "name": "library_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Library Id"
+            }
+          },
+          {
+            "name": "metadata_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Metadata Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutputsStaleListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/recompute": {
       "post": {
         "tags": [
@@ -35918,6 +36067,47 @@
             ],
             "title": "Check Detail",
             "description": "核对说明; NFO 被改时是差异摘要"
+          },
+          "stale_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale Status",
+            "description": "NFO 过期检查: current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable; 空表示没检查过"
+          },
+          "stale_fields": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale Fields",
+            "description": "值变了的 NFO 字段 (JSON 数组文本)"
+          },
+          "stale_checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale Checked At"
+          },
+          "has_basis": {
+            "type": "boolean",
+            "title": "Has Basis",
+            "description": "这一行记了写出时的依据 (NFO)",
+            "default": false
           }
         },
         "type": "object",
@@ -36205,6 +36395,34 @@
         ],
         "title": "OutputsLastCheck"
       },
+      "OutputsLastStaleCheck": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "result": {
+            "$ref": "#/components/schemas/OutputsStaleCheckResult"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "result"
+        ],
+        "title": "OutputsLastStaleCheck"
+      },
       "OutputsLibraryCount": {
         "properties": {
           "library_id": {
@@ -36270,6 +36488,287 @@
           "limit"
         ],
         "title": "OutputsListResponse"
+      },
+      "OutputsStaleCheckRequest": {
+        "properties": {
+          "library_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Id",
+            "description": "只检查这个库"
+          },
+          "metadata_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Id",
+            "description": "只检查这部片"
+          }
+        },
+        "type": "object",
+        "title": "OutputsStaleCheckRequest"
+      },
+      "OutputsStaleCheckResponse": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id"
+        ],
+        "title": "OutputsStaleCheckResponse"
+      },
+      "OutputsStaleCheckResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "outputs_stale_check",
+            "title": "Type",
+            "default": "outputs_stale_check"
+          },
+          "checked": {
+            "type": "integer",
+            "title": "Checked",
+            "default": 0
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts",
+            "description": "状态 -> 条数 (current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable)"
+          },
+          "by_library": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "By Library"
+          },
+          "by_field": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "By Field",
+            "description": "值变了的字段 -> 涉及的 NFO 数"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/OutputsStaleProblem"
+            },
+            "type": "array",
+            "title": "Problems",
+            "description": "需要重写的 NFO (最多 200 条; 完整明细按 `GET /outputs/stale` 分页看)"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          },
+          "duration_s": {
+            "type": "number",
+            "title": "Duration S",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "title": "OutputsStaleCheckResult"
+      },
+      "OutputsStaleItem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "description": "清单行 id"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "library_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Id"
+          },
+          "metadata_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Id"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "changed_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changed Fields"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "checked_at": {
+            "type": "string",
+            "title": "Checked At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "status",
+          "checked_at"
+        ],
+        "title": "OutputsStaleItem"
+      },
+      "OutputsStaleListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OutputsStaleItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "offset",
+          "limit"
+        ],
+        "title": "OutputsStaleListResponse"
+      },
+      "OutputsStaleProblem": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "description": "清单行 id"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "library_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Library Id"
+          },
+          "metadata_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Id"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "stale_values / stale_settings"
+          },
+          "changed_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Changed Fields",
+            "description": "值变了的 NFO 字段"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "path",
+          "status"
+        ],
+        "title": "OutputsStaleProblem"
       },
       "OutputsSummaryResponse": {
         "properties": {
@@ -36346,6 +36845,24 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/OutputsLastCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stale_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Stale Counts",
+            "description": "NFO 当前行按最近一次过期检查状态的条数"
+          },
+          "last_stale_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OutputsLastStaleCheck"
               },
               {
                 "type": "null"
@@ -47767,6 +48284,9 @@
                     "$ref": "#/components/schemas/RecomputeResult"
                   },
                   {
+                    "$ref": "#/components/schemas/OutputsStaleCheckResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/FacetDedupResult"
                   },
                   {
@@ -47836,6 +48356,7 @@
                     "nfo_tag_repair": "#/components/schemas/NfoTagRepairResult",
                     "organize": "#/components/schemas/OrganizeResult",
                     "outputs_check": "#/components/schemas/OutputsCheckResult",
+                    "outputs_stale_check": "#/components/schemas/OutputsStaleCheckResult",
                     "performer_flag_recompute": "#/components/schemas/PerformerFlagRecomputeResult",
                     "performer_flag_sync": "#/components/schemas/PerformerFlagSyncResult",
                     "poster_upscale": "#/components/schemas/PosterUpscaleResult",
@@ -48046,6 +48567,7 @@
           "file_marks",
           "actor_dup_merge",
           "review_rejudge",
+          "outputs_stale_check",
           "recompute"
         ],
         "title": "TaskType"

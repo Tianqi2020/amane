@@ -16,7 +16,8 @@ import structlog
 from ..config import HotSettings
 from ..db.models import FacetKind, Library, MediaFile, Metadata, TaskType
 from ..db.repo_types import FacetRename, MetadataFacetChange
-from ..library.outputs import media_arg, owned_by
+from ..library.outputs import media_arg, output_owner, owned_by
+from ..media.nfo import basis_field_hashes
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_facet_renames
 from ..organize import normalize_link_template, resolve_companion_paths
 from ..organize.template import PathEngine
@@ -29,6 +30,16 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
 
 logger = structlog.get_logger()
+
+_BASIS_FIELD: dict[FacetKind, str] = {
+    FacetKind.ACTOR: "actors",
+    FacetKind.DIRECTOR: "directors",
+    FacetKind.TAG: "tags",
+    FacetKind.STUDIO: "studio",
+    FacetKind.PUBLISHER: "publisher",
+    FacetKind.SERIES: "series",
+}
+"""分类改名涉及的 NFO 依据字段 (成果清单里补丁写出的 NFO 把这些字段的哈希更新为当前值)."""
 
 __all__ = ["NFO_SYNC_KINDS", "NfoFieldSyncHandler", "nfo_sync_payload", "reverse_sync_payloads"]
 
@@ -141,15 +152,21 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
         if normalize_link_template(library.link_template) is not None:
             return FileMarksNfoOutcome.SKIPPED_LINK
         nfo_path = await self._nfo_path(media, metadata, library) if metadata is not None else None
+        # 就地补丁只改分类改名涉及的元素: 这份 NFO 的依据继承原来的, 涉及的字段更新为当前值 (标 partial).
+        patch: dict[str, str] | None = None
+        if metadata is not None:
+            hashes = basis_field_hashes(metadata)
+            patch = {_BASIS_FIELD[r.kind]: hashes[_BASIS_FIELD[r.kind]] for r in renames if r.kind in _BASIS_FIELD}
         try:
-            found: FileMarksNfoResult = await patch_nfo_facet_renames(
-                Path(media.path),
-                renames=renames,
-                options=self._hot.nfo,
-                nfo_path=nfo_path,
-                trailer_pattern=library.trailer_pattern,
-                library_root=Path(library.path),
-            )
+            with output_owner(basis_patch=patch):
+                found: FileMarksNfoResult = await patch_nfo_facet_renames(
+                    Path(media.path),
+                    renames=renames,
+                    options=self._hot.nfo,
+                    nfo_path=nfo_path,
+                    trailer_pattern=library.trailer_pattern,
+                    library_root=Path(library.path),
+                )
         except Exception:  # 一个文件出错不能中断整批
             logger.exception("nfo field sync failed", media_id=media.id, path=media.path)
             return FileMarksNfoOutcome.FAILED

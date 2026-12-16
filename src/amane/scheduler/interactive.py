@@ -29,6 +29,7 @@ INTERACTIVE_TYPES: frozenset[TaskType] = frozenset(
         TaskType.SOURCES_PAGES_CHECK,  # (fork)
         TaskType.LINEAGE_BACKFILL,  # (fork)
         TaskType.RECOMPUTE,  # (fork)
+        TaskType.OUTPUTS_STALE_CHECK,  # (fork)
         TaskType.PERFORMER_FLAG_SYNC,
         TaskType.JAVLIBRARY_SYNC,
         TaskType.FORUM_SEARCH,

@@ -1,5 +1,6 @@
 import { Badge, Card, Collapse, Group, Stack, Table, Text, Title, Tooltip } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listOutputsOptions } from "@/client/@tanstack/react-query.gen";
@@ -27,6 +28,19 @@ const SORT_ACCESSORS: SortAccessors<OutputItem, SortField> = {
   task: (i) => i.task_id,
   check: (i) => i.check_status,
 };
+
+/** NFO 行的「需要重写」标记文字: 值变了列出变了的字段, 设置变了写明设置. */
+function staleLabel(t: TFunction<"dataUsage">, item: OutputItem): string {
+  if (item.stale_status === "stale_settings") return t("outputs.stale.needsRewriteSettings");
+  let fields: string[] = [];
+  try {
+    fields = JSON.parse(item.stale_fields ?? "[]") as string[];
+  } catch {
+    fields = [];
+  }
+  const list = fields.map((f) => t(`outputs.stale.fields.${f}`, { defaultValue: f })).join("、");
+  return t("outputs.stale.needsRewrite", { fields: list });
+}
 
 /** 影片详情「已写到 NAS」: 这部片现在应在 NAS 上的文件 (清单里应有东西的当前行, 不含删除 / 挪走 / 撤回), 写它的任务号与最近一次核对的状态. 折叠, 展开才列表. */
 export function OutputsPanel({ metadataId }: { metadataId: number }) {
@@ -145,6 +159,12 @@ export function OutputsPanel({ metadataId }: { metadataId: number }) {
                         {t("outputs.status.unchecked")}
                       </Text>
                     )}
+                    {item.stale_status === "stale_values" ||
+                    item.stale_status === "stale_settings" ? (
+                      <Badge variant="light" color="yellow" ml={4} data-testid="nfo-needs-rewrite">
+                        {staleLabel(t, item)}
+                      </Badge>
+                    ) : null}
                   </Table.Td>
                 </Table.Tr>
               ))}

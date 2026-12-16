@@ -6,8 +6,10 @@ import { useTranslation } from "react-i18next";
 import {
   checkOutputsMutation,
   listOutputsOptions,
+  listStaleOptions,
   outputsSummaryOptions,
   outputsSummaryQueryKey,
+  staleCheckOutputsMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { OutputSortField } from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
@@ -31,6 +33,14 @@ export function OutputsCard() {
     successToast: t("outputs.checkStarted"),
   });
 
+  const staleCheck = useAppMutation({
+    mutationOptions: staleCheckOutputsMutation(),
+    invalidates: [outputsSummaryQueryKey()],
+    successToast: t("outputs.staleCheckStarted"),
+  });
+  const staleCounts = data?.stale_counts ?? {};
+  const needRewrite = (staleCounts.stale_values ?? 0) + (staleCounts.stale_settings ?? 0);
+  const [staleOpen, setStaleOpen] = useState(false);
   const last = data?.last_check?.result;
   const problems = last ? (last.missing ?? 0) + (last.modified ?? 0) + (last.replaced ?? 0) : 0;
   const unrecorded = data?.unrecorded_since_check ?? data?.unrecorded ?? 0;
@@ -99,7 +109,32 @@ export function OutputsCard() {
             {t("outputs.neverChecked")}
           </Text>
         )}
+        {Object.keys(staleCounts).length > 0 ? (
+          <Group gap="xs" data-testid="outputs-stale-counts">
+            {Object.entries(staleCounts).map(([status, value]) => (
+              <Badge
+                key={status}
+                variant="light"
+                color={
+                  status === "stale_values" || status === "stale_settings"
+                    ? toneColor("warning")
+                    : toneColor("neutral")
+                }
+              >
+                {t(`outputs.stale.status.${status}`, { defaultValue: status })} {value}
+              </Badge>
+            ))}
+            {data?.last_stale_check?.finished_at ? (
+              <Text size="xs" c="dimmed">
+                {t("outputs.stale.lastCheck", {
+                  at: new Date(data.last_stale_check.finished_at).toLocaleString(),
+                })}
+              </Text>
+            ) : null}
+          </Group>
+        ) : null}
         {detailOpen ? <ProblemDetails /> : null}
+        {staleOpen ? <StaleDetails /> : null}
         <Group>
           <Button
             size="xs"
@@ -110,6 +145,28 @@ export function OutputsCard() {
           >
             {t("outputs.check")}
           </Button>
+          <Button
+            size="xs"
+            variant="light"
+            loading={staleCheck.isPending}
+            disabled={!data?.enabled || (data?.current ?? 0) === 0}
+            onClick={() => staleCheck.mutate({ body: {} })}
+            data-testid="outputs-stale-check"
+          >
+            {t("outputs.staleCheck")}
+          </Button>
+          {needRewrite > 0 ? (
+            <Button
+              size="xs"
+              variant="subtle"
+              onClick={() => setStaleOpen((v) => !v)}
+              data-testid="outputs-stale-toggle"
+            >
+              {staleOpen
+                ? t("outputs.stale.hide")
+                : t("outputs.stale.show", { value: needRewrite })}
+            </Button>
+          ) : null}
           {last && problems + (last.unreadable ?? 0) > 0 ? (
             <Button
               size="xs"
@@ -205,6 +262,62 @@ function ProblemDetails() {
               <Table.Td style={{ wordBreak: "break-all", whiteSpace: "pre-wrap" }}>
                 {item.check_detail ?? ""}
               </Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+      <ListPagination
+        totalPages={Math.max(1, Math.ceil((data?.total ?? 0) / PROBLEM_PAGE_SIZE))}
+        page={page}
+        onChange={setPage}
+      />
+    </Stack>
+  );
+}
+
+/** 过期检查里「需要重写」的 NFO (值或设置变了), 走 GET /outputs/stale 分页; 只列出来, 不会自动排整理 (整理只由你本人发起). */
+function StaleDetails() {
+  const { t } = useTranslation("dataUsage");
+  const [page, setPage] = useState(1);
+  const { data } = useQuery({
+    ...listStaleOptions({
+      query: {
+        status: "needs_rewrite",
+        limit: PROBLEM_PAGE_SIZE,
+        offset: (page - 1) * PROBLEM_PAGE_SIZE,
+      },
+    }),
+    retry: false,
+  });
+  const items = data?.items ?? [];
+  return (
+    <Stack gap="xs" data-testid="outputs-stale">
+      <Text size="xs" c="dimmed">
+        {t("outputs.stale.note")}{" "}
+        <Text size="xs" component={Link} to="/libraries">
+          {t("outputs.stale.goLibraries")}
+        </Text>
+      </Text>
+      <Table withRowBorders={false} fz="xs">
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th>{t("outputs.stale.columns.number")}</Table.Th>
+            <Table.Th>{t("outputs.stale.columns.fields")}</Table.Th>
+            <Table.Th>{t("outputs.columns.path")}</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {items.map((item) => (
+            <Table.Tr key={item.id}>
+              <Table.Td>{item.number ?? "—"}</Table.Td>
+              <Table.Td>
+                {item.changed_fields && item.changed_fields.length > 0
+                  ? item.changed_fields
+                      .map((f) => t(`outputs.stale.fields.${f}`, { defaultValue: f }))
+                      .join("、")
+                  : t(`outputs.stale.status.${item.status}`, { defaultValue: item.status })}
+              </Table.Td>
+              <Table.Td style={{ wordBreak: "break-all" }}>{item.path}</Table.Td>
             </Table.Tr>
           ))}
         </Table.Tbody>

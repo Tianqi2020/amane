@@ -1,0 +1,119 @@
+"""OUTPUTS_STALE_CHECK: NFO 过期检查. 成果清单里每份 NFO 的当前行记着写出时的依据 (值 / 来源 / 设置), 这里拿它对照主库现状, 判断这份 NFO 还是不是最新.
+
+只读 ``outputs.db`` / ``lineage.db`` / 主库, **不读 NAS** (所以与整理等任务不互斥), 不改任何文件, 不排整理 (整理只由用户本人发起). 状态与口径见 ``lineage/basis.py::classify``;
+结果逐行写进 ``outputs.db`` 的 ``output_staleness`` (影片详情与数据管理页据此显示「需要重写」), 任务结果只带计数与前 200 条「需要重写」.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..library.outputs import OutputQuery, OutputsStore, get_outputs, output_key
+from ..lineage.basis import classify
+from ..observability.recorder import get_task_id
+from .models import OutputsStaleCheckPayload, OutputsStaleCheckResult, OutputsStaleProblem
+from .protocol import TaskHandler, TaskResult
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from ..config import NfoConfig
+    from ..db.models import Metadata
+    from ..db.repository import Repository
+
+logger = structlog.get_logger()
+
+__all__ = ["OutputsStaleCheckHandler"]
+
+PROBLEM_LIMIT = 200
+_BATCH = 200
+NEEDS_REWRITE = ("stale_values", "stale_settings")
+
+
+class OutputsStaleCheckHandler(TaskHandler[OutputsStaleCheckPayload, OutputsStaleCheckResult]):
+    def __init__(self, repo: Repository, nfo_config: Callable[[], NfoConfig]) -> None:
+        super().__init__(payload_t=OutputsStaleCheckPayload, result_t=OutputsStaleCheckResult)
+        self._repo = repo
+        self._nfo_config = nfo_config
+
+    async def _query(self, store: OutputsStore, payload: OutputsStaleCheckPayload) -> OutputQuery:
+        libraries = await self._repo.list_libraries()
+        store.register_libraries([(lib.path, lib.id) for lib in libraries if lib.id is not None])
+        query = OutputQuery(metadata_id=payload.metadata_id)
+        if payload.library_id is not None:
+            library = next((lib for lib in libraries if lib.id == payload.library_id), None)
+            query.library_id = payload.library_id
+            query.library_root_key = output_key(library.path) if library is not None else None
+        return query
+
+    async def handle(self, payload: OutputsStaleCheckPayload) -> TaskResult[OutputsStaleCheckResult]:
+        store = get_outputs()
+        if not store.enabled:
+            return TaskResult(False, error="成果清单未启用")
+        started = time.monotonic()
+        query = await self._query(store, payload)
+        options = self._nfo_config()
+        result = OutputsStaleCheckResult()
+        total = (await asyncio.to_thread(store.list_rows, _nfo_present(query), limit=1))[1]
+        await self.report_progress(0, total, "outputs")
+        task_id = get_task_id()
+        after = 0
+        while True:
+            rows = await asyncio.to_thread(store.stale_candidates, query, after_id=after, limit=_BATCH)
+            if not rows:
+                break
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+            pending: list[tuple[int, str, int | None, str, str | None, str | None]] = []
+            cache: dict[int, Metadata | None] = {}
+            for row in rows:
+                metadata_id = row.get("metadata_id")
+                if metadata_id is not None and metadata_id not in cache:
+                    cache[metadata_id] = await self._repo.get_metadata(metadata_id)
+                metadata = cache.get(metadata_id) if metadata_id is not None else None
+                verdict = await classify(row, metadata, options)
+                result.checked += 1
+                result.counts[verdict.status] = result.counts.get(verdict.status, 0) + 1
+                lib_key = str(row["library_id"]) if row.get("library_id") is not None else "unknown"
+                bucket = result.by_library.setdefault(lib_key, {})
+                bucket[verdict.status] = bucket.get(verdict.status, 0) + 1
+                for name in verdict.changed_fields:
+                    result.by_field[name] = result.by_field.get(name, 0) + 1
+                pending.append(
+                    (row["id"], stamp, task_id, verdict.status, json.dumps(verdict.changed_fields), verdict.detail)
+                )
+                if verdict.status in NEEDS_REWRITE:
+                    if len(result.problems) < PROBLEM_LIMIT:
+                        result.problems.append(
+                            OutputsStaleProblem(
+                                id=row["id"],
+                                path=row["path"],
+                                library_id=row.get("library_id"),
+                                metadata_id=metadata_id,
+                                number=row.get("number"),
+                                status=verdict.status,
+                                changed_fields=verdict.changed_fields,
+                            )
+                        )
+                    else:
+                        result.truncated = True
+            after = int(rows[-1]["id"])
+            await asyncio.to_thread(store.save_staleness, pending)
+            await self.report_progress(result.checked, total, "outputs")
+        result.duration_s = round(time.monotonic() - started, 2)
+        logger.info("outputs stale check completed", checked=result.checked, counts=result.counts)
+        return TaskResult(True, result=result)
+
+
+def _nfo_present(query: OutputQuery) -> OutputQuery:
+    return OutputQuery(
+        metadata_id=query.metadata_id,
+        library_id=query.library_id,
+        library_root_key=query.library_root_key,
+        kind="nfo",
+        present_only=True,
+    )
