@@ -89,3 +89,29 @@ def test_extract_attachment_bad_torrent_is_rejected_with_reason() -> None:
     with pytest.raises(ArchiveRejected) as big:
         extract_attachment("x.torrent", b"d" + b"x" * MAX_TORRENT_BYTES)
     assert big.value.reason == "torrent_unparsable"
+
+
+def _torrent_with(name: bytes, *, encoding: bytes | None = None, utf8_name: bytes | None = None) -> bytes:
+    info = b"d6:lengthi1e4:name" + bstr(name)
+    if utf8_name is not None:
+        info += b"10:name.utf-8" + bstr(utf8_name)
+    info += b"e"
+    return b"d" + (b"8:encoding" + bstr(encoding) if encoding else b"") + b"4:info" + info + b"e"
+
+
+def test_name_decoded_with_declared_encoding_then_gb18030_fallback() -> None:
+    gbk = "中文片名".encode("gbk")
+    declared = parse_torrent(_torrent_with(gbk, encoding=b"GBK"))
+    assert declared.name == "中文片名"
+    undeclared = parse_torrent(_torrent_with(gbk))  # 没声明: utf-8 解不了, 回退 gb18030
+    assert undeclared.name == "中文片名"
+    assert parse_torrent(_torrent_with(b"x", utf8_name="日本語".encode())).name == "日本語"  # name.utf-8 优先
+    bogus = parse_torrent(_torrent_with(b"abc", encoding=b"no-such-codec"))
+    assert bogus.name == "abc"  # 声明了不认识的编码: 往下回退
+
+
+def test_many_small_items_under_the_size_limit_still_parse() -> None:
+    files = b"l" + b"".join(b"d6:lengthi1e4:pathl1:aee" for _ in range(20_000)) + b"e"
+    data = b"d4:infod5:files" + files + b"4:name1:xee"
+    assert len(data) < MAX_TORRENT_BYTES
+    assert parse_torrent(data).name == "x"

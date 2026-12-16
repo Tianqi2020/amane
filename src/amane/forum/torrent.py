@@ -13,7 +13,7 @@ from urllib.parse import quote
 MAX_TORRENT_BYTES = 1024 * 1024
 MAX_DEPTH = 16
 MAX_INT_DIGITS = 20
-MAX_ITEMS = 100_000
+MAX_ITEMS = 1_000_000
 """整个文件里最多解析多少个元素 (多文件种子的 files 列表可能很长, 但不会超过文件大小)."""
 
 
@@ -93,6 +93,20 @@ class _Parser:
         return result, pos + 1, span
 
 
+def _decode_name(raw: bytes, declared: bytes | None) -> str:
+    """种子名: 先按种子自己声明的 ``encoding`` 字段解, 再试 UTF-8, 再回退 GB18030; 都不行时用替换符 (国内站的种子常是 GBK)."""
+    candidates = []
+    if declared:
+        candidates.append(declared.decode("ascii", errors="ignore").strip() or "utf-8")
+    candidates += ["utf-8", "gb18030"]
+    for encoding in candidates:
+        try:
+            return raw.decode(encoding).strip()
+        except LookupError, UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace").strip()
+
+
 def parse_torrent(data: bytes) -> TorrentInfo:
     """种子字节 → infohash 与名字. 任何不合法 / 超限都抛 ``TorrentError``."""
     if len(data) > MAX_TORRENT_BYTES or not data.startswith(b"d"):
@@ -107,6 +121,11 @@ def parse_torrent(data: bytes) -> TorrentInfo:
     info = top.get(b"info")
     if span is None or not isinstance(info, dict):
         raise TorrentError("no_info")
-    name = info.get(b"name.utf-8") or info.get(b"name")
-    decoded = name.decode("utf-8", errors="replace").strip() if isinstance(name, bytes) else None
+    encoding = top.get(b"encoding")
+    utf8_name, plain_name = info.get(b"name.utf-8"), info.get(b"name")
+    decoded: str | None = None
+    if isinstance(utf8_name, bytes) and utf8_name:
+        decoded = _decode_name(utf8_name, b"utf-8")
+    elif isinstance(plain_name, bytes):
+        decoded = _decode_name(plain_name, encoding if isinstance(encoding, bytes) else None)
     return TorrentInfo(hashlib.sha1(data[span[0] : span[1]]).hexdigest(), decoded or None)
