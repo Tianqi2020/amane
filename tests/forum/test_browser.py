@@ -114,7 +114,7 @@ class FakeContext:
 
 
 def make_hub(
-    tmp_path: Path, page: FakePage, *, fail: Exception | None = None
+    tmp_path: Path, page: FakePage, *, fail: BaseException | None = None
 ) -> tuple[ForumHub, list[ForumLaunchOptions]]:
     seen: list[ForumLaunchOptions] = []
 
