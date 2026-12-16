@@ -66,9 +66,15 @@ def askable(span: UnmaskSpan) -> bool:
 
 
 def _window(record: FieldUnmask, span: UnmaskSpan) -> str:
-    """打码处前后的原文; 打码位一律还原成打码字本身 (旧 NFO 补过的字不给大模型当提示)."""
-    text = record.original[: span.start] + span.masked + record.original[span.end :]
-    return text[max(0, span.start - _WINDOW) : span.end + _WINDOW]
+    """打码处前后的原文; 同一段里所有打码位一律还原成打码字本身 (旧 NFO 补过的字不给大模型当提示, 不论是这一处还是旁边的)."""
+    text = record.original
+    for other in sorted(record.spans, key=lambda x: x.start, reverse=True):
+        text = text[: other.start] + other.masked + text[other.end :]
+    # 位置在当前处之前的打码处, 换回打码后若字数不同会让当前处的下标移动
+    shift = sum(len(o.masked) - (o.end - o.start) for o in record.spans if o.start < span.start)
+    begin = span.start + shift
+    finish = begin + len(span.masked)
+    return text[max(0, begin - _WINDOW) : finish + _WINDOW]
 
 
 def build_questions(records: Sequence[FieldUnmask]) -> list[UnmaskQuestion]:
@@ -175,6 +181,36 @@ def apply_rulings(
     return out
 
 
+def cached_rulings(
+    records: Sequence[FieldUnmask], questions: Sequence[UnmaskQuestion], prior: Sequence[FieldUnmask]
+) -> dict[int, UnmaskRuling]:
+    """上一次 (库里当前的还原记录) 已由大模型定过的处: 同字段、原文完全相同、同一处打码, 且当时选的字仍在这次的候选里时直接沿用.
+
+    原文或候选变了就不沿用 (重新问); 这样重刮不再每次重问、结果也不会来回变."""
+    by_field = {p.field: p for p in prior}
+    originals = {record.field: record.original for record in records}
+    out: dict[int, UnmaskRuling] = {}
+    for question in questions:
+        old = by_field.get(question.field)
+        if old is None or old.original != originals.get(question.field):
+            continue
+        for span in old.spans:
+            if (
+                span.start == question.start
+                and span.masked == question.masked
+                and span.method is UnmaskMethod.LLM
+                and span.status is UnmaskStatus.APPLIED
+                and span.fill in question.options
+                and span.confidence is not None
+            ):
+                reason = span.reason.removeprefix("大模型裁决").lstrip(": ")
+                out[question.id] = UnmaskRuling(
+                    id=question.id, choice=span.fill, confidence=span.confidence, reason=reason
+                )
+                break
+    return out
+
+
 _BATCH = 20
 """一次请求最多问几处."""
 
@@ -196,6 +232,8 @@ class LlmUnmaskStats:
     adopted: int = 0
     failed: int = 0
     """请求失败 / 答复无法解析的处数."""
+    cached: int = 0
+    """沿用上次答案、没有再问的处数."""
 
 
 async def resolve_with_llm(
@@ -204,15 +242,20 @@ async def resolve_with_llm(
     title: str,
     records: Sequence[FieldUnmask],
     min_confidence: float,
+    prior: Sequence[FieldUnmask] = (),
 ) -> tuple[list[FieldUnmask], LlmUnmaskStats]:
-    """问大模型并套答案; ``asker`` 为 None (没配大模型) 或没有可问的处时原样返回."""
+    """问大模型并套答案; ``asker`` 为 None (没配大模型) 或没有可问的处时原样返回.
+
+    ``prior`` 是库里这部当前的还原记录: 原文与候选没变的处沿用上次大模型的答案, 不再问 (``stats.cached`` 计数)."""
     stats = LlmUnmaskStats()
     questions = build_questions(records)
     if asker is None or not questions:
         return list(records), stats
-    rulings: dict[int, UnmaskRuling] = {}
-    for i in range(0, len(questions), _BATCH):
-        batch = questions[i : i + _BATCH]
+    rulings: dict[int, UnmaskRuling] = cached_rulings(records, questions, prior)
+    stats.cached = len(rulings)
+    to_ask = [q for q in questions if q.id not in rulings]
+    for i in range(0, len(to_ask), _BATCH):
+        batch = to_ask[i : i + _BATCH]
         stats.asked += len(batch)
         answered = await asker.adjudicate_unmask(number, title, batch)
         if answered is None:

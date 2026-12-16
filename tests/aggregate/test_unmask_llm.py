@@ -15,6 +15,7 @@ from amane.aggregate.unmask_llm import (
     askable,
     build_questions,
     build_user_prompt,
+    cached_rulings,
     parse_rulings,
     resolve_with_llm,
 )
@@ -120,3 +121,51 @@ async def test_resolve_with_llm_paths() -> None:
     quiet = _Asker("高", 0.95)
     await resolve_with_llm(quiet, "N-1", "片名", [_record("痴●電車")], 0.8)
     assert quiet.calls == []
+
+
+def test_prompt_window_restores_every_span_in_the_paragraph_to_masked() -> None:
+    """同段其它处旧 NFO 补过的字也换回打码, 不给大模型当提示 (即使补字与打码字数不同)."""
+    record = _record("女子●生と強●魔")
+    assert len(record.spans) >= 2
+    legacy_first = record.spans[0]
+    legacy_second = record.spans[-1]
+    # 模拟旧 NFO 把两处都补成了字 (原文里是补过的字, spans 记着打码)
+    original = "女子校生と強制魔"
+    rec = record.model_copy(update={"original": original})
+    questions = build_questions(
+        [
+            rec.model_copy(
+                update={
+                    "spans": [
+                        s.model_copy(update={"status": UnmaskStatus.REVIEW, "options": ["校", "高"], "sources": {}})
+                        if s is legacy_first
+                        else s
+                        for s in rec.spans
+                    ]
+                }
+            )
+        ]
+    )
+    assert questions and all("校" not in q.window and "制" not in q.window for q in questions)
+    assert legacy_second.start > legacy_first.start
+
+
+def test_cached_rulings_reuse_only_same_original_and_candidate() -> None:
+    record = _record("痴●電車で女子●生と")
+    [question] = build_questions([record])
+    llm_span = record.spans[-1].model_copy(
+        update={
+            "status": UnmaskStatus.APPLIED,
+            "fill": "校",
+            "method": UnmaskMethod.LLM,
+            "confidence": 0.9,
+            "reason": "大模型裁决: 制服",
+        }
+    )
+    prior = record.model_copy(update={"spans": [*record.spans[:-1], llm_span]})
+    got = cached_rulings([record], [question], [prior])
+    assert got[question.id].choice == "校" and got[question.id].reason == "制服"
+    # 原文变了 / 当时选的字不在这次候选里: 不沿用
+    assert cached_rulings([record], [question], [prior.model_copy(update={"original": "别的"})]) == {}
+    narrowed = question.__class__(**{**question.__dict__, "options": ("中", "高")})
+    assert cached_rulings([record], [narrowed], [prior]) == {}

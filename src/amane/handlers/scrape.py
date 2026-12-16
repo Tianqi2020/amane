@@ -71,8 +71,10 @@ from ..aggregate.unmask import (
     SourceSwap,
     SpanDecision,
     UnmaskOptions,
+    UnmaskSpan,
     UnmaskStatus,
     load_lexicon,
+    set_field_value,
     swap_masked_sources,
     unmask_metadata,
     unresolved_masks,
@@ -869,7 +871,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             else None,
             decisions=text_decisions,
         )
-        unmasked = await self._llm_unmask(result, unmasked, start_hot, payload.number)
+        unmasked = await self._llm_unmask(
+            result, unmasked, start_hot, payload.number, prior.id if prior is not None else None
+        )
         restored_tags = await self._restore_tags(result, start_hot, tag_decisions)
         # 旧 NFO 演员筛选的说明 (去掉了谁 / 没有站给名单) 进第二层 steps; 锁着的字段值不是这次取的, 不并入.
         imported_outcome = (
@@ -1664,29 +1668,61 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         return restore
 
     async def _llm_unmask(
-        self, result: AggregateResult, unmasked: list[FieldUnmask], hot: HotSettings, number: str
+        self,
+        result: AggregateResult,
+        unmasked: list[FieldUnmask],
+        hot: HotSettings,
+        number: str,
+        metadata_id: int | None = None,
     ) -> list[FieldUnmask]:
         """规则与同片证据都定不下、候选不止一个的打码处, 问已配置的大模型 (见 ``aggregate/unmask_llm.py``).
 
         只接受落在候选里且把握度不低于 ``nfo_import.min_confidence`` 的答案; 没配大模型、请求失败时这些处仍待审.
-        采用的答案同步改写本次的取值与判定记录 (``method=llm``, 记把握度与理由).
+        采用的答案同步改写本次的取值与判定记录 (``method=llm``, 记把握度与理由). 库里这部当前记录里同一原文、同一处、选的字仍在
+        候选里的大模型答案直接沿用, 不再重问 (重刮结果不会来回变).
         """
         asker = self._adjudicator
         if not (hot.unmask.enabled and unmasked and isinstance(asker, UnmaskAsker)):
             return unmasked
         try:
+            prior = await self._prior_unmask(metadata_id)
             done, stats = await resolve_with_llm(
-                asker, number, result.metadata.title or "", unmasked, hot.nfo_import.min_confidence
+                asker, number, result.metadata.title or "", unmasked, hot.nfo_import.min_confidence, prior
             )
         except Exception as e:
             current().warning("llm unmask failed, spans stay pending", error=str(e)[:300])
             return unmasked
         for before, after in zip(unmasked, done, strict=True):
             if after.restored != before.restored:
-                setattr(result.metadata, str(after.field), after.restored)
+                set_field_value(result.metadata, after.field, after.restored)
         if stats.asked:
-            current().info("llm unmask adjudicated", asked=stats.asked, adopted=stats.adopted, failed=stats.failed)
+            current().info(
+                "llm unmask adjudicated",
+                asked=stats.asked,
+                cached=stats.cached,
+                adopted=stats.adopted,
+                failed=stats.failed,
+            )
         return done
+
+    async def _prior_unmask(self, metadata_id: int | None) -> list[FieldUnmask]:
+        """库里这部当前的打码还原记录 (取大模型答案的缓存用); 读不出的记录跳过."""
+        if metadata_id is None:
+            return []
+        out: list[FieldUnmask] = []
+        for row in await self._repo.list_unmask_records(metadata_id):
+            try:
+                out.append(
+                    FieldUnmask(
+                        field=row.field,
+                        original=row.original,
+                        restored=row.restored,
+                        spans=[UnmaskSpan.model_validate(item) for item in row.spans],
+                    )
+                )
+            except ValueError:
+                continue
+        return out
 
     @staticmethod
     def _unmask(result: AggregateResult, hot: HotSettings, decisions: Decisions | None = None) -> list[FieldUnmask]:
