@@ -12,6 +12,7 @@ from ...db.models import (
     TaskStatus,
     TaskType,
 )
+from ...db.repos.tasks import scrape_retained
 from ...db.repository import Repository
 from ...handlers.models import CacheKind
 from ...observability import remove_task_dir
@@ -154,10 +155,17 @@ async def _apply_found(
         eligible = [
             task for task in eligible if not (task.type == TaskType.SOURCES_BACKFILL and task.status == TaskStatus.DONE)
         ]
-        if await repo.scrape_retention_active():
-            retained = sum(1 for task in eligible if task.type in RETAINED_TASK_TYPES)
-            eligible = [task for task in eligible if task.type not in RETAINED_TASK_TYPES]
-        else:
+        backfilled_at = await repo.last_backfill_started_at()
+        held = [
+            task
+            for task in eligible
+            if task.type in RETAINED_TASK_TYPES and scrape_retained(task.finished_at, backfilled_at)
+        ]
+        if held:
+            held_ids = {id(task) for task in held}
+            retained = len(held)
+            eligible = [task for task in eligible if id(task) not in held_ids]
+        if backfilled_at is not None:
             # (fork) 翻译失败 (影片仍是原文) 的刮削任务: 失败只记在任务结果里, 清掉后补译入口就看不见了, 留下.
             failed = await repo.translation_failed_task_ids(
                 task.id for task in eligible if task.type == TaskType.SCRAPE and task.id is not None
