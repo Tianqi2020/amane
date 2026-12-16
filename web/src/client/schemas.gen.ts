@@ -24061,6 +24061,602 @@ export const ReasoningDeltaRowSchema = {
     description: '思考增量; `block_id` 取自协议的消息 id, 前端据此归块而不靠相邻关系.'
 } as const;
 
+export const RecomputeAdoptRequestSchema = {
+    properties: {
+        metadata_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            maxItems: 2000,
+            minItems: 1,
+            title: 'Metadata Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_ids'
+    ],
+    title: 'RecomputeAdoptRequest'
+} as const;
+
+export const RecomputeAdoptResponseSchema = {
+    properties: {
+        submitted: {
+            type: 'integer',
+            title: 'Submitted'
+        },
+        skipped: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Skipped',
+            description: '没有「有差异」的当前结果的影片 id (没排任务)'
+        },
+        task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'submitted'
+    ],
+    title: 'RecomputeAdoptResponse'
+} as const;
+
+export const RecomputeResultSchema = {
+    properties: {
+        type: {
+            type: 'string',
+            const: 'recompute',
+            title: 'Type',
+            default: 'recompute'
+        },
+        run_id: {
+            type: 'string',
+            title: 'Run Id',
+            default: ''
+        },
+        scope: {
+            type: 'string',
+            title: 'Scope',
+            default: 'all'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            default: 0
+        },
+        done: {
+            type: 'integer',
+            title: 'Done',
+            default: 0
+        },
+        same: {
+            type: 'integer',
+            title: 'Same',
+            default: 0
+        },
+        differs: {
+            type: 'integer',
+            title: 'Differs',
+            default: 0
+        },
+        needs_model: {
+            type: 'integer',
+            title: 'Needs Model',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        },
+        by_field: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'By Field',
+            description: '差异按字段计数'
+        },
+        blocked_side_effects: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Blocked Side Effects',
+            description: '沙盒里跳过的写操作及涉及的片数'
+        },
+        last_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Id'
+        },
+        complete: {
+            type: 'boolean',
+            title: 'Complete',
+            default: false
+        },
+        duration_s: {
+            type: 'number',
+            title: 'Duration S',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'RecomputeResult'
+} as const;
+
+export const RecomputeResultDetailSchema = {
+    properties: {
+        run_id: {
+            type: 'string',
+            title: 'Run Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        variant: {
+            type: 'string',
+            title: 'Variant',
+            default: ''
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'same',
+                'differs',
+                'needs_model',
+                'failed'
+            ],
+            title: 'Status'
+        },
+        changed_fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Changed Fields'
+        },
+        needs_model: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Needs Model',
+            description: '闸门记下的需要模型的步骤 (translate:title ...)'
+        },
+        locked_fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Locked Fields',
+            description: '候选与库里不同、但被锁定的字段'
+        },
+        blocked_side_effects: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Blocked Side Effects'
+        },
+        raw_only_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Raw Only Sites'
+        },
+        sources_only_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sources Only Sites'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error'
+        },
+        created_at: {
+            type: 'string',
+            title: 'Created At'
+        },
+        detail: {
+            additionalProperties: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'object',
+            title: 'Detail',
+            description: '字段 -> {stored, candidate}'
+        }
+    },
+    type: 'object',
+    required: [
+        'run_id',
+        'metadata_id',
+        'number',
+        'status',
+        'created_at'
+    ],
+    title: 'RecomputeResultDetail'
+} as const;
+
+export const RecomputeResultItemSchema = {
+    properties: {
+        run_id: {
+            type: 'string',
+            title: 'Run Id'
+        },
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        variant: {
+            type: 'string',
+            title: 'Variant',
+            default: ''
+        },
+        status: {
+            type: 'string',
+            enum: [
+                'same',
+                'differs',
+                'needs_model',
+                'failed'
+            ],
+            title: 'Status'
+        },
+        changed_fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Changed Fields'
+        },
+        needs_model: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Needs Model',
+            description: '闸门记下的需要模型的步骤 (translate:title ...)'
+        },
+        locked_fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Locked Fields',
+            description: '候选与库里不同、但被锁定的字段'
+        },
+        blocked_side_effects: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Blocked Side Effects'
+        },
+        raw_only_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Raw Only Sites'
+        },
+        sources_only_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sources Only Sites'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error'
+        },
+        created_at: {
+            type: 'string',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: [
+        'run_id',
+        'metadata_id',
+        'number',
+        'status',
+        'created_at'
+    ],
+    title: 'RecomputeResultItem'
+} as const;
+
+export const RecomputeResultsResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/RecomputeResultItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'RecomputeResultsResponse'
+} as const;
+
+export const RecomputeRunItemSchema = {
+    properties: {
+        run_id: {
+            type: 'string',
+            title: 'Run Id'
+        },
+        scope: {
+            type: 'string',
+            title: 'Scope'
+        },
+        params: {
+            additionalProperties: true,
+            type: 'object',
+            title: 'Params'
+        },
+        state: {
+            anyOf: [
+                {
+                    type: 'string',
+                    enum: [
+                        'running',
+                        'done',
+                        'interrupted',
+                        'failed'
+                    ]
+                },
+                {
+                    type: 'string'
+                }
+            ],
+            title: 'State'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total',
+            default: 0
+        },
+        done: {
+            type: 'integer',
+            title: 'Done',
+            default: 0
+        },
+        counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Counts',
+            description: '状态计数 (same / differs / needs_model / failed), 差异按 field:<名>, 跳过的写操作按 blocked:<名>'
+        },
+        last_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Id'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id'
+        },
+        created_at: {
+            type: 'string',
+            title: 'Created At'
+        },
+        finished_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Finished At'
+        }
+    },
+    type: 'object',
+    required: [
+        'run_id',
+        'scope',
+        'state',
+        'created_at'
+    ],
+    title: 'RecomputeRunItem'
+} as const;
+
+export const RecomputeRunsResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/RecomputeRunItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'items'
+    ],
+    title: 'RecomputeRunsResponse'
+} as const;
+
+export const RecomputeStartRequestSchema = {
+    properties: {
+        scope: {
+            type: 'string',
+            enum: [
+                'all',
+                'metadata_ids',
+                'rule_change_id',
+                'stale_since'
+            ],
+            title: 'Scope',
+            default: 'all'
+        },
+        metadata_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Metadata Ids',
+            description: 'scope=metadata_ids 时的影片 id'
+        },
+        rule_change_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Rule Change Id',
+            description: 'scope=rule_change_id: 规则变更登记编号 (如 PR142), 范围是还没按它重跑过的影片'
+        },
+        stale_since: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Stale Since',
+            description: 'scope=stale_since: 最近一次判定早于这个时刻 (或没有判定) 的影片'
+        },
+        allow_model_calls: {
+            type: 'boolean',
+            title: 'Allow Model Calls',
+            description: '允许调用模型 (翻译 / 裁决); 默认不调, 需要模型的字段只记「需要模型」',
+            default: false
+        },
+        max_per_second: {
+            type: 'integer',
+            maximum: 200,
+            minimum: 1,
+            title: 'Max Per Second',
+            description: '每秒最多重算这么多部',
+            default: 10
+        },
+        batch: {
+            type: 'integer',
+            maximum: 2000,
+            minimum: 1,
+            title: 'Batch',
+            description: '每批部数; 每批结束写一次进度与结果',
+            default: 200
+        },
+        run_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Run Id',
+            description: '续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做'
+        },
+        after_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'After Id',
+            description: '只做 id 大于它的影片 (续跑时缺省取这次运行记下的 last_id)'
+        }
+    },
+    type: 'object',
+    title: 'RecomputeStartRequest',
+    description: '发起离线重算 (字段同 ``RecomputePayload``).'
+} as const;
+
+export const RecomputeStartResponseSchema = {
+    properties: {
+        task_id: {
+            type: 'integer',
+            title: 'Task Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'task_id'
+    ],
+    title: 'RecomputeStartResponse'
+} as const;
+
 export const RefreshResultSchema = {
     properties: {
         type: {
@@ -32723,6 +33319,9 @@ export const TaskResponseSchema = {
                             $ref: '#/components/schemas/OutputsCheckResult'
                         },
                         {
+                            $ref: '#/components/schemas/RecomputeResult'
+                        },
+                        {
                             $ref: '#/components/schemas/FacetDedupResult'
                         },
                         {
@@ -32796,6 +33395,7 @@ export const TaskResponseSchema = {
                             performer_flag_sync: '#/components/schemas/PerformerFlagSyncResult',
                             poster_upscale: '#/components/schemas/PosterUpscaleResult',
                             r18_import: '#/components/schemas/R18ImportResult',
+                            recompute: '#/components/schemas/RecomputeResult',
                             refresh: '#/components/schemas/RefreshResult',
                             rescrape: '#/components/schemas/RescrapeResult',
                             review_rejudge: '#/components/schemas/ReviewRejudgeResult',
@@ -33006,7 +33606,8 @@ export const TaskTypeSchema = {
         'forum_search',
         'file_marks',
         'actor_dup_merge',
-        'review_rejudge'
+        'review_rejudge',
+        'recompute'
     ],
     title: 'TaskType'
 } as const;
