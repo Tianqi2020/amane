@@ -144,7 +144,7 @@ DEDUP_KINDS: tuple[FacetKind, ...] = (
     FacetKind.DIRECTOR,
 )
 _UNDOABLE = (FacetDedupStatus.AUTO_MERGED, FacetDedupStatus.MERGED)
-_CASE_BY_CASE_SOURCES = (FacetDedupSource.SOUGOUWIKI, FacetDedupSource.SITE_ID)
+_CASE_BY_CASE_SOURCES = (FacetDedupSource.SOUGOUWIKI, FacetDedupSource.SITE_ID, FacetDedupSource.CAST_NAME)
 """逐条追加的待审行来源 (演员刮削 / 存量核对、演员重复核对任务): 分类查重不整体重算它们, 只清掉过时的; 并掉 / 改名后涉及已不存在的名字的行作废."""
 
 

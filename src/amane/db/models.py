@@ -712,6 +712,10 @@ class Actor(SQLModel, table=True):
     last_scraped_at: datetime | None = None
     """最近一次演员刮削结束的时间 (成功或失败都写, 任务记录被清掉也不丢); 空 = 从没刮削过. 落盘前确认的「演员资料未刮削」据此判断."""
 
+    data_exhausted_at: datetime | None = None
+    """各站已查、来源没有资料: 该查的站都查过 (没有失败、没有退回旧快照), 有站点身份核对通过, 头像、生日、简介却都还是空 (单片演员、新人)
+    时记下判定的时间; 之后不再判定为空则清掉. 30 天 (``actor_scraping.cache_max_age_days``) 内不为「缺资料」重抓, 满了照常重查."""
+
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 
@@ -838,6 +842,19 @@ class ActorFieldReview(SQLModel, table=True):
     resolved_at: datetime | None = None
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
+
+
+class ActorSiteRetry(SQLModel, table=True):
+    """演员某个站因请求失败 (age_verification / cloudflare / timeout 等) 被定时重排「只请求这个站」的次数 (``handlers/actor_retry.py``).
+
+    ``(actor_id, site)`` 唯一; 站点快照不再带失败标记 (请求成功) 后由调度器清掉, 之后再失败重新从 0 数."""
+
+    __tablename__ = "actor_site_retries"  # type: ignore[assignment]
+
+    actor_id: int = Field(foreign_key="actors.id", primary_key=True, ondelete="CASCADE")
+    site: str = Field(primary_key=True)
+    retries: int = 0
+    last_retry_at: datetime = Field(default_factory=_utcnow)
 
 
 class ActorIdentityRecord(SQLModel, table=True):
@@ -1673,6 +1690,9 @@ class FacetDedupSource(StrEnum):
     """打码写法 (●○ 等) 与库里完整写法通配一致 (``facet_dedup.mask_candidates``)."""
     SITE_ID = "site_id"
     """演员库里两条实体的资料站 id 一致 (Q185, ``ACTOR_DUP_MERGE``): 强证据自动合并 (``auto_merged``), 弱证据 / 有矛盾的记待审."""
+    CAST_NAME = "cast_name"
+    """演员刮削时, 库里这位演员影片的网上出演名单写的是站点页面上的名字、而这个名字是库里另一位演员: 只记待审, 不自动合并
+    (名字相近的不自动合并; 合并时用现艺名, 旧署名存为别名)."""
 
 
 class FacetDedupReview(SQLModel, table=True):

@@ -90,3 +90,11 @@ async def test_actor_entities_by_names_batches_and_skips_ambiguous(repo: Reposit
     assert found["SharedAlias"][0] == frozenset()
     assert found["Gamma"][1] is ActorGender.MALE
     assert "Nobody" not in found
+
+
+async def test_gender_seeded_from_a_film_list_is_marked_unconfirmed(repo: Repository) -> None:
+    """性别只来自影片名单: 值照旧, 但 field_sources.gender 记 ``film_cast`` (未经演员资料站证实)."""
+    await repo.upsert_metadata(number="GU-1", actors=["Seeded"], actor_genders={"Seeded": ActorGender.FEMALE})
+    actor = (await repo.get_actors_by_names(["Seeded"]))[0]
+    assert actor.gender is ActorGender.FEMALE
+    assert actor.field_sources.get("gender") == "film_cast"

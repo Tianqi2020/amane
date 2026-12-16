@@ -103,6 +103,7 @@ if TYPE_CHECKING:
     from ..db.embeddings import EmbeddingStore
     from ..db.repository import Repository
     from ..events import EventBus
+    from ..handlers.actor_retry import ActorRetryScheduler
     from ..handlers.cooldown_retry import CooldownRetryScheduler
     from ..handlers.hot_source import HotSource
     from ..handlers.protocol import TaskHandler
@@ -483,6 +484,8 @@ class AppRuntime:
     """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
     rescue_backoff: RescueBackoffScheduler | None = None
     """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
+    actor_retry: ActorRetryScheduler | None = None
+    """演员站点请求失败后按理由定期重排 (``handlers/actor_retry.py``); 启动编排里挂上, 关闭时停."""
     cooldown_retry: CooldownRetryScheduler | None = None
     """额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (``handlers/cooldown_retry.py``); 启动编排里挂上, 关闭时停."""
     resume_pending: bool = False
@@ -606,6 +609,13 @@ class AppRuntime:
                 self.repo, lambda: self.config.hot, lambda: self.worker.is_paused
             )
         self.rescue_backoff.start()
+    def start_actor_retry(self) -> None:
+        """挂上并启动演员站点失败后的定期重排 (幂等)."""
+        if self.actor_retry is None:
+            from ..handlers.actor_retry import ActorRetryScheduler
+
+            self.actor_retry = ActorRetryScheduler(self.repo, lambda: self.config.hot, lambda: self.worker.is_paused)
+        self.actor_retry.start()
 
     def start_cooldown_retry(self) -> None:
         """挂上并启动冷却后自动重裁 (幂等)."""
@@ -959,6 +969,8 @@ class AppRuntime:
                     await worker.wait_stopped()
             for worker in workers:
                 await worker.shutdown_active()
+            if self.actor_retry is not None:
+                await self.actor_retry.aclose()
             if self.cooldown_retry is not None:
                 await self.cooldown_retry.aclose()
             if self.rescue_backoff is not None:

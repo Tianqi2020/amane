@@ -325,6 +325,7 @@ async def test_actor_scrape_missing_actor(repo: Repository, hot: HotSettings) ->
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_actor_scrape_reuses_raw_when_metadata_cache_enabled(repo: Repository, hot: HotSettings) -> None:
+    hot.actor_scraping.cache_max_age_days = 0  # 这条测的是缓存复用, 不是快照时效 (没有取得时间的快照按过期算)
     actor_id = await _actor_id(repo, "Cached")
     actor = await repo.get_actor(actor_id)
     assert actor is not None
@@ -483,6 +484,7 @@ async def test_actor_scrape_invalid_raw_falls_through_to_fetch(repo: Repository,
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_actor_scrape_male_skips_female_only_sites_and_raw(repo: Repository, hot: HotSettings) -> None:
+    hot.actor_scraping.cache_max_age_days = 0  # 这条测的是缓存复用, 不是快照时效 (没有取得时间的快照按过期算)
     hot.actor_scraping.profile_sites = [SiteName.MINNANO, SiteName.WIKIPEDIA]
     hot.actor_scraping.image_sites = [SiteName.GFRIENDS]
     actor_id = await _actor_id(repo, "MaleActor", gender=ActorGender.MALE)
@@ -770,6 +772,7 @@ async def test_actor_scrape_second_phase_after_gender_learned(
 @pytest.mark.asyncio(loop_scope="function")
 async def test_actor_scrape_second_phase_reuses_raw_snapshot(repo: Repository, hot: HotSettings) -> None:
     """暂缓站随学到的性别进入第二段时读 raw 快照, 不发请求."""
+    hot.actor_scraping.cache_max_age_days = 0  # 这条测的是缓存复用, 不是快照时效 (没有取得时间的快照按过期算)
     hot.actor_scraping.profile_sites = [SiteName.WIKIPEDIA, SiteName.MINNANO]
     hot.actor_scraping.image_sites = [SiteName.GFRIENDS]
     actor_id = await _actor_id(repo, "Cached", gender=ActorGender.UNKNOWN)

@@ -4,8 +4,10 @@ import time
 from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, ClassVar, Protocol
+from urllib.parse import urljoin
 
 import structlog
+from parsel import Selector
 
 from ...net.connectivity import ConnectivityOutcome
 from ...net.cookie_import import live_cookies
@@ -25,6 +27,28 @@ if TYPE_CHECKING:
 searched_urls: ContextVar[list[str] | None] = ContextVar("actor_searched_urls", default=None)
 """(fork, Q230) 演员刮削设一个空列表; 爬虫搜索阶段拿到详情页网址就追加进去. 取回被排队上限取消 (任务上下文是拷贝, 只有共享的可变列表能带出
 来) 时, 补抓任务凭它直接取详情页, 不再重新搜索 (``handlers/actor_defer.py``)."""
+
+
+film_window_start: ContextVar[str | None] = ContextVar("actor_film_window_start", default=None)
+"""演员刮削设成库里这位演员最早一部影片的发行日 (``YYYY-MM-DD``): 站点作品表没列全 (分页) 时, 作品页翻到最早日期不晚于它为止,
+才能判断「库里的影片都在页面窗口内」. 没设 (None) 不翻页."""
+
+MAX_EXTRA_FILM_PAGES = 3
+"""为覆盖库里影片的日期最多多翻几页. 每翻一页多 1 次请求 (同一个站点主机、同样的限速), 一位演员最多多 3 次, 只发生在作品表没列全、
+最早日期仍晚于库里最早影片时; 列全了、或第一页已经够早的演员一次也不多."""
+
+
+def merge_film_pages(first: ActorMetadata, more: ActorMetadata) -> ActorMetadata:
+    """把下一页的作品并进第一页的结果 (番号 / 标题去重保序, 最早日期取更早的, 是否列全以最后一页为准)."""
+    dates = [d for d in (first.films_oldest, more.films_oldest) if d]
+    return first.model_copy(
+        update={
+            "film_numbers": list(dict.fromkeys([*first.film_numbers, *more.film_numbers])),
+            "film_titles": list(dict.fromkeys([*first.film_titles, *more.film_titles])),
+            "films_oldest": min(dates) if dates else None,
+            "films_complete": more.films_complete,
+        }
+    )
 
 
 class ActorFetcher(Protocol):
@@ -72,6 +96,40 @@ class ActorCrawler(ABC):
         except AttributeError:
             self._logger = structlog.get_logger(f"amane.crawlers.actor.{self.name}")
             return self._logger
+
+    async def _more_film_pages(
+        self,
+        first: ActorMetadata | None,
+        text: str,
+        page_url: str,
+        *,
+        next_xpath: str,
+        load: Callable[[str], Awaitable[str]],
+        parse: Callable[[str, str], ActorMetadata | None],
+    ) -> ActorMetadata | None:
+        """作品表没列全且最早日期晚于库里最早影片 (``film_window_start``) 时, 顺着「下一页」链接多翻几页 (最多 ``MAX_EXTRA_FILM_PAGES``).
+
+        ``next_xpath`` 取下一页链接的 href; ``load(url)`` 取页面原文; ``parse(text, url)`` 解析一页. 取不到页、解析不出就停, 用已有的结果."""
+        target = film_window_start.get()
+        if first is None or target is None:
+            return first
+        merged = first
+        for _ in range(MAX_EXTRA_FILM_PAGES):
+            if merged.films_complete or (merged.films_oldest is not None and merged.films_oldest <= target):
+                break
+            href = Selector(text=text).xpath(next_xpath).get()
+            if not href:
+                break
+            page_url = urljoin(page_url, href)
+            try:
+                text = await load(page_url)
+            except SourceError:
+                break
+            more = parse(text, page_url)
+            if more is None:
+                break
+            merged = merge_film_pages(merged, more)
+        return merged
 
     def not_configured_reason(self) -> str | None:
         """缺必需设置 (如 API token) 时返回原因: 调用方跳过本站、不算失败也不记警告 (Q203). 缺省 ``None`` = 可用."""

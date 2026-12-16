@@ -50,7 +50,7 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 | 字段类型 | 存储方式 | 取舍 |
 |----------|---------|----------|
-| 单源字段 (`title`, `studio`, `plot`, ...) | 沿链取首个非空值; 列表型 (标签 / 导演) 整份列表取首个非空; 演员见 `aggregate/engine.py::_merge_actor_lists`: 首个非空来源为主选 (javlibrary 每部最多只列 10 人, 恰为 10 人时不单独定名单), 链上别的来源完整包含它且人更多时改用该来源, 互不包含时不在名单里的人要出现在至少两个独立站点才补入, 男优不因此补入; 同一人按名字写法与演员库别名表判断 | 覆盖大多数场景 | 覆盖大多数场景 |
+| 单源字段 (`title`, `studio`, `plot`, ...) | 沿链取首个非空值; 列表型 (标签 / 导演) 整份列表取首个非空; 演员见 `aggregate/engine.py::_merge_actor_lists`: 首个非空来源为主选 (javlibrary 每部最多只列 10 人, 恰为 10 人时不单独定名单), 链上别的来源完整包含它且人更多时改用该来源, 互不包含时不在名单里的人要出现在至少两个独立站点才补入, 男优不因此补入; **只留女演员 (用户 2026-12-16 定, 与 NFO 一致)**: 合成之后 (`actor_merge.drop_male_actors`, 由 `_resolve_actors` 调用, 旧 NFO 并集也经过它) 把男演员从名单剔除 —— 自己标了男、任一来源 (含旧 NFO 快照) 里同一个人标了男、或演员库里这个人的实体性别是男 (`_Genders` 口径); 性别未知的保留; 剔除的人记进 `field_notes['actors']` (`male_removed:名字、…`); 男演员实体本身不删, 之后成孤儿由孤儿清理按规则处理 (有资料的受保护). 名单只有男演员 (剔除会变空) 时原样保留并记 `field_notes['actors'] = only_male_actors` 留给人工; 性别只来自影片出演名单、没有演员资料站证实的演员, `field_sources['gender']` 记 `film_cast` (值不变; 存量 field_sources.gender 为空的同样按「未证实」看, 不迁移). 存量 (已关联男演员的影片) 用 `parts=["metadata"]` 的重刮、只用库里快照重新合并 (`use_cache` 含 `metadata`, 不联网); 同一人按名字写法与演员库别名表判断 | 覆盖大多数场景 | 覆盖大多数场景 |
 | 聚合类 URL (`poster_urls`, `thumb_urls`, ...) | list, 按字段站点顺序拼接各站非空值 (相同 URL 保留首次), 物化后成功者前置 (见 [task-system.md](task-system.md)) | 下载时顺序尝试, 某站失效不需重新刮削 |
 | `extrafanart_urls` / `scores` | `dict[site, …]` 按站点分组; **首项即取值** (剧照集与单值评分都取第一个站点) | 集合与量表都站点特异. 顺序参与真值: 剧照的键序变化必须落库并通知下游; 评分的键序变化只需落库. `scores` 是归一后的十分制, 原分与来源满分只存在 `raw` 快照里 |
 | `rating` | 综合评分, 派生列; 不是真值, 不进 `MetadataFields` | 由 `aggregate/rating.py::compute_rating` 按 `scores`、`raw` 中各站 `score_count` 与锁定集合派生: 评分被锁定或 `rating.mode = priority` 时取 `scores` 首值, 否则人数加权并做贝叶斯修正. 写入时重算: `upsert_metadata` / `update_metadata` 写完列后计算; `merge_metadata_entries` 不重算. 全库重算 `recompute_ratings` 分批各取一次写锁, 只写变化的行, 不改 `updated_at`, 触发时机为进程启动与热配置 `rating` 段变化. 排序、NFO `<rating>` 与 API `score` 读生效分 (见下一行), 综合评分为空时回退 `scores` 首值 |
@@ -244,3 +244,8 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 ## 用户注解 (与爬取隔离)
 
 `UserTag` 经 `MetadataUserTag` / `ActorUserTag` 分别挂载到影片与演员, 两张关联表结构相同、均不保序; 收藏只是其中一条按名称锚定的标签, 没有独立列. `Comment` 绑定于 Metadata. 挂载与卸载都只经批量端点, 语义见 [api.md](api.md). `FacetKind.USER_TAG` 的 count 恒为**关联 Metadata 数**, 演员挂载不参与 (与其它分类的 count 口径一致). 刮削路径**绝不触碰**这些表.
+
+
+**演员「各站已查、来源没有资料」(`actors.data_exhausted_at`)**: 演员刮削 (含 `offline` 离线重算, 同条件、不联网) 结束时, 该查的站都查过 (没有失败、没有退回旧快照), 有站点身份核对通过 (`accepted`), 而头像、生日、简介仍都为空 (单片演员、新人), 就记下判定时间; 之后不再满足则清掉. 期内 (`actor_scraping.cache_max_age_days`, 默认 30 天) 缓存复用不再因快照过期 / 没有取得时间重抓 (`ActorScrapeHandler._expired_snapshot_sites`), 满期照常重查. 演员列表 / 详情接口返回该字段; 演员详情在「暂无头像」处提示「各站已查, 来源没有」.
+
+**演员站点失败重排次数 (`actor_site_retries`)**: `(actor_id, site)` 主键, `retries` / `last_retry_at`; 见 task-system.md「演员站点失败定期重排」. 站点后来取到数据 (快照不再带失败标记) 时清掉对应行.
