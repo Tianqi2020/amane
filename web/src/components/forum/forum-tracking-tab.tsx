@@ -122,8 +122,16 @@ export function ForumTrackingTab() {
             <Table highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
-                  <SortableTh field="number" label={t("forum:links.tracking.number")} {...sortProps} />
-                  <SortableTh field="status" label={t("forum:links.tracking.status")} {...sortProps} />
+                  <SortableTh
+                    field="number"
+                    label={t("forum:links.tracking.number")}
+                    {...sortProps}
+                  />
+                  <SortableTh
+                    field="status"
+                    label={t("forum:links.tracking.status")}
+                    {...sortProps}
+                  />
                   <SortableTh
                     field="origin"
                     label={t("forum:links.tracking.origin")}

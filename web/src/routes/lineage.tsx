@@ -18,11 +18,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { useTranslation } from "react-i18next";
 import { lineageRescrapeMutation, lineageTraceMutation } from "@/client/@tanstack/react-query.gen";
-import type { LineageTraceRequest, LineageTraceResponse } from "@/client/types.gen";
+import type {
+  LineageSelfCheckIssue,
+  LineageTraceRequest,
+  LineageTraceResponse,
+  LineageTraceRow,
+} from "@/client/types.gen";
 import { BARRED_VERDICTS, useLineageLabels } from "@/components/metadata/lineage-labels";
 import { EmptyState } from "@/components/common/empty-state";
 import { PageHeader } from "@/components/common/page-header";
+import { SortableTh } from "@/components/common/sortable-th";
 import { extractErrorMessage } from "@/lib/api-error";
+import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const PRESETS = [
@@ -82,6 +89,15 @@ export const Route = createFileRoute("/lineage")({
   component: LineagePage,
 });
 type Preset = (typeof PRESETS)[number];
+
+type RowSortKey = "number" | "field" | "value" | "source" | "verdict" | "judgedAt";
+type IssueSortKey = "number" | "field" | "issue" | "detail";
+const ISSUE_ACCESSORS: SortAccessors<LineageSelfCheckIssue, IssueSortKey> = {
+  number: (i) => i.number,
+  field: (i) => i.field,
+  issue: (i) => i.kind,
+  detail: (i) => i.detail,
+};
 
 const PRESET_BODY: Record<Preset, Partial<LineageTraceRequest>> = {
   barred: { verdicts: ["excluded", "held"] },
@@ -285,6 +301,28 @@ function LineagePage() {
 
   const numbersInResult = useMemo(() => Object.keys(result?.suspect_sites ?? {}), [result]);
 
+  // 两张结果表都是一次取全的查询结果, 前端排序; 状态不进地址 (地址只记查询条件, 提交时整体替换)
+  const rowSort = useLocalSort<RowSortKey>();
+  const issueSort = useLocalSort<IssueSortKey>();
+  const rowAccessors = useMemo<SortAccessors<LineageTraceRow, RowSortKey>>(
+    () => ({
+      number: (r) => r.number,
+      field: (r) => r.field,
+      value: (r) => shown(r.value),
+      source: (r) => (r.origin === "site" ? (r.source_key ?? "") : labels.origin(r.origin)),
+      verdict: (r) => (r.verdict ? labels.verdict(r.verdict) : null),
+      judgedAt: (r) => r.judged_at,
+    }),
+    [labels],
+  );
+  const sortedRows = useSortedRows(result?.rows ?? [], rowAccessors, rowSort.sortBy, rowSort.order);
+  const sortedIssues = useSortedRows(
+    result?.issues ?? [],
+    ISSUE_ACCESSORS,
+    issueSort.sortBy,
+    issueSort.order,
+  );
+
   const download = () => {
     if (!result) return;
     const blob = new Blob([toTsv(result.rows)], { type: "text/tab-separated-values" });
@@ -403,14 +441,14 @@ function LineagePage() {
           <Table withRowBorders fz="sm">
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>{t("col.number")}</Table.Th>
-                <Table.Th>{t("col.field")}</Table.Th>
-                <Table.Th>{t("col.issue")}</Table.Th>
-                <Table.Th>{t("col.detail")}</Table.Th>
+                <SortableTh field="number" label={t("col.number")} {...issueSort} />
+                <SortableTh field="field" label={t("col.field")} {...issueSort} />
+                <SortableTh field="issue" label={t("col.issue")} {...issueSort} />
+                <SortableTh field="detail" label={t("col.detail")} {...issueSort} />
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
-              {result.issues.map((i, idx) => (
+              {sortedIssues.map((i, idx) => (
                 <Table.Tr key={`${i.number}-${i.kind}-${i.field ?? ""}-${idx}`}>
                   <Table.Td>{i.number}</Table.Td>
                   <Table.Td>{i.field ?? "—"}</Table.Td>
@@ -454,16 +492,16 @@ function LineagePage() {
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th />
-                  <Table.Th>{t("col.number")}</Table.Th>
-                  <Table.Th>{t("col.field")}</Table.Th>
-                  <Table.Th>{t("col.value")}</Table.Th>
-                  <Table.Th>{t("col.source")}</Table.Th>
-                  <Table.Th>{t("col.verdict")}</Table.Th>
-                  <Table.Th>{t("col.judgedAt")}</Table.Th>
+                  <SortableTh field="number" label={t("col.number")} {...rowSort} />
+                  <SortableTh field="field" label={t("col.field")} {...rowSort} />
+                  <SortableTh field="value" label={t("col.value")} {...rowSort} />
+                  <SortableTh field="source" label={t("col.source")} {...rowSort} />
+                  <SortableTh field="verdict" label={t("col.verdict")} {...rowSort} />
+                  <SortableTh field="judgedAt" label={t("col.judgedAt")} {...rowSort} />
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
-                {result.rows.map((r) => (
+                {sortedRows.map((r) => (
                   <Table.Tr key={r.id}>
                     <Table.Td>
                       <Checkbox
