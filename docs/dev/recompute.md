@@ -15,14 +15,16 @@
 
 默认**不调模型**. 重算任务用 `offline_gate(OfflineGate(allow_calls=False))` 包住管线; 每个真正发模型请求的地方 (翻译、裁决、类别判定、分类查重、本机 Claude CLI) 在发出前先 `offline.check(label)`: 闸门不放行时记下标签 (`translate:title` / `adjudicate:plot` / `genre_judge` ...) 并抛 `ModelCallSkipped`, 调用点当作「没有答复」. 留存的答复 (译文缓存、裁决留存; 译文缓存**严格只认同一模型**) 在发请求之前就被复用, 不算需要模型. `tests/llm/test_offline_gate_contract.py` 用 AST 扫 `src/amane`: 凡调用 `model_request(` 或本机 CLI `ask` / `ask_answer` 的函数, 必须先 `offline.check`. 例外: `agent/` (助理对话与会话命名) 与 `api/` 不在刮削管线里, 不扫.
 
-`allow_model_calls=true` 时闸门放行, 其余不变 (仍然只算不写).
+`allow_model_calls=true` 时闸门放行, 其余不变 (仍然不写主库 / 第二层 / 第一层), 但模型调用本身有两处**有意保留**的写入, 方便采用时复用: ① 译文缓存 (`translator._translate_llm` 的 `self._cache.put`, 主库之外的 `trans` 缓存); ② 裁决留存 (`adjudicator._ask_kept` 的 `store.append`). 这两处不在 `blocked_side_effects` 里 (它们不是被拦下的, 是有意放行的), 登记在这里: 采用时同一模型下译文缓存与留存答复会被复用, 不再次调用模型.
+
+**已知限制**: 模型闸门的合同测试 (`tests/llm/test_offline_gate_contract.py`) 的 AST 只认固定写法 (`model_request(`、本机 CLI 的 `ask` / `ask_answer`); 以后换了调用写法要同步改测试. 现在刮削管线里的调用点都已接了闸门.
 
 ## 任务 `RECOMPUTE`
 
 载荷 `RecomputePayload`: `scope` = `all` / `metadata_ids` / `rule_change_id` (登记表里还没按该规则重跑的影片, 口径同 `lineage/rule_changes.py`) / `stale_since` (最近一次判定早于某时刻的影片), `allow_model_calls` (默认 false), `max_per_second` (默认 10), `batch` (默认 200), `run_id` / `after_id` (续跑).
 
 - 按影片 id 升序分批; 每批结束写一次结果与进度 (`last_id`); 取消 / 中断后用 `run_id` 续跑, 沿用编号与计数, 从 `last_id` 之后接着做. 每部片之间 `sleep(1 / max_per_second)`.
-- 单部片失败只记 `failed` (不影响其它); 比对只看「刮削会写进库」的文本 / 数值 / 名单字段, 名字类字段按 `match_key` 比较 (写法差异不算不同), 综合评分按当前评分设置重新派生. **锁定字段**单列为 `locked` (重算与采用都不会改它们), **需要模型才算得出的字段**单列为 `needs_model`, 都不计入 `changed`.
+- 单部片失败只记 `failed` (不影响其它); 比对只看「刮削会写进库」的文本 / 数值 / 名单字段, 比较是**精确**的 (名单按 `lineage/rows.py::expand` 的逐项、按顺序比), 只有写法不同 (`match_key` 相同: 全半角、大小写、简繁) 的另标 `spelling_only` (仍算差异, 不当 same, 界面单独标出); 综合评分按当前评分设置重新派生. `COMPARED_FIELDS` 由合同测试保证等于第二层登记字段 (`RECORDED`) 减去图片 / 预告地址; `needs_model` 的映射见 `lineage/recompute.py::needs_model_fields` (`adjudicate:unmask` -> 标题 / 简介 / 系列; 身份裁决与不认识的标签 -> 整部片). **锁定字段**单列为 `locked` (重算与采用都不会改它们), **需要模型才算得出的字段**单列为 `needs_model`, 都不计入 `changed`.
 - 状态: `same` / `differs` / `needs_model` / `failed`.
 - 只写第二层 `lineage.db` 的两张表 (只追加, 同一部片只留最新结果行): `recompute_runs` (一次运行一行, 进度变化追加新行取代旧行) 与 `recompute_results` (列含 `changed_fields`、`needs_model`、`locked_fields`、`blocked_side_effects`、`raw_only_sites`、`sources_only_sites`; `detail` 是 zstd JSON, 只有 `differs` 的有, 记 `{字段: {stored, candidate}}`). **不写** `field_values` / `identity_judgments`, 不写主库、NFO、图片, 不排任何后续任务 (含整理); `held_types` 里的 `organize` 不受影响.
 - 并发 1, 与会改名 / 并入分类与演员的任务 (`FACET_NAMES_SYNC`、`FACET_DEDUP`、`ACTOR_DUP_MERGE`、`REVIEW_REJUDGE`) 互斥, 与刮削不互斥. 不在 `REQUEUE_REASONS` 里 (中断后不自动重排, 用 `run_id` 续跑).
@@ -33,11 +35,13 @@
 |---|---|
 | `POST /api/recompute` | 提交; 同类任务在排队 / 运行时 409 |
 | `GET /api/recompute/runs` | 运行列表 (状态、进度、各状态计数) |
-| `GET /api/recompute/runs/{run_id}/results?status=&field=&page=` | 该次运行的逐片结果 (每部片只算最新一次的结果) |
+| `GET /api/recompute/runs/{run_id}/results?status=&field=&page=` | 该次运行的逐片结果 (**每部片只留最新一次的结果**: 之后别的运行重算过同一部片, 这里就看不到它了; 过滤与分页在 SQL 里做) |
 | `GET /api/recompute/results/{metadata_id}` | 单片结果与逐字段差异 (`stored` / `candidate`) |
-| `POST /api/recompute/adopt` | 对「当前结果为 differs」的片排普通刮削 `ScrapePayload(offline=True, no_organize=True)`; 其它片跳过 |
+| `POST /api/recompute/adopt` | 对「当前结果为 differs」的片排普通刮削 `ScrapePayload(offline=True, no_organize=True)`; 其它片跳过. 请求可带 `digests` (影片 id -> 审过的结果 `digest`): 与当前结果的候选摘要不等 (审过之后又重算过) 的拒绝并列进响应的 `stale`, 提示重新审 |
 
-`ScrapePayload.offline`: 与沙盒同一份快照 (来源库当前行)、所有站只用缓存、不请求兜底站、模型闸门不放行, 但**正常写库、写第二层**; 这部片需要模型才算得出的字段会让这次刮削失败、什么也不写 (免得没译的原文盖掉库里的译文). 所以采用写出的值等于审过的候选值.
+`ScrapePayload.offline`: 与沙盒同一份快照 (来源库当前行)、所有站只用缓存、不请求兜底站、模型闸门不放行, 但**正常写库、写第二层**; 这部片需要模型才算得出的字段会让这次刮削失败、什么也不写 (免得没译的原文盖掉库里的译文). 所以采用写出的值等于审过的候选值. 采用时标签收敛不登记未知类别、不落译名、解锁与翻译健康记录都放在「确定不需要模型」之后 (或跳过), 需要模型时什么都不写.
+
+**采用会联网** (G3): 「采用」不是纯离线——它走普通刮削的后半段, 会**下载 / 物化图片** (封面、缩略图、预告、剧照) 并可能排后续任务 (如 `ACTOR_SCRAPE` 补演员资料); 只有「抓站点数据」这一段是离线的 (快照来自来源库、不请求兜底站、不调模型). 界面「采用」按钮旁有同样的说明. 离线重算本身 (只算不采用) 完全不联网.
 
 界面在「来源追溯」页最下面的「离线重算」一节: 发起 (范围、每秒几部、「允许调用模型」默认关并说明)、运行列表、按状态 / 字段筛选的结果表、逐字段差异展开、多选「采用 (只刮削, 不整理)」.
 
