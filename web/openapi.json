@@ -35812,7 +35812,7 @@
         ],
         "title": "OverviewTranslationStatus"
       },
-      "PagesCheckItemResult": {
+      "PagesCheckItemRow": {
         "properties": {
           "category": {
             "type": "string",
@@ -35882,7 +35882,7 @@
           "subject_kind",
           "subject_key"
         ],
-        "title": "PagesCheckItemResult"
+        "title": "PagesCheckItemRow"
       },
       "PagesCheckItemsResponse": {
         "properties": {
@@ -35905,7 +35905,7 @@
           },
           "items": {
             "items": {
-              "$ref": "#/components/schemas/PagesCheckItemResult"
+              "$ref": "#/components/schemas/PagesCheckItemRow"
             },
             "type": "array",
             "title": "Items"
@@ -44196,7 +44196,7 @@
           },
           "items": {
             "items": {
-              "$ref": "#/components/schemas/PagesCheckItemResult"
+              "$ref": "#/components/schemas/PagesCheckItemRow"
             },
             "type": "array",
             "title": "Items",

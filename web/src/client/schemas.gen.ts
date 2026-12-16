@@ -21605,7 +21605,7 @@ export const OverviewTranslationStatusSchema = {
     title: 'OverviewTranslationStatus'
 } as const;
 
-export const PagesCheckItemResultSchema = {
+export const PagesCheckItemRowSchema = {
     properties: {
         category: {
             type: 'string',
@@ -21675,7 +21675,7 @@ export const PagesCheckItemResultSchema = {
         'subject_kind',
         'subject_key'
     ],
-    title: 'PagesCheckItemResult'
+    title: 'PagesCheckItemRow'
 } as const;
 
 export const PagesCheckItemsResponseSchema = {
@@ -21699,7 +21699,7 @@ export const PagesCheckItemsResponseSchema = {
         },
         items: {
             items: {
-                $ref: '#/components/schemas/PagesCheckItemResult'
+                $ref: '#/components/schemas/PagesCheckItemRow'
             },
             type: 'array',
             title: 'Items'
@@ -30163,7 +30163,7 @@ export const SourcesPagesCheckResultSchema = {
         },
         items: {
             items: {
-                $ref: '#/components/schemas/PagesCheckItemResult'
+                $ref: '#/components/schemas/PagesCheckItemRow'
             },
             type: 'array',
             title: 'Items',
