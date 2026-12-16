@@ -29,6 +29,7 @@ from ..models import (
     MetadataActor,
     Publisher,
     Series,
+    SortOrder,
     Studio,
     Tag,
     TagTranslation,
@@ -47,6 +48,7 @@ from ..repo_types import (
     _utcnow,
 )
 from ..review_rejudge_models import ReviewRejudgeLog  # (fork)
+from ..review_sort import FacetDedupSortField, order_clauses
 from .actor_merge_archive import (
     TargetRestore,
     capture_actor_archive,
@@ -473,8 +475,10 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         kind: FacetKind | None = None,
         offset: int = 0,
         limit: int = 50,
+        sort: FacetDedupSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[FacetDedupReview], int]:
-        """按创建时间倒序; 返回本页与总数."""
+        """默认按创建时间倒序, ``sort`` 给定时按所选字段; 返回本页与总数."""
         async with self._session() as session:
             stmt = select(FacetDedupReview)
             total_stmt = select(count()).select_from(FacetDedupReview)
@@ -484,7 +488,18 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             if kind is not None:
                 stmt = stmt.where(col(FacetDedupReview.kind) == kind)
                 total_stmt = total_stmt.where(col(FacetDedupReview.kind) == kind)
-            stmt = stmt.order_by(col(FacetDedupReview.created_at).desc(), col(FacetDedupReview.id).desc())
+            clauses = order_clauses(
+                {
+                    FacetDedupSortField.KIND: [col(FacetDedupReview.kind)],
+                    FacetDedupSortField.NAMES: [func.json_extract(col(FacetDedupReview.names), "$[0]")],
+                    FacetDedupSortField.VERDICT: [col(FacetDedupReview.confidence)],
+                    FacetDedupSortField.CREATED_AT: [col(FacetDedupReview.created_at)],
+                },
+                sort,
+                order,
+                [col(FacetDedupReview.created_at).desc(), col(FacetDedupReview.id).desc()],
+            )
+            stmt = stmt.order_by(*clauses)
             rows = (await session.exec(stmt.offset(offset).limit(limit))).all()
             total = (await session.exec(total_stmt)).one()
             return list(rows), int(total)
