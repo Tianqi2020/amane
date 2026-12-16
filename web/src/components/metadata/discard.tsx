@@ -5,7 +5,6 @@ import {
   Card,
   Chip,
   Group,
-  Modal,
   Stack,
   TagsInput,
   Text,
@@ -27,6 +26,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import { getTask } from "@/client/sdk.gen";
 import type { MetadataResponse } from "@/client/types.gen";
+import { FormModal } from "@/components/common/form-modal";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
 
@@ -145,7 +145,21 @@ export function DiscardButton({
       >
         {t("discard.action")}
       </Button>
-      <Modal opened={open} onClose={() => setOpen(false)} title={t("discard.title")} size="lg">
+      <FormModal
+        opened={open}
+        onClose={() => setOpen(false)}
+        title={t("discard.title")}
+        size="simple"
+        submitting={mutation.isPending}
+        submitColor="yellow"
+        submitLabel={t("discard.confirm")}
+        onSubmit={() =>
+          mutation.mutate({
+            path: { metadata_id: metadataId },
+            body: { reasons, comment: comment.trim() },
+          })
+        }
+      >
         <Stack gap="md">
           <Alert color="yellow" variant="light">
             {t("discard.notice")}
@@ -178,25 +192,8 @@ export function DiscardButton({
             minRows={2}
             maxRows={6}
           />
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setOpen(false)}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button
-              color="yellow"
-              loading={mutation.isPending}
-              onClick={() =>
-                mutation.mutate({
-                  path: { metadata_id: metadataId },
-                  body: { reasons, comment: comment.trim() },
-                })
-              }
-            >
-              {t("discard.confirm")}
-            </Button>
-          </Group>
         </Stack>
-      </Modal>
+      </FormModal>
     </>
   );
 }

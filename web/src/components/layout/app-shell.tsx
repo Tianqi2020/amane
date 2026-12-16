@@ -59,6 +59,7 @@ import { FeatureHiddenNotice } from "@/components/ui-features/feature-hidden-not
 import { isPathVisible, useFeatureVisible, useHiddenFeatures } from "@/lib/feature-visibility"; // (fork)
 import { APP_NAME, GITHUB_URL } from "@/lib/app";
 import { navItemClick } from "@/lib/nav-defaults";
+import { toneColor } from "@/lib/ui-colors"; // (fork)
 import { shellEnvironment } from "@/lib/shell";
 import { useConnectionStore } from "@/stores/connection";
 import { useUIStore } from "@/stores/ui";
@@ -382,7 +383,7 @@ function TestModeBadge() {
   return (
     <Tooltip label={t("testMode.hint")}>
       <Badge
-        color="orange"
+        color={toneColor("test")}
         variant="filled"
         leftSection={<IconFlask size={12} />}
         style={{ cursor: "pointer", flexShrink: 0 }}

@@ -48,6 +48,7 @@ import type {
   CacheKind,
   SortOrder,
 } from "@/client/types.gen";
+import { FormModal } from "@/components/common/form-modal";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { ResizableTh, SortableTh } from "@/components/common/sortable-th";
@@ -1011,11 +1012,13 @@ export function ActorTable({
         </Stack>
       </Modal>
 
-      <Modal
+      <FormModal
         opened={identity.renameTarget != null}
         onClose={identity.closeRename}
         title={t("common:actions.edit")}
-        centered
+        size="simple"
+        submitting={identity.renamePending}
+        onSubmit={identity.submitRename}
       >
         <Stack>
           <TextInput
@@ -1029,11 +1032,8 @@ export function ActorTable({
               showReorganize={identity.offersReorganize}
             />
           )}
-          <Button loading={identity.renamePending} onClick={identity.submitRename}>
-            {t("common:actions.save")}
-          </Button>
         </Stack>
-      </Modal>
+      </FormModal>
     </>
   );
 }
