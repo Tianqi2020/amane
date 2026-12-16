@@ -15,7 +15,7 @@ import {
 import { IconAlertCircle, IconFolders, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   clearDataUsageItemsMutation,
@@ -56,7 +56,7 @@ const RESULT_COLOR = {
 } as const satisfies Record<DataClearResult["status"], string>;
 
 /** 数据管理: 总览 + 按位置 / 按类型的分组表 + 勾选清除. 媒体库在 NAS 上, 默认不扫, 点按钮才统计. */
-export function DataUsagePanel() {
+export function DataUsagePanel({ tabs }: { tabs?: ReactNode }) {
   const { t } = useTranslation("dataUsage");
   const labels = useUsageLabels();
   const queryClient = useQueryClient();
@@ -164,6 +164,7 @@ export function DataUsagePanel() {
           </>
         }
       />
+      {tabs}
 
       <PlaceholderReviewCard />
       <OutputsCard />

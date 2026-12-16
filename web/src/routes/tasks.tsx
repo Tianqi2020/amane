@@ -16,7 +16,6 @@ import {
   Textarea,
   Title,
 } from "@mantine/core";
-import { EnumToggle } from "@/components/common/enum-toggle";
 import { notifications } from "@mantine/notifications";
 import {
   IconActivity,
@@ -62,7 +61,9 @@ import { FilterToggleButton } from "@/components/task/filter-toggle-button";
 import { HeldBanner } from "@/components/task/held-banner";
 import { ResumeBanner } from "@/components/task/resume-banner";
 import { TaskGroupPanel } from "@/components/task/task-group-panel";
+import { SchedulesPage } from "@/components/schedule/schedules-page"; // (fork)
 import { TaskSubmitModal } from "@/components/task/task-submit-modal";
+import { TaskViewSwitch } from "@/components/task/task-view-switch"; // (fork)
 import { TaskTree } from "@/components/task/task-tree";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useResettingState } from "@/hooks/use-resetting-state";
@@ -95,15 +96,25 @@ const tasksSearchSchema = z.object({
   view: z.enum(["groups", "tasks"]).catch("groups").default("groups"),
   /** (fork) 分组视图的状态筛选 (默认「全部」不写进地址). */
   groupStatus: z.enum(["active", "finished"]).optional().catch(undefined),
+  /** (fork) 定时任务并入任务页: `?tab=schedules` 显示原定时任务页, 缺省是任务列表. */
+  tab: z.enum(["schedules"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/tasks")({
   validateSearch: tasksSearchSchema,
   search: { middlewares: [stripSearchParams({ page: 1, view: "groups" })] },
-  component: TasksPage,
+  component: TasksRoute,
 });
 
-const VIEW_OPTIONS = ["groups", "tasks"] as const;
+/** (fork) 任务页的分页: 缺省是任务列表, `?tab=schedules` 是原 /schedules 页 (定时任务). */
+function TasksRoute() {
+  const { tab } = Route.useSearch();
+  return tab === "schedules" ? (
+    <SchedulesPage tabs={<TaskViewSwitch current="schedules" />} />
+  ) : (
+    <TasksPage />
+  );
+}
 const CANCELABLE_STATUSES: TaskStatus[] = ["queued", "running"];
 const FAILED_STATUS: TaskStatus[] = ["failed"];
 const DONE_STATUS: TaskStatus[] = ["done"];
@@ -857,21 +868,7 @@ function TasksPage() {
         </>
       )}
 
-      <EnumToggle
-        options={VIEW_OPTIONS}
-        value={view}
-        getLabel={(v) => (v === "tasks" ? t("groups.viewTasks") : t("groups.viewGroups"))}
-        onChange={(next) =>
-          void navigate({
-            search: (prev) => ({
-              ...prev,
-              view: next === "tasks" ? "tasks" : "groups",
-              page: 1,
-              groupStatus: undefined,
-            }),
-          })
-        }
-      />
+      <TaskViewSwitch current={view} />
 
       {!narrow && view === "tasks" && (
         // (fork) 与浏览页同款: 「筛选」开关 + 折叠面板 (状态 / 类型), 没有生效条件时默认收起; 每页条数在右.

@@ -27,6 +27,12 @@ const NFO_TAB_KEYS = {
   images: "tabs.images",
 } as const satisfies Record<string, ParseKeys<"nfoReviews">>;
 
+const SYSTEM_TAB_KEYS = {
+  logs: "common:nav.logs",
+  network: "common:nav.networkCheck",
+  data: "common:nav.dataUsage",
+} as const;
+
 function isNfoTab(tab: string | null): tab is keyof typeof NFO_TAB_KEYS {
   return tab != null && Object.hasOwn(NFO_TAB_KEYS, tab);
 }
@@ -89,6 +95,16 @@ export function useResolvedOrigin(from: string | undefined): ResolvedOrigin | nu
     if (best?.to === "/nfo-reviews") {
       const tab = url.searchParams.get("tab") ?? "nfo";
       if (isNfoTab(tab)) label = `${label} › ${t(NFO_TAB_KEYS[tab], { ns: "nfoReviews" })}`;
+    }
+    // (fork) 并入别的页的分页: 面包屑写成「系统 › 日志」「任务 › 定时任务」.
+    if (best?.to === "/system") {
+      const tab = url.searchParams.get("tab");
+      if (tab === "logs" || tab === "network" || tab === "data") {
+        label = `${label} › ${t(SYSTEM_TAB_KEYS[tab])}`;
+      }
+    }
+    if (best?.to === "/tasks" && url.searchParams.get("tab") === "schedules") {
+      label = `${label} › ${t("common:nav.schedules")}`;
     }
     return { href: `${path}${url.search}`, label };
   }, [from, t]);

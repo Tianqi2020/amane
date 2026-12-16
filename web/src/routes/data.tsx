@@ -1,6 +1,12 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { DataUsagePanel } from "@/components/data-usage/data-usage-panel";
+// (fork) 旧地址: 数据管理已并入「系统」页, 保留地址并带着原有 search 参数重定向.
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/data")({
-  component: DataUsagePanel,
+  beforeLoad: ({ location }) => {
+    throw redirect({
+      to: "/system",
+      search: { ...(location.search as Record<string, unknown>), tab: "data" } as never,
+      replace: true,
+    });
+  },
 });

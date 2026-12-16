@@ -20,12 +20,9 @@ import {
   IconBookmark,
   IconBrandGithub,
   IconCategory,
-  IconClock,
-  IconDatabase,
   IconGitCompare,
   IconRoute,
   IconDeviceMobile,
-  IconFileText,
   IconFlask,
   IconFolders,
   IconLanguage,
@@ -39,11 +36,11 @@ import {
   IconPuzzle,
   IconRss,
   IconSearch,
+  IconServerCog,
   IconSettings,
   IconSun,
   IconSunMoon,
   IconUsers,
-  IconWorldSearch,
   type Icon,
 } from "@tabler/icons-react";
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
@@ -110,13 +107,11 @@ export const NAV_GROUPS: NavGroup[] = [
     labelKey: "nav.groups.ops",
     items: [
       { to: "/tasks", labelKey: "nav.tasks", icon: IconListDetails },
-      { to: "/schedules", labelKey: "nav.schedules", icon: IconClock },
       { to: "/series-gaps", labelKey: "nav.seriesGaps", icon: IconBooks },
       { to: "/nfo-reviews", labelKey: "nav.nfoReviews", icon: IconGitCompare },
       { to: "/lineage", labelKey: "nav.lineage", icon: IconRoute },
-      { to: "/logs", labelKey: "nav.logs", icon: IconFileText },
-      { to: "/data", labelKey: "nav.dataUsage", icon: IconDatabase },
-      { to: "/network", labelKey: "nav.networkCheck", icon: IconWorldSearch },
+      // (fork) 日志 / 网络检测 / 数据管理合成「系统」(三个分页); 定时任务并入任务页的分页.
+      { to: "/system", labelKey: "nav.system", icon: IconServerCog },
     ],
   },
 ];

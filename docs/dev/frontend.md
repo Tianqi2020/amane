@@ -21,13 +21,10 @@
 | **Manage** | `/libraries/$libraryId` | `routes/libraries.$libraryId.tsx` | `components/library/` (文件表与扫描 / 整理入口) |
 | **Manage** | `/plugins` | `routes/plugins.tsx` | `components/plugins/`, `components/path-picker/` |
 | **Manage** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts` |
-| **Ops** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/` |
-| **Ops** | `/schedules` | `routes/schedules.tsx` | `components/cron-picker/`, `lib/cron.ts` |
-| **Ops** | `/logs` | `routes/logs.tsx` | `components/log/`, `stores/logs.ts` |
+| **Ops** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/`; `?tab=schedules` 是定时任务分页 (`components/schedule/schedules-page.tsx`, `components/cron-picker/`, `lib/cron.ts`); 旧地址 `/schedules` 重定向到这里 |
 | **Ops** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览; 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
-| **Ops** | `/data` | `routes/data.tsx` | `components/data-usage/`, `lib/data-usage.ts`; 名称与说明由前端按后端的 `type` 翻译 (`dataUsage` 命名空间), 媒体库不随页面扫描, 点「统计媒体库」才请求 |
 | **Ops** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 分页 (`?tab=`): NFO 冲突、系列文件夹、重复影片、视频身份、分类重名 (`components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
-| **Ops** | `/network` | `routes/network.tsx` | `components/network-check/`, `hooks/use-network-check.ts` |
+| **Ops** | `/system` | `routes/system.tsx` | 分页 (`?tab=logs\|network\|data`): 日志 (`components/log/logs-page.tsx`, `stores/logs.ts`)、网络检测 (`components/network-check/`, `hooks/use-network-check.ts`)、数据管理 (`components/data-usage/`, `lib/data-usage.ts`; 名称与说明由前端按后端的 `type` 翻译 (`dataUsage` 命名空间), 媒体库不随页面扫描, 点「统计媒体库」才请求); 旧地址 `/logs` `/network` `/data` 重定向到这里 |
 | **Settings** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |
 
 弃置 (`components/metadata/discard.tsx`): 详情页的「弃置」按钮与对话框 (预设多选加自填原因加评价)、弃置态面板 (原因、评价、压缩包位置, 撤销前先查 `discard/archives`, 压缩包缺失只提供「只清除弃置状态」), 提交后轮询任务到结束再刷新; 弃置态不挂播放面板, 只留预告片. 列表海报卡有「弃置」角标, 浏览页有 `discarded` 三态筛选 (选项名「都显示 / 只显示弃置 / 不显示弃置」, 对应不传 / `true` / `false`, 存在 URL 搜索参数里, 默认都显示).

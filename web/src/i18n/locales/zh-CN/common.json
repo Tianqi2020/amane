@@ -54,6 +54,7 @@
     "schedules": "定时任务",
     "settings": "设置",
     "client": "客户端设置",
+    "system": "系统",
     "logs": "日志",
     "networkCheck": "网络检测",
     "dataUsage": "数据管理",
