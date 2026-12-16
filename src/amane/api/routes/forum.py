@@ -17,7 +17,8 @@ from ...db.repos import LinkRow, TrackingRow
 from ...db.review_sort import ForumTrackingSortField
 from ...enums import ForumSource
 from ...forum.auto import next_run_at
-from ...forum.codes import number_key
+from ...forum.codes import content_disposition, number_key, subtitle_download_name
+from ...forum.extract import SUBTITLE_SUFFIXES
 from ...forum.hub import TARGET_KEY
 from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
 from ...forum.plan import ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule, select_links
@@ -263,6 +264,31 @@ async def delete_forum_tracking(number: str, repo: RepoDep) -> dict[str, int]:
 # -- 链接清单 ------------------------------------------------------------------
 
 
+def _order_group(
+    items: list[LinkRow], with_subtitle: set[str], priority: list[ForumSource], *, first_only: bool
+) -> list[LinkRow]:
+    """一个番号的链接排序 (用户 12-16: 有外挂字幕的版本优先).
+
+    - 带字幕文件的帖子里的链接 (字幕本身与同帖的视频地址 / 磁力) 排在最前, 组内字幕文件在前, 其余按 ``source_priority``;
+    - ``first_only``: 字幕文件一律保留 (它是文件, 不是备选的「源」); 其余来源优先从带字幕的帖子里按优先级取第一个有结果的源,
+      带字幕的帖子里没有别的来源时才退回全部.
+    """
+    subtitle = ForumSource.SUBTITLE.value
+    ranked = [ForumSource.SUBTITLE, *(source for source in priority if source is not ForumSource.SUBTITLE)]
+    preferred = [link for link in items if link.resource_id in with_subtitle]
+    others = [link for link in items if link.resource_id not in with_subtitle]
+    if not first_only:
+        return [
+            *select_links(preferred, lambda link: link.source, ranked),
+            *select_links(others, lambda link: link.source, ranked),
+        ]
+    files = [link for link in preferred + others if link.source == subtitle]
+    pool = [link for link in preferred if link.source != subtitle] or [
+        link for link in items if link.source != subtitle
+    ]
+    return [*files, *select_links(pool, lambda link: link.source, ranked, first_only=True)]
+
+
 @router.get("/links")
 async def list_forum_links(
     repo: RepoDep,
@@ -279,6 +305,8 @@ async def list_forum_links(
         number=number, sources=[s.value for s in source] if source else None, limit=limit, offset=offset
     )
     resources = await repo.forum_resources_by_ids({row.resource_id for row in rows})
+    with_subtitle = await repo.forum_subtitle_resource_ids({row.resource_id for row in rows})
+    stems = await repo.forum_library_video_stems({row.number for row in rows})
     by_number: dict[str, list[LinkRow]] = {}
     for row in rows:
         by_number.setdefault(row.number, []).append(row)
@@ -296,11 +324,11 @@ async def list_forum_links(
                 also.setdefault(dup_key, []).append(
                     ForumLinkPost(resource_id=link.resource_id, title=post.title if post else None)
                 )
-        items = list(merged.values())
-        chosen = select_links(items, lambda link: link.source, priority, first_only=first_only)
+        chosen = _order_group(list(merged.values()), with_subtitle, priority, first_only=first_only)
         groups.append(
             ForumLinkGroup(
                 number=key,
+                has_subtitle=any(link.resource_id in with_subtitle for link in rows_of_number),
                 links=[
                     ForumLinkItem(
                         id=link.id or 0,
@@ -312,6 +340,12 @@ async def list_forum_links(
                         title=resources[link.resource_id].title if link.resource_id in resources else None,
                         board_name=resources[link.resource_id].board_name if link.resource_id in resources else None,
                         created_at=link.created_at,
+                        has_subtitle=link.resource_id in with_subtitle,
+                        suggested_filename=(
+                            subtitle_download_name(key, link.value, stems.get(key))
+                            if link.source == ForumSource.SUBTITLE.value
+                            else None
+                        ),
                         also_in=also.get((link.source, link.value), []),
                     )
                     for link in chosen
@@ -337,3 +371,29 @@ async def forum_link_image(link_id: int, repo: RepoDep, config: ConfigDep) -> Fi
     if media_type is None or not path.is_relative_to(root) or not path.is_file():
         raise HTTPException(status_code=404, detail="没有这张图片")
     return FileResponse(Path(path), media_type=media_type, headers={"X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/links/{link_id}/file")
+async def forum_link_file(link_id: int, repo: RepoDep, config: ConfigDep) -> FileResponse:
+    """外挂字幕文件下载 (``attachment``). 只读 ``forum-downloads`` 目录下的文件, 路径解析后不在该目录内一律 404 (防路径穿越).
+
+    建议文件名: 片库里有这个番号的影片就用它的视频文件名 + 字幕后缀, 否则用规范番号 + 后缀; 非 ASCII 字符写在 RFC 5987 的 ``filename*`` 里.
+    """
+    link = await repo.forum_link_get(link_id)
+    if link is None or link.source != ForumSource.SUBTITLE.value:
+        raise HTTPException(status_code=404, detail="没有这个字幕文件")
+    data_dir = config.cold.data_dir
+    root = (data_dir / "forum-downloads").resolve()
+    try:
+        path = (data_dir / link.value).resolve()
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="没有这个字幕文件") from exc
+    if not path.is_relative_to(root) or not path.is_file() or path.suffix.casefold() not in SUBTITLE_SUFFIXES:
+        raise HTTPException(status_code=404, detail="没有这个字幕文件")
+    stems = await repo.forum_library_video_stems([link.number])
+    name = subtitle_download_name(link.number, path.name, stems.get(number_key(link.number)))
+    return FileResponse(
+        Path(path),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": content_disposition(name), "X-Content-Type-Options": "nosniff"},
+    )

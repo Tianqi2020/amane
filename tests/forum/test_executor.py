@@ -538,3 +538,46 @@ async def test_body_links_are_ingested_without_using_quota(repo: Repository, tmp
     assert resource is not None and resource.downloaded_at is not None and resource.download_file is None
     tracking = await repo.forum_tracking_get("AAA-001")
     assert tracking is not None and tracking.found
+
+
+def zip_files(entries: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+SRT = b"1\n00:00:01,000 --> 00:00:02,000\nhi\n"
+
+
+async def test_subtitle_board_posts_are_downloaded_first(repo: Repository, tmp_path: Path) -> None:
+    class Boards(FakeGateway):
+        async def search(self, number: str) -> list[SearchHit]:
+            self.searches.append(number)
+            return [
+                SearchHit("r1", BOARD, "高清有碼", "AAA-001 a"),
+                SearchHit("r2", BOARD, "外挂字幕", "AAA-001 b"),
+                SearchHit("r3", BOARD, "高清有碼", "AAA-001 c"),
+                SearchHit("r4", BOARD, "外挂字幕", "AAA-001 d"),
+            ]
+
+    gateway = Boards({"AAA-001": [(rid, Post("AAA-001")) for rid in ("r1", "r2", "r3", "r4")]})
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    await executor.run()
+    assert gateway.downloads == ["r2", "r4", "r1", "r3"]
+
+
+async def test_subtitle_files_are_stored_and_listed_as_links(repo: Repository, tmp_path: Path) -> None:
+    payload = zip_files({"hhd800.com@aaa001.srt": SRT, "../evil.srt": SRT, "links.txt": MAGNET.encode()})
+    gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001", payload=payload))]})
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.links == 2 and report.errors == 0
+    rows = (await repo.forum_links_page(number="AAA-001", sources=["subtitle"], limit=10, offset=0))[0]
+    assert [r.value for r in rows] == ["forum-downloads/AAA-001/r1/hhd800.com@aaa001.srt"]
+    assert (tmp_path / rows[0].value).read_bytes() == SRT
+    assert not (tmp_path / "forum-downloads" / "AAA-001" / "evil.srt").exists()
+    assert await repo.forum_subtitle_resource_ids(["r1", "r2"]) == {"r1"}
