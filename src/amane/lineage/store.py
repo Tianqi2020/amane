@@ -17,7 +17,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +36,7 @@ JUDGMENTS = "identity_judgments"
 VERDICTS = "identity_site_verdicts"
 VALUES = "field_values"
 DISAGREEMENTS = "field_disagreements"
+TRANSLATIONS = "translation_records"
 
 _JUDGMENT_COLUMNS = (
     "metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', task_id INTEGER, "
@@ -56,6 +57,12 @@ _VALUE_COLUMNS = (
     "task_id INTEGER, field TEXT NOT NULL, item_index INTEGER NOT NULL DEFAULT 0, item_group TEXT, "
     "value TEXT, value_hash TEXT NOT NULL, origin TEXT NOT NULL, source_key TEXT, payload_sha256 TEXT, "
     "derived_from TEXT, steps TEXT, raw_value_hash TEXT, resource_url TEXT, locked INTEGER NOT NULL DEFAULT 0, before_value TEXT"
+)
+_TRANSLATION_COLUMNS = (
+    "judgment_id INTEGER NOT NULL, metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', "
+    "task_id INTEGER, field TEXT NOT NULL, item_index INTEGER NOT NULL DEFAULT 0, target TEXT, input_sha256 TEXT, "
+    "source_key TEXT, payload_sha256 TEXT, prompt_sha256 TEXT, model TEXT, model_basis TEXT, output TEXT, "
+    "output_sha256 TEXT, cache_hit INTEGER, translated_at TEXT, retry_strategy TEXT"
 )
 _DISAGREEMENT_COLUMNS = (
     "metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', task_id INTEGER, "
@@ -157,6 +164,15 @@ class LineageStore:
                         ),
                     )
                     await ao.ensure_table(conn, DISAGREEMENTS, _DISAGREEMENT_COLUMNS)
+                    await ao.ensure_table(
+                        conn,
+                        TRANSLATIONS,
+                        _TRANSLATION_COLUMNS,
+                        indexes=(
+                            f"CREATE INDEX IF NOT EXISTS ix_{TRANSLATIONS}_number ON {TRANSLATIONS}(number, variant, field)",
+                            f"CREATE INDEX IF NOT EXISTS ix_{TRANSLATIONS}_judgment ON {TRANSLATIONS}(judgment_id)",
+                        ),
+                    )
                     await _ensure_appended_columns(conn)
                     await _backfill_child_metadata_id(conn)
                     self._conn = conn
@@ -171,8 +187,11 @@ class LineageStore:
         source: str,
         decided_by: str = "system",
         note: str | None = None,
+        translations: Sequence[Mapping[str, Any]] = (),
+        keep_translation_fields: Collection[str] = (),
     ) -> int:
-        """一次判定连同逐站结论与字段取值一起写 (一个事务); 同一部片原先当前的判定与字段取值被取代. 返回判定 id."""
+        """一次判定连同逐站结论、字段取值与译文记录一起写 (一个事务, 任一步失败整体回滚); 同一部片原先当前的判定与字段取值被取代.
+        译文记录 (``translation_records``) 按字段取代: 这次没有译文的字段, 旧的译文记录也标为被取代 (``keep_translation_fields`` 里范围外保持原值的字段除外). 返回判定 id."""
         conn = await self.connection()
         number, variant = str(judgment["number"]), str(judgment.get("variant") or "")
         # 逐站结论与字段取值带上判定的条目 id (Q154: 原先只有判定表有, 两张子表全空).
@@ -206,6 +225,21 @@ class LineageStore:
                     source=source,
                     decided_by=decided_by,
                     commit=False,
+                )
+                await ao.append_rows(
+                    conn,
+                    TRANSLATIONS,
+                    [{**child, **_drop_none(row), "judgment_id": judgment_id} for row in translations],
+                    key_columns=("number", "variant", "field"),
+                    source=source,
+                    decided_by=decided_by,
+                    commit=False,
+                )
+                kept = {str(row["field"]) for row in translations} | set(keep_translation_fields)
+                await conn.execute(
+                    f"UPDATE {TRANSLATIONS} SET superseded_at = ?, superseded_by = 0 WHERE number = ? AND variant = ? "
+                    f"AND superseded_by IS NULL AND judgment_id <> ? AND field NOT IN ({','.join('?' * len(kept)) or 'NULL'})",
+                    [ao.now_iso(), number, variant, judgment_id, *sorted(kept)],
                 )
                 # 这次没有取值的字段 (值变空了): 旧行也要标为被取代, 否则自检会把过期的值当成当前来源.
                 present = {str(row["field"]) for row in values}
