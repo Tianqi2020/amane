@@ -2605,6 +2605,16 @@ class ActorScrapingConfig(SettingsModel):
             "(已有的旧快照照常参与); always = 每次都请求 (旧行为)"
         ),
     )
+    cache_max_age_days: int = Field(
+        default=30,
+        ge=0,
+        description=(
+            "演员刮削复用库里站点快照 (use_cache 含 metadata) 的最长天数: 某个站的快照超过这么久就对这个站重新请求 "
+            "(请求不到仍退回旧快照), 没超过就复用、不请求. 快照时间优先取第一层来源库 (sources.db) 当前快照的取得时间, "
+            "没有就看快照自带的取得时间, 都没有按过期算. 0 = 不看时间 (只要有快照就复用, 旧行为). "
+            "离线重算身份 (offline) 与手动选的强制刷新不受它影响"
+        ),
+    )
     download_images: bool = True
     auto_scrape: bool = True
     """影片刮削成功后自动入队该片演员的 ACTOR_SCRAPE; 已刮过的 Actor 跳过."""

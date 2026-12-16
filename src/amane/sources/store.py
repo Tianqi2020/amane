@@ -510,6 +510,23 @@ class SourcesStore:
             row["detail"] = {}
         return row
 
+    async def current_snapshot_times(self, *, subject_kind: str, subject_key: str) -> dict[str, datetime]:
+        """某个对象当前快照 (没被取代的) 各站的取得时刻 (``snapshots.fetched_at``), 站点键 -> 同站多份取最晚; 库不可用 / 出错返回空."""
+        try:
+            conn = await self.connection()
+            async with conn.execute(
+                f"SELECT site_key, MAX(fetched_at) FROM {SNAPSHOTS} "
+                "WHERE subject_kind = ? AND subject_key = ? AND superseded_by IS NULL GROUP BY site_key",
+                (subject_kind, subject_key),
+            ) as cur:
+                rows = await cur.fetchall()
+            return {str(site): datetime.fromisoformat(str(at)) for site, at in rows if site and at}
+        except DatabaseUnavailable:
+            return {}
+        except Exception:
+            logger.error("sources snapshot times lookup failed", subject_key=subject_key, exc_info=True)
+            return {}
+
     async def stored_detail_page(  # (fork) 演员详情页复用 (minnano)
         self, *, subject_kind: str, subject_key: str, site_key: str, detail_url: str
     ) -> tuple[bytes, datetime] | None:

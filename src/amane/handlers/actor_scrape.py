@@ -4,7 +4,7 @@ import time
 import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field  # (fork)
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
 from pydantic import ValidationError
@@ -20,6 +20,7 @@ from ..aggregate.actor_identity import (
     PriorVerdict,
     Resolution,
     SiteStatus,
+    identity_key,
     known_name_origins,
     library_values,
     merge_actor_checked,
@@ -42,7 +43,7 @@ from ..aggregate.stale import (
 )
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
-from ..crawlers.actor.base import searched_urls  # (fork, Q230)
+from ..crawlers.actor.base import film_window_start, searched_urls  # (fork, Q230)
 from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.http import collect_details  # (fork)
@@ -57,7 +58,8 @@ from ..db.actor_person import (
     filter_locked_person_data,
     locked_fields_of,
 )
-from ..db.models import Actor, ActorFieldReviewKind, ActorFieldReviewStatus, TaskType
+from ..db.models import Actor, ActorFieldReviewKind, ActorFieldReviewStatus, FacetDedupSource, FacetKind, TaskType
+from ..db.repo_types import FacetGroupDraft
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..db.repos.actor_field_reviews import AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
 from ..enums import ActorGender, SiteName
@@ -265,13 +267,29 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             sites = [s for s in sites if s not in fill_held]
             deferred = [s for s in deferred if s not in fill_held]
 
+        if payload.offline:
+            # 离线重算身份: 只用库里已存的站点快照, 一个请求都不发 (没有快照的站不查)
+            stored_sites = {str(site) for site, snap in (actor.raw or {}).items() if _actor_from_raw(snap) is not None}
+            sites = [s for s in sites if str(s) in stored_sites]
+            deferred = [s for s in deferred if str(s) in stored_sites]
+                return TaskResult(
+                    True,
+                    result=ActorScrapeResult(
+                        actor_id=payload.actor_id,
+                        field_sources={},
+                        failed_sites=[],
+                        image_count=0,
+                        skipped="离线重算身份: 库里没有可用的站点快照",
+                    ),
+                )
+
         if not sites and not snapshot_only:
             return TaskResult(success=False, error=f"没有适用于性别 {gender} 的演员刮削站点")
 
         use_metadata_cache = CacheKind.metadata in payload.use_cache
         # CacheKind.trans 写入 payload 但不改变本任务行为; raw 快照只经已查站读取, 被裁站不消费.
         raw_cache = (
-            dict(actor.raw or {}) if use_metadata_cache or payload.only_changed else {}
+            dict(actor.raw or {}) if use_metadata_cache or payload.only_changed or payload.offline else {}
         )  # (fork) 核对模式也要读旧快照
 
         actor_raw = dict(actor.raw or {})  # (fork) 放一边时退回的旧快照 (不看 use_cache)
@@ -302,6 +320,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             use_cache=sorted(payload.use_cache),
         )
 
+        # 缓存模式下快照超过 ``cache_max_age_days`` 的站这次重新请求 (请求不到仍退回旧快照); 离线重算与核对模式不看它
+        expired_sites: set[str] = set()
+        if use_metadata_cache and not payload.only_changed and not payload.offline:
+            expired_sites = await self._expired_snapshot_sites(actor, cfg.cache_max_age_days)
+            if expired_sites:
+                rec.info("actor snapshots older than cache limit, refetching", sites=sorted(expired_sites))
         results: dict[SiteName, ActorMetadata | None] = {}
         fill_only_sites: set[str] = set()  # (fork) 只填空来源 (crawler.fill_only)
         failed_sites: list[str] = []
@@ -351,6 +375,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         observations=observations,
                         attempts=attempts,
                         only_changed=payload.only_changed,  # (fork)
+                        offline=payload.offline,
+                        expired=str(site) in expired_sites,
                         legacy_raw=actor_raw,  # (fork)
                         known_url=known_urls.get(str(site)),  # (fork)
                         force_retry=payload.no_defer and str(site) in DEFERRABLE_SITES,  # (fork)
@@ -403,6 +429,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 snapshot_only=[str(s) for s in snapshot_only],
                 snapshot_used=[str(s) for s in snapshot_used],
             )
+        if not payload.offline:
+            # 作品表分页的站 (minnano / javdb) 为覆盖库里最早一部影片的日期多翻页 (最多 ``MAX_EXTRA_FILM_PAGES`` 页, 见 crawlers/actor/base.py)
+            own_films = await self._repo.get_actor_film_refs(actor.id or payload.actor_id)
+            film_window_start.set(own_films.dates[0] if own_films.dates else None)
 
         await _fetch_phase(sites)
 
@@ -425,7 +455,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             await _fetch_phase(second)
 
         if javdb_held:  # (fork) javdb 按需
-            why = javdb_reason(results, ask=False, no_defer=False)
+            why = javdb_reason(results, ask=False, no_defer=False) if not payload.offline else None
             if why is not None:
                 rec.info("actor javdb requested on demand", reason=why)
                 rec.update_summary(javdb_reason=why)
@@ -454,7 +484,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 ask=payload.ask_javdb,
                 no_defer=payload.no_defer,
             )
-            if why_fill is not None and candidates:
+            if why_fill is not None and candidates and not payload.offline:
                 rec.info(
                     "actor fill-only sites requested on demand", reason=why_fill, sites=[str(s) for s in candidates]
                 )
@@ -556,7 +586,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         # AUTO 写入: 锁定字段保留库内值; 下载与任务结果同以过滤后集合为准, 不为注定丢弃的新图下载.
         merged = filter_locked_person_data(merged, locked=locked_fields_of(actor), current=actor_to_aggregated(actor))
 
-        if cfg.download_images and merged.image_urls and self._web_client is not None:
+        if cfg.download_images and merged.image_urls and self._web_client is not None and not payload.offline:
             policy = size_policy_from_config(self._config.scraping)
             image_origin: dict[str, str] = {}
             for site, found in by_site.items():
@@ -619,6 +649,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await self._save_field_reviews(
             payload.actor_id, actor, resolution, {site: meta.fetched_at for site, meta in by_site.items() if meta}
         )
+        await self._propose_cast_name_merges(actor, resolution, by_site)
         withdrawn = WithdrawOutcome(WithdrawPlan())
         final_overview = saved.overview
         if cfg.withdraw_untrusted:  # (fork) 不可信站点此前写进库里的别名与字段回撤 (可经 actor_corrections 还原)
@@ -745,11 +776,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         rec = current()
         refs: dict[str, FilmRefs] = {}
         present = [meta for meta in results.values() if meta is not None]
+        by_others: dict[frozenset[int], FilmRefs] = {}
         for site, meta in results.items():
-            if meta is None or not (meta.film_numbers or meta.film_titles):
+            if meta is None:
                 continue
-            others = await self._stage_names.entity_ids_named(page_entity_names(meta, present))
-            refs[site] = await self._repo.get_actor_film_refs(actor_id, [*others])
+            # 页面没有作品表的站也要查: 影片侧证据 (库里影片的网上出演名单写着页面上的名字) 不需要页面列出作品
+            others = frozenset(await self._stage_names.entity_ids_named(page_entity_names(meta, present)))
+            if others not in by_others:
+                by_others[others] = await self._repo.get_actor_film_refs(actor_id, [*others])
+            refs[site] = by_others[others]
         resolution = resolve_site_results(
             results,
             refs,
@@ -854,6 +889,16 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             for site in sorted(resolution.unvouched_sites)
         )
+        drafts.extend(  # 性别未知而放行的站, 没有作品佐证: 与 HELD 同样记一行待审 (提示, 不挡落盘), 性别定下来 / 新挂上影片时会自动重算
+            ActorFieldReviewDraft(
+                field=f"source:{site}",
+                kind=ActorFieldReviewKind.UNVERIFIED,
+                candidates={},
+                kept_value=None,
+                reason=resolution.reasons.get(site) or "性别未知时放行的站, 没有作品佐证, 无法确认是同一个人",
+            )
+            for site in sorted(resolution.unchecked_sites)
+        )
         await self._repo.replace_actor_field_reviews(actor_id, drafts)
         await self._repo.replace_actor_identity_records(
             actor_id,
@@ -872,6 +917,67 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ],
             keep_sites=[site for site in _recorded_snapshots(actor.raw) if site not in resolution.assessments],
         )
+
+    async def _expired_snapshot_sites(self, actor: Actor, max_age_days: int) -> set[str]:
+        """库里快照超过 ``max_age_days`` 天 (0 = 不看时间) 的站. 快照时间: 第一层 sources.db 当前快照的取得时间优先, 其次快照自带的
+        ``fetched_at``, 都没有按过期. 带失败 / 身份标记的快照由 ``retry_decision`` 另行处理, 这里只管没标记的 (``reuse``)."""
+        if max_age_days <= 0 or not actor.raw:
+            return set()
+        store = sources_runtime.get_store()
+        recorded = (
+            await store.current_snapshot_times(subject_kind="actor", subject_key=str(actor.id))
+            if store is not None and actor.id is not None
+            else {}
+        )
+        limit = datetime.now(UTC) - timedelta(days=max_age_days)
+        expired: set[str] = set()
+        for site, snapshot in actor.raw.items():
+            if retry_decision(snapshot) != "reuse":
+                continue
+            moment = recorded.get(site)
+            if moment is None and isinstance(snapshot, dict):
+                try:
+                    moment = datetime.fromisoformat(str(snapshot.get("fetched_at")))
+                except ValueError:
+                    moment = None
+            if moment is not None and moment.tzinfo is None:
+                moment = moment.replace(tzinfo=UTC)
+            if moment is None or moment < limit:
+                expired.add(site)
+        return expired
+
+    async def _propose_cast_name_merges(
+        self, actor: Actor, resolution: Resolution, results: Mapping[str, ActorMetadata | None]
+    ) -> None:
+        """影片侧证据 (库里影片的网上出演名单写着页面上的名字) 采信了某个站, 而页面上的名字又是库里**另一位**演员的展示名或别名:
+        两条实体很可能是同一个人 (改名前后). 只记一条待审 (``FacetDedupSource.CAST_NAME``), 不自动合并; 合并时按 12-16 的决定
+        用现艺名、旧署名存为别名 (``suggested_canonical``: 页面主名 / 现名就是哪一方的名字就用哪一方). 用户判过不是同一个的组不再提."""
+        present = [meta for meta in results.values() if meta is not None]
+        for site, assessment in resolution.assessments.items():
+            meta = results.get(site)
+            if meta is None or resolution.status.get(site) is not SiteStatus.ACCEPTED:
+                continue
+            matched = assessment.detail.get("cast_matched_numbers")
+            if not isinstance(matched, list) or not matched:
+                continue  # 不是靠影片侧证据采信的
+            current_keys = {identity_key(n) for n in (meta.current_name, meta.name) if n}
+            for other_id in sorted(await self._stage_names.entity_ids_named(page_entity_names(meta, present))):
+                other = await self._repo.get_actor(other_id)
+                if other is None or other.id == actor.id:
+                    continue
+                canonical = other.name if identity_key(other.name) in current_keys else actor.name
+                draft = FacetGroupDraft(
+                    kind=FacetKind.ACTOR,
+                    names=[actor.name, other.name],
+                    suggested_canonical=canonical,
+                    reason=(
+                        f"{site} 的页面名字「{assessment.detail.get('cast_name')}」同时是另一位演员的名字, "
+                        f"库里这位的 {len(matched)} 部影片的网上出演名单也写着它: 疑似同一人 (改名前后), 需要人工确认"
+                    ),
+                    source=FacetDedupSource.CAST_NAME,
+                )
+                if await self._repo.add_pending_facet_dedup(draft) is not None:
+                    current().info("actor cast-name merge proposed", actor_id=actor.id, other_id=other_id, site=site)
 
     async def _apply_stage_name(self, actor_id: int, meta: ActorMetadata | None) -> tuple[int, int]:
         """sougouwiki 结果被采信时按它切换展示名并处理重复演员; 返回 (之后要推送到媒体服务器的演员 id, 因只靠多人共用别名而没提出待审的对数)."""
@@ -959,6 +1065,8 @@ async def _fetch_site(
     legacy_raw: Mapping[str, object] | None = None,  # (fork)
     force_retry: bool = False,  # (fork)
     known_url: str | None = None,  # (fork) 库里已记、身份判定通过的详情页网址 (``accepts_known_url`` 的来源跳过搜索)
+    offline: bool = False,
+    expired: bool = False,
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
@@ -975,6 +1083,13 @@ async def _fetch_site(
     """
     rec = current()
     snapshot = raw_cache.get(site)
+    if offline:
+        # 离线重算身份: 库里的快照就是结果 (带失败 / 身份标记的也照用, 只重算判定), 没有快照的站不请求
+        stored = _actor_from_raw(snapshot)
+        if stored is not None:
+            rec.info("actor site cache hit (offline)", site=site)
+            rec.note_cache_hit(site)
+        return stored, stored is not None
     decision = retry_decision(snapshot)
     if decision == "skip":
         # 只有影片快照会带 _identity; 演员快照万一带了 (另一个人 / 身份未定) 又在失败冷却期内: 不请求也不当缓存用.
@@ -984,6 +1099,7 @@ async def _fetch_site(
         decision == "retry"
         or (only_changed and decision == "reuse")
         or (force_retry and decision in ("reuse", "cooling"))  # (fork) 补抓任务: 被放一边的站不看失败冷却
+        or (expired and decision == "reuse")  # 快照超过 ``actor_scraping.cache_max_age_days``
     )  # (fork)
     if decision == "refetch":
         snapshot = None

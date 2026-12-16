@@ -435,6 +435,32 @@ def merge_actor_lists(
     )
 
 
+def drop_male_actors(
+    merged: ActorMerge,
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    identity: Mapping[str, ActorEntity] | None = None,
+) -> list[str]:
+    """片库只留女演员 (用户 12-16 定): 把 ``merged`` 里男演员就地剔除, 返回剔除的名字.
+
+    男 = 这个人自己标了男、任一来源 (含旧 NFO 的快照名单) 里同一个人标了男、或演员库里这个人的实体性别是男 (``_Genders``);
+    性别未知的保留; 去掉后名单会变空时不剔除 (返回空). 同时从主选名单与补入记录里去掉; 演员实体本身不动."""
+    genders = _Genders(sources, _Matcher(identity or {}))
+    males = [
+        item.name
+        for item in merged.actors
+        if item.gender == ActorGender.MALE or genders.of(item.name) == ActorGender.MALE
+    ]
+    if males and len(males) == len(merged.actors):
+        # 去掉男演员后名单会变空 (只有男演员): 保留原名单, 由调用方标「只有男演员」留给人工看.
+        return []
+    if males:
+        gone = set(males)
+        merged.actors = [item for item in merged.actors if item.name not in gone]
+        merged.primary_actors = [item for item in merged.primary_actors if item.name not in gone]
+        merged.added_by = {name: keys for name, keys in merged.added_by.items() if name not in gone}
+    return males
+
+
 def lists_overlap(a: Sequence[str], b: Sequence[str]) -> bool:
     """两份名单 (名字) 是否至少有一人相同 (名字写法与括号别名, 不含演员库别名表)."""
     matcher = _Matcher({})
@@ -692,9 +718,9 @@ LEGACY_NFO_KEY = "local_nfo"
 """``Metadata.raw`` 里旧 NFO 导入留下的快照键 (``SiteName.LOCAL_NFO``)."""
 
 
-def _live_web_actor_names(raw: Mapping[str, object]) -> list[str] | None:
-    """各网上来源快照 (不含旧 NFO、过期的、身份未放行的) 里的演员名; 没有任何来源给出名单时返回 ``None``."""
-    names: list[str] | None = None
+def live_web_cast_lists(raw: Mapping[str, object]) -> list[list[str]]:
+    """各网上来源快照 (不含旧 NFO、过期的、身份未放行的) 里各自的演员名单 (一个来源一份; 没有名单的来源不出现)."""
+    out: list[list[str]] = []
     for key, snapshot in raw.items():
         if key.split(":", 1)[0] == LEGACY_NFO_KEY or not isinstance(snapshot, Mapping):
             continue
@@ -706,8 +732,14 @@ def _live_web_actor_names(raw: Mapping[str, object]) -> list[str] | None:
         actors = snapshot.get("actors")
         if not isinstance(actors, list) or not actors:
             continue
-        names = [*(names or []), *_snapshot_actor_names(actors)]
-    return names
+        out.append(_snapshot_actor_names(actors))
+    return out
+
+
+def _live_web_actor_names(raw: Mapping[str, object]) -> list[str] | None:
+    """各网上来源快照 (不含旧 NFO、过期的、身份未放行的) 里的演员名; 没有任何来源给出名单时返回 ``None``."""
+    lists = live_web_cast_lists(raw)
+    return [name for names in lists for name in names] if lists else None
 
 
 def _snapshot_actor_names(actors: Iterable[object]) -> list[str]:

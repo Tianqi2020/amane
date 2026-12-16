@@ -15,10 +15,11 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ..actor_lookup import CREATED_ACTORS_KEY
+from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
 from ..models import (
     RESULT_RETRIED_BY_KEY,
     Actor,
+    ActorIdentityRecord,
     MediaFile,
     Metadata,
     SortOrder,
@@ -40,6 +41,8 @@ logger = structlog.get_logger()
 
 #: 批量产生的演员任务不能抢占影片任务 (与刮削后继一致).
 ACTOR_FOLLOWUP_PRIORITY = -1
+#: 身份没定的核对状态 (``handlers/actor_scrape.py::_has_unsettled_identity`` 同一口径): 性别 / 影片变了要重算.
+UNSETTLED_IDENTITY_STATUSES = ("held", "suspect", "unchecked")
 _ACTIVE_STATUSES = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 # 单条 INSERT 的行数: 每行至多 9 个绑定变量, 100 行合 900, 仍在 SQLite 旧默认的 999 变量上限内.
 _INSERT_CHUNK_SIZE = 100
@@ -457,8 +460,11 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 elif (
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
-                    and existing.payload.get("no_defer") is True
-                    and not row.payload.get("no_defer")
+                    and (
+                        (existing.payload.get("no_defer") is True and not row.payload.get("no_defer"))
+                        # 排队中的离线重算身份 (offline) 被一次要联网的演员刮削复用时同样以新请求为准: 完整刮削不能被只用快照的重算吞掉
+                        or (existing.payload.get("offline") is True and not row.payload.get("offline"))
+                    )
                 ):
                     existing.payload = dict(row.payload)
                     existing.priority = max(existing.priority, row.priority)
@@ -613,8 +619,20 @@ class TasksRepoMixin(RepositoryMixinBase):
         flag_gate = self._performer_flag_gate  # (fork)
         if pending_flags and flag_gate is not None and flag_gate():  # (fork)
             self.mark_performer_flags_pending()  # (fork)
+        relink_names = session.info.pop(RELINK_NAMES_KEY, None)
+        if relink_names:
+            # 名字刚能解析到演员实体 (新建实体 / 加别名 / 展示名互换): 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字), 同一事务.
+            from .facet_helpers import relink_unlinked_actor_names
+
+            relinked = await relink_unlinked_actor_names(session, relink_names)
+            if relinked:
+                logger.info("unlinked actor names relinked", names=sorted(relink_names), films=len(relinked))
+            session.info.pop(RELINK_NAMES_KEY, None)  # 补挂里新建的实体不再引出下一轮
         created = session.info.pop(CREATED_ACTORS_KEY, None)
         gate = self._actor_scrape_gate
+        recheck = session.info.pop(IDENTITY_RECHECK_KEY, None)
+        if recheck and gate is not None and gate():
+            await self._enqueue_identity_rechecks(session, {int(i) for i in recheck} - {int(i) for i in created or ()})
         if not created or gate is None or not gate():
             return
         group = await _resolve_group_id(session, None)
@@ -627,6 +645,39 @@ class TasksRepoMixin(RepositoryMixinBase):
         )
         session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
         logger.info("new actor scrape enqueued", actor_ids=sorted(created))
+
+    async def _enqueue_identity_rechecks(self, session: AsyncSession, actor_ids: set[int]) -> None:
+        """性别刚定下来、或新挂上了影片的演员里, 身份没定 (有 held / suspect / unchecked 的站) 的, 排一次「用已存快照重算身份」
+        (``ActorScrapePayload.offline``: 不联网). 同一演员已有排队 / 运行中的演员刮削时由入队层复用. 与写入同一事务."""
+        pending: list[int] = []
+        for chunk in chunks(sorted(actor_ids)):
+            rows = await session.exec(
+                select(col(ActorIdentityRecord.actor_id))
+                .where(
+                    col(ActorIdentityRecord.actor_id).in_(chunk),
+                    col(ActorIdentityRecord.status).in_(UNSETTLED_IDENTITY_STATUSES),
+                )
+                .distinct()
+            )
+            pending.extend(int(i) for i in rows.all())
+        if not pending:
+            return
+        group = await _resolve_group_id(session, None)
+        await _insert_tasks(
+            session,
+            [
+                _PendingTask(
+                    TaskType.ACTOR_SCRAPE,
+                    {"actor_id": i, "offline": True},
+                    ACTOR_FOLLOWUP_PRIORITY,
+                    None,
+                    group,
+                )
+                for i in sorted(pending)
+            ],
+        )
+        session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
+        logger.info("actor identity recheck enqueued (offline)", actor_ids=sorted(pending))
 
     def _notify_groups(self, group_ids: Iterable[int | None]) -> None:
         """分组计数变了: 交给推送节流合并 (由运行时挂接; 没挂接时无操作)."""

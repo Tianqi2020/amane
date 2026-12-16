@@ -52,6 +52,7 @@ ORGANIZE 只读取范围内的 `MediaFile` 行: 缺省为该库全部索引, 显
 
 后继任务只经 `TaskResult.followups` 进入完成事务:
 
+- **离线重算身份 (`ACTOR_SCRAPE` + `payload.offline`)**: 只用 `Actor.raw` 里已存的站点快照重新核对身份并合并, **不发任何请求、不下载图片** (没有快照的站不查, javdb / 只填空来源按需模式下也不请求, 只用旧快照; 作品表分页的多翻页也不做). 触发 (提交前钩子 `db/repos/tasks.py::_enqueue_identity_rechecks`, 与写入同一事务, 开关同「新建演员自动刮削」`actor_scraping.auto_scrape`): 演员性别从未知定下来 (`Actor.gender` 属性事件)、或新挂上影片 (`MetadataActor` 插入事件), 且身份记录里有 held / suspect / unchecked 的站. 同一演员已有排队 / 运行中的演员刮削时由入队层复用; 排队中的离线重算被一次要联网的刮削复用时以后者的载荷为准 (不降级). unchecked 的站与 held 一样记一行待审 (`actor_field_reviews`, kind `unverified`, field `source:<站>`; 只作提示, 不挡落盘). 另有每月更新 (`ACTOR_REFRESH`) 兜底.
 - **动态后继**: handler 在执行期间才确定后继数量与 payload, 经 `TaskResult.followups` 返回. REFRESH→SCRAPE、RESCRAPE→SCRAPE / ACTOR_SCRAPE、SCRAPE→ACTOR_SCRAPE、ACTOR_SCRAPE→ACTOR_PUSH 都是这一形态. ACTOR_PUSH 只在 media server 已配置且 actor_scraping.auto_push 开启时产生, 优先级为 -1; 推送失败不回传父任务.
 - **统一完成事务**: worker 成功路径调用 `Repository.complete_task_with_followups` — 一个事务内完成父任务、创建子任务 (复用 `create_task` 的入队互斥)、写 `TaskLink` 边; 父完成与子创建原子, 失败路径不产生后继. 两个父任务并发派生同一互斥键时复用同一行. 状态迁移一律为带源状态谓词的单条 UPDATE: 认领只认 QUEUED, 完成与运行中失败只认 RUNNING, 失败接受 QUEUED / RUNNING; 命中 0 行即状态已被并发改动, 不覆盖终态也不派生后继.
 - **`TaskLink`** 是父子边真值: `(parent_task_id, key)` 唯一, `key` 须在父节点内区分后继 (fan-out 带实体 id); 完成事务对同 key 只留第一条. 删除任务时清理其边, 不删除另一端任务.

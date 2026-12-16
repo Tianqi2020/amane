@@ -64,7 +64,21 @@ class JavDBActorCrawler(ActorCrawler):
     async def _scrape(self, url: str) -> ActorMetadata | None:
         text = await self.client.get_html(url, cookies=self.cookies)
         reject_login_page(Selector(text=text), url=url)
-        return parse_javdb_actor_detail(text, page_url=url, base_url=self.base_url)
+        first = parse_javdb_actor_detail(text, page_url=url, base_url=self.base_url)
+
+        async def load(page: str) -> str:
+            more = await self.client.get_html(page, cookies=self.cookies)
+            reject_login_page(Selector(text=more), url=page)
+            return more
+
+        return await self._more_film_pages(
+            first,
+            text,
+            url,
+            next_xpath='(//a[contains(@class,"pagination-next")]/@href)[1]',
+            load=load,
+            parse=lambda body, page: parse_javdb_actor_detail(body, page_url=page, base_url=self.base_url),
+        )
 
 
 def pick_javdb_actor_search_hit(html: Selector, name: str, *, base_url: str) -> str | None:

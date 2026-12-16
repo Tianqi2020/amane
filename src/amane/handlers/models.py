@@ -1379,6 +1379,13 @@ class ActorScrapePayload(BaseModel):
         default=False,
         description="(fork) 用户手动重刮: javdb 按需模式下也请求 javdb (``handlers/actor_javdb_gate.py``); 批量触发不设",
     )
+    offline: bool = Field(
+        default=False,
+        description=(
+            "离线重算身份: 只用库里已存的站点快照重新核对身份并合并, 不发任何请求、不下载图片 (性别定下来、新挂上影片、"
+            "身份未定的演员自动排的就是这种; 没有快照的站不查)"
+        ),
+    )
 
 
 class ActorScrapeResult(BaseModel):

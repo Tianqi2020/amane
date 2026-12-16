@@ -128,8 +128,12 @@ class ActorDupMergeHandler(TaskHandler[ActorDupMergePayload, ActorDupMergeResult
             if len(result.groups) < _RESULT_GROUP_LIMIT:
                 result.groups.append(item)
         await self.report_progress(total, total, "actor_dup_merge")
+        relinked = (
+            0 if payload.dry_run else await self._repo.relink_unlinked_actor_films()
+        )  # 存量: 名字现已能解析到演员的影片补挂 (Q185)
         logger.info(
             "actor dup merge done",
+            relinked_films=relinked,
             dry_run=payload.dry_run,
             strong=result.strong,
             weak=result.weak,

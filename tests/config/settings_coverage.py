@@ -426,6 +426,11 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/handlers/test_actor_fill_gate.py::test_wiki_is_skipped_when_two_sources_agree_and_asked_by_hand",
         "tests/handlers/test_actor_fill_gate.py::test_wiki_is_asked_when_a_field_is_still_empty_or_mode_is_always",
     ),
+    "actor_scraping.cache_max_age_days": (
+        "tests/handlers/test_actor_identity_recheck.py::test_fresh_cached_snapshot_is_reused",
+        "tests/handlers/test_actor_identity_recheck.py::test_snapshot_older_than_the_limit_is_refetched",
+        "tests/handlers/test_actor_identity_recheck.py::test_zero_days_disables_the_age_check",
+    ),
     "actor_scraping.withdraw_untrusted": (
         "tests/handlers/test_actor_withdraw.py::test_scrape_withdraws_held_site_data_and_can_revert",
     ),
