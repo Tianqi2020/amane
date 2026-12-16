@@ -1669,6 +1669,9 @@ class FacetDedupSource(StrEnum):
     """打码写法 (●○ 等) 与库里完整写法通配一致 (``facet_dedup.mask_candidates``)."""
     SITE_ID = "site_id"
     """演员库里两条实体的资料站 id 一致 (Q185, ``ACTOR_DUP_MERGE``): 强证据自动合并 (``auto_merged``), 弱证据 / 有矛盾的记待审."""
+    CAST_NAME = "cast_name"
+    """演员刮削时, 库里这位演员影片的网上出演名单写的是站点页面上的名字、而这个名字是库里另一位演员: 只记待审, 不自动合并
+    (名字相近的不自动合并; 合并时用现艺名, 旧署名存为别名)."""
 
 
 class FacetDedupReview(SQLModel, table=True):

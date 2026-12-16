@@ -144,7 +144,7 @@ def _hot(**kw: object) -> HotSettings:
             profile_sites=[SiteName.MINNANO, SiteName.JAVDB],
             image_sites=[SiteName.GFRIENDS],
             download_images=False,
-            **{"javdb_mode": "always", **kw},  # type: ignore[arg-type]
+            **{"javdb_mode": "always", "cache_max_age_days": 0, **kw},  # type: ignore[arg-type]
         )
     )
 

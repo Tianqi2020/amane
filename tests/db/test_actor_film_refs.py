@@ -98,6 +98,6 @@ async def test_large_library_needs_a_constant_number_of_statements(repo: Reposit
         event.remove(engine, "before_cursor_execute", count)
 
     assert len(refs.numbers) == 1000 and len(refs.title_keys) >= 2000
-    assert len(statements) <= 3
+    assert len(statements) <= 8  # 与片数无关 (影片侧证据最多读最近 60 部的快照, 一条语句)
     assert not any("plot" in s for s in statements)
     assert elapsed < 5

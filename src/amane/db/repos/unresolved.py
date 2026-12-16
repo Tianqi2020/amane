@@ -176,7 +176,7 @@ def _unmask_pending():
 
 
 def _is_site_id(review: FacetDedupReview) -> bool:
-    return review.source is FacetDedupSource.SITE_ID
+    return review.source in (FacetDedupSource.SITE_ID, FacetDedupSource.CAST_NAME)
 
 
 class UnresolvedRepoMixin(RepositoryMixinBase):
