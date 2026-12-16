@@ -746,6 +746,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 await session.refresh(row)
             return rows
 
+    async def find_pending_facet_dedup(self, kind: FacetKind, names: Sequence[str]) -> FacetDedupReview | None:
+        """同一组名字的待审行 (没有返回 ``None``)."""
+        wanted = frozenset(names)
+        async with self._session() as session:
+            stmt = select(FacetDedupReview).where(
+                col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
+            )
+            return next((row for row in (await session.exec(stmt)).all() if frozenset(row.names) == wanted), None)
+
     async def add_pending_facet_dedup(self, draft: FacetGroupDraft) -> FacetDedupReview | None:
         """追加一条待审行 (影片数取现状快照). 已有同一组名字的待审行、或用户判过不是同一个、或名字对不上现状时返回 ``None``."""
         async with self._write_session() as session:

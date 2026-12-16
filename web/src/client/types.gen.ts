@@ -96,7 +96,7 @@ export type ActorDupGroupItem = {
     /**
      * Action
      */
-    action: 'merge' | 'pending' | 'none';
+    action: 'merge' | 'pending' | 'decline' | 'withdraw' | 'none';
     primary: ActorDupMember;
     /**
      * Sources
@@ -178,6 +178,14 @@ export type ActorDupMergeResult = {
      * Declined
      */
     declined?: number;
+    /**
+     * Auto Declined
+     */
+    auto_declined?: number;
+    /**
+     * Withdrawn
+     */
+    withdrawn?: number;
     /**
      * Stale
      */
