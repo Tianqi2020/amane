@@ -11,7 +11,9 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 
+from amane.config import VideoInfoConfig
 from amane.crawlers.http import HttpClient
+from amane.crawlers.models import SearchQuery
 from amane.crawlers.r18dev import R18Repository
 from amane.crawlers.r18dev.models import R18Video, R18VideoDetail
 from amane.crawlers.sites.r18dev import R18DevCrawler
@@ -160,3 +162,83 @@ async def test_after_id_resumes_past_already_processed_movies(
     assert done.result is not None and done.result.r18dev_rechecked == 0 and calls == []
     full = await handler.handle(_payload())
     assert full.result is not None and full.result.r18dev_rechecked == 1 and full.result.r18dev_last_id == first
+
+
+def _by_cid(monkeypatch: pytest.MonkeyPatch, present: dict[str, R18VideoDetail]) -> list[str]:
+    """假镜像: 精确查只认 ``present`` 里有的 content_id; 记下精确查的 id 与按番号查的调用顺序."""
+    calls: list[str] = []
+
+    async def exact(self: R18Repository, content_id: str, number: str):
+        calls.append(f"exact:{content_id}")
+        return present.get(content_id)
+
+    async def by_number(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+        calls.append(f"number:{number}:{year}")
+        return _detail("sqte450")
+
+    monkeypatch.setattr(R18Repository, "get_detail_by_content_id", exact)
+    monkeypatch.setattr(R18Repository, "get_detail", by_number)
+    return calls
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stored_content_id_found_exactly_is_the_same_edition(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """库里快照的 content_id 在镜像里精确查到: 就是同一版, 写快照与页面记录, 不再按番号查 (按番号会改选另一个写法)."""
+    await _movie(repo, content_id="sqte00450")
+    calls = _by_cid(monkeypatch, {"sqte00450": _detail("sqte00450")})
+    handler, _ = _handler(repo)
+    res = await handler.handle(_payload())
+    assert res.result is not None
+    assert (res.result.r18dev_edition_mismatch, res.result.r18dev_recheck_missing, res.result.r18dev_exact_hits) == (
+        0,
+        0,
+        1,
+    )
+    assert calls == ["exact:sqte00450"]
+    assert [r["site_key"] for r in await _snapshots(store)] == ["r18dev:jp"]
+    assert await _attempts(store) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stored_content_id_missing_falls_back_to_number_and_edition_check(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """镜像里已没有库里记的 content_id: 退回按番号查, 查到的 id 对不上照旧判 edition_mismatch, 不写快照."""
+    await _movie(repo, content_id="sqte00450")
+    calls = _by_cid(monkeypatch, {})
+    handler, _ = _handler(repo)
+    res = await handler.handle(_payload())
+    assert res.result is not None and res.result.r18dev_edition_mismatch == 1 and res.result.r18dev_exact_hits == 0
+    assert calls == ["exact:sqte00450", "number:SSIS-497:2021"]
+    assert await _snapshots(store) == []
+    assert await _attempts(store) == ["edition_mismatch"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_exact_query_has_no_hint_and_fallback_hint_carries_maker_and_actors(repo: Repository) -> None:
+    """精确查不带提示 (不过年份核对); 退回按番号查时提示与日常刮削一致, 带年份、片商、发行商、演员, 不只是年份."""
+    meta = await repo.upsert_metadata(
+        "MDBK-222",
+        title="T",
+        release="2023-02-01",
+        studio="片商甲",
+        publisher="厂牌乙",
+        actors=["演员丙"],
+        raw={"r18dev:jp": {"external_id": "mdbk00222"}},
+    )
+    assert meta.id is not None
+    handler, _ = _handler(repo)
+    context = (await repo.recheck_context([meta.id]))[meta.id]
+    video_info = VideoInfoConfig()
+    exact = await handler._recheck_query(meta.id, "MDBK-222", context, video_info, exact_content_id="mdbk00222")
+    assert exact.hint is None and exact.known_ids == {"r18dev": "mdbk00222"}
+    fallback: SearchQuery = await handler._recheck_query(meta.id, "MDBK-222", context, video_info)
+    assert fallback.known_ids is None and fallback.hint is not None
+    assert (fallback.hint.year, fallback.hint.studio, fallback.hint.publisher, fallback.hint.actors) == (
+        2023,
+        "片商甲",
+        "厂牌乙",
+        ("演员丙",),
+    )

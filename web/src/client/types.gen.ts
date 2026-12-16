@@ -17212,6 +17212,10 @@ export type SourcesBackfillResult = {
      */
     r18dev_recheck_missing?: number;
     /**
+     * R18Dev Exact Hits
+     */
+    r18dev_exact_hits?: number;
+    /**
      * R18Dev Edition Mismatch
      */
     r18dev_edition_mismatch?: number;
