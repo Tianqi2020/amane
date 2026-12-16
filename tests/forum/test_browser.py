@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -60,6 +61,8 @@ class FakePage:
         self.download = FakeDownload("../../evil.zip", b"zipdata")
         self.selector_fails: set[str] = set()
         self.body = ""
+        self.evaluate_error: Exception | None = None
+        self.content_error: Exception | None = None
 
     async def goto(self, url: str, **_: Any) -> None:
         self.goto_urls.append(url)
@@ -75,6 +78,8 @@ class FakePage:
         return self.titles[index]
 
     async def content(self) -> str:
+        if self.content_error is not None:
+            raise self.content_error
         return self.body
 
     async def wait_for_selector(self, selector: str, **_: Any) -> None:
@@ -82,6 +87,8 @@ class FakePage:
             raise TimeoutError
 
     async def evaluate(self, script: str) -> Any:
+        if self.evaluate_error is not None:
+            raise self.evaluate_error
         return self.member
 
     def expect_download(self, **_: Any) -> Any:
@@ -298,3 +305,61 @@ async def test_base_url_decides_the_visited_address(tmp_path: Path, base: str) -
     await browser.search("SSIS-961")
     await browser.aclose()
     assert page.goto_urls == [base.rstrip("/") + "/search?q=SSIS-961"]
+
+
+class _TargetClosedError(Exception):
+    """名字与 playwright 的 ``TargetClosedError`` 一致 (浏览器 / 页面被关掉)."""
+
+
+_TargetClosedError.__name__ = "TargetClosedError"
+
+
+async def test_cancelled_launch_releases_the_profile_lock(tmp_path: Path) -> None:
+    hub, _ = make_hub(tmp_path, FakePage({}), fail=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        await make_browser(hub).search("X-1")
+    assert not hub.lock.held  # 启动途中被取消也要放锁, 否则配置目录一直占着
+
+
+async def test_member_check_errors_are_item_failures_not_login_loss(tmp_path: Path) -> None:
+    empty = '<div class="search-results" aria-busy="false"></div>'
+    page = FakePage({"/search": empty})
+    hub, _ = make_hub(tmp_path, page)
+    page.evaluate_error = RuntimeError("Execution context was destroyed")
+    first = make_browser(hub)
+    with pytest.raises(ItemFailed) as raised:
+        await first.search("ZZZ-001")
+    assert raised.value.category == "member_check_failed"
+    await first.aclose()
+    for odd in ({"status": 0, "challenge": False, "body": None}, {"status": 502, "challenge": False, "body": None}):
+        page.evaluate_error = None
+        page.member = odd
+        browser = make_browser(hub)
+        with pytest.raises(ItemFailed):
+            await browser.search("ZZZ-001")
+        await browser.aclose()
+
+
+async def test_member_200_without_id_is_explicit_logout(tmp_path: Path) -> None:
+    page = FakePage({"/search": '<div class="search-results" aria-busy="false"></div>'})
+    page.member = {"status": 200, "challenge": False, "body": {"id": None}}
+    hub, _ = make_hub(tmp_path, page)
+    with pytest.raises(ForumStopped) as raised:
+        await make_browser(hub).search("ZZZ-001")
+    assert raised.value.reason is StopReason.LOGIN_REQUIRED
+
+
+async def test_page_content_failures_are_item_failures_or_browser_gone(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML, "/passes": WALLET_HTML})
+    hub, _ = make_hub(tmp_path, page)
+    browser = make_browser(hub)
+    page.content_error = RuntimeError("navigating")
+    with pytest.raises(ItemFailed) as raised:
+        await browser.search("SSIS-961")
+    assert raised.value.category == "page_content_failed"
+    with pytest.raises(ItemFailed):
+        await browser.fetch_wallet()
+    page.content_error = _TargetClosedError("closed")
+    with pytest.raises(ForumStopped) as gone:
+        await browser.search("SSIS-961")
+    assert gone.value.reason is StopReason.BROWSER_UNAVAILABLE

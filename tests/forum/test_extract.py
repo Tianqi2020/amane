@@ -18,11 +18,13 @@ from amane.forum.extract import (
     extract_text,
     extract_zip,
 )
+from amane.forum.gateway import MAX_ATTACHMENT_BYTES
 
 HASH = "0123456789ABCDEF0123456789ABCDEF"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
 JPG = b"\xff\xd8\xff\xe0" + b"\x00" * 16
 MAGNET = "magnet:?xt=urn:btih:" + "a" * 40
+OTHER_MAGNET = "magnet:?xt=urn:btih:" + "c" * 40
 
 TEXT = f"""名稱：SSIS-961
 解壓密碼：https://example.invalid/pw
@@ -191,3 +193,79 @@ def test_attachment_plain_text_and_unsupported() -> None:
 def test_attachment_zip_detected_by_content_not_name() -> None:
     result = extract_attachment("noext", make_zip({"a.txt": MAGNET.encode()}))
     assert [link.value for link in result.links] == [MAGNET]
+
+
+def _corrupt_first_entry(method: int, corrupt: bytes, *, skip: int = 0) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", method) as archive:
+        archive.writestr("links.txt", (MAGNET + "\n") * 50)
+        archive.writestr("second.txt", OTHER_MAGNET)
+    data = bytearray(buffer.getvalue())
+    offset = 30 + len("links.txt") + skip
+    data[offset : offset + len(corrupt)] = corrupt
+    return bytes(data)
+
+
+def test_corrupt_deflate_entry_is_skipped_not_raised() -> None:
+    result = extract_zip(_corrupt_first_entry(zipfile.ZIP_DEFLATED, b"\xff\xff\xff\xff\xff\xff"))
+    assert result.skipped >= 1
+    assert [link.value for link in result.links] == [OTHER_MAGNET]  # 别的条目照常读
+
+
+def test_corrupt_lzma_entry_is_skipped_not_raised() -> None:
+    result = extract_zip(_corrupt_first_entry(zipfile.ZIP_LZMA, b"\xff" * 12, skip=8))
+    assert result.skipped >= 1
+
+
+def test_zip_marked_utf8_with_invalid_name_bytes_never_raises_anything_else() -> None:
+    data = bytearray(make_zip({"links.txt": MAGNET.encode()}))
+    for marker, name_at in ((b"PK\x03\x04", 30), (b"PK\x01\x02", 46)):
+        index = data.find(marker) + name_at
+        data[index : index + 2] = b"\xff\xfe"  # 标了 UTF-8, 名字却不是合法 UTF-8
+    try:
+        extract_zip(bytes(data))
+    except ArchiveRejected as rejected:  # 解码器严格时当坏包, 宽松时按乱码名处理: 两种都可以, 但不能抛别的异常
+        assert rejected.reason == "bad_archive"
+
+
+def test_understated_file_size_does_not_defeat_the_limit() -> None:
+    data = bytearray(make_zip({"big.txt": b"a" * (MAX_FILE_BYTES * 2)}))
+    for marker, size_at in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        index = data.find(marker) + size_at
+        data[index : index + 4] = (10).to_bytes(4, "little")  # 谎报解压后只有 10 字节
+    result = extract_zip(bytes(data))  # 不抛异常, 内存里最多读到限额
+    assert result.links == []
+
+
+def test_overstated_file_size_skips_the_entry() -> None:
+    data = bytearray(make_zip({"a.txt": MAGNET.encode()}))
+    for marker, size_at in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        index = data.find(marker) + size_at
+        data[index : index + 4] = (MAX_FILE_BYTES * 2).to_bytes(4, "little")
+    result = extract_zip(bytes(data))
+    assert result.links == [] and result.skipped == 1
+
+
+def test_entry_count_is_checked_before_parsing_the_central_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    data = make_zip({f"{i}.txt": b"x" for i in range(MAX_ENTRIES + 1)})
+
+    def explode(*args: object, **kwargs: object) -> None:
+        raise AssertionError("条目太多的包不该走到 ZipFile")
+
+    monkeypatch.setattr(zipfile, "ZipFile", explode)
+    with pytest.raises(ArchiveRejected) as raised:
+        extract_zip(data)
+    assert raised.value.reason == "too_many_entries"
+
+
+def test_attachment_size_limit_is_two_megabytes() -> None:
+    assert MAX_ATTACHMENT_BYTES == 2 * 1024 * 1024
+
+
+def test_big5_text_is_recognised_not_swallowed_by_gb18030() -> None:
+    text = "提取碼：abcd\n解壓密碼：xyz\n115視頻格式離線下載地址：\n壓縮包\n"
+    assert decode_text(text.encode("big5")) == text
+    simplified = "提取码：abcd\n解压密码：xyz\n"
+    assert decode_text(simplified.encode("gb18030")) == simplified
+    result = extract_attachment("l.txt", f"https://pan.baidu.com/s/1abc 提取碼：wxyz {MAGNET}".encode("big5"))
+    assert any(link.extract_code == "wxyz" for link in result.links)

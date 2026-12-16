@@ -285,3 +285,53 @@ async def test_status_reports_boards_from_latest_run_and_last_run(
         [TrackingRow("AAA-001", ORIGIN_MANUAL, None, now, now, stop_after=now + timedelta(days=1))]
     )
     assert (await client.get("forum/status")).json()["tracking"] == {"total": 1, "active": 1, "found": 0}
+
+
+async def test_wanted_tracking_cannot_be_deleted_but_manual_can(client: AsyncClient, repo: Repository) -> None:
+    now = datetime.now(UTC)
+    await repo.forum_tracking_save(
+        [
+            TrackingRow("WNT-001", "wanted", None, now, now, stop_after=now + timedelta(days=9)),
+            TrackingRow("MAN-001", ORIGIN_MANUAL, None, now, now, stop_after=now + timedelta(days=9)),
+        ]
+    )
+    refused = await client.delete("forum/tracking/WNT-001")
+    assert refused.status_code == 409 and "JavLibrary" in refused.json()["detail"]
+    assert await repo.forum_tracking_get("WNT-001") is not None
+    assert (await client.delete("forum/tracking/man-001")).json() == {"removed": 1}
+
+
+async def test_status_does_not_expose_the_forum_address(client: AsyncClient) -> None:
+    await _configure(client, base_url="https://forum.example.test")
+    body = (await client.get("forum/status")).text
+    assert "base_url" not in body and "forum.example.test" not in body
+
+
+async def test_same_link_in_two_posts_is_listed_once_with_the_other_posts(
+    client: AsyncClient, repo: Repository
+) -> None:
+    now = datetime.now(UTC)
+    magnet = "magnet:?xt=urn:btih:" + "d" * 40
+    for rid in ("r1", "r2"):
+        await repo.forum_resource_save(ResourceRow(rid, "SSIS-961", "b1", "板", f"帖 {rid}", downloaded_at=now))
+    await repo.forum_links_add(
+        [
+            LinkRow("SSIS-961", "r1", "magnet", magnet, None, None),
+            LinkRow("SSIS-961", "r2", "magnet", magnet, None, None),
+            LinkRow("SSIS-961", "r2", "fichier", "https://1fichier.com/?zzz", None, None),
+        ]
+    )
+    group = (await client.get("forum/links")).json()["items"][0]
+    magnets = [link for link in group["links"] if link["source"] == "magnet"]
+    assert len(magnets) == 1 and len(group["links"]) == 2
+    others = {post["resource_id"] for link in magnets for post in link["also_in"]}
+    assert others | {magnets[0]["resource_id"]} == {"r1", "r2"}
+
+
+async def test_qr_image_response_forbids_content_sniffing(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    await _seed_links(repo, tmp_path)
+    links = (await client.get("forum/links", params={"source": "baidu_qr"})).json()["items"][0]["links"]
+    resp = await client.get(f"forum/links/{links[0]['id']}/image")
+    assert resp.headers["x-content-type-options"] == "nosniff"

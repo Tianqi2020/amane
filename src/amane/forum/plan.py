@@ -69,7 +69,10 @@ def next_after_search(
         return None
     if stop_after is not None and now >= stop_after:
         return None
-    candidate = next_reset_after(now) if quota_skipped else now + SEARCH_INTERVAL
+    # 每周一次对齐到北京时间日界 (第 7 个 0 点): 定时任务在 0:10 入队, 执行时刻 (now) 晚于入队, 直接 +7 天会错过下一周的那次入队
+    candidate = (
+        next_reset_after(now) + (SEARCH_INTERVAL - timedelta(days=1)) if not quota_skipped else next_reset_after(now)
+    )
     if stop_after is not None and candidate > stop_after:
         candidate = stop_after  # 截止当天最后搜一次
     return candidate
