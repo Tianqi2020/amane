@@ -27,6 +27,7 @@ from .codes import number_key, safe_dir_name, title_matches_number
 from .errors import ForumStopped, ItemFailed, StopReason
 from .extract import ArchiveRejected, extract_attachment, extract_text
 from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
+from .hub import DOWNLOADS_SUBDIR
 from .ingest import relative_path, store_extraction
 from .plan import (
     ORIGIN_MANUAL,
@@ -52,7 +53,7 @@ logger = structlog.get_logger()
 
 MAX_CONSECUTIVE_FAILURES = 5
 """连续这么多个项目失败就停 (多半是站点或登录有问题, 继续只会打扰站点)."""
-DOWNLOADS_DIR = "forum-downloads"
+DOWNLOADS_DIR = DOWNLOADS_SUBDIR
 """下载物与二维码图片放在 ``<data_dir>/forum-downloads/<番号>/<帖子 id>/`` 下."""
 
 RESULT_NO_LINKS = "no_links"
@@ -61,13 +62,13 @@ type Sleep = Callable[[float], Awaitable[None]]
 type Progress = Callable[[int, int, str], Awaitable[None]]
 
 
-SUBTITLE_BOARD_MARK = "字幕"
-"""板块名含这个词的是「外挂字幕」板块, 那里的帖附件 zip 里有字幕文件: 优先下载 (用户 12-16: 有外挂字幕的版本优先)."""
+SUBTITLE_BOARD_MARKS = ("外挂字幕", "外掛字幕")
+"""板块名含这些词的是「外挂字幕」板块 (只认这个全名, 免得别的含「字幕」的板块也被提前), 那里的帖附件 zip 里有字幕文件: 优先下载 (用户 12-16: 有外挂字幕的版本优先)."""
 
 
 def subtitle_first(hits: Sequence[SearchHit]) -> list[SearchHit]:
-    """候选帖排序: 板块名含「字幕」的在前, 其余保持原顺序 (稳定排序); 次数不够时优先把次数花在字幕帖上."""
-    return sorted(hits, key=lambda hit: SUBTITLE_BOARD_MARK not in (hit.board_name or ""))
+    """候选帖排序: 板块名含「外挂字幕」的在前, 其余保持原顺序 (稳定排序); 次数不够时优先把次数花在字幕帖上."""
+    return sorted(hits, key=lambda hit: not any(mark in (hit.board_name or "") for mark in SUBTITLE_BOARD_MARKS))
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,11 +428,7 @@ class ForumExecutor:
 
     async def _download(self, number: str, hit: SearchHit) -> bool:
         """下载一个候选帖并入库; 返回是否真的下载了 (``False`` = 板块次数用完, 留到明天)."""
-        board_id = hit.board_id
-        if self._exhausted(board_id):
-            self.report.skipped_quota += 1
-            await self._remember_skipped(number, hit)
-            return False
+        board_id = hit.board_id  # 板块次数用完也要打开页面 (``allow`` 判不下载): 正文里有链接的帖不占次数, 不该被推迟
         dest = self._data_dir / DOWNLOADS_DIR / safe_dir_name(number) / safe_dir_name(hit.resource_id)
 
         def allow(page: ResourcePage) -> bool:

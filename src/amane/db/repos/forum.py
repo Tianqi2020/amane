@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import PureWindowsPath
@@ -13,7 +14,7 @@ from sqlmodel import col, select
 from ...javlibrary_sync.codes import number_key
 from ..forum_models import ForumLink, ForumResource, ForumTracking
 from ..javlibrary_sync_models import JavlibraryWantedEntry
-from ..models import MediaFile, Metadata, SortOrder
+from ..models import MediaFile, MediaFileStatus, Metadata, SortOrder
 from ..review_sort import ForumTrackingSortField, order_clauses
 from .base import RepositoryMixinBase, chunks
 
@@ -98,6 +99,14 @@ def _link(row: ForumLink) -> LinkRow:
         id=row.id,
         created_at=row.created_at,
     )
+
+
+_PART_SUFFIX = re.compile(r"[\s._-]*(?:cd|part|pt|disc|disk)[\s._-]*\d{1,2}$", re.IGNORECASE)
+
+
+def _strip_part_suffix(stem: str) -> str:
+    """分段片 (``-cd1`` / ``part2`` ...) 的文件名去掉段号后缀: 字幕对整部片, 不带段号 (取不出别的东西时保留原样)."""
+    return _PART_SUFFIX.sub("", stem) or stem
 
 
 def parse_release_date(text: str | None) -> date | None:
@@ -398,7 +407,7 @@ class ForumRepoMixin(RepositoryMixinBase):
         return found
 
     async def forum_library_video_stems(self, numbers: Collection[str]) -> dict[str, str]:
-        """片库里这些番号 (规范化) 的视频文件名 (不含目录与后缀); 一个番号有多个文件时取最早登记的. 只读, 供字幕改名用."""
+        """片库里这些番号 (规范化) 的视频文件名 (不含目录与后缀, 去掉 ``-cd1`` 这类段号); 一个番号有多个文件时取最早登记的; 扫描失败 / 跳过的文件不算. 只读, 供字幕改名用."""
         keys = sorted({number_key(number) for number in numbers})
         stems: dict[str, str] = {}
         for chunk in chunks(keys):
@@ -406,11 +415,14 @@ class ForumRepoMixin(RepositoryMixinBase):
                 rows = (
                     await session.exec(
                         select(MediaFile.number, MediaFile.path)
-                        .where(func.upper(col(MediaFile.number)).in_(chunk))
+                        .where(
+                            func.upper(col(MediaFile.number)).in_(chunk),
+                            col(MediaFile.status).not_in([MediaFileStatus.FAILED, MediaFileStatus.SKIP]),
+                        )
                         .order_by(col(MediaFile.id))
                     )
                 ).all()
             for number, path in rows:
                 if number:
-                    stems.setdefault(number_key(number), PureWindowsPath(path).stem)
+                    stems.setdefault(number_key(number), _strip_part_suffix(PureWindowsPath(path).stem))
         return stems
