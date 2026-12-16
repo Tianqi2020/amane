@@ -1965,8 +1965,21 @@ def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
     函数幂等, 与落库钩子重复调用安全.
     """
     meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
+    _decode_short_fields(meta)
     meta.title = strip_number_prefix(meta.title, meta.number)
     return meta
+
+
+def _decode_short_fields(meta: MediaMetadata) -> None:
+    """(fork) 短字段 (标题 / 片商 / 发行商 / 系列 / 导演 / 标签 / 演员名) 的 HTML 实体解码 (幂等); 原先只有简介做了这一步."""
+    for name in ("title", "studio", "publisher", "series"):
+        value = getattr(meta, name)
+        if isinstance(value, str) and value:
+            setattr(meta, name, decode_entities(value))
+    meta.directors = [decode_entities(item) for item in meta.directors]
+    meta.tags = [decode_entities(item) for item in meta.tags]
+    for actor in meta.actors:
+        actor.name = decode_entities(actor.name)
 
 
 def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery) -> bool:

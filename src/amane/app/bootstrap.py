@@ -55,6 +55,7 @@ from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..release import ReleaseChecker
+from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
@@ -126,6 +127,7 @@ class AppSession:
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _javlibrary_sync_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _forum_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _retranslate_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -147,6 +149,10 @@ class AppSession:
             self._forum_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._forum_task
+        if self._retranslate_task is not None:  # (fork)
+            self._retranslate_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._retranslate_task
         if self._janitor_task is not None:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -562,6 +568,8 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
 
+    retranslate_task = asyncio.create_task(AutoRetranslate(repo, lambda: config.hot).run())  # (fork) 翻译失败的自动重译
+
     logger.info("amane service ready")
     return AppSession(
         runtime=runtime,
@@ -576,4 +584,5 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _performer_flag_task=performer_flag_task,  # (fork)
         _javlibrary_sync_task=javlibrary_sync_task,  # (fork)
         _forum_task=forum_task,  # (fork)
+        _retranslate_task=retranslate_task,  # (fork)
     )
