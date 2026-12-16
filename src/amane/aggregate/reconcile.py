@@ -557,6 +557,64 @@ def assess_difference(
     )
 
 
+SAME_FILM_RELEASE_GAP_DAYS = 14
+"""规则认定同一部片 (``rule_same_film``) 时, 旧 NFO 与网上的发行日相差不超过这么多天 (实体版与配信版常差一周左右)."""
+
+SAME_FILM_RUNTIME_GAP_MINUTES = 5
+"""规则认定同一部片时, 两边时长、文件时长与它们的差都不超过这么多分钟."""
+
+
+def _release_date(value: FieldValue | None) -> date | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value.replace("/", "-"))
+    except ValueError:
+        return None
+
+
+def rule_same_film(comparisons: Sequence[FieldComparison], file_duration_seconds: float | None = None) -> str | None:
+    """大模型答不了 (内容审核拦截 / 答复无法解析 / 没配) 时, 按规则判「视频就是刮到的这部片」; 规则判不了返回 None (照旧留待人工).
+
+    要同时满足 (只认正面的证据, 差别只在演员 / 片商写法上也能认, 不会因为缺信息就放行):
+    - 标题吻合 (``_title_consistent``: 互相包含 / 相似 / 通配, 数字与卷次逐个相同), 两边都有标题;
+    - 两边都有发行日, 相差不超过 ``SAME_FILM_RELEASE_GAP_DAYS`` 天;
+    - 两边都有时长且相差不超过 ``SAME_FILM_RUNTIME_GAP_MINUTES`` 分钟;
+    - 文件时长已知时, 与旧 NFO 或网上任一时长相差不超过同一容差.
+    返回规则认定的依据 (给结案理由用).
+    """
+    cmp = _by_field(comparisons)
+
+    def pair(name: MetadataField) -> tuple[FieldValue | None, FieldValue | None]:
+        c = cmp.get(name)
+        return (c.nfo, c.online) if c is not None else (None, None)
+
+    nfo_title, online_title = pair(MetadataField.TITLE)
+    if not (
+        isinstance(nfo_title, str) and isinstance(online_title, str) and _title_consistent(nfo_title, online_title)
+    ):
+        return None
+    nfo_date, online_date = (_release_date(v) for v in pair(MetadataField.RELEASE))
+    if nfo_date is None or online_date is None:
+        return None
+    days = abs((nfo_date - online_date).days)
+    if days > SAME_FILM_RELEASE_GAP_DAYS:
+        return None
+    nfo_rt, online_rt = (_int(v) for v in pair(MetadataField.RUNTIME))
+    if nfo_rt is None or online_rt is None:
+        return None
+    gap = SAME_FILM_RUNTIME_GAP_MINUTES
+    if abs(nfo_rt - online_rt) > gap:
+        return None
+    if file_duration_seconds is not None:
+        file_minutes = file_duration_seconds / 60
+        if min(abs(file_minutes - nfo_rt), abs(file_minutes - online_rt)) > gap:
+            return None
+    return f"标题吻合, 发行日相差 {days} 天, 时长 {nfo_rt} / {online_rt} 分钟相符" + (
+        ", 文件时长相符" if file_duration_seconds is not None else ""
+    )
+
+
 # --- 差别很大且判定「不是这部片」时: 找出仍与 NFO 一致的站点, 改用它们的数据 ---
 
 CONSISTENT_MIN_SIGNALS = 2
