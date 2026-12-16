@@ -5,13 +5,26 @@
 
 佐证只数「独立作品」: 页面列出的作品里, 该演员出演、且页面那位 (本演员, 或展示名 / 别名命中页面标题艺名的其它实体) 没有出演的影片.
 多人共演的作品不算, 否则只共演过一部的另一个人也会被认成同一人.
+
+独立作品不足 (``MIN_MERGE_FILMS``) 时再看**第二条独立证据** (``aggregate/actor_second_evidence.py``): 库里已存的、与 sougouwiki 不同站点组的站点快照里,
+页面同时列出两边的名字 / 两边在同一个站里站点 id 一致 / 页面作品表列出对方独有的影片, 任一成立且没有反证 (同站 id 不同) 就同样自动合并
+(依据写进待审记录的原因, 可在审核页撤销); 没有第二条证据、或有反证的仍交人工.
 """
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 import structlog
 
+from ..aggregate.actor_dup import is_weak_name
+from ..aggregate.actor_second_evidence import (
+    SecondEvidence,
+    Side,
+    find_second_evidence,
+    fold_all,
+    gender_contradiction,
+    trusted_snapshots,
+)
 from ..config import HotSettings
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
@@ -53,12 +66,17 @@ def is_actor_scraped(raw: Mapping[str, object] | None) -> bool:
     return any(site != SiteName.SOUGOUWIKI for site in raw or {})
 
 
-async def alias_is_shared(repo: Repository, name: str) -> bool:
+async def alias_is_shared(repo: Repository, name: str, *, ignore: Collection[str] = ()) -> bool:
     """``name`` 靠别名 (不是展示名) 命中 >=2 个不同演员实体: 多人共用的短名, 单独不能证明是同一人.
 
     (fork) 重审、艺名合并与「不可信来源回撤」(``handlers/actor_withdraw.py``) 共用这一个口径."""
     key = match_key(name)
-    via_alias = [a for a in await repo.find_actors_like_name(name) if a.name != name and match_key(a.name) != key]
+    skip = set(ignore)  # 正在比对的这一对本身不算「别人」(甲的别名里收着乙的名字是这一对的事)
+    via_alias = [
+        a
+        for a in await repo.find_actors_like_name(name)
+        if a.name != name and match_key(a.name) != key and a.name not in skip
+    ]
     return len({a.id for a in via_alias}) >= 2
 
 
@@ -129,15 +147,33 @@ class StageNameUpdater:
                 assert holder.id is not None
                 handled.add(holder.id)
                 if not self._declined([actor.name, holder.name], declined):
-                    if await self._evidence(holder.id, page_ids, listed) >= MIN_MERGE_FILMS:
+                    reason = "sougouwiki 记载的最新艺名已是另一个演员的名字"
+                    own_evidence = await self._evidence(holder.id, page_ids, listed)
+                    ctx = await self.pair_context(actor_id, holder.id)
+                    conflict = await self.hard_contradictions(actor_id, holder.id, ctx)
+                    # 先看连接强弱 (与重审同口径: 弱连接不提也不并), 再看冲突
+                    skip = (
+                        own_evidence < MIN_MERGE_FILMS
+                        and await self._link_weakness(holder, meta, own_evidence, actor.name) is not None
+                    )
+                    if skip:
+                        reason = ""
+                    elif conflict:
+                        reason = ""  # 有冲突 (性别不同 / 名单分开列): 不自动合并, 提待审交人工
+                    elif own_evidence < MIN_MERGE_FILMS:
+                        second = await self.second_evidence(actor_id, holder.id, ctx)
+                        reason = f"{reason}; 第二条独立证据: {second.summary()}" if second.ok else ""
+                    elif note := await self.apart_override_note(actor_id, holder.id, ctx):
+                        reason = f"{reason}; {note}"
+                    if skip:
+                        outcome.shared_alias_skipped += 1
+                    elif reason:
                         merged = await self._repo.merge_facet_group(
                             FacetKind.ACTOR,
                             [actor.name, holder.name],
                             current,
                             review=(
-                                self._draft(
-                                    [actor.name, holder.name], "sougouwiki 记载的最新艺名已是另一个演员的名字", current
-                                ),
+                                self._draft([actor.name, holder.name], reason, current),
                                 FacetDedupStatus.AUTO_MERGED,
                             ),
                         )
@@ -147,7 +183,7 @@ class StageNameUpdater:
                             outcome.actor_id = holder.id
                             await self._queue_sync(merged.change)
                     else:
-                        await self._add_pending(outcome, [actor.name, holder.name])
+                        await self._add_pending(outcome, [actor.name, holder.name], conflict)
 
         for name in dict.fromkeys([meta.name or "", *meta.aliases]):
             if not name:
@@ -160,22 +196,37 @@ class StageNameUpdater:
                 if self._declined([final, other.name], declined):
                     continue
                 evidence = await self._evidence(other.id, page_ids, listed)
-                if evidence >= MIN_MERGE_FILMS:
+                ctx = await self.pair_context(actor_id, other.id)
+                conflict = await self.hard_contradictions(actor_id, other.id, ctx)
+                if conflict:  # 有冲突 (性别不同 / 名单分开列): 不自动合并, 提待审交人工 (连接可靠时才提)
+                    if await self._link_is_sound(other, meta, evidence, final):
+                        await self._add_pending(outcome, [final, other.name], conflict)
+                    else:
+                        outcome.shared_alias_skipped += 1
+                    continue
+                reason = (
+                    "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同" if evidence >= MIN_MERGE_FILMS else ""
+                )
+                if reason and (note := await self.apart_override_note(actor_id, other.id, ctx)):
+                    reason = f"{reason}; {note}"
+                sound = bool(reason) or await self._link_is_sound(
+                    other, meta, evidence
+                )  # (fork) 多人共用的短别名单独不算身份连接
+                if sound and not reason:
+                    second = await self.second_evidence(actor_id, other.id, ctx)
+                    if second.ok:
+                        reason = f"sougouwiki 标题里的另一个艺名, 独立作品 {evidence} 部, 另有第二条独立证据: {second.summary()}"
+                if reason:
                     merged = await self._repo.merge_facet_group(
                         FacetKind.ACTOR,
                         [final, other.name],
                         final,
-                        review=(
-                            self._draft(
-                                [final, other.name], "sougouwiki 标题里的另一个艺名, 两边有足够的独立作品相同", final
-                            ),
-                            FacetDedupStatus.AUTO_MERGED,
-                        ),
+                        review=(self._draft([final, other.name], reason, final), FacetDedupStatus.AUTO_MERGED),
                     )
                     if merged is not None:
                         outcome.merged += 1
                         await self._queue_sync(merged.change)
-                elif await self._link_is_sound(other, meta, evidence):  # (fork) 多人共用的短别名单独不算身份连接
+                elif sound:
                     await self._add_pending(outcome, [final, other.name])
                 else:
                     outcome.shared_alias_skipped += 1
@@ -225,6 +276,58 @@ class StageNameUpdater:
         solo = await self._repo.get_actor_solo_film_numbers(actor_id, [*page_ids])
         return common_film_count(solo, listed)
 
+    async def _side(self, actor: Actor) -> Side:
+        """第二条证据用的一方材料: 可信的其它站快照、库里影片、有作品重合的站."""
+        assert actor.id is not None
+        records = await self._repo.list_actor_identity_records(actor.id)
+        statuses = {r.site: r.status for r in records}
+        confirmed = frozenset(r.site for r in records if r.common_films >= 1)
+        films = fold_all(await self._repo.get_actor_film_numbers(actor.id))
+        return Side(actor.name, trusted_snapshots(actor.raw, statuses), films, confirmed, str(actor.gender.value))
+
+    async def pair_context(self, first_id: int, second_id: int) -> tuple[list[str], list[str]]:
+        """(出演名单把两人分开列的番号, 库里挂多名演员的番号); 一次取好, 反证与第二条证据共用."""
+        return await self._repo.get_pair_cast_context(first_id, second_id)
+
+    async def second_evidence(
+        self, first_id: int, second_id: int, context: tuple[list[str], list[str]] | None = None
+    ) -> SecondEvidence:
+        """两个演员之间的第二条独立证据 (只读库里已存的快照, 不联网); 演员不存在时为空."""
+        first, second = await self._repo.get_actor(first_id), await self._repo.get_actor(second_id)
+        if first is None or second is None:
+            return SecondEvidence()
+        pair = (first.name, second.name)
+        weak = [
+            n for n in pair if is_weak_name(n) or is_short_kana(n) or await alias_is_shared(self._repo, n, ignore=pair)
+        ]
+        apart, multi = context or await self.pair_context(first_id, second_id)
+        return find_second_evidence(
+            await self._side(first), await self._side(second), weak_names=weak, apart=apart, multi_cast=multi
+        )
+
+    async def hard_contradictions(
+        self, first_id: int, second_id: int, context: tuple[list[str], list[str]] | None = None
+    ) -> list[str]:
+        """不论独立作品够不够都不能自动合并的冲突 (交人工): 性别不同; 某个来源的出演名单把两人分开列且没被多站别名推翻
+        (名单分列是软反证, 见 ``find_second_evidence``)."""
+        first, second = await self._repo.get_actor(first_id), await self._repo.get_actor(second_id)
+        if first is None or second is None:
+            return []
+        out: list[str] = []
+        if (g := gender_contradiction(await self._side(first), await self._side(second))) is not None:
+            out.append(g)
+        ctx = context or await self.pair_context(first_id, second_id)
+        if ctx[0] and not (await self.second_evidence(first_id, second_id, ctx)).note:
+            out.append(f"出演名单把两人分开列 ({len(ctx[0])} 部, 例 {min(ctx[0])})")
+        return out
+
+    async def apart_override_note(
+        self, first_id: int, second_id: int, context: tuple[list[str], list[str]] | None = None
+    ) -> str:
+        """名单分列被多站别名推翻时的说明 (没有分列或没被推翻为空), 写进合并理由."""
+        ctx = context or await self.pair_context(first_id, second_id)
+        return (await self.second_evidence(first_id, second_id, ctx)).note if ctx[0] else ""
+
     @staticmethod
     def _draft(names: list[str], reason: str, canonical: str) -> FacetGroupDraft:
         return FacetGroupDraft(
@@ -243,14 +346,13 @@ class StageNameUpdater:
             if actor.id is not None and not await self._repo.get_actor_film_numbers(actor.id)
         ]
 
-    async def _add_pending(self, outcome: StageNameOutcome, names: list[str]) -> None:
+    async def _add_pending(self, outcome: StageNameOutcome, names: list[str], conflict: Sequence[str] = ()) -> None:
         if empty := await self.has_no_films(names):  # 第六批 D 路: 一方在库里 0 部作品, 合并不影响片库
             outcome.no_films_skipped += 1
             logger.info("actor facet dedup skipped: no films", names=names, no_films=empty)
             return
-        draft = self._draft(
-            names, "sougouwiki 标题里的另一个艺名, 但独立作品不足以确认是同一人, 需要人工确认", names[0]
-        )
+        why = f"有冲突: {'; '.join(conflict)}" if conflict else "独立作品不足以确认是同一人"
+        draft = self._draft(names, f"sougouwiki 标题里的另一个艺名, 但{why}, 需要人工确认", names[0])
         if await self._repo.add_pending_facet_dedup(draft) is not None:
             outcome.pending += 1
 
@@ -262,27 +364,36 @@ class StageNameUpdater:
         if payload is not None:
             await self._repo.create_task(TaskType.NFO_FIELD_SYNC, payload, priority=-1)
 
-    async def _alias_is_shared(self, name: str) -> bool:
-        return await alias_is_shared(self._repo, name)
+    async def _alias_is_shared(self, name: str, ignore: Collection[str] = ()) -> bool:
+        return await alias_is_shared(self._repo, name, ignore=ignore)
 
-    async def _link_is_sound(self, other: Actor, meta: ActorMetadata, evidence: int) -> bool:
+    async def _link_is_sound(
+        self, other: Actor, meta: ActorMetadata, evidence: int, owner_name: str | None = None
+    ) -> bool:
         """页面标题与 ``other`` 之间有可靠的身份连接 (生成待审与重审共用同一口径); 理由见 ``link_weakness``."""
-        return await self._link_weakness(other, meta, evidence) is None
+        return await self._link_weakness(other, meta, evidence, owner_name) is None
 
-    async def _link_weakness(self, other: Actor, meta: ActorMetadata, evidence: int) -> str | None:
+    async def _link_weakness(
+        self, other: Actor, meta: ActorMetadata, evidence: int, owner_name: str | None = None
+    ) -> str | None:
         """连接不可靠的理由 (可靠时为 ``None``).
 
         先看连到 ``other`` 的标题艺名本身 (第六批 D 路): 靠别名命中且全是只有名没有姓的短假名 (``is_short_kana``; 标题艺名就是展示名本身的不适用), 或是多人共用的别名
         (``alias_is_shared``) 时, 即使有一部独立作品也不算同一人的证据. 否则: 连接 = 独立作品佐证至少一部; 或页面标题里列的某个艺名就是
         ``other`` 的展示名 (全名互列); 或命中 ``other`` 的别名不是多人共用的. 只靠多人共用的别名 (例: さやか 有十位演员挂着) 且没有佐证作品时不算.
         """
+        pair = [
+            n for n in (other.name, owner_name) if n
+        ]  # 这一对本身互相挂着对方的别名, 不算「多人共用」; 别的实体照算
         hit = [
             name
             for name in self._title_names(meta)
             if any(a.id == other.id for a in await self._repo.find_actors_like_name(name))
         ]
         if hit:
-            shared = [n for n in hit if await self._alias_is_shared(n)]
+            pair_keys = {match_key(x) for x in pair}
+            # 只有「名字就是这一对的展示名」时才排除这一对 (互相挂着对方的名字); 页面里别的别名照常按多人共用算
+            shared = [n for n in hit if await self._alias_is_shared(n, pair if match_key(n) in pair_keys else ())]
             own = match_key(other.name)
             # 页面主名 / 现名就是 other 的展示名 (つぼみ、みひろ 这类展示名本身就是短假名的演员): 不是靠别名命中, 短假名规则不适用
             # (页面只把它列在别名里的仍按别名算)
@@ -299,7 +410,9 @@ class StageNameUpdater:
             if other.name == name or match_key(other.name) == match_key(name):
                 return None
             holders = {a.id for a in await self._repo.find_actors_like_name(name)}
-            if other.id in holders and not await self._alias_is_shared(name):
+            if other.id in holders and not await self._alias_is_shared(
+                name, pair if match_key(name) in {match_key(x) for x in pair} else ()
+            ):
                 return None
         return f"只靠多人共用的别名连到 {other.name}, 没有全名互列 / 佐证作品, 现行规则不会据此提出合并"
 

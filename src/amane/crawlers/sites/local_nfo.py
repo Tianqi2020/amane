@@ -24,6 +24,7 @@ from ...parsing.actor_name import drop_ui_labels
 from ...parsing.generated_tags import LABEL_FIELDS, NfoTagRules, clean_imported_tags
 from ...parsing.nfo_files import NFO_BACKUP_SUFFIX, NFO_SUFFIX, is_nfo_backup, mirror_source_name, nfo_backup_path
 from ...sources.safeopen import DatabaseUnavailable
+from ...utils.name_key import strip_custom_marker
 from ...utils.text import strip_promo_boilerplate
 from ...utils.threads import in_thread
 from ..base import Crawler, CrawlerProfile
@@ -204,6 +205,8 @@ def parse_nfo(content: bytes, number: str, *, tag_rules: Sequence[NfoTagRules] =
         # <set> 只是媒体服务器的合集; 旧工具有时把发行商写进去, 与发行商相同时不当系列.
         collection = _text(root, "set/name", "set")
         series = collection if collection != publisher else None
+    if series:
+        series = strip_custom_marker(series)  # (fork) 「(自定义)」是旧库手加的前缀标记, 不是系列名的一部分
     source_url = _text(root, "website")
 
     return MediaMetadata(

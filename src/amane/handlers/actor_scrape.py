@@ -3,7 +3,7 @@ import re
 import time
 import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass  # (fork)
+from dataclasses import dataclass, field  # (fork)
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
@@ -42,6 +42,7 @@ from ..aggregate.stale import (
 )
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
+from ..crawlers.actor.base import searched_urls  # (fork, Q230)
 from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.http import collect_details  # (fork)
@@ -240,6 +241,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         javdb_held = holds_javdb(
             cfg.javdb_mode, ask=payload.ask_javdb, no_defer=payload.no_defer, sites=[*sites, *deferred]
         )
+        # (fork, Q232) 补抓任务 (``only_sites``) 只请求被推迟的站: 其余站只读库里的快照, 没有可用快照也不请求、不记失败 (同影片的 cache_only)
+        snapshot_only: list[SiteName] = []
+        if payload.no_defer and payload.only_sites:
+            requested = set(payload.only_sites)
+            snapshot_only = [s for s in [*sites, *deferred] if str(s) not in requested]
+            sites = [s for s in sites if str(s) in requested]
+            deferred = [s for s in deferred if str(s) in requested]
+
         if javdb_held:
             sites = [s for s in sites if s is not SiteName.JAVDB]
             deferred = [s for s in deferred if s is not SiteName.JAVDB]
@@ -256,7 +265,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             sites = [s for s in sites if s not in fill_held]
             deferred = [s for s in deferred if s not in fill_held]
 
-        if not sites:
+        if not sites and not snapshot_only:
             return TaskResult(success=False, error=f"没有适用于性别 {gender} 的演员刮削站点")
 
         use_metadata_cache = CacheKind.metadata in payload.use_cache
@@ -274,6 +283,15 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 url = known_minnano_url(actor_raw)
                 if url is not None:
                     known_urls[SiteName.MINNANO.value] = url
+        if payload.no_defer:  # (fork, Q230) 补抓任务带着放弃前已搜到的详情页网址: 直接取页, 不再搜索
+            known_urls.update({site: url for site, url in payload.known_urls.items() if site in DEFERRABLE_SITES})
+            if (
+                SiteName.JAVDB.value not in known_urls
+            ):  # 兜底: 库里已记着 javdb 演员页网址就直接取页 (旧补抓任务没带网址)
+                recorded = actor_raw.get(SiteName.JAVDB.value)
+                recorded_url = recorded.get("source_url") if isinstance(recorded, dict) else None
+                if isinstance(recorded_url, str) and recorded_url.startswith("http"):
+                    known_urls[SiteName.JAVDB.value] = recorded_url
         rec.info(
             "actor scrape started",
             name=actor.name,
@@ -290,6 +308,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         cache_hits: set[str] = set()
         stale_fallback: set[str] = set()
         deferred_by_queue: set[str] = set()  # (fork) 排队太久先放一边的站 (``actor_defer``)
+        found_urls: dict[str, str] = {}  # (fork, Q230) 放弃前已搜到的详情页网址
+        snapshot_used: list[SiteName] = []  # (fork, Q232) 补抓任务里按库里快照参与合并的站
         observations: list[SiteObservation] = []
         attempts: list[FetchAttempt] = []
         rec.update_summary(eligible_sites=list(sites), sites_queried=list(sites))
@@ -343,6 +363,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                                 retry=payload.no_defer,
                             ),
                             deferred_by_queue,
+                            found_urls,
                         ),
                     )
                 finally:
@@ -364,6 +385,24 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 results[site] = meta
                 if meta is None:
                     failed_sites.append(site)
+
+        # (fork, Q232) 补抓任务里没点名的站: 库里有可用快照就按快照参与合并 (原样不动, 连 ``_stale`` 标记都不改), 没有就当没这个站
+        frozen_snapshot_sites = {str(s) for s in snapshot_only}
+        for held_site in snapshot_only:
+            raw_snapshot = actor_raw.get(held_site.value)
+            kept_meta = _actor_from_raw(raw_snapshot) if raw_snapshot is not None else None
+            if kept_meta is not None and retry_decision(raw_snapshot) not in ("skip", "refetch"):
+                results[held_site] = kept_meta
+                cache_hits.add(held_site.value)
+                rec.note_cache_hit(str(held_site))
+                snapshot_used.append(held_site)
+        if snapshot_only:
+            rec.info(
+                "actor followup: only deferred sites requested",
+                requested=[str(s) for s in sites],
+                snapshot_only=[str(s) for s in snapshot_only],
+                snapshot_used=[str(s) for s in snapshot_used],
+            )
 
         await _fetch_phase(sites)
 
@@ -431,6 +470,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         fill_only_sites.add(held.value)  # 旧快照也是只填空来源
                         second = [*second, held]  # 旧快照照常参与合并
 
+        second = [*second, *snapshot_used]
         queried = {*sites, *second} - not_configured
         if not_configured or second:
             rec.update_summary(sites_queried=[s for s in [*sites, *second] if s in queried])
@@ -555,7 +595,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 untouched_sites=cache_hits,
                 retained_sites=stale_fallback,
                 # 没设置的站这次没发请求: 旧快照原样保留, 不每次都标一遍「没取到」.
-                frozen_sites={str(site) for site in not_configured},
+                frozen_sites={str(site) for site in not_configured} | frozen_snapshot_sites,
             ),
         )
         stale_now = stale_sites(merged.raw, stamp.isoformat())
@@ -634,7 +674,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             followups=[
                 *self._followups(pushed_actor_id, final_overview),
                 # (fork) 排队太久先放一边的站 (库里旧快照照常退回): 补抓一次, 补抓任务对它不看失败冷却, 真的去刷新
-                *deferred_followups(pushed_actor_id, sorted(deferred_by_queue)),
+                *deferred_followups(pushed_actor_id, sorted(deferred_by_queue), found_urls),
             ],
         )
 
@@ -872,15 +912,13 @@ def _names_for(crawler: object, names: Sequence[str], romaji: Sequence[str]) -> 
     """需要罗马字名的来源: 原查找名之后追加 r18dev 罗马字名 (已在查找名里的不重复); 其它来源原样."""
     if getattr(crawler, "needs_romaji_name", False) is not True or not romaji:
         return names
-    # (fork) r18dev 的罗马字多是日本式「姓 名」, javdatabase 的演员页地址是「名-姓」: 两个词的反过来给, 爬虫第一次直取就能命中
-    # (开发版 49 个演员任务的日志里 42 个原序直取是 404、反序才命中, 每次 404 占主机门 5 秒); 少数本来就是「名 姓」的, 爬虫回退试原序, 与旧做法同样两次请求
-    flipped = [" ".join(reversed(r.split())) if len(r.split()) == 2 else r for r in romaji]
-    # (fork) Q227: 查找名里别的来源存的拉丁名多半也是「姓 名」(如 Onodera Mayu), 排在前面先被拿去查就 404; 爬虫按词集去重,
-    # 后面追加的反序名同一个人轮不到. 与罗马字名同词集的拉丁查找名就地换成反序 (名 姓), 爬虫回退仍会试原序.
-    by_words = {_word_key(f): f for f in flipped if len(f.split()) == 2}
+    # (fork) Q227 更正: r18dev 的罗马字本来就是「名 姓」, 与 javdatabase 演员页地址 (名-姓) 同序, 原样用 (12-16 日志: 反序后首查
+    # 140 次里 134 次 404). 查找名里别的来源存的同词集拉丁名 (多为「姓 名」, 如 Onodera Mayu) 排在前面会先被拿去查; 爬虫按词集去重,
+    # 后面追加的罗马字名同一个人轮不到: 就地换成罗马字的写法. 爬虫查不到仍会回退试反序.
+    by_words = {_word_key(r): r for r in romaji}
     names = [by_words.get(_word_key(n), n) if n.isascii() else n for n in names]
     have = {n.casefold() for n in names}
-    return [*names, *(r for r in flipped if r.casefold() not in have)]
+    return [*names, *(r for r in romaji if r.casefold() not in have)]
 
 
 def _word_key(name: str) -> tuple[str, ...]:  # (fork)
@@ -905,6 +943,7 @@ class QueueLimit:
     clock: QueueClock
     cap: float | None
     deferred: set[str]
+    found_urls: dict[str, str] = field(default_factory=dict)
 
 
 async def _fetch_site(
@@ -994,6 +1033,11 @@ async def _fetch_site(
                 )
             )
 
+    searched: list[str] = []
+    searched_urls.set(
+        searched
+    )  # (fork, Q230) 爬虫搜索阶段把拿到的详情页网址追加进来 (任务上下文是拷贝, 共享列表带得出来)
+
     async def _by_lookup_name() -> ActorMetadata | None:
         try:
             if queue is not None:  # (fork)
@@ -1002,6 +1046,8 @@ async def _fetch_site(
         except SourceError as exc:
             if exc.detail == QUEUE_CAP_DETAIL and queue is not None:  # (fork) 排队太久先放一边 = 没发完请求, 不记尝试
                 queue.deferred.add(str(site))
+                if searched:  # (fork, Q230) 搜索已完成才放弃的: 把搜到的详情页带进补抓
+                    queue.found_urls[str(site)] = searched[-1]
                 skipped.append(True)
             elif (
                 exc.detail in SKIP_DETAILS

@@ -539,3 +539,24 @@ def test_url_names_number_hits(url: str, number: str) -> None:
 )
 def test_url_names_number_misses(url: str, number: str) -> None:
     assert not url_names_number(url, number)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("AIリマスター（SODクリエイト）", True),
+        ("ＡＩリマスター（ながえスタイル）", True),
+        ("リマスター版", True),
+        ("再編集", True),
+        ("4Kリマスター(ナチュラルハイ)", True),
+        ("人間○○", False),
+        ("リマスター姫", False),
+        ("超高級（秘）ケツ社交クラブ", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_is_edition_label_series(name: str | None, expected: bool) -> None:
+    from amane.crawlers.editions import is_edition_label_series
+
+    assert is_edition_label_series(name) is expected

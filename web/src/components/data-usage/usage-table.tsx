@@ -2,6 +2,7 @@ import { Badge, Button, Checkbox, Group, Table, Text, Tooltip } from "@mantine/c
 import { useTranslation } from "react-i18next";
 import type { DataUsageItem } from "@/client/types.gen";
 import { SettingsLink } from "@/components/common/settings-link";
+import { SortableTh } from "@/components/common/sortable-th";
 import { useUsageLabels } from "@/hooks/use-usage-labels";
 import {
   LEVEL_COLOR,
@@ -10,6 +11,7 @@ import {
   type UsageGroup,
   type UsageView,
 } from "@/lib/data-usage";
+import { sortRows, useLocalSort, type SortAccessors } from "@/lib/table-sort";
 import { formatFileSize } from "@/lib/utils";
 import { toneColor } from "@/lib/ui-colors";
 
@@ -23,6 +25,8 @@ const ITEM_SETTINGS: Partial<Record<DataUsageItem["type"], { section: string; la
     test_mode: { section: "test_mode", labelKey: "testModeSettings" },
     library_undo: { section: "test_mode", labelKey: "testModeSettings" },
   };
+
+type UsageSortKey = "name" | "path" | "size" | "files" | "level";
 
 const NOWRAP = { whiteSpace: "nowrap" } as const;
 /** 徽标默认在窄列里被省略号截断; 级别文字必须完整显示. */
@@ -55,6 +59,15 @@ export function UsageTable({
   const { t } = useTranslation("dataUsage");
   const { t: tc } = useTranslation("common");
   const labels = useUsageLabels();
+  // 分组树里按列排序只排组内的条目 (组本身保持原顺序, 组标题行不动); 状态不进地址
+  const sort = useLocalSort<UsageSortKey>();
+  const accessors: SortAccessors<DataUsageItem, UsageSortKey> = {
+    name: (item) => (view === "location" ? labels.typeName(item.type) : labels.locationName(item)),
+    path: (item) => item.path,
+    size: (item) => item.size_bytes,
+    files: (item) => item.file_count,
+    level: (item) => labels.levelName(item.level),
+  };
 
   function groupHead(group: UsageGroup): { title: string; note?: string; sample?: DataUsageItem } {
     const first = group.items[0];
@@ -99,15 +112,11 @@ export function UsageTable({
         <Table.Thead>
           <Table.Tr>
             <Table.Th w={40} />
-            <Table.Th>{t("columns.name")}</Table.Th>
-            <Table.Th>{t("columns.path")}</Table.Th>
-            <Table.Th ta="right" style={NOWRAP}>
-              {t("columns.size")}
-            </Table.Th>
-            <Table.Th ta="right" style={NOWRAP}>
-              {t("columns.files")}
-            </Table.Th>
-            <Table.Th style={NOWRAP}>{t("columns.level")}</Table.Th>
+            <SortableTh field="name" label={t("columns.name")} {...sort} />
+            <SortableTh field="path" label={t("columns.path")} {...sort} />
+            <SortableTh field="size" label={t("columns.size")} ta="right" {...sort} />
+            <SortableTh field="files" label={t("columns.files")} ta="right" {...sort} />
+            <SortableTh field="level" label={t("columns.level")} {...sort} />
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -154,7 +163,7 @@ export function UsageTable({
                   ) : null}
                 </Table.Td>
               </Table.Tr>,
-              ...group.items.map((item) => {
+              ...sortRows(group.items, accessors, sort.sortBy, sort.order).map((item) => {
                 const reason = disabledReason(item);
                 const check = (
                   <Checkbox
