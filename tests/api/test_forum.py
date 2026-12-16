@@ -430,6 +430,7 @@ async def test_subtitle_file_refuses_traversal_and_wrong_source(
     await _seed_subtitle_post(repo, tmp_path)
     secret = tmp_path / "data" / "secret.srt"
     secret.write_bytes(SRT)
+    (tmp_path / "data" / "forum-downloads" / "SSIS-961" / "r3" / "hhd800.com@ssis00961.exe").write_bytes(b"MZ")
     await repo.forum_links_add(
         [
             LinkRow("EVIL-001", "r1", "subtitle", "forum-downloads/../secret.srt", None, None),
@@ -449,3 +450,49 @@ async def test_subtitle_file_refuses_traversal_and_wrong_source(
     for link_id in ids:
         assert (await client.get(f"forum/links/{link_id}/file")).status_code == 404
     assert (await client.get("forum/links/99999/file")).status_code == 404
+
+
+async def test_duplicate_link_prefers_the_subtitle_post_as_primary(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    now = datetime.now(UTC)
+    ed2k = "ed2k://|file|a.mp4|1|" + "A" * 32 + "|/"
+    await repo.forum_resource_save(ResourceRow("r1", "SSIS-961", "b1", "高清有碼", "plain", downloaded_at=now))
+    await repo.forum_resource_save(ResourceRow("r3", "SSIS-961", "b2", "外挂字幕", "with-sub", downloaded_at=now))
+    await repo.forum_links_add(  # 普通帖先入库 (id 更小)
+        [
+            LinkRow("SSIS-961", "r1", "ed2k_115_video", ed2k, None, None),
+            LinkRow("SSIS-961", "r3", "ed2k_115_video", ed2k, None, None),
+            LinkRow("SSIS-961", "r3", "subtitle", "forum-downloads/SSIS-961/r3/a.srt", None, None),
+        ]
+    )
+    group = (await client.get("forum/links")).json()["items"][0]
+    video = next(link for link in group["links"] if link["source"] == "ed2k_115_video")
+    assert video["resource_id"] == "r3" and video["has_subtitle"] is True
+    assert [post["resource_id"] for post in video["also_in"]] == ["r1"]
+
+
+async def test_priority_always_lists_subtitle_first_when_settings_lack_it(client: AsyncClient) -> None:
+    await _configure(client, source_priority=["fichier", "magnet"])
+    body = (await client.get("forum/links")).json()
+    assert body["priority"][:3] == ["subtitle", "fichier", "magnet"]
+    await _configure(client, source_priority=["magnet", "subtitle"])
+    assert (await client.get("forum/links")).json()["priority"][:2] == ["magnet", "subtitle"]  # 用户排过就照用户的
+
+
+async def test_suggested_name_ignores_failed_files_and_strips_part_suffix(
+    client: AsyncClient, repo: Repository, seed_library: Repository, tmp_path: Path
+) -> None:
+    from amane.db.models import MediaFileStatus
+
+    await _seed_subtitle_post(repo, tmp_path)
+    await seed_library.create_media_file(
+        1, path="/lib/SSIS-961-broken.mp4", number="SSIS-961", status=MediaFileStatus.FAILED
+    )
+    await seed_library.create_media_file(
+        1, path="/lib/SSIS-961-skipped.mp4", number="SSIS-961", status=MediaFileStatus.SKIP
+    )
+    await seed_library.create_media_file(1, path="/lib/SSIS-961-C-cd1.mp4", number="SSIS-961")
+    await seed_library.create_media_file(1, path="/lib/SSIS-961-C-cd2.mp4", number="SSIS-961")
+    link = (await client.get("forum/links", params={"source": "subtitle"})).json()["items"][0]["links"][0]
+    assert link["suggested_filename"] == "SSIS-961-C.srt"

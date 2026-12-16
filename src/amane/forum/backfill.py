@@ -19,6 +19,7 @@ import structlog
 from ..db.repos import ResourceRow
 from .extract import ArchiveRejected, extract_attachment
 from .gateway import MAX_ATTACHMENT_BYTES
+from .hub import DOWNLOADS_SUBDIR
 from .ingest import store_extraction
 
 if TYPE_CHECKING:
@@ -26,7 +27,6 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-DOWNLOADS_DIR = "forum-downloads"
 MARKER_NAME = ".reprocessed-v1"
 """抽取规则的版本标记; 规则再变时改版本号即可让存量重跑一遍."""
 _REPROCESS_SUFFIXES = frozenset({".zip", ".torrent"})
@@ -43,7 +43,7 @@ def _local_file(resource: ResourceRow, data_dir: Path) -> Path | None:
     """资源的下载文件在本地的位置; 不在 ``forum-downloads`` 内 (防路径穿越) 或不存在为 ``None``."""
     if not resource.download_file:
         return None
-    root = (data_dir / DOWNLOADS_DIR).resolve()
+    root = (data_dir / DOWNLOADS_SUBDIR).resolve()
     try:
         path = (data_dir / resource.download_file).resolve()
     except OSError, ValueError:
