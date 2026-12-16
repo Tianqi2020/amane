@@ -9,12 +9,17 @@ import {
   outputsSummaryOptions,
   outputsSummaryQueryKey,
 } from "@/client/@tanstack/react-query.gen";
+import type { OutputSortField } from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
+import { SortableTh } from "@/components/common/sortable-th";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
+import { useLocalSort } from "@/lib/table-sort";
 import { toneColor } from "@/lib/ui-colors";
 
 const PROBLEM_PAGE_SIZE = 50;
+// (fork) 排序字段即接口的 OutputSortField; 服务端分页, 排序交给接口.
+type SortField = OutputSortField;
 
 /** 成果清单 (第三层): 总条数、没记进清单的次数、最近一次核对结果、问题明细 (分页), 以及发起只读核对. */
 export function OutputsCard() {
@@ -55,7 +60,10 @@ export function OutputsCard() {
         ) : null}
         {unrecorded > 0 ? (
           <Text size="sm" c={toneColor("danger")} data-testid="outputs-unrecorded">
-            {t("outputs.unrecorded", { value: unrecorded, total: data?.unrecorded ?? unrecorded })}
+            {t("outputs.unrecorded", {
+              value: unrecorded,
+              total: data?.unrecorded ?? unrecorded,
+            })}
           </Text>
         ) : null}
         {last ? (
@@ -122,12 +130,19 @@ export function OutputsCard() {
 function ProblemDetails() {
   const { t } = useTranslation("dataUsage");
   const [page, setPage] = useState(1);
+  const { sortBy, order, onSort: toggleSort } = useLocalSort<SortField>();
+  const onSort = (field: SortField) => {
+    toggleSort(field);
+    setPage(1);
+  };
   const { data } = useQuery({
     ...listOutputsOptions({
       query: {
         check_status: "problem",
         limit: PROBLEM_PAGE_SIZE,
         offset: (page - 1) * PROBLEM_PAGE_SIZE,
+        sort: sortBy,
+        order,
       },
     }),
     retry: false,
@@ -145,10 +160,34 @@ function ProblemDetails() {
       <Table withRowBorders={false} fz="xs">
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>{t("outputs.columns.path")}</Table.Th>
-            <Table.Th>{t("outputs.columns.kind")}</Table.Th>
-            <Table.Th>{t("outputs.columns.check")}</Table.Th>
-            <Table.Th>{t("outputs.columns.detail")}</Table.Th>
+            <SortableTh
+              field="path"
+              label={t("outputs.columns.path")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="kind"
+              label={t("outputs.columns.kind")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="check_status"
+              label={t("outputs.columns.check")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="check_detail"
+              label={t("outputs.columns.detail")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
@@ -158,7 +197,9 @@ function ProblemDetails() {
               <Table.Td>{t(`outputs.kinds.${item.kind}`, { defaultValue: item.kind })}</Table.Td>
               <Table.Td>
                 {item.check_status
-                  ? t(`outputs.status.${item.check_status}`, { defaultValue: item.check_status })
+                  ? t(`outputs.status.${item.check_status}`, {
+                      defaultValue: item.check_status,
+                    })
                   : "—"}
               </Table.Td>
               <Table.Td style={{ wordBreak: "break-all", whiteSpace: "pre-wrap" }}>
