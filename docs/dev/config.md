@@ -188,7 +188,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 | `actor_scraping.withdraw_untrusted` | 开 | 不可信来源站的别名 / 字段不写入演员 |
 | `actor_scraping.javdb_mode` | `on_demand` | javdb 只在其它站没命中 / 缺头像 (gfriends、minnano、avbase 都没给) / 用户手动重刮 (`ask_javdb`) / 补抓任务时请求; `always` = 每次请求. 启动时撤掉队列里不满足前两条的补抓任务 (`handlers/actor_javdb_gate.py`) |
 | `scraping.poster_min_height` | 400 | 海报候选低于此高度不当首选, pics 预览缩略图丢弃, 封面放宽比例后可裁切; 0 = 旧行为 (`media/poster_pick.py`) |
-| `scraping.poster_prefer_hires` | 开 | 同片有高度 >= 1000 且 >= 现有 1.5 倍的海报时换用 |
+| `scraping.poster_prefer_hires` | 开 | 当选的来源海报 (不是裁切出的) 高度不到 1000 时, 多试一张没试过的 DMM aws ps; 它的高度 >= 当选者 1.5 倍、是竖版正面、过得了宽高比取舍才换; 与 `poster_min_height` 无关 (`media/poster_pick.py::hires_upgrade`) |
 | `scraping.placeholder_auto` | 开 | 占位图自动规则 (按数据校准图源、同片别站比封面、同一网址多个番号共用); 裁决留 `by`, `POST /api/placeholders/auto-undo` 按规则撤销 (`media/placeholder_auto.py`) |
 | `worker.interactive_priority` | 10 | 用户手动提交的交互任务 (一次不超过 3 个) 入队优先级; 0 = 关闭; 只在路由入队处生效, 认领逻辑不变 (`scheduler/interactive.py`) |
 | `reviews.rejudge_frozen_scope` | 开 | 重审预估时冻结判过的行 (`review_rejudge_previews`, 保留 24 小时), 执行按行核对, 变动的行只跳过 (`reviews/rejudge/frozen.py`) |

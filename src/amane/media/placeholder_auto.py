@@ -5,8 +5,8 @@
 1. ``calibrated`` 按数据校准图源: 同一主机、同一类别已存的图 >= ``CALIBRATION_MIN_COUNT`` 张, 且 1% 分位的大小 >= 类别下限的
    ``CALIBRATION_FACTOR`` 倍, 就算校准过 (写进清单的 ``calibrated_hosts``): 之后这里低于下限的小图和手测校准过的站一样直接拒绝.
    手测的 ``HostRule.size_calibrated`` 优先 (不重复登记).
-2. ``same_as_other_site`` 小图先和同片别站的封面比: dHash 距离 < ``MISMATCH_DISTANCE`` 判正常图; 都不相近 (而且有可比的图) 判占位;
-   既没有可比的图、也没有别的候选才留着请用户裁决.
+2. ``same_as_other_site`` 小图先和同片别站的封面比: dHash 距离 < ``MISMATCH_DISTANCE`` 判正常图; 都不相近 (而且有可比的图, 且同类 (封面 / 海报) 里还有别的候选) 判占位;
+   没有可比的图、或同类里没有别的候选时留着请用户裁决.
 3. ``shared_url`` 同一网址被 >= 2 个番号当影片图 (海报 / 封面 / 剧照) 用: 判占位 (演员图不算).
 """
 
@@ -134,6 +134,7 @@ async def judge_small_by_other_sites(
             continue
         numbers = sorted({u.number for u in usages.get(url, []) if u.number})
         distances: list[int] = []
+        alternatives = 0  # 同一类 (封面 / 海报) 里别的站的候选: 判占位后这一槽还有图可用
         for number in numbers:
             meta = await repo.get_metadata_by_number(number)
             if meta is None:
@@ -144,13 +145,15 @@ async def judge_small_by_other_sites(
                 theirs = await _facts(store, other)
                 if theirs is not None:
                     distances.append(distance(mine, theirs))
+                    if other in (meta.thumb_urls if entry.get("kind") == "cover" else meta.poster_urls):
+                        alternatives += 1
         if not distances:
             continue  # 没有可比的图: 留着请用户裁决
         if min(distances) < MISMATCH_DISTANCE:
             out.append(
                 AutoVerdict(RULE_SAME_AS_OTHER_SITE, sha, url, "normal", f"dhash<{MISMATCH_DISTANCE}:{min(distances)}")
             )
-        else:
+        elif alternatives:  # 判占位要求同类里还有别的候选 (别站的另一张可用), 只有跨类可比的图时留给用户裁决
             out.append(
                 AutoVerdict(
                     RULE_SAME_AS_OTHER_SITE, sha, url, "placeholder", f"dhash>={MISMATCH_DISTANCE}:{min(distances)}"

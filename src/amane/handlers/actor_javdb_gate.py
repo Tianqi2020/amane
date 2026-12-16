@@ -48,20 +48,6 @@ def javdb_reason(results: Mapping[SiteName, ActorMetadata | None], *, ask: bool,
     return None
 
 
-def reason_from_raw(raw: Mapping[str, object] | None) -> str | None:
-    """用演员库里已存的快照 (``Actor.raw``) 判同样的事, 给队列里存量补抓任务用."""
-    hits: dict[str, bool] = {}
-    for site, snap in (raw or {}).items():
-        if site == SiteName.JAVDB.value or not isinstance(snap, dict) or snap.get("_stale"):
-            continue
-        hits[site] = bool(snap.get("image_urls"))
-    if not hits:
-        return REASON_NO_HIT
-    if not any(has for site, has in hits.items() if site in {str(s) for s in AVATAR_SITES}):
-        return REASON_NO_AVATAR
-    return None
-
-
 @dataclass(frozen=True, slots=True)
 class FollowupCleanup:
     kept: int

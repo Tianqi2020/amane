@@ -37,8 +37,8 @@ def is_front_shape(size: tuple[int, int], *, poster_ratio: float) -> bool:
     return width > 0 and height > 0 and width / height <= poster_ratio * _FRONT_RATIO_SLACK
 
 
-def assess_cover(path: Path, *, poster_ratio: float, relaxed: bool = False) -> CoverKind:
-    """按 EXIF 转正后的尺寸判定; ``poster_ratio`` 是正面的宽高比. ``relaxed`` (fork) 放宽上限并认 4:3 的 ``JACKET_PADDED``."""
+def assess_cover(path: Path, *, poster_ratio: float, relaxed: bool = False, padded: bool = True) -> CoverKind:
+    """按 EXIF 转正后的尺寸判定; ``poster_ratio`` 是正面的宽高比. ``relaxed`` (fork) 放宽上限并认 4:3 的 ``JACKET_PADDED`` (``padded`` 为假时不认, 管线只对有码片开)."""
     size = probe_oriented_size(path)
     if size is None:
         return CoverKind.UNREADABLE
@@ -48,6 +48,6 @@ def assess_cover(path: Path, *, poster_ratio: float, relaxed: bool = False) -> C
     ratio = width / height
     if JACKET_RATIO_MIN <= ratio <= (JACKET_RATIO_MAX_RELAXED if relaxed else JACKET_RATIO_MAX):
         return CoverKind.JACKET
-    if relaxed and JACKET_PADDED_RATIO_MIN <= ratio < JACKET_RATIO_MIN:
+    if relaxed and padded and JACKET_PADDED_RATIO_MIN <= ratio < JACKET_RATIO_MIN:
         return CoverKind.JACKET_PADDED
     return CoverKind.NOT_JACKET

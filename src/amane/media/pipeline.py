@@ -139,6 +139,7 @@ async def _acquire_cover(
     judge: RatioJudge | None = None,
     trace: RatioTrace | None = None,
     relaxed: bool = False,
+    padded: bool = True,
 ) -> tuple[str | None, Path | None, CoverKind | None]:
     """按序找封套扫描图, 命中即停; 都不是时按 ``_COVER_FALLBACK_ORDER`` 退回.
 
@@ -159,7 +160,7 @@ async def _acquire_cover(
         if local is None:
             continue
         kind = await asyncio.to_thread(
-            assess_cover, local, poster_ratio=poster_ratio, relaxed=relaxed
+            assess_cover, local, poster_ratio=poster_ratio, relaxed=relaxed, padded=padded
         )  # (fork) 封套放宽
         # 只在判出确定形状时记 (读不出来的 aws 图换标准图床也许能读): 否则会把本可用的同图跳过.
         if twin is not None and kind is not CoverKind.UNREADABLE:
@@ -504,6 +505,7 @@ async def _materialize_images(
                 judge=judge,
                 trace=thumb_trace if judge is not None else None,
                 relaxed=min_height > 0,  # (fork) 封套放宽
+                padded=content_type is ContentType.CENSORED,  # (fork) 4:3 封套 (宽高比 1.25~1.40) 只对有码片认
             )
         url, local = await _acquire_first(
             thumb_urls, store, client, recheck_hours=recheck, kind="cover", size_policy=policy

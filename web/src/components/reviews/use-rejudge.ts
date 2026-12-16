@@ -244,7 +244,9 @@ export function useRejudge(kind: RejudgeKind, scope?: RejudgeScope) {
 
     const skipped = result?.type === "review_rejudge" ? (result.skipped_changed ?? 0) : 0;
     const skippedGroups = result?.type === "review_rejudge" ? (result.skipped_groups ?? []) : [];
-    const skippedRows = result?.type === "review_rejudge" ? (result.skipped_ids ?? []).length : 0;
+    // 冻结范围执行才会列出被跳过的行 id (最多 2000 个); 行数取 skipped_changed (总数), 不取列表长度
+    const skippedRows =
+      result?.type === "review_rejudge" && (result.skipped_ids ?? []).length > 0 ? skipped : 0;
     notifications.show({
       message:
         t("rejudge.done", {

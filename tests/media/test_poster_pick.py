@@ -76,6 +76,13 @@ def test_assess_cover_relaxed(tmp_path: Path, size: tuple[int, int], relaxed: bo
     assert assess_cover(path, poster_ratio=0.7, relaxed=relaxed) is expect
 
 
+def test_assess_cover_padded_only_when_allowed(tmp_path: Path):
+    path = tmp_path / "c.jpg"
+    Image.new("RGB", (800, 600)).save(path)  # 1.33: 4:3 封套
+    assert assess_cover(path, poster_ratio=0.7, relaxed=True, padded=True) is CoverKind.JACKET_PADDED
+    assert assess_cover(path, poster_ratio=0.7, relaxed=True, padded=False) is CoverKind.NOT_JACKET  # 无码等不认
+
+
 @pytest.mark.parametrize(
     ("urls", "min_height", "expect"),
     [

@@ -20,7 +20,6 @@ from amane.handlers.actor_javdb_gate import (
     cancel_unneeded_followups,
     holds_javdb,
     javdb_reason,
-    reason_from_raw,
 )
 from amane.handlers.actor_scrape import ActorScrapeHandler
 from amane.handlers.models import ActorScrapePayload
@@ -54,13 +53,6 @@ def test_holds_javdb_only_in_on_demand_batch_runs() -> None:
     assert not holds_javdb("on_demand", ask=True, no_defer=False, sites=sites)
     assert not holds_javdb("on_demand", ask=False, no_defer=True, sites=sites)
     assert not holds_javdb("on_demand", ask=False, no_defer=False, sites=[SiteName.MINNANO])
-
-
-def test_reason_from_raw_ignores_javdb_and_stale_snapshots() -> None:
-    assert reason_from_raw({"javdb": {"name": "A", "image_urls": ["u"]}}) == REASON_NO_HIT
-    assert reason_from_raw({"minnano": {"name": "A", "_stale": True, "image_urls": ["u"]}}) == REASON_NO_HIT
-    assert reason_from_raw({"minnano": {"name": "A", "image_urls": []}}) == REASON_NO_AVATAR
-    assert reason_from_raw({"minnano": {"name": "A", "image_urls": ["u"]}}) is None
 
 
 def _resolve(results: dict[str, ActorMetadata], order: list[str]):
