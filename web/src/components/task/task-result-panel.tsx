@@ -1077,6 +1077,16 @@ function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "fo
           {t("result.forumSearch.skippedQuota", { count: result.skipped_quota })}
         </Text>
       )}
+      {(result.skipped_paid ?? 0) > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.forumSearch.skippedPaid", { count: result.skipped_paid })}
+        </Text>
+      )}
+      {(result.skipped_no_permission ?? 0) > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.forumSearch.skippedNoPermission", { count: result.skipped_no_permission })}
+        </Text>
+      )}
       {(result.found_numbers ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
           {t("result.forumSearch.found", { numbers: (result.found_numbers ?? []).join(", ") })}
@@ -1084,12 +1094,17 @@ function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "fo
       )}
       {(result.boards ?? []).map((board) => (
         <Text key={board.board_id} size="xs" c="dimmed">
-          {t("result.forumSearch.board", {
-            name: board.name || board.board_id,
-            used: board.used,
-            limit: board.daily_limit,
-            remaining: board.remaining,
-          })}
+          {t(
+            board.daily_limit == null
+              ? "result.forumSearch.boardUnknown"
+              : "result.forumSearch.board",
+            {
+              name: board.name || board.board_id,
+              used: board.used,
+              limit: board.daily_limit,
+              remaining: board.remaining,
+            },
+          )}
         </Text>
       ))}
       {failures && (

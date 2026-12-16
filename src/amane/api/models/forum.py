@@ -84,13 +84,20 @@ class ForumLinkPost(BaseModel):
 class ForumLinkItem(BaseModel):
     id: int
     source: ForumSource
-    value: str = Field(description="链接; baidu_qr 时是图片路径 (用 image 接口取图)")
+    value: str = Field(
+        description="链接; baidu_qr 时是图片路径 (用 image 接口取图), subtitle 时是字幕文件路径 (用 file 接口下载)"
+    )
     extract_code: str | None = None
     unzip_password: str | None = None
     resource_id: str
     title: str | None = None
     board_name: str | None = None
     created_at: datetime | None = None
+    has_subtitle: bool = Field(default=False, description="这条链接所在的帖子带外挂字幕文件")
+    suggested_filename: str | None = Field(
+        default=None,
+        description="字幕条目: 下载时建议的文件名 (片库有这个番号的影片时是它的视频文件名 + 字幕后缀, 否则是规范番号 + 后缀)",
+    )
     also_in: list[ForumLinkPost] = Field(
         default_factory=list, description="同一个链接 (来源与内容都相同) 也出现在这些别的帖子里"
     )
@@ -98,6 +105,7 @@ class ForumLinkItem(BaseModel):
 
 class ForumLinkGroup(BaseModel):
     number: str
+    has_subtitle: bool = Field(default=False, description="这个番号有带外挂字幕文件的帖子")
     links: list[ForumLinkItem]
 
 

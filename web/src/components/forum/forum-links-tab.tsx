@@ -16,6 +16,7 @@ import { notifications } from "@mantine/notifications";
 import {
   IconAlertCircle,
   IconCopy,
+  IconDownload,
   IconFilter,
   IconHash,
   IconLink,
@@ -243,10 +244,18 @@ function AddNumbers() {
 }
 
 function GroupCard({ group }: { group: ForumLinkGroup }) {
+  const { t } = useTranslation("forum");
   return (
     <Paper withBorder radius="md" p="md">
       <Stack gap="xs">
-        <Text fw={600}>{group.number}</Text>
+        <Group gap="xs" wrap="wrap">
+          <Text fw={600}>{group.number}</Text>
+          {group.has_subtitle && (
+            <Badge color="teal" variant="light">
+              {t("links.hasSubtitle")}
+            </Badge>
+          )}
+        </Group>
         {group.links.map((link) => (
           <LinkRow key={link.id} link={link} />
         ))}
@@ -280,12 +289,30 @@ function CopyButton({ text }: { text: string }) {
 function LinkRow({ link }: { link: ForumLinkItem }) {
   const { t } = useTranslation("forum");
   const isQr = link.source === "baidu_qr";
+  const isSubtitle = link.source === "subtitle";
   const alsoIn = link.also_in ?? [];
   return (
     <Stack gap={4}>
       <Group gap="xs" wrap="nowrap" align="center">
         <Badge style={{ flexShrink: 0 }}>{t(`links.source.${link.source}`)}</Badge>
-        {isQr ? (
+        {isSubtitle ? (
+          <>
+            <Text size="sm" style={{ minWidth: 0, flex: 1 }} truncate>
+              {t("links.subtitleName", { name: link.suggested_filename ?? "" })}
+            </Text>
+            <Button
+              component="a"
+              href={`/api/forum/links/${link.id}/file`}
+              download
+              size="compact-xs"
+              variant="light"
+              leftSection={<IconDownload size={14} />}
+              style={{ flexShrink: 0 }}
+            >
+              {t("links.subtitleDownload")}
+            </Button>
+          </>
+        ) : isQr ? (
           <Text size="xs" c="dimmed" style={{ minWidth: 0 }} truncate>
             {link.title ?? ""}
           </Text>
