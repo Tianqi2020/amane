@@ -6,6 +6,7 @@ import pytest
 
 from amane.forum.parse import (
     Attachment,
+    button_verdict,
     has_login_required_marker,
     has_logout_marker,
     is_challenge_title,
@@ -223,17 +224,27 @@ def test_paid_evidence_in_file_meta_or_text_blocks_free() -> None:
         "按次數下載 4點",
         "按次數下載 / 4 點",
         "按次數下載 扣點數",
-        "按次數下載 (扣 4)",
+        "按次數下載(扣1次)",
         "按次数下载 4点",
+        "升級會員後按次數下載",
     ],
 )
-def test_button_with_a_point_price_is_never_free_even_with_the_quota_wording(button: str) -> None:
+def test_quota_wording_with_any_paid_signal_is_unknown_not_free_and_not_paid(button: str) -> None:
     inner = f'<div class="file-get"><button>{button}</button></div>{TIERS_FREE}'
-    assert _verdict(inner) == (False, True)
+    attachment = parse_resource_page(_attachment_html(inner)).attachments[0]
+    assert (attachment.quota_free, attachment.paid_evidence, attachment.no_permission) == (False, False, False)
 
 
-@pytest.mark.parametrize("button", ["升級會員後按次數下載", "无下载资格", "無下載資格", "升级后按次数下载"])
-def test_upgrade_or_no_permission_buttons_are_not_free_and_are_no_permission(button: str) -> None:
+def test_lone_kou_character_is_not_paid_evidence_but_kou_dian_is() -> None:
+    assert button_verdict("扣") == "unknown"
+    assert button_verdict("扣點下載") == "paid"
+    assert button_verdict("扣点下载") == "paid"
+    assert button_verdict("4 點下載") == "paid"
+    assert button_verdict("按次數下載") == "free"
+
+
+@pytest.mark.parametrize("button", ["無下載資格", "无下载资格", "升級", "升级会员"])
+def test_no_permission_buttons_without_quota_wording(button: str) -> None:
     inner = f'<div class="file-get"><button>{button}</button></div>{TIERS_FREE}'
     attachment = parse_resource_page(_attachment_html(inner)).attachments[0]
     assert (attachment.quota_free, attachment.paid_evidence, attachment.no_permission) == (False, False, True)

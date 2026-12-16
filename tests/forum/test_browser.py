@@ -647,9 +647,12 @@ async def test_no_permission_button_is_a_terminal_result_and_never_clicked(tmp_p
     page = FakePage({"/resources/r1": NO_PERMISSION_HTML})
     result = await _download_ignoring_failure(tmp_path, page)
     assert result.rejected == "no_permission" and result.path is None and page.clicks == []
-    upgrade = FakePage({"/resources/r1": NO_PERMISSION_HTML.replace("無下載資格", "升級會員後按次數下載")})
+    upgrade = FakePage({"/resources/r1": NO_PERMISSION_HTML.replace("無下載資格", "升級")})
     result2 = await _download_ignoring_failure(tmp_path, upgrade)
     assert result2.rejected == "no_permission" and upgrade.clicks == []
+    mixed = FakePage({"/resources/r1": NO_PERMISSION_HTML.replace("無下載資格", "升級會員後按次數下載")})
+    result3 = await _download_ignoring_failure(tmp_path, mixed)  # 又写「按次數下載」又带升级: 判断不了
+    assert isinstance(result3, ItemFailed) and result3.category == "quota_unknown" and mixed.clicks == []
 
 
 async def test_paid_evidence_only_in_file_info_is_unknown_not_paid(tmp_path: Path) -> None:

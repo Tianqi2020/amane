@@ -1078,6 +1078,11 @@ function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "fo
           {t("result.forumSearch.skippedPaid", { count: result.skipped_paid })}
         </Text>
       )}
+      {(result.skipped_no_permission ?? 0) > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.forumSearch.skippedNoPermission", { count: result.skipped_no_permission })}
+        </Text>
+      )}
       {(result.found_numbers ?? []).length > 0 && (
         <Text size="xs" c="dimmed">
           {t("result.forumSearch.found", { numbers: (result.found_numbers ?? []).join(", ") })}
