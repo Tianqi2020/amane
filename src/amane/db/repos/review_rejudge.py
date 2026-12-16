@@ -229,6 +229,45 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             await session.refresh(entry)
             return entry
 
+    async def undo_actor_field_rejudge(self, log_id: int) -> ReviewRejudgeLog:
+        """撤销一条自动采用演员字段取值的重审: 审核行列值与演员的值 (经纠正行还原) 一并还原, 同一个写事务.
+
+        审核行在重审之后又被改过、或演员的值已不是当时写入的值时抛 ``RejudgeUndoConflict``, 什么都不写.
+        """
+        from .actor_field_reviews import revert_corrections_in_session
+
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            entry = await session.get(ReviewRejudgeLog, log_id)
+            if entry is None:
+                raise RejudgeLogNotFound(log_id)
+            if entry.undone_at is not None:
+                raise ValueError("该条已撤销")
+            follow = next((f for f in entry.follow_ups if f.get("undo") == "actor_corrections"), None)
+            if follow is None:
+                raise ValueError("这条记录不是演员字段取值重审")
+            model = ROW_MODELS.get(entry.row_table)
+            row = await session.get(model, entry.row_id) if model is not None else None
+            if row is None:
+                raise RejudgeUndoConflict("审核行已不存在")
+            if capture(row, entry.after.keys()) != entry.after:
+                raise RejudgeUndoConflict("审核行在重审之后又被改动过, 不能直接撤销")
+            reverted = await revert_corrections_in_session(
+                session, str(follow["batch"]), only_ids=[int(i) for i in follow.get("ids", [])]
+            )
+            if reverted.skipped or reverted.done == 0:
+                raise RejudgeUndoConflict("演员的值在重审之后又被改动过, 不能直接撤销: " + "; ".join(reverted.skipped))
+            restore(row, entry.before)
+            if hasattr(row, "updated_at"):
+                row.updated_at = _utcnow()
+            session.add(row)
+            entry.undone_at = _utcnow()
+            entry.undo_note = "已还原审核行与演员的值"
+            session.add(entry)
+            await session.commit()
+            await session.refresh(entry)
+            return entry
+
     async def undo_nfo_value_rejudge(self, log_id: int) -> ReviewRejudgeLog:
         """撤销一条改了影片取值的 NFO 字段重审: 审核行列值与影片字段值 / 来源 / 锁一并还原, 同一个写事务.
 

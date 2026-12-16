@@ -255,7 +255,7 @@ def url_names_number(url: str, number: str) -> bool:
         for found in pattern.finditer(segment):
             if found["tail"] not in _IMAGE_SUFFIXES:
                 continue
-            if not found["tail"] and _STILL_INDEX.match(found["rest"]):
+            if _STILL_INDEX.match(found["rest"]):
                 continue
             return True
     return False
