@@ -214,6 +214,9 @@ from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
 logger = structlog.get_logger()
 
+NARROWED_REASON = "nfo_narrowed"
+"""窄化重聚合丢掉的站的排除理由 (旧 NFO 与几个站一致、这些站与它们判为不同片; 没有逐维冲突, 理由只能是这个)."""
+
 
 def _scope_answered(site: object, frozen_sites: Collection[str], payload: ScrapePayload) -> bool:
     """兜底报告里这一项是站点这次的答复: 限定了站的刮削 (``parts`` / ``only_sites``) 里只读快照的站不是."""
@@ -2446,6 +2449,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             "comparisons": {},
                             "differences": [],
                             "needs_review": False,
+                            "reason": NARROWED_REASON,
                         }
                         for site in sorted(others)
                     }
@@ -2463,7 +2467,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                                 IDENTITY_MARK: identity_mark(
                                     "excluded",
                                     stamp,
-                                    {"site": base_site(key), "conflicts_with": sorted(consistent), "dimensions": []},
+                                    {
+                                        "site": base_site(key),
+                                        "conflicts_with": sorted(consistent),
+                                        "dimensions": [],
+                                        "reason": NARROWED_REASON,
+                                    },
                                 ),
                             }
                     result.identity_raw.update(narrowed.identity_raw)
