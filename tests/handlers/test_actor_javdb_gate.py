@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.aggregate.actor_identity import resolve_site_results
-from amane.aggregate.actor_vote import guard_single_source_birthday, minority_conflicts, settle_ties_against_stored
+from amane.aggregate.actor_identity import LibraryValue, resolve_site_results
+from amane.aggregate.actor_vote import minority_conflicts
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorMetadata
 from amane.db.models import TaskType
@@ -55,18 +55,21 @@ def test_holds_javdb_only_in_on_demand_batch_runs() -> None:
     assert not holds_javdb("on_demand", ask=False, no_defer=False, sites=[SiteName.MINNANO])
 
 
-def _resolve(results: dict[str, ActorMetadata], order: list[str]):
-    return resolve_site_results(results, {}, display_name="Alice", order=order)
+def _resolve(results: dict[str, ActorMetadata], order: list[str], library: dict[str, LibraryValue] | None = None):
+    return resolve_site_results(results, {}, display_name="Alice", order=order, library=library)
 
 
-def test_body_tie_goes_to_earlier_site_but_birthday_tie_is_conflict() -> None:
+def test_body_and_birthday_ties_go_to_earlier_site() -> None:
     results = {
         "minnano": _meta(birthday="2000-01-01", hip=93),
         "javdatabase": _meta(birthday="2000-01-02", hip=88),
     }
     res = _resolve(results, ["minnano", "javdatabase"])
     assert res.votes["hip"].winner == 93 and res.votes["hip"].tiebreak == "priority"
-    assert [v.field for v in res.conflicts] == ["birthday"]  # 生日只有一个真值: 打平仍待审
+    assert (
+        res.votes["birthday"].winner == "2000-01-01" and res.votes["birthday"].tiebreak == "priority"
+    )  # Q207: 生日平票也按来源顺序
+    assert res.conflicts == []
     assert minority_conflicts(res) == []  # 平票后按顺序定的不再另记「少数来源差距过大」
 
 
@@ -79,17 +82,17 @@ def test_body_tie_goes_to_earlier_site_but_birthday_tie_is_conflict() -> None:
     ],
 )
 def test_body_tie_respects_stored_value(field: str, sides: tuple[int, int], stored: int, expected: int | None) -> None:
+    """库内值 (来源手填) 作为「库内」一票: 与同票一方同值时多数胜 (保留库内值与来源), 不是任何一方时卷进平票转冲突."""
     results = {"minnano": _meta(**{field: sides[0]}), "javdatabase": _meta(**{field: sides[1]})}
-    res = _resolve(results, ["minnano", "javdatabase"])
-    assert res.votes[field].tiebreak == "priority"
-    settle_ties_against_stored(res, {field: stored}, {field: "manual"})
+    res = _resolve(results, ["minnano", "javdatabase"], {field: LibraryValue(stored, "manual")})
     vote = res.votes[field]
     if expected is None:
-        assert vote.conflict and vote.winner is None and "库内现值" in str(vote.candidates)
+        assert vote.conflict and vote.winner is None and "库内" in str(vote.candidates)
     else:
-        assert vote.winner == expected and vote.tiebreak == "stored" and not vote.conflict
-        assert vote.winner_site == "manual"  # 沿用库内原有来源, 不记成同票一方的站
-    settle_ties_against_stored(_resolve(results, ["minnano", "javdatabase"]), {})  # 库内为空: 不动
+        assert vote.winner == expected and not vote.conflict
+        assert vote.winner_site == "库内"  # 保留库内值: 调用方不写, 来源沿用库内原有的
+    legacy = _resolve(results, ["minnano", "javdatabase"], {})  # 库内值来源是旧 NFO / 不明 (不进 library): 照来源顺序
+    assert legacy.votes[field].tiebreak == "priority"
 
 
 def test_more_sources_win_over_order() -> None:
@@ -118,11 +121,12 @@ def test_minority_far_from_winner_is_flagged() -> None:
 
 
 def test_single_source_birthday_far_from_stored_becomes_conflict() -> None:
-    res = _resolve({"minnano": _meta(birthday="1995-03-03")}, ["minnano"])
-    assert not guard_single_source_birthday(res, "1995-09-09")  # 差不到一年: 照常采用
-    assert guard_single_source_birthday(res, "1999-01-01")
-    assert res.votes["birthday"].conflict
-    assert not guard_single_source_birthday(_resolve({"minnano": _meta(birthday="1995-03-03")}, ["minnano"]), None)
+    one = {"minnano": _meta(birthday="1995-03-03")}
+    near = _resolve(one, ["minnano"], {"birthday": LibraryValue("1995-09-09", "manual")})
+    assert not near.votes["birthday"].conflict  # 差不到一年: 照常采用
+    far = _resolve(one, ["minnano"], {"birthday": LibraryValue("1999-01-01", "manual")})
+    assert far.votes["birthday"].conflict
+    assert not _resolve(one, ["minnano"]).votes["birthday"].conflict  # 库内值不算票 (旧 NFO / 来源不明) 或库里没有
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -215,9 +219,19 @@ def test_stored_value_must_be_one_of_the_tied_values() -> None:
     )
     vote = res.votes["hip"]
     assert vote.tiebreak == "priority" and set(vote.tied) == {"96", "100"}
-    settle_ties_against_stored(res, {"hip": 88})
-    assert res.votes["hip"].conflict and res.votes["hip"].winner is None
-    assert res.votes["hip"].candidates["88"] == ("minnano", "库内现值")  # 真来源保留, 库内现值并列
+    withlib = _resolve(
+        {
+            "minnano": _meta(hip=88),
+            "javdb": _meta(hip=96),
+            "javdatabase": _meta(hip=100),
+            "gfriends": _meta(hip=96),
+            "sougouwiki": _meta(hip=100),
+        },
+        order,
+        {"hip": LibraryValue(88, "manual")},
+    )
+    # 库内 88 与 minnano 同值: 88 得 2 票, 与 96 / 100 三方并列, 库内值卷在平票里 -> 冲突待审, 不改值
+    assert withlib.votes["hip"].conflict and withlib.votes["hip"].winner is None
     # 库内是并列的一方: 保留库内值
     again = _resolve(
         {
@@ -228,6 +242,6 @@ def test_stored_value_must_be_one_of_the_tied_values() -> None:
             "sougouwiki": _meta(hip=100),
         },
         order,
+        {"hip": LibraryValue(100, "manual")},
     )
-    settle_ties_against_stored(again, {"hip": 100}, {"hip": "manual"})
-    assert again.votes["hip"].winner == 100 and again.votes["hip"].tiebreak == "stored"
+    assert again.votes["hip"].winner == 100 and again.votes["hip"].winner_site == "库内"
