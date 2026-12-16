@@ -1,4 +1,4 @@
-import { Badge, Button, Drawer, Group, Modal, Text, TextInput, Title } from "@mantine/core";
+import { Badge, Button, Drawer, Group, Text, TextInput, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconFilter, IconPlus, IconRefresh, IconSearch, IconX } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,6 +15,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { FeedResponse } from "@/client/types.gen";
 import { BrowsePageShell } from "@/components/common/browse-page-shell";
+import { FormModal } from "@/components/common/form-modal";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { PageSizeSelect } from "@/components/common/page-size-select";
 import {
@@ -362,57 +363,37 @@ function FeedSourcesPage() {
         <JavlibrarySyncPanel />
       </Drawer>
 
-      <Modal
+      <FormModal
         opened={createOpen}
         onClose={() => setCreateOpen(false)}
         title={t("newFeed")}
-        size="lg"
-        centered
+        size="simple"
+        submitting={createMutation.isPending}
+        submitDisabled={!feedFormCanSubmit(createForm)}
+        onSubmit={() => createMutation.mutate({ body: feedFormToBody(createForm) })}
       >
         <FeedFormFields form={createForm} onChange={setCreateForm} groupOptions={groupOptions} />
-        <Group justify="flex-end" mt="md">
-          <Button variant="default" onClick={() => setCreateOpen(false)}>
-            {t("common:actions.cancel")}
-          </Button>
-          <Button
-            loading={createMutation.isPending}
-            disabled={!feedFormCanSubmit(createForm)}
-            onClick={() => createMutation.mutate({ body: feedFormToBody(createForm) })}
-          >
-            {t("common:actions.save")}
-          </Button>
-        </Group>
-      </Modal>
+      </FormModal>
 
-      <Modal
+      <FormModal
         opened={editing != null}
         onClose={() => setEditing(null)}
         title={t("editFeed")}
-        size="lg"
-        centered
+        size="simple"
+        submitting={updateMutation.isPending}
+        submitDisabled={editing == null || !feedFormCanSubmit(editForm)}
+        onSubmit={() => {
+          if (editing == null) {
+            return;
+          }
+          updateMutation.mutate({
+            path: { feed_id: editing.id },
+            body: feedFormToBody(editForm),
+          });
+        }}
       >
         <FeedFormFields form={editForm} onChange={setEditForm} groupOptions={groupOptions} />
-        <Group justify="flex-end" mt="md">
-          <Button variant="default" onClick={() => setEditing(null)}>
-            {t("common:actions.cancel")}
-          </Button>
-          <Button
-            loading={updateMutation.isPending}
-            disabled={editing == null || !feedFormCanSubmit(editForm)}
-            onClick={() => {
-              if (editing == null) {
-                return;
-              }
-              updateMutation.mutate({
-                path: { feed_id: editing.id },
-                body: feedFormToBody(editForm),
-              });
-            }}
-          >
-            {t("common:actions.save")}
-          </Button>
-        </Group>
-      </Modal>
+      </FormModal>
     </>
   );
 }

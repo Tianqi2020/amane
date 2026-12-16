@@ -1,8 +1,9 @@
-import { Button, Group, Input, Modal, Stack, TextInput } from "@mantine/core";
-import { useState } from "react";
+import { Input, TextInput } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 import type { ContentType, MediaFileResponse } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { FormModal } from "@/components/common/form-modal";
+import { useResettingState } from "@/hooks/use-resetting-state";
 import { CONTENT_TYPES } from "@/lib/exhaustive-maps";
 
 const CONTENT_TYPE_OPTIONS = ["", ...CONTENT_TYPES] as const;
@@ -24,39 +25,23 @@ export function ScrapeOverrideDialog({
 }: ScrapeOverrideDialogProps) {
   const { t } = useTranslation(["library", "common"]);
 
-  return (
-    <Modal opened={target != null} onClose={onClose} title={t("scrapeOverride.title")} size="lg">
-      {target != null && (
-        <ScrapeOverrideForm
-          key={target.id}
-          initialNumber={target.number ?? ""}
-          saving={saving}
-          onClose={onClose}
-          onSubmit={onSubmit}
-        />
-      )}
-    </Modal>
-  );
-}
-
-function ScrapeOverrideForm({
-  initialNumber,
-  saving,
-  onClose,
-  onSubmit,
-}: {
-  initialNumber: string;
-  saving: boolean;
-  onClose: () => void;
-  onSubmit: (number: string, contentType: ContentType | undefined) => void;
-}) {
-  const { t } = useTranslation(["library", "common"]);
-  const [number, setNumber] = useState(initialNumber);
-  const [contentType, setContentType] = useState<ContentTypeChoice>("");
+  // 换目标 / 关闭时复位表单 (原先靠子组件按目标 id 重新挂载).
+  const resetKey = target?.id ?? null;
+  const [number, setNumber] = useResettingState(() => target?.number ?? "", resetKey);
+  const [contentType, setContentType] = useResettingState<ContentTypeChoice>(() => "", resetKey);
   const trimmed = number.trim();
 
   return (
-    <Stack>
+    <FormModal
+      opened={target != null}
+      onClose={onClose}
+      title={t("scrapeOverride.title")}
+      size="simple"
+      submitting={saving}
+      submitDisabled={trimmed === ""}
+      submitLabel={t("scrapeOverride.submit")}
+      onSubmit={() => onSubmit(trimmed, contentType === "" ? undefined : contentType)}
+    >
       <TextInput
         label={t("scrapeOverride.number")}
         placeholder={t("scrapeOverride.numberPlaceholder")}
@@ -80,18 +65,6 @@ function ScrapeOverrideForm({
           }
         />
       </Input.Wrapper>
-      <Group justify="flex-end">
-        <Button variant="default" onClick={onClose} disabled={saving}>
-          {t("common:actions.cancel")}
-        </Button>
-        <Button
-          loading={saving}
-          disabled={trimmed === ""}
-          onClick={() => onSubmit(trimmed, contentType === "" ? undefined : contentType)}
-        >
-          {t("scrapeOverride.submit")}
-        </Button>
-      </Group>
-    </Stack>
+    </FormModal>
   );
 }

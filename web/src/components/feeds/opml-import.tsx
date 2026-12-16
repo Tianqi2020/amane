@@ -5,7 +5,6 @@ import {
   Checkbox,
   FileButton,
   Group,
-  Modal,
   ScrollArea,
   Stack,
   Switch,
@@ -16,6 +15,7 @@ import { IconFileImport } from "@tabler/icons-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { createFeed } from "@/client/sdk.gen";
+import { FormModal } from "@/components/common/form-modal";
 import { tryJoinFeedGroup, tryNormalizeFeedGroup } from "@/lib/feeds/groups";
 import { type OpmlOutline, OpmlParseError, parseOpml } from "@/lib/feeds/opml";
 
@@ -141,16 +141,17 @@ export function OpmlImportButton({
           </Button>
         )}
       </FileButton>
-      <Modal
+      <FormModal
         opened={opened}
         onClose={() => {
           if (!importing) setOpened(false);
         }}
         title={t("importTitle")}
-        size="lg"
-        centered
-        closeOnClickOutside={!importing}
-        closeOnEscape={!importing}
+        size="simple"
+        submitting={importing}
+        submitDisabled={importableCount === 0 || !prefixValid}
+        submitLabel={t("importAction", { count: importableCount })}
+        onSubmit={() => void handleImport()}
       >
         <Stack gap="md">
           <Text size="sm" c="dimmed">
@@ -221,20 +222,8 @@ export function OpmlImportButton({
               {t("importProgress", progress)}
             </Text>
           )}
-          <Group justify="flex-end">
-            <Button variant="default" disabled={importing} onClick={() => setOpened(false)}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button
-              loading={importing}
-              disabled={importableCount === 0 || !prefixValid}
-              onClick={() => void handleImport()}
-            >
-              {t("importAction", { count: importableCount })}
-            </Button>
-          </Group>
         </Stack>
-      </Modal>
+      </FormModal>
     </>
   );
 }
