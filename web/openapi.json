@@ -4904,6 +4904,28 @@
         }
       }
     },
+    "/api/lineage/rule-changes": {
+      "get": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Rule Changes",
+        "description": "规则变更登记表: 每条数据规则变更还有多少对象没按新规则重跑过; 只读. 口径与局限见 ``lineage.rule_changes``.",
+        "operationId": "lineage_rule_changes",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleChangesResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/lineage/site-gaps": {
       "get": {
         "tags": [
@@ -10220,7 +10242,7 @@
           "resources"
         ],
         "summary": "Proxy Image",
-        "description": "上游失败记入进程内负缓存 (15 分钟), 窗口内同 URL 直接 502.\n同 URL 进行中请求合并为一次 acquire.\n使用图片 token 的请求只从缓存读取资源: 未命中返回 404, 不发起对外请求, 不写入负缓存.\n缓存命中先于地址判定: 只有下载会发起对外请求, 已缓存的资源即使指向内网也直接返回.\n不论是否命中缓存, 内容不是图片时一律 502, 不回放正文.",
+        "description": "上游失败记入进程内负缓存 (15 分钟), 窗口内同 URL 直接 502 (上游答复 404 / 已下架的回 404).\n同 URL 进行中请求合并为一次 acquire.\n使用图片 token 的请求只从缓存读取资源: 未命中返回 404, 不发起对外请求, 不写入负缓存.\n缓存命中先于地址判定: 只有下载会发起对外请求, 已缓存的资源即使指向内网也直接返回.\n不论是否命中缓存, 内容不是图片时一律 502, 不回放正文.",
         "operationId": "proxy_image",
         "parameters": [
           {
@@ -37279,6 +37301,86 @@
           "actor_refresh"
         ],
         "title": "RoutineType"
+      },
+      "RuleChangeItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "effective_at": {
+            "type": "string",
+            "title": "Effective At"
+          },
+          "commit": {
+            "type": "string",
+            "title": "Commit"
+          },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "movie",
+              "actor"
+            ],
+            "title": "Subject"
+          },
+          "rerun_task": {
+            "type": "string",
+            "title": "Rerun Task"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "effective_at",
+          "commit",
+          "subject",
+          "rerun_task",
+          "note",
+          "total",
+          "pending"
+        ],
+        "title": "RuleChangeItem"
+      },
+      "RuleChangesResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RuleChangeItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "RuleChangesResponse"
       },
       "RuntimePaths": {
         "properties": {
