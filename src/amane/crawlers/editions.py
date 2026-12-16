@@ -229,21 +229,36 @@ def cid_suffix(number: str, content_id: str) -> str | None:
 _NUMBER_SPLIT = re.compile(r"^(?P<prefix>.*?)-?(?P<digits>\d+)$")
 
 
+_IMAGE_SUFFIXES = frozenset({"", "pl", "ps", "jp", "pb", "pt", "p", "l", "s", "b"})
+"""商品图文件名里数字之后的已知图片后缀 (``pl`` 大图 / ``ps`` 小图 / ``jp`` 样张 / ``pb`` ``pt`` 等); 不在其中的字母尾巴 (版次后缀
+``v`` / ``ex`` / ``sp`` / ``re`` 等) 说明图可能属于别的版次, 不算番号自证."""
+_STILL_INDEX = re.compile(r"^[-_]\d")
+
+
 def url_names_number(url: str, number: str) -> bool:
     """图片 / 页面网址 (路径部分) 里带着本片的番号: 字母前缀 + 数字, 允许补零、前面带店铺数字或字母前缀.
 
     ``1stars813pl.jpg`` / ``1DT-VDD174.jpg`` / ``h_491fsbk00006pl.jpg`` 对 ``STARS-813`` / ``VDD-174`` / ``FSBK-006`` 命中;
     判法: 逐个路径段 (去掉域名与查询串) 找 ``前缀[-_]?0*数字``, 左边不能紧挨字母 (``sis`` 不命中 ``ssis``),
-    右边不能再接数字 (813 不命中 8130), 数字之后接字母 (``pl`` / ``jp`` 之类) 不碍事. 番号拆不出字母前缀或数字时为假.
+    右边不能再接数字 (813 不命中 8130); 数字之后的字母只放行已知图片后缀 (``_IMAGE_SUFFIXES``), 带版次后缀的
+    (``sdde733vpl.jpg`` 是特典版的图) 不算自证; 数字后直接跟 ``-N`` 序号的 (``abp-123-4.jpg`` 一类剧照序号) 也不算.
+    番号拆不出字母前缀或数字时为假.
     """
     match = _NUMBER_SPLIT.match(re.sub(r"[^0-9a-z-]", "", number.lower().replace("_", "-")))
     if match is None or not re.search(r"[a-z]", match["prefix"]):
         return False
     prefix = re.sub(r"[^0-9a-z]", "", match["prefix"])
     digits = match["digits"].lstrip("0") or "0"
-    pattern = re.compile(rf"(?<![a-z]){re.escape(prefix)}[-_]?0*{re.escape(digits)}(?!\d)")
+    pattern = re.compile(rf"(?<![a-z]){re.escape(prefix)}[-_]?0*{re.escape(digits)}(?!\d)(?P<tail>[a-z]*)(?P<rest>.*)")
     path = re.sub(r"^[a-z][a-z0-9+.-]*://[^/]*", "", url.lower().split("?", 1)[0].split("#", 1)[0])
-    return any(pattern.search(segment) for segment in path.split("/"))
+    for segment in path.split("/"):
+        for found in pattern.finditer(segment):
+            if found["tail"] not in _IMAGE_SUFFIXES:
+                continue
+            if not found["tail"] and _STILL_INDEX.match(found["rest"]):
+                continue
+            return True
+    return False
 
 
 def dvd_id_suffix(number: str, dvd_id: str | None) -> str | None:

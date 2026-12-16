@@ -268,7 +268,7 @@ class StageNameUpdater:
     async def _link_weakness(self, other: Actor, meta: ActorMetadata, evidence: int) -> str | None:
         """连接不可靠的理由 (可靠时为 ``None``).
 
-        先看连到 ``other`` 的标题艺名本身 (第六批 D 路): 它们全是只有名没有姓的短假名 (``is_short_kana``), 或是多人共用的别名
+        先看连到 ``other`` 的标题艺名本身 (第六批 D 路): 靠别名命中且全是只有名没有姓的短假名 (``is_short_kana``; 标题艺名就是展示名本身的不适用), 或是多人共用的别名
         (``alias_is_shared``) 时, 即使有一部独立作品也不算同一人的证据. 否则: 连接 = 独立作品佐证至少一部; 或页面标题里列的某个艺名就是
         ``other`` 的展示名 (全名互列); 或命中 ``other`` 的别名不是多人共用的. 只靠多人共用的别名 (例: さやか 有十位演员挂着) 且没有佐证作品时不算.
         """
@@ -279,10 +279,16 @@ class StageNameUpdater:
         ]
         if hit:
             shared = [n for n in hit if await self._alias_is_shared(n)]
-            if all(n in shared for n in hit):
-                return f"只靠多人共用的别名 ({'、'.join(hit)}) 连到 {other.name}, 不算同一人的证据"
-            if all(is_short_kana(n) or n in shared for n in hit):
-                return f"只靠只有名没有姓的短假名 ({'、'.join(hit)}) 连到 {other.name}, 不算同一人的证据"
+            own = match_key(other.name)
+            # 页面主名 / 现名就是 other 的展示名 (つぼみ、みひろ 这类展示名本身就是短假名的演员): 不是靠别名命中, 短假名规则不适用
+            # (页面只把它列在别名里的仍按别名算)
+            mains = {match_key(n) for n in (meta.name, meta.current_name) if n}
+            by_display = [n for n in hit if match_key(n) == own and match_key(n) in mains and n not in shared]
+            if not by_display:
+                if all(n in shared for n in hit):
+                    return f"只靠多人共用的别名 ({'、'.join(hit)}) 连到 {other.name}, 不算同一人的证据"
+                if all(n in shared or is_short_kana(n) for n in hit):
+                    return f"只靠只有名没有姓的短假名 ({'、'.join(hit)}) 连到 {other.name}, 不算同一人的证据"
         if evidence >= 1:
             return None
         for name in self._title_names(meta):
