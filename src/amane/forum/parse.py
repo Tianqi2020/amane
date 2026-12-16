@@ -16,7 +16,6 @@ from parsel import Selector
 
 _RESOURCE_HREF = re.compile(r"/resources/([A-Za-z0-9_-]+)")
 _BOARD_HREF = re.compile(r"/boards/([A-Za-z0-9_-]+)")
-_COUNT = re.compile(r"(\d+)")
 _SIZE = re.compile(r"^\s*([\d.]+)\s*([KMGT]?B)\s*$", re.IGNORECASE)
 _UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 
@@ -30,6 +29,23 @@ QUOTA_BUTTON_MARKERS = ("按次數下載", "按次数下载")
 _PAID_PATTERN = re.compile(r"\d+\s*[點点][數数]?\s*下[載载]")
 #: 点击会花钱的字样 (只在按钮与文件信息行里找; 价目表里给别的身份看的「原價」不算).
 PAID_WORDS = ("原價", "原价", "積分", "积分", "購買", "购买", "使用點", "使用点", "扣點", "扣点")
+#: 按钮文字里出现点数价格 (``4 點`` / ``4點``)、点数、扣点、「扣」字样, 就不算免费 (哪怕同时写着「按次數下載」: 如「按次數下載（需 4 點）」).
+_BUTTON_PRICE = re.compile(r"\d+\s*[點点]")
+BUTTON_PAID_WORDS = (*PAID_WORDS, "點數", "点数", "扣")
+#: 按钮上写明没有下载权限 / 要升级: 终态 ``no_permission`` (「升級會員後按次數下載」也不免费).
+BUTTON_NO_PERMISSION_WORDS = (
+    "無下載資格",
+    "无下载资格",
+    "沒有權限",
+    "没有权限",
+    "無權限",
+    "无权限",
+    "權限不足",
+    "权限不足",
+    "升級",
+    "升级",
+)
+_REMAINING = re.compile(r"本版今日剩[餘余]\D{0,5}?(\d+)")
 #: 登出入口的字样 (只在去掉脚本与样式后的页面文字里找).
 LOGOUT_MARKERS = ("登出", "logout", "log out", "sign out")
 
@@ -50,7 +66,9 @@ class Attachment:
     quota_free: bool = False
     """要点的那个下载按钮 (``.file-get button``, 恰好 1 个) 写「按次數下載」且附件块没有任何付费证据. 判断不了时一律是 ``False`` (不点)."""
     paid_evidence: bool = False
-    """有明确的付费证据 (「N 點下載」「原價」「積分」「購買」等); 与 ``quota_free`` 都为 ``False`` 的是判断不了的."""
+    """要点的按钮本身写着要付费 (点数价格 / 「N 點下載」/「原價」「積分」「購買」等). 证据只出现在文件信息行或整块文字里的不算 (降为判断不了)."""
+    no_permission: bool = False
+    """要点的按钮写明没有下载权限 / 要升级 (「無下載資格」「升級」)."""
 
     @property
     def size_bytes(self) -> int | None:
@@ -169,25 +187,32 @@ def parse_resource_page(html: str) -> ResourcePage:
             Attachment(slot, name, (_text(size_node[0]) or None) if size_node else None, *classify_attachment(article))
         )
     quota = section.css(".attach-quota") if section else []
-    count = _COUNT.search(_text(quota[0])) if quota else None
+    count = (
+        _REMAINING.search(_text(quota[0])) if quota else None
+    )  # 只认「本版今日剩餘 N」, 不取整段里的第一个数字 (「每日 60 次」「12/16」「已用 3 次」)
     return ResourcePage(board_id, board_name, tuple(attachments), int(count.group(1)) if count else None)
 
 
 def button_verdict(text: str) -> str:
-    """下载按钮上的文字 → ``free`` (「按次數下載」且没有付费字样) / ``paid`` (有付费证据) / ``unknown``."""
-    if _PAID_PATTERN.search(text) or any(word in text for word in PAID_WORDS):
+    """下载按钮上的文字 → ``free`` (写「按次數下載」且没有任何点数 / 付费 / 升级字样) / ``paid`` / ``no_permission`` / ``unknown``."""
+    if _BUTTON_PRICE.search(text) or _PAID_PATTERN.search(text) or any(word in text for word in BUTTON_PAID_WORDS):
         return "paid"
+    if any(word in text for word in BUTTON_NO_PERMISSION_WORDS):
+        return "no_permission"
     return "free" if any(marker in text for marker in QUOTA_BUTTON_MARKERS) else "unknown"
 
 
-def classify_attachment(article: Selector) -> tuple[bool, bool]:
-    """一个附件块 → ``(额度免费, 有付费证据)``. 钱: 只看真正要点的按钮, 价目表里的「額度免費」不能当依据."""
+def classify_attachment(article: Selector) -> tuple[bool, bool, bool]:
+    """一个附件块 → ``(额度免费, 按钮写着付费, 按钮写着没权限)``. 钱: 只看真正要点的按钮; 价目表里的「額度免費」不能当依据.
+
+    文件信息行或整块文字里的付费字样只让附件「不算免费」, 不算明确付费 (终态): 判断不了.
+    """
     buttons = [_text(button) for button in article.css(".file-get button")]
-    info = " ".join([*buttons, *(_text(node) for node in article.css(".file-meta"))])
-    paid = _PAID_PATTERN.search(_text(article)) is not None or any(word in info for word in PAID_WORDS)
-    if not paid and len(buttons) == 1 and button_verdict(buttons[0]) == "free":
-        return True, False
-    return False, paid or any(button_verdict(text) == "paid" for text in buttons)
+    verdicts = [button_verdict(text) for text in buttons]
+    info = " ".join(_text(node) for node in article.css(".file-meta"))
+    weak = _PAID_PATTERN.search(_text(article)) is not None or any(word in info for word in PAID_WORDS)
+    free = not weak and len(buttons) == 1 and verdicts[0] == "free"
+    return free, "paid" in verdicts, "no_permission" in verdicts and "paid" not in verdicts
 
 
 def parse_post_body_text(html: str) -> str:
