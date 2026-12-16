@@ -1,0 +1,215 @@
+"""身份核对的补强: unchecked 记待审、性别 / 影片变了自动离线重算、影片侧佐证、缓存按天数过期."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlmodel import col, select
+
+from amane.config import ActorScrapingConfig, HotSettings
+from amane.crawlers.actor import ActorFetcher, ActorMetadata
+from amane.db.models import (
+    ActorFieldReviewKind,
+    FacetDedupReview,
+    FacetDedupSource,
+    FacetKind,
+    Task,
+    TaskStatus,
+    TaskType,
+)
+from amane.enums import ActorGender, SiteName
+from amane.handlers.actor_scrape import ActorScrapeHandler
+from amane.handlers.models import ActorScrapePayload
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+
+class _Crawler:
+    def __init__(self, meta: ActorMetadata | None):
+        self._meta = meta
+        self.calls = 0
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        self.calls += 1
+        return self._meta
+
+
+class _Factory:
+    def __init__(self, crawlers: dict[str, _Crawler]):
+        self.crawlers = crawlers
+
+    async def get_actor_crawlers(self, names: Iterable[str]) -> dict[str, ActorFetcher]:
+        return {n: self.crawlers[n] for n in names if n in self.crawlers}
+
+
+def _hot(*sites: SiteName, max_age: int = 30) -> HotSettings:
+    return HotSettings(
+        actor_scraping=ActorScrapingConfig(
+            profile_sites=list(sites),
+            image_sites=[],
+            download_images=False,
+            javdb_mode="always",
+            cache_max_age_days=max_age,
+        )
+    )
+
+
+async def _actor(
+    repo: Repository,
+    name: str,
+    number: str,
+    *,
+    gender: ActorGender,
+    raw: Mapping[str, Mapping[str, object]] | None = None,
+) -> int:
+    await repo.upsert_metadata(
+        number=number, actors=[name], release="2020-03-01", raw={k: dict(v) for k, v in (raw or {}).items()}
+    )
+    [actor] = await repo.get_actors_by_names([name])
+    assert actor.id is not None
+    if actor.gender != gender:
+        actor.gender = gender
+        await repo.save_actor(actor)
+    return actor.id
+
+
+async def _run(repo: Repository, factory: _Factory, hot: HotSettings, payload: ActorScrapePayload) -> None:
+    handler = ActorScrapeHandler(repo, factory, AsyncMock(), hot, web_client=None)
+    result = await handler.handle(payload)
+    assert result.success, result.error
+
+
+async def test_unchecked_site_gets_a_review_row(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲乙", "UC-1", gender=ActorGender.UNKNOWN)
+    factory = _Factory({"avbase": _Crawler(None), "minnano": _Crawler(ActorMetadata(name="丙丁"))})
+    await _run(repo, factory, _hot(SiteName.AVBASE, SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id))
+    records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
+    assert records.get("minnano") == "unchecked"
+    rows = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert [(r.field, r.kind) for r in rows] == [("source:minnano", ActorFieldReviewKind.UNVERIFIED)]
+
+
+async def test_gender_learned_queues_an_offline_recheck(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲乙", "UC-2", gender=ActorGender.UNKNOWN)
+    factory = _Factory({"avbase": _Crawler(None), "minnano": _Crawler(ActorMetadata(name="丙丁"))})
+    await _run(repo, factory, _hot(SiteName.AVBASE, SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id))
+    repo.set_actor_scrape_gate(lambda: True)
+    await repo.update_actor(actor_id, gender=ActorGender.FEMALE)
+    async with repo._session() as session:
+        tasks = (await session.exec(select(Task).where(col(Task.type) == TaskType.ACTOR_SCRAPE))).all()
+    queued = [t for t in tasks if t.status == TaskStatus.QUEUED and t.payload.get("actor_id") == actor_id]
+    assert [t.payload.get("offline") for t in queued] == [True]
+
+
+async def test_new_film_for_an_unsettled_actor_queues_an_offline_recheck(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲乙", "UC-3", gender=ActorGender.UNKNOWN)
+    factory = _Factory({"avbase": _Crawler(None), "minnano": _Crawler(ActorMetadata(name="丙丁"))})
+    await _run(repo, factory, _hot(SiteName.AVBASE, SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id))
+    repo.set_actor_scrape_gate(lambda: True)
+    await repo.upsert_metadata(number="UC-4", actors=["甲乙"])
+    async with repo._session() as session:
+        tasks = (await session.exec(select(Task).where(col(Task.type) == TaskType.ACTOR_SCRAPE))).all()
+    assert [t.payload.get("offline") for t in tasks if t.payload.get("actor_id") == actor_id] == [True]
+
+
+async def test_offline_recheck_sends_no_request_and_recomputes_from_snapshots(repo: Repository) -> None:
+    actor_id = await _actor(repo, "甲乙", "OF-1", gender=ActorGender.UNKNOWN)
+    crawler = _Crawler(ActorMetadata(name="丙丁", film_numbers=["OF-1"], films_complete=True))
+    factory = _Factory({"avbase": _Crawler(None), "minnano": crawler})
+    hot = _hot(SiteName.AVBASE, SiteName.MINNANO)
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id))
+    assert crawler.calls >= 1
+    before = crawler.calls
+    # 作品佐证出现 (库里影片与页面作品重合): 离线重算后不再 unchecked, 且没有任何请求
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.gender = ActorGender.FEMALE
+    await repo.save_actor(actor)
+    await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, offline=True))
+    assert crawler.calls == before
+    assert all(c.calls == (before if c is crawler else c.calls) for c in factory.crawlers.values())
+    records = {r.site: r.status for r in await repo.list_actor_identity_records(actor_id)}
+    assert records["minnano"] == "accepted"
+
+
+async def test_film_side_evidence_confirms_a_page_whose_list_does_not_overlap(repo: Repository) -> None:
+    """库里挂着元木小夜的影片, 网上来源的出演名单写的是有本紗世: 页面主名对上, 就算作品佐证 (作品表不重合也行)."""
+    cast = {"javbus": {"actors": [{"name": "有本紗世", "gender": "female"}]}}
+    actor_id = await _actor(repo, "元木小夜", "HUNT-783", gender=ActorGender.FEMALE, raw=cast)
+    page = ActorMetadata(name="有本紗世", film_numbers=["ZZZ-001", "ZZZ-002"], birthday="1990-01-01")
+    factory = _Factory({"minnano": _Crawler(page)})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    [record] = await repo.list_actor_identity_records(actor_id)
+    assert record.status == "accepted" and record.evidence == "confirmed"
+    assert record.detail["cast_matched_numbers"] == ["hunt783"]
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1990-01-01"
+
+
+async def test_page_name_that_is_another_actor_goes_to_merge_review(repo: Repository) -> None:
+    cast = {"javbus": {"actors": [{"name": "有本紗世", "gender": "female"}]}}
+    actor_id = await _actor(repo, "元木小夜", "HUNT-783", gender=ActorGender.FEMALE, raw=cast)
+    await _actor(repo, "有本紗世", "OTHER-1", gender=ActorGender.FEMALE)
+    page = ActorMetadata(name="有本紗世", current_name="有本紗世", film_numbers=["ZZZ-001"])
+    factory = _Factory({"minnano": _Crawler(page)})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    async with repo._session() as session:
+        rows = (await session.exec(select(FacetDedupReview))).all()
+    [row] = [r for r in rows if r.source is FacetDedupSource.CAST_NAME]
+    assert row.kind is FacetKind.ACTOR and set(row.names) == {"元木小夜", "有本紗世"}
+    assert row.suggested_canonical == "有本紗世" and row.status.value == "pending"  # 现艺名, 不自动合并
+
+
+async def test_no_cast_evidence_still_holds_a_page_with_a_different_name(repo: Repository) -> None:
+    actor_id = await _actor(repo, "元木小夜", "HUNT-900", gender=ActorGender.FEMALE)
+    page = ActorMetadata(name="有本紗世", film_numbers=["ZZZ-001", "ZZZ-002"])
+    factory = _Factory({"minnano": _Crawler(page)})
+    await _run(repo, factory, _hot(SiteName.MINNANO), ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    [record] = await repo.list_actor_identity_records(actor_id)
+    assert record.status != "accepted"
+
+
+async def _cached_scrape(repo: Repository, fetched_at: str | None, *, max_age: int = 30) -> int:
+    actor_id = await _actor(repo, "甲乙", "CA-1", gender=ActorGender.FEMALE)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    snap: dict[str, object] = {"name": "甲乙"}
+    if fetched_at is not None:
+        snap["fetched_at"] = fetched_at
+    actor.raw = {"minnano": snap}
+    await repo.save_actor(actor)
+    crawler = _Crawler(ActorMetadata(name="甲乙"))
+    await _run(
+        repo,
+        _Factory({"minnano": crawler}),
+        _hot(SiteName.MINNANO, max_age=max_age),
+        ActorScrapePayload(actor_id=actor_id),
+    )
+    return crawler.calls
+
+
+def _ago(days: int) -> str:
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+
+async def test_fresh_cached_snapshot_is_reused(repo: Repository) -> None:
+    assert await _cached_scrape(repo, _ago(3)) == 0
+
+
+async def test_snapshot_older_than_the_limit_is_refetched(repo: Repository) -> None:
+    assert await _cached_scrape(repo, _ago(45)) >= 1
+
+
+async def test_snapshot_without_a_time_counts_as_expired(repo: Repository) -> None:
+    assert await _cached_scrape(repo, None) >= 1
+
+
+async def test_zero_days_disables_the_age_check(repo: Repository) -> None:
+    assert await _cached_scrape(repo, _ago(400), max_age=0) == 0

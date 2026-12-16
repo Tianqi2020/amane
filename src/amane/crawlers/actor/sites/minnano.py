@@ -138,7 +138,21 @@ class MinnanoActorCrawler(ActorCrawler):
             text = await paced(
                 self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies)
             )
-        return parse_minnano_detail(text, page_url=url, base_url=self.base_url)
+        first = parse_minnano_detail(text, page_url=url, base_url=self.base_url)
+
+        async def load(page: str) -> str:
+            return await paced(
+                self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(page, cookies=self.cookies)
+            )
+
+        return await self._more_film_pages(
+            first,
+            text,
+            url,
+            next_xpath='(//div[contains(@class,"pagination")]//a[normalize-space()="次へ"]/@href)[1]',
+            load=load,
+            parse=lambda body, page: parse_minnano_detail(body, page_url=page, base_url=self.base_url),
+        )
 
 
 def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> ActorMetadata | None:

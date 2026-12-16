@@ -1966,6 +1966,7 @@ class TestActorLocks:
             "locked_fields",
             "overview_hash",
             "last_scraped_at",
+            "data_exhausted_at",
         }
         non_person = {"provider_ids", "source_urls", "field_sources", "raw"}
         # 别名真值在 actor_aliases 行, 不在 Actor 列上, 单独补回.

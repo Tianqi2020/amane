@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...aggregate.actor_identity import FilmRefs, build_film_refs, cast_list_keys, listed_apart
+from ...aggregate.actor_identity import FilmRefs, build_film_refs, cast_list_keys, identity_key, listed_apart
 from ...aggregate.actor_merge import FEMALE_ONLY_ACTOR_SITES, GenderEvidence, film_gender_labels, name_keys
 from ...aggregate.stale import current_sources
 from ...enums import ActorField, ActorGender
@@ -82,6 +82,7 @@ from .facet_helpers import (
     apply_user_tags_to_metadata,
     delete_link_facets,
     delete_scalar_facets,
+    film_ids_with_unlinked_actor_names,
     get_facet,
     list_facets,
     list_user_tag_marked_ids,
@@ -89,6 +90,7 @@ from .facet_helpers import (
     merge_scalar_facets,
     normalize_names,
     purge_user_tag_links,
+    relink_unlinked_actor_films,
     remove_one_actor_alias,
     rename_link_facet,
     rename_scalar_facet,
@@ -137,6 +139,8 @@ async def _ensure_user_tags_once(session: AsyncSession, names: Sequence[str]) ->
     return tags, created
 
 
+_CAST_HIT_FILMS = 60
+"""影片侧证据最多读这位演员的几部影片 (按发行日倒序): 每部要读一份 ``raw``; 更多的影片作品重合本来就够核对."""
 _ACTOR_FIELD_NAMES = frozenset(str(field) for field in ActorField)
 # 查性别证据时按子串粗筛影片的写法个数上限; 超过 (多为整批写出) 就整库读出影片快照, 不拼过长的 OR.
 _EVIDENCE_PATTERN_LIMIT = 128
@@ -581,6 +585,14 @@ class FacetsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return [(number, raw or {}) for number, raw in (await session.exec(stmt)).all()]
 
+    async def relink_unlinked_actor_films(self) -> int:
+        """存量补挂 (Q185): 名单里有名字没挂上演员实体、而这个名字现在已经能解析到演员的影片, 重做关联行; 返回有变化的影片数. 不联网、不重刮."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            changed = await relink_unlinked_actor_films(session, await film_ids_with_unlinked_actor_names(session))
+            await session.commit()
+        return len(changed)
+
     async def get_actor_film_numbers(self, actor_id: int) -> list[str]:
         """该演员出演的影片番号 (按番号升序); 演员不存在或没有影片为空."""
         async with self._session() as session:
@@ -631,13 +643,89 @@ class FacetsRepoMixin(RepositoryMixinBase):
             )
             same_list = await self._films_sharing_a_cast_list(session, actor_id, excluded) if excluded else set()
         kept = [row for row in rows if row[0] not in same_list]
+        async with self._session() as session:
+            recent = sorted(kept, key=lambda row: row[3] or "", reverse=True)
+            cast_hits = await self._film_cast_hits(
+                session, actor_id, [(int(row[0]), str(row[1])) for row in recent if row[0] is not None]
+            )
         refs = build_film_refs(
             (str(number), [title, *_json_strings(site_titles.get(film_id))], release)
             for film_id, number, title, release in kept
         )
         if rows and not kept:
             return FilmRefs(shared_only=True, excluded_ids=tuple(excluded))
-        return replace(refs, excluded_ids=tuple(excluded))
+        return replace(refs, excluded_ids=tuple(excluded), cast_hits=cast_hits)
+
+    @staticmethod
+    async def _film_cast_hits(
+        session: AsyncSession, actor_id: int, films: Sequence[tuple[int, str]]
+    ) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """影片侧证据 (``FilmRefs.cast_hits``): 库里这位演员的影片, 某个网上来源快照的出演名单里, 去掉这位演员自己的名字 / 别名与这部片挂着的
+        别的演员的名字之后, **只剩一个**名字: 名单写的是这位演员的另一个写法. 返回 ``(身份比对键, 影片番号)``.
+
+        只读最近 ``_CAST_HIT_FILMS`` 部 (按发行日倒序; 影片多的演员作品重合本来就够用); 旧 NFO 与过期 / 身份未放行的快照不算."""
+        if not films:
+            return ()
+        by_id = dict(films[:_CAST_HIT_FILMS])
+        film_ids = sorted(by_id)
+        own = {
+            key
+            for name in [
+                *(await session.exec(select(Actor.name).where(col(Actor.id) == actor_id))).all(),
+                *(await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))).all(),
+            ]
+            if (key := identity_key(name))
+        }
+        linked: dict[int, set[int]] = {}
+        for film_id, other in (
+            await session.exec(
+                select(MetadataActor.metadata_id, MetadataActor.actor_id).where(
+                    col(MetadataActor.metadata_id).in_(film_ids), col(MetadataActor.actor_id) != actor_id
+                )
+            )
+        ).all():
+            linked.setdefault(int(film_id), set()).add(int(other))
+        every_other = sorted(set().union(*linked.values())) if linked else []
+        names: list[tuple[int, str]] = []
+        for chunk in chunks(every_other):
+            names.extend(
+                (int(i), str(n))
+                for i, n in (await session.exec(select(Actor.id, Actor.name).where(col(Actor.id).in_(chunk)))).all()
+                if i is not None
+            )
+            names.extend(
+                (int(i), str(n))
+                for i, n in (
+                    await session.exec(
+                        select(ActorAlias.actor_id, ActorAlias.name).where(col(ActorAlias.actor_id).in_(chunk))
+                    )
+                ).all()
+            )
+        other_keys: dict[int, set[str]] = {}
+        for owner, name in names:
+            if key := identity_key(name):
+                other_keys.setdefault(owner, set()).add(key)
+        hits: dict[str, set[str]] = {}
+        for film_id, raw in (
+            await session.exec(select(Metadata.id, Metadata.raw).where(col(Metadata.id).in_(film_ids)))
+        ).all():
+            if film_id is None:
+                continue
+            known = own.union(*(other_keys.get(other, set()) for other in linked.get(int(film_id), ())))
+            for snapshot in current_sources(raw).values():
+                entries = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+                if not isinstance(entries, list):
+                    continue
+                listed = {
+                    key
+                    for entry in entries
+                    if isinstance(entry, Mapping) and isinstance(entry.get("name"), str)
+                    if (key := identity_key(entry["name"]))
+                }
+                left = listed - known
+                if len(left) == 1:
+                    hits.setdefault(next(iter(left)), set()).add(by_id[int(film_id)])
+        return tuple((key, tuple(sorted(numbers))) for key, numbers in sorted(hits.items()))
 
     @staticmethod
     async def _films_sharing_a_cast_list(session: AsyncSession, actor_id: int, excluded: Sequence[int]) -> set[int]:
