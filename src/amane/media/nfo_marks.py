@@ -30,7 +30,7 @@ from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
 from ..utils.name_key import match_key
 from ..utils.threads import in_thread
 from .movie_nfo import sync_after_write
-from .nfo_backup import NfoBackupOutcome, NfoLookup, backup_existing_nfo, find_nfo
+from .nfo_backup import NfoLookup, backup_nfo, find_nfo
 
 logger = structlog.get_logger()
 
@@ -458,7 +458,7 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
     if get_journal().active:
         return _write_journaled(nfo, data, backup=backup, library_root=library_root)
     tmp = nfo.with_name(f"{nfo.name}.{uuid.uuid4().hex[:8]}.tmp")
-    backed_up = False
+    moved_to: Path | None = None
     existed = False
     try:
         tmp.write_bytes(data)
@@ -468,18 +468,17 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
         with contextlib.suppress(OSError):
             tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
         if backup:
-            backed_up = (
-                backup_existing_nfo.sync(nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file)
-                is NfoBackupOutcome.BACKED_UP
-            )
+            moved_to = backup_nfo.sync(
+                nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
+            ).moved_to
         existed = os.path.lexists(nfo)
         tmp.replace(nfo)
     except OSError as exc:
         try:
-            if backed_up:
+            if moved_to is not None:
                 try:
-                    # 经 fsops: 备份当初是 fsops.move 改名的, 还原也要在成果清单里留下一行.
-                    fsops.move(nfo_backup_path(nfo), nfo, library_root=library_root, mover=fsops.rename)
+                    # 经 fsops: 备份当初是 fsops.move 改名的, 还原也要在成果清单里留下一行 (含额外备份: 写入失败也要挪回).
+                    fsops.move(moved_to, nfo, library_root=library_root, mover=fsops.rename)
                 except OSError as restore_exc:
                     raise OSError(f"{exc}; 还原备份也失败: {restore_exc}") from exc
         finally:
@@ -487,26 +486,25 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
         raise
     # 不经 fsops 的原地顶替: 成功之后补记成果清单 (测试模式开着时走 _write_journaled, 由 fsops.create 记).
     outputs.record_write(nfo, kind=outputs.OutputKind.NFO, library_root=library_root, existed=existed)
-    return backed_up
+    return moved_to is not None and moved_to == nfo_backup_path(nfo)
 
 
 def _write_journaled(nfo: Path, data: bytes, *, backup: bool, library_root: Path | None) -> bool:
-    backed_up = False
+    moved_to: Path | None = None
     try:
         if backup:
-            backed_up = (
-                backup_existing_nfo.sync(nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file)
-                is NfoBackupOutcome.BACKED_UP
-            )
+            moved_to = backup_nfo.sync(
+                nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file
+            ).moved_to
         fsops.create(nfo, lambda: nfo.write_bytes(data), library_root=library_root)
     except OSError as exc:
-        if backed_up:
+        if moved_to is not None:
             try:
-                fsops.move(nfo_backup_path(nfo), nfo, library_root=library_root, mover=fsops.rename)
+                fsops.move(moved_to, nfo, library_root=library_root, mover=fsops.rename)
             except OSError as restore_exc:
                 raise OSError(f"{exc}; 还原备份也失败: {restore_exc}") from exc
         raise
-    return backed_up
+    return moved_to is not None and moved_to == nfo_backup_path(nfo)
 
 
 def _patch_nfo(
