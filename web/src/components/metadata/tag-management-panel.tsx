@@ -72,7 +72,7 @@ function MaintenanceTab() {
 }
 
 export function TagManagementButton() {
-  const { t } = useTranslation("metadata");
+  const { t } = useTranslation(["metadata", "common"]);
   const [opened, setOpened] = useState(false);
   const [tab, setTab] = useState<TagTab>("translation");
   return (
@@ -85,7 +85,12 @@ export function TagManagementButton() {
         {t("tagManagement.open")}
       </Button>
       {/* 查看 / 维护型弹窗: 不传 onSubmit, 页脚只有「关闭」; md 以下全屏. */}
-      <FormModal opened={opened} onClose={() => setOpened(false)} title={t("tagManagement.title")}>
+      <FormModal
+        opened={opened}
+        onClose={() => setOpened(false)}
+        title={t("tagManagement.title")}
+        cancelLabel={t("common:actions.close")}
+      >
         <Tabs
           value={tab}
           onChange={(v) => setTab(TABS.find((x) => x === v) ?? "translation")}
