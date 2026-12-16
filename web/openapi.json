@@ -1075,7 +1075,7 @@
           "data-usage"
         ],
         "summary": "Clear Data Usage Items",
-        "description": "按条目 key 清除. 含不可清或未知条目整批 422; 有任务在执行且含需要空闲 worker 的条目整批 409.",
+        "description": "按条目 key 清除. 含不可清或未知条目、或含 ``lossy`` 条目而没带 ``confirm_lossy`` 整批 422; 有任务在执行且含需要空闲 worker 的条目整批 409.",
         "operationId": "clear_data_usage_items",
         "requestBody": {
           "content": {
@@ -5163,6 +5163,28 @@
         }
       }
     },
+    "/api/lineage/backfill": {
+      "post": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Backfill",
+        "description": "提交 ``LINEAGE_BACKFILL``: 补正按组字段来源行的快照哈希, 并给存量译文补记翻译记录 (只读主库与译文缓存, 只写 ``lineage.db``).\n\n可取消、可重跑 (幂等). 已有同类任务在排队或运行时 409. 只经此端点入队, 只能由用户触发.",
+        "operationId": "lineage_backfill",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageBackfillResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/lineage/movie/{metadata_id}": {
       "get": {
         "tags": [
@@ -5371,8 +5393,25 @@
           "sources"
         ],
         "summary": "Backfill Sources",
-        "description": "提交 ``SOURCES_BACKFILL``: 把现有 ``metadata.raw`` 与第 0 期归档补进来源库 (只读主库, 只写 ``sources.db``).\n\n可取消、可重跑 (幂等). 已有同类任务在排队或运行时 409 (查与建在同一个事务里, 并发提交只会成功一个).\n只经此端点入队, 只能由用户触发.",
+        "description": "提交 ``SOURCES_BACKFILL``: 把现有 ``metadata.raw`` 与第 0 期归档补进来源库 (只读主库, 只写 ``sources.db``).\n\n可取消、可重跑 (幂等). 已有同类任务在排队或运行时 409 (查与建在同一个事务里, 并发提交只会成功一个).\n只经此端点入队, 只能由用户触发. 请求体可选: ``site_keys`` 限定站点 (补存量旧 NFO 用 ``[\"local_nfo\"]``; 不限站点的全量重跑会把 raw 里处理过的值写进第一层),\n``include_archive`` / ``include_resources`` 关掉对应步骤, ``read_nfo_files`` (读磁盘旧 NFO) 与 ``r18dev_recheck`` (重查本机镜像库) 默认关.",
         "operationId": "backfill_sources",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SourcesBackfillPayload"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "202": {
             "description": "Successful Response",
@@ -5380,6 +5419,178 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SourcesBackfillResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sources/pages-check": {
+      "post": {
+        "tags": [
+          "sources"
+        ],
+        "summary": "Check Source Pages",
+        "description": "提交 ``SOURCES_PAGES_CHECK``: 只读核对页面哈希在原文库里有没有正文、当前快照有没有页面 (五类结果见 ``sources/pages_check.py``).\n\n只写任务结果, 不改来源库 / 原文库; 已有同类任务在排队或运行时 409.",
+        "operationId": "check_source_pages",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourcesPagesCheckResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sources/pages-check/{task_id}/items": {
+      "get": {
+        "tags": [
+          "sources"
+        ],
+        "summary": "Source Pages Check Items",
+        "description": "核对明细的一页. 任务本身只存每类前 500 条, 完整列表在这里实时核对取出 (不另建表); ``task_id`` 必须是一次页面核对任务.",
+        "operationId": "source_pages_check_items",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Site"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagesCheckItemsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sources/pages-check/rescrape": {
+      "post": {
+        "tags": [
+          "sources"
+        ],
+        "summary": "Rescrape Pages Check Items",
+        "description": "按站补抓核对出的缺口 (会联网, 由用户在界面点): 对影片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.\n只补影片 (演员快照不在此列); 同一部片只排一次.",
+        "operationId": "rescrape_pages_check_items",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PagesCheckRescrapeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagesCheckRescrapeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -17981,6 +18192,11 @@
             },
             "type": "array",
             "title": "Keys"
+          },
+          "confirm_lossy": {
+            "type": "boolean",
+            "title": "Confirm Lossy",
+            "default": false
           }
         },
         "type": "object",
@@ -29525,6 +29741,62 @@
         "type": "object",
         "title": "LibraryUpdateRequest"
       },
+      "LineageBackfillResponse": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id",
+            "description": "提交的 LINEAGE_BACKFILL 任务 id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id"
+        ],
+        "title": "LineageBackfillResponse"
+      },
+      "LineageBackfillResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "lineage_backfill",
+            "title": "Type",
+            "default": "lineage_backfill"
+          },
+          "group_sha_filled": {
+            "type": "integer",
+            "title": "Group Sha Filled",
+            "default": 0
+          },
+          "metadata_scanned": {
+            "type": "integer",
+            "title": "Metadata Scanned",
+            "default": 0
+          },
+          "translations_matched": {
+            "type": "integer",
+            "title": "Translations Matched",
+            "default": 0
+          },
+          "translations_ambiguous": {
+            "type": "integer",
+            "title": "Translations Ambiguous",
+            "default": 0
+          },
+          "unmatched_fields": {
+            "type": "integer",
+            "title": "Unmatched Fields",
+            "default": 0
+          },
+          "already_recorded": {
+            "type": "integer",
+            "title": "Already Recorded",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "LineageBackfillResult"
+      },
       "LineageChooseSourceRequest": {
         "properties": {
           "field": {
@@ -34552,6 +34824,11 @@
             "title": "Legacy Cleanup Problems",
             "default": 0
           },
+          "nfo_extra_backups": {
+            "type": "integer",
+            "title": "Nfo Extra Backups",
+            "default": 0
+          },
           "cancelled_after_finish": {
             "type": "boolean",
             "title": "Cancelled After Finish",
@@ -35534,6 +35811,169 @@
           "skipped"
         ],
         "title": "OverviewTranslationStatus"
+      },
+      "PagesCheckItemResult": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "site_key": {
+            "type": "string",
+            "title": "Site Key"
+          },
+          "subject_kind": {
+            "type": "string",
+            "title": "Subject Kind"
+          },
+          "subject_key": {
+            "type": "string",
+            "title": "Subject Key"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "metadata_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Id"
+          },
+          "page_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Sha256"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category",
+          "site_key",
+          "subject_kind",
+          "subject_key"
+        ],
+        "title": "PagesCheckItemResult"
+      },
+      "PagesCheckItemsResponse": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "按类别 / 站点过滤后的总数 (实时核对的结果, 可能与任务当时的结果略有出入)"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PagesCheckItemResult"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "total",
+          "page",
+          "page_size",
+          "items"
+        ],
+        "title": "PagesCheckItemsResponse"
+      },
+      "PagesCheckRescrapeRequest": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "title": "Category",
+            "description": "要补抓的类别: hash_only_orphan / lost / snapshot_no_page_backfill / snapshot_no_page_observed"
+          },
+          "site": {
+            "type": "string",
+            "title": "Site",
+            "description": "站点键 (``javlibrary``、``r18dev:jp`` 等); 补抓只请求这个站"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit",
+            "description": "最多补抓几部 (按番号去重后)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "category",
+          "site"
+        ],
+        "title": "PagesCheckRescrapeRequest"
+      },
+      "PagesCheckRescrapeResponse": {
+        "properties": {
+          "submitted": {
+            "type": "integer",
+            "title": "Submitted"
+          },
+          "task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Task Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "submitted",
+          "task_ids"
+        ],
+        "title": "PagesCheckRescrapeResponse"
       },
       "PathTemplatePlaceholder": {
         "properties": {
@@ -39974,6 +40414,13 @@
               }
             ]
           },
+          "pages_missing_sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pages Missing Sites"
+          },
           "cleared_field_reviews": {
             "type": "integer",
             "title": "Cleared Field Reviews",
@@ -43459,6 +43906,61 @@
         "title": "SourceSeriesInfo",
         "description": "一个来源 (站点或 local_nfo) 的原始数据里与系列校验有关的字段."
       },
+      "SourcesBackfillPayload": {
+        "properties": {
+          "site_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Site Keys",
+            "description": "只补这些站点键 (``local_nfo`` 或 ``r18dev:jp`` 这样的完整键, 或站名 ``r18dev``); 留空: 全部"
+          },
+          "include_archive": {
+            "type": "boolean",
+            "title": "Include Archive",
+            "description": "是否补第 0 期归档 (jsonl)",
+            "default": true
+          },
+          "include_resources": {
+            "type": "boolean",
+            "title": "Include Resources",
+            "description": "是否补图片等资源的下载记录",
+            "default": true
+          },
+          "metadata_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Metadata Ids",
+            "description": "只补这些影片 (``metadata.id``); 留空: 全部"
+          },
+          "read_nfo_files": {
+            "type": "boolean",
+            "title": "Read Nfo Files",
+            "description": "按库根可达性读磁盘上的旧 NFO (只读), 记一次真实观测; 默认关, 要用户决定",
+            "default": false
+          },
+          "max_per_second": {
+            "type": "integer",
+            "maximum": 200.0,
+            "minimum": 1.0,
+            "title": "Max Per Second",
+            "description": "读 NFO 文件的限速: 每秒最多这么多个",
+            "default": 5
+          },
+          "r18dev_recheck": {
+            "type": "boolean",
+            "title": "R18Dev Recheck",
+            "description": "对 r18dev 站点: 逐部重查本机镜像库并记一次真实观测 (只读镜像库, 默认关)",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "SourcesBackfillPayload",
+        "description": "把现有 ``metadata.raw`` 与第 0 期归档补进第一层来源库 (``sources.db``). 只经 `POST /sources/backfill` 提交; 可重跑, 重跑不多出行.\n\n不加 ``site_keys`` 的全量重跑会把 raw 里被处理过的值 (标题去番号前缀等) 当「更早的版本」插进取代链, 补存量时用 ``site_keys`` 限定站点."
+      },
       "SourcesBackfillResponse": {
         "properties": {
           "task_id": {
@@ -43540,6 +44042,41 @@
             "type": "object",
             "title": "Totals By Basis"
           },
+          "nfo_files_read": {
+            "type": "integer",
+            "title": "Nfo Files Read",
+            "default": 0
+          },
+          "nfo_same": {
+            "type": "integer",
+            "title": "Nfo Same",
+            "default": 0
+          },
+          "nfo_changed": {
+            "type": "integer",
+            "title": "Nfo Changed",
+            "default": 0
+          },
+          "nfo_missing": {
+            "type": "integer",
+            "title": "Nfo Missing",
+            "default": 0
+          },
+          "unreachable_roots": {
+            "type": "integer",
+            "title": "Unreachable Roots",
+            "default": 0
+          },
+          "r18dev_rechecked": {
+            "type": "integer",
+            "title": "R18Dev Rechecked",
+            "default": 0
+          },
+          "r18dev_recheck_missing": {
+            "type": "integer",
+            "title": "R18Dev Recheck Missing",
+            "default": 0
+          },
           "resources_scanned": {
             "type": "integer",
             "title": "Resources Scanned",
@@ -43615,6 +44152,65 @@
         "type": "object",
         "title": "SourcesConfig",
         "description": "第一层来源库 (``sources.db`` 与详情页原文库 ``raw-pages.db``) 的保留期清理.\n\n清理默认只在数据管理页手动触发 (``auto_purge`` 开了才每天最多自动一次). 被清的内容先打成回收包放进数据目录的 ``archive``,\n保留 ``trash.retention_days`` 天内可以一键还原; 第二层 (``lineage.db``) 当前行引用的快照、测试模式开着时都不清."
+      },
+      "SourcesPagesCheckResponse": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "title": "Task Id",
+            "description": "提交的 SOURCES_PAGES_CHECK 任务 id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id"
+        ],
+        "title": "SourcesPagesCheckResponse"
+      },
+      "SourcesPagesCheckResult": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "sources_pages_check",
+            "title": "Type",
+            "default": "sources_pages_check"
+          },
+          "totals": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Totals",
+            "description": "五类各多少"
+          },
+          "by_site": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "By Site",
+            "description": "类别 -> 站点键 -> 数量"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PagesCheckItemResult"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "明细 (每类最多 500 条, 完整列表走接口分页)"
+          },
+          "pages_without_store": {
+            "type": "boolean",
+            "title": "Pages Without Store",
+            "description": "没接原文库, 无法核对",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "SourcesPagesCheckResult"
       },
       "SourcesPurgeListResponse": {
         "properties": {
@@ -45941,6 +46537,12 @@
                     "$ref": "#/components/schemas/SourcesBackfillResult"
                   },
                   {
+                    "$ref": "#/components/schemas/LineageBackfillResult"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SourcesPagesCheckResult"
+                  },
+                  {
                     "$ref": "#/components/schemas/OutputsCheckResult"
                   },
                   {
@@ -46008,6 +46610,7 @@
                     "genre_canonicalize": "#/components/schemas/GenreCanonicalizeResult",
                     "javlibrary_sync": "#/components/schemas/JavlibrarySyncResult",
                     "legacy_cleanup": "#/components/schemas/LegacyCleanupResult",
+                    "lineage_backfill": "#/components/schemas/LineageBackfillResult",
                     "nfo_field_sync": "#/components/schemas/NfoFieldSyncResult",
                     "nfo_tag_repair": "#/components/schemas/NfoTagRepairResult",
                     "organize": "#/components/schemas/OrganizeResult",
@@ -46025,6 +46628,7 @@
                     "semantic_index": "#/components/schemas/SemanticIndexResult",
                     "series_refresh": "#/components/schemas/SeriesRefreshResult",
                     "sources_backfill": "#/components/schemas/SourcesBackfillResult",
+                    "sources_pages_check": "#/components/schemas/SourcesPagesCheckResult",
                     "tag_translate_leftover": "#/components/schemas/TagTranslateLeftoverResult",
                     "tag_translation_repair": "#/components/schemas/TagTranslationRepairResult",
                     "test_mode_undo": "#/components/schemas/TestModeUndoResult",
@@ -46209,6 +46813,8 @@
           "legacy_cleanup",
           "discard_movie_nfo",
           "sources_backfill",
+          "sources_pages_check",
+          "lineage_backfill",
           "facet_names_sync",
           "outputs_check",
           "performer_flag_sync",

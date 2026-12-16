@@ -1,5 +1,12 @@
 {
   "title": "Data Management",
+  "maintenance": {
+    "submitted": "Submitted; see the result on the Tasks page",
+    "pagesCheck": "Verify page originals",
+    "pagesCheckHint": "Reconcile page originals in the source store: hash-only, claimed-but-lost, snapshots without pages. Read-only.",
+    "lineageBackfill": "Backfill lineage layer",
+    "lineageBackfillHint": "Fill group snapshot hashes and record existing translations from the translation cache. Safe to re-run."
+  },
   "moved": {
     "prefix": "Output manifest check and placeholder review moved to NFO conflict review:",
     "outputs": "Output manifest",
