@@ -9,53 +9,30 @@
     "src/components/metadata/discard.tsx": 1
   },
   "raw-modal": {
-    "src/components/data-usage/clear-confirm-modal.tsx": 1,
     "src/components/data-usage/sources-purge-modal.tsx": 1,
-    "src/components/feeds/feed-sources-table.tsx": 1,
-    "src/components/feeds/opml-import.tsx": 1,
     "src/components/library/cleanup-panel.tsx": 1,
     "src/components/library/image-trash-panel.tsx": 1,
     "src/components/library/legacy-cleanup-dialog.tsx": 1,
     "src/components/library/media-delete-dialog.tsx": 1,
-    "src/components/library/scrape-override-dialog.tsx": 1,
     "src/components/media/actor-edit-dialog.tsx": 1,
-    "src/components/media/actor-table.tsx": 2,
-    "src/components/media/catalog-facet-table.tsx": 1,
+    "src/components/media/actor-table.tsx": 1,
     "src/components/media/facet-rules-panel.tsx": 1,
     "src/components/media/image-crop-dialog.tsx": 1,
     "src/components/media/meta-table.tsx": 1,
-    "src/components/metadata/batch-discard.tsx": 1,
     "src/components/metadata/discard-movie-nfo-card.tsx": 1,
-    "src/components/metadata/discard.tsx": 1,
     "src/components/metadata/facet-names-panel.tsx": 1,
-    "src/components/metadata/genre-canon-panel.tsx": 1,
     "src/components/metadata/merge-dialog.tsx": 1,
-    "src/components/metadata/tag-translation-panel.tsx": 1,
     "src/components/path-picker/path-picker.tsx": 1,
     "src/components/plugins/plugin-settings-dialog.tsx": 1,
-    "src/components/reviews/unresolved-reviews.tsx": 1,
     "src/components/series/series-work-cover.tsx": 1,
-    "src/components/site-cookie/site-cookie-panel.tsx": 1,
     "src/components/task/task-submit-modal.tsx": 1,
     "src/lib/confirm.tsx": 1,
-    "src/routes/feeds.sources.tsx": 2,
-    "src/routes/meta.$metadataId.tsx": 1,
-    "src/routes/nfo-reviews.tsx": 1,
-    "src/routes/saved-queries.$queryId.tsx": 1,
-    "src/routes/saved-queries.index.tsx": 2,
-    "src/routes/settings.tsx": 1
+    "src/routes/meta.$metadataId.tsx": 1
   },
   "html-title": {},
   "off-palette-color": {
-    "src/components/agent/token-usage-bar.tsx": 3,
-    "src/components/layout/app-shell.tsx": 1,
-    "src/components/task/task-result-panel.tsx": 1
+    "src/components/agent/token-usage-bar.tsx": 3
   },
   "page-maw": {},
-  "zh-fullwidth-comma": {
-    "src/i18n/locales/zh-CN/metadata.json": 4,
-    "src/i18n/locales/zh-CN/nfoReviews.json": 3,
-    "src/i18n/locales/zh-CN/settings.json": 23,
-    "src/i18n/locales/zh-CN/tasks.json": 35
-  }
+  "zh-fullwidth-comma": {}
 }
