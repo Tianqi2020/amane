@@ -64,7 +64,9 @@ def _detail() -> R18VideoDetail:
 def detail(monkeypatch: pytest.MonkeyPatch) -> R18VideoDetail:
     value = _detail()
 
-    async def fake(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+    async def fake(
+        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+    ):
         return value
 
     monkeypatch.setattr(R18Repository, "get_detail", fake)
