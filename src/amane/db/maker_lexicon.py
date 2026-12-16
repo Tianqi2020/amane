@@ -110,9 +110,9 @@ def composite_roundtrip(
     这个名字本来就是拆好的写法, 同步不该把它改回复合名 (改回去重刮也拆不回来). 目标不是复合名的 (復刻版 → Fukkokuban 这类正常规则) 一律不算.
 
     不看 ``decide``: 库里的名字恰好是目标复合名的品牌段 / 上级段, 本身就是拆过的证据 (词表还没认出这个上级时也一样).
-    ``also`` 是这个牌子的其余名字 (日文 / 英文), 只用于片商: 取值层按原值 (日文) 的上级统一写法 (エマニエル → Emmanuelle), 而显示名的上级可能是
-    r18dev 另起的英文名 ("Aquamall/Hero"), 所以其余名字的上级的统一写法也算拆好的写法. 发行商只比显示名的品牌段: 别的名字 (英文品牌名) 换成
-    显示名是正常的翻译规则 (All-Japan Amateur Photographers Union → 全日本カメコ協同組合/妄想族), 不能当成已处理."""
+    ``also`` 是这个牌子的其余名字 (日文 / 英文), 只用于片商: 取值层按原值 (日文) 的上级取值并统一写法 (エマニエル → Emmanuelle), 而显示名的上级
+    可能是 r18dev 另起的英文名 ("Aquamall/Hero"), 所以其余名字的上级 (原样或统一后) 也算拆好的写法. 发行商只比显示名的品牌段: 别的名字 (英文
+    品牌名) 换成显示名是正常的翻译规则 (All-Japan Amateur Photographers Union → 全日本カメコ協同組合/妄想族), 不能当成已处理."""
     parsed = parse_composite(target)
     if parsed is None:
         return False
@@ -120,6 +120,9 @@ def composite_roundtrip(
     if field_name == MetadataField.STUDIO:
         for name in (target, *also):
             other = parse_composite(name)
-            if other is not None and (unified := lexicon.canonical.get(match_key(other.parent))):
+            if other is None:
+                continue
+            spelled.add(match_key(split_value(field_name, other)))
+            if unified := lexicon.canonical.get(match_key(other.parent)):
                 spelled.add(match_key(unified))
     return match_key(source) in spelled

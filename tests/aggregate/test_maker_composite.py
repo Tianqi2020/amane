@@ -323,3 +323,7 @@ def test_composite_roundtrip_only_counts_names_that_split_back_to_the_source() -
         lexicon, studio, "Emmanuelle", "Aquamall/Hero", ["アクアモール/エマニエル", "Aquamall/Hero"]
     )
     assert composite_roundtrip(lexicon, studio, "FALENO TUBE", ".WorKs/FALENO TUBE")
+    # 上级还没有统一写法 (词表认不出) 时, 库里是日文上级原样: 也算拆好的写法
+    cold = MakerLexicon.build([], [])
+    assert composite_roundtrip(cold, studio, "エマニエル", "Aquamall/Hero", ["アクアモール/エマニエル"])
+    assert not composite_roundtrip(cold, studio, "Emmanuelle", "Aquamall/Hero", ["アクアモール/エマニエル"])
