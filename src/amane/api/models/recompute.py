@@ -60,6 +60,9 @@ class RecomputeResultItem(BaseModel):
     blocked_side_effects: list[str] = Field(default_factory=list)
     raw_only_sites: list[str] = Field(default_factory=list)
     sources_only_sites: list[str] = Field(default_factory=list)
+    changed_sites: list[str] = Field(default_factory=list, description="两处都有、但内容不同的站 (沙盒用来源库的)")
+    spelling_only: list[str] = Field(default_factory=list, description="差异里只是写法不同的字段 (match_key 相同)")
+    digest: str | None = Field(default=None, description="可采用候选的摘要; 采用时回传, 与当前结果不等就拒绝")
     error: str | None = None
     created_at: str
 
@@ -75,9 +78,16 @@ class RecomputeResultDetail(RecomputeResultItem):
 
 class RecomputeAdoptRequest(BaseModel):
     metadata_ids: list[int] = Field(min_length=1, max_length=2000)
+    digests: dict[int, str] | None = Field(
+        default=None,
+        description="审过的候选摘要 (影片 id -> 结果项的 digest); 给出时与当前结果不等的拒绝采用并提示重算",
+    )
 
 
 class RecomputeAdoptResponse(BaseModel):
     submitted: int
     skipped: list[int] = Field(default_factory=list, description="没有「有差异」的当前结果的影片 id (没排任务)")
+    stale: list[int] = Field(
+        default_factory=list, description="审过之后又重算过、候选摘要对不上的影片 id (没排任务, 请重新审)"
+    )
     task_ids: list[int] = Field(default_factory=list)

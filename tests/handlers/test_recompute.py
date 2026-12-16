@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -286,3 +287,34 @@ def test_compared_fields_are_exactly_the_recorded_fields_minus_images() -> None:
     images = {"poster_urls", "thumb_urls", "trailer_urls", "extrafanart_urls"}
     assert set(store_api.NOT_COMPARED_FIELDS) == images
     assert set(store_api.COMPARED_FIELDS) == set(lineage_fields.RECORDED) - images
+
+
+@pytest.mark.asyncio
+async def test_same_number_siblings_ignore_unowned_snapshot_rows_and_changed_sites_are_recorded(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """S5: 同号有多个条目时, 重算只认明确归属这部片的快照行; 库里 raw 与来源库内容不同的站记进 changed_sites."""
+    from amane.aggregate.models import SiteObservation
+    from amane.handlers.scrape_sandbox import build_sandbox_raw
+
+    _, sources = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    with_number = await sources.current_movie_raw(metadata_id, NUMBER)
+    assert with_number  # 刮削写进来源库的行带着 metadata_id
+    # 只按番号、没有归属的行: 兄弟条目可能共用, by_number=False 时不取
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key=NUMBER,
+        observations=[
+            SiteObservation(
+                key="javlibrary", payload={"title": "兄弟条目的快照"}, detail_url=None, fetched_at=datetime.now(UTC)
+            )
+        ],
+        metadata_id=None,
+        source="test",
+    )
+    assert "javlibrary" in await sources.current_movie_raw(metadata_id, NUMBER)
+    assert "javlibrary" not in await sources.current_movie_raw(metadata_id, NUMBER, by_number=False)
+
+    built = build_sandbox_raw({"dmm": {"title": "库里的"}}, {"dmm": {"title": "来源库的"}})
+    assert built.changed_sites == ["dmm"]
