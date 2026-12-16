@@ -672,7 +672,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
     async def get_pair_cast_context(self, first_id: int, second_id: int) -> tuple[list[str], list[str]]:
         """两个演员的名下影片里: (某个来源的出演名单把两人分开列的番号, 库里挂着多名演员的番号).
 
-        分开列 = 同一个来源快照 (旧 NFO 不算) 的同一份名单里, 两边各自独有的名字 (名字加别名, 双方共有的不算) 同时出现, 两人必是不同的人;
+        分开列 = 同一个来源快照 (旧 NFO 不算) 的同一份名单里, 两边各自独有的名字 (名字加别名, 双方共有的不算) 同时出现 (有冲突, 交人工: 站点也可能把同一人的新旧名分列);
         多名演员的片名单可能不全, 作品证据不采 (第二条证据用, ``aggregate/actor_second_evidence.py``)."""
         ids = [first_id, second_id]
         async with self._session() as session:
