@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..editions import EditionKind, EditionRef, cid_suffix, dvd_id_suffix, edition_ref, pick_by_duration, sibling_refs
+from .edition_cache import cached_edition_rows  # (fork) 一次刮削内共用查询结果
 from .edition_rows import (
     BODY_LIMIT,
     EVIDENCE_ONLY_KEY,
@@ -51,6 +52,30 @@ class EditionLookup:
 
         ``anchor`` 是调用方已选中的主行, 作同一部片的参照; DMM 一侧只有选定页的 cid (``anchor_cid``), 取镜像里 cid 相同的行; 都没给时取品番精确命中的行.
         """
+        if anchor is None and anchor_cid is not None:
+            # (fork) DMM 一侧只有 cid: 先查出锚点行, 再与 r18dev (整行锚点) 走同一条路径, 两边结果一致 (Q179).
+            # 查不到锚点行时照旧只按品番找, 但不写共用缓存 (否则 r18dev 之后拿到的是没有锚点的结果).
+            anchor = await self._anchor_row(anchor_cid)
+            if anchor is None:
+                return await self._find_rows(number, anchor=None, anchor_cid=anchor_cid)
+        anchor_key = anchor["content_id"] if anchor is not None else None
+        return await cached_edition_rows(
+            number, anchor_key, lambda: self._find_rows(number, anchor=anchor, anchor_cid=None)
+        )
+
+    async def _anchor_row(self, content_id: str) -> dict | None:
+        """镜像里 cid 相同的行 (配信与实体同 cid 时取最早发行的)."""
+        result = await self.session.execute(
+            text(
+                f"SELECT {VIDEO_COLS} FROM derived_video WHERE content_id = :cid "
+                "ORDER BY release_date ASC NULLS LAST, service_code LIMIT 1"
+            ),
+            {"cid": content_id},
+        )
+        row = next(iter(result.mappings().all()), None)
+        return dict(row) if row is not None else None
+
+    async def _find_rows(self, number: str, *, anchor: dict | None, anchor_cid: str | None) -> list[dict]:
         bounds = dvd_id_bounds(number)
         if not bounds:
             return []
