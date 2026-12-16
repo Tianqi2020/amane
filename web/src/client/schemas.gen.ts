@@ -1247,6 +1247,18 @@ export const ActorResponseSchema = {
                 }
             ]
         },
+        data_exhausted_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Data Exhausted At'
+        },
         updated_at: {
             anyOf: [
                 {
@@ -1739,6 +1751,18 @@ export const ActorUpdateRequestSchema = {
                 }
             ],
             title: 'Last Scraped At'
+        },
+        data_exhausted_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Data Exhausted At'
         },
         aliases: {
             anyOf: [

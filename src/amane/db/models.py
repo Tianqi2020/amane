@@ -712,6 +712,10 @@ class Actor(SQLModel, table=True):
     last_scraped_at: datetime | None = None
     """最近一次演员刮削结束的时间 (成功或失败都写, 任务记录被清掉也不丢); 空 = 从没刮削过. 落盘前确认的「演员资料未刮削」据此判断."""
 
+    data_exhausted_at: datetime | None = None
+    """各站已查、来源没有资料: 该查的站都查过 (没有失败、没有退回旧快照), 有站点身份核对通过, 头像、生日、简介却都还是空 (单片演员、新人)
+    时记下判定的时间; 之后不再判定为空则清掉. 30 天 (``actor_scraping.cache_max_age_days``) 内不为「缺资料」重抓, 满了照常重查."""
+
     created_at: datetime = Field(default_factory=_utcnow)
     updated_at: datetime = Field(default_factory=_utcnow)
 

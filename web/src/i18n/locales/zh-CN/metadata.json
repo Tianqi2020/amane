@@ -423,6 +423,7 @@
     "cupShort": "{{cup}}罩杯",
     "filmography": "出演作品({{count}})",
     "noPhoto": "暂无头像",
+    "dataExhausted": "各站已查, 来源没有",
     "goToLibrary": "转到片库",
     "editTitle": "编辑演员",
     "lockManage": "人物字段锁定",
