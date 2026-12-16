@@ -132,8 +132,9 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
         if report.stopped is StopReason.BROWSER_BUSY:
             return TaskResult(True, result=_result(report, skipped="登录窗口正在使用论坛的浏览器, 本次跳过"))
         result = _result(report)
-        if report.stopped in _FAILING_STOPS:
-            return TaskResult(False, result=result, error=_STOP_TEXT[report.stopped])
+        stopped = report.stopped
+        if stopped is not None and stopped in _FAILING_STOPS:
+            return TaskResult(False, result=result, error=_STOP_TEXT[stopped])
         return TaskResult(True, result=result)
 
     @staticmethod

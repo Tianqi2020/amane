@@ -207,7 +207,9 @@ async def list_forum_tracking(
 
 
 @router.post("/tracking", status_code=202)
-async def add_forum_tracking(req: ForumTrackingAddRequest, repo: RepoDep, config: ConfigDep) -> ForumTrackingAddResponse:
+async def add_forum_tracking(
+    req: ForumTrackingAddRequest, repo: RepoDep, config: ConfigDep
+) -> ForumTrackingAddResponse:
     """手动添加要找的番号 (立即到期, 找到后自动停止追踪). ``search_now`` 且总开关开着时顺带排一个只搜这些番号的任务."""
     numbers = list(dict.fromkeys(number_key(n) for n in req.numbers if n.strip()))
     if not numbers:
