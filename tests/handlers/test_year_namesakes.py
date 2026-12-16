@@ -27,11 +27,43 @@ async def _run(repo: Repository, original: str) -> None:
     await ScrapeHandler._record_year_namesakes(SimpleNamespace(_repo=repo), result, "NCYF-021")  # type: ignore[arg-type]
 
 
+async def _with_year_film(repo: Repository, actor_name: str, original: str) -> None:
+    """另一部片 (别的番号) 的来源快照里这位演员也被写成 ``original``: 作品重合的佐证."""
+    await repo.upsert_metadata(
+        "Y-777",
+        actors=[actor_name],
+        raw={"javdb": {"number": "Y-777", "placeholder_values": {"actor_years": [original]}}},
+    )
+
+
 @pytest.mark.asyncio
-async def test_single_namesake_gets_the_year_writing_as_alias(repo: Repository) -> None:
+async def test_single_namesake_with_evidence_gets_the_year_writing_as_alias(repo: Repository) -> None:
+    actor_id = await _actor(repo, "高瀬りな")
+    await _with_year_film(repo, "高瀬りな", "高瀬りな2020")
+    await _run(repo, "高瀬りな2020")
+    assert "高瀬りな（2020）" in (await repo.get_actor_aliases(actor_id))
+
+
+@pytest.mark.asyncio
+async def test_single_namesake_without_evidence_is_queued_not_merged(repo: Repository) -> None:
     actor_id = await _actor(repo, "高瀬りな")
     await _run(repo, "高瀬りな2020")
-    assert "高瀬りな2020" in (await repo.get_actor_aliases(actor_id))
+    assert await repo.get_actor_aliases(actor_id) == []
+    rows, _ = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR, statuses=[FacetDedupStatus.PENDING])
+    assert any("高瀬りな2020" in row.reason and "没有自动并入" in row.reason for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_year_alias_survives_the_actor_alias_cleaning() -> None:
+    """年份别名统一成全角括号, 且 clean_actor_alias 放行 (半角 ``(2013)`` 也放行): 不会被演员刮削清掉后又被刮片加回, 来回循环."""
+    from amane.handlers.scrape import year_alias
+    from amane.parsing.alias_clean import clean_actor_alias
+
+    assert year_alias("佐々木玲奈(2013)", "佐々木玲奈") == "佐々木玲奈（2013）"
+    assert year_alias("高瀬りな2020", "高瀬りな") == "高瀬りな（2020）"
+    for alias in ("佐々木玲奈（2013）", "佐々木玲奈(2013)"):
+        assert clean_actor_alias(alias) == alias
+    assert clean_actor_alias("某作品(12)") is None  # 普通的 (数字) 仍当标题残留清掉
 
 
 @pytest.mark.asyncio

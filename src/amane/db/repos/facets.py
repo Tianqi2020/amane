@@ -81,6 +81,7 @@ from .actor_browse import browse_actors
 from .actor_overview import delete_overview_records
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
+    FILM_CAST_GENDER_SOURCE,
     LINK_FACETS,
     SCALAR_FACETS,
     add_one_actor_alias,
@@ -611,6 +612,30 @@ class FacetsRepoMixin(RepositoryMixinBase):
             )
             return [str(number) for number in (await session.exec(stmt)).all()]
 
+    async def actor_year_form_evidence(self, actor_id: int, forms: Collection[str], number: str) -> bool:
+        """同名区分年份的写法 (``forms``: 原写法与统一后的别名写法, 如 ``佐々木玲奈(2013)`` / ``佐々木玲奈（2013）``) 是否有佐证是这位演员: 已是他的别名, 或他在别的影片 (番号不是 ``number``)
+        的来源快照里也被写成同一个年份写法 (``placeholder_values['actor_years']``): 作品重合至少一部."""
+        async with self._session() as session:
+            actor = await session.get(Actor, actor_id)
+            if actor is None:
+                return False
+            aliases = (await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor_id))).all()
+            if any(form in aliases for form in forms):
+                return True
+            stmt = (
+                select(Metadata.raw)
+                .join(MetadataActor, col(MetadataActor.metadata_id) == col(Metadata.id))
+                .where(col(MetadataActor.actor_id) == actor_id, col(Metadata.number) != number)
+            )
+            for raw in (await session.exec(stmt)).all():
+                for snapshot in (raw or {}).values():
+                    if not isinstance(snapshot, Mapping):
+                        continue
+                    written = (snapshot.get("placeholder_values") or {}).get("actor_years") or []
+                    if any(form in written for form in forms):
+                        return True
+        return False
+
     async def get_actor_film_refs(self, actor_id: int, exclude_actor_ids: Sequence[int] = ()) -> FilmRefs:
         """该演员出演的影片 (番号、各来源的原文标题、发行日), 供站点结果的作品比对.
 
@@ -1005,6 +1030,33 @@ class FacetsRepoMixin(RepositoryMixinBase):
             else:
                 out[name] = (frozenset(), ActorGender.MALE if male else ActorGender.UNKNOWN, True)
         return out
+
+    async def actor_gender_confirmed_names(self, names: Collection[str]) -> frozenset[str]:
+        """这些名字 (展示名或别名) 里, 唯一对应一个实体、且该实体的性别经演员资料站证实 (``Actor.field_sources['gender']`` 有值, 不是
+        ``film_cast`` / 旧 NFO) 的; 命中多个实体或没有来源记录的存量不算."""
+        unique = list(dict.fromkeys(n for n in names if n))
+        hits: dict[str, dict[int, Actor]] = {}
+        async with self._session() as session:
+            for batch in chunks(unique):
+                for actor in (await session.exec(select(Actor).where(col(Actor.name).in_(batch)))).all():
+                    if actor.id is not None:
+                        hits.setdefault(actor.name, {})[actor.id] = actor
+                alias_stmt = (
+                    select(ActorAlias.name, Actor)
+                    .join(Actor, col(Actor.id) == col(ActorAlias.actor_id))
+                    .where(col(ActorAlias.name).in_(batch))
+                )
+                for alias, actor in (await session.exec(alias_stmt)).all():
+                    if actor.id is not None:
+                        hits.setdefault(alias, {})[actor.id] = actor
+        unconfirmed = {FILM_CAST_GENDER_SOURCE, "local_nfo", "legacy_nfo", ""}
+        return frozenset(
+            name
+            for name, found in hits.items()
+            if len(found) == 1
+            and str((next(iter(found.values())).field_sources or {}).get(str(ActorField.GENDER)) or "")
+            not in unconfirmed
+        )
 
     async def lookup_actors_by_name(self, name: str) -> list[Actor]:
         """只读候选, 不创建实体."""
