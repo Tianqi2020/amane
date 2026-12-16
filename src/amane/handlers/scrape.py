@@ -1027,11 +1027,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translation_failed.append(str(MetadataField.TAGS))
         if translator is not None and scope.translates:
             translation_failures = summarize_translation_failures(translation_failed, recorder.failures)
-            if sb is None:
+            if sb is None and not payload.offline:
                 self._note_translation_health(
                     translation_failures, succeeded=recorder.successes > 0, number=payload.number
                 )
-            else:
+            elif sb is not None:
                 sb.block("note_translation_health")
 
         # 简介里合法保留的原文词 (译不好就保留) 记进取值留痕, 核对工具据此不把它们当漏译; 简介锁着时库里原值不换, 不记.
@@ -1041,6 +1041,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             notes.extend(f"{KEPT_NOTE_PREFIX}{t}" for t in plot_kept_terms)
             if isinstance(translator, OverviewTranslator):
                 notes.append(f"{MODEL_NOTE_PREFIX}{translator.model_name}")
+
+        if sb is None and payload.offline and (gate := offline.current_gate()) is not None and gate.needs_model:
+            # 离线采用: 这些字段(判断放在任何写库之前: 解锁、翻译健康记录、标签收敛登记都在它之后或被跳过)要调模型才算得出来 (译文缓存 / 留存答复里没有), 照常写库会让没译的原文盖掉库里的译文: 什么也不写.
+            return TaskResult(
+                success=False,
+                error="离线采用失败: 这部片有字段需要模型才能算出 (" + "、".join(gate.needs_model) + "), 请在线重刮",
+            )
 
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧译文留下的锁.
         if scope.translates:  # (fork)
@@ -1058,12 +1065,6 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     else None,
                 )
 
-        if sb is None and payload.offline and (gate := offline.current_gate()) is not None and gate.needs_model:
-            # 离线采用: 这些字段要调模型才算得出来 (译文缓存 / 留存答复里没有), 照常写库会让没译的原文盖掉库里的译文: 什么也不写.
-            return TaskResult(
-                success=False,
-                error="离线采用失败: 这部片有字段需要模型才能算出 (" + "、".join(gate.needs_model) + "), 请在线重刮",
-            )
         if sb is not None:
             # 离线重算到此为止: 值已按当前规则与快照算出, 把它们交给重算任务去和库里比; 不物化图片、不写库、不写第二层、不排后续任务.
             sb.block("materialize_images")
@@ -3109,14 +3110,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             sb = current_sandbox()
             if sb is not None:
                 sb.block("genre_canon_record")  # 学到的类别映射 / 待审标签 / 译名只在内存里用, 不写库
+            # 离线采用 (有闸门、没有沙盒) 也不登记未知类别 / 不落译名: 先要确定不需要模型才会写库, 采用后下一次在线刮削照常登记.
+            writes = sb is None and offline.current_gate() is None
             service = GenreCanonService(
                 self._repo,
                 target,
                 [hot.nfo.tags, NfoConfig().tags],
                 translator=translator if MetadataField.TAGS in hot.llm.translate_fields else None,
                 use_cache=use_cache,
-                record_unknown=sb is None,
-                persist_translations=sb is None,
+                record_unknown=writes,
+                persist_translations=writes,
             )
             outcome = await service.canonicalize(metadata.tags, metadata.number, genre_codes)
         except Exception as e:
