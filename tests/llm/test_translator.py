@@ -661,7 +661,7 @@ class TestGarbledOutput:
 
         assert await translator.translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE) is None
         assert await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH) is None
-        assert len(calls) == 1
+        assert len(calls) == 2  # (fork) 乱码也换提示词再问一次, 仍乱码才判失败
 
     @pytest.mark.asyncio
     async def test_garbled_cache_entry_is_a_miss(self, tmp_path) -> None:
@@ -1175,3 +1175,40 @@ async def test_remember_overwrites_cached_translation_under_the_same_key(cache):
 async def test_remember_without_cache_is_a_noop():
     model, _ = _recording_model()
     await _translator(model).remember("テキスト", Language.ZH_CN, MetadataField.PLOT, "译文")
+
+
+class TestGarbledRetryAndEntities:
+    """(fork) 乱码换提示词再试一次; 译文里多出的 HTML 实体先解码, 解不干净就重问."""
+
+    SRC = "温泉旅館で夫の上司と再会した人妻が、忘れられない一夜を過ごす。" * 3
+
+    @pytest.mark.asyncio
+    async def test_garbled_first_answer_recovers_on_the_retry(self) -> None:
+        """MOGI-096 / MEYD-468: 第一次出现 U+FFFD, 换提示词再问一次拿到干净译文就算成功."""
+        good = "人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3
+        answers = iter(["人妻在温泉旅馆�与丈夫的上司重逢" * 3, good])
+        calls: list[tuple[str, str]] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            calls.append(_prompts(messages))
+            return ModelResponse(parts=[TextPart(next(answers))])
+
+        result = await _translator(FunctionModel(respond)).translate(self.SRC, Language.ZH_CN, MetadataField.PLOT)
+        assert result == good
+        assert len(calls) == 2 and calls[0][0] != calls[1][0]  # 重问换了提示词
+
+    @pytest.mark.asyncio
+    async def test_entity_in_translation_is_decoded_without_retry(self) -> None:
+        model, calls = _recording_model(
+            "人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3 + " Tom&#39;s &amp; Jerry"
+        )
+        result = await _translator(model).translate(self.SRC, Language.ZH_CN, MetadataField.PLOT)
+        assert result is not None and result.endswith("Tom's & Jerry")
+        assert len(calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_entity_in_source_is_left_alone(self) -> None:
+        src = self.SRC + " &amp;"
+        model, _ = _recording_model("人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3 + " &amp;")
+        result = await _translator(model).translate(src, Language.ZH_CN, MetadataField.PLOT)
+        assert result is not None and result.endswith("&amp;")

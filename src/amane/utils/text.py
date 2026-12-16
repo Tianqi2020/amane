@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import html
 import re
+import unicodedata
 import zlib
 from collections.abc import Sequence
 from functools import lru_cache
@@ -36,6 +37,36 @@ def overview_source_hash(value: str | None) -> str | None:
     """演员简介原文的哈希 (规整后的 SHA-256); 无有效内容为 None. 译文记录按它与原文对应, ``actors.overview_hash`` 存同一个值."""
     text = normalize_long_text(value)
     return hashlib.sha256(text.encode()).hexdigest() if text else None
+
+
+# 全角写错的数字实体 (「＆#12345;」「&＃x3042；」): 先收成半角写法再解码.
+_FULLWIDTH_ENTITY = re.compile(r"[&＆][#＃][0-9０-９xXｘＸa-fA-Fａ-ｆＡ-Ｆ]+[;；]")
+_ENTITY_MAX_PASSES = 3
+
+
+def decode_entities(value: str) -> str:
+    """短字段 (标题 / 片商 / 系列 / 导演 / 演员名 / 标签 ...) 的 HTML 实体解码, 幂等: 反复解到不再变化 (双重编码也收掉),
+    全角写错的数字实体 (``＆#12345;``) 也认. 不动标签与空白 (那是长文本 ``normalize_long_text`` 的事)."""
+    text = value
+    for _ in range(_ENTITY_MAX_PASSES):
+        fixed = _FULLWIDTH_ENTITY.sub(lambda m: unicodedata.normalize("NFKC", m.group(0)), text)
+        decoded = html.unescape(fixed)
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
+def has_fullwidth_entity(value: str) -> bool:
+    """文本里有全角写错的实体 (``＆#39;`` / ``&＃39;`` / ``&#39；``)."""
+    return re.search(r"[＆][#＃]?[0-9A-Za-z０-９]+[;；]|&[＃][0-9A-Za-z０-９]+[;；]|&#[0-9]+；", value) is not None
+
+
+def has_entity(value: str) -> bool:
+    """文本里还有没解码的实体 (``&amp;`` / ``&#39;`` / 全角写错的 ``＆#39;``)."""
+    return (
+        re.search(r"[&＆](?:[#＃][0-9０-９xXｘＸa-fA-Fａ-ｆＡ-Ｆ]+|[A-Za-z][A-Za-z0-9]{1,31})[;；]", value) is not None
+    )
 
 
 def normalize_long_text(value: str | None) -> str | None:

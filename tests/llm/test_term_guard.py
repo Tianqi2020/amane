@@ -61,7 +61,9 @@ def test_name_written_with_a_space_is_protected_and_restored_as_written() -> Non
     assert guarded.terms == ("水谷 あおい", "みずたに あおい", "水谷あおい")
     assert guarded.text == "⟦T1⟧（⟦T2⟧）は女優。⟦T3⟧も。"
     assert guarded.restore("⟦T1⟧是女优。⟦T3⟧也是。") == "水谷 あおい是女优。水谷あおい也是。"
-    assert guarded.missing("水谷 あおい是女优。") == ["水谷あおい"]
+    # (fork) 名字检查忽略空格差异: 「水谷 あおい」与「水谷あおい」是同一个名字, 只写了一种也不算缺.
+    assert guarded.missing("水谷 あおい是女优。") == []
+    assert guarded.missing("别人是女优。") == ["水谷 あおい", "水谷あおい"]
     assert guarded.missing("水谷 あおい和水谷あおい") == []
 
 
@@ -148,3 +150,12 @@ def test_known_names_in_matches_names_containing_spaces() -> None:
 
     assert _in_text("水谷 あおい", "水谷 あおいは女優")
     assert _in_text("Asada Himari", "Asada Himari is an actress")
+
+
+def test_missing_ignores_space_differences_in_names() -> None:
+    """(fork) 模型把「涼森 れむ」写成「涼森れむ」(或全角空格): 名字没丢, 不算缺."""
+    guarded = protect("涼森 れむが出演", ["涼森 れむ"], substitute=False)
+    assert guarded.checks == ("涼森 れむ",)
+    assert guarded.missing("涼森れむ出演") == []
+    assert guarded.missing("涼森　れむ出演") == []
+    assert guarded.missing("别人出演") == ["涼森 れむ"]

@@ -27,7 +27,7 @@ from ...lineage.guard import lineage_entry, note_source, set_decided_by
 from ...parsing import ContentType, Mosaic, infer_content_type
 from ...performer_flag.filters import PerformerFlagFilter  # (fork)
 from ...utils.collections import unique_ids
-from ...utils.text import normalize_long_text
+from ...utils.text import decode_entities, normalize_long_text
 from ..actor_lookup import CREATED_ACTORS_KEY
 from ..completeness import missing_condition, stats_columns
 from ..discard import DiscardRecord
@@ -95,15 +95,28 @@ from .orphans import film_facet_names, prune_dropped_facets
 logger = structlog.get_logger()
 
 
+_SHORT_TEXT_COLUMNS = ("title", "studio", "publisher", "series")
+
+
 def _normalize_text_fields(fields: MetadataFields) -> MetadataFields:
     """长文本列在落库前归一 (与聚合输出同一函数, 幂等).
 
     覆盖面是全部写库路径: 首刮 / 补刮 / merge / REST PATCH / Agent 工具都经这两个写方法.
     """
+    out: dict[str, Any] = dict(fields)
     plot = fields.get("plot")
-    if not isinstance(plot, str):
-        return fields
-    return {**fields, "plot": normalize_long_text(plot)}
+    if isinstance(plot, str):
+        out["plot"] = normalize_long_text(plot)
+    # (fork) 短字段的 HTML 实体也在落库时解码 (幂等), 与聚合输出同一函数.
+    for name in _SHORT_TEXT_COLUMNS:
+        value = fields.get(name)
+        if isinstance(value, str):
+            out[name] = decode_entities(value)
+    for name in ("directors", "tags"):
+        items = fields.get(name)
+        if isinstance(items, list) and all(isinstance(x, str) for x in items):
+            out[name] = [decode_entities(x) for x in items]
+    return cast(MetadataFields, out)
 
 
 def _image_signature(

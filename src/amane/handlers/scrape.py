@@ -634,6 +634,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
             if copy_seconds
             else None,
+            file_height=(bound.video_height if bound is not None else None),  # (fork) 版次判定
         )
 
         # 用户文件的证据 (旧 NFO / 锁定值 / 用户确认 / 文件时长): 先于站与站之间的身份核对, 只回答「哪些站是这部片」.
@@ -1271,6 +1272,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep=locked_here & mine,
                 preserve=unchanged | (locked_here - mine) | out_of_scope_reviews,
             )
+        await self._sync_rule_reviews(meta, result, held_by_lock, preserved_by_scope, scope)
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``): 不带旧 NFO, 只更新站级部分, 旧 NFO 的结论原样保留.
@@ -1703,6 +1705,25 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fallback.sites_queried = [*failed.sites_queried, *fallback.sites_queried]
         return fallback
 
+    @staticmethod
+    def _other_film(result: AggregateResult) -> dict[str, MediaMetadata]:
+        """被判为别的片 (排除 / held) 的站的快照: 旧 NFO 的值恰与它相同时不拿来补 (见 ``reconcile``)."""
+        keys = {
+            key
+            for item in (*result.excluded_sources, *result.held_sources)
+            for key in (item.get("cache_keys") or [item.get("site")])
+            if isinstance(key, str)
+        }
+        out: dict[str, MediaMetadata] = {}
+        for key in keys:
+            snapshot = result.raw.get(key)
+            if isinstance(snapshot, dict):
+                try:
+                    out[key] = MediaMetadata.model_validate(snapshot)
+                except ValueError:
+                    continue
+        return out
+
     def _evidence(self, result: AggregateResult) -> dict[str, dict]:
         """拿各站快照互相印证 (旧 NFO 比对等) 用的 raw: 兜底站的快照只剩被采用的字段."""
         return evidence_raw(
@@ -1994,6 +2015,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 skip=frozen,
                 written=written_raw(result.raw),
                 adopted=await self._repo.approved_costar_names(prior.id),
+                other_film=self._other_film(result),
             )
         except Exception:
             current().warning("legacy nfo snapshot judging failed, plain scrape", number=number, exc_info=True)
@@ -2021,7 +2043,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """比对出错时的退路: 不问大模型、不定冲突, 只把网上没有值、只有旧 NFO 有值的字段补上 (用户锁着的字段不碰)."""
         site_raw = self._evidence(result)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
-        for c in reconcile(nfo, result.metadata if site_raw else None, site_results, None):
+        for c in reconcile(nfo, result.metadata if site_raw else None, site_results, None, self._other_film(result)):
             if c.verdict is Verdict.NFO_ONLY and c.field not in skip:
                 fill_from_nfo(result.metadata, c)
         result.field_sources.update(result.metadata.field_sources)
@@ -2043,6 +2065,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         skip: Collection[MetadataField] = (),
         written: Mapping[str, Mapping[str, Any]] | None = None,
         adopted: Collection[str] = (),
+        other_film: Mapping[str, MediaMetadata] | None = None,
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
         """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
 
@@ -2105,7 +2128,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 screen = dataclasses.replace(screen, original=full_nfo_names)
             if screen.dropped:
                 nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
-        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order)
+        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order, other_film)
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
         # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
         rulings, asked = await apply_conflict_rules(conflicts, ctx)
@@ -2293,6 +2316,42 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ):
                 entry["status"] = str(CostarStatus.ADOPTED)
 
+    async def _sync_rule_reviews(
+        self,
+        meta: Metadata,
+        result: AggregateResult,
+        held_by_lock: Collection[Any],
+        preserved_by_scope: Collection[Any],
+        scope: Any,
+    ) -> None:
+        """(fork) 聚合规则转人工审的字段 (发售日单一来源、版次待定) 落成待审行; 没有旧 NFO 也建, 这次不再成立的旧规则行撤掉."""
+        if meta.id is None:
+            return
+        locked = {str(name) for name in meta.locked_fields}
+        skip = {
+            MetadataField(str(name))
+            for name in (*held_by_lock, *preserved_by_scope, *(scope.keep_fields if scope.active else ()))
+            if str(name) in {str(MetadataField.RELEASE), str(MetadataField.TITLE)}
+        }
+        skip |= {f for f in (MetadataField.RELEASE, MetadataField.TITLE) if str(f) in locked}
+        reviews = [
+            NfoFieldReview(
+                metadata_id=0,
+                field=MetadataField(item["field"]),
+                status=NfoReviewStatus.PENDING,
+                choice=None,
+                nfo_value=item["alternative"],
+                online_value=item["value"],
+                evidence=dict(item["evidence"]),
+                confidence=None,
+                reason=item["reason"],
+            )
+            for item in result.rule_reviews
+        ]
+        await self._repo.sync_rule_reviews(
+            meta.id, reviews, managed=(MetadataField.RELEASE, MetadataField.TITLE), skip=skip
+        )
+
     @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:
         """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响)."""
@@ -2444,6 +2503,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             unmask=unmask,
             written=written_raw(result.raw),
             adopted=result.adopted_costars,
+            other_film=self._other_film(result),
         )
         self._add_duplicate_costars(result, outcome)
         if memo is not None:
@@ -2547,6 +2607,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         unmask=unmask,
                         written=written_raw(result.raw),
                         adopted=result.adopted_costars,
+                        other_film=self._other_film(result),
                     )
                     self._add_duplicate_costars(result, outcome)
                     note = narrowed_note(consistent, others)
