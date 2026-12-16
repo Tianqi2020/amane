@@ -75,6 +75,8 @@ class ExtrafanartReport:
     """存档兜底中途停下的原因 (``media.archive_still.STOP_*``); 跑完或没跑为 ``None``."""
     archive_unfinished: int = 0
     """中途停下时没处理完的候选张数 (含停在的那一张); 可补抓."""
+    winner: str | None = None
+    """实际下到剧照的站 (按站点顺序第一个至少下到一张的); 没有或只靠存档兜底为 ``None``. 物化据此把该站排到 ``extrafanart_urls`` 最前."""
 
     def note(self, url: str, path: Path | None, verdicts: Sequence[str]) -> None:
         match classify(path, verdicts):

@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..editions import EditionKind, EditionRef, cid_suffix, dvd_id_suffix, edition_ref, pick_by_duration, sibling_refs
+from .edition_cache import cached_edition_rows  # (fork) 一次刮削内共用查询结果
 from .edition_rows import (
     BODY_LIMIT,
     EVIDENCE_ONLY_KEY,
@@ -51,6 +52,12 @@ class EditionLookup:
 
         ``anchor`` 是调用方已选中的主行, 作同一部片的参照; DMM 一侧只有选定页的 cid (``anchor_cid``), 取镜像里 cid 相同的行; 都没给时取品番精确命中的行.
         """
+        anchor_key = anchor["content_id"] if anchor is not None else anchor_cid
+        return await cached_edition_rows(
+            number, anchor_key, lambda: self._find_rows(number, anchor=anchor, anchor_cid=anchor_cid)
+        )
+
+    async def _find_rows(self, number: str, *, anchor: dict | None, anchor_cid: str | None) -> list[dict]:
         bounds = dvd_id_bounds(number)
         if not bounds:
             return []
