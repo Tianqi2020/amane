@@ -31,6 +31,7 @@ from ..aggregate.actor_merge import (
     ActorEntity,
     independent_count,
     live_official_lists,
+    name_keys,
     site_group,
 )
 from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
@@ -2063,6 +2064,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     @staticmethod
     def _add_duplicate_costars(result: AggregateResult, outcome: ImportOutcome | None) -> None:
         """疑似同一人而没并进名单的旧 NFO 演员记成共演待审 (``duplicate_suspect``): 审核页看得到, 采纳 = 另一个人补进名单."""
+        # (fork) 第六批 D 路: 共演待审是聚合阶段 (名单还没并入旧 NFO 的人) 记的; 导入之后他已经在最终名单里 (旧 NFO 里也有他) 的, 补他进名单
+        # 什么都不会改变, 待审没有可定的事 (HUNT-978 的「鶴田かな」: avbase 列了她, 名单后来由旧 NFO 并进了她), 这里清掉.
+        ScrapeHandler._drop_listed_costars(result)
         if outcome is None:
             return
         for name, other in outcome.duplicate_suspects.items():
@@ -2086,6 +2090,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and listed(entry["name"])
             ):
                 entry["status"] = str(CostarStatus.ADOPTED)
+
+    @staticmethod
+    def _drop_listed_costars(result: AggregateResult) -> None:
+        """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响)."""
+        listed = [key for actor in result.metadata.actors for key in name_keys(actor.name)]
+        if not listed or not result.costars:
+            return
+        known = set(listed)
+        result.costars = [
+            entry
+            for entry in result.costars
+            if not (
+                entry.get("status") == str(CostarStatus.PENDING)
+                and entry.get("reason") != str(CostarReason.DUPLICATE_SUSPECT)
+                and name_keys(entry["name"]) & known
+            )
+        ]
 
     @staticmethod
     def _record_actor_tidy(outcome: ImportOutcome, tidy: ActorTidy, original: Sequence[str]) -> None:

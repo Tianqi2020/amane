@@ -31,6 +31,17 @@ __all__ = ["MIN_MERGE_FILMS", "StageNameOutcome", "StageNameUpdater", "common_fi
 MIN_MERGE_FILMS = 2
 """自动并入另一个演员至少要有的独立作品数; 不足的进待审."""
 
+SHORT_KANA_MAX = 3
+"""「只有名没有姓」的短假名名字最多几个假名 (は る か / り ん / れ お な): 重名太多, 单独不能证明是同一人."""
+
+
+def is_short_kana(name: str) -> bool:
+    """名字只由 ``SHORT_KANA_MAX`` 个以内的假名 (含长音符) 组成, 没有汉字 / 字母: 只有名没有姓, 不能当同一人的证据."""
+    text = "".join(name.split())
+    return 0 < len(text) <= SHORT_KANA_MAX and all(
+        "\u3041" <= ch <= "\u3096" or "\u30a1" <= ch <= "\u30fa" or ch == "\u30fc" for ch in text
+    )
+
 
 def common_film_count(library: Iterable[str], listed: Iterable[str]) -> int:
     """两份番号 (按番号规范化后) 的交集大小."""
@@ -222,7 +233,17 @@ class StageNameUpdater:
             source=FacetDedupSource.SOUGOUWIKI,
         )
 
+    async def has_no_films(self, names: list[str]) -> list[str]:
+        """名字对应的演员里在库里一部作品都没有的 (合并对片库没有影响, 不值得请人看); 查不到演员的名字不算."""
+        return [
+            actor.name
+            for actor in await self._repo.get_actors_by_names(names)
+            if actor.id is not None and not await self._repo.get_actor_film_numbers(actor.id)
+        ]
+
     async def _add_pending(self, outcome: StageNameOutcome, names: list[str]) -> None:
+        if await self.has_no_films(names):  # 第六批 D 路: 一方在库里 0 部作品, 合并不影响片库
+            return
         draft = self._draft(
             names, "sougouwiki 标题里的另一个艺名, 但独立作品不足以确认是同一人, 需要人工确认", names[0]
         )
@@ -241,24 +262,41 @@ class StageNameUpdater:
         return await alias_is_shared(self._repo, name)
 
     async def _link_is_sound(self, other: Actor, meta: ActorMetadata, evidence: int) -> bool:
-        """页面标题与 ``other`` 之间有可靠的身份连接 (生成待审与重审共用同一口径).
+        """页面标题与 ``other`` 之间有可靠的身份连接 (生成待审与重审共用同一口径); 理由见 ``link_weakness``."""
+        return await self._link_weakness(other, meta, evidence) is None
 
-        连接 = 独立作品佐证至少一部; 或页面标题里列的某个艺名就是 ``other`` 的展示名 (全名互列); 或命中 ``other`` 的别名
-        不是多人共用的. 只靠多人共用的别名 (例: さやか 有十位演员挂着) 且没有佐证作品时不算.
+    async def _link_weakness(self, other: Actor, meta: ActorMetadata, evidence: int) -> str | None:
+        """连接不可靠的理由 (可靠时为 ``None``).
+
+        先看连到 ``other`` 的标题艺名本身 (第六批 D 路): 它们全是只有名没有姓的短假名 (``is_short_kana``), 或是多人共用的别名
+        (``alias_is_shared``) 时, 即使有一部独立作品也不算同一人的证据. 否则: 连接 = 独立作品佐证至少一部; 或页面标题里列的某个艺名就是
+        ``other`` 的展示名 (全名互列); 或命中 ``other`` 的别名不是多人共用的. 只靠多人共用的别名 (例: さやか 有十位演员挂着) 且没有佐证作品时不算.
         """
+        hit = [
+            name
+            for name in self._title_names(meta)
+            if any(a.id == other.id for a in await self._repo.find_actors_like_name(name))
+        ]
+        if hit:
+            shared = [n for n in hit if await self._alias_is_shared(n)]
+            if all(n in shared for n in hit):
+                return f"只靠多人共用的别名 ({'、'.join(hit)}) 连到 {other.name}, 不算同一人的证据"
+            if all(is_short_kana(n) or n in shared for n in hit):
+                return f"只靠只有名没有姓的短假名 ({'、'.join(hit)}) 连到 {other.name}, 不算同一人的证据"
         if evidence >= 1:
-            return True
+            return None
         for name in self._title_names(meta):
             if other.name == name or match_key(other.name) == match_key(name):
-                return True
+                return None
             holders = {a.id for a in await self._repo.find_actors_like_name(name)}
             if other.id in holders and not await self._alias_is_shared(name):
-                return True
-        return False
+                return None
+        return f"只靠多人共用的别名连到 {other.name}, 没有全名互列 / 佐证作品, 现行规则不会据此提出合并"
 
     # (fork) 重审 (``reviews.rejudge``) 复用的判定口径: 公开别名, 不另写一份规则.
     page_entity_ids = _page_entity_ids
     evidence = _evidence
     is_declined = _declined
     link_is_sound = _link_is_sound
+    link_weakness = _link_weakness
     title_names = _title_names
