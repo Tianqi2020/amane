@@ -15,6 +15,7 @@ import structlog
 
 from ..db.repos.tasks import ACTOR_FOLLOWUP_PRIORITY
 from ..enums import TaskType
+from ..parsing.placeholder import is_placeholder
 from .actor_stage_name import is_actor_scraped
 from .models import ActorScrapePayload
 
@@ -33,11 +34,23 @@ FAILED_RETRY_AFTER = timedelta(days=7)
 __all__ = ["ACTOR_FOLLOWUP_PRIORITY", "FAILED_RETRY_AFTER", "actors_needing_scrape", "sweep_unscraped_actors"]
 
 
-def actors_needing_scrape(hot: HotSettings, actors: Iterable[Actor]) -> list[int]:
-    """``actor_scraping.auto_scrape`` 开着时, 返回还没有站点快照的演员 id; 关着返回空."""
+def actors_needing_scrape(hot: HotSettings, actors: Iterable[Actor], *, now: datetime | None = None) -> list[int]:
+    """``actor_scraping.auto_scrape`` 开着时, 返回还没有站点快照的演员 id; 关着返回空.
+
+    (Q234 / Q236) 不排: 名字是来源占位符的 (``-`` / ``---`` / ``[[]]`` ...: 不是人, 没有可刮的页面); 近期刚刮过 (``FAILED_RETRY_AFTER`` 内,
+    成败都记 ``last_scraped_at``) 的: 所有站都没资料的演员刮完仍没有快照, 不拦的话每部带他的影片刮完都会再排一次他.
+    """
     if not hot.actor_scraping.auto_scrape:
         return []
-    return [a.id for a in actors if a.id is not None and not is_actor_scraped(a.raw)]
+    stamp = (now or datetime.now(UTC)).replace(tzinfo=None)
+    return [
+        a.id
+        for a in actors
+        if a.id is not None
+        and not is_actor_scraped(a.raw)
+        and not is_placeholder(a.name)
+        and not (a.last_scraped_at is not None and stamp - a.last_scraped_at.replace(tzinfo=None) < FAILED_RETRY_AFTER)
+    ]
 
 
 async def sweep_unscraped_actors(repo: Repository, hot: HotSettings) -> int:

@@ -130,3 +130,25 @@ async def test_automatic_actor_tasks_do_not_requeue_organize(
         calls.clear()
     await _run(repo, factory, hot, ActorScrapePayload(actor_id=actor_id, **payload_kwargs))  # type: ignore[arg-type]
     assert calls == ([actor_id] if expect_requeue else [])
+
+
+async def test_placeholder_named_actor_is_skipped_without_requests(repo: Repository) -> None:
+    """Q236: 占位名演员 (``-``) 即使被手动 / 旧任务排上, 处理器也直接跳过、不发请求."""
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        session.add(Actor(name="-", gender=ActorGender.FEMALE))
+        await session.commit()
+    [actor] = await repo.get_actors_by_names(["-"])
+    assert actor.id is not None
+    crawler = _Crawler(_bare_page())
+    from unittest.mock import AsyncMock
+
+    from amane.handlers.actor_scrape import ActorScrapeHandler
+
+    handler = ActorScrapeHandler(
+        repo, _Factory({"minnano": crawler}), AsyncMock(), _hot(SiteName.MINNANO), web_client=None
+    )
+    result = await handler.handle(ActorScrapePayload(actor_id=actor.id))
+    assert crawler.calls == 0
+    assert result.success and result.result is not None and result.result.skipped
