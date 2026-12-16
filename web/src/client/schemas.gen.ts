@@ -21810,8 +21810,16 @@ export const OutputsStaleItemSchema = {
             title: 'Number'
         },
         status: {
-            type: 'string',
-            title: 'Status'
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Status',
+            description: '过期检查状态; 空表示还没检查过 (status=unchecked 时)'
         },
         changed_fields: {
             items: {
@@ -21832,16 +21840,21 @@ export const OutputsStaleItemSchema = {
             title: 'Detail'
         },
         checked_at: {
-            type: 'string',
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
             title: 'Checked At'
         }
     },
     type: 'object',
     required: [
         'id',
-        'path',
-        'status',
-        'checked_at'
+        'path'
     ],
     title: 'OutputsStaleItem'
 } as const;

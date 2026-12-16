@@ -61,11 +61,12 @@
 
 ## 依据 (schema v2)
 
-`outputs.db` 升到 v2: 种类为 `nfo` 的 create / replace 行多记「写出时依据什么」, 列 `basis_*`: 当时的判定号 (`basis_judgment_id`)、值汇总 (`basis_values_digest`) 与各字段哈希 (`basis_fields`, JSON)、来源摘要 (`basis_sources_digest`, 当前判定下 accepted / demoted 站的 `(site_key, payload_sha256)` 排序哈希)、设置指纹 (`basis_settings`, `NFO_RENDER_SETTINGS` 各项与 `NFO_RENDER_VERSION`) 与 `basis_partial`. 升级只 ALTER TABLE 补列 (可重复执行), 旧行依据为空 (过期检查记 `no_basis`), 下次整理重写 NFO 时补上.
+`outputs.db` 升到 v2: 种类为 `nfo` 的 create / replace 行多记「写出时依据什么」, 列 `basis_*`: 当时的判定号 (`basis_judgment_id`)、值汇总 (`basis_values_digest`) 与各字段哈希 (`basis_fields`, JSON)、来源摘要 (`basis_sources_digest`, 当前判定下 accepted / demoted 站的 `(site_key, payload_sha256)` 排序哈希)、设置指纹 (`basis_settings`, `NFO_RENDER_SETTINGS` 各项与 `NFO_RENDER_VERSION`) 与 `basis_partial`. 升级只 ALTER TABLE 补列 (可重复执行; 只吞「重复列」错误, 补完后重查 `table_info`, 缺列就抛错、`user_version` 不改), 旧行依据为空 (过期检查记 `no_basis`), 下次整理重写 NFO 时补上.
 
-- 取值口径: **主库 `Metadata` 当前值** (NFO 实际从它渲染), 字段集合 `media/nfo.py::NFO_BASIS_FIELDS`; 合同测试 `tests/media/test_nfo_basis_contract.py` 保证集合内任一字段变渲染必变、集合外字段 (除 `NFO_SCORE_INPUTS`: 评分由 rating / user_rating / scores 合成) 变渲染不变; 改渲染口径要同步改集合或升 `NFO_RENDER_VERSION`.
+- **回退**: 旧代码遇到 `user_version = 2` 会拒绝打开 outputs.db; 回滚代码前要手动把它改回 1 (`PRAGMA user_version = 1`, 多出来的 `basis_*` 列与 `output_staleness` 表旧代码不认也不碍事).
+- 取值口径: **主库 `Metadata` 当前值** (演员取按 `male_actors` 与演员性别过滤后的名单, 与写出的 `<actor>` 一致) (NFO 实际从它渲染), 字段集合 `media/nfo.py::NFO_BASIS_FIELDS`; 合同测试 `tests/media/test_nfo_basis_contract.py` 保证集合内任一字段变渲染必变、集合外字段 (除 `NFO_SCORE_INPUTS`: 评分由 rating / user_rating / scores 合成) 变渲染不变; 改渲染口径要同步改集合或升 `NFO_RENDER_VERSION`.
 - 写入点: 整理 / 写盘 (`handlers/file.py`) 写 NFO 前 `lineage/basis.py::basis_for` 算依据并用 `output_owner(basis=...)` 带进成果清单. 第二层不可用或读失败时 `basis_for` 返回 `None`, 写盘照常, 依据为空 (记依据不得挡写盘).
-- 就地补丁 (评分 `nfo_rating`、分类改名 `nfo_field_sync`、`nfo_marks` 等) 用 `output_owner(basis_patch=...)` 或通用继承: 新行继承同路径上一行的依据, 只更新补丁涉及的字段哈希并重算汇总, 标 `basis_partial = 1` (其余字段只是「写出时那版」, 不是重新核过).
+- 就地补丁 (评分 `nfo_rating`、分类改名 `nfo_field_sync`、弃置标记 `discard`; 其它入口走通用继承) 用 `output_owner(basis_patch={字段: (改前哈希, 改后哈希)})`: 新行继承同路径上一行的依据, 只有上一行该字段的哈希等于改前哈希时才更新为改后哈希 (补丁前就已过期的字段补丁后仍报过期), 重算汇总, 标 `basis_partial = 1`. 分类改名的改前哈希是把改名倒回去算的 (多个旧名合并成一个新名时倒推不出, 保守地保留旧哈希, 即仍报过期); 评分补丁是整段重写, 改前为 `None`, 无条件更新.
 
 ## 过期检查 `OUTPUTS_STALE_CHECK`
 
