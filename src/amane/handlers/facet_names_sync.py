@@ -501,13 +501,21 @@ async def analyze_kind(
     lexicon = await repo.maker_lexicon(fresh=True)
     field_name = MetadataField.STUDIO if kind == FacetKind.STUDIO else MetadataField.PUBLISHER
 
-    def settled(source: str, target: str) -> bool:
-        return composite_roundtrip(lexicon, field_name, source, target)
+    def brand_names(ids: Sequence[int]) -> tuple[str, ...]:
+        """这些 r18dev 行所属牌子的全部名字 (日文 / 英文); 认不出牌子时为空."""
+        for row_id in ids:
+            index = plan.brand_index(row_id)
+            if index is not None:
+                return plan.brand_of(index).names()
+        return ()
+
+    def settled(source: str, target: str, ids: Sequence[int]) -> bool:
+        return composite_roundtrip(lexicon, field_name, source, target, brand_names(ids))
 
     for rules_map in (plan.rules, by_film.rules, by_film.extra_rules, by_film.retained_rules, retained):
-        for name in [n for n, r in rules_map.items() if settled(n, r.target)]:
+        for name in [n for n, r in rules_map.items() if settled(n, r.target, r.ids)]:
             del rules_map[name]
-    by_film.film_changes[:] = [c for c in by_film.film_changes if not settled(c.old, c.new)]
+    by_film.film_changes[:] = [c for c in by_film.film_changes if not settled(c.old, c.new, c.ids)]
     # 最终要写 (或保留) 的名字级规则: 取值站是 dmm / r18dev 的快照和 r18dev 对不上的片交人看 (不挡规则、不改片); 别的站的不一致只是旁证, 单独列.
     final_rules: dict[str, tuple[str, Sequence[int]]] = {
         **{n: (r.target, r.ids) for n, r in plan.rules.items()},

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import time
 import weakref
+from collections.abc import Iterable
 from typing import Any
 
 import structlog
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..aggregate.maker_composite import MakerLexicon, decide, parse_composite, siblings_from_raw, split_value
+from ..aggregate.maker_composite import MakerLexicon, parse_composite, siblings_from_raw, split_value
 from ..enums import MetadataField
 from ..utils.name_key import match_key
 from .facet_rules import RulesByKind
@@ -98,15 +99,27 @@ async def split_composite_makers(
             )
 
 
-def composite_roundtrip(lexicon: MakerLexicon, field_name: MetadataField, source: str, target: str | None) -> bool:
-    """「同步片商 / 厂牌名」要把 ``source`` 改成复合名 ``target``, 而 ``target`` 按取值层的口径拆完 (发行商取品牌, 片商取上级) 与 ``source`` 同键:
-    这个名字本来就是拆好的写法, 同步不该把它改回复合名 (改回去重刮也拆不回来)."""
+def composite_roundtrip(
+    lexicon: MakerLexicon,
+    field_name: MetadataField,
+    source: str,
+    target: str | None,
+    also: Iterable[str] = (),
+) -> bool:
+    """「同步片商 / 厂牌名」要把 ``source`` 改成复合名 ``target``, 而 ``target`` 按取值层的口径拆完 (发行商取品牌, 片商取上级并统一写法) 与 ``source`` 同键:
+    这个名字本来就是拆好的写法, 同步不该把它改回复合名 (改回去重刮也拆不回来). 目标不是复合名的 (復刻版 → Fukkokuban 这类正常规则) 一律不算.
+
+    不看 ``decide``: 库里的名字恰好是目标复合名的品牌段 / 上级段, 本身就是拆过的证据 (词表还没认出这个上级时也一样).
+    ``also`` 是这个牌子的其余名字 (日文 / 英文), 只用于片商: 取值层按原值 (日文) 的上级统一写法 (エマニエル → Emmanuelle), 而显示名的上级可能是
+    r18dev 另起的英文名 ("Aquamall/Hero"), 所以其余名字的上级的统一写法也算拆好的写法. 发行商只比显示名的品牌段: 别的名字 (英文品牌名) 换成
+    显示名是正常的翻译规则 (All-Japan Amateur Photographers Union → 全日本カメコ協同組合/妄想族), 不能当成已处理."""
     parsed = parse_composite(target)
-    if parsed is None or not decide(parsed, frozenset(), lexicon).split:
+    if parsed is None:
         return False
-    spelled = {split_value(field_name, parsed)}
+    spelled = {match_key(split_value(field_name, parsed))}
     if field_name == MetadataField.STUDIO:
-        unified = lexicon.canonical.get(match_key(parsed.parent))
-        if unified:
-            spelled.add(unified)
-    return match_key(source) in {match_key(n) for n in spelled}
+        for name in (target, *also):
+            other = parse_composite(name)
+            if other is not None and (unified := lexicon.canonical.get(match_key(other.parent))):
+                spelled.add(match_key(unified))
+    return match_key(source) in spelled
