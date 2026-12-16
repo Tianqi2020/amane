@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..db.repos import LinkRow, ResourceRow, TrackingRow
-from .backfill import backfill_local
+from .backfill import MARKER_NAME, backfill_local
 from .codes import number_key, safe_dir_name, title_matches_number
 from .errors import ForumStopped, ItemFailed, StopReason
 from .extract import ArchiveRejected, extract_attachment, extract_text
@@ -542,6 +542,10 @@ class ForumExecutor:
             )
         if error is not None:
             self.report.fail(error)
+        else:
+            await asyncio.to_thread(
+                (path.parent / MARKER_NAME).write_text, "1", "utf-8"
+            )  # 已按现行规则抽过, 存量补处理不必再读
         added = await self._repo.forum_links_add(links)
         self.report.links += added
         await self._repo.forum_resource_save(
