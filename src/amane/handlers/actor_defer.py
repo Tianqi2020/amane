@@ -25,7 +25,7 @@ from .models import ActorScrapePayload
 from .protocol import FollowupTask
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection
+    from collections.abc import Awaitable, Callable, Collection, Mapping
 
 QUEUE_CAP_DETAIL = "queue_timeout"
 """``SourceError.detail``: 排队等限速超过上限而放弃, 没发出请求 (与 ``site_session.SKIP_DETAILS`` 同类: 不记第一层尝试)."""
@@ -71,15 +71,23 @@ def cap_for(site: str, *, enabled: bool, seconds: int, retry: bool) -> float | N
     return float(seconds)
 
 
-def deferred_followups(actor_id: int, sites: Collection[str]) -> list[FollowupTask]:
-    """被放一边的站各排一个补抓 (同一演员只留一条, 站再多也只是一次完整演员刮削)."""
+def deferred_followups(
+    actor_id: int, sites: Collection[str], found_urls: Mapping[str, str] | None = None
+) -> list[FollowupTask]:
+    """被放一边的站各排一个补抓 (同一演员只留一条, 站再多也只是一次完整演员刮削).
+
+    ``found_urls``: 站名 → 放弃前已搜到的详情页网址 (Q230); 补抓直接取该页, 只发详情页请求."""
     if not sites:
         return []
     return [
         FollowupTask(
             key=f"actor-deferred:{actor_id}",
             task_type=TaskType.ACTOR_SCRAPE,
-            payload=ActorScrapePayload(actor_id=actor_id, no_defer=True).model_dump(mode="json"),
+            payload=ActorScrapePayload(
+                actor_id=actor_id,
+                no_defer=True,
+                known_urls={site: url for site, url in (found_urls or {}).items() if site in sites},
+            ).model_dump(mode="json"),
             priority=FOLLOWUP_PRIORITY,
         )
     ]
