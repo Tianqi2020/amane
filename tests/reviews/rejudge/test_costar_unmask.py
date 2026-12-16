@@ -66,18 +66,18 @@ async def test_costar_withdraw_retag_and_rescrape(repo: Repository) -> None:
 
 
 async def test_unmask_only_counts(repo: Repository) -> None:
+    """标签补回不在离线重算范围: 词表版本变了要重刮, 没变保持; 文本字段仍有人工才能定的处也保持."""
     from amane.aggregate.unmask import load_lexicon
-    from amane.db.repo_types import _utcnow  # noqa: F401
 
-    meta = await repo.upsert_metadata("UM-1", title="強●")
+    meta = await repo.upsert_metadata("UM-1", title="妖●な人妻")
     assert meta.id is not None
     async with repo._write_session() as session:
         session.add(
             UnmaskRecord(
                 metadata_id=meta.id,
-                field=MetadataField.TITLE,
-                original="強●",
-                restored="強●",
+                field=MetadataField.TAGS,
+                original="x",
+                restored="x",
                 pending=1,
                 lexicon_version="old",
             )
@@ -85,9 +85,9 @@ async def test_unmask_only_counts(repo: Repository) -> None:
         session.add(
             UnmaskRecord(
                 metadata_id=meta.id,
-                field=MetadataField.PLOT,
-                original="●●",
-                restored="●●",
+                field=MetadataField.TITLE,
+                original="妖●な人妻",  # 单一候选但紧挨的汉字不在词里: 新规则下仍要人看
+                restored="妖●な人妻",
                 pending=1,
                 lexicon_version=load_lexicon().version,
             )
@@ -124,3 +124,221 @@ async def test_costar_noted_names_withdraw_or_need_rescrape(repo: Repository) ->
     result = await run(repo, RejudgeKind.COSTAR, token=p.token)
     assert result.applied == {"withdraw": 2}
     await assert_no_forbidden_tasks(repo)
+
+
+async def test_costar_in_list_even_when_list_came_from_legacy_nfo_is_withdrawn(repo: Repository) -> None:
+    """第六批 D 路 (HUNT-978 的「鶴田かな」): 名单后来由旧 NFO 并进了她, 网上来源 (avbase) 也列了她 -> 补她进名单什么都不变, 撤回."""
+    meta = await repo.upsert_metadata("HU-1", actors=["鶴田かな", "乙"], field_sources={"actors": "local_nfo"})
+    assert meta.id is not None
+    await repo.replace_costar_records(
+        meta.id,
+        [
+            {
+                "name": "鶴田かな",
+                "status": "pending",
+                "reason": "single_source",
+                "sources": ["avbase"],
+                "groups": ["avbase"],
+                "written": {"avbase": "鶴田かな"},
+            },
+            {  # 写法不同 (全角空格 / 半角) 但规范化后相同
+                "name": "乙　",
+                "status": "pending",
+                "reason": "single_source",
+                "sources": ["avbase"],
+                "groups": ["avbase"],
+                "written": {"avbase": "乙"},
+            },
+        ],
+    )
+    p = await preview(repo, RejudgeKind.COSTAR)
+    assert p.counts["withdraw"] == 2
+
+
+async def test_costar_only_from_legacy_nfo_is_not_evidence(repo: Repository) -> None:
+    """只有旧 NFO 给出的共演 (duplicate_suspect 等) 不当证据, 不进待审."""
+    meta = await repo.upsert_metadata("HU-2", actors=["甲"])
+    assert meta.id is not None
+    await repo.replace_costar_records(
+        meta.id,
+        [
+            {
+                "name": "丙",
+                "status": "pending",
+                "reason": "duplicate_suspect",
+                "sources": ["local_nfo"],
+                "groups": [],
+                "written": {"local_nfo": "丙", "_duplicate_of": "甲"},
+            },
+            _entry("丁", groups=["javbus"]),  # 网上单一来源: 仍是待审
+        ],
+    )
+    rows = {r.record.name: r.record.id or 0 for r in (await repo.list_costar_rows(status=None, offset=0, limit=20))[0]}
+    p = await preview(repo, RejudgeKind.COSTAR)
+    assert outcome_of(p, rows["丙"]) is RejudgeOutcome.WITHDRAW
+    assert outcome_of(p, rows["丁"]) is RejudgeOutcome.KEEP
+
+
+async def test_drop_listed_costars_after_legacy_import() -> None:
+    """写库前: 待审共演里名字已在最终名单里的清掉; 别的待审与已补入的不动."""
+    from types import SimpleNamespace
+
+    from amane.crawlers.models import FilmActor
+    from amane.handlers.scrape import ScrapeHandler
+
+    def entry(name: str, status: str = "pending", reason: str = "single_source") -> dict[str, object]:
+        return {"name": name, "status": status, "reason": reason}
+
+    result = SimpleNamespace(
+        metadata=SimpleNamespace(actors=[FilmActor(name="鶴田かな"), FilmActor(name="乙")]),
+        costars=[
+            entry("鶴田かな"),
+            entry("丙"),
+            entry("乙", "adopted", "approved"),
+            entry("乙", reason="duplicate_suspect"),
+        ],
+    )
+    ScrapeHandler._drop_listed_costars(result)  # type: ignore[arg-type]
+    assert [(e["name"], e["status"], e["reason"]) for e in result.costars] == [
+        ("丙", "pending", "single_source"),
+        ("乙", "adopted", "approved"),
+        ("乙", "pending", "duplicate_suspect"),
+    ]
+
+
+async def test_actor_scrape_rechecks_pending_costars(repo: Repository) -> None:
+    """演员刮完后 (演员页作品表有本片): 挂着他名字的待审共演被重判, 现行规则会补入的排一次带缓存的重刮; 其余不动."""
+    from sqlmodel import select
+
+    from amane.config import HotSettings
+    from amane.db.models import Actor, ActorIdentityRecord, TaskType
+    from amane.handlers.actor_costar_recheck import recheck_costars_for_actor
+
+    meta = await repo.upsert_metadata("RC-1", actors=["甲"])
+    await repo.upsert_metadata("RC-9", actors=["乙", "丙"])
+    assert meta.id is not None
+    library = await repo.create_library(name="lib", path="/lib")
+    assert library.id is not None
+    await repo.create_media_file(library.id, path="/lib/RC-1.mp4", metadata_id=meta.id)
+    async with repo._write_session() as session:
+        actors = {a.name: a for a in (await session.exec(select(Actor))).all()}
+        乙 = actors["乙"]
+        assert 乙.id is not None
+        乙.raw = {"avbase": {"film_numbers": ["RC-1"]}}
+        session.add(乙)
+        session.add(ActorIdentityRecord(actor_id=乙.id, site="avbase", evidence="confirmed", status="accepted"))
+        await session.commit()
+    await repo.replace_costar_records(
+        meta.id,
+        [
+            {  # javbus 列了他, 演员页 (avbase) 作品表里有本片 -> 两个独立来源 -> 现行规则补入
+                "name": "乙",
+                "status": "pending",
+                "reason": "single_source",
+                "sources": ["javbus"],
+                "groups": ["javbus"],
+                "written": {"javbus": "乙"},
+            },
+            _entry("丙", groups=["javbus"]),  # 丙没有演员页证据
+        ],
+    )
+    assert 乙.id is not None
+    queued = await recheck_costars_for_actor(repo, HotSettings(), 乙.id)
+    assert queued == [meta.id]
+    assert await repo.list_tasks(task_types=[TaskType.SCRAPE], limit=5)
+    # 丙的演员刮完也没有证据: 不排
+    丙 = (await repo.get_actors_by_names(["丙"]))[0]
+    assert 丙.id is not None
+    assert await recheck_costars_for_actor(repo, HotSettings(), 丙.id) == []
+
+
+async def _recheck_setup(
+    repo: Repository, number: str, *, with_file: bool, entry_name: str = "乙"
+) -> tuple[int, int, int]:
+    """影片 ``number`` 名单里是甲, 待审共演 ``entry_name`` (演员页作品表有本片); 返回 (影片 id, 演员 id, 文件 id 或 0)."""
+    from sqlmodel import select
+
+    from amane.db.models import Actor, ActorIdentityRecord
+
+    meta = await repo.upsert_metadata(number, actors=["甲"])
+    await repo.upsert_metadata(f"{number}-X", actors=[entry_name])
+    assert meta.id is not None
+    media_id = 0
+    if with_file:
+        library = await repo.create_library(name=f"lib-{number}", path=f"/lib-{number}")
+        assert library.id is not None
+        media = await repo.create_media_file(library.id, path=f"/lib-{number}/{number}.mp4", metadata_id=meta.id)
+        assert media.id is not None
+        media_id = media.id
+    async with repo._write_session() as session:
+        actors = {a.name: a for a in (await session.exec(select(Actor))).all()}
+        actor = actors[entry_name]
+        assert actor.id is not None
+        actor.raw = {"avbase": {"film_numbers": [number]}}
+        session.add(actor)
+        session.add(ActorIdentityRecord(actor_id=actor.id, site="avbase", evidence="confirmed", status="accepted"))
+        await session.commit()
+    await repo.replace_costar_records(
+        meta.id,
+        [
+            {
+                "name": entry_name,
+                "status": "pending",
+                "reason": "single_source",
+                "sources": ["javbus"],
+                "groups": ["javbus"],
+                "written": {"javbus": entry_name},
+            }
+        ],
+    )
+    return meta.id, actor.id, media_id
+
+
+async def test_actor_scrape_costar_recheck_keeps_existing_queued_scrape(repo: Repository) -> None:
+    """该文件已有排队的刮削任务: 不用新载荷 (no_organize / 带缓存) 覆盖它, 也不新建."""
+    from amane.config import HotSettings
+    from amane.db.models import TaskType
+    from amane.handlers.actor_costar_recheck import recheck_costars_for_actor
+    from amane.handlers.models import ScrapePayload
+
+    _, actor_id, media_id = await _recheck_setup(repo, "RQ-1", with_file=True)
+    await repo.submit_scrape_tasks([ScrapePayload(number="RQ-1", media_file_id=media_id, no_organize=False)])
+    before = await repo.list_tasks(task_types=[TaskType.SCRAPE], limit=10)
+    assert await recheck_costars_for_actor(repo, HotSettings(), actor_id) == []
+    after = await repo.list_tasks(task_types=[TaskType.SCRAPE], limit=10)
+    assert len(after) == len(before) == 1
+    assert "no_organize" not in after[0].payload  # 没被 no_organize=True 的新载荷覆盖
+
+
+async def test_actor_scrape_costar_recheck_skips_film_without_file(repo: Repository) -> None:
+    """没有文件的影片: 不排 (否则每次演员刮完都重复建任务)."""
+    from amane.config import HotSettings
+    from amane.db.models import TaskType
+    from amane.handlers.actor_costar_recheck import recheck_costars_for_actor
+
+    _, actor_id, _ = await _recheck_setup(repo, "RQ-2", with_file=False)
+    assert await recheck_costars_for_actor(repo, HotSettings(), actor_id) == []
+    assert await repo.list_tasks(task_types=[TaskType.SCRAPE], limit=5) == []
+
+
+async def test_costar_verdict_marks_only_roster_adoption_for_auto_rescrape() -> None:
+    """演员刮完后只对「补进名单」排重刮: 判定细节里 adopts 区分, 名字带备注的 NEEDS_RESCRAPE 不带."""
+    from amane.reviews.rejudge.costar import ADOPT_REASON
+
+    assert ADOPT_REASON.startswith("现行规则会把他补进名单")
+
+
+async def test_actor_scrape_costar_recheck_ignores_noted_name_rescrape(repo: Repository) -> None:
+    """名字带备注 / 连写要重刮的 (NEEDS_RESCRAPE 但不是补进名单): verdict 的 adopts 为假, 演员刮完不自动排."""
+    from amane.config import HotSettings
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    meta_id, _, _ = await _recheck_setup(repo, "RQ-3", with_file=True)
+    await repo.replace_costar_records(
+        meta_id,
+        [_entry("丁(青8番)", groups=["sougouwiki_film"])],
+    )
+    rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
+    verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
+    assert [v.outcome for v in verdicts] == [RejudgeOutcome.NEEDS_RESCRAPE]
+    assert verdicts[0].detail["adopts"] is False

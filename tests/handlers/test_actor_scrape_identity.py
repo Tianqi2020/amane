@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
@@ -61,7 +61,7 @@ async def _actor_with_films(repo: Repository, name: str, numbers: list[str]) -> 
     return actor.id
 
 
-async def _scrape(repo: Repository, actor_id: int, sites: dict[SiteName, ActorMetadata | None]) -> None:
+async def _scrape(repo: Repository, actor_id: int, sites: Mapping[SiteName, ActorMetadata | None]) -> None:
     factory = _Factory({str(site): _Crawler(meta) for site, meta in sites.items()})
     handler = ActorScrapeHandler(repo, factory, AsyncMock(), _hot(*sites), web_client=None)
     result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
@@ -159,6 +159,64 @@ async def test_copying_sites_do_not_outvote_an_independent_source(repo: Reposito
     actor = await repo.get_actor(actor_id)
     assert actor is not None and actor.birthday == "1987-12-25"
     assert [r.field for r in await repo.list_actor_field_reviews(actor_id=actor_id)] == ["birthday"]
+
+
+async def test_body_data_tie_is_adopted_by_source_order_and_recorded_resolved(repo: Repository) -> None:
+    """身体数据票数相同: 不进待审, 按资料来源顺序采用优先站的值, 记一行已结案 (auto_priority) 保留各方候选; 生日打平仍待审."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.MINNANO: ActorMetadata(name="Alice", hip=92, birthday="1993-11-11"),
+            SiteName.JAVDB: ActorMetadata(name="Alice", hip=88, birthday="1990-02-02"),
+        },
+    )
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.hip == 92 and actor.field_sources["hip"] == "minnano"
+    assert actor.birthday == "1987-12-25"  # 生日平票: 保留库内值
+    reviews = {r.field: r for r in await repo.list_actor_field_reviews(actor_id=actor_id)}
+    assert reviews["birthday"].status is ActorFieldReviewStatus.PENDING
+    hip = reviews["hip"]
+    assert (hip.status, hip.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_priority")
+    assert hip.candidates == {"92": ["minnano"], "88": ["javdb"]} and hip.kept_value == 92
+    # 再刮一次候选没变: 已结案的行不重开
+    await _scrape(
+        repo,
+        actor_id,
+        {
+            SiteName.MINNANO: ActorMetadata(name="Alice", hip=92, birthday="1993-11-11"),
+            SiteName.JAVDB: ActorMetadata(name="Alice", hip=88, birthday="1990-02-02"),
+        },
+    )
+    again = {r.field: r for r in await repo.list_actor_field_reviews(actor_id=actor_id)}
+    assert again["hip"].status is ActorFieldReviewStatus.RESOLVED
+
+
+async def test_user_kept_body_tie_is_not_overwritten_by_source_order(repo: Repository) -> None:
+    """用户对平票字段点过「保留」(kept) 且候选没变: 再刮不拿平票胜者覆盖库里现值, 行也不重开."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    sites = {
+        SiteName.MINNANO: ActorMetadata(name="Alice", hip=92),
+        SiteName.JAVDB: ActorMetadata(name="Alice", hip=88),
+    }
+    await _scrape(repo, actor_id, sites)
+    row = next(r for r in await repo.list_actor_field_reviews(actor_id=actor_id) if r.field == "hip")
+    async with repo._write_session() as session:  # 模拟用户结案为「保留」, 库里现值是人工定的 77
+        db_row = await session.get(type(row), row.id)
+        assert db_row is not None
+        db_row.resolution = "kept"
+        session.add(db_row)
+        await session.commit()
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.hip = 77
+    await repo.save_actor(actor)
+    await _scrape(repo, actor_id, sites)
+    after = await repo.get_actor(actor_id)
+    assert after is not None and after.hip == 77
+    again = next(r for r in await repo.list_actor_field_reviews(actor_id=actor_id) if r.field == "hip")
+    assert (again.status, again.resolution) == (ActorFieldReviewStatus.RESOLVED, "kept")
 
 
 async def test_suspect_source_is_recorded(repo: Repository) -> None:

@@ -397,6 +397,8 @@
       "lexicon": "Only lexicon match",
       "context": "By context",
       "rule": "Rule",
+      "evidence": "Same-film evidence",
+      "llm": "LLM ruling",
       "manual": "Manual"
     },
     "grade": {

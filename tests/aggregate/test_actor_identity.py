@@ -8,6 +8,7 @@ from typing import ClassVar
 import pytest
 
 from amane.aggregate.actor_identity import (
+    TIEBREAK_FIELDS,
     Evidence,
     FilmRefs,
     PriorVerdict,
@@ -228,6 +229,40 @@ class TestIndependentVotes:
         evidence = dict.fromkeys(results, Evidence.NONE)
         vote = vote_fields(results, evidence, order=ORDER)["birthday"]  # type: ignore[arg-type]
         assert vote.winner == "1976-12-21"
+
+    def test_body_data_tie_takes_the_first_site_in_order(self):
+        """身体数据票数相同: 按资料来源顺序取优先站的值 (不算冲突), 生日打平仍是冲突."""
+        results = {
+            "javdb": ActorMetadata(name="X", hip=88, birthday="1990-01-01"),
+            "minnano": ActorMetadata(name="X", hip=92, birthday="1991-01-01"),
+        }
+        evidence = dict.fromkeys(results, Evidence.NONE)
+        votes = vote_fields(results, evidence, order=ORDER, tiebreak_fields=TIEBREAK_FIELDS)  # type: ignore[arg-type]
+        assert votes["hip"].conflict is False and votes["hip"].winner == 92
+        assert votes["hip"].winner_site == "minnano" and votes["hip"].tiebreak == "priority"
+        assert votes["hip"].candidates == {"88": ("javdb",), "92": ("minnano",)}  # 各方候选保留
+        assert votes["birthday"].conflict is True and votes["birthday"].winner is None
+
+    def test_body_data_strict_majority_is_not_a_tiebreak(self):
+        results = {
+            "minnano": ActorMetadata(name="X", hip=99),
+            "javdb": ActorMetadata(name="X", hip=88),
+            "sougouwiki": ActorMetadata(name="X", hip=88),
+        }
+        evidence = dict.fromkeys(results, Evidence.NONE)
+        vote = vote_fields(results, evidence, order=ORDER, tiebreak_fields=TIEBREAK_FIELDS)["hip"]  # type: ignore[arg-type]
+        assert vote.winner == 88 and vote.tiebreak == ""
+
+    def test_copying_group_tie_on_body_data_still_resolved_by_order(self):
+        """avbase 与 wikipedia 一致只算一票, 与 minnano 打平: 身体数据取顺序靠前的 minnano."""
+        results = {
+            "minnano": ActorMetadata(name="X", waist=58),
+            "avbase": ActorMetadata(name="X", waist=54),
+            "wikipedia": ActorMetadata(name="X", waist=54),
+        }
+        evidence = dict.fromkeys(results, Evidence.NONE)
+        vote = vote_fields(results, evidence, order=ORDER, tiebreak_fields=TIEBREAK_FIELDS)["waist"]  # type: ignore[arg-type]
+        assert vote.winner == 58 and vote.tiebreak == "priority"
 
     def test_tolerance_merges_close_numbers(self):
         results = {"minnano": ActorMetadata(name="X", height=160), "javdb": ActorMetadata(name="X", height=161)}

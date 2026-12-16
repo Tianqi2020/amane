@@ -62,6 +62,7 @@ from ..observability.models import SiteOutcomeKind
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
+from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_javdb_gate import holds_javdb, javdb_reason  # (fork)
 from .actor_organize_followup import requeue_organize_for_actor
@@ -175,6 +176,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 await requeue_organize_for_actor(self._repo, self._config, actor_id)
         except Exception:
             current().warning("actor scrape follow-up failed", actor_id=actor_id, exc_info=True)
+        try:  # (fork) 第六批 D 路: 演员页作品表有了, 重判挂着他名字的待审共演
+            await recheck_costars_for_actor(self._repo, self._config, actor_id)
+        except Exception:
+            current().warning("actor costar recheck failed", actor_id=actor_id, exc_info=True)
 
     async def _scrape(self, payload: ActorScrapePayload) -> TaskResult[ActorScrapeResult]:
         with cast_roster_scope(await self._cast_roster.keys()):  # (fork) 「・」连写拆不拆按库里已有演员定 (台账 Q213)
