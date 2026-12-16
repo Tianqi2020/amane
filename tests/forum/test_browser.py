@@ -1,0 +1,275 @@
+"""ForumBrowser: 假页面 / 假浏览器上下文, 不启动任何真实浏览器、不访问外站."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from amane.enums import ForumWindowMode
+from amane.forum.browser import CHALLENGE_POLL_S, CHALLENGE_WAIT_S, ForumBrowser
+from amane.forum.errors import ForumStopped, ItemFailed, StopReason
+from amane.forum.hub import ForumHub
+from amane.forum.profile import ForumLaunchOptions
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
+pytestmark = pytest.mark.asyncio(loop_scope="function")
+
+BASE = "https://forum.invalid"
+SEARCH_HTML = """<div class="search-results" aria-busy="false"><article class="thread-row">
+<a class="thread-board" href="/boards/b1">版</a><a class="resource-title" href="/resources/r1">SSIS-961</a></article></div>"""
+RESOURCE_HTML = """<section id="thread-attachments"><article class="attachment" data-slot-id="s1">
+<span class="file-name">a.zip</span><div class="file-meta"><span>1 KB</span></div></article></section>
+<ol><li class="breadcrumb-item"><a href="/boards/b1">版</a></li></ol><div class="attach-quota"><b>5</b></div>"""
+WALLET_HTML = '"wallet?downloads=1":{"pools":[{"name":"p","used":1,"boards":[{"board_id":"b1","board_name":"版","daily_limit":55}]}]}'
+
+
+class FakeDownload:
+    def __init__(self, name: str, data: bytes) -> None:
+        self.suggested_filename = name
+        self._data = data
+
+    async def save_as(self, path: str) -> None:
+        from pathlib import Path as P  # 测试里写文件
+
+        P(path).write_bytes(self._data)
+
+
+class _Pending:
+    def __init__(self, download: FakeDownload) -> None:
+        self._download = download
+
+    @property
+    async def value(self) -> FakeDownload:
+        return self._download
+
+
+class FakePage:
+    def __init__(self, pages: dict[str, str], *, titles: list[str] | None = None) -> None:
+        self.pages = pages
+        self.url = BASE + "/"
+        self.titles = titles or ["論壇"]
+        self.title_calls = 0
+        self.goto_urls: list[str] = []
+        self.clicks: list[str] = []
+        self.member: dict[str, Any] = {"status": 200, "challenge": False, "body": {"id": "u1"}}
+        self.download = FakeDownload("../../evil.zip", b"zipdata")
+        self.selector_fails: set[str] = set()
+        self.body = ""
+
+    async def goto(self, url: str, **_: Any) -> None:
+        self.goto_urls.append(url)
+        self.url = url
+        path = url[len(BASE) :]
+        self.body = self.pages.get(path.split("?")[0], self.pages.get("*", ""))
+        if "login-redirect" in self.pages:
+            self.url = BASE + "/login"
+
+    async def title(self) -> str:
+        index = min(self.title_calls, len(self.titles) - 1)
+        self.title_calls += 1
+        return self.titles[index]
+
+    async def content(self) -> str:
+        return self.body
+
+    async def wait_for_selector(self, selector: str, **_: Any) -> None:
+        if any(part in selector for part in self.selector_fails):
+            raise TimeoutError
+
+    async def evaluate(self, script: str) -> Any:
+        return self.member
+
+    def expect_download(self, **_: Any) -> Any:
+        page = self
+
+        class _Ctx:
+            async def __aenter__(self) -> _Pending:
+                return _Pending(page.download)
+
+            async def __aexit__(self, *exc: object) -> None:
+                return None
+
+        return _Ctx()
+
+    async def click(self, selector: str) -> None:
+        self.clicks.append(selector)
+
+
+class FakeContext:
+    def __init__(self, page: FakePage) -> None:
+        self.pages = [page]
+
+
+def make_hub(
+    tmp_path: Path, page: FakePage, *, fail: Exception | None = None
+) -> tuple[ForumHub, list[ForumLaunchOptions]]:
+    seen: list[ForumLaunchOptions] = []
+
+    def launcher(profile_dir: Path, options: ForumLaunchOptions) -> Any:
+        @asynccontextmanager
+        async def session() -> AsyncIterator[FakeContext]:
+            if fail is not None:
+                raise fail
+            seen.append(options)
+            yield FakeContext(page)
+
+        return session()
+
+    return ForumHub(tmp_path, launcher=launcher), seen
+
+
+def make_browser(hub: ForumHub, sleeps: list[float] | None = None, **kw: Any) -> ForumBrowser:
+    async def sleep(seconds: float) -> None:
+        if sleeps is not None:
+            sleeps.append(seconds)
+
+    return ForumBrowser(hub, base_url=BASE, proxy=None, window_mode=ForumWindowMode.OFFSCREEN, sleep=sleep, **kw)
+
+
+async def test_search_and_lazy_launch_with_options(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML})
+    hub, seen = make_hub(tmp_path, page)
+    browser = ForumBrowser(hub, base_url=BASE + "/", proxy="http://127.0.0.1:1", window_mode=ForumWindowMode.HEADLESS)
+    assert seen == []  # 没有请求前不开浏览器
+    hits = await browser.search("SSIS-961")
+    assert [h.resource_id for h in hits] == ["r1"]
+    assert page.goto_urls == [BASE + "/search?q=SSIS-961"]
+    assert seen == [ForumLaunchOptions("http://127.0.0.1:1", ForumWindowMode.HEADLESS)]
+    assert hub.lock.held
+    await browser.aclose()
+    assert not hub.lock.held
+
+
+async def test_busy_profile_stops_task_and_failed_launch_releases_lock(tmp_path: Path) -> None:
+    hub, _ = make_hub(tmp_path, FakePage({}))
+    assert hub.lock.try_acquire()
+    with pytest.raises(ForumStopped) as busy:
+        await make_browser(hub).search("X-1")
+    assert busy.value.reason is StopReason.BROWSER_BUSY
+    hub.lock.release()
+    broken, _ = make_hub(tmp_path, FakePage({}), fail=RuntimeError("no display"))
+    with pytest.raises(ForumStopped) as unavailable:
+        await make_browser(broken).search("X-1")
+    assert unavailable.value.reason is StopReason.BROWSER_UNAVAILABLE
+    assert not broken.lock.held
+
+
+async def test_challenge_wait_passes_then_gives_up(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML}, titles=["Just a moment...", "Just a moment...", "論壇"])
+    hub, _ = make_hub(tmp_path, page)
+    sleeps: list[float] = []
+    assert await make_browser(hub, sleeps).search("SSIS-961")
+    assert sleeps == [CHALLENGE_POLL_S, CHALLENGE_POLL_S]
+
+    stuck = FakePage({"/search": SEARCH_HTML}, titles=["安全驗證"])
+    hub2, _ = make_hub(tmp_path, stuck)
+    slept: list[float] = []
+    with pytest.raises(ForumStopped) as raised:
+        await make_browser(hub2, slept).search("SSIS-961")
+    assert raised.value.reason is StopReason.CHALLENGE_REQUIRED
+    assert sum(slept) == CHALLENGE_WAIT_S
+
+
+async def test_redirect_to_login_page_stops_with_login_required(tmp_path: Path) -> None:
+    page = FakePage({"login-redirect": "", "*": "<html></html>"})
+    hub, _ = make_hub(tmp_path, page)
+    with pytest.raises(ForumStopped) as raised:
+        await make_browser(hub).search("SSIS-961")
+    assert raised.value.reason is StopReason.LOGIN_REQUIRED
+
+
+async def test_empty_search_distinguishes_logged_out_from_no_results(tmp_path: Path) -> None:
+    empty = '<div class="search-results" aria-busy="false"></div>'
+    page = FakePage({"/search": empty})
+    hub, _ = make_hub(tmp_path, page)
+    first = make_browser(hub)
+    assert await first.search("ZZZ-001") == []  # 会员接口说已登录: 真的没有结果
+    await first.aclose()
+    page.member = {"status": 401, "challenge": False, "body": None}
+    with pytest.raises(ForumStopped) as raised:
+        await make_browser(hub).search("ZZZ-001")
+    assert raised.value.reason is StopReason.LOGIN_REQUIRED
+    hub.lock.release()
+    page.member = {"status": 403, "challenge": True, "body": None}
+    with pytest.raises(ForumStopped) as challenged:
+        await make_browser(hub).search("ZZZ-001")
+    assert challenged.value.reason is StopReason.CHALLENGE_REQUIRED
+
+
+async def test_search_login_prompt_text_stops(tmp_path: Path) -> None:
+    page = FakePage({"/search": "<p>請先登入</p>"})
+    page.selector_fails = {"search-results"}
+    hub, _ = make_hub(tmp_path, page)
+    with pytest.raises(ForumStopped) as raised:
+        await make_browser(hub).search("ZZZ-001")
+    assert raised.value.reason is StopReason.LOGIN_REQUIRED
+
+
+async def test_search_timeout_while_logged_in_is_item_failure(tmp_path: Path) -> None:
+    page = FakePage({"/search": "<html></html>"})
+    page.selector_fails = {"search-results"}
+    hub, _ = make_hub(tmp_path, page)
+    with pytest.raises(ItemFailed) as raised:
+        await make_browser(hub).search("ZZZ-001")
+    assert raised.value.category == "search_timeout"
+
+
+async def test_wallet_parsed_or_reports_login(tmp_path: Path) -> None:
+    page = FakePage({"/passes": WALLET_HTML})
+    hub, _ = make_hub(tmp_path, page)
+    first = make_browser(hub)
+    wallet = await first.fetch_wallet()
+    await first.aclose()
+    assert wallet.boards["b1"].daily_limit == 55
+    page.pages["/passes"] = "<p>請先登入</p>"
+    with pytest.raises(ForumStopped):
+        await make_browser(hub).fetch_wallet()
+    hub.lock.release()
+    page.pages["/passes"] = "<p>改版了</p>"
+    with pytest.raises(ItemFailed) as raised:
+        await make_browser(hub).fetch_wallet()
+    assert raised.value.category == "wallet_unparsed"
+
+
+async def test_download_clicks_first_attachment_once_and_sanitizes_name(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": RESOURCE_HTML})
+    hub, _ = make_hub(tmp_path, page)
+    dest = tmp_path / "dl"
+    result = await make_browser(hub).download("r1", dest, allow=lambda _page: True)
+    assert page.clicks == ['article.attachment[data-slot-id="s1"] .file-get button']
+    assert result.path is not None and result.path.parent == dest and result.path.name == "evil.zip"
+    assert result.path.read_bytes() == b"zipdata" and result.page.remaining == 5
+
+
+async def test_download_not_allowed_does_not_click(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": RESOURCE_HTML})
+    hub, _ = make_hub(tmp_path, page)
+    result = await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: False)
+    assert result.path is None and page.clicks == []
+
+
+async def test_download_rejects_oversize_and_missing_attachment(tmp_path: Path) -> None:
+    big = RESOURCE_HTML.replace("1 KB", "11 MB")
+    hub, _ = make_hub(tmp_path, FakePage({"/resources/r1": big}))
+    with pytest.raises(ItemFailed) as raised:
+        await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert raised.value.category == "attachment_too_large"
+    empty = '<section id="thread-attachments"></section>'
+    hub2, _ = make_hub(tmp_path, FakePage({"/resources/r1": empty}))
+    with pytest.raises(ItemFailed) as none:
+        await make_browser(hub2).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert none.value.category == "no_attachment"
+
+
+async def test_download_unsafe_slot_id_is_rejected(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": RESOURCE_HTML.replace('data-slot-id="s1"', "data-slot-id='s1\"] x'")})
+    hub, _ = make_hub(tmp_path, page)
+    with pytest.raises(ItemFailed) as raised:
+        await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert raised.value.category == "bad_attachment_id"
+    assert page.clicks == []
