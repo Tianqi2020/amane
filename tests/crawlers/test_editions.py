@@ -509,7 +509,6 @@ def test_edition_is_kept_in_the_source_snapshot() -> None:
         ("https://pics.dmm.co.jp/mono/movie/adult/1stars813/1stars813pl.jpg", "STARS-813"),
         ("https://pics.dmm.co.jp/digital/video/1dt-vdd174/1DT-VDD174.jpg", "VDD-174"),
         ("https://pics.dmm.co.jp/digital/video/h_491fsbk00006/h_491fsbk00006pl.jpg", "FSBK-006"),
-        ("https://x.example/cover/ssis00123jp-1.jpg?v=2", "SSIS-123"),
         ("https://x.example/cover/SSIS_123.jpg", "ssis123"),
         ("https://pics.dmm.co.jp/digital/video/1sdde00733/1sdde00733pl.jpg", "SDDE-733"),  # 普通版大图
         ("https://pics.dmm.co.jp/digital/video/1sdde00733/1sdde00733ps.jpg", "SDDE-733"),
@@ -535,6 +534,7 @@ def test_url_names_number_hits(url: str, number: str) -> None:
         ("https://x.example/cover/sdde733sp.jpg", "SDDE-733"),  # sp 版
         ("https://x.example/cover/abp-123-4.jpg", "ABP-123"),  # 剧照序号
         ("https://x.example/cover/abp123_2.jpg", "ABP-123"),
+        ("https://x.example/cover/ssis00123jp-1.jpg?v=2", "SSIS-123"),  # 样张序号
     ],
 )
 def test_url_names_number_misses(url: str, number: str) -> None:

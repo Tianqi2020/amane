@@ -167,5 +167,8 @@ def test_cached_rulings_reuse_only_same_original_and_candidate() -> None:
     assert got[question.id].choice == "校" and got[question.id].reason == "制服"
     # 原文变了 / 当时选的字不在这次候选里: 不沿用
     assert cached_rulings([record], [question], [prior.model_copy(update={"original": "别的"})]) == {}
+    # 候选增加 (选的字仍在其中): 也要重新问
+    widened = question.__class__(**{**question.__dict__, "options": (*question.options, "新")})
+    assert cached_rulings([record], [widened], [prior]) == {}
     narrowed = question.__class__(**{**question.__dict__, "options": ("中", "高")})
     assert cached_rulings([record], [narrowed], [prior]) == {}
