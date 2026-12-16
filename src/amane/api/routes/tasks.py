@@ -12,6 +12,7 @@ from ...db.models import SortOrder, Task, TaskGroupKind, TaskSortField, TaskStat
 from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind
 from ...observability import TaskLogPage, build_record_zip, read_task_log
+from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
@@ -277,7 +278,9 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, 
         task = await repo.create_task(task_type=task_type, payload=payload, group_id=group.id)
     elif task_type is TaskType.ACTOR_SCRAPE:
         # 单个演员: 归「零散任务」组 (整批演员请求另走批量提交).
-        task = await repo.create_task(task_type=task_type, payload=payload)
+        task = await repo.create_task(
+            task_type=task_type, payload=payload, priority=interactive_priority(config.hot, task_type)
+        )  # (fork) 交互任务提档
     else:
         # 其余提交 (重刮、库级整理、系列刷新、演员推送、R18 导入、清理、删除、无效文件扫描等) 一次请求一组.
         library_id = getattr(payload, "library_id", None)
@@ -287,7 +290,12 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, 
             library_names.get(library_id, "") if isinstance(library_id, int) else "",
             {"task_type": task_type.value, **({"library_id": library_id} if isinstance(library_id, int) else {})},
         )
-        task = await repo.create_task(task_type=task_type, payload=payload, group_id=group.id)
+        task = await repo.create_task(
+            task_type=task_type,
+            payload=payload,
+            group_id=group.id,
+            priority=interactive_priority(config.hot, task_type),
+        )  # (fork) 交互任务提档
     # mode="json": 该日志经 WS 广播时会被 json 序列化, payload 中的 set/enum 等需转为原生类型.
     logger.info("task submitted", task_id=task.id, task_type=task_type, payload=payload.model_dump(mode="json"))
     return await _to_resp(repo, task)
@@ -473,7 +481,7 @@ def _batch_dedupe_key(entry: tuple[TaskType, BaseModel]) -> tuple[TaskType, str,
 
 
 @router.post("/batch/submit", status_code=202)
-async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep) -> TaskBatchSubmitResponse:
+async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep, config: ConfigDep) -> TaskBatchSubmitResponse:
     """批量提交任务. 逐项解析同单条提交, 同类型合并为一次入队事务.
 
     ``missing`` 只覆盖目标实体不存在 (404); 路径越界 / 参数互斥等仍是整批中断.
@@ -534,7 +542,13 @@ async def batch_submit_tasks(req: TaskBatchSubmitRequest, repo: RepoDep) -> Task
             created[task_type] = iter(await repo.submit_scrape_tasks(payloads, group_id=group_id))
         else:
             created[task_type] = iter(
-                (task, False) for task in await repo.create_tasks(task_type, payloads, group_id=group_id)
+                (task, False)
+                for task in await repo.create_tasks(
+                    task_type,
+                    payloads,
+                    group_id=group_id,
+                    priority=interactive_priority(config.hot, task_type, len(payloads)),  # (fork) 交互任务提档
+                )
             )
     task_ids: list[int] = []
     overwritten = 0
