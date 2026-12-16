@@ -223,3 +223,8 @@ def member_header_logged_in(response: Any) -> bool:
         return False
     body = response.get("body")
     return isinstance(body, dict) and bool(body.get("id"))
+
+
+def member_header_challenged(response: Any) -> bool:
+    """会员接口的应答是被 Cloudflare 人机验证拦下的 (不是「没登录」)."""
+    return isinstance(response, dict) and response.get("challenge") is True

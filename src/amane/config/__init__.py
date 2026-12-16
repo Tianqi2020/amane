@@ -60,8 +60,8 @@ __all__ = [
     "FacetNamesConfig",
     "FacetNamesExclude",
     "FileMarksConfig",  # (fork)
-    "HotSettings",
     "ForumConfig",  # (fork)
+    "HotSettings",
     "JavlibrarySyncConfig",  # (fork)
     "LLMConfig",
     "LegacyCleanupConfig",
