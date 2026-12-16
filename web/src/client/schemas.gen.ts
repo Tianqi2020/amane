@@ -11110,6 +11110,7 @@ export const HotSettingsSchema = {
                 timeout: 20,
                 max_retries: 2,
                 max_clients: 50,
+                host_gate_actor_first: true,
                 browser: {
                     backend: [],
                     solver_concurrency: 2,
@@ -18330,6 +18331,11 @@ export const NetworkConfigSchema = {
             title: 'Max Clients',
             default: 50,
             'x-hidden': true
+        },
+        host_gate_actor_first: {
+            type: 'boolean',
+            title: 'Host Gate Actor First',
+            default: true
         },
         browser: {
             $ref: '#/components/schemas/BrowserConfig'

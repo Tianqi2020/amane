@@ -1424,6 +1424,10 @@
         "label": "最大重试次数",
         "description": "请求失败时的重试次数上限, 不含首次请求; 0 表示只发一次"
       },
+      "host_gate_actor_first": {
+        "label": "演员刮削优先占主机门",
+        "description": "minnano、seesaawiki.jp、javdatabase 上演员与影片来源共用一个限速门: 开启后演员刮削的请求先于影片刮削取到下一个发出时刻 (影片请求等满 60 秒后与演员同级, 不会饿死); 间隔与在途上限不变. 关闭 = 全部先来后到"
+      },
       "max_clients": {
         "label": "最大连接数",
         "description": "连接池最大连接数"

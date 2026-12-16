@@ -9,6 +9,7 @@ import structlog
 from ...net.connectivity import ConnectivityOutcome
 from ...net.cookie_import import live_cookies
 from ...net.errors import SourceError
+from ..priority_lock import actor_request
 from .models import ActorMetadata
 
 if TYPE_CHECKING:
@@ -75,12 +76,14 @@ class ActorCrawler(ABC):
         client = getattr(self, "client", None)
         probe = guard_site_access(client, getattr(self, "base_url", ""))
         seq = login_seq(client)
+        token = actor_request.set(True)  # (fork) 主机门里演员请求先于影片请求
         try:
             return await self._fetch(name)
         except SourceError as exc:
             note_login_failure(client, exc, seq)
             raise
         finally:
+            actor_request.reset(token)
             if probe and client is not None:
                 client.end_probe()
 

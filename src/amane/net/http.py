@@ -516,7 +516,9 @@ class WebClient:
         sessions: SessionStore | None = None,
         tls_insecure_hosts: Iterable[str] = (),
         exit_router: ExitRouter | None = None,  # (fork) 代理池: 见 ``net/proxy_pool.py``
+        host_gate_actor_first: bool = True,  # (fork) 主机门里演员刮削的请求先于影片刮削: 见 ``crawlers/priority_lock.py``
     ):
+        self.host_gate_actor_first = host_gate_actor_first
         self.exit_router = exit_router  # (fork)
         self._sessions = sessions
         self._proxy = proxy
