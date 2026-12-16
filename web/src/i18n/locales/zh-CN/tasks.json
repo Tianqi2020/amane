@@ -633,7 +633,7 @@
       "unreadable": "读不到 {{value}}",
       "unrecorded": "有 {{value}} 次写盘没记进清单",
       "unreachableRoots": "库根读不到: {{roots}}",
-      "truncated": "只列出前面的问题, 其余请到数据管理页的「成果清单」卡片看问题明细",
+      "truncated": "只列出前面的问题, 其余请到冲突审核页的「成果清单」分页看问题明细",
       "duration": "用时 {{value}} 秒",
       "status": {
         "missing": "丢了",
@@ -1156,6 +1156,7 @@
   },
   "title": "任务",
   "toolbar": {
+    "more": "更多",
     "cancel": "取消",
     "retryFailed": "重试失败",
     "clearDone": "清除已完成",
