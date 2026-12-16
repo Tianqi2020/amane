@@ -10,7 +10,7 @@ from amane.handlers import LibraryTaskLocks, TestModeUndoHandler, TestModeUndoPa
 from amane.library import TrashBatch, TrashBatchKind, fsops
 from amane.library.journal import ChangeJournal, JournalOp
 from amane.library.trash import move_to_trash
-from amane.media.nfo_backup import backup_existing_nfo
+from amane.media.nfo_backup import NfoBackupOutcome, backup_existing_nfo
 from tests.helpers import tree_snapshot
 
 if TYPE_CHECKING:
@@ -39,7 +39,7 @@ async def test_rerun_after_crash_keeps_nfo_original_with_identical_new_nfo(
     nfo = root / "a.nfo"
     nfo.write_text("same bytes")
     before = tree_snapshot(root)
-    assert backup_existing_nfo.sync(nfo, library_root=root) is True
+    assert backup_existing_nfo.sync(nfo, library_root=root) is NfoBackupOutcome.BACKED_UP
     fsops.create(nfo, lambda: nfo.write_text("same bytes"), library_root=root)  # 新 NFO 与原件字节相同
 
     with pytest.MonkeyPatch.context() as mp:

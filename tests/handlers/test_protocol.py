@@ -33,6 +33,7 @@ from amane.handlers.models import (
     GenreCanonicalizeResult,
     JavlibrarySyncResult,
     LegacyCleanupResult,
+    LineageBackfillResult,
     NfoFieldSyncResult,
     NfoTagRepairResult,
     OrganizeResult,
@@ -50,6 +51,7 @@ from amane.handlers.models import (
     SemanticIndexResult,
     SeriesRefreshResult,
     SourcesBackfillResult,
+    SourcesPagesCheckResult,
     TagTranslateLeftoverResult,
     TagTranslationRepairResult,
     TestModeUndoResult,
@@ -231,6 +233,11 @@ RESULT_CASES = [
     pytest.param(
         SourcesBackfillResult(metadata_scanned=3, written=5, written_by_basis={"task": 5}), id="sources_backfill"
     ),
+    pytest.param(
+        SourcesPagesCheckResult(totals={"lost": 1}, by_site={"lost": {"dmm": 1}}, pages_without_store=False),
+        id="sources_pages_check",
+    ),
+    pytest.param(LineageBackfillResult(group_sha_filled=2, translations_matched=3), id="lineage_backfill"),
     pytest.param(
         SemanticBenchmarkResult(
             backend="Core ML",

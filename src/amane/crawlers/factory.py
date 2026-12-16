@@ -129,7 +129,9 @@ class CrawlerFactory:
             )
             # R18DevCrawler 额外注入只读 DB.
             if cls is R18DevCrawler:
-                instance: Crawler = R18DevCrawler(client=client, config=site_config, db=self._r18_db)
+                instance: Crawler = R18DevCrawler(
+                    client=client, config=site_config, db=self._r18_db, data_dir=self._data_dir
+                )
             elif cls is DmmCrawler:
                 # 检索结果里没有实体版时按 r18 镜像的 dvd_id 对应关系找通販页 (Q105).
                 instance = DmmCrawler(client=client, config=site_config, r18_db=self._r18_db)

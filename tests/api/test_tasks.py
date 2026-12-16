@@ -195,6 +195,8 @@ class TestSubmitTask:
                 TaskType.DISCARD_RESTORE,
                 TaskType.DISCARD_MOVIE_NFO,
                 TaskType.SOURCES_BACKFILL,
+                TaskType.SOURCES_PAGES_CHECK,  # 只经 /sources/pages-check 提交
+                TaskType.LINEAGE_BACKFILL,  # 只经 /lineage/backfill 提交
                 TaskType.OUTPUTS_CHECK,
                 TaskType.NFO_FIELD_SYNC,
                 TaskType.PERFORMER_FLAG_SYNC,
@@ -573,6 +575,7 @@ class TestTaskResult:
                     "pruned_dirs": 0,
                     "legacy_cleaned": 0,
                     "legacy_cleanup_problems": 0,
+                    "nfo_extra_backups": 0,
                     "cancelled_after_finish": False,
                     "conflicts": [
                         {

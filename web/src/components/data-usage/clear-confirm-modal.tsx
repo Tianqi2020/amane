@@ -13,7 +13,8 @@ interface ClearConfirmModalProps {
   items: DataUsageItem[];
   pending: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  /** 参数是确认框里「不能恢复」勾选框的状态 (没有 lossy 条目时不显示勾选框, 为 false). */
+  onConfirm: (confirmLossy: boolean) => void;
 }
 
 /** 清除前的二次确认: 列出条目与合计, 会丢数据的另列红字, 并要求勾选「不能恢复」才可确认. */
@@ -41,7 +42,7 @@ export function ClearConfirmModal({ items, pending, onCancel, onConfirm }: Clear
       submitColor={toneColor("danger")}
       submitLabel={t("confirm.confirm")}
       cancelLabel={t("confirm.cancel")}
-      onSubmit={onConfirm}
+      onSubmit={() => onConfirm(lossy.length > 0 && acknowledged)}
       // 关闭后复位勾选: 下一次打开必须重新确认.
       onExitTransitionEnd={() => setAcknowledged(false)}
     >

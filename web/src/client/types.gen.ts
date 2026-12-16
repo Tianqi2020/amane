@@ -2111,6 +2111,10 @@ export type DataClearRequest = {
      * Keys
      */
     keys: Array<string>;
+    /**
+     * Confirm Lossy
+     */
+    confirm_lossy?: boolean;
 };
 
 /**
@@ -8047,6 +8051,52 @@ export type LibraryUpdateRequest = {
 };
 
 /**
+ * LineageBackfillResponse
+ */
+export type LineageBackfillResponse = {
+    /**
+     * Task Id
+     *
+     * 提交的 LINEAGE_BACKFILL 任务 id
+     */
+    task_id: number;
+};
+
+/**
+ * LineageBackfillResult
+ */
+export type LineageBackfillResult = {
+    /**
+     * Type
+     */
+    type?: 'lineage_backfill';
+    /**
+     * Group Sha Filled
+     */
+    group_sha_filled?: number;
+    /**
+     * Metadata Scanned
+     */
+    metadata_scanned?: number;
+    /**
+     * Translations Matched
+     */
+    translations_matched?: number;
+    /**
+     * Translations Ambiguous
+     */
+    translations_ambiguous?: number;
+    /**
+     * Unmatched Fields
+     */
+    unmatched_fields?: number;
+    /**
+     * Already Recorded
+     */
+    already_recorded?: number;
+};
+
+/**
  * LineageChooseSourceRequest
  */
 export type LineageChooseSourceRequest = {
@@ -10978,6 +11028,10 @@ export type OrganizeResult = {
      */
     legacy_cleanup_problems?: number;
     /**
+     * Nfo Extra Backups
+     */
+    nfo_extra_backups?: number;
+    /**
      * Cancelled After Finish
      */
     cancelled_after_finish?: boolean;
@@ -11585,6 +11639,110 @@ export type OverviewTranslateCountResponse = {
  * OverviewTranslationStatus
  */
 export type OverviewTranslationStatus = 'ok' | 'failed' | 'skipped';
+
+/**
+ * PagesCheckItemRow
+ */
+export type PagesCheckItemRow = {
+    /**
+     * Category
+     */
+    category: string;
+    /**
+     * Site Key
+     */
+    site_key: string;
+    /**
+     * Subject Kind
+     */
+    subject_kind: string;
+    /**
+     * Subject Key
+     */
+    subject_key: string;
+    /**
+     * Snapshot Id
+     */
+    snapshot_id?: number | null;
+    /**
+     * Metadata Id
+     */
+    metadata_id?: number | null;
+    /**
+     * Page Sha256
+     */
+    page_sha256?: string | null;
+    /**
+     * Url
+     */
+    url?: string | null;
+};
+
+/**
+ * PagesCheckItemsResponse
+ */
+export type PagesCheckItemsResponse = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+    /**
+     * Total
+     *
+     * 按类别 / 站点过滤后的总数 (实时核对的结果, 可能与任务当时的结果略有出入)
+     */
+    total: number;
+    /**
+     * Page
+     */
+    page: number;
+    /**
+     * Page Size
+     */
+    page_size: number;
+    /**
+     * Items
+     */
+    items: Array<PagesCheckItemRow>;
+};
+
+/**
+ * PagesCheckRescrapeRequest
+ */
+export type PagesCheckRescrapeRequest = {
+    /**
+     * Category
+     *
+     * 要补抓的类别: hash_only_orphan / lost / snapshot_no_page_backfill / snapshot_no_page_observed
+     */
+    category: string;
+    /**
+     * Site
+     *
+     * 站点键 (``javlibrary``、``r18dev:jp`` 等); 补抓只请求这个站
+     */
+    site: string;
+    /**
+     * Limit
+     *
+     * 最多补抓几部 (按番号去重后, 跳过已有排队中或运行中刮削的番号)
+     */
+    limit?: number;
+};
+
+/**
+ * PagesCheckRescrapeResponse
+ */
+export type PagesCheckRescrapeResponse = {
+    /**
+     * Submitted
+     */
+    submitted: number;
+    /**
+     * Task Ids
+     */
+    task_ids: Array<number>;
+};
 
 /**
  * PathTemplatePlaceholder
@@ -14498,6 +14656,10 @@ export type ScrapeResult = {
     costars?: Array<CostarEntry>;
     legacy_nfo?: LegacyNfoSummary | null;
     /**
+     * Pages Missing Sites
+     */
+    pages_missing_sites?: Array<string>;
+    /**
      * Cleared Field Reviews
      */
     cleared_field_reviews?: number;
@@ -16262,6 +16424,82 @@ export type SourceSeriesInfo = {
 };
 
 /**
+ * SourcesBackfillPayload
+ *
+ * 把现有 ``metadata.raw`` 与第 0 期归档补进第一层来源库 (``sources.db``). 只经 `POST /sources/backfill` 提交; 可重跑, 重跑不多出行.
+ *
+ * 不加 ``site_keys`` 的全量重跑会把 raw 里被处理过的值 (标题去番号前缀等) 当「更早的版本」插进取代链, 补存量时用 ``site_keys`` 限定站点.
+ */
+export type SourcesBackfillPayload = {
+    /**
+     * Site Keys
+     *
+     * 只补这些站点键 (``local_nfo`` 或 ``r18dev:jp`` 这样的完整键, 或站名 ``r18dev``); 留空: 全部
+     */
+    site_keys?: Array<string>;
+    /**
+     * Include Archive
+     *
+     * 是否补第 0 期归档 (jsonl)
+     */
+    include_archive?: boolean;
+    /**
+     * Include Resources
+     *
+     * 是否补图片等资源的下载记录
+     */
+    include_resources?: boolean;
+    /**
+     * Metadata Ids
+     *
+     * 只补这些影片 (``metadata.id``); 留空: 全部
+     */
+    metadata_ids?: Array<number>;
+    /**
+     * Read Nfo Files
+     *
+     * 按库根可达性读磁盘上的旧 NFO (只读), 记一次真实观测; 默认关, 要用户决定
+     */
+    read_nfo_files?: boolean;
+    /**
+     * Max Per Second
+     *
+     * 读 NFO 文件的限速: 每秒最多这么多个
+     */
+    max_per_second?: number;
+    /**
+     * R18Dev Recheck
+     *
+     * 对 r18dev 站点: 逐部重查本机镜像库并记一次真实观测 (只读镜像库, 默认关)
+     */
+    r18dev_recheck?: boolean;
+    /**
+     * All Sites
+     *
+     * 不限定站点 (``site_keys`` 留空) 的全量回填必须显式给 true; 接口层校验, 否则 422
+     */
+    all_sites?: boolean;
+    /**
+     * Nfo After Id
+     *
+     * 读 NFO 文件从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``nfo_last_id``)
+     */
+    nfo_after_id?: number;
+    /**
+     * R18Dev After Id
+     *
+     * 重查 r18dev 从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``r18dev_last_id``)
+     */
+    r18dev_after_id?: number;
+    /**
+     * After Id
+     *
+     * 旧写法: 两个可选步骤共用的续跑起点; ``nfo_after_id`` / ``r18dev_after_id`` 非 0 时以它们为准
+     */
+    after_id?: number;
+};
+
+/**
  * SourcesBackfillResponse
  */
 export type SourcesBackfillResponse = {
@@ -16330,6 +16568,50 @@ export type SourcesBackfillResult = {
         [key: string]: number;
     };
     /**
+     * Nfo Files Read
+     */
+    nfo_files_read?: number;
+    /**
+     * Nfo Same
+     */
+    nfo_same?: number;
+    /**
+     * Nfo Changed
+     */
+    nfo_changed?: number;
+    /**
+     * Nfo Missing
+     */
+    nfo_missing?: number;
+    /**
+     * Unreachable Roots
+     */
+    unreachable_roots?: number;
+    /**
+     * R18Dev Rechecked
+     */
+    r18dev_rechecked?: number;
+    /**
+     * R18Dev Recheck Missing
+     */
+    r18dev_recheck_missing?: number;
+    /**
+     * R18Dev Edition Mismatch
+     */
+    r18dev_edition_mismatch?: number;
+    /**
+     * Nfo Own Output
+     */
+    nfo_own_output?: number;
+    /**
+     * Nfo Last Id
+     */
+    nfo_last_id?: number;
+    /**
+     * R18Dev Last Id
+     */
+    r18dev_last_id?: number;
+    /**
      * Resources Scanned
      */
     resources_scanned?: number;
@@ -16388,6 +16670,58 @@ export type SourcesConfig = {
      * 自动清理: 开启后每天最多自动清一次 (与手动相同的清理); 关闭 (默认) 时只在数据管理页手动清. 范围为 "all" 时同时开着, 每天会自动清掉超期的当前版本, 不经预览和确认
      */
     auto_purge?: boolean;
+};
+
+/**
+ * SourcesPagesCheckResponse
+ */
+export type SourcesPagesCheckResponse = {
+    /**
+     * Task Id
+     *
+     * 提交的 SOURCES_PAGES_CHECK 任务 id
+     */
+    task_id: number;
+};
+
+/**
+ * SourcesPagesCheckResult
+ */
+export type SourcesPagesCheckResult = {
+    /**
+     * Type
+     */
+    type?: 'sources_pages_check';
+    /**
+     * Totals
+     *
+     * 五类各多少
+     */
+    totals?: {
+        [key: string]: number;
+    };
+    /**
+     * By Site
+     *
+     * 类别 -> 站点键 -> 数量
+     */
+    by_site?: {
+        [key: string]: {
+            [key: string]: number;
+        };
+    };
+    /**
+     * Items
+     *
+     * 明细 (每类最多 500 条, 完整列表走接口分页)
+     */
+    items?: Array<PagesCheckItemRow>;
+    /**
+     * Pages Without Store
+     *
+     * 没接原文库, 无法核对
+     */
+    pages_without_store?: boolean;
 };
 
 /**
@@ -17823,6 +18157,10 @@ export type TaskResponse = {
     } & DiscardMovieNfoResult) | ({
         type: 'sources_backfill';
     } & SourcesBackfillResult) | ({
+        type: 'lineage_backfill';
+    } & LineageBackfillResult) | ({
+        type: 'sources_pages_check';
+    } & SourcesPagesCheckResult) | ({
         type: 'outputs_check';
     } & OutputsCheckResult) | ({
         type: 'facet_dedup';
@@ -17950,7 +18288,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'forum_search' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'sources_pages_check' | 'lineage_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'forum_search' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge';
 
 /**
  * TaskWorkerHoldRequest
@@ -22618,6 +22956,22 @@ export type LineageSiteGapsRescrapeResponses = {
 
 export type LineageSiteGapsRescrapeResponse = LineageSiteGapsRescrapeResponses[keyof LineageSiteGapsRescrapeResponses];
 
+export type LineageBackfillData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/lineage/backfill';
+};
+
+export type LineageBackfillResponses = {
+    /**
+     * Successful Response
+     */
+    202: LineageBackfillResponse;
+};
+
+export type LineageBackfillResponse2 = LineageBackfillResponses[keyof LineageBackfillResponses];
+
 export type LineageMovieData = {
     body?: never;
     path: {
@@ -22750,11 +23104,23 @@ export type RestoreSourcePurgeResponses = {
 export type RestoreSourcePurgeResponse = RestoreSourcePurgeResponses[keyof RestoreSourcePurgeResponses];
 
 export type BackfillSourcesData = {
-    body?: never;
+    /**
+     * Body
+     */
+    body?: SourcesBackfillPayload | null;
     path?: never;
     query?: never;
     url: '/api/sources/backfill';
 };
+
+export type BackfillSourcesErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type BackfillSourcesError = BackfillSourcesErrors[keyof BackfillSourcesErrors];
 
 export type BackfillSourcesResponses = {
     /**
@@ -22764,6 +23130,94 @@ export type BackfillSourcesResponses = {
 };
 
 export type BackfillSourcesResponse = BackfillSourcesResponses[keyof BackfillSourcesResponses];
+
+export type CheckSourcePagesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/sources/pages-check';
+};
+
+export type CheckSourcePagesResponses = {
+    /**
+     * Successful Response
+     */
+    202: SourcesPagesCheckResponse;
+};
+
+export type CheckSourcePagesResponse = CheckSourcePagesResponses[keyof CheckSourcePagesResponses];
+
+export type SourcePagesCheckItemsData = {
+    body?: never;
+    path: {
+        /**
+         * Task Id
+         */
+        task_id: number;
+    };
+    query?: {
+        /**
+         * Category
+         */
+        category?: string | null;
+        /**
+         * Site
+         */
+        site?: string | null;
+        /**
+         * Page
+         */
+        page?: number;
+        /**
+         * Page Size
+         */
+        page_size?: number;
+    };
+    url: '/api/sources/pages-check/{task_id}/items';
+};
+
+export type SourcePagesCheckItemsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SourcePagesCheckItemsError = SourcePagesCheckItemsErrors[keyof SourcePagesCheckItemsErrors];
+
+export type SourcePagesCheckItemsResponses = {
+    /**
+     * Successful Response
+     */
+    200: PagesCheckItemsResponse;
+};
+
+export type SourcePagesCheckItemsResponse = SourcePagesCheckItemsResponses[keyof SourcePagesCheckItemsResponses];
+
+export type RescrapePagesCheckItemsData = {
+    body: PagesCheckRescrapeRequest;
+    path?: never;
+    query?: never;
+    url: '/api/sources/pages-check/rescrape';
+};
+
+export type RescrapePagesCheckItemsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RescrapePagesCheckItemsError = RescrapePagesCheckItemsErrors[keyof RescrapePagesCheckItemsErrors];
+
+export type RescrapePagesCheckItemsResponses = {
+    /**
+     * Successful Response
+     */
+    202: PagesCheckRescrapeResponse;
+};
+
+export type RescrapePagesCheckItemsResponse = RescrapePagesCheckItemsResponses[keyof RescrapePagesCheckItemsResponses];
 
 export type ListOutputsData = {
     body?: never;

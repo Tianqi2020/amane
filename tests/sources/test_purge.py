@@ -45,6 +45,7 @@ from amane.sources.purge import (
     SourcesPurger,
     cutoff_for,
 )
+from amane.sources.store import SCHEMA_VERSION
 
 NOW = datetime(2026, 12, 12, 1, 0, tzinfo=UTC)
 OLD = "2026-01-01T00:00:00+00:00"
@@ -1612,7 +1613,7 @@ async def test_v6_database_with_the_column_already_added_upgrades_idempotently(t
     store = SourcesStore(path)
     conn = await store.connection()
     async with conn.execute("PRAGMA user_version") as cur:
-        assert (await cur.fetchone() or (0,))[0] == 7
+        assert (await cur.fetchone() or (0,))[0] == SCHEMA_VERSION
     await store.close()
     with sqlite3.connect(path) as raw:
         names = [r[1] for r in raw.execute("PRAGMA table_info(purge_log)")]

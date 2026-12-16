@@ -7,6 +7,8 @@ import asyncio
 import hashlib
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import structlog
 from aiolimiter import AsyncLimiter
@@ -20,11 +22,12 @@ from ..enums import ApiType, Language, MetadataField
 from ..utils import zhconv
 from ..utils.language import is_garbled, needs_llm_translation, tag_needs_translation
 from .adjudicator import is_refusal
-from .cache import TranslationCache
+from .cache import BASIS_OBSERVED, BASIS_REMEMBERED, TranslationCache
 from .coalescer import TranslationCoalescer
 from .failures import TranslationFailureKind, classify_exception, record_failure, record_success
 from .model import build_model
 from .term_guard import PLACEHOLDER_NOTE, glossary_note, has_placeholders
+from .translation_log import ZHCONV_MODEL, TranslationEvent, emit
 
 logger = structlog.get_logger()
 
@@ -193,6 +196,21 @@ def _render_placeholders(template: str, target: Language) -> str:
     return template.replace(TARGET_LANG_PLACEHOLDER, _LANG_NAME[target])
 
 
+@dataclass(frozen=True, slots=True)
+class _Translated:
+    """一次翻译的结果与它的来历 (合并的并发请求共用同一份, 每个调用方各记各的留痕)."""
+
+    text: str
+    cache_hit: bool
+    model_basis: str
+    translated_at: datetime | None
+    retry_strategy: str | None = None
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 class LLMTranslator:
     def __init__(
         self,
@@ -237,10 +255,27 @@ class LLMTranslator:
             system, notes = self._field_system(text, target, field, glossary)
             # 同一文本的并发翻译合并为一次请求: 分集并发刮削时各任务拿到同一译文, 不因采样漂移.
             # 缓存读取也放在合并范围内: 若在登记之外读取, 命中与登记之间仍可能各自请求一次.
-            return await self._coalescer.run(
+            done = await self._coalescer.run(
                 (text, target, field, system),
                 lambda: self._translate_llm(text, target, field, system, use_cache=use_cache, notes=notes),
             )
+            if done is None:
+                return None
+            emit(
+                TranslationEvent(
+                    field=field,
+                    target=target,
+                    input_sha256=_sha256(text),
+                    prompt_sha256=_sha256(system),
+                    model=self.model_name,
+                    model_basis=done.model_basis,
+                    output=done.text,
+                    cache_hit=done.cache_hit,
+                    translated_at=done.translated_at,
+                    retry_strategy=done.retry_strategy,
+                )
+            )
+            return done.text
 
         # 中文文本: 已是目标变体直接返回, 否则做字形与地区词转换; 转换后等于原文同样返回 None.
         locale = _ZHCONV_LOCALE.get(target)
@@ -248,7 +283,22 @@ class LLMTranslator:
             if zhconv.issimp(text, full=True) is (target == Language.ZH_CN):
                 return None
             converted = zhconv.convert(text, locale)
-            return converted if converted != text else None
+            if converted == text:
+                return None
+            emit(
+                TranslationEvent(
+                    field=field,
+                    target=target,
+                    input_sha256=_sha256(text),
+                    prompt_sha256=_sha256(f"zhconv:{locale}"),
+                    model=ZHCONV_MODEL,
+                    model_basis=BASIS_OBSERVED,
+                    output=converted,
+                    cache_hit=False,
+                    translated_at=datetime.now(UTC),
+                )
+            )
+            return converted
 
         return None
 
@@ -277,7 +327,7 @@ class LLMTranslator:
         if self._cache is None or not text or not translation:
             return
         system, _ = self._field_system(text, target, field, glossary)
-        await self._cache.put(text, target, field, system, translation)
+        await self._cache.put(text, target, field, system, translation, self.model_name, model_basis=BASIS_REMEMBERED)
 
     @property
     def model_name(self) -> str:
@@ -306,7 +356,7 @@ class LLMTranslator:
         if not text:
             return None
         system = self.overview_prompt(target, glossary)
-        return await self._coalescer.run(
+        done = await self._coalescer.run(
             (text, target, MetadataField.PLOT, system),
             lambda: self._translate_llm(
                 text,
@@ -317,6 +367,9 @@ class LLMTranslator:
                 notes=[PLACEHOLDER_NOTE, *([glossary_note(glossary)] if glossary else [])],
             ),
         )
+        return (
+            done.text if done is not None else None
+        )  # 演员简介的留痕在 ``actor_overview`` 记录里, 不进影片字段的翻译记录
 
     async def is_cached_output(self, text: str, field: MetadataField) -> bool:
         return self._cache is not None and await self._cache.has_output(text, field)
@@ -330,21 +383,22 @@ class LLMTranslator:
         *,
         use_cache: bool,
         notes: Sequence[str] = (),
-    ) -> str | None:
+    ) -> _Translated | None:
         """合并键内的一次完整翻译: 读缓存, 请求模型, 回写缓存."""
         # 缓存命中即跳过 LLM: 全缓存重刮, 配置不变时不重复翻译, 也避免 temperature 漂移.
         # 键含 system 提示词, 改提示词后旧译文不再命中. use_cache=False 时跳过读取
         # (强制重译), 但仍回写以刷新缓存.
         if self._cache is not None and use_cache:
-            cached = await self._cache.get(text, target, field, system_prompt)
+            cached = await self._cache.get(text, target, field, system_prompt, self.model_name)
             # 含替换字符的旧缓存是被截断的字节, 拒答是没译出来, 都当作未命中重译.
             if (
                 cached is not None
-                and not is_garbled(cached)
-                and not is_refusal(cached)
-                and invalid_translation_reason(cached, text, system_prompt, target) is None
+                and not is_garbled(cached.translation)
+                and not is_refusal(cached.translation)
+                and invalid_translation_reason(cached.translation, text, system_prompt, target) is None
             ):
-                return cached
+                at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
+                return _Translated(cached.translation, True, cached.model_basis or "unknown", at)
         result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
         if not result:
             return None
@@ -392,9 +446,12 @@ class LLMTranslator:
             record_failure(field, TranslationFailureKind.INVALID_OUTPUT, retry=retry_tag)
             return None
         record_success()
+        translated_at = datetime.now(UTC)
         if self._cache is not None:
-            await self._cache.put(text, target, field, system_prompt, result)
-        return result
+            translated_at = await self._cache.put(
+                text, target, field, system_prompt, result, self.model_name, retry_strategy=retry_tag
+            )
+        return _Translated(result, False, BASIS_OBSERVED, translated_at, retry_tag)
 
     async def _ask(
         self,
