@@ -4,10 +4,20 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listFacetRulesOptions } from "@/client/@tanstack/react-query.gen";
-import type { FacetKind } from "@/client/types.gen";
+import type { FacetKind, FacetRuleResponse } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { SortableTh } from "@/components/common/sortable-th";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { confirm } from "@/lib/confirm";
+import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
+
+const SORT_FIELDS = ["source", "action", "target"] as const;
+type SortField = (typeof SORT_FIELDS)[number];
+const SORT_ACCESSORS: SortAccessors<FacetRuleResponse, SortField> = {
+  source: (rule) => rule.source_name,
+  action: (rule) => rule.action,
+  target: (rule) => rule.target_name,
+};
 
 export interface FacetRulesPanelProps {
   kind: FacetKind;
@@ -35,6 +45,8 @@ export function FacetRulesPanel({
   const { data: rulesData } = useQuery(listFacetRulesOptions({ path: { kind } }));
   const rules = rulesData?.items ?? [];
   const ruleIds = rules.map((rule) => rule.id);
+  const { sortBy, order, onSort } = useLocalSort<SortField>();
+  const sortedRules = useSortedRows(rules, SORT_ACCESSORS, sortBy, order);
   // 不传 scope: 规则表无筛选与排序, 可见集合恒等于全集; 也因此不会被父表的筛选动作清空.
   const { selected, selectedIds, toggleOne, toggleAll, isAllSelected, clear } = useIdSelection();
 
@@ -117,16 +129,34 @@ export function FacetRulesPanel({
                           onChange={() => toggleAll(ruleIds)}
                         />
                       </Table.Th>
-                      <Table.Th>{t("manage.ruleSource")}</Table.Th>
-                      <Table.Th>{t("manage.ruleAction")}</Table.Th>
-                      <Table.Th>{t("manage.ruleTarget")}</Table.Th>
+                      <SortableTh
+                        field="source"
+                        label={t("manage.ruleSource")}
+                        sortBy={sortBy}
+                        order={order}
+                        onSort={onSort}
+                      />
+                      <SortableTh
+                        field="action"
+                        label={t("manage.ruleAction")}
+                        sortBy={sortBy}
+                        order={order}
+                        onSort={onSort}
+                      />
+                      <SortableTh
+                        field="target"
+                        label={t("manage.ruleTarget")}
+                        sortBy={sortBy}
+                        order={order}
+                        onSort={onSort}
+                      />
                       <Table.Th ta="right" w={80}>
                         {t("columns.actions")}
                       </Table.Th>
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
-                    {rules.map((rule) => (
+                    {sortedRules.map((rule) => (
                       <Table.Tr key={rule.id}>
                         <Table.Td>
                           <Checkbox

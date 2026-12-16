@@ -3,6 +3,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listOutputsOptions } from "@/client/@tanstack/react-query.gen";
+import type { OutputItem } from "@/client/types.gen";
+import { SortableTh } from "@/components/common/sortable-th";
+import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 import { formatFileSize } from "@/lib/utils";
 
 const STATUS_COLOR: Record<string, string> = {
@@ -13,6 +16,18 @@ const STATUS_COLOR: Record<string, string> = {
   unreadable: "yellow",
 };
 
+const SORT_FIELDS = ["path", "kind", "action", "size", "at", "task", "check"] as const;
+type SortField = (typeof SORT_FIELDS)[number];
+const SORT_ACCESSORS: SortAccessors<OutputItem, SortField> = {
+  path: (i) => i.path,
+  kind: (i) => i.kind,
+  action: (i) => i.action,
+  size: (i) => i.size,
+  at: (i) => new Date(i.at).getTime(),
+  task: (i) => i.task_id,
+  check: (i) => i.check_status,
+};
+
 /** 影片详情「已写到 NAS」: 这部片现在应在 NAS 上的文件 (清单里应有东西的当前行, 不含删除 / 挪走 / 撤回), 写它的任务号与最近一次核对的状态. 折叠, 展开才列表. */
 export function OutputsPanel({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("dataUsage");
@@ -21,7 +36,9 @@ export function OutputsPanel({ metadataId }: { metadataId: number }) {
     ...listOutputsOptions({ query: { metadata_id: metadataId, present_only: true, limit: 200 } }),
     retry: false,
   });
-  const items = data?.items ?? [];
+  const { sortBy, order, onSort } = useLocalSort<SortField>();
+  const rawItems = data?.items ?? [];
+  const items = useSortedRows(rawItems, SORT_ACCESSORS, sortBy, order);
   if (items.length === 0) return null;
   const problems = items.filter((i) => i.check_status != null && i.check_status !== "ok").length;
 
@@ -49,13 +66,55 @@ export function OutputsPanel({ metadataId }: { metadataId: number }) {
           <Table withRowBorders={false} fz="xs">
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>{t("outputs.columns.path")}</Table.Th>
-                <Table.Th>{t("outputs.columns.kind")}</Table.Th>
-                <Table.Th>{t("outputs.columns.action")}</Table.Th>
-                <Table.Th>{t("outputs.columns.size")}</Table.Th>
-                <Table.Th>{t("outputs.columns.at")}</Table.Th>
-                <Table.Th>{t("outputs.columns.task")}</Table.Th>
-                <Table.Th>{t("outputs.columns.check")}</Table.Th>
+                <SortableTh
+                  field="path"
+                  label={t("outputs.columns.path")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="kind"
+                  label={t("outputs.columns.kind")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="action"
+                  label={t("outputs.columns.action")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="size"
+                  label={t("outputs.columns.size")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="at"
+                  label={t("outputs.columns.at")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="task"
+                  label={t("outputs.columns.task")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="check"
+                  label={t("outputs.columns.check")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>

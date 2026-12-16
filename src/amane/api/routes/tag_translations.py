@@ -5,7 +5,8 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import FacetKind, TagTranslation
+from ...db.models import FacetKind, SortOrder, TagTranslation
+from ...db.review_sort import TagTranslationSortField
 from ..deps import ConfigDep, RepoDep
 from ..models.tag_translations import (
     TagTranslationItem,
@@ -39,8 +40,10 @@ async def list_tag_translations(
     search: Annotated[str | None, Query(description="按原文或译名搜索")] = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    sort: TagTranslationSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> TagTranslationListResponse:
-    rows, total = await repo.list_tag_translations(search=search, offset=offset, limit=limit)
+    rows, total = await repo.list_tag_translations(search=search, offset=offset, limit=limit, sort=sort, order=order)
     return TagTranslationListResponse(items=[_item(row) for row in rows], total=total)
 
 

@@ -50,9 +50,7 @@
       "actor_scraping": "Actors",
       "images": "Images & trailers",
       "art": "Watermark & upscaling",
-      "nfo_import": "Legacy NFO import",
-      "nfo": "NFO content",
-      "checks": "Pre-organize checks",
+      "nfo": "NFO content & pre-organize checks",
       "library_defaults": "Library templates",
       "media_server": "Media server",
       "discard": "Discard",
@@ -60,13 +58,13 @@
       "facet_dedup": "Duplicate names",
       "facet_names": "Studio / label names",
       "performer_flag": "Performer flag",
-      "library_view": "Library display & search",
+      "library_view": "Library display",
       "llm": "Translation",
       "ruling": "LLM rulings & dedup",
-      "agent": "Agent",
+      "agent": "Agent & semantic search",
       "test_mode": "Test mode",
       "network": "Network & browser",
-      "tasks": "Tasks & file monitoring",
+      "tasks": "Tasks, file monitoring & checks",
       "data": "Sources DB & logs",
       "r18": "r18.dev database",
       "other": "Other (ungrouped)",
@@ -81,7 +79,8 @@
       "organizeChecks": "Pre-organize checks",
       "existingImages": "Existing images",
       "ruling": "LLM rulings & dedup",
-      "proxyExits": "Proxy pool"
+      "proxyExits": "Proxy pool",
+      "nfoImport": "Legacy NFO import"
     },
     "blockNotes": {
       "sourceOrder": "Which sites each content type queries, and which site's value each field uses first.",
@@ -90,8 +89,9 @@
       "images": "Which images to download, how posters are cropped from covers, how placeholder images from delisted sources are detected, and how long local trailer copies are kept.",
       "organizeChecks": "When one of these problems is found, the movie is not organized and goes to conflict review.",
       "existingImages": "What to do with images already at the library path when organizing.",
-      "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own pages; the three are independent. Whether rulings use the LLM is toggled under Scraping → Legacy NFO import.",
-      "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit)."
+      "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own pages; the three are independent. Whether rulings use the LLM is toggled in the Legacy NFO import block above.",
+      "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit).",
+      "nfoImport": "Read the legacy NFO next to the video during scraping and compare it with online data. Whether conflicts go to the LLM uses the settings in the \"LLM rulings & dedup\" block below."
     },
     "advanced": "Advanced",
     "otherNote": "These settings are not assigned to a page yet (usually new in this version). They work and save as usual."
