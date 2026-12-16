@@ -377,13 +377,10 @@ export function DataUsagePanel() {
             items={confirming ? chosen : []}
             pending={clearMutation.isPending}
             onCancel={() => setConfirming(false)}
-            onConfirm={() =>
+            onConfirm={(confirmLossy) =>
               clearMutation.mutate({
-                // 确认框对 lossy 条目要求先勾选, 能走到这里就是已确认.
-                body: {
-                  keys: chosen.map((i) => i.key),
-                  confirm_lossy: chosen.some((i) => i.level === "lossy"),
-                },
+                // 直接传确认框里勾选框的状态.
+                body: { keys: chosen.map((i) => i.key), confirm_lossy: confirmLossy },
               })
             }
           />

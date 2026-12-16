@@ -2454,7 +2454,8 @@ export const sourcePagesCheckItemsInfiniteOptions = (options: Options<SourcePage
  * Rescrape Pages Check Items
  *
  * 按站补抓核对出的缺口 (会联网, 由用户在界面点): 对影片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.
- * 只补影片 (演员快照不在此列); 同一部片只排一次.
+ * 只补影片 (演员快照不在此列); 同一部片只排一次, 已有排队中或运行中的刮削的番号跳过. 每次最多 ``limit`` 部 (默认 50, 上限 500).
+ * 账号被站点临时停用或登录熔断时直接拒绝 (409), 同补抓站点缺口.
  */
 export const rescrapePagesCheckItemsMutation = (options?: Partial<Options<RescrapePagesCheckItemsData>>): UseMutationOptions<RescrapePagesCheckItemsResponse, RescrapePagesCheckItemsError, Options<RescrapePagesCheckItemsData>> => {
     const mutationOptions: UseMutationOptions<RescrapePagesCheckItemsResponse, RescrapePagesCheckItemsError, Options<RescrapePagesCheckItemsData>> = {
