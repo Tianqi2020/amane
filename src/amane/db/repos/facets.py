@@ -787,6 +787,24 @@ class FacetsRepoMixin(RepositoryMixinBase):
         found = await self.actor_entities_with_ambiguity(names)
         return {name: (ids, gender) for name, (ids, gender, _) in found.items()}
 
+    async def actor_name_candidates(self, name: str) -> list[tuple[int, str]]:
+        """名字按展示名 / 别名命中的演员 (id, 展示名); 只读, 不创建实体."""
+        async with self._session() as session:
+            return [
+                (actor.id, actor.name) for actor in await lookup_actors_by_name(session, name) if actor.id is not None
+            ]
+
+    async def add_actor_alias_row(self, actor_id: int, alias: str) -> bool:
+        """给一位演员追加一条别名行 (幂等; 与展示名相同 / 已有返回 ``False``)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            actor = await session.get(Actor, actor_id)
+            if actor is None:
+                return False
+            added = await add_one_actor_alias(session, actor, alias)
+            await session.commit()
+            return added
+
     async def actor_entities_with_ambiguity(
         self, names: Collection[str]
     ) -> dict[str, tuple[frozenset[int], ActorGender, bool]]:
