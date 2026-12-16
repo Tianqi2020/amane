@@ -125,6 +125,37 @@ async def test_trigger_unfillable_keeps_the_old_snapshot_and_stills_when_another
 
 
 @pytest.mark.asyncio
+async def test_nothing_to_fill_keeps_the_old_snapshot_and_stills_when_another_site_reassembles() -> None:
+    """Q219: javdb 能补的字段都已有值 (nothing_to_fill) 时同样只记报告, 不置 state.fetched = None:
+    同轮 hmv 重组后旧快照仍在 raw 里, 剧照不丢, field_sources 与 raw 一致."""
+    from amane.aggregate import frozen_snapshots
+
+    old = _db_film(tags=["旧タグ"], extrafanart=["http://db/old-e.jpg"]).model_dump()
+    main = _complete(plot=None, tags=[], extrafanart=[], directors=["監督"])
+    hmv = MockCrawler(_film(plot="HMV 簡介"))
+    db = MockCrawler(_db_film())
+    with frozen_snapshots({DB: old}):
+        result = await aggregate(
+            SearchQuery(NUMBER),
+            {DMM: MockCrawler(main), BUS: MockCrawler(main), DB: db, HMV: hmv},
+            defaultdict(lambda: [DMM, BUS, HMV, DB]),
+            cache={DB: old},
+            rescue_sites=frozenset({DB, HMV}),
+            rescue_fields={DB: frozenset({F.TITLE, F.DIRECTORS}), HMV: HMV_FIELDS},
+            on_demand_sites=frozenset({DB, HMV}),
+            costar_supplement=False,
+        )
+    assert db.fetch_calls == [] and _report(result, DB)["reason"] == "nothing_to_fill"
+    assert hmv.fetch_calls == [NUMBER]
+    assert DB in result.raw and DB in result.frozen_sites  # 旧快照没被踢出, 冻结
+    sources = set(result.metadata.field_sources.values())
+    assert DB in sources and all(
+        site in result.raw for site in sources if site in (DB, HMV)
+    )  # field_sources 指向的站 raw 里都有
+    assert any("old-e.jpg" in u for urls in result.metadata.extrafanart_urls.values() for u in urls)
+
+
+@pytest.mark.asyncio
 async def test_queue_extension_of_the_deadline_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     """排队不计入取回时限, 但顺延有上限 (RESCUE_QUEUE_MAX): 一直排队的站到顶后被取消, 报告 queue_timeout."""
     import asyncio

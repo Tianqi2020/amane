@@ -19,6 +19,7 @@ class ProxyFailureCache:
         self._ttl = ttl_seconds
         self._max_entries = max_entries
         self._failures: OrderedDict[str, float] = OrderedDict()
+        self._gone: set[str] = set()  # 失败里上游明确答复「没有」(404 等) 的网址: 命中时回 404 而不是 502
         self._inflight: dict[str, asyncio.Future[object]] = {}
         self._lock = asyncio.Lock()
 
@@ -27,21 +28,29 @@ class ProxyFailureCache:
         if expires is None:
             return False
         if time.monotonic() >= expires:
-            self._failures.pop(url, None)
+            self.forget(url)
             return False
         # 访问时移到末尾, 满容淘汰时优先删除最久未用的
         self._failures.move_to_end(url)
         return True
 
-    def remember(self, url: str) -> None:
+    def remember(self, url: str, *, gone: bool = False) -> None:
         self._purge_expired()
         self._failures[url] = time.monotonic() + self._ttl
         self._failures.move_to_end(url)
+        if gone:
+            self._gone.add(url)
+        else:
+            self._gone.discard(url)
         while len(self._failures) > self._max_entries:
-            self._failures.popitem(last=False)
+            self.forget(next(iter(self._failures)))
+
+    def is_gone(self, url: str) -> bool:
+        return url in self._gone
 
     def forget(self, url: str) -> None:
         self._failures.pop(url, None)
+        self._gone.discard(url)
 
     async def coalesce(self, url: str, factory: Callable[[], Awaitable[T]]) -> T:
         async with self._lock:
@@ -74,4 +83,4 @@ class ProxyFailureCache:
         now = time.monotonic()
         expired = [u for u, exp in self._failures.items() if now >= exp]
         for u in expired:
-            del self._failures[u]
+            self.forget(u)

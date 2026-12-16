@@ -12,7 +12,13 @@ from fastapi.responses import FileResponse
 
 from ...db.models import Resource
 from ...media.file_type import detect_media_type, is_image_mime
-from ...media.resource_store import IMAGE_FETCH_EGRESS, IMAGE_FETCH_MAX_BYTES, URL_HASH_PATTERN, ResourceStore
+from ...media.resource_store import (
+    CHECK_SOURCE_GONE,
+    IMAGE_FETCH_EGRESS,
+    IMAGE_FETCH_MAX_BYTES,
+    URL_HASH_PATTERN,
+    ResourceStore,
+)
 from ...net.errors import EgressRejected, RequestError
 from ..deps import RuntimeDep
 from ..support.http_cache import RESOURCE_CACHE_HEADERS, format_etag, maybe_not_modified
@@ -30,6 +36,8 @@ _PROXY_MAX_BYTES = IMAGE_FETCH_MAX_BYTES
 
 #: 上游只给占位图时代理的应答说明 (界面显示「未找到图片」).
 _PLACEHOLDER_DETAIL = "上游只有占位图, 没有这张图"
+
+_GONE_DETAIL = "上游没有这张图"
 
 
 def _image_response(request: Request, url: str, path: pathlib.Path, content_hash: str | None) -> Response:
@@ -54,7 +62,7 @@ def _image_response(request: Request, url: str, path: pathlib.Path, content_hash
 async def proxy_image(
     runtime: RuntimeDep, request: Request, url: Annotated[str, Query(description="External image URL to proxy")]
 ) -> Response:
-    """上游失败记入进程内负缓存 (15 分钟), 窗口内同 URL 直接 502.
+    """上游失败记入进程内负缓存 (15 分钟), 窗口内同 URL 直接 502 (上游答复 404 / 已下架的回 404).
     同 URL 进行中请求合并为一次 acquire.
     使用图片 token 的请求只从缓存读取资源: 未命中返回 404, 不发起对外请求, 不写入负缓存.
     缓存命中先于地址判定: 只有下载会发起对外请求, 已缓存的资源即使指向内网也直接返回.
@@ -93,14 +101,23 @@ async def proxy_image(
     # 负缓存命中则直接 502
     failures = runtime.proxy_failure_cache
     if failures.is_blocked(url):
+        if failures.is_gone(url):
+            raise HTTPException(status_code=404, detail=_GONE_DETAIL)
         raise HTTPException(status_code=502, detail="上游图片获取失败")
 
     # 同 URL 进行中的 acquire 合并为一次; 并发额度只由真正发起下载的那一方持有,
     # 否则等待同一 URL 的请求也会占额度.
+    verdicts: list[str] = []
+
     async def _acquire() -> pathlib.Path | None:
         async with runtime.proxy_downloads:
             return await store.acquire(
-                url, runtime.web_client, egress=_PROXY_EGRESS, max_bytes=_PROXY_MAX_BYTES, image_only=True
+                url,
+                runtime.web_client,
+                egress=_PROXY_EGRESS,
+                max_bytes=_PROXY_MAX_BYTES,
+                image_only=True,
+                verdict_out=verdicts,
             )
 
     local_path = await failures.coalesce(url, _acquire)
@@ -108,8 +125,12 @@ async def proxy_image(
         if store.is_upstream_placeholder(url):
             logger.info("proxy image is upstream placeholder", url=url)
             raise HTTPException(status_code=404, detail=_PLACEHOLDER_DETAIL)
-        failures.remember(url)
-        logger.warning("proxy image acquire failed", url=url)
+        # 上游明确答复「没有」(404 / 410 等) 是图不存在, 不是网关故障: 回 404 (界面显示「未找到图片」), 同样进负缓存.
+        gone = CHECK_SOURCE_GONE in verdicts
+        failures.remember(url, gone=gone)
+        logger.warning("proxy image acquire failed", url=url, gone=gone)
+        if gone:
+            raise HTTPException(status_code=404, detail=_GONE_DETAIL)
         raise HTTPException(status_code=502, detail="上游图片获取失败")
 
     # 成功后清除负缓存
