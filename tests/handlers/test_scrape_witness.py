@@ -186,7 +186,7 @@ async def test_held_keeps_prior_values_that_did_not_come_from_the_opposing_sites
 
 
 @pytest.mark.asyncio
-async def test_votes_without_file_duration_override_but_keep_a_witness_override_review(
+async def test_votes_without_file_duration_override_and_leave_no_review(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     media_id = await _bound_file(repo, tmp_path)
@@ -197,9 +197,9 @@ async def test_votes_without_file_duration_override_but_keep_a_witness_override_
     assert result.result is not None and result.result.witness is not None
     assert result.result.witness.decision == "vote"
     assert {e.site for e in result.result.excluded_sources} == {"dmm", "r18dev"}
+    # 网上多数 (旧 NFO 加两个独立站点组) 站在旧 NFO 一边: 按多数认定, 不再留 witness_override 待审 (用户 12-16 第六批).
     review = await repo.get_identity_review_by_media(media_id)
-    assert review is not None and review.status is IdentityReviewStatus.PENDING
-    assert review.difference_reasons == [str(DifferenceReason.WITNESS_OVERRIDE)]
+    assert review is None or review.status is not IdentityReviewStatus.PENDING
 
 
 @pytest.mark.asyncio
