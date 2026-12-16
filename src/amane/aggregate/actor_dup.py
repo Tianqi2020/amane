@@ -51,6 +51,7 @@ from enum import StrEnum
 from urllib.parse import unquote, urlsplit
 
 from ..utils.name_key import has_han_or_kana, match_key
+from .actor_identity import source_group
 from .actor_merge import site_group
 
 __all__ = [
@@ -58,6 +59,8 @@ __all__ = [
     "COLLECTIVE_MIN_SHARERS",
     "CROSS_CREDIT_EXCLUDED_GROUPS",
     "CROSS_CREDIT_SHOWN",
+    "NOT_SAME_MIN_GROUPS",
+    "NO_COMPARABLE_FILMS_NOTE",
     "NO_CREDIT_STORE_REASON",
     "NO_CROSS_CREDIT_REASON",
     "SHORT_NAME_MIN_KEY",
@@ -67,6 +70,7 @@ __all__ = [
     "DupGroup",
     "FilmCredits",
     "Verdict",
+    "WeakKind",
     "is_group_name",
     "is_weak_name",
     "judge_actor_duplicates",
@@ -108,6 +112,11 @@ DMM_GROUP = "dmm"
 CROSS_CREDIT_SHOWN = 3
 """依据里最多逐条列几条交叉署名 (其余只写总数)."""
 
+NOT_SAME_MIN_GROUPS = 2
+"""明确是不同的人至少要有几个独立站点组的站点 id 不同 (且没有任何一个站点 id 一致)."""
+
+NO_COMPARABLE_FILMS_NOTE = "一方在库里没有作品, 交叉署名无从佐证, 免这一条"
+
 NO_CROSS_CREDIT_REASON = "没有交叉署名佐证"
 NO_CREDIT_STORE_REASON = "来源库不可用, 未核交叉署名"
 """来源库取不到时 (只有预演会走到, 真跑直接失败) 换用的降级原因, 与「没有交叉署名佐证」分开."""
@@ -136,6 +145,16 @@ def is_weak_name(name: str) -> bool:
 class Verdict(StrEnum):
     STRONG = "strong"
     WEAK = "weak"
+
+
+class WeakKind(StrEnum):
+    DIFFERENT = "different"
+    """明确是不同的人 (``_Pair.different_people``): 记为「不是同一人」, 以后不再提."""
+    IMAGE_ONLY = "image_only"
+    """只有头像文件一致 (gfriends 不是证据): 不构成候选, 撤回."""
+    ALIAS_ONLY = "alias_only"
+    """只有一边的展示名写在另一边的别名里: 调用方再查别的站的页面是否互列两名 (第二条证据)."""
+    OTHER = "other"
 
 
 @dataclass(frozen=True)
@@ -299,6 +318,10 @@ class _Pair:
     alias_only: bool = False
     short_name: list[str] = field(default_factory=list)
     """展示名太短或不含汉字假名、又没有共同作品: 同名的人多, 不自动合并."""
+    conflict_groups: list[str] = field(default_factory=list)
+    """站点 id 不同的站点组 (身份核对没否决的站、两边都有 id; 生日不同不在内)."""
+    cross_waived: bool = False
+    """没有可比作品 (一方在库里 0 部): 交叉署名无从佐证, 免这一条 (``NO_COMPARABLE_FILMS_NOTE``)."""
     cross: list[tuple[str, str, str]] = field(default_factory=list)
     """交叉署名: (番号, 站, 署名里的对方名字)."""
     cross_required: bool = False
@@ -315,7 +338,17 @@ class _Pair:
 
     @property
     def strong(self) -> bool:
-        return self.id_strong and (bool(self.cross) or not self.cross_required)
+        return self.id_strong and (bool(self.cross) or not self.cross_required or self.cross_waived)
+
+    @property
+    def different_people(self) -> bool:
+        """明确是不同的人: 没有任何站点 id 一致, 至少 ``NOT_SAME_MIN_GROUPS`` 个独立站点组的 id 不同 (同站 id 不同 = 两个页面);
+        有共用 id 疑似合集页的不下这个结论."""
+        return (
+            not self.agree
+            and not self.collective
+            and len({source_group(g) for g in self.conflict_groups}) >= NOT_SAME_MIN_GROUPS
+        )
 
     @property
     def lacks_credit(self) -> bool:
@@ -341,6 +374,12 @@ class DupGroup:
     weak_reasons: list[str] = field(default_factory=list)
     """降为待审的原因; 强证据为空."""
     agree_groups: list[str] = field(default_factory=list)
+    waived: bool = False
+    """强证据里有一对因没有可比作品免了交叉署名 (调用方再核性别 / 名单分列等硬反证)."""
+    basis: str = ""
+    """强证据的依据说明 (写进审核行理由); 空表示按默认的「站点 id 一致 + 交叉署名」."""
+    weak_kind: WeakKind | None = None
+    """弱证据的类别 (``WeakKind``), 调用方按类别决定: 记待审 / 记「不是同一人」/ 撤回 / 走第二条证据."""
 
     @property
     def sources(self) -> list[int]:
@@ -366,6 +405,8 @@ def _compare(
         for key in sorted(sx.keys() & sy.keys()):
             if sx[key] != sy[key]:
                 pair.conflicts.append(f"{group} 的 {key} 不同 ({sx[key]} / {sy[key]})")
+                if group not in pair.conflict_groups:
+                    pair.conflict_groups.append(group)
     for group in sorted(vx.valid.keys() & vy.valid.keys()):
         sx, sy = vx.valid[group], vy.valid[group]
         for key in sorted(sx.keys() & sy.keys()):
@@ -397,6 +438,9 @@ def _compare(
     if credits is not None:  # 要等 agree 算出来: 它决定哪些站的署名与站 id 同源
         pair.cross_required = True
         pair.cross = _cross_credits(x, y, credits, _excluded_groups(pair))
+        if pair.id_strong and not pair.cross and (not x.films or not y.films):
+            pair.cross_waived = True
+            pair.notes.append(NO_COMPARABLE_FILMS_NOTE)
     return pair
 
 
@@ -583,6 +627,7 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits
                 primary,
                 evidence=evidence,
                 agree_groups=sorted(agree_groups),
+                waived=any(v.cross_waived for v in inner.values() if v.strong),
             )
         )
 
@@ -622,6 +667,16 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits
         evidence.extend(pair.cross_evidence())
         evidence.extend(pair.notes)
         lead = _pick_primary((p, q), films)
+        kind = WeakKind.OTHER
+        if pair.different_people:
+            kind = WeakKind.DIFFERENT
+            reasons.append(
+                f"至少 {len({source_group(g) for g in pair.conflict_groups})} 个独立站点组的站点 id 不同、没有任何一个一致: 不是同一个人"
+            )
+        elif pair.image_only and not pair.conflicts:
+            kind = WeakKind.IMAGE_ONLY
+        elif pair.alias_only and not pair.conflicts:
+            kind = WeakKind.ALIAS_ONLY
         out.append(
             DupGroup(
                 Verdict.WEAK,
@@ -630,6 +685,7 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits
                 evidence=evidence,
                 weak_reasons=reasons,
                 agree_groups=sorted(pair.agree),
+                weak_kind=kind,
             )
         )
     out.sort(key=lambda g: (g.verdict is not Verdict.STRONG, g.primary, g.members))
