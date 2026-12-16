@@ -635,7 +635,8 @@ class WitnessDecision(StrEnum):
     FILE = "file"
     """文件时长印证旧 NFO: 对立站排除, 不留待审."""
     VOTE = "vote"
-    """旧 NFO 加上至少两个独立站点组 (且多于对立方) 支持: 对立站排除, 但没有文件印证, 留一条身份待审."""
+    """旧 NFO 加上至少两个独立站点组 (且多于对立方) 支持: 按多数认定, 对立站排除, 不留待审 (用户 2026-12-16 第六批: 网上多数本来就站在旧 NFO 一边,
+    不需要人再确认; 原先这里留一条 ``witness_override`` 身份待审). 对立站的排除写在站级排除清单里, 用户能在审核页改判."""
     DURATION = "duration"
     """没有旧 NFO (或旧 NFO 不参与) 时, 文件时长与某些站差很远、与其余站吻合, 且与吻合的站判为不同片: 对立站排除, 不留待审."""
     HELD = "held"
@@ -764,7 +765,7 @@ class WitnessReport:
 
     @property
     def needs_review(self) -> bool:
-        return self.decision in (WitnessDecision.VOTE, WitnessDecision.HELD)
+        return self.decision is WitnessDecision.HELD
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -924,7 +925,7 @@ def _plan_witness(
         return report(
             WitnessDecision.VOTE,
             base,
-            f"旧 NFO 与 {'、'.join(supporting)} ({len(sup_groups)} 组) 同片, 对立 {len(opp_groups)} 组; 没有文件时长印证",
+            f"旧 NFO 与 {'、'.join(supporting)} ({len(sup_groups)} 组) 同片, 对立 {len(opp_groups)} 组; 按多数认定 (没有文件时长印证)",
         )
     if len(opp_groups) >= MIN_WITNESS_SUPPORT_GROUPS and len(opp_groups) > len(sup_groups):
         return report(WitnessDecision.DISCREDITED, base, "对立方的独立站点组更多, 旧 NFO 不作为判据")

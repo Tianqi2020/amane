@@ -7,7 +7,11 @@
   现在是同一实体, 就不再算「演员无交集」). 结果为空 -> 自动按「重新核对通过」结案; 仍有差别 -> 不动 (没做过大模型判定的计入需大模型).
   离线拿不到判定时的聚合前主选来源名单 (``primary_actors``), 这里用库里存的网上名单近似, 所以只有「演员无交集」这一项靠别名佐证放行
   (``alias_matches`` 非空) 才自动.
-- 站级存疑 (带 ``site`` 的差异行) 或存的比对不完整的老记录: 要重刮才能判 (计入需重刮).
+- 旧 NFO 部分判不了、记「不可用」(``UNAVAILABLE``: 大模型没配 / 请求失败 / 内容审核拦截 / 答复无法解析) 的: 先按规则判 (``rule_same_film``:
+  标题吻合、发行日相差不超过两周、时长相符、文件时长相符), 判得出就按「重新核对通过」结案, 理由写明是规则认定; 判不出才计入需大模型.
+- 站级的 ``witness_override`` (旧 NFO 与至少两个独立站点组同片、多于对立组, 没有文件时长印证): 现在按多数认定, 不再待审. 离线从待审理由里读出
+  两边的组数核对 (同片组数 >= 2 且多于对立组数), 且文件时长不站在对立站一边 (与对立站的时长相符而与旧 NFO 不符) 才结案; 否则仍要重刮核对.
+- 其余站级存疑 (带 ``site`` 的差异行) 或存的比对不完整的老记录: 要重刮才能判 (计入需重刮).
 """
 
 from __future__ import annotations
@@ -15,7 +19,12 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from ...aggregate.reconcile import DifferenceReason, assess_difference
+from ...aggregate.reconcile import (
+    SAME_FILM_RUNTIME_GAP_MINUTES,
+    DifferenceReason,
+    assess_difference,
+    rule_same_film,
+)
 from ...db.models import (
     IdentityReview,
     IdentityReviewKind,
@@ -26,7 +35,7 @@ from ...db.repo_types import _utcnow
 from ...db.repos.identity_reviews import IdentityReviewsRepoMixin, _recheck_passed
 from ...enums import MetadataField
 from ...handlers.conflict_rules import load_actor_identity
-from ...handlers.identity import site_part_of
+from ...handlers.identity import nfo_part_of, site_part_of, witness_vote_majority
 from ...handlers.review_retry import identity_inputs
 from ...parsing import (
     copy_groups,
@@ -153,6 +162,8 @@ class IdentityRejudger(RowRejudger):
 
     async def _judge_nfo(self, row: IdentityReview) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         if site_part_of(row) is not None:
+            if (verdict := self._judge_witness_vote(row)) is not None:
+                return verdict
             return RejudgeOutcome.NEEDS_RESCRAPE, "含站级存疑 (哪个站对), 要重刮核对才能判", {}
         inputs = identity_inputs(row)
         if inputs is None:
@@ -172,9 +183,45 @@ class IdentityRejudger(RowRejudger):
                 + ("(演员靠演员库别名对上)" if was_alias else ""),
                 {"alias_matches": len(assessment.alias_matches)},
             )
+        if row.verdict is IdentityVerdict.UNAVAILABLE and (basis := rule_same_film(comparisons, row.file_duration)):
+            return (
+                RejudgeOutcome.AUTO,
+                f"大模型没能作答 ({row.reason or '未配置'}), 按规则判定是同一部: {basis}",
+                {"rule": "same_film"},
+            )
         if row.verdict in (IdentityVerdict.UNAVAILABLE, IdentityVerdict.UNDECIDED):
             return RejudgeOutcome.NEEDS_MODEL, "差别仍然很大, 之前没有大模型明确判定, 要大模型裁决", {}
         return RejudgeOutcome.KEEP, "差别仍然很大, 大模型已有判定", {}
+
+    @staticmethod
+    def _judge_witness_vote(row: IdentityReview) -> tuple[RejudgeOutcome, str, dict[str, Any]] | None:
+        """只剩 ``witness_override`` 的站级待审: 网上多数 (同片组数 >= 2 且多于对立组数) 本来就站在旧 NFO 一边, 按多数认定结案.
+
+        不是这种行 (还有别的原因 / 旧 NFO 部分、读不出组数、组数不够) 返回 None, 走原来的「要重刮」. 文件时长站在对立站一边
+        (与对立站的时长相符、与旧 NFO 的不符) 时不自动认定 (这是 ``DISCREDITED`` 的情形, 该由重刮重新判).
+        """
+        if set(row.difference_reasons) != {str(DifferenceReason.WITNESS_OVERRIDE)} or nfo_part_of(row) is not None:
+            return None
+        counts = witness_vote_majority(row.reason)
+        if counts is None or counts[0] < 2 or counts[0] <= counts[1]:
+            return None
+        gap = SAME_FILM_RUNTIME_GAP_MINUTES
+        if row.file_duration:
+            minutes = row.file_duration / 60
+            for diff in row.differences:
+                nfo_rt, online_rt = diff.get("nfo"), diff.get("online")
+                if (
+                    diff.get("field") == "runtime"
+                    and isinstance(nfo_rt, int)
+                    and isinstance(online_rt, int)
+                    and abs(minutes - online_rt) <= gap < abs(minutes - nfo_rt)
+                ):
+                    return None
+        return (
+            RejudgeOutcome.AUTO,
+            f"旧 NFO 与 {counts[0]} 个独立站点组同片, 对立只有 {counts[1]} 组: 网上多数本来就站在旧 NFO 一边, 按多数认定",
+            {"rule": "witness_vote", "support_groups": counts[0], "oppose_groups": counts[1]},
+        )
 
     async def _actor_identity(self, comparisons: Sequence[Any]) -> Any:
         names: set[str] = set()
