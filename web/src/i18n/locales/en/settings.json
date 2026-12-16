@@ -1312,11 +1312,11 @@
       },
       "gate_disabled_kinds": {
         "label": "Categories that no longer block organizing",
-        "description": "Empty by default: pending items of every category block organizing (categories added later block too). A film with pending items in a category that is not switched off is not organized: the video is not moved and no NFO or images are written, it stays in place until handled under Reviews > Pre-organize check. Selected categories no longer block (their items are still recorded). The \"Actor not verified\" kind is a hint only and never blocks, whether selected or not. The transgender / crossdresser actor flag is only a flag and never blocks",
+        "description": "Empty by default: pending items of every category block organizing (categories added later block too). A film with pending items in a category that is not switched off is not organized: the video is not moved and no NFO or images are written, it stays in place until handled under Reviews > Pre-organize check. Selected categories no longer block (their items are still recorded). The \"Actor not verified\" and \"Actor field reviews\" kinds are hints only and never block, whether selected or not (organizing does not write actor height, measurements or birthday). The transgender / crossdresser actor flag is only a flag and never blocks",
         "$": {
           "options": {
             "nfo_field": "NFO field conflicts",
-            "actor_field": "Actor field reviews (conflicts, suspected wrong person)",
+            "actor_field": "Actor field reviews (conflicts, suspected wrong person; hint only, never blocks organizing)",
             "actor_unverified": "Actor not verified (hint only, never blocks organizing)",
             "actor_unscraped": "Actor profile not scraped",
             "facet_dedup": "Actor / studio / publisher / series / director spelling dedup",
