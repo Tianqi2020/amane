@@ -25,6 +25,7 @@ from .parse import (
     ResourcePage,
     SearchHit,
     Wallet,
+    button_verdict,
     has_login_required_marker,
     is_challenge_title,
     member_header_challenged,
@@ -57,6 +58,12 @@ DOWNLOAD_TIMEOUT_MS = 60_000
 _SLOT_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 _TARGET_CLOSED = "TargetClosedError"
 
+BUTTON_WAIT_MS = 5_000
+BUTTON_READY_JS = """() => {
+  const b = document.querySelector('section#thread-attachments .file-get button');
+  return !!b && b.innerText.trim().length > 0;
+}"""
+DIALOG_SELECTOR = "dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]"
 WALLET_READY_JS = "() => document.documentElement.innerHTML.includes('wallet?downloads=1')"
 """会员页的次数数据是页面载入后才内嵌进来的 (实测晚几秒), 等它出现再读."""
 
@@ -198,6 +205,21 @@ class ForumBrowser:
         if has_login_required_marker(html) or await self._member_logged_out(page):
             raise ForumStopped(StopReason.LOGIN_REQUIRED)
 
+    async def _verify_button(self, page: Any, selector: str, resource_id: str) -> str:
+        """点击前再核对一次: 选择器恰好命中 1 个按钮, 且按钮当前的文字仍是免费写法 (``free``); 否则不点: ``paid`` (有付费证据) / ``unknown``."""
+        try:
+            locator = page.locator(selector)
+            count = await locator.count()
+            text = await locator.inner_text() if count == 1 else ""
+        except Exception as exc:
+            if type(exc).__name__ == _TARGET_CLOSED:
+                raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
+            count, text = -1, ""
+        verdict = button_verdict(text) if count == 1 else "unknown"
+        if verdict != "free":
+            logger.warning("forum download button check failed, not clicked", resource=resource_id, matches=count)
+        return verdict
+
     # --- ForumGateway ---
 
     async def fetch_wallet(self) -> Wallet:
@@ -243,6 +265,7 @@ class ForumBrowser:
                 return body  # 没有附件区、链接在正文 (如 BT 綜合區): 不点任何东西
             await self._require_login(page, html)
             raise ItemFailed("no_attachment") from exc
+        await _wait_for_button_text(page)
         html = await self._content(page)
         parsed = parse_resource_page(html)
         if not parsed.attachments:
@@ -250,11 +273,17 @@ class ForumBrowser:
             if body is not None:
                 return body
             raise ItemFailed("no_attachment")
-        attachment = parsed.attachments[0]
-        if not attachment.quota_free:
-            # 钱: 只点「額度免費」的附件. 付费附件 (点了要花点数) 与判断不了的一律不点; 终态, 不扣次数, 不重试
-            logger.warning("forum attachment not quota-free, not clicked", resource=resource_id)
-            return Downloaded(parsed, None, rejected="paid_attachment")
+        if parsed.remaining is not None and parsed.remaining <= 0:
+            return Downloaded(parsed, None)  # 页面写明本版今日剩余 0: 按配额跳过 (在付费判断之前), 明天再来
+        # 钱: 只点要点的按钮上写「按次數下載」的附件 (多个附件时取第一个这样的, 判定与点击是同一个 slot)
+        free = next((a for a in parsed.attachments if a.quota_free), None)
+        if free is None or parsed.remaining is None:
+            if free is None and any(a.paid_evidence for a in parsed.attachments):
+                logger.warning("forum attachment is paid, not clicked", resource=resource_id)
+                return Downloaded(parsed, None, rejected="paid_attachment")  # 终态: 不扣次数, 不重试
+            logger.warning("forum attachment cost unknown, not clicked", resource=resource_id)
+            raise ItemFailed("quota_unknown")  # 判断不了: 不点, 不记 downloaded_at, 下次搜索再处理
+        attachment = free
         if not allow(parsed):
             return Downloaded(parsed, None)
         if not _SLOT_ID.match(attachment.slot_id):
@@ -263,7 +292,14 @@ class ForumBrowser:
         if size is not None and size > MAX_ATTACHMENT_BYTES:
             return Downloaded(parsed, None, rejected="attachment_too_large")  # 没点下载, 没扣次数; 终态, 不再重试
         dest_dir.mkdir(parents=True, exist_ok=True)
-        selector = f'article.attachment[data-slot-id="{attachment.slot_id}"] .file-get button'
+        selector = (
+            f'section#thread-attachments article.attachment[data-slot-id="{attachment.slot_id}"] .file-get button'
+        )
+        verdict = await self._verify_button(page, selector, resource_id)
+        if verdict == "paid":
+            return Downloaded(parsed, None, rejected="paid_attachment")
+        if verdict != "free":
+            raise ItemFailed("quota_unknown")
         try:
             async with page.expect_download(timeout=DOWNLOAD_TIMEOUT_MS) as pending:
                 await page.click(selector)  # 只点一次
@@ -292,10 +328,24 @@ def _body_links_page(html: str) -> Downloaded | None:
     return Downloaded(parse_resource_page(html), None, body_text=text)
 
 
-async def _dismiss_dialog(page: Any) -> bool:
-    """点击后没有下载却出现了弹窗 (多半是购买确认): 不点弹窗里的任何按钮, 只按 Escape 关掉. 返回是否有弹窗."""
+async def _wait_for_button_text(page: Any) -> None:
+    """读页面前等下载按钮出现且文字不为空 (按钮文字是判断免费与否的依据, 页面还在渲染时会读到空); 超时照常往下走 (读到空按判断不了, 不点)."""
     try:
-        if await page.query_selector("[role=dialog]") is None:
+        await page.wait_for_function(BUTTON_READY_JS, timeout=BUTTON_WAIT_MS)
+    except Exception as exc:
+        if type(exc).__name__ == _TARGET_CLOSED:
+            raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
+
+
+async def _dismiss_dialog(page: Any) -> bool:
+    """点击后没有下载却出现了弹窗 (多半是购买确认): 不点弹窗里的任何按钮, 只按 Escape 关掉. 返回是否有可见的弹窗 (关着的 ``<dialog>`` 不算)."""
+    try:
+        visible = False
+        for element in await page.query_selector_all(DIALOG_SELECTOR):
+            if await element.is_visible():
+                visible = True
+                break
+        if not visible:
             return False
     except Exception:
         return False
