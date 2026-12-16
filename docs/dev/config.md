@@ -72,6 +72,8 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 `network.proxy_exits` (fork 代理池, 见 [proxy-pool.md](proxy-pool.md)) 的名字限小写字母 / 数字 / `_` / `-`, `direct` / `global` 保留; 站点 `proxy_exits` 里引用的名字在池里不存在只记一条 warning (只写名字), 不拒绝保存. `network.rate_limits` 的键规范化为小写主机名 (去协议、路径、端口), 与 `WebClient` 取限速器时用的 `httpx.URL(url).host` 同一写法; 值须大于 0. `watcher.media_extensions` 规范化为小写、带前导点、去重.
 
+`network.host_gate_actor_first` (fork, 默认开): 同一主机上演员与影片来源共用的主机门 (`crawlers/host_gate.py`: minnano、seesaawiki.jp、javdatabase) 排队时演员刮削的请求先取 (`ActorCrawler.fetch` 置 `priority_lock.actor_request`), 同级先来后到, 影片请求等满 60 秒 (`priority_lock.AGING_SECONDS`) 后与演员同级以防饿死; 间隔、在途上限、冷却不变. 随热重载对新建的出站通道生效; 关闭后与旧版 FIFO 完全一致. 排队实现见 `crawlers/priority_lock.py`.
+
 ## 设置表单的 schema 扩展
 
 扩展键清单与类型见 `web/src/components/schema-form/schema/types.ts`; 下列两个键是前后端契约, 后端经 `ApplyTiming` / `_visible_when` 写入, 前端在 `FieldRouter` 与 `FieldChrome` 消费:

@@ -1424,6 +1424,10 @@
         "label": "Max Retries",
         "description": "Retry limit on request failure, excluding the first attempt; 0 sends a single request"
       },
+      "host_gate_actor_first": {
+        "label": "Actors first at shared host gate",
+        "description": "Actor and film sources on minnano, seesaawiki.jp and javdatabase share one rate gate: when on, actor scraping requests get the next send slot before film scraping (film requests that waited 60 s count as equal, so they never starve); intervals and in-flight limits are unchanged. Off = strict first come, first served"
+      },
       "max_clients": {
         "label": "Max Connections",
         "description": "Connection pool maximum size"

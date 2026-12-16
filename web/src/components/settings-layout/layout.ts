@@ -308,8 +308,15 @@ export const SETTINGS_LAYOUT = [
         blocks: [
           {
             section: "network",
-            fields: ["proxy", "timeout", "max_retries", "tls_insecure_hosts", "browser"],
-            advanced: ["max_retries", "tls_insecure_hosts"],
+            fields: [
+              "proxy",
+              "timeout",
+              "max_retries",
+              "tls_insecure_hosts",
+              "host_gate_actor_first",
+              "browser",
+            ],
+            advanced: ["max_retries", "tls_insecure_hosts", "host_gate_actor_first"],
           },
           { section: "network", title: "proxyExits", fields: ["proxy_exits"] }, // (fork) 代理池
         ],

@@ -41,6 +41,7 @@ from ..aggregate.stale import (
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
+from ..crawlers.priority_lock import fetch_as_actor
 from ..crawlers.queue_clock import QueueClock  # (fork)
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
 from ..db.actor_person import (
@@ -991,7 +992,7 @@ async def _fetch_site(
                 continue
             tried.add(key)
             try:
-                meta = await crawler.fetch(name)
+                meta = await fetch_as_actor(crawler, name)  # (fork) 主机门里演员请求优先
             except SourceError as exc:
                 if exc.reason not in _LOOKUP_MISS_REASONS:
                     raise

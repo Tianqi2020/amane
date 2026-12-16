@@ -9582,6 +9582,10 @@ export type NetworkConfig = {
      * Max Clients
      */
     max_clients?: number;
+    /**
+     * Host Gate Actor First
+     */
+    host_gate_actor_first?: boolean;
     browser?: BrowserConfig;
     /**
      * Rate Limits
