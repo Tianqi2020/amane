@@ -166,7 +166,9 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                     run_id=run_id, metadata_id=metadata_id, number="", variant="", status="failed", error="影片已不存在"
                 )
             number, variant = meta.number, meta.variant or ""
-            snapshots = await sources.current_movie_raw(metadata_id, number)
+            # 同号有多个条目时只认明确归属这部片的快照行 (没有 metadata_id 的按番号行可能是兄弟条目的)
+            by_number = len(await self._repo.list_metadata_by_number(number)) < 2
+            snapshots = await sources.current_movie_raw(metadata_id, number, by_number=by_number)
             built = build_sandbox_raw(meta.raw or {}, snapshots)
             sb = Sandbox(
                 raw=built.raw, number=number, variant=variant, gate=OfflineGate(allow_calls=payload.allow_model_calls)
@@ -206,6 +208,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 blocked_side_effects=sb.side_effects_blocked,
                 raw_only_sites=built.raw_only_sites,
                 sources_only_sites=built.sources_only_sites,
+                changed_sites=built.changed_sites,
             )
         except asyncio.CancelledError:
             raise
