@@ -17,6 +17,7 @@ from pathlib import PurePosixPath
 from urllib.parse import unquote
 
 from ..enums import ForumSource
+from .torrent import MAX_TORRENT_BYTES, TorrentError, parse_torrent
 
 MAX_ENTRIES = 50
 MAX_FILE_BYTES = 1024 * 1024
@@ -27,6 +28,7 @@ _EOCD_SIGNATURE = b"PK\x05\x06"
 _EOCD_SEARCH_BYTES = 22 + 65535
 
 _TEXT_SUFFIXES = frozenset({".txt"})
+_TORRENT_SUFFIX = ".torrent"
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
 _IMAGE_MAGIC = {".png": (b"\x89PNG\r\n\x1a\n",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",)}
 
@@ -287,10 +289,22 @@ def extract_zip(data: bytes) -> Extraction:
 
 
 def extract_attachment(filename: str, data: bytes) -> Extraction:
-    """附件 (zip 或纯文本) → 抽取结果. 其它类型 (rar / 7z / 视频等) 不解析: 抛 ``ArchiveRejected("unsupported")``."""
+    """附件 (zip / 种子 / 纯文本) → 抽取结果. 其它类型 (rar / 7z / 视频等) 不解析: 抛 ``ArchiveRejected("unsupported")``.
+
+    ``.torrent`` 取 infohash 拼成磁力链接 (``torrent.parse_torrent``); 解析不了抛 ``ArchiveRejected("torrent_unparsable")``.
+    """
     if data.startswith((b"PK\x03\x04", b"PK\x05\x06")):
         return extract_zip(data)
-    if PurePosixPath(_base(filename)).suffix.casefold() in _TEXT_SUFFIXES:
+    suffix = PurePosixPath(_base(filename)).suffix.casefold()
+    if suffix == _TORRENT_SUFFIX:
+        try:
+            if len(data) > MAX_TORRENT_BYTES:
+                raise TorrentError("too_large")
+            info = parse_torrent(data)
+        except TorrentError as exc:
+            raise ArchiveRejected("torrent_unparsable") from exc
+        return Extraction(links=[ExtractedLink(ForumSource.MAGNET, info.magnet)])
+    if suffix in _TEXT_SUFFIXES:
         if len(data) > MAX_PLAIN_TEXT_BYTES:
             raise ArchiveRejected("too_large")
         links, password = extract_text(decode_text(data))

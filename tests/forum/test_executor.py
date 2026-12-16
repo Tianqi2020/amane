@@ -13,7 +13,7 @@ import pytest
 
 from amane.config import ForumConfig
 from amane.db.javlibrary_sync_models import JavlibraryWantedEntry
-from amane.db.repos import TrackingRow
+from amane.db.repos import ResourceRow, TrackingRow
 from amane.forum.errors import ForumStopped, ItemFailed, StopReason
 from amane.forum.executor import MAX_CONSECUTIVE_FAILURES, ForumExecutor
 from amane.forum.gateway import Downloaded
@@ -487,3 +487,26 @@ async def test_unread_wallet_gives_unknown_limit_and_remaining(repo: Repository,
 
     quota = _result(report).boards[0]
     assert quota.daily_limit is None and quota.remaining is None and quota.used == 1
+
+
+async def test_torrent_attachment_becomes_magnet_link_and_file_is_kept(repo: Repository, tmp_path: Path) -> None:
+    torrent = b"d4:infod6:lengthi1e4:name3:abce8:announce1:xe"
+    gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001", payload=torrent, filename="AAA-001_CH.HD.torrent"))]})
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert (report.links, report.errors) == (1, 0)
+    links = (await repo.forum_links_page(number="AAA-001", sources=None, limit=10, offset=0))[0]
+    assert [row.source for row in links] == ["magnet"] and links[0].value.startswith("magnet:?xt=urn:btih:")
+    assert links[0].value.endswith("&dn=abc")
+    assert (tmp_path / "forum-downloads" / "AAA-001" / "r1" / "AAA-001_CH.HD.torrent").is_file()
+
+
+async def test_unparsable_torrent_is_recorded_not_a_crash(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"AAA-001": [("r1", Post("AAA-001", payload=b"d4:info", filename="x.torrent"))]})
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert report.failures == {"torrent_unparsable": 1} and report.stopped is None
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.last_error == "torrent_unparsable" and resource.downloaded_at is not None

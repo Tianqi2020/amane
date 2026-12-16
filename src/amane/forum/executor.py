@@ -483,7 +483,7 @@ class ForumExecutor:
                     )
                 )
         except ArchiveRejected as rejected:
-            error = f"archive_{rejected.reason}"
+            error = rejected.reason if rejected.reason == "torrent_unparsable" else f"archive_{rejected.reason}"
             logger.warning("forum attachment rejected", number=key, resource=hit.resource_id, reason=rejected.reason)
         except OSError as exc:
             error = "read_failed"
