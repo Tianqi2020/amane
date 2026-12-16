@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import structlog
 
-from ..aggregate.actor_dup import is_weak_name
+from ..aggregate.actor_dup import is_short_kana, is_weak_name
 from ..aggregate.actor_second_evidence import (
     PairCast,
     SecondEvidence,
@@ -44,17 +44,6 @@ __all__ = ["MIN_MERGE_FILMS", "StageNameOutcome", "StageNameUpdater", "common_fi
 
 MIN_MERGE_FILMS = 2
 """自动并入另一个演员至少要有的独立作品数; 不足的进待审."""
-
-SHORT_KANA_MAX = 3
-"""「只有名没有姓」的短假名名字最多几个假名 (は る か / り ん / れ お な): 重名太多, 单独不能证明是同一人."""
-
-
-def is_short_kana(name: str) -> bool:
-    """名字只由 ``SHORT_KANA_MAX`` 个以内的假名 (含长音符) 组成, 没有汉字 / 字母: 只有名没有姓, 不能当同一人的证据."""
-    text = "".join(name.split())
-    return 0 < len(text) <= SHORT_KANA_MAX and all(
-        "\u3041" <= ch <= "\u3096" or "\u30a1" <= ch <= "\u30fa" or ch == "\u30fc" for ch in text
-    )
 
 
 def common_film_count(library: Iterable[str], listed: Iterable[str]) -> int:

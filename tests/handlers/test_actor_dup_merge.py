@@ -723,8 +723,10 @@ async def test_real_run_records_clear_different_people_as_declined_and_logs_it(
     """两个独立站点组 (minnano、javdb) 的 id 都不同、没有任何一个一致: 记为「不是同一人」(以后不再提), 写重审日志可撤销."""
     ids_a = {"minnano": "https://www.minnano-av.com/actress1.html", "javdb": "AAAA"}
     ids_b = {"minnano": "https://www.minnano-av.com/actress2.html", "javdb": "BBBB"}
-    await _actor(repo, "测试乙", ["B-1"], provider_ids=ids_b)
-    await _actor(repo, "测试甲", ["A-1"], provider_ids=ids_a, aliases=["测试乙"])
+    img = "https://github.com/gfriends/gfriends/blob/master/Content/2-X/%E6%9C%89%E6%9C%AC.jpg"
+    for name, number, ids in (("测试乙", "B-1", ids_b), ("测试甲", "A-1", ids_a)):  # 同一个头像文件: 候选, 没有别名互提
+        actor_id = await _actor(repo, name, [number], provider_ids=ids)
+        await repo.update_actor(actor_id, source_urls={"gfriends": img})
     dry = await _run(repo, sources, dry_run=True)
     assert dry.auto_declined == 1 and dry.groups[0].action == "decline"
     result = await _run(repo, sources, dry_run=False)
@@ -742,8 +744,10 @@ async def test_real_run_settles_an_existing_pending_row_for_different_people(
 ) -> None:
     ids_a = {"minnano": "https://www.minnano-av.com/actress1.html", "javdb": "AAAA"}
     ids_b = {"minnano": "https://www.minnano-av.com/actress2.html", "javdb": "BBBB"}
-    await _actor(repo, "测试乙", ["B-1"], provider_ids=ids_b)
-    await _actor(repo, "测试甲", ["A-1"], provider_ids=ids_a, aliases=["测试乙"])
+    img = "https://github.com/gfriends/gfriends/blob/master/Content/2-X/%E6%9C%89%E6%9C%AC.jpg"
+    for name, number, ids in (("测试乙", "B-1", ids_b), ("测试甲", "A-1", ids_a)):  # 同一个头像文件: 候选, 没有别名互提
+        actor_id = await _actor(repo, name, [number], provider_ids=ids)
+        await repo.update_actor(actor_id, source_urls={"gfriends": img})
     from amane.db.repo_types import FacetGroupDraft
 
     pending = await repo.add_pending_facet_dedup(
@@ -771,3 +775,25 @@ async def test_real_run_withdraws_avatar_only_candidates_without_adding_pending(
     result = await _run(repo, sources, dry_run=False)
     assert result.withdrawn == 1 and result.groups[0].action == "withdraw" and result.pending_added == 0
     assert (await repo.list_facet_dedup_reviews())[1] == 0
+
+
+async def test_real_run_keeps_two_merges_pending_when_the_other_two_conflict(
+    repo: Repository, sources: SourcesStore
+) -> None:
+    """同一个演员 (甲) 在两个要合并的组里 (别名互提, 两个站点组页面互列): 乙丙生日不同, 合并后会变成同一人 -> 两组都转待审."""
+    from amane.db.repos import ActorIdentityDraft
+
+    pages = {
+        site: {"name": "测试甲", "aliases": ["测试乙", "测试丙"], "provider_ids": {site: "x1"}}
+        for site in ("minnano", "javdb")
+    }
+    b = await _actor(repo, "测试乙", ["B-1"], birthday="1990-01-01")
+    c = await _actor(repo, "测试丙", ["C-1"], birthday="1991-02-02")
+    a = await _actor(repo, "测试甲", ["A-1", "A-2", "A-3"], aliases=["测试乙", "测试丙"], raw=pages)
+    await repo.replace_actor_identity_records(
+        a, [ActorIdentityDraft(site, "confirmed", "accepted", 1, 5, "测试", {}, None) for site in pages]
+    )
+    result = await _run(repo, sources, dry_run=False)
+    assert result.merged_groups == 0 and result.pending_added == 2
+    assert all(g.action == "pending" and any("多个要合并的组" in r for r in g.reasons) for g in result.groups)
+    assert await _exists(repo, a) and await _exists(repo, b) and await _exists(repo, c)
