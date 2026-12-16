@@ -163,7 +163,7 @@ class FacetDedupRejudger(RowRejudger):
         if hard := await updater.hard_contradictions(owner.id, other.id):
             return (
                 RejudgeOutcome.KEEP,
-                f"有反证: {'; '.join(hard)}, 不是同一个人, 现行规则不自动合并, 仍交人工",
+                f"有冲突: {'; '.join(hard)}, 现行规则不自动合并, 仍交人工",
                 {"evidence": evidence, "contradictions": hard},
             )
         second_summary = ""

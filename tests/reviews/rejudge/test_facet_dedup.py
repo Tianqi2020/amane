@@ -428,12 +428,30 @@ async def test_current_name_held_by_other_actor_uses_second_evidence(repo: Repos
     assert (await repo.get_actor(a)) is None or (await repo.get_actor(b)) is None
 
 
-async def test_scrape_time_gender_difference_does_not_merge_or_pend(repo: Repository) -> None:
+async def test_scrape_time_gender_difference_goes_to_pending_with_reason(repo: Repository) -> None:
+    """刮削时碰到反证: 不自动合并, 但提待审 (与重审 KEEP 同口径), 理由写具体反证, 不悄悄漏掉."""
     a, b = await _sougou_pair(repo, "甲野花子", "乙川花子", a_films=1, b_films=1)
     await _set_gender(repo, b, ActorGender.MALE)
     await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
     await _scrape_page(repo, a, "甲野花子", "乙川花子")
-    assert (await repo.list_facet_dedup_reviews())[1] == 0 and await repo.get_actor(b) is not None
+    rows, total = await repo.list_facet_dedup_reviews()
+    assert total == 1 and rows[0].status is FacetDedupStatus.PENDING and "性别不同" in rows[0].reason
+    assert await repo.get_actor(b) is not None
+
+
+async def test_scrape_time_current_name_held_with_conflict_goes_to_pending(repo: Repository) -> None:
+    """现名被另一演员占用那一支遇到反证 (出演名单分开列): 也提待审而不是合并或跳过."""
+    a, b = await _sougou_pair(repo, "甲野花子", "乙川花子", a_films=1, b_films=1)
+    await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
+    await _set_film_raw(repo, "A-0", {"dmm": {"actors": [{"name": "甲野花子"}, {"name": "乙川花子"}]}})
+    meta = ActorMetadata(
+        name="甲野花子", current_name="乙川花子", aliases=["甲野花子", "乙川花子"], film_numbers=["B-0"]
+    )
+    handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), _hot(), web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=a))).success
+    rows, total = await repo.list_facet_dedup_reviews()
+    assert total == 1 and rows[0].status is FacetDedupStatus.PENDING and "分开列" in rows[0].reason
+    assert await repo.get_actor(b) is not None
 
 
 async def test_multi_cast_film_listed_by_other_site_is_not_evidence(repo: Repository) -> None:
