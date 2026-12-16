@@ -23,6 +23,7 @@ from ..config import VideoInfoConfig
 from ..crawlers.models import FileDuration, SearchHint, SearchQuery
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.raw_archive import ARCHIVE_DIRNAME, payload_sha256
+from ..db.repos.sources_backfill import RecheckContext
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import Language, MetadataField, SiteName
 from ..sources import runtime as sources_runtime
@@ -181,11 +182,35 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             await self.report_progress(result.nfo_files_read + result.nfo_missing, 0, "nfo_files")
 
     async def _recheck_query(
-        self, metadata_id: int, number: str, context: tuple[str, str | None] | None, video_info: VideoInfoConfig
+        self,
+        metadata_id: int,
+        number: str,
+        context: RecheckContext | None,
+        video_info: VideoInfoConfig,
+        *,
+        exact_content_id: str | None = None,
     ) -> SearchQuery:
-        """按刮削的方式构造查询: 年份线索取自这部片的发行日期, 片长取自它绑定的媒体文件 (同号异片时据此挑对的那部)."""
-        release = context[1] if context else None
-        year = int(release[:4]) if release and release[:4].isdigit() else None
+        """按刮削的方式构造查询. ``exact_content_id`` 给出时只按库里快照的 content_id 精确查 (就是库里那一版, 不带提示、不过年份核对);
+        否则与日常刮削一致: 提示带年份 (variant 是四位年份时取它, 否则取发行日期) 与条目已有的片商 / 发行商 / 演员 / 标题,
+        片长取自它绑定的媒体文件 (同号异片时据此挑对的那部)."""
+        if exact_content_id is not None:
+            return SearchQuery(number, known_ids={SiteName.R18DEV.value: exact_content_id})
+        release = context.release if context else None
+        variant = context.variant if context else ""
+        year = int(variant) if variant.isdigit() and len(variant) == 4 else None
+        if year is None and release and release[:4].isdigit():
+            year = int(release[:4])
+        hint = (
+            SearchHint(
+                year=year,
+                studio=context.studio,
+                publisher=context.publisher,
+                actors=context.actors,
+                title=context.title,
+            )
+            if context is not None
+            else SearchHint(year=year)
+        )
         seconds: float | None = None
         for media in await self._repo.get_media_by_metadata_id(metadata_id):
             if media.id is not None:
@@ -194,7 +219,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     break
         return SearchQuery(
             number,
-            hint=SearchHint(year=year) if year is not None else None,
+            hint=None if hint.is_empty else hint,
             file_duration=FileDuration(
                 seconds, video_info.duration_tolerance_percent, video_info.duration_tolerance_minutes
             )
@@ -224,7 +249,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             context = await self._repo.recheck_context([row.id for row in page])
             for row in page:
                 result.r18dev_last_id = row.id
-                variant = context[row.id][0] if row.id in context else ""
+                variant = context[row.id].variant if row.id in context else ""
                 langs = {
                     _R18_KEY_LANGUAGES[k]
                     for k in row.raw
@@ -237,20 +262,33 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     if langs == {Language.JP, Language.ZH_CN}
                     else {MetadataField.TITLE: next(iter(langs))}
                 )
-                found = await aggregate(
-                    await self._recheck_query(row.id, row.number, context.get(row.id), video_info),
-                    crawlers,
-                    priority,
-                    field_language,
+                stored_cid = next(
+                    (c for c in (_content_id(row.raw.get(k)) for k in sorted(row.raw) if k in _R18_KEY_LANGUAGES) if c),
                     None,
-                    multi_lang_sites=frozenset({SiteName.R18DEV}),
                 )
+                observations: list[SiteObservation] = []
+                for exact in (stored_cid, None) if stored_cid is not None else (None,):
+                    # 库里快照有 content_id 先按它精确查 (查到就是库里那一版); 查不到再退回按番号查 (带与日常刮削一致的提示) 与版本比对
+                    found = await aggregate(
+                        await self._recheck_query(
+                            row.id, row.number, context.get(row.id), video_info, exact_content_id=exact
+                        ),
+                        crawlers,
+                        priority,
+                        field_language,
+                        None,
+                        multi_lang_sites=frozenset({SiteName.R18DEV}),
+                    )
+                    observations = [
+                        o
+                        for o in found.observations
+                        if o.key.startswith(SiteName.R18DEV.value) and site_selected(o.key, payload.site_keys)
+                    ]
+                    if observations:
+                        if exact is not None:
+                            result.r18dev_exact_hits += 1
+                        break
                 result.r18dev_rechecked += 1
-                observations = [
-                    o
-                    for o in found.observations
-                    if o.key.startswith(SiteName.R18DEV.value) and site_selected(o.key, payload.site_keys)
-                ]
                 if not observations:
                     result.r18dev_recheck_missing += 1
                     attempt = FetchAttempt(
