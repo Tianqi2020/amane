@@ -12,7 +12,7 @@ from sqlmodel import col, select
 from amane.config import HotSettings
 from amane.crawlers.r18dev import R18Database
 from amane.db.facet_names import NameSource, UnmappedReason
-from amane.db.models import FacetKind, FacetRule, Metadata, Publisher, Studio, Task
+from amane.db.models import FacetFilmRule, FacetKind, FacetRule, Metadata, Publisher, Studio, Task
 from amane.handlers import FacetNamesSyncPayload
 from amane.handlers.facet_names_sync import unmapped_names, unmapped_report
 from amane.lineage import runtime as lineage_runtime
@@ -954,3 +954,48 @@ async def test_sync_keeps_normal_english_rules_and_rewrite_is_stable(repo: Repos
         again = await repo.upsert_metadata("HUB-005", studio="妄想族", publisher="丙社 Co", release="2020-06-01")
         assert (again.studio, again.publisher) == ("Mousouzoku", "丙社 Co")
     assert before[0].get("Fukkokuban") == 2
+
+
+MAKERS_EMMANUELLE = [
+    *MAKERS,
+    (20, "アクアモール/エマニエル", "Aquamall/Hero"),  # r18dev 给这个牌子的英文上级另起了名字 (开发库 AQSH)
+    (21, "KSB企画/エマニエル", "KSB Kikaku/Emmanuelle"),
+    (22, "ミセスの素顔/エマニエル", "Misesu no Sugao/Emmanuelle"),
+    (23, "B-hole/エマニエル", "B-Hole/Emmanuelle"),
+]
+
+
+async def test_parent_unified_by_japanese_name_is_not_rewritten_to_another_english_parent(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """AQSH: 牌子「アクアモール/エマニエル」的英文显示名是 "Aquamall/Hero", 取值层按日文上级统一成 Emmanuelle.
+    同步看这个牌子的全部名字 (日文名拆完再统一也是 Emmanuelle): 不把片逐片改回 "Aquamall/Hero", 不写逐片结论, 重跑不变."""
+    films = {
+        "AQSH-122": 20,
+        "AQSH-124": 20,
+        "KSBJ-001": 21,
+        "KSBJ-002": 21,
+        "MSNS-001": 22,
+        "MSNS-002": 22,
+        "BHOL-001": 23,
+        "BHOL-002": 23,
+    }
+    ja = {brand_id: name for brand_id, name, _en in MAKERS_EMMANUELLE}
+    for number, maker in films.items():
+        await _film(repo, number, ja[maker])  # 改前: DMM 复合写法
+    handler = _handler(
+        repo, FakeR18(MAKERS_EMMANUELLE, LABELS, [video(n, maker=m) for n, m in films.items()]), tmp_path
+    )
+    await _run(handler)  # 改前的同步: 写出「日文复合名 → 英文复合名」规则, 库内统一写法据此学到 エマニエル → Emmanuelle
+    assert (await _rules(repo, FacetKind.STUDIO)).get("アクアモール/エマニエル") == ("Aquamall/Hero", "r18dev")
+    assert (await repo.maker_lexicon(fresh=True)).canonical.get(match_key("エマニエル")) == "Emmanuelle"
+    for number in films:  # 重新合并后的值 (取值层按日文上级统一)
+        await _film(repo, number, "Emmanuelle")
+    assert await _names(repo, FacetKind.STUDIO) == {"Emmanuelle": 8}
+
+    for _ in range(2):
+        outcome = await _run(handler)
+        assert outcome.studio.film_changes == 0 and outcome.studio.changes == []
+        assert await _names(repo, FacetKind.STUDIO) == {"Emmanuelle": 8}
+    async with repo._session() as session:
+        assert (await session.exec(select(FacetFilmRule))).all() == []

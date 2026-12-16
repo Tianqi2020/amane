@@ -7,6 +7,7 @@ import pytest
 from amane.aggregate import aggregate
 from amane.aggregate.maker_composite import MakerLexicon, _key, normalize_makers, parse_composite
 from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.db.maker_lexicon import composite_roundtrip
 from amane.enums import MetadataField, SiteName
 from tests.aggregate.test_engine import MockCrawler
 
@@ -294,3 +295,31 @@ async def test_persist_layer_skips_locked_and_manual_fields(repo) -> None:
         same = Metadata(number="A-5", title="t", studio="ACDC/ロック社", publisher=None)
         await split_composite_makers(session, same, {}, {"studio": "ACDC/ロック社", "publisher": None})
         assert same.studio == "ACDC/ロック社"
+
+
+def test_composite_roundtrip_only_counts_names_that_split_back_to_the_source() -> None:
+    """同步判「已是拆好的写法」: 发行商只比显示名的品牌段, 片商比上级并认牌子其余名字的上级统一写法; 目标不是复合名的正常规则不算."""
+    lexicon = MakerLexicon.build(
+        [],
+        [
+            (f"{b}/エマニエル", f"{e}/Emmanuelle")
+            for b, e in (("KSB企画", "KSB Kikaku"), ("B-hole", "B-Hole"), ("M社", "M Co"))
+        ],
+    )
+    pub, studio = MetadataField.PUBLISHER, MetadataField.STUDIO
+    assert composite_roundtrip(lexicon, pub, "パコパコ団とゆかいな仲間たち", "パコパコ団とゆかいな仲間たち/妄想族")
+    # 英文品牌名换成日文复合显示名是正常的翻译规则 (拆完是日文品牌, 与来源不同): 不算已处理, 规则照写
+    assert not composite_roundtrip(
+        lexicon,
+        pub,
+        "All-Japan Amateur Photographers Union",
+        "全日本カメコ協同組合/妄想族",
+        ["全日本カメコ協同組合/妄想族", "All-Japan Amateur Photographers Union/Daydream Fantasy Lovers"],
+    )
+    assert not composite_roundtrip(lexicon, studio, "復刻版", "Fukkokuban")
+    # AQSH: 显示名的上级是 Hero, 牌子的日文名上级 エマニエル 统一成 Emmanuelle
+    assert not composite_roundtrip(lexicon, studio, "Emmanuelle", "Aquamall/Hero")
+    assert composite_roundtrip(
+        lexicon, studio, "Emmanuelle", "Aquamall/Hero", ["アクアモール/エマニエル", "Aquamall/Hero"]
+    )
+    assert composite_roundtrip(lexicon, studio, "FALENO TUBE", ".WorKs/FALENO TUBE")
