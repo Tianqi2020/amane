@@ -24,6 +24,10 @@ _UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 LOGIN_REQUIRED_MARKERS = ("請先登入", "请先登录", "請先登錄")
 #: Cloudflare 人机验证页的标题.
 CHALLENGE_TITLE_MARKERS = ("just a moment", "安全驗證", "安全验证", "请稍候", "請稍候")
+#: 免费 (按次数) 附件的字样: 附件块里要有其一, 且附件区有「本版今日剩餘」; 付费附件写「N 點下載」+ 原價, 没有这些.
+QUOTA_FREE_MARKERS = ("額度免費", "额度免费", "按次數下載", "按次数下载")
+QUOTA_REMAINING_MARKERS = ("本版今日剩餘", "本版今日剩余")
+_PAID_MARKER = re.compile(r"\d+\s*[點点]\s*下載|\d+\s*[點点]\s*下载")
 #: 登出入口的字样 (只在去掉脚本与样式后的页面文字里找).
 LOGOUT_MARKERS = ("登出", "logout", "log out", "sign out")
 
@@ -41,6 +45,8 @@ class Attachment:
     slot_id: str
     filename: str
     size_text: str | None = None
+    quota_free: bool = False
+    """是否「額度免費」附件 (按次数下载, 不扣点数). 页面上判断不了时一律是 ``False`` (当作付费, 不点)."""
 
     @property
     def size_bytes(self) -> int | None:
@@ -147,6 +153,8 @@ def parse_resource_page(html: str) -> ResourcePage:
         if match is not None:
             board_id, board_name = match.group(1), _text(link) or None
     attachments: list[Attachment] = []
+    section = page.css("section#thread-attachments")
+    has_remaining = bool(section) and any(marker in _text(section[0]) for marker in QUOTA_REMAINING_MARKERS)
     for article in page.css("section#thread-attachments article.attachment"):
         slot = article.attrib.get("data-slot-id")
         if not slot:
@@ -154,7 +162,13 @@ def parse_resource_page(html: str) -> ResourcePage:
         name_node = article.css(".file-name")
         name = (name_node[0].attrib.get("title") or _text(name_node[0])) if name_node else ""
         size_node = article.css(".file-meta span")
-        attachments.append(Attachment(slot, name, (_text(size_node[0]) or None) if size_node else None))
+        article_text = _text(article)
+        free = (
+            has_remaining
+            and any(marker in article_text for marker in QUOTA_FREE_MARKERS)
+            and _PAID_MARKER.search(article_text) is None
+        )
+        attachments.append(Attachment(slot, name, (_text(size_node[0]) or None) if size_node else None, free))
     quota = page.css(".attach-quota b")
     count = _COUNT.search(_text(quota[0])) if quota else None
     return ResourcePage(board_id, board_name, tuple(attachments), int(count.group(1)) if count else None)

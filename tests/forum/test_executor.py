@@ -449,3 +449,22 @@ async def test_rejected_attachment_is_terminal_and_not_redownloaded(
     again, _ = make(repo, gateway, tmp_path)
     await again.run()
     assert gateway.downloads == ["r1"]  # 第二次不再下载 (不再扣次数)
+
+
+async def test_paid_attachment_is_counted_not_an_error_and_terminal(repo: Repository, tmp_path: Path) -> None:
+    class Paid(_RejectingGateway):
+        async def download(
+            self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]
+        ) -> Downloaded:
+            self.downloads.append(resource_id)
+            page = ResourcePage(BOARD, "板块", (Attachment("s1", "x.txt", "1 KB"),), None)
+            return Downloaded(page, None, rejected="paid_attachment")
+
+    gateway = Paid({"AAA-001": [("r1", Post("AAA-001"))]}, charged=False)
+    await add_manual(repo, "AAA-001")
+    executor, _ = make(repo, gateway, tmp_path)
+    report = await executor.run()
+    assert (report.skipped_paid, report.errors, report.failures) == (1, 0, {})
+    resource = await repo.forum_resource_get("r1")
+    assert resource is not None and resource.downloaded_at is not None and resource.last_error == "paid_attachment"
+    assert report.boards[0].used == 0

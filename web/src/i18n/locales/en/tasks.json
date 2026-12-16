@@ -695,6 +695,8 @@
       "found": "Found: {{numbers}}",
       "board": "{{name}}: used {{used}} / {{limit}} today, {{remaining}} left",
       "failures": "Failures: {{value}}",
+      "skippedPaid_one": "Attachment costs points, not clicked: {{count}} post (nothing charged, not retried)",
+      "skippedPaid_other": "Attachment costs points, not clicked: {{count}} posts (nothing charged, not retried)",
       "skippedQuota_one": "Left for tomorrow because the board quota ran out: {{count}} post",
       "skippedQuota_other": "Left for tomorrow because the board quota ran out: {{count}} posts"
     },
