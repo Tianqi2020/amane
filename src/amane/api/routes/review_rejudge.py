@@ -101,6 +101,8 @@ async def _undo_entry(repo: RepoDep, entry: ReviewRejudgeLog) -> ReviewRejudgeLo
             return refreshed
         if any(f.get("undo") == "nfo_value" for f in entry.follow_ups):
             return await repo.undo_nfo_value_rejudge(entry.id)
+        if any(f.get("undo") == "unmask_value" for f in entry.follow_ups):
+            return await repo.undo_unmask_rejudge(entry.id)
         return await repo.undo_rejudge_columns(entry.id)
     except RejudgeLogNotFound as exc:
         raise HTTPException(404, detail="重审日志不存在") from exc

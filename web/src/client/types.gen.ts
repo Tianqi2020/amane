@@ -17931,7 +17931,7 @@ export type UnmaskDecisionView = {
 /**
  * UnmaskMethod
  */
-export type UnmaskMethod = 'source' | 'lexicon' | 'context' | 'rule' | 'manual';
+export type UnmaskMethod = 'source' | 'lexicon' | 'context' | 'rule' | 'evidence' | 'llm' | 'manual';
 
 /**
  * UnmaskRecordItem
@@ -18086,6 +18086,10 @@ export type UnmaskSpan = {
      * Seen
      */
     seen?: number | null;
+    /**
+     * Confidence
+     */
+    confidence?: number | null;
     /**
      * Reason
      */

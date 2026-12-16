@@ -32409,6 +32409,8 @@ export const UnmaskMethodSchema = {
         'lexicon',
         'context',
         'rule',
+        'evidence',
+        'llm',
         'manual'
     ],
     title: 'UnmaskMethod'
@@ -32691,6 +32693,17 @@ export const UnmaskSpanSchema = {
                 }
             ],
             title: 'Seen'
+        },
+        confidence: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Confidence'
         },
         reason: {
             type: 'string',
