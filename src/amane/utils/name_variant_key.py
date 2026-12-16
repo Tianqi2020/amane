@@ -17,7 +17,7 @@ from difflib import SequenceMatcher
 from functools import cache
 from importlib.resources import files
 
-from .name_key import match_key
+from .name_key import match_key, strip_custom_marker
 
 TABLE_FILE = "jp_old_variants.json"
 _OPEN = "([<{（［＜｛【〈《「『"
@@ -57,16 +57,27 @@ def _stray_brackets(name: str) -> str:
     return "".join(out)
 
 
+_TAIL_PUNCT = "。!?！？…‥"
+"""句末标点 (``match_key`` 的 NFKC 已把全角 ！？ 折成半角, 这里两种都列以防万一); 只在名字末尾忽略, 中间的照常比较."""
+
+
+def _fold_key(name: str, table: dict[int, str]) -> str:
+    key = match_key(_stray_brackets(strip_custom_marker(name)).translate(table))
+    stripped = key.rstrip(_TAIL_PUNCT)
+    return stripped or key
+
+
 def variant_key(name: str) -> str:
-    """新字体折成旧字体、落单括号当撇号之后的 ``match_key``. 它是 ``match_key`` 的再折叠, 不保证 ``match_key`` 相同就键相同 (緒/绪、餅/饼 这类字不一样)."""
+    """新字体折成旧字体、落单括号当撇号之后的 ``match_key``; 另外去掉开头的「(自定义)」标记与末尾的句末标点
+    (「ヲタサーの姫。」与「ヲタサーの姫」同键). 它是 ``match_key`` 的再折叠, 不保证 ``match_key`` 相同就键相同 (緒/绪、餅/饼 这类字不一样)."""
     strict, _ = _tables()
-    return match_key(_stray_brackets(name).translate(strict))
+    return _fold_key(name, strict)
 
 
 def loose_key(name: str) -> str:
     """``variant_key`` 再折掉有歧义的新字体; 只用来提候选."""
     _, loose = _tables()
-    return match_key(_stray_brackets(name).translate(loose))
+    return _fold_key(name, loose)
 
 
 def _is_han(ch: str) -> bool:
