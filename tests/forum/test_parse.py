@@ -175,3 +175,25 @@ def test_member_header_challenged() -> None:
     assert member_header_challenged({"status": 403, "challenge": True, "body": None})
     assert not member_header_challenged({"status": 200, "challenge": False})
     assert not member_header_challenged(None)
+
+
+def _attachment_html(inner: str, *, remaining: bool = True) -> str:
+    quota = '<div class="attach-quota"><span>本版今日剩餘</span><b>55 次</b></div>' if remaining else ""
+    return f'<section id="thread-attachments">{quota}<article class="attachment" data-slot-id="s1">{inner}</article></section>'
+
+
+def test_quota_free_needs_marker_and_remaining_text() -> None:
+    free = '<span class="file-name">a.zip</span><button>按次數下載</button><strong>額度免費</strong><s>4 點</s>'
+    assert parse_resource_page(_attachment_html(free)).attachments[0].quota_free is True
+    assert parse_resource_page(_attachment_html(free, remaining=False)).attachments[0].quota_free is False
+    assert (
+        parse_resource_page(_attachment_html("<span>a.zip</span><button>下載</button>")).attachments[0].quota_free
+        is False
+    )
+
+
+def test_paid_attachment_is_not_quota_free_even_with_remaining_text() -> None:
+    paid = '<span class="file-name">a.txt</span><span>原價 <s>8</s></span><button>4 點下載</button>'
+    assert parse_resource_page(_attachment_html(paid)).attachments[0].quota_free is False
+    mixed = paid + "額度免費"
+    assert parse_resource_page(_attachment_html(mixed)).attachments[0].quota_free is False

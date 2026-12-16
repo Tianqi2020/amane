@@ -2081,6 +2081,8 @@ class ForumSearchResult(BaseModel):
     downloaded: int = 0
     skipped_quota: int = 0
     """因板块次数用完而没下载的帖子数 (留到明天)."""
+    skipped_paid: int = 0
+    """附件要花点数 (或判断不了是否免费) 而没点下载的帖子数; 不扣次数, 不重试."""
     links: int = 0
     """新抽出的链接数."""
     errors: int = 0

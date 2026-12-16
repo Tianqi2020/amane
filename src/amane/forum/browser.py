@@ -230,9 +230,13 @@ class ForumBrowser:
         parsed = parse_resource_page(await self._content(page))
         if not parsed.attachments:
             raise ItemFailed("no_attachment")
+        attachment = parsed.attachments[0]
+        if not attachment.quota_free:
+            # 钱: 只点「額度免費」的附件. 付费附件 (点了要花点数) 与判断不了的一律不点; 终态, 不扣次数, 不重试
+            logger.warning("forum attachment not quota-free, not clicked", resource=resource_id)
+            return Downloaded(parsed, None, rejected="paid_attachment")
         if not allow(parsed):
             return Downloaded(parsed, None)
-        attachment = parsed.attachments[0]
         if not _SLOT_ID.match(attachment.slot_id):
             raise ItemFailed("bad_attachment_id")
         size = attachment.size_bytes
@@ -250,12 +254,27 @@ class ForumBrowser:
         except Exception as exc:
             if type(exc).__name__ == _TARGET_CLOSED:
                 raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
-            logger.warning("forum download failed", error_class=type(exc).__name__)
+            dialog = await _dismiss_dialog(page)
+            logger.warning("forum download failed", error_class=type(exc).__name__, dialog_appeared=dialog)
             raise ItemFailed("download_failed") from exc
         if target.stat().st_size > MAX_ATTACHMENT_BYTES:
             target.unlink(missing_ok=True)
             return Downloaded(parsed, None, rejected="attachment_too_large", charged=True)  # 已下载已扣次数; 终态
         return Downloaded(parsed, target)
+
+
+async def _dismiss_dialog(page: Any) -> bool:
+    """点击后没有下载却出现了弹窗 (多半是购买确认): 不点弹窗里的任何按钮, 只按 Escape 关掉. 返回是否有弹窗."""
+    try:
+        if await page.query_selector("[role=dialog]") is None:
+            return False
+    except Exception:
+        return False
+    try:
+        await page.keyboard.press("Escape")
+    except Exception as exc:
+        logger.warning("forum dialog escape failed", error_class=type(exc).__name__)
+    return True
 
 
 async def _close_quietly(stack: AsyncExitStack) -> None:
