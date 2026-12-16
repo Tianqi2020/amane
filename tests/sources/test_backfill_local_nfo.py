@@ -328,7 +328,7 @@ async def test_read_nfo_files_skips_a_file_amane_wrote_itself_and_records_an_att
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_read_nfo_files_resumes_after_the_last_id(repo: Repository, store: SourcesStore, tmp_path: Path) -> None:
-    """``after_id`` 从上一轮读到的最后一部之后接着读 (结果里带 ``optional_last_id``)."""
+    """``after_id`` 从上一轮读到的最后一部之后接着读 (结果里带 ``nfo_last_id``)."""
     first_id = await _with_file(repo, tmp_path, NFO_CHANGED)
     second = await repo.upsert_metadata("BBB-002", title="T", raw={"local_nfo": {"number": "BBB-002", "title": "标题"}})
     assert second.id is not None and second.id > first_id
@@ -340,8 +340,43 @@ async def test_read_nfo_files_resumes_after_the_last_id(repo: Repository, store:
 
     whole = await _handler(repo).handle(_payload())
     assert whole.result is not None and whole.result.nfo_files_read == 2
-    assert whole.result.optional_last_id == second.id
+    assert whole.result.nfo_last_id == second.id
 
-    rest = await _handler(repo).handle(_payload(after_id=first_id))
+    rest = await _handler(repo).handle(_payload(nfo_after_id=first_id))
     assert rest.result is not None and rest.result.nfo_files_read == 1
-    assert rest.result.optional_last_id == second.id
+    assert rest.result.nfo_last_id == second.id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cancelled_run_hands_back_the_resume_cursor(
+    repo: Repository, store: SourcesStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """第二部处理到一半被取消: ``failure_result`` 交回的结果带着已处理到的游标, 用它续跑只读后面的; 旧的 ``after_id`` 仍可用."""
+    first_id = await _with_file(repo, tmp_path, NFO_CHANGED)
+    second = await repo.upsert_metadata("BBB-002", title="T", raw={"local_nfo": {"number": "BBB-002", "title": "标题"}})
+    assert second.id is not None
+    library = (await repo.list_libraries())[0]
+    assert library.id is not None
+    root = tmp_path / "lib"
+    await repo.create_media_file(library.id, path=str(root / "BBB-002.mp4"), number="BBB-002", metadata_id=second.id)
+    (root / "BBB-002.nfo").write_bytes(b"<movie><num>BBB-002</num><title>BBB-002 x</title></movie>")
+
+    handler = _handler(repo)
+    real = repo.get_media_by_metadata_id
+
+    async def cancel_on_second(metadata_id: int):
+        if metadata_id == second.id:
+            raise asyncio.CancelledError
+        return await real(metadata_id)
+
+    monkeypatch.setattr(repo, "get_media_by_metadata_id", cancel_on_second)
+    with pytest.raises(asyncio.CancelledError):
+        await handler.handle(_payload())
+    partial = handler.failure_result(_payload())
+    assert partial is not None and partial.nfo_files_read == 1 and partial.nfo_last_id == second.id
+
+    monkeypatch.setattr(repo, "get_media_by_metadata_id", real)
+    resumed = await _handler(repo).handle(_payload(nfo_after_id=first_id))
+    assert resumed.result is not None and resumed.result.nfo_files_read == 1
+    legacy = await _handler(repo).handle(_payload(after_id=first_id))
+    assert legacy.result is not None and legacy.result.nfo_files_read == 1
