@@ -34,7 +34,7 @@ from ..db.repo_types import MANUAL_FIELD_SOURCE, MetadataFields
 from ..enums import MetadataField, SiteName
 from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm, is_failure_reason
 from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
-from ..utils.name_key import is_placeholder_name
+from ..utils.name_key import is_placeholder_name, strip_custom_marker
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
 
@@ -191,7 +191,7 @@ def set_field(meta: AggregatedMetadata, name: MetadataField, value: FieldValue) 
         case MetadataField.RELEASE, str():
             meta.release = value
         case MetadataField.SERIES, str():
-            meta.series = value
+            meta.series = strip_custom_marker(value)  # (fork)
         case MetadataField.STUDIO, str():
             meta.studio = value
         case MetadataField.PUBLISHER, str():
@@ -447,7 +447,7 @@ def metadata_update(name: MetadataField, value: FieldValue) -> MetadataFields:
         case MetadataField.RELEASE, str():
             return {"release": value}
         case MetadataField.SERIES, str():
-            return {"series": value}
+            return {"series": strip_custom_marker(value)}  # (fork)
         case MetadataField.STUDIO, str():
             return {"studio": value}
         case MetadataField.PUBLISHER, str():

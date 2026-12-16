@@ -860,6 +860,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
         archive_actors: bool = False,
         status: FacetDedupStatus = FacetDedupStatus.MERGED,  # (fork) 按审核行 id 合并时记成的状态; 重审记 AUTO_MERGED
         rejudge_log: dict[str, Any] | None = None,  # (fork) 给出时同事务写重审日志, 并把同类待审行改记撤回而不是删掉
+        rename_single: bool = False,  # 组里只有一个现存实体、``canonical`` 是新名字时改名 (去掉「(自定义)」标记用), 不当作「合并不了」
     ) -> FacetGroupMerge | None:
         """把一组重名并成 ``canonical``, 在同一个事务里记下审核行 (已有行改状态, 或按草稿新建).
 
@@ -887,7 +888,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             renamed_from: str | None = None
             change = FacetChange()
             if target is None:
-                if len(members) < 2:
+                if len(members) < (1 if rename_single else 2):
                     return None
                 target = min(members, key=lambda e: (-counts[e.name], e.id or 0))
                 assert target.id is not None
@@ -905,7 +906,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 if archive_actors and kind == FacetKind.ACTOR
                 else None
             )
-            merged = await _merge(session, kind, target.id, source_ids)
+            merged = await _merge(session, kind, target.id, source_ids) if source_ids else FacetChange(item=change.item)
             if actor_archive is not None:
                 await record_target_changes(session, actor_archive, target.id)
             combined = FacetChange(

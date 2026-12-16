@@ -51,6 +51,16 @@ def match_key(name: str) -> str:
     return key
 
 
+CUSTOM_MARKER = re.compile(r"^\s*[(（]自定义[)）]\s*")
+"""旧库文件夹名 / 旧 NFO 里用户手加的「(自定义)」前缀标记; 系列名统一去掉 (用户 2026-12-16 定), 不属于系列名本身."""
+
+
+def strip_custom_marker(name: str) -> str:
+    """去掉开头的「(自定义)」/「（自定义）」标记; 去掉后为空 (名字只有标记) 时原样返回. 幂等."""
+    stripped = CUSTOM_MARKER.sub("", name, count=1)
+    return stripped if stripped.strip() else name
+
+
 def has_han_or_kana(name: str) -> bool:
     """名字里有汉字或假名 (含半角片假名). 只含拉丁字母的名字 (如 ``AIKA``/``Aika``) 写法差异可能是不同的人."""
     return any("぀" <= ch <= "ヿ" or "㐀" <= ch <= "鿿" or "豈" <= ch <= "﫿" or "ｦ" <= ch <= "ﾟ" for ch in name)
