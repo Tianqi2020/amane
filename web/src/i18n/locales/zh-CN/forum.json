@@ -120,6 +120,7 @@
     "count": "共 {{count}} 条链接",
     "loadFailed": "加载失败",
     "retry": "重试",
-    "qrMissing": "二维码图片无法显示"
+    "qrMissing": "二维码图片无法显示",
+    "alsoIn": "另见 {{count}} 个帖子 (悬停查看标题)"
   }
 }

@@ -10,6 +10,7 @@ import {
   Switch,
   Text,
   TextInput,
+  Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
@@ -279,6 +280,7 @@ function CopyButton({ text }: { text: string }) {
 function LinkRow({ link }: { link: ForumLinkItem }) {
   const { t } = useTranslation("forum");
   const isQr = link.source === "baidu_qr";
+  const alsoIn = link.also_in ?? [];
   return (
     <Stack gap={4}>
       <Group gap="xs" wrap="nowrap" align="center">
@@ -297,6 +299,25 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
         )}
       </Group>
       {isQr && <QrImage id={link.id} />}
+      {alsoIn.length > 0 && (
+        <Tooltip
+          multiline
+          maw={420}
+          label={
+            <Stack gap={2}>
+              {alsoIn.map((post) => (
+                <Text key={post.resource_id} size="xs">
+                  {post.title || post.resource_id}
+                </Text>
+              ))}
+            </Stack>
+          }
+        >
+          <Text size="xs" c="dimmed" style={{ alignSelf: "flex-start", cursor: "help" }}>
+            {t("links.alsoIn", { count: alsoIn.length })}
+          </Text>
+        </Tooltip>
+      )}
       {(link.extract_code || link.unzip_password) && (
         <Group gap="md" wrap="wrap">
           {link.extract_code && (

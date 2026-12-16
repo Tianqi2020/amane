@@ -20,7 +20,7 @@ from amane.forum.plan import (
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
 RELEASE = date(2026, 12, 1)
-RELEASE_AT = datetime(2026, 12, 1, tzinfo=UTC)
+RELEASE_AT = datetime(2026, 12, 1, tzinfo=BEIJING)  # 发售日按北京时间日界算
 
 
 def test_known_release_first_search_a_week_later_until_90_days() -> None:
@@ -29,15 +29,24 @@ def test_known_release_first_search_a_week_later_until_90_days() -> None:
     assert schedule.stop_after == RELEASE_AT + timedelta(days=90)
 
 
+def test_release_boundaries_are_beijing_midnights_in_utc() -> None:
+    schedule = initial_schedule(ORIGIN_WANTED, RELEASE, NOW)
+    assert schedule.next_search_at == datetime(2026, 12, 8, 0, 0, tzinfo=BEIJING)
+    assert schedule.next_search_at == datetime(2026, 12, 7, 16, 0, tzinfo=UTC)  # 北京 0 点 = 前一天 UTC 16:00
+    assert schedule.stop_after == datetime(2027, 3, 1, 0, 0, tzinfo=BEIJING)
+    # 搜索当天的 0:10 入队时已到期, 与每周节奏 (日界对齐) 一致
+    assert schedule.next_search_at <= datetime(2026, 12, 8, 0, 10, tzinfo=BEIJING)
+
+
 def test_future_release_waits_for_release_plus_seven() -> None:
     schedule = initial_schedule(ORIGIN_WANTED, date(2027, 1, 10), NOW)
-    assert schedule.next_search_at == datetime(2027, 1, 17, tzinfo=UTC)
+    assert schedule.next_search_at == datetime(2027, 1, 17, tzinfo=BEIJING)
 
 
 def test_release_window_already_over_means_no_search() -> None:
     schedule = initial_schedule(ORIGIN_WANTED, date(2026, 6, 1), NOW)
     assert schedule.next_search_at is None
-    assert schedule.stop_after == datetime(2026, 6, 1, tzinfo=UTC) + timedelta(days=90)
+    assert schedule.stop_after == datetime(2026, 6, 1, tzinfo=BEIJING) + timedelta(days=90)
 
 
 def test_unknown_release_searches_now_and_window_starts_at_join() -> None:
