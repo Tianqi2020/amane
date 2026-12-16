@@ -1089,7 +1089,9 @@ def build_handlers(
         TaskType.DISCARD: DiscardHandler(repo, hot, library_locks=library_locks),
         TaskType.DISCARD_RESTORE: DiscardRestoreHandler(repo, hot, library_locks=library_locks),
         TaskType.DISCARD_MOVIE_NFO: DiscardMovieNfoHandler(repo, hot, library_locks=library_locks),
-        TaskType.SOURCES_BACKFILL: SourcesBackfillHandler(repo, data_dir=state_dir),
+        TaskType.SOURCES_BACKFILL: SourcesBackfillHandler(
+            repo, data_dir=state_dir, nfo_tag_rules=[hot.nfo.tags, NfoConfig().tags], factory=factory
+        ),
         TaskType.OUTPUTS_CHECK: OutputsCheckHandler(repo),
         TaskType.CLEANUP: CleanupHandler(
             repo=repo, resource_store=resource_store, video_info=hot.video_info, hot_source=hot_source
