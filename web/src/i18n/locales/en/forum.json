@@ -46,8 +46,14 @@
     },
     "tracking": "Tracking {{total}}, still looking for {{active}}, found {{found}}",
     "lastRun": "Last task #{{id}} ({{status}}): searched {{searched}}, downloaded {{downloaded}}, new links {{links}}",
-    "lastRunStopped": "Last task #{{id}} stopped early: {{reason}}",
-    "openLinks": "Open Forum links"
+    "lastRunStopped": "Last task #{{id}}: {{reason}}",
+    "openLinks": "Open Forum links",
+    "status": {
+      "queued": "queued",
+      "running": "running",
+      "done": "done",
+      "failed": "failed"
+    }
   },
   "links": {
     "title": "Forum links",
@@ -60,7 +66,8 @@
       "number": "Filter by number",
       "sources": "Source",
       "firstOnly": "First source with results only",
-      "firstOnlyHint": "Keep only the highest-priority source that has results for each number (the order is set in Settings > Forum)"
+      "firstOnlyHint": "Keep only the highest-priority source that has results for each number (the order is set in Settings > Forum)",
+      "title": "Filter"
     },
     "source": {
       "magnet": "Magnet",
@@ -109,7 +116,14 @@
       "none": "-",
       "remove": "Stop tracking",
       "removed": "Removed",
-      "empty": "The tracking list is empty"
-    }
+      "empty": "The tracking list is empty",
+      "count_one": "{{count}} item",
+      "count_other": "{{count}} items"
+    },
+    "count_one": "{{count}} link",
+    "count_other": "{{count}} links",
+    "loadFailed": "Failed to load",
+    "retry": "Retry",
+    "qrMissing": "QR image unavailable"
   }
 }
