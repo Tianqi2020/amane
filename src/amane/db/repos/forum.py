@@ -101,7 +101,7 @@ def _link(row: ForumLink) -> LinkRow:
     )
 
 
-_PART_SUFFIX = re.compile(r"[\s._-]*(?:cd|part|pt|disc|disk)[\s._-]*\d{1,2}$", re.IGNORECASE)
+_PART_SUFFIX = re.compile(r"[\s._-]*(?<![A-Za-z])(?:cd|part|pt|disc|disk)[\s._-]*\d{1,2}$", re.IGNORECASE)
 
 
 def _strip_part_suffix(stem: str) -> str:

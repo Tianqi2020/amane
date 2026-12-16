@@ -375,6 +375,28 @@ async def test_links_put_subtitle_post_first_with_its_video_addresses(
     assert group["links"][1]["suggested_filename"] is None
 
 
+async def test_subtitle_first_never_reorders_the_numbers(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    for number, rid, board in (
+        ("AAA-001", "a1", "高清有碼"),
+        ("BBB-002", "b1", "外挂字幕"),
+        ("CCC-003", "c1", "高清有碼"),
+    ):
+        await repo.forum_resource_save(ResourceRow(rid, number, "bx", board, "t", downloaded_at=now))
+    await repo.forum_links_add(
+        [
+            LinkRow("AAA-001", "a1", "magnet", "magnet:?xt=urn:btih:" + "1" * 40, None, None),
+            LinkRow("BBB-002", "b1", "magnet", "magnet:?xt=urn:btih:" + "2" * 40, None, None),
+            LinkRow("BBB-002", "b1", "subtitle", "forum-downloads/BBB-002/b1/x.srt", None, None),
+            LinkRow("CCC-003", "c1", "magnet", "magnet:?xt=urn:btih:" + "3" * 40, None, None),
+        ]
+    )
+    rows, _ = await repo.forum_links_page(number=None, sources=None, limit=50, offset=0)
+    expected = list(dict.fromkeys(row.number for row in rows))
+    got = [group["number"] for group in (await client.get("forum/links")).json()["items"]]
+    assert got == expected and len(got) == 3
+
+
 async def test_first_only_prefers_the_subtitle_post(client: AsyncClient, repo: Repository, tmp_path: Path) -> None:
     await _seed_subtitle_post(repo, tmp_path)
     group = (await client.get("forum/links", params={"first_only": True})).json()["items"][0]
@@ -496,3 +518,21 @@ async def test_suggested_name_ignores_failed_files_and_strips_part_suffix(
     await seed_library.create_media_file(1, path="/lib/SSIS-961-C-cd2.mp4", number="SSIS-961")
     link = (await client.get("forum/links", params={"source": "subtitle"})).json()["items"][0]["links"][0]
     assert link["suggested_filename"] == "SSIS-961-C.srt"
+
+
+@pytest.mark.parametrize(
+    ("stem", "expected"),
+    [
+        ("SSIS-961-cd1", "SSIS-961"),
+        ("SSIS-961_part2", "SSIS-961"),
+        ("SSIS-961 disc 1", "SSIS-961"),
+        ("SSIS-cd1", "SSIS"),
+        ("MKCD-12", "MKCD-12"),
+        ("XPT-05", "XPT-05"),
+        ("ABCDISK-3", "ABCDISK-3"),
+    ],
+)
+def test_part_suffix_needs_a_left_boundary(stem: str, expected: str) -> None:
+    from amane.db.repos.forum import _strip_part_suffix
+
+    assert _strip_part_suffix(stem) == expected

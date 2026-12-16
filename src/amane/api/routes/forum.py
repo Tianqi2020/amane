@@ -308,11 +308,12 @@ async def list_forum_links(
     with_subtitle = await repo.forum_subtitle_resource_ids({row.resource_id for row in rows})
     stems = await repo.forum_library_video_stems({row.number for row in rows})
     by_number: dict[str, list[LinkRow]] = {}
-    # 同一条链接在字幕帖与普通帖里都有时, 字幕帖那条做主条目 (稳定排序: 其余顺序不变)
-    for row in sorted(rows, key=lambda r: r.resource_id not in with_subtitle):
+    for row in rows:  # 先按原顺序分组: 番号的先后顺序不变
         by_number.setdefault(row.number, []).append(row)
     groups: list[ForumLinkGroup] = []
     for key, rows_of_number in by_number.items():
+        # 同一条链接在字幕帖与普通帖里都有时, 字幕帖那条做主条目 (只在番号组内部稳定排序)
+        rows_of_number = sorted(rows_of_number, key=lambda r: r.resource_id not in with_subtitle)
         # 同番号不同帖子里的同一条链接 (来源与内容都相同) 只留一条, 别的帖子记在 also_in 里
         merged: dict[tuple[str, str], LinkRow] = {}
         also: dict[tuple[str, str], list[ForumLinkPost]] = {}
