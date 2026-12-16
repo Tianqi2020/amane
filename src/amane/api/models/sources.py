@@ -3,7 +3,7 @@ from typing import Self
 from pydantic import BaseModel, Field, model_validator
 
 from ...config.manager import SourcesPurgeScope
-from ...handlers.models import PagesCheckItemResult
+from ...handlers.models import PagesCheckItemRow
 from ...sources.purge import PurgePackage, PurgeReport, RestoreReport
 
 __all__ = [
@@ -76,7 +76,7 @@ class PagesCheckItemsResponse(BaseModel):
     total: int = Field(description="按类别 / 站点过滤后的总数 (实时核对的结果, 可能与任务当时的结果略有出入)")
     page: int
     page_size: int
-    items: list[PagesCheckItemResult]
+    items: list[PagesCheckItemRow]
 
 
 class PagesCheckRescrapeRequest(BaseModel):

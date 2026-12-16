@@ -461,11 +461,15 @@ async def test_crawler_passes_file_duration(monkeypatch: pytest.MonkeyPatch) -> 
             return detail
 
     @asynccontextmanager
-    async def session():
+    async def fake_session():
         yield object()
 
     monkeypatch.setattr(r18dev_site, "R18Repository", _StubRepository)
-    crawler = R18DevCrawler(SimpleNamespace(), db=SimpleNamespace(session=session))  # type: ignore[arg-type]
+
+    class _Db:  # 库版本缓存按库对象弱引用建键, 所以不能用 SimpleNamespace (不支持弱引用)
+        session = staticmethod(fake_session)
+
+    crawler = R18DevCrawler(SimpleNamespace(), db=_Db())  # type: ignore[arg-type]
     query = SearchQuery("SDDE-733", file_duration=_file(164))
     meta = await crawler.fetch(query)
     assert meta is not None and meta.edition is not None and meta.edition.product_id == "1sdde00733v"

@@ -716,7 +716,7 @@ class SourcesPagesCheckPayload(BaseModel):
     """页面原文对账 (只读, 只写任务结果): ``page_fetches`` 里记着的页面哈希在原文库里有没有正文, 当前快照有没有页面. 只经 `POST /sources/pages-check` 提交."""
 
 
-class PagesCheckItemResult(BaseModel):
+class PagesCheckItemRow(BaseModel):
     category: str
     site_key: str
     subject_kind: str
@@ -731,7 +731,7 @@ class SourcesPagesCheckResult(BaseModel):
     type: Literal[TaskType.SOURCES_PAGES_CHECK] = TaskType.SOURCES_PAGES_CHECK
     totals: dict[str, int] = Field(default_factory=dict, description="五类各多少")
     by_site: dict[str, dict[str, int]] = Field(default_factory=dict, description="类别 -> 站点键 -> 数量")
-    items: list[PagesCheckItemResult] = Field(
+    items: list[PagesCheckItemRow] = Field(
         default_factory=list, description="明细 (每类最多 500 条, 完整列表走接口分页)"
     )
     pages_without_store: bool = Field(default=False, description="没接原文库, 无法核对")

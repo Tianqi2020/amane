@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import TaskType
 from ...handlers import ScrapePayload, SourcesBackfillPayload, SourcesPagesCheckPayload
-from ...handlers.models import PagesCheckItemResult
+from ...handlers.models import PagesCheckItemRow
 from ...parsing import ContentType
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...sources import runtime as sources_runtime
@@ -211,7 +211,7 @@ async def source_pages_check_items(
         page=page,
         page_size=page_size,
         items=[
-            PagesCheckItemResult(
+            PagesCheckItemRow(
                 category=i.category,
                 site_key=i.site_key,
                 subject_kind=i.subject_kind,
