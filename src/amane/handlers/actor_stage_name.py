@@ -69,6 +69,8 @@ class StageNameOutcome:
     pending: int = 0
     shared_alias_skipped: int = 0
     """页面标题里的艺名只靠多人共用的别名连到另一个演员 (没有全名互列也没有佐证作品), 现行规则不提出待审的对数."""
+    no_films_skipped: int = 0
+    """一方在库里没有作品 (合并不影响片库), 因而没提出待审的对数 (只作用于 sougouwiki 来源的待审; 资料站 id 核对 ``site_id`` 不走这条)."""
     actor_id: int | None = None
     """处理之后这个人对应的演员 id: 被并进别的演员时是那个演员的 id, 演员不存在时为 ``None``."""
 
@@ -242,7 +244,9 @@ class StageNameUpdater:
         ]
 
     async def _add_pending(self, outcome: StageNameOutcome, names: list[str]) -> None:
-        if await self.has_no_films(names):  # 第六批 D 路: 一方在库里 0 部作品, 合并不影响片库
+        if empty := await self.has_no_films(names):  # 第六批 D 路: 一方在库里 0 部作品, 合并不影响片库
+            outcome.no_films_skipped += 1
+            logger.info("actor facet dedup skipped: no films", names=names, no_films=empty)
             return
         draft = self._draft(
             names, "sougouwiki 标题里的另一个艺名, 但独立作品不足以确认是同一人, 需要人工确认", names[0]
