@@ -8786,6 +8786,19 @@ export const FilePhaseSummarySchema = {
     description: '条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档.'
 } as const;
 
+export const FilmRuleSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'kind',
+        'number',
+        'source',
+        'target',
+        'task',
+        'time'
+    ],
+    title: 'FilmRuleSortField'
+} as const;
+
 export const FlagFilterLevelSchema = {
     type: 'string',
     enum: [
@@ -9635,6 +9648,19 @@ export const ForumTrackingListSchema = {
         'total'
     ],
     title: 'ForumTrackingList'
+} as const;
+
+export const ForumTrackingSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'status',
+        'origin',
+        'next_search_at',
+        'last_searched_at',
+        'stop_after'
+    ],
+    title: 'ForumTrackingSortField'
 } as const;
 
 export const ForumWindowModeSchema = {

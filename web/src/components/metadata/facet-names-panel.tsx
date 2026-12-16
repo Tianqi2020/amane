@@ -2,7 +2,7 @@ import { Button, Group, Loader, Modal, Select, Stack, Table, Tabs, Text } from "
 import { notifications } from "@mantine/notifications";
 import { IconLanguage } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   clearNameRevertMutation,
@@ -15,10 +15,13 @@ import {
   listUnmappedFacetsOptions,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
+import type { FilmRuleSortField, UnmappedFacetName } from "@/client/types.gen";
 import { SettingsLink } from "@/components/common/settings-link";
+import { SortableTh } from "@/components/common/sortable-th";
 import { FacetNamesSyncCounts } from "@/components/task/task-result-panel";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 
 type NameKind = "studio" | "publisher";
 
@@ -348,6 +351,14 @@ function RevertTab() {
 }
 
 const FILM_RULES_PAGE = 50;
+const FILM_RULE_SORT_FIELDS = [
+  "kind",
+  "number",
+  "source",
+  "target",
+  "task",
+  "time",
+] as const satisfies readonly FilmRuleSortField[];
 
 /** 逐片结论 (只读): 类型筛选 + 分页. */
 function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
@@ -355,12 +366,20 @@ function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
   // 默认跟随面板当前类别 (从片商面板打开就先看片商); 面板换类别时整个组件按 key 重建.
   const [kind, setKind] = useState<string>(panelKind);
   const [page, setPage] = useState(0);
+  // 弹窗里服务端分页的表: 排序状态在组件内, 同时交给接口; 改排序回第 1 页
+  const sort = useLocalSort<(typeof FILM_RULE_SORT_FIELDS)[number]>();
+  const onSort = (field: (typeof FILM_RULE_SORT_FIELDS)[number]) => {
+    sort.onSort(field);
+    setPage(0);
+  };
   const query = useQuery({
     ...listFilmRulesOptions({
       query: {
         kind: kind === "all" ? undefined : (kind as NameKind),
         offset: page * FILM_RULES_PAGE,
         limit: FILM_RULES_PAGE,
+        sort: sort.sortBy,
+        order: sort.order,
       },
     }),
     placeholderData: (previous) => previous,
@@ -398,12 +417,48 @@ function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
           <Table striped withTableBorder stickyHeader>
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>{t("facetNames.filmRules.kind")}</Table.Th>
-                <Table.Th>{t("facetNames.filmRules.number")}</Table.Th>
-                <Table.Th>{t("facetNames.filmRules.source")}</Table.Th>
-                <Table.Th>{t("facetNames.filmRules.target")}</Table.Th>
-                <Table.Th>{t("facetNames.filmRules.task")}</Table.Th>
-                <Table.Th>{t("facetNames.filmRules.time")}</Table.Th>
+                <SortableTh
+                  field="kind"
+                  label={t("facetNames.filmRules.kind")}
+                  sortBy={sort.sortBy}
+                  order={sort.order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="number"
+                  label={t("facetNames.filmRules.number")}
+                  sortBy={sort.sortBy}
+                  order={sort.order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="source"
+                  label={t("facetNames.filmRules.source")}
+                  sortBy={sort.sortBy}
+                  order={sort.order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="target"
+                  label={t("facetNames.filmRules.target")}
+                  sortBy={sort.sortBy}
+                  order={sort.order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="task"
+                  label={t("facetNames.filmRules.task")}
+                  sortBy={sort.sortBy}
+                  order={sort.order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="time"
+                  label={t("facetNames.filmRules.time")}
+                  sortBy={sort.sortBy}
+                  order={sort.order}
+                  onSort={onSort}
+                />
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -450,9 +505,23 @@ function FilmRulesTab({ panelKind }: { panelKind: NameKind }) {
   );
 }
 
+type UnmappedSortKey = "name" | "films" | "reason";
+
 function UnmappedTab({ kind }: { kind: NameKind }) {
   const { t } = useTranslation("metadata");
   const query = useQuery(listUnmappedFacetsOptions({ path: { kind } }));
+  // 清单一次取全 (弹窗里的小表): 前端排序, 状态不进地址
+  const sort = useLocalSort<UnmappedSortKey>();
+  // 原因列按显示出来的文字排, 不按内部代码
+  const accessors = useMemo<SortAccessors<UnmappedFacetName, UnmappedSortKey>>(
+    () => ({
+      name: (item) => item.name,
+      films: (item) => item.count,
+      reason: (item) => t(`facetNames.reasons.${item.reason}`),
+    }),
+    [t],
+  );
+  const items = useSortedRows(query.data?.items ?? [], accessors, sort.sortBy, sort.order);
   if (query.isPending) return <Loader size="sm" />;
   const data = query.data;
   if (!data?.available) {
@@ -478,13 +547,31 @@ function UnmappedTab({ kind }: { kind: NameKind }) {
         <Table striped withTableBorder stickyHeader>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th>{t("facetNames.name")}</Table.Th>
-              <Table.Th>{t("facetNames.films")}</Table.Th>
-              <Table.Th>{t("facetNames.reason")}</Table.Th>
+              <SortableTh
+                field="name"
+                label={t("facetNames.name")}
+                sortBy={sort.sortBy}
+                order={sort.order}
+                onSort={sort.onSort}
+              />
+              <SortableTh
+                field="films"
+                label={t("facetNames.films")}
+                sortBy={sort.sortBy}
+                order={sort.order}
+                onSort={sort.onSort}
+              />
+              <SortableTh
+                field="reason"
+                label={t("facetNames.reason")}
+                sortBy={sort.sortBy}
+                order={sort.order}
+                onSort={sort.onSort}
+              />
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {data.items.map((item) => (
+            {items.map((item) => (
               <Table.Tr key={item.name}>
                 <Table.Td>{item.name}</Table.Td>
                 <Table.Td>{item.count}</Table.Td>

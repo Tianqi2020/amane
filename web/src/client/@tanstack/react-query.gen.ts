@@ -2714,7 +2714,7 @@ export const listForumTrackingQueryKey = (options?: Options<ListForumTrackingDat
 /**
  * List Forum Tracking
  *
- * 追踪列表: 还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后.
+ * 追踪列表: 默认还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后; 传 ``sort`` 时按所选列.
  */
 export const listForumTrackingOptions = (options?: Options<ListForumTrackingData>) => queryOptions<ListForumTrackingResponse, ListForumTrackingError, ListForumTrackingResponse, ReturnType<typeof listForumTrackingQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
@@ -2734,7 +2734,7 @@ export const listForumTrackingInfiniteQueryKey = (options?: Options<ListForumTra
 /**
  * List Forum Tracking
  *
- * 追踪列表: 还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后.
+ * 追踪列表: 默认还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后; 传 ``sort`` 时按所选列.
  */
 export const listForumTrackingInfiniteOptions = (options?: Options<ListForumTrackingData>) => {
     const opts = infiniteQueryOptions<ListForumTrackingResponse, ListForumTrackingError, InfiniteData<ListForumTrackingResponse>, QueryKey<Options<ListForumTrackingData>>, number | Pick<QueryKey<Options<ListForumTrackingData>>[0], 'body' | 'headers' | 'path' | 'query'>>(
