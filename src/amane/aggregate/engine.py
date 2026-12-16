@@ -47,7 +47,6 @@ from ..db.facet_rules import (
     drop_foreign_brand_rules,
     r18_ids_from_snapshots,
     resolve_field_value,
-    resolve_name,
 )
 from ..db.models import FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
@@ -113,7 +112,7 @@ from .identity import (
     witness_excludes_new_sites,
     witness_relation,
 )
-from .maker_composite import MakerLexicon, NormalizedMakers, normalize_makers, parse_composite, part_names
+from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
 from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
 from .on_demand_gate import (  # (fork) 按需站请求闸门
     FILLED_BY_EARLIER,
@@ -1444,7 +1443,9 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             resolved = resolve_field_value(field, data, applicable)
             maker_notes: list[str] = []
             if field in (MetadataField.STUDIO, MetadataField.PUBLISHER) and resolved.value:
-                resolved, maker_notes = _split_makers(field, data, resolved, makers, applicable)
+                resolved, maker_notes = split_resolved_maker(  # (fork)
+                    field, getattr(data, field, None), resolved, makers, applicable.get(RULE_FIELD_KINDS[field], {})
+                )
             if resolved.empty:
                 continue
             if field == MetadataField.SERIES and is_edition_label_series(resolved.value):  # (fork)
@@ -1467,25 +1468,6 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             state.field_notes.setdefault(str(field), []).append(f"romanized_only:{romanized[0]}")
         if field not in state.result.field_sources and fallback is not None and not interrupted:
             _fill_scalar(state.result, field, fallback[1], fallback[0])
-
-
-def _split_makers(
-    field: MetadataField,
-    data: MediaMetadata,
-    resolved: ResolvedField,
-    makers: NormalizedMakers,
-    rules: RulesByKind,
-) -> tuple[ResolvedField, list[str]]:
-    """片商 / 发行商先按整条写法套规则 (复合名也有规则: 英文映射), 再把结果里的复合写法拆开 (``maker_composite``).
-
-    用户手动写的规则 (没有牌子编号依据) 的目标不再拆; 片商拆出的上级再套一次名字规则, 没有规则时由库内统一写法归成一家."""
-    value, notes = makers.split_final(field, resolved.value)
-    if not notes or value is None:
-        return resolved, []
-    mapped = resolve_name(value, rules.get(RULE_FIELD_KINDS[field], {}))
-    if mapped and mapped != value and parse_composite(mapped) is None:
-        value = mapped
-    return dataclasses.replace(resolved, value=value), notes
 
 
 JP_PREFERRED_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.DIRECTORS, MetadataField.SERIES})
