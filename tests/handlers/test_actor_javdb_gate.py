@@ -172,4 +172,3 @@ async def test_startup_cleanup_cancels_followups_that_no_longer_qualify(repo: Re
     assert [a for _, a in left] == [ok]
     off = await cancel_unneeded_followups(repo, HotSettings(actor_scraping=ActorScrapingConfig(javdb_mode="always")))
     assert off.cancelled == 0
-
