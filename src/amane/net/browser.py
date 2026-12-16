@@ -353,6 +353,7 @@ class BrowserPool:
         solver_concurrency: int = _SOLVER_DEFAULT_CONCURRENCY,
         solver_reuse_clearance: bool = True,
         solver_reuse_proxy: str = "",
+        challenge_reprobe_s: float = 0.0,
     ) -> None:
         self._solver_concurrency = solver_concurrency
         self._solver_reuse_clearance = solver_reuse_clearance
@@ -366,7 +367,7 @@ class BrowserPool:
         self._instances: dict[BrowserBackendName, BrowserBackend] = {}
         # 来源 → 上次拿到可用正文的后端; 下次从它开始, 不必每次从头试一遍失败的后端.
         self._preferred: dict[str, BrowserBackendName] = {}
-        self.challenged_scopes = ChallengeMemory()
+        self.challenged_scopes = ChallengeMemory(reprobe_s=challenge_reprobe_s)
         """已确认被 Cloudflare 质询挡住的来源 (带过期与 cookie 签名); 随池存活, 网络栈热重建 (池保留) 后不必再直连试探."""
         self._closed = False
 
@@ -389,6 +390,11 @@ class BrowserPool:
             elif module_available(MODULE_BACKENDS.get(name, "")):
                 return True
         return False
+
+    def has_clearance(self, scope: str) -> bool:
+        """solver 手里是否有该来源可直连复用的过盾记录 (有就不必重探: 复用本身就绕开了 solver)."""
+        solver = self._instances.get(BrowserBackendName.SOLVER)
+        return isinstance(solver, SolverBackend) and solver.has_clearance(scope)
 
     def rebind_web_client(self, web_client: WebClient) -> None:
         """热重建复用本实例时同步新的 HTTP 通道 (solver 经它出站)."""
@@ -948,6 +954,9 @@ class SolverBackend:
         self._lock = asyncio.Lock()
         self._closed = False
 
+    def has_clearance(self, scope: str) -> bool:
+        return self._reuse_clearance and scope in self._clearances and not self._reuse_disabled(scope)
+
     async def get_page(
         self,
         url: str,
@@ -966,6 +975,7 @@ class SolverBackend:
         tried = self._clearances.get(scope)  # 本请求已试过的 clearance (没有则为 None)
         reused, _ = await self._try_reuse_clearance(url, scope, effective, cookies, proxy, prepaid=True)
         if reused is not None:
+            logger.debug("solver clearance reused", scope=scope)
             return reused, None
         # 加锁顺序固定: scope 锁 -> 全局信号量 -> _lock (会话创建). 先拿 scope 锁, 同来源排队的请求
         # 就不会各自占着信号量干等, 饿死别的来源.

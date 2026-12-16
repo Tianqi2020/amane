@@ -1387,6 +1387,10 @@ class BrowserConfig(SettingsModel):
     solver_reuse_proxy: str = Field(default="", json_schema_extra={"x-secret": "url"})
     """直连复用所用代理; 留空不走代理 (与 solver 同出口, 如 solver 与本程序在同一网络)."""
 
+    challenge_reprobe_minutes: int = Field(default=10, ge=0, le=1440)
+    """``use_browser=auto`` 的来源被质询挡住后改走浏览器 / solver 并记住 12 小时; 记住期间每隔这么多分钟放一个请求直连重试一次
+    (solver 手里有可复用的 clearance 时不重试): 通了就回到直连, 又被拦则续记. 0 关闭 (一直记满 12 小时)."""
+
     @field_validator("backend", mode="before")
     @classmethod
     def _migrate_single_backend(cls, v: object) -> object:
