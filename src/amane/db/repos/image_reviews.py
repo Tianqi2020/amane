@@ -1,7 +1,7 @@
 """封面待审 (``image_reviews``): 刮削时记下、人工选定后结案; 是落盘前确认的一类未决项."""
 
 import hashlib
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,11 +47,17 @@ def findings_fingerprint(finding: ImageFinding) -> str:
 
 class ImageReviewsRepoMixin(RepositoryMixinBase):
     async def replace_image_reviews(
-        self, metadata_id: int, findings: Sequence[ImageFinding], *, checked: Collection[ImageReviewKind]
+        self,
+        metadata_id: int,
+        findings: Sequence[ImageFinding],
+        *,
+        checked: Collection[ImageReviewKind],
+        notes: Mapping[ImageReviewKind, str] | None = None,
     ) -> int:
         """以这次检查的结论刷新这部片的封面待审; 返回待审行数.
 
         ``checked`` 是这次实际检查过的问题类别: 其中没再发现的待审行自动结案 (``CLEARED``); 没检查的类别不动.
+        ``notes`` 给某类别自动结案时写的原因 (没给用通用文字).
         用户已处理且候选集合没变的行保持结案 (不重复打扰); 候选变了就重开.
         """
         async with self._write_session() as session:
@@ -66,7 +72,7 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
                     continue
                 row.status = ImageReviewStatus.RESOLVED
                 row.resolution = ImageReviewResolution.CLEARED
-                row.note = "重刮后不再有这个问题 (或已无法比较), 自动结案"
+                row.note = (notes or {}).get(kind) or "重刮后不再有这个问题 (或已无法比较), 自动结案"
                 row.resolved_at = now
                 row.updated_at = now
                 session.add(row)

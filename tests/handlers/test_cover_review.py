@@ -132,3 +132,30 @@ async def test_other_sites_use_their_own_fetcher(tmp_path: Path) -> None:
     other = _Fetcher(tmp_path, {"b": _picture(1)})
     await check_covers(["a", "b"], {"a": "dmm", "b": "javdb"}, primary, fetch_other=other)
     assert (primary.calls, other.calls) == (["a"], ["b"])
+
+
+@pytest.mark.asyncio
+async def test_self_identifying_primary_skips_mismatch_and_local_differs(tmp_path: Path) -> None:
+    """主选封面网址带本片番号 (商品图): 别的站对不上是版本不同, 换成新图正是设置的意图."""
+    url = "https://pics.dmm.co.jp/mono/movie/adult/1stars813/1stars813pl.jpg"
+    fetch = _Fetcher(tmp_path, {url: _picture(1), "b": _picture(2), "c": _picture(3)})
+    local = tmp_path / "fanart.jpg"
+    _picture(4).save(local, "JPEG")
+    args = ([url, "b", "c"], {url: "dmm", "b": "javdb", "c": "javbus"}, fetch)
+    check = await check_covers(*args, local_cover=local, keep_existing=False, number="STARS-813")
+    assert check.findings == []
+    assert {ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS} <= check.checked
+    assert "商品图" in check.notes[ImageReviewKind.COVER_MISMATCH]
+    # 番号对不上 / 没给番号: 维持原判
+    for number in ("STARS-814", None):
+        check = await check_covers(*args, local_cover=local, keep_existing=False, number=number)
+        assert _kinds(check) == {ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS}
+        assert check.notes == {}
+
+
+@pytest.mark.asyncio
+async def test_self_identifying_primary_still_reports_low_resolution(tmp_path: Path) -> None:
+    url = "https://x.example/stars813pl.jpg"
+    fetch = _Fetcher(tmp_path, {url: _picture(1, (320, 200))})
+    check = await check_covers([url], {url: "dmm"}, fetch, number="STARS-813")
+    assert _kinds(check) == {ImageReviewKind.LOW_RESOLUTION}

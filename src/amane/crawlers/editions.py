@@ -226,6 +226,26 @@ def cid_suffix(number: str, content_id: str) -> str | None:
     return parts.suffix
 
 
+_NUMBER_SPLIT = re.compile(r"^(?P<prefix>.*?)-?(?P<digits>\d+)$")
+
+
+def url_names_number(url: str, number: str) -> bool:
+    """图片 / 页面网址 (路径部分) 里带着本片的番号: 字母前缀 + 数字, 允许补零、前面带店铺数字或字母前缀.
+
+    ``1stars813pl.jpg`` / ``1DT-VDD174.jpg`` / ``h_491fsbk00006pl.jpg`` 对 ``STARS-813`` / ``VDD-174`` / ``FSBK-006`` 命中;
+    判法: 逐个路径段 (去掉域名与查询串) 找 ``前缀[-_]?0*数字``, 左边不能紧挨字母 (``sis`` 不命中 ``ssis``),
+    右边不能再接数字 (813 不命中 8130), 数字之后接字母 (``pl`` / ``jp`` 之类) 不碍事. 番号拆不出字母前缀或数字时为假.
+    """
+    match = _NUMBER_SPLIT.match(re.sub(r"[^0-9a-z-]", "", number.lower().replace("_", "-")))
+    if match is None or not re.search(r"[a-z]", match["prefix"]):
+        return False
+    prefix = re.sub(r"[^0-9a-z]", "", match["prefix"])
+    digits = match["digits"].lstrip("0") or "0"
+    pattern = re.compile(rf"(?<![a-z]){re.escape(prefix)}[-_]?0*{re.escape(digits)}(?!\d)")
+    path = re.sub(r"^[a-z][a-z0-9+.-]*://[^/]*", "", url.lower().split("?", 1)[0].split("#", 1)[0])
+    return any(pattern.search(segment) for segment in path.split("/"))
+
+
 def dvd_id_suffix(number: str, dvd_id: str | None) -> str | None:
     """品番是这个号 (含 ``-V`` / ``V`` 后缀) 时返回小写后缀, 否则 ``None``."""
     parsed = _parse_number(number)
