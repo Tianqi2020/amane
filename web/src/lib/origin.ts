@@ -25,6 +25,8 @@ const NFO_TAB_KEYS = {
   unmask: "tabs.unmask",
   unresolved: "tabs.unresolved",
   images: "tabs.images",
+  outputs: "tabs.outputs",
+  placeholders: "tabs.placeholders",
 } as const satisfies Record<string, ParseKeys<"nfoReviews">>;
 
 const SYSTEM_TAB_KEYS = {
