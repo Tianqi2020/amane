@@ -44,6 +44,7 @@ from ..db.actor_person import (
 )
 from ..db.models import Actor, ActorFieldReviewKind, TaskType
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
+from ..db.repos.actor_field_reviews import AUTO_PRIORITY
 from ..enums import ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
 from ..net.errors import FailureReason, SourceError
@@ -612,6 +613,17 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )
             for vote in resolution.conflicts
         ]
+        drafts.extend(  # 身体数据票数打平: 按资料来源顺序已采用优先站的值, 记已结案的一行 (候选保留, 可改判)
+            ActorFieldReviewDraft(
+                field=vote.field,
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
+                kept_value=_scalar_of(vote.winner),
+                reason=f"独立来源票数相同, 按资料来源顺序采用 {vote.winner_site} 的值",
+                resolution=AUTO_PRIORITY,
+            )
+            for vote in resolution.tiebreaks
+        )
         drafts.extend(
             ActorFieldReviewDraft(
                 field=f"source:{site}",
