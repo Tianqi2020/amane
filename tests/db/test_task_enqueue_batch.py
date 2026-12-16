@@ -399,3 +399,68 @@ async def test_full_rescrape_is_not_absorbed_by_a_running_site_followup(repo: Re
     assert full.id == queued.id
     stored = await repo.get_task(queued.id or 0)
     assert stored is not None and "only_sites" not in stored.payload
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "existing_payload",
+    [
+        {"actor_id": 51, "only_changed": True},
+        {"actor_id": 51, "no_defer": True},
+        {"actor_id": 51, "only_sites": ["javdb"]},
+        {"actor_id": 51, "use_cache": []},
+    ],
+)
+async def test_offline_recompute_does_not_downgrade_queued_online_task(
+    repo: Repository, existing_payload: dict[str, object]
+) -> None:
+    """B2: 新来的离线重算 (offline) 只复用排队中的联网任务, 不改它的载荷 (月度核对 / javdb 补抓 / 站点重试 / 完整刮削都照常联网)."""
+    queued = await repo.create_task(TaskType.ACTOR_SCRAPE, dict(existing_payload), priority=-2)
+    [again] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 51, "offline": True}], priority=-1)
+    assert again.id == queued.id
+    stored = await repo.get_task(queued.id or 0)
+    assert stored is not None
+    assert stored.payload == existing_payload
+    assert stored.priority == -2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_online_scrape_replaces_queued_offline_task(repo: Repository) -> None:
+    """B2: 排队中的离线重算被要联网的请求复用时, 载荷换成新请求的 (保持原行为); 两个离线请求互相复用."""
+    queued = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 52, "offline": True}, priority=-2)
+    [dup] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 52, "offline": True}], priority=-2)
+    assert dup.id == queued.id
+    [full] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 52, "use_cache": []}], priority=0)
+    assert full.id == queued.id
+    stored = await repo.get_task(queued.id or 0)
+    assert stored is not None
+    assert stored.payload == {"actor_id": 52, "use_cache": []}
+    assert stored.priority == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_online_scrape_is_not_absorbed_by_a_running_offline_task(repo: Repository) -> None:
+    """B2: 在跑的是离线重算时, 要联网的完整刮削另排一条; 新来的离线请求则复用在跑的那条."""
+    running = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 53, "offline": True}, priority=-2)
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == running.id
+    [same] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 53, "offline": True}], priority=-2)
+    assert same.id == running.id
+    [full] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 53, "use_cache": []}], priority=0)
+    assert full.id != running.id
+    assert full.payload == {"actor_id": 53, "use_cache": []}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_running_and_queued_rows_pick_queued_deterministically(repo: Repository) -> None:
+    """问题 13: 同一演员既有在跑 (RUNNING) 又有排队 (QUEUED) 的行时, 新请求确定地复用排队的那条."""
+    running = await repo.create_task(TaskType.ACTOR_SCRAPE, {"actor_id": 55, "only_sites": ["javdb"]}, priority=-2)
+    claimed = await repo.claim_next_task()
+    assert claimed is not None and claimed.id == running.id
+    [queued] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 55, "use_cache": []}], priority=0)
+    assert queued.id != running.id
+    for _ in range(3):
+        [again] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 55}], priority=0)
+        assert again.id == queued.id
+    [offline] = await repo.create_tasks(TaskType.ACTOR_SCRAPE, [{"actor_id": 55, "offline": True}], priority=0)
+    assert offline.id == queued.id
