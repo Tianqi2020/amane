@@ -194,7 +194,7 @@ async def test_cancel_reaches_retiring_worker(
 async def test_stop_workers_cancels_running(
     swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime], safe_path: Path
 ) -> None:
-    """关闭编排取消活跃任务并收敛到终态."""
+    """关闭编排取消活跃任务并收敛: 白名单类型 (REFRESH 在内, 重跑无害) 放回 QUEUED, 不加重试次数."""
     client, blocker, runtime = swap_client
     library_id = await _create_library(client, safe_path)
 
@@ -203,15 +203,17 @@ async def test_stop_workers_cancels_running(
 
     await asyncio.wait_for(runtime.stop_workers(closing=False), timeout=5)
 
-    failed = await _await_status(client, task_id, "failed")
-    assert failed["error"] == CANCEL_ERROR
+    row = await runtime.repo.get_task(task_id)
+    assert row is not None
+    assert row.status == TaskStatus.QUEUED
+    assert row.started_at is None and row.retries == 0
 
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_stop_workers_requeues_scrape(
     swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime], safe_path: Path
 ) -> None:
-    """关闭编排: 运行中的刮削类放回 QUEUED (不加重试次数), 其余标失败."""
+    """关闭编排: 运行中的白名单类型放回 QUEUED (不加重试次数); 不在白名单里的标失败 (见 test_worker 的白名单测试)."""
     client, blocker, runtime = swap_client
     library_id = await _create_library(client, safe_path)
 
@@ -239,8 +241,8 @@ async def test_stop_workers_requeues_scrape(
     assert row is not None
     assert row.status == TaskStatus.QUEUED
     assert row.started_at is None and row.retries == 0
-    failed = await _await_status(client, refresh_id, "failed")
-    assert failed["error"] == CANCEL_ERROR
+    refresh_row = await runtime.repo.get_task(refresh_id)
+    assert refresh_row is not None and refresh_row.status == TaskStatus.QUEUED
 
 
 @pytest.mark.asyncio(loop_scope="function")
