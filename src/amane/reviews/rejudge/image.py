@@ -1,7 +1,7 @@
 """封面待审的重审 (``image_reviews``).
 
 只用审核行里存的候选图宽高与距离、``MISMATCH_DISTANCE`` / ``LOW_RESOLUTION_SHORT_SIDE``、影片现在的主选封面网址和
-「保留已有图片」设置; 不读本地图、不联网. 「保留已有图片」是用户有意关着的 (按现配置判, 不替用户改设置).
+「保留已有图片」设置、影片番号 (主选封面网址带着本片番号就自证身份, 见 ``cover_review``); 不读本地图、不联网. 「保留已有图片」是用户有意关着的 (按现配置判, 不替用户改设置).
 处理中 (``PROCESSING``) 的行不动.
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from ...crawlers.editions import url_names_number
 from ...db.models import (
     ImageReview,
     ImageReviewKind,
@@ -17,6 +18,7 @@ from ...db.models import (
     ImageReviewStatus,
     Metadata,
 )
+from ...handlers.cover_review import SELF_IDENTIFIED_NOTE
 from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
@@ -36,7 +38,7 @@ def _short_side(candidate: dict[str, Any]) -> int | None:
 
 
 def judge_image(
-    review: ImageReview, *, thumb_urls: Sequence[str] | None, keep_existing: bool
+    review: ImageReview, *, thumb_urls: Sequence[str] | None, keep_existing: bool, number: str | None = None
 ) -> tuple[RejudgeOutcome, str]:
     """一条封面待审的离线判定: (结果, 理由). ``thumb_urls`` 为 ``None`` 表示影片已不存在."""
     if thumb_urls is None:
@@ -55,6 +57,9 @@ def judge_image(
         if side >= LOW_RESOLUTION_SHORT_SIDE:
             return RejudgeOutcome.WITHDRAW, f"主选封面短边 {side} 像素, 不低于现行阈值 {LOW_RESOLUTION_SHORT_SIDE}"
         return RejudgeOutcome.KEEP, f"主选封面短边 {side} 像素, 仍低于阈值 {LOW_RESOLUTION_SHORT_SIDE}"
+    self_identified = bool(number) and url_names_number(str(primary.get("url")), number or "")
+    if self_identified and review.kind in (ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS):
+        return RejudgeOutcome.WITHDRAW, SELF_IDENTIFIED_NOTE
     if review.kind is ImageReviewKind.COVER_MISMATCH:
         distances = [c.get("distance") for c in review.candidates if c.get("role") == "other"]
         known = [d for d in distances if isinstance(d, int)]
@@ -92,7 +97,10 @@ class ImageRejudger(RowRejudger):
             assert row.id is not None
             meta = metas.get(row.metadata_id)
             outcome, reason = judge_image(
-                row, thumb_urls=list(meta.thumb_urls) if meta is not None else None, keep_existing=keep_existing
+                row,
+                thumb_urls=list(meta.thumb_urls) if meta is not None else None,
+                keep_existing=keep_existing,
+                number=meta.number if meta is not None else None,
             )
             out.append(
                 RejudgeVerdict(
