@@ -227,3 +227,28 @@ async def test_rescue_failed_task_ids_only_counts_unresolved_rows(repo: Reposito
         movie.id, 43, [RescueOutcome(site="surugaya", status="accepted")], fault_threshold=3
     )
     assert await repo.rescue_failed_task_ids([41]) == set()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_browser_paused_is_not_site_health_and_refunds_the_retry(repo: Repository) -> None:
+    """Q229: 浏览器暂停造成的失败 (没发请求) 记失败行但不计站点健康; 补抓排出后的这次失败退回那次补抓次数."""
+    ids = [(await _movie(repo, f"ABP-{i:03d}")).id or 0 for i in range(1, 5)]
+    for movie_id in ids:
+        res = await repo.record_rescue_outcomes(movie_id, None, [_fail(reason="browser_paused")], fault_threshold=2)
+        assert res.faulty_sites == ()
+    assert await repo.rescue_site_health() == []
+    assert len(await repo.unresolved_rescue_failures("surugaya")) == 4
+
+    (row, *_) = await repo.unresolved_rescue_failures("surugaya")
+    await repo.mark_rescue_retried([row.id or 0])  # 补抓排出
+    await repo.record_rescue_outcomes(row.metadata_id, 9, [_fail(reason="browser_paused")], fault_threshold=2)
+    again = next(r for r in await repo.unresolved_rescue_failures("surugaya") if r.id == row.id)
+    assert again.retries == 0  # 退回
+    await repo.record_rescue_outcomes(row.metadata_id, 10, [_fail(reason="browser_paused")], fault_threshold=2)
+    again = next(r for r in await repo.unresolved_rescue_failures("surugaya") if r.id == row.id)
+    assert again.retries == 0  # 不重复退 (也不会变负)
+
+    await repo.mark_rescue_retried([row.id or 0])
+    await repo.record_rescue_outcomes(row.metadata_id, 11, [_fail(reason="cloudflare_challenge")], fault_threshold=2)
+    again = next(r for r in await repo.unresolved_rescue_failures("surugaya") if r.id == row.id)
+    assert again.retries == 1  # 真实失败照旧占一次

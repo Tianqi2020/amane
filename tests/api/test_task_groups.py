@@ -305,7 +305,8 @@ class TestClearReasonsAndCancel:
         )
         await _set(repo, child.id or 0, status=TaskStatus.DONE, finished_at=_utcnow(), group_id=other.id)
         res = (await client.post("task-groups/clear", json={"group_ids": [mine.id]})).json()
-        assert res["deleted_tasks"] == 0 and res["skipped"] == 1
+        # 留下的父任务只因后续在组外而保留, 请求已结束: 归档而不是算「仍有任务留下」.
+        assert res["deleted_tasks"] == 0 and res["skipped"] == 0 and res["archived"] == 1
         assert res["skipped_failed_descendants"] == 0 and res["skipped_pending_descendants"] == 0
         assert res["skipped_other_group_descendants"] == 1
         assert res["groups"][0]["skipped_other_group_descendants"] == 1

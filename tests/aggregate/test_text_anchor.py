@@ -229,3 +229,32 @@ async def test_romanized_series_yields_to_later_japanese_source() -> None:
     )
     assert result.metadata.series == "日本語シリーズ"
     assert not result.field_notes.get("series")
+
+
+@pytest.mark.asyncio
+async def test_remaster_label_series_is_skipped_for_the_original_series() -> None:
+    """DMM 把リマスター版的系列写成「AIリマスター（片商）」: 这是版本标记, 取链上别的来源给的原作系列."""
+    result = await _run_chain(
+        [(DMM, _meta(series="AIリマスター（SODクリエイト）")), (LIB, _meta(series="人間○○"))], field_language=JP
+    )
+    assert result.metadata.series == "人間○○"
+    assert result.field_sources["series"] == str(LIB)
+    assert result.field_notes["series"] == [f"edition_label:{DMM}"]
+
+
+@pytest.mark.asyncio
+async def test_remaster_label_series_alone_leaves_series_empty() -> None:
+    result = await _run_chain([(DMM, _meta(series="AIリマスター（SODクリエイト）"))], field_language=JP)
+    assert not result.metadata.series
+
+
+@pytest.mark.asyncio
+async def test_custom_marker_is_stripped_from_source_series() -> None:
+    result = await _run_chain([(DMM, _meta(series="(自定义)優等生調教"))], field_language=JP)
+    assert result.metadata.series == "優等生調教"
+
+
+def test_legacy_nfo_series_marker_is_stripped() -> None:
+    from amane.handlers.legacy_nfo import metadata_update
+
+    assert metadata_update(MetadataField.SERIES, "(自定义)優等生調教") == {"series": "優等生調教"}

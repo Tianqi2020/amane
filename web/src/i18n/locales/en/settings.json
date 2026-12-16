@@ -1312,11 +1312,11 @@
       },
       "gate_disabled_kinds": {
         "label": "Categories that no longer block organizing",
-        "description": "Empty by default: pending items of every category block organizing (categories added later block too). A film with pending items in a category that is not switched off is not organized: the video is not moved and no NFO or images are written, it stays in place until handled under Reviews > Pre-organize check. Selected categories no longer block (their items are still recorded). The \"Actor not verified\" kind is a hint only and never blocks, whether selected or not. The transgender / crossdresser actor flag is only a flag and never blocks",
+        "description": "Empty by default: pending items of every category block organizing (categories added later block too). A film with pending items in a category that is not switched off is not organized: the video is not moved and no NFO or images are written, it stays in place until handled under Reviews > Pre-organize check. Selected categories no longer block (their items are still recorded). The \"Actor not verified\" and \"Actor field reviews\" kinds are hints only and never block, whether selected or not (organizing does not write actor height, measurements or birthday). The transgender / crossdresser actor flag is only a flag and never blocks",
         "$": {
           "options": {
             "nfo_field": "NFO field conflicts",
-            "actor_field": "Actor field reviews (conflicts, suspected wrong person)",
+            "actor_field": "Actor field reviews (conflicts, suspected wrong person; hint only, never blocks organizing)",
             "actor_unverified": "Actor not verified (hint only, never blocks organizing)",
             "actor_unscraped": "Actor profile not scraped",
             "facet_dedup": "Actor / studio / publisher / series / director spelling dedup",
@@ -1483,6 +1483,14 @@
         "challenge_reprobe_minutes": {
           "label": "Challenge Re-probe (minutes)",
           "description": "While a challenged site is routed through the solver, let one request retry directly every this many minutes (skipped when reusable clearance exists); 0 disables"
+        },
+        "failure_pause_threshold": {
+          "label": "Failure Pause Threshold",
+          "description": "After this many consecutive failures where every backend returns no usable page for a site, pause browser fetches for it; 0 disables"
+        },
+        "failure_pause_minutes": {
+          "label": "Failure Pause (minutes)",
+          "description": "While paused, fetches for the site fail immediately without sending requests; the film is recorded as a failed rescue site and retried automatically after recovery. After expiry one probe is let through; another failure doubles the pause (up to 8x); 0 disables"
         },
         "solver_reuse_proxy": {
           "label": "Reuse Proxy",

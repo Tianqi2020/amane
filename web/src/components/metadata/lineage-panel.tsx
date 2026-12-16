@@ -13,12 +13,15 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   lineageChooseSourceMutation,
   lineageMovieOptions,
 } from "@/client/@tanstack/react-query.gen";
+import type { LineageFieldSource } from "@/client/types.gen";
+import { SortableTh } from "@/components/common/sortable-th";
+import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 import { BARRED_VERDICTS, useLineageLabels } from "./lineage-labels";
 
 function shown(value: unknown): string {
@@ -26,12 +29,15 @@ function shown(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+type PanelSortKey = "field" | "value" | "source" | "verdict";
+
 /** 影片详情「字段来源」: 每个字段、每张图的来源站、判定和依据; 悬停看依据. */
 export function LineagePanel({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("lineage");
   const labels = useLineageLabels();
   const [open, setOpen] = useState(false);
   const queryClient = useQueryClient();
+  const sort = useLocalSort<PanelSortKey>();
   // 提示与分歧卡片不能藏在折叠里: 一直查 (只读、很轻), 表格才跟着展开.
   const { data, isLoading } = useQuery({
     ...lineageMovieOptions({ path: { metadata_id: metadataId } }),
@@ -49,6 +55,17 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
     },
     onError: () => notifications.show({ color: "red", message: t("choose.failed") }),
   });
+  // 字段表一次取全 (嵌在详情页里的小表): 前端排序, 按显示出来的文字排
+  const accessors = useMemo<SortAccessors<LineageFieldSource, PanelSortKey>>(
+    () => ({
+      field: (row) => row.field,
+      value: (row) => shown(row.value),
+      source: (row) => (row.origin === "site" ? (row.source_key ?? "") : labels.origin(row.origin)),
+      verdict: (row) => (row.verdict ? labels.verdict(row.verdict) : null),
+    }),
+    [labels],
+  );
+  const fields = useSortedRows(data?.fields ?? [], accessors, sort.sortBy, sort.order);
   const pick = (field: string, site: string, keepLocked: boolean) =>
     choose.mutate({
       path: { metadata_id: metadataId },
@@ -149,14 +166,14 @@ export function LineagePanel({ metadataId }: { metadataId: number }) {
           <Table mt="sm" withRowBorders verticalSpacing={4} fz="sm">
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>{t("col.field")}</Table.Th>
-                <Table.Th>{t("col.value")}</Table.Th>
-                <Table.Th>{t("col.source")}</Table.Th>
-                <Table.Th>{t("col.verdict")}</Table.Th>
+                <SortableTh field="field" label={t("col.field")} {...sort} />
+                <SortableTh field="value" label={t("col.value")} {...sort} />
+                <SortableTh field="source" label={t("col.source")} {...sort} />
+                <SortableTh field="verdict" label={t("col.verdict")} {...sort} />
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
-              {data.fields.map((row) => (
+              {fields.map((row) => (
                 <Table.Tr key={`${row.field}-${row.group ?? ""}-${row.item_index}`}>
                   <Table.Td>
                     {row.field}

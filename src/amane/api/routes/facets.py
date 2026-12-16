@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query
 from ...crawlers.r18dev_version import imported_at
 from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetNameRevert, FacetSortField, SortOrder
 from ...db.repo_types import FacetBatchResult, FacetItem
+from ...db.review_sort import FilmRuleSortField  # (fork)
 from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_report
 from ...handlers.tag_translation import follow_tag_translations
 from ...utils.model import to_resp
@@ -84,11 +85,13 @@ async def list_film_rules(
     kind: Annotated[FacetKind | None, Query(description="只看片商 (studio) 或发行商 (publisher)")] = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=1000)] = 50,
+    sort: FilmRuleSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> FacetFilmRuleListResponse:
     """逐片结论 (影片 + 字段 + 来源名 → 显示名, 新的在前), 只读: 「同步片商 / 厂牌名」把名字按片改成各自牌子的显示名时记下, 重刮时照此写回."""
     if kind is not None and kind not in NAME_KINDS:
         raise HTTPException(status_code=400, detail="只有片商和发行商有逐片结论")
-    rows, total = await repo.list_film_rules(kind, offset=offset, limit=limit)
+    rows, total = await repo.list_film_rules(kind, offset=offset, limit=limit, sort=sort, order=order)
     return FacetFilmRuleListResponse(
         items=[
             FacetFilmRuleResponse(

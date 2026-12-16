@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import pytest
-from sqlmodel import col, select
+from sqlmodel import select
 
 from amane.config import HotSettings, NfoConfig, ScrapingConfig
 from amane.db.models import (
@@ -141,20 +141,35 @@ async def test_manual_release_lets_file_through_until_new_item(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_actor_review_blocks_the_actors_film(
+async def test_unscraped_actor_blocks_the_actors_film(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
+    lib_id, _, media_id, video = await _setup(repo, tmp_path, actors=["甲"])  # 演员还没刮削过
+    result = await _run(repo, resource_store, lib_id, media_id)
+    assert (result.organized, result.conflicts[0].reason) == (0, OrganizeConflictReason.unresolved_reviews)
+    assert video.exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_field_conflict_does_not_block_organize(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """演员字段冲突 (生日 / 身高 / 三围) 不挡落盘: 整理不写这些字段, 只有推送演员资料才写; 待审行仍在."""
     lib_id, _, media_id, video = await _setup(repo, tmp_path, actors=["甲"])
-    async with repo._session() as session:
-        actor_id = (await session.exec(select(Actor.id).where(col(Actor.name) == "甲"))).one()
+    async with repo._write_session() as session:
+        actor = (await session.exec(select(Actor))).one()
+        actor.last_scraped_at = datetime.now(UTC)
+        session.add(actor)
+        await session.commit()
+        actor_id = actor.id
     assert actor_id is not None
     await repo.replace_actor_field_reviews(
         actor_id,
         [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, {"1990-01-01": ["a"]}, None, "分歧")],
     )
-    result = await _run(repo, resource_store, lib_id, media_id)
-    assert (result.organized, result.conflicts[0].reason) == (0, OrganizeConflictReason.unresolved_reviews)
-    assert video.exists()
+    assert (await _run(repo, resource_store, lib_id, media_id)).organized == 1
+    assert not video.exists()
+    assert [r.field for r in await repo.list_actor_field_reviews(actor_id=actor_id)] == ["birthday"]
 
 
 async def _second_film(repo: Repository, lib_id: int, root: Path, number: str) -> tuple[int, int]:
@@ -301,10 +316,11 @@ async def test_unverified_actor_review_is_only_a_hint(
     assert [r.field for r in await repo.list_actor_field_reviews(actor_id=actor_id)] == ["source:javdb"]
 
 
-def test_enabled_kinds_never_includes_unverified() -> None:
+def test_enabled_kinds_never_includes_hint_kinds() -> None:
     from amane.db.models import UnresolvedKind
     from amane.handlers.unresolved import enabled_kinds
 
     assert UnresolvedKind.ACTOR_UNVERIFIED not in enabled_kinds(HotSettings())
-    assert UnresolvedKind.ACTOR_FIELD in enabled_kinds(HotSettings())
+    assert UnresolvedKind.ACTOR_FIELD not in enabled_kinds(HotSettings())  # 演员字段待审同样只作提示
+    assert UnresolvedKind.ACTOR_UNSCRAPED in enabled_kinds(HotSettings())
     assert UnresolvedKind.ACTOR_UNVERIFIED not in enabled_kinds(HotSettings(nfo=NfoConfig(gate_disabled_kinds=[])))
