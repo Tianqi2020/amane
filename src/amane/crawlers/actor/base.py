@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, ClassVar, Protocol
 
 import structlog
@@ -19,6 +20,11 @@ if TYPE_CHECKING:
     from ...enums import SiteName
     from ..base import CrawlerProfile
     from ..http import HttpClient
+
+
+searched_urls: ContextVar[list[str] | None] = ContextVar("actor_searched_urls", default=None)
+"""(fork, Q230) 演员刮削设一个空列表; 爬虫搜索阶段拿到详情页网址就追加进去. 取回被排队上限取消 (任务上下文是拷贝, 只有共享的可变列表能带出
+来) 时, 补抓任务凭它直接取详情页, 不再重新搜索 (``handlers/actor_defer.py``)."""
 
 
 class ActorFetcher(Protocol):
@@ -105,6 +111,9 @@ class ActorCrawler(ABC):
         url = await self._search(name)
         if not url:
             return None
+        sink = searched_urls.get()
+        if sink is not None:
+            sink.append(url)
         return await self._scrape(url)
 
     async def check_connectivity(self) -> ConnectivityOutcome:

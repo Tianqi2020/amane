@@ -1367,6 +1367,10 @@ class ActorScrapePayload(BaseModel):
         default=False,
         description="(fork) 补抓被推迟的站 (``handlers/actor_defer.py``): 不设排队上限, 一直等限速许可",
     )
+    known_urls: dict[str, str] = Field(
+        default_factory=dict,
+        description="(fork, Q230) 站名 → 已搜到的详情页网址: 排队放弃的站在补抓任务里直接取该页, 不重新搜索",
+    )
     ask_javdb: bool = Field(
         default=False,
         description="(fork) 用户手动重刮: javdb 按需模式下也请求 javdb (``handlers/actor_javdb_gate.py``); 批量触发不设",
