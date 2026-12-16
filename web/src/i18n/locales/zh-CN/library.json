@@ -8,6 +8,17 @@
     "autoOrganizeDisabled": "已关闭这些库的自动整理 (它们的整理去向被删了): {{names}}",
     "seriesCheckDisabled": "这些库的系列检查已改为「不检查」 (它们的纠错去向被删了): {{names}}"
   },
+  "cleanupDialog": {
+    "menu": "清理…",
+    "title": "清理",
+    "tabs": {
+      "records": "失效记录",
+      "files": "无效文件与残留目录",
+      "legacy": "整理后的旧文件",
+      "imageTrash": "旧图片回收站"
+    }
+  },
+
   "actionGroups": {
     "menuLabel": "更多操作",
     "scan": "扫描与刮削",
