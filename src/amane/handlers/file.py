@@ -37,6 +37,7 @@ from ..library import (
 from ..library.journal import JournalOp, get_journal
 from ..library.outputs import OutputKind, OutputOwner, output_owner, owned_by
 from ..library.rules import WORK_LOG_FILENAME, is_in_reserved_dir
+from ..lineage.basis import basis_for
 from ..media import (
     CoverKind,
     ResourceStore,
@@ -835,17 +836,20 @@ async def execute_file_operations(
                     )
                     is NfoBackupOutcome.EXTRA_BACKUP
                 )
-            await write_nfo_file(
-                metadata,
-                paths.nfo,
-                nfo_options,
-                has_subtitle=file_info.has_subtitle,
-                definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
-                frame_rate_label=frame_rate_label(media_file.video_frame_rate),
-                format3d=effective_format3d(media_file, is_vr=metadata.vr),
-                library_root=library_root,
-                actor_genders=actor_genders,
-            )
+            # 第三层依据: 这份 NFO 依据的值 / 来源 / 设置 (读不到第二层时为空, 不挡写盘).
+            basis = await basis_for(metadata, nfo_options)
+            with output_owner(basis=basis):
+                await write_nfo_file(
+                    metadata,
+                    paths.nfo,
+                    nfo_options,
+                    has_subtitle=file_info.has_subtitle,
+                    definition_label=nfo_definition_label(file_info.definition, is_vr=metadata.vr),
+                    frame_rate_label=frame_rate_label(media_file.video_frame_rate),
+                    format3d=effective_format3d(media_file, is_vr=metadata.vr),
+                    library_root=library_root,
+                    actor_genders=actor_genders,
+                )
 
         # 字幕按模板落到 video_dest 侧.
         if org_result.outcome is PlaceOutcome.PLACED and org_result.dest and library is not None and subtitles:
