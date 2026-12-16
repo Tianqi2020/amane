@@ -38,6 +38,8 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.JAVLIBRARY_SYNC: 1,  # (fork)
     TaskType.FORUM_SEARCH: 1,  # (fork) 一个浏览器配置目录只能一个任务用
     TaskType.REVIEW_REJUDGE: 1,  # (fork) 冲突审核重审一次一个 (会合并演员、改审核行)
+    TaskType.LINEAGE_BACKFILL: 1,  # (fork) 第二层补记一次一个
+    TaskType.SOURCES_PAGES_CHECK: 1,  # (fork) 页面原文核对一次一个 (只读)
     TaskType.FILE_MARKS: 1,  # (fork) 一次一个: 写 NFO 与图片, 大批量字幕变化时不并发压 NAS
     # (fork) 演员刮削的总速度由 javdb 的账号限速决定 (每位约 2 次请求, 每小时不过 240 次): 同时跑再多也不会更快,
     # 多出来的只在限速队列里干等并占着工作位, 别的任务 (简介翻译、重算) 排不上 (Q199: 25 个工作位全被占, 每位排队约 16 分钟).

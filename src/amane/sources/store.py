@@ -215,6 +215,11 @@ class SourcesStore:
         self._closed = False
 
     @property
+    def pages(self) -> RawPageStore | None:
+        """配套的详情页原文库 (没接原文库时为空: 只算哈希、不存正文)."""
+        return self._pages
+
+    @property
     def closed(self) -> bool:
         return self._closed
 

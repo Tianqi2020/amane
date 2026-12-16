@@ -207,6 +207,27 @@ def record_source_page(
     return page
 
 
+def replay_captured(pages: Iterable[CapturedPage], *, reused: str) -> list[CapturedPage]:
+    """进程缓存 / 留存页命中时没有发请求: 把当初截到的页面原样放回当前截取 (``origin_kind="reuse"``, ``fetched_at`` 保留原时刻,
+    ``origin_detail={"reused": <来源>}``), 这份快照才有页面作依据. 返回放回去的页面 (没有截取器时为空). 被截断的页没有正文, 不重放."""
+    out: list[CapturedPage] = []
+    for page in pages:
+        if page.truncated:
+            continue
+        replayed = record_source_page(
+            method=page.method,
+            url=page.url,
+            body=page.body,
+            content_type=page.content_type,
+            origin_kind="reuse",
+            origin_detail={"reused": reused},
+            fetched_at=page.fetched_at,
+        )
+        if replayed is not None:
+            out.append(replayed)
+    return out
+
+
 def discard_captured(pages: Iterable[CapturedPage]) -> None:
     """把这些页面从外层收集器里撤掉: 详情阶段内试探过、最后被否决的页面 (比如同一站里品番对不上的候选页) 不算这部片的原文."""
     outer = _capture_ctx.get()

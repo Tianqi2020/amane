@@ -24,6 +24,7 @@ from typing import Any
 import aiosqlite
 import structlog
 
+from ..build_info import code_version
 from ..db import raw_archive
 from . import append_only as ao
 
@@ -64,6 +65,12 @@ _TRANSLATION_COLUMNS = (
     "source_key TEXT, payload_sha256 TEXT, prompt_sha256 TEXT, model TEXT, model_basis TEXT, output TEXT, "
     "output_sha256 TEXT, cache_hit INTEGER, translated_at TEXT, retry_strategy TEXT"
 )
+_REPAIRS_DDL = (
+    "CREATE TABLE IF NOT EXISTS lineage_repairs ("
+    "id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, applied_at TEXT NOT NULL, rows INTEGER NOT NULL, "
+    "code_version TEXT NOT NULL, detail TEXT)"
+)
+"""存量就地补正的记录 (不是只追加表): 每次补正一行, 记名字、时间、行数与代码版本."""
 _DISAGREEMENT_COLUMNS = (
     "metadata_id INTEGER, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', task_id INTEGER, "
     "field TEXT NOT NULL, chosen_source TEXT, majority TEXT, values_by_site TEXT"
@@ -254,6 +261,68 @@ class LineageStore:
                 await conn.rollback()
                 raise
         return judgment_id
+
+    async def record_translations(
+        self,
+        number: str,
+        variant: str,
+        field: str,
+        rows: Sequence[Mapping[str, Any]],
+        *,
+        source: str,
+        note: str | None = None,
+    ) -> int:
+        """存量补记: 一个字段的译文记录, 挂在这部片当前判定下 (没有判定记 0); 这个字段已有当前记录时不动, 返回写入的行数 (幂等)."""
+        conn = await self.connection()
+        async with self._lock:
+            if await ao.current_rows(conn, TRANSLATIONS, {"number": number, "variant": variant, "field": field}):
+                return 0
+            current = await ao.current_rows(conn, JUDGMENTS, {"number": number, "variant": variant})
+            judgment_id = int(current[0]["id"]) if current else 0
+            ids = await ao.append_rows(
+                conn,
+                TRANSLATIONS,
+                [
+                    {**row, "judgment_id": judgment_id, "number": number, "variant": variant, "field": field}
+                    for row in rows
+                ],
+                key_columns=("number", "variant", "field"),
+                source=source,
+                note=note,
+                commit=False,
+            )
+            await conn.commit()
+            return len(ids)
+
+    async def repair_group_payload_sha(self) -> int:
+        """W15 存量: 按组记的字段 (``item_group`` 形如 ``r18dev:jp``) 来源行的快照哈希漏写了: 取同一判定里 ``site_key = item_group`` 的逐站结论上的哈希补回.
+        就地补一个漏写的指针, 不改任何值; 当前行与历史行都补. 结果记在 ``lineage_repairs`` (名字 ``group_payload_sha``), 重复跑为 0 行. 返回补了几行."""
+        conn = await self.connection()
+        async with self._lock:
+            await conn.execute(_REPAIRS_DDL)
+            cur = await conn.execute(
+                f"UPDATE {VALUES} SET payload_sha256 = ("
+                f" SELECT v.payload_sha256 FROM {VERDICTS} v"
+                f" WHERE v.judgment_id = {VALUES}.judgment_id AND v.site_key = {VALUES}.item_group"
+                " AND v.payload_sha256 IS NOT NULL LIMIT 1)"
+                f" WHERE origin = 'site' AND payload_sha256 IS NULL AND item_group IS NOT NULL AND source_key IS NOT NULL"
+                f" AND substr(item_group, 1, length(source_key) + 1) = source_key || ':'"
+                f" AND EXISTS (SELECT 1 FROM {VERDICTS} v WHERE v.judgment_id = {VALUES}.judgment_id"
+                f" AND v.site_key = {VALUES}.item_group AND v.payload_sha256 IS NOT NULL)"
+            )
+            rows = max(0, cur.rowcount)
+            await conn.execute(
+                "INSERT INTO lineage_repairs (name, applied_at, rows, code_version, detail) VALUES (?, ?, ?, ?, ?)",
+                (
+                    "group_payload_sha",
+                    ao.now_iso(),
+                    rows,
+                    code_version(),
+                    "按组字段来源行补快照哈希 (同判定下 site_key = item_group 的逐站结论)",
+                ),
+            )
+            await conn.commit()
+            return rows
 
     async def record_changes(
         self,
