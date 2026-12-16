@@ -41,6 +41,7 @@ RESOURCE = """
   <li class="breadcrumb-item"><a href="/boards/b-hd">高清有碼</a></li>
 </ol></nav>
 <section id="thread-attachments">
+  <div class="attach-quota">本版今日剩餘 <b>47</b> 次</div>
   <article class="attachment" data-slot-id="slot_1">
     <span class="file-name" title="ssis00961.zip">ssis00961.zip</span>
     <div class="file-meta"><span>1.9 KB</span></div>
@@ -51,7 +52,6 @@ RESOURCE = """
   </article>
   <article class="attachment"><span class="file-name">無 slot</span></article>
 </section>
-<div class="attach-quota">本版今日剩餘 <b>47</b> 次</div>
 """
 
 WALLET = (
@@ -177,23 +177,55 @@ def test_member_header_challenged() -> None:
     assert not member_header_challenged(None)
 
 
-def _attachment_html(inner: str, *, remaining: bool = True) -> str:
-    quota = '<div class="attach-quota"><span>本版今日剩餘</span><b>55 次</b></div>' if remaining else ""
+def _attachment_html(
+    inner: str, quota: str = '<div class="attach-quota"><span>本版今日剩餘</span><b>55 次</b></div>'
+) -> str:
     return f'<section id="thread-attachments">{quota}<article class="attachment" data-slot-id="s1">{inner}</article></section>'
 
 
-def test_quota_free_needs_marker_and_remaining_text() -> None:
-    free = '<span class="file-name">a.zip</span><button>按次數下載</button><strong>額度免費</strong><s>4 點</s>'
-    assert parse_resource_page(_attachment_html(free)).attachments[0].quota_free is True
-    assert parse_resource_page(_attachment_html(free, remaining=False)).attachments[0].quota_free is False
-    assert (
-        parse_resource_page(_attachment_html("<span>a.zip</span><button>下載</button>")).attachments[0].quota_free
-        is False
-    )
+def _verdict(inner: str) -> tuple[bool, bool]:
+    attachment = parse_resource_page(_attachment_html(inner)).attachments[0]
+    return attachment.quota_free, attachment.paid_evidence
 
 
-def test_paid_attachment_is_not_quota_free_even_with_remaining_text() -> None:
-    paid = '<span class="file-name">a.txt</span><span>原價 <s>8</s></span><button>4 點下載</button>'
-    assert parse_resource_page(_attachment_html(paid)).attachments[0].quota_free is False
-    mixed = paid + "額度免費"
-    assert parse_resource_page(_attachment_html(mixed)).attachments[0].quota_free is False
+TIERS_FREE = '<div class="price-tiers"><strong>額度免費</strong><s>4 點</s></div>'
+
+
+def test_quota_free_needs_the_clicked_button_to_say_so() -> None:
+    free = f'<span class="file-name">a.zip</span><div class="file-get"><button>按次數下載</button></div>{TIERS_FREE}'
+    assert _verdict(free) == (True, False)
+    assert _verdict(free.replace("按次數下載", "按次数下载")) == (True, False)
+    # 价目表写着额度免费, 但要点的按钮是别的: 不免费
+    for button in ("下載 4 點", "購買下載（4 點）", "使用點數下載", "4 點數下載", "4 积分下载", "4 點下載"):
+        inner = f'<div class="file-get"><button>{button}</button></div>{TIERS_FREE}'
+        assert _verdict(inner)[0] is False, button
+        assert _verdict(inner)[1] is True or button == "下載 4 點", button
+
+
+def test_button_count_must_be_exactly_one() -> None:
+    two = f'<div class="file-get"><button>按次數下載</button><button>按次數下載</button></div>{TIERS_FREE}'
+    none = f'<div class="file-get"></div>{TIERS_FREE}'
+    assert _verdict(two) == (False, False)
+    assert _verdict(none) == (False, False)
+
+
+def test_paid_evidence_in_file_meta_or_text_blocks_free() -> None:
+    meta = '<div class="file-meta"><span>262 B</span><span>原價 <s>8</s></span></div><div class="file-get"><button>按次數下載</button></div>'
+    assert _verdict(meta) == (False, True)
+    text = '<div class="file-get"><button>按次數下載</button></div><p>4 點下載</p>'
+    assert _verdict(text) == (False, True)
+
+
+def test_remaining_comes_from_the_attachment_section_only() -> None:
+    outside = '<div class="attach-quota"><b>9 次</b></div>' + _attachment_html("<span>x</span>", quota="")
+    assert parse_resource_page(outside).remaining is None
+    assert parse_resource_page(_attachment_html("<span>x</span>")).remaining == 55
+    zero = _attachment_html("<span>x</span>", quota='<div class="attach-quota">本版今日剩餘 0 次</div>')
+    assert parse_resource_page(zero).remaining == 0
+    nothing = _attachment_html("<span>x</span>", quota='<div class="attach-quota">本版今日剩餘</div>')
+    assert parse_resource_page(nothing).remaining is None
+
+
+def test_attachments_outside_the_section_are_ignored() -> None:
+    html = '<article class="attachment" data-slot-id="evil"></article>' + _attachment_html("<span>x</span>")
+    assert [a.slot_id for a in parse_resource_page(html).attachments] == ["s1"]

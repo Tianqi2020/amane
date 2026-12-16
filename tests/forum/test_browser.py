@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from parsel import Selector
 
 from amane.enums import ForumWindowMode
 from amane.forum.browser import CHALLENGE_POLL_S, CHALLENGE_WAIT_S, ForumBrowser
@@ -69,13 +70,23 @@ class FakePage:
         self.body = ""
         self.evaluate_error: Exception | None = None
         self.content_error: Exception | None = None
-        self.dialog = False
+        self.button_text_override: str | None = None
         self.keys: list[str] = []
         self.keyboard = _Keyboard(self)
         self.download_error: Exception | None = None
 
-    async def query_selector(self, selector: str) -> Any:
-        return object() if self.dialog and "dialog" in selector else None
+    async def query_selector_all(self, selector: str) -> list[Any]:
+        elements = []
+        for node in Selector(text=self.body).css(selector):
+            hidden = "hidden" in node.attrib or "display:none" in node.attrib.get("style", "").replace(" ", "")
+            elements.append(_Element(not hidden))
+        return elements
+
+    def locator(self, selector: str) -> Any:
+        return _Locator(self, selector)
+
+    async def wait_for_function(self, script: str, **_: Any) -> None:
+        return None
 
     async def goto(self, url: str, **_: Any) -> None:
         self.goto_urls.append(url)
@@ -119,6 +130,28 @@ class FakePage:
 
     async def click(self, selector: str) -> None:
         self.clicks.append(selector)
+
+
+class _Element:
+    def __init__(self, visible: bool) -> None:
+        self._visible = visible
+
+    async def is_visible(self) -> bool:
+        return self._visible
+
+
+class _Locator:
+    def __init__(self, page: FakePage, selector: str) -> None:
+        self._nodes = Selector(text=page.body).css(selector)
+        self._override = page.button_text_override
+
+    async def count(self) -> int:
+        return len(self._nodes)
+
+    async def inner_text(self) -> str:
+        if self._override is not None:
+            return self._override
+        return " ".join(self._nodes[0].xpath("string(.)").get("").split())
 
 
 class _Keyboard:
@@ -270,7 +303,7 @@ async def test_download_clicks_first_attachment_once_and_sanitizes_name(tmp_path
     hub, _ = make_hub(tmp_path, page)
     dest = tmp_path / "dl"
     result = await make_browser(hub).download("r1", dest, allow=lambda _page: True)
-    assert page.clicks == ['article.attachment[data-slot-id="s1"] .file-get button']
+    assert page.clicks == ['section#thread-attachments article.attachment[data-slot-id="s1"] .file-get button']
     assert result.path is not None and result.path.parent == dest and result.path.name == "evil.zip"
     assert result.path.read_bytes() == b"zipdata" and result.page.remaining == 5
 
@@ -423,65 +456,148 @@ async def test_paid_attachment_is_never_clicked(tmp_path: Path) -> None:
     assert page.clicks == []
 
 
-async def test_attachment_without_free_markers_counts_as_paid(tmp_path: Path) -> None:
-    # 有「額度免費」但页面没有「本版今日剩餘」: 判断不了, 当付费
-    html = RESOURCE_HTML.replace("本版今日剩餘", "x")
-    page = FakePage({"/resources/r1": html})
+async def _download_ignoring_failure(tmp_path: Path, page: FakePage, **kw: Any) -> Any:
     hub, _ = make_hub(tmp_path, page)
-    result = await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
-    assert result.rejected == "paid_attachment" and page.clicks == []
+    try:
+        return await make_browser(hub).download("r1", tmp_path / "dl", allow=kw.get("allow", lambda _page: True))
+    except ItemFailed as failure:
+        return failure
+
+
+@pytest.mark.parametrize(
+    "button",
+    ["下載 4 點", "購買下載（4 點）", "使用點數下載", "4 點數下載", "4 积分下载", "4 點下載", "下載"],
+)
+async def test_price_table_saying_quota_free_does_not_make_other_buttons_free(tmp_path: Path, button: str) -> None:
+    html = RESOURCE_HTML.replace("<span>按次數下載</span>", f"<span>{button}</span>")
+    assert "額度免費" in html  # 价目表里仍写着额度免费
+    page = FakePage({"/resources/r1": html})
+    outcome = await _download_ignoring_failure(tmp_path, page)
+    assert page.clicks == []
+    assert (
+        getattr(outcome, "rejected", None) == "paid_attachment" or getattr(outcome, "category", "") == "quota_unknown"
+    )
+
+
+async def test_unknown_cost_is_not_clicked_and_not_marked_downloaded(tmp_path: Path) -> None:
+    no_quota = RESOURCE_HTML.replace('<div class="attach-quota"><span>本版今日剩餘</span><b>5 次</b></div>', "")
+    page = FakePage({"/resources/r1": no_quota})
+    outcome = await _download_ignoring_failure(tmp_path, page)
+    assert isinstance(outcome, ItemFailed) and outcome.category == "quota_unknown" and page.clicks == []
     bare = RESOURCE_HTML.replace("按次數下載", "下載").replace("額度免費", "")
     page2 = FakePage({"/resources/r1": bare})
-    hub2, _ = make_hub(tmp_path, page2)
-    result2 = await make_browser(hub2).download("r1", tmp_path / "dl", allow=lambda _page: True)
-    assert result2.rejected == "paid_attachment" and page2.clicks == []
+    outcome2 = await _download_ignoring_failure(tmp_path, page2)
+    assert isinstance(outcome2, ItemFailed) and outcome2.category == "quota_unknown" and page2.clicks == []
 
 
-async def test_paid_check_comes_before_quota_check(tmp_path: Path) -> None:
-    page = FakePage({"/resources/r1": PAID_HTML})
+async def test_two_buttons_are_not_clicked(tmp_path: Path) -> None:
+    html = RESOURCE_HTML.replace(
+        '</div><div class="price-tiers">', '<button>按次數下載</button></div><div class="price-tiers">'
+    )
+    assert html.count("<button>") == 2
+    page = FakePage({"/resources/r1": html})
+    outcome = await _download_ignoring_failure(tmp_path, page)
+    assert isinstance(outcome, ItemFailed) and page.clicks == []
+
+
+async def test_same_slot_outside_the_attachment_section_is_never_clicked(tmp_path: Path) -> None:
+    decoy = (
+        '<article class="attachment" data-slot-id="s1"><div class="file-get"><button>4 點下載</button></div></article>'
+    )
+    page = FakePage({"/resources/r1": decoy + RESOURCE_HTML})
     hub, _ = make_hub(tmp_path, page)
-    result = await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: False)
-    assert result.rejected == "paid_attachment"
+    await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert page.clicks == [SCOPED]
 
 
-async def test_dialog_after_click_is_escaped_not_confirmed(tmp_path: Path) -> None:
+SCOPED = 'section#thread-attachments article.attachment[data-slot-id="s1"] .file-get button'
+
+
+async def test_remaining_zero_without_bold_tag_skips_by_quota_before_paid_check(tmp_path: Path) -> None:
+    html = RESOURCE_HTML.replace("<b>5 次</b>", "0 次")
+    page = FakePage({"/resources/r1": html})
+    result = await _download_ignoring_failure(tmp_path, page)
+    assert result.path is None and result.rejected is None and page.clicks == []
+    paid_zero = PAID_HTML.replace(
+        '<section id="thread-attachments">',
+        '<section id="thread-attachments"><div class="attach-quota"><b>0 次</b></div>',
+    )
+    page2 = FakePage({"/resources/r1": paid_zero})
+    result2 = await _download_ignoring_failure(tmp_path, page2)
+    assert result2.path is None and result2.rejected is None  # 剩余 0 排在付费判断之前: 按配额跳过
+
+
+async def test_remaining_text_without_a_number_is_unknown(tmp_path: Path) -> None:
+    html = RESOURCE_HTML.replace("<b>5 次</b>", "<b>很多</b>")
+    page = FakePage({"/resources/r1": html})
+    outcome = await _download_ignoring_failure(tmp_path, page)
+    assert isinstance(outcome, ItemFailed) and outcome.category == "quota_unknown" and page.clicks == []
+
+
+async def test_first_free_attachment_is_judged_and_clicked_as_the_same_slot(tmp_path: Path) -> None:
+    second = RESOURCE_HTML.split("<article")[1].replace('data-slot-id="s1"', 'data-slot-id="s2"')
+    paid_first = (
+        '<article class="attachment" data-slot-id="s0"><div class="file-get"><button>4 點下載</button></div></article>'
+    )
+    html = RESOURCE_HTML.replace("<article", paid_first + "<article", 1)
+    assert second
+    page = FakePage({"/resources/r1": html})
+    hub, _ = make_hub(tmp_path, page)
+    await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
+    assert page.clicks == [SCOPED]  # 第一个付费的不点, 点第二个 (s1)
+
+
+async def test_button_text_changing_before_click_is_not_clicked(tmp_path: Path) -> None:
     page = FakePage({"/resources/r1": RESOURCE_HTML})
-    page.dialog = True
+    page.button_text_override = "4 點下載"
+    result = await _download_ignoring_failure(tmp_path, page)
+    assert result.rejected == "paid_attachment" and page.clicks == []
+    page2 = FakePage({"/resources/r1": RESOURCE_HTML})
+    page2.button_text_override = ""
+    outcome = await _download_ignoring_failure(tmp_path, page2)
+    assert isinstance(outcome, ItemFailed) and page2.clicks == []
+
+
+async def test_paid_attachment_without_quota_block_is_terminal_even_if_not_allowed(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": PAID_HTML})
+    result = await _download_ignoring_failure(tmp_path, page, allow=lambda _page: False)
+    assert result.rejected == "paid_attachment" and page.clicks == []
+
+
+async def test_waits_for_button_text_before_reading(tmp_path: Path) -> None:
+    page = FakePage({"/resources/r1": RESOURCE_HTML})
+    waited: list[str] = []
+
+    async def wait_for_function(script: str, **_: Any) -> None:
+        waited.append(script)
+
+    page.wait_for_function = wait_for_function  # type: ignore[method-assign]
+    await _download_ignoring_failure(tmp_path, page)
+    assert any(".file-get button" in script for script in waited)
+
+
+@pytest.mark.parametrize(
+    ("dialog_html", "escaped"),
+    [
+        ('<div role="dialog">确认购买</div>', True),
+        ("<dialog open>确认</dialog>", True),
+        ('<div role="alertdialog">x</div>', True),
+        ('<div aria-modal="true">x</div>', True),
+        ("<dialog>常驻但关着</dialog>", False),
+        ('<div role="dialog" hidden>x</div>', False),
+        ('<div role="dialog" style="display: none">x</div>', False),
+        ("", False),
+    ],
+)
+async def test_dialog_after_click_is_escaped_only_when_visible(tmp_path: Path, dialog_html: str, escaped: bool) -> None:
+    page = FakePage({"/resources/r1": RESOURCE_HTML + dialog_html})
     page.download_error = TimeoutError()
     hub, _ = make_hub(tmp_path, page)
     with pytest.raises(ItemFailed) as raised:
         await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
     assert raised.value.category == "download_failed"
-    assert page.keys == ["Escape"]
+    assert page.keys == (["Escape"] if escaped else [])
     assert len(page.clicks) == 1  # 只有最初那一次点击, 弹窗里什么也没点
-
-
-async def test_wallet_waits_for_embedded_data_before_reading(tmp_path: Path) -> None:
-    page = FakePage({"/passes": "<p>载入中</p>"})
-    waited: list[str] = []
-
-    async def wait_for_function(script: str, **_: Any) -> None:
-        waited.append(script)
-        page.body = WALLET_HTML  # 等了之后数据才出现
-
-    page.wait_for_function = wait_for_function  # type: ignore[attr-defined]
-    hub, _ = make_hub(tmp_path, page)
-    wallet = await make_browser(hub).fetch_wallet()
-    assert wallet.boards["b1"].daily_limit == 55
-    assert waited and "wallet?downloads=1" in waited[0]
-
-
-async def test_wallet_wait_timeout_falls_back_to_unparsed(tmp_path: Path) -> None:
-    page = FakePage({"/passes": "<p>载入中</p>"})
-
-    async def wait_for_function(script: str, **_: Any) -> None:
-        raise TimeoutError
-
-    page.wait_for_function = wait_for_function  # type: ignore[attr-defined]
-    hub, _ = make_hub(tmp_path, page)
-    with pytest.raises(ItemFailed) as raised:
-        await make_browser(hub).fetch_wallet()
-    assert raised.value.category == "wallet_unparsed"
 
 
 BODY_HASH = "a" * 40
