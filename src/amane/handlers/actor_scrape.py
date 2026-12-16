@@ -42,7 +42,11 @@ from ..aggregate.stale import (
 )
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
+from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
+from ..crawlers.http import collect_details  # (fork)
+from ..crawlers.minnano_reuse import known_minnano_url  # (fork)
+from ..crawlers.parsing import is_same_name  # (fork)
 from ..crawlers.priority_lock import fetch_as_actor
 from ..crawlers.queue_clock import QueueClock  # (fork)
 from ..crawlers.site_roles import is_actor_image_site, is_actor_profile_site
@@ -262,6 +266,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         )  # (fork) 核对模式也要读旧快照
 
         actor_raw = dict(actor.raw or {})  # (fork) 放一边时退回的旧快照 (不看 use_cache)
+        # (fork) 已知的 minnano 演员页网址只在身份判定为 accepted 时用 (held / suspect / foreign 的页面可能是别人的)
+        known_urls: dict[str, str] = {}
+        if SiteName.MINNANO in sites and actor.id is not None:
+            records = await self._repo.list_actor_identity_records(actor.id)
+            if any(r.site == SiteName.MINNANO.value and r.status == "accepted" for r in records):
+                url = known_minnano_url(actor_raw)
+                if url is not None:
+                    known_urls[SiteName.MINNANO.value] = url
         rec.info(
             "actor scrape started",
             name=actor.name,
@@ -320,6 +332,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         attempts=attempts,
                         only_changed=payload.only_changed,  # (fork)
                         legacy_raw=actor_raw,  # (fork)
+                        known_url=known_urls.get(str(site)),  # (fork)
                         force_retry=payload.no_defer and str(site) in DEFERRABLE_SITES,  # (fork)
                         queue=QueueLimit(  # (fork)
                             clocks[str(site)],
@@ -516,8 +529,14 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 task_id=get_task_id(),
                 sites=ResourceSites.build(extra=image_origin),
             ):
+                landed = False
                 for url in merged.image_urls:
-                    await self._resource_store.acquire(url, self._web_client, kind="actor", size_policy=policy)
+                    if landed and is_minnano_thumbnail(url):
+                        # (fork) 前面已有图落盘: 125px 缩略图 (minnano 主机门每 6 秒一次) 留在候选里, 界面要用时经图片代理按需下载
+                        rec.info("actor image skipped: minnano thumbnail (earlier image landed)", url=url)
+                        continue
+                    got = await self._resource_store.acquire(url, self._web_client, kind="actor", size_policy=policy)
+                    landed = landed or got is not None
         await self.report_progress(progress_total - 1, progress_total, "images")
 
         # 本次没真正取到的站, 库里的旧快照保留 (数据三层: 外部原始数据): 缓存命中的原样不动 (含 _ 开头的内部键,
@@ -900,6 +919,7 @@ async def _fetch_site(
     queue: QueueLimit | None = None,  # (fork)
     legacy_raw: Mapping[str, object] | None = None,  # (fork)
     force_retry: bool = False,  # (fork)
+    known_url: str | None = None,  # (fork) 库里已记、身份判定通过的详情页网址 (``accepts_known_url`` 的来源跳过搜索)
 ) -> tuple[ActorMetadata | None, bool]:
     """单站获取. 缓存命中与爬虫缺失都不发请求; 其余按查找名逐个尝试. 返回结果与是否命中缓存.
 
@@ -910,7 +930,9 @@ async def _fetch_site(
     请求到的内容与库里快照相同 (``handlers/actor_refresh.py::snapshot_unchanged``) 时返回库里快照并按缓存命中处理 (库里原样不动).
 
     ``observations`` / ``attempts`` 给出时收第一层观测 (与影片同口径): 真请求拿到快照记进前者 (缓存复用的不收), 没找到 / 出错记进后者.
-    **只记快照与尝试, 不存原文页** (D1 = a 只存影片详情页): 演员爬虫没有「搜索 / 详情」两段, 分不出哪一次是详情页, 所以不截页面.
+    **原文页只存声明了详情阶段截取的来源** (D1 = a 放宽到 minnano): 其它演员爬虫没有「搜索 / 详情」两段, 分不出哪一次是详情页, 不截;
+    minnano 的演员页 (``capture_detail``) 随快照存进第一层, 给作品兜底来源 ``minnano_film`` 复用; 失败尝试 (``attempts``) 仍不带页面.
+    ``known_url`` 给出时先直接取该页 (跳过搜索), 名字对不上或取不到就退回按名字搜索.
     """
     rec = current()
     snapshot = raw_cache.get(site)
@@ -992,9 +1014,35 @@ async def _fetch_site(
             _attempt("error", type(exc).__name__)
             raise
 
+    async def _by_known_url() -> ActorMetadata | None:
+        """(fork) 库里已记有这位演员在本站的详情页网址且身份判定通过 (``known_url``): 直接取页, 跳过搜索. 取到的名字 / 别名与查找名
+        都对不上 (或页面取不到) 时当作没用上, 退回按名字搜索, 这次取到的页面也不留."""
+        if known_url is None or not (isinstance(crawler, ActorCrawler) and crawler.accepts_known_url):
+            return None
+        try:
+            meta = await crawler.fetch_known(known_url)
+        except SourceError as exc:
+            if exc.reason not in _LOOKUP_MISS_REASONS:
+                raise
+            collector.pages.clear()
+            return None
+        if meta is None:
+            collector.pages.clear()
+            return None
+        found = {n for n in (meta.name, *meta.aliases) if n}
+        if not any(is_same_name(known, wanted) for known in found for wanted in names):
+            rec.info("actor known url mismatch, falling back to search", site=site, url=known_url)
+            collector.pages.clear()
+            return None
+        rec.info("actor known url used: search skipped", site=site, url=known_url)
+        return meta
+
     async def _lookup_names() -> ActorMetadata | None:
         last_error: SourceError | None = None
         tried: set[str] = set()
+        known_meta = await _by_known_url()  # (fork)
+        if known_meta is not None:
+            return known_meta
         for name in names:
             # 不同写法落到同一个请求 (同一地址 / 检索词) 时只试一次: 异体字变体常和真名编码后相同.
             key = crawler.request_key(name) if isinstance(crawler, ActorCrawler) else name
@@ -1015,7 +1063,8 @@ async def _fetch_site(
             raise last_error
         return None
 
-    fetched = await invoke_source(site, _by_lookup_name)
+    with collect_details() as collector:  # (fork) 演员页原文 (minnano) 随快照存进第一层, 兜底来源之后复用
+        fetched = await invoke_source(site, _by_lookup_name)
     if fetched is None:
         if not attempted and not skipped:
             _attempt("miss")
@@ -1032,7 +1081,7 @@ async def _fetch_site(
                 payload=fetched.model_dump(exclude_none=False),
                 detail_url=fetched.source_url,
                 fetched_at=datetime.now(UTC),
-                pages=[],
+                pages=list(collector.pages),  # (fork) 只有声明了详情阶段截取的来源 (minnano) 才有页面
                 duration_ms=round((time.monotonic() - started_at) * 1000),
             )
         )

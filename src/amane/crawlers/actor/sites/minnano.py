@@ -21,6 +21,7 @@ from amane.utils.dates import normalize_calendar_date
 
 from ...base import CrawlerProfile
 from ...host_gate import MINNANO_HOST, MINNANO_INTERVAL, paced
+from ...http import capture_detail, discard_captured
 from ...parsing import extract_text, is_same_name, normalize_name
 from ..base import ActorCrawler
 from ..models import ActorMetadata
@@ -40,9 +41,18 @@ _CUP_RE = re.compile(r"([A-Z]+)カップ", re.IGNORECASE)
 _ACTRESS_HREF_RE = re.compile(r"actress\d+\.html", re.IGNORECASE)
 _WORK_DATE_RE = re.compile(r"^(\d{4})/(\d{2})/(\d{2})$")
 _MAX_TITLES = 100
+_THUMBNAIL_PATH = "/p_actress_125_125/"
+
+
+def is_minnano_thumbnail(url: str) -> bool:
+    """(fork) 是 minnano 主机上的 125px 缩略图 (``/p_actress_125_125/…``): 站点只给这一档, 同一位演员别的来源有图时不必先下载它."""
+    parts = urlsplit(url)
+    return (parts.hostname or "").lower() == MINNANO_HOST and _THUMBNAIL_PATH in parts.path
 
 
 class MinnanoActorCrawler(ActorCrawler):
+    accepts_known_url = True  # (fork) 库里已记有演员页网址时跳过搜索 (``handlers/actor_scrape.py``)
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
@@ -55,6 +65,11 @@ class MinnanoActorCrawler(ActorCrawler):
         )
 
     async def _search(self, name: str) -> str | None:
+        return (await self._search_page(name))[0]
+
+    async def _search_page(self, name: str) -> tuple[str | None, str | None]:
+        """搜索 → ``(演员页网址, 演员页原文)``. 精确命中时站点直接给演员页 (搜索请求的应答就是演员页), 原文随网址一并返回, 调用方不必
+        再取一次; 否则原文为 ``None``."""
         search_url = self._search_url(name)
         # 与按作品查的 minnano_film 来源同一主机: 经主机门合计限速.
         text = await paced(
@@ -67,17 +82,26 @@ class MinnanoActorCrawler(ActorCrawler):
             detail = extract_text(html, '//link[@rel="canonical"]/@href') or extract_text(
                 html, '//meta[@property="og:url"]/@content'
             )
-            if detail:
-                return detail
-            # 未命中则从头像路径回退.
-            img = extract_text(html, '//div[contains(@class,"thumb")]//img[contains(@src,"p_actress")]/@src')
-            if img:
-                m = re.search(r"/(\d+)\.jpg", img)
-                if m:
-                    return f"{self.base_url}/actress{m.group(1)}.html"
-            return None
+            if not detail:
+                # 未命中则从头像路径回退.
+                img = extract_text(html, '//div[contains(@class,"thumb")]//img[contains(@src,"p_actress")]/@src')
+                m = re.search(r"/(\d+)\.jpg", img) if img else None
+                detail = f"{self.base_url}/actress{m.group(1)}.html" if m else None
+            return detail, (text if detail else None)
 
-        return self._pick_search_hit(html, name)
+        return self._pick_search_hit(html, name), None
+
+    async def _fetch(self, name: str) -> ActorMetadata | None:
+        # (fork) 搜索精确命中时应答本身就是演员页: 直接解析, 不再取第二次. 搜索请求放进 ``capture_detail()``: 精确命中就保留这条真实
+        # 记录 (网址是搜索地址, 状态码 / 终址 / 渲染标记按实际值), 不是精确命中 (搜索结果列表) 或没找到就撤掉
+        with capture_detail() as search_capture:
+            url, text = await self._search_page(name)
+        if text is None:
+            discard_captured(search_capture.pages)
+            if not url:
+                return None
+            return await self._scrape(url)
+        return parse_minnano_detail(text, page_url=url or "", base_url=self.base_url)
 
     def _search_url(self, name: str) -> str:
         return f"{self.base_url}/search_result.php?search_scope=actress&search_word={quote(name)}&search=Go"
@@ -109,9 +133,11 @@ class MinnanoActorCrawler(ActorCrawler):
         return out
 
     async def _scrape(self, url: str) -> ActorMetadata | None:
-        text = await paced(
-            self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies)
-        )
+        # (fork) 演员页原文交给调用方的收集器 (``collect_details``), 存进第一层: 兜底来源 minnano_film 之后复用它, 不再重抓
+        with capture_detail():
+            text = await paced(
+                self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies)
+            )
         return parse_minnano_detail(text, page_url=url, base_url=self.base_url)
 
 
