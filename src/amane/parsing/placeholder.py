@@ -63,22 +63,20 @@ def is_placeholder(value: str | None) -> bool:
 #: 非演员字段 (导演 / 系列 / 片商 / 发行商) 也套用占位词表, 但「素人」在这些字段里是真实取值 (系列、厂牌名), 不算占位.
 _LABEL_FIELD_WORDS = PLACEHOLDER_WORDS - {"素人"}
 _SINGLE_LATIN = re.compile(r"[A-Za-z]")
-#: 单个拉丁字母里只有 ``X`` 是各站公认的「保密」写法 (导演栏); 其余单字母可能是真值 (测试 / 厂牌), 要判请用 ``is_single_latin_letter`` 在来源解析处针对具体站点处理.
-_SECRET_LETTERS = frozenset({"x"})
 
 
 def is_placeholder_label(value: str | None) -> bool:
-    """导演 / 系列 / 片商 / 发行商的占位值: 空、没有字母数字、纯数字 (``003``)、``X``、占位词表里的词.
+    """导演 / 系列 / 片商 / 发行商的占位值: 空、没有字母数字、纯数字 (``003``)、占位词表里的词.
 
-    证据 (2026-12 开发库): 导演 ``003`` (MIDD-351, 各站都带)、``X`` (SSNI 等 30 余部)、系列 ``B`` (NHDTB-702 等 6 部, 只有 javbus 给)、
-    发行商 ``----`` (avbase). 单个汉字 / 假名不算 (真实厂牌 / 导演艺名可以是单字).
+    证据 (2026-12 开发库): 导演 ``003`` (MIDD-351, 各站都带)、系列 ``B`` (NHDTB-702 等 6 部, 只有 javbus 给)、
+    发行商 ``----`` (avbase). 导演 ``X`` (SSNI 等) 是 DMM 登记的真实艺名, 不算 (见 ``engine._sanitize_aggregated_lists``). 单个汉字 / 假名不算 (真实厂牌 / 导演艺名可以是单字).
     """
     if value is None:
         return True
     folded = _fold(value)
     if not any(ch.isalnum() for ch in folded) or folded.isdigit():
         return True
-    return folded in _SECRET_LETTERS or folded in _LABEL_FIELD_WORDS
+    return folded in _LABEL_FIELD_WORDS
 
 
 def is_single_latin_letter(value: str | None) -> bool:

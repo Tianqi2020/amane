@@ -6,8 +6,9 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name
+from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.duration import is_far_duration, judge_duration_group
-from ..parsing.placeholder import is_placeholder, is_placeholder_label
+from ..parsing.placeholder import is_placeholder_label
 from ..utils.dates import normalize_calendar_date
 from .editions import EditionRef
 
@@ -248,10 +249,25 @@ class MediaMetadata(BaseModel):
     @model_validator(mode="after")
     def _drop_placeholders(self) -> MediaMetadata:
         dropped: dict[str, list[str]] = {}
-        kept = [item for item in self.actors if not is_placeholder(item.name)]
-        if len(kept) != len(self.actors):
-            dropped["actors"] = [item.name for item in self.actors if is_placeholder(item.name)]
-            self.actors = kept
+        rewritten: list[str] = []
+        marks: list[str] = []
+        years: list[str] = []
+        out: list[FilmActor] = []
+        for item in self.actors:
+            scrubbed = scrub_actor_name(item.name, item.gender)
+            if scrubbed.reason is not None:
+                dropped.setdefault("actors", []).append(item.name)
+                continue
+            marks.extend(f"{scrubbed.names[0]}:{tag}" for tag in scrubbed.marks)
+            years.extend(scrubbed.years)
+            if scrubbed.names != [item.name]:
+                rewritten.append(f"{item.name}→{'＆'.join(scrubbed.names)}")
+            out.extend(FilmActor(name=n, gender=item.gender) for n in scrubbed.names)
+        if rewritten or dropped.get("actors"):
+            self.actors = out
+        dropped.update(
+            {k: v for k, v in (("actors_rewritten", rewritten), ("actor_marks", marks), ("actor_years", years)) if v}
+        )
         kept_directors = [name for name in self.directors if not is_placeholder_label(name)]
         if len(kept_directors) != len(self.directors):
             dropped["directors"] = [name for name in self.directors if is_placeholder_label(name)]
