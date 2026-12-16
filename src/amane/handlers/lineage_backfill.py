@@ -20,7 +20,6 @@ from .protocol import TaskHandler, TaskResult
 
 if TYPE_CHECKING:
     from ..db.repository import Repository
-    from ..lineage.store import LineageStore
     from ..llm.cache import CacheRow, TranslationCache
 
 logger = structlog.get_logger()
@@ -31,9 +30,9 @@ _PAGE = 200
 _BASIS_BACKFILL_UNKNOWN = "unknown"
 
 
-def _pick(candidates: list[CacheRow]) -> CacheRow:
-    """多条候选取译文时间最近的 (没有时间的排后), 再按模型名定序, 结果稳定."""
-    return max(candidates, key=lambda c: (c.translated_at or "", c.model))
+def _pick(candidates: list[CacheRow], model: str | None = None) -> CacheRow:
+    """多条候选: 先取与这部片刮削来历里记的翻译模型相同的, 其次译文时间最近的 (没有时间的排后), 再按模型名定序, 结果稳定."""
+    return max(candidates, key=lambda c: (model is not None and c.model == model, c.translated_at or "", c.model))
 
 
 class LineageBackfillHandler(TaskHandler[LineageBackfillPayload, LineageBackfillResult]):
@@ -66,6 +65,7 @@ class LineageBackfillHandler(TaskHandler[LineageBackfillPayload, LineageBackfill
             page = await self._repo.list_translation_candidates(after, _PAGE)
             if not page:
                 break
+            batch: list[tuple[str, str, str, list[dict[str, object]], str | None]] = []
             for movie in page:
                 for field in TRANSLATED_FIELDS:
                     if field is MetadataField.TAGS:
@@ -73,9 +73,20 @@ class LineageBackfillHandler(TaskHandler[LineageBackfillPayload, LineageBackfill
                     else:
                         value = movie.title if field is MetadataField.TITLE else movie.plot
                         items = [value] if value else []
-                    await self._record_field(
-                        store, movie.id, movie.number, movie.variant, field, items, by_field[field], result
-                    )
+                    spec = self._field_rows(movie.id, field, items, by_field[field], movie.model, result)
+                    if spec is not None:
+                        rows, note = spec
+                        batch.append((movie.number, movie.variant, field.value, rows, note))
+            # 一页的译文记录一个事务提交
+            for (_n, _v, _f, _r, note), written in zip(
+                batch, await store.record_translation_batch(batch, source="backfill"), strict=True
+            ):
+                if written == 0:
+                    result.already_recorded += 1
+                    continue
+                result.translations_matched += 1
+                if note is not None:
+                    result.translations_ambiguous += 1
             after = page[-1].id
             done += len(page)
             result.metadata_scanned += len(page)
@@ -90,24 +101,23 @@ class LineageBackfillHandler(TaskHandler[LineageBackfillPayload, LineageBackfill
         return TaskResult(True, result=result)
 
     @staticmethod
-    async def _record_field(
-        store: LineageStore,
+    def _field_rows(
         metadata_id: int,
-        number: str,
-        variant: str,
         field: MetadataField,
         items: list[str],
         index: dict[str, list[CacheRow]],
+        model: str | None,
         result: LineageBackfillResult,
-    ) -> None:
-        rows = []
+    ) -> tuple[list[dict[str, object]], str | None] | None:
+        """一个字段要补记的译文记录与备注; 缓存里一条也对不上返回 ``None`` (有值但对不上计入 ``unmatched_fields``)."""
+        rows: list[dict[str, object]] = []
         ambiguous = False
         for position, item in enumerate(items):
             candidates = index.get(item)
             if not candidates:
                 continue
             ambiguous = ambiguous or len(candidates) > 1
-            chosen = _pick(candidates)
+            chosen = _pick(candidates, model)
             rows.append(
                 {
                     "metadata_id": metadata_id,
@@ -129,13 +139,5 @@ class LineageBackfillHandler(TaskHandler[LineageBackfillPayload, LineageBackfill
         if not rows:
             if items:
                 result.unmatched_fields += 1
-            return
-        written = await store.record_translations(
-            number, variant, field.value, rows, source="backfill", note="多条候选" if ambiguous else None
-        )
-        if written == 0:
-            result.already_recorded += 1
-            return
-        result.translations_matched += 1
-        if ambiguous:
-            result.translations_ambiguous += 1
+            return None
+        return rows, "多条候选" if ambiguous else None

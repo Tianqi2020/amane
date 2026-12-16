@@ -28,6 +28,8 @@ class TranslationCandidateRow:
     title: str | None
     plot: str | None
     tags: list[str]
+    model: str | None = None
+    """刮削来历里翻译阶段记的模型名 (只读 ``$.translate.\"llm.model\"`` 这一个键); 没有来历为空."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +86,19 @@ class SourcesBackfillRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
         return [BackfillMetadataRow(int(r[0]), r[1], r[2], dict(r[3] or {})) for r in rows if r[0] is not None]
 
+    async def recheck_context(self, ids: Collection[int]) -> dict[int, tuple[str, str | None]]:
+        """影片 id -> (``variant``, ``release``): 重查 r18dev 时按刮削的方式带年份线索与版本用."""
+        wanted = list(ids)
+        if not wanted:
+            return {}
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(Metadata.id, Metadata.variant, Metadata.release).where(col(Metadata.id).in_(wanted))
+                )
+            ).all()
+        return {int(r[0]): (r[1] or "", r[2]) for r in rows if r[0] is not None}
+
     async def list_translation_candidates(self, after_id: int, limit: int) -> list[TranslationCandidateRow]:
         """``id`` 大于 ``after_id`` 的影片的标题 / 简介 / 标签 (第二层译文补记用), 按 id 升序一页."""
         async with self._session() as session:
@@ -96,6 +111,18 @@ class SourcesBackfillRepoMixin(RepositoryMixinBase):
                 )
             ).all()  # sqlmodel 的 select 最多 4 列: 其余两列按 id 另取
             ids = [int(r[0]) for r in head if r[0] is not None]
+            models: dict[int, str] = {
+                int(r[0]): str(r[1])
+                for r in (
+                    await session.exec(
+                        select(
+                            ScrapeProvenance.metadata_id,
+                            func.json_extract(col(ScrapeProvenance.values), '$.translate."llm.model"'),
+                        ).where(col(ScrapeProvenance.metadata_id).in_(ids))
+                    )
+                ).all()
+                if r[1]
+            }
             rest = (
                 {
                     int(r[0]): (r[1], r[2])
@@ -117,6 +144,7 @@ class SourcesBackfillRepoMixin(RepositoryMixinBase):
                 r[3],
                 rest.get(int(r[0]), (None, None))[0],
                 list(rest.get(int(r[0]), (None, None))[1] or []),
+                models.get(int(r[0])),
             )
             for r in head
             if r[0] is not None
