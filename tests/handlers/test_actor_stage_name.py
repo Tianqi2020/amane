@@ -334,21 +334,21 @@ async def test_other_title_name_without_listed_films_goes_pending(repo: Reposito
 async def test_costar_films_are_not_evidence_for_merging(
     repo: Repository, case: str, other_solo: list[str], merged: bool
 ) -> None:
-    await repo.upsert_metadata("A-1", actors=["つぼみ"])
-    await repo.upsert_metadata("XXX-001", actors=["つぼみ", "のぞみ"])
+    await repo.upsert_metadata("A-1", actors=["椿つぼみ"])
+    await repo.upsert_metadata("XXX-001", actors=["椿つぼみ", "森野のぞみ"])
     for number in other_solo:
-        await repo.upsert_metadata(number, actors=["のぞみ"])
-    actor_id = await _female(repo, "つぼみ")
-    other_id = await _female(repo, "のぞみ")
-    meta = _meta(names=["つぼみ", "のぞみ"], current=None, films=["A-1", "XXX-001", *other_solo])
+        await repo.upsert_metadata(number, actors=["森野のぞみ"])
+    actor_id = await _female(repo, "椿つぼみ")
+    other_id = await _female(repo, "森野のぞみ")
+    meta = _meta(names=["椿つぼみ", "森野のぞみ"], current=None, films=["A-1", "XXX-001", *other_solo])
 
     await _scrape(repo, _hot(), actor_id, meta)
 
     assert (await repo.get_actor(other_id) is None) is merged, case
-    assert await _name(repo, actor_id) == "つぼみ"
+    assert await _name(repo, actor_id) == "椿つぼみ"
     rows, _ = await repo.list_facet_dedup_reviews()
     expected = FacetDedupStatus.AUTO_MERGED if merged else FacetDedupStatus.PENDING
-    assert [(r.status, r.names) for r in rows] == [(expected, ["つぼみ", "のぞみ"])], case
+    assert [(r.status, r.names) for r in rows] == [(expected, ["椿つぼみ", "森野のぞみ"])], case
 
 
 @pytest.mark.asyncio

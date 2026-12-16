@@ -169,7 +169,7 @@ async def test_auto_merge_uses_current_name_and_undo_returns_to_pending(repo: Re
 
 
 async def test_costar_old_nfo_list_is_not_evidence(repo: Repository) -> None:
-    """名单只来自旧 NFO: 「已在名单」不作依据 -> 保持; 名单来自网上来源 -> 仍撤回."""
+    """第六批 D 路: 名单里已有他就撤回, 不论名单来自旧 NFO (网上来源也列了他, 补他进名单什么都不变) 还是网上来源; 原因文字写明区别."""
     nfo = await repo.upsert_metadata("HUNT-797", actors=["永井みひな"], field_sources={"actors": "local_nfo"})
     web = await repo.upsert_metadata("STSK-078", actors=["永井みひな"], field_sources={"actors": "javbus"})
     assert nfo.id is not None and web.id is not None
@@ -185,13 +185,11 @@ async def test_costar_old_nfo_list_is_not_evidence(repo: Repository) -> None:
     await repo.replace_costar_records(web.id, [entry])
     p = await preview(repo, RejudgeKind.COSTAR)
     by_subject = {s.subject.split(" · ")[0]: s for ss in p.samples.values() for s in ss}
-    assert by_subject["HUNT-797"].reason == "只有旧 NFO 名单, 不作依据"
-    assert any(s.row_id for s in p.samples["keep"]) and any(
-        s.subject.startswith("STSK-078") for s in p.samples["withdraw"]
-    )
+    assert "旧 NFO 导入并进名单" in by_subject["HUNT-797"].reason
+    assert {s.subject.split(" · ")[0] for s in p.samples["withdraw"]} == {"HUNT-797", "STSK-078"}
     await run(repo, RejudgeKind.COSTAR)
     records = await repo.list_costar_records(nfo.id)
-    assert all(r.status is CostarStatus.PENDING for r in records)
+    assert all(r.status is CostarStatus.WITHDRAWN for r in records)
     _ = select
 
 
