@@ -5986,7 +5986,7 @@
           "forum"
         ],
         "summary": "List Forum Tracking",
-        "description": "追踪列表: 还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后.",
+        "description": "追踪列表: 默认还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后; 传 ``sort`` 时按所选列.",
         "operationId": "list_forum_tracking",
         "parameters": [
           {
@@ -6010,6 +6010,38 @@
               "minimum": 0,
               "default": 0,
               "title": "Offset"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ForumTrackingSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -9409,6 +9441,38 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FilmRuleSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -14027,6 +14091,40 @@
               "minimum": 1,
               "default": 100,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "按结果列名排序 (必须是结果里的列, 否则 422)",
+              "title": "Sort"
+            },
+            "description": "按结果列名排序 (必须是结果里的列, 否则 422)"
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -22995,6 +23093,18 @@
         "title": "FilePhaseSummary",
         "description": "条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档."
       },
+      "FilmRuleSortField": {
+        "type": "string",
+        "enum": [
+          "kind",
+          "number",
+          "source",
+          "target",
+          "task",
+          "time"
+        ],
+        "title": "FilmRuleSortField"
+      },
       "FlagFilterLevel": {
         "type": "string",
         "enum": [
@@ -23825,6 +23935,18 @@
           "total"
         ],
         "title": "ForumTrackingList"
+      },
+      "ForumTrackingSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "status",
+          "origin",
+          "next_search_at",
+          "last_searched_at",
+          "stop_after"
+        ],
+        "title": "ForumTrackingSortField"
       },
       "ForumWindowMode": {
         "type": "string",

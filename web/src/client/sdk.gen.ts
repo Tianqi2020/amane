@@ -1177,7 +1177,7 @@ export const runForumSearch = <ThrowOnError extends boolean = false>(options?: O
 /**
  * List Forum Tracking
  *
- * 追踪列表: 还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后.
+ * 追踪列表: 默认还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后; 传 ``sort`` 时按所选列.
  */
 export const listForumTracking = <ThrowOnError extends boolean = false>(options?: Options<ListForumTrackingData, ThrowOnError>): RequestResult<ListForumTrackingResponses, ListForumTrackingErrors, ThrowOnError> => (options?.client ?? client).get<ListForumTrackingResponses, ListForumTrackingErrors, ThrowOnError>({ url: '/api/forum/tracking', ...options });
 
