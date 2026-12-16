@@ -8,9 +8,10 @@ from fastapi import APIRouter, HTTPException, Query
 from ...aggregate.reconcile import base_site
 from ...aggregate.unmask import SourceGrade, UnmaskSpan, is_plain_fill, original_sha256
 from ...aggregate.unmask_tags import TagRestoreItem
-from ...db.models import UnmaskDecision, UnmaskRecord
+from ...db.models import SortOrder, UnmaskDecision, UnmaskRecord
 from ...db.repos import UnmaskDecisionInput, UnmaskRecordRow
 from ...db.repos.unmask import source_payload_sha256
+from ...db.review_sort import UnmaskSortField
 from ...enums import MetadataField, UnmaskDecisionAction
 from ...handlers.models import CacheKind, ScrapePayload
 from ...parsing import ContentType
@@ -79,9 +80,17 @@ async def list_unmask_records(
     metadata_id: int | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    sort: UnmaskSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> UnmaskRecordListResponse:
     rows, total = await repo.page_unmask_records(
-        pending_only=pending_only, field=field, metadata_id=metadata_id, offset=offset, limit=limit
+        pending_only=pending_only,
+        field=field,
+        metadata_id=metadata_id,
+        offset=offset,
+        limit=limit,
+        sort=sort,
+        order=order,
     )
     return UnmaskRecordListResponse(items=await _items(repo, rows), total=total)
 
