@@ -76,15 +76,29 @@ def external_id_items(metadata: Metadata) -> dict[str, str]:
     return out
 
 
-def basis_field_values(metadata: Metadata) -> dict[str, object]:
-    """NFO 实际读到的各字段取值 (与 ``write_nfo`` 同口径: 图片 / 预告只取第一个外部网址, 外部 ID 取写出的元素)."""
+def hash_value(value: object) -> str:
+    """依据里一个字段取值的哈希 (与 ``basis_field_hashes`` 同口径; 补丁算「改前 / 改后」哈希用)."""
+    return _hash(value)
+
+
+def basis_field_values(
+    metadata: Metadata,
+    *,
+    actor_genders: Mapping[str, ActorGender] | None = None,
+    options: NfoConfig | None = None,
+) -> dict[str, object]:
+    """NFO 实际读到的各字段取值 (与 ``write_nfo`` 同口径: 图片 / 预告只取第一个外部网址, 外部 ID 取写出的元素;
+    演员按 ``options.male_actors`` 与 ``actor_genders`` 去掉男演员, 与写出的 ``<actor>`` 名单一致)."""
+    actors = list(metadata.actors or [])
+    if not (options if options is not None else NfoConfig()).male_actors:
+        actors = list(actress_names(actors, actor_genders))
     return {
         "number": metadata.number,
         "title": metadata.title,
         "plot": metadata.plot,
         "release": metadata.release,
         "runtime": metadata.runtime,
-        "actors": list(metadata.actors or []),
+        "actors": actors,
         "score": metadata.score,
         "series": metadata.series,
         "studio": metadata.studio,
@@ -99,9 +113,17 @@ def basis_field_values(metadata: Metadata) -> dict[str, object]:
     }
 
 
-def basis_field_hashes(metadata: Metadata) -> dict[str, str]:
+def basis_field_hashes(
+    metadata: Metadata,
+    *,
+    actor_genders: Mapping[str, ActorGender] | None = None,
+    options: NfoConfig | None = None,
+) -> dict[str, str]:
     """``NFO_BASIS_FIELDS`` 各字段当前取值的哈希 (写出时记进成果清单, 过期检查时重算比对)."""
-    return {name: _hash(value) for name, value in basis_field_values(metadata).items()}
+    return {
+        name: _hash(value)
+        for name, value in basis_field_values(metadata, actor_genders=actor_genders, options=options).items()
+    }
 
 
 def render_settings_fingerprint(options: NfoConfig | None) -> str:

@@ -21,8 +21,10 @@ from ..config import DiscardConfig, HotSettings
 from ..db.discard import DiscardedArchive, DiscardedMember, DiscardRecord
 from ..db.models import Library, MediaFile, Metadata, TaskErrorKind
 from ..library import discard as files
+from ..library.outputs import output_owner
 from ..library.rar import RarError, RarTool, locate_rar, password_fingerprint, password_matches_fingerprint
 from ..media.movie_nfo import MirrorOutcome
+from ..media.nfo import hash_value
 from ..media.nfo_marks import FileMarksNfoOutcome, FileMarksNfoResult, patch_nfo_discard_mark
 from ..organize.subtitles import discover_subtitles
 from ..utils.threads import existing_disk_path
@@ -86,13 +88,15 @@ async def _nfo_mark(
 ) -> FileMarksNfoResult:
     """给视频旁的 NFO 加 / 去「弃置」标签; 失败只记日志 (NFO 不是弃置的前提)."""
     try:
-        result = await patch_nfo_discard_mark(
-            video,
-            discarded=discarded,
-            options=config.nfo,
-            trailer_pattern=library.trailer_pattern if library is not None else None,
-            library_root=Path(library.path) if library is not None else None,
-        )
+        # 成果清单依据: 弃置标记只改 discarded 一个字段 (改前 = 相反的取值), 其余字段继承原来的.
+        with output_owner(basis_patch={"discarded": (hash_value(not discarded), hash_value(discarded))}):
+            result = await patch_nfo_discard_mark(
+                video,
+                discarded=discarded,
+                options=config.nfo,
+                trailer_pattern=library.trailer_pattern if library is not None else None,
+                library_root=Path(library.path) if library is not None else None,
+            )
     except Exception:
         logger.warning("discard nfo mark failed", video=str(video), exc_info=True)
         return FileMarksNfoResult(outcome=FileMarksNfoOutcome.FAILED)

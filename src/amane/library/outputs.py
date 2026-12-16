@@ -216,8 +216,9 @@ class OutputOwner:
     library_id: int | None = None
     basis: OutputBasis | None = None
     """接下来写出的 NFO 的依据 (整理写 NFO 时由调用点算好放进来); 其它种类的行不用."""
-    basis_patch: Mapping[str, str] | None = None
-    """就地补丁写的 NFO: 补丁写到的字段 -> 当前哈希. 没有 ``basis`` 时, 写入的 NFO 行继承同路径上一条当前行的依据, 标 partial, 并按它更新这些字段."""
+    basis_patch: Mapping[str, tuple[str | None, str]] | None = None
+    """就地补丁写的 NFO: 补丁写到的字段 -> (改前哈希, 改后哈希). 没有 ``basis`` 时, 写入的 NFO 行继承同路径上一条当前行的依据, 标 partial;
+    只有上一行该字段的哈希等于改前哈希时才更新为改后哈希, 否则保留旧哈希 (补丁前就过期的字段补丁后仍报过期); 改前哈希为 ``None`` 表示整段重写, 无条件更新."""
 
 
 _owner: ContextVar[OutputOwner | None] = ContextVar("output_owner", default=None)
@@ -231,7 +232,7 @@ def output_owner(
     number: str | None = None,
     library_id: int | None = None,
     basis: OutputBasis | None = None,
-    basis_patch: Mapping[str, str] | None = None,
+    basis_patch: Mapping[str, tuple[str | None, str]] | None = None,
 ) -> Generator[None]:
     """进入时声明「接下来的写盘属于哪部片」; 没给的字段沿用外层的值. 异步代码里在 ``with`` 内 ``await`` / ``to_thread`` 照常带过去."""
     outer = _owner.get()
@@ -1014,8 +1015,15 @@ def _upgrade_to_v2(conn: sqlite3.Connection) -> None:
     have = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({OUTPUTS})")}
     for column in BASIS_COLUMNS:
         if column not in have:
-            with contextlib.suppress(sqlite3.OperationalError):  # 另一个连接刚补上
+            try:
                 conn.execute(f"ALTER TABLE {OUTPUTS} ADD COLUMN {column} {_BASIS_COLUMN_TYPES[column]}")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc).lower():  # 只有另一个连接刚补上才可忽略
+                    raise
+    have = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({OUTPUTS})")}
+    missing = [c for c in BASIS_COLUMNS if c not in have]
+    if missing:  # 升级没补全就不能把 user_version 改成 2 (抛错由调用方关连接并向外传)
+        raise sqlite3.OperationalError(f"outputs 表升级 v2 后仍缺列: {missing}")
 
 
 _current = OutputsStore(None)
@@ -1190,7 +1198,9 @@ def _basis_columns(
     if previous is None or not previous.get("basis_values_digest"):
         return {}
     fields = json.loads(previous.get("basis_fields") or "{}")
-    fields.update(owner.basis_patch or {})
+    for name, (before, after) in (owner.basis_patch or {}).items():
+        if before is None or fields.get(name) == before:
+            fields[name] = after
     return {
         "basis_judgment_id": previous.get("basis_judgment_id"),
         "basis_values_digest": fields_digest(fields),

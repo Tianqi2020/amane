@@ -133,10 +133,10 @@ class OutputsStaleItem(BaseModel):
     library_id: int | None = None
     metadata_id: int | None = None
     number: str | None = None
-    status: str
+    status: str | None = Field(default=None, description="过期检查状态; 空表示还没检查过 (status=unchecked 时)")
     changed_fields: list[str] = Field(default_factory=list)
     detail: str | None = None
-    checked_at: str
+    checked_at: str | None = None
 
 
 class OutputsStaleListResponse(BaseModel):
