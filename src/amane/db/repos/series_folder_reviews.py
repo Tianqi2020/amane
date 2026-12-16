@@ -9,8 +9,10 @@ from ..models import (
     SeriesFolderResolution,
     SeriesFolderReview,
     SeriesFolderReviewStatus,
+    SortOrder,
 )
 from ..repo_types import _utcnow
+from ..review_sort import SeriesFolderReviewSortField, order_clauses
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock
 
@@ -98,8 +100,10 @@ class SeriesFolderReviewsRepoMixin(RepositoryMixinBase):
         status: SeriesFolderReviewStatus | None = None,
         offset: int = 0,
         limit: int = 50,
+        sort: SeriesFolderReviewSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[SeriesFolderReviewRow], int]:
-        """按更新时间倒序; 返回本页与总数."""
+        """默认按更新时间倒序, ``sort`` 给定时按所选字段; 返回本页与总数."""
         async with self._session() as session:
             base = (
                 select(SeriesFolderReview, Metadata, MediaFile)
@@ -110,11 +114,19 @@ class SeriesFolderReviewsRepoMixin(RepositoryMixinBase):
             if status is not None:
                 base = base.where(col(SeriesFolderReview.status) == status)
                 count_stmt = count_stmt.where(col(SeriesFolderReview.status) == status)
-            stmt = (
-                base.order_by(col(SeriesFolderReview.updated_at).desc(), col(SeriesFolderReview.id).desc())
-                .offset(offset)
-                .limit(limit)
+            clauses = order_clauses(
+                {
+                    SeriesFolderReviewSortField.NUMBER: [col(Metadata.number)],
+                    SeriesFolderReviewSortField.FOLDER: [col(SeriesFolderReview.folder_name)],
+                    SeriesFolderReviewSortField.SERIES: [col(SeriesFolderReview.series)],
+                    SeriesFolderReviewSortField.STATUS: [col(SeriesFolderReview.status)],
+                    SeriesFolderReviewSortField.UPDATED_AT: [col(SeriesFolderReview.updated_at)],
+                },
+                sort,
+                order,
+                [col(SeriesFolderReview.updated_at).desc(), col(SeriesFolderReview.id).desc()],
             )
+            stmt = base.order_by(*clauses).offset(offset).limit(limit)
             rows = (await session.exec(stmt)).all()
             total = (await session.exec(count_stmt)).one()
             return [
