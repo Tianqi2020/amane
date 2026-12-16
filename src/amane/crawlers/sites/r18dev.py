@@ -79,7 +79,10 @@ class R18DevCrawler(Crawler):
             self.logger.info("miss", duration_s=elapsed)
             return None
 
-        await self._record_row(detail, language)
+        try:
+            await self._record_row(detail, language)
+        except Exception as exc:  # 第一层记录失败不能影响刮削
+            self.logger.error("record source row failed", error=str(exc))
         result = to_metadata(detail, query.number, language)
         self.logger.debug(
             "detail aggregated",

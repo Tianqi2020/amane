@@ -472,3 +472,21 @@ async def test_avwiki_perfect_actor_page_cache_hit_replays_the_stored_pages() ->
     assert {p.origin_kind for p in second} == {"reuse"}
     assert all(p.origin_detail == {"reused": "process_cache"} for p in second)
     film_module.clear_cache()
+
+
+def test_film_page_caches_are_bounded_and_drop_expired_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """进程缓存带着页面原文, 条数必须有上限: 写入时先清过期项, 还超就丢最早写入的."""
+    from amane.crawlers.sites import avwiki_perfect as av
+    from amane.crawlers.sites import sougouwiki_film as sg
+
+    for module, put in ((sg, lambda u: sg._cache_put(u, object(), [])), (av, lambda u: av._cache_put(u, [], []))):  # type: ignore[arg-type]
+        module.clear_cache()
+        monkeypatch.setattr(module, "PAGE_CACHE_MAX", 3)
+        for i in range(5):
+            put(f"u{i}")
+        assert list(module._CACHE) == ["u2", "u3", "u4"]
+        at, *rest = module._CACHE["u2"]
+        module._CACHE["u2"] = (at - module.CACHE_TTL - 1, *rest)  # 过期
+        put("new")
+        assert "u2" not in module._CACHE and list(module._CACHE) == ["u3", "u4", "new"]
+        module.clear_cache()

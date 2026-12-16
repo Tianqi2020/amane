@@ -77,6 +77,21 @@ def _actor_cache_put(url: str, value: tuple[str | None, list[WikiWork]], ttl: fl
         del _ACTOR_CACHE[next(iter(_ACTOR_CACHE))]
 
 
+PAGE_CACHE_MAX = 128
+"""作品页缓存 (每条带当初截到的页面原文) 最多这么多条; 写入时先清过期项, 还超就丢最早写入的."""
+
+
+def _cache_put(url: str, works: list[WikiWork], pages: list[CapturedPage]) -> None:
+    """写作品页缓存并限制条数 (同 ``_actor_cache_put``)."""
+    now = time.monotonic()
+    for key in [k for k, (at, _w, _p) in _CACHE.items() if now - at >= CACHE_TTL]:
+        del _CACHE[key]
+    _CACHE.pop(url, None)
+    _CACHE[url] = (now, works, pages)
+    while len(_CACHE) > PAGE_CACHE_MAX:
+        del _CACHE[next(iter(_CACHE))]
+
+
 def clear_cache() -> None:
     _CACHE.clear()
     _ACTOR_CACHE.clear()
@@ -231,5 +246,5 @@ class AvWikiPerfectFilmCrawler(Crawler):
                     return None
                 raise
         works = parse_works(Selector(text=text))
-        _CACHE[url] = (time.monotonic(), works, list(capture.pages))
+        _cache_put(url, works, list(capture.pages))
         return works

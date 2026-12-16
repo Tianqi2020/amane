@@ -84,7 +84,9 @@ class PagesCheckRescrapeRequest(BaseModel):
         description="要补抓的类别: hash_only_orphan / lost / snapshot_no_page_backfill / snapshot_no_page_observed"
     )
     site: str = Field(description="站点键 (``javlibrary``、``r18dev:jp`` 等); 补抓只请求这个站")
-    limit: int | None = Field(default=None, ge=1, description="最多补抓几部 (按番号去重后)")
+    limit: int = Field(
+        default=50, ge=1, le=500, description="最多补抓几部 (按番号去重后, 跳过已有排队中或运行中刮削的番号)"
+    )
 
 
 class PagesCheckRescrapeResponse(BaseModel):

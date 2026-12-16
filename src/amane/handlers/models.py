@@ -710,6 +710,15 @@ class SourcesBackfillPayload(BaseModel):
     r18dev_recheck: bool = Field(
         default=False, description="对 r18dev 站点: 逐部重查本机镜像库并记一次真实观测 (只读镜像库, 默认关)"
     )
+    all_sites: bool = Field(
+        default=False,
+        description="不限定站点 (``site_keys`` 留空) 的全量回填必须显式给 true; 接口层校验, 否则 422",
+    )
+    after_id: int = Field(
+        default=0,
+        ge=0,
+        description="读 NFO 文件与重查 r18dev 两个可选步骤从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``optional_last_id``)",
+    )
 
 
 class SourcesPagesCheckPayload(BaseModel):
@@ -793,6 +802,12 @@ class SourcesBackfillResult(BaseModel):
     r18dev_rechecked: int = 0
     """``r18dev_recheck`` 重查的影片数."""
     r18dev_recheck_missing: int = 0
+    r18dev_edition_mismatch: int = 0
+    """镜像库里查到的是同号的另一版 (内容 id 对不上), 只记尝试 ``edition_mismatch``, 不写快照."""
+    nfo_own_output: int = 0
+    """磁盘上的 NFO 是 Amane 自己写的, 不当旧 NFO 记快照 (只记尝试 ``own_output``)."""
+    optional_last_id: int = 0
+    """读 NFO 文件 / 重查 r18dev 处理到的最后一部影片 id; 中断后把它填进 ``after_id`` 续跑."""
     """镜像库里这次查不到的影片数 (只记尝试)."""
     resources_scanned: int = 0
     """读过的 ``resources`` 行数 (``derived:`` 与非 http(s) 网址除外)."""
