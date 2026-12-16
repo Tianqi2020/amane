@@ -216,6 +216,13 @@ from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 logger = structlog.get_logger()
 
 
+def _scope_answered(site: object, frozen_sites: Collection[str], payload: ScrapePayload) -> bool:
+    """兜底报告里这一项是站点这次的答复: 限定了站的刮削 (``parts`` / ``only_sites``) 里只读快照的站不是."""
+    limited = bool(payload.only_sites) or bool(payload.parts)
+    name = str(site).split(":", 1)[0]
+    return not (limited and name in frozen_sites and name not in payload.only_sites)
+
+
 def _residue_names(terms: tuple[Sequence[str], Sequence[str], Sequence[str]]) -> tuple[str, ...]:
     """残留假名核对时要先去掉的人名: 必需与别名."""
     return (*terms[0], *terms[1])
@@ -1055,7 +1062,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         query=q,
                         crawlers={**crawlers, **rescue_crawlers},
                         result=result,
-                        rescue_sites=rescue_sites,
+                        # (fork) 带 parts / only_sites 时剧照兜底回合在只读快照的范围外: 没点名的兜底站不请求
+                        rescue_sites=[site for site in rescue_sites if site in only] if limited else rescue_sites,
                         rescue_fields=rescue_fields,
                         rescue_ids=self._rescue_sources,
                         on_demand=on_demand,
@@ -1327,7 +1335,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         await queue_performer_flag_recompute(self._repo, self._hot(), metadata_id=meta.id)  # (fork)
         await record_rescue_report(  # (fork) 兜底站失败记录与恢复后自动补抓 (Q214)
-            self._repo, self._hot(), meta, get_task_id(), result.rescue_report, rescue_fields
+            self._repo,
+            self._hot(),
+            meta,
+            get_task_id(),
+            # (fork) 只读快照的兜底站 (按部分重刮 / 点名补抓里没点名的) 没有答复过, 不算站点的答复: 免得清零连续失败数、误判「恢复」
+            [r for r in result.rescue_report if _scope_answered(r["site"], result.frozen_sites, payload)],
+            rescue_fields,
         )
         return TaskResult(
             success=True,
@@ -1499,9 +1513,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     *result.stale_fallback_keys,
                     *(key for key in meta.raw if key.split(":", 1)[0] in result.frozen_sites),
                 },
-                keep_fields=[
-                    str(f) for f in PartsScope.of(payload).keep_fields
-                ],  # (fork) 按部分重刮: 范围外字段沿用上一条判定
+                # (fork) 按部分重刮: 范围外字段沿用上一条判定
+                keep_fields=[str(f) for f in PartsScope.of(payload).keep_fields],
+                keep_links=PartsScope.of(payload).keep_links,
             )
             await self._repo.set_lineage_judgment(meta.id, judgment_id)
         except Exception:

@@ -154,7 +154,8 @@ def _merge_queued_scrape(old: dict[str, object], new: dict[str, object]) -> dict
     - 新的是「部分」(``parts`` 或 ``only_sites`` 非空) 而旧的是整部: 保留旧的整部, 新的 ``only_sites`` / ``fresh_sites`` 并进旧的 ``fresh_sites``
       (整部带缓存重刮时也强制重取它们).
     - 两个都是「部分」: ``parts`` 取并集 (有一方为空 = 全部步骤, 并集也是全部), ``only_sites`` / ``fresh_sites`` 取并集.
-    两种合并下 ``use_cache`` 取交集 (更严的一方生效), ``legacy_nfo`` / ``readjudicate`` / ``no_organize`` 取「或」.
+    两种合并下 ``use_cache`` 取交集 (更严的一方生效), ``legacy_nfo`` / ``readjudicate`` / ``no_organize`` 取「或」;
+    ``reimport_reset`` 取「或」, 重置字段: 只有一方要重置用那一方的, 两方都要取并集, 有一方为空 (全部字段) 就是全部字段.
     """
     if not _is_partial_scrape(new):
         return new
@@ -186,6 +187,16 @@ def _merge_queued_scrape(old: dict[str, object], new: dict[str, object]) -> dict
     for flag in ("legacy_nfo", "readjudicate", "no_organize"):
         if old.get(flag) or new.get(flag):
             merged[flag] = True
+    if old.get("reimport_reset") or new.get("reimport_reset"):
+        merged["reimport_reset"] = True
+        # 只有一方要重置: 用那一方的字段; 两方都要: 并集, 有一方的字段为空 (= 全部字段) 就是全部字段.
+        sides = [side for side in (old, new) if side.get("reimport_reset")]
+        fields = [_str_list(side.get("reimport_fields")) for side in sides]
+        merged_fields = [] if any(not f for f in fields) else sorted({name for f in fields for name in f})
+        if merged_fields:
+            merged["reimport_fields"] = merged_fields
+        else:
+            merged.pop("reimport_fields", None)
     return merged
 
 

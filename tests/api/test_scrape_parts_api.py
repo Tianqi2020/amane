@@ -74,6 +74,28 @@ def test_request_cleans_site_names_and_rejects_unknown_parts() -> None:
             {"number": "A", "use_cache": ["metadata"]},
             {"number": "A", "use_cache": ["metadata"]},
         ),
+        (  # 只有一方要重置: 用那一方的字段
+            {"number": "A", "reimport_reset": True, "reimport_fields": ["title"]},
+            {"number": "A", "only_sites": ["dmm"]},
+            {"number": "A", "reimport_reset": True, "reimport_fields": ["title"], "fresh_sites": ["dmm"]},
+        ),
+        (  # 两方都要重置: 并集
+            {"number": "A", "parts": ["metadata"], "reimport_reset": True, "reimport_fields": ["title"]},
+            {"number": "A", "parts": ["metadata"], "reimport_reset": True, "reimport_fields": ["plot"]},
+            {
+                "number": "A",
+                "parts": ["metadata"],
+                "only_sites": [],
+                "fresh_sites": [],
+                "reimport_reset": True,
+                "reimport_fields": ["plot", "title"],
+            },
+        ),
+        (  # 一方字段为空 = 全部字段
+            {"number": "A", "reimport_reset": True},
+            {"number": "A", "only_sites": ["dmm"], "reimport_reset": True, "reimport_fields": ["plot"]},
+            {"number": "A", "reimport_reset": True, "fresh_sites": ["dmm"]},
+        ),
         (  # 一方没有 parts (全部步骤): 并集也是全部步骤
             {"number": "A", "only_sites": ["dmm"], "readjudicate": True},
             {"number": "A", "parts": ["images"], "only_sites": ["javdb"]},

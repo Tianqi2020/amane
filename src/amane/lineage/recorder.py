@@ -99,6 +99,22 @@ def _origin_of(field: str, source: str | None, locked: bool) -> str:
     return "unsourced"
 
 
+KEPT_LINEAGE_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "extrafanart": ("extrafanart_urls",),
+    "score": ("scores", "rating"),
+    "release": ("release", "release_physical", "release_digital"),
+}
+"""``MetadataField`` 的名字与第二层字段名不同的对应 (其余同名): 发售日带着两个分日期, 评分带着综合评分."""
+
+
+def lineage_names(keep_fields: Collection[str], keep_links: bool = False) -> set[str]:
+    """按部分重刮里保持现值的字段 -> 第二层字段名; ``keep_links`` 再带上外部 ID 与来源网址."""
+    names = {name for field in keep_fields for name in KEPT_LINEAGE_FIELDS.get(str(field), (str(field),))}
+    if keep_links:
+        names |= {"external_ids", "source_urls"}
+    return names
+
+
 def build_values(
     meta: Any,
     field_sources: Mapping[str, str],
@@ -144,6 +160,7 @@ def build_values(
                         group,
                         item,
                         task_id=task_id,
+                        locked=1 if name in locked else 0,  # 锁定状态按当前的算, 不照抄旧行
                         **{
                             key: kept_row.get(key)
                             for key in (
@@ -152,7 +169,6 @@ def build_values(
                                 "payload_sha256",
                                 "derived_from",
                                 "steps",
-                                "locked",
                                 "resource_url",
                                 "raw_value_hash",
                             )
@@ -337,10 +353,12 @@ async def record_scrape(
     settings_fingerprint: str | None = None,
     reused_sites: Collection[str] = (),
     keep_fields: Collection[str] = (),
+    keep_links: bool = False,
 ) -> int:
     """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``).
 
-    ``keep_fields``: 按部分重刮里范围外、保持库里现值的字段. 它们的取值行沿用上一条判定 (值没变的行原样带上来源与原始网址),
+    ``keep_fields``: 按部分重刮里范围外、保持库里现值的字段 (``MetadataField`` 的名字, 第二层的字段名按 ``KEPT_LINEAGE_FIELDS`` 换算);
+    ``keep_links`` 为真时外部 ID 与来源网址也算. 它们的取值行沿用上一条判定 (值没变的行原样带上来源与原始网址),
     对不上的行至少按库里合并后的 ``meta.field_sources`` 认来源, 不用这次聚合结果的 ``field_sources`` (那是没写库的值).
     """
     witness = result.witness or {}
@@ -379,16 +397,17 @@ async def record_scrape(
     )
     field_sources: Mapping[str, str] = result.field_sources
     inherit: dict[str, list[Mapping[str, Any]]] = {}
-    if keep_fields:
+    if keep_fields or keep_links:
+        names = lineage_names(keep_fields, keep_links)
         stored_sources = meta.field_sources or {}
         field_sources = {
             **{k: v for k, v in result.field_sources.items() if k not in keep_fields},
             **{k: stored_sources[k] for k in keep_fields if k in stored_sources},
         }
         for row in await store.rows(VALUES, {"number": meta.number, "variant": meta.variant or ""}):
-            if str(row.get("field")) in keep_fields:
+            if str(row.get("field")) in names:
                 inherit.setdefault(str(row["field"]), []).append(row)
-        inherit = {name: inherit.get(name, []) for name in keep_fields}
+        inherit = {name: inherit.get(name, []) for name in names}
     values = build_values(
         meta,
         field_sources,

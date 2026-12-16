@@ -636,3 +636,28 @@ async def test_parts_rescrape_keeps_supplemented_costars(repo: Repository, resou
         again = await repo.get_metadata_by_number(NUMBER)
         assert again is not None and "深月めい" in list(again.actors)
         assert factory.crawlers["avbase"].calls == avbase_calls
+
+
+@pytest.mark.asyncio
+async def test_snapshot_only_rescue_site_is_not_reported_as_an_answer(
+    repo: Repository, resource_store: ResourceStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(fork) 按部分重刮里只读快照的兜底站不是站点的答复: 不交给失败记录 (免得清零连续失败数、误判恢复); 点名它或整部重刮才算."""
+    seen: list[list[str]] = []
+
+    async def spy(_repo: object, _hot: object, _meta: object, _task: object, report: list, _fields: object) -> None:
+        seen.append([str(r["site"]) for r in report])
+
+    monkeypatch.setattr("amane.handlers.scrape.record_rescue_report", spy)
+    wayback = _Crawler(_film(plot="存档里的あらすじ"))
+    handler = _handler(
+        repo, resource_store, _Factory({"dmm": _Crawler(None), "javdb": _Crawler(_film()), "wayback_dmm": wayback})
+    )
+    await handler.handle(_payload())
+    assert "wayback_dmm" in seen[-1]  # 整部: 请求了, 算答复
+
+    for update in ({"parts": {ScrapePart.metadata}}, {"only_sites": ["javdb"], "fresh_sites": ["javdb"]}):
+        await handler.handle(_payload().model_copy(update=update))
+        assert "wayback_dmm" not in seen[-1]  # 只读快照, 不是答复
+    await handler.handle(_payload().model_copy(update={"only_sites": ["wayback_dmm"]}))
+    assert "wayback_dmm" in seen[-1]  # 点名了才算
