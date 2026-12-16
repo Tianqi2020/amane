@@ -103,6 +103,8 @@ class Dimension(StrEnum):
     RUNTIME = "runtime"
     ACTORS = "actors"
     TITLE = "title"
+    MAKER = "maker"
+    """片商 / 发行商: 只作旁证 (见 ``_compare_maker``), 单独不构成冲突."""
 
 
 class Relation(StrEnum):
@@ -116,6 +118,7 @@ DIMENSION_FIELD: dict[Dimension, str] = {
     Dimension.RUNTIME: "runtime",
     Dimension.ACTORS: "actors",
     Dimension.TITLE: "title",
+    Dimension.MAKER: "studio",
 }
 """比对维度对应的元数据字段名 (身份待审的差异行用它)."""
 
@@ -200,6 +203,42 @@ class SiteView:
     release_text: str | None = None
     title_text: str | None = None
     actor_names: tuple[str, ...] = ()
+    studios: frozenset[str] = frozenset()
+    """片商 (``studio``) 的比对键 (``norm_maker``); 空 = 站点没给."""
+    publishers: frozenset[str] = frozenset()
+    """发行商 / 厂牌 (``publisher``) 的比对键."""
+    studio_text: str | None = None
+    publisher_text: str | None = None
+    product: str = ""
+    """DMM 一系网址里的商品编号 (``lineage.product.product_key_of_url``); 空 = 不是 DMM 一系或取不出."""
+    number_lead: str = ""
+    """站点自己登记的番号开头的数字段 (mgstage 的 ``459TEN-019`` 为 ``459``); 其它站按检索番号写, 通常为空.
+    与主来源的不同 = 站点用「前缀不同」的番号对上了这部片 (只是尾号相同, 可能是另一部), 收下前要有正面印证."""
+
+
+_LEAD_DIGITS = re.compile(r"^\s*(\d+)(?=[A-Za-z])")
+
+
+_MAKER_NOISE = re.compile(r"(株式会社|有限会社|\(株\)|㈱|inc\.?|co\.?,?\s*ltd\.?|ltd\.?)", re.IGNORECASE)
+
+
+def norm_maker(name: str | None) -> str:
+    """片商 / 发行商名的比对键: NFKC、小写、去公司后缀与全部标点空白. 同一片商在不同站的写法 (日文 / 罗马字 / 缩写) 无从互译,
+    比对只在两侧文字类型一致时才下冲突 (``_compare_maker``)."""
+    text = unicodedata.normalize("NFKC", name or "").casefold()
+    text = _MAKER_NOISE.sub("", text)
+    return "".join(ch for ch in text if unicodedata.category(ch)[0] not in "PZCS")
+
+
+def _is_ascii_name(key: str) -> bool:
+    return key.isascii()
+
+
+def _maker_conflict(a: frozenset[str], b: frozenset[str]) -> bool:
+    """两侧都有名字, 没有一对相同或互相包含, 且存在文字类型一致 (都是 ASCII 或都含日文 / 汉字) 的一对时为冲突; 比不出为否."""
+    if not a or not b or any(x == y or x in y or y in x for x in a for y in b):
+        return False
+    return any(_is_ascii_name(x) == _is_ascii_name(y) for x in a for y in b)
 
 
 def _kana_count(text: str) -> int:
@@ -217,7 +256,19 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
         if meta is None or site == LOCAL_NFO:
             continue
         acc = merged.setdefault(
-            site, {"dates": [], "runtime": None, "actors": {}, "males": set(), "titles": [], "release_text": None}
+            site,
+            {
+                "dates": [],
+                "runtime": None,
+                "actors": {},
+                "males": set(),
+                "titles": [],
+                "release_text": None,
+                "studio": None,
+                "publisher": None,
+                "lead": "",
+                "product": "",
+            },
         )
         for value in (meta.release_physical, meta.release_digital, meta.release):
             parsed = parse_date(value)
@@ -235,6 +286,14 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                     acc["males"].add(key)
         if meta.title:
             acc["titles"].append(meta.title)
+        if not acc["product"] and meta.source_url:
+            from ..lineage.product import product_key_of_url  # 延迟导入: lineage 包反过来依赖 aggregate
+
+            acc["product"] = product_key_of_url(meta.source_url, meta.number) or ""
+        if not acc["lead"] and (lead := _LEAD_DIGITS.match(meta.number or "")) is not None:
+            acc["lead"] = lead.group(1)
+        acc["studio"] = acc["studio"] or meta.studio
+        acc["publisher"] = acc["publisher"] or meta.publisher
     views: list[SiteView] = []
     for site, acc in merged.items():
         title = max(acc["titles"], key=_kana_count, default=None)
@@ -252,6 +311,12 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
                 release_text=acc["release_text"],
                 title_text=title,
                 actor_names=tuple(names),
+                studios=frozenset(k for k in (norm_maker(acc["studio"]),) if k),
+                publishers=frozenset(k for k in (norm_maker(acc["publisher"]),) if k),
+                studio_text=acc["studio"],
+                publisher_text=acc["publisher"],
+                number_lead=acc["lead"],
+                product=acc["product"],
             )
         )
     return views
@@ -320,11 +385,92 @@ def _compare_title(a: SiteView, b: SiteView) -> bool | None:
     return None
 
 
+def same_film_strict(a: SiteView, b: SiteView) -> bool:
+    """判为同一片 (``Relation.SAME``); 两站登记的番号开头数字段不同 (459TEN-019 对 TEN-019, 前缀不同) 时, 两项一致之外
+    还要有片商 / 演员 / 标题之一: 只有日期与片长一致不够 (尾号相同的另一部片也常撞上)."""
+    pair = compare_views(a, b)
+    if pair.relation is not Relation.SAME:
+        return False
+    if a.number_lead == b.number_lead:
+        return True
+    return bool({Dimension.ACTORS, Dimension.TITLE} & set(pair.agree)) or _maker_agrees(a, b)
+
+
+def same_family(a: SiteView, b: SiteView) -> bool:
+    """同一站点组 (dmm / r18dev / wayback_dmm 同源), 且商品编号 (cid) 没有对不上: 两边都取得出商品编号而不同时 (r18dev 返回了另一年的旧 cid)
+    不算同源, 要像别的站一样核对."""
+    if site_group(a.site) != site_group(b.site):
+        return False
+    return not (a.product and b.product and a.product != b.product)
+
+
+def is_verified(v: SiteView, confirmed: Sequence[SiteView]) -> bool:
+    """权威站 ``v`` 能不能进主群 (锚是 ``confirmed``): 与某个锚同源 (``same_family``), 或与它判为同一片 (``same_film_strict``, 至少两项正面印证).
+
+    站点登记的番号开头多一段数字 (前缀不同, 如 459TEN-019 对 TEN-019) 时, 两项印证里还要有片商 / 演员 / 标题之一;
+    与锚没有任何一维可比 (只有文字字段) 的无从怀疑, 照旧算数; 有可比的维度却没凑够印证 (UNSURE) 的不算."""
+    if any(same_family(a, v) for a in confirmed) or any(same_film_strict(a, v) for a in confirmed):
+        return True
+    if v.number_lead and all(a.number_lead != v.number_lead for a in confirmed):
+        return False
+    return not any(pair.agree or pair.conflict for pair in (compare_views(a, v) for a in confirmed))
+
+
+def unverified_authorities(views: Sequence[SiteView], main_views: Sequence[SiteView]) -> dict[str, SiteExclusion]:
+    """第二段新增的权威站里没能与主群的权威锚互相印证的 (见 ``is_verified``): 记成存疑 (``basis=unverified``), 调用方降级它."""
+    anchors = [m for m in main_views if m.site in AUTHORITATIVE_SITES]
+    out: dict[str, SiteExclusion] = {}
+    if not anchors:
+        return out
+    main_sites = {m.site for m in main_views}
+    for v in views:
+        if v.site in main_sites or v.site not in AUTHORITATIVE_SITES or is_verified(v, anchors):
+            continue
+        weak = _build(v, main_views, [(m, compare_views(m, v)) for m in main_views], [], needs_review=True)
+        weak.basis = "unverified"
+        out[v.site] = weak
+    return out
+
+
+def image_barred_sites(views: Sequence[SiteView], main_views: Sequence[SiteView]) -> dict[str, SiteExclusion]:
+    """非权威站里与主群有硬冲突 (日期 / 片长 / 演员 / 标题任一维明确冲突), 又没有与任何主群站判为同一片的: 它的图片 / 剧照 / 预告不进候选表
+    (文字字段照常按取值顺序). 不整体降级: 这类站比不出很常见, 降级会让缓存模式反复重抓."""
+    main_sites = {m.site for m in main_views}
+    out: dict[str, SiteExclusion] = {}
+    for v in views:
+        if v.site in main_sites or v.site in AUTHORITATIVE_SITES:
+            continue
+        pairs = [(m, compare_views(m, v)) for m in main_views]
+        hard = [(m, p) for m, p in pairs if p.conflict]
+        if not main_views or not hard or any(p.relation is Relation.SAME for _, p in pairs):
+            continue
+        ex = _build(v, main_views, pairs, hard, needs_review=False)
+        ex.basis = "image_barred"
+        out[v.site] = ex
+    return out
+
+
+def _maker_agrees(a: SiteView, b: SiteView) -> bool:
+    """两站片商 (或发行商) 都有且相同或互相包含: 正面印证 (不进 ``compare_views`` 的一致维度, 只给「前缀不同」的站收下时用)."""
+    for x, y in ((a.studios, b.studios), (a.publishers, b.publishers)):
+        if any(m == n or m in n or n in m for m in x for n in y if m and n):
+            return True
+    return False
+
+
+def _compare_maker(a: SiteView, b: SiteView) -> bool | None:
+    """片商 (或发行商) 都有且明显不是同一家时 False; 其余 (相同、写法不同无从比、缺值) 一律 None: 名称写法不同不算冲突, 也从不算一致."""
+    if _maker_conflict(a.studios, b.studios) or _maker_conflict(a.publishers, b.publishers):
+        return False
+    return None
+
+
 _COMPARERS = (
     (Dimension.DATE, _compare_dates),
     (Dimension.RUNTIME, _compare_runtime),
     (Dimension.ACTORS, _compare_actors),
     (Dimension.TITLE, _compare_title),
+    (Dimension.MAKER, _compare_maker),
 )
 
 
@@ -337,6 +483,9 @@ def compare_views(a: SiteView, b: SiteView) -> PairComparison:
             agree.append(dim)
         elif verdict is False:
             conflict.append(dim)
+    if Dimension.MAKER in conflict and len(conflict) == 1:
+        # 片商不一致只作旁证: 日期 / 片长 / 演员 / 标题里没有任何冲突时不算冲突 (名称写法不同的同一片商不能让两站变成「不同片」).
+        conflict.remove(Dimension.MAKER)
     return PairComparison(a.site, b.site, tuple(agree), tuple(conflict))
 
 
@@ -395,6 +544,8 @@ class Judgement:
     """主群是否已定; 未定时第二段新站不再做排除."""
     deferred: dict[str, SiteExclusion] = field(default_factory=dict)
     """推迟确定排除的站 (单权威锚 + 聚合站扎堆): 已记成存疑, 第二段若有权威站与锚判为同一片, 再改成确定排除."""
+    image_barred: dict[str, SiteExclusion] = field(default_factory=dict)
+    """非权威站与主群有硬冲突又没有任何正面印证: 它的图片 / 剧照 / 预告不进候选表, 文字字段照常 (见 ``image_barred_sites``)."""
     held: dict[str, SiteExclusion] = field(default_factory=dict)
     """用户文件的证据定不下来时, 与它判为不同片的站: 不排除 (快照留着), 但不给任何影片字段供值, 也不进共演补充; 记身份待审."""
     witness: WitnessReport | None = None
@@ -421,6 +572,8 @@ def _display_value(view: SiteView, dim: Dimension) -> Any:
             return list(view.actor_names) or None
         case Dimension.TITLE:
             return view.title_text
+        case Dimension.MAKER:
+            return view.studio_text or view.publisher_text
 
 
 def _build(
@@ -519,33 +672,30 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
         # 也只有与已确认的锚判为不同片才会被排除, 否则宁可一个都不排.
         single_anchor = len({site_group(a.site) for a in auth}) == 1
         confirmed = (
-            list(auth)
+            [a for a in auth if same_family(auth[0], a)]  # 商品编号 (cid) 对不上的同源站 (r18dev 的另一年旧 cid) 不算锚
             if single_anchor
             else [
                 a
                 for a in auth
                 if a.site in proven_set
-                or any(
-                    compare_views(a, b).relation is Relation.SAME
-                    for b in auth
-                    if b is not a and site_group(b.site) != site_group(a.site)
-                )
+                or any(same_film_strict(a, b) for b in auth if b is not a and site_group(b.site) != site_group(a.site))
             ]
         )
         if not confirmed:
             # 组与组之间比不出结论 (没有互证、也没有判为不同片): 退回单锚模式, 用路由最前的那组作锚, 并保留扎堆保险.
             # (dmm 与 r18dev 同组, 只有这两个权威站时没有「另一组」可互证, 不能因此整批不定.)
             lead = site_group(auth[0].site)
-            confirmed = [a for a in auth if site_group(a.site) == lead]
+            confirmed = [a for a in auth if site_group(a.site) == lead and same_family(auth[0], a)]
             single_anchor = True
         anchors = {a.site for a in confirmed}
-        main_views = list(auth)
-        main_views.extend(
-            v
-            for v in views
-            if v.site not in AUTHORITATIVE_SITES
-            and any(compare_views(a, v).relation is Relation.SAME for a in confirmed)
-        )
+
+        def verified(v: SiteView) -> bool:
+            return is_verified(v, confirmed)
+
+        # 权威站也要和锚互相印证才进主群: 比不出 (UNSURE: 标题不可比、日期落在中间区间、没有演员) 的权威站只记存疑
+        # (BUG: mgstage 的 459TEN-019 是另一部片, 与 dmm 的 h_859ten00019 比出 UNSURE 却直接进了主群, 海报被它抢走).
+        main_views = [v for v in auth if verified(v)]
+        main_views.extend(v for v in views if v.site not in AUTHORITATIVE_SITES and verified(v))
         main_views.sort(key=lambda m: order[m.site])
         main_sites = {m.site for m in main_views}
         by_site = {v.site: v for v in views}
@@ -557,6 +707,17 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
             if cand is not None:
                 excluded[v.site] = cand
         disputed = {}
+        # 没印证、也没被排除的权威站降级并记存疑 (身份待审): 不供商品字段与图片 (别的站都没有时才兜底).
+        # 非权威的聚合站不动 (它们比不出时很常见, 降级会让缓存模式反复重抓).
+        demoted: dict[str, SiteExclusion] = {}
+        for v in views:
+            if v.site in main_sites or v.site in excluded or v.site not in AUTHORITATIVE_SITES:
+                continue
+            pairs = [(m, compare_views(m, v)) for m in main_views]
+            weak = _build(v, main_views, pairs, [], needs_review=True)
+            weak.basis = "unverified"
+            demoted[v.site] = weak
+            disputed[v.site] = dataclasses.replace(weak)
         deferred: dict[str, SiteExclusion] = {}
         if single_anchor:
             # 只有一组权威站作锚、而将被排除的聚合站有 >=2 个且彼此同一片: 更可能是锚自己认错了, 不排除, 只记存疑.
@@ -573,6 +734,7 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
             disputed=disputed,
             settled=not disputed,
             deferred=deferred,
+            demoted=demoted,
         )
 
     parent = {v.site: v.site for v in views}
@@ -693,6 +855,10 @@ def view_dims(view: SiteView) -> dict[str, Any]:
         "title_comparable": view.title_comparable,
         "title_text": view.title_text,
         "release_text": view.release_text,
+        "studios": sorted(view.studios),
+        "publishers": sorted(view.publishers),
+        "studio_text": view.studio_text,
+        "publisher_text": view.publisher_text,
     }
 
 
@@ -708,6 +874,10 @@ def view_from_dims(site: str, dims: Mapping[str, Any]) -> SiteView:
         release_text=dims.get("release_text"),
         title_text=dims.get("title_text"),
         actor_names=tuple(dims.get("actor_names", ())),
+        studios=frozenset(dims.get("studios", ())),
+        publishers=frozenset(dims.get("publishers", ())),
+        studio_text=dims.get("studio_text"),
+        publisher_text=dims.get("publisher_text"),
     )
 
 
@@ -1058,7 +1228,14 @@ def judge_sites(
     proven_all = {*proven, *screen.matched, *released}
     judgement = _judge_with_witness(views, first_site, witness, proven_all, screen)
     judgement.duration = dict(screen.relations)
-    judgement.demoted = {site: ex for site, ex in screen.demoted.items() if site not in judgement.excluded}
+    judgement.demoted = {
+        site: ex for site, ex in {**judgement.demoted, **screen.demoted}.items() if site not in judgement.excluded
+    }
+    # 与主群有硬冲突的非权威站, 图片不进候选表; 参照只用没被降级 / 排除的主群站 (降级的站自己就是错的商品, 不能拿来排别人).
+    refs = [v for v in views if v.site in judgement.main and v.site not in judgement.demoted]
+    judgement.image_barred = image_barred_sites(
+        [v for v in views if v.site not in judgement.excluded and v.site not in screen.excluded], refs
+    )
     if screen.excluded:
         judgement.excluded = {**judgement.excluded, **screen.excluded}
         if judgement.witness is None or judgement.witness.decision is WitnessDecision.NONE:

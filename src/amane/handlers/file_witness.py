@@ -223,3 +223,30 @@ async def apply_witness_fallback(
             result.field_sources[field_name] = NFO_SOURCE
             meta.field_sources[field_name] = NFO_SOURCE
     return filled
+
+
+async def hold_values_for_pending_identity(
+    repo: Repository, result: AggregateResult, number: str, variant: str
+) -> dict[str, str]:
+    """身份定不下 (HELD) 而大模型又明确答「视频不是网上这部」(NO, 把握够) 时: 站点给的影片字段不写入, 库里已有的值原样保留, 等人工审.
+
+    调用方先确认这两个条件. 只动 ``_FILL_ATTRS`` 里库里已有值的字段 (锁定字段本来就不会被改写); 库里没有该条目 (第一次刮) 或某字段原值为空时没有
+    可保留的, 照常写入. 返回 字段 → ``kept`` (并入 ``AggregateResult.witness_filled``). 图片、评分等非 ``_FILL_ATTRS`` 字段不在此列.
+    """
+    prior = await repo.get_metadata_by_number(number, variant)
+    if prior is None:
+        return {}
+    meta = result.metadata
+    kept: dict[str, str] = {}
+    for field_name, attrs in _FILL_ATTRS.items():
+        if not _value(prior, attrs[0]):
+            continue
+        for attr in attrs:
+            value = _value(prior, attr)
+            setattr(meta, attr, [FilmActor(name=n) for n in value] if attr == "actors" else value)
+        origin = str(prior.field_sources.get(field_name) or "").split(":", 1)[0]
+        if origin:
+            result.field_sources[field_name] = origin
+            meta.field_sources[field_name] = origin
+        kept[field_name] = KEPT
+    return kept

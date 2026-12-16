@@ -81,12 +81,13 @@ def _payload(media_id: int | None = None, **kwargs: Any) -> ScrapePayload:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_without_siblings_no_hint(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
+async def test_without_siblings_only_weak_hint(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
     site = FilmSite(2015, "唯一的片")
     media_id = await _video(repo, tmp_path, "a", 2009)
     result = await _handler(repo, resource_store, site).handle(_payload(media_id))
     assert result.success
-    assert [q.hint for q in site.queries] == [None]
+    # (fork) 同号没有兄弟条目时旧 NFO 也出线索, 但标 weak: 只作旁证, 不决定选片、不丢弃来源结果.
+    assert [q.hint is not None and q.hint.weak for q in site.queries] == [True]
     assert [m.variant for m in await repo.list_metadata_by_number(NUMBER)] == [""]
 
 
