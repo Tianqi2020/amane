@@ -137,6 +137,21 @@ def test_guard_sweep_moves_real_window_found_by_pid(maximized: bool) -> None:
         guard.sweep()
         after = ops.window_info(handle)
         assert after is not None and is_offscreen(after, ops.virtual_screen_right()), after
-        assert not guard.move_retry
+        # 进程里偶尔有输入法的小辅助窗口 (50x50, 挪不动): 只要求被测窗口没进重试表
+        assert handle not in guard.move_retry
+
+    _on_hidden_desktop(body)
+
+
+def test_focus_calls_work_on_hidden_desktop() -> None:
+    """隐藏桌面上这些调用不报错; 不断言抢到前台 (隐藏桌面没有用户输入), 只看返回类型与有效性判断."""
+
+    def body(_user32: Any, ops: Win32WindowOps, make_window: Callable[..., int]) -> None:
+        handle = make_window()
+        assert ops.is_window(handle)
+        foreground, pid = ops.foreground_window()
+        assert isinstance(foreground, int) and isinstance(pid, int)
+        assert isinstance(ops.restore_foreground(handle), bool)
+        assert not ops.is_window(0x7FFFFFF0)
 
     _on_hidden_desktop(body)

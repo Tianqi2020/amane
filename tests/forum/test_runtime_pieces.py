@@ -83,6 +83,9 @@ def test_camoufox_options_proxy_and_profile(tmp_path: Path) -> None:
     proxied = camoufox_options(
         tmp_path, ForumLaunchOptions("http://127.0.0.1:8080", ForumWindowMode.OFFSCREEN), display=True
     )
+    assert plain["ignore_default_args"] == ["-foreground"]  # 屏外模式: 不让浏览器启动就抢前台
+    visible = camoufox_options(tmp_path, ForumLaunchOptions(None, ForumWindowMode.VISIBLE), display=True)
+    assert "ignore_default_args" not in visible
     assert proxied["proxy"]["server"].startswith("http://127.0.0.1:8080")
 
 

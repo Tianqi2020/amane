@@ -42,6 +42,10 @@ class FakeOps:
     def __init__(self) -> None:
         self.virtual_right = 1920
         self.stuck: set[int] = set()  # 挪不走的窗口
+        self.foreground: tuple[int, int] = (9001, 4242)  # 用户的窗口 (进程 4242)
+        self.valid_windows: set[int] = {9001}
+        self.restores: list[int] = []
+        self.restore_works = True
         # pid -> (命令行里的配置目录, 窗口列表)
         self.processes: dict[int, tuple[Path, list[WindowInfo]]] = {}
         self.moved: list[int] = []
@@ -74,6 +78,18 @@ class FakeOps:
 
     def virtual_screen_right(self) -> int:
         return self.virtual_right
+
+    def foreground_window(self) -> tuple[int, int]:
+        return self.foreground
+
+    def is_window(self, handle: int) -> bool:
+        return handle in self.valid_windows
+
+    def restore_foreground(self, handle: int) -> bool:
+        self.restores.append(handle)
+        if self.restore_works:
+            self.foreground = (handle, 4242)
+        return self.restore_works
 
 
 class Clock:
@@ -168,6 +184,86 @@ def test_move_failure_recovers_when_window_finally_moves() -> None:
     guard.sweep()
     assert ops.processes[1][1][0].left == -32000
     assert guard.move_retry == {}
+
+
+def test_focus_is_returned_when_browser_takes_foreground() -> None:
+    from structlog.testing import capture_logs
+
+    ops = FakeOps()
+    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    clock = Clock()
+    guard = Guard(ops, PROFILE, clock)  # 起动时前台是用户的 9001
+    with capture_logs() as logs:
+        guard.sweep()
+        assert ops.restores == []  # 前台不是浏览器
+        ops.foreground = (101, 7)  # 浏览器抢了前台
+        guard.sweep()
+        assert ops.restores == [9001] and ops.foreground == (9001, 4242)
+        ops.foreground = (101, 7)
+        guard.sweep()
+        assert ops.restores == [9001, 9001]
+    infos = [entry for entry in logs if entry["log_level"] == "info"]
+    assert len(infos) == 1  # 只记第一次
+    assert not [entry for entry in logs if entry["log_level"] == "warning"]
+
+
+def test_focus_not_returned_when_previous_window_is_gone_or_unknown() -> None:
+    ops = FakeOps()
+    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    guard = Guard(ops, PROFILE, Clock())
+    ops.valid_windows.clear()  # 原窗口已经关了
+    ops.foreground = (101, 7)
+    guard.sweep()
+    assert ops.restores == []
+    empty = FakeOps()
+    empty.foreground = (0, 0)  # 起动时没有前台窗口
+    empty.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    guard2 = Guard(empty, PROFILE, Clock())
+    empty.foreground = (101, 7)
+    guard2.sweep()
+    assert empty.restores == []
+
+
+def test_focus_previous_window_never_the_browser_itself() -> None:
+    ops = FakeOps()
+    ops.foreground = (101, 7)  # 守护起动时前台就是浏览器进程的窗口 (比如上一个残留实例)
+    ops.valid_windows.add(101)
+    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    Guard(ops, PROFILE, Clock()).sweep()
+    assert ops.restores == []
+
+
+def test_focus_follows_latest_non_browser_foreground_window() -> None:
+    ops = FakeOps()
+    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    guard = Guard(ops, PROFILE, Clock())
+    ops.foreground = (9002, 5151)  # 用户后来切到了别的窗口
+    ops.valid_windows.add(9002)
+    guard.sweep()
+    ops.foreground = (101, 7)
+    guard.sweep()
+    assert ops.restores == [9002]
+
+
+def test_focus_failure_warns_once_and_backs_off() -> None:
+    from structlog.testing import capture_logs
+
+    ops = FakeOps()
+    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    ops.restore_works = False
+    clock = Clock()
+    guard = Guard(ops, PROFILE, clock)
+    ops.foreground = (101, 7)
+    with capture_logs() as logs:
+        guard.sweep()
+        clock.now += FAST_INTERVAL_S
+        guard.sweep()  # 退避期内不再试
+        assert ops.restores == [9001]
+        clock.now += offscreen.FOCUS_RETRY_S
+        guard.sweep()
+        assert ops.restores == [9001, 9001]
+    warnings = [entry for entry in logs if entry["log_level"] == "warning"]
+    assert [entry["event"] for entry in warnings] == ["forum offscreen guard could not restore focus"]
 
 
 def test_no_browser_process_means_no_window_scan() -> None:
