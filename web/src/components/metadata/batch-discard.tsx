@@ -6,7 +6,6 @@ import {
   Chip,
   Collapse,
   Group,
-  Modal,
   ScrollArea,
   Stack,
   TagsInput,
@@ -35,6 +34,7 @@ import {
   restorableIds,
   runChunks,
 } from "@/lib/media/batch-discard";
+import { FormModal } from "@/components/common/form-modal";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 
 const CLEAR_LIST_LIMIT = 20;
@@ -306,7 +306,17 @@ export function BatchDiscardDialog({
   const canSubmit = archiveRoot !== "" && payload.length > 0;
 
   return (
-    <Modal opened onClose={onClose} title={t("batchDiscard.title")} size="xl">
+    <FormModal
+      opened
+      onClose={onClose}
+      title={t("batchDiscard.title")}
+      size="form"
+      submitting={submitting}
+      submitDisabled={!canSubmit}
+      submitColor="yellow"
+      submitLabel={t("batchDiscard.confirm", { count: payload.length })}
+      onSubmit={() => onSubmit(payload)}
+    >
       <Stack gap="md">
         {archiveRoot === "" && (
           <Alert color="red" variant="light">
@@ -434,20 +444,7 @@ export function BatchDiscardDialog({
         <Text size="sm" fw={500}>
           {t("batchDiscard.summary", { count: payload.length, root: archiveRoot || "-" })}
         </Text>
-        <Group justify="flex-end">
-          <Button variant="default" onClick={onClose}>
-            {t("common:actions.cancel")}
-          </Button>
-          <Button
-            color="yellow"
-            loading={submitting}
-            disabled={!canSubmit}
-            onClick={() => onSubmit(payload)}
-          >
-            {t("batchDiscard.confirm", { count: payload.length })}
-          </Button>
-        </Group>
       </Stack>
-    </Modal>
+    </FormModal>
   );
 }

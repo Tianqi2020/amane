@@ -1,15 +1,4 @@
-import {
-  Badge,
-  Button,
-  Checkbox,
-  Group,
-  Modal,
-  Stack,
-  Table,
-  Tabs,
-  Text,
-  Textarea,
-} from "@mantine/core";
+import { Badge, Button, Checkbox, Group, Stack, Table, Tabs, Text, Textarea } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
@@ -33,6 +22,7 @@ import type {
 } from "@/client/types.gen";
 import { CountBadge } from "@/components/common/count-badge";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { FormModal } from "@/components/common/form-modal";
 import { PageHeader } from "@/components/common/page-header";
 import { SortableTh } from "@/components/common/sortable-th";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
@@ -248,10 +238,15 @@ function CustomDialog({
   }
 
   return (
-    <Modal
+    <FormModal
       opened
       onClose={onClose}
       title={`${t("custom.title")}: ${t(FIELD_I18N_KEY[item.field])}`}
+      size="simple"
+      stickyFooter={false}
+      submitting={saving}
+      submitLabel={t("custom.confirm")}
+      onSubmit={submit}
     >
       <Stack gap="sm">
         <Textarea
@@ -267,13 +262,8 @@ function CustomDialog({
           }}
           data-autofocus
         />
-        <Group justify="flex-end">
-          <Button loading={saving} onClick={submit}>
-            {t("custom.confirm")}
-          </Button>
-        </Group>
       </Stack>
-    </Modal>
+    </FormModal>
   );
 }
 

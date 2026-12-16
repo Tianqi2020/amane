@@ -240,7 +240,7 @@ function TestModeUndoSummary({
           </Badge>
         )}
         {(result.skipped ?? 0) > 0 && (
-          <Badge variant="light" color="orange">
+          <Badge variant="light" color={toneColor("test")}>
             {t("result.testModeUndo.skipped", { value: result.skipped })}
           </Badge>
         )}
