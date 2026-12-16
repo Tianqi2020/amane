@@ -378,3 +378,23 @@ class TestGateReasons:
         result = await _run({**main, WB: Cooled()}, [WB])
         (report,) = result.rescue_report
         assert report["status"] == "failed" and report["reason"] == "cooldown"
+
+    @pytest.mark.asyncio
+    async def test_browser_paused_is_reported_without_a_first_layer_attempt(self) -> None:
+        """Q229: 浏览器池暂停了来源 (没发请求): 兜底报告记 failed + browser_paused, 第一层不记尝试."""
+        from amane.net.errors import BROWSER_PAUSED_DETAIL, SourceError
+
+        class Paused:
+            async def fetch(self, query, options=None):
+                raise SourceError(FailureReason.CLOUDFLARE_CHALLENGE, detail=BROWSER_PAUSED_DETAIL)
+
+        main = {DMM: MockCrawler(None), DB: MockCrawler(_film(plot=None))}
+        result = await _run({**main, WB: Paused()}, [WB])
+        (report,) = result.rescue_report
+        assert report["status"] == "failed" and report["reason"] == "browser_paused"
+        assert not [a for a in result.attempts if a.key == WB]
+
+        clock = QueueClock()
+        clock.abort = BROWSER_PAUSED_DETAIL
+        assert engine._gate_abort_reason(clock, FailureReason.CLOUDFLARE_CHALLENGE) == BROWSER_PAUSED_DETAIL
+        assert engine._gate_abort_reason(clock, FailureReason.TIMEOUT) is None

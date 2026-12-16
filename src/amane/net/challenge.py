@@ -8,12 +8,16 @@ from __future__ import annotations
 
 import hashlib
 import time
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
 DEFAULT_CHALLENGE_TTL_S = 12 * 3600.0
+
+pause_bypass: ContextVar[bool] = ContextVar("amane_browser_pause_bypass", default=False)
+"""(fork, Q229) 用户主动发起的检查 (连接测试、登录检测) 设为真: 绕过浏览器池的失败暂停, 照常发请求; 不计入也不改变暂停状态."""
 
 
 def cookie_signature(cookies: Mapping[str, str] | None) -> str:

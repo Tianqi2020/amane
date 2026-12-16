@@ -31,8 +31,9 @@ from ..enums import BrowserBackendName
 from ..secret_scrub import redact_proxy
 from .backends import MODULE_BACKENDS, module_available
 from .bsk import BskBackend
-from .challenge import ChallengeMemory
+from .challenge import ChallengeMemory, pause_bypass
 from .errors import (
+    BROWSER_PAUSED_DETAIL,
     SELECTOR_TIMEOUT,
     FailureKind,
     FailureReason,
@@ -423,20 +424,27 @@ class BrowserPool:
         state = self._pause_states.get(scope)
         return max(0.0, state.until - time.monotonic()) if state is not None else 0.0
 
+    def paused(self, scope: str) -> bool:
+        """该来源现在是否被暂停 (含到期后试探请求还在途中); 用户主动检查 (``pause_bypass``) 不受限."""
+        if self._pause_threshold <= 0 or self._pause_s <= 0 or pause_bypass.get():
+            return False
+        state = self._pause_states.get(scope)
+        return state is not None and state.until > 0 and (time.monotonic() < state.until or state.probing)
+
     def _pause_gate(self, scope: str) -> tuple[RequestFailure | None, bool]:
         """(拦下的失败 / None, 本次是否是到期后的试探请求)."""
-        if self._pause_threshold <= 0 or self._pause_s <= 0:
+        if self._pause_threshold <= 0 or self._pause_s <= 0 or pause_bypass.get():
             return None, False
         state = self._pause_states.get(scope)
         if state is None or state.until <= 0:
             return None, False
         now = time.monotonic()
         if now < state.until or state.probing:
-            wait = max(0.0, state.until - now)
+            logger.debug("browser fetch skipped: paused", scope=scope, retry_in_s=round(max(0.0, state.until - now)))
             return (
                 RequestFailure(
                     kind=FailureKind.UNEXPECTED,
-                    message=f"browser paused for {scope} after repeated failures; retry in {wait:.0f}s",
+                    message=BROWSER_PAUSED_DETAIL,  # 固定值 (剩余秒数只进日志): 下游按它认出「没发请求」
                     reason=FailureReason.CLOUDFLARE_CHALLENGE,
                 ),
                 False,
@@ -445,7 +453,7 @@ class BrowserPool:
         return None, True
 
     def _pause_note(self, scope: str, *, ok: bool, probe: bool) -> None:
-        if self._pause_threshold <= 0 or self._pause_s <= 0:
+        if self._pause_threshold <= 0 or self._pause_s <= 0 or pause_bypass.get():
             return
         state = self._pause_states.setdefault(scope, _PauseState())
         if probe:
@@ -482,6 +490,7 @@ class BrowserPool:
         if paused is not None:
             return None, paused
         settled = False
+        failed_backends: list[str] = []  # 链里已经失败的后端 (选择器超时不算): 外层取消时据此判断这次算不算失败
         try:
             html, failure = await self._get_page_chain(
                 url,
@@ -493,12 +502,20 @@ class BrowserPool:
                 timeout=timeout,
                 network_idle_timeout=network_idle_timeout,
                 proxy=proxy,
+                failed_backends=failed_backends,
             )
             if not is_selector_timeout(failure) and not self._closed:  # 选择器超时 / 池关闭与站点好坏无关
                 ok = html is not None and classify_block(html) not in _FAILOVER_BLOCKS
                 self._pause_note(scope, ok=ok, probe=probe)
                 settled = True
             return html, failure
+        except asyncio.CancelledError:
+            # 兜底阶段对单站有外层时限 (``RESCUE_TIMEOUT``), 链里 solver 失败后第二个后端挂住时就是被它取消的: 这种取消不进
+            # ``except Exception``, 不记就永远凑不够连续失败. 链里已有后端失败、池没关, 就算一次失败.
+            if failed_backends and not self._closed:
+                self._pause_note(scope, ok=False, probe=probe)
+                settled = True
+            raise
         finally:
             if probe and not settled:
                 state = self._pause_states.get(scope)
@@ -517,6 +534,7 @@ class BrowserPool:
         timeout: float | None = None,
         network_idle_timeout: float | None = None,
         proxy: str | None = None,
+        failed_backends: list[str] | None = None,
     ) -> BrowserPageResult:
         chain = self.resolve(backend)
         if not chain:
@@ -552,6 +570,8 @@ class BrowserPool:
                     logger.info("browser backend selected", scope=scope, backend=str(name))
                 self._preferred[scope] = name
                 return html, None
+            if failed_backends is not None:
+                failed_backends.append(str(name))
             if html is not None:
                 blocked_html = html
             else:
