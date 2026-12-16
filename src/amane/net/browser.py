@@ -453,7 +453,12 @@ class BrowserPool:
         return None, True
 
     def _pause_note(self, scope: str, *, ok: bool, probe: bool) -> None:
-        if self._pause_threshold <= 0 or self._pause_s <= 0 or pause_bypass.get():
+        if self._pause_threshold <= 0 or self._pause_s <= 0:
+            return
+        if pause_bypass.get():
+            # 用户主动检测 (连接测试 / 登录检测): 失败不计数; 成功说明来源现在是通的, 解除暂停 (免得检测页显示正常、刮削仍被暂停)
+            if ok and (state := self._pause_states.pop(scope, None)) is not None:
+                logger.info("browser pause cleared by a successful check", scope=scope, trips=state.trips)
             return
         state = self._pause_states.setdefault(scope, _PauseState())
         if probe:
