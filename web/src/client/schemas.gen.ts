@@ -8923,7 +8923,8 @@ export const ForumConfigSchema = {
             },
             type: 'array',
             title: 'Source Priority',
-            description: '链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取'
+            description: '链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取',
+            'x-ordered': true
         },
         window_mode: {
             $ref: '#/components/schemas/ForumWindowMode',
