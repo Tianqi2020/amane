@@ -10,11 +10,24 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from amane.enums import Language, MetadataField
-from amane.llm.cache import BASIS_INFERRED, BASIS_REMEMBERED, BASIS_UNKNOWN, LEGACY_MODEL_KEY, TranslationCache
+from amane.llm.cache import (
+    BASIS_INFERRED,
+    BASIS_REMEMBERED,
+    BASIS_UNKNOWN,
+    LEGACY_MODEL_KEY,
+    CachedTranslation,
+    TranslationCache,
+)
 from amane.llm.translation_log import ZHCONV_MODEL, translation_log
 from amane.llm.translator import LLMTranslator
 
 T, F = Language.ZH_CN, MetadataField.TITLE
+
+
+def _tr(row: CachedTranslation | None) -> str:
+    """缓存行的译文 (没有行时测试直接失败)."""
+    assert row is not None
+    return row.translation
 
 
 def _make_v1(path: Path, rows: int = 3) -> None:
@@ -71,8 +84,8 @@ async def test_hit_requires_the_same_model_and_other_models_keep_their_rows(tmp_
     )
     assert await cache.get("Hello", T, F, "sys", "model-b") is None  # 换模型不命中
     await cache.put("Hello", T, F, "sys", "您好", "model-b", model_basis=BASIS_REMEMBERED, retry_strategy="retry")
-    assert (await cache.get("Hello", T, F, "sys", "model-a")).translation == "你好"  # 旧译文仍在
-    assert (await cache.get("Hello", T, F, "sys", "model-b")).translation == "您好"
+    assert _tr(await cache.get("Hello", T, F, "sys", "model-a")) == "你好"  # 旧译文仍在
+    assert _tr(await cache.get("Hello", T, F, "sys", "model-b")) == "您好"
     assert len(await cache.rows(F)) == 2
     assert await cache.has_output("您好", F) and await cache.has_output("你好", F)  # 不看模型
     await cache.close()

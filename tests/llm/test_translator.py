@@ -20,11 +20,18 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from amane.enums import ApiType, Language, MetadataField
 from amane.llm import LLMTranslator, TranslationCache, build_system_prompt, build_translator, term_guard
 from amane.llm import translator as translator_module
+from amane.llm.cache import CachedTranslation
 from amane.llm.failures import TranslationFailureKind, collect_failures
 from amane.llm.translator import invalid_translation_reason
 
 MODEL = "function:respond:"  # 测试里 FunctionModel 的 model_name
 _SYSTEM_ZH = build_system_prompt(Language.ZH_CN, MetadataField.TITLE)
+
+
+def _tr(row: CachedTranslation | None) -> str:
+    """缓存行的译文 (没有行时测试直接失败)."""
+    assert row is not None
+    return row.translation
 
 
 def _prompts(messages: Sequence[ModelMessage]) -> tuple[str, str]:
@@ -349,7 +356,7 @@ def cache(tmp_path):
 async def test_cache_roundtrip(cache):
     assert await cache.get("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL) is None
     await cache.put("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, "你好", MODEL)
-    assert (await cache.get("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)).translation == "你好"
+    assert _tr(await cache.get("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)) == "你好"
     await cache.close()
 
 
@@ -386,7 +393,7 @@ async def test_legacy_cache_schema_reset(tmp_path):
     cache = TranslationCache(path)
     assert await cache.get("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL) is None
     await cache.put("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, "新译文", MODEL)
-    assert (await cache.get("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)).translation == "新译文"
+    assert _tr(await cache.get("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)) == "新译文"
     await cache.close()
 
     # 旧表不删, 改名保留, 旧译文仍在 (换了模型可能复现不出).
@@ -409,7 +416,7 @@ async def test_cache_persists_across_connections(tmp_path):
     await c1.put("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, "你好", MODEL)
     await c1.close()
     c2 = TranslationCache(path)
-    assert (await c2.get("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)).translation == "你好"
+    assert _tr(await c2.get("Hello", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)) == "你好"
     await c2.close()
 
 
@@ -492,9 +499,7 @@ async def test_use_cache_false_bypasses_read_but_refreshes(cache):
     assert result == "新译文"
     assert len(calls) == 1
     # 缓存被刷新为新译文
-    assert (
-        await cache.get("Hello world", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)
-    ).translation == "新译文"
+    assert _tr(await cache.get("Hello world", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)) == "新译文"
     await cache.close()
 
 
@@ -514,9 +519,7 @@ async def test_concurrent_translations_share_one_request(cache):
 
     assert await asyncio.gather(first, *followers) == ["同一译文"] * 5
     assert users == ["Hello world"]
-    assert (
-        await cache.get("Hello world", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)
-    ).translation == "同一译文"
+    assert _tr(await cache.get("Hello world", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)) == "同一译文"
     await cache.close()
 
 
@@ -549,9 +552,7 @@ async def test_forced_translation_joins_in_flight_request(cache):
 
     assert await asyncio.gather(first, follower) == ["新译文"] * 2
     assert users == ["Hello world"]
-    assert (
-        await cache.get("Hello world", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)
-    ).translation == "新译文"
+    assert _tr(await cache.get("Hello world", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)) == "新译文"
     await cache.close()
 
 
@@ -680,8 +681,8 @@ class TestGarbledOutput:
         assert await translator.translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE) == "你好世界"
         assert len(calls) == 1
         assert (
-            await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)
-        ).translation == "你好世界"
+            _tr(await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)) == "你好世界"
+        )
 
 
 class TestRefusedOutput:
@@ -729,8 +730,8 @@ class TestRefusedOutput:
         assert await translator.translate("こんにちは世界", Language.ZH_CN, MetadataField.TITLE) == "你好世界"
         assert len(calls) == 1
         assert (
-            await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)
-        ).translation == "你好世界"
+            _tr(await cache.get("こんにちは世界", Language.ZH_CN, MetadataField.TITLE, _SYSTEM_ZH, MODEL)) == "你好世界"
+        )
 
 
 class TestCachePurgeAndOutputs:
@@ -744,7 +745,7 @@ class TestCachePurgeAndOutputs:
 
         second = TranslationCache(path)
         assert await second.get("a", Language.ZH_CN, MetadataField.TITLE, "p", MODEL) is None
-        assert (await second.get("b", Language.ZH_CN, MetadataField.TITLE, "p", MODEL)).translation == "好译文"
+        assert _tr(await second.get("b", Language.ZH_CN, MetadataField.TITLE, "p", MODEL)) == "好译文"
         await second.close()
 
     @pytest.mark.asyncio

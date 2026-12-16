@@ -51,7 +51,7 @@ async def test_find_legacy_nfo_returns_file_facts(tmp_path: Path) -> None:
     )
     assert page.origin_time == MTIME and page.body == NFO.encode() and not page.truncated
     assert page.origin_detail == {"size": found.size, "mtime_ns": found.mtime_ns, "is_backup": False}
-    assert set(page.origin_detail) <= ORIGIN_DETAIL_KEYS["file"]
+    assert set(page.origin_detail or {}) <= ORIGIN_DETAIL_KEYS["file"]
 
 
 @pytest.mark.asyncio
