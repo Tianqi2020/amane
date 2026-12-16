@@ -3,7 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
-import { useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listIdentityReviewsOptions,
@@ -15,10 +15,12 @@ import type {
   IdentityDifference,
   IdentityResolution,
   IdentityReviewItem,
+  IdentityReviewSortField,
   IdentityReviewStatus,
   IdentityVerdict,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
@@ -64,18 +66,26 @@ function show(value: IdentityDifference["nfo"]): string {
   return Array.isArray(value) ? value.join(", ") : String(value);
 }
 
+const SORT_FIELDS = [
+  "number",
+  "path",
+  "differences",
+  "verdict",
+] as const satisfies readonly IdentityReviewSortField[];
+
 /** 身份审核: 旧 NFO 与网上差别很大、没能确认视频是不是刮到的这部片而被搁置整理的文件. */
 export function IdentityReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
   const [page, setPage] = useUrlPage();
+  const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const retry = useReviewRetry();
 
   const { data, isLoading } = useQuery(
     listIdentityReviewsOptions({
-      query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE },
+      query: { status, offset: (page - 1) * PAGE_SIZE, limit: PAGE_SIZE, sort: sortBy, order },
     }),
   );
   const items = data?.items ?? [];
@@ -178,10 +188,37 @@ export function IdentityReviews() {
                   />
                 </Table.Th>
               )}
-              <Table.Th w={170}>{t("columns.number")}</Table.Th>
-              <Table.Th w={260}>{t("identity.columns.path")}</Table.Th>
-              <Table.Th>{t("identity.columns.differences")}</Table.Th>
-              <Table.Th w={220}>{t("identity.columns.verdict")}</Table.Th>
+              <SortableTh
+                field="number"
+                label={t("columns.number")}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+                w={170}
+              />
+              <SortableTh
+                field="path"
+                label={t("identity.columns.path")}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+                w={260}
+              />
+              <SortableTh
+                field="differences"
+                label={t("identity.columns.differences")}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+              />
+              <SortableTh
+                field="verdict"
+                label={t("identity.columns.verdict")}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+                w={220}
+              />
               <Table.Th w={status === "pending" ? 300 : 160}>{t("columns.actions")}</Table.Th>
             </Table.Tr>
           </Table.Thead>

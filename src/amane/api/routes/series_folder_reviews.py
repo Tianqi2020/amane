@@ -14,9 +14,11 @@ from ...db.models import (
     SeriesFolderResolution,
     SeriesFolderReview,
     SeriesFolderReviewStatus,
+    SortOrder,
 )
 from ...db.repo_types import WriteMode
 from ...db.repos import SeriesFolderReviewRow
+from ...db.review_sort import SeriesFolderReviewSortField
 from ...handlers.models import OrganizePayload
 from ...handlers.series_folder import current_mismatched_folder, folder_name_for
 from ...organize.series_folder import folder_key
@@ -85,8 +87,12 @@ async def list_series_folder_reviews(
     status: SeriesFolderReviewStatus | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    sort: SeriesFolderReviewSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> SeriesFolderReviewListResponse:
-    rows, total = await repo.list_series_folder_reviews(status=status, offset=offset, limit=limit)
+    rows, total = await repo.list_series_folder_reviews(
+        status=status, offset=offset, limit=limit, sort=sort, order=order
+    )
     return SeriesFolderReviewListResponse(items=[_row_item(row) for row in rows], total=total)
 
 

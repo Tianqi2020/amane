@@ -6,10 +6,22 @@ import {
   getPlaceholderReviewQueryKey,
   setPlaceholderVerdictMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { SortableTh } from "@/components/common/sortable-th";
+import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
+import type { SuspectedPlaceholder } from "@/client/types.gen";
 import { useAppMutation } from "@/hooks/use-app-mutation";
 import { extractErrorMessage } from "@/lib/api-error";
 import { formatFileSize } from "@/lib/utils";
 import { toneColor } from "@/lib/ui-colors";
+
+const SORT_FIELDS = ["url", "kind", "size", "reason"] as const;
+type SortField = (typeof SORT_FIELDS)[number];
+const SORT_ACCESSORS: SortAccessors<SuspectedPlaceholder, SortField> = {
+  url: (s) => s.url,
+  kind: (s) => s.kind,
+  size: (s) => s.size,
+  reason: (s) => s.reason,
+};
 
 /** 疑似占位图待审: 下载到的图小于所属类别的下限 (或重下时远小于旧文件) 时没有被采用, 在这里确认是占位图还是正常图. */
 export function PlaceholderReviewCard() {
@@ -20,7 +32,9 @@ export function PlaceholderReviewCard() {
     invalidates: [getPlaceholderReviewQueryKey()],
   });
 
-  const suspects = data?.suspects ?? [];
+  const { sortBy, order, onSort } = useLocalSort<SortField>();
+  const rawSuspects = data?.suspects ?? [];
+  const suspects = useSortedRows(rawSuspects, SORT_ACCESSORS, sortBy, order);
   // 只让被点的那一行转圈 (按哈希认: 同哈希的几行一起裁决, 一起转).
   const pendingHash = verdict.isPending ? verdict.variables?.body.sha256 : undefined;
 
@@ -52,10 +66,34 @@ export function PlaceholderReviewCard() {
           <Table withRowBorders verticalSpacing="xs">
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>{t("placeholders.url")}</Table.Th>
-                <Table.Th>{t("placeholders.kind")}</Table.Th>
-                <Table.Th>{t("placeholders.size")}</Table.Th>
-                <Table.Th>{t("placeholders.reason")}</Table.Th>
+                <SortableTh
+                  field="url"
+                  label={t("placeholders.url")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="kind"
+                  label={t("placeholders.kind")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="size"
+                  label={t("placeholders.size")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="reason"
+                  label={t("placeholders.reason")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
                 <Table.Th />
               </Table.Tr>
             </Table.Thead>
