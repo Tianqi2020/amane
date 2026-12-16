@@ -8,6 +8,7 @@
   站点 id 一致 / 页面作品表列出对方独有的影片, 任一成立且没有反证 (同站 id 不同) 同样自动合并, 依据写进合并记录; 没有或有反证的仍交人工;
   其余不动.
 - 一方在库里没有作品 (``has_no_films``) 的撤回规则只作用于 ``sougouwiki`` 来源; ``site_id`` 来源的待审不看作品数 (站点 id 一致本身就是证据).
+- ``unmask`` (非演员, 打码 / 通配写法并入完整写法): 按 ``mask_candidates`` 现行规则对组内名字重算; 通配对上多个不同完整写法且词表定不了 (多种意思) -> 旧的整组待审撤回, 改成逐个完整写法各提一条、不给建议名 (重跑分类查重生成).
 - ``site_id`` (资料站 id 核对): 用 ``judge_actor_duplicates`` 对全库重判 (不核交叉署名, 所以不会自动合并); 这两个演员已不在任何候选组里 -> 撤回.
 """
 
@@ -20,12 +21,14 @@ from pydantic import ValidationError
 
 from ...aggregate.actor_dup import judge_actor_duplicates
 from ...aggregate.actor_second_evidence import UNTRUSTED_STATUSES
+from ...aggregate.unmask import MASK_CHARS, UnmaskOptions
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.models import Actor, FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
-from ...db.repo_types import _utcnow
+from ...db.repo_types import FacetDedupEntity, _utcnow
 from ...enums import ActorField, SiteName
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, StageNameUpdater
+from ...handlers.facet_dedup import mask_candidates
 from ...handlers.nfo_field_sync import nfo_sync_payload
 from ...utils.jp_variants import to_standard
 from ...utils.name_key import match_key
@@ -75,6 +78,8 @@ class FacetDedupRejudger(RowRejudger):
                 if dup_pairs is None:
                     dup_pairs = await self._dup_pairs()
                 outcome, reason, detail = await self._judge_site_id(row, dup_pairs)
+            elif row.source is FacetDedupSource.UNMASK and row.kind is not FacetKind.ACTOR:
+                outcome, reason, detail = self._judge_unmask_group(row)
             else:
                 outcome, reason, detail = (
                     RejudgeOutcome.KEEP,
@@ -92,6 +97,35 @@ class FacetDedupRejudger(RowRejudger):
                 )
             )
         return out
+
+    def _judge_unmask_group(self, row: FacetDedupReview) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
+        """打码 / 通配写法组 (非演员): 按现行规则 (``mask_candidates``) 对组内名字重算.
+
+        带打码的名字能对上几个不同的完整写法、词表又选不出其中一个 (旧文件夹的 ``○○`` 通配对上 CA / 人妻 两个子系列) 是多种意思:
+        现行规则不再把它们整组提成「并进其中一个」, 而是逐个完整写法各提一条、不给建议名. 旧的整组待审 (带建议名) 撤回,
+        新的逐条待审由重跑分类查重生成. 还能整组 / 唯一对上的保持待审."""
+        masked = [n for n in row.names if any(c in n for c in MASK_CHARS)]
+        fulls = [n for n in row.names if n not in masked]
+        if not masked or len(fulls) < 2:
+            # 只有一个完整写法的 (含靠 DMM 编号提出的开头通配) 离线不重判, 由分类查重重算.
+            return RejudgeOutcome.KEEP, "组里没有「打码 / 通配写法 + 多个完整写法」, 重审不处理", {}
+        hot = self._hot.unmask
+        options = UnmaskOptions(lexicon_auto=hot.lexicon_auto, maker_masks=hot.maker_masks, minor_words=hot.minor_words)
+        entities = [
+            FacetDedupEntity(id=index, name=name, match_key=match_key(name), count=0)
+            for index, name in enumerate(dict.fromkeys(row.names))
+        ]
+        found = mask_candidates(entities, options)
+        if any(not m.ambiguous and (m.masked | m.full) >= set(row.names) for m in found):
+            return RejudgeOutcome.KEEP, "现行规则下这一组仍整组成立, 保持待审", {}
+        if found and all(m.ambiguous for m in found):
+            return (
+                RejudgeOutcome.WITHDRAW,
+                "打码 / 通配写法能对上多个不同的完整写法, 词表也定不了 (多种意思): 现行规则不整组提合并也不给建议名, "
+                "已改为逐个完整写法各提一条 (重跑分类查重生成)",
+                {},
+            )
+        return RejudgeOutcome.WITHDRAW, "现行规则下这组打码 / 通配写法已对不上这些完整写法", {}
 
     async def _judge_sougouwiki(
         self, row: FacetDedupReview, updater: StageNameUpdater, declined: Sequence[frozenset[str]]

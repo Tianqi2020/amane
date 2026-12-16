@@ -131,3 +131,13 @@ def test_near_pairs_finds_only_close_names() -> None:
     found = near_pairs(keys)
     assert len(found) == 1
     assert "长音" in found[0][2]
+
+
+def test_variant_key_ignores_trailing_punctuation_and_custom_marker() -> None:
+    assert variant_key("ヲタサーの姫。") == variant_key("ヲタサーの姫")
+    assert variant_key("最高！") == variant_key("最高!") == variant_key("最高")
+    assert variant_key("(自定义)優等生調教") == variant_key("優等生調教")
+    assert variant_key("（自定义）原作") == variant_key("原作")
+    # 中间的标点不忽略; 整个名字只有标点时保留
+    assert variant_key("あ。い") != variant_key("あい")
+    assert variant_key("。") == "。"
