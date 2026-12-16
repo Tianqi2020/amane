@@ -1186,11 +1186,20 @@ async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback
         pipeline_config=HotSettings(nfo_import=NfoImportConfig(order_fields=[])),
         adjudicator=Failing(),
     )
-    nfo = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲"]})  # 旧 NFO 里没有网上名单之外的人
+    # 旧 NFO 的「乙」另两个站也写了 (两个站点组写过, 不触发 Q178 筛选), 且网上名单不包含它 (不是「网上多出几位」, 规则 1b 不适用).
+    nfo = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "乙"]})
     online = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "丙"]})
+    other = MediaMetadata.model_validate({"number": "ABC-123", "actors": ["甲", "乙"]})
     meta = AggregatedMetadata(number="ABC-123", actors=[FilmActor(name="甲"), FilmActor(name="丙")])
 
-    _, _, outcome = await handler._judge_against_nfo("ABC-123", nfo, meta, {"javdb": online.model_dump()}, None, 0.8)
+    _, _, outcome = await handler._judge_against_nfo(
+        "ABC-123",
+        nfo,
+        meta,
+        {"javdb": online.model_dump(), "javbus": other.model_dump(), "javlibrary": other.model_dump()},
+        None,
+        0.8,
+    )
 
     [review] = outcome.reviews
     assert review.field is F.ACTORS and review.status is NfoReviewStatus.PENDING

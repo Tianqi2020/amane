@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -105,10 +105,13 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
         outcome: str,
         reason: str,
         follow_ups: Sequence[dict[str, Any]] = (),
+        in_transaction: Callable[[AsyncSession], Awaitable[Sequence[dict[str, Any]]]] | None = None,
     ) -> int | None:
         """写锁内核对行版本后改行并记日志 (同一事务). 行不存在或版本变了返回 ``None``, 什么都不写; 否则返回日志 id.
 
         ``mutate`` 只改行对象 (同步); ``change_columns`` 是它会动的列, 前后值记进日志供撤销.
+        ``in_transaction`` 给出时在同一写事务里 (行已改、日志待提交) 做改行之外的写入, 返回的 follow_ups 并进日志;
+        它抛错则整个事务回滚 (行不结案、不记日志), 不会留下「行结案了但后半段没做」的状态.
         """
         model = ROW_MODELS[table]
         async with self._write_session() as session:
@@ -131,6 +134,8 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
                 after=after,
                 follow_ups=list(follow_ups),
             )
+            if in_transaction is not None:
+                entry.follow_ups = [*entry.follow_ups, *await in_transaction(session)]
             session.add(entry)
             await session.commit()
             await session.refresh(entry)

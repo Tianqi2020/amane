@@ -197,13 +197,14 @@ function CatalogIndexPage() {
 
   return (
     <Stack gap="xl">
-      <div>
+      {/* (fork) 页头只有标题, 与各分类种类页一致 (标题、种类标签的位置不随切换跳动); 说明放在标签下面. */}
+      <Stack gap="md">
         <Title order={2}>{t("browse.title")}</Title>
+        <CatalogKindTabs active="overview" />
         <Text c="dimmed" size="sm">
           {t("browse.subtitle")}
         </Text>
-      </div>
-      <CatalogKindTabs active="overview" />
+      </Stack>
       <FavoriteSection />
       {CATALOG_FACET_KINDS.map((kind) => (
         <KindSection key={kind} kind={kind} />

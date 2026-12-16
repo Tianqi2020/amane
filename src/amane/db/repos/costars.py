@@ -103,34 +103,6 @@ class CostarsRepoMixin(RepositoryMixinBase):
                 )
             await session.commit()
 
-    async def add_costar_suspects(self, metadata_id: int, entries: Sequence[Mapping[str, Any]]) -> None:
-        """只补不换: 同名 (同一人的写法) 已有行的不动 (审核页重试用; 刮削整组替换走 ``replace_costar_records``)."""
-        if not entries:
-            return
-        version = get_version()
-        async with self._write_session() as session:
-            await acquire_write_lock(session)
-            rows = (await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))).all()
-            now = _utcnow()
-            for entry in entries:
-                if any(_same_person(r.name, entry["name"]) for r in rows):
-                    continue
-                session.add(
-                    CostarRecord(
-                        metadata_id=metadata_id,
-                        name=entry["name"],
-                        status=CostarStatus(entry["status"]),
-                        reason=entry.get("reason"),
-                        sources=list(entry.get("sources", ())),
-                        groups=list(entry.get("groups", ())),
-                        written=dict(entry.get("written", {})),
-                        code_version=version,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                )
-            await session.commit()
-
     async def actor_strong_links(self, pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
         """两个名字是不是「同一人」的强证据 (只读): 只靠别名表或比对键撞上的不算.
 

@@ -707,6 +707,10 @@ class ClaudeCliAdjudicator(_BaseAdjudicator):
     def __init__(self, client: ClaudeCliClient) -> None:
         self._client = client
 
+    @property
+    def client(self) -> ClaudeCliClient:
+        return self._client
+
     async def _ask(self, number: str, system: str, user: str) -> str | None:
         return await self._client.ask(number, system, user)
 

@@ -110,7 +110,9 @@ def record_tidy_evidence(review: NfoFieldReview, tidy: ActorTidy, original: Sequ
     if tidy.merged:
         notes.append(f"{'、'.join(tidy.merged)} 与网上名单是同一人 (强证据), 只留网上的写法")
     if tidy.suspects:
-        notes.append(f"{'、'.join(tidy.suspects)} 疑似与网上名单是同一人 (只有别名表), 先只写网上的写法, 已记共演待审")
+        notes.append(
+            f"{'、'.join(tidy.suspects)} 疑似与网上名单是同一人 (只有别名表), 先只写网上的写法 (旧 NFO 不是可靠来源, 不进共演待审)"
+        )
     others = [n for n in tidy.removed if n not in tidy.males and n not in tidy.merged and n not in tidy.suspects]
     if others:
         notes.append(f"{'、'.join(others)} 没过「写过」筛选, 不并入")

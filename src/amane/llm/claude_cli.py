@@ -22,22 +22,41 @@ from zoneinfo import ZoneInfo
 import structlog
 
 from ..config import NfoImportConfig
+from ..enums import QUOTA_COOLDOWN_FAILURE, QUOTA_EXHAUSTED_FAILURE
 
 logger = structlog.get_logger()
 
 _STRIPPED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
 """去掉这些变量, 确保走订阅登录而不是被它们改走 API."""
 
-_LIMIT_MARKERS = ("usage limit", "rate limit", "hit your", "limit reached", "resets", "credit balance")
+_LIMIT_PATTERNS = (
+    re.compile(r"you(?:'|\u2019)?ve hit your\b"),  # "You've hit your limit · resets 3pm (...)"
+    re.compile(r"\busage limit reached\b"),  # "Claude AI usage limit reached|<epoch>"
+    re.compile(r"\bclaude ai usage limit\b"),
+    re.compile(r"\bcredit balance is too low\b"),
+    re.compile(r"\blimit\b[^\n]{0,40}\bresets?\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)\b"),  # 带重置时刻的那句
+)
+"""只认 CLI 自己的限额提示格式 (Q225: 单凭 "resets" / "rate limit" 这类宽词, 别的报错也会被当成用量到顶而进冷却)."""
 DEFAULT_COOLDOWN = timedelta(minutes=30)
 _MIN_COOLDOWN = timedelta(minutes=1)
 _MAX_COOLDOWN = timedelta(days=7)
 _ATTEMPTS = 2
+_LIMIT_LOG_CHARS = 500
+_YEAR_ROLLOVER = timedelta(days=180)
 
 _RESET_CLOCK = re.compile(
     r"resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?)\))?",
     re.IGNORECASE,
 )
+_MONTHS = {
+    m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)
+}
+_RESET_DATED = re.compile(
+    r"resets?\s+(?:at\s+)?([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?"
+    r"(?:,?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?(?:\s*\(([A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?)\))?",
+    re.IGNORECASE,
+)
+"""带日期的重置时刻: ``resets Dec 18, 11am (America/Halifax)`` (周限额); 没写时刻的 ``resets Dec 18`` 按当天 0 点."""
 _RESET_EPOCH = re.compile(r"limit reached\|(\d{10})")
 
 _CREATE_NO_WINDOW = 0x08000000
@@ -87,7 +106,38 @@ def answer_model(result: dict | None) -> str | None:
 
 def is_usage_limited(text: str) -> bool:
     lowered = text.lower()
-    return any(marker in lowered for marker in _LIMIT_MARKERS)
+    return any(pattern.search(lowered) for pattern in _LIMIT_PATTERNS)
+
+
+def _parse_dated_reset(text: str, now: datetime) -> datetime | None:
+    m = _RESET_DATED.search(text)
+    if m is None or m.group(1).lower() not in _MONTHS:
+        return None
+    hour = int(m.group(3) or 0)
+    minute = int(m.group(4) or 0)
+    meridiem = (m.group(5) or "").lower()
+    if meridiem == "pm" and hour < 12:
+        hour += 12
+    elif meridiem == "am" and hour == 12:
+        hour = 0
+    if hour > 23 or minute > 59:
+        return None
+    zone = now.tzinfo
+    if m.group(6):
+        try:
+            zone = ZoneInfo(m.group(6))
+        except Exception:
+            zone = now.tzinfo
+    local_now = now.astimezone(zone)
+    try:
+        target = local_now.replace(
+            month=_MONTHS[m.group(1).lower()], day=int(m.group(2)), hour=hour, minute=minute, second=0, microsecond=0
+        )
+        if local_now - target > _YEAR_ROLLOVER:  # 早了半年以上才是明年的这一天; 刚过的就是刚过 (调用方按最小冷却)
+            target = target.replace(year=target.year + 1)
+    except ValueError:
+        return None
+    return target
 
 
 def parse_reset_time(text: str, now: datetime) -> datetime | None:
@@ -95,6 +145,9 @@ def parse_reset_time(text: str, now: datetime) -> datetime | None:
     epoch = _RESET_EPOCH.search(text)
     if epoch is not None:
         return datetime.fromtimestamp(int(epoch.group(1)), tz=now.tzinfo)
+    dated = _parse_dated_reset(text, now)
+    if dated is not None:
+        return dated
     m = _RESET_CLOCK.search(text)
     if m is None:
         return None
@@ -208,10 +261,10 @@ class ClaudeCliClient:
         failed = proc.returncode != 0 or result is None or bool(result.get("is_error"))
         if failed:
             detail = " ".join(part for part in (body, stderr, proc.stdout.decode("utf-8", errors="replace")) if part)
-            if is_usage_limited(detail):
+            if is_usage_limited(detail):  # 429 本身不够: 还要正文是 CLI 的限额提示 (别的 429 / 网关限流不进冷却)
                 now = datetime.now().astimezone()
                 until = parse_reset_time(detail, now)
-                return _Outcome(error=detail[:200], limited=True, limited_until=until)
+                return _Outcome(error=detail[:_LIMIT_LOG_CHARS], limited=True, limited_until=until)
             reason = f"exit {proc.returncode}" if proc.returncode != 0 else "no result"
             if is_content_blocked(detail):
                 category = "内容审核拦截"
@@ -224,7 +277,7 @@ class ClaudeCliClient:
             return _Outcome(error="empty result", category="空结果")
         return _Outcome(text=body, model=answer_model(result))
 
-    def _enter_cooldown(self, until: datetime | None) -> None:
+    def _enter_cooldown(self, until: datetime | None, raw_error: str = "") -> None:
         now = datetime.now().astimezone()
         if until is None:
             until = now + DEFAULT_COOLDOWN
@@ -233,8 +286,15 @@ class ClaudeCliClient:
             return  # 并发请求同时撞上限额: 只记一次
         self._cooldown_until = until
         logger.warning(
-            "claude cli usage limited, falling back to manual review until " + until.isoformat(timespec="minutes")
+            "claude cli usage limited, falling back to manual review until " + until.isoformat(timespec="minutes"),
+            raw_error=raw_error[:_LIMIT_LOG_CHARS],  # 原始报错 (排查是真到顶还是误判)
         )
+
+    @property
+    def cooldown_until(self) -> datetime | None:
+        """额度冷却的结束时刻 (含时区); 没在冷却或已结束时为 None."""
+        until = self._cooldown_until
+        return until if until is not None and datetime.now().astimezone() < until else None
 
     def cooling_down(self) -> bool:
         return self._cooldown_until is not None and datetime.now().astimezone() < self._cooldown_until
@@ -246,7 +306,7 @@ class ClaudeCliClient:
     async def ask_answer(self, label: str, system: str, user: str) -> CliAnswer:
         """同 ``ask``, 另带实际作答的模型."""
         if self.cooling_down():
-            return CliAnswer(None, failure="额度冷却中")
+            return CliAnswer(None, failure=QUOTA_COOLDOWN_FAILURE)
         exe = self._executable()
         if exe is None:
             if not self._missing_logged:
@@ -257,14 +317,14 @@ class ClaudeCliClient:
             outcome = _Outcome()
             for attempt in range(1, _ATTEMPTS + 1):
                 if self.cooling_down():
-                    return CliAnswer(None, failure="额度冷却中")
+                    return CliAnswer(None, failure=QUOTA_COOLDOWN_FAILURE)
                 started = time.monotonic()
                 outcome = await asyncio.to_thread(self._run, exe, system, user)
                 if outcome.text is not None:
                     return CliAnswer(outcome.text, outcome.model)
                 if outcome.limited:
-                    self._enter_cooldown(outcome.limited_until)
-                    return CliAnswer(None, failure="额度用尽")
+                    self._enter_cooldown(outcome.limited_until, outcome.error)
+                    return CliAnswer(None, failure=QUOTA_EXHAUSTED_FAILURE)
                 if outcome.category == "内容审核拦截":
                     # 同样的请求重试必定再被拦, 不再重试.
                     logger.warning("claude cli request blocked", label=label, error=outcome.error)

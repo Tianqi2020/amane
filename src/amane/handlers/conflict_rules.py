@@ -42,7 +42,6 @@ from ..aggregate.actor_merge import (
     site_group,
 )
 from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
-from ..aggregate.rescue import CostarReason, CostarStatus
 from ..aggregate.unmask import has_word_mask
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender, MetadataField
@@ -151,6 +150,42 @@ def alias_rule(c: FieldComparison, ids: Mapping[str, int]) -> Ruling | None:
     return _rule(f"演员别名表认为两边是同一批人 ({'; '.join(pairs)}), 保留 NFO")
 
 
+def online_superset_rule(
+    c: FieldComparison, ids: Mapping[str, int], genders: Mapping[str, ActorGender]
+) -> Ruling | None:
+    """规则 1b: 网上名单完整包含旧 NFO 的全部演员、只是多出若干位 -> 采用网上 (旧 NFO 不是可靠来源, 漏人很常见).
+
+    「同一人」与规则 1 / 兜底规则同一口径: 演员 id 优先, 其次名字及括号旧名的比对键. NFO 里每个人都要在网上
+    名单里找到, 网上又至少多出一人; 否则 (NFO 有网上没有的人) 不适用, 照旧交给大模型.
+
+    「NFO 不全是男演员」这个前提沿用 ``fallback_rule``: 旧 NFO 只收女演员, 名单全是男演员说明人物类别本身
+    就对不上 (不是「网上多出若干位」), 不能按漏人处理, 留给大模型和人工.
+    """
+    nfo_names = _names(c.nfo)
+    if not nfo_names or all(genders.get(n) == ActorGender.MALE for n in nfo_names):
+        return None
+    nfo_groups, online_groups = _groups(c.nfo, ids), _groups(c.online, ids)
+    if not all(any(x & y for y in online_groups) for x in nfo_groups):
+        return None
+    covered = [any(x & y for x in nfo_groups) for y in online_groups]
+    extra = [n for n, hit in zip(_names(c.online), covered, strict=True) if not hit]
+    if not extra:
+        return None
+    pairs = [
+        f"{a} = {b}"
+        for a in nfo_names
+        for b in _names(c.online)
+        if a != b and _overlap(_groups([a], ids), _groups([b], ids))
+    ]
+    same = f"; 旧 NFO 与网上写法不同的同一人: {'; '.join(pairs)}" if pairs else ""
+    return Ruling(
+        choice=Choice.ONLINE,
+        confidence=1.0,
+        rule=True,
+        reason=f"{AUTO_RULE_PREFIX} 网上名单完整包含旧 NFO 的全部演员, 只多出 {'、'.join(extra)} (旧 NFO 漏人), 采用网上{same}",
+    )
+
+
 def _bracket_sides(nfo: list[str], online: list[str], ids: Mapping[str, int]) -> tuple[bool, bool]:
     """(网上有人带括号别名而 NFO 对应的人没带, NFO 有人带括号别名而网上对应的人没带)."""
 
@@ -225,6 +260,14 @@ def masked_plot_rule(c: FieldComparison, unresolved: int | None) -> Ruling | Non
     )
 
 
+async def _rule_genders(c: FieldComparison, ctx: RuleContext) -> dict[str, ActorGender]:
+    """演员库性别 + 本片各站快照里的性别 (与 ``apply_fallback_rules`` 同一取法)."""
+    names = _all_names(c)
+    genders = dict(await ctx.actor_genders(sorted(names))) if ctx.actor_genders is not None else {}
+    genders.update({n: g for n, g in ctx.raw_genders.items() if n not in genders or genders[n] == ActorGender.UNKNOWN})
+    return genders
+
+
 async def apply_conflict_rules(
     conflicts: Sequence[FieldComparison], ctx: RuleContext | None
 ) -> tuple[dict[MetadataField, Ruling], list[FieldComparison]]:
@@ -234,7 +277,11 @@ async def apply_conflict_rules(
     for c in conflicts:
         ruling: Ruling | None = None
         if c.field is MetadataField.ACTORS and ctx is not None and ctx.actor_ids is not None:
-            ruling = alias_rule(c, await ctx.actor_ids(_all_names(c)))
+            names = _all_names(c)
+            ids = await ctx.actor_ids(names)
+            ruling = alias_rule(c, ids)
+            if ruling is None:
+                ruling = online_superset_rule(c, ids, await _rule_genders(c, ctx))
         elif c.field is MetadataField.PLOT and ctx is not None:
             ruling = masked_plot_rule(c, ctx.plot_unresolved)
         if ruling is None:
@@ -500,7 +547,7 @@ class ActorTidy:
     merged: dict[str, tuple[str, str]] = field(default_factory=dict)
     """``removed`` 里因为与网上某人是同一人 (强证据) 去掉的: 旧 NFO 的写法 -> (网上的写法, 依据 ``bracket`` / ``provider_id`` / ``identity_record``)."""
     suspects: dict[str, str] = field(default_factory=dict)
-    """``removed`` 里疑似同一人 (只有演员库别名表或比对键撞上) 暂时去掉的: 旧 NFO 的写法 -> 网上的写法. 不能无声消失, 调用方记成待审 (``duplicate_suspect``)."""
+    """``removed`` 里疑似同一人 (只有演员库别名表或比对键撞上) 暂时去掉的: 旧 NFO 的写法 -> 网上的写法. 留痕在裁决证据 (``SUSPECT_ACTORS_KEY``) 里, 不记共演待审 (旧 NFO 不是可靠来源, 用户 12-16 定)."""
 
     @property
     def empty(self) -> bool:
@@ -520,18 +567,6 @@ def _bracket_linked(a: str, b: str, lists: Mapping[str, Sequence[str]]) -> bool:
             if keys & keys_a and keys & keys_b:
                 return True
     return False
-
-
-def duplicate_costar_entry(name: str, other: str) -> dict[str, Any]:
-    """疑似同一人的旧 NFO 演员的共演待审记录 (``aggregate.rescue.costar_entry`` 同一结构)."""
-    return {
-        "name": name,
-        "status": str(CostarStatus.PENDING),
-        "reason": str(CostarReason.DUPLICATE_SUSPECT),
-        "sources": ["local_nfo"],
-        "groups": [],
-        "written": {"local_nfo": name, "_duplicate_of": other},
-    }
 
 
 async def male_actor_names(names: Sequence[str], ctx: RuleContext | None) -> list[str]:

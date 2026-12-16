@@ -267,3 +267,30 @@ async def test_legacy_only_actor_written_by_two_groups_is_not_touched(repo: Repo
     )
     p = await preview(repo, RejudgeKind.NFO_FIELD, _hot())
     assert outcome_of(p, row_id) is not RejudgeOutcome.AUTO
+
+
+async def test_online_superset_actor_row_is_auto_online_and_matches_scrape_rule(repo: Repository) -> None:
+    """第七批乙: 网上名单完整包含旧 NFO 全部演员、多出几位 -> 离线重审与刮削同口径直接采用网上 (可撤销)."""
+    meta_id, row_id = await _legacy_actor_row(
+        repo,
+        "SUP-1",
+        nfo=["相沢みなみ"],
+        online=["相沢みなみ", "持田茜", "戸田ゆりあ"],
+        sites={"javlibrary": ["相沢みなみ", "持田茜", "戸田ゆりあ"]},
+    )
+    hot = _hot()
+    p = await preview(repo, RejudgeKind.NFO_FIELD, hot)
+    assert outcome_of(p, row_id) is RejudgeOutcome.AUTO
+    result = await run(repo, RejudgeKind.NFO_FIELD, hot, token=p.token)
+    assert result.applied == {"auto": 1}
+    [row] = [r.review for r in (await repo.list_nfo_reviews(metadata_id=meta_id, limit=10))[0]]
+    assert row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE
+    assert "完整包含" in row.reason and "持田茜" in row.reason
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.actors == ["相沢みなみ", "持田茜", "戸田ゆりあ"]
+    await assert_no_forbidden_tasks(repo)
+
+    [entry] = (await repo.list_rejudge_log(kind="nfo_field"))[0]
+    await repo.undo_nfo_value_rejudge(entry.id)  # type: ignore[arg-type]
+    back = await repo.get_metadata(meta_id)
+    assert back is not None and back.actors == ["相沢みなみ"]

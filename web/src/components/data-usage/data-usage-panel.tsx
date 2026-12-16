@@ -15,7 +15,7 @@ import {
 import { IconAlertCircle, IconFolders, IconRefresh, IconTrash } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   clearDataUsageItemsMutation,
@@ -25,7 +25,7 @@ import type { DataClearResult } from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
-import { PageHeader } from "@/components/common/page-header";
+import { TabToolbar } from "@/components/common/tab-toolbar";
 import { ClearConfirmModal } from "@/components/data-usage/clear-confirm-modal";
 import { SourcesPurgeModal } from "@/components/data-usage/sources-purge-modal";
 import { UsageTable } from "@/components/data-usage/usage-table";
@@ -54,7 +54,7 @@ const RESULT_COLOR = {
 } as const satisfies Record<DataClearResult["status"], string>;
 
 /** 数据管理: 总览 + 按位置 / 按类型的分组表 + 勾选清除. 媒体库在 NAS 上, 默认不扫, 点按钮才统计. */
-export function DataUsagePanel({ tabs }: { tabs?: ReactNode }) {
+export function DataUsagePanel() {
   const { t } = useTranslation("dataUsage");
   const labels = useUsageLabels();
   const queryClient = useQueryClient();
@@ -133,10 +133,13 @@ export function DataUsagePanel({ tabs }: { tabs?: ReactNode }) {
 
   return (
     <Stack gap="lg" w="100%">
-      <PageHeader
-        title={t("title")}
-        description={t("subtitle")}
-        actions={
+      <TabToolbar
+        start={
+          <Text size="sm" c="dimmed">
+            {t("subtitle")}
+          </Text>
+        }
+        end={
           <>
             {withLibraries ? null : (
               <Tooltip label={t("librariesHint")} multiline maw={320}>
@@ -162,7 +165,6 @@ export function DataUsagePanel({ tabs }: { tabs?: ReactNode }) {
           </>
         }
       />
-      {tabs}
 
       <Text size="xs" c="dimmed" data-testid="data-moved-note">
         {t("moved.prefix")}{" "}

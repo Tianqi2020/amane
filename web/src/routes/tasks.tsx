@@ -65,6 +65,7 @@ import { TaskGroupPanel } from "@/components/task/task-group-panel";
 import { useDiscardMovieNfo } from "@/components/metadata/discard-movie-nfo-card"; // (fork)
 import { SchedulesPage } from "@/components/schedule/schedules-page"; // (fork)
 import { TaskSubmitModal } from "@/components/task/task-submit-modal";
+import { TabToolbar } from "@/components/common/tab-toolbar"; // (fork)
 import { TaskViewSwitch } from "@/components/task/task-view-switch"; // (fork)
 import { TaskTree } from "@/components/task/task-tree";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
@@ -108,13 +109,252 @@ export const Route = createFileRoute("/tasks")({
   component: TasksRoute,
 });
 
-/** (fork) 任务页的分页: 缺省是任务列表, `?tab=schedules` 是原 /schedules 页 (定时任务). */
+/**
+ * (fork) 任务页外壳: 三个分页 (按请求 / 全部任务 / 定时任务) 共用同一个页头 —
+ * 页面级横幅、标题「任务」、页面级操作 (暂停 / 批量刮削 / 更多) 与分页切换位置固定, 切换分页不跳.
+ * 分页自己的计数与操作在各分页内容区顶部的工具栏行 (见 docs/dev/ui-guidelines.md「带分页的页面」).
+ */
 function TasksRoute() {
-  const { tab } = Route.useSearch();
-  return tab === "schedules" ? (
-    <SchedulesPage tabs={<TaskViewSwitch current="schedules" />} />
-  ) : (
-    <TasksPage />
+  // 本次改动禁止新增 i18n key: 窄屏图标按钮的说明复用 feeds 命名空间的通用标签.
+  const { t } = useTranslation(["tasks", "common", "feeds"]);
+  const { tab, view } = Route.useSearch();
+  const queryClient = useQueryClient();
+  const [submitOpen, setSubmitOpen] = useState(false);
+  const discardNfo = useDiscardMovieNfo(); // (fork) 原在设置页「弃置」一节
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [template, setTemplate] = useState("");
+  const [preview, setPreview] = useState<string[]>([]);
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const narrow = useNarrowViewport();
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const schedules = tab === "schedules";
+
+  const { data: worker } = useQuery(getTaskWorkerOptions());
+  const paused = worker?.paused === true;
+
+  const pauseMutation = useMutation({
+    ...pauseTaskWorkerMutation(),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
+      invalidateTaskGroupQueries(queryClient);
+    },
+  });
+  const resumeMutation = useMutation({
+    ...resumeTaskWorkerMutation(),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
+      // 普通恢复等同「继续」, 启动时的待决定状态随之清掉.
+      void queryClient.invalidateQueries({ queryKey: getTaskResumeQueryKey() });
+      invalidateTaskGroupQueries(queryClient);
+    },
+  });
+
+  useEffect(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => {
+      if (!template.trim()) {
+        setPreview([]);
+        return;
+      }
+      engine
+        .parseAndRender(template)
+        .then((result: string) => {
+          const lines = result
+            .split("\n")
+            .map((l: string) => l.trim())
+            .filter((l: string) => l.length > 0);
+          // 同番号去重: 后端按 casefold 判重, 这里先对齐, 免得提交数少于预览数.
+          setPreview([...new Map(lines.map((line) => [line.toUpperCase(), line])).values()]);
+        })
+        .catch(() => setPreview([]));
+    }, 300);
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [template]);
+
+  async function handleBatchSubmit() {
+    setBatchSubmitting(true);
+    try {
+      const { data: result } = await batchSubmitTasks({
+        body: { submissions: preview.map((number) => ({ type: "scrape", number })) },
+        throwOnError: true,
+      });
+      if (result.submitted > 0) {
+        notifications.show({
+          message: t("common:toast.batchScrapeStarted", { count: result.submitted }),
+          color: "blue",
+        });
+      }
+      if (result.missing + result.skipped > 0) {
+        notifications.show({
+          message: t("common:toast.batchScrapeFailed", { count: result.missing + result.skipped }),
+          color: "red",
+        });
+      }
+      setTemplate("");
+      setPreview([]);
+      setBatchOpen(false);
+      invalidateTaskQueries(queryClient);
+      invalidateTaskGroupQueries(queryClient);
+    } catch (err) {
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.batchScrapeFailed")),
+        color: "red",
+      });
+    } finally {
+      setBatchSubmitting(false);
+    }
+  }
+
+  const renderBatchPanel = (framed: boolean) => (
+    <BatchScrapePanel
+      template={template}
+      onTemplateChange={setTemplate}
+      preview={preview}
+      submitting={batchSubmitting}
+      onSubmit={() => void handleBatchSubmit()}
+      framed={framed}
+    />
+  );
+  const togglePause = () => (paused ? resumeMutation.mutate({}) : pauseMutation.mutate({}));
+  const pauseBusy = pauseMutation.isPending || resumeMutation.isPending;
+
+  return (
+    <Stack
+      gap="md"
+      // 定时任务分页是普通文档流; 另两个分页钉高, 表体在内部滚动.
+      style={schedules ? undefined : { height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" }}
+    >
+      <ResumeBanner />
+      <HeldBanner />
+      {narrow ? (
+        // 窄屏: 标题行只留页面级的图标按钮; 分页自己的筛选与批量操作在分页内容区的工具栏行.
+        <Group justify="space-between" wrap="wrap" gap="xs" style={{ flexShrink: 0 }}>
+          <Title order={2}>{t("title")}</Title>
+          <Group gap={4} wrap="nowrap" ml="auto" style={{ flexShrink: 0 }}>
+            <HintedActionIcon
+              label={paused ? t("worker.resume") : t("worker.pause")}
+              variant={paused ? "filled" : "light"}
+              size="lg"
+              loading={pauseBusy}
+              onClick={togglePause}
+            >
+              {paused ? <IconPlayerPlay size={16} /> : <IconPlayerPause size={16} />}
+            </HintedActionIcon>
+            <Menu position="bottom-end" width={220} shadow="md">
+              <Menu.Target>
+                <HintedActionIcon variant="light" size="lg" label={t("feeds:columns.actions")}>
+                  <IconDots size={16} />
+                </HintedActionIcon>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Item
+                  leftSection={<IconListDetails size={14} />}
+                  onClick={() => setBatchOpen(true)}
+                >
+                  {t("batchScrape.toggle")}
+                </Menu.Item>
+                {/* (fork) 手选任务类型的通用提交表单收进菜单 (原为页头主按钮). */}
+                <Menu.Item leftSection={<IconPlus size={14} />} onClick={() => setSubmitOpen(true)}>
+                  {t("common:actions.submit")}
+                </Menu.Item>
+                <Menu.Item
+                  leftSection={<IconFileText size={14} />}
+                  disabled={discardNfo.pending}
+                  onClick={() => void discardNfo.start()}
+                >
+                  {discardNfo.label}
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
+          </Group>
+        </Group>
+      ) : (
+        <>
+          <div style={{ flexShrink: 0 }}>
+            <PageHeader
+              title={t("title")}
+              actions={
+                <>
+                  <Button
+                    size="sm"
+                    variant={paused ? "filled" : "default"}
+                    leftSection={
+                      paused ? <IconPlayerPlay size={16} /> : <IconPlayerPause size={16} />
+                    }
+                    loading={pauseBusy}
+                    onClick={togglePause}
+                  >
+                    {paused ? t("worker.resume") : t("worker.pause")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={batchOpen ? "filled" : "default"}
+                    leftSection={<IconListDetails size={16} />}
+                    onClick={() => setBatchOpen((v) => !v)}
+                  >
+                    {t("batchScrape.toggle")}
+                  </Button>
+                  {/* (fork) 手选任务类型的通用提交表单收进「更多」(原为页头主按钮). */}
+                  <Menu position="bottom-end" width={240} shadow="md">
+                    <Menu.Target>
+                      <Button
+                        size="sm"
+                        variant="default"
+                        rightSection={<IconChevronDown size={14} />}
+                      >
+                        {t("toolbar.more")}
+                      </Button>
+                    </Menu.Target>
+                    <Menu.Dropdown>
+                      <Menu.Item
+                        leftSection={<IconPlus size={14} />}
+                        onClick={() => setSubmitOpen(true)}
+                      >
+                        {t("actions.submit")}
+                      </Menu.Item>
+                      <Menu.Item
+                        leftSection={<IconFileText size={14} />}
+                        disabled={discardNfo.pending}
+                        onClick={() => void discardNfo.start()}
+                      >
+                        {discardNfo.label}
+                      </Menu.Item>
+                    </Menu.Dropdown>
+                  </Menu>
+                </>
+              }
+            />
+          </div>
+
+          <Box style={{ flexShrink: 0 }}>
+            <Collapse expanded={batchOpen}>{renderBatchPanel(true)}</Collapse>
+          </Box>
+        </>
+      )}
+
+      <div style={{ flexShrink: 0 }}>
+        <TaskViewSwitch current={schedules ? "schedules" : view} />
+      </div>
+
+      {schedules ? <SchedulesPage /> : <TasksPage />}
+
+      {narrow ? (
+        <Drawer
+          opened={batchOpen}
+          onClose={() => setBatchOpen(false)}
+          title={t("batchScrape.toggle")}
+          position="bottom"
+          size="65%"
+        >
+          {renderBatchPanel(false)}
+        </Drawer>
+      ) : null}
+
+      <TaskSubmitModal opened={submitOpen} onClose={() => setSubmitOpen(false)} />
+      {discardNfo.dialog}
+    </Stack>
   );
 }
 const CANCELABLE_STATUSES: TaskStatus[] = ["queued", "running"];
@@ -296,7 +536,6 @@ function BatchScrapePanel({
 }
 
 function TasksPage() {
-  // 本次改动禁止新增 i18n key: 窄屏图标按钮的说明复用 feeds 命名空间的通用标签.
   const { t } = useTranslation(["tasks", "common", "feeds"]);
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
@@ -304,22 +543,14 @@ function TasksPage() {
   const progressByTask = useProgressStore((s) => s.byTask);
   const limit = useUIStore((s) => s.pageSizes.tasks);
 
-  const [submitOpen, setSubmitOpen] = useState(false);
-  const discardNfo = useDiscardMovieNfo(); // (fork) 原在设置页「弃置」一节
   const statusKey = (search.status ?? []).join(",");
   const typeKey = (search.type ?? []).join(",");
   const listKey = `${search.page}:${statusKey}:${typeKey}:${search.translationFailed === true}:${search.rescueFailed === true}`;
   const [opened, setOpened] = useResettingState(() => new Set<number>(), listKey);
   const [focusId, setFocusId] = useResettingState<number | null>(() => null, listKey);
-  const [batchOpen, setBatchOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
-  // (fork) 宽屏「全部任务」视图的筛选面板, 默认收起.
-  const [template, setTemplate] = useState("");
-  const [preview, setPreview] = useState<string[]>([]);
-  const [batchSubmitting, setBatchSubmitting] = useState(false);
   const narrow = useNarrowViewport();
   const view = search.view;
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const offset = (search.page - 1) * limit;
   const { data, isLoading, isError, error, refetch } = useQuery(
@@ -336,9 +567,6 @@ function TasksPage() {
       },
     }),
   );
-
-  const { data: worker } = useQuery(getTaskWorkerOptions());
-  const paused = worker?.paused === true;
 
   const invalidate = () => {
     invalidateTaskQueries(queryClient);
@@ -387,23 +615,6 @@ function TasksPage() {
         color: "red",
       }),
   });
-  const pauseMutation = useMutation({
-    ...pauseTaskWorkerMutation(),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
-      invalidateTaskGroupQueries(queryClient);
-    },
-  });
-  const resumeMutation = useMutation({
-    ...resumeTaskWorkerMutation(),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: getTaskWorkerQueryKey() });
-      // 普通恢复等同「继续」, 启动时的待决定状态随之清掉.
-      void queryClient.invalidateQueries({ queryKey: getTaskResumeQueryKey() });
-      invalidateTaskGroupQueries(queryClient);
-    },
-  });
-
   const cancelFilter = filterBatchBody(search, CANCELABLE_STATUSES);
   const retryFilter = filterBatchBody(search, FAILED_STATUS);
   const deleteDoneFilter = filterBatchBody(search, DONE_STATUS);
@@ -519,63 +730,6 @@ function TasksPage() {
       t("confirm.clearFailedMessage"),
       t("common:actions.delete"),
     );
-  }
-
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      if (!template.trim()) {
-        setPreview([]);
-        return;
-      }
-      engine
-        .parseAndRender(template)
-        .then((result: string) => {
-          const lines = result
-            .split("\n")
-            .map((l: string) => l.trim())
-            .filter((l: string) => l.length > 0);
-          // 同番号去重: 后端按 casefold 判重, 这里先对齐, 免得提交数少于预览数.
-          setPreview([...new Map(lines.map((line) => [line.toUpperCase(), line])).values()]);
-        })
-        .catch(() => setPreview([]));
-    }, 300);
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [template]);
-
-  async function handleBatchSubmit() {
-    setBatchSubmitting(true);
-    try {
-      const { data: result } = await batchSubmitTasks({
-        body: { submissions: preview.map((number) => ({ type: "scrape", number })) },
-        throwOnError: true,
-      });
-      if (result.submitted > 0) {
-        notifications.show({
-          message: t("common:toast.batchScrapeStarted", { count: result.submitted }),
-          color: "blue",
-        });
-      }
-      if (result.missing + result.skipped > 0) {
-        notifications.show({
-          message: t("common:toast.batchScrapeFailed", { count: result.missing + result.skipped }),
-          color: "red",
-        });
-      }
-      setTemplate("");
-      setPreview([]);
-      setBatchOpen(false);
-      invalidate();
-    } catch (err) {
-      notifications.show({
-        message: extractErrorMessage(err, t("common:toast.batchScrapeFailed")),
-        color: "red",
-      });
-    } finally {
-      setBatchSubmitting(false);
-    }
   }
 
   const items = data?.items ?? [];
@@ -704,230 +858,132 @@ function TasksPage() {
     </Group>
   );
 
-  const renderBatchPanel = (framed: boolean) => (
-    <BatchScrapePanel
-      template={template}
-      onTemplateChange={setTemplate}
-      preview={preview}
-      submitting={batchSubmitting}
-      onSubmit={() => void handleBatchSubmit()}
-      framed={framed}
-    />
+  // (fork) 分页自己的工具栏行 (计数 / 筛选 / 每页条数 / 窄屏菜单): 页头由外层 TasksRoute 统一渲染.
+  const countText = (
+    <Text size="sm" c="dimmed" truncate style={{ minWidth: 0 }}>
+      {t("total", { count: total })}
+    </Text>
   );
 
   return (
-    <Stack gap="md" style={{ height: APP_SHELL_MAIN_HEIGHT, overflow: "hidden" }}>
-      <ResumeBanner />
-      <HeldBanner />
-      {narrow ? (
-        // 窄屏: 标题行只留必需的图标按钮, 筛选与批量操作分别移入 Drawer 与 Menu.
-        // 钉高容器内不再展开图表面板, 表体因此保持可视高度.
-        <Group justify="space-between" wrap="wrap" gap="xs" style={{ flexShrink: 0 }}>
-          <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
-            <Title order={2}>{t("title")}</Title>
-            <Text size="sm" c="dimmed" truncate style={{ minWidth: 0 }}>
-              {t("total", { count: total })}
-            </Text>
-          </Group>
-          <Group gap={4} wrap="nowrap" ml="auto" style={{ flexShrink: 0 }}>
-            <HintedActionIcon
-              label={paused ? t("worker.resume") : t("worker.pause")}
-              variant={paused ? "filled" : "light"}
-              size="lg"
-              loading={pauseMutation.isPending || resumeMutation.isPending}
-              onClick={() => (paused ? resumeMutation.mutate({}) : pauseMutation.mutate({}))}
-            >
-              {paused ? <IconPlayerPlay size={16} /> : <IconPlayerPause size={16} />}
-            </HintedActionIcon>
-            <HintedActionIcon
-              label={t("feeds:filter.title")}
-              variant={hasActiveFilter ? "filled" : "light"}
-              size="lg"
-              onClick={() => setFilterOpen(true)}
-            >
-              <IconFilter size={16} />
-            </HintedActionIcon>
-            <Menu position="bottom-end" width={220} shadow="md">
-              <Menu.Target>
-                <HintedActionIcon variant="light" size="lg" label={t("feeds:columns.actions")}>
-                  <IconDots size={16} />
+    <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
+      {view === "tasks" &&
+        (narrow ? (
+          <TabToolbar
+            start={countText}
+            end={
+              <>
+                <HintedActionIcon
+                  label={t("feeds:filter.title")}
+                  variant={hasActiveFilter ? "filled" : "light"}
+                  size="lg"
+                  onClick={() => setFilterOpen(true)}
+                >
+                  <IconFilter size={16} />
                 </HintedActionIcon>
-              </Menu.Target>
-              <Menu.Dropdown>
-                <Menu.Item
-                  leftSection={<IconChevronDown size={14} />}
-                  disabled={!canExpand}
-                  onClick={() => handleExpandAll(expandableIds)}
-                >
-                  {t("toolbar.expandAll")}
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconChevronUp size={14} />}
-                  disabled={opened.size === 0}
-                  onClick={handleCollapseAll}
-                >
-                  {t("toolbar.collapseAll")}
-                </Menu.Item>
-                <Menu.Divider />
-                <Menu.Item
-                  leftSection={<IconListDetails size={14} />}
-                  onClick={() => setBatchOpen(true)}
-                >
-                  {t("batchScrape.toggle")}
-                </Menu.Item>
-                {hasBatchActions && <Menu.Divider />}
-                {cancelFilter != null && (
-                  <Menu.Item
-                    color="yellow"
-                    leftSection={<IconPlayerStop size={14} />}
-                    disabled={batchMutation.isPending}
-                    onClick={runCancelFilter}
-                  >
-                    {t("toolbar.cancel")}
-                  </Menu.Item>
-                )}
-                {retryFilter != null && (
-                  <Menu.Item
-                    leftSection={<IconRefresh size={14} />}
-                    disabled={batchMutation.isPending}
-                    onClick={runRetryFilter}
-                  >
-                    {t("toolbar.retryFailed")}
-                  </Menu.Item>
-                )}
-                {deleteDoneFilter != null && (
-                  <Menu.Item
-                    color="red"
-                    leftSection={<IconTrash size={14} />}
-                    disabled={batchMutation.isPending}
-                    onClick={runClearDoneFilter}
-                  >
-                    {t("toolbar.clearDone")}
-                  </Menu.Item>
-                )}
-                {deleteFailedFilter != null && (
-                  <Menu.Item
-                    color="red"
-                    leftSection={<IconTrash size={14} />}
-                    disabled={batchMutation.isPending}
-                    onClick={runClearFailedFilter}
-                  >
-                    {t("toolbar.clearFailed")}
-                  </Menu.Item>
-                )}
-                {/* (fork) 手选任务类型的通用提交表单收进菜单 (原为页头主按钮). */}
-                <Menu.Divider />
-                <Menu.Item leftSection={<IconPlus size={14} />} onClick={() => setSubmitOpen(true)}>
-                  {t("common:actions.submit")}
-                </Menu.Item>
-                <Menu.Item
-                  leftSection={<IconFileText size={14} />}
-                  disabled={discardNfo.pending}
-                  onClick={() => void discardNfo.start()}
-                >
-                  {discardNfo.label}
-                </Menu.Item>
-              </Menu.Dropdown>
-            </Menu>
-          </Group>
-        </Group>
-      ) : (
-        <>
-          <div style={{ flexShrink: 0 }}>
-            <PageHeader
-              title={t("title")}
-              count={t("total", { count: total })}
-              actions={
+                <Menu position="bottom-end" width={220} shadow="md">
+                  <Menu.Target>
+                    <HintedActionIcon variant="light" size="lg" label={t("feeds:columns.actions")}>
+                      <IconDots size={16} />
+                    </HintedActionIcon>
+                  </Menu.Target>
+                  <Menu.Dropdown>
+                    <Menu.Item
+                      leftSection={<IconChevronDown size={14} />}
+                      disabled={!canExpand}
+                      onClick={() => handleExpandAll(expandableIds)}
+                    >
+                      {t("toolbar.expandAll")}
+                    </Menu.Item>
+                    <Menu.Item
+                      leftSection={<IconChevronUp size={14} />}
+                      disabled={opened.size === 0}
+                      onClick={handleCollapseAll}
+                    >
+                      {t("toolbar.collapseAll")}
+                    </Menu.Item>
+                    {hasBatchActions && <Menu.Divider />}
+                    {cancelFilter != null && (
+                      <Menu.Item
+                        color="yellow"
+                        leftSection={<IconPlayerStop size={14} />}
+                        disabled={batchMutation.isPending}
+                        onClick={runCancelFilter}
+                      >
+                        {t("toolbar.cancel")}
+                      </Menu.Item>
+                    )}
+                    {retryFilter != null && (
+                      <Menu.Item
+                        leftSection={<IconRefresh size={14} />}
+                        disabled={batchMutation.isPending}
+                        onClick={runRetryFilter}
+                      >
+                        {t("toolbar.retryFailed")}
+                      </Menu.Item>
+                    )}
+                    {deleteDoneFilter != null && (
+                      <Menu.Item
+                        color="red"
+                        leftSection={<IconTrash size={14} />}
+                        disabled={batchMutation.isPending}
+                        onClick={runClearDoneFilter}
+                      >
+                        {t("toolbar.clearDone")}
+                      </Menu.Item>
+                    )}
+                    {deleteFailedFilter != null && (
+                      <Menu.Item
+                        color="red"
+                        leftSection={<IconTrash size={14} />}
+                        disabled={batchMutation.isPending}
+                        onClick={runClearFailedFilter}
+                      >
+                        {t("toolbar.clearFailed")}
+                      </Menu.Item>
+                    )}
+                  </Menu.Dropdown>
+                </Menu>
+              </>
+            }
+          />
+        ) : (
+          // (fork) 与浏览页同款: 「筛选」开关 + 折叠面板 (状态 / 类型), 没有生效条件时默认收起; 每页条数在右.
+          <Stack gap={0} style={{ flexShrink: 0 }}>
+            <TabToolbar
+              start={
                 <>
-                  <Button
-                    size="sm"
-                    variant={paused ? "filled" : "default"}
-                    leftSection={
-                      paused ? <IconPlayerPlay size={16} /> : <IconPlayerPause size={16} />
-                    }
-                    loading={pauseMutation.isPending || resumeMutation.isPending}
-                    onClick={() => (paused ? resumeMutation.mutate({}) : pauseMutation.mutate({}))}
+                  <HintedActionIcon
+                    label={t("feeds:filter.title")}
+                    variant={hasActiveFilter ? "filled" : "default"}
+                    size={36}
+                    aria-expanded={filterPanelOpen}
+                    onClick={() => setBrowseFilterOpen("tasks", !filterPanelOpen)}
                   >
-                    {paused ? t("worker.resume") : t("worker.pause")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={batchOpen ? "filled" : "default"}
-                    leftSection={<IconListDetails size={16} />}
-                    onClick={() => setBatchOpen((v) => !v)}
-                  >
-                    {t("batchScrape.toggle")}
-                  </Button>
-                  {/* (fork) 手选任务类型的通用提交表单收进「更多」(原为页头主按钮). */}
-                  <Menu position="bottom-end" width={240} shadow="md">
-                    <Menu.Target>
-                      <Button
-                        size="sm"
-                        variant="default"
-                        rightSection={<IconChevronDown size={14} />}
-                      >
-                        {t("toolbar.more")}
-                      </Button>
-                    </Menu.Target>
-                    <Menu.Dropdown>
-                      <Menu.Item
-                        leftSection={<IconPlus size={14} />}
-                        onClick={() => setSubmitOpen(true)}
-                      >
-                        {t("actions.submit")}
-                      </Menu.Item>
-                      <Menu.Item
-                        leftSection={<IconFileText size={14} />}
-                        disabled={discardNfo.pending}
-                        onClick={() => void discardNfo.start()}
-                      >
-                        {discardNfo.label}
-                      </Menu.Item>
-                    </Menu.Dropdown>
-                  </Menu>
+                    <IconFilter size={18} />
+                  </HintedActionIcon>
+                  {countText}
                 </>
               }
+              end={
+                <PageSizeSelect
+                  sizeKey="tasks"
+                  onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
+                />
+              }
             />
-          </div>
-
-          <Box style={{ flexShrink: 0 }}>
-            <Collapse expanded={batchOpen}>{renderBatchPanel(true)}</Collapse>
-          </Box>
-        </>
-      )}
-
-      <TaskViewSwitch current={view} />
-
-      {!narrow && view === "tasks" && (
-        // (fork) 与浏览页同款: 「筛选」开关 + 折叠面板 (状态 / 类型), 没有生效条件时默认收起; 每页条数在右.
-        <Stack gap={0} style={{ flexShrink: 0 }}>
-          <Group justify="space-between" align="center" wrap="wrap">
-            <HintedActionIcon
-              label={t("feeds:filter.title")}
-              variant={hasActiveFilter ? "filled" : "default"}
-              size={36}
-              aria-expanded={filterPanelOpen}
-              onClick={() => setBrowseFilterOpen("tasks", !filterPanelOpen)}
-            >
-              <IconFilter size={18} />
-            </HintedActionIcon>
-            <PageSizeSelect
-              sizeKey="tasks"
-              onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
-            />
-          </Group>
-          <BrowseFilterPanel opened={filterPanelOpen}>
-            <BrowseFilterSection label={t("detail.status")} icon={<IconActivity size={16} />}>
-              <Group gap="xs" wrap="wrap">
-                {statusChips}
-              </Group>
-            </BrowseFilterSection>
-            <BrowseFilterSection label={t("submit.typeLabel")} icon={<IconCategory size={16} />}>
-              {typeFilter}
-            </BrowseFilterSection>
-          </BrowseFilterPanel>
-        </Stack>
-      )}
+            <BrowseFilterPanel opened={filterPanelOpen}>
+              <BrowseFilterSection label={t("detail.status")} icon={<IconActivity size={16} />}>
+                <Group gap="xs" wrap="wrap">
+                  {statusChips}
+                </Group>
+              </BrowseFilterSection>
+              <BrowseFilterSection label={t("submit.typeLabel")} icon={<IconCategory size={16} />}>
+                {typeFilter}
+              </BrowseFilterSection>
+            </BrowseFilterPanel>
+          </Stack>
+        ))}
 
       {view === "groups" ? (
         <TaskGroupPanel />
@@ -992,50 +1048,35 @@ function TasksPage() {
       )}
 
       {narrow ? (
-        <>
-          <Drawer
-            opened={filterOpen}
-            onClose={() => setFilterOpen(false)}
-            title={t("feeds:filter.title")}
-            position="bottom"
-            size="65%"
-          >
-            <Stack gap="md">
-              <Stack gap="xs">
-                <Text size="sm" fw={600}>
-                  {t("detail.status")}
-                </Text>
-                <Group gap="xs" wrap="wrap">
-                  {statusChips}
-                </Group>
-              </Stack>
-              <Stack gap="xs">
-                <Text size="sm" fw={600}>
-                  {t("submit.typeLabel")}
-                </Text>
-                {typeFilter}
-              </Stack>
-              <PageSizeSelect
-                sizeKey="tasks"
-                onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
-              />
+        <Drawer
+          opened={filterOpen}
+          onClose={() => setFilterOpen(false)}
+          title={t("feeds:filter.title")}
+          position="bottom"
+          size="65%"
+        >
+          <Stack gap="md">
+            <Stack gap="xs">
+              <Text size="sm" fw={600}>
+                {t("detail.status")}
+              </Text>
+              <Group gap="xs" wrap="wrap">
+                {statusChips}
+              </Group>
             </Stack>
-          </Drawer>
-
-          <Drawer
-            opened={batchOpen}
-            onClose={() => setBatchOpen(false)}
-            title={t("batchScrape.toggle")}
-            position="bottom"
-            size="65%"
-          >
-            {renderBatchPanel(false)}
-          </Drawer>
-        </>
+            <Stack gap="xs">
+              <Text size="sm" fw={600}>
+                {t("submit.typeLabel")}
+              </Text>
+              {typeFilter}
+            </Stack>
+            <PageSizeSelect
+              sizeKey="tasks"
+              onChanged={() => void navigate({ search: (prev) => ({ ...prev, page: 1 }) })}
+            />
+          </Stack>
+        </Drawer>
       ) : null}
-
-      <TaskSubmitModal opened={submitOpen} onClose={() => setSubmitOpen(false)} />
-      {discardNfo.dialog}
     </Stack>
   );
 }
