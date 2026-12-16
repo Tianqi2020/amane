@@ -5562,7 +5562,7 @@
           "sources"
         ],
         "summary": "Rescrape Pages Check Items",
-        "description": "按站补抓核对出的缺口 (会联网, 由用户在界面点): 对影片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.\n只补影片 (演员快照不在此列); 同一部片只排一次.",
+        "description": "按站补抓核对出的缺口 (会联网, 由用户在界面点): 对影片排刮削, 只有 ``site`` 发请求 (绕过失败冷却), 其余站只用库里的快照; 不落盘、不整理.\n只补影片 (演员快照不在此列); 同一部片只排一次, 已有排队中或运行中的刮削的番号跳过. 每次最多 ``limit`` 部 (默认 50, 上限 500).\n账号被站点临时停用或登录熔断时直接拒绝 (409), 同补抓站点缺口.",
         "operationId": "rescrape_pages_check_items",
         "requestBody": {
           "content": {
@@ -35934,17 +35934,12 @@
             "description": "站点键 (``javlibrary``、``r18dev:jp`` 等); 补抓只请求这个站"
           },
           "limit": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1.0
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "integer",
+            "maximum": 500.0,
+            "minimum": 1.0,
             "title": "Limit",
-            "description": "最多补抓几部 (按番号去重后)"
+            "description": "最多补抓几部 (按番号去重后, 跳过已有排队中或运行中刮削的番号)",
+            "default": 50
           }
         },
         "type": "object",
@@ -43955,6 +43950,19 @@
             "title": "R18Dev Recheck",
             "description": "对 r18dev 站点: 逐部重查本机镜像库并记一次真实观测 (只读镜像库, 默认关)",
             "default": false
+          },
+          "all_sites": {
+            "type": "boolean",
+            "title": "All Sites",
+            "description": "不限定站点 (``site_keys`` 留空) 的全量回填必须显式给 true; 接口层校验, 否则 422",
+            "default": false
+          },
+          "after_id": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "After Id",
+            "description": "读 NFO 文件与重查 r18dev 两个可选步骤从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``optional_last_id``)",
+            "default": 0
           }
         },
         "type": "object",
@@ -44075,6 +44083,21 @@
           "r18dev_recheck_missing": {
             "type": "integer",
             "title": "R18Dev Recheck Missing",
+            "default": 0
+          },
+          "r18dev_edition_mismatch": {
+            "type": "integer",
+            "title": "R18Dev Edition Mismatch",
+            "default": 0
+          },
+          "nfo_own_output": {
+            "type": "integer",
+            "title": "Nfo Own Output",
+            "default": 0
+          },
+          "optional_last_id": {
+            "type": "integer",
+            "title": "Optional Last Id",
             "default": 0
           },
           "resources_scanned": {

@@ -21729,17 +21729,12 @@ export const PagesCheckRescrapeRequestSchema = {
             description: '站点键 (``javlibrary``、``r18dev:jp`` 等); 补抓只请求这个站'
         },
         limit: {
-            anyOf: [
-                {
-                    type: 'integer',
-                    minimum: 1
-                },
-                {
-                    type: 'null'
-                }
-            ],
+            type: 'integer',
+            maximum: 500,
+            minimum: 1,
             title: 'Limit',
-            description: '最多补抓几部 (按番号去重后)'
+            description: '最多补抓几部 (按番号去重后, 跳过已有排队中或运行中刮削的番号)',
+            default: 50
         }
     },
     type: 'object',
@@ -29917,6 +29912,19 @@ export const SourcesBackfillPayloadSchema = {
             title: 'R18Dev Recheck',
             description: '对 r18dev 站点: 逐部重查本机镜像库并记一次真实观测 (只读镜像库, 默认关)',
             default: false
+        },
+        all_sites: {
+            type: 'boolean',
+            title: 'All Sites',
+            description: '不限定站点 (``site_keys`` 留空) 的全量回填必须显式给 true; 接口层校验, 否则 422',
+            default: false
+        },
+        after_id: {
+            type: 'integer',
+            minimum: 0,
+            title: 'After Id',
+            description: '读 NFO 文件与重查 r18dev 两个可选步骤从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``optional_last_id``)',
+            default: 0
         }
     },
     type: 'object',
@@ -30039,6 +30047,21 @@ export const SourcesBackfillResultSchema = {
         r18dev_recheck_missing: {
             type: 'integer',
             title: 'R18Dev Recheck Missing',
+            default: 0
+        },
+        r18dev_edition_mismatch: {
+            type: 'integer',
+            title: 'R18Dev Edition Mismatch',
+            default: 0
+        },
+        nfo_own_output: {
+            type: 'integer',
+            title: 'Nfo Own Output',
+            default: 0
+        },
+        optional_last_id: {
+            type: 'integer',
+            title: 'Optional Last Id',
             default: 0
         },
         resources_scanned: {

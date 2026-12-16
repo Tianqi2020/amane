@@ -11671,9 +11671,9 @@ export type PagesCheckRescrapeRequest = {
     /**
      * Limit
      *
-     * 最多补抓几部 (按番号去重后)
+     * 最多补抓几部 (按番号去重后, 跳过已有排队中或运行中刮削的番号)
      */
-    limit?: number | null;
+    limit?: number;
 };
 
 /**
@@ -16419,6 +16419,18 @@ export type SourcesBackfillPayload = {
      * 对 r18dev 站点: 逐部重查本机镜像库并记一次真实观测 (只读镜像库, 默认关)
      */
     r18dev_recheck?: boolean;
+    /**
+     * All Sites
+     *
+     * 不限定站点 (``site_keys`` 留空) 的全量回填必须显式给 true; 接口层校验, 否则 422
+     */
+    all_sites?: boolean;
+    /**
+     * After Id
+     *
+     * 读 NFO 文件与重查 r18dev 两个可选步骤从 ``metadata.id`` 大于它的影片续跑 (上次结果的 ``optional_last_id``)
+     */
+    after_id?: number;
 };
 
 /**
@@ -16517,6 +16529,18 @@ export type SourcesBackfillResult = {
      * R18Dev Recheck Missing
      */
     r18dev_recheck_missing?: number;
+    /**
+     * R18Dev Edition Mismatch
+     */
+    r18dev_edition_mismatch?: number;
+    /**
+     * Nfo Own Output
+     */
+    nfo_own_output?: number;
+    /**
+     * Optional Last Id
+     */
+    optional_last_id?: number;
     /**
      * Resources Scanned
      */
