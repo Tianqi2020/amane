@@ -119,6 +119,26 @@ def test_report_is_read_only_and_flags_the_wrong_person(tmp_path: Path) -> None:
     assert by_target[("つぼみ", "birthday")][5].startswith("回退为 1987-12-25")
 
 
+def test_alias_from_unvouched_page_is_only_listed_for_review(tmp_path: Path) -> None:
+    """来源页面只是主名没佐证 (没有作品证据): 列为待核实别名、给「人工确认」, 不给删除建议, 也不进修正."""
+    db = tmp_path / "amane.db"
+    copy_schema(db)
+    with sqlite3.connect(db) as con:
+        _add_actor(con, 8, "庚", raw={"sougouwiki": {"name": "辛", "aliases": ["壬"]}})
+        _add_alias(con, 8, "壬")
+        con.commit()
+    out = tmp_path / "out"
+
+    report = audit.build_report(db)
+    assert audit.main(["--db", str(db), "--out-dir", str(out)]) == 0
+
+    assert report.stats["待核实别名"] == 1
+    assert not any(fix.kind == "alias" for fix in report.fixes)
+    row = {(r[0], r[1]): r for r in _rows(out / "actor_identity_audit.csv")}[("庚", "别名:壬")]
+    assert row[4].startswith("待核实别名")
+    assert row[5] == "人工确认"
+
+
 def test_pairs_judged_by_shared_films_and_listed_works(tmp_path: Path) -> None:
     db = _db(tmp_path)
     out = tmp_path / "out"

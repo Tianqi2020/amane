@@ -29,6 +29,7 @@ from ..models import (
     SCRAPE_FACET_KINDS,
     Actor,
     ActorAlias,
+    ActorIdentityRecord,
     ActorSortField,
     ActorUserTag,
     Comment,
@@ -214,6 +215,12 @@ async def _clear_person_fields(session: AsyncSession, actor: Actor) -> None:
         kind="actor", subject_id=actor.id, subject=actor.name, old=actor.raw, new={}, reason=REASON_ACTOR_CLEARED
     )
     actor.raw = {}
+    # 第二层的身份判定对应的快照已清空: 留着会在之后合并进别的演员、该站不在场时被当成锚 (也影响共演判定).
+    if actor.id is not None:
+        for record in (
+            await session.exec(select(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id) == actor.id))
+        ).all():
+            await session.delete(record)
     actor.locked_fields = []
     actor.updated_at = _utcnow()
     session.add(actor)
