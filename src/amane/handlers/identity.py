@@ -1,5 +1,6 @@
 """身份待审: 旧 NFO 导入没能确认视频就是刮到的这部片时, 整理前搁置该文件, 直到人工确认."""
 
+import re
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -112,24 +113,16 @@ def witness_identity_finding(
     excluded: Sequence[Mapping[str, Any]],
     file_duration: float | None,
 ) -> IdentityFinding | None:
-    """用户文件的证据 (``AggregateResult.witness``) 留下的待审: 定不下 (``held``) => ``witness_conflict``, 对立站不供值;
-    证据胜出但没有文件时长印证 (``vote``) => ``witness_override``. 其余情形 (用户定的 / 文件印证 / 失信 / 无对立站) 不进待审.
+    """用户文件的证据 (``AggregateResult.witness``) 留下的待审: 只有定不下 (``held``) => ``witness_conflict``, 对立站不供值.
+    其余情形 (用户定的 / 文件印证 / 失信 / 无对立站 / 旧 NFO 加至少两个独立站点组且多于对立方的多数 ``vote``) 不进待审.
 
-    两种待审都挡住整理 (身份待审未处理就不可整理). 差异行带 ``site``: ``nfo`` 是用户文件 (旧 NFO / 锁定值) 的取值, ``online`` 是对立站的取值.
+    ``vote`` 原先留一条 ``witness_override`` 待审 (「没有文件时长印证, 请确认」), 但它的前提就是网上多数 (至少两个独立站点组, 且多于对立方)
+    本来站在旧 NFO 一边, 被排除的只是少数派 (用户 2026-12-16 第六批改成按多数认定); ``excluded`` 参数保留给调用方, 不再用.
+    ``witness_conflict`` 待审挡住整理 (身份待审未处理就不可整理). 差异行带 ``site``: ``nfo`` 是用户文件 (旧 NFO / 锁定值) 的取值, ``online`` 是对立站的取值.
     """
-    if not witness:
+    if not witness or witness.get("decision") != "held":
         return None
-    decision = witness.get("decision")
-    if decision == "held":
-        rows = held
-        reason_code, prefix = DifferenceReason.WITNESS_CONFLICT, WITNESS_CONFLICT_PREFIX
-        tail = "定不下哪边对: 对立站没有排除, 但它们的值不进任何字段 (没有站可取的字段改用旧 NFO 的值或保留原值)"
-    elif decision == "vote":
-        rows = [item for item in excluded if item.get("basis") == "file_witness"]
-        reason_code, prefix = DifferenceReason.WITNESS_OVERRIDE, WITNESS_OVERRIDE_PREFIX
-        tail = "已排除对立站, 但没有文件时长印证, 请确认"
-    else:
-        return None
+    rows = held
     sites = [str(item["site"]) for item in rows]
     if not sites:
         return None
@@ -138,11 +131,24 @@ def witness_identity_finding(
     return IdentityFinding(
         verdict=IdentityVerdict.UNDECIDED,
         confidence=None,
-        reason=f"{prefix} ({'、'.join(sites)}), {tail}" + (f"; {note}" if note else ""),
+        reason=(
+            f"{WITNESS_CONFLICT_PREFIX} ({'、'.join(sites)}), "
+            "定不下哪边对: 对立站没有排除, 但它们的值不进任何字段 (没有站可取的字段改用旧 NFO 的值或保留原值)"
+        )
+        + (f"; {note}" if note else ""),
         file_duration=file_duration,
-        difference_reasons=[str(reason_code)],
+        difference_reasons=[str(DifferenceReason.WITNESS_CONFLICT)],
         differences=differences,
     )
+
+
+_VOTE_NOTE = re.compile(r"旧 NFO 与 (?P<sites>[^\s(（;]+?) \((?P<sup>\d+) 组\) 同片, 对立 (?P<opp>\d+) 组")
+
+
+def witness_vote_majority(reason: str) -> tuple[int, int] | None:
+    """老的 ``witness_override`` 待审理由里记着的 (同片组数, 对立组数); 读不出返回 None. 离线重审按它认定多数 (见 ``rejudge.identity``)."""
+    m = _VOTE_NOTE.search(reason or "")
+    return (int(m["sup"]), int(m["opp"])) if m else None
 
 
 def merge_identity_findings(*findings: IdentityFinding | None) -> IdentityFinding | None:

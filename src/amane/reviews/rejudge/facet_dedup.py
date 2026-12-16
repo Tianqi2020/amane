@@ -5,6 +5,7 @@
   无快照 -> 需重刮 (演员刮削); 名字已不存在 / 用户判过不是同一个 / 页面所属演员的 sougouwiki 结果未被采信 / 页面标题已不列出另一方 -> 撤回;
   结果被采信、别名未锁、没被钉住、独立作品佐证不少于 ``MIN_MERGE_FILMS`` -> 自动合并 (``archive_actors=True``, 可撤销, 默认不排 NFO 同步);
   其余不动.
+- 一方在库里没有作品 (``has_no_films``) 的撤回规则只作用于 ``sougouwiki`` 来源; ``site_id`` 来源的待审不看作品数 (站点 id 一致本身就是证据).
 - ``site_id`` (资料站 id 核对): 用 ``judge_actor_duplicates`` 对全库重判 (不核交叉署名, 所以不会自动合并); 这两个演员已不在任何候选组里 -> 撤回.
 """
 
@@ -101,6 +102,13 @@ class FacetDedupRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, f"名字已不存在: {'、'.join(missing)} (被合并 / 改名)", {}
         if updater.is_declined(names, declined):
             return RejudgeOutcome.WITHDRAW, "用户已判过这两个名字不是同一个 (或合并后撤销过)", {}
+        empty = await updater.has_no_films(names)
+        if empty:
+            return (
+                RejudgeOutcome.WITHDRAW,
+                f"{'、'.join(empty)} 在库里没有作品, 合并对片库没有影响, 不值得请人看",
+                {},
+            )
         first, second = actors[names[0]], actors[names[1]]
         # 页面可能属于任一方, 两个方向都算; 命中与生成待审时同一个函数 (展示名 / 别名 / 比对键命中标题里任一艺名).
         metas = {first.name: _meta_of(first), second.name: _meta_of(second)}
@@ -141,12 +149,10 @@ class FacetDedupRejudger(RowRejudger):
         assert other.id is not None
         page_ids = await updater.page_entity_ids(meta)
         evidence = await updater.evidence(other.id, page_ids, meta.film_numbers)
-        if not await updater.link_is_sound(other, meta, evidence):
-            return (
-                RejudgeOutcome.WITHDRAW,
-                f"只靠多人共用的别名连到 {other.name}, 没有全名互列 / 佐证作品, 现行规则不会据此提出合并",
-                {"evidence": evidence},
-            )
+        # 独立作品够多 (>= MIN_MERGE_FILMS) 时生成待审的路径本来就直接合并, 不看连接强弱; 这里同口径.
+        weak = await updater.link_weakness(other, meta, evidence) if evidence < MIN_MERGE_FILMS else None
+        if weak is not None:
+            return RejudgeOutcome.WITHDRAW, weak, {"evidence": evidence}
         if ActorField.ALIASES in locked_fields_of(owner):
             return RejudgeOutcome.KEEP, f"{owner.name} 的别名被锁定, 现行规则不处理", {}
         if await self._repo.facet_name_pinned(FacetKind.ACTOR, owner.name):
