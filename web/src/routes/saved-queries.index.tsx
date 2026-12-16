@@ -4,7 +4,6 @@ import {
   Checkbox,
   Group,
   Loader,
-  Modal,
   SimpleGrid,
   Stack,
   Text,
@@ -24,6 +23,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type { SavedQueryEntity, SavedQueryResponse } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { FormModal } from "@/components/common/form-modal";
 import { PageHeader } from "@/components/common/page-header";
 import { SavedQueryCard } from "@/components/saved-query/saved-query-card";
 import {
@@ -34,7 +34,6 @@ import {
   savedQueryFormToCreateBody,
   savedQueryFormToUpdateBody,
   SavedQueryFormFields,
-  SAVED_QUERY_FORM_MODAL_SIZE,
   type SavedQueryFormState,
 } from "@/components/saved-query/saved-query-form";
 import { useIdSelection } from "@/hooks/use-id-selection";
@@ -283,49 +282,29 @@ function SavedQueriesPage() {
         </SimpleGrid>
       )}
 
-      <Modal
+      <FormModal
         opened={createOpen}
         onClose={() => setCreateOpen(false)}
         title={t("newPreset")}
-        size={SAVED_QUERY_FORM_MODAL_SIZE}
-        centered
+        size="form"
+        submitting={createMutation.isPending}
+        submitDisabled={createDisabled}
+        onSubmit={submitCreate}
       >
-        <Stack gap="md">
-          <SavedQueryFormFields value={createForm} onChange={setCreateForm} entityEditable />
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setCreateOpen(false)}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button
-              loading={createMutation.isPending}
-              disabled={createDisabled}
-              onClick={submitCreate}
-            >
-              {t("common:actions.save")}
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+        <SavedQueryFormFields value={createForm} onChange={setCreateForm} entityEditable />
+      </FormModal>
 
-      <Modal
+      <FormModal
         opened={editing != null}
         onClose={() => setEditing(null)}
         title={t("editPreset")}
-        size={SAVED_QUERY_FORM_MODAL_SIZE}
-        centered
+        size="form"
+        submitting={updateMutation.isPending}
+        submitDisabled={editDisabled}
+        onSubmit={submitEdit}
       >
-        <Stack gap="md">
-          <SavedQueryFormFields value={editForm} onChange={setEditForm} entityEditable={false} />
-          <Group justify="flex-end">
-            <Button variant="default" onClick={() => setEditing(null)}>
-              {t("common:actions.cancel")}
-            </Button>
-            <Button loading={updateMutation.isPending} disabled={editDisabled} onClick={submitEdit}>
-              {t("common:actions.save")}
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+        <SavedQueryFormFields value={editForm} onChange={setEditForm} entityEditable={false} />
+      </FormModal>
     </Stack>
   );
 }
