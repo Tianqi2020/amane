@@ -186,7 +186,6 @@ class ForumExecutor:
         try:
             result = await backfill_local(self._repo, self._data_dir)
             self.report.links += result.links
-            now = self._now()
             for number in sorted(result.numbers or ()):
                 row = await self._repo.forum_tracking_get(number)
                 if row is not None and not row.found:
@@ -198,7 +197,7 @@ class ForumExecutor:
                                 row.release_date,
                                 row.added_at,
                                 None,
-                                now,
+                                row.last_searched_at,
                                 row.stop_after,
                                 True,
                                 RESULT_FOUND,
