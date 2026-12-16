@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as _f
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 
 import structlog
@@ -36,7 +36,7 @@ from ..crawlers.editions import (  # (fork)
 from ..crawlers.hint import hint_conflict
 from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
-from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
+from ..crawlers.models import CdnProbe, FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
 from ..crawlers.queue_clock import (
@@ -3462,6 +3462,36 @@ async def _adopt_rescue(
     )
 
 
+CDN_PROBE_TTL = timedelta(days=30)
+"""快照里的图床探测结果在这么久内直接复用, 不重探."""
+
+
+async def _cdn_probe_result(
+    state: ExecutionState,
+    cand: RescueCandidate,
+    probe: Callable[[MediaMetadata], Awaitable[tuple[list[str], list[str]]]],
+) -> tuple[list[str], list[str]]:
+    """(fork) 图床探测只在这个站本次真被请求时才发 HEAD, 结果连同时间记进它的快照; 只读快照的站 (``cache_only_sites`` / ``frozen_sites``,
+    没点名请求) 不探测, 只用快照里已有的结果 (没有就没有); 探测过且没过期的结果直接复用."""
+    saved = cand.data.cdn_probe
+    if saved is not None:
+        try:
+            age = datetime.now(UTC) - datetime.fromisoformat(saved.probed_at)
+        except ValueError:
+            age = None
+        if age is not None and age < CDN_PROBE_TTL:
+            return list(saved.thumbs), list(saved.posters)
+    if cand.node.site in _CACHE_ONLY_SITES.get() or cand.node.site in state.frozen_sites:
+        return (list(saved.thumbs), list(saved.posters)) if saved is not None else ([], [])
+    thumbs, posters = await probe(cand.data)
+    stamp = CdnProbe(thumbs=thumbs, posters=posters, probed_at=datetime.now(UTC).isoformat())
+    cand.data.cdn_probe = stamp
+    stored = state.fetched.get(cand.key)
+    if stored is not None and stored is not cand.data:
+        stored.cdn_probe = stamp
+    return thumbs, posters
+
+
 async def _dmm_cdn_fallback(state: ExecutionState, crawlers: Mapping[str, CrawlerLike]) -> None:
     """DMM 详情页已 404、但图床还在: 封面 / 海报采用之后仍为空时, 让通过身份核对的存档来源按它核对过的 cid 拼图床地址并探测.
 
@@ -3476,8 +3506,8 @@ async def _dmm_cdn_fallback(state: ExecutionState, crawlers: Mapping[str, Crawle
         )
         if probe is None:
             continue
-        thumbs, posters = await probe(cand.data)
         key = cand.key
+        thumbs, posters = await _cdn_probe_result(state, cand, probe)
         filled: list[MetadataField] = []
         if not result.thumb_urls and thumbs and MetadataField.THUMB_URLS in cand.allowed:
             result.thumb_urls = list(dict.fromkeys(thumbs))
