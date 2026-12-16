@@ -534,7 +534,7 @@ def _loses(vote: FieldVote, site: str) -> bool:
 
 
 FEMALE_ONLY_SITES = frozenset({"javdatabase", "avwiki_perfect", "sougouwiki", "gfriends"})
-"""只收录女演员的站: 页面主名对上展示名即采用, 并视为女性证据."""
+"""只收录女演员的站: 核对通过 (含作品号跨站重合、影片侧佐证) 就视为女性证据, 性别未知的演员据此学到性别."""
 CROSS_SITE_MIN_COMMON = 3
 """别的站已核对通过时, 本站作品号与它们至少重合这么多部才放行 (``_release_by_cross_site_numbers``)."""
 
@@ -609,20 +609,14 @@ def resolve_site_results(
         a = res.assessments.get(site)
         if a is None:
             continue
-        meta = present[site]
-        if (
-            a.evidence is Evidence.NONE
-            and site in FEMALE_ONLY_SITES
-            and meta.name
-            and identity_key(meta.name) in display_keys
-        ):
-            # 只收录女性的站, 页面主名就是展示名: 照常采用, 同时当作性别证据 (性别未知 -> 站点未核对 -> 站点不提供性别 的死循环).
-            if res.female_evidence is None:
-                res.female_evidence = site
-        elif a.evidence is Evidence.NONE:
+        if a.evidence is Evidence.NONE:
             res.status[site] = SiteStatus.UNCHECKED
             res.reasons[site] = "性别未知时放行的站, 没有作品佐证, 无法确认是同一个人"
-        elif a.evidence is Evidence.CONFIRMED and a.detail.get("matched_numbers") and res.female_evidence is None:
+        elif (
+            a.evidence is Evidence.CONFIRMED
+            and res.female_evidence is None
+            and (a.detail.get("matched_numbers") or site in FEMALE_ONLY_SITES)
+        ):
             # 性别只认番号证据: 靠标题对上的不算.
             res.female_evidence = site
     known = {identity_key(n): origin for n, origin in (known_names or {}).items() if identity_key(n)}
