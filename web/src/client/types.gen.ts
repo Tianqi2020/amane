@@ -1392,6 +1392,10 @@ export type BrowserConfig = {
      * Solver Reuse Proxy
      */
     solver_reuse_proxy?: string;
+    /**
+     * Challenge Reprobe Minutes
+     */
+    challenge_reprobe_minutes?: number;
 };
 
 /**

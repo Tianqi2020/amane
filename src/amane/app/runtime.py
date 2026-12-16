@@ -229,6 +229,7 @@ def build_network_stack(
             solver_concurrency=hot.network.browser.solver_concurrency,
             solver_reuse_clearance=hot.network.browser.solver_reuse_clearance,
             solver_reuse_proxy=hot.network.browser.solver_reuse_proxy,
+            challenge_reprobe_s=hot.network.browser.challenge_reprobe_minutes * 60.0,
         )
     else:
         browser.rebind_web_client(web_client)

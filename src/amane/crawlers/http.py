@@ -567,6 +567,17 @@ class HttpClient:
         if self._policy.mode is BrowserMode.ALWAYS or self._preset():
             return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
         if self._policy.memory.active(scope, signature) and self._policy.mode is BrowserMode.AUTO:
+            if self._reprobe_due(scope, signature):
+                # 记忆过了重探间隔且 solver 没有可复用的 clearance: 放一个请求直连试探; 通了就忘掉记忆, 又被拦则照常转浏览器并刷新记忆.
+                return await self._direct_html(
+                    url,
+                    headers=headers,
+                    cookies=cookies,
+                    encoding=encoding,
+                    wait_for=wait_for,
+                    may_escalate=True,
+                    probe=True,
+                )
             try:
                 return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
             except RequestError as exc:
@@ -582,6 +593,14 @@ class HttpClient:
             url, headers=headers, cookies=cookies, encoding=encoding, wait_for=wait_for, may_escalate=True
         )
 
+    def _reprobe_due(self, scope: str, signature: str) -> bool:
+        if not self._policy.memory.probe_pending(scope, signature):
+            return False
+        has_clearance = getattr(self._browser, "has_clearance", None)
+        if callable(has_clearance) and has_clearance(scope) is True:
+            return False
+        return self._policy.memory.probe_due(scope, signature)
+
     async def _direct_html(
         self,
         url: str,
@@ -591,6 +610,7 @@ class HttpClient:
         encoding: str,
         wait_for: str | None,
         may_escalate: bool,
+        probe: bool = False,
     ) -> str:
         scope = self._scope(url)
         signature = self._signature()
@@ -609,11 +629,16 @@ class HttpClient:
             # Cloudflare 挑战页常以 403 返回, 直连层把它当 HTTP 失败抛出; 正文判定已写进 ``reason``.
             if may_escalate and self._policy.escalate(scope, exc.reason, signature):
                 return await self._render(url, headers=headers, cookies=cookies, wait_for=wait_for)
+            if probe and exc.http_status == 404:
+                self._policy.memory.discard(scope)  # 404 是站点的正常应答, 不是质询: 直连已通
             raise
         reason = classify_block(text)
         if reason is not None:
             _drop_captured_since(mark)
         if reason is None:
+            if probe:
+                self._policy.memory.discard(scope)
+                logger.info("challenge memory cleared by direct probe", scope=scope)
             if wait_for is not None:
                 logger.debug("wait_for ignored on direct response", url=url, selector=wait_for)
             return text
