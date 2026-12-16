@@ -1980,6 +1980,11 @@ export type CostarListResponse = {
 };
 
 /**
+ * CostarSortField
+ */
+export type CostarSortField = 'number' | 'name' | 'sources' | 'reason' | 'updated_at';
+
+/**
  * CostarStatus
  */
 export type CostarStatus = 'adopted' | 'source_gone' | 'pending' | 'revoked' | 'withdrawn';
@@ -3315,6 +3320,11 @@ export type FacetDedupReviewListResponse = {
      */
     total: number;
 };
+
+/**
+ * FacetDedupSortField
+ */
+export type FacetDedupSortField = 'kind' | 'names' | 'verdict' | 'created_at';
 
 /**
  * FacetDedupSource
@@ -5868,6 +5878,11 @@ export type IdentityReviewListResponse = {
      */
     total: number;
 };
+
+/**
+ * IdentityReviewSortField
+ */
+export type IdentityReviewSortField = 'number' | 'path' | 'differences' | 'verdict' | 'confidence' | 'updated_at';
 
 /**
  * IdentityReviewStatus
@@ -10098,6 +10113,11 @@ export type NfoReviewResolveResponse = {
      */
     organize_task_ids: Array<number>;
 };
+
+/**
+ * NfoReviewSortField
+ */
+export type NfoReviewSortField = 'number' | 'field' | 'verdict' | 'confidence' | 'updated_at';
 
 /**
  * NfoReviewStatus
@@ -14613,6 +14633,11 @@ export type SeriesFolderReviewListResponse = {
 };
 
 /**
+ * SeriesFolderReviewSortField
+ */
+export type SeriesFolderReviewSortField = 'number' | 'folder' | 'series' | 'status' | 'updated_at';
+
+/**
  * SeriesFolderReviewStatus
  */
 export type SeriesFolderReviewStatus = 'pending' | 'resolved';
@@ -18005,6 +18030,11 @@ export type UnmaskResolveResponse = {
 };
 
 /**
+ * UnmaskSortField
+ */
+export type UnmaskSortField = 'number' | 'field' | 'pending';
+
+/**
  * UnmaskSpan
  *
  * 一处打码的判定. ``start`` / ``end`` 是原值里的字符下标 (打码字之间夹着空白时只覆盖打码字本身).
@@ -20705,6 +20735,14 @@ export type ListNfoReviewsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: NfoReviewSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/nfo-reviews';
 };
@@ -20931,6 +20969,14 @@ export type ListSeriesFolderReviewsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: SeriesFolderReviewSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/series-folder-reviews';
 };
@@ -21083,6 +21129,14 @@ export type ListFacetDedupReviewsData = {
          * With Sources
          */
         with_sources?: boolean;
+        /**
+         * Sort
+         */
+        sort?: FacetDedupSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/facet-dedup-reviews';
 };
@@ -21252,6 +21306,14 @@ export type ListCostarRecordsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: CostarSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/costars';
 };
@@ -21380,6 +21442,14 @@ export type ListIdentityReviewsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: IdentityReviewSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/identity-reviews';
 };
@@ -21978,6 +22048,14 @@ export type ListUnmaskRecordsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: UnmaskSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/unmask-records';
 };
