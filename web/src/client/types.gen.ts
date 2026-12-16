@@ -1396,6 +1396,14 @@ export type BrowserConfig = {
      * Challenge Reprobe Minutes
      */
     challenge_reprobe_minutes?: number;
+    /**
+     * Failure Pause Threshold
+     */
+    failure_pause_threshold?: number;
+    /**
+     * Failure Pause Minutes
+     */
+    failure_pause_minutes?: number;
 };
 
 /**
@@ -10199,7 +10207,7 @@ export type NfoConfig = {
     /**
      * Gate Disabled Kinds
      *
-     * 落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 「演员身份未核实」只作提示 (站点结果没有被采用), 不论这里怎么选都不挡落盘. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理
+     * 落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 「演员身份未核实」(站点结果没有被采用) 与「演员字段待审」(身高、三围、生日等取值冲突; 整理不写这些字段; 推送演员资料时本来就不看这些待审行) 只作提示, 不论这里怎么选都不挡落盘. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理
      */
     gate_disabled_kinds?: Array<UnresolvedGateKind>;
     /**
@@ -17276,6 +17284,10 @@ export type TaskGroupClearGroup = {
      * Removed
      */
     removed?: boolean;
+    /**
+     * Archived
+     */
+    archived?: boolean;
 };
 
 /**
@@ -17304,6 +17316,10 @@ export type TaskGroupClearResponse = {
      * Cleared
      */
     cleared?: number;
+    /**
+     * Archived
+     */
+    archived?: number;
     /**
      * Skipped
      */
@@ -17402,6 +17418,10 @@ export type TaskGroupItem = {
      * Created At
      */
     created_at: string;
+    /**
+     * Archived
+     */
+    archived?: boolean;
     /**
      * Total
      */
@@ -26474,6 +26494,12 @@ export type ListTaskGroupsData = {
          * Offset
          */
         offset?: number;
+        /**
+         * Include Archived
+         *
+         * (fork) 同时列出已清除 (归档) 的请求
+         */
+        include_archived?: boolean;
     };
     url: '/api/task-groups';
 };
@@ -26536,6 +26562,43 @@ export type ClearTaskGroupsResponses = {
 };
 
 export type ClearTaskGroupsResponse = ClearTaskGroupsResponses[keyof ClearTaskGroupsResponses];
+
+export type ClearTaskGroupData = {
+    body?: never;
+    path: {
+        /**
+         * Group Id
+         */
+        group_id: number;
+    };
+    query?: {
+        /**
+         * Include Failed
+         *
+         * 同时清掉失败的任务
+         */
+        include_failed?: boolean;
+    };
+    url: '/api/task-groups/{group_id}/clear';
+};
+
+export type ClearTaskGroupErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ClearTaskGroupError = ClearTaskGroupErrors[keyof ClearTaskGroupErrors];
+
+export type ClearTaskGroupResponses = {
+    /**
+     * Successful Response
+     */
+    200: TaskGroupClearResponse;
+};
+
+export type ClearTaskGroupResponse = ClearTaskGroupResponses[keyof ClearTaskGroupResponses];
 
 export type GetTaskGroupData = {
     body?: never;

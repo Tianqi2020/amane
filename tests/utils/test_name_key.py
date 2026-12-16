@@ -100,3 +100,13 @@ def test_role_label_placeholders(name: str) -> None:
 @pytest.mark.parametrize("name", ["監督太郎", "不明智", "なし崩"])
 def test_names_containing_role_words_are_kept(name: str) -> None:
     assert is_placeholder_name(name) is False
+
+
+def test_strip_custom_marker() -> None:
+    from amane.utils.name_key import strip_custom_marker
+
+    assert strip_custom_marker("(自定义)優等生調教") == "優等生調教"
+    assert strip_custom_marker("（自定义）原作") == "原作"
+    assert strip_custom_marker("優等生調教") == "優等生調教"
+    assert strip_custom_marker("A(自定义)B") == "A(自定义)B"  # 只去开头
+    assert strip_custom_marker("(自定义)") == "(自定义)"  # 去掉后为空就保留
