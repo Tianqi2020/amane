@@ -1194,7 +1194,7 @@ def test_source_gone_adopted_costar_becomes_adopted_when_the_legacy_nfo_put_him_
     gone = {"name": "旧艺名", "status": "source_gone", "reason": "approved"}
     other = {"name": "别人", "status": "source_gone", "reason": "approved"}
     pending = {"name": "旧艺名", "status": "pending", "reason": "single_source"}
-    result = SimpleNamespace(costars=[gone, other, pending])
+    result = SimpleNamespace(costars=[gone, other, pending], metadata=SimpleNamespace(actors=[]))
     outcome = SimpleNamespace(duplicate_suspects={}, field_notes={"actors": ["adopted:旧艺名"]})
     ScrapeHandler._add_duplicate_costars(result, outcome)  # type: ignore[arg-type]
     assert [c["status"] for c in result.costars] == ["adopted", "source_gone", "pending"]
