@@ -81,7 +81,9 @@ class _ScriptedActorCrawler:
 def hot() -> HotSettings:
     return HotSettings(
         actor_scraping=ActorScrapingConfig(
-            profile_sites=[SiteName.MINNANO], image_sites=[SiteName.GFRIENDS], download_images=False
+            profile_sites=[SiteName.MINNANO],
+            image_sites=[SiteName.GFRIENDS],
+            download_images=False,
         )
     )
 
@@ -106,7 +108,7 @@ async def test_actor_scrape_prefers_fetched_values_and_fills_empty(repo: Reposit
 
     existing = await repo.get_actor(actor_id)
     assert existing is not None
-    existing.birthday = "1990-01-01"
+    existing.birthday = "1999-06-01"  # 与来源的生日差不到一年 (单一来源差一年以上不覆盖)
     await repo.save_actor(existing)
 
     minnano = _FakeActorCrawler(
@@ -365,7 +367,7 @@ async def test_actor_scrape_bypasses_raw_when_use_cache_empty(repo: Repository, 
     actor_id = await _actor_id(repo, "Forced")
     actor = await repo.get_actor(actor_id)
     assert actor is not None
-    actor.birthday = "1980-01-01"
+    actor.birthday = "2000-09-01"
     actor.raw = {
         "minnano": {"name": "Forced", "birthday": "1980-01-01", "overview": "stale"},
         "wikipedia": {"name": "Forced", "overview": "kept"},

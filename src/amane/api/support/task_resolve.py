@@ -143,7 +143,9 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
         case R18ImportSubmission():
             return TaskType.R18_IMPORT, R18ImportPayload(force=req.force)
         case ActorScrapeSubmission():
-            return TaskType.ACTOR_SCRAPE, ActorScrapePayload(actor_id=req.actor_id, use_cache=req.use_cache)
+            return TaskType.ACTOR_SCRAPE, ActorScrapePayload(
+                actor_id=req.actor_id, use_cache=req.use_cache, ask_javdb=req.ask_javdb
+            )  # (fork) javdb 按需: 只有单个演员页手动重刮才问
         case ActorPushSubmission():
             return TaskType.ACTOR_PUSH, ActorPushPayload(actor_ids=req.actor_ids, force=req.force)
         case ActorOverviewTranslateSubmission():

@@ -7,12 +7,17 @@
   ``FANZA品番`` / ``配信開始日``; 没有简介与时长.
 - 标题在 ``.blockquote-like p``, 形如「【HUNTC-024】标题」; 封面 ``.article-thumbnail img`` 是 DMM 图床的 pl 图 (带 ``?f=webp``).
 
+网址有两种写法: 第一种 ``/ipx-193/`` (小写加短横线), 站上一部分作品用 FANZA 品番写法 ``/ipx00193/`` (字母加 5 位数字), 按第一种拼就 404
+(``scraping.avwiki_alt_slug``, 默认开: 第一种打不开 / 页面不存在时再试第二种, 多一次请求; 不用站内搜索 ``/?s=``).
 メーカー品番必须与查询番号规范化后相等才算命中, 否则按「查无此片」处理. 站点只有 DMM / FANZA 配信片的条目, 女优名单都是女优.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, override
 
 from parsel import Selector
@@ -45,6 +50,34 @@ def page_url(base_url: str, number: str) -> str | None:
     if match is None:
         return None
     return f"{base_url}/{match.group(1)}-{match.group(2)}/"
+
+
+_ALT_SLUG: ContextVar[bool] = ContextVar("avwiki_alt_slug", default=True)
+
+
+@contextmanager
+def alt_slug(enabled: bool) -> Generator[None]:
+    """这次聚合是否在第一种网址写法打不开时再试 FANZA 品番写法 (``scraping.avwiki_alt_slug``)."""
+    token = _ALT_SLUG.set(enabled)
+    try:
+        yield
+    finally:
+        _ALT_SLUG.reset(token)
+
+
+def alt_slug_enabled() -> bool:
+    return _ALT_SLUG.get()
+
+
+def page_urls(base_url: str, number: str, *, alt: bool = True) -> list[str]:
+    """番号 → 要依次试的作品页网址: 先 ``/huntc-024/``, ``alt`` 时再 ``/huntc00024/`` (FANZA 品番写法: 字母加至少 5 位数字); 拆不出返回空表."""
+    match = _NUMBER_SPLIT.match(number.strip().lower())
+    if match is None:
+        return []
+    urls = [f"{base_url}/{match.group(1)}-{match.group(2)}/"]
+    if alt:
+        urls.append(f"{base_url}/{match.group(1)}{match.group(2).zfill(5)}/")
+    return urls
 
 
 def _dd(dl: SelectorList[Selector], label: str) -> SelectorList[Selector]:
@@ -124,10 +157,16 @@ class AvWikiCrawler(Crawler):
             return await self._fetch_detail(query, options)
 
     async def _fetch_detail(self, query: SearchQuery, options: FetchOptions | None = None) -> MediaMetadata | None:
-        url = page_url(self.base_url, query.number)
-        if url is None:
+        urls = page_urls(self.base_url, query.number, alt=alt_slug_enabled())
+        if not urls:
             return None
-        return await self._load(url, query.number)
+        for url in urls[:-1]:
+            try:
+                return await self._load(url, query.number)
+            except SourceError as exc:
+                if exc.reason is not FailureReason.NOT_FOUND:
+                    raise  # 只有「站内查无此片」才换写法再试
+        return await self._load(urls[-1], query.number)
 
     @override
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:

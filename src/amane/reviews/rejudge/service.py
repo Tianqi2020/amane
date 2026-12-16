@@ -49,6 +49,8 @@ class RejudgePreview:
     """各结果下按理由归类的计数 (理由原文的前缀), 方便看大头."""
     rescrape_films: int = 0
     """「需重刮」涉及的影片数 (重刮按影片排, 一部片可能有多条待审行)."""
+    frozen_rows: list[list[Any]] = field(default_factory=list)  # (fork) 冻结范围: [行 id, 行版本, 判定结果]
+    preview_id: int | None = None  # (fork) 冻结范围存库后的编号, 由调用方 (路由 / 任务) 写入
 
 
 def _sha(text: str) -> str:
@@ -106,6 +108,7 @@ def build_preview(
         total=len(verdicts),
         counts=dict(counts),
         samples=samples,
+        frozen_rows=[[v.row_id, v.snapshot, v.outcome.value] for v in verdicts],  # (fork) 冻结范围
         token=preview_token(verdicts),
         reasons=dict(reasons.most_common(30)),
         rescrape_films=len(
@@ -133,6 +136,7 @@ class RejudgeRunResult:
     """真写库的各结果计数."""
     skipped_changed: int = 0
     """判定到落库之间行已被改动而跳过的条数."""
+    skipped_ids: list[int] = field(default_factory=list)  # (fork) 冻结范围: 预估后变动而跳过的行 id (有上限)
     skipped_groups: list[str] = field(default_factory=list)
     """组合重审里因现判与预估不同 (含前面几组写库带来的变化) 而整组跳过的子类别 (``group_of`` 的值); 需要重新预估再做."""
     log_ids: list[int] = field(default_factory=list)
