@@ -42,6 +42,8 @@ from urllib.parse import urlsplit
 import structlog
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from ..config import ScrapingConfig
 
 logger = structlog.get_logger()
@@ -105,6 +107,16 @@ HOST_RULES: tuple[HostRule, ...] = (
         gone_403_xml=True,
         size_calibrated=True,
     ),
+    HostRule(  # (fork) 第六批: 全库扫描发现的两张真占位图 (哈希是主判据)
+        hosts=("img.hmv.co.jp",),
+        source="2026-12-16 开发库实测: image70/image_noimage_400.jpg (400x400, 「No Image HMV&BOOKS」, 15019 B), 47 部片的 poster_urls 里有它",
+        sha256={"8cb727b920f16c7685d78eeb29406f3106ab0d595bc19caea94c4e99bfd4331e": 15019},
+    ),
+    HostRule(  # (fork)
+        hosts=("jdbstatic.com",),
+        source="2026-12-16 开发库实测: images/noimage_600x404.jpg (600x404, 10410 B), CLUB-144 的 thumb_urls 里有它",
+        sha256={"9429510cf1eb289a0071f54be03f1312c70f29f807d002ae895bce2bd4673eb2": 10410},
+    ),
     HostRule(
         hosts=("www.javbus.com", "www.minnano-av.com"),
         source=f"{_MEASURED} 实测: 403 text/html, 拦截还是不存在分不清, 一律「无法核对」, 不登记已下架语义",
@@ -143,9 +155,16 @@ def known_placeholder_sha256() -> frozenset[str]:
     return _known_cache[1]
 
 
-def size_calibrated(url: str) -> bool:
-    """该网址所在主机的大小下限实测校准过 (见 ``HostRule.size_calibrated``); 表里没有的主机为假."""
-    return any(r.size_calibrated for r in rules_for_host(_host_of(url)))
+def size_calibrated(url: str, kind: str | None = None, auto: Collection[str] = ()) -> bool:
+    """该网址所在主机的大小下限实测校准过 (见 ``HostRule.size_calibrated``); 表里没有的主机为假.
+    (fork) ``auto`` 是待审清单里按数据自动校准的 ``主机|类别`` (``calibration_key``, 见 ``placeholder_auto``)."""
+    return any(r.size_calibrated for r in rules_for_host(_host_of(url))) or (
+        kind is not None and calibration_key(_host_of(url), kind) in auto
+    )
+
+
+def calibration_key(host: str, kind: str) -> str:
+    return f"{host.lower()}|{kind}"
 
 
 def placeholder_sizes(url: str) -> frozenset[int]:
@@ -169,8 +188,13 @@ def extrafanart_kind(url: str) -> ImageKind:
     return "fanart"
 
 
-_NO_IMAGE_NAME_RE = re.compile(r"^(?:img[_-]?no|no[_-]?image|now[_-]?printing)$", re.IGNORECASE)  # (fork)
-"""文件名 (去扩展名) 明摆着是「无图」占位的: ``img_no`` (waap) / ``noimage`` / ``no_image`` / ``nowprinting`` / ``now_printing``, 大小写不敏感."""
+_NO_IMAGE_NAME_RE = re.compile(
+    r"^(?:image[_-]?)?(?:img[_-]?no|no[_-]?(?:image|img|photo|pic)|now[_-]?printing)"
+    r"(?:[_-]?(?:\d+(?:x\d+)?|[sml]|pl|ps|big|small))?$",
+    re.IGNORECASE,
+)  # (fork)
+"""文件名 (去扩展名) 明摆着是「无图」占位的: ``img_no`` (waap) / ``noimage`` / ``no_image`` / ``now_printing``, 可带 ``image_`` 前缀与尺寸 / ``s m l pl ps big small`` 后缀
+(``image_noimage_400`` hmv, ``noimage_600x404`` javdb), 大小写不敏感. 2026-12-16 在开发库全部图片网址 (去重 48.9 万个) 上核对: 比旧规则多命中的只有这两个, 都是真占位."""
 _DMM_PREVIEW_RE = re.compile(r"ps\.jpg$", re.IGNORECASE)
 REASON_PREVIEW_THUMB = "preview_thumb"
 
@@ -270,7 +294,12 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
-_EMPTY: dict[str, Any] = {"suspects": {}, "confirmed_placeholder": {}, "confirmed_normal": {}}
+_EMPTY: dict[str, Any] = {
+    "suspects": {},
+    "confirmed_placeholder": {},
+    "confirmed_normal": {},
+    "calibrated_hosts": {},  # (fork) ``主机|类别`` -> {n, p1, floor, at}: 按数据自动校准过的图源 (``placeholder_auto``)
+}
 
 _SAVE_ATTEMPTS = 3
 """改名到目标时被占用 (Windows 杀软 / 索引器) 的重试次数, 与 ``net.http._replace_with_retry`` 同一做法."""
@@ -484,7 +513,14 @@ class PlaceholderLedger:
             return True
 
     def confirm(
-        self, sha256: str, verdict: Literal["placeholder", "normal"], *, url: str | None = None, size: int | None = None
+        self,
+        sha256: str,
+        verdict: Literal["placeholder", "normal"],
+        *,
+        url: str | None = None,
+        size: int | None = None,
+        by: str | None = None,
+        basis: str | None = None,
     ) -> int:
         """用户裁决一个哈希; 清掉清单里同哈希的疑似项, 返回清掉的条数. 改判时从另一边移除.
         网址与大小没给时取自清单里同哈希的疑似项 (大小留着, 之后 HEAD 只拿到长度时也能判)."""
@@ -505,15 +541,59 @@ class PlaceholderLedger:
                 entry["url"] = url
             if size is not None:
                 entry["size"] = size
+            if by:  # (fork) 自动裁决: 记规则名与依据, 并留下原来的疑似项供撤销
+                entry["by"] = by
+                if basis:
+                    entry["basis"] = basis
+                if same:
+                    entry["was_suspect"] = same[0]
             remaining = {
                 u: e for u, e in data["suspects"].items() if not (isinstance(e, dict) and e.get("sha256") == sha256)
             }
             dropped = len(data["suspects"]) - len(remaining)
             self._save(
                 {
+                    **data,
                     "suspects": remaining,
                     key: {**data[key], sha256: entry},
                     other: {k: v for k, v in data[other].items() if k != sha256},
                 }
             )
             return dropped
+
+    # (fork) 按数据自动校准与自动裁决 (``placeholder_auto``)
+
+    def calibrated_hosts(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(self._load()["calibrated_hosts"])
+
+    def set_calibrated_hosts(self, entries: dict[str, dict[str, Any]]) -> None:
+        """整段替换 (每次按数据重算); 与现有内容相同不写文件."""
+        with self._lock:
+            data = self._load()
+            if data["calibrated_hosts"] == entries:
+                return
+            self._save({**data, "calibrated_hosts": entries})
+
+    def revert_auto(self, rule: str) -> list[str]:
+        """撤销某条规则的自动裁决: 从两个裁决表里移除 ``by == "auto:<rule>"`` 的哈希, 原来的疑似项放回待审. 返回被撤销的哈希."""
+        tag = f"auto:{rule}"
+        with self._lock:
+            data = self._load()
+            reverted: list[str] = []
+            suspects = dict(data["suspects"])
+            new: dict[str, dict[str, Any]] = {}
+            for key in ("confirmed_placeholder", "confirmed_normal"):
+                kept: dict[str, Any] = {}
+                for sha, entry in data[key].items():
+                    if isinstance(entry, dict) and entry.get("by") == tag:
+                        reverted.append(sha)
+                        was = entry.get("was_suspect")
+                        if isinstance(was, dict) and was.get("url"):
+                            suspects[was["url"]] = was
+                    else:
+                        kept[sha] = entry
+                new[key] = kept
+            if reverted:
+                self._save({**data, **new, "suspects": suspects})
+            return reverted

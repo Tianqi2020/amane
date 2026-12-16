@@ -41,6 +41,7 @@ logger = structlog.get_logger()
 #: 站点写接口的 ``type`` 参数与状态的对应. 出处: 影片页脚本 ``js/videocensored.min.js`` (12-15 静态解包核对, 没有对账号写入):
 #: ``.favoritetype`` 按钮按所在 ``span`` 的 id 选 type —— ``watched`` 1、``owned`` 2、``subscribed`` 3, 请求体是
 #: ``type=<type>&targetid=$ajaxid`` (POST, 应答 JSON). 与页面上三个按钮的排列顺序 (想要 / 看过 / 拥有) 不同, 不能按顺序推断.
+#: 「拥有」(type 2) 已于 12-16 在真实账号核对 (SSIS-961 加 / 撤成功, 账号复原).
 FAVORITE_TYPE: dict[str, int] = {"watched": 1, "owned": 2, "subscribed": 3}
 
 #: 硬闸: ``FAVORITE_TYPE`` 已按站点脚本核对; 对真实账号写一次、确认应答与页面状态都对上之后才改为真. 为假时同步任务拒绝写入 (照常读清单、存想要清单、算待办),

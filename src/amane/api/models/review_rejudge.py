@@ -21,6 +21,10 @@ class RejudgeRequest(BaseModel):
     token: str | None = Field(
         default=None, description="预估返回的摘要; 执行时与现状核对, 不一致返回 409「预估已过期」"
     )
+    preview_id: int | None = Field(
+        default=None,
+        description="预估返回的冻结范围编号 (设置 reviews.rejudge_frozen_scope 开着时优先于 token): 只重审预估判过的行, 预估后变动的行跳过; 编号不存在或已过期返回 409",
+    )
     confirm: bool = Field(default=False, description="用户已看过预估并确认执行")
     rescrape_needed: bool = Field(default=False, description="为「需重刮」的片排带缓存的重刮 (缺的站会联网, 不整理)")
     sync_nfo: bool = Field(default=False, description="分类重名自动合并后同步 NFO (会写库目录); 默认不排")
@@ -45,6 +49,9 @@ class RejudgePreviewItem(BaseModel):
     rescrape_films: int = 0
     """「需重刮」涉及的影片数."""
     token: str
+    preview_id: int | None = Field(
+        default=None, description="冻结范围的编号 (设置 reviews.rejudge_frozen_scope 开着时); 执行时带上"
+    )
 
 
 class RejudgeResponse(BaseModel):
