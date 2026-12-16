@@ -45,6 +45,8 @@ def gate_for(client: HttpClient, host: str) -> ArchiveGate:
     gate = per_host.get(host)
     if gate is None:
         gate = per_host[host] = ArchiveGate()
+    # (fork) 每次取门都按当前设置刷新: 演员刮削的请求优先 (``network.host_gate_actor_first``)
+    gate.actor_first = getattr(client.web_client, "host_gate_actor_first", True)
     return gate
 
 
