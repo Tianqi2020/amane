@@ -31,7 +31,7 @@ _PAID_PATTERN = re.compile(r"\d+\s*[點点][數数]?\s*下[載载]")
 PAID_WORDS = ("原價", "原价", "積分", "积分", "購買", "购买", "使用點", "使用点", "扣點", "扣点")
 #: 按钮文字里出现点数价格 (``4 點`` / ``4點``)、点数、扣点、「扣」字样, 就不算免费 (哪怕同时写着「按次數下載」: 如「按次數下載（需 4 點）」).
 _BUTTON_PRICE = re.compile(r"\d+\s*[點点]")
-BUTTON_PAID_WORDS = (*PAID_WORDS, "點數", "点数", "扣")
+BUTTON_PAID_WORDS = (*PAID_WORDS, "點數", "点数")  # 「扣點/扣点」已在 PAID_WORDS 里; 单独一个「扣」不算付费证据
 #: 按钮上写明没有下载权限 / 要升级: 终态 ``no_permission`` (「升級會員後按次數下載」也不免费).
 BUTTON_NO_PERMISSION_WORDS = (
     "無下載資格",
@@ -194,12 +194,21 @@ def parse_resource_page(html: str) -> ResourcePage:
 
 
 def button_verdict(text: str) -> str:
-    """下载按钮上的文字 → ``free`` (写「按次數下載」且没有任何点数 / 付费 / 升级字样) / ``paid`` / ``no_permission`` / ``unknown``."""
-    if _BUTTON_PRICE.search(text) or _PAID_PATTERN.search(text) or any(word in text for word in BUTTON_PAID_WORDS):
+    """下载按钮上的文字 → ``free`` / ``paid`` / ``no_permission`` / ``unknown``.
+
+    写「按次數下載」又带任何付费 / 点数 / 升级信号的一律 ``unknown`` (不点、不记终态: 自相矛盾, 判断不了);
+    只有付费信号、没有「按次數下載」才是 ``paid``; 升级 / 没权限字样 (没有「按次數下載」时) 是 ``no_permission``.
+    """
+    quota = any(marker in text for marker in QUOTA_BUTTON_MARKERS)
+    paid = bool(_BUTTON_PRICE.search(text) or _PAID_PATTERN.search(text) or any(w in text for w in BUTTON_PAID_WORDS))
+    denied = any(word in text for word in BUTTON_NO_PERMISSION_WORDS)
+    if quota:
+        return (
+            "unknown" if paid or denied or "扣" in text else "free"
+        )  # 带「扣」字 (如「扣1次」) 也不点, 但不当付费证据
+    if paid:
         return "paid"
-    if any(word in text for word in BUTTON_NO_PERMISSION_WORDS):
-        return "no_permission"
-    return "free" if any(marker in text for marker in QUOTA_BUTTON_MARKERS) else "unknown"
+    return "no_permission" if denied else "unknown"
 
 
 def classify_attachment(article: Selector) -> tuple[bool, bool, bool]:

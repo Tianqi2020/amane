@@ -9352,6 +9352,11 @@ export const ForumSearchResultSchema = {
             title: 'Skipped Paid',
             default: 0
         },
+        skipped_no_permission: {
+            type: 'integer',
+            title: 'Skipped No Permission',
+            default: 0
+        },
         links: {
             type: 'integer',
             title: 'Links',

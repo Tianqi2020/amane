@@ -5654,6 +5654,10 @@ export type ForumSearchResult = {
      */
     skipped_paid?: number;
     /**
+     * Skipped No Permission
+     */
+    skipped_no_permission?: number;
+    /**
      * Links
      */
     links?: number;
