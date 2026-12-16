@@ -190,42 +190,36 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
         *,
         exact_content_id: str | None = None,
     ) -> SearchQuery:
-        """按刮削的方式构造查询. ``exact_content_id`` 给出时只按库里快照的 content_id 精确查 (就是库里那一版, 不带提示、不过年份核对);
-        否则与日常刮削一致: 提示带年份 (variant 是四位年份时取它, 否则取发行日期) 与条目已有的片商 / 发行商 / 演员 / 标题,
-        片长取自它绑定的媒体文件 (同号异片时据此挑对的那部)."""
-        if exact_content_id is not None:
-            return SearchQuery(number, known_ids={SiteName.R18DEV.value: exact_content_id})
-        release = context.release if context else None
-        variant = context.variant if context else ""
-        year = int(variant) if variant.isdigit() and len(variant) == 4 else None
-        if year is None and release and release[:4].isdigit():
-            year = int(release[:4])
-        hint = (
-            SearchHint(
-                year=year,
-                studio=context.studio,
-                publisher=context.publisher,
-                actors=context.actors,
-                title=context.title,
-            )
-            if context is not None
-            else SearchHint(year=year)
-        )
+        """按日常刮削的方式构造查询 (``ScrapeHandler._identify`` / ``_build_hint``): 提示只在同号有多个条目时才建 (年份取 variant 是四位年份时的 variant,
+        否则取发行日期, 再加条目已有的片商 / 发行商 / 演员 / 标题); 其它情况没有提示. 片长任何时候都带 (取自绑定的媒体文件, 同号异片时据此挑对的那部).
+        ``exact_content_id`` 给出时只按库里快照的 content_id 精确查 (就是库里那一版, 不带提示、不过年份核对), 仍带片长供版本重选."""
         seconds: float | None = None
         for media in await self._repo.get_media_by_metadata_id(metadata_id):
             if media.id is not None:
                 seconds = await self._repo.copy_duration(media.id)
                 if seconds:
                     break
-        return SearchQuery(
-            number,
-            hint=None if hint.is_empty else hint,
-            file_duration=FileDuration(
-                seconds, video_info.duration_tolerance_percent, video_info.duration_tolerance_minutes
-            )
+        duration = (
+            FileDuration(seconds, video_info.duration_tolerance_percent, video_info.duration_tolerance_minutes)
             if seconds
-            else None,
+            else None
         )
+        if exact_content_id is not None:
+            return SearchQuery(number, known_ids={SiteName.R18DEV.value: exact_content_id}, file_duration=duration)
+        hint: SearchHint | None = None
+        if context is not None and len(await self._repo.list_metadata_by_number(number)) > 1:
+            year = int(context.variant) if context.variant.isdigit() and len(context.variant) == 4 else None
+            if year is None and context.release and context.release[:4].isdigit():
+                year = int(context.release[:4])
+            built = SearchHint(
+                year=year,
+                studio=context.studio,
+                publisher=context.publisher,
+                actors=context.actors,
+                title=context.title,
+            )
+            hint = None if built.is_empty else built
+        return SearchQuery(number, hint=hint, file_duration=duration)
 
     async def _r18dev_recheck(
         self, store: SourcesStore, payload: SourcesBackfillPayload, result: SourcesBackfillResult
@@ -290,12 +284,19 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                         break
                 result.r18dev_rechecked += 1
                 if not observations:
-                    result.r18dev_recheck_missing += 1
+                    # 被线索冲突丢掉的 (镜像里有, 但与提示不是同一部片) 与镜像里确实没有分开记
+                    dropped = any(
+                        a.outcome == "clue_mismatch" and a.key.startswith(SiteName.R18DEV.value) for a in found.attempts
+                    )
+                    if dropped:
+                        result.r18dev_hint_conflict += 1
+                    else:
+                        result.r18dev_recheck_missing += 1
                     attempt = FetchAttempt(
                         key=SiteName.R18DEV.value,
                         outcome="miss",
                         fetched_at=datetime.now(UTC),
-                        reason="r18dev_not_in_mirror",
+                        reason="hint_conflict" if dropped else "r18dev_not_in_mirror",
                     )
                     await store.record_observations(
                         subject_kind="movie",

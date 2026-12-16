@@ -24459,6 +24459,21 @@ export const RecomputeAdoptRequestSchema = {
             maxItems: 2000,
             minItems: 1,
             title: 'Metadata Ids'
+        },
+        digests: {
+            anyOf: [
+                {
+                    additionalProperties: {
+                        type: 'string'
+                    },
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Digests',
+            description: '审过的候选摘要 (影片 id -> 结果项的 digest); 给出时与当前结果不等的拒绝采用并提示重算'
         }
     },
     type: 'object',
@@ -24481,6 +24496,14 @@ export const RecomputeAdoptResponseSchema = {
             type: 'array',
             title: 'Skipped',
             description: '没有「有差异」的当前结果的影片 id (没排任务)'
+        },
+        stale: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Stale',
+            description: '审过之后又重算过、候选摘要对不上的影片 id (没排任务, 请重新审)'
         },
         task_ids: {
             items: {
@@ -24660,6 +24683,34 @@ export const RecomputeResultDetailSchema = {
             type: 'array',
             title: 'Sources Only Sites'
         },
+        changed_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Changed Sites',
+            description: '两处都有、但内容不同的站 (沙盒用来源库的)'
+        },
+        spelling_only: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Spelling Only',
+            description: '差异里只是写法不同的字段 (match_key 相同)'
+        },
+        digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Digest',
+            description: '可采用候选的摘要; 采用时回传, 与当前结果不等就拒绝'
+        },
         error: {
             anyOf: [
                 {
@@ -24768,6 +24819,34 @@ export const RecomputeResultItemSchema = {
             },
             type: 'array',
             title: 'Sources Only Sites'
+        },
+        changed_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Changed Sites',
+            description: '两处都有、但内容不同的站 (沙盒用来源库的)'
+        },
+        spelling_only: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Spelling Only',
+            description: '差异里只是写法不同的字段 (match_key 相同)'
+        },
+        digest: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Digest',
+            description: '可采用候选的摘要; 采用时回传, 与当前结果不等就拒绝'
         },
         error: {
             anyOf: [
@@ -31147,6 +31226,11 @@ export const SourcesBackfillResultSchema = {
         r18dev_recheck_missing: {
             type: 'integer',
             title: 'R18Dev Recheck Missing',
+            default: 0
+        },
+        r18dev_hint_conflict: {
+            type: 'integer',
+            title: 'R18Dev Hint Conflict',
             default: 0
         },
         r18dev_exact_hits: {

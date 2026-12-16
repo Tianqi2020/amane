@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -85,7 +86,7 @@ async def _snapshots(store: SourcesStore) -> list[dict]:
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_same_edition_is_recorded_as_a_real_observation_with_the_release_year_as_hint(
+async def test_same_edition_is_recorded_as_a_real_observation_without_a_hint_for_a_single_entry(
     repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _movie(repo)
@@ -104,7 +105,7 @@ async def test_same_edition_is_recorded_as_a_real_observation_with_the_release_y
         0,
         0,
     )
-    assert seen == [("SSIS-497", 2021)]  # 年份线索取自发行日期, 不是只给番号
+    assert seen == [("SSIS-497", None)]  # S8: 单个条目与日常刮削一致, 不带年份提示
     rows = await _snapshots(store)
     assert [r["site_key"] for r in rows] == ["r18dev:jp"] and rows[0]["source"] == "r18dev_recheck"
     assert await _attempts(store) == []
@@ -168,7 +169,7 @@ def _by_cid(monkeypatch: pytest.MonkeyPatch, present: dict[str, R18VideoDetail])
     """假镜像: 精确查只认 ``present`` 里有的 content_id; 记下精确查的 id 与按番号查的调用顺序."""
     calls: list[str] = []
 
-    async def exact(self: R18Repository, content_id: str, number: str):
+    async def exact(self: R18Repository, content_id: str, number: str, file_duration: object = None):
         calls.append(f"exact:{content_id}")
         return present.get(content_id)
 
@@ -211,30 +212,31 @@ async def test_stored_content_id_missing_falls_back_to_number_and_edition_check(
     handler, _ = _handler(repo)
     res = await handler.handle(_payload())
     assert res.result is not None and res.result.r18dev_edition_mismatch == 1 and res.result.r18dev_exact_hits == 0
-    assert calls == ["exact:sqte00450", "number:SSIS-497:2021"]
+    assert calls == ["exact:sqte00450", "number:SSIS-497:None"]
     assert await _snapshots(store) == []
     assert await _attempts(store) == ["edition_mismatch"]
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_exact_query_has_no_hint_and_fallback_hint_carries_maker_and_actors(repo: Repository) -> None:
-    """精确查不带提示 (不过年份核对); 退回按番号查时提示与日常刮削一致, 带年份、片商、发行商、演员, 不只是年份."""
-    meta = await repo.upsert_metadata(
-        "MDBK-222",
-        title="T",
-        release="2023-02-01",
-        studio="片商甲",
-        publisher="厂牌乙",
-        actors=["演员丙"],
-        raw={"r18dev:jp": {"external_id": "mdbk00222"}},
-    )
-    assert meta.id is not None
-    handler, _ = _handler(repo)
-    context = (await repo.recheck_context([meta.id]))[meta.id]
+async def test_exact_query_has_no_hint_and_fallback_hint_only_for_same_number_siblings(repo: Repository) -> None:
+    """精确查不带提示 (不过年份核对), 仍带片长; 退回按番号查时与日常刮削一致: 同号有多个条目才建提示 (年份、片商、发行商、演员), 单个条目没有提示."""
     video_info = VideoInfoConfig()
-    exact = await handler._recheck_query(meta.id, "MDBK-222", context, video_info, exact_content_id="mdbk00222")
+    single = await repo.upsert_metadata(
+        "MDBK-222", title="T", release="2023-02-01", studio="片商甲", publisher="厂牌乙", actors=["演员丙"]
+    )
+    assert single.id is not None
+    handler, _ = _handler(repo)
+    ctx = (await repo.recheck_context([single.id]))[single.id]
+    plain: SearchQuery = await handler._recheck_query(single.id, "MDBK-222", ctx, video_info)
+    assert plain.known_ids is None and plain.hint is None  # S8: 单个条目与日常刮削一致, 没有提示
+    exact = await handler._recheck_query(single.id, "MDBK-222", ctx, video_info, exact_content_id="mdbk00222")
     assert exact.hint is None and exact.known_ids == {"r18dev": "mdbk00222"}
-    fallback: SearchQuery = await handler._recheck_query(meta.id, "MDBK-222", context, video_info)
+
+    # 同号第二个条目 (variant): 两个条目都建提示
+    sibling = await repo.upsert_metadata("MDBK-222", variant="2020", title="T2", release="2020-05-01")
+    assert sibling.id is not None
+    contexts = await repo.recheck_context([single.id, sibling.id])
+    fallback = await handler._recheck_query(single.id, "MDBK-222", contexts[single.id], video_info)
     assert fallback.known_ids is None and fallback.hint is not None
     assert (fallback.hint.year, fallback.hint.studio, fallback.hint.publisher, fallback.hint.actors) == (
         2023,
@@ -242,3 +244,73 @@ async def test_exact_query_has_no_hint_and_fallback_hint_carries_maker_and_actor
         "厂牌乙",
         ("演员丙",),
     )
+    year_variant = await handler._recheck_query(sibling.id, "MDBK-222", contexts[sibling.id], video_info)
+    assert year_variant.hint is not None and year_variant.hint.year == 2020
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_hint_conflict_is_recorded_as_such_not_as_not_in_mirror(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S8: 镜像里查到了、但与提示对不上被丢掉, 记 hint_conflict (单列计数), 不记成镜像里没有."""
+    await _movie(repo)
+    await repo.upsert_metadata("SSIS-497", variant="2019", title="另一条", release="2019-01-01")  # 同号有兄弟 -> 带提示
+
+    async def fake(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+        return R18VideoDetail(
+            video=R18Video(
+                content_id="ssis00497", dvd_id="SSIS-497", title_ja="タイトル", release_date=date(2024, 9, 9)
+            )
+        )
+
+    async def no_exact(self: R18Repository, content_id: str, number: str, file_duration: object = None):
+        return None
+
+    monkeypatch.setattr(R18Repository, "get_detail", fake)
+    monkeypatch.setattr(R18Repository, "get_detail_by_content_id", no_exact)
+    handler, _ = _handler(repo)
+    res = await handler.handle(_payload(metadata_ids=[1]))
+    assert res.result is not None
+    assert res.result.r18dev_hint_conflict == 1 and res.result.r18dev_recheck_missing == 0
+    assert await _attempts(store) == ["hint_conflict"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_get_detail_by_content_id_picks_digital_first_and_reselects_by_duration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S7: 同 cid 多行按 pick_rows 口径 (配信优先, 不是最早发行的行); 精确命中后照样按片长走版本重选 (带 file_duration)."""
+    from amane.crawlers.models import FileDuration
+
+    rows = [
+        {"content_id": "x00001", "service_code": "mono", "release_date": date(2020, 1, 1), "runtime_mins": 100},
+        {"content_id": "x00001", "service_code": "digital", "release_date": date(2020, 2, 1), "runtime_mins": 100},
+    ]
+
+    class _Mappings:
+        def all(self) -> list[dict]:
+            return rows
+
+    class _Result:
+        def mappings(self) -> _Mappings:
+            return _Mappings()
+
+    class _Session:
+        async def execute(self, *_a: object, **_k: object) -> _Result:
+            return _Result()
+
+    repo = R18Repository(_Session())  # type: ignore[arg-type]
+    seen: dict[str, object] = {}
+
+    async def find_video_rows(number: str) -> list[dict]:
+        return []
+
+    async def finish(number: str, row: dict, mono_row: dict | None, year: int | None, file_duration: object) -> str:
+        seen.update(row=row, year=year, duration=file_duration)
+        return "detail"
+
+    monkeypatch.setattr(repo, "find_video_rows", find_video_rows)
+    monkeypatch.setattr(repo, "_finish_detail", finish)
+    duration = FileDuration(6000.0, 5.0, 2.0)
+    assert await repo.get_detail_by_content_id("x00001", "X-1", duration) == "detail"
+    assert seen["row"]["service_code"] == "digital" and seen["duration"] is duration and seen["year"] is None  # type: ignore[index]
