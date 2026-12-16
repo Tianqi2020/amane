@@ -6,6 +6,7 @@
 import { NavLink, Paper, Select, Stack, Text } from "@mantine/core";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { ForumCard } from "@/components/forum/forum-card"; // (fork)
 import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
 import { LlmServiceCard } from "@/components/llm-service/llm-service-card";
 import { ProxyExitStatusCard } from "@/components/proxy-exits/proxy-exit-status-card"; // (fork)
@@ -20,6 +21,7 @@ const SECTION_CARDS: Record<string, () => ReactNode> = {
   test_mode: () => <TestModeCard />,
   llm: () => <LlmServiceCard />,
   performer_flag: () => <PerformerFlagCard />,
+  forum: () => <ForumCard />, // (fork)
 };
 
 function useLabels() {

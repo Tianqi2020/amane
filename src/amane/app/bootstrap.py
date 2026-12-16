@@ -21,6 +21,8 @@ from ..db.profiling import DbLogPolicy
 from ..db.raw_archive import ARCHIVE_DIRNAME, set_archive_dir
 from ..db.repository import Repository
 from ..events import EventBus
+from ..forum.auto import ForumAuto  # (fork)
+from ..forum.hub import ForumHub  # (fork)
 from ..handlers import LegacyCleanupStore, LibraryTaskLocks
 from ..handlers.actor_enqueue import sweep_unscraped_actors
 from ..handlers.actor_javdb_gate import cancel_unneeded_followups  # (fork)
@@ -123,6 +125,7 @@ class AppSession:
     _scan_alert_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _javlibrary_sync_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _forum_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -140,6 +143,10 @@ class AppSession:
             self._javlibrary_sync_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._javlibrary_sync_task
+        if self._forum_task is not None:  # (fork)
+            self._forum_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._forum_task
         if self._janitor_task is not None:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -354,6 +361,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         translation_coalescer=translation_coalescer,
         web_client=web_client,
     )
+    forum_hub = ForumHub(cold.data_dir, alerts=alerts)  # (fork)
     handlers = build_handlers(
         repo,
         factory,
@@ -373,6 +381,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         ruling_store=ruling_store,
         sources_store=sources_store,
         raw_page_store=raw_page_store,
+        forum=forum_hub,
     )
 
     # 上次若被强杀 (开发版重启脚本), 会留下永远 RUNNING 的行; 须在 worker 认领前清扫.
@@ -473,6 +482,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
 
     javlibrary_sync_task = asyncio.create_task(JavlibrarySyncAuto(repo, config).run_forever())  # (fork)
+    forum_task = asyncio.create_task(ForumAuto(repo, config).run_forever())  # (fork)
 
     watcher_service = None
     try:
@@ -537,6 +547,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         sessions=sessions,
         exit_health=exit_health,  # (fork) 代理池
         alerts=alerts,
+        forum=forum_hub,
         llm_service=LocalServiceManager(config, repo),
     )
     agent_service.bridge.safe_dirs = None if safe_dirs is None else list(safe_dirs)
@@ -564,4 +575,5 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _scan_alert_task=scan_alert_task,
         _performer_flag_task=performer_flag_task,  # (fork)
         _javlibrary_sync_task=javlibrary_sync_task,  # (fork)
+        _forum_task=forum_task,  # (fork)
     )

@@ -21,6 +21,7 @@
 | **Manage** | `/libraries/$libraryId` | `routes/libraries.$libraryId.tsx` | `components/library/` (文件表与扫描 / 整理入口) |
 | **Manage** | `/plugins` | `routes/plugins.tsx` | `components/plugins/`, `components/path-picker/` |
 | **Manage** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts` |
+| **Browse** | `/forum-links` | `routes/forum-links.tsx` | `components/forum/` (见 [forum-download.md](forum-download.md)) |
 | **Ops** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/`; `?tab=schedules` 是定时任务分页 (`components/schedule/schedules-page.tsx`, `components/cron-picker/`, `lib/cron.ts`); 旧地址 `/schedules` 重定向到这里 |
 | **Ops** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览; 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
 | **Ops** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 分页 (`?tab=`): NFO 冲突、系列文件夹、重复影片、视频身份、分类重名 (`components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |

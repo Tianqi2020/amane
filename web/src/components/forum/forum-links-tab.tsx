@@ -1,0 +1,377 @@
+import {
+  Alert,
+  Badge,
+  Button,
+  Center,
+  Group,
+  Loader,
+  Paper,
+  Stack,
+  Switch,
+  Text,
+  TextInput,
+  Tooltip,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import {
+  IconAlertCircle,
+  IconCopy,
+  IconFilter,
+  IconHash,
+  IconLink,
+  IconListNumbers,
+  IconPhotoOff,
+  IconPlus,
+} from "@tabler/icons-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  addForumTrackingMutation,
+  forumStatusQueryKey,
+  listForumLinksOptions,
+  listForumLinksQueryKey,
+  listForumTrackingQueryKey,
+  listTasksQueryKey,
+} from "@/client/@tanstack/react-query.gen";
+import type { ForumLinkGroup, ForumLinkItem, ForumSource } from "@/client/types.gen";
+import { BrowseFilterPanel, BrowseFilterSection } from "@/components/common/browse-filter-panel";
+import { EmptyState } from "@/components/common/empty-state";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
+import { ListToolbar } from "@/components/common/list-toolbar";
+import { TabToolbar } from "@/components/common/tab-toolbar";
+import { extractErrorMessage } from "@/lib/api-error";
+import { copyText } from "@/lib/clipboard";
+import { FORUM_SOURCES } from "@/lib/exhaustive-maps";
+import { notificationColor } from "@/lib/ui-colors";
+import { useUrlPage } from "@/lib/url-state";
+
+const PAGE_SIZE = 20;
+
+/** 按空格 / 逗号 / 顿号 / 换行切开用户输入的番号. */
+function splitNumbers(text: string): string[] {
+  return text
+    .split(/[\s,，、;；]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+export function ForumLinksTab() {
+  const { t } = useTranslation(["forum", "common"]);
+  const [page, setPage] = useUrlPage();
+  const [sources, setSources] = useState<ForumSource[]>([]);
+  const [firstOnly, setFirstOnly] = useState(false);
+  const [number, setNumber] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const query = useQuery(
+    listForumLinksOptions({
+      query: {
+        number: number.trim() || undefined,
+        source: sources.length > 0 ? sources : undefined,
+        first_only: firstOnly,
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+      },
+    }),
+  );
+  const data = query.data;
+  const filtered = sources.length > 0 || firstOnly || number.trim().length > 0;
+  const clearFilters = () => {
+    setSources([]);
+    setFirstOnly(false);
+    setNumber("");
+    setPage(1);
+  };
+  return (
+    <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
+      <TabToolbar
+        start={
+          <>
+            <HintedActionIcon
+              size={36}
+              variant={filtered ? "filled" : "default"}
+              label={t("forum:links.filter.title")}
+              onClick={() => setFilterOpen((open) => !open)}
+            >
+              <IconFilter size={16} />
+            </HintedActionIcon>
+            {data && (
+              <Text size="sm" c="dimmed">
+                {t("forum:links.count", { count: data.total })}
+              </Text>
+            )}
+          </>
+        }
+      />
+      <BrowseFilterPanel opened={filterOpen}>
+        <BrowseFilterSection label={t("forum:links.filter.number")} icon={<IconHash size={16} />}>
+          <TextInput
+            size="sm"
+            aria-label={t("forum:links.filter.number")}
+            value={number}
+            onChange={(event) => {
+              setNumber(event.currentTarget.value);
+              setPage(1);
+            }}
+          />
+        </BrowseFilterSection>
+        <BrowseFilterSection label={t("forum:links.filter.sources")} icon={<IconLink size={16} />}>
+          <EnumToggle
+            multiple
+            options={FORUM_SOURCES}
+            value={sources}
+            getLabel={(source) => t(`forum:links.source.${source}`)}
+            onChange={(next) => {
+              setSources(next);
+              setPage(1);
+            }}
+            ariaLabel={t("forum:links.filter.sources")}
+          />
+        </BrowseFilterSection>
+        <BrowseFilterSection
+          label={t("forum:links.filter.firstOnly")}
+          icon={<IconListNumbers size={16} />}
+        >
+          <Switch
+            label={t("forum:links.filter.firstOnly")}
+            description={t("forum:links.filter.firstOnlyHint")}
+            checked={firstOnly}
+            onChange={(event) => {
+              setFirstOnly(event.currentTarget.checked);
+              setPage(1);
+            }}
+          />
+        </BrowseFilterSection>
+      </BrowseFilterPanel>
+      <AddNumbers />
+      {query.isLoading && (
+        <Center>
+          <Loader size="sm" />
+        </Center>
+      )}
+      {query.error && (
+        <Alert
+          color="red"
+          variant="light"
+          title={t("forum:links.loadFailed")}
+          icon={<IconAlertCircle size={16} />}
+        >
+          <Group gap="sm" wrap="wrap">
+            <Text size="sm">{extractErrorMessage(query.error, t("forum:links.loadFailed"))}</Text>
+            <Button size="xs" variant="default" onClick={() => void query.refetch()}>
+              {t("forum:links.retry")}
+            </Button>
+          </Group>
+        </Alert>
+      )}
+      {data && data.items.length === 0 && (
+        <EmptyState
+          variant={filtered ? "filtered" : "empty"}
+          message={filtered ? undefined : t("forum:links.empty")}
+          onClearFilters={clearFilters}
+        />
+      )}
+      {data && data.items.length > 0 && (
+        <ListToolbar
+          totalPages={Math.max(1, Math.ceil(data.total / PAGE_SIZE))}
+          page={page}
+          onChange={setPage}
+        >
+          <Stack gap="md">
+            {data.items.map((group) => (
+              <GroupCard key={group.number} group={group} />
+            ))}
+          </Stack>
+        </ListToolbar>
+      )}
+    </Stack>
+  );
+}
+
+function AddNumbers() {
+  const { t } = useTranslation("forum");
+  const queryClient = useQueryClient();
+  const [text, setText] = useState("");
+  const add = useMutation({
+    ...addForumTrackingMutation(),
+    onSuccess: (result) => {
+      const queued = result.task_id != null;
+      notifications.show({
+        message: t(queued ? "links.add.addedQueued" : "links.add.added", { count: result.added }),
+        color: notificationColor(queued ? "submitted" : "success"),
+      });
+      setText("");
+      void queryClient.invalidateQueries({ queryKey: listForumTrackingQueryKey() });
+      void queryClient.invalidateQueries({ queryKey: listForumLinksQueryKey() });
+      void queryClient.invalidateQueries({ queryKey: forumStatusQueryKey() });
+      void queryClient.invalidateQueries({ queryKey: listTasksQueryKey() });
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("links.add.failed")),
+        color: notificationColor("error"),
+      }),
+  });
+  const numbers = splitNumbers(text);
+  const submit = () => {
+    if (numbers.length > 0) add.mutate({ body: { numbers, search_now: true } });
+  };
+  return (
+    <Group gap="xs" align="flex-end" wrap="wrap">
+      <TextInput
+        size="sm"
+        style={{ flex: "1 1 18rem" }}
+        placeholder={t("links.add.placeholder")}
+        value={text}
+        onChange={(event) => setText(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") submit();
+        }}
+      />
+      <Button
+        size="sm"
+        leftSection={<IconPlus size={16} />}
+        loading={add.isPending}
+        disabled={numbers.length === 0}
+        onClick={submit}
+      >
+        {t("links.add.button")}
+      </Button>
+    </Group>
+  );
+}
+
+function GroupCard({ group }: { group: ForumLinkGroup }) {
+  return (
+    <Paper withBorder radius="md" p="md">
+      <Stack gap="xs">
+        <Text fw={600}>{group.number}</Text>
+        {group.links.map((link) => (
+          <LinkRow key={link.id} link={link} />
+        ))}
+      </Stack>
+    </Paper>
+  );
+}
+
+function CopyButton({ text }: { text: string }) {
+  const { t } = useTranslation("forum");
+  return (
+    <Button
+      size="compact-xs"
+      variant="light"
+      leftSection={<IconCopy size={14} />}
+      style={{ flexShrink: 0 }}
+      onClick={() => {
+        void copyText(text).then((ok) =>
+          notifications.show({
+            message: ok ? t("links.copied") : t("links.copyFailed"),
+            color: notificationColor(ok ? "success" : "error"),
+          }),
+        );
+      }}
+    >
+      {t("links.copy")}
+    </Button>
+  );
+}
+
+function LinkRow({ link }: { link: ForumLinkItem }) {
+  const { t } = useTranslation("forum");
+  const isQr = link.source === "baidu_qr";
+  const alsoIn = link.also_in ?? [];
+  return (
+    <Stack gap={4}>
+      <Group gap="xs" wrap="nowrap" align="center">
+        <Badge style={{ flexShrink: 0 }}>{t(`links.source.${link.source}`)}</Badge>
+        {isQr ? (
+          <Text size="xs" c="dimmed" style={{ minWidth: 0 }} truncate>
+            {link.title ?? ""}
+          </Text>
+        ) : (
+          <>
+            <Text size="sm" style={{ minWidth: 0, flex: 1 }} truncate>
+              {link.value}
+            </Text>
+            <CopyButton text={link.value} />
+          </>
+        )}
+      </Group>
+      {isQr && <QrImage id={link.id} />}
+      {alsoIn.length > 0 && (
+        <Tooltip
+          multiline
+          maw={420}
+          label={
+            <Stack gap={2}>
+              {alsoIn.map((post) => (
+                <Text key={post.resource_id} size="xs">
+                  {post.title || post.resource_id}
+                </Text>
+              ))}
+            </Stack>
+          }
+        >
+          <Text size="xs" c="dimmed" style={{ alignSelf: "flex-start", cursor: "help" }}>
+            {t("links.alsoIn", { count: alsoIn.length })}
+          </Text>
+        </Tooltip>
+      )}
+      {(link.extract_code || link.unzip_password) && (
+        <Group gap="md" wrap="wrap">
+          {link.extract_code && (
+            <Group gap={4} wrap="nowrap">
+              <Text size="xs" c="dimmed">
+                {t("links.extractCode")}: {link.extract_code}
+              </Text>
+              <CopyButton text={link.extract_code} />
+            </Group>
+          )}
+          {link.unzip_password && (
+            <Group gap={4} wrap="nowrap">
+              <Text size="xs" c="dimmed">
+                {t("links.unzipPassword")}: {link.unzip_password}
+              </Text>
+              <CopyButton text={link.unzip_password} />
+            </Group>
+          )}
+        </Group>
+      )}
+    </Stack>
+  );
+}
+
+/** 二维码图片; 加载失败 (文件被删 / 接口 404) 时给占位, 不露出 alt 文本. */
+function QrImage({ id }: { id: number }) {
+  const { t } = useTranslation("forum");
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return (
+      <Group
+        gap="xs"
+        wrap="nowrap"
+        p="sm"
+        style={{
+          alignSelf: "flex-start",
+          border: "1px dashed var(--mantine-color-default-border)",
+          borderRadius: "var(--mantine-radius-md)",
+        }}
+      >
+        <IconPhotoOff size={20} />
+        <Text size="xs" c="dimmed">
+          {t("links.qrMissing")}
+        </Text>
+      </Group>
+    );
+  }
+  return (
+    <img
+      src={`/api/forum/links/${id}/image`}
+      alt=""
+      aria-label={t("links.qrAlt")}
+      onError={() => setFailed(true)}
+      style={{ maxWidth: 200, maxHeight: 200, objectFit: "contain", alignSelf: "flex-start" }}
+    />
+  );
+}

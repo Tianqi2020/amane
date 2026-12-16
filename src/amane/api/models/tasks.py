@@ -30,6 +30,7 @@ from ...handlers import (
     FacetNamesSyncPayload,
     FacetNamesSyncResult,
     FileMarksTaskResult,  # (fork)
+    ForumSearchResult,  # (fork)
     GenreCanonicalizePayload,
     GenreCanonicalizeResult,
     JavlibrarySyncResult,  # (fork)
@@ -131,6 +132,7 @@ TaskResultPayload = Annotated[
     | PerformerFlagRecomputeResult  # (fork)
     | ReviewRejudgeResult  # (fork)
     | JavlibrarySyncResult  # (fork)
+    | ForumSearchResult  # (fork)
     | NfoFieldSyncResult
     | FileMarksTaskResult  # (fork)
     | NfoTagRepairResult

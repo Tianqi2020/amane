@@ -74,6 +74,7 @@
     "feeds": "Feeds",
     "feedSources": "Feed sources",
     "savedQueries": "Saved queries",
+    "forumLinks": "Forum links",
     "manual": "User manual",
     "agent": "Amane",
     "groups": {
@@ -259,6 +260,14 @@
     "scanOnlyDuplicates": {
       "title": "Library \"{{library}}\" has {{groups}} group(s) of same-number files",
       "body": "This library is scan-only, so this is only a notice: nothing is held and no file is touched. {{detail}}. Each group lists the library, path and version (version/source); the notice clears on the next scan once the duplicates are gone."
+    },
+    "forumLoginRequired": {
+      "title": "Forum login has expired",
+      "body": "Forum download has stopped (no more requests). Open Settings > Forum and click Login to sign in again in the window; the next search resumes by itself."
+    },
+    "forumChallengeRequired": {
+      "title": "Forum needs the human check again",
+      "body": "Forum download was blocked by the human check and stopped (no retry). Open Settings > Forum and click Login to pass the check once in the window."
     },
     "missingDependency": {
       "title": "Missing optional package: {{package}}",

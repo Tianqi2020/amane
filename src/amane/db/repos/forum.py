@@ -1,0 +1,342 @@
+"""论坛下载的数据访问: 追踪项、帖子、链接. 业务见 ``amane.forum``."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import TYPE_CHECKING
+
+from sqlalchemy import delete, func
+from sqlmodel import col, select
+
+from ...javlibrary_sync.codes import number_key
+from ..forum_models import ForumLink, ForumResource, ForumTracking
+from ..javlibrary_sync_models import JavlibraryWantedEntry
+from ..models import Metadata
+from .base import RepositoryMixinBase, chunks
+
+if TYPE_CHECKING:
+    from collections.abc import Collection, Iterable, Sequence
+
+
+@dataclass(frozen=True, slots=True)
+class TrackingRow:
+    number: str
+    origin: str
+    release_date: date | None = None
+    added_at: datetime | None = None
+    next_search_at: datetime | None = None
+    last_searched_at: datetime | None = None
+    stop_after: datetime | None = None
+    found: bool = False
+    last_result: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceRow:
+    resource_id: str
+    number: str
+    board_id: str | None = None
+    board_name: str | None = None
+    title: str = ""
+    found_at: datetime | None = None
+    downloaded_at: datetime | None = None
+    download_file: str | None = None
+    last_error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LinkRow:
+    number: str
+    resource_id: str
+    source: str
+    value: str
+    extract_code: str | None = None
+    unzip_password: str | None = None
+    id: int | None = None
+    created_at: datetime | None = None
+
+
+def _tracking(row: ForumTracking) -> TrackingRow:
+    return TrackingRow(
+        number=row.number,
+        origin=row.origin,
+        release_date=row.release_date,
+        added_at=row.added_at,
+        next_search_at=row.next_search_at,
+        last_searched_at=row.last_searched_at,
+        stop_after=row.stop_after,
+        found=row.found,
+        last_result=row.last_result,
+    )
+
+
+def _resource(row: ForumResource) -> ResourceRow:
+    return ResourceRow(
+        resource_id=row.resource_id,
+        number=row.number,
+        board_id=row.board_id,
+        board_name=row.board_name,
+        title=row.title,
+        found_at=row.found_at,
+        downloaded_at=row.downloaded_at,
+        download_file=row.download_file,
+        last_error=row.last_error,
+    )
+
+
+def _link(row: ForumLink) -> LinkRow:
+    return LinkRow(
+        number=row.number,
+        resource_id=row.resource_id,
+        source=row.source,
+        value=row.value,
+        extract_code=row.extract_code,
+        unzip_password=row.unzip_password,
+        id=row.id,
+        created_at=row.created_at,
+    )
+
+
+def parse_release_date(text: str | None) -> date | None:
+    """片库 ``Metadata.release`` 是来源给的日期文本 (多为 ``YYYY-MM-DD``, 也见 ``YYYY/MM/DD``); 解析不了为 ``None``."""
+    if not text:
+        return None
+    head = text.strip()[:10].replace("/", "-").replace(".", "-")
+    try:
+        return date.fromisoformat(head)
+    except ValueError:
+        return None
+
+
+class ForumRepoMixin(RepositoryMixinBase):
+    # --- 想要清单与片库 (只读) ---
+
+    async def forum_wanted_numbers(self) -> list[str]:
+        """JavLibrary「我想要」清单里的番号 (规范化)."""
+        async with self._session() as session:
+            rows = (await session.exec(select(JavlibraryWantedEntry.number))).all()
+        return sorted(number_key(number) for number in rows)
+
+    async def forum_release_dates(self, numbers: Iterable[str]) -> dict[str, date]:
+        """片库里这些番号的发售日 (规范化番号 -> 日期); 片库没有或没有发售日的不返回."""
+        keys = sorted({number_key(number) for number in numbers})
+        found: dict[str, date] = {}
+        for chunk in chunks(keys):
+            async with self._session() as session:
+                rows = (
+                    await session.exec(
+                        select(Metadata.number, Metadata.release).where(
+                            func.upper(col(Metadata.number)).in_(chunk), col(Metadata.release).is_not(None)
+                        )
+                    )
+                ).all()
+            for number, release in rows:
+                parsed = parse_release_date(release)
+                if parsed is not None:
+                    found.setdefault(number_key(number), parsed)
+        return found
+
+    # --- 追踪 ---
+
+    async def forum_tracking_all(self) -> dict[str, TrackingRow]:
+        async with self._session() as session:
+            rows = (await session.exec(select(ForumTracking))).all()
+        return {row.number: _tracking(row) for row in rows}
+
+    async def forum_tracking_get(self, number: str) -> TrackingRow | None:
+        async with self._session() as session:
+            row = await session.get(ForumTracking, number_key(number))
+        return _tracking(row) if row is not None else None
+
+    async def forum_tracking_list(self, *, limit: int, offset: int = 0) -> tuple[list[TrackingRow], int]:
+        """追踪列表: 还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后."""
+        async with self._session() as session:
+            total = (await session.exec(select(func.count()).select_from(ForumTracking))).one()
+            rows = (
+                await session.exec(
+                    select(ForumTracking)
+                    .order_by(
+                        col(ForumTracking.next_search_at).is_(None),
+                        col(ForumTracking.next_search_at),
+                        col(ForumTracking.number),
+                    )
+                    .offset(offset)
+                    .limit(limit)
+                )
+            ).all()
+        return [_tracking(row) for row in rows], int(total)
+
+    async def forum_tracking_due(self, now: datetime) -> list[TrackingRow]:
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(ForumTracking)
+                    .where(
+                        col(ForumTracking.found).is_(False),
+                        col(ForumTracking.next_search_at).is_not(None),
+                        col(ForumTracking.next_search_at) <= now,
+                    )
+                    .order_by(col(ForumTracking.next_search_at), col(ForumTracking.number))
+                )
+            ).all()
+        return [_tracking(row) for row in rows]
+
+    async def forum_tracking_save(self, rows: Iterable[TrackingRow]) -> None:
+        """按番号整行写入 (没有就建, 有就覆盖)."""
+        async with self._write_session() as session:
+            for item in rows:
+                row = await session.get(ForumTracking, item.number)
+                if row is None:
+                    row = ForumTracking(number=item.number, origin=item.origin)
+                row.origin = item.origin
+                row.release_date = item.release_date
+                row.added_at = item.added_at or row.added_at
+                row.next_search_at = item.next_search_at
+                row.last_searched_at = item.last_searched_at
+                row.stop_after = item.stop_after
+                row.found = item.found
+                row.last_result = item.last_result
+                session.add(row)
+            await session.commit()
+
+    async def forum_tracking_delete(self, numbers: Collection[str]) -> int:
+        keys = sorted({number_key(number) for number in numbers})
+        removed = 0
+        async with self._write_session() as session:
+            for chunk in chunks(keys):
+                result = await session.exec(delete(ForumTracking).where(col(ForumTracking.number).in_(chunk)))  # type: ignore[call-overload]
+                removed += result.rowcount or 0
+            await session.commit()
+        return removed
+
+    async def forum_tracking_counts(self) -> dict[str, int]:
+        """追踪项的统计: 总数、还在找的、已找到."""
+        async with self._session() as session:
+            total = (await session.exec(select(func.count()).select_from(ForumTracking))).one()
+            found = (
+                await session.exec(select(func.count()).select_from(ForumTracking).where(col(ForumTracking.found)))
+            ).one()
+            active = (
+                await session.exec(
+                    select(func.count())
+                    .select_from(ForumTracking)
+                    .where(col(ForumTracking.found).is_(False), col(ForumTracking.next_search_at).is_not(None))
+                )
+            ).one()
+        return {"total": int(total), "found": int(found), "active": int(active)}
+
+    # --- 帖子 ---
+
+    async def forum_resource_get(self, resource_id: str) -> ResourceRow | None:
+        async with self._session() as session:
+            row = await session.get(ForumResource, resource_id)
+        return _resource(row) if row is not None else None
+
+    async def forum_resources_by_ids(self, resource_ids: Collection[str]) -> dict[str, ResourceRow]:
+        found: dict[str, ResourceRow] = {}
+        for chunk in chunks(sorted(set(resource_ids))):
+            async with self._session() as session:
+                rows = (
+                    await session.exec(select(ForumResource).where(col(ForumResource.resource_id).in_(chunk)))
+                ).all()
+            found.update({row.resource_id: _resource(row) for row in rows})
+        return found
+
+    async def forum_resource_save(self, item: ResourceRow) -> None:
+        """按帖子 id 整行写入 (没有就建, 有就覆盖); ``found_at`` 保留首次的值."""
+        async with self._write_session() as session:
+            row = await session.get(ForumResource, item.resource_id)
+            if row is None:
+                row = ForumResource(resource_id=item.resource_id, number=item.number)
+            row.number = item.number
+            row.board_id = item.board_id
+            row.board_name = item.board_name
+            row.title = item.title
+            row.downloaded_at = item.downloaded_at
+            row.download_file = item.download_file
+            row.last_error = item.last_error
+            session.add(row)
+            await session.commit()
+
+    # --- 链接 ---
+
+    async def forum_links_add(self, links: Sequence[LinkRow]) -> int:
+        """写入链接, ``(resource_id, source, value)`` 已有的跳过; 返回新增条数."""
+        added = 0
+        async with self._write_session() as session:
+            for item in links:
+                existing = (
+                    await session.exec(
+                        select(ForumLink.id).where(
+                            col(ForumLink.resource_id) == item.resource_id,
+                            col(ForumLink.source) == item.source,
+                            col(ForumLink.value) == item.value,
+                        )
+                    )
+                ).first()
+                if existing is not None:
+                    continue
+                session.add(
+                    ForumLink(
+                        number=item.number,
+                        resource_id=item.resource_id,
+                        source=item.source,
+                        value=item.value,
+                        extract_code=item.extract_code,
+                        unzip_password=item.unzip_password,
+                    )
+                )
+                added += 1
+            await session.commit()
+        return added
+
+    async def forum_link_get(self, link_id: int) -> LinkRow | None:
+        async with self._session() as session:
+            row = await session.get(ForumLink, link_id)
+        return _link(row) if row is not None else None
+
+    async def forum_links_page(
+        self, *, number: str | None, sources: Collection[str] | None, limit: int, offset: int
+    ) -> tuple[list[LinkRow], int]:
+        """按番号分页的链接 (一页 ``limit`` 个番号, 新抽出的番号在前); 返回该页全部链接与符合条件的番号总数."""
+        conditions = []
+        if number:
+            conditions.append(func.upper(col(ForumLink.number)).like(f"%{number_key(number)}%"))
+        if sources:
+            conditions.append(col(ForumLink.source).in_(sorted(sources)))
+        async with self._session() as session:
+            total = (
+                await session.exec(select(func.count(func.distinct(col(ForumLink.number)))).where(*conditions))
+            ).one()
+            page_numbers = (
+                await session.exec(
+                    select(ForumLink.number)
+                    .where(*conditions)
+                    .group_by(col(ForumLink.number))
+                    .order_by(func.max(col(ForumLink.created_at)).desc(), col(ForumLink.number))
+                    .offset(offset)
+                    .limit(limit)
+                )
+            ).all()
+            rows = (
+                (
+                    await session.exec(
+                        select(ForumLink)
+                        .where(col(ForumLink.number).in_(list(page_numbers)), *conditions)
+                        .order_by(col(ForumLink.id))
+                    )
+                ).all()
+                if page_numbers
+                else []
+            )
+        order = {name: index for index, name in enumerate(page_numbers)}
+        ordered = sorted(rows, key=lambda r: (order[r.number], r.id or 0))
+        return [_link(row) for row in ordered], int(total)
+
+    async def forum_number_has_links(self, number: str) -> bool:
+        async with self._session() as session:
+            row = (
+                await session.exec(select(ForumLink.id).where(col(ForumLink.number) == number_key(number)).limit(1))
+            ).first()
+        return row is not None
