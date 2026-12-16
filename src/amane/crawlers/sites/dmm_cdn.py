@@ -4,6 +4,8 @@
 (adult / amateur / japanese), aws 只接受省去该层的规范路径; 其余分类 (e-book 等) 没有副本.
 """
 
+import re
+
 PICS_CDN = "https://pics.dmm.co.jp"
 HIGH_RES_CDN = "https://awsimgsrc.dmm.co.jp/pics_dig"
 
@@ -97,3 +99,25 @@ def same_image_key(url: str) -> str | None:
             return _canonical_path(rel_path)
         return rel_path
     return None
+
+
+_DETAIL_URL_CID = re.compile(r"/(mono/dvd|digital/video[a-z]*)/.*?cid=([a-z0-9_]+)", re.IGNORECASE)
+
+
+def cid_from_detail_url(url: str | None) -> tuple[str, str] | None:
+    """DMM 详情页网址 (含存档里的原网址) → (分类 ``mono`` / ``digital``, cid); 认不出时 None."""
+    found = _DETAIL_URL_CID.search(url or "")
+    if found is None:
+        return None
+    return ("mono" if found.group(1).lower().startswith("mono") else "digital"), found.group(2).lower()
+
+
+def cid_image_candidates(kind: str, cid: str) -> tuple[list[str], list[str]]:
+    """按图床规则从 cid 拼封面 (横版 ``pl``) 与海报 (竖版 ``ps``) 的候选地址 (高清在前、标准在后): 返回 (封面候选, 海报候选).
+
+    mono 是 ``pics.dmm.co.jp/mono/movie/adult/<cid>/<cid>pl.jpg``; digital 是 ``/digital/video/<cid>/<cid>pl.jpg``.
+    只拼地址、不发请求: 详情页已 404 但图床常还留着, 调用方必须先确认身份再拼, 并探测是否存在, 不能光凭番号猜 cid.
+    """
+    base = f"{PICS_CDN}/mono/movie/adult/{cid}" if kind == "mono" else f"{PICS_CDN}/digital/video/{cid}"
+    thumb = f"{base}/{cid}{_THUMB_SUFFIX}"
+    return image_candidates(thumb), poster_candidates(thumb)
