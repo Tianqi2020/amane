@@ -95,6 +95,14 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SEMANTIC_INDEX: "按 (resource_url, content_hash) 全量比对, 只算缺的 / 变了的向量, 重跑只补没做完的",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
+# (fork, Q229 复审) 启动清扫放回时计「被中断次数」(``retries``)、满 ``MAX_INTERRUPTS`` 次改标失败的类型 = 白名单里除逐片刮削外的类型.
+# 为什么不含 SCRAPE / ACTOR_SCRAPE: 它们每次重启都会成批被放回 (开发版重启脚本本身就是强杀, 一个任务被强杀几次是常态), 单片 / 单个演员
+# 的任务又短又无状态, 按次数判失败会把无辜的任务当崩溃元凶; 长任务 (整理、刷新、回填、索引等) 才可能是一跑就把进程弄崩的那个.
+# 不按「本次启动时仍在 RUNNING」另算: 启动清扫看到的 RUNNING 行本来就都是上次没收尾的, 两种口径对同一批行等价, 按类型分更简单.
+RESTART_COUNTED: tuple[TaskType, ...] = tuple(
+    t for t in REQUEUE_REASONS if t not in (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
+)
+MAX_INTERRUPTS = 3
 
 _DEFAULT_SHUTDOWN_TIMEOUT = 3  # 与热配置 worker.shutdown_timeout 的默认值一致; 桌面壳 5 秒后强杀, 取更大的值没有意义
 # 关闭时等待主循环 (含尚未结算的认领) 退出的兜底阈值; 正常路径只等它自己退出.
