@@ -55,6 +55,7 @@ _EXCLUSIVE_FIELDS: dict[TaskType, str] = {
 _SERIAL_FIELDS: dict[TaskType, str] = {
     TaskType.REFRESH: "library_id",
     TaskType.FACET_DEDUP: "kind",  # (fork) 同一分类的查重一个接一个跑 (手动提交与批量刮削后自动排的可能撞上)
+    TaskType.ACTOR_SCRAPE: "actor_id",  # (fork, Q229 复审) 完整重刮与补抓 (only_sites) 分成两条行时不同时刮同一个演员
 }
 """同一个键同一时刻只跑一个的类型 (台账 Q195): 有同类型同键的任务在跑时, 排队中的那个本轮不认领, 等前一个跑完.
 
@@ -434,6 +435,16 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
             key = (row.task_type, value)
             existing_id = active[row.task_type].get(value)
             existing = reused.get(existing_id) if existing_id is not None else None
+            if (
+                existing is not None
+                and existing.type == TaskType.ACTOR_SCRAPE
+                and existing.status == TaskStatus.RUNNING
+                and existing.payload.get("only_sites")
+                and not row.payload.get("only_sites")
+            ):
+                # (fork, Q229 复审) 在跑的是只补抓部分站的跟进任务: 用户要的完整重刮不能被它顶替 (载荷在运行中已读走, 改了也不生效), 另排一条;
+                # 串行键 (``_SERIAL_FIELDS``) 保证两条不同时刮同一个演员.
+                existing = None
             if existing is not None:
                 # 被多个请求共享的互斥任务 (如演员刮削) 只留首个组: 计数按 group_id 记, 后来的请求不改归属.
                 if row.root_task_id is not None and existing.root_task_id is None:
@@ -457,8 +468,9 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 elif (
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
-                    and existing.payload.get("no_defer") is True
+                    and (existing.payload.get("no_defer") is True or existing.payload.get("only_sites"))
                     and not row.payload.get("no_defer")
+                    and not row.payload.get("only_sites")
                 ):
                     existing.payload = dict(row.payload)
                     existing.priority = max(existing.priority, row.priority)
