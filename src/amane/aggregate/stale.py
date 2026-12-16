@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ..net.errors import BROWSER_PAUSED_DETAIL
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 
 STALE_MARK = "_stale"
@@ -263,6 +264,9 @@ def stale_marks(
             "tried_at": stamp,
             "reason": str(row.reason) if row and row.reason else "unknown",
         }
+        if row is not None and row.detail == BROWSER_PAUSED_DETAIL:
+            # (fork, Q229) 浏览器被失败暂停 = 没发请求: 不写 tried_at, 缓存模式不会因它冷却 24 小时 (没有 tried_at 视为冷却已过)
+            del mark["tried_at"]
         if row is not None and row.http_status is not None:
             mark["http_status"] = row.http_status
         if row is not None and row.detail:
