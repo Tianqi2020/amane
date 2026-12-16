@@ -662,7 +662,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             and not saved.birthday
             and not (saved.overview or "").strip()
         )
-        await self._repo.set_actor_data_exhausted(payload.actor_id, exhausted)
+        # (B14) 离线重算没有联网查过: 只能清掉「已查、没有资料」(比如已经有了资料), 不能新写; 新写只能在真正联网查过之后.
+        if not (exhausted and payload.offline):
+            await self._repo.set_actor_data_exhausted(payload.actor_id, exhausted)
         await self._save_field_reviews(
             payload.actor_id, actor, resolution, {site: meta.fetched_at for site, meta in by_site.items() if meta}
         )
