@@ -16,6 +16,7 @@ import structlog
 from ..aggregate.models import ObservationCollector
 from ..aggregate.stills_rescue import STILLS_GONE_TRIGGER, is_dmm_url, rescue_stills, round_sources, scene_sources
 from ..enums import MetadataField
+from ..media.pipeline import winner_site_first
 from ..media.placeholders import size_policy_from_config
 from ..media.stills_round import acquire_probe_first
 from ..sources.resource_context import ResourceSites, resource_context
@@ -149,6 +150,9 @@ async def _run(
         attempted=attempted,
         download=download,
     )
+    # 兜底补到的站排在分组最前: 显示与 NFO 取首组, 不能让失效的原分组继续排在前面 (与物化阶段的 winner_site_first 同一规则).
+    if (reordered := winner_site_first(result.metadata.extrafanart_urls, outcome.winner)) is not None:
+        result.metadata.extrafanart_urls = reordered
     hashes: dict[str, str] = {}
     if outcome.observations or outcome.attempts:
         collector = ObservationCollector()
