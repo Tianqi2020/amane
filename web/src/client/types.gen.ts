@@ -10677,6 +10677,11 @@ export type OutputItem = {
 };
 
 /**
+ * OutputSortField
+ */
+export type OutputSortField = 'path' | 'kind' | 'check_status' | 'check_detail';
+
+/**
  * OutputsCheckProblem
  */
 export type OutputsCheckProblem = {
@@ -15797,6 +15802,11 @@ export type StaleProvenanceResponse = {
 };
 
 /**
+ * StaleProvenanceSortField
+ */
+export type StaleProvenanceSortField = 'number' | 'recorded_at';
+
+/**
  * StereoFormat
  *
  * 3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.
@@ -16143,6 +16153,11 @@ export type TagTranslationRepairSubmission = {
      */
     type: 'tag_translation_repair';
 };
+
+/**
+ * TagTranslationSortField
+ */
+export type TagTranslationSortField = 'source' | 'translated' | 'manual';
 
 /**
  * TagTranslationUpdateRequest
@@ -20958,6 +20973,14 @@ export type StaleProvenanceData = {
          * Offset
          */
         offset?: number;
+        /**
+         * Sort
+         */
+        sort?: StaleProvenanceSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/provenance/stale';
 };
@@ -21876,6 +21899,14 @@ export type ListOutputsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: OutputSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/outputs';
 };
@@ -25188,6 +25219,14 @@ export type ListTagTranslationsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: TagTranslationSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/tag-translations';
 };

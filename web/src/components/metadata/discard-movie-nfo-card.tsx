@@ -1,5 +1,4 @@
-import { Button, Group, Loader, Modal, Stack, Text } from "@mantine/core";
-import { IconFileText } from "@tabler/icons-react";
+import { Group, Loader, Modal, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,8 +12,12 @@ import { confirm } from "@/lib/confirm";
 
 const POLL_MS = 1500;
 
-/** 设置页「弃置」一节: 给已弃置的影片补写 movie.nfo (只在用户点击时才排任务), 对话框里跟进进度并显示结果. */
-export function DiscardMovieNfoCard() {
+/**
+ * 给已弃置的影片补写 movie.nfo (只在用户点击时才排任务), 对话框里跟进进度并显示结果.
+ * (fork) 一次性维护动作, 原是设置页「弃置」一节顶部的卡片, 现在挂在任务页的「更多」菜单里:
+ * `start` 先确认再排任务, `dialog` 要渲染在菜单之外 (菜单收起会卸载下拉内容).
+ */
+export function useDiscardMovieNfo() {
   const { t } = useTranslation("settings");
   const [taskId, setTaskId] = useState<number | null>(null);
   const mutation = useAppMutation({
@@ -22,7 +25,7 @@ export function DiscardMovieNfoCard() {
     onSuccess: (data) => setTaskId(data.task_id),
   });
 
-  async function handleClick() {
+  async function start() {
     const ok = await confirm({
       title: t("discardMovieNfo.confirmTitle"),
       message: t("discardMovieNfo.confirmBody"),
@@ -32,32 +35,18 @@ export function DiscardMovieNfoCard() {
     if (ok) mutation.mutate({});
   }
 
-  return (
-    <Stack gap="xs" mb="md">
-      <Text size="sm" c="dimmed">
-        {t("discardMovieNfo.description")}
-      </Text>
-      <Group>
-        <Button
-          leftSection={<IconFileText size={16} />}
-          variant="light"
-          loading={mutation.isPending}
-          onClick={() => void handleClick()}
-        >
-          {t("discardMovieNfo.run")}
-        </Button>
-      </Group>
-      <Modal
-        opened={taskId !== null}
-        onClose={() => setTaskId(null)}
-        title={t("discardMovieNfo.dialogTitle")}
-        size="lg"
-        centered
-      >
-        {taskId !== null ? <TaskProgress taskId={taskId} /> : null}
-      </Modal>
-    </Stack>
+  const dialog = (
+    <Modal
+      opened={taskId !== null}
+      onClose={() => setTaskId(null)}
+      title={t("discardMovieNfo.dialogTitle")}
+      size="lg"
+      centered
+    >
+      {taskId !== null ? <TaskProgress taskId={taskId} /> : null}
+    </Modal>
   );
+  return { start, pending: mutation.isPending, label: t("discardMovieNfo.run"), dialog };
 }
 
 function TaskProgress({ taskId }: { taskId: number }) {
