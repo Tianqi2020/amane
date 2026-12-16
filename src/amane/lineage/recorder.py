@@ -178,10 +178,12 @@ def build_values(
                 )
                 continue
             row_source = source
+            snap_key = None  # 按组记的字段 (``r18dev:jp``) 的快照键: 来源列保持站名, 哈希取这个组自己的快照
             steps: list[str] = list((field_notes or {}).get(name, ()))
             supporters: list[str] = []
             if name in ("scores", "external_ids", "source_urls", "extrafanart_urls") and group:
                 row_source = group.split(":", 1)[0] if group in snapshots else (group if group in states else source)
+                snap_key = group if group in snapshots else None
                 if group in states and states[group] in BARRED_STATES:
                     steps.append(f"barred:{states[group]}")
             elif name in lineage_fields.LIST_FIELDS and origin in ("site", "unsourced"):
@@ -218,7 +220,7 @@ def build_values(
             row_origin = "site" if row_source and origin == "unsourced" else origin
             if row_origin == "site" and not row_source:
                 row_origin = "unsourced"
-            snap = snapshots.get(row_source) if row_source else None
+            snap = snapshots.get(snap_key or row_source) if (snap_key or row_source) else None
             original = item_origins.get(item) if isinstance(item, str) else None
             rows.append(
                 value_row(
