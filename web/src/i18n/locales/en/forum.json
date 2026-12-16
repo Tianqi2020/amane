@@ -114,6 +114,7 @@
         "expired": "Past the tracking window"
       },
       "none": "-",
+      "removeConfirm": "Stop tracking {{number}}?",
       "remove": "Stop tracking",
       "removed": "Removed",
       "empty": "The tracking list is empty",
