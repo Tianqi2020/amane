@@ -21,7 +21,7 @@ from ...observability import current
 from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
-from ..hint import actors_match, hint_conflict, hint_matches, year_gap
+from ..hint import actors_match, hint_conflict, hint_matches, release_years, year_gap
 from ..http import RequestError, capture_detail
 from ..models import (
     FetchOptions,
@@ -35,6 +35,7 @@ from ..models import (
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from ..r18dev.repository import R18Repository
+from ..same_number import Candidate, Selection, hint_supports, path_clue, report_undecided, select_by_evidence
 from ..work_number import split_cid_number, split_digital_cid
 from .dmm_api import (
     SERIES_PAGE_SIZE,
@@ -131,8 +132,16 @@ _MERGEABLE_PRIMARY = frozenset({Category.DIGITAL, Category.FANZA_TV, Category.PR
 _MAX_PRIMARY_CANDIDATES = 3
 _DURATION_PROBE_LIMIT = 4
 
-_SPLIT_CID_SUFFIX = re.compile(r"cid=[^/&]*\d[a-z]/?")
-"""cid 在数字后带字母后缀 (`1sgki00010c` 一类的分割版 / 特别版商品): 按文件时长挑商品时排在后面."""
+_SPLIT_CID_SUFFIX = re.compile(r"\d[a-z]+$")
+"""厂商前缀去掉之后的 cid 在数字后带字母后缀 (`1sgki00010c` 一类的分割版 / 特别版商品): 按文件时长挑商品时排在后面.
+
+必须先去掉厂商前缀再判: ``h_918bug023`` 的「8b」是前缀与片名的交界, 不是后缀."""
+
+
+def _is_split_cid(url: str) -> bool:
+    """详情页地址 (``cid=`` / ``?id=`` 两种写法) 的 cid 是不是分割版 / 特别版."""
+    match = re.search(r"(?:cid|id|content)=([^/&?]+)", url)
+    return match is not None and _SPLIT_CID_SUFFIX.search(_strip_cid_prefix(match.group(1))) is not None
 
 
 _PERFORMER_URL_RE = re.compile(r"""url:\s*['"]([^'"]*/detail/performer/[^'"]*)['"]""")
@@ -350,11 +359,13 @@ class DmmCrawler(Crawler):
         exact_ids = self._exact_ids(query.number)
         # 本次抓取内同一网址只抓一次: 按 hint 逐页探过的页, 选不中时回到原规则也不重抓.
         cache: dict[str, MediaMetadata | None] = {}
-        picked = await self._pick_by_hint(urls, query.hint, options, cache) if query.hint is not None else None
+        # 旧 NFO 单独来的线索 (``weak``) 不决定选哪一页, 只在按文件时长挑页时作旁证.
+        strong_hint = query.hint if query.hint is not None and not query.hint.weak else None
+        picked = await self._pick_by_hint(urls, strong_hint, options, cache) if strong_hint is not None else None
         if picked is not None:
             # 同号有兄弟条目: 主来源是与 hint 吻合的那一页; 通販页逐个试到同一部片为止.
-            assert query.hint is not None
-            hint = query.hint
+            assert strong_hint is not None
+            hint = strong_hint
             primary, primary_page = picked
             self.logger.info("search hit by hint", number=query.number, url=primary)
             partner_url: str | None = None
@@ -390,9 +401,18 @@ class DmmCrawler(Crawler):
                 and self._mono_partner(primary, urls, exact_ids) is None
             ):
                 # 没有实体页可核对、又知道文件时长: 在前几个候选里挑片长吻合的商品 (分割版 / 特别版 cid 后缀的排后), 抓过的页复用 ``cache``.
-                chosen = await self._pick_by_duration(urls, query.file_duration, options, cache)
+                selection = await self._pick_by_duration(urls, query, exact_ids, options, cache)
+                if selection.ambiguous:
+                    # 同号多部片, 片长 / 路径线索都分不出是哪一部: 不猜, 这一来源这次不写入, 交身份待审 (其余来源与兜底照常).
+                    report_undecided("dmm", selection.candidates, query.file_duration)
+                    self._note_partial("same number, several films, undecided", primary, None)
+                    current().warning("dmm: same number undecided, not written", number=query.number, first=primary)
+                    return None
+                chosen = selection.key
                 if chosen is not None and chosen != primary:
-                    self.logger.info("primary chosen by file duration", url=chosen, first=primary)
+                    self.logger.info(
+                        "primary chosen by file duration", url=chosen, first=primary, basis=selection.basis
+                    )
                     primary = chosen
                     urls = [chosen, *(u for u in urls if u != chosen)]
             self.logger.info("search hit", number=query.number, url=primary)
@@ -461,7 +481,11 @@ class DmmCrawler(Crawler):
             partner_url, partner, derived = found
         if not isinstance(partner, MediaMetadata) or file_duration.matches(partner.runtime) is not True:
             return None
-        if query.hint is not None and (reason := hint_conflict(partner, query.hint)) is not None:
+        if (
+            query.hint is not None
+            and not query.hint.weak
+            and (reason := hint_conflict(partner, query.hint)) is not None
+        ):
             # 同号有兄弟条目: 实体页是另一部片时不采用 (它的发行日与封面会混进这一部).
             self.logger.info("mono page conflicts with hint, ignored", url=partner_url, reason=reason)
             return None
@@ -553,24 +577,50 @@ class DmmCrawler(Crawler):
     async def _pick_by_duration(
         self,
         urls: Sequence[str],
-        file_duration: FileDuration,
+        query: SearchQuery,
+        exact_ids: frozenset[str],
         options: FetchOptions | None,
         cache: dict[str, MediaMetadata | None],
-    ) -> str | None:
-        """前 ``_DURATION_PROBE_LIMIT`` 个候选里, 第一个标称片长与文件吻合的商品; 没有 (或都抓不到) 返回 None, 调用方照原排序."""
-        head = list(urls[:_DURATION_PROBE_LIMIT])
-        ordered = [u for u in head if not _SPLIT_CID_SUFFIX.search(u)] + [
-            u for u in head if _SPLIT_CID_SUFFIX.search(u)
+    ) -> Selection:
+        """前 ``_DURATION_PROBE_LIMIT`` 个与检索番号同号的候选 (厂牌前缀的 cid 也算) 里按证据挑与文件吻合的那部.
+
+        规则见 ``crawlers.same_number.select_by_evidence``: 片长在容差内只有一部就选它; 有多部不同的片时看片长是否分得开、
+        文件路径线索、旧 NFO 线索 (只作旁证, 须与片长互相印证); 都挑不出返回未定. 没有任何一部吻合 (或都抓不到) 返回空选择, 调用方照原排序.
+        分割版 / 特别版 cid 排在后面; 抓到的页复用 ``cache``.
+        """
+        assert query.file_duration is not None
+        head = [
+            u
+            for u in urls[:_DURATION_PROBE_LIMIT]
+            if (cid := self._url_content_id(u)) is not None and _strip_cid_prefix(cid) in exact_ids
         ]
+        ordered = [u for u in head if not _is_split_cid(u)] + [u for u in head if _is_split_cid(u)]
+        path_text = _norm_text(query.file_path) if query.file_path else ""
+        cands: list[Candidate] = []
         for url in ordered:
             try:
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.warning("duration probe page failed, skipped", url=url, error=str(exc))
                 continue
-            if page is not None and file_duration.matches(page.runtime) is True:
-                return url
-        return None
+            if page is None:
+                continue
+            years = release_years(page)
+            cands.append(
+                Candidate(
+                    key=url,
+                    detail=(
+                        f"{self._url_content_id(url)} / {page.studio or '-'} / {page.release or '-'} / "
+                        f"{page.runtime or '-'} 分 / {page.title or '-'}"
+                    ),
+                    runtime=page.runtime,
+                    maker=_norm_text(page.studio),
+                    year=min(years) if years else None,
+                    path_clue=path_clue(page, path_text, _norm_text),
+                    hint_match=hint_supports(page, query.hint),
+                )
+            )
+        return select_by_evidence(cands, query.file_duration)
 
     def _edition_hooks(self, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]) -> EditionHooks:
         def service_of(url: str) -> str | None:

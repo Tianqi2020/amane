@@ -55,7 +55,10 @@ class R18DevCrawler(Crawler):
         try:
             async with self._db.session() as session:
                 detail = await R18Repository(session).get_detail(
-                    query.number, query.hint.year if query.hint is not None else None, query.file_duration
+                    query.number,
+                    query.hint.year if query.hint is not None and not query.hint.weak else None,
+                    query.file_duration,
+                    query.hint,
                 )
         except Exception as e:
             # 镜像未导入 / 表缺失 / 连接失败: 降级为无结果, 不影响其它源.
