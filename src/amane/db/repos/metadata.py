@@ -269,6 +269,29 @@ def _filter_locked(
     return filtered
 
 
+def _keep_fields(
+    fields: MetadataFields, keep: Collection[MetadataField], keep_links: bool, existing_sources: Mapping[str, str]
+) -> MetadataFields:
+    """(fork) 按部分重刮: 范围外的字段列保持库里现值 (不改锁); ``field_sources`` 里这些字段也沿用旧来源.
+
+    ``keep_links`` 为真时外部 ID 与来源网址也不动. 发售日保持时两个分日期一起保持.
+    """
+    columns = {_LOCK_FIELD_COLUMN[field] for field in keep}
+    if MetadataField.RELEASE in keep:
+        columns |= {"release_physical", "release_digital"}
+    if keep_links:
+        columns |= {"external_ids", "source_urls"}
+    kept: dict[str, Any] = {key: value for key, value in fields.items() if key not in columns}
+    sources: Mapping[str, str] | None = kept.get("field_sources")
+    if sources is not None:
+        names = {str(field) for field in keep}
+        kept["field_sources"] = {
+            **{key: value for key, value in sources.items() if key not in names},
+            **{key: value for key, value in existing_sources.items() if key in names},
+        }
+    return cast("MetadataFields", kept)
+
+
 def _merge_auto_locks(fields: MetadataFields, locked: set[MetadataField]) -> list[str]:
     """MANUAL 写入: 把本次写入的可锁列并入锁定集."""
     written = {_LOCK_COLUMN_FIELD[key] for key in fields if key in _LOCK_COLUMN_FIELD}
@@ -701,6 +724,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         stale: StalePlan | None = None,
         tag_glyph_target: Language | None = None,
         release_locks: Mapping[MetadataField, tuple[object, str | None]] | None = None,
+        keep_fields: Collection[MetadataField] = (),  # (fork)
+        keep_links: bool = False,  # (fork)
         **kwargs: Unpack[MetadataFields],
     ) -> Metadata:
         """查重按 (number, variant), number 忽略大小写; 已存在时不改写 number 的原始大小写, 也不改写类型.
@@ -715,6 +740,7 @@ class MetadataRepoMixin(RepositoryMixinBase):
         ``tag_glyph_target`` 为开了标签翻译时的中文目标语言, 标签只归到已是该字形的同键实体, 见 ``align_facets_to_existing``.
         ``release_locks`` 是字段 -> 规划解锁时的 (值, 来源): 已存在条目里这些字段的值与来源仍是它, 且来源不是手动标记时, 锁先解开再写值
         (同一个事务: 写库失败时锁也不会丢; 规划之后被用户改过的不解锁也不写).
+        ``keep_fields`` / ``keep_links`` (fork) 按部分重刮: 这些字段 (``keep_links`` 为真时含外部 ID 与来源网址) 已存在的条目保持库里现值, 不改锁; 新建条目不受影响.
         """
         fields = _without_user_rating(_normalize_text_fields(kwargs))
         changed = False
@@ -739,6 +765,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
                     drop = _unchanged_since_plan(existing, release_locks, [str(f) for f in manual_reviews])
                     _set_locks(existing, [f for f in existing.locked_fields or [] if f not in drop])
                 fields = _filter_locked(fields, _locked_fields_of(existing), existing.field_sources or {})
+                if keep_fields or keep_links:  # (fork)
+                    fields = _keep_fields(fields, keep_fields, keep_links, existing.field_sources or {})
                 incoming_raw = fields.get("raw")
                 kept_raw = _without_raw_sites(existing.raw or {}, drop_raw_sites)
                 if merge_raw and incoming_raw is not None:

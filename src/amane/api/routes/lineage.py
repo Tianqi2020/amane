@@ -114,6 +114,7 @@ async def lineage_rescrape(req: LineageRescrapeRequest, repo: RepoDep) -> Lineag
                 content_type=meta.content_type,
                 variant=meta.variant,
                 fresh_sites=sorted({s.split(":", 1)[0] for s in sites}),
+                only_sites=sorted({s.split(":", 1)[0] for s in sites}),  # (fork) 只重取点名的可疑站, 其余站用快照
                 no_organize=True,
             )
             for meta in entries

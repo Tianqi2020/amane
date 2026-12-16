@@ -13,7 +13,7 @@ from ...db.repos import UnmaskDecisionInput, UnmaskRecordRow
 from ...db.repos.unmask import source_payload_sha256
 from ...db.review_sort import UnmaskSortField
 from ...enums import MetadataField, UnmaskDecisionAction
-from ...handlers.models import CacheKind, ScrapePayload
+from ...handlers.models import CacheKind, ScrapePart, ScrapePayload
 from ...parsing import ContentType
 from ..deps import ConfigDep, RepoDep
 from ..models.unmask_records import (
@@ -213,6 +213,7 @@ async def _rescrape(
         legacy_nfo=legacy,
         variant="" if files else variant,
         no_organize=True,
+        parts={ScrapePart.metadata},  # (fork) 只重新合并文本字段, 不为它请求来源站、不重做图片
     )
     [(task, _)] = await repo.submit_scrape_tasks([payload])
     return task.id

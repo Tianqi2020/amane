@@ -55,6 +55,7 @@ from ...handlers import (
     ReviewRejudgeResult,  # (fork)
     ScanInvalidPayload,
     ScanInvalidResult,
+    ScrapePart,
     ScrapePayload,
     ScrapeResult,
     SemanticBenchmarkResult,
@@ -72,6 +73,7 @@ from ...handlers import (
     VideoInfoBackfillPayload,
     VideoInfoBackfillResult,
 )
+from ...handlers.scrape_parts import clean_site_names
 from ...parsing import ContentType, infer_content_type, parse_file_info
 
 
@@ -320,6 +322,25 @@ class ScrapeRequest(BaseModel):
         default=False, description="只刮削, 不链自动整理 (整理只由用户本人发起); 默认保持上游行为"
     )  # (fork)
     variant: str = Field(default="", description="同号有多个条目时指明刮哪一个 (没有文件的按条目重刮用)")  # (fork)
+    parts: set[ScrapePart] = Field(
+        default_factory=set,
+        description="(fork) 只重做这几块: metadata (文本字段按库里快照重新合并) / images (海报、封面、剧照、预告片重新挑选并下载; "
+        "没有封面候选时只请求没有快照的图片站) / translation (标题、简介、标签重新翻译; 复用译文缓存由 use_cache 的 trans 决定). "
+        "非空时不请求任何来源站 (only_sites 点名的除外), 范围外的字段保持现值, 且默认不排自动整理; 空 = 整部",
+    )
+    only_sites: list[str] = Field(
+        default_factory=list,
+        description="(fork) 只补抓这些站: 只有它们发请求 (绕过失败冷却), 其余站只用库里的快照, 没有快照的站不请求; 空 = 照常刮所有站. 可与 parts 同用",
+    )
+    fresh_sites: list[str] = Field(
+        default_factory=list,
+        description="(fork) 这些站不复用库里的快照 (含记着的详情页地址), 强制重新请求; 其余站照常用缓存 (除非同时给了 only_sites)",
+    )
+
+    @field_validator("only_sites", "fresh_sites", mode="after")
+    @classmethod
+    def _clean_sites(cls, value: list[str]) -> list[str]:
+        return clean_site_names(value)
 
     @field_validator("number", mode="before")
     @classmethod
@@ -335,6 +356,8 @@ class ScrapeRequest(BaseModel):
             raise ValueError("Either 'number' or 'media_id' must be provided")
         if self.legacy_nfo and self.media_id is None:
             raise ValueError("'legacy_nfo' requires 'media_id'")
+        if self.parts and "no_organize" not in self.model_fields_set:
+            self.no_organize = True  # (fork) 按部分重刮是修补, 不顺带排整理 (整理只由用户本人发起)
         return self
 
     async def resolve(self, repo: Repository) -> ScrapePayload:
@@ -359,6 +382,9 @@ class ScrapeRequest(BaseModel):
                     legacy_nfo=self.legacy_nfo,
                     no_organize=self.no_organize,  # (fork)
                     variant=self.variant,  # (fork)
+                    parts=set(self.parts),  # (fork)
+                    only_sites=list(self.only_sites),
+                    fresh_sites=list(self.fresh_sites),
                 )
             parsed = parse_file_info(media.path)
             assert parsed.number is not None
@@ -370,6 +396,9 @@ class ScrapeRequest(BaseModel):
                 legacy_nfo=self.legacy_nfo,
                 no_organize=self.no_organize,  # (fork)
                 variant=self.variant,  # (fork)
+                parts=set(self.parts),
+                only_sites=list(self.only_sites),
+                fresh_sites=list(self.fresh_sites),
             )
         assert self.number is not None
         return ScrapePayload(
@@ -378,6 +407,9 @@ class ScrapeRequest(BaseModel):
             use_cache=self.use_cache,
             no_organize=self.no_organize,  # (fork)
             variant=self.variant,  # (fork)
+            parts=set(self.parts),
+            only_sites=list(self.only_sites),
+            fresh_sites=list(self.fresh_sites),
         )
 
 

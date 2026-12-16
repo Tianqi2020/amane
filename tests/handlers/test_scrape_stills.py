@@ -246,3 +246,48 @@ async def test_scrape_handler_wires_the_round(repo: Repository, resource_store: 
     assert outcome.result is not None
     report = next(r for r in outcome.result.rescue_report if r.key == AVBASE)
     assert report.status == "accepted" and report.triggers == ["extrafanart_gone"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("update", [{"parts": {"images"}}, {"only_sites": ["javbus"]}])
+async def test_partial_rescrape_stills_round_does_not_request_unnamed_rescue_site(
+    repo: Repository, resource_store: ResourceStore, update: dict[str, Any]
+) -> None:
+    """(fork) 按部分重刮 / 点名补抓: 剧照全部失效、兜底站又没有快照, 剧照兜底回合也不请求没点名的兜底站."""
+    from amane.config import NfoImportConfig
+    from amane.enums import DownloadableResource
+    from amane.handlers import ScrapeHandler, ScrapePayload
+    from amane.parsing import ContentType
+
+    avbase = MockCrawler(_film(verified_stills=DUGA, actors=["試験花子"]))
+    factory = _Factory(
+        {
+            "dmm": MockCrawler(_film(extrafanart=GONE, actors=["試験花子"])),
+            "javbus": MockCrawler(_film(actors=["試験花子"])),
+        }
+    )
+    hot = HotSettings(
+        nfo_import=NfoImportConfig(auto_on_scrape=False),
+        scraping=ScrapingConfig(
+            download_resources=[DownloadableResource.extrafanart],
+            extrafanart_archive_fallback=False,
+            content_routes={ContentType.CENSORED: ["dmm", "javbus"]},
+            rescue_routes={ContentType.CENSORED: [AVBASE]},
+        ),
+    )
+    handler = ScrapeHandler(
+        repo=repo, factory=factory, resource_store=resource_store, pipeline_config=hot, adjudicator=None,
+        web_client=web_of(_HandlerWeb(first_gone=False)),
+    )  # fmt: skip
+    first = await handler.handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, media_file_id=None, use_cache=set())
+    )
+    assert first.success
+    factory.crawlers[AVBASE] = avbase  # 兜底站这之后才可用, 库里没有它的快照
+
+    again = await handler.handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, media_file_id=None, **update)
+    )
+
+    assert again.success, again.error
+    assert avbase.fetch_calls == []
