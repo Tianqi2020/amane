@@ -114,14 +114,14 @@ def _on_hidden_desktop(body: Callable[[Any, Any, Any], None]) -> None:
 def test_move_offscreen_really_moves_window_on_hidden_desktop(maximized: bool) -> None:
     def body(_user32: Any, ops: Win32WindowOps, make_window: Callable[..., int]) -> None:
         handle = make_window(maximized=maximized)
-        right = ops.virtual_screen_right()
+        bounds = ops.virtual_screen_bounds()
         before = ops.window_info(handle)
         assert before is not None
-        assert not is_offscreen(before, right)
+        assert not is_offscreen(before, bounds)
         ops.move_offscreen(handle)
         after = ops.window_info(handle)
         assert after is not None
-        assert is_offscreen(after, right), after
+        assert is_offscreen(after, bounds), after
 
     _on_hidden_desktop(body)
 
@@ -136,7 +136,7 @@ def test_guard_sweep_moves_real_window_found_by_pid(maximized: bool) -> None:
         guard = Guard(ops, PROFILE)
         guard.sweep()
         after = ops.window_info(handle)
-        assert after is not None and is_offscreen(after, ops.virtual_screen_right()), after
+        assert after is not None and is_offscreen(after, ops.virtual_screen_bounds()), after
         # 进程里偶尔有输入法的小辅助窗口 (50x50, 挪不动): 只要求被测窗口没进重试表
         assert handle not in guard.move_retry
 
