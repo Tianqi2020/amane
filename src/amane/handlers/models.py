@@ -89,6 +89,17 @@ class CacheKind(StrEnum):
     """译文缓存: 命中则跳过 LLM 调用. 不含则强制重译 (并刷新缓存)."""
 
 
+class ScrapePart(StrEnum):
+    """(fork) 按部分重刮: 刮削只重做这几块, 其余字段保持库里现值, 也不为它们发请求. 空集 = 整部."""
+
+    metadata = "metadata"
+    """文本字段 (标题、简介、演员、片商、日期、标签、评分等) 按库里现有快照重新合并; 不请求任何来源站."""
+    images = "images"
+    """海报 / 封面 / 剧照 / 预告片: 按现有快照里的候选重新挑选并物化; 没有任何封面候选时, 只请求图片字段链上没有快照的站."""
+    translation = "translation"
+    """标题 / 简介 / 标签: 按现有快照重新合并并翻译 (译文缓存是否复用由 ``use_cache`` 的 ``trans`` 决定); 不请求任何来源站."""
+
+
 class RefreshPayload(LibraryScanBase):
     scan: set[ScanMode] = {ScanMode.add}
     """空集 = 不扫描."""
@@ -138,6 +149,9 @@ class ScrapePayload(BaseModel):
     reimport_fields: list[MetadataField] = Field(default_factory=list, exclude_if=lambda v: not v)
     """只在 ``reimport_reset`` 为真时生效: 清行与解锁只限这些字段, 范围外的字段上锁、审核行都原样保留 (也不走规则定值的解锁).
     空 = 全部字段 (``reimport_reset`` 原有行为); 空时不序列化, 旧载荷照常加载."""
+    parts: set[ScrapePart] = Field(default_factory=set, exclude_if=lambda v: not v)  # (fork)
+    """只重做这几块 (``ScrapePart``); 空 = 整部, 不序列化, 旧载荷照常加载. 非空时除 ``only_sites`` 点名的站外都不请求来源站 (快照里没有的当没取到),
+    不在范围内的字段保持库里现值 (``upsert_metadata(keep_fields=)``), 范围外的步骤 (翻译 / 图片 / 旧 NFO 导入) 不做."""
     readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
     """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
 

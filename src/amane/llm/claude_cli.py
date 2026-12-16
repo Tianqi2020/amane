@@ -26,8 +26,13 @@ from ..enums import QUOTA_COOLDOWN_FAILURE, QUOTA_EXHAUSTED_FAILURE
 
 logger = structlog.get_logger()
 
-_STRIPPED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
+_STRIPPED_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDECODE")
 """去掉这些变量, 确保走订阅登录而不是被它们改走 API."""
+
+_STRIPPED_ENV_PREFIXES = ("CLAUDE_CODE_", "CLAUDE_AGENT_SDK_")
+"""以这些开头的变量也去掉: 开发版常由某个 Claude 会话起的脚本重启, 会继承那个会话的变量 (宿主授权、会话账号、
+OAuth 令牌等). 子进程 ``claude`` 读到它们就会用那个会话的身份 (可能是已换掉的旧账号) 而不是本机登录的订阅,
+12-16 就因此在本机已换号后仍拿到旧账号的「本周到顶」. 去掉后一律按本机 ``claude`` 的登录走 (``CLAUDE_CONFIG_DIR`` 保留)."""
 
 _LIMIT_PATTERNS = (
     re.compile(r"you(?:'|\u2019)?ve hit your\b"),  # "You've hit your limit · resets 3pm (...)"
@@ -213,7 +218,9 @@ class ClaudeCliClient:
         return shutil.which(self._path or "claude")
 
     def _env(self) -> dict[str, str]:
-        return {k: v for k, v in os.environ.items() if k not in _STRIPPED_ENV}
+        return {
+            k: v for k, v in os.environ.items() if k not in _STRIPPED_ENV and not k.startswith(_STRIPPED_ENV_PREFIXES)
+        }
 
     def _args(self, exe: str, system: str) -> list[str]:
         args = [
