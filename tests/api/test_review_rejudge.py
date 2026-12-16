@@ -159,3 +159,58 @@ async def test_large_preview_runs_as_a_read_only_task(
     monkeypatch.setattr(review_rejudge, "ASYNC_PREVIEW_ROWS", 100)
     sync = (await client.post("reviews/image/rejudge", json={})).json()["preview"]
     assert sync["token"] == preview.token
+
+
+async def test_undo_actor_field_auto_restores_actor_value_too(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """演员字段待审自动采用多数: 撤销时审核行与演员的值一并还原; 演员值之后又被改过则 409、什么都不动."""
+    from amane.db.models import ActorFieldReviewKind
+    from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft
+    from amane.reviews.rejudge import service
+    from amane.reviews.rejudge.protocol import RejudgeContext, RejudgeScope
+    from amane.reviews.rejudge.registry import build_rejudger
+
+    await repo.upsert_metadata("RJ-U", actors=["甲"])
+    [actor] = await repo.get_actors_by_names(["甲"])
+    assert actor.id is not None
+    actor.birthday = "1980-01-01"
+    actor.raw = {s: {"name": "x"} for s in ("minnano", "javdb", "avbase")}
+    await repo.save_actor(actor)
+    await repo.replace_actor_field_reviews(
+        actor.id,
+        [
+            ActorFieldReviewDraft(
+                "birthday",
+                ActorFieldReviewKind.CONFLICT,
+                {"1980-01-01": ["minnano"], "1990-05-05": ["javdb", "avbase"]},
+                "1980-01-01",
+                "冲突",
+            )
+        ],
+    )
+    hot = HotSettings()
+    rejudger = build_rejudger(RejudgeKind.ACTOR_FIELD, repo, hot)
+    assert rejudger is not None
+    res = await service.run(rejudger, RejudgeContext(repo=repo, hot=hot, task_id=9), RejudgeScope())
+    assert res.applied == {"auto": 1}
+    after = await repo.get_actor(actor.id)
+    assert after is not None and after.birthday == "1990-05-05"
+    log = (await client.get("reviews/rejudge-log", params={"kind": "actor_field"})).json()
+    entry = log["items"][0]
+    assert entry["follow_ups"][0]["undo"] == "actor_corrections"
+
+    # 演员值在重审之后又被人改过: 409, 审核行与演员都不动
+    after.birthday = "1999-09-09"
+    await repo.save_actor(after)
+    blocked = await client.post(f"reviews/rejudge-log/{entry['id']}/undo")
+    assert blocked.status_code == 409
+    assert (await repo.list_actor_field_reviews(actor_id=actor.id))[0].status.value == "resolved"
+
+    after.birthday = "1990-05-05"
+    await repo.save_actor(after)
+    ok = await client.post(f"reviews/rejudge-log/{entry['id']}/undo")
+    assert ok.status_code == 200 and ok.json()["undone_at"] is not None
+    restored = await repo.get_actor(actor.id)
+    assert restored is not None and restored.birthday == "1980-01-01"
+    assert (await repo.list_actor_field_reviews(actor_id=actor.id))[0].status.value == "pending"

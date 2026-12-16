@@ -185,8 +185,9 @@ class ActorFieldRejudger(RowRejudger):
         winner = detail.get("winner")
         if winner is None:
             return result
-        await ctx.repo.apply_actor_corrections(
-            f"rejudge-actor-field-{ctx.task_id or 'manual'}",
+        batch = f"rejudge-actor-field-{ctx.task_id or 'manual'}"
+        corrected = await ctx.repo.apply_actor_corrections(
+            batch,
             [
                 ActorCorrectionDraft(
                     kind="field",
@@ -200,4 +201,9 @@ class ActorFieldRejudger(RowRejudger):
             ],
             applied_by="review_rejudge",
         )
+        if corrected.ids and result.log_ids:  # 日志记下批次与纠正行, 撤销时连演员的值一并还原
+            await ctx.repo.append_rejudge_follow_ups(
+                result.log_ids[0], [{"undo": "actor_corrections", "batch": batch, "ids": corrected.ids}]
+            )
+            result.follow_ups.append({"undo": "actor_corrections", "batch": batch, "ids": corrected.ids})
         return result
