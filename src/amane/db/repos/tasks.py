@@ -718,7 +718,7 @@ class TasksRepoMixin(RepositoryMixinBase):
             [
                 _PendingTask(
                     TaskType.ACTOR_SCRAPE,
-                    {"actor_id": i, "offline": True},
+                    {"actor_id": i, "offline": True, "no_organize": True},
                     ACTOR_FOLLOWUP_PRIORITY,
                     None,
                     group,

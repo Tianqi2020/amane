@@ -159,9 +159,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         except asyncio.CancelledError:
             raise
         except Exception:
-            await self._finished(payload.actor_id)
+            await self._finished(payload.actor_id, organize=not (payload.no_organize or payload.offline))
             raise
-        await self._finished(payload.actor_id)
+        await self._finished(payload.actor_id, organize=not (payload.no_organize or payload.offline))
         return result
 
     async def _romaji_names(self, names: Sequence[str]) -> list[str]:  # (fork) javdatabase 罗马字查找名
@@ -183,9 +183,10 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         out.append(folded)
         return out
 
-    async def _finished(self, actor_id: int) -> None:
+    async def _finished(self, actor_id: int, *, organize: bool = True) -> None:
+        """``organize`` 为假 (自动排出的任务: 站点重试 / 离线重算 / 补抓, B7) 时只记刮削时间, 不补排整理."""
         try:
-            if await self._repo.mark_actor_scraped(actor_id):
+            if await self._repo.mark_actor_scraped(actor_id) and organize:
                 await requeue_organize_for_actor(self._repo, self._config, actor_id)
         except Exception:
             current().warning("actor scrape follow-up failed", actor_id=actor_id, exc_info=True)
