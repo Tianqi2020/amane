@@ -30,7 +30,7 @@ from ..parsing.nfo_files import NFO_SUFFIX, nfo_backup_path
 from ..utils.name_key import match_key
 from ..utils.threads import in_thread
 from .movie_nfo import sync_after_write
-from .nfo_backup import NfoLookup, backup_existing_nfo, find_nfo
+from .nfo_backup import NfoBackupOutcome, NfoLookup, backup_existing_nfo, find_nfo
 
 logger = structlog.get_logger()
 
@@ -468,7 +468,10 @@ def _write_nfo_bytes(nfo: Path, data: bytes, *, backup: bool, library_root: Path
         with contextlib.suppress(OSError):
             tmp.chmod(stat.S_IWRITE | stat.S_IREAD)
         if backup:
-            backed_up = backup_existing_nfo.sync(nfo, library_root=library_root)
+            backed_up = (
+                backup_existing_nfo.sync(nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file)
+                is NfoBackupOutcome.BACKED_UP
+            )
         existed = os.path.lexists(nfo)
         tmp.replace(nfo)
     except OSError as exc:
@@ -491,7 +494,10 @@ def _write_journaled(nfo: Path, data: bytes, *, backup: bool, library_root: Path
     backed_up = False
     try:
         if backup:
-            backed_up = backup_existing_nfo.sync(nfo, library_root=library_root)
+            backed_up = (
+                backup_existing_nfo.sync(nfo, library_root=library_root, is_amane_output=outputs.is_recorded_file)
+                is NfoBackupOutcome.BACKED_UP
+            )
         fsops.create(nfo, lambda: nfo.write_bytes(data), library_root=library_root)
     except OSError as exc:
         if backed_up:

@@ -36,7 +36,7 @@ from ..aggregate.actor_merge import (
 )
 from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
 from ..aggregate.identity import build_views, released_status
-from ..aggregate.models import ObservationCollector
+from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
     RECONCILE_FIELDS,
@@ -88,7 +88,7 @@ from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
-from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
+from ..crawlers.sites.local_nfo import find_legacy_nfo, nfo_source_page, parse_nfo
 from ..db.facet_rules import RulesByKind
 from ..db.models import (
     LOCKED_FIELD_NOTE,
@@ -763,6 +763,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         order,
                         narrow,
                         unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
+                        collector=collector,
                     )
                 # 旧 NFO 的「文件时长」判据对照整部影片的标称片长: 多段 CD 取这份副本的合计, 不能拿单段去比.
                 imported: tuple[LegacyNfoSummary, ImportOutcome] | str
@@ -780,6 +781,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         narrow=narrow,
                         unmask=_unmask_options(start_hot) if start_hot.unmask.enabled else None,
                         memo=trial_imported[1].memo if isinstance(trial_imported, tuple) else None,
+                        collector=collector,
                     )
                     if not isinstance(imported, str) and result.held_sources:
                         # 仍 held (没走窄化): 站级的 witness_conflict 待审照出, 旧 NFO 这边也标「身份搁置」.
@@ -2363,6 +2365,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         narrow: Callable[[set[str], dict[str, dict]], Awaitable[AggregateResult]] | None = None,
         memo: JudgeMemo | None = None,
         unmask: UnmaskOptions | None = None,
+        collector: ObservationCollector | None = None,
     ) -> tuple[LegacyNfoSummary, ImportOutcome] | str:
         """读旧 NFO 并就地改写 ``result``: 比对、裁决、补值, NFO 快照并入 ``raw``.
 
@@ -2374,17 +2377,46 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         (例如 dmm 与 r18dev 把同番号的合集当成了这部片, 其余站点与 NFO 吻合), 由 ``narrow`` 只用与 NFO 一致的站点重新聚合
         (这些站点的快照优先取自缓存, 缓存里没有的站点仍可能联网), 再比对一次; 被丢的站记入 ``excluded_sources`` (落库时快照保留并打 ``_identity`` 标记); 只重做一次.
         重做后在字段审核理由与仍存的身份待审理由里写明改用与丢弃的站点, 身份待审另标 ``DifferenceReason.NARROWED``.
+
+        ``collector`` 给出时把这次读文件记进第一层: 解析成功追加 ``local_nfo`` 观测 (载荷与写进 ``raw`` 的同一份, 带文件页),
+        找不到 / 解析失败追加一条尝试 (``nfo_not_found`` / ``nfo_unparsable``).
         """
         rec = current()
+        read_at = datetime.now(UTC)
         found = await find_legacy_nfo(Path(video_path), number)
         if found is None:
             rec.info("legacy nfo not found", video=video_path)
+            if collector is not None:
+                collector.attempts.append(
+                    FetchAttempt(key=NFO_SOURCE, outcome="miss", fetched_at=read_at, reason="nfo_not_found")
+                )
             return "视频旁没有找到旧 NFO"
-        nfo_path, content = found
-        nfo = parse_nfo(content, number, tag_rules=[self._config.nfo.tags, NfoConfig().tags])
+        nfo_path = found.path
+        nfo = parse_nfo(found.content, number, tag_rules=[self._config.nfo.tags, NfoConfig().tags])
         if nfo is None:
             rec.warning("legacy nfo unparsable", path=str(nfo_path))
+            if collector is not None:
+                collector.attempts.append(
+                    FetchAttempt(
+                        key=NFO_SOURCE,
+                        outcome="error",
+                        fetched_at=read_at,
+                        reason="nfo_unparsable",
+                        pages=[nfo_source_page(found, fetched_at=read_at)],
+                    )
+                )
             return f"旧 NFO 无法解析: {nfo_path}"
+        nfo_payload = nfo.model_dump()
+        if collector is not None:
+            collector.add_observation(
+                SiteObservation(
+                    key=NFO_SOURCE,
+                    payload=nfo_payload,
+                    detail_url=nfo.source_url,
+                    fetched_at=read_at,
+                    pages=[nfo_source_page(found, fetched_at=read_at)],
+                )
+            )
 
         online_found = bool(result.raw)
         comparisons, conflicts, outcome = await self._judge_against_nfo(
@@ -2413,7 +2445,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and finding.verdict is IdentityVerdict.NO
             and (finding.confidence or 0) >= min_confidence
         ):
-            nfo_snapshot = nfo.model_dump()
+            nfo_snapshot = nfo_payload
             # 兜底站不计票 (否则它们能凑够「几个站与 NFO 一致」触发窄化), 也不在被丢弃的名单里.
             # 投票用全部快照: 被身份核对排除 (identity_raw) 与定不下 (raw 里带 _identity) 的站也计, 它们正是「不一致」的那一票.
             voters = {
@@ -2509,7 +2541,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             reason=f"{outcome.identity.reason}\n{note}".strip(),
                             difference_reasons=[*outcome.identity.difference_reasons, str(DifferenceReason.NARROWED)],
                         )
-        result.raw[NFO_SOURCE] = nfo.model_dump()
+        result.raw[NFO_SOURCE] = nfo_payload
         result.field_sources.update(result.metadata.field_sources)
 
         summary = LegacyNfoSummary(
@@ -2663,6 +2695,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         order: OrderRule | None,
         narrow: Callable[[set[str], dict[str, dict]], Awaitable[AggregateResult]],
         unmask: UnmaskOptions | None = None,
+        collector: ObservationCollector | None = None,
     ) -> tuple[bool, tuple[LegacyNfoSummary, ImportOutcome] | str | None]:
         """用户文件证据定不下、对立站 held: 在不带证据的全站重聚合上做一遍旧 NFO 导入的身份判定 (试判, 不窄化).
 
@@ -2693,7 +2726,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         lead = trial.field_sources.get(str(MetadataField.TITLE)) or trial.field_sources.get(str(MetadataField.ACTORS))
         from_held = isinstance(lead, str) and site_group(base_site(lead)) in held_groups
         outcome = await self._import_legacy_nfo(
-            number, video_path, trial, file_duration, min_confidence=min_confidence, order=order, unmask=unmask
+            number,
+            video_path,
+            trial,
+            file_duration,
+            min_confidence=min_confidence,
+            order=order,
+            unmask=unmask,
+            collector=collector,
         )
         if isinstance(outcome, str):
             return False, outcome
