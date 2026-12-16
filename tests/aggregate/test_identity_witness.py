@@ -89,11 +89,12 @@ class TestMoon003:
         assert judgement.witness is not None
         assert judgement.witness.decision is WitnessDecision.HELD and judgement.witness.needs_review
 
-    def test_three_aggregator_groups_back_the_old_nfo_without_file_evidence_override_with_review(self) -> None:
+    def test_three_aggregator_groups_back_the_old_nfo_without_file_evidence_override_without_review(self) -> None:
         judgement = judge_sites(_views(MOON003), witness=_witness())
         assert set(judgement.excluded) == {"dmm", "r18dev"}
         assert judgement.witness is not None
-        assert judgement.witness.decision is WitnessDecision.VOTE and judgement.witness.needs_review
+        # 网上多数 (至少两个独立站点组且多于对立方) 本来就站在旧 NFO 一边: 按多数认定, 不留待审 (用户 12-16 第六批).
+        assert judgement.witness.decision is WitnessDecision.VOTE and not judgement.witness.needs_review
         assert judgement.witness.strength is WitnessStrength.NFO
 
 
@@ -171,7 +172,7 @@ class TestCounterExamples:
         witness = FileWitness(view=witness_view(wrong_nfo), nfo=wrong_nfo)
         judgement = judge_sites(views, witness=witness)
         assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.VOTE
-        assert judgement.witness.needs_review
+        assert not judgement.witness.needs_review
         assert set(judgement.excluded) == {"dmm", "r18dev"}
 
     def test_fns004_only_actors_conflict_triggers_nothing(self) -> None:
@@ -206,8 +207,8 @@ class TestCounterExamples:
         judgement = judge_sites(views, witness=_witness(nfo, minutes=minutes))
         assert "dmm" in judgement.excluded
         assert judgement.witness is not None
-        # 有文件时长印证的不留待审; 没有时是旧 NFO 加两个独立站点组的多数, 留一条待审.
-        assert judgement.witness.needs_review is (minutes is None)
+        # 有文件时长印证的不留待审; 没有时是旧 NFO 加两个独立站点组的多数, 按多数认定, 同样不留待审.
+        assert not judgement.witness.needs_review
 
 
 class TestSingleAnchorFallback:

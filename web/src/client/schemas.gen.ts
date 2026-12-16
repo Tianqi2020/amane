@@ -18366,7 +18366,7 @@ export const NfoConfigSchema = {
             },
             type: 'array',
             title: 'Gate Disabled Kinds',
-            description: '落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理'
+            description: '落盘前确认里不再挡落盘的待审类别 (默认空: 全部类别都挡, 以后新增的类别也默认挡). 影片有未关掉类别的待审项 (字段冲突、演员 / 片商 / 标签写法、打码还原、共演、封面、演员资料未刮削等) 时暂不整理: 不移动视频、不写 NFO、不动图片, 留在原处等人工处理, 处理完下次整理自动放行. 「演员身份未核实」只作提示 (站点结果没有被采用), 不论这里怎么选都不挡落盘. 改完这一项后, 到「落盘前确认」页点「重新整理已放行的片」, 把之前被挡住、现在放行的视频重新排进整理'
         },
         lockdata: {
             type: 'boolean',
@@ -32521,6 +32521,8 @@ export const UnmaskMethodSchema = {
         'lexicon',
         'context',
         'rule',
+        'evidence',
+        'llm',
         'manual'
     ],
     title: 'UnmaskMethod'
@@ -32803,6 +32805,17 @@ export const UnmaskSpanSchema = {
                 }
             ],
             title: 'Seen'
+        },
+        confidence: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Confidence'
         },
         reason: {
             type: 'string',

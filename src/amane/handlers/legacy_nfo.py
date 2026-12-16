@@ -18,6 +18,7 @@ from ..aggregate.reconcile import (
     majority_site,
     majority_value,
     norm_text,
+    rule_same_film,
 )
 from ..crawlers.models import FilmActor
 from ..db.models import (
@@ -520,6 +521,24 @@ def identity_context(comparisons: Sequence[FieldComparison], shown: Sequence[dic
     ]
 
 
+RULE_SAME_FILM_NOTE = "identity_rule_same_film"
+"""写进 ``field_notes["title"]`` (第二层 ``steps``) 的前缀, 后接规则依据: 大模型答不了、按规则认定同一部而没留待审时, 依据留在这里."""
+
+
+def rule_identity_note(
+    assessment: DifferenceAssessment,
+    comparisons: Sequence[FieldComparison],
+    identity: IdentityRuling | None,
+    *,
+    file_duration: float | None,
+) -> str | None:
+    """``judge_identity`` 因大模型答不了、规则判同一部而返回 ``None`` 时, 返回要留痕的说明 (否则 ``None``); 条件与 ``judge_identity`` 一致."""
+    if not assessment.large or not (identity is None or identity.failed):
+        return None
+    basis = rule_same_film(comparisons, file_duration)
+    return f"{RULE_SAME_FILM_NOTE}:{basis}" if basis is not None else None
+
+
 def judge_identity(
     assessment: DifferenceAssessment,
     comparisons: Sequence[FieldComparison],
@@ -533,6 +552,10 @@ def judge_identity(
     ``identity`` 为 None 表示没有能回答身份问题的裁决器.
     """
     if not assessment.large:
+        return None
+    if (identity is None or identity.failed) and rule_same_film(comparisons, file_duration) is not None:
+        # 大模型答不了 (没配 / 请求失败 / 内容审核拦截 / 答复无法解析): 标题、发行日、时长都对得上的, 按规则认定是同一部, 不留待审
+        # (用户 2026-12-16 第六批; 规则判不了的才记「不可用」待审). 大模型明确答了的 (是 / 不是 / 判不了) 不动.
         return None
     if identity is None:
         verdict, confidence, reason = IdentityVerdict.UNAVAILABLE, None, ""

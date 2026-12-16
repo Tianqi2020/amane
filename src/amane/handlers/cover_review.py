@@ -4,6 +4,9 @@
 - 只有低清图: 主选封面短边低于 ``LOW_RESOLUTION_SHORT_SIDE``.
 - 与已有本地图片不同: 视频旁已有封面, 与新图差别很大, 且「保留已有图片」关着 (整理会换掉它).
 
+主选封面网址本身带着本片番号 (商品图) 时视为自证身份: 别的站对不上只是版本 / 设计不同 (实体封套对配信封面),
+不报「各站封面差别太大」; 「保留已有图片」关着是用户要换成新图, 也不报「与已有本地图片不同」.
+
 下载走调用方给的 ``fetch`` (资源缓存与抓取通道, 同主选封面一样命中缓存); 判定只读. 存量片不重跑, 要重刮才有.
 """
 
@@ -15,6 +18,7 @@ from typing import Any
 
 import structlog
 
+from ..crawlers.editions import url_names_number
 from ..db.models import ImageReviewKind
 from ..db.repos.image_reviews import ImageFinding
 from ..media.cover_hash import (
@@ -36,6 +40,11 @@ class CoverCheck:
     findings: list[ImageFinding] = field(default_factory=list)
     checked: set[ImageReviewKind] = field(default_factory=set)
     """这次实际检查过的类别: 其中没发现问题的, 旧待审行会自动结案."""
+    notes: dict[ImageReviewKind, str] = field(default_factory=dict)
+    """某类别旧待审行自动结案时写的原因 (没有就用通用文字)."""
+
+
+SELF_IDENTIFIED_NOTE = "主选封面网址就是本片的商品图, 别的站 / 本地图对不上是版本或设计不同, 自动结案"
 
 
 def _candidate(url: str, site: str, role: str, size: tuple[int, int], dist: int | None = None) -> dict[str, Any]:
@@ -51,10 +60,12 @@ async def check_covers(
     unscaled: Callable[[str, Path, CoverFacts], Awaitable[tuple[int, int]]] | None = None,
     local_cover: Path | None = None,
     keep_existing: bool = True,
+    number: str | None = None,
 ) -> CoverCheck:
     """``thumb_urls[0]`` 是主选封面, ``sources`` 是网址 -> 来源站. 主选封面取不到 / 读不出时什么也不判 (不清旧待审).
 
     ``fetch_other`` 取别的站的封面 (默认同 ``fetch``): 调用方应给不进占位图待审清单的取法, 这些图只用来比对, 不是要用的封面.
+    ``number`` 是影片番号: 主选封面网址带着它就自证身份 (见模块说明).
     ``unscaled`` 给出超分之前的尺寸 (超分就地放大盘上文件, 低清要按原图判); 默认取盘上尺寸."""
     out = CoverCheck()
     if not thumb_urls:
@@ -62,6 +73,7 @@ async def check_covers(
     fetch_other = fetch_other or fetch
     primary_url = thumb_urls[0]
     primary_site = sources.get(primary_url, "")
+    self_identified = bool(number) and url_names_number(primary_url, number or "")
     primary_path = await fetch(primary_url)
     primary = await asyncio.to_thread(read_cover, primary_path) if primary_path is not None else None
     if primary is None or primary_path is None:
@@ -106,7 +118,9 @@ async def check_covers(
     # 比对: 没有别的站给封面时无从比 (旧待审结案); 有但都没取到时不动旧待审.
     if not others or measured:
         out.checked.add(ImageReviewKind.COVER_MISMATCH)
-    if measured and all(dist >= MISMATCH_DISTANCE for *_, dist in measured):
+    if self_identified:
+        out.notes[ImageReviewKind.COVER_MISMATCH] = SELF_IDENTIFIED_NOTE
+    elif measured and all(dist >= MISMATCH_DISTANCE for *_, dist in measured):
         out.findings.append(
             ImageFinding(
                 ImageReviewKind.COVER_MISMATCH, "主选封面与其他站的封面差别都很大, 可能是别的片的图", candidates()
@@ -114,7 +128,9 @@ async def check_covers(
         )
 
     out.checked.add(ImageReviewKind.LOCAL_DIFFERS)  # 「保留已有图片」开着时没有这个问题, 旧待审随之结案
-    if not keep_existing and local_cover is not None:
+    if self_identified:
+        out.notes[ImageReviewKind.LOCAL_DIFFERS] = SELF_IDENTIFIED_NOTE
+    elif not keep_existing and local_cover is not None:
         local = await asyncio.to_thread(read_cover, local_cover)
         if local is not None:
             dist = distance(primary, local)

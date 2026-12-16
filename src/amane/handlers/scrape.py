@@ -31,6 +31,7 @@ from ..aggregate.actor_merge import (
     ActorEntity,
     independent_count,
     live_official_lists,
+    name_keys,
     site_group,
 )
 from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
@@ -70,12 +71,15 @@ from ..aggregate.unmask import (
     SourceSwap,
     SpanDecision,
     UnmaskOptions,
+    UnmaskSpan,
     UnmaskStatus,
     load_lexicon,
+    set_field_value,
     swap_masked_sources,
     unmask_metadata,
     unresolved_masks,
 )
+from ..aggregate.unmask_llm import UnmaskAsker, resolve_with_llm
 from ..aggregate.unmask_tags import TagRestore, restore_censored_tags, source_tags
 from ..config import NfoConfig
 from ..crawlers.cast_names import cast_roster_scope  # (fork)
@@ -106,7 +110,7 @@ from ..enums import ActorGender, DownloadableResource, Language, MetadataField, 
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
-from ..llm.adjudicator import Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
+from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
     FailureEvent,
@@ -182,6 +186,7 @@ from .legacy_nfo import (
     judge_identity,
     memo_from_reviews,
     narrowed_note,
+    rule_identity_note,
 )
 from .models import (
     ActorScrapePayload,
@@ -870,6 +875,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if snapshot_import is not None and snapshot_import.outcome is not None
             else None,
             decisions=text_decisions,
+        )
+        unmasked = await self._llm_unmask(
+            result, unmasked, start_hot, payload.number, prior.id if prior is not None else None
         )
         restored_tags = await self._restore_tags(result, start_hot, tag_decisions)
         # 旧 NFO 演员筛选的说明 (去掉了谁 / 没有站给名单) 进第二层 steps; 锁着的字段值不是这次取的, 不并入.
@@ -1666,6 +1674,63 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         return restore
 
+    async def _llm_unmask(
+        self,
+        result: AggregateResult,
+        unmasked: list[FieldUnmask],
+        hot: HotSettings,
+        number: str,
+        metadata_id: int | None = None,
+    ) -> list[FieldUnmask]:
+        """规则与同片证据都定不下、候选不止一个的打码处, 问已配置的大模型 (见 ``aggregate/unmask_llm.py``).
+
+        只接受落在候选里且把握度不低于 ``nfo_import.min_confidence`` 的答案; 没配大模型、请求失败时这些处仍待审.
+        采用的答案同步改写本次的取值与判定记录 (``method=llm``, 记把握度与理由). 库里这部当前记录里同一原文、同一处、选的字仍在
+        候选里的大模型答案直接沿用, 不再重问 (重刮结果不会来回变).
+        """
+        asker = self._adjudicator
+        if not (hot.unmask.enabled and unmasked and isinstance(asker, UnmaskAsker)):
+            return unmasked
+        try:
+            prior = await self._prior_unmask(metadata_id)
+            done, stats = await resolve_with_llm(
+                asker, number, result.metadata.title or "", unmasked, hot.nfo_import.min_confidence, prior
+            )
+        except Exception as e:
+            current().warning("llm unmask failed, spans stay pending", error=str(e)[:300])
+            return unmasked
+        for before, after in zip(unmasked, done, strict=True):
+            if after.restored != before.restored:
+                set_field_value(result.metadata, after.field, after.restored)
+        if stats.asked:
+            current().info(
+                "llm unmask adjudicated",
+                asked=stats.asked,
+                cached=stats.cached,
+                adopted=stats.adopted,
+                failed=stats.failed,
+            )
+        return done
+
+    async def _prior_unmask(self, metadata_id: int | None) -> list[FieldUnmask]:
+        """库里这部当前的打码还原记录 (取大模型答案的缓存用); 读不出的记录跳过."""
+        if metadata_id is None:
+            return []
+        out: list[FieldUnmask] = []
+        for row in await self._repo.list_unmask_records(metadata_id):
+            try:
+                out.append(
+                    FieldUnmask(
+                        field=row.field,
+                        original=row.original,
+                        restored=row.restored,
+                        spans=[UnmaskSpan.model_validate(item) for item in row.spans],
+                    )
+                )
+            except ValueError:
+                continue
+        return out
+
     @staticmethod
     def _unmask(result: AggregateResult, hot: HotSettings, decisions: Decisions | None = None) -> list[FieldUnmask]:
         """按设置就地还原标题、系列、简介原文里的打码, 返回每个字段的判定 (关闭时为空, 写库时清掉旧记录)."""
@@ -1924,6 +1989,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
         # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
         rulings, asked = await apply_conflict_rules(conflicts, ctx)
+        if screen is not None and screen.dropped and screen.covered:
+            # 去掉旧 NFO 独有的人之后, 剩下的都在网上名单里: 网上名单就是全部取舍, 不问模型 (旧 NFO 单独不算证据).
+            actor_conflict = next((c for c in asked if c.field is MetadataField.ACTORS), None)
+            if actor_conflict is not None:
+                asked = [c for c in asked if c is not actor_conflict]
+                rulings[MetadataField.ACTORS] = Ruling(
+                    choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {screen.reason}"
+                )
         if screen is not None and screen.pending:
             # 转待审: 演员冲突不交模型也不套规则, 留待人工 (期间沿用旧 NFO).
             actor_conflict = next((c for c in asked if c.field is MetadataField.ACTORS), None)
@@ -2046,6 +2119,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         outcome.identity = judge_identity(
             assessment, comparisons, identity, file_duration=file_duration, min_confidence=min_confidence
         )
+        if outcome.identity is None and (
+            note := rule_identity_note(assessment, comparisons, identity, file_duration=file_duration)
+        ):  # 大模型答不了、规则判同一部: 依据留在第二层, 用户查得到
+            outcome.field_notes.setdefault(str(MetadataField.TITLE), []).append(note)
         outcome.identity_confirmed = (
             assessment.large
             and identity is not None
@@ -2070,6 +2147,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     @staticmethod
     def _add_duplicate_costars(result: AggregateResult, outcome: ImportOutcome | None) -> None:
         """疑似同一人而没并进名单的旧 NFO 演员记成共演待审 (``duplicate_suspect``): 审核页看得到, 采纳 = 另一个人补进名单."""
+        # (fork) 第六批 D 路: 共演待审是聚合阶段 (名单还没并入旧 NFO 的人) 记的; 导入之后他已经在最终名单里 (旧 NFO 里也有他) 的, 补他进名单
+        # 什么都不会改变, 待审没有可定的事 (HUNT-978 的「鶴田かな」: avbase 列了她, 名单后来由旧 NFO 并进了她), 这里清掉.
+        ScrapeHandler._drop_listed_costars(result)
         if outcome is None:
             return
         for name, other in outcome.duplicate_suspects.items():
@@ -2093,6 +2173,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and listed(entry["name"])
             ):
                 entry["status"] = str(CostarStatus.ADOPTED)
+
+    @staticmethod
+    def _drop_listed_costars(result: AggregateResult) -> None:
+        """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响)."""
+        listed = [key for actor in result.metadata.actors for key in name_keys(actor.name)]
+        if not listed or not result.costars:
+            return
+        known = set(listed)
+        result.costars = [
+            entry
+            for entry in result.costars
+            if not (
+                entry.get("status") == str(CostarStatus.PENDING)
+                and entry.get("reason") != str(CostarReason.DUPLICATE_SUSPECT)
+                and name_keys(entry["name"]) & known
+            )
+        ]
 
     @staticmethod
     def _record_actor_tidy(outcome: ImportOutcome, tidy: ActorTidy, original: Sequence[str]) -> None:
@@ -2421,9 +2518,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     unscaled=unscaled,
                     local_cover=local_cover,
                     keep_existing=scraping.keep_existing_images,
+                    number=meta.number,
                 )
             if check.checked:
-                await self._repo.replace_image_reviews(meta.id, check.findings, checked=check.checked)
+                await self._repo.replace_image_reviews(
+                    meta.id, check.findings, checked=check.checked, notes=check.notes
+                )
         except Exception:
             current().warning("cover check failed", number=meta.number, exc_info=True)
 

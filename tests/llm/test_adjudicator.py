@@ -272,3 +272,25 @@ async def test_scrape_identity_path_keeps_the_half_that_parsed() -> None:
     got = await bad_rulings.adjudicate_identity("ABC-123", CONFLICTS, QUESTION)
     assert got.rulings[field].choice is Choice.UNDECIDED and got.identity.confidence == 0.9
     assert await bad_rulings.try_adjudicate_identity("ABC-123", CONFLICTS, QUESTION) is None
+
+
+@pytest.mark.asyncio
+async def test_adjudicate_unmask_one_request_and_failure() -> None:
+    from amane.aggregate.unmask import FieldUnmask, UnmaskOptions, unmask_text
+    from amane.aggregate.unmask_llm import build_questions
+
+    restored, spans = unmask_text("女子●生", {}, UnmaskOptions())
+    questions = build_questions(
+        [FieldUnmask(field=MetadataField.TITLE, original="女子●生", restored=restored, spans=spans)]
+    )
+    model, requests = _capture('{"rulings": [{"id": 1, "choice": "校", "confidence": 0.9, "reason": "r"}]}')
+    got = await LLMAdjudicator(model, rate_limit=100).adjudicate_unmask("ABC-123", "片名", questions)
+    assert got is not None and got[1].choice == "校"
+    [(system, user)] = requests
+    assert "还原" in system and "ABC-123" in user and "女子●生" in user
+
+    def boom(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise RuntimeError("down")
+
+    assert await LLMAdjudicator(FunctionModel(boom), rate_limit=100).adjudicate_unmask("A", "t", questions) is None
+    assert await LLMAdjudicator(FunctionModel(boom), rate_limit=100).adjudicate_unmask("A", "t", []) == {}

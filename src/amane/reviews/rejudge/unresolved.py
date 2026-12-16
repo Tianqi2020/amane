@@ -11,13 +11,13 @@ import dataclasses
 from collections.abc import Sequence
 from typing import Any
 
+from .actor_field import ActorFieldRejudger
 from .costar import CostarRejudger
 from .facet_dedup import FacetDedupRejudger
 from .identity import IdentityRejudger
 from .image import ImageRejudger
 from .nfo_field import NfoFieldRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeScope, RejudgeVerdict
-from .simple_rows import ActorFieldRejudger
 from .unmask import UnmaskRejudger
 
 _STRIDE = 10**9
