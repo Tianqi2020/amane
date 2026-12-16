@@ -70,6 +70,7 @@ from .actor_merge import (
     ExtraCostar,
     _Matcher,
     costar_matcher,
+    drop_male_actors,
     find_extra_costars,
     gender_key,
     is_capped_javlibrary,
@@ -1459,6 +1460,12 @@ def _romanized(resolved: ResolvedField) -> bool:
     return bool(texts) and all(is_romanized(t) for t in texts)
 
 
+MALE_ONLY_NOTE = "only_male_actors"
+"""``field_notes['actors']``: 名单里只有男演员, 剔除后会变空, 所以原样保留, 留给人工看."""
+MALE_REMOVED_NOTE = "male_removed:"
+"""``field_notes['actors']`` 里记「只留女演员」剔除了谁的前缀 (后接用「、」连的名字)."""
+
+
 def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     """演员名单已定后 (第一段或第二段): 按 ``merge_actor_lists`` 用链上已取到的来源重新合成. 幂等, 可重复调用."""
     field = MetadataField.ACTORS
@@ -1484,6 +1491,20 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         ]
         kept = {item.name for item in merged.actors}
         merged.added_by = {name: keys for name, keys in merged.added_by.items() if name in kept}
+    # 片库只留女演员 (用户 12-16 定, 与写进 NFO 的结果一致): 任一来源标了男、或演员库里这个人的实体性别是男的, 从名单剔除; 性别未知的保留.
+    # 男演员实体本身不删 (之后成孤儿, 由孤儿清理按规则处理). 剔除的人记进 field_notes.
+    males = drop_male_actors(merged, sources, state.actor_identity)
+    notes = [
+        n for n in state.field_notes.get(str(field), []) if not n.startswith(MALE_REMOVED_NOTE) and n != MALE_ONLY_NOTE
+    ]
+    if males:
+        notes.append(f"{MALE_REMOVED_NOTE}{'、'.join(males)}")
+    elif merged.actors and all(item.gender == ActorGender.MALE for item in merged.actors):
+        notes.append(MALE_ONLY_NOTE)
+    if notes:
+        state.field_notes[str(field)] = notes
+    else:
+        state.field_notes.pop(str(field), None)
     state.result.actors = merged.actors
     state.result.item_sources["actors"] = {
         item.name: (merged.added_by[item.name][0] if merged.added_by.get(item.name) else merged.source)
