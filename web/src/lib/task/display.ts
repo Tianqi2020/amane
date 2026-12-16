@@ -66,6 +66,7 @@ export const TASK_ICONS: Record<TaskType, Icon> = exhaustiveRecord<TaskType>()({
   performer_flag_sync: IconDatabase,
   performer_flag_recompute: IconDatabase,
   javlibrary_sync: IconDatabase,
+  forum_search: IconDatabase,
   nfo_field_sync: IconFileText,
   file_marks: IconFileText,
   nfo_tag_repair: IconTagOff,

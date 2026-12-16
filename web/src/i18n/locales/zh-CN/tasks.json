@@ -93,6 +93,7 @@
     "performer_flag_sync": "同步变性/伪娘类演员名单",
     "performer_flag_recompute": "重算变性/伪娘类演员标记",
     "javlibrary_sync": "同步 JavLibrary 账号",
+    "forum_search": "论坛搜索与下载",
     "nfo_field_sync": "同步 NFO 名称",
     "file_marks": "更新文件标记",
     "genre_canonicalize": "按类别表收敛标签",
@@ -610,6 +611,22 @@
       "wanted": "想要清单: 新增 {{added}}, 移除 {{removed}}",
       "failures": "失败: {{value}}"
     },
+    "forumSearch": {
+      "skipped": "已跳过: {{value}}",
+      "stopped": {
+        "login_required": "已停止: 论坛登录已失效, 请到设置 > 论坛点「登录」",
+        "challenge_required": "已停止: 人机验证没有通过, 请到设置 > 论坛点「登录」过一次验证",
+        "browser_busy": "已跳过: 登录窗口正在使用浏览器",
+        "browser_unavailable": "已停止: 浏览器起不来 (没装 camoufox 或没有显示环境)",
+        "too_many_failures": "已停止: 连续失败太多",
+        "disabled": "已停止: 总开关被关掉"
+      },
+      "counts": "要处理 {{total}} 个番号, 已搜索 {{searched}}, 候选帖 {{candidates}}, 下载 {{downloaded}}, 新增链接 {{links}}",
+      "skippedQuota": "板块次数用完而留到明天: {{count}} 个帖子",
+      "found": "找到: {{numbers}}",
+      "board": "{{name}}: 今日已用 {{used}} / {{limit}}, 剩余 {{remaining}}",
+      "failures": "失败: {{value}}"
+    },
     "sourcesBackfill": {
       "written": "新写入 {{value}}",
       "duplicates": "已有 {{value}}",
@@ -681,6 +698,7 @@
       "performer_flag_sync": "同步变性/伪娘类演员名单",
       "performer_flag_recompute": "重算变性/伪娘类演员标记",
       "javlibrary_sync": "同步 JavLibrary 账号",
+      "forum_search": "论坛搜索与下载",
       "nfo_field_sync": "同步 NFO 名称",
       "file_marks": "更新文件标记",
       "genre_canonicalize": "按类别表收敛标签",

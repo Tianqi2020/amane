@@ -56,7 +56,7 @@ export function SystemAlertsBanner() {
               onSettings={() =>
                 void navigate({
                   to: "/settings",
-                  search: { section: "scraping" },
+                  search: { section: alert.code.startsWith("forum_") ? "forum" : "scraping" },
                 })
               }
             />
@@ -84,6 +84,10 @@ function alertTitle(t: CommonT, alert: SystemAlertResponse): string {
   if (alert.code === "on_demand_fallback") {
     return t("systemAlerts.onDemandFallback.title", { sites: alert.params.sites ?? "" });
   }
+  if (alert.code === "forum_login_required") return t("systemAlerts.forumLoginRequired.title");
+  if (alert.code === "forum_challenge_required") {
+    return t("systemAlerts.forumChallengeRequired.title");
+  }
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.title", {
       library: alert.params.library ?? "",
@@ -104,6 +108,10 @@ function alertBody(t: CommonT, alert: SystemAlertResponse): string {
   }
   if (alert.code === "on_demand_fallback") {
     return t("systemAlerts.onDemandFallback.body", { sites: alert.params.sites ?? "" });
+  }
+  if (alert.code === "forum_login_required") return t("systemAlerts.forumLoginRequired.body");
+  if (alert.code === "forum_challenge_required") {
+    return t("systemAlerts.forumChallengeRequired.body");
   }
   if (alert.code === "scan_only_duplicates") {
     return t("systemAlerts.scanOnlyDuplicates.body", { detail: alert.params.detail ?? "" });
@@ -128,6 +136,13 @@ function AlertActions({
   const { t } = useTranslation("common");
   if (alert.code === "site_account_suspended") {
     // 停用到期前重新导入 Cookie 与重试都没有用: 只给设置入口, 不给重试按钮.
+    return (
+      <Button size="xs" variant="outline" color="white" onClick={onSettings}>
+        {t("systemAlerts.openSettings")}
+      </Button>
+    );
+  }
+  if (alert.code === "forum_login_required" || alert.code === "forum_challenge_required") {
     return (
       <Button size="xs" variant="outline" color="white" onClick={onSettings}>
         {t("systemAlerts.openSettings")}

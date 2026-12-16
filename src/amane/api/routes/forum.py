@@ -84,13 +84,13 @@ def _tracking_item(row: TrackingRow) -> ForumTrackingItem:
 
 
 @router.get("/login", response_model=LoginWindowResponse)
-async def get_login_window(runtime: RuntimeDep) -> LoginWindowResponse:
+async def get_forum_login(runtime: RuntimeDep) -> LoginWindowResponse:
     """登录窗口的当前状态 (界面每 2 秒轮询)."""
     return _window_response(runtime.login_windows.status(TARGET_KEY))
 
 
 @router.post("/login", response_model=LoginWindowResponse)
-async def start_login_window(config: ConfigDep, runtime: RuntimeDep) -> LoginWindowResponse:
+async def start_forum_login(config: ConfigDep, runtime: RuntimeDep) -> LoginWindowResponse:
     """弹出浏览器窗口, 用设置里的账号密码预填登录页; 人机验证与点登录都由用户自己做. 已有窗口在跑时返回它的状态.
 
     登录成功后只记录最近登录时间 (登录态留在论坛专属的浏览器配置目录里, 不存进设置). 只在用户点按钮时调用, 程序不会自动触发.
@@ -124,7 +124,7 @@ async def start_login_window(config: ConfigDep, runtime: RuntimeDep) -> LoginWin
 
 
 @router.delete("/login", response_model=LoginWindowResponse)
-async def cancel_login_window(runtime: RuntimeDep) -> LoginWindowResponse:
+async def cancel_forum_login(runtime: RuntimeDep) -> LoginWindowResponse:
     """关闭登录窗口 (没有在跑的窗口时什么也不做)."""
     return _window_response(await runtime.login_windows.cancel(TARGET_KEY))
 
@@ -196,7 +196,7 @@ async def run_forum_search(repo: RepoDep, config: ConfigDep) -> ForumRunResponse
 
 
 @router.get("/tracking")
-async def list_tracking(
+async def list_forum_tracking(
     repo: RepoDep,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -207,7 +207,7 @@ async def list_tracking(
 
 
 @router.post("/tracking", status_code=202)
-async def add_tracking(req: ForumTrackingAddRequest, repo: RepoDep, config: ConfigDep) -> ForumTrackingAddResponse:
+async def add_forum_tracking(req: ForumTrackingAddRequest, repo: RepoDep, config: ConfigDep) -> ForumTrackingAddResponse:
     """手动添加要找的番号 (立即到期, 找到后自动停止追踪). ``search_now`` 且总开关开着时顺带排一个只搜这些番号的任务."""
     numbers = list(dict.fromkeys(number_key(n) for n in req.numbers if n.strip()))
     if not numbers:
@@ -241,7 +241,7 @@ async def add_tracking(req: ForumTrackingAddRequest, repo: RepoDep, config: Conf
 
 
 @router.delete("/tracking/{number}")
-async def delete_tracking(number: str, repo: RepoDep) -> dict[str, int]:
+async def delete_forum_tracking(number: str, repo: RepoDep) -> dict[str, int]:
     """不再追踪这个番号 (已抽出的链接保留)."""
     removed = await repo.forum_tracking_delete([number])
     if not removed:
@@ -253,7 +253,7 @@ async def delete_tracking(number: str, repo: RepoDep) -> dict[str, int]:
 
 
 @router.get("/links")
-async def list_links(
+async def list_forum_links(
     repo: RepoDep,
     config: ConfigDep,
     number: str | None = None,
@@ -297,7 +297,7 @@ async def list_links(
 
 
 @router.get("/links/{link_id}/image")
-async def link_image(link_id: int, repo: RepoDep, config: ConfigDep) -> FileResponse:
+async def forum_link_image(link_id: int, repo: RepoDep, config: ConfigDep) -> FileResponse:
     """百度二维码图片. 只读 ``forum-downloads`` 目录下的图片文件, 路径解析后不在该目录内一律 404 (防路径穿越)."""
     link = await repo.forum_link_get(link_id)
     if link is None or link.source != ForumSource.BAIDU_QR.value:

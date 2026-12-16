@@ -222,6 +222,15 @@ export const SETTINGS_LAYOUT = [
       { id: "performer_flag", blocks: [{ section: "performer_flag" }] },
       { id: "reviews", blocks: [{ section: "reviews" }] }, // (fork) 审核重审
       {
+        id: "forum", // (fork) 论坛下载 (x1080x / x999x)
+        blocks: [
+          {
+            section: "forum",
+            advanced: ["base_url", "request_gap_min_s", "request_gap_max_s", "proxy"],
+          },
+        ],
+      },
+      {
         id: "javlibrary_sync",
         hidden: true,
         blocks: [

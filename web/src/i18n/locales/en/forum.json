@@ -1,0 +1,115 @@
+{
+  "card": {
+    "login": {
+      "title": "Forum login",
+      "hint": "Login opens a browser window and pre-fills the login page with the account saved above; do the human check and click Login yourself in the window. The login stays in this machine's forum-only browser profile and is not stored in settings",
+      "button": "Login",
+      "cancel": "Close window",
+      "lastLogin": "Last login: {{time}}",
+      "never": "Never logged in",
+      "state": {
+        "unknown": "Unknown",
+        "logged_in": "Logged in",
+        "logged_out": "Logged out, login again",
+        "needs_verify": "Needs verification again"
+      },
+      "window": {
+        "running": "The login window is open. Finish the check and sign in there",
+        "succeeded": "Logged in",
+        "timeout": "The login window timed out and was closed",
+        "cancelled": "Cancelled",
+        "failed": "Login did not finish: {{reason}}"
+      },
+      "reason": {
+        "no_display": "This machine has no display environment",
+        "window_closed": "The window was closed",
+        "ForumProfileBusy": "The browser is in use by a background search; wait for it to finish"
+      },
+      "missingCredentials": "Fill in and save the account and password below first",
+      "busy": "The browser is in use by a background search; wait for it to finish",
+      "startFailed": "Could not open the login window"
+    },
+    "quota": {
+      "title": "Board quota today",
+      "empty": "No quota read yet (shown after the first search)",
+      "line": "{{name}}: used {{used}} / {{limit}}, {{remaining}} left",
+      "readAt": "Read at {{time}}",
+      "resetAt": "Next reset: {{time}}"
+    },
+    "run": {
+      "button": "Search now",
+      "running": "Searching",
+      "submitted": "Search task submitted",
+      "disabled": "Nothing is searched while the master switch is off",
+      "nextAuto": "Next automatic search: {{time}}",
+      "failed": "Submit failed"
+    },
+    "tracking": "Tracking {{total}}, still looking for {{active}}, found {{found}}",
+    "lastRun": "Last task #{{id}} ({{status}}): searched {{searched}}, downloaded {{downloaded}}, new links {{links}}",
+    "lastRunStopped": "Last task #{{id}} stopped early: {{reason}}",
+    "openLinks": "Open Forum links"
+  },
+  "links": {
+    "title": "Forum links",
+    "description": "Download links found on the forum, grouped by film number. They are only copied, never opened or submitted automatically",
+    "tabs": {
+      "links": "Links",
+      "tracking": "Tracking"
+    },
+    "filter": {
+      "number": "Filter by number",
+      "sources": "Source",
+      "firstOnly": "First source with results only",
+      "firstOnlyHint": "Keep only the highest-priority source that has results for each number (the order is set in Settings > Forum)"
+    },
+    "source": {
+      "magnet": "Magnet",
+      "ed2k_115_video": "ed2k video",
+      "ed2k_115_archive": "ed2k archive",
+      "baidu_qr": "Baidu QR",
+      "baidu_link": "Baidu link",
+      "fichier": "1fichier"
+    },
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Copy failed",
+    "extractCode": "Extract code",
+    "unzipPassword": "Unzip password",
+    "qrAlt": "Baidu Netdisk QR code",
+    "empty": "No links found yet. Add a number above, or enable the forum under Settings > Forum and search now",
+    "add": {
+      "placeholder": "Film numbers, separated by spaces or commas",
+      "button": "Add and search",
+      "failed": "Could not add",
+      "added_one": "Added {{count}} number",
+      "added_other": "Added {{count}} numbers",
+      "addedQueued_one": "Added {{count}} number and queued a search task",
+      "addedQueued_other": "Added {{count}} numbers and queued a search task"
+    },
+    "tracking": {
+      "number": "Number",
+      "origin": "Origin",
+      "originWanted": "Wanted list",
+      "originManual": "Manual",
+      "nextSearch": "Next search",
+      "lastSearch": "Last search",
+      "stopAfter": "Tracked until",
+      "status": "Status",
+      "found": "Found",
+      "searching": "Tracking",
+      "ended": "Ended",
+      "result": {
+        "found": "Found",
+        "no_candidates": "No candidate posts",
+        "no_links": "Posts found but no links extracted",
+        "quota_skipped": "Board quota used up, back tomorrow",
+        "failed": "Failed, retry tomorrow",
+        "expired": "Past the tracking window"
+      },
+      "none": "-",
+      "remove": "Stop tracking",
+      "removed": "Removed",
+      "empty": "The tracking list is empty"
+    }
+  }
+}

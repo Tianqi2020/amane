@@ -19,6 +19,7 @@ import type {
   FacetSortField,
   FeedItemReadState,
   FeedItemState,
+  ForumSource,
   LibraryAutomation,
   LibraryIngest,
   LibrarySeriesKind,
@@ -154,6 +155,7 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "performer_flag_sync",
   "performer_flag_recompute",
   "javlibrary_sync",
+  "forum_search",
   "nfo_field_sync",
   "file_marks",
   "nfo_tag_repair",
@@ -396,4 +398,14 @@ export const PERFORMER_CATEGORIES = exhaustiveTuple<PerformerCategory>()(
   "crossdresser",
   "crossdress_any",
   "unknown",
+);
+
+/** 论坛链接的来源; 顺序即默认显示顺序 (与后端 ForumSource 对齐). */
+export const FORUM_SOURCES = exhaustiveTuple<ForumSource>()(
+  "magnet",
+  "ed2k_115_video",
+  "ed2k_115_archive",
+  "baidu_qr",
+  "baidu_link",
+  "fichier",
 );

@@ -15,6 +15,7 @@ import { Route as CatalogRouteImport } from './routes/catalog'
 import { Route as ClientRouteImport } from './routes/client'
 import { Route as DataRouteImport } from './routes/data'
 import { Route as FeedsRouteImport } from './routes/feeds'
+import { Route as ForumLinksRouteImport } from './routes/forum-links'
 import { Route as LibrariesRouteImport } from './routes/libraries'
 import { Route as LineageRouteImport } from './routes/lineage'
 import { Route as LogsRouteImport } from './routes/logs'
@@ -72,6 +73,11 @@ const DataRoute = DataRouteImport.update({
 const FeedsRoute = FeedsRouteImport.update({
   id: '/feeds',
   path: '/feeds',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ForumLinksRoute = ForumLinksRouteImport.update({
+  id: '/forum-links',
+  path: '/forum-links',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LibrariesRoute = LibrariesRouteImport.update({
@@ -222,6 +228,7 @@ export interface FileRoutesByFullPath {
   '/client': typeof ClientRoute
   '/data': typeof DataRoute
   '/feeds': typeof FeedsRouteWithChildren
+  '/forum-links': typeof ForumLinksRoute
   '/libraries': typeof LibrariesRouteWithChildren
   '/lineage': typeof LineageRoute
   '/logs': typeof LogsRoute
@@ -255,6 +262,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/client': typeof ClientRoute
   '/data': typeof DataRoute
+  '/forum-links': typeof ForumLinksRoute
   '/lineage': typeof LineageRoute
   '/logs': typeof LogsRoute
   '/manual': typeof ManualRoute
@@ -289,6 +297,7 @@ export interface FileRoutesById {
   '/client': typeof ClientRoute
   '/data': typeof DataRoute
   '/feeds': typeof FeedsRouteWithChildren
+  '/forum-links': typeof ForumLinksRoute
   '/libraries': typeof LibrariesRouteWithChildren
   '/lineage': typeof LineageRoute
   '/logs': typeof LogsRoute
@@ -327,6 +336,7 @@ export interface FileRouteTypes {
     | '/client'
     | '/data'
     | '/feeds'
+    | '/forum-links'
     | '/libraries'
     | '/lineage'
     | '/logs'
@@ -360,6 +370,7 @@ export interface FileRouteTypes {
     | '/'
     | '/client'
     | '/data'
+    | '/forum-links'
     | '/lineage'
     | '/logs'
     | '/manual'
@@ -393,6 +404,7 @@ export interface FileRouteTypes {
     | '/client'
     | '/data'
     | '/feeds'
+    | '/forum-links'
     | '/libraries'
     | '/lineage'
     | '/logs'
@@ -430,6 +442,7 @@ export interface RootRouteChildren {
   ClientRoute: typeof ClientRoute
   DataRoute: typeof DataRoute
   FeedsRoute: typeof FeedsRouteWithChildren
+  ForumLinksRoute: typeof ForumLinksRoute
   LibrariesRoute: typeof LibrariesRouteWithChildren
   LineageRoute: typeof LineageRoute
   LogsRoute: typeof LogsRoute
@@ -489,6 +502,13 @@ declare module '@tanstack/react-router' {
       path: '/feeds'
       fullPath: '/feeds'
       preLoaderRoute: typeof FeedsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/forum-links': {
+      id: '/forum-links'
+      path: '/forum-links'
+      fullPath: '/forum-links'
+      preLoaderRoute: typeof ForumLinksRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/libraries': {
@@ -777,6 +797,7 @@ const rootRouteChildren: RootRouteChildren = {
   ClientRoute: ClientRoute,
   DataRoute: DataRoute,
   FeedsRoute: FeedsRouteWithChildren,
+  ForumLinksRoute: ForumLinksRoute,
   LibrariesRoute: LibrariesRouteWithChildren,
   LineageRoute: LineageRoute,
   LogsRoute: LogsRoute,
