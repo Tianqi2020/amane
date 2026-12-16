@@ -320,6 +320,9 @@ class TaskType(StrEnum):
     FILE_MARKS = "file_marks"  # (fork)
     ACTOR_DUP_MERGE = "actor_dup_merge"
     REVIEW_REJUDGE = "review_rejudge"  # (fork) 冲突审核「重审」
+    RECOMPUTE = (
+        "recompute"  # (fork) 离线重算: 按当前规则与来源库快照重算第二层 / 第三层, 与库里当前值比对 (只算不写主库)
+    )
 
 
 class GenreMappingAction(StrEnum):

@@ -49,6 +49,7 @@ from ...handlers import (
     PosterUpscaleResult,
     R18ImportPayload,
     R18ImportResult,
+    RecomputeResult,
     RefreshPayload,
     RefreshResult,
     RescrapePayload,
@@ -129,6 +130,7 @@ TaskResultPayload = Annotated[
     | LineageBackfillResult
     | SourcesPagesCheckResult
     | OutputsCheckResult
+    | RecomputeResult  # (fork)
     | FacetDedupResult
     | FacetNamesSyncResult
     | ActorDupMergeResult

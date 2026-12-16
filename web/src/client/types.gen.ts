@@ -13226,6 +13226,390 @@ export type ReasoningDeltaRow = {
 };
 
 /**
+ * RecomputeAdoptRequest
+ */
+export type RecomputeAdoptRequest = {
+    /**
+     * Metadata Ids
+     */
+    metadata_ids: Array<number>;
+};
+
+/**
+ * RecomputeAdoptResponse
+ */
+export type RecomputeAdoptResponse = {
+    /**
+     * Submitted
+     */
+    submitted: number;
+    /**
+     * Skipped
+     *
+     * 没有「有差异」的当前结果的影片 id (没排任务)
+     */
+    skipped?: Array<number>;
+    /**
+     * Task Ids
+     */
+    task_ids?: Array<number>;
+};
+
+/**
+ * RecomputeResult
+ */
+export type RecomputeResult = {
+    /**
+     * Type
+     */
+    type?: 'recompute';
+    /**
+     * Run Id
+     */
+    run_id?: string;
+    /**
+     * Scope
+     */
+    scope?: string;
+    /**
+     * Total
+     */
+    total?: number;
+    /**
+     * Done
+     */
+    done?: number;
+    /**
+     * Same
+     */
+    same?: number;
+    /**
+     * Differs
+     */
+    differs?: number;
+    /**
+     * Needs Model
+     */
+    needs_model?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * By Field
+     *
+     * 差异按字段计数
+     */
+    by_field?: {
+        [key: string]: number;
+    };
+    /**
+     * Blocked Side Effects
+     *
+     * 沙盒里跳过的写操作及涉及的片数
+     */
+    blocked_side_effects?: {
+        [key: string]: number;
+    };
+    /**
+     * Last Id
+     */
+    last_id?: number | null;
+    /**
+     * Complete
+     */
+    complete?: boolean;
+    /**
+     * Duration S
+     */
+    duration_s?: number;
+};
+
+/**
+ * RecomputeResultDetail
+ */
+export type RecomputeResultDetail = {
+    /**
+     * Run Id
+     */
+    run_id: string;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
+    /**
+     * Status
+     */
+    status: 'same' | 'differs' | 'needs_model' | 'failed';
+    /**
+     * Changed Fields
+     */
+    changed_fields?: Array<string>;
+    /**
+     * Needs Model
+     *
+     * 闸门记下的需要模型的步骤 (translate:title ...)
+     */
+    needs_model?: Array<string>;
+    /**
+     * Locked Fields
+     *
+     * 候选与库里不同、但被锁定的字段
+     */
+    locked_fields?: Array<string>;
+    /**
+     * Blocked Side Effects
+     */
+    blocked_side_effects?: Array<string>;
+    /**
+     * Raw Only Sites
+     */
+    raw_only_sites?: Array<string>;
+    /**
+     * Sources Only Sites
+     */
+    sources_only_sites?: Array<string>;
+    /**
+     * Error
+     */
+    error?: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Detail
+     *
+     * 字段 -> {stored, candidate}
+     */
+    detail?: {
+        [key: string]: {
+            [key: string]: unknown;
+        };
+    };
+};
+
+/**
+ * RecomputeResultItem
+ */
+export type RecomputeResultItem = {
+    /**
+     * Run Id
+     */
+    run_id: string;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
+    /**
+     * Status
+     */
+    status: 'same' | 'differs' | 'needs_model' | 'failed';
+    /**
+     * Changed Fields
+     */
+    changed_fields?: Array<string>;
+    /**
+     * Needs Model
+     *
+     * 闸门记下的需要模型的步骤 (translate:title ...)
+     */
+    needs_model?: Array<string>;
+    /**
+     * Locked Fields
+     *
+     * 候选与库里不同、但被锁定的字段
+     */
+    locked_fields?: Array<string>;
+    /**
+     * Blocked Side Effects
+     */
+    blocked_side_effects?: Array<string>;
+    /**
+     * Raw Only Sites
+     */
+    raw_only_sites?: Array<string>;
+    /**
+     * Sources Only Sites
+     */
+    sources_only_sites?: Array<string>;
+    /**
+     * Error
+     */
+    error?: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * RecomputeResultsResponse
+ */
+export type RecomputeResultsResponse = {
+    /**
+     * Items
+     */
+    items: Array<RecomputeResultItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * RecomputeRunItem
+ */
+export type RecomputeRunItem = {
+    /**
+     * Run Id
+     */
+    run_id: string;
+    /**
+     * Scope
+     */
+    scope: string;
+    /**
+     * Params
+     */
+    params?: {
+        [key: string]: unknown;
+    };
+    /**
+     * State
+     */
+    state: 'running' | 'done' | 'interrupted' | 'failed' | string;
+    /**
+     * Total
+     */
+    total?: number;
+    /**
+     * Done
+     */
+    done?: number;
+    /**
+     * Counts
+     *
+     * 状态计数 (same / differs / needs_model / failed), 差异按 field:<名>, 跳过的写操作按 blocked:<名>
+     */
+    counts?: {
+        [key: string]: number;
+    };
+    /**
+     * Last Id
+     */
+    last_id?: number | null;
+    /**
+     * Task Id
+     */
+    task_id?: number | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Finished At
+     */
+    finished_at?: string | null;
+};
+
+/**
+ * RecomputeRunsResponse
+ */
+export type RecomputeRunsResponse = {
+    /**
+     * Items
+     */
+    items: Array<RecomputeRunItem>;
+};
+
+/**
+ * RecomputeStartRequest
+ *
+ * 发起离线重算 (字段同 ``RecomputePayload``).
+ */
+export type RecomputeStartRequest = {
+    /**
+     * Scope
+     */
+    scope?: 'all' | 'metadata_ids' | 'rule_change_id' | 'stale_since';
+    /**
+     * Metadata Ids
+     *
+     * scope=metadata_ids 时的影片 id
+     */
+    metadata_ids?: Array<number>;
+    /**
+     * Rule Change Id
+     *
+     * scope=rule_change_id: 规则变更登记编号 (如 PR142), 范围是还没按它重跑过的影片
+     */
+    rule_change_id?: string | null;
+    /**
+     * Stale Since
+     *
+     * scope=stale_since: 最近一次判定早于这个时刻 (或没有判定) 的影片
+     */
+    stale_since?: string | null;
+    /**
+     * Allow Model Calls
+     *
+     * 允许调用模型 (翻译 / 裁决); 默认不调, 需要模型的字段只记「需要模型」
+     */
+    allow_model_calls?: boolean;
+    /**
+     * Max Per Second
+     *
+     * 每秒最多重算这么多部
+     */
+    max_per_second?: number;
+    /**
+     * Batch
+     *
+     * 每批部数; 每批结束写一次进度与结果
+     */
+    batch?: number;
+    /**
+     * Run Id
+     *
+     * 续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做
+     */
+    run_id?: string | null;
+    /**
+     * After Id
+     *
+     * 只做 id 大于它的影片 (续跑时缺省取这次运行记下的 last_id)
+     */
+    after_id?: number | null;
+};
+
+/**
+ * RecomputeStartResponse
+ */
+export type RecomputeStartResponse = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+};
+
+/**
  * RefreshResult
  */
 export type RefreshResult = {
@@ -18163,6 +18547,8 @@ export type TaskResponse = {
     } & SourcesPagesCheckResult) | ({
         type: 'outputs_check';
     } & OutputsCheckResult) | ({
+        type: 'recompute';
+    } & RecomputeResult) | ({
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
         type: 'facet_names_sync';
@@ -18288,7 +18674,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'sources_pages_check' | 'lineage_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'forum_search' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'sources_pages_check' | 'lineage_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'forum_search' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge' | 'recompute';
 
 /**
  * TaskWorkerHoldRequest
@@ -23335,6 +23721,163 @@ export type CheckOutputsResponses = {
 };
 
 export type CheckOutputsResponse = CheckOutputsResponses[keyof CheckOutputsResponses];
+
+export type RecomputeStartData = {
+    body: RecomputeStartRequest;
+    path?: never;
+    query?: never;
+    url: '/api/recompute';
+};
+
+export type RecomputeStartErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecomputeStartError = RecomputeStartErrors[keyof RecomputeStartErrors];
+
+export type RecomputeStartResponses = {
+    /**
+     * Successful Response
+     */
+    202: RecomputeStartResponse;
+};
+
+export type RecomputeStartResponse2 = RecomputeStartResponses[keyof RecomputeStartResponses];
+
+export type RecomputeListRunsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/recompute/runs';
+};
+
+export type RecomputeListRunsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecomputeListRunsError = RecomputeListRunsErrors[keyof RecomputeListRunsErrors];
+
+export type RecomputeListRunsResponses = {
+    /**
+     * Successful Response
+     */
+    200: RecomputeRunsResponse;
+};
+
+export type RecomputeListRunsResponse = RecomputeListRunsResponses[keyof RecomputeListRunsResponses];
+
+export type RecomputeListResultsData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: {
+        /**
+         * Status
+         */
+        status?: string | null;
+        /**
+         * Field
+         */
+        field?: string | null;
+        /**
+         * Page
+         */
+        page?: number;
+        /**
+         * Page Size
+         */
+        page_size?: number;
+    };
+    url: '/api/recompute/runs/{run_id}/results';
+};
+
+export type RecomputeListResultsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecomputeListResultsError = RecomputeListResultsErrors[keyof RecomputeListResultsErrors];
+
+export type RecomputeListResultsResponses = {
+    /**
+     * Successful Response
+     */
+    200: RecomputeResultsResponse;
+};
+
+export type RecomputeListResultsResponse = RecomputeListResultsResponses[keyof RecomputeListResultsResponses];
+
+export type RecomputeGetResultData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/recompute/results/{metadata_id}';
+};
+
+export type RecomputeGetResultErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecomputeGetResultError = RecomputeGetResultErrors[keyof RecomputeGetResultErrors];
+
+export type RecomputeGetResultResponses = {
+    /**
+     * Successful Response
+     */
+    200: RecomputeResultDetail;
+};
+
+export type RecomputeGetResultResponse = RecomputeGetResultResponses[keyof RecomputeGetResultResponses];
+
+export type RecomputeAdoptData = {
+    body: RecomputeAdoptRequest;
+    path?: never;
+    query?: never;
+    url: '/api/recompute/adopt';
+};
+
+export type RecomputeAdoptErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecomputeAdoptError = RecomputeAdoptErrors[keyof RecomputeAdoptErrors];
+
+export type RecomputeAdoptResponses = {
+    /**
+     * Successful Response
+     */
+    202: RecomputeAdoptResponse;
+};
+
+export type RecomputeAdoptResponse2 = RecomputeAdoptResponses[keyof RecomputeAdoptResponses];
 
 export type SyncPerformerFlagData = {
     body?: never;

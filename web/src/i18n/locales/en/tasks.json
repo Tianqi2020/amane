@@ -103,6 +103,7 @@
     "sources_pages_check": "Verify page originals",
     "lineage_backfill": "Backfill lineage layer",
     "outputs_check": "Verify output manifest",
+    "recompute": "Offline recompute",
     "semantic_index": "Semantic index",
     "semantic_benchmark": "Benchmark",
     "actor_push": "Push actors",
@@ -740,6 +741,17 @@
       "already": "Already recorded {{value}}",
       "scanned": "Scanned {{value}} movies"
     },
+    "recompute": {
+      "total": "{{value}} in scope",
+      "done": "{{value}} computed",
+      "same": "Same {{value}}",
+      "differs": "Differs {{value}}",
+      "needsModel": "Needs model {{value}}",
+      "failed": "Failed {{value}}",
+      "duration": "{{value}}s",
+      "incomplete": "Not finished; resume with the same run id",
+      "blocked": "Writes skipped in sandbox: {{list}}"
+    },
     "outputsCheck": {
       "scanned": "{{value}} files checked",
       "ok": "{{value}} match",
@@ -793,6 +805,7 @@
       "sources_pages_check": "Verify page originals",
       "lineage_backfill": "Backfill lineage layer",
       "outputs_check": "Verify output manifest",
+      "recompute": "Offline recompute",
       "semantic_index": "Semantic index",
       "semantic_benchmark": "Benchmark",
       "actor_push": "Push actors",

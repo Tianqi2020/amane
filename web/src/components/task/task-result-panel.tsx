@@ -198,6 +198,8 @@ function resultBranch(result: TaskResult, failed: boolean, taskId: number | unde
       return <LineageBackfillCounts result={result} />;
     case "outputs_check":
       return <OutputsCheckCounts result={result} />;
+    case "recompute":
+      return <RecomputeCounts result={result} />;
     case "actor_dup_merge":
       return <ActorDupMergeCounts result={result} />;
     case "performer_flag_sync":
@@ -1310,6 +1312,52 @@ function LineageBackfillCounts({
       <Text size="xs" c="dimmed">
         {t("result.lineageBackfill.scanned", { value: result.metadata_scanned ?? 0 })}
       </Text>
+    </Stack>
+  );
+}
+
+function RecomputeCounts({ result }: { result: Extract<TaskResult, { type: "recompute" }> }) {
+  const { t } = useTranslation("tasks");
+  const blocked = Object.keys(result.blocked_side_effects ?? {});
+  return (
+    <Stack gap={4}>
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.recompute.same", { value: result.same ?? 0 })}
+        </Badge>
+        {(result.differs ?? 0) > 0 && (
+          <Badge variant="light" color="yellow">
+            {t("result.recompute.differs", { value: result.differs ?? 0 })}
+          </Badge>
+        )}
+        {(result.needs_model ?? 0) > 0 && (
+          <Badge variant="light" color="gray">
+            {t("result.recompute.needsModel", { value: result.needs_model ?? 0 })}
+          </Badge>
+        )}
+        {(result.failed ?? 0) > 0 && (
+          <Badge variant="light" color="red">
+            {t("result.recompute.failed", { value: result.failed ?? 0 })}
+          </Badge>
+        )}
+      </Group>
+      <Text size="xs" c="dimmed">
+        {t("result.recompute.done", { value: result.done ?? 0 })}
+        {" / "}
+        {t("result.recompute.total", { value: result.total ?? 0 })}
+        {" · "}
+        {t("result.recompute.duration", { value: (result.duration_s ?? 0).toFixed(1) })}
+      </Text>
+      {result.complete === false && (
+        <Text size="xs" c="yellow">
+          {t("result.recompute.incomplete")}
+        </Text>
+      )}
+      {blocked.length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.recompute.blocked", { list: blocked.join(", ") })}
+        </Text>
+      )}
     </Stack>
   );
 }
