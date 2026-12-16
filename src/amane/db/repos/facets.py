@@ -13,7 +13,8 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...aggregate.actor_identity import FilmRefs, build_film_refs, cast_list_keys, listed_apart
-from ...aggregate.actor_merge import FEMALE_ONLY_ACTOR_SITES, GenderEvidence, film_gender_labels, name_keys
+from ...aggregate.actor_merge import FEMALE_ONLY_ACTOR_SITES, GenderEvidence, film_gender_labels, name_keys, site_group
+from ...aggregate.actor_second_evidence import PairCast
 from ...aggregate.stale import current_sources
 from ...enums import ActorField, ActorGender
 from ...utils.collections import unique_ids
@@ -669,8 +670,8 @@ class FacetsRepoMixin(RepositoryMixinBase):
                 found.add(film_id)
         return found
 
-    async def get_pair_cast_context(self, first_id: int, second_id: int) -> tuple[list[str], list[str]]:
-        """两个演员的名下影片里: (某个来源的出演名单把两人分开列的番号, 库里挂着多名演员的番号).
+    async def get_pair_cast_context(self, first_id: int, second_id: int) -> PairCast:
+        """两个演员的名下影片里: (某个来源的出演名单把两人分开列的番号, 库里挂着多名演员的番号, 其中 >=2 个来源都分开列的番号).
 
         分开列 = 同一个来源快照 (旧 NFO 不算) 的同一份名单里, 两边各自独有的名字 (名字加别名, 双方共有的不算) 同时出现 (有冲突, 交人工: 站点也可能把同一人的新旧名分列);
         多名演员的片名单可能不全, 作品证据不采 (第二条证据用, ``aggregate/actor_second_evidence.py``)."""
@@ -694,11 +695,22 @@ class FacetsRepoMixin(RepositoryMixinBase):
             names[second_id].discard(display.get(first_id, ""))
             films = select(col(MetadataActor.metadata_id)).where(col(MetadataActor.actor_id).in_(ids))
             apart: list[str] = []
+            hard: list[str] = []
             for number, raw in (
                 await session.exec(select(Metadata.number, Metadata.raw).where(col(Metadata.id).in_(films)))
             ).all():
-                if listed_apart(cast_list_keys(current_sources(raw)), names[first_id], names[second_id]):
+                # 独立来源组数 (r18dev 的各语言节点与 DMM 同源算一组), 不是快照份数
+                sources = len(
+                    {
+                        site_group(site)
+                        for site, snap in current_sources(raw).items()
+                        if listed_apart(cast_list_keys({site: snap}), names[first_id], names[second_id])
+                    }
+                )
+                if sources:
                     apart.append(str(number))
+                if sources >= 2:
+                    hard.append(str(number))
             cast_count = func.count(col(MetadataActor.actor_id).distinct())
             multi = (
                 await session.exec(
@@ -709,7 +721,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
                     .having(cast_count > 1)
                 )
             ).all()
-        return apart, [str(n) for n in multi]
+        return PairCast(apart, [str(n) for n in multi], hard)
 
     async def get_actor_solo_film_numbers(self, actor_id: int, others: Sequence[int]) -> list[str]:
         """该演员出演、且 ``others`` 里的演员都没出演的影片番号 (按番号升序); ``others`` 里的 ``actor_id`` 自身被忽略."""
