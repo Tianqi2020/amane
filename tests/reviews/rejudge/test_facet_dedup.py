@@ -261,3 +261,14 @@ async def test_short_kana_display_name_is_not_a_weak_link(repo: Repository) -> N
     meta2 = ActorMetadata(name="某人", aliases=["はるか"], film_numbers=["B-0"])
     weak = await updater.link_weakness(hatsumi, meta2, 1)
     assert weak is not None and "短假名" in weak
+
+
+async def test_no_films_skip_is_counted(repo: Repository) -> None:
+    """一方 0 部作品而没提出待审: 计入 ``no_films_skipped`` (并记日志), 不是悄悄丢掉."""
+    from amane.handlers.actor_stage_name import StageNameUpdater
+
+    a, _b = await _sougou_pair(repo, "甲", "乙", a_films=1, b_films=0)
+    meta = ActorMetadata(name="甲", aliases=["甲", "乙"], film_numbers=["A-0"])
+    outcome = await StageNameUpdater(repo, _hot()).apply(a, meta)
+    assert outcome.no_films_skipped == 1 and outcome.pending == 0
+    assert (await repo.list_facet_dedup_reviews())[1] == 0

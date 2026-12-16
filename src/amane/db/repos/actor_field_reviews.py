@@ -101,7 +101,7 @@ def draft_fingerprint(draft: ActorFieldReviewDraft) -> str:
 
 class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
     async def replace_actor_field_reviews(self, actor_id: int, drafts: Sequence[ActorFieldReviewDraft]) -> int:
-        """以这次刮削的结论整组替换该演员的待审行: 不在本次结论里的待审行删除 (已处理的行不动), 其余新建或更新. 返回待审行数."""
+        """以这次刮削的结论整组替换该演员的待审行: 不在本次结论里的待审行删除 (已处理的行不动), 其余新建或更新. 返回待审行数 (程序已按规则结案的草稿 ``resolution`` 非空, 不计入)."""
         async with self._write_session() as session:
             await acquire_write_lock(session)
             rows = (
@@ -141,7 +141,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                 row.updated_at = _utcnow()
                 session.add(row)
             await session.commit()
-            return len(drafts)
+            return sum(1 for draft in drafts if not draft.resolution)
 
     async def list_actor_field_reviews(
         self, *, status: ActorFieldReviewStatus | None = None, actor_id: int | None = None

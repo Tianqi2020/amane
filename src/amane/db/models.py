@@ -1699,7 +1699,7 @@ class UnresolvedKind(StrEnum):
     ACTOR_FIELD = "actor_field"
     """这部片的演员有字段取值待审 (``actor_field_reviews``, 冲突与疑似错人; 不含 ``actor_unverified``)."""
     ACTOR_UNVERIFIED = "actor_unverified"
-    """演员的站点结果已采用、但页面主名不是这个演员、身份未核实 (``actor_field_reviews`` 里 ``kind=unverified``); 只是提示, 不挡落盘 (``handlers/unresolved.py::NEVER_GATING_KINDS``)."""
+    """演员的站点结果因页面主名不是这个演员、没有作品证据而没有采用 (整条不用, 只在 ``raw`` 留快照), 身份未核实 (``actor_field_reviews`` 里 ``kind=unverified``); 只是提示, 不挡落盘 (``handlers/unresolved.py::NEVER_GATING_KINDS``)."""
     ACTOR_UNSCRAPED = "actor_unscraped"
     """这部片挂的演员还没刮削过演员资料 (没有站点快照, 也没有完成的演员刮削任务)."""
     FACET_DEDUP = "facet_dedup"
