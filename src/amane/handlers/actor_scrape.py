@@ -12,12 +12,15 @@ from structlog.contextvars import bind_contextvars
 from ..aggregate import first_known_gender, merge_actor_scrape_result
 from ..aggregate.actor_fill_only import apply_fill_only  # (fork)
 from ..aggregate.actor_identity import (
+    VOTE_FIELDS,
     FieldVote,
     FilmRefs,
+    LibraryValue,
     PriorVerdict,
     Resolution,
     SiteStatus,
     known_name_origins,
+    library_values,
     merge_actor_checked,
     page_entity_names,
     prior_anchor_eligible,
@@ -25,9 +28,7 @@ from ..aggregate.actor_identity import (
     resolve_site_results,
 )
 from ..aggregate.actor_vote import (
-    guard_single_source_birthday,
     minority_conflicts,
-    settle_ties_against_stored,
 )  # (fork)
 from ..aggregate.actor_withdraw import WithdrawPlan  # (fork)
 from ..aggregate.models import FetchAttempt, SiteObservation
@@ -457,6 +458,11 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             profile_sites,
             known_names=known_name_origins(await self._repo.get_actor_aliases(payload.actor_id), stored),
             blind_sites={str(site) for site in released_blind},
+            library=library_values(
+                {name: getattr(actor, name, None) for name in VOTE_FIELDS},
+                actor.field_sources or {},
+                locked=locked_fields_of(actor),
+            ),
             prior_anchors=prior_anchor_sites(
                 stored,
                 actor.name,
@@ -465,11 +471,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             ),
         )
         await self._honor_manual_reviews(payload.actor_id, resolution)
-        settle_ties_against_stored(
-            resolution, {f: getattr(actor, f) for f in ("height", "bust", "waist", "hip")}, actor.field_sources
-        )  # (fork)
-        if guard_single_source_birthday(resolution, actor.birthday):  # (fork) Q207: 不跟任何开关, 一直开着
-            rec.warning("actor single-source birthday differs from stored, kept stored", actor_id=payload.actor_id)
+        # (fork) 库内值对平票与单一来源改生日的保护 (Q207) 已在 ``vote_fields(library=)`` 里按「库内一票」算 (来源是真实站点或手填才算)
         # 本次结果优先写回, 空位由库内值兜底.
         site_agg = merge_actor_checked(
             by_site,
@@ -677,6 +679,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         known_names: Mapping[str, frozenset[str]] | None = None,
         blind_sites: Collection[str] = (),
         prior_anchors: Collection[str] = (),
+        library: Mapping[str, LibraryValue] | None = None,
     ) -> Resolution:
         """每个带作品列表的站点结果与库里该演员的影片比对 (页面上别的人的共演作品不算); 规则见 ``aggregate/actor_identity.py``."""
         rec = current()
@@ -695,6 +698,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             known_names=known_names,
             blind_sites=blind_sites,
             prior_anchors=prior_anchors,
+            library=library,
         )
         for site, status in resolution.status.items():
             if status is not SiteStatus.ACCEPTED:
@@ -754,11 +758,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 kind=ActorFieldReviewKind.CONFLICT,
                 candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
                 kept_value=_scalar_of(vote.winner),
-                reason=(
-                    "独立来源票数相同, 库内现值是其中一方, 保留库内值"
-                    if vote.tiebreak == "stored"
-                    else f"独立来源票数相同, 按资料来源顺序采用 {vote.winner_site} 的值"
-                ),
+                reason=f"独立来源票数相同, 按资料来源顺序采用 {vote.winner_site} 的值",
                 resolution=AUTO_PRIORITY,
             )
             for vote in resolution.tiebreaks

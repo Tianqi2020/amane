@@ -74,6 +74,10 @@ class CostarRejudger(RowRejudger):
         noted = await self._judge_noted_name(row, listed, meta)  # (fork) Q213 名字是编辑备注 / 连写
         if noted is not None:
             return noted
+        if (
+            row.reason == CostarReason.DUPLICATE_SUSPECT
+        ):  # 第六批续 (Q207 同批): 这类待审只由旧 NFO 产生, 已停产; 存量一律撤回
+            return RejudgeOutcome.WITHDRAW, "疑似重复的旧 NFO 演员: 旧 NFO 不是可靠来源, 不作共演依据", None
         # 旧 NFO 不是可靠来源 (用户 12-15): 只有旧 NFO 给出他的, 不当共演证据, 不进待审 (第六批 D 路).
         if row.sources and all(str(site).split(":", 1)[0] in NON_INDEPENDENT_SITES for site in row.sources):
             return RejudgeOutcome.WITHDRAW, "只有旧 NFO 给出他, 旧 NFO 不是可靠来源, 不作共演依据", None
@@ -91,8 +95,6 @@ class CostarRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, f"演员库里他与名单里的某人是同一个人 ({via})", None
         if row.name in await self._repo.actor_male_names([row.name]):
             return RejudgeOutcome.WITHDRAW, "演员库里他现在是男性", None
-        if row.reason == CostarReason.DUPLICATE_SUSPECT:
-            return RejudgeOutcome.KEEP, "疑似重复, 要人确认", None
         found = {row.name: [ids[row.name]]} if row.name in ids else {}
         checked = await self._repo.costar_identity_check(found, meta.number) if found else {}
         verdict, sites = checked.get(row.name, ("unknown", frozenset()))

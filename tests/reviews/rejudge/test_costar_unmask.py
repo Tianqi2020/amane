@@ -179,6 +179,28 @@ async def test_costar_only_from_legacy_nfo_is_not_evidence(repo: Repository) -> 
     assert outcome_of(p, rows["丁"]) is RejudgeOutcome.KEEP
 
 
+async def test_stock_duplicate_suspect_is_withdrawn_whatever_its_sources(repo: Repository) -> None:
+    """存量 duplicate_suspect (旧版本由旧 NFO 产生) 一律撤回, 不论 sources 里写了什么 (旧 NFO 不是可靠来源)."""
+    meta = await repo.upsert_metadata("HU-3", actors=["甲"])
+    assert meta.id is not None
+    await repo.replace_costar_records(
+        meta.id,
+        [
+            {
+                "name": "戊",
+                "status": "pending",
+                "reason": "duplicate_suspect",
+                "sources": ["javbus"],
+                "groups": ["javbus"],
+                "written": {"javbus": "戊", "_duplicate_of": "甲"},
+            }
+        ],
+    )
+    rows = {r.record.name: r.record.id or 0 for r in (await repo.list_costar_rows(status=None, offset=0, limit=20))[0]}
+    p = await preview(repo, RejudgeKind.COSTAR)
+    assert outcome_of(p, rows["戊"]) is RejudgeOutcome.WITHDRAW
+
+
 async def test_drop_listed_costars_after_legacy_import() -> None:
     """写库前: 待审共演里名字已在最终名单里的清掉; 别的待审与已补入的不动."""
     from types import SimpleNamespace

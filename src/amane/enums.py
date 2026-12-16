@@ -352,3 +352,7 @@ class UnmaskDecisionAction(StrEnum):
 
 FAILURE_REASON_PREFIX = "裁决请求失败："
 """请求失败 (超时、CLI 报错、内容审核拦截) 或答复无法解析时写进判定记录的理由前缀; 与「模型判定定不下」(理由是模型自己写的) 区分."""
+
+
+LIBRARY_SITE = "库内"
+"""演员字段计票里库里已有值的「站名」(见 ``aggregate/actor_identity.py::vote_fields(library=)``); 待审候选里只有它给出的取值不进指纹."""
