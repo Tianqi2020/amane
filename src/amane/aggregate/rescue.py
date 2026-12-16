@@ -17,13 +17,15 @@
 """
 
 import dataclasses
+import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from ..crawlers.models import FilmActor, MediaMetadata
+from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS
+from ..crawlers.work_number import canonical_number
 from ..enums import ActorGender, MetadataField
 from .actor_merge import ExtraCostar, gender_key, site_group
 from .identity import (
@@ -75,6 +77,8 @@ class RescueReason(StrEnum):
     """一致的维度不足两个, 比不出是不是同一片."""
     NO_REFERENCE = "rescue_no_reference"
     """前两段没有任何可比的参照."""
+    UNVERIFIED = "rescue_unverified"
+    """前两段没有参照, 兜底站之间也没凑够独立佐证 (见 ``judge_without_reference``): 不写入影片字段, 转身份待审."""
 
 
 def has_non_male_actor(result: AggregatedMetadata) -> bool:
@@ -194,9 +198,11 @@ class RescueExclusion(SiteExclusion):
     """被丢弃的兜底结果: 在站级排除记录上加丢弃原因."""
 
     reason: str | None = None
+    agree: list[str] = field(default_factory=list)
+    """一致的维度 (``rescue_unsure`` 时只有不足两个, 没有冲突维度, 理由要靠它与 ``reason`` 才看得懂)."""
 
     def to_dict(self) -> dict[str, Any]:
-        return {**super().to_dict(), "reason": self.reason}
+        return {**super().to_dict(), "reason": self.reason, "agree": list(self.agree)}
 
 
 @dataclass(frozen=True)
@@ -221,6 +227,7 @@ class RescueVerdict:
             differences=[],
             needs_review=False,
             reason=str(self.reason) if self.reason is not None else None,
+            agree=[str(d) for d in self.agree],
         )
 
 
@@ -272,6 +279,111 @@ def judge_rescue(
             site, accepted=False, reason=reason, agree=agree, references=ref_sites, comparisons=comparisons
         )
     return RescueVerdict(site, accepted=True, reason=None, agree=agree, references=ref_sites, comparisons=comparisons)
+
+
+@dataclass(frozen=True)
+class NoReferenceVerdict:
+    """没有参照时, 一个兜底结果的判定 (``judge_without_reference``)."""
+
+    key: str
+    site: str
+    accepted: bool
+    basis: str = ""
+    """采信的依据: ``peers`` (两个以上独立站点组给出同一部) / ``duration`` (片长与文件吻合加一项正面印证); 没采信为空."""
+    agree: tuple[Dimension, ...] = ()
+    supporters: tuple[str, ...] = ()
+    conflicts_with: tuple[str, ...] = ()
+    comparisons: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+
+
+_CID_IN_URL = re.compile(r"cid=([^/&?]+)")
+ARCHIVE_DMM_SITE = "wayback_dmm"
+
+
+def has_exact_archive_cid(site: str, meta: MediaMetadata, number: str) -> bool:
+    """网页存档里的 DMM 原页 (``wayback_dmm``) 且原页网址里的 cid 与番号精确对应: 可当强参照 (一项一致就够凑数).
+
+    只说明「这个 cid 的旧页」对应这个番号; 同番号有多部片 (撞号) 时它仍可能是其中一部, 所以强参照只降低凑数门槛,
+    不单独定身份 (仍须有另一个站的正面印证, 或片长与文件吻合), 并且与任何站有冲突维度都不采信.
+    """
+    if site != ARCHIVE_DMM_SITE or not meta.source_url:
+        return False
+    found = _CID_IN_URL.search(meta.source_url)
+    return found is not None and canonical_number(found.group(1)) == canonical_number(number)
+
+
+def judge_without_reference(
+    items: Sequence[tuple[str, str, MediaMetadata]],
+    number: str,
+    file_duration: FileDuration | None = None,
+    known_male: Collection[str] = (),
+) -> dict[str, NoReferenceVerdict]:
+    """前两段没有任何可比数据 (主链全落空) 时, 兜底结果之间互相印证; ``items`` 是 (节点键, 站名, 结果).
+
+    旧 NFO 不当参照 (调用方不传). 一个结果被采信 (``accepted``) 满足其一, 且任何情形下都不能与别的站点组有冲突维度占上风:
+
+    - ``peers``: 至少一个**独立站点组** (``site_group``: dmm / r18dev / wayback_dmm 同组) 的结果与它一致, 一致维度 >= ``MIN_AGREE_DIMENSIONS``
+      (日期 / 片长 / 演员 / 标题); 其中有 cid 与番号精确对应的存档页 (``has_exact_archive_cid``) 时一项非片长维度一致即可.
+      支持的站点组数必须多于有冲突的站点组数.
+    - ``duration``: 它的片长与文件实际时长吻合 (``FileDuration.matches``), 且没有任何站点组与它冲突, 另有一项正面印证
+      (与某个独立站点组有一项非片长维度一致, 或它是 cid 精确对应的存档页).
+
+    其余一律不采信 (宁缺毋滥), 由调用方记身份待审并留下快照.
+    """
+    parsed: list[tuple[str, str, SiteView, bool]] = []
+    for key, site, meta in items:
+        views = build_views([(site, meta)])
+        if views:
+            parsed.append((key, site, _non_male_view(views[0], known_male), has_exact_archive_cid(site, meta, number)))
+    out: dict[str, NoReferenceVerdict] = {}
+    for key, site, view, strong in parsed:
+        support: dict[str, list[Dimension]] = {}
+        opposing: dict[str, tuple[Dimension, ...]] = {}
+        positive: set[str] = set()
+        comparisons: dict[str, dict[str, list[str]]] = {}
+        for other_key, other_site, other, other_strong in parsed:
+            if other_key == key or site_group(other_site) == site_group(site):
+                continue
+            pair = compare_views(other, view)
+            if pair.agree or pair.conflict:
+                comparisons[other_site] = {
+                    "agree": [str(d) for d in pair.agree],
+                    "conflict": [str(d) for d in pair.conflict],
+                }
+            if pair.conflict:
+                opposing[site_group(other_site)] = pair.conflict
+                continue
+            non_runtime = [d for d in pair.agree if d is not Dimension.RUNTIME]
+            if non_runtime:
+                positive.add(site_group(other_site))
+            enough = len(pair.agree) >= MIN_AGREE_DIMENSIONS or (len(non_runtime) >= 1 and (strong or other_strong))
+            if enough:
+                support.setdefault(site_group(other_site), []).extend(pair.agree)
+        agree = tuple(dict.fromkeys(d for dims in support.values() for d in dims))
+        conflicts = tuple(
+            other_site
+            for other_key, other_site, _, _ in parsed
+            if other_key != key and site_group(other_site) in opposing
+        )
+        supporters = tuple(
+            other_site
+            for other_key, other_site, _, _ in parsed
+            if other_key != key and site_group(other_site) in support
+        )
+        basis = ""
+        if support and len(support) > len(opposing):
+            basis = "peers"
+        elif (
+            not opposing
+            and file_duration is not None
+            and file_duration.matches(view.runtime) is True
+            and (strong or positive)
+        ):
+            basis = "duration"
+        out[key] = NoReferenceVerdict(key, site, bool(basis), basis, agree, supporters, conflicts, comparisons)
+    for key, site, _meta in items:
+        out.setdefault(key, NoReferenceVerdict(key, site, False))
+    return out
 
 
 # 快照里始终保留的键: 番号 (模型必填)、来源网址 / 外部 ID / 存档引用 (描述来源本身, 不是对影片的陈述).
