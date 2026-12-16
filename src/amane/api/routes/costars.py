@@ -4,7 +4,8 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import CostarStatus
+from ...db.models import CostarStatus, SortOrder
+from ...db.review_sort import CostarSortField
 from ..deps import RepoDep
 from ..models.costars import CostarDecisionResponse, CostarListResponse
 from ..support.costars import costar_item
@@ -19,8 +20,12 @@ async def list_costar_records(
     metadata_id: int | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    sort: CostarSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> CostarListResponse:
-    rows, total = await repo.list_costar_rows(status=status, offset=offset, limit=limit, metadata_id=metadata_id)
+    rows, total = await repo.list_costar_rows(
+        status=status, offset=offset, limit=limit, metadata_id=metadata_id, sort=sort, order=order
+    )
     return CostarListResponse(
         items=[costar_item(row.record, number=row.number, title=row.title) for row in rows], total=total
     )
