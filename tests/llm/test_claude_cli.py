@@ -160,6 +160,8 @@ async def test_usage_limit_enters_cooldown_once(fake_run: Any, tmp_path: Any) ->
     warnings = [e for e in logs if e["log_level"] == "warning"]
     assert len(warnings) == 1 and "usage limited" in warnings[0]["event"]
     assert client.cooling_down()
+    assert client.cooldown_until is not None  # 冷却结束时刻对外可读 (冷却后自动重裁据此等到结束)
+    assert (await client.ask_answer("A-4", "s", "u")).failure == "额度冷却中"
 
 
 @pytest.mark.parametrize(

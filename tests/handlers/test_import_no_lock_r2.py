@@ -234,7 +234,7 @@ async def _actor_row(repo: Repository, meta_id: int) -> NfoFieldReview:
 async def test_no_llm_pending_actor_row_is_stable_across_file_import_and_plain_scrape(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """P14: 没有大模型时演员冲突待审、理由为空; 普通刮削不套兜底规则, 与带文件导入一致, 交替跑不变."""
+    """P14: 旧 NFO [甲, 乙] 被网上 [甲, 乙, 丙] 完整包含 -> 规则 1b 直接采用网上, 不需要大模型; 普通刮削与带文件导入一致, 交替跑不变."""
     media_id = await _actors_case(repo, tmp_path)
     handler = _handler(repo, resource_store, ThreeActorCrawler(), None)
     seen = []
@@ -245,7 +245,8 @@ async def test_no_llm_pending_actor_row_is_stable_across_file_import_and_plain_s
         seen.append((meta.actors, row.status, row.reason))
 
     assert len(set(map(str, seen))) == 1
-    assert seen[0] == (["演员甲", "演员乙"], NfoReviewStatus.PENDING, "")
+    names, status, reason = seen[0]
+    assert names == ["演员甲", "演员乙", "演员丙"] and status is NfoReviewStatus.LLM and "完整包含" in reason
 
 
 # --- 建议 3: 人工判定后又解锁的字段交还给程序, 两条路径交替不来回变 ---
@@ -319,8 +320,8 @@ async def test_find_legacy_nfo_skips_amane_movie_nfo_mirror(tmp_path: Path) -> N
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("adjudicator", "status"),
-    [(None, NfoReviewStatus.PENDING), (FakeAdjudicator(Choice.UNDECIDED), NfoReviewStatus.LLM)],
-    ids=["no_llm_pending", "undecided_fallback_rule"],
+    [(None, NfoReviewStatus.LLM), (FakeAdjudicator(Choice.UNDECIDED), NfoReviewStatus.LLM)],
+    ids=["no_llm_rule_1b", "undecided_rule_1b"],
 )
 async def test_full_reimport_unlocked_actors_follow_rules_end_to_end(
     repo: Repository,
@@ -329,8 +330,8 @@ async def test_full_reimport_unlocked_actors_follow_rules_end_to_end(
     adjudicator: FakeAdjudicator | None,
     status: NfoReviewStatus,
 ) -> None:
-    """旧版本留下的演员锁在全量重导时解开; 旧 NFO [甲, 乙] 与网上 [甲, 乙, 丙] 冲突 (旧 NFO 里没有网上名单之外的人, 不触发 Q178 的筛选): 没有大模型 -> 待审暂用 NFO 名单;
-    大模型判不了 -> 兜底规则 2 (只有一个站) 保留 NFO. 两种情况最终写进去的都是 NFO 名单, 旧值不留."""
+    """旧版本留下的演员锁在全量重导时解开; 旧 NFO [甲, 乙] 被网上 [甲, 乙, 丙] 完整包含 (不触发 Q178 的筛选): 规则 1b 先于大模型直接采用网上,
+    有没有大模型都一样 (模型不会被问到). 最终写进去的是网上名单, 旧值不留."""
     media_id = await _actors_case(repo, tmp_path)
     await _handler(repo, resource_store, ThreeActorCrawler(), None).handle(_payload(media_id, reset=False))
     meta = await _meta(repo)
@@ -340,11 +341,11 @@ async def test_full_reimport_unlocked_actors_follow_rules_end_to_end(
     await _handler(repo, resource_store, ThreeActorCrawler(), adjudicator).handle(_payload(media_id, reset=True))
 
     after = await _meta(repo)
-    assert after.actors == ["演员甲", "演员乙"] and "actors" not in after.locked_fields
+    assert after.actors == ["演员甲", "演员乙", "演员丙"] and "actors" not in after.locked_fields
     row = await _actor_row(repo, _id(meta))
-    assert row.status is status
+    assert row.status is status and "完整包含" in row.reason
     if adjudicator is not None:
-        assert "演员只有 javdb 一个来源" in row.reason
+        assert F.ACTORS not in [f for call in adjudicator.calls for f in call]
 
 
 # --- 第 3 轮审核: 必修 1 (盖了「字段被手改」的待审行, 解锁后不当大模型答过的沿用), 建议 1 (退路自身出错), N4 ---
@@ -388,9 +389,11 @@ async def test_unlocked_title_with_locked_note_is_rejudged_on_both_paths(
 
 @pytest.mark.asyncio
 async def test_unlocked_actors_with_locked_note_stay_consistent_without_llm(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, no_superset_rule: None
 ) -> None:
-    """Q13: 没有大模型时, 盖了「字段被手改」的演员待审行在解锁后: 普通刮削不套兜底规则, 与带文件导入一致, 交替不变."""
+    """Q13: 没有大模型时, 盖了「字段被手改」的演员待审行在解锁后: 普通刮削不套兜底规则, 与带文件导入一致, 交替不变.
+
+    夹具里旧 NFO 被网上完整包含, 规则 1b 会直接结案, 所以这里关掉规则 1b, 保留对这条待审路径的覆盖."""
     media_id = await _actors_case(repo, tmp_path)
     handler = _handler(repo, resource_store, ThreeActorCrawler(), None)
     await handler.handle(_payload(media_id, reset=False))
