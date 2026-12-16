@@ -311,7 +311,7 @@ async def test_find_legacy_nfo_skips_amane_movie_nfo_mirror(tmp_path: Path) -> N
     user_nfo = video.parent / "other.nfo"
     user_nfo.write_bytes(b"<movie><num>ABC-123</num><title>user</title></movie>")
     found = await find_legacy_nfo(video, "ABC-123")
-    assert found is not None and found[0].name == "other.nfo"
+    assert found is not None and found.path.name == "other.nfo"
 
 
 # --- 建议 6: 演员解锁后, 冲突照规则 1 / 兜底规则走, 最终写进去的演员名单 ---

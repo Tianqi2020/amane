@@ -6,10 +6,14 @@
 图片字段不输出: 本地图片由整理时「只补缺」保留在原处, 不经 Resource 下载链路.
 """
 
+import hashlib
+import os
 import re
 import time
 import xml.etree.ElementTree as ET  # 本地用户文件; expat 不取外部实体, 且自带实体膨胀防护
 from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
@@ -21,7 +25,7 @@ from ...parsing.nfo_files import NFO_BACKUP_SUFFIX, NFO_SUFFIX, is_nfo_backup, m
 from ...utils.text import strip_promo_boilerplate
 from ...utils.threads import in_thread
 from ..base import Crawler, CrawlerProfile
-from ..http import capture_detail
+from ..http import CapturedPage, capture_detail, record_source_page
 from ..models import FetchOptions, FilmActor, MediaMetadata, SearchQuery
 
 if TYPE_CHECKING:
@@ -224,18 +228,65 @@ def nfo_number(content: bytes) -> str | None:
     return _text(root, "num") if root is not None else None
 
 
-def _read_limited(path: Path) -> bytes | None:
+@dataclass(frozen=True)
+class LegacyNfoFile:
+    """读到的旧 NFO: 路径、原文与读取时的文件信息 (大小、修改时间、哈希), 第一层的页面记录用."""
+
+    path: Path
+    content: bytes
+    size: int
+    mtime_ns: int
+    sha256: str
+    is_backup: bool
+
+    @property
+    def mtime(self) -> datetime:
+        return datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=self.mtime_ns // 1000)
+
+
+def _read_limited(path: Path) -> tuple[bytes, os.stat_result] | None:
     try:
-        if path.stat().st_size > _MAX_NFO_BYTES:
+        stat = path.stat()
+        if stat.st_size > _MAX_NFO_BYTES:
             return None
-        return path.read_bytes()
+        return path.read_bytes(), stat
     except OSError:
         return None
 
 
+def _legacy_file(path: Path, read: tuple[bytes, os.stat_result]) -> LegacyNfoFile:
+    content, stat = read
+    return LegacyNfoFile(
+        path=path,
+        content=content,
+        size=len(content),
+        mtime_ns=stat.st_mtime_ns,
+        sha256=hashlib.sha256(content).hexdigest(),
+        is_backup=is_nfo_backup(path),
+    )
+
+
+def nfo_source_page(found: LegacyNfoFile, *, fetched_at: datetime | None = None) -> CapturedPage:
+    """旧 NFO 文件作为第一层的一份「页面」: 原文进原文库 (按哈希去重、只留本机), 文件信息记在页面的来源列里."""
+    return CapturedPage(
+        method="FILE",
+        url=str(found.path),
+        final_url=None,
+        http_status=None,
+        content_type="application/xml",
+        fetched_at=fetched_at or datetime.now(UTC),
+        rendered=False,
+        truncated=False,
+        body=found.content,
+        origin_kind="file",
+        origin_time=found.mtime,
+        origin_detail={"size": found.size, "mtime_ns": found.mtime_ns, "is_backup": found.is_backup},
+    )
+
+
 @in_thread
-def find_legacy_nfo(video_path: Path, number: str) -> tuple[Path, bytes] | None:
-    """定位视频对应的旧 NFO 并读出字节.
+def find_legacy_nfo(video_path: Path, number: str) -> LegacyNfoFile | None:
+    """定位视频对应的旧 NFO 并读出字节 (连同大小、修改时间、哈希).
 
     先找与视频同名的 ``.nfo.bak`` / ``.nfo``; 找不到时 (多分集共用一份 NFO 等) 在同目录里找 ``<num>``
     与番号一致的那一份, 备份优先. 同名文件不校验 ``<num>``: 旧 NFO 的番号本身可能写错.
@@ -246,9 +297,9 @@ def find_legacy_nfo(video_path: Path, number: str) -> tuple[Path, bytes] | None:
     same_name = directory / f"{video_path.stem}{NFO_SUFFIX}"
     for candidate in (nfo_backup_path(same_name), same_name):
         if candidate.is_file():
-            content = _read_limited(candidate)
-            if content is not None and mirror_source_name(content) is None:
-                return candidate, content
+            read = _read_limited(candidate)
+            if read is not None and mirror_source_name(read[0]) is None:
+                return _legacy_file(candidate, read)
 
     try:
         entries = sorted(directory.iterdir(), key=lambda p: (not is_nfo_backup(p), p.name))
@@ -261,12 +312,12 @@ def find_legacy_nfo(video_path: Path, number: str) -> tuple[Path, bytes] | None:
             continue
         if not entry.is_file():
             continue
-        content = _read_limited(entry)
-        if content is None or mirror_source_name(content) is not None:
+        read = _read_limited(entry)
+        if read is None or mirror_source_name(read[0]) is not None:
             continue
-        found = nfo_number(content)
+        found = nfo_number(read[0])
         if found is not None and _normalize_number(found) == wanted:
-            return entry, content
+            return _legacy_file(entry, read)
     return None
 
 
@@ -301,13 +352,29 @@ class LocalNfoCrawler(Crawler):
         if found is None:
             self.logger.info("miss", duration_s=elapsed)
             return None
-        path, content = found
-        result = parse_nfo(content, query.number, tag_rules=self._tag_rules)
+        path = found.path
+        self._record_file(found)
+        result = parse_nfo(found.content, query.number, tag_rules=self._tag_rules)
         if result is None:
             self.logger.warning("nfo unparsable", path=str(path))
             return None
         self.logger.info("hit", path=str(path), title=result.title, duration_s=elapsed)
         return result
+
+    @staticmethod
+    def _record_file(found: LegacyNfoFile) -> None:
+        """读到的文件放进当前详情阶段的截取器 (第一层按页面记下路径、大小、修改时间与原文哈希)."""
+        page = nfo_source_page(found)
+        record_source_page(
+            method=page.method,
+            url=page.url,
+            body=page.body,
+            content_type=page.content_type,
+            origin_kind="file",
+            origin_time=page.origin_time,
+            origin_detail=page.origin_detail,
+            fetched_at=page.fetched_at,
+        )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         return None
