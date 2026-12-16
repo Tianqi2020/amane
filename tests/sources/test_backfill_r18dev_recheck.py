@@ -89,7 +89,9 @@ async def test_same_edition_is_recorded_as_a_real_observation_with_the_release_y
     await _movie(repo)
     seen: list[tuple[str, int | None]] = []
 
-    async def fake(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+    async def fake(
+        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+    ):
         seen.append((number, year))
         return _detail("ssis00497")
 
@@ -115,7 +117,9 @@ async def test_other_edition_is_not_written_as_a_snapshot(
     """镜像库里同号查到的是另一版 (内容 id 对不上): 不写快照, 只记 ``edition_mismatch`` 尝试."""
     await _movie(repo, content_id="ssis00497")
 
-    async def fake(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+    async def fake(
+        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+    ):
         return _detail("1ssis00497v")
 
     monkeypatch.setattr(R18Repository, "get_detail", fake)
@@ -132,7 +136,9 @@ async def test_not_in_mirror_records_only_an_attempt(
 ) -> None:
     await _movie(repo)
 
-    async def fake(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+    async def fake(
+        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+    ):
         return None
 
     monkeypatch.setattr(R18Repository, "get_detail", fake)
@@ -150,7 +156,9 @@ async def test_after_id_resumes_past_already_processed_movies(
     first = await _movie(repo)
     calls: list[str] = []
 
-    async def fake(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+    async def fake(
+        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+    ):
         calls.append(number)
         return _detail("ssis00497")
 
