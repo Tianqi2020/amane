@@ -16,9 +16,11 @@ import {
 import { notifications } from "@mantine/notifications";
 import { IconBellMinus, IconBellPlus, IconClockPlay, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
-import { useUrlPage } from "@/lib/url-state";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useMemo, useState, type ReactNode } from "react";
+import { SortableTh } from "@/components/common/sortable-th";
+import { useSortedRows, type SortAccessors } from "@/lib/table-sort";
+import { useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   listSchedulesOptions,
@@ -37,6 +39,23 @@ import { notificationColor, toneColor } from "@/lib/ui-colors";
 import { invalidateSeriesQueries } from "./series-queries";
 
 /** 订阅页签顶部: 订阅刷新的定时任务 (周期在「定时任务」页调整); 没有时给一个立即刷新按钮. */
+/** (fork) 定时任务并入任务页的分页 (`/tasks?tab=schedules`). Anchor 的多态属性不带路由类型, 用 href + 站内导航. */
+function SchedulesAnchor({ children }: { children: ReactNode }) {
+  const navigate = useNavigate();
+  return (
+    <Anchor
+      href="/tasks?tab=schedules"
+      size="sm"
+      onClick={(event) => {
+        event.preventDefault();
+        void navigate({ to: "/tasks", search: { tab: "schedules" } });
+      }}
+    >
+      {children}
+    </Anchor>
+  );
+}
+
 function RefreshScheduleRow() {
   const { t } = useTranslation(["seriesGaps", "common"]);
   const { data } = useQuery(listSchedulesOptions());
@@ -84,9 +103,7 @@ function RefreshScheduleRow() {
               >
                 {t("subscriptions.refreshNow")}
               </Button>
-              <Anchor component={Link} to="/schedules" size="sm">
-                {t("subscriptions.adjustSchedule")}
-              </Anchor>
+              <SchedulesAnchor>{t("subscriptions.adjustSchedule")}</SchedulesAnchor>
             </Group>
           </Group>
         )}
@@ -118,9 +135,7 @@ function RefreshScheduleRow() {
               >
                 {t("subscriptions.runNow")}
               </Button>
-              <Anchor component={Link} to="/schedules" size="sm">
-                {t("subscriptions.adjustSchedule")}
-              </Anchor>
+              <SchedulesAnchor>{t("subscriptions.adjustSchedule")}</SchedulesAnchor>
             </Group>
           </Group>
         ))}
@@ -130,6 +145,15 @@ function RefreshScheduleRow() {
 }
 
 const PAGE_SIZE = 50;
+
+const SORT_FIELDS = ["series", "subscribed", "refreshed", "new"] as const;
+type SortField = (typeof SORT_FIELDS)[number];
+const SORT_ACCESSORS: SortAccessors<SeriesCatalogItem, SortField> = {
+  series: (item) => item.series[0]?.name ?? item.name,
+  subscribed: (item) => item.subscribed_at,
+  refreshed: (item) => item.refreshed_at,
+  new: (item) => item.counts.new,
+};
 
 function matchesQuery(item: SeriesCatalogItem, query: string): boolean {
   const needle = query.trim().toLowerCase();
@@ -148,14 +172,16 @@ export function SeriesSubscriptionsTab() {
   const [onlySubscribed, setOnlySubscribed] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const [page, setPage] = useUrlPage();
+  const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
 
-  const visible = useMemo(
+  const filtered = useMemo(
     () =>
       (data?.items ?? []).filter(
         (item) => matchesQuery(item, query) && (!onlySubscribed || item.subscribed),
       ),
     [data, query, onlySubscribed],
   );
+  const visible = useSortedRows(filtered, SORT_ACCESSORS, sortBy, order);
   const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageItems = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
@@ -282,12 +308,34 @@ export function SeriesSubscriptionsTab() {
                     aria-label={t("subscriptions.selectAll")}
                   />
                 </Table.Th>
-                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colSeries")}</Table.Th>
-                <Table.Th style={{ whiteSpace: "nowrap" }}>
-                  {t("subscriptions.colSubscribed")}
-                </Table.Th>
-                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("colRefreshed")}</Table.Th>
-                <Table.Th style={{ whiteSpace: "nowrap" }}>{t("subscriptions.colNew")}</Table.Th>
+                <SortableTh
+                  field="series"
+                  label={t("colSeries")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="subscribed"
+                  label={t("subscriptions.colSubscribed")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="refreshed"
+                  label={t("colRefreshed")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
+                <SortableTh
+                  field="new"
+                  label={t("subscriptions.colNew")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                />
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>

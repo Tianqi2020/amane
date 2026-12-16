@@ -18,6 +18,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import {
+  getPlaceholderReviewOptions,
   listNfoReviewsOptions,
   listNfoReviewsQueryKey,
   listUnresolvedQueryKey,
@@ -27,11 +28,13 @@ import type {
   MetadataField,
   NfoReviewChoice,
   NfoReviewItem,
+  NfoReviewSortField,
   NfoReviewStatus,
 } from "@/client/types.gen";
 import { CountBadge } from "@/components/common/count-badge";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { PageHeader } from "@/components/common/page-header";
+import { SortableTh } from "@/components/common/sortable-th";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import {
   FacetDedupReviews,
@@ -45,6 +48,8 @@ import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { RetryToolbar } from "@/components/reviews/retry-toolbar";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { useReviewRetry } from "@/components/reviews/use-review-retry";
+import { OutputsCard } from "@/components/data-usage/outputs-card"; // (fork)
+import { PlaceholderReviewCard } from "@/components/data-usage/placeholder-review-card"; // (fork)
 import { SeriesFolderReviews } from "@/components/reviews/series-folder-reviews";
 import { UnmaskReviews, useUnmaskPendingCount } from "@/components/reviews/unmask-reviews";
 import { ImageReviews, useImageReviewPendingCount } from "@/components/reviews/image-reviews";
@@ -55,7 +60,7 @@ import {
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
-import { useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { OriginLink } from "@/components/common/origin-link";
 
 const TABS = [
@@ -68,6 +73,8 @@ const TABS = [
   "unmask",
   "unresolved",
   "images",
+  "outputs",
+  "placeholders",
 ] as const;
 
 const nfoReviewsSearchSchema = z.object({
@@ -80,6 +87,9 @@ const nfoReviewsSearchSchema = z.object({
   status: z.string().optional().catch(undefined),
   view: z.string().optional().catch(undefined),
   page: z.coerce.number().int().min(1).optional().catch(undefined),
+  /** (fork) 表头排序 (字段与方向); 默认顺序不写进地址. */
+  sort: z.string().optional().catch(undefined),
+  order: z.enum(["asc", "desc"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/nfo-reviews")({
@@ -89,6 +99,7 @@ export const Route = createFileRoute("/nfo-reviews")({
 });
 
 const PAGE_SIZE = 50;
+const SORT_FIELDS = ["number", "field", "verdict"] as const satisfies readonly NfoReviewSortField[];
 const STATUSES = ["pending", "llm", "manual"] as const satisfies readonly NfoReviewStatus[];
 
 type NfoValue = NfoReviewItem["nfo_value"];
@@ -310,6 +321,7 @@ function NfoReviewsPage() {
   const unmaskPending = useUnmaskPendingCount();
   const imagePending = useImageReviewPendingCount();
   const unresolvedBlocked = useUnresolvedBlockedCount();
+  const placeholderPending = useQuery(getPlaceholderReviewOptions()).data?.suspects.length ?? 0;
   return (
     <Stack gap="md">
       <PageHeader title={t("title")} />
@@ -374,6 +386,17 @@ function NfoReviewsPage() {
           >
             {t("tabs.images")}
           </Tabs.Tab>
+          <Tabs.Tab value="outputs">{t("tabs.outputs")}</Tabs.Tab>
+          <Tabs.Tab
+            value="placeholders"
+            rightSection={
+              placeholderPending > 0 ? (
+                <CountBadge count={placeholderPending} color={toneColor("warning")} />
+              ) : undefined
+            }
+          >
+            {t("tabs.placeholders")}
+          </Tabs.Tab>
         </ScrollTabsList>
         <Tabs.Panel value="nfo" pt="md">
           <NfoConflicts film={film} />
@@ -402,6 +425,13 @@ function NfoReviewsPage() {
         <Tabs.Panel value="images" pt="md">
           <ImageReviews film={film} />
         </Tabs.Panel>
+        {/* (fork) 原在数据管理页: 成果清单核对、占位图审核. */}
+        <Tabs.Panel value="outputs" pt="md">
+          <OutputsCard />
+        </Tabs.Panel>
+        <Tabs.Panel value="placeholders" pt="md">
+          <PlaceholderReviewCard />
+        </Tabs.Panel>
       </Tabs>
     </Stack>
   );
@@ -412,6 +442,7 @@ function NfoConflicts({ film }: { film?: number }) {
   const queryClient = useQueryClient();
   const [status, setStatus] = useUrlEnum("status", STATUSES, "pending");
   const [page, setPage] = useUrlPage();
+  const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
   const [customTarget, setCustomTarget] = useState<NfoReviewItem | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
   const retry = useReviewRetry();
@@ -422,6 +453,8 @@ function NfoConflicts({ film }: { film?: number }) {
         status,
         offset: (page - 1) * PAGE_SIZE,
         limit: PAGE_SIZE,
+        sort: sortBy,
+        order,
         ...(film != null ? { metadata_id: film } : {}),
       },
     }),
@@ -531,11 +564,32 @@ function NfoConflicts({ film }: { film?: number }) {
                     />
                   </Table.Th>
                 )}
-                <Table.Th w={150}>{t("columns.number")}</Table.Th>
-                <Table.Th w={100}>{t("columns.field")}</Table.Th>
+                <SortableTh
+                  field="number"
+                  label={t("columns.number")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                  w={150}
+                />
+                <SortableTh
+                  field="field"
+                  label={t("columns.field")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                  w={100}
+                />
                 <Table.Th>{t("columns.nfo")}</Table.Th>
                 <Table.Th>{t("columns.online")}</Table.Th>
-                <Table.Th w={180}>{t("columns.verdict")}</Table.Th>
+                <SortableTh
+                  field="verdict"
+                  label={t("columns.verdict")}
+                  sortBy={sortBy}
+                  order={order}
+                  onSort={onSort}
+                  w={180}
+                />
                 <Table.Th w={320}>{t("columns.actions")}</Table.Th>
               </Table.Tr>
             </Table.Thead>

@@ -21,13 +21,10 @@
 | **Manage** | `/libraries/$libraryId` | `routes/libraries.$libraryId.tsx` | `components/library/` (文件表与扫描 / 整理入口) |
 | **Manage** | `/plugins` | `routes/plugins.tsx` | `components/plugins/`, `components/path-picker/` |
 | **Manage** | `/feeds/sources` | `routes/feeds.sources.tsx` | `components/feeds/feed-sources-table.tsx`, `lib/feeds/opml.ts` |
-| **Ops** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/` |
-| **Ops** | `/schedules` | `routes/schedules.tsx` | `components/cron-picker/`, `lib/cron.ts` |
-| **Ops** | `/logs` | `routes/logs.tsx` | `components/log/`, `stores/logs.ts` |
+| **Ops** | `/tasks` | `routes/tasks.tsx` | `components/task/task-tree.tsx`, `lib/task/`; `?tab=schedules` 是定时任务分页 (`components/schedule/schedules-page.tsx`, `components/cron-picker/`, `lib/cron.ts`); 旧地址 `/schedules` 重定向到这里 |
 | **Ops** | `/series-gaps` | `routes/series-gaps.tsx` | 系列补全总览; 系列详情页 (`/catalog/series/$facetId`) 的「全部作品」区在 `components/series/` |
-| **Ops** | `/data` | `routes/data.tsx` | `components/data-usage/`, `lib/data-usage.ts`; 名称与说明由前端按后端的 `type` 翻译 (`dataUsage` 命名空间), 媒体库不随页面扫描, 点「统计媒体库」才请求 |
 | **Ops** | `/nfo-reviews` | `routes/nfo-reviews.tsx` | 分页 (`?tab=`): NFO 冲突、系列文件夹、重复影片、视频身份、分类重名 (`components/reviews/`); 导入 / 还原入口在 `components/library/library-media-table.tsx` |
-| **Ops** | `/network` | `routes/network.tsx` | `components/network-check/`, `hooks/use-network-check.ts` |
+| **Ops** | `/system` | `routes/system.tsx` | 分页 (`?tab=logs\|network\|data`): 日志 (`components/log/logs-page.tsx`, `stores/logs.ts`)、网络检测 (`components/network-check/`, `hooks/use-network-check.ts`)、数据管理 (`components/data-usage/`, `lib/data-usage.ts`; 名称与说明由前端按后端的 `type` 翻译 (`dataUsage` 命名空间), 媒体库不随页面扫描, 点「统计媒体库」才请求); 旧地址 `/logs` `/network` `/data` 重定向到这里 |
 | **Settings** | `/settings` | `routes/settings.tsx` | `components/schema-form/`, `hooks/use-config.ts` |
 
 弃置 (`components/metadata/discard.tsx`): 详情页的「弃置」按钮与对话框 (预设多选加自填原因加评价)、弃置态面板 (原因、评价、压缩包位置, 撤销前先查 `discard/archives`, 压缩包缺失只提供「只清除弃置状态」), 提交后轮询任务到结束再刷新; 弃置态不挂播放面板, 只留预告片. 列表海报卡有「弃置」角标, 浏览页有 `discarded` 三态筛选 (选项名「都显示 / 只显示弃置 / 不显示弃置」, 对应不传 / `true` / `false`, 存在 URL 搜索参数里, 默认都显示).
@@ -43,6 +40,8 @@ Settings 的表单由 `HotSettings` schema 自动生成; 左侧的分组、每�
 片库 / 演员 / 分类无独立「管理」路由, list 视图才有多选与破坏性操作; 多选批量一律走批量端点 (一次请求一次落库, 不逐条发请求), 单行按钮复用同一入口. 多选只作用于可见集合: 筛选 / 排序 / 页大小变化即清空, 翻页不清空; 不得用 key 重挂载重置多选, 那会连带销毁表格内的批量标志与弹窗. 订阅阅读器例外, 它用于跨源多选, 切换来源时不清空. Feed 相反, 阅读器与源表不共用布局. 查询预设是管理页例外: `/saved-queries` 只列已保留的预设, 全选与批量操作作用于过滤后的可见集合; 会话页的预设面板反过来只列当前会话的临时预设. 侧栏「全部 / 未分组」不经深链进入. `/feeds` 的选中态必须 `activeOptions.exact` 且忽略 search, 否则打开 `/feeds/sources` 时「订阅」也会亮.
 
 **列表默认**: 侧栏「片库 / 演员 / 订阅」按钮携带 `lib/nav-defaults.ts` 白名单内的默认列表参数 (排序、筛选、视图; 存于 ui store), 点击时经路由跳转整体替换 search, 因此 URL 仍是列表态的唯一事实来源 —— 页面内清除的筛选不会被默认重新写入. 随机排序的种子不进默认: 它是当次浏览的临时态, 每次从侧栏进入都重新抽取. 随机排序只在片库栅格视图有入口 (排序菜单), 列表视图经表头排序没有该项; 演员详情页复用同一份排序项但会过滤掉需要种子的项 (`lib/media/browse.ts` 的 `sortOptionsWithoutSeeded`), 新增消费方须照此处理. Mantine 的多态 props 把 `component={Link}` 的 `search` 收窄成 `never`, 参数只能这样送入; 中键与修饰键保留浏览器行为, 打开的地址因此不带默认参数.
+
+**表头排序**: 数据表一律用 `SortableTh`; 状态写进 URL 的 `sort` / `order` (`lib/url-state.ts::useUrlSort`, 路由须在 `validateSearch` 声明, 改排序回第 1 页, 取消排序回到接口默认顺序). 服务端分页的表必须把 `sort` / `order` 交给接口 (只排当前页会误导), 白名单字段枚举在 `db/review_sort.py`; 一次取全的表用 `lib/table-sort.ts` 前端排序 (空值恒排最后). 弹窗与嵌在别页的小表用 `useLocalSort`, 不进地址. 弹窗 / 嵌入卡片里服务端分页的表 (标签译名、成果清单问题明细、受影响的片) 用 `useLocalSort` 取状态, 同时把 `sort` / `order` 传给接口, 改排序回第 1 页.
 
 **列表筛选**: 片库与演员筛选写入 URL, 桌面面板开关按页持久化. 演员范围实时校验, 按 Enter 或离开输入组提交. 单项组不保留匹配方式; 清空保留排序与视图, 演员空性别表示不限.
 
