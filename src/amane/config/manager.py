@@ -2871,6 +2871,7 @@ class ForumConfig(SettingsModel):
             ForumSource.FICHIER,
         ],
         description="链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取",
+        json_schema_extra={"x-ordered": True},
     )
     window_mode: ForumWindowMode = Field(
         default=ForumWindowMode.OFFSCREEN,
