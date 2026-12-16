@@ -443,6 +443,8 @@ class OrganizeResult(BaseModel):
     """「整理成功后自动清除」挪进回收目录的旧文件数 (设置默认关闭)."""
     legacy_cleanup_problems: int = 0
     """自动清除没做完的影片数 (跳过 / 失败 / 出错); 原因见工作记录与任务日志, 不影响整理结果."""
+    nfo_extra_backups: int = 0
+    """覆盖 NFO 前另存了 ``X.nfo.<sha12>.bak`` 的影片数 (已有 ``.bak`` 而内容不同、现有 NFO 不是 Amane 写的)."""
     cancelled_after_finish: bool = False
     """用户取消时最后一个文件已经挪走并提交: 整理按完成记, 只是这部片的旧文件清除等收尾没做 (Q100)."""
 

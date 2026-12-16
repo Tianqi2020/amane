@@ -59,6 +59,16 @@ class ObservationCollector:
         missing = [o.key for o in self.observations if not o.pages and o.key.split(":", 1)[0] not in NON_HTTP_SITES]
         return list(dict.fromkeys(missing))
 
+    def add_observation(self, item: SiteObservation) -> None:
+        """追加一条观测; 同一任务里同站、同网址、同内容已有一条 (试判与正式导入读同一份旧 NFO) 就不重复记."""
+        if any(
+            o.key == item.key and o.detail_url == item.detail_url and o.payload == item.payload
+            for o in self.observations
+        ):
+            return
+        self._seen.add(id(item))
+        self.observations.append(item)
+
     def absorb(self, result: AggregateResult) -> None:
         for item in result.observations:
             if id(item) not in self._seen:

@@ -274,7 +274,7 @@ async def test_find_legacy_nfo(tmp_path: Path, files: dict[str, str], video: str
         assert found is None
     else:
         assert found is not None
-        assert found[0].name == expected
+        assert found.path.name == expected
 
 
 @pytest.mark.asyncio
