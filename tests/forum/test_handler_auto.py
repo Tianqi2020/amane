@@ -1,0 +1,154 @@
+"""FORUM_SEARCH 处理器与定时循环: 开关、中断原因翻成任务结果、登录状态与告警、每天北京时间 0:10 入队."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from amane.config import ForumConfig, HotSettings
+from amane.db.models import TaskType
+from amane.db.repos import TrackingRow
+from amane.forum.auto import ForumAuto, next_run_after
+from amane.forum.errors import StopReason
+from amane.forum.hub import ForumHub
+from amane.forum.plan import BEIJING, ORIGIN_MANUAL
+from amane.forum.state import LoginStatus
+from amane.handlers.forum_search import ForumSearchHandler
+from amane.handlers.models import ForumSearchPayload
+from tests.forum.test_executor import BOARD, FakeGateway, Post
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from amane.db.repository import Repository
+
+
+class _Config:
+    def __init__(self, hot: HotSettings) -> None:
+        self.hot = hot
+
+
+def _hot(*, enabled: bool = True) -> HotSettings:
+    hot = HotSettings()
+    hot.forum = ForumConfig(enabled=enabled)
+    return hot
+
+
+def _handler(
+    repo: Repository, tmp_path: Path, gateway: FakeGateway, *, enabled: bool = True
+) -> tuple[ForumSearchHandler, ForumHub]:
+    hub = ForumHub(tmp_path)
+    handler = ForumSearchHandler(
+        repo, _hot(enabled=enabled), hub, data_dir=tmp_path, gateway_factory=lambda _cfg: gateway
+    )
+    return handler, hub
+
+
+async def _add(repo: Repository, number: str) -> None:
+    now = datetime.now(UTC)
+    await repo.forum_tracking_save(
+        [TrackingRow(number, ORIGIN_MANUAL, None, now, now - timedelta(minutes=1), stop_after=now + timedelta(days=9))]
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_disabled_never_touches_the_site(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway()
+    handler, _ = _handler(repo, tmp_path, gateway, enabled=False)
+    await _add(repo, "AAA-001")
+    res = await handler.handle(ForumSearchPayload())
+    assert res.success and res.result is not None and res.result.skipped
+    assert gateway.searches == [] and not gateway.closed
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_successful_run_reports_result_and_marks_working(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("SSIS-961"))]})
+    handler, hub = _handler(repo, tmp_path, gateway)
+    await _add(repo, "SSIS-961")
+    res = await handler.handle(ForumSearchPayload())
+    assert res.success and res.result is not None
+    assert (res.result.searched, res.result.downloaded, res.result.links) == (1, 1, 1)
+    assert res.result.found_numbers == ["SSIS-961"] and res.result.boards[0].board_id == BOARD
+    assert gateway.closed and hub.state.get().status is LoginStatus.LOGGED_IN
+
+
+@pytest.mark.parametrize(
+    ("reason", "status"),
+    [(StopReason.LOGIN_REQUIRED, LoginStatus.LOGGED_OUT), (StopReason.CHALLENGE_REQUIRED, LoginStatus.NEEDS_VERIFY)],
+)
+@pytest.mark.asyncio(loop_scope="function")
+async def test_login_or_challenge_stop_fails_task_and_records_state(
+    repo: Repository, tmp_path: Path, reason: StopReason, status: LoginStatus
+) -> None:
+    gateway = FakeGateway(stop_on_search=reason)
+    handler, hub = _handler(repo, tmp_path, gateway)
+    await _add(repo, "AAA-001")
+    res = await handler.handle(ForumSearchPayload())
+    assert not res.success and res.result is not None and res.result.stopped == reason.value
+    assert res.error and "论坛" in res.error
+    assert hub.state.get().status is status and gateway.closed
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_browser_busy_is_a_skip_not_a_failure(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway(stop_on_search=StopReason.BROWSER_BUSY)
+    handler, _ = _handler(repo, tmp_path, gateway)
+    await _add(repo, "AAA-001")
+    res = await handler.handle(ForumSearchPayload())
+    assert res.success and res.result is not None and res.result.skipped
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_payload_numbers_search_exactly_those(repo: Repository, tmp_path: Path) -> None:
+    gateway = FakeGateway({"SSIS-961": [("r1", Post("SSIS-961"))]})
+    handler, _ = _handler(repo, tmp_path, gateway)
+    res = await handler.handle(ForumSearchPayload(numbers=["ssis-961"]))
+    assert res.success and gateway.searches == ["SSIS-961"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failure_result_keeps_partial_progress(repo: Repository, tmp_path: Path) -> None:
+    handler, _ = _handler(repo, tmp_path, FakeGateway())
+    assert handler.failure_result(ForumSearchPayload()) is None
+    await handler.handle(ForumSearchPayload())
+    assert handler.failure_result(ForumSearchPayload()) is not None
+
+
+def test_next_run_is_beijing_0010() -> None:
+    now = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)  # 北京 20:00
+    nxt = next_run_after(now)
+    assert nxt.astimezone(BEIJING) == datetime(2026, 12, 17, 0, 10, tzinfo=BEIJING)
+    early = datetime(2026, 12, 15, 16, 5, tzinfo=UTC)  # 北京 00:05
+    assert next_run_after(early).astimezone(BEIJING) == datetime(2026, 12, 16, 0, 10, tzinfo=BEIJING)
+    assert next_run_after(next_run_after(early)).astimezone(BEIJING) == datetime(2026, 12, 17, 0, 10, tzinfo=BEIJING)
+
+
+async def _tasks(repo: Repository) -> list[Any]:
+    return await repo.list_tasks(task_types=[TaskType.FORUM_SEARCH], limit=10)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_auto_queues_once_at_the_moment_and_not_twice(repo: Repository) -> None:
+    auto = ForumAuto(repo, _Config(_hot()))  # type: ignore[arg-type]
+    t0 = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    assert await auto.tick(t0) is None
+    assert await auto.tick(t0 + timedelta(hours=1)) is None
+    due = await auto.tick(t0 + timedelta(hours=12))
+    assert due is not None and [t.id for t in await _tasks(repo)] == [due]
+    assert await auto.tick(t0 + timedelta(hours=12, minutes=1)) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_auto_disabled_never_queues_and_skips_active(repo: Repository) -> None:
+    t0 = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    off = ForumAuto(repo, _Config(_hot(enabled=False)))  # type: ignore[arg-type]
+    await off.tick(t0)
+    assert await off.tick(t0 + timedelta(days=2)) is None and await _tasks(repo) == []
+    await repo.create_task_if_none_active(TaskType.FORUM_SEARCH, ForumSearchPayload())
+    on = ForumAuto(repo, _Config(_hot()))  # type: ignore[arg-type]
+    await on.tick(t0)
+    assert await on.tick(t0 + timedelta(days=2)) is None
+    assert len(await _tasks(repo)) == 1

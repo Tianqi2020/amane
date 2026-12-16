@@ -96,7 +96,13 @@ class FakeGateway:
 
 
 def make(
-    repo: Repository, gateway: FakeGateway, tmp_path: Path, cfg: ForumConfig | None = None, **kw: object
+    repo: Repository,
+    gateway: FakeGateway,
+    tmp_path: Path,
+    cfg: ForumConfig | None = None,
+    *,
+    pick_low: bool = False,
+    **kw: object,
 ) -> tuple[ForumExecutor, list[float]]:
     sleeps: list[float] = []
 
@@ -109,7 +115,7 @@ def make(
         cfg or ForumConfig(enabled=True),
         data_dir=tmp_path,
         sleep=sleep,
-        uniform=lambda low, high: high,
+        uniform=lambda low, high: low if pick_low else high,
         now=lambda: NOW,
         **kw,  # type: ignore[arg-type]
     )
@@ -265,6 +271,11 @@ async def test_gaps_between_requests_use_configured_range(repo: Repository, tmp_
     await executor.run()
     # 请求: 次数页 (不等) -> 搜索 -> 帖子页: 后两次各等一次, 取区间上限
     assert sleeps == [9, 9]
+    low_gateway = FakeGateway({"AAA-002": [("r2", Post("AAA-002"))]})
+    await add_manual(repo, "AAA-002")
+    low, low_sleeps = make(repo, low_gateway, tmp_path, cfg, pick_low=True)
+    await low.run(["AAA-002"])
+    assert low_sleeps == [7, 7]
 
 
 async def test_tracking_syncs_from_wanted_list_with_release_dates(repo: Repository, tmp_path: Path) -> None:

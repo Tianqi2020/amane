@@ -273,3 +273,28 @@ async def test_download_unsafe_slot_id_is_rejected(tmp_path: Path) -> None:
         await make_browser(hub).download("r1", tmp_path / "dl", allow=lambda _page: True)
     assert raised.value.category == "bad_attachment_id"
     assert page.clicks == []
+
+
+@pytest.mark.parametrize("window_mode", list(ForumWindowMode))
+@pytest.mark.parametrize("proxy", [None, "http://127.0.0.1:9"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_launch_options_follow_proxy_and_window_mode(
+    tmp_path: Path, proxy: str | None, window_mode: ForumWindowMode
+) -> None:
+    hub, seen = make_hub(tmp_path, FakePage({"/search": SEARCH_HTML}))
+    browser = ForumBrowser(hub, base_url=BASE, proxy=proxy, window_mode=window_mode)
+    await browser.search("SSIS-961")
+    await browser.aclose()
+    assert seen == [ForumLaunchOptions(proxy, window_mode)]
+
+
+@pytest.mark.parametrize("base", ["https://a.invalid", "https://b.invalid/"])
+@pytest.mark.asyncio(loop_scope="function")
+async def test_base_url_decides_the_visited_address(tmp_path: Path, base: str) -> None:
+    page = FakePage({"/search": SEARCH_HTML})
+    page.url = base
+    hub, _ = make_hub(tmp_path, page)
+    browser = ForumBrowser(hub, base_url=base, proxy=None, window_mode=ForumWindowMode.OFFSCREEN)
+    await browser.search("SSIS-961")
+    await browser.aclose()
+    assert page.goto_urls == [base.rstrip("/") + "/search?q=SSIS-961"]
