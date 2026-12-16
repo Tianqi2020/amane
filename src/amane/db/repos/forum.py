@@ -6,13 +6,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import delete, func
+from sqlalchemy import case, delete, func
 from sqlmodel import col, select
 
 from ...javlibrary_sync.codes import number_key
 from ..forum_models import ForumLink, ForumResource, ForumTracking
 from ..javlibrary_sync_models import JavlibraryWantedEntry
-from ..models import Metadata
+from ..models import Metadata, SortOrder
+from ..review_sort import ForumTrackingSortField, order_clauses
 from .base import RepositoryMixinBase, chunks
 
 if TYPE_CHECKING:
@@ -149,17 +150,44 @@ class ForumRepoMixin(RepositoryMixinBase):
             row = await session.get(ForumTracking, number_key(number))
         return _tracking(row) if row is not None else None
 
-    async def forum_tracking_list(self, *, limit: int, offset: int = 0) -> tuple[list[TrackingRow], int]:
-        """追踪列表: 还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后."""
+    async def forum_tracking_list(
+        self,
+        *,
+        limit: int,
+        offset: int = 0,
+        sort: ForumTrackingSortField | None = None,
+        order: SortOrder | None = None,
+    ) -> tuple[list[TrackingRow], int]:
+        """追踪列表: 默认还在找的 (按下次搜索时间) 在前, 找到 / 已结束的在后; ``sort`` 给定时按所选列, 同键仍按默认顺序."""
+        # 状态: 还在找 0 / 已找到 1 / 已结束 2 (与界面的状态徽标一致)
+        status = case(
+            (col(ForumTracking.found).is_(True), 1),
+            (col(ForumTracking.next_search_at).is_(None), 2),
+            else_=0,
+        )
         async with self._session() as session:
             total = (await session.exec(select(func.count()).select_from(ForumTracking))).one()
             rows = (
                 await session.exec(
                     select(ForumTracking)
                     .order_by(
-                        col(ForumTracking.next_search_at).is_(None),
-                        col(ForumTracking.next_search_at),
-                        col(ForumTracking.number),
+                        *order_clauses(
+                            {
+                                ForumTrackingSortField.NUMBER: [col(ForumTracking.number)],
+                                ForumTrackingSortField.STATUS: [status],
+                                ForumTrackingSortField.ORIGIN: [col(ForumTracking.origin)],
+                                ForumTrackingSortField.NEXT_SEARCH_AT: [col(ForumTracking.next_search_at)],
+                                ForumTrackingSortField.LAST_SEARCHED_AT: [col(ForumTracking.last_searched_at)],
+                                ForumTrackingSortField.STOP_AFTER: [col(ForumTracking.stop_after)],
+                            },
+                            sort,
+                            order,
+                            [
+                                col(ForumTracking.next_search_at).is_(None),
+                                col(ForumTracking.next_search_at),
+                                col(ForumTracking.number),
+                            ],
+                        )
                     )
                     .offset(offset)
                     .limit(limit)
