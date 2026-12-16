@@ -145,3 +145,30 @@ async def test_without_a_lineage_store_the_task_fails_cleanly(repo: Repository) 
     lineage_runtime.set_store(None)
     result = await LineageBackfillHandler(repo, None).handle(LineageBackfillPayload())
     assert result.success is False and result.error
+
+
+@pytest.mark.asyncio
+async def test_candidate_from_the_provenance_model_wins_over_a_newer_one(
+    lineage: LineageStore, repo: Repository, tmp_path: Path
+) -> None:
+    """同一个输出有两条缓存行时, 取这部片刮削来历里记的翻译模型那条 (哪怕另一条译文时间更近)."""
+    from amane.db.repos import StageEntry
+
+    cache = TranslationCache(tmp_path / "translations.db")
+    await cache.put("src", ZH, MetadataField.TITLE, "sys", "同一个译文", "model-a")
+    await cache.put("src", ZH, MetadataField.TITLE, "sys2", "同一个译文", "model-b")  # 后写入: 译文时间更近
+    meta = await repo.upsert_metadata("AAA-001", title="同一个译文")
+    assert meta.id is not None
+    await repo.record_provenance(
+        meta.id,
+        code_version="x",
+        task_id=1,
+        stages={"translate": StageEntry(fingerprint="f", values={"llm.model": "model-a"})},
+    )
+    await _judgment(lineage, "AAA-001", meta.id)
+    res = await LineageBackfillHandler(repo, cache).handle(LineageBackfillPayload())
+    assert res.result is not None and res.result.translations_matched == 1
+    conn = await lineage.connection()
+    (row,) = await ao.current_rows(conn, TRANSLATIONS, {"number": "AAA-001"})
+    assert row["model"] == "model-a" and row["note"] == "多条候选"
+    await cache.close()
