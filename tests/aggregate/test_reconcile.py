@@ -197,18 +197,18 @@ def _online(
             "2025-07-24",
         ),
         (
-            "都不等且网上只有配信日: 沿用 NFO",
+            "都不等且网上只有配信日: 取网上 (旧 NFO 不是依据, 不再沿用)",
             "2024-01-01",
             _online(release="2025-06-17", release_digital="2025-06-17"),
             Verdict.RULED,
-            "2024-01-01",
+            "2025-06-17",
         ),
         (
-            "网上没声明种类的日期: 不等也沿用 NFO",
+            "网上没声明种类的日期: 不等也取网上",
             "2024-01-01",
             _online(release="2025-06-17"),
             Verdict.RULED,
-            "2024-01-01",
+            "2025-06-17",
         ),
         (
             "NFO 没有: 取网上",
@@ -246,6 +246,22 @@ def test_ruled_release_counts_as_conflict_in_identity_assessment() -> None:
     near = compare_release("2025-06-17", online)
     assert assess_difference([far, runtime]).reasons == (R.MULTIPLE_FIELDS,)
     assert assess_difference([near, runtime]).reasons == ()
+
+
+@pytest.mark.parametrize(
+    ("nfo", "online", "review"),
+    [
+        ("2024-01-01", _online(release="2025-07-24", release_physical="2025-07-24"), True),  # 相差一年以上: 转人工审
+        ("2025-01-01", _online(release="2025-07-24", release_physical="2025-07-24"), False),  # 半年内: 只按网上定值
+        ("2011-03-01", _online(release="2013-06-17", release_digital="2013-06-17"), True),  # 只有配信日也一样
+    ],
+)
+def test_release_far_from_nfo_goes_to_review_not_nfo(nfo: str, online: AggregatedMetadata, review: bool) -> None:
+    """旧 NFO 的日期与网上结论相差一年以上: 值取网上, 另转人工审; 任何情形都不沿用旧 NFO."""
+    result = compare_release(nfo, online)
+    assert result.verdict is Verdict.RULED
+    assert result.decided == online.release
+    assert result.needs_review is review
 
 
 def test_dvd_date_vs_digital_only_is_explainable_not_conflict() -> None:

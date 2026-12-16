@@ -73,6 +73,8 @@ class SearchQuery:
     partial_result: AggregatedMetadata | None = None
     # 文件实际片长 (拿不到为 ``None``): 同一番号在来源里有片长不同的多部片时, 用来挑与文件吻合的那部.
     file_duration: FileDuration | None = None
+    # (fork) 文件实测的画面高度 (像素; 拿不到为 ``None``): 版次判定 (原版是标清的年代, 文件 ≥1080p 才算重制) 用, 见 ``aggregate/edition_decision``.
+    file_height: int | None = None
 
 
 @dataclass
@@ -185,6 +187,9 @@ class MediaMetadata(BaseModel):
     # 实体版 (DVD / 蓝光) 发售日与配信开始日; 来源按自己的日期含义声明, 无从区分的来源只填 ``release``.
     release_physical: str | None = None
     release_digital: str | None = None
+    # (fork) 再版 / 重制商品 (DMM 通販商品的商品编号带 ``so`` / ``dod`` 等后缀) 的发售日: 它是商品重新上架的日期, 不是这部片的实体发售日,
+    # 不进实体日的取值 (``aggregate/release_dates``); 空时不写进快照 (旧快照的哈希不变).
+    release_reissue: str | None = Field(default=None, exclude_if=lambda v: v is None)
     # 分钟. 外部 API 多以秒计时, 爬虫负责换算.
     runtime: int | None = None
     tags: list[str] = Field(default_factory=list)
@@ -245,7 +250,7 @@ class MediaMetadata(BaseModel):
     def _drop_non_positive_count(cls, value: int | None) -> int | None:
         return value if value is not None and value > 0 else None
 
-    @field_validator("release", "release_physical", "release_digital", mode="before")
+    @field_validator("release", "release_physical", "release_digital", "release_reissue", mode="before")
     @classmethod
     def _normalize_release(cls, value: object) -> str | None:
         # 存库为 YYYY-MM-DD; ISO 日期时间只取日; 无法解析视为缺省.
