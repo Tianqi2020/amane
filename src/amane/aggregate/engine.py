@@ -3562,7 +3562,8 @@ async def _cdn_probe_result(
     saved = cand.data.cdn_probe
     if saved is not None:
         try:
-            age = datetime.now(UTC) - datetime.fromisoformat(saved.probed_at)
+            probed = datetime.fromisoformat(saved.probed_at)
+            age = datetime.now(UTC) - (probed if probed.tzinfo is not None else probed.replace(tzinfo=UTC))
         except ValueError:
             age = None
         if age is not None and age < CDN_PROBE_TTL:
