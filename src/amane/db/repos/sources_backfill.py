@@ -87,16 +87,38 @@ class SourcesBackfillRepoMixin(RepositoryMixinBase):
     async def list_translation_candidates(self, after_id: int, limit: int) -> list[TranslationCandidateRow]:
         """``id`` 大于 ``after_id`` 的影片的标题 / 简介 / 标签 (第二层译文补记用), 按 id 升序一页."""
         async with self._session() as session:
-            stmt = (
-                select(Metadata.id, Metadata.number, Metadata.variant, Metadata.title, Metadata.plot, Metadata.tags)
-                .where(col(Metadata.id) > after_id)
-                .order_by(col(Metadata.id))
-                .limit(limit)
+            head = (
+                await session.exec(
+                    select(Metadata.id, Metadata.number, Metadata.variant, Metadata.title)
+                    .where(col(Metadata.id) > after_id)
+                    .order_by(col(Metadata.id))
+                    .limit(limit)
+                )
+            ).all()  # sqlmodel 的 select 最多 4 列: 其余两列按 id 另取
+            ids = [int(r[0]) for r in head if r[0] is not None]
+            rest = (
+                {
+                    int(r[0]): (r[1], r[2])
+                    for r in (
+                        await session.exec(
+                            select(Metadata.id, Metadata.plot, Metadata.tags).where(col(Metadata.id).in_(ids))
+                        )
+                    ).all()
+                    if r[0] is not None
+                }
+                if ids
+                else {}
             )
-            rows = (await session.exec(stmt)).all()
         return [
-            TranslationCandidateRow(int(r[0]), r[1], r[2] or "", r[3], r[4], list(r[5] or []))
-            for r in rows
+            TranslationCandidateRow(
+                int(r[0]),
+                r[1],
+                r[2] or "",
+                r[3],
+                rest.get(int(r[0]), (None, None))[0],
+                list(rest.get(int(r[0]), (None, None))[1] or []),
+            )
+            for r in head
             if r[0] is not None
         ]
 

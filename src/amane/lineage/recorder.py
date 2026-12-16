@@ -229,7 +229,8 @@ def build_values(
             row_origin = "site" if row_source and origin == "unsourced" else origin
             if row_origin == "site" and not row_source:
                 row_origin = "unsourced"
-            snap = snapshots.get(snap_key or row_source) if (snap_key or row_source) else None
+            lookup = snap_key or row_source
+            snap = snapshots.get(lookup) if lookup else None
             original = item_origins.get(item) if isinstance(item, str) else None
             rows.append(
                 value_row(
