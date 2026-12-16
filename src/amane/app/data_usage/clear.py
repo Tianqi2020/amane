@@ -303,7 +303,7 @@ async def _clear_one(runtime: AppRuntime, parsed: ParsedKey) -> _Outcome:
     raise DataUsageRefusal(f"条目不可清除: {parsed.key}")
 
 
-async def clear_data_usage(runtime: AppRuntime, keys: list[str]) -> DataClearResponse:
+async def clear_data_usage(runtime: AppRuntime, keys: list[str], *, confirm_lossy: bool = False) -> DataClearResponse:
     """整批先校验 (未知、受保护、有任务在跑), 全部通过才开始删; 之后逐条执行, 单条失败不影响其它条."""
     parsed = [parse_key(key) for key in dict.fromkeys(keys)]
     if not parsed:
@@ -311,6 +311,9 @@ async def clear_data_usage(runtime: AppRuntime, keys: list[str]) -> DataClearRes
     protected = [p.key for p in parsed if POLICIES[p.kind].level is DataUsageLevel.PROTECTED]
     if protected:
         raise DataUsageRefusal(f"这些条目不可清除: {', '.join(protected)}")
+    lossy = [p.key for p in parsed if POLICIES[p.kind].level is DataUsageLevel.LOSSY]
+    if lossy and not confirm_lossy:
+        raise DataUsageRefusal(f"这些条目清除后可能找不回, 须明确确认 (confirm_lossy): {', '.join(lossy)}")
     running = runtime.running_task_count
     if running > 0 and any(POLICIES[p.kind].needs_idle_worker for p in parsed):
         raise DataUsageBusy(f"有 {running} 个任务正在执行, 请先到任务页暂停队列并等进行中的任务结束")
