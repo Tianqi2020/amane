@@ -1493,3 +1493,78 @@ async def test_wildcard_series_with_same_dmm_id_pairs_with_the_only_full_name(re
     [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert sorted(row.names) == ["○○キャンプNTR", "町内キャンプNTR"]
     assert row.suggested_canonical == "町内キャンプNTR" and row.source is FacetDedupSource.UNMASK
+
+
+@pytest.mark.asyncio
+async def test_sub_series_sharing_a_wildcard_dmm_id_are_not_auto_merged(repo: Repository) -> None:
+    """库里没有 ○○ 实体: CA / 人妻 两个子系列的 DMM 快照名都是「デカ尻○○…」、编号相同, 只靠通配得来的编号不是同一系列的铁证."""
+    wildcard = _snap("dmm", "デカ尻○○の当てゲーム", "4029631")
+    await _series_rows(
+        repo,
+        [
+            ("A-1", "デカ尻CAの当てゲーム", "H", wildcard),
+            ("A-2", "デカ尻CAの当てゲーム", "H", wildcard),
+            ("B-1", "デカ尻人妻の当てゲーム", "H", wildcard),
+        ],
+    )
+    await _series_run(repo, auto_merge=True)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert all(r.status is not FacetDedupStatus.AUTO_MERGED for r in rows)
+    assert await _entity_names(repo, FacetKind.SERIES) == ["デカ尻CAの当てゲーム", "デカ尻人妻の当てゲーム"]
+
+
+def test_similar_pairs_skip_names_from_different_studios() -> None:
+    from amane.handlers.facet_dedup import similar_pairs
+    from amane.utils.name_key import match_key
+
+    short, long = "奴隷オークション", "最高級奴隷オークション"
+    entities = [_entity(1, short, match_key(short)), _entity(2, long, match_key(long))]
+    assert similar_pairs(entities, {short: {"Attackers"}, long: {"MOODYZ"}}) == []
+    assert similar_pairs(entities, {short: {"Attackers"}, long: {"Attackers"}}) != []
+    assert similar_pairs(entities, {}) != []  # 没有片商资料时仍提 (长名里有整段短名)
+
+
+class _OneGroupGrouper:
+    def __init__(self, names: list[str]) -> None:
+        self._names = names
+
+    async def group(self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]):
+        return [FacetGroup(names=self._names, canonical=None, confidence=0.95, reason="像是同一个")]
+
+
+@pytest.mark.asyncio
+async def test_llm_series_group_with_disjoint_studios_goes_pending(repo: Repository) -> None:
+    await _series_rows(
+        repo, [("A-1", "奴隷オークション", "Attackers", {}), ("B-1", "最高級奴隷オークション", "MOODYZ", {})]
+    )
+    config = FacetDedupConfig(auto_merge=True, llm_auto_merge_kinds=["series"])
+    grouper = _OneGroupGrouper(["奴隷オークション", "最高級奴隷オークション"])
+    await FacetDedupHandler(repo, _hot(config), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.status for r in rows] == [FacetDedupStatus.PENDING]
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 2
+
+
+@pytest.mark.asyncio
+async def test_custom_marker_rename_respects_switch_and_undo(repo: Repository) -> None:
+    await _series(repo, {"(自定义)制服美少女": 2})
+    await _series_run(repo, auto_merge=False)
+    assert await _entity_names(repo, FacetKind.SERIES) == ["(自定义)制服美少女"]  # 自动合并关着: 不改名
+
+    await _series_run(repo, auto_merge=True)
+    assert await _entity_names(repo, FacetKind.SERIES) == ["制服美少女"]
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.id is not None
+    assert await repo.undo_facet_group(row.id) is not None
+    assert await _entity_names(repo, FacetKind.SERIES) == ["(自定义)制服美少女"]
+
+    await _series_run(repo, auto_merge=True)  # 撤销过: 不再改回去
+    assert await _entity_names(repo, FacetKind.SERIES) == ["(自定义)制服美少女"]
+
+
+@pytest.mark.asyncio
+async def test_short_studio_names_differing_by_trailing_punctuation_go_pending(repo: Repository) -> None:
+    await _studios(repo, {"MAD。": 2, "MAD": 3})
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.status for r in rows] == [FacetDedupStatus.PENDING] and "很短" in rows[0].reason
