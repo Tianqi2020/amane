@@ -114,7 +114,7 @@ from .legacy_nfo import (
     metadata_update,
     site_evidence,
 )
-from .models import CacheKind, OrganizePayload, ScrapePayload
+from .models import CacheKind, OrganizePayload, ScrapePart, ScrapePayload
 from .untouched_context import build_untouched_context, user_locked
 
 if TYPE_CHECKING:
@@ -1092,7 +1092,11 @@ class ReviewRetryService:
                     media_file_id=media_file_id,
                     use_cache={CacheKind.metadata, CacheKind.trans},
                     legacy_nfo=True,
-                    no_organize=sink.automatic,  # 自动重裁的重刮刮完也不链整理
+                    no_organize=sink.automatic,  # 自动重裁的重刮刮完也不链整理; 手动重试维持原样 (PR 249)
+                    parts={
+                        ScrapePart.metadata,
+                        ScrapePart.images,
+                    },  # (fork) 重试按快照重判文本并重选图片, 不为它请求来源站
                 )
             ],
             group_id=await self._group_for(sink),
