@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Iterable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -418,10 +417,10 @@ async def test_no_defer_task_uses_javdb_url_recorded_in_actor_raw(repo: Reposito
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     "tamper",
-    ["other_host", "not_actor_path", "identity_not_accepted", "stale_cooling"],
+    ["other_host", "not_actor_path", "identity_not_accepted", "stale_refetch"],
 )
 async def test_javdb_url_fallback_is_validated(repo: Repository, tmp_path: Path, tamper: str) -> None:
-    """Q229 复审 4: 库里记的 javdb 网址只在身份 accepted、快照不在冷却、网址是配置的 javdb 站点下的 /actors/ 页时才直接取页."""
+    """Q229 复审 4: 库里记的 javdb 网址只在身份 accepted、快照不是待重取 (skip / refetch)、网址是配置的 javdb 站点下的 /actors/ 页时才直接取页."""
     from amane.db.repos import ActorIdentityDraft
 
     actor_id = await _actor(repo, "Alice")
@@ -438,22 +437,35 @@ async def test_javdb_url_fallback_is_validated(repo: Repository, tmp_path: Path,
     assert actor is not None
     raw = dict(actor.raw or {})
     snap = dict(raw["javdb"])
-    status = "accepted"
     if tamper == "other_host":
         snap["source_url"] = "https://evil.example/actors/abc"
     elif tamper == "not_actor_path":
         snap["source_url"] = "https://javdb.example/v/abc"
-    elif tamper == "identity_not_accepted":
-        status = "held"
-    else:
+    elif tamper == "stale_refetch":
         snap["_stale"] = {
             "at": "2026-12-16T00:00:00+00:00",
-            "tried_at": datetime.now(UTC).isoformat(),
-            "reason": "timeout",
+            "reason": "ambiguous",  # 同名分不清的快照: 不当缓存, 要重新搜索
         }
     raw["javdb"] = snap
     actor.raw = raw
     await repo.save_actor(actor)
-    await repo.replace_actor_identity_records(actor_id, [ActorIdentityDraft(site="javdb", evidence="x", status=status)])
+    records = await repo.list_actor_identity_records(actor_id)
+    assert any(r.site == "javdb" and r.status == "accepted" for r in records)  # 篡改前的前提: 第一次刮削已记 accepted
+    if tamper == "identity_not_accepted":
+        await repo.replace_actor_identity_records(
+            actor_id,
+            [
+                ActorIdentityDraft(
+                    site="javdb",
+                    evidence="x",
+                    status="held",
+                    common_films=0,
+                    listed_films=0,
+                    reason="",
+                    detail={},
+                    snapshot_fetched_at=None,
+                )
+            ],
+        )
     await _run(handler, ActorScrapePayload(actor_id=actor_id, no_defer=True), hot, tmp_path)
     assert javdb.searches == 2  # 没通过校验: 照常搜索, 不直接取页
