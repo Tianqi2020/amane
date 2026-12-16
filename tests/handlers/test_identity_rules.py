@@ -14,7 +14,7 @@ from amane.aggregate.reconcile import (
 from amane.db.models import IdentityVerdict
 from amane.enums import MetadataField
 from amane.handlers.identity import witness_identity_finding, witness_vote_majority
-from amane.handlers.legacy_nfo import judge_identity
+from amane.handlers.legacy_nfo import RULE_SAME_FILM_NOTE, judge_identity, rule_identity_note
 from amane.llm.adjudicator import IdentityRuling, SameFilm, failed_identity
 
 F = MetadataField
@@ -66,6 +66,20 @@ def test_judge_identity_uses_the_rule_only_when_the_model_could_not_answer() -> 
         IdentityRuling(same_film=SameFilm.UNDECIDED, confidence=0, reason="判不了"),
     ):
         assert judge_identity(assessment, same, answer, file_duration=7900.0, min_confidence=0.5) is not None
+
+
+def test_rule_same_film_basis_is_left_as_a_note_when_the_model_could_not_answer() -> None:
+    """规则认定同一部而没留待审时, 依据 (标题吻合 / 发行日差 / 时长相符) 写成留痕说明, 第二层查得到; 其它情形不写."""
+    assessment = DifferenceAssessment(reasons=(DifferenceReason.ACTORS_DISJOINT,))
+    for no_answer in (None, failed_identity("内容审核拦截")):
+        note = rule_identity_note(assessment, _cmp(), no_answer, file_duration=7900.0)
+        assert note is not None and note.startswith(f"{RULE_SAME_FILM_NOTE}:") and "发行日相差 8 天" in note
+    # 规则判不了 / 模型明确答了 / 差别不大: 不写
+    other = _cmp(release=("2011-08-20", "2019-04-01"))
+    assert rule_identity_note(assessment, other, None, file_duration=7900.0) is None
+    answer = IdentityRuling(same_film=SameFilm.NO, confidence=0.9, reason="不是")
+    assert rule_identity_note(assessment, _cmp(), answer, file_duration=7900.0) is None
+    assert rule_identity_note(DifferenceAssessment(reasons=()), _cmp(), None, file_duration=7900.0) is None
 
 
 def test_a_vote_leaves_no_witness_review_but_a_held_witness_still_does() -> None:
