@@ -19,7 +19,7 @@ from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ..aggregate.rescue import RESCUE_MARK
 from ..aggregate.stale import IDENTITY_MARK, STALE_MARK
@@ -116,7 +116,7 @@ class Sandbox:
     def guard(self, repo: Repository) -> Repository:
         if self._guard is None or self._guard.real is not repo:
             self._guard = SandboxRepo(repo, self)
-        return self._guard  # type: ignore[return-value]
+        return cast("Repository", self._guard)
 
 
 _SANDBOX: ContextVar[Sandbox | None] = ContextVar("scrape_sandbox", default=None)

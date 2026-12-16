@@ -26,6 +26,7 @@ import type {
 } from "@/client/types.gen";
 import { BARRED_VERDICTS, useLineageLabels } from "@/components/metadata/lineage-labels";
 import { EmptyState } from "@/components/common/empty-state";
+import { RecomputePanel } from "@/components/lineage/recompute-panel";
 import { PageHeader } from "@/components/common/page-header";
 import { SortableTh } from "@/components/common/sortable-th";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -557,6 +558,7 @@ function LineagePage() {
       {result && result.rows.length === 0 && result.issues.length === 0 && (
         <EmptyState message={t("empty")} />
       )}
+      <RecomputePanel />
     </Stack>
   );
 }

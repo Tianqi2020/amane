@@ -837,6 +837,51 @@ class SourcesBackfillResult(BaseModel):
     """回填前对 ``sources.db`` 做的备份文件; 库还不存在时为空."""
 
 
+# --- RECOMPUTE ---
+
+
+class RecomputePayload(BaseModel):
+    """离线重算: 用来源库里的当前快照、按当前规则与设置, 在沙盒里把刮削管线算一遍, 与主库里这部片当前的值比对, 结果记进第二层的重算表.
+
+    不请求网站、不读 NAS、不写主库 / ``field_values`` / ``identity_judgments`` / NFO / 图片, 不排任何后续任务; 默认不调模型 (需要模型才算得出的字段只记「需要模型」).
+    只经 ``POST /api/recompute`` 提交."""
+
+    scope: Literal["all", "metadata_ids", "rule_change_id", "stale_since"] = "all"
+    metadata_ids: list[int] = Field(default_factory=list, description="scope=metadata_ids 时的影片 id")
+    rule_change_id: str | None = Field(
+        default=None, description="scope=rule_change_id: 规则变更登记编号 (如 PR142), 范围是还没按它重跑过的影片"
+    )
+    stale_since: datetime | None = Field(
+        default=None, description="scope=stale_since: 最近一次判定早于这个时刻 (或没有判定) 的影片"
+    )
+    allow_model_calls: bool = Field(
+        default=False, description="允许调用模型 (翻译 / 裁决); 默认不调, 需要模型的字段只记「需要模型」"
+    )
+    max_per_second: int = Field(default=10, ge=1, le=200, description="每秒最多重算这么多部")
+    batch: int = Field(default=200, ge=1, le=2000, description="每批部数; 每批结束写一次进度与结果")
+    run_id: str | None = Field(default=None, description="续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做")
+    after_id: int | None = Field(default=None, description="只做 id 大于它的影片 (续跑时缺省取这次运行记下的 last_id)")
+
+
+class RecomputeResult(BaseModel):
+    type: Literal[TaskType.RECOMPUTE] = TaskType.RECOMPUTE
+    run_id: str = ""
+    scope: str = "all"
+    total: int = 0
+    """这次范围内的影片数."""
+    done: int = 0
+    same: int = 0
+    differs: int = 0
+    needs_model: int = 0
+    failed: int = 0
+    by_field: dict[str, int] = Field(default_factory=dict, description="差异按字段计数")
+    blocked_side_effects: dict[str, int] = Field(default_factory=dict, description="沙盒里跳过的写操作及涉及的片数")
+    last_id: int | None = None
+    complete: bool = False
+    """范围内的片都算过 (取消 / 中断时为假, 用 ``run_id`` 续跑)."""
+    duration_s: float = 0.0
+
+
 # --- OUTPUTS CHECK ---
 
 

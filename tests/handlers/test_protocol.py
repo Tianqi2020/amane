@@ -42,6 +42,7 @@ from amane.handlers.models import (
     PerformerFlagSyncResult,
     PosterUpscaleResult,
     R18ImportResult,
+    RecomputeResult,
     RefreshResult,
     RescrapeResult,
     ReviewRejudgeResult,
@@ -230,6 +231,7 @@ RESULT_CASES = [
     ),
     pytest.param(FileMarksTaskResult(media_file_id=3, trigger="t"), id="file_marks"),
     pytest.param(OutputsCheckResult(scanned=4, ok=1, missing=1, modified=1, replaced=1), id="outputs_check"),
+    pytest.param(RecomputeResult(run_id="r", total=3, done=3, same=1, differs=1, needs_model=1), id="recompute"),
     pytest.param(
         SourcesBackfillResult(metadata_scanned=3, written=5, written_by_basis={"task": 5}), id="sources_backfill"
     ),
