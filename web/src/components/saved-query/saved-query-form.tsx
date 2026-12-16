@@ -10,7 +10,6 @@ import { EnumToggle } from "@/components/common/enum-toggle";
 import { SAVED_QUERY_ENTITIES } from "@/lib/exhaustive-maps";
 import { SAVED_QUERY_BADGE_COLOR, SAVED_QUERY_ENTITY_LABEL_KEY } from "@/lib/saved-query/display";
 
-export const SAVED_QUERY_FORM_MODAL_SIZE = "min(56rem, 94vw)";
 export const SAVED_QUERY_NAME_MAX = 200;
 export const SAVED_QUERY_DESCRIPTION_MAX = 2000;
 

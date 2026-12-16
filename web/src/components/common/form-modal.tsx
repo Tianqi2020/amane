@@ -1,4 +1,12 @@
-import { Alert, Button, Group, Modal, Stack, useMantineTheme } from "@mantine/core";
+import {
+  Alert,
+  Button,
+  Group,
+  type MantineColor,
+  Modal,
+  Stack,
+  useMantineTheme,
+} from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import type { FormEvent, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,6 +24,10 @@ export interface FormModalProps {
   submitDisabled?: boolean;
   submitLabel?: ReactNode;
   cancelLabel?: ReactNode;
+  /** 保存按钮颜色: 危险确认传 red, 需注意的确认传 yellow; 默认主题色. */
+  submitColor?: MantineColor;
+  /** 关闭动画结束后回调 (用来复位弹窗内的临时状态, 如确认勾选). */
+  onExitTransitionEnd?: () => void;
   /** 提交错误, 显示在页脚上方. */
   error?: ReactNode;
   /** 页脚吸底 (默认 true), 长表单首屏即可见保存. */
@@ -44,6 +56,8 @@ export function FormModal({
   submitDisabled = false,
   submitLabel,
   cancelLabel,
+  submitColor,
+  onExitTransitionEnd,
   error,
   stickyFooter = true,
   footerStart,
@@ -60,6 +74,8 @@ export function FormModal({
     e.preventDefault();
     // 弹窗内嵌的子表单 (如路径选择器的路径框) 的 submit 会经 React 树冒泡到这里, 只认自己的提交.
     if (e.target !== e.currentTarget) return;
+    // 弹窗经 Portal 挂在父组件的 React 树里 (如设置表单内的 Cookie 导入): 不让提交冒泡成外层表单的保存.
+    e.stopPropagation();
     if (!submitting && !submitDisabled) onSubmit?.();
   };
 
@@ -71,6 +87,7 @@ export function FormModal({
       centered
       size={size === "form" ? "min(64rem, 94vw)" : "lg"}
       fullScreen={fullScreen}
+      onExitTransitionEnd={onExitTransitionEnd}
       closeOnClickOutside={!submitting}
       closeOnEscape={!submitting}
       closeButtonProps={{ disabled: submitting }}
@@ -109,6 +126,7 @@ export function FormModal({
                   <Button
                     type="submit"
                     form={externalFormId}
+                    color={submitColor}
                     loading={submitting}
                     disabled={submitDisabled}
                   >

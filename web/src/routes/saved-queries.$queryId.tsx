@@ -6,7 +6,6 @@ import {
   Code,
   Collapse,
   Group,
-  Modal,
   ScrollArea,
   Stack,
   Table,
@@ -34,6 +33,7 @@ import {
   getSavedQueryResultOptions,
   updateSavedQueryMutation,
 } from "@/client/@tanstack/react-query.gen";
+import { FormModal } from "@/components/common/form-modal";
 import { PageHeader } from "@/components/common/page-header";
 import { ListPagination } from "@/components/common/list-pagination";
 import { PageSizeSelect } from "@/components/common/page-size-select";
@@ -43,7 +43,6 @@ import {
   savedQueryFormFromResponse,
   savedQueryFormToUpdateBody,
   SavedQueryFormFields,
-  SAVED_QUERY_FORM_MODAL_SIZE,
   type SavedQueryFormState,
 } from "@/components/saved-query/saved-query-form";
 import { confirm } from "@/lib/confirm";
@@ -358,36 +357,25 @@ function SavedQueryDataPage() {
         </>
       )}
 
-      <Modal
+      <FormModal
         opened={editOpen}
         onClose={() => setEditOpen(false)}
         title={t("editPreset")}
-        size={SAVED_QUERY_FORM_MODAL_SIZE}
-        centered
+        size="form"
+        submitting={updateMutation.isPending}
+        submitDisabled={!editDirty}
+        onSubmit={() => {
+          if (editForm == null) return;
+          updateMutation.mutate({
+            path: { query_id: id },
+            body: savedQueryFormToUpdateBody(editForm, query),
+          });
+        }}
       >
         {editForm != null && (
-          <Stack gap="md">
-            <SavedQueryFormFields value={editForm} onChange={setEditForm} entityEditable={false} />
-            <Group justify="flex-end">
-              <Button variant="default" onClick={() => setEditOpen(false)}>
-                {t("common:actions.cancel")}
-              </Button>
-              <Button
-                loading={updateMutation.isPending}
-                disabled={!editDirty}
-                onClick={() =>
-                  updateMutation.mutate({
-                    path: { query_id: id },
-                    body: savedQueryFormToUpdateBody(editForm, query),
-                  })
-                }
-              >
-                {t("common:actions.save")}
-              </Button>
-            </Group>
-          </Stack>
+          <SavedQueryFormFields value={editForm} onChange={setEditForm} entityEditable={false} />
         )}
-      </Modal>
+      </FormModal>
     </Stack>
   );
 }
