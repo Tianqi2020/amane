@@ -108,6 +108,54 @@ class TestReport:
         assert none.extrafanart_report is None  # 没有剧照地址: 不统计, 不会触发
 
 
+class TestWinnerSiteFirst:
+    """剧照像海报一样记下实际下到图的那一组 (Q208): 第一组下不到、换了下一组时, 返回值把该组排到最前, 其余保序."""
+
+    JDB = "https://c0.jdbstatic.com/samples/x_l_1.jpg"
+
+    async def _materialize(
+        self, store: ResourceStore, tmp_path: Path, groups: dict[str, list[str]], *, dmm: str = "gone"
+    ) -> object:
+        fake = FakeWeb(dmm=dmm)
+        original = fake.download
+
+        async def download(url: str, dest: Path, **kw: object) -> bool:
+            if "jdbstatic" in url:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(fake.image)
+                return True
+            return await original(url, dest, **kw)  # type: ignore[arg-type]
+
+        fake.download = download  # type: ignore[method-assign]
+        cfg = HotSettings(
+            scraping=ScrapingConfig(
+                download_resources=[DownloadableResource.extrafanart], extrafanart_archive_fallback=False
+            )
+        )
+        return await materialize_images(
+            [], [], [], store, web_of(fake), cfg, tmp_path, content_type=ContentType.CENSORED, extrafanart_urls=groups
+        )  # fmt: skip
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("groups", "expected"),
+        [
+            ({"dmm": [pics("tst00123", 1)], "javdb": [JDB]}, ["javdb", "dmm"]),  # 第一组 404, 换了第二组
+            ({"dmm": [pics("tst00123", 1)], "javdb": [JDB], "x": ["https://x/1.jpg"]}, ["javdb", "dmm", "x"]),
+            ({"javdb": [JDB], "dmm": [pics("tst00123", 1)]}, None),  # 第一组本来就下到了: 不用动
+            ({"dmm": [pics("tst00123", 1)]}, None),  # 没有任何一组下到: 保持原样
+        ],
+    )
+    async def test_order(
+        self, resource_store: ResourceStore, tmp_path: Path, groups: dict[str, list[str]], expected: list[str] | None
+    ) -> None:
+        out = await self._materialize(resource_store, tmp_path, groups)
+        got = out.extrafanart_urls  # type: ignore[attr-defined]
+        assert (list(got) if got is not None else None) == expected
+        if got is not None:
+            assert all(got[k] == groups[k] for k in got)  # 每组内容不变
+
+
 class GoneFirstWeb(FakeWeb):
     """duga 风格的地址: ``first_gone`` 时第一张 404, 其余都能下到; 记下请求过的地址."""
 

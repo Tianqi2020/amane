@@ -7,6 +7,7 @@ from typing import Unpack, cast
 
 from sqlalchemy import String, asc, func, or_
 from sqlalchemy import cast as sa_cast
+from sqlalchemy import delete as sqla_delete
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -29,6 +30,7 @@ from ..models import (
     SCRAPE_FACET_KINDS,
     Actor,
     ActorAlias,
+    ActorIdentityRecord,
     ActorSortField,
     ActorUserTag,
     Comment,
@@ -187,6 +189,13 @@ async def _apply_actor_updates(
         actor.locked_fields = _merge_written_locks(locked_fields_of(actor), updates.keys())
     actor.updated_at = _utcnow()
     session.add(actor)
+
+
+async def _delete_identity_records(session: AsyncSession, actor_ids: Sequence[int]) -> None:
+    """清空人物档案时一并删掉这些演员第二层的身份判定: 对应的快照已清空, 留着会在之后合并进别的演员、该站不在场时被当成锚
+    (也影响共演判定). 一条 ``DELETE ... WHERE actor_id IN (...)``, 批量清空不逐条删."""
+    if actor_ids:
+        await session.exec(sqla_delete(ActorIdentityRecord).where(col(ActorIdentityRecord.actor_id).in_(actor_ids)))
 
 
 async def _clear_person_fields(session: AsyncSession, actor: Actor) -> None:
@@ -908,6 +917,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             if actor is None:
                 return None
             await _clear_person_fields(session, actor)
+            await _delete_identity_records(session, [actor_id])
             await session.commit()
             await session.refresh(actor)
             return actor
@@ -933,6 +943,7 @@ class FacetsRepoMixin(RepositoryMixinBase):
             actors = (await session.exec(select(Actor).where(col(Actor.id).in_(ids)))).all()
             for actor in actors:
                 await _clear_person_fields(session, actor)
+            await _delete_identity_records(session, [actor.id for actor in actors if actor.id is not None])
             await session.commit()
         return len(actors), len(ids) - len(actors)
 
