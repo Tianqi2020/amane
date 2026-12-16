@@ -192,7 +192,8 @@ def test_guard_wanted_only_offscreen_on_windows(mode: ForumWindowMode, platform:
     ],
 )
 def test_cmdline_matches_on_path_boundaries(cmdline: str | list[str], expected: bool) -> None:
-    assert cmdline_matches(PROFILE, cmdline) is expected
+    # 用 Windows 写法的字面路径: 在 Linux 上 Path("C:/...").resolve() 会变成相对路径拼接
+    assert cmdline_matches("C:/data/browser-profiles/forum-x999x", cmdline) is expected
 
 
 def test_cmdline_matches_ignores_trailing_separator_of_profile() -> None:
