@@ -55,7 +55,7 @@ def vote_for_candidates(
         except ValueError:
             return None
         for site in sites:
-            results[site] = ActorMetadata(name="", **{field: parsed})
+            results[site] = ActorMetadata.model_validate({"name": "", field: parsed})
     if not results:
         return None
     full_order = [*order, *(site for site in results if site not in order)]
@@ -78,6 +78,8 @@ class ActorFieldRejudger(RowRejudger):
         actors: dict[int, Any] = {}
         records: dict[int, list[Any]] = {}
         for row in rows:
+            assert row.id is not None
+            row_id = row.id
             if row.actor_id not in actors:
                 actors[row.actor_id] = await self._repo.get_actor(row.actor_id)
                 records[row.actor_id] = await self._repo.list_actor_identity_records(row.actor_id)
@@ -98,7 +100,7 @@ class ActorFieldRejudger(RowRejudger):
                         outcome, reason = RejudgeOutcome.WITHDRAW, f"站点 {site} 的快照已不在演员资料里"
             out.append(
                 RejudgeVerdict(
-                    row_id=row.id,
+                    row_id=row_id,
                     outcome=outcome,
                     subject=subject,
                     reason=reason,
