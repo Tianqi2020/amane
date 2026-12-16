@@ -1,6 +1,6 @@
-"""只看库、只改审核行本身的三类重审: 系列文件夹 / 重复影片 / 演员字段 (第 3 批).
+"""只看库、只改审核行本身的两类重审: 系列文件夹 / 重复影片 (演员字段在 ``actor_field.py``).
 
-三类都不走各自「重新检查」入口 (那会排整理): 判定只读库, 撤回只把审核行记为已处理并写重审日志, 可撤销.
+两类都不走各自「重新检查」入口 (那会排整理): 判定只读库, 撤回只把审核行记为已处理并写重审日志, 可撤销.
 """
 
 from __future__ import annotations
@@ -10,9 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from ...db.models import (
-    ActorFieldReview,
-    ActorFieldReviewKind,
-    ActorFieldReviewStatus,
     DuplicateResolution,
     DuplicateReview,
     DuplicateReviewStatus,
@@ -23,8 +20,6 @@ from ...db.models import (
 from ...handlers.series_folder import current_mismatched_folder
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
-
-ACTOR_FIELD_WITHDRAWN = "rejudge_withdrawn"
 
 
 def _verdict(
@@ -126,51 +121,5 @@ class DuplicateRejudger(RowRejudger):
             row.status = DuplicateReviewStatus.RESOLVED
             row.resolution = DuplicateResolution.SOURCE_CHANGED
             row.updated_at = _utcnow()
-
-        return mutate
-
-
-class ActorFieldRejudger(RowRejudger):
-    kind = RejudgeKind.ACTOR_FIELD
-    table = "actor_field_reviews"
-    version_columns = ("status", "resolution", "kind", "field", "candidates", "fingerprint", "actor_id")
-    change_columns = ("status", "resolution", "resolved_at", "updated_at")
-
-    def pending_where(self) -> list[Any]:
-        return [ActorFieldReview.status == ActorFieldReviewStatus.PENDING]
-
-    async def judge_rows(self, rows: Sequence[ActorFieldReview]) -> list[RejudgeVerdict]:
-        out: list[RejudgeVerdict] = []
-        actors: dict[int, Any] = {}
-        for row in rows:
-            if row.actor_id not in actors:
-                actors[row.actor_id] = await self._repo.get_actor(row.actor_id)
-            actor = actors[row.actor_id]
-            subject = f"{actor.name if actor else row.actor_id} · {row.field}"
-            outcome, reason = RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值"
-            if actor is None:
-                reason = "演员已不存在"
-            else:
-                raw = actor.raw or {}
-                if row.kind is ActorFieldReviewKind.CONFLICT:
-                    sites = {s for given in row.candidates.values() for s in given}
-                    if sites and not any(s in raw for s in sites):
-                        outcome, reason = RejudgeOutcome.WITHDRAW, "给出候选取值的站点快照都已不在演员资料里"
-                else:
-                    site = row.field.partition(":")[2]
-                    if site and site not in raw:
-                        outcome, reason = RejudgeOutcome.WITHDRAW, f"站点 {site} 的快照已不在演员资料里"
-            out.append(_verdict(self, row, subject, outcome, reason))
-        return out
-
-    def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[ActorFieldReview], None]:
-        from ...db.repo_types import _utcnow
-
-        def mutate(row: ActorFieldReview) -> None:
-            now = _utcnow()
-            row.status = ActorFieldReviewStatus.RESOLVED
-            row.resolution = ACTOR_FIELD_WITHDRAWN
-            row.resolved_at = now
-            row.updated_at = now
 
         return mutate
