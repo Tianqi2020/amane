@@ -29,6 +29,11 @@ AUTO_PRIORITY = "auto_priority"
 """``ActorFieldReview.resolution``: 身体数据票数打平, 按演员资料来源顺序取优先站的值定了 (可在审核页改判)."""
 
 
+def is_manual_resolution(resolution: str | None) -> bool:
+    """用户人工结案 (如 ``kept``): 不是程序按规则自动定的 (``auto_*``) 也不是重审撤回的 (``rejudge_*``)."""
+    return bool(resolution) and not str(resolution).startswith(("auto_", "rejudge_"))
+
+
 @dataclass(frozen=True)
 class ActorFieldReviewDraft:
     field: str
