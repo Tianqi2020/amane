@@ -111,6 +111,7 @@ _MAX_RESUMES = 3
 """单次下载断流后用 ``Range`` 续传的次数上限; 超过即失败, 不无限重连."""
 
 _HEAD_OK_STATUSES = frozenset(range(400, 600))
+_DOWNLOAD_NOT_FOUND_STATUSES = frozenset({404, 410})
 """HEAD 探测对任何应答码都不当失败: 状态码本身就是要判的信息."""
 
 _CONTENT_RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
@@ -518,6 +519,7 @@ class WebClient:
         self._same_origin_referer_hosts = same_origin_referer_hosts
         self._tls_insecure_hosts = frozenset(h.lower() for h in tls_insecure_hosts if h)
         self._fingerprints = _FingerprintPicker(_IMPERSONATE_OPTIONS)
+        self._head_unsupported: set[str] = set()  # 对 HEAD 回过 405 的主机 (Q221)
         self._session = AsyncSession(
             max_clients=max_clients,
             verify=True,
@@ -1125,6 +1127,10 @@ class WebClient:
         与 ``download`` 走同一个 ``request`` 入口: 出站检查 (``egress``, 重定向逐跳复查)、代理、按 host 的限速都一样.
         选 HEAD 而不是「GET 后只读头就中断」: 后者在 curl 里要先建立整段传输再切断, 对大文件仍可能被上游计费 / 限速.
         """
+        host = (httpx.URL(url).host or "").lower()
+        if host in self._head_unsupported:
+            # 该主机之前对 HEAD 回过 405: 进程内不再发, 调用方按「无法核对」处理 (Q221).
+            return None
         try:
             resp = await self.request(
                 "HEAD",
@@ -1140,9 +1146,12 @@ class WebClient:
             logger.info("head probe failed", url=url, status=e.failure.status if e.failure else None, error=e.message)
             return None
         try:
-            return remote_info(resp, url, head=True)
+            info = remote_info(resp, url, head=True)
         finally:
             await self._close(resp)
+        if info.status == 405 and host:
+            self._head_unsupported.add(host)
+        return info
 
     # (fork) 来源取舍读图片尺寸用, 不改 ``download`` / ``request`` 的行为
     async def peek_bytes(
@@ -1320,13 +1329,10 @@ class WebClient:
                     fail_fast_statuses=fail_fast_statuses,  # (fork)
                 )
             except RequestError as e:
-                logger.error(
-                    "download failed",
-                    url=url,
-                    status=e.failure.status if e.failure else None,
-                    reason=e.reason,
-                    error=e.message,
-                )
+                status = e.failure.status if e.failure else None
+                # 404 / 410 是上游下架或没有这个文件 (如 DMM 预告片的某档画质), 是预期结果, 不记 ERROR (Q220); 429 等真失败照旧.
+                log = logger.warning if status in _DOWNLOAD_NOT_FOUND_STATUSES else logger.error
+                log("download failed", url=url, status=status, reason=e.reason, error=e.message)
                 if status_out is not None and e.failure is not None and e.failure.status is not None:
                     status_out.append(e.failure.status)
                 # (fork)
