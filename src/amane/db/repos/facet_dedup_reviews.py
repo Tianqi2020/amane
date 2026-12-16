@@ -403,6 +403,22 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     break
         return found
 
+    async def list_series_films(self) -> dict[str, list[tuple[str, str, list[str]]]]:
+        """系列名 → 它下面每部影片的 ``(番号, 片名, 演员)``; 只给系列名自检用 (``utils/series_name_check.py``)."""
+        async with self._session() as session:
+            rows = (
+                await session.exec(
+                    select(col(Metadata.series), col(Metadata.number), col(Metadata.title), col(Metadata.actors)).where(
+                        col(Metadata.series).is_not(None)
+                    )
+                )
+            ).all()
+        films: dict[str, list[tuple[str, str, list[str]]]] = {}
+        for series, number, title, actors in rows:
+            if series:
+                films.setdefault(series, []).append((number or "", title or "", list(actors or [])))
+        return films
+
     async def _name_origins(self, session: AsyncSession, kind: FacetKind, name: str) -> list[str]:
         """会被规则 (别名) 或标签译名改写成 ``name`` 的原文写法, 含 ``name`` 自己; 供到快照里逐字反查."""
         origins = {name}
