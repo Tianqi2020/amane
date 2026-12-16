@@ -15,7 +15,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ParseKeys } from "i18next";
 import { useState } from "react";
-import { useUrlEnum, useUrlPage } from "@/lib/url-state";
+import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   getConfigOptions,
@@ -28,6 +28,7 @@ import {
 } from "@/client/@tanstack/react-query.gen";
 import type {
   FacetDedupReviewItem,
+  FacetDedupSortField,
   FacetNameBrief,
   FacetDedupSource,
   FacetDedupStatus,
@@ -35,6 +36,7 @@ import type {
 } from "@/client/types.gen";
 import { FacetNameSources, SourceCounts } from "@/components/reviews/facet-name-sources";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
 import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
@@ -101,6 +103,8 @@ export function useFacetDedupPendingCount(): number {
   return data?.total ?? 0;
 }
 
+const SORT_FIELDS = ["kind", "names", "verdict"] as const satisfies readonly FacetDedupSortField[];
+
 /** 分类重名审核: 查重任务拿不准的几组写法, 以及已合并组的历史 (可撤销). */
 export function FacetDedupReviews() {
   const { t } = useTranslation(["nfoReviews", "common"]);
@@ -113,6 +117,7 @@ export function FacetDedupReviews() {
     syncNfoSetting && kind !== "director" && kind !== "user_tag";
   const [view, setView] = useUrlEnum("view", VIEWS, "pending");
   const [page, setPage] = useUrlPage();
+  const { sortBy, order, onSort } = useUrlSort(SORT_FIELDS);
 
   const { data, isLoading } = useQuery(
     listFacetDedupReviewsOptions({
@@ -122,6 +127,8 @@ export function FacetDedupReviews() {
         offset: (page - 1) * PAGE_SIZE,
         limit: PAGE_SIZE,
         with_sources: true,
+        sort: sortBy,
+        order,
       },
     }),
   );
@@ -293,11 +300,31 @@ export function FacetDedupReviews() {
         <Table verticalSpacing="sm" highlightOnHover>
           <Table.Thead>
             <Table.Tr>
-              <Table.Th w={90}>{t("facetDedup.columns.kind")}</Table.Th>
-              <Table.Th>
-                {t(view === "pending" ? "facetDedup.columns.names" : "facetDedup.columns.result")}
-              </Table.Th>
-              <Table.Th w={240}>{t("facetDedup.columns.verdict")}</Table.Th>
+              <SortableTh
+                field="kind"
+                label={t("facetDedup.columns.kind")}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+                w={90}
+              />
+              <SortableTh
+                field="names"
+                label={t(
+                  view === "pending" ? "facetDedup.columns.names" : "facetDedup.columns.result",
+                )}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+              />
+              <SortableTh
+                field="verdict"
+                label={t("facetDedup.columns.verdict")}
+                sortBy={sortBy}
+                order={order}
+                onSort={onSort}
+                w={240}
+              />
               <Table.Th w={220}>{t("columns.actions")}</Table.Th>
             </Table.Tr>
           </Table.Thead>
