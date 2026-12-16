@@ -168,6 +168,8 @@ class DataUsageResponse(BaseModel):
 
 class DataClearRequest(BaseModel):
     keys: list[str]
+    confirm_lossy: bool = False
+    """含「清除后可能找不回」(``lossy``) 的条目时必须为真; 界面在用户勾选确认后传, 代理工具调接口同样受这条约束."""
 
 
 class DataClearStatus(StrEnum):

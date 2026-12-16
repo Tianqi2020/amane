@@ -124,7 +124,7 @@
     },
     "translation_cache": {
       "name": "Translation cache",
-      "note": "Texts already translated. Clearing means translating them again, which uses LLM quota, and a different model may not reproduce the same translations."
+      "note": "Texts already translated (kept per model). After clearing, translations of films already in the library can still be traced in the layer-2 records, but a re-scrape calls the model again, and a different model may not reproduce the same translations."
     },
     "semantic_index": {
       "name": "Semantic search index",
