@@ -3,7 +3,9 @@
 约束:
 
 - 所有站点请求经 ``ForumGateway``; 请求之间随机间隔 ``request_gap_min_s``..``request_gap_max_s`` 秒 (第一个请求不等). 睡眠与随机数可注入, 测试不真等.
-- 不设每天总上限, 只受各板块的次数限制: 板块今日剩余 <= 0、或已用次数 >= ``daily_limit_per_board`` 就跳过, 留到次日.
+- 不设每天总上限, 只受各板块的次数限制: 板块今日剩余 <= 0、或已用次数 >= ``daily_limit_per_board`` 就跳过, 留到次日. 同一个次数池的几个板块共用一个已用次数 (按池记, 不按板块累加).
+- ``daily_limit_per_board`` 为 0 = 不下载, 此时搜索也没有意义: 整次直接跳过 (不发任何请求, 追踪项不变).
+- 追踪项同步: 想要清单为空 (没同步过 / 清单被清空) 时不删任何想要来源的追踪项.
 - 每个候选帖只下载一次 (按帖子 id 记表); 遇到 ``login_required`` / ``challenge_required`` 整个任务停止, 不重试轰炸.
 - 下载物是不可信数据 (见 ``extract``); 日志只写番号、帖子 id 与结果类别, 不写页面文本.
 """
@@ -23,7 +25,7 @@ from ..db.repos import LinkRow, ResourceRow, TrackingRow
 from ..enums import ForumSource
 from .codes import number_key, safe_dir_name, safe_filename, title_matches_number
 from .errors import ForumStopped, ItemFailed, StopReason
-from .extract import ArchiveRejected, Extraction, extract_attachment
+from .extract import ArchiveRejected, extract_attachment
 from .gateway import MAX_ATTACHMENT_BYTES
 from .plan import (
     ORIGIN_MANUAL,
@@ -84,6 +86,8 @@ class ForumReport:
     reset_at: datetime | None = None
     numbers_total: int = 0
     found_numbers: list[str] = field(default_factory=list)
+    skipped: str | None = None
+    """整次没有运行的原因 (设置让它不必运行); 运行了为空."""
 
     def fail(self, category: str) -> None:
         self.errors += 1
@@ -116,6 +120,8 @@ class ForumExecutor:
         self.report = ForumReport()
         self._requests = 0
         self._used: dict[str, int] = {}
+        """次数池 id → 今日已用次数."""
+        self._pool_of: dict[str, str] = {}
         self._site_limit: dict[str, int | None] = {}
         self._board_names: dict[str, str] = {}
         self._consecutive = 0
@@ -145,6 +151,9 @@ class ForumExecutor:
     async def _run(self, numbers: Sequence[str] | None) -> None:
         manual = [number_key(n) for n in numbers or () if n.strip()]
         await self._sync_tracking(manual)
+        if self._cfg.daily_limit_per_board <= 0:
+            self.report.skipped = "每板块每天自动下载次数设成了 0, 本次不搜索也不下载"
+            return
         due = await self._due(manual)
         self.report.numbers_total = len(due)
         if not due:
@@ -164,7 +173,12 @@ class ForumExecutor:
         wanted = await self._repo.forum_wanted_numbers()
         existing = await self._repo.forum_tracking_all()
         wanted_set = set(wanted)
-        gone = [n for n, row in existing.items() if row.origin == ORIGIN_WANTED and n not in wanted_set]
+        # 想要清单是空的 (JavLibrary 还没同步过, 或同步异常得到空表) 时不删: 不能因为读到一张空表就清掉全部追踪项
+        gone = (
+            [n for n, row in existing.items() if row.origin == ORIGIN_WANTED and n not in wanted_set]
+            if wanted_set
+            else []
+        )
         if gone:
             await self._repo.forum_tracking_delete(gone)
         fresh = [n for n in wanted if n not in existing]
@@ -243,7 +257,9 @@ class ForumExecutor:
 
     def _apply_wallet(self, wallet: Wallet) -> None:
         for board_id, quota in wallet.boards.items():
-            self._used[board_id] = quota.used
+            pool = quota.pool_id or board_id
+            self._pool_of[board_id] = pool
+            self._used[pool] = quota.used
             self._site_limit[board_id] = quota.daily_limit
             self._board_names[board_id] = quota.name
         self.report.reset_at = wallet.valid_until
@@ -254,14 +270,23 @@ class ForumExecutor:
         site = self._site_limit.get(board_id) if board_id else None
         return configured if site is None else min(configured, site)
 
+    def _pool(self, board_id: str) -> str:
+        return self._pool_of.get(board_id, board_id)
+
     def _exhausted(self, board_id: str | None) -> bool:
         limit = self._limit(board_id)
-        return limit <= 0 or (board_id is not None and self._used.get(board_id, 0) >= limit)
+        return limit <= 0 or (board_id is not None and self._used.get(self._pool(board_id), 0) >= limit)
 
     def _board_usage(self) -> list[BoardUsage]:
+        boards = {*self._site_limit, *self._board_names, *self._pool_of}
         usage = [
-            BoardUsage(board_id, self._board_names.get(board_id, ""), self._site_limit.get(board_id) or 0, used)
-            for board_id, used in self._used.items()
+            BoardUsage(
+                board_id,
+                self._board_names.get(board_id, ""),
+                self._site_limit.get(board_id) or 0,
+                self._used.get(self._pool(board_id), 0),
+            )
+            for board_id in boards
         ]
         return sorted(usage, key=lambda item: (item.name, item.board_id))
 
@@ -281,6 +306,17 @@ class ForumExecutor:
             if self._consecutive >= MAX_CONSECUTIVE_FAILURES:
                 await self._save_tracking(row, now, outcome, found)
                 raise ForumStopped(StopReason.TOO_MANY_FAILURES) from failure
+        except ForumStopped:
+            raise
+        except Exception as exc:  # 未预料的异常 (解析、数据库、磁盘 ...) 只让这个番号失败, 不拖垮整个任务
+            category = "unexpected_error"
+            self.report.fail(category)
+            self._consecutive += 1
+            logger.warning("forum search crashed", number=number, error_class=type(exc).__name__, exc_info=True)
+            outcome, found = RESULT_FAILED, False
+            if self._consecutive >= MAX_CONSECUTIVE_FAILURES:
+                await self._save_tracking(row, now, outcome, found)
+                raise ForumStopped(StopReason.TOO_MANY_FAILURES) from exc
         else:
             if not self._number_failures:
                 self._consecutive = 0
@@ -361,7 +397,8 @@ class ForumExecutor:
             board = board_id or page.board_id
             if page.remaining is not None and page.remaining <= 0:
                 if board:
-                    self._used[board] = max(self._used.get(board, 0), self._limit(board))
+                    pool = self._pool(board)
+                    self._used[pool] = max(self._used.get(pool, 0), self._limit(board))
                 return False
             return not self._exhausted(board)
 
@@ -373,7 +410,8 @@ class ForumExecutor:
             return False
         board = board_id or downloaded.page.board_id
         if board:
-            self._used[board] = self._used.get(board, 0) + 1
+            pool = self._pool(board)
+            self._used[pool] = self._used.get(pool, 0) + 1
             self._board_names.setdefault(board, hit.board_name or downloaded.page.board_name or "")
         self.report.downloaded += 1
         await self._ingest(number, hit, downloaded.page, downloaded.path)
@@ -391,38 +429,45 @@ class ForumExecutor:
         key = number_key(number)
         relative = _relative(path, self._data_dir)
         error: str | None = None
-        extraction = Extraction()
+        links: list[LinkRow] = []
         try:
             if path.stat().st_size > MAX_ATTACHMENT_BYTES:
                 raise ArchiveRejected("too_large")
             extraction = extract_attachment(path.name, path.read_bytes())
+            links = [
+                LinkRow(
+                    key, hit.resource_id, link.source.value, link.value, link.extract_code, extraction.unzip_password
+                )
+                for link in extraction.links
+            ]
+            for index, image in enumerate(extraction.images, start=1):
+                target = path.parent / f"qr-{index}{Path(safe_filename(image.filename)).suffix.casefold()}"
+                await asyncio.to_thread(target.write_bytes, image.data)
+                links.append(
+                    LinkRow(
+                        key,
+                        hit.resource_id,
+                        ForumSource.BAIDU_QR.value,
+                        _relative(target, self._data_dir),
+                        image.extract_code,
+                        extraction.unzip_password,
+                    )
+                )
         except ArchiveRejected as rejected:
             error = f"archive_{rejected.reason}"
-            self.report.fail(error)
             logger.warning("forum attachment rejected", number=key, resource=hit.resource_id, reason=rejected.reason)
         except OSError as exc:
             error = "read_failed"
-            self.report.fail(error)
             logger.warning(
                 "forum attachment unreadable", number=key, resource=hit.resource_id, error=type(exc).__name__
             )
-        links = [
-            LinkRow(key, hit.resource_id, link.source.value, link.value, link.extract_code, extraction.unzip_password)
-            for link in extraction.links
-        ]
-        for index, image in enumerate(extraction.images, start=1):
-            target = path.parent / f"qr-{index}{Path(safe_filename(image.filename)).suffix.casefold()}"
-            await asyncio.to_thread(target.write_bytes, image.data)
-            links.append(
-                LinkRow(
-                    key,
-                    hit.resource_id,
-                    ForumSource.BAIDU_QR.value,
-                    _relative(target, self._data_dir),
-                    image.extract_code,
-                    extraction.unzip_password,
-                )
+        except Exception as exc:  # 下载物不可信, 解析出任何意外都只记原因: 下载 (和扣掉的次数) 已经发生, 不能因此不记 downloaded_at 而明天又来一遍
+            error = "archive_error"
+            logger.warning(
+                "forum attachment crashed", number=key, resource=hit.resource_id, error_class=type(exc).__name__
             )
+        if error is not None:
+            self.report.fail(error)
         added = await self._repo.forum_links_add(links)
         self.report.links += added
         await self._repo.forum_resource_save(

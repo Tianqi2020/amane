@@ -23,6 +23,8 @@ MAX_FILE_BYTES = 1024 * 1024
 MAX_TOTAL_BYTES = 5 * 1024 * 1024
 """zip 条目数、单个文件解压后大小、全部条目解压后总大小的上限."""
 MAX_PLAIN_TEXT_BYTES = MAX_FILE_BYTES
+_EOCD_SIGNATURE = b"PK\x05\x06"
+_EOCD_SEARCH_BYTES = 22 + 65535
 
 _TEXT_SUFFIXES = frozenset({".txt"})
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg"})
@@ -82,14 +84,43 @@ class Extraction:
         return not self.links and not self.images
 
 
+_DECODE_MARKERS = (
+    "提取碼",
+    "提取码",
+    "解壓密碼",
+    "解压密码",
+    "視頻格式",
+    "视频格式",
+    "壓縮包",
+    "压缩包",
+    "密碼",
+    "密码",
+    "ed2k",
+    "magnet",
+    "百度",
+)
+
+
 def decode_text(data: bytes) -> str:
-    """UTF-8 (含 BOM) → GBK → Big5 → 容错的 UTF-8; 乱码不抛异常."""
-    for encoding in ("utf-8-sig", "gb18030", "big5"):
+    """UTF-8 (含 BOM) 优先; 不是 UTF-8 时 GBK 与 Big5 各解一遍, 挑命中已知字样 (提取碼 / 解壓密碼 / 視頻格式 ...) 多的.
+
+    GB18030 几乎能解任何 Big5 字节流 (得到乱码), 所以不能「先成功先用」; 都没命中字样时按 GBK 在前.
+    """
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    best: str | None = None
+    best_score = -1
+    for encoding in ("gb18030", "big5"):
         try:
-            return data.decode(encoding)
+            text = data.decode(encoding)
         except UnicodeDecodeError:
             continue
-    return data.decode("utf-8", errors="replace")
+        score = sum(text.count(marker) for marker in _DECODE_MARKERS)
+        if score > best_score:
+            best, best_score = text, score
+    return best if best is not None else data.decode("utf-8", errors="replace")
 
 
 def _entry_name(info: zipfile.ZipInfo) -> str:
@@ -193,11 +224,22 @@ def _read_limited(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes | No
     return None if len(data) > MAX_FILE_BYTES else data
 
 
+def _check_entry_count(data: bytes) -> None:
+    """打开前先读文件尾的 EOCD 记录里的条目数, 太多直接拒绝, 不让 ``ZipFile`` 去解析巨大的中央目录."""
+    index = data.rfind(_EOCD_SIGNATURE, max(0, len(data) - _EOCD_SEARCH_BYTES))
+    if index < 0 or index + 22 > len(data):
+        raise ArchiveRejected("bad_archive")
+    entries = int.from_bytes(data[index + 10 : index + 12], "little")
+    if entries > MAX_ENTRIES:  # 0xFFFF 是 Zip64 的占位值, 同样拒绝
+        raise ArchiveRejected("too_many_entries")
+
+
 def extract_zip(data: bytes) -> Extraction:
     """zip → 抽取结果. 条目数超过 ``MAX_ENTRIES`` 或声明的总大小超过 ``MAX_TOTAL_BYTES`` 整包拒绝; 单个文件超过 ``MAX_FILE_BYTES`` 只跳过它."""
+    _check_entry_count(data)
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
+    except Exception as exc:  # 损坏的压缩包什么异常都可能出 (名字解码、偏移越界、Zip64 ...): 一律当坏包
         raise ArchiveRejected("bad_archive") from exc
     with archive:
         infos = archive.infolist()
@@ -221,7 +263,7 @@ def extract_zip(data: bytes) -> Extraction:
                 continue
             try:
                 content = _read_limited(archive, info)
-            except zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError:
+            except Exception:  # 单个条目损坏 (坏 deflate / lzma / CRC / 不支持的压缩法): 只丢这一条
                 content = None
             if content is None:
                 result.skipped += 1

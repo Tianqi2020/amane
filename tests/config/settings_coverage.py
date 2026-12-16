@@ -365,6 +365,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "forum.base_url": ("tests/forum/test_browser.py::test_base_url_decides_the_visited_address",),
     "forum.login_username": ("tests/api/test_forum.py::test_login_requires_credentials_and_runs_with_visible_window",),
     "forum.login_password": ("tests/api/test_forum.py::test_login_requires_credentials_and_runs_with_visible_window",),
+    "forum.cron": ("tests/forum/test_handler_auto.py::test_auto_follows_the_cron_setting_in_utc",),
     "forum.daily_limit_per_board": ("tests/forum/test_executor.py::test_daily_limit_setting_caps_below_site_limit",),
     "forum.request_gap_min_s": ("tests/forum/test_executor.py::test_gaps_between_requests_use_configured_range",),
     "forum.request_gap_max_s": ("tests/forum/test_executor.py::test_gaps_between_requests_use_configured_range",),
