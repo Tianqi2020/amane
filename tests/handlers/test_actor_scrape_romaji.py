@@ -90,7 +90,10 @@ async def test_romaji_appended_for_declaring_source_only(repo: Repository, hot: 
     readings = _Readings({"三上悠亜": [Reading("三上悠亜", "r18dev", kana="みかみゆあ", romaji="Yua Mikami")]})
     minnano, javdatabase = await _run(repo, hot, readings)
     assert minnano.calls == ["三上悠亜"]  # 其它来源输入不变
-    assert javdatabase.calls == ["三上悠亜", "Yua Mikami"]  # 原查找名在前, 罗马字名追加
+    assert javdatabase.calls == [
+        "三上悠亜",
+        "Mikami Yua",
+    ]  # 原查找名在前, 罗马字名追加 (两个词的反过来: 站点地址是「名-姓」)
     assert readings.asked == [(["三上悠亜"], "actor")]  # 只查一次, 按演员类
 
 
@@ -150,4 +153,4 @@ async def test_single_word_romaji_is_not_appended(repo: Repository, hot: HotSett
     )
     minnano, javdatabase = await _run(repo, hot, readings, name="九野ひなの")
     assert minnano.calls == ["九野ひなの"]
-    assert javdatabase.calls == ["九野ひなの", "Kuno Hinano"]
+    assert javdatabase.calls == ["九野ひなの", "Hinano Kuno"]
