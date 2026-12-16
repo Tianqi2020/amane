@@ -9,7 +9,7 @@ from sqlalchemy import delete as sql_delete
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import col, select
 
-from ..models import Actor, ActorSiteRetry
+from ..models import Actor, ActorSiteRetry, Task, TaskStatus, TaskType
 from .base import RepositoryMixinBase, acquire_write_lock
 
 
@@ -26,6 +26,26 @@ class ActorRetryRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = await session.exec(select(ActorSiteRetry))
             return {(r.actor_id, r.site): r.retries for r in rows.all()}
+
+    async def actor_site_retry_state(self) -> dict[tuple[int, str], tuple[int, datetime]]:
+        """(演员, 站) → (已排次数, 上次排的时刻), 供退避判断."""
+        async with self._session() as session:
+            rows = await session.exec(select(ActorSiteRetry))
+            return {(r.actor_id, r.site): (r.retries, r.last_retry_at) for r in rows.all()}
+
+    async def active_actor_scrape_ids(self) -> set[int]:
+        """已有排队中 / 在跑的 ``ACTOR_SCRAPE`` 的演员 id (只认 JSON 整数的 ``actor_id``)."""
+        path = "$.actor_id"
+        extracted = func.json_extract(col(Task.payload), path)
+        async with self._session() as session:
+            rows = await session.exec(
+                select(extracted).where(
+                    col(Task.type) == TaskType.ACTOR_SCRAPE,
+                    col(Task.status).in_((TaskStatus.QUEUED, TaskStatus.RUNNING)),
+                    func.json_type(col(Task.payload), path) == "integer",
+                )
+            )
+            return {int(v) for v in rows.all() if v is not None}
 
     async def mark_actor_sites_retried(self, pairs: list[tuple[int, str]], *, now: datetime) -> None:
         """每个 (演员, 站) 的重排次数加 1."""

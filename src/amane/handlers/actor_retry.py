@@ -8,7 +8,9 @@
 - 对象: 快照带失败类 ``_stale`` 标记、冷却已过 (``retry_decision == "retry"``) 的 (演员, 站); 「查无此人 / 没有可用资料」(``not_found`` /
   ``no_usable_metadata``) 不是请求问题, 不排 (它们走每月更新);
 - 每位演员每站最多 ``MAX_RETRIES`` (3) 次, 次数落库 (``actor_site_retries``); 站点后来取到了 (标记消失) 清零;
-- 任务: ``ACTOR_SCRAPE`` 只请求这个站 (``only_sites``), 其余站只用库里快照; 优先级 ``-2`` (低于演员刮削后继的 -1).
+- 退避 (B4): 距上次排的时刻满 ``BACKOFF`` (1 / 6 / 24 小时) 才再排; 同一演员已有排队 / 在跑的演员刮削时不排、不计次数 (只数真正新建的);
+  同一演员多个站到期时合成一条 ``only_sites=[...]``;
+- 任务: ``ACTOR_SCRAPE`` 只请求点名的站 (``only_sites``), 其余站只用库里快照; 不补排整理 (``no_organize``); 优先级 ``-2`` (低于演员刮削后继的 -1).
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import structlog
@@ -37,19 +39,37 @@ BATCH = 20
 BUSY_QUEUED = 20
 PRIORITY = -2
 MAX_RETRIES = 3
+BACKOFF: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=6), timedelta(hours=24))
+"""第 n 次 (n >= 1) 排过之后要等多久才排下一次 (同影片兜底的 ``rescue_backoff.BACKOFF`` 档位); 超过档数沿用最后一档."""
 NOT_REQUEST_PROBLEMS = frozenset({"not_found", "no_usable_metadata"})
 """页面本身没有这个人 / 没有可用资料: 重试没有意义."""
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def retry_due(retries: int, last_retry_at: datetime | None, now: datetime) -> bool:
+    """按上次排的时刻退避: 排过 n 次 (n >= 1) 后要等 ``BACKOFF[n - 1]`` 才到期 (1 / 6 / 24 小时); 没排过立即到期."""
+    if retries <= 0 or last_retry_at is None:
+        return True
+    return now >= _aware(last_retry_at) + BACKOFF[min(retries - 1, len(BACKOFF) - 1)]
 
 
 async def schedule_actor_retries(
     repo: Repository, hot: HotSettings, *, now: datetime | None = None, limit: int = BATCH
 ) -> int:
-    """为到期的失败站点排只请求这个站的演员刮削; 返回排了几个任务."""
+    """为到期的失败站点排只请求这些站的演员刮削; 返回排了几个任务.
+
+    - 同一演员有多个站到期时合成一条 ``only_sites=[站, ...]``;
+    - 按上次排的时刻退避 (``BACKOFF``), 避免每轮 (10 分钟) 都给次数 +1;
+    - 同一演员已有排队中 / 在跑的演员刮削时这一轮不排、不计次数 (并入已有任务的不算新建).
+    """
     if not hot.actor_scraping.auto_scrape:
         return 0
     stamp = now or datetime.now(UTC)
-    counts = await repo.actor_site_retry_counts()
-    due: list[tuple[int, str]] = []
+    state = await repo.actor_site_retry_state()
+    due: dict[int, list[str]] = {}
     failing: set[tuple[int, str]] = set()
     for actor_id, raw in await repo.list_actors_with_stale_snapshots():
         for site, snapshot in raw.items():
@@ -57,21 +77,25 @@ async def schedule_actor_retries(
             if reason is None or not is_failure_reason(reason) or reason in NOT_REQUEST_PROBLEMS:
                 continue
             failing.add((actor_id, site))
-            if counts.get((actor_id, site), 0) >= MAX_RETRIES or retry_decision(snapshot, stamp) != "retry":
+            retries, last = state.get((actor_id, site), (0, None))
+            if retries >= MAX_RETRIES or retry_decision(snapshot, stamp) != "retry" or not retry_due(retries, last, stamp):
                 continue
-            due.append((actor_id, site))
+            due.setdefault(actor_id, []).append(site)
     # 站点后来取到了 (不再带失败标记): 次数清零
-    await repo.clear_actor_site_retries([pair for pair in counts if pair not in failing])
-    due = due[:limit]
+    await repo.clear_actor_site_retries([pair for pair in state if pair not in failing])
     if not due:
+        return 0
+    busy = await repo.active_actor_scrape_ids()
+    picked = [actor_id for actor_id in sorted(due) if actor_id not in busy][:limit]
+    if not picked:
         return 0
     await repo.create_tasks(
         TaskType.ACTOR_SCRAPE,
-        [ActorScrapePayload(actor_id=actor_id, only_sites=[site]) for actor_id, site in due],
+        [ActorScrapePayload(actor_id=i, only_sites=sorted(due[i]), no_organize=True) for i in picked],
         priority=PRIORITY,
     )
-    await repo.mark_actor_sites_retried(due, now=stamp)
-    return len(due)
+    await repo.mark_actor_sites_retried([(i, site) for i in picked for site in sorted(due[i])], now=stamp)
+    return len(picked)
 
 
 class ActorRetryScheduler:
