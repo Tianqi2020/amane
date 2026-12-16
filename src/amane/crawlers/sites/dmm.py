@@ -21,7 +21,15 @@ from ...observability import current
 from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
-from ..editions import EditionBasis, EditionRef, cid_edition_kind, image_cid, is_reissue_cid
+from ..editions import (
+    SPECIAL_SUFFIXES,
+    EditionBasis,
+    EditionRef,
+    cid_edition_kind,
+    cid_suffix,
+    image_cid,
+    is_reissue_cid,
+)
 from ..hint import actors_match, hint_conflict, hint_matches, release_years, year_gap
 from ..http import RequestError, capture_detail
 from ..models import (
@@ -137,6 +145,14 @@ _SPLIT_CID_SUFFIX = re.compile(r"\d[a-z]+$")
 """厂商前缀去掉之后的 cid 在数字后带字母后缀 (`1sgki00010c` 一类的分割版 / 特别版商品): 按文件时长挑商品时排在后面.
 
 必须先去掉厂商前缀再判: ``h_918bug023`` 的「8b」是前缀与片名的交界, 不是后缀."""
+
+
+def _known_edition_suffix(number: str, content_id: str) -> bool:
+    """同号商品、后缀是已知的特典版 (``v`` / ``sp``) 或单个字母 (分割版). ``ex`` (多半是内容相同的包装版, 要镜像才判得出) 与 ``tk`` 这类别的后缀不算: 版次兄弟页另有一套按镜像判的抓取."""
+    suffix = cid_suffix(number, content_id)
+    return bool(suffix) and (
+        suffix in (SPECIAL_SUFFIXES - {"ex"}) or (len(suffix or "") == 1 and (suffix or "").isalpha())
+    )
 
 
 def _is_split_cid(url: str) -> bool:
@@ -589,13 +605,15 @@ class DmmCrawler(Crawler):
 
         规则见 ``crawlers.same_number.select_by_evidence``: 片长在容差内只有一部就选它; 有多部不同的片时看片长是否分得开、
         文件路径线索、旧 NFO 线索 (只作旁证, 须与片长互相印证); 都挑不出返回未定. 没有任何一部吻合 (或都抓不到) 返回空选择, 调用方照原排序.
-        分割版 / 特别版 cid 排在后面; 抓到的页复用 ``cache``.
+        分割版 / 特别版 cid (同号、数字后带字母后缀的商品, 如 ``1sdde00733v``) 也是候选, 排在后面 (与 ``_selection_key`` 同口径: 带后缀的
+        不算「番号完全相等」, 但不被排除); 抓到的页复用 ``cache``.
         """
         assert query.file_duration is not None
         head = [
             u
             for u in urls[:_DURATION_PROBE_LIMIT]
-            if (cid := self._url_content_id(u)) is not None and _strip_cid_prefix(cid) in exact_ids
+            if (cid := self._url_content_id(u)) is not None
+            and (_strip_cid_prefix(cid) in exact_ids or _known_edition_suffix(query.number, cid))
         ]
         ordered = [u for u in head if not _is_split_cid(u)] + [u for u in head if _is_split_cid(u)]
         path_text = _norm_text(query.file_path) if query.file_path else ""
