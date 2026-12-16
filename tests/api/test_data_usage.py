@@ -450,7 +450,7 @@ async def test_clear_translation_cache_and_semantic_index(app: FastAPI, client: 
     assert runtime.translation_cache is not None and runtime.repo.embeddings is not None
     cache = runtime.translation_cache
     for index in range(50):
-        await cache.put(f"text-{index}" * 50, Language.ZH_CN, MetadataField.TITLE, "prompt", "译文" * 200)
+        await cache.put(f"text-{index}" * 50, Language.ZH_CN, MetadataField.TITLE, "prompt", "译文" * 200, "m")
     model = await runtime.repo.embeddings.ensure_model("m", "1", 4)
     rows = [
         EmbeddingWrite(index, EmbeddingKind.COVER, f"https://x/{index}.jpg", None, np.ones(4, dtype=np.float32))
@@ -466,10 +466,10 @@ async def test_clear_translation_cache_and_semantic_index(app: FastAPI, client: 
     results = {r["key"]: r for r in resp.json()["results"]}
     assert results["data_dir/translation_cache"]["removed"] == 50
     assert results["data_dir/translation_cache"]["freed_bytes"] > 0
-    assert await cache.get("text-0" * 50, Language.ZH_CN, MetadataField.TITLE, "prompt") is None
+    assert await cache.get("text-0" * 50, Language.ZH_CN, MetadataField.TITLE, "prompt", "m") is None
     # 文件仍在 (连接保持打开), 只是内容清空; 清空后可继续写入.
     assert (world.data_dir / "translations.db").is_file()
-    await cache.put("again", Language.ZH_CN, MetadataField.TITLE, "prompt", "x")
+    await cache.put("again", Language.ZH_CN, MetadataField.TITLE, "prompt", "x", "m")
     assert results["data_dir/semantic_index"]["removed"] == 7
     # 模型登记保留, 向量清空.
     assert await runtime.repo.embeddings.model_id("m", "1") == model.id
