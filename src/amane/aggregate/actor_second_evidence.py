@@ -57,6 +57,9 @@ SITE_ID_KEYS: Mapping[str, str] = {
 
 _MAX_SHOWN = 3
 
+SOFT_OVERRIDE_GROUPS = 2
+"""名单分列 (软反证) 被推翻至少要有几个独立站点组的别名互列."""
+
 
 @dataclass(frozen=True)
 class Side:
@@ -92,6 +95,8 @@ class SecondEvidence:
     """反证 (有则不自动处理)."""
     groups: frozenset[str] = field(default_factory=frozenset)
     snapshot_count: int = 0
+    note: str = ""
+    """名单分列被多站别名推翻时的说明 (写进合并理由)."""
     """比对用的可信快照份数 (两边合计); 为 0 说明没有其它站的快照可比."""
 
     @property
@@ -102,7 +107,7 @@ class SecondEvidence:
     def summary(self) -> str:
         shown = "; ".join(e.describe() for e in self.items[:_MAX_SHOWN])
         more = f" 等共 {len(self.items)} 条" if len(self.items) > _MAX_SHOWN else ""
-        return f"{shown}{more}"
+        return f"{shown}{more}" + (f"; {self.note}" if self.note else "")
 
 
 def trusted_snapshots(raw: Mapping[str, object] | None, statuses: Mapping[str, str]) -> dict[str, ActorMetadata]:
@@ -149,14 +154,12 @@ def find_second_evidence(
     """两个演员之间的第二条独立证据 (规则见模块说明).
 
     ``weak_names``: 弱名 (短假名 / 多人共用 / 太短或不含汉字假名), 不当名字互认的证据, 且这一方的站点 id / 作品表要有作品重合才算页面是它;
-    ``apart``: 某个来源的出演名单把两人分开列的影片番号 (有就是反证); ``multi_cast``: 库里挂着多名演员、名单可能不全的影片番号, 不当作品证据.
+    ``apart``: 某个来源的出演名单把两人分开列的影片番号 (软反证: 站点常把新旧艺名都列进名单, 有 >=2 个独立站点组的页面互列两名时被推翻, 否则算反证); ``multi_cast``: 库里挂着多名演员、名单可能不全的影片番号, 不当作品证据.
     """
     items: list[Evidence2] = []
     contradictions: list[str] = []
     if (gender := gender_contradiction(a, b)) is not None:
         contradictions.append(gender)
-    if apart:
-        contradictions.append(f"出演名单把两人分开列 ({len(apart)} 部, 例 {min(apart)})")
     weak = {k for n in weak_names if (k := match_key(n))}
 
     keys = {a.name: match_key(a.name), b.name: match_key(b.name)}
@@ -199,8 +202,17 @@ def find_second_evidence(
                     Evidence2("films", site, f"{owner.name} 的作品表列出 {other.name} 的 {len(hit)} 部 ({hit[0]})")
                 )
 
+    note = ""
+    if apart:
+        alias_groups = sorted({e.group for e in items if e.kind == "alias"})
+        if len(alias_groups) >= SOFT_OVERRIDE_GROUPS:
+            note = f"名单分列 ({len(apart)} 部, 例 {min(apart)}) 被 {len(alias_groups)} 站别名推翻 ({'、'.join(alias_groups)})"
+        else:
+            contradictions.append(
+                f"出演名单把两人分开列 ({len(apart)} 部, 例 {min(apart)}), 别名互列的独立站点组不足 {SOFT_OVERRIDE_GROUPS} 个"
+            )
     groups = frozenset(e.group for e in items)
-    return SecondEvidence(tuple(items), tuple(contradictions), groups, len(a.snapshots) + len(b.snapshots))
+    return SecondEvidence(tuple(items), tuple(contradictions), groups, len(a.snapshots) + len(b.snapshots), note)
 
 
 def fold_all(numbers: Iterable[str]) -> frozenset[str]:

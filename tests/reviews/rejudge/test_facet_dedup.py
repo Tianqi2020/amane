@@ -464,3 +464,53 @@ async def test_multi_cast_film_listed_by_other_site_is_not_evidence(repo: Reposi
     await repo.upsert_metadata("B-8", actors=["乙川花子"])  # 单人片就算
     await _give_snapshot(repo, a, "javdb", ActorMetadata(name="甲野花子", film_numbers=["B-9", "B-8"]))
     assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row) is RejudgeOutcome.AUTO
+
+
+async def test_pair_itself_is_not_counted_as_shared_alias(repo: Repository) -> None:
+    """两个重复实体互相挂着对方的别名: 这一对本身不算「多人共用」; 别的实体也挂着同一个名字才算真共用."""
+    from amane.handlers.actor_stage_name import StageNameUpdater
+
+    await _sougou_pair(repo, "甲野花子", "乙川花子", a_films=1, b_films=1)
+    [a] = await repo.get_actors_by_names(["甲野花子"])
+    [b] = await repo.get_actors_by_names(["乙川花子"])
+    assert a.id is not None and b.id is not None
+    await repo.add_actor_alias(a.id, "乙川花子")
+    await repo.add_actor_alias(b.id, "甲野花子")
+    await repo.upsert_metadata("C-0", actors=["丙田花子"])
+    c = await _female(repo, "丙田花子")
+    await repo.add_actor_alias(c, "乙川花子")  # 第三个实体也挂着: 对 乙川花子 来说 甲 + 丙 = 两个别的实体
+    updater = StageNameUpdater(repo, _hot())
+    meta = ActorMetadata(name="某页面", aliases=["乙川花子"], film_numbers=["B-0"])
+    # 不排除这一对时 (没传 owner) 甲 + 丙 = 2 个实体挂着, 判共用; 排除甲后只剩丙, 不算
+    assert await updater.link_weakness(b, meta, 1) is not None
+    assert await updater.link_weakness(b, meta, 1, "甲野花子") is None
+    # 真多人共用 (另有第四个实体也挂着): 排除这一对之后仍是共用
+    await repo.upsert_metadata("D-0", actors=["丁山花子"])
+    d = await _female(repo, "丁山花子")
+    await repo.add_actor_alias(d, "乙川花子")
+    assert await updater.link_weakness(b, meta, 1, "甲野花子") is not None
+
+
+async def test_current_name_branch_weak_link_is_skipped_before_conflict(repo: Repository) -> None:
+    """现名被占用那一支: 先看连接强弱, 弱连接 (只靠多人共用别名) 不提待审, 与重审同口径."""
+    a, b = await _sougou_pair(repo, "甲野花子", "乙川花子", a_films=1, b_films=1)
+    for i, name in enumerate(("丙田花子", "丁山花子")):
+        await repo.upsert_metadata(f"S-{i}", actors=[name])
+        await repo.add_actor_alias(await _female(repo, name), "乙川花子")
+    await _set_gender(repo, b, ActorGender.MALE)
+    meta = ActorMetadata(name="甲野花子", current_name="乙川花子", aliases=["乙川花子"], film_numbers=["B-0"])
+    handler = ActorScrapeHandler(repo, _Factory({"sougouwiki": _Crawler(meta)}), AsyncMock(), _hot(), web_client=None)
+    assert (await handler.handle(ActorScrapePayload(actor_id=a))).success
+    assert (await repo.list_facet_dedup_reviews())[1] == 0
+
+
+async def test_cast_list_apart_overridden_by_two_sites_auto_merges(repo: Repository) -> None:
+    """名单分开列被 >=2 个独立站点组的别名互列推翻: 可自动合并, 理由写明; 只有 1 站时仍交人工."""
+    hot = _hot()
+    a, _b, row = await _pending_pair(repo, "甲野花子", "乙川花子")
+    await _give_snapshot(repo, a, "minnano", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
+    await _set_film_raw(repo, "MY-1", {"dmm": {"actors": [{"name": "甲野花子"}, {"name": "乙川花子"}]}})
+    assert outcome_of(await preview(repo, RejudgeKind.FACET_DEDUP, hot), row) is RejudgeOutcome.KEEP
+    await _give_snapshot(repo, a, "javdb", ActorMetadata(name="甲野花子", aliases=["乙川花子"]))
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, hot)
+    assert outcome_of(p, row) is RejudgeOutcome.AUTO and "别名推翻" in p.samples["auto"][0].reason
