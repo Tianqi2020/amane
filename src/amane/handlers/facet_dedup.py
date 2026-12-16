@@ -38,6 +38,7 @@ from ..aggregate.unmask import (
 )
 from ..config import HotSettings
 from ..crawlers.actor import ActorFetcher, ActorMetadata
+from ..crawlers.priority_lock import fetch_as_actor
 from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft
 from ..db.repos.director_align import write_key
@@ -430,7 +431,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         """按查找名逐个试, 命中即止; 站点答复「没有这个名字」换下一个名字, 其它失败向上抛."""
         for name in names:
             try:
-                meta = await crawler.fetch(name)
+                meta = await fetch_as_actor(crawler, name)  # (fork) 主机门里演员请求优先
             except SourceError as exc:
                 if exc.reason not in _LOOKUP_MISS_REASONS:
                     raise

@@ -217,6 +217,7 @@ def build_network_stack(
         sessions=sessions,
         tls_insecure_hosts=hot.network.tls_insecure_hosts,
         exit_router=exit_router,  # (fork)
+        host_gate_actor_first=hot.network.host_gate_actor_first,
     )
     if browser is None:
         browser = BrowserPool(

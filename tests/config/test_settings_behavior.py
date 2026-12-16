@@ -179,6 +179,47 @@ async def test_network_max_retries_sets_attempt_count(monkeypatch: pytest.Monkey
     assert calls == {0: 1, 3: 4}
 
 
+@pytest.mark.asyncio
+async def test_network_host_gate_actor_first_orders_gate_queue() -> None:
+    """network.host_gate_actor_first: 开 = 主机门里演员刮削的请求先于先到的影片请求; 关 = 先来后到."""
+    from amane.crawlers import host_gate
+    from amane.crawlers.http import HttpClient
+    from amane.crawlers.priority_lock import actor_request
+
+    orders: dict[bool, list[str]] = {}
+    for enabled in (True, False):
+        hot = HotSettings()
+        hot.network.host_gate_actor_first = enabled
+        client = HttpClient(web=build_network_stack(hot).web_client)
+        order: list[str] = []
+        release = asyncio.Event()
+
+        async def hold(release: asyncio.Event = release) -> None:
+            await release.wait()
+
+        async def queued(kind: str, order: list[str] = order, client: HttpClient = client) -> None:
+            token = actor_request.set(kind == "actor")
+            try:
+                await host_gate.paced(client, "gate.example", 0.0, lambda: _record(order, kind))
+            finally:
+                actor_request.reset(token)
+
+        first = asyncio.create_task(host_gate.paced(client, "gate.example", 0.0, hold))
+        await asyncio.sleep(0.01)
+        film = asyncio.create_task(queued("film"))
+        await asyncio.sleep(0.01)
+        actor = asyncio.create_task(queued("actor"))
+        await asyncio.sleep(0.01)
+        release.set()
+        await asyncio.gather(first, film, actor)
+        orders[enabled] = order
+    assert orders == {True: ["actor", "film"], False: ["film", "actor"]}
+
+
+async def _record(order: list[str], kind: str) -> None:
+    order.append(kind)
+
+
 async def _organize_once(
     repo: Repository, store: ResourceStore, root: Path, number: str, **library: Any
 ) -> tuple[Path, set[str]]:
