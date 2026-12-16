@@ -871,6 +871,10 @@
             "trans": "译文缓存"
           }
         }
+      },
+      "ask_javdb": {
+        "label": "请求 javdb",
+        "description": "单个演员页手动重刮时, javdb 按需模式下也请求 javdb; 批量提交不勾"
       }
     },
     "number": "番号",

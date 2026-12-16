@@ -45,6 +45,9 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
 }
 """内置的按类型并发上限 (演员简介翻译、片商 / 厂牌名同步、标签收敛一次一个, 演员刮削 4 个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
 
+FAIR_SHARE_BASE_PRIORITY = 0
+"""公平分配工作位时, 优先级高于它的排队任务 (交互 / 管理任务) 不参与轮转, 照旧最先取; 批量任务 (0 及以下) 才按类型保底."""
+
 MUTUALLY_EXCLUSIVE_TYPES: tuple[frozenset[TaskType], ...] = (
     frozenset(
         {TaskType.FACET_NAMES_SYNC, TaskType.FACET_DEDUP, TaskType.ACTOR_DUP_MERGE, TaskType.REVIEW_REJUDGE}
@@ -302,16 +305,43 @@ class AsyncWorker:
             self._cleanup_tasks.add(cleanup)
             cleanup.add_done_callback(self._cleanup_tasks.discard)
 
-    def _capped_types(self, caps: Mapping[TaskType, int]) -> set[TaskType]:
-        """本 worker 在跑的任务里已达 ``worker.type_concurrency`` 上限的类型; 退役中的旧 worker 不计入 (重建期间可能短暂超出)."""
-        if not caps:
-            return set()
+    def _running_counts(self) -> dict[TaskType, int]:
+        """本 worker 在跑的任务按类型计数 (让位中的演员刮削不算)."""
         running: dict[TaskType, int] = {}
         for task_id, task_type in self._active_types.items():
             if task_type is TaskType.ACTOR_SCRAPE and self._parks.is_parked(task_id):
                 continue  # (fork) 演员刮削让位中 (在等限速排队, 最多 2 个) 不占本类型名额, 否则补抓任务排队时新演员进不来
             running[task_type] = running.get(task_type, 0) + 1
+        return running
+
+    def _capped_types(self, caps: Mapping[TaskType, int]) -> set[TaskType]:
+        """本 worker 在跑的任务里已达 ``worker.type_concurrency`` 上限的类型; 退役中的旧 worker 不计入 (重建期间可能短暂超出)."""
+        if not caps:
+            return set()
+        running = self._running_counts()
         return {task_type for task_type, cap in caps.items() if running.get(task_type, 0) >= cap}
+
+    async def _claim(self, exclude: Collection[TaskType], *, fair_slots: int) -> Task | None:
+        """认领下一个任务. ``fair_slots`` > 0 (``worker.fair_share``) 时先保证每种有排队的类型至少有这么多工作位, 再按优先级:
+
+        1. 有优先级高于 ``FAIR_SHARE_BASE_PRIORITY`` 的排队任务 (交互 / 管理任务): 照旧最先, 按优先级取;
+        2. 其余: 在跑个数不足 ``fair_slots`` 的类型里, 按优先级、创建时间取最靠前的一个;
+        3. 都没有 (每种类型都已有名额): 回到全局按优先级.
+        类型上限 / 暂停 / ``held_types`` / 互斥组由 ``exclude`` 照旧挡住; 同一类型内部始终按优先级、创建时间排."""
+        if fair_slots <= 0:
+            return await (
+                self._repo.claim_next_task(exclude_types=exclude) if exclude else self._repo.claim_next_task()
+            )
+        top = await self._repo.claim_next_task(exclude_types=exclude, min_priority=FAIR_SHARE_BASE_PRIORITY + 1)
+        if top is not None:
+            return top
+        running = self._running_counts()
+        starved = [t for t in await self._repo.queued_types(exclude) if running.get(t, 0) < fair_slots]
+        if starved:  # 名额不足的类型之间仍按全局顺序 (优先级、创建时间)
+            task = await self._repo.claim_next_task(exclude_types=exclude, only_types=starved)
+            if task is not None:
+                return task
+        return await (self._repo.claim_next_task(exclude_types=exclude) if exclude else self._repo.claim_next_task())
 
     def _exclusive_blocked(self) -> set[TaskType]:
         """本 worker 在跑的任务所在互斥组里的其他类型 (本轮不认领); 退役中的旧 worker 不计入."""
@@ -337,11 +367,13 @@ class AsyncWorker:
             held: Collection[TaskType] = ()
             exempt: Collection[TaskType] = ()
             type_caps: Mapping[TaskType, int] = {}
+            fair_slots = 0
             if self._get_hot is not None:
                 worker_cfg = self._get_hot().worker
                 held = worker_cfg.held_types
                 exempt = worker_cfg.start_interval_exempt_types
                 type_caps = {**DEFAULT_TYPE_CONCURRENCY, **worker_cfg.type_concurrency}
+                fair_slots = worker_cfg.fair_share_slots if worker_cfg.fair_share else 0
             # 已到本类型并发上限的类型本轮不认领 (留在队列里), 与 held_types 一样按 exclude 处理.
             exclude: Collection[TaskType] = {*held, *self._capped_types(type_caps), *self._exclusive_blocked()}
             interval_wait = 0.0
@@ -358,9 +390,7 @@ class AsyncWorker:
 
             # 未暂停且有空闲容量时认领
             if not self._paused and self._has_capacity():
-                task = await (
-                    self._repo.claim_next_task(exclude_types=exclude) if exclude else self._repo.claim_next_task()
-                )
+                task = await self._claim(exclude, fair_slots=fair_slots)
                 if task is not None:
                     if self._start_interval > 0 and task.type not in exempt:
                         self._next_claim_at = time.monotonic() + self._start_interval

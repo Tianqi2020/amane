@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import structlog
 
 from ..observability.recorder import get_task_id
+from ..reviews.rejudge.frozen import run_frozen  # (fork) 冻结预估范围
 from ..reviews.rejudge.protocol import RejudgeContext, RejudgeScope
 from .models import (
     RejudgePreviewSnapshot,
@@ -52,6 +53,11 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
             await self.report_progress(0, 1, "estimating")
             done = await service.preview(rejudger, scope, all_samples=payload.all_samples)
             await self.report_progress(1, 1, "done")
+            preview_id: int | None = None
+            if hot.reviews.rejudge_frozen_scope:  # (fork) 冻结这次预估判过的行, 执行时只处理它们
+                preview_id = await self._repo.save_rejudge_preview(
+                    payload.kind.value, {"ids": payload.ids, "metadata_ids": payload.metadata_ids}, done.frozen_rows
+                )
             return TaskResult(
                 True,
                 result=ReviewRejudgeResult(
@@ -71,10 +77,42 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
                         reasons=done.reasons,
                         rescrape_films=done.rescrape_films,
                         token=done.token,
+                        preview_id=preview_id,
                     ),
                 ),
             )
         ctx = RejudgeContext(repo=self._repo, hot=hot, task_id=get_task_id(), sync_nfo=payload.sync_nfo)
+        if payload.preview_id is not None:  # (fork) 冻结范围: 逐行核对, 变动的行只跳过这一行
+            saved = await self._repo.get_rejudge_preview(payload.preview_id)
+            if saved is None or saved.kind != payload.kind.value:
+                return TaskResult(True, result=ReviewRejudgeResult(kind=payload.kind, stale=True))
+            frozen_run = await run_frozen(
+                rejudger,
+                ctx,
+                saved.rows,
+                rescrape_needed=payload.rescrape_needed,
+                on_progress=self.report_progress,
+            )
+            logger.info(
+                "review rejudge (frozen scope) done",
+                kind=payload.kind.value,
+                counts=frozen_run.counts,
+                applied=frozen_run.applied,
+                skipped_changed=frozen_run.skipped_changed,
+            )
+            return TaskResult(
+                True,
+                result=ReviewRejudgeResult(
+                    kind=payload.kind,
+                    counts=frozen_run.counts,
+                    applied=frozen_run.applied,
+                    skipped_changed=frozen_run.skipped_changed,
+                    skipped_ids=frozen_run.skipped_ids,
+                    task_id=get_task_id(),
+                    follow_up_task_ids=frozen_run.follow_up_task_ids,
+                    log_ids=frozen_run.log_ids[:2000],
+                ),
+            )
         try:
             ran = await service.run(
                 rejudger,

@@ -552,6 +552,7 @@
       "gone": "The estimate task no longer exists (it may have been cleaned up); estimate again"
     },
     "groupSkipped": "{{num}} more sub-categories were skipped because their verdicts changed after the preview; estimate again and rerun",
+    "rowsSkipped": "{{num}} more rows were skipped because they changed after the preview (the rest ran normally); estimate again to handle them",
     "combinedNote": "The combined rejudge runs category by category in a fixed order: writes in earlier categories can change the verdicts of later ones, and a later category that no longer matches the preview is skipped as a whole, in which case estimate again and rerun.",
     "note": "Re-judge: {{reason}}",
     "restore": "Restore to pending",

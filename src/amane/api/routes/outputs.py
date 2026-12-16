@@ -10,8 +10,9 @@ from ...db.models import SortOrder, TaskStatus, TaskType
 from ...db.review_sort import OutputSortField
 from ...handlers import OutputsCheckPayload, OutputsCheckResult
 from ...library.outputs import OutputQuery, get_outputs, output_key
+from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...sources.safeopen import DatabaseUnavailable
-from ..deps import RepoDep
+from ..deps import ConfigDep, RepoDep
 from ..models.outputs import (
     OutputItem,
     OutputsCheckRequest,
@@ -126,14 +127,18 @@ async def outputs_summary(repo: RepoDep) -> OutputsSummaryResponse:
 
 
 @router.post("/check", status_code=202)
-async def check_outputs(body: OutputsCheckRequest, repo: RepoDep) -> OutputsCheckResponse:
+async def check_outputs(body: OutputsCheckRequest, repo: RepoDep, config: ConfigDep) -> OutputsCheckResponse:
     """提交 ``OUTPUTS_CHECK``: 只读核对清单里的当前行与磁盘现状 (丢了 / 被改了 / 被换了), 不改 NAS、不修复, 读 NAS 限速.
 
     已有同类任务在排队或运行时 409.
     """
     if not get_outputs().enabled:
         raise HTTPException(status_code=503, detail="outputs manifest unavailable")
-    task = await repo.create_task_if_none_active(TaskType.OUTPUTS_CHECK, OutputsCheckPayload(**body.model_dump()))
+    task = await repo.create_task_if_none_active(
+        TaskType.OUTPUTS_CHECK,
+        OutputsCheckPayload(**body.model_dump()),
+        priority=interactive_priority(config.hot, TaskType.OUTPUTS_CHECK),  # (fork) 交互任务提档
+    )
     if task is None:
         raise HTTPException(status_code=409, detail="已有成果清单核对任务在排队或运行")
     assert task.id is not None

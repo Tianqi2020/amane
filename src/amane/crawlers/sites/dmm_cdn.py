@@ -56,13 +56,18 @@ def image_candidates(image_url: str) -> list[str]:
     return [high_res, url] if high_res else [url]
 
 
-def _is_preview_thumb(url: str) -> bool:
+def is_pics_preview_thumb(url: str) -> bool:
     """标准图床 (pics) 上的 ``ps.jpg``: 搜索 / 排行页用的 147x200 作品预览小图 (约 3~22 KB), 不是海报. (fork)
 
     开发库实测: pics 的 ps 6563 张全是 147x200; 高清图床 (aws) 的 ps 有两种, 新作是 1032x1468 的真海报 (2189 张),
     老作与 pics 同为 147x200 小图 (6800 张). 因此只丢 pics 的 ps, aws 的保留 (下载后量尺寸, 偏矮则从封面裁切).
     """
     return url.startswith(f"{PICS_CDN}/") and url.endswith(_POSTER_SUFFIX)
+
+
+_is_preview_thumb = (
+    is_pics_preview_thumb  # (fork) 公用判定 ``media/poster_pick.py`` 也用它在管线入口丢旧快照里的 pics ps
+)
 
 
 def poster_image_candidates(poster_url: str) -> list[str]:

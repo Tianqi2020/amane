@@ -84,5 +84,6 @@
 
 - 站点缺口列表 (`lineage/site_gaps.py`) 含 `source="rescue"` 的行, 可一键补抓 (`only_sites` + `fresh_sites` + `no_organize`, 点名的兜底站照常请求).
 - 站点连续失败达 `scraping.rescue_fault_threshold` (3) 后首次有答复即视为恢复, 自动为未解决的行排补抓 (`scraping.rescue_auto_retry` 默认开, 每行最多 `rescue_retry_max`=2 次, 每次最多 `rescue_retry_batch`=200 部). 补抓无新 worker 参数, 不涉及 bootstrap / runtime 两处传参.
+- 自动结案 (`handlers/rescue_failures.py::resolve_filled_elsewhere`, 设置 `scraping.rescue_resolve_filled`): 想补的字段现在都已有值的未解决行标 `resolved_by='filled_elsewhere'` (`costar_only` 行与 `wanted` 为空的行不动). 启动顺序在 `app/bootstrap.py`: 迁移 → 恢复未完成任务 → `align_queued_priorities` → `resolve_filled_elsewhere` (全库一次) → `cancel_unneeded_followups` → worker 启动; 之后每次刮削写库后 `record_rescue_report` 对这部片再跑一遍. 撤销: `POST /api/maintenance/rescue-filled/revert` (按 `resolved_by` 恢复成未解决).
 - 存量回填是迁移 `7c3e91d2a5b8_rescue_failures_backfill` 里的数据步骤 (升级时从历史刮削任务结果里补失败行; 降级删除 `source='backfill'` 的行, 可还原). 口径与实时一致: 没有失败原因的 failed / timeout 当「查无此片」(不记失败), `cooldown` / `queue_timeout` 不计站点健康, `skipped` + `nothing_to_fill` 算已解决; 只写未解决且影片仍在库的行.
 - 任务列表的「兜底站失败」徽标 (任务列表项 `rescue_failed`: 该任务记的兜底失败行里还有未解决的) 与任务结果面板的失败提示已做; 按它筛选的列表过滤暂未做. `outcomes_from_report` 把「没有失败原因的 failed / timeout」(站点 200 但无数据) 当 `not_found`, 不记失败; 站点补缺口列表只列「当时想补的字段现在仍为空」的失败行.
