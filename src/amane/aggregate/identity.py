@@ -343,6 +343,9 @@ def compare_views(a: SiteView, b: SiteView) -> PairComparison:
 #: 兜底放行取得的结果记成存疑时用的维度名 (``SiteExclusion.dimensions``): 该站按番号前缀本应跳过, 没有别的来源印证.
 FALLBACK_DIMENSION = "fallback_route"
 
+#: 兜底结果没有参照、也没凑够独立佐证时记成存疑待审用的维度名 (``SiteExclusion.dimensions``): 不写入任何影片字段, 须人工确认是同一部.
+RESCUE_UNVERIFIED_DIMENSION = "rescue_unverified"
+
 
 @dataclass
 class SiteExclusion:
