@@ -91,7 +91,9 @@ class ForumReport:
     downloaded: int = 0
     skipped_quota: int = 0
     skipped_paid: int = 0
-    """附件要花点数 / 没有下载资格 (或判断不了是否免费) 而没点下载的帖子数."""
+    """附件要花点数而没点下载的帖子数."""
+    skipped_no_permission: int = 0
+    """附件写明没有下载资格而没点下载的帖子数 (每周再看一次)."""
     links: int = 0
     errors: int = 0
     failures: dict[str, int] = field(default_factory=dict)
@@ -137,6 +139,7 @@ class ForumExecutor:
         """次数池 id → 今日已用次数."""
         self._pool_of: dict[str, str] = {}
         self._site_limit: dict[str, int | None] = {}
+        self._wallet_read = False  # 会员页没读到任何板块时, 付费判定一律降为 quota_unknown
         self._board_names: dict[str, str] = {}
         self._consecutive = 0
         self._number_failures = 0
@@ -294,6 +297,7 @@ class ForumExecutor:
             logger.warning("forum wallet unavailable", result=failure.category)
             self.report.fail(failure.category)
             return
+        self._wallet_read = bool(wallet.boards)
         self._apply_wallet(wallet)
 
     def _apply_wallet(self, wallet: Wallet) -> None:
@@ -454,6 +458,23 @@ class ForumExecutor:
                 number, hit, downloaded.page, downloaded.body_text
             )  # 链接在正文: 没点下载, 不占次数
             return True
+        if downloaded.rejected == "paid_attachment" and not self._wallet_read:
+            logger.warning("forum paid verdict downgraded: wallet unread", resource=hit.resource_id)
+            raise ItemFailed("quota_unknown")  # 会员页没读到板块 (会员可能到期, 免费板块也会显示点数价): 不记付费终态
+        if downloaded.rejected == "no_permission":
+            self.report.skipped_no_permission += 1  # 不是错误, 也不计入连续失败; 不记 downloaded_at, 下周再看
+            await self._repo.forum_resource_save(
+                ResourceRow(
+                    hit.resource_id,
+                    number_key(number),
+                    hit.board_id or downloaded.page.board_id,
+                    hit.board_name or downloaded.page.board_name,
+                    hit.title,
+                    last_error="no_permission",
+                )
+            )
+            logger.warning("forum attachment no permission", number=number, resource=hit.resource_id)
+            return True
         if downloaded.rejected is not None:
             await self._reject(number, hit, downloaded)
             return True
@@ -481,8 +502,8 @@ class ForumExecutor:
         if downloaded.charged and board:
             pool = self._pool(board)
             self._used[pool] = self._used.get(pool, 0) + 1
-        if downloaded.rejected in {"paid_attachment", "no_permission"}:
-            self.report.skipped_paid += 1  # 不是错误 (也不计入连续失败): 站点正常, 只是这个附件要花点数 / 没有下载资格
+        if downloaded.rejected == "paid_attachment":
+            self.report.skipped_paid += 1  # 不是错误 (也不计入连续失败): 站点正常, 只是这个附件要花点数
         else:
             self.report.fail(downloaded.rejected or "rejected")
         await self._repo.forum_resource_save(
