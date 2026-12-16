@@ -862,6 +862,25 @@
             "trans": "Translation Cache"
           }
         }
+      },
+      "parts": {
+        "label": "Redo only part",
+        "description": "Empty = whole film. When set, no source site is requested (except those named in only sites); other fields keep their current values",
+        "$": {
+          "options": {
+            "metadata": "Metadata",
+            "images": "Images",
+            "translation": "Translation"
+          }
+        }
+      },
+      "only_sites": {
+        "label": "Only fetch sites",
+        "description": "Request only these sites; others use stored snapshots. Empty = scrape all sites as usual"
+      },
+      "fresh_sites": {
+        "label": "Force-refresh sites",
+        "description": "These sites skip stored snapshots and are requested again"
       }
     },
     "upscale": {

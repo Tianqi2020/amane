@@ -89,6 +89,14 @@ import { useFeatureVisible } from "@/lib/feature-visibility"; // (fork)
 import { LazyPlaybackPlayer } from "@/components/media/playback-player-lazy";
 import type { SeekRequest } from "@/components/media/playback-player";
 import { SplitButton } from "@/components/common/split-button";
+import {
+  SCRAPE_NORMAL,
+  scrapeBody,
+  scrapeSitesChoice,
+  useScrapeItemDefs,
+  useScrapeSitesPicker,
+  type ScrapeChoice,
+} from "@/components/media/scrape-parts";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { OriginCrumb } from "@/components/common/origin-crumb";
 import { originSearchParam } from "@/lib/origin";
@@ -237,6 +245,15 @@ function TitleDetailPage() {
         color: "red",
       }),
   });
+
+  const sitesPicker = useScrapeSitesPicker();
+  const scrapeDefs = useScrapeItemDefs();
+  const scrapeItems = [
+    ...scrapeDefs.whole.filter((it) => it.key !== "normal"),
+    ...scrapeDefs.parts,
+  ];
+  const runScrape = (number: string, choice: ScrapeChoice) =>
+    scrapeMutation.mutate({ body: { type: "scrape", number, ...scrapeBody(choice) } });
 
   const deleteMutation = useMutation({
     ...deleteMetadataMutation(),
@@ -561,24 +578,26 @@ function TitleDetailPage() {
         }
         actions={
           <>
-            {/* (fork) 刮削 + 强制刮削合成分体按钮 */}
+            {/* (fork) 刮削 + 强制刮削 + 只重做一部分合成分体按钮 */}
             <SplitButton
               label={t("actions.scrape")}
               leftSection={<IconRefresh size={16} />}
               loading={scrapeMutation.isPending}
               menuLabel={t("common:actions.scrapeMore")}
-              onClick={() =>
-                scrapeMutation.mutate({ body: { type: "scrape", number: item.number } })
-              }
+              onClick={() => runScrape(item.number, SCRAPE_NORMAL)}
               items={[
+                ...scrapeItems.map((it) => ({
+                  key: it.key,
+                  label: it.label,
+                  description: it.desc,
+                  onClick: () => runScrape(item.number, it.choice),
+                })),
                 {
-                  key: "force",
-                  label: t("common:actions.scrapeForce"),
-                  description: t("common:actions.scrapeForceDesc"),
+                  key: "sites",
+                  label: t("common:actions.scrapeSites"),
+                  description: t("common:actions.scrapeSitesDesc"),
                   onClick: () =>
-                    scrapeMutation.mutate({
-                      body: { type: "scrape", number: item.number, use_cache: [] },
-                    }),
+                    sitesPicker.pick((sites) => runScrape(item.number, scrapeSitesChoice(sites))),
                 },
               ]}
             />
@@ -1092,6 +1111,8 @@ function TitleDetailPage() {
       <LineagePanel metadataId={id} />
       <OutputsPanel metadataId={id} />
       <UnmaskEvidenceCard metadataId={id} />
+
+      {sitesPicker.modal}
 
       <Modal
         opened={editOpen}
