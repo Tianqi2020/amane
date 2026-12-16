@@ -812,15 +812,13 @@ function TasksPage() {
                     {t("toolbar.clearFailed")}
                   </Menu.Item>
                 )}
+                {/* (fork) 手选任务类型的通用提交表单收进菜单 (原为页头主按钮). */}
+                <Menu.Divider />
+                <Menu.Item leftSection={<IconPlus size={14} />} onClick={() => setSubmitOpen(true)}>
+                  {t("common:actions.submit")}
+                </Menu.Item>
               </Menu.Dropdown>
             </Menu>
-            <Button
-              size="sm"
-              leftSection={<IconPlus size={14} />}
-              onClick={() => setSubmitOpen(true)}
-            >
-              {t("common:actions.submit")}
-            </Button>
           </Group>
         </Group>
       ) : (
@@ -850,13 +848,26 @@ function TasksPage() {
                   >
                     {t("batchScrape.toggle")}
                   </Button>
-                  <Button
-                    size="sm"
-                    leftSection={<IconPlus size={16} />}
-                    onClick={() => setSubmitOpen(true)}
-                  >
-                    {t("actions.submit")}
-                  </Button>
+                  {/* (fork) 手选任务类型的通用提交表单收进「更多」(原为页头主按钮). */}
+                  <Menu position="bottom-end" width={240} shadow="md">
+                    <Menu.Target>
+                      <Button
+                        size="sm"
+                        variant="default"
+                        rightSection={<IconChevronDown size={14} />}
+                      >
+                        {t("toolbar.more")}
+                      </Button>
+                    </Menu.Target>
+                    <Menu.Dropdown>
+                      <Menu.Item
+                        leftSection={<IconPlus size={14} />}
+                        onClick={() => setSubmitOpen(true)}
+                      >
+                        {t("actions.submit")}
+                      </Menu.Item>
+                    </Menu.Dropdown>
+                  </Menu>
                 </>
               }
             />
