@@ -26,6 +26,7 @@ from structlog.contextvars import bind_contextvars
 
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
+from ..crawlers.editions import is_edition_label_series
 from ..crawlers.hint import hint_conflict
 from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
@@ -59,7 +60,7 @@ from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
-from ..utils.name_key import is_placeholder_name
+from ..utils.name_key import is_placeholder_name, strip_custom_marker
 from ..utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate, strip_title_noise
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
@@ -1429,6 +1430,9 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             resolved = resolve_field_value(field, data, applicable)
             if resolved.empty:
                 continue
+            if field == MetadataField.SERIES and is_edition_label_series(resolved.value):
+                # リマスター版的「系列」是版本 / 企划标记 (AIリマスター（片商）), 不当系列; 链上别的来源给了原作系列就取它.
+                continue
             if field in JP_PREFERRED_FIELDS and graph.field_language.get(field) == Language.JP and _romanized(resolved):
                 # 日文口径的字段: 罗马字候选排到所有含日文的候选之后, 链上没有别的写法时才用它.
                 if romanized is None:
@@ -1864,6 +1868,10 @@ def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
     """
     meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
     meta.title = strip_number_prefix(meta.title, meta.number)
+    if meta.series:
+        meta.series = strip_custom_marker(
+            meta.series
+        )  # 「(自定义)」是旧库文件夹 / 旧 NFO 的手加标记, 不是系列名的一部分
     return meta
 
 
