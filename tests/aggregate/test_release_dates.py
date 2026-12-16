@@ -2,7 +2,7 @@
 
 import pytest
 
-from amane.aggregate.release_dates import DateSource, is_reissue_snapshot, pick_dates, source_of
+from amane.aggregate.release_dates import DateSource, ReleaseReview, is_reissue_snapshot, pick_dates, source_of
 from amane.crawlers.editions import EditionKind, EditionRef, image_cid, is_reissue_cid
 from amane.crawlers.models import MediaMetadata
 from amane.crawlers.sites.dmm import merge_digital_mono
@@ -126,3 +126,65 @@ async def test_rescue_site_entity_date_overrides_the_chain_date() -> None:
     meta = result.metadata
     assert (meta.release, meta.release_physical) == ("2018-08-17", "2018-08-17")
     assert meta.field_sources["release"] == WB
+
+
+def test_rule_reviews_name_the_site_and_the_gap() -> None:
+    """(fork) 单一来源、相差一年以上的发售日转人工审: 理由写明哪个站、差多少天; 版次待定列出各来源的版次."""
+    from types import SimpleNamespace
+
+    from amane.aggregate.edition_decision import EditionDecision
+    from amane.aggregate.engine import _rule_reviews
+    from amane.crawlers.editions import EditionKind
+
+    state = SimpleNamespace(
+        release_review=ReleaseReview(chosen="2020-01-01", chosen_key="dmm:ja", others={"javlibrary:ja": "2022-03-01"}),
+        edition=EditionDecision(kinds={"dmm:ja": EditionKind.STANDARD, "mgs:ja": EditionKind.REMASTER}, undecided=True),
+        usable={},
+        result=SimpleNamespace(title="タイトル"),
+    )
+    release, edition = _rule_reviews(state)  # type: ignore[arg-type]
+    assert release["field"] == "release" and release["value"] == "2020-01-01" and release["alternative"] == "2022-03-01"
+    assert "dmm" in release["reason"] and "javlibrary" in release["reason"] and "差 790 天" in release["reason"]
+    assert edition["field"] == "title" and "mgs:ja=remaster" in edition["reason"]
+    assert set(edition["evidence"]) == {"dmm", "mgs"}
+
+
+@pytest.mark.asyncio
+async def test_sync_rule_reviews_creates_replaces_and_clears(repo) -> None:  # type: ignore[no-untyped-def]
+    from amane.db.models import NfoFieldReview, NfoReviewStatus
+    from amane.enums import MetadataField
+
+    meta = await repo.upsert_metadata("ABC-123", title="t")
+    assert meta.id is not None
+
+    def row(field: MetadataField, tag: str) -> NfoFieldReview:
+        return NfoFieldReview(
+            metadata_id=0,
+            field=field,
+            status=NfoReviewStatus.PENDING,
+            nfo_value="b",
+            online_value="a",
+            reason=f"规则: {tag}: x",
+        )
+
+    managed = (MetadataField.RELEASE, MetadataField.TITLE)
+    await repo.sync_rule_reviews(meta.id, [row(MetadataField.RELEASE, "发售日单一来源")], managed=managed)
+    await repo.sync_rule_reviews(meta.id, [row(MetadataField.RELEASE, "发售日单一来源")], managed=managed)  # 幂等
+    assert [r.field for r in await _reviews(repo, meta.id)] == [MetadataField.RELEASE]
+    await repo.sync_rule_reviews(meta.id, [], managed=managed)  # 这次不再成立: 撤掉
+    assert await _reviews(repo, meta.id) == []
+    await repo.sync_rule_reviews(
+        meta.id, [row(MetadataField.RELEASE, "发售日单一来源")], managed=managed, skip=[MetadataField.RELEASE]
+    )
+    assert await _reviews(repo, meta.id) == []  # 被锁 / 范围外的字段不碰
+
+
+async def _reviews(repo, metadata_id: int):  # type: ignore[no-untyped-def]
+    from sqlmodel import col, select
+
+    from amane.db.models import NfoFieldReview
+
+    async with repo._session() as session:
+        return list(
+            (await session.exec(select(NfoFieldReview).where(col(NfoFieldReview.metadata_id) == metadata_id))).all()
+        )

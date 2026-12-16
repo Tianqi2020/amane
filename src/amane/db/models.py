@@ -1243,6 +1243,10 @@ LOCKED_FIELD_NOTE = "字段被手改, 待人工 (按来源顺序重定需先解�
 RULE_REASON_PREFIX = "规则:"
 """规则定值的字段审核 (``LLM`` 状态、``confidence`` 为空) 的 ``reason`` 前缀; 这类行不加锁."""
 
+RULE_REVIEW_RELEASE = "发售日单一来源"
+RULE_REVIEW_EDITION = "版次待定"
+"""(fork) 聚合规则直接转人工的待审行 (没有旧 NFO 也建; ``reason`` 以 ``规则: <标记>`` 开头, 重刮时只替换这类行)."""
+
 
 class NfoFieldReview(SQLModel, table=True):
     """旧 NFO 导入时一个冲突字段的判定记录; 只记两边都有值且不一致的字段.
