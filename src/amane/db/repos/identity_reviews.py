@@ -29,8 +29,10 @@ from ..models import (
     MediaFile,
     MediaFileStatus,
     Metadata,
+    SortOrder,
 )
 from ..repo_types import DurationFacts, DurationSyncResult, _utcnow
+from ..review_sort import IdentityReviewSortField, order_clauses
 from ..task_group_context import stamp_group
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 
@@ -319,8 +321,10 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         status: IdentityReviewStatus | None = None,
         offset: int = 0,
         limit: int = 50,
+        sort: IdentityReviewSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[IdentityReviewRow], int]:
-        """按更新时间倒序; 返回本页与总数."""
+        """默认按更新时间倒序, ``sort`` 给定时按所选字段; 返回本页与总数."""
         async with self._session() as session:
             base = (
                 select(IdentityReview, Metadata, MediaFile)
@@ -331,11 +335,20 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             if status is not None:
                 base = base.where(col(IdentityReview.status) == status)
                 count_stmt = count_stmt.where(col(IdentityReview.status) == status)
-            stmt = (
-                base.order_by(col(IdentityReview.updated_at).desc(), col(IdentityReview.id).desc())
-                .offset(offset)
-                .limit(limit)
+            clauses = order_clauses(
+                {
+                    IdentityReviewSortField.NUMBER: [col(Metadata.number)],
+                    IdentityReviewSortField.PATH: [col(MediaFile.path)],
+                    IdentityReviewSortField.DIFFERENCES: [func.json_array_length(col(IdentityReview.differences))],
+                    IdentityReviewSortField.VERDICT: [col(IdentityReview.verdict)],
+                    IdentityReviewSortField.CONFIDENCE: [col(IdentityReview.confidence)],
+                    IdentityReviewSortField.UPDATED_AT: [col(IdentityReview.updated_at)],
+                },
+                sort,
+                order,
+                [col(IdentityReview.updated_at).desc(), col(IdentityReview.id).desc()],
             )
+            stmt = base.order_by(*clauses).offset(offset).limit(limit)
             rows = (await session.exec(stmt)).all()
             total = (await session.exec(count_stmt)).one()
             return [

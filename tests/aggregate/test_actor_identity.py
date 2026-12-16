@@ -668,6 +668,23 @@ def test_prior_anchor_sites(meta: ActorMetadata, verdict: PriorVerdict | None, e
     assert prior_anchor_sites({"wikipedia": meta}, "アンナ", verdicts) == ({"wikipedia"} if expect else set())
 
 
+def test_prior_anchor_recomputes_works_evidence_against_current_films() -> None:
+    """Q198: 上次靠错挂的片判过「作品核对通过」的不在场站, 按当前库里影片重算, 不再单独作证."""
+    meta = ActorMetadata(name="桃谷りり", film_numbers=["AAA-001", "AAA-002"])
+    verdicts = {"wikipedia": PriorVerdict("accepted", "confirmed", None)}
+    stored = {"wikipedia": meta}
+
+    # 当前影片已与快照零重合: 过期判定不作数.
+    assert prior_anchor_sites(stored, "アンナ", verdicts, {"wikipedia": _refs(["ZZZ-001"])}) == frozenset()
+    # 当前影片仍对得上: 照旧作证.
+    assert prior_anchor_sites(stored, "アンナ", verdicts, {"wikipedia": _refs(["AAA-001", "AAA-002"])}) == {"wikipedia"}
+    # 没给这个站的比对依据 (快照没有作品列表): 沿用上次的判定.
+    assert prior_anchor_sites(stored, "アンナ", verdicts, {}) == {"wikipedia"}
+    # 页面主名就是展示名仍可作锚, 与作品重算无关.
+    named = {"wikipedia": ActorMetadata(name="アンナ", film_numbers=["AAA-001"])}
+    assert prior_anchor_sites(named, "アンナ", verdicts, {"wikipedia": _refs(["ZZZ-001"])}) == {"wikipedia"}
+
+
 class TestPageEntityNames:
     def test_short_alias_needs_two_sites(self):
         a = ActorMetadata(name="東雲みれい", aliases=["みれ", "宇野みれい"])

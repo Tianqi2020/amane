@@ -36,6 +36,7 @@ from amane.db.repo_types import (
     MetadataFields,
     WriteMode,
 )
+from amane.db.repos.actor_field_reviews import ActorIdentityDraft
 from amane.db.repos.facet_helpers import load_all_rules, load_rules_for_names
 from amane.db.repos.metadata import _merge_raw_snapshots
 from amane.enums import ActorField, ActorGender, LibraryAutomation, MetadataField
@@ -1794,6 +1795,29 @@ class TestActorLocks:
         assert cleared.raw == {}  # 刮削缓存一并清空, 使清空后重刮不再回灌旧快照
         assert await repo.get_actor_aliases(actor.id) == []
         assert await repo.clear_actor_person(9999) is None
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_clear_actor_person_removes_identity_records(self, repo: Repository):
+        actor = await self._actor(repo, "ToClearIdentity")
+        other = await self._actor(repo, "KeepIdentity")
+        assert actor.id is not None and other.id is not None
+        draft = ActorIdentityDraft(
+            site="wikipedia",
+            evidence="confirmed",
+            status="accepted",
+            common_films=2,
+            listed_films=3,
+            reason="",
+            detail={},
+            snapshot_fetched_at="2026-12-01",
+        )
+        await repo.replace_actor_identity_records(actor.id, [draft])
+        await repo.replace_actor_identity_records(other.id, [draft])
+
+        await repo.clear_actor_person(actor.id)
+
+        assert await repo.list_actor_identity_records(actor.id) == []
+        assert len(await repo.list_actor_identity_records(other.id)) == 1
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_merge_actor_carries_source_locks(self, repo: Repository):

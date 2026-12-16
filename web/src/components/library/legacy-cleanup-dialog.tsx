@@ -41,11 +41,19 @@ interface LegacyCleanupDialogProps {
   library: LibraryResponse;
   opened: boolean;
   onClose: () => void;
+  /** (fork) 嵌在「清理」弹窗的页签里: 只渲染内容, 不自带 Modal. */
+  embedded?: boolean;
 }
 
 /** 清除整理后留在源目录里的旧文件: 先预览, 确认后排任务. 设置里没打开「允许清除旧文件」时只给提示. */
-export function LegacyCleanupDialog({ library, opened, onClose }: LegacyCleanupDialogProps) {
+export function LegacyCleanupDialog({
+  library,
+  opened,
+  onClose,
+  embedded = false,
+}: LegacyCleanupDialogProps) {
   const { t } = useTranslation("library");
+  if (embedded) return opened ? <DialogBody library={library} onClose={onClose} /> : null;
   return (
     <Modal opened={opened} onClose={onClose} title={t("legacyCleanup.title")} size="xl" centered>
       {opened ? <DialogBody library={library} onClose={onClose} /> : null}

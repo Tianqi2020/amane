@@ -6,7 +6,8 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import TaskStatus, TaskType
+from ...db.models import SortOrder, TaskStatus, TaskType
+from ...db.review_sort import OutputSortField
 from ...handlers import OutputsCheckPayload, OutputsCheckResult
 from ...library.outputs import OutputQuery, get_outputs, output_key
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -55,6 +56,8 @@ async def list_outputs(
     ] = False,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    sort: OutputSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> OutputsListResponse:
     """列清单行 (按 id 从新到旧). 行里不含原文, ``has_content`` 标明有没有存."""
     if check_status is not None and check_status not in _CHECK_STATUSES:
@@ -73,7 +76,9 @@ async def list_outputs(
         library = await repo.get_library(library_id)
         query.library_root_key = output_key(library.path) if library is not None else None
     try:
-        rows, total = await asyncio.to_thread(store.list_rows, query, offset=offset, limit=limit)
+        rows, total = await asyncio.to_thread(
+            store.list_rows, query, offset=offset, limit=limit, sort=sort, order=order
+        )
     except DatabaseUnavailable as exc:
         raise _unavailable(exc) from exc
     return OutputsListResponse(items=[_item(r) for r in rows], total=total, offset=offset, limit=limit)

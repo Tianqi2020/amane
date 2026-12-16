@@ -6,7 +6,8 @@ from typing import Any
 from sqlalchemy import func
 from sqlmodel import col, select
 
-from ..models import Metadata, ScrapeProvenance
+from ..models import Metadata, ScrapeProvenance, SortOrder
+from ..review_sort import StaleProvenanceSortField, order_clauses
 from .base import RepositoryMixinBase, acquire_write_lock
 
 
@@ -134,9 +135,16 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
         return ProvenanceCounts(total=total, without_row=total - with_row, stages=stages)
 
     async def list_stale_provenance(
-        self, stage: str, current_fingerprint: str, *, limit: int, offset: int
+        self,
+        stage: str,
+        current_fingerprint: str,
+        *,
+        limit: int,
+        offset: int,
+        sort: StaleProvenanceSortField | None = None,
+        order: SortOrder | None = None,
     ) -> tuple[list[StaleRow], int]:
-        """该步骤指纹与当前不同的影片, 按影片 id 升序; 同时返回总数."""
+        """该步骤指纹与当前不同的影片, 默认按影片 id 升序 (``sort`` 给定时按所选字段, 同键仍按影片 id); 同时返回总数."""
         recorded_fp = _fingerprint_of(stage)
         condition = (recorded_fp.is_not(None), recorded_fp != current_fingerprint)
         async with self._session() as session:
@@ -145,7 +153,19 @@ class ProvenanceRepoMixin(RepositoryMixinBase):
                 select(ScrapeProvenance, col(Metadata.number))
                 .join(Metadata, col(Metadata.id) == col(ScrapeProvenance.metadata_id))
                 .where(*condition)
-                .order_by(col(ScrapeProvenance.metadata_id))
+                .order_by(
+                    *order_clauses(
+                        {
+                            StaleProvenanceSortField.NUMBER: [col(Metadata.number)],
+                            StaleProvenanceSortField.RECORDED_AT: [
+                                func.json_extract(col(ScrapeProvenance.stages), f"$.{stage}.at")
+                            ],
+                        },
+                        sort,
+                        order,
+                        [col(ScrapeProvenance.metadata_id)],
+                    )
+                )
                 .limit(limit)
                 .offset(offset)
             )

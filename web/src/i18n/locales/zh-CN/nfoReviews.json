@@ -66,7 +66,9 @@
     "costars": "共演补充",
     "unmask": "打码还原",
     "unresolved": "落盘前确认",
-    "images": "图片"
+    "images": "图片",
+    "outputs": "成果清单",
+    "placeholders": "占位图"
   },
   "series": {
     "empty": "没有待确认的系列文件夹",

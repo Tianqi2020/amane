@@ -22,6 +22,8 @@ interface SortableThProps<T extends string> {
   order: "asc" | "desc" | undefined;
   onSort: (field: T) => void;
   w?: number | string;
+  /** (fork) 数值列右对齐, 与单元格一致. */
+  ta?: "left" | "right";
   /** 列宽拖拽柄; 传入后 th 相对定位并渲染右侧把手. */
   resizeHandle?: ResizeHandleProps;
   /** 该断点以下隐藏本列; 同一列的 `Table.Td` 必须传入同一断点, 任一处缺失即列错位. */
@@ -57,6 +59,7 @@ export function SortableTh<T extends string>({
   order,
   onSort,
   w,
+  ta,
   resizeHandle,
   visibleFrom,
 }: SortableThProps<T>) {
@@ -66,12 +69,19 @@ export function SortableTh<T extends string>({
   return (
     <Table.Th
       w={w}
+      ta={ta}
       visibleFrom={visibleFrom}
       pos={resizeHandle ? "relative" : undefined}
       style={{ overflow: "hidden" }}
+      aria-sort={!active ? undefined : order === "asc" ? "ascending" : "descending"}
     >
       <UnstyledButton onClick={() => onSort(field)} style={{ display: "block", width: "100%" }}>
-        <Group gap={4} wrap="nowrap" style={{ minWidth: 0 }}>
+        <Group
+          gap={4}
+          wrap="nowrap"
+          justify={ta === "right" ? "flex-end" : undefined}
+          style={{ minWidth: 0 }}
+        >
           {/* (fork) 窄列 (如三围) 的标题会被截断, 悬浮显示完整名称. */}
           <Tooltip label={label} openDelay={300}>
             <Text span size="sm" fw={active ? 700 : 500} truncate>

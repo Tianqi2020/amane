@@ -43,7 +43,7 @@ from ..models.tasks import (
     task_retried_by,  # (fork)
 )
 from ..support.task_batch import execute_task_batch
-from ..support.task_resolve import resolve_submission
+from ..support.task_resolve import resolve_submission, submission_priority
 
 logger = structlog.get_logger()
 
@@ -294,8 +294,8 @@ async def submit_task(req: Annotated[TaskSubmission, Body(...)], repo: RepoDep, 
             task_type=task_type,
             payload=payload,
             group_id=group.id,
-            priority=interactive_priority(config.hot, task_type),
-        )  # (fork) 交互任务提档
+            priority=max(submission_priority(task_type), interactive_priority(config.hot, task_type)),
+        )  # (fork) 管理类任务高一级 (Q224) 与交互任务提档取较大值
     # mode="json": 该日志经 WS 广播时会被 json 序列化, payload 中的 set/enum 等需转为原生类型.
     logger.info("task submitted", task_id=task.id, task_type=task_type, payload=payload.model_dump(mode="json"))
     return await _to_resp(repo, task)

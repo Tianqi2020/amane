@@ -161,6 +161,7 @@ class AppSession:
         await self.runtime.stop_workers()
         if self.runtime.sessions is not None:
             self.runtime.sessions.flush()  # 去抖期内尚未写出的会话 cookie: 紧跟在 stop_workers 之后, 不被后面的关闭步骤出错拖累
+        self.runtime.resource_store.flush_placeholder_memory()  # (fork) 去抖期内尚未写出的上游占位图记录
         # stop_workers 限时等进行中的任务, 其间结束的整理可能刚安排过清理: 要在它之后取消, 且先于关数据库引擎.
         await cancel_background_sweeps()
         if self.runtime.playback_factory is not None:

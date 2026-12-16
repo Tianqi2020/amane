@@ -158,6 +158,8 @@ export const SETTINGS_LAYOUT = [
               "trailer_offload_video_threshold",
             ],
           },
+          // (fork) 原在「整理前检查」页: 同属图片怎么处理
+          { section: "scraping", title: "existingImages", fields: ["keep_existing_images"] },
         ],
       },
       {
@@ -177,15 +179,6 @@ export const SETTINGS_LAYOUT = [
           },
         ],
       },
-      {
-        id: "nfo_import",
-        blocks: [
-          {
-            section: "nfo_import",
-            fields: ["auto_on_scrape", "llm_enabled", "order_fields"],
-          },
-        ],
-      },
     ],
   },
   {
@@ -198,19 +191,12 @@ export const SETTINGS_LAYOUT = [
             section: "nfo",
             fields: ["tags", "write_set", "male_actors", "lockdata", "mpaa", "backup_existing"],
           },
-        ],
-      },
-      {
-        id: "checks",
-        blocks: [
+          // (fork) 原「整理前检查」页的第一块: 同属 nfo section
           {
             section: "nfo",
             title: "organizeChecks",
             fields: ["duplicate_check", "series_folder_check", "gate_disabled_kinds"],
           },
-          { section: "video_info", advanced: ["probe_concurrency"] },
-          { section: "file_marks", advanced: ["settle_seconds"] },
-          { section: "scraping", title: "existingImages", fields: ["keep_existing_images"] },
         ],
       },
       { id: "library_defaults", blocks: [{ section: "library_defaults" }] },
@@ -251,7 +237,7 @@ export const SETTINGS_LAYOUT = [
       },
       {
         id: "library_view",
-        blocks: [{ section: "completeness" }, { section: "feature_tags" }, { section: "semantic" }],
+        blocks: [{ section: "completeness" }, { section: "feature_tags" }],
       },
     ],
   },
@@ -276,6 +262,12 @@ export const SETTINGS_LAYOUT = [
       {
         id: "ruling",
         blocks: [
+          // (fork) 原「旧 NFO 导入」页 (刮削组) 的三项: 开关在这里, 紧挨着裁决用的大模型设置
+          {
+            section: "nfo_import",
+            title: "nfoImport",
+            fields: ["auto_on_scrape", "llm_enabled", "order_fields"],
+          },
           {
             section: "nfo_import",
             title: "ruling",
@@ -298,7 +290,10 @@ export const SETTINGS_LAYOUT = [
       },
       {
         id: "agent",
-        blocks: [{ section: "agent", advanced: ["max_tokens", "retry_initial_s", "retry_max_s"] }],
+        blocks: [
+          { section: "agent", advanced: ["max_tokens", "retry_initial_s", "retry_max_s"] },
+          { section: "semantic" }, // (fork) 原在「片库显示与检索」页: 语义检索是助理的检索工具
+        ],
       },
     ],
   },
@@ -326,6 +321,9 @@ export const SETTINGS_LAYOUT = [
             advanced: ["start_interval_exempt_types", "type_concurrency", "max_parked"],
           },
           { section: "watcher", advanced: ["debounce_seconds"] },
+          // (fork) 原在「整理前检查」页: 都是文件探测 / 扫描的调度细节
+          { section: "video_info", advanced: ["probe_concurrency"] },
+          { section: "file_marks", advanced: ["settle_seconds"] },
         ],
       },
       {

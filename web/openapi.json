@@ -3504,6 +3504,38 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/NfoReviewSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -3771,6 +3803,38 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StaleProvenanceSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -3884,6 +3948,38 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SeriesFolderReviewSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -4185,6 +4281,38 @@
               "default": false,
               "title": "With Sources"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FacetDedupSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -4467,6 +4595,38 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/CostarSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -4668,6 +4828,38 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/IdentityReviewSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -4823,6 +5015,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lineage/rule-changes": {
+      "get": {
+        "tags": [
+          "lineage"
+        ],
+        "summary": "Lineage Rule Changes",
+        "description": "规则变更登记表: 每条数据规则变更还有多少对象没按新规则重跑过; 只读. 口径与局限见 ``lineage.rule_changes``.",
+        "operationId": "lineage_rule_changes",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleChangesResponse"
                 }
               }
             }
@@ -5310,6 +5524,38 @@
               "default": 100,
               "title": "Limit"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OutputSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -5700,6 +5946,38 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/UnmaskSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -10114,7 +10392,7 @@
           "resources"
         ],
         "summary": "Proxy Image",
-        "description": "上游失败记入进程内负缓存 (15 分钟), 窗口内同 URL 直接 502.\n同 URL 进行中请求合并为一次 acquire.\n使用图片 token 的请求只从缓存读取资源: 未命中返回 404, 不发起对外请求, 不写入负缓存.\n缓存命中先于地址判定: 只有下载会发起对外请求, 已缓存的资源即使指向内网也直接返回.\n不论是否命中缓存, 内容不是图片时一律 502, 不回放正文.",
+        "description": "上游失败记入进程内负缓存 (15 分钟), 窗口内同 URL 直接 502 (上游答复 404 / 已下架的回 404).\n同 URL 进行中请求合并为一次 acquire.\n使用图片 token 的请求只从缓存读取资源: 未命中返回 404, 不发起对外请求, 不写入负缓存.\n缓存命中先于地址判定: 只有下载会发起对外请求, 已缓存的资源即使指向内网也直接返回.\n不论是否命中缓存, 内容不是图片时一律 502, 不回放正文.",
         "operationId": "proxy_image",
         "parameters": [
           {
@@ -10888,6 +11166,38 @@
               "minimum": 1,
               "default": 50,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TagTranslationSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -17134,6 +17444,17 @@
         ],
         "title": "CostarListResponse"
       },
+      "CostarSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "name",
+          "sources",
+          "reason",
+          "updated_at"
+        ],
+        "title": "CostarSortField"
+      },
       "CostarStatus": {
         "type": "string",
         "enum": [
@@ -19226,6 +19547,16 @@
           "total"
         ],
         "title": "FacetDedupReviewListResponse"
+      },
+      "FacetDedupSortField": {
+        "type": "string",
+        "enum": [
+          "kind",
+          "names",
+          "verdict",
+          "created_at"
+        ],
+        "title": "FacetDedupSortField"
       },
       "FacetDedupSource": {
         "type": "string",
@@ -25106,6 +25437,18 @@
           "total"
         ],
         "title": "IdentityReviewListResponse"
+      },
+      "IdentityReviewSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "path",
+          "differences",
+          "verdict",
+          "confidence",
+          "updated_at"
+        ],
+        "title": "IdentityReviewSortField"
       },
       "IdentityReviewStatus": {
         "type": "string",
@@ -32569,6 +32912,17 @@
         ],
         "title": "NfoReviewResolveResponse"
       },
+      "NfoReviewSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "field",
+          "verdict",
+          "confidence",
+          "updated_at"
+        ],
+        "title": "NfoReviewSortField"
+      },
       "NfoReviewStatus": {
         "type": "string",
         "enum": [
@@ -33454,6 +33808,16 @@
           "has_content"
         ],
         "title": "OutputItem"
+      },
+      "OutputSortField": {
+        "type": "string",
+        "enum": [
+          "path",
+          "kind",
+          "check_status",
+          "check_detail"
+        ],
+        "title": "OutputSortField"
       },
       "OutputsCheckProblem": {
         "properties": {
@@ -37391,6 +37755,86 @@
         ],
         "title": "RoutineType"
       },
+      "RuleChangeItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "effective_at": {
+            "type": "string",
+            "title": "Effective At"
+          },
+          "commit": {
+            "type": "string",
+            "title": "Commit"
+          },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "movie",
+              "actor"
+            ],
+            "title": "Subject"
+          },
+          "rerun_task": {
+            "type": "string",
+            "title": "Rerun Task"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "pending": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "effective_at",
+          "commit",
+          "subject",
+          "rerun_task",
+          "note",
+          "total",
+          "pending"
+        ],
+        "title": "RuleChangeItem"
+      },
+      "RuleChangesResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RuleChangeItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "RuleChangesResponse"
+      },
       "RuntimePaths": {
         "properties": {
           "data_dir": {
@@ -40107,6 +40551,17 @@
         ],
         "title": "SeriesFolderReviewListResponse"
       },
+      "SeriesFolderReviewSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "folder",
+          "series",
+          "status",
+          "updated_at"
+        ],
+        "title": "SeriesFolderReviewSortField"
+      },
       "SeriesFolderReviewStatus": {
         "type": "string",
         "enum": [
@@ -42212,6 +42667,14 @@
         ],
         "title": "StaleProvenanceResponse"
       },
+      "StaleProvenanceSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "recorded_at"
+        ],
+        "title": "StaleProvenanceSortField"
+      },
       "StereoFormat": {
         "type": "string",
         "enum": [
@@ -42718,6 +43181,15 @@
           "type"
         ],
         "title": "TagTranslationRepairSubmission"
+      },
+      "TagTranslationSortField": {
+        "type": "string",
+        "enum": [
+          "source",
+          "translated",
+          "manual"
+        ],
+        "title": "TagTranslationSortField"
       },
       "TagTranslationUpdateRequest": {
         "properties": {
@@ -45855,6 +46327,15 @@
           "item"
         ],
         "title": "UnmaskResolveResponse"
+      },
+      "UnmaskSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "field",
+          "pending"
+        ],
+        "title": "UnmaskSortField"
       },
       "UnmaskSpan": {
         "properties": {

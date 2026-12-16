@@ -1992,6 +1992,11 @@ export type CostarListResponse = {
 };
 
 /**
+ * CostarSortField
+ */
+export type CostarSortField = 'number' | 'name' | 'sources' | 'reason' | 'updated_at';
+
+/**
  * CostarStatus
  */
 export type CostarStatus = 'adopted' | 'source_gone' | 'pending' | 'revoked' | 'withdrawn';
@@ -3327,6 +3332,11 @@ export type FacetDedupReviewListResponse = {
      */
     total: number;
 };
+
+/**
+ * FacetDedupSortField
+ */
+export type FacetDedupSortField = 'kind' | 'names' | 'verdict' | 'created_at';
 
 /**
  * FacetDedupSource
@@ -5881,6 +5891,11 @@ export type IdentityReviewListResponse = {
      */
     total: number;
 };
+
+/**
+ * IdentityReviewSortField
+ */
+export type IdentityReviewSortField = 'number' | 'path' | 'differences' | 'verdict' | 'confidence' | 'updated_at';
 
 /**
  * IdentityReviewStatus
@@ -10113,6 +10128,11 @@ export type NfoReviewResolveResponse = {
 };
 
 /**
+ * NfoReviewSortField
+ */
+export type NfoReviewSortField = 'number' | 'field' | 'verdict' | 'confidence' | 'updated_at';
+
+/**
  * NfoReviewStatus
  */
 export type NfoReviewStatus = 'pending' | 'llm' | 'manual';
@@ -10668,6 +10688,11 @@ export type OutputItem = {
      */
     check_detail?: string | null;
 };
+
+/**
+ * OutputSortField
+ */
+export type OutputSortField = 'path' | 'kind' | 'check_status' | 'check_detail';
 
 /**
  * OutputsCheckProblem
@@ -13313,6 +13338,58 @@ export type ReviewsConfig = {
 export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh' | 'poster_upscale' | 'actor_refresh';
 
 /**
+ * RuleChangeItem
+ */
+export type RuleChangeItem = {
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Effective At
+     */
+    effective_at: string;
+    /**
+     * Commit
+     */
+    commit: string;
+    /**
+     * Subject
+     */
+    subject: 'movie' | 'actor';
+    /**
+     * Rerun Task
+     */
+    rerun_task: string;
+    /**
+     * Note
+     */
+    note: string;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Pending
+     */
+    pending: number | null;
+};
+
+/**
+ * RuleChangesResponse
+ */
+export type RuleChangesResponse = {
+    /**
+     * Items
+     */
+    items: Array<RuleChangeItem>;
+};
+
+/**
  * RuntimePaths
  *
  * 智能体可直接读取的位置; 供它自行查日志 / 配置 / 数据库, 不为这些能力做接口.
@@ -14808,6 +14885,11 @@ export type SeriesFolderReviewListResponse = {
 };
 
 /**
+ * SeriesFolderReviewSortField
+ */
+export type SeriesFolderReviewSortField = 'number' | 'folder' | 'series' | 'status' | 'updated_at';
+
+/**
  * SeriesFolderReviewStatus
  */
 export type SeriesFolderReviewStatus = 'pending' | 'resolved';
@@ -15915,6 +15997,11 @@ export type StaleProvenanceResponse = {
 };
 
 /**
+ * StaleProvenanceSortField
+ */
+export type StaleProvenanceSortField = 'number' | 'recorded_at';
+
+/**
  * StereoFormat
  *
  * 3D (VR) 视频的立体排布; 值直接写入 NFO, 因此用大写缩写. ``NONE`` 表示用户明确设为非立体.
@@ -16261,6 +16348,11 @@ export type TagTranslationRepairSubmission = {
      */
     type: 'tag_translation_repair';
 };
+
+/**
+ * TagTranslationSortField
+ */
+export type TagTranslationSortField = 'source' | 'translated' | 'manual';
 
 /**
  * TagTranslationUpdateRequest
@@ -18198,6 +18290,11 @@ export type UnmaskResolveResponse = {
     rescrape_task_id: number | null;
     item: UnmaskRecordItem;
 };
+
+/**
+ * UnmaskSortField
+ */
+export type UnmaskSortField = 'number' | 'field' | 'pending';
 
 /**
  * UnmaskSpan
@@ -20961,6 +21058,14 @@ export type ListNfoReviewsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: NfoReviewSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/nfo-reviews';
 };
@@ -21124,6 +21229,14 @@ export type StaleProvenanceData = {
          * Offset
          */
         offset?: number;
+        /**
+         * Sort
+         */
+        sort?: StaleProvenanceSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/provenance/stale';
 };
@@ -21187,6 +21300,14 @@ export type ListSeriesFolderReviewsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: SeriesFolderReviewSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/series-folder-reviews';
 };
@@ -21339,6 +21460,14 @@ export type ListFacetDedupReviewsData = {
          * With Sources
          */
         with_sources?: boolean;
+        /**
+         * Sort
+         */
+        sort?: FacetDedupSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/facet-dedup-reviews';
 };
@@ -21508,6 +21637,14 @@ export type ListCostarRecordsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: CostarSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/costars';
 };
@@ -21636,6 +21773,14 @@ export type ListIdentityReviewsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: IdentityReviewSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/identity-reviews';
 };
@@ -21737,6 +21882,22 @@ export type LineageRescrapeResponses = {
 };
 
 export type LineageRescrapeResponse2 = LineageRescrapeResponses[keyof LineageRescrapeResponses];
+
+export type LineageRuleChangesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/lineage/rule-changes';
+};
+
+export type LineageRuleChangesResponses = {
+    /**
+     * Successful Response
+     */
+    200: RuleChangesResponse;
+};
+
+export type LineageRuleChangesResponse = LineageRuleChangesResponses[keyof LineageRuleChangesResponses];
 
 export type LineageSiteGapsData = {
     body?: never;
@@ -21994,6 +22155,14 @@ export type ListOutputsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: OutputSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/outputs';
 };
@@ -22234,6 +22403,14 @@ export type ListUnmaskRecordsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: UnmaskSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/unmask-records';
 };
@@ -25298,6 +25475,14 @@ export type ListTagTranslationsData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: TagTranslationSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/tag-translations';
 };

@@ -222,6 +222,38 @@ class TestSubmitTask:
         assert real.status_code == 202 and real.json()["payload"] == {"dry_run": False}
 
     @pytest.mark.asyncio(loop_scope="function")
+    @pytest.mark.parametrize(
+        ("body", "priority"),
+        [
+            ({"type": "actor_dup_merge"}, 1),  # 用户手动发起的管理类任务: 比普通刮削 (0) 高一级, 不排在刮削队尾 (Q224)
+            ({"type": "nfo_tag_repair", "confirm_all": True}, 1),
+            ({"type": "genre_canonicalize", "dry_run": True}, 1),
+            ({"type": "semantic_benchmark"}, 0),  # 不在管理类清单里的照旧
+        ],
+    )
+    async def test_manual_management_task_priority(
+        self, client: AsyncClient, stop_worker: None, body: dict[str, object], priority: int
+    ):
+        response = await client.post("tasks", json=body)
+        assert response.status_code == 202
+        assert response.json()["priority"] == priority
+
+    @pytest.mark.parametrize(
+        ("task_type", "expected"),
+        [
+            (TaskType.REVIEW_REJUDGE, 1),
+            (TaskType.FACET_DEDUP, 1),
+            (TaskType.SCRAPE, 0),
+            (TaskType.ORGANIZE, 0),
+            (TaskType.ACTOR_SCRAPE, 0),
+        ],
+    )
+    def test_submission_priority(self, task_type: TaskType, expected: int):
+        from amane.api.support.task_resolve import submission_priority
+
+        assert submission_priority(task_type) == expected
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_submit_nfo_tag_repair(self, client: AsyncClient, stop_worker: None):
         response = await client.post("tasks", json={"type": "nfo_tag_repair", "confirm_all": True})
 

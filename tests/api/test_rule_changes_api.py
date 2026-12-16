@@ -1,0 +1,109 @@
+"""规则变更登记表 (``GET /api/lineage/rule-changes``): 每条规则还有多少对象没按新规则重跑过."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.db.models import Actor, Metadata, Task, TaskStatus, TaskType
+from amane.lineage.rule_changes import RULE_CHANGES, RuleChange, rule_change_statuses
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
+    from httpx2 import AsyncClient as HttpxClient
+
+_EFFECTIVE = datetime(2026, 12, 12, 0, 0, tzinfo=UTC)
+_MOVIE = RuleChange(
+    id="T-MOVIE", title="t", effective_at=_EFFECTIVE, commit="abc", subject="movie", rerun_task=TaskType.SCRAPE
+)
+_ACTOR = RuleChange(
+    id="T-ACTOR", title="t", effective_at=_EFFECTIVE, commit="abc", subject="actor", rerun_task=TaskType.ACTOR_SCRAPE
+)
+
+
+async def _movie(app: FastAPI, number: str, *, judged_at: datetime | None, discarded: bool = False) -> int:
+    runtime = app.state.runtime
+    async with runtime.repo._write_session() as session:
+        row = Metadata(number=number, discarded_at=datetime.now(UTC) if discarded else None)
+        session.add(row)
+        await session.commit()
+        await session.refresh(row)
+        assert row.id is not None
+        movie_id = row.id
+    if judged_at is not None:
+        conn = await runtime.lineage_store.connection()
+        await conn.execute(
+            "INSERT INTO identity_judgments (metadata_id, number, variant, created_at, code_version, source) "
+            "VALUES (?, ?, '', ?, 'test', 'scrape')",
+            (movie_id, number, judged_at.isoformat(timespec="seconds")),
+        )
+        await conn.commit()
+    return movie_id
+
+
+async def _actor(app: FastAPI, name: str, *, scraped_at: datetime | None) -> int:
+    async with app.state.runtime.repo._write_session() as session:
+        actor = Actor(name=name)
+        session.add(actor)
+        await session.commit()
+        await session.refresh(actor)
+        assert actor.id is not None
+        actor_id = actor.id
+        if scraped_at is not None:
+            session.add(
+                Task(
+                    type=TaskType.ACTOR_SCRAPE,
+                    status=TaskStatus.DONE,
+                    payload={"actor_id": actor_id},
+                    finished_at=scraped_at,
+                )
+            )
+            await session.commit()
+    return actor_id
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_movie_pending_counts_by_last_judgment(client: HttpxClient, app: FastAPI) -> None:
+    runtime = app.state.runtime
+    await _movie(app, "OLD-001", judged_at=_EFFECTIVE - timedelta(days=1))
+    await _movie(app, "NEW-001", judged_at=_EFFECTIVE + timedelta(days=1))
+    await _movie(app, "NONE-001", judged_at=None)  # 没有判定记录: 算没重跑
+    await _movie(app, "GONE-001", judged_at=None, discarded=True)  # 已弃置的不计
+    # 同一部片先后两次判定: 以最近一次为准
+    both = await _movie(app, "BOTH-001", judged_at=_EFFECTIVE - timedelta(days=2))
+    conn = await runtime.lineage_store.connection()
+    await conn.execute(
+        "INSERT INTO identity_judgments (metadata_id, number, variant, created_at, code_version, source) "
+        "VALUES (?, 'BOTH-001', '', ?, 'test', 'scrape')",
+        (both, (_EFFECTIVE + timedelta(hours=1)).isoformat(timespec="seconds")),
+    )
+    await conn.commit()
+
+    (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_MOVIE,))
+    assert (status.total, status.pending) == (4, 2)  # OLD-001 与 NONE-001
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_pending_counts_by_last_done_scrape(client: HttpxClient, app: FastAPI) -> None:
+    runtime = app.state.runtime
+    await _actor(app, "旧", scraped_at=_EFFECTIVE - timedelta(days=1))
+    await _actor(app, "新", scraped_at=_EFFECTIVE + timedelta(days=1))
+    await _actor(app, "没刮过", scraped_at=None)
+
+    (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_ACTOR,))
+    assert (status.total, status.pending) == (3, 2)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rule_changes_endpoint_lists_registered_rules(client: HttpxClient, app: FastAPI) -> None:
+    await _movie(app, "OLD-002", judged_at=datetime(2026, 12, 1, tzinfo=UTC))
+    resp = await client.get("lineage/rule-changes")
+    assert resp.status_code == 200, resp.text
+    items = {i["id"]: i for i in resp.json()["items"]}
+    assert set(items) == {c.id for c in RULE_CHANGES} == {"PR125", "PR142"}
+    assert items["PR142"]["subject"] == "movie" and items["PR142"]["rerun_task"] == "scrape"
+    assert items["PR142"]["total"] == 1 and items["PR142"]["pending"] == 1
+    assert items["PR125"]["subject"] == "actor" and items["PR125"]["pending"] == 0
+    assert items["PR125"]["effective_at"].startswith("2026-12-10T05:04")
