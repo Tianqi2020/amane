@@ -6510,6 +6510,47 @@
         }
       }
     },
+    "/api/forum/links/{link_id}/file": {
+      "get": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "Forum Link File",
+        "description": "外挂字幕文件下载 (``attachment``). 只读 ``forum-downloads`` 目录下的文件, 路径解析后不在该目录内一律 404 (防路径穿越).\n\n建议文件名: 片库里有这个番号的影片就用它的视频文件名 + 字幕后缀, 否则用规范番号 + 后缀; 非 ASCII 字符写在 RFC 5987 的 ``filename*`` 里.",
+        "operationId": "forum_link_file",
+        "parameters": [
+          {
+            "name": "link_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Link Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/unmask-records": {
       "get": {
         "tags": [
@@ -14937,6 +14978,8 @@
             "enum": [
               "merge",
               "pending",
+              "decline",
+              "withdraw",
               "none"
             ],
             "title": "Action"
@@ -15060,6 +15103,16 @@
           "declined": {
             "type": "integer",
             "title": "Declined",
+            "default": 0
+          },
+          "auto_declined": {
+            "type": "integer",
+            "title": "Auto Declined",
+            "default": 0
+          },
+          "withdrawn": {
+            "type": "integer",
+            "title": "Withdrawn",
             "default": 0
           },
           "stale": {
@@ -23446,9 +23499,16 @@
             "title": "Name"
           },
           "daily_limit": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Daily Limit",
-            "description": "站方每日上限"
+            "description": "站方每日上限; 没读到次数数据时为空 (显示「未知」)"
           },
           "used": {
             "type": "integer",
@@ -23456,17 +23516,23 @@
             "description": "今日已用 (含本次任务下载的)"
           },
           "remaining": {
-            "type": "integer",
-            "title": "Remaining"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining",
+            "description": "今日剩余; 上限未知时为空"
           }
         },
         "type": "object",
         "required": [
           "board_id",
           "name",
-          "daily_limit",
-          "used",
-          "remaining"
+          "used"
         ],
         "title": "ForumBoardQuota"
       },
@@ -23640,6 +23706,12 @@
             "type": "string",
             "title": "Number"
           },
+          "has_subtitle": {
+            "type": "boolean",
+            "title": "Has Subtitle",
+            "description": "这个番号有带外挂字幕文件的帖子",
+            "default": false
+          },
           "links": {
             "items": {
               "$ref": "#/components/schemas/ForumLinkItem"
@@ -23667,7 +23739,7 @@
           "value": {
             "type": "string",
             "title": "Value",
-            "description": "链接; baidu_qr 时是图片路径 (用 image 接口取图)"
+            "description": "链接; baidu_qr 时是图片路径 (用 image 接口取图), subtitle 时是字幕文件路径 (用 file 接口下载)"
           },
           "extract_code": {
             "anyOf": [
@@ -23728,6 +23800,24 @@
               }
             ],
             "title": "Created At"
+          },
+          "has_subtitle": {
+            "type": "boolean",
+            "title": "Has Subtitle",
+            "description": "这条链接所在的帖子带外挂字幕文件",
+            "default": false
+          },
+          "suggested_filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Filename",
+            "description": "字幕条目: 下载时建议的文件名 (片库有这个番号的影片时是它的视频文件名 + 字幕后缀, 否则是规范番号 + 后缀)"
           },
           "also_in": {
             "items": {
@@ -23901,6 +23991,16 @@
             "title": "Skipped Quota",
             "default": 0
           },
+          "skipped_paid": {
+            "type": "integer",
+            "title": "Skipped Paid",
+            "default": 0
+          },
+          "skipped_no_permission": {
+            "type": "integer",
+            "title": "Skipped No Permission",
+            "default": 0
+          },
           "links": {
             "type": "integer",
             "title": "Links",
@@ -23956,7 +24056,8 @@
           "ed2k_115_archive",
           "fichier",
           "baidu_qr",
-          "baidu_link"
+          "baidu_link",
+          "subtitle"
         ],
         "title": "ForumSource",
         "description": "(fork) 论坛下载抽出的链接来源 (清单里的「源」)."

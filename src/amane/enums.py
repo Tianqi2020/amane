@@ -395,6 +395,8 @@ class ForumSource(StrEnum):
     BAIDU_QR = "baidu_qr"
     """百度转存二维码图片 (值是图片相对路径, 提取码在 ``extract_code``)."""
     BAIDU_LINK = "baidu_link"
+    SUBTITLE = "subtitle"
+    """外挂字幕文件 (``.srt`` 等, 值是文件相对路径, 用 ``/links/{id}/file`` 取)."""
 
 
 class ForumWindowMode(StrEnum):

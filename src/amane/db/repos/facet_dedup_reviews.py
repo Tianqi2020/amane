@@ -618,6 +618,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 )
             ).all():
                 failed.setdefault(int(actor_id), set()).add(str(site))
+            confirmed: dict[int, set[str]] = {}
+            for actor_id, site in (
+                await session.exec(
+                    select(col(ActorIdentityRecord.actor_id), col(ActorIdentityRecord.site)).where(
+                        col(ActorIdentityRecord.status) == "accepted", col(ActorIdentityRecord.common_films) >= 1
+                    )
+                )
+            ).all():
+                confirmed.setdefault(int(actor_id), set()).add(str(site))
             pinned = set(
                 (
                     await session.exec(
@@ -659,6 +668,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     page_names=page.get(int(actor_id), {}),
                     page_aliases=page_aliases.get(int(actor_id), {}),
                     identity_failed_sites=frozenset(failed.get(int(actor_id), ())),
+                    confirmed_sites=frozenset(confirmed.get(int(actor_id), ())),
                     locked_fields=frozenset(str(f) for f in locked),
                     name_pinned=str(name) in pinned,
                 )
@@ -745,6 +755,15 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             for row in rows:
                 await session.refresh(row)
             return rows
+
+    async def find_pending_facet_dedup(self, kind: FacetKind, names: Sequence[str]) -> FacetDedupReview | None:
+        """同一组名字的待审行 (没有返回 ``None``)."""
+        wanted = frozenset(names)
+        async with self._session() as session:
+            stmt = select(FacetDedupReview).where(
+                col(FacetDedupReview.kind) == kind, col(FacetDedupReview.status) == FacetDedupStatus.PENDING
+            )
+            return next((row for row in (await session.exec(stmt)).all() if frozenset(row.names) == wanted), None)
 
     async def add_pending_facet_dedup(self, draft: FacetGroupDraft) -> FacetDedupReview | None:
         """追加一条待审行 (影片数取现状快照). 已有同一组名字的待审行、或用户判过不是同一个、或名字对不上现状时返回 ``None``."""
