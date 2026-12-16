@@ -117,8 +117,20 @@ class TranslationCache:
 
     @classmethod
     async def _migrate(cls, conn: aiosqlite.Connection) -> None:
-        """建表或升到 v2. v1 (五列) 的行原样搬进新表 (``model=''``, 依据 ``unknown``, 时间为空), 旧表改名保留;
-        列集合对不上任何版本的更早的表 (键不含提示词) 只改名保留, 不搬行 (译文与现行提示词对不上). 不整表弃用: 否则升级会让整库重译."""
+        """建表或升到 v2: 全程在一个事务里 (中途失败或进程被杀都整体回滚, 不会留下半成品让库打不开). v1 (五列) 的行原样搬进新表
+        (``model=''``, 依据 ``unknown``, 时间为空), 旧表改名保留; 列集合对不上任何版本的更早的表 (键不含提示词) 只改名保留, 不搬行
+        (译文与现行提示词对不上). 不整表弃用: 否则升级会让整库重译. 另: 旧版代码把 v2 表当「列对不上」改名成 ``translations_old_*`` 的
+        (从新版切回旧版又切回来), 带 v2 列的那些表的行并回当前表, 表改名成 ``translations_recovered_*``."""
+        await conn.execute("BEGIN IMMEDIATE")
+        try:
+            await cls._migrate_in_transaction(conn)
+        except BaseException:
+            await conn.rollback()
+            raise
+        await conn.commit()
+
+    @classmethod
+    async def _migrate_in_transaction(cls, conn: aiosqlite.Connection) -> None:
         async with conn.execute("PRAGMA user_version") as cur:
             version = int((await cur.fetchone() or (0,))[0])
         async with conn.execute("PRAGMA table_info(translations)") as cur:
@@ -127,6 +139,7 @@ class TranslationCache:
         if columns and columns != _V2_COLUMNS:
             if columns == _V1_COLUMNS:
                 kept = cls._free_name("translations_v1", taken)
+                await conn.execute("DROP TABLE IF EXISTS translations_v2_new")  # 上次被打断留下的半成品
                 await conn.execute(_TABLE_V2.format(name="translations_v2_new"))
                 await conn.execute(
                     "INSERT INTO translations_v2_new (text_hash, target, field, prompt_hash, model, translation, model_basis)"
@@ -145,9 +158,27 @@ class TranslationCache:
                 )
         elif not columns:
             await conn.execute(_TABLE_V2.format(name="translations"))
+        await cls._recover_old_v2_tables(conn)
         await conn.execute(_META)
         if version != SCHEMA_VERSION:
             await conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    @classmethod
+    async def _recover_old_v2_tables(cls, conn: aiosqlite.Connection) -> None:
+        taken = await cls._table_names(conn)
+        for name in sorted(n for n in taken if n.startswith("translations_old_")):
+            async with conn.execute(f'PRAGMA table_info("{name}")') as cur:
+                columns = {str(row[1]) async for row in cur}
+            if columns != _V2_COLUMNS:
+                continue
+            fields = (
+                "text_hash, target, field, prompt_hash, model, translation, translated_at, model_basis, retry_strategy"
+            )
+            cur = await conn.execute(f'INSERT OR IGNORE INTO translations ({fields}) SELECT {fields} FROM "{name}"')
+            recovered = cls._free_name("translations_recovered", taken)
+            taken.add(recovered)
+            await conn.execute(f'ALTER TABLE "{name}" RENAME TO "{recovered}"')
+            logger.warning("translation cache rows recovered from old table", table=name, rows=cur.rowcount)
 
     @staticmethod
     def _hash(text: str) -> str:
