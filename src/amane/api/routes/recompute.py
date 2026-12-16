@@ -95,11 +95,15 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
     store = _store(runtime)
     payloads: list[ScrapePayload] = []
     skipped: list[int] = []
+    stale: list[int] = []
     for metadata_id in dict.fromkeys(body.metadata_ids):
         result = await store_api.get_result(store, metadata_id)
         meta = await repo.get_metadata(metadata_id) if result is not None and result["status"] == "differs" else None
         if meta is None:
             skipped.append(metadata_id)
+            continue
+        if body.digests is not None and body.digests.get(metadata_id) != (result or {}).get("digest"):
+            stale.append(metadata_id)
             continue
         payloads.append(
             ScrapePayload(
@@ -112,5 +116,5 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
         )
     tasks = await repo.create_tasks(TaskType.SCRAPE, payloads) if payloads else []
     task_ids = [t.id for t in tasks if t.id is not None]
-    logger.info("recompute adopt submitted", submitted=len(task_ids), skipped=len(skipped))
-    return RecomputeAdoptResponse(submitted=len(task_ids), skipped=skipped, task_ids=task_ids)
+    logger.info("recompute adopt submitted", submitted=len(task_ids), skipped=len(skipped), stale=len(stale))
+    return RecomputeAdoptResponse(submitted=len(task_ids), skipped=skipped, stale=stale, task_ids=task_ids)

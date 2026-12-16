@@ -84,3 +84,53 @@ async def test_runs_results_and_adopt(client: AsyncClient, app: FastAPI, stop_wo
     assert (
         task.payload["offline"] is True and task.payload["no_organize"] is True and task.payload["number"] == "AAA-001"
     )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_results_are_paged_and_filtered_in_sql_and_adopt_checks_the_reviewed_digest(
+    client: AsyncClient, app: FastAPI, stop_worker: None
+) -> None:
+    """G5: 分页与字段过滤在 SQL 里做 (总数对、页对); 采用时带审过的摘要, 对不上的拒绝并列进 stale."""
+    store = app.state.runtime.lineage_store
+    ids = [await _movie(app, f"PPP-{i:03d}") for i in range(5)]
+    await store_api.save_run(
+        store,
+        run_id="r2",
+        scope="all",
+        params={},
+        state="done",
+        total=5,
+        done=5,
+        counts={},
+        last_id=ids[-1],
+        task_id=None,
+    )
+    rows = []
+    for index, metadata_id in enumerate(ids):
+        fields = ["tags"] if index % 2 == 0 else ["title"]
+        cmp = store_api.Comparison(
+            status="differs", changed=fields, detail={fields[0]: {"stored": ["a"], "candidate": [f"b{index}"]}}
+        )
+        rows.append(
+            store_api.result_row(
+                run_id="r2",
+                metadata_id=metadata_id,
+                number=f"PPP-{index:03d}",
+                variant="",
+                status="differs",
+                comparison=cmp,
+            )
+        )
+    await store_api.save_results(store, rows)
+
+    page = (await client.get("recompute/runs/r2/results", params={"page": 2, "page_size": 2})).json()
+    assert page["total"] == 5 and [i["number"] for i in page["items"]] == ["PPP-002", "PPP-003"]
+    tags = (await client.get("recompute/runs/r2/results", params={"field": "tags"})).json()
+    assert tags["total"] == 3 and all(i["changed_fields"] == ["tags"] for i in tags["items"])
+    assert all(i["digest"] for i in page["items"])
+
+    first = (await client.get("recompute/runs/r2/results", params={"page_size": 2})).json()["items"]
+    reviewed = {first[0]["metadata_id"]: first[0]["digest"], first[1]["metadata_id"]: "0000000000000000"}
+    adopted = await client.post("recompute/adopt", json={"metadata_ids": list(reviewed), "digests": reviewed})
+    body = adopted.json()
+    assert body["submitted"] == 1 and body["stale"] == [first[1]["metadata_id"]]
