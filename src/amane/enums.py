@@ -314,6 +314,7 @@ class TaskType(StrEnum):
     PERFORMER_FLAG_SYNC = "performer_flag_sync"  # (fork)
     PERFORMER_FLAG_RECOMPUTE = "performer_flag_recompute"  # (fork)
     JAVLIBRARY_SYNC = "javlibrary_sync"  # (fork)
+    FORUM_SEARCH = "forum_search"  # (fork) 论坛下载: 按番号搜帖、下载附件、抽出链接
     FILE_MARKS = "file_marks"  # (fork)
     ACTOR_DUP_MERGE = "actor_dup_merge"
     REVIEW_REJUDGE = "review_rejudge"  # (fork) 冲突审核「重审」
@@ -378,3 +379,26 @@ def swap_quota_failure_reason(reason: str, new_reason: str) -> str:
 
 LIBRARY_SITE = "库内"
 """演员字段计票里库里已有值的「站名」(见 ``aggregate/actor_identity.py::vote_fields(library=)``); 待审候选里只有它给出的取值不进指纹."""
+
+
+class ForumSource(StrEnum):
+    """(fork) 论坛下载抽出的链接来源 (清单里的「源」)."""
+
+    MAGNET = "magnet"
+    ED2K_115_VIDEO = "ed2k_115_video"
+    """115 视频格式的 ed2k (mp4 等, 离线下载后直接可用)."""
+    ED2K_115_ARCHIVE = "ed2k_115_archive"
+    """115 压缩包格式的 ed2k (rar 等, 需要解压密码)."""
+    FICHIER = "fichier"
+    BAIDU_QR = "baidu_qr"
+    """百度转存二维码图片 (值是图片相对路径, 提取码在 ``extract_code``)."""
+    BAIDU_LINK = "baidu_link"
+
+
+class ForumWindowMode(StrEnum):
+    """(fork) 论坛后台任务的浏览器窗口方式."""
+
+    OFFSCREEN = "offscreen"
+    """有窗口, 但放在屏幕外 (Linux 无显示时用虚拟显示)."""
+    VISIBLE = "visible"
+    HEADLESS = "headless"
