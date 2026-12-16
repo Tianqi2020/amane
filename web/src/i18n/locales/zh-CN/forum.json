@@ -46,8 +46,14 @@
     },
     "tracking": "追踪 {{total}} 部, 还在找 {{active}}, 已找到 {{found}}",
     "lastRun": "最近一次任务 #{{id}} ({{status}}): 搜索 {{searched}}, 下载 {{downloaded}}, 新增链接 {{links}}",
-    "lastRunStopped": "最近一次任务 #{{id}} 中途停止: {{reason}}",
-    "openLinks": "打开链接清单"
+    "lastRunStopped": "最近一次任务 #{{id}}: {{reason}}",
+    "openLinks": "打开链接清单",
+    "status": {
+      "queued": "排队中",
+      "running": "运行中",
+      "done": "已完成",
+      "failed": "失败"
+    }
   },
   "links": {
     "title": "链接清单",
@@ -60,7 +66,8 @@
       "number": "按番号筛选",
       "sources": "来源",
       "firstOnly": "只显示第一个有结果的源",
-      "firstOnlyHint": "每个番号只留优先级最高且有结果的那个来源 (顺序在设置 > 论坛里改)"
+      "firstOnlyHint": "每个番号只留优先级最高且有结果的那个来源 (顺序在设置 > 论坛里改)",
+      "title": "筛选"
     },
     "source": {
       "magnet": "磁力",
@@ -107,7 +114,12 @@
       "none": "-",
       "remove": "不再追踪",
       "removed": "已移除",
-      "empty": "追踪列表是空的"
-    }
+      "empty": "追踪列表是空的",
+      "count": "共 {{count}} 项"
+    },
+    "count": "共 {{count}} 条链接",
+    "loadFailed": "加载失败",
+    "retry": "重试",
+    "qrMissing": "二维码图片无法显示"
   }
 }

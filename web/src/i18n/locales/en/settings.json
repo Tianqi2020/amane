@@ -2765,7 +2765,7 @@
       },
       "daily_limit_per_board": {
         "label": "Automatic downloads per board per day",
-        "description": "The site allows 55 per board per day; lower it to keep some for manual use. 0 = search only, never download"
+        "description": "The site allows 55 per board per day; lower it to keep some for manual use. 0 = neither download nor search (the task is skipped without any request)"
       },
       "request_gap_min_s": {
         "label": "Minimum request gap (s)",
@@ -2801,6 +2801,10 @@
       "proxy": {
         "label": "Forum-only proxy",
         "description": "Empty = direct connection (this site is normally browsed directly)"
+      },
+      "cron": {
+        "label": "Scheduled search time (cron, UTC)",
+        "description": "5-field cron in UTC; the default 10 16 * * * is 00:10 Beijing time every day (the site's quota resets at 00:00 Beijing time). Not triggered while the master switch is off; changes apply immediately"
       }
     },
     "ui": {
