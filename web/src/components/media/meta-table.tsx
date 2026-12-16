@@ -39,7 +39,7 @@ import {
   mergeMetadataEntriesMutation,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { CacheKind, MetadataListItem, MetadataSortField, SortOrder } from "@/client/types.gen";
+import type { MetadataListItem, MetadataSortField, SortOrder } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { ListToolbar } from "@/components/common/list-toolbar";
 import { SortableTh } from "@/components/common/sortable-th";
@@ -58,6 +58,13 @@ import { confirm, confirmWithCheckbox } from "@/lib/confirm";
 import { USER_TAG_FACET_LIST } from "@/lib/facets";
 import { type MetaTableColumnKey, useUIStore } from "@/stores/ui";
 import { CompletenessBadge } from "./completeness-badge";
+import {
+  ScrapeMenuItems,
+  scrapeBody,
+  scrapeSitesChoice,
+  useScrapeSitesPicker,
+  type ScrapeChoice,
+} from "./scrape-parts";
 import { PerformerFlagBadge } from "./performer-flag-hint";
 import { VrBadge } from "./vr-badge";
 import classes from "./meta-table.module.css";
@@ -122,7 +129,8 @@ interface MetaTableRowProps {
   mergePending: boolean;
   onToggleOne: (id: number) => void;
   onToggleFavorite: (item: MetadataListItem) => void;
-  onScrape: (number: string, useCache: CacheKind[]) => void;
+  onScrape: (number: string, choice: ScrapeChoice) => void;
+  onPickSites: (number: string) => void;
   onMerge: (item: MetadataListItem) => void;
   onDelete: (id: number) => void;
 }
@@ -135,6 +143,7 @@ const MetaTableRow = memo(function MetaTableRow({
   onToggleOne,
   onToggleFavorite,
   onScrape,
+  onPickSites,
   onMerge,
   onDelete,
 }: MetaTableRowProps) {
@@ -209,7 +218,10 @@ const MetaTableRow = memo(function MetaTableRow({
               </HintedActionIcon>
             </Menu.Target>
             <Menu.Dropdown>
-              <ScrapeMenuItems onScrape={(useCache) => onScrape(item.number, useCache)} />
+              <ScrapeMenuItems
+                onScrape={(choice) => onScrape(item.number, choice)}
+                onPickSites={() => onPickSites(item.number)}
+              />
             </Menu.Dropdown>
           </Menu>
           <HintedActionIcon
@@ -257,7 +269,10 @@ const MetaTableRow = memo(function MetaTableRow({
                   </Menu.Sub.Item>
                 </Menu.Sub.Target>
                 <Menu.Sub.Dropdown>
-                  <ScrapeMenuItems onScrape={(useCache) => onScrape(item.number, useCache)} />
+                  <ScrapeMenuItems
+                    onScrape={(choice) => onScrape(item.number, choice)}
+                    onPickSites={() => onPickSites(item.number)}
+                  />
                 </Menu.Sub.Dropdown>
               </Menu.Sub>
               <Menu.Item
@@ -312,30 +327,6 @@ function cellValue(item: MetadataListItem, field: SortableColumn): string {
   }
 }
 
-const SCRAPE_CACHE_DEFAULT: CacheKind[] = ["metadata", "trans"];
-const SCRAPE_CACHE_FORCE: CacheKind[] = [];
-
-/** 列表内的单条与批量重新刮削共用这组选项, 语义与元数据详情页的刮削菜单一致. */
-function ScrapeMenuItems({ onScrape }: { onScrape: (useCache: CacheKind[]) => void }) {
-  const { t } = useTranslation("common");
-  return (
-    <>
-      <Menu.Item onClick={() => onScrape(SCRAPE_CACHE_DEFAULT)}>
-        <Text size="sm">{t("actions.scrapeNormal")}</Text>
-        <Text size="xs" c="dimmed">
-          {t("actions.scrapeNormalDesc")}
-        </Text>
-      </Menu.Item>
-      <Menu.Item onClick={() => onScrape(SCRAPE_CACHE_FORCE)}>
-        <Text size="sm">{t("actions.scrapeForce")}</Text>
-        <Text size="xs" c="dimmed">
-          {t("actions.scrapeForceDesc")}
-        </Text>
-      </Menu.Item>
-    </>
-  );
-}
-
 export function MetaTable({
   items,
   isLoading,
@@ -385,6 +376,8 @@ export function MetaTable({
   );
 
   const scrapeOne = useMutation(submitTaskMutation());
+  const sitesPicker = useScrapeSitesPicker();
+  const pickSites = sitesPicker.pick;
   const deleteOne = useMutation({
     ...deleteMetadataMutation(),
     onSuccess: () => {
@@ -581,11 +574,15 @@ export function MetaTable({
 
   /** 行内重新刮削: 回调需稳定, 否则 memo 行每次渲染都会换 props. */
   const scrapeRow = useCallback(
-    (number: string, useCache: CacheKind[]) => {
-      scrapeOne.mutate({ body: { type: "scrape", number, use_cache: useCache } });
+    (number: string, choice: ScrapeChoice) => {
+      scrapeOne.mutate({ body: { type: "scrape", number, ...scrapeBody(choice) } });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [scrapeOne.mutate],
+  );
+  const pickRowSites = useCallback(
+    (number: string) => pickSites((sites) => scrapeRow(number, scrapeSitesChoice(sites))),
+    [pickSites, scrapeRow],
   );
 
   const tagOptions = useMemo(
@@ -625,8 +622,15 @@ export function MetaTable({
               </Menu.Target>
               <Menu.Dropdown>
                 <ScrapeMenuItems
-                  onScrape={(useCache) =>
-                    batchScrape.mutate({ body: { ids: selectedIds, use_cache: useCache } })
+                  onScrape={(choice) =>
+                    batchScrape.mutate({ body: { ids: selectedIds, ...scrapeBody(choice) } })
+                  }
+                  onPickSites={() =>
+                    sitesPicker.pick((sites) =>
+                      batchScrape.mutate({
+                        body: { ids: selectedIds, ...scrapeBody(scrapeSitesChoice(sites)) },
+                      }),
+                    )
                   }
                 />
               </Menu.Dropdown>
@@ -738,6 +742,7 @@ export function MetaTable({
                 onToggleOne={toggleOne}
                 onToggleFavorite={toggleFavorite}
                 onScrape={scrapeRow}
+                onPickSites={pickRowSites}
                 onMerge={handleMergeEntries}
                 onDelete={handleDeleteOne}
               />
@@ -751,6 +756,8 @@ export function MetaTable({
           </Text>
         )}
       </ListToolbar>
+
+      {sitesPicker.modal}
 
       <Modal
         opened={tagModalOpen}

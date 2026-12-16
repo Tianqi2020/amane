@@ -25,6 +25,15 @@
     "scrapeForce": "Force Scrape",
     "scrapeForceDesc": "Re-fetch all sources (overwrite cache)",
     "scrapeMore": "More scrape options",
+    "scrapePartsLabel": "Redo only part",
+    "scrapeImages": "Images only",
+    "scrapeImagesDesc": "Re-pick posters, covers and stills from existing snapshots; with no cover candidate, only fetch sites that have no snapshot",
+    "scrapeTranslation": "Re-translate only",
+    "scrapeTranslationDesc": "Re-translate title, plot and tags (skip the translation cache); no source requests",
+    "scrapeMetadata": "Re-merge only",
+    "scrapeMetadataDesc": "Re-merge text fields from existing snapshots; no source requests",
+    "scrapeSites": "Specific sites only...",
+    "scrapeSitesDesc": "Request only the chosen sites; the rest use existing snapshots",
     "moveUp": "Move up",
     "moveDown": "Move down",
     "previous": "Previous",
@@ -298,5 +307,13 @@
   "featureHidden": {
     "notice": "This feature is hidden from the navigation in Settings. You can still use it from this address.",
     "open": "Show it again in Settings"
+  },
+  "scrapeSites": {
+    "title": "Fetch specific sites only",
+    "label": "Source sites",
+    "hint": "Chosen sites are re-requested; the rest use existing snapshots with no requests",
+    "placeholder": "Choose sites to request",
+    "none": "No sites available",
+    "submit": "Start scraping"
   }
 }
