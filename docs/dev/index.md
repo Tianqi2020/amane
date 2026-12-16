@@ -18,6 +18,7 @@
 | 变性/伪娘类演员标记 (变性人 / 伪娘 / 女装男性: 来源、证据等级、存储) | [performer-flag.md](performer-flag.md) |
 | 代理池 (多出口、冷却与换出口、站点按名字选出口、存档多出口门) | [proxy-pool.md](proxy-pool.md) |
 | JavLibrary 状态同步 (已拥有 / 看过了 / 想要清单、过盾 POST、账本) | [javlibrary-sync.md](javlibrary-sync.md) |
+| 论坛下载 (x1080x / x999x 按番号搜帖、下载附件抽链接、登录窗口、排期与配额) | [forum-download.md](forum-download.md) |
 | 来源插件 (影片刮削 / 播放) | [plugins.md](plugins.md) · [crawlers.md](crawlers.md) |
 | 站点覆盖 / 默认路由 | [content-routes.md](content-routes.md) |
 | API 端点 | [api.md](api.md) |
