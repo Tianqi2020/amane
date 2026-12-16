@@ -77,7 +77,9 @@ async def test_unresolved_list_and_summary(client: AsyncClient, repo: Repository
     body = (await client.get("reviews/unresolved")).json()
     assert body["summary"]["blocked_films"] == 1 and body["summary"]["ready_films"] == 2
     assert body["summary"]["by_kind"] == {"nfo_field": 1, "image": 1}
-    assert set(body["summary"]["gate_kinds"]) == {k.value for k in UnresolvedKind}
+    assert set(body["summary"]["gate_kinds"]) == {k.value for k in UnresolvedKind} - {
+        "actor_unverified"
+    }  # 只作提示, 不挡
     assert body["total"] == 1
     film = body["films"][0]
     assert (film["number"], film["metadata_id"]) == ("AAA-001", a)

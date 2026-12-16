@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .actor_field import ActorFieldRejudger
 from .costar import CostarRejudger
 from .facet_dedup import FacetDedupRejudger
 from .identity import IdentityRejudger
 from .image import ImageRejudger
 from .nfo_field import NfoFieldRejudger
 from .protocol import RejudgeKind, Rejudger
-from .simple_rows import ActorFieldRejudger, DuplicateRejudger, SeriesFolderRejudger
+from .simple_rows import DuplicateRejudger, SeriesFolderRejudger
 from .unmask import UnmaskRejudger
 from .unresolved import UnresolvedRejudger
 

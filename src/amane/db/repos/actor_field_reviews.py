@@ -23,6 +23,11 @@ from ..models import (
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
 
+AUTO_MAJORITY = "auto_majority"
+"""``ActorFieldReview.resolution``: 按独立来源票数严格多的一方自动定了 (重审执行时采用, 可在审核页改判)."""
+AUTO_PRIORITY = "auto_priority"
+"""``ActorFieldReview.resolution``: 身体数据票数打平, 按演员资料来源顺序取优先站的值定了 (可在审核页改判)."""
+
 
 @dataclass(frozen=True)
 class ActorFieldReviewDraft:
@@ -31,6 +36,8 @@ class ActorFieldReviewDraft:
     candidates: dict[str, list[str]]
     kept_value: str | int | None
     reason: str
+    resolution: str | None = None
+    """非空表示这一条程序已按规则定了 (如 ``auto_priority``), 直接记为已结案 (候选保留, 用户可在审核页看到并改判)."""
 
 
 @dataclass(frozen=True)
@@ -111,9 +118,14 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     row = ActorFieldReview(
                         actor_id=actor_id, field=draft.field, kind=draft.kind, status=ActorFieldReviewStatus.PENDING
                     )
-                row.status = ActorFieldReviewStatus.PENDING  # 候选变了: 重开
-                row.resolution = None
-                row.resolved_at = None
+                if draft.resolution:  # 程序已按规则定了: 结案并记下结论 (候选保留)
+                    row.status = ActorFieldReviewStatus.RESOLVED
+                    row.resolution = draft.resolution
+                    row.resolved_at = _utcnow()
+                else:
+                    row.status = ActorFieldReviewStatus.PENDING  # 候选变了: 重开
+                    row.resolution = None
+                    row.resolved_at = None
                 row.fingerprint = fingerprint
                 row.kind = draft.kind
                 row.candidates = draft.candidates
