@@ -137,6 +137,17 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             assert entry.id is not None
             return entry.id
 
+    async def append_rejudge_follow_ups(self, log_id: int, follow_ups: Sequence[dict[str, Any]]) -> None:
+        """给已记的日志补 ``follow_ups`` (改动的后半段在别的事务里完成后记下, 供撤销用)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            entry = await session.get(ReviewRejudgeLog, log_id)
+            if entry is None:
+                raise RejudgeLogNotFound(log_id)
+            entry.follow_ups = [*entry.follow_ups, *follow_ups]
+            session.add(entry)
+            await session.commit()
+
     async def get_rejudge_log(self, log_id: int) -> ReviewRejudgeLog | None:
         async with self._session() as session:
             return await session.get(ReviewRejudgeLog, log_id)
@@ -218,6 +229,45 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             await session.refresh(entry)
             return entry
 
+    async def undo_actor_field_rejudge(self, log_id: int) -> ReviewRejudgeLog:
+        """撤销一条自动采用演员字段取值的重审: 审核行列值与演员的值 (经纠正行还原) 一并还原, 同一个写事务.
+
+        审核行在重审之后又被改过、或演员的值已不是当时写入的值时抛 ``RejudgeUndoConflict``, 什么都不写.
+        """
+        from .actor_field_reviews import revert_corrections_in_session
+
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            entry = await session.get(ReviewRejudgeLog, log_id)
+            if entry is None:
+                raise RejudgeLogNotFound(log_id)
+            if entry.undone_at is not None:
+                raise ValueError("该条已撤销")
+            follow = next((f for f in entry.follow_ups if f.get("undo") == "actor_corrections"), None)
+            if follow is None:
+                raise ValueError("这条记录不是演员字段取值重审")
+            model = ROW_MODELS.get(entry.row_table)
+            row = await session.get(model, entry.row_id) if model is not None else None
+            if row is None:
+                raise RejudgeUndoConflict("审核行已不存在")
+            if capture(row, entry.after.keys()) != entry.after:
+                raise RejudgeUndoConflict("审核行在重审之后又被改动过, 不能直接撤销")
+            reverted = await revert_corrections_in_session(
+                session, str(follow["batch"]), only_ids=[int(i) for i in follow.get("ids", [])]
+            )
+            if reverted.skipped or reverted.done == 0:
+                raise RejudgeUndoConflict("演员的值在重审之后又被改动过, 不能直接撤销: " + "; ".join(reverted.skipped))
+            restore(row, entry.before)
+            if hasattr(row, "updated_at"):
+                row.updated_at = _utcnow()
+            session.add(row)
+            entry.undone_at = _utcnow()
+            entry.undo_note = "已还原审核行与演员的值"
+            session.add(entry)
+            await session.commit()
+            await session.refresh(entry)
+            return entry
+
     async def undo_nfo_value_rejudge(self, log_id: int) -> ReviewRejudgeLog:
         """撤销一条改了影片取值的 NFO 字段重审: 审核行列值与影片字段值 / 来源 / 锁一并还原, 同一个写事务.
 
@@ -262,6 +312,136 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             meta_id = follow["metadata_id"]
             entry.undone_at = _utcnow()
             entry.undo_note = "已还原审核行与影片取值"
+            session.add(entry)
+            await session.commit()
+            await session.refresh(entry)
+        await self.notify_media_changed(meta_id)
+        return entry
+
+    async def settle_unmask_rejudge(
+        self,
+        row_id: int,
+        *,
+        snapshot: str,
+        columns: Sequence[str],
+        record: Any,
+        task_id: int | None,
+        outcome: str,
+        reason: str,
+    ) -> int | None:
+        """打码还原重审按新规则判出的结果落库 (标题 / 系列): 同一个写事务里核对当前还原记录的行版本, 影片字段仍是记录里的
+        还原值且没被锁, 才把字段写成新的还原值、旧记录标取代、新记录另起一行、记日志. 对不上返回 None, 什么都不写.
+
+        ``record`` 是 ``aggregate.unmask.FieldUnmask``. 日志的 ``follow_ups`` 记旧 / 新取值与新记录 id, 撤销见 ``undo_unmask_rejudge``.
+        """
+        from ..models import Metadata, UnmaskRecord
+        from .metadata import WriteMode, _locked_fields_of
+        from .unmask import _rows
+
+        meta_id = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            old = await session.get(UnmaskRecord, row_id)
+            if old is None or old.superseded_at is not None or snapshot_of(old, columns) != snapshot:
+                return None
+            meta = await session.get(Metadata, old.metadata_id)
+            field = str(old.field)
+            if (
+                meta is None
+                or field not in ("title", "series")
+                or getattr(meta, field, None) != old.restored
+                or old.field in _locked_fields_of(meta)
+            ):
+                return None
+            before_value = old.restored
+            before = capture(old, columns)
+            writer = cast("_MetadataFieldWriter", self)
+            await writer._write_metadata_fields(
+                session, meta, cast("Any", {field: record.restored}), mode=WriteMode.AUTO
+            )
+            now = _utcnow()
+            old.superseded_at = now
+            session.add(old)
+            await session.flush()  # 部分唯一索引: 先落下取代, 再写新行
+            new_id: int | None = None
+            if record.spans:  # 重算后没有打码处了: 只取代旧记录, 不另写空记录 (与 ``record_unmask`` 一致)
+                new = _rows(old.metadata_id, [record], None)[0]
+                new.created_at = now
+                session.add(new)
+                await session.flush()
+                new_id = new.id
+            meta_id = old.metadata_id
+            log = ReviewRejudgeLog(
+                task_id=task_id,
+                kind="unmask",
+                row_table="unmask_records",
+                row_id=row_id,
+                outcome=outcome,
+                reason=reason,
+                before=before,
+                after={"superseded": True, "new_record_id": new_id, "pending": record.pending},
+                follow_ups=[
+                    {
+                        "undo": "unmask_value",
+                        "metadata_id": meta_id,
+                        "field": field,
+                        "before_value": before_value,
+                        "after_value": record.restored,
+                        "new_record_id": new_id,
+                    }
+                ],
+            )
+            session.add(log)
+            await session.flush()
+            log_id = log.id
+            await session.commit()
+        await self.notify_media_changed(meta_id)
+        return log_id
+
+    async def undo_unmask_rejudge(self, log_id: int) -> ReviewRejudgeLog:
+        """撤销一条打码还原重审: 影片字段改回旧还原值, 新记录标取代、旧记录重新成为当前记录, 同一个写事务.
+
+        新记录已被取代 (之后又重刮 / 人工判定过) 或字段值之后被改过时抛 ``RejudgeUndoConflict``, 什么都不写.
+        """
+        from ..models import Metadata, UnmaskRecord
+        from .metadata import WriteMode, _set_locks
+
+        meta_id = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            entry = await session.get(ReviewRejudgeLog, log_id)
+            if entry is None:
+                raise RejudgeLogNotFound(log_id)
+            if entry.undone_at is not None:
+                raise ValueError("该条已撤销")
+            follow = next((f for f in entry.follow_ups if f.get("undo") == "unmask_value"), None)
+            if follow is None:
+                raise ValueError("这条记录不是打码还原重审")
+            old = await session.get(UnmaskRecord, entry.row_id)
+            new = await session.get(UnmaskRecord, follow["new_record_id"]) if follow["new_record_id"] else None
+            meta = await session.get(Metadata, follow["metadata_id"])
+            if old is None or meta is None or (follow["new_record_id"] and new is None):
+                raise RejudgeUndoConflict("还原记录或影片已不存在")
+            field = str(follow["field"])
+            if (new is not None and new.superseded_at is not None) or getattr(meta, field, None) != follow[
+                "after_value"
+            ]:
+                raise RejudgeUndoConflict("还原记录或影片取值在重审之后又被改动过, 不能直接撤销")
+            before_locks = list(meta.locked_fields or [])
+            writer = cast("_MetadataFieldWriter", self)
+            await writer._write_metadata_fields(
+                session, meta, cast("Any", {field: follow["before_value"]}), mode=WriteMode.AUTO, bypass_locks=True
+            )
+            _set_locks(meta, before_locks)  # 程序改值不留锁
+            if new is not None:
+                new.superseded_at = _utcnow()
+                session.add(new)
+                await session.flush()
+            old.superseded_at = None
+            session.add(old)
+            meta_id = follow["metadata_id"]
+            entry.undone_at = _utcnow()
+            entry.undo_note = "已还原影片取值与还原记录"
             session.add(entry)
             await session.commit()
             await session.refresh(entry)

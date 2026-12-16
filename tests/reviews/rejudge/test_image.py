@@ -149,3 +149,35 @@ async def test_row_changed_between_judge_and_apply_is_skipped(repo: Repository) 
     assert not applied.applied
     kept = await repo.get_image_review(row)
     assert kept is not None and kept.resolution is ImageReviewResolution.KEPT
+
+
+async def test_self_identifying_primary_withdraws_mismatch_and_local_differs(repo: Repository) -> None:
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    url = "https://pics.dmm.co.jp/mono/movie/adult/1stars813/1stars813pl.jpg"
+    a = await _film(repo, "STARS-813", [url])
+    mism = await _row(
+        repo,
+        a,
+        ImageReviewKind.COVER_MISMATCH,
+        [_cand(url, "primary", 800, 600, 0), _cand("http://x/o.jpg", "other", 800, 600, 30)],
+    )
+    local = await _row(
+        repo,
+        a,
+        ImageReviewKind.LOCAL_DIFFERS,
+        [_cand(url, "primary", 800, 600, 30), _cand("/lib/f.jpg", "local", 800, 600, 30)],
+    )
+    # 同样的待审, 主选网址不带本片番号: 保持
+    other_url = "https://x.example/cover/abc.jpg"
+    b = await _film(repo, "STARS-814", [other_url])
+    keep = await _row(
+        repo,
+        b,
+        ImageReviewKind.COVER_MISMATCH,
+        [_cand(other_url, "primary", 800, 600, 0), _cand("http://x/o.jpg", "other", 800, 600, 30)],
+    )
+    p = await preview(repo, RejudgeKind.IMAGE, hot)
+    assert outcome_of(p, mism) is RejudgeOutcome.WITHDRAW
+    assert outcome_of(p, local) is RejudgeOutcome.WITHDRAW
+    assert outcome_of(p, keep) is RejudgeOutcome.KEEP
