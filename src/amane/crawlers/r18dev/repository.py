@@ -16,11 +16,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..editions import EditionRef, tight_runtime
+from ..same_number import Candidate, Selection, is_distinct, select_by_evidence
 from ..work_number import split_cid_number
 from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail
 
 if TYPE_CHECKING:
-    from ..models import FileDuration
+    from ..models import FileDuration, SearchHint
 
 logger = structlog.get_logger(__name__)
 
@@ -114,6 +115,49 @@ def pick_rows(
     return rows[0], None
 
 
+def _row_key(row: dict) -> str:
+    return f"{row.get('content_id')}|{row.get('service_code')}"
+
+
+def select_row_film(rows: Sequence[dict], file_duration: FileDuration, hint: SearchHint | None) -> Selection:
+    """同号各行 (配信 / 通販) 按文件时长等证据挑出这次要的那一部片 (键 ``content_id|service``), 见 ``select_by_evidence``.
+
+    旧 NFO 线索只用年份 (镜像里的片商是 id, 与旧 NFO 的名字对不上) 作旁证."""
+    cands = [
+        Candidate(
+            key=_row_key(row),
+            runtime=row.get("runtime_mins"),
+            maker=str(row["maker_id"]) if row.get("maker_id") is not None else "",
+            year=_row_year(row),
+            hint_match=hint is not None
+            and hint.year is not None
+            and (y := _row_year(row)) is not None
+            and abs(y - hint.year) <= 1,
+        )
+        for row in rows
+    ]
+    if not any(is_distinct(a, b) for i, a in enumerate(cands) for b in cands[i + 1 :]):
+        return Selection()  # 同号只有一部片: 没有可挑的
+    return select_by_evidence(cands, file_duration)
+
+
+def rows_of_same_film(rows: Sequence[dict], key: str) -> list[dict]:
+    """与 ``key`` 那一行是同一部片的各行 (片商 id 相同且年份相差不超过一年; 任一缺项时不算不同), 保持原顺序."""
+    chosen = next((row for row in rows if _row_key(row) == key), None)
+    if chosen is None:
+        return list(rows)
+    maker, year = chosen.get("maker_id"), _row_year(chosen)
+    return [
+        row
+        for row in rows
+        if row is chosen
+        or (
+            (maker is None or row.get("maker_id") is None or row.get("maker_id") == maker)
+            and (year is None or (y := _row_year(row)) is None or abs(y - year) <= 1)
+        )
+    ]
+
+
 def year_matched(rows: Sequence[dict], year: int | None) -> bool:
     """``pick_rows`` 会不会按年份选行: 有发行年份相符 (没有就差一年) 的行."""
     if year is None:
@@ -192,11 +236,25 @@ class R18Repository:
         return [R18SeriesWork.model_validate(dict(row)) for row in rows]
 
     async def get_detail(
-        self, number: str, year: int | None = None, file_duration: FileDuration | None = None
+        self,
+        number: str,
+        year: int | None = None,
+        file_duration: FileDuration | None = None,
+        hint: SearchHint | None = None,
     ) -> R18VideoDetail | None:
         """同号的详情. ``file_duration`` 给出且选中的主行片长与文件对不上时, 在同一部片的全部商品里按文件片长重选
-        (特典版、分割版, 或带店铺前缀而 ``find_video_rows`` 找不到的配信行); 没有结论时保持原来的主行."""
+        (特典版、分割版, 或带店铺前缀而 ``find_video_rows`` 找不到的配信行); 没有结论时保持原来的主行.
+
+        同号有多部不同的片 (片商不同或年份相差一年以上) 且片长都在容差内时, 先按证据挑片 (``same_number.select_by_evidence``:
+        片长分得开就选, 旧 NFO 线索 ``hint`` 只在与片长互相印证时才算数); 挑不出返回 None (这一来源这次不供值), 不再默认取最早发行的那部."""
         rows = await self.find_video_rows(number)
+        if file_duration is not None:
+            selection = select_row_film(rows, file_duration, hint)
+            if selection.ambiguous:
+                logger.warning("same number, several films, undecided", number=number)
+                return None
+            if selection.key is not None:
+                rows = rows_of_same_film(rows, selection.key)
         picked = pick_rows(rows, content_id_candidates(number), year)
         if picked is None:
             return None

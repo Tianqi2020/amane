@@ -35,7 +35,7 @@ from ..aggregate.actor_merge import (
     site_group,
 )
 from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
-from ..aggregate.identity import build_views, released_status
+from ..aggregate.identity import WitnessDecision, build_views, released_status
 from ..aggregate.models import ObservationCollector
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
@@ -170,7 +170,7 @@ from .conflict_rules import (
 )
 from .cover_review import check_covers
 from .duration_review import check_durations, release_completed_copy
-from .file_witness import apply_witness_fallback, build_file_witness
+from .file_witness import apply_witness_fallback, build_file_witness, hold_values_for_pending_identity
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
@@ -712,7 +712,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         snapshot_import: SnapshotImport | None = None
         try:
-            if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
+            if hint is not None and not hint.weak and not result.raw and file is not None and not read_legacy_nfo:
                 # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
                 result = await self._fallback_local_nfo(q, result, field_language, collector)
                 result.adopted_costars = list(adopted_costars)
@@ -809,6 +809,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 用户文件的证据胜出或定不下之后, 没有站可取值的字段改用旧 NFO 的值 / 保留库里原值 (旧 NFO 导入定过值的字段不受影响).
         result.witness_filled = await apply_witness_fallback(self._repo, result, witness, payload.number, variant)
+        # 身份定不下 (HELD) 而大模型明确答「不是同一部」: 站点的影片字段不写入, 保留库里现值等人工审 (见 ``hold_values_for_pending_identity``).
+        if (
+            legacy is not None
+            and result.held_sources
+            and result.witness is not None
+            and result.witness.get("decision") == str(WitnessDecision.HELD)
+            and legacy[1].identity is not None
+            and legacy[1].identity.verdict is IdentityVerdict.NO
+            and (legacy[1].identity.confidence or 0) >= start_hot.nfo_import.min_confidence
+        ):
+            held_values = await hold_values_for_pending_identity(self._repo, result, payload.number, variant)
+            result.witness_filled = {**result.witness_filled, **held_values}
+            if held_values:
+                current().warning(
+                    "identity held and model says not the same film: site values not written, kept current",
+                    number=payload.number,
+                    fields=sorted(held_values),
+                )
 
         # 特典版: 文件比标称长, 有特典版的证据 (文件名 / 旧 NFO / 镜像里确有特典版), 而没有来源给出片长吻合的特典版商品 (商品已下架一类):
         # 片长改写文件实测分钟数 (记来源 ``file_measured``), 不进「片长不符」待审; 只是更长、没有证据的照旧进待审.
@@ -1546,11 +1564,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     f"{payload.number} 没有 variant 为 {payload.variant!r} 的条目 (可能已被删除或合并), 未新建条目"
                 )
         elif len(siblings) < 2:
-            return _Identified(siblings[0].variant if siblings else "", None, False)
+            return _Identified(
+                siblings[0].variant if siblings else "",
+                await self._weak_hint(file, siblings[0].variant if siblings else ""),
+                False,
+            )
         else:
             chosen = None
         if len(siblings) < 2:
-            return _Identified(payload.variant, None, False)
+            return _Identified(payload.variant, await self._weak_hint(file, payload.variant), False)
         summary = await self._legacy_summary(file) if file is not None else None
         if chosen is None and file is not None and file.metadata_id is not None:
             chosen = next((m for m in siblings if m.id == file.metadata_id), None)
@@ -1572,6 +1594,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             hint_year=hint.year if hint is not None else None,
         )
         return _Identified(variant, hint, hint is None or not can_distinguish(hint))
+
+    async def _weak_hint(self, file: MediaFile | None, variant: str) -> SearchHint | None:
+        """同号没有兄弟条目时, 文件旁的旧 NFO 也生成线索, 但标 ``weak``: 旧 NFO 不是可靠来源, 来源只能拿它给文件时长 / 路径线索作旁证
+        (同号在来源里有多部片时挑哪一部), 不能单独决定选哪一部, 也不能拿它去丢弃来源结果. 没有文件或没有旧 NFO 时没有."""
+        if file is None:
+            return None
+        summary = await self._legacy_summary(file)
+        if summary is None:
+            return None
+        hint = self._build_hint(summary, None, variant)
+        return dataclasses.replace(hint, weak=True) if hint is not None else None
 
     async def _attachable(self, siblings: Sequence[Metadata]) -> list[Metadata]:
         """新文件可以自动归入的兄弟条目: 没绑任何文件的非主条目, 在同号还有未结的重复审核时不算 (拆分只在用户于
