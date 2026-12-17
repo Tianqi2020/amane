@@ -98,12 +98,28 @@ class TestEngine:
 
     @pytest.mark.asyncio
     async def test_adopted_rescue_site_records_external_id_with_source_url(self) -> None:
-        avb = _film(actors=_f(A, B, C)).model_copy(update={"source_url": "https://avbase.example/x", "external_id": "x1"})
+        avb = _film(actors=_f(A, B, C)).model_copy(
+            update={"source_url": "https://avbase.example/x", "external_id": "x1"}
+        )
         crawlers = {DMM: MockCrawler(_dmm(A, B)), DB: MockCrawler(_film(actors=[A, B, C])), AVB: MockCrawler(avb)}
         result = await _run(crawlers)
         assert result.rescue_accepted == [AVB]
         assert result.metadata.source_urls[AVB] == "https://avbase.example/x"
         assert result.metadata.external_ids[AVB] == "x1"
+
+    @pytest.mark.asyncio
+    async def test_simplified_javlibrary_name_is_replaced_by_the_rescue_sources_current_name(self) -> None:
+        """AP-718: 前面只有 javlibrary 给名单 (简体旧名「饭冈加奈子」), 兜底来源都写现名「森沢かな」: 简体旧名不留, 现名补进来."""
+        lib = "javlibrary"
+        crawlers = {
+            DMM: MockCrawler(None),
+            lib: MockCrawler(_film(actors=_f("饭冈加奈子", A, B), plot="あらすじ")),
+            AVB: MockCrawler(_film(actors=_f("森沢かな", A, B))),
+            SGW: MockCrawler(_film(actors=_f("森沢かな", A, B))),
+        }
+        result = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, lib]), rescue_sites=[AVB, SGW])
+        assert "饭冈加奈子" not in _names(result)
+        assert set(_names(result)) == {"森沢かな", A, B}
 
     @pytest.mark.asyncio
     async def test_a_single_group_goes_pending_and_the_list_is_untouched(self) -> None:

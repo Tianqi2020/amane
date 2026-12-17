@@ -92,3 +92,20 @@ def test_c6_rename_collisions_are_deduplicated() -> None:
     merged = merge_actor_lists(sources, identity)
     assert [a.name for a in merged.actors] == ["松本いちか", "飯岡かなこ"]
     assert merged.added_by["飯岡かなこ"] == ["javbus", "javlibrary"]
+
+
+def test_c6_simplified_only_javlibrary_name_does_not_enter_the_list() -> None:
+    """C6 遗漏 (AP-718): javlibrary 的简体写法 (``饭冈加奈子``, 「饭」「冈」编不进 shift_jis_2004) 别的来源对不上、演员库里也没有: 有别的来源时
+    不进名单, 记 warning; 演员库里有这个写法的保留. 链上只有 javlibrary 时先留下, 标 ``single_source`` 待核."""
+    from amane.aggregate.actor_merge import ActorEntity, merge_actor_lists
+
+    lib = [FilmActor(name="饭冈加奈子"), FilmActor(name="橘メアリー"), FilmActor(name="涼川えいみ")]
+    other = ("javbus", [FilmActor(name="橘メアリー"), FilmActor(name="涼川えいみ")])
+    merged = merge_actor_lists([other, ("javlibrary", lib)])
+    assert [a.name for a in merged.actors] == ["橘メアリー", "涼川えいみ"]
+    assert merged.warnings == []  # 超集 / 投票都没有把它补进来
+    known = merge_actor_lists([("javlibrary", lib)], {"饭冈加奈子": ActorEntity(ids=frozenset({1}))})
+    assert [a.name for a in known.actors] == ["饭冈加奈子", "橘メアリー", "涼川えいみ"] and known.warnings == []
+    alone = merge_actor_lists([("javlibrary", lib)])
+    assert [a.name for a in alone.actors] == ["饭冈加奈子", "橘メアリー", "涼川えいみ"]
+    assert alone.warnings == ["single_source:饭冈加奈子"]

@@ -81,6 +81,8 @@ from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
     NON_INDEPENDENT_SITES,
+    SIMPLIFIED_NAME_WARNING,
+    SIMPLIFIED_SINGLE_WARNING,
     TRANS_REVIEW_REASON,
     ActorEntity,
     ExtraCostar,
@@ -3391,6 +3393,27 @@ def _approved_missing(graph: FetchGraph, state: ExecutionState) -> bool:
     )
 
 
+def _drop_unbacked_simplified_names(state: ExecutionState, cands: Sequence[RescueCandidate]) -> None:
+    """主合并里只靠 javlibrary 留下的简体写法 (``single_source:名字`` 警告, 见 ``merge_actor_lists``): 兜底来源给了名单 (不是只有它自己),
+    就去掉它 (旧名的简体写法, 不能当新的演员名); 兜底来源列的现名由共演补入流程按规则补. 兜底来源也没有名单则留下待核."""
+    if not any(c.data.actors for c in cands):
+        return
+    marks = {w.split(":", 1)[1] for w in state.actor_merge_warnings if w.startswith(f"{SIMPLIFIED_SINGLE_WARNING}:")}
+    gone = {a.name for a in state.result.actors if a.name in marks}
+    if not gone or all(a.name in gone for a in state.result.actors):
+        return
+    state.result.actors = [a for a in state.result.actors if a.name not in gone]
+    state.primary_actors = [n for n in state.primary_actors if n not in gone]
+    for name in gone:
+        state.result.item_sources.get("actors", {}).pop(name, None)
+        state.actor_sources.pop(name, None)
+    state.actor_merge_warnings = [
+        f"{SIMPLIFIED_NAME_WARNING}:{w.split(':', 1)[1]}" if w.split(":", 1)[-1] in gone else w
+        for w in state.actor_merge_warnings
+    ]
+    current().info("dropped javlibrary simplified actor names", number=state.number, names=sorted(gone))
+
+
 async def _supplement_costars(
     graph: FetchGraph,
     state: ExecutionState,
@@ -3418,6 +3441,7 @@ async def _supplement_costars(
     approved_names = state.approved_costars if state.costar_supplement else ()
     cands = [c for c in state.rescue_candidates if MetadataField.ACTORS in c.wanted]
     by_key = {c.key: c for c in cands}
+    _drop_unbacked_simplified_names(state, cands)
     sources = [*_front_sources(graph, state), *((c.key, list(c.data.actors)) for c in cands)]
     await _load_names_identity(load_actor_identity, state, [state.result.actors, *(actors for _, actors in sources)])
     extras = find_extra_costars(state.result.actors, sources, state.actor_identity, state.suppressed_costars)
