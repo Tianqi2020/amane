@@ -24,6 +24,8 @@ from curl_cffi import CurlError, CurlHttpVersion
 from curl_cffi.const import CurlECode
 from curl_cffi.requests import AsyncSession, BrowserTypeLiteral, Response
 
+from ..concurrency.net_activity import current_activity, net_waiting  # (fork) 任务层让位
+from ..concurrency.priority import PrioritySemaphore  # (fork) 限速门前按任务优先级排队
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 from .exit_errors import ExitsUnavailable  # (fork) 代理池
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
     from curl_cffi.requests.session import HttpMethod
 
     from ..config import SiteConfig
+    from .bucket_stats import BucketStats
     from .proxy_pool import ExitLease, ExitRouter
     from .site_session import SessionStore
 
@@ -288,7 +291,7 @@ class _FingerprintPicker:
 class SpacedLimiter:
     """带随机抖动的严格平滑限流: 相邻两次请求开始的间隔 = ``1 / rate`` + ``[0, jitter]`` 内的均匀随机数 (拟人节奏), 无突发.
 
-    随机源、时钟与睡眠都可注入 (测试用). 持锁等待, 所以多个等待者按到达顺序放行.
+    随机源、时钟与睡眠都可注入 (测试用). 持锁等待, 所以多个等待者按任务优先级、同级按到达顺序放行.
     """
 
     def __init__(
@@ -306,7 +309,7 @@ class SpacedLimiter:
         self._clock = clock
         self._sleep = sleep
         self._next = float("-inf")
-        self._lock = asyncio.Lock()
+        self._lock = PrioritySemaphore(1)  # (fork) 按任务优先级放行 (同级先来后到, 与 asyncio.Lock 一致)
 
     async def acquire(self) -> None:
         async with self._lock:
@@ -327,7 +330,7 @@ class RateLimiters:
         self._default_rate = default_rate
         self._rng = rng
         self._max_concurrency: dict[str, int] = {}
-        self._semaphores: dict[str, asyncio.Semaphore] = {}
+        self._semaphores: dict[str, PrioritySemaphore] = {}  # (fork) 按任务优先级放行
         self._limiters: dict[str, AsyncLimiter | SpacedLimiter] = {
             "127.0.0.1": _make_limiter(self._LOCALHOST_RATE),
             "localhost": _make_limiter(self._LOCALHOST_RATE),
@@ -393,7 +396,7 @@ class RateLimiters:
     def set_max_concurrency(self, host: str, limit: int) -> None:
         """该主机同时在途的请求上限 (``SiteConfig.max_concurrency``); 与限速独立: 限速管开始的间隔, 这里管同时在途的个数."""
         self._max_concurrency[host] = limit
-        self._semaphores[host] = asyncio.Semaphore(limit)
+        self._semaphores[host] = PrioritySemaphore(limit)
 
     def slot(self, host: str | None) -> AbstractAsyncContextManager[Any]:
         """占一个并发名额; 该主机没设上限时不占."""
@@ -516,10 +519,12 @@ class WebClient:
         sessions: SessionStore | None = None,
         tls_insecure_hosts: Iterable[str] = (),
         exit_router: ExitRouter | None = None,  # (fork) 代理池: 见 ``net/proxy_pool.py``
+        bucket_stats: BucketStats | None = None,  # (fork) 限速桶的排队数与发出数: 见 ``net/bucket_stats.py``
         host_gate_actor_first: bool = True,  # (fork) 主机门里演员刮削的请求先于影片刮削: 见 ``crawlers/priority_lock.py``
     ):
         self.host_gate_actor_first = host_gate_actor_first
         self.exit_router = exit_router  # (fork)
+        self._buckets = bucket_stats  # (fork)
         self._sessions = sessions
         self._proxy = proxy
         self._proxy_overrides = dict(proxy_overrides or {})
@@ -569,7 +574,8 @@ class WebClient:
         if clock is not None:
             clock.begin()  # 等限速许可的时间不计入调用方的总时限 (第三段取回时限)
         try:
-            await self._limiters.get(host).acquire()
+            with net_waiting():  # (fork) 任务层让位
+                await self._limiters.get(host).acquire()
         finally:
             if clock is not None:
                 clock.end()
@@ -769,10 +775,19 @@ class WebClient:
             if clock is not None:
                 clock.begin()  # 等并发名额与限速许可的时间不计入调用方的总时限 (第三段取回时限)
             queue_start: float | None = time.monotonic()
+            activity = current_activity()  # (fork) 任务层让位: 排队段记「排队」, 拿到许可后记「发送」
+            net_phase: str | None = None
+            if activity is not None:
+                activity.enter_wait()
+                net_phase = "wait"
+            bucket: tuple[str, str] | None = None  # (fork) 限速桶统计: (主机, 出口标签), 排队中才有
             try:
                 if use_proxy and self.exit_router is not None:  # (fork) 代理池: 直连 HTTP 经池分配出口
                     lease = await self.exit_router.begin(host)
                 exit_name = lease.name if lease is not None else self._exit_label(host, use_proxy)  # (fork)
+                if self._buckets is not None:  # (fork)
+                    bucket = (host or "", exit_name or "direct")
+                    self._buckets.enter_wait(*bucket)
                 async with lease.slot() if lease is not None else self._limiters.slot(host):  # (fork)
                     if need_permit:
                         await (lease.permit() if lease is not None else self._limiters.get(host).acquire())  # (fork)
@@ -781,6 +796,14 @@ class WebClient:
                     queue_start = None
                     if clock is not None:
                         clock.end()
+                    if activity is not None:  # (fork) 先记发送再撤排队: 中间不会有「全在排队」的瞬间
+                        activity.enter_send()
+                        activity.exit_wait()
+                        net_phase = "send"
+                    if self._buckets is not None and bucket is not None:  # (fork)
+                        self._buckets.exit_wait(*bucket)
+                        self._buckets.sent(*bucket)
+                        bucket = None
                     self._gate_request(url, host)
                     # 序号在占到名额、取完许可之后、合并 cookie 之前领: 排队期间用户导入了新 cookie 的话, 这次请求带的是新值, 它的应答也该被认.
                     issued = self._sessions.next_seq() if self._sessions is not None else 0
@@ -831,13 +854,18 @@ class WebClient:
                 should_retry = resp.status_code in _RETRYABLE_STATUS_CODES and not (
                     fail_fast_statuses and resp.status_code in fail_fast_statuses
                 )
-                if lease is not None:  # (fork) 429 冷却该出口; 调用方自己管 429 (fail_fast) 的不记
+                if lease is not None:  # (fork) 429 冷却该出口 (调用方自己管 429 的不记); 多出口的质询暂停该出口并换
                     failover = lease.failed(
                         status=resp.status_code,
                         retry_after=failure.retry_after,
                         owns_429=bool(fail_fast_statuses and 429 in fail_fast_statuses),
+                        challenged=challenged,
                     )
-                if challenged and challenge_fails_fast:
+                if (
+                    challenged
+                    and challenge_fails_fast
+                    and not (failover and lease is not None and failovers < lease.plan.max_failovers)
+                ):  # (fork) 还能换出口就先换出口重发
                     # 不是指纹被拒也不是瞬时故障: 立即失败, 由上层转浏览器 / solver (见 crawlers/http.py).
                     break
 
@@ -871,6 +899,13 @@ class WebClient:
                     queue_s += time.monotonic() - queue_start
                 if clock is not None:
                     clock.end()
+                if self._buckets is not None and bucket is not None:  # (fork) 排队中途失败 / 取消
+                    self._buckets.exit_wait(*bucket)
+                if activity is not None:  # (fork)
+                    if net_phase == "wait":
+                        activity.exit_wait()
+                    elif net_phase == "send":
+                        activity.exit_send()
                 if lease is not None:  # (fork)
                     lease.release()
 

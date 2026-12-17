@@ -86,6 +86,7 @@ from ..llm.series_kind import build_series_kind_judge
 from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
+from ..net.bucket_stats import BUCKET_STATS_KEY, BucketStats  # (fork) 限速桶统计
 from ..net.cookie_import import registered_domain
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
 from ..net.login_window import LoginWindowManager
@@ -233,6 +234,7 @@ def build_network_stack(
         sessions=sessions,
         tls_insecure_hosts=hot.network.tls_insecure_hosts,
         exit_router=exit_router,  # (fork)
+        bucket_stats=exit_health.extra(BUCKET_STATS_KEY, BucketStats),  # (fork) 会话级, 跨热重载保留
         host_gate_actor_first=hot.network.host_gate_actor_first,
     )
     if browser is None:
