@@ -83,7 +83,9 @@ def _online() -> ScrapePayload:
 
 def _refetch() -> ScrapePayload:
     """重新请求来源 (不复用库里的快照), 译文缓存照用."""
-    return ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, use_cache={CacheKind.trans})
+    return ScrapePayload(
+        number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, use_cache={CacheKind.trans}
+    )
 
 
 def _adopt() -> ScrapePayload:
@@ -195,7 +197,9 @@ async def test_baseline_guards_names_and_is_not_shared_through_the_cache(
     assert first.success and await _plot(repo) == NAMED_STORED
     calls = model.calls  # 标题的翻译; 简介没有调模型
     records = [r for r in await lineage.current_translations(NUMBER, "") if r["field"] == "plot"]
-    assert [(r["model"], r["output"]) for r in records] == [(BASELINE_MODEL, NAMED_STORED.replace("松本いちか", "⟦T1⟧"))]
+    assert [(r["model"], r["output"]) for r in records] == [
+        (BASELINE_MODEL, NAMED_STORED.replace("松本いちか", "⟦T1⟧"))
+    ]
     assert await cache.candidates(NAMED_SOURCE.replace("松本いちか", "⟦T1⟧"), "zh_cn", "plot") == []  # type: ignore[arg-type]
 
     adopted = await _handler(repo, resource_store, NAMED_SOURCE, translator).handle(_adopt())
@@ -270,7 +274,9 @@ async def test_actors_kept_for_model_skip_namesake_and_costar_writes(
 
     monkeypatch.setattr(handler, "_record_year_namesakes", namesakes)
 
-    gate = offline.OfflineGate(needs_model=["facet_dedup"])  # 分类查重要模型: 标签 / 演员 / 导演 / 片商 / 发行商 / 系列都保留
+    gate = offline.OfflineGate(
+        needs_model=["facet_dedup"]
+    )  # 分类查重要模型: 标签 / 演员 / 导演 / 片商 / 发行商 / 系列都保留
     with offline.offline_gate(gate):
         result = await handler.handle(_adopt())
     assert result.success and result.result is not None and "actors" in result.result.kept_for_model
