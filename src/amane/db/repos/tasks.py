@@ -1,7 +1,6 @@
 import asyncio
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import suppress
 from datetime import UTC, datetime
 from typing import NamedTuple
 
@@ -1958,24 +1957,14 @@ class TasksRepoMixin(RepositoryMixinBase):
             result = await session.exec(select(Actor.id))
             return [i for i in result.all() if i is not None]
 
-    async def last_done_task_times(self, task_type: TaskType, payload_key: str) -> dict[int, datetime]:
-        """``task_type`` 的 DONE 任务里, 按载荷 ``payload_key`` (整数 id) 分组的最近完成时间 (UTC)."""
-        key = func.json_extract(col(Task.payload), f"$.{payload_key}")
+    async def actor_last_scraped_times(self) -> dict[int, datetime]:
+        """演员 id -> ``Actor.last_scraped_at`` (UTC); 没刮过 (空) 的不在结果里."""
         async with self._session() as session:
             result = await session.exec(
-                select(key, func.max(col(Task.finished_at)))
-                .where(
-                    col(Task.type) == task_type,
-                    col(Task.status) == TaskStatus.DONE,
-                    col(Task.finished_at).is_not(None),
-                    key.is_not(None),
-                )
-                .group_by(key)
+                select(Actor.id, Actor.last_scraped_at).where(col(Actor.last_scraped_at).is_not(None))
             )
-            out: dict[int, datetime] = {}
-            for raw_key, finished in result.all():
-                if finished is None:
-                    continue
-                with suppress(TypeError, ValueError):
-                    out[int(raw_key)] = finished if finished.tzinfo else finished.replace(tzinfo=UTC)
-            return out
+            return {
+                actor_id: when if when.tzinfo else when.replace(tzinfo=UTC)
+                for actor_id, when in result.all()
+                if actor_id is not None and when is not None
+            }
