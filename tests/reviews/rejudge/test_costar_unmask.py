@@ -380,3 +380,21 @@ async def test_pending_costar_known_male_from_other_films_is_withdrawn(repo: Rep
     rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
     verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
     assert [v.outcome for v in verdicts] == [RejudgeOutcome.WITHDRAW]
+
+
+async def test_pending_costar_male_but_protected_stays_pending(repo: Repository) -> None:
+    """别的片标男, 但本片是变性题材 / 名字带 [TS]: 不撤回, 原因改成 male_protected, 再重审保持."""
+    from amane.config import HotSettings
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    for tags, name, number in ((["ニューハーフ"], "大沢真司", "RQ-5"), ([], "大沢真司[TS]", "RQ-6")):
+        meta_id, _, _ = await _recheck_setup(repo, number, with_file=True, entry_name=name)
+        await repo.upsert_metadata(number, tags=tags)
+        await repo.upsert_metadata(
+            f"{number}M",
+            raw={"javdb": {"actors": [{"name": "女優Z", "gender": "female"}, {"name": name, "gender": "male"}]}},
+        )
+        await repo.replace_costar_records(meta_id, [_entry(name, groups=["wayback_dmm"])])
+    rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
+    verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
+    assert {v.outcome for v in verdicts} == {RejudgeOutcome.RETAG}

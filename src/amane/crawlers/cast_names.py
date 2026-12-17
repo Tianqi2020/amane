@@ -8,9 +8,12 @@ sougouwiki 的作品行里, 名字旁常带编辑备注: 「(3人目)」「2人�
 - 括号 (全角 / 半角 / 方括号, 可嵌套, 由内向外):
   - 同名区分的年份 ``佐々木玲奈(2013)`` 保留;
   - 备注: 含数字 / 「番」/ 颜色字 / 「N人目」/ 役职词 (同僚 上司 妻 ...)、没有任何文字、或与括号前名字的姓相同 (``小西みか(小西)``) -> 连括号去掉;
-  - 括号里是一个完整人名、能在库里的演员 / 别名表或这一片的名单里找到、又不是括号前那个人 -> 去掉括号, 记成 ``suspect_alias`` (疑似别名, 不自动当别名);
-  - 其余 (sougouwiki 的括号多半是役名) -> 去掉括号, 记进 ``dropped`` 供日志.
-  DMM 系来源的「现名（旧名）」不在这里清洗: 它们本来就是别名写法, 由 ``split_actor_aliases`` / ``costar_display_name`` 处理.
+  - 整个名字都写在括号里、括号前没有名字 (``(相葉菜乃花)``): 括号里像完整人名 (有汉字、3 个字以上) 就当名字用; 只有名 (``(るみ)``) 照旧丢掉;
+  - 括号里像完整人名、又是库里已有的演员 / 别名、不是括号前那个人 -> 括号原样保留成「现名（旧名）」, 交给 ``split_actor_aliases`` 当别名处理.
+    括号里的全名**不在库里**的不当别名: 预演 (开发库缓存的 627 页 sougouwiki) 显示这类括号几乎都是役名 (``谷原綾香(惣流・アスカ・ラングレー)``、``宮本菜々花(川口さくら)``);
+  - 其余 -> 去掉括号, 记进 ``dropped`` 供日志;
+  - 括号里只有 ``TS`` / ``ニューハーフ`` / ``男の娘`` 这几个性别标记的保留 (``れおな[TS]``), 其余字母 (``(OL)`` ``(AI)``) 按役名丢掉.
+  DMM 系来源的「现名（旧名）」本来就是别名写法, 由 ``split_actor_aliases`` / ``costar_display_name`` 处理.
 - 「N人目」、结尾的「ほか」「ほか計N名」「他N名」「他多数」去掉 (结尾单独一个「他」不删).
 - 「・」「、」「／」连写: 拆开后**每一段**都对得上库里已有演员 / 这一片的名单, 或每一段都像完整的日本人名 (含汉字或平假名、至少 2 个字、没有字母数字、
   不是纯片假名) 才拆; 外国人名 (``ミア・カリファ``、``リリー・ハート``)、``A・Hさん``、``メロディー・雛・マークス`` 都不拆.
@@ -58,7 +61,9 @@ _BRACKET = re.compile(r"[（(\[［【][^（()）\[\]［］【】]*[）)\]］】]
 _NOTE_BODY = re.compile(
     r"^(?:[0-9０-９一二三四五六七八九十]+人目.*|\S{0,2}[0-9０-９]+番|同僚|同期|友人|[0-9０-９]+)$",
 )
-_ASCII_MARK = re.compile(r"^[A-Za-z]{1,4}$")
+_KEEP_MARKS = frozenset({"TS", "ニューハーフ", "男の娘"})  # 同 actor_merge.PROTECTED_MARKS (这里不能反向引用)
+_BRACKET_TAIL = re.compile(r"\s*[（(][^（()）]*[）)]$")
+_WIKI_LINK = re.compile(r"\[([^\[\]]+)\]")
 _COUNT = re.compile(r"[0-9０-９一二三四五六七八九十]+人目")
 _TAIL = re.compile(r"(?:ほか|他)(?:計?[0-9０-９]+名|多数)$|ほか$")
 # 结尾单独一个「他」不删: 可能是名字的一部分; 只有「他N名」「他多数」「ほか」才是备注
@@ -89,6 +94,7 @@ _ROLE_WORDS = (
 )
 _PERSON_CHARS = re.compile(r"^[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fffー々]+$")
 _KANJI = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_KATAKANA = re.compile(r"[\u30a1-\u30fa\u30fc]")
 _HIRAGANA = re.compile(r"[\u3040-\u309f]")
 
 logger = structlog.get_logger(__name__)
@@ -96,10 +102,9 @@ logger = structlog.get_logger(__name__)
 
 @dataclass(frozen=True)
 class CastName:
-    """清洗出的一个名字; ``suspect_alias`` 是括号里疑似别名的完整人名 (不自动当别名), ``dropped`` 是被去掉的括号内容 (役名等)."""
+    """清洗出的一个名字; ``dropped`` 是被去掉的括号内容 (役名等)."""
 
     name: str
-    suspect_alias: str | None = None
     dropped: tuple[str, ...] = ()
 
 
@@ -136,44 +141,97 @@ def looks_like_person_name(part: str) -> bool:
     )
 
 
-def _resolve_brackets(text: str, roster: Collection[str]) -> tuple[str, str | None, list[str]]:
-    """括号按规则处理 (见模块说明); 返回 (去掉括号后的文本, 疑似别名, 被丢掉的括号内容). 嵌套的由内向外."""
-    suspect: str | None = None
+_NOT_A_NAME = re.compile(
+    r"(?:さん|ちゃん|くん|君|先生|相手|広報|役|ママ|店員|社員|奥様|女優|嬢|氏)$|削除|依頼|対応|勤務|不明|出演|予定|募集|企画|会社|学校|病院"
+)
+
+
+def _full_name_like(body: str) -> bool:
+    """括号里像完整人名 (``相葉菜乃花``): 只有汉字 / 假名 (无「・」)、含汉字; 带假名的至少 3 个字, 全是汉字的至少 4 个字 (3 个汉字多半只是姓);
+    以「さん」「役」「相手」等结尾的是称呼 / 役职, 不算."""
+    text = _fold(body)
+    if "・" in text or _NOT_A_NAME.search(text) or not looks_like_person_name(text) or _KANJI.search(text) is None:
+        return False
+    return len(text) >= (3 if _HIRAGANA.search(text) or _KATAKANA.search(text) else 4)
+
+
+def _resolve_brackets(text: str, roster: Collection[str]) -> tuple[str, list[str]]:
+    """括号按规则处理 (见模块说明); 返回 (处理后的文本, 被丢掉的括号内容). 嵌套的由内向外."""
     dropped: list[str] = []
     while True:
         changed = False
 
         def repl(match: re.Match[str], text: str = text) -> str:
-            nonlocal changed, suspect
+            nonlocal changed
             body = match.group(0)[1:-1].strip()
             head = text[: match.start()].strip()
-            if head and (_YEAR.match(_fold(body)) or _ASCII_MARK.match(body)):
-                return match.group(0)  # 同名区分的年份; 「[TS]」这类字母标记 (性别标记) 也保留
-            changed = True
+            if head and head[-1] in _SEPARATORS:
+                head = ""  # 「紺野ひかる・(百永さりな)」: 括号是连写的第二个人, 不是前一个人的别名
+            if head and (_YEAR.match(_fold(body)) or body in _KEEP_MARKS):
+                return match.group(0)  # 同名区分的年份; 「[TS]」这类性别标记也保留
             if _is_note(body, head):
+                changed = True
                 return ""
-            if (
-                head
-                and looks_like_person_name(body)
-                and match_key(body) in roster
-                and match_key(body) != match_key(head)
-            ):
-                suspect = suspect or body
-            else:
-                dropped.append(body)
+            if _full_name_like(body):
+                if not head:
+                    changed = True
+                    after = text[match.end() :].strip()
+                    return body + (
+                        "・" if after and after[0] not in _SEPARATORS else ""
+                    )  # 整个名字写在括号里: 括号里就是名字
+                if match_key(body) in roster and match_key(body) != match_key(head):
+                    return match.group(
+                        0
+                    )  # 括号里是库里已有的演员 / 别名: 「现名（旧名）」括号保留, 交给 split_actor_aliases 当别名
+            changed = True
+            dropped.append(body)
             return ""
 
         new = _BRACKET.sub(repl, text)
         if not changed:
-            return text, suspect, dropped
+            return text, dropped
         text = new
 
 
 def _split_dot(name: str, roster: Collection[str]) -> list[str]:
-    parts = [p.strip() for p in re.split(f"[{re.escape(_SEPARATORS)}]", name)]
-    if len(parts) > 1 and all(parts) and all(match_key(p) in roster or looks_like_person_name(p) for p in parts):
+    parts = [p.strip() for p in _split_outside_brackets(name)]
+    bare = [_BRACKET_TAIL.sub("", p).strip() for p in parts]  # 「现名(旧名)」按现名判断
+    if len(parts) > 1 and all(bare) and all(match_key(p) in roster or looks_like_person_name(p) for p in bare):
         return parts
     return [name]
+
+
+def _split_outside_brackets(text: str) -> list[str]:
+    """按分隔符切, 括号里的分隔符不切."""
+    parts: list[str] = []
+    depth = 0
+    begin = 0
+    for i, ch in enumerate(text):
+        if ch in "（([［【":
+            depth += 1
+        elif ch in "）)]］】":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in _SEPARATORS:
+            parts.append(text[begin:i])
+            begin = i + 1
+    parts.append(text[begin:])
+    return parts
+
+
+def _strip_stray_brackets(text: str) -> str:
+    """去掉没有配对的方括号 (``柏木こなつ]``); 配对的 (``れおな[TS]``) 不动."""
+    while text.endswith("]") and text.count("]") > text.count("["):
+        text = text[:-1].rstrip()
+    while text.startswith("[") and text.count("[") > text.count("]"):
+        text = text[1:].lstrip()
+    return text
+
+
+def _unwrap_wiki_link(text: str) -> str:
+    """``[[本田瞳]`` ``[[南梨央奈]]`` 这类 wiki 链接残留的方括号: 整个名字被方括号包住的取里面; ``[TS]`` 之类标记不算."""
+    text = text.replace("]]", "]").replace("[[", "[")
+    match = _WIKI_LINK.fullmatch(text)
+    return match[1] if match is not None and match[1] not in _KEEP_MARKS else text
 
 
 def parse_cast_name(raw: str, known: Iterable[str] = ()) -> list[CastName]:
@@ -182,29 +240,27 @@ def parse_cast_name(raw: str, known: Iterable[str] = ()) -> list[CastName]:
     ``known``: 这一片 / 这一页名单里的别的名字 (原文); 与绑定的库里演员名单合起来, 是拆「・」连写与认括号里人名的依据 (见模块说明).
     """
     roster = _ROSTER.get() | {match_key(n) for n in known}
-    text, suspect, dropped = _resolve_brackets(raw.strip(), roster)
+    # wiki 链接残留的方括号 (``[[本田瞳]`` ``柏木こなつ]]``): 里面就是名字
+    text, dropped = _resolve_brackets(_unwrap_wiki_link(raw.strip()), roster)
     text = _COUNT.sub("", text).strip()
-    text = _TAIL.sub("", text).strip(" \t　/／、,・･")
+    text = _strip_stray_brackets(_TAIL.sub("", text).strip(" \t　/／、,・･"))
     out: list[CastName] = []
     for name in _split_dot(text, roster):
         name = name.strip()
         if name and not _fold(name).isdigit():
-            out.append(CastName(name, suspect, tuple(dropped)))
+            out.append(CastName(name, tuple(dropped)))
     return out
 
 
 def clean_cast_names(raw: str, known: Iterable[str] = ()) -> list[str]:
-    """``parse_cast_name`` 只要名字. 括号里的疑似别名 / 被丢掉的役名记一条日志 (以后补规则用)."""
+    """``parse_cast_name`` 只要名字. 被丢掉的括号内容 (役名等) 与整个被丢掉的名字都记一条日志 (以后补规则用)."""
     parsed = parse_cast_name(raw, known)
-    for item in parsed[:1]:
-        if item.suspect_alias or item.dropped:
-            logger.info(
-                "cast name brackets dropped",
-                raw=raw,
-                name=item.name,
-                suspect_alias=item.suspect_alias,
-                dropped=list(item.dropped),
-            )
+    if not parsed:
+        logger.info("cast name dropped", raw=raw)
+    elif parsed[0].dropped:
+        logger.info(
+            "cast name brackets dropped", raw=raw, names=[item.name for item in parsed], dropped=list(parsed[0].dropped)
+        )
     return [item.name for item in parsed]
 
 

@@ -537,6 +537,14 @@ def is_trans_film(texts: Iterable[str]) -> bool:
     )
 
 
+_NAME_MARK = re.compile(r"[\[［(（]\s*(?:" + "|".join(sorted(PROTECTED_MARKS)) + r")\s*[\]］)）]")
+
+
+def has_protected_mark(name: str) -> bool:
+    """名字本身带 ``[TS]`` 之类受保护标记 (``れおな[TS]``)."""
+    return _NAME_MARK.search(name) is not None
+
+
 def protected_names_from_marks(marks: Iterable[str]) -> frozenset[str]:
     """``actor_marks`` 里 (``名字:标记``) 带受保护标记的名字."""
     out: set[str] = set()
