@@ -1702,9 +1702,33 @@ class SeriesRefreshPayload(BaseModel):
         default=False, description="只刷新已订阅的清单, 不解析尚无清单的系列; 不能与 series_id / catalog_id 同用"
     )
     subscribe: bool = Field(default=False, description="刷新后把该系列的清单设为已订阅; 只能与 series_id 同用")
+    reclassify: bool = Field(
+        default=False,
+        description="只重新判定清单作品的种类 (正片 / 分割版 / 合集 / 重发 / 版本), 不联网刷新清单; 不给 catalog_id 就处理全部清单",
+    )
+    prune_links: bool = Field(
+        default=False,
+        description="只清理无效的系列-清单关联 (系列没有影片、指向已删系列或清单、联动作品错挂), 不联网刷新; 不能与其它目标同用",
+    )
+    dry_run: bool = Field(
+        default=False,
+        description="只算不写 (也不问大模型), 结果里给出各种类的数量或将清掉的关联数; 只能与 reclassify / prune_links 同用",
+    )
 
     @model_validator(mode="after")
     def _one_target(self) -> Self:
+        if self.dry_run and not (self.reclassify or self.prune_links):
+            raise ValueError("dry_run 只能与 reclassify 或 prune_links 一起使用")
+        if self.prune_links and (
+            self.reclassify
+            or self.series_id is not None
+            or self.catalog_id is not None
+            or self.subscribed_only
+            or self.subscribe
+        ):
+            raise ValueError("prune_links 不能与其它目标同用")
+        if self.reclassify and (self.series_id is not None or self.subscribed_only or self.subscribe):
+            raise ValueError("reclassify 只能与 catalog_id 同用")
         if self.series_id is not None and self.catalog_id is not None:
             raise ValueError("series_id 与 catalog_id 不能同时指定")
         if self.subscribed_only and (self.series_id is not None or self.catalog_id is not None):
@@ -1730,6 +1754,22 @@ class SeriesRefreshResult(BaseModel):
     """本次下到封面 (连同剧照) 并缓存到本地的作品数."""
     images_not_found: int = 0
     """本次所有封面候选都是占位图或下不到、记为「未找到图片」的作品数."""
+    kind_counts: dict[str, int] = Field(default_factory=dict)
+    """本次分类的清单里各种类 (original / split / compilation / reissue / edition) 的作品数; 没做分类为空."""
+    kind_changed: int = 0
+    """种类或原片有变化的作品数 (dry_run 时是将要变的数)."""
+    kind_rule: int = 0
+    """规则定下的非正片数."""
+    kind_asked: int = 0
+    """送大模型的作品数 (dry_run 时是将要送的数)."""
+    kind_adopted: int = 0
+    """大模型答复被采用的非正片数."""
+    links_removed: dict[str, int] = Field(default_factory=dict)
+    """清理掉的系列-清单关联数, 键是原因 (series_missing / catalog_missing / no_films / foreign); dry_run 时是将清掉的数."""
+    link_samples: list[str] = Field(default_factory=list)
+    """清理的例子 (最多 30 条)."""
+    kind_unsure: int = 0
+    """拿不准、没有结论而按正片显示的作品数 (没配大模型、请求失败、把握度不够)."""
 
 
 # --- NFO FIELD SYNC ---
