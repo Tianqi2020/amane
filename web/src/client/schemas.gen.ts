@@ -31391,10 +31391,12 @@ export const SiteConfigSchema = {
             },
             type: 'array',
             title: 'Proxy Exits',
-            description: '该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary 一个账号固定一个出口, 只能选一个',
+            description: '该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary / javstash / stashdb 一个账号固定一个出口, 只能选一个',
             'x-single-keys': [
                 'javdb',
-                'javlibrary'
+                'javlibrary',
+                'javstash',
+                'stashdb'
             ],
             'x-widget': 'ProxyExitPicker'
         },
@@ -31438,7 +31440,6 @@ export const SiteConfigSchema = {
                 'jav321',
                 'javbus',
                 'javdatabase',
-                'javstash',
                 'javtrailers',
                 'kin8',
                 'local_nfo',
@@ -31454,7 +31455,6 @@ export const SiteConfigSchema = {
                 'r18dev',
                 'sougouwiki',
                 'sougouwiki_film',
-                'stashdb',
                 'surugaya',
                 'theporndb',
                 'waap',
@@ -31506,7 +31506,6 @@ export const SiteConfigSchema = {
                 'jav321',
                 'javbus',
                 'javdatabase',
-                'javstash',
                 'javtrailers',
                 'kin8',
                 'local_nfo',
@@ -31522,7 +31521,6 @@ export const SiteConfigSchema = {
                 'r18dev',
                 'sougouwiki',
                 'sougouwiki_film',
-                'stashdb',
                 'surugaya',
                 'theporndb',
                 'waap',

@@ -792,7 +792,7 @@ class SiteConfig(SettingsModel):
     proxy_exits: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-widget": "ProxyExitPicker", "x-single-keys": [str(s) for s in SITES_WITHOUT_EXIT_SCOPE]},
-        description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary 一个账号固定一个出口, 只能选一个",
+        description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary / javstash / stashdb 一个账号固定一个出口, 只能选一个",
     )
     rate_limit_scope: Literal["site", "exit"] = Field(
         default="site",
