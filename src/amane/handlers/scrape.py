@@ -35,7 +35,7 @@ from ..aggregate.actor_merge import (
     name_keys,
     site_group,
 )
-from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
+from ..aggregate.engine import ACTORS_UNKNOWN_NOTE, FEMALE_UNKNOWN_NOTE, ON_DEMAND_NOT_TRIGGERED
 from ..aggregate.identity import WitnessDecision, build_views, released_status
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
@@ -96,7 +96,6 @@ from ..db.facet_rules import RulesByKind
 from ..db.models import (
     LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
-    RULE_REVIEW_LEGACY_ONLY,
     FacetDedupSource,
     FacetKind,
     IdentityResolution,
@@ -144,6 +143,7 @@ from ..llm.translation_log import TranslationEvent, mark_stored, translation_log
 from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translation_reason, prior_translations
 from ..media import RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
+from ..media.cover_orient import poster_crop_origin
 from ..media.placeholders import size_policy_from_config
 from ..media.resource_store import unscaled_size
 from ..net.errors import FailureReason
@@ -155,7 +155,7 @@ from ..organize.duplicates import NfoSummary, nfo_summary
 from ..organize.legacy_assets import find_legacy_assets
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.actor_scrub import scrub_actor_name
-from ..performer_flag.kinds import FlagLevel
+from ..parsing.placeholder import is_placeholder
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
@@ -169,9 +169,11 @@ from .actor_final import (
     merge_tidy,
     record_adopted,
     record_adopted_male,
+    record_online_only,
     record_screen_evidence,
     record_tidy_evidence,
 )
+from .actor_online import OnlineOnly, apply_online_only, online_only_decision
 from .archive_gap import ARCHIVE_SITE, INCOMPLETE, archive_gap_entry  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
 from .conflict_rules import (
@@ -184,6 +186,7 @@ from .conflict_rules import (
     apply_fallback_rules,
     genders_from_raw,
     is_adopted,
+    load_actor_identity,
     male_actor_names,
     pending_ruling,
     screen_legacy_actors,
@@ -204,7 +207,6 @@ from .legacy_nfo import (
     SnapshotImport,
     apply_import,
     fill_from_nfo,
-    flag_legacy_only_pending,
     judge_identity,
     memo_from_reviews,
     narrowed_note,
@@ -1051,6 +1053,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if note_field not in locked_now:
                     result.field_notes.setdefault(note_field, []).extend(notes)
 
+        self._mark_actors_unknown(result, locked_now)
         if sb is None and not payload.offline:  # 会写演员别名 / 待审: 离线重算的沙盒里不做; 离线采用等闸门判定之后再做
             await self._record_year_namesakes(result, payload.number)
 
@@ -1234,6 +1237,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         ratio_gate=RatioGate(  # (fork) 来源取舍: 排在 DMM 前面的图宽高比要与 DMM 一致
                             thumb_sources=result.metadata.item_sources.get("thumb_urls", {}),
                             poster_sources=result.metadata.item_sources.get("poster_urls", {}),
+                            demoted_sites=frozenset(
+                                str(item.get("site")).split(":", 1)[0] for item in result.demoted_sources
+                            ),
                             jacket_tolerance=images_hot.scraping.cover_ratio_tolerance,
                             poster_tolerance=images_hot.scraping.poster_ratio_tolerance,
                         ),
@@ -1881,6 +1887,23 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             hint = SearchHint(year=year)
         return None if hint.is_empty else hint
 
+    @staticmethod
+    def _mark_actors_unknown(result: AggregateResult, locked: Collection[str]) -> None:
+        """(fork) 名单为空时标明原因 (用户 12-17 定): 只有男演员 -> ``female_unknown`` (聚合已记); 其余 (网上一个站都没给名单) -> ``actors_unknown``."""
+        name = str(MetadataField.ACTORS)
+        if name in locked:
+            return
+        if name in result.field_notes:  # 旧 NFO 导入与聚合各记一次时去重; 已有 female_unknown 的不再标 actors_unknown
+            notes = list(dict.fromkeys(result.field_notes[name]))
+            if FEMALE_UNKNOWN_NOTE in notes:
+                notes = [n for n in notes if n != ACTORS_UNKNOWN_NOTE]
+            result.field_notes[name] = notes
+        if any(not is_placeholder(a.name) for a in result.metadata.actors):
+            return
+        notes = result.field_notes.setdefault(name, [])
+        if FEMALE_UNKNOWN_NOTE not in notes and ACTORS_UNKNOWN_NOTE not in notes:
+            notes.append(ACTORS_UNKNOWN_NOTE)
+
     async def _fallback_local_nfo(
         self,
         query: SearchQuery,
@@ -1925,19 +1948,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             fallback.field_sources.pop(MetadataField.ACTORS, None)
             fallback.metadata.field_sources.pop(str(MetadataField.ACTORS), None)
             fallback.metadata.item_sources["actors"] = {}
-            fallback.rule_reviews.append(
-                {
-                    "field": str(MetadataField.ACTORS),
-                    "tag": RULE_REVIEW_LEGACY_ONLY,
-                    "value": [],
-                    "alternative": names,
-                    "evidence": {"local_nfo": "、".join(names)},
-                    "reason": (
-                        f"{RULE_REASON_PREFIX} {RULE_REVIEW_LEGACY_ONLY}: 网上没有任何站点命中, 演员只有旧 NFO 有 "
-                        f"({'、'.join(names)}), 旧 NFO 不是可靠来源, 没有采用 (名单留空); 选「NFO」= 采用旧 NFO 的这份名单"
-                    ),
-                }
-            )
+            # (fork) 用户 12-17 定: 留空并标「演员不详」, 不再转待审 (旧 NFO 的名单不显示).
+            fallback.field_notes.setdefault(str(MetadataField.ACTORS), []).append(ACTORS_UNKNOWN_NOTE)
+            current().info("legacy nfo actors not adopted, marked unknown", number=query.number, dropped=len(names))
         return fallback
 
     @staticmethod
@@ -2288,6 +2301,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             result.evidence_fill_sites,
         ):
             if c.verdict is Verdict.NFO_ONLY and c.field not in skip:
+                if c.field is MetadataField.ACTORS:
+                    # 旧 NFO 的演员不采用 (与 ``apply_import`` 同一处理): 名单留空, 标「演员不详」.
+                    notes = result.field_notes.setdefault(str(MetadataField.ACTORS), [])
+                    if ACTORS_UNKNOWN_NOTE not in notes and FEMALE_UNKNOWN_NOTE not in notes:
+                        notes.append(ACTORS_UNKNOWN_NOTE)
+                    continue
                 fill_from_nfo(result.metadata, c)
         result.field_sources.update(result.metadata.field_sources)
 
@@ -2374,8 +2393,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
         comparisons = reconcile(nfo, metadata if online_found else None, site_results, order, other_film, fill_sites)
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
-        # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
-        rulings, asked = await apply_conflict_rules(conflicts, ctx)
+        # (fork) 演员只看网上来源: 网上有名单就按网上定 (不问大模型, 旧 NFO 不作依据); 其余字段规则 1 先定, 余下的交给大模型, 大模型没定下的演员再套兜底规则.
+        online_only: OnlineOnly | None = None
+        actor_c = next((c for c in conflicts if c.field is MetadataField.ACTORS), None)
+        if actor_c is not None:
+            online_only = await online_only_decision(
+                actor_c,
+                ctx,
+                site_lists,
+                written_lists=written_lists,
+                dropped=list(screen.unsupported) if screen is not None and screen.dropped else (),
+            )
+        if online_only is not None and actor_c is not None:
+            tidied = apply_online_only(actor_c, online_only)
+            conflicts = [tidied if c is actor_c else c for c in conflicts]
+            comparisons = [tidied if c is actor_c else c for c in comparisons]
+        rulings, asked = await apply_conflict_rules(
+            [c for c in conflicts if online_only is None or c.field is not MetadataField.ACTORS], ctx
+        )
+        if online_only is not None:
+            rulings[MetadataField.ACTORS] = online_only.ruling
         if screen is not None and screen.dropped and screen.covered:
             # 去掉旧 NFO 独有的人之后, 剩下的都在网上名单里: 网上名单就是全部取舍, 不问模型 (旧 NFO 单独不算证据).
             actor_conflict = next((c for c in asked if c.field is MetadataField.ACTORS), None)
@@ -2473,12 +2510,13 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if male_removed or tidy.removed:
             tidy = merge_tidy(tidy, male_removed)
             self._record_actor_tidy(outcome, tidy, full_nfo_names)
-        if screen is not None and screen.dropped:
-            # 去掉的旧 NFO 独有演员只留判定记录用户看不到: 同一行转待审 (取值不变, 仍是网上名单).
-            c_act = next((c for c in comparisons if c.field is MetadataField.ACTORS), None)
-            flag_legacy_only_pending(
-                outcome, screen.unsupported, screen.original or full_nfo_names, c_act.online if c_act else None
-            )
+        if online_only is not None:
+            # 名单按网上定: 括号旧名 / 写法取多数的依据进第二层 steps; 旧 NFO 独有的人已去掉并留记录, 不再转待审 (用户 12-16 第六批定去掉).
+            outcome.field_notes.setdefault(str(MetadataField.ACTORS), []).extend(online_only.notes)
+            if (
+                online_review := next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
+            ) is not None:
+                record_online_only(online_review, online_only)
         if MetadataField.ACTORS not in skip and online_found and adopted:
             # 用户采纳过的人 (人工决定) 在任何裁决下都进名单; 男演员过滤照样生效, 留痕.
             before = [a.name for a in metadata.actors]
@@ -2643,7 +2681,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         理由为空的待审行 (没有大模型) 一旦有了理由, 重算时会被当成「模型答过无法判断」沿用, 与带文件导入分叉.
         """
         if screen.notes:
-            outcome.field_notes[str(MetadataField.ACTORS)] = screen.notes
+            notes = outcome.field_notes.setdefault(str(MetadataField.ACTORS), [])
+            notes.extend(n for n in screen.notes if n not in notes)
         if not screen.unsupported:
             return
         dropped = list(screen.unsupported)
@@ -2991,6 +3030,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     local_cover=local_cover,
                     keep_existing=scraping.keep_existing_images,
                     number=meta.number,
+                    poster_source=await poster_crop_origin(store, meta.poster_urls),
                 )
             if check.checked:
                 await self._repo.replace_image_reviews(
@@ -3188,28 +3228,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
         """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
-        found = await self._repo.actor_entities_with_ambiguity(names)
-        confirmed = await self._repo.actor_gender_confirmed_names(
-            [name for name, (_, gender, ambiguous) in found.items() if gender is ActorGender.MALE and not ambiguous]
-        )
-        # 只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员).
-        flagged = {
-            actor_id
-            for actor_id, flag in (
-                await self._repo.actor_performer_flags(sorted({i for ids, _, _ in found.values() for i in ids}))
-            ).items()
-            if flag.level == FlagLevel.CONFIRMED
-        }
-        return {
-            name: ActorEntity(
-                ids=ids,
-                gender=gender,
-                ambiguous=ambiguous,
-                gender_confirmed=name in confirmed,
-                protected=bool(ids & flagged),
-            )
-            for name, (ids, gender, ambiguous) in found.items()
-        }
+        return await load_actor_identity(self._repo, names)  # (fork) 与审核页重试 / 重审共用同一个加载函数
 
     async def _actor_identity_for_difference(
         self, comparisons: Sequence[FieldComparison], primary_actors: Sequence[str] | None
@@ -3765,7 +3784,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         target = field_language.get(field)
         if target is None or not needs_llm_translation(value.strip(), target):
             return False
-        current().warning("plot translation failed, kept original", field=str(field))
+        gate = offline.current_gate()
+        if gate is not None and not gate.allow_calls and f"translate:{field}" in gate.needs_model:
+            # 离线重算的模型闸门拦下了这次翻译: 这是「需要模型」, 不是翻译故障 (每百部能刷出几十条 warning), 只记 info
+            current().info("plot translation needs model, kept original", field=str(field), needs_model=True)
+        else:
+            current().warning("plot translation failed, kept original", field=str(field))
         return True
 
     async def _translate_field(

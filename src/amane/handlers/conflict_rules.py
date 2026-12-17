@@ -1,5 +1,8 @@
 """旧 NFO 字段冲突的固定规则: 能按规则定的不转人工. 目前只有演员一项 (用户定: NFO 的演员只收女演员, 旧 NFO 的名单是整理过的).
 
+**(fork, 2026-12-17) 演员只看网上来源**: 网上有名单 (去占位名、男演员后不为空) 时, 演员名单在这些规则之前就按网上定 (``actor_online.online_only_decision``,
+规则裁决选 ONLINE, 旧 NFO 不作依据), 不再进下面的规则 1 / 兜底规则 2、3 (它们只在没有经过那一步的调用里用到, 不会再「保留 NFO」于刮削 / 重试 / 重审的主流程).
+
 - **规则 1 (先于大模型)**: 两边写法不同的演员, 在库里演员别名表里是同一人, 归一后两边名单相同 -> 保留 NFO.
   只按名字本身 (不拆括号) 比对: 网上的「新名（旧名）」信息更全, 仅靠括号旧名才对上的不在模型之前定, 交给模型.
 - **兜底规则 (后于大模型)**: 只在大模型判「无法判断」或把握低于门槛时才用, 绝不改写大模型已经定下的裁决; 且仅限两边演员有交集:
@@ -15,7 +18,7 @@
 
 - **旧 NFO 独有的演员 (比对之前先筛, ``screen_legacy_actors``, 台账 Q178)**: 旧 NFO 名单里的人, 必须是网上合并名单 (聚合结果) 里的某个人
   (名字、括号旧名、演员别名表认作同一人都算) 才进比对. 只有两种情形不筛掉:
-  - 网上没有任何站给出演员名单 (或合并名单为空): 旧 NFO 的名单照旧采用, 但在字段说明里标 ``legacy_actors_no_site_list`` (低把握);
+  - 网上没有任何站给出演员名单 (或合并名单为空): 旧 NFO 的人不采用 (用户 12-17 定): 名单留空、标 ``actors_unknown`` (``legacy_nfo.apply_import``), 完整度的「演员」项能筛出来;
   - 旧 NFO 的人与网上名单一个都对不上: 多半不是同一部片, 留给身份核对, 不在这里改名单.
   其余的 (有站给了名单、名单里却没有这个人; 哪怕某一站单独给过, 合并时没被采用) 一律去掉 (旧 NFO 不是独立来源, 单独不算证据, 要另一个独立站点组佐证才留;
   留记录, 采纳过的人保留): 有官方名单 (``actor_merge.has_official_list``) 时按 ``LEGACY_ONLY_ACTOR_POLICY_OFFICIAL`` (用户 2026-12-15 定), 没有官方名单、
@@ -46,6 +49,7 @@ from ..aggregate.unmask import has_word_mask
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender, MetadataField
 from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, Ruling
+from ..performer_flag.kinds import FlagLevel
 from ..utils.name_key import match_key
 
 type ActorIds = Callable[[Collection[str]], Awaitable[Mapping[str, int]]]
@@ -349,7 +353,6 @@ WRITTEN_PROTECT_MIN_GROUPS = 2
 只有一个站点组写过的人, 加上旧 NFO 也算不上两个独立来源, 仍进筛选 (去掉, 由共演补充核实); dmm 与 r18dev 算一组.
 改成 1 则任何一个站写过都不筛."""
 
-NOTE_NO_SITE_LIST = "legacy_actors_no_site_list"
 NOTE_DROPPED = "legacy_actor_dropped"
 NOTE_PENDING = "legacy_actor_pending"
 NOTE_MALE = "legacy_actor_male"
@@ -389,7 +392,7 @@ class LegacyActorScreen:
     def notes(self) -> list[str]:
         """第二层 ``steps`` 用的说明."""
         if self.no_site_list:
-            return [NOTE_NO_SITE_LIST]
+            return []  # (fork) 网上没有名单时旧 NFO 的人不采用, 标记是 ``actors_unknown`` (``legacy_nfo.apply_import`` 写), 不再标「照旧采用」
         prefix = NOTE_DROPPED if self.dropped else NOTE_PENDING
         return [f"{prefix}:{name}" for name in self.unsupported] if self.unsupported else []
 
@@ -410,7 +413,7 @@ class LegacyActorScreen:
         text = f"旧 NFO 独有的演员 {'; '.join(parts)} 不在网上名单里"
         if not self.dropped:
             return f"{text}, 待人工确认 (期间沿用旧 NFO)"
-        tail = "旧 NFO 单独不算证据, 已去掉" + (", 采用网上名单" if self.covered else "")
+        tail = "旧 NFO 不作依据, 按网上名单, 已去掉"
         if any(self.unsupported.values()):
             tail += "; 有站点组写过的由共演补充核实"
         return f"{text}, {tail}"
@@ -709,9 +712,27 @@ def pending_ruling(screen: LegacyActorScreen) -> Ruling:
 
 
 async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, ActorEntity]:
-    """名字 -> 演员库实体 (``Repository.actor_entities_with_ambiguity``), 与聚合同一口径; 审核页重试用."""
+    """名字 -> 演员库实体 (id、已知性别、资料站是否确认是男、是否受保护), 与聚合同一口径; 刮削 (``ScrapeHandler._load_actor_identity``) 与审核页重试 / 重审共用.
+
+    只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员); 性别为男且无歧义的再查资料站是否确认."""
     found = await repo.actor_entities_with_ambiguity(names)
+    confirmed = await repo.actor_gender_confirmed_names(
+        [name for name, (_, gender, ambiguous) in found.items() if gender is ActorGender.MALE and not ambiguous]
+    )
+    flagged = {
+        actor_id
+        for actor_id, flag in (
+            await repo.actor_performer_flags(sorted({i for ids, _, _ in found.values() for i in ids}))
+        ).items()
+        if flag.level == FlagLevel.CONFIRMED
+    }
     return {
-        name: ActorEntity(ids=ids, gender=gender, ambiguous=ambiguous)
+        name: ActorEntity(
+            ids=ids,
+            gender=gender,
+            ambiguous=ambiguous,
+            gender_confirmed=name in confirmed,
+            protected=bool(ids & flagged),
+        )
         for name, (ids, gender, ambiguous) in found.items()
     }

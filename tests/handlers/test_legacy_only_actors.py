@@ -10,18 +10,17 @@ import pytest
 from amane.aggregate.actor_merge import ActorEntity
 from amane.aggregate.models import AggregatedMetadata
 from amane.crawlers.models import FilmActor, MediaMetadata
-from amane.db.models import NfoReviewChoice, NfoReviewStatus
+from amane.db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus
 from amane.enums import MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.conflict_rules import (
     NOTE_DROPPED,
-    NOTE_NO_SITE_LIST,
     NOTE_PENDING,
     LegacyActorPolicy,
     RuleContext,
     screen_legacy_actors,
 )
-from amane.handlers.legacy_nfo import DROPPED_ACTORS_KEY, effective_nfo_value
+from amane.handlers.legacy_nfo import ACTORS_UNKNOWN_NOTE, DROPPED_ACTORS_KEY, effective_nfo_value
 from amane.llm.adjudicator import Choice
 from amane.parsing import ContentType
 from tests.handlers.test_legacy_nfo_import import FakeAdjudicator, _handler
@@ -85,7 +84,7 @@ async def test_pending_policy_keeps_the_list_and_marks_pending() -> None:
 async def test_no_site_gives_actors_keeps_nfo_with_low_confidence_note() -> None:
     screen = await screen_legacy_actors(["富田優衣"], [], {"dmm": [], "javbus": []}, _ctx())
     assert screen.kept == ["富田優衣"] and screen.no_site_list and not screen.unsupported
-    assert screen.notes == [NOTE_NO_SITE_LIST]
+    assert screen.notes == []  # 不再标「照旧采用」: 网上没有名单时旧 NFO 的人不采用, 标记由导入写 (actors_unknown)
     # 没有任何站结果同样算没名单.
     assert (await screen_legacy_actors(["富田優衣"], [], {}, None)).no_site_list
 
@@ -161,19 +160,19 @@ async def test_import_drops_the_nfo_only_actor_and_records_why(
     assert meta.raw["local_nfo"]["actors"][1]["name"] == "那々未"  # 第一层的旧 NFO 快照原样
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
     [row] = [r.review for r in rows if r.review.field is F.ACTORS]
-    # 名单照旧去掉旧 NFO 独有的人, 同一行转人工待审 (理由列出名字), 用户能在界面上看到并逐个决定.
-    assert row.status is NfoReviewStatus.PENDING and row.choice is None and row.confidence is None
-    assert row.reason.startswith("旧 NFO 演员待审") and "那々未" in row.reason
+    # 网上有名单: 名单按网上定 (规则裁决), 旧 NFO 独有的人去掉并留记录, 不再转待审.
+    assert row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE and row.confidence is None
+    assert "旧 NFO 不作依据" in row.reason and "那々未" in row.reason
     # 判定行存旧 NFO 的完整名单, 被去掉的人记在证据里 (审核页能看到, 选「保留 NFO」整份恢复).
     assert row.nfo_value == ["演员甲", "那々未"] and row.evidence[DROPPED_ACTORS_KEY] == ["那々未"]
 
-    # 重刮 (带旧 NFO) 程序自己算出同一个结果: 名单不变, 待审行替换成同样的一行 (不沿用成「采用旧 NFO」).
+    # 重刮 (带旧 NFO) 程序自己算出同一个结果.
     await handler.handle(_payload(media_id))
     again = await repo.get_metadata_by_number("ABC-123")
     assert again is not None and again.actors == ["演员甲"]
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
     [row2] = [r.review for r in rows if r.review.field is F.ACTORS]
-    assert row2.status is NfoReviewStatus.PENDING and "那々未" in row2.reason
+    assert row2.status is NfoReviewStatus.LLM and row2.choice is NfoReviewChoice.ONLINE and "那々未" in row2.reason
 
 
 @pytest.mark.asyncio
@@ -195,26 +194,10 @@ async def test_judge_records_field_notes_for_each_case(
     assert dropped.field_notes == {"actors": [f"{NOTE_DROPPED}:那々未"]}
 
     _, _, empty = await judge(["富田優衣"], [], {"dmm": []})
-    assert empty.field_notes == {"actors": [NOTE_NO_SITE_LIST]}
+    assert empty.field_notes == {"actors": [ACTORS_UNKNOWN_NOTE]}
 
     _, _, same = await judge(["甲"], ["甲"], {"dmm": ["甲"]})
     assert same.field_notes == {}
-
-
-@pytest.mark.asyncio
-async def test_pending_policy_keeps_nfo_actors_and_waits_for_review(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
-    media_id = await _media(repo, tmp_path, ["演员甲", "那々未"])
-
-    await _handler(repo, resource_store, ActorsCrawler(["演员甲"]), None).handle(_payload(media_id))
-
-    meta = await repo.get_metadata_by_number("ABC-123")
-    assert meta is not None and meta.id is not None and meta.actors == ["演员甲", "那々未"]
-    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
-    [row] = [r.review for r in rows if r.review.field is F.ACTORS]
-    assert row.status is NfoReviewStatus.PENDING and "那々未" in row.reason
 
 
 @pytest.mark.asyncio
@@ -291,16 +274,10 @@ async def _actor_state(repo: Repository):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("policy", [LegacyActorPolicy.PENDING, LegacyActorPolicy.DROP])
 async def test_no_llm_actor_row_is_stable_across_file_import_and_plain_scrape(
-    repo: Repository,
-    resource_store: ResourceStore,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    policy: LegacyActorPolicy,
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     """P14: 没有大模型时, 带文件导入与普通刮削交替跑, 演员与判定行不来回变 (筛选说明不混进模型理由字段)."""
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", policy)
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
@@ -315,34 +292,10 @@ async def test_no_llm_actor_row_is_stable_across_file_import_and_plain_scrape(
         assert row is not None
         seen.append((meta.actors, row.status, row.choice, row.reason, row.nfo_value, row.evidence))
     assert len(set(map(str, seen))) == 1
-    if policy is LegacyActorPolicy.PENDING:
-        assert seen[0][0] == ["甲", "乙"] and seen[0][1] is NfoReviewStatus.PENDING
-    else:
-        # 去掉乙之后旧 NFO 剩下的 [甲] 都在网上名单 [甲, 丙] 里: 名单取网上的, 不用大模型; 去掉的乙转人工待审 (名单不变).
-        assert seen[0][0] == ["甲", "丙"] and seen[0][1] is NfoReviewStatus.PENDING and seen[0][2] is None
-        assert "乙" in seen[0][3]
-        assert seen[0][4] == ["甲", "乙"] and seen[0][5][DROPPED_ACTORS_KEY] == ["乙"]
-
-
-@pytest.mark.asyncio
-async def test_original_input_pending_policy_waits_for_review_without_model(
-    repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """原输入 (旧 NFO [甲, 乙] 对网上 [甲]): 待审策略 (默认已改成去掉) 下转待审, 即使大模型想选网上也不问、不套兜底规则."""
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
-    video = tmp_path / "ABC-123" / "ABC-123.mp4"
-    video.parent.mkdir()
-    video.write_bytes(b"")
-    (video.parent / "ABC-123.nfo").write_text(ORIGINAL_NFO, encoding="utf-8")
-    media = await repo.create_media_file(library_id=1, path=str(video))
-    assert media.id is not None
-    asked = FakeAdjudicator(Choice.ONLINE)
-
-    await _handler(repo, resource_store, ActorsCrawler(["甲"]), asked).handle(_payload(media.id))
-
-    meta, row = await _actor_state(repo)
-    assert meta.actors == ["甲", "乙"] and row is not None and row.status is NfoReviewStatus.PENDING
-    assert F.ACTORS not in [f for call in asked.calls for f in call]
+    # 网上有名单 [甲, 丙]: 名单按网上定 (规则裁决, 不用大模型), 去掉的乙留记录, 不转待审 (用户 12-17 定).
+    assert seen[0][0] == ["甲", "丙"] and seen[0][1] is NfoReviewStatus.LLM and seen[0][2] is NfoReviewChoice.ONLINE
+    assert "旧 NFO 不作依据" in seen[0][3] and "乙" in seen[0][3]
+    assert seen[0][4] == ["甲", "乙"] and seen[0][5][DROPPED_ACTORS_KEY] == ["乙"]
 
 
 def test_effective_nfo_value_skips_dropped_names() -> None:
@@ -438,25 +391,32 @@ async def test_existing_review_gets_the_screen_reason_appended_only_when_it_has_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("policy", [LegacyActorPolicy.PENDING, LegacyActorPolicy.DROP])
-async def test_review_retry_applies_the_same_screen(
-    repo: Repository,
-    resource_store: ResourceStore,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    policy: LegacyActorPolicy,
+async def test_review_retry_applies_the_same_rule(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
-    """M1: 审核页重试重建比对时也先筛旧 NFO 独有的演员: 待审策略下不问模型仍待审; 去掉策略下按筛过的名单裁决."""
+    """M1: 审核页重试重建比对时与刮削同一套: 网上有名单就按网上定, 不问模型, 旧的待审行 (12-15 前的「旧 NFO 演员待审」) 重算成规则裁决."""
+    from amane.handlers.legacy_nfo import LEGACY_ONLY_ACTORS_REASON
     from amane.handlers.review_retry import ReviewRetryService, _Sink
 
     media_id = await _media(repo, tmp_path, ["演员甲", "那々未"])
-    # 先按待审策略刮出一条待审行 (默认策略已改成去掉), 再换策略重试.
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
     await _handler(repo, resource_store, ActorsCrawler(["演员甲"]), None).handle(_payload(media_id))
     meta, row = await _actor_state(repo)
-    assert row is not None and row.id is not None and row.status is NfoReviewStatus.PENDING
-    assert meta.id is not None
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", policy)
+    assert row is not None and row.id is not None and meta.id is not None
+    # 造一条旧版留下的待审行 (名单沿用旧 NFO).
+    await repo.replace_nfo_reviews(
+        meta.id,
+        [
+            NfoFieldReview(
+                metadata_id=0,
+                field=F.ACTORS,
+                status=NfoReviewStatus.PENDING,
+                nfo_value=["演员甲", "那々未"],
+                online_value=["演员甲"],
+                evidence={"javdb": ["演员甲"]},
+                reason=f"{LEGACY_ONLY_ACTORS_REASON}: 网上有名单, 旧 NFO 另有 那々未 网上没有, 没有采用",
+            )
+        ],
+    )
     asked = FakeAdjudicator(Choice.NFO)  # 若被问到会选 NFO (保留那々未)
     service = ReviewRetryService(repo, lambda: asked, lambda: 0.5)
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
@@ -465,11 +425,8 @@ async def test_review_retry_applies_the_same_screen(
 
     after, after_row = await _actor_state(repo)
     assert after_row is not None and F.ACTORS not in [f for call in asked.calls for f in call]
-    if policy is LegacyActorPolicy.PENDING:
-        assert after_row.status is NfoReviewStatus.PENDING and after.actors == ["演员甲", "那々未"]
-    else:
-        assert after_row.status is NfoReviewStatus.LLM and after_row.choice is NfoReviewChoice.ONLINE
-        assert after.actors == ["演员甲"]
+    assert after_row.status is NfoReviewStatus.LLM and after_row.choice is NfoReviewChoice.ONLINE
+    assert after.actors == ["演员甲"]
 
 
 def _key_ctx(by_key: Mapping[str, frozenset[int]]) -> RuleContext:
@@ -652,10 +609,9 @@ async def test_scrape_path_does_not_count_the_legacy_nfo_snapshot_as_a_site_that
 async def test_review_retry_path_does_not_count_the_legacy_nfo_snapshot_as_a_site_that_wrote_the_name(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """M1 (重试路径): meta.raw 里有一个站 (javdb) 写过 + local_nfo 快照, 重试重建时同样只算一个站点组, 仍转待审."""
+    """M1 (重试路径): meta.raw 里有一个站 (javdb) 写过 + local_nfo 快照, 重试重建时同样只算一个站点组, 仍去掉 (名单取网上, 不问模型)."""
     from amane.handlers.review_retry import ReviewRetryService, _Sink
 
-    monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
     media_id = await _media(repo, tmp_path, ["演员甲", "那々未"])
     await _handler(repo, resource_store, ActorsCrawler(["演员甲"]), None).handle(_payload(media_id))
     meta, row = await _actor_state(repo)
@@ -672,7 +628,7 @@ async def test_review_retry_path_does_not_count_the_legacy_nfo_snapshot_as_a_sit
     await service._retry_fields(asked, meta.id, [r.review for r in rows if r.review.field is F.ACTORS], _Sink(), [])
 
     _, after_row = await _actor_state(repo)
-    assert after_row is not None and after_row.status is NfoReviewStatus.PENDING and "那々未" in after_row.reason
+    assert after_row is not None and after_row.status is NfoReviewStatus.LLM and "那々未" in after_row.reason
     assert F.ACTORS not in [f for call in asked.calls for f in call]  # 筛选先于模型: 没被保护, 不问模型
 
 
@@ -735,7 +691,7 @@ async def test_without_an_official_list_the_name_is_dropped_too(monkeypatch: pyt
     alone = await screen_legacy_actors(["甲", "乙"], ["甲"], sites, _ctx())
     assert alone.dropped and not alone.pending and alone.kept == ["甲"] and list(alone.unsupported) == ["乙"]
     assert alone.covered and alone.notes == [f"{NOTE_DROPPED}:乙"]
-    assert "采用网上名单" in alone.reason and "旧 NFO 单独不算证据" in alone.reason
+    assert "旧 NFO 不作依据, 按网上名单" in alone.reason
     # 待审策略仍可用 (常量可改回): 名单不动、转待审.
     monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
     kept = await screen_legacy_actors(["甲", "乙"], ["甲"], sites, _ctx())

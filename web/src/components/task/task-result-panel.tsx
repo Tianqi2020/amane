@@ -1047,8 +1047,13 @@ function JavlibrarySyncCounts({
 function ForumSearchCounts({ result }: { result: Extract<TaskResult, { type: "forum_search" }> }) {
   const { t } = useTranslation("tasks");
   if (result.skipped) {
-    // 跳过不是故障: 登录窗口占着浏览器用黄色 (下次会重试), 其余 (总开关 / 额度为 0) 用灰色
-    const tone = result.stopped === "browser_busy" ? "warning" : "neutral";
+    // 跳过不是故障: 登录窗口占着浏览器 / 用户在用电脑而推迟用黄色 (之后会重试), 其余 (总开关 / 额度为 0) 用灰色
+    const tone =
+      result.stopped === "browser_busy" ||
+      result.stopped === "user_active" ||
+      result.stopped === "screen_locked"
+        ? "warning"
+        : "neutral";
     return (
       <Text size="sm" c={toneColor(tone)}>
         {t("result.forumSearch.skipped", { value: result.skipped })}

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import structlog
@@ -31,6 +32,11 @@ PROFILE_SUBDIR = "forum-x999x"
 DOWNLOADS_SUBDIR = "forum-downloads"
 STATE_FILE = "forum-state.json"
 
+IDLE_RETRY_DELAY = timedelta(minutes=15)
+"""用户在用电脑而推迟的论坛搜索, 多久之后再试 (``forum.auto.ForumAuto`` 到点补入队)."""
+LONG_DEFERRAL = timedelta(hours=24)
+"""连续推迟超过这么久记一次 warning (多半是非交互会话 / 读不到输入桌面, 永远等不到「适合启动」)."""
+
 ALERT_LOGIN_REQUIRED = "forum_login_required"
 """系统告警: 论坛登录失效, 需要在设置里点「登录」. 无参数."""
 ALERT_CHALLENGE_REQUIRED = "forum_challenge_required"
@@ -54,6 +60,32 @@ class ForumHub:
         self.state = ForumStateStore(data_dir / STATE_FILE)
         self.launcher: ForumLauncher = launcher if launcher is not None else launch_camoufox
         self.alerts = alerts
+        self.retry_at: datetime | None = None
+        """因「用户在用电脑」推迟的搜索的重试时刻 (UTC; 只在进程内, 重启后丢失, 下次定时照常跑); ``ForumAuto`` 到点入队并清掉."""
+
+        self.deferred_since: datetime | None = None
+        """连续推迟从什么时候开始 (一次没被推迟的运行清掉); 超过 ``LONG_DEFERRAL`` 记一次 warning."""
+        self._long_deferral_logged = False
+
+    def defer_retry(self, now: datetime | None = None) -> datetime:
+        """记下 ``IDLE_RETRY_DELAY`` 之后再试, 返回重试时刻; 连续推迟超过 ``LONG_DEFERRAL`` 记一次 warning."""
+        now = now or datetime.now(UTC)
+        self.retry_at = now + IDLE_RETRY_DELAY
+        if self.deferred_since is None:
+            self.deferred_since = now
+        elif not self._long_deferral_logged and now - self.deferred_since >= LONG_DEFERRAL:
+            self._long_deferral_logged = True
+            logger.warning(
+                "forum search postponed for over 24 hours; the session may be non-interactive or the input desktop unreadable",
+                since=self.deferred_since.isoformat(),
+            )
+        return self.retry_at
+
+    def clear_deferral(self) -> None:
+        """这次运行没有被推迟: 重试作废, 连续推迟的计时清零."""
+        self.retry_at = None
+        self.deferred_since = None
+        self._long_deferral_logged = False
 
     # --- 登录窗口 ---
 

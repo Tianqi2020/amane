@@ -1785,6 +1785,39 @@ async def approved_costar_keys(session: AsyncSession, metadata_id: int | None) -
     return (await _approved_costar_keys_by_film(session, [metadata_id])).get(metadata_id, set())
 
 
+_FORMER_PREFIX = "元"
+
+
+def _snapshot_actor_names(raw: object) -> set[str]:
+    """各来源快照里的演员名 (含括号拆出的写法), 只作「在别站名单里出现过」的核对用."""
+    names: set[str] = set()
+    for snapshot in raw.values() if isinstance(raw, Mapping) else ():
+        actors = snapshot.get("actors") if isinstance(snapshot, Mapping) else None
+        for item in actors if isinstance(actors, list) else ():
+            name = item.get("name") if isinstance(item, Mapping) else item
+            if isinstance(name, str) and name:
+                canonical, aliases = split_actor_aliases(name)
+                names.update(n for n in (canonical, *aliases) if n)
+    return names
+
+
+async def _strip_former_prefix(session: AsyncSession, actor: Actor, alias: str, other_names: set[str]) -> str:
+    """(fork) 括号里的「元」前缀别名 (``森沢かな(元飯岡かなこ)`` 的 ``元飯岡かなこ``) 剥成旧名 ``飯岡かなこ``, 只在能确认时才剥, 否则原样:
+
+    - 只剥括号里的别名开头的「元」(调用方传来的都是括号别名), 剥完不能为空;
+    - 整串本身不是演员库里的名字或别名 (``元木小夜`` 之类真有人叫这个名字的不动);
+    - 剥完的部分正好是这个演员的名字 / 别名, 或库里没有这个名字、但在别站的名单里出现过; 它是另一个演员的名字 / 别名时不剥."""
+    if not alias.startswith(_FORMER_PREFIX):
+        return alias
+    rest = alias[len(_FORMER_PREFIX) :].strip()
+    if not rest or await resolve_actor_by_name(session, alias, create=False) is not None:
+        return alias
+    owner = await resolve_actor_by_name(session, rest, create=False)
+    if owner is not None:
+        return rest if owner.id == actor.id else alias
+    return rest if rest in other_names else alias
+
+
 async def clean_actor_names(
     session: AsyncSession,
     meta: Metadata,
@@ -1877,9 +1910,11 @@ async def clean_actor_names(
         if aliases and not dry_run:
             assert actor.id is not None
             alias_targets.setdefault(actor.id, []).extend(aliases)
+    other_names = _snapshot_actor_names(meta.raw)
     for actor_id, aliases in alias_targets.items():
         actor = await session.get(Actor, actor_id)
         if actor is not None and ActorField.ALIASES not in locked_fields_of(actor):
+            aliases = [await _strip_former_prefix(session, actor, a, other_names) for a in aliases]
             await add_actor_aliases(session, actor, aliases)
     if dry_run or canonical == meta.actors:
         return canonical

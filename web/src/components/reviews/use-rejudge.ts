@@ -8,6 +8,7 @@ import {
   listDuplicateReviewsQueryKey,
   listFacetDedupReviewsQueryKey,
   listIdentityReviewsQueryKey,
+  listImageReviewGroupsQueryKey,
   listImageReviewsQueryKey,
   listNfoReviewsQueryKey,
   listRejudgeLogQueryKey,
@@ -111,6 +112,7 @@ export function invalidateReviewQueries(queryClient: ReturnType<typeof useQueryC
     listCostarRecordsQueryKey(),
     listUnmaskRecordsQueryKey(),
     listImageReviewsQueryKey(),
+    listImageReviewGroupsQueryKey(),
     listUnresolvedQueryKey(),
     listRejudgeLogQueryKey(),
   ];

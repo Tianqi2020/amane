@@ -8,7 +8,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 
@@ -22,8 +22,10 @@ from amane.forum.offscreen import (
     STABLE_SWEEPS,
     Guard,
     GuardThread,
+    WindowGate,
     WindowInfo,
     cmdline_matches,
+    corner_position,
     guard_wanted,
     guarded,
 )
@@ -34,8 +36,8 @@ if TYPE_CHECKING:
 PROFILE = Path("C:/data/browser-profiles/forum-x999x").resolve()
 
 
-def win(handle: int, left: int, top: int, width: int = 800, height: int = 600) -> WindowInfo:
-    return WindowInfo(handle, left, top, left + width, top + height)
+def win(handle: int, left: int, top: int, width: int = 800, height: int = 600, maximized: bool = False) -> WindowInfo:
+    return WindowInfo(handle, left, top, left + width, top + height, maximized)
 
 
 class FakeOps:
@@ -44,12 +46,12 @@ class FakeOps:
         self.virtual_right = 1920
         self.stuck: set[int] = set()  # 挪不走的窗口
         self.foreground: tuple[int, int] = (9001, 4242)  # 用户的窗口 (进程 4242)
-        self.valid_windows: set[int] = {9001}
-        self.restores: list[int] = []
-        self.restore_works = True
         # pid -> (命令行里的配置目录, 窗口列表)
         self.processes: dict[int, tuple[Path, list[WindowInfo]]] = {}
         self.moved: list[int] = []
+        self.cornered: list[int] = []
+        self.area: tuple[int, int, int, int] | None = (0, 0, 1920, 1080)
+        self.corner_stuck: set[int] = set()
         self.pid_calls = 0
         self.window_calls = 0
 
@@ -83,14 +85,17 @@ class FakeOps:
     def foreground_window(self) -> tuple[int, int]:
         return self.foreground
 
-    def is_window(self, handle: int) -> bool:
-        return handle in self.valid_windows
+    def work_area(self) -> tuple[int, int, int, int] | None:
+        return self.area
 
-    def restore_foreground(self, handle: int) -> bool:
-        self.restores.append(handle)
-        if self.restore_works:
-            self.foreground = (handle, 4242)
-        return self.restore_works
+    def move_to_corner(self, handle: int) -> None:
+        self.cornered.append(handle)
+        if handle in self.corner_stuck:
+            return
+        for _, windows in self.processes.values():
+            for index, window in enumerate(windows):
+                if window.handle == handle:
+                    windows[index] = win(handle, 1240, 560, 680, 520)
 
 
 class Clock:
@@ -190,84 +195,86 @@ def test_move_failure_recovers_when_window_finally_moves() -> None:
     assert guard.move_retry == {}
 
 
-def test_focus_is_returned_when_browser_takes_foreground() -> None:
+def test_browser_taking_foreground_is_only_logged_once_and_never_restored() -> None:
     from structlog.testing import capture_logs
 
     ops = FakeOps()
     ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
-    clock = Clock()
-    guard = Guard(ops, PROFILE, clock)  # 起动时前台是用户的 9001
+    guard = Guard(ops, PROFILE, Clock())
     with capture_logs() as logs:
         guard.sweep()
-        assert ops.restores == []  # 前台不是浏览器
         ops.foreground = (101, 7)  # 浏览器抢了前台
         guard.sweep()
-        assert ops.restores == [9001] and ops.foreground == (9001, 4242)
-        ops.foreground = (101, 7)
         guard.sweep()
-        assert ops.restores == [9001, 9001]
     infos = [entry for entry in logs if entry["log_level"] == "info"]
-    assert len(infos) == 1  # 只记第一次
-    assert not [entry for entry in logs if entry["log_level"] == "warning"]
+    assert [entry["event"] for entry in infos] == ["forum browser took the foreground"]
+    assert ops.foreground == (101, 7)  # 不还焦点
+    assert not hasattr(offscreen.Win32WindowOps, "restore_foreground")
 
 
-def test_focus_not_returned_when_previous_window_is_gone_or_unknown() -> None:
+def test_hold_keeps_window_in_place_then_release_moves_it_offscreen() -> None:
     ops = FakeOps()
-    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
-    guard = Guard(ops, PROFILE, Clock())
-    ops.valid_windows.clear()  # 原窗口已经关了
-    ops.foreground = (101, 7)
+    ops.processes = {1: (PROFILE, [win(101, 1240, 560, 680, 520)])}  # 启动时就在角落
+    gate = WindowGate()  # 一开始是保持
+    guard = Guard(ops, PROFILE, Clock(), gate)
+    for _ in range(5):
+        guard.sweep()
+    assert ops.moved == [] and ops.cornered == []  # 保持期间不挪
+    gate.release()
     guard.sweep()
-    assert ops.restores == []
-    empty = FakeOps()
-    empty.foreground = (0, 0)  # 起动时没有前台窗口
-    empty.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
-    guard2 = Guard(empty, PROFILE, Clock())
-    empty.foreground = (101, 7)
-    guard2.sweep()
-    assert empty.restores == []
+    assert ops.moved == [101]
+    assert ops.processes[1][1][0].left == -32000
 
 
-def test_focus_previous_window_never_the_browser_itself() -> None:
+def test_hold_again_moves_window_back_to_corner_then_release_moves_it_away() -> None:
     ops = FakeOps()
-    ops.foreground = (101, 7)  # 守护起动时前台就是浏览器进程的窗口 (比如上一个残留实例)
-    ops.valid_windows.add(101)
-    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
-    Guard(ops, PROFILE, Clock()).sweep()
-    assert ops.restores == []
-
-
-def test_focus_follows_latest_non_browser_foreground_window() -> None:
-    ops = FakeOps()
-    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
-    guard = Guard(ops, PROFILE, Clock())
-    ops.foreground = (9002, 5151)  # 用户后来切到了别的窗口
-    ops.valid_windows.add(9002)
+    ops.processes = {1: (PROFILE, [win(101, -32000, -32000)])}  # 已经在屏外 (通过验证之后)
+    gate = WindowGate(held=False)
+    guard = Guard(ops, PROFILE, Clock(), gate)
     guard.sweep()
-    ops.foreground = (101, 7)
+    assert ops.moved == [] and ops.cornered == []
+    gate.hold()  # 又出现验证页
     guard.sweep()
-    assert ops.restores == [9002]
+    assert ops.cornered == [101] and ops.processes[1][1][0].left == 1240
+    guard.sweep()
+    assert ops.cornered == [101]  # 到位了不重复挪
+    gate.release()
+    guard.sweep()
+    assert ops.moved == [101] and ops.processes[1][1][0].left == -32000
 
 
-def test_focus_failure_warns_once_and_backs_off() -> None:
+def test_corner_move_failure_warns_once_and_backs_off() -> None:
     from structlog.testing import capture_logs
 
     ops = FakeOps()
-    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
-    ops.restore_works = False
+    ops.processes = {1: (PROFILE, [win(101, -32000, -32000)])}
+    ops.corner_stuck = {101}
     clock = Clock()
-    guard = Guard(ops, PROFILE, clock)
-    ops.foreground = (101, 7)
+    guard = Guard(ops, PROFILE, clock, WindowGate())
     with capture_logs() as logs:
         guard.sweep()
         clock.now += FAST_INTERVAL_S
-        guard.sweep()  # 退避期内不再试
-        assert ops.restores == [9001]
-        clock.now += offscreen.FOCUS_RETRY_S
+        guard.sweep()  # 退避期内不再调
+        assert ops.cornered == [101]
+        clock.now += offscreen.MOVE_RETRY_S
         guard.sweep()
-        assert ops.restores == [9001, 9001]
+        assert ops.cornered == [101, 101]
     warnings = [entry for entry in logs if entry["log_level"] == "warning"]
-    assert [entry["event"] for entry in warnings] == ["forum offscreen guard could not restore focus"]
+    assert len(warnings) == 1 and warnings[0]["to"] == "corner"
+
+
+@pytest.mark.parametrize(
+    ("work_area", "expected"),
+    [
+        ((0, 0, 1920, 1040), (1240, 520)),  # 任务栏在下面
+        ((48, 0, 1920, 1080), (1240, 560)),  # 任务栏在左边: 工作区从 48 开始
+        ((0, 40, 2560, 1440), (1880, 920)),  # 任务栏在上面
+        ((-1920, 0, 0, 1040), (-680, 520)),  # 主屏不在原点
+        ((0, 0, 600, 400), (0, 0)),  # 工作区比窗口小: 贴左上
+    ],
+)
+def test_corner_position_follows_work_area(work_area: tuple[int, int, int, int], expected: tuple[int, int]) -> None:
+    assert corner_position(work_area) == expected
 
 
 def test_no_browser_process_means_no_window_scan() -> None:
@@ -570,3 +577,126 @@ def test_guard_thread_error_uses_the_slow_interval(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(thread._stop, "wait", fake_wait)
     thread._run()
     assert waits == [SLOW_INTERVAL_S] and SLOW_INTERVAL_S == 0.25
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_guarded_holds_until_gate_is_released() -> None:
+    ops = FakeOps()
+    ops.processes = {1: (PROFILE, [win(101, 1240, 560, 680, 520)])}
+    gate = WindowGate()
+    async with guarded(
+        _browser([]),
+        PROFILE,
+        ForumWindowMode.OFFSCREEN,
+        platform="win32",
+        ops_factory=lambda: ops,
+        scale=0.05,
+        gate=gate,
+    ):
+        await asyncio.sleep(0.3)
+        assert ops.moved == []  # 保持期间守护在扫但不挪
+        assert ops.window_calls > 0
+        gate.release()
+        for _ in range(400):
+            if ops.moved:
+                break
+            await asyncio.sleep(0.005)
+        assert ops.moved == [101]
+
+
+def test_hold_moves_main_window_back_when_maximized_or_far_from_corner_but_not_popups() -> None:
+    ops = FakeOps()
+    main = win(101, 100, 100, 680, 520)  # 偏离角落 (目标 1240, 560)
+    popup = win(102, 300, 300, 200, 100)  # 弹出层 (面积小): 不动
+    ops.processes = {1: (PROFILE, [main, popup])}
+    guard = Guard(ops, PROFILE, Clock(), WindowGate())
+    guard.sweep()
+    assert ops.cornered == [101]
+    assert ops.processes[1][1][1] == popup
+    ops.processes = {1: (PROFILE, [win(101, 1240, 560, 680, 520, maximized=True)])}  # 最大化的主窗口
+    guard.sweep()
+    assert ops.cornered == [101, 101]
+    guard.sweep()
+    assert ops.cornered == [101, 101]  # 到位后不再挪
+
+
+def test_hold_moves_window_larger_than_work_area_back_to_corner() -> None:
+    """比工作区大的主窗口 (小屏上按屏外尺寸放过) 贴左上时 ``corner_position`` 也是左上, 仍要挪 (改回角落尺寸)."""
+    ops = FakeOps()
+    ops.processes = {1: (PROFILE, [win(101, 0, 0, 2000, 1200)])}
+    guard = Guard(ops, PROFILE, Clock(), WindowGate())
+    guard.sweep()
+    assert ops.cornered == [101]
+
+
+def test_hold_tolerates_small_deviation_and_unknown_work_area() -> None:
+    ops = FakeOps()
+    ops.processes = {1: (PROFILE, [win(101, 1240 - 30, 560 + 30, 680, 520)])}
+    guard = Guard(ops, PROFILE, Clock(), WindowGate())
+    guard.sweep()
+    assert ops.cornered == []  # 在容差内
+    ops.area = None
+    ops.processes = {1: (PROFILE, [win(101, 10, 10, 680, 520)])}
+    guard.sweep()
+    assert ops.cornered == []  # 读不到工作区: 不判偏离
+
+
+def _blocker(
+    mode: ForumWindowMode = ForumWindowMode.OFFSCREEN,
+    minutes: int = 10,
+    *,
+    platform: str = "win32",
+    idle: float | None = 3600.0,
+    state: Literal["ok", "locked", "busy"] = "ok",
+):
+    from amane.forum.offscreen import launch_blocker
+
+    return launch_blocker(mode, minutes, platform=platform, idle_seconds=lambda: idle, state=lambda: state)
+
+
+def test_launch_blocker_decisions() -> None:
+    from amane.forum.errors import StopReason
+
+    assert _blocker() is None
+    assert _blocker(idle=599.0) is StopReason.USER_ACTIVE
+    assert _blocker(idle=600.0) is None
+    assert _blocker(state="locked") is StopReason.SCREEN_LOCKED
+    assert _blocker(state="locked", idle=0.0) is StopReason.SCREEN_LOCKED  # 锁屏优先
+    assert _blocker(state="busy") is StopReason.USER_ACTIVE  # 全屏 / 演示模式
+    assert _blocker(idle=None) is StopReason.USER_ACTIVE  # 读不到空闲时长: 不放行
+
+
+def test_zero_idle_minutes_skips_only_the_idle_duration_check() -> None:
+    from amane.forum.errors import StopReason
+
+    assert _blocker(minutes=0, idle=0.0) is None  # 刚有输入也放行
+    assert _blocker(minutes=0, idle=None) is None  # 读不到空闲时长也无所谓
+    assert _blocker(minutes=0, state="locked", idle=0.0) is StopReason.SCREEN_LOCKED  # 锁屏照常判
+    assert _blocker(minutes=0, state="busy", idle=3600.0) is StopReason.USER_ACTIVE  # 全屏照常判
+
+
+@pytest.mark.parametrize(
+    ("mode", "platform", "minutes"),
+    [
+        (ForumWindowMode.OFFSCREEN, "linux", 10),
+        (ForumWindowMode.VISIBLE, "win32", 10),
+        (ForumWindowMode.HEADLESS, "win32", 10),
+    ],
+)
+def test_launch_blocker_only_applies_to_offscreen_on_windows(
+    mode: ForumWindowMode, platform: str, minutes: int
+) -> None:
+    assert _blocker(mode, minutes, platform=platform, idle=0.0, state="locked") is None
+
+
+def test_launch_blocker_postpones_when_a_query_raises() -> None:
+    from amane.forum.errors import StopReason
+    from amane.forum.offscreen import launch_blocker
+
+    def boom() -> float:
+        raise OSError
+
+    assert (
+        launch_blocker(ForumWindowMode.OFFSCREEN, 10, platform="win32", idle_seconds=boom, state=lambda: "ok")
+        is StopReason.USER_ACTIVE
+    )

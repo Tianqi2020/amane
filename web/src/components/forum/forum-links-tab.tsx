@@ -10,13 +10,13 @@ import {
   Switch,
   Text,
   TextInput,
-  Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconAlertCircle,
   IconCopy,
   IconDownload,
+  IconExternalLink,
   IconFilter,
   IconHash,
   IconLink,
@@ -286,6 +286,23 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
+/** 打开原帖: 新标签页, 只在用户点击时打开. */
+function PostLinkButton({ resourceId, label }: { resourceId: string; label: string }) {
+  return (
+    <HintedActionIcon
+      component="a"
+      href={`/api/forum/resources/${encodeURIComponent(resourceId)}/open`}
+      target="_blank"
+      rel="noopener noreferrer"
+      variant="subtle"
+      size="sm"
+      label={label}
+    >
+      <IconExternalLink size={14} />
+    </HintedActionIcon>
+  );
+}
+
 function LinkRow({ link }: { link: ForumLinkItem }) {
   const { t } = useTranslation("forum");
   const isQr = link.source === "baidu_qr";
@@ -295,6 +312,11 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
     <Stack gap={4}>
       <Group gap="xs" wrap="nowrap" align="center">
         <Badge style={{ flexShrink: 0 }}>{t(`links.source.${link.source}`)}</Badge>
+        {link.quality !== "unknown" && (
+          <Badge color="grape" variant="light" style={{ flexShrink: 0 }}>
+            {t(`links.quality.${link.quality}`)}
+          </Badge>
+        )}
         {isSubtitle ? (
           <>
             <Text size="sm" style={{ minWidth: 0, flex: 1 }} truncate>
@@ -324,26 +346,22 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
             <CopyButton text={link.value} />
           </>
         )}
+        <PostLinkButton resourceId={link.resource_id} label={t("links.openPost")} />
       </Group>
       {isQr && <QrImage id={link.id} />}
       {alsoIn.length > 0 && (
-        <Tooltip
-          multiline
-          maw={420}
-          label={
-            <Stack gap={2}>
-              {alsoIn.map((post) => (
-                <Text key={post.resource_id} size="xs">
-                  {post.title || post.resource_id}
-                </Text>
-              ))}
-            </Stack>
-          }
-        >
-          <Text size="xs" c="dimmed" style={{ alignSelf: "flex-start", cursor: "help" }}>
+        <Group gap={4} wrap="wrap">
+          <Text size="xs" c="dimmed">
             {t("links.alsoIn", { count: alsoIn.length })}
           </Text>
-        </Tooltip>
+          {alsoIn.map((post) => (
+            <PostLinkButton
+              key={post.resource_id}
+              resourceId={post.resource_id}
+              label={t("links.openPostNamed", { title: post.title || post.resource_id })}
+            />
+          ))}
+        </Group>
       )}
       {(link.extract_code || link.unzip_password) && (
         <Group gap="md" wrap="wrap">

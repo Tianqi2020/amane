@@ -2839,6 +2839,33 @@
           }
         }
       },
+      "post_order": {
+        "label": "Post order in the link list",
+        "description": "subtitle_first: posts with subtitle files first (default); quality_first: higher quality first (per the quality priority below), subtitles first among equal quality. \"Show only the first source with results\" always keeps the subtitle files",
+        "options": {
+          "subtitle_first": "Subtitles first (default)",
+          "quality_first": "Quality first"
+        }
+      },
+      "quality_priority": {
+        "label": "Post quality priority",
+        "description": "Earlier is preferred. Quality is read from the 8K / 4K / 1440P (2K) / 1080P / 720P and 60FPS marks in the post title; posts without a mark are \"Unknown\". Drag to reorder",
+        "$": {
+          "options": {
+            "8k_60fps": "8K 60FPS",
+            "8k": "8K",
+            "4k_60fps": "4K 60FPS",
+            "4k": "4K",
+            "1440p_60fps": "1440P/2K 60FPS",
+            "1440p": "1440P/2K",
+            "1080p_60fps": "1080P 60FPS",
+            "1080p": "1080P",
+            "720p_60fps": "720P 60FPS",
+            "720p": "720P",
+            "unknown": "Unknown"
+          }
+        }
+      },
       "window_mode": {
         "label": "Browser window for background tasks",
         "description": "The site's human check cannot be passed headless, so the default is Off-screen: a real window placed outside the screen. Visible puts it on screen; Headless opens no window (the check usually fails). The login window is always visible",
@@ -2847,6 +2874,10 @@
           "visible": "Visible",
           "headless": "Headless"
         }
+      },
+      "idle_minutes": {
+        "label": "Minutes away before running",
+        "description": "On Windows, Off-screen background tasks only start the browser after you have been away from the computer this many minutes: while it starts and passes the human check (about ten seconds) its window shows at the bottom-right of the screen and takes the foreground. If you are not away yet the run is postponed and retried every 15 minutes (until the next scheduled run; a manual search waits too). 0 = no minimum away time (a locked or full-screen desktop still postpones)"
       },
       "proxy": {
         "label": "Forum-only proxy",

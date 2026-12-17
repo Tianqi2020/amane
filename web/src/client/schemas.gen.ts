@@ -1853,6 +1853,16 @@ export const ActorUserTagsRequestSchema = {
     title: 'ActorUserTagsRequest'
 } as const;
 
+export const ActorsUnknownSchema = {
+    type: 'string',
+    enum: [
+        'no_site_list',
+        'only_male'
+    ],
+    title: 'ActorsUnknown',
+    description: '「演员不详」的原因 (演员名单为空时): 用户 2026-12-17 定, 网上没给名单就留空 (旧 NFO 不作依据), 并要能筛选出来.'
+} as const;
+
 export const AgentCancelResponseSchema = {
     properties: {
         cancelled: {
@@ -2804,6 +2814,16 @@ export const CompletenessEntrySchema = {
         required: {
             type: 'boolean',
             title: 'Required'
+        },
+        reason: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorsUnknown'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -9049,10 +9069,32 @@ export const ForumConfigSchema = {
             description: '链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取',
             'x-ordered': true
         },
+        post_order: {
+            $ref: '#/components/schemas/ForumPostOrder',
+            description: '链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前',
+            default: 'subtitle_first'
+        },
+        quality_priority: {
+            items: {
+                $ref: '#/components/schemas/ForumQuality'
+            },
+            type: 'array',
+            title: 'Quality Priority',
+            description: '帖子清晰度的优先级 (靠前的优先, 从帖子标题里的 8K / 4K / 1440P (2K) / 1080P / 720P 与 60FPS 标记判断); 没列出的排在最后, 标题里没有标记的算「未知」',
+            'x-ordered': true
+        },
         window_mode: {
             $ref: '#/components/schemas/ForumWindowMode',
             description: '后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头',
             default: 'offscreen'
+        },
+        idle_minutes: {
+            type: 'integer',
+            maximum: 240,
+            minimum: 0,
+            title: 'Idle Minutes',
+            description: 'Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样). 0 = 不要求离开多久 (锁屏或全屏时仍然推迟)',
+            default: 10
         },
         proxy: {
             anyOf: [
@@ -9235,6 +9277,10 @@ export const ForumLinkItemSchema = {
             description: '这条链接所在的帖子带外挂字幕文件',
             default: false
         },
+        quality: {
+            $ref: '#/components/schemas/ForumQuality',
+            description: '这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)'
+        },
         suggested_filename: {
             anyOf: [
                 {
@@ -9261,7 +9307,8 @@ export const ForumLinkItemSchema = {
         'id',
         'source',
         'value',
-        'resource_id'
+        'resource_id',
+        'quality'
     ],
     title: 'ForumLinkItem'
 } as const;
@@ -9312,13 +9359,18 @@ export const ForumLinksResponseSchema = {
             type: 'array',
             title: 'Priority',
             description: '当前的来源优先级 (设置里的顺序)'
+        },
+        post_order: {
+            $ref: '#/components/schemas/ForumPostOrder',
+            description: '当前的帖子顺序 (设置 forum.post_order)'
         }
     },
     type: 'object',
     required: [
         'items',
         'total',
-        'priority'
+        'priority',
+        'post_order'
     ],
     title: 'ForumLinksResponse'
 } as const;
@@ -9352,6 +9404,35 @@ export const ForumLoginInfoSchema = {
         'window'
     ],
     title: 'ForumLoginInfo'
+} as const;
+
+export const ForumPostOrderSchema = {
+    type: 'string',
+    enum: [
+        'subtitle_first',
+        'quality_first'
+    ],
+    title: 'ForumPostOrder',
+    description: '(fork) 同一番号的几个帖子怎么排.'
+} as const;
+
+export const ForumQualitySchema = {
+    type: 'string',
+    enum: [
+        '8k_60fps',
+        '8k',
+        '4k_60fps',
+        '4k',
+        '1440p_60fps',
+        '1440p',
+        '1080p_60fps',
+        '1080p',
+        '720p_60fps',
+        '720p',
+        'unknown'
+    ],
+    title: 'ForumQuality',
+    description: '(fork) 论坛帖子标题里标出的清晰度 (含是否 60 帧), 见 ``forum.quality.parse_quality``.'
 } as const;
 
 export const ForumRunResponseSchema = {
@@ -9563,6 +9644,19 @@ export const ForumStatusSchema = {
             ],
             title: 'Next Auto Run',
             description: '下次定时任务的时间 (总开关关着为空)'
+        },
+        retry_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retry At',
+            description: '因用户在用电脑 / 锁屏而推迟的搜索的下次重试时刻 (没有推迟为空)'
         },
         tracking: {
             $ref: '#/components/schemas/ForumTrackingCounts'
@@ -12817,6 +12911,134 @@ export const ImageCandidateSchema = {
     title: 'ImageCandidate'
 } as const;
 
+export const ImageGroupCandidateSchema = {
+    properties: {
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        role: {
+            type: 'string',
+            title: 'Role'
+        },
+        width: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Width'
+        },
+        height: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Height'
+        },
+        distance: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Distance'
+        },
+        review_id: {
+            type: 'integer',
+            title: 'Review Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'url',
+        'site',
+        'role',
+        'review_id'
+    ],
+    title: 'ImageGroupCandidate'
+} as const;
+
+export const ImageGroupIssueSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            $ref: '#/components/schemas/ImageReviewKind'
+        },
+        status: {
+            $ref: '#/components/schemas/ImageReviewStatus'
+        },
+        resolution: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ImageReviewResolution'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        note: {
+            type: 'string',
+            title: 'Note'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'kind',
+        'status',
+        'resolution',
+        'reason',
+        'note'
+    ],
+    title: 'ImageGroupIssue',
+    description: '一部片的一条封面问题 (一行审核).'
+} as const;
+
+export const ImageGroupResolveResponseSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        resolved: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Resolved'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'resolved'
+    ],
+    title: 'ImageGroupResolveResponse'
+} as const;
+
 export const ImageReviewActionSchema = {
     type: 'string',
     enum: [
@@ -12825,6 +13047,91 @@ export const ImageReviewActionSchema = {
         'keep_local'
     ],
     title: 'ImageReviewAction'
+} as const;
+
+export const ImageReviewGroupSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        status: {
+            $ref: '#/components/schemas/ImageReviewStatus'
+        },
+        issues: {
+            items: {
+                $ref: '#/components/schemas/ImageGroupIssue'
+            },
+            type: 'array',
+            title: 'Issues'
+        },
+        candidates: {
+            items: {
+                $ref: '#/components/schemas/ImageGroupCandidate'
+            },
+            type: 'array',
+            title: 'Candidates'
+        },
+        rejudge_undoable: {
+            type: 'boolean',
+            title: 'Rejudge Undoable'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'title',
+        'status',
+        'issues',
+        'candidates',
+        'rejudge_undoable',
+        'updated_at'
+    ],
+    title: 'ImageReviewGroup',
+    description: '同一部片的封面待审合成的一张卡: 全部问题与全部候选 (主选、各站、本地, 同一张图只列一次).'
+} as const;
+
+export const ImageReviewGroupListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/ImageReviewGroup'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'ImageReviewGroupListResponse'
 } as const;
 
 export const ImageReviewItemSchema = {
@@ -17782,6 +18089,17 @@ export const MetadataDetailResponseSchema = {
             ],
             title: 'Trailer Local Url'
         },
+        poster_crop_source: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Poster Crop Source'
+        },
         completeness: {
             items: {
                 $ref: '#/components/schemas/CompletenessEntry'
@@ -18524,6 +18842,16 @@ export const MetadataListItemSchema = {
             title: 'Missing Source None',
             default: []
         },
+        actors_unknown: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorsUnknown'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         performer_flag: {
             anyOf: [
                 {
@@ -19234,6 +19562,16 @@ export const MetadataResponseSchema = {
             type: 'array',
             title: 'Missing Source None',
             default: []
+        },
+        actors_unknown: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorsUnknown'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         performer_flag: {
             anyOf: [
@@ -25433,6 +25771,34 @@ export const RejudgeBatchUndoResponseSchema = {
     ],
     title: 'RejudgeBatchUndoResponse',
     description: '按任务整批撤销的结果: 撤销了几条, 哪几条因审核行之后又被改动等原因没能撤销.'
+} as const;
+
+export const RejudgeFilmUndoResponseSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        undone: {
+            type: 'integer',
+            title: 'Undone'
+        },
+        failed: {
+            items: {
+                $ref: '#/components/schemas/RejudgeUndoFailure'
+            },
+            type: 'array',
+            title: 'Failed',
+            default: []
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'undone'
+    ],
+    title: 'RejudgeFilmUndoResponse',
+    description: '按影片整组撤销封面重审的结果.'
 } as const;
 
 export const RejudgeKindSchema = {
