@@ -146,6 +146,28 @@ class TestFailover:
             await find_snapshot(client, URL)
         assert len(web.calls) == 1
 
+    @pytest.mark.asyncio
+    async def test_network_error_without_http_status_fails_over_to_the_next_exit(self) -> None:
+        # 例: TLS 被对端中途断开 (curl 35): 只是这个出口的问题, 不能让整次请求失败
+        closed = RequestError(
+            "https://web.archive.org/x",
+            RequestFailure(kind=FailureKind.CURL, message="curl error: SSL_connect: Connection closed abruptly"),
+        )
+        client, web, _ = _setup(plan={"a": [closed]})
+        assert await fetch_snapshot_html(client, Snapshot(URL, "20190608123456")) == "<html>ok</html>"
+        assert [c[0] for c in web.calls] == ["a", "b"]
+
+    @pytest.mark.asyncio
+    async def test_429_then_network_error_still_reaches_the_third_exit(self) -> None:
+        # ABP-696 的实况: 直连 429 -> 另一个出口 TLS 断开 -> 再换一个出口取到
+        closed = RequestError(
+            "https://web.archive.org/x", RequestFailure(kind=FailureKind.CURL, message="curl error: Connection closed")
+        )
+        three = {f"e{i}": {"url": f"http://e{i}.pool.test:1"} for i in range(3)}
+        client, web, _ = _setup(exits=three, plan={"e0": [_429(None)], "e1": [closed]})
+        assert await fetch_snapshot_html(client, Snapshot(URL, "20190608123456")) == "<html>ok</html>"
+        assert [c[0] for c in web.calls] == ["e0", "e1", "e2"]
+
     @pytest.mark.parametrize(
         ("retry_after", "ladder"),
         [(None, [30.0, 60.0, 120.0, 120.0]), (45.0, [45.0, 45.0, 45.0, 45.0]), (9999.0, [600.0] * 4)],

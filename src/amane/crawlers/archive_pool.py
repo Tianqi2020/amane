@@ -31,7 +31,7 @@ EXIT_COOL_LADDER: tuple[float, ...] = (30.0, 60.0, 120.0)
 """429 没带 ``Retry-After`` 时, 出口 × 主机的冷却秒数, 连续 429 依次递增."""
 EXIT_COOL_CAP = 600.0
 MAX_EXIT_TRIES = 3
-"""一次请求最多试几个出口 (都 429 才按 ``rate_limited`` 失败)."""
+"""一次请求最多试几个出口 (都 429 才按 ``rate_limited`` 失败; 网络错误也换出口, 用完才失败)."""
 
 type _GateKey = tuple[str, str]
 
@@ -73,7 +73,7 @@ class ArchiveGatePool:
     ) -> T:
         """在某个空闲出口上执行 ``call``. 等空闲出口的时间记进 ``QueueClock``, 最长 ``queue_limit`` 秒
         (``SourceError(TIMEOUT, detail="queue_timeout")``); 全部出口冷却且等不起时 ``SourceError(RATE_LIMITED, detail="cooldown")``;
-        一个出口 429 就冷却它 (按 ``Retry-After``, 否则 30 / 60 / 120 秒递增, 封顶 600 秒) 并换下一个, 都 429 抛最后一个 429."""
+        一个出口 429 就冷却它 (按 ``Retry-After``, 否则 30 / 60 / 120 秒递增, 封顶 600 秒) 并换下一个, 都 429 抛最后一个 429; 没拿到 HTTP 回应的网络错误 (TLS 中途断开、连不上、超时) 同样换下一个出口, 用完 ``MAX_EXIT_TRIES`` 个才抛最后一个错误."""
         health = router.health
         clock = current_queue_clock()
         last_error: RequestError | None = None
@@ -90,8 +90,10 @@ class ArchiveGatePool:
                     with pin_exit(spec):
                         result = await call()
                 except RequestError as exc:
-                    if exc.http_status is None and health.down_in(spec.key, host) > 0:
-                        last_error = exc  # 钉住的请求遇到出口连不上 (WebClient 已标不可达): 换下一个出口重试
+                    if exc.http_status is None:
+                        # 没拿到 HTTP 回应 (出口连不上, 或 TLS 被对端中途断开 / 超时等): 这是这个出口的问题, 不是网页的问题, 换下一个出口重试.
+                        # 连不上的出口 WebClient 已标不可达; 其余情形不标, 轮转到下一个出口即可 (最多 MAX_EXIT_TRIES 个).
+                        last_error = exc
                         continue
                     if exc.http_status != 429:
                         raise

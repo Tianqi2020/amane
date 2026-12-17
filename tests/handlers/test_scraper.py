@@ -533,6 +533,7 @@ def _config_with(routes, field_priority=None, field_blacklist=None):
         content_routes=routes,
         # 本组测试只看主路由: 兜底来源 (第三段) 的请求另见 test_scrape_rescue.py.
         rescue_routes={ct: [] for ct in ContentType},
+        rescue_routes_seen=ScrapingConfig().rescue_routes_seen,
         field_priority=field_priority or {},
         field_blacklist=field_blacklist or {},
         preferred_fields=[],

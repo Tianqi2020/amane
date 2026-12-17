@@ -91,7 +91,7 @@
 
 ## 兜底来源 (第三段, `rescue_routes`)
 
-兜底来源不是 `content_routes` 的成员: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 `content_routes` 落盘, 之后新增的默认站不会自动带上, 所以单独放在 `scraping.rescue_routes[类型]` (顺序 = 请求顺序, 缺的类型补默认). 默认有码 `wayback_dmm → wayback_official → wayback_mgstage → avwiki → sougouwiki_film → minnano_film → avbase → javdatabase → avwiki_perfect → javtrailers → surugaya`, 素人 (`amateur`) 只有 `avwiki_perfect`, 其余类型为空.
+兜底来源不是 `content_routes` 的成员: 配置只存与默认值的差值, 用户改过任一类路由就会把整份 `content_routes` 落盘, 之后新增的默认站不会自动带上, 所以单独放在 `scraping.rescue_routes[类型]` (顺序 = 请求顺序, 缺的类型补默认). 路由落盘后新增的默认兜底站靠 `scraping.rescue_routes_seen` (界面隐藏的内部记录: 用户见过的默认站) 并入: 加载时默认里有、`seen` 里没有、路由里也没有的站插在默认顺序里它前一个已在路由里的站后面, 然后 `seen` 并上全部当前默认; 用户删过的站 (`seen` 有、路由没有) 不加回. 路由落盘时 `seen` 一并落盘 (即使等于当前默认), 旧文件没有 `seen` 时按 `_LEGACY_SEEN_RESCUE_ROUTES` (本机制上线前的默认, 不含 `wayback_mgstage`) 认定. 以后新增默认兜底站只改 `_DEFAULT_RESCUE_ROUTES`, 不要动 `_LEGACY_SEEN_RESCUE_ROUTES`. `content_routes` 没有这套机制 (旧配置落盘后新增的默认站要用户自己加进路由). 默认有码 `wayback_dmm → wayback_official → wayback_mgstage → avwiki → sougouwiki_film → minnano_film → avbase → javdatabase → avwiki_perfect → javtrailers → surugaya`, 素人 (`amateur`) 只有 `avwiki_perfect`, 其余类型为空.
 
 - **avbase 在 `content_routes` 里也会被挪走**: avbase 声明了 `RESCUE` (且只补演员), 路由里写了它与写了其它带 `RESCUE` 特性的站一样, 被挪到第三段 (去重保序), 不再作为主路由的一员参与字段链.
 - scrape handler: 兜底列表 = `rescue_routes[类型]` + 路由里带 `RESCUE` 特性的站 (去重保序); 主路由去掉后者再 `compile_priority`; 兜底站的爬虫另用 `get_crawlers` 取. 旧 NFO 窄化重聚合不跑第三段.
