@@ -35,6 +35,7 @@ from ...lineage.store import VALUES
 from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE, CoverFacts, distance, read_cover
 from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lift
 from ...media.cover_ratio import short_hash
+from ...media.placeholders import is_placeholder_url
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
@@ -43,6 +44,9 @@ if TYPE_CHECKING:
 
     from ...db.repository import Repository
     from ...media.resource_store import ResourceStore
+
+ONLY_PLACEHOLDERS_NOTE = "其他站只有占位图, 没有可对照的封面"
+"""封面对不上的待审里, 别的站的候选全是「没有图」占位图 (``media.placeholders.is_placeholder_url``): 没有可对照的封面, 撤回."""
 
 WITHDRAW_PREFIX = "重审撤回: "
 AUTO_PREFIX = "重审自动结案: "
@@ -141,7 +145,11 @@ def judge_image(
     if review.kind is ImageReviewKind.COVER_MISMATCH:
         # 只比与主选同类 (横 / 竖 / 方) 的候选; 候选没记尺寸时按旧口径 (全部算)
         primary_size = _size_of(primary)
-        others = [c for c in review.candidates if c.get("role") == "other"]
+        all_others = [c for c in review.candidates if c.get("role") == "other"]
+        # 占位图 (javdb 的 noimage 等) 不是封面, 不拿来对照; 去掉后没有别的站可比就撤回
+        others = [c for c in all_others if not is_placeholder_url(str(c.get("url")))]
+        if all_others and not others:
+            return RejudgeOutcome.WITHDRAW, ONLY_PLACEHOLDERS_NOTE
         if primary_size is not None:
             others = [c for c in others if (size := _size_of(c)) is None or comparable(primary_size, size)]
             if not others:
@@ -227,6 +235,7 @@ async def plan_cover_lift(
     excluded = await lift_exclusions(meta)
     if excluded is None:
         return None
+    excluded |= {u for u in urls if is_placeholder_url(u)}  # 占位图不能提成主选
     lift = find_lift(urls, sizes, excluded)
     if lift is None:
         return None
@@ -240,7 +249,10 @@ async def plan_cover_lift(
         str(c.get("url")): size
         for r in rows
         for c in r.candidates
-        if c.get("role") == "other" and str(c.get("url")) != lift.url and (size := _size_of(c)) is not None
+        if c.get("role") == "other"
+        and str(c.get("url")) != lift.url
+        and not is_placeholder_url(str(c.get("url")))
+        and (size := _size_of(c)) is not None
     }
     peers = {u: sz for u, sz in peers.items() if comparable(lift.size, sz)}
     if peers and not self_identified:
