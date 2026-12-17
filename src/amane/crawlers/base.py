@@ -28,6 +28,7 @@ from .same_number import (
     hint_supports,
     norm_text,
     path_clue,
+    path_segments,
     report_undecided,
     select_by_evidence,
     year_clue,
@@ -252,7 +253,7 @@ class Crawler(ABC):
         if not pages:
             self.logger.warning("scrape failed", number=query.number, url=urls[0])
             return None
-        path_text = norm_text(query.file_path) if query.file_path else ""
+        path_text = path_segments(query.file_path)
         cands = [
             Candidate(
                 key=url,

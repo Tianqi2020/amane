@@ -56,6 +56,7 @@ from ..same_number import (
     hint_supports,
     is_distinct,
     path_clue,
+    path_segments,
     report_undecided,
     select_by_evidence,
     year_clue,
@@ -685,7 +686,7 @@ class DmmCrawler(Crawler):
                 families.add(family)
                 head.append(url)
         ordered = [u for u in head if not _is_split_cid(u)] + [u for u in head if _is_split_cid(u)]
-        path_text = _norm_text(query.file_path) if query.file_path else ""
+        path_text = path_segments(query.file_path, _norm_text)
         cands: list[Candidate] = []
         for url in ordered:
             try:
