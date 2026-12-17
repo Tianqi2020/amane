@@ -338,3 +338,24 @@ async def test_snapshot_with_edition_info_skips_the_exact_query(
     assert res.result is not None and res.result.r18dev_exact_hits == 0
     assert not any(c.startswith("exact:") for c in calls)
     assert calls == ["number:SSIS-497:None", "number:SSIS-498:None"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_siblings_without_a_distinguishing_hint_are_not_adopted(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R5: 同号有兄弟条目、却拿不出能区分这一部片的线索 (没有年份 / 片商 / 演员 ...): 与日常刮削一样不采用站点结果,
+    记 hint_ambiguous (单列计数), 不查镜像、不写快照."""
+    first = await repo.upsert_metadata(
+        "SSIS-497", title="", raw={"r18dev:jp": {"number": "SSIS-497", "external_id": "ssis00497", "edition": {"k": 1}}}
+    )
+    await repo.upsert_metadata("SSIS-497", variant="x", title="")  # 兄弟条目, 两边都没有任何可用线索
+    assert first.id is not None
+    calls = _by_cid(monkeypatch, {})
+    handler, _ = _handler(repo)
+    res = await handler.handle(_payload(metadata_ids=[first.id]))
+    assert res.result is not None
+    assert res.result.r18dev_hint_ambiguous == 1 and res.result.r18dev_recheck_missing == 0
+    assert calls == []
+    assert await _snapshots(store) == []
+    assert await _attempts(store) == ["hint_ambiguous"]
