@@ -1667,6 +1667,9 @@ def _romanized(resolved: ResolvedField) -> bool:
 
 FEMALE_UNKNOWN_NOTE = "female_unknown"
 """``field_notes['actors']``: 去掉男演员后名单为空 (女演员不详): 保留空名单, 不留男演员, 免得与变性演员的片混在一起."""
+ACTORS_UNKNOWN_NOTE = "actors_unknown"
+"""``field_notes['actors']``: 网上一个站都没给演员名单 (旧 NFO 不作依据, 名单留空, 用户 2026-12-17 定): 与 ``female_unknown`` (只有男演员) 并列,
+完整度的「演员」项据此标出「演员不详」, 能筛选出来."""
 MALE_REMOVED_NOTE = "male_removed:"
 """``field_notes['actors']`` 里记「只留女演员」剔除了谁的前缀 (后接用「、」连的名字)."""
 MALE_DISPUTED_NOTE = "male_disputed:"

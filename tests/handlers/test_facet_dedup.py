@@ -1483,25 +1483,99 @@ async def test_wildcard_series_with_several_full_names_gets_no_suggestion(repo: 
     )
 
 
-@pytest.mark.asyncio
-async def test_wildcard_series_with_same_dmm_id_pairs_with_the_only_full_name(repo: Repository) -> None:
-    films = [(f"A-{i}", "○○キャンプNTR", "t", "9") for i in range(2)]
-    films += [(f"B-{i}", "町内キャンプNTR", "t", None) for i in range(2)]
+async def _wildcard_pair(
+    repo: Repository, full_source: str, full: str = "町内キャンプNTR", masked: str = "○○キャンプNTR"
+) -> None:
+    """DMM 编号 9 下: 打码写法 (DMM 快照也是它) 与唯一的完整写法 (快照来自 ``full_source``)."""
+    films = [(f"A-{i}", masked, "t", "9") for i in range(2)]
+    films += [(f"B-{i}", full, "t", None) for i in range(2)]
     await _series_films(repo, films)
-    # 町内の影片は DMM 快照が「○○キャンプNTR」(編号 9)
     async with repo._write_session() as session:
         from sqlmodel import select
 
-        for meta in (await session.exec(select(Metadata).where(Metadata.series == "町内キャンプNTR"))).all():
-            meta.raw = {"dmm": {"series": "○○キャンプNTR", "series_id": "9"}}
+        for meta in (await session.exec(select(Metadata).where(Metadata.series == full))).all():
+            meta.raw = {"dmm": {"series": masked, "series_id": "9"}, full_source: {"series": full}}
             session.add(meta)
+        await session.commit()
+
+
+async def _assert_unmask_goes_pending(repo: Repository, hot: HotSettings, full: str, masked: str, why: str) -> None:
+    await FacetDedupHandler(repo, hot).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert await _entity_names(repo, FacetKind.SERIES) == sorted([full, masked])
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert row.source is FacetDedupSource.UNMASK and row.suggested_canonical == full
+    assert why in (row.reason or "")
+
+
+@pytest.mark.asyncio
+async def test_dmm_series_merge_carries_the_catalog_link_to_the_target(repo: Repository) -> None:
+    """C1 的合并走 ``merge_scalar_facets``: 来源 (打码写法) 的清单关联跟到合并后的名字上 (PR 271 的 ``carry_links_on_merge``)."""
+    from sqlmodel import select
+
+    from amane.db.models import Series, SeriesCatalog, SeriesCatalogLink
+
+    await _wildcard_pair(repo, "official")
+    async with repo._write_session() as session:
+        catalog = SeriesCatalog(dmm_series_id="9", name="○○キャンプNTR")
+        session.add(catalog)
+        await session.flush()
+        masked = (await session.exec(select(Series).where(Series.name == "○○キャンプNTR"))).one()
+        assert masked.id is not None and catalog.id is not None
+        session.add(SeriesCatalogLink(series_id=masked.id, catalog_id=catalog.id))
         await session.commit()
 
     await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
 
-    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert await _entity_names(repo, FacetKind.SERIES) == ["町内キャンプNTR"]
+    async with repo._session() as session:
+        target = (await session.exec(select(Series).where(Series.name == "町内キャンプNTR"))).one()
+        link = await session.get(SeriesCatalogLink, target.id)
+        assert link is not None and link.catalog_id is not None
+
+
+@pytest.mark.asyncio
+async def test_dmm_series_restore_needs_a_source_other_than_the_old_nfo(repo: Repository) -> None:
+    """完整写法只有旧 NFO (local_nfo) 写过: 不当依据, 带建议名进待审."""
+    await _wildcard_pair(repo, "local_nfo")
+    await _assert_unmask_goes_pending(repo, _unmask_hot(), "町内キャンプNTR", "○○キャンプNTR", "只来自旧 NFO")
+
+
+@pytest.mark.asyncio
+async def test_dmm_series_restore_respects_the_unmask_switch(repo: Repository) -> None:
+    await _wildcard_pair(repo, "official")
+    await _assert_unmask_goes_pending(repo, _unmask_hot(enabled=False), "町内キャンプNTR", "○○キャンプNTR", "开关关着")
+
+
+@pytest.mark.asyncio
+async def test_dmm_series_restore_respects_the_minor_words_switch(repo: Repository) -> None:
+    await _wildcard_pair(repo, "official", "インターンシップ女子校生", "インターンシップ女子○生")
+    hot = _unmask_hot()
+    hot.unmask = hot.unmask.model_copy(update={"minor_words": False})
+    await _assert_unmask_goes_pending(
+        repo, hot, "インターンシップ女子校生", "インターンシップ女子○生", "涉及未成年的词"
+    )
+
+
+@pytest.mark.asyncio
+async def test_dmm_series_restore_of_a_minor_word_goes_ahead_when_the_switch_is_on(repo: Repository) -> None:
+    await _wildcard_pair(repo, "official", "インターンシップ女子校生", "インターンシップ女子○生")
+    await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert await _entity_names(repo, FacetKind.SERIES) == ["インターンシップ女子校生"]
+
+
+@pytest.mark.asyncio
+async def test_wildcard_series_with_same_dmm_id_pairs_with_the_only_full_name(repo: Repository) -> None:
+    await _wildcard_pair(repo, "official")
+
+    await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    # 同一个 DMM 系列编号: 自动合并成唯一还原出的完整写法, 不再转人工
+    pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert pending == []
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
     assert sorted(row.names) == ["○○キャンプNTR", "町内キャンプNTR"]
-    assert row.suggested_canonical == "町内キャンプNTR" and row.source is FacetDedupSource.UNMASK
+    assert row.decided_canonical == "町内キャンプNTR" and row.source is FacetDedupSource.KEY
+    assert await _entity_names(repo, FacetKind.SERIES) == ["町内キャンプNTR"]
 
 
 @pytest.mark.asyncio
@@ -2410,6 +2484,8 @@ async def test_group_with_a_shared_dmm_id_stays_blocking_when_the_llm_is_silent(
     pending = await _rows(repo, FacetDedupStatus.PENDING)
     mine = [r for r in pending if sorted(r.names) == sorted(["夏祭りの記憶", "新夏祭りの記憶"])]
     assert mine and all(r.source is not FacetDedupSource.LLM_UNDECIDED for r in mine)
+    # 真实理由 (``_add_unresolved`` 那一支): 写明仍挡落盘, 没有「不挡落盘」的标注.
+    assert all("仍挡落盘" in r.reason and not r.reason.endswith("(不挡落盘)") for r in mine)
 
 
 @pytest.mark.asyncio
@@ -2419,7 +2495,7 @@ async def test_undecided_reasons_end_with_not_blocking_note(repo: Repository) ->
         FacetDedupPayload(kind=FacetKind.SERIES)
     )
     [row] = await _rows(repo, FacetDedupStatus.PENDING)
-    assert row.reason.endswith("（不挡落盘）")
+    assert row.reason.endswith("(不挡落盘)")
 
 
 def test_supplement_batches_are_cut_by_characters() -> None:
@@ -2428,3 +2504,114 @@ def test_supplement_batches_are_cut_by_characters() -> None:
     assert [len(b) for b in batches] == [1, 1, 1, 1]  # 每组 1.4 万字: 单组一批 (一组不拆)
     small = FacetDedupHandler._group_batches(groups, lambda _n: 100)
     assert [len(b) for b in small] == [4]
+
+
+_DEKA = "デカ尻○○の固定ディルド当てゲーム"
+
+
+async def _dmm_series(repo: Repository, spec: dict[str, tuple[str, str, int]], dmm_name: str) -> None:
+    """``{库里系列名: (DMM 系列编号, 片商, 片数)}``: 每部片的 dmm 快照都写成同一个 DMM 写法."""
+    rows = []
+    for series, (series_id, studio, films) in spec.items():
+        rows += [
+            (f"S{len(rows) + i}-{series_id}", series, studio, _snap("dmm", dmm_name, series_id)) for i in range(films)
+        ]
+    await _series_rows(repo, rows)
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_several_full_names_merge_into_the_dmm_masked_spelling(repo: Repository) -> None:
+    """○○ 对 CA / 人妻 两种写法 (多种意思): 用 DMM 的「○○」写法, 不转人工; 来源可追溯."""
+    await _dmm_series(
+        repo,
+        {
+            "デカ尻CAの固定ディルド当てゲーム": ("4029631", "H", 3),
+            "デカ尻人妻の固定ディルド当てゲーム": ("4029631", "H", 7),
+            _DEKA: ("4029631", "H", 3),
+        },
+        _DEKA,
+    )
+    await _series_run(repo, auto_merge=True)
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.status is FacetDedupStatus.AUTO_MERGED and row.source is FacetDedupSource.KEY
+    assert row.decided_canonical == _DEKA and "4029631" in row.reason
+    assert await _entity_names(repo, FacetKind.SERIES) == [_DEKA]
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_unique_full_name_wins_over_the_mask(repo: Repository) -> None:
+    """完整写法要有旧 NFO 以外的来源 (这里是官网快照) 才还原."""
+    masked, full = "愛を確かめたくて妻と絶倫の○○を3時間", "愛を確かめたくて妻と絶倫の同僚を3時間"
+    await _series_rows(
+        repo,
+        [(f"F{i}", full, "J", _snap("dmm", masked, "41") | {"official": {"series": full}}) for i in range(18)]
+        + [(f"M{i}", masked, "J", _snap("dmm", masked, "41")) for i in range(2)],
+    )
+    await _series_run(repo, auto_merge=True)
+    assert await _entity_names(repo, FacetKind.SERIES) == ["愛を確かめたくて妻と絶倫の同僚を3時間"]
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_name_extension_merges_into_the_dmm_spelling(repo: Repository) -> None:
+    """DMM 写「BDSM」, 库里另有「BDSM 緊縛×拘束具×人体固定」(影片快照名都是 BDSM): 同编号, 名字是前缀关系, 合并成 DMM 写法."""
+    await _dmm_series(repo, {"BDSM": ("72108", "MIDE", 3), "BDSM 緊縛×拘束具×人体固定": ("72108", "MIDE", 2)}, "BDSM")
+    await _series_run(repo, auto_merge=True)
+    assert await _entity_names(repo, FacetKind.SERIES) == ["BDSM"]
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_needs_related_names_and_an_exact_anchor(repo: Repository) -> None:
+    # 名字毫无关系 (只凭少数联动片的编号): 不并
+    await _dmm_series(repo, {"モニタリングAV": ("9", "S", 3), "MM便": ("9", "S", 1)}, "モニタリングAV")
+    # 库里没有 ○○ 实体, 两个子系列都只靠通配拿到编号: 没有锚, 不并
+    await _dmm_series(
+        repo,
+        {
+            "デカ尻CAの固定ディルド当てゲーム": ("4029631", "H", 3),
+            "デカ尻人妻の固定ディルド当てゲーム": ("4029631", "H", 7),
+        },
+        _DEKA,
+    )
+    await _series_run(repo, auto_merge=True)
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 4
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_merge_needs_auto_merge_on(repo: Repository) -> None:
+    await _dmm_series(repo, {"BDSM": ("72108", "MIDE", 3), "BDSM 緊縛×拘束具×人体固定": ("72108", "MIDE", 2)}, "BDSM")
+    await _series_run(repo, auto_merge=False)
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 2
+
+
+@pytest.mark.asyncio
+async def test_llm_group_drops_pairs_already_judged_different_by_dmm_id(repo: Repository) -> None:
+    """按编号判成不同的一对, 大模型又把它们成了组: 剔掉后只剩一个名字, 不建待审 (不挡落盘)."""
+    a, b = "絶頂後にぶっちぎりの追撃弾丸ピストン", "絶頂後にぶっちぎりの追撃弾丸中出しピストン"
+    await _series_rows(
+        repo,
+        [
+            ("IPX-1", a, "IP", _snap("dmm", a, "219829")),
+            ("IPX-2", b, "IP", _snap("dmm", b, "222049")),
+        ],
+    )
+    answer = [_group([a, b], confidence=0.95)]
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([answer, answer])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+    assert await _rows(repo, FacetDedupStatus.PENDING) == []
+    [distinct] = await _rows(repo, FacetDedupStatus.REJECTED)
+    assert distinct.source is FacetDedupSource.AUTO_DISTINCT
+
+
+@pytest.mark.asyncio
+async def test_llm_group_keeps_the_rest_after_dropping_a_distinct_pair(repo: Repository) -> None:
+    a, b, c = (
+        "絶頂後にぶっちぎりの追撃弾丸ピストン",
+        "絶頂後にぶっちぎりの追撃弾丸中出しピストン",
+        "絶頂後にぶっちぎりの追撃弾丸ピストン!",
+    )
+    run = _series_run_state()
+    run.series_ids = {a: {"1"}, b: {"2"}, c: {"1"}}
+    by_name = {n: _ent(i, n) for i, n in enumerate([a, b, c])}
+    by_name[a] = by_name[a].model_copy(update={"count": 5})
+    assert FacetDedupHandler._without_distinct_pairs(run, [a, b, c], by_name) == [a, c]

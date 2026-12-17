@@ -18,8 +18,10 @@ from typing import Any
 from sqlalchemy import ColumnElement, and_, exists, func, not_, or_, select
 from sqlmodel import col
 
+from ..aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ..aggregate.stale import current_sources
 from ..enums import CompletenessItem
+from ..parsing.placeholder import PLACEHOLDER_WORDS, is_placeholder
 from .models import Metadata
 
 
@@ -29,6 +31,15 @@ class CompletenessState(StrEnum):
     """条目缺, 而某个来源给过值或没有快照可查 (没刮到 / 被清掉)."""
     SOURCE_NONE = "source_none"
     """条目缺, 且所有来源快照都没给这一项."""
+
+
+class ActorsUnknown(StrEnum):
+    """「演员不详」的原因 (演员名单为空时): 用户 2026-12-17 定, 网上没给名单就留空 (旧 NFO 不作依据), 并要能筛选出来."""
+
+    NO_SITE_LIST = "no_site_list"
+    """网上一个站都没给演员名单 (旧 NFO 的名单不采用)."""
+    ONLY_MALE = "only_male"
+    """网上有名单, 但去掉男演员后一个女演员都没有 (``female_unknown``)."""
 
 
 class _Kind(StrEnum):
@@ -82,10 +93,49 @@ def _list_present_sql(expr: Any) -> ColumnElement[bool]:
     return func.coalesce(func.json_array_length(expr), 0) > 0
 
 
+# 演员名单里「只剩占位名」(「-」「＊＊＊」「不明」...) 等于空名单 (用户 2026-12-17 定: 网上没给名单就留空, 能筛出来). SQL 与 Python 同一口径:
+# 一个名字是占位名 = ``parsing.placeholder.is_placeholder`` (Python 一侧直接调它). SQL 一侧不能做 NFKC, 只能把同一类字符列出来:
+# 去空白后为空, 或全由标点 / 符号字符组成 (``_NOISE_CHARS``, 含全角空格与 ○ ★ × ♂ 等常见符号), 或是占位词 (``PLACEHOLDER_WORDS``, 小写比较).
+# 全角字母 / 数字折叠后是字母数字, 两侧都算真名.
+_NOISE_CHARS = (
+    "!\"#$%&'()*+,./:;<=>?@[\\^_`{|}~ \t\r\n＊＋＿…・—–、。「」『』（）［］【】〈〉《》！？～－]-"
+    "\u3000○●◯〇◎★☆×✕✖♂♀■□▲△▽▼◆◇※♪♡♥"
+)
+_NOISE_CLASS = "]" + _NOISE_CHARS.replace("]", "").replace("-", "") + "-"
+_WORDS_LOWER = sorted({w.lower() for w in PLACEHOLDER_WORDS})
+
+
+def _real_actor_name(value: object) -> bool:
+    """演员名单里的一项是真名 (不是占位名). 不是字符串的项 (带性别的快照条目取它的名字) 照原样算有值."""
+    if isinstance(value, Mapping):
+        value = value.get("name")
+    if not isinstance(value, str):
+        return value is not None
+    return not is_placeholder(value)  # 去空白后为空 / 没有字母数字 / 占位词 (NFKC 折叠后比较)
+
+
+def _real_actors_py(value: object) -> bool:
+    return isinstance(value, list) and any(_real_actor_name(v) for v in value)
+
+
+def _real_actors_sql(expr: Any) -> ColumnElement[bool]:
+    entries = func.json_each(expr).table_valued("value", "type")
+    text = func.trim(entries.c.value, _BLANKS)
+    real = and_(
+        entries.c.type == "text",
+        text != "",
+        func.lower(text).not_in(_WORDS_LOWER),
+        text.op("GLOB")(f"*[^{_NOISE_CLASS}]*"),
+    )
+    return exists(select(1).select_from(entries).where(or_(entries.c.type != "text", real)))
+
+
 def missing_predicate(item: CompletenessItem) -> ColumnElement[bool]:
     """条目本身缺这一项."""
     spec = _SPECS[item]
     column = col(getattr(Metadata, spec.column))
+    if item is CompletenessItem.ACTORS:
+        return not_(_real_actors_sql(column))
     match spec.kind:
         case _Kind.TEXT:
             return not_(_text_present_sql(column))
@@ -191,6 +241,8 @@ def _value_present(kind: _Kind, value: object) -> bool:
 def _entry_missing(meta: Metadata, item: CompletenessItem) -> bool:
     spec = _SPECS[item]
     value = getattr(meta, spec.column)
+    if item is CompletenessItem.ACTORS:
+        return not _real_actors_py(value)
     match spec.kind:
         case _Kind.MAP_OF_LISTS:
             return not (isinstance(value, dict) and any(_list_present_py(v) for v in value.values()))
@@ -208,6 +260,26 @@ def _source_none(raw: Mapping[str, Any], item: CompletenessItem) -> bool:
     return not any(_value_present(spec.kind, snapshot.get(key)) for snapshot in snapshots for key in spec.raw_keys)
 
 
+def actors_unknown(meta: Metadata) -> ActorsUnknown | None:
+    """演员名单为空时的原因; 有名单、或没有任何来源快照 (手工建的条目, 无从判断) 返回 None.
+
+    只看第一层快照 (``Metadata.raw``, 旧 NFO 的快照 ``local_nfo`` 不算来源): 有网上来源给过非空名单而最终名单为空, 就是去掉了男演员; 其余 (含只有旧 NFO 快照) 是网上没有名单.
+    与「演员」检查项 (``CompletenessItem.ACTORS``) 的「缺」同一口径, 列表筛选用「缺指定项: 演员」即可列出, 这里只补原因.
+    """
+    if not _entry_missing(meta, CompletenessItem.ACTORS):
+        return None
+    sources = {key: s for key, s in current_sources(meta.raw or {}).items() if isinstance(s, Mapping)}
+    if not sources:
+        return None
+    if any(
+        _real_actors_py(snapshot.get("actors"))
+        for key, snapshot in sources.items()
+        if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+    ):
+        return ActorsUnknown.ONLY_MALE
+    return ActorsUnknown.NO_SITE_LIST
+
+
 def evaluate(meta: Metadata) -> dict[CompletenessItem, CompletenessState]:
     """逐项给出这条影片的状态; 全部检查项都在返回里."""
     raw = meta.raw or {}
@@ -223,7 +295,9 @@ def evaluate(meta: Metadata) -> dict[CompletenessItem, CompletenessState]:
 
 
 __all__ = [
+    "ActorsUnknown",
     "CompletenessState",
+    "actors_unknown",
     "evaluate",
     "missing_condition",
     "missing_predicate",
