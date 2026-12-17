@@ -663,6 +663,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
 }
 
 EXEMPT: dict[str, str] = {
+    "scraping.rescue_routes_seen": "内部记录 (界面隐藏): 用户见过的默认兜底站, 只决定新增默认站是否并入已落盘的 rescue_routes; 行为见 tests/config/test_rescue_routes_seen.py.",
     "network.max_clients": "连接池容量, 只影响并发连接数上限, 不改变任何请求的结果; 界面隐藏, 仅供 config.toml 调优.",
     "sr.tile": "超分工具的分块大小, 只影响显存占用与速度; 实测不改变输出画质 (无接缝).",
     "worker.poll_interval": "领取任务的轮询间隔, 只影响延迟, 不改变处理结果; 界面隐藏, 测试夹具把它压到下限以缩短等待.",
