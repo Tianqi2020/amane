@@ -10657,6 +10657,7 @@ export const HotSettingsSchema = {
                     censored: [
                         'wayback_dmm',
                         'wayback_official',
+                        'wayback_mgstage',
                         'avwiki',
                         'sougouwiki_film',
                         'minnano_film',
@@ -11933,6 +11934,33 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: false
                     },
+                    wayback_mgstage: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        exit_region: 'any',
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        on_demand: false,
+                        on_demand_late: false,
+                        proxy_exits: [
+                            'direct',
+                            '@pool'
+                        ],
+                        rate_limit: 0.25,
+                        rate_limit_scope: 'exit',
+                        route_by_number: true,
+                        sticky_exit: true,
+                        use_browser: 'auto',
+                        use_proxy: false
+                    },
                     wayback_official: {
                         browser_backend: [],
                         cookie: {},
@@ -12485,6 +12513,31 @@ export const IdentityDurationGapSchema = {
     description: '片长不符的细分说明 (只用于展示): 每个给了片长的站都只差一点、方向一致时, 文件可能含预告 / 特典 (更长) 或被剪短.'
 } as const;
 
+export const IdentityMgsEditionSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        runtime: {
+            type: 'integer',
+            title: 'Runtime'
+        },
+        matched: {
+            type: 'boolean',
+            title: 'Matched'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'runtime',
+        'matched'
+    ],
+    title: 'IdentityMgsEdition',
+    description: 'MGS 配信页的片长说明: DMM 只有 DVD 片长, 文件常是 MGS 配信版 (带特典, 更长). ``matched`` 为真 = 文件时长对上了 MGS 片长.'
+} as const;
+
 export const IdentityResolutionSchema = {
     type: 'string',
     enum: [
@@ -12670,6 +12723,16 @@ export const IdentityReviewItemSchema = {
             anyOf: [
                 {
                     $ref: '#/components/schemas/IdentityDurationGap'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        mgs_edition: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/IdentityMgsEdition'
                 },
                 {
                     type: 'null'
@@ -28039,6 +28102,7 @@ export const ScrapingConfigSchema = {
                         'theporndb',
                         'waap',
                         'wayback_dmm',
+                        'wayback_mgstage',
                         'wayback_official',
                         'xcity'
                     ]
@@ -28106,6 +28170,7 @@ export const ScrapingConfigSchema = {
                         'theporndb',
                         'waap',
                         'wayback_dmm',
+                        'wayback_mgstage',
                         'wayback_official',
                         'xcity'
                     ]
@@ -28191,6 +28256,7 @@ export const ScrapingConfigSchema = {
                         'theporndb',
                         'waap',
                         'wayback_dmm',
+                        'wayback_mgstage',
                         'wayback_official',
                         'xcity'
                     ]
@@ -28312,6 +28378,7 @@ export const ScrapingConfigSchema = {
                         'theporndb',
                         'waap',
                         'wayback_dmm',
+                        'wayback_mgstage',
                         'wayback_official',
                         'xcity'
                     ]
@@ -28379,6 +28446,7 @@ export const ScrapingConfigSchema = {
                         'theporndb',
                         'waap',
                         'wayback_dmm',
+                        'wayback_mgstage',
                         'wayback_official',
                         'xcity'
                     ]
@@ -29622,6 +29690,16 @@ export const SeriesGapsResponseSchema = {
     description: '一个本地系列的作品清单. 没有清单时 ``catalog`` 为空, 并在解析失败过时给出原因.'
 } as const;
 
+export const SeriesKindSourceSchema = {
+    type: 'string',
+    enum: [
+        'rule',
+        'llm',
+        'manual'
+    ],
+    title: 'SeriesKindSource'
+} as const;
+
 export const SeriesRefreshResultSchema = {
     properties: {
         type: {
@@ -29658,6 +29736,52 @@ export const SeriesRefreshResultSchema = {
         images_not_found: {
             type: 'integer',
             title: 'Images Not Found',
+            default: 0
+        },
+        kind_counts: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Kind Counts'
+        },
+        kind_changed: {
+            type: 'integer',
+            title: 'Kind Changed',
+            default: 0
+        },
+        kind_rule: {
+            type: 'integer',
+            title: 'Kind Rule',
+            default: 0
+        },
+        kind_asked: {
+            type: 'integer',
+            title: 'Kind Asked',
+            default: 0
+        },
+        kind_adopted: {
+            type: 'integer',
+            title: 'Kind Adopted',
+            default: 0
+        },
+        links_removed: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            type: 'object',
+            title: 'Links Removed'
+        },
+        link_samples: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Link Samples'
+        },
+        kind_unsure: {
+            type: 'integer',
+            title: 'Kind Unsure',
             default: 0
         }
     },
@@ -29708,6 +29832,24 @@ export const SeriesRefreshSubmissionSchema = {
             type: 'boolean',
             title: 'Subscribe',
             description: '刷新后把该系列的清单设为已订阅; 只能与 series_id 同用',
+            default: false
+        },
+        reclassify: {
+            type: 'boolean',
+            title: 'Reclassify',
+            description: '只重新判定清单作品的种类 (正片 / 分割版 / 合集 / 重发 / 版本), 不联网刷新清单; 不给 catalog_id 就处理全部清单',
+            default: false
+        },
+        prune_links: {
+            type: 'boolean',
+            title: 'Prune Links',
+            description: '只清理无效的系列-清单关联 (系列没有影片、指向已删系列或清单、联动作品错挂), 不联网刷新; 不能与其它目标同用',
+            default: false
+        },
+        dry_run: {
+            type: 'boolean',
+            title: 'Dry Run',
+            description: '只算不写 (也不问大模型), 结果里给出各种类的数量或将清掉的关联数; 只能与 reclassify / prune_links 同用',
             default: false
         },
         type: {
@@ -29885,6 +30027,10 @@ export const SeriesWorkEditionSchema = {
 
 export const SeriesWorkItemSchema = {
     properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
         number: {
             type: 'string',
             title: 'Number'
@@ -30005,6 +30151,41 @@ export const SeriesWorkItemSchema = {
             type: 'boolean',
             title: 'Limited'
         },
+        kind: {
+            $ref: '#/components/schemas/SeriesWorkKind'
+        },
+        kind_source: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/SeriesKindSource'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        kind_of: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind Of'
+        },
+        kind_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind Reason'
+        },
         edition_of: {
             anyOf: [
                 {
@@ -30037,6 +30218,7 @@ export const SeriesWorkItemSchema = {
     },
     type: 'object',
     required: [
+        'id',
         'number',
         'content_id',
         'title',
@@ -30052,11 +30234,113 @@ export const SeriesWorkItemSchema = {
         'is_new',
         'in_source',
         'limited',
+        'kind',
+        'kind_source',
+        'kind_of',
+        'kind_reason',
         'edition_of',
         'edition_form',
         'other_editions'
     ],
     title: 'SeriesWorkItem'
+} as const;
+
+export const SeriesWorkKindSchema = {
+    type: 'string',
+    enum: [
+        'original',
+        'split',
+        'compilation',
+        'reissue',
+        'edition'
+    ],
+    title: 'SeriesWorkKind',
+    description: '清单作品的种类 (落库). 非正片默认在系列页与缺片统计里隐藏; 影片自己的系列字段不受影响.'
+} as const;
+
+export const SeriesWorkKindRequestSchema = {
+    properties: {
+        kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/SeriesWorkKind'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        original: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Original',
+            description: '原片番号 (分割版 / 重发 / 版本时可填)'
+        }
+    },
+    type: 'object',
+    required: [
+        'kind'
+    ],
+    title: 'SeriesWorkKindRequest'
+} as const;
+
+export const SeriesWorkKindResponseSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            $ref: '#/components/schemas/SeriesWorkKind'
+        },
+        kind_source: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/SeriesKindSource'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        kind_of: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind Of'
+        },
+        kind_reason: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Kind Reason'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'kind',
+        'kind_source',
+        'kind_of',
+        'kind_reason'
+    ],
+    title: 'SeriesWorkKindResponse'
 } as const;
 
 export const SeriesWorkStatusSchema = {
@@ -30590,6 +30874,7 @@ export const SiteConfigSchema = {
                 'theporndb',
                 'waap',
                 'wayback_dmm',
+                'wayback_mgstage',
                 'wayback_official',
                 'wikipedia',
                 'xcity'
@@ -30655,6 +30940,7 @@ export const SiteConfigSchema = {
                 'theporndb',
                 'waap',
                 'wayback_dmm',
+                'wayback_mgstage',
                 'wayback_official',
                 'wikipedia',
                 'xcity'
@@ -30894,6 +31180,7 @@ export const SiteNameSchema = {
         'theporndb',
         'waap',
         'wayback_dmm',
+        'wayback_mgstage',
         'wayback_official',
         'wikipedia',
         'xcity'

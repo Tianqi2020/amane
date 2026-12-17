@@ -144,8 +144,47 @@ class RejudgeRunResult:
     rescrape_metadata_ids: list[int] = field(default_factory=list)
 
 
-async def rescrape_payload_for(repo: Repository, metadata_id: int) -> Any | None:
-    """按部分重刮这部的文本字段 (只用库里已有快照与译文缓存, 不联网请求来源站; 不整理). 影片不存在返回 None."""
+@dataclass
+class RescrapeNeeds:
+    """判成 ``needs_rescrape`` 的影片: 要补抓的站 (没有就是只用快照的按部分重刮) 与已为它们排过补抓的待审行."""
+
+    sites: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    probe_reviews: dict[int, list[int]] = field(default_factory=dict)
+    """影片 id -> 为它补抓 MGS 的待审行 id: 任务真排出去的影片才给这些行记号."""
+
+    def add(self, verdict: RejudgeVerdict) -> None:
+        if verdict.metadata_id is None:
+            return
+        wanted = tuple(str(site) for site in verdict.detail.get("rescrape_sites", ()))
+        # 同一部影片既要补抓站又要只用快照重刮时, 补抓站并进去 (点名的站发请求, 其余仍只读快照).
+        self.sites[verdict.metadata_id] = tuple(dict.fromkeys((*self.sites.get(verdict.metadata_id, ()), *wanted)))
+        probe = verdict.detail.get("mgs_probe_review")
+        if isinstance(probe, int):
+            self.probe_reviews.setdefault(verdict.metadata_id, []).append(probe)
+
+    async def submit(self, ctx: RejudgeContext) -> tuple[list[int], list[int]]:
+        """排重刮任务; 返回 (影片 id, 任务 id). 排了补抓 MGS 的待审行同时记一笔, 补抓没拿到时重审不再重复排."""
+        ids = list(self.sites)
+        payloads = []
+        queued: list[int] = []
+        for metadata_id in ids:
+            payload = await rescrape_payload_for(ctx.repo, metadata_id, only_sites=self.sites[metadata_id])
+            if payload is not None:
+                payloads.append(payload)
+                queued.append(metadata_id)  # 没排成 payload 的 (影片不存在) 不打记号
+        task_ids: list[int] = []
+        if payloads:
+            created = await ctx.repo.submit_scrape_tasks(payloads)
+            task_ids = [task.id for task, _ in created if task.id is not None]
+            if task_ids:
+                await ctx.repo.mark_mgs_probe([r for m in queued for r in self.probe_reviews.get(m, [])])
+        return ids, task_ids
+
+
+async def rescrape_payload_for(repo: Repository, metadata_id: int, only_sites: Sequence[str] = ()) -> Any | None:
+    """按部分重刮这部的文本字段 (只用库里已有快照与译文缓存, 不联网请求来源站; 不整理). 影片不存在返回 None.
+
+    ``only_sites`` 非空时只补抓这些站 (它们发请求, 其余站仍只读快照), 且只重做元数据一块 (不动图片)."""
     from ...handlers.models import CacheKind, ScrapePart, ScrapePayload
 
     meta = await repo.get_metadata(metadata_id)
@@ -162,10 +201,13 @@ async def rescrape_payload_for(repo: Repository, metadata_id: int) -> Any | None
         legacy_nfo=legacy,
         variant="" if files else meta.variant,
         no_organize=True,
-        parts={
+        parts={ScrapePart.metadata}
+        if only_sites
+        else {
             ScrapePart.metadata,
             ScrapePart.images,
         },  # (fork) 复核重判字段后连带重选图片 (身份判定会改封面来源); 都按快照, 不请求来源站
+        only_sites=list(only_sites),
     )
 
 
@@ -195,7 +237,7 @@ async def run(
     result = RejudgeRunResult()
     counter: Counter[str] = Counter()
     applied: Counter[str] = Counter()
-    rescrape_ids: list[int] = []
+    needs = RescrapeNeeds()
     total = len(current)
     done = 0
     for key, group_ids in ids_by_group.items():
@@ -219,19 +261,11 @@ async def run(
                 else:
                     result.skipped_changed += 1
             elif verdict.outcome is RejudgeOutcome.NEEDS_RESCRAPE and verdict.metadata_id is not None:
-                rescrape_ids.append(verdict.metadata_id)
+                needs.add(verdict)
             if on_progress is not None and (done % 20 == 0 or done == total):
                 await on_progress(done, total, f"已判 {done}/{total}")
     result.counts = dict(counter)
     result.applied = dict(applied)
-    if rescrape_needed and rescrape_ids:
-        result.rescrape_metadata_ids = list(dict.fromkeys(rescrape_ids))
-        payloads = []
-        for metadata_id in result.rescrape_metadata_ids:
-            payload = await rescrape_payload_for(ctx.repo, metadata_id)
-            if payload is not None:
-                payloads.append(payload)
-        if payloads:
-            created = await ctx.repo.submit_scrape_tasks(payloads)
-            result.follow_up_task_ids = [task.id for task, _ in created if task.id is not None]
+    if rescrape_needed and needs.sites:
+        result.rescrape_metadata_ids, result.follow_up_task_ids = await needs.submit(ctx)
     return result

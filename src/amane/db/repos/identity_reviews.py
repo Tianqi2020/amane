@@ -1,7 +1,7 @@
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from sqlalchemy import select as sa_select
@@ -19,6 +19,8 @@ from ...parsing import (
     duration_judgeable,
     explain_duration_gap,
     judge_duration_group,
+    matching_site_runtimes,
+    mgs_runtime_sites,
 )
 from ..models import (
     IdentityResolution,
@@ -42,7 +44,28 @@ def _identity_state(snapshot: Any) -> str | None:
     return str(mark["state"]) if isinstance(mark, dict) and mark.get("state") else None
 
 
-def _recheck_passed(review: IdentityReview, *, at: datetime) -> None:
+MGS_PROBE_TTL = timedelta(days=30)
+"""补抓 MGS 的记号 (``mgs_probe``) 的有效期: 过期后重审可以再排一次 (补抓失败 / 站点当时没有的, 之后可能有了)."""
+
+
+def mgs_probe_fresh(differences: Sequence[dict[str, Any]], now: datetime | None = None) -> bool:
+    """审核行的 ``differences`` 里有没有未过期的 ``mgs_probe`` 记号 (带 ``at`` 的 ISO 时间; 读不出时间按过期算)."""
+    current = now or _utcnow()
+    for item in differences:
+        if item.get("context") != "mgs_probe":
+            continue
+        try:
+            at = datetime.fromisoformat(str(item.get("at")))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=current.tzinfo)
+        if current - at < MGS_PROBE_TTL:
+            return True
+    return False
+
+
+def _recheck_passed(review: IdentityReview, *, at: datetime, context: list[dict[str, Any]] | None = None) -> None:
     """待审结案为「重新核对通过」: 旧结论 (判定、把握、理由、差别) 追加进 ``prior_findings`` 留痕, 再从本行清掉.
 
     不清的话列表与按列分类的脚本会把上一次的结论 (例如 verdict=no) 当成现状; 没有旧结论 (verdict 为空) 的行不再追加.
@@ -65,7 +88,7 @@ def _recheck_passed(review: IdentityReview, *, at: datetime) -> None:
     review.reason = ""
     review.file_duration = None
     review.difference_reasons = []
-    review.differences = []
+    review.differences = list(context or [])  # 只留「上下文」项 (如 MGS 配信版的依据), 不进接口的差异列表
     review.status = IdentityReviewStatus.RESOLVED
     review.resolution = IdentityResolution.RECHECKED
 
@@ -433,6 +456,30 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 return group
         return CopyGroup()
 
+    async def mark_mgs_probe(self, review_ids: Sequence[int]) -> int:
+        """给这些待确认的片长不符审核记一笔「已排过补抓 MGS」(上下文项 ``mgs_probe``, 带时间, ``MGS_PROBE_TTL`` 内有效): 补抓没拿到时这段时间内重审不再重复排. 返回写了几条."""
+        if not review_ids:
+            return 0
+        now = _utcnow()
+        written = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for review_id in review_ids:
+                review = await session.get(IdentityReview, review_id)
+                if (
+                    review is None
+                    or review.status is not IdentityReviewStatus.PENDING
+                    or review.kind is not IdentityReviewKind.DURATION
+                    or mgs_probe_fresh(review.differences, now)
+                ):
+                    continue
+                kept = [d for d in review.differences if d.get("context") != "mgs_probe"]  # 过期的换成新的
+                review.differences = [*kept, {"context": "mgs_probe", "at": now.isoformat()}]
+                session.add(review)
+                written += 1
+            await session.commit()
+        return written
+
     async def duration_group_files(self, media_file_id: int) -> list[int]:
         """这个文件所在「一份副本」的全部文件 id (按 id 升序); 没有绑定影片时只有它自己."""
         async with self._session() as session:
@@ -520,7 +567,8 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             await acquire_write_lock(session)
             metadata = await session.get(Metadata, metadata_id)
             runtime = metadata.runtime if metadata is not None else None
-            site_runtimes = self._site_runtimes(metadata.raw) if metadata is not None else []
+            site_map = self._site_runtime_map(metadata.raw) if metadata is not None else {}
+            site_runtimes = list(site_map.values())
             stmt = select(MediaFile).where(col(MediaFile.metadata_id) == metadata_id)
             files = [
                 CopyFile(m.id, m.library_id, m.path, m.duration)
@@ -539,9 +587,9 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
             now = _utcnow()
             primaries = {group[0].id for group in groups}
 
-            def withdraw(review: IdentityReview) -> None:
+            def withdraw(review: IdentityReview, context: list[dict[str, Any]] | None = None) -> None:
                 review.metadata_id = metadata_id
-                _recheck_passed(review, at=now)
+                _recheck_passed(review, at=now, context=context)
                 review.updated_at = now
                 session.add(review)
 
@@ -570,9 +618,16 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 mismatch = judge_duration_group(
                     runtime, durations, percent=tolerance_percent, minutes=tolerance_minutes
                 )
-                if mismatch is None:
+                # 任一已通过身份核对的来源片长对得上就不算不符 (DMM 只有 DVD 片长, 文件常是 MGS 配信版, 带特典、更长).
+                hits = (
+                    matching_site_runtimes(site_map, durations, percent=tolerance_percent, minutes=tolerance_minutes)
+                    if mismatch is not None
+                    else {}
+                )
+                mgs_context = self._mgs_context(site_map, hits)
+                if mismatch is None or hits:
                     if review is not None and review.status is IdentityReviewStatus.PENDING:
-                        withdraw(review)
+                        withdraw(review, context=mgs_context if hits else None)
                         result.cleared_files.extend(f.id for f in group)
                     continue
                 gap = explain_duration_gap(
@@ -592,7 +647,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 ):
                     # 同一部影片、同样的标称与实际: 待确认的不刷新、确认过的不回到待审; 只有差距说明变了时就地更新说明
                     # (状态、请求分组、更新时间都不动: 说明只用于展示).
-                    context = self._duration_gap_context(gap)
+                    context = [*self._duration_gap_context(gap), *mgs_context, *self._kept_probe(review)]
                     if [d for d in review.differences if d.get("context")] != context:
                         review.differences = [*self._duration_differences(mismatch), *context]
                         session.add(review)
@@ -607,7 +662,12 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                 review.reason = mismatch.reason
                 review.file_duration = mismatch.total_seconds
                 review.difference_reasons = ["duration_mismatch"]
-                review.differences = [*self._duration_differences(mismatch), *self._duration_gap_context(gap)]
+                review.differences = [
+                    *self._duration_differences(mismatch),
+                    *self._duration_gap_context(gap),
+                    *mgs_context,
+                    *self._kept_probe(review),
+                ]
                 review.status = IdentityReviewStatus.PENDING
                 review.resolution = None
                 review.updated_at = now
@@ -621,19 +681,39 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         return [{"field": "runtime", "nfo": mismatch.runtime_minutes, "online": mismatch.actual_minutes}]
 
     @staticmethod
-    def _site_runtimes(raw: dict[str, dict[str, Any]]) -> list[int | None]:
-        """各站快照里的标称片长. 只取真正的站: 去掉旧 NFO (用户文件这边的证据, 不是站)、过时的快照与身份核对打了标记的站
-        (``current_sources``), 再去掉降级 (同作品、不同商品, 片长本来就差很远) 与存疑 (片长不可靠) 的站; 放行的站照常算."""
-        runtimes: list[int | None] = []
+    def _site_runtime_map(raw: dict[str, dict[str, Any]]) -> dict[str, int | None]:
+        """各站快照里的标称片长 (站名 -> 片长, 同站多个语言节点取第一个有值的). 只取真正的站: 去掉旧 NFO (用户文件这边的证据, 不是站)、
+        过时的快照与身份核对打了标记的站 (``current_sources``), 再去掉降级 (同作品、不同商品, 片长本来就差很远) 与存疑 (片长不可靠) 的站; 放行的站照常算."""
+        runtimes: dict[str, int | None] = {}
         for key, snap in current_sources(raw).items():
-            if key.split(":", 1)[0] == str(SiteName.LOCAL_NFO) or _identity_state(snap) in (
-                IDENTITY_DEMOTED,
-                IDENTITY_DISPUTED,
-            ):
+            site = key.split(":", 1)[0]
+            if site == str(SiteName.LOCAL_NFO) or _identity_state(snap) in (IDENTITY_DEMOTED, IDENTITY_DISPUTED):
                 continue
             value = snap.get("runtime") if isinstance(snap, dict) else None
-            runtimes.append(value if isinstance(value, int) and not isinstance(value, bool) else None)
+            runtime = value if isinstance(value, int) and not isinstance(value, bool) else None
+            if runtimes.get(site) is None:
+                runtimes[site] = runtime
         return runtimes
+
+    @classmethod
+    def _site_runtimes(cls, raw: dict[str, dict[str, Any]]) -> list[int | None]:
+        return list(cls._site_runtime_map(raw).values())
+
+    @staticmethod
+    def _mgs_context(site_map: dict[str, int | None], hits: dict[str, int]) -> list[dict[str, Any]]:
+        """MGS 配信页的片长说明 (「上下文」项): ``matched`` 为真 = 文件对上的是 MGS 片长 (MGS 配信版, 可能含特典), 不是不符;
+        MGS 有片长但没对上也记下 (``matched`` 为假), 审核卡上给人参考. 与 DMM 片长一致时不算「配信版」."""
+        mgs = mgs_runtime_sites(site_map)
+        if not mgs:
+            return []
+        hit = next((site for site in hits if site in mgs), None)
+        site = hit or next(iter(mgs))
+        return [{"context": "mgs_edition", "site": site, "runtime": mgs[site], "matched": hit is not None}]
+
+    @staticmethod
+    def _kept_probe(review: IdentityReview | None) -> list[dict[str, Any]]:
+        """补抓 MGS 的请求记号 (``mark_mgs_probe``): 刷新说明时保留, 免得重审又排一次补抓."""
+        return [d for d in (review.differences if review is not None else []) if d.get("context") == "mgs_probe"]
 
     @staticmethod
     def _duration_gap_context(gap: DurationGap | None) -> list[dict[str, Any]]:

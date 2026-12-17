@@ -29,6 +29,7 @@ _SITE_GROUPS = {
     "r18dev": "dmm",
     "wayback_dmm": "dmm",
     "wayback_official": "official",
+    "wayback_mgstage": "mgstage",
     "sougouwiki": "sougouwiki_film",
     "minnano": "minnano_film",
 }
