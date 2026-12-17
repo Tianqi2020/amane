@@ -242,6 +242,10 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         f"{_PROXY_POOL}::TestPlanExpansion::test_same_egress_group_shares_group_key",
     ),
     "scraping.site_config.*.proxy_exits": (f"{_PROXY_POOL}::TestPlanExpansion::test_expansion",),
+    "network.default_exits": (
+        "tests/net/test_rate_buckets.py::test_default_exits_apply_only_to_sites_without_account_or_own_route",
+        "tests/net/test_rate_buckets.py::test_empty_default_exits_changes_nothing",
+    ),
     "scraping.site_config.*.exit_region": (f"{_PROXY_POOL}::TestPlanExpansion::test_expansion",),
     "scraping.site_config.*.rate_limit_scope": (
         f"{_PROXY_POOL}::TestWebClientIntegration::test_scope_site_shares_one_limiter_and_scope_exit_splits_per_group",
@@ -539,7 +543,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "worker.max_parked": (
         "tests/scheduler/test_slot_park.py::test_max_parked_zero_behaves_like_upstream",
         "tests/scheduler/test_slot_park.py::test_parked_task_frees_a_slot_and_resume_blocks_further_claims",
-        f"{_WORKER_SWAP}::test_worker_max_parked_defaults_to_concurrency_and_rebuilds",
+        f"{_WORKER_SWAP}::test_worker_max_parked_defaults_to_200_and_rebuilds",
     ),
     "worker.held_types": (
         "tests/scheduler/test_held_types.py::test_held_type_not_claimed_then_released_and_hot_applied",

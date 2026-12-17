@@ -1671,6 +1671,10 @@
             "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = independent"
           }
         }
+      },
+      "default_exits": {
+        "label": "Default exits for sites without an account",
+        "description": "A site that has no exits of its own, would use the global proxy (Use proxy on, no site proxy) and has no cookie uses these exits instead: each exit (public IP) gets its own copy of the site's rate limit and each request goes to the exit that frees up first, so more exits means faster. javdb / javlibrary are not affected. Sites that need a Japanese IP (DMM etc.) also go through here, so only list exits in the same region as the global proxy. Empty = off"
       }
     },
     "worker": {
@@ -1680,7 +1684,7 @@
       },
       "max_parked": {
         "label": "Queue-wait parking limit",
-        "description": "Tasks whose third-stage fetches are all waiting in a rate-limit queue (e.g. javdb) give up their worker slot; at most this many may be parked at once. A parked task still shows as running but no longer counts toward concurrency, so other tasks can start. Empty = half of concurrency (at least 2); 0 = off (waiting tasks keep their slot)"
+        "description": "A task whose requests have all been waiting at a rate-limit gate (e.g. javdb's interval) for 3 seconds gives up its worker slot, in any stage and for any task type; at most this many may be parked at once. A parked task still shows as running but no longer counts toward concurrency, so tasks that do not need that site can start. It takes a slot back once it gets its permit. Waiting requests are let through by task priority. Empty = 200; 0 = off (waiting tasks keep their slot)"
       },
       "poll_interval": {
         "label": "Poll Interval",
@@ -3327,6 +3331,9 @@
     "disabled": "off",
     "add": "Add an exit…",
     "empty": "No exit chosen: keeps using Use proxy / Site proxy",
+    "emptyDefault": "No default exits: sites without an account keep using the global proxy",
+    "singleHint": "One account, one exit: only one can be chosen; picking another replaces it",
+    "singleOnly": "An account site can only use one exit: only the first one is used now, remove the others",
     "missing": "\"{{names}}\" is not in the proxy pool; save the pool on the Network page first",
     "poolEmpty": "The proxy pool is empty: add exits on the Network page and save",
     "remove": "Remove {{name}}",
@@ -3335,7 +3342,14 @@
       "empty": "No site is using the proxy pool right now, or nothing has been requested since startup",
       "ok": "OK",
       "cooling": "Cooling {{seconds}} s · {{host}}",
-      "down": "Unreachable {{seconds}} s"
+      "down": "Unreachable {{seconds}} s",
+      "bucketsTitle": "Rate-limit buckets (host × exit)",
+      "bucketsEmpty": "Just started, no requests yet",
+      "waiting": "{{n}} waiting",
+      "sent": "{{hour}} in the last hour · {{day}} in 24 h",
+      "exitSite": "site proxy",
+      "exitGlobal": "global proxy",
+      "exitDirect": "direct"
     }
   },
   "ui": {
