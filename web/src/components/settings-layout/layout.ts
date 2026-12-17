@@ -118,15 +118,28 @@ export const SETTINGS_LAYOUT = [
             fields: ["rate_limits", "default_rate_limit"],
             advanced: ["rate_limits", "default_rate_limit"],
           },
+
+          // (fork) 原「网络与浏览器」页
+          {
+            section: "network",
+            fields: [
+              "proxy",
+              "timeout",
+              "max_retries",
+              "tls_insecure_hosts",
+              "host_gate_actor_first",
+              "browser",
+            ],
+            advanced: ["max_retries", "tls_insecure_hosts", "host_gate_actor_first"],
+          },
+          { section: "network", title: "proxyExits", fields: ["proxy_exits"] }, // (fork) 代理池
+
+          // (fork) 原「r18.dev 数据库」页
+          {
+            section: "r18",
+            advanced: ["db_name", "read_user", "read_password", "read_timeout", "psql_path"],
+          },
         ],
-      },
-      {
-        id: "unmask",
-        blocks: [{ section: "unmask", advanced: ["tag_exclude_sources"] }],
-      },
-      {
-        id: "actor_scraping",
-        blocks: [{ section: "actor_scraping", advanced: ["gfriends_repo"] }],
       },
       {
         id: "images",
@@ -166,11 +179,8 @@ export const SETTINGS_LAYOUT = [
           },
           // (fork) 原在「整理前检查」页: 同属图片怎么处理
           { section: "scraping", title: "existingImages", fields: ["keep_existing_images"] },
-        ],
-      },
-      {
-        id: "art",
-        blocks: [
+
+          // (fork) 原「水印与超分」页
           { section: "watermark" },
           {
             section: "sr",
@@ -183,6 +193,24 @@ export const SETTINGS_LAYOUT = [
               "concurrency",
             ],
           },
+        ],
+      },
+      {
+        id: "actor_scraping",
+        blocks: [
+          { section: "actor_scraping", advanced: ["gfriends_repo"] },
+          // (fork) 原「变性/伪娘类演员标记」页
+          { section: "performer_flag" },
+        ],
+      },
+      {
+        id: "names",
+        blocks: [
+          { section: "unmask", advanced: ["tag_exclude_sources"] },
+          // (fork) 原「片商 / 厂牌名」页
+          { section: "facet_names", advanced: ["studio_order", "publisher_order", "exclude"] },
+          // (fork) 原「重名查重」页
+          { section: "facet_dedup", advanced: ["min_confidence"] },
         ],
       },
     ],
@@ -203,29 +231,30 @@ export const SETTINGS_LAYOUT = [
             title: "organizeChecks",
             fields: ["duplicate_check", "series_folder_check", "gate_disabled_kinds"],
           },
+
+          // (fork) 原「媒体库默认模板」页
+          { section: "library_defaults" },
         ],
       },
-      { id: "library_defaults", blocks: [{ section: "library_defaults" }] },
       { id: "media_server", blocks: [{ section: "media_server" }] },
-      { id: "discard", blocks: [{ section: "discard", advanced: ["recovery_percent"] }] },
       {
         id: "cleanup",
-        blocks: [{ section: "legacy_cleanup" }, { section: "trash" }],
+        blocks: [
+          { section: "discard", advanced: ["recovery_percent"] },
+          // (fork) 清除旧文件 / 回收站
+          { section: "legacy_cleanup" },
+          { section: "trash" },
+        ],
       },
     ],
   },
   {
     id: "library",
     pages: [
-      { id: "facet_dedup", blocks: [{ section: "facet_dedup", advanced: ["min_confidence"] }] },
       {
-        id: "facet_names",
-        blocks: [
-          { section: "facet_names", advanced: ["studio_order", "publisher_order", "exclude"] },
-        ],
+        id: "library_view",
+        blocks: [{ section: "completeness" }, { section: "feature_tags" }],
       },
-      { id: "performer_flag", blocks: [{ section: "performer_flag" }] },
-      { id: "reviews", blocks: [{ section: "reviews" }] }, // (fork) 审核重审
       {
         id: "forum", // (fork) 论坛下载 (x1080x / x999x)
         blocks: [
@@ -250,10 +279,6 @@ export const SETTINGS_LAYOUT = [
           },
         ],
       },
-      {
-        id: "library_view",
-        blocks: [{ section: "completeness" }, { section: "feature_tags" }],
-      },
     ],
   },
   {
@@ -272,6 +297,10 @@ export const SETTINGS_LAYOUT = [
               "timeout",
             ],
           },
+
+          // (fork) 原「智能体与语义检索」页
+          { section: "agent", advanced: ["max_tokens", "retry_initial_s", "retry_max_s"] },
+          { section: "semantic" }, // (fork) 原在「片库显示与检索」页: 语义检索是助理的检索工具
         ],
       },
       {
@@ -301,13 +330,9 @@ export const SETTINGS_LAYOUT = [
             ],
             advanced: ["rate_limit", "cli_max_concurrency", "cli_timeout", "cli_workdir"],
           },
-        ],
-      },
-      {
-        id: "agent",
-        blocks: [
-          { section: "agent", advanced: ["max_tokens", "retry_initial_s", "retry_max_s"] },
-          { section: "semantic" }, // (fork) 原在「片库显示与检索」页: 语义检索是助理的检索工具
+
+          // (fork) 原「审核重审」页
+          { section: "reviews" },
         ],
       },
     ],
@@ -315,24 +340,12 @@ export const SETTINGS_LAYOUT = [
   {
     id: "system",
     pages: [
-      { id: "ui", blocks: [{ section: "ui" }] }, // (fork) 显示的功能
-      { id: "test_mode", blocks: [{ section: "test_mode" }] },
       {
-        id: "network",
+        id: "ui",
         blocks: [
-          {
-            section: "network",
-            fields: [
-              "proxy",
-              "timeout",
-              "max_retries",
-              "tls_insecure_hosts",
-              "host_gate_actor_first",
-              "browser",
-            ],
-            advanced: ["max_retries", "tls_insecure_hosts", "host_gate_actor_first"],
-          },
-          { section: "network", title: "proxyExits", fields: ["proxy_exits"] }, // (fork) 代理池
+          { section: "ui" },
+          // (fork) 原「测试模式」页
+          { section: "test_mode" },
         ],
       },
       {
@@ -353,15 +366,6 @@ export const SETTINGS_LAYOUT = [
         blocks: [
           { section: "sources" },
           { section: "logging", advanced: ["debug_capture_images", "debug_capture_videos"] },
-        ],
-      },
-      {
-        id: "r18",
-        blocks: [
-          {
-            section: "r18",
-            advanced: ["db_name", "read_user", "read_password", "read_timeout", "psql_path"],
-          },
         ],
       },
     ],

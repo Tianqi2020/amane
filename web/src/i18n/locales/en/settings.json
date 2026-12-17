@@ -33,7 +33,8 @@
     "r18": "r18.dev database",
     "javlibrary_sync": "JavLibrary sync",
     "forum": "Forum download",
-    "ui": "Visible features"
+    "ui": "Visible features",
+    "reviews": "Review re-judge"
   },
   "layout": {
     "groups": {
@@ -46,33 +47,22 @@
     },
     "pages": {
       "sources": "Sources & values",
-      "sites": "Sites",
-      "unmask": "Unmasking",
+      "sites": "Sites & network",
+      "images": "Images & art",
       "actor_scraping": "Actors",
-      "images": "Images & trailers",
-      "art": "Watermark & upscaling",
-      "nfo": "NFO content & pre-organize checks",
-      "library_defaults": "Library templates",
+      "names": "Names",
+      "nfo": "Organize rules",
       "media_server": "Media server",
-      "discard": "Discard",
-      "cleanup": "Legacy files & trash",
-      "facet_dedup": "Duplicate names",
-      "facet_names": "Studio / label names",
-      "performer_flag": "Performer flag",
+      "cleanup": "Discard & trash",
       "library_view": "Library display",
-      "llm": "Translation",
-      "ruling": "LLM rulings & dedup",
-      "agent": "Agent & semantic search",
-      "test_mode": "Test mode",
-      "network": "Network & browser",
+      "forum": "Forum download",
+      "llm": "LLM services",
+      "ruling": "Review & rulings",
+      "ui": "General",
       "tasks": "Tasks, file monitoring & checks",
       "data": "Sources DB & logs",
-      "r18": "r18.dev database",
       "other": "Other (ungrouped)",
-      "javlibrary_sync": "JavLibrary sync",
-      "forum": "Forum download",
-      "ui": "Visible features",
-      "reviews": "Review re-judge"
+      "javlibrary_sync": "JavLibrary sync"
     },
     "blocks": {
       "sourceOrder": "Source order & values",
@@ -92,7 +82,7 @@
       "images": "Which images to download, how posters are cropped from covers, how placeholder images from delisted sources are detected, and how long local trailer copies are kept.",
       "organizeChecks": "When one of these problems is found, the movie is not organized and goes to conflict review.",
       "existingImages": "What to do with images already at the library path when organizing.",
-      "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own pages; the three are independent. Whether rulings use the LLM is toggled in the Legacy NFO import block above.",
+      "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own settings on the LLM services page; the three are independent. Whether rulings use the LLM is toggled in the Legacy NFO import block above.",
       "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit).",
       "nfoImport": "Read the legacy NFO next to the video during scraping and compare it with online data. Whether conflicts go to the LLM uses the settings in the \"LLM rulings & dedup\" block below."
     },
