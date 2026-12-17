@@ -1,3 +1,8 @@
+"""同名区分年份的别名不会被第 6 条 (作品标题 / 伏字 / 留言) 删掉."""
+
+import pytest
+
+from amane.parsing.alias_clean import clean_actor_alias
 
 
 @pytest.mark.parametrize("alias", ["橋本ありな(2013)", "橋本ありな（2013）", "高瀬りな2020"])
