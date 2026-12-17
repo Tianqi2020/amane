@@ -43,6 +43,7 @@
       "submitted": "Search task submitted",
       "disabled": "Nothing is searched while the master switch is off",
       "nextAuto": "Next automatic search: {{time}}",
+      "retryAt": "Postponed (you are using the computer or the screen is locked); will retry at {{time}}",
       "failed": "Submit failed"
     },
     "tracking": "Tracking {{total}}, still looking for {{active}}, found {{found}}",
@@ -58,7 +59,9 @@
   },
   "links": {
     "title": "Forum links",
-    "description": "Download links found on the forum, grouped by film number. They are only copied, never opened or submitted automatically",
+    "description": "Download links found on the forum, grouped by film number. They are only copied, never opened or submitted automatically (use the icon to open the original post in a new tab). Post order and quality order are set in Settings > Forum",
+    "openPost": "Open the original post",
+    "openPostNamed": "Open the original post: {{title}}",
     "tabs": {
       "links": "Links",
       "tracking": "Tracking"
@@ -67,7 +70,7 @@
       "number": "Filter by number",
       "sources": "Source",
       "firstOnly": "First source with results only",
-      "firstOnlyHint": "Keep only the highest-priority source that has results for each number (the order is set in Settings > Forum)",
+      "firstOnlyHint": "Keep only the highest-priority source that has results for each number (the source order is set in Settings > Forum)",
       "title": "Filter"
     },
     "source": {
@@ -131,7 +134,7 @@
     "loadFailed": "Failed to load",
     "retry": "Retry",
     "qrMissing": "QR image unavailable",
-    "alsoIn_one": "Also in {{count}} other post (hover for the title)",
-    "alsoIn_other": "Also in {{count}} other posts (hover for titles)"
+    "alsoIn_one": "Also in {{count}} other post (hover the icon for the title, click to open)",
+    "alsoIn_other": "Also in {{count}} other posts (hover the icons for titles, click to open)"
   }
 }
