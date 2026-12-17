@@ -151,7 +151,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             # 先清掉无效关联 (没有影片的系列、联动作品错挂等), 它们会回到「没有清单」里按新规则重新解析.
             run.pruned = await self._repo.prune_series_catalog_links()
             pending = await self._repo.list_series_without_catalog()
-            catalog_ids = await self._repo.list_series_catalog_ids()
+            catalog_ids = await self._repo.list_series_catalog_ids(in_use_only=True)
 
         total = len(pending) + len(catalog_ids)
         done = 0
@@ -165,7 +165,9 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             if resolved is not None:
                 resolved_ids.append(resolved)
         # 全部刷新: 刚建的清单也在内, 以解析之后的清单表为准; 单个系列只刷新它自己的.
-        catalog_ids = await self._repo.list_series_catalog_ids() if refresh_all else [*catalog_ids, *resolved_ids]
+        catalog_ids = (
+            await self._repo.list_series_catalog_ids(in_use_only=True) if refresh_all else [*catalog_ids, *resolved_ids]
+        )
         if payload.subscribe:
             await self._repo.set_series_catalogs_subscribed(catalog_ids, True)
         for catalog_id in catalog_ids:

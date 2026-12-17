@@ -1166,7 +1166,6 @@ def build_handlers(
             SeriesKindClassifier(
                 repo,
                 build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
-                lambda: hot.facet_dedup.min_confidence,
             ),
         ),
         TaskType.FACET_DEDUP: FacetDedupHandler(

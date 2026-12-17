@@ -72,6 +72,16 @@ def test_split_finds_original_by_shared_title_start() -> None:
     assert not out.cases
 
 
+def test_split_at_exactly_seventy_percent_is_split() -> None:
+    rows = [
+        _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=100),
+        _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=70),
+        _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=30),
+    ]
+    out = classify_kinds(rows, "")
+    assert {n for n, v in out.verdicts.items() if v.kind is SeriesWorkKind.SPLIT} == {"SPL-4601", "SPL-4602"}
+
+
 @pytest.mark.parametrize(
     ("rows", "case_numbers"),
     [
@@ -83,6 +93,42 @@ def test_split_finds_original_by_shared_title_start() -> None:
             ],
             {"SPL-4601", "SPL-4602"},
             id="not-shorter-than-original",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=None),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=40),
+                _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=40),
+            ],
+            {"SPL-4601", "SPL-4602"},
+            id="original-runtime-unknown-goes-to-llm",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=120),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=None),
+                _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=40),
+            ],
+            {"SPL-4601", "SPL-4602"},
+            id="one-part-runtime-unknown-goes-to-llm",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=120),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=115),
+                _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=118),
+            ],
+            {"SPL-4601", "SPL-4602"},
+            id="sequel-only-a-few-minutes-shorter",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=120),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=85),
+                _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=40),
+            ],
+            {"SPL-4601", "SPL-4602"},
+            id="one-part-above-seventy-percent",
         ),
         pytest.param(
             [_e("SPL-4601", f"{LONG_TITLE} みはる"), _e("SPL-4602", f"{LONG_TITLE} みゆき")],

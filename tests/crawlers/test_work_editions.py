@@ -29,6 +29,8 @@ def _e(number: str, cid: str | None = None, title: str | None = None) -> Catalog
         (_e("STARS154BOD", "1stars00154bodr", "x （ブルーレイディスク）"), "STARS-154", FORM_BLURAY),
         (_e("RCT-203DOD", "1rct203redod", "x （DOD）"), "RCT-203", FORM_DOD),
         (_e("APNS-009DOD", "apns009dod", "x （DOD）"), "APNS-009", FORM_DOD),
+        # 厂牌本身以 TK 开头 (TKI): 不能把 TK 当前缀吃掉, 否则基础番号成了 I-005.
+        (_e("TKI-005DOD", "tki005dod", "x （DOD）"), "TKI-005", FORM_DOD),
         (_e("DOKS-630TA", "h_139doks630ta", "【数量限定】x"), "DOKS-630", FORM_BONUS),
         (_e("DORR-012TKA", "h_139dorr012tka", "【数量限定】x"), "DORR-012", FORM_BONUS),
         (_e("DORR-012TKB", "h_139dorr012tkb", "【数量限定】x"), "DORR-012", FORM_BONUS),

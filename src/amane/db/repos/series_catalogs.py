@@ -27,7 +27,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
-from .series_catalog_links import LinkPruneReport, foreign_reason, prune_links
+from .series_catalog_links import FOREIGN_LINK_ERROR, LinkPruneReport, foreign_reason, prune_links
 
 
 @dataclass(frozen=True)
@@ -152,8 +152,16 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 col(SeriesCatalogLink.series_id) == col(Series.id), col(SeriesCatalogLink.catalog_id).is_not(None)
             )
         )
+        # 已判定为联动作品的不再重复解析 (结论记在关联的 error 里); 要重判单个系列可按 series_id 指定.
+        settled = exists(
+            select(col(SeriesCatalogLink.series_id)).where(
+                col(SeriesCatalogLink.series_id) == col(Series.id),
+                col(SeriesCatalogLink.catalog_id).is_(None),
+                col(SeriesCatalogLink.error).like(f"{FOREIGN_LINK_ERROR}%"),
+            )
+        )
         async with self._session() as session:
-            stmt = select(Series).where(has_films, ~linked).order_by(col(Series.id))
+            stmt = select(Series).where(has_films, ~linked, ~settled).order_by(col(Series.id))
             return [
                 SeriesRef(id=row.id, name=row.name) for row in (await session.exec(stmt)).all() if row.id is not None
             ]
@@ -223,11 +231,19 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
 
     # --- 刷新 ---
 
-    async def list_series_catalog_ids(self, subscribed_only: bool = False) -> list[int]:
+    async def list_series_catalog_ids(self, subscribed_only: bool = False, *, in_use_only: bool = False) -> list[int]:
+        """清单 id; ``in_use_only`` 排除既没有本地系列关联、也没订阅的孤儿清单 (全量刷新不必联网刷新它们)."""
         async with self._session() as session:
             stmt = select(SeriesCatalog).order_by(col(SeriesCatalog.id))
             if subscribed_only:
                 stmt = stmt.where(col(SeriesCatalog.subscribed_at).is_not(None))
+            if in_use_only:
+                linked = exists(
+                    select(col(SeriesCatalogLink.series_id)).where(
+                        col(SeriesCatalogLink.catalog_id) == col(SeriesCatalog.id)
+                    )
+                )
+                stmt = stmt.where(linked | col(SeriesCatalog.subscribed_at).is_not(None))
             rows = (await session.exec(stmt)).all()
             return [row.id for row in rows if row.id is not None]
 
