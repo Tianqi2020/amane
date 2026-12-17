@@ -43,6 +43,7 @@ from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, Stag
 from .rescue_failures import RescueFailuresRepoMixin, RescueOutcome, RescueRecordResult  # (fork)
 from .review_rejudge import RejudgeLogNotFound, RejudgeUndoConflict, ReviewRejudgeRepoMixin  # (fork)
 from .schedules import SchedulesRepoMixin
+from .series_catalog_links import LinkPruneReport
 from .series_catalogs import (
     LibraryCover,
     SeriesAlert,
@@ -52,6 +53,8 @@ from .series_catalogs import (
     SeriesRef,
     SeriesWorkRow,
     UnresolvedSeries,
+    WorkKindUpdate,
+    WorkTraitsUpdate,
 )
 from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
 from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin, TranslationCandidateRow
@@ -100,6 +103,7 @@ __all__ = [
     "LibrariesRepoMixin",
     "LibraryCover",
     "LibrarySyncView",
+    "LinkPruneReport",
     "LinkRow",
     "MediaRepoMixin",
     "MetadataRepoMixin",
@@ -151,5 +155,7 @@ __all__ = [
     "UnresolvedSeries",
     "UnresolvedSummary",
     "WantedRow",
+    "WorkKindUpdate",
+    "WorkTraitsUpdate",
     "decisions_by_field",
 ]
