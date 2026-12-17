@@ -10619,6 +10619,29 @@ export const HotSettingsSchema = {
                     uncensored: [],
                     western: []
                 },
+                rescue_routes_seen: {
+                    amateur: [
+                        'avwiki_perfect'
+                    ],
+                    censored: [
+                        'wayback_dmm',
+                        'wayback_official',
+                        'wayback_mgstage',
+                        'avwiki',
+                        'sougouwiki_film',
+                        'minnano_film',
+                        'avbase',
+                        'javdatabase',
+                        'avwiki_perfect',
+                        'javtrailers',
+                        'surugaya'
+                    ],
+                    chinese: [],
+                    fc2: [],
+                    hentai: [],
+                    uncensored: [],
+                    western: []
+                },
                 costar_supplement: true,
                 costar_gap_narrow: true,
                 rescue_auto_retry: true,
@@ -28488,6 +28511,75 @@ export const ScrapingConfigSchema = {
             type: 'object',
             title: 'Rescue Routes',
             'x-frozen-keys': true
+        },
+        rescue_routes_seen: {
+            additionalProperties: {
+                items: {
+                    type: 'string',
+                    enum: [
+                        '10musume',
+                        '1pondo',
+                        'airav',
+                        'aurora',
+                        'avbase',
+                        'avsox',
+                        'avwiki',
+                        'avwiki_perfect',
+                        'c0930',
+                        'caribbeancom',
+                        'dahlia',
+                        'deeps',
+                        'dmm',
+                        'faleno',
+                        'fc2',
+                        'fc2club',
+                        'fc2ppvdb',
+                        'freejavbt',
+                        'getchu',
+                        'giga',
+                        'gloryquest',
+                        'h0930',
+                        'h4610',
+                        'heyzo',
+                        'hmv',
+                        'iqqtv',
+                        'jav321',
+                        'javbus',
+                        'javdatabase',
+                        'javdb',
+                        'javlibrary',
+                        'javtrailers',
+                        'kin8',
+                        'local_nfo',
+                        'mgstage',
+                        'minnano_film',
+                        'mousouzoku',
+                        'muramura',
+                        'nagae',
+                        'official',
+                        'pacopacomama',
+                        'prestige',
+                        'r18dev',
+                        'sougouwiki_film',
+                        'surugaya',
+                        'theporndb',
+                        'waap',
+                        'wayback_dmm',
+                        'wayback_mgstage',
+                        'wayback_official',
+                        'xcity'
+                    ]
+                },
+                type: 'array',
+                'x-ordered': true
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/ContentType'
+            },
+            type: 'object',
+            title: 'Rescue Routes Seen',
+            'x-frozen-keys': true,
+            'x-hidden': true
         },
         costar_supplement: {
             type: 'boolean',

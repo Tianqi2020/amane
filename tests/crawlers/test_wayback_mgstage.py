@@ -9,7 +9,7 @@ from amane.crawlers import archive
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import SearchQuery
 from amane.crawlers.sites.wayback_mgstage import WaybackMgstageCrawler, mgs_detail_url
-from amane.net.errors import FailureReason, SourceError
+from amane.net.errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError
 from amane.parsing.file_info import ContentType
 from amane.plugins.models import SourceTrait
 
@@ -144,3 +144,41 @@ class TestCrawler:
         with pytest.raises(SourceError) as info:
             await _crawler(web).fetch(SearchQuery("ABP-999"))
         assert info.value.reason is FailureReason.NOT_FOUND
+
+
+class TestOldLayout:
+    """2016~2019 年的真实存档页: 标题 ``<h1 class="tag">`` 前面有空的 ``<span>``, 第一个文本节点是空白."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("fixture", "number", "timestamp", "runtime", "title_head"),
+        [
+            ("wayback_mgstage_2016_abp395.html", "ABP-395", "20160928033501", 200, "僕のセフレは同じ高校に通う姉"),
+            ("wayback_mgstage_2019_abp803.html", "ABP-803", "20190707153201", 255, "緒方エレナの極上筆おろし 25"),
+        ],
+    )
+    async def test_real_old_page_yields_runtime(
+        self, fixture: str, number: str, timestamp: str, runtime: int, title_head: str
+    ) -> None:
+        web = AsyncMock()
+        web.get_bytes.side_effect = [f"{timestamp} 200 98726\n".encode(), (FIXTURES / fixture).read_bytes()]
+        meta = await _crawler(web).fetch(SearchQuery(number))
+        assert meta is not None
+        assert meta.runtime == runtime
+        assert meta.title is not None and meta.title.startswith(title_head)
+        assert meta.number == number
+
+
+class TestTransientFailures:
+    @pytest.mark.asyncio
+    async def test_http_429_on_the_page_is_rate_limited_not_not_found(self) -> None:
+        # 429 是「暂时拿不到, 可以再试」, 不能当「存档里没有 / 查无此片」(NOT_FOUND)
+        too_many = RequestError(
+            "https://web.archive.org/x", RequestFailure(kind=FailureKind.HTTP_STATUS, status=429, message="HTTP 429")
+        )
+        web = AsyncMock()
+        web.get_bytes.side_effect = [CDX.encode(), too_many, too_many]
+        with pytest.raises(SourceError) as info:
+            await _crawler(web).fetch(SearchQuery("ABP-999"))
+        assert info.value.reason is FailureReason.RATE_LIMITED
+        assert info.value.reason is not FailureReason.NOT_FOUND
