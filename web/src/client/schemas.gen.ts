@@ -18015,6 +18015,17 @@ export const MetadataDetailResponseSchema = {
             ],
             title: 'Trailer Local Url'
         },
+        poster_crop_source: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Poster Crop Source'
+        },
         completeness: {
             items: {
                 $ref: '#/components/schemas/CompletenessEntry'
