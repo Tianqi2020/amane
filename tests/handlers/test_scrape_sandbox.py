@@ -466,3 +466,35 @@ async def test_sandbox_still_drops_snapshots_judged_another_film(
             ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
         )
     assert sb.outcome is not None and sb.outcome.metadata.directors == []
+
+
+@pytest.mark.asyncio
+async def test_sandbox_keeps_the_second_actress_listed_by_independent_groups(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """B10 C5 (AVOP-258 / MVSD-330 / IPX-193): DMM 只给一位, javbus 与兜底站 (avbase / sougouwiki_film) 都给两位: 离线重算与真实刮削一致,
+    不因丢掉兜底站快照而退回 DMM 的短名单 (根因是 C1, 名单挑选规则本身没有问题)."""
+    data = {
+        DMM: yonaka(actors=["神納花"]),
+        BUS: yonaka(actors=["本庄優花", "神納花"]),
+        "avbase": yonaka(actors=["神納花", "本庄優花"]),
+        "sougouwiki_film": yonaka(actors=["神納花", "本庄優花"]),
+    }
+    metadata_id = await _scrape(repo, resource_store, data)
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None and stored.actors == ["神納花", "本庄優花"]
+    factory = Factory(data)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and factory.total_fetches() == 0
+    assert [a.name for a in sb.outcome.metadata.actors] == ["神納花", "本庄優花"]
