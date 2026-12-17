@@ -9233,6 +9233,30 @@ export const ForumLinkItemSchema = {
             ],
             title: 'Unzip Password'
         },
+        decoded_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decoded Url',
+            description: 'baidu_qr: 从二维码图片里解出的分享链接 (pan.baidu.com / yun.baidu.com; 只当文本, 不请求); 解不出为空, 界面照旧只显示图片'
+        },
+        decoded_code: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decoded Code',
+            description: 'baidu_qr: 二维码链接里 pwd 参数带的提取码'
+        },
         resource_id: {
             type: 'string',
             title: 'Resource Id'

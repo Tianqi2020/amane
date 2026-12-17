@@ -14,6 +14,7 @@
 - 登录窗口复用 `LoginWindowManager`, 只做了向后兼容的扩展: `LoginForm.form_optional` (表单找不到不判失败)、`launcher` 与 `login_check` 两个可注入参数. JavLibrary 的行为不变. 登录窗口固定可见; 账号密码由登录窗口自动预填, 人机验证和点登录由用户完成, 后台任务从不输入账号密码.
 - 浏览器配置目录用 `ProfileLock` 互斥: 登录窗口抢不到时返回 409 `browser_busy`, 后台任务抢不到时跳过本次 (`BROWSER_BUSY`; 任务结果带 `skipped` 与 `stopped=browser_busy`, 界面用黄色提示, 不显示成无事发生). 启动浏览器途中被取消也会关浏览器并放锁.
 - 只有明确证据才判登录失效: 页面带「請先登入」, 或会员接口 401 / 200 但无会员 `id`. 接口读不到 (异常、状态 0、5xx) 与页面读取失败都只是这一项失败.
+- **百度二维码转链接**: `baidu_qr` 行的图片用 `zxing-cpp` (纯 wheel, 无系统依赖) 解码 (`forum/qr_decode.py`), 结果存在 `forum_links.decode_status` (`ok` / `failed` / `rejected`, 空 = 没解过) / `decoded_url` / `decoded_code` (迁移只加列). 只采用 `pan.baidu.com` / `yun.baidu.com` 的 http(s) 链接 (无账号口令、无端口); 提取码取链接的 `pwd` (四位字母数字). 二维码内容不可信: 只当文本存, 不请求, 界面只显示 + 复制, 不做成可点链接; 没采用的 (读不出 / 别的域名 / 不是链接) 记 info 日志, 只写原因与链接 id (入库时还没有 id, 写帖子与图片名), 不写解出的内容. 新行在 `ingest.store_extraction` 写图片时就解; 存量行 (`decode_status` 为空) 在读 `/forum/links` 时补解 (`forum/qr_links.decode_pending`, 只读 `forum-downloads` 下的本地图片, 一次最多 200 行), 解过的 (失败的也标记) 不再解, 图片原样保留. 选在读清单时补而不是任务开头, 因为总开关关着时也要能看到存量结果. 来源排序与 `first_only` 仍按 `baidu_qr` 的位置.
 - 登录状态落盘 `<data_dir>/forum-state.json` (状态、最近登录时间与推迟后的重试时刻, 不含账号密码与 cookie). 登录失效发告警 `forum_login_required`, 人机验证过不去发 `forum_challenge_required`, 二者都使整个任务立即停止, 不重试.
 
 ## 下载与付费保护

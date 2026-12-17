@@ -104,6 +104,8 @@
     "extractCode": "Extract code",
     "unzipPassword": "Unzip password",
     "qrAlt": "Baidu Netdisk QR code",
+    "qrDecodedLink": "Link decoded from the QR code (text only)",
+    "qrDecodedCode": "Code from the QR code",
     "empty": "No links found yet. Add a number above, or enable the forum under Settings > Forum and search now",
     "add": {
       "placeholder": "Film numbers, separated by spaces or commas",

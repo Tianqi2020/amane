@@ -5576,6 +5576,18 @@ export type ForumLinkItem = {
      */
     unzip_password?: string | null;
     /**
+     * Decoded Url
+     *
+     * baidu_qr: 从二维码图片里解出的分享链接 (pan.baidu.com / yun.baidu.com; 只当文本, 不请求); 解不出为空, 界面照旧只显示图片
+     */
+    decoded_url?: string | null;
+    /**
+     * Decoded Code
+     *
+     * baidu_qr: 二维码链接里 pwd 参数带的提取码
+     */
+    decoded_code?: string | null;
+    /**
      * Resource Id
      */
     resource_id: string;
