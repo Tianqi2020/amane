@@ -455,7 +455,13 @@ def merge_actor_lists(
     if renames:
         for item in (*current, *primary_actors):
             item.name = renames.get(item.name, item.name)
-        support = {renames.get(name, name): keys for name, keys in support.items()}
+        merged: dict[str, set[str]] = {}
+        for name, keys in support.items():
+            merged.setdefault(renames.get(name, name), set()).update(keys)  # 改名后同名的合并佐证站
+        support = merged
+        # 改名后可能与名单里已有的人撞名 (中文写法与日文写法同时在名单里): 只留第一个
+        current = _dedup_names(current)
+        primary_actors = _dedup_names(primary_actors)
     # 佐证站: 同样列了补入者的其他来源也记进去 (超集来源之外的站点).
     for name, keys in support.items():
         person = FilmActor(name=name)
@@ -468,6 +474,17 @@ def merge_actor_lists(
         added_by={name: sorted(keys) for name, keys in support.items()},
         warnings=warnings,
     )
+
+
+def _dedup_names(actors: list[FilmActor]) -> list[FilmActor]:
+    """按名字去重保序 (C6 改名后可能撞名)."""
+    seen: set[str] = set()
+    out: list[FilmActor] = []
+    for item in actors:
+        if item.name not in seen:
+            seen.add(item.name)
+            out.append(item)
+    return out
 
 
 @dataclass(frozen=True)
