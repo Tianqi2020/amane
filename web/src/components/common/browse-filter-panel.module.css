@@ -1,5 +1,6 @@
 .panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--mantine-spacing-md);
   padding-block: 0.25rem var(--mantine-spacing-sm);
   min-width: 0;
@@ -7,6 +8,7 @@
 
 .section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: var(--mantine-spacing-sm);
 }
