@@ -1602,3 +1602,34 @@ async def test_slow_mirror_query_gives_up_without_failing_the_scrape(monkeypatch
     db.session.side_effect = slow_session
     monkeypatch.setattr(dmm_editions, "_MIRROR_TIMEOUT_S", 0.05)
     assert await dmm_editions._mirror_products(db, "START-331", None, MagicMock()) is None
+
+
+def _mono_reissue_html(cover_cid: str, sale: str, digital: str | None) -> str:
+    cover = f"https://pics.dmm.co.jp/mono/movie/adult/{cover_cid}/{cover_cid}ps.jpg"
+    rows = f"<tr><td>配信開始日：</td><td>{digital}</td></tr>" if digital else ""
+    return (
+        f'<html><head><meta property="og:image" content="{cover}"/></head><body><h1>T</h1>'
+        f"<table>{rows}<tr><td>発売日：</td><td>{sale}</td></tr></table></body></html>"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cid", "sale", "digital", "reissue"),
+    [
+        ("7gvg268so", "2018/10/18", "2016/02/18", True),  # so + 比配信日晚两年: 再版 (GVG-268)
+        ("1nsps675so", "2018/02/25", "2018/02/25", False),  # so + 同日: 普通版 (NSPS-675)
+        ("1nsps675so", "2018/02/25", None, False),  # 只有后缀、同页没有可比的日期: 不判再版 (聚合时再按别的站的日期判)
+        ("7gvg268", "2018/10/18", "2016/02/18", False),  # 没有后缀不判
+    ],
+)
+async def test_mono_reissue_suffix_needs_date_evidence(cid: str, sale: str, digital: str | None, reissue: bool) -> None:
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.return_value = _mono_reissue_html(cid, sale, digital)
+    url = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=" + cid.removesuffix("so") + "/"
+    meta = await DmmCrawler(client)._scrape_mono(url, {})
+    assert meta is not None
+    if reissue:
+        assert meta.release_physical is None and meta.release_reissue == sale.replace("/", "-")
+    else:
+        assert meta.release_physical == sale.replace("/", "-") and meta.release_reissue is None

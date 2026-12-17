@@ -383,3 +383,118 @@ async def test_unknown_tags_register_online_but_not_when_the_offline_adopt_refus
     online = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True))
     assert online.success
     assert await _review_rows(repo) > before  # 对照: 在线确实登记
+
+
+@pytest.mark.asyncio
+async def test_sandbox_keeps_rescue_site_snapshots_in_the_aggregate_without_a_request(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """B10 C1: 离线 / 沙盒下兜底站 (wayback_dmm) 的库内快照照常参与聚合, 不发请求."""
+    rescue = "wayback_dmm"
+    data = {**_data(), rescue: yonaka(plot="存档里的あらすじ", source_url="http://wb/x", external_id="wb-1")}
+    data[DMM] = yonaka()  # 主路由没有简介: 只有兜底站给
+    data[BUS] = yonaka(studio="Studio B")
+    metadata_id = await _scrape(repo, resource_store, data)
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None and rescue in stored.raw and stored.plot == "存档里的あらすじ"
+
+    factory = Factory(data)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    assert rescue in sb.raw
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        result = await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert result.success is True and sb.outcome is not None
+    assert factory.total_fetches() == 0
+    assert sb.outcome.metadata.plot == "存档里的あらすじ"
+    assert sb.outcome.field_sources["plot"] == rescue
+    assert rescue in sb.outcome.metadata.source_urls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["demoted", "disputed"])
+async def test_sandbox_keeps_work_level_fields_of_demoted_snapshots(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], state: str
+) -> None:
+    """B10 C4: 降级 / 存疑的快照 (同作品、不同商品) 数据本就当证据用; 只读快照时不请求, 不能整站丢掉 (ABF-225 的导演只有降级站给)."""
+    data = {DMM: yonaka(directors=["マサルパンサー"], plot="あらすじ"), BUS: yonaka(studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["_identity"] = {"state": state, "at": "2026-12-16T07:09:59+00:00", "site": DMM, "conflicts_with": []}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        result = await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert result.success is True and sb.outcome is not None
+    assert sb.outcome.metadata.directors == ["マサルパンサー"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["excluded", "held"])
+async def test_sandbox_still_drops_snapshots_judged_another_film(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], state: str
+) -> None:
+    """身份冲突 (排除 / 身份未定) 的快照照旧不进聚合, 不因 C4 的修法被捡回来."""
+    data = {DMM: yonaka(directors=["別の片の監督"]), BUS: yonaka(studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["_identity"] = {"state": state, "at": "2026-12-16T07:09:59+00:00", "site": DMM, "conflicts_with": [BUS]}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and sb.outcome.metadata.directors == []
+
+
+@pytest.mark.asyncio
+async def test_sandbox_keeps_the_second_actress_listed_by_independent_groups(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """B10 C5 (AVOP-258 / MVSD-330 / IPX-193): DMM 只给一位, javbus 与兜底站 (avbase / sougouwiki_film) 都给两位: 离线重算与真实刮削一致,
+    不因丢掉兜底站快照而退回 DMM 的短名单 (根因是 C1, 名单挑选规则本身没有问题)."""
+    data = {
+        DMM: yonaka(actors=["神納花"]),
+        BUS: yonaka(actors=["本庄優花", "神納花"]),
+        "avbase": yonaka(actors=["神納花", "本庄優花"]),
+        "sougouwiki_film": yonaka(actors=["神納花", "本庄優花"]),
+    }
+    metadata_id = await _scrape(repo, resource_store, data)
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None and stored.actors == ["神納花", "本庄優花"]
+    factory = Factory(data)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and factory.total_fetches() == 0
+    assert [a.name for a in sb.outcome.metadata.actors] == ["神納花", "本庄優花"]

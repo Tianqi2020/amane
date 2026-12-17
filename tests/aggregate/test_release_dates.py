@@ -31,6 +31,27 @@ class TestPick:
         assert picked.physical == ("2016-02-18", "r18dev:ja")
         assert picked.reissue == ("2018-10-18", "dmm")
 
+    def test_nsps675_so_cid_with_the_same_date_stays_the_entity_date(self) -> None:
+        """NSPS-675: 商品号带 so, 但各站都是 2018-02-25: 不是再版, DMM 的日期照常当实体日. 旧快照把它挪进 release_reissue 的也捡回来."""
+        cover = ["https://pics.dmm.co.jp/mono/movie/adult/1nsps675so/1nsps675sopl.jpg"]
+        fresh = MediaMetadata(number="NSPS-675", release_physical="2018-02-25", thumb_urls=cover)
+        old = MediaMetadata(number="NSPS-675", release_reissue="2018-02-25", thumb_urls=cover)
+        r18 = MediaMetadata(number="NSPS-675", release="2018-02-25", release_physical="2018-02-25")
+        for dmm in (fresh, old):
+            sources = [s for k, d in (("dmm", dmm), ("r18dev:ja", r18)) if (s := source_of(k, d)) is not None]
+            picked = pick_dates(sources)
+            assert picked.physical is not None and picked.physical[0] == "2018-02-25"
+            assert picked.dropped == [] and picked.reissue is None
+
+    def test_so_cid_without_any_other_date_is_kept(self) -> None:
+        dmm = MediaMetadata(
+            number="X-1",
+            release_physical="2018-10-18",
+            thumb_urls=["https://pics.dmm.co.jp/mono/movie/adult/7x1so/7x1sopl.jpg"],
+        )
+        picked = pick_dates([s for s in [source_of("dmm", dmm)] if s])
+        assert picked.physical == ("2018-10-18", "dmm") and picked.reissue is None
+
     @pytest.mark.parametrize("number", ["GAJK-001", "REAL-816", "REAL-825", "MDBK-222"])
     def test_relisted_dmm_date_dropped_when_another_site_is_near_the_digital_date(self, number: str) -> None:
         """DMM 重新上架: 实体日比自己的配信日晚两年, 别的独立站的实体日接近该配信日, 丢掉 DMM 的实体日."""
