@@ -16,7 +16,7 @@ import pytest
 from amane.forum.offscreen import (
     Guard,
     Win32WindowOps,
-    corner_position,
+    desktop_state,
     is_offscreen,
     primary_work_area,
     user_idle_seconds,
@@ -171,8 +171,8 @@ def test_move_to_corner_really_moves_window_on_hidden_desktop(maximized: bool) -
         ops.move_to_corner(handle)
         after = ops.window_info(handle)
         assert after is not None
-        x, y = corner_position(area)
-        assert abs(after.left - x) <= 16 and abs(after.top - y) <= 16, (after, area)
+        assert abs(after.right - area[2]) <= 16 and abs(after.bottom - area[3]) <= 16, (after, area)  # 贴工作区右下角
+        assert not after.maximized
         assert not is_offscreen(after, ops.virtual_screen_bounds())
 
     _on_hidden_desktop(body)
@@ -181,3 +181,8 @@ def test_move_to_corner_really_moves_window_on_hidden_desktop(maximized: bool) -
 def test_user_idle_seconds_reads_a_sane_value() -> None:
     idle = user_idle_seconds()
     assert idle is not None and 0 <= idle < 365 * 24 * 3600
+
+
+def test_desktop_state_is_one_of_the_known_values() -> None:
+    """只读查询 (OpenInputDesktop / 屏保 / 通知状态); 不断言具体值 (取决于这台机器当前的桌面状态)."""
+    assert desktop_state() in {"ok", "locked", "busy"}

@@ -28,11 +28,12 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import structlog
 
 from ..enums import ForumWindowMode
+from .errors import StopReason
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Sequence
@@ -55,7 +56,9 @@ WINDOW_WIDTH = 1280
 WINDOW_HEIGHT = 900
 CORNER_WIDTH = 680
 CORNER_HEIGHT = 520
-"""保持期间窗口的大小 (物理像素), 贴主屏工作区的右下角."""
+"""保持期间窗口外框的大小, 贴主屏工作区的右下角 (系统坐标系里的数值; 进程不是 DPI 感知时系统会按比例换算, 所以核对位置一律用 ``GetWindowRect`` 读到的实际大小)."""
+CORNER_TOLERANCE = 40
+"""保持期间窗口左上角与角落目标位置相差不超过这么多像素就算到位 (窗口边框、系统调整大小留的余量)."""
 MOVE_RETRY_S = 0.5
 MOVE_RETRY_MAX_S = 8.0
 """挪不走的窗口: 第一次 0.5 秒后重试, 之后每次翻倍, 最多 8 秒."""
@@ -67,6 +70,7 @@ SWP_NOOWNERZORDER = 0x0200
 SM_XVIRTUALSCREEN = 76
 SM_CXVIRTUALSCREEN = 78
 SPI_GETWORKAREA = 0x0030
+SPI_GETSCREENSAVERRUNNING = 0x0072
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +80,11 @@ class WindowInfo:
     top: int
     right: int
     bottom: int
+    maximized: bool = False
+
+    @property
+    def area(self) -> int:
+        return max(0, self.right - self.left) * max(0, self.bottom - self.top)
 
 
 def is_offscreen(window: WindowInfo, bounds: tuple[int, int]) -> bool:
@@ -146,7 +155,11 @@ class WindowOps(Protocol):
         ...
 
     def move_to_corner(self, handle: int) -> None:
-        """不激活地挪到主屏工作区右下角, 大小 ``CORNER_WIDTH`` x ``CORNER_HEIGHT`` (最大化的窗口先还原)."""
+        """不激活地挪到主屏工作区右下角 (普通窗口保持现有大小; 最大化的窗口一次 ``SetWindowPlacement`` 还原成 ``CORNER_WIDTH`` x ``CORNER_HEIGHT`` 的角落窗口)."""
+        ...
+
+    def work_area(self) -> tuple[int, int, int, int] | None:
+        """主显示器工作区 ``(left, top, right, bottom)``; 读不到为 ``None``."""
         ...
 
 
@@ -249,11 +262,17 @@ class Guard:
             return self._idle_delay(now)
         bounds = self.ops.virtual_screen_bounds()
         held = self.gate.held
+        area = self.ops.work_area() if held else None
+        main = max(windows, key=lambda w: w.area) if held else None
         moved = 0
         waiting = 0
         for window in windows:
-            # 保持: 窗口该在屏内 (在屏外的挪回角落); 放行: 窗口该在屏外 (在屏内的挪走)
-            if is_offscreen(window, bounds) is not held:
+            # 保持: 只管主窗口 (面积最大的; 弹出层不动), 它该在屏内角落; 放行: 所有窗口都该在屏外
+            if held and window is not main:
+                self.move_retry.pop(window.handle, None)
+                continue
+            needs = self._needs_corner(window, bounds, area) if held else not is_offscreen(window, bounds)
+            if not needs:
                 self.move_retry.pop(window.handle, None)
                 continue
             retry = self.move_retry.get(window.handle)
@@ -265,7 +284,7 @@ class Guard:
             else:
                 self.ops.move_offscreen(window.handle)
             moved += 1
-            self._check_moved(window.handle, bounds, now, want_offscreen=not held)
+            self._check_moved(window.handle, bounds, now, area=area, held=held)
         if moved:
             self.stable = 0
             return FAST_INTERVAL_S
@@ -275,10 +294,22 @@ class Guard:
         self.stable += 1
         return SLOW_INTERVAL_S if self.stable >= STABLE_SWEEPS else FAST_INTERVAL_S
 
-    def _check_moved(self, handle: int, bounds: tuple[int, int], now: float, *, want_offscreen: bool) -> None:
+    @staticmethod
+    def _needs_corner(window: WindowInfo, bounds: tuple[int, int], area: tuple[int, int, int, int] | None) -> bool:
+        """保持期间主窗口要不要挪 (回) 角落: 在屏外、最大化、或左上角偏离目标位置超过 ``CORNER_TOLERANCE``."""
+        if is_offscreen(window, bounds) or window.maximized:
+            return True
+        if area is None:
+            return False
+        x, y = corner_position(area, window.right - window.left, window.bottom - window.top)
+        return abs(window.left - x) > CORNER_TOLERANCE or abs(window.top - y) > CORNER_TOLERANCE
+
+    def _check_moved(
+        self, handle: int, bounds: tuple[int, int], now: float, *, area: tuple[int, int, int, int] | None, held: bool
+    ) -> None:
         """挪完用 ``GetWindowRect`` 核对. 没到目标位置: 第一次记 warning (只记位置, 不记标题), 之后按退避间隔重试."""
         after = self.ops.window_info(handle)
-        if after is None or is_offscreen(after, bounds) is want_offscreen:
+        if after is None or (not self._needs_corner(after, bounds, area) if held else is_offscreen(after, bounds)):
             self.move_retry.pop(handle, None)
             return
         previous = self.move_retry.get(handle)
@@ -288,7 +319,7 @@ class Guard:
             self.warned_move = True
             logger.warning(
                 "forum offscreen guard could not move window",
-                to="offscreen" if want_offscreen else "corner",
+                to="corner" if held else "offscreen",
                 left=after.left,
                 top=after.top,
                 right=after.right,
@@ -424,6 +455,7 @@ class Win32WindowOps:
         user32.GetSystemMetrics.argtypes = [ctypes.c_int]
         user32.IsZoomed.argtypes = [wintypes.HWND]
         user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.SetWindowPlacement.argtypes = [wintypes.HWND, ctypes.c_void_p]
         user32.GetForegroundWindow.restype = wintypes.HWND
         user32.GetForegroundWindow.argtypes = []
         self._user32 = user32
@@ -450,7 +482,11 @@ class Win32WindowOps:
             if pid.value in pids and user32.IsWindowVisible(hwnd):
                 rect = wintypes.RECT()
                 if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                    windows.append(WindowInfo(int(hwnd or 0), rect.left, rect.top, rect.right, rect.bottom))
+                    windows.append(
+                        WindowInfo(
+                            int(hwnd or 0), rect.left, rect.top, rect.right, rect.bottom, bool(user32.IsZoomed(hwnd))
+                        )
+                    )
             return True
 
         user32.EnumWindows(self._enum_proc(callback), 0)
@@ -481,7 +517,7 @@ class Win32WindowOps:
         rect = self._wintypes.RECT()
         if not self._user32.GetWindowRect(handle, self._ctypes.byref(rect)):
             return None
-        return WindowInfo(handle, rect.left, rect.top, rect.right, rect.bottom)
+        return WindowInfo(handle, rect.left, rect.top, rect.right, rect.bottom, bool(self._user32.IsZoomed(handle)))
 
     def virtual_screen_bounds(self) -> tuple[int, int]:
         left = int(self._user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
@@ -496,16 +532,46 @@ class Win32WindowOps:
         return int(handle), int(pid.value)
 
     def move_to_corner(self, handle: int) -> None:
-        """``SetWindowPos`` 挪到主屏工作区右下角, 不激活. 最大化的窗口先还原 (``SW_SHOWNOACTIVATE``, 不激活), 否则大小不生效."""
+        """挪到主屏工作区右下角, 不激活. 普通窗口 ``SetWindowPos`` 只改位置 (保持现有大小); 最大化的窗口用一次 ``SetWindowPlacement``
+        (``showCmd`` = ``SW_SHOWNOACTIVATE``, 普通位置 = 角落, ``CORNER_WIDTH`` x ``CORNER_HEIGHT``) 还原并放好, 不先还原再挪 (少一次闪动)."""
         area = primary_work_area()
         if area is None:
             return
-        x, y = corner_position(area)
-        if self._user32.IsZoomed(handle):
-            self._user32.ShowWindow(handle, SW_SHOWNOACTIVATE)
-        self._user32.SetWindowPos(
-            handle, None, x, y, CORNER_WIDTH, CORNER_HEIGHT, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
-        )
+        info = self.window_info(handle)
+        if info is None:
+            return
+        if info.maximized:
+            x, y = corner_position(area)
+            self._place_normal(handle, area, x, y, CORNER_WIDTH, CORNER_HEIGHT)
+            return
+        width, height = info.right - info.left, info.bottom - info.top
+        x, y = corner_position(area, width, height)
+        self._user32.SetWindowPos(handle, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+
+    def _place_normal(
+        self, handle: int, area: tuple[int, int, int, int], x: int, y: int, width: int, height: int
+    ) -> None:
+        wintypes = self._wintypes
+
+        class WindowPlacement(self._ctypes.Structure):
+            _fields_ = (
+                ("length", wintypes.UINT),
+                ("flags", wintypes.UINT),
+                ("showCmd", wintypes.UINT),
+                ("ptMinPosition", wintypes.POINT),
+                ("ptMaxPosition", wintypes.POINT),
+                ("rcNormalPosition", wintypes.RECT),
+            )
+
+        placement = WindowPlacement()
+        placement.length = self._ctypes.sizeof(WindowPlacement)
+        placement.showCmd = SW_SHOWNOACTIVATE
+        # 普通位置按工作区坐标 (相对工作区左上角), 任务栏在左 / 上时与屏幕坐标差一个偏移
+        placement.rcNormalPosition = wintypes.RECT(x - area[0], y - area[1], x - area[0] + width, y - area[1] + height)
+        self._user32.SetWindowPlacement(handle, self._ctypes.byref(placement))
+
+    def work_area(self) -> tuple[int, int, int, int] | None:
+        return primary_work_area()
 
 
 def primary_work_area() -> tuple[int, int, int, int] | None:
@@ -543,3 +609,93 @@ def user_idle_seconds() -> float | None:
         return None
     elapsed_ms = (int(kernel32.GetTickCount()) - int(info.dwTime)) & 0xFFFFFFFF  # 两个都是 32 位毫秒计数, 约 49 天回绕
     return elapsed_ms / 1000.0
+
+
+DesktopState = Literal["ok", "locked", "busy"]
+"""``ok`` 可以启动; ``locked`` 锁屏 / 屏保 / 输入桌面不是 Default (登录界面、UAC 提示); ``busy`` 有全屏程序 / 演示模式 / 勿扰."""
+
+
+def desktop_state() -> DesktopState | None:
+    """用户桌面现在能不能放一个会抢前台的窗口 (Windows 专用, 都是只读查询); 非 Windows 为 ``None``.
+
+    - 锁屏: ``OpenInputDesktop`` 打不开、或输入桌面名字不是 ``Default`` (锁屏、登录界面、UAC 都在别的桌面上; 打不开按不行算); 屏保在跑 (``SPI_GETSCREENSAVERRUNNING``).
+    - ``SHQueryUserNotificationState``: ``QUNS_NOT_PRESENT`` (锁屏) 算 locked; ``QUNS_BUSY`` / ``QUNS_RUNNING_D3D_FULL_SCREEN`` / ``QUNS_PRESENTATION_MODE`` 算 busy.
+    真机的锁屏、全屏场景没法在不动用户桌面的前提下实测, 判定偏保守: 拿不准就是不行.
+    """
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.OpenInputDesktop.restype = wintypes.HANDLE
+    user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    user32.GetUserObjectInformationW.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    desktop = user32.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_SWITCHDESKTOP
+    if not desktop:
+        return "locked"
+    try:
+        buffer = ctypes.create_unicode_buffer(256)
+        needed = wintypes.DWORD()
+        if not user32.GetUserObjectInformationW(
+            desktop, 2, buffer, ctypes.sizeof(buffer), ctypes.byref(needed)
+        ):  # UOI_NAME
+            return "locked"
+        if buffer.value.casefold() != "default":
+            return "locked"
+    finally:
+        user32.CloseDesktop(desktop)
+    running = wintypes.BOOL()
+    user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+    if user32.SystemParametersInfoW(SPI_GETSCREENSAVERRUNNING, 0, ctypes.byref(running), 0) and running.value:
+        return "locked"
+    state = ctypes.c_int()
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    shell32.SHQueryUserNotificationState.restype = ctypes.c_long
+    if shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0:
+        if state.value == 1:  # QUNS_NOT_PRESENT
+            return "locked"
+        if state.value in (2, 3, 4):  # QUNS_BUSY / QUNS_RUNNING_D3D_FULL_SCREEN / QUNS_PRESENTATION_MODE
+            return "busy"
+    return "ok"
+
+
+def launch_blocker(
+    mode: ForumWindowMode,
+    idle_minutes: int,
+    *,
+    platform: str | None = None,
+    idle_seconds: Callable[[], float | None] = user_idle_seconds,
+    state: Callable[[], DesktopState | None] = desktop_state,
+) -> StopReason | None:
+    """现在适不适合启动 / 重启会抢前台的后台浏览器: 适合为 ``None``, 否则返回推迟的原因.
+
+    只对 offscreen + Windows 且 ``idle_minutes`` > 0 判断 (其余一律适合). 先看桌面: 锁屏等 -> ``SCREEN_LOCKED``, 全屏 / 演示 -> ``USER_ACTIVE``;
+    再看空闲时长不足 ``idle_minutes`` 分钟 -> ``USER_ACTIVE``. 桌面状态或空闲时长读不到时不放行 (记 warning, 按 ``USER_ACTIVE`` 推迟).
+    """
+    if idle_minutes <= 0 or not guard_wanted(mode, sys.platform if platform is None else platform):
+        return None
+    try:
+        desktop = state()
+        idle = idle_seconds()
+    except Exception as exc:
+        logger.warning("forum launch check failed, postponing", error_class=type(exc).__name__)
+        return StopReason.USER_ACTIVE
+    if desktop == "locked":
+        return StopReason.SCREEN_LOCKED
+    if desktop == "busy":
+        return StopReason.USER_ACTIVE
+    if idle is None:
+        logger.warning("forum launch check: idle time unavailable, postponing")
+        return StopReason.USER_ACTIVE
+    if idle < idle_minutes * 60:
+        return StopReason.USER_ACTIVE
+    return None

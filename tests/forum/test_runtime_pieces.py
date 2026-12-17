@@ -73,7 +73,7 @@ def test_startup_window_follows_mode_and_platform(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(launcher, "primary_work_area", lambda: (48, 0, 1920, 1080))  # 任务栏在左边: 工作区不从 0 开始
     assert startup_window(ForumWindowMode.OFFSCREEN, "win32") == ((1240, 560), (680, 520))
     assert startup_window(ForumWindowMode.OFFSCREEN, "linux") == ((OFFSCREEN_POSITION, OFFSCREEN_POSITION), None)
-    assert startup_window(ForumWindowMode.VISIBLE, "win32") == (None, None)
+    assert startup_window(ForumWindowMode.VISIBLE, "win32") == (None, (1280, 800))  # 登录窗口: 写回默认大小
     assert startup_window(ForumWindowMode.HEADLESS, "win32") == (None, None)
     monkeypatch.setattr(launcher, "primary_work_area", lambda: None)  # 读不到工作区: 不写位置
     assert startup_window(ForumWindowMode.OFFSCREEN, "win32") == (None, None)
