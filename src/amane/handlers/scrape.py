@@ -60,8 +60,12 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
+<<<<<<< HEAD
 from ..aggregate.rescue import CostarReason, CostarStatus, evidence_raw, is_rescue_snapshot, written_raw
 from ..aggregate.same_number_cache import same_number_states
+=======
+from ..aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, evidence_raw, is_rescue_snapshot, written_raw
+>>>>>>> origin/fix/b12-cancel-by
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
@@ -692,7 +696,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         async def check_costar_identity(
             ids_by_name: Mapping[str, Collection[int]],
         ) -> dict[str, tuple[str, frozenset[str]]]:
-            return await self._repo.costar_identity_check(ids_by_name, payload.number)
+            checked = await self._repo.costar_identity_check(ids_by_name, payload.number)
+            for name in await self._repo.costar_male_names(list(ids_by_name)):  # (fork) 别的影片里有明确男优证据的不收
+                checked[name] = (CostarIdentity.MALE.value, frozenset())
+            return checked
 
         if payload.legacy_nfo and file is None:
             return TaskResult(success=False, error="旧 NFO 导入需要视频文件")
@@ -2427,7 +2434,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 screen = dataclasses.replace(screen, original=full_nfo_names)
             if screen.dropped:
                 nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
-        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order, other_film, fill_sites)
+        video_info = self._hot().video_info
+        comparisons = reconcile(
+            nfo,
+            metadata if online_found else None,
+            site_results,
+            order,
+            other_film,
+            fill_sites,
+            FileDuration(file_duration, video_info.duration_tolerance_percent, video_info.duration_tolerance_minutes)
+            if file_duration
+            else None,
+        )
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
         # (fork) 演员只看网上来源: 网上有名单就按网上定 (不问大模型, 旧 NFO 不作依据); 其余字段规则 1 先定, 余下的交给大模型, 大模型没定下的演员再套兜底规则.
         online_only: OnlineOnly | None = None

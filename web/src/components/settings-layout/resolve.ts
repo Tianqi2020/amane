@@ -21,6 +21,8 @@ export interface ResolvedBlock {
   advanced: string[];
   /** settings:layout.blocks.* 的键; 没有则用 section 名. */
   title: string | null;
+  /** (fork) 块在页内的锚点 (DOM id `settings-block-<anchor>`): 有 title 用 title, 否则用 section 名; 页内唯一. */
+  anchor: string;
   /** 这个 section 在整个设置页里第一次出现的块 (挂 section 专属卡片与说明). */
   primary: boolean;
 }
@@ -96,6 +98,7 @@ export function resolveSettingsLayout(root: JSONSchemaObject): ResolvedGroup[] {
           schema: pick(sectionSchema, keys),
           advanced,
           title: "title" in block ? (block.title as string) : null,
+          anchor: "title" in block ? (block.title as string) : block.section,
           primary: !seenSection.has(block.section),
         });
         seenSection.add(block.section);
@@ -123,6 +126,7 @@ export function resolveSettingsLayout(root: JSONSchemaObject): ResolvedGroup[] {
       schema: pick(sectionSchema, rest),
       advanced: [],
       title: null,
+      anchor: section,
       primary: !seenSection.has(section),
     });
     seenSection.add(section);
@@ -136,28 +140,65 @@ export function resolveSettingsLayout(root: JSONSchemaObject): ResolvedGroup[] {
   return groups;
 }
 
-/** (fork) 已并入别页的旧页 id -> 现在所在的页 (旧 section 名由下面按 section 查找, 不用登记). */
-const LEGACY_PAGE_IDS: Readonly<Record<string, string>> = {
-  checks: "nfo", // 「整理前检查」拆到 NFO 页 / 图片页 / 任务页
+/** (fork) 已并入别页的旧页 id -> 现在所在的页与块锚点 (块锚点见 `ResolvedBlock.anchor`; 旧 section 名由下面按 section 查找, 不用登记). */
+const LEGACY_PAGE_IDS: Readonly<Record<string, { page: string; anchor?: string }>> = {
+  checks: { page: "nfo", anchor: "organizeChecks" }, // 「整理前检查」拆到 NFO 页 / 图片页 / 任务页
+  network: { page: "sites", anchor: "network" }, // 「网络与浏览器」
+  r18: { page: "sites", anchor: "r18" },
+  art: { page: "images", anchor: "watermark" }, // 「水印与超分」
+  performer_flag: { page: "actor_scraping", anchor: "performer_flag" },
+  unmask: { page: "names", anchor: "unmask" },
+  facet_names: { page: "names", anchor: "facet_names" },
+  facet_dedup: { page: "names", anchor: "facet_dedup" },
+  library_defaults: { page: "nfo", anchor: "library_defaults" },
+  discard: { page: "cleanup", anchor: "discard" },
+  agent: { page: "llm", anchor: "agent" }, // 「智能体与语义检索」
+  reviews: { page: "ruling", anchor: "reviews" },
+  test_mode: { page: "ui", anchor: "test_mode" },
 };
 
+function withAnchor(page: ResolvedPage, anchor: string | null | undefined): SettingsTarget {
+  return {
+    page,
+    anchor: anchor && page.blocks.some((item) => item.anchor === anchor) ? anchor : null,
+  };
+}
+
+export interface SettingsTarget {
+  page: ResolvedPage;
+  /** 要滚到的块锚点; 没有则停在页顶. */
+  anchor: string | null;
+}
+
 /**
- * 网址参数 `?section=` 对应的页: 先按页 id, 再按 section 名 (旧链接, 如 `?section=legacy_cleanup`)
- * 找这个 section 第一次出现的页; 都找不到时回到第一页.
+ * 网址参数 `?section=` (与可选的 `block=`) 对应的落点: 先按页 id, 再按已并走的旧页 id (落到合并后的页与块),
+ * 再按 section 名 (旧链接, 如 `?section=legacy_cleanup`) 找这个 section 第一次出现的块; 都找不到时回到第一页.
  */
+export function findSettingsTarget(
+  groups: ResolvedGroup[],
+  id: string | undefined,
+  block?: string,
+): SettingsTarget | null {
+  // (fork) hidden 页不可作为设置页落点.
+  const pages = groups.flatMap((group) => group.pages).filter((page) => !page.hidden);
+  if (id) {
+    const byId = pages.find((page) => page.id === id);
+    if (byId) return withAnchor(byId, block);
+    const legacy = LEGACY_PAGE_IDS[id];
+    const byLegacy = legacy ? pages.find((page) => page.id === legacy.page) : undefined;
+    if (legacy && byLegacy) return withAnchor(byLegacy, legacy.anchor);
+    for (const page of pages) {
+      const hit = page.blocks.find((item) => item.section === id && item.primary);
+      if (hit) return withAnchor(page, hit.anchor);
+    }
+  }
+  const first = pages[0];
+  return first ? { page: first, anchor: null } : null;
+}
+
 export function findSettingsPage(
   groups: ResolvedGroup[],
   id: string | undefined,
 ): ResolvedPage | null {
-  // (fork) hidden 页不可作为设置页落点.
-  const pages = groups.flatMap((group) => group.pages).filter((page) => !page.hidden);
-  if (id) {
-    const byId = pages.find((page) => page.id === (LEGACY_PAGE_IDS[id] ?? id));
-    if (byId) return byId;
-    const bySection = pages.find((page) =>
-      page.blocks.some((block) => block.section === id && block.primary),
-    );
-    if (bySection) return bySection;
-  }
-  return pages[0] ?? null;
+  return findSettingsTarget(groups, id)?.page ?? null;
 }

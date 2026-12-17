@@ -17,7 +17,7 @@ import amane.app.runtime as runtime_module
 import amane.db.shielded as shielded
 from amane.api.routes import API_PREFIX
 from amane.config import HotSettings
-from amane.config.manager import WorkerConfig
+from amane.config.manager import DEFAULT_MAX_PARKED, WorkerConfig
 from amane.db.models import Task, TaskStatus, TaskType
 from amane.db.repository import Repository
 from amane.handlers.models import RefreshPayload, RefreshResult
@@ -261,14 +261,15 @@ async def test_worker_start_interval_triggers_rebuild(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_worker_max_parked_defaults_to_concurrency_and_rebuilds(
+async def test_worker_max_parked_defaults_to_200_and_rebuilds(
     swap_client: tuple[AsyncClient, BlockingRefresh, AppRuntime],
 ) -> None:
-    """(fork) 工作位软让位: 留空 = max(2, 并发数 // 2) (本 fork 默认打开), 显式 0 = 关 (同上游); 改动重建 worker."""
+    """(fork) 工作位软让位: 留空 = ``DEFAULT_MAX_PARKED`` (200, 本 fork 默认打开), 显式 0 = 关 (同上游); 改动重建 worker."""
     _client, _blocker, runtime = swap_client
     old = runtime.worker
     hot = runtime.config.hot.worker
-    assert hot.max_parked is None and hot.effective_max_parked == max(2, hot.concurrency // 2)
+    assert hot.max_parked is None and hot.effective_max_parked == DEFAULT_MAX_PARKED == 200
+    assert runtime.worker._parks.max_parked == DEFAULT_MAX_PARKED
     runtime.config.update({"worker": {"max_parked": 0}})
     await runtime.apply_rebuild()
     assert runtime.worker is not old and runtime.worker._parks.max_parked == 0
