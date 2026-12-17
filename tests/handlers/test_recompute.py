@@ -362,3 +362,34 @@ async def test_write_time_name_alignment_is_not_reported_as_a_difference(
     assert row is not None and "studio" not in row["changed_fields"], row
     async with repo._session() as session:
         assert len((await session.exec(select(Studio))).all()) == before
+
+
+@pytest.mark.asyncio
+async def test_facet_rules_are_loaded_once_per_batch_not_per_movie(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R4 性能: 名字规整预演的规则表全表读取, 一批只读一次, 再传给每部片的预演."""
+    first = await _first_scrape(repo, resource_store)
+    ids = [first, first + 500, first + 501]  # 后两个不存在, 记 failed, 不进预演
+    handler, _ = _recompute(repo, resource_store)
+    loads = 0
+    real = repo.load_facet_rules
+
+    async def counting() -> object:
+        nonlocal loads
+        loads += 1
+        return await real()
+
+    repo.load_facet_rules = counting  # type: ignore[method-assign]
+    seen: list[object] = []
+    real_preview = repo.preview_facet_names
+
+    async def preview(*args: object, **kwargs: object) -> dict:
+        seen.append(kwargs.get("rules_by_kind"))
+        return await real_preview(*args, **kwargs)  # type: ignore[arg-type]
+
+    repo.preview_facet_names = preview  # type: ignore[method-assign]
+    await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=3, max_per_second=200))
+    assert loads == 1 and len(seen) == 1 and seen[0] is not None
+    await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=1, max_per_second=200))
+    assert loads == 1 + 3  # 每批一次

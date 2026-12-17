@@ -17268,6 +17268,10 @@ export type SourcesBackfillResult = {
      */
     r18dev_hint_conflict?: number;
     /**
+     * R18Dev Edition Info Lost
+     */
+    r18dev_edition_info_lost?: number;
+    /**
      * R18Dev Hint Ambiguous
      */
     r18dev_hint_ambiguous?: number;

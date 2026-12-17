@@ -91,6 +91,13 @@ def _has_edition_info(raw: Mapping[str, object]) -> bool:
     )
 
 
+def _lost_edition_info(stored: object, observed: object) -> bool:
+    """库里快照有 ``edition`` / ``edition_candidates``、新观测对应项却是空的."""
+    if not isinstance(stored, dict) or not isinstance(observed, dict):
+        return False
+    return any(stored.get(key) and not observed.get(key) for key in ("edition", "edition_candidates"))
+
+
 def _same_edition(stored: object, observed: object, *, variant: str = "") -> bool:
     """库里 raw 快照与这次查到的是不是同一版: 两边都有内容 id 且不同才算「另一版」; 任何一边缺内容 id 无从比较, 普通片按同一版算,
     但带 ``variant`` 的片 (特典 / 另一版) 比不了就不能认定是同一版 (番号查询默认落在基础版上)."""
@@ -351,6 +358,29 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     )
                     continue
                 matching = [o for o in observations if _same_edition(row.raw.get(o.key), o.payload, variant=variant)]
+                if (
+                    has_edition
+                    and matching
+                    and any(_lost_edition_info(row.raw.get(o.key), o.payload) for o in matching)
+                ):
+                    # 库里快照有版本信息、这次的新观测没有 (拿不到片长就重选不到特典 / 分割版, 落回同一个 cid 的普通写法): 写进去会替换掉带版本信息的旧行
+                    result.r18dev_edition_info_lost += 1
+                    await store.record_observations(
+                        subject_kind="movie",
+                        subject_key=row.number,
+                        observations=[],
+                        attempts=[
+                            FetchAttempt(
+                                key=SiteName.R18DEV.value,
+                                outcome="miss",
+                                fetched_at=datetime.now(UTC),
+                                reason="edition_info_lost",
+                            )
+                        ],
+                        metadata_id=row.id,
+                        source="r18dev_recheck",
+                    )
+                    continue
                 if len(matching) < len(observations):
                     # 查到的是同号的另一版 (特典 / 重发 / 另一个条目): 不能当成这部片的当前快照写进去
                     result.r18dev_edition_mismatch += 1
