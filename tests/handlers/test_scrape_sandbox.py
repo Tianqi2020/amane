@@ -285,7 +285,12 @@ async def test_offline_scrape_refuses_to_write_when_a_field_needs_the_model(
     translator = LLMTranslator(counting.model(), cache, rate_limit=1000)
     handler = ScrapeHandler(
         repo=repo,
-        factory=Factory(_data()),
+        factory=Factory(
+            {
+                DMM: yonaka(plot="あらすじ", tags=["羞辱", "全新未知标签乙"]),
+                BUS: yonaka(studio="Studio B", tags=["全新未知标签乙"]),
+            }
+        ),
         resource_store=resource_store,
         pipeline_config=hot([DMM, BUS]),
         translator=translator,
@@ -300,15 +305,14 @@ async def test_offline_scrape_refuses_to_write_when_a_field_needs_the_model(
 
     handler._release_stale_locks = no_unlock  # type: ignore[method-assign]
     handler._note_translation_health = no_health  # type: ignore[method-assign]
-    unknown_before = len(await repo.list_genre_mappings()) if hasattr(repo, "list_genre_mappings") else 0
+    reviews_before = await _review_rows(repo)
     result = await handler.handle(
         ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
     )
     assert result.success is False and result.error is not None and "translate:title" in result.error
     # S1: 确定不需要模型之前什么都不写: 不解锁、不记翻译健康、不登记类别映射 / 译名
     assert written_by == []
-    if hasattr(repo, "list_genre_mappings"):
-        assert len(await repo.list_genre_mappings()) == unknown_before
+    assert await _review_rows(repo) == reviews_before  # 待审的类别映射行 (未知标签登记) 一行没多
     after = await repo.get_metadata(metadata_id)
     assert before is not None and after is not None
     assert after.title == "库里原有的译文标题" and after.updated_at == before.updated_at
@@ -345,3 +349,37 @@ async def test_offline_adopt_and_recompute_read_the_same_snapshots_for_same_numb
     await repo.upsert_metadata(number=NUMBER, variant="2019", title="兄弟条目")
     await handler._offline_snapshots(stored)
     assert seen == [True, False]
+
+
+async def _review_rows(repo: Repository) -> int:
+    """待判的类别映射行数 (未知标签登记的结果, 即 ``add_genre_reviews`` 写的行)."""
+    from sqlmodel import col, select
+
+    from amane.db.models import GenreMapping
+    from amane.enums import GenreMappingAction
+
+    async with repo._session() as session:
+        return len(
+            (
+                await session.exec(select(GenreMapping).where(col(GenreMapping.action) == GenreMappingAction.REVIEW))
+            ).all()
+        )
+
+
+@pytest.mark.asyncio
+async def test_unknown_tags_register_online_but_not_when_the_offline_adopt_refuses(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R6 的对照: 在线刮削会把未知标签登记成待审行 (数待审行); 同样的数据离线采用被拒时一行不加."""
+    data = {DMM: yonaka(tags=["全新未知标签甲"]), BUS: yonaka(tags=["全新未知标签甲"])}
+    before = await _review_rows(repo)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        translator=None,
+    )
+    online = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True))
+    assert online.success
+    assert await _review_rows(repo) > before  # 对照: 在线确实登记
