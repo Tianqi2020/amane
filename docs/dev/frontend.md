@@ -62,6 +62,8 @@ Settings 的表单由 `HotSettings` schema 自动生成; 左侧的分组、每�
 
 **list** 视图与订阅源、库文件表采用 `BrowsePageShell fill`: 标题 / 搜索不滚, 剩余高度交给 children; 视口高度取 `APP_SHELL_MAIN_HEIGHT` (`components/layout/app-shell-metrics.ts`), 不允许再手写一份 calc. `ListToolbar` 是表体壳, **唯一**分页固定于视口底; `grid` / `cloud` 禁止 fill.
 
+(fork) 宽屏的高级筛选面板 (`filterPanel`) 进**右侧抽屉** (440px, 遮罩很淡, 不锁滚动, 点外面或 Esc 关闭; 顶部是「清除全部」), 不再插在列表上方, 展开时不会把影片推出第一屏; 开合由页面上的「筛选」按钮控制, 页面把状态经 `filterOpened` / `onFilterOpenedChange` 传给壳. 抽屉状态是页面内的 `useState(false)`, **进页面默认关闭, 不跨页面、不跨刷新保留**; 已选条件靠按钮高亮与页头下的 `BrowseFilterSummary` 标签行呈现. 面板内的控件在抽屉里常驻展开 (`opened` 恒为 true), 分类下拉在抽屉里一行两个. 列表模式 (`fill`) 同样用抽屉.
+
 窄屏 (md 以下) 的 `BrowsePageShell` 只剩一行: 标题 + 视图切换 + 筛选入口, 摘要 / 搜索 / 高级筛选面板 / 附属控件 / 右侧动作全进底部面板; 带高级筛选的列表页必须把面板经 `filterPanel` 槽传入, 不允许把 `<Collapse>` 放进 children — 否则开关与面板会分处两地. 同一批控件只渲染一处: 两个断点各一份会让搜索框在 DOM 里存在两个. `SelectionBar` 无选中时在窄屏整条不渲染; 订阅浏览页的 `FeedReader` 用同一形态.
 
 图标按钮的悬浮说明必须经 `HintedActionIcon` (Mantine Tooltip), 不允许 HTML `title`; disabled 控件须再包一层可接收指针事件的元素.

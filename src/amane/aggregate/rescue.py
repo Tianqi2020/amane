@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from ..crawlers.cast_names import costar_display_name  # (fork)
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
 from ..crawlers.number_routing import is_mgs_number
 from ..crawlers.same_number import clearly_closer
@@ -862,6 +863,8 @@ class CostarIdentity(StrEnum):
     CONFIRMED = "confirmed"
     SUSPECT = "suspect"
     UNKNOWN = "unknown"
+    MALE = "male"
+    """(fork) 别的影片里有明确的男优证据 (``costar_male_names``): 不记待审, 直接不收."""
 
 
 MIN_COSTAR_GROUPS = 2
@@ -900,7 +903,7 @@ def judge_costar(
 def costar_entry(extra: ExtraCostar, status: CostarStatus, reason: CostarReason | None) -> dict[str, Any]:
     """任务结果与第二层记录里的一条共演: 名字、处置、原因、给出他的来源键 / 站点组 / 各来源里的写法."""
     return {
-        "name": extra.actor.name,
+        "name": costar_display_name(extra.actor.name),  # (fork) 「现名（旧名）」只显示现名, 各来源的原写法在 written 里
         "status": str(status),
         "reason": str(reason) if reason is not None else None,
         "sources": list(extra.sources),
