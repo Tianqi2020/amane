@@ -239,3 +239,23 @@ def test_engine_inferred_edition_in_old_raw_is_not_a_source_fact() -> None:
     assert is_reissue_snapshot("dmm", _snap("タイトル", edition=own, release_physical="2012-01-01"))
     assert snapshot_kinds({"a": _snap("タイトル", edition=inferred)})["a"] is K.STANDARD
     assert snapshot_kinds({"a": _snap("タイトル", edition=own)})["a"] is K.REISSUE
+
+
+def test_sdde733_special_file_matches_the_special_snapshots_when_only_one_standard_snapshot_is_left() -> None:
+    """SDDE-733: 文件 164 分, 特典版快照 (r18dev / javdb) 都写 164, 普通版只剩 javbus 149 (javlibrary 这次没取到). 与普通版只差 10%
+    以内, 光比普通版判不出; 与特典版快照的片长吻合就是特典版."""
+    snaps = {
+        "r18dev:jp": _snap("【SP特典版】タイトル", runtime=164),
+        "r18dev:zh_cn": _snap("【SP特典版】タイトル", runtime=164),
+        "javdb": _snap("【SP特典版】タイトル", runtime=164),
+        "javbus": _snap("タイトル", runtime=149),
+    }
+    out = decide(snaps, EditionFacts(seconds=9814.8, height=2160))
+    assert out.target is K.SPECIAL and out.basis == "file_duration_kind"
+    assert out.demoted == {"javbus"}
+    # 文件与普通版吻合: 仍取普通版
+    standard = decide(snaps, EditionFacts(seconds=149 * 60, height=1080))
+    assert standard.target is K.STANDARD
+    # 文件片长两边都不吻合: 不乱判
+    neither = decide(snaps, EditionFacts(seconds=156 * 60, height=1080))
+    assert neither.target is K.STANDARD and neither.basis == ""

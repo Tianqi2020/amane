@@ -177,6 +177,18 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
     return kinds
 
 
+def _kind_by_runtime(
+    minutes: float, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
+) -> EditionKind | None:
+    """文件片长与某个非普通版 (特典版 / 分段版) 快照的片长在容差内吻合, 且只有这一个版次吻合时返回它."""
+    hits: set[EditionKind] = set()
+    for kind in (EditionKind.SPECIAL, EditionKind.SPLIT):
+        runtimes = [d.runtime for k, d in snapshots.items() if kinds.get(k) is kind and d.runtime]
+        if runtimes and abs(minutes - (reference := median(runtimes))) <= _tolerance(reference):
+            hits.add(kind)
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
 def file_kind(
     facts: EditionFacts, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
 ) -> tuple[EditionKind | None, str]:
@@ -193,6 +205,12 @@ def file_kind(
             return EditionKind.SPECIAL, "file_duration"
         if gap < -max(_tolerance(reference), reference * 0.1):
             return EditionKind.SPLIT, "file_duration"
+        if abs(gap) > _tolerance(reference):
+            # 与普通版差得不够 10% 又超出容差 (SDDE-733: 文件 164 分, 普通版 149 分): 看文件与哪一版快照的片长更吻合.
+            # 只剩一个普通版快照时 (别的站这次没取到) 光比普通版判不出, 但特典版 / 分段版的快照常有各自的片长.
+            matched = _kind_by_runtime(minutes, kinds, snapshots)
+            if matched is not None:
+                return matched, "file_duration_kind"
     if EditionKind.REMASTER in available:
         earliest = _earliest(snapshots)
         if facts.height:
