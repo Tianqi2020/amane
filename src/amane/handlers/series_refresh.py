@@ -13,7 +13,7 @@ import structlog
 from ..aggregate.stale import current_sources
 from ..crawlers.models import SeriesRef as SourceSeries
 from ..db.models import Metadata, TaskErrorKind
-from ..db.repos import SeriesRef
+from ..db.repos import LinkPruneReport, SeriesRef
 from ..enums import SiteName
 from ..net.errors import SourceError
 from .models import SeriesRefreshPayload, SeriesRefreshResult
@@ -59,6 +59,8 @@ class _Run:
     """连续临时下不到封面 (``failed``) 的作品数; 下到或确定没有就清零."""
     classified: ClassifyReport = field(default_factory=ClassifyReport)
     """各清单作品分类结果的累计."""
+    pruned: LinkPruneReport = field(default_factory=LinkPruneReport)
+    """本次清理掉的无效系列-清单关联."""
 
     @property
     def aborted(self) -> bool:
@@ -119,6 +121,9 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         run = _Run()
         if payload.reclassify:
             return await self._reclassify(payload, source, run)
+        if payload.prune_links:
+            run.pruned = await self._repo.prune_series_catalog_links(dry_run=payload.dry_run)
+            return TaskResult(success=True, result=self._result(run))
         pending: list[SeriesRef] = []
         catalog_ids: list[int] = []
         refresh_all = payload.series_id is None and payload.catalog_id is None and not payload.subscribed_only
@@ -143,6 +148,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         elif payload.subscribed_only:
             catalog_ids = await self._repo.list_series_catalog_ids(subscribed_only=True)
         else:
+            # 先清掉无效关联 (没有影片的系列、联动作品错挂等), 它们会回到「没有清单」里按新规则重新解析.
+            run.pruned = await self._repo.prune_series_catalog_links()
             pending = await self._repo.list_series_without_catalog()
             catalog_ids = await self._repo.list_series_catalog_ids()
 
@@ -190,6 +197,8 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             kind_asked=report.asked,
             kind_adopted=report.adopted,
             kind_unsure=report.unavailable + report.low_confidence,
+            links_removed=dict(run.pruned.removed),
+            link_samples=list(run.pruned.samples),
         )
 
     async def _reclassify(
@@ -230,6 +239,12 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         if found is None:
             run.unresolved += 1
             await self._repo.mark_series_unresolved(ref.id, "r18 镜像与 DMM 都没有找到这个系列的 DMM 系列 ID")
+            return None
+        conflict = await self._repo.series_link_conflict(ref.name, found.id, found.name)
+        if conflict is not None:
+            run.unresolved += 1
+            await self._repo.mark_series_unresolved(ref.id, conflict)
+            logger.info("series link rejected", series=ref.name, dmm_series_id=found.id, reason=conflict)
             return None
         catalog = await self._repo.link_series_catalog(ref.id, found.id, found.name or ref.name)
         run.resolved += 1

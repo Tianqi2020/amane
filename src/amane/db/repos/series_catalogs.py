@@ -27,6 +27,7 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
+from .series_catalog_links import LinkPruneReport, foreign_reason, prune_links
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,19 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             await session.commit()
             await session.refresh(catalog)
             return catalog
+
+    async def series_link_conflict(self, series_name: str, dmm_series_id: str, dmm_name: str | None) -> str | None:
+        """要把本地系列关联到这个 DMM 系列时, 是联动作品错挂就返回原因 (不写库)."""
+        async with self._session() as session:
+            return await foreign_reason(session, series_name, dmm_series_id, dmm_name)
+
+    async def prune_series_catalog_links(self, *, dry_run: bool = False) -> LinkPruneReport:
+        """清理无效的系列-清单关联 (指向已删系列 / 清单、系列没有影片、联动作品错挂); ``dry_run`` 只数不写."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            report = await prune_links(session, dry_run=dry_run)
+            await session.commit()
+            return report
 
     async def mark_series_unresolved(self, series_id: int, error: str) -> None:
         async with self._write_session() as session:

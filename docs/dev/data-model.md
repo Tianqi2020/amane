@@ -158,6 +158,8 @@ PATCH 三态: **省略键** = 不更新 (`exclude_unset`); **显式值** = 写�
 
 **作品种类** (`series_catalog_works.kind`: 正片 / 分割版 / 合集 / 重发 / 版本) 落库, 只影响清单, 影片自己的 `series` 字段与片库查询不受影响. 非正片与「其它发行形态」一样不计入各类计数、新片提醒与「刮削缺的全部」, 系列页默认折叠 (接口的 `limited` 是两者的并集). 判定在 `handlers/series_classify.py`: 每次刷新后与 `reclassify` 任务整个清单重跑 `crawlers/series_kinds.py` 的规则 (原片是否在清单里是依据, 新作品会改变旧作品的结果), 规则定不下的才问大模型 (`llm/series_kind.py`, 门槛取 `facet_dedup.min_confidence`, 没配或请求失败按正片, 下次再问); 来源 `manual` 的永不覆盖. 片长与分类来自 r18 镜像 (`series_catalog_works.runtime_mins` / `category_ids`), DMM 系列接口不带; 规则口径变了就加 `RULE_VERSION`, 版本低的大模型答复会重问.
 
+**关联口径**: 本地系列与清单的关联只在名字对得上时成立 (`crawlers/series_link.py`: 规范化后相同、包含或足够相似); 名字对不上、且清单上另有名字对得上的本地系列时是联动作品 (系列名取自别的站, DMM 登记在另一个系列下), 不关联、记为未解析. 无效关联 (系列没有影片、指向已删的系列或清单、联动作品错挂) 由全部刷新开头与 `prune_links` 任务清掉; 系列合并时关联随目标走, 不留重复.
+
 ## 刮削来历
 
 `scrape_provenance` 每部影片一行 (主键即 `metadata_id`, 外键 `ON DELETE CASCADE`), 记录各刮削步骤最近一次执行时所用设置的指纹与代码版本, 用于在改设置或升级代码后回答「哪些影片是按旧设置、旧代码得到的」. 步骤表是契约: `observability/provenance.py::STAGE_RULES` 列出每个步骤的设置路径 (路径取自 `HotSettings.model_dump(mode="json")`), 设置归属的增减必须同步修改该表; 不影响结果的设置 (网络、并发、日志、凭据) 不进任何步骤, 理由写在该模块注释中.

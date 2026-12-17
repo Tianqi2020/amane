@@ -93,6 +93,7 @@ class TestSchedules:
             "subscribed_only": False,
             "subscribe": False,
             "reclassify": False,
+            "prune_links": False,
             "dry_run": False,
         }
 
