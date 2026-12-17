@@ -464,7 +464,8 @@ async def test_concurrency_overlaps_movies_and_keeps_results_in_id_order(
     assert peak == 3
     assert done.result is not None and done.result.done == 5 and done.result.last_id == ids[-1]
     assert done.result.failed == 4  # 后 4 个 id 不存在: 只记失败, 不影响第一部
-    assert (await store_api.get_result(lineage, first))["status"] in ("same", "differs")
+    row = await store_api.get_result(lineage, first)
+    assert row is not None and row["status"] in ("same", "differs")
 
 
 @pytest.mark.asyncio
