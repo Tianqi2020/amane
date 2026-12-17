@@ -174,10 +174,12 @@ function SettingsPage() {
   };
 
   const submit = async (key: string, patch: Record<string, unknown>, confirmed: string[]) => {
-    const before = await fetchSummary().catch(() => null);
-    const restartBefore = await fetchRestartPending()
-      .then((data) => data.fields)
-      .catch(() => null);
+    const [before, restartBefore] = await Promise.all([
+      fetchSummary().catch(() => null),
+      fetchRestartPending()
+        .then((data) => data.fields)
+        .catch(() => null),
+    ]);
     const body: Record<string, unknown> = { [key]: patch };
     if (confirmed.length > 0) body[CONFIRM_REBIND_KEY] = confirmed;
     saveMutation.mutate(

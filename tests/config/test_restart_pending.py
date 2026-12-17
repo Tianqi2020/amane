@@ -11,6 +11,33 @@ def test_restart_paths_cover_marked_fields() -> None:
     assert "worker.concurrency" not in paths
 
 
+def test_restart_paths_match_schema() -> None:
+    """schema 里所有 ``x-apply: restart`` 的字段都要被找到 (防止以后在新类型字段上加了却漏掉)."""
+    schema = HotSettings.model_json_schema()
+    defs = schema.get("$defs", {})
+    count = 0
+
+    def walk(node: dict) -> None:
+        nonlocal count
+        if "$ref" in node:
+            walk(defs[node["$ref"].rsplit("/", 1)[-1]])
+            return
+        for key in ("anyOf", "allOf", "oneOf"):
+            for sub in node.get(key, []):
+                walk(sub)
+        for prop in node.get("properties", {}).values():
+            if prop.get("x-apply") == "restart":
+                count += 1
+            walk(prop)
+        if isinstance(node.get("additionalProperties"), dict):
+            walk(node["additionalProperties"])
+        if isinstance(node.get("items"), dict):
+            walk(node["items"])
+
+    walk(schema)
+    assert len(restart_paths(HotSettings)) == count
+
+
 def test_same_object_is_empty() -> None:
     hot = HotSettings()
     assert pending_restart(hot, hot) == []
