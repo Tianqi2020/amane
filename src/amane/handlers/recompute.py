@@ -195,7 +195,25 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                     blocked_side_effects=sb.side_effects_blocked,
                     error=outcome.error or "重算没有产出结果",
                 )
-            cmp = store_api.compare(meta, sb.outcome, rating_cfg, labels=sb.needs_model, raw=sb.raw)
+            candidate = sb.outcome.metadata
+            facet_preview = await self._repo.preview_facet_names(
+                number,
+                metadata_id,
+                {
+                    "studio": candidate.studio,
+                    "publisher": candidate.publisher,
+                    "series": candidate.series,
+                    "tags": list(candidate.tags),
+                    "directors": list(candidate.directors),
+                },
+                raw=sb.raw,
+                field_sources=sb.outcome.field_sources,
+                locked_fields=sb.outcome.locked_fields,
+                tag_glyph_target=sb.outcome.tag_glyph_target,
+            )
+            cmp = store_api.compare(
+                meta, sb.outcome, rating_cfg, labels=sb.needs_model, raw=sb.raw, facet_preview=facet_preview
+            )
             return store_api.result_row(
                 run_id=run_id,
                 metadata_id=metadata_id,
