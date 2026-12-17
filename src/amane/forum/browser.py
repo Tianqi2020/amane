@@ -22,12 +22,14 @@ from .errors import ForumStopped, ItemFailed, StopReason
 from .extract import extract_text
 from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
 from .parse import (
+    CHALLENGE_URL_MARKER,
     ResourcePage,
     SearchHit,
     Wallet,
     button_verdict,
+    has_challenge_html_marker,
     has_login_required_marker,
-    is_challenge_title,
+    is_challenge_page,
     member_header_challenged,
     member_header_logged_in,
     member_header_logged_out,
@@ -54,6 +56,7 @@ SEARCH_WAIT_MS = 30_000
 ATTACHMENTS_WAIT_MS = 20_000
 WALLET_WAIT_MS = 20_000
 WALLET_POLL_MS = 500
+WALLET_ATTEMPTS = 2
 DOWNLOAD_TIMEOUT_MS = 60_000
 
 _SLOT_ID = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -156,7 +159,7 @@ class ForumBrowser:
         return page
 
     async def _pass_challenge(self, page: Any) -> None:
-        """标题是人机验证页时每 3 秒看一次, 最多等 60 秒; 没过就停整个任务."""
+        """是人机验证页 (标题 / 链接带 ``__cf_chl`` / 短页面的 HTML 带挑战标记, 见 ``is_challenge_page``) 时每 3 秒看一次, 最多等 60 秒; 没过就停整个任务."""
         polls = int(CHALLENGE_WAIT_S // CHALLENGE_POLL_S)
         seen = False
         for attempt in range(polls + 1):
@@ -166,9 +169,14 @@ class ForumBrowser:
                 if not seen:
                     return
                 title = ""
-            if not is_challenge_title(title) and (title or not seen):
+            try:
+                html: str | None = await page.content()
+            except Exception:  # 读不到 HTML 只看标题和链接
+                html = None
+            challenged = is_challenge_page(title, str(page.url or ""), html)
+            if not challenged and (title or not seen):
                 return
-            seen = seen or is_challenge_title(title)
+            seen = seen or challenged
             if attempt < polls:
                 await self._sleep(CHALLENGE_POLL_S)
         raise ForumStopped(StopReason.CHALLENGE_REQUIRED)
@@ -223,20 +231,44 @@ class ForumBrowser:
 
     # --- ForumGateway ---
 
-    async def fetch_wallet(self) -> Wallet:
-        page = await self._open("/passes")
+    async def _wait_wallet(self, page: Any) -> None:
         try:
             await page.wait_for_function(WALLET_READY_JS, polling=WALLET_POLL_MS, timeout=WALLET_WAIT_MS)
         except Exception as exc:
             if type(exc).__name__ == _TARGET_CLOSED:
                 raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
-            # 超时: 照原来读一遍, 读不到再走登录检查与 wallet_unparsed
-        html = await self._content(page)
-        wallet = parse_wallet(html)
-        if wallet is None:
-            await self._require_login(page, html)
-            raise ItemFailed("wallet_unparsed")
-        return wallet
+            # 超时: 调用方照原来读一遍
+
+    async def fetch_wallet(self) -> Wallet:
+        """开 /passes 等次数数据出现. 等不到时 (多半是 Cloudflare 挑战页没被认出来 / 数据没载入) 先再过一次挑战检测, 重新打开 /passes 再等一次 (最多两次)."""
+        html = ""
+        for attempt in range(WALLET_ATTEMPTS):
+            page = await self._open("/passes")
+            await self._wait_wallet(page)
+            html = await self._content(page)
+            wallet = parse_wallet(html)
+            if wallet is not None:
+                return wallet
+            if attempt + 1 < WALLET_ATTEMPTS and not has_login_required_marker(html):
+                await self._pass_challenge(page)  # 挑战页没过 -> CHALLENGE_REQUIRED, 停任务
+        await self._require_login(page, html)
+        await self._log_wallet_diagnostics(page, html)
+        raise ItemFailed("wallet_unparsed")
+
+    async def _log_wallet_diagnostics(self, page: Any, html: str) -> None:
+        """读不到次数时只记几个布尔 / 数字 (不记页面内容与标题文字), 看是哪一类原因."""
+        try:
+            title_len = len(await page.title())
+        except Exception:
+            title_len = -1
+        logger.warning(
+            "forum wallet unavailable",
+            title_len=title_len,
+            url_has_cf_chl=CHALLENGE_URL_MARKER in str(page.url or ""),
+            html_len=len(html),
+            challenge_marker=has_challenge_html_marker(html),
+            wallet_marker="wallet?downloads=1" in html,
+        )
 
     async def search(self, number: str) -> list[SearchHit]:
         page = await self._open(f"/search?q={quote(number, safe='')}")

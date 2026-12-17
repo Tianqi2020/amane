@@ -57,8 +57,10 @@ class _Pending:
 
 
 class FakePage:
-    def __init__(self, pages: dict[str, str], *, titles: list[str] | None = None) -> None:
-        self.pages = pages
+    def __init__(self, pages: dict[str, Any], *, titles: list[str] | None = None) -> None:
+        self.pages = pages  # 值为列表时: 每次 goto 取第一个, 只剩一个时一直用它
+        self.url_suffix = ""  # goto 之后 url 末尾追加 (模拟 ?__cf_chl_rt_tk=...)
+        self.wallet_wait_timeouts = 0  # 前 N 次等会员数据超时
         self.url = BASE + "/"
         self.titles = titles or ["論壇"]
         self.title_calls = 0
@@ -86,13 +88,18 @@ class FakePage:
         return _Locator(self, selector)
 
     async def wait_for_function(self, script: str, **_: Any) -> None:
-        return None
+        if "wallet?downloads=1" in script and self.wallet_wait_timeouts > 0:
+            self.wallet_wait_timeouts -= 1
+            raise TimeoutError
 
     async def goto(self, url: str, **_: Any) -> None:
         self.goto_urls.append(url)
-        self.url = url
+        self.url = url + self.url_suffix
         path = url[len(BASE) :]
-        self.body = self.pages.get(path.split("?")[0], self.pages.get("*", ""))
+        body = self.pages.get(path.split("?")[0], self.pages.get("*", ""))
+        if isinstance(body, list):
+            body = body.pop(0) if len(body) > 1 else body[0]
+        self.body = body
         if "login-redirect" in self.pages:
             self.url = BASE + "/login"
 
@@ -675,3 +682,105 @@ async def test_several_attachments_need_paid_buttons_on_all_of_them_for_the_paid
     page2 = FakePage({"/resources/r1": mixed})
     outcome = await _download_ignoring_failure(tmp_path, page2)
     assert isinstance(outcome, ItemFailed) and outcome.category == "quota_unknown" and page2.clicks == []
+
+
+CHALLENGE_PAGE = (
+    "<html><head><title>x</title></head><body><script>var a=document.createElement('script');"
+    "a.src='/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=1';</script></body></html>"
+)
+BIG_PAGE_WITH_WIDGET = '<input type="hidden" name="cf-turnstile-response" id="cf-chl-widget-x_response">' + "x" * 60_000
+
+
+@pytest.mark.parametrize(
+    ("titles", "suffix", "page"),
+    [
+        (["論壇"], "?__cf_chl_rt_tk=abc", SEARCH_HTML),  # 链接带 __cf_chl
+        (["論壇"], "", CHALLENGE_PAGE),  # HTML 带挑战标记
+        (["しばらくお待ちください…"], "", SEARCH_HTML),  # 日文标题
+        (["Attention Required! | Cloudflare"], "", SEARCH_HTML),
+    ],
+    ids=["url", "html", "title-ja", "title-en"],
+)
+async def test_unrecognised_challenge_pages_are_waited_on_then_stop(
+    tmp_path: Path, titles: list[str], suffix: str, page: str
+) -> None:
+    fake = FakePage({"/search": page}, titles=titles)
+    fake.url_suffix = suffix
+    hub, _ = make_hub(tmp_path, fake)
+    slept: list[float] = []
+    with pytest.raises(ForumStopped) as raised:
+        await make_browser(hub, slept).search("SSIS-961")
+    assert raised.value.reason is StopReason.CHALLENGE_REQUIRED
+    assert sum(slept) == CHALLENGE_WAIT_S
+
+
+async def test_real_page_with_turnstile_widget_or_jsd_script_is_not_a_challenge(tmp_path: Path) -> None:
+    for html in (
+        BIG_PAGE_WITH_WIDGET + SEARCH_HTML,
+        "<script src='/cdn-cgi/challenge-platform/scripts/jsd/main.js'></script>" + SEARCH_HTML,
+    ):
+        fake = FakePage({"/search": html})
+        hub, _ = make_hub(tmp_path, fake)
+        sleeps: list[float] = []
+        browser = make_browser(hub, sleeps)
+        assert await browser.search("SSIS-961")
+        assert sleeps == []
+        await browser.aclose()
+
+
+async def test_challenge_passes_when_html_no_longer_has_markers(tmp_path: Path) -> None:
+    fake = FakePage({"/search": [CHALLENGE_PAGE, SEARCH_HTML]})
+    hub, _ = make_hub(tmp_path, fake)
+    original = fake.content
+    calls = 0
+
+    async def content() -> str:
+        nonlocal calls
+        calls += 1
+        if calls == 3:  # 挑战过了: 页面换成了正常内容
+            fake.body = SEARCH_HTML
+        return await original()
+
+    fake.content = content  # type: ignore[method-assign]
+    sleeps: list[float] = []
+    assert await make_browser(hub, sleeps).search("SSIS-961")
+    assert sleeps == [CHALLENGE_POLL_S, CHALLENGE_POLL_S]
+
+
+async def test_wallet_retries_once_after_first_wait_times_out(tmp_path: Path) -> None:
+    fake = FakePage({"/passes": ["<html>loading</html>", WALLET_HTML]})
+    fake.wallet_wait_timeouts = 1
+    hub, _ = make_hub(tmp_path, fake)
+    wallet = await make_browser(hub).fetch_wallet()
+    assert wallet.boards["b1"].daily_limit == 55
+    assert fake.goto_urls == [BASE + "/passes", BASE + "/passes"]  # 重新打开了一次
+
+
+async def test_wallet_challenge_not_passed_on_retry_stops_task(tmp_path: Path) -> None:
+    fake = FakePage({"/passes": "<html>x</html>"})
+    fake.wallet_wait_timeouts = 2
+    fake.url_suffix = "?__cf_chl_rt_tk=abc"
+    hub, _ = make_hub(tmp_path, fake)
+    with pytest.raises(ForumStopped) as raised:
+        await make_browser(hub).fetch_wallet()
+    assert raised.value.reason is StopReason.CHALLENGE_REQUIRED
+
+
+async def test_wallet_unavailable_after_two_attempts_logs_diagnostics_only(tmp_path: Path) -> None:
+    from structlog.testing import capture_logs
+
+    fake = FakePage({"/passes": "<html><body>secret-page-text</body></html>"}, titles=["秘密的标题文字"])
+    fake.wallet_wait_timeouts = 2
+    hub, _ = make_hub(tmp_path, fake)
+    with capture_logs() as logs, pytest.raises(ItemFailed) as raised:
+        await make_browser(hub).fetch_wallet()
+    assert raised.value.category == "wallet_unparsed"
+    assert len(fake.goto_urls) == 2
+    entries = [e for e in logs if e["event"] == "forum wallet unavailable"]
+    assert len(entries) == 1 and entries[0]["log_level"] == "warning"
+    entry = entries[0]
+    assert entry["title_len"] == len("秘密的标题文字")
+    assert entry["url_has_cf_chl"] is False
+    assert entry["html_len"] == len("<html><body>secret-page-text</body></html>")
+    assert entry["challenge_marker"] is False and entry["wallet_marker"] is False
+    assert "secret" not in str(entry) and "秘密" not in str(entry)

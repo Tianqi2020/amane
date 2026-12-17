@@ -137,6 +137,7 @@ from .identity import (
     witness_excludes_new_sites,
     witness_relation,
 )
+from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
 from .models import NON_HTTP_SITES, AggregatedMetadata, AggregateResult, FetchAttempt, SiteObservation, SourcedScore
 from .on_demand_gate import (  # (fork) 按需站请求闸门
     FILLED_BY_EARLIER,
@@ -144,6 +145,7 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
     fillable_trigger_fields,
     provisional_rescue_fill,
 )
+from .reconcile import NFO_NEVER_FIELDS
 from .release_dates import DateSource, ReleaseReview, pick_dates
 from .release_dates import source_of as date_source_of
 from .rescue import (
@@ -365,6 +367,7 @@ async def aggregate(
     on_demand_sites: Collection[SourceName] = (),
     on_demand_late_sites: Collection[SourceName] = (),  # (fork) 第三段第二轮的按需站
     costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
+    maker_lexicon: MakerLexicon | None = None,  # (fork) 片商 / 发行商复合写法拆分的库内佐证 (``maker_composite``)
 ) -> AggregateResult:
     fl = field_language or {}
     snapshots = cache or {}
@@ -398,6 +401,7 @@ async def aggregate(
         on_demand_sites=on_demand_sites,
         on_demand_late_sites=on_demand_late_sites,
         costar_narrow=costar_narrow,  # (fork)
+        maker_lexicon=maker_lexicon,
     )
 
     if not state.fetched:
@@ -749,6 +753,8 @@ class ExecutionState:
     """名单不空时是否也请第三段核实并补充漏掉的共演 (``scraping.costar_supplement``); 关闭时不为共演请求兜底站."""
     costar_narrow: bool = True
     """(fork) 共演缺口触发的第三段少走一次 (``scraping.costar_gap_narrow``, 见 ``costar_gate``)."""
+    maker_lexicon: MakerLexicon | None = None
+    """(fork) 库里已有的片商 / 发行商写法 (``maker_composite``): 复合写法「品牌/上级」拆分时确认后段是一家片商用."""
     costar_record: bool = True
     """前两段只有单个站点组列了的共演是否记成待审 (``state.costars``). 与 ``costar_supplement`` 分开: 设置关闭时也记 (不请求兜底站),
     只有演员字段被用户锁定时才不记, 不让多出来的人无声消失 (Q178)."""
@@ -809,6 +815,7 @@ async def execute_graph(
     on_demand_sites: Collection[SourceName] = (),
     on_demand_late_sites: Collection[SourceName] = (),  # (fork) 第三段第二轮的按需站
     costar_narrow: bool = True,  # (fork) 共演缺口触发的第三段少走一次 (``costar_gate``)
+    maker_lexicon: MakerLexicon | None = None,  # (fork)
 ) -> ExecutionState:
     """两段并发请求; 段间给声明来源注入已定值单源字段与第一段已抓到的图片地址, 全部结束后按字段链拼接多源字段."""
     snapshots = db_cache or {}
@@ -816,6 +823,7 @@ async def execute_graph(
         number=query.number,
         costar_supplement=costar_supplement,
         costar_narrow=costar_narrow,  # (fork)
+        maker_lexicon=maker_lexicon,
         costar_record=costar_record,
         suppressed_costars=tuple(suppressed_costars),
         approved_costars=tuple(approved_costars),
@@ -919,7 +927,7 @@ async def execute_graph(
     state.disagreements = find_field_disagreements(
         state.result,
         [(node.site, node.cache_key) for node in graph.nodes],
-        state.usable,
+        normalize_makers(state.usable, state.maker_lexicon).views,
         state.actor_identity,
     )
     state.disagreements.extend(_release_review_disagreements(state))
@@ -1502,6 +1510,8 @@ def pending_rule_names(
                 value = getattr(data, field, None)
                 if value:
                     found.add(value)
+                    if field in (MetadataField.STUDIO, MetadataField.PUBLISHER):
+                        found.update(part_names(value))  # 复合写法拆开后的各段也要能套上规则
     return {kind: found for kind, found in names.items() if found}
 
 
@@ -1543,6 +1553,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
         {key: data.model_dump() for key, data in fetched.items() if data is not None and key.startswith("r18dev")}
     )
     checked_rules, _dropped = drop_foreign_brand_rules(all_rules, r18_ids)
+    makers = normalize_makers(fetched, state.maker_lexicon)  # (fork) 片商 / 发行商的「品牌/上级」复合写法按口径拆开
     for field in SCALAR_FIELDS:
         if field in state.result.field_sources:
             if field == MetadataField.ACTORS:
@@ -1565,6 +1576,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             data = fetched[cache_key]
             if data is None:
                 continue
+            if field in NFO_NEVER_FIELDS and node.site == SiteName.LOCAL_NFO:
+                continue  # (fork) 系列不取旧 NFO: 网上没有就留空
             if field not in FACET_RULE_FIELDS:
                 value = getattr(data, field, None)
                 if not value:
@@ -1587,6 +1600,11 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             # 取值站是 dmm / r18dev 的 (数据冲突交人看) 照常套规则; 别的站的值才按 r18dev 的牌子编号核对.
             applicable = all_rules if cache_key.split(":", 1)[0] in PRIMARY_NAME_SITES else checked_rules
             resolved = resolve_field_value(field, data, applicable)
+            maker_notes: list[str] = []
+            if field in (MetadataField.STUDIO, MetadataField.PUBLISHER) and resolved.value:
+                resolved, maker_notes = split_resolved_maker(  # (fork)
+                    field, getattr(data, field, None), resolved, makers, applicable.get(RULE_FIELD_KINDS[field], {})
+                )
             if resolved.empty:
                 continue
             if field == MetadataField.SERIES and is_edition_label_series(resolved.value):  # (fork)
@@ -1599,6 +1617,10 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                     romanized = (cache_key, resolved)
                 continue
             _fill_resolved(state.result, field, resolved, cache_key)
+            for note in maker_notes:
+                state.field_notes.setdefault(str(field), []).append(
+                    f"{note.split(':', 1)[0]}:{cache_key}" if note == "composite_split" else note
+                )
             break
         if field not in state.result.field_sources and romanized is not None and not interrupted:
             _fill_resolved(state.result, field, romanized[1], romanized[0])
@@ -2758,7 +2780,8 @@ async def _collect_rescue(
     # 只因共演缺口触发时只让兜底站补演员, 不借机把别的空字段也补了.
     only_costar = reasons == [RescueTrigger.COSTAR_GAP] and not approved_missing
     base_empty = empty_fields(state.result)
-    empty = frozenset({MetadataField.ACTORS}) if only_costar else base_empty
+    # (fork) 只为共演缺口请求兜底站时也顺带补系列: 系列不再取旧 NFO, 网上只有兜底站 (avbase 等) 给了系列时不能因为「只补演员」而空着.
+    empty = frozenset({MetadataField.ACTORS} | (base_empty & {MetadataField.SERIES})) if only_costar else base_empty
     if costar_gap or approved_missing:
         empty = empty | {MetadataField.ACTORS}
     identity_wanted = state.held or state.disputed

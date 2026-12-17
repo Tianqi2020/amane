@@ -22,7 +22,21 @@ _UNITS = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
 #: 页面里表示「没登录」的提示 (搜索区 / 帖子页的权限提示).
 LOGIN_REQUIRED_MARKERS = ("請先登入", "请先登录", "請先登錄")
 #: Cloudflare 人机验证页的标题.
-CHALLENGE_TITLE_MARKERS = ("just a moment", "安全驗證", "安全验证", "请稍候", "請稍候")
+CHALLENGE_TITLE_MARKERS = (
+    "just a moment",
+    "attention required",
+    "安全驗證",
+    "安全验证",
+    "请稍候",
+    "請稍候",
+    "しばらくお待ちください",
+)
+#: 挑战页的链接里带这个 (Cloudflare 挑战通过前的地址会带 ``__cf_chl_rt_tk`` / ``__cf_chl_tk`` 等参数).
+CHALLENGE_URL_MARKER = "__cf_chl"
+#: 挑战页的 HTML 里有这些 (``cf-chl``: 挑战脚本与组件的标识; 路径: 挑战脚本). 正常页面有时也带 Cloudflare 的 ``/scripts/jsd/`` 探测脚本, 那个不算.
+_CHALLENGE_HTML_PATTERN = re.compile(r"cf-chl|/cdn-cgi/challenge-platform/(?!scripts/jsd/)")
+CHALLENGE_HTML_MAX_CHARS = 40_000
+"""只有页面不长时才按 HTML 标记判挑战: 真挑战页约 20k, 正常页面 (会员页、搜索、帖子) 都在 60k 以上, 而且有的带着 Turnstile 小组件 (``cf-chl-widget``), 不能因此当成挑战页等 60 秒."""
 #: 要点的下载按钮上写「按次數下載」才是额度免费 (按次数下载, 不扣点数); 付费的写「N 點下載」. 「額度免費」在价目表里 (给所有身份看), 只当旁证.
 QUOTA_BUTTON_MARKERS = ("按次數下載", "按次数下载")
 #: 付费证据: 「N 點下載」「N 點數下載」「N 点数下载」等写法.
@@ -122,6 +136,17 @@ def has_login_required_marker(html: str) -> bool:
 def is_challenge_title(title: str) -> bool:
     lowered = title.casefold()
     return any(marker in lowered for marker in CHALLENGE_TITLE_MARKERS)
+
+
+def has_challenge_html_marker(html: str) -> bool:
+    return len(html) < CHALLENGE_HTML_MAX_CHARS and _CHALLENGE_HTML_PATTERN.search(html) is not None
+
+
+def is_challenge_page(title: str, url: str, html: str | None = None) -> bool:
+    """是否 Cloudflare 人机验证页: 标题 (含日文 / 英文写法)、链接带 ``__cf_chl``、或 (短页面的) HTML 带挑战标记. ``html`` 读不到时传 ``None``, 只看标题与链接."""
+    if is_challenge_title(title) or CHALLENGE_URL_MARKER in url:
+        return True
+    return html is not None and has_challenge_html_marker(html)
 
 
 def visible_text(html: str) -> str:

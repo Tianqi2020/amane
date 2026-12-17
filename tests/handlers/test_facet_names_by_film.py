@@ -12,7 +12,7 @@ from sqlmodel import col, select
 from amane.config import HotSettings
 from amane.crawlers.r18dev import R18Database
 from amane.db.facet_names import NameSource, UnmappedReason
-from amane.db.models import FacetKind, FacetRule, Metadata, Publisher, Studio, Task
+from amane.db.models import FacetFilmRule, FacetKind, FacetRule, Metadata, Publisher, Studio, Task
 from amane.handlers import FacetNamesSyncPayload
 from amane.handlers.facet_names_sync import unmapped_names, unmapped_report
 from amane.lineage import runtime as lineage_runtime
@@ -857,3 +857,145 @@ async def test_film_already_renamed_to_the_new_name_meanwhile_counts_as_done(
     outcome = await handler.handle(FacetNamesSyncPayload())
     assert outcome.success and outcome.result is not None and outcome.result.studio.rejected == 0
     assert await _names(repo, FacetKind.STUDIO) == {"K M Produce": 1, "Real Works": 1}
+
+
+MAKERS_COMPOSITE = [
+    *MAKERS,
+    (10, "妄想族", "Mousouzoku"),
+    (12, "FALENO TUBE", "FALENO TUBE"),
+    (14, "復刻版", "Fukkokuban"),
+]
+LABELS_COMPOSITE = [
+    *LABELS,
+    (10, "パコパコ団とゆかいな仲間たち", "Pakopako Gang"),
+    (11, "ゴールド", "Gold"),
+    (12, ".WorKs", ".WorKs"),
+]
+
+
+async def _hubs(repo: Repository) -> None:
+    """库里先有两家以上挂在 妄想族 / FALENO TUBE 之下的牌子 (确认后段是片商), 以及单名的 FALENO TUBE."""
+    await _film(repo, "HUB-001", "FALENO TUBE", ".WorKs")
+    await _film(repo, "HUB-002", "FALENO TUBE", ".WorKs")
+    await _film(repo, "HUB-003", "甲社 Co/妄想族", "甲社 Co")
+    await _film(repo, "HUB-004", "乙社 Co/妄想族", "乙社 Co")
+
+
+async def _dmm_raw(repo: Repository, number: str, **spellings: str) -> None:
+    """这部片的 DMM 快照里的原始写法 (库里存的是拆好的值, 快照保留 DMM 的复合写法)."""
+    async with lineage_write("test"), repo._write_session() as session:
+        meta = (await session.exec(select(Metadata).where(col(Metadata.number) == number))).one()
+        meta.raw = {"dmm": dict(spellings)}
+        session.add(meta)
+        await session.commit()
+
+
+async def _everything(repo: Repository) -> tuple[dict[str, int], dict[str, int]]:
+    return await _names(repo, FacetKind.STUDIO), await _names(repo, FacetKind.PUBLISHER)
+
+
+async def test_sync_never_writes_composite_targets_for_split_names(repo: Repository, tmp_path: Path) -> None:
+    """发行商 パコパコ団 / ゴールド 与 单牌子上级 FALENO TUBE / .WorKs: 同步不把拆好的名字改回复合名 (不写规则、不改名、不写逐片结论)."""
+    await _hubs(repo)
+    await _film(repo, "PKPD-185", "妄想族", "パコパコ団とゆかいな仲間たち")
+    await _film(repo, "GOLD-001", "妄想族", "ゴールド")
+    await _film(repo, "GOLD-002", "妄想族", "ゴールド")
+    for number, studio, publisher in (
+        ("PKPD-185", "パコパコ団とゆかいな仲間たち/妄想族", "パコパコ団とゆかいな仲間たち/妄想族"),
+        ("GOLD-001", "ゴールド/妄想族", "ゴールド/妄想族"),
+        ("GOLD-002", "ゴールド/妄想族", "ゴールド/妄想族"),
+        ("HUB-001", ".WorKs/FALENO TUBE", ".WorKs/FALENO TUBE"),
+        ("HUB-002", ".WorKs/FALENO TUBE", ".WorKs/FALENO TUBE"),
+    ):
+        await _dmm_raw(repo, number, studio=studio, publisher=publisher)
+    r18 = FakeR18(
+        MAKERS_COMPOSITE,
+        LABELS_COMPOSITE,
+        [
+            video("PKPD-185", maker=10, label=10),
+            video("GOLD-001", maker=10, label=11),
+            video("GOLD-002", maker=10, label=11),
+            video("HUB-001", maker=12, label=12),
+            video("HUB-002", maker=12, label=12),
+        ],
+    )
+    handler = _handler(repo, r18, tmp_path)
+    for _ in range(2):
+        await _run(handler)
+        studios, publishers = await _everything(repo)
+        assert not [
+            n
+            for n in (*studios, *publishers)
+            if "/" in n
+            and ("妄想族" in n and n.split("/")[0] in {"パコパコ団とゆかいな仲間たち", "ゴールド", ".WorKs"})
+        ]
+        assert publishers.get("パコパコ団とゆかいな仲間たち") == 1 and publishers.get("ゴールド") == 2
+        assert publishers.get(".WorKs") == 2 and studios.get("FALENO TUBE") == 2
+    async with repo._session() as session:
+        rules = (await session.exec(select(FacetRule))).all()
+        assert not [
+            r for r in rules if r.target_name and "/" in r.target_name and r.target_name.split("/")[0] == r.source_name
+        ]
+
+
+async def test_sync_keeps_normal_english_rules_and_rewrite_is_stable(repo: Repository, tmp_path: Path) -> None:
+    """復刻版 → Fukkokuban 这类正常 r18dev 规则同步后仍在; 同步后再写一次同样的复合值, 落库结果不变."""
+    await _hubs(repo)
+    await _film(repo, "FUKU-001", "復刻版")
+    await _film(repo, "FUKU-002", "復刻版")
+    r18 = FakeR18(MAKERS_COMPOSITE, LABELS_COMPOSITE, [video("FUKU-001", maker=14), video("FUKU-002", maker=14)])
+    handler = _handler(repo, r18, tmp_path)
+    await _run(handler)
+    assert (await _rules(repo, FacetKind.STUDIO)).get("復刻版") == ("Fukkokuban", "r18dev")
+    await _run(handler)
+    assert (await _rules(repo, FacetKind.STUDIO)).get("復刻版") == ("Fukkokuban", "r18dev")
+    before = await _everything(repo)
+    for _ in range(2):  # 同步之后再写一次拆好的值 (重刮的结果): 不被规则改回复合名
+        again = await repo.upsert_metadata("HUB-005", studio="妄想族", publisher="丙社 Co", release="2020-06-01")
+        assert (again.studio, again.publisher) == ("Mousouzoku", "丙社 Co")
+    assert before[0].get("Fukkokuban") == 2
+
+
+MAKERS_EMMANUELLE = [
+    *MAKERS,
+    (20, "アクアモール/エマニエル", "Aquamall/Hero"),  # r18dev 给这个牌子的英文上级另起了名字 (开发库 AQSH)
+    (21, "KSB企画/エマニエル", "KSB Kikaku/Emmanuelle"),
+    (22, "ミセスの素顔/エマニエル", "Misesu no Sugao/Emmanuelle"),
+    (23, "B-hole/エマニエル", "B-Hole/Emmanuelle"),
+]
+
+
+async def test_parent_unified_by_japanese_name_is_not_rewritten_to_another_english_parent(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """AQSH: 牌子「アクアモール/エマニエル」的英文显示名是 "Aquamall/Hero", 取值层按日文上级统一成 Emmanuelle.
+    同步看这个牌子的全部名字 (日文名拆完再统一也是 Emmanuelle): 不把片逐片改回 "Aquamall/Hero", 不写逐片结论, 重跑不变."""
+    films = {
+        "AQSH-122": 20,
+        "AQSH-124": 20,
+        "KSBJ-001": 21,
+        "KSBJ-002": 21,
+        "MSNS-001": 22,
+        "MSNS-002": 22,
+        "BHOL-001": 23,
+        "BHOL-002": 23,
+    }
+    ja = {brand_id: name for brand_id, name, _en in MAKERS_EMMANUELLE}
+    for number, maker in films.items():
+        await _film(repo, number, ja[maker])  # 改前: DMM 复合写法
+    handler = _handler(
+        repo, FakeR18(MAKERS_EMMANUELLE, LABELS, [video(n, maker=m) for n, m in films.items()]), tmp_path
+    )
+    await _run(handler)  # 改前的同步: 写出「日文复合名 → 英文复合名」规则, 库内统一写法据此学到 エマニエル → Emmanuelle
+    assert (await _rules(repo, FacetKind.STUDIO)).get("アクアモール/エマニエル") == ("Aquamall/Hero", "r18dev")
+    assert (await repo.maker_lexicon(fresh=True)).canonical.get(match_key("エマニエル")) == "Emmanuelle"
+    for number in films:  # 重新合并后的值 (取值层按日文上级统一)
+        await _film(repo, number, "Emmanuelle")
+    assert await _names(repo, FacetKind.STUDIO) == {"Emmanuelle": 8}
+
+    for _ in range(2):
+        outcome = await _run(handler)
+        assert outcome.studio.film_changes == 0 and outcome.studio.changes == []
+        assert await _names(repo, FacetKind.STUDIO) == {"Emmanuelle": 8}
+    async with repo._session() as session:
+        assert (await session.exec(select(FacetFilmRule))).all() == []
