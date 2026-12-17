@@ -53,15 +53,36 @@ async def test_future_semantic_schedule_stays_idle(repo: Repository) -> None:
     [
         (
             {"type": "series_refresh"},
-            {"series_id": None, "catalog_id": None, "subscribed_only": False, "subscribe": False},
+            {
+                "series_id": None,
+                "catalog_id": None,
+                "subscribed_only": False,
+                "subscribe": False,
+                "reclassify": False,
+                "dry_run": False,
+            },
         ),
         (
             {"type": "series_refresh", "catalog_id": 3},
-            {"series_id": None, "catalog_id": 3, "subscribed_only": False, "subscribe": False},
+            {
+                "series_id": None,
+                "catalog_id": 3,
+                "subscribed_only": False,
+                "subscribe": False,
+                "reclassify": False,
+                "dry_run": False,
+            },
         ),
         (
             {"type": "series_refresh", "subscribed_only": True},
-            {"series_id": None, "catalog_id": None, "subscribed_only": True, "subscribe": False},
+            {
+                "series_id": None,
+                "catalog_id": None,
+                "subscribed_only": True,
+                "subscribe": False,
+                "reclassify": False,
+                "dry_run": False,
+            },
         ),
     ],
 )
