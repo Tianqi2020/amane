@@ -36,7 +36,7 @@ def _oks001() -> tuple[MediaMetadata, list[tuple[str, MediaMetadata]]]:
     kip = {"title": "鬼乳首の看護師責め 神山明日香", "release": "2013-05-20", "runtime": 104, "studio": "KI Planning"}
     return nfo, [
         ("mgstage", _m("OKS-001", **mine)),
-        ("r18dev", _m("OKS-001", actors=["斉藤りこ"], **mine)),
+        ("r18dev", _m("OKS-001", actors=["佐藤りこ"], **mine)),
         (
             "dmm",
             _m(
@@ -88,39 +88,30 @@ def test_san173_two_sided_group_is_not_counted_for_the_opposition() -> None:
     assert "dmm" not in judgement.excluded and "dmm" not in judgement.held
 
 
-def test_ten019_old_nfo_of_another_film_does_not_let_a_different_javbus_supply_values() -> None:
-    """TEN-019: 旧 NFO 是另一部 (2011 年 GMEE 230 分), dmm / r18dev 2019 年 85 分的才是这部; mgstage (DIEGO 2021 年) 是第三部片.
-    旧 NFO 的片长与文件不符, 不能当判据; mgstage 不在主群."""
+def test_ten019_javbus_of_another_film_does_not_get_into_the_main_group() -> None:
+    """TEN-019: 旧 NFO 与 javbus 都是另一部 (2011 年 GMEE 230 分), dmm / r18dev 2019 年 85 分的才与文件 (85 分) 吻合: 旧 NFO 失信,
+    javbus 那部不进主群 (不供简介 / 标签 / 图片)."""
     mine = {
         "title": "「緊縛飼育～危険な毒花～1」 C/W 縄縛幻想 かなで自由",
         "release": "2019-04-01",
         "runtime": 85,
         "studio": "ヴァンアソシエイツ",
     }
-    nfo = _m(
-        "TEN-019",
-        title="10周年プレミアム作品 四組の近親相姦ドラマ集 母の道を踏み外した五十路",
-        release="2011-08-20",
-        runtime=230,
-        studio="グローバルメディアエンタテインメント",
-        actors=["矢代美智代"],
-    )
+    other = {
+        "title": "10周年プレミアム作品 四組の近親相姦ドラマ集 母の道を踏み外した五十路",
+        "release": "2011-08-20",
+        "runtime": 230,
+        "studio": "グローバルメディアエンタテインメント",
+        "actors": ["矢代美智代"],
+    }
+    nfo = _m("TEN-019", **other)
     sites = [
         ("dmm", _m("TEN-019", actors=["かなで自由"], **mine)),
         ("r18dev", _m("TEN-019", actors=["かなで自由"], **mine)),
-        (
-            "mgstage",
-            _m(
-                "TEN-019",
-                title="SOOOO SEXY 高円寺で捕獲したG乳ギャル",
-                release="2021-05-26",
-                runtime=79,
-                studio="DIEGO",
-            ),
-        ),
+        ("javbus", _m("TEN-019", **other)),
     ]
     judgement = _judge("TEN-019", nfo, sites, 85.0)
-    assert "dmm" in judgement.main and "mgstage" not in judgement.main
+    assert "dmm" in judgement.main and "javbus" not in judgement.main
 
 
 def test_bug022_voting_alone_stays_undecided_between_two_equal_sides() -> None:
