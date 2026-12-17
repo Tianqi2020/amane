@@ -17,20 +17,32 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from ..aggregate.actor_merge import NON_INDEPENDENT_SITES, ActorEntity, is_alias_note, site_group
+from ..aggregate.actor_merge import (
+    NON_INDEPENDENT_SITES,
+    ActorEntity,
+    is_alias_note,
+    is_trans_film,
+    protected_names_from_marks,
+    screen_male_actors,
+    site_group,
+)
+from ..aggregate.engine import ACTORS_UNKNOWN_NOTE, FEMALE_UNKNOWN_NOTE
 from ..aggregate.reconcile import FieldComparison, base_site
+from ..crawlers.models import FilmActor
 from ..enums import MetadataField
 from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, Ruling
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.placeholder import is_placeholder
 from ..utils.name_key import match_key
-from .conflict_rules import RuleContext, _identity_matcher, male_actor_names
+from .conflict_rules import RuleContext, _identity_matcher
 
 ONLINE_ONLY_BASIS = "旧 NFO 不作依据, 按网上名单"
 NOTE_ALIAS_SPLIT = "actor_alias_split"
 NOTE_WRITING = "actor_writing"
 NOTE_NOT_A_NAME = "actor_bracket_ignored"
 """写进 ``field_notes["actors"]`` (第二层 ``steps``) 的前缀, 后接 ``:<说明>``."""
+ONLINE_ONLY_KEY = "_actors_online_only"
+"""判定行 ``evidence`` 里记「名单按网上定」的整理说明 (与 ``field_notes`` 里的 notes 同一份内容, 三条路径 (刮削 / 重试 / 重审) 都写); 不算站点证据."""
 
 _KANA_ONLY = re.compile(r"[぀-ゟー\s・]+")
 _HAS_KANJI = re.compile(r"[一-鿿]")
@@ -73,10 +85,13 @@ class OnlineOnly:
     """括号里不是人名 (读音、注记) 所以没拆的: 括号外的名字 -> 内容."""
     removed: list[str] = field(default_factory=list)
     """从网上名单里去掉的占位名与男演员."""
+    unknown: str | None = None
+    """整理后网上名单为空时的原因标记: 只有男演员 ``female_unknown``, 其余 (只有占位名) ``actors_unknown``; 名单有人时为 ``None``."""
 
     @property
     def notes(self) -> list[str]:
-        out = [f"{NOTE_ALIAS_SPLIT}:{name}={'、'.join(olds)}" for name, olds in self.aliases.items()]
+        out = [self.unknown] if self.unknown else []
+        out += [f"{NOTE_ALIAS_SPLIT}:{name}={'、'.join(olds)}" for name, olds in self.aliases.items()]
         out += [f"{NOTE_WRITING}:{old}->{new}" for old, new in self.rewritten.items()]
         out += [f"{NOTE_NOT_A_NAME}:{name}={'、'.join(items)}" for name, items in self.ignored.items()]
         return out
@@ -86,13 +101,39 @@ def _names(value: object) -> list[str]:
     return [n for n in value if isinstance(n, str)] if isinstance(value, list) else []
 
 
+def _snapshot_actors(snapshots: Mapping[str, object]) -> list[tuple[str, list[FilmActor]]]:
+    out: list[tuple[str, list[FilmActor]]] = []
+    for key, snap in snapshots.items():
+        if base_site(key) in NON_INDEPENDENT_SITES or not isinstance(snap, dict):
+            continue
+        actors = [
+            FilmActor.model_validate({"name": a["name"], **({"gender": a["gender"]} if "gender" in a else {})})
+            for a in snap.get("actors") or []
+            if isinstance(a, dict) and isinstance(a.get("name"), str)
+        ]
+        if actors:
+            out.append((key, actors))
+    return out
+
+
+def _screened_males(snapshots: Mapping[str, object], identity: Mapping[str, ActorEntity]) -> list[str]:
+    """网上一侧的男演员, 与刮削同一口径 (``screen_male_actors``: 来源标男 / 两个站点组标男 / 演员库确认; 受保护的 (``[TS]`` 标记、演员库 ``protected``)、
+    一站标男另一站标女、变性题材片里没确认的都保留)."""
+    sources = _snapshot_actors(snapshots)
+    snaps = [s for s in snapshots.values() if isinstance(s, dict)]
+    marks = [m for s in snaps for m in (s.get("placeholder_values") or {}).get("actor_marks", [])]
+    texts = [t for s in snaps for t in (*(s.get("tags") or []), s.get("title") or "") if isinstance(t, str)]
+    screen = screen_male_actors(
+        sources, identity, marked=protected_names_from_marks(marks), trans_film=is_trans_film(texts)
+    )
+    return list(screen.removed)
+
+
 async def online_actor_list(online: object, ctx: RuleContext | None) -> tuple[list[str], list[str]]:
-    """网上合并名单去掉占位名与男演员 -> (剩下的, 去掉的)."""
+    """网上合并名单去掉占位名 -> (剩下的, 去掉的). 男演员另由 ``online_only_decision`` 在有各站快照时按 ``screen_male_actors`` 去 (刮削路径的名单聚合时已筛过)."""
     names = _names(online)
     placeholders = [n for n in names if is_placeholder(split_actor_aliases(n)[0])]
-    rest = [n for n in names if n not in placeholders]
-    males = await male_actor_names(rest, ctx)
-    return [n for n in rest if n not in males], [*placeholders, *males]
+    return [n for n in names if n not in placeholders], placeholders
 
 
 def _old_keys(entry: str) -> set[str]:
@@ -138,19 +179,39 @@ async def online_only_decision(
     *,
     written_lists: Mapping[str, Sequence[str]] | None = None,
     dropped: Sequence[str] = (),
+    snapshots: Mapping[str, object] | None = None,
 ) -> OnlineOnly | None:
-    """演员冲突: 网上有名单就按网上定 (见模块说明). 不适用 (不是演员、没有旧 NFO、整理后网上名单为空) 返回 None.
+    """演员冲突: 按网上名单定 (见模块说明). 不适用 (不是演员、没有旧 NFO、网上一侧什么都没有) 返回 None.
 
+    网上一侧整理后为空 (只有占位名 / 只有男演员) 而旧 NFO 有名单时, 照样是规则裁决: 名单留空 (旧 NFO 不作依据), ``unknown`` 记原因
+    (只有男演员 ``female_unknown``, 只有占位名 ``actors_unknown``).
+    ``snapshots`` 是各站原始快照 (重试 / 重审路径给; 刮削路径的名单聚合时已筛过男演员, 不给): 给了就按 ``screen_male_actors`` 再去网上一侧的男演员.
     ``dropped`` 是筛选已去掉的旧 NFO 独有的人 (写进理由, 用户在审核页选「保留 NFO」能恢复).
     """
     if c.field is not MetadataField.ACTORS or not _names(c.nfo):
         return None
     online, removed = await online_actor_list(c.online, ctx)
-    if not online:
-        return None
     lists = written_lists if written_lists is not None else site_lists
     matcher = await _identity_matcher(ctx, [], online, lists)
     known = dict(matcher.identity) if hasattr(matcher, "identity") else {}
+    if snapshots is not None and online:
+        males = _screened_males(snapshots, known)
+        gone = [n for n in online if any(n == m or matcher.same(n, m) for m in males)]
+        online = [n for n in online if n not in gone]
+        removed = [*removed, *gone]
+    if not online:
+        if not removed:
+            return None
+        only_males = any(not is_placeholder(split_actor_aliases(n)[0]) for n in removed)
+        unknown = FEMALE_UNKNOWN_NOTE if only_males else ACTORS_UNKNOWN_NOTE
+        what = "只有男演员" if only_males else "只有占位名"
+        parts = [ONLINE_ONLY_BASIS, f"网上名单{what} ({'、'.join(removed)}), 名单留空 ({unknown})"]
+        if dropped:
+            parts.insert(1, f"旧 NFO 独有的 {'、'.join(dropped)} 已去掉")
+        ruling = Ruling(
+            choice=Choice.ONLINE, confidence=1.0, rule=True, reason=f"{AUTO_RULE_PREFIX} {'; '.join(parts)}"
+        )
+        return OnlineOnly(ruling=ruling, online=[], removed=removed, unknown=unknown)
     tidy: list[str] = []
     aliases: dict[str, list[str]] = {}
     ignored: dict[str, list[str]] = {}
