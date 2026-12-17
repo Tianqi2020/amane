@@ -1560,6 +1560,11 @@ class NetworkConfig(SettingsModel):
         return {_normalize_host(key): rate for key, rate in value.items()}
 
 
+DEFAULT_MAX_PARKED = 200  # (fork)
+"""(fork) 同时让位的任务数默认上限: 够一大批刮削同时在 javdb 前排队; 让位中的任务只占内存与一个任务日志句柄."""
+MAX_PARKED_LIMIT = 500  # (fork)
+
+
 class WorkerConfig(SettingsModel):
     resume_on_start: Literal["ask", "continue", "restart"] = "ask"
     """启动时队列里还有上次没做完的刮削 / 整理任务怎么办. ask: worker 先暂停, 在任务页问你; continue: 直接接着跑;
@@ -1590,15 +1595,16 @@ class WorkerConfig(SettingsModel):
     fair_share_slots: int = Field(default=2, ge=1, le=16)  # (fork)
     """(fork) ``fair_share`` 开着时每种有排队任务的类型保底的工作位个数; 受 ``concurrency`` 与 ``type_concurrency`` 限制."""
 
-    max_parked: int | None = Field(default=None, ge=0, le=64)
-    """(fork) 工作位软让位 (``scheduler/slot_park.py``): 刮削第三段里取回全部在等限速排队的任务让出工作位, 最多这么多个同时让位
-    (让位中的任务仍是「运行中」, 只是不占并发名额, 别的任务可以先开始). 0 = 关闭 (同上游: 排队也占着工作位); 留空 = ``max(2, 并发数 // 2)``
+    max_parked: int | None = Field(default=None, ge=0, le=MAX_PARKED_LIMIT)
+    """(fork) 工作位软让位 (``concurrency/net_activity.py``): 任务里的请求全在限速门前排队 (等 javdb 等站的限速许可) 满 3 秒就让出工作位,
+    最多这么多个同时让位 (让位中的任务仍是「运行中」, 只是不占并发名额, 不需要那个站的任务可以先开始). 限速按站点、账号、出口各算一份,
+    在项目层面跨任务共享, 并发数只管同时真正在干活的任务. 0 = 关闭 (同上游: 排队也占着工作位); 留空 = ``DEFAULT_MAX_PARKED``
     (本 fork 的默认, 即打开). 改动经重建 worker 生效."""
 
     @property
     def effective_max_parked(self) -> int:
-        """实际的让位上限: 留空取 ``max(2, concurrency // 2)``."""
-        return max(2, self.concurrency // 2) if self.max_parked is None else self.max_parked
+        """实际的让位上限: 留空取 ``DEFAULT_MAX_PARKED``."""
+        return DEFAULT_MAX_PARKED if self.max_parked is None else self.max_parked
 
     interactive_priority: int = Field(default=10, ge=0, le=100)  # (fork) 交互任务排在批量刮削前面
     """(fork) 用户在界面上手动点出来的任务 (重审、手动查重 / 同步、弃置、系列刷新、单个演员刮削等, 见 ``scheduler/interactive.py``) 入队时的优先级;

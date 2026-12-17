@@ -25,6 +25,7 @@ import httpx2 as httpx
 import structlog
 from curl_cffi import CurlError
 
+from ..concurrency.priority import PrioritySemaphore
 from ..crawlers.queue_clock import queue_wait, queued_semaphore
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
@@ -361,8 +362,8 @@ class ExitRouter:
         self._use: dict[str, _ExitUse] = {}
         self._active: dict[int, str] = {}
         self._limiters: dict[tuple[str, str], AsyncLimiter | SpacedLimiter] = {}
-        self._host_sems: dict[tuple[str, str], asyncio.Semaphore] = {}
-        self._exit_sems: dict[str, asyncio.Semaphore] = {}
+        self._host_sems: dict[tuple[str, str], PrioritySemaphore] = {}
+        self._exit_sems: dict[str, PrioritySemaphore] = {}
         for plan in self._plans.values():
             for spec in plan.exits:
                 health.remember(spec)
@@ -492,12 +493,12 @@ class ExitRouter:
                 key = (host, spec.group)
                 sem = self._host_sems.get(key)
                 if sem is None:
-                    sem = self._host_sems[key] = asyncio.Semaphore(plan.host_concurrency)
+                    sem = self._host_sems[key] = PrioritySemaphore(plan.host_concurrency)
                 await stack.enter_async_context(queued_semaphore(sem))
             if spec.max_concurrency:
                 exit_sem = self._exit_sems.get(spec.key)
                 if exit_sem is None:
-                    exit_sem = self._exit_sems[spec.key] = asyncio.Semaphore(spec.max_concurrency)
+                    exit_sem = self._exit_sems[spec.key] = PrioritySemaphore(spec.max_concurrency)
                 await stack.enter_async_context(queued_semaphore(exit_sem))
             yield
 

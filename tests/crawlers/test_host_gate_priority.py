@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from amane.crawlers import host_gate, priority_lock
+from amane.concurrency import priority as prio
+from amane.crawlers import host_gate
 from amane.crawlers.http import HttpClient
 from amane.crawlers.priority_lock import PrioritySemaphore, actor_request
 
@@ -83,14 +84,14 @@ async def test_slot_paced_host_also_prioritizes(monkeypatch: pytest.MonkeyPatch)
 @pytest.mark.asyncio
 async def test_aged_film_request_is_not_starved(monkeypatch: pytest.MonkeyPatch) -> None:
     """影片请求等满 AGING_SECONDS 后与演员同级, 且因为到得早排在后到的演员前面."""
-    monkeypatch.setattr(priority_lock, "AGING_SECONDS", 0.05)
+    monkeypatch.setattr(prio, "AGING_SECONDS", 0.05)
     order = await _run_queue(_client(), ["film", "actor", "actor"], gap=0.04)
     assert order == ["film0", "actor1", "actor2"]
 
 
 @pytest.mark.asyncio
 async def test_fresh_film_request_still_waits_for_actors(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(priority_lock, "AGING_SECONDS", 60.0)
+    monkeypatch.setattr(prio, "AGING_SECONDS", 60.0)
     order = await _run_queue(_client(), ["film", "actor", "actor"], gap=0.04)
     assert order == ["actor1", "actor2", "film0"]
 
