@@ -488,3 +488,17 @@ async def test_lift_picks_next_landscape_when_first_is_demoted(
     meta = await repo.get_metadata(meta_id)
     assert meta is not None and meta.thumb_urls[0] == R18
     assert (await repo.get_image_review(mism)).status is ImageReviewStatus.RESOLVED  # type: ignore[union-attr]
+
+
+async def test_lift_is_blocked_when_low_resolution_row_is_about_poster_source(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = True
+    meta_id, mism, _ = await _dtsl(repo, resource_store, tmp_path, local=False)
+    primary = _cand(BUS, "primary", 423, 600, 0)
+    primary["poster_source_low"] = {"url": BUS, "width": 90, "height": 122}
+    low = await _row(repo, meta_id, ImageReviewKind.LOW_RESOLUTION, [primary, _cand(DMM, "other", 1920, 1080, None)])
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, low) is RejudgeOutcome.KEEP
+    assert outcome_of(p, mism) is RejudgeOutcome.KEEP  # 整部片一起留着, 不单独结案

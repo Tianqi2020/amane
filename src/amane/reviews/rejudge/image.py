@@ -28,7 +28,7 @@ from ...db.models import (
     Metadata,
 )
 from ...enums import MetadataField
-from ...handlers.cover_review import NOT_COMPARABLE_NOTE, SELF_IDENTIFIED_NOTE
+from ...handlers.cover_review import NOT_COMPARABLE_NOTE, POSTER_LOW_KEY, SELF_IDENTIFIED_NOTE
 from ...lineage import runtime as lineage_runtime
 from ...lineage.guard import lineage_write, note_source
 from ...lineage.store import VALUES
@@ -170,7 +170,10 @@ async def lift_exclusions(meta: Metadata) -> set[str] | None:
     if store is None or meta.id is None:
         return None
     try:
-        rows = await store.rows(VALUES, {"metadata_id": meta.id, "field": str(MetadataField.THUMB_URLS)})
+        rows = await store.rows(
+            VALUES,
+            {"metadata_id": meta.id, "variant": meta.variant or "", "field": str(MetadataField.THUMB_URLS)},
+        )
     except Exception:  # 第二层读失败不挡重审, 只是不提前
         return None
     if not rows:
@@ -240,7 +243,7 @@ async def plan_cover_lift(
         if not near:
             return LiftBlocked(f"{head}; 横图候选之间也都对不上, 留给人看")
     for row in rows:
-        if row.kind is ImageReviewKind.LOW_RESOLUTION and "海报的裁切来源图" in row.reason:
+        if row.kind is ImageReviewKind.LOW_RESOLUTION and any(c.get(POSTER_LOW_KEY) for c in row.candidates):
             return LiftBlocked(f"{head}; 低清待审里有海报的裁切来源图, 提前主选解决不了")
         if row.kind is ImageReviewKind.LOW_RESOLUTION and min(lift.size) < LOW_RESOLUTION_SHORT_SIDE:
             return LiftBlocked(f"{head}; 调整后的主选短边仍低于 {LOW_RESOLUTION_SHORT_SIDE} 像素")

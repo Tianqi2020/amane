@@ -16,6 +16,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from .images import probe_oriented_size
+from .resource_store import internal_url_hash
 
 if TYPE_CHECKING:
     from .resource_store import ResourceStore
@@ -107,15 +108,30 @@ async def cached_sizes(store: ResourceStore, urls: Sequence[str]) -> dict[str, S
     return out
 
 
+async def poster_crop_origin(store: ResourceStore, poster_urls: Sequence[str]) -> str | None:
+    """当前海报是裁出来的就返回它的裁切来源图网址 (资源 meta 的 ``src``); 远程图 / 查不到 / 不是裁的返回 ``None``.
+
+    自动裁的海报在 ``poster_urls`` 里存内部地址 ``/api/resources/<hash>`` (资源表里的 url 是 ``derived:…``), 先按 hash 解析再读 meta."""
+    if not poster_urls:
+        return None
+    url = poster_urls[0]
+    if (token := internal_url_hash(url)) is not None:
+        found = await store.get_by_url_hash(token)
+        record = found[0] if found is not None else None
+    else:
+        record = await store.get_by_url(url)
+    meta = record.meta if record is not None else None
+    if isinstance(meta, dict) and meta.get("op") == "crop" and isinstance(src := meta.get("src"), str) and src:
+        return src
+    return None
+
+
 async def crop_source(store: ResourceStore, poster_urls: Sequence[str], thumb_urls: Sequence[str]) -> str | None:
-    """手动裁海报该从哪张图裁: 当前海报的裁切来源 (资源 meta 的 ``src``) → 第一张竖图 → ``thumb_urls[0]``.
+    """手动裁海报该从哪张图裁: 当前海报的裁切来源 (``poster_crop_origin``) → 第一张竖图 → ``thumb_urls[0]``.
 
     fanart 主选提前成横图之后, ``thumb_urls[0]`` 不再是自动海报的裁切来源 (那是竖的正面图); 竖图判断只读缓存, 不联网."""
-    if poster_urls:
-        record = await store.get_by_url(poster_urls[0])
-        meta = record.meta if record is not None else None
-        if isinstance(meta, dict) and meta.get("op") == "crop" and isinstance(src := meta.get("src"), str) and src:
-            return src
+    if (origin := await poster_crop_origin(store, poster_urls)) is not None:
+        return origin
     sizes = await cached_sizes(store, thumb_urls)
     for url in thumb_urls:
         if orientation_of(sizes.get(url)) is Orientation.PORTRAIT:
