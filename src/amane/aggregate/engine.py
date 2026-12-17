@@ -86,10 +86,10 @@ from .actor_merge import (
     MaleDispute,
     MaleScreen,
     _Matcher,
+    costar_is_protected,
     costar_matcher,
     find_extra_costars,
     gender_key,
-    has_protected_mark,
     is_capped_javlibrary,
     is_trans_film,
     lists_overlap,
@@ -3387,20 +3387,15 @@ def _approved_missing(graph: FetchGraph, state: ExecutionState) -> bool:
     )
 
 
-def _costar_protected(state: ExecutionState, extra: ExtraCostar, pieces: Callable[[str], list[str]]) -> bool:
-    """(fork) 判男的共演候选是不是受保护 (同 ``screen_male_actors``): 演员库实体带变性者标记、名字带 ``[TS]`` 之类标记、或本片是变性题材."""
+def _costar_protected(state: ExecutionState, extra: ExtraCostar) -> bool:
+    """(fork) 判男的共演候选是不是受保护: 与待审重审共用 ``actor_merge.costar_is_protected`` (取全部快照的演员标记、标签与标题)."""
     snapshots = [data for data in state.usable.values() if data is not None]
-    marked = protected_names_from_marks(m for data in snapshots for m in data.placeholder_values.get("actor_marks", []))
-    names = {extra.actor.name, *extra.written.values()}
-    if any(name in marked or has_protected_mark(name) for name in names):
-        return True
-    if any(
-        (entity := state.actor_identity.get(piece)) is not None and entity.protected
-        for name in names
-        for piece in pieces(name)
-    ):
-        return True
-    return is_trans_film([*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)])
+    return costar_is_protected(
+        {extra.actor.name, *extra.written.values()},
+        state.actor_identity,
+        marks=[m for data in snapshots for m in data.placeholder_values.get("actor_marks", [])],
+        texts=[*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)],
+    )
 
 
 async def _supplement_costars(
@@ -3455,7 +3450,7 @@ async def _supplement_costars(
         results = [verdicts.get(n, (CostarIdentity.UNKNOWN, frozenset())) for n in extra.written.values()]
         found = {str(verdict) for verdict, _ in results}
         if str(CostarIdentity.MALE) in found:  # (fork) 别的影片里有男优证据: 男优不收, 也不记待审
-            if not _costar_protected(state, extra, matcher.pieces):
+            if not _costar_protected(state, extra):
                 current().info("costar dropped as male actor", number=state.number, name=extra.actor.name)
                 continue
             # 受保护 (变性者标记 / 名字带 [TS] / 变性题材片): 不删, 转待审, 不自动补进名单

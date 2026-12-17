@@ -8,9 +8,9 @@ sougouwiki 的作品行里, 名字旁常带编辑备注: 「(3人目)」「2人�
 - 括号 (全角 / 半角 / 方括号, 可嵌套, 由内向外):
   - 同名区分的年份 ``佐々木玲奈(2013)`` 保留;
   - 备注: 含数字 / 「番」/ 颜色字 / 「N人目」/ 役职词 (同僚 上司 妻 ...)、没有任何文字、或与括号前名字的姓相同 (``小西みか(小西)``) -> 连括号去掉;
-  - 整个名字都写在括号里、括号前没有名字 (``(相葉菜乃花)``): 括号里像完整人名 (有汉字、3 个字以上) 就当名字用; 只有名 (``(るみ)``) 照旧丢掉;
-  - 括号里像完整人名、又是库里已有的演员 / 别名、不是括号前那个人 -> 括号原样保留成「现名（旧名）」, 交给 ``split_actor_aliases`` 当别名处理.
-    括号里的全名**不在库里**的不当别名: 预演 (开发库缓存的 627 页 sougouwiki) 显示这类括号几乎都是役名 (``谷原綾香(惣流・アスカ・ラングレー)``、``宮本菜々花(川口さくら)``);
+  - 整个名字都写在括号里、括号前没有名字 (``(相葉菜乃花)``): 括号里像完整人名 (有汉字; 带假名 3 字以上, 全汉字 4 字以上, 3 个汉字的在库里是演员 / 别名也算) 就当名字用 (不在库里的 3 汉字丢掉并记日志); 只有名 (``(るみ)``) 照旧丢掉;
+  - 括号前 3 个字以上、括号前与括号里在库里是**同一个实体**、括号里的人没有在同片名单里另外列出 -> 括号原样保留成「现名（旧名）」, 交给 ``split_actor_aliases`` 当别名处理.
+    对上不同实体、只有一边在库里、括号前是 2 字以内的短名、同片名单另外列了括号里的人, 都不当别名 (别名写入不查冲突, 会触发 RELINK). 预演 (开发库缓存的 627 页 sougouwiki) 显示这类括号几乎都是役名 (``谷原綾香(惣流・アスカ・ラングレー)``、``宮本菜々花(川口さくら)``);
   - 其余 -> 去掉括号, 记进 ``dropped`` 供日志;
   - 括号里只有 ``TS`` / ``ニューハーフ`` / ``男の娘`` 这几个性别标记的保留 (``れおな[TS]``), 其余字母 (``(OL)`` ``(AI)``) 按役名丢掉.
   DMM 系来源的「现名（旧名）」本来就是别名写法, 由 ``split_actor_aliases`` / ``costar_display_name`` 处理.
@@ -24,10 +24,11 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Collection, Generator, Iterable
+from collections.abc import Generator, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import structlog
 
@@ -43,14 +44,17 @@ __all__ = [
     "parse_cast_name",
 ]
 
-_ROSTER: ContextVar[frozenset[str]] = ContextVar("amane_cast_roster", default=frozenset())
-"""库里已有演员的比对键 (``name_key.match_key``); 由处理器在刮削前绑定."""
+_ROSTER: ContextVar[Mapping[str, frozenset[int]]] = ContextVar("amane_cast_roster", default=MappingProxyType({}))
+"""库里已有演员名 / 别名的比对键 (``name_key.match_key``) -> 对应的演员实体 id; 由处理器在刮削前绑定."""
 
 
 @contextmanager
-def cast_roster_scope(keys: Iterable[str]) -> Generator[None]:
-    """块内 (含其中创建的任务) 「・」连写按这份名单决定拆不拆; ``keys`` 是已有演员名 / 别名的比对键."""
-    token = _ROSTER.set(frozenset(keys))
+def cast_roster_scope(keys: Iterable[str] | Mapping[str, frozenset[int]]) -> Generator[None]:
+    """块内 (含其中创建的任务) 「・」连写按这份名单决定拆不拆; ``keys`` 是已有演员名 / 别名的比对键.
+
+    给映射 (比对键 -> 实体 id) 时, 「现名（旧名）」括号才有可能保留 (要现名与旧名在库里是同一个实体); 只给键就没有实体信息, 括号一律不当别名.
+    """
+    token = _ROSTER.set(keys if isinstance(keys, Mapping) else dict.fromkeys(keys, frozenset()))
     try:
         yield
     finally:
@@ -146,16 +150,33 @@ _NOT_A_NAME = re.compile(
 )
 
 
-def _full_name_like(body: str) -> bool:
+class _Names:
+    """一次清洗用到的名单: 库里已有演员 (比对键 -> 实体 id, 不复制) 与同片 / 同页名单里的别的名字."""
+
+    def __init__(self, library: Mapping[str, frozenset[int]], known: frozenset[str]) -> None:
+        self.library = library
+        self.known = known
+
+    def has(self, key: str) -> bool:
+        """库里有、或同片名单里另外列了 (拆「・」连写用)."""
+        return key in self.library or key in self.known
+
+    def same_entity(self, head: str, body: str) -> bool:
+        """现名与旧名在库里是同一个实体 (各自只对上一个实体, 且是同一个)."""
+        a, b = self.library.get(match_key(head), frozenset()), self.library.get(match_key(body), frozenset())
+        return len(a) == 1 and a == b
+
+
+def _full_name_like(body: str, *, in_library: bool = False) -> bool:
     """括号里像完整人名 (``相葉菜乃花``): 只有汉字 / 假名 (无「・」)、含汉字; 带假名的至少 3 个字, 全是汉字的至少 4 个字 (3 个汉字多半只是姓);
-    以「さん」「役」「相手」等结尾的是称呼 / 役职, 不算."""
+    以「さん」「役」「相手」等结尾的是称呼 / 役职, 不算. ``in_library``: 括号里的名字在库里是演员 / 别名, 3 个汉字也算."""
     text = _fold(body)
     if "・" in text or _NOT_A_NAME.search(text) or not looks_like_person_name(text) or _KANJI.search(text) is None:
         return False
-    return len(text) >= (3 if _HIRAGANA.search(text) or _KATAKANA.search(text) else 4)
+    return len(text) >= (3 if in_library or _HIRAGANA.search(text) or _KATAKANA.search(text) else 4)
 
 
-def _resolve_brackets(text: str, roster: Collection[str]) -> tuple[str, list[str]]:
+def _resolve_brackets(text: str, names: _Names) -> tuple[str, list[str]]:
     """括号按规则处理 (见模块说明); 返回 (处理后的文本, 被丢掉的括号内容). 嵌套的由内向外."""
     dropped: list[str] = []
     while True:
@@ -172,17 +193,22 @@ def _resolve_brackets(text: str, roster: Collection[str]) -> tuple[str, list[str
             if _is_note(body, head):
                 changed = True
                 return ""
-            if _full_name_like(body):
+            if _full_name_like(body, in_library=match_key(body) in names.library):
                 if not head:
                     changed = True
                     after = text[match.end() :].strip()
                     return body + (
                         "・" if after and after[0] not in _SEPARATORS else ""
                     )  # 整个名字写在括号里: 括号里就是名字
-                if match_key(body) in roster and match_key(body) != match_key(head):
+                if (
+                    len(_fold(head)) > 2
+                    and match_key(body) not in names.known
+                    and match_key(body) != match_key(head)
+                    and names.same_entity(head, body)
+                ):
                     return match.group(
                         0
-                    )  # 括号里是库里已有的演员 / 别名: 「现名（旧名）」括号保留, 交给 split_actor_aliases 当别名
+                    )  # 现名与旧名在库里是同一个实体: 「现名（旧名）」括号保留, 交给 split_actor_aliases 当别名
             changed = True
             dropped.append(body)
             return ""
@@ -193,10 +219,10 @@ def _resolve_brackets(text: str, roster: Collection[str]) -> tuple[str, list[str
         text = new
 
 
-def _split_dot(name: str, roster: Collection[str]) -> list[str]:
+def _split_dot(name: str, names: _Names) -> list[str]:
     parts = [p.strip() for p in _split_outside_brackets(name)]
     bare = [_BRACKET_TAIL.sub("", p).strip() for p in parts]  # 「现名(旧名)」按现名判断
-    if len(parts) > 1 and all(bare) and all(match_key(p) in roster or looks_like_person_name(p) for p in bare):
+    if len(parts) > 1 and all(bare) and all(names.has(match_key(p)) or looks_like_person_name(p) for p in bare):
         return parts
     return [name]
 
@@ -239,13 +265,13 @@ def parse_cast_name(raw: str, known: Iterable[str] = ()) -> list[CastName]:
 
     ``known``: 这一片 / 这一页名单里的别的名字 (原文); 与绑定的库里演员名单合起来, 是拆「・」连写与认括号里人名的依据 (见模块说明).
     """
-    roster = _ROSTER.get() | {match_key(n) for n in known}
+    names = _Names(_ROSTER.get(), frozenset(match_key(n) for n in known))
     # wiki 链接残留的方括号 (``[[本田瞳]`` ``柏木こなつ]]``): 里面就是名字
-    text, dropped = _resolve_brackets(_unwrap_wiki_link(raw.strip()), roster)
+    text, dropped = _resolve_brackets(_unwrap_wiki_link(raw.strip()), names)
     text = _COUNT.sub("", text).strip()
     text = _strip_stray_brackets(_TAIL.sub("", text).strip(" \t　/／、,・･"))
     out: list[CastName] = []
-    for name in _split_dot(text, roster):
+    for name in _split_dot(text, names):
         name = name.strip()
         if name and not _fold(name).isdigit():
             out.append(CastName(name, tuple(dropped)))
