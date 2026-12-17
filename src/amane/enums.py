@@ -53,6 +53,7 @@ class SiteName(StrEnum):
     JAVDATABASE = "javdatabase"  # (fork) javdatabase 兜底来源
     JAVDB = "javdb"
     JAVLIBRARY = "javlibrary"
+    JAVSTASH = "javstash"  # (fork) stash-box 来源 (JAVStash)
     JAVTRAILERS = "javtrailers"  # (fork) javtrailers 兜底来源
     KIN8 = "kin8"
     LOCAL_NFO = "local_nfo"
@@ -68,6 +69,7 @@ class SiteName(StrEnum):
     R18DEV = "r18dev"
     SOUGOUWIKI = "sougouwiki"
     SOUGOUWIKI_FILM = "sougouwiki_film"
+    STASHDB = "stashdb"  # (fork) stash-box 来源 (StashDB)
     SURUGAYA = "surugaya"  # (fork) surugaya 兜底来源
     THEPORNDB = "theporndb"
     WAAP = "waap"
