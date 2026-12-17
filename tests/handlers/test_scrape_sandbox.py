@@ -310,7 +310,8 @@ async def test_offline_scrape_keeps_stored_values_of_fields_that_need_the_model_
         ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
     )
     assert result.success is True and result.result is not None
-    assert "title" in result.result.kept_for_model and "plot" in result.result.kept_for_model
+    # 标题要模型, 保留原值; 简介库里已是合格的中文译文又没有任何译文记录: 立为基线, 不算需要模型 (值同样保持)
+    assert result.result.kept_for_model == ["title"]
     # S1: 闸门判定先于任何写库: 不解锁、不记翻译健康、不登记类别映射 / 译名
     assert written_by == []
     assert await _review_rows(repo) == reviews_before  # 待审的类别映射行 (未知标签登记) 一行没多
@@ -351,9 +352,10 @@ async def test_offline_scrape_reuses_the_stored_translation_when_the_second_laye
             ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
         )
 
-    # 第二层没有这部片的译文记录: 按现状, 简介需要模型 (保留原值)
+    # 第二层没有这部片的译文记录、库里简介已是合格中文: 基线 (沿用库里的简介, 不需要模型; 见基线测试)
     none = await adopt()
-    assert none.success and none.result is not None and "plot" in none.result.kept_for_model
+    assert none.success and none.result is not None and "plot" not in none.result.kept_for_model
+    assert (await repo.get_metadata(metadata_id)).plot == "库里原有的中文简介"  # type: ignore[union-attr]
     # 记着同一份原文译过: 沿用, 不需要模型
     await lineage.record_translations(
         NUMBER,
