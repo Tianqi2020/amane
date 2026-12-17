@@ -5,7 +5,7 @@
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -13,11 +13,12 @@ import structlog
 from ..aggregate.stale import current_sources
 from ..crawlers.models import SeriesRef as SourceSeries
 from ..db.models import Metadata, TaskErrorKind
-from ..db.repos import SeriesRef
+from ..db.repos import LinkPruneReport, SeriesRef
 from ..enums import SiteName
 from ..net.errors import SourceError
 from .models import SeriesRefreshPayload, SeriesRefreshResult
 from .protocol import TaskHandler, TaskResult
+from .series_classify import ClassifyReport, SeriesKindClassifier
 
 if TYPE_CHECKING:
     from ..crawlers.factory import CrawlerFactory
@@ -56,6 +57,10 @@ class _Run:
     consecutive_failures: int = 0
     image_failures: int = 0
     """连续临时下不到封面 (``failed``) 的作品数; 下到或确定没有就清零."""
+    classified: ClassifyReport = field(default_factory=ClassifyReport)
+    """各清单作品分类结果的累计."""
+    pruned: LinkPruneReport = field(default_factory=LinkPruneReport)
+    """本次清理掉的无效系列-清单关联."""
 
     @property
     def aborted(self) -> bool:
@@ -99,16 +104,26 @@ def _dmm_content_id(film: Metadata) -> str | None:
 
 class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult]):
     def __init__(
-        self, repo: Repository, factory: CrawlerFactory, images: SeriesCatalogImageCache | None = None
+        self,
+        repo: Repository,
+        factory: CrawlerFactory,
+        images: SeriesCatalogImageCache | None = None,
+        classifier: SeriesKindClassifier | None = None,
     ) -> None:
         super().__init__(SeriesRefreshPayload, SeriesRefreshResult)
         self._repo = repo
         self._factory = factory
         self._images = images
+        self._classifier = classifier or SeriesKindClassifier(repo)
 
     async def handle(self, payload: SeriesRefreshPayload) -> TaskResult[SeriesRefreshResult]:
         source = await self._factory.get_series_source()
         run = _Run()
+        if payload.reclassify:
+            return await self._reclassify(payload, source, run)
+        if payload.prune_links:
+            run.pruned = await self._repo.prune_series_catalog_links(dry_run=payload.dry_run)
+            return TaskResult(success=True, result=self._result(run))
         pending: list[SeriesRef] = []
         catalog_ids: list[int] = []
         refresh_all = payload.series_id is None and payload.catalog_id is None and not payload.subscribed_only
@@ -133,8 +148,10 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         elif payload.subscribed_only:
             catalog_ids = await self._repo.list_series_catalog_ids(subscribed_only=True)
         else:
+            # 先清掉无效关联 (没有影片的系列、联动作品错挂等), 它们会回到「没有清单」里按新规则重新解析.
+            run.pruned = await self._repo.prune_series_catalog_links()
             pending = await self._repo.list_series_without_catalog()
-            catalog_ids = await self._repo.list_series_catalog_ids()
+            catalog_ids = await self._repo.list_series_catalog_ids(in_use_only=True)
 
         total = len(pending) + len(catalog_ids)
         done = 0
@@ -148,7 +165,9 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             if resolved is not None:
                 resolved_ids.append(resolved)
         # 全部刷新: 刚建的清单也在内, 以解析之后的清单表为准; 单个系列只刷新它自己的.
-        catalog_ids = await self._repo.list_series_catalog_ids() if refresh_all else [*catalog_ids, *resolved_ids]
+        catalog_ids = (
+            await self._repo.list_series_catalog_ids(in_use_only=True) if refresh_all else [*catalog_ids, *resolved_ids]
+        )
         if payload.subscribe:
             await self._repo.set_series_catalogs_subscribed(catalog_ids, True)
         for catalog_id in catalog_ids:
@@ -158,7 +177,15 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             done += 1
             await self._refresh(source, catalog_id, run)
 
-        result = SeriesRefreshResult(
+        result = self._result(run)
+        if run.aborted:
+            return TaskResult(success=False, result=result, error="DMM 连续请求失败, 已中止; 剩余系列留待下次刷新")
+        return TaskResult(success=True, result=result)
+
+    @staticmethod
+    def _result(run: _Run) -> SeriesRefreshResult:
+        report = run.classified
+        return SeriesRefreshResult(
             resolved=run.resolved,
             unresolved=run.unresolved,
             refreshed=run.refreshed,
@@ -166,10 +193,39 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             new_works=run.new_works,
             images_cached=run.images_cached,
             images_not_found=run.images_not_found,
+            kind_counts=dict(report.kinds),
+            kind_changed=report.changed,
+            kind_rule=report.rule,
+            kind_asked=report.asked,
+            kind_adopted=report.adopted,
+            kind_unsure=report.unavailable + report.low_confidence,
+            links_removed=dict(run.pruned.removed),
+            link_samples=list(run.pruned.samples),
         )
-        if run.aborted:
-            return TaskResult(success=False, result=result, error="DMM 连续请求失败, 已中止; 剩余系列留待下次刷新")
-        return TaskResult(success=True, result=result)
+
+    async def _reclassify(
+        self, payload: SeriesRefreshPayload, source: SeriesCatalogSource, run: _Run
+    ) -> TaskResult[SeriesRefreshResult]:
+        """只重判作品种类, 不联网刷新清单 (``dry_run`` 只算不写)."""
+        if payload.catalog_id is not None:
+            if await self._repo.get_series_catalog(payload.catalog_id) is None:
+                return TaskResult(
+                    success=False, error=f"清单 {payload.catalog_id} 不存在", error_kind=TaskErrorKind.TARGET_MISSING
+                )
+            catalog_ids = [payload.catalog_id]
+        else:
+            catalog_ids = await self._repo.list_series_catalog_ids()
+        run.classified = await self._classifier.classify(catalog_ids, source, dry_run=payload.dry_run)
+        return TaskResult(success=True, result=self._result(run))
+
+    async def _classify(self, source: SeriesCatalogSource, catalog_id: int, run: _Run) -> None:
+        """刷新后给这个清单的作品分类; 失败只记日志, 不影响刷新结果 (下次刷新再判)."""
+        try:
+            report = await self._classifier.classify([catalog_id], source)
+        except Exception:
+            logger.warning("series kind classify failed", catalog_id=catalog_id, exc_info=True)
+            return
+        run.classified.add(report)
 
     async def _resolve(self, source: SeriesCatalogSource, ref: SeriesRef, run: _Run) -> int | None:
         """确定本地系列的 DMM 系列 ID 并关联清单, 返回清单 id; 无法确定则记下原因, 返回 None."""
@@ -185,6 +241,12 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
         if found is None:
             run.unresolved += 1
             await self._repo.mark_series_unresolved(ref.id, "r18 镜像与 DMM 都没有找到这个系列的 DMM 系列 ID")
+            return None
+        conflict = await self._repo.series_link_conflict(ref.name, found.id, found.name)
+        if conflict is not None:
+            run.unresolved += 1
+            await self._repo.mark_series_unresolved(ref.id, conflict)
+            logger.info("series link rejected", series=ref.name, dmm_series_id=found.id, reason=conflict)
             return None
         catalog = await self._repo.link_series_catalog(ref.id, found.id, found.name or ref.name)
         run.resolved += 1
@@ -234,6 +296,7 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             return
         run.new_works += await self._repo.apply_series_works(catalog_id, works)
         run.refreshed += 1
+        await self._classify(source, catalog_id, run)
         await self._cache_images(works, run)
 
     async def _cache_images(self, works: list[SeriesWork], run: _Run) -> None:

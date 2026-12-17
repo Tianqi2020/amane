@@ -38,7 +38,7 @@
     "empty": "清单里没有作品.",
     "unresolved": "未找到系列 ID: {{reason}}",
     "refreshError": "上次刷新失败: {{reason}}",
-    "showLimited": "显示其它版本 ({{count}})",
+    "showLimited": "显示分割版、合集等 ({{count}})",
     "subscribe": "订阅",
     "subscribed": "已订阅",
     "subscribeSearching": "正在查找这个系列, 找到后自动订阅"
@@ -98,5 +98,18 @@
   "imageNotFound": "未找到图片",
   "imageFailed": "图片下载失败, 稍后重试",
   "stillsBadge": "{{count}} 张剧照",
-  "showStills": "看剧照 ({{count}} 张)"
+  "showStills": "看剧照 ({{count}} 张)",
+  "kind": {
+    "original": "正片",
+    "split": "分割版",
+    "compilation": "合集",
+    "reissue": "重发",
+    "edition": "版本"
+  },
+  "kindOf": "{{kind}} · 原片 {{number}}",
+  "kindMenu": {
+    "title": "作品种类",
+    "reset": "恢复自动判定",
+    "done": "已更新作品种类"
+  }
 }
