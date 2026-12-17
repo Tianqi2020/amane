@@ -15,7 +15,7 @@ from typing import Any
 
 from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, name_keys
 from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
-from ...crawlers.cast_names import cast_roster_scope, clean_cast_names  # (fork)
+from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
 from ...crawlers.models import FilmActor
 from ...db.models import CostarRecord, CostarStatus
 from ...handlers.cast_roster import CastRosterCache  # (fork)
@@ -93,8 +93,14 @@ class CostarRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, f"他已在现在的演员名单里 ({via})", None
         if same_person:
             return RejudgeOutcome.WITHDRAW, f"演员库里他与名单里的某人是同一个人 ({via})", None
-        if row.name in await self._repo.actor_male_names([row.name]):
-            return RejudgeOutcome.WITHDRAW, "演员库里他现在是男性", None
+        if row.name in await self._repo.costar_male_names([row.name]):  # (fork) 含别的影片里的男优证据
+            return RejudgeOutcome.WITHDRAW, "他是男优 (演员库性别为男, 或别的影片的来源明确标男)", None
+        if costar_display_name(row.name) != row.name:  # (fork) DMM 系「现名（旧名）」: 待审里只显示现名, 要重刮才会换
+            return (
+                RejudgeOutcome.NEEDS_RESCRAPE,
+                f"名字带括号旧名, 要重刮后才会换成 {costar_display_name(row.name)}",
+                None,
+            )
         found = {row.name: [ids[row.name]]} if row.name in ids else {}
         checked = await self._repo.costar_identity_check(found, meta.number) if found else {}
         verdict, sites = checked.get(row.name, ("unknown", frozenset()))
