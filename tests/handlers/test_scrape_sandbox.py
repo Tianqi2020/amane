@@ -637,7 +637,7 @@ def test_rejudge_conflict_rules() -> None:
     from types import SimpleNamespace
 
     old = {"dmm": {"_identity": {"state": "excluded", "dimensions": ["date"]}}, "javbus": {}}
-    check = ScrapeHandler._rejudge_conflict
+    check: Any = ScrapeHandler._rejudge_conflict
     assert check(SimpleNamespace(field_sources={"title": "javbus"}, witness=None), old) == []
     assert check(SimpleNamespace(field_sources={"title": "dmm:jp"}, witness=None), old)
     assert check(SimpleNamespace(field_sources={"plot": "dmm"}, witness=None), old) == []  # 不是身份字段

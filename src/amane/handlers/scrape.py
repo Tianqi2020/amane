@@ -71,7 +71,6 @@ from ..aggregate.stale import (
     StalePlan,
     identity_mark,
     is_identity_marked,
-    is_identity_released,
     release_identity_marks,
     released_dims,
     stale_marks,
@@ -2748,8 +2747,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             for site, snapshot in result.raw.items():
                 if base_site(site) in NON_INDEPENDENT_SITES or not isinstance(snapshot, Mapping):
                     continue
-                if IDENTITY_MARK in snapshot and not is_identity_released(snapshot):
-                    continue  # excluded / held / disputed / demoted: 可能是另一部片或另一个商品; 放行过的 (released) 照常算
+                mark = snapshot.get(IDENTITY_MARK)
+                if isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held", "disputed"):
+                    continue  # 可能是另一部片或另一个商品; demoted (同一作品, 演员可用) 与 released 照常算
                 for item in snapshot.get("actors") or []:
                     listed = item.get("name") if isinstance(item, Mapping) else item
                     if isinstance(listed, str) and name_keys(listed) & keys:
