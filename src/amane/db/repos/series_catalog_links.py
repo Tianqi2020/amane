@@ -6,11 +6,19 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from sqlalchemy import delete as sqla_delete
+from sqlalchemy import func
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ...crawlers.series_link import is_foreign_link
-from ..models import Metadata, Series, SeriesCatalog, SeriesCatalogLink
+from ...crawlers.series_link import is_foreign_link, names_related
+from ..models import (
+    Metadata,
+    Series,
+    SeriesCatalog,
+    SeriesCatalogLink,
+    SeriesCatalogWork,
+    metadata_number_matches,
+)
 from ..repo_types import _utcnow
 
 _SAMPLES: Final = 30
@@ -138,3 +146,60 @@ async def carry_links_on_merge(session: AsyncSession, target_id: int, source_ids
             session.add(target)
     await session.flush()
     await session.exec(sqla_delete(SeriesCatalogLink).where(col(SeriesCatalogLink.series_id).in_(list(source_ids))))
+
+
+MIN_FILM_MATCHES: Final = 2
+"""按本地影片反查清单时, 至少要有这么多部本地影片出现在同一个清单里 (一部只能算巧合, 联动作品常常只有一部)."""
+FILM_SHARE: Final = 0.5
+"""名字与清单对得上时, 本地影片落在该清单里的比例至少这么多; 名字对不上要 ``FILM_SHARE_UNRELATED`` 与 ``MIN_FILM_MATCHES_UNRELATED`` 部."""
+FILM_SHARE_UNRELATED: Final = 0.8
+MIN_FILM_MATCHES_UNRELATED: Final = 3
+LEAD_FACTOR: Final = 2
+"""第一名的命中部数至少是第二名的这么多倍, 否则不定 (影片分散在几个清单里, 不知道属于哪个)."""
+
+
+@dataclass(frozen=True)
+class FilmCatalogMatch:
+    catalog_id: int
+    dmm_series_id: str
+    name: str
+    matched: int
+    films: int
+
+
+async def catalog_by_films(session: AsyncSession, series_name: str) -> FilmCatalogMatch | None:
+    """本地系列按名字解析不出 DMM 系列 ID 时, 用它的本地影片反查: 影片的番号大多出现在哪个清单的作品里.
+
+    门槛: 命中不少于 ``MIN_FILM_MATCHES`` 部且占本地影片的 ``FILM_SHARE`` 以上, 并且是第二名的 ``LEAD_FACTOR`` 倍以上;
+    系列名与清单名对不上的要求更严 (``MIN_FILM_MATCHES_UNRELATED`` 部、``FILM_SHARE_UNRELATED``), 并且不能是联动作品错挂 (``foreign_reason``).
+    """
+    films = (
+        await session.exec(select(func.count()).select_from(Metadata).where(col(Metadata.series) == series_name))
+    ).one()
+    if not films:
+        return None
+    rows = (
+        await session.exec(
+            select(col(SeriesCatalogWork.catalog_id), func.count(func.distinct(col(Metadata.id))))
+            .join(Metadata, metadata_number_matches(col(SeriesCatalogWork.number)))
+            .where(col(Metadata.series) == series_name)
+            .group_by(col(SeriesCatalogWork.catalog_id))
+        )
+    ).all()
+    ranked = sorted(((int(c), int(n)) for c, n in rows), key=lambda item: -item[1])
+    if not ranked:
+        return None
+    best_id, matched = ranked[0]
+    runner_up = ranked[1][1] if len(ranked) > 1 else 0
+    catalog = await session.get(SeriesCatalog, best_id)
+    if catalog is None or matched < MIN_FILM_MATCHES or matched < runner_up * LEAD_FACTOR:
+        return None
+    share = matched / films
+    related = names_related(series_name, catalog.name)
+    if related and share < FILM_SHARE:
+        return None
+    if not related and (share < FILM_SHARE_UNRELATED or matched < MIN_FILM_MATCHES_UNRELATED):
+        return None
+    if await foreign_reason(session, series_name, catalog.dmm_series_id, catalog.name) is not None:
+        return None
+    return FilmCatalogMatch(best_id, catalog.dmm_series_id, catalog.name, matched, int(films))
