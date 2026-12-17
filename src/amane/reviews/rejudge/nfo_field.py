@@ -29,6 +29,7 @@ from ...handlers.actor_final import (
     merge_tidy,
     record_adopted,
     record_adopted_male,
+    record_online_only,
     record_screen_evidence,
     record_tidy_evidence,
 )
@@ -225,7 +226,12 @@ class NfoFieldRejudger:
         if new.choice not in (None, NfoReviewChoice.NFO):
             assert new.choice is not None and review.nfo_value is not None and review.online_value is not None
             nfo_side = comparison.nfo if comparison.nfo is not None else review.nfo_value
-            value = chosen_value(new.choice, nfo_side, review.online_value, comparison.majority)
+            online_side = (
+                comparison.online
+                if review.field is MetadataField.ACTORS and isinstance(comparison.online, list)
+                else review.online_value
+            )
+            value = chosen_value(new.choice, nfo_side, online_side, comparison.majority)
             value = clean_chosen_tags(
                 review.field,
                 value,
@@ -254,6 +260,7 @@ class NfoFieldRejudger:
             new.nfo_value = list(review.nfo_value) if isinstance(review.nfo_value, list) else new.nfo_value
             if (screen := done.screens.get(review.field)) is not None:
                 record_screen_evidence(new, screen)
+            record_online_only(new, plan.online_only.get(review.field))
             tidy_ = merge_tidy(done.tidies.get(review.field, ActorTidy()), plan.male_removed.get(review.field, []))
             if tidy_.removed and isinstance(review.nfo_value, list):
                 record_tidy_evidence(new, tidy_, review.nfo_value)

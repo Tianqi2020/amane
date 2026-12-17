@@ -1853,6 +1853,16 @@ export const ActorUserTagsRequestSchema = {
     title: 'ActorUserTagsRequest'
 } as const;
 
+export const ActorsUnknownSchema = {
+    type: 'string',
+    enum: [
+        'no_site_list',
+        'only_male'
+    ],
+    title: 'ActorsUnknown',
+    description: '「演员不详」的原因 (演员名单为空时): 用户 2026-12-17 定, 网上没给名单就留空 (旧 NFO 不作依据), 并要能筛选出来.'
+} as const;
+
 export const AgentCancelResponseSchema = {
     properties: {
         cancelled: {
@@ -2804,6 +2814,16 @@ export const CompletenessEntrySchema = {
         required: {
             type: 'boolean',
             title: 'Required'
+        },
+        reason: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorsUnknown'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -18524,6 +18544,16 @@ export const MetadataListItemSchema = {
             title: 'Missing Source None',
             default: []
         },
+        actors_unknown: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorsUnknown'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
         performer_flag: {
             anyOf: [
                 {
@@ -19234,6 +19264,16 @@ export const MetadataResponseSchema = {
             type: 'array',
             title: 'Missing Source None',
             default: []
+        },
+        actors_unknown: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ActorsUnknown'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         performer_flag: {
             anyOf: [

@@ -243,7 +243,7 @@ async def test_legacy_only_actor_nobody_wrote_is_dropped_and_the_online_list_ado
     assert result.applied == {"auto": 1}
     [row] = [r.review for r in (await repo.list_nfo_reviews(metadata_id=meta_id, limit=10))[0]]
     assert row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE
-    assert "旧 NFO 单独不算证据" in row.reason and "乙" in row.reason
+    assert "旧 NFO 不作依据" in row.reason and "乙" in row.reason
     meta = await repo.get_metadata(meta_id)
     assert meta is not None and meta.actors == ["甲", "丙"]
     await assert_no_forbidden_tasks(repo)
@@ -256,9 +256,10 @@ async def test_legacy_only_actor_nobody_wrote_is_dropped_and_the_online_list_ado
     assert again.status is NfoReviewStatus.PENDING
 
 
-async def test_legacy_only_actor_written_by_two_groups_is_not_touched(repo: Repository) -> None:
-    """两个独立站点组都写过的旧 NFO 演员有原始写法保护, 不在这里去掉 (规则筛选不触发, 照旧由大模型 / 人工定)."""
-    _meta_id, row_id = await _legacy_actor_row(
+async def test_actor_row_with_an_online_list_never_needs_the_model(repo: Repository) -> None:
+    """网上有名单时演员一律按网上定 (用户 12-17 定): 两个独立站点组都写过的旧 NFO 演员 (原始写法保护, 筛选不去掉) 也不再留给大模型 / 人工,
+    重审不会出现 needs_model; 没进合并名单的人由共演补充 (按站点组数核实) 接手, 不靠旧 NFO."""
+    meta_id, row_id = await _legacy_actor_row(
         repo,
         "LEG-2",
         nfo=["甲", "乙"],
@@ -266,7 +267,27 @@ async def test_legacy_only_actor_written_by_two_groups_is_not_touched(repo: Repo
         sites={"javbus": ["甲", "丙", "乙"], "javdb": ["甲", "乙"]},
     )
     p = await preview(repo, RejudgeKind.NFO_FIELD, _hot())
-    assert outcome_of(p, row_id) is not RejudgeOutcome.AUTO
+    assert outcome_of(p, row_id) is RejudgeOutcome.AUTO and p.counts["needs_model"] == 0
+    await run(repo, RejudgeKind.NFO_FIELD, _hot(), token=p.token)
+    [row] = [r.review for r in (await repo.list_nfo_reviews(metadata_id=meta_id, limit=10))[0]]
+    assert row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.actors == ["甲", "丙"]
+
+
+async def test_actor_row_with_only_placeholder_online_names_is_emptied_and_marked(repo: Repository) -> None:
+    """重审路径: 网上一侧只有占位名、旧 NFO 有名单: 自动结案, 名单留空 (不沿用旧 NFO), 证据里记原因 (与刮削 / 重试同一份记录)."""
+    from amane.handlers.actor_online import ONLINE_ONLY_KEY
+
+    meta_id, row_id = await _legacy_actor_row(repo, "PH-1", nfo=["甲"], online=["-"], sites={"dmm": []})
+    p = await preview(repo, RejudgeKind.NFO_FIELD, _hot())
+    assert outcome_of(p, row_id) is RejudgeOutcome.AUTO and p.counts["needs_model"] == 0
+    await run(repo, RejudgeKind.NFO_FIELD, _hot(), token=p.token)
+    [row] = [r.review for r in (await repo.list_nfo_reviews(metadata_id=meta_id, limit=10))[0]]
+    assert row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE
+    assert "actors_unknown" in str(row.evidence[ONLINE_ONLY_KEY])
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.actors == []
 
 
 async def test_online_superset_actor_row_is_auto_online_and_matches_scrape_rule(repo: Repository) -> None:
@@ -285,7 +306,7 @@ async def test_online_superset_actor_row_is_auto_online_and_matches_scrape_rule(
     assert result.applied == {"auto": 1}
     [row] = [r.review for r in (await repo.list_nfo_reviews(metadata_id=meta_id, limit=10))[0]]
     assert row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE
-    assert "完整包含" in row.reason and "持田茜" in row.reason
+    assert "旧 NFO 不作依据" in row.reason
     meta = await repo.get_metadata(meta_id)
     assert meta is not None and meta.actors == ["相沢みなみ", "持田茜", "戸田ゆりあ"]
     await assert_no_forbidden_tasks(repo)
