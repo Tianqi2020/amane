@@ -272,7 +272,12 @@ def parse_detail_page(text: str, url: str) -> MediaMetadata | None:
     """详情页 HTML → 元数据; 页面没有标题 (年龄确认页 / 下架后的跳转页) 返回 ``None``. 网页存档里的同构旧页 (``wayback_mgstage``) 共用."""
     html = Selector(text=text)
 
-    title = extract_text(html, '//*[@id="center_column"]/div[1]/h1/text()')
+    # 旧版页面 (网页存档) 的 h1 带 ``<span class="btn_qnew">``, 第一个文本节点是空白: 不能取 text()[1], 用 normalize-space 取整个标题.
+    title = extract_text(
+        html,
+        'normalize-space(//*[@id="center_column"]/div[1]/h1)',
+        'normalize-space(//div[@class="common_detail_cover"]/h1)',
+    )
     if not title:
         return None
 

@@ -15841,6 +15841,12 @@ export type ScrapingConfig = {
         [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
+     * Rescue Routes Seen
+     */
+    rescue_routes_seen?: {
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
+    };
+    /**
      * Costar Supplement
      *
      * 演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; 至少两个独立来源 (站点组) 列了且身份对得上的直接补进名单, 只有一个来源或身份定不下的记待审. 关闭后不再为共演请求第三段来源, 也不会补进名单; 前两段只有单个站点组列了的共演仍记待审, 不会无声消失
