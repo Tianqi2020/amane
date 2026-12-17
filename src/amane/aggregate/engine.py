@@ -40,6 +40,7 @@ from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
 from ..crawlers.models import CdnProbe, FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
+from ..crawlers.same_number import current_undecided
 from ..crawlers.queue_clock import (
     QueueClock,
     bind_queue_clock,
@@ -428,6 +429,7 @@ async def aggregate(
             log="",
             skipped_by_prefix=_site_names(state.skipped_by_prefix),
             clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
+            undecided_sites=_site_names_of_keys(state, sorted(state.undecided)),
             stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
             stale_fallback_keys=sorted(state.stale_fallback),
             frozen_sites=sorted(state.frozen_sites),
@@ -539,6 +541,7 @@ async def aggregate(
         field_notes={k: list(v) for k, v in _with_placeholder_notes(state).items()},
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
         clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
+        undecided_sites=_site_names_of_keys(state, sorted(state.undecided)),
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
         stale_fallback_keys=sorted(state.stale_fallback),
         frozen_sites=sorted(state.frozen_sites),
@@ -742,6 +745,9 @@ class ExecutionState:
     """本次重新请求失败、退回使用库里旧快照 (带 ``_stale`` 的失败类快照) 的节点; 库里保留旧快照并更新标记."""
     clue_mismatch: set[SourceKey] = _f(default_factory=set)
     """结果与 hint (年份 / 片商 / 演员 / 标题线索) 对不上、按没找到处理的节点; 库里它们的旧快照保留并标 ``clue_mismatch``."""
+    undecided: set[SourceKey] = _f(default_factory=set)
+    """同号有几部片、来源挑不出这次要的哪一部 (``crawlers.same_number.report_undecided``) 的节点: 这次不供值, 也不退回旧快照 (它可能是
+    另一部片); 库里它们的旧快照保留并标 ``_stale.reason = ambiguous``."""
     skipped_by_prefix: list[FetchNode] = _f(default_factory=list)
     """被番号前缀路由跳过的专属站节点 (只记「按前缀路由」的来源; 官网集群等按别的条件跳过的不记)."""
     fallback_sites: list[SourceKey] = _f(default_factory=list)
@@ -1405,6 +1411,7 @@ async def _fetch_phase(
                 snapshots,
                 partial_result,
                 clue_mismatch=state.clue_mismatch,
+                undecided=state.undecided,
                 stale_fallback=state.stale_fallback,
                 frozen=state.frozen_sites,
                 circuit=state.circuit_skipped,
@@ -2429,6 +2436,11 @@ def _with_known_url(
     return dataclasses.replace(base, known_url=known_url, known_fields=present)
 
 
+def _undecided_count(site: str) -> int:
+    """本次刮削里 ``site`` 已报告的「同号多部未定」条数 (``crawlers.same_number.current_undecided``)."""
+    return sum(1 for note in current_undecided() if note.get("site") == site)
+
+
 async def _fetch_one(
     node: FetchNode,
     query: SearchQuery,
@@ -2437,6 +2449,7 @@ async def _fetch_one(
     partial_result: AggregatedMetadata | None,
     failures: dict[SourceKey, FailureReason] | None = None,
     clue_mismatch: set[SourceKey] | None = None,
+    undecided: set[SourceKey] | None = None,
     stale_fallback: set[SourceKey] | None = None,
     frozen: set[str] | None = None,
     circuit: set[SourceKey] | None = None,
@@ -2634,7 +2647,13 @@ async def _fetch_one(
             return None
         return found
 
+    undecided_before = _undecided_count(site)
     fetched = await invoke_source(node.cache_key, _fetch)
+    if fetched is None and _undecided_count(site) > undecided_before:
+        # 同号有几部片、来源挑不出这次要的哪一部: 不是请求失败, 旧快照可能就是另一部片, 不能退回; 这个站本次不供值, 快照标「同号分不清」.
+        if undecided is not None:
+            undecided.add(node.cache_key)
+        return node, None
     if fetched is None:
         if circuit_skipped:
             # 登录熔断跳过 = 没发请求: 不是失败, 库里的快照与标记原样保留 (任务里仍记一条 login_required / circuit_open 供查看).
@@ -2970,6 +2989,7 @@ async def _collect_rescue(
                             round_partial,
                             failures=failures,
                             clue_mismatch=state.clue_mismatch,
+                            undecided=state.undecided,
                             stale_fallback=state.stale_fallback,
                             frozen=state.frozen_sites,
                             circuit=state.circuit_skipped,
@@ -3068,7 +3088,7 @@ async def _collect_rescue(
                 retained = _retain_on_demand(state, key, is_on_demand)
                 if not is_on_demand:
                     state.fetched[key] = None
-                elif not retained and state.fetched.get(key) is not None and key in state.clue_mismatch:
+                elif not retained and state.fetched.get(key) is not None and (key in state.clue_mismatch or key in state.undecided):
                     state.fetched[key] = None  # 线索对不上: 旧快照退出聚合, 它给过的字段重新取
                     reassemble.add(key)
                 # 存档里没有快照 / 站内查无此片是确定的「没有」, 不是请求出错: 不进 failed.
@@ -3269,7 +3289,7 @@ def _agreed(graph: FetchGraph, state: ExecutionState) -> bool:
 
 def _retain_on_demand(state: ExecutionState, key: SourceKey, is_on_demand: bool) -> bool:
     """按需站这次没取到 (请求失败 / 超时): 前两段的旧快照继续参与聚合, 记入 ``stale_fallback`` (库里保留旧快照并打失败标记). 返回是否沿用了旧快照."""
-    if not is_on_demand or state.fetched.get(key) is None or key in state.clue_mismatch:
+    if not is_on_demand or state.fetched.get(key) is None or key in state.clue_mismatch or key in state.undecided:
         return False  # 新结果与线索对不上: 旧快照也不沿用 (它可能同样是另一部片), 不进 stale_fallback
     state.stale_fallback.add(key)
     return True
