@@ -395,3 +395,45 @@ async def test_lost_edition_info_does_not_replace_the_stored_snapshot(
     assert res.result.r18dev_edition_mismatch == 0 and res.result.r18dev_exact_hits == 0
     assert await _snapshots(store) == []
     assert await _attempts(store) == ["edition_info_lost"]
+
+
+async def _db_pages(store: SourcesStore) -> list[dict]:
+    return [r for r in await ao.history_rows(await store.connection(), "page_fetches") if r["origin_kind"] == "db"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rechecking_unchanged_content_does_not_append_page_records(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一份内容重查两次页面记录数不变 (只多一条 ``snapshot_seen``); 内容变了才新增快照与页面记录."""
+    await _movie(repo)
+    current = {"title": "タイトル"}
+
+    async def fake(
+        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+    ):
+        return R18VideoDetail(
+            video=R18Video(content_id="ssis00497", dvd_id="SSIS-497", title_ja=current["title"], title_en="Title")
+        )
+
+    monkeypatch.setattr(R18Repository, "get_detail", fake)
+    handler, _ = _handler(repo)
+
+    async def counts() -> tuple[int, int, int]:
+        conn = await store.connection()
+        return (
+            len(await _db_pages(store)),
+            len([r for r in await ao.history_rows(conn, "snapshot_seen") if r["source"] == "r18dev_recheck"]),
+            len(await _snapshots(store)),
+        )
+
+    await handler.handle(_payload())
+    pages, seen, snapshots = await counts()
+    assert pages >= 1 and snapshots == 1
+    for n in (1, 2):
+        await handler.handle(_payload())
+        assert await counts() == (pages, seen + n, snapshots)  # 页面记录与快照不增, 只多 seen 行
+    current["title"] = "新しいタイトル"
+    await handler.handle(_payload())
+    new_pages, new_seen, new_snapshots = await counts()
+    assert (new_pages, new_seen, new_snapshots) == (pages + 1, seen + 2, snapshots + 1)
