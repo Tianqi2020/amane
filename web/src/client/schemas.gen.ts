@@ -31233,6 +31233,11 @@ export const SourcesBackfillResultSchema = {
             title: 'R18Dev Hint Conflict',
             default: 0
         },
+        r18dev_hint_ambiguous: {
+            type: 'integer',
+            title: 'R18Dev Hint Ambiguous',
+            default: 0
+        },
         r18dev_exact_hits: {
             type: 'integer',
             title: 'R18Dev Exact Hits',
