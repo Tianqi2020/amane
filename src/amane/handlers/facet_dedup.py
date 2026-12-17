@@ -652,6 +652,8 @@ class _Run:
         """系列名 → 其中只靠「DMM 快照名是库里名字的通配写法」才得到的编号 (不是名字相同): 只能说明同属一个 DMM 系列名, 不是同一个系列的铁证."""
         self.id_links: dict[str, dict[str, str]] = {}
         """系列名 → {DMM 系列编号: 名字与 DMM 写法的关系 (exact / mask / contain)}: 同一个 DMM 系列编号下几种写法自动合并的依据."""
+        self.name_sources: dict[str, set[str]] = {}
+        """(fork) 系列名 → 写了这个名字的来源 (``Metadata.raw`` 的键): 看完整写法有没有旧 NFO 以外的来源."""
         self.evidence = SeriesEvidence()
         self.series_studios: dict[str, set[str]] = {}
         """系列名 → 它下面影片的片商集合 (只有系列查重才有)."""
@@ -964,6 +966,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         """快照里的系列名与库里的系列名 ``variant_key`` 相同时, 才把它的 DMM 系列编号算给库里这个系列."""
         run.series_ids, run.dmm_names, run.wildcard_ids = await load_series_ids(self._repo)
         run.id_links = await load_series_id_links(self._repo)
+        run.name_sources = await self._repo.list_series_name_sources()
 
     @staticmethod
     def _studio_conflict(run: _Run, names: Sequence[str]) -> bool:
@@ -1042,14 +1045,34 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             ):
                 continue
             fulls = [e for e in members if not any(c in e.name for c in MASK_CHARS)]
+            restore_block = ""
             if masked_dmm:
                 canonical = fulls[0].name if len(fulls) == 1 else dmm_name
+                if canonical != dmm_name:
+                    restore_block = self._restore_block(
+                        run, canonical, [e.name for e in members if e.name != canonical]
+                    )
             elif dmm_name in links:
                 canonical = dmm_name
             else:
                 continue
             ranked = self._ranked(run.kind, members, canonical)
             listed = "、".join(f"{e.name} ({e.count} 部, {_LINK_TEXT[links[e.name]]})" for e in ranked)
+            if restore_block:
+                # 要还原成完整写法, 但还原的开关 / 涉未成年词 / 来源条件不满足: 不自动合并, 带建议名进待审
+                run.pending.append(
+                    (
+                        FacetGroupDraft(
+                            kind=run.kind,
+                            names=[e.name for e in ranked],
+                            suggested_canonical=canonical,
+                            reason=f"同一个 DMM 系列编号 {series_id} 下的几种写法, 打码写法与唯一的完整写法「{canonical}」对得上: {listed}; {restore_block}, 需要人工确认",
+                            source=FacetDedupSource.UNMASK,
+                        ),
+                        {e.name: e.count for e in ranked},
+                    )
+                )
+                continue
             how = (
                 f"唯一的完整写法「{canonical}」"
                 if masked_dmm and canonical != dmm_name
@@ -1063,6 +1086,23 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 source=FacetDedupSource.KEY,
             )
             await self._auto_merge(run, draft, canonical)
+
+    def _restore_block(self, run: _Run, full: str, masked: Sequence[str]) -> str:
+        """(fork) 把打码写法还原成完整写法 ``full`` 前的检查, 与打码查重同一套开关: 返回不能自动还原的原因, 空串是可以.
+
+        - 「还原打码」总开关 (``unmask.enabled``) 关着不还原;
+        - 打码处还原出涉及未成年的词 (``Lexicon.minor``, 全名里有而打码写法里没有) 且 ``unmask.minor_words`` 关着不还原;
+        - 完整写法至少要有旧 NFO (``local_nfo`` / ``legacy_nfo``) 以外的来源写过: 旧 NFO 只是库里原来的值, 不算依据."""
+        if not self._hot.unmask.enabled:
+            return "还原打码的开关关着"
+        if not self._hot.unmask.minor_words:
+            minor = [w for w in load_lexicon().minor if w in full and not all(w in m for m in masked)]
+            if minor:
+                return f"还原出涉及未成年的词「{minor[0]}」, 设置里关了这类词的自动还原"
+        independent = run.name_sources.get(full, set()) - {"local_nfo", "legacy_nfo"}
+        if not independent:
+            return f"完整写法「{full}」只来自旧 NFO, 没有别的来源写过"
+        return ""
 
     async def _merge_series_id(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
@@ -1082,7 +1122,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             fulls = [e for e in members if not any(c in e.name for c in MASK_CHARS)]
             by_wildcard = [e for e in members if series_id in run.wildcard_ids.get(e.name, set())]
             if len(by_wildcard) >= 2 or (masked and len(fulls) >= 2):
-                # 同一个 DMM 系列名带通配 (○○), 库里按子系列分成了几个具体名 (CA / 人妻; 库里可以没有 ○○ 实体): 多种意思, 不提合并.
+                # 同一个 DMM 系列名带通配 (○○), 库里按子系列分成了几个具体名 (CA / 人妻; 库里可以没有 ○○ 实体): 多种意思, 这一步不提待审;
+                # 打码写法 + DMM 写法的合并由 ``_merge_dmm_series`` 先做过 (几种完整写法时合并成 DMM 的「○○」写法), 其余留给打码 / 相近写法步骤.
                 logger.info("series id group with wildcard and several full names, skipped", series_id=series_id)
                 continue
             if masked and len(fulls) == 1:
@@ -1786,7 +1827,9 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         ):
             run.result.skipped += 1
             return
-        names = self._without_distinct_pairs(run, names, by_name)
+        trimmed = self._without_distinct_pairs(run, names, by_name)
+        pruned = len(trimmed) < len(names)  # (fork) 剔过成员的组: 大模型对原组给的把握度不再适用, 一律进待审
+        names = trimmed
         if len(names) < 2:
             run.result.skipped += (
                 1  # (fork) 剔掉按编号判成不同的名字后只剩一个: 不建待审 (编号判不同的结论优先, 不让大模型再提一遍)
@@ -1805,6 +1848,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         consumed.update(draft.names)
         if (
             self._config.auto_merge
+            and not pruned
             and run.kind in self._config.llm_auto_merge_kinds
             and group.confidence >= self._config.min_confidence
             and not self._overlaps_declined(draft.names, declined)

@@ -192,7 +192,9 @@ async def online_only_decision(
         return None
     online, removed = await online_actor_list(c.online, ctx)
     lists = written_lists if written_lists is not None else site_lists
-    matcher = await _identity_matcher(ctx, [], online, lists)
+    # 身份一并查快照里的名字 (各站写法可能与合并名单不同, 受保护 / 确认是男的信息挂在实体上)
+    snapshot_names = [a.name for _key, actors in _snapshot_actors(snapshots or {}) for a in actors]
+    matcher = await _identity_matcher(ctx, [], online, {**lists, "_snapshots": snapshot_names})
     known = dict(matcher.identity) if hasattr(matcher, "identity") else {}
     if snapshots is not None and online:
         males = _screened_males(snapshots, known)

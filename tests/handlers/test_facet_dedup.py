@@ -1483,19 +1483,63 @@ async def test_wildcard_series_with_several_full_names_gets_no_suggestion(repo: 
     )
 
 
-@pytest.mark.asyncio
-async def test_wildcard_series_with_same_dmm_id_pairs_with_the_only_full_name(repo: Repository) -> None:
-    films = [(f"A-{i}", "○○キャンプNTR", "t", "9") for i in range(2)]
-    films += [(f"B-{i}", "町内キャンプNTR", "t", None) for i in range(2)]
+async def _wildcard_pair(
+    repo: Repository, full_source: str, full: str = "町内キャンプNTR", masked: str = "○○キャンプNTR"
+) -> None:
+    """DMM 编号 9 下: 打码写法 (DMM 快照也是它) 与唯一的完整写法 (快照来自 ``full_source``)."""
+    films = [(f"A-{i}", masked, "t", "9") for i in range(2)]
+    films += [(f"B-{i}", full, "t", None) for i in range(2)]
     await _series_films(repo, films)
-    # 町内の影片は DMM 快照が「○○キャンプNTR」(編号 9)
     async with repo._write_session() as session:
         from sqlmodel import select
 
-        for meta in (await session.exec(select(Metadata).where(Metadata.series == "町内キャンプNTR"))).all():
-            meta.raw = {"dmm": {"series": "○○キャンプNTR", "series_id": "9"}}
+        for meta in (await session.exec(select(Metadata).where(Metadata.series == full))).all():
+            meta.raw = {"dmm": {"series": masked, "series_id": "9"}, full_source: {"series": full}}
             session.add(meta)
         await session.commit()
+
+
+async def _assert_unmask_goes_pending(repo: Repository, hot: HotSettings, full: str, masked: str, why: str) -> None:
+    await FacetDedupHandler(repo, hot).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert await _entity_names(repo, FacetKind.SERIES) == sorted([full, masked])
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert row.source is FacetDedupSource.UNMASK and row.suggested_canonical == full
+    assert why in (row.reason or "")
+
+
+@pytest.mark.asyncio
+async def test_dmm_series_restore_needs_a_source_other_than_the_old_nfo(repo: Repository) -> None:
+    """完整写法只有旧 NFO (local_nfo) 写过: 不当依据, 带建议名进待审."""
+    await _wildcard_pair(repo, "local_nfo")
+    await _assert_unmask_goes_pending(repo, _unmask_hot(), "町内キャンプNTR", "○○キャンプNTR", "只来自旧 NFO")
+
+
+@pytest.mark.asyncio
+async def test_dmm_series_restore_respects_the_unmask_switch(repo: Repository) -> None:
+    await _wildcard_pair(repo, "official")
+    await _assert_unmask_goes_pending(repo, _unmask_hot(enabled=False), "町内キャンプNTR", "○○キャンプNTR", "开关关着")
+
+
+@pytest.mark.asyncio
+async def test_dmm_series_restore_respects_the_minor_words_switch(repo: Repository) -> None:
+    await _wildcard_pair(repo, "official", "インターンシップ女子校生", "インターンシップ女子○生")
+    hot = _unmask_hot()
+    hot.unmask = hot.unmask.model_copy(update={"minor_words": False})
+    await _assert_unmask_goes_pending(
+        repo, hot, "インターンシップ女子校生", "インターンシップ女子○生", "涉及未成年的词"
+    )
+
+
+@pytest.mark.asyncio
+async def test_dmm_series_restore_of_a_minor_word_goes_ahead_when_the_switch_is_on(repo: Repository) -> None:
+    await _wildcard_pair(repo, "official", "インターンシップ女子校生", "インターンシップ女子○生")
+    await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert await _entity_names(repo, FacetKind.SERIES) == ["インターンシップ女子校生"]
+
+
+@pytest.mark.asyncio
+async def test_wildcard_series_with_same_dmm_id_pairs_with_the_only_full_name(repo: Repository) -> None:
+    await _wildcard_pair(repo, "official")
 
     await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
 
@@ -2470,13 +2514,12 @@ async def test_same_dmm_id_several_full_names_merge_into_the_dmm_masked_spelling
 
 @pytest.mark.asyncio
 async def test_same_dmm_id_unique_full_name_wins_over_the_mask(repo: Repository) -> None:
-    await _dmm_series(
+    """完整写法要有旧 NFO 以外的来源 (这里是官网快照) 才还原."""
+    masked, full = "愛を確かめたくて妻と絶倫の○○を3時間", "愛を確かめたくて妻と絶倫の同僚を3時間"
+    await _series_rows(
         repo,
-        {
-            "愛を確かめたくて妻と絶倫の同僚を3時間": ("41", "J", 18),
-            "愛を確かめたくて妻と絶倫の○○を3時間": ("41", "J", 2),
-        },
-        "愛を確かめたくて妻と絶倫の○○を3時間",
+        [(f"F{i}", full, "J", _snap("dmm", masked, "41") | {"official": {"series": full}}) for i in range(18)]
+        + [(f"M{i}", masked, "J", _snap("dmm", masked, "41")) for i in range(2)],
     )
     await _series_run(repo, auto_merge=True)
     assert await _entity_names(repo, FacetKind.SERIES) == ["愛を確かめたくて妻と絶倫の同僚を3時間"]
