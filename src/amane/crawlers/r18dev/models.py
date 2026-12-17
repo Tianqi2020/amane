@@ -75,6 +75,13 @@ class R18SeriesWork(BaseModel):
     gallery_thumb_last: str | None = None
 
 
+class R18WorkTraits(BaseModel):
+    """系列清单判定作品种类要的两样: 片长与相关分类 (``crawlers/series_kinds.py``)."""
+
+    runtime_mins: int | None = None
+    category_ids: list[int] = []
+
+
 class R18VideoDetail(BaseModel):
     # 主行: 有配信行取配信行, 否则取通販行 / 其它; 关联表 (演员 / 分类 / 预告片) 按主行 content_id 查.
     video: R18Video

@@ -3,12 +3,15 @@
 无状态; 与本地库的关联 (哪些系列要查、结果落到哪张清单) 在 ``handlers/series_refresh.py``.
 """
 
+from collections.abc import Sequence
+
 import structlog
 
 from .models import SeriesRef, SeriesWork
 from .r18dev import R18Database, R18Repository
 from .r18dev.mapper import gallery_urls
-from .r18dev.models import R18SeriesWork
+from .r18dev.models import R18SeriesWork, R18WorkTraits
+from .series_kinds import RELEVANT_CATEGORY_IDS
 from .sites.dmm import DmmCrawler
 from .sites.dmm_cdn import HIGH_RES_CDN, PICS_CDN
 from .work_number import canonical_number
@@ -46,6 +49,17 @@ class SeriesCatalogSource:
             known = works.get(extra.number)
             works[extra.number] = extra if known is None else _fill_gaps(known, extra)
         return [_landscape_cover(work) for work in works.values()]
+
+    async def work_traits(self, content_ids: Sequence[str]) -> dict[str, R18WorkTraits] | None:
+        """按 content_id 取 r18 镜像里的片长与种类判定用的分类; 镜像未配置或查询失败返回 None (调用方按只有标题规则处理), 不抛错."""
+        if self._r18_db is None:
+            return None
+        try:
+            async with self._r18_db.session() as session:
+                return await R18Repository(session).work_traits(content_ids, sorted(RELEVANT_CATEGORY_IDS))
+        except Exception:
+            logger.warning("r18 work traits failed", exc_info=True)
+            return None
 
     async def _r18_works(self, series_id: str) -> list[SeriesWork]:
         if self._r18_db is None or not series_id.isdecimal():
