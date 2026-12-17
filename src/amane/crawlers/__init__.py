@@ -45,6 +45,7 @@ from .sites import (
     JavDatabaseCrawler,  # (fork) javdatabase
     JavDBCrawler,
     JavLibraryCrawler,
+    JavStashCrawler,  # (fork) stash-box 来源
     JavTrailersCrawler,  # (fork) javtrailers
     Kin8Crawler,
     LocalNfoCrawler,
@@ -59,6 +60,7 @@ from .sites import (
     PrestigeCrawler,
     R18DevCrawler,
     SougouWikiFilmCrawler,
+    StashDbCrawler,  # (fork) stash-box 来源
     SurugayaCrawler,  # (fork) surugaya
     TenMusumeCrawler,
     ThePornDBCrawler,
@@ -121,6 +123,8 @@ registry.register(JavDatabaseCrawler)  # (fork) javdatabase 兜底来源 (追加
 registry.register(AvWikiPerfectFilmCrawler)  # (fork) avwiki_perfect 兜底来源 (追加在末尾)
 registry.register(JavTrailersCrawler)  # (fork) javtrailers 兜底来源 (追加在末尾)
 registry.register(SurugayaCrawler)  # (fork) surugaya 兜底来源 (追加在末尾)
+registry.register(JavStashCrawler)  # (fork) stash-box 来源 (追加在末尾)
+registry.register(StashDbCrawler)  # (fork) stash-box 来源 (追加在末尾)
 
 # 演员站在 amane.crawlers.actor 导入时注册.
 
@@ -163,6 +167,7 @@ __all__ = [
     "JavDBCrawler",
     "JavDatabaseCrawler",  # (fork) javdatabase
     "JavLibraryCrawler",
+    "JavStashCrawler",  # (fork) stash-box 来源
     "JavTrailersCrawler",  # (fork) javtrailers
     "Kin8Crawler",
     "Language",
@@ -182,6 +187,7 @@ __all__ = [
     "SiteName",
     "SougouWikiActorCrawler",
     "SougouWikiFilmCrawler",
+    "StashDbCrawler",  # (fork) stash-box 来源
     "SurugayaCrawler",  # (fork) surugaya
     "TenMusumeCrawler",
     "ThePornDBActorCrawler",
