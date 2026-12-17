@@ -11,6 +11,8 @@ import re
 from collections.abc import Collection, Iterable
 from functools import lru_cache
 
+from .number_prefix_data import MGSTAGE_PREFIXES
+
 #: 开头数字段 + 字母部分: ``200GANA-123`` / ``MIDE-824`` / ``TKTABW-125`` 的字母部分.
 _LETTERS = re.compile(r"^\d*([A-Z]+)")
 #: 分隔符前的整段厂牌 (含数字): ``T28-123`` 的 ``T28``, ``1ALDN-001`` 的 ``1ALDN``, ``200GANA-123`` 的 ``200GANA``.
@@ -23,6 +25,11 @@ def number_prefix(number: str) -> str:
     """番号的厂牌字母前缀 (大写, 去掉开头数字段); 取不出时为空串."""
     match = _LETTERS.match(number.strip().upper())
     return match.group(1) if match else ""
+
+
+def is_mgs_number(number: str) -> bool:
+    """番号的厂牌前缀归 MGS (``MGSTAGE_PREFIXES``, 内置表): 它的片可能有 MGS 配信版. 带数字段的站内番号 (``107STKO-005``) 取字母部分."""
+    return number_prefix(number) in MGSTAGE_PREFIXES
 
 
 def number_prefixes(number: str) -> tuple[str, ...]:

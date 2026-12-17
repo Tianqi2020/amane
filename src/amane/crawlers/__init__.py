@@ -64,6 +64,7 @@ from .sites import (
     ThePornDBCrawler,
     WaapCrawler,
     WaybackDmmCrawler,
+    WaybackMgstageCrawler,  # (fork)
     WaybackOfficialCrawler,
     XCityCrawler,
 )
@@ -111,6 +112,7 @@ registry.register(HmvCrawler)  # (fork) HMV 来源
 registry.register(C0930Crawler)
 registry.register(H0930Crawler)
 registry.register(WaybackDmmCrawler)
+registry.register(WaybackMgstageCrawler)
 registry.register(WaybackOfficialCrawler)
 registry.register(AvWikiCrawler)
 registry.register(SougouWikiFilmCrawler)
@@ -186,6 +188,7 @@ __all__ = [
     "ThePornDBCrawler",
     "WaapCrawler",
     "WaybackDmmCrawler",
+    "WaybackMgstageCrawler",
     "WaybackOfficialCrawler",
     "WikipediaActorCrawler",
     "XCityCrawler",
