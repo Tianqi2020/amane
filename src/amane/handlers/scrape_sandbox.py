@@ -64,6 +64,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "unresolved_rescue_failures",
         "live_metadata_ids",
         "tag_translated_names",
+        "maker_lexicon",
     }
 )
 
