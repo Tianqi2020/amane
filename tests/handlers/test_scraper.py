@@ -830,7 +830,7 @@ class TestScrapeTranslation:
                 try:
                     offline.check(f"translate:{field}")  # 与真实翻译器一致: 发请求之前过闸门
                 except offline.ModelCallSkipped:
-                    return None
+                    return
                 raise AssertionError("闸门不允许时不该走到这里")
 
         config = HotSettings()
