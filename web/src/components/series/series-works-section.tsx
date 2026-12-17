@@ -36,7 +36,12 @@ import {
   setSeriesWorkKindMutation,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { SeriesWorkItem, SeriesWorkKind, SeriesWorkStatus } from "@/client/types.gen";
+import type {
+  SeriesCatalogCounts,
+  SeriesWorkItem,
+  SeriesWorkKind,
+  SeriesWorkStatus,
+} from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -71,6 +76,19 @@ function isScrapable(work: SeriesWorkItem): boolean {
 }
 
 /** 非正片的角标文字: 「分割版 · 原片 DVDMS-098」「合集」「重发 · 原片 …」「版本」. */
+/** 清单只有非正片、全部显示时, 标题栏的计数按实际显示的作品算 (来源已无的「没有」与后端一样不计). */
+function shownCounts(base: SeriesCatalogCounts, works: SeriesWorkItem[]): SeriesCatalogCounts {
+  const count = (status: SeriesWorkItem["status"]) =>
+    works.filter((work) => work.status === status && (status !== "missing" || work.in_source))
+      .length;
+  return {
+    ...base,
+    owned: count("owned"),
+    metadata_only: count("metadata_only"),
+    missing: count("missing"),
+  };
+}
+
 function kindBadgeText(work: SeriesWorkItem, t: TFunction<"seriesGaps">): string {
   const name = t(`kind.${work.kind}`);
   return work.kind_of ? t("kindOf", { kind: name, number: work.kind_of }) : name;
@@ -305,7 +323,11 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
       <Group gap="xs" align="center" justify="space-between" wrap="wrap">
         <Group gap="xs" align="center">
           <Title order={3}>{t("section.title")}</Title>
-          {catalog && <SeriesCounts counts={catalog.counts} />}
+          {catalog && (
+            <SeriesCounts
+              counts={onlyLimited ? shownCounts(catalog.counts, allWorks) : catalog.counts}
+            />
+          )}
         </Group>
         <Group gap="xs">
           {catalog && catalog.counts.new > 0 && (
