@@ -378,6 +378,69 @@ async def test_offline_scrape_reuses_the_stored_translation_when_the_second_laye
 
 
 @pytest.mark.asyncio
+async def test_stored_translation_becomes_the_baseline_when_cache_and_second_layer_have_no_record(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], tmp_path: Path
+) -> None:
+    """缓存和第二层都没有译文记录、库里简介已是合格的中文译文: 当作当前原文的译文立为基线, 不调模型; 离线只读 (不写缓存和记录, 也不算需要模型);
+    在线写一条缓存行和一条第二层记录 (来源「基线：沿用库里已有译文」); 以后原文变了 (哈希对不上) 才调模型."""
+    from amane.llm.cache import BASELINE_MODEL
+
+    lineage, _ = layers
+    metadata_id = await _scrape(repo, resource_store, _data())
+    stored_plot = "库里原有的合格中文简介, 来自早先的翻译."
+    await repo.upsert_metadata(number=NUMBER, plot=stored_plot)
+    from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+    from pydantic_ai.models.function import FunctionModel
+
+    asked: list[str] = []  # 被送去翻译的原文 (标题也会翻译, 只看简介)
+
+    def respond(messages: Any, info: Any) -> ModelResponse:
+        asked.extend(p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart))  # type: ignore[misc]
+        return ModelResponse(parts=[TextPart("译文")])
+
+    cache = TranslationCache(tmp_path / "trans5.db")
+    translator = LLMTranslator(FunctionModel(respond), cache, rate_limit=1000)
+
+    def handler(plot: str = "あらすじ") -> ScrapeHandler:
+        return ScrapeHandler(
+            repo=repo,
+            factory=Factory({DMM: yonaka(plot=plot), BUS: yonaka(studio="Studio B")}),
+            resource_store=resource_store,
+            pipeline_config=hot([DMM, BUS]),
+            translator=translator,
+        )
+
+    # 离线采用: 不算需要模型, 沿用库里的简介, 不写缓存、不写记录
+    offline_result = await handler().handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+    )
+    assert offline_result.success and offline_result.result is not None
+    assert "plot" not in offline_result.result.kept_for_model
+    assert (await repo.get_metadata(metadata_id)).plot == stored_plot  # type: ignore[union-attr]
+    assert await cache.candidates("あらすじ", "zh_cn", "plot") == []  # type: ignore[arg-type]
+    assert await lineage.current_translations(NUMBER, "") == []
+    assert asked == []
+
+    # 在线: 立基线 (一条缓存行 + 一条第二层记录), 仍不调模型
+    online = await handler().handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True))
+    assert online.success
+    assert (await repo.get_metadata(metadata_id)).plot == stored_plot  # type: ignore[union-attr]
+    assert [c.model for c in await cache.candidates("あらすじ", "zh_cn", "plot")] == [BASELINE_MODEL]  # type: ignore[arg-type]
+    records = await lineage.current_translations(NUMBER, "")
+    assert [(r["model"], r["output"]) for r in records if r["field"] == "plot"] == [(BASELINE_MODEL, stored_plot)]
+    assert "あらすじ" not in asked
+
+    # 原文变了 (哈希对不上): 才调模型
+    from amane.handlers.models import CacheKind
+
+    await handler("新しいあらすじです。").handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, use_cache={CacheKind.trans})
+    )
+    assert "新しいあらすじです。" in asked
+    await cache.close()
+
+
+@pytest.mark.asyncio
 async def test_offline_adopt_and_recompute_read_the_same_snapshots_for_same_number_siblings(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:

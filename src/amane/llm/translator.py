@@ -26,7 +26,7 @@ from ..utils.language import is_garbled, needs_llm_translation, tag_needs_transl
 from ..utils.text import decode_entities, has_entity
 from . import offline
 from .adjudicator import is_refusal
-from .cache import BASIS_INFERRED, BASIS_OBSERVED, BASIS_REMEMBERED, TranslationCache
+from .cache import BASELINE_MODEL, BASIS_BASELINE, BASIS_INFERRED, BASIS_OBSERVED, BASIS_REMEMBERED, TranslationCache
 from .coalescer import TranslationCoalescer
 from .failures import TranslationFailureKind, classify_exception, record_failure, record_success
 from .model import build_model
@@ -361,6 +361,58 @@ class LLMTranslator:
             return  # 离线重算只读: 不回写译文缓存
         system, _ = self._field_system(text, target, field, glossary)
         await self._cache.put(text, target, field, system, translation, self.model_name, model_basis=BASIS_REMEMBERED)
+
+    async def has_known_translation(
+        self, text: str, target: Language, field: MetadataField, *, glossary: Sequence[str] = ()
+    ) -> bool:
+        """这份原文 (已是送翻译的写法, 含占位符) 现在是否已有可用译文: 译文缓存里有合格的, 或第二层记着同一份原文译过 (``prior_translations``).
+        只读, 不调模型. 基线 (库里已有译文立为基线) 的前提."""
+        text = text.strip()
+        if not text:
+            return False
+        system, _ = self._field_system(text, target, field, glossary)
+        if self._cache is not None:
+            for cached in await self._cache.candidates(text, target, field):
+                if (
+                    not is_garbled(cached.translation)
+                    and not is_refusal(cached.translation)
+                    and invalid_translation_reason(cached.translation, text, system, target) is None
+                ):
+                    return True
+        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text)))
+        return (
+            prior is not None
+            and not is_garbled(prior.output)
+            and not is_refusal(prior.output)
+            and invalid_translation_reason(prior.output, text, system, target) is None
+        )
+
+    async def remember_baseline(
+        self, text: str, target: Language, field: MetadataField, translation: str, *, glossary: Sequence[str] = ()
+    ) -> None:
+        """基线: 把库里已有的译文立为 ``text`` 的译文 (缓存行 + 第二层记录), 之后原文哈希对不上才重译. 离线 / 沙盒 (有闸门) 不写."""
+        text = text.strip()
+        if offline.current_gate() is not None or not text or not translation:
+            return
+        system, _ = self._field_system(text, target, field, glossary)
+        at = datetime.now(UTC)
+        if self._cache is not None:
+            at = await self._cache.put(
+                text, target, field, system, translation, BASELINE_MODEL, model_basis=BASIS_BASELINE
+            )
+        emit(
+            TranslationEvent(
+                field=field,
+                target=target,
+                input_sha256=_sha256(text),
+                prompt_sha256=_sha256(system),
+                model=BASELINE_MODEL,
+                model_basis=BASIS_BASELINE,
+                output=translation,
+                cache_hit=False,
+                translated_at=at,
+            )
+        )
 
     @property
     def model_name(self) -> str:
