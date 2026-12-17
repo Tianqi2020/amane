@@ -263,7 +263,7 @@ async def test_judge_with_only_placeholder_online_names_leaves_empty_and_marks_u
     assert review.choice is NfoReviewChoice.ONLINE and review.status is NfoReviewStatus.LLM
     assert metadata.actors == []
     assert ACTORS_UNKNOWN_NOTE in outcome.field_notes["actors"]
-    assert ACTORS_UNKNOWN_NOTE in review.evidence[ONLINE_ONLY_KEY]  # 第二层记录: 与 field_notes 同一份
+    assert ACTORS_UNKNOWN_NOTE in str(review.evidence[ONLINE_ONLY_KEY])  # 第二层记录: 与 field_notes 同一份
 
 
 @pytest.mark.asyncio
@@ -292,6 +292,7 @@ async def test_scrape_and_review_retry_leave_the_same_actor_list_and_second_laye
     await repo.replace_nfo_reviews(meta.id, [pending])
     meta, row = await _actor_state(repo)
     assert row is not None
+    assert meta.id is not None
     ask = FakeAdjudicator(Choice.NFO)
     await ReviewRetryService(repo, lambda: ask, lambda: 0.5)._retry_fields(ask, meta.id, [row], _Sink(), [])
     meta, row = await _actor_state(repo)
