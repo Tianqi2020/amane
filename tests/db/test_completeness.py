@@ -146,6 +146,39 @@ class TestSqlMatchesPython:
             assert {m.id for m in unscraped} == expected_missing - expected_none, item
 
 
+class TestPlaceholderActors:
+    """演员名单只剩占位名 (「-」「＊＊＊」「不明」...) 等于空名单; SQL 与 Python 同一口径."""
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_placeholder_only_lists_are_missing_in_sql_and_python(self, repo: Repository):
+        cases = {
+            "PH-1": (["-"], True),
+            "PH-2": (["---", "＊＊＊", "[[]]"], True),
+            "PH-3": (["不明", "N/A", "Unknown"], True),
+            "PH-4": (["-", "杏"], False),
+            "PH-5": (["@LISA"], False),
+            "PH-6": ([], True),
+        }
+        ids = {}
+        for number, (actors, _missing) in cases.items():
+            meta = await repo.upsert_metadata(number=number, actors=actors)
+            assert meta.id is not None
+            ids[number] = meta.id
+        found, _ = await repo.list_metadata(missing_items=[CompletenessItem.ACTORS], limit=50)
+        assert {m.number for m in found} == {n for n, (_a, missing) in cases.items() if missing}
+        for number, (_a, missing) in cases.items():
+            meta = await repo.get_metadata(ids[number])
+            assert meta is not None
+            assert (evaluate(meta)[CompletenessItem.ACTORS] is not CompletenessState.PRESENT) is missing, number
+
+    def test_actors_unknown_ignores_placeholder_only_snapshots(self):
+        from amane.db.completeness import ActorsUnknown, actors_unknown
+        from amane.db.models import Metadata
+
+        meta = Metadata(number="PH-9", actors=["-"], raw={"dmm": {"actors": [{"name": "-"}]}})
+        assert actors_unknown(meta) is ActorsUnknown.NO_SITE_LIST  # 只有占位名的快照不是「只有男演员」
+
+
 class TestListFilter:
     @pytest.mark.asyncio(loop_scope="function")
     async def test_any_of_items_combines_with_search_and_paging(self, repo: Repository):

@@ -50,6 +50,33 @@ async def test_retry_actor_conflict_is_decided_by_the_online_list_without_asking
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_retry_actor_with_only_placeholder_online_names_leaves_the_list_empty_and_marks_it(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """重试路径: 网上一侧只有占位名 (「-」)、旧 NFO 有名单: 不问模型, 名单留空, 判定行写明原因 (与刮削 / 重审同一份记录)."""
+    from amane.handlers.actor_online import ONLINE_ONLY_KEY
+
+    meta = await repo.upsert_metadata("AP-671", actors=["甲"])
+    assert meta.id is not None
+    await repo.replace_nfo_reviews(meta.id, [review(F.ACTORS, P, ["甲"], ["-"], evidence={"dmm": ["-"]})])
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    review_id = rows[0].review.id
+    assert review_id is not None
+    fake = FakeAdjudicator()
+    install(app, fake)
+
+    body = (await client.post("nfo-reviews/retry", json={"field_review_ids": [review_id]})).json()
+
+    assert body["items"] == [{"id": review_id, "kind": "field", "outcome": "decided"}]
+    assert fake.calls == []
+    row = await repo.get_nfo_review(review_id)
+    assert row is not None and (row.status, row.choice) == (NfoReviewStatus.LLM, NfoReviewChoice.ONLINE)
+    assert "旧 NFO 不作依据" in row.reason and "actors_unknown" in row.evidence[ONLINE_ONLY_KEY]
+    got = await repo.get_metadata(meta.id)
+    assert got is not None and got.actors == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_retry_actor_fallback_never_overrides_model_and_failed_group_keeps_record(
     client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
 ) -> None:
