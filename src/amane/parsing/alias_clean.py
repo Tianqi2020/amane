@@ -14,13 +14,21 @@
 4. 占位值 (空、纯符号、纯数字、``不明`` 等, 见 ``parsing/placeholder.py``) 丢弃.
 5. 像作品标题 / 角色备注的 (``ママ友喰い無限ループvol.17じゅん``、``タダマンFile23とわ``、``ラグジュTV1727``、含 ``!!`` 或「歳」的长句、
    过长) 丢弃. 这条是启发式: 宁可漏掉也不误删真名, 因此只认带编号的系列标题与明显的句子.
+6. (fork, 2026-12-16 按开发库全部别名与 minnano 缓存 2286 行别名核过, 补第 5 条漏掉的):
+   名字后跟「」『』里的所属 / 来源 (``井上理香子「フェアリーズ」``) 去掉注记留名字; 带伏字 (〇◯●○)、♀♂、※、…或其余「」『』的丢弃
+   (``♀251女子大生か◯ちゃん``、``※女優名勝手に変更するな!``); 方括号不动 (``KAHO[夏帆]`` 里是另一种写法); 末尾单个「?」是真名不明的标记, 丢弃; 名字里有字母之后紧跟编号
+   (``あや美人魔女85``、``県立商業科3美術部``; ``2世`` ``2代目`` 与结尾年份除外) 丢弃; 括号组之后还接着五个字以上 (``外川さん(仮)OLちゃん。``,
+   括号里是读音的不算) 丢弃, 开头的括号注记 (``（旧）佐藤遥希``) 去掉后重新清洗; 带假名或汉字、去掉末尾读音括号与「・」后超过 ``_MAX_KANJI_NAME`` 字的丢弃 (最长的真名写法约 16 字,
+   如「祐天寺ドレミファ千歳可愛衣夏菜子」; 纯假名不按长度算, 那多半是读音或外国人名的片假名写法).
 
 保留: 单字艺名、``@LISA`` 这类带符号的名字、``神乃るな（かみのるな）`` 这类成对括号的写法 (由 ``split_actor_aliases`` 拆读音)、
-``〜2世`` 这类名字里的数字 (数字只在紧挨「vol / file / # / TV / 発禁」之类系列词时才算标题).
+``〜2世`` ``〜2代目`` 这类名字里的数字、同名区分的结尾年份 (``高瀬りな2020``, 见 ``handlers/scrape.py::_record_year_namesakes``);
+数字在第 5 条只认紧挨「vol / file / # / TV / 発禁」之类系列词的, 第 6 条再认「三个字以上的名字之后紧跟编号」.
 """
 
 import re
 
+from .actor_name import _EAST_ASIAN_NAME_CHAR
 from .placeholder import is_placeholder
 
 _FOOTNOTE = re.compile(r"\s*[*＊]\s*[0-9０-９]+\s*$")
@@ -37,6 +45,19 @@ _TITLE_LIKE = re.compile(
 _MAX_ALIAS_LENGTH = 30
 #: 同名区分年份的别名 ``名字(2013)`` / ``名字（2013）``: 年份括号不当成作品标题里的 ``(数字)``.
 _YEAR_SUFFIX = re.compile(r"[（(]\s*(?:19|20)\d{2}\s*[）)]\s*$")
+# (fork) 第 6 条
+_ANNOTATION_TAIL = re.compile(r"^(?P<head>.+?)\s*[「『][^「」『』]*[」』]$")
+_LEADING_GROUP = re.compile(r"^[（(][^（）()]*[）)]\s*(?P<rest>.+)$")
+# minnano 等解析时先做 NFKC, 「…」会变成「...」.
+_TITLE_MARKS = re.compile(r"[〇◯●○♀♂※…「」『』]|\.{3}")
+_READING_TAIL = re.compile(r"\s*[（(][^（）()]*[）)]\s*$")
+# 占有量词: 数字串不回退, ``相川みゆ12世`` 不会被拆成「相川みゆ1」+「2世」.
+_EMBEDDED_NUMBER = re.compile(r"[^\W\d_]{3,}(?P<num>[0-9０-９]++)(?!世|代目)")
+_YEAR = re.compile(r"(?:19|20|１９|２０)[0-9０-９]{2}")
+_TEXT_AFTER_GROUP = re.compile(r"[（(](?P<inner>[^（）()]*)[）)](?P<after>[^（）()]+)$")
+_READING_ONLY = re.compile(r"[\u3040-\u30ffー\uff66-\uff9d\s/／・]*|[A-Za-z\s.'\-/／]*")
+_KANA_ONLY = re.compile(r"[\u3040-\u30ffー\uff66-\uff9d\s/／]*")
+_MAX_KANJI_NAME = 16
 
 
 def _balance(text: str) -> str:
@@ -68,16 +89,79 @@ def has_section_label(value: str) -> bool:
     return text in _SECTION_EXACT or text.startswith(_IMAGE_LABEL) or any(label in text for label in SECTION_LABELS)
 
 
+RULE_FOOTNOTE = "1 脚注号"
+RULE_BRACKETS = "2 括号不成对"
+RULE_SECTION = "3 分区标题"
+RULE_PLACEHOLDER = "4 占位值"
+RULE_TITLE = "5 作品标题"
+RULE_ANNOTATION = "6 注记"
+RULE_TITLE_MARKS = "6 作品名 / 伏字 / 留言"
+#: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
+
+
 def clean_actor_alias(value: str) -> str | None:
     """一条别名 → 清洗后的别名; 判为垃圾时 ``None``. 幂等."""
+    return _clean(value, [])
+
+
+def explain_actor_alias(value: str) -> tuple[str | None, str | None]:
+    """(fork) 清洗结果与依据: ``(清洗后的别名或 None, 规则名)``; 原样保留时规则名为 ``None``. 几条规则先后起作用时用「；」连起来."""
+    rules: list[str] = []
+    cleaned = _clean(value, rules)
+    if cleaned == value.strip():  # 只差首尾空白不算清洗 (别名行写入时本来就去掉)
+        return cleaned, None
+    return cleaned, "；".join(dict.fromkeys(rules))
+
+
+def _clean(value: str, rules: list[str]) -> str | None:
     text = value.strip()
     while (stripped := _FOOTNOTE.sub("", text)) != text:
         text = stripped
+        rules.append(RULE_FOOTNOTE)
+    # (fork) 第 6 条: 名字后的「」注记、开头的括号注记 (``（旧）佐藤遥希``) 去掉, 剩下的整条重新清洗 (幂等: 下次进来就没有注记了)
+    if (annotated := _ANNOTATION_TAIL.match(text)) is not None:
+        rules.append(RULE_ANNOTATION)
+        return _clean(annotated.group("head"), rules)
+    if (leading := _LEADING_GROUP.match(text)) is not None:
+        rules.append(RULE_ANNOTATION)
+        return _clean(leading.group("rest"), rules)
     if has_section_label(text):
+        rules.append(RULE_SECTION)
         return None
-    text = _balance(text)
+    if (balanced := _balance(text)) != text:
+        rules.append(RULE_BRACKETS)
+        text = balanced
     if not text or is_placeholder(text) or text.isdigit():
+        rules.append(RULE_PLACEHOLDER)
         return None
     if len(text) > _MAX_ALIAS_LENGTH or _TITLE_LIKE.search(_YEAR_SUFFIX.sub("", text)):
+        rules.append(RULE_TITLE)
+        return None
+    if _looks_like_title(text):
+        rules.append(RULE_TITLE_MARKS)
         return None
     return text
+
+
+def _looks_like_title(text: str) -> bool:
+    """(fork) 第 6 条: 作品标题、出演称呼、伏字名、编辑留言."""
+    if _TITLE_MARKS.search(text) or (len(text) > 1 and text[-1] in "?？"):
+        return True
+    after = _TEXT_AFTER_GROUP.search(text)
+    if (
+        after is not None
+        and len(after.group("after").strip()) >= 5
+        and not _READING_ONLY.fullmatch(after.group("inner"))
+    ):
+        return True  # 括号组之后还接着正文 (``外川さん(仮)OLちゃん。``); 括号里是读音、后面只是短名字的不算
+    core = text
+    while (stripped := _READING_TAIL.sub("", core)) != core:
+        core = stripped
+    core = re.sub(r"[・\s]", "", core)
+    if not _EAST_ASIAN_NAME_CHAR.search(core):
+        return False
+    for match in _EMBEDDED_NUMBER.finditer(core):
+        if match.end() == len(core) and _YEAR.fullmatch(match.group("num")):
+            continue  # 同名区分的结尾年份 (``高瀬りな2020``)
+        return True
+    return not _KANA_ONLY.fullmatch(core) and len(core) > _MAX_KANJI_NAME

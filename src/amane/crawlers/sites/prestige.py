@@ -45,7 +45,8 @@ class SkuPrefix(StrEnum):
     """同捆特典 SKU 的前缀, 声明顺序即多 SKU 并存时的取舍顺序 (裸番号永远排在它们之前).
 
     ``TKT`` 未公開映像DVD付き · ``GOOE`` グッズ · ``CTKT`` 特典チェキ · ``STKT`` A4ポスター＆生写真 ·
-    ``PTKT`` オリジナルポスター · ``WTKT`` 写真集 · ``JTKT`` 女優写真集＋未公開映像.
+    ``PTKT`` オリジナルポスター · ``WTKT`` 写真集 · ``JTKT`` 女優写真集＋未公開映像 · ``SHA`` 生写真3枚付き
+    (``SHAAKA-045``: 有的片只以它在售, 不认这个前缀就找不到; 2026-12 sitemap 里 27 个).
     """
 
     TKT = "TKT"
@@ -55,6 +56,7 @@ class SkuPrefix(StrEnum):
     PTKT = "PTKT"
     WTKT = "WTKT"
     JTKT = "JTKT"
+    SHA = "SHA"
 
 
 #: 剥离顺序按前缀长度降序. 现有前缀互不为前缀, 顺序不影响结果; 按长度排是给「新前缀包含旧前缀」留出正确性,
