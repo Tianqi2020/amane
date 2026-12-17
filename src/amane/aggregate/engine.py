@@ -83,6 +83,7 @@ from .actor_merge import (
     ActorEntity,
     ExtraCostar,
     MaleDispute,
+    MaleScreen,
     _Matcher,
     costar_matcher,
     find_extra_costars,
@@ -1651,6 +1652,21 @@ TRANS_REVIEW_NOTE = "trans_film_male:"
 _MALE_NOTES = (MALE_REMOVED_NOTE, MALE_DISPUTED_NOTE, MALE_UNCONFIRMED_NOTE, TRANS_REVIEW_NOTE)
 
 
+def _male_screen(state: ExecutionState, sources: Sequence[tuple[str, Sequence[FilmActor]]]) -> MaleScreen:
+    """男演员筛选 (主合并与兜底补演员共用同一套规则): 受保护标记与变性题材判断取自已取到的全部快照."""
+    snapshots = [data for data in state.usable.values() if data is not None]
+    return screen_male_actors(
+        sources,
+        state.actor_identity,
+        marked=protected_names_from_marks(
+            m for data in snapshots for m in data.placeholder_values.get("actor_marks", [])
+        ),
+        trans_film=is_trans_film(
+            [*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)]
+        ),
+    )
+
+
 def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     """演员名单已定后 (第一段或第二段): 按 ``merge_actor_lists`` 用链上已取到的来源重新合成. 幂等, 可重复调用."""
     field = MetadataField.ACTORS
@@ -1666,17 +1682,7 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         return
     # 男演员一律不进片库名单 (用户 12-16 定): 先逐来源去掉男演员, 再在剩下的来源之间比较、挑名单 (只剩男演员的来源等于没有演员).
     # 男演员实体本身不删 (之后成孤儿, 由孤儿清理按规则处理). 去掉的人记进 field_notes.
-    snapshots = [data for data in state.usable.values() if data is not None]
-    screen = screen_male_actors(
-        sources,
-        state.actor_identity,
-        marked=protected_names_from_marks(
-            m for data in snapshots for m in data.placeholder_values.get("actor_marks", [])
-        ),
-        trans_film=is_trans_film(
-            [*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)]
-        ),
-    )
+    screen = _male_screen(state, sources)
     state.male_disputes = list(screen.disputed)
     state.trans_reviews = list(screen.trans_review)
     notes = [
@@ -2126,14 +2132,20 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
             parts.append(f"{'、'.join(names)} 在一个来源标男、另一个来源列为女演员, 没有去掉")
         if trans_reviews:
             parts.append(f"{'、'.join(trans_reviews)}: {TRANS_REVIEW_REASON}, 没有去掉")
+        disputed = {*names, *trans_reviews}
+        listed = [a.name for a in state.result.actors]
         out.append(
             {
                 "field": str(MetadataField.ACTORS),
                 "tag": RULE_REVIEW_MALE,
-                "value": [a.name for a in state.result.actors],
-                "alternative": [*names, *trans_reviews],
+                "value": listed,
+                # 选「NFO」= 去掉争议者 (名单里剩下的人), 选「网上」= 保留; 不能存争议者本身, 否则选 NFO 会把整份名单换成这几个人.
+                "alternative": [n for n in listed if n not in disputed],
                 "evidence": evidence,
-                "reason": f"{RULE_REASON_PREFIX} {RULE_REVIEW_MALE}: {'; '.join(parts)} (名单照常保留); 转人工审",
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_MALE}: {'; '.join(parts)} (名单照常保留); 转人工审. "
+                    f"选「NFO」= 去掉 {'、'.join(sorted(disputed))}, 选「网上」= 保留"
+                ),
             }
         )
     edition = state.edition
@@ -2659,7 +2671,7 @@ async def _guarded_rescue(
     except Exception:
         current().exception("rescue phase failed", number=query.number, sites=names)
     try:
-        await _adopt_rescue(graph, state, load_rules, queried, rules)
+        await _adopt_rescue(graph, state, load_rules, queried, rules, load_actor_identity)
     except Exception:
         current().exception("rescue adoption failed", number=query.number, sites=names)
     try:
@@ -3464,6 +3476,7 @@ async def _adopt_rescue(
     load_rules: LoadRules | None,
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
+    load_actor_identity: LoadActorIdentity | None = None,
 ) -> None:
     """交叉验证后采用: 只补空字段, 记下每个补上的字段来自哪些来源 (``state.rescue_field_sources``).
 
@@ -3513,10 +3526,11 @@ async def _adopt_rescue(
             break
     _append_rescue_stills(state.result, cands)
     if not has_non_male_actor(state.result):
-        consensus = consensus_actors([(c.key, c.data.actors) for c in cands if MetadataField.ACTORS in c.wanted])
-        listed = {
-            c.key: [a.name for a in non_male_actors(c.data.actors)] for c in cands if MetadataField.ACTORS in c.wanted
-        }
+        raw_lists = [(c.key, c.data.actors) for c in cands if MetadataField.ACTORS in c.wanted]
+        await _load_names_identity(load_actor_identity, state, [actors for _, actors in raw_lists])
+        screened = _male_screen(state, raw_lists).sources  # 兜底候选与主合并同一套男演员规则
+        consensus = consensus_actors(screened)
+        listed = {key: [a.name for a in non_male_actors(actors)] for key, actors in screened}
         listed = {key: names for key, names in listed.items() if names}
         if consensus.contradict:
             state.rescue_notes.append(rescue_note(RescueNoteKind.ACTORS_CONTRADICT, str(MetadataField.ACTORS), listed))
@@ -3694,6 +3708,21 @@ def _apply_rescue_actors(
     补入的名字记进 ``actor_sources`` (任务结果「演员由多个来源合并补入」), 来源写全部给出该名字的兜底键.
     """
     result = state.result
+    # 男演员规则与主合并一致 (演员库确认的男演员、受保护与变性题材判断同一套); 去掉的人不补, 补上人之后不再是「女演员不详」.
+    by_source: dict[SourceKey, list[FilmActor]] = {}
+    for item, keys in adopted:
+        by_source.setdefault(keys[0], []).append(item)
+    removed = set(_male_screen(state, list(by_source.items())).removed)
+    adopted = [(item, keys) for item, keys in adopted if item.name not in removed]
+    if not adopted:
+        return []
+    notes = state.field_notes.get(str(MetadataField.ACTORS))
+    if notes and FEMALE_UNKNOWN_NOTE in notes:
+        remaining = [n for n in notes if n != FEMALE_UNKNOWN_NOTE]
+        if remaining:
+            state.field_notes[str(MetadataField.ACTORS)] = remaining
+        else:
+            state.field_notes.pop(str(MetadataField.ACTORS), None)
     if not result.actors:
         result.actors = [item.model_copy() for item, _ in adopted]
         first = adopted[0][1][0]

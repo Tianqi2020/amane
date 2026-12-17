@@ -136,3 +136,95 @@ async def test_engine_disputed_male_becomes_a_pending_actor_review() -> None:
     assert [a.name for a in result.metadata.actors] == ["乙"]
     assert [r["field"] for r in result.rule_reviews] == ["actors"]
     assert "male_disputed:乙" in result.field_notes["actors"]
+
+
+@pytest.mark.asyncio
+async def test_engine_disputed_review_alternative_is_the_list_without_the_disputed() -> None:
+    """选「NFO」= 去掉争议者: 候选值是去掉争议者后的名单, 不是争议者本身 (否则选 NFO 会把整份名单换掉)."""
+    priority = defaultdict(lambda: ["javdb", "dmm"])
+    crawlers = {
+        "javdb": _Crawler(
+            MediaMetadata(
+                number="X-1", title="t", actors=[FilmActor(name="乙", gender=M), FilmActor(name="甲", gender=F)]
+            )
+        ),
+        "dmm": _Crawler(MediaMetadata(number="X-1", title="t", actors=[FilmActor(name="乙", gender=F)])),
+    }
+    result = await aggregate(SearchQuery("X-1"), crawlers, priority)
+    [review] = result.rule_reviews
+    assert "乙" in review["value"] and review["alternative"] == [n for n in review["value"] if n != "乙"]
+    assert "去掉 乙" in review["reason"]
+
+
+@pytest.mark.asyncio
+async def test_sync_rule_review_merges_into_existing_actor_row_unless_manual(repo) -> None:  # type: ignore[no-untyped-def]
+    from sqlmodel import col, select
+
+    from amane.db.models import NfoFieldReview, NfoReviewChoice, NfoReviewStatus
+
+    meta = await repo.upsert_metadata("ABC-123", title="t")
+    assert meta.id is not None
+
+    async def put(status: NfoReviewStatus, choice: NfoReviewChoice | None, reason: str) -> None:
+        async with repo._write_session() as session:
+            for old in (await session.exec(select(NfoFieldReview))).all():
+                await session.delete(old)
+            await session.flush()
+            session.add(
+                NfoFieldReview(
+                    metadata_id=meta.id,
+                    field=MetadataField.ACTORS,
+                    status=status,
+                    choice=choice,
+                    nfo_value=["甲"],
+                    online_value=["甲", "乙"],
+                    reason=reason,
+                )
+            )
+            await session.commit()
+
+    async def rows() -> list[NfoFieldReview]:
+        async with repo._session() as session:
+            return list(
+                (await session.exec(select(NfoFieldReview).where(col(NfoFieldReview.metadata_id) == meta.id))).all()
+            )
+
+    new = NfoFieldReview(
+        metadata_id=0,
+        field=MetadataField.ACTORS,
+        status=NfoReviewStatus.PENDING,
+        choice=None,
+        nfo_value=["甲"],
+        online_value=["甲", "乙"],
+        evidence={"乙": "男: javdb; 女: dmm"},
+        reason="规则: 男演员待审: 乙 在一个来源标男",
+    )
+    await put(NfoReviewStatus.LLM, NfoReviewChoice.ONLINE, "规则: 别的")
+    await repo.sync_rule_reviews(meta.id, [new], managed=(MetadataField.ACTORS,))
+    [row] = await rows()
+    assert row.status is NfoReviewStatus.PENDING and row.choice is None
+    assert "男演员待审" in row.reason and "规则: 别的" in row.reason and "_male: 乙" in row.evidence
+
+    await put(NfoReviewStatus.MANUAL, NfoReviewChoice.NFO, "人工")
+    await repo.sync_rule_reviews(meta.id, [new], managed=(MetadataField.ACTORS,))
+    [row] = await rows()
+    assert row.status is NfoReviewStatus.MANUAL and row.reason == "人工"
+
+
+def test_rescue_actors_screen_confirmed_male_and_clear_female_unknown() -> None:
+    from types import SimpleNamespace
+
+    from amane.aggregate.engine import FEMALE_UNKNOWN_NOTE, _apply_rescue_actors
+    from amane.aggregate.models import AggregatedMetadata
+
+    state = SimpleNamespace(
+        usable={},
+        actor_identity={"男一": ActorEntity(gender=M, gender_confirmed=True)},
+        field_notes={"actors": [FEMALE_UNKNOWN_NOTE]},
+        result=AggregatedMetadata(number="X-1"),
+        actor_sources={},
+    )
+    adopted = [(FilmActor(name="男一"), ("mgs:ja",)), (FilmActor(name="甲", gender=F), ("mgs:ja",))]
+    keys = _apply_rescue_actors(state, adopted)  # type: ignore[arg-type]
+    assert [a.name for a in state.result.actors] == ["甲"] and keys == ["mgs:ja"]
+    assert "actors" not in state.field_notes
