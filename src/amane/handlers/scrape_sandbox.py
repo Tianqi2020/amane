@@ -99,6 +99,8 @@ class SandboxOutcome:
     """第三段每个兜底站的结果 (``RescueSiteReport`` 的字典形式), 离线重算导出各站状态用."""
     rescue_accepted: list[str] = field(default_factory=list)
     rescue_fields: dict[str, list[str]] = field(default_factory=dict)
+    would_record_costars: list[dict[str, Any]] = field(default_factory=list)
+    """采用 (真实刮削) 时会记成「原来在名单里、被去掉」的待审共演 (``previously_listed``): ``name`` / ``sources`` (列了她的来源站); 沙盒不写库."""
     tag_glyph_target: Any = None
     """写库时标签归并用的字形目标 (开了标签翻译且目标是中文时非空), 供重算预演写库时的名字规整."""
 

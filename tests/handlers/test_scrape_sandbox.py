@@ -621,3 +621,30 @@ async def test_sandbox_keeps_the_second_actress_listed_by_independent_groups(
         )
     assert sb.outcome is not None and factory.total_fetches() == 0
     assert [a.name for a in sb.outcome.metadata.actors] == ["神納花", "本庄優花"]
+
+
+@pytest.mark.asyncio
+async def test_sandbox_reports_previously_listed_costars_it_would_record(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R1c (处理器级): 库里原来有、这次名单里没有、快照列了她的人, 沙盒的结果里带 ``would_record_costars`` (名字、来源站), 不写库."""
+    lineage, sources = layers
+    metadata_id = await _scrape(repo, resource_store, _data())
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None
+    await repo.upsert_metadata(number=NUMBER, actors=[*stored.actors, "持田茜"])
+    sb = await _sandbox_for(repo, sources, metadata_id)
+    sb.raw[BUS]["actors"] = [*sb.raw[BUS].get("actors", []), {"name": "持田茜"}]
+    handler = ScrapeHandler(
+        repo=SpyRepo(repo),  # type: ignore[arg-type]
+        factory=Factory(_data()),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        result = await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert result.success and sb.outcome is not None
+    assert sb.outcome.would_record_costars == [{"name": "持田茜", "sources": [BUS]}]

@@ -72,3 +72,16 @@ async def test_cross_film_pending_list_adopt_revoke_and_unrevoke(repo: Repositor
     assert (await client.post(f"costars/{rid}/unrevoke")).json() == {"id": rid, "status": "removed"}
     assert (await client.post("costars/99999/adopt")).status_code == 404
     assert (await client.post("costars/99999/unrevoke")).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_previously_listed_pending_rows_survive_the_next_replace(repo: Repository, client: AsyncClient) -> None:
+    """R1c: 「原来在名单里、被去掉」的待审行下次刮削时名单里已没有她, 整组替换不能把它删掉 (其它待审行照旧被替换)."""
+    meta = await repo.upsert_metadata(number="ABC-124", title="t")
+    assert meta.id is not None
+    await repo.replace_costar_records(
+        meta.id, [_entry("甲", "pending", "previously_listed"), _entry("乙", "pending", "single_source")]
+    )
+    await repo.replace_costar_records(meta.id, [])
+    after = {i["name"]: (i["status"], i["reason"]) for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]}
+    assert after == {"甲": ("pending", "previously_listed")}

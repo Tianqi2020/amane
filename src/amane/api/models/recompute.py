@@ -81,6 +81,10 @@ class RecomputeResultDetail(RecomputeResultItem):
             "rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段); 没有特殊状态的站不出现"
         ),
     )
+    would_record_costars: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="采用 (真实刮削) 时会记成「原来在名单里、被去掉」待审共演 (previously_listed) 的人: name / sources (列了她的来源站); 沙盒不写库",
+    )
 
 
 class RecomputeAdoptRequest(BaseModel):

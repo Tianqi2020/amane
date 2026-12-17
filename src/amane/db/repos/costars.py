@@ -17,9 +17,19 @@ APPROVED = "approved"
 """``ADOPTED`` 行的 ``reason``: 用户在待审里采纳的 (之后重刮必补, 不随整组替换删掉); 机器按规则补入的 ``reason`` 为空."""
 
 
+PREVIOUSLY_LISTED = "previously_listed"
+"""``reason``: 库里原来有、这次名单里没有、而来源快照列了的人 (``ScrapeHandler._add_dropped_costars``)."""
+
+
 def _protected(row: CostarRecord) -> bool:
-    """用户的决定 (撤回 / 采纳, 含采纳后来源已无): 整组替换时保留."""
-    return row.status is CostarStatus.REVOKED or row.reason == APPROVED
+    """用户的决定 (撤回 / 采纳, 含采纳后来源已无) 与「原来在名单里、后来被去掉」的待审行: 整组替换时保留.
+
+    原来在名单里的人这次被去掉后, 库里的名单已不含她, 下次刮削不会再把她算作「原来有」: 这行待审不保留就会无声消失 (R1c)."""
+    return (
+        row.status is CostarStatus.REVOKED
+        or row.reason == APPROVED
+        or (row.status is CostarStatus.PENDING and row.reason == PREVIOUSLY_LISTED)
+    )
 
 
 def _keys(name: str) -> set[str]:
