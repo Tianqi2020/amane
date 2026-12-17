@@ -9,7 +9,7 @@ from pathlib import Path
 from amane.handlers.scrape_sandbox import READ_METHODS, READ_PREFIXES
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "amane"
-FILES = ("handlers/scrape.py", "handlers/file_witness.py", "aggregate/engine.py")
+FILES = ("handlers/scrape.py", "handlers/file_witness.py", "aggregate/engine.py", "handlers/conflict_rules.py")
 
 # 会写库的方法: 刮削处理器在沙盒里跳过它们 (由 test_scrape_sandbox_contract 保证挂了保护)
 KNOWN_WRITERS = {

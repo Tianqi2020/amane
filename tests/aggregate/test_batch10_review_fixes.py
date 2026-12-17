@@ -76,13 +76,19 @@ def test_reissue_suffix_is_recognised_for_dmm_and_its_r18dev_mirror(site: str) -
 
 
 def test_c6_rename_collisions_are_deduplicated() -> None:
-    from amane.aggregate.actor_merge import merge_actor_lists
+    """C6: javlibrary 的中文写法 (``饭冈加奈子``) 经演员库别名与别的来源的日文写法 (``飯岡かなこ``) 对上: 补入时按中文写法进了名单,
+    改名成日文写法后与名单里已有的日文写法撞名, 只留一个, 佐证站并在一起."""
+    from amane.aggregate.actor_merge import ActorEntity, merge_actor_lists
 
+    identity = {
+        "饭冈加奈子": ActorEntity(ids=frozenset({1})),
+        "飯岡かなこ": ActorEntity(ids=frozenset({1})),
+    }
     sources = [
-        ("dmm", [FilmActor(name="松本いちか"), FilmActor(name="白石茉莉奈")]),
-        ("javlibrary", [FilmActor(name="松本一香"), FilmActor(name="松本いちか"), FilmActor(name="白石茉莉奈")]),
+        ("dmm", [FilmActor(name="松本いちか")]),
+        ("javbus", [FilmActor(name="松本いちか"), FilmActor(name="飯岡かなこ")]),
+        ("javlibrary", [FilmActor(name="松本いちか"), FilmActor(name="飯岡かなこ"), FilmActor(name="饭冈加奈子")]),
     ]
-    merged = merge_actor_lists(sources, {})
-    names = [a.name for a in merged.actors]
-    assert len(names) == len(set(names))
-    assert [a.name for a in merged.primary_actors] == list(dict.fromkeys(a.name for a in merged.primary_actors))
+    merged = merge_actor_lists(sources, identity)
+    assert [a.name for a in merged.actors] == ["松本いちか", "飯岡かなこ"]
+    assert merged.added_by["飯岡かなこ"] == ["javbus", "javlibrary"]
