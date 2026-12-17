@@ -346,7 +346,7 @@ async def test_dvd_and_mgs_editions_are_settled_by_the_file_runtime_and_actor_al
     raw = {
         "dmm": _snap("ABP-223", 130, ["朝日奈るみな（芽森しずく）"]),
         "prestige": _snap("ABP-223", 130, ["芽森しずく"], "2014-11-18"),
-        "mgstage": _snap("ABP-223", 150, ["芽森しずく"]),
+        "mgstage": {**_snap("ABP-223", 150, ["芽森しずく"]), "_identity": {"state": "disputed", "site": "mgstage"}},
     }
     row = await _site_doubt_film(repo, "SDB-223", raw, file_minutes=147.5)
     p = await preview(repo, RejudgeKind.IDENTITY)
@@ -376,3 +376,14 @@ async def test_doubt_that_a_rescrape_cannot_change_is_kept_not_looped(repo: Repo
     p = await preview(repo, RejudgeKind.IDENTITY)
     assert outcome_of(p, row) in (RejudgeOutcome.KEEP, RejudgeOutcome.AUTO)  # 先看现行规则怎么判
     assert outcome_of(p, row) is not RejudgeOutcome.NEEDS_RESCRAPE
+
+
+async def test_stale_site_snapshot_needs_rescrape(repo: Repository) -> None:
+    """点名站的快照是 ``_stale`` 的旧快照 (本次没取到): 重刮能拿到新的, 才标需重刮."""
+    raw = {
+        "dmm": _snap("ABP-223", 130, ["芽森しずく"]),
+        "mgstage": {**_snap("ABP-223", 150, ["芽森しずく"]), "_stale": {"reason": "timeout"}},
+    }
+    row = await _site_doubt_film(repo, "SDB-226", raw, file_minutes=147.5)
+    p = await preview(repo, RejudgeKind.IDENTITY)
+    assert outcome_of(p, row) is RejudgeOutcome.NEEDS_RESCRAPE

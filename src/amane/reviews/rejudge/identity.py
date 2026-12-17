@@ -13,8 +13,8 @@
   两边的组数核对 (同片组数 >= 2 且多于对立组数), 且文件时长不站在对立站一边 (与对立站的时长相符而与旧 NFO 不符) 才结案; 否则仍要重刮核对.
 - 其余站级存疑 (带 ``site`` 的差异行): 先用库里存着的各站快照、旧 NFO 快照、文件时长和当前演员库, 按现行规则离线重跑一次站级身份核对
   (``aggregate.identity.judge_sites``, 与刮削同一个判定: 文件时长先行、站点别名 / 假名归一、旧 NFO 只作旁证): 点名的站现在已在主群或已确定排除
-  -> 自动按「重新核对通过」结案; 仍存疑 / 被扣住: 点名的站缺快照或缺片长 / 演员等维度时才要重刮 (重刮能补上), 否则快照已齐、重刮读缓存结果
-  不会变, 留给人 (``KEEP``, 理由写明站、冲突的维度与缺什么), 不再标需重刮 (那会反复重刮而永远结不掉).
+  -> 自动按「重新核对通过」结案; 仍存疑 / 被扣住: 点名的站在库里没有可用快照 (没取过、或是 ``_stale`` 旧快照) 才要重刮 (重刮能拿到新的); 快照在 (含带 ``_identity`` 标记的) 而仍存疑, 不论缺不缺判据, 重刮读缓存结果不会变,
+  留给人 (``KEEP``, 理由写明站、冲突的维度与缺什么), 不再标需重刮 (那会反复重刮而永远结不掉). 离线判成确定排除、库里却只记着存疑 (值可能已被采用) 的不自动结案.
 - 存的比对不完整的老记录 (没有可重建的差异): 要重刮才能判 (计入需重刮).
 """
 
@@ -23,7 +23,14 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from ...aggregate.identity import FileWitness, SiteView, actor_entity_scope, build_views, judge_sites
+from ...aggregate.identity import (
+    FileWitness,
+    SiteView,
+    actor_entity_scope,
+    build_views,
+    judge_sites,
+    protected_first_site,
+)
 from ...aggregate.reconcile import (
     SAME_FILM_RUNTIME_GAP_MINUTES,
     DifferenceReason,
@@ -31,7 +38,7 @@ from ...aggregate.reconcile import (
     rule_same_film,
 )
 from ...aggregate.rescue import is_rescue_snapshot
-from ...aggregate.stale import current_sources
+from ...aggregate.stale import IDENTITY_MARK, vote_sources
 from ...crawlers.models import MediaMetadata
 from ...crawlers.sites.wayback_mgstage import mgs_detail_url
 from ...db.models import (
@@ -250,7 +257,7 @@ class IdentityRejudger(RowRejudger):
         doubted = sorted({str(d["site"]) for d in row.differences if d.get("site")})
         if meta is None or not doubted:
             return RejudgeOutcome.NEEDS_RESCRAPE, "含站级存疑 (哪个站对), 要重刮核对才能判", {}
-        raw = current_sources(meta.raw)
+        raw = vote_sources(meta.raw)  # 保留带 _identity 的快照: 被点名的站恰好带着这个标记
         items: list[tuple[str, MediaMetadata]] = []
         seen: set[str] = set()
         for key, snapshot in raw.items():
@@ -291,10 +298,29 @@ class IdentityRejudger(RowRejudger):
         )
         views = build_views(items)
         with actor_entity_scope(await self._views_identity(views, witness)):
-            judgement = judge_sites(views, witness=witness)
+            judgement = judge_sites(views, protected_first_site(views, lambda _site: False), witness)
         by_site = {v.site: v for v in views}
         doubt = {*judgement.disputed, *judgement.held}
         still = [site for site in doubted if site in doubt]
+        # 刮削时只是存疑 (值已被采用)、离线却判成已确定排除: 别的片的值可能留在库里, 不自动结案, 交人 (或先重算).
+        risky = [
+            site
+            for site in doubted
+            if site in judgement.excluded
+            and any(
+                key.split(":", 1)[0] == site
+                and isinstance(snap, dict)
+                and isinstance(snap.get(IDENTITY_MARK), dict)
+                and snap[IDENTITY_MARK].get("state") in ("disputed", "held")
+                for key, snap in raw.items()
+            )
+        ]
+        if risky:
+            return (
+                RejudgeOutcome.KEEP,
+                f"离线重判把 {'、'.join(risky)} 判成确定排除, 但库里记的只是存疑 (值可能已被采用), 先重算再定",
+                {"rule": "site_rejudge_exclusion_unapplied", "sites": risky},
+            )
         if not still:
             if nfo_part_of(row) is not None:
                 return None
@@ -310,15 +336,15 @@ class IdentityRejudger(RowRejudger):
             for site in still
             if self._missing_dims(by_site[site])
         ]
-        if gaps:
-            return (
-                RejudgeOutcome.NEEDS_RESCRAPE,
-                f"按现行规则仍存疑 ({'、'.join(still)}), 快照缺判据 ({'; '.join(gaps)}), 重刮可能补上",
-                {"rescrape_sites": still},
-            )
         return (
             RejudgeOutcome.KEEP,
-            f"按现行规则仍存疑 ({'、'.join(still)}), 各站快照已齐、重刮读缓存结果不会变, 留给人判断哪边对"
+            f"按现行规则仍存疑 ({'、'.join(still)}), "
+            + (
+                f"快照缺判据 ({'; '.join(gaps)}), 重刮读缓存也补不上; "
+                if gaps
+                else "各站快照已齐、重刮读缓存结果不会变; "
+            )
+            + "留给人判断哪边对"
             + (
                 f"; 文件 {round(witness.file_duration.seconds / 60)} 分"
                 if witness and witness.file_duration
