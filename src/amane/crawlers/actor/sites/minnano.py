@@ -43,7 +43,10 @@ _READING_SEPARATOR_RE = re.compile(r"[/／]")
 # (``山村 れい``; 姓三字以内, 四字的只认全汉字 ``勅使河原 ゆう``, 否则「設楽りさ 東京恋人」就分不开) 与片假名「名 姓」
 # (``ジェシカ キザキ``) 不算.
 _LATIN_NAME_RE = re.compile(r"^[A-Za-zÀ-ɏ][A-Za-zÀ-ɏ .'\-]*(?:\s*\d+世)?$")
-_SPACED_NAME_RE = re.compile(r"^(?:[^\s\d]{1,3}|[\u4e00-\u9fff々]{4})\s+[^\s\d]{1,4}$")
+# 空格分开的纯假名 (``あいかわ ゆら`` 这类读音) 不受 3 字限制: 姓或名各最多 6 个假名.
+_SPACED_NAME_RE = re.compile(
+    r"^(?:[^\s\d]{1,3}|[\u4e00-\u9fff々]{4})\s+[^\s\d]{1,4}$|^[\u3040-\u30ffー]{1,6}\s+[\u3040-\u30ffー]{1,6}$"
+)
 _KATAKANA_WORDS_RE = re.compile(r"^[ァ-ヶー・]+(?:\s+[ァ-ヶー・]+)+$")
 # T/B/W/H 缺值时标号仍留在行内, 逐项取值: 整行匹配会让一个空位带走其余各项.
 _FIGURE_RE = re.compile(r"(?<![A-Za-z])(?P<key>[TBWH])\s*(?P<value>\d+)", re.IGNORECASE)

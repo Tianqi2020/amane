@@ -173,3 +173,11 @@ def test_slash_separated_written_forms_are_not_work_titles() -> None:
     assert meta is not None
     assert "BJ レナ/일본인BJ레나" in meta.aliases
     assert minnano_work_title_aliases(page) == frozenset()
+
+
+def test_spaced_hiragana_reading_is_not_a_work_title() -> None:
+    from amane.crawlers.actor.sites.minnano import _is_work_title
+
+    assert not _is_work_title("あいかわ ゆら")
+    assert not _is_work_title("アイカワ ユラ")
+    assert _is_work_title("あいかわ ゆら と 夏休み")  # 三段以上仍是称呼 / 留言
