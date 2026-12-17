@@ -815,6 +815,8 @@ class SourcesBackfillResult(BaseModel):
     """镜像库里这次查不到的影片数 (只记尝试)."""
     r18dev_hint_conflict: int = 0
     """镜像里查到了, 但与提示 (同号有多个条目时的年份 / 片商 / 演员) 不是同一部片被丢掉的影片数 (只记尝试 ``hint_conflict``, 不计入 ``r18dev_recheck_missing``)."""
+    r18dev_edition_info_lost: int = 0
+    """库里快照带版本信息 (``edition`` / ``edition_candidates``), 这次按番号查到的新观测却缺了它 (多半是这次拿不到片长, 没能重选到特典 / 分割版) 而不写快照的影片数, 只记尝试 ``edition_info_lost``."""
     r18dev_hint_ambiguous: int = 0
     """同号有兄弟条目、却拿不出能区分这一部片的线索 (``can_distinguish`` 为假) 的影片数: 与日常刮削一样不采用站点结果, 只记尝试 ``hint_ambiguous``."""
     r18dev_exact_hits: int = 0

@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from ..config import RatingConfig
+    from ..db.facet_rules import RulesByKind
     from ..db.repository import Repository
     from ..lineage.store import LineageStore
     from ..sources.store import SourcesStore
@@ -112,10 +113,11 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         try:
             for start in range(0, len(ids), payload.batch):
                 rows = []
+                rules = await self._repo.load_facet_rules()  # 名字规整预演用的规则, 一批只读一次
                 pending: Counter[str] = Counter()
                 batch_last = last_id
                 for metadata_id in ids[start : start + payload.batch]:
-                    row = await self._one(metadata_id, payload, sources, rating_cfg, run_id)
+                    row = await self._one(metadata_id, payload, sources, rating_cfg, run_id, rules)
                     rows.append(row)
                     pending[row["status"]] += 1
                     pending["done"] += 1
@@ -156,7 +158,13 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         return TaskResult(success=True, result=result)
 
     async def _one(
-        self, metadata_id: int, payload: RecomputePayload, sources: SourcesStore, rating_cfg: RatingConfig, run_id: str
+        self,
+        metadata_id: int,
+        payload: RecomputePayload,
+        sources: SourcesStore,
+        rating_cfg: RatingConfig,
+        run_id: str,
+        rules: RulesByKind | None = None,
     ) -> dict[str, Any]:
         number, variant = "", ""
         try:
@@ -210,6 +218,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 field_sources=sb.outcome.field_sources,
                 locked_fields=sb.outcome.locked_fields,
                 tag_glyph_target=sb.outcome.tag_glyph_target,
+                rules_by_kind=rules,
             )
             cmp = store_api.compare(
                 meta, sb.outcome, rating_cfg, labels=sb.needs_model, raw=sb.raw, facet_preview=facet_preview

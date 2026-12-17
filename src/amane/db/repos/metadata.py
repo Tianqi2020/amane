@@ -719,6 +719,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await load_rules_for_names(session, names)
 
+    async def load_facet_rules(self) -> RulesByKind:
+        """全表治理规则 (只读); 一批影片预演名字规整时读一次共用, 传给 ``preview_facet_names(rules_by_kind=...)``."""
+        async with self._session() as session:
+            return await load_all_rules(session)
+
     async def preview_facet_names(
         self,
         number: str,
@@ -729,12 +734,14 @@ class MetadataRepoMixin(RepositoryMixinBase):
         field_sources: Mapping[str, str] | None = None,
         locked_fields: Collection[str] = (),
         tag_glyph_target: Language | None = None,
+        rules_by_kind: RulesByKind | None = None,
     ) -> dict[str, Any]:
         """只读预演: ``values`` (studio / publisher / series / tags / directors 的候选值) 经过 ``upsert_metadata`` 写库时同一套名字规整
         (治理规则、逐片结论、复合片商拆分、按比对键归到已有实体、标签字形) 之后是什么. 用一个不入会话的临时对象算, 不 add、不 flush、不提交, 库里什么都不变."""
         names = ("studio", "publisher", "series", "tags", "directors")
         async with self._session() as session:
-            rules_by_kind = await load_all_rules(session)
+            if rules_by_kind is None:
+                rules_by_kind = await load_all_rules(session)
             probe = Metadata(
                 id=metadata_id,
                 number=number,
