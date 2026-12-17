@@ -821,7 +821,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     {**crawlers, **rescue_crawlers},
                     field_priority,
                     field_language,
-                    cache_raw,
+                    # 点名重刮的站: 旧快照也传进去, 只在这次请求失败时退回 (见 aggregate 的 fresh_sites 说明), 成功就换成新的
+                    db_data.raw if db_data is not None and payload.fresh_sites else cache_raw,
                     on_progress=_on_fetch_progress,
                     multi_lang_sites=self._multi_language_sources,
                     deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
