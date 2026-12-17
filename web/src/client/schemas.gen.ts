@@ -9217,11 +9217,6 @@ export const ForumLinkItemSchema = {
             type: 'string',
             title: 'Resource Id'
         },
-        post_url: {
-            type: 'string',
-            title: 'Post Url',
-            description: '原帖的完整地址 (``forum.base_url`` + ``/resources/<id>``); 界面只在用户点击时在新标签页打开'
-        },
         title: {
             anyOf: [
                 {
@@ -9264,8 +9259,7 @@ export const ForumLinkItemSchema = {
         },
         quality: {
             $ref: '#/components/schemas/ForumQuality',
-            description: '这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)',
-            default: 'unknown'
+            description: '这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)'
         },
         suggested_filename: {
             anyOf: [
@@ -9294,7 +9288,7 @@ export const ForumLinkItemSchema = {
         'source',
         'value',
         'resource_id',
-        'post_url'
+        'quality'
     ],
     title: 'ForumLinkItem'
 } as const;
@@ -9315,17 +9309,11 @@ export const ForumLinkPostSchema = {
                 }
             ],
             title: 'Title'
-        },
-        post_url: {
-            type: 'string',
-            title: 'Post Url',
-            description: '原帖的完整地址 (``forum.base_url`` + ``/resources/<id>``); 界面只在用户点击时在新标签页打开'
         }
     },
     type: 'object',
     required: [
-        'resource_id',
-        'post_url'
+        'resource_id'
     ],
     title: 'ForumLinkPost'
 } as const;

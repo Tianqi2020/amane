@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 
 from ...db import TaskStatus
 from ...db.models import SortOrder, TaskType
@@ -320,9 +320,6 @@ async def list_forum_links(
     """链接清单, 按番号分组 (新抽出的番号在前). ``source`` 可重复, 只留这些来源; ``first_only`` 每个番号只留优先级最高且有结果的那个来源 (顺序见设置 ``forum.source_priority``)."""
     forum_cfg = config.hot.forum
 
-    def post_url(resource_id: str) -> str:
-        return f"{forum_cfg.base_url.rstrip('/')}/resources/{quote(resource_id, safe='')}"
-
     priority = forum_cfg.ordered_sources()
     quality_order = {quality: index for index, quality in enumerate(forum_cfg.ordered_qualities())}
     rows, total = await repo.forum_links_page(
@@ -353,7 +350,6 @@ async def list_forum_links(
                     ForumLinkPost(
                         resource_id=link.resource_id,
                         title=post.title if post else None,
-                        post_url=post_url(link.resource_id),
                     )
                 )
         chosen = _order_group(
@@ -376,7 +372,6 @@ async def list_forum_links(
                         extract_code=link.extract_code,
                         unzip_password=link.unzip_password,
                         resource_id=link.resource_id,
-                        post_url=post_url(link.resource_id),
                         title=resources[link.resource_id].title if link.resource_id in resources else None,
                         board_name=resources[link.resource_id].board_name if link.resource_id in resources else None,
                         created_at=link.created_at,
@@ -394,6 +389,18 @@ async def list_forum_links(
             )
         )
     return ForumLinksResponse(items=groups, total=total, priority=priority, post_order=forum_cfg.post_order)
+
+
+@router.get("/resources/{resource_id}/open")
+async def open_forum_post(resource_id: str, repo: RepoDep, config: ConfigDep) -> RedirectResponse:
+    """302 跳到原帖 (``forum.base_url`` + ``/resources/<id>``). 论坛地址是 x-secret 字段, 链接列表与状态都不返回它, 界面只拿这个地址在新标签页打开.
+    库里没有这个帖子 404; ``base_url`` 为空 409."""
+    if await repo.forum_resource_get(resource_id) is None:
+        raise HTTPException(status_code=404, detail="没有这个帖子")
+    base = config.hot.forum.base_url.strip().rstrip("/")
+    if not base:
+        raise HTTPException(status_code=409, detail="未设置论坛地址")
+    return RedirectResponse(f"{base}/resources/{quote(resource_id, safe='')}", status_code=302)
 
 
 @router.get("/links/{link_id}/image")
