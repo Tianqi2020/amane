@@ -110,7 +110,7 @@ function CatalogKindPage() {
 
   const [searchInput, setSearchInput] = useState(search.q ?? "");
   // 带筛选进入时直接展开高级筛选区, 否则筛选项藏在折叠面板里而列表已被过滤.
-  const [advancedOpen, setAdvancedOpen] = useState(search.favorite != null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const validKind = isOneOf(CATALOG_FACET_KINDS, rawKind);
@@ -245,9 +245,11 @@ function CatalogKindPage() {
           )}
         </Group>
       }
+      filterOpened={advancedOpen}
+      onFilterOpenedChange={setAdvancedOpen}
       filterPanel={
         supportsFavorite ? (
-          <Collapse expanded={narrow || advancedOpen}>
+          <Collapse expanded>
             <TriStateSegment
               label={t("favorite.filterLabel")}
               value={search.favorite}

@@ -1,7 +1,7 @@
 import { Box, Button, Collapse, Group, SimpleGrid, Stack, UnstyledButton } from "@mantine/core";
 import { IconChevronDown, IconChevronRight } from "@tabler/icons-react";
 import { useForm } from "@tanstack/react-form";
-import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { UnsavedChangesBar } from "@/components/common/unsaved-changes-bar";
 import { isRecord } from "@/lib/utils";
@@ -159,6 +159,11 @@ interface SchemaFormProps {
    */
   serverErrors?: Record<string, string>;
   /**
+   * (fork) 本表单这个 section 最近一次保存成功的时间 (mutation 的 submittedAt).
+   * 变化后, 服务端新值到达时若表单自提交后没再改过, 就以新值重置表单 (凭据回来是遮蔽占位, 不重置会一直显示未保存).
+   */
+  savedAt?: number;
+  /**
    * (fork) 放进底部「高级」折叠区 (默认收起) 的字段名; 不给或为空时不显示折叠区.
    * 只影响显示位置, 表单值与提交不变.
    */
@@ -186,6 +191,7 @@ export function SchemaForm({
   submitDisabled = false,
   fieldLayout = "stack",
   serverErrors,
+  savedAt,
   advancedKeys,
   formId: formIdProp,
   hideCreateActions = false,
@@ -250,6 +256,12 @@ export function SchemaForm({
     [prefix, properties, t],
   );
 
+  // (fork) 最近一次提交时的表单内容与当前的比较基准, 见下方「保存成功后的基准」.
+  const submittedRef = useRef<Record<string, unknown> | null>(null);
+
+  const [savedBaseline, setSavedBaseline] = useState<Record<string, unknown> | null>(null);
+  const effectiveBaseline = savedBaseline ?? baseline;
+
   const form = useForm({
     defaultValues,
     validators: { onChange: validate },
@@ -263,15 +275,45 @@ export function SchemaForm({
       const encoded = encodeFormBody(schema, { ...sectionVal });
       const patch: Record<string, unknown> = {};
       for (const [field, val] of Object.entries(encoded)) {
-        if (!deepEqual(val, baseline[field])) {
+        if (!deepEqual(val, effectiveBaseline[field])) {
           patch[field] = val;
         }
       }
       if (Object.keys(patch).length > 0) {
+        submittedRef.current = encoded;
         onSave(patch);
       }
     },
   });
+
+  // (fork) 保存成功后, 服务端重新给的值可能和提交的不同 (凭据回来是遮蔽占位、服务端规范化写法), 也可能和保存前
+  // 完全一样 (凭据保存前后都是占位, 查询结果被结构共享, 表单初值根本不变). 两种情况下表单都还是提交时的内容,
+  // 对服务端基准就一直显示「有未保存的更改」. 所以保存成功时, 若表单自提交后没再改过, 就把提交的内容当作基准;
+  // 之后服务端新值到达 (初值变了) 再以新值重置表单. 只在保存成功 (savedAt 变了) 后这样做, 保存失败不受影响.
+  const savedBaselineRef = useRef<Record<string, unknown> | null>(null);
+  const applySavedBaseline = useCallback((next: Record<string, unknown> | null) => {
+    savedBaselineRef.current = next;
+    setSavedBaseline(next);
+  }, []);
+  const currentEncoded = useCallback(() => {
+    const current =
+      isRecord(form.state.values) && isRecord(form.state.values[prefix])
+        ? form.state.values[prefix]
+        : {};
+    return encodeFormBody(schema, { ...current });
+  }, [form, prefix, schema]);
+  useEffect(() => {
+    const submitted = submittedRef.current;
+    if (savedAt == null || submitted == null) return;
+    submittedRef.current = null;
+    if (deepEqual(currentEncoded(), submitted)) applySavedBaseline(submitted);
+  }, [savedAt, currentEncoded, applySavedBaseline]);
+  useEffect(() => {
+    const prev = savedBaselineRef.current;
+    if (prev == null) return;
+    if (deepEqual(currentEncoded(), prev)) form.reset(defaultValues);
+    applySavedBaseline(null);
+  }, [defaultValues, currentEncoded, form, applySavedBaseline]);
 
   // 服务端逐字段错误: 只用来显示 (经 context 交给字段), 不写进表单校验, 不会锁住保存按钮;
   // 表单里任何一个值变了就整体清掉 (错误是针对上一次提交的内容).
@@ -287,8 +329,9 @@ export function SchemaForm({
   }, [form, serverErrors]);
 
   const handleReset = useCallback(() => {
+    applySavedBaseline(null); // (fork) 放弃更改回到服务端的值, 不再用保存时的基准
     form.reset(defaultValues);
-  }, [form, defaultValues]);
+  }, [form, defaultValues, applySavedBaseline]);
 
   const primaryLabel =
     submitLabel ??
@@ -299,7 +342,7 @@ export function SchemaForm({
       selector={(s) => {
         const current = isRecord(s.values) && isRecord(s.values[prefix]) ? s.values[prefix] : {};
         return {
-          dirty: !deepEqual(encodeFormBody(schema, { ...current }), baseline),
+          dirty: !deepEqual(encodeFormBody(schema, { ...current }), effectiveBaseline),
           isValid: s.isValid,
         };
       }}

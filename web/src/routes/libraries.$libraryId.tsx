@@ -104,7 +104,7 @@ function LibraryDetailPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [editForm, setEditForm] = useState<LibraryFormState>(emptyLibraryForm());
   const [searchInput, setSearchInput] = useResettingState(() => search.q ?? "", search.q);
-  const [advancedOpen, setAdvancedOpen] = useState(search.status != null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const offset = (search.page - 1) * listLimit;
@@ -285,8 +285,10 @@ function LibraryDetailPage() {
             onChanged={() => void routeNavigate({ search: (prev) => ({ ...prev, page: 1 }) })}
           />
         }
+        filterOpened={advancedOpen}
+        onFilterOpenedChange={setAdvancedOpen}
         filterPanel={
-          <Collapse expanded={narrow || advancedOpen}>
+          <Collapse expanded>
             {narrow ? (
               // 窄屏 SegmentedControl 宽度不足, 右侧选项被裁剪且无法滚动; 改用下拉完整列出.
               <Select
