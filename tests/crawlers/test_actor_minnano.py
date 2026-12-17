@@ -171,5 +171,5 @@ def test_slash_separated_written_forms_are_not_work_titles() -> None:
     )
     meta = parse_minnano_detail(page, page_url="u", base_url="https://www.minnano-av.com")
     assert meta is not None
-    assert "BJ レナ/일본인BJ레나" in meta.aliases or "BJレナ/일본인BJ레나" in meta.aliases
+    assert "BJ レナ/일본인BJ레나" in meta.aliases
     assert minnano_work_title_aliases(page) == frozenset()

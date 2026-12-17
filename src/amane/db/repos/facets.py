@@ -1,6 +1,6 @@
 import json
 import unicodedata
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Unpack, cast
@@ -78,6 +78,7 @@ from ..repo_types import (
     _utcnow,
 )
 from .actor_browse import browse_actors
+from .actor_field_reviews import ActorCorrectionDraft, ActorCorrectionResult, apply_corrections_in_session
 from .actor_overview import delete_overview_records
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
@@ -237,6 +238,22 @@ async def _clear_person_fields(session: AsyncSession, actor: Actor) -> None:
     actor.locked_fields = []
     actor.updated_at = _utcnow()
     session.add(actor)
+
+
+async def _write_actor_person(session: AsyncSession, actor: Actor) -> Actor | None:
+    """``save_actor`` 的字段部分: 锁定字段保留库内值, 原始快照变化归档; 演员不存在返回 ``None``."""
+    db = await session.get(Actor, actor.id)
+    if db is None:
+        return None
+    data = actor_to_aggregated(actor)
+    locked = locked_fields_of(db)
+    if locked:
+        data = filter_locked_person_data(data, locked=locked, current=actor_to_aggregated(db))
+    archive_raw_changes(kind="actor", subject_id=db.id, subject=db.name, old=db.raw, new=data.raw)
+    apply_aggregated_to_actor(db, data)
+    db.updated_at = _utcnow()
+    session.add(db)
+    return db
 
 
 class FacetsRepoMixin(RepositoryMixinBase):
@@ -903,22 +920,46 @@ class FacetsRepoMixin(RepositoryMixinBase):
         if actor.id is None:
             return None
         async with self._write_session() as session:
-            db = await session.get(Actor, actor.id)
+            db = await _write_actor_person(session, actor)
             if db is None:
                 return None
-            data = actor_to_aggregated(actor)
-            locked = locked_fields_of(db)
-            if locked:
-                data = filter_locked_person_data(data, locked=locked, current=actor_to_aggregated(db))
-            archive_raw_changes(kind="actor", subject_id=db.id, subject=db.name, old=db.raw, new=data.raw)
-            apply_aggregated_to_actor(db, data)
-            db.updated_at = _utcnow()
-            session.add(db)
-            if aliases is not None and ActorField.ALIASES not in locked:
+            if aliases is not None and ActorField.ALIASES not in locked_fields_of(db):
                 await replace_actor_aliases(session, db, aliases)
             await session.commit()
             await session.refresh(db)
             return db
+
+    async def save_actor_rebasing_aliases(
+        self,
+        actor: Actor,
+        *,
+        site_aliases: Sequence[str],
+        rebase: Callable[[list[str]], tuple[list[str], Sequence[ActorCorrectionDraft]]],
+        batch_id: str,
+        applied_by: str,
+    ) -> tuple[Actor | None, ActorCorrectionResult]:
+        """(fork) 同 ``save_actor(aliases=...)``, 但既有别名行在同一个写事务里 (持写锁) 重读: ``rebase(当前行)`` 给出写回的既有行与
+        要移进 ``actor_corrections`` 的纠正; 纠正、演员字段与别名行一起提交.
+
+        刮削期间别的任务加的别名 (年份同名写法、手动加的、合并带来的) 不会被刮削开始时读的旧行冲掉; 中途出错整体回滚,
+        不会出现「脏行已删、改写的写法还没写」. 别名已锁时不动别名行、不记纠正.
+        """
+        result = ActorCorrectionResult()
+        if actor.id is None:
+            return None, result
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            db = await _write_actor_person(session, actor)
+            if db is None:
+                return None, result
+            if ActorField.ALIASES not in locked_fields_of(db):
+                kept, drafts = rebase(await list_actor_aliases(session, actor.id))
+                if drafts:
+                    result = await apply_corrections_in_session(session, batch_id, drafts, applied_by=applied_by)
+                await replace_actor_aliases(session, db, [*kept, *site_aliases])
+            await session.commit()
+            await session.refresh(db)
+            return db, result
 
     async def get_actor_aliases(self, actor_id: int) -> list[str]:
         """保序; 不含展示名."""
