@@ -14771,6 +14771,22 @@ export type RescueSiteReport = {
 };
 
 /**
+ * RestartPendingResponse
+ *
+ * (fork) 改了但要重启才生效的设置.
+ */
+export type RestartPendingResponse = {
+    /**
+     * Fields
+     */
+    fields: Array<string>;
+    /**
+     * Can Restart
+     */
+    can_restart: boolean;
+};
+
+/**
  * RestoreItem
  */
 export type RestoreItem = {
@@ -20997,6 +21013,10 @@ export type WatcherConfig = {
      */
     use_polling?: boolean;
     /**
+     * Poll Interval Seconds
+     */
+    poll_interval_seconds?: number;
+    /**
      * Debounce Seconds
      */
     debounce_seconds?: number;
@@ -21232,6 +21252,22 @@ export type UpdateConfigResponses = {
 };
 
 export type UpdateConfigResponse = UpdateConfigResponses[keyof UpdateConfigResponses];
+
+export type GetRestartPendingData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/config/restart-pending';
+};
+
+export type GetRestartPendingResponses = {
+    /**
+     * Successful Response
+     */
+    200: RestartPendingResponse;
+};
+
+export type GetRestartPendingResponse = GetRestartPendingResponses[keyof GetRestartPendingResponses];
 
 export type GetConfigSchemaData = {
     body?: never;

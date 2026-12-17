@@ -1969,6 +1969,10 @@
         "label": "防抖窗口",
         "description": "文件变动后等待的稳定时间 (秒), 避免重复触发"
       },
+      "poll_interval_seconds": {
+        "label": "轮询间隔",
+        "description": "轮询模式下每隔多少秒检查一遍监视的目录 (秒). 片库在 NAS 上时间隔太短会一直占着 CPU, 新文件最迟这么久后被发现. 只在轮询模式开时生效"
+      },
       "media_extensions": {
         "label": "媒体扩展名",
         "description": "监控和扫描的媒体文件扩展名列表, 逗号分隔"
@@ -3135,6 +3139,14 @@
       "suspended": "账号停用到 {{until}}, 届时自动恢复；本次没有发请求, 期间重新导入 Cookie 无效",
       "sent": "本次请求带上的 Cookie: {{names}}"
     }
+  },
+  "restartPending": {
+    "banner": "有 {{count}} 项设置要重启后才生效: {{names}}",
+    "separator": "、",
+    "restartNow": "现在重启",
+    "manual": "请手动重启 Amane",
+    "prompt": "刚保存的「{{names}}」要重启后才生效.",
+    "later": "「{{names}}」要重启后才生效, 请手动重启 Amane。"
   },
   "savedHint": {
     "tasks": "当前有 {{count}} 个任务正在运行或排队. 运行中的任务接下来的步骤会使用新设置, 已经完成的步骤仍是旧设置.",

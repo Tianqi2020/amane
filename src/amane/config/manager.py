@@ -1614,6 +1614,10 @@ class WatcherConfig(SettingsModel):
     use_polling: bool = Field(default=False, json_schema_extra=_apply(ApplyTiming.RESTART))
     """轮询观察器代替原生 OS 事件. NAS/NFS、Docker Desktop (macOS)、WSL2 等 inotify 不可靠时启用."""
 
+    poll_interval_seconds: float = Field(default=60.0, ge=1.0, le=3600.0, json_schema_extra=_apply(ApplyTiming.RESTART))
+    """(fork) 轮询模式下每隔多少秒把监视的目录整个走一遍. 上游固定 1 秒: 片库在 NAS 上时每秒遍历整棵目录树,
+    一直占着一个线程, 和刮削 / 离线重算抢 CPU. 新文件最迟这么久后被发现. 只在 ``use_polling`` 开时生效."""
+
     debounce_seconds: float = Field(default=3.0, ge=0.5, le=30.0, json_schema_extra=_apply(ApplyTiming.RESTART))
     """文件变动后等待此时间再处理, 避免重复触发."""
 
@@ -3334,6 +3338,8 @@ class ConfigManager:
 
     def __init__(self, cold: ColdSettings, hot: HotSettings) -> None:
         self._cold = cold
+        # (fork) 本次启动时的设置: 与当前值比对, 找出改了但要重启才生效的项 (见 ``restart_pending``).
+        self._startup_hot = hot
         self._set_hot(hot)
 
     def _set_hot(self, hot: HotSettings) -> None:
@@ -3348,6 +3354,11 @@ class ConfigManager:
     @property
     def hot(self) -> HotSettings:
         return self._hot
+
+    @property
+    def startup_hot(self) -> HotSettings:
+        """(fork) 本次启动时加载的设置; 进程不重启就不变."""
+        return self._startup_hot
 
     @classmethod
     def with_cold(cls, cold: ColdSettings | None = None) -> ConfigManager:
