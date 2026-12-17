@@ -33,7 +33,7 @@ from ...db.models import (
     IdentityVerdict,
 )
 from ...db.repo_types import _utcnow
-from ...db.repos.identity_reviews import IdentityReviewsRepoMixin, _recheck_passed
+from ...db.repos.identity_reviews import IdentityReviewsRepoMixin, _recheck_passed, mgs_probe_fresh
 from ...enums import MetadataField
 from ...handlers.conflict_rules import load_actor_identity
 from ...handlers.identity import nfo_part_of, site_part_of, witness_vote_majority
@@ -149,10 +149,9 @@ class IdentityRejudger(RowRejudger):
         if hits:
             site, runtime = next(iter(hits.items()))
             context = IdentityReviewsRepoMixin._mgs_context(site_map, hits)
-            label = "MGS 配信版 (可能含特典)" if any(c["matched"] for c in context) else "该来源的版本"
             return (
                 RejudgeOutcome.WITHDRAW,
-                f"文件总时长与来源 {site} 的片长 {runtime} 分钟相符: {label}, 不算片长不符",
+                f"文件总时长与来源 {site} 的片长 {runtime} 分钟相符: MGS 配信版 (可能含特典), 不算片长不符",
                 {"context": context, "matched_site": site},
             )
         meta = await self._repo.get_metadata(row.metadata_id)
@@ -160,7 +159,7 @@ class IdentityRejudger(RowRejudger):
             meta is not None
             and mgs_detail_url(meta.number) is not None
             and not mgs_runtime_sites_present(site_map)
-            and not any(d.get("context") == "mgs_probe" for d in row.differences)
+            and not mgs_probe_fresh(row.differences)
         ):
             return (
                 RejudgeOutcome.NEEDS_RESCRAPE,

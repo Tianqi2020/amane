@@ -12,7 +12,7 @@ Prestige 系 (ABP 等) 的片, DMM 只有 DVD 片长, 文件却常是 MGS 配信
 from __future__ import annotations
 
 import re
-from typing import override
+from typing import TYPE_CHECKING, override
 
 from parsel import Selector
 
@@ -27,6 +27,10 @@ from ..number_routing import is_mgs_number
 from ..parsing import extract_text
 from ..work_number import canonical_number
 from .mgstage import parse_detail_page
+
+if TYPE_CHECKING:
+    from ...config import SiteConfig
+    from ..http import HttpClient
 
 MGS_ORIGIN = "https://www.mgstage.com"
 _ORIGINAL_URL = re.compile(r"/web/(\d{14})id_/(.+)$")
@@ -45,8 +49,17 @@ def _missing(detail: str) -> SourceError:
     return SourceError(FailureReason.NOT_FOUND, detail=detail)
 
 
+MAX_SNAPSHOT_TRIES = 3
+"""最多试几份合格快照 (新的在前): 最新一份解析不出时 (半截页 / 站点改版) 往前再试, 每次取页都走存档门限速."""
+
+
 class WaybackMgstageCrawler(Crawler):
     """兜底来源: 不进字段链, 只在第三段由引擎按需请求, 结果还要过身份核对; 只允许补片长."""
+
+    def __init__(self, client: HttpClient, config: SiteConfig | None = None) -> None:
+        super().__init__(client, config)
+        #: 详情页网址 -> 搜索阶段列出的合格快照 (新的在前); 取页阶段取走.
+        self._candidates: dict[str, list[Snapshot]] = {}
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
@@ -73,6 +86,7 @@ class WaybackMgstageCrawler(Crawler):
         snapshots = await find_snapshots_cdx(self.client, url)
         if not snapshots:
             raise _missing("没有可用的网页存档快照 (只有年龄确认页 / 跳转)")
+        self._candidates[url] = snapshots[:MAX_SNAPSHOT_TRIES]
         return snapshots[0].raw_url
 
     @override
@@ -80,13 +94,18 @@ class WaybackMgstageCrawler(Crawler):
         match = _ORIGINAL_URL.search(url)
         if match is None:
             raise _missing("不是存档地址")
-        snapshot = Snapshot(match.group(2), match.group(1))
-        text = await fetch_snapshot_html(self.client, snapshot)
-        parsed = parse_detail_page(text, snapshot.original_url)
-        if parsed is None:
-            raise _missing("存档页没有内容 (年龄确认页或下架后的跳转页)")
-        listed = extract_text(Selector(text=text), '//th[contains(text(),"品番")]/following-sibling::td/text()')
-        if canonical_number(listed) != canonical_number(snapshot.original_url.rstrip("/").rsplit("/", 1)[-1]):
-            raise _missing("存档页品番与网址不符")
-        parsed.external_id = None
-        return attach_snapshot(parsed, snapshot)
+        first = Snapshot(match.group(2), match.group(1))
+        queue = self._candidates.pop(first.original_url, [first])
+        if first not in queue:
+            queue = [first]
+        for snapshot in queue:
+            text = await fetch_snapshot_html(self.client, snapshot)
+            parsed = parse_detail_page(text, snapshot.original_url)
+            if parsed is None:
+                continue  # 年龄确认页 / 半截页: 试下一份
+            listed = extract_text(Selector(text=text), '//th[contains(text(),"品番")]/following-sibling::td/text()')
+            if canonical_number(listed) != canonical_number(snapshot.original_url.rstrip("/").rsplit("/", 1)[-1]):
+                continue
+            parsed.external_id = None
+            return attach_snapshot(parsed, snapshot)
+        raise _missing("存档页没有内容 (年龄确认页、半截页或品番与网址不符)")
