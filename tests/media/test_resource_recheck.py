@@ -714,3 +714,59 @@ class TestPathlessUrl:
         assert await resource_store.acquire(url, _wc(client)) is None
         assert client.downloads == []
         assert await resource_store.get_by_url(url) is None
+
+
+@pytest.mark.asyncio
+async def test_cache_rescrape_materialize_sends_no_request_for_cached_images(
+    resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """Q235: 用缓存重刮 (revalidate_remote=False) 时, 本地已有同网址的图片零请求 (下载与 HEAD 都没有); 强制刷新才核对; 网址变了才下载新的."""
+    from amane.config import HotSettings, ScrapingConfig
+    from amane.enums import DownloadableResource
+    from amane.media import materialize_images
+    from amane.parsing import ContentType
+
+    cfg = HotSettings(
+        scraping=ScrapingConfig(
+            download_resources=[DownloadableResource.thumb], resource_recheck_hours=0, verify_cover=False
+        )
+    )
+    client = _Client(_png())
+
+    async def run(url: str, *, revalidate: bool) -> None:
+        await materialize_images(
+            [],
+            [url],
+            [],
+            resource_store,
+            _wc(client),
+            cfg,
+            tmp_path,
+            content_type=ContentType.CENSORED,
+            revalidate_remote=revalidate,
+        )
+
+    await run("https://s/t1.jpg", revalidate=True)  # 首次: 下载
+    assert client.downloads == ["https://s/t1.jpg"] and client.heads == []
+    await run("https://s/t1.jpg", revalidate=False)  # 用缓存重刮: 一个请求都没有
+    assert client.downloads == ["https://s/t1.jpg"] and client.heads == []
+    await run("https://s/t1.jpg", revalidate=True)  # 强制刷新 (核对间隔 0): 才发 HEAD, 没变不重下
+    assert client.heads == ["https://s/t1.jpg"] and client.downloads == ["https://s/t1.jpg"]
+    await run("https://s/t2.jpg", revalidate=False)  # 网址变了: 下载新网址
+    assert client.downloads == ["https://s/t1.jpg", "https://s/t2.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_empty_or_missing_local_file_is_downloaded_again(resource_store: ResourceStore) -> None:
+    """Q235: 文件缺失或大小为 0 (损坏) 才重下, 即使不核对远端."""
+    client = _Client(_png())
+    path = await resource_store.acquire(IMG, _wc(client))
+    assert path is not None and len(client.downloads) == 1
+    path.write_bytes(b"")
+    row = await _row(resource_store, IMG)
+    assert row.size not in (None, 0)
+    again = await resource_store.acquire(IMG, _wc(client), recheck_hours=None)
+    assert again is not None and len(client.downloads) == 2 and again.stat().st_size > 0
+    again.unlink()
+    third = await resource_store.acquire(IMG, _wc(client), recheck_hours=None)
+    assert third is not None and len(client.downloads) == 3

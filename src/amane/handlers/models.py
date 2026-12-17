@@ -1577,6 +1577,21 @@ class ActorScrapePayload(BaseModel):
         default=False,
         description="(fork) 用户手动重刮: javdb 按需模式下也请求 javdb (``handlers/actor_javdb_gate.py``); 批量触发不设",
     )
+    offline: bool = Field(
+        default=False,
+        description=(
+            "离线重算身份: 只用库里已存的站点快照重新核对身份并合并, 不发任何请求、不下载图片 (性别定下来、新挂上影片、"
+            "身份未定的演员自动排的就是这种; 没有快照的站不查)"
+        ),
+    )
+    no_organize: bool = Field(
+        default=False,
+        exclude_if=lambda v: not v,
+        description=(
+            "(fork, B7) 自动排出的演员刮削 (站点重试 / 离线重算 / 补抓) 结束时不替被「演员资料未刮削」挡住的影片补排整理; "
+            "用户手动发起的演员刮削不带它. 离线重算 (``offline``) 一律视同带它"
+        ),
+    )
 
 
 class ActorScrapeResult(BaseModel):
@@ -1601,6 +1616,9 @@ class ActorScrapeResult(BaseModel):
     """这次刮削撤回不可信来源数据的批次号 (``POST /actors/withdraw-batches/{id}/revert`` 整批还原); 没撤时不出现在载荷里."""
     withdrawn_aliases: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
     withdrawn_fields: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
+    alias_clean_batch_id: str | None = Field(default=None, exclude_if=lambda v: v is None)  # (fork)
+    """这次刮削清洗库里已有别名行 (移出 / 改写) 的批次号, 同样经 ``POST /actors/withdraw-batches/{id}/revert`` 整批还原; 没清时不出现."""
+    cleaned_aliases: int = Field(default=0, exclude_if=lambda v: not v)  # (fork)
 
 
 # --- ACTOR PUSH ---

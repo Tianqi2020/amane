@@ -252,3 +252,37 @@ async def test_browser_paused_is_not_site_health_and_refunds_the_retry(repo: Rep
     await repo.record_rescue_outcomes(row.metadata_id, 11, [_fail(reason="cloudflare_challenge")], fault_threshold=2)
     again = next(r for r in await repo.unresolved_rescue_failures("surugaya") if r.id == row.id)
     assert again.retries == 1  # 真实失败照旧占一次
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_paused_rows_are_requeued_when_the_site_first_answers(repo: Repository) -> None:
+    """Q229 复审 2: 浏览器暂停记下的失败行 (没动站点健康) 在该站首次有答复时排补抓; 已排未跑的不重复排."""
+    paused = await _movie(repo, "ABP-001")
+    other = await _movie(repo, "ABP-002")
+    answering = await _movie(repo, "ABP-003")
+    hot = _hot(rescue_fault_threshold=99)
+    for movie in (paused, other):
+        await repo.record_rescue_outcomes(
+            movie.id or 0, None, [_fail(reason="browser_paused", wanted=("actors",))], fault_threshold=99
+        )
+    # 另一片是真实失败 (非暂停): 不在这次按原因补抓里
+    await repo.record_rescue_outcomes(
+        other.id or 0, None, [_fail(reason="timeout", wanted=("actors",))], fault_threshold=99
+    )
+    answered = [{"site": "surugaya", "key": "surugaya", "status": "accepted", "triggers": ["no_actors"]}]
+    await record_rescue_report(repo, hot, answering, 5, answered, {})
+    tasks = await repo.list_tasks(task_types=[TaskType.SCRAPE])
+    assert [t.payload["number"] for t in tasks] == ["ABP-001"]
+    assert tasks[0].payload["only_sites"] == ["surugaya"]
+    # 再答复一次: ABP-001 的补抓已排还没跑, 不重复排
+    again = await _movie(repo, "ABP-004")
+    await record_rescue_report(repo, hot, again, 6, answered, {})
+    assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == 1
+    # 开关关: 不排
+    off = _hot(rescue_fault_threshold=99, rescue_auto_retry=False)
+    third = await _movie(repo, "ABP-005")
+    await repo.record_rescue_outcomes(
+        third.id or 0, None, [_fail(reason="browser_paused", wanted=("actors",))], fault_threshold=99
+    )
+    await record_rescue_report(repo, off, again, 7, answered, {})
+    assert len(await repo.list_tasks(task_types=[TaskType.SCRAPE])) == 1

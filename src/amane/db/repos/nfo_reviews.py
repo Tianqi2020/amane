@@ -9,6 +9,11 @@ from ...enums import FAILURE_REASON_PREFIX, QUOTA_FAILURE_REASONS, MetadataField
 from ...parsing import ContentType
 from ..models import (
     LOCKED_FIELD_NOTE,
+    RULE_REASON_PREFIX,
+    RULE_REVIEW_EDITION,
+    RULE_REVIEW_LEGACY_ONLY,
+    RULE_REVIEW_MALE,
+    RULE_REVIEW_RELEASE,
     Actor,
     ActorAlias,
     IdentityReview,
@@ -250,6 +255,61 @@ class NfoReviewsRepoMixin(RepositoryMixinBase):
                     continue
                 review.metadata_id = metadata_id
                 session.add(review)
+            await session.commit()
+
+    async def sync_rule_reviews(
+        self,
+        metadata_id: int,
+        reviews: Sequence[NfoFieldReview],
+        *,
+        managed: Collection[MetadataField],
+        skip: Collection[MetadataField] = (),
+    ) -> None:
+        """(fork) 聚合规则直接转人工的待审行 (发售日单一来源 / 版次待定; 没有旧 NFO 也建).
+
+        只动 ``managed`` 字段里 ``PENDING`` 且理由以 ``规则: <标记>`` 开头的行: 先删掉旧的, 再插入这次的; 同字段已有别的行
+        (人工处理过的 / 旧 NFO 判定) 时不另插. ``skip`` 里的字段 (被锁 / 不在本次重刮范围) 一概不碰.
+        """
+        tags = (RULE_REVIEW_RELEASE, RULE_REVIEW_EDITION, RULE_REVIEW_MALE, RULE_REVIEW_LEGACY_ONLY)
+        fields = set(managed) - set(skip)
+        if not fields:
+            return
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            rows = (
+                await session.exec(
+                    select(NfoFieldReview).where(
+                        col(NfoFieldReview.metadata_id) == metadata_id, col(NfoFieldReview.field).in_(fields)
+                    )
+                )
+            ).all()
+            occupied: dict[MetadataField, NfoFieldReview] = {}
+            for row in rows:
+                ours = row.status is NfoReviewStatus.PENDING and any(
+                    row.reason.startswith(f"{RULE_REASON_PREFIX} {tag}") for tag in tags
+                )
+                if ours:
+                    await session.delete(row)
+                else:
+                    occupied[row.field] = row
+            await session.flush()  # 先删后插: 唯一键 (影片, 字段) 不能同刷新里先插
+            for review in reviews:
+                if review.field not in fields:
+                    continue
+                other = occupied.get(review.field)
+                if other is None:
+                    review.metadata_id = metadata_id
+                    session.add(review)
+                elif review.field is MetadataField.ACTORS and other.status is not NfoReviewStatus.MANUAL:
+                    # 男演员 / 变性题材的说明不能因为演员字段已有别的判定行就丢掉 (用户要能在界面上看到): 并进那一行的理由与证据并转待审.
+                    # 选值照原行 (名单取值已定); 人工处理过的行不动.
+                    other.status = NfoReviewStatus.PENDING
+                    other.choice = None
+                    other.confidence = None
+                    if review.reason not in other.reason:
+                        other.reason = f"{other.reason} [{review.reason}]" if other.reason else review.reason
+                    other.evidence = {**other.evidence, **{f"_male: {k}": v for k, v in review.evidence.items()}}
+                    session.add(other)
             await session.commit()
 
     async def clear_stale_field_reviews(

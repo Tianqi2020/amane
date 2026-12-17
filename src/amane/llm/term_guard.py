@@ -128,7 +128,9 @@ class GuardedText:
     def missing(self, translated: str) -> list[str]:
         """必需名字 (原文写法) 里没有原样出现在译文中的. 占位符丢了但模型直接写出了原名, 算通过."""
         required = [t for i, t in enumerate(self.terms) if i not in self.optional]
-        return [t for t in (*required, *self.checks) if t not in translated]
+        # (fork) 比对忽略空格差异 (全角 / 半角 / 有无): 模型常把「涼森 れむ」写成「涼森れむ」, 名字本身没丢.
+        squashed = squash(translated)
+        return [t for t in (*required, *self.checks) if t not in translated and squash(t) not in squashed]
 
     def restore(self, translated: str) -> str | None:
         """把译文里的占位符还原成原名. 出现本次范围外的标准写法占位符时返回 ``None``; 括号 / 全角等写法偏差

@@ -2822,5 +2822,29 @@
   "keep_name": "特典版",
   "confidence": 1.0,
   "reason": "商品版次标签: 文件对应的是内容不同的特典版商品 (程序自己写入, 不是来源站的分类)"
+ },
+ {
+  "alias": "その他",
+  "action": "attr",
+  "code": null,
+  "keep_name": null,
+  "confidence": 0.98,
+  "reason": "无信息的兜底分类 (官网「その他」, 译成「其他」后曾落成待审标签, RBD-945 / SHKD-844); 不是内容分类"
+ },
+ {
+  "alias": "其他",
+  "action": "attr",
+  "code": null,
+  "keep_name": null,
+  "confidence": 0.98,
+  "reason": "无信息的兜底分类 (官网「その他」, 译成「其他」后曾落成待审标签, RBD-945 / SHKD-844); 不是内容分类"
+ },
+ {
+  "alias": "其它",
+  "action": "attr",
+  "code": null,
+  "keep_name": null,
+  "confidence": 0.98,
+  "reason": "无信息的兜底分类 (官网「その他」, 译成「其他」后曾落成待审标签, RBD-945 / SHKD-844); 不是内容分类"
  }
 ]

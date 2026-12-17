@@ -72,6 +72,8 @@ class ActorCorrectionDraft:
     new_source: str | None = None
     sync_source: bool = False
     """(fork) 为真时 ``field_sources`` 也跟着改: 有 ``new_source`` 就指向它, 没有就删掉该字段的来源记录 (回撤不可信站点用)."""
+    new_names: tuple[str, ...] = ()
+    """(fork) 别名纠正: 原写法改写成的写法 (记进 ``new_value``; 行本身由调用方写回). 空 = 整条移出."""
 
 
 SCALAR_CORRECTION_FIELDS = frozenset({"birthday", "height", "bust", "waist", "hip"})
@@ -95,6 +97,8 @@ class ActorCorrectionResult:
     """没有执行 (或没有还原) 的项及原因."""
     ids: list[int] = field(default_factory=list)
     """(fork) 本次新记的纠正行 id (按批次还原时可只还原这些)."""
+    targets: list[str] = field(default_factory=list)
+    """(fork) 本次实际执行的纠正的对象 (别名 / 字段名), 与 ``ids`` 同序."""
 
 
 def draft_fingerprint(draft: ActorFieldReviewDraft) -> str:
@@ -219,6 +223,19 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
         return result
 
+    async def reverted_alias_corrections(self, actor_id: int, *, applied_by: str) -> set[str]:
+        """(fork) 这位演员被 ``applied_by`` 移出、之后又被还原的别名: 用户撤回过的, 同一道清洗不再删它."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(ActorCorrection.target).where(
+                    col(ActorCorrection.actor_id) == actor_id,
+                    col(ActorCorrection.applied_by) == applied_by,
+                    col(ActorCorrection.kind) == "alias",
+                    col(ActorCorrection.reverted_at).is_not(None),
+                )
+            )
+            return set(rows.all())
+
     async def revert_actor_corrections(
         self, batch_id: str, *, only_ids: Collection[int] | None = None
     ) -> ActorCorrectionResult:
@@ -258,20 +275,24 @@ async def apply_corrections_in_session(
             if row is None:
                 result.skipped.append(f"{label} 别名已不在")
                 continue
-            session.add(
-                ActorCorrection(
-                    batch_id=batch_id,
-                    actor_id=draft.actor_id,
-                    kind="alias",
-                    target=draft.target,
-                    old_value=row.name,
-                    old_position=row.position,
-                    reason=draft.reason,
-                    evidence=draft.evidence,
-                    applied_by=applied_by,
-                )
+            alias_fix = ActorCorrection(
+                batch_id=batch_id,
+                actor_id=draft.actor_id,
+                kind="alias",
+                target=draft.target,
+                old_value=row.name,
+                old_position=row.position,
+                new_value=list(draft.new_names) or None,
+                reason=draft.reason,
+                evidence=draft.evidence,
+                applied_by=applied_by,
             )
+            session.add(alias_fix)
             await session.delete(row)
+            await session.flush()
+            if alias_fix.id is not None:
+                result.ids.append(alias_fix.id)
+                result.targets.append(draft.target)
         elif draft.kind == "field" and draft.target in CORRECTION_FIELDS:
             if ActorField(draft.target) in locked:
                 result.skipped.append(f"{label} 字段已锁")
@@ -299,6 +320,7 @@ async def apply_corrections_in_session(
             await session.flush()
             if correction.id is not None:
                 result.ids.append(correction.id)
+                result.targets.append(draft.target)
             if draft.target == "overview" and draft.sync_source and isinstance(current, str):
                 # (fork) 撤回简介: 对应原文的译文一并清掉 (译文按原文哈希存, 留着会在撤回后仍被当成这位演员的内容)
                 stale = await session.get(ActorOverviewTranslation, (draft.actor_id, source_hash(current)))

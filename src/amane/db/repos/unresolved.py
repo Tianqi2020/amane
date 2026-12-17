@@ -176,7 +176,7 @@ def _unmask_pending():
 
 
 def _is_site_id(review: FacetDedupReview) -> bool:
-    return review.source is FacetDedupSource.SITE_ID
+    return review.source in (FacetDedupSource.SITE_ID, FacetDedupSource.CAST_NAME)
 
 
 class UnresolvedRepoMixin(RepositoryMixinBase):
@@ -670,6 +670,23 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
                                 )
                             )
         return dict(found)
+
+    async def set_actor_data_exhausted(self, actor_id: int, exhausted: bool) -> bool:
+        """记下 / 清掉「各站已查、来源没有资料」 (``Actor.data_exhausted_at``). 状态没变不写 (已有时间的保持原时间, 满期重判由调用方决定); 演员不存在返回 False."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            actor = await session.get(Actor, actor_id)
+            if actor is None:
+                return False
+            if exhausted and actor.data_exhausted_at is None:
+                actor.data_exhausted_at = _utcnow()
+            elif not exhausted and actor.data_exhausted_at is not None:
+                actor.data_exhausted_at = None
+            else:
+                return True
+            session.add(actor)
+            await session.commit()
+            return True
 
     async def mark_actor_scraped(self, actor_id: int) -> bool:
         """演员刮削结束 (成功失败都算) 时记下时间; 演员不存在返回 False."""

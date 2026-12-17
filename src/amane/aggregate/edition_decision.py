@@ -1,0 +1,202 @@
+"""(fork) 版次: 各站快照是哪个版次、用户文件是哪个版次, 商品级字段只从与文件同版次的快照取.
+
+纯函数. 同一部片有普通版、AI 重制、再版、MGS / DMM 特典版、分割版...; 作品级字段 (简介、标签、演员、导演、系列) 跨版次取没有问题,
+商品级字段 (标题里的版次标记、发售日、片长、片商、发行商、封面、剧照、预告) 必须同版次, 否则会出现「文件是原版、标题与海报却是
+【AIリマスター】」(SDMS-491)、「文件是 MGS 特典版、标题却取了 DMM 普通版」(ABF-164)、「原版 177 分、标题却取了【再販】」(SVVRT-052).
+
+快照定版次 (``snapshot_kind``), 依据按强弱: 来源自己标的 ``edition`` > 标题标记 > 商品编号后缀 (图片地址里的 cid) > 与其余快照比
+(片长比普通版长 / 短出一截、实体发售日比同作品最早的实体日晚一年以上; 配信日与没声明种类的 release 不参与). 「豪華版」「完全版」只有站间有的写有的没写时才算版次标记.
+
+文件定版次 (``file_kind``): 文件名标记 (``-V`` / ``SP``) > 片长 (比普通版长 = 特典版, 短 = 分割版) > 分辨率 (原版是标清的年代, 文件
+达到 1080p 才算重制). 判不准 (如原版与重制片长相同又拿不到分辨率) 返回 ``None``: 调用方按普通版取、并记「版次待定」.
+"""
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import date
+from statistics import median
+
+from ..crawlers.editions import (
+    EditionKind,
+    cid_edition_kind,
+    image_cid,
+    marker_kind,
+    source_edition,
+    special_marker,
+)
+from ..crawlers.models import MediaMetadata
+from .identity import parse_date
+
+LENGTH_TOLERANCE_RATIO = 0.05
+LENGTH_TOLERANCE_MINUTES = 3
+LATE_RELEASE_DAYS = 365
+"""发售日比同作品最早日期晚这么多天以上: 再版."""
+SD_ERA_LAST_YEAR = 2012
+"""这一年及以前发售的原版是标清 (DVD) 画质: 文件达到 ``HD_HEIGHT`` 才算重制."""
+HD_HEIGHT = 1080
+UHD_HEIGHT = 2160
+"""4K 文件: 正常发售的原版没有这个分辨率, 视为重制."""
+
+_DELUXE = re.compile(r"豪華版|完全版|完全保存版|ディレクターズカット")
+
+PRODUCT_KINDS = frozenset(EditionKind)
+
+
+@dataclass(frozen=True)
+class EditionFacts:
+    """用户文件的版次判定所需事实 (都可能缺)."""
+
+    seconds: float | None = None
+    height: int | None = None
+    name: str | None = None
+
+
+@dataclass
+class EditionDecision:
+    kinds: dict[str, EditionKind] = field(default_factory=dict)
+    """每个快照 (缓存键) 的版次."""
+    target: EditionKind = EditionKind.STANDARD
+    """商品级字段取哪个版次的快照."""
+    undecided: bool = False
+    """挑不准 (按普通版取): 记「版次待定」."""
+    basis: str = ""
+    demoted: set[str] = field(default_factory=set)
+    """版次与 ``target`` 不同的快照 (商品级字段排到最后)."""
+
+
+def _runtime_gap(runtime: int, reference: float) -> float:
+    return runtime - reference
+
+
+def _tolerance(reference: float) -> float:
+    return max(LENGTH_TOLERANCE_MINUTES, reference * LENGTH_TOLERANCE_RATIO)
+
+
+def _earliest(snapshots: Mapping[str, MediaMetadata]) -> date | None:
+    days = [
+        d
+        for data in snapshots.values()
+        for value in (data.release_physical, data.release_digital, data.release)
+        if (d := parse_date(value)) is not None
+    ]
+    return min(days) if days else None
+
+
+def _earliest_physical(snapshots: Mapping[str, MediaMetadata]) -> date | None:
+    """各快照声明的实体发售日里最早的 (至少两个快照有实体日才有比较的意义)."""
+    days = [d for data in snapshots.values() if (d := parse_date(data.release_physical)) is not None]
+    return min(days) if len(days) >= 2 else None
+
+
+def _deluxe_flags(snapshots: Mapping[str, MediaMetadata]) -> dict[str, bool]:
+    """「豪華版」「完全版」只有站间有的写有的没写才算版次标记."""
+    marked = {key: bool(_DELUXE.search(data.title or "")) for key, data in snapshots.items()}
+    if all(marked.values()) or not any(marked.values()):
+        return dict.fromkeys(snapshots, False)
+    return marked
+
+
+def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionKind]:
+    """各快照 (缓存键) 的版次."""
+    kinds: dict[str, EditionKind] = {}
+    unmarked: dict[str, MediaMetadata] = {}
+    deluxe = _deluxe_flags(snapshots)
+    for key, data in snapshots.items():
+        kind: EditionKind | None = None
+        own = source_edition(data.edition)
+        if own is not None and own.kind is not EditionKind.STANDARD:
+            kind = own.kind
+        if kind is None:
+            kind = marker_kind(data.title)
+        if kind is None:
+            for url in (*data.thumb_urls, *data.poster_urls):
+                cid = image_cid(url)
+                if cid is not None and (kind := cid_edition_kind(cid)) is not None:
+                    break
+        if kind is None and deluxe.get(key):
+            kind = EditionKind.SPECIAL
+        if kind is None:
+            unmarked[key] = data
+        else:
+            kinds[key] = kind
+    # 没有标记的快照互相比: 片长、发售日.
+    runtimes = [d.runtime for d in unmarked.values() if d.runtime]
+    reference = median(runtimes) if runtimes else None
+    earliest = _earliest_physical(unmarked)
+    for key, data in unmarked.items():
+        kind = EditionKind.STANDARD
+        if reference is not None and data.runtime and len(runtimes) >= 3:
+            gap = _runtime_gap(data.runtime, reference)
+            # 只有明显偏离多数 (三个以上快照) 才判; 两个站各说各的无从判谁是普通版.
+            if gap > max(_tolerance(reference), reference * 0.1):
+                kind = EditionKind.SPECIAL
+            elif gap < -max(_tolerance(reference), reference * 0.1):
+                kind = EditionKind.SPLIT
+        if kind is EditionKind.STANDARD and earliest is not None and len(unmarked) >= 3:
+            # 只拿实体日比实体日: 配信日比实体日晚几年是老片的常态, ``release`` 没声明种类 (javbus 是配信口径), 都不参与.
+            day = parse_date(data.release_physical)
+            if day is not None and (day - earliest).days >= LATE_RELEASE_DAYS:
+                kind = EditionKind.REISSUE
+        kinds[key] = kind
+    return kinds
+
+
+def file_kind(
+    facts: EditionFacts, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
+) -> tuple[EditionKind | None, str]:
+    """用户文件的版次与依据; 判不准返回 ``(None, "")``."""
+    if facts.name and special_marker(facts.name):
+        return EditionKind.SPECIAL, "filename_marker"
+    standards = [d.runtime for k, d in snapshots.items() if kinds.get(k) is EditionKind.STANDARD and d.runtime]
+    available = set(kinds.values())
+    if facts.seconds and standards:
+        minutes = facts.seconds / 60
+        reference = median(standards)
+        gap = minutes - reference
+        if gap > max(_tolerance(reference), reference * 0.1):
+            return EditionKind.SPECIAL, "file_duration"
+        if gap < -max(_tolerance(reference), reference * 0.1):
+            return EditionKind.SPLIT, "file_duration"
+    if EditionKind.REMASTER in available:
+        earliest = _earliest(snapshots)
+        if facts.height:
+            sd_era = earliest is not None and earliest.year <= SD_ERA_LAST_YEAR
+            if facts.height >= UHD_HEIGHT or (facts.height >= HD_HEIGHT and sd_era):
+                return EditionKind.REMASTER, "resolution"
+            if facts.height < HD_HEIGHT:
+                return EditionKind.STANDARD, "resolution"
+            return None, ""  # 高清年代的原版: 分辨率分不出原版与重制
+        return None, ""
+    return None, ""
+
+
+def decide(snapshots: Mapping[str, MediaMetadata], facts: EditionFacts | None = None) -> EditionDecision:
+    """综合: 各快照的版次、文件的版次、商品级字段该取的版次与要降级的快照.
+
+    没有文件事实 / 判不准 (有重制快照却分不出文件是原版还是重制) 时按普通版取并标 ``undecided``;
+    没有重制快照、也没有别的版次可选时 (所有快照同一版次) 不降级任何快照.
+    """
+    decision = EditionDecision(kinds=snapshot_kinds(snapshots))
+    present = set(decision.kinds.values())
+    if len(present) <= 1:
+        return decision
+    kind, basis = file_kind(facts or EditionFacts(), decision.kinds, snapshots)
+    if kind is None:
+        decision.target = EditionKind.STANDARD
+        decision.undecided = EditionKind.REMASTER in present
+    else:
+        decision.target = kind
+        decision.basis = basis
+    same = {k for k, v in decision.kinds.items() if _same_product(v, decision.target)}
+    if not same:
+        return decision  # 没有同版次的快照: 不降级 (总得有值), 标题由调用方去掉版次标记
+    decision.demoted = {k for k in decision.kinds if k not in same}
+    return decision
+
+
+def _same_product(kind: EditionKind, target: EditionKind) -> bool:
+    """包装版内容与普通版相同: 与普通版互认."""
+    if kind is target:
+        return True
+    return {kind, target} <= {EditionKind.STANDARD, EditionKind.PACKAGING}

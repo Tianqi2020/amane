@@ -63,16 +63,16 @@ def test_no_image_fields_returns_empty() -> None:
     assert _build_images(products) == ([], [], [])
 
 
-def test_avbase_is_an_actors_only_rescue_source() -> None:
+def test_avbase_is_an_actors_and_label_rescue_source() -> None:
     from amane.crawlers.sites.avbase import AvbaseCrawler
     from amane.enums import MetadataField
     from amane.plugins.models import SourceTrait
 
     profile = AvbaseCrawler.profile()
     assert SourceTrait.RESCUE in profile.traits
-    assert profile.rescue_fields == frozenset({MetadataField.ACTORS})
+    assert profile.rescue_fields == frozenset({MetadataField.ACTORS, MetadataField.PUBLISHER})  # (fork) 厂牌也能补
     descriptor = profile.to_descriptor()
-    assert descriptor.rescue_fields == frozenset({"actors"}) and "rescue" in descriptor.traits
+    assert descriptor.rescue_fields == frozenset({"actors", "publisher"}) and "rescue" in descriptor.traits
 
 
 @pytest.mark.asyncio

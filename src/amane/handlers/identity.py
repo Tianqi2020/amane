@@ -4,8 +4,9 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from ..aggregate.identity import FALLBACK_DIMENSION
+from ..aggregate.identity import FALLBACK_DIMENSION, RESCUE_UNVERIFIED_DIMENSION
 from ..aggregate.reconcile import DifferenceReason
+from ..crawlers.same_number import UNDECIDED_DIMENSION
 from ..db.models import IdentityResolution, IdentityReview, IdentityReviewStatus, IdentityVerdict
 from .legacy_nfo import IdentityFinding
 
@@ -53,11 +54,26 @@ FALLBACK_REASON_PREFIX = "只有兜底放行的"
 WITNESS_CONFLICT_PREFIX = "用户文件与一部分网上来源不是同一部"
 WITNESS_OVERRIDE_PREFIX = "用户文件的证据推翻了网上来源的多数"
 """用户文件证据 (旧 NFO / 锁定值 / 文件时长) 参与站级核对留下的待审理由的开头 (站级部分的一行)."""
-_SITE_REASON_PREFIXES = (SOURCE_REASON_PREFIX, FALLBACK_REASON_PREFIX, WITNESS_CONFLICT_PREFIX, WITNESS_OVERRIDE_PREFIX)
+UNVERIFIED_REASON_PREFIX = "兜底来源"
+"""主链全部落空、兜底结果没有参照也没凑够独立佐证时的待审理由开头 (站级部分的一行)."""
+_SITE_REASON_PREFIXES = (
+    SOURCE_REASON_PREFIX,
+    FALLBACK_REASON_PREFIX,
+    WITNESS_CONFLICT_PREFIX,
+    WITNESS_OVERRIDE_PREFIX,
+    UNVERIFIED_REASON_PREFIX,
+)
 
 
 def _fallback_reason(sites: Collection[str]) -> str:
     return f"{FALLBACK_REASON_PREFIX} {'、'.join(sites)} 给出结果, 没有别的来源印证 (番号前缀不在该站前缀表内, 须人工确认是同一部)"
+
+
+def _unverified_reason(sites: Collection[str]) -> str:
+    return (
+        f"{UNVERIFIED_REASON_PREFIX} {'、'.join(sites)} 给出了结果, 但前面各来源都没找到这部片, 兜底结果之间也没凑够独立佐证 "
+        "(需要两个独立来源在片名 / 日期 / 演员 / 片长里至少两项一致, 或片长与文件吻合加一项印证); 这些值没有写入任何字段, 须人工确认是同一部"
+    )
 
 
 """站级存疑理由的固定开头. 合并待审时各部分的理由按行分开存 (不加迁移), 据此把站级那一行摘出来."""
@@ -68,6 +84,8 @@ _DIMENSION_LABEL = {
     "actors": "演员",
     "title": "标题",
     FALLBACK_DIMENSION: "兜底放行",
+    RESCUE_UNVERIFIED_DIMENSION: "兜底结果未印证",
+    UNDECIDED_DIMENSION: "同号多部未定",
 }
 
 
@@ -82,13 +100,21 @@ def source_identity_finding(
         return None
     parts: list[str] = []
     fallback_sites: list[str] = []
+    unverified_sites: list[str] = []
+    undecided_sites: list[str] = []
     differences: list[dict[str, Any]] = []
     for item in disputes:
         dimensions: list[str] = list(item.get("dimensions", []))
         differences.extend(dict(row) for row in item.get("differences", []))
         main = "、".join(item.get("conflicts_with", []))
+        if RESCUE_UNVERIFIED_DIMENSION in dimensions:
+            unverified_sites.append(item["site"])
+            continue
         if FALLBACK_DIMENSION in dimensions and not main:
             fallback_sites.append(item["site"])
+            continue
+        if UNDECIDED_DIMENSION in dimensions and not main:
+            undecided_sites.append(item["site"])
             continue
         labels = "、".join(_DIMENSION_LABEL.get(d, d) for d in dimensions)
         parts.append(f"{item['site']} 与 {main} 不是同一部 ({labels})")
@@ -97,6 +123,13 @@ def source_identity_finding(
         lines.append(f"{SOURCE_REASON_PREFIX}, 没有足够把握判断哪边对: " + "; ".join(parts))
     if fallback_sites:
         lines.append(_fallback_reason(fallback_sites))
+    if unverified_sites:
+        lines.append(_unverified_reason(unverified_sites))
+    if undecided_sites:
+        lines.append(
+            f"{SOURCE_REASON_PREFIX}: {'、'.join(dict.fromkeys(undecided_sites))} 同一个番号有多部不同的片, 文件时长与路径线索分不出是哪一部, "
+            "这次没有写入它的结果 (候选见差异行); 须人工确认这个文件是哪一部"
+        )
     return IdentityFinding(
         verdict=IdentityVerdict.UNDECIDED,
         confidence=None,
@@ -206,7 +239,9 @@ def site_part_of(review: IdentityReview, only_sites: Collection[str] | None = No
     if not rows:
         return None
     reasons = [r for r in review.difference_reasons if r in _SITE_LEVEL_REASONS] or [_SOURCE_CONFLICT]
-    if all(row.get("field") == FALLBACK_DIMENSION for row in rows):
+    if all(row.get("field") == RESCUE_UNVERIFIED_DIMENSION for row in rows):
+        reason = _unverified_reason(sorted({row["site"] for row in rows}))
+    elif all(row.get("field") == FALLBACK_DIMENSION for row in rows):
         reason = _fallback_reason(sorted({row["site"] for row in rows}))
     elif str(DifferenceReason.WITNESS_CONFLICT) in reasons:
         reason = f"{WITNESS_CONFLICT_PREFIX} ({'、'.join(sorted({row['site'] for row in rows}))}), 还没有重新核对"

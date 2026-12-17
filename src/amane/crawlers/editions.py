@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from .models import FileDuration
 
 __all__ = [
+    "REISSUE_SUFFIXES",
+    "REMASTER_SUFFIXES",
     "SPECIAL_SUFFIXES",
     "CidParts",
     "EditionBasis",
@@ -29,17 +31,22 @@ __all__ = [
     "EditionPick",
     "EditionProduct",
     "EditionRef",
+    "cid_edition_kind",
     "cid_suffix",
     "classify",
     "edition_ref",
     "has_special_suffix",
+    "image_cid",
     "is_edition_label_series",
     "is_edition_of",
+    "is_reissue_cid",
+    "marker_kind",
     "parse_cid",
     "pick_by_duration",
     "sibling_refs",
     "special_marker",
     "special_title",
+    "strip_edition_markers",
     "strip_markers",
     "tight",
     "tight_runtime",
@@ -58,6 +65,8 @@ class EditionKind(StrEnum):
     """分割版: 普通版的一段, 比普通版短."""
     REMASTER = "remaster"
     """AI / 4K 重制画质版: 内容相同, 画质不同."""
+    REISSUE = "reissue"
+    """再版 / 廉价版 / 复刻 (DMM 商品编号带 ``so`` / ``dod`` 等后缀): 内容与普通版相同, 发售日是重新上架的日期, 不是这部片的实体发售日."""
 
 
 class EditionBasis(StrEnum):
@@ -84,6 +93,15 @@ class EditionRef(BaseModel):
     runtime: int | None = None
     """商品的标称片长 (分钟)."""
     basis: EditionBasis = EditionBasis.FILE_DURATION
+
+
+def source_edition(ref: EditionRef | None) -> EditionRef | None:
+    """来源自己标的版次 (商品编号 / 标题标记); 旧版本引擎推断后写进快照的版次 (``mirror_sibling`` 且没有商品编号) 不算来源事实, 返回 ``None``."""
+    if ref is None:
+        return None
+    if ref.basis is EditionBasis.MIRROR_SIBLING and not ref.product_id:
+        return None
+    return ref
 
 
 @dataclass(frozen=True)
@@ -127,6 +145,12 @@ class EditionPick:
 
 #: 数字后跟这些后缀的商品在没有普通版片长可比时视为特典版候选.
 SPECIAL_SUFFIXES = frozenset({"v", "ex", "sp"})
+
+#: 商品编号数字之后的这些后缀是再版 / 重新上架的商品 (``7gvg268so`` 是 DOD 重制): 它的日期是重新上架日.
+REISSUE_SUFFIXES = frozenset({"so", "dod", "bod", "re", "rejo"})
+
+REMASTER_SUFFIXES = frozenset({"ai"})
+"""商品编号后缀: AI 高画质重制."""
 
 _SPECIAL_TITLE = re.compile(r"特典版|特典映像|SP特典|映像特典|未公開映像|SP版", re.IGNORECASE)
 """标题里的特典标记 (NFKC 之后比). 单独的「特典」(FANZA 限定附照片 / 实物) 不算: 那是包装, 内容相同."""
@@ -287,6 +311,21 @@ def dvd_id_suffix(number: str, dvd_id: str | None) -> str | None:
         return None
     rest = _TRAILING_SUFFIX.match(match.group("rest").upper())
     return (rest.group("suffix") or "").lower() if rest is not None else None
+
+
+_IMAGE_CID = re.compile(r"/(?:mono|digital)/(?:movie|video)/(?:adult/)?([a-z0-9_]+)/", re.IGNORECASE)
+
+
+def image_cid(url: str) -> str | None:
+    """DMM 商品图地址里的商品编号 (小写): ``.../mono/movie/adult/7gvg268so/7gvg268sopl.jpg`` → ``7gvg268so``; 不是 DMM 商品图返回 ``None``."""
+    match = _IMAGE_CID.search(url)
+    return match.group(1).lower() if match else None
+
+
+def is_reissue_cid(content_id: str) -> bool:
+    """商品编号带再版后缀 (``REISSUE_SUFFIXES``)."""
+    parts = parse_cid(content_id)
+    return parts is not None and parts.suffix in REISSUE_SUFFIXES
 
 
 def has_special_suffix(content_id: str) -> bool:
@@ -458,3 +497,58 @@ def edition_ref(
         runtime=product.runtime,
         basis=basis,
     )
+
+
+_REMASTER_MARK = re.compile(
+    r"(?:AI|ＡＩ)?\s*リマスター|4K\s*(?:リマスター|高画質|UHD)|AI\s*(?:高画質|アップコン|化)|高画質化"
+)
+_REISSUE_MARK = re.compile(r"再販|再版|廉価版|復刻|アンコール版|ベスト版")
+_PACKAGING_MARK = re.compile(r"[+＋]\s*通販限定特典(?:付き?)?|通販限定特典付き?|特典(?:DVD|ディスク)?付き?|生写真付き?")
+_MARKER_BRACKET = re.compile(r"【[^】]*(?:リマスター|再販|再版|廉価版|復刻|特典|4K|高画質)[^】]*】")
+
+
+def marker_kind(title: str | None) -> EditionKind | None:
+    """标题里的版次标记: 重制 (リマスター / 4K / AI) > 再版 (再販 / 廉価版 / 復刻) > 特典版 (特典映像 / SP特典版) > 包装版 (＋通販限定特典付き
+    这类实物赠品); 没有标记返回 ``None``. 「豪華版」「完全版」不在这里 (只有站间有写有不写时才算, 见 ``aggregate/edition_decision``)."""
+    text = _nfkc(title)
+    if _REMASTER_MARK.search(text):
+        return EditionKind.REMASTER
+    if _REISSUE_MARK.search(text):
+        return EditionKind.REISSUE
+    if _SPECIAL_TITLE.search(text):
+        return EditionKind.SPECIAL
+    if _PACKAGING_MARK.search(text):
+        return EditionKind.PACKAGING
+    return None
+
+
+def strip_edition_markers(title: str | None) -> str | None:
+    """标题去掉版次标记 (跨版次取来的标题不带别的版次的标记): 带标记的【…】整段去掉, 行尾 / 行首裸写的标记词与「＋通販限定特典付き」去掉."""
+    if title is None:
+        return None
+    text = _MARKER_BRACKET.sub("", title)
+    for pattern in (_PACKAGING_MARK, _REMASTER_MARK, _REISSUE_MARK, _SPECIAL_TITLE):
+        text = pattern.sub("", text)
+    return re.sub(r"\s+", " ", text).strip(" 　-－・")
+
+
+def cid_edition_kind(content_id: str) -> EditionKind | None:
+    """商品编号后缀对应的版次: ``ai`` 重制, ``re`` / ``rejo`` / ``so`` / ``dod`` / ``bod`` 再版, ``v`` / ``ex`` / ``sp`` 特典版; 无后缀或不认识返回 ``None``."""
+    parts = parse_cid(content_id)
+    if parts is None or not parts.suffix:
+        return None
+    if parts.suffix in REMASTER_SUFFIXES:
+        return EditionKind.REMASTER
+    if parts.suffix in REISSUE_SUFFIXES:
+        return EditionKind.REISSUE
+    if parts.suffix in SPECIAL_SUFFIXES:
+        return EditionKind.SPECIAL
+    return None
+
+
+_REMASTER_SERIES = re.compile(r"リマスター|ﾘﾏｽﾀｰ|re-?master", re.IGNORECASE)
+
+
+def is_remaster_series(name: str | None) -> bool:
+    """系列名是重制版商品自带的 (「AIリマスター（片商）」一类): 重制版归入原版的系列, 这样的系列名不当系列用."""
+    return bool(name) and _REMASTER_SERIES.search(name or "") is not None

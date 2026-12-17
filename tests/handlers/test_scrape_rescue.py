@@ -292,13 +292,18 @@ async def test_locked_fields_are_subtracted_and_a_fully_locked_entry_skips_the_r
     assert meta.id is not None
     handler = _handler(repo, resource_store, _gone_dmm(_Crawler(_film(plot="x"))))
     fields = await handler._rescue_fields(NUMBER, "", ["wayback_dmm", "avbase"], HotSettings(), None)
-    assert MetadataField.PLOT in fields["wayback_dmm"] and fields["avbase"] == {MetadataField.ACTORS}
+    assert MetadataField.PLOT in fields["wayback_dmm"] and fields["avbase"] == {
+        MetadataField.ACTORS,
+        MetadataField.PUBLISHER,
+    }
 
     await repo.set_metadata_locks(meta.id, {MetadataField.PLOT, MetadataField.ACTORS})
     fields = await handler._rescue_fields(NUMBER, "", ["wayback_dmm", "avbase"], HotSettings(), None)
     assert MetadataField.PLOT not in fields["wayback_dmm"] and MetadataField.ACTORS not in fields["wayback_dmm"]
-    # avbase 只能补演员, 演员锁了就一个字段都不剩: 不请求.
-    assert "avbase" not in fields
+    # avbase 只能补演员与厂牌 ((fork) 厂牌也能补): 演员锁了还剩厂牌; 两个都锁了就一个字段都不剩: 不请求.
+    assert fields["avbase"] == {MetadataField.PUBLISHER}
+    await repo.set_metadata_locks(meta.id, {MetadataField.PLOT, MetadataField.ACTORS, MetadataField.PUBLISHER})
+    assert "avbase" not in await handler._rescue_fields(NUMBER, "", ["wayback_dmm", "avbase"], HotSettings(), None)
 
     rescue = _Crawler(_film(plot="x"))
     await repo.set_metadata_locks(meta.id, set(MetadataField))
@@ -325,11 +330,11 @@ async def test_avbase_only_fills_actors_through_the_handler(repo: Repository, re
     result = await _handler(repo, resource_store, factory).handle(_payload())
     assert result.result is not None
     assert result.result.rescue_accepted == ["avbase"]
-    assert result.result.field_sources["actors"] == "dmm"
-    assert result.result.actor_sources == {"試験花子": ["avbase"]}
+    assert result.result.field_sources["actors"] == "avbase"  # dmm 只列男优 = 没有演员
+    assert result.result.actor_sources == {}  # 名单本身取自 avbase, 不是补入
     assert "series" not in result.result.field_sources
     meta = await repo.get_metadata_by_number(NUMBER)
-    assert meta is not None and meta.actors == ["男優甲", "試験花子"]
+    assert meta is not None and meta.actors == ["試験花子"]
     assert meta.plot == "あらすじ"
 
 

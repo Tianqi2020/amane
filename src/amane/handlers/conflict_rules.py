@@ -41,7 +41,7 @@ from ..aggregate.actor_merge import (
     has_official_list,
     site_group,
 )
-from ..aggregate.reconcile import FieldComparison, FieldValue, actor_name_variants, base_site
+from ..aggregate.reconcile import ALIAS_SAME_REASON, FieldComparison, FieldValue, actor_name_variants, base_site
 from ..aggregate.unmask import has_word_mask
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender, MetadataField
@@ -147,7 +147,7 @@ def alias_rule(c: FieldComparison, ids: Mapping[str, int]) -> Ruling | None:
         for b in _names(c.online)
         if a != b and _overlap(_plain_groups([a], ids), _plain_groups([b], ids))
     ]
-    return _rule(f"演员别名表认为两边是同一批人 ({'; '.join(pairs)}), 保留 NFO")
+    return _rule(f"{ALIAS_SAME_REASON} ({'; '.join(pairs)}), 保留 NFO")
 
 
 def online_superset_rule(

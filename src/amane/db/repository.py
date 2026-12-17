@@ -48,6 +48,7 @@ class Repository(
     repos.OrganizeIntentsRepoMixin,
     repos.OrphansRepoMixin,
     repos.ActorRefreshRepoMixin,  # (fork)
+    repos.ActorRetryRepoMixin,  # (fork)
     repos.JavlibrarySyncRepoMixin,  # (fork)
     repos.ForumRepoMixin,  # (fork)
     repos.PerformerFlagsRepoMixin,  # (fork)
