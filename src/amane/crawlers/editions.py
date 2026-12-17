@@ -179,6 +179,12 @@ REMASTER_SUFFIXES = frozenset({"ai"})
 
 _SPECIAL_TITLE = re.compile(r"特典版|特典映像|SP特典|映像特典|未公開映像|SP版", re.IGNORECASE)
 """标题里的特典标记 (NFKC 之后比). 单独的「特典」(FANZA 限定附照片 / 实物) 不算: 那是包装, 内容相同."""
+_BONUS_DISC = re.compile(
+    r"[+＋]?\s*(?:(?:SP特典|特典映像|映像特典|未公開映像)\s*)?(?:DVD|ディスク|BD|Blu-?ray)\s*付き?|特典\s*(?:DVD|ディスク|BD)",
+    re.IGNORECASE,
+)
+"""随盘附赠的另一张盘 (「未公開映像DVD付き」「特典DVD」): 是包装, 本编内容不变, 不算特典版 (ABP-576: 文件是 MGS +30 分版, 标题被换成 prestige 的
+「…3＋未公開映像DVD付き」). 附赠盘里的「特典映像」「未公開映像」字样不当版次标记."""
 _REMASTER_TITLE = re.compile(r"リマスター")
 _EDITION_LABEL_SERIES = re.compile(
     r"(?:AI|HD|4K|UHD)?\s*(?:リマスター|再編集)(?:版|作品|シリーズ)?\s*(?:[（(][^）)]*[）)])?",
@@ -203,14 +209,19 @@ def _nfkc(text: str | None) -> str:
     return unicodedata.normalize("NFKC", text or "")
 
 
+def _edition_text(text: str | None) -> str:
+    """NFKC 之后去掉随盘附赠盘的写法 (``_BONUS_DISC``), 用来找特典版标记."""
+    return _BONUS_DISC.sub(" ", _nfkc(text))
+
+
 def special_title(text: str | None) -> bool:
     """标题带特典标记 (特典版 / 特典映像 / SP特典 ...)."""
-    return _SPECIAL_TITLE.search(_nfkc(text)) is not None
+    return _SPECIAL_TITLE.search(_edition_text(text)) is not None
 
 
 def strip_markers(title: str | None) -> str:
     """标题去掉特典 / 重制标记、``【…】`` 与括号、空白后的全文 (NFKC): 比两个标题是不是同一部片."""
-    text = _BRACKETS.sub("", _nfkc(title))
+    text = _BRACKETS.sub("", _edition_text(title))
     text = _SPECIAL_TITLE.sub("", text)
     return re.sub(r"\s+", "", text)
 
@@ -220,7 +231,7 @@ def special_marker(text: str | None) -> str | None:
 
     两类写法: 标题式的 ``特典版`` / ``SP特典`` 等 (见 ``special_title``), 文件名式的番号后紧跟 ``-V`` / ``V`` / ``-SP``.
     """
-    normalized = _nfkc(text)
+    normalized = _edition_text(text)
     for pattern in (_SPECIAL_TITLE, _FILENAME_MARKER):
         match = pattern.search(normalized)
         if match is not None:
@@ -407,7 +418,7 @@ def classify(product: EditionProduct, standards: Sequence[EditionProduct]) -> Ed
     """
     if product.is_standard:
         return EditionKind.STANDARD
-    title = _nfkc(product.title)
+    title = _edition_text(product.title)
     if _SPECIAL_TITLE.search(title):
         return EditionKind.SPECIAL
     if _REMASTER_TITLE.search(title):
@@ -540,9 +551,9 @@ def marker_kind(title: str | None) -> EditionKind | None:
         return EditionKind.REMASTER
     if _REISSUE_MARK.search(text):
         return EditionKind.REISSUE
-    if _SPECIAL_TITLE.search(text):
+    if _SPECIAL_TITLE.search(_BONUS_DISC.sub(" ", text)):
         return EditionKind.SPECIAL
-    if _PACKAGING_MARK.search(text):
+    if _PACKAGING_MARK.search(text) or _BONUS_DISC.search(text):
         return EditionKind.PACKAGING
     return None
 
@@ -552,7 +563,7 @@ def strip_edition_markers(title: str | None) -> str | None:
     if title is None:
         return None
     text = _MARKER_BRACKET.sub("", title)
-    for pattern in (_PACKAGING_MARK, _REMASTER_MARK, _REISSUE_MARK, _SPECIAL_TITLE):
+    for pattern in (_BONUS_DISC, _PACKAGING_MARK, _REMASTER_MARK, _REISSUE_MARK, _SPECIAL_TITLE):
         text = pattern.sub("", text)
     return re.sub(r"\s+", " ", text).strip(" 　-－・")
 

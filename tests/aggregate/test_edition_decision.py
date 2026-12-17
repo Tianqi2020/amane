@@ -28,6 +28,9 @@ def _snap(title: str, runtime: int = 120, release: str = "2010-05-01", **kw: obj
         ("タイトル 廉価版", K.REISSUE),
         ("タイトル 特典映像付き特典版", K.SPECIAL),
         ("タイトル＋通販限定特典付き", K.PACKAGING),
+        ("タイトル3＋未公開映像DVD付き", K.PACKAGING),  # 随盘附赠 DVD 不是特典版 (ABP-576)
+        ("タイトル 特典DVD付き", K.PACKAGING),
+        ("タイトル 未公開映像収録", K.SPECIAL),
         ("普通のタイトル", None),
     ],
 )
