@@ -176,6 +176,52 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
     ContentType.AMATEUR: [SiteName.AVWIKI_PERFECT],
 }
 
+#: 本机制上线前的默认兜底来源 (= 当时的 ``_DEFAULT_RESCUE_ROUTES``). 配置文件里有 ``rescue_routes`` 而没有 ``rescue_routes_seen``
+#: 的旧文件按它认定「用户已见过的默认站」; 之后新增的默认站不要再改这份, 只改 ``_DEFAULT_RESCUE_ROUTES``.
+_LEGACY_SEEN_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
+    ContentType.CENSORED: [s for s in _DEFAULT_RESCUE_ROUTES[ContentType.CENSORED] if s != SiteName.WAYBACK_MGSTAGE],
+    ContentType.AMATEUR: list(_DEFAULT_RESCUE_ROUTES[ContentType.AMATEUR]),
+}
+
+
+def _merge_new_rescue_defaults(data: dict[str, Any]) -> dict[str, Any]:
+    """已落盘的 ``rescue_routes`` 并入此后新增的默认兜底站; 用户删过的站 (``rescue_routes_seen`` 里有、路由里没有) 不加回.
+
+    ``rescue_routes_seen`` 记「用户界面上见过的默认站」: 旧文件没有它时按 ``_LEGACY_SEEN_RESCUE_ROUTES`` 认定.
+    新站插在默认顺序里它前一个已在路由里的站后面, 前面一个都没有就接在末尾; 合并后 seen 并上全部当前默认站.
+    路由没落盘 (用默认) 的数据原样返回.
+    """
+    routes = data.get("rescue_routes")
+    if not isinstance(routes, dict):
+        return data
+    seen_raw = data.get("rescue_routes_seen")
+    seen_in: dict[str, Any] = {_site_value(k): v for k, v in seen_raw.items()} if isinstance(seen_raw, dict) else {}
+    routes_in = {_site_value(k): v for k, v in routes.items()}
+    merged_routes: dict[str, list[str]] = {}
+    merged_seen: dict[str, list[str]] = {}
+    for key, value in routes_in.items():
+        merged_routes[key] = [_site_value(s) for s in value] if isinstance(value, list) else value
+    for ct in ContentType:
+        key = str(ct)
+        defaults = [str(s) for s in _DEFAULT_RESCUE_ROUTES.get(ct, [])]
+        seen_value = seen_in.get(key)
+        seen = (
+            [_site_value(s) for s in seen_value]
+            if isinstance(seen_value, list)
+            else [str(s) for s in _LEGACY_SEEN_RESCUE_ROUTES.get(ct, [])]
+        )
+        current = merged_routes.get(key)
+        if isinstance(current, list):
+            for site in defaults:
+                if site in seen or site in current:
+                    continue
+                before = defaults[: defaults.index(site)]
+                at = max((current.index(s) for s in before if s in current), default=len(current) - 1)
+                current.insert(at + 1, site)
+        merged_seen[key] = list(dict.fromkeys([*seen, *defaults]))
+    return {**data, "rescue_routes": merged_routes, "rescue_routes_seen": merged_seen}
+
+
 #: 各内容类型默认有序路由 (资格真值 + 该类型默认字段优先级). 默认不含旧 NFO (``local_nfo``): 视频旁的 NFO 可能是 amane 自己写的,
 #: 不当来源回灌. 旧 NFO 可拖进列表调整位置, 不在列表里时排在最后; 导入旧 NFO 时它不进字段链, 而按这个位置与网上来源比先后
 #: (``nfo_import.order_fields``).
@@ -1001,6 +1047,19 @@ class ScrapingConfig(SettingsModel):
     也不进字段链; ``field_priority`` 里写了这些站会被忽略, ``field_blacklist[字段]`` 里列了的站不能补该字段.
     路由里带 ``SourceTrait.RESCUE`` 的站 (插件声明) 也算兜底来源, 接在这份列表后面."""
 
+    rescue_routes_seen: dict[ContentType, list[str]] = Field(
+        default_factory=lambda: {ct: [str(site) for site in _DEFAULT_RESCUE_ROUTES.get(ct, [])] for ct in ContentType},
+        json_schema_extra=kv(
+            {
+                "x-frozen-keys": True,
+                "x-hidden": True,
+                **{f"v-{k}": v for k, v in site_list_value_schema(FILM_METADATA_SITES, ordered=True).items()},
+            }
+        ),
+    )
+    """用户已见过的默认兜底站 (内部记录, 界面不显示): ``rescue_routes`` 落盘后, 此后新增的默认站不在这里就自动并入路由,
+    在这里而不在路由里的 (用户删过) 不加回. 见 ``_merge_new_rescue_defaults``."""
+
     costar_supplement: bool = Field(
         default=True,
         description="演员名单不空时也核实漏掉的共演: 前两段有来源列了不在名单里的非男共演, 就请第三段的演员来源核实; "
@@ -1125,6 +1184,19 @@ class ScrapingConfig(SettingsModel):
     @field_validator("rescue_routes", mode="before")
     @classmethod
     def _complete_rescue_routes(cls, v: Any) -> Any:
+        return _complete_frozen_dict(
+            v, {ct: [str(site) for site in _DEFAULT_RESCUE_ROUTES.get(ct, [])] for ct in ContentType}
+        )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _merge_new_rescue_default_sites(cls, data: Any) -> Any:
+        """旧配置落盘的 ``rescue_routes`` 并入新增的默认兜底站."""
+        return _merge_new_rescue_defaults(data) if isinstance(data, dict) else data
+
+    @field_validator("rescue_routes_seen", mode="before")
+    @classmethod
+    def _complete_rescue_routes_seen(cls, v: Any) -> Any:
         return _complete_frozen_dict(
             v, {ct: [str(site) for site in _DEFAULT_RESCUE_ROUTES.get(ct, [])] for ct in ContentType}
         )
@@ -3347,6 +3419,10 @@ class ConfigManager:
 
         data = hot.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
         _apply_site_default_omission(hot, data)
+        scraping_data = data.get("scraping")
+        if isinstance(scraping_data, dict) and "rescue_routes" in scraping_data:
+            # 路由落盘时 seen 必须一并落盘 (它等于当前默认时会被 exclude_defaults 略去, 之后新增默认站就分不清用户删过哪些)
+            scraping_data["rescue_routes_seen"] = hot.model_dump(mode="json")["scraping"]["rescue_routes_seen"]
         apply_site_field_omission(hot.scraping.site_config, _SITE_CONFIG_DEFAULTS, data)  # (fork) 代理池
         self._write_toml(config_path, data)
 

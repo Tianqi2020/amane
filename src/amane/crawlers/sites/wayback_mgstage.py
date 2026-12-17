@@ -103,7 +103,9 @@ class WaybackMgstageCrawler(Crawler):
             parsed = parse_detail_page(text, snapshot.original_url)
             if parsed is None:
                 continue  # 年龄确认页 / 半截页: 试下一份
-            listed = extract_text(Selector(text=text), '//th[contains(text(),"品番")]/following-sibling::td/text()')
+            listed = extract_text(
+                Selector(text=text), 'normalize-space(//th[contains(text(),"品番")]/following-sibling::td[1])'
+            )
             if canonical_number(listed) != canonical_number(snapshot.original_url.rstrip("/").rsplit("/", 1)[-1]):
                 continue
             parsed.external_id = None
