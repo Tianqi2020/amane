@@ -159,3 +159,44 @@ async def test_self_identifying_primary_still_reports_low_resolution(tmp_path: P
     fetch = _Fetcher(tmp_path, {url: _picture(1, (320, 200))})
     check = await check_covers([url], {url: "dmm"}, fetch, number="STARS-813")
     assert _kinds(check) == {ImageReviewKind.LOW_RESOLUTION}
+
+
+@pytest.mark.asyncio
+async def test_only_same_orientation_covers_are_compared(tmp_path: Path) -> None:
+    """DTSL-001 的形态: 竖图主选对谁都对不上, 但横竖不同本来就不比; 同类的不够两站不报."""
+    wide = _picture(1, (1920, 1080))
+    fetch = _Fetcher(
+        tmp_path,
+        {"p": _picture(9, (423, 600)), "w": wide, "w2": wide.resize((800, 450)), "sq": _picture(5, (1000, 1000))},
+    )
+    sources = {"p": "javbus", "w": "dmm", "w2": "r18dev", "sq": "waap"}
+    # 主选是竖图: 别站全是横图 / 方图, 不同类, 不比
+    check = await check_covers(["p", "w", "w2", "sq"], sources, fetch)
+    assert check.findings == []
+    assert ImageReviewKind.COVER_MISMATCH in check.checked  # 无从比对: 旧待审结案
+    assert "同类" in check.notes[ImageReviewKind.COVER_MISMATCH]
+
+
+@pytest.mark.asyncio
+async def test_mismatch_counts_only_same_orientation_and_lists_all_candidates(tmp_path: Path) -> None:
+    fetch = _Fetcher(
+        tmp_path,
+        {"a": _picture(1), "b": _picture(2), "p": _picture(1, (423, 600))},  # 竖图那张与主选同图案也不算
+    )
+    check = await check_covers(["a", "p", "b"], {"a": "dmm", "p": "javbus", "b": "javdb"}, fetch)
+    assert _kinds(check) == {ImageReviewKind.COVER_MISMATCH}
+    by_site = {c["site"]: c for c in check.findings[0].candidates}
+    assert by_site["javbus"]["distance"] is None  # 不同类: 不计距离, 但仍列出
+    assert by_site["javdb"]["distance"] is not None
+    # 同类只剩一个相符的 (另一个竖图不算): 不报
+    same = _Fetcher(tmp_path, {"a": _picture(1), "b": _picture(1).resize((640, 430)), "p": _picture(7, (423, 600))})
+    assert (await check_covers(["a", "p", "b"], {"a": "dmm", "p": "javbus", "b": "javdb"}, same)).findings == []
+
+
+@pytest.mark.asyncio
+async def test_local_cover_of_other_orientation_is_not_compared(tmp_path: Path) -> None:
+    fetch = _Fetcher(tmp_path, {"a": _picture(1)})
+    portrait = tmp_path / "poster_like.jpg"
+    _picture(2, (423, 600)).save(portrait, "JPEG")
+    check = await check_covers(["a"], {"a": "dmm"}, fetch, local_cover=portrait, keep_existing=False)
+    assert check.findings == [] and ImageReviewKind.LOCAL_DIFFERS in check.checked
