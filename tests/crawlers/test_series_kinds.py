@@ -159,6 +159,31 @@ def test_split_needs_all_conditions(rows: list[KindEntry], case_numbers: set[str
         ),
         pytest.param([_e("RABC-005", "作品名の例です。これは長い")], {}, id="no-base-in-catalog"),
         pytest.param(
+            [
+                _e("SHKD-612", "作品名の例です。これは長い", "2015-10-24"),
+                _e("SHK-612", "作品名の例です。これは長い", "2015-11-24"),
+            ],
+            {"SHK-612": "SHKD-612"},
+            id="d-label-later-one-is-the-edition",
+        ),
+        pytest.param(
+            [
+                _e("SHK-613", "作品名の例です。これは長い", "2015-10-24"),
+                _e("SHKD-613", "作品名の例です。これは長い", "2015-11-24"),
+            ],
+            {"SHKD-613": "SHK-613"},
+            id="d-label-direction-follows-release",
+        ),
+        pytest.param(
+            [
+                _e("SHK-614", "作品名の例です。これは長い", "2015-10-24"),
+                _e("SHKD-614", "全く別のタイトルが付いた作品です", "2015-11-24"),
+                _e("SHKD-615", "作品名の例です。これは長い", "2015-11-24"),
+            ],
+            {},
+            id="d-label-needs-same-digits-and-title",
+        ),
+        pytest.param(
             [_e("ABC-006", "作品名の例です。これは長い"), _e("ABC-006BOD", "作品名の例です。これは長い （BOD）")],
             {"ABC-006BOD": "ABC-006"},
             id="bod-existing-rule",
