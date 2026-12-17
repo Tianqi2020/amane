@@ -199,18 +199,20 @@ async def test_cancel_mid_batch_never_moves_the_cursor_past_unsaved_results(
     handler._one = cancelling  # type: ignore[method-assign]
     ids = [first, first + 500, first + 501]
     with pytest.raises(asyncio.CancelledError):
-        await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=2, max_per_second=200))
+        await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=3, max_per_second=200))
     runs = await store_api.list_runs(lineage)
     run = runs[0]
     assert run["state"] == "interrupted"
-    assert run["last_id"] == first + 500 and run["counts"]["done"] == 2  # 第一批 (2 部) 已落表, 第三部没做完不算
-    assert await store_api.get_result(lineage, first + 501) is None
+    # 同一批里前 2 部已算完、第 3 部取消: 这 2 部还没落表, 游标与计数都不能前进, 也不能有它们的结果行
+    assert run["last_id"] in (None, 0) and run["counts"].get("done", 0) == 0
+    for metadata_id in ids:
+        assert await store_api.get_result(lineage, metadata_id) is None
     handler._one = real  # type: ignore[method-assign]
     done = await handler.handle(
-        RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=2, run_id=run["run_id"], max_per_second=200)
+        RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=3, run_id=run["run_id"], max_per_second=200)
     )
     assert done.result is not None and done.result.done == 3
-    assert await store_api.get_result(lineage, first + 501) is not None
+    assert all([await store_api.get_result(lineage, i) is not None for i in ids])
 
 
 @pytest.mark.asyncio
