@@ -390,6 +390,28 @@ def _cross_validate(ctx: _Context, current: list[FilmActor], support: dict[str, 
             support.setdefault(item.name, set()).update(keys)
 
 
+def _is_javlibrary(key: str) -> bool:
+    return key.split(":", 1)[0] == "javlibrary"
+
+
+def _japanese_spellings(
+    matcher: _Matcher, sources: Sequence[tuple[str, Sequence[FilmActor]]], picked: Sequence[FilmActor]
+) -> dict[str, str]:
+    """名单里只有 javlibrary 的 (中文) 写法、而别的来源给了对得上的同一人的写法时: 返回 中文写法 -> 别的来源的写法 (B10 C6).
+
+    「对得上」按 ``_Matcher`` 判 (名字写法、演员库别名)."""
+    others = [item for key, actors in sources if not _is_javlibrary(key) for item in actors if item.name]
+    spelled = {item.name for item in others}
+    out: dict[str, str] = {}
+    for item in picked:
+        if item.name in spelled or item.name in out:
+            continue
+        match = next((other.name for other in others if matcher.same(item.name, other.name)), None)
+        if match is not None:
+            out[item.name] = match
+    return out
+
+
 def merge_actor_lists(
     sources: Sequence[tuple[str, Sequence[FilmActor]]], identity: Mapping[str, ActorEntity] | None = None
 ) -> ActorMerge:
@@ -416,8 +438,10 @@ def merge_actor_lists(
     if not sources:
         raise ValueError("no actor sources")
     matcher = _Matcher(identity or {})
+    usable = [(key, actors) for key, actors in sources if not is_capped_javlibrary(key, actors)]
+    # javlibrary 取的是中文页 (``/cn/``), 名字是中文写法 (旧艺名还会按当时的名字列): 链上有别的来源给了名单时不当主选 (B10 C6).
     primary_key, primary_list = next(
-        ((key, actors) for key, actors in sources if not is_capped_javlibrary(key, actors)), sources[0]
+        ((key, actors) for key, actors in usable if not _is_javlibrary(key)), (usable or list(sources))[0]
     )
     ctx = _Context(sources, matcher, _Genders(sources, matcher), primary_list)
     current = [item.model_copy() for item in primary_list]
@@ -425,6 +449,12 @@ def merge_actor_lists(
     warnings: list[str] = []
     source, _ = _extend_to_superset(ctx, current, primary_key, support)
     _cross_validate(ctx, current, support, warnings)
+    primary_actors = [item.model_copy() for item in primary_list]
+    renames = _japanese_spellings(matcher, sources, [*current, *primary_actors])
+    if renames:
+        for item in (*current, *primary_actors):
+            item.name = renames.get(item.name, item.name)
+        support = {renames.get(name, name): keys for name, keys in support.items()}
     # 佐证站: 同样列了补入者的其他来源也记进去 (超集来源之外的站点).
     for name, keys in support.items():
         person = FilmActor(name=name)
@@ -433,7 +463,7 @@ def merge_actor_lists(
         source=source,
         actors=current,
         primary_source=primary_key,
-        primary_actors=[item.model_copy() for item in primary_list],
+        primary_actors=primary_actors,
         added_by={name: sorted(keys) for name, keys in support.items()},
         warnings=warnings,
     )
