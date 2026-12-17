@@ -82,9 +82,6 @@ class ForumTrackingAddResponse(BaseModel):
 class ForumLinkPost(BaseModel):
     resource_id: str
     title: str | None = None
-    post_url: str = Field(
-        description="原帖的完整地址 (``forum.base_url`` + ``/resources/<id>``); 界面只在用户点击时在新标签页打开",
-    )
 
 
 class ForumLinkItem(BaseModel):
@@ -96,16 +93,11 @@ class ForumLinkItem(BaseModel):
     extract_code: str | None = None
     unzip_password: str | None = None
     resource_id: str
-    post_url: str = Field(
-        description="原帖的完整地址 (``forum.base_url`` + ``/resources/<id>``); 界面只在用户点击时在新标签页打开",
-    )
     title: str | None = None
     board_name: str | None = None
     created_at: datetime | None = None
     has_subtitle: bool = Field(default=False, description="这条链接所在的帖子带外挂字幕文件")
-    quality: ForumQuality = Field(
-        default=ForumQuality.UNKNOWN, description="这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)"
-    )
+    quality: ForumQuality = Field(description="这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)")
     suggested_filename: str | None = Field(
         default=None,
         description="字幕条目: 下载时建议的文件名 (片库有这个番号的影片时是它的视频文件名 + 字幕后缀, 否则是规范番号 + 后缀)",

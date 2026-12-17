@@ -5572,12 +5572,6 @@ export type ForumLinkItem = {
      */
     resource_id: string;
     /**
-     * Post Url
-     *
-     * 原帖的完整地址 (``forum.base_url`` + ``/resources/<id>``); 界面只在用户点击时在新标签页打开
-     */
-    post_url: string;
-    /**
      * Title
      */
     title?: string | null;
@@ -5598,7 +5592,7 @@ export type ForumLinkItem = {
     /**
      * 这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)
      */
-    quality?: ForumQuality;
+    quality: ForumQuality;
     /**
      * Suggested Filename
      *
@@ -5625,12 +5619,6 @@ export type ForumLinkPost = {
      * Title
      */
     title?: string | null;
-    /**
-     * Post Url
-     *
-     * 原帖的完整地址 (``forum.base_url`` + ``/resources/<id>``); 界面只在用户点击时在新标签页打开
-     */
-    post_url: string;
 };
 
 /**
@@ -24719,6 +24707,34 @@ export type ListForumLinksResponses = {
 };
 
 export type ListForumLinksResponse = ListForumLinksResponses[keyof ListForumLinksResponses];
+
+export type OpenForumPostData = {
+    body?: never;
+    path: {
+        /**
+         * Resource Id
+         */
+        resource_id: string;
+    };
+    query?: never;
+    url: '/api/forum/resources/{resource_id}/open';
+};
+
+export type OpenForumPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type OpenForumPostError = OpenForumPostErrors[keyof OpenForumPostErrors];
+
+export type OpenForumPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
 
 export type ForumLinkImageData = {
     body?: never;

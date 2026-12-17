@@ -617,16 +617,24 @@ async def test_first_only_falls_through_to_next_post_when_first_has_no_other_sou
 
 
 @pytest.mark.parametrize("base", ["https://forum.example", "https://forum.example/"])
-async def test_links_carry_the_original_post_url(client: AsyncClient, repo: Repository, base: str) -> None:
-    """每条链接与 also_in 里的帖子都带原帖完整地址; ``base_url`` 末尾带不带 ``/`` 结果一样."""
-    now = datetime.now(UTC)
+async def test_open_post_redirects_to_the_original_post(client: AsyncClient, repo: Repository, base: str) -> None:
+    """``/forum/resources/{id}/open`` 302 到原帖; ``base_url`` 末尾带不带 ``/`` 结果一样; 列表与状态里不出现论坛地址."""
     await _configure(client, base_url=base)
-    await repo.forum_resource_save(ResourceRow("r1", "SSIS-961", "b1", "高清有碼", "A", downloaded_at=now))
-    await repo.forum_resource_save(ResourceRow("r2", "SSIS-961", "b1", "高清有碼", "B", downloaded_at=now))
-    same = "magnet:?xt=urn:btih:" + "a" * 40
-    await repo.forum_links_add(
-        [LinkRow("SSIS-961", "r1", "magnet", same, None, None), LinkRow("SSIS-961", "r2", "magnet", same, None, None)]
+    await repo.forum_resource_save(
+        ResourceRow("r1", "SSIS-961", "b1", "高清有碼", "A", downloaded_at=datetime.now(UTC))
     )
-    link = (await client.get("forum/links")).json()["items"][0]["links"][0]
-    assert link["post_url"] == "https://forum.example/resources/r1"
-    assert [p["post_url"] for p in link["also_in"]] == ["https://forum.example/resources/r2"]
+    await repo.forum_links_add([LinkRow("SSIS-961", "r1", "magnet", "magnet:?xt=urn:btih:" + "a" * 40, None, None)])
+    resp = await client.get("forum/resources/r1/open", follow_redirects=False)
+    assert resp.status_code == 302 and resp.headers["location"] == "https://forum.example/resources/r1"
+    assert "forum.example" not in (await client.get("forum/links")).text
+    assert "forum.example" not in (await client.get("forum/status")).text
+
+
+async def test_open_post_404_for_unknown_post_and_409_without_base_url(client: AsyncClient, repo: Repository) -> None:
+    await _configure(client, base_url="https://forum.example")
+    assert (await client.get("forum/resources/nope/open", follow_redirects=False)).status_code == 404
+    await repo.forum_resource_save(
+        ResourceRow("r1", "SSIS-961", "b1", "高清有碼", "A", downloaded_at=datetime.now(UTC))
+    )
+    await _configure(client, base_url="")
+    assert (await client.get("forum/resources/r1/open", follow_redirects=False)).status_code == 409
