@@ -109,3 +109,23 @@ def test_c6_simplified_only_javlibrary_name_does_not_enter_the_list() -> None:
     alone = merge_actor_lists([("javlibrary", lib)])
     assert [a.name for a in alone.actors] == ["饭冈加奈子", "橘メアリー", "涼川えいみ"]
     assert alone.warnings == ["single_source:饭冈加奈子"]
+
+
+def test_r1d_dmm_list_with_only_a_role_name_is_not_the_authoritative_list() -> None:
+    """R1d (SDDE-457 / SDDE-543): DMM 只列了角色名形态的「トキトメー松本」(系列里「时间停止男」这个角色, 演员库没有), javbus 列了 3 名女优:
+    DMM 这份名单不当权威, 取 javbus 的; 演员库里有这个名字、或别的来源也列了他、或没有别的来源时照旧."""
+    from amane.aggregate.actor_merge import ActorEntity, merge_actor_lists
+
+    dmm = ("dmm", [FilmActor(name="トキトメー松本")])
+    bus = ("javbus", [FilmActor(name="浜崎真緒"), FilmActor(name="卯水咲流"), FilmActor(name="深田結梨")])
+    merged = merge_actor_lists([dmm, bus])
+    assert [a.name for a in merged.actors] == ["浜崎真緒", "卯水咲流", "深田結梨"]
+    assert merged.primary_source == "javbus" and merged.warnings == ["role_name_list:dmm:トキトメー松本"]
+    assert [a.name for a in merge_actor_lists([dmm]).actors] == ["トキトメー松本"]  # 没有别的来源: 只能用它
+    known = merge_actor_lists([dmm, bus], {"トキトメー松本": ActorEntity(ids=frozenset({9}))})
+    assert known.primary_source == "dmm"
+    both = merge_actor_lists([dmm, ("javbus", [FilmActor(name="トキトメー松本"), FilmActor(name="浜崎真緒")])])
+    assert both.primary_source == "dmm" and both.warnings == []
+    # 普通的单人名单 (不是角色名形态) 不动.
+    plain = merge_actor_lists([("dmm", [FilmActor(name="波多野結衣")]), bus])
+    assert plain.primary_source == "dmm"
