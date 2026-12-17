@@ -1865,6 +1865,10 @@ class FacetDedupResult(BaseModel):
     """自动合并的组数 (比对键相同的与大模型高把握的)."""
     pending: int = 0
     """进审核页等人确认的组数."""
+    auto_distinct: int = 0  # (fork)
+    """本次新记下的程序判定「不是同一个」的组数 (系列: DMM 系列编号互不相同, 或大模型明确判不同), 不进审核页."""
+    distinct_withdrawn: int = 0  # (fork)
+    """本次撤回的程序判定「不同」记录数 (依据不再成立: 编号变了 / 没了 / 名字不在库里)."""
     skipped: int = 0
     """跳过的组数: 用户判过不是同一个、已有待审、或合并时对不上现状."""
     llm_used: bool = False

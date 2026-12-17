@@ -5410,7 +5410,7 @@ export const FacetDedupConfigSchema = {
         auto_merge: {
             type: 'boolean',
             title: 'Auto Merge',
-            description: '把握程度够高的重名组自动合并; 关闭后全部进审核页 (含比对键相同的组)',
+            description: '把握程度够高的重名组自动合并; 关闭后全部进审核页 (含比对键相同的组). 系列里「大模型明确判不同」的候选同样受它管: 关闭后进审核页并附模型理由; 「两边 DMM 系列编号互不相同」判不同的 (程序依据, 记为「程序判定不同」) 不受它影响, 照旧记录',
             default: true
         },
         sync_nfo: {
@@ -5520,6 +5520,16 @@ export const FacetDedupResultSchema = {
         pending: {
             type: 'integer',
             title: 'Pending',
+            default: 0
+        },
+        auto_distinct: {
+            type: 'integer',
+            title: 'Auto Distinct',
+            default: 0
+        },
+        distinct_withdrawn: {
+            type: 'integer',
+            title: 'Distinct Withdrawn',
             default: 0
         },
         skipped: {
@@ -5766,7 +5776,9 @@ export const FacetDedupSourceSchema = {
         'manual',
         'unmask',
         'site_id',
-        'cast_name'
+        'cast_name',
+        'llm_undecided',
+        'auto_distinct'
     ],
     title: 'FacetDedupSource'
 } as const;
