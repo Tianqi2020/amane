@@ -34,9 +34,7 @@ async def _order(gate_acquire, gate_release, waiters: list[tuple[str, int, bool]
 @pytest.mark.parametrize(
     ("waiters", "expected"),
     [
-        pytest.param(
-            [("a", 0, False), ("b", 0, False), ("c", 0, False)], ["a", "b", "c"], id="same_priority_is_fifo"
-        ),
+        pytest.param([("a", 0, False), ("b", 0, False), ("c", 0, False)], ["a", "b", "c"], id="same_priority_is_fifo"),
         pytest.param(
             [("batch1", 0, False), ("manual", 10, False), ("retry", -2, False), ("batch2", 0, False)],
             ["manual", "batch1", "batch2", "retry"],
