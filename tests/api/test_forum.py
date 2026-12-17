@@ -561,8 +561,18 @@ def _shape(body: dict[str, Any]) -> list[tuple[str, str]]:
     return [(link["resource_id"], link["source"]) for link in body["items"][0]["links"]]
 
 
-async def test_quality_example_default_subtitle_first(client: AsyncClient, repo: Repository) -> None:
+async def test_quality_example_default_is_quality_first(client: AsyncClient, repo: Repository) -> None:
     await _seed_quality_example(repo)
+    body = (await client.get("forum/links")).json()
+    assert body["post_order"] == "quality_first"
+    assert _shape(body) == [("r2", "magnet"), ("r2", "fichier"), ("r1", "subtitle"), ("r1", "magnet")]  # 4K 在 1080P 前
+    first = (await client.get("forum/links", params={"first_only": True})).json()
+    assert _shape(first) == [("r1", "subtitle"), ("r2", "magnet")]  # 字幕文件照留, 其余来源取 4K 帖
+
+
+async def test_quality_example_subtitle_first(client: AsyncClient, repo: Repository) -> None:
+    await _seed_quality_example(repo)
+    await _configure(client, post_order="subtitle_first")
     body = (await client.get("forum/links")).json()
     assert body["post_order"] == "subtitle_first"
     assert _shape(body) == [("r1", "subtitle"), ("r1", "magnet"), ("r2", "magnet"), ("r2", "fichier")]
