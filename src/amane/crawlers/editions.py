@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from .models import FileDuration
 
 __all__ = [
+    "BLURAY_SUFFIXES",
+    "FORMAT_KINDS",
     "REISSUE_EVIDENCE_DAYS",
     "REISSUE_SUFFIXES",
     "REMASTER_SUFFIXES",
@@ -33,6 +35,7 @@ __all__ = [
     "EditionProduct",
     "EditionRef",
     "cid_edition_kind",
+    "cid_format_kind",
     "cid_suffix",
     "classify",
     "edition_ref",
@@ -54,6 +57,7 @@ __all__ = [
     "tight",
     "tight_runtime",
     "url_cid",
+    "url_format_kind",
 ]
 
 
@@ -70,6 +74,11 @@ class EditionKind(StrEnum):
     """AI / 4K 重制画质版: 内容相同, 画质不同."""
     REISSUE = "reissue"
     """再版 / 廉价版 / 复刻 (DMM 商品编号带 ``so`` / ``dod`` 等后缀): 内容与普通版相同, 发售日是重新上架的日期, 不是这部片的实体发售日."""
+    BLURAY = "bluray"
+    """蓝光版 (DMM 商品编号后缀 ``bod``、标题「（ブルーレイディスク）」): 内容与普通版相同, 但封面带蓝光盒的上下边框、发售日是蓝光的日期, 标题带格式标记.
+    不是再版 (``bod`` 曾误列在 ``REISSUE_SUFFIXES``): 有普通版时商品级字段与封面都不取它 (``aggregate/edition_decision`` 降级)."""
+    RENTAL = "rental"
+    """租赁版 (DMM ``/rental/`` 详情页、商品编号尾带 ``r``): 内容与普通版相同, 只是租赁盘; 同蓝光版一样有普通版时不取它的商品级字段与封面."""
 
 
 class EditionBasis(StrEnum):
@@ -151,8 +160,10 @@ SPECIAL_SUFFIXES = frozenset({"v", "ex", "sp"})
 
 #: 商品编号数字之后的这些后缀只是「可能是再版」的线索, 单凭后缀不判再版 (``7gvg268so`` 是再版, 而 ``nsps675so`` 与原版同日): 必须再有日期证据
 #: (本站实体日比别的站 / 原版的日期晚 ``REISSUE_EVIDENCE_DAYS`` 天以上, 见 ``late_enough_for_reissue``), 才当重新上架日.
-#: 开发库快照统计 (B10 C2): ``so`` 605 个里 582 个与别的站只差 14 天内、仅 23 个 (多为 GVG 系) 晚一年以上; ``bod`` 2 个都不晚; ``dod`` ``re`` ``rejo`` 库里没有样本.
-REISSUE_SUFFIXES = frozenset({"so", "dod", "bod", "re", "rejo"})
+#: 开发库快照统计 (B10 C2): ``so`` 605 个里 582 个与别的站只差 14 天内、仅 23 个 (多为 GVG 系) 晚一年以上; ``bod`` 是蓝光 (不是再版, 见 ``BLURAY_SUFFIXES``); ``dod`` ``re`` ``rejo`` 库里没有样本.
+REISSUE_SUFFIXES = frozenset({"so", "dod", "re", "rejo"})
+BLURAY_SUFFIXES = frozenset({"bod"})
+"""商品编号数字之后的蓝光后缀 (``118abp00937bod``: ABP-937 的蓝光版). 单凭它就判蓝光版: DMM 的 ``bod`` 商品标题都带「（ブルーレイディスク）」."""
 REISSUE_EVIDENCE_DAYS = 365
 """后缀线索之外还要有的日期证据: 本站实体日比别的站 / 原版的日期晚这么多天以上."""
 
@@ -540,6 +551,8 @@ _REMASTER_MARK = re.compile(
 )
 _REISSUE_MARK = re.compile(r"再販|再版|廉価版|復刻|アンコール版|ベスト版")
 _PACKAGING_MARK = re.compile(r"[+＋]\s*通販限定特典(?:付き?)?|通販限定特典付き?|特典(?:DVD|ディスク)?付き?|生写真付き?")
+_BLURAY_MARK = re.compile(r"[（(]\s*(?:ブルーレイディスク|Blu-?ray(?:\s*Disc)?)\s*[）)]", re.IGNORECASE)
+"""标题里的蓝光标记 (DMM 蓝光商品的标题尾巴「（ブルーレイディスク）」). 「（BOD）」由「标题清洗词表」(``DEFAULT_TITLE_NOISE_PATTERNS``) 管, 用户可改, 不在这里."""
 _MARKER_BRACKET = re.compile(r"【[^】]*(?:リマスター|再販|再版|廉価版|復刻|特典|4K|高画質)[^】]*】")
 
 
@@ -555,6 +568,8 @@ def marker_kind(title: str | None) -> EditionKind | None:
         return EditionKind.SPECIAL
     if _PACKAGING_MARK.search(text) or _BONUS_DISC.search(text):
         return EditionKind.PACKAGING
+    if _BLURAY_MARK.search(text):
+        return EditionKind.BLURAY
     return None
 
 
@@ -563,13 +578,14 @@ def strip_edition_markers(title: str | None) -> str | None:
     if title is None:
         return None
     text = _MARKER_BRACKET.sub("", title)
+    text = _BLURAY_MARK.sub("", text)
     for pattern in (_BONUS_DISC, _PACKAGING_MARK, _REMASTER_MARK, _REISSUE_MARK, _SPECIAL_TITLE):
         text = pattern.sub("", text)
     return re.sub(r"\s+", " ", text).strip(" 　-－・")
 
 
 def cid_edition_kind(content_id: str) -> EditionKind | None:
-    """商品编号后缀对应的版次: ``ai`` 重制, ``v`` / ``ex`` / ``sp`` 特典版; 无后缀或不认识返回 ``None``.
+    """商品编号后缀对应的版次: ``ai`` 重制, ``v`` / ``ex`` / ``sp`` 特典版, ``bod`` 蓝光 / 尾带 ``r`` 租赁 (``cid_format_kind``); 无后缀或不认识返回 ``None``.
 
     ``so`` / ``dod`` 等再版后缀 (``REISSUE_SUFFIXES``) 只是线索, 单凭后缀不判再版, 这里不返回 (见 ``late_enough_for_reissue``)."""
     parts = parse_cid(content_id)
@@ -579,8 +595,32 @@ def cid_edition_kind(content_id: str) -> EditionKind | None:
         return EditionKind.REMASTER
     if parts.suffix in SPECIAL_SUFFIXES:
         return EditionKind.SPECIAL
-    return None
+    return cid_format_kind(content_id)
 
+
+def cid_format_kind(content_id: str, url: str | None = None) -> EditionKind | None:
+    """商品编号 / 详情页地址对应的格式版次: ``bod`` (``bodr`` 租赁蓝光) 蓝光, 地址在 ``/rental/`` 下或编号尾带单个 ``r`` 租赁; 都不是返回 ``None``.
+
+    蓝光与租赁是内容与普通版相同的另一种商品 (封面不同、日期不同), 不是再版也不是特典版, 单独成类."""
+    kind = url_format_kind(url) if url else None
+    parts = parse_cid(content_id)
+    if parts is None:
+        return kind
+    suffix = parts.suffix
+    if suffix in BLURAY_SUFFIXES:
+        return EditionKind.BLURAY
+    if suffix.endswith("r") and suffix[:-1] in BLURAY_SUFFIXES:
+        return EditionKind.BLURAY  # ``bodr``: 蓝光的租赁版, 仍是蓝光 (封面带蓝框)
+    return EditionKind.RENTAL if suffix == "r" else kind
+
+
+def url_format_kind(url: str | None) -> EditionKind | None:
+    """详情页地址属于租赁柜台 (``/rental/``) 为租赁版, 否则 ``None``; 蓝光要看商品编号 (``cid_format_kind``) 或标题."""
+    return EditionKind.RENTAL if url and "/rental/" in url else None
+
+
+FORMAT_KINDS = frozenset({EditionKind.BLURAY, EditionKind.RENTAL})
+"""内容与普通版相同、只是格式 (蓝光 / 租赁) 不同的版次: 有普通版时商品级字段与封面不取它们."""
 
 _REMASTER_SERIES = re.compile(r"リマスター|ﾘﾏｽﾀｰ|re-?master", re.IGNORECASE)
 
