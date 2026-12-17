@@ -60,6 +60,7 @@ from ..aggregate.stale import (
     REASON_AMBIGUOUS,
     REASON_NFO_NOT_FOUND,
     StalePlan,
+    current_sources,
     identity_mark,
     release_identity_marks,
     released_dims,
@@ -144,7 +145,15 @@ from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translatio
 from ..media import RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
 from ..media.cover_orient import poster_crop_origin
-from ..media.dmm_dvd_cover import film_edition_suffix, head_alive, plan_dvd_cover, trace_note
+from ..media.dmm_dvd_cover import (
+    PROBED_SOURCE,
+    DvdCoverMemory,
+    film_edition_suffix,
+    head_alive,
+    plan_dvd_cover,
+    trace_note,
+    unverified_cids,
+)
 from ..media.placeholders import size_policy_from_config
 from ..media.resource_store import IMAGE_FETCH_EGRESS, unscaled_size
 from ..net.errors import FailureReason
@@ -1404,7 +1413,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and str(MetadataField.THUMB_URLS)
             not in (set(meta.locked_fields) | {str(f) for f in (*held_by_lock, *preserved_by_scope)})
         ):
-            await self._review_covers(meta, meta.thumb_urls, result.metadata, bound, images_hot, web_client)
+            await self._review_covers(
+                meta,
+                meta.thumb_urls,
+                result.metadata,
+                bound,
+                images_hot,
+                web_client,
+                unverified_cids(result.field_notes.get(str(MetadataField.THUMB_URLS), ())),
+            )
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields) | {str(f) for f in model_kept}
         if scope.reads_text:  # (fork) 只重做图片时不动还原记录
@@ -2984,28 +3001,47 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         return summary, outcome
 
+    def _dvd_cover_memory(self) -> DvdCoverMemory:
+        memory = getattr(self, "_dvd_cover_memory_cache", None)
+        if memory is None:
+            memory = self._dvd_cover_memory_cache = DvdCoverMemory(self._resource_store.data_dir)
+        return memory
+
     async def _add_dvd_cover(
         self, result: AggregateResult, number: str, web_client: WebClient, locked: Collection[str]
     ) -> None:
-        """(fork) DMM 没给封面 (搜不到) 时按图床规则直取 DVD 封面当候选, 见 ``media/dmm_dvd_cover``; 失败只记日志."""
+        """(fork) DMM 没给封面 (搜不到) 时按图床规则直取 DVD 封面当候选, 见 ``media/dmm_dvd_cover``; 失败只记日志.
+
+        依据只取没被身份排除 / 搁置 / 降级的来源 (``current_sources``); DMM 自己被排除或搁置时不探测."""
         if str(MetadataField.THUMB_URLS) in locked:
             return
         metadata = result.metadata
         try:
-            letters = number.split("-", 1)[0]
-            maker_urls = await self._repo.list_dmm_cover_urls_by_maker(letters)
+            barred = {
+                str(item.get("site", "")).split(":", 1)[0]
+                for item in (*result.excluded_sources, *result.held_sources, *result.demoted_sources)
+            }
+            if str(SiteName.DMM) in barred:
+                return
+            usable = {
+                key: snap for key, snap in current_sources(result.raw).items() if key.split(":", 1)[0] not in barred
+            }
+            maker_urls = await self._repo.list_dmm_cover_urls_by_maker(number.split("-", 1)[0])
             cover = await plan_dvd_cover(
                 number,
-                result.raw,
+                usable,
                 metadata.external_ids,
                 metadata.thumb_urls,
                 maker_urls,
                 head_alive(web_client, IMAGE_FETCH_EGRESS),
+                self._dvd_cover_memory(),
             )
             if cover is None:
                 return
-            metadata.thumb_urls = [cover.url, *(u for u in metadata.thumb_urls if u != cover.url)]
-            metadata.item_sources.setdefault("thumb_urls", {})[cover.url] = str(SiteName.DMM)
+            rest = [u for u in metadata.thumb_urls if u != cover.url]
+            # 版次没标的 (按普通版拼) 只作兜底, 不放最前
+            metadata.thumb_urls = [cover.url, *rest] if cover.edition_known else [*rest, cover.url]
+            metadata.item_sources.setdefault("thumb_urls", {})[cover.url] = PROBED_SOURCE
             result.field_notes.setdefault(str(MetadataField.THUMB_URLS), []).append(trace_note(cover))
             current().info("dmm dvd cover probed", number=number, cid=cover.cid, basis=cover.basis, url=cover.url)
         except Exception:
@@ -3019,6 +3055,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         bound: MediaFile | None,
         hot: HotSettings,
         web_client: WebClient,
+        unverified: Collection[str] = (),
     ) -> None:
         """封面核对并记待审 (见 ``cover_review``); 任何失败只记日志, 不影响刮削.
 
@@ -3074,6 +3111,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     keep_existing=scraping.keep_existing_images,
                     number=meta.number,
                     edition_suffix=film_edition_suffix(meta.number, meta.raw),
+                    unverified_cids=unverified,
                     poster_source=await poster_crop_origin(store, meta.poster_urls),
                 )
             if check.checked:

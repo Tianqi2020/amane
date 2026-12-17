@@ -284,3 +284,19 @@ async def test_edition_product_image_of_a_special_edition_self_identifies(tmp_pa
     assert _kinds(special) == set()
     standard = await check_covers([primary, "other"], sources, fetch, number="SDDE-733", edition_suffix="")
     assert ImageReviewKind.COVER_MISMATCH in _kinds(standard)  # 版次是普通版: 特典版的图不是它的商品图
+
+
+@pytest.mark.asyncio
+async def test_rule_guessed_primary_does_not_self_identify(tmp_path: Path) -> None:
+    """只靠同厂牌规律拼出的 cid (``unverified_cids``) 不能自证身份: 与别站的图对不上照常出 COVER_MISMATCH / LOCAL_DIFFERS."""
+    url = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1sdde733/1sdde733pl.jpg"
+    fetch = _Fetcher(tmp_path, {url: _picture(1), "b": _picture(2), "c": _picture(3)})
+    local = tmp_path / "fanart.jpg"
+    _picture(4).save(local, "JPEG")
+    args = ([url, "b", "c"], {url: "dmm:probed", "b": "javdb", "c": "javbus"}, fetch)
+    verified = await check_covers(*args, local_cover=local, keep_existing=False, number="SDDE-733")
+    assert verified.findings == []
+    guessed = await check_covers(
+        *args, local_cover=local, keep_existing=False, number="SDDE-733", unverified_cids={"1sdde733"}
+    )
+    assert _kinds(guessed) == {ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS}
