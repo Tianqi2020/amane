@@ -551,6 +551,8 @@ class _Run:
         """汉字名字的外部读音 (复用给大模型组的自动合并前核对)."""
         self.merged: set[str] = set()
         """本次已自动合并掉的名字."""
+        self.composite_conflicts: dict[str, str] = {}
+        """(fork) 复合名 → 它的几个原值 (给出的上级对不上, 不自动并)."""
         self.settled: set[str] = set()
         """(fork) 取值层口径能确认拆开的复合名 (片商 / 发行商): 不再进大模型 / 相近写法 / 复合名待审, 由 ``_merge_composite_makers`` 处理."""
         self.series_ids: dict[str, set[str]] = {}
@@ -1099,26 +1101,36 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         lexicon = await self._repo.maker_lexicon(fresh=True)
         splitter = NormalizedMakers(views={}, siblings=frozenset(), lexicon=lexicon)
         by_key = {e.match_key: e for e in entities if e.match_key}
-        for entity in entities:
-            if parse_composite(entity.name) is None or entity.name in run.merged:
-                continue
-            out, notes = splitter.split_final(field_name, entity.name, entity.name)
-            if not notes or not out:
+        composites = [e for e in entities if parse_composite(e.name) is not None and e.name not in run.merged]
+        origins = await self._repo.maker_origins(run.kind, [e.name for e in composites])
+        for entity in composites:
+            _own, own_notes = splitter.split_final(field_name, entity.name, entity.name)
+            if not own_notes:
                 continue
             run.settled.add(entity.name)
+            # 复合名可能是规则 (别名) 的目标: 上级要按原值 (指向它的规则的来源名、影片的 DMM 原始写法) 判断, 与取值层一致, 不能按映射后的名字
+            # (「アクアモール/エマニエル」被映射成「Aquamall/Hero」, 按名字会并进库里同名的 HERO). 有原值时以原值为准, 没有才看名字本身.
+            sources = sorted(origins.get(entity.name) or {entity.name})
+            splits = [splitter.split_final(field_name, entity.name, raw) for raw in sources]
+            outs = {match_key(out or ""): (out, notes) for out, notes in splits if notes and out}
+            if len(outs) != 1 or len(splits) != len([1 for out, notes in splits if notes and out]):
+                run.composite_conflicts[entity.name] = "、".join(sources)
+                continue
+            (out, notes) = next(iter(outs.values()))
             target = by_key.get(match_key(out))
             if target is None or target.name == entity.name:
                 continue
             names = [target.name, entity.name]
-            if self._declined(names, declined):
-                run.result.skipped += 1
+            if frozenset([entity.name]) in declined or self._declined(names, declined):
+                run.result.skipped += 1  # 用户驳回过这个复合名 (确认它本来就带斜杠, 如 AC/DC): 不并
                 continue
             part = "上级片商" if run.kind == FacetKind.STUDIO else "品牌"
+            basis = "; ".join(notes[1:]) if len(notes) > 1 else "无统一写法"
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=names,
                 suggested_canonical=target.name,
-                reason=f"复合写法「{entity.name}」按取值层口径拆开 (取{part}, 上级按库内统一写法) 为「{out}」, 与库里的「{target.name}」一致; 复合名并进拆好的名字",
+                reason=f"复合写法「{entity.name}」按取值层口径拆开 (取{part}, 原值: {'、'.join(sources)}; 依据 composite_split, {basis}) 为「{out}」, 与库里的「{target.name}」一致; 复合名并进拆好的名字",
                 source=FacetDedupSource.RULE,
             )
             if self._config.auto_merge and not run.auto_only_key and not self._overlaps_declined(names, declined):
@@ -1131,6 +1143,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
 
         这类待审不能合并 (合并要至少两个写法), 只能「不是同一个」驳回 = 确认这个名字本来就带斜杠 (如 AC/DC), 以后不再提."""
         held = {name for draft, _counts in run.pending for name in draft.names}
+        field_name = MetadataField.STUDIO if run.kind == FacetKind.STUDIO else MetadataField.PUBLISHER
+        splitter = NormalizedMakers(views={}, siblings=frozenset(), lexicon=await self._repo.maker_lexicon(fresh=True))
         for entity in [
             e for e in await self._repo.list_facet_dedup_entities(run.kind) if e.name not in held
         ]:  # 含已确认能拆的 (有影片的还没改写)
@@ -1138,12 +1152,15 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             if parsed is None or entity.name in run.merged or entity.count == 0 or frozenset([entity.name]) in declined:
                 continue
             part = parsed.parent if run.kind == FacetKind.STUDIO else parsed.brand
-            draft = FacetGroupDraft(
-                kind=run.kind,
-                names=[entity.name],
-                reason=f"复合写法「品牌/上级片商」, 但没能确认「{parsed.parent}」是一家片商, 没有自动拆开 (拆开后{'片商' if run.kind == FacetKind.STUDIO else '发行商'}应为「{part}」); 需要人工确认, 不自动改动",
-                source=FacetDedupSource.RULE,
-            )
+            label = "片商" if run.kind == FacetKind.STUDIO else "发行商"
+            out, notes = splitter.split_final(field_name, entity.name, entity.name)
+            if entity.name in run.composite_conflicts:
+                reason = f"复合写法, 能拆开, 但它的几个原值给出的上级对不上 ({run.composite_conflicts[entity.name]}), 没有自动并; 需要人工确认, 不自动改动"
+            elif notes:
+                reason = f"复合写法, 已确认能拆开, 拆开后{label}应为「{out}」, 库里还没有这个名字的实体; 影片仍是复合写法, 用缓存重新合并 (不联网) 后会拆开, 不需要手动处理"
+            else:
+                reason = f"复合写法「品牌/上级片商」, 但没能确认「{parsed.parent}」是一家片商, 没有自动拆开 (拆开后{label}应为「{part}」); 需要人工确认, 不自动改动"
+            draft = FacetGroupDraft(kind=run.kind, names=[entity.name], reason=reason, source=FacetDedupSource.RULE)
             run.pending.append((draft, {entity.name: entity.count}))
 
     def _canonical(self, kind: FacetKind, ranked: Sequence[FacetDedupEntity]) -> str:

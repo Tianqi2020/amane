@@ -165,15 +165,22 @@ async def test_pending_group_that_would_change_no_film_does_not_block(repo: Repo
     d = await _film(repo, "AAA-004", studio="Mousozoku")
     await _scraped(repo)
     brand = "パコパコ団とゆかいな仲間たち"
-    await _facet_review(repo, FacetKind.PUBLISHER, [brand, f"{brand}/妄想族"], canonical=brand)  # 复合名 0 片
+    await _facet_review(
+        repo, FacetKind.PUBLISHER, [brand, f"{brand}/妄想族"], canonical=brand, source=FacetDedupSource.RULE
+    )  # 复合名 0 片
     await _facet_review(repo, FacetKind.STUDIO, ["Bermuda", "Bermuda/Mousouzoku"])  # 没有建议名: 照旧挡
     await _facet_review(repo, FacetKind.STUDIO, ["Mousouzoku", "Mousozoku"], canonical="Mousouzoku")  # 另一边有片: 挡
-    assert await _kinds(repo, a, b, c, d) == {
+    # 大模型给的组 (用户可能选没有影片的那一边当标准名, 已落盘的片会被改名): 照旧挡
+    e = await _film(repo, "AAA-005", studio="Hero")
+    await _scraped(repo)
+    await _facet_review(repo, FacetKind.STUDIO, ["Hero", "Hero/Zero"], canonical="Hero")
+    assert await _kinds(repo, a, b, c, d, e) == {
         b: {UnresolvedKind.FACET_DEDUP},
         c: {UnresolvedKind.FACET_DEDUP},
         d: {UnresolvedKind.FACET_DEDUP},
+        e: {UnresolvedKind.FACET_DEDUP},
     }
-    assert (await repo.blocked_metadata_by_kind())[UnresolvedKind.FACET_DEDUP] == {b, c, d}
+    assert (await repo.blocked_metadata_by_kind())[UnresolvedKind.FACET_DEDUP] == {b, c, d, e}
 
 
 async def test_kinds_filter_and_summary_counts(repo: Repository) -> None:
