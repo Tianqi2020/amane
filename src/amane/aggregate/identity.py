@@ -20,6 +20,7 @@ from typing import Any
 
 from ..crawlers.models import FileDuration, MediaMetadata
 from ..enums import ActorGender, SiteName
+from ..parsing.actor_name import split_actor_aliases
 from .actor_merge import site_group
 from .reconcile import norm_text
 
@@ -123,11 +124,28 @@ DIMENSION_FIELD: dict[Dimension, str] = {
 """比对维度对应的元数据字段名 (身份待审的差异行用它)."""
 
 
+def _name_text(name: str) -> str:
+    """NFKC、去括号及其中的别名、去空白标点 (不折叠假名: 标题核里去掉末尾演员名时要与标题原文对得上)."""
+    return norm_text(_BRACKETS.sub("", unicodedata.normalize("NFKC", name)))
+
+
+def fold_kana(text: str) -> str:
+    """片假名折成平假名 (「長谷川ミク」与「長谷川みく」同键); 长音符等不动."""
+    return "".join(chr(ord(ch) - 0x60) if "ァ" <= ch <= "ヶ" else ch for ch in text)
+
+
 def norm_person_name(name: str) -> str:
-    """演员名比对键: NFKC、去括号及其中的别名、去空白."""
-    text = unicodedata.normalize("NFKC", name)
-    text = _BRACKETS.sub("", text)
-    return norm_text(text)
+    """演员名比对键: NFKC、去括号及其中的别名、去空白、片假名折成平假名."""
+    return fold_kana(_name_text(name))
+
+
+def person_name_keys(name: str) -> frozenset[str]:
+    """一个演员署名的全部比对键: 括号外的名字与括号里的各个别名 (``split_actor_aliases``), 各自按 ``norm_person_name`` 归一.
+
+    DMM 的「AIKA（三浦あいか）」与官方的「三浦あいか」有共同的键 (A2, ADN-207 / SHKD-485 等)."""
+    text = unicodedata.normalize("NFKC", name or "")
+    canonical, aliases = split_actor_aliases(text)
+    return frozenset(key for key in (norm_person_name(piece) for piece in (text, canonical, *aliases)) if key)
 
 
 def parse_date(value: str | None) -> date | None:
@@ -150,7 +168,7 @@ def _title_core(title: str | None, actors: Sequence[str]) -> tuple[str, bool]:
     text = unicodedata.normalize("NFKC", title).casefold()
     text = _NUMBER_PREFIX.sub("", text, count=1)
     core = norm_text(text)
-    names = sorted({n for n in (norm_person_name(a) for a in actors) if n}, key=len, reverse=True)
+    names = sorted({n for n in (_name_text(a) for a in actors) if n}, key=len, reverse=True)
     stripped = True
     while stripped and core:
         stripped = False
@@ -280,10 +298,10 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
             acc["runtime"] = meta.runtime
         for actor in meta.actors:
             if actor.name:
-                key = norm_person_name(actor.name)
-                acc["actors"].setdefault(key, actor.name)
-                if actor.gender == ActorGender.MALE:
-                    acc["males"].add(key)
+                for key in person_name_keys(actor.name):
+                    acc["actors"].setdefault(key, actor.name)
+                    if actor.gender == ActorGender.MALE:
+                        acc["males"].add(key)
         if meta.title:
             acc["titles"].append(meta.title)
         if not acc["product"] and meta.source_url:
@@ -297,7 +315,7 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
     views: list[SiteView] = []
     for site, acc in merged.items():
         title = max(acc["titles"], key=_kana_count, default=None)
-        names = [name for key, name in acc["actors"].items() if key]
+        names = list(dict.fromkeys(name for key, name in acc["actors"].items() if key))
         core, ok = _title_core(title, names)
         views.append(
             SiteView(
