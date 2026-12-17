@@ -404,6 +404,33 @@ class ForumSource(StrEnum):
     """外挂字幕文件 (``.srt`` 等, 值是文件相对路径, 用 ``/links/{id}/file`` 取)."""
 
 
+class ForumQuality(StrEnum):
+    """(fork) 论坛帖子标题里标出的清晰度 (含是否 60 帧), 见 ``forum.quality.parse_quality``."""
+
+    Q8K_60FPS = "8k_60fps"
+    Q8K = "8k"
+    Q4K_60FPS = "4k_60fps"
+    Q4K = "4k"
+    Q1440P_60FPS = "1440p_60fps"
+    """1440P 或 2K."""
+    Q1440P = "1440p"
+    Q1080P_60FPS = "1080p_60fps"
+    Q1080P = "1080p"
+    Q720P_60FPS = "720p_60fps"
+    Q720P = "720p"
+    UNKNOWN = "unknown"
+    """标题里没有清晰度标记."""
+
+
+class ForumPostOrder(StrEnum):
+    """(fork) 同一番号的几个帖子怎么排."""
+
+    SUBTITLE_FIRST = "subtitle_first"
+    """有外挂字幕的帖子在前, 再按清晰度 (默认)."""
+    QUALITY_FIRST = "quality_first"
+    """清晰度高的在前, 同清晰度有外挂字幕的在前."""
+
+
 class ForumWindowMode(StrEnum):
     """(fork) 论坛后台任务的浏览器窗口方式."""
 

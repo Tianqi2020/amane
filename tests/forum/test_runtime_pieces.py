@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from amane.enums import ForumWindowMode
+from amane.forum import launcher
 from amane.forum.hub import (
     ALERT_CHALLENGE_REQUIRED,
     ALERT_LOGIN_REQUIRED,
@@ -19,6 +20,7 @@ from amane.forum.launcher import (
     XULSTORE_FILE,
     camoufox_options,
     headless_argument,
+    startup_window,
     write_window_position,
 )
 from amane.forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, forum_logged_in
@@ -38,28 +40,43 @@ def read_window(profile: Path) -> dict[str, str]:
     return data[BROWSER_WINDOW]["main-window"]
 
 
-def test_offscreen_position_written_and_other_keys_kept(tmp_path: Path) -> None:
-    (tmp_path / XULSTORE_FILE).write_text(json.dumps({"other": {"x": {"a": "1"}}, BROWSER_WINDOW: {"sidebar": {}}}))
-    write_window_position(tmp_path, offscreen=True)
+def test_corner_position_written_and_other_keys_kept(tmp_path: Path) -> None:
+    (tmp_path / XULSTORE_FILE).write_text(
+        json.dumps(
+            {"other": {"x": {"a": "1"}}, BROWSER_WINDOW: {"sidebar": {}, "main-window": {"sizemode": "maximized"}}}
+        )
+    )
+    write_window_position(tmp_path, position=(1240, 520), size=(680, 520))
     window = read_window(tmp_path)
-    assert window["screenX"] == window["screenY"] == str(OFFSCREEN_POSITION)
+    assert (window["screenX"], window["screenY"]) == ("1240", "520")
+    assert (window["width"], window["height"], window["sizemode"]) == ("680", "520", "normal")  # 盖掉之前的最大化
     data = json.loads((tmp_path / XULSTORE_FILE).read_text(encoding="utf-8"))
     assert data["other"] == {"x": {"a": "1"}} and "sidebar" in data[BROWSER_WINDOW]
 
 
-def test_visible_clears_offscreen_position_and_broken_file_is_replaced(tmp_path: Path) -> None:
-    write_window_position(tmp_path, offscreen=True)
-    write_window_position(tmp_path, offscreen=False)
+def test_no_position_clears_old_position_and_broken_file_is_replaced(tmp_path: Path) -> None:
+    write_window_position(tmp_path, position=(OFFSCREEN_POSITION, OFFSCREEN_POSITION))
+    write_window_position(tmp_path, position=None)
     window = read_window(tmp_path)
     assert "screenX" not in window and "screenY" not in window and window["width"]
     (tmp_path / XULSTORE_FILE).write_text("{not json")
-    write_window_position(tmp_path, offscreen=True)
+    write_window_position(tmp_path, position=(OFFSCREEN_POSITION, OFFSCREEN_POSITION))
     assert read_window(tmp_path)["screenX"] == str(OFFSCREEN_POSITION)
 
 
-def test_visible_without_existing_file_creates_no_offscreen_marks(tmp_path: Path) -> None:
-    write_window_position(tmp_path / "new", offscreen=False)
+def test_clearing_without_existing_file_creates_no_position(tmp_path: Path) -> None:
+    write_window_position(tmp_path / "new", position=None)
     assert "screenX" not in read_window(tmp_path / "new")
+
+
+def test_startup_window_follows_mode_and_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "primary_work_area", lambda: (48, 0, 1920, 1080))  # 任务栏在左边: 工作区不从 0 开始
+    assert startup_window(ForumWindowMode.OFFSCREEN, "win32") == ((1240, 560), (680, 520))
+    assert startup_window(ForumWindowMode.OFFSCREEN, "linux") == ((OFFSCREEN_POSITION, OFFSCREEN_POSITION), None)
+    assert startup_window(ForumWindowMode.VISIBLE, "win32") == (None, (1280, 800))  # 登录窗口: 写回默认大小
+    assert startup_window(ForumWindowMode.HEADLESS, "win32") == (None, None)
+    monkeypatch.setattr(launcher, "primary_work_area", lambda: None)  # 读不到工作区: 不写位置
+    assert startup_window(ForumWindowMode.OFFSCREEN, "win32") == (None, None)
 
 
 @pytest.mark.parametrize(

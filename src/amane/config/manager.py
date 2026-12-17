@@ -38,6 +38,8 @@ from ..enums import (
     BrowserMode,
     CompletenessItem,
     DownloadableResource,
+    ForumPostOrder,  # (fork)
+    ForumQuality,  # (fork)
     ForumSource,  # (fork)
     ForumWindowMode,  # (fork)
     Language,
@@ -2911,9 +2913,36 @@ class ForumConfig(SettingsModel):
         description="链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取",
         json_schema_extra={"x-ordered": True},
     )
+    post_order: ForumPostOrder = Field(
+        default=ForumPostOrder.SUBTITLE_FIRST,
+        description="链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前",
+    )
+    quality_priority: list[ForumQuality] = Field(
+        default_factory=lambda: [
+            ForumQuality.Q8K_60FPS,
+            ForumQuality.Q8K,
+            ForumQuality.Q4K_60FPS,
+            ForumQuality.Q4K,
+            ForumQuality.Q1440P_60FPS,
+            ForumQuality.Q1440P,
+            ForumQuality.Q1080P_60FPS,
+            ForumQuality.Q1080P,
+            ForumQuality.Q720P_60FPS,
+            ForumQuality.Q720P,
+            ForumQuality.UNKNOWN,
+        ],
+        description="帖子清晰度的优先级 (靠前的优先, 从帖子标题里的 8K / 4K / 1440P (2K) / 1080P / 720P 与 60FPS 标记判断); 没列出的排在最后, 标题里没有标记的算「未知」",
+        json_schema_extra={"x-ordered": True},
+    )
     window_mode: ForumWindowMode = Field(
         default=ForumWindowMode.OFFSCREEN,
         description="后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头",
+    )
+    idle_minutes: int = Field(
+        default=10,
+        ge=0,
+        le=240,
+        description="Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样). 0 = 不要求离开多久 (锁屏或全屏时仍然推迟)",
     )
     proxy: str | None = Field(
         default=None,
@@ -2936,11 +2965,32 @@ class ForumConfig(SettingsModel):
             raise ValueError("source_priority 里的来源不能重复")
         return value
 
+    @field_validator("quality_priority")
+    @classmethod
+    def _unique_qualities(cls, value: list[ForumQuality]) -> list[ForumQuality]:
+        if len(set(value)) != len(value):
+            raise ValueError("quality_priority 里的清晰度不能重复")
+        return value
+
     @model_validator(mode="after")
     def _ordered_gap(self) -> Self:
         if self.request_gap_max_s < self.request_gap_min_s:
             raise ValueError("request_gap_max_s 不能小于 request_gap_min_s")
         return self
+
+    def ordered_qualities(self) -> list[ForumQuality]:
+        """清晰度优先级顺序. 设置里没列出的档 (后来新增的) 按默认顺序插在它默认前一档的后面 (前面没有列出的档就插在最前),
+        ``unknown`` (标题里没有标记) 没列出时排在最后."""
+        order = [q for q in ForumQuality if q is not ForumQuality.UNKNOWN]
+        result = list(self.quality_priority)
+        for index, quality in enumerate(order):
+            if quality in result:
+                continue
+            before = next((q for q in reversed(order[:index]) if q in result), None)
+            result.insert(result.index(before) + 1 if before is not None else 0, quality)
+        if ForumQuality.UNKNOWN not in result:
+            result.append(ForumQuality.UNKNOWN)
+        return result
 
     def ordered_sources(self) -> list[ForumSource]:
         """优先级顺序; 设置里没列出的来源按声明顺序排在最后, 但 ``subtitle`` (外挂字幕, 后加的来源) 没列出时排在最前."""
