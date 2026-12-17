@@ -1143,6 +1143,30 @@ async def apply_facet_rules_to_metadata(
     ``align_keys`` 只在自动写入 (刮削) 打开: 规则之后, 标量分类与标签再按比对键归到库里已有的同键实体;
     须在投影重建之前, 投影按最终真值建实体. 手动写入保留用户写的值. ``tag_glyph_target`` 见 ``align_facets_to_existing``.
     """
+    await apply_facet_rules_in_memory(
+        session,
+        meta,
+        rules_by_kind,
+        align_keys=align_keys,
+        tag_glyph_target=tag_glyph_target,
+        film_rules=film_rules,
+        split_makers=split_makers,
+    )
+    session.add(meta)
+    await session.flush()
+
+
+async def apply_facet_rules_in_memory(
+    session: AsyncSession,
+    meta: Metadata,
+    rules_by_kind: RulesByKind,
+    *,
+    align_keys: bool = False,
+    tag_glyph_target: Language | None = None,
+    film_rules: bool = True,
+    split_makers: bool = False,  # (fork)
+) -> None:
+    """``apply_facet_rules_to_metadata`` 的计算部分: 只读库、只改传进来的 ``meta`` 对象 (不 add、不 flush). 离线重算用它在不写库的前提下预演写库时的名字规整."""
     # 名字级自动规则套用前核对牌子: r18dev 快照 (这次刮削本来就读了那一行) 说这部片属于别的牌子时, 这条规则不套用, 保留原名.
     sources = meta.field_sources or {}
     r18_ids = {
@@ -1173,8 +1197,6 @@ async def apply_facet_rules_to_metadata(
         await align_facets_to_existing(
             session, meta, rules_by_kind, tag_glyph_target=tag_glyph_target, skip_keys=skip_keys
         )
-    session.add(meta)
-    await session.flush()
 
 
 async def apply_film_name_rules(session: AsyncSession, meta: Metadata) -> None:

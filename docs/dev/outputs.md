@@ -10,7 +10,7 @@
 
 ## 存储
 
-独立 SQLite `outputs.db` (数据目录下, 与 `lineage.db` 同类): 不经 Alembic, 表结构版本用 `PRAGMA user_version` 自管 (现为 1), 数据管理页归「其他数据」(受保护, 不可清), 同步 `sqlite3` 单连接加锁 (`library.outputs.OutputsStore`), WAL, 首次有东西要记才建文件, 只读接口在文件不存在时给空且不建文件. 打开走 `sources.safeopen` 的预检与退避; 打不开时写盘照常, 记不进的次数计入 `unrecorded` (见下).
+独立 SQLite `outputs.db` (数据目录下, 与 `lineage.db` 同类): 不经 Alembic, 表结构版本用 `PRAGMA user_version` 自管 (现为 2, 见下「依据 (schema v2)」), 数据管理页归「其他数据」(受保护, 不可清), 同步 `sqlite3` 单连接加锁 (`library.outputs.OutputsStore`), WAL, 首次有东西要记才建文件, 只读接口在文件不存在时给空且不建文件. 打开走 `sources.safeopen` 的预检与退避; 打不开时写盘照常, 记不进的次数计入 `unrecorded` (见下).
 
 `outputs` 表 (一行是一次写盘动作):
 
@@ -58,6 +58,31 @@
 任务不修复、不改 NAS; 结果与明细落进 `output_checks`, 数据管理页与影片详情页可查看. 任务结果里的问题明细最多 200 条、每条说明最多 300 字, 完整说明留在 `output_checks` (数据管理页「问题明细」分页查看, 走 `GET /outputs?check_status=problem`). strm 的原文可能带签名或令牌 (`strm_content_template`), 差异摘要只给增删行数, 不列内容.
 
 **读文件的副作用**: 核对要读文件内容 (哈希、差异摘要), 客户端避免不了让 NAS 按 DSM 的设置更新访问时间 (atime); 读文件还可能与同一时刻的改名撞上共享冲突 (Windows / SMB), 所以 `OUTPUTS_CHECK` 与会改名 / 挪动库内文件的任务 (整理、删除、弃置、撤销弃置、遗留清理、测试模式撤回) 两两互斥 (`scheduler/worker.py` 的 `MUTUALLY_EXCLUSIVE_TYPES`, 成对写而不并成一组, 免得整理与删除同时在跑时把整理自己也挡住): 核对在跑时这些任务留在队列里, 反之核对等它们跑完. 核对一大个库要跑很久, 期间整理会排队. 同样的成对互斥还有会在库里原地替换 / 清理文件的 `POSTER_UPSCALE`、`NFO_FIELD_SYNC`、`NFO_TAG_REPAIR`、`DISCARD_MOVIE_NFO`、`SCAN_INVALID`, 以及刷新 (`REFRESH`, 里面有清理). 局限 (与 `FACET_NAMES_SYNC` / `FACET_DEDUP` 互斥组相同): 互斥只看当前 worker 在跑的任务, 热重载期间正在退役的旧 worker 手上的任务不计入, 这段时间核对可能与它们重叠一次.
+
+## 依据 (schema v2)
+
+`outputs.db` 升到 v2: 种类为 `nfo` 的 create / replace 行多记「写出时依据什么」, 列 `basis_*`: 当时的判定号 (`basis_judgment_id`)、值汇总 (`basis_values_digest`) 与各字段哈希 (`basis_fields`, JSON)、来源摘要 (`basis_sources_digest`, 当前判定下 accepted / demoted 站的 `(site_key, payload_sha256)` 排序哈希)、设置指纹 (`basis_settings`, `NFO_RENDER_SETTINGS` 各项与 `NFO_RENDER_VERSION`) 与 `basis_partial`. 升级只 ALTER TABLE 补列 (可重复执行; 只吞「重复列」错误, 补完后重查 `table_info`, 缺列就抛错、`user_version` 不改), 旧行依据为空 (过期检查记 `no_basis`), 下次整理重写 NFO 时补上.
+
+- **回退**: 旧代码遇到 `user_version = 2` 会拒绝打开 outputs.db; 回滚代码前要手动把它改回 1 (`PRAGMA user_version = 1`, 多出来的 `basis_*` 列与 `output_staleness` 表旧代码不认也不碍事).
+- 取值口径: **主库 `Metadata` 当前值** (演员取按 `male_actors` 与演员性别过滤后的名单, 与写出的 `<actor>` 一致) (NFO 实际从它渲染), 字段集合 `media/nfo.py::NFO_BASIS_FIELDS`; 合同测试 `tests/media/test_nfo_basis_contract.py` 保证集合内任一字段变渲染必变、集合外字段 (除 `NFO_SCORE_INPUTS`: 评分由 rating / user_rating / scores 合成) 变渲染不变; 改渲染口径要同步改集合或升 `NFO_RENDER_VERSION`.
+- 写入点: 整理 / 写盘 (`handlers/file.py`) 写 NFO 前 `lineage/basis.py::basis_for` 算依据并用 `output_owner(basis=...)` 带进成果清单. 第二层不可用或读失败时 `basis_for` 返回 `None`, 写盘照常, 依据为空 (记依据不得挡写盘).
+- 就地补丁 (评分 `nfo_rating`、分类改名 `nfo_field_sync`、弃置标记 `discard`; 其它入口走通用继承) 用 `output_owner(basis_patch={字段: (改前哈希, 改后哈希)})`: 新行继承同路径上一行的依据, 只有上一行该字段的哈希等于改前哈希时才更新为改后哈希 (补丁前就已过期的字段补丁后仍报过期), 重算汇总, 标 `basis_partial = 1`. 分类改名的改前哈希是把改名倒回去算的 (多个旧名合并成一个新名时倒推不出, 保守地保留旧哈希, 即仍报过期); 评分补丁是整段重写, 改前为 `None`, 无条件更新.
+
+## 过期检查 `OUTPUTS_STALE_CHECK`
+
+`POST /outputs/stale-check` 提交 (同类只许一个, 已有时 409); `GET /outputs/stale?status=` 分页看逐条结果 (`needs_rewrite` = `stale_values` + `stale_settings`). 只读 `outputs.db` / `lineage.db` / 主库, **不读 NAS** (所以不与整理等互斥), 不改文件, **不排整理** (整理只由用户本人发起). 每份当前 NFO 得到状态 (`lineage/basis.py::classify`), 写进 `output_staleness`:
+
+| 状态 | 含义 |
+|---|---|
+| `current` | 值、设置、来源都与写出时一致 |
+| `stale_values` | 依据里的字段哈希与主库现值不同, `changed_fields` 列出哪些字段; 需要重写 |
+| `stale_settings` | NFO 设置或渲染版本变了; 需要重写 |
+| `sources_changed_only` | 值没变、只有来源快照摘要变了: 只提示, 不算过期 |
+| `no_basis` | 写出时没记依据 (早于本功能, 或当时读不到第二层) |
+| `metadata_gone` | 影片已不在主库 |
+| `lineage_unavailable` | 第二层读不到, 无法比对来源 |
+
+界面: 数据管理页「成果清单」卡片有「检查 NFO 是否过期」按钮、按状态计数, 展开「需要重写」列片与变了的字段 (链接到片库, 不自动排整理); 影片详情「已写到 NAS」的 NFO 行带「需要重写: 标题、标签」标记. 建议在用户第一次落盘之后再跑 (此前所有行都是 `no_basis`).
 
 ## 接口与界面
 

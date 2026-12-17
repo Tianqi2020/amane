@@ -15,6 +15,8 @@
 
 **写入顺序**: 第一层 (来源库 `sources.db`: 刮削真请求到的快照、页面、失败尝试, `SourcesStore.record_observations`; 哈希口径 `raw_archive.payload_sha256` 去掉顶层 `_` 标记键, 第二层引用它; 影片与演员刮削 (`subject_kind = movie / actor`) 都写; 图片下载另记 `resource_fetches`) → 第二层 (`LineageStore.record_judgment`, 一个事务) → 主库指针. 第二层写失败只记 error, 不挡刮削、不更新指针, 自检会把这部片列为「库值无来源记录」.
 
+离线重算 (用来源库快照按当前规则重算并与库里比对, 只写本层的 `recompute_runs` / `recompute_results`) 见 [recompute.md](recompute.md).
+
 ## 通用只追加底座
 
 所有第二层的表 (含和谐词线程的 `unmask_decisions`) 都用 `amane.lineage.append_only` 建表和写入, 公共列由底座填: `created_at` / `superseded_at` / `superseded_by` / `code_version` / `source` / `decided_by` / `note`. 用法与列含义见该模块的 docstring. 取代规则: 带 `key` 追加时, 同键旧行的 `superseded_at` 置为现在, `superseded_by` 填新行 id (值变空时填 0); 一批行用 `append_rows`, 旧行指向这批里同键的第一行. 读取: `current_rows` (只含当前有效) / `history_rows` (含已被取代).

@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import shutil
+from collections.abc import Generator
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -50,6 +51,16 @@ _NOT_FOUND_STATUSES = frozenset({404, 410})
 def get_recorder() -> Recorder | None:
     """无 begin 时为 None."""
     return _recorder_ctx.get()
+
+
+@contextlib.contextmanager
+def suppress_recorder() -> Generator[None]:
+    """这一段里没有任务记录器 (日志只走普通日志): 一个任务里连续处理成千上万部片的离线重算, 不让记录器的内存随片数累积."""
+    token = _recorder_ctx.set(None)
+    try:
+        yield
+    finally:
+        _recorder_ctx.reset(token)
 
 
 def current() -> Recorder | _LogOnly:

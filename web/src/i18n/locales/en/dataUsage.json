@@ -332,6 +332,51 @@
     },
     "problemsDetail": "Problem details",
     "problemsHide": "Hide details",
-    "problemsEmpty": "No problem files found by the last check."
+    "problemsEmpty": "No problem files found by the last check.",
+    "staleCheck": "Check NFO staleness",
+    "staleCheckStarted": "NFO staleness check submitted",
+    "stale": {
+      "status": {
+        "current": "Current",
+        "stale_values": "Values changed",
+        "unknown": "Unchecked",
+        "stale_settings": "Settings changed",
+        "sources_changed_only": "Only sources changed",
+        "no_basis": "No basis",
+        "metadata_gone": "Movie gone",
+        "lineage_unavailable": "Lineage unavailable",
+        "unknown": ""
+      },
+      "fields": {
+        "number": "Number",
+        "title": "Title",
+        "plot": "Plot",
+        "release": "Release date",
+        "runtime": "Runtime",
+        "actors": "Actors",
+        "score": "Score",
+        "series": "Series",
+        "studio": "Studio",
+        "publisher": "Publisher",
+        "tags": "Tags",
+        "directors": "Directors",
+        "poster_urls": "Posters",
+        "thumb_urls": "Thumbnails",
+        "trailer_urls": "Trailers",
+        "external_ids": "External IDs",
+        "discarded": "Discard mark"
+      },
+      "lastCheck": "Last staleness check finished at {{at}}",
+      "show": "Needs rewrite {{value}}",
+      "hide": "Hide needs rewrite",
+      "note": "Listed only; nothing is queued for organizing (organizing is only ever started by you). Review, then organize from the libraries as needed.",
+      "goLibraries": "Go to library (organizing is started by you there)",
+      "columns": {
+        "number": "Number",
+        "fields": "Changed fields"
+      },
+      "needsRewrite": "Needs rewrite: {{fields}}",
+      "needsRewriteSettings": "Needs rewrite: NFO settings changed"
+    }
   }
 }

@@ -1,0 +1,253 @@
+"""RECOMPUTE: 离线重算. 用来源库的当前快照、按当前规则与设置, 在沙盒里跑一遍刮削管线 (``ScrapeHandler`` + ``scrape_sandbox``), 与主库里这部片的当前值比对.
+
+复用刮削管线本身, 不另写一套聚合; 不请求网站、不读 NAS、不写主库 / 第二层的取值与判定 / NFO / 图片, 不排后续任务, 默认不调模型.
+只写第二层 ``lineage.db`` 里的 ``recompute_runs`` / ``recompute_results`` (见 ``lineage/recompute.py``). 采用重算结果走 ``ScrapePayload(offline=True)`` 的普通刮削.
+
+按影片 id 升序分批; 每批结束写一次结果与进度 (含 ``last_id``), 取消 / 中断后用 ``run_id`` 续跑; 单部片失败只记 ``failed``, 不影响其它.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from collections import Counter
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import structlog
+
+from ..lineage import recompute as store_api
+from ..lineage import runtime as lineage_runtime
+from ..lineage.rule_changes import RULE_CHANGES, _last_judgment_times
+from ..llm.offline import OfflineGate, offline_gate
+from ..observability.recorder import get_task_id, suppress_recorder
+from ..sources import runtime as sources_runtime
+from .models import RecomputePayload, RecomputeResult, ScrapePayload
+from .protocol import TaskHandler, TaskResult
+from .scrape_sandbox import Sandbox, build_sandbox_raw, current_snapshots, sandbox
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from ..config import RatingConfig
+    from ..db.facet_rules import RulesByKind
+    from ..db.repository import Repository
+    from ..lineage.store import LineageStore
+    from ..sources.store import SourcesStore
+    from .scrape import ScrapeHandler
+
+logger = structlog.get_logger()
+
+__all__ = ["RecomputeHandler"]
+
+
+class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
+    def __init__(self, repo: Repository, scrape: ScrapeHandler, rating_config: Callable[[], RatingConfig]) -> None:
+        super().__init__(payload_t=RecomputePayload, result_t=RecomputeResult)
+        self._repo = repo
+        self._scrape = scrape
+        self._rating_config = rating_config
+
+    async def _select(self, payload: RecomputePayload, lineage: LineageStore) -> list[int]:
+        if payload.scope == "metadata_ids":
+            return sorted(set(payload.metadata_ids))
+        live = sorted(await self._repo.live_metadata_ids())
+        if payload.scope == "all":
+            return live
+        if payload.scope == "rule_change_id":
+            change = next((c for c in RULE_CHANGES if c.id == payload.rule_change_id), None)
+            if change is None or change.subject != "movie":
+                raise ValueError(f"没有这条影片规则变更: {payload.rule_change_id}")
+            since = change.effective_at
+        else:
+            if payload.stale_since is None:
+                raise ValueError("scope=stale_since 要给 stale_since")
+            since = payload.stale_since if payload.stale_since.tzinfo else payload.stale_since.replace(tzinfo=UTC)
+        times = await _last_judgment_times(lineage)
+        return [i for i in live if (t := times.get(i)) is None or t < since]
+
+    async def handle(self, payload: RecomputePayload) -> TaskResult[RecomputeResult]:
+        lineage = lineage_runtime.get_store()
+        sources = sources_runtime.get_store()
+        if lineage is None or sources is None:
+            return TaskResult(success=False, error="第二层 (lineage.db) 或来源库 (sources.db) 未启用, 无法离线重算")
+        started = time.monotonic()
+        try:
+            ids = await self._select(payload, lineage)
+        except ValueError as exc:
+            return TaskResult(success=False, error=str(exc))
+        run_id = payload.run_id or uuid.uuid4().hex[:12]
+        previous = await store_api.get_run(lineage, run_id) if payload.run_id else None
+        counts: Counter[str] = Counter((previous or {}).get("counts") or {})
+        after = payload.after_id if payload.after_id is not None else (previous or {}).get("last_id")
+        if after is not None:
+            ids = [i for i in ids if i > after]
+        total = len(ids) + int(counts["done"])
+        params = payload.model_dump(mode="json", exclude={"metadata_ids"})
+        params["metadata_count"] = len(payload.metadata_ids)
+        task_id = get_task_id()
+        rating_cfg = self._rating_config()
+
+        async def save(state: str, last_id: int | None) -> None:
+            """游标与计数只反映「结果已写进结果表」的那些片 (committed), 取消 / 崩溃时不会越过没保存的结果."""
+            await store_api.save_run(
+                lineage,
+                run_id=run_id,
+                scope=payload.scope,
+                params=params,
+                state=state,
+                total=total,
+                done=int(counts["done"]),
+                counts=dict(counts),
+                last_id=last_id,
+                task_id=task_id,
+                finished_at=datetime.now(UTC).isoformat(timespec="seconds") if state != "running" else None,
+            )
+
+        last_id: int | None = after
+        await save("running", last_id)
+        await self.report_progress(int(counts["done"]), total, "recompute")
+        state = "done"
+        try:
+            for start in range(0, len(ids), payload.batch):
+                rows = []
+                rules = await self._repo.load_facet_rules()  # 名字规整预演用的规则, 一批只读一次
+                pending: Counter[str] = Counter()
+                batch_last = last_id
+                for metadata_id in ids[start : start + payload.batch]:
+                    row = await self._one(metadata_id, payload, sources, rating_cfg, run_id, rules)
+                    rows.append(row)
+                    pending[row["status"]] += 1
+                    pending["done"] += 1
+                    for name in _loads(row["changed_fields"]):
+                        pending[f"field:{name}"] += 1
+                    for name in _loads(row["blocked_side_effects"]):
+                        pending[f"blocked:{name}"] += 1
+                    batch_last = metadata_id
+                    await asyncio.sleep(1 / payload.max_per_second)
+                await asyncio.shield(store_api.save_results(lineage, rows))
+                counts.update(pending)  # 结果落表之后才推进计数与游标
+                last_id = batch_last
+                await save("running", last_id)
+                await self.report_progress(int(counts["done"]), total, "recompute")
+        except asyncio.CancelledError:
+            state = "interrupted"
+            raise
+        except BaseException:
+            state = "failed"
+            raise
+        finally:
+            await asyncio.shield(save(state, last_id))
+        result = RecomputeResult(
+            run_id=run_id,
+            scope=payload.scope,
+            total=total,
+            done=int(counts["done"]),
+            same=int(counts["same"]),
+            differs=int(counts["differs"]),
+            needs_model=int(counts["needs_model"]),
+            failed=int(counts["failed"]),
+            by_field={k[6:]: v for k, v in counts.items() if k.startswith("field:")},
+            blocked_side_effects={k[8:]: v for k, v in counts.items() if k.startswith("blocked:")},
+            last_id=last_id,
+            complete=True,
+            duration_s=round(time.monotonic() - started, 2),
+        )
+        return TaskResult(success=True, result=result)
+
+    async def _one(
+        self,
+        metadata_id: int,
+        payload: RecomputePayload,
+        sources: SourcesStore,
+        rating_cfg: RatingConfig,
+        run_id: str,
+        rules: RulesByKind | None = None,
+    ) -> dict[str, Any]:
+        number, variant = "", ""
+        try:
+            meta = await self._repo.get_metadata(metadata_id)
+            if meta is None:
+                return store_api.result_row(
+                    run_id=run_id, metadata_id=metadata_id, number="", variant="", status="failed", error="影片已不存在"
+                )
+            number, variant = meta.number, meta.variant or ""
+            snapshots = await current_snapshots(sources, self._repo, metadata_id, number)
+            built = build_sandbox_raw(meta.raw or {}, snapshots)
+            sb = Sandbox(
+                raw=built.raw, number=number, variant=variant, gate=OfflineGate(allow_calls=payload.allow_model_calls)
+            )
+            scrape_payload = ScrapePayload(
+                number=number, content_type=meta.content_type, variant=variant, no_organize=True
+            )
+            with suppress_recorder(), sandbox(sb), offline_gate(sb.gate):
+                outcome = await self._scrape.handle(scrape_payload)
+            if sb.blocked_writes:
+                return store_api.result_row(
+                    run_id=run_id,
+                    metadata_id=metadata_id,
+                    number=number,
+                    variant=variant,
+                    status="failed",
+                    error="沙盒拦下了写操作 (程序缺陷): " + "、".join(sb.blocked_writes),
+                )
+            if not outcome.success or sb.outcome is None:
+                return store_api.result_row(
+                    run_id=run_id,
+                    metadata_id=metadata_id,
+                    number=number,
+                    variant=variant,
+                    status="failed",
+                    blocked_side_effects=sb.side_effects_blocked,
+                    error=outcome.error or "重算没有产出结果",
+                )
+            candidate = sb.outcome.metadata
+            facet_preview = await self._repo.preview_facet_names(
+                number,
+                metadata_id,
+                {
+                    "studio": candidate.studio,
+                    "publisher": candidate.publisher,
+                    "series": candidate.series,
+                    "tags": list(candidate.tags),
+                    "directors": list(candidate.directors),
+                },
+                raw=sb.raw,
+                field_sources=sb.outcome.field_sources,
+                locked_fields=sb.outcome.locked_fields,
+                tag_glyph_target=sb.outcome.tag_glyph_target,
+                rules_by_kind=rules,
+            )
+            cmp = store_api.compare(
+                meta, sb.outcome, rating_cfg, labels=sb.needs_model, raw=sb.raw, facet_preview=facet_preview
+            )
+            return store_api.result_row(
+                run_id=run_id,
+                metadata_id=metadata_id,
+                number=number,
+                variant=variant,
+                status=cmp.status,
+                comparison=cmp,
+                blocked_side_effects=sb.side_effects_blocked,
+                raw_only_sites=built.raw_only_sites,
+                sources_only_sites=built.sources_only_sites,
+                changed_sites=built.changed_sites,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("recompute failed", metadata_id=metadata_id, number=number, exc_info=True)
+            return store_api.result_row(
+                run_id=run_id,
+                metadata_id=metadata_id,
+                number=number,
+                variant=variant,
+                status="failed",
+                error=f"{type(exc).__name__}: {exc}"[:500],
+            )
+
+
+def _loads(text: str) -> list[str]:
+    return json.loads(text or "[]")
