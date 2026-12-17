@@ -236,3 +236,37 @@ async def test_placeholder_does_not_use_up_the_site_slot(tmp_path: Path) -> None
     urls = ["a", PLACEHOLDER, "https://c0.jdbstatic.com/covers/x.jpg"]
     check = await check_covers(urls, {"a": "javbus", urls[1]: "javdb", urls[2]: "javdb"}, fetch)
     assert [c["url"] for f in check.findings for c in f.candidates if c["role"] == "other"] == [urls[2]]
+
+
+@pytest.mark.asyncio
+async def test_local_cover_that_is_a_watermarked_javdb_copy_is_replaced_without_review(tmp_path: Path) -> None:
+    """本地图是带水印的 javdb 图, 新主选是干净的另一张图: 整理换掉它是想要的, 不出待审 (旧待审带原因结案)."""
+    from PIL import ImageDraw
+
+    marked = _picture(7, (800, 565))
+    draw = ImageDraw.Draw(marked)
+    for i in range(6):
+        draw.rectangle((250 + i * 50, 262, 262 + i * 50, 312), fill=(255, 255, 255))
+    jdb = "https://c0.jdbstatic.com/covers/eb/Ebb419.jpg"
+    clean_same = _picture(7, (800, 565))  # 另一站给的同一张图 (干净), 用来对照确认 javdb 那张真有水印
+    fetch = _Fetcher(tmp_path, {"a": _picture(1, (800, 565)), jdb: marked, "c": clean_same})
+    local = tmp_path / "fanart.jpg"
+    marked.save(local, "JPEG", quality=92)
+    check = await check_covers(
+        ["a", jdb, "c"], {"a": "dmm", jdb: "javdb", "c": "javbus"}, fetch, local_cover=local, keep_existing=False
+    )
+    assert ImageReviewKind.LOCAL_DIFFERS not in _kinds(check)
+    assert ImageReviewKind.LOCAL_DIFFERS in check.notes and "javdb" in check.notes[ImageReviewKind.LOCAL_DIFFERS]
+    # 本地图是干净版 (只是缺水印): 不是副本, 与新图不同照旧出待审
+    clean = tmp_path / "clean.jpg"
+    _picture(7, (800, 565)).save(clean, "JPEG", quality=92)
+    again = await check_covers(
+        ["a", jdb, "c"], {"a": "dmm", jdb: "javdb", "c": "javbus"}, fetch, local_cover=clean, keep_existing=False
+    )
+    assert ImageReviewKind.LOCAL_DIFFERS in _kinds(again)
+    # javdb 那张没有水印 (与干净对照图一样): 本地副本不算带水印的图, 照旧出待审
+    plain = _Fetcher(tmp_path, {"a": _picture(1, (800, 565)), jdb: _picture(7, (800, 565)), "c": clean_same})
+    unmarked = await check_covers(
+        ["a", jdb, "c"], {"a": "dmm", jdb: "javdb", "c": "javbus"}, plain, local_cover=clean, keep_existing=False
+    )
+    assert ImageReviewKind.LOCAL_DIFFERS in _kinds(unmarked)
