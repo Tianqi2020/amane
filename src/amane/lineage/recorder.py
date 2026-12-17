@@ -365,10 +365,15 @@ TRANSLATED_FIELDS = (MetadataField.TITLE, MetadataField.PLOT, MetadataField.TAGS
 """留痕的影片字段 (演员简介已有 ``actor_overview`` 记录, 不重复)."""
 
 
+def _stored_form(event: Any) -> str:
+    """译文事件的落库形态 (带占位符的输出还原人名后才是落库值)."""
+    return getattr(event, "stored", None) or event.output
+
+
 def translation_marks(events: Sequence[Any]) -> dict[tuple[str, str], str]:
     """(字段, 译文输出) -> ``translated:<模型>:<提示词前 12 位>``: 同一输出出现多次时取最后一次."""
     return {
-        (str(e.field), e.output): f"translated:{e.model}:{e.prompt_sha256[:12]}"
+        (str(e.field), _stored_form(e)): f"translated:{e.model}:{e.prompt_sha256[:12]}"
         for e in events
         if e.field in TRANSLATED_FIELDS
     }
@@ -392,7 +397,7 @@ def build_translation_rows(
         if event.field is MetadataField.TAGS:
             index = next((i for i, tag in enumerate(stored or []) if tag == event.output), None)
         else:
-            index = 0 if stored == event.output else None
+            index = 0 if stored == _stored_form(event) else None
         if index is not None:
             current[(field, index)] = event
     rows: list[dict[str, Any]] = []
@@ -438,12 +443,14 @@ async def record_scrape(
     keep_fields: Collection[str] = (),
     keep_links: bool = False,
     translations: Sequence[Any] = (),
+    keep_translations: bool = False,
 ) -> int:
     """写一次刮削的第二层记录, 返回判定 id (调用方据此更新 ``metadata.lineage_judgment_id``).
 
     ``keep_fields``: 按部分重刮里范围外、保持库里现值的字段 (``MetadataField`` 的名字, 第二层的字段名按 ``KEPT_LINEAGE_FIELDS`` 换算);
     ``keep_links`` 为真时外部 ID 与来源网址也算. 它们的取值行沿用上一条判定 (值没变的行原样带上来源与原始网址),
     对不上的行至少按库里合并后的 ``meta.field_sources`` 认来源, 不用这次聚合结果的 ``field_sources`` (那是没写库的值).
+    ``keep_translations``: 这次没有翻译器 (没有译文可记): 所有字段的现行译文记录原样保留, 不标为被取代.
     """
     witness = result.witness or {}
     judgment = {
@@ -510,7 +517,10 @@ async def record_scrape(
         source=source,
         decided_by=decided_by,
         translations=build_translation_rows(translations, meta, field_sources, snapshots, task_id=task_id),
-        keep_translation_fields=[str(f) for f in keep_fields],
+        keep_translation_fields=[
+            *map(str, keep_fields),
+            *(str(f) for f in TRANSLATED_FIELDS if keep_translations),
+        ],
     )
     # 字段分歧清单 (只记录, 不改值).
     await store.record_disagreements(

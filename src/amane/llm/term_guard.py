@@ -132,6 +132,15 @@ class GuardedText:
         squashed = squash(translated)
         return [t for t in (*required, *self.checks) if t not in translated and squash(t) not in squashed]
 
+    def placeholderize(self, text: str) -> str:
+        """``restore`` 的逆操作: 把已还原人名的译文里的名字换回占位符 (长名优先, 同一写法同号), 供按送翻译的写法存译文.
+        没有占位符的原文 (``terms`` 为空) 原样返回."""
+        if not self.terms:
+            return text
+        order = sorted(range(len(self.terms)), key=lambda i: (-len(self.terms[i]), i))
+        pattern = re.compile("|".join(f"(?P<g{i}>{term_pattern(self.terms[i])})" for i in order))
+        return pattern.sub(lambda m: f"{_OPEN}T{int(str(m.lastgroup)[1:]) + 1}{_CLOSE}", text)
+
     def restore(self, translated: str) -> str | None:
         """把译文里的占位符还原成原名. 出现本次范围外的标准写法占位符时返回 ``None``; 括号 / 全角等写法偏差
         只认本次范围内的编号. 必需名字是否保住由 ``missing`` 判断."""

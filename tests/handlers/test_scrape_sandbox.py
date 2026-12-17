@@ -384,7 +384,7 @@ async def test_stored_translation_becomes_the_baseline_when_cache_and_second_lay
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], tmp_path: Path
 ) -> None:
     """缓存和第二层都没有译文记录、库里简介已是合格的中文译文: 当作当前原文的译文立为基线, 不调模型; 离线只读 (不写缓存和记录, 也不算需要模型);
-    在线写一条缓存行和一条第二层记录 (来源「基线：沿用库里已有译文」); 以后原文变了 (哈希对不上) 才调模型."""
+    在线只写一条第二层记录, 不写缓存行 (来源「基线：沿用库里已有译文」); 以后原文变了 (哈希对不上) 才调模型."""
     from amane.llm.cache import BASELINE_MODEL
 
     lineage, _ = layers
@@ -423,11 +423,12 @@ async def test_stored_translation_becomes_the_baseline_when_cache_and_second_lay
     assert await lineage.current_translations(NUMBER, "") == []
     assert asked == []
 
-    # 在线: 立基线 (一条缓存行 + 一条第二层记录), 仍不调模型
+    # 在线: 立基线 (只写一条第二层记录), 仍不调模型
     online = await handler().handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True))
     assert online.success
     assert (await repo.get_metadata(metadata_id)).plot == stored_plot  # type: ignore[union-attr]
-    assert [c.model for c in await cache.candidates("あらすじ", "zh_cn", "plot")] == [BASELINE_MODEL]  # type: ignore[arg-type]
+    # 基线只对本片有证据: 只记第二层, 不写跨片共用的译文缓存
+    assert await cache.candidates("あらすじ", "zh_cn", "plot") == []  # type: ignore[arg-type]
     records = await lineage.current_translations(NUMBER, "")
     assert [(r["model"], r["output"]) for r in records if r["field"] == "plot"] == [(BASELINE_MODEL, stored_plot)]
     assert "あらすじ" not in asked
