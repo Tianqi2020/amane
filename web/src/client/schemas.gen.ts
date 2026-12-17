@@ -10583,6 +10583,7 @@ export const HotSettingsSchema = {
                     censored: [
                         'wayback_dmm',
                         'wayback_official',
+                        'wayback_mgstage',
                         'avwiki',
                         'sougouwiki_film',
                         'minnano_film',
@@ -11859,6 +11860,33 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: false
                     },
+                    wayback_mgstage: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        exit_region: 'any',
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        official_routes: {},
+                        on_demand: false,
+                        on_demand_late: false,
+                        proxy_exits: [
+                            'direct',
+                            '@pool'
+                        ],
+                        rate_limit: 0.25,
+                        rate_limit_scope: 'exit',
+                        route_by_number: true,
+                        sticky_exit: true,
+                        use_browser: 'auto',
+                        use_proxy: false
+                    },
                     wayback_official: {
                         browser_backend: [],
                         cookie: {},
@@ -12411,6 +12439,31 @@ export const IdentityDurationGapSchema = {
     description: '片长不符的细分说明 (只用于展示): 每个给了片长的站都只差一点、方向一致时, 文件可能含预告 / 特典 (更长) 或被剪短.'
 } as const;
 
+export const IdentityMgsEditionSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        runtime: {
+            type: 'integer',
+            title: 'Runtime'
+        },
+        matched: {
+            type: 'boolean',
+            title: 'Matched'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'runtime',
+        'matched'
+    ],
+    title: 'IdentityMgsEdition',
+    description: 'MGS 配信页的片长说明: DMM 只有 DVD 片长, 文件常是 MGS 配信版 (带特典, 更长). ``matched`` 为真 = 文件时长对上了 MGS 片长.'
+} as const;
+
 export const IdentityResolutionSchema = {
     type: 'string',
     enum: [
@@ -12596,6 +12649,16 @@ export const IdentityReviewItemSchema = {
             anyOf: [
                 {
                     $ref: '#/components/schemas/IdentityDurationGap'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        mgs_edition: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/IdentityMgsEdition'
                 },
                 {
                     type: 'null'
@@ -27965,6 +28028,7 @@ export const ScrapingConfigSchema = {
                         'theporndb',
                         'waap',
                         'wayback_dmm',
+                        'wayback_mgstage',
                         'wayback_official',
                         'xcity'
                     ]
@@ -28032,6 +28096,7 @@ export const ScrapingConfigSchema = {
                         'theporndb',
                         'waap',
                         'wayback_dmm',
+                        'wayback_mgstage',
                         'wayback_official',
                         'xcity'
                     ]
@@ -28117,6 +28182,7 @@ export const ScrapingConfigSchema = {
                         'theporndb',
                         'waap',
                         'wayback_dmm',
+                        'wayback_mgstage',
                         'wayback_official',
                         'xcity'
                     ]
@@ -28238,6 +28304,7 @@ export const ScrapingConfigSchema = {
                         'theporndb',
                         'waap',
                         'wayback_dmm',
+                        'wayback_mgstage',
                         'wayback_official',
                         'xcity'
                     ]
@@ -28305,6 +28372,7 @@ export const ScrapingConfigSchema = {
                         'theporndb',
                         'waap',
                         'wayback_dmm',
+                        'wayback_mgstage',
                         'wayback_official',
                         'xcity'
                     ]
@@ -30516,6 +30584,7 @@ export const SiteConfigSchema = {
                 'theporndb',
                 'waap',
                 'wayback_dmm',
+                'wayback_mgstage',
                 'wayback_official',
                 'wikipedia',
                 'xcity'
@@ -30581,6 +30650,7 @@ export const SiteConfigSchema = {
                 'theporndb',
                 'waap',
                 'wayback_dmm',
+                'wayback_mgstage',
                 'wayback_official',
                 'wikipedia',
                 'xcity'
@@ -30820,6 +30890,7 @@ export const SiteNameSchema = {
         'theporndb',
         'waap',
         'wayback_dmm',
+        'wayback_mgstage',
         'wayback_official',
         'wikipedia',
         'xcity'
