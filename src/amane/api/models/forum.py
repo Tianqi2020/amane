@@ -92,6 +92,11 @@ class ForumLinkItem(BaseModel):
     )
     extract_code: str | None = None
     unzip_password: str | None = None
+    decoded_url: str | None = Field(
+        default=None,
+        description="baidu_qr: 从二维码图片里解出的分享链接 (pan.baidu.com / yun.baidu.com; 只当文本, 不请求); 解不出为空, 界面照旧只显示图片",
+    )
+    decoded_code: str | None = Field(default=None, description="baidu_qr: 二维码链接里 pwd 参数带的提取码")
     resource_id: str
     title: str | None = None
     board_name: str | None = None
