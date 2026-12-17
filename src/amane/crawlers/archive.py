@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 from weakref import WeakKeyDictionary
 
+from ..concurrency.net_activity import net_waiting  # (fork) 任务层让位
 from ..net.errors import FailureReason, RequestError, SourceError
 from .archive_pool import ArchiveGatePool, pooled_plan  # (fork) 多出口
 from .http import capture_response
@@ -176,8 +177,9 @@ class ArchiveGate:
         if clock is not None:
             clock.begin()
         try:
-            async with asyncio.timeout(queue_limit):
-                await self._in_flight.acquire(high=self._high())
+            with net_waiting():  # (fork) 任务层让位: 等在途名额也是排队
+                async with asyncio.timeout(queue_limit):
+                    await self._in_flight.acquire(high=self._high())
         except TimeoutError:
             if clock is not None:
                 clock.abort = "queue_timeout"
@@ -210,8 +212,9 @@ class ArchiveGate:
         if clock is not None:
             clock.begin()
         try:
-            async with asyncio.timeout(limit):
-                await self._lock.acquire(high=self._high())
+            with net_waiting():  # (fork) 任务层让位: 等门也是排队
+                async with asyncio.timeout(limit):
+                    await self._lock.acquire(high=self._high())
         except TimeoutError:
             if clock is not None:
                 clock.abort = "queue_timeout"
