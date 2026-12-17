@@ -28,7 +28,7 @@ REVIEW_GAP_DAYS = 365
 """选定的单一来源日期与别的来源相差这么多天以上: 转人工审."""
 MIN_INDEPENDENT_SITES = 2
 
-_REISSUE_EDITIONS = frozenset({EditionKind.REISSUE, EditionKind.PACKAGING})
+_REISSUE_EDITIONS = frozenset({EditionKind.REISSUE, EditionKind.PACKAGING, EditionKind.BLURAY, EditionKind.RENTAL})
 
 
 @dataclass(frozen=True)
