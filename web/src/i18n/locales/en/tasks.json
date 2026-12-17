@@ -103,6 +103,8 @@
     "sources_pages_check": "Verify page originals",
     "lineage_backfill": "Backfill lineage layer",
     "outputs_check": "Verify output manifest",
+    "outputs_stale_check": "Check NFO staleness",
+    "recompute": "Offline recompute",
     "semantic_index": "Semantic index",
     "semantic_benchmark": "Benchmark",
     "actor_push": "Push actors",
@@ -740,6 +742,17 @@
       "already": "Already recorded {{value}}",
       "scanned": "Scanned {{value}} movies"
     },
+    "recompute": {
+      "total": "{{value}} in scope",
+      "done": "{{value}} computed",
+      "same": "Same {{value}}",
+      "differs": "Differs {{value}}",
+      "needsModel": "Needs model {{value}}",
+      "failed": "Failed {{value}}",
+      "duration": "{{value}}s",
+      "incomplete": "Not finished; resume with the same run id",
+      "blocked": "Writes skipped in sandbox: {{list}}"
+    },
     "outputsCheck": {
       "scanned": "{{value}} files checked",
       "ok": "{{value}} match",
@@ -757,6 +770,21 @@
         "replaced": "Replaced",
         "unreadable": "Unreadable"
       }
+    },
+    "outputsStaleCheck": {
+      "status": {
+        "current": "Current",
+        "stale_values": "Values changed",
+        "stale_settings": "Settings changed",
+        "sources_changed_only": "Only sources changed",
+        "no_basis": "No basis",
+        "metadata_gone": "Movie gone",
+        "lineage_unavailable": "Lineage unavailable"
+      },
+      "checked": "Checked {{value}} NFOs",
+      "duration": "{{value}} s",
+      "byField": "Changed fields: {{list}}",
+      "truncated": "Only the first are listed; see the full list under Needs rewrite in the output manifest on the data page"
     }
   },
   "status": {
@@ -793,6 +821,8 @@
       "sources_pages_check": "Verify page originals",
       "lineage_backfill": "Backfill lineage layer",
       "outputs_check": "Verify output manifest",
+      "outputs_stale_check": "Check NFO staleness",
+      "recompute": "Offline recompute",
       "semantic_index": "Semantic index",
       "semantic_benchmark": "Benchmark",
       "actor_push": "Push actors",

@@ -320,6 +320,10 @@ class TaskType(StrEnum):
     FILE_MARKS = "file_marks"  # (fork)
     ACTOR_DUP_MERGE = "actor_dup_merge"
     REVIEW_REJUDGE = "review_rejudge"  # (fork) 冲突审核「重审」
+    OUTPUTS_STALE_CHECK = "outputs_stale_check"  # (fork) NFO 过期检查 (只读清单 / 第二层 / 主库, 不读 NAS)
+    RECOMPUTE = (
+        "recompute"  # (fork) 离线重算: 按当前规则与来源库快照重算第二层 / 第三层, 与库里当前值比对 (只算不写主库)
+    )
 
 
 class GenreMappingAction(StrEnum):

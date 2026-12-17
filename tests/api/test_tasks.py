@@ -205,6 +205,8 @@ class TestSubmitTask:
                 TaskType.FORUM_SEARCH,
                 TaskType.FILE_MARKS,
                 TaskType.REVIEW_REJUDGE,
+                TaskType.RECOMPUTE,  # 只经 /recompute 提交
+                TaskType.OUTPUTS_STALE_CHECK,  # 只经 /outputs/stale-check 提交
             }
         )
         assert not missing, f"TaskSubmission missing: {missing}. Add submission model to TaskSubmission union."

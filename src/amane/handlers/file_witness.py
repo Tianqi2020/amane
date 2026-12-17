@@ -120,11 +120,14 @@ async def build_file_witness(
     duration_percent: float,
     duration_minutes: float,
     tag_rules: Sequence[Any] = (),
+    allow_disk: bool = True,
 ) -> FileWitness | None:
-    """从库里构建用户文件的证据; 不依赖载荷带不带文件 (按条目重刮时 ``bound`` 是条目已绑定的文件). 没有可比的值时 None."""
+    """从库里构建用户文件的证据; 不依赖载荷带不带文件 (按条目重刮时 ``bound`` 是条目已绑定的文件). 没有可比的值时 None.
+
+    ``allow_disk`` 为假 (离线重算) 时不去文件旁找旧 NFO, 退回用库里 ``raw`` 里的 ``local_nfo`` 快照."""
     prior = await repo.get_metadata_by_number(number, variant)
     nfo: MediaMetadata | None = None
-    if bound is not None:
+    if bound is not None and allow_disk:
         found = await find_legacy_nfo(Path(bound.path), number)
         if found is not None:
             nfo = parse_nfo(found.content, number, tag_rules=list(tag_rules))

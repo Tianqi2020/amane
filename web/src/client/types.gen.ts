@@ -11334,6 +11334,28 @@ export type OutputItem = {
      * 核对说明; NFO 被改时是差异摘要
      */
     check_detail?: string | null;
+    /**
+     * Stale Status
+     *
+     * NFO 过期检查: current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable; 空表示没检查过
+     */
+    stale_status?: string | null;
+    /**
+     * Stale Fields
+     *
+     * 值变了的 NFO 字段 (JSON 数组文本)
+     */
+    stale_fields?: string | null;
+    /**
+     * Stale Checked At
+     */
+    stale_checked_at?: string | null;
+    /**
+     * Has Basis
+     *
+     * 这一行记了写出时的依据 (NFO)
+     */
+    has_basis?: boolean;
 };
 
 /**
@@ -11515,6 +11537,21 @@ export type OutputsLastCheck = {
 };
 
 /**
+ * OutputsLastStaleCheck
+ */
+export type OutputsLastStaleCheck = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+    /**
+     * Finished At
+     */
+    finished_at?: string | null;
+    result: OutputsStaleCheckResult;
+};
+
+/**
  * OutputsLibraryCount
  */
 export type OutputsLibraryCount = {
@@ -11552,6 +11589,194 @@ export type OutputsListResponse = {
      * Limit
      */
     limit: number;
+};
+
+/**
+ * OutputsStaleCheckRequest
+ */
+export type OutputsStaleCheckRequest = {
+    /**
+     * Library Id
+     *
+     * 只检查这个库
+     */
+    library_id?: number | null;
+    /**
+     * Metadata Id
+     *
+     * 只检查这部片
+     */
+    metadata_id?: number | null;
+};
+
+/**
+ * OutputsStaleCheckResponse
+ */
+export type OutputsStaleCheckResponse = {
+    /**
+     * Task Id
+     */
+    task_id: number;
+};
+
+/**
+ * OutputsStaleCheckResult
+ */
+export type OutputsStaleCheckResult = {
+    /**
+     * Type
+     */
+    type?: 'outputs_stale_check';
+    /**
+     * Checked
+     */
+    checked?: number;
+    /**
+     * Counts
+     *
+     * 状态 -> 条数 (current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable)
+     */
+    counts?: {
+        [key: string]: number;
+    };
+    /**
+     * By Library
+     */
+    by_library?: {
+        [key: string]: {
+            [key: string]: number;
+        };
+    };
+    /**
+     * By Field
+     *
+     * 值变了的字段 -> 涉及的 NFO 数
+     */
+    by_field?: {
+        [key: string]: number;
+    };
+    /**
+     * Problems
+     *
+     * 需要重写的 NFO (最多 200 条; 完整明细按 `GET /outputs/stale` 分页看)
+     */
+    problems?: Array<OutputsStaleProblem>;
+    /**
+     * Truncated
+     */
+    truncated?: boolean;
+    /**
+     * Duration S
+     */
+    duration_s?: number;
+};
+
+/**
+ * OutputsStaleItem
+ */
+export type OutputsStaleItem = {
+    /**
+     * Id
+     *
+     * 清单行 id
+     */
+    id: number;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Library Id
+     */
+    library_id?: number | null;
+    /**
+     * Metadata Id
+     */
+    metadata_id?: number | null;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Status
+     *
+     * 过期检查状态; 空表示还没检查过 (status=unchecked 时)
+     */
+    status?: string | null;
+    /**
+     * Changed Fields
+     */
+    changed_fields?: Array<string>;
+    /**
+     * Detail
+     */
+    detail?: string | null;
+    /**
+     * Checked At
+     */
+    checked_at?: string | null;
+};
+
+/**
+ * OutputsStaleListResponse
+ */
+export type OutputsStaleListResponse = {
+    /**
+     * Items
+     */
+    items: Array<OutputsStaleItem>;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Offset
+     */
+    offset: number;
+    /**
+     * Limit
+     */
+    limit: number;
+};
+
+/**
+ * OutputsStaleProblem
+ */
+export type OutputsStaleProblem = {
+    /**
+     * Id
+     *
+     * 清单行 id
+     */
+    id: number;
+    /**
+     * Path
+     */
+    path: string;
+    /**
+     * Library Id
+     */
+    library_id?: number | null;
+    /**
+     * Metadata Id
+     */
+    metadata_id?: number | null;
+    /**
+     * Number
+     */
+    number?: string | null;
+    /**
+     * Status
+     *
+     * stale_values / stale_settings
+     */
+    status: string;
+    /**
+     * Changed Fields
+     *
+     * 值变了的 NFO 字段
+     */
+    changed_fields?: Array<string>;
 };
 
 /**
@@ -11621,6 +11846,15 @@ export type OutputsSummaryResponse = {
         [key: string]: number;
     };
     last_check?: OutputsLastCheck | null;
+    /**
+     * Stale Counts
+     *
+     * NFO 当前行按最近一次过期检查状态的条数
+     */
+    stale_counts?: {
+        [key: string]: number;
+    };
+    last_stale_check?: OutputsLastStaleCheck | null;
 };
 
 /**
@@ -13223,6 +13457,440 @@ export type ReasoningDeltaRow = {
      * Text
      */
     text: string;
+};
+
+/**
+ * RecomputeAdoptRequest
+ */
+export type RecomputeAdoptRequest = {
+    /**
+     * Metadata Ids
+     */
+    metadata_ids: Array<number>;
+    /**
+     * Digests
+     *
+     * 审过的候选摘要 (影片 id -> 结果项的 digest); 给出时与当前结果不等的拒绝采用并提示重算
+     */
+    digests?: {
+        [key: string]: string;
+    } | null;
+};
+
+/**
+ * RecomputeAdoptResponse
+ */
+export type RecomputeAdoptResponse = {
+    /**
+     * Submitted
+     */
+    submitted: number;
+    /**
+     * Skipped
+     *
+     * 没有「有差异」的当前结果的影片 id (没排任务)
+     */
+    skipped?: Array<number>;
+    /**
+     * Stale
+     *
+     * 审过之后又重算过、候选摘要对不上的影片 id (没排任务, 请重新审)
+     */
+    stale?: Array<number>;
+    /**
+     * Task Ids
+     */
+    task_ids?: Array<number>;
+};
+
+/**
+ * RecomputeResult
+ */
+export type RecomputeResult = {
+    /**
+     * Type
+     */
+    type?: 'recompute';
+    /**
+     * Run Id
+     */
+    run_id?: string;
+    /**
+     * Scope
+     */
+    scope?: string;
+    /**
+     * Total
+     */
+    total?: number;
+    /**
+     * Done
+     */
+    done?: number;
+    /**
+     * Same
+     */
+    same?: number;
+    /**
+     * Differs
+     */
+    differs?: number;
+    /**
+     * Needs Model
+     */
+    needs_model?: number;
+    /**
+     * Failed
+     */
+    failed?: number;
+    /**
+     * By Field
+     *
+     * 差异按字段计数
+     */
+    by_field?: {
+        [key: string]: number;
+    };
+    /**
+     * Blocked Side Effects
+     *
+     * 沙盒里跳过的写操作及涉及的片数
+     */
+    blocked_side_effects?: {
+        [key: string]: number;
+    };
+    /**
+     * Last Id
+     */
+    last_id?: number | null;
+    /**
+     * Complete
+     */
+    complete?: boolean;
+    /**
+     * Duration S
+     */
+    duration_s?: number;
+};
+
+/**
+ * RecomputeResultDetail
+ */
+export type RecomputeResultDetail = {
+    /**
+     * Run Id
+     */
+    run_id: string;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
+    /**
+     * Status
+     */
+    status: 'same' | 'differs' | 'needs_model' | 'failed';
+    /**
+     * Changed Fields
+     */
+    changed_fields?: Array<string>;
+    /**
+     * Needs Model
+     *
+     * 闸门记下的需要模型的步骤 (translate:title ...)
+     */
+    needs_model?: Array<string>;
+    /**
+     * Locked Fields
+     *
+     * 候选与库里不同、但被锁定的字段
+     */
+    locked_fields?: Array<string>;
+    /**
+     * Blocked Side Effects
+     */
+    blocked_side_effects?: Array<string>;
+    /**
+     * Raw Only Sites
+     */
+    raw_only_sites?: Array<string>;
+    /**
+     * Sources Only Sites
+     */
+    sources_only_sites?: Array<string>;
+    /**
+     * Changed Sites
+     *
+     * 两处都有、但内容不同的站 (沙盒用来源库的)
+     */
+    changed_sites?: Array<string>;
+    /**
+     * Spelling Only
+     *
+     * 差异里只是写法不同的字段 (match_key 相同)
+     */
+    spelling_only?: Array<string>;
+    /**
+     * Digest
+     *
+     * 可采用候选的摘要; 采用时回传, 与当前结果不等就拒绝
+     */
+    digest?: string | null;
+    /**
+     * Error
+     */
+    error?: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Detail
+     *
+     * 字段 -> {stored, candidate}
+     */
+    detail?: {
+        [key: string]: {
+            [key: string]: unknown;
+        };
+    };
+};
+
+/**
+ * RecomputeResultItem
+ */
+export type RecomputeResultItem = {
+    /**
+     * Run Id
+     */
+    run_id: string;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Variant
+     */
+    variant?: string;
+    /**
+     * Status
+     */
+    status: 'same' | 'differs' | 'needs_model' | 'failed';
+    /**
+     * Changed Fields
+     */
+    changed_fields?: Array<string>;
+    /**
+     * Needs Model
+     *
+     * 闸门记下的需要模型的步骤 (translate:title ...)
+     */
+    needs_model?: Array<string>;
+    /**
+     * Locked Fields
+     *
+     * 候选与库里不同、但被锁定的字段
+     */
+    locked_fields?: Array<string>;
+    /**
+     * Blocked Side Effects
+     */
+    blocked_side_effects?: Array<string>;
+    /**
+     * Raw Only Sites
+     */
+    raw_only_sites?: Array<string>;
+    /**
+     * Sources Only Sites
+     */
+    sources_only_sites?: Array<string>;
+    /**
+     * Changed Sites
+     *
+     * 两处都有、但内容不同的站 (沙盒用来源库的)
+     */
+    changed_sites?: Array<string>;
+    /**
+     * Spelling Only
+     *
+     * 差异里只是写法不同的字段 (match_key 相同)
+     */
+    spelling_only?: Array<string>;
+    /**
+     * Digest
+     *
+     * 可采用候选的摘要; 采用时回传, 与当前结果不等就拒绝
+     */
+    digest?: string | null;
+    /**
+     * Error
+     */
+    error?: string | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+};
+
+/**
+ * RecomputeResultsResponse
+ */
+export type RecomputeResultsResponse = {
+    /**
+     * Items
+     */
+    items: Array<RecomputeResultItem>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * RecomputeRunItem
+ */
+export type RecomputeRunItem = {
+    /**
+     * Run Id
+     */
+    run_id: string;
+    /**
+     * Scope
+     */
+    scope: string;
+    /**
+     * Params
+     */
+    params?: {
+        [key: string]: unknown;
+    };
+    /**
+     * State
+     */
+    state: 'running' | 'done' | 'interrupted' | 'failed' | string;
+    /**
+     * Total
+     */
+    total?: number;
+    /**
+     * Done
+     */
+    done?: number;
+    /**
+     * Counts
+     *
+     * 状态计数 (same / differs / needs_model / failed), 差异按 field:<名>, 跳过的写操作按 blocked:<名>
+     */
+    counts?: {
+        [key: string]: number;
+    };
+    /**
+     * Last Id
+     */
+    last_id?: number | null;
+    /**
+     * Task Id
+     */
+    task_id?: number | null;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Finished At
+     */
+    finished_at?: string | null;
+};
+
+/**
+ * RecomputeRunsResponse
+ */
+export type RecomputeRunsResponse = {
+    /**
+     * Items
+     */
+    items: Array<RecomputeRunItem>;
+};
+
+/**
+ * RecomputeStartRequest
+ *
+ * 发起离线重算 (字段同 ``RecomputePayload``).
+ */
+export type RecomputeStartRequest = {
+    /**
+     * Scope
+     */
+    scope?: 'all' | 'metadata_ids' | 'rule_change_id' | 'stale_since';
+    /**
+     * Metadata Ids
+     *
+     * scope=metadata_ids 时的影片 id
+     */
+    metadata_ids?: Array<number>;
+    /**
+     * Rule Change Id
+     *
+     * scope=rule_change_id: 规则变更登记编号 (如 PR142), 范围是还没按它重跑过的影片
+     */
+    rule_change_id?: string | null;
+    /**
+     * Stale Since
+     *
+     * scope=stale_since: 最近一次判定早于这个时刻 (或没有判定) 的影片
+     */
+    stale_since?: string | null;
+    /**
+     * Allow Model Calls
+     *
+     * 允许调用模型 (翻译 / 裁决); 默认不调, 需要模型的字段只记「需要模型」
+     */
+    allow_model_calls?: boolean;
+    /**
+     * Max Per Second
+     *
+     * 每秒最多重算这么多部
+     */
+    max_per_second?: number;
+    /**
+     * Batch
+     *
+     * 每批部数; 每批结束写一次进度与结果
+     */
+    batch?: number;
+    /**
+     * Run Id
+     *
+     * 续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做
+     */
+    run_id?: string | null;
+    /**
+     * After Id
+     *
+     * 只做 id 大于它的影片 (续跑时缺省取这次运行记下的 last_id)
+     */
+    after_id?: number | null;
+};
+
+/**
+ * RecomputeStartResponse
+ */
+export type RecomputeStartResponse = {
+    /**
+     * Task Id
+     */
+    task_id: number;
 };
 
 /**
@@ -16596,6 +17264,22 @@ export type SourcesBackfillResult = {
      */
     r18dev_recheck_missing?: number;
     /**
+     * R18Dev Hint Conflict
+     */
+    r18dev_hint_conflict?: number;
+    /**
+     * R18Dev Edition Info Lost
+     */
+    r18dev_edition_info_lost?: number;
+    /**
+     * R18Dev Hint Ambiguous
+     */
+    r18dev_hint_ambiguous?: number;
+    /**
+     * R18Dev Exact Hits
+     */
+    r18dev_exact_hits?: number;
+    /**
      * R18Dev Edition Mismatch
      */
     r18dev_edition_mismatch?: number;
@@ -18163,6 +18847,10 @@ export type TaskResponse = {
     } & SourcesPagesCheckResult) | ({
         type: 'outputs_check';
     } & OutputsCheckResult) | ({
+        type: 'recompute';
+    } & RecomputeResult) | ({
+        type: 'outputs_stale_check';
+    } & OutputsStaleCheckResult) | ({
         type: 'facet_dedup';
     } & FacetDedupResult) | ({
         type: 'facet_names_sync';
@@ -18288,7 +18976,7 @@ export type TaskStatus = 'queued' | 'running' | 'done' | 'failed';
 /**
  * TaskType
  */
-export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'sources_pages_check' | 'lineage_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'forum_search' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge';
+export type TaskType = 'scrape' | 'organize' | 'refresh' | 'cleanup' | 'upscale' | 'r18_import' | 'actor_scrape' | 'rescrape' | 'scan_invalid' | 'delete' | 'semantic_index' | 'semantic_benchmark' | 'actor_push' | 'test_mode_undo' | 'series_refresh' | 'discard' | 'discard_restore' | 'facet_dedup' | 'nfo_field_sync' | 'video_info_backfill' | 'poster_upscale' | 'tag_translation_repair' | 'nfo_tag_repair' | 'genre_canonicalize' | 'tag_translate_leftover' | 'actor_overview_translate' | 'legacy_cleanup' | 'discard_movie_nfo' | 'sources_backfill' | 'sources_pages_check' | 'lineage_backfill' | 'facet_names_sync' | 'outputs_check' | 'performer_flag_sync' | 'performer_flag_recompute' | 'javlibrary_sync' | 'forum_search' | 'file_marks' | 'actor_dup_merge' | 'review_rejudge' | 'outputs_stale_check' | 'recompute';
 
 /**
  * TaskWorkerHoldRequest
@@ -23335,6 +24023,236 @@ export type CheckOutputsResponses = {
 };
 
 export type CheckOutputsResponse = CheckOutputsResponses[keyof CheckOutputsResponses];
+
+export type StaleCheckOutputsData = {
+    body: OutputsStaleCheckRequest;
+    path?: never;
+    query?: never;
+    url: '/api/outputs/stale-check';
+};
+
+export type StaleCheckOutputsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type StaleCheckOutputsError = StaleCheckOutputsErrors[keyof StaleCheckOutputsErrors];
+
+export type StaleCheckOutputsResponses = {
+    /**
+     * Successful Response
+     */
+    202: OutputsStaleCheckResponse;
+};
+
+export type StaleCheckOutputsResponse = StaleCheckOutputsResponses[keyof StaleCheckOutputsResponses];
+
+export type ListStaleData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Status
+         *
+         * 过期检查状态: current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable; needs_rewrite = stale_values 或 stale_settings; unchecked = 还没检查过
+         */
+        status?: string | null;
+        /**
+         * Library Id
+         */
+        library_id?: number | null;
+        /**
+         * Metadata Id
+         */
+        metadata_id?: number | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/outputs/stale';
+};
+
+export type ListStaleErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListStaleError = ListStaleErrors[keyof ListStaleErrors];
+
+export type ListStaleResponses = {
+    /**
+     * Successful Response
+     */
+    200: OutputsStaleListResponse;
+};
+
+export type ListStaleResponse = ListStaleResponses[keyof ListStaleResponses];
+
+export type RecomputeStartData = {
+    body: RecomputeStartRequest;
+    path?: never;
+    query?: never;
+    url: '/api/recompute';
+};
+
+export type RecomputeStartErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecomputeStartError = RecomputeStartErrors[keyof RecomputeStartErrors];
+
+export type RecomputeStartResponses = {
+    /**
+     * Successful Response
+     */
+    202: RecomputeStartResponse;
+};
+
+export type RecomputeStartResponse2 = RecomputeStartResponses[keyof RecomputeStartResponses];
+
+export type RecomputeListRunsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/recompute/runs';
+};
+
+export type RecomputeListRunsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecomputeListRunsError = RecomputeListRunsErrors[keyof RecomputeListRunsErrors];
+
+export type RecomputeListRunsResponses = {
+    /**
+     * Successful Response
+     */
+    200: RecomputeRunsResponse;
+};
+
+export type RecomputeListRunsResponse = RecomputeListRunsResponses[keyof RecomputeListRunsResponses];
+
+export type RecomputeListResultsData = {
+    body?: never;
+    path: {
+        /**
+         * Run Id
+         */
+        run_id: string;
+    };
+    query?: {
+        /**
+         * Status
+         */
+        status?: string | null;
+        /**
+         * Field
+         */
+        field?: string | null;
+        /**
+         * Page
+         */
+        page?: number;
+        /**
+         * Page Size
+         */
+        page_size?: number;
+    };
+    url: '/api/recompute/runs/{run_id}/results';
+};
+
+export type RecomputeListResultsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecomputeListResultsError = RecomputeListResultsErrors[keyof RecomputeListResultsErrors];
+
+export type RecomputeListResultsResponses = {
+    /**
+     * Successful Response
+     */
+    200: RecomputeResultsResponse;
+};
+
+export type RecomputeListResultsResponse = RecomputeListResultsResponses[keyof RecomputeListResultsResponses];
+
+export type RecomputeGetResultData = {
+    body?: never;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/recompute/results/{metadata_id}';
+};
+
+export type RecomputeGetResultErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecomputeGetResultError = RecomputeGetResultErrors[keyof RecomputeGetResultErrors];
+
+export type RecomputeGetResultResponses = {
+    /**
+     * Successful Response
+     */
+    200: RecomputeResultDetail;
+};
+
+export type RecomputeGetResultResponse = RecomputeGetResultResponses[keyof RecomputeGetResultResponses];
+
+export type RecomputeAdoptData = {
+    body: RecomputeAdoptRequest;
+    path?: never;
+    query?: never;
+    url: '/api/recompute/adopt';
+};
+
+export type RecomputeAdoptErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RecomputeAdoptError = RecomputeAdoptErrors[keyof RecomputeAdoptErrors];
+
+export type RecomputeAdoptResponses = {
+    /**
+     * Successful Response
+     */
+    202: RecomputeAdoptResponse;
+};
+
+export type RecomputeAdoptResponse2 = RecomputeAdoptResponses[keyof RecomputeAdoptResponses];
 
 export type SyncPerformerFlagData = {
     body?: never;

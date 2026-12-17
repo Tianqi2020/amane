@@ -91,5 +91,88 @@
     "body": "当前取自 {{chosen}}, 多数独立来源给的是: {{majority}}",
     "useSite": "改用 {{site}} (并锁定)",
     "lockNote": "换源后这个字段会锁定, 不再随刮削更新, 可在详情页解锁."
+  },
+  "recompute": {
+    "title": "离线重算",
+    "description": "用来源库里的快照、按当前规则与设置把刮削管线在沙盒里重算一遍, 与库里现在的值比对; 不请求网站、不写库、不写文件, 默认不调模型. 看过差异后可以选中「采用」.",
+    "start": "开始重算",
+    "started": "已提交离线重算任务",
+    "startFailed": "提交失败",
+    "scope": {
+      "label": "范围",
+      "all": "全部影片",
+      "rule_change_id": "按规则变更 (还没按它重跑的)",
+      "stale_since": "最近一次判定早于某时刻的",
+      "metadata_ids": "指定影片 id"
+    },
+    "ruleId": "规则变更编号 (如 PR142)",
+    "ids": "影片 id (空格或逗号分隔)",
+    "rate": "每秒几部",
+    "allowModel": "允许调用模型",
+    "allowModelNote": "打开后重算会真的请求翻译 / 裁决模型 (产生费用与耗时); 默认关闭, 需要模型的字段只记「需要模型」.",
+    "noRuns": "还没有运行记录.",
+    "noResults": "没有符合条件的结果.",
+    "col": {
+      "run": "运行",
+      "scope": "范围",
+      "progress": "进度",
+      "updated": "更新时间"
+    },
+    "state": {
+      "running": "进行中",
+      "done": "已完成",
+      "interrupted": "已中断 (可续跑)",
+      "failed": "失败"
+    },
+    "status": {
+      "differs": "有差异",
+      "needs_model": "需要模型",
+      "failed": "失败",
+      "same": "一致"
+    },
+    "fieldFilter": "只看这个字段有差异的",
+    "details": "明细",
+    "needsModelSteps": "需要模型的步骤: {{list}}",
+    "lockedFields": "候选与库里不同但被锁定的字段: {{list}}",
+    "rawOnlySites": "来源库没有当前快照、用库里旧快照的站: {{list}}",
+    "adopt": "采用选中的 ({{n}}) · 只刮削, 不整理",
+    "adoptNote": "采用 = 对选中的片按来源库快照重新刮削并写库 (不请求网站、不调模型、不整理落盘). 注意: 采用不是纯离线, 会下载 / 物化图片, 并可能排演员刮削等后续任务.",
+    "adopted": "已排 {{n}} 个采用任务, 跳过 {{skipped}} 部",
+    "adoptFailed": "采用失败",
+    "staleSince": "判定早于 (本地时间)",
+    "resume": "续跑",
+    "spellingOnly": "仅写法不同",
+    "changedSites": "来源库当前快照与库里记的不同的站: {{list}}",
+    "adoptStale": "{{n}} 部的结果在你审过之后又重算过, 已拒绝采用, 请刷新后重新核对.",
+    "adoptConfirmTitle": "采用选中的重算结果?",
+    "adoptConfirmMessage": "将对选中的 {{n}} 部片重新刮削并写库 (不整理). 这一步会联网下载图片、可能排演员刮削等后续任务, 不是纯离线.",
+    "adoptConfirmLabel": "采用",
+    "latestOnlyNote": "每部片只留最新一次的重算结果: 之后别的运行重算过同一部片, 这里就看不到它了.",
+    "adoptNetworkNote": "注意: 采用不是纯离线, 会下载 / 物化图片, 并可能排演员刮削等后续任务.",
+    "fields": {
+      "title": "标题",
+      "release": "发行日期",
+      "release_physical": "实体发行日",
+      "release_digital": "配信日",
+      "runtime": "片长",
+      "plot": "简介",
+      "studio": "片商",
+      "publisher": "发行商",
+      "series": "系列",
+      "actors": "演员",
+      "tags": "标签",
+      "directors": "导演",
+      "scores": "各站评分",
+      "rating": "综合评分",
+      "external_ids": "外部 ID",
+      "source_urls": "来源网址"
+    },
+    "steps": {
+      "translate": "翻译",
+      "adjudicate": "裁决",
+      "genre_judge": "类别判定",
+      "facet_dedup": "分类查重",
+      "cli": "本机模型"
+    }
   }
 }

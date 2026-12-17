@@ -112,6 +112,7 @@ from ..enums import ActorGender, DownloadableResource, Language, MetadataField, 
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
+from ..llm import offline
 from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
@@ -210,6 +211,12 @@ from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .rescue_failures import record_rescue_report  # (fork)
 from .scrape_parts import PartsScope, covers_missing, image_sites, sites_without_snapshot  # (fork) 按部分重刮
+from .scrape_sandbox import (
+    SandboxOutcome,
+    build_sandbox_raw,
+    current_sandbox,
+    current_snapshots,
+)  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
@@ -388,7 +395,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._hot_source = hot_source
         """注入后, 翻译 / 图片两步各自在开始前经它重取设置与翻译器; 没注入时用下面构造时的那份."""
         self._adjudicator = adjudicator
-        self._repo = repo
+        self._store_repo = repo
         self._cast_roster = CastRosterCache(repo)  # (fork)
         self._factory = factory
         self._config = pipeline_config
@@ -410,6 +417,21 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             for d in catalog
             if d.rescue_fields
         }
+
+    @property
+    def _repo(self) -> Repository:
+        """真仓库; 离线重算的沙盒里换成 ``SandboxRepo`` (只读, 这部片的快照来自来源库), 其它任务看到的就是真仓库."""
+        sb = current_sandbox()
+        return self._store_repo if sb is None else sb.guard(self._store_repo)
+
+    @_repo.setter
+    def _repo(self, repo: Repository) -> None:
+        self._store_repo = repo
+
+    async def report_progress(self, current: int, total: int, message: str = "") -> None:
+        if current_sandbox() is not None:
+            return  # 离线重算借用这个处理器算一部片: 进度属于重算任务, 不能写到处理器上挂着的别的任务的回调里
+        await super().report_progress(current, total, message)
 
     def _hot(self) -> HotSettings:
         return self._hot_source.hot() if self._hot_source is not None else self._config
@@ -441,10 +463,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             cast_roster_scope(roster),
             edition_rows_scope(),
         ):
+            if payload.offline and offline.current_gate() is None:
+                with offline.offline_gate(
+                    offline.OfflineGate()
+                ):  # 离线刮削: 模型闸门不放行 (重算的沙盒里闸门已由重算任务设好)
+                    return await self._handle(payload)
             return await self._handle(payload)
 
     async def _handle(self, payload: ScrapePayload) -> TaskResult[ScrapeResult]:
         bind_contextvars(number=payload.number)
+        sb = (
+            current_sandbox()
+        )  # 离线重算 (RECOMPUTE) 的沙盒: 为 None 时下面所有 ``sb`` 分支都不走, 行为与没有它时完全一样
 
         # 聚合 (站点路由、字段语言、旧 NFO 门槛) 与旧 NFO 裁决器同站点工厂一样是处理器构造时那一代, 用 ``_config`` 而不经
         # HotSource (工厂不会随之换代, 混用会让路由与站点实例对不上); 只有翻译与图片两步各自再取最新的.
@@ -470,6 +500,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 启用 metadata 缓存时读取 raw 快照.
         use_metadata_cache = CacheKind.metadata in payload.use_cache or scope.active
         db_data = await self._repo.get_metadata_by_number(payload.number, variant) if use_metadata_cache else None
+        if payload.offline and sb is None and db_data is not None:
+            db_data = await self._offline_snapshots(
+                db_data
+            )  # 与离线重算同一份快照 (来源库当前行), 采用结果才与审过的候选一致
         if scope.active and db_data is None:  # (fork) 没有条目就没有快照可复用, 只重做一部分无从谈起
             rec.warning("partial rescrape without an entry", parts=sorted(str(p) for p in scope.parts))
             return TaskResult(success=False, error=f"番号 {payload.number} 还没刮过, 不能只重做一部分, 请整部刮削")
@@ -479,7 +513,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if db_data is not None and payload.fresh_sites
             else (db_data.raw if db_data is not None else None)
         )
-        if db_data is not None and db_data.raw:
+        if sb is not None and db_data is None:
+            return TaskResult(success=False, error=f"番号 {payload.number} 还没有条目, 无从离线重算")
+        if db_data is not None and db_data.raw and sb is None:
             rec.write_raw_cache(cache_raw or {})
 
         # 校验 content_type 路由; 无资格站点则失败.
@@ -488,6 +524,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 不依赖载荷标记 (库扫描与重启前已入队的任务载荷里没有它).
         read_legacy_nfo = payload.legacy_nfo or (start_hot.nfo_import.auto_on_scrape and file is not None)
         read_legacy_nfo = read_legacy_nfo and scope.reads_text  # (fork) 只重做图片时不读旧 NFO
+        if sb is not None:
+            read_legacy_nfo = (
+                False  # 沙盒不读磁盘上的旧 NFO: 走库里 raw 里的 ``local_nfo`` 快照比对 (``_import_nfo_snapshot``)
+            )
         # 旧 NFO 与网上比先后用剔除 ``local_nfo`` 之前的来源顺序.
         order = OrderRule(frozenset(start_hot.nfo_import.order_fields), tuple(route or ()))
         if read_legacy_nfo and route:
@@ -528,6 +568,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         rescue = [site for site in rescue if site in on_demand or site not in {str(s) for s in route}]
         # (fork) 只补抓指定的站 / 按部分重刮: 兜底链原样保留 (没点名的兜底站只读库里的快照, 不请求, 见下面的 ``cache_only_sites``),
         # 这样兜底站补过的字段、自动补的共演与兜底快照的 ``_stale`` 都不会因为这次范围窄而被改写. 点名的兜底站照常按第三段的触发条件请求.
+        if sb is not None or payload.offline:
+            rescue = []  # 离线 / 沙盒不请求兜底站; 按需站只用库里的旧快照 (与没有触发条件时一样), 不登告警
+            on_demand = []
         if ambiguous:
             # 同号有兄弟条目却区分不了是哪一部: 站点结果可能是另一部片, 只用文件旁的旧 NFO, 不核对网上结果, 也不请求兜底来源.
             route = [SiteName.LOCAL_NFO]
@@ -605,7 +648,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 仅当本次可用来源声明需要指纹时计算 oshash.
         file_hash = file.oshash if file else None
-        if file is not None and file_hash is None and any(name in self._file_hash_sources for name in crawlers):
+        if (
+            sb is None
+            and file is not None
+            and file_hash is None
+            and any(name in self._file_hash_sources for name in crawlers)
+        ):
             file_hash = await ensure_oshash(self._repo, file)
 
         # 文件实际总时长 (多段 CD 取合计; 没读过或缺一段为 None): 旧 NFO 的文件时长判据与来源按片长挑同号异片都用它.
@@ -643,6 +691,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 duration_percent=start_hot.video_info.duration_tolerance_percent,
                 duration_minutes=start_hot.video_info.duration_tolerance_minutes,
                 tag_rules=[self._config.nfo.tags, NfoConfig().tags],
+                allow_disk=sb is None,  # 沙盒不读 NAS 上的旧 NFO 文件
             )
         )
 
@@ -667,7 +716,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 出站: 执行获取图 (execute_graph), 声明依赖的来源在第二段; 按 use_cache 复用 raw 快照.
         # 只补抓指定的站: 其余站只用库里的快照 (见 ``cache_only_sites``).
         only = {str(site) for site in fetch_sites}
-        limited = bool(payload.only_sites) or scope.active  # (fork)
+        limited = (
+            bool(payload.only_sites) or scope.active or sb is not None or payload.offline
+        )  # (fork) 离线: 所有站只用缓存
         # 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的旧快照: 不论是否用缓存, 都从库里取来参与聚合.
         stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
         with (
@@ -811,7 +862,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 第一层 (来源库): 聚合全部做完 (主聚合 / 兜底 / 窄化 / 试判), 在任何提前返回、翻译、取图、写库之前写 (全部站失败也记尝试).
             # 兜底 / 旧 NFO 导入 / 试判途中出异常或被取消时, 已收集的观测与尝试也照写 (shield: 取消时写入不被打断).
             # 在进入第二层 lineage_write 的范围之前, 不进它的事务; 顺序仍是第一层 -> 第二层 -> 主库.
-            source_hashes = await asyncio.shield(self._record_sources(collector, payload, variant))
+            if sb is None:
+                source_hashes = await asyncio.shield(self._record_sources(collector, payload, variant))
+            else:
+                source_hashes = {}
+                sb.block("record_sources")
 
         # 用户文件的证据胜出或定不下之后, 没有站可取值的字段改用旧 NFO 的值 / 保留库里原值 (旧 NFO 导入定过值的字段不受影响).
         result.witness_filled = await apply_witness_fallback(self._repo, result, witness, payload.number, variant)
@@ -830,11 +885,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if not result.raw and not result.identity_raw:
             current().warning("no data found from any source", failed_sites=result.failed_sites)
             # 全部失败也不能让库里的旧快照没有交代: 条目已存在时给它们标 _stale (只写 raw 一列).
-            await self._repo.mark_raw_stale(
-                payload.number,
-                variant=variant,
-                plan=self._stale_plan(result, route, rescue, ambiguous, failure_stamp, nfo_attempted=nfo_attempted),
-            )
+            if sb is None:
+                await self._repo.mark_raw_stale(
+                    payload.number,
+                    variant=variant,
+                    plan=self._stale_plan(result, route, rescue, ambiguous, failure_stamp, nfo_attempted=nfo_attempted),
+                )
+            else:
+                sb.block("mark_raw_stale")
             # 失败也要能回答"为什么刮不到": 站点明细随失败结果落库.
             return TaskResult(
                 success=False,
@@ -977,7 +1035,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 translation_failed.append(str(MetadataField.TAGS))
         if translator is not None and scope.translates:
             translation_failures = summarize_translation_failures(translation_failed, recorder.failures)
-            self._note_translation_health(translation_failures, succeeded=recorder.successes > 0, number=payload.number)
+            if sb is None and not payload.offline:
+                self._note_translation_health(
+                    translation_failures, succeeded=recorder.successes > 0, number=payload.number
+                )
+            elif sb is not None:
+                sb.block("note_translation_health")
 
         # 简介里合法保留的原文词 (译不好就保留) 记进取值留痕, 核对工具据此不把它们当漏译; 简介锁着时库里原值不换, 不记.
         plot_name = str(MetadataField.PLOT)
@@ -987,18 +1050,51 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if isinstance(translator, OverviewTranslator):
                 notes.append(f"{MODEL_NOTE_PREFIX}{translator.model_name}")
 
+        if sb is None and payload.offline and (gate := offline.current_gate()) is not None and gate.needs_model:
+            # 离线采用: 这些字段(判断放在任何写库之前: 解锁、翻译健康记录、标签收敛登记都在它之后或被跳过)要调模型才算得出来 (译文缓存 / 留存答复里没有), 照常写库会让没译的原文盖掉库里的译文: 什么也不写.
+            return TaskResult(
+                success=False,
+                error="离线采用失败: 这部片有字段需要模型才能算出 (" + "、".join(gate.needs_model) + "), 请在线重刮",
+            )
+
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧译文留下的锁.
         if scope.translates:  # (fork)
-            await self._release_stale_locks(
-                payload.number,
-                variant,
-                result.metadata,
-                translate_hot.scraping.field_language,
-                translator,
-                scope=set(map(str, payload.reimport_fields))
-                if payload.reimport_reset and payload.reimport_fields
-                else None,
+            if sb is not None:
+                sb.block("release_stale_locks")
+            else:
+                await self._release_stale_locks(
+                    payload.number,
+                    variant,
+                    result.metadata,
+                    translate_hot.scraping.field_language,
+                    translator,
+                    scope=set(map(str, payload.reimport_fields))
+                    if payload.reimport_reset and payload.reimport_fields
+                    else None,
+                )
+
+        if sb is not None:
+            # 离线重算到此为止: 值已按当前规则与快照算出, 把它们交给重算任务去和库里比; 不物化图片、不写库、不写第二层、不排后续任务.
+            sb.block("materialize_images")
+            sb.block("upsert_metadata")
+            sb.block("lineage_record")
+            sb.block("followups")
+            sb.outcome = SandboxOutcome(
+                metadata=result.metadata,
+                field_sources=dict(result.field_sources),
+                item_sources={name: dict(items) for name, items in result.metadata.item_sources.items()},
+                excluded=list(result.excluded_sources),
+                held=list(result.held_sources),
+                disputed=list(result.identity_disputes),
+                demoted=list(result.demoted_sources),
+                witness=dict(result.witness) if result.witness is not None else None,
+                translation_events=list(translation_events),
+                nfo=_nfo_summary(snapshot_import),
+                locked_fields=sorted(locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)}),
+                failed_sites=list(result.failed_sites),
+                tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
             )
+            return TaskResult(success=True)
 
         # 物化到 Resource; 失败保留原始 URL.
         poster_out = result.metadata.poster_urls
@@ -1461,6 +1557,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             return
         await self._repo.reopen_identity(review.id)
         current().warning("identity release invalidated, review reopened", review_id=review.id, sites=dict(invalid))
+
+    async def _offline_snapshots(self, db_data: Any) -> Any:
+        """离线刮削的快照: 来源库当前行 (缺的站退回库里 ``raw``), 同离线重算的沙盒 (``build_sandbox_raw``). 来源库不可用时用库里的 ``raw``."""
+        store = sources_runtime.get_store()
+        if store is None:
+            return db_data
+        try:
+            rows = await current_snapshots(store, self._repo, db_data.id, db_data.number)
+        except Exception:
+            current().warning("offline scrape: sources unavailable, using stored raw", exc_info=True)
+            return db_data
+        return db_data.model_copy(update={"raw": build_sandbox_raw(db_data.raw, rows).raw})
 
     async def _record_sources(
         self, collector: ObservationCollector, payload: ScrapePayload, variant: str
@@ -3017,12 +3125,19 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # JavLibrary 作品页的类别代码 (只在 raw 快照里): 类别表没有的隐藏类别据此认出.
         genre_codes = parse_genre_codes(((raw or {}).get(SiteName.JAVLIBRARY.value) or {}).get("genre_codes"))
         try:
+            sb = current_sandbox()
+            if sb is not None:
+                sb.block("genre_canon_record")  # 学到的类别映射 / 待审标签 / 译名只在内存里用, 不写库
+            # 离线采用 (有闸门、没有沙盒) 也不登记未知类别 / 不落译名: 先要确定不需要模型才会写库, 采用后下一次在线刮削照常登记.
+            writes = sb is None and offline.current_gate() is None
             service = GenreCanonService(
                 self._repo,
                 target,
                 [hot.nfo.tags, NfoConfig().tags],
                 translator=translator if MetadataField.TAGS in hot.llm.translate_fields else None,
                 use_cache=use_cache,
+                record_unknown=writes,
+                persist_translations=writes,
             )
             outcome = await service.canonicalize(metadata.tags, metadata.number, genre_codes)
         except Exception as e:
@@ -3292,6 +3407,16 @@ def _lock_field(name: str) -> MetadataField | None:
         return MetadataField(name)
     except ValueError:
         return None
+
+
+def _nfo_summary(snapshot_import: SnapshotImport | None) -> dict[str, Any] | None:
+    """离线重算: 旧 NFO 快照比对的摘要 (判定行数与待审数); 没有旧 NFO 快照时 ``None``."""
+    if snapshot_import is None:
+        return None
+    outcome = snapshot_import.outcome
+    if outcome is None:
+        return {"compared": False}
+    return {"compared": True, "reviews": len(outcome.reviews), "pending": outcome.pending}
 
 
 def _unverified_sites(

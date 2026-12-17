@@ -60,3 +60,14 @@ def test_sources_backfill_and_check_never_run_together() -> None:
     assert all(
         TaskType.OUTPUTS_CHECK in group or TaskType.SOURCES_BACKFILL in group for group in MUTUALLY_EXCLUSIVE_TYPES[1:]
     )
+
+
+def test_recompute_never_runs_with_name_merging_tasks_but_does_with_scrape() -> None:
+    blocked = blocked_while_running(TaskType.RECOMPUTE)
+    assert {
+        TaskType.FACET_NAMES_SYNC,
+        TaskType.FACET_DEDUP,
+        TaskType.ACTOR_DUP_MERGE,
+        TaskType.REVIEW_REJUDGE,
+    } <= blocked
+    assert TaskType.SCRAPE not in blocked and TaskType.ORGANIZE not in blocked

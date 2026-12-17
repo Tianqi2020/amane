@@ -23,6 +23,7 @@ import structlog
 
 from ..config import NfoImportConfig
 from ..enums import QUOTA_COOLDOWN_FAILURE, QUOTA_EXHAUSTED_FAILURE
+from . import offline
 
 logger = structlog.get_logger()
 
@@ -312,6 +313,7 @@ class ClaudeCliClient:
 
     async def ask_answer(self, label: str, system: str, user: str) -> CliAnswer:
         """同 ``ask``, 另带实际作答的模型."""
+        offline.check(f"cli:{label}")  # 离线重算的模型闸门 (其它路径无闸门, 什么也不做)
         if self.cooling_down():
             return CliAnswer(None, failure=QUOTA_COOLDOWN_FAILURE)
         exe = self._executable()

@@ -1,6 +1,8 @@
 """Kodi ``<movie>`` NFO, 供 Emby / Jellyfin / Kodi 读取."""
 
 import asyncio
+import hashlib
+import json
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -25,6 +27,110 @@ if TYPE_CHECKING:
 
 
 logger = structlog.get_logger()
+
+NFO_RENDER_VERSION = 1
+"""NFO 渲染逻辑的版本: 改了 ``write_nfo`` 的写法 (元素、顺序、取值口径) 就加一; 它进 NFO 的依据设置指纹, 过期检查据此把「渲染方式变了」报成 ``stale_settings``."""
+
+NFO_BASIS_FIELDS: tuple[str, ...] = (
+    "number",
+    "title",
+    "plot",
+    "release",
+    "runtime",
+    "actors",
+    "score",
+    "series",
+    "studio",
+    "publisher",
+    "tags",
+    "directors",
+    "poster_urls",
+    "thumb_urls",
+    "trailer_urls",
+    "external_ids",
+    "discarded",
+)
+"""``write_nfo`` 读到的 Metadata 字段 (``score`` 是生效分 ``Metadata.score``, ``discarded`` 是 ``discarded_at`` 有没有值). NFO 的依据只算这些;
+合同测试 (``tests/media/test_nfo_basis_contract.py``) 保证: 改这些以外的字段渲染不变, 改其中任一个渲染必变."""
+
+NFO_SCORE_INPUTS: tuple[str, ...] = ("rating", "user_rating", "scores")
+"""决定 ``score`` 的 Metadata 列 (它们的变化经 ``score`` 反映到 NFO)."""
+
+NFO_RENDER_SETTINGS: tuple[str, ...] = ("tags", "write_set", "male_actors", "lockdata", "mpaa")
+"""``NfoConfig`` 里会改变渲染结果的设置 (其余如 ``backup_existing`` 只管整理流程, 不进依据的设置指纹)."""
+
+
+def _hash(value: object) -> str:
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def external_id_items(metadata: Metadata) -> dict[str, str]:
+    """NFO 里会写出的外部 ID 元素 (元素名 -> 值); 同名元素只写第一个, 认不出的来源不写."""
+    out: dict[str, str] = {}
+    for source_key, ext_id in (metadata.external_ids or {}).items():
+        tag = _external_id_tag(source_key)
+        value = nfo_external_id(source_key, ext_id)
+        if value and tag is not None and tag not in out:
+            out[tag] = value
+    return out
+
+
+def hash_value(value: object) -> str:
+    """依据里一个字段取值的哈希 (与 ``basis_field_hashes`` 同口径; 补丁算「改前 / 改后」哈希用)."""
+    return _hash(value)
+
+
+def basis_field_values(
+    metadata: Metadata,
+    *,
+    actor_genders: Mapping[str, ActorGender] | None = None,
+    options: NfoConfig | None = None,
+) -> dict[str, object]:
+    """NFO 实际读到的各字段取值 (与 ``write_nfo`` 同口径: 图片 / 预告只取第一个外部网址, 外部 ID 取写出的元素;
+    演员按 ``options.male_actors`` 与 ``actor_genders`` 去掉男演员, 与写出的 ``<actor>`` 名单一致)."""
+    actors = list(metadata.actors or [])
+    if not (options if options is not None else NfoConfig()).male_actors:
+        actors = list(actress_names(actors, actor_genders))
+    return {
+        "number": metadata.number,
+        "title": metadata.title,
+        "plot": metadata.plot,
+        "release": metadata.release,
+        "runtime": metadata.runtime,
+        "actors": actors,
+        "score": metadata.score,
+        "series": metadata.series,
+        "studio": metadata.studio,
+        "publisher": metadata.publisher,
+        "tags": list(metadata.tags or []),
+        "directors": list(metadata.directors or []),
+        "poster_urls": first_external_url(metadata.poster_urls or []),
+        "thumb_urls": first_external_url(metadata.thumb_urls or []),
+        "trailer_urls": first_external_url(metadata.trailer_urls or []),
+        "external_ids": external_id_items(metadata),
+        "discarded": metadata.discarded_at is not None,
+    }
+
+
+def basis_field_hashes(
+    metadata: Metadata,
+    *,
+    actor_genders: Mapping[str, ActorGender] | None = None,
+    options: NfoConfig | None = None,
+) -> dict[str, str]:
+    """``NFO_BASIS_FIELDS`` 各字段当前取值的哈希 (写出时记进成果清单, 过期检查时重算比对)."""
+    return {
+        name: _hash(value)
+        for name, value in basis_field_values(metadata, actor_genders=actor_genders, options=options).items()
+    }
+
+
+def render_settings_fingerprint(options: NfoConfig | None) -> str:
+    """会改变渲染结果的 NFO 设置与渲染版本的指纹."""
+    opts = options if options is not None else NfoConfig()
+    dumped = opts.model_dump(mode="json")
+    return _hash({"v": NFO_RENDER_VERSION, **{name: dumped.get(name) for name in NFO_RENDER_SETTINGS}})
 
 
 _XML_ESCAPE_MAP: dict[str, str] = {
@@ -293,14 +399,8 @@ async def write_nfo(
             for director in metadata.directors:
                 code.write(f"  <director>{_escape_xml(director)}</director>\n")
 
-        if metadata.external_ids:
-            written_tags: set[str] = set()
-            for source_key, ext_id in metadata.external_ids.items():
-                tag = _external_id_tag(source_key)
-                value = nfo_external_id(source_key, ext_id)
-                if value and tag is not None and tag not in written_tags:
-                    written_tags.add(tag)
-                    code.write(f"  <{tag}>{_escape_xml(value)}</{tag}>\n")
+        for tag, value in external_id_items(metadata).items():
+            code.write(f"  <{tag}>{_escape_xml(value)}</{tag}>\n")
 
         if format3d and format3d != "NONE":
             code.write("  <fileinfo>\n    <streamdetails>\n      <video>\n")
