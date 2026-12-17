@@ -143,6 +143,23 @@ def _clean(value: str, rules: list[str]) -> str | None:
     return text
 
 
+def _split_top_level_slash(text: str) -> list[str]:
+    """按括号外的「/」切段 (括号里的「/」不切: ``星野(果奈(舞ワイフ)/Hoshino Kana)`` 是一整条残片)."""
+    parts: list[str] = []
+    depth = 0
+    begin = 0
+    for i, ch in enumerate(text):
+        if ch in _OPENERS:
+            depth += 1
+        elif ch in _CLOSERS:
+            depth = max(0, depth - 1)
+        elif ch in "/／" and depth == 0:
+            parts.append(text[begin:i])
+            begin = i + 1
+    parts.append(text[begin:])
+    return parts
+
+
 def _looks_like_title(text: str) -> bool:
     """(fork) 第 6 条: 作品标题、出演称呼、伏字名、编辑留言."""
     if _TITLE_MARKS.search(text) or (len(text) > 1 and text[-1] in "?？"):
@@ -154,12 +171,16 @@ def _looks_like_title(text: str) -> bool:
         and not _READING_ONLY.fullmatch(after.group("inner"))
     ):
         return True  # 括号组之后还接着正文 (``外川さん(仮)OLちゃん。``); 括号里是读音、后面只是短名字的不算
-    core = text
-    while (stripped := _READING_TAIL.sub("", core)) != core:
-        core = stripped
-    core = re.sub(r"[・\s]", "", core)
+    # 「名字(读音) / 罗马字」按「/」切段: 每段各自去掉末尾读音括号, 计算长度时不算纯拉丁字母的段 (罗马字写法不是名字长度的一部分).
+    segments = []
+    for part in _split_top_level_slash(text):
+        while (stripped := _READING_TAIL.sub("", part)) != part:
+            part = stripped
+        segments.append(re.sub(r"[・\s]", "", part))
+    core = "".join(segments)
     if not _EAST_ASIAN_NAME_CHAR.search(core):
         return False
+    core = "".join(seg for seg in segments if _EAST_ASIAN_NAME_CHAR.search(seg)) or core
     for match in _EMBEDDED_NUMBER.finditer(core):
         if match.end() == len(core) and _YEAR.fullmatch(match.group("num")):
             continue  # 同名区分的结尾年份 (``高瀬りな2020``)
