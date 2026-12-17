@@ -564,8 +564,10 @@ def compare_views(a: SiteView, b: SiteView) -> PairComparison:
         elif verdict is False:
             conflict.append(dim)
     maker_conflict = Dimension.MAKER in conflict
-    if maker_conflict and Dimension.DATE not in conflict:
-        # (fork, A1) 片商不一致只作旁证: 只给日期冲突作佐证 (不同年代、不同片商 = 同号复用的另一部片, BUG-023), 别的情形不计入冲突数
+    corroborated = bool({Dimension.DATE, Dimension.RUNTIME} & set(agree))
+    if maker_conflict and Dimension.DATE not in conflict and (corroborated or len(conflict) == 1):
+        # (fork, A1) 片商不一致只作旁证: 只给日期冲突作佐证 (不同年代、不同片商 = 同号复用的另一部片, BUG-023); 日期 / 片长至少有一项
+        # 一致 (或片商是唯一的冲突) 时不计入冲突数, 两项都没有一致且另有冲突 (TEN-046: 日期差 164 天; BUG-016: 没有日期的总集编) 时片商冲突照计.
         # (以前只在它是唯一冲突时去掉, 演员 + 片商两项冲突就判成不同片: 演员多半是旧艺名, 片商多半写成了上级集团名).
         conflict.remove(Dimension.MAKER)
     return PairComparison(a.site, b.site, tuple(agree), tuple(conflict), maker_conflict)

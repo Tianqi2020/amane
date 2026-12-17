@@ -281,3 +281,31 @@ def test_old_nfo_does_not_hold_r18dev_when_dmm_of_the_same_group_is_not_opposed(
     judgement = judge_sites(views, witness=FileWitness(view=witness_view(nfo), nfo=nfo))
     assert judgement.held == {} and judgement.excluded == {}
     assert "r18dev" in judgement.disputed
+
+
+def test_ten046_date_gap_neutral_with_different_maker_and_title_is_different() -> None:
+    """TEN-046: mgstage 是另一部片 (DIEGO, 日期差 164 天落在中性区、没有片长), 标题不同、片商不同: 日期 / 片长没有一项一致,
+    片商冲突照计, 判不同片 (A1 一度把片商整个去掉, 只剩标题一项冲突, 变成比不出)."""
+    a, b = build_views(
+        [
+            ("dmm", _m("TEN-046", title="人妻たちの秘密の昼下がり", release="2022-05-14", studio="ティーンズ")),
+            ("mgstage", _m("TEN-046", title="温泉旅行で出会った女子大生", release="2022-10-25", studio="ディエゴ")),
+        ]
+    )
+    pair = compare_views(a, b)
+    assert Dimension.DATE not in pair.conflict and Dimension.DATE not in pair.agree
+    assert Dimension.MAKER in pair.conflict
+    assert pair.relation is Relation.DIFFERENT
+
+
+def test_bug016_undated_compilation_with_different_maker_is_different() -> None:
+    """BUG-016: javbus 是另一部总集编 (没有日期与片长), 标题不同、片商不同: 没有日期 / 片长一致, 片商冲突照计."""
+    a, b = build_views(
+        [
+            ("dmm", _m("BUG-016", title="女子校生の放課後レッスンはじめます", release="2008-03-01", studio="奉行")),
+            ("javbus", _m("BUG-016", title="BRAVO 総集編 ベスト238分", studio="ブラボー")),
+        ]
+    )
+    pair = compare_views(a, b)
+    assert Dimension.MAKER in pair.conflict
+    assert pair.relation is Relation.DIFFERENT
