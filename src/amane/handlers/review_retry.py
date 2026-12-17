@@ -32,6 +32,7 @@ from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
     NFO_NEVER_FIELDS,
+    RELEASE_GAP_REVIEW_NOTE,
     DifferenceAssessment,
     DifferenceReason,
     FieldComparison,
@@ -39,6 +40,7 @@ from ..aggregate.reconcile import (
     OrderRule,
     Verdict,
     majority_site,
+    release_gap_note,
     rule_by_order,
     snapshot_actor_names,
     split_sites_by_nfo,
@@ -46,8 +48,10 @@ from ..aggregate.reconcile import (
 )
 from ..aggregate.rescue import evidence_raw, is_rescue_snapshot, written_raw
 from ..aggregate.stale import current_sources, vote_sources
+from ..crawlers.models import FileDuration
 from ..db.models import (
     LOCKED_FIELD_NOTE,
+    RULE_REASON_PREFIX,
     IdentityReview,
     IdentityVerdict,
     NfoFieldReview,
@@ -216,6 +220,32 @@ class _Unit:
         return [*self.done, *(RetryItemResult(self.kind, i, outcome) for i in self.ids if i not in finished)]
 
 
+def release_gap_comparison(
+    review: NfoFieldReview, file: FileDuration | None, online_runtime: int | None
+) -> FieldComparison | None:
+    """「只因旧 NFO 与网上日期相差一年以上才转人工」的发行日期待审行, 按现行规则 (``compare_release``) 重建成规则定值的比对:
+    有文件片长与网上片长可比就不转人工 (说明见 ``release_gap_note``), 否则仍转人工. 不是这类行返回 ``None``."""
+    if (
+        review.field is not MetadataField.RELEASE
+        or RELEASE_GAP_REVIEW_NOTE not in review.reason
+        or review.nfo_value is None
+        or review.online_value is None
+    ):
+        return None
+    base = review.reason.removeprefix(RULE_REASON_PREFIX).split(";")[0].strip()
+    note = release_gap_note(file, online_runtime)
+    return FieldComparison(
+        field=review.field,
+        verdict=Verdict.RULED,
+        nfo=review.nfo_value,
+        online=review.online_value,
+        evidence=site_evidence(review.evidence),
+        decided=review.online_value,
+        rule=f"{base}; {note}" if note else base,
+        needs_review=note is None,
+    )
+
+
 def comparison_from_review(review: NfoFieldReview) -> FieldComparison:
     """用存下的两边取值与各站原值重建刮削时交给大模型的冲突比对."""
     return FieldComparison(
@@ -327,6 +357,18 @@ class RulePass:
     """(fork) 演员按网上名单定的字段 (``actor_online.online_only_decision``)."""
 
 
+async def _file_duration(repo: Repository, meta: Metadata, percent: float, minutes: float) -> FileDuration | None:
+    """这部片文件的实际总时长 (一份副本多段相加) 与片长核对容差; 没有文件或时长读不出来返回 ``None``."""
+    assert meta.id is not None
+    for media in await repo.get_media_by_metadata_id(meta.id):
+        if media.id is None:
+            continue
+        seconds = await repo.copy_duration(media.id)
+        if seconds:
+            return FileDuration(seconds, percent, minutes)
+    return None
+
+
 async def plan_rule_pass(  # (fork) 自 ``ReviewRetryService._retry_fields`` 抽出, 重试与重审共用
     repo: Repository,
     meta: Metadata,
@@ -336,6 +378,8 @@ async def plan_rule_pass(  # (fork) 自 ``ReviewRetryService._retry_fields`` 抽
     tag_rules: Sequence[NfoTagRules],
     tag_target: Language,
     translator: Translator | None,
+    duration_percent: float = 10.0,
+    duration_minutes: float = 5.0,
 ) -> RulePass:
     """规则层判定 (不写库、不问大模型): 过滤用户锁着 / 改过的字段, 按来源顺序、别名归一、旧 NFO 演员筛选与冲突规则定值.
 
@@ -395,8 +439,15 @@ async def plan_rule_pass(  # (fork) 自 ``ReviewRetryService._retry_fields`` 抽
     )
     if not usable:
         return plan
+    gap_file = (
+        await _file_duration(repo, meta, duration_percent, duration_minutes)
+        if any(RELEASE_GAP_REVIEW_NOTE in r.reason and r.field is MetadataField.RELEASE for r in usable)
+        else None
+    )
     comparisons = [
-        rule_by_order(comparison_from_review(r), order, _online_source(r, raw, order))
+        gap
+        if (gap := release_gap_comparison(r, gap_file, meta.runtime)) is not None
+        else rule_by_order(comparison_from_review(r), order, _online_source(r, raw, order))
         if order is not None and r.field in order.fields
         else comparison_from_review(r)
         for r in usable
