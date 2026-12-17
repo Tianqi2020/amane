@@ -1,0 +1,317 @@
+"""系列清单作品的种类判定 (纯函数): 正片 / 分割版 / 合集 / 重发 / 版本. (fork)
+
+DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、重发 (换新番号再发) 与各种版本 (限定版、租赁版、蓝光版) 与正片收在一起, 让系列页多出大量
+内容重复的卡片, 缺片数也被拉高. 这里只做确定性规则; 规则定不下的作品交给 ``SeriesKindCase`` 问大模型 (``llm/series_kind.py``).
+
+规则不按具体系列写死, 套得到任意清单:
+
+- **版本**: 复用 ``work_editions`` 的番号变体判断 (TK / DK / K9 前缀、BOD / DOD / EC 后缀、租赁 cid), 另补番号写法里的 R 前缀与 RE 后缀,
+  补的这部分要基础番号也在清单里且标题相同才算.
+- **合集**: r18dev 的「ベスト・総集編」分类, 加上标题关键词或 4 小时以上 (分类或片长) 至少一样; 标题关键词加 4 小时以上也算 (两条互相独立的证据);
+  标题带 リマスター / ノーカット 的不算.
+- **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
+  标题与它们开头同样一大段相同、片长不比它们短 (那部是原片).
+- **重发**: 标题带 リマスター, 且清单里有更早的同标题作品.
+
+规范化标题去掉系列名前缀、全部标点符号与空白、【】标记和リマスター / ノーカット 字样, 统一 NFKC 与大小写.
+"""
+
+import re
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+from ..db.models import SeriesWorkKind
+from .work_editions import CatalogEntry, classify_editions
+from .work_number import canonical_number, limited_edition_numbers
+
+__all__ = [
+    "BEST_CATEGORY_IDS",
+    "LONG_CATEGORY_IDS",
+    "RELEVANT_CATEGORY_IDS",
+    "RULE_VERSION",
+    "KindEntry",
+    "KindVerdict",
+    "RuleOutcome",
+    "SeriesKindCase",
+    "classify_kinds",
+    "normalize_title",
+]
+
+RULE_VERSION = 1
+"""规则版本: 改了判定规则就加 1, 低于它的作品在下次分类时重判 (人工分类除外)."""
+
+BEST_CATEGORY_IDS = frozenset({6003, 6013, 6608})
+"""r18dev 分类: ベスト・総集編 / 女優ベスト・総集編."""
+LONG_CATEGORY_IDS = frozenset({6012, 6179})
+"""r18dev 分类: 4時間以上作品."""
+RELEVANT_CATEGORY_IDS = BEST_CATEGORY_IDS | LONG_CATEGORY_IDS
+
+LONG_RUNTIME_MINS = 240
+_MIN_TITLE = 6
+"""规范化标题短于这个字数不拿来比对: 太短的标题在系列里很容易撞上."""
+_MIN_SHARED = 16
+"""分割版比对: 两个规范化标题开头相同的字数至少这么多, 且占较短标题的比例不低于 ``_SHARED_RATIO`` (续集只在编号处分叉, 占比不够)."""
+_SHARED_RATIO = 0.7
+
+_KEYWORDS = re.compile(
+    r"総集編|総集篇|傑作選|永久保存|コレクション|\d+枚組|(?<!\d)(?:[2-9]|\d{2,})タイトル"
+    r"|(?<![ァ-ヶー])ベスト(?:セレクション|オブ|・オブ)|(?<![ァ-ヶー])ベスト(?![ァ-ヶー\d])|(?<![A-Za-z])BEST(?![A-Za-z\d])"
+)
+_REMASTER = re.compile(r"リマスター")
+_EXCLUDED = re.compile(r"リマスター|完全ノーカット|ノーカット版")
+_BRACKETS = re.compile(r"【[^】]*】|\[[^\]]*\]")
+_NOISE_WORDS = re.compile(r"(?:AI)?リマスター版?|完全ノーカット版?|ノーカット版?")
+_MARKER_PARENS = re.compile(r"[(（](?:BOD|DOD|ブルーレイディスク|数量限定)[)）]", re.IGNORECASE)
+_NUMBER_VARIANT = re.compile(r"^(?P<pre>TK|DK|K9|R)?(?P<label>[A-Z][A-Z\d]*)-(?P<digits>\d+)(?P<suf>RE)?$")
+
+
+@dataclass(frozen=True)
+class KindEntry:
+    """判定输入: 清单里的一部作品及 r18dev 补来的片长与分类."""
+
+    number: str
+    content_id: str | None = None
+    title: str | None = None
+    release: str | None = None
+    runtime_mins: int | None = None
+    category_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class KindVerdict:
+    kind: SeriesWorkKind
+    reason: str
+    of: str | None = None
+    """原片番号 (清单里有时)."""
+
+
+@dataclass(frozen=True)
+class SeriesKindCase:
+    """规则定不下、要问大模型的作品."""
+
+    number: str
+    why: str
+    """为什么拿不准 (给大模型的提示, 也进理由)."""
+    origin: str | None = None
+    """清单里疑似原片的番号."""
+
+
+@dataclass
+class RuleOutcome:
+    verdicts: dict[str, KindVerdict] = field(default_factory=dict)
+    """规则定下的非正片 (键为清单里的番号原样)."""
+    cases: dict[str, SeriesKindCase] = field(default_factory=dict)
+    """规则定不下的作品, 没问到大模型前按正片显示."""
+
+
+def normalize_title(title: str | None, series_name: str = "") -> str:
+    """规范化标题: 见模块说明. 没有标题返回空串."""
+    if not title:
+        return ""
+    text = unicodedata.normalize("NFKC", title)
+    text = _MARKER_PARENS.sub("", _BRACKETS.sub("", text)).strip()
+    series = unicodedata.normalize("NFKC", series_name).strip()
+    if series and text.startswith(series):
+        text = text[len(series) :]
+    text = _NOISE_WORDS.sub("", text)
+    return "".join(ch for ch in text if unicodedata.category(ch)[0] in "LN").casefold()
+
+
+def _parts(number: str) -> tuple[str, int] | None:
+    letters, sep, digits = canonical_number(number).partition("-")
+    return (letters, int(digits)) if sep and digits.isdigit() else None
+
+
+def _has_keyword(title: str) -> bool:
+    return _KEYWORDS.search(unicodedata.normalize("NFKC", title)) is not None
+
+
+def _is_best(entry: KindEntry) -> bool:
+    return bool(BEST_CATEGORY_IDS.intersection(entry.category_ids))
+
+
+def _is_long(entry: KindEntry) -> bool:
+    return bool(LONG_CATEGORY_IDS.intersection(entry.category_ids)) or (entry.runtime_mins or 0) >= LONG_RUNTIME_MINS
+
+
+def _release_key(entry: KindEntry) -> str:
+    return entry.release or ""
+
+
+def _shared(first: str, second: str) -> int:
+    """两个规范化标题开头相同的字数; 不够 ``_MIN_SHARED`` 或占比不够 (较短标题的 ``_SHARED_RATIO``) 返回 0."""
+    n = 0
+    for a, b in zip(first, second, strict=False):
+        if a != b:
+            break
+        n += 1
+    return n if n >= _MIN_SHARED and n >= _SHARED_RATIO * min(len(first), len(second)) else 0
+
+
+def _origin_of(
+    entry: KindEntry, others: Sequence[KindEntry], norm: dict[str, str], exclude: set[str], *, loose: bool
+) -> KindEntry | None:
+    """比 ``entry`` 更早发售的原片: 规范化标题相同 (优先), ``loose`` 时开头一大段相同也算 (取相同字数最多的); 没有发售日的不比."""
+    mine = norm[entry.number]
+    if len(mine) < _MIN_TITLE or not entry.release:
+        return None
+    best: tuple[tuple[int, int, str, str], KindEntry] | None = None
+    for other in others:
+        theirs = norm[other.number]
+        if (
+            other.number == entry.number
+            or other.number in exclude
+            or not other.release
+            or other.release >= entry.release
+        ):
+            continue
+        rank: tuple[int, int]
+        if theirs == mine:
+            rank = (0, 0)
+        elif loose and (shared := _shared(mine, theirs)):
+            rank = (1, -shared)
+        else:
+            continue
+        key = (rank[0], rank[1], other.release, other.number)
+        if best is None or key < best[0]:
+            best = (key, other)
+    return best[1] if best else None
+
+
+def _variant_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dict[str, KindVerdict]:
+    """番号写法里的 R 前缀 / RE 后缀版本 (``work_editions`` 不管这两种): 基础番号在清单里且标题相同才算."""
+    by_canon = {canonical_number(e.number): e for e in entries}
+    out: dict[str, KindVerdict] = {}
+    for entry in entries:
+        match = _NUMBER_VARIANT.match(entry.number.strip().upper().replace("_", "-"))
+        if match is None or not (match["pre"] or match["suf"]):
+            continue
+        base = by_canon.get(canonical_number(f"{match['label']}-{match['digits']}"))
+        if base is None or base.number == entry.number:
+            continue
+        if len(norm[entry.number]) >= _MIN_TITLE and norm[entry.number] == norm[base.number]:
+            form = (match["pre"] or "") + (match["suf"] or "")
+            out[entry.number] = KindVerdict(
+                SeriesWorkKind.EDITION, f"番号是 {base.number} 加 {form} 的写法, 标题相同", base.number
+            )
+    return out
+
+
+def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleOutcome:
+    """一个清单的全部作品 -> 规则判定. 要整批传: 原片、基础番号在不在清单里是判定依据."""
+    rows = list(entries)
+    out = RuleOutcome()
+    norm = {e.number: normalize_title(e.title, series_name) for e in rows}
+    by_canon = {canonical_number(e.number): e for e in rows}
+
+    # 版本: 现成的番号变体判断 (work_editions), 再补 R / RE.
+    catalog = [CatalogEntry(e.number, e.content_id, e.title) for e in rows]
+    for canon, edition in classify_editions(catalog).items():
+        entry = by_canon.get(canon)
+        if entry is not None:
+            base = by_canon.get(edition.base)
+            out.verdicts[entry.number] = KindVerdict(
+                SeriesWorkKind.EDITION, f"其它发行形态 ({edition.form})", base.number if base else edition.base
+            )
+    for canon in limited_edition_numbers(e.number for e in rows):
+        entry = by_canon.get(canon)
+        if entry is not None and entry.number not in out.verdicts:
+            letters, _, digits = canon.partition("-")
+            base = by_canon.get(f"{letters[2:]}-{digits}")
+            out.verdicts[entry.number] = KindVerdict(
+                SeriesWorkKind.EDITION, "FANZA 限定版 (DK / TK 前缀)", base.number if base else None
+            )
+    for number, verdict in _variant_editions(rows, norm).items():
+        out.verdicts.setdefault(number, verdict)
+
+    editions = set(out.verdicts)
+    # 合集.
+    for entry in rows:
+        if entry.number in editions or not entry.title:
+            continue
+        excluded = _EXCLUDED.search(unicodedata.normalize("NFKC", entry.title)) is not None
+        best, keyword, long = _is_best(entry), _has_keyword(entry.title), _is_long(entry)
+        if excluded:
+            continue
+        if best and (keyword or long):
+            how = "标题有合集关键词" if keyword else "4 小时以上"
+            out.verdicts[entry.number] = KindVerdict(SeriesWorkKind.COMPILATION, f"ベスト・総集編分类, {how}")
+        elif keyword and long:
+            out.verdicts[entry.number] = KindVerdict(SeriesWorkKind.COMPILATION, "标题有合集关键词, 且 4 小时以上")
+        elif best:
+            out.cases[entry.number] = SeriesKindCase(
+                entry.number, "只有 ベスト・総集編 分类, 标题没有合集关键词, 也不到 4 小时"
+            )
+        elif keyword:
+            out.cases[entry.number] = SeriesKindCase(entry.number, "标题有合集关键词, 但没有 ベスト・総集編 分类")
+
+    # 分割版: 同前缀连号、标题开头相同的一批, 原片更早发售且标题与它们开头同样一大段相同.
+    sortable = []
+    for entry in rows:
+        parts = _parts(entry.number)
+        if parts is not None and entry.number not in out.verdicts and len(norm[entry.number]) >= _MIN_TITLE:
+            sortable.append((parts[0], parts[1], entry))
+    sortable.sort(key=lambda item: (item[0], item[1]))
+    runs: list[list[KindEntry]] = []
+    previous: tuple[str, int, KindEntry] | None = None
+    for letters, digits, entry in sortable:
+        if (
+            previous is not None
+            and previous[0] == letters
+            and previous[1] + 1 == digits
+            and _shared(norm[previous[2].number], norm[entry.number])
+        ):
+            runs[-1].append(entry)
+        else:
+            runs.append([entry])
+        previous = (letters, digits, entry)
+    # 连号成批的作品自己就是拆出来的 (或同一批的续作), 不当原片.
+    excluded_origin = set(out.verdicts) | {e.number for run in runs if len(run) >= 2 for e in run}
+    for run in runs:
+        if len(run) < 2:
+            continue
+        first = min(run, key=lambda e: (_release_key(e), e.number))
+        origin = _origin_of(first, rows, norm, excluded_origin, loose=True)
+        # 拆出来的每部都比原片短; 片长两边都知道却不短的, 更像同名的另一部 (同标题不同出演者), 不按分割版定.
+        shorter = origin is not None and all(
+            e.runtime_mins is None or origin.runtime_mins is None or e.runtime_mins < origin.runtime_mins for e in run
+        )
+        for entry in run:
+            if origin is not None and shorter and entry.release and origin.release and origin.release < entry.release:
+                out.verdicts[entry.number] = KindVerdict(
+                    SeriesWorkKind.SPLIT,
+                    f"与 {origin.number} 标题开头相同, 连号拆开另发 ({run[0].number} 起共 {len(run)} 部)",
+                    origin.number,
+                )
+            else:
+                out.cases.setdefault(
+                    entry.number,
+                    SeriesKindCase(
+                        entry.number,
+                        f"同前缀连号的 {len(run)} 部作品标题开头相同, "
+                        + (
+                            "清单里没找到更早的原片"
+                            if origin is None
+                            else f"与更早的 {origin.number} 开头也相同, 但片长不比它短"
+                        ),
+                        origin.number if origin else None,
+                    ),
+                )
+
+    # 重发 / 同标题但不合分割版规则的: 前者规则定, 后者交大模型.
+    for entry in rows:
+        if entry.number in out.verdicts or entry.number in out.cases or not entry.title:
+            continue
+        origin = _origin_of(entry, rows, norm, set(out.verdicts), loose=False)
+        if origin is None or norm[origin.number] != norm[entry.number]:
+            continue
+        if _REMASTER.search(unicodedata.normalize("NFKC", entry.title)):
+            out.verdicts[entry.number] = KindVerdict(
+                SeriesWorkKind.REISSUE, f"AI リマスター, 与 {origin.number} 同标题", origin.number
+            )
+        else:
+            out.cases[entry.number] = SeriesKindCase(
+                entry.number, f"标题与更早的 {origin.number} 相同, 但不是连号分割", origin.number
+            )
+    return out
