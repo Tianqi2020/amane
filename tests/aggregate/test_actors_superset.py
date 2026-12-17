@@ -485,3 +485,41 @@ def test_single_site_superset_is_not_taken_without_a_second_site_group() -> None
     # 另一个独立站点组也列了她, 才并进来.
     sources.append(("avbase", [FilmActor(name="那々未", gender=f), FilmActor(name="花沢ひまり", gender=f)]))
     assert "那々未" in [a.name for a in merge_actor_lists(sources).actors]
+
+
+def _females(*names: str) -> list[FilmActor]:
+    return [FilmActor(name=n, gender=ActorGender.FEMALE) for n in names]
+
+
+def test_javlibrary_chinese_names_are_not_the_primary_list_when_another_source_lists_actors() -> None:
+    """B10 C6 (CLUB-693): javlibrary 取中文页, 名字是中文写法 (旧艺名「飯岡かなこ」写成「饭冈加奈子」): 别的来源给了名单就不当主选."""
+    sources = [
+        (LIB, _females("饭冈加奈子", "流川莉央", "夏川あゆみ", "鳳みゆ")),
+        ("javdb", _females("森沢かな", "沢北みなみ", "流川莉央", "夏川あゆみ")),
+        ("avwiki", _females("夏川あゆみ", "森沢かな", "流川莉央", "鳳みゆ")),
+    ]
+    merged = merge_actor_lists(sources)
+    assert merged.primary_source == "javdb"
+    assert "饭冈加奈子" not in [a.name for a in merged.actors]
+    assert "森沢かな" in [a.name for a in merged.actors]
+
+
+def test_javlibrary_alone_still_defines_the_list() -> None:
+    merged = merge_actor_lists([(LIB, _females("饭冈加奈子", "流川莉央"))])
+    assert merged.primary_source == LIB and [a.name for a in merged.actors] == ["饭冈加奈子", "流川莉央"]
+
+
+def test_javlibrary_spelling_is_replaced_by_the_japanese_one_when_they_match() -> None:
+    """javlibrary 的写法与别的来源的日文名对得上 (演员库别名) 时取日文写法, 名单与来源记录都跟着换."""
+    identity = {
+        "飯岡かな子": ActorEntity(ids=frozenset({237})),
+        "森沢かな": ActorEntity(ids=frozenset({237})),
+    }
+    sources = [
+        ("javdb", _females("流川莉央", "夏川あゆみ")),
+        (LIB, _females("流川莉央", "夏川あゆみ", "飯岡かな子")),
+        ("avwiki", _females("流川莉央", "夏川あゆみ", "森沢かな")),
+    ]
+    merged = merge_actor_lists(sources, identity)
+    assert [a.name for a in merged.actors] == ["流川莉央", "夏川あゆみ", "森沢かな"]
+    assert set(merged.added_by) == {"森沢かな"}
