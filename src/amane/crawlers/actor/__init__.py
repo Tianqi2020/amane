@@ -13,8 +13,10 @@ from .sites import (
     GFriendsActorCrawler,
     JavDatabaseActorCrawler,  # (fork) javdatabase
     JavDBActorCrawler,
+    JavStashActorCrawler,  # (fork) stash-box 来源
     MinnanoActorCrawler,
     SougouWikiActorCrawler,
+    StashDbActorCrawler,  # (fork) stash-box 来源
     ThePornDBActorCrawler,
     WikipediaActorCrawler,
 )
@@ -30,6 +32,8 @@ actor_registry.register(AvbaseActorCrawler)
 actor_registry.register(SougouWikiActorCrawler)
 actor_registry.register(JavDatabaseActorCrawler)  # (fork) javdatabase (现有来源之后, 只填空)
 actor_registry.register(AvWikiPerfectActorCrawler)  # (fork) avwiki_perfect (现有来源之后, 只填空)
+actor_registry.register(JavStashActorCrawler)  # (fork) stash-box 来源 (注册在最后)
+actor_registry.register(StashDbActorCrawler)  # (fork) stash-box 来源 (注册在最后)
 
 __all__ = [
     "ActorCrawler",
@@ -40,8 +44,10 @@ __all__ = [
     "GFriendsActorCrawler",
     "JavDBActorCrawler",
     "JavDatabaseActorCrawler",  # (fork) javdatabase
+    "JavStashActorCrawler",  # (fork) stash-box 来源
     "MinnanoActorCrawler",
     "SougouWikiActorCrawler",
+    "StashDbActorCrawler",  # (fork) stash-box 来源
     "ThePornDBActorCrawler",
     "WikipediaActorCrawler",
     "actor_registry",
