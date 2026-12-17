@@ -755,7 +755,8 @@ class MetadataRepoMixin(RepositoryMixinBase):
         rules_by_kind: RulesByKind | None = None,
     ) -> dict[str, Any]:
         """只读预演: ``values`` (studio / publisher / series / tags / directors 的候选值) 经过 ``upsert_metadata`` 写库时同一套名字规整
-        (治理规则、逐片结论、复合片商拆分、按比对键归到已有实体、标签字形) 之后是什么. 用一个不入会话的临时对象算, 不 add、不 flush、不提交, 库里什么都不变."""
+        (治理规则、逐片结论、复合片商拆分、按比对键归到已有实体、标签字形) 之后是什么. 用一个不入会话的临时对象算, 不 add、不 flush、不提交, 库里什么都不变.
+        ``values`` 带 ``actors`` 时, 演员名单也走写库同一套规整 (``clean_actor_names``: 拆 ``名(别名)``、别名归到演员实体的展示名、屏蔽、旧 NFO 独有的名字不建实体), 只读 (``dry_run``)."""
         names = ("studio", "publisher", "series", "tags", "directors")
         async with self._session() as session:
             if rules_by_kind is None:
@@ -771,7 +772,13 @@ class MetadataRepoMixin(RepositoryMixinBase):
             await apply_facet_rules_in_memory(
                 session, probe, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target, split_makers=True
             )
-            return {name: getattr(probe, name) for name in names if name in values}
+            out = {name: getattr(probe, name) for name in names if name in values}
+            if "actors" in values:
+                probe.actors = list(values["actors"] or [])
+                out["actors"] = await clean_actor_names(
+                    session, probe, None, rules_by_kind, align_keys=True, legacy_unlink=True, dry_run=True
+                )
+            return out
 
     @lineage_entry("upsert")
     async def upsert_metadata(

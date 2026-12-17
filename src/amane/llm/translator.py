@@ -6,7 +6,9 @@
 import asyncio
 import hashlib
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -24,7 +26,7 @@ from ..utils.language import is_garbled, needs_llm_translation, tag_needs_transl
 from ..utils.text import decode_entities, has_entity
 from . import offline
 from .adjudicator import is_refusal
-from .cache import BASIS_OBSERVED, BASIS_REMEMBERED, TranslationCache
+from .cache import BASELINE_MODEL, BASIS_BASELINE, BASIS_INFERRED, BASIS_OBSERVED, BASIS_REMEMBERED, TranslationCache
 from .coalescer import TranslationCoalescer
 from .failures import TranslationFailureKind, classify_exception, record_failure, record_success
 from .model import build_model
@@ -213,6 +215,29 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+@dataclass(frozen=True, slots=True)
+class PriorTranslation:
+    """第二层 (``translation_records``) 里这部片现行的一条译文: 当时送翻译的原文哈希与模型输出."""
+
+    output: str
+    model: str
+    translated_at: str | None
+
+
+_PRIOR: ContextVar[Mapping[tuple[str, str], PriorTranslation] | None] = ContextVar("prior_translations", default=None)
+
+
+@contextmanager
+def prior_translations(prior: Mapping[tuple[str, str], PriorTranslation]) -> Generator[None]:
+    """这部片已有的译文记录 (键 ``(字段, 原文哈希)``). 译文缓存里没有、但第二层记着「同一份原文 (哈希相同) 译过」时沿用它, 不调模型:
+    原文没变就不重译 (用户 2026-12-17 定); 原文变了 (哈希对不上) 才走翻译."""
+    token = _PRIOR.set(prior)
+    try:
+        yield
+    finally:
+        _PRIOR.reset(token)
+
+
 class LLMTranslator:
     def __init__(
         self,
@@ -337,6 +362,58 @@ class LLMTranslator:
         system, _ = self._field_system(text, target, field, glossary)
         await self._cache.put(text, target, field, system, translation, self.model_name, model_basis=BASIS_REMEMBERED)
 
+    async def has_known_translation(
+        self, text: str, target: Language, field: MetadataField, *, glossary: Sequence[str] = ()
+    ) -> bool:
+        """这份原文 (已是送翻译的写法, 含占位符) 现在是否已有可用译文: 译文缓存里有合格的, 或第二层记着同一份原文译过 (``prior_translations``).
+        只读, 不调模型. 基线 (库里已有译文立为基线) 的前提."""
+        text = text.strip()
+        if not text:
+            return False
+        system, _ = self._field_system(text, target, field, glossary)
+        if self._cache is not None:
+            for cached in await self._cache.candidates(text, target, field):
+                if (
+                    not is_garbled(cached.translation)
+                    and not is_refusal(cached.translation)
+                    and invalid_translation_reason(cached.translation, text, system, target) is None
+                ):
+                    return True
+        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text)))
+        return (
+            prior is not None
+            and not is_garbled(prior.output)
+            and not is_refusal(prior.output)
+            and invalid_translation_reason(prior.output, text, system, target) is None
+        )
+
+    async def remember_baseline(
+        self, text: str, target: Language, field: MetadataField, translation: str, *, glossary: Sequence[str] = ()
+    ) -> None:
+        """基线: 把库里已有的译文立为 ``text`` 的译文 (缓存行 + 第二层记录), 之后原文哈希对不上才重译. 离线 / 沙盒 (有闸门) 不写."""
+        text = text.strip()
+        if offline.current_gate() is not None or not text or not translation:
+            return
+        system, _ = self._field_system(text, target, field, glossary)
+        at = datetime.now(UTC)
+        if self._cache is not None:
+            at = await self._cache.put(
+                text, target, field, system, translation, BASELINE_MODEL, model_basis=BASIS_BASELINE
+            )
+        emit(
+            TranslationEvent(
+                field=field,
+                target=target,
+                input_sha256=_sha256(text),
+                prompt_sha256=_sha256(system),
+                model=BASELINE_MODEL,
+                model_basis=BASIS_BASELINE,
+                output=translation,
+                cache_hit=False,
+                translated_at=at,
+            )
+        )
+
     @property
     def model_name(self) -> str:
         """实际在用的模型名 (写进译文记录, 不取配置里可能已改的值)."""
@@ -391,19 +468,32 @@ class LLMTranslator:
     ) -> _Translated | None:
         """合并键内的一次完整翻译: 读缓存, 请求模型, 回写缓存."""
         # 缓存命中即跳过 LLM: 全缓存重刮, 配置不变时不重复翻译, 也避免 temperature 漂移.
-        # 键含 system 提示词, 改提示词后旧译文不再命中. use_cache=False 时跳过读取
-        # (强制重译), 但仍回写以刷新缓存.
+        # 命中只看原文 + 目标语言 (+ 字段): 提示词变了、模型换了、术语表改了, 已有译文照样用, 只有原文变了才重新翻译.
+        # use_cache=False 时跳过读取 (用户手动重译), 但仍回写以刷新缓存.
         if self._cache is not None and use_cache:
-            cached = await self._cache.get(text, target, field, system_prompt, self.model_name)
-            # 含替换字符的旧缓存是被截断的字节, 拒答是没译出来, 都当作未命中重译.
-            if (
-                cached is not None
-                and not is_garbled(cached.translation)
-                and not is_refusal(cached.translation)
-                and invalid_translation_reason(cached.translation, text, system_prompt, target) is None
-            ):
-                at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
-                return _Translated(cached.translation, True, cached.model_basis or "unknown", at)
+            for cached in await self._cache.candidates(text, target, field):
+                # 含替换字符的旧缓存是被截断的字节, 拒答是没译出来, 都当作不合格, 取下一条; 全不合格才重译.
+                if (
+                    not is_garbled(cached.translation)
+                    and not is_refusal(cached.translation)
+                    and invalid_translation_reason(cached.translation, text, system_prompt, target) is None
+                ):
+                    at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
+                    return _Translated(cached.translation, True, cached.model_basis or "unknown", at)
+        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text))) if use_cache else None
+        # 缓存里没有, 但第二层记着这部片这个字段用同一份原文译过: 原文没变, 沿用 (译文要过同样的质量检查).
+        if (
+            prior is not None
+            and not is_garbled(prior.output)
+            and not is_refusal(prior.output)
+            and invalid_translation_reason(prior.output, text, system_prompt, target) is None
+        ):
+            at = datetime.fromisoformat(prior.translated_at) if prior.translated_at else None
+            if self._cache is not None and offline.current_gate() is None:
+                await self._cache.put(
+                    text, target, field, system_prompt, prior.output, prior.model, model_basis=BASIS_INFERRED
+                )  # 补回缓存行, 下次直接命中
+            return _Translated(prior.output, True, BASIS_INFERRED, at)
         try:
             result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
         except offline.ModelCallSkipped:

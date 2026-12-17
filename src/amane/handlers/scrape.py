@@ -116,9 +116,18 @@ from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
+from ..lineage.recompute import keep_for_model
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..llm import offline
-from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
+from ..llm.adjudicator import (
+    AUTO_RULE_PREFIX,
+    Choice,
+    IdentityAdjudicator,
+    IdentityQuestion,
+    Ruling,
+    SameFilm,
+    is_refusal,
+)
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
     FailureEvent,
@@ -131,6 +140,7 @@ from ..llm.rulings import attach_scope_metadata, ruling_scope
 from ..llm.term_guard import compiled_term, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..llm.translation_log import TranslationEvent, translation_log
+from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translation_reason, prior_translations
 from ..media import RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
 from ..media.placeholders import size_policy_from_config
@@ -1034,7 +1044,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if note_field not in locked_now:
                     result.field_notes.setdefault(note_field, []).extend(notes)
 
-        if sb is None:  # 会写演员别名 / 待审: 离线重算的沙盒里不做
+        if sb is None and not payload.offline:  # 会写演员别名 / 待审: 离线重算的沙盒里不做; 离线采用等闸门判定之后再做
             await self._record_year_namesakes(result, payload.number)
 
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
@@ -1055,7 +1065,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         translation_failed: list[str] = []
         translation_failures: list[TranslationFailure] = []
         plot_kept_terms: list[str] = []
-        with collect_failures() as recorder, translation_log() as translation_events:
+        prior_records = await self._prior_translations(prior)
+        with collect_failures() as recorder, translation_log() as translation_events, prior_translations(prior_records):
             if translator is not None and scope.translates:  # (fork)
                 translation_failed = await self._translate_metadata(
                     result.metadata,
@@ -1069,6 +1080,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         barred={str(item["site"]) for item in (*result.excluded_sources, *result.held_sources)},
                     ),
                     kept_terms_out=plot_kept_terms,
+                    plot_has_record=any(name == str(MetadataField.PLOT) for name, _ in prior_records),
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if (
@@ -1096,17 +1108,31 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if isinstance(translator, OverviewTranslator):
                 notes.append(f"{MODEL_NOTE_PREFIX}{translator.model_name}")
 
+        # 离线采用 (不允许调模型): 要调模型才算得出来的字段 (译文缓存 / 留存答复里没有) 保留库里现值 —— 不清空、也不写没译的原文, 其余字段照常写入.
+        # 判断放在任何写库之前 (解锁、翻译健康记录、标签收敛登记都在它之后或被跳过).
+        model_kept: frozenset[MetadataField] = frozenset()
+        model_kept_links = False
+        kept_for_model: list[str] = []
         if sb is None and payload.offline and (gate := offline.current_gate()) is not None and gate.needs_model:
-            # 离线采用: 这些字段(判断放在任何写库之前: 解锁、翻译健康记录、标签收敛登记都在它之后或被跳过)要调模型才算得出来 (译文缓存 / 留存答复里没有), 照常写库会让没译的原文盖掉库里的译文: 什么也不写.
-            return TaskResult(
-                success=False,
-                error="离线采用失败: 这部片有字段需要模型才能算出 (" + "、".join(gate.needs_model) + "), 请在线重刮",
+            model_kept, model_kept_links = keep_for_model(gate.needs_model)
+            kept_for_model = sorted(
+                {*map(str, model_kept), *(("external_ids", "source_urls") if model_kept_links else ())}
             )
+            current().info(
+                "offline adopt keeps stored values for fields that need the model",
+                number=payload.number,
+                fields=kept_for_model,
+                steps=list(gate.needs_model),
+            )
+        if sb is None and payload.offline:
+            await self._record_year_namesakes(result, payload.number)  # 会写演员别名 / 待审: 离线采用放在闸门判定之后做
 
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧译文留下的锁.
         if scope.translates:  # (fork)
             if sb is not None:
                 sb.block("release_stale_locks")
+            elif model_kept:
+                pass  # 离线采用有字段保留原值: 不改任何锁 (解锁是为了让新译文写得进去, 这次没有新译文)
             else:
                 await self._release_stale_locks(
                     payload.number,
@@ -1317,8 +1343,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 stale=stale_plan,
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
                 release_locks=released_locks,
-                keep_fields=scope.keep_fields,  # (fork) 按部分重刮: 范围外的字段保持库里现值
-                keep_links=scope.keep_links,
+                keep_fields=[
+                    *scope.keep_fields,
+                    *model_kept,
+                ],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段也保持
+                keep_links=scope.keep_links or model_kept_links,
             )
 
         assert meta.id is not None
@@ -1336,7 +1365,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ):
             await self._review_covers(meta, meta.thumb_urls, result.metadata, bound, images_hot, web_client)
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
-        locked = set(meta.locked_fields)
+        locked = set(meta.locked_fields) | {str(f) for f in model_kept}
         if scope.reads_text:  # (fork) 只重做图片时不动还原记录
             await self._repo.record_unmask(
                 meta.id,
@@ -1362,7 +1391,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # (fork) 按部分重刮: 范围外字段的值没动, 它们的旧判定行也原样留着 (只重译时不改别的字段的旧 NFO 判定).
         out_of_scope_reviews: set[MetadataField] = (
             set(scope.keep_fields) & set(RECONCILE_FIELDS) if scope.active else set()
-        )
+        ) | (set(model_kept) & set(RECONCILE_FIELDS))
         if legacy is not None:
             _, outcome = legacy
             # 写库事务里核对后仍锁着的 (规划之后被改过) 与规划时就保持的字段一样, 保留原判定行.
@@ -1397,7 +1426,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep=locked_here & mine,
                 preserve=unchanged | (locked_here - mine) | out_of_scope_reviews,
             )
-        await self._sync_rule_reviews(meta, result, held_by_lock, preserved_by_scope, scope)
+        await self._sync_rule_reviews(meta, result, held_by_lock, {*preserved_by_scope, *model_kept}, scope)
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``): 不带旧 NFO, 只更新站级部分, 旧 NFO 的结论原样保留.
@@ -1521,7 +1550,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 pages_missing_sites=collector.pages_missing_sites,
                 cleared_field_reviews=cleared_reviews,
-                translation_failed=translation_failed,
+                translation_failed=[f for f in translation_failed if f not in kept_for_model],
+                kept_for_model=kept_for_model,
                 # 翻译字段全关 (暂停翻译) 时翻译器还在但什么也没翻: 不算跑过翻译, 不能盖掉此前的翻译失败标记
                 translation_ran=translator is not None and bool(translate_hot.llm.translate_fields),
                 translation_failures=translation_failures,
@@ -3306,6 +3336,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         hot: HotSettings,
         existing_plot: str | None = None,
         kept_terms_out: list[str] | None = None,
+        plot_has_record: bool = True,
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存.
@@ -3329,10 +3360,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if MetadataField.PLOT in fields and metadata.plot:
             terms = await self._plot_terms(metadata)
             kept: list[str] = []
-            translated, names_altered = await self._translate_plot(
-                translator, metadata, field_language, use_cache, terms, kept_out=kept
-            )
             target = field_language.get(MetadataField.PLOT)
+            # 基线: 缓存和第二层都没有这部片简介的译文记录 (``plot_has_record`` 为假), 库里的简介已是合格的目标语言译文 ->
+            # 把它当作当前原文的译文, 不调模型 (没有证据表明原文变过); 以后原文哈希对不上才重新翻译.
+            baseline = (
+                existing_plot
+                if use_cache
+                and not plot_has_record
+                and existing_plot
+                and target is not None
+                and self._usable_existing_plot(existing_plot, target, terms)
+                and not is_garbled(existing_plot)
+                and not is_refusal(existing_plot)
+                and invalid_translation_reason(existing_plot, metadata.plot, "", target) is None
+                else None
+            )
+            translated, names_altered = await self._translate_plot(
+                translator, metadata, field_language, use_cache, terms, kept_out=kept, baseline=baseline
+            )
             if (
                 translated is None
                 and names_altered
@@ -3402,6 +3447,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         for name in sorted({*terms[0], *terms[1]}, key=len, reverse=True):
             text = compiled_term(name).sub("", text)
         return bool(text.strip()) and not needs_llm_translation(text.strip(), target) and not looks_repetitive(existing)
+
+    @staticmethod
+    async def _prior_translations(prior: Metadata | None) -> dict[tuple[str, str], PriorTranslation]:
+        """这部片第二层里现行的译文记录 (译文缓存没有对应行时, 按原文哈希判断原文有没有变). 第二层没启用 / 没记录 / 出错都当没有."""
+        store = lineage_runtime.get_store()
+        if store is None or prior is None or prior.id is None:
+            return {}
+        try:
+            rows = await store.current_translations(prior.number, prior.variant or "")
+        except Exception:
+            current().warning("prior translation lookup failed", exc_info=True)
+            return {}
+        return {
+            (str(r["field"]), str(r["input_sha256"])): PriorTranslation(
+                str(r["output"]), str(r["model"] or ""), r["translated_at"]
+            )
+            for r in rows
+        }
 
     async def _existing_plot(self, number: str, variant: str, barred: Collection[str] = ()) -> str | None:
         """库里这部片现有的简介 (出错当没有).
@@ -3513,6 +3576,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
         *,
         kept_out: list[str] | None = None,
+        baseline: str | None = None,
     ) -> tuple[str | None, bool]:
         """翻译影片简介并保护人名: 演员名等换成占位符送翻译, 译后还原并核对 (见 ``llm/term_guard.py``);
         片商 / 系列名只进提示词参考表. 占位符丢失或必需名字没有原样出现在译文里时跳过缓存重试一次, 仍不合格记
@@ -3530,6 +3594,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if guarded.terms and needs_llm_translation(plot, target) and not needs_llm_translation(guarded.text, target):
             # 假名只出现在名字里: 换成占位符后会被当成中文跳过翻译. 此时送原文, 只靠译后核对把关.
             guarded = protect(plot, required, aliases, substitute=False)
+        if (
+            baseline is not None
+            and isinstance(translator, LLMTranslator)
+            and not await translator.has_known_translation(guarded.text, target, MetadataField.PLOT, glossary=glossary)
+        ):
+            # 基线 (见 ``_translate_metadata``): 在线时写缓存行与第二层记录, 离线 / 沙盒只读; 都不调模型.
+            await translator.remember_baseline(guarded.text, target, MetadataField.PLOT, baseline, glossary=glossary)
+            current().info("plot translation baseline: kept the stored translation", number=metadata.number)
+            return baseline, False
         if not guarded.terms and not guarded.checks:
             raw = await self._translate_field(
                 translator, plot, field_language, MetadataField.PLOT, use_cache, glossary=glossary
