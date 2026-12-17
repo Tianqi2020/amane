@@ -232,6 +232,18 @@ Cloudflare managed challenge 只能执行 JS 越过, 因此受保护的来源由
 
 改用浏览器的来源 (auto 切换后或 always) 实际入口不是 `base_url` 时必须覆盖 `check_connectivity` (如 minnano 探测 `search_result.php`), 否则首页可达会掩盖入口不可达. 插件来源没有浏览器入口, 始终使用 HTTP. `browser` 可选依赖不随 Docker 与桌面打包分发, 这两处只能用 `solver`, 或由用户自装 `bsk` 与浏览器扩展.
 
+## stash-box 来源 (fork)
+
+JAVStash (`javstash`) 与 StashDB (`stashdb`) 各有一个影片来源 (`crawlers/sites/stashbox.py`) 和一个演员来源 (`crawlers/actor/sites/stashbox.py`), 共用 `crawlers/stashbox/` 的客户端、读模型与请求前校验.
+
+- **站点规则** (违反会被封号): User-Agent 必须是 `amane/<版本> (user: <站点用户名>)`, 用户名取 `site_config.<站>.api_user`, 凭据放 `ApiKey` 头 (`api_token`); 缺 `api_token` 或 `api_user` 一律不发请求 (演员来源经 `not_configured_reason` 跳过, 连通性探测报 `MISSING_CREDENTIAL`). 每分钟不超过 60 次: 两站默认 `rate_limit = 40/60`、`max_concurrency = 1` (`config/manager.py::_SITE_CONFIG_DEFAULTS`), 两个来源共用同一主机限速.
+- **只允许 `queryScenes` 与 `queryPerformers`**: `crawlers/stashbox/guard.py::validate_query` 在 `StashBoxClient.execute` 里先于请求执行, `search*`、变更、订阅、内省、片段与非白名单根字段一律抛 `StashBoxQueryRejected`. 新查询只能经 `StashBoxClient`, 不允许绕过它直接 `post_json`.
+- **接口行为**: `queryScenes(code: EQUALS)` 精确查番号 (JAVStash 的 code 带短横线大写, 入参无短横线时先试带横线写法). `queryPerformers` 的 `name` 加引号精确查一律 0 条、`alias` 过滤被忽略, 只能用 `names` (名字加消歧义的模糊检索) 取回再本地精确比对; 取回按名字升序每页 25 条, 没命中且总数超过一页时再取第 2 页, 最多 2 页. 应答含 GraphQL `errors` 或结构不符时记 warning 并按未命中处理. 请求字段名须与站上 schema 一致 (未知字段使整条查询失败).
+- **影片来源取什么**: 标题、发行日 (`release_date`, 缺则 `date`)、片长、片商 (`studio.name`)、导演、标签 (丢弃 `※` 开头的编辑标记)、出演者. 不取简介与任何图片 / 预告 (这两站不当简介与图片来源). 出演者名取该片署名 (`as`), 与档案名不同时档案名写入 `FilmActor.current_name`, 档案 ID 写入 `source_person_id` (两字段为空时不进快照). 性别只映射 `FEMALE` / `TRANSGENDER_FEMALE` → 女、`MALE` → 男, 其余为 unknown.
+- **同号多部**: 只按 `query.file_duration` 选: 场景时长或其任一指纹时长落在容差内的恰好一部才算, 选不出唯一一部返回 `None` 并记日志, 不猜. 已删除条目与 `is_same_number` 不符的条目不参与.
+- **StashDB 指纹与欧美日期号**: 声明 `uses_file_hash`; 有 `file_hash` (oshash, 与站上 `OSHASH` 同算法) 时先 `queryScenes(fingerprints INCLUDES)`, 唯一命中即用. 欧美日期号 (`parse_western_number`) 按 `date EQUALS` 检索 (每页 100 条), 再按 `fold_studio` 比对片商名或上级片商名, 只认唯一命中, 多条时复用 `sites/theporndb.py::narrow_by_title` 用文件名消歧. JAVStash 不按指纹查.
+- **演员来源**: 精确命中 (档案名或别名, NFKC 折叠忽略大小写, 已删除条目不参与) 多人时返回 `None`. 只写完整 `YYYY-MM-DD` 生日; `source_gender` 保存站上原始性别标签 (`ActorMetadata.source_gender`), 供变性类演员标记读取; `provider_ids` 含本站 ID 与 `crawlers/actor/sites/stashbox.py::_HOST_KEYS` 认得出的外站链接 (DMM / FANZA 链接以查询参数区分演员, 不收). 在演员来源注册表中排在最后.
+
 ## 外部 API 读模型
 
 评分量表由来源声明: `MediaMetadata.score` 是站点原分, `score_max` 是它的满分 (缺省按十分制); 聚合据此换算为十分制后写入 `scores`, `raw` 保留原分与满分. 新来源必须声明与本来源页面一致的满分, 否则评分会按十分制原样入库. `score_count` 是评分人数, `None` 表示来源不提供, 非正数在模型层归为 `None`; 综合评分据此加权, 来源能取得人数时必须填写. GraphQL 对未知字段整条查询失败, 请求字段名须与对应接口一致 (数字版 `total`, TV 接口 `reviewerCount`).
