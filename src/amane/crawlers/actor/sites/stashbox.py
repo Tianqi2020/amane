@@ -151,7 +151,19 @@ class JavStashActorCrawler(StashBoxActorCrawler):
         )
 
 
+_JAPANESE_SCRIPT = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f]")
+"""假名与汉字 (含半角片假名)."""
+
+
 class StashDbActorCrawler(StashBoxActorCrawler):
+    """StashDB 只用于欧美演员: 名字含假名或汉字的不查 (站上的日本演员只有罗马字名, 2026-12-17 实测随机女演员只命中 13%)."""
+
+    @override
+    async def _fetch(self, name: str) -> ActorMetadata | None:
+        if _JAPANESE_SCRIPT.search(name):
+            return None
+        return await super()._fetch(name)
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(

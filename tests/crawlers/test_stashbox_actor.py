@@ -351,3 +351,20 @@ def test_source_gender_not_serialized_when_empty() -> None:
     """其它来源的快照形态不变."""
     assert "source_gender" not in ActorMetadata(name="A").model_dump()
     assert ActorMetadata(name="A", source_gender="MALE").model_dump()["source_gender"] == "MALE"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["織田玲子", "あいだゆあ", "ｱｲﾀﾞ", "Ai 七瀬"], ids=["汉字", "平假名", "半角片假名", "混写"]
+)
+async def test_stashdb_skips_japanese_names(name: str, mock_web_client: AsyncMock) -> None:
+    """StashDB 只给欧美演员用: 日文名不发请求."""
+    assert await _stashdb(mock_web_client).fetch(name) is None
+    assert mock_web_client.post_json.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_stashdb_queries_latin_names(mock_web_client: AsyncMock) -> None:
+    mock_web_client.post_json.return_value = _page(0)
+    assert await _stashdb(mock_web_client).fetch("Riley Reid") is None
+    assert mock_web_client.post_json.await_count == 1
