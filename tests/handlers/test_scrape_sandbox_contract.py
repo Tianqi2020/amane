@@ -29,6 +29,7 @@ READ_METHODS = {
     "costar_identity_check",
     "copy_duration",
     "unresolved_rescue_failures",
+    "maker_lexicon",  # 只读: 读库里已有的片商写法词表 (短时间共用缓存), 不写库
 }
 READ_ONLY_CALLEES = {"apply_witness_fallback", "build_file_witness"}
 """把 ``self._repo`` 交进去、但只读库 (查证据、回退取值只改内存里的结果) 的函数."""
