@@ -67,8 +67,8 @@ async def _seed_lineage(
     await store.record_judgment({"metadata_id": meta_id, "number": number}, [], cast("Any", rows), source="test")
 
 
-def _cand(url: str, role: str, w: int, h: int, dist: int | None) -> dict[str, object]:
-    return {"url": url, "site": "s", "role": role, "width": w, "height": h, "distance": dist}
+def _cand(url: str, role: str, w: int, h: int, dist: int | None, site: str = "s") -> dict[str, object]:
+    return {"url": url, "site": site, "role": role, "width": w, "height": h, "distance": dist}
 
 
 async def _film(repo: Repository, number: str, thumbs: list[str]) -> int:
@@ -612,8 +612,8 @@ async def _majority_film(
         ImageReviewKind.COVER_MISMATCH,
         [
             _cand(front, "primary", 800, 536, 0),
-            _cand(NORMAL_A, "other", 800, 536, 17),
-            _cand(NORMAL_B, "other", 800, 535, 17),
+            _cand(NORMAL_A, "other", 800, 536, 17, "dmm"),
+            _cand(NORMAL_B, "other", 800, 535, 17, "javbus"),
         ],
     )
     local_row = None
@@ -736,11 +736,73 @@ async def test_placeholder_images_do_not_cancel_a_real_majority(
         ImageReviewKind.COVER_MISMATCH,
         [
             _cand(front, "primary", 800, 536, 0),
-            _cand(NORMAL_A, "other", 800, 536, 17),
-            _cand(NORMAL_B, "other", 800, 535, 17),
+            _cand(NORMAL_A, "other", 800, 536, 17, "dmm"),
+            _cand(NORMAL_B, "other", 800, 535, 17, "javbus"),
             _cand(ph_a, "other", 800, 536, 30),
             _cand(ph_b, "other", 800, 536, 30),
         ],
     )
     p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
     assert outcome_of(p, row) is RejudgeOutcome.AUTO
+
+
+async def test_majority_needs_two_independent_site_groups_local_copy_is_not_a_vote(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """本地图多半就是从某个站下载的: 本地图 + 一个站的远端图只算一票, 凑不成多数; dmm 与 r18dev 同源也只算一组."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    base = _pattern(7, (800, 536))
+    front = "https://img.example.com/lone3/cover_pl.jpg"
+    client = _PictureClient({front: _pattern(99, (800, 536)), NORMAL_A: base})
+    for url in (front, NORMAL_A):
+        await resource_store.acquire(url, client)  # type: ignore[arg-type]
+    meta_id = await _film(repo, "VOT-1", [front, NORMAL_A])
+    await _seed_lineage(meta_id, "VOT-1", [front, NORMAL_A])
+    path = tmp_path / "fanart.jpg"
+    base.save(path, "JPEG", quality=92)
+    row = await _row(
+        repo,
+        meta_id,
+        ImageReviewKind.COVER_MISMATCH,
+        [
+            _cand(front, "primary", 800, 536, 0),
+            _cand(NORMAL_A, "other", 800, 536, 17, "dmm"),
+            _cand(str(path), "local", 800, 536, 17),
+        ],
+    )
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, row) is not RejudgeOutcome.AUTO
+
+
+async def test_majority_winner_is_the_clean_cover_not_the_watermarked_javdb_one(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """javdb 的封面中央压着水印: 多数一方里 javdb 排在前面也不选它, 选干净图; 只有 javdb 加本地副本时不调整."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    base = _pattern(7, (800, 536))
+    front = "https://img.example.com/lone4/cover_pl.jpg"
+    jdb = "https://c0.jdbstatic.com/covers/ab/Abc123.jpg"
+    client = _PictureClient({front: _pattern(99, (800, 536)), jdb: base, NORMAL_A: base.resize((800, 535))})
+    urls = [front, jdb, NORMAL_A]
+    for url in urls:
+        await resource_store.acquire(url, client)  # type: ignore[arg-type]
+    meta_id = await _film(repo, "WMK-1", urls)
+    await _seed_lineage(meta_id, "WMK-1", urls)
+    row = await _row(
+        repo,
+        meta_id,
+        ImageReviewKind.COVER_MISMATCH,
+        [
+            _cand(front, "primary", 800, 536, 0),
+            _cand(jdb, "other", 800, 536, 17, "javdb"),
+            _cand(NORMAL_A, "other", 800, 535, 17, "javbus"),
+        ],
+    )
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, row) is RejudgeOutcome.AUTO
+    result = await run(repo, RejudgeKind.IMAGE, hot, token=p.token, store=resource_store)
+    assert result.applied == {"auto": 1}
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.thumb_urls[0] == NORMAL_A  # 不是排在前面的 javdb 图
