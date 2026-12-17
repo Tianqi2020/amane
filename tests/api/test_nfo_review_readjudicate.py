@@ -22,7 +22,7 @@ P = NfoReviewStatus.PENDING
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_retry_actor_conflict_single_source_is_fallback_after_undecided_model(
+async def test_retry_actor_conflict_is_decided_by_the_online_list_without_asking_the_model(
     client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
 ) -> None:
     meta = await repo.upsert_metadata("AP-670", actors=["甲", "乙"])
@@ -40,13 +40,40 @@ async def test_retry_actor_conflict_single_source_is_fallback_after_undecided_mo
     body = (await client.post("nfo-reviews/retry", json={"field_review_ids": [review_id]})).json()
 
     assert body["items"] == [{"id": review_id, "kind": "field", "outcome": "decided"}]
-    assert len(fake.calls) == 1  # 兜底规则: 先问了模型, 模型判无法判断才套规则
+    assert fake.calls == []  # 网上有名单: 演员按网上定 (规则裁决), 不问模型 (用户 12-17 定)
     row = await repo.get_nfo_review(review_id)
     assert row is not None
-    assert (row.status, row.choice, row.confidence) == (NfoReviewStatus.LLM, NfoReviewChoice.NFO, None)
-    assert "javlibrary" in row.reason
+    assert (row.status, row.choice, row.confidence) == (NfoReviewStatus.LLM, NfoReviewChoice.ONLINE, None)
+    assert "旧 NFO 不作依据" in row.reason
     got = await repo.get_metadata(meta.id)
-    assert got is not None and got.actors == ["甲", "乙"]
+    assert got is not None and got.actors == ["甲", "丙"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_actor_with_only_placeholder_online_names_leaves_the_list_empty_and_marks_it(
+    client: AsyncClient, repo: Repository, app: FastAPI, stop_worker: None
+) -> None:
+    """重试路径: 网上一侧只有占位名 (「-」)、旧 NFO 有名单: 不问模型, 名单留空, 判定行写明原因 (与刮削 / 重审同一份记录)."""
+    from amane.handlers.actor_online import ONLINE_ONLY_KEY
+
+    meta = await repo.upsert_metadata("AP-671", actors=["甲"])
+    assert meta.id is not None
+    await repo.replace_nfo_reviews(meta.id, [review(F.ACTORS, P, ["甲"], ["-"], evidence={"dmm": ["-"]})])
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    review_id = rows[0].review.id
+    assert review_id is not None
+    fake = FakeAdjudicator()
+    install(app, fake)
+
+    body = (await client.post("nfo-reviews/retry", json={"field_review_ids": [review_id]})).json()
+
+    assert body["items"] == [{"id": review_id, "kind": "field", "outcome": "decided"}]
+    assert fake.calls == []
+    row = await repo.get_nfo_review(review_id)
+    assert row is not None and (row.status, row.choice) == (NfoReviewStatus.LLM, NfoReviewChoice.ONLINE)
+    assert "旧 NFO 不作依据" in row.reason and "actors_unknown" in str(row.evidence[ONLINE_ONLY_KEY])
+    got = await repo.get_metadata(meta.id)
+    assert got is not None and got.actors == []
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -117,7 +144,11 @@ async def test_retry_actor_alias_is_ruled_and_other_fields_still_asked(
     [(_, asked)] = fake.calls
     assert [c.field for c in asked] == [F.STUDIO] and asked[0].majority == "プレステージ"
     actors_row = await repo.get_nfo_review(ids[F.ACTORS])
-    assert actors_row is not None and actors_row.choice is NfoReviewChoice.NFO and "同一批人" in actors_row.reason
+    assert (
+        actors_row is not None
+        and actors_row.choice is NfoReviewChoice.ONLINE
+        and "旧 NFO 不作依据" in actors_row.reason
+    )
     studio_row = await repo.get_nfo_review(ids[F.STUDIO])
     assert studio_row is not None
     assert (studio_row.status, studio_row.choice) == (NfoReviewStatus.LLM, NfoReviewChoice.CUSTOM)
