@@ -84,6 +84,7 @@ from .actor_final import (
     merge_tidy,
     record_adopted,
     record_adopted_male,
+    record_online_only,
     record_screen_evidence,
     record_tidy_evidence,
 )
@@ -456,6 +457,7 @@ async def plan_rule_pass(  # (fork) 自 ``ReviewRetryService._retry_fields`` 抽
             site_lists,
             written_lists=plan.written_lists,
             dropped=list(screen.unsupported) if screen.dropped else (),
+            snapshots=written,
         )
         if decision is not None:
             comparisons[i] = apply_online_only(
@@ -941,6 +943,7 @@ class ReviewRetryService:
                 new.nfo_value = list(review.nfo_value) if isinstance(review.nfo_value, list) else new.nfo_value
                 if (screen := screens.get(review.field)) is not None:
                     record_screen_evidence(new, screen)
+                record_online_only(new, plan.online_only.get(review.field))
                 tidy_ = merge_tidy(tidies.get(review.field, ActorTidy()), male_removed.get(review.field, []))
                 if tidy_.removed and isinstance(review.nfo_value, list):
                     record_tidy_evidence(new, tidy_, review.nfo_value)

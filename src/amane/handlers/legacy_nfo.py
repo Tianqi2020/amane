@@ -130,8 +130,9 @@ def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
         return None
     if review.status is NfoReviewStatus.MANUAL:
         return None
-    if review.field is MetadataField.ACTORS and has_online_actors(review.online_value):
-        # (fork) 演员只看网上来源: 网上有名单时以前的大模型 / 兜底规则 / 待审裁决 (保留 NFO、并集、无法判断) 一律不沿用, 按现行规则重算 (人工行上面已不沿用).
+    if review.field is MetadataField.ACTORS:
+        # (fork) 演员只看网上来源: 以前的大模型 / 兜底规则 / 待审裁决 (保留 NFO、并集、无法判断) 一律不沿用, 按现行规则重算 (人工行上面已不沿用);
+        # 网上一侧只有占位名 / 男演员的行也一样 (名单留空, 不沿用旧 NFO).
         return None
     if review.status is NfoReviewStatus.PENDING:
         if (

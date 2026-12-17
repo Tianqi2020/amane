@@ -21,6 +21,7 @@ from sqlmodel import col
 from ..aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ..aggregate.stale import current_sources
 from ..enums import CompletenessItem
+from ..parsing.placeholder import PLACEHOLDER_WORDS
 from .models import Metadata
 
 
@@ -92,10 +93,45 @@ def _list_present_sql(expr: Any) -> ColumnElement[bool]:
     return func.coalesce(func.json_array_length(expr), 0) > 0
 
 
+# 演员名单里「只剩占位名」(「-」「＊＊＊」「不明」...) 等于空名单 (用户 2026-12-17 定: 网上没给名单就留空, 能筛出来). SQL 与 Python 同一口径:
+# 一个名字是占位名 = 去空白后为空, 或全由标点 / 符号字符组成 (``_NOISE_CHARS``), 或是占位词 (``PLACEHOLDER_WORDS``, 小写比较).
+_NOISE_CHARS = "!\"#$%&'()*+,./:;<=>?@[\\^_`{|}~ \t\r\n＊＋＿…・—–、。「」『』（）［］【】〈〉《》！？～－]-"
+_NOISE_CLASS = "]" + _NOISE_CHARS.replace("]", "").replace("-", "") + "-"
+_WORDS_LOWER = sorted({w.lower() for w in PLACEHOLDER_WORDS})
+
+
+def _real_actor_name(value: object) -> bool:
+    """演员名单里的一项是真名 (不是占位名). 不是字符串的项 (带性别的快照条目取它的名字) 照原样算有值."""
+    if isinstance(value, Mapping):
+        value = value.get("name")
+    if not isinstance(value, str):
+        return value is not None
+    text = value.strip(_BLANKS)
+    return bool(text) and text.lower() not in _WORDS_LOWER and any(ch not in _NOISE_CHARS for ch in text)
+
+
+def _real_actors_py(value: object) -> bool:
+    return isinstance(value, list) and any(_real_actor_name(v) for v in value)
+
+
+def _real_actors_sql(expr: Any) -> ColumnElement[bool]:
+    entries = func.json_each(expr).table_valued("value", "type")
+    text = func.trim(entries.c.value, _BLANKS)
+    real = and_(
+        entries.c.type == "text",
+        text != "",
+        func.lower(text).not_in(_WORDS_LOWER),
+        text.op("GLOB")(f"*[^{_NOISE_CLASS}]*"),
+    )
+    return exists(select(1).select_from(entries).where(or_(entries.c.type != "text", real)))
+
+
 def missing_predicate(item: CompletenessItem) -> ColumnElement[bool]:
     """条目本身缺这一项."""
     spec = _SPECS[item]
     column = col(getattr(Metadata, spec.column))
+    if item is CompletenessItem.ACTORS:
+        return not_(_real_actors_sql(column))
     match spec.kind:
         case _Kind.TEXT:
             return not_(_text_present_sql(column))
@@ -201,6 +237,8 @@ def _value_present(kind: _Kind, value: object) -> bool:
 def _entry_missing(meta: Metadata, item: CompletenessItem) -> bool:
     spec = _SPECS[item]
     value = getattr(meta, spec.column)
+    if item is CompletenessItem.ACTORS:
+        return not _real_actors_py(value)
     match spec.kind:
         case _Kind.MAP_OF_LISTS:
             return not (isinstance(value, dict) and any(_list_present_py(v) for v in value.values()))
@@ -230,7 +268,7 @@ def actors_unknown(meta: Metadata) -> ActorsUnknown | None:
     if not sources:
         return None
     if any(
-        _list_present_py(snapshot.get("actors"))
+        _real_actors_py(snapshot.get("actors"))
         for key, snapshot in sources.items()
         if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
     ):

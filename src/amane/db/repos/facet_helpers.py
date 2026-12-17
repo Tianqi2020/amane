@@ -69,7 +69,6 @@ from ..models import (
     MetadataUserTag,
     Publisher,
     Series,
-    SeriesCatalogLink,
     SortOrder,
     Studio,
     Tag,
@@ -2433,30 +2432,6 @@ async def merge_scalar_facets(
         await session.delete(src)
     change.item = await get_facet(session, spec.kind, target_id)
     return change
-
-
-async def _carry_series_catalog_link(session: AsyncSession, target_id: int, source_id_set: set[int]) -> None:
-    """(fork) 系列合并: 目标还没有解析出清单时, 带上源里已解析的清单关联 (按源 id 取第一个); 目标已有就不动.
-    每个系列实体只有一行关联; 源的关联行在这里一并删掉 (不依赖级联), 不会留下两个系列指向同一清单的重复关联."""
-    link = await session.get(SeriesCatalogLink, target_id)
-    source_links = (
-        await session.exec(
-            select(SeriesCatalogLink)
-            .where(col(SeriesCatalogLink.series_id).in_(sorted(source_id_set)))
-            .order_by(col(SeriesCatalogLink.series_id))
-        )
-    ).all()
-    resolved = next((row for row in source_links if row.catalog_id is not None), None)
-    if resolved is not None and (link is None or link.catalog_id is None):
-        if link is None:
-            link = SeriesCatalogLink(series_id=target_id)
-        link.catalog_id = resolved.catalog_id
-        link.error = None
-        link.checked_at = resolved.checked_at
-        session.add(link)
-    for row in source_links:
-        await session.delete(row)
-    await session.flush()
 
 
 def _favorite_entity(

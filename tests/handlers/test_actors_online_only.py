@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.actor_merge import ActorEntity
+from amane.aggregate.engine import FEMALE_UNKNOWN_NOTE
 from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.reconcile import FieldComparison, Verdict
 from amane.crawlers.models import FilmActor, MediaMetadata
@@ -17,6 +18,7 @@ from amane.enums import MetadataField
 from amane.handlers.actor_online import (
     NOTE_ALIAS_SPLIT,
     NOTE_WRITING,
+    ONLINE_ONLY_KEY,
     online_only_decision,
     tidy_brackets,
 )
@@ -66,17 +68,55 @@ async def test_alias_equal_lists_choose_online_by_rule() -> None:
 
 
 @pytest.mark.asyncio
-async def test_not_applicable_without_online_names_or_nfo() -> None:
-    # 网上没有名单 (占位名、男演员去掉后为空): 不适用, 行为不变.
-    assert await online_only_decision(_cmp(["甲"], ["-"]), _ctx(), {}) is None
-    assert await online_only_decision(_cmp(["甲"], ["男优"]), _ctx(males={"男优"}), {}) is None
+async def test_not_applicable_without_online_side_or_nfo() -> None:
+    # 网上一侧什么都没有, 或旧 NFO 没有名单: 不适用.
+    assert await online_only_decision(_cmp(["甲"], []), _ctx(), {}) is None
     assert await online_only_decision(_cmp([], ["乙"]), _ctx(), {"dmm": ["乙"]}) is None
 
 
 @pytest.mark.asyncio
-async def test_placeholders_and_males_are_not_part_of_the_online_list() -> None:
+async def test_online_side_with_only_placeholders_or_only_males_leaves_the_list_empty() -> None:
+    """网上一侧整理后为空 (只有占位名 / 只有男演员) 而旧 NFO 有名单: 规则裁决, 名单留空并标原因, 不退回旧流程."""
+    got = await online_only_decision(_cmp(["甲"], ["-"]), _ctx(), {})
+    assert got is not None and got.online == [] and got.unknown == ACTORS_UNKNOWN_NOTE
+    assert got.ruling.choice is Choice.ONLINE and got.ruling.rule and "旧 NFO 不作依据" in got.ruling.reason
+    assert ACTORS_UNKNOWN_NOTE in got.notes
+    male_snapshot = {"dmm": {"actors": [{"name": "男优", "gender": "male"}]}}
+    got = await online_only_decision(_cmp(["甲"], ["男优"]), _ctx(), {}, snapshots=male_snapshot)
+    assert got is not None and got.online == [] and got.unknown == FEMALE_UNKNOWN_NOTE
+    mixed = await online_only_decision(_cmp(["甲"], ["-", "男优"]), _ctx(), {}, snapshots=male_snapshot)
+    assert mixed is not None and mixed.unknown == FEMALE_UNKNOWN_NOTE
+
+
+@pytest.mark.asyncio
+async def test_male_screen_on_the_online_side_keeps_protected_and_disputed_actors() -> None:
+    """重试 / 重审重筛网上一侧的男演员时与刮削同一口径: ``[TS]`` 标记的、一站标男另一站标女的、受保护实体不去掉."""
+    snapshots = {
+        "dmm": {
+            "actors": [{"name": "乙"}, {"name": "男优", "gender": "male"}, {"name": "变性者", "gender": "male"}],
+            "placeholder_values": {"actor_marks": ["变性者:TS"]},
+        },
+        "javbus": {"actors": [{"name": "争议者", "gender": "female"}]},
+        "r18dev": {"actors": [{"name": "争议者", "gender": "male"}]},
+    }
+    got = await online_only_decision(_cmp(["甲"], ["乙", "男优", "变性者", "争议者"]), _ctx(), {}, snapshots=snapshots)
+    assert got is not None and got.online == ["乙", "变性者", "争议者"] and got.removed == ["男优"]
+    protected = {"dmm": {"actors": [{"name": "乙"}, {"name": "实体者", "gender": "male"}]}}
+
+    async def lookup(names: Collection[str]) -> Mapping[str, ActorEntity]:
+        return {n: ActorEntity(ids=frozenset({9}), protected=True) for n in names if n == "实体者"}
+
     got = await online_only_decision(
-        _cmp(["甲"], ["乙", "-", "男优"]), _ctx(males={"男优"}), {"dmm": ["乙", "-", "男优"]}
+        _cmp(["甲"], ["乙", "实体者"]), RuleContext(actor_identity=lookup), {}, snapshots=protected
+    )
+    assert got is not None and got.online == ["乙", "实体者"]
+
+
+@pytest.mark.asyncio
+async def test_placeholders_and_males_are_not_part_of_the_online_list() -> None:
+    snapshots = {"dmm": {"actors": [{"name": "乙"}, {"name": "男优", "gender": "male"}]}}
+    got = await online_only_decision(
+        _cmp(["甲"], ["乙", "-", "男优"]), _ctx(), {"dmm": ["乙", "-", "男优"]}, snapshots=snapshots
     )
     assert got is not None and got.online == ["乙"] and got.removed == ["-", "男优"]
 
@@ -146,9 +186,8 @@ def test_ruling_from_review_drops_old_nfo_rulings_when_online_has_names() -> Non
     assert (
         ruling_from_review(_row(NfoReviewStatus.MANUAL, NfoReviewChoice.NFO, ["乙"])) is None
     )  # 人工行不沿用 (用户锁着不进比对)
-    # 网上没有名单 (占位名): 行为不变.
-    kept = ruling_from_review(_row(NfoReviewStatus.LLM, NfoReviewChoice.NFO, ["-"]))
-    assert kept is not None and kept.choice is Choice.NFO
+    # 网上只有占位名的行也不沿用 (旧 NFO 不作依据, 名单留空).
+    assert ruling_from_review(_row(NfoReviewStatus.LLM, NfoReviewChoice.NFO, ["-"])) is None
     # 其它字段不受影响.
     other = _row(NfoReviewStatus.LLM, NfoReviewChoice.NFO, ["x"])
     other.field = F.TITLE
@@ -207,6 +246,73 @@ async def test_no_site_list_leaves_actors_empty_marked_unknown_and_filterable(
 
     found, _ = await repo.list_metadata(missing_items=[CompletenessItem.ACTORS], limit=50)  # type: ignore[call-arg]
     assert [m.number for m in found] == ["ABC-123"]
+
+
+@pytest.mark.asyncio
+async def test_judge_with_only_placeholder_online_names_leaves_empty_and_marks_unknown(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """刮削路径: 网上一侧只有占位名 (「-」)、旧 NFO 有名单: 名单留空、标演员不详、规则裁决 (不问模型, 不沿用旧 NFO)."""
+    handler = _handler(repo, resource_store, ActorsCrawler([]), None)
+    nfo = MediaMetadata(number="ABC-123", actors=[FilmActor(name="演员甲")])
+    metadata = AggregatedMetadata(number="ABC-123", actors=[FilmActor(name="-")])
+    _, _, outcome = await handler._judge_against_nfo(
+        "ABC-123", nfo, metadata, {"dmm": {"number": "ABC-123", "actors": [{"name": "-"}]}}, None, 0.8
+    )
+    [review] = [r for r in outcome.reviews if r.field is F.ACTORS]
+    assert review.choice is NfoReviewChoice.ONLINE and review.status is NfoReviewStatus.LLM
+    assert metadata.actors == []
+    assert ACTORS_UNKNOWN_NOTE in outcome.field_notes["actors"]
+    assert ACTORS_UNKNOWN_NOTE in review.evidence[ONLINE_ONLY_KEY]  # 第二层记录: 与 field_notes 同一份
+
+
+@pytest.mark.asyncio
+async def test_scrape_and_review_retry_leave_the_same_actor_list_and_second_layer_record(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """同一个输入 (网上名单带括号旧名) 走刮削、再把判定行放回待审走审核页重试: 名单、判定行状态、证据里的整理说明一致 (新规则路径, 没有被夹具绕开)."""
+    from amane.handlers.review_retry import ReviewRetryService, _Sink
+
+    media_id = await _media(repo, tmp_path, ["甲"])
+    await _handler(repo, resource_store, ActorsCrawler(["新名子（旧名子）", "乙"]), None).handle(_payload(media_id))
+    meta, row = await _actor_state(repo)
+    assert row is not None and meta.id is not None
+    scraped = (meta.actors, row.status, row.choice, row.evidence.get(ONLINE_ONLY_KEY))
+    assert scraped[3] == [f"{NOTE_ALIAS_SPLIT}:新名子=旧名子"]
+
+    pending = NfoFieldReview(
+        metadata_id=0,
+        field=F.ACTORS,
+        status=NfoReviewStatus.PENDING,
+        nfo_value=row.nfo_value,
+        online_value=row.online_value,
+        evidence={k: v for k, v in row.evidence.items() if k != ONLINE_ONLY_KEY},
+        reason="",
+    )
+    await repo.replace_nfo_reviews(meta.id, [pending])
+    meta, row = await _actor_state(repo)
+    assert row is not None
+    ask = FakeAdjudicator(Choice.NFO)
+    await ReviewRetryService(repo, lambda: ask, lambda: 0.5)._retry_fields(ask, meta.id, [row], _Sink(), [])
+    meta, row = await _actor_state(repo)
+    assert row is not None
+    assert (meta.actors, row.status, row.choice, row.evidence.get(ONLINE_ONLY_KEY)) == scraped
+    assert F.ACTORS not in [f for call in ask.calls for f in call]
+
+
+@pytest.mark.asyncio
+async def test_fill_from_snapshot_never_fills_actors_from_the_old_nfo(
+    repo: Repository, resource_store: ResourceStore
+) -> None:
+    """比对出错的退路 (``_fill_from_snapshot``): 旧 NFO 的演员不补, 标演员不详 (与 ``apply_import`` 一致)."""
+    from amane.aggregate.models import AggregateResult
+
+    handler = _handler(repo, resource_store, ActorsCrawler([]), None)
+    nfo = MediaMetadata(number="ABC-123", title="标题", actors=[FilmActor(name="演员甲")])
+    result = AggregateResult(AggregatedMetadata(number="ABC-123"), {}, [], [], {}, "")
+    handler._fill_from_snapshot(result, nfo, set())
+    assert result.metadata.title == "标题" and result.metadata.actors == []
+    assert result.field_notes["actors"] == [ACTORS_UNKNOWN_NOTE]
 
 
 @pytest.mark.asyncio
