@@ -14,7 +14,7 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   recomputeAdoptMutation,
@@ -24,14 +24,20 @@ import {
   recomputeListRunsQueryKey,
   recomputeStartMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { RecomputeResultItem, RecomputeRunItem } from "@/client/types.gen";
+import type {
+  RecomputeResultItem,
+  RecomputeResultSortField,
+  RecomputeRunItem,
+} from "@/client/types.gen";
 import { EmptyState } from "@/components/common/empty-state";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { ListPagination } from "@/components/common/list-pagination";
 import { SelectionBar } from "@/components/common/selection-bar";
+import { SortableTh } from "@/components/common/sortable-th";
 import { useIdSelection } from "@/hooks/use-id-selection";
 import { confirm } from "@/lib/confirm";
 import { extractErrorMessage } from "@/lib/api-error";
+import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const SCOPES = ["all", "rule_change_id", "stale_since", "metadata_ids"] as const;
@@ -39,6 +45,13 @@ type Scope = (typeof SCOPES)[number];
 const STATUSES = ["differs", "needs_model", "failed", "same"] as const;
 type Status = (typeof STATUSES)[number];
 const PAGE_SIZE = 50;
+
+// (fork) 运行记录表一次取全 (最多 50 条), 前端排序; 状态徽标与计数合在「进度」列, 按完成比例排.
+const RUN_COLUMNS = ["run", "scope", "progress", "updated"] as const;
+type RunSortField = (typeof RUN_COLUMNS)[number];
+// 逐片结果表服务端分页, 排序交给接口 (状态按 differs / needs_model / failed / same 的语义顺序, 不按字母).
+type ResultSortField = RecomputeResultSortField;
+const RESULT_COLUMNS: readonly ResultSortField[] = ["number", "status", "changed_fields"];
 
 function statusColor(status: string): string {
   if (status === "differs") return toneColor("warning");
@@ -164,6 +177,13 @@ export function RecomputePanel() {
   const { selected, selectedIds, toggleOne, clear } = useIdSelection(
     `${activeScopeKey(runId, status, fieldFilter)}`,
   );
+  const runSort = useLocalSort<RunSortField>();
+  const resultSort = useLocalSort<ResultSortField>();
+  const onResultSort = (field: ResultSortField) => {
+    resultSort.onSort(field);
+    setPage(1);
+    clear();
+  };
 
   const runs = useQuery({
     ...recomputeListRunsOptions(),
@@ -178,6 +198,8 @@ export function RecomputePanel() {
         field: fieldFilter.trim() || undefined,
         page,
         page_size: PAGE_SIZE,
+        sort: resultSort.sortBy,
+        order: resultSort.order,
       },
     }),
     enabled: activeRun !== null,
@@ -242,6 +264,21 @@ export function RecomputePanel() {
   };
 
   const items: RecomputeResultItem[] = results.data?.items ?? [];
+  const runAccessors = useMemo<SortAccessors<RecomputeRunItem, RunSortField>>(
+    () => ({
+      run: (r) => r.run_id,
+      scope: (r) => t(`recompute.scope.${r.scope}`, { defaultValue: r.scope }),
+      progress: (r) => ((r.total ?? 0) > 0 ? (r.done ?? 0) / (r.total ?? 1) : null),
+      updated: (r) => r.finished_at ?? r.created_at,
+    }),
+    [t],
+  );
+  const sortedRuns = useSortedRows(
+    runs.data?.items ?? [],
+    runAccessors,
+    runSort.sortBy,
+    runSort.order,
+  );
   const resume = (run: RecomputeRunItem) => {
     const params = run.params ?? {};
     startRun.mutate({
@@ -351,15 +388,21 @@ export function RecomputePanel() {
             <Table withRowBorders fz="sm" highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
-                  <Table.Th>{t("recompute.col.run")}</Table.Th>
-                  <Table.Th>{t("recompute.col.scope")}</Table.Th>
-                  <Table.Th>{t("recompute.col.progress")}</Table.Th>
-                  <Table.Th>{t("recompute.col.updated")}</Table.Th>
+                  {RUN_COLUMNS.map((field) => (
+                    <SortableTh
+                      key={field}
+                      field={field}
+                      label={t(`recompute.col.${field}`)}
+                      sortBy={runSort.sortBy}
+                      order={runSort.order}
+                      onSort={runSort.onSort}
+                    />
+                  ))}
                   <Table.Th />
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
-                {runs.data?.items.map((run) => (
+                {sortedRuns.map((run) => (
                   <Table.Tr
                     key={run.run_id}
                     style={{ cursor: "pointer" }}
@@ -452,6 +495,22 @@ export function RecomputePanel() {
             ) : (
               <Table.ScrollContainer minWidth={640} type="native">
                 <Table withRowBorders fz="sm" verticalSpacing={4}>
+                  <Table.Thead>
+                    <Table.Tr>
+                      <Table.Th w={32} />
+                      {RESULT_COLUMNS.map((field) => (
+                        <SortableTh
+                          key={field}
+                          field={field}
+                          label={t(`recompute.col.${field}`)}
+                          sortBy={resultSort.sortBy}
+                          order={resultSort.order}
+                          onSort={onResultSort}
+                        />
+                      ))}
+                      <Table.Th w={90} />
+                    </Table.Tr>
+                  </Table.Thead>
                   <Table.Tbody>
                     {items.map((row) => (
                       <Table.Tr key={row.metadata_id}>
@@ -459,6 +518,7 @@ export function RecomputePanel() {
                           {adoptable && (
                             <Checkbox
                               size="xs"
+                              aria-label={t("recompute.selectRow", { number: row.number })}
                               checked={selected.has(row.metadata_id)}
                               onChange={() => toggleOne(row.metadata_id)}
                             />

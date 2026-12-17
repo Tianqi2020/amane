@@ -8,7 +8,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import SortOrder, TaskStatus, TaskType
-from ...db.review_sort import OutputSortField
+from ...db.review_sort import OutputSortField, OutputStaleSortField
 from ...handlers import OutputsCheckPayload, OutputsCheckResult, OutputsStaleCheckPayload, OutputsStaleCheckResult
 from ...library.outputs import OutputQuery, get_outputs, output_key
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -218,6 +218,8 @@ async def list_stale(
     metadata_id: int | None = None,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    sort: OutputStaleSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> OutputsStaleListResponse:
     """NFO 过期检查的逐条结果 (当前行; 要看哪几个字段变了、该不该重写). 只列结果, 不会排整理."""
     if status is not None and status not in _STALE_STATUSES:
@@ -228,7 +230,9 @@ async def list_stale(
         library = await repo.get_library(library_id)
         query.library_root_key = output_key(library.path) if library is not None else None
     try:
-        rows, total = await asyncio.to_thread(store.list_stale, query, status=status, offset=offset, limit=limit)
+        rows, total = await asyncio.to_thread(
+            store.list_stale, query, status=status, offset=offset, limit=limit, sort=sort, order=order
+        )
     except DatabaseUnavailable as exc:
         raise _unavailable(exc) from exc
     items = [

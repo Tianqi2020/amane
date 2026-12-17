@@ -11438,6 +11438,13 @@ export type OutputItem = {
 export type OutputSortField = 'path' | 'kind' | 'check_status' | 'check_detail';
 
 /**
+ * OutputStaleSortField
+ *
+ * (fork) 成果清单「需要重写的 NFO」表: 番号 / 变了的字段 (按字段键文本) / 路径.
+ */
+export type OutputStaleSortField = 'number' | 'fields' | 'path';
+
+/**
  * OutputsCheckProblem
  */
 export type OutputsCheckProblem = {
@@ -13816,6 +13823,13 @@ export type RecomputeResultItem = {
      */
     created_at: string;
 };
+
+/**
+ * RecomputeResultSortField
+ *
+ * (fork) 离线重算逐片结果表: 番号 / 状态 (按 differs, needs_model, failed, same 的语义顺序) / 变了的字段 (按字段键文本).
+ */
+export type RecomputeResultSortField = 'number' | 'status' | 'changed_fields';
 
 /**
  * RecomputeResultsResponse
@@ -24149,6 +24163,14 @@ export type ListStaleData = {
          * Limit
          */
         limit?: number;
+        /**
+         * Sort
+         */
+        sort?: OutputStaleSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/outputs/stale';
 };
@@ -24251,6 +24273,14 @@ export type RecomputeListResultsData = {
          * Page Size
          */
         page_size?: number;
+        /**
+         * Sort
+         */
+        sort?: RecomputeResultSortField | null;
+        /**
+         * Order
+         */
+        order?: SortOrder | null;
     };
     url: '/api/recompute/runs/{run_id}/results';
 };
