@@ -9,6 +9,8 @@ import pytest
 
 from amane.aggregate import build_graph, execute_graph
 from amane.aggregate.same_number_cache import check_note, needs_recheck
+from amane.aggregate.stale import REASON_AMBIGUOUS, stale_marks
+from amane.crawlers.same_number import Candidate, report_undecided, undecided_scope
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from amane.enums import SiteName
 
@@ -112,3 +114,32 @@ async def test_failed_refetch_falls_back_to_the_old_snapshot_and_plain_sources_a
         db_cache={"dmm": _AVS.model_dump()},
     )
     assert plain.calls == 0
+
+
+class _Undecided(_Picker):
+    """重新请求后同号几部片仍挑不出: 来源登记「未定」并返回 None (与真请求失败不同)."""
+
+    async def fetch(self, query, options=None) -> MediaMetadata | None:
+        self.calls += 1
+        report_undecided("dmm", [Candidate("a", 114), Candidate("b", 140)], query.file_duration)
+        return None
+
+
+@pytest.mark.asyncio
+async def test_undecided_refetch_does_not_fall_back_to_the_old_snapshot() -> None:
+    """重新请求后来源挑不出片 (未定) 不是请求失败: 旧快照可能就是另一部片, 不能退回; 这个站本次不供值, 快照标「同号分不清」."""
+    graph = build_graph(defaultdict(lambda: [DMM]), {})
+    picker = _Undecided(None)
+    with undecided_scope() as notes:
+        state = await execute_graph(
+            graph,
+            {str(DMM): picker},
+            SearchQuery("SKSK-003", file_duration=_file(141.98)),
+            db_cache={"dmm": _AVS.model_dump()},
+        )
+    assert picker.calls == 1 and len(notes) == 1
+    assert state.result.studio is None
+    assert "dmm" in state.undecided and "dmm" not in state.stale_fallback
+    assert state.fetched["dmm"] is None
+    marks = stale_marks(state.failed, [], undecided=state.undecided)
+    assert marks["dmm"]["reason"] == REASON_AMBIGUOUS

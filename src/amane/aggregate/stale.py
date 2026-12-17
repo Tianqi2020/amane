@@ -267,10 +267,11 @@ def stale_marks(
     *,
     skipped_by_prefix: Collection[str] = (),
     clue_mismatch: Collection[str] = (),
+    undecided: Collection[str] = (),
     fallback_sites: Collection[str] = (),
     at: datetime | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """站名 (去掉语言后缀) -> 旧数据标记. 同一站有多个理由时: 线索对不上 > 失败原因 > 前缀跳过; 一个站有多个节点失败取先到的."""
+    """站名 (去掉语言后缀) -> 旧数据标记. 同一站有多个理由时: 线索对不上 > 同号分不清 > 失败原因 > 前缀跳过; 一个站有多个节点失败取先到的."""
     stamp = (at or datetime.now(UTC)).isoformat()
     by_key = {row.site: row for row in outcomes if row.outcome is SiteOutcomeKind.FAILED}
     marks: dict[str, dict[str, Any]] = {}
@@ -294,6 +295,8 @@ def stale_marks(
             mark["detail"] = row.detail[:300]
         if marks.get(site, {}).get("reason") in (None, REASON_SKIPPED_BY_PREFIX):
             marks[site] = mark
+    for key in undecided:
+        marks[key.split(":", 1)[0]] = {"at": stamp, "tried_at": stamp, "reason": REASON_AMBIGUOUS}
     for key in clue_mismatch:
         marks[key.split(":", 1)[0]] = {"at": stamp, "tried_at": stamp, "reason": REASON_CLUE_MISMATCH}
     return marks

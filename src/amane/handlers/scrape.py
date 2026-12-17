@@ -1938,6 +1938,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fallback.failed_sites = [*failed.failed_sites, *fallback.failed_sites]
         # 线索对不上 / 前缀跳过 / 退回旧快照的记录要带过去: 库里这些站的旧快照据此标旧.
         fallback.clue_mismatch_sites = [*failed.clue_mismatch_sites, *fallback.clue_mismatch_sites]
+        fallback.undecided_sites = [*failed.undecided_sites, *fallback.undecided_sites]
         fallback.skipped_by_prefix = [*failed.skipped_by_prefix, *fallback.skipped_by_prefix]
         fallback.stale_fallback_sites = [*failed.stale_fallback_sites, *fallback.stale_fallback_sites]
         fallback.frozen_sites = sorted({*failed.frozen_sites, *fallback.frozen_sites})
@@ -2767,6 +2768,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             outcomes,
             skipped_by_prefix=result.skipped_by_prefix,
             clue_mismatch=result.clue_mismatch_sites,
+            undecided=result.undecided_sites,
             fallback_sites=result.stale_fallback_sites,
             at=stamp,
         )
