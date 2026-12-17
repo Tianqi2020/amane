@@ -24,7 +24,7 @@ from .codes import safe_filename
 from .errors import ForumStopped, ItemFailed, StopReason
 from .extract import extract_text
 from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
-from .offscreen import WindowGate, guard_wanted, user_idle_seconds
+from .offscreen import WindowGate, guard_wanted, launch_blocker
 from .parse import (
     CHALLENGE_URL_MARKER,
     ResourcePage,
@@ -87,8 +87,13 @@ MEMBER_HEADER_JS = """async () => {
 }"""
 """在页面里取会员接口 (带页面自己的 cookie 与设备凭证); 只返回状态码、是否被人机验证拦下、JSON 正文."""
 
+
+class _NeedRelaunch(Exception):
+    """放行过之后又遇到人机验证页 (内部信号, 不出本模块)."""
+
+
 type Sleep = Callable[[float], Awaitable[None]]
-type IdleSeconds = Callable[[], float | None]
+type Blocker = Callable[[], StopReason | None]
 
 
 class ForumBrowser:
@@ -103,7 +108,7 @@ class ForumBrowser:
         window_mode: ForumWindowMode,
         sleep: Sleep = asyncio.sleep,
         idle_minutes: int = 0,
-        idle_seconds: IdleSeconds = user_idle_seconds,
+        blocker: Blocker | None = None,
         platform: str | None = None,
     ) -> None:
         self._hub = hub
@@ -111,27 +116,28 @@ class ForumBrowser:
         self._gate = WindowGate()
         self._options = ForumLaunchOptions(proxy or None, window_mode, self._gate)
         self._sleep = sleep
-        self._idle_minutes = idle_minutes
-        self._idle_seconds = idle_seconds
-        self._platform = sys.platform if platform is None else platform
+        self._blocker: Blocker = blocker or (lambda: launch_blocker(window_mode, idle_minutes, platform=platform))
+        self._guarded = guard_wanted(window_mode, sys.platform if platform is None else platform)
+        self._passed = False
+        """屏外守护已放行过 (第一次通过人机验证之后); 之后再遇验证页不再把窗口挪回角落, 改为重启浏览器 (``_relaunch``)."""
+        self._relaunches = 0
         self._stack: AsyncExitStack | None = None
         self._page: Any = None
 
     # --- 浏览器 ---
 
-    def _require_idle_user(self) -> None:
-        """屏外模式 + Windows 且 ``idle_minutes`` > 0: 用户空闲不足就不启动浏览器 (启动与验证的十几秒里窗口会出现并抢前台). 读不到空闲时长按不拦."""
-        if self._idle_minutes <= 0 or not guard_wanted(self._options.window_mode, self._platform):
-            return
-        idle = self._idle_seconds()
-        if idle is not None and idle < self._idle_minutes * 60:
-            logger.info("forum browser not started, user is active", idle_s=int(idle), need_s=self._idle_minutes * 60)
-            raise ForumStopped(StopReason.USER_ACTIVE)
+    def _require_launchable(self) -> None:
+        """现在不适合启动会抢前台的浏览器 (用户在用电脑 / 锁屏 / 全屏, 见 ``offscreen.launch_blocker``) 就不启动, 推迟."""
+        reason = self._blocker()
+        if reason is not None:
+            logger.info("forum browser not started, postponed", reason=reason.value)
+            raise ForumStopped(reason)
 
     async def _ensure_page(self) -> Any:
         if self._page is not None:
             return self._page
-        self._require_idle_user()
+        self._require_launchable()
+        self._gate.hold()  # 新启动的窗口在角落, 守护先保持, 过了验证再放行
         if not self._hub.lock.try_acquire():
             raise ForumStopped(StopReason.BROWSER_BUSY)
         stack = AsyncExitStack()
@@ -168,22 +174,43 @@ class ForumBrowser:
 
     async def _open(self, path: str) -> Any:
         page = await self._ensure_page()
-        try:
-            await page.goto(self._base + path, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
-        except Exception as exc:
-            if type(exc).__name__ == _TARGET_CLOSED:
-                raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
-            logger.warning("forum navigation failed", path=urlparse(path).path, error_class=type(exc).__name__)
-            raise ItemFailed("navigation_failed") from exc
-        await self._pass_challenge(page)
+        for _ in range(2):
+            try:
+                await page.goto(self._base + path, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
+            except Exception as exc:
+                if type(exc).__name__ == _TARGET_CLOSED:
+                    raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
+                self._gate.release()  # 还没确认是验证页: 别让窗口一直停在角落
+                logger.warning("forum navigation failed", path=urlparse(path).path, error_class=type(exc).__name__)
+                raise ItemFailed("navigation_failed") from exc
+            try:
+                await self._pass_challenge(page)
+            except _NeedRelaunch:
+                page = await self._relaunch()
+                continue
+            break
         if urlparse(page.url).path.startswith("/login"):
             raise ForumStopped(StopReason.LOGIN_REQUIRED)
         return page
 
+    async def _relaunch(self) -> Any:
+        """放行过之后又遇到验证页 (站方的通行状态约 30 分钟过期): 不把窗口挪回角落 (那会在用户眼前弹窗), 而是在适合启动的时候关掉浏览器、
+        在同一个任务里重启一次 (启动时走首次流程: 窗口在角落过验证, 过了再挪走). 不适合启动 -> 推迟 (``USER_ACTIVE`` / ``SCREEN_LOCKED``);
+        每个任务最多重启一次, 再遇到按 ``CHALLENGE_REQUIRED``."""
+        if self._relaunches >= 1:
+            raise ForumStopped(StopReason.CHALLENGE_REQUIRED)
+        self._require_launchable()
+        self._relaunches += 1
+        logger.info("forum browser relaunching, challenge appeared again")
+        await self.aclose()
+        self._passed = False
+        return await self._ensure_page()
+
     async def _pass_challenge(self, page: Any) -> None:
         """是人机验证页 (标题 / 链接带 ``__cf_chl`` / 短页面的 HTML 带挑战标记, 见 ``is_challenge_page``) 时每 3 秒看一次, 最多等 60 秒; 没过就停整个任务.
 
-        看到验证页就让守护 ``hold`` (窗口在屏幕角落, 验证才自己过); 通过 (或本来就不是验证页) 后 ``release`` 挪到屏外."""
+        第一次看到验证页时窗口在屏幕角落 (守护保持, 验证才自己过); 通过 (或本来就不是验证页) 后 ``release`` 挪到屏外.
+        已经放行过之后又看到验证页: 抛 ``_NeedRelaunch``, 由调用方 ``_relaunch``."""
         polls = int(CHALLENGE_WAIT_S // CHALLENGE_POLL_S)
         seen = False
         for attempt in range(polls + 1):
@@ -191,7 +218,7 @@ class ForumBrowser:
                 title = await page.title()
             except Exception:  # 页面正在跳转 (验证过了之后站点会重新载入): 看过验证页就再等一轮, 否则当作不是验证页
                 if not seen:
-                    self._gate.release()
+                    self._released()
                     return
                 title = ""
             try:
@@ -200,14 +227,18 @@ class ForumBrowser:
                 html = None
             challenged = is_challenge_page(title, str(page.url or ""), html)
             if not challenged and (title or not seen):
-                self._gate.release()
+                self._released()
                 return
-            if challenged and not seen:
-                self._gate.hold()
+            if challenged and not seen and self._passed and self._guarded:
+                raise _NeedRelaunch
             seen = seen or challenged
             if attempt < polls:
                 await self._sleep(CHALLENGE_POLL_S)
         raise ForumStopped(StopReason.CHALLENGE_REQUIRED)
+
+    def _released(self) -> None:
+        self._passed = True
+        self._gate.release()
 
     async def _content(self, page: Any) -> str:
         """页面 HTML; 页面正在跳转等读不到时是这一项失败, 浏览器没了才停整个任务."""
@@ -278,7 +309,10 @@ class ForumBrowser:
             if wallet is not None:
                 return wallet
             if attempt + 1 < WALLET_ATTEMPTS and not has_login_required_marker(html):
-                await self._pass_challenge(page)  # 挑战页没过 -> CHALLENGE_REQUIRED, 停任务
+                try:
+                    await self._pass_challenge(page)  # 挑战页没过 -> CHALLENGE_REQUIRED, 停任务
+                except _NeedRelaunch:
+                    await self._relaunch()
         await self._require_login(page, html)
         await self._log_wallet_diagnostics(page, html)
         raise ItemFailed("wallet_unparsed")

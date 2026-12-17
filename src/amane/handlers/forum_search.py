@@ -40,7 +40,10 @@ _FAILING_STOPS = frozenset(
     }
 )
 
-_USER_ACTIVE_TEXT = "用户在用电脑 (空闲时间不到设置里的分钟数), 本次推迟, 15 分钟后自动再试, 直到下一次定时"
+_POSTPONE_TEXT = {
+    StopReason.USER_ACTIVE: "用户在用电脑 (空闲时间不到设置里的分钟数, 或有全屏程序), 本次推迟, 15 分钟后自动再试, 直到下一次定时",
+    StopReason.SCREEN_LOCKED: "屏幕已锁定 (或屏保 / 登录界面在前), 本次推迟, 15 分钟后自动再试, 直到下一次定时",
+}
 
 _STOP_TEXT = {
     StopReason.LOGIN_REQUIRED: "论坛登录已失效, 请到设置 > 论坛里点「登录」重新登录",
@@ -135,9 +138,9 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
         finally:
             await gateway.aclose()
         self._report_state(hub, report)
-        if report.stopped is StopReason.USER_ACTIVE:
+        if report.stopped in _POSTPONE_TEXT:
             hub.defer_retry()
-            return TaskResult(True, result=_result(report, skipped=_USER_ACTIVE_TEXT))
+            return TaskResult(True, result=_result(report, skipped=_POSTPONE_TEXT[report.stopped]))
         hub.retry_at = None  # 这次没被推迟: 之前记下的重试作废
         if report.stopped is StopReason.BROWSER_BUSY:
             return TaskResult(True, result=_result(report, skipped="登录窗口正在使用论坛的浏览器, 本次跳过"))
