@@ -25,6 +25,7 @@ import httpx2 as httpx
 import structlog
 from curl_cffi import CurlError
 
+from ..concurrency.priority import PrioritySemaphore
 from ..crawlers.queue_clock import queue_wait, queued_semaphore
 from .errors import FailureKind, FailureReason, RequestFailure
 from .exit_errors import ExitsUnavailable
@@ -50,6 +51,8 @@ COOL_LADDER: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0, 600.0)
 """连续 429 且没带 ``Retry-After`` 时的冷却秒数, 依次递增, 到头后沿用最后一档."""
 COOL_MAX = 3600.0
 """``Retry-After`` 再大, 冷却也封顶 (秒)."""
+BLOCK_LADDER: tuple[float, ...] = (3600.0, 7200.0, 14400.0)
+"""(fork) 多出口、非粘性的站点在某出口上遇到 Cloudflare 质询: 该出口组在这个 host 上暂停这么多秒 (连续再遇到升档), 请求换别的出口."""
 DOWN_LADDER: tuple[float, ...] = (60.0, 300.0)
 """出口连不上时的不可达标记秒数 (连续再失败升到下一档)."""
 MAX_FAILOVERS = 3
@@ -162,8 +165,10 @@ class ExitHealth:
         *,
         ladder: tuple[float, ...] = COOL_LADDER,
         cap: float = COOL_MAX,
+        note: str = "429",
     ) -> float:
-        """记一次 429: 冷却该出口组 × host. 有 ``Retry-After`` 按它, 否则按连续次数走 ``ladder``; 都封顶 ``cap``. 返回冷却秒数."""
+        """记一次 429 (或质询, ``note`` 区分): 冷却该出口组 × host. 有 ``Retry-After`` 按它, 否则按连续次数走 ``ladder``; 都封顶 ``cap``.
+        返回冷却秒数."""
         self.remember(spec)
         entry = self._cool.setdefault((spec.group, host), _Streak())
         if retry_after is not None and retry_after > 0:
@@ -173,7 +178,7 @@ class ExitHealth:
         seconds = min(seconds, cap)
         entry.count += 1
         entry.until = max(entry.until, self.clock() + seconds)
-        self._notes[spec.key] = f"429 @ {host}"
+        self._notes[spec.key] = f"{note} @ {host}"
         return seconds
 
     def mark_down(self, spec: ExitSpec, host: str) -> float:
@@ -310,6 +315,7 @@ class ExitLease:
         error: BaseException | None = None,
         retry_after: float | None = None,
         owns_429: bool = False,
+        challenged: bool = False,
     ) -> bool:
         """记一次失败, 返回是否应换出口重发 (不占重试预算).
 
@@ -317,7 +323,9 @@ class ExitLease:
           (``pin_exit``) 的只标记不换. 直连与单出口不标记, 照原重试.
         - 429: ``owns_429`` (调用方把 429 列进 ``fail_fast_statuses``, 自己按节奏退避) 或指定了出口时只放行; 否则冷却该出口 × host,
           非粘性换下一个, 粘性不换 (沿用原重试路径, 下次 ``begin`` 会等冷却结束).
-        - 其余 (5xx / 404 / 403 / 解析错误) 是站点的事, 不归咎出口.
+        - Cloudflare 质询 (``challenged``): 计划里有多个出口且非粘性时, 该出口组在这个 host 上按 ``BLOCK_LADDER`` 暂停 (1 小时起) 并换出口;
+          粘性 (账号站、登录态) 与单出口不暂停, 照原路径交给浏览器 / solver.
+        - 其余 (5xx / 404 / 没有质询特征的 403 / 解析错误) 是站点的事, 不归咎出口.
         """
         router = self.router
         if error is not None and _is_connect_failure(error) and self.can_mark_down:
@@ -329,6 +337,12 @@ class ExitLease:
             seconds = router.health.cool(self.spec, self.host, retry_after)
             logger.info("proxy exit cooled", exit=self.name, host=self.host, cool_s=seconds)
             return not self.plan.sticky
+        if challenged and not self.pinned and not self.plan.sticky and len(self.plan.exits) > 1:
+            seconds = router.health.cool(
+                self.spec, self.host, None, ladder=BLOCK_LADDER, cap=BLOCK_LADDER[-1], note="challenge"
+            )
+            logger.warning("proxy exit challenged", exit=self.name, host=self.host, pause_s=seconds)
+            return True
         return False
 
     def release(self) -> None:
@@ -361,8 +375,8 @@ class ExitRouter:
         self._use: dict[str, _ExitUse] = {}
         self._active: dict[int, str] = {}
         self._limiters: dict[tuple[str, str], AsyncLimiter | SpacedLimiter] = {}
-        self._host_sems: dict[tuple[str, str], asyncio.Semaphore] = {}
-        self._exit_sems: dict[str, asyncio.Semaphore] = {}
+        self._host_sems: dict[tuple[str, str], PrioritySemaphore] = {}
+        self._exit_sems: dict[str, PrioritySemaphore] = {}
         for plan in self._plans.values():
             for spec in plan.exits:
                 health.remember(spec)
@@ -492,12 +506,12 @@ class ExitRouter:
                 key = (host, spec.group)
                 sem = self._host_sems.get(key)
                 if sem is None:
-                    sem = self._host_sems[key] = asyncio.Semaphore(plan.host_concurrency)
+                    sem = self._host_sems[key] = PrioritySemaphore(plan.host_concurrency)
                 await stack.enter_async_context(queued_semaphore(sem))
             if spec.max_concurrency:
                 exit_sem = self._exit_sems.get(spec.key)
                 if exit_sem is None:
-                    exit_sem = self._exit_sems[spec.key] = asyncio.Semaphore(spec.max_concurrency)
+                    exit_sem = self._exit_sems[spec.key] = PrioritySemaphore(spec.max_concurrency)
                 await stack.enter_async_context(queued_semaphore(exit_sem))
             yield
 
@@ -537,25 +551,42 @@ class ExitRouter:
         global_spec = ExitSpec(EXIT_GLOBAL, global_proxy, "unknown", global_key, global_key)
 
         builders: dict[str, _PlanBuilder] = {}
+        defaulted: dict[str, list[str]] = {}  # (fork) 用默认出口的站点 → 它的 host 键
+        reserved: set[str] = set()  # 不适用默认出口的站点用到的 host 键: 这些 host 不加默认出口
         for site, cfg in hot.scraping.site_config.items():
+            keys = _site_keys(site, cfg.base_url, site_urls, asset_domains)
             if not cfg.proxy_exits:
+                if network.default_exits and _takes_default_exits(site, cfg.use_proxy, cfg.proxy, cfg.cookie):
+                    defaulted[site] = keys
+                else:
+                    reserved.update(keys)
                 continue
+            reserved.update(keys)
             specs = _expand(site, cfg.proxy_exits, named, direct, global_spec)
             specs = [s for s in specs if _region_ok(s, cfg.exit_region)]
+            if site in _ACCOUNT_SITES and len(specs) > 1:  # 一个账号固定一个出口 (设置界面也只让选一个)
+                logger.warning("proxy exit account site single", site=site, used=specs[0].name, dropped=len(specs) - 1)
+                specs = specs[:1]
             if not specs:
                 continue
             scope: Scope = "site" if site in _ACCOUNT_SITES else cfg.rate_limit_scope
             sticky = True if site in _ACCOUNT_SITES else cfg.sticky_exit
             rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
-            keys: list[str] = []
-            for url in (*site_urls.get(site, []), cfg.base_url):
-                host = httpx.URL(url).host if url else None
-                if host:
-                    keys.append(host)
-            keys.extend(_DOMAIN_KEY_PREFIX + d.strip(".").lower() for d in asset_domains.get(site, ()))
-            for key in dict.fromkeys(keys):
+            for key in keys:
                 builders.setdefault(key, _PlanBuilder()).merge(
                     site, specs, scope, sticky, rate, cfg.jitter_seconds, cfg.max_concurrency or None
+                )
+        for site, keys in defaulted.items():  # (fork) 无账号站的默认出口: 每个出口各一份限速, 请求交给最先空出来的出口
+            cfg = hot.scraping.site_config[site]
+            specs = _expand(site, network.default_exits, named, direct, global_spec)
+            specs = [s for s in specs if _region_ok(s, cfg.exit_region)]
+            free = [key for key in keys if key not in reserved]
+            if not specs or not free:
+                continue
+            rate = cfg.rate_limit if cfg.rate_limit is not None else network.default_rate_limit
+            for key in free:
+                builders.setdefault(key, _PlanBuilder()).merge(
+                    site, specs, "exit", False, rate, cfg.jitter_seconds, cfg.max_concurrency or None
                 )
         plans = {key: b.build() for key, b in builders.items()}
         health.retain(spec for plan in plans.values() for spec in plan.exits)
@@ -575,6 +606,25 @@ class ExitRouter:
 
 _ACCOUNT_SITES = frozenset({"javdb", "javlibrary"})
 """构建时再强制一次 (设置校验已拒绝): 账号站的限速只能整站一份, 出口必须粘性 (登录态绑定 IP)."""
+
+
+def _site_keys(
+    site: str, base_url: str | None, site_urls: Mapping[str, list[str]], asset_domains: Mapping[str, Iterable[str]]
+) -> list[str]:
+    """站点的 host 键: 站点网址与 ``base_url`` 的 host, 加图床域 (``_DOMAIN_KEY_PREFIX`` + 域名, 含子域); 去重保序."""
+    keys: list[str] = []
+    for url in (*site_urls.get(site, []), base_url):
+        host = httpx.URL(url).host if url else None
+        if host:
+            keys.append(host)
+    keys.extend(_DOMAIN_KEY_PREFIX + d.strip(".").lower() for d in asset_domains.get(site, ()))
+    return list(dict.fromkeys(keys))
+
+
+def _takes_default_exits(site: str, use_proxy: bool, proxy: str | None, cookie: Mapping[str, object]) -> bool:
+    """(fork) 站点没配自己的出口时, 是否改走 ``network.default_exits``: 只限原本走全局代理 (``use_proxy`` 开、没填专用代理)、
+    没配 cookie (登录态可能绑 IP) 的无账号站. 账号站 (javdb / javlibrary) 永远不用默认出口."""
+    return site not in _ACCOUNT_SITES and use_proxy and not proxy and not cookie
 
 
 def _region_ok(spec: ExitSpec, region: str) -> bool:

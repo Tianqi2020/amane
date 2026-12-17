@@ -24,7 +24,6 @@ from typing import Any, Protocol, runtime_checkable
 import structlog
 from structlog.contextvars import bind_contextvars
 
-from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
 from ..crawlers.editions import (  # (fork)
     FORMAT_KINDS,
@@ -2911,8 +2910,6 @@ async def _collect_rescue(
         # 各站并发取回 (各自仍受主机门限速; 批量刮削时门前排队不会把串行的总时限耗光). 取回阶段整体限时.
         failures: dict[SourceKey, FailureReason] = {}
         clocks = {node.cache_key: QueueClock() for node in round_nodes}
-        # (fork) 工作位软让位: 这一轮的取回全都在限速排队满几秒就让出工作位 (``concurrency/slot_lease``).
-        park = ParkWhenQueued(clocks)
         tasks: dict[SourceKey, asyncio.Task[tuple[FetchNode, MediaMetadata | None]]] = {}
         timed_out: list[SourceKey] = []
         try:
@@ -2952,7 +2949,6 @@ async def _collect_rescue(
                         continue
                     if deadline <= now:
                         timed_out.append(pending.pop(task))
-                        park.done(timed_out[-1])  # (fork)
                         task.cancel()
                 if not pending:
                     break
@@ -2964,11 +2960,10 @@ async def _collect_rescue(
                 done, _ = await asyncio.wait(pending, timeout=min(remaining), return_when=asyncio.FIRST_COMPLETED)
                 # 每个站取回就报一次进度 (核对顺序不变), 最长 180 秒 (不含排队) 内也有动静.
                 for task in done:
-                    park.done(pending.pop(task))  # (fork)
+                    pending.pop(task)
                     if on_progress is not None:
                         await on_progress(_resolved_scalar_count(state.result), field_total, "rescue")
         finally:
-            park.close()  # (fork) 这一轮结束: 收回让出的工作位
             # 超时或外层任务被取消 (worker 取消 / 关停): 没完成的取回子任务一律取消并回收, 不留后台请求.
             # 不用 TaskGroup: 某个站的异常 (缓存快照校验失败等) 不能连带取消别的站.
             leftover = [task for task in tasks.values() if not task.done()]

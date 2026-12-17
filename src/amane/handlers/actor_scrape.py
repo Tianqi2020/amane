@@ -42,7 +42,6 @@ from ..aggregate.stale import (
     stale_marks,
     stale_sites,
 )
-from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..crawlers.actor import ActorCrawler, ActorFetcher, ActorMetadata, filter_sites_for_gender
 from ..crawlers.actor.base import film_window_start, searched_urls  # (fork, Q230)
 from ..crawlers.actor.sites.minnano import is_minnano_thumbnail  # (fork)
@@ -384,42 +383,37 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             )  # (fork)
             romaji = await self._romaji_names(names) if _any_needs_romaji(crawlers.values()) else []  # (fork)
 
-            # (fork) 每站一个排队时间钟: 限速排队超过上限就先放一边 (``actor_defer``); 全部在途都在排队时让出工作位
+            # (fork) 每站一个排队时间钟: 限速排队超过上限就先放一边 (``actor_defer``)
             clocks = {str(site): QueueClock() for site in phase}
-            park = ParkWhenQueued(clocks) if cfg.defer_slow_sites else None  # 关掉后演员刮削不让位, 照常占名额
 
             async def _one(site: SiteName) -> tuple[SiteName, ActorMetadata | None]:
                 nonlocal done
-                try:
-                    meta, cache_hit = await _fetch_site(
-                        site,
-                        crawlers.get(site),
-                        _names_for(crawlers.get(site), names, romaji),  # (fork)
-                        raw_cache,
-                        stale_fallback,
-                        observations=observations,
-                        attempts=attempts,
-                        only_changed=payload.only_changed,  # (fork)
-                        offline=payload.offline,
-                        expired=str(site) in expired_sites,
-                        legacy_raw=actor_raw,  # (fork)
-                        known_url=known_urls.get(str(site)),  # (fork)
-                        force_retry=payload.no_defer and str(site) in DEFERRABLE_SITES,  # (fork)
-                        queue=QueueLimit(  # (fork)
-                            clocks[str(site)],
-                            cap_for(
-                                str(site),
-                                enabled=cfg.defer_slow_sites,
-                                seconds=cfg.defer_max_wait_seconds,
-                                retry=payload.no_defer,
-                            ),
-                            deferred_by_queue,
-                            found_urls,
+                meta, cache_hit = await _fetch_site(
+                    site,
+                    crawlers.get(site),
+                    _names_for(crawlers.get(site), names, romaji),  # (fork)
+                    raw_cache,
+                    stale_fallback,
+                    observations=observations,
+                    attempts=attempts,
+                    only_changed=payload.only_changed,  # (fork)
+                    offline=payload.offline,
+                    expired=str(site) in expired_sites,
+                    legacy_raw=actor_raw,  # (fork)
+                    known_url=known_urls.get(str(site)),  # (fork)
+                    force_retry=payload.no_defer and str(site) in DEFERRABLE_SITES,  # (fork)
+                    queue=QueueLimit(  # (fork)
+                        clocks[str(site)],
+                        cap_for(
+                            str(site),
+                            enabled=cfg.defer_slow_sites,
+                            seconds=cfg.defer_max_wait_seconds,
+                            retry=payload.no_defer,
                         ),
-                    )
-                finally:
-                    if park is not None:
-                        park.done(str(site))  # (fork)
+                        deferred_by_queue,
+                        found_urls,
+                    ),
+                )
                 if cache_hit:
                     cache_hits.add(str(site))
                 done += 1
@@ -427,11 +421,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 return site, meta
 
             # 并发完成, 结果按配置顺序收集: failed_sites 与合并优先级都不随完成顺序变化.
-            try:
-                gathered = await asyncio.gather(*(_one(site) for site in phase))
-            finally:
-                if park is not None:
-                    park.close()  # (fork) 这一段结束: 收回让出的工作位
+            gathered = await asyncio.gather(*(_one(site) for site in phase))
             for site, meta in gathered:
                 results[site] = meta
                 if meta is None:
