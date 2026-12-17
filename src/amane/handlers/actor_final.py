@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 from typing import TYPE_CHECKING, Any
 
+from .actor_online import ONLINE_ONLY_KEY, OnlineOnly
 from .conflict_rules import adopted_extras
 from .legacy_nfo import (
     ADOPTED_KEY,
@@ -29,8 +30,17 @@ TIDY_EVIDENCE_KEYS = (
     WRITTEN_BY_KEY,
     MERGED_ACTORS_KEY,
     SUSPECT_ACTORS_KEY,
+    ONLINE_ONLY_KEY,
 )
 """演员判定行证据里由筛选 / 收口写的键: 重算时先清掉, 再按这次的结论写 (不让上一次的留痕串进来)."""
+
+
+def record_online_only(review: NfoFieldReview, decision: OnlineOnly | None) -> None:
+    """「名单按网上定」的整理说明 (括号旧名、取多数改写、没拆的括号、名单为空的原因) 写进判定行证据 (``ONLINE_ONLY_KEY``);
+    刮削 / 重试 / 重审三条路径调同一个函数, 内容与第二层 ``steps`` 里的 ``decision.notes`` 一致."""
+    if decision is None or not decision.notes:
+        return
+    review.evidence = {**review.evidence, ONLINE_ONLY_KEY: list(decision.notes)}
 
 
 def clear_tidy_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
