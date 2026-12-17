@@ -87,24 +87,58 @@ def has_section_label(value: str) -> bool:
     return text in _SECTION_EXACT or text.startswith(_IMAGE_LABEL) or any(label in text for label in SECTION_LABELS)
 
 
+RULE_FOOTNOTE = "1 脚注号"
+RULE_BRACKETS = "2 括号不成对"
+RULE_SECTION = "3 分区标题"
+RULE_PLACEHOLDER = "4 占位值"
+RULE_TITLE = "5 作品标题"
+RULE_ANNOTATION = "6 注记"
+RULE_TITLE_MARKS = "6 作品名 / 伏字 / 留言"
+#: 规则名: 写进 ``actor_corrections`` 的依据 (``handlers/actor_alias_clean.py``), 与模块说明里的编号一致.
+
+
 def clean_actor_alias(value: str) -> str | None:
     """一条别名 → 清洗后的别名; 判为垃圾时 ``None``. 幂等."""
+    return _clean(value, [])
+
+
+def explain_actor_alias(value: str) -> tuple[str | None, str | None]:
+    """(fork) 清洗结果与依据: ``(清洗后的别名或 None, 规则名)``; 原样保留时规则名为 ``None``. 几条规则先后起作用时用「；」连起来."""
+    rules: list[str] = []
+    cleaned = _clean(value, rules)
+    if cleaned == value.strip():  # 只差首尾空白不算清洗 (别名行写入时本来就去掉)
+        return cleaned, None
+    return cleaned, "；".join(dict.fromkeys(rules))
+
+
+def _clean(value: str, rules: list[str]) -> str | None:
     text = value.strip()
     while (stripped := _FOOTNOTE.sub("", text)) != text:
         text = stripped
+        rules.append(RULE_FOOTNOTE)
     # (fork) 第 6 条: 名字后的「」注记、开头的括号注记 (``（旧）佐藤遥希``) 去掉, 剩下的整条重新清洗 (幂等: 下次进来就没有注记了)
     if (annotated := _ANNOTATION_TAIL.match(text)) is not None:
-        return clean_actor_alias(annotated.group("head"))
+        rules.append(RULE_ANNOTATION)
+        return _clean(annotated.group("head"), rules)
     if (leading := _LEADING_GROUP.match(text)) is not None:
-        return clean_actor_alias(leading.group("rest"))
+        rules.append(RULE_ANNOTATION)
+        return _clean(leading.group("rest"), rules)
     if has_section_label(text):
+        rules.append(RULE_SECTION)
         return None
-    text = _balance(text)
+    if (balanced := _balance(text)) != text:
+        rules.append(RULE_BRACKETS)
+        text = balanced
     if not text or is_placeholder(text) or text.isdigit():
+        rules.append(RULE_PLACEHOLDER)
         return None
     if len(text) > _MAX_ALIAS_LENGTH or _TITLE_LIKE.search(text):
+        rules.append(RULE_TITLE)
         return None
-    return None if _looks_like_title(text) else text
+    if _looks_like_title(text):
+        rules.append(RULE_TITLE_MARKS)
+        return None
+    return text
 
 
 def _looks_like_title(text: str) -> bool:
