@@ -40,6 +40,7 @@ from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
 from ..crawlers.models import CdnProbe, FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
+from ..crawlers.preferred_id import cid_of, preferred_for, same_cid
 from ..crawlers.queue_clock import (
     QueueClock,
     bind_queue_clock,
@@ -2300,6 +2301,12 @@ def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery) -> boo
         return False
     reason = hint_conflict(meta, hint)
     if reason is None:
+        return False
+    wanted = preferred_for(
+        query, site
+    )  # (fork) 库里已核实的商品就是它: 年份线索不能把它丢掉 (线索只用来在候选里挑, 这里已挑定)
+    if wanted is not None and same_cid(cid_of(meta.external_id), wanted):
+        current().info("hint conflict ignored: the verified content_id was chosen", site=site, reason=reason)
         return False
     current().warning("result dropped: not the film the hint describes", site=site, reason=reason)
     return True

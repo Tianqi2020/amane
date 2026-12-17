@@ -83,6 +83,9 @@ class SearchQuery:
     # 站名 -> 该站上这部片的精确 id (如 r18dev 的 content_id): 声明支持的来源只按它精确查, 查不到返回空 (不退回按番号查), 且调用方不应再带 hint.
     # 只有回填重查等已知库里那一版的场合会设; 日常刮削不设.
     known_ids: dict[str, str] | None = None
+    # (fork) 站名 -> 库里这部片 (同号同 variant) 已核实的商品编号 (cid): 与 ``known_ids`` 不同, 这是软偏好, 同号多条商品时候选里有它就排最前
+    # (先于年份线索 / 片长这类启发式), 候选里没有就回落到来源自己的选法. 核实与否由 ``handlers/preferred_content_id`` 判, 日常刮削才设.
+    preferred_ids: dict[str, str] | None = None
 
 
 @dataclass
