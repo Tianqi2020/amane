@@ -408,6 +408,21 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     found.append((str(series), site, str(site_name), str(site_id).strip()))
         return found
 
+    async def list_series_name_sources(self) -> dict[str, set[str]]:
+        """(fork) 系列名 → 写了这个系列名 (与库里取值逐字一致) 的来源 (``Metadata.raw`` 的键: dmm、official、local_nfo 等); 只取快照里的值.
+
+        系列查重用它看一个完整写法有没有旧 NFO (``local_nfo`` / ``legacy_nfo``) 以外的来源: 旧 NFO 只是库里原来的值, 不算独立证据."""
+        stmt = text(
+            "SELECT m.series, j.key FROM metadata AS m, json_each(m.raw) AS j "
+            "WHERE m.series IS NOT NULL AND json_valid(m.raw) AND json_extract(j.value, '$.series') = m.series"
+        )
+        async with self._session() as session:
+            rows = (await session.exec(stmt)).all()  # type: ignore[call-overload]
+        found: dict[str, set[str]] = {}
+        for series, site in rows:
+            found.setdefault(str(series), set()).add(str(site))
+        return found
+
     async def list_series_studios(self) -> dict[str, set[str]]:
         """系列名 → 它下面影片的片商名集合 (片商为空的影片不算); 系列查重用来挡住片商不同的自动合并."""
         async with self._session() as session:

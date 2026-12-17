@@ -68,6 +68,45 @@ async def test_alias_equal_lists_choose_online_by_rule() -> None:
 
 
 @pytest.mark.asyncio
+async def test_retry_and_scrape_share_the_identity_loader_for_protection_and_confirmed_male(repo: Repository) -> None:
+    """走真实的加载函数 (刮削与重试 / 重审共用 ``load_actor_identity``): 演员库带 CONFIRMED 变性者标记的人, 一站标男也保留; 没标性别但资料站确认是男的人去掉;
+    快照里写法不同于合并名单的名字也查得到身份."""
+    from functools import partial
+
+    from amane.enums import ActorGender
+    from amane.handlers.conflict_rules import load_actor_identity
+    from amane.performer_flag.judge import Flag
+    from amane.performer_flag.kinds import FlagLevel, PerformerCategory
+
+    await repo.upsert_metadata("ID-001", actors=["保护者", "确认男", "别写法实体"])
+    ids: dict[str, int] = {}
+    for name, gender, source in (
+        ("保护者", ActorGender.MALE, "dmm"),
+        ("确认男", ActorGender.MALE, "dmm"),
+        ("别写法实体", ActorGender.MALE, "dmm"),
+    ):
+        actor = (await repo.lookup_actors_by_name(name))[0]
+        actor.gender = gender
+        actor.field_sources = {"gender": source}
+        await repo.save_actor(actor, aliases=["别写法"] if name == "别写法实体" else [])
+        assert actor.id is not None
+        ids[name] = actor.id
+    flag = Flag(FlagLevel.CONFIRMED, True, (PerformerCategory.NEWHALF,), False)
+    await repo.replace_performer_flags(films={}, actors={ids["保护者"]: flag})
+    ctx = RuleContext(actor_identity=partial(load_actor_identity, repo))
+    snapshots = {
+        "dmm": {"actors": [{"name": "乙"}, {"name": "保护者", "gender": "male"}, {"name": "确认男"}]},
+        "javbus": {"actors": [{"name": "别写法", "gender": "male"}]},
+    }
+    got = await online_only_decision(
+        _cmp(["甲"], ["乙", "保护者", "确认男", "别写法实体"]), ctx, {}, snapshots=snapshots
+    )
+    assert got is not None
+    # 别写法实体: 快照里写成「别写法」(javbus 标男), 实体是资料站确认的男 -> 查到身份才去得掉
+    assert got.online == ["乙", "保护者"] and got.removed == ["确认男", "别写法实体"]
+
+
+@pytest.mark.asyncio
 async def test_not_applicable_without_online_side_or_nfo() -> None:
     # 网上一侧什么都没有, 或旧 NFO 没有名单: 不适用.
     assert await online_only_decision(_cmp(["甲"], []), _ctx(), {}) is None

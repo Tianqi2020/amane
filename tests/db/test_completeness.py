@@ -158,6 +158,9 @@ class TestPlaceholderActors:
             "PH-4": (["-", "杏"], False),
             "PH-5": (["@LISA"], False),
             "PH-6": ([], True),
+            "PH-7": (["○○", "★", "×", "♂", "\u3000"], True),
+            "PH-8": (["ＡＢ"], False),  # 全角字母折叠后是字母, 两侧都算真名
+            "PH-9": (["\u3000-\u3000", "UNKNOWN"], True),
         }
         ids = {}
         for number, (actors, _missing) in cases.items():

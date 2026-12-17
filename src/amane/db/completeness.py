@@ -21,7 +21,7 @@ from sqlmodel import col
 from ..aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ..aggregate.stale import current_sources
 from ..enums import CompletenessItem
-from ..parsing.placeholder import PLACEHOLDER_WORDS
+from ..parsing.placeholder import PLACEHOLDER_WORDS, is_placeholder
 from .models import Metadata
 
 
@@ -94,8 +94,13 @@ def _list_present_sql(expr: Any) -> ColumnElement[bool]:
 
 
 # 演员名单里「只剩占位名」(「-」「＊＊＊」「不明」...) 等于空名单 (用户 2026-12-17 定: 网上没给名单就留空, 能筛出来). SQL 与 Python 同一口径:
-# 一个名字是占位名 = 去空白后为空, 或全由标点 / 符号字符组成 (``_NOISE_CHARS``), 或是占位词 (``PLACEHOLDER_WORDS``, 小写比较).
-_NOISE_CHARS = "!\"#$%&'()*+,./:;<=>?@[\\^_`{|}~ \t\r\n＊＋＿…・—–、。「」『』（）［］【】〈〉《》！？～－]-"
+# 一个名字是占位名 = ``parsing.placeholder.is_placeholder`` (Python 一侧直接调它). SQL 一侧不能做 NFKC, 只能把同一类字符列出来:
+# 去空白后为空, 或全由标点 / 符号字符组成 (``_NOISE_CHARS``, 含全角空格与 ○ ★ × ♂ 等常见符号), 或是占位词 (``PLACEHOLDER_WORDS``, 小写比较).
+# 全角字母 / 数字折叠后是字母数字, 两侧都算真名.
+_NOISE_CHARS = (
+    "!\"#$%&'()*+,./:;<=>?@[\\^_`{|}~ \t\r\n＊＋＿…・—–、。「」『』（）［］【】〈〉《》！？～－]-"
+    "\u3000○●◯〇◎★☆×✕✖♂♀■□▲△▽▼◆◇※♪♡♥"
+)
 _NOISE_CLASS = "]" + _NOISE_CHARS.replace("]", "").replace("-", "") + "-"
 _WORDS_LOWER = sorted({w.lower() for w in PLACEHOLDER_WORDS})
 
@@ -106,8 +111,7 @@ def _real_actor_name(value: object) -> bool:
         value = value.get("name")
     if not isinstance(value, str):
         return value is not None
-    text = value.strip(_BLANKS)
-    return bool(text) and text.lower() not in _WORDS_LOWER and any(ch not in _NOISE_CHARS for ch in text)
+    return not is_placeholder(value)  # 去空白后为空 / 没有字母数字 / 占位词 (NFKC 折叠后比较)
 
 
 def _real_actors_py(value: object) -> bool:
