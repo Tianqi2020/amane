@@ -5,8 +5,8 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
 
 规则不按具体系列写死, 套得到任意清单:
 
-- **版本**: 复用 ``work_editions`` 的番号变体判断 (TK / DK / K9 前缀、BOD / DOD / EC 后缀、租赁 cid), 另补番号写法里的 R 前缀与 RE 后缀,
-  补的这部分要基础番号也在清单里且标题相同才算.
+- **版本**: 复用 ``work_editions`` 的番号变体判断 (TK / DK / K9 前缀、BOD / DOD / EC 后缀、租赁 cid), 另补番号写法里的 R 前缀与 RE 后缀、
+  以及同一商品的两种写法 (号码相同、字母只差结尾的 D, 如 ``SHK-612`` 与 ``SHKD-612``); 补的这几种要基础番号也在清单里且标题相同才算.
 - **合集**: r18dev 的「ベスト・総集編」分类, 加上标题关键词或 4 小时以上 (分类或片长) 至少一样; 标题关键词加 4 小时以上也算 (两条互相独立的证据);
   标题带 リマスター / ノーカット 的不算.
 - **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
@@ -198,6 +198,26 @@ def _variant_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dic
     return out
 
 
+def _d_label_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dict[str, KindVerdict]:
+    """同一商品的两种番号写法: 号码数字相同、字母只差结尾的 D (``SHK-612`` / ``SHKD-612``)、标题相同. 后发售的是版本, 同一天的以不带 D 的为版本."""
+    by_key: dict[tuple[str, int], list[KindEntry]] = {}
+    for entry in entries:
+        parts = _parts(entry.number)
+        if parts is not None and len(norm[entry.number]) >= _MIN_TITLE:
+            by_key.setdefault((parts[0], parts[1]), []).append(entry)
+    out: dict[str, KindVerdict] = {}
+    for (label, digits), plain in by_key.items():
+        for other in by_key.get((label + "D", digits), []):
+            for entry in plain:
+                if norm[entry.number] != norm[other.number]:
+                    continue
+                later, base = (entry, other) if (entry.release or "") >= (other.release or "") else (other, entry)
+                out[later.number] = KindVerdict(
+                    SeriesWorkKind.EDITION, f"与 {base.number} 号码、标题都相同, 番号只差结尾的 D", base.number
+                )
+    return out
+
+
 def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleOutcome:
     """一个清单的全部作品 -> 规则判定. 要整批传: 原片、基础番号在不在清单里是判定依据."""
     rows = list(entries)
@@ -222,7 +242,7 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
             out.verdicts[entry.number] = KindVerdict(
                 SeriesWorkKind.EDITION, "FANZA 限定版 (DK / TK 前缀)", base.number if base else None
             )
-    for number, verdict in _variant_editions(rows, norm).items():
+    for number, verdict in {**_d_label_editions(rows, norm), **_variant_editions(rows, norm)}.items():
         out.verdicts.setdefault(number, verdict)
 
     editions = set(out.verdicts)
