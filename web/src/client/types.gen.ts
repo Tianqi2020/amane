@@ -1106,6 +1106,13 @@ export type ActorUserTagsRequest = {
 };
 
 /**
+ * ActorsUnknown
+ *
+ * 「演员不详」的原因 (演员名单为空时): 用户 2026-12-17 定, 网上没给名单就留空 (旧 NFO 不作依据), 并要能筛选出来.
+ */
+export type ActorsUnknown = 'no_site_list' | 'only_male';
+
+/**
  * AgentCancelResponse
  */
 export type AgentCancelResponse = {
@@ -1659,6 +1666,7 @@ export type CompletenessEntry = {
      * Required
      */
     required: boolean;
+    reason?: ActorsUnknown | null;
 };
 
 /**
@@ -9841,6 +9849,7 @@ export type MetadataListItem = {
      * Missing Source None
      */
     missing_source_none?: Array<CompletenessItem>;
+    actors_unknown?: ActorsUnknown | null;
     performer_flag?: PerformerFlagInfo | null;
     /**
      * Created At
@@ -10165,6 +10174,7 @@ export type MetadataResponse = {
      * Missing Source None
      */
     missing_source_none?: Array<CompletenessItem>;
+    actors_unknown?: ActorsUnknown | null;
     performer_flag?: PerformerFlagInfo | null;
     /**
      * Created At
