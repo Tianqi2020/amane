@@ -26,7 +26,7 @@ from ..observability.recorder import get_task_id, suppress_recorder
 from ..sources import runtime as sources_runtime
 from .models import RecomputePayload, RecomputeResult, ScrapePayload
 from .protocol import TaskHandler, TaskResult
-from .scrape_sandbox import Sandbox, build_sandbox_raw, sandbox
+from .scrape_sandbox import Sandbox, build_sandbox_raw, current_snapshots, sandbox
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -166,9 +166,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                     run_id=run_id, metadata_id=metadata_id, number="", variant="", status="failed", error="影片已不存在"
                 )
             number, variant = meta.number, meta.variant or ""
-            # 同号有多个条目时只认明确归属这部片的快照行 (没有 metadata_id 的按番号行可能是兄弟条目的)
-            by_number = len(await self._repo.list_metadata_by_number(number)) < 2
-            snapshots = await sources.current_movie_raw(metadata_id, number, by_number=by_number)
+            snapshots = await current_snapshots(sources, self._repo, metadata_id, number)
             built = build_sandbox_raw(meta.raw or {}, snapshots)
             sb = Sandbox(
                 raw=built.raw, number=number, variant=variant, gate=OfflineGate(allow_calls=payload.allow_model_calls)
