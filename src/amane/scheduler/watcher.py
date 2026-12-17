@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
     from watchdog.observers.api import BaseObserver, ObservedWatch
 
+    from ..config.manager import WatcherConfig
+
 _DEFAULT_DEBOUNCE_SECONDS = 3.0
 _DEFAULT_OBSERVER_TIMEOUT = 1.0  # 与 watchdog Observer/PollingObserver 构造默认一致
 
@@ -163,6 +165,11 @@ class _Handler(FileSystemEventHandler):
                 remaining[dest_str] = (src_str, timestamp)
         self._pending_moves = remaining
         return ready
+
+
+def watcher_observer_timeout(cfg: WatcherConfig) -> float:
+    """(fork) 观察器的 timeout: 轮询模式下就是轮询间隔 (``poll_interval_seconds``); 原生观察器的 timeout 是事件队列等待, 保持默认."""
+    return cfg.poll_interval_seconds if cfg.use_polling else _DEFAULT_OBSERVER_TIMEOUT
 
 
 class FileWatcher:

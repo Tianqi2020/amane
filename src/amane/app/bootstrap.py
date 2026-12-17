@@ -61,6 +61,7 @@ from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
 from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
 from ..scheduler.service import WatcherService
+from ..scheduler.watcher import watcher_observer_timeout  # (fork) 轮询间隔
 from ..scheduler.worker import (
     INTERRUPT_GRACE_SECONDS,
     MAX_INTERRUPTS,
@@ -523,6 +524,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
             use_polling=hot.watcher.use_polling,
             media_extensions=hot.watcher.media_extensions,
             debounce_seconds=hot.watcher.debounce_seconds,
+            observer_timeout=watcher_observer_timeout(hot.watcher),
             video_info=lambda: config.hot.video_info,
         )
         await watcher_service.start()

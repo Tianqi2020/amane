@@ -342,7 +342,7 @@ export const SETTINGS_LAYOUT = [
             section: "worker",
             advanced: ["start_interval_exempt_types", "type_concurrency", "max_parked"],
           },
-          { section: "watcher", advanced: ["debounce_seconds"] },
+          { section: "watcher", advanced: ["debounce_seconds", "poll_interval_seconds"] },
           // (fork) 原在「整理前检查」页: 都是文件探测 / 扫描的调度细节
           { section: "video_info", advanced: ["probe_concurrency"] },
           { section: "file_marks", advanced: ["settle_seconds"] },
