@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import json
+import random
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import pytest_asyncio
+from PIL import Image
 
 from amane.config import HotSettings
 from amane.db.models import (
@@ -13,14 +17,54 @@ from amane.db.models import (
     ImageReviewStatus,
 )
 from amane.db.repos import ImageFinding, RejudgeUndoConflict
+from amane.db.repos.metadata import WriteMode
+from amane.lineage import runtime as lineage_runtime
+from amane.lineage.rows import value_row
+from amane.lineage.store import LineageStore
+from amane.media.cover_ratio import short_hash
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 
 from .helpers import assert_no_forbidden_tasks, outcome_of, preview, run
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
     from amane.db.repository import Repository
+    from amane.media.resource_store import ResourceStore
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def lineage(tmp_path: Path) -> AsyncIterator[LineageStore]:
+    """第二层记录: 重审读它里面的封面来历 (降级站 / 比例被换掉的 / 站名), 读不到就不提前."""
+    store = LineageStore(tmp_path / "lineage.db")
+    lineage_runtime.set_store(store)
+    yield store
+    lineage_runtime.set_store(None)
+    await store.close()
+
+
+async def _seed_lineage(
+    meta_id: int, number: str, urls: list[str], *, steps: dict[str, list[str]] | None = None, skip: tuple[str, ...] = ()
+) -> None:
+    store = lineage_runtime.get_store()
+    assert store is not None
+    rows = [
+        value_row(
+            "thumb_urls",
+            i,
+            None,
+            url,
+            origin="site",
+            source_key=f"site{i}",
+            steps=None if not (steps or {}).get(url) else json.dumps((steps or {})[url]),
+        )
+        for i, url in enumerate(urls)
+        if url not in skip
+    ]
+    await store.record_judgment({"metadata_id": meta_id, "number": number}, [], cast("Any", rows), source="test")
 
 
 def _cand(url: str, role: str, w: int, h: int, dist: int | None) -> dict[str, object]:
@@ -181,3 +225,299 @@ async def test_self_identifying_primary_withdraws_mismatch_and_local_differs(rep
     assert outcome_of(p, mism) is RejudgeOutcome.WITHDRAW
     assert outcome_of(p, local) is RejudgeOutcome.WITHDRAW
     assert outcome_of(p, keep) is RejudgeOutcome.KEEP
+
+
+# --- 横竖规则 ---
+
+
+async def test_incomparable_orientation_is_withdrawn(repo: Repository) -> None:
+    """主选是横图、别站的封面全是竖图 / 方图: 同类的不够, 撤回; 本地图横竖不同也撤回; 同类的仍照距离判."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    a = await _film(repo, "ORI-1", ["http://x/a.jpg"])
+    mism_none = await _row(
+        repo,
+        a,
+        ImageReviewKind.COVER_MISMATCH,
+        [
+            _cand("http://x/a.jpg", "primary", 800, 538, 0),
+            _cand("http://x/p.jpg", "other", 423, 600, 30),
+            _cand("http://x/q.jpg", "other", 1000, 1000, 30),
+        ],
+    )
+    local_other_kind = await _row(
+        repo,
+        a,
+        ImageReviewKind.LOCAL_DIFFERS,
+        [_cand("http://x/a.jpg", "primary", 800, 538, 30), _cand("/lib/a.jpg", "local", 423, 600, 30)],
+    )
+    b = await _film(repo, "ORI-2", ["http://x/b.jpg"])
+    mism_same_kind = await _row(
+        repo,
+        b,
+        ImageReviewKind.COVER_MISMATCH,
+        [
+            _cand("http://x/b.jpg", "primary", 800, 538, 0),
+            _cand("http://x/p.jpg", "other", 423, 600, 3),  # 竖图的距离不算 (即使小)
+            _cand("http://x/w.jpg", "other", 1920, 1080, 30),
+        ],
+    )
+    p = await preview(repo, RejudgeKind.IMAGE, hot)
+    assert outcome_of(p, mism_none) is RejudgeOutcome.WITHDRAW
+    assert outcome_of(p, local_other_kind) is RejudgeOutcome.WITHDRAW
+    assert outcome_of(p, mism_same_kind) is RejudgeOutcome.KEEP
+
+
+class _PictureClient:
+    """假 WebClient: 按网址写出指定的图 (同一图案缩放后哈希接近, 不同图案距离大)."""
+
+    def __init__(self, pictures: dict[str, Image.Image]) -> None:
+        self._pictures = pictures
+
+    async def head_info(self, url: str, **kwargs: object) -> None:
+        return None
+
+    async def download(self, url: str, dest: Path, **kwargs: object) -> bool:
+        picture = self._pictures.get(url)
+        if picture is None:
+            return False
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        picture.save(dest, "JPEG", quality=92)
+        return True
+
+
+def _pattern(seed: int, size: tuple[int, int]) -> Image.Image:
+    rng = random.Random(seed)
+    image = Image.new("RGB", size)
+    for x in range(0, size[0], 16):
+        for y in range(0, size[1], 16):
+            image.paste((rng.randrange(256), rng.randrange(256), rng.randrange(256)), (x, y, x + 16, y + 16))
+    return image
+
+
+BUS = "https://www.javbus.com/pics/cover/8xrc_b.jpg"
+DMM = "https://img.example.com/dmm/cover_pl.jpg"  # 网址不带番号: 不自证身份, 要与同类候选对得上
+R18 = "https://img.example.com/r18/cover_pl.jpg"
+DMM_SELF = "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/24dtsl00001/24dtsl00001pl.jpg"  # 带番号: 自证身份
+WAAP = "https://www.waap.co.jp/hskhsk/itsub/DTSL001.jpg"
+
+
+async def _dtsl(
+    repo: Repository,
+    store: ResourceStore,
+    tmp_path: Path,
+    *,
+    r18_seed: int = 7,
+    local: bool = True,
+    dmm: str = DMM,
+    steps: dict[str, list[str]] | None = None,
+    skip_lineage: tuple[str, ...] = (),
+) -> tuple[int, int, int | None]:
+    """DTSL-001 的形态: 竖图主选 (javbus), dmm / r18dev 横图一致, waap 方图; 本地 fanart 与 dmm 一致."""
+    base = _pattern(7, (1920, 1080))
+    client = _PictureClient(
+        {
+            BUS: _pattern(99, (423, 600)),
+            dmm: base,
+            R18: base.resize((800, 450)) if r18_seed == 7 else _pattern(r18_seed, (800, 450)),
+            WAAP: _pattern(5, (1000, 1000)),
+        }
+    )
+    for url in (BUS, dmm, R18, WAAP):
+        await store.acquire(url, client)  # type: ignore[arg-type]
+    meta_id = await _film(repo, "DTSL-001", [BUS, dmm, R18, WAAP])
+    await _seed_lineage(meta_id, "DTSL-001", [BUS, dmm, R18, WAAP], steps=steps, skip=skip_lineage)
+    mism = await _row(
+        repo,
+        meta_id,
+        ImageReviewKind.COVER_MISMATCH,
+        [
+            _cand(BUS, "primary", 423, 600, 0),
+            _cand(dmm, "other", 1920, 1080, 32),
+            _cand(R18, "other", 800, 450, 32),
+            _cand(WAAP, "other", 1000, 1000, 18),
+        ],
+    )
+    local_row = None
+    if local:
+        path = tmp_path / "fanart.jpg"
+        base.resize((800, 450)).save(path, "JPEG", quality=92)
+        local_row = await _row(
+            repo,
+            meta_id,
+            ImageReviewKind.LOCAL_DIFFERS,
+            [_cand(BUS, "primary", 423, 600, 32), _cand(str(path), "local", 800, 450, 32)],
+        )
+    return meta_id, mism, local_row
+
+
+async def test_portrait_primary_lifts_landscape_and_closes_all_rows_then_undoes_as_a_group(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    meta_id, mism, local_row = await _dtsl(repo, resource_store, tmp_path)
+    assert local_row is not None
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, mism) is RejudgeOutcome.AUTO
+    assert outcome_of(p, local_row) is RejudgeOutcome.AUTO
+
+    result = await run(repo, RejudgeKind.IMAGE, hot, token=p.token, store=resource_store)
+    assert result.applied == {"auto": 2}
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None
+    assert meta.thumb_urls == [DMM, BUS, R18, WAAP]  # 第一张横图提前, 竖图不删, 其余保序
+    for row_id in (mism, local_row):
+        row = await repo.get_image_review(row_id)
+        assert row is not None
+        assert (row.status, row.resolution) == (ImageReviewStatus.RESOLVED, ImageReviewResolution.CLEARED)
+        assert row.note.startswith("重审自动结案")
+
+    entries, total = await repo.list_rejudge_log(kind="image")
+    assert total == 2
+    with_order = [e for e in entries if any(f.get("undo") == "image_cover_order" for f in e.follow_ups)]
+    assert len(with_order) == 1  # 顺序只在第一行调
+    # 按组撤: 新到旧逐条撤, 顺序与两行一起还原
+    for entry in sorted(entries, key=lambda e: e.id or 0, reverse=True):
+        if any(f.get("undo") == "image_cover_order" for f in entry.follow_ups):
+            await repo.undo_image_cover_order(entry.id)  # type: ignore[arg-type]
+        else:
+            await repo.undo_rejudge_columns(entry.id)  # type: ignore[arg-type]
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.thumb_urls == [BUS, DMM, R18, WAAP]
+    for row_id in (mism, local_row):
+        row = await repo.get_image_review(row_id)
+        assert row is not None and row.status is ImageReviewStatus.PENDING
+
+
+async def test_self_identifying_new_primary_skips_peer_comparison(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """新主选的网址带本片番号 (商品图) 就自证身份: 同类候选对不上也调整 (同 ``cover_review`` 的口径)."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = True
+    _, mism, _ = await _dtsl(repo, resource_store, tmp_path, r18_seed=8, local=False, dmm=DMM_SELF)
+    assert outcome_of(await preview(repo, RejudgeKind.IMAGE, hot, resource_store), mism) is RejudgeOutcome.AUTO
+
+
+async def test_lift_undo_conflicts_when_order_changed_afterwards(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = True
+    _, mism, _ = await _dtsl(repo, resource_store, tmp_path, local=False)
+    await run(repo, RejudgeKind.IMAGE, hot, store=resource_store)
+    await repo.upsert_metadata("DTSL-001", thumb_urls=[R18, DMM, BUS, WAAP])  # 重审之后顺序又被改动
+    entries, _ = await repo.list_rejudge_log(kind="image")
+    with pytest.raises(RejudgeUndoConflict):
+        await repo.undo_image_cover_order(entries[0].id)  # type: ignore[arg-type]
+    row = await repo.get_image_review(mism)
+    assert row is not None and row.status is ImageReviewStatus.RESOLVED  # 冲突时什么都不写
+
+
+@pytest.mark.parametrize(
+    ("variant", "reason_part"),
+    [
+        ("other_landscape_differs", "都对不上"),
+        ("local_differs", "本地图差别很大"),
+        ("locked", "已锁定"),
+        ("no_store", "缓存里没有"),
+    ],
+)
+async def test_lift_is_blocked_and_rows_stay(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, variant: str, reason_part: str
+) -> None:
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    meta_id, mism, local_row = await _dtsl(
+        repo, resource_store, tmp_path, r18_seed=8 if variant == "other_landscape_differs" else 7
+    )
+    if variant == "local_differs":
+        _pattern(1234, (800, 450)).save(tmp_path / "fanart.jpg", "JPEG", quality=92)
+    if variant == "locked":
+        await repo.update_metadata(meta_id, mode=WriteMode.MANUAL, thumb_urls=[BUS, DMM, R18, WAAP])
+    p = await preview(repo, RejudgeKind.IMAGE, hot, None if variant == "no_store" else resource_store)
+    for row_id in (mism, local_row):
+        assert row_id is not None
+        assert outcome_of(p, row_id) is RejudgeOutcome.KEEP
+    sample = next(s for ss in p.samples.values() for s in ss if s.row_id == mism)
+    assert reason_part in sample.reason
+    await run(repo, RejudgeKind.IMAGE, hot, store=None if variant == "no_store" else resource_store)
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.thumb_urls == [BUS, DMM, R18, WAAP]  # 不调整
+    assert (await repo.get_image_review(mism)).status is ImageReviewStatus.PENDING  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("variant", ["demoted", "rejected", "unknown_origin"])
+async def test_lift_skips_demoted_rejected_and_unknown_origin_images(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, variant: str
+) -> None:
+    """降级站 / 比例被换掉 / 第二层没有来历的横图不能提成主选; 不提前, 顺序不动."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = True
+    steps: dict[str, list[str]] = {}
+    skip: tuple[str, ...] = ()
+    if variant == "demoted":
+        steps = {DMM: ["demoted_fallback"], R18: ["demoted_fallback"]}
+    elif variant == "rejected":
+        steps = {
+            BUS: [
+                f"ratio_gate:rejected:x:ratio:1x1:vs:-:1x1:{short_hash(DMM)}",
+                f"ratio_gate:rejected:x:ratio:1x1:vs:-:1x1:{short_hash(R18)}",
+            ]
+        }
+    else:
+        skip = (DMM, R18)
+    meta_id, mism, _ = await _dtsl(repo, resource_store, tmp_path, local=False, steps=steps, skip_lineage=skip)
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, mism) is not RejudgeOutcome.AUTO  # 不提前: 按各行原来的口径判 (同类不够, 自行结案)
+    await run(repo, RejudgeKind.IMAGE, hot, store=resource_store)
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.thumb_urls == [BUS, DMM, R18, WAAP]
+
+
+async def test_lift_picks_next_landscape_when_first_is_demoted(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = True
+    meta_id, mism, _ = await _dtsl(
+        repo, resource_store, tmp_path, local=False, steps={DMM: ["demoted_fallback"]}, skip_lineage=()
+    )
+    await run(repo, RejudgeKind.IMAGE, hot, store=resource_store)
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.thumb_urls[0] == R18
+    assert (await repo.get_image_review(mism)).status is ImageReviewStatus.RESOLVED  # type: ignore[union-attr]
+
+
+async def test_lift_is_blocked_when_low_resolution_row_is_about_poster_source(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = True
+    meta_id, mism, _ = await _dtsl(repo, resource_store, tmp_path, local=False)
+    primary = _cand(BUS, "primary", 423, 600, 0)
+    primary["poster_source_low"] = {"url": BUS, "width": 90, "height": 122}
+    low = await _row(repo, meta_id, ImageReviewKind.LOW_RESOLUTION, [primary, _cand(DMM, "other", 1920, 1080, None)])
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, low) is RejudgeOutcome.KEEP
+    assert outcome_of(p, mism) is RejudgeOutcome.KEEP  # 整部片一起留着, 不单独结案
+
+
+async def test_low_resolution_row_about_poster_source_is_kept_when_primary_is_fine(repo: Repository) -> None:
+    """主选已是横图 (不用调整), 低清的是海报的裁切来源图: 按标记里的尺寸重判, 仍低就留着, 不因主选够大而撤销."""
+    hot = HotSettings()
+    wide = "https://img.example.com/wide.jpg"
+    meta_id = await _film(repo, "POST-001", [wide])
+    primary = _cand(wide, "primary", 800, 538, 0)
+    primary["poster_source_low"] = {"url": "https://img.example.com/front.jpg", "width": 90, "height": 122}
+    row = await _row(repo, meta_id, ImageReviewKind.LOW_RESOLUTION, [primary])
+    p = await preview(repo, RejudgeKind.IMAGE, hot, None)
+    assert outcome_of(p, row) is RejudgeOutcome.KEEP
+    sample = next(s for ss in p.samples.values() for s in ss if s.row_id == row)
+    assert "海报的裁切来源图" in sample.reason
+    # 标记里的尺寸够大了: 才按主选判 (主选够大, 撤销)
+    primary["poster_source_low"] = {"url": "https://img.example.com/front.jpg", "width": 900, "height": 1200}
+    await _row(repo, meta_id, ImageReviewKind.LOW_RESOLUTION, [primary])
+    p2 = await preview(repo, RejudgeKind.IMAGE, hot, None)
+    assert outcome_of(p2, row) is RejudgeOutcome.WITHDRAW

@@ -494,7 +494,7 @@
     "requeueDo": "Queue organize"
   },
   "images": {
-    "hint": "The scrape found a possible cover problem: covers from different sites differ a lot (probably another film's image), only a low-resolution cover exists, or the existing local image differs. Pick one as the cover (the cover field is locked, rescrapes keep it) or keep things as they are. Existing films need a rescrape (without organizing) to get reviews here.",
+    "hint": "The scrape found a possible cover problem: covers from different sites differ a lot (probably another film's image; only covers of the same orientation are compared), only a low-resolution cover exists, or the existing local image differs. One film's problems are merged into one card listing all issues and all candidates: pick one as the cover (every issue of the film is closed, the cover field is locked, rescrapes keep it) or keep things as they are; with an \"Differs from existing image\" issue pick \"Use new image\" or \"Keep local image\". Existing films need a rescrape (without organizing) to get reviews here.",
     "empty": "No image reviews",
     "done": "Done",
     "choose": "Use this",

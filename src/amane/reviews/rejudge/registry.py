@@ -18,6 +18,7 @@ from .unresolved import UnresolvedRejudger
 if TYPE_CHECKING:
     from ...config import HotSettings
     from ...db.repository import Repository
+    from ...media.resource_store import ResourceStore
 
 
 def implemented_kinds() -> list[RejudgeKind]:
@@ -36,7 +37,9 @@ def implemented_kinds() -> list[RejudgeKind]:
     ]
 
 
-def build_rejudger(kind: RejudgeKind, repo: Repository, hot: HotSettings) -> Rejudger | None:
+def build_rejudger(
+    kind: RejudgeKind, repo: Repository, hot: HotSettings, store: ResourceStore | None = None
+) -> Rejudger | None:
     if kind is RejudgeKind.NFO_FIELD:
         return NfoFieldRejudger(repo, hot)
     if kind is RejudgeKind.SERIES_FOLDER:
@@ -56,5 +59,5 @@ def build_rejudger(kind: RejudgeKind, repo: Repository, hot: HotSettings) -> Rej
     if kind is RejudgeKind.FACET_DEDUP:
         return FacetDedupRejudger(repo, hot)
     if kind is RejudgeKind.IMAGE:
-        return ImageRejudger(repo, hot)
+        return ImageRejudger(repo, hot, store)
     return None
