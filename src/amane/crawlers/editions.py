@@ -9,7 +9,7 @@
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from .models import FileDuration
 
 __all__ = [
+    "REISSUE_EVIDENCE_DAYS",
     "REISSUE_SUFFIXES",
     "REMASTER_SUFFIXES",
     "SPECIAL_SUFFIXES",
@@ -40,8 +41,10 @@ __all__ = [
     "is_edition_label_series",
     "is_edition_of",
     "is_reissue_cid",
+    "late_enough_for_reissue",
     "marker_kind",
     "parse_cid",
+    "parse_day",
     "pick_by_duration",
     "sibling_refs",
     "special_marker",
@@ -146,8 +149,30 @@ class EditionPick:
 #: 数字后跟这些后缀的商品在没有普通版片长可比时视为特典版候选.
 SPECIAL_SUFFIXES = frozenset({"v", "ex", "sp"})
 
-#: 商品编号数字之后的这些后缀是再版 / 重新上架的商品 (``7gvg268so`` 是 DOD 重制): 它的日期是重新上架日.
+#: 商品编号数字之后的这些后缀只是「可能是再版」的线索, 单凭后缀不判再版 (``7gvg268so`` 是再版, 而 ``nsps675so`` 与原版同日): 必须再有日期证据
+#: (本站实体日比别的站 / 原版的日期晚 ``REISSUE_EVIDENCE_DAYS`` 天以上, 见 ``late_enough_for_reissue``), 才当重新上架日.
+#: 开发库快照统计 (B10 C2): ``so`` 605 个里 582 个与别的站只差 14 天内、仅 23 个 (多为 GVG 系) 晚一年以上; ``bod`` 2 个都不晚; ``dod`` ``re`` ``rejo`` 库里没有样本.
 REISSUE_SUFFIXES = frozenset({"so", "dod", "bod", "re", "rejo"})
+REISSUE_EVIDENCE_DAYS = 365
+"""后缀线索之外还要有的日期证据: 本站实体日比别的站 / 原版的日期晚这么多天以上."""
+
+
+def parse_day(value: str | None) -> date | None:
+    """``YYYY-M-D`` / ``YYYY/MM/DD`` (补零与否都行) 的日期; 解析不了为 ``None``."""
+    match = re.search(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", value or "")
+    if match is None:
+        return None
+    try:
+        return date(int(match[1]), int(match[2]), int(match[3]))
+    except ValueError:
+        return None
+
+
+def late_enough_for_reissue(own: date | None, others: Iterable[date | None]) -> bool:
+    """再版后缀的日期证据: ``own`` 比 ``others`` 里最早的日期晚 ``REISSUE_EVIDENCE_DAYS`` 天以上. 没有可比的日期时为假."""
+    days = [d for d in others if d is not None]
+    return own is not None and bool(days) and (own - min(days)).days >= REISSUE_EVIDENCE_DAYS
+
 
 REMASTER_SUFFIXES = frozenset({"ai"})
 """商品编号后缀: AI 高画质重制."""
@@ -533,14 +558,14 @@ def strip_edition_markers(title: str | None) -> str | None:
 
 
 def cid_edition_kind(content_id: str) -> EditionKind | None:
-    """商品编号后缀对应的版次: ``ai`` 重制, ``re`` / ``rejo`` / ``so`` / ``dod`` / ``bod`` 再版, ``v`` / ``ex`` / ``sp`` 特典版; 无后缀或不认识返回 ``None``."""
+    """商品编号后缀对应的版次: ``ai`` 重制, ``v`` / ``ex`` / ``sp`` 特典版; 无后缀或不认识返回 ``None``.
+
+    ``so`` / ``dod`` 等再版后缀 (``REISSUE_SUFFIXES``) 只是线索, 单凭后缀不判再版, 这里不返回 (见 ``late_enough_for_reissue``)."""
     parts = parse_cid(content_id)
     if parts is None or not parts.suffix:
         return None
     if parts.suffix in REMASTER_SUFFIXES:
         return EditionKind.REMASTER
-    if parts.suffix in REISSUE_SUFFIXES:
-        return EditionKind.REISSUE
     if parts.suffix in SPECIAL_SUFFIXES:
         return EditionKind.SPECIAL
     return None
