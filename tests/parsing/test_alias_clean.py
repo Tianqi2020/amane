@@ -9,3 +9,16 @@ from amane.parsing.alias_clean import clean_actor_alias
 def test_year_namesake_aliases_survive_title_marks_rule(alias: str) -> None:
     """合并 cast-sources-b9 的第 6 条后, 同名区分年份的别名 (半角 / 全角括号、结尾年份) 仍然保留."""
     assert clean_actor_alias(alias) == alias
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["星野ナミ(ほしのなみ) / Nami Hoshino", "鈴村あいり（すずむらあいり）/Airi Suzumura"],
+)
+def test_name_reading_slash_romaji_is_kept(value: str) -> None:
+    """「名字(读音) / 罗马字」: 长度判断不算罗马字那一段, 不误删."""
+    assert clean_actor_alias(value) == value
+
+
+def test_slash_inside_brackets_is_still_one_fragment() -> None:
+    assert clean_actor_alias("星野(果奈(舞ワイフ)/Hoshino Kana)") is None
