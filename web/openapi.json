@@ -6887,6 +6887,47 @@
         }
       }
     },
+    "/api/forum/resources/{resource_id}/open": {
+      "get": {
+        "tags": [
+          "forum"
+        ],
+        "summary": "Open Forum Post",
+        "description": "302 跳到原帖 (``forum.base_url`` + ``/resources/<id>``). 论坛地址是 x-secret 字段, 链接列表与状态都不返回它, 界面只拿这个地址在新标签页打开.\n库里没有这个帖子 404; ``base_url`` 为空 409.",
+        "operationId": "open_forum_post",
+        "parameters": [
+          {
+            "name": "resource_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Resource Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/forum/links/{link_id}/image": {
       "get": {
         "tags": [
@@ -24267,11 +24308,6 @@
             "type": "string",
             "title": "Resource Id"
           },
-          "post_url": {
-            "type": "string",
-            "title": "Post Url",
-            "description": "原帖的完整地址 (``forum.base_url`` + ``/resources/<id>``); 界面只在用户点击时在新标签页打开"
-          },
           "title": {
             "anyOf": [
               {
@@ -24314,8 +24350,7 @@
           },
           "quality": {
             "$ref": "#/components/schemas/ForumQuality",
-            "description": "这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)",
-            "default": "unknown"
+            "description": "这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)"
           },
           "suggested_filename": {
             "anyOf": [
@@ -24344,7 +24379,7 @@
           "source",
           "value",
           "resource_id",
-          "post_url"
+          "quality"
         ],
         "title": "ForumLinkItem"
       },
@@ -24364,17 +24399,11 @@
               }
             ],
             "title": "Title"
-          },
-          "post_url": {
-            "type": "string",
-            "title": "Post Url",
-            "description": "原帖的完整地址 (``forum.base_url`` + ``/resources/<id>``); 界面只在用户点击时在新标签页打开"
           }
         },
         "type": "object",
         "required": [
-          "resource_id",
-          "post_url"
+          "resource_id"
         ],
         "title": "ForumLinkPost"
       },
