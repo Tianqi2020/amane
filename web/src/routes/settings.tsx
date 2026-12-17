@@ -19,7 +19,7 @@ import {
 } from "@/components/provenance/affected-films-card";
 import { FormModal } from "@/components/common/form-modal";
 import { isDict, type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
-import { findSettingsPage, resolveSettingsLayout } from "@/components/settings-layout/resolve";
+import { findSettingsTarget, resolveSettingsLayout } from "@/components/settings-layout/resolve";
 import { SettingsNav, SettingsPageBody } from "@/components/settings-layout/settings-layout-view";
 import {
   RestartPendingBanner,
@@ -74,6 +74,8 @@ function rebindTargets(
 
 const settingsSearchSchema = z.object({
   section: z.string().optional(),
+  // (fork) 页内要滚到的块 (块锚点, 见 settings-layout/resolve.ts); 旧页 id 的链接会自动带上.
+  block: z.string().optional(),
 });
 
 export const Route = createFileRoute("/settings")({
@@ -83,7 +85,7 @@ export const Route = createFileRoute("/settings")({
 
 function SettingsPage() {
   const { t } = useTranslation("settings");
-  const { section } = Route.useSearch();
+  const { section, block } = Route.useSearch();
   const navigate = Route.useNavigate();
   const narrow = useNarrowViewport("md");
   const { data: schema, isLoading: schemaLoading, error: schemaError } = useConfigSchema();
@@ -224,7 +226,8 @@ function SettingsPage() {
     () => (resolvedSchema ? resolveSettingsLayout(resolvedSchema) : []),
     [resolvedSchema],
   );
-  const currentPage = findSettingsPage(layout, section);
+  const landing = findSettingsTarget(layout, section, block);
+  const currentPage = landing?.page ?? null;
   const navGroups = useMemo(
     () => layout.map((group) => ({ ...group, pages: group.pages.filter((page) => !page.hidden) })),
     [layout],
@@ -240,7 +243,13 @@ function SettingsPage() {
 
   // (fork) 旧链接 (`?section=` 是已并走的旧页 id 或 section 名) 落到新位置后, 把地址改成新页 id.
   if (!loading && !error && section && currentPage && section !== currentPage.id) {
-    return <Navigate to="/settings" search={{ section: currentPage.id }} replace />;
+    return (
+      <Navigate
+        to="/settings"
+        search={{ section: currentPage.id, ...(landing?.anchor ? { block: landing.anchor } : {}) }}
+        replace
+      />
+    );
   }
 
   return (
@@ -301,6 +310,7 @@ function SettingsPage() {
             <SettingsPageBody
               key={currentPage.id}
               page={currentPage}
+              scrollTo={landing?.anchor ?? null}
               // Schema 顶层 key 运行时才知; 桥接到按 section 切分的表单 values.
               values={values as Record<string, Record<string, unknown>>}
               onSave={save}
