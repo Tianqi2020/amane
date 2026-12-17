@@ -25,6 +25,7 @@ from ...aggregate.reconcile import (
     assess_difference,
     rule_same_film,
 )
+from ...crawlers.sites.wayback_mgstage import mgs_detail_url
 from ...db.models import (
     IdentityReview,
     IdentityReviewKind,
@@ -42,12 +43,22 @@ from ...parsing import (
     duration_judgeable,
     explain_duration_gap,
     judge_duration_group,
+    matching_site_runtimes,
 )
 from ...parsing.actor_name import normalize_actor_name, split_actor_aliases
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
 WITHDRAW_PREFIX = "重审: "
+
+MGS_PROBE_SITES = ("mgstage", "wayback_mgstage")
+"""片长对不上、库里没有 MGS 快照时, 补抓只请求这两个站 (``ScrapePayload.only_sites``)."""
+
+
+def mgs_runtime_sites_present(site_map: dict[str, int | None]) -> bool:
+    """库里已有可用的 MGS 快照 (现行页或存档旧页; 不论有没有片长): 不必再补抓."""
+    return any(site in MGS_PROBE_SITES for site in site_map)
+
 
 VERSION_COLUMNS = (
     "status",
@@ -131,6 +142,31 @@ class IdentityRejudger(RowRejudger):
         )
         if mismatch is None:
             return RejudgeOutcome.WITHDRAW, f"按现行容差, 文件总时长与标称片长 {facts.runtime} 分钟相符", {}
+        site_map = await self._site_runtime_map(row.metadata_id)
+        hits = matching_site_runtimes(
+            site_map, durations, percent=cfg.duration_tolerance_percent, minutes=cfg.duration_tolerance_minutes
+        )
+        if hits:
+            site, runtime = next(iter(hits.items()))
+            context = IdentityReviewsRepoMixin._mgs_context(site_map, hits)
+            label = "MGS 配信版 (可能含特典)" if any(c["matched"] for c in context) else "该来源的版本"
+            return (
+                RejudgeOutcome.WITHDRAW,
+                f"文件总时长与来源 {site} 的片长 {runtime} 分钟相符: {label}, 不算片长不符",
+                {"context": context, "matched_site": site},
+            )
+        meta = await self._repo.get_metadata(row.metadata_id)
+        if (
+            meta is not None
+            and mgs_detail_url(meta.number) is not None
+            and not mgs_runtime_sites_present(site_map)
+            and not any(d.get("context") == "mgs_probe" for d in row.differences)
+        ):
+            return (
+                RejudgeOutcome.NEEDS_RESCRAPE,
+                "番号属于 MGS 厂牌、库里没有 MGS 快照, 要补抓 mgstage / 网页存档里的 MGS 旧页核对片长 (只请求这两个站)",
+                {"rescrape_sites": list(MGS_PROBE_SITES), "mgs_probe_review": row.id},
+            )
         plain = [d for d in row.differences if not d.get("context")]
         expected = IdentityReviewsRepoMixin._duration_differences(mismatch)
         if row.reason == mismatch.reason and plain == expected:
@@ -154,9 +190,12 @@ class IdentityRejudger(RowRejudger):
             },
         )
 
-    async def _site_runtimes(self, metadata_id: int) -> list[int | None]:
+    async def _site_runtime_map(self, metadata_id: int) -> dict[str, int | None]:
         meta = await self._repo.get_metadata(metadata_id)
-        return IdentityReviewsRepoMixin._site_runtimes(meta.raw) if meta is not None else []
+        return IdentityReviewsRepoMixin._site_runtime_map(meta.raw) if meta is not None else {}
+
+    async def _site_runtimes(self, metadata_id: int) -> list[int | None]:
+        return list((await self._site_runtime_map(metadata_id)).values())
 
     # --- 旧 NFO / 站级 ---
 
@@ -246,7 +285,8 @@ class IdentityRejudger(RowRejudger):
                 row.file_duration = float(verdict.detail["total_seconds"])
                 row.differences = list(verdict.detail["differences"])
             else:
-                _recheck_passed(row, at=now)
+                context = verdict.detail.get("context")
+                _recheck_passed(row, at=now, context=list(context) if isinstance(context, list) else None)
             row.updated_at = now
 
         return mutate

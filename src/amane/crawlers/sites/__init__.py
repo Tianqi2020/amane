@@ -47,6 +47,7 @@ from .surugaya import SurugayaCrawler  # (fork) surugaya
 from .theporndb import ThePornDBCrawler
 from .waap import WaapCrawler
 from .wayback_dmm import WaybackDmmCrawler
+from .wayback_mgstage import WaybackMgstageCrawler  # (fork)
 from .wayback_official import WaybackOfficialCrawler
 from .xcity import XCityCrawler
 
@@ -100,6 +101,7 @@ __all__ = [
     "ThePornDBCrawler",
     "WaapCrawler",
     "WaybackDmmCrawler",
+    "WaybackMgstageCrawler",
     "WaybackOfficialCrawler",
     "XCityCrawler",
 ]

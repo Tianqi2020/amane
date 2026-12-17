@@ -34,6 +34,9 @@ if TYPE_CHECKING:
     from .http import HttpClient
 
 AVAILABLE_ENDPOINT = "https://archive.org/wayback/available"
+CDX_ENDPOINT = "https://web.archive.org/cdx/search/cdx"
+CDX_MIN_LENGTH = 8000
+"""``find_snapshot_cdx`` 挑快照的最小长度 (CDX 的 ``length``, 压缩后的字节数): 年龄确认页只有 2.4 KB 上下, 站点详情页 14 KB 以上."""
 SNAPSHOT_ROOT = "https://web.archive.org/web"
 ARCHIVE_MIN_INTERVAL = 4.0
 """存档请求之间的最小间隔 (秒), 查可用性与取页共用一个计时."""
@@ -307,6 +310,35 @@ async def find_snapshot(client: HttpClient, url: str) -> Snapshot | None:
     if not _TIMESTAMP.fullmatch(timestamp):
         return None
     return Snapshot(original_url=url, timestamp=timestamp)
+
+
+def parse_cdx(text: str, *, min_length: int = CDX_MIN_LENGTH) -> list[Snapshot]:
+    """CDX 文本 (每行 ``timestamp statuscode length``) → HTTP 200 且长度不小于 ``min_length`` 的快照时间戳, 新的在前.
+
+    302 / 301 与长度小的 (年龄确认页、软 404) 都不要: 它们是「没有内容」, 不是失败. 行格式不对的行跳过."""
+    found: list[tuple[str, int]] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) != 3 or not _TIMESTAMP.fullmatch(parts[0]) or parts[1] != "200":
+            continue
+        try:
+            length = int(parts[2])
+        except ValueError:
+            continue
+        if length >= min_length:
+            found.append((parts[0], length))
+    return [Snapshot(original_url="", timestamp=ts) for ts, _ in sorted(found, reverse=True)]
+
+
+async def find_snapshots_cdx(client: HttpClient, url: str, *, min_length: int = CDX_MIN_LENGTH) -> list[Snapshot]:
+    """按 CDX 接口列出该精确网址里 HTTP 200 且长度够大的快照 (新的在前; 没有为空). 可用性接口只给「最近一份」,
+    最近一份常是年龄确认页 / 302, 所以要看全表. 查询失败按请求错误冒泡."""
+    query = f"{CDX_ENDPOINT}?{urlencode({'url': url, 'fl': 'timestamp,statuscode,length', 'filter': 'statuscode:200'})}"
+    raw = await _gated(client, lambda: client.get_bytes(query, fail_fast_statuses=_FAIL_FAST_429), url=query)
+    return [
+        Snapshot(original_url=url, timestamp=s.timestamp)
+        for s in parse_cdx(raw.decode("utf-8", errors="replace"), min_length=min_length)
+    ]
 
 
 async def fetch_snapshot_html(client: HttpClient, snapshot: Snapshot) -> str:
