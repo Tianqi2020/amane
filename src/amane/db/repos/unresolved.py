@@ -198,10 +198,14 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
     ) -> list[FacetDedupReview]:  # (fork)
         """有建议名、且除建议名以外的写法都没有影片挂着的待审: 把它们并进建议名不会改动任何一部片, 不挡落盘.
 
-        (没有建议名的待审、站点 id 核对的演员待审照旧挡.) 待审行本身还在, 审核页照常能处理."""
+        (没有建议名的待审、站点 id 核对的演员待审、大模型给的组 (用户可能选没有影片的那一边当标准名, 已落盘的片会被改名) 照旧挡.) 待审行本身还在, 审核页照常能处理."""
         by_facet: dict[FacetKind, list[FacetDedupReview]] = defaultdict(list)
         for review in reviews:
-            if review.suggested_canonical and review.suggested_canonical in review.names and not _is_site_id(review):
+            if (
+                review.suggested_canonical
+                and review.suggested_canonical in review.names
+                and review.source not in (FacetDedupSource.LLM, FacetDedupSource.SITE_ID)
+            ):
                 by_facet[review.kind].append(review)
         noop: set[int] = set()
         for facet, group in by_facet.items():
