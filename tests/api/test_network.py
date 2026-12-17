@@ -9,6 +9,7 @@ import pytest
 from amane.enums import BrowserBackendName, SiteName
 from amane.net.backends import BackendProbe, ConnectedBrowser
 from amane.net.browser import DEFAULT_BACKEND_ORDER
+from amane.net.bucket_stats import BUCKET_STATS_KEY, BucketStats
 from amane.net.errors import FailureKind, RequestError, RequestFailure
 from amane.net.proxy_pool import ExitSpec
 
@@ -171,7 +172,7 @@ async def test_browser_backend_report(client: HttpxClient, app: FastAPI, monkeyp
 async def test_exit_status_lists_names_and_cooling_but_never_addresses(app: FastAPI, client: HttpxClient) -> None:
     """GET /network/exits: 池里出口的冷却与不可达状态; 只有名字与秒数."""
     empty = await client.get("network/exits")
-    assert empty.status_code == 200 and empty.json() == {"exits": []}
+    assert empty.status_code == 200 and empty.json() == {"exits": [], "buckets": []}
     health = app.state.runtime.exit_health
     spec = ExitSpec("jp1", "http://FAKE-USER:FAKE-PW-1@jp1.exit.test:1", "jp", "g", "jp1-key")
     health.cool(spec, "web.archive.org", 90)
@@ -180,3 +181,18 @@ async def test_exit_status_lists_names_and_cooling_but_never_addresses(app: Fast
     [row] = body["exits"]
     assert row["name"] == "jp1" and row["down_s"] > 0 and 0 < row["cooling"]["web.archive.org"] <= 90
     assert "exit.test" not in str(body) and "FAKE-PW-1" not in str(body)
+
+
+@pytest.mark.asyncio
+async def test_exit_status_lists_rate_buckets_by_queue_then_usage(app: FastAPI, client: HttpxClient) -> None:
+    """(fork) GET /network/exits 的 buckets: 各限速桶 (主机 × 出口标签) 的排队数与发出数, 排队多的在前; 只有主机名与标签."""
+    stats = app.state.runtime.exit_health.extra(BUCKET_STATS_KEY, BucketStats)
+    stats.sent("img.example.test", "jp1")
+    stats.sent("img.example.test", "jp1")
+    stats.enter_wait("javdb.com", "site")
+    stats.sent("javdb.com", "site")
+    body = (await client.get("network/exits")).json()
+    assert body["buckets"] == [
+        {"host": "javdb.com", "exit": "site", "waiting": 1, "sent_1h": 1, "sent_24h": 1},
+        {"host": "img.example.test", "exit": "jp1", "waiting": 0, "sent_1h": 2, "sent_24h": 2},
+    ]
