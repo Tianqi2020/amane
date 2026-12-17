@@ -301,15 +301,16 @@ class ImageRejudger(RowRejudger):
         if verdict.outcome is not RejudgeOutcome.AUTO or not isinstance(lift, dict) or verdict.metadata_id is None:
             return None
         metadata_id = verdict.metadata_id
+        lift_url, lift_front = str(lift["url"]), str(lift["front"])
 
         async def write(session: AsyncSession) -> Sequence[dict[str, Any]]:
             from ...db.repo_types import _utcnow
 
             meta = await session.get(Metadata, metadata_id)
-            if meta is None or not meta.thumb_urls or meta.thumb_urls[0] != lift["front"]:
+            if meta is None or not meta.thumb_urls or meta.thumb_urls[0] != lift_front:
                 return []
             before = list(meta.thumb_urls)
-            after = [lift["url"], *(u for u in before if u != lift["url"])]
+            after = [lift_url, *(u for u in before if u != lift_url)]
             meta.thumb_urls = after
             meta.updated_at = _utcnow()
             session.add(meta)
