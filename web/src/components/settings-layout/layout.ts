@@ -132,7 +132,7 @@ export const SETTINGS_LAYOUT = [
             ],
             advanced: ["max_retries", "tls_insecure_hosts", "host_gate_actor_first"],
           },
-          { section: "network", title: "proxyExits", fields: ["proxy_exits"] }, // (fork) 代理池
+          { section: "network", title: "proxyExits", fields: ["proxy_exits", "default_exits"] }, // (fork) 代理池
 
           // (fork) 原「r18.dev 数据库」页
           {
