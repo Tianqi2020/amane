@@ -359,3 +359,40 @@ async def test_known_url_of_the_other_film_falls_back_to_search() -> None:
         SearchQuery("BUG-023", file_duration=_file(130.15)), FetchOptions(known_url="https://x.test/old")
     )
     assert meta is not None and meta.studio == "バミューダ"
+
+
+def test_folder_and_old_nfo_do_not_beat_the_duration_when_the_clued_film_is_far_off() -> None:
+    """目录线索与旧 NFO 线索都来自旧 MDCx, 不是独立证据: 它们指向的那部片长与文件差得很远 (总集编对单体) 时, 不能压过片长."""
+    near = _c("436abc00001", 150, "45061", 2015)
+    far = _c("118abc001", 20, "40136", 2024, clue=True, hint=True)  # 20 分对 153 分: 差很远
+    selection = select_by_evidence([near, far], _file(153.26))
+    assert selection.key is None and selection.ambiguous
+
+
+def test_several_films_without_any_runtime_are_undecided_unless_the_folder_or_year_decides() -> None:
+    """同号几部不同的片都没有片长: 没有目录线索 / 路径年份就未定 (以前返回空选择, 调用方取了第一个); 有线索照选."""
+    a = Candidate(key="a", runtime=None, maker="m1", year=2015)
+    b = Candidate(key="b", runtime=None, maker="m2", year=2024)
+    undecided = select_by_evidence([a, b], _file(120))
+    assert undecided.ambiguous and undecided.key is None and {c.key for c in undecided.candidates} == {"a", "b"}
+    assert (
+        select_by_evidence([a, Candidate(key="b", runtime=None, maker="m2", year=2024, path_clue=True)], _file(120)).key
+        == "b"
+    )
+    assert (
+        select_by_evidence([a, Candidate(key="b", runtime=None, maker="m2", year=2024, year_clue=True)], _file(120)).key
+        == "b"
+    )
+
+
+def test_path_clue_matches_one_folder_name_not_the_joined_path() -> None:
+    """线索只在单个目录名 / 文件名里找: 前一个目录名的结尾加上下一个的开头拼出的名字不算; 纯假名的名字至少 4 个字符."""
+    from amane.crawlers.same_number import names_clue, path_segments
+
+    # 「ゴールド」「バグ」两个目录名拼在一起才是「ゴールドバグ」: 不算出现.
+    assert not names_clue(["ゴールドバグ"], path_segments("S:/ゴールド/バグ/BUG-023.mp4"))
+    assert names_clue(["ゴールドバグ"], path_segments("S:/ゴールドバグ/BUG-023.mp4"))
+    # 纯假名的名字: 3 个字符不够, 4 个才算; 带汉字的名字 3 个字符就行.
+    assert not names_clue(["さくら"], path_segments("S:/さくらの庭/X-1.mp4"))
+    assert names_clue(["さくらん"], path_segments("S:/さくらん/X-1.mp4"))
+    assert names_clue(["桜花園"], path_segments("S:/桜花園/X-1.mp4"))

@@ -116,16 +116,22 @@ def select_by_evidence(cands: Sequence[Candidate], fd: FileDuration) -> Selectio
     if _one_film(cands) is not None:
         return Selection(in_tol[0].key, basis="single" if len(in_tol) == 1 else "same_film") if in_tol else Selection()
     timed = sorted((c for c in cands if c.runtime and c.runtime > 0), key=lambda c: _gap_minutes(c, fd))
-    if not timed:
-        return Selection()  # 都没有片长: 无从比对
     clue = _one_film([c for c in cands if c.path_clue])
     year_clue = _one_film([c for c in cands if c.year_clue])
+    if not timed:
+        # 都没有片长, 有不同的片: 片长无从比对, 只看目录名线索、其次路径年份, 都没有就未定 (不能返回空选择让调用方取第一个).
+        if clue is not None:
+            return Selection(clue.key, basis="path_clue")
+        if year_clue is not None:
+            return Selection(year_clue.key, basis="path_year")
+        return Selection(ambiguous=True, candidates=tuple(cands))
     best = timed[0]
     if fd.matches(best.runtime) is True and _separated(best, cands, fd):
         if clue is not None and is_distinct(clue, best):
             # 片长指向一部、目录名指向另一部 (ABF-083: 文件是 MGS 加长版, 片长反而贴近同号的 2015 年旧片): 旧 NFO 线索也指向目录名那部时
-            # 两条线索互相印证, 选它; 否则未定.
-            if clue.hint_match and not best.hint_match:
+            # 两条线索互相印证, 选它; 否则未定. 目录名线索与旧 NFO 线索都来自旧 MDCx, 不是独立证据: 目录名那部的片长与文件差得很远
+            # (``far_from``) 时, 不能靠它们互相印证压过片长.
+            if clue.hint_match and not best.hint_match and fd.far_from(clue.runtime) is not True:
                 return Selection(clue.key, basis="path_clue_with_hint")
             return Selection(ambiguous=True, candidates=(best, clue))
         others_in_tol = any(is_distinct(best, c) for c in in_tol)
@@ -230,19 +236,44 @@ def norm_text(value: str | None) -> str:
 
 #: 路径里能当线索的名字至少这么多个字符 (规范化后), 免得短词误中.
 CLUE_MIN_CHARS = 3
+#: 纯假名的名字 (「さくら」「あおい」这类常见读音) 更容易碰巧出现在路径里, 至少要这么多个字符.
+KANA_CLUE_MIN_CHARS = 4
+
+_KANA_ONLY = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u30fc\u30fd\u30fe]+")
 
 
-def names_clue(names: Iterable[str | None], path_text: str, norm: Callable[[str | None], str] = norm_text) -> bool:
-    """规范化后的路径 ``path_text`` 里出现了 ``names`` 中某个名字 (规范化后至少 3 个字符). 只认候选自己页面 / 库里写着的名字
-    (片商、厂牌、系列、演员, 含站点给的另一种写法如罗马字), 不从路径里反推片商."""
-    if not path_text:
+def path_segments(file_path: str | None, norm: Callable[[str | None], str] = norm_text) -> tuple[str, ...]:
+    """文件路径按目录名 / 文件名拆开、各自规范化 (去掉空段). 线索只在单个名字里找, 不在整条路径拼起来的字符串上找子串
+    (前一个目录名的结尾加上下一个目录名的开头, 拼出一个并不存在的名字)."""
+    if not file_path:
+        return ()
+    return tuple(key for part in re.split(r"[\\/]+", file_path) if (key := norm(part)))
+
+
+def _clue_min_chars(key: str) -> int:
+    return KANA_CLUE_MIN_CHARS if _KANA_ONLY.fullmatch(key) else CLUE_MIN_CHARS
+
+
+def names_clue(
+    names: Iterable[str | None], path_segments_: Sequence[str] | str, norm: Callable[[str | None], str] = norm_text
+) -> bool:
+    """规范化后的路径各段 (``path_segments``) 里, 某一段出现了 ``names`` 中某个名字 (规范化后至少 3 个字符, 纯假名的至少 4 个).
+    只认候选自己页面 / 库里写着的名字 (片商、厂牌、系列、演员, 含站点给的另一种写法如罗马字), 不从路径里反推片商."""
+    segments = (path_segments_,) if isinstance(path_segments_, str) else tuple(path_segments_)
+    if not any(segments):
         return False
-    return any(len(key := norm(name)) >= CLUE_MIN_CHARS and key in path_text for name in names if name)
+    return any(
+        len(key := norm(name)) >= _clue_min_chars(key) and any(key in segment for segment in segments)
+        for name in names
+        if name
+    )
 
 
-def path_clue(meta: MediaMetadata, path_text: str, norm: Callable[[str | None], str] = norm_text) -> bool:
-    """文件名 / 目录名里有这部片的片商、发行商、系列或演员名 (规范化后, 至少 3 个字符的名字才算, 免得短词误中)."""
-    return names_clue([meta.studio, meta.publisher, meta.series, *(a.name for a in meta.actors)], path_text, norm)
+def path_clue(
+    meta: MediaMetadata, path_segments_: Sequence[str] | str, norm: Callable[[str | None], str] = norm_text
+) -> bool:
+    """文件名 / 目录名里有这部片的片商、发行商、系列或演员名 (规范化后, 单个目录名 / 文件名里出现; 至少 3 个字符的名字才算, 纯假名的至少 4 个)."""
+    return names_clue([meta.studio, meta.publisher, meta.series, *(a.name for a in meta.actors)], path_segments_, norm)
 
 
 _PATH_YEAR = re.compile(r"(?<!\d)(19[5-9]\d|20\d\d)(?!\d)")

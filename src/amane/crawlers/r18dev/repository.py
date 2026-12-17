@@ -21,7 +21,7 @@ from ..same_number import (
     Selection,
     is_distinct,
     names_clue,
-    norm_text,
+    path_segments,
     report_undecided,
     select_by_evidence,
     year_clue,
@@ -134,7 +134,7 @@ def _row_candidates(
     clue_names: Mapping[str, Sequence[str]] | None = None,
     file_path: str | None = None,
 ) -> list[Candidate]:
-    path_text = norm_text(file_path) if file_path else ""
+    path_text = path_segments(file_path)
     films = _film_groups(rows)
     return [
         Candidate(
