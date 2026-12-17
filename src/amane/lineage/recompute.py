@@ -399,7 +399,8 @@ async def list_results(
         params.append(field_name)
     where = " AND ".join(clauses)
     async with conn.execute(f"SELECT COUNT(*) FROM {RESULTS} WHERE {where}", params) as cur:
-        total = int((await cur.fetchone())[0])  # type: ignore[index]
+        counted = await cur.fetchone()
+        total = int(counted[0]) if counted else 0
     async with conn.execute(
         f"SELECT {', '.join(columns)} FROM {RESULTS} WHERE {where} ORDER BY number, id LIMIT ? OFFSET ?",
         [*params, max(1, limit), max(0, offset)],
