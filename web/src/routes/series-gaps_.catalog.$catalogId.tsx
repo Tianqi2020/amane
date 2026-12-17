@@ -4,6 +4,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import { getSeriesCatalogOptions } from "@/client/@tanstack/react-query.gen";
+import { EmptyState } from "@/components/common/empty-state";
 import { SeriesWorksSection } from "@/components/series/series-works-section";
 
 /** `tab`: 返回系列补全时回到原来的标签页. */
@@ -22,7 +23,12 @@ function SeriesGapCatalogPage() {
   const { tab } = Route.useSearch();
   const { t } = useTranslation(["common", "seriesGaps"]);
   const id = Number(catalogId);
-  const { data } = useQuery(getSeriesCatalogOptions({ path: { catalog_id: id } }));
+  const valid = Number.isInteger(id) && id > 0;
+  const { data } = useQuery({
+    ...getSeriesCatalogOptions({ path: { catalog_id: id } }),
+    enabled: valid,
+  });
+  if (!valid) return <EmptyState message={t("seriesGaps:catalogPage.notFound")} />;
   return (
     <Stack gap="md">
       <Link to="/series-gaps" search={{ tab }} style={{ textDecoration: "none" }}>

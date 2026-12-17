@@ -16384,6 +16384,12 @@ export type SeriesCatalogCounts = {
      * Limited
      */
     limited: number;
+    /**
+     * Limited Kinds
+     */
+    limited_kinds?: {
+        [key in SeriesWorkKind]?: number;
+    };
 };
 
 /**

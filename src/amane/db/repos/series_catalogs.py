@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import case
@@ -93,6 +93,8 @@ class SeriesCatalogSummary:
     new: int
     total: int
     limited: int = 0
+    limited_kinds: Counter[SeriesWorkKind] = field(default_factory=Counter)
+    """``limited`` 按种类分开 (其它发行形态记作 ``EDITION``)."""
 
 
 @dataclass(frozen=True)
@@ -395,6 +397,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             new: Counter[int] = Counter()
             total: Counter[int] = Counter()
             limited: Counter[int] = Counter()
+            limited_kinds: dict[int, Counter[SeriesWorkKind]] = {i: Counter() for i in ids}
             for work, raw_status in rows:
                 catalog_id = work.catalog_id
                 if (
@@ -402,6 +405,9 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     or canonical_number(work.number) in limited_by_catalog[catalog_id]
                 ):
                     limited[catalog_id] += 1
+                    limited_kinds[catalog_id][
+                        SeriesWorkKind.EDITION if work.kind is SeriesWorkKind.ORIGINAL else work.kind
+                    ] += 1
                     continue
                 status = SeriesWorkStatus(raw_status)
                 total[catalog_id] += 1
@@ -417,6 +423,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 new=new[catalog.id],
                 total=total[catalog.id],
                 limited=limited[catalog.id],
+                limited_kinds=limited_kinds[catalog.id],
             )
             for catalog in catalogs
             if catalog.id is not None

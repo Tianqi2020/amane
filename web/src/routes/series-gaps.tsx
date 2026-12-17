@@ -73,6 +73,8 @@ function SeriesLink({
   );
 }
 
+const KIND_ORDER = ["reissue", "split", "compilation", "edition"] as const;
+
 const OVERVIEW_SORT_FIELDS = ["series", "error", "refreshed"] as const;
 type OverviewSortField = (typeof OVERVIEW_SORT_FIELDS)[number];
 const OVERVIEW_ACCESSORS: SortAccessors<SeriesCatalogItem, OverviewSortField> = {
@@ -124,6 +126,14 @@ function OverviewTab() {
   const allItems = data?.items ?? [];
   // 清单里只有分割版 / 合集 / 重发 / 版本时没有正片可补, 默认不列 (开关显示, 与系列页「显示非正片」一致).
   const hiddenOnly = allItems.filter((item) => item.counts.total === 0 && item.counts.limited > 0);
+  // 开关旁写清楚藏了什么: 按种类数有多少个清单带这种非正片.
+  const hiddenKinds = KIND_ORDER.map((kind) => ({
+    kind,
+    count: hiddenOnly.filter((item) => (item.counts.limited_kinds?.[kind] ?? 0) > 0).length,
+  })).filter((entry) => entry.count > 0);
+  const hiddenKindsText = hiddenKinds
+    .map((entry) => `${t(`kind.${entry.kind}`)} ${entry.count}`)
+    .join(", ");
   const rawItems = showHiddenOnly
     ? allItems
     : allItems.filter((item) => !(item.counts.total === 0 && item.counts.limited > 0));
@@ -190,7 +200,10 @@ function OverviewTab() {
           size="xs"
           checked={showHiddenOnly}
           onChange={(event) => setShowHiddenOnly(event.currentTarget.checked)}
-          label={t("overview.showHiddenOnly", { count: hiddenOnly.length })}
+          label={t("overview.showHiddenOnly", {
+            count: hiddenOnly.length,
+            kinds: hiddenKindsText,
+          })}
         />
       )}
 

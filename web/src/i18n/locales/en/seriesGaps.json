@@ -32,13 +32,12 @@
     "total": "{{count}} total"
   },
   "catalogPage": {
-    "title": "Series catalog"
+    "title": "Series catalog",
+    "notFound": "Catalog not found"
   },
   "overview": {
-    "showHiddenOnly_one": "Show series that only have split / compilation / other non-main works ({{count}})",
-    "showHiddenOnly_other": "Show series that only have split / compilation / other non-main works ({{count}})",
-    "showHiddenOnly_one": "overview.showHiddenOnly",
-    "showHiddenOnly_other": "overview.showHiddenOnly"
+    "showHiddenOnly_one": "Show series that only have re-releases, splits, compilations or editions ({{count}}): {{kinds}}",
+    "showHiddenOnly_other": "Show series that only have re-releases, splits, compilations or editions ({{count}}): {{kinds}}"
   },
   "section": {
     "title": "All works",
@@ -56,7 +55,9 @@
     "showLimited_other": "Show split, compilation and other editions ({{count}})",
     "subscribe": "Subscribe",
     "subscribed": "Subscribed",
-    "subscribeSearching": "Looking up this series; it will be subscribed automatically once found"
+    "subscribeSearching": "Looking up this series; it will be subscribed automatically once found",
+    "onlyLimited_one": "This catalog only has re-releases, splits, compilations or editions ({{count}}), showing all",
+    "onlyLimited_other": "This catalog only has re-releases, splits, compilations or editions ({{count}}), showing all"
   },
   "edition": {
     "bluray": "Blu-ray",

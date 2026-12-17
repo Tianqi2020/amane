@@ -11,7 +11,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from ...db.models import SeriesWorkStatus, TaskStatus, TaskType
+from ...db.models import SeriesWorkKind, SeriesWorkStatus, TaskStatus, TaskType
 from ...db.repos import LibraryCover, SeriesCatalogDetail, SeriesCatalogSummary
 from ...handlers import SeriesRefreshPayload
 from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
@@ -70,7 +70,13 @@ def _image_fields(images: SeriesCatalogImageCache, number: str) -> _ImageFields:
     )
 
 
-def _counts(counts: Counter[SeriesWorkStatus], new: int, total: int, limited: int) -> SeriesCatalogCounts:
+def _counts(
+    counts: Counter[SeriesWorkStatus],
+    new: int,
+    total: int,
+    limited: int,
+    limited_kinds: Counter[SeriesWorkKind] | None = None,
+) -> SeriesCatalogCounts:
     return SeriesCatalogCounts(
         owned=counts[SeriesWorkStatus.OWNED],
         metadata_only=counts[SeriesWorkStatus.METADATA_ONLY],
@@ -78,6 +84,7 @@ def _counts(counts: Counter[SeriesWorkStatus], new: int, total: int, limited: in
         new=new,
         total=total,
         limited=limited,
+        limited_kinds=dict(limited_kinds or {}),
     )
 
 
@@ -89,7 +96,7 @@ def _summary_item(summary: SeriesCatalogSummary) -> SeriesCatalogItem:
         dmm_series_id=catalog.dmm_series_id,
         name=catalog.name,
         series=[SeriesCatalogSeries(id=s.id, name=s.name) for s in summary.series],
-        counts=_counts(summary.counts, summary.new, summary.total, summary.limited),
+        counts=_counts(summary.counts, summary.new, summary.total, summary.limited, summary.limited_kinds),
         refreshed_at=catalog.refreshed_at,
         error=catalog.refresh_error,
         subscribed=catalog.subscribed_at is not None,
@@ -125,7 +132,15 @@ def _detail_response(
         name=catalog.name,
         series=[SeriesCatalogSeries(id=s.id, name=s.name) for s in detail.series],
         counts=_counts(
-            counts, sum(1 for row in regular if row.work.is_new), len(regular), len(detail.works) - len(regular)
+            counts,
+            sum(1 for row in regular if row.work.is_new),
+            len(regular),
+            len(detail.works) - len(regular),
+            Counter(
+                SeriesWorkKind.EDITION if row.work.kind is SeriesWorkKind.ORIGINAL else row.work.kind
+                for row in detail.works
+                if row.limited
+            ),
         ),
         refreshed_at=catalog.refreshed_at,
         error=catalog.refresh_error,
