@@ -14,6 +14,7 @@ from sqlalchemy.orm import Mapper, Session, SessionTransaction, object_session
 from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..enums import ActorGender
 from ..utils.jp_variants import MAX_VARIANTS_PER_ACTOR, old_form_variants, standard_variants
 from ..utils.name_key import has_han_or_kana
 from ..utils.name_key import match_key as compute_match_key
@@ -28,18 +29,31 @@ if TYPE_CHECKING:
 #: ``Repository._write_session`` 的提交前钩子取走它, 在同一事务里为新演员入队 ACTOR_SCRAPE (回滚时一起撤销).
 CREATED_ACTORS_KEY = "created_actor_ids"
 
+#: 写会话 ``info`` 里「名字变得可以解析到演员实体了」的名字集合 (``set[str]``): 新建了展示名实体、新增了别名、展示名互换.
+#: 提交前钩子 (``Repository._enqueue_created_actors``) 取走它, 为影片名单里还有这个名字却没挂上演员实体的影片 (旧 NFO 独有的名字, Q185)
+#: 补挂关联行 (``facet_helpers.relink_unlinked_actor_names``), 与写入同一事务.
+RELINK_NAMES_KEY = "relink_actor_names"
+
+#: 写会话 ``info`` 里「性别刚从未知定下来、或新挂上了影片」的演员 id 集合 (``set[int]``); 提交前钩子据此给身份没定的演员排一次
+#: 「用已存快照重算身份」的离线演员刮削 (``ActorScrapePayload.offline``).
+IDENTITY_RECHECK_KEY = "identity_recheck_actor_ids"
+
 
 @event.listens_for(Session, "after_soft_rollback")
 def _forget_created_actors(session: Session, previous_transaction: SessionTransaction) -> None:
     """整个事务回滚后, 本事务里记下的新演员 id 作废 (行已不在, 不能入队); SAVEPOINT 的回滚不清, 外层事务仍有效."""
     if not previous_transaction.nested:
         session.info.pop(CREATED_ACTORS_KEY, None)
+        session.info.pop(RELINK_NAMES_KEY, None)
+        session.info.pop(IDENTITY_RECHECK_KEY, None)
 
 
 @event.listens_for(Session, "after_rollback")
 def _forget_created_actors_on_db_rollback(session: Session) -> None:
     """真正的数据库回滚之后同样作废 (与 ``after_soft_rollback`` 互为保险)."""
     session.info.pop(CREATED_ACTORS_KEY, None)
+    session.info.pop(RELINK_NAMES_KEY, None)
+    session.info.pop(IDENTITY_RECHECK_KEY, None)
 
 
 @event.listens_for(Actor, "after_insert")
@@ -47,6 +61,24 @@ def _record_created_actor(_mapper: Mapper[Actor], _connection: Connection, targe
     session = object_session(target)
     if session is not None and target.id is not None:
         session.info.setdefault(CREATED_ACTORS_KEY, set()).add(target.id)
+        session.info.setdefault(RELINK_NAMES_KEY, set()).add(target.name)
+
+
+@event.listens_for(MetadataActor, "after_insert")
+def _record_linked_actor(_mapper: Mapper[MetadataActor], _connection: Connection, target: MetadataActor) -> None:
+    """新挂上了影片: 影片多了, 身份没定的演员的作品比对依据变了."""
+    session = object_session(target)
+    if session is not None:
+        session.info.setdefault(IDENTITY_RECHECK_KEY, set()).add(target.actor_id)
+
+
+@event.listens_for(Actor.gender, "set")
+def _record_gender_learned(target: Actor, value: object, old: object, _initiator: object) -> None:
+    """性别从未知定下来 (用户手填、刮削回填): 之前因性别未知而没法核对的站现在可以重新核对."""
+    session = object_session(target)
+    if session is None or target.id is None or old != ActorGender.UNKNOWN or value in (ActorGender.UNKNOWN, None):
+        return
+    session.info.setdefault(IDENTITY_RECHECK_KEY, set()).add(target.id)
 
 
 async def list_actor_aliases(session: AsyncSession, actor_id: int) -> list[str]:

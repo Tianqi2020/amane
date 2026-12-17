@@ -16,6 +16,8 @@ from parsel import Selector
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome
 from amane.parsing import split_actor_aliases
+from amane.parsing.actor_name import normalize_actor_name
+from amane.parsing.alias_clean import clean_actor_alias
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
@@ -35,6 +37,17 @@ _TRAILING_AGE_RE = re.compile(r"\s*\d{1,2}\s*[歳才]\s*$")
 # 读音只由假名或拉丁字母构成; 站点名、系列名常带汉字或数字.
 _READING_RE = re.compile(r"^(?:[ぁ-んァ-ヶー・\s]+|[A-Za-z0-9][A-Za-z0-9 .'\-]*)$")
 _READING_SEPARATOR_RE = re.compile(r"[/／]")
+# (fork) 「別名」行混着作品名与素人片的出演称呼: 日文写法中间有空格的 (「設楽りさ 東京恋人」「美人妻 昼下がりの… なみさん」) 不是艺名.
+# 空格在入库归一 (``normalize_actor_name``) 时会被收掉, 之后就分不出来, 只能在解析时认; 标点、编号、长度那几类由
+# ``parsing/alias_clean.py`` 统一挡. 拉丁字母写法 (``Nanako Asahina`` ``Miu Aikawa 2世``)、「姓 名」空格分开的写法
+# (``山村 れい``; 姓三字以内, 四字的只认全汉字 ``勅使河原 ゆう``, 否则「設楽りさ 東京恋人」就分不开) 与片假名「名 姓」
+# (``ジェシカ キザキ``) 不算.
+_LATIN_NAME_RE = re.compile(r"^[A-Za-zÀ-ɏ][A-Za-zÀ-ɏ .'\-]*(?:\s*\d+世)?$")
+# 空格分开的纯假名 (``あいかわ ゆら`` 这类读音) 不受 3 字限制: 姓或名各最多 6 个假名.
+_SPACED_NAME_RE = re.compile(
+    r"^(?:[^\s\d]{1,3}|[\u4e00-\u9fff々]{4})\s+[^\s\d]{1,4}$|^[\u3040-\u30ffー]{1,6}\s+[\u3040-\u30ffー]{1,6}$"
+)
+_KATAKANA_WORDS_RE = re.compile(r"^[ァ-ヶー・]+(?:\s+[ァ-ヶー・]+)+$")
 # T/B/W/H 缺值时标号仍留在行内, 逐项取值: 整行匹配会让一个空位带走其余各项.
 _FIGURE_RE = re.compile(r"(?<![A-Za-z])(?P<key>[TBWH])\s*(?P<value>\d+)", re.IGNORECASE)
 _CUP_RE = re.compile(r"([A-Z]+)カップ", re.IGNORECASE)
@@ -138,7 +151,56 @@ class MinnanoActorCrawler(ActorCrawler):
             text = await paced(
                 self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies)
             )
-        return parse_minnano_detail(text, page_url=url, base_url=self.base_url)
+        first = parse_minnano_detail(text, page_url=url, base_url=self.base_url)
+
+        async def load(page: str) -> str:
+            return await paced(
+                self.client, MINNANO_HOST, MINNANO_INTERVAL, lambda: self.client.get_html(page, cookies=self.cookies)
+            )
+
+        return await self._more_film_pages(
+            first,
+            text,
+            url,
+            next_xpath='(//div[contains(@class,"pagination")]//a[normalize-space()="次へ"]/@href)[1]',
+            load=load,
+            parse=lambda body, page: parse_minnano_detail(body, page_url=page, base_url=self.base_url),
+        )
+
+
+def _alias_rows(profile: Selector, tags: frozenset[str]) -> list[tuple[str, list[str], bool]]:
+    """演员页「別名」行: ``(别名, 读音, 是不是作品名)`` (作品名的判定见 ``_is_work_title``)."""
+    out: list[tuple[str, list[str], bool]] = []
+    for row in profile.xpath('.//tr[td/span[normalize-space()="別名"]]'):
+        raw_alias = extract_text(row, "string(./td/p)") or ""
+        alias_name, alias_readings = _parse_name_line(raw_alias.strip(), tags)
+        out.append((alias_name, alias_readings, bool(alias_name) and _is_work_title(alias_name)))
+    return out
+
+
+def minnano_work_title_aliases(html_text: str) -> frozenset[str]:
+    """(fork) 演员页「別名」行里判为作品名 / 出演称呼而不收的写法 (按 ``normalize_actor_name`` 归一).
+
+    给存量清理比对用 (``handlers/actor_alias_clean.py``): 入库与快照里空格已被归一收掉, 「中间有空格」只能从留存的原页认.
+    只给行的正文, **不给读音**: 解析新页时作品名行连读音一起不收 (宁可少收), 删库里已有的行则宁可少删 —— 作品名行的读音
+    多半仍是人名 (``設楽りさ 東京恋人 （したらりさ）``、``らん / 広島中区… （らん / Ran）``). 名字行与收下的别名行也给出的写法不算.
+    """
+    profiles = Selector(text=html_text).xpath('//div[contains(@class,"act-profile")]')
+    if not profiles:
+        return frozenset()
+    profile = profiles[0]
+    tags = _tag_names(profile)
+    raw_name = extract_text(profile, ".//h2/text()") or extract_text(profile, ".//h2//text()")
+    name, kept = _parse_name_line(raw_name, tags) if raw_name else ("", [])
+    kept = [name, *kept]
+    rejected: list[str] = []
+    for alias_name, readings, work_title in _alias_rows(profile, tags):
+        if work_title:
+            rejected.append(alias_name)
+        else:
+            kept.extend([alias_name, *readings])
+    keep = {normalize_actor_name(n) for n in kept if n}
+    return frozenset(key for n in rejected if n and (key := normalize_actor_name(n)) and key not in keep)
 
 
 def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> ActorMetadata | None:
@@ -157,9 +219,9 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
         return None
 
     # 别名行可重复; 每行一个别名 + 读音, 与名字行同构解析.
-    for row in profile.xpath('.//tr[td/span[normalize-space()="別名"]]'):
-        raw_alias = extract_text(row, "string(./td/p)") or ""
-        alias_name, alias_readings = _parse_name_line(raw_alias.strip(), tags)
+    for alias_name, alias_readings, work_title in _alias_rows(profile, tags):
+        if work_title:
+            continue  # (fork) 作品名 / 出演称呼 / 编辑留言: 连同读音一起不要
         if alias_name and alias_name not in tags:
             aliases.append(alias_name)
         aliases.extend(alias_readings)
@@ -248,6 +310,20 @@ def _parse_name_line(raw: str, tags: frozenset[str]) -> tuple[str, list[str]]:
         return "", []
     reading = next((inner for inner, is_parenthesis in groups if is_parenthesis), "")
     return text, _alias_readings(reading, tags) if reading else []
+
+
+def _is_work_title(alias: str) -> bool:
+    """(fork) 别名行的内容是作品名、出演称呼或编辑留言: 中间有空格的日文写法, 或入库清洗会丢掉的 (``clean_actor_alias``).
+
+    「/」分开的是同一个人的几种写法 (``BJ レナ / 일본인BJ레나``): 逐段看空格.
+    """
+    parts = [part.strip() for part in re.split(r"[/／]", alias)]
+    spaced = any(
+        re.search(r"\s", part) is not None
+        and not any(pattern.match(part) for pattern in (_LATIN_NAME_RE, _SPACED_NAME_RE, _KATAKANA_WORDS_RE))
+        for part in parts
+    )
+    return spaced or clean_actor_alias(normalize_actor_name(alias)) is None
 
 
 def _alias_readings(inner: str, tags: frozenset[str]) -> list[str]:

@@ -27,7 +27,7 @@ from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
 from ..parsing import extract_all_texts, extract_text
 from ..work_number import canonical_number
 from .dmm import DmmCrawler, _extrafanart_urls
-from .dmm_cdn import image_candidates, poster_candidates
+from .dmm_cdn import cid_from_detail_url, cid_image_candidates, image_candidates, poster_candidates
 
 if TYPE_CHECKING:
     from parsel import SelectorList
@@ -174,3 +174,23 @@ class WaybackDmmCrawler(Crawler):
             # 快照取到了却不是这部片的详情页 (年龄确认页 / 品番对不上): 站内查无此片, 不是请求出错.
             raise SourceError(FailureReason.NOT_FOUND, detail="存档页不是该作品的详情页")
         return attach_snapshot(parsed, snapshot)
+
+    async def probe_cdn_images(self, meta: MediaMetadata) -> tuple[list[str], list[str]]:
+        """(第三段采用之后) DMM 详情页已 404 / 存档页没带封面时, 按存档原页网址里的 cid 拼图床地址并探测是否还在: 返回 (封面候选, 海报候选).
+
+        调用方只在这个结果已通过身份核对时才调用 (cid 来自核对过的存档页, 不是凭番号猜的). 每个候选 (高清与标准地址) 逐个探测, 只留还在的; 探测用 HEAD 且不跟随跳转 (pics 缺图是 302 到占位图, aws 缺图是 404), 状态 200 才算存在.
+        """
+        parsed = cid_from_detail_url(meta.source_url)
+        if parsed is None:
+            return [], []
+        thumbs, posters = cid_image_candidates(*parsed)
+        alive_thumbs = [url for url in thumbs if await self._image_alive(url)]
+        alive_posters = [url for url in posters if await self._image_alive(url)]
+        return alive_thumbs, alive_posters
+
+    async def _image_alive(self, url: str) -> bool:
+        try:
+            resp = await self.client.request("HEAD", url, allow_redirects=False, max_attempts=1)
+        except Exception:
+            return False
+        return resp.status_code == 200

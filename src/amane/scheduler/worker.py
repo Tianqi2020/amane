@@ -105,7 +105,7 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.SCRAPE: "只读网络, 结果写库幂等",
     TaskType.ACTOR_SCRAPE: "只读网络, 结果写库幂等",
     TaskType.ORGANIZE: "按库内记录逐个文件收尾, 重跑只处理没整理完的 (整理意图启动时另有对账)",
-    TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 在完成事务里一次性创建且对已有排队 / 运行中的去重",
+    TaskType.REFRESH: "只扫描并登记库内记录 (不整理、不改文件), 按磁盘现状重算增删; 后继 SCRAPE 与 FILE_MARKS 在完成事务里一次性创建且对已有排队 / 运行中的去重 (已知缺口: 中途被打断时, 已写库的中字变化不再派生 FILE_MARKS, 见 docs/dev/task-system.md)",
     TaskType.SERIES_REFRESH: "只写系列清单表与数据目录里的图片缓存, 不动媒体库文件, 清单按系列 ID 合并, 重跑结果相同",
     TaskType.PERFORMER_FLAG_SYNC: "把名单来源整份同步进 performer-lists.db 再排重算, 不动文件, 重跑覆盖同一份",
     TaskType.PERFORMER_FLAG_RECOMPUTE: "只用已存名单全量重算标记表, 全进程内有锁, 重跑结果相同",
@@ -114,8 +114,20 @@ REQUEUE_REASONS: dict[TaskType, str] = {
     TaskType.VIDEO_INFO_BACKFILL: "只读容器头, 每读完一个写库, 已有片长的跳过 (中断后重提即接着做)",
     TaskType.SOURCES_BACKFILL: "只读主库写 sources.db, 幂等 (重跑不多出行), 回填前另存新备份",
     TaskType.SEMANTIC_INDEX: "按 (resource_url, content_hash) 全量比对, 只算缺的 / 变了的向量, 重跑只补没做完的",
+    TaskType.SEMANTIC_BENCHMARK: "本机抽样测速, 不写向量库, 重跑只是再测一次",
 }
 REQUEUE_ON_SHUTDOWN: tuple[TaskType, ...] = tuple(REQUEUE_REASONS)
+# (fork, Q229 复审) 启动清扫放回时计「被中断次数」(``retries``)、满 ``MAX_INTERRUPTS`` 次改标失败的类型 = 白名单里除逐片刮削外的类型.
+# 为什么不含 SCRAPE / ACTOR_SCRAPE: 它们每次重启都会成批被放回 (开发版重启脚本本身就是强杀, 一个任务被强杀几次是常态), 单片 / 单个演员
+# 的任务又短又无状态, 按次数判失败会把无辜的任务当崩溃元凶; 长任务 (整理、刷新、回填、索引等) 才可能是一跑就把进程弄崩的那个.
+# 不按「本次启动时仍在 RUNNING」另算: 启动清扫看到的 RUNNING 行本来就都是上次没收尾的, 两种口径对同一批行等价, 按类型分更简单.
+RESTART_COUNTED: tuple[TaskType, ...] = tuple(
+    t for t in REQUEUE_REASONS if t not in (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE)
+)
+MAX_INTERRUPTS = 3
+INTERRUPT_GRACE_SECONDS = 120.0
+"""(B8) 计数类型的任务认领后撑过这么久、或期间有过进度, 它的「被中断次数」(``retries``) 清零: 只有「一跑就崩」(不到这么久、没进展就被打断)
+才算一次中断, 连续 ``MAX_INTERRUPTS`` 次才改标失败. 长任务被开发版强杀重启打断多少次都不会因此失败."""
 
 _DEFAULT_SHUTDOWN_TIMEOUT = 3  # 与热配置 worker.shutdown_timeout 的默认值一致; 桌面壳 5 秒后强杀, 取更大的值没有意义
 # 关闭时等待主循环 (含尚未结算的认领) 退出的兜底阈值; 正常路径只等它自己退出.
@@ -518,7 +530,30 @@ class AsyncWorker:
                 self._done_queue.put_nowait(task_id)
                 return
 
+            alive_marked = False
+
+            async def _mark_alive() -> None:
+                """(B8) 这次运行已撑过宽限期或有了进展: 清掉累计的被中断次数 (只对计数类型, 每次运行只清一次)."""
+                nonlocal alive_marked
+                if alive_marked or task.type not in RESTART_COUNTED:
+                    return
+                alive_marked = True
+                try:
+                    await self._repo.clear_interrupt_count(task_id)
+                except Exception:
+                    logger.warning("clear interrupt count failed", task_id=task_id, exc_info=True)
+
+            async def _alive_after_grace() -> None:
+                await asyncio.sleep(INTERRUPT_GRACE_SECONDS)
+                await _mark_alive()
+
+            progress_seen = 0  # 认领时没有进度; 只有真正前进 (current > 0 且超过已报告的) 才算有进展, 开头报 0 不算
+
             async def _report_progress(current_val: int, total: int, message: str = "") -> None:
+                nonlocal progress_seen
+                if current_val > progress_seen:
+                    progress_seen = current_val
+                    await _mark_alive()
                 if self._event_bus:
                     await self._event_bus.emit(
                         EventType.TASK_PROGRESS,
@@ -587,6 +622,7 @@ class AsyncWorker:
                     logger.exception("task recorder finalize failed", task_id=task_id)
                     rec.close()
 
+            grace_timer = asyncio.create_task(_alive_after_grace(), name=f"interrupt-grace-{task_id}")
             try:
                 try:
                     result = await handler.handle(typed_payload)
@@ -666,6 +702,7 @@ class AsyncWorker:
 
                 self._done_queue.put_nowait(task_id)
             finally:
+                grace_timer.cancel()
                 if rec is not None:
                     self._active_recorders.pop(task_id, None)
                     rec.close()

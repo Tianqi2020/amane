@@ -13,12 +13,12 @@ import copy
 import dataclasses
 import time
 from collections import defaultdict
-from collections.abc import Callable, Collection, Coroutine, Generator, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as _f
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 
 import structlog
@@ -26,11 +26,17 @@ from structlog.contextvars import bind_contextvars
 
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
-from ..crawlers.editions import is_edition_label_series  # (fork)
+from ..crawlers.editions import (  # (fork)
+    EditionKind,
+    is_edition_label_series,
+    is_remaster_series,
+    source_edition,
+    strip_edition_markers,
+)
 from ..crawlers.hint import hint_conflict
 from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
-from ..crawlers.models import FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
+from ..crawlers.models import CdnProbe, FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
 from ..crawlers.queue_clock import (
@@ -38,7 +44,7 @@ from ..crawlers.queue_clock import (
     bind_queue_clock,
     current_queue_clock,  # (fork, Q229)
 )
-from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS
+from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS, RESCUE_SOURCE_IDS
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
     ResolvedField,
@@ -48,7 +54,7 @@ from ..db.facet_rules import (
     r18_ids_from_snapshots,
     resolve_field_value,
 )
-from ..db.models import FacetKind
+from ..db.models import RULE_REASON_PREFIX, RULE_REVIEW_EDITION, RULE_REVIEW_MALE, RULE_REVIEW_RELEASE, FacetKind
 from ..enums import ActorGender, Language, MetadataField, SiteName
 from ..net.errors import (
     BROWSER_PAUSED_DETAIL,  # (fork, Q229)
@@ -59,22 +65,35 @@ from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..parsing.actor_scrub import scrub_actor_name
 from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
-from ..utils.name_key import is_placeholder_name, strip_custom_marker  # (fork)
-from ..utils.text import normalize_long_text, strip_number_prefix, strip_promo_boilerplate, strip_title_noise
+from ..utils.name_key import is_placeholder_name, match_key, strip_custom_marker  # (fork)
+from ..utils.text import (
+    decode_entities,
+    normalize_long_text,
+    strip_number_prefix,
+    strip_promo_boilerplate,
+    strip_title_noise,
+)
 from .actor_merge import (
     ACTOR_MIN_INDEPENDENT_SOURCES,
     JAVLIBRARY_ACTOR_DISPLAY_CAP,
     NON_INDEPENDENT_SITES,
+    TRANS_REVIEW_REASON,
     ActorEntity,
     ExtraCostar,
+    MaleDispute,
+    MaleScreen,
     _Matcher,
     costar_matcher,
     find_extra_costars,
     gender_key,
     is_capped_javlibrary,
+    is_trans_film,
     lists_overlap,
     merge_actor_lists,
+    protected_names_from_marks,
+    screen_male_actors,
     site_group,
 )
 from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
@@ -87,10 +106,13 @@ from .costar_gate import (  # (fork) 共演缺口触发的第三段少走一次
     two_lists_agree,
 )
 from .disagreement import find_field_disagreements
+from .edition_decision import EditionDecision, EditionFacts
+from .edition_decision import decide as decide_edition
 from .identity import (
     AUTHORITATIVE_SITES,
     FALLBACK_DIMENSION,
     OVERRIDE_DECISIONS,
+    RESCUE_UNVERIFIED_DIMENSION,
     DurationRelation,
     FileWitness,
     Relation,
@@ -105,10 +127,13 @@ from .identity import (
     duration_screen,
     exclude_by_witness,
     exclusions_by_key,
+    image_barred_sites,
     judge_new_sites,
     judge_sites,
+    parse_date,
     protected_first_site,
     released_status,
+    unverified_authorities,
     witness_excludes_new_sites,
     witness_relation,
 )
@@ -121,6 +146,8 @@ from .on_demand_gate import (  # (fork) 按需站请求闸门
     provisional_rescue_fill,
 )
 from .reconcile import NFO_NEVER_FIELDS
+from .release_dates import DateSource, ReleaseReview, pick_dates
+from .release_dates import source_of as date_source_of
 from .rescue import (
     MIN_COSTAR_GROUPS,
     RESCUE_MARK,
@@ -128,6 +155,7 @@ from .rescue import (
     CostarReason,
     CostarStatus,
     RescueNoteKind,
+    RescueReason,
     RescueSiteReport,
     RescueStatus,
     RescueTrigger,
@@ -141,6 +169,7 @@ from .rescue import (
     is_image_field,
     judge_costar,
     judge_rescue,
+    judge_without_reference,
     known_male_keys,
     non_male_actors,
     rescue_note,
@@ -153,6 +182,7 @@ from .stale import (
     IDENTITY_DISPUTED,
     IDENTITY_MARK,
     identity_mark,
+    is_rescue_rejudgeable,
     retry_decision,
 )
 
@@ -413,6 +443,22 @@ async def aggregate(
         if key in raw:
             raw[key][IDENTITY_MARK] = identity_mark("held", stamp, _mark_details(exclusion))
     # 降级 (同作品、不同商品) 与存疑的站: 数据照常当证据, 但缓存模式不复用它们 (复用缓存修不好错商品), 所以也打标记.
+    if state.edition is not None:
+        # (fork) 引擎按标题 / 日期 / 片长推断出的版次不写回第一层 raw (那是来源自己的事实), 只记进 field_notes (第二层).
+        notes = state.field_notes.setdefault("edition_inferred", [])
+        for key, kind in state.edition.kinds.items():
+            snapshot = state.fetched.get(key)
+            if (
+                key in raw
+                and kind is not EditionKind.STANDARD
+                and snapshot is not None
+                and source_edition(snapshot.edition) is None
+            ):
+                note = f"{key}={kind.value}"
+                if note not in notes:
+                    notes.append(note)
+        if not notes:
+            state.field_notes.pop("edition_inferred", None)
     for key, exclusion in state.demoted.items():
         if key in raw and IDENTITY_MARK not in raw[key]:
             raw[key][IDENTITY_MARK] = identity_mark(IDENTITY_DEMOTED, stamp, _mark_details(exclusion))
@@ -434,8 +480,14 @@ async def aggregate(
         if key in raw:
             raw[key][RESCUE_MARK] = True
 
-    apply_special_edition_tag(state.result, state.usable, allowed_sites=field_priority.get(MetadataField.TAGS))
-    _sanitize_aggregated_lists(state.result)
+    apply_special_edition_tag(
+        state.result,
+        state.usable,
+        allowed_sites=field_priority.get(MetadataField.TAGS),
+        kinds=state.edition.kinds if state.edition is not None else None,
+    )
+    _sanitize_aggregated_lists(state.result, _corroborated_directors(state.usable))
+    _restore_ambiguous_year_names(state)
     warnings = actor_completeness_warnings(
         raw, state.result.field_sources.get(MetadataField.ACTORS), len(state.result.actors), state.primary_actors
     )
@@ -466,12 +518,14 @@ async def aggregate(
             else None
         ),
         field_disagreements=state.disagreements,
+        evidence_fill_sites=_evidence_fill_sites(graph, state),
+        rule_reviews=_rule_reviews(state),
         identity_disputes=[exclusion.to_dict() for exclusion in state.disputed.values()],
         demoted_sources=[exclusion.to_dict() for exclusion in _unique_exclusions(state.demoted)],
         duration_relations={site: str(rel) for site, rel in state.duration.items()},
         released_invalid=dict(state.released_invalid),
         main_sites=list(state.main_sites),
-        field_notes={k: list(v) for k, v in state.field_notes.items()},
+        field_notes={k: list(v) for k, v in _with_placeholder_notes(state).items()},
         skipped_by_prefix=_site_names(state.skipped_by_prefix),
         clue_mismatch_sites=_site_names_of_keys(state, sorted(state.clue_mismatch)),
         stale_fallback_sites=_site_names_of_keys(state, sorted(state.stale_fallback)),
@@ -490,14 +544,57 @@ async def aggregate(
     )
 
 
+_EVIDENCE_FILL_FIELDS = (MetadataField.STUDIO, MetadataField.PUBLISHER, MetadataField.SERIES)
+
+
+def _evidence_fill_sites(graph: FetchGraph, state: ExecutionState) -> dict[str, list[str]]:
+    """(fork) 旧 NFO 比对里「聚合结果为空、取证据里某站的值」只能取这里列的站: 字段链上 (已受字段黑名单与来源顺序约束)、没被排除 / held /
+    降级 / 身份存疑, 值不是重制版系列名."""
+    blocked = set(state.excluded) | set(state.held) | state.demoted_keys
+    disputed_sites = {exclusion.site for exclusion in state.disputed.values()}
+    out: dict[str, list[str]] = {}
+    for name in _EVIDENCE_FILL_FIELDS:
+        keys: list[str] = []
+        for node in graph.field_chains.get(name, []):
+            key = node.cache_key
+            data = state.fetched.get(key)
+            if data is None or key in blocked or node.site in disputed_sites:
+                continue
+            value = getattr(data, str(name), None)
+            if not value:
+                continue
+            if name is MetadataField.SERIES and (is_remaster_series(value) or is_edition_label_series(value)):
+                continue
+            keys.append(key)
+        out[str(name)] = keys
+    return out
+
+
 def _mark_details(exclusion: SiteExclusion) -> dict[str, Any]:
-    """``_identity`` 标记里留的摘要: 谁排的、与谁冲突、哪几维 (差异行的原值不重复存, 快照本身就是原值)."""
-    return {
+    """``_identity`` 标记里留的摘要: 谁排的、与谁冲突、哪几维 (差异行的原值不重复存, 快照本身就是原值), 以及**为什么**.
+
+    ``reason`` 一定有值: 兜底结果被丢弃时是 ``rescue_conflict`` / ``rescue_unsure`` (一致维度不足两个时冲突维度是空的, 只有理由与 ``agree`` 能说明);
+    文件时长 / 用户文件证据排除的写 ``basis``; 都没有的站间核对排除写 ``source_conflict``. 以前只存冲突项, 比不出冲突的排除标记成了空的 (Q? 119 个快照).
+    """
+    reason = (
+        getattr(exclusion, "reason", None)
+        or exclusion.basis
+        or ("source_conflict" if exclusion.conflicts_with else None)
+    )
+    out: dict[str, Any] = {
         "site": exclusion.site,
         "conflicts_with": list(exclusion.conflicts_with),
         "dimensions": list(exclusion.dimensions),
         "main_sites": list(exclusion.main_sites),
+        "reason": reason or "unspecified",
     }
+    if exclusion.basis:
+        out["basis"] = exclusion.basis
+    if exclusion.comparisons:
+        out["comparisons"] = {k: {kk: list(vv) for kk, vv in v.items()} for k, v in exclusion.comparisons.items()}
+    if agree := getattr(exclusion, "agree", None):
+        out["agree"] = list(agree)
+    return out
 
 
 def _without_sites(field_priority: FieldPriority, sites: Collection[SourceName]) -> FieldPriority:
@@ -601,6 +698,8 @@ class ExecutionState:
     """用户文件的证据 (旧 NFO / 锁定值 / 文件时长 / 用户确认), 由调用方从库里构建; 没有时站级核对只看站与站."""
     demoted: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
     """同作品、不同商品的节点 (片长与文件差很远、其余维度对得上或比不出): 取值时商品字段排到最后 (别的站都没有值才用它)."""
+    image_barred: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
+    """非权威站与主群有硬冲突又没有正面印证的节点: 图片 / 剧照 / 预告不进候选表, 文字字段照常."""
     duration: dict[str, DurationRelation] = _f(default_factory=dict)
     """每个站的片长与文件时长的关系 (文件时长未知时为空)."""
     phase1_done: bool = False
@@ -612,6 +711,12 @@ class ExecutionState:
     held: dict[SourceKey, SiteExclusion] = _f(default_factory=dict)
     """用户文件证据定不下时与它判为不同片的节点: 不排除 (快照与 raw 照留), 但不给任何字段供值, 也不进共演补充 (取值走 ``usable``)."""
     disagreements: list[dict[str, Any]] = _f(default_factory=list)
+    edition_facts: EditionFacts = _f(default_factory=EditionFacts)
+    """(fork) 用户文件的版次事实 (片长 / 分辨率 / 文件名), 见 ``edition_decision``."""
+    edition: EditionDecision | None = None
+    """(fork) 各快照的版次与商品级字段该取的版次 (``_refresh_editions`` 按已取到的快照重算)."""
+    release_review: ReleaseReview | None = None
+    """(fork) 选定的发售日只有一个独立来源、却与别的来源相差一年以上 (``release_dates.pick_dates``): 待人工审."""
     stale_fallback: set[SourceKey] = _f(default_factory=set)
     circuit_skipped: set[SourceKey] = _f(default_factory=set)
     """被登录熔断跳过的节点键: 没发请求, 不算失败, 但任务摘要里仍列出 (outcome ``login_required`` / ``circuit_open``)."""
@@ -661,6 +766,10 @@ class ExecutionState:
     """本次第三段是因共演缺口 (``costar_gap``) 触发的, 或名单里还缺用户采纳过的人."""
     costar_approved_missing: bool = False
     """用户采纳过的人不在名单里 (要靠第三段找回来): 此时存档站也照常请求, 他可能就是从存档来源采纳的."""
+    trans_reviews: list[str] = _f(default_factory=list)
+    """变性题材片里标男、没确认是男优的人 (名单里保留, 转待审)."""
+    male_disputes: list[MaleDispute] = _f(default_factory=list)
+    """一个来源标男、另一个来源列为女演员的人 (名单里保留, 转待审)."""
     costars: list[dict[str, Any]] = _f(default_factory=list)
     """名单之外的非男共演的处置 (``rescue.costar_entry``): 已补入 / 待审."""
 
@@ -668,6 +777,11 @@ class ExecutionState:
     def usable(self) -> dict[SourceKey, MediaMetadata | None]:
         """取值用的结果视图: 被排除与 held 的节点记成空结果 (键仍在, 不会中断字段链)."""
         return {key: (None if key in self.excluded or key in self.held else data) for key, data in self.fetched.items()}
+
+    @property
+    def demoted_keys(self) -> set[SourceKey]:
+        """商品级字段排到最后的节点: 同作品、不同商品 (``demoted``) 加上版次与文件不同的 (``edition.demoted``)."""
+        return set(self.demoted) | (self.edition.demoted if self.edition is not None else set())
 
     @property
     def witness_decided(self) -> bool:
@@ -714,6 +828,11 @@ async def execute_graph(
         suppressed_costars=tuple(suppressed_costars),
         approved_costars=tuple(approved_costars),
         witness=witness,
+        edition_facts=EditionFacts(
+            seconds=query.file_duration.seconds if query.file_duration is not None else None,
+            height=query.file_height,
+            name=query.file_path,
+        ),
         on_demand_sites=frozenset(str(site) for site in on_demand_sites),
         on_demand_late_sites=frozenset(str(site) for site in on_demand_late_sites)
         & frozenset(str(site) for site in on_demand_sites),
@@ -749,7 +868,12 @@ async def execute_graph(
         partial = copy.deepcopy(state.result)
         # 段间图片地址只装配第一段节点: 第二段贡献尚未取得, 它在链上的位置也无从预知.
         _assemble_url_fields(
-            graph, state.usable, partial, cache_keys={node.cache_key for node in first}, demoted=state.demoted
+            graph,
+            state.usable,
+            partial,
+            cache_keys={node.cache_key for node in first},
+            demoted=state.demoted_keys,
+            barred=state.image_barred,
         )
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
         if _check_identity(graph, state, second, crawlers):
@@ -806,6 +930,7 @@ async def execute_graph(
         normalize_makers(state.usable, state.maker_lexicon).views,
         state.actor_identity,
     )
+    state.disagreements.extend(_release_review_disagreements(state))
     if state.disagreements:
         current().info(
             "field disagreements recorded",
@@ -1074,6 +1199,28 @@ def _judge_phase(
         }
         main_views = [by_site[site] for site in state.main_sites if site in by_site]
         found, disputed = judge_new_sites(views, main_views, state.first_site)
+        # 第二段新增的站同第一段的口径: 权威站没有与主群的权威锚互相印证 (含前缀不同、cid 对不上) 的降级并记存疑,
+        # 非权威站有硬冲突又没有印证的, 图片 / 剧照 / 预告不进候选表. 这里的存疑不撤销已有排除 (比不出不是「锚错了」的证据).
+        keys = [(n.site, n.cache_key) for n in phase_nodes]
+        demoted_sites = {n.site for n in graph.nodes if n.cache_key in state.demoted}
+        unverified = {
+            s: e for s, e in unverified_authorities(views, main_views).items() if s not in found and s not in disputed
+        }
+        state.demoted.update(exclusions_by_key(unverified, keys))
+        for site, exclusion in unverified.items():
+            state.disputed.setdefault(site, exclusion)
+        state.image_barred.update(
+            exclusions_by_key(
+                {
+                    s: e
+                    for s, e in image_barred_sites(
+                        views, [m for m in main_views if m.site not in demoted_sites]
+                    ).items()
+                    if s not in found
+                },
+                keys,
+            )
+        )
     else:
         first = protected_first_site(views, lambda site: _prefix_routed(crawlers.get(site)))
         judgement = judge_sites(views, first, None if state.judged else state.witness)
@@ -1087,6 +1234,9 @@ def _judge_phase(
         state.demoted.update(exclusions_by_key(judgement.demoted, [(n.site, n.cache_key) for n in phase_nodes]))
         state.judged = state.witness_decided
         state.held.update(exclusions_by_key(judgement.held, [(n.site, n.cache_key) for n in phase_nodes]))
+        state.image_barred.update(
+            exclusions_by_key(judgement.image_barred, [(n.site, n.cache_key) for n in phase_nodes])
+        )
         found, disputed = judgement.excluded, judgement.disputed
     # 权威站与第一段锚定的主群冲突: 锚本身可能就是错的, 之前确定的排除不再可信, 一并转为存疑.
     # 用户文件的证据已经胜出时例外: 排除是证据定的, 不是锚定的, 第二段的权威站不撤销它.
@@ -1366,17 +1516,18 @@ def pending_rule_names(
 
 
 PRODUCT_FIELDS: frozenset[MetadataField] = frozenset(
-    {MetadataField.RUNTIME, MetadataField.RELEASE, MetadataField.STUDIO, MetadataField.PUBLISHER}
+    {MetadataField.TITLE, MetadataField.RUNTIME, MetadataField.RELEASE, MetadataField.STUDIO, MetadataField.PUBLISHER}
 )
-"""商品相关的标量字段: 同作品、不同商品 (降级) 的站不供这些字段, 除非别的站都没有值 (图片 / 预告 / 评分 / 外部 ID / 链接同理, 见
+"""商品相关的标量字段 ((fork) 含标题: 带版次标记): 同作品、不同商品 (降级) 或不同版次的站不供这些字段, 除非别的站都没有值 (图片 / 预告 / 评分 / 外部 ID / 链接同理, 见
 ``_demoted_last``). 标题、简介、标签、演员、导演、系列是作品相关的字段, 照取值顺序取."""
 
 
 def _demoted_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
     """降级的节点排到链尾: 别的站有值就不取它, 都没有值时才用它."""
-    if not state.demoted:
+    demoted = state.demoted_keys
+    if not demoted:
         return list(nodes)
-    return [n for n in nodes if n.cache_key not in state.demoted] + [n for n in nodes if n.cache_key in state.demoted]
+    return [n for n in nodes if n.cache_key not in demoted] + [n for n in nodes if n.cache_key in demoted]
 
 
 def _runtime_chain(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
@@ -1395,6 +1546,7 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
     多值字段整份剔除后为空时同样回退, 部分保留照常采用.
     """
     all_rules = rules or {}
+    _refresh_editions(state)
     fetched = state.usable
     # 名字级自动规则 (同步片商 / 厂牌名写的) 套用前核对牌子: r18dev 这次读到的行说这部片属于别的牌子时不套用 (保留原名).
     r18_ids = r18_ids_from_snapshots(
@@ -1432,11 +1584,18 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                     continue
                 if acceptable_text(field, value, graph.field_language, strict=True):
                     _fill_scalar(state.result, field, data, cache_key)
+                    _strip_foreign_edition(state, field, cache_key)
                     if field == MetadataField.ACTORS:
                         _resolve_actors(graph, state)
                     break
                 if fallback is None and acceptable_text(field, value, graph.field_language, strict=False):
                     fallback = (cache_key, data)
+                continue
+            if field == MetadataField.SERIES and is_remaster_series(data.series):
+                # (fork) 重制版归入原版的系列: 「AIリマスター（片商）」这类重制版自带的系列名不当系列, 取链上原版给的系列.
+                notes = state.field_notes.setdefault(str(field), [])
+                if f"edition_label:{cache_key}" not in notes:
+                    notes.append(f"edition_label:{cache_key}")
                 continue
             # 取值站是 dmm / r18dev 的 (数据冲突交人看) 照常套规则; 别的站的值才按 r18dev 的牌子编号核对.
             applicable = all_rules if cache_key.split(":", 1)[0] in PRIMARY_NAME_SITES else checked_rules
@@ -1468,6 +1627,27 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
             state.field_notes.setdefault(str(field), []).append(f"romanized_only:{romanized[0]}")
         if field not in state.result.field_sources and fallback is not None and not interrupted:
             _fill_scalar(state.result, field, fallback[1], fallback[0])
+            _strip_foreign_edition(state, field, fallback[0])
+
+
+def _refresh_editions(state: ExecutionState) -> None:
+    """(fork) 按已取到的、身份通过的快照重算版次: 各快照是哪个版次、文件是哪个版次、商品级字段该取哪个版次."""
+    snapshots = {key: data for key, data in state.usable.items() if data is not None}
+    if not snapshots:
+        state.edition = None
+        return
+    state.edition = decide_edition(snapshots, state.edition_facts)
+    if state.edition.undecided:
+        notes = state.field_notes.setdefault("edition", [])
+        if "undecided" not in notes:
+            notes.append("undecided")
+
+
+def _strip_foreign_edition(state: ExecutionState, field: MetadataField, key: SourceKey) -> None:
+    """(fork) 标题取自版次与文件不同的快照 (别的版次都没有标题时的兜底): 去掉那个版次的标记."""
+    if field is not MetadataField.TITLE or state.edition is None or key not in state.edition.demoted:
+        return
+    state.result.title = strip_edition_markers(state.result.title) or state.result.title
 
 
 JP_PREFERRED_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.DIRECTORS, MetadataField.SERIES})
@@ -1479,6 +1659,34 @@ def _romanized(resolved: ResolvedField) -> bool:
     values = list(resolved.names) if resolved.names is not None else [resolved.value]
     texts = [v for v in values if isinstance(v, str) and v.strip()]
     return bool(texts) and all(is_romanized(t) for t in texts)
+
+
+FEMALE_UNKNOWN_NOTE = "female_unknown"
+"""``field_notes['actors']``: 去掉男演员后名单为空 (女演员不详): 保留空名单, 不留男演员, 免得与变性演员的片混在一起."""
+MALE_REMOVED_NOTE = "male_removed:"
+"""``field_notes['actors']`` 里记「只留女演员」剔除了谁的前缀 (后接用「、」连的名字)."""
+MALE_DISPUTED_NOTE = "male_disputed:"
+"""``field_notes['actors']``: 一个来源标男、另一个来源列为女演员的人 (名单里保留, 另转待审)."""
+MALE_UNCONFIRMED_NOTE = "male_unconfirmed:"
+"""``field_notes['actors']``: 只在一个来源标男、别的来源没标性别的人 (从标男的来源去掉, 别处写法保留)."""
+TRANS_REVIEW_NOTE = "trans_film_male:"
+"""``field_notes['actors']``: 变性题材片里标男、没确认是男优的人 (保留, 转待审)."""
+_MALE_NOTES = (MALE_REMOVED_NOTE, MALE_DISPUTED_NOTE, MALE_UNCONFIRMED_NOTE, TRANS_REVIEW_NOTE)
+
+
+def _male_screen(state: ExecutionState, sources: Sequence[tuple[str, Sequence[FilmActor]]]) -> MaleScreen:
+    """男演员筛选 (主合并与兜底补演员共用同一套规则): 受保护标记与变性题材判断取自已取到的全部快照."""
+    snapshots = [data for data in state.usable.values() if data is not None]
+    return screen_male_actors(
+        sources,
+        state.actor_identity,
+        marked=protected_names_from_marks(
+            m for data in snapshots for m in data.placeholder_values.get("actor_marks", [])
+        ),
+        trans_film=is_trans_film(
+            [*(tag for data in snapshots for tag in data.tags), *(d.title or "" for d in snapshots)]
+        ),
+    )
 
 
 def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
@@ -1494,7 +1702,29 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
     ]
     if not sources:
         return
-    merged = merge_actor_lists(sources, state.actor_identity)
+    # 男演员一律不进片库名单 (用户 12-16 定): 先逐来源去掉男演员, 再在剩下的来源之间比较、挑名单 (只剩男演员的来源等于没有演员).
+    # 男演员实体本身不删 (之后成孤儿, 由孤儿清理按规则处理). 去掉的人记进 field_notes.
+    screen = _male_screen(state, sources)
+    state.male_disputes = list(screen.disputed)
+    state.trans_reviews = list(screen.trans_review)
+    notes = [
+        n for n in state.field_notes.get(str(field), []) if n != FEMALE_UNKNOWN_NOTE and not n.startswith(_MALE_NOTES)
+    ]
+    if screen.removed:
+        notes.append(f"{MALE_REMOVED_NOTE}{'、'.join(screen.removed)}")
+    notes.extend(f"{MALE_DISPUTED_NOTE}{d.name}" for d in screen.disputed)
+    notes.extend(f"{TRANS_REVIEW_NOTE}{name}" for name in screen.trans_review)
+    notes.extend(f"{MALE_UNCONFIRMED_NOTE}{name}" for name in screen.unconfirmed)
+    if not screen.sources:
+        notes.append(FEMALE_UNKNOWN_NOTE)
+        state.field_notes[str(field)] = notes
+        state.result.actors = []
+        state.result.item_sources["actors"] = {}
+        state.primary_actors = []
+        state.actor_sources = {}
+        state.actor_merge_warnings = []
+        return
+    merged = merge_actor_lists(screen.sources, state.actor_identity)
     if state.suppressed_costars:
         # 用户撤回过的补入共演: 主选名单里的人不动, 合并补进来的这些人去掉 (按演员库同一人比对, 不只比名字).
         matcher = _Matcher(state.actor_identity)
@@ -1506,6 +1736,10 @@ def _resolve_actors(graph: FetchGraph, state: ExecutionState) -> None:
         ]
         kept = {item.name for item in merged.actors}
         merged.added_by = {name: keys for name, keys in merged.added_by.items() if name in kept}
+    if notes:
+        state.field_notes[str(field)] = notes
+    else:
+        state.field_notes.pop(str(field), None)
     state.result.actors = merged.actors
     state.result.item_sources["actors"] = {
         item.name: (merged.added_by[item.name][0] if merged.added_by.get(item.name) else merged.source)
@@ -1693,16 +1927,30 @@ def _gender_sources(state: ExecutionState) -> dict[SourceKey, MediaMetadata | No
     return {key: data for key, data in state.usable.items() if key not in rescue or key in adopted}
 
 
-def _sanitize_aggregated_lists(meta: AggregatedMetadata) -> None:
+def _corroborated_directors(usable: Mapping[SourceKey, MediaMetadata | None]) -> frozenset[str]:
+    """(fork) 两个以上独立站点组 (``site_group``) 都给出的导演名 (按比对键): 与片商 / 系列同名也是真人 (溜池ゴロー、ヘンリー塚本)."""
+    groups: dict[str, set[str]] = {}
+    for key, data in usable.items():
+        if data is None:
+            continue
+        for name in data.directors:
+            if name and name.strip():
+                groups.setdefault(match_key(name), set()).add(site_group(key))
+    return frozenset(k for k, g in groups.items() if len(g) >= 2)
+
+
+def _sanitize_aggregated_lists(meta: AggregatedMetadata, corroborated_directors: Collection[str] = ()) -> None:
     # 同名重复视为噪声 (源站布局镜像 / 爬虫瑕疵), 不入库存.
     meta.actors = _dedupe_film_actors(meta.actors)
     meta.tags = _dedupe_names(meta.tags)
     # 导演里的占位值 (空 / 纯符号 / 不明、名無し 等占位词) 与错填成片商 / 发行商 / 系列的同名值不是人名.
     # 单个字母 (如 X) 是 DMM 登记的真实艺名, 不按字符数过滤.
+    # 有 2 个以上独立站点组给出同一个名字时, 不按「与片商 / 系列同名」判占位 (导演本人的社名常与厂牌同名).
     own = (meta.studio, meta.publisher, meta.series)
     kept: list[str] = []
     for director in _dedupe_names(meta.directors):
-        if is_placeholder_name(director, same_as=own):
+        same_as = () if match_key(director) in corroborated_directors else own
+        if is_placeholder_name(director, same_as=same_as):
             logger.info("director placeholder dropped", number=meta.number, director=director)
         else:
             kept.append(director)
@@ -1751,6 +1999,7 @@ def _assemble_url_fields(
     result: AggregatedMetadata,
     cache_keys: Collection[SourceKey] | None = None,
     demoted: Collection[SourceKey] = (),
+    barred: Collection[SourceKey] = (),
 ) -> None:
     """按各字段站点顺序拼接已抓结果的图片地址, 相同地址只保留首次出现. 空值与未返回的站跳过, 不改变相对顺序.
 
@@ -1764,6 +2013,8 @@ def _assemble_url_fields(
         for node in graph.field_chains[field]:
             if cache_keys is not None and node.cache_key not in cache_keys:
                 continue
+            if node.cache_key in barred:
+                continue  # 硬冲突又没有印证的非权威站: 可能是别的片, 它的图片 / 预告不进候选表
             data = fetched.get(node.cache_key)
             if data is None:
                 continue
@@ -1799,23 +2050,34 @@ def _assemble_url_fields(
         result.item_sources[dst] = sources
 
 
+def _release_date_sources(graph: FetchGraph, state: ExecutionState) -> list[DateSource]:
+    """(fork) 日期的来源: RELEASE 链上的站 (降级的最后), 再接上通过身份核对、且允许供日期的兜底站 / 按需站 (不在链上的)."""
+    fetched = state.usable
+    keys = [node.cache_key for node in _demoted_last(graph.field_chains[MetadataField.RELEASE], state)]
+    seen = set(keys)
+    for cand in state.rescue_candidates:
+        if cand.key not in seen and MetadataField.RELEASE in cand.allowed:
+            keys.append(cand.key)
+            seen.add(cand.key)
+    out: list[DateSource] = []
+    for key in keys:
+        data = fetched.get(key)
+        if data is None:
+            continue
+        if (source := date_source_of(key, data)) is not None:
+            out.append(source)
+    return out
+
+
 def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
-    """沿 RELEASE 链分别取第一个非空的实体发售日与配信日, ``release`` 实体优先.
+    """从所有身份通过的快照里 (含兜底站与按需站) 取实体发售日与配信日, ``release`` 实体优先, 取值规则见 ``aggregate/release_dates``.
 
     两个日期各自独立取值 (可来自不同站); ``release`` 取 实体日 > 配信日 > 已按链取到的原值,
     ``field_sources["release"]`` 指向实际给出该日期的站. 没有任何站声明日期种类时保持原值与来源.
+    再版日不当实体日; 只剩再版日时才拿来当 ``release`` (最后兜底).
     """
-    physical: tuple[str, SourceKey] | None = None
-    digital: tuple[str, SourceKey] | None = None
-    fetched = state.usable
-    for node in _demoted_last(graph.field_chains[MetadataField.RELEASE], state):
-        data = fetched.get(node.cache_key)
-        if data is None:
-            continue
-        if physical is None and data.release_physical:
-            physical = (data.release_physical, node.cache_key)
-        if digital is None and data.release_digital:
-            digital = (data.release_digital, node.cache_key)
+    picked = pick_dates(_release_date_sources(graph, state))
+    physical, digital = picked.physical, picked.digital
     result = state.result
     result.release_physical = physical[0] if physical else None
     result.release_digital = digital[0] if digital else None
@@ -1823,28 +2085,136 @@ def _resolve_release_dates(graph: FetchGraph, state: ExecutionState) -> None:
     result.item_sources["release_physical"] = {physical[0]: physical[1]} if physical else {}
     result.item_sources["release_digital"] = {digital[0]: digital[1]} if digital else {}
     chosen = physical or digital
+    if chosen is None and picked.reissue is not None and not result.release:
+        chosen = picked.reissue
     if chosen is not None:
         result.release = chosen[0]
         result.field_sources[MetadataField.RELEASE] = chosen[1]
+    state.release_review = picked.review
+    if picked.dropped:
+        current().info("reissue release dates dropped", number=state.number, dropped=picked.dropped)
+
+
+def _release_review_disagreements(state: ExecutionState) -> list[dict[str, Any]]:
+    """选定的日期只有一个独立来源、与别的来源相差一年以上: 记一条待人工审的分歧 (值照取)."""
+    review = state.release_review
+    if review is None:
+        return []
+    others = review.others
+    first = next(iter(others.values()))
+    return [
+        {
+            "field": str(MetadataField.RELEASE),
+            "chosen_site": review.chosen_key.split(":", 1)[0],
+            "chosen": review.chosen,
+            "majority": {"value": first, "sites": [k.split(":", 1)[0] for k in others], "review": True},
+            "values": {review.chosen_key.split(":", 1)[0]: review.chosen}
+            | {k.split(":", 1)[0]: v for k, v in others.items()},
+            "review": True,
+        }
+    ]
+
+
+def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
+    """(fork) 规则转人工审的字段, 供刮削落成待审行 (没有旧 NFO 也建): 发售日单一来源与别处相差一年以上; 版次待定."""
+    out: list[dict[str, Any]] = []
+    review = state.release_review
+    if review is not None:
+        chosen_site = review.chosen_key.split(":", 1)[0]
+        values = {chosen_site: review.chosen} | {k.split(":", 1)[0]: v for k, v in review.others.items()}
+        chosen_day = parse_date(review.chosen)
+        gaps = []
+        for key, value in review.others.items():
+            day = parse_date(value)
+            if chosen_day is not None and day is not None:
+                gaps.append(f"{key.split(':', 1)[0]} {value} (差 {abs((chosen_day - day).days)} 天)")
+        out.append(
+            {
+                "field": str(MetadataField.RELEASE),
+                "tag": RULE_REVIEW_RELEASE,
+                "value": review.chosen,
+                "alternative": next(iter(review.others.values())),
+                "evidence": values,
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_RELEASE}: 取值来自 {chosen_site} 的 {review.chosen}, "
+                    f"只有它一个独立来源, 与别的来源相差一年以上: {'; '.join(gaps)}; 转人工审 (值照取)"
+                ),
+            }
+        )
+    male_disputes, trans_reviews = getattr(state, "male_disputes", []), getattr(state, "trans_reviews", [])
+    if male_disputes or trans_reviews:
+        names = [d.name for d in male_disputes]
+        evidence = {
+            d.name: f"男: {'、'.join(k.split(':', 1)[0] for k in d.male_in)}; 女: {'、'.join(k.split(':', 1)[0] for k in d.female_in)}"
+            for d in male_disputes
+        }
+        evidence.update(dict.fromkeys(trans_reviews, TRANS_REVIEW_REASON))
+        parts = []
+        if names:
+            parts.append(f"{'、'.join(names)} 在一个来源标男、另一个来源列为女演员, 没有去掉")
+        if trans_reviews:
+            parts.append(f"{'、'.join(trans_reviews)}: {TRANS_REVIEW_REASON}, 没有去掉")
+        disputed = {*names, *trans_reviews}
+        listed = [a.name for a in state.result.actors]
+        out.append(
+            {
+                "field": str(MetadataField.ACTORS),
+                "tag": RULE_REVIEW_MALE,
+                "value": listed,
+                # 选「NFO」= 去掉争议者 (名单里剩下的人), 选「网上」= 保留; 不能存争议者本身, 否则选 NFO 会把整份名单换成这几个人.
+                "alternative": [n for n in listed if n not in disputed],
+                "evidence": evidence,
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_MALE}: {'; '.join(parts)} (名单照常保留); 转人工审. "
+                    f"选「NFO」= 去掉 {'、'.join(sorted(disputed))}, 选「网上」= 保留"
+                ),
+            }
+        )
+    edition = state.edition
+    if edition is not None and edition.undecided:
+        title_by_key = {
+            key: (data.title or "") for key, data in state.usable.items() if data is not None and key in edition.kinds
+        }
+        remaster = next((k for k, kind in edition.kinds.items() if kind is EditionKind.REMASTER), None)
+        evidence = {
+            key.split(":", 1)[0] if ":" in key else key: f"{kind.value}: {title_by_key.get(key, '')}".strip()
+            for key, kind in edition.kinds.items()
+        }
+        out.append(
+            {
+                "field": str(MetadataField.TITLE),
+                "tag": RULE_REVIEW_EDITION,
+                "value": state.result.title,
+                "alternative": title_by_key.get(remaster or "", "") or state.result.title,
+                "evidence": evidence,
+                "reason": (
+                    f"{RULE_REASON_PREFIX} {RULE_REVIEW_EDITION}: 文件是普通版还是重制版 (AI リマスター) 判不准 "
+                    f"(依据: 文件名 / 片长 / 分辨率都没有定论), 商品级字段 (标题 / 发售日 / 片长 / 片商 / 封面) 暂按普通版取; "
+                    f"各来源的版次: {', '.join(f'{k}={v.value}' for k, v in edition.kinds.items())}"
+                ),
+            }
+        )
+    return out
 
 
 def _without_demoted(values: dict[str, Any], state: ExecutionState) -> dict[str, Any]:
     """去掉降级站 (同作品、不同商品) 给的按站存放的值; 去掉后一个都不剩时才保留它们."""
-    kept = {k: v for k, v in values.items() if k not in state.demoted}
+    kept = {k: v for k, v in values.items() if k not in state.demoted_keys}
     return kept or values
 
 
 def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None:
     """按各字段站点顺序拼接已抓结果. 空值与未返回的站跳过, 不改变相对顺序."""
+    _refresh_editions(state)
     fetched = state.usable
-    _assemble_url_fields(graph, fetched, state.result, demoted=state.demoted)
+    _assemble_url_fields(graph, fetched, state.result, demoted=state.demoted_keys, barred=state.image_barred)
     _resolve_release_dates(graph, state)
 
     extrafanart: dict[str, list[str]] = {}
     for node in graph.field_chains[MetadataField.EXTRAFANART]:
         ck = node.cache_key
         data = fetched.get(ck)
-        if data is not None and data.extrafanart:
+        if data is not None and data.extrafanart and ck not in state.image_barred:
             extrafanart[ck] = data.extrafanart
     state.result.extrafanart_urls = _without_demoted(extrafanart, state)
 
@@ -1854,7 +2224,7 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
         data = fetched.get(ck)
         if data is not None and data.score is not None:
             scores.append(SourcedScore(site=ck, score=normalize_score(data.score, data.score_max)))
-    kept = [sc for sc in scores if sc.site not in state.demoted]
+    kept = [sc for sc in scores if sc.site not in state.demoted_keys]
     state.result.scores = kept or scores  # 降级站的评分是另一件商品的: 别的站都没有评分时才用
 
     external_ids: dict[str, str] = {}
@@ -1890,6 +2260,7 @@ def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
     函数幂等, 与落库钩子重复调用安全.
     """
     meta.plot = strip_promo_boilerplate(normalize_long_text(meta.plot))
+    _decode_short_fields(meta)
     meta.title = strip_number_prefix(meta.title, meta.number)
     if meta.series:  # (fork)
         # 「(自定义)」是旧库文件夹 / 旧 NFO 的手加标记, 不是系列名的一部分
@@ -1897,10 +2268,22 @@ def _normalize_source_text(meta: MediaMetadata) -> MediaMetadata:
     return meta
 
 
+def _decode_short_fields(meta: MediaMetadata) -> None:
+    """(fork) 短字段 (标题 / 片商 / 发行商 / 系列 / 导演 / 标签 / 演员名) 的 HTML 实体解码 (幂等); 原先只有简介做了这一步."""
+    for name in ("title", "studio", "publisher", "series"):
+        value = getattr(meta, name)
+        if isinstance(value, str) and value:
+            setattr(meta, name, decode_entities(value))
+    meta.directors = [decode_entities(item) for item in meta.directors]
+    meta.tags = [decode_entities(item) for item in meta.tags]
+    for actor in meta.actors:
+        actor.name = decode_entities(actor.name)
+
+
 def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery) -> bool:
     """有 hint 时, 站点结果与 hint 明显不是同一部片. 旧 NFO 来源本身就是 hint 的出处, 不过滤."""
     hint = query.hint
-    if hint is None or site == SiteName.LOCAL_NFO:
+    if hint is None or hint.weak or site == SiteName.LOCAL_NFO:  # 旧 NFO 单独来的线索不能用来丢弃来源结果
         return False
     reason = hint_conflict(meta, hint)
     if reason is None:
@@ -2039,6 +2422,14 @@ async def _fetch_one(
         snap: Mapping[str, Any] | None, *, record_hit: bool = True
     ) -> tuple[FetchNode, MediaMetadata | None]:
         """这个站这次没发请求: 库里的快照 (含 ``_stale``) 原样保留, 有可用的照常参与聚合, 记缓存命中; 没有就当没取到, 什么都不记."""
+        if snap and site in RESCUE_SOURCE_IDS and site not in on_demand and is_rescue_rejudgeable(snap):
+            # 兜底结果上次只因证据不够被丢 (没有冲突): 只读快照时按现行规则重新判一遍 (第三段的身份核对), 标记随新判定重写; 不记冻结.
+            try:
+                return node, _normalize_source_text(
+                    MediaMetadata(**{k: v for k, v in snap.items() if k != IDENTITY_MARK})
+                )
+            except TypeError:
+                return node, None
         if frozen is not None:
             frozen.add(site)
         if not snap or retry_decision(snap) in ("skip", "refetch"):
@@ -2302,9 +2693,14 @@ async def _guarded_rescue(
     except Exception:
         current().exception("rescue phase failed", number=query.number, sites=names)
     try:
-        await _adopt_rescue(graph, state, load_rules, queried, rules)
+        await _adopt_rescue(graph, state, load_rules, queried, rules, load_actor_identity)
     except Exception:
         current().exception("rescue adoption failed", number=query.number, sites=names)
+    try:
+        await _dmm_cdn_fallback(state, crawlers)
+    except Exception:
+        current().exception("dmm cdn image fallback failed", number=query.number)
+    _resolve_release_dates(graph, state)  # (fork) 兜底站的日期也进实体日的取值, 不只补空字段
     _merge_on_demand_scores(state)
     try:
         await _supplement_costars(graph, state, load_actor_identity, check_costar_identity)
@@ -2376,13 +2772,10 @@ async def _collect_rescue(
     current().info("rescue triggered", number=query.number, triggers=trigger_reasons, sites=list(names))
     for name, why in unavailable.items():
         state.rescue_reports[name] = RescueSiteReport(name, name, RescueStatus.SKIPPED, why)
-    references = _rescue_references(graph, state)
-    if not _comparable(references):
-        # 前两段完全没有可比的数据: 兜底结果无从核对身份, 请求也是白费 (存档站限速). 一个站都不请求.
-        for name in names:
-            state.rescue_reports[name] = RescueSiteReport(name, name, RescueStatus.SKIPPED, "no_reference")
-        current().info("rescue skipped: no comparable reference", number=query.number, sites=list(names))
-        return
+    # 前两段完全没有可比的数据时也照常请求兜底站 (主链全落空的片, 例如 DMM 下架 + 各站没收): 此时每个兜底结果拿别的独立兜底站互相印证,
+    # 凑不够就转身份待审 (``_judge_without_reference``), 不写入影片字段; 旧 NFO 不当参照.
+    if not _comparable(_rescue_references(graph, state)):
+        current().info("rescue without reference, sites cross-check each other", number=query.number, sites=list(names))
     partial = copy.deepcopy(state.result)
     # 只因共演缺口触发时只让兜底站补演员, 不借机把别的空字段也补了.
     only_costar = reasons == [RescueTrigger.COSTAR_GAP] and not approved_missing
@@ -2533,6 +2926,9 @@ async def _collect_rescue(
             )
         # 身份核对按 rescue_routes 顺序依次做: 前面通过的结果当后面的参照 (语义同串行).
         reassemble: set[SourceKey] = set()
+        # 没有可比参照 (主链全落空, 也没有前一轮通过核对的结果): 这一轮取回的结果先攒着, 循环后互相印证.
+        no_reference = not _comparable(_rescue_references(graph, state))
+        pending_unreferenced: list[tuple[FetchNode, MediaMetadata]] = []
         for node in round_nodes:
             key = node.cache_key
             task = tasks[key]
@@ -2595,13 +2991,31 @@ async def _collect_rescue(
                 )
                 continue
             state.fetched[key] = data
+            if no_reference:
+                pending_unreferenced.append((node, data))
+                continue
             # 借性别的证据只用前两段与本站自己: 前面兜底站标的性别不算.
             known_male = known_male_keys(
                 state.result.actors,
                 *(m.actors for k, m in _gender_sources(state).items() if m is not None and k != key),
                 data.actors,
             )
-            verdict = judge_rescue(node.site, data, _rescue_references(graph, state), known_male)
+            verdict = judge_rescue(
+                node.site,
+                data,
+                _rescue_references(graph, state),
+                known_male,
+                state.witness.file_duration if state.witness is not None else None,
+                _rescue_supporters(graph, state, key),
+            )
+            if verdict.supported_by:
+                current().info(
+                    "rescue result kept despite conflict: matches file duration, supported by independent sources",
+                    site=node.site,
+                    number=query.number,
+                    supported_by=list(verdict.supported_by),
+                    conflicts_with=list(verdict.conflicts_with),
+                )
             if not verdict.accepted:
                 exclusion = verdict.to_exclusion()
                 exclusion.cache_keys.append(key)
@@ -2631,6 +3045,9 @@ async def _collect_rescue(
                 number=query.number,
                 agree=[str(d) for d in verdict.agree],
             )
+        if pending_unreferenced:
+            judged = _judge_without_reference(state, pending_unreferenced, wanted_by_key, allowed_by_key)
+            reassemble |= {key for key in judged if key.split(":", 1)[0] in on_demand}
         if reassemble:
             await _reassemble_on_demand(graph, state, reassemble, load_rules, queried, rules)
         for key, why in trigger_by_key.items():
@@ -2679,6 +3096,67 @@ async def _collect_rescue(
         run_late.append(node)
     if run_late:
         await _run_round(run_late, copy.deepcopy(state.result))
+
+
+def _judge_without_reference(
+    state: ExecutionState,
+    pending: Sequence[tuple[FetchNode, MediaMetadata]],
+    wanted_by_key: Mapping[SourceKey, frozenset[MetadataField]],
+    allowed_by_key: Mapping[SourceKey, frozenset[MetadataField]],
+) -> set[SourceKey]:
+    """没有参照时的兜底身份核对 (``rescue.judge_without_reference``): 互相印证通过的进 ``rescue_candidates``, 其余记成身份待审.
+
+    没通过的不写入任何影片字段: 快照留在 ``state.fetched`` (落库时带 ``_identity`` 存疑标记, 见 ``aggregate`` 尾部), 站级存疑记进
+    ``state.disputed`` (维度 ``RESCUE_UNVERIFIED_DIMENSION``), 任务结果的 ``identity_disputes`` 与身份待审据此生成. 返回处理过的节点键.
+    """
+    male = known_male_keys(state.result.actors, *(data.actors for _, data in pending))
+    verdicts = judge_without_reference(
+        [(node.cache_key, node.site, data) for node, data in pending],
+        state.number,
+        state.witness.file_duration if state.witness is not None else None,
+        male,
+    )
+    for node, data in pending:
+        key = node.cache_key
+        verdict = verdicts[key]
+        if verdict.accepted:
+            state.rescue_reports[key] = RescueSiteReport(node.site, key, RescueStatus.UNUSED)
+            state.rescue_candidates.append(RescueCandidate(node, data, wanted_by_key[key], allowed_by_key[key]))
+            current().info(
+                "rescue result accepted without reference",
+                site=node.site,
+                number=state.number,
+                basis=verdict.basis,
+                supporters=list(verdict.supporters),
+                agree=[str(d) for d in verdict.agree],
+            )
+            continue
+        state.rescue_reports[key] = RescueSiteReport(
+            node.site, key, RescueStatus.DISCARDED, str(RescueReason.UNVERIFIED)
+        )
+        dispute = state.disputed.get(node.site)
+        if dispute is None:
+            state.disputed[node.site] = SiteExclusion(
+                site=node.site,
+                main_sites=[],
+                conflicts_with=list(verdict.conflicts_with),
+                dimensions=[RESCUE_UNVERIFIED_DIMENSION],
+                comparisons=dict(verdict.comparisons),
+                differences=[
+                    {"site": node.site, "field": RESCUE_UNVERIFIED_DIMENSION, "nfo": None, "online": state.number}
+                ],
+                needs_review=True,
+                cache_keys=[key],
+            )
+        elif key not in dispute.cache_keys:
+            dispute.cache_keys.append(key)
+        current().warning(
+            "rescue result unverified, held for identity review",
+            site=node.site,
+            number=state.number,
+            conflicts_with=list(verdict.conflicts_with),
+        )
+    return {node.cache_key for node, _ in pending}
 
 
 def _agreed(graph: FetchGraph, state: ExecutionState) -> bool:
@@ -2756,6 +3234,37 @@ def _merge_on_demand_scores(state: ExecutionState) -> None:
             # 旧快照的评分已随字段链进了评分表: 这次取回的新评分取代它.
             state.result.scores = [item for item in state.result.scores if item.site != cand.key]
             _add_score(state, cand.key, cand.data)
+
+
+def _restore_ambiguous_year_names(state: ExecutionState) -> None:
+    """来源给的同名区分年份 (``高瀬りな2020``) 在入口 (``parsing/actor_scrub.py``) 已去掉; 去掉后的名字在演员库里命中多个同名异人时
+    单凭名字定不下是谁, 这时恢复带年份的写法留在结果里 (注记 ``actor_year_kept``), 不并进任何一个同名者, 由后续的人工核对处理.
+    库里没有同名异人 (没命中或只命中一个) 就保持去掉年份的名字, 并进同名的那一位."""
+    for data in state.usable.values():
+        if data is None:
+            continue
+        for original in data.placeholder_values.get("actor_years", []):
+            bare = scrub_actor_name(original).names
+            if len(bare) != 1 or not state.actor_identity.get(bare[0], ActorEntity()).ambiguous:
+                continue
+            for item in state.result.actors:
+                if item.name == bare[0]:
+                    item.name = original
+                    sources = state.result.item_sources.get("actors", {})
+                    if bare[0] in sources:
+                        sources[original] = sources.pop(bare[0])
+                    state.field_notes.setdefault("actors", []).append(f"actor_year_kept:{original}")
+
+
+def _with_placeholder_notes(state: ExecutionState) -> dict[str, list[str]]:
+    """``field_notes`` 加上「来源给了占位值被滤掉」注记 ``placeholder:<来源>:<原文>`` (按字段归入 actors / directors / series ...; 原文在快照的 ``placeholder_values``)."""
+    notes = {k: list(v) for k, v in state.field_notes.items()}
+    for key, data in state.usable.items():
+        if data is None:
+            continue
+        for field_name, names in data.placeholder_values.items():
+            notes.setdefault(field_name, []).extend(f"placeholder:{key}:{name}" for name in names)
+    return notes
 
 
 def _freeze_unrequested_on_demand(state: ExecutionState, snapshots: Mapping[SourceKey, dict]) -> None:
@@ -2971,12 +3480,26 @@ def _rescue_references(graph: FetchGraph, state: ExecutionState) -> list[SiteVie
     return [*(views or resolved_view(state.result)), *witness, *extra, *earlier]
 
 
+def _rescue_supporters(graph: FetchGraph, state: ExecutionState, key: str) -> list[SiteView]:
+    """兜底结果与参照冲突时可当「别的独立来源」的视图: 前两段取到、却不在主群里的站 (被排除 / 存疑的站) 与前面已通过核对的兜底结果;
+    不含这个兜底站自己, 也不含旧 NFO."""
+    main = set(state.main_sites)
+    items = [
+        (node.site, state.fetched.get(node.cache_key))
+        for node in graph.nodes
+        if node.cache_key != key and node.site not in main
+    ]
+    items += [(c.node.site, c.data) for c in state.rescue_candidates if c.node.cache_key != key]
+    return build_views(items)
+
+
 async def _adopt_rescue(
     graph: FetchGraph,
     state: ExecutionState,
     load_rules: LoadRules | None,
     queried: set[tuple[FacetKind, str]],
     rules: RulesByKind | None,
+    load_actor_identity: LoadActorIdentity | None = None,
 ) -> None:
     """交叉验证后采用: 只补空字段, 记下每个补上的字段来自哪些来源 (``state.rescue_field_sources``).
 
@@ -3026,10 +3549,11 @@ async def _adopt_rescue(
             break
     _append_rescue_stills(state.result, cands)
     if not has_non_male_actor(state.result):
-        consensus = consensus_actors([(c.key, c.data.actors) for c in cands if MetadataField.ACTORS in c.wanted])
-        listed = {
-            c.key: [a.name for a in non_male_actors(c.data.actors)] for c in cands if MetadataField.ACTORS in c.wanted
-        }
+        raw_lists = [(c.key, c.data.actors) for c in cands if MetadataField.ACTORS in c.wanted]
+        await _load_names_identity(load_actor_identity, state, [actors for _, actors in raw_lists])
+        screened = _male_screen(state, raw_lists).sources  # 兜底候选与主合并同一套男演员规则
+        consensus = consensus_actors(screened)
+        listed = {key: [a.name for a in non_male_actors(actors)] for key, actors in screened}
         listed = {key: names for key, names in listed.items() if names}
         if consensus.contradict:
             state.rescue_notes.append(rescue_note(RescueNoteKind.ACTORS_CONTRADICT, str(MetadataField.ACTORS), listed))
@@ -3060,6 +3584,78 @@ async def _adopt_rescue(
         fields={name: list(keys) for name, keys in contributors.items()},
         notes=[(n["kind"], n["field"]) for n in state.rescue_notes],
     )
+
+
+CDN_PROBE_TTL = timedelta(days=30)
+"""快照里的图床探测结果在这么久内直接复用, 不重探."""
+
+
+async def _cdn_probe_result(
+    state: ExecutionState,
+    cand: RescueCandidate,
+    probe: Callable[[MediaMetadata], Awaitable[tuple[list[str], list[str]]]],
+) -> tuple[list[str], list[str]]:
+    """(fork) 图床探测只在这个站本次真被请求时才发 HEAD, 结果连同时间记进它的快照; 只读快照的站 (``cache_only_sites`` / ``frozen_sites``,
+    没点名请求) 不探测, 只用快照里已有的结果 (没有就没有); 探测过且没过期的结果直接复用."""
+    saved = cand.data.cdn_probe
+    if saved is not None:
+        try:
+            probed = datetime.fromisoformat(saved.probed_at)
+            age = datetime.now(UTC) - (probed if probed.tzinfo is not None else probed.replace(tzinfo=UTC))
+        except ValueError:
+            age = None
+        if age is not None and age < CDN_PROBE_TTL:
+            return list(saved.thumbs), list(saved.posters)
+    if cand.node.site in _CACHE_ONLY_SITES.get() or cand.node.site in state.frozen_sites:
+        return (list(saved.thumbs), list(saved.posters)) if saved is not None else ([], [])
+    thumbs, posters = await probe(cand.data)
+    stamp = CdnProbe(thumbs=thumbs, posters=posters, probed_at=datetime.now(UTC).isoformat())
+    cand.data.cdn_probe = stamp
+    stored = state.fetched.get(cand.key)
+    if stored is not None and stored is not cand.data:
+        stored.cdn_probe = stamp
+    return thumbs, posters
+
+
+async def _dmm_cdn_fallback(state: ExecutionState, crawlers: Mapping[str, CrawlerLike]) -> None:
+    """DMM 详情页已 404、但图床还在: 封面 / 海报采用之后仍为空时, 让通过身份核对的存档来源按它核对过的 cid 拼图床地址并探测.
+
+    只对已通过核对的兜底候选做 (cid 来自它的存档原页网址, 不凭番号猜); 探测到的地址作封面 / 海报候选, 来源记这个兜底站.
+    """
+    result = state.result
+    if result.thumb_urls and result.poster_urls:
+        return
+    for cand in state.rescue_candidates:
+        probe: Callable[[MediaMetadata], Awaitable[tuple[list[str], list[str]]]] | None = getattr(
+            crawlers.get(cand.node.site), "probe_cdn_images", None
+        )
+        if probe is None:
+            continue
+        key = cand.key
+        thumbs, posters = await _cdn_probe_result(state, cand, probe)
+        filled: list[MetadataField] = []
+        if not result.thumb_urls and thumbs and MetadataField.THUMB_URLS in cand.allowed:
+            result.thumb_urls = list(dict.fromkeys(thumbs))
+            result.item_sources["thumb_urls"] = dict.fromkeys(result.thumb_urls, key)
+            filled.append(MetadataField.THUMB_URLS)
+        if not result.poster_urls and posters and MetadataField.POSTER_URLS in cand.allowed:
+            result.poster_urls = list(dict.fromkeys(posters))
+            result.item_sources["poster_urls"] = dict.fromkeys(result.poster_urls, key)
+            filled.append(MetadataField.POSTER_URLS)
+        if not filled:
+            continue
+        report = state.rescue_reports[key]
+        for name in filled:
+            state.rescue_field_sources.setdefault(str(name), []).append(key)
+            report.fields.append(str(name))
+        report.status = RescueStatus.ACCEPTED
+        if key not in state.rescue_accepted:
+            state.rescue_accepted.append(key)
+        if cand.data.source_url:
+            result.source_urls.setdefault(key, cand.data.source_url)
+        current().info("images rebuilt from dmm cdn", number=state.number, site=key, fields=[str(f) for f in filled])
+        if result.thumb_urls and result.poster_urls:
+            return
 
 
 def _append_rescue_stills(result: AggregatedMetadata, cands: Sequence[RescueCandidate]) -> None:
@@ -3135,6 +3731,21 @@ def _apply_rescue_actors(
     补入的名字记进 ``actor_sources`` (任务结果「演员由多个来源合并补入」), 来源写全部给出该名字的兜底键.
     """
     result = state.result
+    # 男演员规则与主合并一致 (演员库确认的男演员、受保护与变性题材判断同一套); 去掉的人不补, 补上人之后不再是「女演员不详」.
+    by_source: dict[SourceKey, list[FilmActor]] = {}
+    for item, keys in adopted:
+        by_source.setdefault(keys[0], []).append(item)
+    removed = set(_male_screen(state, list(by_source.items())).removed)
+    adopted = [(item, keys) for item, keys in adopted if item.name not in removed]
+    if not adopted:
+        return []
+    notes = state.field_notes.get(str(MetadataField.ACTORS))
+    if notes and FEMALE_UNKNOWN_NOTE in notes:
+        remaining = [n for n in notes if n != FEMALE_UNKNOWN_NOTE]
+        if remaining:
+            state.field_notes[str(MetadataField.ACTORS)] = remaining
+        else:
+            state.field_notes.pop(str(MetadataField.ACTORS), None)
     if not result.actors:
         result.actors = [item.model_copy() for item, _ in adopted]
         first = adopted[0][1][0]

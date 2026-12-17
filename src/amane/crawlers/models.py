@@ -6,7 +6,9 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name
+from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.duration import is_far_duration, judge_duration_group
+from ..parsing.placeholder import is_placeholder_label
 from ..utils.dates import normalize_calendar_date
 from .editions import EditionRef
 
@@ -25,6 +27,9 @@ class SearchHint:
     publisher: str | None = None
     actors: tuple[str, ...] = ()
     title: str | None = None
+    weak: bool = False
+    """线索只来自旧 NFO、同号没有兄弟条目 (旧 NFO 不是可靠来源): 只能给别的依据 (文件时长 / 路径线索) 作旁证, 不单独决定选哪一部,
+    也不拿它去丢弃来源结果."""
 
     @property
     def is_empty(self) -> bool:
@@ -73,6 +78,8 @@ class SearchQuery:
     partial_result: AggregatedMetadata | None = None
     # 文件实际片长 (拿不到为 ``None``): 同一番号在来源里有片长不同的多部片时, 用来挑与文件吻合的那部.
     file_duration: FileDuration | None = None
+    # (fork) 文件实测的画面高度 (像素; 拿不到为 ``None``): 版次判定 (原版是标清的年代, 文件 ≥1080p 才算重制) 用, 见 ``aggregate/edition_decision``.
+    file_height: int | None = None
     # 站名 -> 该站上这部片的精确 id (如 r18dev 的 content_id): 声明支持的来源只按它精确查, 查不到返回空 (不退回按番号查), 且调用方不应再带 hint.
     # 只有回填重查等已知库里那一版的场合会设; 日常刮削不设.
     known_ids: dict[str, str] | None = None
@@ -178,6 +185,14 @@ class ArchiveRef(BaseModel):
     """存档时间, ISO 8601 UTC (``2020-03-04T05:06:07Z``)."""
 
 
+class CdnProbe(BaseModel):
+    """DMM 图床探测结果 (``wayback_dmm.probe_cdn_images``): 还在的封面 / 海报地址与探测时间 (ISO, UTC)."""
+
+    thumbs: list[str] = Field(default_factory=list)
+    posters: list[str] = Field(default_factory=list)
+    probed_at: str = ""
+
+
 class MediaMetadata(BaseModel):
     number: str
     title: str | None = None
@@ -188,6 +203,9 @@ class MediaMetadata(BaseModel):
     # 实体版 (DVD / 蓝光) 发售日与配信开始日; 来源按自己的日期含义声明, 无从区分的来源只填 ``release``.
     release_physical: str | None = None
     release_digital: str | None = None
+    # (fork) 再版 / 重制商品 (DMM 通販商品的商品编号带 ``so`` / ``dod`` 等后缀) 的发售日: 它是商品重新上架的日期, 不是这部片的实体发售日,
+    # 不进实体日的取值 (``aggregate/release_dates``); 空时不写进快照 (旧快照的哈希不变).
+    release_reissue: str | None = Field(default=None, exclude_if=lambda v: v is None)
     # 分钟. 外部 API 多以秒计时, 爬虫负责换算.
     runtime: int | None = None
     tags: list[str] = Field(default_factory=list)
@@ -228,6 +246,9 @@ class MediaMetadata(BaseModel):
     edition: EditionRef | None = None
     # 来源查到的同一部片里内容不同的其它商品 (特典版 / 分割版), 只在来源因文件片长与选中商品对不上而查过同号商品时才有.
     edition_candidates: list[EditionRef] = Field(default_factory=list)
+    # (fork) 兜底来源 (网页存档) 探测 DMM 图床的结果与时间: 探测只在这个站真被请求时做, 结果记进快照, 之后的重算 (只读快照) 直接复用, 不再发 HEAD.
+    # 没探测过不写进快照 (旧快照的哈希不变).
+    cdn_probe: CdnProbe | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @field_validator("actors", mode="before")
     @classmethod
@@ -243,12 +264,51 @@ class MediaMetadata(BaseModel):
                 out.append(item)
         return out
 
+    # 来源给的占位值 (演员名 ``-`` ``＊＊＊`` ``[[]]`` ``不明``, 导演 ``003``, 系列 ``B`` ...), 构造时从对应字段里滤掉, 原文按字段名记在这里供追溯;
+    # 空时不写进快照 (旧快照的哈希不变). 判定见 ``parsing/placeholder.py``.
+    placeholder_values: dict[str, list[str]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+
+    @model_validator(mode="after")
+    def _drop_placeholders(self) -> MediaMetadata:
+        dropped: dict[str, list[str]] = {}
+        rewritten: list[str] = []
+        marks: list[str] = []
+        years: list[str] = []
+        out: list[FilmActor] = []
+        for item in self.actors:
+            scrubbed = scrub_actor_name(item.name, item.gender)
+            if scrubbed.reason is not None:
+                dropped.setdefault("actors", []).append(item.name)
+                continue
+            marks.extend(f"{scrubbed.names[0]}:{tag}" for tag in scrubbed.marks)
+            years.extend(scrubbed.years)
+            if scrubbed.names != [item.name]:
+                rewritten.append(f"{item.name}→{'＆'.join(scrubbed.names)}")
+            out.extend(FilmActor(name=n, gender=item.gender) for n in scrubbed.names)
+        if rewritten or dropped.get("actors"):
+            self.actors = out
+        dropped.update(
+            {k: v for k, v in (("actors_rewritten", rewritten), ("actor_marks", marks), ("actor_years", years)) if v}
+        )
+        kept_directors = [name for name in self.directors if not is_placeholder_label(name)]
+        if len(kept_directors) != len(self.directors):
+            dropped["directors"] = [name for name in self.directors if is_placeholder_label(name)]
+            self.directors = kept_directors
+        for key in ("series", "studio", "publisher"):
+            value = getattr(self, key)
+            if value is not None and is_placeholder_label(value):
+                dropped[key] = [value]
+                setattr(self, key, None)
+        for key, names in dropped.items():
+            self.placeholder_values[key] = list(dict.fromkeys([*self.placeholder_values.get(key, []), *names]))
+        return self
+
     @field_validator("score_count", mode="after")
     @classmethod
     def _drop_non_positive_count(cls, value: int | None) -> int | None:
         return value if value is not None and value > 0 else None
 
-    @field_validator("release", "release_physical", "release_digital", mode="before")
+    @field_validator("release", "release_physical", "release_digital", "release_reissue", mode="before")
     @classmethod
     def _normalize_release(cls, value: object) -> str | None:
         # 存库为 YYYY-MM-DD; ISO 日期时间只取日; 无法解析视为缺省.

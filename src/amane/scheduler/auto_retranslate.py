@@ -1,0 +1,103 @@
+"""(fork) 翻译失败的影片自动排队重译.
+
+简介 (和标题 / 标签) 翻译失败时影片留着原文, 程序记下「翻译失败」, 但原先没有任何任务去重做它, 只能手动 ``POST /api/tasks/retranslate``
+(界面上的「翻译失败 N」). 现在队列空闲时自动排:
+
+- 候选与手动重译同一口径 (``list_untranslated_plot_files``: 简介仍含假名且有关联文件), 只排 ``parts=[translation]``
+  的刮削 (复用各站快照, 不请求来源站, 不整理, ``no_organize``), 只重译失败的字段;
+- 每部片有退避: 第 n 次失败后至少等 ``BACKOFF_BASE_SECONDS * 2**(n-1)`` 秒再试, 最多 ``MAX_ATTEMPTS`` 次, 之后留给人工;
+- 只在没有排队中 / 进行中的任务时排 (不挤占用户的任务); 大模型翻译没开 (或简介不在翻译字段里) 时不排.
+
+次数和上次时间存在库里 (``Repository.auto_retranslate_history``: 自动重译组下的任务), 重启 (开发版每次合入都会重启) 不清零.
+"""
+
+import asyncio
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+import structlog
+
+from ..config import HotSettings
+from ..db.models import TaskGroupKind, TaskStatus
+from ..db.repository import Repository
+from ..enums import MetadataField
+from ..handlers import ScrapePayload
+from ..handlers.models import CacheKind, ScrapePart
+
+logger = structlog.get_logger()
+
+__all__ = ["BACKOFF_BASE_SECONDS", "CHECK_INTERVAL_SECONDS", "MAX_ATTEMPTS", "AutoRetranslate"]
+
+MAX_ATTEMPTS = 3
+BACKOFF_BASE_SECONDS = 1800.0
+CHECK_INTERVAL_SECONDS = 600.0
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+class AutoRetranslate:
+    def __init__(
+        self,
+        repo: Repository,
+        get_hot: Callable[[], HotSettings],
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._repo = repo
+        self._get_hot = get_hot
+        self._clock = clock
+
+    def enabled(self) -> bool:
+        llm = self._get_hot().llm
+        return bool(llm.enabled and llm.api_key and MetadataField.PLOT in llm.translate_fields)
+
+    async def _idle(self) -> bool:
+        return await self._repo.count_tasks(statuses=[TaskStatus.QUEUED, TaskStatus.RUNNING]) == 0
+
+    async def tick(self) -> int:
+        """排一轮重译, 返回排了几个任务."""
+        if not self.enabled() or not await self._idle():
+            return 0
+        now = self._clock()
+        files = await self._repo.list_untranslated_plot_files()
+        history = await self._repo.auto_retranslate_history()
+        due = []
+        for f in files:
+            count, last = history.get(f.media_id, (0, now))
+            if count >= MAX_ATTEMPTS:
+                continue
+            if count and _aware(last) + timedelta(seconds=BACKOFF_BASE_SECONDS * 2 ** (count - 1)) > now:
+                continue
+            due.append(f)
+        if not due:
+            return 0
+        group = await self._repo.create_task_group(
+            TaskGroupKind.RETRANSLATE, "", {"auto": True, "matched": len(due), "scoped_ids": False}
+        )
+        queued_legacy = await self._repo.queued_scrape_legacy_nfo([f.media_id for f in due])
+        payloads = [
+            ScrapePayload(
+                number=f.number,
+                content_type=f.content_type,
+                media_file_id=f.media_id,
+                use_cache={CacheKind.metadata, CacheKind.trans},
+                legacy_nfo=queued_legacy.get(f.media_id, True),
+                no_organize=True,
+                parts={ScrapePart.translation},
+            )
+            for f in due
+        ]
+        created = await self._repo.submit_scrape_tasks(payloads, group_id=group.id)
+        logger.info("auto retranslate queued", matched=len(due), submitted=len(created))
+        return len(created)
+
+    async def run(self) -> None:
+        while True:
+            await asyncio.sleep(CHECK_INTERVAL_SECONDS)
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("auto retranslate failed", exc_info=True)

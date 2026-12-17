@@ -379,12 +379,13 @@ async def materialize_images(
     extrafanart_urls: dict[str, list[str]] | None = None,
     fallback_poster_urls: Sequence[str] = (),
     ratio_gate: RatioGate | None = None,
+    revalidate_remote: bool = True,
 ) -> MaterializedImages:
-    """见 ``_materialize_images``. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
+    """见 ``_materialize_images``. ``revalidate_remote`` 为假 (用缓存重刮, Q235) 时已下载的图不发 HEAD 核对远端, 本地有同网址的完好文件就直接复用. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
     之前整条串行, 一部片约一半的时间在等预告片; 各主机的限速器照常约束 (不绕过), 剧照自身最多 ``EXTRAFANART_CONCURRENCY`` 张并发,
     预告片 1 个, 主流程出错时取消它们."""
     kinds = set(config.scraping.download_resources)
-    recheck = config.scraping.resource_recheck_hours
+    recheck = config.scraping.resource_recheck_hours if revalidate_remote else None
     policy = size_policy_from_config(config.scraping)
 
     async def acquire_trailer() -> str | None:
@@ -423,6 +424,7 @@ async def materialize_images(
             extrafanart_urls=extrafanart_urls,
             fallback_poster_urls=fallback_poster_urls,
             ratio_gate=ratio_gate,
+            revalidate_remote=revalidate_remote,
             trailer_task=trailer_task,
             fanart_task=fanart_task,
             extrafanart_report=extrafanart_report,
@@ -449,6 +451,7 @@ async def _materialize_images(
     extrafanart_urls: dict[str, list[str]] | None = None,
     fallback_poster_urls: Sequence[str] = (),
     ratio_gate: RatioGate | None = None,
+    revalidate_remote: bool = True,
     trailer_task: asyncio.Task[str | None] | None = None,
     fanart_task: asyncio.Task[None] | None = None,
     extrafanart_report: ExtrafanartReport | None = None,
@@ -468,7 +471,7 @@ async def _materialize_images(
     kinds = set(config.scraping.download_resources)
     crop_enabled = config.scraping.crop_poster and allows_poster_crop(content_type)
     verify_cover = config.scraping.verify_cover and allows_poster_crop(content_type)
-    recheck = config.scraping.resource_recheck_hours
+    recheck = config.scraping.resource_recheck_hours if revalidate_remote else None
     policy = size_policy_from_config(config.scraping)
     min_height = config.scraping.poster_min_height  # (fork) 海报小图下限, 0 为关
     poster_urls = clean_poster_candidates(poster_urls, min_height=min_height)  # (fork) 丢 pics 的 ps, 预览缩略图沉底

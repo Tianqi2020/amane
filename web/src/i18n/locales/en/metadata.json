@@ -443,6 +443,7 @@
     "cupShort": "Cup {{cup}}",
     "filmography": "Filmography ({{count}})",
     "noPhoto": "No photo",
+    "dataExhausted": "All sites checked; no source has data",
     "goToLibrary": "Go to films",
     "editTitle": "Edit actor",
     "lockManage": "Profile field locks",

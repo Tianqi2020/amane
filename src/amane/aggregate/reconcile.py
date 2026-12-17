@@ -16,6 +16,7 @@ from datetime import date
 from enum import StrEnum
 
 from ..config.manager import validate_order_fields
+from ..crawlers.editions import is_remaster_series
 from ..crawlers.models import MediaMetadata
 from ..enums import MetadataField, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
@@ -72,6 +73,10 @@ class FieldComparison:
     # 仅 ``Verdict.RULED``: 规则定下的值与依据 (写进判定记录的说明).
     decided: FieldValue | None = None
     rule: str = ""
+    # 仅 ``Verdict.RULED``: 取值已定 (网上的值), 但与旧 NFO 相差太大, 同时转人工审 (旧 NFO 不参与定值).
+    needs_review: bool = False
+    # 仅 ``Verdict.ONLINE_ONLY`` 且聚合结果里没有值、取自证据里某个站快照的值时: 该站 (``reconcile`` 的 ``EVIDENCE_FILL_FIELDS``).
+    online_source: str | None = None
 
     @property
     def majority(self) -> str | None:
@@ -216,15 +221,23 @@ def compare_field(
     return FieldComparison(field=name, verdict=verdict, nfo=nfo, online=online, evidence=dict(evidence or {}))
 
 
+RELEASE_REVIEW_GAP_DAYS = 365
+"""旧 NFO 的发行日与网上结论相差超过这么多天: 值照网上取, 另转人工审 (旧 NFO 不是可靠来源, 不参与定值)."""
+
+RULE_RELEASE_PHYSICAL = "网上有实体发售日, 取实体发售日"
+RULE_RELEASE_ONLINE = "网上只有配信日, 取网上日期 (旧 NFO 不作依据)"
+
+
 def compare_release(
     nfo: str | None,
     online: AggregatedMetadata | None,
     evidence: Mapping[str, FieldValue] | None = None,
 ) -> FieldComparison:
-    """发行日期按规则定值, 不调大模型.
+    """发行日期按规则定值, 不调大模型. 旧 NFO 不是可靠来源, 网上有日期就只取网上的.
 
     旧 NFO 的日期等于网上实体日或配信日任一, 就算一致 (取网上 ``release``, 实体优先);
-    都不等时: 网上有实体日用实体日, 否则用 NFO (旧 MDCx 取自 DVD 页, 视为实体日), 否则用配信日.
+    都不等时取网上 (实体日, 否则配信日 / 未声明种类的 ``release``), 旧 NFO 只作对照;
+    两者相差超过 ``RELEASE_REVIEW_GAP_DAYS`` 天时同时转人工审 (``needs_review``), 不用旧 NFO 定值.
     """
     physical = online.release_physical if online is not None else None
     digital = online.release_digital if online is not None else None
@@ -241,9 +254,10 @@ def compare_release(
             evidence=dict(evidence or {}),
         )
     if physical:
-        decided, rule = physical, "网上有实体发售日, 取实体发售日"
+        decided, rule = physical, RULE_RELEASE_PHYSICAL
     else:
-        decided, rule = nfo, "网上只有配信日, 旧 NFO 的日期取自实体版, 沿用旧 NFO"
+        decided, rule = digital or online_release or candidates[0], RULE_RELEASE_ONLINE
+    gap = _date_gap_days(nfo, decided)
     return FieldComparison(
         field=MetadataField.RELEASE,
         verdict=Verdict.RULED,
@@ -252,7 +266,17 @@ def compare_release(
         evidence=dict(evidence or {}),
         decided=decided,
         rule=rule,
+        needs_review=gap is not None and gap > RELEASE_REVIEW_GAP_DAYS,
     )
+
+
+def _date_gap_days(a: FieldValue | None, b: FieldValue | None) -> int | None:
+    try:
+        left = date.fromisoformat(str(a).replace("/", "-"))
+        right = date.fromisoformat(str(b).replace("/", "-"))
+    except ValueError:
+        return None
+    return abs((left - right).days)
 
 
 NFO_SITE = str(SiteName.LOCAL_NFO)
@@ -294,13 +318,33 @@ def rule_by_order(c: FieldComparison, order: OrderRule, source: str | None) -> F
     return dataclasses.replace(c, verdict=Verdict.RULED, decided=decided, rule=rule)
 
 
+def _taken_from_other_film(name: MetadataField, value: FieldValue, other_film: Mapping[str, MediaMetadata]) -> bool:
+    for snapshot in other_film.values():
+        theirs = _field_value(snapshot, name)
+        if theirs is not None and values_agree(name, value, theirs):
+            return True
+    return False
+
+
+EVIDENCE_FILL_FIELDS = frozenset({MetadataField.STUDIO, MetadataField.PUBLISHER, MetadataField.SERIES})
+"""聚合结果里没有值、但某个身份通过的站快照有值的字段: 先用该快照的值, 不拿旧 NFO 的值 (旧 NFO 不是可靠来源)."""
+
+
 def reconcile(
     nfo: MediaMetadata,
     online: AggregatedMetadata | None,
     site_results: Mapping[str, MediaMetadata] | None = None,
     order: OrderRule | None = None,
+    other_film: Mapping[str, MediaMetadata] | None = None,
+    fill_sites: Mapping[str, Sequence[str]] | None = None,
 ) -> list[FieldComparison]:
-    """``online`` 为 None 表示网上一个来源都没有结果, 此时全部字段取 NFO.
+    """``other_film`` 是被判为别的片 (排除 / held) 的站的快照: 网上没有值、旧 NFO 的值恰与其中某个快照的值相同时, 说明旧 NFO 的值
+    多半取自别的片, 不拿来补 (该字段按两边都没有处理).
+
+    ``fill_sites`` 是片商 / 发行商 / 系列在聚合结果为空时允许取证据值的站 (``AggregateResult.evidence_fill_sites``, 按字段链顺序);
+    没给 (或该字段没有) 就不取证据值, 不绕过聚合的取舍.
+
+    ``online`` 为 None 表示网上一个来源都没有结果, 此时全部字段取 NFO.
 
     ``site_results`` 是网上各站的原始结果 (不含旧 NFO 自身), 用于给冲突字段附上逐站证据.
     ``order`` 给出时, 其 ``fields`` 里判成冲突的字段改为 ``Verdict.RULED``, 按来源顺序取一方.
@@ -315,6 +359,29 @@ def reconcile(
             if value is not None:
                 evidence[site] = value
         nfo_value = _field_value(nfo, name)
+        online_value = _field_value(online, name) if online is not None else None
+        if (
+            other_film
+            and nfo_value is not None
+            and online_value is None
+            and _taken_from_other_film(name, nfo_value, other_film)
+        ):
+            out.append(compare_field(name, None, None, evidence))
+            continue
+        if name in EVIDENCE_FILL_FIELDS and online_value is None and nfo_value is not None and evidence:
+            allowed = (fill_sites or {}).get(str(name), ())
+            site = next((key for key in allowed if key in evidence), None)
+            found = evidence[site] if site is not None else None
+            if site is not None and name is MetadataField.SERIES and is_remaster_series(str(found)):
+                site = found = None
+            if site is not None and found is not None:
+                out.append(
+                    dataclasses.replace(compare_field(name, None, found, evidence), nfo=nfo_value, online_source=site)
+                )
+                continue
+            # 证据里有值、却没有一个站能合规地给出它: 留空, 不拿旧 NFO 的值顶 (旧 NFO 不是可靠来源).
+            out.append(compare_field(name, None, None, evidence))
+            continue
         if name is MetadataField.RELEASE:
             out.append(compare_release(nfo_value if isinstance(nfo_value, str) else None, online, evidence))
             continue
@@ -366,6 +433,10 @@ class ActorAliasMatch:
 
     def note(self) -> str:
         return f"{ACTOR_ALIAS_MATCH_NOTE}:{self.nfo_name}|{self.online_name}|#{self.entity_id}"
+
+
+ALIAS_SAME_REASON = "演员别名表认为两边是同一批人"
+"""规则 1 的理由开头: 两边名单按别名归一后是同一批人; 取值的来源因此仍记网上的站, 不记旧 NFO (``legacy_nfo.apply_import``)."""
 
 
 ACTOR_ALIAS_MATCH_NOTE = "actor_alias_match"
@@ -471,14 +542,11 @@ EXPLAINABLE_RELEASE_GAP_DAYS = 180
 
 
 def _release_explainable(comparison: FieldComparison) -> bool:
-    if comparison.field is not MetadataField.RELEASE or comparison.decided != comparison.nfo:
+    """网上只有配信日、旧 NFO 的日期 (多半是实体日) 与它相差不超过 ``EXPLAINABLE_RELEASE_GAP_DAYS`` 天."""
+    if comparison.field is not MetadataField.RELEASE or comparison.rule != RULE_RELEASE_ONLINE:
         return False
-    try:
-        nfo = date.fromisoformat(str(comparison.nfo).replace("/", "-"))
-        online = date.fromisoformat(str(comparison.online).replace("/", "-"))
-    except ValueError:
-        return False
-    return abs((nfo - online).days) <= EXPLAINABLE_RELEASE_GAP_DAYS
+    gap = _date_gap_days(comparison.nfo, comparison.decided)
+    return gap is not None and gap <= EXPLAINABLE_RELEASE_GAP_DAYS
 
 
 ALIAS_MIN_CORROBORATING_ITEMS = 2

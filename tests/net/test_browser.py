@@ -1968,3 +1968,24 @@ async def test_pause_message_is_fixed_and_bypass_skips_the_pause(monkeypatch: py
         pause_bypass.reset(token)
     assert backend.calls == 2
     assert pool.paused("a")  # 绕过的请求不改变暂停状态
+
+
+@pytest.mark.asyncio
+async def test_successful_user_check_clears_the_pause_but_a_failed_one_does_not_count(monkeypatch: pytest.MonkeyPatch):
+    """Q229 复审 5: 用户主动检测 (pause_bypass) 失败不计数、不改暂停; 成功说明来源通了, 解除暂停."""
+    from amane.net.challenge import pause_bypass
+
+    backend = _ScriptedBackend([(None, _TIMEOUT)])
+    pool = _paused_pool(monkeypatch, backend, threshold=1)
+    await pool.get_page("https://a.example/", scope="a")
+    assert pool.paused("a")
+    token = pause_bypass.set(True)
+    try:
+        await pool.get_page("https://a.example/", scope="a")  # 检测失败: 仍暂停
+        assert pool.pause_remaining("a") > 0
+        backend._results = [("<html>ok</html>", None)]
+        assert await pool.get_page("https://a.example/", scope="a") == ("<html>ok</html>", None)
+    finally:
+        pause_bypass.reset(token)
+    assert not pool.paused("a")
+    assert pool.pause_remaining("a") == 0.0

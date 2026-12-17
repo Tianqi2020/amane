@@ -943,3 +943,32 @@ class TestJavdatabaseBirthdayConflict:
             self._results("2001-05-25", "2001-05-25"), LIBRARY, display_name="九野ひなの", order=self.ORDER_JDB
         )
         assert res.votes["birthday"].winner == "2001-05-25" and not res.conflicts
+
+
+class TestCrossSiteNumberRelease:
+    """跨站作品号重合放行: 没有库内佐证的站, 与另一站点组已核对通过的站作品号重合 >= 3 部, 放行."""
+
+    LIB = _refs(["AAA-001", "AAA-002"])
+
+    def _pages(self, held_numbers: list[str]) -> dict[str, ActorMetadata | None]:
+        ok = ActorMetadata(
+            name="別名義", film_numbers=["AAA-001", "AAA-002", "BBB-001", "BBB-002", "BBB-003", "BBB-004"]
+        )
+        held = ActorMetadata(name="別の名前", film_numbers=held_numbers)
+        return {"avbase": ok, "javdb": held}
+
+    def test_three_shared_numbers_release_the_held_site(self):
+        resolution = _resolve(self._pages(["BBB-001", "BBB-002", "BBB-003", "ZZZ-001"]), self.LIB, name="展示名")
+        assert resolution.status["javdb"] is SiteStatus.ACCEPTED
+        assert resolution.assessments["javdb"].detail["cross_site_with"] == "avbase"
+
+    def test_two_shared_numbers_are_not_enough(self):
+        resolution = _resolve(self._pages(["BBB-001", "BBB-002", "ZZZ-001", "ZZZ-002"]), self.LIB, name="展示名")
+        assert resolution.status["javdb"] is not SiteStatus.ACCEPTED
+
+    def test_a_foreign_site_is_not_an_anchor(self):
+        # avbase 与库里零重合且页面列全 (FOREIGN) 时, 不拿它放行别的站
+        foreign = ActorMetadata(name="X", film_numbers=["QQQ-1", "QQQ-2", "QQQ-3"], films_complete=True)
+        held = ActorMetadata(name="Y", film_numbers=["QQQ-1", "QQQ-2", "QQQ-3"])
+        resolution = _resolve({"avbase": foreign, "javdb": held}, self.LIB, name="展示名")
+        assert resolution.status.get("javdb") is not SiteStatus.ACCEPTED

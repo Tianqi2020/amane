@@ -19,6 +19,7 @@ import structlog
 from ..db.repos import RescueOutcome, RescueRecordResult
 from ..db.repos.rescue_failures import FAILED_STATUSES
 from ..enums import MetadataField, TaskType
+from ..net.errors import BROWSER_PAUSED_DETAIL
 from ..observability import current
 from ..parsing import ContentType
 from .models import ScrapePayload
@@ -129,22 +130,34 @@ async def record_rescue_report(
         for site in result.recovered_sites:
             queued = await schedule_recovered_retries(repo, hot, site) if hot.scraping.rescue_auto_retry else 0
             current().info("rescue site recovered", site=site, retries_queued=queued)
+        if hot.scraping.rescue_auto_retry:
+            # (fork, Q229) 浏览器暂停期间记下的失败行 (没发请求, 站点健康也没动过): 该站首次有答复 (= 暂停解除或根本没问题) 就补抓它们.
+            for site in result.answered_sites:
+                if site in result.recovered_sites:
+                    continue  # 上面已经按整站恢复排过
+                queued = await schedule_recovered_retries(repo, hot, site, reason=BROWSER_PAUSED_DETAIL)
+                if queued:
+                    current().info("rescue paused rows requeued", site=site, retries_queued=queued)
         return result
     except Exception:
         current().error("rescue failure record failed", metadata_id=meta.id, exc_info=True)
         return RescueRecordResult()
 
 
-async def schedule_recovered_retries(repo: Repository, hot: HotSettings, site: str) -> int:
-    """为 ``site`` 未解决的失败排只补抓它的刮削 (不整理); 返回排了几部."""
+async def schedule_recovered_retries(
+    repo: Repository, hot: HotSettings, site: str, *, reason: str | None = None
+) -> int:
+    """为 ``site`` 未解决的失败排只补抓它的刮削 (不整理); 返回排了几部. ``reason`` 给出时只补这个失败原因的行."""
     if hot.scraping.rescue_retry_max <= 0:
         return 0
-    rows = await repo.unresolved_rescue_failures(site)
+    rows = await repo.unresolved_rescue_failures(site, reason=reason)
     payloads: list[ScrapePayload] = []
     picked: list[int] = []
     for row in rows:
         if row.id is None or row.costar_only or row.retries >= hot.scraping.rescue_retry_max:
             continue
+        if reason is not None and row.last_retry_at is not None and row.last_retry_at >= row.last_failed_at:
+            continue  # 按原因补抓可能频繁触发: 上一次补抓排了还没跑完 (之后没有新失败) 的行不重复排
         meta = await repo.get_metadata(row.metadata_id)
         if meta is None or meta.discarded_at is not None or not empty_wanted_fields(meta, row.wanted):
             continue

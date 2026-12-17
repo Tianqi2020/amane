@@ -144,7 +144,7 @@ def _hot(**kw: object) -> HotSettings:
             profile_sites=[SiteName.MINNANO, SiteName.JAVDB],
             image_sites=[SiteName.GFRIENDS],
             download_images=False,
-            **{"javdb_mode": "always", **kw},  # type: ignore[arg-type]
+            **{"javdb_mode": "always", "cache_max_age_days": 0, **kw},  # type: ignore[arg-type]
         )
     )
 
@@ -288,6 +288,7 @@ class _SearchThenScrape(ActorCrawler):
         self.scrapes: list[str] = []
         self.name = SiteName.JAVDB
         self.client = None
+        self.base_url = "https://javdb.example"
 
     @classmethod
     def profile(cls) -> CrawlerProfile:  # pragma: no cover - 不用
@@ -411,3 +412,60 @@ async def test_no_defer_task_uses_javdb_url_recorded_in_actor_raw(repo: Reposito
     await _run(handler, ActorScrapePayload(actor_id=actor_id, no_defer=True), hot, tmp_path)
     assert javdb.searches == 1  # 补抓没有再搜索
     assert len(javdb.scrapes) == 2
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "tamper",
+    ["other_host", "not_actor_path", "identity_not_accepted", "stale_refetch"],
+)
+async def test_javdb_url_fallback_is_validated(repo: Repository, tmp_path: Path, tamper: str) -> None:
+    """Q229 复审 4: 库里记的 javdb 网址只在身份 accepted、快照不是待重取 (skip / refetch)、网址是配置的 javdb 站点下的 /actors/ 页时才直接取页."""
+    from amane.db.repos import ActorIdentityDraft
+
+    actor_id = await _actor(repo, "Alice")
+    javdb = _SearchThenScrape(
+        ActorMetadata(name="Alice", gender=ActorGender.FEMALE, source_url=_SearchThenScrape.detail_url),
+        scrape_queue=0.0,
+    )
+    crawlers, _ = _crawlers(javdb)  # type: ignore[arg-type]
+    hot = _hot(defer_max_wait_seconds=1)
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot)
+    await _run(handler, ActorScrapePayload(actor_id=actor_id), hot, tmp_path)
+    assert javdb.searches == 1
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    raw = dict(actor.raw or {})
+    snap = dict(raw["javdb"])
+    if tamper == "other_host":
+        snap["source_url"] = "https://evil.example/actors/abc"
+    elif tamper == "not_actor_path":
+        snap["source_url"] = "https://javdb.example/v/abc"
+    elif tamper == "stale_refetch":
+        snap["_stale"] = {
+            "at": "2026-12-16T00:00:00+00:00",
+            "reason": "ambiguous",  # 同名分不清的快照: 不当缓存, 要重新搜索
+        }
+    raw["javdb"] = snap
+    actor.raw = raw
+    await repo.save_actor(actor)
+    records = await repo.list_actor_identity_records(actor_id)
+    assert any(r.site == "javdb" and r.status == "accepted" for r in records)  # 篡改前的前提: 第一次刮削已记 accepted
+    if tamper == "identity_not_accepted":
+        await repo.replace_actor_identity_records(
+            actor_id,
+            [
+                ActorIdentityDraft(
+                    site="javdb",
+                    evidence="x",
+                    status="held",
+                    common_films=0,
+                    listed_films=0,
+                    reason="",
+                    detail={},
+                    snapshot_fetched_at=None,
+                )
+            ],
+        )
+    await _run(handler, ActorScrapePayload(actor_id=actor_id, no_defer=True), hot, tmp_path)
+    assert javdb.searches == 2  # 没通过校验: 照常搜索, 不直接取页

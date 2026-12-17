@@ -230,7 +230,7 @@ async def test_import_without_llm_goes_to_review(
 
 @pytest.mark.asyncio
 async def test_import_when_offline_takes_nfo(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
-    """网上已搜不到: 不算失败, 全部字段取 NFO."""
+    """网上已搜不到: 不算失败, 字段取 NFO; 演员例外 (旧 NFO 不是可靠来源): 不写进名单, 转待审."""
     handler = _handler(repo, resource_store, EmptyCrawler(), FakeAdjudicator(Choice.ONLINE))
 
     result = await handler.handle(_payload(await _media(repo, tmp_path)))
@@ -238,7 +238,9 @@ async def test_import_when_offline_takes_nfo(repo: Repository, resource_store: R
     assert result.success is True
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
-    assert (meta.title, meta.actors) == ("中文标题", ["演员甲"])
+    assert (meta.title, meta.actors) == ("中文标题", [])
+    rows, _ = await repo.list_nfo_reviews()
+    assert [(r.review.field, r.review.status) for r in rows] == [(F.ACTORS, NfoReviewStatus.PENDING)]
     assert result.result is not None and result.result.legacy_nfo is not None
     assert result.result.legacy_nfo.online_found is False
 
@@ -493,16 +495,25 @@ async def test_no_llm_small_difference_not_held(
 
 
 @pytest.mark.parametrize(
-    ("nfo_release", "release", "source", "decided_source", "choice"),
+    ("nfo_release", "release", "source", "decided_source", "choice", "status"),
     [
-        # 网上有实体日: 用实体日, 来源仍是网上.
-        ("2024-01-01", "2025-07-24", "dmm", "dmm", NfoReviewChoice.ONLINE),
-        # 网上只有配信日: 沿用旧 NFO, 来源改记旧 NFO.
-        ("2024-01-01", "2025-06-17", "dmm", "local_nfo", NfoReviewChoice.NFO),
+        # 网上有实体日, 与旧 NFO 相差一年以上: 取实体日, 来源仍是网上, 另转人工审 (旧 NFO 不参与定值).
+        ("2024-01-01", "2025-07-24", "dmm", "dmm", None, NfoReviewStatus.PENDING),
+        # 网上有实体日, 相差不到一年: 取实体日, 规则定值.
+        ("2025-03-01", "2025-07-24", "dmm", "dmm", NfoReviewChoice.ONLINE, NfoReviewStatus.LLM),
+        # 网上只有配信日: 取网上 (旧 NFO 不是依据, 不再沿用), 来源仍是网上.
+        ("2025-03-01", "2025-06-17", "dmm", "dmm", NfoReviewChoice.ONLINE, NfoReviewStatus.LLM),
+        # 网上只有配信日且与旧 NFO 相差一年以上: 取网上, 转人工审.
+        ("2024-01-01", "2025-06-17", "dmm", "dmm", None, NfoReviewStatus.PENDING),
     ],
 )
 def test_apply_import_release_ruled_by_rule(
-    nfo_release: str, release: str, source: str, decided_source: str, choice: NfoReviewChoice
+    nfo_release: str,
+    release: str,
+    source: str,
+    decided_source: str,
+    choice: NfoReviewChoice | None,
+    status: NfoReviewStatus,
 ) -> None:
     physical = "2025-07-24" if release == "2025-07-24" else None
     meta = AggregatedMetadata(
@@ -518,13 +529,13 @@ def test_apply_import_release_ruled_by_rule(
 
     outcome = apply_import(meta, [comparison], {}, min_confidence=0.8)
 
-    assert meta.release == (physical or nfo_release)
+    assert meta.release == (physical or release)
     assert meta.field_sources["release"] == decided_source
     [review] = outcome.reviews
-    # 规则定值不留待审, 也没有大模型把握度.
-    assert (review.status, review.choice, review.confidence) == (NfoReviewStatus.LLM, choice, None)
+    # 规则定值没有大模型把握度; 相差一年以上的转人工审 (待审行), 值仍是网上的.
+    assert (review.status, review.choice, review.confidence) == (status, choice, None)
     assert review.reason.startswith("规则:")
-    assert outcome.pending == 0
+    assert outcome.pending == (1 if status is NfoReviewStatus.PENDING else 0)
 
 
 class DatesCrawler:
@@ -551,6 +562,8 @@ class DatesCrawler:
 async def test_release_never_goes_to_llm(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path, nfo_release: str, stored_release: str
 ) -> None:
+    # 旧 NFO 与网上相差一年以上 (nfo_differs): 值取网上, 另转人工审 (待审行), 不问大模型.
+    expected_pending = ["release"] if nfo_release == "2024-01-01" else []
     video = tmp_path / "ABC-123" / "ABC-123.mp4"
     video.parent.mkdir()
     video.write_bytes(b"")
@@ -570,7 +583,7 @@ async def test_release_never_goes_to_llm(
     assert meta is not None
     assert (meta.release, meta.release_physical, meta.release_digital) == (stored_release, "2025-07-24", "2025-06-17")
     assert result.result is not None and result.result.legacy_nfo is not None
-    assert result.result.legacy_nfo.pending_review == []
+    assert result.result.legacy_nfo.pending_review == expected_pending
 
 
 def test_difference_summary_includes_ruled_release() -> None:
@@ -1441,3 +1454,39 @@ async def test_own_output_nfo_is_not_recorded_as_a_legacy_snapshot(
     finally:
         outputs.set_outputs(previous)
         store.close()
+
+
+def test_legacy_only_actors_without_any_online_cast_become_a_pending_review() -> None:
+    """网上完全没有演员: 旧 NFO 的人不直接写进名单 (旧 NFO 不是可靠来源), 记一条待审, 理由写明是哪几个名字."""
+    meta = AggregatedMetadata(number="ABC-123")
+    outcome = apply_import(meta, [compare_field(F.ACTORS, ["乙", "甲"], None)], {}, min_confidence=0.8)
+    assert meta.actors == [] and F.ACTORS.value not in meta.field_sources
+    [review] = outcome.reviews
+    assert review.status is NfoReviewStatus.PENDING and review.choice is None
+    assert review.nfo_value == ["乙", "甲"] and "旧 NFO 演员待审" in review.reason and "乙、甲" in review.reason
+
+
+def test_alias_equal_actor_list_keeps_the_online_site_as_source() -> None:
+    """别名归一后与网上同一批人 (规则 1): 值取旧 NFO 的写法, 来源仍记网上的站, 不记 local_nfo."""
+    meta = AggregatedMetadata(
+        number="ABC-123", actors=[FilmActor(name="新名", gender=ActorGender.FEMALE)], field_sources={"actors": "dmm"}
+    )
+    rule = Ruling(
+        choice=Choice.NFO,
+        confidence=1.0,
+        rule=True,
+        reason=f"{AUTO_RULE_PREFIX} 演员别名表认为两边是同一批人 (旧名 = 新名), 保留 NFO",
+    )
+    apply_import(
+        meta, [compare_field(F.ACTORS, ["旧名"], ["新名"], {"dmm": ["新名"]})], {F.ACTORS: rule}, min_confidence=0.8
+    )
+    assert meta.field_sources["actors"] == "dmm"
+    # 别的规则 / 大模型选了旧 NFO: 仍记旧 NFO.
+    meta = AggregatedMetadata(number="ABC-123", field_sources={"actors": "dmm"})
+    apply_import(
+        meta,
+        [compare_field(F.ACTORS, ["旧名"], ["别人"], {"dmm": ["别人"]})],
+        {F.ACTORS: _ruling(Choice.NFO)},
+        min_confidence=0.8,
+    )
+    assert meta.field_sources["actors"] == "local_nfo"

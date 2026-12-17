@@ -201,3 +201,19 @@ async def test_delete_refused_inside_transaction_when_any_task_active(repo: Repo
     with pytest.raises(OrphanCleanupBusy):
         await repo.delete_orphan_facets()
     assert (await _names(repo, FacetKind.TAG))["items"] == ["孤标签"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_placeholder_actors_without_films_are_orphans(repo: Repository) -> None:
+    """Q236: 占位名演员 (``-`` 等, 刮不到资料、没有别名 / 锁 / 标签) 在影片重新合并后不再被引用时, 孤儿清理能覆盖到它们."""
+    async with repo._write_session() as session:
+        session.add_all([Actor(name="-"), Actor(name="---"), Actor(name="＊＊＊")])
+        await session.commit()
+    scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
+    assert sorted(item.name for item in scan.items) == ["---", "-", "＊＊＊"] or {i.name for i in scan.items} >= {
+        "-",
+        "---",
+        "＊＊＊",
+    }
+    await repo.delete_orphan_facets([FacetKind.ACTOR])
+    assert await repo.get_actors_by_names(["-", "---", "＊＊＊"]) == []

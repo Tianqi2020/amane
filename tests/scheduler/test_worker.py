@@ -811,7 +811,14 @@ def test_requeue_whitelist_has_a_reason_per_type_and_excludes_file_mutating_type
     reasons = worker_module.REQUEUE_REASONS
     assert tuple(reasons) == worker_module.REQUEUE_ON_SHUTDOWN
     assert all(reason.strip() for reason in reasons.values())
-    assert {TaskType.SERIES_REFRESH, TaskType.REFRESH, TaskType.PERFORMER_FLAG_RECOMPUTE} <= set(reasons)
+    assert {
+        TaskType.SERIES_REFRESH,
+        TaskType.REFRESH,
+        TaskType.PERFORMER_FLAG_RECOMPUTE,
+        TaskType.SEMANTIC_BENCHMARK,
+    } <= set(reasons)
+    # 逐片刮削不计被中断次数 (重启脚本本身就是强杀), 其余白名单类型计
+    assert set(worker_module.RESTART_COUNTED) == set(reasons) - {TaskType.SCRAPE, TaskType.ACTOR_SCRAPE}
     for mutating in (
         TaskType.POSTER_UPSCALE,
         TaskType.UPSCALE,
@@ -846,3 +853,113 @@ async def test_restart_requeues_series_refresh_but_fails_poster_upscale(repo: Re
     after_refresh, after_upscale = await repo.get_task(refresh.id), await repo.get_task(upscale.id)
     assert after_refresh is not None and after_refresh.status == TaskStatus.QUEUED
     assert after_upscale is not None and after_upscale.status == TaskStatus.FAILED
+
+
+class ProgressThenBlockHandler(BlockingHandler):
+    async def handle(self, payload: dict):
+        self.started.set()
+        await self.report_progress(1, 10, "开始")
+        await self.release.wait()
+        return TaskResult(success=True, result={})
+
+
+async def _set_retries(repo: Repository, task_id: int, retries: int) -> None:
+    async with repo._write_session() as session:
+        row = await session.get(Task, task_id)
+        assert row is not None
+        row.retries = retries
+        session.add(row)
+        await session.commit()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_interrupt_count_resets_once_task_survives_grace(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B8: 计数类型的任务撑过宽限期, 累计的被中断次数清零; 没撑过 (一跑就崩) 则保留."""
+    monkeypatch.setattr(worker_module, "INTERRUPT_GRACE_SECONDS", 0.2)
+    handler = BlockingHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.REFRESH: handler}, poll_interval=0.02, shutdown_timeout=0)
+    t = await repo.create_task(TaskType.REFRESH, payload={})
+    assert t.id is not None
+    await _set_retries(repo, t.id, 2)
+    worker.start()
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+    row = await repo.get_task(t.id)
+    assert row is not None and row.retries == 2  # 还没撑过宽限期
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while (await repo.get_task(t.id)).retries != 0:  # type: ignore[union-attr]
+            await asyncio.sleep(0.05)
+    handler.release.set()
+    await recv(worker, 1)
+    await stop_worker(worker)
+
+
+class ZeroProgressHandler(BlockingHandler):
+    async def handle(self, payload: dict):
+        self.started.set()
+        await self.report_progress(0, 10, "还没开始")
+        await self.release.wait()
+        return TaskResult(success=True, result={})
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_zero_progress_does_not_reset_interrupt_count(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B8: 一开始就报 0 进度不算有进展, 累计次数不清零; 这样一跑就崩的任务 3 次后标失败."""
+    monkeypatch.setattr(worker_module, "INTERRUPT_GRACE_SECONDS", 3600.0)
+    handler = ZeroProgressHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.REFRESH: handler}, poll_interval=0.02, shutdown_timeout=0)
+    t = await repo.create_task(TaskType.REFRESH, payload={})
+    assert t.id is not None
+    await _set_retries(repo, t.id, 2)
+    worker.start()
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+    await asyncio.sleep(0.3)
+    assert (await repo.get_task(t.id)).retries == 2  # type: ignore[union-attr]
+    handler.release.set()
+    await recv(worker, 1)
+    await stop_worker(worker)
+    # 第三次崩溃: 次数累计到 3, 标失败
+    await _set_retries(repo, t.id, 2)
+    async with repo._write_session() as session:
+        row = await session.get(Task, t.id)
+        assert row is not None
+        row.status = TaskStatus.RUNNING
+        session.add(row)
+        await session.commit()
+    await repo.recover_interrupted_tasks(
+        (TaskType.REFRESH,), count_types=(TaskType.REFRESH,), max_interrupts=3, grace_seconds=120
+    )
+    failed = await repo.get_task(t.id)
+    assert failed is not None and failed.status == TaskStatus.FAILED
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_interrupt_count_resets_on_progress(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B8: 任务有了进度就清零 (不必等满宽限期); 非计数类型 (SCRAPE) 的 retries 不动."""
+    monkeypatch.setattr(worker_module, "INTERRUPT_GRACE_SECONDS", 3600.0)
+    handler = ProgressThenBlockHandler()
+    scrape = BlockingHandler()
+    worker = AsyncWorker(
+        repo=repo,
+        handlers={TaskType.REFRESH: handler, TaskType.SCRAPE: scrape},
+        concurrency=2,
+        poll_interval=0.02,
+        shutdown_timeout=0,
+    )
+    t = await repo.create_task(TaskType.REFRESH, payload={})
+    s = await repo.create_task(TaskType.SCRAPE, payload={})
+    assert t.id is not None and s.id is not None
+    await _set_retries(repo, t.id, 2)
+    await _set_retries(repo, s.id, 2)
+    worker.start()
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+    await asyncio.wait_for(scrape.started.wait(), timeout=5)
+    async with asyncio.timeout(LOAD_TOLERANT_TIMEOUT):
+        while (await repo.get_task(t.id)).retries != 0:  # type: ignore[union-attr]
+            await asyncio.sleep(0.05)
+    assert (await repo.get_task(s.id)).retries == 2  # type: ignore[union-attr]
+    handler.release.set()
+    scrape.release.set()
+    await recv(worker, 2)
+    await stop_worker(worker)

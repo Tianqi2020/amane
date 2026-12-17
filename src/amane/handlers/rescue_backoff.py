@@ -1,0 +1,159 @@
+"""兜底失败的按退避自动重试 (fork 自有, 台账 Q214; 站点恢复后的补抓见 ``handlers/rescue_failures.py``).
+
+只有「站点被判故障后恢复」才补抓会漏掉两类失败: 站点没被判成故障的零星失败, 以及没发出请求的几类 (cooldown / rate_limited /
+archive_budget, javlibrary 的 fetch_timeout; 它们本来就不计入站点健康). 这里挂在定时检查上补这个洞:
+
+- 对象: 未解决、不是只为共演缺口、当时想补的字段 (``wanted``) 现在仍为空的失败行, 影片没被弃置;
+- 退避: 距上次失败 / 上次补抓满 ``BACKOFF`` (1 小时、6 小时、24 小时) 才到期, 次数上限沿用 ``scraping.rescue_retry_max``
+  (默认 2 次, 即只用前两档), 与站点恢复补抓共用 ``retries`` 计数;
+- 想补的字段已经有值的行直接结案 (``resolved_by=nothing_to_fill``), 影片按到期的行批量读取 (B12);
+- 站点此刻被判故障的不排 (等它恢复, 走恢复补抓), 避免对着挂掉的站空转;
+- 不挤占正常队列: 任务优先级 ``-2`` (低于普通刮削与维护任务的 ``-1``), 队列里排队的刮削已多于 ``BUSY_QUEUED`` 时这一轮不排,
+  每轮最多 ``BATCH`` 部; 任务队列暂停时不排;
+- 只补抓这个站 (``only_sites``) 且一律不整理 (``no_organize``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..db.models import TaskStatus
+from ..enums import TaskType
+from ..parsing import ContentType
+from .models import ScrapePayload
+from .rescue_failures import empty_wanted_fields
+
+if TYPE_CHECKING:
+    from ..config.manager import HotSettings
+    from ..db.repository import Repository
+    from ..db.rescue_failure_models import RescueFailure
+
+logger = structlog.get_logger(__name__)
+
+BACKOFF: tuple[timedelta, ...] = (timedelta(hours=1), timedelta(hours=6), timedelta(hours=24))
+"""第 n 次自动补抓 (n 从 0 起) 要等多久: 距上次补抓, 没补抓过则距上次失败. 超过档数的次数沿用最后一档."""
+POLL_SECONDS = 600.0
+BATCH = 20
+"""每轮最多排多少部 (一部一个站一个任务)."""
+BUSY_QUEUED = 20
+"""队列里排队的刮削任务多于这个数时这一轮不排."""
+PRIORITY = -2
+NOTHING_TO_FILL = "nothing_to_fill"
+"""失败行结案原因: 想补的字段已经有值 (B12)."""
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def due_at(last_failed_at: datetime, last_retry_at: datetime | None, retries: int) -> datetime:
+    """这一行下一次自动补抓的时刻."""
+    base = _aware(last_retry_at or last_failed_at)
+    return base + BACKOFF[min(retries, len(BACKOFF) - 1)]
+
+
+async def schedule_backoff_retries(
+    repo: Repository, hot: HotSettings, *, now: datetime | None = None, limit: int = BATCH
+) -> int:
+    """为到期的失败行排只补抓这个站的刮削 (不整理, 低优先级); 返回排了几个任务."""
+    scraping = hot.scraping
+    if not scraping.rescue_auto_retry or scraping.rescue_retry_max <= 0:
+        return 0
+    stamp = now or datetime.now(UTC)
+    faulty = {row.site for row in await repo.rescue_site_health() if row.faulty_since is not None}
+    payloads: list[ScrapePayload] = []
+    picked: list[int] = []
+    due_rows: list[RescueFailure] = []
+    for row in await repo.unresolved_rescue_failures():
+        if row.id is None or row.costar_only or row.retries >= scraping.rescue_retry_max or row.site in faulty:
+            continue
+        if stamp < due_at(row.last_failed_at, row.last_retry_at, row.retries):
+            continue
+        due_rows.append(row)
+    # (B12) 到期的行一次批量读影片 (原来逐行 get_metadata, 失败行多时是 N+1)
+    films = {m.id: m for m in await repo.get_metadata_by_ids([row.metadata_id for row in due_rows])}
+    nothing_to_fill: list[int] = []
+    for row in due_rows:
+        assert row.id is not None
+        meta = films.get(row.metadata_id)
+        if meta is None or meta.discarded_at is not None:
+            continue
+        if not empty_wanted_fields(meta, row.wanted):
+            # (B12) 想补的字段已经有值了: 这行失败记录没有用了, 直接结案 (不然每一轮都要再读一遍影片、再判一遍)
+            nothing_to_fill.append(row.id)
+            continue
+        if len(payloads) >= limit:
+            continue
+        payloads.append(
+            ScrapePayload(
+                number=meta.number,
+                content_type=ContentType(meta.content_type),
+                variant=meta.variant or "",
+                fresh_sites=[row.site],
+                only_sites=[row.site],
+                no_organize=True,
+            )
+        )
+        picked.append(row.id)
+    if nothing_to_fill:
+        await repo.resolve_rescue_failures(nothing_to_fill, NOTHING_TO_FILL, now=stamp)
+    if not payloads:
+        return 0
+    await repo.create_tasks(TaskType.SCRAPE, payloads, priority=PRIORITY)
+    await repo.mark_rescue_retried(picked, now=stamp)
+    return len(payloads)
+
+
+class RescueBackoffScheduler:
+    def __init__(
+        self,
+        repo: Repository,
+        get_hot: Callable[[], HotSettings],
+        worker_paused: Callable[[], bool] = lambda: False,
+        *,
+        poll_seconds: float = POLL_SECONDS,
+    ) -> None:
+        self._repo = repo
+        self._get_hot = get_hot
+        self._worker_paused = worker_paused
+        self._poll = poll_seconds
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._loop(), name="rescue-backoff-retry")
+
+    async def aclose(self) -> None:
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    async def _loop(self) -> None:
+        await asyncio.sleep(self._poll)  # 启动后先让正常队列跑起来
+        while True:
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("rescue backoff retry tick failed", exc_info=True)
+            await asyncio.sleep(self._poll)
+
+    async def tick(self) -> int:
+        """查一次: 队列暂停 / 正忙时不排, 否则排到期的补抓; 返回排了几个."""
+        if self._worker_paused():
+            return 0
+        if await self._repo.count_tasks([TaskStatus.QUEUED], [TaskType.SCRAPE]) > BUSY_QUEUED:
+            return 0
+        queued = await schedule_backoff_retries(self._repo, self._get_hot())
+        if queued:
+            logger.info("rescue backoff retries queued", count=queued)
+        return queued

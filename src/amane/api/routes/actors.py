@@ -123,6 +123,7 @@ def _from_actor(
         field_sources=dict(actor.field_sources or {}),
         raw=dict(actor.raw or {}) if include_raw else {},
         locked_fields=normalize_actor_locks(actor.locked_fields),
+        data_exhausted_at=actor.data_exhausted_at,
         updated_at=actor.updated_at,
     )
 
