@@ -1027,7 +1027,7 @@ async def test_duration_review_has_no_gap_note_when_a_site_is_far_or_directions_
     repo: Repository, tmp_path: Path
 ) -> None:
     _, far_id = await _film_with_raw(repo, tmp_path, "GAP-002", 120, 135 * 60.0, {"a": 120, "b": 60})
-    _, mixed_id = await _film_with_raw(repo, tmp_path, "GAP-003", 120, 135 * 60.0, {"a": 120, "b": 160})
+    _, mixed_id = await _film_with_raw(repo, tmp_path, "GAP-003", 120, 135 * 60.0, {"a": 120, "b": 150})
     await check_durations(repo, DEFAULT)
     for media_id in (far_id, mixed_id):
         review = await _dur(repo, media_id)

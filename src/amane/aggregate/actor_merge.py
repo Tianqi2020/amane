@@ -44,7 +44,6 @@ OFFICIAL_ACTOR_SITES: frozenset[str] = frozenset(
         SiteName.OFFICIAL,
         SiteName.WAYBACK_OFFICIAL,
         SiteName.MGSTAGE,
-        SiteName.WAYBACK_MGSTAGE,
         SiteName.PRESTIGE,
         SiteName.DEEPS,
         SiteName.GLORYQUEST,

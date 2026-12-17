@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 
-from amane.db.models import IdentityReviewKind, IdentityReviewStatus, TaskType
+from amane.db.models import IdentityReview, IdentityReviewKind, IdentityReviewStatus, TaskType
+from amane.db.repos.identity_reviews import mgs_probe_fresh
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 
 from .helpers import outcome_of, preview, run
@@ -133,3 +135,48 @@ async def test_rescrape_requests_only_mgs_sites_and_is_not_repeated(repo: Reposi
     await repo.sync_duration_review(meta_id, **TOL)
     kept = await repo.get_identity_review(review.id)
     assert kept is not None and any(d.get("context") == "mgs_probe" for d in kept.differences)
+
+
+async def test_other_source_matching_the_file_still_reports(repo: Repository) -> None:
+    """只认 MGS 配信页: 别的来源 (这里是 javdb) 对上文件, 仍按片长不符报, 留给人看."""
+    media_id, meta_id = await _film(repo, "ABP-910", {**DMM, "javdb": {"runtime": 260}})
+    await repo.sync_duration_review(meta_id, **TOL)
+    review = await _review(repo, media_id)
+    assert review is not None and review.status is IdentityReviewStatus.PENDING
+    p = await preview(repo, RejudgeKind.IDENTITY)
+    assert review.id is not None and outcome_of(p, review.id) is not RejudgeOutcome.WITHDRAW
+
+
+async def test_expired_probe_mark_allows_another_rescrape(repo: Repository) -> None:
+    media_id, meta_id = await _film(repo, "ABP-911", DMM)
+    await repo.sync_duration_review(meta_id, **TOL)
+    review = await _review(repo, media_id)
+    assert review is not None and review.id is not None
+    await run(repo, RejudgeKind.IDENTITY, rescrape_needed=True)
+    marked = await repo.get_identity_review(review.id)
+    assert marked is not None and mgs_probe_fresh(marked.differences)
+    # 31 天前记的: 过期, 重审又会要补抓, 再排一次后记号换成新的.
+    old = (datetime.now(UTC) - timedelta(days=31)).isoformat()
+    async with repo._write_session() as session:  # 测试里直接改记号时间
+        row = await session.get(IdentityReview, review.id)
+        assert row is not None
+        row.differences = [{"context": "mgs_probe", "at": old}]
+        session.add(row)
+        await session.commit()
+    p = await preview(repo, RejudgeKind.IDENTITY)
+    assert outcome_of(p, review.id) is RejudgeOutcome.NEEDS_RESCRAPE
+    await run(repo, RejudgeKind.IDENTITY, rescrape_needed=True)
+    again = await repo.get_identity_review(review.id)
+    assert again is not None and mgs_probe_fresh(again.differences)
+    assert next(d for d in again.differences if d.get("context") == "mgs_probe")["at"] != old
+
+
+async def test_no_probe_mark_without_rescrape_request(repo: Repository) -> None:
+    """只预估 / 没要求排补抓时不打记号."""
+    media_id, meta_id = await _film(repo, "ABP-912", DMM)
+    await repo.sync_duration_review(meta_id, **TOL)
+    review = await _review(repo, media_id)
+    assert review is not None and review.id is not None
+    await run(repo, RejudgeKind.IDENTITY, rescrape_needed=False)
+    after = await repo.get_identity_review(review.id)
+    assert after is not None and not any(d.get("context") == "mgs_probe" for d in after.differences)
