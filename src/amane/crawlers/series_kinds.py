@@ -53,6 +53,8 @@ _MIN_TITLE = 6
 _MIN_SHARED = 16
 """分割版比对: 两个规范化标题开头相同的字数至少这么多, 且占较短标题的比例不低于 ``_SHARED_RATIO`` (续集只在编号处分叉, 占比不够)."""
 _SHARED_RATIO = 0.7
+_SPLIT_MAX_RATIO = 0.7
+"""拆出的一部不超过原片片长的这个比例才算「明显更短」: 拆成两三部时每部约一半到三分之二; 续作与原片长度相近, 片长不明的更不能由规则定."""
 
 _KEYWORDS = re.compile(
     r"総集編|総集篇|傑作選|永久保存|コレクション|\d+枚組|(?<!\d)(?:[2-9]|\d{2,})タイトル"
@@ -218,6 +220,13 @@ def _d_label_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dic
     return out
 
 
+def _clearly_shorter(entry: KindEntry, origin: KindEntry) -> bool:
+    """两边片长都知道, 且 ``entry`` 不超过原片的 ``_SPLIT_MAX_RATIO``."""
+    if entry.runtime_mins is None or origin.runtime_mins is None or origin.runtime_mins <= 0:
+        return False
+    return entry.runtime_mins <= origin.runtime_mins * _SPLIT_MAX_RATIO
+
+
 def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleOutcome:
     """一个清单的全部作品 -> 规则判定. 要整批传: 原片、基础番号在不在清单里是判定依据."""
     rows = list(entries)
@@ -293,10 +302,9 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
             continue
         first = min(run, key=lambda e: (_release_key(e), e.number))
         origin = _origin_of(first, rows, norm, excluded_origin, loose=True)
-        # 拆出来的每部都比原片短; 片长两边都知道却不短的, 更像同名的另一部 (同标题不同出演者), 不按分割版定.
-        shorter = origin is not None and all(
-            e.runtime_mins is None or origin.runtime_mins is None or e.runtime_mins < origin.runtime_mins for e in run
-        )
+        # 规则只在两边片长都知道、且拆出的每部都明显比原片短 (不超过 _SPLIT_MAX_RATIO) 时才认分割版:
+        # 同一套标题格式、只换出演者名的续作与真正的分割版标题分不开, 片长是唯一能分开的证据; 其余交大模型.
+        shorter = origin is not None and all(_clearly_shorter(e, origin) for e in run)
         for entry in run:
             if origin is not None and shorter and entry.release and origin.release and origin.release < entry.release:
                 out.verdicts[entry.number] = KindVerdict(
@@ -313,7 +321,7 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
                         + (
                             "清单里没找到更早的原片"
                             if origin is None
-                            else f"与更早的 {origin.number} 开头也相同, 但片长不比它短"
+                            else f"与更早的 {origin.number} 开头也相同, 但片长不明或不比它短得多"
                         ),
                         origin.number if origin else None,
                     ),

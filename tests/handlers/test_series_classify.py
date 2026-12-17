@@ -39,7 +39,7 @@ def _ruling(number: str, kind: SeriesWorkKind, confidence: float, original: str 
 
 def _source(traits: dict[str, R18WorkTraits] | None = None) -> AsyncMock:
     source = AsyncMock(spec=SeriesCatalogSource)
-    source.work_traits.return_value = traits
+    source.work_traits.return_value = _SPLIT_TRAITS if traits is None else traits
     return source
 
 
@@ -64,15 +64,27 @@ async def _work(repo: Repository, catalog_id: int, number: str):
     return next(w for w in await repo.list_series_catalog_works(catalog_id) if w.number == number)
 
 
+_TRAITS = {
+    "bbb001": R18WorkTraits(runtime_mins=200, category_ids=[6003]),
+    "old010": R18WorkTraits(runtime_mins=120),
+    "spl001": R18WorkTraits(runtime_mins=40),
+    "spl002": R18WorkTraits(runtime_mins=41),
+}
+
+
+# 默认只给原片与拆出作品的片长 (BBB-001 没有分类, 留作待问).
+_SPLIT_TRAITS = {k: v for k, v in _TRAITS.items() if k != "bbb001"}
+
+
 # 规则 3 类 + 两部 "同标题但规则定不下" 的作品 + 1 部普通作品.
 def _mixed() -> list[SeriesWork]:
     return [
         _w("AAA-001", "普通の作品名です、長めの題名"),
         _w("BBB-001", "総集編 3時間ベスト", content_id="bbb001"),
-        _w("OLD-010", TITLE + "合計58回", "2017-01-01"),
+        _w("OLD-010", TITLE + "合計58回", "2017-01-01", content_id="old010"),
         _w("DUP-010", TITLE + "合計58回", "2018-01-01"),
-        _w("SPL-001", TITLE + " みはる", "2026-01-01"),
-        _w("SPL-002", TITLE + " みゆき", "2026-01-01"),
+        _w("SPL-001", TITLE + " みはる", "2026-01-01", content_id="spl001"),
+        _w("SPL-002", TITLE + " みゆき", "2026-01-01", content_id="spl002"),
         _w("KW-001", "傑作選 特別編", content_id="kw001"),
     ]
 
@@ -80,12 +92,12 @@ def _mixed() -> list[SeriesWork]:
 @pytest.mark.asyncio(loop_scope="function")
 async def test_rules_are_written_and_uncertain_stay_original_without_llm(repo: Repository) -> None:
     catalog_id = await _catalog(repo, _mixed())
-    source = _source({"bbb001": R18WorkTraits(runtime_mins=200, category_ids=[6003])})
+    source = _source(_TRAITS)
     report = await SeriesKindClassifier(repo).classify([catalog_id], source)
 
     kinds = await _kinds(repo, catalog_id)
     assert kinds["BBB-001"] is SeriesWorkKind.COMPILATION  # r18dev 分类 + 标题关键词
-    # 没有片长 (r18 里没有) 就不比较片长, 其余条件满足即分割版.
+    # 两边片长都知道且拆出的每部明显更短, 才由规则定为分割版.
     assert (kinds["SPL-001"], kinds["SPL-002"]) == (SeriesWorkKind.SPLIT, SeriesWorkKind.SPLIT)
     split = await _work(repo, catalog_id, "SPL-001")
     assert (split.kind_of, split.kind_source, split.kind_version) == ("OLD-010", SeriesKindSource.RULE, 1)
@@ -96,7 +108,7 @@ async def test_rules_are_written_and_uncertain_stay_original_without_llm(repo: R
     assert pending.kind_reason is not None and "待大模型" in pending.kind_reason and pending.kind_version == 0
     assert (report.rule, report.asked, report.adopted, report.unavailable) == (3, 0, 0, 2)
     assert report.kinds == {"original": 4, "compilation": 1, "split": 2}
-    assert report.traits_fetched == 1
+    assert report.traits_fetched == 4
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -204,8 +216,7 @@ async def test_manual_kind_is_never_overwritten_and_can_be_reset(repo: Repositor
 async def test_dry_run_writes_nothing_and_does_not_call_the_llm(repo: Repository) -> None:
     catalog_id = await _catalog(repo, _mixed())
     judge = _Judge({"DUP-010": _ruling("DUP-010", SeriesWorkKind.REISSUE, 0.9)})
-    source = _source({"bbb001": R18WorkTraits(runtime_mins=200, category_ids=[6003])})
-    report = await SeriesKindClassifier(repo, judge).classify([catalog_id], source, dry_run=True)
+    report = await SeriesKindClassifier(repo, judge).classify([catalog_id], _source(_TRAITS), dry_run=True)
     assert judge.batches == []
     assert (report.rule, report.asked, report.changed, report.unavailable) == (3, 2, 3, 0)
     assert report.kinds == {"original": 4, "compilation": 1, "split": 2}
@@ -216,9 +227,9 @@ async def test_dry_run_writes_nothing_and_does_not_call_the_llm(repo: Repository
 @pytest.mark.asyncio(loop_scope="function")
 async def test_without_r18_only_title_rules_apply(repo: Repository) -> None:
     catalog_id = await _catalog(repo, _mixed())
-    report = await SeriesKindClassifier(repo).classify(
-        [catalog_id], _source(None)
-    )  # 没配 r18 镜像: work_traits 给 None
+    source = _source()
+    source.work_traits.return_value = None  # 没配 r18 镜像
+    report = await SeriesKindClassifier(repo).classify([catalog_id], source)
     kinds = await _kinds(repo, catalog_id)
     assert kinds["BBB-001"] is SeriesWorkKind.ORIGINAL  # 只有关键词没有分类: 拿不准, 没配大模型就按正片
     assert report.traits_fetched == 0 and not (await _work(repo, catalog_id, "BBB-001")).traits_checked
@@ -276,3 +287,29 @@ async def test_refresh_classifies_and_reclassify_task_is_dry_runnable(repo: Repo
 def test_payload_rejects_inconsistent_options(kwargs: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         SeriesRefreshPayload(**kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_split_without_known_runtimes_is_left_to_the_llm(repo: Repository) -> None:
+    """续作与分割版标题分不开: 片长不知道时规则不定, 按正片待问."""
+    catalog_id = await _catalog(repo, _mixed())
+    await SeriesKindClassifier(repo).classify([catalog_id], _source({}))
+    for number in ("SPL-001", "SPL-002"):
+        row = await _work(repo, catalog_id, number)
+        assert row.kind is SeriesWorkKind.ORIGINAL and row.kind_version == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_works_without_runtime_are_refetched_until_the_rule_version_settles(repo: Repository) -> None:
+    """镜像第一次没有片长的作品不会永远没有: 下次分类会再取."""
+    catalog_id = await _catalog(repo, _mixed())
+    source = _source({})
+    await SeriesKindClassifier(repo).classify([catalog_id], source)
+    first = await _work(repo, catalog_id, "BBB-001")
+    assert first.traits_checked and first.runtime_mins is None and first.kind is SeriesWorkKind.ORIGINAL
+
+    source.work_traits.return_value = _TRAITS
+    await SeriesKindClassifier(repo).classify([catalog_id], source)
+    assert (await _work(repo, catalog_id, "BBB-001")).runtime_mins == 200
+    assert (await _work(repo, catalog_id, "BBB-001")).kind is SeriesWorkKind.COMPILATION
+    assert (await _work(repo, catalog_id, "SPL-001")).kind is SeriesWorkKind.SPLIT

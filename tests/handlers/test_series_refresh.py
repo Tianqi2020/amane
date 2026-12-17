@@ -513,3 +513,25 @@ def test_payload_prune_links_validation() -> None:
     for kwargs in ({"prune_links": True, "reclassify": True}, {"prune_links": True, "catalog_id": 1}):
         with pytest.raises(ValidationError):
             SeriesRefreshPayload(**kwargs)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_full_refresh_skips_orphan_catalogs_and_settled_collab_series(repo: Repository) -> None:
+    """全量刷新: 没有关联也没订阅的孤儿清单不联网; 已判为联动作品的系列不重复解析."""
+    await repo.upsert_metadata("AAA-001", series="一般男女モニタリングAV")
+    await repo.upsert_metadata("AAA-002", series="マジックミラー便／MM便")
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    kept = await repo.link_series_catalog(refs["一般男女モニタリングAV"], "718", "一般男女モニタリングAV")
+    orphan = await repo.link_series_catalog(refs["マジックミラー便／MM便"], "149", "孤儿清单")
+    # 改记为未解析后, 清单 149 没有任何本地系列关联了 (孤儿).
+    await repo.mark_series_unresolved(refs["マジックミラー便／MM便"], "疑为联动作品: 名字与 DMM 系列对不上")
+    source = _source()
+    source.r18_series.return_value = SeriesRef(id="718", name="一般男女モニタリングAV")
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    assert result.success and result.result is not None
+    source.r18_series.assert_not_called()  # 联动作品不再解析
+    assert [call.args[0] for call in source.list_works.await_args_list] == ["718"]
+    assert kept.id is not None and orphan.id is not None
+    assert result.result.refreshed == 1
