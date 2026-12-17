@@ -383,3 +383,37 @@ async def test_unknown_tags_register_online_but_not_when_the_offline_adopt_refus
     online = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True))
     assert online.success
     assert await _review_rows(repo) > before  # 对照: 在线确实登记
+
+
+@pytest.mark.asyncio
+async def test_sandbox_keeps_rescue_site_snapshots_in_the_aggregate_without_a_request(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """B10 C1: 离线 / 沙盒下兜底站 (wayback_dmm) 的库内快照照常参与聚合, 不发请求."""
+    rescue = "wayback_dmm"
+    data = {**_data(), rescue: yonaka(plot="存档里的あらすじ", source_url="http://wb/x", external_id="wb-1")}
+    data[DMM] = yonaka()  # 主路由没有简介: 只有兜底站给
+    data[BUS] = yonaka(studio="Studio B")
+    metadata_id = await _scrape(repo, resource_store, data)
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None and rescue in stored.raw and stored.plot == "存档里的あらすじ"
+
+    factory = Factory(data)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    assert rescue in sb.raw
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        result = await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert result.success is True and sb.outcome is not None
+    assert factory.total_fetches() == 0
+    assert sb.outcome.metadata.plot == "存档里的あらすじ"
+    assert sb.outcome.field_sources["plot"] == rescue
+    assert rescue in sb.outcome.metadata.source_urls
