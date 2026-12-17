@@ -3323,7 +3323,7 @@
       "down": "不可达 {{seconds}} 秒",
       "bucketsTitle": "限速桶 (主机 × 出口)",
       "bucketsEmpty": "刚启动, 还没有请求",
-      "waiting": "排队 {{count}}",
+      "waiting": "排队 {{n}}",
       "sent": "近 1 小时 {{hour}} · 24 小时 {{day}}",
       "exitSite": "站点代理",
       "exitGlobal": "全局代理",
