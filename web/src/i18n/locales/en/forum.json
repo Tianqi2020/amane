@@ -60,6 +60,16 @@
   "links": {
     "title": "Forum links",
     "description": "Download links found on the forum, grouped by film number. They are only copied, never opened or submitted automatically (use the icon to open the original post in a new tab). Post order and quality order are set in Settings > Forum",
+    "quality": {
+      "4k_60fps": "4K 60FPS",
+      "4k": "4K",
+      "1080p_60fps": "1080P 60FPS",
+      "1080p": "1080P",
+      "720p_60fps": "720P 60FPS",
+      "720p": "720P",
+      "unknown": "Unknown",
+      "unknown": ""
+    },
     "openPost": "Open the original post",
     "openPostNamed": "Open the original post: {{title}}",
     "tabs": {

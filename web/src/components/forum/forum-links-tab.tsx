@@ -287,12 +287,11 @@ function CopyButton({ text }: { text: string }) {
 }
 
 /** 打开原帖: 新标签页, 只在用户点击时打开. */
-function PostLinkButton({ url, label }: { url: string; label: string }) {
-  if (!url) return null;
+function PostLinkButton({ resourceId, label }: { resourceId: string; label: string }) {
   return (
     <HintedActionIcon
       component="a"
-      href={url}
+      href={`/api/forum/resources/${encodeURIComponent(resourceId)}/open`}
       target="_blank"
       rel="noopener noreferrer"
       variant="subtle"
@@ -313,6 +312,11 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
     <Stack gap={4}>
       <Group gap="xs" wrap="nowrap" align="center">
         <Badge style={{ flexShrink: 0 }}>{t(`links.source.${link.source}`)}</Badge>
+        {link.quality !== "unknown" && (
+          <Badge color="grape" variant="light" style={{ flexShrink: 0 }}>
+            {t(`links.quality.${link.quality}`)}
+          </Badge>
+        )}
         {isSubtitle ? (
           <>
             <Text size="sm" style={{ minWidth: 0, flex: 1 }} truncate>
@@ -342,7 +346,7 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
             <CopyButton text={link.value} />
           </>
         )}
-        <PostLinkButton url={link.post_url} label={t("links.openPost")} />
+        <PostLinkButton resourceId={link.resource_id} label={t("links.openPost")} />
       </Group>
       {isQr && <QrImage id={link.id} />}
       {alsoIn.length > 0 && (
@@ -353,7 +357,7 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
           {alsoIn.map((post) => (
             <PostLinkButton
               key={post.resource_id}
-              url={post.post_url}
+              resourceId={post.resource_id}
               label={t("links.openPostNamed", { title: post.title || post.resource_id })}
             />
           ))}

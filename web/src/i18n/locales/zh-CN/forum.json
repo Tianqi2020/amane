@@ -60,6 +60,16 @@
   "links": {
     "title": "链接清单",
     "description": "论坛搜到的下载链接, 按番号分组. 只复制、不自动打开或提交任何链接 (可点图标打开原帖, 新标签页). 帖子顺序与清晰度顺序在设置 > 论坛里改",
+    "quality": {
+      "4k_60fps": "4K 60FPS",
+      "4k": "4K",
+      "1080p_60fps": "1080P 60FPS",
+      "1080p": "1080P",
+      "720p_60fps": "720P 60FPS",
+      "720p": "720P",
+      "unknown": "未知",
+      "unknown": "links.quality.unknown"
+    },
     "openPost": "打开原帖",
     "openPostNamed": "打开原帖: {{title}}",
     "tabs": {
