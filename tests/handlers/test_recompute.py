@@ -431,3 +431,51 @@ async def test_actor_names_are_previewed_with_write_time_cleaning_and_nothing_is
     # 演员顺序有意义: 规整后顺序不同仍是差异
     reordered = Metadata(number="AAA-003", actors=["新人 太郎", "木下ひまり"])
     assert store_api.compare(reordered, outcome, rating, facet_preview=got).changed == ["actors"]
+
+
+@pytest.mark.asyncio
+async def test_concurrency_overlaps_movies_and_keeps_results_in_id_order(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 批内同时跑 ``concurrency`` 部: 同时在跑的不超过上限、确实叠起来了; 结果与游标仍按 id 顺序, 和一部接一部一样."""
+    import asyncio
+
+    lineage, _ = layers
+    first = await _first_scrape(repo, resource_store)
+    handler, _ = _recompute(repo, resource_store)
+    real = handler._one
+    running = peak = 0
+
+    async def tracked(*args: object, **kwargs: object) -> dict:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        try:
+            await asyncio.sleep(0.02)
+            return await real(*args, **kwargs)  # type: ignore[arg-type]
+        finally:
+            running -= 1
+
+    handler._one = tracked  # type: ignore[method-assign]
+    ids = [first, first + 500, first + 501, first + 502, first + 503]
+    done = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=5, concurrency=3, max_per_second=200)
+    )
+    assert peak == 3
+    assert done.result is not None and done.result.done == 5 and done.result.last_id == ids[-1]
+    assert done.result.failed == 4  # 后 4 个 id 不存在: 只记失败, 不影响第一部
+    assert (await store_api.get_result(lineage, first))["status"] in ("same", "differs")
+
+
+@pytest.mark.asyncio
+async def test_pacer_spaces_starts_by_rate() -> None:
+    """(fork) 限速是各部开始时刻的间隔, 和同时跑几部无关."""
+    import asyncio
+    import time
+
+    from amane.handlers.recompute import _Pacer
+
+    pacer = _Pacer(50)
+    began = time.monotonic()
+    await asyncio.gather(*(pacer.wait() for _ in range(6)))
+    assert time.monotonic() - began >= 5 / 50 - 0.01
