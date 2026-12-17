@@ -10,7 +10,7 @@
 
 ## 存储
 
-独立 SQLite `outputs.db` (数据目录下, 与 `lineage.db` 同类): 不经 Alembic, 表结构版本用 `PRAGMA user_version` 自管 (现为 2, 见下「schema v2」), 数据管理页归「其他数据」(受保护, 不可清), 同步 `sqlite3` 单连接加锁 (`library.outputs.OutputsStore`), WAL, 首次有东西要记才建文件, 只读接口在文件不存在时给空且不建文件. 打开走 `sources.safeopen` 的预检与退避; 打不开时写盘照常, 记不进的次数计入 `unrecorded` (见下).
+独立 SQLite `outputs.db` (数据目录下, 与 `lineage.db` 同类): 不经 Alembic, 表结构版本用 `PRAGMA user_version` 自管 (现为 2, 见下「依据 (schema v2)」), 数据管理页归「其他数据」(受保护, 不可清), 同步 `sqlite3` 单连接加锁 (`library.outputs.OutputsStore`), WAL, 首次有东西要记才建文件, 只读接口在文件不存在时给空且不建文件. 打开走 `sources.safeopen` 的预检与退避; 打不开时写盘照常, 记不进的次数计入 `unrecorded` (见下).
 
 `outputs` 表 (一行是一次写盘动作):
 
