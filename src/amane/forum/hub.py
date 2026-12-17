@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import structlog
@@ -31,6 +32,9 @@ PROFILE_SUBDIR = "forum-x999x"
 DOWNLOADS_SUBDIR = "forum-downloads"
 STATE_FILE = "forum-state.json"
 
+IDLE_RETRY_DELAY = timedelta(minutes=15)
+"""用户在用电脑而推迟的论坛搜索, 多久之后再试 (``forum.auto.ForumAuto`` 到点补入队)."""
+
 ALERT_LOGIN_REQUIRED = "forum_login_required"
 """系统告警: 论坛登录失效, 需要在设置里点「登录」. 无参数."""
 ALERT_CHALLENGE_REQUIRED = "forum_challenge_required"
@@ -54,6 +58,13 @@ class ForumHub:
         self.state = ForumStateStore(data_dir / STATE_FILE)
         self.launcher: ForumLauncher = launcher if launcher is not None else launch_camoufox
         self.alerts = alerts
+        self.retry_at: datetime | None = None
+        """因「用户在用电脑」推迟的搜索的重试时刻 (UTC; 只在进程内, 重启后丢失, 下次定时照常跑); ``ForumAuto`` 到点入队并清掉."""
+
+    def defer_retry(self, now: datetime | None = None) -> datetime:
+        """记下 ``IDLE_RETRY_DELAY`` 之后再试, 返回重试时刻."""
+        self.retry_at = (now or datetime.now(UTC)) + IDLE_RETRY_DELAY
+        return self.retry_at
 
     # --- 登录窗口 ---
 

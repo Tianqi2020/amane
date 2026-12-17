@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ..enums import ForumWindowMode
+from .offscreen import WindowGate
 
 
 class ForumProfileBusy(Exception):
@@ -19,6 +20,8 @@ class ForumProfileBusy(Exception):
 class ForumLaunchOptions:
     proxy: str | None
     window_mode: ForumWindowMode
+    gate: WindowGate | None = field(default=None, compare=False)
+    """屏外守护的保持 / 放行开关 (``offscreen.WindowGate``); 只有后台任务的 ``ForumBrowser`` 给, 登录窗口不给."""
 
 
 type ForumLauncher = Callable[[Path, ForumLaunchOptions], AbstractAsyncContextManager[Any]]

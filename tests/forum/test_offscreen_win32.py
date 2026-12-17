@@ -13,7 +13,14 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from amane.forum.offscreen import Guard, Win32WindowOps, is_offscreen
+from amane.forum.offscreen import (
+    Guard,
+    Win32WindowOps,
+    corner_position,
+    is_offscreen,
+    primary_work_area,
+    user_idle_seconds,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -143,15 +150,34 @@ def test_guard_sweep_moves_real_window_found_by_pid(maximized: bool) -> None:
     _on_hidden_desktop(body)
 
 
-def test_focus_calls_work_on_hidden_desktop() -> None:
-    """隐藏桌面上这些调用不报错; 不断言抢到前台 (隐藏桌面没有用户输入), 只看返回类型与有效性判断."""
+def test_foreground_query_works_on_hidden_desktop() -> None:
+    """隐藏桌面上前台查询不报错; 不断言抢到前台 (隐藏桌面没有用户输入), 只看返回类型."""
 
     def body(_user32: Any, ops: Win32WindowOps, make_window: Callable[..., int]) -> None:
-        handle = make_window()
-        assert ops.is_window(handle)
+        make_window()
         foreground, pid = ops.foreground_window()
         assert isinstance(foreground, int) and isinstance(pid, int)
-        assert isinstance(ops.restore_foreground(handle), bool)
-        assert not ops.is_window(0x7FFFFFF0)
 
     _on_hidden_desktop(body)
+
+
+@pytest.mark.parametrize("maximized", [False, True], ids=["normal", "maximized"])
+def test_move_to_corner_really_moves_window_on_hidden_desktop(maximized: bool) -> None:
+    def body(_user32: Any, ops: Win32WindowOps, make_window: Callable[..., int]) -> None:
+        area = primary_work_area()
+        assert area is not None and area[2] > area[0] and area[3] > area[1]
+        handle = make_window(maximized=maximized)
+        ops.move_offscreen(handle)
+        ops.move_to_corner(handle)
+        after = ops.window_info(handle)
+        assert after is not None
+        x, y = corner_position(area)
+        assert abs(after.left - x) <= 16 and abs(after.top - y) <= 16, (after, area)
+        assert not is_offscreen(after, ops.virtual_screen_bounds())
+
+    _on_hidden_desktop(body)
+
+
+def test_user_idle_seconds_reads_a_sane_value() -> None:
+    idle = user_idle_seconds()
+    assert idle is not None and 0 <= idle < 365 * 24 * 3600

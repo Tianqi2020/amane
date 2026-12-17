@@ -784,3 +784,88 @@ async def test_wallet_unavailable_after_two_attempts_logs_diagnostics_only(tmp_p
     assert entry["html_len"] == len("<html><body>secret-page-text</body></html>")
     assert entry["challenge_marker"] is False and entry["wallet_marker"] is False
     assert "secret" not in str(entry) and "秘密" not in str(entry)
+
+
+async def test_user_active_defers_without_launching_browser(tmp_path: Path) -> None:
+    """屏外 + Windows: 空闲不足 ``idle_minutes`` 就不启动浏览器 (``USER_ACTIVE``), 锁没被占; 空闲够了照常启动."""
+    page = FakePage({"/search": SEARCH_HTML})
+    hub, seen = make_hub(tmp_path, page)
+    idle = {"seconds": 5 * 60.0}
+    browser = make_browser(hub, idle_minutes=10, idle_seconds=lambda: idle["seconds"], platform="win32")
+    with pytest.raises(ForumStopped) as raised:
+        await browser.search("SSIS-961")
+    assert raised.value.reason is StopReason.USER_ACTIVE
+    assert seen == [] and page.goto_urls == [] and not hub.lock.held
+    idle["seconds"] = 10 * 60.0  # 正好够
+    assert await browser.search("SSIS-961")
+    assert len(seen) == 1
+    await browser.aclose()
+
+
+@pytest.mark.parametrize(
+    ("mode", "platform", "idle_minutes", "idle"),
+    [
+        (ForumWindowMode.OFFSCREEN, "linux", 10, 1.0),  # 非 Windows 没有守护, 不查
+        (ForumWindowMode.VISIBLE, "win32", 10, 1.0),
+        (ForumWindowMode.HEADLESS, "win32", 10, 1.0),
+        (ForumWindowMode.OFFSCREEN, "win32", 0, 1.0),  # 0 = 不检查
+        (ForumWindowMode.OFFSCREEN, "win32", 10, None),  # 读不到空闲时长: 不拦
+    ],
+)
+async def test_idle_check_only_applies_to_offscreen_on_windows(
+    tmp_path: Path, mode: ForumWindowMode, platform: str, idle_minutes: int, idle: float | None
+) -> None:
+    hub, seen = make_hub(tmp_path, FakePage({"/search": SEARCH_HTML}))
+    browser = ForumBrowser(
+        hub,
+        base_url=BASE,
+        proxy=None,
+        window_mode=mode,
+        idle_minutes=idle_minutes,
+        idle_seconds=lambda: idle,
+        platform=platform,
+    )
+    assert await browser.search("SSIS-961")
+    assert len(seen) == 1
+    await browser.aclose()
+
+
+async def test_gate_is_held_while_challenge_shows_and_released_after(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML}, titles=["Just a moment...", "Just a moment...", "論壇"])
+    hub, seen = make_hub(tmp_path, page)
+    held_during_wait: list[bool] = []
+
+    async def sleep(_seconds: float) -> None:
+        held_during_wait.append(seen[0].gate.held)  # type: ignore[union-attr]
+
+    browser = ForumBrowser(hub, base_url=BASE, proxy=None, window_mode=ForumWindowMode.OFFSCREEN, sleep=sleep)
+    assert await browser.search("SSIS-961")
+    gate = seen[0].gate
+    assert gate is not None
+    assert held_during_wait == [True, True]  # 等验证期间窗口保持在角落
+    assert not gate.held  # 通过后放行 (守护把窗口挪到屏外)
+    # 之后又出现验证页: 再次保持, 过了再放行
+    page.titles = ["Just a moment...", "論壇"]
+    page.title_calls = 0
+    assert await browser.search("SSIS-962")
+    assert held_during_wait == [True, True, True] and not gate.held
+    await browser.aclose()
+
+
+async def test_gate_is_released_when_first_page_is_not_a_challenge(tmp_path: Path) -> None:
+    hub, seen = make_hub(tmp_path, FakePage({"/search": SEARCH_HTML}))
+    browser = make_browser(hub)
+    assert seen == []
+    assert await browser.search("SSIS-961")
+    gate = seen[0].gate
+    assert gate is not None and not gate.held
+    await browser.aclose()
+
+
+async def test_gate_stays_held_when_challenge_never_passes(tmp_path: Path) -> None:
+    hub, seen = make_hub(tmp_path, FakePage({"/search": SEARCH_HTML}, titles=["安全驗證"]))
+    with pytest.raises(ForumStopped) as raised:
+        await make_browser(hub).search("SSIS-961")
+    assert raised.value.reason is StopReason.CHALLENGE_REQUIRED
+    gate = seen[0].gate
+    assert gate is not None and gate.held  # 窗口留在角落, 直到任务关浏览器

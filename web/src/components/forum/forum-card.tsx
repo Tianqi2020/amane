@@ -281,9 +281,10 @@ function LoginWindowNote({ window }: { window: LoginWindowResponse }) {
   }
 }
 
-/** 中断原因的语气: 跳过类 (登录窗口占着浏览器 / 总开关关了) 不是故障, 不用红色. */
+/** 中断原因的语气: 跳过类 (登录窗口占着浏览器 / 用户在用电脑而推迟 / 总开关关了) 不是故障, 不用红色. */
 const STOP_TONE: Record<string, StatusTone> = {
   browser_busy: "warning",
+  user_active: "warning",
   disabled: "neutral",
 };
 
