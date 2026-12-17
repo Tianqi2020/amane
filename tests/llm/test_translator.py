@@ -449,8 +449,8 @@ async def test_translator_custom_prompt_reaches_model(cache):
 
 
 @pytest.mark.asyncio
-async def test_translator_prompt_change_invalidates_cache(cache):
-    """改提示词后同一文本重译: 旧译文不再命中, 新译文写入缓存."""
+async def test_translator_prompt_change_keeps_cached_translation(cache):
+    """改提示词不让已有译文失效 (用户 12-17 定: 只有原文变了才重译): 同一文本仍命中旧译文, 不调模型."""
     model, calls = _recording_model("译文")
     before = _translator(model, cache)
     assert await before.translate("Hello world", Language.ZH_CN, MetadataField.TITLE) == "译文"
@@ -458,10 +458,10 @@ async def test_translator_prompt_change_invalidates_cache(cache):
 
     after = _translator(model, cache, system_prompt="只用中性词汇.")
     assert await after.translate("Hello world", Language.ZH_CN, MetadataField.TITLE) == "译文"
-    assert len(calls) == 2
+    assert len(calls) == 1  # 提示词变了仍命中, 不调模型
 
-    # 变回内置提示词: 旧条目仍在, 不重复调用模型
-    assert await before.translate("Hello world", Language.ZH_CN, MetadataField.TITLE) == "译文"
+    # 原文变了才重译
+    assert await after.translate("Hello again", Language.ZH_CN, MetadataField.TITLE) == "译文"
     assert len(calls) == 2
     await cache.close()
 
@@ -762,7 +762,7 @@ class TestCachePurgeAndOutputs:
 
 @pytest.mark.asyncio
 async def test_translate_overview_uses_actor_hint_and_shared_cache(cache):
-    """演员简介: 用演员简介的字段说明 (不是影片简介的); 译文缓存与影片简介互不命中, 同一简介再译命中缓存."""
+    """演员简介: 用演员简介的字段说明 (不是影片简介的); 同一简介再译命中缓存. 缓存命中只看原文 + 目标语言 + 字段, 影片简介与演员简介同文时共用."""
     model, calls = _recording_model("译文")
     t = _translator(model, cache, field_prompts={MetadataField.PLOT: "影片简介自定义"})
     text = "さつき恵奈は日本の女優。"
@@ -776,9 +776,9 @@ async def test_translate_overview_uses_actor_hint_and_shared_cache(cache):
     # 强制重译: 跳过读取, 仍请求模型
     await t.translate_overview(text, Language.ZH_CN, use_cache=False)
     assert len(calls) == 2
-    # 与影片简介不共用缓存键
-    await t.translate(text, Language.ZH_CN, MetadataField.PLOT)
-    assert len(calls) == 3
+    # 命中只看原文 + 语言 + 字段 (不看提示词): 同文的影片简介直接用演员简介的译文, 不再请求
+    assert await t.translate(text, Language.ZH_CN, MetadataField.PLOT) == "译文"
+    assert len(calls) == 2
 
 
 @pytest.mark.asyncio
@@ -798,7 +798,7 @@ async def test_placeholder_note_added_only_when_text_has_placeholders(cache):
 
     await t.translate("⟦T1⟧は日本の女優。", Language.ZH_CN, MetadataField.PLOT)
     await t.translate("さつきは日本の女優。", Language.ZH_CN, MetadataField.PLOT)
-    await t.translate_overview("さつきは日本の女優。", Language.ZH_CN)
+    await t.translate_overview("さつきは日本の女優だ。", Language.ZH_CN)
 
     assert "占位符" in calls[0][0] and "占位符" not in calls[1][0] and "占位符" in calls[2][0]
     assert "占位符" in t.overview_prompt(Language.ZH_CN)
@@ -1170,7 +1170,7 @@ class TestInvalidTranslationReasonTable:
 
 @pytest.mark.asyncio
 async def test_remember_overwrites_cached_translation_under_the_same_key(cache):
-    """``remember`` 与 ``translate`` 用同一个缓存键 (含占位符说明与参考表): 写回后缓存命中的是写回的译文."""
+    """``remember`` 写回后缓存命中的是写回的译文 (最新的一条); 参考表 / 提示词不同也一样命中, 不重译."""
     model, calls = _recording_model("重译")
     t = _translator(model, cache)
     text, glossary = "⟦T1⟧は「ヴェルフィーネクロニカ」に出演。", ["MOODYZ"]
@@ -1178,8 +1178,8 @@ async def test_remember_overwrites_cached_translation_under_the_same_key(cache):
     await t.remember(f" {text} ", Language.ZH_CN, MetadataField.PLOT, "首译", glossary=glossary)
     assert await t.translate(text, Language.ZH_CN, MetadataField.PLOT, glossary=glossary) == "首译"
     assert len(calls) == 1
-    # 参考表不同就是另一个键, 不受影响
-    assert await t.translate(text, Language.ZH_CN, MetadataField.PLOT) == "重译" and len(calls) == 2
+    # 参考表不同不影响命中 (只看原文 + 语言 + 字段)
+    assert await t.translate(text, Language.ZH_CN, MetadataField.PLOT) == "首译" and len(calls) == 1
     await cache.close()
 
 

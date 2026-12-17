@@ -391,19 +391,18 @@ class LLMTranslator:
     ) -> _Translated | None:
         """合并键内的一次完整翻译: 读缓存, 请求模型, 回写缓存."""
         # 缓存命中即跳过 LLM: 全缓存重刮, 配置不变时不重复翻译, 也避免 temperature 漂移.
-        # 键含 system 提示词, 改提示词后旧译文不再命中. use_cache=False 时跳过读取
-        # (强制重译), 但仍回写以刷新缓存.
+        # 命中只看原文 + 目标语言 (+ 字段): 提示词变了、模型换了、术语表改了, 已有译文照样用, 只有原文变了才重新翻译.
+        # use_cache=False 时跳过读取 (用户手动重译), 但仍回写以刷新缓存.
         if self._cache is not None and use_cache:
-            cached = await self._cache.get(text, target, field, system_prompt, self.model_name)
-            # 含替换字符的旧缓存是被截断的字节, 拒答是没译出来, 都当作未命中重译.
-            if (
-                cached is not None
-                and not is_garbled(cached.translation)
-                and not is_refusal(cached.translation)
-                and invalid_translation_reason(cached.translation, text, system_prompt, target) is None
-            ):
-                at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
-                return _Translated(cached.translation, True, cached.model_basis or "unknown", at)
+            for cached in await self._cache.candidates(text, target, field):
+                # 含替换字符的旧缓存是被截断的字节, 拒答是没译出来, 都当作不合格, 取下一条; 全不合格才重译.
+                if (
+                    not is_garbled(cached.translation)
+                    and not is_refusal(cached.translation)
+                    and invalid_translation_reason(cached.translation, text, system_prompt, target) is None
+                ):
+                    at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
+                    return _Translated(cached.translation, True, cached.model_basis or "unknown", at)
         try:
             result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
         except offline.ModelCallSkipped:
