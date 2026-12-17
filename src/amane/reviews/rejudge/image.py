@@ -1,14 +1,22 @@
 """封面待审的重审 (``image_reviews``).
 
 只用审核行里存的候选图宽高与距离、``MISMATCH_DISTANCE`` / ``LOW_RESOLUTION_SHORT_SIDE``、影片现在的主选封面网址和
-「保留已有图片」设置、影片番号 (主选封面网址带着本片番号就自证身份, 见 ``cover_review``); 不读本地图、不联网. 「保留已有图片」是用户有意关着的 (按现配置判, 不替用户改设置).
+「保留已有图片」设置、影片番号 (主选封面网址带着本片番号就自证身份, 见 ``cover_review``); 不联网. 「保留已有图片」是用户有意关着的 (按现配置判, 不替用户改设置).
 处理中 (``PROCESSING``) 的行不动.
+
+横竖规则 (``media/cover_orient``): 比对只算与主选同类 (横 / 竖 / 方) 的候选, 同类的不够就撤回; 本地图与主选不同类也撤回.
+主选是竖图而候选表里有横图时, 按新规则把第一张横图调到主选 (``thumb_urls`` 重排, 竖图不删), 这部片的待审行一并自动结案、
+日志记原顺序 (撤销连顺序一起还原). 调整的前提在影片这一层判: 封面字段没锁、新主选与同类候选 (含本地图) 对得上 (距离用资源缓存里
+已有的文件算, 本地图读库目录下的文件, 都不联网), 且这部片所有待审行都能因此结案; 否则不调整、行不动.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from typing import Any
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from ...crawlers.editions import url_names_number
 from ...db.models import (
@@ -18,12 +26,24 @@ from ...db.models import (
     ImageReviewStatus,
     Metadata,
 )
-from ...handlers.cover_review import SELF_IDENTIFIED_NOTE
-from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE
+from ...enums import MetadataField
+from ...handlers.cover_review import NOT_COMPARABLE_NOTE, SELF_IDENTIFIED_NOTE
+from ...lineage.guard import lineage_write, note_source
+from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE, CoverFacts, distance, read_cover
+from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lift
 from .base import RowRejudger
-from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
+from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
+
+if TYPE_CHECKING:
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+    from ...db.repository import Repository
+    from ...media.resource_store import ResourceStore
 
 WITHDRAW_PREFIX = "重审撤回: "
+AUTO_PREFIX = "重审自动结案: "
+UNDO_COVER_ORDER = "image_cover_order"
+"""日志 ``follow_ups`` 里改了封面顺序的标记 (撤销时连 ``thumb_urls`` 一起还原)."""
 
 
 def _primary(review: ImageReview) -> dict[str, Any] | None:
@@ -37,10 +57,49 @@ def _short_side(candidate: dict[str, Any]) -> int | None:
     return None
 
 
+def _size_of(candidate: dict[str, Any] | None) -> Size | None:
+    if candidate is None:
+        return None
+    width, height = candidate.get("width"), candidate.get("height")
+    if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
+        return (width, height)
+    return None
+
+
+@dataclass(frozen=True)
+class LiftPlan:
+    """一部片的主选调整: 第一张横图提前; 已核对过这部片所有待审行都能因此结案."""
+
+    lift: Lift
+    reason: str
+
+    def detail(self) -> dict[str, Any]:
+        return {
+            "url": self.lift.url,
+            "front": self.lift.front,
+            "size": list(self.lift.size),
+            "front_size": list(self.lift.front_size),
+        }
+
+
+@dataclass(frozen=True)
+class LiftBlocked:
+    """主选是竖图而后面有横图, 但调整的前提不成立 (封面锁着、对不上、缓存里没有…): 行不动, 留给人."""
+
+    reason: str
+
+
 def judge_image(
-    review: ImageReview, *, thumb_urls: Sequence[str] | None, keep_existing: bool, number: str | None = None
+    review: ImageReview,
+    *,
+    thumb_urls: Sequence[str] | None,
+    keep_existing: bool,
+    number: str | None = None,
+    plan: LiftPlan | LiftBlocked | None = None,
 ) -> tuple[RejudgeOutcome, str]:
-    """一条封面待审的离线判定: (结果, 理由). ``thumb_urls`` 为 ``None`` 表示影片已不存在."""
+    """一条封面待审的离线判定: (结果, 理由). ``thumb_urls`` 为 ``None`` 表示影片已不存在.
+
+    ``plan`` 是影片层的主选调整结论 (``ImageRejudger`` 按整部片算好传入): 能调整就自动结案, 不能调整就留着."""
     if thumb_urls is None:
         return RejudgeOutcome.KEEP, "影片已不存在"
     primary = _primary(review)
@@ -50,6 +109,10 @@ def judge_image(
         return RejudgeOutcome.NEEDS_RESCRAPE, "影片现在的主选封面已不是判定时那张, 要重刮才能重新比对"
     if not thumb_urls:
         return RejudgeOutcome.WITHDRAW, "影片已没有封面网址, 这条待审已无对象"
+    if isinstance(plan, LiftPlan):
+        return RejudgeOutcome.AUTO, plan.reason
+    if isinstance(plan, LiftBlocked):
+        return RejudgeOutcome.KEEP, plan.reason
     if review.kind is ImageReviewKind.LOW_RESOLUTION:
         side = _short_side(primary)
         if side is None:
@@ -61,8 +124,14 @@ def judge_image(
     if self_identified and review.kind in (ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS):
         return RejudgeOutcome.WITHDRAW, SELF_IDENTIFIED_NOTE
     if review.kind is ImageReviewKind.COVER_MISMATCH:
-        distances = [c.get("distance") for c in review.candidates if c.get("role") == "other"]
-        known = [d for d in distances if isinstance(d, int)]
+        # 只比与主选同类 (横 / 竖 / 方) 的候选; 候选没记尺寸时按旧口径 (全部算)
+        primary_size = _size_of(primary)
+        others = [c for c in review.candidates if c.get("role") == "other"]
+        if primary_size is not None:
+            others = [c for c in others if (size := _size_of(c)) is None or comparable(primary_size, size)]
+            if not others:
+                return RejudgeOutcome.WITHDRAW, NOT_COMPARABLE_NOTE
+        known = [c.get("distance") for c in others if isinstance(c.get("distance"), int)]
         if not known:
             return RejudgeOutcome.KEEP, "候选没有记比对距离, 离线无法重判"
         if not all(d >= MISMATCH_DISTANCE for d in known):
@@ -72,10 +141,86 @@ def judge_image(
     if keep_existing:
         return RejudgeOutcome.WITHDRAW, "「保留已有图片」已开启, 整理不会换掉本地图"
     local = next((c for c in review.candidates if c.get("role") == "local"), None)
+    local_size, primary_size = _size_of(local), _size_of(primary)
+    if local_size is not None and primary_size is not None and not comparable(primary_size, local_size):
+        return RejudgeOutcome.WITHDRAW, "本地图与主选封面横竖不同, 不比对"
     dist = local.get("distance") if local is not None else None
     if isinstance(dist, int) and dist < MISMATCH_DISTANCE:
         return RejudgeOutcome.WITHDRAW, f"本地图与新图已足够接近 (距离 {dist} 小于 {MISMATCH_DISTANCE})"
     return RejudgeOutcome.KEEP, "本地图与新图仍差别很大, 「保留已有图片」仍关着"
+
+
+async def _facts_of(store: ResourceStore | None, url: str) -> CoverFacts | None:
+    """资源缓存里这张图的比较依据; 没缓存 / 读不出为 ``None`` (不联网)."""
+    if store is None:
+        return None
+    path = await store.resolve(url)
+    return await asyncio.to_thread(read_cover, path) if path is not None else None
+
+
+async def plan_cover_lift(
+    rows: Sequence[ImageReview],
+    meta: Metadata,
+    *,
+    keep_existing: bool,
+    store: ResourceStore | None,
+) -> LiftPlan | LiftBlocked | None:
+    """一部片的主选调整: 主选是竖图而候选表里有横图才有结论 (否则 ``None``, 各行照常判)."""
+    urls = list(meta.thumb_urls)
+    if len(urls) < 2 or any(str(p.get("url")) != urls[0] for r in rows if (p := _primary(r)) is not None):
+        return None
+    sizes: dict[str, Size | None] = {}
+    for row in rows:
+        for cand in row.candidates:
+            if cand.get("role") in ("primary", "other") and (size := _size_of(cand)) is not None:
+                sizes.setdefault(str(cand.get("url")), size)
+    if store is not None:
+        sizes.update(await cached_sizes(store, [u for u in urls if u not in sizes]))
+    lift = find_lift(urls, sizes)
+    if lift is None:
+        return None
+    locked = {*meta.locked_fields, *meta.user_locked_fields}
+    if str(MetadataField.THUMB_URLS) in locked:
+        return LiftBlocked("主选封面是竖图, 后面有横图; 封面字段已锁定, 不替用户调整")
+    head = f"主选封面是竖图 ({lift.front_size[0]}x{lift.front_size[1]}), 后面有横图"
+    # 新主选与同类候选 (别站封面) 要对得上; 没有同类候选就无从比, 不拦
+    self_identified = bool(meta.number) and url_names_number(lift.url, meta.number)
+    peers = {
+        str(c.get("url")): size
+        for r in rows
+        for c in r.candidates
+        if c.get("role") == "other" and str(c.get("url")) != lift.url and (size := _size_of(c)) is not None
+    }
+    peers = {u: sz for u, sz in peers.items() if comparable(lift.size, sz)}
+    if peers and not self_identified:
+        front = await _facts_of(store, lift.url)
+        near = False
+        for url in peers:
+            other = await _facts_of(store, url)
+            if front is None or other is None:
+                return LiftBlocked(f"{head}; 缓存里没有它们的文件, 离线无法核对, 要重刮")
+            near = near or distance(front, other) < MISMATCH_DISTANCE
+        if not near:
+            return LiftBlocked(f"{head}; 横图候选之间也都对不上, 留给人看")
+    for row in rows:
+        if row.kind is ImageReviewKind.LOW_RESOLUTION and min(lift.size) < LOW_RESOLUTION_SHORT_SIDE:
+            return LiftBlocked(f"{head}; 调整后的主选短边仍低于 {LOW_RESOLUTION_SHORT_SIDE} 像素")
+        if row.kind is ImageReviewKind.LOCAL_DIFFERS and not keep_existing and not self_identified:
+            local = next((c for c in row.candidates if c.get("role") == "local"), None)
+            local_size = _size_of(local)
+            if local is None or local_size is None or not comparable(lift.size, local_size):
+                continue
+            new = await _facts_of(store, lift.url)
+            old = await asyncio.to_thread(read_cover, Path(str(local.get("url"))))
+            if new is None or old is None:
+                return LiftBlocked(f"{head}; 读不到本地图或新主选的缓存, 离线无法核对本地图")
+            if distance(new, old) >= MISMATCH_DISTANCE:
+                return LiftBlocked(f"{head}; 调整后的主选与本地图差别很大, 留给人看")
+    reason = (
+        f"{head}: 按横竖规则把横图 ({lift.size[0]}x{lift.size[1]}) 调为主选封面, "
+        f"竖图保留在候选表里, 这部片的封面待审随之结案"
+    )
+    return LiftPlan(lift, reason)
 
 
 class ImageRejudger(RowRejudger):
@@ -83,6 +228,10 @@ class ImageRejudger(RowRejudger):
     table = "image_reviews"
     version_columns = ("status", "resolution", "fingerprint", "candidates", "updated_at", "metadata_id")
     change_columns = ("status", "resolution", "note", "resolved_at")
+
+    def __init__(self, repo: Repository, hot: Any, store: ResourceStore | None = None) -> None:
+        super().__init__(repo, hot)
+        self._store = store
 
     def pending_where(self) -> list[Any]:
         return [ImageReview.status == ImageReviewStatus.PENDING]
@@ -92,23 +241,37 @@ class ImageRejudger(RowRejudger):
         metas: dict[int, Metadata | None] = {}
         for metadata_id in {r.metadata_id for r in rows}:
             metas[metadata_id] = await self._repo.get_metadata(metadata_id)
+        # 主选调整按整部片判 (这部片的待审行必须全部能结案), 行集合取库里这部片全部待审行, 不只本次范围内的
+        plans: dict[int, LiftPlan | LiftBlocked | None] = {}
+        for metadata_id, meta in metas.items():
+            if meta is None:
+                continue
+            film_rows = await self._repo.rejudge_rows(
+                self.table, where=self.pending_where(), metadata_ids=[metadata_id]
+            )
+            plans[metadata_id] = await plan_cover_lift(film_rows, meta, keep_existing=keep_existing, store=self._store)
         out: list[RejudgeVerdict] = []
         for row in rows:
             assert row.id is not None
             meta = metas.get(row.metadata_id)
+            plan = plans.get(row.metadata_id)
             outcome, reason = judge_image(
                 row,
                 thumb_urls=list(meta.thumb_urls) if meta is not None else None,
                 keep_existing=keep_existing,
                 number=meta.number if meta is not None else None,
+                plan=plan,
             )
+            detail: dict[str, Any] = {"kind": row.kind.value, "metadata_id": row.metadata_id}
+            if outcome is RejudgeOutcome.AUTO and isinstance(plan, LiftPlan):
+                detail["lift"] = plan.detail()
             out.append(
                 RejudgeVerdict(
                     row_id=row.id,
                     outcome=outcome,
                     subject=f"{meta.number if meta else row.metadata_id} · {row.kind.value}",
                     reason=reason,
-                    detail={"kind": row.kind.value, "metadata_id": row.metadata_id},
+                    detail=detail,
                     snapshot=self.row_snapshot(row),
                     metadata_id=row.metadata_id,
                 )
@@ -118,12 +281,50 @@ class ImageRejudger(RowRejudger):
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[ImageReview], None]:
         from ...db.repo_types import _utcnow
 
+        prefix = AUTO_PREFIX if verdict.outcome is RejudgeOutcome.AUTO else WITHDRAW_PREFIX
+
         def mutate(row: ImageReview) -> None:
             now = _utcnow()
             row.status = ImageReviewStatus.RESOLVED
             row.resolution = ImageReviewResolution.CLEARED
-            row.note = f"{WITHDRAW_PREFIX}{verdict.reason}"
+            row.note = f"{prefix}{verdict.reason}"
             row.resolved_at = now
             row.updated_at = now
 
         return mutate
+
+    def in_transaction_for(
+        self, verdict: RejudgeVerdict, ctx: RejudgeContext
+    ) -> Callable[[AsyncSession], Awaitable[Sequence[dict[str, Any]]]] | None:
+        """AUTO (主选调整): ``thumb_urls`` 的重排与审核行结案、日志同一个写事务; 同一部片的第二行起顺序已经调好, 不再重排."""
+        lift = verdict.detail.get("lift")
+        if verdict.outcome is not RejudgeOutcome.AUTO or not isinstance(lift, dict) or verdict.metadata_id is None:
+            return None
+        metadata_id = verdict.metadata_id
+
+        async def write(session: AsyncSession) -> Sequence[dict[str, Any]]:
+            from ...db.repo_types import _utcnow
+
+            meta = await session.get(Metadata, metadata_id)
+            if meta is None or not meta.thumb_urls or meta.thumb_urls[0] != lift["front"]:
+                return []
+            before = list(meta.thumb_urls)
+            after = [lift["url"], *(u for u in before if u != lift["url"])]
+            meta.thumb_urls = after
+            meta.updated_at = _utcnow()
+            session.add(meta)
+            note_source(meta.number, meta.variant or "", "thumb_urls", origin="cover_rejudge", steps=[verdict.reason])
+            return [{"undo": UNDO_COVER_ORDER, "metadata_id": metadata_id, "before": before, "after": after}]
+
+        return write
+
+    async def apply(self, verdict: RejudgeVerdict, ctx: RejudgeContext) -> ApplyResult:
+        # 封面顺序是影片的值列: 改动要在第二层记录范围里 (记前后值与这次重审的原因)
+        async with lineage_write("cover_rejudge", note=verdict.reason):
+            result = await super().apply(verdict, ctx)
+        if result.applied and result.log_ids and verdict.metadata_id is not None:
+            log = await ctx.repo.get_rejudge_log(result.log_ids[0])
+            if log is not None and any(f.get("undo") == UNDO_COVER_ORDER for f in log.follow_ups):
+                result.follow_ups.extend(log.follow_ups)
+                await ctx.repo.notify_media_changed(verdict.metadata_id)
+        return result
