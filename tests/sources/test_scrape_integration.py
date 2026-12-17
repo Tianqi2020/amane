@@ -228,17 +228,11 @@ async def test_m2_local_nfo_fallback_keeps_the_failed_sites_attempts(
     attempts = await ao.history_rows(conn, "fetch_attempts")
     assert {a["site_key"] for a in attempts} >= {DMM, BUS}  # 兜底前主聚合的失败尝试没丢
     assert {s["site_key"] for s in await ao.history_rows(conn, "snapshots")} == {"local_nfo"}
-    # 名单只来自旧 NFO: 不写入 (留空), 转人工待审 (用户能在界面上看到并逐个决定)
+    # 名单只来自旧 NFO: 不写入 (留空), 标「演员不详」, 不留待审行 (用户 12-17 定)
     meta = await repo.get_metadata_by_number(NUMBER)
     assert meta is not None and meta.id is not None and not meta.actors
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
-    [review] = [r.review for r in rows if str(r.review.field) == "actors"]
-    assert (
-        review.status.value == "pending"
-        and "旧 NFO 演员待审" in review.reason
-        and "选「NFO」" in review.reason
-        and review.nfo_value
-    )
+    assert [r.review for r in rows if str(r.review.field) == "actors"] == []
 
 
 @pytest.mark.asyncio

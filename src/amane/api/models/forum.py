@@ -5,7 +5,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...db import TaskStatus
-from ...enums import ForumSource
+from ...enums import ForumPostOrder, ForumQuality, ForumSource
 from ...forum.state import LoginStatus
 from ...handlers import ForumBoardQuota, ForumSearchResult
 from .site_cookies import LoginWindowResponse
@@ -40,6 +40,9 @@ class ForumStatus(BaseModel):
     boards_read_at: datetime | None = Field(default=None, description="上面这份次数读取的时间")
     reset_at: datetime | None = Field(default=None, description="站方次数的下次重置时间 (北京时间 0 点)")
     next_auto_run: datetime | None = Field(default=None, description="下次定时任务的时间 (总开关关着为空)")
+    retry_at: datetime | None = Field(
+        default=None, description="因用户在用电脑 / 锁屏而推迟的搜索的下次重试时刻 (没有推迟为空)"
+    )
     tracking: ForumTrackingCounts
     last_run: ForumLastRun | None = None
 
@@ -94,6 +97,7 @@ class ForumLinkItem(BaseModel):
     board_name: str | None = None
     created_at: datetime | None = None
     has_subtitle: bool = Field(default=False, description="这条链接所在的帖子带外挂字幕文件")
+    quality: ForumQuality = Field(description="这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)")
     suggested_filename: str | None = Field(
         default=None,
         description="字幕条目: 下载时建议的文件名 (片库有这个番号的影片时是它的视频文件名 + 字幕后缀, 否则是规范番号 + 后缀)",
@@ -113,3 +117,4 @@ class ForumLinksResponse(BaseModel):
     items: list[ForumLinkGroup]
     total: int = Field(description="符合条件的番号总数")
     priority: list[ForumSource] = Field(description="当前的来源优先级 (设置里的顺序)")
+    post_order: ForumPostOrder = Field(description="当前的帖子顺序 (设置 forum.post_order)")

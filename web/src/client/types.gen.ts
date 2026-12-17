@@ -1106,6 +1106,13 @@ export type ActorUserTagsRequest = {
 };
 
 /**
+ * ActorsUnknown
+ *
+ * 「演员不详」的原因 (演员名单为空时): 用户 2026-12-17 定, 网上没给名单就留空 (旧 NFO 不作依据), 并要能筛选出来.
+ */
+export type ActorsUnknown = 'no_site_list' | 'only_male';
+
+/**
  * AgentCancelResponse
  */
 export type AgentCancelResponse = {
@@ -1659,6 +1666,7 @@ export type CompletenessEntry = {
      * Required
      */
     required: boolean;
+    reason?: ActorsUnknown | null;
 };
 
 /**
@@ -5472,9 +5480,25 @@ export type ForumConfig = {
      */
     source_priority?: Array<ForumSource>;
     /**
+     * 链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前
+     */
+    post_order?: ForumPostOrder;
+    /**
+     * Quality Priority
+     *
+     * 帖子清晰度的优先级 (靠前的优先, 从帖子标题里的 8K / 4K / 1440P (2K) / 1080P / 720P 与 60FPS 标记判断); 没列出的排在最后, 标题里没有标记的算「未知」
+     */
+    quality_priority?: Array<ForumQuality>;
+    /**
      * 后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头
      */
     window_mode?: ForumWindowMode;
+    /**
+     * Idle Minutes
+     *
+     * Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样). 0 = 不要求离开多久 (锁屏或全屏时仍然推迟)
+     */
+    idle_minutes?: number;
     /**
      * Proxy
      *
@@ -5574,6 +5598,10 @@ export type ForumLinkItem = {
      */
     has_subtitle?: boolean;
     /**
+     * 这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)
+     */
+    quality: ForumQuality;
+    /**
      * Suggested Filename
      *
      * 字幕条目: 下载时建议的文件名 (片库有这个番号的影片时是它的视频文件名 + 字幕后缀, 否则是规范番号 + 后缀)
@@ -5621,6 +5649,10 @@ export type ForumLinksResponse = {
      * 当前的来源优先级 (设置里的顺序)
      */
     priority: Array<ForumSource>;
+    /**
+     * 当前的帖子顺序 (设置 forum.post_order)
+     */
+    post_order: ForumPostOrder;
 };
 
 /**
@@ -5642,6 +5674,20 @@ export type ForumLoginInfo = {
      */
     window: LoginWindowResponse;
 };
+
+/**
+ * ForumPostOrder
+ *
+ * (fork) 同一番号的几个帖子怎么排.
+ */
+export type ForumPostOrder = 'subtitle_first' | 'quality_first';
+
+/**
+ * ForumQuality
+ *
+ * (fork) 论坛帖子标题里标出的清晰度 (含是否 60 帧), 见 ``forum.quality.parse_quality``.
+ */
+export type ForumQuality = '8k_60fps' | '8k' | '4k_60fps' | '4k' | '1440p_60fps' | '1440p' | '1080p_60fps' | '1080p' | '720p_60fps' | '720p' | 'unknown';
 
 /**
  * ForumRunResponse
@@ -5781,6 +5827,12 @@ export type ForumStatus = {
      * 下次定时任务的时间 (总开关关着为空)
      */
     next_auto_run?: string | null;
+    /**
+     * Retry At
+     *
+     * 因用户在用电脑 / 锁屏而推迟的搜索的下次重试时刻 (没有推迟为空)
+     */
+    retry_at?: string | null;
     tracking: ForumTrackingCounts;
     last_run?: ForumLastRun | null;
 };
@@ -6561,9 +6613,131 @@ export type ImageCandidate = {
 };
 
 /**
+ * ImageGroupCandidate
+ */
+export type ImageGroupCandidate = {
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Role
+     */
+    role: string;
+    /**
+     * Width
+     */
+    width?: number | null;
+    /**
+     * Height
+     */
+    height?: number | null;
+    /**
+     * Distance
+     */
+    distance?: number | null;
+    /**
+     * Review Id
+     */
+    review_id: number;
+};
+
+/**
+ * ImageGroupIssue
+ *
+ * 一部片的一条封面问题 (一行审核).
+ */
+export type ImageGroupIssue = {
+    /**
+     * Id
+     */
+    id: number;
+    kind: ImageReviewKind;
+    status: ImageReviewStatus;
+    resolution: ImageReviewResolution | null;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Note
+     */
+    note: string;
+};
+
+/**
+ * ImageGroupResolveResponse
+ */
+export type ImageGroupResolveResponse = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Resolved
+     */
+    resolved: Array<number>;
+};
+
+/**
  * ImageReviewAction
  */
 export type ImageReviewAction = 'choose' | 'keep' | 'keep_local';
+
+/**
+ * ImageReviewGroup
+ *
+ * 同一部片的封面待审合成的一张卡: 全部问题与全部候选 (主选、各站、本地, 同一张图只列一次).
+ */
+export type ImageReviewGroup = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    status: ImageReviewStatus;
+    /**
+     * Issues
+     */
+    issues: Array<ImageGroupIssue>;
+    /**
+     * Candidates
+     */
+    candidates: Array<ImageGroupCandidate>;
+    /**
+     * Rejudge Undoable
+     */
+    rejudge_undoable: boolean;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ImageReviewGroupListResponse
+ */
+export type ImageReviewGroupListResponse = {
+    /**
+     * Items
+     */
+    items: Array<ImageReviewGroup>;
+    /**
+     * Total
+     */
+    total: number;
+};
 
 /**
  * ImageReviewItem
@@ -9377,6 +9551,10 @@ export type MetadataDetailResponse = {
      */
     trailer_local_url?: string | null;
     /**
+     * Poster Crop Source
+     */
+    poster_crop_source?: string | null;
+    /**
      * Completeness
      */
     completeness?: Array<CompletenessEntry>;
@@ -9797,6 +9975,7 @@ export type MetadataListItem = {
      * Missing Source None
      */
     missing_source_none?: Array<CompletenessItem>;
+    actors_unknown?: ActorsUnknown | null;
     performer_flag?: PerformerFlagInfo | null;
     /**
      * Created At
@@ -10121,6 +10300,7 @@ export type MetadataResponse = {
      * Missing Source None
      */
     missing_source_none?: Array<CompletenessItem>;
+    actors_unknown?: ActorsUnknown | null;
     performer_flag?: PerformerFlagInfo | null;
     /**
      * Created At
@@ -14048,6 +14228,26 @@ export type RejudgeBatchUndoResponse = {
      * Task Id
      */
     task_id: number;
+    /**
+     * Undone
+     */
+    undone: number;
+    /**
+     * Failed
+     */
+    failed?: Array<RejudgeUndoFailure>;
+};
+
+/**
+ * RejudgeFilmUndoResponse
+ *
+ * 按影片整组撤销封面重审的结果.
+ */
+export type RejudgeFilmUndoResponse = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
     /**
      * Undone
      */
@@ -24836,6 +25036,34 @@ export type ListForumLinksResponses = {
 
 export type ListForumLinksResponse = ListForumLinksResponses[keyof ListForumLinksResponses];
 
+export type OpenForumPostData = {
+    body?: never;
+    path: {
+        /**
+         * Resource Id
+         */
+        resource_id: string;
+    };
+    query?: never;
+    url: '/api/forum/resources/{resource_id}/open';
+};
+
+export type OpenForumPostErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type OpenForumPostError = OpenForumPostErrors[keyof OpenForumPostErrors];
+
+export type OpenForumPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: unknown;
+};
+
 export type ForumLinkImageData = {
     body?: never;
     path: {
@@ -25197,6 +25425,78 @@ export type ListImageReviewsResponses = {
 
 export type ListImageReviewsResponse = ListImageReviewsResponses[keyof ListImageReviewsResponses];
 
+export type ListImageReviewGroupsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Pending
+         */
+        pending?: boolean;
+        /**
+         * Metadata Id
+         */
+        metadata_id?: number | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/reviews/images/groups';
+};
+
+export type ListImageReviewGroupsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListImageReviewGroupsError = ListImageReviewGroupsErrors[keyof ListImageReviewGroupsErrors];
+
+export type ListImageReviewGroupsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImageReviewGroupListResponse;
+};
+
+export type ListImageReviewGroupsResponse = ListImageReviewGroupsResponses[keyof ListImageReviewGroupsResponses];
+
+export type ResolveImageReviewGroupData = {
+    body: ImageReviewResolveRequest;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/reviews/images/groups/{metadata_id}/resolve';
+};
+
+export type ResolveImageReviewGroupErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveImageReviewGroupError = ResolveImageReviewGroupErrors[keyof ResolveImageReviewGroupErrors];
+
+export type ResolveImageReviewGroupResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImageGroupResolveResponse;
+};
+
+export type ResolveImageReviewGroupResponse = ResolveImageReviewGroupResponses[keyof ResolveImageReviewGroupResponses];
+
 export type ImageReviewLocalFileData = {
     body?: never;
     path: {
@@ -25334,6 +25634,36 @@ export type UndoRejudgeTaskResponses = {
 };
 
 export type UndoRejudgeTaskResponse = UndoRejudgeTaskResponses[keyof UndoRejudgeTaskResponses];
+
+export type UndoImageRejudgeFilmData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    url: '/api/reviews/rejudge-log/undo-image-film';
+};
+
+export type UndoImageRejudgeFilmErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UndoImageRejudgeFilmError = UndoImageRejudgeFilmErrors[keyof UndoImageRejudgeFilmErrors];
+
+export type UndoImageRejudgeFilmResponses = {
+    /**
+     * Successful Response
+     */
+    200: RejudgeFilmUndoResponse;
+};
+
+export type UndoImageRejudgeFilmResponse = UndoImageRejudgeFilmResponses[keyof UndoImageRejudgeFilmResponses];
 
 export type UndoRejudgeLogData = {
     body?: never;

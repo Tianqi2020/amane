@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import TypeAdapter
 
 from ...aggregate import compute_merge_updates
-from ...db.completeness import CompletenessState
+from ...db.completeness import CompletenessState, actors_unknown
 from ...db.completeness import evaluate as completeness_states
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
@@ -30,6 +30,7 @@ from ...handlers.scrape import pick_bound_file
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
+from ...media.cover_orient import crop_source
 from ...media.resource_store import ResourceStore
 from ...parsing import FilePhaseSummary as ParsedFilePhase
 from ...parsing import summarize_file_phases
@@ -111,6 +112,7 @@ async def build_metadata_responses(
                 "is_favorite": m.id is not None and m.id in favorites,
                 "missing": missing,
                 "missing_source_none": missing_source_none,
+                "actors_unknown": actors_unknown(m),  # (fork)
                 "performer_flag": flag_info(flags[m.id], include_silent=include_silent_flags)
                 if m.id in flags
                 else None,  # (fork)
@@ -510,15 +512,24 @@ async def get_metadata(
     required = config.hot.completeness.required
     states = completeness_states(metadata)
     missing, missing_source_none = _completeness_marks(metadata, required)
+    unknown = actors_unknown(metadata)  # (fork)
     return MetadataDetailResponse(
         completeness=[
-            CompletenessEntry(item=item, state=state, required=item in required) for item, state in states.items()
+            CompletenessEntry(
+                item=item,
+                state=state,
+                required=item in required,
+                reason=unknown if item is CompletenessItem.ACTORS else None,
+            )
+            for item, state in states.items()
         ],
         trailer_local_url=await _trailer_local_url(runtime.resource_store, metadata),
+        poster_crop_source=await crop_source(runtime.resource_store, metadata.poster_urls, metadata.thumb_urls),
         metadata=to_resp(MetadataResponse, metadata).model_copy(
             update={
                 "missing": missing,
                 "missing_source_none": missing_source_none,
+                "actors_unknown": unknown,
                 "file_count": len(files),
                 "file_phase": _file_phase_resp(
                     summarize_file_phases((file_phase_of(f) for f in files), metadata.content_type)
@@ -602,7 +613,9 @@ async def crop_poster_from_thumb(
         raise HTTPException(status_code=400, detail="无封面图可裁切")
 
     # 按像素框裁切封面, 写入派生 Resource
-    thumb_url = metadata.thumb_urls[0]
+    thumb_url = await crop_source(runtime.resource_store, metadata.poster_urls, metadata.thumb_urls)
+    if thumb_url is None:
+        raise HTTPException(status_code=400, detail="无封面图可裁切")
     box = (req.left, req.top, req.right, req.bottom)
     try:
         poster_url = await manual_crop_image(

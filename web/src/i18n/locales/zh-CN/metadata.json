@@ -879,6 +879,11 @@
     "badge": "缺 {{count}} 项",
     "badgeTitle": "缺 {{count}} 项必需信息",
     "sourceNone": "来源没有",
+    "actorsUnknown": {
+      "label": "演员不详",
+      "no_site_list": "网上没有名单",
+      "only_male": "只有男演员"
+    },
     "detailTitle": "信息完整度",
     "detailSummary": "必需项缺 {{count}} 项",
     "detailComplete": "必需项齐全",

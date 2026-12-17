@@ -52,14 +52,8 @@ async def _actor(app: FastAPI, name: str, *, scraped_at: datetime | None) -> int
         assert actor.id is not None
         actor_id = actor.id
         if scraped_at is not None:
-            session.add(
-                Task(
-                    type=TaskType.ACTOR_SCRAPE,
-                    status=TaskStatus.DONE,
-                    payload={"actor_id": actor_id},
-                    finished_at=scraped_at,
-                )
-            )
+            actor.last_scraped_at = scraped_at
+            session.add(actor)
             await session.commit()
     return actor_id
 
@@ -86,7 +80,7 @@ async def test_movie_pending_counts_by_last_judgment(client: HttpxClient, app: F
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_actor_pending_counts_by_last_done_scrape(client: HttpxClient, app: FastAPI) -> None:
+async def test_actor_pending_counts_by_last_scraped_at(client: HttpxClient, app: FastAPI) -> None:
     runtime = app.state.runtime
     await _actor(app, "旧", scraped_at=_EFFECTIVE - timedelta(days=1))
     await _actor(app, "新", scraped_at=_EFFECTIVE + timedelta(days=1))
@@ -94,6 +88,20 @@ async def test_actor_pending_counts_by_last_done_scrape(client: HttpxClient, app
 
     (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_ACTOR,))
     assert (status.total, status.pending) == (3, 2)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_actor_pending_survives_task_cleanup(client: HttpxClient, app: FastAPI) -> None:
+    """任务记录被清掉 (清除任务 / 保留期清理) 后, 演员的已重跑数不变: 依据是 ``Actor.last_scraped_at``, 不是任务表."""
+    runtime = app.state.runtime
+    await _actor(app, "新", scraped_at=_EFFECTIVE + timedelta(days=1))
+    await _actor(app, "旧", scraped_at=_EFFECTIVE - timedelta(days=1))
+    async with runtime.repo._write_session() as session:
+        for index in range(3):  # 只剩与演员无关的任务行; 演员刮削任务一条不留
+            session.add(Task(type=TaskType.ACTOR_SCRAPE, status=TaskStatus.DONE, payload={"actor_id": 9000 + index}))
+        await session.commit()
+    (status,) = await rule_change_statuses(runtime.repo, runtime.lineage_store, (_ACTOR,))
+    assert (status.total, status.pending) == (2, 1)
 
 
 @pytest.mark.asyncio(loop_scope="function")

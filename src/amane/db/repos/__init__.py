@@ -28,7 +28,13 @@ from .identity_reviews import (
     IdentityReviewRow,
     IdentityReviewsRepoMixin,
 )
-from .image_reviews import ImageAlreadyResolved, ImageFinding, ImageReviewRow, ImageReviewsRepoMixin
+from .image_reviews import (
+    ImageAlreadyResolved,
+    ImageFinding,
+    ImageReviewGroupRows,
+    ImageReviewRow,
+    ImageReviewsRepoMixin,
+)
 from .javlibrary_sync import JavlibrarySyncRepoMixin, LedgerEntry, LibrarySyncView, WantedRow  # (fork)
 from .libraries import LibrariesRepoMixin
 from .media import MediaRepoMixin
@@ -96,6 +102,7 @@ __all__ = [
     "IdentityReviewsRepoMixin",
     "ImageAlreadyResolved",
     "ImageFinding",
+    "ImageReviewGroupRows",
     "ImageReviewRow",
     "ImageReviewsRepoMixin",
     "JavlibrarySyncRepoMixin",

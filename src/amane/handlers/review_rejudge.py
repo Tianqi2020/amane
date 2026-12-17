@@ -25,6 +25,7 @@ from .protocol import TaskHandler, TaskResult
 if TYPE_CHECKING:
     from ..config import HotSettings
     from ..db.repository import Repository
+    from ..media.resource_store import ResourceStore
     from .hot_source import HotSource
 
 logger = structlog.get_logger()
@@ -33,11 +34,18 @@ __all__ = ["ReviewRejudgeHandler", "ReviewRejudgePayload", "ReviewRejudgeResult"
 
 
 class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult]):
-    def __init__(self, repo: Repository, hot: HotSettings, hot_source: HotSource | None = None) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        hot: HotSettings,
+        hot_source: HotSource | None = None,
+        resource_store: ResourceStore | None = None,
+    ) -> None:
         super().__init__(payload_t=ReviewRejudgePayload, result_t=ReviewRejudgeResult)
         self._repo = repo
         self._hot = hot
         self._hot_source = hot_source
+        self._resource_store = resource_store
 
     async def handle(self, payload: ReviewRejudgePayload) -> TaskResult[ReviewRejudgeResult]:
         # 重审器会反过来用 handlers 里的判定件 (演员艺名、旧 NFO 重试), 在函数内导入避免包级循环.
@@ -45,7 +53,7 @@ class ReviewRejudgeHandler(TaskHandler[ReviewRejudgePayload, ReviewRejudgeResult
         from ..reviews.rejudge.registry import build_rejudger
 
         hot = self._hot_source.hot() if self._hot_source is not None else self._hot
-        rejudger = build_rejudger(payload.kind, self._repo, hot)
+        rejudger = build_rejudger(payload.kind, self._repo, hot, self._resource_store)
         if rejudger is None:
             return TaskResult(False, error=f"类别 {payload.kind.value} 暂不支持重审")
         scope = RejudgeScope(ids=payload.ids, metadata_ids=payload.metadata_ids)

@@ -938,6 +938,11 @@
     "badgeTitle_one": "Missing {{count}} required item",
     "badgeTitle_other": "Missing {{count}} required items",
     "sourceNone": "not in source",
+    "actorsUnknown": {
+      "label": "Cast unknown",
+      "no_site_list": "no site lists a cast",
+      "only_male": "only male performers listed"
+    },
     "detailTitle": "Information completeness",
     "detailSummary_one": "Missing {{count}} required item",
     "detailSummary_other": "Missing {{count}} required items",

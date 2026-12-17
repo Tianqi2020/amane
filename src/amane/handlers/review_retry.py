@@ -84,9 +84,11 @@ from .actor_final import (
     merge_tidy,
     record_adopted,
     record_adopted_male,
+    record_online_only,
     record_screen_evidence,
     record_tidy_evidence,
 )
+from .actor_online import OnlineOnly, apply_online_only, online_only_decision
 from .conflict_rules import (
     ActorTidy,
     LegacyActorScreen,
@@ -321,6 +323,8 @@ class RulePass:
     adopted: Any
     written_lists: dict[str, list[str]]
     official_lists: Any
+    online_only: dict[MetadataField, OnlineOnly] = field(default_factory=dict)
+    """(fork) 演员按网上名单定的字段 (``actor_online.online_only_decision``)."""
 
 
 async def plan_rule_pass(  # (fork) 自 ``ReviewRetryService._retry_fields`` 抽出, 重试与重审共用
@@ -446,6 +450,22 @@ async def plan_rule_pass(  # (fork) 自 ``ReviewRetryService._retry_fields`` 抽
         if males:
             screen = dataclasses.replace(screen, original=list(r.nfo_value))
         plan.screens[r.field] = screen
+        # (fork) 演员只看网上来源: 网上有名单就按网上定 (与刮削同一个函数), 旧 NFO 独有的人已由筛选去掉并留记录.
+        decision = await online_only_decision(
+            comparison,
+            ctx,
+            site_lists,
+            written_lists=plan.written_lists,
+            dropped=list(screen.unsupported) if screen.dropped else (),
+            snapshots=written,
+        )
+        if decision is not None:
+            comparisons[i] = apply_online_only(
+                dataclasses.replace(comparison, nfo=screen.kept) if screen.dropped else comparison, decision
+            )
+            screened[r.field] = decision.ruling
+            plan.online_only[r.field] = decision
+            continue
         if screen.pending:
             screened[r.field] = pending_ruling(screen)
         elif screen.dropped:
@@ -886,7 +906,12 @@ class ReviewRetryService:
                 assert new.choice is not None
                 assert review.nfo_value is not None and review.online_value is not None
                 nfo_side = comparison.nfo if comparison.nfo is not None else review.nfo_value
-                value: FieldValue = chosen_value(new.choice, nfo_side, review.online_value, comparison.majority)
+                online_side = (
+                    comparison.online
+                    if review.field is MetadataField.ACTORS and isinstance(comparison.online, list)
+                    else review.online_value
+                )
+                value: FieldValue = chosen_value(new.choice, nfo_side, online_side, comparison.majority)
                 value = clean_chosen_tags(review.field, value, self._get_tag_rules(), meta.number)
                 if (
                     review.field is MetadataField.ACTORS
@@ -918,6 +943,7 @@ class ReviewRetryService:
                 new.nfo_value = list(review.nfo_value) if isinstance(review.nfo_value, list) else new.nfo_value
                 if (screen := screens.get(review.field)) is not None:
                     record_screen_evidence(new, screen)
+                record_online_only(new, plan.online_only.get(review.field))
                 tidy_ = merge_tidy(tidies.get(review.field, ActorTidy()), male_removed.get(review.field, []))
                 if tidy_.removed and isinstance(review.nfo_value, list):
                     record_tidy_evidence(new, tidy_, review.nfo_value)

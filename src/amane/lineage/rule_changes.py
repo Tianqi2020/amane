@@ -8,11 +8,13 @@
 - 影片: 第二层 ``identity_judgments`` 里这部片 (``metadata_id``) 最近一次判定的 ``created_at``. 每次刮削 / 窄化 / 用户点选都会
   写一条判定, 所以它就是「最后一次按规则处理」的时间; 不用 ``Metadata.updated_at`` (任何手改都会动它). 没有任何判定记录的
   (旧数据、第二层写失败) 一律算「还没重跑」.
-- 演员: 第二层不记演员, 用「该演员最近一次完成 (DONE) 的 ``actor_scrape`` 任务的 ``finished_at``」.
+- 演员: 第二层不记演员, 用 ``Actor.last_scraped_at``. ``ActorScrapeHandler.handle`` 在演员刮削结束时写它 (成功、失败、抛错都写, 取消不写; 离线重算排出的演员刮削也一样会写, 只是那一次没有联网拿新资料),
+  所以它是「最近一次演员刮削结束」的时间, 不依赖任务记录 (任务记录会被清理, 清掉之后不再丢).
 
 比较口径是 ``对象最近处理时间 < 规则生效时间`` (生效时间取合入主线的时刻). **局限**: 这是时间比较, 不是「这次处理确实用了这条规则」的记录:
-(1) 只刮削了却没走到这条规则的分支, 也算已重跑 (规则的影响面不是全体对象时, 数字偏小); (2) 批量清除任务记录会让演员
-被算成未重跑 (数字偏大, 刮削 / 演员刮削任务在补全来源库做过之前本来就保留); (3) 判定记录晚于规则生效但跑的是旧进程
+(1) 只刮削了却没走到这条规则的分支, 也算已重跑 (规则的影响面不是全体对象时, 数字偏小); (2) 演员的时间戳在刮削失败时也会更新, 刮削全部失败的演员
+也被算成已重跑 (数字偏小); 迁移 ``a5e18c3d7b92`` 给当时已有快照或做过演员刮削的演员补记了迁移执行当天的时间, 所以规则在此之前生效、
+且之后没真正重刮的演员, 也会被算成已重跑 (数字偏小); (3) 判定记录晚于规则生效但跑的是旧进程
 (开发版没重启) 时会被算成已重跑. 要精确到「用了哪条规则」, 得在判定行里记规则版本, 本期不做.
 """
 
@@ -104,11 +106,7 @@ async def rule_change_statuses(
     movie_ids = await repo.live_metadata_ids() if any(c.subject == "movie" for c in changes) else []
     actor_ids = await repo.all_actor_ids() if any(c.subject == "actor" for c in changes) else []
     movie_times = await _last_judgment_times(store) if store is not None and movie_ids else None
-    actor_times = (
-        await repo.last_done_task_times(TaskType.ACTOR_SCRAPE, "actor_id")
-        if any(c.subject == "actor" for c in changes)
-        else {}
-    )
+    actor_times = await repo.actor_last_scraped_times() if any(c.subject == "actor" for c in changes) else {}
     out: list[RuleChangeStatus] = []
     for change in changes:
         if change.subject == "movie":

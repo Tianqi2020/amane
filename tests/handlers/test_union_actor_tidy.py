@@ -46,6 +46,19 @@ def _pending_policy(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("amane.handlers.conflict_rules.LEGACY_ONLY_ACTOR_POLICY", LegacyActorPolicy.PENDING)
 
 
+@pytest.fixture(autouse=True)
+def _without_online_only_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    """用户 12-17 起演员冲突只看网上来源 (``actor_online``): 网上有名单, 或整理后为空 (只有占位名 / 男演员) 时都按网上定, 大模型不再选并集 / 保留 NFO,
+    网上一侧什么都没有时是 NFO_ONLY (不进冲突). 本文件测的是收口 (``tidy_actor_decision``) 对并集 / 保留 NFO 裁决的处理 (函数仍在, 流水线里只有
+    绕过那条规则才走到), 所以这里的流水线测试关掉它, 保留这条路径的覆盖; 新规则下三条路径 (刮削 / 重试 / 重审) 的一致性见 ``test_actors_online_only.py``."""
+
+    async def off(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("amane.handlers.scrape.online_only_decision", off)
+    monkeypatch.setattr("amane.handlers.review_retry.online_only_decision", off)
+
+
 UNION = Ruling(choice=Choice.UNION, confidence=0.9, reason="合并")
 
 
