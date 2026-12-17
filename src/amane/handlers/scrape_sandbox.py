@@ -116,6 +116,8 @@ class Sandbox:
     variant: str = ""
     gate: OfflineGate = field(default_factory=OfflineGate)
     outcome: SandboxOutcome | None = None
+    online_not_found: bool = False
+    """刮削在「所有来源都没给出元数据」处失败 (``未找到元数据``): 结构化标志, 重算据此判 ``no_online_source``, 不看错误文案."""
     side_effects_blocked: list[str] = field(default_factory=list)
     """沙盒里跳过的写操作 (名字去重保序); 只记这次真的会走到的."""
     blocked_writes: list[str] = field(default_factory=list)
