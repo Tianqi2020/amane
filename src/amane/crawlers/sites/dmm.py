@@ -49,7 +49,7 @@ from ..models import (
     film_actors,
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
-from ..preferred_id import preferred_for, same_cid
+from ..preferred_id import cid_of, is_physical_page, preferred_for, same_product
 from ..r18dev.repository import R18Repository
 from ..same_number import Candidate, Selection, hint_supports, path_clue, report_undecided, select_by_evidence
 from ..work_number import split_cid_number, split_digital_cid
@@ -505,21 +505,36 @@ class DmmCrawler(Crawler):
         return result
 
     def _pinned_url(self, urls: Sequence[str], query: SearchQuery) -> str | None:
-        """(fork) ``query.preferred_ids`` 里库里已核实的商品编号对应的候选地址; 候选里没有 (回落到原选法, 记 debug) 或没有偏好为 ``None``.
-        选中的不是排第一的候选时记一条 info (启发式本来会选的只按搜索排序算, hint / 片长挑页要多抓页面, 这里不重算)."""
+        """(fork) ``query.preferred_ids`` 里库里已核实的商品 (cid 相同、配信 / 通販相同) 对应的候选地址; 候选里没有 (回落到原选法, 记 debug) 或没有偏好为 ``None``.
+
+        钉住时本来会按 hint / 文件片长挑页的, 记一条 info 写明跳过了哪一步 (这些挑页要多抓页面, 这里不重算它会选谁)."""
         wanted = preferred_for(query, SiteName.DMM.value)
         if wanted is None:
             return None
-        pinned = next((url for url in urls if same_cid(self._url_content_id(url), wanted)), None)
+        if is_physical_page(
+            wanted
+        ):  # 钉在通販页上会让配信页再也合并不进来 (配信页可能只是当时请求失败): 照常选页、照常合并
+            self.logger.debug("preferred page is a physical page, not pinned", number=query.number)
+            return None
+        pinned = next((url for url in urls if same_product(url, wanted)), None)
         if pinned is None:
-            self.logger.debug("preferred content_id not among candidates", number=query.number, content_id=wanted)
-        elif pinned != urls[0]:
+            self.logger.debug(
+                "preferred content_id not among candidates", number=query.number, content_id=cid_of(wanted)
+            )
+            return None
+        skipped = []
+        if query.hint is not None and not query.hint.weak and len(urls) > 1:
+            skipped.append("hint_pick")
+        if query.file_duration is not None and len(urls) > 1:
+            skipped.append("duration_pick")
+        if skipped or pinned != urls[0]:
             self.logger.info(
-                "verified content_id overrides the heuristic pick",
+                "verified content_id pinned the primary page",
                 number=query.number,
-                content_id=wanted,
-                heuristic=self._url_content_id(urls[0]),
-                heuristic_basis="search_order",
+                content_id=cid_of(wanted),
+                skipped=skipped,
+                search_first=self._url_content_id(urls[0]),
+                search_first_differs=pinned != urls[0],
             )
         return pinned
 
