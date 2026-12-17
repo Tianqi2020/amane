@@ -549,7 +549,8 @@ def edition_ref(
 _REMASTER_MARK = re.compile(
     r"(?:AI|ＡＩ)?\s*リマスター|4K\s*(?:リマスター|高画質|UHD)|AI\s*(?:高画質|アップコン|化)|高画質化"
 )
-_REISSUE_MARK = re.compile(r"再販|再版|廉価版|アウトレット|復刻|アンコール版|ベスト版")
+_REISSUE_MARK = re.compile(r"再販|再版|廉価版|復刻|アンコール版|ベスト版|【[^】]*アウトレット[^】]*】")
+"""「アウトレット」只认【】括号里的商品标注 (DMM / 駿河屋的写法); 正文里的「アウトレットモール」等不当再版标记."""
 _PACKAGING_MARK = re.compile(r"[+＋]\s*通販限定特典(?:付き?)?|通販限定特典付き?|特典(?:DVD|ディスク)?付き?|生写真付き?")
 _BLURAY_MARK = re.compile(r"[（(]\s*(?:ブルーレイディスク|Blu-?ray(?:\s*Disc)?)\s*[）)]", re.IGNORECASE)
 """标题里的蓝光标记 (DMM 蓝光商品的标题尾巴「（ブルーレイディスク）」). 「（BOD）」由「标题清洗词表」(``DEFAULT_TITLE_NOISE_PATTERNS``) 管, 用户可改, 不在这里."""

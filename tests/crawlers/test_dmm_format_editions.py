@@ -174,6 +174,7 @@ def test_outlet_title_marks_a_reissue_and_is_stripped() -> None:
     """GVG-450: 通販页 7gvg450 的标题带「【アウトレット】」(廉价再发版): 是再版标记, 取标题时整段去掉."""
     assert marker_kind("【アウトレット】タイトル 出演者") is K.REISSUE
     assert strip_edition_markers("【アウトレット】タイトル 出演者") == "タイトル 出演者"
+    assert marker_kind("アウトレットモールで会った人妻") is None  # 正文里的词不是商品标注
 
 
 @pytest.mark.asyncio

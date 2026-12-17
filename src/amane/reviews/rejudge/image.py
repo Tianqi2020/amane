@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ...aggregate.actor_merge import site_group
 from ...crawlers.editions import cid_edition_kind, image_cid, url_names_number
 from ...db.models import (
     ImageReview,
@@ -35,6 +36,7 @@ from ...lineage.store import VALUES
 from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE, CoverFacts, distance, read_cover
 from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lift
 from ...media.cover_ratio import short_hash
+from ...media.cover_watermark import is_watermarked_url
 from ...media.placeholders import is_placeholder_url
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
@@ -257,7 +259,9 @@ async def plan_majority_cover(
 
     只在能核对时才有结论 (否则 ``None``, 各行照常判): 主选是 ``thumb_urls`` 第一张且封面字段没锁、主选的商品编号不带特典 / 重制后缀
     (特典版自己的封面本来就与普通版不同)、两方的文件缓存里都有 (不联网)、新主选在 ``thumb_urls`` 里且第二层没记它是降级 / 被换掉的图.
-    复用现有的差异阈值 ``MISMATCH_DISTANCE`` 与横竖同类规则; 多数不唯一 (两簇一样大) 不调整."""
+    复用现有的差异阈值 ``MISMATCH_DISTANCE`` 与横竖同类规则. 票按独立站点组数 (``site_group``) 算: 本地图不是独立来源, 不单独计票, 多数一方至少要有
+    两个站点组的远端图; 多数不唯一 (两簇票数一样) 不调整; 赢家选多数里第一张干净图, 只有带水印的 javdb 图加本地副本时不调整
+    (``media.cover_watermark``)."""
     urls = list(meta.thumb_urls)
     if len(urls) < 2 or any(str(p.get("url")) != urls[0] for r in rows if (p := _primary(r)) is not None):
         return None
@@ -272,17 +276,24 @@ async def plan_majority_cover(
     front_size = _size_of(primary)
     if primary is None or front_size is None:
         return None
-    # 投票的图: 别的站封面 (去重) 与本地图; 只算与主选同类 (横 / 竖 / 方) 的
+    # 投票的图: 别的站的封面 (去重) 与本地图; 只算与主选同类 (横 / 竖 / 方) 的. 本地图不是独立来源 (多半就是从某个站下载的), 自己不算票
     voters: dict[str, Size] = {}
+    sites: dict[str, str] = {}
+    local_urls: set[str] = set()
     for row in mismatch_rows:
         for cand in row.candidates:
             role = cand.get("role")
             size = _size_of(cand)
             if role not in ("other", "local") or size is None or not comparable(front_size, size):
                 continue
-            if role == "other" and is_placeholder_url(str(cand.get("url"))):
+            url = str(cand.get("url"))
+            if role == "other" and is_placeholder_url(url):
                 continue  # 「没有图」占位图不是封面, 不参加表决
-            voters.setdefault(str(cand.get("url")), size)
+            voters.setdefault(url, size)
+            if role == "local":
+                local_urls.add(url)
+            else:
+                sites.setdefault(url, str(cand.get("site") or ""))
     if len(voters) < 2:
         return None
     front_facts = await _facts_of(store, front)
@@ -290,7 +301,7 @@ async def plan_majority_cover(
         return None
     facts: dict[str, CoverFacts] = {}
     for url in voters:
-        got = await asyncio.to_thread(read_cover, Path(url)) if url not in urls else await _facts_of(store, url)
+        got = await asyncio.to_thread(read_cover, Path(url)) if url in local_urls else await _facts_of(store, url)
         if got is None:
             return None  # 有一张读不到就不下结论 (票数不全)
         facts[url] = got
@@ -304,13 +315,19 @@ async def plan_majority_cover(
                 break
         else:
             clusters.append([url])
-    clusters.sort(key=len, reverse=True)
+
+    def votes(cluster: list[str]) -> int:
+        """一簇的票数 = 其中远端图所在的独立站点组数 (本地图与同簇的站只算一票, 本地图自己没有票)."""
+        return len({site_group(sites[u]) for u in cluster if u not in local_urls})
+
+    clusters.sort(key=votes, reverse=True)
     best = clusters[0]
-    if len(best) < 2 or (len(clusters) > 1 and len(clusters[1]) == len(best)):
+    if votes(best) < 2 or (len(clusters) > 1 and votes(clusters[1]) == votes(best)):
         return None
-    winner = next((u for u in urls[1:] if u in best), None)
+    # 赢家取多数里第一张干净的远端图 (javdb 的封面中央压着水印); 只有带水印的图 + 本地副本时不调整
+    winner = next((u for u in urls[1:] if u in best and u not in local_urls and not is_watermarked_url(u)), None)
     if winner is None:
-        return None  # 多数里没有一张在封面候选表里 (只有本地图), 调不了
+        return None
     excluded = await lift_exclusions(meta)
     if excluded is None or winner in excluded:
         return None
@@ -323,7 +340,7 @@ async def plan_majority_cover(
     if blocked is not None:
         return blocked
     reason = (
-        f"{head}, 其中 {len(best)} 张彼此一致 (差异均小于 {MISMATCH_DISTANCE}): "
+        f"{head}, 其中 {len(best)} 张彼此一致 (差异均小于 {MISMATCH_DISTANCE}, 来自 {votes(best)} 个独立站点组, 本地图不单独计票): "
         f"按少数服从多数把它们当中的一张调为主选封面, 原主选保留在候选表里, 这部片的封面待审随之结案"
     )
     return LiftPlan(lift, reason)
