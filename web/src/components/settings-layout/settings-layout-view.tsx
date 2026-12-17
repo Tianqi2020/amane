@@ -74,7 +74,19 @@ export function SettingsNav({
     );
   }
   return (
-    <Paper withBorder p="xs" w={220} style={{ position: "sticky", top: 12, flexShrink: 0 }}>
+    <Paper
+      withBorder
+      p="xs"
+      w={220}
+      // (fork) 分组栏比视口高时自己滚动: 贴在顶栏下方, 高度不超过视口, 不用把右侧内容滚到底.
+      style={{
+        position: "sticky",
+        top: "calc(var(--app-shell-header-height, 0px) + 12px)",
+        maxHeight: "calc(100dvh - var(--app-shell-header-height, 0px) - 24px)",
+        overflowY: "auto",
+        flexShrink: 0,
+      }}
+    >
       <Stack gap={2}>
         {groups.map((group, index) => (
           <Stack key={group.id} gap={2} mt={index === 0 ? 0 : "sm"}>
@@ -105,6 +117,7 @@ export function SettingsPageBody({
   onSave,
   saving,
   serverErrors,
+  saved,
 }: {
   page: ResolvedPage;
   /** (fork) 打开时滚到的块锚点 (旧页 id 的链接并入合并页后落在对应块). */
@@ -113,6 +126,8 @@ export function SettingsPageBody({
   onSave: (section: string, patch: Record<string, unknown>) => void;
   saving: boolean;
   serverErrors: Record<string, string>;
+  /** (fork) 最近一次保存成功的 section 与时间, 交给对应表单在新值到达后重置. */
+  saved?: { section: string; at: number };
 }) {
   const label = useLabels();
   const single = page.blocks.length === 1;
@@ -184,6 +199,7 @@ export function SettingsPageBody({
                 onSave={(patch) => onSave(block.section, patch)}
                 saving={saving}
                 serverErrors={serverErrors}
+                savedAt={saved?.section === block.section ? saved.at : undefined}
                 advancedKeys={block.advanced}
                 advancedLabel={label.advanced}
               />

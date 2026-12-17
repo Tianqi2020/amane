@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { listTasks, restartServer } from "@/client/sdk.gen";
 import { extractErrorMessage } from "@/lib/api-error";
 import { confirm } from "@/lib/confirm";
+import { notificationColor } from "@/lib/ui-colors";
 
 /**
  * 重启服务器: 先查运行中的任务并确认, 确认后才重启 (仅监督者在场时后端放行).
@@ -31,12 +32,15 @@ export function useRestartServer() {
     },
     onSuccess: (did) => {
       if (did) {
-        notifications.show({ color: "blue", message: t("about.restarting") });
+        notifications.show({
+          color: notificationColor("submitted"),
+          message: t("about.restarting"),
+        });
       }
     },
     onError: (error) => {
       notifications.show({
-        color: "red",
+        color: notificationColor("error"),
         message: extractErrorMessage(error, t("toast.operationFailed")),
       });
     },
