@@ -112,11 +112,15 @@
     "allowModelNote": "打开后重算会真的请求翻译 / 裁决模型 (产生费用与耗时); 默认关闭, 需要模型的字段只记「需要模型」.",
     "noRuns": "还没有运行记录.",
     "noResults": "没有符合条件的结果.",
+    "selectRow": "选择 {{number}}",
     "col": {
       "run": "运行",
       "scope": "范围",
       "progress": "进度",
-      "updated": "更新时间"
+      "updated": "更新时间",
+      "number": "番号",
+      "status": "状态",
+      "changed_fields": "变了的字段"
     },
     "state": {
       "running": "进行中",
