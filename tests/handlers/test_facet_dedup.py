@@ -1555,7 +1555,9 @@ async def test_same_dmm_id_mask_and_full_name_merge_even_when_the_mask_rule_is_o
         + [(f"M{i}", masked, "J", _snap("dmm", masked, "77")) for i in range(2)],
     )
     await FacetDedupHandler(repo, _unmask_hot(enabled=False)).handle(FacetDedupPayload(kind=FacetKind.SERIES))
-    assert len(await _entity_names(repo, FacetKind.SERIES)) == 1
+    assert await _entity_names(repo, FacetKind.SERIES) == [masked]  # 规则 c: 没有网上片名证据, 取打码的 DMM 写法
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert "规则 c" in (row.reason or "")
     pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert pending == []
 
@@ -2780,7 +2782,7 @@ def test_split_year_suffix_rules() -> None:
 
     assert split_year_suffix("AV OPEN 2014") == ("AV OPEN", 2014)
     assert split_year_suffix("AV OPEN2015年") == ("AV OPEN", 2015)
-    assert split_year_suffix("FC2 2018") == ("FC2", 2018)
+    assert split_year_suffix("FC2 2018") is None  # base 末尾是数字不算
     assert split_year_suffix("XY 2030", now_year=2029) == ("XY", 2030)  # 当年 +1
     assert split_year_suffix("XY 2031", now_year=2029) is None
     assert split_year_suffix("XY 1979") is None
@@ -2793,3 +2795,13 @@ def test_split_year_suffix_rules() -> None:
 
 async def _series_run_kind(repo: Repository, kind: Literal[FacetKind.STUDIO]) -> None:
     await FacetDedupHandler(repo, _hot(FacetDedupConfig(auto_merge=True))).handle(FacetDedupPayload(kind=kind))
+
+
+def test_mask_fill_ignores_text_before_a_leading_mask() -> None:
+    """打码在名字开头时, 前面的空白 / 括号后的字不算填的字."""
+    from amane.handlers.series_mask_naming import _fill, _fill_pattern
+
+    pattern = _fill_pattern("○○キャンプNTR")
+    assert pattern is not None
+    assert _fill(pattern, "【新作】 町内キャンプNTR 夏") == "町内"
+    assert _fill(pattern, "町内 キャンプNTR") == "町内"

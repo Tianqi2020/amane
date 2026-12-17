@@ -40,17 +40,17 @@ def _fill_pattern(masked: str) -> re.Pattern[str] | None:
             end = index
             while end < len(text) and text[end] in MASK_CHARS:
                 end += 1
-            parts.append(f"(.{{{end - index}}})" if end >= len(text) else "(.{1,8}?)")
+            parts.append(f"(.{{{end - index}}})" if end >= len(text) else "([^\\s()（）「」『』\\[\\]【】]{1,8}?)")
             runs += 1
             index = end
         else:
             parts.append(re.escape(text[index]))
             index += 1
-    return re.compile("".join(parts)) if runs else None
+    return re.compile(r"\s*".join(parts)) if runs else None  # 片名里字与字之间可以夹空白, 但打码处填的字不含空白 / 括号
 
 
 def _fill(pattern: re.Pattern[str], text: str) -> str | None:
-    found = pattern.search(_squash(text))
+    found = pattern.search(text)
     if found is None:
         return None
     value = "".join(found.groups())
@@ -79,7 +79,7 @@ def decide_name(
                 "a",
                 f"打码处在 {len(samples)} 部片的片名里填的字 {len(distinct)} 种各不相同, 是泛指写法, 取 DMM 写法「{dmm_name}」: {shown}",
             )
-    full_fill = _fill(pattern, full) if pattern.search(_squash(full)) else None
+    full_fill = _fill(pattern, full) if pattern.search(full) else None
     full_films = [s for s in samples if s[1] == full]
     fills_here = {f for *_x, f in samples}
     if not restore_block and full_fill and full_films and fills_here == {full_fill}:

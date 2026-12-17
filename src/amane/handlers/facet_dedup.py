@@ -102,6 +102,8 @@ _MAX_CANDIDATE = 8
 """规则候选一组最多这么多个名字; 更多的前后缀撞车太含糊, 留给大模型从整份名单里判断."""
 _YEAR_KINDS = frozenset({FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES})
 _YEAR_SUFFIX = re.compile(r"^(?P<base>.+?)(?:[\s\u3000\-－‐‑–—_・/:：]+|(?<=\D))(?P<year>\d{4})年?$")
+_COUNT_TAIL = re.compile(r"\d+[^\d\s]{1,3}$")
+_YEAR_RANGE_TAIL = re.compile(r"\d{4}\s*[\-－‐‑–—~～]\s*\d{4}年?$")
 _MIN_YEAR_BASE = 2
 _FIRST_YEAR = 1980
 
@@ -115,6 +117,8 @@ def split_year_suffix(name: str, *, now_year: int | None = None) -> tuple[str, i
     year, base = int(match["year"]), match["base"].strip()
     if not _FIRST_YEAR <= year <= (now_year or datetime.now(UTC).year) + 1 or len(base) < _MIN_YEAR_BASE:
         return None
+    if base[-1].isdigit() or _COUNT_TAIL.search(base) or _YEAR_RANGE_TAIL.search(name.strip()):
+        return None  # ``Best 2015-2018`` / ``2015-2018`` 是区间, ``vol.2 2014`` 末尾是别的数字, ``20連発2014`` 是数量词
     return base, year
 
 
@@ -1151,12 +1155,21 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 # (fork) 对不上打码规则 (长度不同 / 形状像但不是同一个字 / 还原开关关着): 同一个 DMM 编号下一律自动合并,
                 # 成员里有 DMM 写法用它, 没有就用打码写法; 片商冲突与用户驳回过的照旧不自动 (_record_group / _studio_conflict).
                 names_all = sorted(names_here)
-                keep = current[0] if current else next(e.name for e in members if e.name not in {f.name for f in fulls})
+                masked_names = [e.name for e in members if e.name != fulls[0].name]
+                dmm_masked = next((n for n in current if n in masked_names), masked_names[0])
+                naming = decide_name(
+                    masked_names,
+                    fulls[0].name,
+                    dmm_masked,
+                    run.film_titles,
+                    restore_block=self._restore_block(fulls[0].name, masked_names),
+                )
+                keep = naming.canonical
                 await self._record_group(
                     run,
                     members,
                     declined,
-                    reason=f"DMM 系列编号 {series_id} 相同, 打码 / 通配写法与完整写法「{fulls[0].name}」对不上打码规则, 取{'DMM' if current else '打码'}写法「{keep}」: {listed}",
+                    reason=f"DMM 系列编号 {series_id} 相同, 打码 / 通配写法与完整写法「{fulls[0].name}」对不上打码规则, 取「{keep}」(规则 {naming.rule}: {naming.reason}): {listed}",
                     source=FacetDedupSource.UNMASK,
                     auto=not self._studio_conflict(run, names_all),
                     prefer=keep,
