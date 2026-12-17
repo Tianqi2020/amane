@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { getRestartPendingOptions } from "@/client/@tanstack/react-query.gen";
 import { useRestartServer } from "@/hooks/use-restart-server";
+import { toneColor } from "@/lib/ui-colors";
 
 /** 设置字段路径 → 设置页上的名字; 没登记名字 (如按站点的子项) 就显示路径. */
 export function useRestartFieldLabel() {
@@ -24,14 +25,14 @@ export function RestartPendingBanner() {
   if (fields.length === 0) return null;
   const names = fields.map(label).join(t("restartPending.separator"));
   return (
-    <Alert color="yellow" variant="light" icon={<IconRotateClockwise size={18} />}>
+    <Alert color={toneColor("warning")} variant="light" icon={<IconRotateClockwise size={18} />}>
       <Group justify="space-between" wrap="nowrap" gap="md">
         <Text size="sm">{t("restartPending.banner", { count: fields.length, names })}</Text>
         {pending.data?.can_restart ? (
           <Button
             style={{ flexShrink: 0 }}
             size="xs"
-            color="yellow"
+            color={toneColor("warning")}
             variant="light"
             loading={restart.isPending}
             onClick={() => restart.mutate(undefined)}
