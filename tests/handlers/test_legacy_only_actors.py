@@ -10,7 +10,7 @@ import pytest
 from amane.aggregate.actor_merge import ActorEntity
 from amane.aggregate.models import AggregatedMetadata
 from amane.crawlers.models import FilmActor, MediaMetadata
-from amane.db.models import RULE_REASON_PREFIX, NfoReviewChoice, NfoReviewStatus
+from amane.db.models import NfoReviewChoice, NfoReviewStatus
 from amane.enums import MetadataField
 from amane.handlers import ScrapeHandler, ScrapePayload
 from amane.handlers.conflict_rules import (

@@ -523,6 +523,8 @@ def flag_legacy_only_pending(
     review.choice = None
     review.confidence = None
     review.reason = reason
+
+
 """旧 NFO 有、网上没有的演员 (网上整份没有演员的片) 的待审行理由开头."""
 
 
