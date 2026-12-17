@@ -239,6 +239,14 @@ class SeriesRefreshHandler(TaskHandler[SeriesRefreshPayload, SeriesRefreshResult
             return None
         run.consecutive_failures = 0
         if found is None:
+            # 按名字解析不出时用本地影片反查: 影片的番号大多出现在某个清单的作品里 (门槛见 ``catalog_by_films``).
+            by_films = await self._repo.find_catalog_by_films(ref.name)
+            if by_films is not None:
+                found = SourceSeries(id=by_films.dmm_series_id, name=by_films.name)
+                logger.info(
+                    "series linked by films", series=ref.name, catalog=by_films.catalog_id, matched=by_films.matched
+                )
+        if found is None:
             run.unresolved += 1
             await self._repo.mark_series_unresolved(ref.id, "r18 镜像与 DMM 都没有找到这个系列的 DMM 系列 ID")
             return None
