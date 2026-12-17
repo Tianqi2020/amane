@@ -2421,7 +2421,7 @@ async def _fetch_one(
                 break
 
     def _reuse_frozen(
-        snap: Mapping[str, Any] | None, *, record_hit: bool = True
+        snap: Mapping[str, Any] | None, *, record_hit: bool = True, keep_marked: bool = False
     ) -> tuple[FetchNode, MediaMetadata | None]:
         """这个站这次没发请求: 库里的快照 (含 ``_stale``) 原样保留, 有可用的照常参与聚合, 记缓存命中; 没有就当没取到, 什么都不记."""
         if snap and site in RESCUE_SOURCE_IDS and site not in on_demand and is_rescue_rejudgeable(snap):
@@ -2434,8 +2434,8 @@ async def _fetch_one(
                 return node, None
         if frozen is not None:
             frozen.add(site)
-        if snap and needs_refetch_mark(snap) and not is_identity_marked(snap):
-            # 降级 (同作品、不同商品) / 存疑的快照: 数据本来就当证据照常用, 「缓存模式重新请求」只是为了修错商品; 这次不请求, 就别把它整站丢掉
+        if keep_marked and snap and needs_refetch_mark(snap) and not is_identity_marked(snap):
+            # (只读快照的站, 不含按需站前两段) 降级 (同作品、不同商品) / 存疑的快照: 数据本来就当证据照常用, 「缓存模式重新请求」只是为了修错商品; 这次不请求, 就别把它整站丢掉
             # (作品级字段 ── 导演 / 系列 / 演员 / 评分 / 链接 ── 全靠它), 去掉标记按现行规则重新判一遍. 排除 / 身份未定的 (另一部片) 照旧不进聚合.
             bare = {k: v for k, v in snap.items() if k != IDENTITY_MARK}
             if retry_decision(bare) not in ("skip", "refetch"):
@@ -2455,7 +2455,7 @@ async def _fetch_one(
     stored = cached or _find_snapshot(_FROZEN_RAW.get(), site, lang)
     known_url = None if site in _FRESH_SITES.get() else _known_url(stored)
     if site in _CACHE_ONLY_SITES.get():
-        return _reuse_frozen(stored)
+        return _reuse_frozen(stored, keep_marked=True)
     if site in on_demand and not live:
         # 按需站前两段不请求 (第三段才按触发条件决定), 有旧快照照常参与字段聚合; 不记缓存命中 (不是这次的取回结果).
         return _reuse_frozen(stored, record_hit=False)
