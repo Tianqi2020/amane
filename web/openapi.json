@@ -27732,6 +27732,7 @@
             "$ref": "#/components/schemas/WatcherConfig",
             "default": {
               "use_polling": false,
+              "poll_interval_seconds": 60.0,
               "debounce_seconds": 3.0,
               "media_extensions": [
                 ".mp4",
@@ -52307,6 +52308,14 @@
             "type": "boolean",
             "title": "Use Polling",
             "default": false,
+            "x-apply": "restart"
+          },
+          "poll_interval_seconds": {
+            "type": "number",
+            "maximum": 3600.0,
+            "minimum": 1.0,
+            "title": "Poll Interval Seconds",
+            "default": 60.0,
             "x-apply": "restart"
           },
           "debounce_seconds": {

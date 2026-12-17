@@ -12366,6 +12366,7 @@ export const HotSettingsSchema = {
             $ref: '#/components/schemas/WatcherConfig',
             default: {
                 use_polling: false,
+                poll_interval_seconds: 60,
                 debounce_seconds: 3,
                 media_extensions: [
                     '.mp4',
@@ -37475,6 +37476,14 @@ export const WatcherConfigSchema = {
             type: 'boolean',
             title: 'Use Polling',
             default: false,
+            'x-apply': 'restart'
+        },
+        poll_interval_seconds: {
+            type: 'number',
+            maximum: 3600,
+            minimum: 1,
+            title: 'Poll Interval Seconds',
+            default: 60,
             'x-apply': 'restart'
         },
         debounce_seconds: {

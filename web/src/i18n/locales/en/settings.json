@@ -1969,6 +1969,10 @@
         "label": "Debounce Window",
         "description": "Wait time after a file change before processing (seconds)"
       },
+      "poll_interval_seconds": {
+        "label": "Polling Interval",
+        "description": "How often polling mode walks the watched folders (seconds). A short interval on a NAS library keeps a CPU busy; new files are picked up within this time. Only applies in polling mode; restart required"
+      },
       "media_extensions": {
         "label": "Media Extensions",
         "description": "Media file extensions to watch and scan, comma-separated"

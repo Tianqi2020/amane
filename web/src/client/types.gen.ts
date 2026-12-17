@@ -20991,6 +20991,10 @@ export type WatcherConfig = {
      */
     use_polling?: boolean;
     /**
+     * Poll Interval Seconds
+     */
+    poll_interval_seconds?: number;
+    /**
      * Debounce Seconds
      */
     debounce_seconds?: number;
