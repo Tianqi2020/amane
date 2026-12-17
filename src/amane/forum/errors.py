@@ -20,6 +20,8 @@ class StopReason(StrEnum):
     """连续多个项目失败, 停下免得继续打扰站点."""
     USER_ACTIVE = "user_active"
     """用户在用电脑 (空闲时长不到 ``forum.idle_minutes``), 没启动浏览器, 推迟; 不算失败, 调度在 15 分钟后再试."""
+    SCREEN_LOCKED = "screen_locked"
+    """屏幕锁定 / 屏保 / 输入桌面不是 Default: 同 ``USER_ACTIVE``, 没启动浏览器, 推迟."""
     DISABLED = "disabled"
     """运行中总开关被关掉."""
 
