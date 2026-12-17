@@ -338,3 +338,65 @@ async def test_series_review_row_is_not_decided_from_old_nfo(repo: Repository) -
     [rid] = [r.review.id for r in rows if r.review.id is not None]
     p = await preview(repo, RejudgeKind.NFO_FIELD, _hot())
     assert outcome_of(p, rid) is RejudgeOutcome.KEEP
+
+
+GAP_REASON = "规则: 网上有实体发售日, 取实体发售日; 旧 NFO 与网上相差一年以上, 转人工审"
+
+
+async def _gap_row(repo: Repository, number: str, *, runtime: int, file_minutes: float | None) -> int:
+    """旧 NFO 的日期 (2016 年配信日) 与网上差十年而转人工的发行日期待审行; 文件片长 ``file_minutes`` (没有文件传 None)."""
+    meta = await repo.upsert_metadata(number, title="标题", runtime=runtime, release="2005-08-07")
+    assert meta.id is not None
+    if file_minutes is not None:
+        library = await repo.create_library(name=f"lib-{number}", path=f"/lib-{number}")
+        assert library.id is not None
+        await repo.create_media_file(
+            library_id=library.id,
+            path=f"/lib-{number}/{number}.mp4",
+            metadata_id=meta.id,
+            duration=file_minutes * 60.0,
+        )
+    await repo.replace_nfo_reviews(
+        meta.id,
+        [
+            NfoFieldReview(
+                metadata_id=0,
+                field=F.RELEASE,
+                status=NfoReviewStatus.PENDING,
+                nfo_value="2016-02-03",
+                online_value="2005-08-07",
+                evidence={"javbus": "2005-08-07"},
+                reason=GAP_REASON,
+            )
+        ],
+    )
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    [row] = [r.review for r in rows]
+    assert row.id is not None
+    return row.id
+
+
+@pytest.mark.parametrize(
+    ("file_minutes", "outcome", "reason_part"),
+    [
+        (118.0, RejudgeOutcome.AUTO, "文件片长与网上一致"),  # SHKD-235: 同一部片, 旧 NFO 的日期是再发 / 配信日
+        (142.0, RejudgeOutcome.AUTO, "身份问题"),  # SKSK-003: 片长不符, 日期不另留待审
+        (None, RejudgeOutcome.KEEP, ""),  # 没有文件片长: 仍留待人工
+    ],
+)
+async def test_release_gap_row_is_settled_by_the_file_runtime(
+    repo: Repository, file_minutes: float | None, outcome: RejudgeOutcome, reason_part: str
+) -> None:
+    row_id = await _gap_row(repo, "GAP-1", runtime=118, file_minutes=file_minutes)
+    hot = _hot()
+    p = await preview(repo, RejudgeKind.NFO_FIELD, hot)
+    assert outcome_of(p, row_id) is outcome
+    result = await run(repo, RejudgeKind.NFO_FIELD, hot, token=p.token)
+    after = next(r.review for r in (await repo.list_nfo_reviews(limit=10))[0] if r.review.id == row_id)
+    if outcome is RejudgeOutcome.AUTO:
+        assert result.applied == {"auto": 1}
+        assert after.status is NfoReviewStatus.LLM and after.choice is NfoReviewChoice.ONLINE
+        assert reason_part in after.reason
+    else:
+        assert after.status is NfoReviewStatus.PENDING
+    await assert_no_forbidden_tasks(repo)

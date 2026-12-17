@@ -529,3 +529,30 @@ async def test_low_resolution_row_about_poster_source_is_kept_when_primary_is_fi
     await _row(repo, meta_id, ImageReviewKind.LOW_RESOLUTION, [primary])
     p2 = await preview(repo, RejudgeKind.IMAGE, hot, None)
     assert outcome_of(p2, row) is RejudgeOutcome.WITHDRAW
+
+
+async def test_only_placeholder_candidates_withdraws_the_mismatch_row(repo: Repository) -> None:
+    """CLUB-144: 别站的候选只有 javdb 的「没有图」占位图, 没有可对照的封面, 撤回; 同时有真封面的照距离判."""
+    hot = HotSettings()
+    placeholder = "https://c0.jdbstatic.com/images/noimage_600x404.jpg"
+    a = await _film(repo, "PLH-1", ["http://x/a.jpg"])
+    only_placeholder = await _row(
+        repo,
+        a,
+        ImageReviewKind.COVER_MISMATCH,
+        [_cand("http://x/a.jpg", "primary", 800, 536, 0), _cand(placeholder, "other", 600, 404, 27)],
+    )
+    b = await _film(repo, "PLH-2", ["http://x/b.jpg"])
+    real_far = await _row(
+        repo,
+        b,
+        ImageReviewKind.COVER_MISMATCH,
+        [
+            _cand("http://x/b.jpg", "primary", 800, 536, 0),
+            _cand(placeholder, "other", 600, 404, 27),
+            _cand("http://x/r.jpg", "other", 800, 536, 30),
+        ],
+    )
+    p = await preview(repo, RejudgeKind.IMAGE, hot)
+    assert outcome_of(p, only_placeholder) is RejudgeOutcome.WITHDRAW
+    assert outcome_of(p, real_far) is RejudgeOutcome.KEEP  # 真封面仍对不上: 照旧留着

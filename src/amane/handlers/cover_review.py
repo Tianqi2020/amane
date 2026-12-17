@@ -9,6 +9,9 @@
 主选封面网址本身带着本片番号 (商品图) 时视为自证身份: 别的站对不上只是版本 / 设计不同 (实体封套对配信封面),
 不报「各站封面差别太大」; 「保留已有图片」关着是用户要换成新图, 也不报「与已有本地图片不同」.
 
+别站的「没有图」占位图 (``media.placeholders.is_placeholder_url``, 如 javdb 的 ``noimage_600x404.jpg``) 不是封面: 不下载、不比对、不进候选;
+封面重审 (``reviews/rejudge/image.py``) 对存量待审同样先去掉占位图候选, 去掉后没有别的站可比就撤回.
+
 下载走调用方给的 ``fetch`` (资源缓存与抓取通道, 同主选封面一样命中缓存); 判定只读. 存量片不重跑, 要重刮才有.
 """
 
@@ -31,6 +34,7 @@ from ..media.cover_hash import (
     read_cover,
 )
 from ..media.cover_orient import comparable
+from ..media.placeholders import is_placeholder_url
 
 logger = structlog.get_logger()
 
@@ -97,8 +101,8 @@ async def check_covers(
     others: list[tuple[str, str]] = []
     for url in thumb_urls[1:]:
         site = sources.get(url, "")
-        if url == primary_url or site in seen_sites:
-            continue
+        if url == primary_url or site in seen_sites or is_placeholder_url(url):
+            continue  # 占位图 (「没有图」) 不是别站的封面, 不拿来比, 也不占这个站的名额
         seen_sites.add(site)
         others.append((url, site))
         if len(others) >= MAX_OTHER_SITES:
