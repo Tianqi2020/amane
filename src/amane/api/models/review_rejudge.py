@@ -88,6 +88,14 @@ class RejudgeUndoFailure(BaseModel):
     reason: str
 
 
+class RejudgeFilmUndoResponse(BaseModel):
+    """按影片整组撤销封面重审的结果."""
+
+    metadata_id: int
+    undone: int
+    failed: list[RejudgeUndoFailure] = []
+
+
 class RejudgeBatchUndoResponse(BaseModel):
     """按任务整批撤销的结果: 撤销了几条, 哪几条因审核行之后又被改动等原因没能撤销."""
 

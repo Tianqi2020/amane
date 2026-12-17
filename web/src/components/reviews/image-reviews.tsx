@@ -6,14 +6,16 @@ import { useState } from "react";
 import { useUrlEnum, useUrlPage } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
-  listImageReviewsOptions,
+  listImageReviewGroupsOptions,
+  listImageReviewGroupsQueryKey,
   listImageReviewsQueryKey,
+  listRejudgeLogQueryKey,
   listUnresolvedQueryKey,
-  resolveImageReviewMutation,
+  resolveImageReviewGroupMutation,
+  undoImageRejudgeFilmMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { ImageCandidate, ImageReviewItem, ImageReviewKind } from "@/client/types.gen";
+import type { ImageGroupCandidate, ImageReviewGroup, ImageReviewKind } from "@/client/types.gen";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
-import { RejudgeNote } from "@/components/reviews/rejudge-note";
 import { ReviewTabLayout } from "@/components/reviews/review-tab-layout";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -31,24 +33,21 @@ const KIND_I18N_KEY = exhaustiveRecord<ImageReviewKind>()({
   local_differs: "images.kind.local_differs",
 } as const satisfies Record<ImageReviewKind, ParseKeys<"nfoReviews">>);
 
-/** 待审条数 (标签页徽标用). */
+/** 待审片数 (标签页徽标用): 同一部片的封面问题合成一张卡, 按片数. */
 export function useImageReviewPendingCount(): number {
   const { data } = useQuery(
-    listImageReviewsOptions({ query: { status: "pending", offset: 0, limit: 1 } }),
+    listImageReviewGroupsOptions({ query: { pending: true, offset: 0, limit: 1 } }),
   );
   return data?.total ?? 0;
 }
 
 function Candidate({
-  reviewId,
   candidate,
   busy,
   chooseLabel,
   onChoose,
 }: {
-  /** 审核行编号: 「本地已有」的图经 `/api/reviews/images/{id}/local` 由后端只读返回 (浏览器打不开服务器上的本地 / UNC 路径). */
-  reviewId: number;
-  candidate: ImageCandidate;
+  candidate: ImageGroupCandidate;
   busy: boolean;
   chooseLabel: string;
   onChoose: () => void;
@@ -60,7 +59,8 @@ function Candidate({
     <Stack gap={4} w={220}>
       {isLocal && !localFailed ? (
         <Image
-          src={`/api/reviews/images/${reviewId}/local`}
+          /* 「本地已有」的图经 `/api/reviews/images/{id}/local` 由后端只读返回 (浏览器打不开服务器上的本地 / UNC 路径) */
+          src={`/api/reviews/images/${candidate.review_id}/local`}
           h={150}
           fit="contain"
           alt={t("images.role.local")}
@@ -110,56 +110,66 @@ function Candidate({
   );
 }
 
-function ReviewCard({
-  item,
-  busy,
-  onResolve,
-}: {
-  item: ImageReviewItem;
-  busy: boolean;
-  onResolve: (id: number, action: "choose" | "keep" | "keep_local", url?: string) => void;
-}) {
+function IssueLines({ group }: { group: ImageReviewGroup }) {
   const { t } = useTranslation("nfoReviews");
   return (
-    <Paper withBorder p="sm" radius="md" id={`review-images-${item.id}`}>
-      <Group justify="space-between" wrap="nowrap" mb="xs">
-        <Box style={{ minWidth: 0 }}>
-          <Group gap="xs">
-            <OriginLink
-              kind="meta"
-              id={item.metadata_id}
-              style={{
-                color: "var(--mantine-color-anchor)",
-                fontWeight: 600,
-                fontSize: "var(--mantine-font-size-sm)",
-              }}
-            >
-              {item.number}
-            </OriginLink>
-            <Badge size="sm" color={toneColor("warning")} variant="light">
-              {t(KIND_I18N_KEY[item.kind])}
-            </Badge>
-          </Group>
-          <Text size="xs" c="dimmed">
-            {item.reason}
+    <Stack gap={2}>
+      {group.issues.map((issue) => (
+        <Group key={issue.id} gap="xs" wrap="nowrap" align="flex-start">
+          <Badge size="sm" color={toneColor("warning")} variant="light" style={{ flexShrink: 0 }}>
+            {t(KIND_I18N_KEY[issue.kind])}
+          </Badge>
+          <Text size="xs" c="dimmed" style={{ minWidth: 0, wordBreak: "break-word" }}>
+            {issue.reason}
+            {issue.note !== "" ? ` · ${issue.note}` : ""}
           </Text>
-          {item.note !== "" && (
-            <Text size="xs" c="dimmed">
-              {item.note}
-            </Text>
-          )}
-          {item.status === "resolved" && item.resolution === "cleared" && (
-            <RejudgeNote kind="image" rowId={item.id} />
-          )}
+        </Group>
+      ))}
+    </Stack>
+  );
+}
+
+function ReviewCard({
+  group,
+  busy,
+  undoing,
+  onResolve,
+  onUndo,
+}: {
+  group: ImageReviewGroup;
+  busy: boolean;
+  undoing: boolean;
+  onResolve: (metadataId: number, action: "choose" | "keep" | "keep_local", url?: string) => void;
+  onUndo: (metadataId: number) => void;
+}) {
+  const { t } = useTranslation("nfoReviews");
+  const pending = group.status === "pending";
+  const hasLocalIssue = group.issues.some((issue) => issue.kind === "local_differs");
+  return (
+    <Paper withBorder p="sm" radius="md" id={`review-images-film-${group.metadata_id}`}>
+      <Group justify="space-between" wrap="nowrap" mb="xs" align="flex-start">
+        <Box style={{ minWidth: 0 }}>
+          <OriginLink
+            kind="meta"
+            id={group.metadata_id}
+            style={{
+              color: "var(--mantine-color-anchor)",
+              fontWeight: 600,
+              fontSize: "var(--mantine-font-size-sm)",
+            }}
+          >
+            {group.number}
+          </OriginLink>
+          <IssueLines group={group} />
         </Box>
-        {item.status === "pending" ? (
-          item.kind === "local_differs" ? (
+        {pending ? (
+          hasLocalIssue ? (
             <Button
               size="compact-xs"
               variant="default"
               style={{ flexShrink: 0 }}
               disabled={busy}
-              onClick={() => onResolve(item.id, "keep_local")}
+              onClick={() => onResolve(group.metadata_id, "keep_local")}
             >
               {t("images.keepLocal")}
             </Button>
@@ -169,26 +179,37 @@ function ReviewCard({
               variant="default"
               style={{ flexShrink: 0 }}
               disabled={busy}
-              onClick={() => onResolve(item.id, "keep")}
+              onClick={() => onResolve(group.metadata_id, "keep")}
             >
               {t("images.keep")}
             </Button>
           )
         ) : (
-          <Badge color={toneColor("success")} variant="light" style={{ flexShrink: 0 }}>
-            {item.resolution != null ? t(`images.resolution.${item.resolution}`) : t("resolved")}
-          </Badge>
+          <Group gap="xs" wrap="nowrap" style={{ flexShrink: 0 }}>
+            <Badge color={toneColor("success")} variant="light">
+              {t("resolved")}
+            </Badge>
+            {group.rejudge_undoable && (
+              <Button
+                size="compact-xs"
+                variant="default"
+                loading={undoing}
+                onClick={() => onUndo(group.metadata_id)}
+              >
+                {t("rejudge.restore")}
+              </Button>
+            )}
+          </Group>
         )}
       </Group>
       <Group gap="md" align="flex-start" wrap="wrap">
-        {item.candidates.map((candidate) => (
+        {group.candidates.map((candidate) => (
           <Candidate
             key={`${candidate.role}-${candidate.url}`}
-            reviewId={item.id}
             candidate={candidate}
-            busy={busy || item.status !== "pending"}
-            chooseLabel={item.kind === "local_differs" ? t("images.useNew") : t("images.choose")}
-            onChoose={() => onResolve(item.id, "choose", candidate.url)}
+            busy={busy || !pending}
+            chooseLabel={hasLocalIssue ? t("images.useNew") : t("images.choose")}
+            onChoose={() => onResolve(group.metadata_id, "choose", candidate.url)}
           />
         ))}
       </Group>
@@ -196,35 +217,51 @@ function ReviewCard({
   );
 }
 
-/** 图片待审: 缩略图并排对比, 点一张就定 (封面锁定为它); 也可保持现状. ``film`` 只看这部片 (从落盘前确认跳来). */
+/** 图片待审: 同一部片的封面问题合成一张卡 (全部问题、全部候选); 点一张就定 (封面锁定为它, 这部片所有待审问题一起结案), 也可保持现状. ``film`` 只看这部片 (从落盘前确认跳来). */
 export function ImageReviews({ film }: { film?: number }) {
   const { t } = useTranslation(["nfoReviews", "common"]);
   const queryClient = useQueryClient();
   const [view, setView] = useUrlEnum("view", VIEWS, "pending");
   const [page, setPage] = useUrlPage();
   const { data, isLoading } = useQuery(
-    listImageReviewsOptions({
+    listImageReviewGroupsOptions({
       query: {
-        status: view,
+        pending: view === "pending",
         offset: (page - 1) * PAGE_SIZE,
         limit: PAGE_SIZE,
         ...(film != null ? { metadata_id: film } : {}),
       },
     }),
   );
-  const options = {
-    onSuccess: () => notifications.show({ message: t("images.done"), color: "teal" }),
-    onError: (err: unknown) =>
-      notifications.show({
-        message: extractErrorMessage(err, t("common:toast.operationFailed")),
-        color: "red",
-      }),
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: listImageReviewsQueryKey() });
-      void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
-    },
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: listImageReviewGroupsQueryKey() });
+    void queryClient.invalidateQueries({ queryKey: listImageReviewsQueryKey() });
+    void queryClient.invalidateQueries({ queryKey: listUnresolvedQueryKey() });
+    void queryClient.invalidateQueries({ queryKey: listRejudgeLogQueryKey() });
   };
-  const resolve = useMutation({ ...resolveImageReviewMutation(), ...options });
+  const onError = (err: unknown) =>
+    notifications.show({
+      message: extractErrorMessage(err, t("common:toast.operationFailed")),
+      color: "red",
+    });
+  const resolve = useMutation({
+    ...resolveImageReviewGroupMutation(),
+    onSuccess: () => notifications.show({ message: t("images.done"), color: "teal" }),
+    onError,
+    onSettled: refresh,
+  });
+  const undo = useMutation({
+    ...undoImageRejudgeFilmMutation(),
+    onSuccess: (res) => {
+      const failed = (res.failed ?? []).length > 0;
+      notifications.show({
+        message: failed ? t("rejudge.undoConflict") : t("rejudge.restored"),
+        color: failed ? "yellow" : "teal",
+      });
+    },
+    onError,
+    onSettled: refresh,
+  });
   const items = data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
   return (
@@ -256,14 +293,19 @@ export function ImageReviews({ film }: { film?: number }) {
       onPageChange={setPage}
     >
       <Stack gap="sm">
-        {items.map((item) => (
+        {items.map((group) => (
           <ReviewCard
-            key={item.id}
-            item={item}
+            key={group.metadata_id}
+            group={group}
             busy={resolve.isPending}
-            onResolve={(id, action, url) =>
-              resolve.mutate({ path: { review_id: id }, body: { action, url: url ?? null } })
+            undoing={undo.isPending && undo.variables?.query.metadata_id === group.metadata_id}
+            onResolve={(metadataId, action, url) =>
+              resolve.mutate({
+                path: { metadata_id: metadataId },
+                body: { action, url: url ?? null },
+              })
             }
+            onUndo={(metadataId) => undo.mutate({ query: { metadata_id: metadataId } })}
           />
         ))}
       </Stack>
