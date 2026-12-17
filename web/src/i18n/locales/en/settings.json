@@ -33,7 +33,8 @@
     "r18": "r18.dev database",
     "javlibrary_sync": "JavLibrary sync",
     "forum": "Forum download",
-    "ui": "Visible features"
+    "ui": "Visible features",
+    "reviews": "Review re-judge"
   },
   "layout": {
     "groups": {
@@ -46,33 +47,22 @@
     },
     "pages": {
       "sources": "Sources & values",
-      "sites": "Sites",
-      "unmask": "Unmasking",
+      "sites": "Sites & network",
+      "images": "Images & art",
       "actor_scraping": "Actors",
-      "images": "Images & trailers",
-      "art": "Watermark & upscaling",
-      "nfo": "NFO content & pre-organize checks",
-      "library_defaults": "Library templates",
+      "names": "Names",
+      "nfo": "Organize rules",
       "media_server": "Media server",
-      "discard": "Discard",
-      "cleanup": "Legacy files & trash",
-      "facet_dedup": "Duplicate names",
-      "facet_names": "Studio / label names",
-      "performer_flag": "Performer flag",
+      "cleanup": "Discard & trash",
       "library_view": "Library display",
-      "llm": "Translation",
-      "ruling": "LLM rulings & dedup",
-      "agent": "Agent & semantic search",
-      "test_mode": "Test mode",
-      "network": "Network & browser",
+      "forum": "Forum download",
+      "llm": "LLM services",
+      "ruling": "Review & rulings",
+      "ui": "General",
       "tasks": "Tasks, file monitoring & checks",
       "data": "Sources DB & logs",
-      "r18": "r18.dev database",
       "other": "Other (ungrouped)",
-      "javlibrary_sync": "JavLibrary sync",
-      "forum": "Forum download",
-      "ui": "Visible features",
-      "reviews": "Review re-judge"
+      "javlibrary_sync": "JavLibrary sync"
     },
     "blocks": {
       "sourceOrder": "Source order & values",
@@ -92,7 +82,7 @@
       "images": "Which images to download, how posters are cropped from covers, how placeholder images from delisted sources are detected, and how long local trailer copies are kept.",
       "organizeChecks": "When one of these problems is found, the movie is not organized and goes to conflict review.",
       "existingImages": "What to do with images already at the library path when organizing.",
-      "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own pages; the three are independent. Whether rulings use the LLM is toggled in the Legacy NFO import block above.",
+      "ruling": "Legacy NFO conflict rulings and facet duplicate checks share these LLM settings. Translation and the agent use their own settings on the LLM services page; the three are independent. Whether rulings use the LLM is toggled in the Legacy NFO import block above.",
       "proxyExits": "A pool of proxy exits. Sites pick exits by name under Site settings, or use every available exit in the pool. Empty = disabled, same as before. A rate-limited (429) or unreachable exit cools down, but only non-sticky sites switch to the next exit at once on a 429 (the web-archive sources do too); sticky sites (javdb and javlibrary are always sticky) only cool the exit on a 429 and keep it, and switch only when it cannot connect. The web-archive sources use the pool by default (direct plus every pool exit).",
       "nfoImport": "Read the legacy NFO next to the video during scraping and compare it with online data. Whether conflicts go to the LLM uses the settings in the \"LLM rulings & dedup\" block below."
     },
@@ -1681,6 +1671,10 @@
             "description": "Exits with the same public IP share a group name; their rate limits and cooldowns are counted together. Empty = independent"
           }
         }
+      },
+      "default_exits": {
+        "label": "Default exits for sites without an account",
+        "description": "A site that has no exits of its own, would use the global proxy (Use proxy on, no site proxy) and has no cookie uses these exits instead: each exit (public IP) gets its own copy of the site's rate limit and each request goes to the exit that frees up first, so more exits means faster. javdb / javlibrary are not affected. Sites that need a Japanese IP (DMM etc.) also go through here, so only list exits in the same region as the global proxy. Empty = off"
       }
     },
     "worker": {
@@ -1690,7 +1684,7 @@
       },
       "max_parked": {
         "label": "Queue-wait parking limit",
-        "description": "Tasks whose third-stage fetches are all waiting in a rate-limit queue (e.g. javdb) give up their worker slot; at most this many may be parked at once. A parked task still shows as running but no longer counts toward concurrency, so other tasks can start. Empty = half of concurrency (at least 2); 0 = off (waiting tasks keep their slot)"
+        "description": "A task whose requests have all been waiting at a rate-limit gate (e.g. javdb's interval) for 3 seconds gives up its worker slot, in any stage and for any task type; at most this many may be parked at once. A parked task still shows as running but no longer counts toward concurrency, so tasks that do not need that site can start. It takes a slot back once it gets its permit. Waiting requests are let through by task priority. Empty = 200; 0 = off (waiting tasks keep their slot)"
       },
       "poll_interval": {
         "label": "Poll Interval",
@@ -3337,6 +3331,9 @@
     "disabled": "off",
     "add": "Add an exit…",
     "empty": "No exit chosen: keeps using Use proxy / Site proxy",
+    "emptyDefault": "No default exits: sites without an account keep using the global proxy",
+    "singleHint": "One account, one exit: only one can be chosen; picking another replaces it",
+    "singleOnly": "An account site can only use one exit: only the first one is used now, remove the others",
     "missing": "\"{{names}}\" is not in the proxy pool; save the pool on the Network page first",
     "poolEmpty": "The proxy pool is empty: add exits on the Network page and save",
     "remove": "Remove {{name}}",
@@ -3345,7 +3342,14 @@
       "empty": "No site is using the proxy pool right now, or nothing has been requested since startup",
       "ok": "OK",
       "cooling": "Cooling {{seconds}} s · {{host}}",
-      "down": "Unreachable {{seconds}} s"
+      "down": "Unreachable {{seconds}} s",
+      "bucketsTitle": "Rate-limit buckets (host × exit)",
+      "bucketsEmpty": "Just started, no requests yet",
+      "waiting": "{{n}} waiting",
+      "sent": "{{hour}} in the last hour · {{day}} in 24 h",
+      "exitSite": "site proxy",
+      "exitGlobal": "global proxy",
+      "exitDirect": "direct"
     }
   },
   "ui": {

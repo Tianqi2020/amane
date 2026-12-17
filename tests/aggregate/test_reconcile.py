@@ -16,7 +16,7 @@ from amane.aggregate.reconcile import (
     reconcile,
 )
 from amane.config.manager import ORDERABLE_FIELDS
-from amane.crawlers.models import FilmActor, MediaMetadata
+from amane.crawlers.models import FileDuration, FilmActor, MediaMetadata
 from amane.enums import MetadataField
 
 F = MetadataField
@@ -391,3 +391,39 @@ def test_series_is_never_compared_or_taken_from_legacy_nfo() -> None:
     assert F.SERIES not in {c.field for c in reconcile(nfo, None)}
     online = AggregatedMetadata(number="ABC-123", title="标题")
     assert F.SERIES not in {c.field for c in reconcile(nfo, online)}
+
+
+@pytest.mark.parametrize(
+    ("desc", "file_minutes", "review", "note"),
+    [
+        ("文件片长与网上一致: 同一部片, 不转人工", 118, False, "文件片长与网上一致"),
+        ("文件片长与网上不符: 身份问题, 日期不另转人工", 142, False, "身份问题"),
+        ("没有文件片长: 无从判断, 仍转人工", None, True, ""),
+    ],
+)
+def test_release_gap_review_depends_on_file_runtime(
+    desc: str, file_minutes: int | None, review: bool, note: str
+) -> None:
+    """SHKD-235 / SKSK-003 的情形: 旧 NFO 的日期 (2016 年配信日) 与网上差好几年, 看文件片长而不是只看日期差."""
+    online = AggregatedMetadata(number="SHKD-235", release="2005-08-07", release_physical="2005-08-07", runtime=118)
+    file = FileDuration(file_minutes * 60.0, 10.0, 5.0) if file_minutes is not None else None
+    result = compare_release("2016-02-03", online, file=file)
+    assert result.verdict is Verdict.RULED
+    assert result.decided == "2005-08-07"  # 值照网上取, 与待审与否无关
+    assert result.needs_review is review, desc
+    assert note in result.rule
+
+
+def test_release_gap_without_online_runtime_still_goes_to_review() -> None:
+    online = AggregatedMetadata(number="SHKD-235", release="2005-08-07", release_physical="2005-08-07")
+    result = compare_release("2016-02-03", online, file=FileDuration(118 * 60.0, 10.0, 5.0))
+    assert result.needs_review is True
+
+
+def test_reconcile_passes_the_file_runtime_to_release() -> None:
+    nfo = MediaMetadata(number="SHKD-235", release="2016-02-03")
+    online = AggregatedMetadata(number="SHKD-235", release="2005-08-07", release_physical="2005-08-07", runtime=118)
+    with_file = {c.field: c for c in reconcile(nfo, online, file=FileDuration(118 * 60.0, 10.0, 5.0))}
+    without = {c.field: c for c in reconcile(nfo, online)}
+    assert with_file[F.RELEASE].needs_review is False
+    assert without[F.RELEASE].needs_review is True

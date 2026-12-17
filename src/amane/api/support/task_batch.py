@@ -20,7 +20,7 @@ from ...scheduler.worker import CANCEL_ERROR
 from ...utils.collections import unique_ids
 from ..models.tasks import TaskBatchAction, TaskBatchResponse, task_error_kind, task_retried_by  # (fork)
 
-CancelRunning = Callable[[int], Awaitable[bool]]
+CancelRunning = Callable[..., Awaitable[bool]]  # (fork) 第二参数为可选的取消文案
 
 _CANCELABLE = frozenset({TaskStatus.QUEUED, TaskStatus.RUNNING})
 _DELETABLE = frozenset({TaskStatus.DONE, TaskStatus.FAILED})
@@ -66,14 +66,16 @@ def cleanup_task_artifacts(task: Task, log_dir: Path) -> None:
         remove_task_dir(log_dir, task.id)
 
 
-async def _cancel_running(cancel_task: CancelRunning, repo: Repository, tasks: Sequence[Task]) -> int:
-    """取消失败的记录为 failed (CANCEL_ERROR); 不覆盖已终态."""
+async def _cancel_running(
+    cancel_task: CancelRunning, repo: Repository, tasks: Sequence[Task], cancel_error: str = CANCEL_ERROR
+) -> int:
+    """取消失败的记录为 failed (``cancel_error``, 缺省用户取消); 不覆盖已终态."""
     affected = 0
     for task in tasks:
         if task.id is None:
             continue
-        cancelled = await cancel_task(task.id)
-        if cancelled or await repo.fail_running_task(task.id, error=CANCEL_ERROR):
+        cancelled = await (cancel_task(task.id) if cancel_error == CANCEL_ERROR else cancel_task(task.id, cancel_error))
+        if cancelled or await repo.fail_running_task(task.id, error=cancel_error):
             affected += 1
     return affected
 
@@ -87,6 +89,7 @@ async def execute_task_batch(
     task_ids: Sequence[int] | None,
     statuses: Sequence[TaskStatus] | None,
     task_types: Sequence[TaskType] | None,
+    cancel_error: str = CANCEL_ERROR,  # (fork) 系统取消时由路由传入「已由系统取消（原因）」
 ) -> TaskBatchResponse:
     """有 ``task_ids`` 则精确匹配, 否则按状态/类型筛选; CANCEL 区分 queued/running."""
     allowed = _ACTION_STATUSES[action]
@@ -101,6 +104,7 @@ async def execute_task_batch(
             log_dir=log_dir,
             found=found,
             missing=missing,
+            cancel_error=cancel_error,
             retain_scrapes=False,  # 按 id 点名删除是用户手动指认的, 不拦 (界面的单条删除走这里)
         )
 
@@ -112,11 +116,11 @@ async def execute_task_batch(
     if action == TaskBatchAction.CANCEL:
         queued_n = 0
         if TaskStatus.QUEUED in effective:
-            queued_n = await repo.fail_queued_tasks(error=CANCEL_ERROR, task_types=task_types)
+            queued_n = await repo.fail_queued_tasks(error=cancel_error, task_types=task_types)
         running: list[Task] = []
         if TaskStatus.RUNNING in effective:
             running = await repo.find_tasks(statuses=[TaskStatus.RUNNING], task_types=task_types)
-        running_n = await _cancel_running(cancel_task, repo, running) if running else 0
+        running_n = await _cancel_running(cancel_task, repo, running, cancel_error) if running else 0
         return TaskBatchResponse(affected=queued_n + running_n)
 
     found = await repo.find_tasks(statuses=effective, task_types=task_types)
@@ -127,6 +131,7 @@ async def execute_task_batch(
         log_dir=log_dir,
         found=found,
         missing=0,
+        cancel_error=cancel_error,
         retain_scrapes=True,  # 按状态 / 类型筛选的批量清除: 刮削类任务记录暂时保留
     )
 
@@ -140,6 +145,7 @@ async def _apply_found(
     found: Sequence[Task],
     missing: int,
     retain_scrapes: bool,
+    cancel_error: str = CANCEL_ERROR,
 ) -> TaskBatchResponse:
     allowed = _ACTION_STATUSES[action]
     eligible = [
@@ -180,9 +186,9 @@ async def _apply_found(
         running = [task for task in eligible if task.status == TaskStatus.RUNNING]
         affected = 0
         if queued_ids:
-            affected += await repo.fail_queued_tasks(error=CANCEL_ERROR, task_ids=queued_ids)
+            affected += await repo.fail_queued_tasks(error=cancel_error, task_ids=queued_ids)
         if running:
-            affected += await _cancel_running(cancel_task, repo, running)
+            affected += await _cancel_running(cancel_task, repo, running, cancel_error)
         return TaskBatchResponse(affected=affected, skipped=skipped, skipped_status=skipped, missing=missing)
 
     if action == TaskBatchAction.DELETE:

@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel
 
-from ..concurrency.slot_lease import SlotLease, bind_lease  # (fork) 工作位软让位
+from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请求全在排队就让位
+from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
+from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
 from ..config import HotSettings
 from ..db.models import RESULT_ERROR_KIND_KEY, TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
@@ -43,9 +45,8 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.OUTPUTS_STALE_CHECK: 1,  # (fork) NFO 过期检查一次一个 (只读, 不与整理互斥)
     TaskType.RECOMPUTE: 1,  # (fork) 离线重算一次一个 (只读主库与来源库, 全库跑时占一个位很久)
     TaskType.FILE_MARKS: 1,  # (fork) 一次一个: 写 NFO 与图片, 大批量字幕变化时不并发压 NAS
-    # (fork) 演员刮削的总速度由 javdb 的账号限速决定 (每位约 2 次请求, 每小时不过 240 次): 同时跑再多也不会更快,
-    # 多出来的只在限速队列里干等并占着工作位, 别的任务 (简介翻译、重算) 排不上 (Q199: 25 个工作位全被占, 每位排队约 16 分钟).
-    # 4 个已足够让 javdb 的限速队列一直有人在等. 没开 javdb 的配置也同样限 4 个, 要更多就在 worker.type_concurrency 里改.
+    # (fork) 演员刮削的总速度由 javdb 的账号限速决定 (每位约 2 次请求, 每小时不过 240 次): 同时跑再多也不会更快 (Q199).
+    # 在限速门前排队满 3 秒的会让出工作位 (``concurrency/net_activity.py``), 让位中的不计入这个上限; 它只限同时真正在干活的个数.
     TaskType.ACTOR_SCRAPE: 4,
 }
 """内置的按类型并发上限 (演员简介翻译、片商 / 厂牌名同步、标签收敛一次一个, 演员刮削 4 个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
@@ -169,7 +170,7 @@ class AsyncWorker:
         self._next_claim_at = 0.0
         self._interval_left = 0.0
         self._shutdown_timeout = shutdown_timeout
-        # (fork) 工作位软让位 (``slot_park``): 第三段全在限速排队的任务让出名额, 最多 ``max_parked`` 个 (0 = 关, 同上游);
+        # (fork) 工作位软让位 (``slot_park``): 请求全在限速门前排队的任务让出名额, 最多 ``max_parked`` 个 (0 = 关, 同上游);
         # 信号量放宽同样的数, 占用数 (``occupied_count``) 才是并发上限的判据.
         self._parks = ParkRegistry(max_parked, on_change=self._on_parks_changed)
         self._semaphore = asyncio.Semaphore(concurrency + self._parks.max_parked)
@@ -181,6 +182,7 @@ class AsyncWorker:
         self._slot_freed = asyncio.Event()
         self._main_task: asyncio.Task[None] | None = None
         self._active_tasks: dict[int, asyncio.Task[None]] = {}
+        self._cancel_errors: dict[int, str] = {}  # (fork) 系统取消登记的错误文案, 取消落库时取走
         self._active_types: dict[int, TaskType] = {}  # 按类型计数, 供 worker.type_concurrency 判断
         self._done_queue: asyncio.Queue[int] = asyncio.Queue()  # 完成时 put task_id, 供外部精确同步
         self._event_bus = event_bus
@@ -351,16 +353,18 @@ class AsyncWorker:
         self._parks.release(task_id)  # (fork) 让位中结束 (取消 / 崩溃 / 关停) 也要清掉登记
         self._slot_freed.set()
         if task.cancelled() and not self._shutting_down:
-            cleanup = asyncio.create_task(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
+            cleanup = asyncio.create_task(self._repo.fail_running_task(task_id, error=self._cancel_error(task_id)))
             self._cleanup_tasks.add(cleanup)
             cleanup.add_done_callback(self._cleanup_tasks.discard)
+        else:
+            self._cancel_errors.pop(task_id, None)  # (fork) 取消请求没赶上, 不留登记
 
     def _running_counts(self) -> dict[TaskType, int]:
         """本 worker 在跑的任务按类型计数 (让位中的演员刮削不算)."""
         running: dict[TaskType, int] = {}
         for task_id, task_type in self._active_types.items():
             if task_type is TaskType.ACTOR_SCRAPE and self._parks.is_parked(task_id):
-                continue  # (fork) 演员刮削让位中 (在等限速排队, 最多 2 个) 不占本类型名额, 否则补抓任务排队时新演员进不来
+                continue  # (fork) 演员刮削让位中 (在等限速排队) 不占本类型名额, 否则补抓任务排队时新演员进不来
             running[task_type] = running.get(task_type, 0) + 1
         return running
 
@@ -470,10 +474,16 @@ class AsyncWorker:
             for waiter in waiters:
                 waiter.cancel()
 
-    async def cancel_task(self, task_id: int) -> bool:
+    def _cancel_error(self, task_id: int) -> str:
+        """(fork) 取消落库的文案: 系统取消 (API ``by=system``) 登记过就用它, 否则「已由用户取消」."""
+        return self._cancel_errors.pop(task_id, CANCEL_ERROR)
+
+    async def cancel_task(self, task_id: int, error: str | None = None) -> bool:
         asyncio_task = self._active_tasks.get(task_id)
         if asyncio_task is None:
             return False
+        if error is not None and error != CANCEL_ERROR:
+            self._cancel_errors[task_id] = error  # (fork)
         asyncio_task.cancel()
         logger.info("task cancellation requested", task_id=task_id)
         return True
@@ -490,11 +500,12 @@ class AsyncWorker:
         if self._group_updates is not None:
             self._group_updates.mark(task.group_id)
 
-        # (fork) 让位租约: 引擎在第三段全在限速排队时经 ``current_lease`` 取用; 没开让位 (max_parked=0) 不绑.
-        self._parks.track(task_id, task.type)  # (fork) 按类型限让位个数
+        # (fork) 让位: 任务里的请求全在限速门前排队满几秒就让出工作位 (``concurrency/net_activity``); 没开让位 (max_parked=0) 不绑.
+        # 任务优先级绑进上下文: 限速门前排队时优先级高的先放行 (``concurrency/priority``).
         lease = SlotLease(task_id, self._parks) if self._parks.max_parked > 0 else None
+        activity = NetActivity(lease.park, lease.unpark) if lease is not None else None
         try:
-            with bind_lease(lease):
+            with bind_activity(activity), bind_task_priority(task.priority):
                 await self._execute_claimed(task)
         except asyncio.CancelledError:
             # 取消落在信号量等待 / recorder 初始化 / 完成事务等无终态窗口: 条件补写后传播.
@@ -503,9 +514,11 @@ class AsyncWorker:
                 current.uncancel()
             if not (self._shutting_down and task.type in REQUEUE_ON_SHUTDOWN):
                 with suppress(Exception):
-                    await asyncio.shield(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
+                    await asyncio.shield(self._repo.fail_running_task(task_id, error=self._cancel_error(task_id)))
             raise
         finally:
+            if activity is not None:  # (fork) 收回让位, 之后的计数变化不再触发
+                activity.close()
             # 终态与后继都已落库: 该组的计数要再推一次 (与起点那次一起被窗口合并).
             if self._group_updates is not None:
                 self._group_updates.mark(task.group_id)
@@ -634,12 +647,13 @@ class AsyncWorker:
                         self._done_queue.put_nowait(task_id)
                         return
                     logger.info("task cancelled", duration_s=duration_s)
-                    await self._repo.fail_running_task(task_id, error=CANCEL_ERROR, result=_failure_payload())
-                    await _finalize_recorder(success=False, error=CANCEL_ERROR)
+                    cancel_error = self._cancel_error(task_id)  # (fork)
+                    await self._repo.fail_running_task(task_id, error=cancel_error, result=_failure_payload())
+                    await _finalize_recorder(success=False, error=cancel_error)
                     if self._event_bus:
                         await self._event_bus.emit(
                             EventType.TASK_FAILED,
-                            {"task_id": task_id, "type": task_type_str, "error": CANCEL_ERROR},
+                            {"task_id": task_id, "type": task_type_str, "error": cancel_error},
                         )
                     self._done_queue.put_nowait(task_id)
                     return

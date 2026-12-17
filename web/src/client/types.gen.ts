@@ -1473,6 +1473,32 @@ export type BrowserInstanceResponse = {
 export type BrowserMode = 'off' | 'auto' | 'always';
 
 /**
+ * BucketStatusItem
+ */
+export type BucketStatusItem = {
+    /**
+     * Host
+     */
+    host: string;
+    /**
+     * Exit
+     */
+    exit: string;
+    /**
+     * Waiting
+     */
+    waiting: number;
+    /**
+     * Sent 1H
+     */
+    sent_1h: number;
+    /**
+     * Sent 24H
+     */
+    sent_24h: number;
+};
+
+/**
  * CacheKind
  *
  * 刮削可复用的缓存种类. use_cache 为其集合: 含某项 = 该缓存生效, 不含 = 强制刷新该项.
@@ -3078,6 +3104,10 @@ export type ExitStatusResponse = {
      * Exits
      */
     exits: Array<ExitStatusItem>;
+    /**
+     * Buckets
+     */
+    buckets: Array<BucketStatusItem>;
 };
 
 /**
@@ -10427,6 +10457,12 @@ export type NetworkConfig = {
         [key: string]: ProxyExit;
     };
     /**
+     * Default Exits
+     *
+     * 无账号站的默认出口: 站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填专用代理)、没配 cookie 时, 改走这些出口, 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用
+     */
+    default_exits?: Array<string>;
+    /**
      * Timeout
      */
     timeout?: number;
@@ -17273,7 +17309,7 @@ export type SiteConfig = {
     /**
      * Proxy Exits
      *
-     * 该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池
+     * 该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary 一个账号固定一个出口, 只能选一个
      */
     proxy_exits?: Array<string>;
     /**
@@ -18493,6 +18529,11 @@ export type TaskBatchRequest = {
      * Type
      */
     type?: Array<TaskType> | null;
+    by?: TaskCancelBy;
+    /**
+     * Reason
+     */
+    reason?: string | null;
 };
 
 /**
@@ -18590,6 +18631,11 @@ export type TaskBatchSubmitResponse = {
      */
     task_ids: Array<number>;
 };
+
+/**
+ * TaskCancelBy
+ */
+export type TaskCancelBy = 'user' | 'system';
 
 /**
  * TaskChildItem
