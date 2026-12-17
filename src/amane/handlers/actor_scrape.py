@@ -648,6 +648,9 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         # actor_corrections (可按批次还原), 见 ``handlers/actor_alias_clean.py``. 别名已锁时写入层不动别名行, 这里也不清.
         kept_aliases = list(existing_aliases)
         if ActorField.ALIASES not in locked_fields_of(actor):
+            if minnano_titles is None and SiteName.MINNANO.value in fresh:
+                # 这次才真取到 minnano 演员页 (此前的快照没留原页): 上面已写进第一层, 现在就能认
+                minnano_titles = await stored_minnano_work_titles(payload.actor_id, actor.raw)
             alias_plan = plan_alias_cleaning(
                 existing_aliases,
                 raw=old_raw,
