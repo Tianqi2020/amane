@@ -60,12 +60,8 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-<<<<<<< HEAD
-from ..aggregate.rescue import CostarReason, CostarStatus, evidence_raw, is_rescue_snapshot, written_raw
-from ..aggregate.same_number_cache import same_number_states
-=======
 from ..aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, evidence_raw, is_rescue_snapshot, written_raw
->>>>>>> origin/fix/b12-cancel-by
+from ..aggregate.same_number_cache import same_number_states
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
