@@ -2,7 +2,7 @@
 
 javdb 的封面 (``jdbstatic`` 图床) 中央压着「javdb.com」字样. 有干净的候选时它排在所有干净候选后面、不当主选; 本地已有的图如果就是
 带水印的 javdb 图, 新主选是干净图时整理换掉它是想要的结果, 不必人工确认 (见 ``handlers/cover_review``).
-水印不进比较: 9x8 灰度缩略哈希几乎看不见这行细字, 见 ``cover_hash`` 的说明.
+水印不进比较: 9x8 灰度缩略哈希几乎看不见这行细字 (同一张图带水印与不带水印的距离是 0), 比对 (``cover_hash``) 不为它改.
 """
 
 from __future__ import annotations

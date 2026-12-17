@@ -270,3 +270,17 @@ async def test_local_cover_that_is_a_watermarked_javdb_copy_is_replaced_without_
         ["a", jdb, "c"], {"a": "dmm", jdb: "javdb", "c": "javbus"}, plain, local_cover=clean, keep_existing=False
     )
     assert ImageReviewKind.LOCAL_DIFFERS in _kinds(unmarked)
+
+
+@pytest.mark.asyncio
+async def test_edition_product_image_of_a_special_edition_self_identifies(tmp_path: Path) -> None:
+    """特典版 (SDDE-733-V) 的主选是它自己的商品图 (1sdde733v): 自证身份, 别站 (普通版封面) 对不上不报."""
+    primary = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1sdde733v/1sdde733vpl.jpg"
+    fetch = _Fetcher(tmp_path, {primary: _picture(1), "other": _picture(2)})
+    sources = {primary: "r18dev:zh_cn", "other": "javbus"}
+    plain = await check_covers([primary, "other"], sources, fetch, number="SDDE-733")
+    assert ImageReviewKind.COVER_MISMATCH in _kinds(plain)  # 没给版次: 带后缀的商品图不算自证 (原有口径)
+    special = await check_covers([primary, "other"], sources, fetch, number="SDDE-733", edition_suffix="v")
+    assert _kinds(special) == set()
+    standard = await check_covers([primary, "other"], sources, fetch, number="SDDE-733", edition_suffix="")
+    assert ImageReviewKind.COVER_MISMATCH in _kinds(standard)  # 版次是普通版: 特典版的图不是它的商品图

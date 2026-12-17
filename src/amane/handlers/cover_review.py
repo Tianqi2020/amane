@@ -35,6 +35,7 @@ from ..media.cover_hash import (
 )
 from ..media.cover_orient import comparable
 from ..media.cover_watermark import has_watermark, is_watermarked_copy, is_watermarked_url
+from ..media.dmm_dvd_cover import names_edition_product
 from ..media.placeholders import is_placeholder_url
 
 logger = structlog.get_logger()
@@ -84,12 +85,14 @@ async def check_covers(
     local_cover: Path | None = None,
     keep_existing: bool = True,
     number: str | None = None,
+    edition_suffix: str | None = None,
     poster_source: str | None = None,
 ) -> CoverCheck:
     """``thumb_urls[0]`` 是主选封面, ``sources`` 是网址 -> 来源站. 主选封面取不到 / 读不出时什么也不判 (不清旧待审).
 
     ``fetch_other`` 取别的站的封面 (默认同 ``fetch``): 调用方应给不进占位图待审清单的取法, 这些图只用来比对, 不是要用的封面.
-    ``number`` 是影片番号: 主选封面网址带着它就自证身份 (见模块说明).
+    ``number`` 是影片番号: 主选封面网址带着它就自证身份 (见模块说明). ``edition_suffix`` 是影片版次的商品编号后缀 (特典版 ``v``, 普通版空串,
+    来源没标版次为 ``None``): 主选是这个版次的 DMM 商品图 (``1sdde733v``) 也自证身份.
     ``poster_source`` 是海报的裁切来源图 (竖的正面图): 主选提成横图之后它不再是主选, 低清也要查它.
     ``unscaled`` 给出超分之前的尺寸 (超分就地放大盘上文件, 低清要按原图判); 默认取盘上尺寸."""
     out = CoverCheck()
@@ -98,7 +101,9 @@ async def check_covers(
     fetch_other = fetch_other or fetch
     primary_url = thumb_urls[0]
     primary_site = sources.get(primary_url, "")
-    self_identified = bool(number) and url_names_number(primary_url, number or "")
+    self_identified = bool(number) and (
+        url_names_number(primary_url, number or "") or names_edition_product(primary_url, number or "", edition_suffix)
+    )
     primary_path = await fetch(primary_url)
     primary = await asyncio.to_thread(read_cover, primary_path) if primary_path is not None else None
     if primary is None or primary_path is None:
