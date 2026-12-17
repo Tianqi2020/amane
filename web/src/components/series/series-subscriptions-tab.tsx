@@ -366,7 +366,16 @@ export function SeriesSubscriptionsTab() {
                         ))}
                       </Stack>
                     ) : (
-                      <Text size="sm">{item.name}</Text>
+                      <Link
+                        to="/series-gaps/catalog/$catalogId"
+                        params={{ catalogId: String(item.id) }}
+                        search={{ tab: "subscriptions" }}
+                        style={{ textDecoration: "none" }}
+                      >
+                        <Anchor component="span" size="sm">
+                          {item.name}
+                        </Anchor>
+                      </Link>
                     )}
                   </Table.Td>
                   <Table.Td>

@@ -29,7 +29,9 @@ import { useTranslation } from "react-i18next";
 import {
   batchSubmitTasksMutation,
   getSeriesCatalogBySeriesOptions,
+  getSeriesCatalogOptions,
   markSeriesWorksSeenMutation,
+  setSeriesCatalogsSubscriptionMutation,
   setSeriesSubscriptionMutation,
   setSeriesWorkKindMutation,
   submitTaskMutation,
@@ -199,12 +201,24 @@ function WorkCard({
   );
 }
 
-/** 系列详情页的「全部作品」区: 来源清单对照本地片库, 缺片可直接刮削成资料. */
-export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
+/**
+ * 「全部作品」区: 来源清单对照本地片库, 缺片可直接刮削成资料.
+ * 按本地系列 (`seriesId`) 或直接按清单 (`catalogId`, 没有本地系列关联的清单也能进) 取清单.
+ */
+export function SeriesWorksSection(props: { seriesId: number } | { catalogId: number }) {
   const { t } = useTranslation(["seriesGaps", "common"]);
   const queryClient = useQueryClient();
-  const query = getSeriesCatalogBySeriesOptions({ path: { series_id: seriesId } });
-  const { data, isLoading } = useQuery(query);
+  const seriesId = "seriesId" in props ? props.seriesId : null;
+  const catalogIdProp = "catalogId" in props ? props.catalogId : null;
+  const bySeries = useQuery({
+    ...getSeriesCatalogBySeriesOptions({ path: { series_id: seriesId ?? 0 } }),
+    enabled: seriesId !== null,
+  });
+  const byCatalog = useQuery({
+    ...getSeriesCatalogOptions({ path: { catalog_id: catalogIdProp ?? 0 } }),
+    enabled: catalogIdProp !== null,
+  });
+  const { data, isLoading } = seriesId !== null ? bySeries : byCatalog;
   const catalog = data?.catalog ?? null;
   const [showLimited, setShowLimited] = useState(false);
 
@@ -224,6 +238,19 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
     onSuccess: () => {
       invalidateSeriesQueries(queryClient);
       notifications.show({ message: t("markSeenDone"), color: "teal" });
+    },
+    onError,
+  });
+  const subscribeByCatalog = useMutation({
+    ...setSeriesCatalogsSubscriptionMutation(),
+    onSuccess: (_res, vars) => {
+      invalidateSeriesQueries(queryClient);
+      notifications.show({
+        message: vars.body.subscribed
+          ? t("subscriptions.subscribedDone")
+          : t("subscriptions.unsubscribedDone"),
+        color: "teal",
+      });
     },
     onError,
   });
@@ -308,12 +335,17 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
             color={catalog?.subscribed ? "yellow" : undefined}
             autoContrast
             leftSection={catalog?.subscribed ? <IconBellCheck size={14} /> : <IconBell size={14} />}
-            loading={subscription.isPending}
+            loading={subscription.isPending || subscribeByCatalog.isPending}
             onClick={() =>
-              subscription.mutate({
-                path: { series_id: seriesId },
-                body: { subscribed: !catalog?.subscribed },
-              })
+              seriesId !== null
+                ? subscription.mutate({
+                    path: { series_id: seriesId },
+                    body: { subscribed: !catalog?.subscribed },
+                  })
+                : catalog &&
+                  subscribeByCatalog.mutate({
+                    body: { catalog_ids: [catalog.id], subscribed: !catalog.subscribed },
+                  })
             }
           >
             {catalog?.subscribed ? t("section.subscribed") : t("section.subscribe")}
@@ -324,7 +356,12 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
             leftSection={<IconRefresh size={14} />}
             loading={refresh.isPending}
             onClick={() =>
-              refresh.mutate({ body: { type: "series_refresh", series_id: seriesId } })
+              refresh.mutate({
+                body:
+                  seriesId !== null
+                    ? { type: "series_refresh", series_id: seriesId }
+                    : { type: "series_refresh", catalog_id: catalogIdProp },
+              })
             }
           >
             {t("section.refresh")}

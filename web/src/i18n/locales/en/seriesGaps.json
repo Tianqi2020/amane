@@ -31,6 +31,15 @@
     "new_other": "counts.new",
     "total": "{{count}} total"
   },
+  "catalogPage": {
+    "title": "Series catalog"
+  },
+  "overview": {
+    "showHiddenOnly_one": "Show series that only have split / compilation / other non-main works ({{count}})",
+    "showHiddenOnly_other": "Show series that only have split / compilation / other non-main works ({{count}})",
+    "showHiddenOnly_one": "overview.showHiddenOnly",
+    "showHiddenOnly_other": "overview.showHiddenOnly"
+  },
   "section": {
     "title": "All works",
     "refresh": "Refresh listing",

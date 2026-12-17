@@ -28,6 +28,12 @@
     "new": "新 {{count}}",
     "total": "共 {{count}} 部"
   },
+  "catalogPage": {
+    "title": "系列清单"
+  },
+  "overview": {
+    "showHiddenOnly": "显示只有分割版、合集等非正片的系列 ({{count}})"
+  },
   "section": {
     "title": "全部作品",
     "refresh": "刷新清单",

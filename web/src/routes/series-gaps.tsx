@@ -6,6 +6,7 @@ import {
   Group,
   Loader,
   Stack,
+  Switch,
   Table,
   Tabs,
   Text,
@@ -15,6 +16,7 @@ import { notifications } from "@mantine/notifications";
 import { IconCheck, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import {
@@ -118,7 +120,13 @@ function OverviewTab() {
   const queryClient = useQueryClient();
   const { data, isLoading } = useQuery(listSeriesCatalogsOptions());
   const { sortBy, order, onSort } = useUrlSort(OVERVIEW_SORT_FIELDS);
-  const rawItems = data?.items ?? [];
+  const [showHiddenOnly, setShowHiddenOnly] = useState(false);
+  const allItems = data?.items ?? [];
+  // 清单里只有分割版 / 合集 / 重发 / 版本时没有正片可补, 默认不列 (开关显示, 与系列页「显示非正片」一致).
+  const hiddenOnly = allItems.filter((item) => item.counts.total === 0 && item.counts.limited > 0);
+  const rawItems = showHiddenOnly
+    ? allItems
+    : allItems.filter((item) => !(item.counts.total === 0 && item.counts.limited > 0));
   const items = useSortedRows(rawItems, OVERVIEW_ACCESSORS, sortBy, order);
   const unresolved = data?.unresolved ?? [];
 
@@ -150,7 +158,17 @@ function OverviewTab() {
         ))}
       </Stack>
     ) : (
-      <Text size="sm">{item.name}</Text>
+      // 没有本地系列关联的清单: 按清单 id 进详情页.
+      <Link
+        to="/series-gaps/catalog/$catalogId"
+        params={{ catalogId: String(item.id) }}
+        search={{ tab: "overview" }}
+        style={{ textDecoration: "none" }}
+      >
+        <Anchor component="span" size="sm">
+          {item.name}
+        </Anchor>
+      </Link>
     );
   }
 
@@ -166,6 +184,15 @@ function OverviewTab() {
           {t("refreshAll")}
         </Button>
       </Group>
+
+      {hiddenOnly.length > 0 && (
+        <Switch
+          size="xs"
+          checked={showHiddenOnly}
+          onChange={(event) => setShowHiddenOnly(event.currentTarget.checked)}
+          label={t("overview.showHiddenOnly", { count: hiddenOnly.length })}
+        />
+      )}
 
       {isLoading && (
         <Center py="md">

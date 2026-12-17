@@ -27,7 +27,14 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
-from .series_catalog_links import FOREIGN_LINK_ERROR, LinkPruneReport, foreign_reason, prune_links
+from .series_catalog_links import (
+    FOREIGN_LINK_ERROR,
+    FilmCatalogMatch,
+    LinkPruneReport,
+    catalog_by_films,
+    foreign_reason,
+    prune_links,
+)
 
 
 @dataclass(frozen=True)
@@ -208,6 +215,11 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         """要把本地系列关联到这个 DMM 系列时, 是联动作品错挂就返回原因 (不写库)."""
         async with self._session() as session:
             return await foreign_reason(session, series_name, dmm_series_id, dmm_name)
+
+    async def find_catalog_by_films(self, series_name: str) -> FilmCatalogMatch | None:
+        """按本地影片反查系列属于哪个清单 (只读; 门槛见 ``catalog_by_films``)."""
+        async with self._session() as session:
+            return await catalog_by_films(session, series_name)
 
     async def prune_series_catalog_links(self, *, dry_run: bool = False) -> LinkPruneReport:
         """清理无效的系列-清单关联 (指向已删系列 / 清单、系列没有影片、联动作品错挂); ``dry_run`` 只数不写."""

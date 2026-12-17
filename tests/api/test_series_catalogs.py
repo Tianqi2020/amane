@@ -377,3 +377,19 @@ async def test_manual_kind_endpoint_validation_and_reset(client: AsyncClient, re
         "kind_of": None,
         "kind_reason": None,
     }
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_by_catalog_works_without_any_local_series(client: AsyncClient, repo: Repository) -> None:
+    """没有本地系列关联的清单 (孤儿清单) 也能按清单 id 取详情; 不存在的清单 404."""
+    await repo.upsert_metadata("SEED-001", series="种子")
+    seed = next(r for r in await repo.list_series_without_catalog() if r.name == "种子")
+    catalog = await repo.link_series_catalog(seed.id, "149", "孤儿清单")
+    assert catalog.id is not None
+    await repo.apply_series_works(catalog.id, [SeriesWork(number=n, title=f"T-{n}") for n in ("X-1", "X-2")])
+    await repo.mark_series_unresolved(seed.id, "测试: 关联被清掉")  # 清单不再有任何本地系列
+
+    body = (await client.get(f"series-catalogs/by-catalog/{catalog.id}")).json()
+    assert body["catalog"]["id"] == catalog.id and body["catalog"]["series"] == []
+    assert [w["number"] for w in body["catalog"]["works"]] == ["X-1", "X-2"]
+    assert (await client.get("series-catalogs/by-catalog/99999")).status_code == 404

@@ -44,6 +44,7 @@ import { Route as SavedQueriesIndexRouteImport } from './routes/saved-queries.in
 import { Route as SavedQueriesQueryIdRouteImport } from './routes/saved-queries.$queryId'
 import { Route as SeriesGapsFacetIdRouteImport } from './routes/series-gaps_.$facetId'
 import { Route as CatalogKindFacetIdRouteImport } from './routes/catalog.$kind_.$facetId'
+import { Route as SeriesGapsCatalogCatalogIdRouteImport } from './routes/series-gaps_.catalog.$catalogId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -220,6 +221,12 @@ const CatalogKindFacetIdRoute = CatalogKindFacetIdRouteImport.update({
   path: '/$kind/$facetId',
   getParentRoute: () => CatalogRoute,
 } as any)
+const SeriesGapsCatalogCatalogIdRoute =
+  SeriesGapsCatalogCatalogIdRouteImport.update({
+    id: '/series-gaps_/catalog/$catalogId',
+    path: '/series-gaps/catalog/$catalogId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -257,6 +264,7 @@ export interface FileRoutesByFullPath {
   '/meta/': typeof MetaIndexRoute
   '/saved-queries/': typeof SavedQueriesIndexRoute
   '/catalog/$kind/$facetId': typeof CatalogKindFacetIdRoute
+  '/series-gaps/catalog/$catalogId': typeof SeriesGapsCatalogCatalogIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -288,6 +296,7 @@ export interface FileRoutesByTo {
   '/meta': typeof MetaIndexRoute
   '/saved-queries': typeof SavedQueriesIndexRoute
   '/catalog/$kind/$facetId': typeof CatalogKindFacetIdRoute
+  '/series-gaps/catalog/$catalogId': typeof SeriesGapsCatalogCatalogIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -326,6 +335,7 @@ export interface FileRoutesById {
   '/meta/': typeof MetaIndexRoute
   '/saved-queries/': typeof SavedQueriesIndexRoute
   '/catalog/$kind_/$facetId': typeof CatalogKindFacetIdRoute
+  '/series-gaps_/catalog/$catalogId': typeof SeriesGapsCatalogCatalogIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -365,6 +375,7 @@ export interface FileRouteTypes {
     | '/meta/'
     | '/saved-queries/'
     | '/catalog/$kind/$facetId'
+    | '/series-gaps/catalog/$catalogId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -396,6 +407,7 @@ export interface FileRouteTypes {
     | '/meta'
     | '/saved-queries'
     | '/catalog/$kind/$facetId'
+    | '/series-gaps/catalog/$catalogId'
   id:
     | '__root__'
     | '/'
@@ -433,6 +445,7 @@ export interface FileRouteTypes {
     | '/meta/'
     | '/saved-queries/'
     | '/catalog/$kind_/$facetId'
+    | '/series-gaps_/catalog/$catalogId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -458,6 +471,7 @@ export interface RootRouteChildren {
   SystemRoute: typeof SystemRoute
   TasksRoute: typeof TasksRoute
   SeriesGapsFacetIdRoute: typeof SeriesGapsFacetIdRoute
+  SeriesGapsCatalogCatalogIdRoute: typeof SeriesGapsCatalogCatalogIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -707,6 +721,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CatalogKindFacetIdRouteImport
       parentRoute: typeof CatalogRoute
     }
+    '/series-gaps_/catalog/$catalogId': {
+      id: '/series-gaps_/catalog/$catalogId'
+      path: '/series-gaps/catalog/$catalogId'
+      fullPath: '/series-gaps/catalog/$catalogId'
+      preLoaderRoute: typeof SeriesGapsCatalogCatalogIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -813,6 +834,7 @@ const rootRouteChildren: RootRouteChildren = {
   SystemRoute: SystemRoute,
   TasksRoute: TasksRoute,
   SeriesGapsFacetIdRoute: SeriesGapsFacetIdRoute,
+  SeriesGapsCatalogCatalogIdRoute: SeriesGapsCatalogCatalogIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
