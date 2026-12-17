@@ -21425,6 +21425,17 @@ export const OutputSortFieldSchema = {
     title: 'OutputSortField'
 } as const;
 
+export const OutputStaleSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'fields',
+        'path'
+    ],
+    title: 'OutputStaleSortField',
+    description: '(fork) 成果清单「需要重写的 NFO」表: 番号 / 变了的字段 (按字段键文本) / 路径.'
+} as const;
+
 export const OutputsCheckProblemSchema = {
     properties: {
         id: {
@@ -25004,6 +25015,17 @@ export const RecomputeResultItemSchema = {
         'created_at'
     ],
     title: 'RecomputeResultItem'
+} as const;
+
+export const RecomputeResultSortFieldSchema = {
+    type: 'string',
+    enum: [
+        'number',
+        'status',
+        'changed_fields'
+    ],
+    title: 'RecomputeResultSortField',
+    description: '(fork) 离线重算逐片结果表: 番号 / 状态 (按 differs, needs_model, failed, same 的语义顺序) / 变了的字段 (按字段键文本).'
 } as const;
 
 export const RecomputeResultsResponseSchema = {
