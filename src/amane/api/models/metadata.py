@@ -196,6 +196,9 @@ class MetadataDetailResponse(BaseModel):
     metadata: MetadataResponse
     trailer_local_url: str | None = None
     """预告片已下载在本地资源库时的站内地址; 播放优先用它, 断网或换了出口也能看. 本地没有 (未下载 / 已清理) 为空."""
+    poster_crop_source: str | None = None
+    """手动裁海报时后端会从哪张图裁 (``media.cover_orient.crop_source``): 当前海报的裁切来源 → 第一张竖图 → 第一张封面.
+    裁切对话框显示这张图, 框选的坐标才和后端裁的是同一张 (fanart 主选提前成横图后, 它不一定是 ``thumb_urls[0]``)."""
     completeness: list[CompletenessEntry] = []
     """全部检查项的逐项状态."""
     files: list[MediaFileResponse]

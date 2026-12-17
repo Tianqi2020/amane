@@ -39,6 +39,16 @@ class ImageReviewRow:
     title: str | None
 
 
+@dataclass(frozen=True)
+class ImageReviewGroupRows:
+    """一部片的封面待审行 (审核页按影片合成一张卡)."""
+
+    metadata_id: int
+    number: str
+    title: str | None
+    rows: list[ImageReview]
+
+
 def findings_fingerprint(finding: ImageFinding) -> str:
     """只算网络地址; 本地图 (``role=local``) 的路径不参与: 整理搬家后路径变了, 用户的「保留本地图」结论不能因此重开."""
     urls = sorted(str(c.get("url", "")) for c in finding.candidates if c.get("role") != "local")
@@ -131,6 +141,87 @@ class ImageReviewsRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
             total = (await session.exec(select(func.count()).select_from(ImageReview).where(*conditions))).one()
         return [ImageReviewRow(review, number, title) for review, number, title in rows], total
+
+    async def page_image_review_groups(
+        self, *, pending: bool, metadata_id: int | None = None, offset: int = 0, limit: int = 50
+    ) -> tuple[list[ImageReviewGroupRows], int]:
+        """按影片分组分页. ``pending`` 为真: 有待审行的片 (组里只放它的待审行); 否则: 有已结案行、且没有待审 / 处理中行的片 (组里放已结案行).
+
+        分页与总数都按「片」数, 同一部片的行不会被页边界拆开."""
+        open_statuses = (ImageReviewStatus.PENDING, ImageReviewStatus.PROCESSING)
+        open_ids = select(ImageReview.metadata_id).where(col(ImageReview.status).in_(open_statuses))
+        if pending:
+            film_filter = [col(ImageReview.status) == ImageReviewStatus.PENDING]
+        else:
+            film_filter = [
+                col(ImageReview.status) == ImageReviewStatus.RESOLVED,
+                col(ImageReview.metadata_id).not_in(open_ids),
+            ]
+        if metadata_id is not None:
+            film_filter.append(col(ImageReview.metadata_id) == metadata_id)
+        async with self._session() as session:
+            ids_stmt = select(ImageReview.metadata_id).where(*film_filter).distinct()
+            total = (await session.exec(select(func.count()).select_from(ids_stmt.subquery()))).one()
+            ids = list(
+                (await session.exec(ids_stmt.order_by(col(ImageReview.metadata_id)).offset(offset).limit(limit))).all()
+            )
+            if not ids:
+                return [], total
+            stmt = (
+                select(ImageReview, Metadata.number, Metadata.title)
+                .join(Metadata, col(Metadata.id) == col(ImageReview.metadata_id))
+                .where(col(ImageReview.metadata_id).in_(ids), film_filter[0])
+                .order_by(col(ImageReview.metadata_id), col(ImageReview.kind))
+            )
+            by_film: dict[int, ImageReviewGroupRows] = {}
+            for review, number, title in (await session.exec(stmt)).all():
+                group = by_film.setdefault(
+                    review.metadata_id, ImageReviewGroupRows(review.metadata_id, number, title, [])
+                )
+                group.rows.append(review)
+        return [by_film[i] for i in ids if i in by_film], total
+
+    async def pending_image_reviews(self, metadata_id: int) -> list[ImageReview]:
+        """这部片所有待审的封面行 (``PENDING``, 不含处理中)."""
+        async with self._session() as session:
+            stmt = (
+                select(ImageReview)
+                .where(
+                    col(ImageReview.metadata_id) == metadata_id,
+                    col(ImageReview.status) == ImageReviewStatus.PENDING,
+                )
+                .order_by(col(ImageReview.kind))
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def settle_image_review_group(self, metadata_id: int, *, keep_local: bool) -> list[ImageReview]:
+        """这部片所有待审行一起人工结案 (不写影片数据): 「与已有图片不同」按 ``keep_local`` 记保留本地图 (否则不该有这一行, 由调用方先拦),
+        其余记保持现状. 同一个写事务; 没有待审行返回空表."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            rows = list(
+                (
+                    await session.exec(
+                        select(ImageReview).where(
+                            col(ImageReview.metadata_id) == metadata_id,
+                            col(ImageReview.status) == ImageReviewStatus.PENDING,
+                        )
+                    )
+                ).all()
+            )
+            now = _utcnow()
+            for row in rows:
+                row.status = ImageReviewStatus.RESOLVED
+                row.resolution = (
+                    ImageReviewResolution.KEEP_LOCAL
+                    if keep_local and row.kind is ImageReviewKind.LOCAL_DIFFERS
+                    else ImageReviewResolution.KEPT
+                )
+                row.resolved_at = now
+                row.updated_at = now
+                session.add(row)
+            await session.commit()
+            return rows
 
     async def settle_image_review(
         self, review_id: int, resolution: ImageReviewResolution, *, chosen_url: str | None = None

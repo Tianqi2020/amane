@@ -19,7 +19,7 @@ from ...db.models import (
     UnresolvedKind,
 )
 from ...db.repo_types import WriteMode
-from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewRow
+from ...db.repos import ActorFieldAlreadyResolved, ImageAlreadyResolved, ImageReviewGroupRows, ImageReviewRow
 from ...db.repos.unresolved import ReleaseFilter, UnresolvedItem
 from ...db.repository import Repository
 from ...handlers.actor_organize_followup import count_organize_released, requeue_organize_released
@@ -31,7 +31,12 @@ from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.unresolved_reviews import (
     ActorFieldResolveResponse,
     ImageCandidate,
+    ImageGroupCandidate,
+    ImageGroupIssue,
+    ImageGroupResolveResponse,
     ImageReviewAction,
+    ImageReviewGroup,
+    ImageReviewGroupListResponse,
     ImageReviewItem,
     ImageReviewListResponse,
     ImageReviewResolveRequest,
@@ -199,6 +204,121 @@ async def list_image_reviews(
 ) -> ImageReviewListResponse:
     rows, total = await repo.page_image_reviews(status=status, metadata_id=metadata_id, offset=offset, limit=limit)
     return ImageReviewListResponse(items=[_image_item(row) for row in rows], total=total)
+
+
+def _merge_candidates(rows: list[ImageReview]) -> list[ImageGroupCandidate]:
+    """这部片各行的候选合成一份: 同一张图只列一次 (主选先, 其次各站, 本地图最后), 距离取第一个有值的."""
+    order = {"primary": 0, "other": 1, "local": 2}
+    merged: dict[tuple[str, str], ImageGroupCandidate] = {}
+    for row in rows:
+        assert row.id is not None
+        for raw in row.candidates:
+            cand = ImageGroupCandidate.model_validate({**raw, "review_id": row.id})
+            key = ("local", "") if cand.role == "local" else ("", cand.url)  # 同一张网络图不分角色, 本地图只有一张
+            have = merged.get(key)
+            if have is None:
+                merged[key] = cand
+                continue
+            if order.get(cand.role, 9) < order.get(have.role, 9):
+                cand.distance = cand.distance if cand.distance is not None else have.distance
+                merged[key] = cand
+            elif have.distance is None and cand.distance is not None:
+                have.distance = cand.distance
+    return sorted(merged.values(), key=lambda c: order.get(c.role, 9))
+
+
+async def _image_group(repo: Repository, group: ImageReviewGroupRows, *, pending: bool) -> ImageReviewGroup:
+    undoable = False
+    if not pending:
+        for row in group.rows:
+            if row.id is not None and row.resolution is ImageReviewResolution.CLEARED:
+                logs, _ = await repo.list_rejudge_log(kind="image", row_id=row.id, include_undone=False, limit=1)
+                undoable = undoable or bool(logs)
+    return ImageReviewGroup(
+        metadata_id=group.metadata_id,
+        number=group.number,
+        title=group.title,
+        status=ImageReviewStatus.PENDING if pending else ImageReviewStatus.RESOLVED,
+        issues=[
+            ImageGroupIssue(
+                id=row.id or 0,
+                kind=row.kind,
+                status=row.status,
+                resolution=row.resolution,
+                reason=row.reason,
+                note=row.note,
+            )
+            for row in group.rows
+        ],
+        candidates=_merge_candidates(group.rows),
+        rejudge_undoable=undoable,
+        updated_at=max(row.updated_at for row in group.rows),
+    )
+
+
+@router.get("/images/groups")
+async def list_image_review_groups(
+    repo: RepoDep,
+    pending: bool = True,
+    metadata_id: int | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> ImageReviewGroupListResponse:
+    """封面待审按影片合成的卡: 一部片一张, 列出它全部问题与全部候选; 分页与总数按片.
+
+    ``pending`` 为真是还有待审问题的片 (只含待审的问题), 否则是都已结案的片 (含已结案的问题)."""
+    groups, total = await repo.page_image_review_groups(
+        pending=pending, metadata_id=metadata_id, offset=offset, limit=limit
+    )
+    return ImageReviewGroupListResponse(
+        items=[await _image_group(repo, g, pending=pending) for g in groups], total=total
+    )
+
+
+@router.post("/images/groups/{metadata_id}/resolve")
+async def resolve_image_review_group(
+    metadata_id: int, req: ImageReviewResolveRequest, repo: RepoDep, runtime: RuntimeDep
+) -> ImageGroupResolveResponse:
+    """这部片所有待审的封面问题一起结案 (卡上选一张图 = 全部结案).
+
+    - ``choose``: 候选里的一张作封面 (写进影片并锁定封面字段, 海报按新封面重裁), 这部片其余待审随之结案;
+    - ``keep``: 保持现状; 这部片有「与已有图片不同」时不适用 (要选「用新图」或「保留本地图」), 422;
+    - ``keep_local``: 保留本地图 (只在有「与已有图片不同」时), 其余问题记保持现状.
+    """
+    rows = await repo.pending_image_reviews(metadata_id)
+    if not rows:
+        raise HTTPException(status_code=409, detail="这部片没有待审的封面问题 (已处理)")
+    has_local = any(row.kind is ImageReviewKind.LOCAL_DIFFERS for row in rows)
+    if req.action is ImageReviewAction.KEEP_LOCAL and not has_local:
+        raise HTTPException(status_code=422, detail="只有「与已有图片不同」可以选保留本地图")
+    if req.action is ImageReviewAction.KEEP and has_local:
+        raise HTTPException(status_code=422, detail="「与已有图片不同」要选「用新图」或「保留本地图」")
+    try:
+        if req.action is ImageReviewAction.CHOOSE:
+            if not req.url:
+                raise HTTPException(status_code=422, detail="选定封面要给出候选的网址")
+            owner = next(
+                (r for r in rows if any(c.get("url") == req.url and c.get("role") != "local" for c in r.candidates)),
+                None,
+            )
+            if owner is None or owner.id is None:
+                raise HTTPException(status_code=422, detail="这个网址不在候选里")
+            # 认领一行 (记成仍挡落盘的「处理中」), 写完影片数据再结案; 同片其余待审随之结案, 写失败整组退回待审.
+            if await repo.claim_image_review(owner.id, req.url) is None:
+                raise HTTPException(status_code=404, detail="封面待审不存在")
+            try:
+                await _apply_chosen_cover(repo, runtime, owner, req.url)
+                done = await repo.finish_image_review(owner.id)
+            except BaseException:
+                await repo.reopen_image_review(owner.id)
+                raise
+            if done is None:
+                raise HTTPException(status_code=404, detail="封面待审不存在")
+        else:
+            await repo.settle_image_review_group(metadata_id, keep_local=req.action is ImageReviewAction.KEEP_LOCAL)
+    except ImageAlreadyResolved as e:
+        raise HTTPException(status_code=409, detail="这部片的封面待审已处理") from e
+    return ImageGroupResolveResponse(metadata_id=metadata_id, resolved=[r.id for r in rows if r.id is not None])
 
 
 LOCAL_IMAGE_MAX_BYTES = 40 * 1024 * 1024
