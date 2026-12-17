@@ -38,15 +38,17 @@ export interface BrowsePageShellProps {
   /** 搜索右侧末尾 (分页大小). */
   pageSize?: ReactNode;
   /**
-   * 高级筛选面板 (通常是受控 `Collapse`).
-   * 宽屏按原样渲染在 children 之前; 窄屏进底部面板, 与它的开关同处一地.
+   * 高级筛选面板 (控件在面板里应常驻展开, 如 `opened` 恒为 true).
+   * (fork) 宽屏进右侧抽屉 (不再插在列表上方, 展开时不会把影片推出第一屏); 窄屏进底部面板, 与它的开关同处一地.
    */
   filterPanel?: ReactNode;
+  /** (fork) 宽屏右侧筛选抽屉是否打开; 由页面上的「筛选」按钮控制. 窄屏不用. */
+  filterOpened?: boolean;
+  onFilterOpenedChange?: (open: boolean) => void;
   onClearFilters?: () => void;
   /**
    * 撑满 AppShell.Main 剩余高度, children 吃掉标题/搜索之下的空间.
    * 给 list + ListToolbar; 不要给依赖 window 滚动的 grid/cloud.
-   * (fork) 宽屏时 `filterPanel` 限高 (视口 40%) 并在内部滚动, 免得展开筛选后吃掉整个列表区.
    */
   fill?: boolean;
   children: ReactNode;
@@ -77,6 +79,8 @@ export function BrowsePageShell({
   extras,
   pageSize,
   filterPanel,
+  filterOpened = false,
+  onFilterOpenedChange,
   onClearFilters,
   fill = false,
   children,
@@ -212,14 +216,29 @@ export function BrowsePageShell({
         </Stack>
       </Drawer>
 
-      <Stack gap="md" style={{ minWidth: 0, ...(fill ? { flex: 1, minHeight: 0 } : undefined) }}>
-        {narrowViewport || filterPanel == null ? null : fill ? (
-          <Box style={{ maxHeight: "40vh", overflowY: "auto", flexShrink: 0, minWidth: 0 }}>
+      {/* (fork) 宽屏筛选面板: 右侧抽屉, 遮罩很淡且不锁滚动, 改动即时生效, 后面的列表实时刷新. */}
+      {narrowViewport || filterPanel == null ? null : (
+        <Drawer
+          opened={filterOpened}
+          onClose={() => onFilterOpenedChange?.(false)}
+          position="right"
+          size={440}
+          title={t("actions.filters")}
+          lockScroll={false}
+          overlayProps={{ backgroundOpacity: 0.15 }}
+        >
+          <Stack gap="sm" style={{ minWidth: 0 }}>
+            {onClearFilters != null && (
+              <Group justify="flex-end">
+                <BrowseFilterClearAction onClear={onClearFilters} />
+              </Group>
+            )}
             {filterPanel}
-          </Box>
-        ) : (
-          filterPanel
-        )}
+          </Stack>
+        </Drawer>
+      )}
+
+      <Stack gap="md" style={{ minWidth: 0, ...(fill ? { flex: 1, minHeight: 0 } : undefined) }}>
         {children}
       </Stack>
     </Stack>
