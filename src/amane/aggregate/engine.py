@@ -40,12 +40,12 @@ from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
 from ..crawlers.models import CdnProbe, FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
-from ..crawlers.same_number import current_undecided
 from ..crawlers.queue_clock import (
     QueueClock,
     bind_queue_clock,
     current_queue_clock,  # (fork, Q229)
 )
+from ..crawlers.same_number import current_undecided
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS, RESCUE_SOURCE_IDS
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
@@ -193,6 +193,7 @@ from .stale import (
     IDENTITY_MARK,
     identity_mark,
     is_identity_marked,
+    is_identity_released,
     is_rescue_rejudgeable,
     needs_refetch_mark,
     retry_decision,
@@ -2366,6 +2367,23 @@ def cache_only_sites(sites: Collection[str]) -> Generator[None]:
         _CACHE_ONLY_SITES.reset(token)
 
 
+_REJUDGE_MARKS: ContextVar[bool] = ContextVar("rejudge_identity_marks", default=False)
+
+
+@contextmanager
+def rejudge_identity_marks(enabled: bool = True) -> Generator[None]:
+    """块内 (离线重算 / 离线采用: 不请求、只用库里的快照) 只读快照上旧的 ``_identity`` 标记 (排除 / 搁置 / 存疑 / 降级) 不直接沿用:
+    去掉标记让快照照常进聚合, 由现行规则的站级身份核对重判, 新的标记随结果写出; 否则放宽后的规则在离线时永远看不到这些站.
+
+    只用快照里的数据与文件信息, 零请求. 站级核对本身不调模型 (大模型只在字段对不上时由处理器另问); 放行记录 (``released``)、
+    ``_stale`` 标记与兜底来源 (自带重判路径) 照旧."""
+    token = _REJUDGE_MARKS.set(enabled)
+    try:
+        yield
+    finally:
+        _REJUDGE_MARKS.reset(token)
+
+
 _FROZEN_RAW: ContextVar[Mapping[str, Any] | None] = ContextVar("frozen_raw", default=None)
 
 
@@ -2436,6 +2454,11 @@ def _with_known_url(
     return dataclasses.replace(base, known_url=known_url, known_fields=present)
 
 
+def is_identity_marked_or_noted(snapshot: Mapping[str, Any]) -> bool:
+    """快照带需要重判的 ``_identity`` 标记 (排除 / 搁置 / 存疑 / 降级); 放行记录 (``released``) 不算."""
+    return IDENTITY_MARK in snapshot and not is_identity_released(snapshot)
+
+
 def _undecided_count(site: str) -> int:
     """本次刮削里 ``site`` 已报告的「同号多部未定」条数 (``crawlers.same_number.current_undecided``)."""
     return sum(1 for note in current_undecided() if note.get("site") == site)
@@ -2496,7 +2519,16 @@ async def _fetch_one(
                 return node, None
         if frozen is not None:
             frozen.add(site)
-        if keep_marked and snap and needs_refetch_mark(snap) and not is_identity_marked(snap):
+        if (
+            keep_marked
+            and snap
+            and _REJUDGE_MARKS.get()
+            and site not in RESCUE_SOURCE_IDS
+            and is_identity_marked_or_noted(snap)
+        ):
+            # 离线重算: 旧的身份标记按现行规则重判 (见 ``rejudge_identity_marks``), 去掉标记后 ``_stale`` 照旧决定能不能用.
+            snap = {k: v for k, v in snap.items() if k != IDENTITY_MARK}
+        elif keep_marked and snap and needs_refetch_mark(snap) and not is_identity_marked(snap):
             # (只读快照的站, 不含按需站前两段) 降级 (同作品、不同商品) / 存疑的快照: 数据本来就当证据照常用, 「缓存模式重新请求」只是为了修错商品; 这次不请求, 就别把它整站丢掉
             # (作品级字段 ── 导演 / 系列 / 演员 / 评分 / 链接 ── 全靠它), 去掉标记按现行规则重新判一遍. 排除 / 身份未定的 (另一部片) 照旧不进聚合.
             bare = {k: v for k, v in snap.items() if k != IDENTITY_MARK}
@@ -3088,7 +3120,11 @@ async def _collect_rescue(
                 retained = _retain_on_demand(state, key, is_on_demand)
                 if not is_on_demand:
                     state.fetched[key] = None
-                elif not retained and state.fetched.get(key) is not None and (key in state.clue_mismatch or key in state.undecided):
+                elif (
+                    not retained
+                    and state.fetched.get(key) is not None
+                    and (key in state.clue_mismatch or key in state.undecided)
+                ):
                     state.fetched[key] = None  # 线索对不上: 旧快照退出聚合, 它给过的字段重新取
                     reassemble.add(key)
                 # 存档里没有快照 / 站内查无此片是确定的「没有」, 不是请求出错: 不进 failed.

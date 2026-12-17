@@ -83,5 +83,7 @@ async def test_previously_listed_pending_rows_survive_the_next_replace(repo: Rep
         meta.id, [_entry("甲", "pending", "previously_listed"), _entry("乙", "pending", "single_source")]
     )
     await repo.replace_costar_records(meta.id, [])
-    after = {i["name"]: (i["status"], i["reason"]) for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]}
+    after = {
+        i["name"]: (i["status"], i["reason"]) for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]
+    }
     assert after == {"甲": ("pending", "previously_listed")}
