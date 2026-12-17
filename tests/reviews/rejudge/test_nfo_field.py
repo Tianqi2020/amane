@@ -285,7 +285,7 @@ async def test_actor_row_with_only_placeholder_online_names_is_emptied_and_marke
     await run(repo, RejudgeKind.NFO_FIELD, _hot(), token=p.token)
     [row] = [r.review for r in (await repo.list_nfo_reviews(metadata_id=meta_id, limit=10))[0]]
     assert row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE
-    assert "actors_unknown" in row.evidence[ONLINE_ONLY_KEY]
+    assert "actors_unknown" in str(row.evidence[ONLINE_ONLY_KEY])
     meta = await repo.get_metadata(meta_id)
     assert meta is not None and meta.actors == []
 

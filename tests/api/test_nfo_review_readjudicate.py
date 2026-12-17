@@ -71,7 +71,7 @@ async def test_retry_actor_with_only_placeholder_online_names_leaves_the_list_em
     assert fake.calls == []
     row = await repo.get_nfo_review(review_id)
     assert row is not None and (row.status, row.choice) == (NfoReviewStatus.LLM, NfoReviewChoice.ONLINE)
-    assert "旧 NFO 不作依据" in row.reason and "actors_unknown" in row.evidence[ONLINE_ONLY_KEY]
+    assert "旧 NFO 不作依据" in row.reason and "actors_unknown" in str(row.evidence[ONLINE_ONLY_KEY])
     got = await repo.get_metadata(meta.id)
     assert got is not None and got.actors == []
 
