@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import structlog
 
 from amane.config.secrets import SECRET_PLACEHOLDER
 from tests.config.test_secrets import SECRETS, fake_hot
@@ -296,3 +297,22 @@ def test_login_credentials_visible_only_for_sites_with_login_form() -> None:
     props = SiteConfig.model_json_schema()["properties"]
     for field in ("login_username", "login_password"):
         assert {str(v) for v in props[field]["x-visible-keys"]} == declared
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_config_update_log_has_the_changed_key_names_but_no_values(client: AsyncClient, app: FastAPI) -> None:
+    """排查「谁改了什么」要靠键名; 值 (含凭据) 不进日志."""
+    _seed(app)
+    with structlog.testing.capture_logs() as logs:
+        resp = await client.patch(
+            "config",
+            json={
+                "forum": {"enabled": False},
+                "llm": {"api_key": "FAKE-NEW-LLM-KEY"},
+                "scraping": {"site_config": {"javdb": {"cookie": {"sid": "FAKE-NEW-COOKIE"}}}},
+            },
+        )
+    assert resp.status_code == 200, resp.text
+    requested = next(entry for entry in logs if entry["event"] == "config update requested")
+    assert requested["keys"] == ["forum.enabled", "llm.api_key", "scraping.site_config.javdb"]
+    assert "FAKE-NEW" not in str(logs)
