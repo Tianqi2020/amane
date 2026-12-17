@@ -1,0 +1,385 @@
+"""离线重算的沙盒: 同一条刮削管线只算不写 (不联网、不调模型、不写库、不写第二层 / 第一层), 值与真实刮削一致."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import pytest_asyncio
+
+from amane.config import HotSettings
+from amane.crawlers.models import MediaMetadata
+from amane.handlers import ScrapeHandler, ScrapePayload
+from amane.handlers.scrape_sandbox import (
+    Sandbox,
+    SandboxRepo,
+    SandboxWriteBlocked,
+    build_sandbox_raw,
+    current_sandbox,
+    sandbox,
+)
+from amane.lineage import runtime as lineage_runtime
+from amane.lineage.store import LineageStore
+from amane.llm import LLMTranslator, TranslationCache, offline
+from amane.observability.recorder import _recorder_ctx
+from amane.parsing import ContentType
+from amane.sources import runtime as sources_runtime
+from amane.sources.store import SourcesStore
+from tests.aggregate.moon_data import yonaka
+from tests.handlers.sandbox_support import CountingModel, Factory, ForbiddenClient, SpyRepo, hot
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+    from amane.media import ResourceStore
+
+DMM, BUS = "dmm", "javbus"
+NUMBER = "MOON-003"
+
+
+@pytest_asyncio.fixture
+async def layers(tmp_path: Path) -> AsyncGenerator[tuple[LineageStore, SourcesStore]]:
+    lineage = LineageStore(tmp_path / "lineage.db")
+    sources = SourcesStore(tmp_path / "sources.db")
+    lineage_runtime.set_store(lineage)
+    sources_runtime.set_store(sources)
+    token = _recorder_ctx.set(None)
+    yield lineage, sources
+    _recorder_ctx.reset(token)
+    lineage_runtime.set_store(None)
+    sources_runtime.set_store(None)
+    await lineage.close()
+    await sources.close()
+
+
+def _data() -> dict[str, MediaMetadata]:
+    return {
+        DMM: yonaka(plot="あらすじ", tags=["巨乳", "单体作品"]),
+        BUS: yonaka(studio="Studio B", tags=["巨乳"]),
+    }
+
+
+async def _scrape(
+    repo: Repository, store: ResourceStore, data: dict[str, MediaMetadata], *, translator: Any = None
+) -> int:
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=store,
+        pipeline_config=hot(list(data)),
+        translator=translator,
+    )
+    result = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert result.success and result.result is not None and result.result.metadata_id is not None
+    return result.result.metadata_id
+
+
+async def _sandbox_for(repo: Repository, sources: SourcesStore, metadata_id: int) -> Sandbox:
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None
+    snapshots = await sources.current_movie_raw(metadata_id, meta.number)
+    return Sandbox(raw=build_sandbox_raw(meta.raw, snapshots).raw, number=meta.number, variant=meta.variant)
+
+
+async def _counts(repo: Repository, lineage: LineageStore, sources: SourcesStore, metadata_id: int) -> dict[str, Any]:
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None
+    conn = await sources.connection()
+    async with conn.execute("SELECT COUNT(*) FROM snapshots") as cur:
+        snapshot_rows = (await cur.fetchone() or (0,))[0]
+    async with conn.execute("SELECT COUNT(*) FROM fetch_attempts") as cur:
+        attempt_rows = (await cur.fetchone() or (0,))[0]
+    return {
+        "updated_at": meta.updated_at,
+        "raw": meta.raw,
+        "pointer": meta.lineage_judgment_id,
+        "title": meta.title,
+        "locks": list(meta.locked_fields),
+        "values": len(await lineage.rows("field_values", current=False)),
+        "judgments": len(await lineage.rows("identity_judgments", current=False)),
+        "snapshots": snapshot_rows,
+        "attempts": attempt_rows,
+        "tasks": len(await repo.list_tasks(limit=100)),
+    }
+
+
+@pytest.mark.asyncio
+async def test_sandbox_runs_the_real_pipeline_without_any_write_network_or_model(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, sources = layers
+    metadata_id = await _scrape(repo, resource_store, _data())
+    before = await _counts(repo, lineage, sources, metadata_id)
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None
+
+    # 重算用的处理器: 间谍仓库、不许联网的爬虫、不许下载的客户端、带计数的真翻译器 (闸门不放行时一次也不该被请求).
+    counting = CountingModel()
+    cache = TranslationCache(layers[0].path.replace("lineage.db", "trans.db"))
+    translator = LLMTranslator(counting.model(), cache, rate_limit=1000)
+    spy = SpyRepo(repo)
+    factory = Factory(_data())
+    cfg: HotSettings = hot([DMM, BUS])
+    handler = ScrapeHandler(
+        repo=spy,  # type: ignore[arg-type]
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+        translator=translator,
+    )
+    sb = await _sandbox_for(repo, sources, metadata_id)
+    assert set(sb.raw) == {DMM, BUS}
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        result = await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert current_sandbox() is None
+
+    assert result.success is True and result.result is None and result.followups == []
+    assert sb.outcome is not None
+    assert factory.total_fetches() == 0  # 所有站只用缓存
+    assert counting.calls == 0  # 模型一次也没问
+    assert "translate:title" in sb.needs_model  # 日文标题要译、缓存里没有: 只记下「需要模型」
+    assert sb.blocked_writes == []
+    assert spy.calls  # 管线确实经过了间谍 (读了库); 间谍在访问写方法时就会失败, 走到这里就是没有
+    assert {"record_sources", "upsert_metadata", "lineage_record"} <= set(sb.side_effects_blocked)
+    assert await _counts(repo, lineage, sources, metadata_id) == before  # 主库 / 第二层 / 第一层 / 任务队列一行没动
+    await cache.close()
+
+    # 算出的值就是真实刮削写下的值 (同一份快照、同一套规则).
+    candidate = sb.outcome.metadata
+    assert candidate.title == stored.title
+    assert candidate.studio == stored.studio == "Studio B"
+    assert candidate.tags == stored.tags
+    assert [a.name for a in candidate.actors] == stored.actors
+    assert sb.outcome.field_sources == {k: v for k, v in stored.field_sources.items() if k in sb.outcome.field_sources}
+
+
+@pytest.mark.asyncio
+async def test_sandbox_without_an_entry_fails_cleanly(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    handler = ScrapeHandler(
+        repo=repo, factory=Factory(_data()), resource_store=resource_store, pipeline_config=hot([DMM, BUS])
+    )
+    with sandbox(Sandbox(raw={}, number=NUMBER)):
+        result = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True))
+    assert result.success is False
+
+
+@pytest.mark.asyncio
+async def test_sandbox_repo_refuses_every_write_and_names_it(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    metadata_id = await _scrape(repo, resource_store, _data())
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    guard = SandboxRepo(repo, sb)
+    assert (await guard.get_metadata_by_number(NUMBER)) is not None  # 读照常
+    swapped = await guard.get_metadata_by_number(NUMBER)
+    assert swapped is not None and swapped.raw == sb.raw  # 这部片的快照换成沙盒的
+    with pytest.raises(SandboxWriteBlocked):
+        await guard.upsert_metadata(number=NUMBER, title="x")
+    with pytest.raises(SandboxWriteBlocked):
+        await guard.mark_raw_stale(NUMBER)
+    assert sb.blocked_writes == ["upsert_metadata", "mark_raw_stale"]
+    still = await repo.get_metadata(metadata_id)
+    assert still is not None and still.title != "x"
+
+
+def test_sandbox_raw_prefers_first_layer_and_keeps_marks_and_counts() -> None:
+    db_raw = {
+        "dmm": {"title": "old", "_stale": {"at": "t", "reason": "timeout"}},
+        "javbus": {"title": "bus"},
+        "gone": {"title": "g"},
+    }
+    sources = {"dmm": {"title": "new"}, "javbus": {"title": "bus"}, "extra": {"title": "e"}}
+    built = build_sandbox_raw(db_raw, sources)
+    assert built.raw["dmm"] == {"title": "new", "_stale": {"at": "t", "reason": "timeout"}}  # 内容取第一层, 标记叠回
+    assert built.raw["javbus"] == {"title": "bus"}
+    assert built.raw["gone"] == {"title": "g"} and built.raw_only_sites == ["gone"]  # 第一层没有: 用库里的
+    assert built.raw["extra"] == {"title": "e"} and built.sources_only_sites == ["extra"]
+    assert built.changed_sites == ["dmm"]
+
+
+@pytest.mark.asyncio
+async def test_sandbox_with_model_calls_allowed_asks_the_model_but_still_writes_nothing(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], tmp_path: Path
+) -> None:
+    lineage, sources = layers
+    metadata_id = await _scrape(repo, resource_store, _data())
+    before = await _counts(repo, lineage, sources, metadata_id)
+    counting = CountingModel("译后的标题")
+    cache = TranslationCache(tmp_path / "trans2.db")
+    translator = LLMTranslator(counting.model(), cache, rate_limit=1000)
+    handler = ScrapeHandler(
+        repo=SpyRepo(repo),  # type: ignore[arg-type]
+        factory=Factory(_data()),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+        translator=translator,
+    )
+    sb = await _sandbox_for(repo, sources, metadata_id)
+    sb.gate.allow_calls = True
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        result = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True))
+    assert result.success is True and sb.outcome is not None
+    assert counting.calls >= 1
+    assert sb.needs_model == []
+    assert sb.outcome.metadata.title == "译后的标题"
+    assert await _counts(repo, lineage, sources, metadata_id) == before
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_offline_scrape_writes_exactly_the_sandbox_candidate_without_network_or_model(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """采用: ``offline=True`` 的刮削正常写库, 值与沙盒算出的候选一致 (同一份快照、同一套规则), 且不联网、不调模型."""
+    sources = layers[1]
+    metadata_id = await _scrape(repo, resource_store, _data())
+    await repo.upsert_metadata(number=NUMBER, studio="Wrong Studio", tags=["别的标签"])  # 库里的值与快照算出的不一致
+    sb = await _sandbox_for(repo, sources, metadata_id)
+    counting = CountingModel()
+    factory = Factory(_data())
+
+    def handler(spy_or_repo: Any) -> ScrapeHandler:
+        return ScrapeHandler(
+            repo=spy_or_repo,
+            factory=factory,
+            resource_store=resource_store,
+            pipeline_config=hot([DMM, BUS]),
+            web_client=None,
+            translator=None,
+        )
+
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler(SpyRepo(repo)).handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert sb.outcome is not None
+
+    result = await handler(repo).handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+    )
+    assert result.success is True and result.result is not None
+    written = await repo.get_metadata(metadata_id)
+    assert written is not None
+    assert written.studio == sb.outcome.metadata.studio == "Studio B"
+    assert written.tags == sb.outcome.metadata.tags
+    assert list(written.actors) == [a.name for a in sb.outcome.metadata.actors]
+    assert factory.total_fetches() == 0 and counting.calls == 0
+    assert written.lineage_judgment_id is not None  # 正常走第二层
+
+
+@pytest.mark.asyncio
+async def test_offline_scrape_refuses_to_write_when_a_field_needs_the_model(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], tmp_path: Path
+) -> None:
+    """要调模型才算得出的字段 (译文缓存里没有): 离线采用什么也不写, 免得没译的原文盖掉库里的译文."""
+    metadata_id = await _scrape(repo, resource_store, _data())
+    await repo.upsert_metadata(number=NUMBER, title="库里原有的译文标题")
+    before = await repo.get_metadata(metadata_id)
+    counting = CountingModel()
+    cache = TranslationCache(tmp_path / "trans3.db")
+    translator = LLMTranslator(counting.model(), cache, rate_limit=1000)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(
+            {
+                DMM: yonaka(plot="あらすじ", tags=["羞辱", "全新未知标签乙"]),
+                BUS: yonaka(studio="Studio B", tags=["全新未知标签乙"]),
+            }
+        ),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        translator=translator,
+    )
+    written_by: list[str] = []
+
+    async def no_unlock(*_a: object, **_k: object) -> None:
+        written_by.append("release_stale_locks")
+
+    def no_health(*_a: object, **_k: object) -> None:
+        written_by.append("note_translation_health")
+
+    handler._release_stale_locks = no_unlock  # type: ignore[method-assign]
+    handler._note_translation_health = no_health  # type: ignore[method-assign]
+    reviews_before = await _review_rows(repo)
+    result = await handler.handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+    )
+    assert result.success is False and result.error is not None and "translate:title" in result.error
+    # S1: 确定不需要模型之前什么都不写: 不解锁、不记翻译健康、不登记类别映射 / 译名
+    assert written_by == []
+    assert await _review_rows(repo) == reviews_before  # 待审的类别映射行 (未知标签登记) 一行没多
+    after = await repo.get_metadata(metadata_id)
+    assert before is not None and after is not None
+    assert after.title == "库里原有的译文标题" and after.updated_at == before.updated_at
+    assert counting.calls == 0
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_offline_adopt_and_recompute_read_the_same_snapshots_for_same_number_siblings(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R3: 同号有兄弟条目时, 采用路径与重算一样只认明确归属这部片的快照行 (by_number=False); 单个条目照常按番号取."""
+    sources = layers[1]
+    metadata_id = await _scrape(repo, resource_store, _data())
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(_data()),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=None,
+        translator=None,
+    )
+    seen: list[bool] = []
+    real = sources.current_movie_raw
+
+    async def spy(metadata_id: int, number: str, *, by_number: bool = True) -> Any:
+        seen.append(by_number)
+        return await real(metadata_id, number, by_number=by_number)
+
+    sources.current_movie_raw = spy  # type: ignore[method-assign]
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None
+    await handler._offline_snapshots(stored)
+    await repo.upsert_metadata(number=NUMBER, variant="2019", title="兄弟条目")
+    await handler._offline_snapshots(stored)
+    assert seen == [True, False]
+
+
+async def _review_rows(repo: Repository) -> int:
+    """待判的类别映射行数 (未知标签登记的结果, 即 ``add_genre_reviews`` 写的行)."""
+    from sqlmodel import col, select
+
+    from amane.db.models import GenreMapping
+    from amane.enums import GenreMappingAction
+
+    async with repo._session() as session:
+        return len(
+            (
+                await session.exec(select(GenreMapping).where(col(GenreMapping.action) == GenreMappingAction.REVIEW))
+            ).all()
+        )
+
+
+@pytest.mark.asyncio
+async def test_unknown_tags_register_online_but_not_when_the_offline_adopt_refuses(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R6 的对照: 在线刮削会把未知标签登记成待审行 (数待审行); 同样的数据离线采用被拒时一行不加."""
+    data = {DMM: yonaka(tags=["全新未知标签甲"]), BUS: yonaka(tags=["全新未知标签甲"])}
+    before = await _review_rows(repo)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        translator=None,
+    )
+    online = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True))
+    assert online.success
+    assert await _review_rows(repo) > before  # 对照: 在线确实登记

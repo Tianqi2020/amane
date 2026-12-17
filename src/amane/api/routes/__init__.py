@@ -37,6 +37,7 @@ from .plugins import router as plugins_router
 from .poster_audit import router as poster_audit_router  # (fork) 海报体检
 from .provenance import router as provenance_router
 from .proxy_exits import router as proxy_exits_router  # (fork)
+from .recompute import router as recompute_router
 from .resources import router as resources_router
 from .review_rejudge import router as review_rejudge_router  # (fork)
 from .saved_queries import router as saved_queries_router
@@ -84,6 +85,7 @@ router.include_router(identity_reviews_router)
 router.include_router(lineage_router)
 router.include_router(sources_router)
 router.include_router(outputs_router)
+router.include_router(recompute_router)
 router.include_router(performer_flag_router)  # (fork)
 router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(forum_router)  # (fork)

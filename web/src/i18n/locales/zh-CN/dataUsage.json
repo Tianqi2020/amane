@@ -332,6 +332,51 @@
     },
     "problemsDetail": "问题明细",
     "problemsHide": "收起明细",
-    "problemsEmpty": "没有核对出问题的文件."
+    "problemsEmpty": "没有核对出问题的文件.",
+    "staleCheck": "检查 NFO 是否过期",
+    "staleCheckStarted": "已提交 NFO 过期检查任务",
+    "stale": {
+      "status": {
+        "current": "最新",
+        "stale_values": "值变了",
+        "unknown": "未检查",
+        "stale_settings": "设置变了",
+        "sources_changed_only": "只有来源变了",
+        "no_basis": "没有依据",
+        "metadata_gone": "影片不在库",
+        "lineage_unavailable": "第二层不可用",
+        "unknown": ""
+      },
+      "fields": {
+        "number": "番号",
+        "title": "标题",
+        "plot": "简介",
+        "release": "发行日",
+        "runtime": "时长",
+        "actors": "演员",
+        "score": "评分",
+        "series": "系列",
+        "studio": "片商",
+        "publisher": "厂牌",
+        "tags": "标签",
+        "directors": "导演",
+        "poster_urls": "海报",
+        "thumb_urls": "缩略图",
+        "trailer_urls": "预告片",
+        "external_ids": "外部 ID",
+        "discarded": "弃置标记"
+      },
+      "lastCheck": "最近一次过期检查完成于 {{at}}",
+      "show": "需要重写 {{value}}",
+      "hide": "收起需要重写",
+      "note": "这里只列出来, 不会自动排整理 (整理只由你本人发起); 看过后在片库里按需整理.",
+      "goLibraries": "去片库 (整理由你在片库里自己发起)",
+      "columns": {
+        "number": "番号",
+        "fields": "变了的字段"
+      },
+      "needsRewrite": "需要重写: {{fields}}",
+      "needsRewriteSettings": "需要重写: NFO 设置变了"
+    }
   }
 }

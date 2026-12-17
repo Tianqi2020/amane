@@ -2,15 +2,20 @@
 
 from pydantic import BaseModel, Field
 
-from ...handlers import OutputsCheckResult
+from ...handlers import OutputsCheckResult, OutputsStaleCheckResult
 
 __all__ = [
     "OutputItem",
     "OutputsCheckRequest",
     "OutputsCheckResponse",
     "OutputsLastCheck",
+    "OutputsLastStaleCheck",
     "OutputsLibraryCount",
     "OutputsListResponse",
+    "OutputsStaleCheckRequest",
+    "OutputsStaleCheckResponse",
+    "OutputsStaleItem",
+    "OutputsStaleListResponse",
     "OutputsSummaryResponse",
 ]
 
@@ -49,6 +54,13 @@ class OutputItem(BaseModel):
     checked_at: str | None = None
     check_task_id: int | None = None
     check_detail: str | None = Field(default=None, description="核对说明; NFO 被改时是差异摘要")
+    stale_status: str | None = Field(
+        default=None,
+        description="NFO 过期检查: current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable; 空表示没检查过",
+    )
+    stale_fields: str | None = Field(default=None, description="值变了的 NFO 字段 (JSON 数组文本)")
+    stale_checked_at: str | None = None
+    has_basis: bool = Field(default=False, description="这一行记了写出时的依据 (NFO)")
 
 
 class OutputsListResponse(BaseModel):
@@ -70,6 +82,12 @@ class OutputsLastCheck(BaseModel):
     result: OutputsCheckResult
 
 
+class OutputsLastStaleCheck(BaseModel):
+    task_id: int
+    finished_at: str | None = None
+    result: OutputsStaleCheckResult
+
+
 class OutputsSummaryResponse(BaseModel):
     enabled: bool
     current: int = Field(description="当前行条数 (每个路径一条)")
@@ -85,6 +103,8 @@ class OutputsSummaryResponse(BaseModel):
     )
     check_counts: dict[str, int] = Field(default_factory=dict, description="当前行按最近一次核对状态的条数")
     last_check: OutputsLastCheck | None = None
+    stale_counts: dict[str, int] = Field(default_factory=dict, description="NFO 当前行按最近一次过期检查状态的条数")
+    last_stale_check: OutputsLastStaleCheck | None = None
 
 
 class OutputsCheckRequest(BaseModel):
@@ -96,3 +116,31 @@ class OutputsCheckRequest(BaseModel):
 
 class OutputsCheckResponse(BaseModel):
     task_id: int
+
+
+class OutputsStaleCheckRequest(BaseModel):
+    library_id: int | None = Field(default=None, description="只检查这个库")
+    metadata_id: int | None = Field(default=None, description="只检查这部片")
+
+
+class OutputsStaleCheckResponse(BaseModel):
+    task_id: int
+
+
+class OutputsStaleItem(BaseModel):
+    id: int = Field(description="清单行 id")
+    path: str
+    library_id: int | None = None
+    metadata_id: int | None = None
+    number: str | None = None
+    status: str | None = Field(default=None, description="过期检查状态; 空表示还没检查过 (status=unchecked 时)")
+    changed_fields: list[str] = Field(default_factory=list)
+    detail: str | None = None
+    checked_at: str | None = None
+
+
+class OutputsStaleListResponse(BaseModel):
+    items: list[OutputsStaleItem]
+    total: int
+    offset: int
+    limit: int

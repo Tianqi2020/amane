@@ -1,0 +1,523 @@
+import {
+  Alert,
+  Badge,
+  Button,
+  Checkbox,
+  Group,
+  NumberInput,
+  Paper,
+  Select,
+  Stack,
+  Table,
+  Text,
+  TextInput,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  recomputeAdoptMutation,
+  recomputeGetResultOptions,
+  recomputeListResultsOptions,
+  recomputeListRunsOptions,
+  recomputeListRunsQueryKey,
+  recomputeStartMutation,
+} from "@/client/@tanstack/react-query.gen";
+import type { RecomputeResultItem, RecomputeRunItem } from "@/client/types.gen";
+import { EmptyState } from "@/components/common/empty-state";
+import { EnumToggle } from "@/components/common/enum-toggle";
+import { ListPagination } from "@/components/common/list-pagination";
+import { SelectionBar } from "@/components/common/selection-bar";
+import { useIdSelection } from "@/hooks/use-id-selection";
+import { confirm } from "@/lib/confirm";
+import { extractErrorMessage } from "@/lib/api-error";
+import { notificationColor, toneColor } from "@/lib/ui-colors";
+
+const SCOPES = ["all", "rule_change_id", "stale_since", "metadata_ids"] as const;
+type Scope = (typeof SCOPES)[number];
+const STATUSES = ["differs", "needs_model", "failed", "same"] as const;
+type Status = (typeof STATUSES)[number];
+const PAGE_SIZE = 50;
+
+function statusColor(status: string): string {
+  if (status === "differs") return toneColor("warning");
+  if (status === "failed") return toneColor("danger");
+  if (status === "same") return toneColor("success");
+  return toneColor("neutral");
+}
+
+/** 字段名走 i18n (没有翻译的原样显示). */
+function useFieldLabel() {
+  const { t } = useTranslation("lineage");
+  return (name: string) => t(`recompute.fields.${name}`, { defaultValue: name });
+}
+
+function show(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+function ResultDetail({ metadataId }: { metadataId: number }) {
+  const { t } = useTranslation("lineage");
+  const fieldLabel = useFieldLabel();
+  const { data } = useQuery(recomputeGetResultOptions({ path: { metadata_id: metadataId } }));
+  if (!data) return null;
+  const entries = Object.entries(data.detail ?? {});
+  return (
+    <Stack gap={4}>
+      {data.error && (
+        <Text size="xs" c={toneColor("danger")}>
+          {data.error}
+        </Text>
+      )}
+      {entries.map(([name, diff]) => (
+        <Text key={name} size="xs" style={{ wordBreak: "break-all" }}>
+          <b>{fieldLabel(name)}</b>: {show(diff.stored)} → {show(diff.candidate)}
+          {(data.spelling_only ?? []).includes(name) ? ` (${t("recompute.spellingOnly")})` : ""}
+        </Text>
+      ))}
+      {(data.needs_model ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("recompute.needsModelSteps", {
+            list: (data.needs_model ?? [])
+              .map((step) =>
+                t(`recompute.steps.${step.split(":")[0]}`, {
+                  defaultValue: step,
+                }),
+              )
+              .join(", "),
+          })}
+        </Text>
+      )}
+      {(data.locked_fields ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("recompute.lockedFields", {
+            list: (data.locked_fields ?? []).map(fieldLabel).join(", "),
+          })}
+        </Text>
+      )}
+      {(data.changed_sites ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("recompute.changedSites", {
+            list: (data.changed_sites ?? []).join(", "),
+          })}
+        </Text>
+      )}
+      {(data.raw_only_sites ?? []).length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("recompute.rawOnlySites", {
+            list: (data.raw_only_sites ?? []).join(", "),
+          })}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+function activeScopeKey(runId: string | null, status: string, field: string): string {
+  return `${runId ?? ""}|${status}|${field.trim()}`;
+}
+
+function resumable(run: RecomputeRunItem): boolean {
+  // 指定影片 id 的范围没有存 id 列表 (只存个数), 续跑不了; 其它范围用 run_id 接着做.
+  return (run.state === "interrupted" || run.state === "failed") && run.scope !== "metadata_ids";
+}
+
+function RunSummary({ run }: { run: RecomputeRunItem }) {
+  const { t } = useTranslation("lineage");
+  const counts = run.counts ?? {};
+  return (
+    <Group gap="xs">
+      <Badge size="sm" variant="light" color={toneColor("neutral")}>
+        {t(`recompute.state.${run.state}`, { defaultValue: run.state })}
+      </Badge>
+      <Text size="xs" c="dimmed">
+        {run.done ?? 0} / {run.total ?? 0}
+      </Text>
+      {STATUSES.map((s) =>
+        (counts[s] ?? 0) > 0 ? (
+          <Badge key={s} size="sm" variant="light" color={statusColor(s)}>
+            {t(`recompute.status.${s}`)} {counts[s]}
+          </Badge>
+        ) : null,
+      )}
+    </Group>
+  );
+}
+
+export function RecomputePanel() {
+  const { t } = useTranslation("lineage");
+  const queryClient = useQueryClient();
+  const [scope, setScope] = useState<Scope>("all");
+  const [ruleId, setRuleId] = useState("");
+  const [idsText, setIdsText] = useState("");
+  const [allowModel, setAllowModel] = useState(false);
+  const [rate, setRate] = useState<number | string>(10);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [status, setStatus] = useState<Status>("differs");
+  const [fieldFilter, setFieldFilter] = useState("");
+  const [page, setPage] = useState(1);
+  const [staleSince, setStaleSince] = useState("");
+  const [open, setOpen] = useState<number | null>(null);
+  // 选择只作用于可见集合: 换运行 / 状态 / 字段筛选即清空, 翻页也清空 (采用只对看得见的行).
+  const { selected, selectedIds, toggleOne, clear } = useIdSelection(
+    `${activeScopeKey(runId, status, fieldFilter)}`,
+  );
+
+  const runs = useQuery({
+    ...recomputeListRunsOptions(),
+    refetchInterval: 5000,
+  });
+  const activeRun = runId ?? runs.data?.items[0]?.run_id ?? null;
+  const results = useQuery({
+    ...recomputeListResultsOptions({
+      path: { run_id: activeRun ?? "" },
+      query: {
+        status,
+        field: fieldFilter.trim() || undefined,
+        page,
+        page_size: PAGE_SIZE,
+      },
+    }),
+    enabled: activeRun !== null,
+  });
+
+  const startRun = useMutation({
+    ...recomputeStartMutation(),
+    onSuccess: () => {
+      notifications.show({
+        color: notificationColor("success"),
+        message: t("recompute.started"),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: recomputeListRunsQueryKey(),
+      });
+    },
+    onError: (error) =>
+      notifications.show({
+        color: notificationColor("error"),
+        message: extractErrorMessage(error, t("recompute.startFailed")),
+      }),
+  });
+  const adopt = useMutation({
+    ...recomputeAdoptMutation(),
+    onSuccess: (data) => {
+      notifications.show({
+        color: notificationColor("success"),
+        message:
+          t("recompute.adopted", {
+            n: data.submitted,
+            skipped: data.skipped?.length ?? 0,
+          }) +
+          ((data.stale?.length ?? 0) > 0
+            ? ` ${t("recompute.adoptStale", { n: data.stale?.length ?? 0 })}`
+            : ""),
+      });
+      clear();
+    },
+    onError: (error) =>
+      notifications.show({
+        color: notificationColor("error"),
+        message: extractErrorMessage(error, t("recompute.adoptFailed")),
+      }),
+  });
+
+  const submit = () => {
+    const ids = idsText
+      .split(/[\s,]+/)
+      .map((s) => Number.parseInt(s, 10))
+      .filter((n) => Number.isFinite(n));
+    startRun.mutate({
+      body: {
+        scope,
+        rule_change_id: scope === "rule_change_id" ? ruleId.trim() || null : null,
+        stale_since:
+          scope === "stale_since" && staleSince ? new Date(staleSince).toISOString() : null,
+        metadata_ids: scope === "metadata_ids" ? ids : [],
+        allow_model_calls: allowModel,
+        max_per_second: typeof rate === "number" ? rate : 10,
+      },
+    });
+  };
+
+  const items: RecomputeResultItem[] = results.data?.items ?? [];
+  const resume = (run: RecomputeRunItem) => {
+    const params = run.params ?? {};
+    startRun.mutate({
+      body: {
+        scope: run.scope as Scope,
+        rule_change_id: (params.rule_change_id as string | null | undefined) ?? null,
+        stale_since: (params.stale_since as string | null | undefined) ?? null,
+        allow_model_calls: Boolean(params.allow_model_calls),
+        max_per_second: typeof params.max_per_second === "number" ? params.max_per_second : 10,
+        run_id: run.run_id,
+      },
+    });
+  };
+
+  const adoptSelected = async () => {
+    const ok = await confirm({
+      title: t("recompute.adoptConfirmTitle"),
+      message: t("recompute.adoptConfirmMessage", { n: selectedIds.length }),
+      confirmLabel: t("recompute.adoptConfirmLabel"),
+      confirmColor: toneColor("warning"),
+      danger: false,
+    });
+    if (!ok) return;
+    const digests: Record<number, string> = {};
+    for (const row of items) {
+      if (selected.has(row.metadata_id) && row.digest) digests[row.metadata_id] = row.digest;
+    }
+    adopt.mutate({ body: { metadata_ids: selectedIds, digests } });
+  };
+
+  const total = results.data?.total ?? 0;
+  const adoptable = status === "differs";
+
+  return (
+    <Paper withBorder radius="md" p="md">
+      <Stack gap="md">
+        <Stack gap={2}>
+          <Text fw={600}>{t("recompute.title")}</Text>
+          <Text size="sm" c="dimmed">
+            {t("recompute.description")}
+          </Text>
+        </Stack>
+        <Group gap="md" align="flex-end">
+          <Select
+            label={t("recompute.scope.label")}
+            value={scope}
+            onChange={(v) => setScope((v as Scope | null) ?? "all")}
+            data={SCOPES.map((s) => ({
+              value: s,
+              label: t(`recompute.scope.${s}`),
+            }))}
+            allowDeselect={false}
+            w={220}
+          />
+          {scope === "rule_change_id" && (
+            <TextInput
+              label={t("recompute.ruleId")}
+              value={ruleId}
+              onChange={(e) => setRuleId(e.currentTarget.value)}
+              w={160}
+            />
+          )}
+          {scope === "stale_since" && (
+            <TextInput
+              type="datetime-local"
+              label={t("recompute.staleSince")}
+              value={staleSince}
+              onChange={(e) => setStaleSince(e.currentTarget.value)}
+              w={220}
+            />
+          )}
+          {scope === "metadata_ids" && (
+            <TextInput
+              label={t("recompute.ids")}
+              value={idsText}
+              onChange={(e) => setIdsText(e.currentTarget.value)}
+              w={260}
+            />
+          )}
+          <NumberInput
+            label={t("recompute.rate")}
+            value={rate}
+            onChange={setRate}
+            min={1}
+            max={200}
+            w={110}
+          />
+          <Checkbox
+            label={t("recompute.allowModel")}
+            checked={allowModel}
+            onChange={(e) => setAllowModel(e.currentTarget.checked)}
+          />
+          <Button size="sm" onClick={submit} loading={startRun.isPending}>
+            {t("recompute.start")}
+          </Button>
+        </Group>
+        {allowModel && (
+          <Alert variant="light" color={toneColor("warning")}>
+            {t("recompute.allowModelNote")}
+          </Alert>
+        )}
+
+        {(runs.data?.items.length ?? 0) === 0 ? (
+          <EmptyState message={t("recompute.noRuns")} />
+        ) : (
+          <Table.ScrollContainer minWidth={640} type="native">
+            <Table withRowBorders fz="sm" highlightOnHover>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>{t("recompute.col.run")}</Table.Th>
+                  <Table.Th>{t("recompute.col.scope")}</Table.Th>
+                  <Table.Th>{t("recompute.col.progress")}</Table.Th>
+                  <Table.Th>{t("recompute.col.updated")}</Table.Th>
+                  <Table.Th />
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                {runs.data?.items.map((run) => (
+                  <Table.Tr
+                    key={run.run_id}
+                    style={{ cursor: "pointer" }}
+                    bg={run.run_id === activeRun ? "var(--mantine-color-default-hover)" : undefined}
+                    onClick={() => {
+                      setRunId(run.run_id);
+                      setPage(1);
+                    }}
+                  >
+                    <Table.Td>{run.run_id}</Table.Td>
+                    <Table.Td>
+                      {t(`recompute.scope.${run.scope}`, {
+                        defaultValue: run.scope,
+                      })}
+                    </Table.Td>
+                    <Table.Td>
+                      <RunSummary run={run} />
+                    </Table.Td>
+                    <Table.Td>{run.finished_at ?? run.created_at}</Table.Td>
+                    <Table.Td>
+                      {resumable(run) && (
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          loading={startRun.isPending}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            resume(run);
+                          }}
+                        >
+                          {t("recompute.resume")}
+                        </Button>
+                      )}
+                    </Table.Td>
+                  </Table.Tr>
+                ))}
+              </Table.Tbody>
+            </Table>
+          </Table.ScrollContainer>
+        )}
+
+        {activeRun !== null && (
+          <Stack gap="xs">
+            <Group gap="md" align="flex-end" justify="space-between">
+              <Group gap="md" align="flex-end">
+                <EnumToggle
+                  options={STATUSES}
+                  value={status}
+                  onChange={(next) => {
+                    setStatus(next);
+                    setPage(1);
+                  }}
+                  getLabel={(s) => t(`recompute.status.${s}`)}
+                />
+                <TextInput
+                  label={t("recompute.fieldFilter")}
+                  value={fieldFilter}
+                  onChange={(e) => {
+                    setFieldFilter(e.currentTarget.value);
+                    setPage(1);
+                  }}
+                  w={160}
+                />
+              </Group>
+              {adoptable && (
+                <SelectionBar count={selectedIds.length}>
+                  <Button
+                    size="xs"
+                    variant="light"
+                    color={toneColor("warning")}
+                    disabled={selectedIds.length === 0}
+                    loading={adopt.isPending}
+                    onClick={() => void adoptSelected()}
+                  >
+                    {t("recompute.adopt", { n: selectedIds.length })}
+                  </Button>
+                </SelectionBar>
+              )}
+            </Group>
+            {adoptable && (
+              <Text size="xs" c="dimmed">
+                {t("recompute.adoptNote")}
+              </Text>
+            )}
+            <Text size="xs" c="dimmed">
+              {t("recompute.latestOnlyNote")}
+            </Text>
+            {items.length === 0 ? (
+              <EmptyState message={t("recompute.noResults")} />
+            ) : (
+              <Table.ScrollContainer minWidth={640} type="native">
+                <Table withRowBorders fz="sm" verticalSpacing={4}>
+                  <Table.Tbody>
+                    {items.map((row) => (
+                      <Table.Tr key={row.metadata_id}>
+                        <Table.Td w={32}>
+                          {adoptable && (
+                            <Checkbox
+                              size="xs"
+                              checked={selected.has(row.metadata_id)}
+                              onChange={() => toggleOne(row.metadata_id)}
+                            />
+                          )}
+                        </Table.Td>
+                        <Table.Td w={140}>{row.number}</Table.Td>
+                        <Table.Td w={110}>
+                          <Badge size="sm" variant="light" color={statusColor(row.status)}>
+                            {t(`recompute.status.${row.status}`)}
+                          </Badge>
+                        </Table.Td>
+                        <Table.Td>
+                          {(row.changed_fields ?? []).length > 0
+                            ? (row.changed_fields ?? [])
+                                .map(
+                                  (f) =>
+                                    t(`recompute.fields.${f}`, {
+                                      defaultValue: f,
+                                    }) +
+                                    ((row.spelling_only ?? []).includes(f)
+                                      ? ` (${t("recompute.spellingOnly")})`
+                                      : ""),
+                                )
+                                .join(", ")
+                            : "—"}
+                        </Table.Td>
+                        <Table.Td w={90}>
+                          <Button
+                            size="compact-xs"
+                            variant="light"
+                            onClick={() =>
+                              setOpen(open === row.metadata_id ? null : row.metadata_id)
+                            }
+                          >
+                            {t("recompute.details")}
+                          </Button>
+                        </Table.Td>
+                      </Table.Tr>
+                    ))}
+                  </Table.Tbody>
+                </Table>
+              </Table.ScrollContainer>
+            )}
+            {open !== null && items.some((r) => r.metadata_id === open) && (
+              <Paper withBorder radius="md" p="sm">
+                <ResultDetail metadataId={open} />
+              </Paper>
+            )}
+            <ListPagination
+              totalPages={Math.max(1, Math.ceil(total / PAGE_SIZE))}
+              page={page}
+              onChange={(next) => {
+                setPage(next);
+                clear();
+              }}
+            />
+          </Stack>
+        )}
+      </Stack>
+    </Paper>
+  );
+}

@@ -73,6 +73,9 @@ class SearchQuery:
     partial_result: AggregatedMetadata | None = None
     # 文件实际片长 (拿不到为 ``None``): 同一番号在来源里有片长不同的多部片时, 用来挑与文件吻合的那部.
     file_duration: FileDuration | None = None
+    # 站名 -> 该站上这部片的精确 id (如 r18dev 的 content_id): 声明支持的来源只按它精确查, 查不到返回空 (不退回按番号查), 且调用方不应再带 hint.
+    # 只有回填重查等已知库里那一版的场合会设; 日常刮削不设.
+    known_ids: dict[str, str] | None = None
 
 
 @dataclass

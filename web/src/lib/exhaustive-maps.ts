@@ -146,6 +146,8 @@ export const TASK_TYPES = exhaustiveTuple<TaskType>()(
   "sources_pages_check",
   "lineage_backfill",
   "outputs_check",
+  "outputs_stale_check",
+  "recompute",
   "semantic_index",
   "semantic_benchmark",
   "actor_push",
