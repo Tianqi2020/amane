@@ -417,7 +417,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             "WHERE m.series IS NOT NULL AND json_valid(m.raw) AND json_extract(j.value, '$.series') = m.series"
         )
         async with self._session() as session:
-            rows = (await session.exec(stmt)).all()  # type: ignore[call-overload]
+            rows = (await (await session.connection()).execute(stmt)).all()
         found: dict[str, set[str]] = {}
         for series, site in rows:
             found.setdefault(str(series), set()).add(str(site))
