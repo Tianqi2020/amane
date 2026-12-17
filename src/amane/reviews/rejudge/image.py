@@ -131,7 +131,7 @@ def judge_image(
             others = [c for c in others if (size := _size_of(c)) is None or comparable(primary_size, size)]
             if not others:
                 return RejudgeOutcome.WITHDRAW, NOT_COMPARABLE_NOTE
-        known = [c.get("distance") for c in others if isinstance(c.get("distance"), int)]
+        known = [d for c in others if isinstance(d := c.get("distance"), int)]
         if not known:
             return RejudgeOutcome.KEEP, "候选没有记比对距离, 离线无法重判"
         if not all(d >= MISMATCH_DISTANCE for d in known):
