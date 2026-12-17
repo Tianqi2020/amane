@@ -29,6 +29,7 @@ WIDE = (800, 565)
         ("https://www.javbus.com/pics/cover/appz_b.jpg", False),
         ("https://notjdbstatic.com/x.jpg", False),
         ("/api/resources/abc", False),
+        ("https://c0.jdbstatic.com/images/noimage_600x404.jpg", False),  # 占位图不是封面
     ],
 )
 def test_is_watermarked_url(url: str, expected: bool) -> None:
