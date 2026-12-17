@@ -35,6 +35,8 @@ _TITLE_LIKE = re.compile(
     re.IGNORECASE,
 )
 _MAX_ALIAS_LENGTH = 30
+#: 同名区分年份的别名 ``名字(2013)`` / ``名字（2013）``: 年份括号不当成作品标题里的 ``(数字)``.
+_YEAR_SUFFIX = re.compile(r"[（(]\s*(?:19|20)\d{2}\s*[）)]\s*$")
 
 
 def _balance(text: str) -> str:
@@ -76,6 +78,6 @@ def clean_actor_alias(value: str) -> str | None:
     text = _balance(text)
     if not text or is_placeholder(text) or text.isdigit():
         return None
-    if len(text) > _MAX_ALIAS_LENGTH or _TITLE_LIKE.search(text):
+    if len(text) > _MAX_ALIAS_LENGTH or _TITLE_LIKE.search(_YEAR_SUFFIX.sub("", text)):
         return None
     return text

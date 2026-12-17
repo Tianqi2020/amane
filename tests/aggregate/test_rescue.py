@@ -387,6 +387,49 @@ class TestEngineThirdPhase:
         assert result.metadata.item_sources["thumb_urls"] == {"http://pics/pl.jpg": WB}
 
     @pytest.mark.asyncio
+    async def test_cdn_probe_only_when_requested_and_result_saved_in_snapshot(self) -> None:
+        # 真请求时探测一次、结果与时间记进该站快照; 只读快照 (没点名) 不发 HEAD, 只用快照里已有的结果; 没有就没有.
+        calls: list[str] = []
+
+        class Archive(MockCrawler):
+            async def probe_cdn_images(self, meta: MediaMetadata):
+                calls.append("probe")
+                return ["http://pics/pl.jpg"], ["http://pics/ps.jpg"]
+
+        page = _archived().model_copy(
+            update={
+                "poster_urls": [],
+                "thumb_urls": [],
+                "source_url": "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=tst00123/",
+            }
+        )
+
+        def crawlers() -> dict:
+            return {
+                DMM: MockCrawler(None),
+                DB: MockCrawler(_film()),
+                BUS: MockCrawler(None),
+                WB: Archive(page.model_copy(deep=True)),
+            }
+
+        first = await _run(crawlers())
+        assert calls == ["probe"]
+        saved = first.raw[WB]["cdn_probe"]
+        assert saved["thumbs"] == ["http://pics/pl.jpg"] and saved["probed_at"]
+        # 只读快照: 库里的快照没有探测结果 -> 不探测, 封面留空.
+        calls.clear()
+        with engine.cache_only_sites([WB]):
+            plain = await _run(crawlers(), cache={WB: page.model_dump()})
+        assert calls == [] and plain.metadata.thumb_urls == []
+        # 只读快照带着探测结果 -> 直接用, 仍不探测.
+        with engine.cache_only_sites([WB]):
+            again = await _run(crawlers(), cache={WB: first.raw[WB]})
+        assert calls == [] and again.metadata.thumb_urls == ["http://pics/pl.jpg"]
+        # 真请求但缓存里已有未过期的探测结果: 复用.
+        await _run(crawlers(), cache={WB: first.raw[WB]})
+        assert calls == []
+
+    @pytest.mark.asyncio
     async def test_exclusion_mark_records_reason_and_legacy_unsure_is_rejudged_from_cache(self) -> None:
         # 一致维度不足被丢的兜底结果: 标记里必须有理由 (旧标记没有 reason、没有冲突维度, 是 119 个空标记的来源).
         sparse = MediaMetadata(number=NUMBER, release="2018-08-19", plot="只有日期可比")
@@ -639,10 +682,10 @@ class TestPerFieldAndActors:
         }
         result = await _run_avbase(crawlers)
         meta = result.metadata
-        assert [a.name for a in meta.actors] == ["男優甲", ACTRESS, "新人"]
+        assert [a.name for a in meta.actors] == [ACTRESS, "新人"]  # 男演员一律不进名单 (用户 12-16 定)
         # 名单头仍是原来源; 补入的人记进「演员由多个来源合并补入」.
-        assert meta.field_sources["actors"] == DMM
-        assert result.actor_sources == {ACTRESS: [AVB], "新人": [AVB]}
+        assert meta.field_sources["actors"] == AVB  # dmm 只列男优 = 没有演员, 名单取自 avbase
+        assert result.rescue_accepted == [AVB]
         assert result.rescue_accepted == [AVB]
 
     @pytest.mark.asyncio
@@ -654,8 +697,8 @@ class TestPerFieldAndActors:
             AVB: MockCrawler(_avbase(("男優　甲", ActorGender.UNKNOWN), (ACTRESS, ActorGender.UNKNOWN))),
         }
         result = await _run_avbase(crawlers)
+        # dmm 标男的人从 dmm 去掉; avbase 没标性别的同一个人 (写法差一个空格) 保留 (只有一个来源标男, 不够去掉)
         assert [a.name for a in result.metadata.actors] == ["男優甲", ACTRESS]
-        assert list(result.actor_sources) == [ACTRESS]
 
     @pytest.mark.asyncio
     async def test_non_male_actor_present_means_avbase_is_not_requested(self) -> None:

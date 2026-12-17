@@ -202,7 +202,8 @@ class TestDisputedSources:
         """第一段 dmm 错、javdb 对 (javdb 被排除); 第二段 official 对、与 dmm 不同: 排除全部转为存疑, 标量重新取值."""
         data = _midv()
         # dmm 认错片 (数据取 javbus 那部), javdb / official 是对的.
-        wrong_dmm = data[BUS].model_copy(update={"source_url": "http://dmm/x"})
+        # 片长与另两个来源相同: 否则三个快照里它是片长离群值, 会被版次判定当成分割版降级 (这里测的是身份, 不是版次).
+        wrong_dmm = data[BUS].model_copy(update={"source_url": "http://dmm/x", "runtime": data[DMM].runtime})
         order = [DMM, "javdb", OFF]
         graph = build_graph(_priority(order), {})
         crawlers = _crawlers({DMM: wrong_dmm, "javdb": data[DMM], OFF: data[OFF]})
@@ -282,13 +283,13 @@ class TestDisputedSources:
         """单权威锚 dmm 错: javdb / javbus 扎堆 (推迟), javlibrary 是第三部 (第一段确定排除).
         第二段 official 与锚不同片 => 锚不可信, 第一段的确定排除也转为存疑, 标量按全部结果重取 (链首 javlibrary)."""
         data = _midv()
-        wrong_dmm = data[BUS]
+        wrong_dmm = data[BUS].model_copy(update={"runtime": data[DMM].runtime})  # 片长一致: 不让版次判定降级它
         right = data[DMM]
         third = MediaMetadata(
             number="MIDV-023",
             title="まったく別の作品のタイトルですよね",
             release="2016-06-01",
-            runtime=150,
+            runtime=data[DMM].runtime,
             actors=[FilmActor(name="誰かさん")],
             source_url="http://javlibrary/x",
         )

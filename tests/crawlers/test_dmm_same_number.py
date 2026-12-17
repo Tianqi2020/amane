@@ -111,3 +111,22 @@ async def test_weak_hint_is_not_used_to_pick_a_page_without_file_duration() -> N
     crawler, _ = _crawler([_BUGSERIES, _GOLDBUG])
     meta = await crawler.fetch(SearchQuery("BUG-023", hint=SearchHint(year=2018, weak=True)))
     assert meta is not None and meta.studio == "奉行"  # 照搜索排序, 旧 NFO 单独不决定
+
+
+_SPECIAL = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=1bug00023v/"  # 同号特典版, 170 分
+
+
+@pytest.mark.asyncio
+async def test_suffixed_cid_stays_a_candidate_and_is_picked_when_the_file_matches_it() -> None:
+    """带特典 / 分割后缀的同号 cid 与 _selection_key 同口径: 不被排除, 排在普通版之后; 文件片长只与它吻合时选它."""
+    _PAGES[_SPECIAL] = _film(170, "奉行", "2008-03-01", "奉行の特典版", "別人花子")
+    try:
+        crawler, scraped = _crawler([_BUGSERIES, _SPECIAL])
+        meta = await crawler.fetch(SearchQuery("BUG-023", file_duration=_file(170)))
+        assert meta is not None and meta.runtime == 170 and _SPECIAL in scraped
+        # 文件与普通版吻合: 仍选普通版 (特典版排在后面, 不抢).
+        crawler, _ = _crawler([_SPECIAL, _BUGSERIES])
+        meta = await crawler.fetch(SearchQuery("BUG-023", file_duration=_file(120)))
+        assert meta is not None and meta.runtime == 120
+    finally:
+        _PAGES.pop(_SPECIAL, None)

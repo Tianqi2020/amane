@@ -16,6 +16,7 @@ from datetime import date
 from enum import StrEnum
 
 from ..config.manager import validate_order_fields
+from ..crawlers.editions import is_remaster_series
 from ..crawlers.models import MediaMetadata
 from ..enums import MetadataField, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
@@ -331,9 +332,13 @@ def reconcile(
     site_results: Mapping[str, MediaMetadata] | None = None,
     order: OrderRule | None = None,
     other_film: Mapping[str, MediaMetadata] | None = None,
+    fill_sites: Mapping[str, Sequence[str]] | None = None,
 ) -> list[FieldComparison]:
     """``other_film`` 是被判为别的片 (排除 / held) 的站的快照: 网上没有值、旧 NFO 的值恰与其中某个快照的值相同时, 说明旧 NFO 的值
     多半取自别的片, 不拿来补 (该字段按两边都没有处理).
+
+    ``fill_sites`` 是片商 / 发行商 / 系列在聚合结果为空时允许取证据值的站 (``AggregateResult.evidence_fill_sites``, 按字段链顺序);
+    没给 (或该字段没有) 就不取证据值, 不绕过聚合的取舍.
 
     ``online`` 为 None 表示网上一个来源都没有结果, 此时全部字段取 NFO.
 
@@ -358,10 +363,18 @@ def reconcile(
             out.append(compare_field(name, None, None, evidence))
             continue
         if name in EVIDENCE_FILL_FIELDS and online_value is None and nfo_value is not None and evidence:
-            site, found = next(iter(evidence.items()))
-            out.append(
-                dataclasses.replace(compare_field(name, None, found, evidence), nfo=nfo_value, online_source=site)
-            )
+            allowed = (fill_sites or {}).get(str(name), ())
+            site = next((key for key in allowed if key in evidence), None)
+            found = evidence[site] if site is not None else None
+            if site is not None and name is MetadataField.SERIES and is_remaster_series(str(found)):
+                site = found = None
+            if site is not None and found is not None:
+                out.append(
+                    dataclasses.replace(compare_field(name, None, found, evidence), nfo=nfo_value, online_source=site)
+                )
+                continue
+            # 证据里有值、却没有一个站能合规地给出它: 留空, 不拿旧 NFO 的值顶 (旧 NFO 不是可靠来源).
+            out.append(compare_field(name, None, None, evidence))
             continue
         if name is MetadataField.RELEASE:
             out.append(compare_release(nfo_value if isinstance(nfo_value, str) else None, online, evidence))
@@ -414,6 +427,10 @@ class ActorAliasMatch:
 
     def note(self) -> str:
         return f"{ACTOR_ALIAS_MATCH_NOTE}:{self.nfo_name}|{self.online_name}|#{self.entity_id}"
+
+
+ALIAS_SAME_REASON = "演员别名表认为两边是同一批人"
+"""规则 1 的理由开头: 两边名单按别名归一后是同一批人; 取值的来源因此仍记网上的站, 不记旧 NFO (``legacy_nfo.apply_import``)."""
 
 
 ACTOR_ALIAS_MATCH_NOTE = "actor_alias_match"

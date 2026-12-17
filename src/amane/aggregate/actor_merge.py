@@ -99,6 +99,10 @@ class ActorEntity:
     gender: ActorGender = ActorGender.UNKNOWN
     ambiguous: bool = False
     """名字在演员库里命中了多个实体 (同名异人): 单凭这个名字定不下是谁."""
+    protected: bool = False
+    """实体带变性者 / 伪娘标记 (``performer_flag``): 无论来源把性别标成什么, 都不当男优从名单里去掉."""
+    gender_confirmed: bool = False
+    """实体的性别经演员资料站证实 (不是只来自影片出演名单 ``film_cast`` / 旧 NFO): 只有这样的男性别才够用来从名单里去人."""
 
 
 def site_group(key: str) -> str:
@@ -435,30 +439,158 @@ def merge_actor_lists(
     )
 
 
-def drop_male_actors(
-    merged: ActorMerge,
+@dataclass(frozen=True)
+class MaleDispute:
+    """一个来源标男、另一个来源把同一个人列为女演员: 不去掉, 转待审."""
+
+    name: str
+    male_in: tuple[str, ...]
+    female_in: tuple[str, ...]
+
+
+@dataclass
+class MaleScreen:
+    sources: list[tuple[str, list[FilmActor]]]
+    """去掉男演员后的各来源名单; 名单空了的来源不在其中 (只剩男演员 = 这个来源没有演员)."""
+    removed: list[str] = field(default_factory=list)
+    """去掉的男演员 (名字写法, 去重, 按来源顺序)."""
+    disputed: list[MaleDispute] = field(default_factory=list)
+    trans_review: list[str] = field(default_factory=list)
+    """变性题材片里标男、却没有确认是男优 (或名单里没有别的受保护 / 女演员作依据) 的人: 保留, 转待审."""
+    unconfirmed: list[str] = field(default_factory=list)
+    """只在一个来源标男、别的来源没标性别的人 (名单里已从标男的来源去掉, 别处未标性别的写法保留): 留痕用."""
+
+
+TRANS_FILM_WORDS = (
+    "ニューハーフ",
+    "男の娘",
+    "男の子",
+    "女装",
+    "伪娘",
+    "偽娘",
+    "变性",
+    "變性",
+    "シーメール",
+    "トランス",
+    "ふたなり実写",
+    "人妖",
+)
+"""变性题材片的标签 / 标题用词 (用户 12-16 定): 这类片里标男的演员可能是主演的伪娘 / 变性演员, 不能照普通片当男优去掉."""
+_TRANS_FILM_TS = re.compile(r"(?<![A-Za-z])TS(?![A-Za-z])")
+PROTECTED_MARKS = frozenset({"TS", "ニューハーフ", "男の娘"})
+"""名字后带这样的方括号标记 (``名字[TS]``, 来源的演员标记, 见 ``MediaMetadata.placeholder_values['actor_marks']``) 的演员受保护."""
+TRANS_REVIEW_REASON = "变性题材片，标男演员是否为主演待确认"
+
+
+def is_trans_film(texts: Iterable[str]) -> bool:
+    """标签 / 标题里含变性题材用词的片."""
+    return any(word in text for text in texts for word in TRANS_FILM_WORDS) or any(
+        _TRANS_FILM_TS.search(text) for text in texts
+    )
+
+
+def protected_names_from_marks(marks: Iterable[str]) -> frozenset[str]:
+    """``actor_marks`` 里 (``名字:标记``) 带受保护标记的名字."""
+    out: set[str] = set()
+    for mark in marks:
+        name, _, tag = mark.rpartition(":")
+        if name and tag in PROTECTED_MARKS:
+            out.add(name)
+    return frozenset(out)
+
+
+MALE_MIN_GROUPS = 2
+"""没有自己标男的写法, 要这么多个独立站点组在别处标了男才去掉."""
+
+
+def screen_male_actors(
     sources: Sequence[tuple[str, Sequence[FilmActor]]],
     identity: Mapping[str, ActorEntity] | None = None,
-) -> list[str]:
-    """片库只留女演员 (用户 12-16 定): 把 ``merged`` 里男演员就地剔除, 返回剔除的名字.
+    *,
+    marked: Collection[str] = (),
+    trans_film: bool = False,
+) -> MaleScreen:
+    """片库名单里不留男演员 (用户 12-16 定): 合并名单**之前**逐来源去掉男演员, 再由调用方在剩下的来源之间比较、挑名单.
 
-    男 = 这个人自己标了男、任一来源 (含旧 NFO 的快照名单) 里同一个人标了男、或演员库里这个人的实体性别是男 (``_Genders``);
-    性别未知的保留; 去掉后名单会变空时不剔除 (返回空). 同时从主选名单与补入记录里去掉; 演员实体本身不动."""
-    genders = _Genders(sources, _Matcher(identity or {}))
-    males = [
-        item.name
-        for item in merged.actors
-        if item.gender == ActorGender.MALE or genders.of(item.name) == ActorGender.MALE
-    ]
-    if males and len(males) == len(merged.actors):
-        # 去掉男演员后名单会变空 (只有男演员): 保留原名单, 由调用方标「只有男演员」留给人工看.
-        return []
-    if males:
-        gone = set(males)
-        merged.actors = [item for item in merged.actors if item.name not in gone]
-        merged.primary_actors = [item for item in merged.primary_actors if item.name not in gone]
-        merged.added_by = {name: keys for name, keys in merged.added_by.items() if name not in gone}
-    return males
+    - 来源自己标了男: 从这个来源的名单里去掉 (不要求第二个来源). 例外: 别的来源把同一个人列为女演员时不去掉, 记 ``disputed`` 转待审.
+    - 没标性别的写法 (``unknown``) 只在两种情形去掉: 至少 ``MALE_MIN_GROUPS`` 个独立站点组把同一个人标了男; 或演员库里这个名字
+      (展示名或别名, 写法完全一致) 唯一对应一个性别为男、且性别经演员资料站证实 (``ActorEntity.gender_confirmed``) 的实体, 而且没有来源把他列为女.
+    - 库里同名实体是男、但来源没标、也没满足上面条件的人保留.
+    - 受保护的人 (演员库实体带变性者标记 ``ActorEntity.protected``, 或名字在 ``marked`` 里: 快照带 ``[TS]`` 之类标记) 不管来源怎么标性别都保留.
+    - ``trans_film`` (变性题材片, ``is_trans_film``): 要去掉的人只在同时满足两条时才去: 演员资料站确认他是男 (``gender_confirmed``),
+      且名单里还有别的受保护演员或女演员; 否则保留并记 ``trans_review``.
+    """
+    matcher = _Matcher(identity or {})
+    flat = [(key, item) for key, actors in sources for item in actors]
+
+    def same(a: FilmActor, b: FilmActor) -> bool:
+        return matcher.same(a.name, b.name)
+
+    result = MaleScreen(sources=[])
+    marked_set = set(marked)
+
+    def protected(item: FilmActor) -> bool:
+        entity = (identity or {}).get(item.name)
+        return item.name in marked_set or (entity is not None and entity.protected)
+
+    removed: dict[str, None] = {}
+    disputes: dict[str, MaleDispute] = {}
+    for key, actors in sources:
+        kept: list[FilmActor] = []
+        for item in actors:
+            others = [(k, o) for k, o in flat if same(item, o) and not (k == key and o is item)]
+            females = tuple(sorted({k for k, o in others if o.gender == ActorGender.FEMALE}))
+            male_groups = {site_group(k) for k, o in [(key, item), *others] if o.gender == ActorGender.MALE}
+            drop = False
+            if item.gender == ActorGender.MALE:
+                if females:
+                    disputes.setdefault(
+                        item.name,
+                        MaleDispute(
+                            item.name,
+                            tuple(sorted({k for k, o in [(key, item), *others] if o.gender == ActorGender.MALE})),
+                            females,
+                        ),
+                    )
+                else:
+                    drop = True
+            elif item.gender == ActorGender.UNKNOWN and not females:
+                entity = (identity or {}).get(item.name)
+                confirmed_male = (
+                    entity is not None
+                    and entity.gender == ActorGender.MALE
+                    and entity.gender_confirmed
+                    and not entity.ambiguous
+                )
+                drop = len(male_groups) >= MALE_MIN_GROUPS or confirmed_male
+                if not drop and male_groups:
+                    result.unconfirmed.append(item.name)
+            if drop and protected(item):
+                drop = False
+            elif drop and trans_film:
+                entity = (identity or {}).get(item.name)
+                others_cover = any(
+                    (protected(o) or o.gender == ActorGender.FEMALE) and not same(item, o) for _, o in flat
+                )
+                if not (
+                    entity is not None
+                    and entity.gender_confirmed
+                    and entity.gender == ActorGender.MALE
+                    and others_cover
+                ):
+                    drop = False
+                    result.trans_review.append(item.name)
+            if drop:
+                removed.setdefault(item.name)
+            else:
+                kept.append(item)
+        if kept:
+            result.sources.append((key, kept))
+    result.removed = list(removed)
+    result.disputed = list(disputes.values())
+    result.unconfirmed = list(dict.fromkeys(result.unconfirmed))
+    result.trans_review = list(dict.fromkeys(result.trans_review))
+    return result
 
 
 def lists_overlap(a: Sequence[str], b: Sequence[str]) -> bool:
