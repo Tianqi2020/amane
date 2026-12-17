@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import case
@@ -27,7 +27,14 @@ from ..models import (
 )
 from ..repo_types import _utcnow
 from .base import RepositoryMixinBase, acquire_write_lock
-from .series_catalog_links import FOREIGN_LINK_ERROR, LinkPruneReport, foreign_reason, prune_links
+from .series_catalog_links import (
+    FOREIGN_LINK_ERROR,
+    FilmCatalogMatch,
+    LinkPruneReport,
+    catalog_by_films,
+    foreign_reason,
+    prune_links,
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +93,8 @@ class SeriesCatalogSummary:
     new: int
     total: int
     limited: int = 0
+    limited_kinds: Counter[SeriesWorkKind] = field(default_factory=Counter)
+    """``limited`` 按种类分开 (其它发行形态记作 ``EDITION``)."""
 
 
 @dataclass(frozen=True)
@@ -208,6 +217,11 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
         """要把本地系列关联到这个 DMM 系列时, 是联动作品错挂就返回原因 (不写库)."""
         async with self._session() as session:
             return await foreign_reason(session, series_name, dmm_series_id, dmm_name)
+
+    async def find_catalog_by_films(self, series_name: str) -> FilmCatalogMatch | None:
+        """按本地影片反查系列属于哪个清单 (只读; 门槛见 ``catalog_by_films``)."""
+        async with self._session() as session:
+            return await catalog_by_films(session, series_name)
 
     async def prune_series_catalog_links(self, *, dry_run: bool = False) -> LinkPruneReport:
         """清理无效的系列-清单关联 (指向已删系列 / 清单、系列没有影片、联动作品错挂); ``dry_run`` 只数不写."""
@@ -383,6 +397,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             new: Counter[int] = Counter()
             total: Counter[int] = Counter()
             limited: Counter[int] = Counter()
+            limited_kinds: dict[int, Counter[SeriesWorkKind]] = {i: Counter() for i in ids}
             for work, raw_status in rows:
                 catalog_id = work.catalog_id
                 if (
@@ -390,6 +405,9 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     or canonical_number(work.number) in limited_by_catalog[catalog_id]
                 ):
                     limited[catalog_id] += 1
+                    limited_kinds[catalog_id][
+                        SeriesWorkKind.EDITION if work.kind is SeriesWorkKind.ORIGINAL else work.kind
+                    ] += 1
                     continue
                 status = SeriesWorkStatus(raw_status)
                 total[catalog_id] += 1
@@ -405,6 +423,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 new=new[catalog.id],
                 total=total[catalog.id],
                 limited=limited[catalog.id],
+                limited_kinds=limited_kinds[catalog.id],
             )
             for catalog in catalogs
             if catalog.id is not None
