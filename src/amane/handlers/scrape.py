@@ -775,6 +775,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的旧快照: 不论是否用缓存, 都从库里取来参与聚合.
         stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
 
+        aggregate_rescue_fields = rescue_fields  # 闭包里取这一刻的类型 (后面会改写 rescue_fields)
+
         async def _aggregate(rejudge: bool) -> AggregateResult:
             with (
                 cache_only_sites(
@@ -798,7 +800,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     load_rules=self._load_rules,
                     maker_lexicon=await self._maker_lexicon(),  # (fork)
                     rescue_sites=rescue_sites,
-                    rescue_fields=rescue_fields,
+                    rescue_fields=aggregate_rescue_fields,
                     load_actor_identity=self._load_actor_identity,
                     costar_supplement=costar_on and costar_request,
                     costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
