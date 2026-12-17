@@ -72,6 +72,22 @@ class OutputSortField(StrEnum):
     CHECK_DETAIL = "check_detail"
 
 
+class OutputStaleSortField(StrEnum):
+    """(fork) 成果清单「需要重写的 NFO」表: 番号 / 变了的字段 (按字段键文本) / 路径."""
+
+    NUMBER = "number"
+    FIELDS = "fields"
+    PATH = "path"
+
+
+class RecomputeResultSortField(StrEnum):
+    """(fork) 离线重算逐片结果表: 番号 / 状态 (按 differs, needs_model, failed, same 的语义顺序) / 变了的字段 (按字段键文本)."""
+
+    NUMBER = "number"
+    STATUS = "status"
+    CHANGED_FIELDS = "changed_fields"
+
+
 class StaleProvenanceSortField(StrEnum):
     NUMBER = "number"
     RECORDED_AT = "recorded_at"
