@@ -46,7 +46,16 @@ from ..models import (
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from ..r18dev.repository import R18Repository
-from ..same_number import Candidate, Selection, hint_supports, path_clue, report_undecided, select_by_evidence
+from ..same_number import (
+    Candidate,
+    Selection,
+    hint_supports,
+    is_distinct,
+    path_clue,
+    report_undecided,
+    select_by_evidence,
+    year_clue,
+)
 from ..work_number import split_cid_number, split_digital_cid
 from .dmm_api import (
     SERIES_PAGE_SIZE,
@@ -142,6 +151,17 @@ _MERGEABLE_PRIMARY = frozenset({Category.DIGITAL, Category.FANZA_TV, Category.PR
 #: 同号配信候选最多抓几个 (含排在最前的那个), 控制每次刮削多出的请求数.
 _MAX_PRIMARY_CANDIDATES = 3
 _DURATION_PROBE_LIMIT = 4
+#: 按文件时长挑片时最多看几个「商品家族」(cid 的店铺前缀, 如 ``33sksk`` / ``118sksk`` / ``337sksk``): 同一个番号被不同片商复用时,
+#: 别的片商的商品常排在搜索结果很后面 (SKSK-003 的 118sksk003 排第 5 个以后), 只看前几个网址会漏掉 (fork).
+_FAMILY_PROBE_LIMIT = 6
+_CID_FAMILY = re.compile(r"^(?:h_\d+|\d+)?")
+
+
+def _cid_family(content_id: str) -> str:
+    """cid 的店铺前缀 (``33sksk00003`` 与 ``33sksk003`` 都是 ``33``, ``h_918bug023`` 是 ``h_918``, ``bug023`` 是空串): 同一前缀多半是同一部片的几个商品."""
+    match = _CID_FAMILY.match(content_id.lower())
+    return match.group(0) if match else ""
+
 
 _SPLIT_CID_SUFFIX = re.compile(r"\d[a-z]+$")
 """厂商前缀去掉之后的 cid 在数字后带字母后缀 (`1sgki00010c` 一类的分割版 / 特别版商品): 按文件时长挑商品时排在后面.
@@ -333,6 +353,9 @@ class DmmCrawler(Crawler):
             cookies={"age_check_done": "1"},
         )
 
+    #: 自己的 ``fetch`` 里按文件时长在同号的几个商品家族之间挑 (``_pick_by_duration``).
+    picks_by_file_evidence = True
+
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
         urls = await self._search_urls(query)
         return urls[0] if urls else None
@@ -416,13 +439,18 @@ class DmmCrawler(Crawler):
                 result = merge_digital_mono(primary_page, partner_page) if partner_page is not None else primary_page
         else:
             primary = urls[0]
+            partnered = self._mono_partner(primary, urls, exact_ids) is not None
             if (
                 query.file_duration is not None
                 and len(urls) > 1
-                and self._mono_partner(primary, urls, exact_ids) is None
+                and (not partnered or len(self._same_number_families(urls, query.number, exact_ids)) > 1)
             ):
-                # 没有实体页可核对、又知道文件时长: 在前几个候选里挑片长吻合的商品 (分割版 / 特别版 cid 后缀的排后), 抓过的页复用 ``cache``.
-                selection = await self._pick_by_duration(urls, query, exact_ids, options, cache)
+                # 知道文件时长: 同号的几个商品家族 (同一番号可能被不同片商复用) 各看一个, 加上原来的前几个候选 (分割版 / 特别版排后),
+                # 按证据挑与文件吻合的那部; 抓过的页复用 ``cache``. 排在最前的配信页有同号通販页可合并时以前不挑,
+                # SKSK-003 因此取了 AVS 2013 年的那部 (文件是 SUKESUKE 2019 年的 142 分版), 现在一样要挑 (fork).
+                selection, same_film = await self._pick_by_duration(
+                    urls, query, exact_ids, options, cache, per_family=partnered
+                )
                 if selection.ambiguous:
                     # 同号多部片, 片长 / 路径线索都分不出是哪一部: 不猜, 这一来源这次不写入, 交身份待审 (其余来源与兜底照常).
                     report_undecided("dmm", selection.candidates, query.file_duration)
@@ -430,12 +458,17 @@ class DmmCrawler(Crawler):
                     current().warning("dmm: same number undecided, not written", number=query.number, first=primary)
                     return None
                 chosen = selection.key
-                if chosen is not None and chosen != primary:
-                    self.logger.info(
-                        "primary chosen by file duration", url=chosen, first=primary, basis=selection.basis
-                    )
+                if chosen is not None and partnered and self._url_family(primary) in same_film:
+                    # 排在最前的配信页本来就是这部片: 配信页优先作主来源, 只去掉别的片的商品.
+                    urls = [u for u in urls if self._url_family(u) in same_film]
+                elif chosen is not None:
+                    if chosen != primary:
+                        self.logger.info(
+                            "primary chosen by file duration", url=chosen, first=primary, basis=selection.basis
+                        )
                     primary = chosen
-                    urls = [chosen, *(u for u in urls if u != chosen)]
+                    # 判为另一部片的商品家族 (以及没看过的家族) 不再参与合并 / 版次查询: 它们的数据不能进这部片 (fork).
+                    urls = [chosen, *(u for u in urls if u != chosen and self._url_family(u) in same_film)]
             self.logger.info("search hit", number=query.number, url=primary)
 
             partner = self._mono_partner(primary, urls, exact_ids)
@@ -602,8 +635,11 @@ class DmmCrawler(Crawler):
         exact_ids: frozenset[str],
         options: FetchOptions | None,
         cache: dict[str, MediaMetadata | None],
-    ) -> Selection:
-        """前 ``_DURATION_PROBE_LIMIT`` 个与检索番号同号的候选 (厂牌前缀的 cid 也算) 里按证据挑与文件吻合的那部.
+        *,
+        per_family: bool = False,
+    ) -> tuple[Selection, frozenset[str]]:
+        """前 ``_DURATION_PROBE_LIMIT`` 个与检索番号同号的候选 (厂牌前缀的 cid 也算), 加上其余每个商品家族的第一个 (至多
+        ``_FAMILY_PROBE_LIMIT`` 个家族), 里按证据挑与文件吻合的那部; 第二项是与选中者是同一部片的商品家族 (选中者自己的家族在内).
 
         规则见 ``crawlers.same_number.select_by_evidence``: 片长在容差内只有一部就选它; 有多部不同的片时看片长是否分得开、
         文件路径线索、旧 NFO 线索 (只作旁证, 须与片长互相印证); 都挑不出返回未定. 没有任何一部吻合 (或都抓不到) 返回空选择, 调用方照原排序.
@@ -611,12 +647,15 @@ class DmmCrawler(Crawler):
         不算「番号完全相等」, 但不被排除); 抓到的页复用 ``cache``.
         """
         assert query.file_duration is not None
-        head = [
-            u
-            for u in urls[:_DURATION_PROBE_LIMIT]
-            if (cid := self._url_content_id(u)) is not None
-            and (_strip_cid_prefix(cid) in exact_ids or _known_edition_suffix(query.number, cid))
-        ]
+        same_number = self._same_number_urls(urls, query.number, exact_ids)
+        # 排在最前的配信页另有同号通販页可合并时 (``per_family``), 同一家族的商品交给合并与版次查询, 这里每个家族只看第一个.
+        head = [] if per_family else same_number[:_DURATION_PROBE_LIMIT]
+        families = {self._url_family(u) for u in head}
+        for url in same_number[len(head) :]:
+            family = self._url_family(url)
+            if family not in families and len(families) < _FAMILY_PROBE_LIMIT and not _is_split_cid(url):
+                families.add(family)
+                head.append(url)
         ordered = [u for u in head if not _is_split_cid(u)] + [u for u in head if _is_split_cid(u)]
         path_text = _norm_text(query.file_path) if query.file_path else ""
         cands: list[Candidate] = []
@@ -641,9 +680,33 @@ class DmmCrawler(Crawler):
                     year=min(years) if years else None,
                     path_clue=path_clue(page, path_text, _norm_text),
                     hint_match=hint_supports(page, query.hint),
+                    year_clue=year_clue(years, query.file_path),
                 )
             )
-        return select_by_evidence(cands, query.file_duration)
+        selection = select_by_evidence(cands, query.file_duration)
+        chosen = next((c for c in cands if c.key == selection.key), None)
+        if chosen is None:
+            return selection, frozenset(self._url_family(u) for u in urls)
+        same_film = {self._url_family(c.key) for c in cands if not is_distinct(chosen, c)}
+        # 一个家族里有一个商品被判为另一部片, 整个家族都不算 (同店铺前缀的配信 / 通販是同一部片的两个商品).
+        same_film -= {self._url_family(c.key) for c in cands if is_distinct(chosen, c)}
+        return selection, frozenset(same_film | {self._url_family(chosen.key)})
+
+    def _same_number_urls(self, urls: Sequence[str], number: str, exact_ids: frozenset[str]) -> list[str]:
+        """与检索番号同号的候选 (厂牌前缀的 cid、已知的特典 / 分割后缀也算), 保持排序."""
+        return [
+            u
+            for u in urls
+            if (cid := self._url_content_id(u)) is not None
+            and (_strip_cid_prefix(cid) in exact_ids or _known_edition_suffix(number, cid))
+        ]
+
+    def _same_number_families(self, urls: Sequence[str], number: str, exact_ids: frozenset[str]) -> set[str]:
+        return {self._url_family(u) for u in self._same_number_urls(urls, number, exact_ids)}
+
+    def _url_family(self, url: str) -> str:
+        cid = self._url_content_id(url)
+        return _cid_family(cid) if cid is not None else url
 
     def _edition_hooks(self, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]) -> EditionHooks:
         def service_of(url: str) -> str | None:

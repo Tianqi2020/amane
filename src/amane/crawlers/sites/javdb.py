@@ -127,8 +127,14 @@ class JavDBCrawler(Crawler):
             return url
         return urlunsplit(parts._replace(query=urlencode([*query, ("locale", "zh")])))
 
+    picks_by_file_evidence = True
+
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
-        """结果番号取自条目声明的 ``div.video-title/strong``, 与入参同一部才命中.
+        urls = await self._search_all(query, options)
+        return urls[0] if urls else None
+
+    async def _search_all(self, query: SearchQuery, options: FetchOptions | None = None) -> list[str]:
+        """结果番号取自条目声明的 ``div.video-title/strong``, 与入参同一部才命中; 同号的几个条目 (同一番号被不同片商复用) 全部返回, 站内排序.
 
         站点的番号恒省略开头的数字段, 由 ``select_number_index`` 的宽松一档承接. 欧美日期号在站内两套
         年份写法并存, 检索词只命中其中一套, 因此未命中时用另一种写法再检索一次.
@@ -140,12 +146,12 @@ class JavDBCrawler(Crawler):
             terms.append(western.alternate)
 
         for term in terms:
-            url = await self._search_term(term, number)
-            if url is not None:
-                return url
-        return None
+            urls = await self._search_term(term, number)
+            if urls:
+                return urls
+        return []
 
-    async def _search_term(self, term: str, number: str) -> str | None:
+    async def _search_term(self, term: str, number: str) -> list[str]:
         search_url = f"{self.base_url}/search?q={quote(term)}&locale=zh"
         text = await self.client.get_html(search_url, cookies=self.cookies)
         html = Selector(text=text)
@@ -158,7 +164,10 @@ class JavDBCrawler(Crawler):
             and (found := extract_text(item, "div[@class='video-title']/strong/text()"))
         ]
         index = select_number_index([found for _, found in candidates], number)
-        return urljoin(self.base_url, candidates[index][0]) if index is not None else None
+        if index is None:
+            return []
+        same = [href for href, found in candidates if select_number_index([found], candidates[index][1]) is not None]
+        return list(dict.fromkeys(urljoin(self.base_url, href) for href in [candidates[index][0], *same]))
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = await self.client.get_html(url, cookies=self.cookies)
