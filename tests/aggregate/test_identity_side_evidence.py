@@ -309,3 +309,29 @@ def test_bug016_undated_compilation_with_different_maker_is_different() -> None:
     pair = compare_views(a, b)
     assert Dimension.MAKER in pair.conflict
     assert pair.relation is Relation.DIFFERENT
+
+
+def test_oks044_old_nfo_with_online_sites_agreeing_still_acts_on_a_different_dmm() -> None:
+    """OKS-044: dmm 是另一部片 (没有日期), r18dev / javbus / javdb / javlibrary 与旧 NFO 是同一部. 支持旧 NFO 的网上站自己就判 dmm 是
+    不同片, 不能算「只凭旧 NFO」而放过 dmm (否则演员 / 简介 / 系列 / 标签取了另一部片的)."""
+    mine = {
+        "title": "親父の個撮 宮沢ちはる",
+        "release": "2019-08-01",
+        "runtime": 93,
+        "actors": ["宮沢ちはる"],
+        "studio": "親父の個撮",
+    }
+    nfo = _m("OKS-044", **mine)
+    other = _m("OKS-044", title="新しく来た 母さん 飯倉美奈子", actors=["飯倉美奈子"], studio="新母")
+    views = build_views(
+        [
+            ("dmm", other),
+            ("r18dev", _m("OKS-044", **mine)),
+            ("javbus", _m("OKS-044", **mine)),
+            ("javdb", _m("OKS-044", **mine)),
+            ("javlibrary", _m("OKS-044", **mine)),
+        ]
+    )
+    judgement = judge_sites(views, witness=FileWitness(view=witness_view(nfo), nfo=nfo))
+    assert "dmm" in judgement.excluded or "dmm" in judgement.held
+    assert "dmm" not in judgement.main

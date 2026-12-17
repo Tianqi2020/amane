@@ -1280,7 +1280,11 @@ def exclude_by_witness(
 
 def _twin(a: SiteView, b: SiteView) -> bool:
     """同源 (``same_family``) 且日期 / 片长没有冲突: 是同一商品的两份数据."""
-    return same_family(a, b) and not ({Dimension.DATE, Dimension.RUNTIME} & set(compare_views(a, b).conflict))
+    if not same_family(a, b):
+        return False
+    pair = compare_views(a, b)
+    # 站与站之间已判成不同片的 (OKS-044: 同属 dmm 组的 r18dev 是旧 NFO 那部, dmm 是另一部) 不算同一商品的两份数据.
+    return pair.relation is not Relation.DIFFERENT and not ({Dimension.DATE, Dimension.RUNTIME} & set(pair.conflict))
 
 
 def _nfo_only(report: WitnessReport) -> bool:
@@ -1300,7 +1304,15 @@ def witness_may_act_on(
     basis = decision_basis(witness, report.decision)
     refs = [ref for ref in (basis, *supporters) if ref is not None and ref.site != view.site]
     hard = {Dimension.DATE, Dimension.RUNTIME}
-    return any(hard & set(compare_views(ref, view).conflict) for ref in refs)
+    if any(hard & set(compare_views(ref, view).conflict) for ref in refs):
+        return True
+    # 支持旧 NFO 的网上站自己 (站与站之间) 就判这个权威站是另一部片: 不算「只凭旧 NFO」, 照常处置 (OKS-044: dmm 是没有日期的另一部片,
+    # r18dev / javbus / javdb / javlibrary 与旧 NFO 都是同一部).
+    return any(
+        compare_views(sup, view).relation is Relation.DIFFERENT
+        for sup in supporters
+        if sup.site != view.site and not same_family(sup, view)
+    )
 
 
 def _witness_disputes(
