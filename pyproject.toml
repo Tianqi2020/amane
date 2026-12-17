@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "amane"
-version = "0.33.0"
+version = "0.33.1"
 description = "Amane — media metadata management service"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -66,6 +66,7 @@ docs = [
 
 [tool.uv]
 package = true
+python-preference = "only-managed"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/amane"]

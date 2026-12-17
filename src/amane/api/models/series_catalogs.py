@@ -26,6 +26,8 @@ class SeriesCatalogCounts(BaseModel):
     """不含非正片."""
     limited: int
     """非正片的部数 (分割版、合集、重发、各种版本: FANZA 限定版、租赁版、蓝光版等), 不计入以上各项."""
+    limited_kinds: dict[SeriesWorkKind, int] = Field(default_factory=dict)
+    """``limited`` 按种类分开 (split / compilation / reissue / edition); 其它发行形态记作 edition."""
 
 
 class SeriesCatalogItem(BaseModel):

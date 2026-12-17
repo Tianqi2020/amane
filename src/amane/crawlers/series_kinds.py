@@ -11,7 +11,7 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
   标题带 リマスター / ノーカット 的不算.
 - **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
   标题与它们开头同样一大段相同、片长不比它们短 (那部是原片).
-- **重发**: 标题带 リマスター, 且清单里有更早的同标题作品.
+- **重发**: 标题带 リマスター, 且清单里有更早的同标题作品; AI 重制 (cid 以 ``ai`` 结尾, 或标题带 AIリマスター) 不要求原片在清单里, 原片番号取 cid 去掉 ``ai`` 的番号.
 
 规范化标题去掉系列名前缀、全部标点符号与空白、【】标记和リマスター / ノーカット 字样, 统一 NFKC 与大小写.
 """
@@ -61,6 +61,9 @@ _KEYWORDS = re.compile(
     r"|(?<![ァ-ヶー])ベスト(?:セレクション|オブ|・オブ)|(?<![ァ-ヶー])ベスト(?![ァ-ヶー\d])|(?<![A-Za-z])BEST(?![A-Za-z\d])"
 )
 _REMASTER = re.compile(r"リマスター")
+_AI_REMASTER = re.compile(r"AI\s*リマスター")
+_AI_CID = re.compile(r"^(?P<base>[a-z0-9_]*\d)ai$")
+"""配信 cid 末尾的 ``ai`` (``1sace00022ai`` 是 ``1sace00022`` 的 AI 重制版)."""
 _EXCLUDED = re.compile(r"リマスター|完全ノーカット|ノーカット版")
 _BRACKETS = re.compile(r"【[^】]*】|\[[^\]]*\]")
 _NOISE_WORDS = re.compile(r"(?:AI)?リマスター版?|完全ノーカット版?|ノーカット版?")
@@ -220,6 +223,27 @@ def _d_label_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dic
     return out
 
 
+def _ai_remaster(entry: KindEntry, rows: Sequence[KindEntry], norm: dict[str, str]) -> KindVerdict | None:
+    """AI 重制版: cid 以 ``ai`` 结尾, 或标题带 AI リマスター. 原片番号取 cid 去掉 ai 后的番号, 没有 cid 时找清单里更早的同标题作品."""
+    cid = (entry.content_id or "").lower()
+    cid_match = _AI_CID.match(cid)
+    title_marked = (
+        entry.title is not None and _AI_REMASTER.search(unicodedata.normalize("NFKC", entry.title)) is not None
+    )
+    if cid_match is None and not title_marked:
+        return None
+    origin: str | None = None
+    if cid_match is not None:
+        candidate = canonical_number(cid_match.group("base"))
+        origin = candidate if candidate != canonical_number(entry.number) else None
+    if origin is None:
+        earlier = _origin_of(entry, rows, norm, set(), loose=False)
+        if earlier is not None and norm[earlier.number] == norm[entry.number]:
+            origin = earlier.number
+    reason = "AI リマスター" + (f", 原片 {origin}" if origin else "")
+    return KindVerdict(SeriesWorkKind.REISSUE, reason, origin)
+
+
 def _clearly_shorter(entry: KindEntry, origin: KindEntry) -> bool:
     """两边片长都知道, 且 ``entry`` 不超过原片的 ``_SPLIT_MAX_RATIO``."""
     if entry.runtime_mins is None or origin.runtime_mins is None or origin.runtime_mins <= 0:
@@ -274,6 +298,14 @@ def classify_kinds(entries: Sequence[KindEntry], series_name: str = "") -> RuleO
             )
         elif keyword:
             out.cases[entry.number] = SeriesKindCase(entry.number, "标题有合集关键词, 但没有 ベスト・総集編 分类")
+
+    # AI 重制: 再发行的新商品, 清单里往往只有重制版没有原片 (原片在别的系列), 所以不要求同标题的原片在清单里.
+    for entry in rows:
+        if entry.number in out.verdicts or entry.number in out.cases:
+            continue
+        verdict = _ai_remaster(entry, rows, norm)
+        if verdict is not None:
+            out.verdicts[entry.number] = verdict
 
     # 分割版: 同前缀连号、标题开头相同的一批, 原片更早发售且标题与它们开头同样一大段相同.
     sortable = []
