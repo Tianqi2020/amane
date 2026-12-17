@@ -577,3 +577,130 @@ async def test_only_placeholder_candidates_withdraws_the_mismatch_row(repo: Repo
     p = await preview(repo, RejudgeKind.IMAGE, hot)
     assert outcome_of(p, only_placeholder) is RejudgeOutcome.WITHDRAW
     assert outcome_of(p, real_far) is RejudgeOutcome.KEEP  # 真封面仍对不上: 照旧留着
+
+
+SO_COVER = "https://img.example.com/so/cover_pl.jpg"  # 廉价再发版的封面 (孤例)
+NORMAL_A = "https://img.example.com/normal/a_pl.jpg"
+NORMAL_B = "https://img.example.com/normal/b_pl.jpg"
+
+
+async def _majority_film(
+    repo: Repository,
+    store: ResourceStore,
+    tmp_path: Path,
+    *,
+    b_seed: int = 7,
+    front: str = SO_COVER,
+    local: bool = True,
+) -> tuple[int, int, int | None]:
+    """GVG-450 的形态: 主选 (廉价版封面) 与别的封面都差别大, 两张别站封面与本地图彼此一致."""
+    base = _pattern(7, (800, 536))
+    client = _PictureClient(
+        {
+            front: _pattern(99, (800, 536)),
+            NORMAL_A: base,
+            NORMAL_B: base.resize((800, 535)) if b_seed == 7 else _pattern(b_seed, (800, 536)),
+        }
+    )
+    for url in (front, NORMAL_A, NORMAL_B):
+        await store.acquire(url, client)  # type: ignore[arg-type]
+    meta_id = await _film(repo, "GVG-450", [front, NORMAL_A, NORMAL_B])
+    await _seed_lineage(meta_id, "GVG-450", [front, NORMAL_A, NORMAL_B])
+    mism = await _row(
+        repo,
+        meta_id,
+        ImageReviewKind.COVER_MISMATCH,
+        [
+            _cand(front, "primary", 800, 536, 0),
+            _cand(NORMAL_A, "other", 800, 536, 17),
+            _cand(NORMAL_B, "other", 800, 535, 17),
+        ],
+    )
+    local_row = None
+    if local:
+        path = tmp_path / "fanart.jpg"
+        base.save(path, "JPEG", quality=92)
+        local_row = await _row(
+            repo,
+            meta_id,
+            ImageReviewKind.LOCAL_DIFFERS,
+            [_cand(front, "primary", 800, 536, 17), _cand(str(path), "local", 800, 536, 17)],
+        )
+    return meta_id, mism, local_row
+
+
+async def test_lone_primary_is_replaced_by_the_agreeing_majority_and_undone(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    meta_id, mism, local_row = await _majority_film(repo, resource_store, tmp_path)
+    assert local_row is not None
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, mism) is RejudgeOutcome.AUTO
+    assert outcome_of(p, local_row) is RejudgeOutcome.AUTO
+    result = await run(repo, RejudgeKind.IMAGE, hot, token=p.token, store=resource_store)
+    assert result.applied == {"auto": 2}
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.thumb_urls == [NORMAL_A, SO_COVER, NORMAL_B]
+    row = await repo.get_image_review(mism)
+    assert row is not None and "少数服从多数" in row.note
+    entries, _ = await repo.list_rejudge_log(kind="image")
+    for entry in sorted(entries, key=lambda e: e.id or 0, reverse=True):
+        if any(f.get("undo") == "image_cover_order" for f in entry.follow_ups):
+            await repo.undo_image_cover_order(entry.id)  # type: ignore[arg-type]
+        else:
+            await repo.undo_rejudge_columns(entry.id)  # type: ignore[arg-type]
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.thumb_urls[0] == SO_COVER
+
+
+async def test_majority_needs_two_agreeing_covers(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """别的封面彼此也对不上 (没有多数) 时不动, 行留给人."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    _, mism, _ = await _majority_film(repo, resource_store, tmp_path, b_seed=3, local=False)
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, mism) is RejudgeOutcome.KEEP
+
+
+async def test_majority_never_replaces_special_edition_cover(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """特典版 (``…733v``) 自己的封面与普通版不同是正常的, 不按多数改."""
+    special = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1sdde733v/1sdde733vpl.jpg"
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    _, mism, _ = await _majority_film(repo, resource_store, tmp_path, front=special, local=False)
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, mism) is RejudgeOutcome.KEEP
+
+
+async def test_majority_vote_ignores_placeholder_images(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """javdb 的「没有图」占位图 (彼此一致, 与主选都对不上) 不能凑成多数把主选换掉."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    ph_a = "https://c0.jdbstatic.com/images/noimage_600x404.jpg"
+    ph_b = "https://c1.jdbstatic.com/images/noimage_600x404.jpg"
+    front = "https://img.example.com/lone/cover_pl.jpg"
+    client = _PictureClient(
+        {front: _pattern(99, (800, 536)), ph_a: _pattern(5, (800, 536)), ph_b: _pattern(5, (800, 536))}
+    )
+    for url in (front, ph_a, ph_b):
+        await resource_store.acquire(url, client)  # type: ignore[arg-type]
+    meta_id = await _film(repo, "PLH-9", [front, ph_a, ph_b])
+    await _seed_lineage(meta_id, "PLH-9", [front, ph_a, ph_b])
+    row = await _row(
+        repo,
+        meta_id,
+        ImageReviewKind.COVER_MISMATCH,
+        [_cand(front, "primary", 800, 536, 0), _cand(ph_a, "other", 800, 536, 30), _cand(ph_b, "other", 800, 536, 30)],
+    )
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, row) is not RejudgeOutcome.AUTO
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.thumb_urls[0] == front
