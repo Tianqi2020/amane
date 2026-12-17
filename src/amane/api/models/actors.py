@@ -107,6 +107,8 @@ class ActorResponse(BaseModel):
     """
     performer_flag: PerformerFlagInfo | None = None  # (fork)
     """是 / 可能是变性/伪娘类演员的提示与依据; 没有标记或不提示为空. 只列表与详情查询会填."""
+    data_exhausted_at: datetime | None = None
+    """各站已查、来源没有资料的判定时间 (``Actor.data_exhausted_at``); 没有判定为空."""
     updated_at: datetime | None = None
 
     @field_validator("locked_fields", mode="before")

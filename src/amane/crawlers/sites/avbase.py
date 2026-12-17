@@ -57,12 +57,13 @@ _MALE_NOTE = "男優"
 class AvbaseCrawler(Crawler):
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        # 兜底来源 (第三段): 只补演员. 站点的标题 / 简介是聚合站的二手改写, 不拿来补主链上已有的缺口.
+        # 兜底来源 (第三段): 补演员与厂牌 (publisher, 商品的 label: 主链站都没有时, 比旧 NFO 可靠). 站点的标题 / 简介是聚合站的二手改写,
+        # 不拿来补主链上已有的缺口.
         return CrawlerProfile(
             name=SiteName.AVBASE,
             base_url="https://www.avbase.net",
             traits=frozenset({SourceTrait.RESCUE}),
-            rescue_fields=frozenset({MetadataField.ACTORS}),
+            rescue_fields=frozenset({MetadataField.ACTORS, MetadataField.PUBLISHER}),
         )
 
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:

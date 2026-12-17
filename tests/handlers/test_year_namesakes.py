@@ -1,0 +1,81 @@
+"""同名区分年份 (``高瀬りな2020``) 去年份之后的落点: 并进唯一同名者并存别名, 命中多位同名异人则记待审."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import pytest
+
+from amane.db.models import FacetDedupStatus, FacetKind
+from amane.handlers.scrape import ScrapeHandler
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+
+
+async def _actor(repo: Repository, name: str, aliases: list[str] | None = None) -> int:
+    await repo.upsert_metadata(f"Y-{abs(hash(name)) % 1000:03d}", actors=[name])
+    actor = (await repo.lookup_actors_by_name(name))[0]
+    await repo.save_actor(actor, aliases=aliases or [])
+    assert actor.id is not None
+    return actor.id
+
+
+async def _run(repo: Repository, original: str) -> None:
+    result = SimpleNamespace(field_notes={"actor_years": [f"placeholder:javdb:{original}"]})
+    await ScrapeHandler._record_year_namesakes(SimpleNamespace(_repo=repo), result, "NCYF-021")  # type: ignore[arg-type]
+
+
+async def _with_year_film(repo: Repository, actor_name: str, original: str) -> None:
+    """另一部片 (别的番号) 的来源快照里这位演员也被写成 ``original``: 作品重合的佐证."""
+    await repo.upsert_metadata(
+        "Y-777",
+        actors=[actor_name],
+        raw={"javdb": {"number": "Y-777", "placeholder_values": {"actor_years": [original]}}},
+    )
+
+
+@pytest.mark.asyncio
+async def test_single_namesake_with_evidence_gets_the_year_writing_as_alias(repo: Repository) -> None:
+    actor_id = await _actor(repo, "高瀬りな")
+    await _with_year_film(repo, "高瀬りな", "高瀬りな2020")
+    await _run(repo, "高瀬りな2020")
+    assert "高瀬りな（2020）" in (await repo.get_actor_aliases(actor_id))
+
+
+@pytest.mark.asyncio
+async def test_single_namesake_without_evidence_is_queued_not_merged(repo: Repository) -> None:
+    actor_id = await _actor(repo, "高瀬りな")
+    await _run(repo, "高瀬りな2020")
+    assert await repo.get_actor_aliases(actor_id) == []
+    rows, _ = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR, statuses=[FacetDedupStatus.PENDING])
+    assert any("高瀬りな2020" in row.reason and "没有自动并入" in row.reason for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_year_alias_survives_the_actor_alias_cleaning() -> None:
+    """年份别名统一成全角括号, 且 clean_actor_alias 放行 (半角 ``(2013)`` 也放行): 不会被演员刮削清掉后又被刮片加回, 来回循环."""
+    from amane.handlers.scrape import year_alias
+    from amane.parsing.alias_clean import clean_actor_alias
+
+    assert year_alias("佐々木玲奈(2013)", "佐々木玲奈") == "佐々木玲奈（2013）"
+    assert year_alias("高瀬りな2020", "高瀬りな") == "高瀬りな（2020）"
+    for alias in ("佐々木玲奈（2013）", "佐々木玲奈(2013)"):
+        assert clean_actor_alias(alias) == alias
+    assert clean_actor_alias("某作品(12)") is None  # 普通的 (数字) 仍当标题残留清掉
+
+
+@pytest.mark.asyncio
+async def test_several_namesakes_queue_a_review(repo: Repository) -> None:
+    await _actor(repo, "松嶋葵")
+    await _actor(repo, "松島葵", aliases=["松嶋葵"])
+    await _run(repo, "松嶋葵（2014）")
+    rows, _ = await repo.list_facet_dedup_reviews(kind=FacetKind.ACTOR, statuses=[FacetDedupStatus.PENDING])
+    assert any(set(row.names) == {"松嶋葵", "松島葵"} and "松嶋葵（2014）" in row.reason for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_no_namesake_does_nothing(repo: Repository) -> None:
+    await _run(repo, "佐々木玲奈(2013)")
+    assert await repo.actor_name_candidates("佐々木玲奈") == []

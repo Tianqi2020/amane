@@ -987,6 +987,9 @@ class ResourceStore:
             actual = path.stat().st_size
         except OSError:
             return None, None
+        if actual == 0 and not self._is_video(record, kind):  # (Q235) 空文件按损坏处理, 重下
+            logger.warning("resource file is empty, downloading again", url=url)
+            return REASON_LOCAL_SIZE_MISMATCH, {"on_disk": 0, "recorded": record.size}
         if record.size is not None and actual != record.size:
             logger.warning(
                 "resource local size mismatch, downloading again", url=url, on_disk=actual, recorded=record.size

@@ -55,12 +55,19 @@ from ..performer_flag.auto import PerformerFlagAutoSync  # (fork)
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
 from ..release import ReleaseChecker
+from ..scheduler.auto_retranslate import AutoRetranslate  # (fork)
 from ..scheduler.cron import CronScheduler
 from ..scheduler.feeds import FeedService
 from ..scheduler.interactive import align_queued_priorities  # (fork) 交互任务提档
 from ..scheduler.post_batch_dedup import PostBatchDedup  # (fork)
 from ..scheduler.service import WatcherService
-from ..scheduler.worker import REQUEUE_ON_SHUTDOWN, AsyncWorker
+from ..scheduler.worker import (
+    INTERRUPT_GRACE_SECONDS,
+    MAX_INTERRUPTS,
+    REQUEUE_ON_SHUTDOWN,
+    RESTART_COUNTED,
+    AsyncWorker,
+)
 from ..semantic import SemanticService
 from ..sources import RAW_PAGES_DB_NAME, SOURCES_DB_NAME, RawPageStore, SourcesStore
 from ..sources import runtime as sources_runtime
@@ -139,6 +146,7 @@ class AppSession:
     _performer_flag_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _javlibrary_sync_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
     _forum_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
+    _retranslate_task: asyncio.Task[None] | None = field(default=None, repr=False)  # (fork)
 
     async def aclose(self) -> None:
         logger.info("shutting down amane service")
@@ -160,6 +168,10 @@ class AppSession:
             self._forum_task.cancel()
             with suppress(asyncio.CancelledError):
                 await self._forum_task
+        if self._retranslate_task is not None:  # (fork)
+            self._retranslate_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._retranslate_task
         if self._janitor_task is not None:
             self._janitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -401,7 +413,12 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 先放回被中断的整理任务, 再对账整理意图 (被打断在「文件已挪、路径未提交」的补提交路径并补排整理):
     # 补排经 enqueue_organize 去重: 只有带 media_file_ids、选项相同的排队整理算覆盖; 放回的原任务按目录 / 整库时
     # 仍会另建, 同一部片可能被先后整理两次 (重复写一次 NFO, 无害).
-    requeued, failed = await repo.recover_interrupted_tasks(REQUEUE_ON_SHUTDOWN)
+    requeued, failed = await repo.recover_interrupted_tasks(
+        REQUEUE_ON_SHUTDOWN,
+        count_types=RESTART_COUNTED,
+        max_interrupts=MAX_INTERRUPTS,
+        grace_seconds=INTERRUPT_GRACE_SECONDS,
+    )
     if requeued or failed:
         logger.warning("interrupted tasks from previous run", requeued=requeued, marked_failed=failed)
     committed, cleared, kept = await reconcile_organize_intents(repo, safe_dirs)
@@ -574,7 +591,11 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     # 登记进后台集合, 与整理触发的清理互斥, 关闭时由 ``cancel_background_sweeps`` 取消.
     schedule_trailer_sweep(resource_store, repo, lambda: hot, startup=True)
 
+    runtime.start_rescue_backoff()  # 兜底失败按退避 (1 / 6 / 24 小时) 自动补抓, 低优先级、不整理
+    runtime.start_actor_retry()  # 演员站点请求失败 (年龄验证 / Cloudflare / 超时等) 冷却过后定期重排只请求该站的刮削
     runtime.start_cooldown_retry()  # 额度冷却结束后自动重裁因额度失败的旧 NFO 审核条目 (启动后先查一次)
+
+    retranslate_task = asyncio.create_task(AutoRetranslate(repo, lambda: config.hot).run())  # (fork) 翻译失败的自动重译
 
     logger.info("amane service ready")
     return AppSession(
@@ -590,4 +611,5 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
         _performer_flag_task=performer_flag_task,  # (fork)
         _javlibrary_sync_task=javlibrary_sync_task,  # (fork)
         _forum_task=forum_task,  # (fork)
+        _retranslate_task=retranslate_task,  # (fork)
     )

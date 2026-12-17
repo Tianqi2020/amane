@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ..net.errors import BROWSER_PAUSED_DETAIL
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
 
 STALE_MARK = "_stale"
@@ -150,6 +151,27 @@ def needs_refetch_mark(snapshot: object) -> bool:
     return isinstance(mark, Mapping) and mark.get("state") in (IDENTITY_DEMOTED, IDENTITY_DISPUTED)
 
 
+REJUDGEABLE_REASONS = frozenset({"", "rescue_unsure", "rescue_no_reference"})
+"""兜底结果被丢弃但没有冲突维度的理由 (没有理由 = 旧标记, 见 ``engine._mark_details``): 一致维度不足, 不是「另一部片」的证据."""
+
+
+def is_rescue_rejudgeable(snapshot: object) -> bool:
+    """快照是被排除的兜底结果、且排除只因「一致维度不足 / 没有参照」(没有冲突站、没有冲突维度): 比对不出冲突, 只是证据不够.
+
+    只读快照的重新合并 (``ScrapePart.metadata`` / 只补抓别的站) 遇到它时拿库里的数据按现行规则重新判一遍, 而不是整个丢掉;
+    旧标记没有 ``reason`` 字段 (N 个快照就是这样), 同样按这类处理.
+    """
+    mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
+    return (
+        isinstance(mark, Mapping)
+        and mark.get("state") == "excluded"
+        and not mark.get("conflicts_with")
+        and not mark.get("dimensions")
+        and str(mark.get("reason") or "") in REJUDGEABLE_REASONS
+        and not mark.get("basis")
+    )
+
+
 def is_identity_released(snapshot: object) -> bool:
     mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, Mapping) else None
     return isinstance(mark, Mapping) and mark.get("state") == IDENTITY_RELEASED
@@ -263,6 +285,9 @@ def stale_marks(
             "tried_at": stamp,
             "reason": str(row.reason) if row and row.reason else "unknown",
         }
+        if row is not None and row.detail == BROWSER_PAUSED_DETAIL:
+            # (fork, Q229) 浏览器被失败暂停 = 没发请求: 不写 tried_at, 缓存模式不会因它冷却 24 小时 (没有 tried_at 视为冷却已过)
+            del mark["tried_at"]
         if row is not None and row.http_status is not None:
             mark["http_status"] = row.http_status
         if row is not None and row.detail:

@@ -268,10 +268,10 @@ def test_fill_actor_genders_ignores_width_and_spacing() -> None:
     from amane.crawlers.models import FilmActor, MediaMetadata
 
     result = AggregatedMetadata(
-        number="X-1", actors=[FilmActor(name="男 優"), FilmActor(name="未知人"), FilmActor(name="ＡＢＣ")]
+        number="X-1", actors=[FilmActor(name="男 優甲"), FilmActor(name="未知人"), FilmActor(name="ＡＢＣ")]
     )
     fetched = {
-        "r18dev": MediaMetadata(number="X-1", actors=[FilmActor(name="男優", gender=ActorGender.MALE)]),
+        "r18dev": MediaMetadata(number="X-1", actors=[FilmActor(name="男優甲", gender=ActorGender.MALE)]),
         "dmm": MediaMetadata(number="X-1", actors=[FilmActor(name="ABC", gender=ActorGender.FEMALE)]),
     }
     _fill_actor_genders(result, fetched)  # type: ignore[arg-type]

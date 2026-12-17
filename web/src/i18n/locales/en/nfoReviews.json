@@ -254,7 +254,8 @@
       "sougouwiki": "Source: sougouwiki",
       "manual": "Manual action",
       "unmask": "Masked spelling matches a full one",
-      "site_id": "Profile-site ids match"
+      "site_id": "Profile-site ids match",
+      "cast_name": "Film cast lists name another actor"
     },
     "status": {
       "pending": "To review",

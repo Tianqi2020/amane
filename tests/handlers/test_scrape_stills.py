@@ -236,7 +236,8 @@ async def test_scrape_handler_wires_the_round(repo: Repository, resource_store: 
     )
 
     assert outcome.success
-    assert len(avbase.fetch_calls) == 1  # 常规第三段没请求它 (演员不缺), 本回合请求一次
+    # (fork) avbase 现在也能补厂牌 (publisher): 夹具里 publisher 为空, 常规第三段会请求它一次 (之前演员不缺就不请求); 剧照回合不再多请求
+    assert len(avbase.fetch_calls) == 1
     meta = await repo.get_metadata_by_number(NUMBER, "")
     assert meta is not None
     assert meta.extrafanart_urls == {"dmm": GONE, AVBASE: DUGA}
@@ -245,7 +246,7 @@ async def test_scrape_handler_wires_the_round(repo: Repository, resource_store: 
         assert await resource_store.resolve(url) is not None
     assert outcome.result is not None
     report = next(r for r in outcome.result.rescue_report if r.key == AVBASE)
-    assert report.status == "accepted" and report.triggers == ["extrafanart_gone"]
+    assert report.status == "accepted" and "extrafanart_gone" in report.triggers
 
 
 @pytest.mark.asyncio

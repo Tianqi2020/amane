@@ -31,7 +31,7 @@ READ_METHODS = {
     "unresolved_rescue_failures",
     "maker_lexicon",  # 只读: 读库里已有的片商写法词表 (短时间共用缓存), 不写库
 }
-READ_ONLY_CALLEES = {"apply_witness_fallback", "build_file_witness"}
+READ_ONLY_CALLEES = {"apply_witness_fallback", "build_file_witness", "hold_values_for_pending_identity"}
 """把 ``self._repo`` 交进去、但只读库 (查证据、回退取值只改内存里的结果) 的函数."""
 WRITERS = {
     # 仓库方法以外的写操作 (写库 / 写来源库 / 写第二层 / 排任务 / 下载落盘)

@@ -876,7 +876,7 @@ class ScrapingConfig(SettingsModel):
         default=24,
         ge=0,
         le=24 * 365 * 10,
-        description="重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 现有图片都还没核对过, 开启后第一次重刮会给每张已下载的图各发一次 HEAD. 预告片不核对 (网址相同即跳过)",
+        description="强制刷新的重刮 (不用缓存) 时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD (用缓存重刮不核对, 本地有同网址的完好图片就直接复用) 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 现有图片都还没核对过, 开启后第一次重刮会给每张已下载的图各发一次 HEAD. 预告片不核对 (网址相同即跳过)",
     )
 
     placeholder_min_bytes: PlaceholderMinBytes = Field(default_factory=PlaceholderMinBytes)
@@ -1014,7 +1014,7 @@ class ScrapingConfig(SettingsModel):
         description=(
             "兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, "
             "自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, "
-            "每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓"
+            "每部片每站最多 rescue_retry_max 次. 因浏览器失败暂停 (没发请求) 记下的失败行, 在该站首次有答复 (暂停解除) 时也自动补抓. 关闭后只能在来源追溯的站点缺口里手动补抓"
         ),
     )
     avwiki_alt_slug: bool = Field(  # (fork)
@@ -2603,6 +2603,16 @@ class ActorScrapingConfig(SettingsModel):
             "只填空来源 avwiki_perfect 在演员刮削里的用法 (它与 sougouwiki 同在 seesaawiki.jp, 主机串行限速): "
             "on_demand = 只在其它站和库里合起来档案字段 (生日 / 身高 / 三围 / 罩杯) 仍有空、其它站取值互相矛盾、某个字段只有一个独立来源给值、或手动重刮 / 补抓时才请求 "
             "(已有的旧快照照常参与); always = 每次都请求 (旧行为)"
+        ),
+    )
+    cache_max_age_days: int = Field(
+        default=30,
+        ge=0,
+        description=(
+            "演员刮削复用库里站点快照 (use_cache 含 metadata) 的最长天数: 某个站的快照超过这么久就对这个站重新请求 "
+            "(请求不到仍退回旧快照), 没超过就复用、不请求. 快照时间优先取第一层来源库 (sources.db) 当前快照的取得时间, "
+            "没有就看快照自带的取得时间, 都没有按过期算. 0 = 不看时间 (只要有快照就复用, 旧行为). "
+            "离线重算身份 (offline) 与手动选的强制刷新不受它影响"
         ),
     )
     download_images: bool = True

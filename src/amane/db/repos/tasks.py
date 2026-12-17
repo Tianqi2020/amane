@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
@@ -6,7 +7,7 @@ from typing import NamedTuple
 
 import structlog
 from pydantic import BaseModel
-from sqlalchemy import and_, asc, bindparam, func, insert, or_, text, update
+from sqlalchemy import and_, asc, bindparam, case, func, insert, or_, text, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -15,10 +16,12 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
-from ..actor_lookup import CREATED_ACTORS_KEY
+from ...parsing.placeholder import is_placeholder
+from ..actor_lookup import CREATED_ACTORS_KEY, IDENTITY_RECHECK_KEY, RELINK_NAMES_KEY
 from ..models import (
     RESULT_RETRIED_BY_KEY,
     Actor,
+    ActorIdentityRecord,
     MediaFile,
     Metadata,
     SortOrder,
@@ -33,13 +36,22 @@ from ..models import (
 )
 from ..repo_types import _TASK_SORT_COLUMNS, _order_clause, _utcnow
 from ..task_group_context import current_group_id
-from .base import ENQUEUED_GROUPS_KEY, PERFORMER_FLAG_PENDING_KEY, RepositoryMixinBase, chunks
+from .base import (
+    ENQUEUED_GROUPS_KEY,
+    PERFORMER_FLAG_PENDING_KEY,
+    RELINK_AFTER_COMMIT_KEY,
+    RepositoryMixinBase,
+    acquire_write_lock,
+    chunks,
+)
 from .rescue_failures import rescue_failed_clause  # (fork)
 
 logger = structlog.get_logger()
 
 #: 批量产生的演员任务不能抢占影片任务 (与刮削后继一致).
 ACTOR_FOLLOWUP_PRIORITY = -1
+#: 身份没定的核对状态 (``handlers/actor_scrape.py::_has_unsettled_identity`` 同一口径): 性别 / 影片变了要重算.
+UNSETTLED_IDENTITY_STATUSES = ("held", "suspect", "unchecked")
 _ACTIVE_STATUSES = (TaskStatus.QUEUED, TaskStatus.RUNNING)
 # 单条 INSERT 的行数: 每行至多 9 个绑定变量, 100 行合 900, 仍在 SQLite 旧默认的 999 变量上限内.
 _INSERT_CHUNK_SIZE = 100
@@ -55,6 +67,7 @@ _EXCLUSIVE_FIELDS: dict[TaskType, str] = {
 _SERIAL_FIELDS: dict[TaskType, str] = {
     TaskType.REFRESH: "library_id",
     TaskType.FACET_DEDUP: "kind",  # (fork) 同一分类的查重一个接一个跑 (手动提交与批量刮削后自动排的可能撞上)
+    TaskType.ACTOR_SCRAPE: "actor_id",  # (fork, Q229 复审) 完整重刮与补抓 (only_sites) 分成两条行时不同时刮同一个演员
 }
 """同一个键同一时刻只跑一个的类型 (台账 Q195): 有同类型同键的任务在跑时, 排队中的那个本轮不认领, 等前一个跑完.
 
@@ -397,15 +410,26 @@ async def _active_exclusive_ids(session: AsyncSession, task_type: TaskType, fiel
     """
     path = f"$.{field}"
     extracted = func.json_extract(col(Task.payload), path)
-    stmt = select(extracted, col(Task.id)).where(
+    stmt = select(extracted, col(Task.id), col(Task.status)).where(
         col(Task.type) == task_type,
         col(Task.status).in_(_ACTIVE_STATUSES),
         func.json_type(col(Task.payload), path) == "integer",
     )
     out: dict[int, int] = {}
-    for value, task_id in (await session.exec(stmt)).all():
+    queued: set[int] = set()
+    for value, task_id, status in (await session.exec(stmt)).all():
         assert task_id is not None
-        out[int(value)] = task_id
+        key = int(value)
+        # (fork, 问题 13) 同一键同时有 RUNNING 与 QUEUED 两条时 (运行中又为完整刮削另排了一条) 确定地取 QUEUED 那条来复用:
+        # 它还没开始读载荷, 合并才有效; 取到 RUNNING 那条会让新请求被已读走载荷的任务吞掉.
+        if status == TaskStatus.QUEUED:
+            if key in queued:
+                out[key] = min(out[key], task_id)
+            else:
+                queued.add(key)
+                out[key] = task_id
+        elif key not in queued:
+            out[key] = task_id
     return out
 
 
@@ -452,6 +476,18 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
             key = (row.task_type, value)
             existing_id = active[row.task_type].get(value)
             existing = reused.get(existing_id) if existing_id is not None else None
+            if (
+                existing is not None
+                and existing.type == TaskType.ACTOR_SCRAPE
+                and existing.status == TaskStatus.RUNNING
+                and (
+                    (existing.payload.get("only_sites") and not row.payload.get("only_sites"))
+                    or (existing.payload.get("offline") is True and not row.payload.get("offline"))
+                )
+            ):
+                # (fork, Q229 复审) 在跑的是只补抓部分站的跟进任务 / 只用快照的离线重算: 用户要的完整重刮 (要联网) 不能被它顶替
+                # (载荷在运行中已读走, 改了也不生效), 另排一条; 串行键 (``_SERIAL_FIELDS``) 保证两条不同时刮同一个演员.
+                existing = None
             if existing is not None:
                 # 被多个请求共享的互斥任务 (如演员刮削) 只留首个组: 计数按 group_id 记, 后来的请求不改归属.
                 if row.root_task_id is not None and existing.root_task_id is None:
@@ -462,7 +498,11 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                     session.add(existing)
                 # (fork) 排队中的月度核对 (only_changed) 被一次普通刮削请求复用时, 以新请求的载荷为准, 去掉 only_changed,
                 # 免得用户要的完整流程被核对模式「全部没变就跳过」吞掉. 反方向不动: 完整任务不降级成核对.
-                if (
+                # (fork, B2) 新来的是离线重算 (只用快照) 时只复用已有任务、不改它的载荷: 已有任务本来就会做更多的事, 换成 offline 会让它不联网.
+                incoming_offline = row.payload.get("offline") is True
+                if incoming_offline:
+                    pass
+                elif (
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
                     and existing.payload.get("only_changed") is True
@@ -475,8 +515,15 @@ async def _insert_tasks(session: AsyncSession, pending: Sequence[_PendingTask]) 
                 elif (
                     existing.type == TaskType.ACTOR_SCRAPE
                     and existing.status == TaskStatus.QUEUED
-                    and existing.payload.get("no_defer") is True
-                    and not row.payload.get("no_defer")
+                    and (
+                        (
+                            (existing.payload.get("no_defer") is True or existing.payload.get("only_sites"))
+                            and not row.payload.get("no_defer")
+                            and not row.payload.get("only_sites")
+                        )
+                        # 排队中的离线重算身份 (offline) 被一次要联网的演员刮削复用时同样以新请求为准: 完整刮削不能被只用快照的重算吞掉
+                        or (existing.payload.get("offline") is True and not row.payload.get("offline"))
+                    )
                 ):
                     existing.payload = dict(row.payload)
                     existing.priority = max(existing.priority, row.priority)
@@ -619,7 +666,43 @@ async def _queue_performer_flag_recompute(session: AsyncSession) -> tuple[bool, 
     return True, group
 
 
+async def _without_placeholder_actors(session: AsyncSession, actor_ids: Collection[int]) -> list[int]:
+    """去掉名字是占位符的演员 id (按批读名字)."""
+    ids = sorted({int(i) for i in actor_ids})
+    names: dict[int, str] = {}
+    for chunk in chunks(ids):
+        rows = await session.exec(select(col(Actor.id), col(Actor.name)).where(col(Actor.id).in_(chunk)))
+        names.update({int(i): n for i, n in rows.all() if i is not None})
+    return [i for i in ids if i not in names or not is_placeholder(names[i])]
+
+
 class TasksRepoMixin(RepositoryMixinBase):
+    async def _relink_after_commit(self, names: Iterable[str]) -> None:
+        """(B11) 提交后补挂: 名字刚能解析到演员实体, 名单里有它却没挂上的影片补挂 (Q185 旧 NFO 独有的名字).
+
+        先在只读会话里找候选影片 (全表扫描, 不占写锁), 再开一个短写事务只对候选影片重做关联; 一次提交里记下的名字合并成一批.
+        提交已完成, 这里出错只记日志、不影响调用方 (下次触发或「补挂未挂上的演员」会再补).
+        """
+        from .facet_helpers import film_ids_with_actor_names, relink_unlinked_actor_films
+
+        wanted = sorted(set(names))
+        try:
+            async with self._session() as read_session:
+                candidates = await film_ids_with_actor_names(read_session, wanted)
+            if not candidates:
+                return
+            async with self._write_session() as session:
+                await acquire_write_lock(session)
+                relinked = await relink_unlinked_actor_films(session, candidates)
+                session.info.pop(RELINK_NAMES_KEY, None)  # 补挂里新建的实体不再引出下一轮
+                await session.commit()
+            if relinked:
+                logger.info("unlinked actor names relinked", names=wanted, films=len(relinked))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("unlinked actor names relink failed", names=wanted, exc_info=True)
+
     async def _enqueue_created_actors(self, session: AsyncSession) -> None:
         """提交前钩子 (见 ``_write_session``): 本事务新建的演员排 ACTOR_SCRAPE, 与写入同事务.
 
@@ -631,9 +714,21 @@ class TasksRepoMixin(RepositoryMixinBase):
         flag_gate = self._performer_flag_gate  # (fork)
         if pending_flags and flag_gate is not None and flag_gate():  # (fork)
             self.mark_performer_flags_pending()  # (fork)
+        relink_names = session.info.pop(RELINK_NAMES_KEY, None)
+        if relink_names:
+            # 名字刚能解析到演员实体 (新建实体 / 加别名 / 展示名互换): 名单里有它却没挂上的影片要补挂 (Q185 旧 NFO 独有的名字).
+            # (B11) 找这些影片要扫全部影片的名单 (O(全部影片)), 不在这个事务的写锁里做: 只记下名字, 提交后 ``_relink_after_commit`` 另做.
+            session.info.setdefault(RELINK_AFTER_COMMIT_KEY, set()).update(relink_names)
         created = session.info.pop(CREATED_ACTORS_KEY, None)
         gate = self._actor_scrape_gate
+        recheck = session.info.pop(IDENTITY_RECHECK_KEY, None)
+        if recheck and gate is not None and gate():
+            await self._enqueue_identity_rechecks(session, {int(i) for i in recheck} - {int(i) for i in created or ()})
         if not created or gate is None or not gate():
+            return
+        # (Q236) 名字是来源占位符的 (``-`` / ``---`` ...) 不排演员刮削
+        created = await _without_placeholder_actors(session, created)
+        if not created:
             return
         group = await _resolve_group_id(session, None)
         await _insert_tasks(
@@ -645,6 +740,39 @@ class TasksRepoMixin(RepositoryMixinBase):
         )
         session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
         logger.info("new actor scrape enqueued", actor_ids=sorted(created))
+
+    async def _enqueue_identity_rechecks(self, session: AsyncSession, actor_ids: set[int]) -> None:
+        """性别刚定下来、或新挂上了影片的演员里, 身份没定 (有 held / suspect / unchecked 的站) 的, 排一次「用已存快照重算身份」
+        (``ActorScrapePayload.offline``: 不联网). 同一演员已有排队 / 运行中的演员刮削时由入队层复用. 与写入同一事务."""
+        pending: list[int] = []
+        for chunk in chunks(sorted(actor_ids)):
+            rows = await session.exec(
+                select(col(ActorIdentityRecord.actor_id))
+                .where(
+                    col(ActorIdentityRecord.actor_id).in_(chunk),
+                    col(ActorIdentityRecord.status).in_(UNSETTLED_IDENTITY_STATUSES),
+                )
+                .distinct()
+            )
+            pending.extend(int(i) for i in rows.all())
+        if not pending:
+            return
+        group = await _resolve_group_id(session, None)
+        await _insert_tasks(
+            session,
+            [
+                _PendingTask(
+                    TaskType.ACTOR_SCRAPE,
+                    {"actor_id": i, "offline": True, "no_organize": True},
+                    ACTOR_FOLLOWUP_PRIORITY,
+                    None,
+                    group,
+                )
+                for i in sorted(pending)
+            ],
+        )
+        session.info.setdefault(ENQUEUED_GROUPS_KEY, set()).add(group)
+        logger.info("actor identity recheck enqueued (offline)", actor_ids=sorted(pending))
 
     def _notify_groups(self, group_ids: Iterable[int | None]) -> None:
         """分组计数变了: 交给推送节流合并 (由运行时挂接; 没挂接时无操作)."""
@@ -1206,25 +1334,72 @@ class TasksRepoMixin(RepositoryMixinBase):
             await session.commit()
             return bool(updated.rowcount)
 
+    async def clear_interrupt_count(self, task_id: int) -> bool:
+        """(B8) 运行中的任务撑过宽限期或有了进度: 把累计的被中断次数 (``retries``) 清零; 返回是否改了行. 只动仍为 RUNNING 且次数非零的行."""
+        async with self._write_session() as session:
+            updated = await session.exec(
+                update(Task)
+                .where(col(Task.id) == task_id, col(Task.status) == TaskStatus.RUNNING, col(Task.retries) > 0)
+                .values(retries=0)
+            )
+            await session.commit()
+            return bool(updated.rowcount)
+
     async def recover_interrupted_tasks(
         self,
         requeue_types: Iterable[TaskType] = (TaskType.SCRAPE, TaskType.ACTOR_SCRAPE),
         *,
         error: str = "上次运行异常退出, 任务被中断",
+        count_types: Iterable[TaskType] = (),
+        max_interrupts: int = 3,
+        grace_seconds: float | None = None,
     ) -> tuple[int, int]:
         """清扫残留的 RUNNING: 启动时 (进程被强杀, 没走优雅关停) 须在 worker 认领前调用; 优雅关停在全部 worker 处置完后调用.
 
         ``requeue_types`` 只读网络、重跑无副作用, 放回 QUEUED (清 started_at, 不加 retries) 自动重跑;
         其余类型可能已半途改过文件, 标 FAILED (``error`` 为失败原因) 交人工处理. 返回 (放回队列数, 标失败数).
+
+        (fork, Q229 复审) ``count_types`` 里的类型放回时 ``retries`` 加 1, 加完达到 ``max_interrupts`` 就改标 FAILED (防止某个任务每次一跑就
+        把进程弄崩、启动清扫又放回去的崩溃循环). 只在启动清扫 (上次是强杀 / 崩溃) 时传; 优雅关停不是崩溃, 不计数.
+        (B8) 这个 ``retries`` 是「连续一跑就崩的次数」而不是累计次数: worker 在任务撑过宽限期 (``INTERRUPT_GRACE_SECONDS``) 或有了进度时
+        调 ``clear_interrupt_count`` 清零, 所以长任务被强杀重启多少次都不会攒到上限. ``grace_seconds`` 只用于错误文案.
         """
         types = list(requeue_types)
+        counted = [t for t in count_types if t in types]
         async with self._write_session() as session:
             requeued = 0
+            looped = 0
+            if counted:
+                result = await session.exec(
+                    update(Task)
+                    .where(
+                        col(Task.status) == TaskStatus.RUNNING,
+                        col(Task.type).in_(counted),
+                        col(Task.retries) + 1 >= max_interrupts,
+                    )
+                    .values(
+                        {
+                            col(Task.status): TaskStatus.FAILED,
+                            col(Task.error): f"{error} (连续 {max_interrupts} 次一跑就被中断"
+                            + (f", 每次都不到 {grace_seconds:g} 秒、没有进展" if grace_seconds else "")
+                            + ", 不再自动重跑)",
+                            col(Task.finished_at): _utcnow(),
+                            col(Task.retries): col(Task.retries) + 1,
+                        }
+                    )
+                )
+                looped = result.rowcount
             if types:
                 result = await session.exec(
                     update(Task)
                     .where(col(Task.status) == TaskStatus.RUNNING, col(Task.type).in_(types))
-                    .values({col(Task.status): TaskStatus.QUEUED, col(Task.started_at): None})
+                    .values(
+                        {
+                            col(Task.status): TaskStatus.QUEUED,
+                            col(Task.started_at): None,
+                            col(Task.retries): col(Task.retries) + case((col(Task.type).in_(counted), 1), else_=0),
+                        }
+                    )
                 )
                 requeued = result.rowcount
             result = await session.exec(
@@ -1239,7 +1414,7 @@ class TasksRepoMixin(RepositoryMixinBase):
                 )
             )
             await session.commit()
-            return requeued, result.rowcount
+            return requeued, result.rowcount + looped
 
     async def active_exclusive_ids(self, task_types: Iterable[TaskType], key: str, ids: Sequence[int]) -> set[int]:
         """载荷整数键 ``key`` 落在 ``ids`` 里、且仍在排队或运行的任务的键值; 只查本批 id, 不受条数上限影响."""
@@ -1298,6 +1473,27 @@ class TasksRepoMixin(RepositoryMixinBase):
             )
             result = await session.exec(stmt)
             return list(result.all())
+
+    async def auto_retranslate_history(self) -> dict[int, tuple[int, datetime]]:
+        """(fork) 自动重译的历史: ``{media_file_id: (已排次数, 最近一次排的时间)}``.
+
+        来自「自动」翻译重译组 (``TaskGroupKind.RETRANSLATE`` 且 ``params.auto``) 下的刮削任务, 存在库里, 重启不清零.
+        """
+        async with self._session() as session:
+            groups = (
+                await session.exec(select(TaskGroup).where(col(TaskGroup.kind) == TaskGroupKind.RETRANSLATE))
+            ).all()
+            auto_ids = [g.id for g in groups if g.id is not None and g.params.get("auto")]
+            out: dict[int, tuple[int, datetime]] = {}
+            for chunk in chunks(auto_ids):
+                rows = (await session.exec(select(Task).where(col(Task.group_id).in_(chunk)))).all()
+                for task in rows:
+                    media_id = task.payload.get("media_file_id") if isinstance(task.payload, dict) else None
+                    if not isinstance(media_id, int):
+                        continue
+                    count_so_far, last = out.get(media_id, (0, task.created_at))
+                    out[media_id] = (count_so_far + 1, max(last, task.created_at))
+            return out
 
     async def count_tasks(
         self,

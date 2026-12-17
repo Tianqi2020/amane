@@ -226,6 +226,14 @@ def build_values(
             if mark is not None:
                 steps = [step for step in steps if step != "processed"]
                 steps.append(mark)
+            if any(step.startswith("barred:") for step in steps):
+                # 值来自被排除 / 定不下的站: 不只留记录, 当场报出来 (任务日志 warning; 自检 ``barred_source`` 同样列出).
+                logger.warning(
+                    "lineage: value taken from a barred source",
+                    field=name,
+                    source=row_source,
+                    steps=[step for step in steps if step.startswith("barred:")],
+                )
             row_origin = "site" if row_source and origin == "unsourced" else origin
             if row_origin == "site" and not row_source:
                 row_origin = "unsourced"
@@ -303,7 +311,10 @@ def build_verdicts(
                 "site_runtime": snap.get("runtime") if isinstance(snap, Mapping) else None,
                 "conflicts_with": dumps(info.get("conflicts_with")),
                 "dimensions": dumps(info.get("dimensions")),
-                "basis": _basis(info.get("basis"), skips.get(site), state),
+                # 没有冲突维度的排除 (兜底结果一致维度不足 / 窄化丢站等) 靠 ``reason`` 说明为什么: 判定行的 basis 不能是空的.
+                "basis": _basis(
+                    info.get("basis") or (info.get("reason") if state == "excluded" else None), skips.get(site), state
+                ),
                 "strength": info.get("strength"),
                 "product_key": product_key_of_snapshot(snap) if isinstance(snap, Mapping) else None,
                 "edition": dumps(snap.get("edition")) if isinstance(snap, Mapping) else None,

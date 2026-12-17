@@ -54,6 +54,7 @@ async def run_stills_round(
     metadata_id: int | None,
     task_id: int | None,
     record_sources: Callable[[ObservationCollector], Awaitable[dict[str, str]]],
+    revalidate_remote: bool = True,
 ) -> dict[str, str]:
     """跑一次「只补剧照」回合 (不满足触发条件时什么都不做); 返回本回合写进第一层的 ``{站键: 快照哈希}``. 不抛异常."""
     if report is None or not report.all_gone:
@@ -79,6 +80,7 @@ async def run_stills_round(
             metadata_id=metadata_id,
             task_id=task_id,
             record_sources=record_sources,
+            revalidate_remote=revalidate_remote,
         )
     except Exception:
         logger.exception("stills rescue round failed", number=query.number)
@@ -103,6 +105,7 @@ async def _run(
     metadata_id: int | None,
     task_id: int | None,
     record_sources: Callable[[ObservationCollector], Awaitable[dict[str, str]]],
+    revalidate_remote: bool = True,
 ) -> dict[str, str]:
     attempted = report.attempted
     blacklist = start_hot.scraping.field_blacklist
@@ -126,7 +129,7 @@ async def _run(
         sites=sites,
         scenes=[s for s in scenes if s in result.raw],
     )
-    recheck = images_hot.scraping.resource_recheck_hours
+    recheck = images_hot.scraping.resource_recheck_hours if revalidate_remote else None
     policy = size_policy_from_config(images_hot.scraping)
 
     async def download(key: str, urls: list[str]) -> list[Path]:

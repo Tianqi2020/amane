@@ -6,19 +6,22 @@ from collections import defaultdict
 import pytest
 
 from amane.aggregate import ALL_FIELDS, aggregate, engine
-from amane.aggregate.identity import AUTHORITATIVE_SITES, Dimension, build_views
+from amane.aggregate.identity import AUTHORITATIVE_SITES, Dimension, FileWitness, build_views
 from amane.aggregate.models import AggregatedMetadata
 from amane.aggregate.rescue import (
     RescueReason,
     RescueTrigger,
     empty_fields,
+    has_exact_archive_cid,
     judge_rescue,
+    judge_without_reference,
     missing_fields,
     primary_missing,
     resolved_view,
     triggers,
 )
-from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
+from amane.aggregate.stale import is_rescue_rejudgeable
+from amane.crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchQuery
 from amane.enums import ActorGender, MetadataField
 from amane.net.errors import FailureReason, SourceError
 from tests.aggregate.test_engine import FailingCrawler, MockCrawler, RecordingCrawler
@@ -287,17 +290,173 @@ class TestEngineThirdPhase:
         assert result.metadata.plot is None
         assert result.excluded_sources[0]["reason"] == "rescue_unsure"
 
+    @staticmethod
+    async def _run_no_reference(first: MediaMetadata | None, second: MediaMetadata | None, **kw):
+        witness = FileWitness(view=None, file_duration=kw.pop("file_duration", None))
+        """前两段全落空 (DMM 下架、各站没收); 两个兜底站 (存档 DMM 与存档官网, 不同站点组) 各给一份结果."""
+        crawlers = {
+            DMM: MockCrawler(None),
+            DB: MockCrawler(None),
+            BUS: MockCrawler(None),
+            WB: MockCrawler(first),
+            WBO: MockCrawler(second),
+        }
+        return await aggregate(
+            SearchQuery(NUMBER, **kw),
+            crawlers,
+            _priority([DMM, DB, BUS, WB, WBO]),
+            rescue_sites=frozenset({WB, WBO}),
+            witness=witness,
+        )
+
     @pytest.mark.asyncio
-    async def test_no_reference_at_all_requests_nothing(self) -> None:
-        # 前两段完全没有数据: 兜底结果无从核对身份, 一个站都不请求, 任务结果里记原因 (旧行为是请求后丢弃).
-        rescue = MockCrawler(_archived())
-        crawlers = {DMM: MockCrawler(None), DB: MockCrawler(None), BUS: MockCrawler(None), WB: rescue}
-        result = await _run(crawlers)
-        assert result.metadata.plot is None
-        assert rescue.fetch_calls == [] and result.excluded_sources == []
-        assert [(r["site"], r["status"], r["reason"]) for r in result.rescue_report] == [
-            (WB, "skipped", "no_reference")
+    async def test_no_reference_two_independent_rescue_sites_agree(self) -> None:
+        # 前两段没有任何数据: 兜底照常请求, 两个独立站点组给出同一部 (日期 / 时长 / 演员 / 标题一致) 就采用.
+        result = await self._run_no_reference(_archived(), _film(plot="官网の紹介", series="官网シリーズ"))
+        assert result.metadata.plot == "存档里的あらすじ"
+        assert result.metadata.series == "存档シリーズ"
+        assert not result.identity_disputes and not result.excluded_sources
+        assert {r["site"]: r["status"] for r in result.rescue_report} == {WB: "accepted", WBO: "accepted"}
+
+    @pytest.mark.asyncio
+    async def test_no_reference_single_site_goes_to_identity_review(self) -> None:
+        # 只有一个兜底站给出结果: 证据不够, 不写入任何影片字段, 转身份待审并留下快照.
+        result = await self._run_no_reference(_archived(), None)
+        assert result.metadata.plot is None and result.metadata.series is None
+        assert not result.metadata.thumb_urls
+        assert [d["site"] for d in result.identity_disputes] == [WB]
+        assert result.identity_disputes[0]["dimensions"] == ["rescue_unverified"]
+        assert result.identity_disputes[0]["needs_review"] is True
+        assert WB in result.raw and result.raw[WB]["_identity"]["state"] == "disputed"
+        assert [(r["site"], r["status"], r["reason"]) for r in result.rescue_report if r["site"] == WB] == [
+            (WB, "discarded", "rescue_unverified")
         ]
+
+    @pytest.mark.asyncio
+    async def test_no_reference_conflicting_sites_are_both_held(self) -> None:
+        other = _film(release="2013-02-01", runtime=90, actors=["別人"], plot="另一部")
+        result = await self._run_no_reference(_archived(), other)
+        assert result.metadata.plot is None
+        assert {d["site"] for d in result.identity_disputes} == {WB, WBO}
+
+    @pytest.mark.asyncio
+    async def test_no_reference_file_duration_plus_one_corroboration(self) -> None:
+        # 只有一个兜底站: 片长与文件时长吻合, 但没有任何正面印证 -> 仍转待审.
+        fd = FileDuration(seconds=148 * 60, tolerance_percent=5, tolerance_minutes=3)
+        result = await self._run_no_reference(_archived(), None, file_duration=fd)
+        assert result.metadata.plot is None and [d["site"] for d in result.identity_disputes] == [WB]
+
+    def test_judge_without_reference_duration_basis(self) -> None:
+        fd = FileDuration(seconds=148 * 60, tolerance_percent=5, tolerance_minutes=3)
+        # 片长吻合文件 + 与另一个独立站点组有一项非片长维度一致 (这里只有日期一致, 不够 peers 的两项) -> duration 采信.
+        a = _film(actors=[], title=None)
+        b = _film(runtime=None, actors=[], title=None)
+        verdicts = judge_without_reference([(WB, WB, a), (WBO, WBO, b)], NUMBER, fd)
+        assert verdicts[WB].accepted and verdicts[WB].basis == "duration"
+        assert not verdicts[WBO].accepted
+
+    def test_judge_without_reference_exact_cid_is_a_strong_reference(self) -> None:
+        strong = _film(source_url="https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=tst00123/", runtime=None, actors=[])
+        weak = _film(runtime=None, actors=[], title=None)
+        verdicts = judge_without_reference([(WB, WB, strong), (WBO, WBO, weak)], NUMBER)
+        assert verdicts[WB].accepted and verdicts[WBO].accepted  # 一项日期一致就够凑数
+        assert has_exact_archive_cid(WB, strong, NUMBER) and not has_exact_archive_cid(WB, strong, "TST-124")
+        # 没有强参照时同样的数据凑不够两项.
+        plain = _film(runtime=None, actors=[], title=None)
+        assert not judge_without_reference([(WB, WB, plain), (WBO, WBO, weak)], NUMBER)[WB].accepted
+
+    @pytest.mark.asyncio
+    async def test_dmm_cdn_images_rebuilt_after_identity_confirmed(self) -> None:
+        # DMM 详情页 404、存档页没带封面: 通过核对的存档来源按 cid 拼图床地址并探测, 作海报 / 封面候选.
+        class Archive(MockCrawler):
+            async def probe_cdn_images(self, meta: MediaMetadata):
+                return ["http://pics/pl.jpg"], ["http://pics/ps.jpg"]
+
+        page = _archived().model_copy(
+            update={
+                "poster_urls": [],
+                "thumb_urls": [],
+                "source_url": "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=tst00123/",
+            }
+        )
+        # 参照存在 (DB 有数据) 时身份由核对确定, 才拼图.
+        crawlers = {DMM: MockCrawler(None), DB: MockCrawler(_film()), BUS: MockCrawler(None), WB: Archive(page)}
+        result = await _run(crawlers)
+        assert result.metadata.thumb_urls == ["http://pics/pl.jpg"]
+        assert result.metadata.poster_urls == ["http://pics/ps.jpg"]
+        assert result.metadata.item_sources["thumb_urls"] == {"http://pics/pl.jpg": WB}
+
+    @pytest.mark.asyncio
+    async def test_cdn_probe_only_when_requested_and_result_saved_in_snapshot(self) -> None:
+        # 真请求时探测一次、结果与时间记进该站快照; 只读快照 (没点名) 不发 HEAD, 只用快照里已有的结果; 没有就没有.
+        calls: list[str] = []
+
+        class Archive(MockCrawler):
+            async def probe_cdn_images(self, meta: MediaMetadata):
+                calls.append("probe")
+                return ["http://pics/pl.jpg"], ["http://pics/ps.jpg"]
+
+        page = _archived().model_copy(
+            update={
+                "poster_urls": [],
+                "thumb_urls": [],
+                "source_url": "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=tst00123/",
+            }
+        )
+
+        def crawlers() -> dict:
+            return {
+                DMM: MockCrawler(None),
+                DB: MockCrawler(_film()),
+                BUS: MockCrawler(None),
+                WB: Archive(page.model_copy(deep=True)),
+            }
+
+        first = await _run(crawlers())
+        assert calls == ["probe"]
+        saved = first.raw[WB]["cdn_probe"]
+        assert saved["thumbs"] == ["http://pics/pl.jpg"] and saved["probed_at"]
+        # 只读快照: 库里的快照没有探测结果 -> 不探测, 封面留空.
+        calls.clear()
+        with engine.cache_only_sites([WB]):
+            plain = await _run(crawlers(), cache={WB: page.model_dump()})
+        assert calls == [] and plain.metadata.thumb_urls == []
+        # 只读快照带着探测结果 -> 直接用, 仍不探测.
+        with engine.cache_only_sites([WB]):
+            again = await _run(crawlers(), cache={WB: first.raw[WB]})
+        assert calls == [] and again.metadata.thumb_urls == ["http://pics/pl.jpg"]
+        # 真请求但缓存里已有未过期的探测结果: 复用.
+        await _run(crawlers(), cache={WB: first.raw[WB]})
+        assert calls == []
+
+    @pytest.mark.asyncio
+    async def test_exclusion_mark_records_reason_and_legacy_unsure_is_rejudged_from_cache(self) -> None:
+        # 一致维度不足被丢的兜底结果: 标记里必须有理由 (旧标记没有 reason、没有冲突维度, 是 119 个空标记的来源).
+        sparse = MediaMetadata(number=NUMBER, release="2018-08-19", plot="只有日期可比")
+        result = await _run(_gone_dmm_crawlers(MockCrawler(sparse)))
+        mark = result.identity_raw[WB]["_identity"]
+        assert mark["state"] == "excluded" and mark["reason"] == "rescue_unsure" and mark["agree"] == ["date"]
+        assert mark["main_sites"] == [DB, BUS]
+        # 旧标记 (没有 reason / 冲突 / 维度) 的快照: 只读快照重新合并时重新判; 这次库里的数据够了 (旧页补全了片长与演员) -> 采用.
+        legacy = {
+            **_archived().model_dump(),
+            "_identity": {
+                "state": "excluded",
+                "at": "x",
+                "site": WB,
+                "conflicts_with": [],
+                "dimensions": [],
+                "main_sites": [DB],
+            },
+        }
+        assert is_rescue_rejudgeable(legacy)
+        with engine.cache_only_sites([WB]):
+            rejudged = await _run(_gone_dmm_crawlers(MockCrawler(None)), cache={WB: legacy})
+        assert rejudged.metadata.plot == "存档里的あらすじ"
+        assert "_identity" not in rejudged.raw[WB]
+        # 有冲突的排除不会被重判.
+        conflicting = {**legacy, "_identity": {**legacy["_identity"], "conflicts_with": [DB], "dimensions": ["date"]}}
+        assert not is_rescue_rejudgeable(conflicting)
 
     @pytest.mark.asyncio
     async def test_no_main_group_compares_with_resolved_scalars(self) -> None:
@@ -523,10 +682,10 @@ class TestPerFieldAndActors:
         }
         result = await _run_avbase(crawlers)
         meta = result.metadata
-        assert [a.name for a in meta.actors] == ["男優甲", ACTRESS, "新人"]
+        assert [a.name for a in meta.actors] == [ACTRESS, "新人"]  # 男演员一律不进名单 (用户 12-16 定)
         # 名单头仍是原来源; 补入的人记进「演员由多个来源合并补入」.
-        assert meta.field_sources["actors"] == DMM
-        assert result.actor_sources == {ACTRESS: [AVB], "新人": [AVB]}
+        assert meta.field_sources["actors"] == AVB  # dmm 只列男优 = 没有演员, 名单取自 avbase
+        assert result.rescue_accepted == [AVB]
         assert result.rescue_accepted == [AVB]
 
     @pytest.mark.asyncio
@@ -538,8 +697,8 @@ class TestPerFieldAndActors:
             AVB: MockCrawler(_avbase(("男優　甲", ActorGender.UNKNOWN), (ACTRESS, ActorGender.UNKNOWN))),
         }
         result = await _run_avbase(crawlers)
+        # dmm 标男的人从 dmm 去掉; avbase 没标性别的同一个人 (写法差一个空格) 保留 (只有一个来源标男, 不够去掉)
         assert [a.name for a in result.metadata.actors] == ["男優甲", ACTRESS]
-        assert list(result.actor_sources) == [ACTRESS]
 
     @pytest.mark.asyncio
     async def test_non_male_actor_present_means_avbase_is_not_requested(self) -> None:

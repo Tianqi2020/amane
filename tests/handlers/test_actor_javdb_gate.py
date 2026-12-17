@@ -245,3 +245,24 @@ def test_stored_value_must_be_one_of_the_tied_values() -> None:
         {"hip": LibraryValue(100, "manual")},
     )
     assert again.votes["hip"].winner == 100 and again.votes["hip"].winner_site == "库内"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_only_sites_alone_narrows_requests_and_bypasses_javdb_on_demand(repo: Repository, tmp_path: Path) -> None:
+    """B3: 站点失败重试 (只带 only_sites, 不带 no_defer) 也只请求点名的站; javdb 按需模式下被点名的 javdb 照样请求, 没点名的站只用快照."""
+    actor_id = await _actor(repo, "Alice")
+    javdb = _Fake(_meta(aliases=["中文别名"], gender=ActorGender.FEMALE))
+    crawlers, minnano = _crawlers(javdb)
+    gfriends = crawlers["gfriends"]
+    hot = _hot(javdb_mode="on_demand")
+    handler = ActorScrapeHandler(repo, _Factory(crawlers), AsyncMock(), hot)
+
+    retry = await _run(handler, ActorScrapePayload(actor_id=actor_id, only_sites=["javdb"]), hot, tmp_path)
+    assert retry.success
+    assert (javdb.calls, minnano.calls, gfriends.calls) == (1, 0, 0)  # 只请求了点名的 javdb
+    assert "中文别名" in await repo.get_actor_aliases(actor_id)
+
+    # 点名别的站时, 按需模式下的 javdb 不被顺带请求
+    other = await _run(handler, ActorScrapePayload(actor_id=actor_id, only_sites=["minnano"]), hot, tmp_path)
+    assert other.success
+    assert (javdb.calls, minnano.calls, gfriends.calls) == (1, 1, 0)

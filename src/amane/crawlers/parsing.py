@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..parsing.file_info import SUREN_LABELS
 from ..utils.dates import normalize_calendar_date
+from ..utils.text import decode_entities, has_fullwidth_entity
 
 if TYPE_CHECKING:
     from parsel import Selector
@@ -29,7 +30,9 @@ type SelectorType = CSSSelector | Pattern | str
 def clean_string(text: str | None) -> str:
     if not text:
         return ""
-    return text.strip().replace("\n", "").replace("\r", "").replace("&nbsp;", " ")
+    cleaned = text.strip().replace("\n", "").replace("\r", "").replace("&nbsp;", " ")
+    # (fork) 全角写错的数字实体 (＆#12345;) 解掉; 半角实体是解析器的事, 这里只在出现全角写法时才动文本.
+    return decode_entities(cleaned) if has_fullwidth_entity(cleaned) else cleaned
 
 
 def extract_text(html: Selector, *selectors: SelectorType) -> str:

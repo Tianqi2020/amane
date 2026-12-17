@@ -798,6 +798,10 @@ export type ActorResponse = {
     is_favorite?: boolean | null;
     performer_flag?: PerformerFlagInfo | null;
     /**
+     * Data Exhausted At
+     */
+    data_exhausted_at?: string | null;
+    /**
      * Updated At
      */
     updated_at?: string | null;
@@ -877,6 +881,14 @@ export type ActorScrapeResult = {
      * Withdrawn Fields
      */
     withdrawn_fields?: number;
+    /**
+     * Alias Clean Batch Id
+     */
+    alias_clean_batch_id?: string | null;
+    /**
+     * Cleaned Aliases
+     */
+    cleaned_aliases?: number;
 };
 
 /**
@@ -937,6 +949,12 @@ export type ActorScrapingConfig = {
      * 只填空来源 avwiki_perfect 在演员刮削里的用法 (它与 sougouwiki 同在 seesaawiki.jp, 主机串行限速): on_demand = 只在其它站和库里合起来档案字段 (生日 / 身高 / 三围 / 罩杯) 仍有空、其它站取值互相矛盾、某个字段只有一个独立来源给值、或手动重刮 / 补抓时才请求 (已有的旧快照照常参与); always = 每次都请求 (旧行为)
      */
     fill_only_mode?: 'on_demand' | 'always';
+    /**
+     * Cache Max Age Days
+     *
+     * 演员刮削复用库里站点快照 (use_cache 含 metadata) 的最长天数: 某个站的快照超过这么久就对这个站重新请求 (请求不到仍退回旧快照), 没超过就复用、不请求. 快照时间优先取第一层来源库 (sources.db) 当前快照的取得时间, 没有就看快照自带的取得时间, 都没有按过期算. 0 = 不看时间 (只要有快照就复用, 旧行为). 离线重算身份 (offline) 与手动选的强制刷新不受它影响
+     */
+    cache_max_age_days?: number;
     /**
      * Download Images
      */
@@ -1051,6 +1069,10 @@ export type ActorUpdateRequest = {
      * Last Scraped At
      */
     last_scraped_at?: string | null;
+    /**
+     * Data Exhausted At
+     */
+    data_exhausted_at?: string | null;
     /**
      * Aliases
      *
@@ -3375,7 +3397,7 @@ export type FacetDedupSortField = 'kind' | 'names' | 'verdict' | 'created_at';
 /**
  * FacetDedupSource
  */
-export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual' | 'unmask' | 'site_id';
+export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual' | 'unmask' | 'site_id' | 'cast_name';
 
 /**
  * FacetDedupSourcesResponse
@@ -15493,7 +15515,7 @@ export type ScrapingConfig = {
     /**
      * Resource Recheck Hours
      *
-     * 重刮时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 现有图片都还没核对过, 开启后第一次重刮会给每张已下载的图各发一次 HEAD. 预告片不核对 (网址相同即跳过)
+     * 强制刷新的重刮 (不用缓存) 时, 已下载过的图片 (封面 / 海报 / 剧照) 距上次核对远端超过这么多小时才再发一次 HEAD (用缓存重刮不核对, 本地有同网址的完好图片就直接复用) 比对大小与 ETag / Last-Modified, 有变化才重下; 0 为每次都核对 (不是关闭); 要关掉核对就填一个很大的数, 如 87600 (10 年). 现有图片都还没核对过, 开启后第一次重刮会给每张已下载的图各发一次 HEAD. 预告片不核对 (网址相同即跳过)
      */
     resource_recheck_hours?: number;
     placeholder_min_bytes?: PlaceholderMinBytes;
@@ -15590,7 +15612,7 @@ export type ScrapingConfig = {
     /**
      * Rescue Auto Retry
      *
-     * 兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, 自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, 每部片每站最多 rescue_retry_max 次. 关闭后只能在来源追溯的站点缺口里手动补抓
+     * 兜底来源 (第三段) 请求失败 (质询、403、超时、429、网络错; 查无此片不算) 的片, 在该站之后又取到一次结果 (判定为恢复) 时, 自动排只补抓这个站的刮削 (不整理): 只补当时打算补的字段现在仍为空的片, 每站每次最多 rescue_retry_batch 部, 每部片每站最多 rescue_retry_max 次. 因浏览器失败暂停 (没发请求) 记下的失败行, 在该站首次有答复 (暂停解除) 时也自动补抓. 关闭后只能在来源追溯的站点缺口里手动补抓
      */
     rescue_auto_retry?: boolean;
     /**

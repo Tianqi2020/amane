@@ -73,7 +73,10 @@ class R18DevCrawler(Crawler):
                     detail = await repository.get_detail_by_content_id(exact, query.number, query.file_duration)
                 else:
                     detail = await repository.get_detail(
-                        query.number, query.hint.year if query.hint is not None else None, query.file_duration
+                        query.number,
+                        query.hint.year if query.hint is not None and not query.hint.weak else None,
+                        query.file_duration,
+                        query.hint,
                     )
         except Exception as e:
             # 镜像未导入 / 表缺失 / 连接失败: 降级为无结果, 不影响其它源.

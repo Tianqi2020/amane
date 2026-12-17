@@ -254,7 +254,8 @@
       "sougouwiki": "来源：sougouwiki",
       "manual": "手动操作",
       "unmask": "打码写法对上完整写法",
-      "site_id": "资料站 id 一致"
+      "site_id": "资料站 id 一致",
+      "cast_name": "影片出演名单写的是另一位演员的名字"
     },
     "status": {
       "pending": "待审",

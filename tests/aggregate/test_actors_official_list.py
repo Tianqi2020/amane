@@ -70,7 +70,7 @@ def test_without_an_official_list_the_old_two_group_rule_stays() -> None:
 
 
 def test_male_actors_are_still_not_added() -> None:
-    male = FilmActor(name="男優", gender=ActorGender.MALE)
+    male = FilmActor(name="男優甲", gender=ActorGender.MALE)
     sources = [
         ("dmm", [FilmActor(name="甲")]),
         ("javbus", [FilmActor(name="甲"), male]),

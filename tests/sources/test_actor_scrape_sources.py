@@ -144,6 +144,7 @@ async def test_actor_scrape_cache_reuse_is_not_recorded(
     repo: Repository, hot: HotSettings, sources: SourcesStore
 ) -> None:
     actor_id = await _actor(repo, "Cached")
+    hot.actor_scraping.cache_max_age_days = 0
     actor = await repo.get_actor(actor_id)
     assert actor is not None
     actor.raw = {"minnano": {"name": "Cached", "height": 155}, "gfriends": {"name": "Cached"}}

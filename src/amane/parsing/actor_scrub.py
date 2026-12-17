@@ -1,0 +1,102 @@
+"""影片演员名的清洗入口 (``MediaMetadata`` 构造时调用, 所有来源共用): 去附加标记 / 装饰 / 同名区分年份, 拆连写的两个人,
+滤掉不是人名的东西 (人数描述、描述词、只有首字母的匿名素人).
+
+占位符 (``-`` ``＊＊＊`` ``[[]]`` ``不明`` 等) 的判定在 ``parsing/placeholder.py``; 本模块在它之上再加:
+
+- 附加标记: 名字结尾的 ``[TS]`` 之类方括号标签去掉, 标记名记下 (``ScrubResult.marks``, 供变性者标记当证据, 见追溯注记);
+- 装饰符号: 名字结尾的 ``♪ ★ ☆ ♡ ♥`` 去掉; 名字本身的标点保留 (``るるちゃ。`` 是真实艺名);
+- 同名区分年份: ``高瀬りな2020`` / ``松嶋葵（2014）`` / ``佐々木玲奈(2013)`` 是 javdb 等站为区分同名的人加的, 展示名去掉年份,
+  原写法记进 ``ScrubResult.years``; 库里另有同名不同人时由聚合恢复带年份的写法 (``aggregate/engine.py``);
+- 人数描述: ``総勢3人`` ``3名`` ``他5名``;
+- 描述词: ``黒人`` ``白人`` ``外国人`` ``汁男優`` ``汁系`` ``男優`` ``女優`` ``男性`` ``女性``, 以及标为男性的 ``ザーメン○○``;
+- 匿名素人: 名字里有单个拉丁字母且以ちゃん / さん结尾 (``A・Mさん`` ``池袋Rちゃん``); ``さくらちゃん`` 没有拉丁字母, 保留;
+- 连写: ``カナ＆ミホ`` 按 ``＆`` / ``&`` 拆成两个名字 (两边各至少 2 字、没有数字、不是占位词才拆); 外国名字里的 ``・`` 不拆.
+"""
+
+import re
+from dataclasses import dataclass, field
+
+from ..enums import ActorGender
+from .placeholder import is_placeholder
+
+DESCRIPTOR_WORDS: frozenset[str] = frozenset(
+    {
+        "黒人",
+        "黑人",
+        "白人",
+        "外国人",
+        "汁男優",
+        "汁男优",
+        "汁系",
+        "男優",
+        "男优",
+        "女優",
+        "女优",
+        "男性",
+        "女性",
+    }
+)
+"""描述词 (含「男優」「女優」「男性」「女性」这类泛称). 测试夹具里原先把「男優」当男演员名用的, 已改成「男優甲」."""
+_MALE_DESCRIPTOR_PREFIXES = ("ザーメン",)
+
+_TAG = re.compile(r"\s*[\[［]\s*([A-Za-zＡ-Ｚ]{1,3}|ニューハーフ|男の娘)\s*[\]］]\s*$")
+_DECORATION = re.compile(r"[\s♪♫♬★☆♡♥❤❣☆]+$")
+_YEAR_PAREN = re.compile(r"\s*[（(]\s*((?:19|20)\d{2})\s*[）)]\s*$")
+_YEAR_BARE = re.compile(r"(?<=[^\d\s])((?:19|20)\d{2})$")
+_COUNT = re.compile(r"^(?:総勢|総勢で|他|ほか)?\s*[0-9０-９一二三四五六七八九十]+\s*[人名]$")
+_LATIN_SINGLE = re.compile(r"(?<![A-Za-z])[A-ZＡ-Ｚ](?![A-Za-z])")
+_ANON_SUFFIX = ("ちゃん", "さん")
+_JOIN = re.compile(r"\s*[＆&]\s*")
+
+
+@dataclass
+class ScrubResult:
+    """一个来源名字的清洗结果: ``names`` 为 0 个 (滤掉)、1 个或多个 (拆开)."""
+
+    names: list[str] = field(default_factory=list)
+    reason: str | None = None
+    """滤掉时的原因; 没滤掉为 ``None``."""
+    marks: list[str] = field(default_factory=list)
+    """去掉的附加标记 (``TS``)."""
+    years: list[str] = field(default_factory=list)
+    """去掉了同名区分年份的原写法."""
+
+
+def _is_person_like(part: str) -> bool:
+    return len(part) >= 2 and not any(ch.isdigit() for ch in part) and not is_placeholder(part)
+
+
+def scrub_actor_name(name: str, gender: ActorGender = ActorGender.UNKNOWN) -> ScrubResult:
+    """清洗一个演员名, 见模块说明. 幂等."""
+    result = ScrubResult()
+    text = name.strip()
+    while (match := _TAG.search(text)) is not None and text[: match.start()].strip():
+        result.marks.append(match.group(1))
+        text = text[: match.start()].strip()
+    stripped = _DECORATION.sub("", text)
+    if stripped:
+        text = stripped
+    for pattern in (_YEAR_PAREN, _YEAR_BARE):
+        match = pattern.search(text)
+        if match is not None and len(text[: match.start()].strip()) >= 2:
+            result.years.append(text)
+            text = text[: match.start()].strip()
+            break
+    if is_placeholder(text):
+        result.reason = "placeholder"
+        return result
+    if _COUNT.match(text):
+        result.reason = "head_count"
+        return result
+    if text in DESCRIPTOR_WORDS or (gender is ActorGender.MALE and text.startswith(_MALE_DESCRIPTOR_PREFIXES)):
+        result.reason = "descriptor"
+        return result
+    if text.endswith(_ANON_SUFFIX) and _LATIN_SINGLE.search(text):
+        result.reason = "anonymous_initial"
+        return result
+    parts = [part for part in _JOIN.split(text) if part]
+    if len(parts) > 1 and all(_is_person_like(part) for part in parts):
+        result.names = list(dict.fromkeys(parts))
+        return result
+    result.names = [text]
+    return result
