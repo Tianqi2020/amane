@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from pydantic import BaseModel
 
-from ..concurrency.slot_lease import SlotLease, bind_lease  # (fork) 工作位软让位
+from ..concurrency.net_activity import NetActivity, bind_activity  # (fork) 请求全在排队就让位
+from ..concurrency.priority import bind_task_priority  # (fork) 限速门前按任务优先级排队
+from ..concurrency.slot_lease import SlotLease  # (fork) 工作位软让位
 from ..config import HotSettings
 from ..db.models import RESULT_ERROR_KIND_KEY, TASK_CANCEL_ERROR, TaskType
 from ..db.task_group_context import current_group_id
@@ -43,9 +45,8 @@ DEFAULT_TYPE_CONCURRENCY: dict[TaskType, int] = {
     TaskType.OUTPUTS_STALE_CHECK: 1,  # (fork) NFO 过期检查一次一个 (只读, 不与整理互斥)
     TaskType.RECOMPUTE: 1,  # (fork) 离线重算一次一个 (只读主库与来源库, 全库跑时占一个位很久)
     TaskType.FILE_MARKS: 1,  # (fork) 一次一个: 写 NFO 与图片, 大批量字幕变化时不并发压 NAS
-    # (fork) 演员刮削的总速度由 javdb 的账号限速决定 (每位约 2 次请求, 每小时不过 240 次): 同时跑再多也不会更快,
-    # 多出来的只在限速队列里干等并占着工作位, 别的任务 (简介翻译、重算) 排不上 (Q199: 25 个工作位全被占, 每位排队约 16 分钟).
-    # 4 个已足够让 javdb 的限速队列一直有人在等. 没开 javdb 的配置也同样限 4 个, 要更多就在 worker.type_concurrency 里改.
+    # (fork) 演员刮削的总速度由 javdb 的账号限速决定 (每位约 2 次请求, 每小时不过 240 次): 同时跑再多也不会更快 (Q199).
+    # 在限速门前排队满 3 秒的会让出工作位 (``concurrency/net_activity.py``), 让位中的不计入这个上限; 它只限同时真正在干活的个数.
     TaskType.ACTOR_SCRAPE: 4,
 }
 """内置的按类型并发上限 (演员简介翻译、片商 / 厂牌名同步、标签收敛一次一个, 演员刮削 4 个); 用户在 ``worker.type_concurrency`` 里列出同一类型则以用户为准."""
@@ -169,7 +170,7 @@ class AsyncWorker:
         self._next_claim_at = 0.0
         self._interval_left = 0.0
         self._shutdown_timeout = shutdown_timeout
-        # (fork) 工作位软让位 (``slot_park``): 第三段全在限速排队的任务让出名额, 最多 ``max_parked`` 个 (0 = 关, 同上游);
+        # (fork) 工作位软让位 (``slot_park``): 请求全在限速门前排队的任务让出名额, 最多 ``max_parked`` 个 (0 = 关, 同上游);
         # 信号量放宽同样的数, 占用数 (``occupied_count``) 才是并发上限的判据.
         self._parks = ParkRegistry(max_parked, on_change=self._on_parks_changed)
         self._semaphore = asyncio.Semaphore(concurrency + self._parks.max_parked)
@@ -363,7 +364,7 @@ class AsyncWorker:
         running: dict[TaskType, int] = {}
         for task_id, task_type in self._active_types.items():
             if task_type is TaskType.ACTOR_SCRAPE and self._parks.is_parked(task_id):
-                continue  # (fork) 演员刮削让位中 (在等限速排队, 最多 2 个) 不占本类型名额, 否则补抓任务排队时新演员进不来
+                continue  # (fork) 演员刮削让位中 (在等限速排队) 不占本类型名额, 否则补抓任务排队时新演员进不来
             running[task_type] = running.get(task_type, 0) + 1
         return running
 
@@ -499,11 +500,12 @@ class AsyncWorker:
         if self._group_updates is not None:
             self._group_updates.mark(task.group_id)
 
-        # (fork) 让位租约: 引擎在第三段全在限速排队时经 ``current_lease`` 取用; 没开让位 (max_parked=0) 不绑.
-        self._parks.track(task_id, task.type)  # (fork) 按类型限让位个数
+        # (fork) 让位: 任务里的请求全在限速门前排队满几秒就让出工作位 (``concurrency/net_activity``); 没开让位 (max_parked=0) 不绑.
+        # 任务优先级绑进上下文: 限速门前排队时优先级高的先放行 (``concurrency/priority``).
         lease = SlotLease(task_id, self._parks) if self._parks.max_parked > 0 else None
+        activity = NetActivity(lease.park, lease.unpark) if lease is not None else None
         try:
-            with bind_lease(lease):
+            with bind_activity(activity), bind_task_priority(task.priority):
                 await self._execute_claimed(task)
         except asyncio.CancelledError:
             # 取消落在信号量等待 / recorder 初始化 / 完成事务等无终态窗口: 条件补写后传播.
@@ -515,6 +517,8 @@ class AsyncWorker:
                     await asyncio.shield(self._repo.fail_running_task(task_id, error=self._cancel_error(task_id)))
             raise
         finally:
+            if activity is not None:  # (fork) 收回让位, 之后的计数变化不再触发
+                activity.close()
             # 终态与后继都已落库: 该组的计数要再推一次 (与起点那次一起被窗口合并).
             if self._group_updates is not None:
                 self._group_updates.mark(task.group_id)

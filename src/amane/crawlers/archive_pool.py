@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import httpx2 as httpx
 
+from ..concurrency.net_activity import net_waiting
 from ..net.errors import FailureReason, RequestError, SourceError
 from ..net.proxy_pool import ExitRouter, ExitSpec, SitePlan, pin_exit
 from .queue_clock import QueueClock, current_queue_clock
@@ -79,7 +80,8 @@ class ArchiveGatePool:
         last_error: RequestError | None = None
         tried = 0
         while tried < min(len(plan.exits), MAX_EXIT_TRIES):
-            spec = await self._claim(router, plan, host, queue_limit, sleep, clock)
+            with net_waiting():  # (fork) 任务层让位: 等空闲出口也是排队
+                spec = await self._claim(router, plan, host, queue_limit, sleep, clock)
             tried += 1
             key = self._key(spec, host)
             try:

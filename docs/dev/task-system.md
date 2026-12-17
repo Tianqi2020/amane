@@ -232,17 +232,19 @@ handler 之间复用的阶段逻辑, 不是一条可跳步的总管线:
 
 **同键串行** (`db/repos/tasks.py::_SERIAL_FIELDS`, 台账 Q195): 同一个库 (`payload.library_id`) 的 `REFRESH` 同一时刻只跑一个; 有同库刷新在跑时, 排队中的同库刷新认领时跳过 (留在队列, 不挡别的库与别的任务), 前一个结束后再跑. 不合并: 两次刷新的选项 (只扫描 / 扫描后刮削) 可能不同, 各跑各的. 判定在认领语句里查全表的 RUNNING 行, 多个 worker 也成立.
 
-### 工作位软让位 (fork, `concurrency/slot_lease.py` + `scheduler/slot_park.py`)
+### 工作位软让位 (fork, `concurrency/net_activity.py` + `concurrency/slot_lease.py` + `scheduler/slot_park.py`)
 
-刮削第三段的取回 (javdb 每部要在限速队列里等十几秒到几分钟) 大部分时间都在排队, 却一直占着一个工作位. `worker.max_parked` (留空 = `max(2, concurrency // 2)`, 本 fork 默认打开; `0` = 关闭, 同上游) 让这些任务在等限速时**让位**: 任务仍是 RUNNING, 只是并发判断里不再算它, worker 可以多认领一个.
+限速在项目层面按「站点 × 账号 × 出口」算 (各站的限速器、并发名额与代理池的出口, 见 [proxy-pool.md](proxy-pool.md)「限速桶」), 跨任务共享; 任务层不再为限速占着工作位. 一个任务的请求全在限速门前排队时 (典型: javdb 每 10~30 秒一次, 每部要排十几秒到几十分钟), 它让出工作位, 不需要那个站的任务可以先开始. `worker.max_parked` (留空 = `DEFAULT_MAX_PARKED` = 200, 本 fork 默认打开; `0` = 关闭, 同上游) 是同时让位的上限. 让位中的任务仍是 RUNNING, 只是并发判断里不再算它.
 
-- **让位 / 收回**: `engine._collect_rescue` 的每一轮取回建好各站 `QueueClock` 后建 `ParkWhenQueued` (`crawlers/queue_clock.py` 的 `QueueClock.listener` 在开始 / 结束排队时回调; 租约 `SlotLease`、`ParkWhenQueued`、`bind_lease` 在中立模块 `concurrency/slot_lease.py`, scheduler 与 aggregate 都从那里导入, 登记表 `ParkRegistry` 留在 `scheduler/slot_park.py`): 全部在途取回都在排队**连续满 3 秒** (`PARK_AFTER_SECONDS`) 才 `SlotLease.park()`; 任一取回结束排队 (开始真正发请求)、某个取回结束 (`done(key)`)、这一轮结束 (`close()`) 立即 `unpark()`. 已达 `max_parked` 时让位被拒, 每 3 秒重试一次. 没有租约 (不在 worker 里或 `max_parked=0`) 时整个机制是空操作.
-- **收回不阻塞**: 收回发生在 `limiters.slot(host)` 里, 阻塞会卡住 javdb 唯一的并发; 所以占用数 (`AsyncWorker.occupied_count` = 在跑 − 让位中) 收回后可能暂时超出 `concurrency`, 由 worker 不再认领新任务来消化 (`_has_capacity`: `occupied_count + external < concurrency`). 信号量容量放宽到 `concurrency + max_parked`, 在跑总数因此不超过这个和.
-- **接入**: `AsyncWorker._parks` (`ParkRegistry`), 启动时 (`app/bootstrap.py`) 与重建时 (`app/runtime.py`) 建 worker 都传 `max_parked`; `_execute` 用 `bind_lease` 把租约绑进任务上下文 (引擎经 `current_lease()` 取用, 子任务继承); `_on_task_done` 里 `release` (取消 / 崩溃 / 关停都清登记); 让位 / 收回置位 `_slot_freed` 唤醒主循环. 类型上限 (`type_concurrency`) 与互斥组仍按在跑任务算, 让位中的任务照样计入. `max_parked` 不在 `_hot_key` 的免重建清单里, 改动经重建 worker 生效; 退役 worker 排空期间用 `occupied_count` 计入新 worker 的上限 (`AppRuntime._retiring_active_count`).
-- **熔断 / 预算**: 取回因站点熔断、账号停用、请求预算用尽 (`SKIP_DETAILS`) 被跳过时这个取回算结束 (`done(key)`), 它占的让位随之收回, 本轮全部结束则 `close()` 一并收回; 让位任务不会因此一直占着登记.
-- **可见的变化**: 「运行中」的任务数可以超过并发数; 同一 `task.log` 里会有多对 `task slot parked` / `task slot resumed`; 取消 / 重试不变; 暂停只停认领, 让位中的任务照常收回并跑完; 关停时放回队列的刮削会多一些. 不发 `TASK_PROGRESS` (进度条会被清零).
-- javdb 的需求先由 B (`aggregate/on_demand_gate.py`, 见 [crawlers.md](crawlers.md)) 降下来, 否则让位只是把更多任务放进同一个限速队列, 撞每天的请求预算.
-- **演员刮削同样让位 (fork)**: `ActorScrapeHandler` 每站一个 `QueueClock` 并挂 `ParkWhenQueued`; 演员刮削同时让位至多 2 个且至少给别的类型留一个位 (`slot_park.TYPE_PARK_LIMITS`), 让位中的演员刮削不计入类型并发上限 (`_capped_types`), 排队中的补抓不挡新任务; `defer_slow_sites` 关掉后演员刮削不让位. 放一边的站退回库里旧快照 (不看 `use_cache`), 补抓任务 (`no_defer`) 对它不看失败冷却, 排队中的补抓被手动重刮复用时载荷换成新请求的. javdb 在一次任务里累计排队超过 `actor_scraping.defer_max_wait_seconds` (`defer_slow_sites` 关则不限) 就先放一边, 其它站照常完成, 并排一个 `no_defer` 的补抓任务 (key `actor-deferred:<id>`, 优先级 -2); 实现见 `handlers/actor_defer.py`.
+- **计数 (`NetActivity`)**: `AsyncWorker._execute` 给每个任务建一个 `NetActivity` 并经 contextvar 绑进任务上下文 (`bind_activity`, 子任务继承). 它只数两样: 排队中的请求 (`enter_wait` / `exit_wait`) 与发送中的请求 (`enter_send` / `exit_send`). 排队点: `WebClient._send` 从开始排队 (代理池选出口、站点并发名额、限速许可) 到拿到许可、`WebClient.acquire` 的限速等待、`queue_clock.queue_wait()` (主机门、solver 等待)、存档门 (`ArchiveGate._acquire` / `_run_slotted`) 与存档门池 (`archive_pool.run` 的 `_claim`), 都包在 `net_waiting()` 里. 不分刮削阶段、不分任务类型.
+- **让位 / 收回**: 有请求在排队且**没有一个在发送**, 连续满 3 秒 (`net_activity.PARK_AFTER_SECONDS`) 调 `SlotLease.park()`; 任一请求拿到许可开始发送、或不再有请求排队, 立即 `unpark()`. 已达 `max_parked` 时让位被拒, 每 3 秒重试一次. 发送段先记「发送」再撤「排队」, 中间没有「全在排队」的瞬间. 没有租约 (不在 worker 里或 `max_parked=0`) 时整个机制是空操作.
+- **门前按优先级放行 (`concurrency/priority.py`)**: `_execute` 同时把任务优先级绑进 contextvar (`bind_task_priority`). 站点并发名额 (`RateLimiters.slot`)、带抖动的限速器 (`SpacedLimiter`)、代理池的 host / 出口名额、主机门都用 `PrioritySemaphore`: 优先级高的先进, 同级先来先得; 演员请求 (`high`) 或等满 `AGING_SECONDS` (60 秒) 的请求升到同级最前, 不会饿死. 让位后排在门前的任务多了, 手动刮削 (优先级高) 不会被一大批整批刮削挡在后面.
+- **收回不阻塞**: 收回发生在占到名额、取到许可之后, 阻塞会卡住 javdb 唯一的并发; 所以占用数 (`AsyncWorker.occupied_count` = 在跑 − 让位中) 收回后可能暂时超出 `concurrency`, 由 worker 不再认领新任务来消化 (`_has_capacity`: `occupied_count + external < concurrency`). 信号量容量放宽到 `concurrency + max_parked`, 在跑总数因此不超过这个和.
+- **接入**: `AsyncWorker._parks` (`ParkRegistry`), 启动时 (`app/bootstrap.py`) 与重建时 (`app/runtime.py`) 建 worker 都传 `max_parked`; `_on_task_done` 里 `release` (取消 / 崩溃 / 关停都清登记), `NetActivity.close()` 停掉计时器; 让位 / 收回置位 `_slot_freed` 唤醒主循环. 类型上限 (`type_concurrency`) 与互斥组按在跑任务算, 让位中的任务照样计入, 只有演员刮削例外 (让位中的不占本类型名额, 补抓排队时新演员仍能开始). `max_parked` 不在 `_hot_key` 的免重建清单里, 改动经重建 worker 生效; 退役 worker 排空期间用 `occupied_count` 计入新 worker 的上限 (`AppRuntime._retiring_active_count`).
+- **熔断 / 预算**: 请求因站点熔断、账号停用、请求预算用尽在排队中被跳过时, 排队计数随之撤掉; 任务只剩别的站在发送或不再有请求排队, 就收回.
+- **可见的变化**: 「运行中」的任务数可以超过并发数; 同一 `task.log` 里会有多对 `task slot parked` / `task slot resumed`; 取消 / 重试不变; 暂停只停认领, 让位中的任务照常收回并跑完; 关停时放回队列的任务会多一些. 不发 `TASK_PROGRESS` (进度条会被清零). 设置页「网络 → 代理池 → 出口状态」列出各限速桶 (主机 × 出口) 的排队数与近 1 小时 / 24 小时发出数 (`net/bucket_stats.py`).
+- javdb 的需求先由 B (`aggregate/on_demand_gate.py`, 见 [crawlers.md](crawlers.md)) 降下来, 否则让位只是把更多任务放进同一个限速队列, 撞每天的请求预算. 让位不让 javdb 变快: 一个账号的频率不变, 变快的是不需要 javdb 的任务.
+- **演员刮削**: javdb 在一次任务里累计排队超过 `actor_scraping.defer_max_wait_seconds` (`defer_slow_sites` 关则不限) 就先放一边, 其它站照常完成, 并排一个 `no_defer` 的补抓任务 (key `actor-deferred:<id>`, 优先级 -2); 放一边的站退回库里旧快照 (不看 `use_cache`), 补抓任务 (`no_defer`) 对它不看失败冷却, 排队中的补抓被手动重刮复用时载荷换成新请求的. 实现见 `handlers/actor_defer.py`.
 
 ### 主循环自愈
 
