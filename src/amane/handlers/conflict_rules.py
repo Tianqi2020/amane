@@ -49,6 +49,7 @@ from ..aggregate.unmask import has_word_mask
 from ..crawlers.models import FilmActor
 from ..enums import ActorGender, MetadataField
 from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, Ruling
+from ..performer_flag.kinds import FlagLevel
 from ..utils.name_key import match_key
 
 type ActorIds = Callable[[Collection[str]], Awaitable[Mapping[str, int]]]
@@ -711,9 +712,27 @@ def pending_ruling(screen: LegacyActorScreen) -> Ruling:
 
 
 async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, ActorEntity]:
-    """名字 -> 演员库实体 (``Repository.actor_entities_with_ambiguity``), 与聚合同一口径; 审核页重试用."""
+    """名字 -> 演员库实体 (id、已知性别、资料站是否确认是男、是否受保护), 与聚合同一口径; 刮削 (``ScrapeHandler._load_actor_identity``) 与审核页重试 / 重审共用.
+
+    只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员); 性别为男且无歧义的再查资料站是否确认."""
     found = await repo.actor_entities_with_ambiguity(names)
+    confirmed = await repo.actor_gender_confirmed_names(
+        [name for name, (_, gender, ambiguous) in found.items() if gender is ActorGender.MALE and not ambiguous]
+    )
+    flagged = {
+        actor_id
+        for actor_id, flag in (
+            await repo.actor_performer_flags(sorted({i for ids, _, _ in found.values() for i in ids}))
+        ).items()
+        if flag.level == FlagLevel.CONFIRMED
+    }
     return {
-        name: ActorEntity(ids=ids, gender=gender, ambiguous=ambiguous)
+        name: ActorEntity(
+            ids=ids,
+            gender=gender,
+            ambiguous=ambiguous,
+            gender_confirmed=name in confirmed,
+            protected=bool(ids & flagged),
+        )
         for name, (ids, gender, ambiguous) in found.items()
     }
