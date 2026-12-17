@@ -301,18 +301,32 @@ def test_login_credentials_visible_only_for_sites_with_login_form() -> None:
 
 @pytest.mark.asyncio(loop_scope="function")
 async def test_config_update_log_has_the_changed_key_names_but_no_values(client: AsyncClient, app: FastAPI) -> None:
-    """排查「谁改了什么」要靠键名; 值 (含凭据) 不进日志."""
+    """排查「谁改了什么」要靠键名: 只记真正变了的键 (与当前值在内存里比), 值 (含凭据) 不进日志."""
     _seed(app)
+    flipped = not _hot(app).forum.enabled
     with structlog.testing.capture_logs() as logs:
         resp = await client.patch(
             "config",
             json={
-                "forum": {"enabled": False},
-                "llm": {"api_key": "FAKE-NEW-LLM-KEY"},
+                "forum": {"enabled": flipped},
+                "llm": {"api_key": "FAKE-NEW-LLM-KEY", "base_url": _hot(app).llm.base_url},  # base_url 没变
+                "media_server": {"api_key": SECRET_PLACEHOLDER},  # 占位: 没变
                 "scraping": {"site_config": {"javdb": {"cookie": {"sid": "FAKE-NEW-COOKIE"}}}},
             },
         )
     assert resp.status_code == 200, resp.text
     requested = next(entry for entry in logs if entry["event"] == "config update requested")
     assert requested["keys"] == ["forum.enabled", "llm.api_key", "scraping.site_config.javdb"]
+    assert requested["keys_basis"] == "changed"
     assert "FAKE-NEW" not in str(logs)
+
+
+def test_config_log_falls_back_to_the_submitted_keys_when_it_cannot_compare() -> None:
+    from amane.api.routes.config import log_keys
+
+    patch = {"forum": {"enabled": True}, "llm": {"api_key": "FAKE-NEW-LLM-KEY"}}
+    assert log_keys(patch, None) == {"keys": ["forum.enabled", "llm.api_key"], "keys_basis": "submitted"}
+    assert log_keys(patch, {"forum": {"enabled": True}, "llm": {"api_key": "old"}}) == {
+        "keys": ["llm.api_key"],
+        "keys_basis": "changed",
+    }
