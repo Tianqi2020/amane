@@ -8,7 +8,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 
@@ -632,7 +632,14 @@ def test_hold_tolerates_small_deviation_and_unknown_work_area() -> None:
     assert ops.cornered == []  # 读不到工作区: 不判偏离
 
 
-def _blocker(mode=ForumWindowMode.OFFSCREEN, minutes=10, *, platform="win32", idle=3600.0, state="ok"):
+def _blocker(
+    mode: ForumWindowMode = ForumWindowMode.OFFSCREEN,
+    minutes: int = 10,
+    *,
+    platform: str = "win32",
+    idle: float | None = 3600.0,
+    state: Literal["ok", "locked", "busy"] = "ok",
+):
     from amane.forum.offscreen import launch_blocker
 
     return launch_blocker(mode, minutes, platform=platform, idle_seconds=lambda: idle, state=lambda: state)
