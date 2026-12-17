@@ -108,6 +108,11 @@ async def test_refresh_is_submitted_through_tasks(client: AsyncClient, repo: Rep
         ({"type": "series_refresh", "catalog_id": 3}, {"series_id": None, "catalog_id": 3}),
         ({"type": "series_refresh", "subscribed_only": True}, {"subscribed_only": True}),
         ({"type": "series_refresh", "series_id": 7, "subscribe": True}, {"series_id": 7, "subscribe": True}),
+        ({"type": "series_refresh", "reclassify": True}, {"reclassify": True, "dry_run": False}),
+        (
+            {"type": "series_refresh", "reclassify": True, "dry_run": True, "catalog_id": 3},
+            {"reclassify": True, "dry_run": True, "catalog_id": 3},
+        ),
     ]:
         response = await client.post("tasks", json=body)
         assert response.status_code == 202
@@ -121,6 +126,8 @@ async def test_refresh_is_submitted_through_tasks(client: AsyncClient, repo: Rep
         {"type": "series_refresh", "subscribed_only": True, "series_id": 1},
         {"type": "series_refresh", "subscribed_only": True, "catalog_id": 1},
         {"type": "series_refresh", "subscribe": True},
+        {"type": "series_refresh", "dry_run": True},
+        {"type": "series_refresh", "reclassify": True, "series_id": 1},
     ):
         assert (await client.post("tasks", json=bad)).status_code == 422
 
@@ -309,3 +316,64 @@ async def test_works_carry_local_images_and_image_endpoint(
     assert got.status_code == 200 and got.content == _jpeg()
     for path in ("A-3/info.json", "A-3/still-02.jpg", "A-5/cover.jpg", "..%2Fseries-catalog/cover.jpg"):
         assert (await client.get(f"series-catalogs/images/{path}")).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_kinds_hide_works_and_include_hidden_switch(client: AsyncClient, repo: Repository) -> None:
+    """非正片带种类字段、标 limited、不计数; include_hidden=false 时 works 里只有正片, 计数不变."""
+    await repo.upsert_metadata("A-1", series="甲")
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    catalog = await repo.link_series_catalog(refs["甲"], "100", "甲")
+    assert catalog.id is not None
+    await repo.apply_series_works(catalog.id, [SeriesWork(number=n, title=f"T-{n}") for n in ("A-1", "A-2", "A-3")])
+    ids = {w.number: w.id for w in await repo.list_series_catalog_works(catalog.id)}
+
+    assert (
+        await client.put(f"series-catalogs/works/{ids['A-2']}/kind", json={"kind": "split", "original": "A-1"})
+    ).json() == {
+        "id": ids["A-2"],
+        "kind": "split",
+        "kind_source": "manual",
+        "kind_of": "A-1",
+        "kind_reason": "人工指定",
+    }
+    await client.put(f"series-catalogs/works/{ids['A-3']}/kind", json={"kind": "compilation", "original": "A-1"})
+
+    url = f"series-catalogs/by-series/{refs['甲']}"
+    everything = (await client.get(url)).json()["catalog"]
+    assert {w["number"]: (w["kind"], w["limited"], w["kind_of"]) for w in everything["works"]} == {
+        "A-1": ("original", False, None),
+        "A-2": ("split", True, "A-1"),
+        "A-3": ("compilation", True, None),  # 合集没有原片, 传了也不记
+    }
+    assert everything["counts"]["total"] == 1 and everything["counts"]["limited"] == 2
+
+    only_originals = (await client.get(url, params={"include_hidden": "false"})).json()["catalog"]
+    assert [w["number"] for w in only_originals["works"]] == ["A-1"]
+    assert only_originals["counts"] == everything["counts"]
+    assert (await client.get("series-catalogs")).json()["items"][0]["counts"] == everything["counts"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_kind_endpoint_validation_and_reset(client: AsyncClient, repo: Repository) -> None:
+    await repo.upsert_metadata("A-1", series="甲")
+    ref = (await repo.list_series_without_catalog())[0]
+    catalog = await repo.link_series_catalog(ref.id, "100", "甲")
+    assert catalog.id is not None
+    await repo.apply_series_works(catalog.id, [SeriesWork(number="A-1")])
+    work_id = (await repo.list_series_catalog_works(catalog.id))[0].id
+
+    assert (await client.put("series-catalogs/works/99999/kind", json={"kind": "split"})).status_code == 404
+    assert (await client.put(f"series-catalogs/works/{work_id}/kind", json={"kind": "movie"})).status_code == 422
+    assert (
+        await client.put(f"series-catalogs/works/{work_id}/kind", json={})
+    ).status_code == 422  # kind 必须给 (空值表示撤销)
+    await client.put(f"series-catalogs/works/{work_id}/kind", json={"kind": "edition"})
+    reset = await client.put(f"series-catalogs/works/{work_id}/kind", json={"kind": None})
+    assert reset.json() == {
+        "id": work_id,
+        "kind": "original",
+        "kind_source": None,
+        "kind_of": None,
+        "kind_reason": None,
+    }

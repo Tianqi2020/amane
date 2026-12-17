@@ -1,0 +1,266 @@
+"""系列清单作品种类的规则判定 (纯函数): 合集 / 分割版 / 重发 / 版本; 规则定不下的进 cases."""
+
+import pytest
+
+from amane.crawlers.series_kinds import KindEntry, classify_kinds, normalize_title
+from amane.db.models import SeriesWorkKind
+
+BEST = (6003,)
+LONG = (6012,)
+SERIES = "モニタリングAV"
+TAIL_A = "まったく違う展開のストーリーがここから始まる前編の物語で見どころが満載です" * 2
+TAIL_B = "別の女優が登場する後編は舞台も変わり新しい仲間との出会いが描かれていきます" * 2
+TAIL_C = "さらに続く第三話ではこれまでの伏線が回収されて意外な結末へと向かっていきます" * 2
+LONG_TITLE = "終電を逃した素人大学生限定 男女の友達同士が深夜のネットカフェで朝までハメ撮りSEXに挑戦！激イキ連続絶頂！"
+
+
+def _e(number: str, title: str | None, release: str | None = "2020-01-01", *, runtime: int | None = None, cats=()):
+    return KindEntry(number, None, title, release, runtime, tuple(cats))
+
+
+@pytest.mark.parametrize(
+    ("title", "series", "expected"),
+    [
+        pytest.param(None, "", "", id="no-title"),
+        pytest.param("モニタリングAV 終電を逃した！", "モニタリングAV", "終電を逃した", id="series-prefix-and-punct"),
+        pytest.param("【FANZA限定】ＡＢＣ　ｄｅｆ（BOD）", "", "abcdef", id="brackets-fullwidth"),
+        pytest.param("【AIリマスター版】女教師", "", "女教師", id="remaster-noise"),
+        pytest.param("他のモニタリングAV 内容", "モニタリングAV", "他のモニタリングav内容", id="prefix-only-at-start"),
+    ],
+)
+def test_normalize_title(title: str | None, series: str, expected: str) -> None:
+    assert normalize_title(title, series) == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "cats", "runtime", "kind", "asked"),
+    [
+        pytest.param("2枚組10時間ベスト", BEST, None, SeriesWorkKind.COMPILATION, False, id="tag-keyword"),
+        pytest.param("普通の作品名です", BEST, 300, SeriesWorkKind.COMPILATION, False, id="tag-runtime"),
+        pytest.param("普通の作品名です", BEST + LONG, None, SeriesWorkKind.COMPILATION, False, id="tag-long-category"),
+        pytest.param("2枚組10時間ベスト", (), 600, SeriesWorkKind.COMPILATION, False, id="keyword-runtime-no-tag"),
+        pytest.param("2枚組10時間ベスト", (), 120, None, True, id="keyword-only-asks-llm"),
+        pytest.param("普通の作品名です", BEST, 120, None, True, id="tag-only-asks-llm"),
+        pytest.param("【AIリマスター版】ベスト", BEST + LONG, 300, None, False, id="remaster-is-not-compilation"),
+        pytest.param("完全ノーカット版 総集編", BEST, 300, None, False, id="uncut-is-not-compilation"),
+        pytest.param("天皇杯ベスト32 激闘の記録", (), 120, None, False, id="best32-is-not-a-keyword"),
+        pytest.param("24時間種付けOK 特別企画", (), 120, None, False, id="24-hours-is-not-a-keyword"),
+        pytest.param("普通の作品名です", (), 120, None, False, id="plain"),
+        pytest.param("ベストセラー作家の秘密", (), 120, None, False, id="katakana-follows-best"),
+    ],
+)
+def test_compilation_rules(title: str, cats: tuple[int, ...], runtime: int | None, kind, asked: bool) -> None:
+    out = classify_kinds([_e("AAA-001", title, runtime=runtime, cats=cats)], "")
+    verdict = out.verdicts.get("AAA-001")
+    assert (verdict.kind if verdict else None) == kind
+    assert ("AAA-001" in out.cases) is asked
+
+
+def test_split_finds_original_by_shared_title_start() -> None:
+    """连号、标题开头相同、更早发售且更长的原片 -> 分割版, 原片番号记在 of."""
+    rows = [
+        _e("ORG-098", f"{SERIES} {LONG_TITLE}合計58回！", "2017-03-19", runtime=120),
+        _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=40),
+        _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=41),
+        _e("SPL-4603", f"{LONG_TITLE} あすか", "2026-11-20", runtime=42),
+        _e("OTH-001", "全然違う作品のタイトルです。長めに書く", "2018-01-01", runtime=100),
+    ]
+    out = classify_kinds(rows, SERIES)
+    assert {n: (v.kind, v.of) for n, v in out.verdicts.items()} == dict.fromkeys(
+        ("SPL-4601", "SPL-4602", "SPL-4603"), (SeriesWorkKind.SPLIT, "ORG-098")
+    )
+    assert not out.cases
+
+
+def test_split_at_exactly_seventy_percent_is_split() -> None:
+    rows = [
+        _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=100),
+        _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=70),
+        _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=30),
+    ]
+    out = classify_kinds(rows, "")
+    assert {n for n, v in out.verdicts.items() if v.kind is SeriesWorkKind.SPLIT} == {"SPL-4601", "SPL-4602"}
+
+
+@pytest.mark.parametrize(
+    ("rows", "case_numbers"),
+    [
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=120),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=130),
+                _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=125),
+            ],
+            {"SPL-4601", "SPL-4602"},
+            id="not-shorter-than-original",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=None),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=40),
+                _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=40),
+            ],
+            {"SPL-4601", "SPL-4602"},
+            id="original-runtime-unknown-goes-to-llm",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=120),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=None),
+                _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=40),
+            ],
+            {"SPL-4601", "SPL-4602"},
+            id="one-part-runtime-unknown-goes-to-llm",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=120),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=115),
+                _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=118),
+            ],
+            {"SPL-4601", "SPL-4602"},
+            id="sequel-only-a-few-minutes-shorter",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=120),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=85),
+                _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=40),
+            ],
+            {"SPL-4601", "SPL-4602"},
+            id="one-part-above-seventy-percent",
+        ),
+        pytest.param(
+            [_e("SPL-4601", f"{LONG_TITLE} みはる"), _e("SPL-4602", f"{LONG_TITLE} みゆき")],
+            {"SPL-4601", "SPL-4602"},
+            id="no-original-in-catalog",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=120),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=40),
+                _e("SPL-4603", f"{LONG_TITLE} あすか", "2026-11-20", runtime=40),
+            ],
+            set(),
+            id="numbers-not-consecutive",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}合計58回", "2026-12-01", runtime=120),
+                _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=40),
+                _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=40),
+            ],
+            {"SPL-4601", "SPL-4602"},
+            id="original-must-be-earlier",
+        ),
+        pytest.param(
+            [
+                _e("ORG-001", "短い題名です", "2017-01-01"),
+                _e("SPL-001", "短い題名です", "2018-01-01"),
+                _e("SPL-002", "短い題名です", "2018-01-01"),
+            ],
+            {"SPL-001", "SPL-002"},
+            id="short-titles-are-not-compared-loosely",
+        ),
+        pytest.param(
+            [
+                _e("ORG-098", f"{LONG_TITLE}1 {TAIL_A}", "2017-03-19", runtime=120),
+                _e("SPL-4601", f"{LONG_TITLE}2 {TAIL_B}", "2026-11-20", runtime=40),
+                _e("SPL-4602", f"{LONG_TITLE}3 {TAIL_C}", "2026-11-20", runtime=40),
+            ],
+            None,
+            id="sequels-diverge-at-the-number",
+        ),
+    ],
+)
+def test_split_needs_all_conditions(rows: list[KindEntry], case_numbers: set[str] | None) -> None:
+    out = classify_kinds(rows, "")
+    assert not any(v.kind is SeriesWorkKind.SPLIT for v in out.verdicts.values())
+    if case_numbers is not None:
+        assert {n for n in out.cases if n.startswith("SPL")} == case_numbers
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        pytest.param(
+            [_e("ABC-001", "作品名の例です。これは長い"), _e("TKABC-001", "【FANZA限定】作品名の例です。これは長い")],
+            {"TKABC-001": "ABC-001"},
+            id="tk-prefix-existing-rule",
+        ),
+        pytest.param(
+            [_e("ABC-002", "作品名の例です。これは長い"), _e("RABC-002", "作品名の例です。これは長い")],
+            {"RABC-002": "ABC-002"},
+            id="r-prefix-same-title",
+        ),
+        pytest.param(
+            [_e("ABC-003", "作品名の例です。これは長い"), _e("RABC-003", "全く別のタイトルが付いた作品です")],
+            {},
+            id="r-prefix-different-title-is-independent",
+        ),
+        pytest.param(
+            [_e("ABC-004", "作品名の例です。これは長い"), _e("ABC-004RE", "作品名の例です。これは長い")],
+            {"ABC-004RE": "ABC-004"},
+            id="re-suffix",
+        ),
+        pytest.param([_e("RABC-005", "作品名の例です。これは長い")], {}, id="no-base-in-catalog"),
+        pytest.param(
+            [
+                _e("SHKD-612", "作品名の例です。これは長い", "2015-10-24"),
+                _e("SHK-612", "作品名の例です。これは長い", "2015-11-24"),
+            ],
+            {"SHK-612": "SHKD-612"},
+            id="d-label-later-one-is-the-edition",
+        ),
+        pytest.param(
+            [
+                _e("SHK-613", "作品名の例です。これは長い", "2015-10-24"),
+                _e("SHKD-613", "作品名の例です。これは長い", "2015-11-24"),
+            ],
+            {"SHKD-613": "SHK-613"},
+            id="d-label-direction-follows-release",
+        ),
+        pytest.param(
+            [
+                _e("SHK-614", "作品名の例です。これは長い", "2015-10-24"),
+                _e("SHKD-614", "全く別のタイトルが付いた作品です", "2015-11-24"),
+                _e("SHKD-615", "作品名の例です。これは長い", "2015-11-24"),
+            ],
+            {},
+            id="d-label-needs-same-digits-and-title",
+        ),
+        pytest.param(
+            [_e("ABC-006", "作品名の例です。これは長い"), _e("ABC-006BOD", "作品名の例です。これは長い （BOD）")],
+            {"ABC-006BOD": "ABC-006"},
+            id="bod-existing-rule",
+        ),
+    ],
+)
+def test_edition_rules(rows: list[KindEntry], expected: dict[str, str]) -> None:
+    out = classify_kinds(rows, "")
+    assert {n: v.of for n, v in out.verdicts.items() if v.kind is SeriesWorkKind.EDITION} == expected
+
+
+def test_reissue_needs_remaster_and_an_earlier_same_title() -> None:
+    rows = [
+        _e("OLD-001", "女教師 中出し20連発 立花里子", "2012-01-01"),
+        _e("NEW-001", "【AIリマスター】女教師 中出し20連発 立花里子", "2025-01-01"),
+        _e("NEW-002", "【AIリマスター】誰とも重ならない作品名です", "2025-01-01"),
+        _e("DUP-001", "女教師 中出し20連発 立花里子", "2024-01-01"),
+    ]
+    out = classify_kinds(rows, "")
+    assert {n: (v.kind, v.of) for n, v in out.verdicts.items()} == {"NEW-001": (SeriesWorkKind.REISSUE, "OLD-001")}
+    # 同标题但不是 AI 重制: 规则定不下, 问大模型 (带上疑似原片).
+    assert out.cases["DUP-001"].origin == "OLD-001"
+    assert "NEW-002" not in out.cases
+
+
+def test_classification_is_deterministic_and_independent_of_input_order() -> None:
+    rows = [
+        _e("ORG-098", f"{LONG_TITLE}合計58回", "2017-03-19", runtime=120),
+        _e("SPL-4601", f"{LONG_TITLE} みはる", "2026-11-20", runtime=40),
+        _e("SPL-4602", f"{LONG_TITLE} みゆき", "2026-11-20", runtime=40),
+    ]
+    forward = classify_kinds(rows, "")
+    backward = classify_kinds(list(reversed(rows)), "")
+    assert forward.verdicts == backward.verdicts
