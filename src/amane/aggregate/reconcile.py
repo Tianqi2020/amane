@@ -17,7 +17,7 @@ from enum import StrEnum
 
 from ..config.manager import validate_order_fields
 from ..crawlers.editions import is_remaster_series
-from ..crawlers.models import MediaMetadata
+from ..crawlers.models import FileDuration, MediaMetadata
 from ..enums import MetadataField, SiteName
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..utils.name_key import match_key
@@ -224,6 +224,21 @@ def compare_field(
 RELEASE_REVIEW_GAP_DAYS = 365
 """旧 NFO 的发行日与网上结论相差超过这么多天: 值照网上取, 另转人工审 (旧 NFO 不是可靠来源, 不参与定值)."""
 
+RELEASE_GAP_REVIEW_NOTE = "旧 NFO 与网上相差一年以上, 转人工审"
+"""待审行 ``reason`` 里的标记 (``legacy_nfo.apply_import`` 写入); 重审 / 重试据此认出「只因日期差得多才转人工」的发行日期行."""
+RELEASE_GAP_SAME_FILM = "文件片长与网上一致, 旧 NFO 的日期按再发 / 配信日处理, 不转人工"
+RELEASE_GAP_OTHER_FILM = "文件片长与网上不符, 这是身份问题 (另有「片长不符」待审), 日期不另转人工"
+
+
+def release_gap_note(file: FileDuration | None, online_runtime: int | None) -> str | None:
+    """日期相差超过一年时, 用文件片长判要不要转人工: 返回说明就是不转 (文件片长与网上一致, 是同一部片, 旧 NFO 的日期多半是再发 / 配信日;
+    或与网上不符, 是身份问题, 由「片长不符」待审兜着, 不在日期上再留一条); 返回 None 表示没有文件片长或网上没有片长, 无从判断, 仍转人工."""
+    verdict = file.matches(online_runtime) if file is not None else None
+    if verdict is None:
+        return None
+    return RELEASE_GAP_SAME_FILM if verdict else RELEASE_GAP_OTHER_FILM
+
+
 RULE_RELEASE_PHYSICAL = "网上有实体发售日, 取实体发售日"
 RULE_RELEASE_ONLINE = "网上只有配信日, 取网上日期 (旧 NFO 不作依据)"
 
@@ -232,12 +247,14 @@ def compare_release(
     nfo: str | None,
     online: AggregatedMetadata | None,
     evidence: Mapping[str, FieldValue] | None = None,
+    file: FileDuration | None = None,
 ) -> FieldComparison:
     """发行日期按规则定值, 不调大模型. 旧 NFO 不是可靠来源, 网上有日期就只取网上的.
 
     旧 NFO 的日期等于网上实体日或配信日任一, 就算一致 (取网上 ``release``, 实体优先);
     都不等时取网上 (实体日, 否则配信日 / 未声明种类的 ``release``), 旧 NFO 只作对照;
-    两者相差超过 ``RELEASE_REVIEW_GAP_DAYS`` 天时同时转人工审 (``needs_review``), 不用旧 NFO 定值.
+    两者相差超过 ``RELEASE_REVIEW_GAP_DAYS`` 天时同时转人工审 (``needs_review``), 不用旧 NFO 定值; 但有文件片长和网上片长可比时
+    不转 (``release_gap_note``): 一致说明网上是同一部片, 不一致是身份问题, 都不在日期上留待审, 说明写进 ``rule``.
     """
     physical = online.release_physical if online is not None else None
     digital = online.release_digital if online is not None else None
@@ -258,6 +275,9 @@ def compare_release(
     else:
         decided, rule = digital or online_release or candidates[0], RULE_RELEASE_ONLINE
     gap = _date_gap_days(nfo, decided)
+    needs_review = gap is not None and gap > RELEASE_REVIEW_GAP_DAYS
+    if needs_review and (note := release_gap_note(file, online.runtime if online is not None else None)):
+        rule, needs_review = f"{rule}; {note}", False
     return FieldComparison(
         field=MetadataField.RELEASE,
         verdict=Verdict.RULED,
@@ -266,7 +286,7 @@ def compare_release(
         evidence=dict(evidence or {}),
         decided=decided,
         rule=rule,
-        needs_review=gap is not None and gap > RELEASE_REVIEW_GAP_DAYS,
+        needs_review=needs_review,
     )
 
 
@@ -337,8 +357,11 @@ def reconcile(
     order: OrderRule | None = None,
     other_film: Mapping[str, MediaMetadata] | None = None,
     fill_sites: Mapping[str, Sequence[str]] | None = None,
+    file: FileDuration | None = None,
 ) -> list[FieldComparison]:
-    """``other_film`` 是被判为别的片 (排除 / held) 的站的快照: 网上没有值、旧 NFO 的值恰与其中某个快照的值相同时, 说明旧 NFO 的值
+    """``file`` 是文件实际片长与容差: 发行日期相差一年以上时据此判要不要转人工 (``compare_release``).
+
+    ``other_film`` 是被判为别的片 (排除 / held) 的站的快照: 网上没有值、旧 NFO 的值恰与其中某个快照的值相同时, 说明旧 NFO 的值
     多半取自别的片, 不拿来补 (该字段按两边都没有处理).
 
     ``fill_sites`` 是片商 / 发行商 / 系列在聚合结果为空时允许取证据值的站 (``AggregateResult.evidence_fill_sites``, 按字段链顺序);
@@ -383,7 +406,7 @@ def reconcile(
             out.append(compare_field(name, None, None, evidence))
             continue
         if name is MetadataField.RELEASE:
-            out.append(compare_release(nfo_value if isinstance(nfo_value, str) else None, online, evidence))
+            out.append(compare_release(nfo_value if isinstance(nfo_value, str) else None, online, evidence, file))
             continue
         compared = compare_field(
             name,
