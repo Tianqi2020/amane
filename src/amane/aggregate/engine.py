@@ -3472,9 +3472,7 @@ async def _supplement_costars(
     if rescue_keys:
         state.rescue_field_sources[str(MetadataField.ACTORS)] = rescue_keys
     for key in rescue_keys:
-        url = by_key[key].data.source_url
-        if url:
-            state.result.source_urls.setdefault(key, url)
+        _record_source_ref(state.result, key, by_key[key].data)
         report = state.rescue_reports[key]
         report.fields = [*report.fields, str(MetadataField.ACTORS)]
         report.status = RescueStatus.ACCEPTED
@@ -3610,9 +3608,7 @@ async def _adopt_rescue(
             if keys:
                 contributors[str(MetadataField.ACTORS)] = keys
                 for key in keys:
-                    url = by_key[key].data.source_url
-                    if url:
-                        state.result.source_urls.setdefault(key, url)
+                    _record_source_ref(state.result, key, by_key[key].data)
                 if consensus.single:
                     state.rescue_notes.append(
                         rescue_note(RescueNoteKind.SINGLE_SOURCE, str(MetadataField.ACTORS), listed, keys[0])
@@ -3671,8 +3667,7 @@ def _adopt_mgs_runtime(state: ExecutionState) -> None:
         state.result.runtime = cand.data.runtime
         state.result.field_sources[MetadataField.RUNTIME] = cand.key
         state.rescue_field_sources[str(MetadataField.RUNTIME)] = [cand.key]
-        if cand.data.source_url:
-            state.result.source_urls.setdefault(cand.key, cand.data.source_url)
+        _record_source_ref(state.result, cand.key, cand.data)
         notes = state.field_notes.setdefault(str(MetadataField.RUNTIME), [])
         notes.append(f"{MGS_EDITION_NOTE}:{cand.key}")
         report = state.rescue_reports.get(cand.key)
@@ -3748,11 +3743,18 @@ async def _dmm_cdn_fallback(state: ExecutionState, crawlers: Mapping[str, Crawle
         report.status = RescueStatus.ACCEPTED
         if key not in state.rescue_accepted:
             state.rescue_accepted.append(key)
-        if cand.data.source_url:
-            result.source_urls.setdefault(key, cand.data.source_url)
+        _record_source_ref(result, key, cand.data)
         current().info("images rebuilt from dmm cdn", number=state.number, site=key, fields=[str(f) for f in filled])
         if result.thumb_urls and result.poster_urls:
             return
+
+
+def _record_source_ref(result: AggregatedMetadata, key: SourceKey, data: MediaMetadata) -> None:
+    """兜底站被采用时, 与正常路径 (``_collect_refs``) 一样同时记它的页面地址和站内 ID (只补没有的)."""
+    if data.source_url:
+        result.source_urls.setdefault(key, data.source_url)
+    if data.external_id:
+        result.external_ids.setdefault(key, data.external_id)
 
 
 def _append_rescue_stills(result: AggregatedMetadata, cands: Sequence[RescueCandidate]) -> None:
@@ -3813,8 +3815,8 @@ async def _fill_from_rescue(
     if MetadataField.EXTRAFANART in fields and not any(result.extrafanart_urls.values()) and data.extrafanart:
         result.extrafanart_urls = {key: list(data.extrafanart)}
         filled.add(MetadataField.EXTRAFANART)
-    if filled and data.source_url:
-        result.source_urls.setdefault(key, data.source_url)
+    if filled:
+        _record_source_ref(result, key, data)
     return filled, rules
 
 

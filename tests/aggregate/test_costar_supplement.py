@@ -97,6 +97,15 @@ class TestEngine:
         assert [a["name"] for a in result.raw[DB]["actors"]] == [A, B, C]
 
     @pytest.mark.asyncio
+    async def test_adopted_rescue_site_records_external_id_with_source_url(self) -> None:
+        avb = _film(actors=_f(A, B, C)).model_copy(update={"source_url": "https://avbase.example/x", "external_id": "x1"})
+        crawlers = {DMM: MockCrawler(_dmm(A, B)), DB: MockCrawler(_film(actors=[A, B, C])), AVB: MockCrawler(avb)}
+        result = await _run(crawlers)
+        assert result.rescue_accepted == [AVB]
+        assert result.metadata.source_urls[AVB] == "https://avbase.example/x"
+        assert result.metadata.external_ids[AVB] == "x1"
+
+    @pytest.mark.asyncio
     async def test_a_single_group_goes_pending_and_the_list_is_untouched(self) -> None:
         crawlers = {
             DMM: MockCrawler(_dmm(A, B)),
