@@ -8,6 +8,7 @@
 import re
 import unicodedata
 from collections.abc import Iterable
+from functools import lru_cache
 
 from . import zhconv
 
@@ -42,9 +43,10 @@ def _once(text: str) -> str:
     return zhconv.convert(text.translate(_BRACKETS), "zh-cn")
 
 
+@lru_cache(maxsize=1 << 17)
 def match_key(name: str) -> str:
     """NFKC, casefold, 去掉空白 / 中点 / 引号 / 句点 / 顿号逗号 / 斜线 / 连字符 / 波浪线 / 不可见字符, 汉字转简体,
-    各式括号统一成圆括号; 幂等."""
+    各式括号统一成圆括号; 幂等. 纯函数, 结果按名字缓存 (标签规整每部片都要对整张类别表重算一遍键)."""
     key = _once(name)
     while (again := _once(key)) != key:
         key = again
