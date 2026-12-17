@@ -117,6 +117,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 pending: Counter[str] = Counter()
                 batch_last = last_id
                 for metadata_id in ids[start : start + payload.batch]:
+                    began = time.monotonic()
                     row = await self._one(metadata_id, payload, sources, rating_cfg, run_id, rules)
                     rows.append(row)
                     pending[row["status"]] += 1
@@ -126,7 +127,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                     for name in _loads(row["blocked_side_effects"]):
                         pending[f"blocked:{name}"] += 1
                     batch_last = metadata_id
-                    await asyncio.sleep(1 / payload.max_per_second)
+                    # 限速是「每秒最多几部」: 只补足这一部没用满的时间; 一部本身就超过间隔时只让出一下事件循环, 不再白等.
+                    await asyncio.sleep(max(0.0, 1 / payload.max_per_second - (time.monotonic() - began)))
                 await asyncio.shield(store_api.save_results(lineage, rows))
                 counts.update(pending)  # 结果落表之后才推进计数与游标
                 last_id = batch_last
