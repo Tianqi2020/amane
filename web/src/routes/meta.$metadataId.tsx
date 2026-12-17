@@ -1160,7 +1160,7 @@ function TitleDetailPage() {
           opened={cropOpen}
           onClose={() => setCropOpen(false)}
           metadataId={id}
-          thumbUrl={thumbSrc}
+          thumbUrl={data.poster_crop_source ?? thumbSrc}
           onSuccess={() => {
             invalidateDetail();
             void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });

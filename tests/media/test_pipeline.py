@@ -695,10 +695,10 @@ async def test_cache_hit_counts_as_success(resource_store: ResourceStore, tmp_pa
             {"https://s/still.jpg": (1600, 900), "https://s/front.jpg": (379, 538)},
             {},
             True,
-            ["https://s/front.jpg", "https://s/still.jpg"],
+            ["https://s/still.jpg", "https://s/front.jpg"],
             "crop",
             ["https://s/still.jpg", "https://s/front.jpg"],
-            "都不是封套 → 只有正面的优先, 仍可当海报",
+            "都不是封套 → 只有正面的仍当海报 (从它裁切), 但 fanart 主选是横图: 横图提到最前",
         ),
         (
             {"https://s/still.jpg": (1600, 900), "https://s/banner.jpg": (1200, 300)},
@@ -765,7 +765,9 @@ async def test_cover_verified_before_crop(
         got = await resource_store.get_by_url_hash(url_hash)
         assert got is not None, desc
         crop_res, _ = got
-        assert crop_res.meta is not None and crop_res.meta.get("src") == expect_thumbs[0], desc  # 从选中的封面裁
+        # 从选中的封面裁; 选中的是只有正面的竖图时, fanart 主选被提前的横图顶替, 海报仍从选中的那张裁 (海报的取舍不受横竖提前影响)
+        picked = "https://s/front.jpg" if "https://s/front.jpg" in thumb_sizes else expect_thumbs[0]
+        assert crop_res.meta is not None and crop_res.meta.get("src") == picked, desc
     else:
         assert out.poster_urls == [expect_poster], desc
 

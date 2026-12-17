@@ -16,6 +16,7 @@ from ..crawlers.sites.dmm_cdn import same_image_key
 from ..parsing import ContentType
 from ..sr import get_preset_meta
 from .cover_check import CoverKind, assess_cover, is_front_shape
+from .cover_orient import cached_sizes, lift_landscape, lift_note  # (fork) 封面横竖
 from .cover_ratio import (  # (fork) 来源取舍
     BASIS_USED_REJECTED_FALLBACK,
     RatioGate,
@@ -23,6 +24,7 @@ from .cover_ratio import (  # (fork) 来源取舍
     RatioKind,
     RatioTrace,
     SizeReader,
+    short_hash,
 )
 from .images import (
     CropRotation,
@@ -770,9 +772,26 @@ async def _materialize_images(
             *ratio_notes.get("poster_urls", []),
             *pick_notes.items,
         ]  # (fork) 海报小图下限 / 高清优先
+    ordered_thumbs = _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)
+    if want_thumb and len(ordered_thumbs) > 1:
+        # (fork) fanart 主选要是横图: 首张是竖图 (没有封套扫描图时只有正面的图排在前) 而后面有横图, 把第一张横图提前.
+        # 只在这批已进候选表的图之间重排, 尺寸取资源缓存 (上面的挑选已下过), 比例被换掉的不提; 海报的取舍不受影响.
+        sizes = await cached_sizes(store, ordered_thumbs)
+        sources = ratio_gate.thumb_sources if ratio_gate is not None else {}
+        demoted = ratio_gate.demoted_sites if ratio_gate is not None else frozenset()
+        barred = thumb_trace.rejected_urls | {
+            u for u in ordered_thumbs if sources.get(u, "").split(":", 1)[0] in demoted
+        }
+        ordered_thumbs, lift = lift_landscape(ordered_thumbs, sizes, barred)
+        if lift is not None:
+            ratio_notes["thumb_urls"] = [
+                *ratio_notes.get("thumb_urls", []),
+                lift_note(lift, source=sources.get(lift.url), url_hash=short_hash(lift.url)),
+            ]
+            logger.info("cover lifted to landscape", url=lift.url, over=lift.front, size=lift.size)
     out = MaterializedImages(
         poster_urls=result_poster_urls,
-        thumb_urls=_winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls),
+        thumb_urls=ordered_thumbs,
         trailer_urls=_winner_first(trailer_urls, trailer_winner),
         extrafanart_urls=winner_site_first(extrafanart_urls, extrafanart_report.winner if extrafanart_report else None),
         origins=origins,

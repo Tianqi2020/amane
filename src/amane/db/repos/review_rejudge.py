@@ -305,6 +305,47 @@ class ReviewRejudgeRepoMixin(RepositoryMixinBase):
             await session.refresh(entry)
             return entry
 
+    async def undo_image_cover_order(self, log_id: int) -> ReviewRejudgeLog:
+        """撤销一条调了主选封面的封面重审: 审核行列值与影片的 ``thumb_urls`` 顺序一并还原, 同一个写事务.
+
+        同一部片按组撤时第二行起的日志没有顺序改动 (顺序只在第一行调), 只还原审核行. 审核行或封面顺序在重审之后又被改过时抛
+        ``RejudgeUndoConflict``, 什么都不写."""
+        from ...lineage.guard import lineage_write
+        from ..models import Metadata
+
+        meta_id = 0
+        async with lineage_write("cover_rejudge_undo", note="撤销封面重审"), self._write_session() as session:
+            await acquire_write_lock(session)
+            entry = await session.get(ReviewRejudgeLog, log_id)
+            if entry is None:
+                raise RejudgeLogNotFound(log_id)
+            if entry.undone_at is not None:
+                raise ValueError("该条已撤销")
+            follow = next((f for f in entry.follow_ups if f.get("undo") == "image_cover_order"), None)
+            if follow is None:
+                raise ValueError("这条记录不是封面顺序重审")
+            model = ROW_MODELS.get(entry.row_table)
+            row = await session.get(model, entry.row_id) if model is not None else None
+            meta = await session.get(Metadata, follow["metadata_id"])
+            if row is None or meta is None:
+                raise RejudgeUndoConflict("审核行或影片已不存在")
+            if capture(row, entry.after.keys()) != entry.after or list(meta.thumb_urls) != follow["after"]:
+                raise RejudgeUndoConflict("审核行或封面顺序在重审之后又被改动过, 不能直接撤销")
+            restore(row, entry.before)
+            row.updated_at = _utcnow()
+            session.add(row)
+            meta.thumb_urls = list(follow["before"])
+            meta.updated_at = _utcnow()
+            session.add(meta)
+            meta_id = meta.id or 0
+            entry.undone_at = _utcnow()
+            entry.undo_note = "已还原审核行与封面顺序"
+            session.add(entry)
+            await session.commit()
+            await session.refresh(entry)
+        await self.notify_media_changed(meta_id)
+        return entry
+
     async def undo_nfo_value_rejudge(self, log_id: int) -> ReviewRejudgeLog:
         """撤销一条改了影片取值的 NFO 字段重审: 审核行列值与影片字段值 / 来源 / 锁一并还原, 同一个写事务.
 

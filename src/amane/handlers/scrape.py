@@ -132,6 +132,7 @@ from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, 
 from ..llm.translation_log import TranslationEvent, translation_log
 from ..media import RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
+from ..media.cover_orient import poster_crop_origin
 from ..media.placeholders import size_policy_from_config
 from ..media.resource_store import unscaled_size
 from ..net.errors import FailureReason
@@ -1189,6 +1190,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         ratio_gate=RatioGate(  # (fork) 来源取舍: 排在 DMM 前面的图宽高比要与 DMM 一致
                             thumb_sources=result.metadata.item_sources.get("thumb_urls", {}),
                             poster_sources=result.metadata.item_sources.get("poster_urls", {}),
+                            demoted_sites=frozenset(
+                                str(item.get("site")).split(":", 1)[0] for item in result.demoted_sources
+                            ),
                             jacket_tolerance=images_hot.scraping.cover_ratio_tolerance,
                             poster_tolerance=images_hot.scraping.poster_ratio_tolerance,
                         ),
@@ -2955,6 +2959,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     local_cover=local_cover,
                     keep_existing=scraping.keep_existing_images,
                     number=meta.number,
+                    poster_source=await poster_crop_origin(store, meta.poster_urls),
                 )
             if check.checked:
                 await self._repo.replace_image_reviews(
