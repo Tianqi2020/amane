@@ -26657,6 +26657,29 @@ export const RescueSiteReportSchema = {
     description: '第三段 (兜底来源) 里一个站这一次的结果.'
 } as const;
 
+export const RestartPendingResponseSchema = {
+    properties: {
+        fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Fields'
+        },
+        can_restart: {
+            type: 'boolean',
+            title: 'Can Restart'
+        }
+    },
+    type: 'object',
+    required: [
+        'fields',
+        'can_restart'
+    ],
+    title: 'RestartPendingResponse',
+    description: '(fork) 改了但要重启才生效的设置.'
+} as const;
+
 export const RestoreItemSchema = {
     properties: {
         batch: {

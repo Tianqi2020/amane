@@ -3153,6 +3153,16 @@
     "imported_one": "siteCookie.imported",
     "imported_other": "siteCookie.imported"
   },
+  "restartPending": {
+    "banner": "{{count}} setting(s) take effect after a restart: {{names}}",
+    "separator": ", ",
+    "restartNow": "Restart now",
+    "manual": "Restart Amane manually",
+    "prompt": "\"{{names}}\" takes effect after a restart. Restart now?",
+    "later": "\"{{names}}\" takes effect after a restart. Please restart Amane manually.",
+    "banner_one": "restartPending.banner",
+    "banner_other": "restartPending.banner"
+  },
   "savedHint": {
     "tasks_one": "{{count}} task is running or queued. Its next steps use the new settings; steps already finished keep the old ones.",
     "tasks_other": "{{count}} tasks are running or queued. Their next steps use the new settings; steps already finished keep the old ones.",
