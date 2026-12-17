@@ -13,12 +13,13 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, name_keys
+from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, has_protected_mark, is_trans_film, name_keys
 from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
 from ...crawlers.models import FilmActor
 from ...db.models import CostarRecord, CostarStatus
 from ...handlers.cast_roster import CastRosterCache  # (fork)
+from ...handlers.conflict_rules import load_actor_identity  # (fork)
 from ...handlers.legacy_nfo import NFO_SOURCE
 from .base import RowRejudger
 from .protocol import RejudgeKind, RejudgeOutcome, RejudgeVerdict
@@ -93,8 +94,14 @@ class CostarRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, f"他已在现在的演员名单里 ({via})", None
         if same_person:
             return RejudgeOutcome.WITHDRAW, f"演员库里他与名单里的某人是同一个人 ({via})", None
-        if row.name in await self._repo.costar_male_names([row.name]):  # (fork) 含别的影片里的男优证据
+        if row.name in await self._males(
+            [row.name], meta
+        ):  # (fork) 与刮削同一口径: 含别的影片里的男优证据, 受保护的除外
             return RejudgeOutcome.WITHDRAW, "他是男优 (演员库性别为男, 或别的影片的来源明确标男)", None
+        if row.name in await self._repo.costar_male_names([row.name]):  # 判男但受保护: 不删, 留待审
+            if row.reason == CostarReason.MALE_PROTECTED:
+                return RejudgeOutcome.KEEP, "别的片标男, 但受保护 (变性者标记 / 变性题材), 留待审", None
+            return RejudgeOutcome.RETAG, f"待审原因改为 {CostarReason.MALE_PROTECTED}", str(CostarReason.MALE_PROTECTED)
         if costar_display_name(row.name) != row.name:  # (fork) DMM 系「现名（旧名）」: 待审里只显示现名, 要重刮才会换
             return (
                 RejudgeOutcome.NEEDS_RESCRAPE,
@@ -118,6 +125,19 @@ class CostarRejudger(RowRejudger):
             return RejudgeOutcome.RETAG, f"待审原因改为 {new_reason}", new_reason
         return RejudgeOutcome.KEEP, "现行规则下仍待审", None
 
+    async def _males(self, names: Sequence[str], meta: Any) -> set[str]:
+        """(fork) 名字里按刮削同一口径判为男优的 (``costar_male_names``), 去掉受保护的: 演员库实体带变性者标记 (``performer_flag``)、
+        名字带 ``[TS]`` 之类标记、本片是变性题材 (这些人不当男优去掉, 留待审)."""
+        males = await self._repo.costar_male_names(list(names))
+        if not males:
+            return males
+        if is_trans_film([*(getattr(meta, "tags", None) or []), getattr(meta, "title", None) or ""]):
+            return set()
+        identity = await load_actor_identity(self._repo, list(males))
+        return {
+            n for n in males if not has_protected_mark(n) and not ((e := identity.get(n)) is not None and e.protected)
+        }
+
     async def _judge_noted_name(
         self, row: CostarRecord, listed: list[str], meta: Any
     ) -> tuple[RejudgeOutcome, str, str | None] | None:
@@ -134,7 +154,7 @@ class CostarRejudger(RowRejudger):
         if not cleaned:
             return RejudgeOutcome.WITHDRAW, "名字是编辑备注 (括号备注 / N人目 / ほか計N名), 不是演员", None
         nfo_only = (meta.field_sources or {}).get("actors") == NFO_SOURCE
-        males = await self._repo.actor_male_names(cleaned)
+        males = await self._males(cleaned, meta)
         if not nfo_only and all(name in listed or name in males for name in cleaned):
             return RejudgeOutcome.WITHDRAW, f"名字带备注或连写, 拆出的 {'、'.join(cleaned)} 已在名单里或是男性", None
         return RejudgeOutcome.NEEDS_RESCRAPE, f"名字带备注或连写, 要重刮后才会换成 {'、'.join(cleaned)}", None
