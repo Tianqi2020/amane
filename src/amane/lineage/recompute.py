@@ -30,7 +30,8 @@ from . import append_only as ao
 
 if TYPE_CHECKING:
     from ..config import RatingConfig
-    from ..db.models import Metadata
+    from ..db.models import Metadata, SortOrder
+    from ..db.review_sort import RecomputeResultSortField
     from ..handlers.scrape_sandbox import SandboxOutcome
     from .store import LineageStore
 
@@ -355,6 +356,15 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
     return out
 
 
+# (fork) 逐片结果的排序字段 (``RecomputeResultSortField`` 的值) -> SQL 表达式 (白名单; 请求值不进 SQL).
+# 状态按语义顺序 (有差异 -> 要模型 -> 失败 -> 相同), 不按字母.
+_RESULT_SORT_COLUMNS = {
+    "number": "number {d}",
+    "status": "CASE status WHEN 'differs' THEN 0 WHEN 'needs_model' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END {d}",
+    "changed_fields": "json_array_length(changed_fields) {d}, changed_fields",  # 先按个数, 再按字段键文本
+}
+
+
 async def list_runs(store: LineageStore, limit: int = 50) -> list[dict[str, Any]]:
     conn = await store.connection()
     rows = await ao.current_rows(conn, RUNS, order_by="id")
@@ -386,8 +396,10 @@ async def list_results(
     field_name: str | None = None,
     offset: int = 0,
     limit: int = 50,
+    sort: RecomputeResultSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> tuple[list[dict[str, Any]], int]:
-    """某次运行的当前结果行 (被后来的运行取代的不算), 按番号排; ``field_name`` 筛 ``changed_fields`` 含该字段的. 返回 (一页, 总数).
+    """某次运行的当前结果行 (被后来的运行取代的不算), 按番号排 (``sort`` 给定时先按所选字段, 同键仍按番号、id, 翻页才稳定); ``field_name`` 筛 ``changed_fields`` 含该字段的. 返回 (一页, 总数).
     过滤与分页都在 SQL 里做 (不把整次运行的结果拉进内存); 不取 ``detail`` 大字段."""
     conn = await store.connection()
     async with conn.execute(f"PRAGMA table_info({RESULTS})") as cur:
@@ -404,8 +416,12 @@ async def list_results(
     async with conn.execute(f"SELECT COUNT(*) FROM {RESULTS} WHERE {where}", params) as cur:
         counted = await cur.fetchone()
         total = int(counted[0]) if counted else 0
+    order_by = "number, id"
+    if sort is not None:
+        direction = "DESC" if order == "desc" else "ASC"
+        order_by = f"{_RESULT_SORT_COLUMNS[sort].format(d=direction)}, number, id"
     async with conn.execute(
-        f"SELECT {', '.join(columns)} FROM {RESULTS} WHERE {where} ORDER BY number, id LIMIT ? OFFSET ?",
+        f"SELECT {', '.join(columns)} FROM {RESULTS} WHERE {where} ORDER BY {order_by} LIMIT ? OFFSET ?",
         [*params, max(1, limit), max(0, offset)],
     ) as cur:
         rows = [dict(zip(columns, r, strict=True)) for r in await cur.fetchall()]
