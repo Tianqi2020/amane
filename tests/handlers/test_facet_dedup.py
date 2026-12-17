@@ -1456,11 +1456,13 @@ async def test_paren_note_publisher_pair_stays_pending_when_llm_declines(repo: R
     await handler.handle(FacetDedupPayload(kind=FacetKind.STUDIO))
 
     rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
-    pairs = [r for r in rows if len(r.names) == 2]
-    assert [sorted(r.names) for r in pairs] == [["ゴールドバグ", "ゴールドバグ（バミューダ/妄想族）"]]
-    assert pairs[0].suggested_canonical == "ゴールドバグ"
-    # 库里只有一个牌子挂在「妄想族」之后, 没能确认它是一家片商: 复合写法不自动拆, 提成单名待审
-    assert [r.names for r in rows if len(r.names) == 1] == [["バミューダ/妄想族"]]
+    # 「妄想族」挂在两个牌子 (ゴールドバグ / バミューダ) 之后, 取值层能确认它是一家片商: 括号复合名按片商取上级「妄想族」, 不等于「ゴールドバグ」,
+    # 不再与它配对 (旧口径配对并进品牌名是错的); 库里没有「妄想族」实体、复合名还有影片, 提成单名待审
+    assert [r for r in rows if len(r.names) == 2] == []
+    assert sorted(r.names[0] for r in rows if len(r.names) == 1) == [
+        "ゴールドバグ（バミューダ/妄想族）",
+        "バミューダ/妄想族",
+    ]
 
 
 @pytest.mark.asyncio
@@ -1644,3 +1646,93 @@ async def test_same_dmm_id_placeholder_with_other_title_stays_pending(repo: Repo
     pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     assert [sorted(r.names) for r in pending] == [["○○キャンプNTR", "町内キャンプNTR"]]
     assert sorted(await _entity_names(repo, FacetKind.SERIES)) == ["○○キャンプNTR", "町内キャンプNTR"]
+
+
+async def _makers(repo: Repository, kind: FacetKind, spec: dict[str, int]) -> None:
+    """片商 / 发行商实体与影片 (绕过写库期归一; 番号前缀按名字区分, 两类共用时不撞号)."""
+    from amane.db.models import Publisher, Studio
+
+    entity, column = (Studio, "studio") if kind is FacetKind.STUDIO else (Publisher, "publisher")
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in spec.items():
+            session.add(entity(name=name))
+            for _ in range(films):
+                serial += 1
+                number = f"{column[:3].upper()}-{serial}"
+                session.add(
+                    Metadata(number=number, studio=name)
+                    if kind is FacetKind.STUDIO
+                    else Metadata(number=number, publisher=name)
+                )
+        await session.commit()
+
+
+HUB_COMPOSITES = {"甲社 Co/妄想族": 2, "乙社 Co/妄想族": 2}  # 库里 妄想族 挂在两个以上牌子之后: 确认它是一家片商
+
+
+@pytest.mark.asyncio
+async def test_composite_publisher_merges_into_the_split_brand_without_llm(repo: Repository) -> None:
+    """发行商「パコパコ団とゆかいな仲間たち/妄想族」(0 片) 取品牌段正好等于库里的「パコパコ団とゆかいな仲間たち」: 复合名并进去, 不走大模型."""
+    brand = "パコパコ団とゆかいな仲間たち"
+    await _makers(repo, FacetKind.PUBLISHER, {brand: 96, f"{brand}/妄想族": 0, **HUB_COMPOSITES})
+
+    await FacetDedupHandler(repo, _hot(), grouper=_DecliningGrouper()).handle(
+        FacetDedupPayload(kind=FacetKind.PUBLISHER)
+    )
+
+    rows, _ = await repo.list_facet_dedup_reviews()
+    merged = [r for r in rows if brand in r.names]
+    assert [(r.status, sorted(r.names), r.decided_canonical) for r in merged] == [
+        (FacetDedupStatus.AUTO_MERGED, sorted([brand, f"{brand}/妄想族"]), brand)
+    ]
+    assert "取品牌" in merged[0].reason
+    assert f"{brand}/妄想族" not in await _entity_names(repo, FacetKind.PUBLISHER)
+    pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert not [r for r in pending if brand in r.names]
+
+
+@pytest.mark.asyncio
+async def test_composite_studio_merges_into_the_unified_parent_not_into_the_brand(repo: Repository) -> None:
+    """片商「Bermuda/Mousouzoku」(0 片) 取上级 Mousouzoku, 并进 Mousouzoku; 不并进 Bermuda (21 片), 也不给大模型把它们配对."""
+    await _makers(
+        repo,
+        FacetKind.STUDIO,
+        {"Bermuda": 21, "Bermuda/Mousouzoku": 0, "Mousouzoku": 30, "Gold/Mousouzoku": 2, "Cupid/Mousouzoku": 2},
+    )
+
+    class _Pairing:
+        async def group(self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]):
+            return [_group(["Bermuda", "Bermuda/Mousouzoku"], canonical="Bermuda", confidence=0.7)]
+
+    await FacetDedupHandler(repo, _hot(), grouper=_Pairing()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    names = await _entity_names(repo)
+    assert "Bermuda" in names and "Bermuda/Mousouzoku" not in names
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert not [r for r in rows if "Bermuda" in r.names]
+    merged, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert [(sorted(r.names), r.decided_canonical) for r in merged if "Bermuda/Mousouzoku" in r.names] == [
+        (["Bermuda/Mousouzoku", "Mousouzoku"], "Mousouzoku")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_zero_film_composites_are_not_flagged_but_real_unsure_ones_are(repo: Repository) -> None:
+    """Daydreamers 这类 0 片的复合名不再生成「没能确认」待审; Daydream Fantasy Lovers (25 片, 库里只有一个牌子挂着) 仍待审."""
+    await _makers(
+        repo,
+        FacetKind.STUDIO,
+        {
+            "Aaa Co/Daydreamers": 0,
+            "Bbb Co/Daydreamers": 0,
+            "Zeta Union/Daydream Fantasy Lovers": 25,
+            "Mousouzoku": 5,
+        },
+    )
+
+    await FacetDedupHandler(repo, _hot(), grouper=_DecliningGrouper()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    flagged = [r.names for r in rows if r.source is FacetDedupSource.RULE]
+    assert flagged == [["Zeta Union/Daydream Fantasy Lovers"]]
