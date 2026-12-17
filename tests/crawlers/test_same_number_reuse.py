@@ -396,3 +396,24 @@ def test_path_clue_matches_one_folder_name_not_the_joined_path() -> None:
     assert not names_clue(["さくら"], path_segments("S:/さくらの庭/X-1.mp4"))
     assert names_clue(["さくらん"], path_segments("S:/さくらん/X-1.mp4"))
     assert names_clue(["桜花園"], path_segments("S:/桜花園/X-1.mp4"))
+
+
+@pytest.mark.asyncio
+async def test_node_undecided_scopes_do_not_leak_into_each_other() -> None:
+    """D: 同一站的几个语言节点并发取数, 各自只看自己报的「未定」; 结束后并回外层列表."""
+    import asyncio
+
+    from amane.crawlers.same_number import node_undecided_scope, report_undecided
+
+    async def node(report: bool) -> bool:
+        with node_undecided_scope() as seen:
+            await asyncio.sleep(0)
+            if report:
+                report_undecided("dmm", [Candidate("a", 1)], None)
+            await asyncio.sleep(0)
+            return any(n["site"] == "dmm" for n in seen)
+
+    with undecided_scope() as outer:
+        flags = await asyncio.gather(node(True), node(False), node(False))
+    assert flags == [True, False, False]
+    assert len(outer) == 1

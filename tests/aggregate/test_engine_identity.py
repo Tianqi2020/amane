@@ -407,3 +407,14 @@ class TestOfflineRejudge:
         assert {BUS, LIB} <= set(judged.excluded)
         assert judged.usable.get(BUS) is None or BUS in judged.excluded
         assert judged.result.title is not None and judged.result.title.startswith("媚薬漬け")
+
+    @pytest.mark.asyncio
+    async def test_narrowed_exclusion_from_the_model_is_not_rejudged_offline(self) -> None:
+        """reason=nfo_narrowed 的排除来自大模型的身份裁决, 站级核对重算不出来: 离线重判不能去掉这个标记."""
+        from amane.aggregate.stale import NARROWED_REASON, identity_mark
+
+        data = _midv()
+        cache = self._cache(data, {})
+        cache[R18]["_identity"] = identity_mark("excluded", "2026-12-11T00:00:00+00:00", {"reason": NARROWED_REASON})
+        judged = await self._run(data, cache, rejudge=True)
+        assert judged.usable.get(R18) is None  # 标记还在: 不进聚合

@@ -1038,6 +1038,21 @@ class WitnessReport:
         }
 
 
+def _opposing_groups(opp: Sequence[SiteView], sup_groups: Collection[str]) -> set[str]:
+    """对立方按站点组数票时真正算数的组: 只数「彼此不判为不同片」的最大一簇 (OKS-001: dmm 是 U&K, javlibrary / javdb 是 KI Planning,
+    对立的站本身是两部片, 不能凑成 3 组), 并去掉支持方里也出现的组 (``site_group``: r18dev 与 dmm 同组, 两边都算就是自己跟自己投票)."""
+    best: set[str] = set()
+    for seed in opp:
+        cluster = [seed]
+        for other in opp:
+            if other is not seed and all(compare_views(other, m).relation is not Relation.DIFFERENT for m in cluster):
+                cluster.append(other)
+        groups = {site_group(v.site) for v in cluster} - set(sup_groups)
+        if len(groups) > len(best):
+            best = groups
+    return best
+
+
 @dataclass
 class _WitnessPlan:
     report: WitnessReport
@@ -1124,7 +1139,7 @@ def _plan_witness(
                 dict(upairs),
             )
     sup_groups = {site_group(v.site) for v in sup}
-    opp_groups = {site_group(v.site) for v in opp}
+    opp_groups = _opposing_groups(opp, sup_groups)
     supporting = [v.site for v in sup]
     opposing = [v.site for v in opp]
 

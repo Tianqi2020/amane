@@ -82,6 +82,10 @@ class RecomputeResultDetail(RecomputeResultItem):
             "picked 或 undecided) / not_aggregated (有快照却没进聚合的原因, identity:* 或 stale:*); 没有特殊状态的站不出现"
         ),
     )
+    rejudge_conflict: list[str] = Field(
+        default_factory=list,
+        description="身份重判冲突的原因 (非空: 这部片沿用了旧的身份标记, 重算结果不可采用, 采用时会跳过)",
+    )
     would_record_costars: list[dict[str, Any]] = Field(
         default_factory=list,
         description="采用 (真实刮削) 时会记成「原来在名单里、被去掉」待审共演 (previously_listed) 的人: name / sources (列了她的来源站); 沙盒不写库",

@@ -45,7 +45,7 @@ from ..crawlers.queue_clock import (
     bind_queue_clock,
     current_queue_clock,  # (fork, Q229)
 )
-from ..crawlers.same_number import current_undecided
+from ..crawlers.same_number import node_undecided_scope
 from ..crawlers.site_roles import MULTI_LANGUAGE_SOURCE_IDS, RESCUE_SOURCE_IDS
 from ..db.facet_rules import (
     PRIMARY_NAME_SITES,
@@ -191,6 +191,7 @@ from .stale import (
     IDENTITY_DEMOTED,
     IDENTITY_DISPUTED,
     IDENTITY_MARK,
+    NARROWED_REASON,
     identity_mark,
     is_identity_marked,
     is_identity_released,
@@ -2456,12 +2457,10 @@ def _with_known_url(
 
 def is_identity_marked_or_noted(snapshot: Mapping[str, Any]) -> bool:
     """快照带需要重判的 ``_identity`` 标记 (排除 / 搁置 / 存疑 / 降级); 放行记录 (``released``) 不算."""
-    return IDENTITY_MARK in snapshot and not is_identity_released(snapshot)
-
-
-def _undecided_count(site: str) -> int:
-    """本次刮削里 ``site`` 已报告的「同号多部未定」条数 (``crawlers.same_number.current_undecided``)."""
-    return sum(1 for note in current_undecided() if note.get("site") == site)
+    if IDENTITY_MARK not in snapshot or is_identity_released(snapshot):
+        return False
+    mark = snapshot[IDENTITY_MARK]
+    return not (isinstance(mark, Mapping) and mark.get("reason") == NARROWED_REASON)
 
 
 async def _fetch_one(
@@ -2679,9 +2678,9 @@ async def _fetch_one(
             return None
         return found
 
-    undecided_before = _undecided_count(site)
-    fetched = await invoke_source(node.cache_key, _fetch)
-    if fetched is None and _undecided_count(site) > undecided_before:
+    with node_undecided_scope() as seen_undecided:
+        fetched = await invoke_source(node.cache_key, _fetch)
+    if fetched is None and any(note.get("site") == site for note in seen_undecided):
         # 同号有几部片、来源挑不出这次要的哪一部: 不是请求失败, 旧快照可能就是另一部片, 不能退回; 这个站本次不供值, 快照标「同号分不清」.
         if undecided is not None:
             undecided.add(node.cache_key)
