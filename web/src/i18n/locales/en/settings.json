@@ -1969,6 +1969,10 @@
         "label": "Debounce Window",
         "description": "Wait time after a file change before processing (seconds)"
       },
+      "poll_interval_seconds": {
+        "label": "Polling Interval",
+        "description": "How often polling mode walks the watched folders (seconds). A short interval on a NAS library keeps a CPU busy; new files are picked up within this time. Only applies in polling mode"
+      },
       "media_extensions": {
         "label": "Media Extensions",
         "description": "Media file extensions to watch and scan, comma-separated"
@@ -3148,6 +3152,16 @@
     },
     "imported_one": "siteCookie.imported",
     "imported_other": "siteCookie.imported"
+  },
+  "restartPending": {
+    "banner": "{{count}} settings take effect after a restart: {{names}}",
+    "separator": ", ",
+    "restartNow": "Restart now",
+    "manual": "Restart Amane manually",
+    "prompt": "These settings take effect after a restart: {{names}}.",
+    "later": "These settings take effect after a restart: {{names}}. Please restart Amane manually.",
+    "banner_one": "{{count}} setting takes effect after a restart: {{names}}",
+    "banner_other": "{{count}} settings take effect after a restart: {{names}}"
   },
   "savedHint": {
     "tasks_one": "{{count}} task is running or queued. Its next steps use the new settings; steps already finished keep the old ones.",
