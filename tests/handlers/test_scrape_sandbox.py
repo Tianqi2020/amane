@@ -323,6 +323,61 @@ async def test_offline_scrape_keeps_stored_values_of_fields_that_need_the_model_
 
 
 @pytest.mark.asyncio
+async def test_offline_scrape_reuses_the_stored_translation_when_the_second_layer_says_the_source_is_unchanged(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], tmp_path: Path
+) -> None:
+    """译文缓存没有行, 但第二层记着这部片简介用同一份原文 (输入哈希相同) 译过: 不算需要模型, 沿用库里的译文, 不调模型;
+    原文变了 (哈希对不上) 才记需要模型."""
+    import hashlib
+
+    lineage, _ = layers
+    metadata_id = await _scrape(repo, resource_store, _data())
+    await repo.upsert_metadata(number=NUMBER, plot="库里原有的中文简介")
+    counting = CountingModel()
+    cache = TranslationCache(tmp_path / "trans4.db")
+    translator = LLMTranslator(counting.model(), cache, rate_limit=1000)
+
+    def handler() -> ScrapeHandler:
+        return ScrapeHandler(
+            repo=repo,
+            factory=Factory({DMM: yonaka(plot="あらすじ"), BUS: yonaka(studio="Studio B")}),
+            resource_store=resource_store,
+            pipeline_config=hot([DMM, BUS]),
+            translator=translator,
+        )
+
+    async def adopt() -> Any:
+        return await handler().handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+        )
+
+    # 第二层没有这部片的译文记录: 按现状, 简介需要模型 (保留原值)
+    none = await adopt()
+    assert none.success and none.result is not None and "plot" in none.result.kept_for_model
+    # 记着同一份原文译过: 沿用, 不需要模型
+    await lineage.record_translations(
+        NUMBER,
+        "",
+        "plot",
+        [
+            {
+                "input_sha256": hashlib.sha256("あらすじ".encode()).hexdigest(),
+                "output": "第二层记着的译文",
+                "model": "old-model",
+                "translated_at": "2026-12-01T00:00:00+00:00",
+            }
+        ],
+        source="test",
+    )
+    same = await adopt()
+    assert same.success and same.result is not None and "plot" not in same.result.kept_for_model
+    after = await repo.get_metadata(metadata_id)
+    assert after is not None and after.plot == "第二层记着的译文"
+    assert counting.calls == 0
+    await cache.close()
+
+
+@pytest.mark.asyncio
 async def test_offline_adopt_and_recompute_read_the_same_snapshots_for_same_number_siblings(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:

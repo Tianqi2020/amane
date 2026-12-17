@@ -129,6 +129,7 @@ from ..llm.failures import (
 )
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
+from ..llm.translator import PriorTranslation, prior_translations
 from ..llm.term_guard import compiled_term, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..llm.translation_log import TranslationEvent, translation_log
@@ -1053,7 +1054,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         translation_failed: list[str] = []
         translation_failures: list[TranslationFailure] = []
         plot_kept_terms: list[str] = []
-        with collect_failures() as recorder, translation_log() as translation_events:
+        prior_records = await self._prior_translations(prior)
+        with collect_failures() as recorder, translation_log() as translation_events, prior_translations(prior_records):
             if translator is not None and scope.translates:  # (fork)
                 translation_failed = await self._translate_metadata(
                     result.metadata,
@@ -3418,6 +3420,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         for name in sorted({*terms[0], *terms[1]}, key=len, reverse=True):
             text = compiled_term(name).sub("", text)
         return bool(text.strip()) and not needs_llm_translation(text.strip(), target) and not looks_repetitive(existing)
+
+    @staticmethod
+    async def _prior_translations(prior: Metadata | None) -> dict[tuple[str, str], PriorTranslation]:
+        """这部片第二层里现行的译文记录 (译文缓存没有对应行时, 按原文哈希判断原文有没有变). 第二层没启用 / 没记录 / 出错都当没有."""
+        store = lineage_runtime.get_store()
+        if store is None or prior is None or prior.id is None:
+            return {}
+        try:
+            rows = await store.current_translations(prior.number, prior.variant or "")
+        except Exception:
+            current().warning("prior translation lookup failed", exc_info=True)
+            return {}
+        return {
+            (str(r["field"]), str(r["input_sha256"])): PriorTranslation(
+                str(r["output"]), str(r["model"] or ""), r["translated_at"]
+            )
+            for r in rows
+        }
 
     async def _existing_plot(self, number: str, variant: str, barred: Collection[str] = ()) -> str | None:
         """库里这部片现有的简介 (出错当没有).

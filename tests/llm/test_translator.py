@@ -1224,3 +1224,33 @@ class TestGarbledRetryAndEntities:
         model, _ = _recording_model("人妻在温泉旅馆与丈夫的上司重逢, 度过难忘的一夜。" * 3 + " &amp;")
         result = await _translator(model).translate(src, Language.ZH_CN, MetadataField.PLOT)
         assert result is not None and result.endswith("&amp;")
+
+
+@pytest.mark.asyncio
+async def test_prior_translation_record_with_same_input_hash_is_reused_without_the_model(cache):
+    """缓存里没有行, 但第二层记着这部片这个字段用同一份原文译过 (输入哈希相同): 沿用它, 不调模型; 原文变了才调模型. 没有记录 (空) 按现状."""
+    import hashlib
+
+    from amane.llm.translator import PriorTranslation, prior_translations
+
+    model, calls = _recording_model("新译文")
+    t = _translator(model, cache)
+    text = "Hello world"
+    key = ("title", hashlib.sha256(text.encode()).hexdigest())
+    prior = {key: PriorTranslation("库里的译文", "old-model", "2026-12-01T00:00:00+00:00")}
+    with prior_translations(prior):
+        assert await t.translate(text, Language.ZH_CN, MetadataField.TITLE) == "库里的译文"
+        assert not calls
+        assert await t.translate("Hello again", Language.ZH_CN, MetadataField.TITLE) == "新译文"  # 原文变了
+        assert len(calls) == 1
+    # 补回了缓存行, 之后不靠第二层也命中
+    assert await t.translate(text, Language.ZH_CN, MetadataField.TITLE) == "库里的译文"
+    assert len(calls) == 1
+    # 用户手动重译 (use_cache=False) 不走沿用
+    with prior_translations({key: PriorTranslation("x", "m", None)}):
+        assert await t.translate("Hello world", Language.ZH_CN, MetadataField.TITLE, use_cache=False) == "新译文"
+    assert len(calls) == 2
+    # 没有记录: 现状 (调模型)
+    with prior_translations({}):
+        assert await t.translate("Brand new", Language.ZH_CN, MetadataField.TITLE) == "新译文"
+    await cache.close()
