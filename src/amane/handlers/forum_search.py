@@ -40,6 +40,8 @@ _FAILING_STOPS = frozenset(
     }
 )
 
+_USER_ACTIVE_TEXT = "用户在用电脑 (空闲时间不到设置里的分钟数), 本次推迟, 15 分钟后自动再试, 直到下一次定时"
+
 _STOP_TEXT = {
     StopReason.LOGIN_REQUIRED: "论坛登录已失效, 请到设置 > 论坛里点「登录」重新登录",
     StopReason.CHALLENGE_REQUIRED: "论坛的人机验证没有通过, 需要在登录窗口里过一次验证 (设置 > 论坛 > 登录)",
@@ -106,7 +108,9 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
     def _gateway(self, cfg: ForumConfig, hub: ForumHub) -> ForumGateway:
         if self._gateway_factory is not None:
             return self._gateway_factory(cfg)
-        return ForumBrowser(hub, base_url=cfg.base_url, proxy=cfg.proxy, window_mode=cfg.window_mode)
+        return ForumBrowser(
+            hub, base_url=cfg.base_url, proxy=cfg.proxy, window_mode=cfg.window_mode, idle_minutes=cfg.idle_minutes
+        )
 
     async def handle(self, payload: ForumSearchPayload) -> TaskResult[ForumSearchResult]:
         self._report = None
@@ -131,6 +135,10 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
         finally:
             await gateway.aclose()
         self._report_state(hub, report)
+        if report.stopped is StopReason.USER_ACTIVE:
+            hub.defer_retry()
+            return TaskResult(True, result=_result(report, skipped=_USER_ACTIVE_TEXT))
+        hub.retry_at = None  # 这次没被推迟: 之前记下的重试作废
         if report.stopped is StopReason.BROWSER_BUSY:
             return TaskResult(True, result=_result(report, skipped="登录窗口正在使用论坛的浏览器, 本次跳过"))
         result = _result(report, skipped=report.skipped)

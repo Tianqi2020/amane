@@ -2835,6 +2835,10 @@
           "headless": "Headless"
         }
       },
+      "idle_minutes": {
+        "label": "Minutes away before running",
+        "description": "On Windows, Off-screen background tasks only start the browser after you have been away from the computer this many minutes: while it starts and passes the human check (about ten seconds) its window shows at the bottom-right of the screen and takes the foreground. If you are not away yet the run is postponed and retried every 15 minutes (until the next scheduled run). 0 = no check"
+      },
       "proxy": {
         "label": "Forum-only proxy",
         "description": "Empty = direct connection (this site is normally browsed directly)"

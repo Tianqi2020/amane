@@ -2300,7 +2300,7 @@ class ForumBoardQuota(BaseModel):
 class ForumSearchResult(BaseModel):
     type: Literal[TaskType.FORUM_SEARCH] = TaskType.FORUM_SEARCH
     skipped: str | None = None
-    """没有运行的原因 (总开关关闭 / 登录窗口占着浏览器); 运行了为空."""
+    """没有运行的原因 (总开关关闭 / 登录窗口占着浏览器 / 用户在用电脑而推迟); 运行了为空."""
     stopped: str | None = None
     """中途停下的原因类别 (``forum.errors.StopReason``: 登录失效 / 人机验证没过 / 连续失败 ...); 做完为空. 停下后下次运行接着做."""
     numbers_total: int = 0

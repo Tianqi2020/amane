@@ -1,8 +1,10 @@
 """论坛站点读写的真实现: 持久化 camoufox 里的一个页面 (``ForumGateway``).
 
 - 与登录窗口共用同一个配置目录与互斥锁 (``hub.ProfileLock``): 登录窗口开着时起不来 (``ForumStopped(BROWSER_BUSY)``).
+- 屏外模式 (Windows) 只在用户空闲时启动浏览器: 空闲不足 ``idle_minutes`` 分钟就 ``ForumStopped(USER_ACTIVE)``, 不启动 (见 ``offscreen`` 模块说明).
 - 开页面后若标题是 Cloudflare 人机验证页, 最多等 ``CHALLENGE_WAIT_S`` 秒 (每 ``CHALLENGE_POLL_S`` 秒看一次); 有窗口时它多半自己就过了.
-  没过就 ``ForumStopped(CHALLENGE_REQUIRED)``, 不重试.
+  没过就 ``ForumStopped(CHALLENGE_REQUIRED)``, 不重试. 看到验证页时让屏外守护 ``hold`` (窗口留在 / 挪回屏幕角落, 验证页只有窗口可见才自己过),
+  验证过了 (或本来就不是验证页) 再 ``release`` (挪到屏外).
 - 登录失效 (被带去登录页、页面写着「請先登入」、会员接口说没登录) 就 ``ForumStopped(LOGIN_REQUIRED)``.
 - 日志只写页面路径与结果类别, 不写页面文本、cookie 与账号.
 """
@@ -11,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse
@@ -21,6 +24,7 @@ from .codes import safe_filename
 from .errors import ForumStopped, ItemFailed, StopReason
 from .extract import extract_text
 from .gateway import MAX_ATTACHMENT_BYTES, Downloaded
+from .offscreen import WindowGate, guard_wanted, user_idle_seconds
 from .parse import (
     CHALLENGE_URL_MARKER,
     ResourcePage,
@@ -84,6 +88,7 @@ MEMBER_HEADER_JS = """async () => {
 """在页面里取会员接口 (带页面自己的 cookie 与设备凭证); 只返回状态码、是否被人机验证拦下、JSON 正文."""
 
 type Sleep = Callable[[float], Awaitable[None]]
+type IdleSeconds = Callable[[], float | None]
 
 
 class ForumBrowser:
@@ -97,19 +102,36 @@ class ForumBrowser:
         proxy: str | None,
         window_mode: ForumWindowMode,
         sleep: Sleep = asyncio.sleep,
+        idle_minutes: int = 0,
+        idle_seconds: IdleSeconds = user_idle_seconds,
+        platform: str | None = None,
     ) -> None:
         self._hub = hub
         self._base = base_url.rstrip("/")
-        self._options = ForumLaunchOptions(proxy or None, window_mode)
+        self._gate = WindowGate()
+        self._options = ForumLaunchOptions(proxy or None, window_mode, self._gate)
         self._sleep = sleep
+        self._idle_minutes = idle_minutes
+        self._idle_seconds = idle_seconds
+        self._platform = sys.platform if platform is None else platform
         self._stack: AsyncExitStack | None = None
         self._page: Any = None
 
     # --- 浏览器 ---
 
+    def _require_idle_user(self) -> None:
+        """屏外模式 + Windows 且 ``idle_minutes`` > 0: 用户空闲不足就不启动浏览器 (启动与验证的十几秒里窗口会出现并抢前台). 读不到空闲时长按不拦."""
+        if self._idle_minutes <= 0 or not guard_wanted(self._options.window_mode, self._platform):
+            return
+        idle = self._idle_seconds()
+        if idle is not None and idle < self._idle_minutes * 60:
+            logger.info("forum browser not started, user is active", idle_s=int(idle), need_s=self._idle_minutes * 60)
+            raise ForumStopped(StopReason.USER_ACTIVE)
+
     async def _ensure_page(self) -> Any:
         if self._page is not None:
             return self._page
+        self._require_idle_user()
         if not self._hub.lock.try_acquire():
             raise ForumStopped(StopReason.BROWSER_BUSY)
         stack = AsyncExitStack()
@@ -159,7 +181,9 @@ class ForumBrowser:
         return page
 
     async def _pass_challenge(self, page: Any) -> None:
-        """是人机验证页 (标题 / 链接带 ``__cf_chl`` / 短页面的 HTML 带挑战标记, 见 ``is_challenge_page``) 时每 3 秒看一次, 最多等 60 秒; 没过就停整个任务."""
+        """是人机验证页 (标题 / 链接带 ``__cf_chl`` / 短页面的 HTML 带挑战标记, 见 ``is_challenge_page``) 时每 3 秒看一次, 最多等 60 秒; 没过就停整个任务.
+
+        看到验证页就让守护 ``hold`` (窗口在屏幕角落, 验证才自己过); 通过 (或本来就不是验证页) 后 ``release`` 挪到屏外."""
         polls = int(CHALLENGE_WAIT_S // CHALLENGE_POLL_S)
         seen = False
         for attempt in range(polls + 1):
@@ -167,6 +191,7 @@ class ForumBrowser:
                 title = await page.title()
             except Exception:  # 页面正在跳转 (验证过了之后站点会重新载入): 看过验证页就再等一轮, 否则当作不是验证页
                 if not seen:
+                    self._gate.release()
                     return
                 title = ""
             try:
@@ -175,7 +200,10 @@ class ForumBrowser:
                 html = None
             challenged = is_challenge_page(title, str(page.url or ""), html)
             if not challenged and (title or not seen):
+                self._gate.release()
                 return
+            if challenged and not seen:
+                self._gate.hold()
             seen = seen or challenged
             if attempt < polls:
                 await self._sleep(CHALLENGE_POLL_S)
