@@ -91,6 +91,20 @@ def hint_conflict(meta: MediaMetadata, hint: SearchHint) -> str | None:
     return None
 
 
+def year_conflict_corroborated(meta: MediaMetadata, hint: SearchHint) -> bool:
+    """与 hint 的冲突只在发行年份上, 且片商 / 发行商或演员至少一项相符 (库里已核实的商品据此才能压过年份线索).
+
+    演员完全不交叉、片商与演员都对不上、没有年份差别 (冲突不是年份引起的) 都不算; 没有冲突当然也算."""
+    if hint_conflict(meta, hint) is None:
+        return True
+    wanted = _name_keys(hint.actors)
+    found = _name_keys(actor.name for actor in meta.actors)
+    if wanted and found and not (wanted & found):
+        return False
+    gap = _year_gap(meta, hint)
+    return gap is not None and gap > 0 and (_maker_matches(meta, hint) or _actors_match(meta, hint))
+
+
 def hint_matches(meta: MediaMetadata, hint: SearchHint) -> bool:
     """无冲突, 且至少有一项正向证据 (年份相符 / 片商或发行商相同 / 演员有交集)."""
     if hint_conflict(meta, hint) is not None:
