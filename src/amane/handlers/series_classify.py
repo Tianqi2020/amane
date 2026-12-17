@@ -3,7 +3,7 @@
 规则在 ``crawlers/series_kinds.py`` (确定性), 拿不准的作品问大模型 (``llm/series_kind.py``). 只写清单表的种类相关列, 不动影片、不动媒体库文件.
 
 - 每次分类整个清单重新跑一遍规则 (原片、基础番号在不在清单里是判定依据, 新作品会改变旧作品的结果), 规则定下的直接写入, 规则不再成立的退回正片;
-- 大模型只问「规则拿不准、且还没有当前规则版本的大模型答复」的作品; 把握度达到 ``facet_dedup.min_confidence`` 才采用非正片的答复,
+- 大模型只问「规则拿不准、且还没有当前规则版本的大模型答复」的作品; 把握度达到 0.8 (本模块固定, 不随调查重的门槛变) 才采用非正片的答复,
   不够的按正片显示, 理由留着; 没配大模型或请求失败时拿不准的一律按正片, 下次分类再问;
 - 人工改过的 (``manual``) 不覆盖. ``dry_run`` 只算不写 (也不问大模型, 只数出要问的部数).
 """
@@ -138,7 +138,9 @@ class SeriesKindClassifier:
         dry_run: bool,
     ) -> None:
         """还没取过片长与分类的作品去 r18dev 取 (``rows`` 就地更新, 非 dry_run 时落库); 没配 r18dev 就只按标题规则."""
-        todo = [row for row in rows if not row.traits_checked and row.content_id]
+        # 没有片长的每次分类都再取 (本地镜像的批量查询, 很便宜): 镜像第一次没有、后来补上的作品不会永远没有片长,
+        # 否则片长缺失会让分割版只能交大模型.
+        todo = [row for row in rows if row.content_id and (not row.traits_checked or row.runtime_mins is None)]
         if not todo or source is None:
             return
         found = await source.work_traits([row.content_id for row in todo if row.content_id])

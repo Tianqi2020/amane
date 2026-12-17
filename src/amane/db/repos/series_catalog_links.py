@@ -14,6 +14,8 @@ from ..models import Metadata, Series, SeriesCatalog, SeriesCatalogLink
 from ..repo_types import _utcnow
 
 _SAMPLES: Final = 30
+FOREIGN_LINK_ERROR: Final = "疑为联动作品"
+"""联动作品错挂的结论记在关联的 ``error`` 开头; 带它的系列全量刷新时不再重复解析."""
 
 
 @dataclass
@@ -57,7 +59,7 @@ async def foreign_reason(
         )
     ).all()
     if is_foreign_link(series_name, catalog_name, [n for n in siblings if n != series_name]):
-        return f"名字与 DMM 系列「{catalog_name}」对不上, 该系列另有同名的本地系列, 疑为联动作品"
+        return f"{FOREIGN_LINK_ERROR}: 名字与 DMM 系列「{catalog_name}」对不上, 该清单另有名字对得上的本地系列"
     return None
 
 
@@ -104,8 +106,9 @@ async def prune_links(session: AsyncSession, *, dry_run: bool) -> LinkPruneRepor
             )
         )
     for link in demote:
+        catalog_name = catalogs[link.catalog_id].name if link.catalog_id in catalogs else ""
         link.catalog_id = None
-        link.error = "名字与 DMM 系列对不上, 该系列另有同名的本地系列, 疑为联动作品"
+        link.error = f"{FOREIGN_LINK_ERROR}: 名字与 DMM 系列「{catalog_name}」对不上, 该清单另有名字对得上的本地系列"
         link.checked_at = _utcnow()
         session.add(link)
     await session.flush()
