@@ -219,6 +219,19 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
             await session.commit()
         return result
 
+    async def reverted_alias_corrections(self, actor_id: int, *, applied_by: str) -> set[str]:
+        """(fork) 这位演员被 ``applied_by`` 移出、之后又被还原的别名: 用户撤回过的, 同一道清洗不再删它."""
+        async with self._session() as session:
+            rows = await session.exec(
+                select(ActorCorrection.target).where(
+                    col(ActorCorrection.actor_id) == actor_id,
+                    col(ActorCorrection.applied_by) == applied_by,
+                    col(ActorCorrection.kind) == "alias",
+                    col(ActorCorrection.reverted_at).is_not(None),
+                )
+            )
+            return set(rows.all())
+
     async def revert_actor_corrections(
         self, batch_id: str, *, only_ids: Collection[int] | None = None
     ) -> ActorCorrectionResult:

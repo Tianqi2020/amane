@@ -8,7 +8,13 @@ from __future__ import annotations
 
 import pytest
 
-from amane.crawlers.actor.sites.minnano import _parse_figure, _parse_name_line, parse_minnano_detail
+from amane.crawlers.actor.sites.minnano import (
+    _parse_figure,
+    _parse_name_line,
+    minnano_work_title_aliases,
+    parse_minnano_detail,
+)
+from amane.parsing.actor_name import normalize_actor_name
 
 # (id, 原始名字行, 同页标签, 期望展示名, 期望读音)
 _NAME_CASES: list[tuple[str, str, frozenset[str], str, list[str]]] = [
@@ -149,3 +155,8 @@ def test_alias_rows_that_are_work_titles_are_not_aliases() -> None:
         "Nanako Asahina",
         "ななこあさひな",
     ]
+    # 存量清理用 (入库时空格已收掉, 只能从原页认): 作品名行的写法连读音, 归一后给出; 收下的别名不在里面
+    titles = minnano_work_title_aliases(page)
+    assert {"設楽りさ東京恋人", "したらりさ", "外川さん(仮)OLちゃん。", "かなやうの"} <= titles
+    assert not titles & {normalize_actor_name(a) for a in meta.aliases}
+    assert minnano_work_title_aliases("<html></html>") == frozenset()

@@ -63,17 +63,19 @@ from ..db.models import Actor, ActorFieldReviewKind, ActorFieldReviewStatus, Fac
 from ..db.repo_types import FacetGroupDraft
 from ..db.repos import ActorFieldReviewDraft, ActorIdentityDraft
 from ..db.repos.actor_field_reviews import AUTO_PRIORITY, draft_fingerprint, is_manual_resolution
-from ..enums import ActorGender, SiteName
+from ..enums import ActorField, ActorGender, SiteName
 from ..media.placeholders import size_policy_from_config
 from ..net.errors import FailureReason, SourceError
 from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
-from ..parsing.alias_clean import clean_actor_alias
+from ..parsing.actor_name import normalize_actor_name
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
+from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
+from .actor_alias_clean import apply_alias_cleaning, plan_alias_cleaning, stored_minnano_work_titles  # (fork)
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
@@ -530,6 +532,13 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         profile_sites = [s for s in all_profile_sites if s in queried]
         image_sites = [s for s in all_image_sites if s in queried]
 
+        # (fork) minnano 「別名」行里的作品名入库时空格已收掉: 用第一层留存的演员页原文重新认, 走缓存 / 退回旧快照的结果也剔掉
+        minnano_titles = await stored_minnano_work_titles(payload.actor_id, actor.raw)
+        if minnano_titles and (minnano_meta := results.get(SiteName.MINNANO)) is not None:
+            results[SiteName.MINNANO] = minnano_meta.model_copy(
+                update={"aliases": [a for a in minnano_meta.aliases if normalize_actor_name(a) not in minnano_titles]}
+            )
+
         # 先核对每个站点的结果是不是这个人 (作品重合、独立来源计票), 通不过的整条不用.
         by_site: dict[str, ActorMetadata | None] = {str(site): meta for site, meta in results.items()}
         stored = _recorded_snapshots(actor.raw)
@@ -635,8 +644,23 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await self._record_sources(actor, observations, attempts)
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
-        # 库里已有的别名行重新过一遍格式校验 (脚注号 / 括号不成对 / 分区标题 / 占位值 / 作品标题式): 存量脏别名靠这次 (走缓存的) 重跑清掉.
-        kept_aliases = [cleaned for alias in existing_aliases if (cleaned := clean_actor_alias(alias))]
+        # (fork) 库里已有的、来源抓来的别名行重新过一遍格式校验: 存量脏别名靠这次 (走缓存的) 重跑清掉; 删掉 / 改写的先移进
+        # actor_corrections (可按批次还原), 见 ``handlers/actor_alias_clean.py``. 别名已锁时写入层不动别名行, 这里也不清.
+        kept_aliases = list(existing_aliases)
+        if ActorField.ALIASES not in locked_fields_of(actor):
+            alias_plan = plan_alias_cleaning(
+                existing_aliases,
+                raw=old_raw,
+                work_titles={SiteName.MINNANO.value: minnano_titles} if minnano_titles else None,
+                reverted=await self._repo.reverted_alias_corrections(
+                    payload.actor_id, applied_by=ALIAS_CLEAN_APPLIED_BY
+                ),
+            )
+            kept_aliases = alias_plan.kept
+            if alias_batch := await apply_alias_cleaning(self._repo, payload.actor_id, alias_plan):
+                rec.update_summary(
+                    cleaned_aliases=[drop.alias for drop in alias_plan.drops], alias_clean_batch=alias_batch
+                )
         saved = await self._repo.save_actor(actor, aliases=[*kept_aliases, *merged.aliases])
         if saved is None:
             return TaskResult(

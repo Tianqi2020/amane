@@ -165,6 +165,37 @@ class MinnanoActorCrawler(ActorCrawler):
         )
 
 
+def _alias_rows(profile: Selector, tags: frozenset[str]) -> list[tuple[str, list[str], bool]]:
+    """演员页「別名」行: ``(别名, 读音, 是不是作品名)`` (作品名的判定见 ``_is_work_title``)."""
+    out: list[tuple[str, list[str], bool]] = []
+    for row in profile.xpath('.//tr[td/span[normalize-space()="別名"]]'):
+        raw_alias = extract_text(row, "string(./td/p)") or ""
+        alias_name, alias_readings = _parse_name_line(raw_alias.strip(), tags)
+        out.append((alias_name, alias_readings, bool(alias_name) and _is_work_title(alias_name)))
+    return out
+
+
+def minnano_work_title_aliases(html_text: str) -> frozenset[str]:
+    """(fork) 演员页「別名」行里判为作品名 / 出演称呼而不收的写法 (连同读音, 按 ``normalize_actor_name`` 归一).
+
+    给存量清理比对用 (``handlers/actor_alias_clean.py``): 入库与快照里空格已被归一收掉, 「中间有空格」只能从留存的原页认.
+    名字行与其它 (收下的) 别名行也给出的写法不算.
+    """
+    profiles = Selector(text=html_text).xpath('//div[contains(@class,"act-profile")]')
+    if not profiles:
+        return frozenset()
+    profile = profiles[0]
+    tags = _tag_names(profile)
+    raw_name = extract_text(profile, ".//h2/text()") or extract_text(profile, ".//h2//text()")
+    name, kept = _parse_name_line(raw_name, tags) if raw_name else ("", [])
+    kept = [name, *kept]
+    rejected: list[str] = []
+    for alias_name, readings, work_title in _alias_rows(profile, tags):
+        (rejected if work_title else kept).extend([alias_name, *readings])
+    keep = {normalize_actor_name(n) for n in kept if n}
+    return frozenset(key for n in rejected if n and (key := normalize_actor_name(n)) and key not in keep)
+
+
 def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> ActorMetadata | None:
     html = Selector(text=html_text)
     profiles = html.xpath('//div[contains(@class,"act-profile")]')
@@ -181,10 +212,8 @@ def parse_minnano_detail(html_text: str, *, page_url: str, base_url: str) -> Act
         return None
 
     # 别名行可重复; 每行一个别名 + 读音, 与名字行同构解析.
-    for row in profile.xpath('.//tr[td/span[normalize-space()="別名"]]'):
-        raw_alias = extract_text(row, "string(./td/p)") or ""
-        alias_name, alias_readings = _parse_name_line(raw_alias.strip(), tags)
-        if alias_name and _is_work_title(alias_name):
+    for alias_name, alias_readings, work_title in _alias_rows(profile, tags):
+        if work_title:
             continue  # (fork) 作品名 / 出演称呼 / 编辑留言: 连同读音一起不要
         if alias_name and alias_name not in tags:
             aliases.append(alias_name)
