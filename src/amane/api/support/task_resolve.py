@@ -170,6 +170,8 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
                 catalog_id=req.catalog_id,
                 subscribed_only=req.subscribed_only,
                 subscribe=req.subscribe,
+                reclassify=req.reclassify,
+                dry_run=req.dry_run,
             )
         case PosterUpscaleSubmission():
             return TaskType.POSTER_UPSCALE, PosterUpscalePayload.model_validate(req.model_dump(exclude={"type"}))

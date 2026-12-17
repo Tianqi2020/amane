@@ -35,6 +35,8 @@ from ..models.series_catalogs import (
     SeriesSubscriptionResponse,
     SeriesWorkEdition,
     SeriesWorkItem,
+    SeriesWorkKindRequest,
+    SeriesWorkKindResponse,
     UnresolvedSeriesItem,
 )
 
@@ -105,7 +107,11 @@ def _no_images() -> _ImageFields:
 
 
 def _detail_response(
-    detail: SeriesCatalogDetail, image_fields: dict[str, _ImageFields], library: dict[str, LibraryCover]
+    detail: SeriesCatalogDetail,
+    image_fields: dict[str, _ImageFields],
+    library: dict[str, LibraryCover],
+    *,
+    include_hidden: bool = True,
 ) -> SeriesCatalogDetailResponse:
     catalog = detail.catalog
     assert catalog.id is not None
@@ -127,6 +133,7 @@ def _detail_response(
         subscribed_at=catalog.subscribed_at,
         works=[
             SeriesWorkItem(
+                id=row.work.id or 0,
                 number=row.work.number,
                 content_id=row.work.content_id,
                 title=row.work.title,
@@ -140,6 +147,10 @@ def _detail_response(
                 is_new=row.work.is_new,
                 in_source=row.work.in_source,
                 limited=row.limited,
+                kind=row.work.kind,
+                kind_source=row.work.kind_source,
+                kind_of=row.work.kind_of,
+                kind_reason=row.work.kind_reason,
                 edition_of=row.edition.base if row.edition else None,
                 edition_form=row.edition.form if row.edition else None,
                 other_editions=[
@@ -150,6 +161,7 @@ def _detail_response(
                 ],
             )
             for row in detail.works
+            if include_hidden or not row.limited
         ],
     )
 
@@ -172,7 +184,14 @@ async def list_series_catalogs(repo: RepoDep) -> SeriesCatalogListResponse:
 
 
 @router.get("/by-series/{series_id}")
-async def get_series_catalog_by_series(series_id: int, repo: RepoDep, images: ImagesDep) -> SeriesGapsResponse:
+async def get_series_catalog_by_series(
+    series_id: int,
+    repo: RepoDep,
+    images: ImagesDep,
+    include_hidden: Annotated[
+        bool, Query(description="是否带上非正片 (分割版、合集、重发、各种版本); 不带时 works 只有正片, counts 不变")
+    ] = True,
+) -> SeriesGapsResponse:
     if await repo.get_series_ref(series_id) is None:
         raise HTTPException(status_code=404, detail="系列不存在")
     catalog_id = await repo.get_series_catalog_id(series_id)
@@ -189,7 +208,20 @@ async def get_series_catalog_by_series(series_id: int, repo: RepoDep, images: Im
         if (owned := library.get(row.work.number.upper())) is None or owned.cover_url is None
     ]
     fields = await asyncio.to_thread(_image_fields_batch, images, cached_numbers)
-    return SeriesGapsResponse(catalog=_detail_response(detail, fields, library), unresolved_reason=None)
+    return SeriesGapsResponse(
+        catalog=_detail_response(detail, fields, library, include_hidden=include_hidden), unresolved_reason=None
+    )
+
+
+@router.put("/works/{work_id}/kind")
+async def set_series_work_kind(work_id: int, req: SeriesWorkKindRequest, repo: RepoDep) -> SeriesWorkKindResponse:
+    """人工改作品种类 (记为人工分类, 之后自动分类不覆盖); ``kind`` 为空撤销人工分类."""
+    work = await repo.set_series_work_kind(work_id, req.kind, req.original)
+    if work is None:
+        raise HTTPException(status_code=404, detail="作品不存在")
+    return SeriesWorkKindResponse(
+        id=work_id, kind=work.kind, kind_source=work.kind_source, kind_of=work.kind_of, kind_reason=work.kind_reason
+    )
 
 
 @router.post("/seen")
