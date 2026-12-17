@@ -53,7 +53,7 @@ from .rules import RESERVED_DIRNAMES
 if TYPE_CHECKING:
     from ..db.models import SortOrder
     from ..db.repository import Repository
-    from ..db.review_sort import OutputSortField
+    from ..db.review_sort import OutputSortField, OutputStaleSortField
 
 logger = structlog.get_logger()
 
@@ -457,6 +457,12 @@ _SORT_COLUMNS = {
     "check_status": "c.status",
     "check_detail": "c.detail",
 }
+# (fork) 过期明细表的排序字段 (``OutputStaleSortField`` 的值) -> SQL 子句模板 (``{d}`` 为方向; 白名单, 请求值不进 SQL); 「变了的字段」先按个数再按 JSON 文本排.
+_STALE_SORT_COLUMNS = {
+    "number": "o.number IS NULL, o.number {d}",
+    "fields": "json_array_length(s.changed_fields) {d}, s.changed_fields {d}",  # 先按个数, 再按字段键文本
+    "path": "o.path IS NULL, o.path {d}",
+}
 _ROW_FROM = (
     f"FROM {OUTPUTS} o LEFT JOIN {OUTPUT_CHECKS} c ON c.output_id = o.id "
     f"LEFT JOIN {OUTPUT_STALENESS} s ON s.output_id = o.id"
@@ -786,7 +792,14 @@ class OutputsStore:
                 raise
 
     def list_stale(
-        self, query: OutputQuery, *, status: str | None, offset: int = 0, limit: int = 100
+        self,
+        query: OutputQuery,
+        *,
+        status: str | None,
+        offset: int = 0,
+        limit: int = 100,
+        sort: OutputStaleSortField | None = None,  # (fork)
+        order: SortOrder | None = None,  # (fork)
     ) -> tuple[list[dict[str, Any]], int]:
         """过期检查的逐条结果 (一页, 总数): 当前行里做过过期检查的 NFO; ``status`` 可为具体状态或 ``needs_rewrite`` (stale_values / stale_settings)."""
         where, params = self._where(query)
@@ -800,6 +813,10 @@ class OutputsStore:
             params = [*params, status]
         else:
             extra = f"{glue}s.status IS NOT NULL"
+        order_by = "o.id"
+        if sort is not None:  # (fork) 白名单取列; 空值最后, 同键仍按 id 升序, 翻页才稳定
+            direction = "DESC" if order == "desc" else "ASC"
+            order_by = f"{_STALE_SORT_COLUMNS[sort].format(d=direction)}, o.id"
         with self._lock:
             conn = self._connect(create=False)
             if conn is None:
@@ -807,7 +824,7 @@ class OutputsStore:
             total = int(conn.execute(f"SELECT COUNT(*) {_ROW_FROM}{where}{extra}", params).fetchone()[0])
             rows = conn.execute(
                 "SELECT o.id, o.path, o.library_id, o.metadata_id, o.number, s.status, s.changed_fields, s.detail, s.checked_at "
-                f"{_ROW_FROM}{where}{extra} ORDER BY o.id LIMIT ? OFFSET ?",
+                f"{_ROW_FROM}{where}{extra} ORDER BY {order_by} LIMIT ? OFFSET ?",
                 [*params, max(1, limit), max(0, offset)],
             ).fetchall()
             return [dict(r) for r in rows], total
