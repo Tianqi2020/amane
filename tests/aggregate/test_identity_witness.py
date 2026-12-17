@@ -80,13 +80,12 @@ class TestMoon003:
         judgement = judge_sites(views, witness=_witness(user=True))
         assert set(judgement.excluded) == {"dmm", "r18dev"}
 
-    def test_cache_only_with_only_the_old_nfo_is_undecided_and_only_disputed(self) -> None:
-        """(fork, A1) 只有旧 NFO、没有文件时长也没有网上站支持它: 旧 NFO 只作旁证, 不 held 权威站 (dmm / r18dev 照常供值), 记存疑待审."""
+    def test_cache_only_with_only_the_old_nfo_is_undecided_and_held(self) -> None:
         views = _views({"dmm": lunatics(), "r18dev:jp": lunatics()})
         judgement = judge_sites(views, witness=_witness())
-        assert judgement.excluded == {} and judgement.held == {}
-        assert set(judgement.disputed) == {"dmm", "r18dev"}
-        assert all(ex.needs_review for ex in judgement.disputed.values())
+        assert judgement.excluded == {} and judgement.disputed == {}
+        assert set(judgement.held) == {"dmm", "r18dev"}
+        assert not judgement.settled
         assert judgement.witness is not None
         assert judgement.witness.decision is WitnessDecision.HELD and judgement.witness.needs_review
 
@@ -305,8 +304,7 @@ class TestManualSubView:
         assert "runtime" not in rows
 
     def test_dropping_a_reading_bracket_is_not_a_correction(self) -> None:
-        """旧 NFO 标题带读音括号, 用户只是去掉了括号 (标题核不变): 不算纠正, 读不到文件时长时照常定不下
-        ((fork, A1) 只有旧 NFO 时不 held 权威站, 记存疑)."""
+        """旧 NFO 标题带读音括号, 用户只是去掉了括号 (标题核不变): 不算纠正, 读不到文件时长时照常定不下 (held)."""
         original = yonaka(title=f"{lunatics().title}(そうしゅうへん)")
         manual = MediaMetadata(number=NUMBER, title=lunatics().title)
         nfo = original.model_copy(update={"title": lunatics().title})
@@ -314,7 +312,7 @@ class TestManualSubView:
             _views({"dmm": lunatics(), "r18dev:jp": lunatics()}), witness=self._witness(nfo, manual, original=original)
         )
         assert judgement.witness is not None and judgement.witness.decision is WitnessDecision.HELD
-        assert judgement.held == {} and set(judgement.disputed) == {"dmm", "r18dev"}
+        assert set(judgement.held) == {"dmm", "r18dev"}
 
     def test_reordering_or_respacing_actors_is_not_a_correction(self) -> None:
         """演员只是调了顺序 / 空格 (归一后的名字集合没变): 不算纠正."""
