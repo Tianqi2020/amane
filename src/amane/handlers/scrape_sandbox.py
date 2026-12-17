@@ -181,6 +181,12 @@ class SandboxRaw:
     """两处都有、但内容不同的站 (沙盒用来源库的)."""
 
 
+async def current_snapshots(store: Any, repo: Any, metadata_id: int, number: str) -> dict[str, dict[str, Any]]:
+    """来源库里这部片的当前快照 (离线重算与离线采用共用): 同号有多个条目时只认明确归属这部片的快照行 (没有 metadata_id 的按番号行可能是兄弟条目的)."""
+    by_number = len(await repo.list_metadata_by_number(number)) < 2
+    return await store.current_movie_raw(metadata_id, number, by_number=by_number)
+
+
 def build_sandbox_raw(db_raw: Mapping[str, Any] | None, sources: Mapping[str, Mapping[str, Any]]) -> SandboxRaw:
     """沙盒的快照集合: 站集合以库里 ``raw`` 为准, 每站内容取来源库当前行 (没有就用 ``raw`` 的), 再叠加 ``raw`` 上的内部标记;
     来源库里有而 ``raw`` 里没有的站也放进来."""
