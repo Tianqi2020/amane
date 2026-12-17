@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -98,18 +98,34 @@ async def _plot(repo: Repository) -> str | None:
     return meta.plot
 
 
-async def _translator(tmp_path: Path, model: CountingModel) -> tuple[LLMTranslator, TranslationCache]:
-    cache = TranslationCache(tmp_path / "trans.db")
-    return LLMTranslator(model.model(), cache, rate_limit=1000), cache
+@pytest_asyncio.fixture
+async def translator_for(
+    tmp_path: Path,
+) -> AsyncGenerator[Callable[[CountingModel], tuple[LLMTranslator, TranslationCache]]]:
+    """造带译文缓存的翻译器; 缓存连接 (aiosqlite 线程) 在夹具收尾时关, 断言失败时也会关 (不关的话失败的测试会让 pytest 进程退不出来)."""
+    caches: list[TranslationCache] = []
+
+    def make(model: CountingModel) -> tuple[LLMTranslator, TranslationCache]:
+        cache = TranslationCache(tmp_path / f"trans{len(caches)}.db")
+        caches.append(cache)
+        return LLMTranslator(model.model(), cache, rate_limit=1000), cache
+
+    yield make
+    for cache in caches:
+        await cache.close()
 
 
 @pytest.mark.asyncio
 async def test_offline_adopt_keeping_the_plot_does_not_void_its_translation_record(
-    repo: Repository, resource_store: ResourceStore, lineage: LineageStore, tmp_path: Path
+    repo: Repository,
+    resource_store: ResourceStore,
+    lineage: LineageStore,
+    tmp_path: Path,
+    translator_for: Callable[[CountingModel], tuple[LLMTranslator, TranslationCache]],
 ) -> None:
     """B1: 记录 A -> 原文改成 B -> 离线采用 (简介要模型, 保留库里原值) -> 在线刮削: 译文记录仍在, 简介没有被当成新原文的基线, 模型被调用."""
     model = CountingModel("译文A")
-    translator, cache = await _translator(tmp_path, model)
+    translator, _cache = translator_for(model)
     first = await _handler(repo, resource_store, "あらすじ", translator).handle(_online())
     assert first.success and await _plot(repo) == "译文A"
     assert [r["field"] for r in await lineage.current_translations(NUMBER, "")].count("plot") == 1
@@ -136,22 +152,24 @@ async def test_offline_adopt_keeping_the_plot_does_not_void_its_translation_reco
     assert online.success
     assert model.calls > calls  # 新原文没有被配上旧译文
     assert await _plot(repo) == "译文B"
-    await cache.close()
 
 
 @pytest.mark.asyncio
 async def test_online_scrape_without_translator_keeps_translation_records(
-    repo: Repository, resource_store: ResourceStore, lineage: LineageStore, tmp_path: Path
+    repo: Repository,
+    resource_store: ResourceStore,
+    lineage: LineageStore,
+    tmp_path: Path,
+    translator_for: Callable[[CountingModel], tuple[LLMTranslator, TranslationCache]],
 ) -> None:
     """B1: translator=None 的在线刮削没有译文可记, 也不能把已有的译文记录作废."""
     model = CountingModel("译文A")
-    translator, cache = await _translator(tmp_path, model)
+    translator, _cache = translator_for(model)
     await _handler(repo, resource_store, "あらすじ", translator).handle(_online())
     before = await lineage.current_translations(NUMBER, "")
     assert before
     await _handler(repo, resource_store, "あらすじ", None).handle(_online())
     assert [r["output"] for r in await lineage.current_translations(NUMBER, "")] == [r["output"] for r in before]
-    await cache.close()
 
 
 @pytest.mark.asyncio
@@ -159,13 +177,13 @@ async def test_offline_adopt_makes_no_request_and_keeps_stored_images(
     repo: Repository, resource_store: ResourceStore, lineage: LineageStore
 ) -> None:
     """B2: 离线采用不物化图片、不核对封面: 网络客户端零访问, 图片字段保持库里现值, 结果里写明原因是离线."""
-    await _handler(repo, resource_store, "あらすじ", None).handle(_online())
+    # 第一次刮削 (没有网络客户端, 不物化) 就让快照带上图片地址: 离线采用读的是库里的快照, 没有图片地址时撤掉离线判断也不会触发物化
+    thumb = "https://example.invalid/new.jpg"
+    await _handler(repo, resource_store, "あらすじ", None, thumb=thumb).handle(_online())
     before = await repo.get_metadata_by_number(NUMBER, "")
-    assert before is not None
+    assert before is not None and before.thumb_urls
     client = RecordingClient()
-    result = await _handler(
-        repo, resource_store, "あらすじ", None, client=client, thumb="https://example.invalid/new.jpg"
-    ).handle(_adopt())
+    result = await _handler(repo, resource_store, "あらすじ", None, client=client, thumb=thumb).handle(_adopt())
     assert result.success and result.result is not None
     assert client.accesses == []
     assert set(result.result.kept_offline) == {"poster_urls", "thumb_urls", "trailer_urls", "extrafanart"}
@@ -185,13 +203,17 @@ NAMED_STORED = "库里原有的合格中文简介, 由松本いちか主演, 来
 
 @pytest.mark.asyncio
 async def test_baseline_guards_names_and_is_not_shared_through_the_cache(
-    repo: Repository, resource_store: ResourceStore, lineage: LineageStore, tmp_path: Path
+    repo: Repository,
+    resource_store: ResourceStore,
+    lineage: LineageStore,
+    tmp_path: Path,
+    translator_for: Callable[[CountingModel], tuple[LLMTranslator, TranslationCache]],
 ) -> None:
     """I1: 带人名的简介立基线后, 记录按送翻译的写法 (人名占位符) 存、不写跨片共用缓存; 离线、在线各再跑一次, 不调模型、简介不变."""
     await _handler(repo, resource_store, NAMED_SOURCE, None).handle(_online())
     await repo.upsert_metadata(number=NUMBER, plot=NAMED_STORED)
     model = CountingModel("不该被调用")
-    translator, cache = await _translator(tmp_path, model)
+    translator, cache = translator_for(model)
 
     first = await _handler(repo, resource_store, NAMED_SOURCE, translator).handle(_online())
     assert first.success and await _plot(repo) == NAMED_STORED
@@ -208,27 +230,34 @@ async def test_baseline_guards_names_and_is_not_shared_through_the_cache(
     assert second.success
     assert model.calls == calls
     assert await _plot(repo) == NAMED_STORED
-    await cache.close()
 
 
 @pytest.mark.asyncio
 async def test_baseline_is_not_set_when_the_stored_plot_lost_a_required_name(
-    repo: Repository, resource_store: ResourceStore, lineage: LineageStore, tmp_path: Path
+    repo: Repository,
+    resource_store: ResourceStore,
+    lineage: LineageStore,
+    tmp_path: Path,
+    translator_for: Callable[[CountingModel], tuple[LLMTranslator, TranslationCache]],
 ) -> None:
     """I1: 库里的简介缺了原文里的必需人名: 不能立基线 (正常译文也要过人名核对), 在线照常翻译."""
     await _handler(repo, resource_store, NAMED_SOURCE, None).handle(_online())
     await repo.upsert_metadata(number=NUMBER, plot="库里原有的合格中文简介, 没有写出演员, 来自早先的翻译.")
     model = CountingModel("⟦T1⟧主演的故事")
-    translator, cache = await _translator(tmp_path, model)
+    translator, _cache = translator_for(model)
     await _handler(repo, resource_store, NAMED_SOURCE, translator).handle(_online())
     assert await _plot(repo) == "松本いちか主演的故事"  # 调了模型, 没有沿用库里缺名字的旧简介
-    await cache.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["local_nfo", None])
 async def test_plot_from_old_nfo_or_unknown_source_is_not_a_baseline(
-    repo: Repository, resource_store: ResourceStore, lineage: LineageStore, tmp_path: Path, source: str | None
+    repo: Repository,
+    resource_store: ResourceStore,
+    lineage: LineageStore,
+    tmp_path: Path,
+    source: str | None,
+    translator_for: Callable[[CountingModel], tuple[LLMTranslator, TranslationCache]],
 ) -> None:
     """I2: 库里简介来自旧 NFO (或来源不明) 不立基线: 离线算「需要模型」并保留库里原值, 在线照常翻译."""
     await _handler(repo, resource_store, "あらすじ", None).handle(_online())
@@ -240,7 +269,7 @@ async def test_plot_from_old_nfo_or_unknown_source_is_not_a_baseline(
         sources["plot"] = source
     await repo.upsert_metadata(number=NUMBER, plot=stored, field_sources=sources)
     model = CountingModel("在线译文")
-    translator, cache = await _translator(tmp_path, model)
+    translator, _cache = translator_for(model)
 
     adopted = await _handler(repo, resource_store, "あらすじ", translator).handle(_adopt())
     assert adopted.success and adopted.result is not None and "plot" in adopted.result.kept_for_model
@@ -250,7 +279,6 @@ async def test_plot_from_old_nfo_or_unknown_source_is_not_a_baseline(
 
     await _handler(repo, resource_store, "あらすじ", translator).handle(_online())
     assert await _plot(repo) == "在线译文"
-    await cache.close()
 
 
 @pytest.mark.asyncio
