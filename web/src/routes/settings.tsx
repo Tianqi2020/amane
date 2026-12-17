@@ -206,6 +206,17 @@ function SettingsPage() {
     return out;
   }, [saveMutation.error]);
 
+  // (fork) 最近一次保存成功的 section (请求体里除确认键外的那个键) 与时间.
+  const savedBody = saveMutation.isSuccess ? saveMutation.variables?.body : undefined;
+  const savedSection = savedBody
+    ? Object.keys(savedBody).find((k) => k !== CONFIRM_REBIND_KEY)
+    : undefined;
+  const lastSaved = useMemo(
+    () =>
+      savedSection != null ? { section: savedSection, at: saveMutation.submittedAt } : undefined,
+    [savedSection, saveMutation.submittedAt],
+  );
+
   const resolvedSchema = useMemo(() => (schema ? resolveSchema(schema, schema) : null), [schema]);
 
   // 改了 solver 这类地址: 先弹窗确认, 确认后带 `_confirm_rebind` 提交.
@@ -310,6 +321,7 @@ function SettingsPage() {
               onSave={save}
               saving={saveMutation.isPending}
               serverErrors={serverErrors}
+              saved={lastSaved}
             />
           </Box>
         </Group>
