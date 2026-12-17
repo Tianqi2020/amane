@@ -101,6 +101,30 @@ def needs_model_fields(labels: Sequence[str]) -> set[str]:
     return {("tags" if name in {"genre", "genres"} else name) for name in out}
 
 
+def keep_for_model(labels: Sequence[str]) -> tuple[frozenset[MetadataField], bool]:
+    """离线采用时, 闸门记下的「需要模型」步骤 (``labels``) 让哪些字段保留库里现值: 返回 (可锁字段集合, 外部 ID / 来源网址是否也保留).
+
+    与 ``needs_model_fields`` 同一口径; 身份裁决之类整部片都不能下结论的标签让全部比较字段 (连同图片字段) 都保留.
+    """
+    names = needs_model_fields(labels)
+    fields: set[MetadataField] = set()
+    for name in names:
+        try:
+            fields.add(MetadataField(lock_name(name)))
+        except ValueError:
+            continue  # external_ids / source_urls 不是可锁字段, 见返回值第二项
+    if names >= set(COMPARED_FIELDS):
+        fields.update(
+            (
+                MetadataField.POSTER_URLS,
+                MetadataField.THUMB_URLS,
+                MetadataField.TRAILER_URLS,
+                MetadataField.EXTRAFANART,
+            )
+        )
+    return frozenset(fields), bool(names & set(DICT_FIELDS))
+
+
 def _text(value: Any) -> str | None:
     if value is None:
         return None
