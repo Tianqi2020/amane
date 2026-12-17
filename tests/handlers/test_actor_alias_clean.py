@@ -181,3 +181,41 @@ async def test_locked_aliases_are_not_cleaned(repo: Repository, monkeypatch: pyt
     assert result.success
     assert await repo.get_actor_aliases(actor_id) == ["あや美人魔女85"]
     assert await _corrections(repo, actor_id) == []
+
+
+class _Hit:
+    def __init__(self, meta: ActorMetadata) -> None:
+        self._meta = meta
+
+    async def fetch(self, name: str) -> ActorMetadata | None:
+        return self._meta
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_fresh_minnano_fetch_reads_the_page_it_just_stored(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """此前的 minnano 快照没留原页: 这次真取到演员页、写进第一层之后再认作品名, 当次就清."""
+    hot = HotSettings(
+        actor_scraping=ActorScrapingConfig(profile_sites=[SiteName.MINNANO], image_sites=[], download_images=False)
+    )
+    await repo.upsert_metadata(number="AC-3", actors=["聖羅"])
+    actors, _ = await repo.list_facets(FacetKind.ACTOR)
+    actor_id = next(a.id for a in actors if a.name == "聖羅")
+    assert actor_id is not None
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    actor.gender = ActorGender.FEMALE
+    actor.raw = {"minnano": {"name": "聖羅", "aliases": ["聖羅巨乳女子プロレスラー"]}}
+    await repo.save_actor(actor, aliases=["聖羅巨乳女子プロレスラー"])
+    titles = AsyncMock(side_effect=[None, frozenset({"聖羅巨乳女子プロレスラー"})])
+    monkeypatch.setattr(actor_scrape, "stored_minnano_work_titles", titles)
+    handler = ActorScrapeHandler(
+        repo, _Factory({"minnano": _Hit(ActorMetadata(name="聖羅"))}), AsyncMock(), hot, web_client=None
+    )
+
+    result = await handler.handle(ActorScrapePayload(actor_id=actor_id, use_cache=set()))
+    assert result.success
+    assert titles.await_count == 2
+    assert "聖羅巨乳女子プロレスラー" not in await repo.get_actor_aliases(actor_id)
+    assert [r.evidence["rule"] for r in await _corrections(repo, actor_id)] == [RULE_MINNANO_WORK_TITLE]
