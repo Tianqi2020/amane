@@ -4,10 +4,11 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, HTTPException
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ...app.runtime import AppRuntime
 from ...config import ConfigManager, HotSettings
+from ...config.restart_pending import pending_restart
 from ...config.secrets import (
     CONFIRM_KEY,
     check_cross_bindings,
@@ -156,6 +157,23 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
 async def update_config(req: dict[str, Any], config: ConfigDep, runtime: RuntimeDep, repo: RepoDep) -> dict[str, Any]:
     await save_config_patch(req, config, runtime, repo)
     return public_config(config)
+
+
+class RestartPendingResponse(BaseModel):
+    """(fork) 改了但要重启才生效的设置."""
+
+    fields: list[str]
+    """字段路径 (如 ``watcher.poll_interval_seconds``), 只给路径不给值."""
+    can_restart: bool
+    """有监督者在场, 可以从界面直接重启 (``POST /system/restart``)."""
+
+
+@router.get("/restart-pending", response_model=RestartPendingResponse)
+async def get_restart_pending(config: ConfigDep) -> RestartPendingResponse:
+    """(fork) 标了重启生效 (``x-apply: restart``) 的设置里, 当前值与本次启动时不同的项."""
+    return RestartPendingResponse(
+        fields=pending_restart(config.startup_hot, config.hot), can_restart=config.cold.supervised
+    )
 
 
 @router.get("/schema")
