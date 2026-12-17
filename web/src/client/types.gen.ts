@@ -15366,6 +15366,10 @@ export type ScrapeResult = {
      */
     translation_failed?: Array<string>;
     /**
+     * Kept For Model
+     */
+    kept_for_model?: Array<string>;
+    /**
      * Translation Ran
      */
     translation_ran?: boolean;

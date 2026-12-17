@@ -27556,6 +27556,13 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Translation Failed'
         },
+        kept_for_model: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Kept For Model'
+        },
         translation_ran: {
             type: 'boolean',
             title: 'Translation Ran',
