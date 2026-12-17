@@ -26,6 +26,16 @@ class IdentityDurationGap(BaseModel):
     """各站差距里最小的一个 (分钟)."""
 
 
+class IdentityMgsEdition(BaseModel):
+    """MGS 配信页的片长说明: DMM 只有 DVD 片长, 文件常是 MGS 配信版 (带特典, 更长). ``matched`` 为真 = 文件时长对上了 MGS 片长."""
+
+    site: str
+    """片长来自哪个来源: ``mgstage`` (现行页) 或 ``wayback_mgstage`` (网页存档里的旧页)."""
+    runtime: int
+    """MGS 配信页上的片长 (分钟)."""
+    matched: bool
+
+
 class IdentityReviewItem(BaseModel):
     id: int
     media_file_id: int
@@ -49,6 +59,8 @@ class IdentityReviewItem(BaseModel):
     differences: list[IdentityDifference]
     duration_gap: IdentityDurationGap | None = None
     """仅片长不符: 文件时长对不上任何站、但差距都不大且方向一致时的细分说明; 其余为空."""
+    mgs_edition: IdentityMgsEdition | None = None
+    """片长不符的说明: 有 MGS 配信页片长时给出; ``matched`` 为真时文件就是 MGS 配信版 (这类不再待审, 结案的重审行上留着依据)."""
     updated_at: datetime
 
 

@@ -1205,6 +1205,18 @@
       "subscribe": {
         "label": "Subscribe after refresh",
         "description": "Subscribe this series' catalog; only valid together with a series"
+      },
+      "reclassify": {
+        "label": "Reclassify works only",
+        "description": "Re-judge each work's kind (original / split / compilation / reissue / edition) without refreshing the listing online; leave the catalog empty for all catalogs"
+      },
+      "prune_links": {
+        "label": "Clean up series-catalog links only",
+        "description": "Remove links that point to series with no films, deleted series or catalogs, or to another series' catalog (collaboration works); no online refresh, cannot be combined with other targets"
+      },
+      "dry_run": {
+        "label": "Preview only",
+        "description": "Only count, without writing or asking the LLM; only valid together with reclassify or prune_links"
       }
     },
     "genre_canonicalize": {
