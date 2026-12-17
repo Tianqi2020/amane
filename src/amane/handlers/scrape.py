@@ -35,7 +35,7 @@ from ..aggregate.actor_merge import (
     name_keys,
     site_group,
 )
-from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
+from ..aggregate.engine import ACTORS_UNKNOWN_NOTE, FEMALE_UNKNOWN_NOTE, ON_DEMAND_NOT_TRIGGERED
 from ..aggregate.identity import WitnessDecision, build_views, released_status
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
@@ -96,7 +96,6 @@ from ..db.facet_rules import RulesByKind
 from ..db.models import (
     LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
-    RULE_REVIEW_LEGACY_ONLY,
     FacetDedupSource,
     FacetKind,
     IdentityResolution,
@@ -161,6 +160,7 @@ from .actor_final import (
     record_screen_evidence,
     record_tidy_evidence,
 )
+from .actor_online import OnlineOnly, apply_online_only, online_only_decision
 from .archive_gap import ARCHIVE_SITE, INCOMPLETE, archive_gap_entry  # (fork)
 from .cast_roster import CastRosterCache  # (fork)
 from .conflict_rules import (
@@ -193,7 +193,6 @@ from .legacy_nfo import (
     SnapshotImport,
     apply_import,
     fill_from_nfo,
-    flag_legacy_only_pending,
     judge_identity,
     memo_from_reviews,
     narrowed_note,
@@ -1031,6 +1030,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if note_field not in locked_now:
                     result.field_notes.setdefault(note_field, []).extend(notes)
 
+        self._mark_actors_unknown(result, locked_now)
         if sb is None:  # 会写演员别名 / 待审: 离线重算的沙盒里不做
             await self._record_year_namesakes(result, payload.number)
 
@@ -1810,6 +1810,16 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             hint = SearchHint(year=year)
         return None if hint.is_empty else hint
 
+    @staticmethod
+    def _mark_actors_unknown(result: AggregateResult, locked: Collection[str]) -> None:
+        """(fork) 名单为空时标明原因 (用户 12-17 定): 只有男演员 -> ``female_unknown`` (聚合已记); 其余 (网上一个站都没给名单) -> ``actors_unknown``."""
+        name = str(MetadataField.ACTORS)
+        if name in locked or result.metadata.actors:
+            return
+        notes = result.field_notes.setdefault(name, [])
+        if FEMALE_UNKNOWN_NOTE not in notes and ACTORS_UNKNOWN_NOTE not in notes:
+            notes.append(ACTORS_UNKNOWN_NOTE)
+
     async def _fallback_local_nfo(
         self,
         query: SearchQuery,
@@ -1854,19 +1864,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             fallback.field_sources.pop(MetadataField.ACTORS, None)
             fallback.metadata.field_sources.pop(str(MetadataField.ACTORS), None)
             fallback.metadata.item_sources["actors"] = {}
-            fallback.rule_reviews.append(
-                {
-                    "field": str(MetadataField.ACTORS),
-                    "tag": RULE_REVIEW_LEGACY_ONLY,
-                    "value": [],
-                    "alternative": names,
-                    "evidence": {"local_nfo": "、".join(names)},
-                    "reason": (
-                        f"{RULE_REASON_PREFIX} {RULE_REVIEW_LEGACY_ONLY}: 网上没有任何站点命中, 演员只有旧 NFO 有 "
-                        f"({'、'.join(names)}), 旧 NFO 不是可靠来源, 没有采用 (名单留空); 选「NFO」= 采用旧 NFO 的这份名单"
-                    ),
-                }
-            )
+            # (fork) 用户 12-17 定: 留空并标「演员不详」, 不再转待审 (旧 NFO 的名单不显示).
+            fallback.field_notes.setdefault(str(MetadataField.ACTORS), []).append(ACTORS_UNKNOWN_NOTE)
+            current().info("legacy nfo actors not adopted, marked unknown", number=query.number, dropped=len(names))
         return fallback
 
     @staticmethod
@@ -2303,8 +2303,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
         comparisons = reconcile(nfo, metadata if online_found else None, site_results, order, other_film, fill_sites)
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
-        # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
-        rulings, asked = await apply_conflict_rules(conflicts, ctx)
+        # (fork) 演员只看网上来源: 网上有名单就按网上定 (不问大模型, 旧 NFO 不作依据); 其余字段规则 1 先定, 余下的交给大模型, 大模型没定下的演员再套兜底规则.
+        online_only: OnlineOnly | None = None
+        actor_c = next((c for c in conflicts if c.field is MetadataField.ACTORS), None)
+        if actor_c is not None:
+            online_only = await online_only_decision(
+                actor_c,
+                ctx,
+                site_lists,
+                written_lists=written_lists,
+                dropped=list(screen.unsupported) if screen is not None and screen.dropped else (),
+            )
+        if online_only is not None:
+            tidied = apply_online_only(actor_c, online_only)
+            conflicts = [tidied if c is actor_c else c for c in conflicts]
+            comparisons = [tidied if c is actor_c else c for c in comparisons]
+        rulings, asked = await apply_conflict_rules(
+            [c for c in conflicts if online_only is None or c.field is not MetadataField.ACTORS], ctx
+        )
+        if online_only is not None:
+            rulings[MetadataField.ACTORS] = online_only.ruling
         if screen is not None and screen.dropped and screen.covered:
             # 去掉旧 NFO 独有的人之后, 剩下的都在网上名单里: 网上名单就是全部取舍, 不问模型 (旧 NFO 单独不算证据).
             actor_conflict = next((c for c in asked if c.field is MetadataField.ACTORS), None)
@@ -2402,12 +2420,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if male_removed or tidy.removed:
             tidy = merge_tidy(tidy, male_removed)
             self._record_actor_tidy(outcome, tidy, full_nfo_names)
-        if screen is not None and screen.dropped:
-            # 去掉的旧 NFO 独有演员只留判定记录用户看不到: 同一行转待审 (取值不变, 仍是网上名单).
-            c_act = next((c for c in comparisons if c.field is MetadataField.ACTORS), None)
-            flag_legacy_only_pending(
-                outcome, screen.unsupported, screen.original or full_nfo_names, c_act.online if c_act else None
-            )
+        if online_only is not None:
+            # 名单按网上定: 括号旧名 / 写法取多数的依据进第二层 steps; 旧 NFO 独有的人已去掉并留记录, 不再转待审 (用户 12-16 第六批定去掉).
+            outcome.field_notes.setdefault(str(MetadataField.ACTORS), []).extend(online_only.notes)
         if MetadataField.ACTORS not in skip and online_found and adopted:
             # 用户采纳过的人 (人工决定) 在任何裁决下都进名单; 男演员过滤照样生效, 留痕.
             before = [a.name for a in metadata.actors]
@@ -2572,7 +2587,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         理由为空的待审行 (没有大模型) 一旦有了理由, 重算时会被当成「模型答过无法判断」沿用, 与带文件导入分叉.
         """
         if screen.notes:
-            outcome.field_notes[str(MetadataField.ACTORS)] = screen.notes
+            notes = outcome.field_notes.setdefault(str(MetadataField.ACTORS), [])
+            notes.extend(n for n in screen.notes if n not in notes)
         if not screen.unsupported:
             return
         dropped = list(screen.unsupported)

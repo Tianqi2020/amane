@@ -2353,6 +2353,10 @@ async def test_different_answer_with_shared_dmm_ids_gets_its_own_reason_and_stil
     _take(handler, run, ["甲の物語", "新甲の物語"])
     note = run.group_note[frozenset(["甲の物語", "新甲の物語"])]
     assert note[0] == "shared" and "7" in note[1][0]
+    # 挡片的理由里没有「不挡落盘」的标注 (只有没结论、编号不相交的才放行).
+    from amane.handlers.facet_dedup import _STATE_REASON
+
+    assert "不挡落盘" not in _STATE_REASON[note[0]].format(*note[1])
 
 
 @pytest.mark.asyncio
@@ -2419,7 +2423,7 @@ async def test_undecided_reasons_end_with_not_blocking_note(repo: Repository) ->
         FacetDedupPayload(kind=FacetKind.SERIES)
     )
     [row] = await _rows(repo, FacetDedupStatus.PENDING)
-    assert row.reason.endswith("（不挡落盘）")
+    assert row.reason.endswith("(不挡落盘)")
 
 
 def test_supplement_batches_are_cut_by_characters() -> None:

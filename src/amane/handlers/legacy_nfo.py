@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..aggregate.engine import ACTORS_UNKNOWN_NOTE
 from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import (
     ALIAS_SAME_REASON,
@@ -35,7 +36,9 @@ from ..db.models import (
 from ..db.repo_types import MANUAL_FIELD_SOURCE, MetadataFields
 from ..enums import MetadataField, SiteName
 from ..llm.adjudicator import Choice, IdentityRuling, Ruling, SameFilm, is_failure_reason
+from ..parsing.actor_name import split_actor_aliases
 from ..parsing.generated_tags import NfoTagRules, clean_imported_tags
+from ..parsing.placeholder import is_placeholder
 from ..utils.name_key import is_placeholder_name, strip_custom_marker
 
 NFO_SOURCE = str(SiteName.LOCAL_NFO)
@@ -102,6 +105,13 @@ _CHOICE_BACK: dict[NfoReviewChoice, Choice] = {
 }
 
 
+def has_online_actors(value: object) -> bool:
+    """网上一侧的演员名单有真名 (过滤占位名后不为空); 判定行存的名单没分性别, 男演员留给重算时再去."""
+    return isinstance(value, list) and any(
+        isinstance(n, str) and not is_placeholder(split_actor_aliases(n)[0]) for n in value
+    )
+
+
 def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
     """判定行还原成当时的裁决, 供同样的两边值再来时沿用; 其余返回 ``None`` (当新冲突, 按当前规则重算).
 
@@ -119,6 +129,9 @@ def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
     ):
         return None
     if review.status is NfoReviewStatus.MANUAL:
+        return None
+    if review.field is MetadataField.ACTORS and has_online_actors(review.online_value):
+        # (fork) 演员只看网上来源: 网上有名单时以前的大模型 / 兜底规则 / 待审裁决 (保留 NFO、并集、无法判断) 一律不沿用, 按现行规则重算 (人工行上面已不沿用).
         return None
     if review.status is NfoReviewStatus.PENDING:
         if (
@@ -395,20 +408,9 @@ def apply_import(
                 continue
             case Verdict.NFO_ONLY:
                 if c.field is MetadataField.ACTORS and isinstance(c.nfo, list):
-                    # 网上完全没有演员: 旧 NFO 的人不采用, 转待审 (用户规则「旧 NFO 不是可靠的信息源」).
-                    outcome.reviews.append(
-                        NfoFieldReview(
-                            metadata_id=0,
-                            field=c.field,
-                            status=NfoReviewStatus.PENDING,
-                            choice=None,
-                            nfo_value=c.nfo,
-                            online_value=None,
-                            evidence=dict(c.evidence),
-                            confidence=None,
-                            reason=f"{LEGACY_ONLY_ACTORS_REASON}: 网上没有演员, 只有旧 NFO 有 {'、'.join(map(str, c.nfo))}, 没有采用",
-                        )
-                    )
+                    # 网上完全没有演员: 旧 NFO 的人不采用, 名单留空并标「演员不详」 (用户 12-17 定: 留空可以, 要能筛选出来; 不再转待审).
+                    # 旧 NFO 的名单不显示、不留判定行; 标记写进第二层 steps, 完整度的「演员」项据快照标出原因.
+                    outcome.field_notes.setdefault(str(MetadataField.ACTORS), []).append(ACTORS_UNKNOWN_NOTE)
                     continue
                 fill_from_nfo(meta, c)
             case Verdict.RULED:
@@ -491,42 +493,6 @@ def apply_import(
 
 
 LEGACY_ONLY_ACTORS_REASON = "旧 NFO 演员待审"
-
-
-def flag_legacy_only_pending(
-    outcome: ImportOutcome,
-    dropped: Mapping[str, Sequence[str]],
-    original: Sequence[str],
-    online: FieldValue | None,
-) -> None:
-    """网上有名单、旧 NFO 另有网上没有的人 (已按 ``LEGACY_ONLY_ACTOR_POLICY`` 去掉, 名单取值不变) 转人工待审: 让用户在界面上看到并逐个决定.
-
-    (影片, 字段) 只有一行审核, 所以不是另插一行: 把演员判定行改成待审 (没有就补一行), 取值仍是网上名单, 证据与旧 NFO 完整名单照旧,
-    理由列出只在旧 NFO 里出现的名字. 用户选「保留 NFO」「并集」或自定义时由审核页写回; 人工处理过的行由仓库层保留, 不会被这里的行替换.
-    """
-    if not dropped:
-        return
-    names = "、".join(dropped)
-    reason = f"{LEGACY_ONLY_ACTORS_REASON}: 网上有名单, 旧 NFO 另有 {names} 网上没有, 没有采用"
-    review = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
-    if review is None:
-        review = NfoFieldReview(
-            metadata_id=0,
-            field=MetadataField.ACTORS,
-            status=NfoReviewStatus.PENDING,
-            choice=None,
-            nfo_value=list(original),
-            online_value=online,
-            evidence={DROPPED_ACTORS_KEY: list(dropped)},
-            confidence=None,
-            reason=reason,
-        )
-        outcome.reviews.append(review)
-        return
-    review.status = NfoReviewStatus.PENDING
-    review.choice = None
-    review.confidence = None
-    review.reason = reason
 
 
 """旧 NFO 有、网上没有的演员 (网上整份没有演员的片) 的待审行理由开头."""

@@ -38,6 +38,9 @@ export function CompletenessDetail({ entries }: { entries: CompletenessEntry[] }
               >
                 {t(`completeness.items.${entry.item}`)}
                 {entry.state === "source_none" ? ` (${t("completeness.sourceNone")})` : ""}
+                {entry.reason
+                  ? ` (${t("completeness.actorsUnknown.label")}: ${t(`completeness.actorsUnknown.${entry.reason}`)})`
+                  : ""}
               </Badge>
             </Tooltip>
           );

@@ -225,7 +225,12 @@ class NfoFieldRejudger:
         if new.choice not in (None, NfoReviewChoice.NFO):
             assert new.choice is not None and review.nfo_value is not None and review.online_value is not None
             nfo_side = comparison.nfo if comparison.nfo is not None else review.nfo_value
-            value = chosen_value(new.choice, nfo_side, review.online_value, comparison.majority)
+            online_side = (
+                comparison.online
+                if review.field is MetadataField.ACTORS and isinstance(comparison.online, list)
+                else review.online_value
+            )
+            value = chosen_value(new.choice, nfo_side, online_side, comparison.majority)
             value = clean_chosen_tags(
                 review.field,
                 value,
