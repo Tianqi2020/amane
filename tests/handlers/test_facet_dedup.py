@@ -1483,27 +1483,39 @@ async def test_wildcard_series_with_several_full_names_gets_no_suggestion(repo: 
     )
 
 
-async def _wildcard_pair(
-    repo: Repository, full_source: str, full: str = "町内キャンプNTR", masked: str = "○○キャンプNTR"
+async def _titled_films(
+    repo: Repository, films: Sequence[tuple[str, str, str, dict[str, str]]], *, series_id: str = "9", dmm_name: str
 ) -> None:
-    """DMM 编号 9 下: 打码写法 (DMM 快照也是它) 与唯一的完整写法 (快照来自 ``full_source``)."""
-    films = [(f"A-{i}", masked, "t", "9") for i in range(2)]
-    films += [(f"B-{i}", full, "t", None) for i in range(2)]
-    await _series_films(repo, films)
-    async with repo._write_session() as session:
-        from sqlmodel import select
+    """``(番号, 库里系列名, 发售日, {来源: 片名})``: 每部片的 dmm 快照系列写成 ``dmm_name``、编号 ``series_id``, 并带各来源的片名."""
+    from amane.db.models import Series
 
-        for meta in (await session.exec(select(Metadata).where(Metadata.series == full))).all():
-            meta.raw = {"dmm": {"series": masked, "series_id": "9"}, full_source: {"series": full}}
-            session.add(meta)
+    async with repo._write_session() as session:
+        for name in dict.fromkeys(series for _n, series, _r, _t in films):
+            session.add(Series(name=name))
+        for number, series, release, titles in films:
+            raw: dict[str, dict[str, Any]] = {site: {"title": title} for site, title in titles.items()}
+            raw["dmm"] = {**raw.get("dmm", {}), "series": dmm_name, "series_id": series_id}
+            session.add(Metadata(number=number, series=series, studio="t", title="t", release=release, raw=raw))
         await session.commit()
 
 
+async def _wildcard_pair(
+    repo: Repository, full_source: str, full: str = "町内キャンプNTR", masked: str = "○○キャンプNTR"
+) -> None:
+    """打码写法 (DMM 快照也是它, 2023 年, 片名带打码) 与唯一的完整写法 (2021 年, 片名里的完整字写在 ``full_source`` 站) 在同一个 DMM 编号下: 规则 b 的数据."""
+    films = [(f"A-{i}", masked, f"2023-01-0{i + 1}", {"dmm": f"{masked}の夏 {i}"}) for i in range(2)]
+    films += [(f"B-{i}", full, f"2021-01-0{i + 1}", {full_source: f"{full}の夏 {i}"}) for i in range(2)]
+    await _titled_films(repo, films, dmm_name=masked)
+
+
 async def _assert_unmask_goes_pending(repo: Repository, hot: HotSettings, full: str, masked: str, why: str) -> None:
+    """不能还原成完整写法时 (用户 12-17 定): 同一个 DMM 编号下照样自动合并, 取 DMM 写法 (打码原样保留), 不进待审."""
     await FacetDedupHandler(repo, hot).handle(FacetDedupPayload(kind=FacetKind.SERIES))
-    assert await _entity_names(repo, FacetKind.SERIES) == sorted([full, masked])
-    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
-    assert row.source is FacetDedupSource.UNMASK and row.suggested_canonical == full
+    assert await _entity_names(repo, FacetKind.SERIES) == [masked]
+    pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert pending == []
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert row.decided_canonical == masked and sorted(row.names) == sorted([full, masked])
     assert why in (row.reason or "")
 
 
@@ -1534,10 +1546,25 @@ async def test_dmm_series_merge_carries_the_catalog_link_to_the_target(repo: Rep
 
 
 @pytest.mark.asyncio
+async def test_same_dmm_id_mask_and_full_name_merge_even_when_the_mask_rule_is_off(repo: Repository) -> None:
+    """同一个 DMM 编号下有两种 DMM 写法 (一打码一完整), 还原开关关着、对不上打码规则: 也自动合并 (取 DMM 写法), 不进待审."""
+    masked, full = "愛を確かめて○○を3時間", "愛を確かめて同僚を3時間"
+    await _series_rows(
+        repo,
+        [(f"F{i}", full, "J", _snap("dmm", full, "77")) for i in range(2)]
+        + [(f"M{i}", masked, "J", _snap("dmm", masked, "77")) for i in range(2)],
+    )
+    await FacetDedupHandler(repo, _unmask_hot(enabled=False)).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 1
+    pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert pending == []
+
+
+@pytest.mark.asyncio
 async def test_dmm_series_restore_needs_a_source_other_than_the_old_nfo(repo: Repository) -> None:
-    """完整写法只有旧 NFO (local_nfo) 写过: 不当依据, 带建议名进待审."""
+    """完整写法只有旧 NFO (local_nfo) 写过: 不当依据, 规则 c 取 DMM 写法 (不进待审)."""
     await _wildcard_pair(repo, "local_nfo")
-    await _assert_unmask_goes_pending(repo, _unmask_hot(), "町内キャンプNTR", "○○キャンプNTR", "只来自旧 NFO")
+    await _assert_unmask_goes_pending(repo, _unmask_hot(), "町内キャンプNTR", "○○キャンプNTR", "规则 c")
 
 
 @pytest.mark.asyncio
@@ -2540,15 +2567,76 @@ async def test_same_dmm_id_several_full_names_merge_into_the_dmm_masked_spelling
 
 @pytest.mark.asyncio
 async def test_same_dmm_id_unique_full_name_wins_over_the_mask(repo: Repository) -> None:
-    """完整写法要有旧 NFO 以外的来源 (这里是官网快照) 才还原."""
+    """规则 b: 打码处填的字一致、用完整写法的片更早、网上片名里出现过完整的字 -> 老的完整写法."""
     masked, full = "愛を確かめたくて妻と絶倫の○○を3時間", "愛を確かめたくて妻と絶倫の同僚を3時間"
-    await _series_rows(
-        repo,
-        [(f"F{i}", full, "J", _snap("dmm", masked, "41") | {"official": {"series": full}}) for i in range(18)]
-        + [(f"M{i}", masked, "J", _snap("dmm", masked, "41")) for i in range(2)],
-    )
+    await _wildcard_pair(repo, "javbus", full, masked)
     await _series_run(repo, auto_merge=True)
-    assert await _entity_names(repo, FacetKind.SERIES) == ["愛を確かめたくて妻と絶倫の同僚を3時間"]
+    assert await _entity_names(repo, FacetKind.SERIES) == [full]
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert "规则 b" in (row.reason or "")
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_generic_mask_keeps_the_masked_spelling(repo: Repository) -> None:
+    """规则 a: 打码处在各片片名里填的字各不相同 (みおん / りょう / あい), ○○ 是泛指 -> 用 DMM 的打码写法."""
+    masked, full = "僕と○○の異世界性活", "僕とみおの異世界性活"
+    films = [
+        ("G-1", masked, "2023-01-01", {"dmm": "僕とりおの異世界性活 1"}),
+        ("G-2", masked, "2023-02-01", {"dmm": "僕とあいの異世界性活 2"}),
+        ("G-3", masked, "2023-03-01", {"dmm": "僕とゆきの異世界性活 3"}),
+        ("G-4", full, "2022-01-01", {"javbus": "僕とみおの異世界性活"}),
+    ]
+    await _titled_films(repo, films, dmm_name=masked)
+    await _series_run(repo, auto_merge=True)
+    assert await _entity_names(repo, FacetKind.SERIES) == [masked]
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert "规则 a" in (row.reason or "") and "りお" in (row.reason or "")
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_later_masked_series_keeps_the_old_full_spelling(repo: Repository) -> None:
+    """规则 b (インターンシップ女子校生): 老片网上片名写「女子校生」、2023 年起的新片才打码 -> 老的完整写法."""
+    full, masked = (
+        "インターンシップ女子校生 セクハラ上司と相部屋出張",
+        "インターンシップ女子○生 セクハラ上司と相部屋出張",
+    )
+    films = [
+        ("MUDR-100", full, "2020-03-13", {"dmm": "インターンシップ女子校生 セクハラ上司と相部屋出張 月乃さくら"}),
+        ("MUDR-212", masked, "2023-01-17", {"dmm": "インターンシップ女子○生 セクハラ上司と相部屋出張 日向ゆら"}),
+        (
+            "MUDR-254",
+            masked,
+            "2024-03-19",
+            {"dmm": "インターンシップ女子〇生 セクハラ上司と1泊2日の相部屋出張 響乃うた"},
+        ),
+    ]
+    await _titled_films(repo, films, series_id="4265942", dmm_name=masked)
+    await _series_run(repo, auto_merge=True)
+    assert await _entity_names(repo, FacetKind.SERIES) == [full]
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_undecidable_mask_takes_the_dmm_spelling(repo: Repository) -> None:
+    """规则 c (真实数据): 网上片名一律写打码, 完整写法只来自旧 NFO -> DMM 写法, 不进待审."""
+    full, masked = (
+        "インターンシップ女子校生 セクハラ上司と相部屋出張",
+        "インターンシップ女子○生 セクハラ上司と相部屋出張",
+    )
+    films = [
+        ("MUDR-212", full, "2023-01-17", {"dmm": f"{masked} 日向ゆら", "local_nfo": f"{full} 日向ゆら"}),
+        ("MUDR-141", masked, "2021-03-13", {"dmm": f"{masked} 月乃さくら"}),
+        (
+            "MUDR-254",
+            masked,
+            "2024-03-19",
+            {"dmm": "インターンシップ女子〇生 セクハラ上司と1泊2日の相部屋出張 響乃うた"},
+        ),
+    ]
+    await _titled_films(repo, films, series_id="4265942", dmm_name=masked)
+    await _series_run(repo, auto_merge=True)
+    assert await _entity_names(repo, FacetKind.SERIES) == [masked]
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert "规则 c" in (row.reason or "")
 
 
 @pytest.mark.asyncio
@@ -2615,3 +2703,93 @@ async def test_llm_group_keeps_the_rest_after_dropping_a_distinct_pair(repo: Rep
     by_name = {n: _ent(i, n) for i, n in enumerate([a, b, c])}
     by_name[a] = by_name[a].model_copy(update={"count": 5})
     assert FacetDedupHandler._without_distinct_pairs(run, [a, b, c], by_name) == [a, c]
+
+
+async def _publishers(repo: Repository, spec: dict[str, int]) -> None:
+    from amane.db.models import Publisher
+
+    async with repo._write_session() as session:
+        serial = 0
+        for name, films in spec.items():
+            session.add(Publisher(name=name))
+            for _ in range(films):
+                serial += 1
+                session.add(Metadata(number=f"P-{serial}", publisher=name))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_names_differing_only_by_a_trailing_year_merge_into_the_bare_name(repo: Repository) -> None:
+    """AV OPEN 2014 ... 2018 (含「年」「-」「全角空格」写法) 并成「AV OPEN」, 库里已有的不带年份的同名实体并进同一组."""
+    await _publishers(
+        repo,
+        {
+            "AV OPEN 2014": 1,
+            "AV OPEN 2015": 2,
+            "AV OPEN　2016年": 1,
+            "AV OPEN-2017": 1,
+            "AV OPEN2018": 1,
+            "AV OPEN": 1,
+            "别家 2015": 1,
+        },
+    )
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.PUBLISHER))
+    assert await _entity_names(repo, FacetKind.PUBLISHER) == ["AV OPEN", "别家 2015"]
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    [row] = [r for r in rows if r.decided_canonical == "AV OPEN"]
+    assert row.source is FacetDedupSource.RULE and len(row.names) == 6
+
+
+@pytest.mark.asyncio
+async def test_year_suffix_group_needs_two_years_and_a_real_base(repo: Repository) -> None:
+    """不是年份的数字 (vol.2、20連発、1234)、年份范围外、去掉年份后为空或太短、只有一个年份的不合并."""
+    await _studios(
+        repo,
+        {
+            "春夏 vol.2": 1,
+            "春夏 vol.3": 1,
+            "ベスト 20連発": 1,
+            "ベスト 30連発": 1,
+            "素材 1234": 1,
+            "素材 1235": 1,
+            "2014": 1,
+            "2015": 1,
+            "A 2014": 1,
+            "A 2015": 1,
+            "唯一 2016": 1,
+        },
+    )
+    await _series_run_kind(repo, FacetKind.STUDIO)
+    names = await _entity_names(repo, FacetKind.STUDIO)
+    assert "唯一 2016" in names and "春夏 vol.2" in names and "ベスト 20連発" in names
+    assert "素材 1234" in names and "2014" in names and "A 2014" in names and "A" not in names
+
+
+@pytest.mark.asyncio
+async def test_year_suffix_merge_respects_declined_groups_and_series_studios(repo: Repository) -> None:
+    await _series_rows(
+        repo,
+        [("Y-1", "夏祭り 2015", "SOD", {}), ("Y-2", "夏祭り 2016", "MOODYZ", {})],
+    )
+    await _series_run(repo, auto_merge=True)
+    assert await _entity_names(repo, FacetKind.SERIES) == ["夏祭り 2015", "夏祭り 2016"]  # 片商没有交集: 不自动
+
+
+def test_split_year_suffix_rules() -> None:
+    from amane.handlers.facet_dedup import split_year_suffix
+
+    assert split_year_suffix("AV OPEN 2014") == ("AV OPEN", 2014)
+    assert split_year_suffix("AV OPEN2015年") == ("AV OPEN", 2015)
+    assert split_year_suffix("FC2 2018") == ("FC2", 2018)
+    assert split_year_suffix("XY 2030", now_year=2029) == ("XY", 2030)  # 当年 +1
+    assert split_year_suffix("XY 2031", now_year=2029) is None
+    assert split_year_suffix("XY 1979") is None
+    assert (
+        split_year_suffix("vol.2") is None
+        and split_year_suffix("2014") is None
+        and split_year_suffix("A 20連発") is None
+    )
+
+
+async def _series_run_kind(repo: Repository, kind: FacetKind) -> None:
+    await FacetDedupHandler(repo, _hot(FacetDedupConfig(auto_merge=True))).handle(FacetDedupPayload(kind=kind))

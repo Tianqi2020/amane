@@ -75,6 +75,7 @@ from .genre_canon import GenreCanonService, tag_target
 from .models import FacetDedupPayload, FacetDedupResult
 from .nfo_field_sync import nfo_sync_payload
 from .protocol import TaskHandler, TaskResult
+from .series_mask_naming import decide_name
 from .tag_translation import follow_tag_translations
 
 logger = structlog.get_logger()
@@ -99,6 +100,24 @@ _LLM_DISTINCT = "大模型判定不同"
 _MIN_AFFIX = 3
 _MAX_CANDIDATE = 8
 """规则候选一组最多这么多个名字; 更多的前后缀撞车太含糊, 留给大模型从整份名单里判断."""
+_YEAR_KINDS = frozenset({FacetKind.STUDIO, FacetKind.PUBLISHER, FacetKind.SERIES})
+_YEAR_SUFFIX = re.compile(r"^(?P<base>.+?)(?:[\s\u3000\-－‐‑–—_・/:：]+|(?<=\D))(?P<year>\d{4})年?$")
+_MIN_YEAR_BASE = 2
+_FIRST_YEAR = 1980
+
+
+def split_year_suffix(name: str, *, now_year: int | None = None) -> tuple[str, int] | None:
+    """名字末尾的年份: ``AV OPEN 2014`` -> (``AV OPEN``, 2014). 年份是 4 位数字, 1980 到当年 +1, 前面可有空格 / 全角空格 / ``-`` 等分隔符
+    (也可直接跟在非数字字符后), 后面可带一个「年」; 去掉年份后剩下的太短 (少于 2 个字符) 或末尾是别的数字 (``vol.2``、``20連発``) 的不算."""
+    match = _YEAR_SUFFIX.match(name.strip())
+    if match is None:
+        return None
+    year, base = int(match["year"]), match["base"].strip()
+    if not _FIRST_YEAR <= year <= (now_year or datetime.now(UTC).year) + 1 or len(base) < _MIN_YEAR_BASE:
+        return None
+    return base, year
+
+
 _NEAR_KINDS = frozenset({FacetKind.SERIES, FacetKind.DIRECTOR, FacetKind.STUDIO, FacetKind.PUBLISHER})
 """最后再找只差一两个字的写法的分类; 演员与标签不做 (演员有读音与艺名核对, 标签有类别表)."""
 _PAREN = re.compile(r"^(.+)\((.+)\)$")
@@ -652,8 +671,8 @@ class _Run:
         """系列名 → 其中只靠「DMM 快照名是库里名字的通配写法」才得到的编号 (不是名字相同): 只能说明同属一个 DMM 系列名, 不是同一个系列的铁证."""
         self.id_links: dict[str, dict[str, str]] = {}
         """系列名 → {DMM 系列编号: 名字与 DMM 写法的关系 (exact / mask / contain)}: 同一个 DMM 系列编号下几种写法自动合并的依据."""
-        self.name_sources: dict[str, set[str]] = {}
-        """(fork) 系列名 → 写了这个名字的来源 (``Metadata.raw`` 的键): 看完整写法有没有旧 NFO 以外的来源."""
+        self.film_titles: dict[str, list[tuple[str, str | None, list[str]]]] = {}
+        """(fork) 系列名 → 每部影片 (番号, 发售日, 网上来源的片名): 打码合并取名 (``series_mask_naming``) 的依据."""
         self.evidence = SeriesEvidence()
         self.series_studios: dict[str, set[str]] = {}
         """系列名 → 它下面影片的片商集合 (只有系列查重才有)."""
@@ -698,6 +717,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             await self._merge_series_id(run, await self._live(run), declined)
         if payload.kind in (FacetKind.STUDIO, FacetKind.PUBLISHER):
             await self._merge_composite_makers(run, await self._live(run), declined)
+        if payload.kind in _YEAR_KINDS:
+            await self._merge_year_suffix(run, await self._live(run), declined)
         if payload.kind != FacetKind.TAG:
             await self._merge_variant_key(run, await self._live(run), declined)
         if payload.kind == FacetKind.ACTOR:
@@ -966,7 +987,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         """快照里的系列名与库里的系列名 ``variant_key`` 相同时, 才把它的 DMM 系列编号算给库里这个系列."""
         run.series_ids, run.dmm_names, run.wildcard_ids = await load_series_ids(self._repo)
         run.id_links = await load_series_id_links(self._repo)
-        run.name_sources = await self._repo.list_series_name_sources()
+        run.film_titles = await self._repo.list_series_film_titles()
 
     @staticmethod
     def _studio_conflict(run: _Run, names: Sequence[str]) -> bool:
@@ -1045,39 +1066,30 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             ):
                 continue
             fulls = [e for e in members if not any(c in e.name for c in MASK_CHARS)]
-            restore_block = ""
+            verdict = None
             if masked_dmm:
-                canonical = fulls[0].name if len(fulls) == 1 else dmm_name
-                if canonical != dmm_name:
-                    restore_block = self._restore_block(
-                        run, canonical, [e.name for e in members if e.name != canonical]
+                if len(fulls) == 1:
+                    block = self._restore_block(fulls[0].name, [e.name for e in members if e.name != fulls[0].name])
+                    verdict = decide_name(
+                        [e.name for e in members if e.name != fulls[0].name],
+                        fulls[0].name,
+                        dmm_name,
+                        run.film_titles,
+                        restore_block=block,
                     )
+                    canonical = verdict.canonical
+                else:
+                    canonical = dmm_name
             elif dmm_name in links:
                 canonical = dmm_name
             else:
                 continue
             ranked = self._ranked(run.kind, members, canonical)
             listed = "、".join(f"{e.name} ({e.count} 部, {_LINK_TEXT[links[e.name]]})" for e in ranked)
-            if restore_block:
-                # 要还原成完整写法, 但还原的开关 / 涉未成年词 / 来源条件不满足: 不自动合并, 带建议名进待审
-                run.pending.append(
-                    (
-                        FacetGroupDraft(
-                            kind=run.kind,
-                            names=[e.name for e in ranked],
-                            suggested_canonical=canonical,
-                            reason=f"同一个 DMM 系列编号 {series_id} 下的几种写法, 打码写法与唯一的完整写法「{canonical}」对得上: {listed}; {restore_block}, 需要人工确认",
-                            source=FacetDedupSource.UNMASK,
-                        ),
-                        {e.name: e.count for e in ranked},
-                    )
-                )
-                continue
-            how = (
-                f"唯一的完整写法「{canonical}」"
-                if masked_dmm and canonical != dmm_name
-                else f"DMM 写法「{dmm_name}」" + ("(含多种完整写法, 不挑一种)" if masked_dmm else "")
-            )
+            if verdict is not None:
+                how = f"{'老的完整写法' if verdict.rule == 'b' else 'DMM 写法'}「{canonical}」(规则 {verdict.rule}: {verdict.reason})"
+            else:
+                how = f"DMM 写法「{dmm_name}」" + ("(含多种完整写法, 不挑一种)" if masked_dmm else "")
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=[e.name for e in ranked],
@@ -1087,21 +1099,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             )
             await self._auto_merge(run, draft, canonical)
 
-    def _restore_block(self, run: _Run, full: str, masked: Sequence[str]) -> str:
-        """(fork) 把打码写法还原成完整写法 ``full`` 前的检查, 与打码查重同一套开关: 返回不能自动还原的原因, 空串是可以.
+    def _restore_block(self, full: str, masked: Sequence[str]) -> str:
+        """(fork) 还原成完整写法前的开关检查 (与打码查重同一套): 返回挡住的原因, 空串是可以.
 
         - 「还原打码」总开关 (``unmask.enabled``) 关着不还原;
-        - 打码处还原出涉及未成年的词 (``Lexicon.minor``, 全名里有而打码写法里没有) 且 ``unmask.minor_words`` 关着不还原;
-        - 完整写法至少要有旧 NFO (``local_nfo`` / ``legacy_nfo``) 以外的来源写过: 旧 NFO 只是库里原来的值, 不算依据."""
+        - 打码处还原出涉及未成年的词 (``Lexicon.minor``, 全名里有而打码写法里没有) 且 ``unmask.minor_words`` 关着不还原."""
         if not self._hot.unmask.enabled:
             return "还原打码的开关关着"
         if not self._hot.unmask.minor_words:
             minor = [w for w in load_lexicon().minor if w in full and not all(w in m for m in masked)]
             if minor:
                 return f"还原出涉及未成年的词「{minor[0]}」, 设置里关了这类词的自动还原"
-        independent = run.name_sources.get(full, set()) - {"local_nfo", "legacy_nfo"}
-        if not independent:
-            return f"完整写法「{full}」只来自旧 NFO, 没有别的来源写过"
         return ""
 
     async def _merge_series_id(
@@ -1127,7 +1135,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 logger.info("series id group with wildcard and several full names, skipped", series_id=series_id)
                 continue
             if masked and len(fulls) == 1:
-                # 与打码查重同一套判定 (``mask_auto_verdict``): 同一组名字两条路径结论一致; 对不上打码规则 (如长度不同) 才退回待审.
+                # 与打码查重同一套判定 (``mask_auto_verdict``): 同一组名字两条路径结论一致; 对不上打码规则 (如长度不同) 的也自动合并 (见下).
                 options = UnmaskOptions(
                     lexicon_auto=self._hot.unmask.lexicon_auto,
                     maker_masks=self._hot.unmask.maker_masks,
@@ -1136,16 +1144,22 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 names_here = {e.name for e in members}
                 matches = [m for m in mask_candidates(list(members), options) if (m.masked | m.full) >= names_here]
                 if matches and self._hot.unmask.enabled:
-                    await self._record_mask_match(run, matches[0], by_name, declined, same_series_id=True)
-                    continue
+                    verdict = mask_auto_verdict(matches[0], sorted(names_here), run.evidence)
+                    if verdict.auto or verdict.conflict:
+                        await self._record_mask_match(run, matches[0], by_name, declined, same_series_id=True)
+                        continue
+                # (fork) 对不上打码规则 (长度不同 / 形状像但不是同一个字 / 还原开关关着): 同一个 DMM 编号下一律自动合并,
+                # 成员里有 DMM 写法用它, 没有就用打码写法; 片商冲突与用户驳回过的照旧不自动 (_record_group / _studio_conflict).
+                names_all = sorted(names_here)
+                keep = current[0] if current else next(e.name for e in members if e.name not in {f.name for f in fulls})
                 await self._record_group(
                     run,
                     members,
                     declined,
-                    reason=f"DMM 系列编号 {series_id} 相同, 打码 / 通配写法与唯一的完整写法「{fulls[0].name}」对得上: {listed}; 需要人工确认",
+                    reason=f"DMM 系列编号 {series_id} 相同, 打码 / 通配写法与完整写法「{fulls[0].name}」对不上打码规则, 取{'DMM' if current else '打码'}写法「{keep}」: {listed}",
                     source=FacetDedupSource.UNMASK,
-                    auto=False,
-                    prefer=fulls[0].name,
+                    auto=not self._studio_conflict(run, names_all),
+                    prefer=keep,
                 )
                 continue
             await self._record_group(
@@ -1164,6 +1178,42 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 auto=not masked and not by_wildcard,
                 prefer=current[0] if current else None,
             )
+
+    async def _merge_year_suffix(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """(fork) 去掉末尾年份后完全一致的名字 (``AV OPEN 2014`` ... ``AV OPEN 2018``) 是同一个: 合并成不带年份的名字 (用户 2026-12-17 定).
+
+        组里至少 2 个不同的年份; 合并后的名字可以不在库里, 库里已有不带年份的同名实体时并进同一组; 用户驳回过的、系列片商冲突的不自动."""
+        if not self._config.auto_merge or run.auto_only_key:
+            return
+        groups: dict[str, list[tuple[FacetDedupEntity, int]]] = defaultdict(list)
+        for entity in entities:
+            split = split_year_suffix(entity.name)
+            if split is not None:
+                groups[split[0]].append((entity, split[1]))
+        by_name = {entity.name: entity for entity in entities}
+        for base, members in sorted(groups.items()):
+            if len({year for _e, year in members}) < 2:
+                continue
+            group = [e for e, _y in members] + ([by_name[base]] if base in by_name else [])
+            names = [e.name for e in group]
+            if (
+                self._declined(names, declined)
+                or self._overlaps_declined(names, declined)
+                or (run.kind == FacetKind.SERIES and self._studio_conflict(run, names))
+            ):
+                continue
+            ranked = self._ranked(run.kind, group, base)
+            listed = "、".join(f"{e.name} ({e.count} 部)" for e in ranked)
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=[e.name for e in ranked],
+                suggested_canonical=base,
+                reason=f"去掉末尾年份后完全一致, 合并成「{base}」: {listed}",
+                source=FacetDedupSource.RULE,
+            )
+            await self._auto_merge(run, draft, base)
 
     async def _merge_variant_key(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
