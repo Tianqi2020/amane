@@ -61,6 +61,7 @@ async def _facet_review(repo: Repository, kind: FacetKind, names: list[str], **k
             names=names,
             counts={},
             reason="r",
+            suggested_canonical=kw.get("canonical"),
             source=kw.get("source", FacetDedupSource.LLM),
             status=kw.get("status", FacetDedupStatus.PENDING),
         )
@@ -154,6 +155,32 @@ async def test_facet_dedup_actor_and_studio_and_site_id(repo: Repository) -> Non
     }
     blocked = await repo.blocked_metadata_by_kind()
     assert blocked[UnresolvedKind.FACET_DEDUP] == {a, b} and blocked[UnresolvedKind.ACTOR_DUP] == {c}
+
+
+async def test_pending_group_that_would_change_no_film_does_not_block(repo: Repository) -> None:
+    """待审组有建议名、其余写法都没有影片挂着: 并进建议名不会改动任何一部片, 不挡落盘; 其余写法有片的, 或没有建议名的照旧挡."""
+    a = await _film(repo, "AAA-001", publisher="パコパコ団とゆかいな仲間たち")
+    b = await _film(repo, "AAA-002", studio="Bermuda")
+    c = await _film(repo, "AAA-003", studio="Mousouzoku")
+    d = await _film(repo, "AAA-004", studio="Mousozoku")
+    await _scraped(repo)
+    brand = "パコパコ団とゆかいな仲間たち"
+    await _facet_review(
+        repo, FacetKind.PUBLISHER, [brand, f"{brand}/妄想族"], canonical=brand, source=FacetDedupSource.RULE
+    )  # 复合名 0 片
+    await _facet_review(repo, FacetKind.STUDIO, ["Bermuda", "Bermuda/Mousouzoku"])  # 没有建议名: 照旧挡
+    await _facet_review(repo, FacetKind.STUDIO, ["Mousouzoku", "Mousozoku"], canonical="Mousouzoku")  # 另一边有片: 挡
+    # 大模型给的组 (用户可能选没有影片的那一边当标准名, 已落盘的片会被改名): 照旧挡
+    e = await _film(repo, "AAA-005", studio="Hero")
+    await _scraped(repo)
+    await _facet_review(repo, FacetKind.STUDIO, ["Hero", "Hero/Zero"], canonical="Hero")
+    assert await _kinds(repo, a, b, c, d, e) == {
+        b: {UnresolvedKind.FACET_DEDUP},
+        c: {UnresolvedKind.FACET_DEDUP},
+        d: {UnresolvedKind.FACET_DEDUP},
+        e: {UnresolvedKind.FACET_DEDUP},
+    }
+    assert (await repo.blocked_metadata_by_kind())[UnresolvedKind.FACET_DEDUP] == {b, c, d, e}
 
 
 async def test_kinds_filter_and_summary_counts(repo: Repository) -> None:
