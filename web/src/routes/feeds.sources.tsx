@@ -106,7 +106,7 @@ function FeedSourcesPage() {
     auto_enqueue: search.auto_enqueue,
   };
   const hasFilters = hasActiveFeedSourceFilters(filters);
-  const [advancedOpen, setAdvancedOpen] = useState(hasFilters);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const narrowViewport = useNarrowViewport("md");
 
   const filtered = useMemo(() => {
@@ -291,9 +291,11 @@ function FeedSourcesPage() {
         pageSize={
           <PageSizeSelect sizeKey="feedSources" onChanged={() => patchSearch({ page: 1 })} />
         }
+        filterOpened={advancedOpen}
+        onFilterOpenedChange={setAdvancedOpen}
         filterPanel={
           <FeedSourceFilterControls
-            opened={narrowViewport || advancedOpen}
+            opened
             values={filters}
             onChange={(next) =>
               patchSearch({ enabled: next.enabled, auto_enqueue: next.auto_enqueue, page: 1 })

@@ -62,6 +62,7 @@ from .proxy_exits import (  # (fork) 代理池
     EXIT_VISIBLE_WHEN,
     PROXY_EXITS_PATH,
     SITES_WITH_EXIT_SCOPE,
+    SITES_WITHOUT_EXIT_SCOPE,
     apply_site_field_omission,
     check_account_sites_scope,
     fill_missing_site_fields,
@@ -790,8 +791,8 @@ class SiteConfig(SettingsModel):
     # (fork) 代理池: 以下四项见 ``net/proxy_pool.py`` 与 ``docs/dev/proxy-pool.md`` (放在类末尾, 减少与上游新增字段的冲突)
     proxy_exits: list[str] = Field(
         default_factory=list,
-        json_schema_extra={"x-widget": "ProxyExitPicker"},
-        description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池",
+        json_schema_extra={"x-widget": "ProxyExitPicker", "x-single-keys": [str(s) for s in SITES_WITHOUT_EXIT_SCOPE]},
+        description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary 一个账号固定一个出口, 只能选一个",
     )
     rate_limit_scope: Literal["site", "exit"] = Field(
         default="site",
@@ -1538,6 +1539,12 @@ class NetworkConfig(SettingsModel):
         description="代理池: 出口名 → 出口. 站点在「出口」里按名字挑选 (或用 @pool 取全部); 不配置则不启用, 行为同旧版",
     )
     """(fork) 见 ``net/proxy_pool.py``; 出口名的格式与保留名由 ``_validate_proxy_exit_names`` 检查."""
+    default_exits: list[str] = Field(  # (fork) 限速桶: 无账号站按出口分担
+        default_factory=list,
+        json_schema_extra={"x-widget": "ProxyExitPicker"},
+        description="无账号站的默认出口: 站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填专用代理)、没配 cookie 时, 改走这些出口, 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用",
+    )
+    """(fork) 见 ``net/proxy_pool.py::ExitRouter.from_config`` 与 ``docs/dev/proxy-pool.md``「无账号站的默认出口」; 写法同站点的 ``proxy_exits``."""
     timeout: float = Field(default=20.0, ge=5.0, le=300.0)
     max_retries: int = Field(default=2, ge=0, le=10)
     """首次请求之外的重试次数 (``2`` → 最多发 3 次请求); 0 表示不重试. 名字为兼容既有配置保留."""
@@ -1579,6 +1586,11 @@ class NetworkConfig(SettingsModel):
         return {_normalize_host(key): rate for key, rate in value.items()}
 
 
+DEFAULT_MAX_PARKED = 200  # (fork)
+"""(fork) 同时让位的任务数默认上限: 够一大批刮削同时在 javdb 前排队; 让位中的任务只占内存与一个任务日志句柄."""
+MAX_PARKED_LIMIT = 500  # (fork)
+
+
 class WorkerConfig(SettingsModel):
     resume_on_start: Literal["ask", "continue", "restart"] = "ask"
     """启动时队列里还有上次没做完的刮削 / 整理任务怎么办. ask: worker 先暂停, 在任务页问你; continue: 直接接着跑;
@@ -1597,8 +1609,8 @@ class WorkerConfig(SettingsModel):
 
     type_concurrency: dict[TaskType, Annotated[int, Field(ge=1, le=64)]] = Field(default_factory=dict)
     """按任务类型另设同时运行的上限 (仍不超过 ``concurrency``); 未列出的类型只受 ``concurrency`` 限制, 默认空.
-    内置默认另有几条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段)、演员刮削限为 4 (总速度由 javdb 限速决定,
-    多开只是占着工作位排队) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
+    内置默认另有几条不在此处显示: 演员简介翻译限为 1 (本机模型一次翻一段)、演员刮削限为 4 (总速度由 javdb 限速决定;
+    在限速门前排队的会让出工作位, 不计入上限) 等, 见 ``scheduler/worker.py`` 的 ``DEFAULT_TYPE_CONCURRENCY``; 这里列出同一类型则以这里为准.
     例如整理免了启动间隔后填 ``{organize = 4}``: 免得几十部同时往 NAS 写图片. 改动即时生效."""
 
     fair_share: bool = True  # (fork)
@@ -1609,15 +1621,16 @@ class WorkerConfig(SettingsModel):
     fair_share_slots: int = Field(default=2, ge=1, le=16)  # (fork)
     """(fork) ``fair_share`` 开着时每种有排队任务的类型保底的工作位个数; 受 ``concurrency`` 与 ``type_concurrency`` 限制."""
 
-    max_parked: int | None = Field(default=None, ge=0, le=64)
-    """(fork) 工作位软让位 (``scheduler/slot_park.py``): 刮削第三段里取回全部在等限速排队的任务让出工作位, 最多这么多个同时让位
-    (让位中的任务仍是「运行中」, 只是不占并发名额, 别的任务可以先开始). 0 = 关闭 (同上游: 排队也占着工作位); 留空 = ``max(2, 并发数 // 2)``
+    max_parked: int | None = Field(default=None, ge=0, le=MAX_PARKED_LIMIT)
+    """(fork) 工作位软让位 (``concurrency/net_activity.py``): 任务里的请求全在限速门前排队 (等 javdb 等站的限速许可) 满 3 秒就让出工作位,
+    最多这么多个同时让位 (让位中的任务仍是「运行中」, 只是不占并发名额, 不需要那个站的任务可以先开始). 限速按站点、账号、出口各算一份,
+    在项目层面跨任务共享, 并发数只管同时真正在干活的任务. 0 = 关闭 (同上游: 排队也占着工作位); 留空 = ``DEFAULT_MAX_PARKED``
     (本 fork 的默认, 即打开). 改动经重建 worker 生效."""
 
     @property
     def effective_max_parked(self) -> int:
-        """实际的让位上限: 留空取 ``max(2, concurrency // 2)``."""
-        return max(2, self.concurrency // 2) if self.max_parked is None else self.max_parked
+        """实际的让位上限: 留空取 ``DEFAULT_MAX_PARKED``."""
+        return DEFAULT_MAX_PARKED if self.max_parked is None else self.max_parked
 
     interactive_priority: int = Field(default=10, ge=0, le=100)  # (fork) 交互任务排在批量刮削前面
     """(fork) 用户在界面上手动点出来的任务 (重审、手动查重 / 同步、弃置、系列刷新、单个演员刮削等, 见 ``scheduler/interactive.py``) 入队时的优先级;

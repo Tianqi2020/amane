@@ -220,7 +220,7 @@
     "pagesLeftover": "{{value}} originals could not be deleted and remain in the originals store (they are also in the package); no data is affected",
     "packages": "Source purge recovery packages",
     "noPackages": "No recovery packages yet",
-    "retention": "Packages are kept for {{days}} days and then deleted automatically (see the Trash section on the Settings Legacy files and trash page)",
+    "retention": "Packages are kept for {{days}} days and then deleted automatically (see the Trash section on the Settings Discard & trash page)",
     "retentionNever": "Packages never expire by age",
     "columns": {
       "time": "Cleaned at",
