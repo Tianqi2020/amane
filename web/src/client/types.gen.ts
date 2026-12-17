@@ -15405,6 +15405,10 @@ export type ScrapeResult = {
      */
     kept_for_model?: Array<string>;
     /**
+     * Kept Offline
+     */
+    kept_offline?: Array<string>;
+    /**
      * Translation Ran
      */
     translation_ran?: boolean;
