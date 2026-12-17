@@ -102,6 +102,8 @@ def test_ordinary_film_removes_as_usual() -> None:
 def test_trans_film_words() -> None:
     assert is_trans_film(["ニューハーフ"]) and is_trans_film(["タイトル 男の娘 xx"]) and is_trans_film(["Hot TS girl"])
     assert not is_trans_film(["普通のタイトル", "ITS"])
+    assert is_trans_film(["トランスジェンダー"]) and is_trans_film(["トランス女性 出演"])
+    assert not is_trans_film(["トランス状態で"]) and not is_trans_film(["男の子と遊ぶ"])
 
 
 class _Crawler:
