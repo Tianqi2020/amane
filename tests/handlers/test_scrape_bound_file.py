@@ -57,6 +57,8 @@ async def test_rescrape_by_number_uses_bound_file_duration(
     assert query.file_duration is not None and query.file_duration.seconds == 123 * 60
     # 只借时长: 路径与指纹不带.
     assert query.file_path is None and query.file_hash is None
+    # 版次判定用的文件事实也借: 片长之外还有画面高度与文件路径 (看文件名里的特典标记), 不给来源当路径线索
+    assert query.bound_file_path is not None and query.bound_file_path.endswith(".mp4")
 
 
 @pytest.mark.asyncio

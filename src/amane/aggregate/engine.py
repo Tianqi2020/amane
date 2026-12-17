@@ -858,7 +858,7 @@ async def execute_graph(
         edition_facts=EditionFacts(
             seconds=query.file_duration.seconds if query.file_duration is not None else None,
             height=query.file_height,
-            name=query.file_path,
+            name=query.file_path or query.bound_file_path,
         ),
         on_demand_sites=frozenset(str(site) for site in on_demand_sites),
         on_demand_late_sites=frozenset(str(site) for site in on_demand_late_sites)
@@ -1699,6 +1699,17 @@ def _refresh_editions(state: ExecutionState) -> None:
         state.edition = None
         return
     state.edition = decide_edition(snapshots, state.edition_facts)
+    facts = state.edition_facts
+    if not facts.seconds and not facts.name and len(set(state.edition.kinds.values())) > 1:
+        # 同号有几个版次的快照、却没有文件事实可判: 按普通版取, 留一条笔记 (任务摘要 / 日志里能查到这次是「没拿到文件」才按普通版)
+        notes = state.field_notes.setdefault("edition", [])
+        if "no_file_facts" not in notes:
+            notes.append("no_file_facts")
+        current().warning(
+            "edition decided without file facts",
+            number=state.number,
+            kinds=sorted({k.value for k in state.edition.kinds.values()}),
+        )
     if state.edition.undecided:
         notes = state.field_notes.setdefault("edition", [])
         if "undecided" not in notes:

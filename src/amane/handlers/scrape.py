@@ -756,6 +756,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if copy_seconds
             else None,
             file_height=(bound.video_height if bound is not None else None),  # (fork) 版次判定
+            bound_file_path=(bound.path if bound is not None else None),  # (fork) 版次判定看文件名里的特典标记
         )
 
         # 用户文件的证据 (旧 NFO / 锁定值 / 用户确认 / 文件时长): 先于站与站之间的身份核对, 只回答「哪些站是这部片」.
