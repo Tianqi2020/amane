@@ -117,6 +117,43 @@ class ImageReviewListResponse(BaseModel):
     total: int
 
 
+class ImageGroupCandidate(ImageCandidate):
+    review_id: int
+    """候选出自的审核行 (本地图经 ``/images/{review_id}/local`` 由后端只读返回)."""
+
+
+class ImageGroupIssue(BaseModel):
+    """一部片的一条封面问题 (一行审核)."""
+
+    id: int
+    kind: ImageReviewKind
+    status: ImageReviewStatus
+    resolution: ImageReviewResolution | None
+    reason: str
+    note: str
+
+
+class ImageReviewGroup(BaseModel):
+    """同一部片的封面待审合成的一张卡: 全部问题与全部候选 (主选、各站、本地, 同一张图只列一次)."""
+
+    metadata_id: int
+    number: str
+    title: str | None
+    status: ImageReviewStatus
+    """``pending``: 还有待审的问题; ``resolved``: 都已结案."""
+    issues: list[ImageGroupIssue]
+    candidates: list[ImageGroupCandidate]
+    rejudge_undoable: bool
+    """这部片有还没撤销的重审改动: 可整组恢复待审 (``/reviews/rejudge-log/undo-film``)."""
+    updated_at: datetime
+
+
+class ImageReviewGroupListResponse(BaseModel):
+    items: list[ImageReviewGroup]
+    total: int
+    """片数 (不是审核行数)."""
+
+
 class ImageReviewAction(StrEnum):
     CHOOSE = "choose"
     """用选中的一张作封面 (封面字段随之锁定, 从旧封面裁出的海报一并清掉, 整理时从新封面重裁); 「与已有图片不同」里就是「用新图」."""
@@ -136,6 +173,12 @@ class ImageReviewResolveResponse(BaseModel):
     id: int
     status: ImageReviewStatus
     resolution: ImageReviewResolution | None
+
+
+class ImageGroupResolveResponse(BaseModel):
+    metadata_id: int
+    resolved: list[int]
+    """这次结案的审核行编号 (这部片所有待审行)."""
 
 
 class ActorFieldResolveResponse(BaseModel):

@@ -12837,6 +12837,134 @@ export const ImageCandidateSchema = {
     title: 'ImageCandidate'
 } as const;
 
+export const ImageGroupCandidateSchema = {
+    properties: {
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        role: {
+            type: 'string',
+            title: 'Role'
+        },
+        width: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Width'
+        },
+        height: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Height'
+        },
+        distance: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Distance'
+        },
+        review_id: {
+            type: 'integer',
+            title: 'Review Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'url',
+        'site',
+        'role',
+        'review_id'
+    ],
+    title: 'ImageGroupCandidate'
+} as const;
+
+export const ImageGroupIssueSchema = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            $ref: '#/components/schemas/ImageReviewKind'
+        },
+        status: {
+            $ref: '#/components/schemas/ImageReviewStatus'
+        },
+        resolution: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/ImageReviewResolution'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        reason: {
+            type: 'string',
+            title: 'Reason'
+        },
+        note: {
+            type: 'string',
+            title: 'Note'
+        }
+    },
+    type: 'object',
+    required: [
+        'id',
+        'kind',
+        'status',
+        'resolution',
+        'reason',
+        'note'
+    ],
+    title: 'ImageGroupIssue',
+    description: '一部片的一条封面问题 (一行审核).'
+} as const;
+
+export const ImageGroupResolveResponseSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        resolved: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Resolved'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'resolved'
+    ],
+    title: 'ImageGroupResolveResponse'
+} as const;
+
 export const ImageReviewActionSchema = {
     type: 'string',
     enum: [
@@ -12845,6 +12973,91 @@ export const ImageReviewActionSchema = {
         'keep_local'
     ],
     title: 'ImageReviewAction'
+} as const;
+
+export const ImageReviewGroupSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        title: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Title'
+        },
+        status: {
+            $ref: '#/components/schemas/ImageReviewStatus'
+        },
+        issues: {
+            items: {
+                $ref: '#/components/schemas/ImageGroupIssue'
+            },
+            type: 'array',
+            title: 'Issues'
+        },
+        candidates: {
+            items: {
+                $ref: '#/components/schemas/ImageGroupCandidate'
+            },
+            type: 'array',
+            title: 'Candidates'
+        },
+        rejudge_undoable: {
+            type: 'boolean',
+            title: 'Rejudge Undoable'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'title',
+        'status',
+        'issues',
+        'candidates',
+        'rejudge_undoable',
+        'updated_at'
+    ],
+    title: 'ImageReviewGroup',
+    description: '同一部片的封面待审合成的一张卡: 全部问题与全部候选 (主选、各站、本地, 同一张图只列一次).'
+} as const;
+
+export const ImageReviewGroupListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/ImageReviewGroup'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'ImageReviewGroupListResponse'
 } as const;
 
 export const ImageReviewItemSchema = {
@@ -17801,6 +18014,17 @@ export const MetadataDetailResponseSchema = {
                 }
             ],
             title: 'Trailer Local Url'
+        },
+        poster_crop_source: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Poster Crop Source'
         },
         completeness: {
             items: {
@@ -25473,6 +25697,34 @@ export const RejudgeBatchUndoResponseSchema = {
     ],
     title: 'RejudgeBatchUndoResponse',
     description: '按任务整批撤销的结果: 撤销了几条, 哪几条因审核行之后又被改动等原因没能撤销.'
+} as const;
+
+export const RejudgeFilmUndoResponseSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        undone: {
+            type: 'integer',
+            title: 'Undone'
+        },
+        failed: {
+            items: {
+                $ref: '#/components/schemas/RejudgeUndoFailure'
+            },
+            type: 'array',
+            title: 'Failed',
+            default: []
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'undone'
+    ],
+    title: 'RejudgeFilmUndoResponse',
+    description: '按影片整组撤销封面重审的结果.'
 } as const;
 
 export const RejudgeKindSchema = {
