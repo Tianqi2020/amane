@@ -8,7 +8,8 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
-from ...db.models import TaskType
+from ...db.models import SortOrder, TaskType
+from ...db.review_sort import RecomputeResultSortField
 from ...handlers import RecomputePayload, ScrapePayload
 from ...lineage import recompute as store_api
 from ...scheduler.interactive import interactive_priority
@@ -71,12 +72,21 @@ async def recompute_list_results(
     field: str | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+    sort: RecomputeResultSortField | None = None,  # (fork)
+    order: SortOrder | None = None,  # (fork)
 ) -> RecomputeResultsResponse:
     store = _store(runtime)
     if await store_api.get_run(store, run_id) is None:
         raise HTTPException(status_code=404, detail="没有这次运行")
     rows, total = await store_api.list_results(
-        store, run_id, status=status, field_name=field, offset=(page - 1) * page_size, limit=page_size
+        store,
+        run_id,
+        status=status,
+        field_name=field,
+        offset=(page - 1) * page_size,
+        limit=page_size,
+        sort=sort,
+        order=order,
     )
     return RecomputeResultsResponse(items=[RecomputeResultItem.model_validate(r) for r in rows], total=total)
 
