@@ -141,3 +141,22 @@ async def test_only_bluray_page_is_labeled_with_its_edition() -> None:
         MediaMetadata(number="X-1", title="タイトル"), "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp937/"
     )
     assert plain is not None and plain.edition is None
+
+
+def test_bluray_only_title_loses_the_format_marker_even_when_not_demoted() -> None:
+    """只有蓝光页给标题 (别的站都没有): 标题仍去掉「（ブルーレイディスク）」; 版次一致的普通标题不动."""
+    from types import SimpleNamespace
+
+    from amane.aggregate.edition_decision import EditionDecision
+    from amane.aggregate.engine import _strip_foreign_edition
+    from amane.enums import MetadataField
+
+    state = SimpleNamespace(
+        edition=EditionDecision(kinds={"dmm": K.BLURAY, "javbus": K.STANDARD}),
+        result=SimpleNamespace(title="タイトル （ブルーレイディスク）"),
+    )
+    _strip_foreign_edition(state, MetadataField.TITLE, "dmm")  # type: ignore[arg-type]
+    assert state.result.title == "タイトル"
+    state.result.title = "タイトル （ブルーレイディスク）"
+    _strip_foreign_edition(state, MetadataField.TITLE, "javbus")  # type: ignore[arg-type]
+    assert state.result.title == "タイトル （ブルーレイディスク）"
