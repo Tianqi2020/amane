@@ -24,10 +24,11 @@ from enum import StrEnum
 from typing import Any
 
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
+from ..crawlers.number_routing import is_mgs_number
 from ..crawlers.same_number import clearly_closer
 from ..crawlers.site_roles import RESCUE_SOURCE_IDS
 from ..crawlers.work_number import canonical_number
-from ..enums import ActorGender, MetadataField
+from ..enums import ActorGender, MetadataField, SiteName
 from .actor_merge import ExtraCostar, gender_key, site_group
 from .identity import (
     DATE_AGREE_DAYS,
@@ -37,11 +38,13 @@ from .identity import (
     TITLE_CONTAINMENT_MIN_CHARS,
     Dimension,
     DurationRelation,
+    PairComparison,
     Relation,
     SiteExclusion,
     SiteView,
     build_views,
     compare_views,
+    corroborated,
     duration_relation,
     norm_person_name,
     parse_date,
@@ -68,6 +71,9 @@ class RescueTrigger(StrEnum):
     STALE_SNAPSHOT = "stale_snapshot"
     """按需站的旧快照被判为要重新核对 (``retry_decision`` 为 ``refetch``: 带 ``_identity`` 的 held / disputed / demoted, 或 ``_stale`` 的固定原因,
     如同号分不清 / 线索对不上): 它没进前两段的聚合, 请第三段重新取一次 (只对按需站生效, 平时没有标记的按需站不会因此触发)."""
+    RUNTIME_UNMATCHED = "runtime_unmatched"
+    """文件时长与已取到的各来源片长都对不上, 番号属于 MGS 厂牌、mgstage 又没有结果 (下架): 请网页存档里的 MGS 旧页 (``wayback_mgstage``) 核对片长.
+    只对它一个站生效 (它只允许补片长, 且只在这个触发下请求)."""
     COSTAR_GAP = "costar_gap"
     """名单不空, 但前两段有来源列了不在名单里的非男共演: 请第三段的演员来源核实, 见 ``engine._supplement_costars``."""
 
@@ -174,6 +180,19 @@ def triggers(
     return [*out, *missing_fields(result)]
 
 
+def runtime_unmatched(
+    number: str, file_duration: FileDuration | None, runtimes: Mapping[str, int | None], mgs_sites: Collection[str]
+) -> bool:
+    """要不要为片长去查 MGS 存档: 有文件时长、番号归 MGS、各来源 (``runtimes``: 站名 -> 片长) 里没有 MGS 配信页 (``mgs_sites``)、
+    且没有任何来源的片长与文件对得上, 但至少有一个来源给了片长 (一个都没有走普通的缺字段触发)."""
+    if file_duration is None or not is_mgs_number(number):
+        return False
+    if any(site in mgs_sites for site in runtimes):
+        return False
+    known = [rt for rt in runtimes.values() if rt is not None and rt > 0]
+    return bool(known) and not any(file_duration.matches(rt) for rt in known)
+
+
 def resolved_view(result: AggregatedMetadata) -> list[SiteView]:
     """没有主群时的参照: 把已定值的日期 / 时长 / 演员 / 标题合成一个站视图; 一项都没有时为空."""
     if not (
@@ -273,6 +292,26 @@ def _independent_support(
     return tuple(dict.fromkeys(out))
 
 
+def _mgs_edition_conflict(
+    site: str,
+    view: SiteView,
+    refs: Sequence[SiteView],
+    agree: tuple[Dimension, ...],
+    conflict: tuple[Dimension, ...],
+    file_duration: FileDuration | None,
+    known_male: Collection[str],
+) -> bool:
+    """``wayback_mgstage`` 的结果只在片长上与参照冲突、其余维度印证足够、片长又明显更接近文件时放行 (见 ``judge_rescue``)."""
+    if site != str(SiteName.WAYBACK_MGSTAGE) or conflict != (Dimension.RUNTIME,):
+        return False
+    if file_duration is None or duration_relation(file_duration, view.runtime) is not DurationRelation.MATCH:
+        return False
+    if not corroborated(PairComparison(site, "references", agree, conflict)):
+        return False
+    conflicting = [r for r in refs if compare_views(_non_male_view(r, known_male), view).conflict]
+    return clearly_closer(file_duration, view.runtime, [r.runtime for r in conflicting])
+
+
 def judge_rescue(
     site: str,
     meta: MediaMetadata,
@@ -300,6 +339,19 @@ def judge_rescue(
         for ref, pair in pairs
         if pair.agree or pair.conflict
     }
+    if conflict and _mgs_edition_conflict(site, view, references, agree, conflict, file_duration, known_male):
+        # MGS 配信版比 DMM 的 DVD 版长 (带特典): 唯一冲突是片长, 其余维度印证足够 (``identity.corroborated``), 且这份存档旧页的片长与文件吻合、
+        # 与它冲突的参照片长都不吻合 (``clearly_closer``): 不按冲突丢弃. 片长之外的任何冲突仍丢弃.
+        return RescueVerdict(
+            site,
+            accepted=True,
+            reason=None,
+            agree=agree,
+            conflict=conflict,
+            references=ref_sites,
+            conflicts_with=tuple(ref.site for ref, pair in pairs if pair.conflict),
+            comparisons=comparisons,
+        )
     if conflict:
         supported = _independent_support(site, view, references, file_duration, supporters, known_male)
         if supported:
