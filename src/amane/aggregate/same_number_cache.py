@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from ..crawlers.editions import tight_runtime
@@ -86,3 +86,30 @@ def needs_recheck(
         ):
             return True
     return False
+
+
+def same_number_states(
+    raw: Mapping[str, Any], undecided: Sequence[Mapping[str, Any]] = ()
+) -> dict[str, dict[str, Any]]:
+    """各站同号多部片的挑片结果 (站键 -> 状态), 离线重算导出各站状态用: ``picked`` 按文件时长挑过 (快照带 ``same_number_check``,
+    ``file_minutes`` 是当时的文件时长, ``url`` 是选中的商品页) / ``undecided`` 同号分不清 (快照标了 ``_stale.reason = ambiguous``,
+    或本次来源报告了「未定」). 挑片依据 (``Selection.basis``) 只写日志, 不留在快照里."""
+    out: dict[str, dict[str, Any]] = {}
+    for key, snap in raw.items():
+        if not isinstance(snap, Mapping):
+            continue
+        mark = snap.get("_stale")
+        if isinstance(mark, Mapping) and mark.get("reason") == "ambiguous":
+            out[key] = {"status": "undecided"}
+        elif isinstance(note := snap.get(CHECK_KEY), Mapping) and note:
+            out[key] = {
+                "status": "picked",
+                "file_minutes": note.get("file_minutes"),
+                **({"url": snap["source_url"]} if snap.get("source_url") else {}),
+            }
+    for item in undecided:
+        out[str(item["site"])] = {
+            "status": "undecided",
+            "candidates": [str(d.get("online")) for d in item.get("differences", ()) if d.get("online")],
+        }
+    return out

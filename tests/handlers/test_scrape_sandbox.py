@@ -689,3 +689,38 @@ async def test_sandbox_reports_previously_listed_costars_it_would_record(
         )
     assert result.success and sb.outcome is not None
     assert sb.outcome.would_record_costars == [{"name": "持田茜", "sources": [BUS]}]
+
+
+@pytest.mark.asyncio
+async def test_sandbox_reports_same_number_picks_and_sites_kept_out_by_marks(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """E1: 站状态里带同号挑片的结果 (选了哪个商品 / 分不清) 与因标记没进聚合的站和原因."""
+    from amane.lineage import recompute as store_api
+
+    data = {DMM: yonaka(), BUS: yonaka(studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["same_number_check"] = {"file_minutes": 142.0}
+    sb.raw[DMM]["source_url"] = "https://dmm.example/cid=118moon003"
+    sb.raw[BUS]["_stale"] = {"at": "2026-12-16T07:09:59+00:00", "reason": "ambiguous"}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None
+    assert sb.outcome.not_aggregated == {BUS: "stale:ambiguous"}
+    states = store_api.site_states(sb.outcome)
+    assert states[BUS] == {"same_number": {"status": "undecided"}, "not_aggregated": "stale:ambiguous"}
+    assert states[DMM]["same_number"] == {
+        "status": "picked",
+        "file_minutes": 142.0,
+        "url": "https://dmm.example/cid=118moon003",
+    }
