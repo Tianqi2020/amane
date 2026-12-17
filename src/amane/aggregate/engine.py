@@ -2642,6 +2642,12 @@ async def _fetch_one(
             current().info("site snapshot not picked by file duration, refetching", site=site, lang=lang)
             retry_first = True
 
+    if cached and site in _FRESH_SITES.get():
+        # 点名重刮 (fresh_sites) 的站: 先请求新的, 请求成功才替换旧快照; 请求失败 (取不到 / 被盾 / 超时) 退回旧快照并记
+        # stale_fallback (库里保留旧快照并打失败标记, 带时间与原因), 不让这个站在这次聚合里整票缺席.
+        # 旧快照被判成另一部片 / 身份待审 (``refetch``, 上面已置 None) 的不在此列, 照现有规则处理.
+        retry_first = True
+
     def _use_cached(*, hit: bool) -> tuple[FetchNode, MediaMetadata | None] | None:
         try:
             meta = MediaMetadata(**cached or {})
@@ -2657,6 +2663,13 @@ async def _fetch_one(
             current().note_cache_hit(node.cache_key)
         elif stale_fallback is not None:
             stale_fallback.add(node.cache_key)
+            if site in _FRESH_SITES.get():
+                current().warning(
+                    "fresh site refresh failed, falling back to the stored snapshot",
+                    site=site,
+                    lang=lang,
+                    reason=str(failures.get(node.cache_key)) if failures and node.cache_key in failures else None,
+                )
         return node, _normalize_source_text(meta, site)
 
     if cached and not retry_first and (reused := _use_cached(hit=True)) is not None:
