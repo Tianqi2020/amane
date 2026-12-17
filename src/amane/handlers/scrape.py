@@ -129,10 +129,10 @@ from ..llm.failures import (
 )
 from ..llm.protocol import OverviewTranslator, TranslationCacheWriter, TranslationOutputs
 from ..llm.rulings import attach_scope_metadata, ruling_scope
-from ..llm.translator import PriorTranslation, prior_translations
 from ..llm.term_guard import compiled_term, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..llm.translation_log import TranslationEvent, translation_log
+from ..llm.translator import PriorTranslation, prior_translations
 from ..media import RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
 from ..media.placeholders import size_policy_from_config
