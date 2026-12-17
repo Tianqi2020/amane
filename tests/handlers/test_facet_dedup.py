@@ -1499,9 +1499,13 @@ async def test_wildcard_series_with_same_dmm_id_pairs_with_the_only_full_name(re
 
     await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
 
-    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    # 同一个 DMM 系列编号: 自动合并成唯一还原出的完整写法, 不再转人工
+    pending, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert pending == []
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
     assert sorted(row.names) == ["○○キャンプNTR", "町内キャンプNTR"]
-    assert row.suggested_canonical == "町内キャンプNTR" and row.source is FacetDedupSource.UNMASK
+    assert row.decided_canonical == "町内キャンプNTR" and row.source is FacetDedupSource.KEY
+    assert await _entity_names(repo, FacetKind.SERIES) == ["町内キャンプNTR"]
 
 
 @pytest.mark.asyncio
@@ -2432,3 +2436,135 @@ def test_supplement_batches_are_cut_by_characters() -> None:
     assert [len(b) for b in batches] == [1, 1, 1, 1]  # 每组 1.4 万字: 单组一批 (一组不拆)
     small = FacetDedupHandler._group_batches(groups, lambda _n: 100)
     assert [len(b) for b in small] == [4]
+
+
+_DEKA = "デカ尻○○の固定ディルド当てゲーム"
+
+
+async def _dmm_series(repo: Repository, spec: dict[str, tuple[str, str, int]], dmm_name: str) -> None:
+    """``{库里系列名: (DMM 系列编号, 片商, 片数)}``: 每部片的 dmm 快照都写成同一个 DMM 写法."""
+    rows = []
+    for series, (series_id, studio, films) in spec.items():
+        rows += [
+            (f"S{len(rows) + i}-{series_id}", series, studio, _snap("dmm", dmm_name, series_id)) for i in range(films)
+        ]
+    await _series_rows(repo, rows)
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_several_full_names_merge_into_the_dmm_masked_spelling(repo: Repository) -> None:
+    """○○ 对 CA / 人妻 两种写法 (多种意思): 用 DMM 的「○○」写法, 不转人工; 来源可追溯."""
+    await _dmm_series(
+        repo,
+        {
+            "デカ尻CAの固定ディルド当てゲーム": ("4029631", "H", 3),
+            "デカ尻人妻の固定ディルド当てゲーム": ("4029631", "H", 7),
+            _DEKA: ("4029631", "H", 3),
+        },
+        _DEKA,
+    )
+    await _series_run(repo, auto_merge=True)
+    [row], _ = await repo.list_facet_dedup_reviews()
+    assert row.status is FacetDedupStatus.AUTO_MERGED and row.source is FacetDedupSource.KEY
+    assert row.decided_canonical == _DEKA and "4029631" in row.reason
+    assert await _entity_names(repo, FacetKind.SERIES) == [_DEKA]
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_unique_full_name_wins_over_the_mask(repo: Repository) -> None:
+    await _dmm_series(
+        repo,
+        {
+            "愛を確かめたくて妻と絶倫の同僚を3時間": ("41", "J", 18),
+            "愛を確かめたくて妻と絶倫の○○を3時間": ("41", "J", 2),
+        },
+        "愛を確かめたくて妻と絶倫の○○を3時間",
+    )
+    await _series_run(repo, auto_merge=True)
+    assert await _entity_names(repo, FacetKind.SERIES) == ["愛を確かめたくて妻と絶倫の同僚を3時間"]
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_name_extension_merges_into_the_dmm_spelling(repo: Repository) -> None:
+    """DMM 写「BDSM」, 库里另有「BDSM 緊縛×拘束具×人体固定」(影片快照名都是 BDSM): 同编号, 名字是前缀关系, 合并成 DMM 写法."""
+    await _dmm_series(repo, {"BDSM": ("72108", "MIDE", 3), "BDSM 緊縛×拘束具×人体固定": ("72108", "MIDE", 2)}, "BDSM")
+    await _series_run(repo, auto_merge=True)
+    assert await _entity_names(repo, FacetKind.SERIES) == ["BDSM"]
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_needs_related_names_and_an_exact_anchor(repo: Repository) -> None:
+    # 名字毫无关系 (只凭少数联动片的编号): 不并
+    await _dmm_series(repo, {"モニタリングAV": ("9", "S", 3), "MM便": ("9", "S", 1)}, "モニタリングAV")
+    # 库里没有 ○○ 实体, 两个子系列都只靠通配拿到编号: 没有锚, 不并
+    await _dmm_series(
+        repo,
+        {
+            "デカ尻CAの固定ディルド当てゲーム": ("4029631", "H", 3),
+            "デカ尻人妻の固定ディルド当てゲーム": ("4029631", "H", 7),
+        },
+        _DEKA,
+    )
+    await _series_run(repo, auto_merge=True)
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 4
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_merge_needs_auto_merge_on(repo: Repository) -> None:
+    await _dmm_series(repo, {"BDSM": ("72108", "MIDE", 3), "BDSM 緊縛×拘束具×人体固定": ("72108", "MIDE", 2)}, "BDSM")
+    await _series_run(repo, auto_merge=False)
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 2
+
+
+@pytest.mark.asyncio
+async def test_same_dmm_id_merge_moves_the_catalog_link_to_the_target(repo: Repository) -> None:
+    from sqlmodel import select
+
+    from amane.db.models import Series, SeriesCatalogLink
+
+    await _dmm_series(repo, {"BDSM": ("72108", "MIDE", 3), "BDSM 緊縛×拘束具×人体固定": ("72108", "MIDE", 2)}, "BDSM")
+    async with repo._session() as session:  # 只有被并掉的那个关联了清单
+        source_id = (await session.exec(select(Series.id).where(Series.name == "BDSM 緊縛×拘束具×人体固定"))).one()
+    assert source_id is not None
+    await repo.link_series_catalog(source_id, "72108", "BDSM")
+    await _series_run(repo, auto_merge=True)
+    async with repo._session() as session:
+        target = (await session.exec(select(Series))).one()
+        links = (await session.exec(select(SeriesCatalogLink))).all()
+    assert target.name == "BDSM" and [(link.series_id, link.catalog_id is not None) for link in links] == [
+        (target.id, True)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_llm_group_drops_pairs_already_judged_different_by_dmm_id(repo: Repository) -> None:
+    """按编号判成不同的一对, 大模型又把它们成了组: 剔掉后只剩一个名字, 不建待审 (不挡落盘)."""
+    a, b = "絶頂後にぶっちぎりの追撃弾丸ピストン", "絶頂後にぶっちぎりの追撃弾丸中出しピストン"
+    await _series_rows(
+        repo,
+        [
+            ("IPX-1", a, "IP", _snap("dmm", a, "219829")),
+            ("IPX-2", b, "IP", _snap("dmm", b, "222049")),
+        ],
+    )
+    answer = [_group([a, b], confidence=0.95)]
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([answer, answer])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+    assert await _rows(repo, FacetDedupStatus.PENDING) == []
+    [distinct] = await _rows(repo, FacetDedupStatus.REJECTED)
+    assert distinct.source is FacetDedupSource.AUTO_DISTINCT
+
+
+@pytest.mark.asyncio
+async def test_llm_group_keeps_the_rest_after_dropping_a_distinct_pair(repo: Repository) -> None:
+    a, b, c = (
+        "絶頂後にぶっちぎりの追撃弾丸ピストン",
+        "絶頂後にぶっちぎりの追撃弾丸中出しピストン",
+        "絶頂後にぶっちぎりの追撃弾丸ピストン!",
+    )
+    run = _series_run_state()
+    run.series_ids = {a: {"1"}, b: {"2"}, c: {"1"}}
+    by_name = {n: _ent(i, n) for i, n in enumerate([a, b, c])}
+    by_name[a] = by_name[a].model_copy(update={"count": 5})
+    assert FacetDedupHandler._without_distinct_pairs(run, [a, b, c], by_name) == [a, c]
