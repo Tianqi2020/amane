@@ -171,6 +171,7 @@ async def resolve_submission(req: TaskSubmission, repo: Repository) -> tuple[Tas
                 subscribed_only=req.subscribed_only,
                 subscribe=req.subscribe,
                 reclassify=req.reclassify,
+                prune_links=req.prune_links,
                 dry_run=req.dry_run,
             )
         case PosterUpscaleSubmission():
