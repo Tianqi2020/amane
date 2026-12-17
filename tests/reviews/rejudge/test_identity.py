@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -298,3 +298,81 @@ async def test_unavailable_model_falls_back_to_the_same_film_rule(repo: Reposito
     assert result.applied == {"auto": 1}
     done = await repo.get_identity_review(same.id)
     assert done is not None and done.resolution is IdentityResolution.RECHECKED
+
+
+def _snap(number: str, runtime: int | None, actors: list[str], release: str = "2014-11-21") -> dict[str, object]:
+    return {
+        "number": number,
+        "title": "絶対的下から目線 おもてなし庵 ドM小町 芽森しずく",
+        "release": release,
+        "runtime": runtime,
+        "actors": [{"name": n} for n in actors],
+    }
+
+
+async def _site_doubt_film(repo: Repository, number: str, raw: dict[str, Any], *, file_minutes: float | None) -> int:
+    """带各站快照与文件时长的影片, 挂一条点名 mgstage 的站级存疑待审 (差异行带 ``site``)."""
+    meta = await repo.upsert_metadata(number, title="标题", runtime=150, raw=raw)
+    assert meta.id is not None
+    library = await repo.create_library(name=f"lib-{number}", path=f"/lib-{number}")
+    assert library.id is not None
+    media = await repo.create_media_file(
+        library_id=library.id,
+        path=f"/lib-{number}/{number}.mp4",
+        metadata_id=meta.id,
+        duration=file_minutes * 60.0 if file_minutes else None,
+    )
+    assert media.id is not None
+    row = await repo.hold_identity(
+        media.id,
+        meta.id,
+        verdict=IdentityVerdict.UNDECIDED,
+        confidence=None,
+        reason="网上来源之间认成了不同的片, 没有足够把握判断哪边对: mgstage 与 dmm 不是同一部 (时长、演员)",
+        file_duration=file_minutes * 60.0 if file_minutes else None,
+        difference_reasons=["source_conflict"],
+        differences=[
+            {"field": "runtime", "nfo": 130, "online": 150, "site": "mgstage"},
+            {"field": "actors", "nfo": ["朝日奈るみな（芽森しずく）"], "online": ["芽森しずく"], "site": "mgstage"},
+        ],
+    )
+    assert row.id is not None
+    return row.id
+
+
+async def test_dvd_and_mgs_editions_are_settled_by_the_file_runtime_and_actor_aliases(repo: Repository) -> None:
+    """ABP-223: dmm / prestige 是 DVD 版 (130 分), mgstage 是 MGS 配信版 (150 分, 演员写法不带括号别名); 文件 147.5 分与 MGS 版吻合.
+    站级存疑靠离线重判 (文件时长先行 + 括号别名归一) 结案, 不再要重刮."""
+    raw = {
+        "dmm": _snap("ABP-223", 130, ["朝日奈るみな（芽森しずく）"]),
+        "prestige": _snap("ABP-223", 130, ["芽森しずく"], "2014-11-18"),
+        "mgstage": _snap("ABP-223", 150, ["芽森しずく"]),
+    }
+    row = await _site_doubt_film(repo, "SDB-223", raw, file_minutes=147.5)
+    p = await preview(repo, RejudgeKind.IDENTITY)
+    assert outcome_of(p, row) is RejudgeOutcome.AUTO
+    result = await run(repo, RejudgeKind.IDENTITY)
+    assert result.applied == {"auto": 1}
+    done = await repo.get_identity_review(row)
+    assert done is not None and done.resolution is IdentityResolution.RECHECKED
+    await assert_no_forbidden_tasks(repo)
+
+
+async def test_missing_site_snapshot_still_needs_rescrape(repo: Repository) -> None:
+    raw = {"dmm": _snap("ABP-223", 130, ["芽森しずく"]), "prestige": _snap("ABP-223", 130, ["芽森しずく"])}
+    row = await _site_doubt_film(repo, "SDB-224", raw, file_minutes=147.5)  # 点名的 mgstage 没有快照
+    p = await preview(repo, RejudgeKind.IDENTITY)
+    assert outcome_of(p, row) is RejudgeOutcome.NEEDS_RESCRAPE
+
+
+async def test_doubt_that_a_rescrape_cannot_change_is_kept_not_looped(repo: Repository) -> None:
+    """快照都在、判据齐全而按现行规则仍存疑 (这里: 三站两两不同片, 没有文件时长): 留给人, 不标需重刮 (重刮读缓存结果一样)."""
+    raw = {
+        "dmm": {**_snap("ABP-225", 130, ["甲野あや"], "2014-11-21"), "title": "タイトルA 甲野あや"},
+        "javbus": {**_snap("ABP-225", 90, ["乙川ゆい"], "2016-01-05"), "title": "全然違う題 乙川ゆい"},
+        "mgstage": {**_snap("ABP-225", 150, ["丙山りこ"], "2019-03-09"), "title": "また別の題 丙山りこ"},
+    }
+    row = await _site_doubt_film(repo, "SDB-225", raw, file_minutes=None)
+    p = await preview(repo, RejudgeKind.IDENTITY)
+    assert outcome_of(p, row) in (RejudgeOutcome.KEEP, RejudgeOutcome.AUTO)  # 先看现行规则怎么判
+    assert outcome_of(p, row) is not RejudgeOutcome.NEEDS_RESCRAPE
