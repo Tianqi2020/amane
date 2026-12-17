@@ -535,3 +535,24 @@ async def test_full_refresh_skips_orphan_catalogs_and_settled_collab_series(repo
     assert [call.args[0] for call in source.list_works.await_args_list] == ["718"]
     assert kept.id is not None and orphan.id is not None
     assert result.result.refreshed == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_series_without_dmm_id_is_linked_by_its_films(repo: Repository) -> None:
+    """按名字查不到 DMM 系列 ID 的本地系列, 本地影片大多出现在某个清单里时关联到那个清单."""
+    await repo.upsert_metadata("SEED-001", series="种子系列")
+    seed = next(r for r in await repo.list_series_without_catalog() if r.name == "种子系列")
+    catalog = await repo.link_series_catalog(seed.id, "643", "僕と○○の異世界性活")
+    await repo.apply_series_works(
+        catalog.id or 0, [SeriesWork(number=f"AAA-00{i}", title="t", release="2020-01-01") for i in range(1, 5)]
+    )
+    for i in range(1, 4):
+        await repo.upsert_metadata(f"AAA-00{i}", series="異世界性活")
+    source = _source()  # r18 与 DMM 都查不到
+    target = next(r for r in await repo.list_series_without_catalog() if r.name == "異世界性活")
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload(series_id=target.id))
+
+    assert result.success and result.result is not None
+    assert (result.result.resolved, result.result.unresolved) == (1, 0)
+    assert await repo.get_series_catalog_id(target.id) == catalog.id

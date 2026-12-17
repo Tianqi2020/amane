@@ -29570,6 +29570,16 @@ export const SeriesCatalogCountsSchema = {
         limited: {
             type: 'integer',
             title: 'Limited'
+        },
+        limited_kinds: {
+            additionalProperties: {
+                type: 'integer'
+            },
+            propertyNames: {
+                $ref: '#/components/schemas/SeriesWorkKind'
+            },
+            type: 'object',
+            title: 'Limited Kinds'
         }
     },
     type: 'object',

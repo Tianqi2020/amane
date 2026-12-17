@@ -11,7 +11,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 
-from ...db.models import SeriesWorkStatus, TaskStatus, TaskType
+from ...db.models import SeriesWorkKind, SeriesWorkStatus, TaskStatus, TaskType
 from ...db.repos import LibraryCover, SeriesCatalogDetail, SeriesCatalogSummary
 from ...handlers import SeriesRefreshPayload
 from ...media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
@@ -70,7 +70,13 @@ def _image_fields(images: SeriesCatalogImageCache, number: str) -> _ImageFields:
     )
 
 
-def _counts(counts: Counter[SeriesWorkStatus], new: int, total: int, limited: int) -> SeriesCatalogCounts:
+def _counts(
+    counts: Counter[SeriesWorkStatus],
+    new: int,
+    total: int,
+    limited: int,
+    limited_kinds: Counter[SeriesWorkKind] | None = None,
+) -> SeriesCatalogCounts:
     return SeriesCatalogCounts(
         owned=counts[SeriesWorkStatus.OWNED],
         metadata_only=counts[SeriesWorkStatus.METADATA_ONLY],
@@ -78,6 +84,7 @@ def _counts(counts: Counter[SeriesWorkStatus], new: int, total: int, limited: in
         new=new,
         total=total,
         limited=limited,
+        limited_kinds=dict(limited_kinds or {}),
     )
 
 
@@ -89,7 +96,7 @@ def _summary_item(summary: SeriesCatalogSummary) -> SeriesCatalogItem:
         dmm_series_id=catalog.dmm_series_id,
         name=catalog.name,
         series=[SeriesCatalogSeries(id=s.id, name=s.name) for s in summary.series],
-        counts=_counts(summary.counts, summary.new, summary.total, summary.limited),
+        counts=_counts(summary.counts, summary.new, summary.total, summary.limited, summary.limited_kinds),
         refreshed_at=catalog.refreshed_at,
         error=catalog.refresh_error,
         subscribed=catalog.subscribed_at is not None,
@@ -125,7 +132,15 @@ def _detail_response(
         name=catalog.name,
         series=[SeriesCatalogSeries(id=s.id, name=s.name) for s in detail.series],
         counts=_counts(
-            counts, sum(1 for row in regular if row.work.is_new), len(regular), len(detail.works) - len(regular)
+            counts,
+            sum(1 for row in regular if row.work.is_new),
+            len(regular),
+            len(detail.works) - len(regular),
+            Counter(
+                SeriesWorkKind.EDITION if row.work.kind is SeriesWorkKind.ORIGINAL else row.work.kind
+                for row in detail.works
+                if row.limited
+            ),
         ),
         refreshed_at=catalog.refreshed_at,
         error=catalog.refresh_error,
@@ -183,20 +198,9 @@ async def list_series_catalogs(repo: RepoDep) -> SeriesCatalogListResponse:
     )
 
 
-@router.get("/by-series/{series_id}")
-async def get_series_catalog_by_series(
-    series_id: int,
-    repo: RepoDep,
-    images: ImagesDep,
-    include_hidden: Annotated[
-        bool, Query(description="是否带上非正片 (分割版、合集、重发、各种版本); 不带时 works 只有正片, counts 不变")
-    ] = True,
+async def _catalog_response(
+    catalog_id: int, repo: RepoDep, images: ImagesDep, *, include_hidden: bool
 ) -> SeriesGapsResponse:
-    if await repo.get_series_ref(series_id) is None:
-        raise HTTPException(status_code=404, detail="系列不存在")
-    catalog_id = await repo.get_series_catalog_id(series_id)
-    if catalog_id is None:
-        return SeriesGapsResponse(catalog=None, unresolved_reason=await repo.get_series_link_error(series_id))
     detail = await repo.get_series_catalog_detail(catalog_id)
     if detail is None:
         return SeriesGapsResponse(catalog=None, unresolved_reason=None)
@@ -211,6 +215,36 @@ async def get_series_catalog_by_series(
     return SeriesGapsResponse(
         catalog=_detail_response(detail, fields, library, include_hidden=include_hidden), unresolved_reason=None
     )
+
+
+@router.get("/by-catalog/{catalog_id}")
+async def get_series_catalog(
+    catalog_id: int,
+    repo: RepoDep,
+    images: ImagesDep,
+    include_hidden: Annotated[bool, Query(description="同 by-series")] = True,
+) -> SeriesGapsResponse:
+    """按清单取详情 (fork): 没有本地系列关联的清单 (孤儿清单) 也能进详情页."""
+    if await repo.get_series_catalog(catalog_id) is None:
+        raise HTTPException(status_code=404, detail="清单不存在")
+    return await _catalog_response(catalog_id, repo, images, include_hidden=include_hidden)
+
+
+@router.get("/by-series/{series_id}")
+async def get_series_catalog_by_series(
+    series_id: int,
+    repo: RepoDep,
+    images: ImagesDep,
+    include_hidden: Annotated[
+        bool, Query(description="是否带上非正片 (分割版、合集、重发、各种版本); 不带时 works 只有正片, counts 不变")
+    ] = True,
+) -> SeriesGapsResponse:
+    if await repo.get_series_ref(series_id) is None:
+        raise HTTPException(status_code=404, detail="系列不存在")
+    catalog_id = await repo.get_series_catalog_id(series_id)
+    if catalog_id is None:
+        return SeriesGapsResponse(catalog=None, unresolved_reason=await repo.get_series_link_error(series_id))
+    return await _catalog_response(catalog_id, repo, images, include_hidden=include_hidden)
 
 
 @router.put("/works/{work_id}/kind")
