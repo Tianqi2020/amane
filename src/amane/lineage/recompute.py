@@ -146,9 +146,11 @@ def stored_values(stored: Metadata) -> dict[str, Any]:
 
 
 def _equal(name: str, stored: Any, candidate: Any) -> bool:
-    """精确比较 (写法不同不算相等); 名单按顺序逐项比."""
+    """精确比较 (写法不同不算相等). 演员名单按顺序逐项比 (主演在前, 顺序有意义; 候选已是写库规整后的名单); 标签 / 导演只是顺序不同不算差异."""
     if name in NAME_LIST_FIELDS:
-        return [str(x) for x in (stored or [])] == [str(x) for x in (candidate or [])]
+        a = [str(x) for x in (stored or [])]
+        b = [str(x) for x in (candidate or [])]
+        return a == b if name == "actors" else sorted(a) == sorted(b)
     if name in NAME_FIELDS:
         return _text(stored) == _text(candidate)
     if name == "rating":

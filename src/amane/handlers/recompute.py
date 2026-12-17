@@ -213,6 +213,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                     "series": candidate.series,
                     "tags": list(candidate.tags),
                     "directors": list(candidate.directors),
+                    "actors": [a.name for a in candidate.actors],
                 },
                 raw=sb.raw,
                 field_sources=sb.outcome.field_sources,
