@@ -187,6 +187,7 @@ Worker 替换不取消运行中任务: `_rebuild()` 构建新 worker 后旧 work
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
+| `scraping.site_config.<站>.api_user` | 空 | stash-box 来源 (javstash / stashdb) 的站点用户名, 写入 User-Agent (站点规则); 与 `api_token` 一样标 `x-secret`, 缺任一项不发请求. 设置页只对这两站显示 `api_token` 与 `api_user` (`config/manager.py::_SITES_WITH_API_TOKEN` / `_SITES_WITH_API_USER`, 经 `x-visible-keys`, 前端无需另加代码) |
 | `actor_scraping.defer_slow_sites` | 开 | 演员刮削里 javdb 限速排队超上限就先放一边, 排补抓任务 |
 | `actor_scraping.defer_max_wait_seconds` | 20 | 上面的排队上限 (秒) |
 | `actor_scraping.cache_max_age_days` | 30 | 演员刮削按站复用库里快照 (`use_cache` 含 `metadata`) 的最长天数 (用户 12-16 定): 快照超过它就只对这个站重新请求 (请求不到仍退回旧快照并标 `_stale`), 没超过就复用. 快照时间: 第一层 `sources.db` 当前快照的 `snapshots.fetched_at` 优先, 没有取 `raw[站].fetched_at`, 都没有按过期. 0 = 不看时间. 已带失败 / 身份标记的快照仍按原规则 (`retry_decision`) 处理, 与它无关. 与 `scraping.minnano_film_page_reuse_days` 是两件事: 本项管演员刮削是否重抓某站快照; 后者管影片来源 `minnano_film` 能不能拿库里已留存的 minnano 演员页原文当「这位演员没有这部片」的依据, 只读已有页面、不触发演员刮削, 两者默认都是 30 天但各管各的 (演员快照过期重抓后, 留存页的观测时刻随之更新, 后者自然跟着新). 离线重算身份 (`ActorScrapePayload.offline`) 完全不联网, 也不看这个设置 |
