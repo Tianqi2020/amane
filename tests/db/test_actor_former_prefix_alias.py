@@ -26,7 +26,7 @@ async def test_former_prefix_is_stripped_when_the_rest_is_a_known_alias_of_the_s
 
 
 async def test_former_prefix_is_stripped_when_the_rest_appears_in_another_site_list(repo: Repository) -> None:
-    raw = {
+    raw: dict[str, dict[str, object]] = {
         "dmm": {"actors": [{"name": "新人かな（飯岡かなこ）"}]},
         "waap": {"actors": [{"name": "新人かな(元飯岡かなこ)"}]},
     }
