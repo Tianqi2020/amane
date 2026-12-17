@@ -33,7 +33,7 @@ from ..actor_lookup import CREATED_ACTORS_KEY
 from ..completeness import missing_condition, stats_columns
 from ..discard import DiscardRecord
 from ..facet_rules import RulesByKind
-from ..maker_lexicon import load_maker_lexicon  # (fork)
+from ..maker_lexicon import load_maker_lexicon, maker_origins  # (fork)
 from ..models import (
     Comment,
     FacetFilmRule,
@@ -710,6 +710,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """库里已有的片商 / 发行商写法, 判定复合写法「品牌/上级」能不能拆用 (``aggregate/maker_composite``); 只读, 短时间内共用缓存."""
         async with self._session() as session:
             return await load_maker_lexicon(session, fresh=fresh)
+
+    async def maker_origins(self, kind: FacetKind, names: Collection[str]) -> dict[str, set[str]]:  # (fork)
+        """复合名的原值 (指向它的别名规则的来源名、挂着它的影片的 DMM 原始写法), 见 ``db/maker_lexicon.maker_origins``."""
+        async with self._session() as session:
+            return await maker_origins(session, kind, names)
 
     async def load_rules_for_names(self, names: Mapping[FacetKind, Sequence[str]]) -> RulesByKind:
         """按候选名定向读取治理规则; 刮削在取值前用它折叠分类字段.
