@@ -497,7 +497,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     # --- 监视与任务引擎 ---
     "watcher.use_polling": ("tests/scheduler/test_watcher.py::TestFileWatcher::test_watch_polling_mode",),
     "watcher.poll_interval_seconds": (
-        "tests/scheduler/test_watcher_startup.py::test_poll_interval_reaches_observer_only_in_polling_mode",
+        "tests/config/test_watcher_poll_interval.py::test_poll_interval_reaches_observer_only_in_polling_mode",
     ),
     "watcher.media_extensions": ("tests/library/test_rules.py::test_is_video_media_uses_scan_extensions",),
     "worker.concurrency": (

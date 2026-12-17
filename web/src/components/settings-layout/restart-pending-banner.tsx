@@ -29,6 +29,7 @@ export function RestartPendingBanner() {
         <Text size="sm">{t("restartPending.banner", { count: fields.length, names })}</Text>
         {pending.data?.can_restart ? (
           <Button
+            style={{ flexShrink: 0 }}
             size="xs"
             color="yellow"
             variant="light"
@@ -38,7 +39,7 @@ export function RestartPendingBanner() {
             {t("restartPending.restartNow")}
           </Button>
         ) : (
-          <Text size="xs" c="dimmed">
+          <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>
             {t("restartPending.manual")}
           </Text>
         )}

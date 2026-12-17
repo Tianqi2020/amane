@@ -1971,7 +1971,7 @@
       },
       "poll_interval_seconds": {
         "label": "轮询间隔",
-        "description": "轮询模式下每隔多少秒检查一遍监视的目录 (秒)。片库在 NAS 上时间隔太短会一直占着 CPU；新文件最迟这么久后被发现。只在轮询模式开时生效, 改后需重启"
+        "description": "轮询模式下每隔多少秒检查一遍监视的目录 (秒). 片库在 NAS 上时间隔太短会一直占着 CPU, 新文件最迟这么久后被发现. 只在轮询模式开时生效"
       },
       "media_extensions": {
         "label": "媒体扩展名",
@@ -3141,11 +3141,11 @@
     }
   },
   "restartPending": {
-    "banner": "有 {{count}} 项设置要重启后才生效：{{names}}",
+    "banner": "有 {{count}} 项设置要重启后才生效: {{names}}",
     "separator": "、",
     "restartNow": "现在重启",
     "manual": "请手动重启 Amane",
-    "prompt": "刚保存的「{{names}}」要重启后才生效, 现在重启吗？",
+    "prompt": "刚保存的「{{names}}」要重启后才生效.",
     "later": "「{{names}}」要重启后才生效, 请手动重启 Amane。"
   },
   "savedHint": {

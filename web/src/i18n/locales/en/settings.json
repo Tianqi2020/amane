@@ -1971,7 +1971,7 @@
       },
       "poll_interval_seconds": {
         "label": "Polling Interval",
-        "description": "How often polling mode walks the watched folders (seconds). A short interval on a NAS library keeps a CPU busy; new files are picked up within this time. Only applies in polling mode; restart required"
+        "description": "How often polling mode walks the watched folders (seconds). A short interval on a NAS library keeps a CPU busy; new files are picked up within this time. Only applies in polling mode"
       },
       "media_extensions": {
         "label": "Media Extensions",
@@ -3154,14 +3154,14 @@
     "imported_other": "siteCookie.imported"
   },
   "restartPending": {
-    "banner": "{{count}} setting(s) take effect after a restart: {{names}}",
+    "banner": "{{count}} settings take effect after a restart: {{names}}",
     "separator": ", ",
     "restartNow": "Restart now",
     "manual": "Restart Amane manually",
-    "prompt": "\"{{names}}\" takes effect after a restart. Restart now?",
-    "later": "\"{{names}}\" takes effect after a restart. Please restart Amane manually.",
-    "banner_one": "restartPending.banner",
-    "banner_other": "restartPending.banner"
+    "prompt": "These settings take effect after a restart: {{names}}.",
+    "later": "These settings take effect after a restart: {{names}}. Please restart Amane manually.",
+    "banner_one": "{{count}} setting takes effect after a restart: {{names}}",
+    "banner_other": "{{count}} settings take effect after a restart: {{names}}"
   },
   "savedHint": {
     "tasks_one": "{{count}} task is running or queued. Its next steps use the new settings; steps already finished keep the old ones.",
