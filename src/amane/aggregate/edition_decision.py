@@ -21,12 +21,14 @@ from ..crawlers.editions import (
     EditionKind,
     cid_edition_kind,
     image_cid,
+    late_enough_for_reissue,
     marker_kind,
     source_edition,
     special_marker,
 )
 from ..crawlers.models import MediaMetadata
 from .identity import parse_date
+from .release_dates import has_reissue_suffix
 
 LENGTH_TOLERANCE_RATIO = 0.05
 LENGTH_TOLERANCE_MINUTES = 3
@@ -39,6 +41,8 @@ UHD_HEIGHT = 2160
 """4K 文件: 正常发售的原版没有这个分辨率, 视为重制."""
 
 _DELUXE = re.compile(r"豪華版|完全版|完全保存版|ディレクターズカット")
+
+_NFO_SITE = "local_nfo"
 
 PRODUCT_KINDS = frozenset(EditionKind)
 
@@ -73,10 +77,15 @@ def _tolerance(reference: float) -> float:
     return max(LENGTH_TOLERANCE_MINUTES, reference * LENGTH_TOLERANCE_RATIO)
 
 
+def _evidence(snapshots: Mapping[str, MediaMetadata]) -> dict[str, MediaMetadata]:
+    """能当日期证据的快照: 旧 NFO (``local_nfo``) 不是可靠来源, 它的日期不参与版次判定."""
+    return {key: data for key, data in snapshots.items() if key.split(":", 1)[0] != _NFO_SITE}
+
+
 def _earliest(snapshots: Mapping[str, MediaMetadata]) -> date | None:
     days = [
         d
-        for data in snapshots.values()
+        for data in _evidence(snapshots).values()
         for value in (data.release_physical, data.release_digital, data.release)
         if (d := parse_date(value)) is not None
     ]
@@ -85,7 +94,7 @@ def _earliest(snapshots: Mapping[str, MediaMetadata]) -> date | None:
 
 def _earliest_physical(snapshots: Mapping[str, MediaMetadata]) -> date | None:
     """各快照声明的实体发售日里最早的 (至少两个快照有实体日才有比较的意义)."""
-    days = [d for data in snapshots.values() if (d := parse_date(data.release_physical)) is not None]
+    days = [d for data in _evidence(snapshots).values() if (d := parse_date(data.release_physical)) is not None]
     return min(days) if len(days) >= 2 else None
 
 
@@ -95,6 +104,19 @@ def _deluxe_flags(snapshots: Mapping[str, MediaMetadata]) -> dict[str, bool]:
     if all(marked.values()) or not any(marked.values()):
         return dict.fromkeys(snapshots, False)
     return marked
+
+
+def _reissue_by_suffix_and_date(key: str, snapshots: Mapping[str, MediaMetadata]) -> bool:
+    """DMM 商品图的 cid 带再版后缀 (``so`` 等), 且它的日期比别的站 (或它自己的配信日) 晚一年以上: 再版. 单凭后缀不判 (B10 C2)."""
+    data = snapshots[key]
+    if not has_reissue_suffix(key, data):
+        return False
+    own = parse_date(data.release_physical) or parse_date(data.release_reissue) or parse_date(data.release)
+    others = [parse_date(data.release_digital)]
+    for other_key, other in _evidence(snapshots).items():
+        if other_key != key:  # 同组的镜像 (r18dev) 也是原版的证据, 只排除自己
+            others += [parse_date(other.release_physical), parse_date(other.release_digital), parse_date(other.release)]
+    return late_enough_for_reissue(own, others)
 
 
 def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionKind]:
@@ -116,6 +138,8 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
                     break
         if kind is None and deluxe.get(key):
             kind = EditionKind.SPECIAL
+        if kind is None and _reissue_by_suffix_and_date(key, snapshots):
+            kind = EditionKind.REISSUE
         if kind is None:
             unmarked[key] = data
         else:

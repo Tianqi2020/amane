@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from ..enums import Language, MetadataField
@@ -28,6 +28,8 @@ class TranslationEvent:
     cache_hit: bool
     translated_at: datetime | None
     retry_strategy: str | None = None
+    stored: str | None = None
+    """落库形态与 ``output`` 不同时的落库值 (``output`` 是带人名占位符的写法, 落库的是还原后的); 没有时落库值就是 ``output``."""
 
 
 _LOG: ContextVar[list[TranslationEvent] | None] = ContextVar("translation_log", default=None)
@@ -48,3 +50,15 @@ def emit(event: TranslationEvent) -> None:
     events = _LOG.get()
     if events is not None:
         events.append(event)
+
+
+def mark_stored(field: MetadataField, output: str, stored: str) -> None:
+    """最近一条 ``output`` 为这份输出的 ``field`` 事件: 记下落库值 ``stored`` (译文带人名占位符, 落库的是还原后的写法, 二者不同才记).
+    没套 ``translation_log()`` 或没有这样的事件时什么也不做."""
+    events = _LOG.get()
+    if events is None or stored == output:
+        return
+    for index in range(len(events) - 1, -1, -1):
+        if events[index].field is field and events[index].output == output:
+            events[index] = replace(events[index], stored=stored)
+            return

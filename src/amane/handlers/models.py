@@ -337,6 +337,10 @@ class ScrapeResult(BaseModel):
     """``reimport_reset`` 的刮削在写库前清掉的上一轮字段审核条数; 没清时不出现在载荷里."""
     translation_failed: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     """翻译已开启但失败、仍保留原文的字段名 (如 ``plot``); 无失败时不出现在载荷里. 可据此重刮."""
+    kept_for_model: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """离线采用时保留了库里原值的字段名, 原因是它们要调模型才算得出 (而离线不允许); 其余字段照常写入. 没有时不出现在载荷里."""
+    kept_offline: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+    """离线采用时保留了库里原值的图片字段名, 原因是离线不联网 (不物化图片、不核对封面); 图片的变化由「重挑海报」(parts=images) 单独处理. 没有时不出现在载荷里."""
     translation_ran: bool = Field(default=True, exclude_if=lambda v: v)
     """这次刮削是否跑了翻译 (有翻译器). 没跑 (翻译器未启用) 才写进载荷为 ``false``; 旧结果没有此键, 按「跑了」处理.
     没跑翻译的刮削不算补译, 不会清掉同一影片之前的翻译失败标记."""

@@ -21,6 +21,8 @@ from amane.crawlers.editions import (
     pick_by_duration,
     special_marker,
     special_title,
+    strip_edition_markers,
+    strip_markers,
     tight_runtime,
     url_names_number,
 )
@@ -339,6 +341,10 @@ class TestMarkers:
             ("作品名 特典映像収録", "特典映像"),
             ("未公開映像あり", "未公開映像"),
             # 不是特典标记.
+            ("ABP-576 ○○○3＋未公開映像DVD付き", None),  # 随盘附赠的另一张盘是包装 (B10 C3)
+            ("作品名 特典DVD付き", None),
+            ("作品名 特典ディスク", None),
+            ("作品名 特典映像DVD付き", None),
             ("SDDE-733.mp4", None),
             ("SDDE-733-C.mp4", None),
             ("SDDE-733VR.mp4", None),
@@ -560,3 +566,13 @@ def test_is_edition_label_series(name: str | None, expected: bool) -> None:
     from amane.crawlers.editions import is_edition_label_series
 
     assert is_edition_label_series(name) is expected
+
+
+def test_bonus_disc_title_is_not_a_special_edition() -> None:
+    """ABP-576: 「…3＋未公開映像DVD付き」是随盘附赠的另一张盘, 本编不变; 标记去掉后标题与普通版一致."""
+    assert not special_title("タイトル3＋未公開映像DVD付き")
+    assert strip_markers("タイトル3＋未公開映像DVD付き") == strip_markers("タイトル3")
+    assert strip_edition_markers("タイトル3＋未公開映像DVD付き") == "タイトル3"
+    assert special_title("タイトル 未公開映像収録")
+    product = EditionProduct("abp576", suffix="x", same_number=False, title="タイトル3＋未公開映像DVD付き")
+    assert classify(product, []) is EditionKind.PACKAGING

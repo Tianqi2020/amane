@@ -6,7 +6,8 @@
 
 - 旧 NFO 不是依据, 这里只看网上各站的日期.
 - 声明了 ``release_physical`` 的站才给实体日; 只给 ``release`` 的站 (javbus 实测是配信口径) 不当实体日, 只作对照.
-- 再版日不当实体日: DMM 通販商品的图片 cid 带 ``so`` / ``dod`` 等后缀, 或快照的版次判为包装版 / 再版时, 它的「实体日」记为再版日;
+- 再版日不当实体日: 快照的版次判为包装版 / 再版时, 它的「实体日」记为再版日; DMM 通販商品的图片 cid 带 ``so`` / ``dod`` 等后缀时只是线索,
+  还要它的日期比别的独立站的日期晚 ``REISSUE_GAP_DAYS`` 天以上才当再版日 (``nsps675so`` 与各站同日, 不是再版);
   某站的实体日比它自己的配信日晚 ``REISSUE_GAP_DAYS`` 天以上、而别的独立站给出接近该配信日的实体日时, 也丢掉当再版日.
 - 各站实体日不一致时, 取有 ``MIN_INDEPENDENT_SITES`` 个以上独立站点组支持的最早日期; 没有这样的日期时按取值顺序取第一个.
 - 选定的值只有一个独立来源、而且与别的来源的日期相差 ``REVIEW_GAP_DAYS`` 天以上时, 记成待人工审 (值仍照取).
@@ -16,7 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
-from ..crawlers.editions import EditionKind, image_cid, is_reissue_cid, source_edition
+from ..crawlers.editions import EditionKind, image_cid, is_reissue_cid, late_enough_for_reissue, source_edition
 from ..crawlers.models import MediaMetadata
 from .actor_merge import site_group
 from .identity import DATE_AGREE_DAYS, parse_date
@@ -40,6 +41,8 @@ class DateSource:
     undeclared: str | None = None
     """没声明种类的 ``release`` (只在 ``physical`` / ``digital`` 都没有时才有): 只作对照."""
     reissue: str | None = None
+    suffix_clue: bool = False
+    """DMM 商品图的 cid 带再版后缀 (``so`` 等): 只是线索, ``physical`` 是否真是再版日要看别的站的日期 (``_drop_reissue_like``)."""
 
     @property
     def group(self) -> str:
@@ -68,29 +71,45 @@ class PickedDates:
     review: ReleaseReview | None = None
 
 
-def is_reissue_snapshot(key: str, data: MediaMetadata) -> bool:
-    """这个快照的实体日是再版日: 已另存 ``release_reissue``、快照版次是包装 / 再版, 或 DMM 商品图的 cid 带再版后缀 (旧快照没有前者)."""
-    if data.release_reissue:
-        return True
-    own = source_edition(data.edition)  # 引擎推断后写进旧快照的版次不算来源事实
-    if own is not None and own.kind in _REISSUE_EDITIONS:
-        return True
-    if key.split(":", 1)[0] != "dmm":
+_CID_SITES = frozenset({"dmm", "r18dev"})
+"""商品图地址里带 DMM cid 的站 (r18dev 是 DMM 商品的镜像)."""
+
+
+def has_reissue_suffix(key: str, data: MediaMetadata) -> bool:
+    """DMM 商品图的 cid 带再版后缀 (``REISSUE_SUFFIXES``): 只是线索, 不单独判再版 (要日期证据, 见 ``_drop_reissue_like``).
+    r18dev 镜像的是 DMM 的商品号 (图片地址里同样是 DMM 的 cid), 按同一口径识别."""
+    if key.split(":", 1)[0] not in _CID_SITES:
         return False
     urls = [*data.thumb_urls, *data.poster_urls]
     return any((cid := image_cid(url)) is not None and is_reissue_cid(cid) for url in urls)
+
+
+def is_reissue_snapshot(key: str, data: MediaMetadata) -> bool:
+    """这个快照的实体日是再版日: 快照版次是包装 / 再版, 或另存了 ``release_reissue`` (带再版后缀 cid 的 DMM 快照除外: 旧代码单凭后缀把日期
+    挪进了 ``release_reissue``, 现在要日期证据才算, 见 ``source_of``)."""
+    if has_reissue_suffix(key, data):
+        own = source_edition(data.edition)
+        return own is not None and own.kind in _REISSUE_EDITIONS
+    if data.release_reissue:
+        return True
+    own = source_edition(data.edition)  # 引擎推断后写进旧快照的版次不算来源事实
+    return own is not None and own.kind in _REISSUE_EDITIONS
 
 
 def source_of(key: str, data: MediaMetadata) -> DateSource | None:
     """把快照整理成 ``DateSource``; 没有任何日期返回 ``None``."""
     physical, digital = data.release_physical, data.release_digital
     reissue = data.release_reissue
-    if physical and is_reissue_snapshot(key, data):
+    clue = False
+    if (physical or reissue) and has_reissue_suffix(key, data) and not is_reissue_snapshot(key, data):
+        # 再版后缀只是线索: 日期先当实体日, 由 ``pick_dates`` 按别的站的日期决定要不要丢 (旧快照把它挪进了 release_reissue, 也捡回来).
+        physical, reissue, clue = physical or reissue, None, True
+    elif physical and is_reissue_snapshot(key, data):
         reissue, physical = reissue or physical, None
     undeclared = data.release if not (physical or digital or reissue) else None
     if not (physical or digital or reissue or undeclared):
         return None
-    return DateSource(key, physical, digital, undeclared, reissue)
+    return DateSource(key, physical, digital, undeclared, reissue, clue)
 
 
 def _days(a: str | None, b: str | None) -> int | None:
@@ -104,10 +123,24 @@ def _near(a: str, b: str) -> bool:
 
 
 def _drop_reissue_like(sources: Sequence[DateSource]) -> tuple[list[DateSource], list[tuple[str, str]]]:
-    """实体日比它自己的配信日晚一年以上、而别的独立站有接近该配信日的实体日: 丢掉 (再版日)."""
+    """丢掉再版日: (1) 带再版后缀线索的站, 实体日比别的站的日期 (实体 / 配信 / 没声明种类, 含 DMM 镜像) 晚一年以上; (2) 实体日比它自己的配信日晚
+    一年以上、而别的独立站有接近该配信日的实体日."""
     kept: list[DateSource] = []
     dropped: list[tuple[str, str]] = []
     for source in sources:
+        if source.suffix_clue and source.physical:
+            others = [
+                parse_date(day)
+                for other in sources
+                if other.key != source.key  # 同组的镜像 (r18dev 是 DMM 原版商品的镜像) 也是「原版」的证据, 只排除自己
+                for day in (other.physical, other.digital, other.undeclared)
+                if day
+            ]
+            others.append(parse_date(source.digital))  # 同一站自己的配信日 (原版的上架日) 也算证据
+            if late_enough_for_reissue(parse_date(source.physical), others):
+                dropped.append((source.key, source.physical))
+                kept.append(DateSource(source.key, None, source.digital, None, source.physical))
+                continue
         if source.physical and source.digital:
             gap = _days(source.physical, source.digital)
             if gap is not None and gap > REISSUE_GAP_DAYS:
