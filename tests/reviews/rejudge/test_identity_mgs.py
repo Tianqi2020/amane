@@ -16,8 +16,8 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.asyncio
 
-DMM = {"dmm": {"runtime": 224}}
-MGS = {"mgstage": {"runtime": 260}}
+DMM: dict[str, dict[str, object]] = {"dmm": {"runtime": 224}}
+MGS: dict[str, dict[str, object]] = {"mgstage": {"runtime": 260}}
 TOL = {"tolerance_percent": 10.0, "tolerance_minutes": 5.0}
 
 
