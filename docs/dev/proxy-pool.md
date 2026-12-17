@@ -6,7 +6,8 @@
 
 - `network.proxy_exits: dict[名字, ProxyExit]`: `url` (带协议; 含密码, 按 `x-secret-bound-to` 随地址绑定, 改地址要走 rebind 确认)、`region` (`jp` / `other` / `unknown`)、`enabled`、`max_concurrency` (默认 8, 全部站点合计)、`egress_group` (公网 IP 相同的出口填同一组名: 冷却与限速合并计算; 留空 = 名字加地址摘要, 即各自独立, 改了地址就是另一个出口). 名字限小写字母 / 数字 / `_` / `-`, `direct` 与 `global` 保留. 名字校验、账号站校验与 wayback 默认值的补缺在 `config/proxy_exits.py`, `ProxyExit` 本身在 `config/manager.py` (要继承 `SettingsModel`).
 - 站点 `SiteConfig` 新增四个字段 (放在类末尾): `proxy_exits` (有序出口列表, 元素可写池里的名字、`direct`、`global`、`@pool`=池里全部可用出口; 留空 = 沿用 `use_proxy` / `proxy`)、`rate_limit_scope` (`site` / `exit`, `exit` = 每个出口各按站点限速算一份)、`sticky_exit`、`exit_region` (`any` / `jp` / `non_jp`; `direct` 与 `global` 地区未知, 选了 jp / non_jp 就不参与). 后三项在设置页只有该站配了 `proxy_exits` 时才显示 (`x-visible-when` 的 `non_empty` 写法).
-- `javdb` / `javlibrary`: 构建时强制 `rate_limit_scope=site` 与 `sticky_exit=true` (登录态与按账号限速); 配置校验也拒绝 `exit`.
+- `javdb` / `javlibrary`: 构建时强制 `rate_limit_scope=site` 与 `sticky_exit=true` (登录态与按账号限速); 配置校验也拒绝 `exit`. **一个账号固定一个出口**: `proxy_exits` 展开后多于一个时只用第一个 (`@pool` 即池里第一个, 记 warning `proxy exit account site single`), 出口断了只等或跳过, 不换 IP; 设置页的出口选择器对它们只能选一个、不提供「池里全部」(`x-single-keys`). 不报配置错误, 免得旧设置启动不了.
+- `network.default_exits` (无账号站默认出口, 写法同站点的 `proxy_exits`, 默认空 = 不启用): 站点**没配自己的出口、原本走全局代理 (`use_proxy` 开、没填 `proxy`)、没配 cookie**, 且不是账号站时, 改走这些出口, `rate_limit_scope=exit`、非粘性 (每个出口各一份站点限速, 请求交给在途最少的出口). 站点的 `exit_region` 照样过滤. 一个 host 只要被不适用的站点用到 (配了 cookie / 专用代理 / 直连 / 自己的出口 / 账号站), 就不给它加默认出口, 免得带 cookie 的请求换了 IP. 要日本 IP 的站 (DMM 等) 也会走默认出口, 只填与全局代理同地区的出口.
 - `wayback_dmm` / `wayback_official` / `wayback_mgstage` 默认 `proxy_exits=["direct", "@pool"]`、`rate_limit_scope="exit"`: 多一个不经代理的独立 IP. **池里没有任何启用的出口时不建路由 (`from_config` 返回 `None`), 全部走旧路径**, 即不配置 `proxy_exits` 时行为与旧版完全一致.
 - 浏览器渲染与 solver 不走出口池, 仍按 `network.proxy` / 站点 `proxy`.
 
@@ -18,7 +19,14 @@
 - **不可达**按 (出口, host) 记 (60 秒, 连续再失败 300 秒), 条件: curl 码 5 / 7 / 97, 或 28 且消息是「Connection timed out」(连代理超时); 经代理的隧道超时 (如 `CONNECT aborted`) 是目标站的事, 不算. **直连永远不标记, 计划里只有一个出口时也不标记** (保持原来的重试次数). 钉住出口的请求遵守同样规则, 只标记不换. 可标记时粘性站点也换出口.
 - 全部出口冷却时: 最早恢复不超过 30 秒就等, 否则抛 `ExitsUnavailable` (`net/exit_errors.py`, `RequestError` 子类) 429 `exits_cooling`; 全部不可达抛 CURL 类 `exits_down`. `WebClient._send` 只对 `ExitsUnavailable` 原样上抛, 其它 `RequestError` 照旧处理.
 - 调用方把 429 放进 `fail_fast_statuses` (存档来源) 或请求被 `pin_exit` 钉住时, `WebClient` 不冷却也不换出口 (由调用方的门处理, 避免双重计数); 单出口的存档仍走旧 `ArchiveGate`, 行为不变.
+- **Cloudflare 质询** (`cf-mitigated: challenge` 头, 或质询状态码加质询页正文, 判定同 `_is_cloudflare_challenge`): 计划里不止一个出口且非粘性时, 该出口组在这个 host 上暂停 1 / 2 / 4 小时 (`BLOCK_LADDER`, 连续再遇到升档, 冷却记录与 429 共用, 状态说明写 `challenge @ host`), 立即换出口重发; 调用方要求质询立即失败 (`challenge_fails_fast`, 转浏览器) 时也先换完出口再交回. 粘性站点 (账号站、登录态) 与单出口不暂停, 照原路径交给浏览器 / solver. 没有质询特征的 403 是站点的事, 不归咎出口.
 - 限速器按 `rate_limit_scope=exit` 以 (主机, 出口组) 为键; `rate_limit_scope=site` 仍以主机为键.
+
+## 限速桶
+
+限速在项目层面按 (站点, 账号, 出口) 各算一份, 跨任务共享: 账号站一个账号一个出口, 就是一份 (javdb 默认 10~30 秒一次、每小时 240、每天 2400); 无账号站配了多个出口 (自己的 `proxy_exits` 加 `rate_limit_scope=exit`, 或 `network.default_exits`) 就每个出口一份. 任务层不再为限速占着工作位: 请求全在桶前排队满 3 秒的任务让出工作位 (见 [task-system.md](task-system.md)「工作位软让位」), 桶前按任务优先级放行 (`concurrency/priority.py`).
+
+`net/bucket_stats.py` 的 `BucketStats` 只做观测: `WebClient._send` 在选好出口后 `enter_wait(主机, 出口标签)`, 拿到许可时 `exit_wait` + `sent`, 中途失败 / 取消时 `exit_wait`. 出口标签: 池内是出口名, 池外是 `direct` / `site` / `global`. 发出数按分钟存最近 24 小时. 它挂在 `ExitHealth.extra("bucket_stats", ...)` 上 (会话级, 跨热重载保留, 重启清零), `build_network_stack` 传给 `WebClient(bucket_stats=)`. 存档门与主机门在 `WebClient` 之外的排队不计入.
 
 ## 存档门
 
@@ -35,5 +43,5 @@
 ## 观测与界面
 
 - http exchange 的 `exit` 字段: 池内记出口名, 池外记 `direct` / `site` / `global`. 日志只写出口名, 不写地址; `ExitSpec.proxy` 不进 `repr`; 池出口地址里的 `?token=` 之类 query 凭据由 `secret_scrub` 登记脱敏.
-- `GET /api/network/exits` 返回当前路由在用的出口的不可达秒数 (取各 host 的最大值) 与各主机冷却秒数 (进程内状态, 重启清空); 网络设置页「代理池」块顶部的「出口状态」卡片每 15 秒刷新.
-- 站点设置的出口选择器 (`ProxyExitPicker`) 与「浏览器后端」同形态: 可拖动排序的芯片, 未选项是虚线「+ 名字」芯片. 选项取自**已保存**的 `network.proxy_exits`; 名字不在池里时黄色提示, 条目照留.
+- `GET /api/network/exits` 返回当前路由在用的出口的不可达秒数 (取各 host 的最大值) 与各主机冷却秒数 (进程内状态, 重启清空), 以及 `buckets`: 各限速桶 (主机 × 出口标签) 现在的排队数与近 1 小时 / 24 小时发出数 (排队多的在前; 24 小时内没发过、也没人排队的不列); 网络设置页「代理池」块顶部的「出口状态」卡片每 15 秒刷新, 限速桶最多列 20 行.
+- 站点设置的出口选择器 (`ProxyExitPicker`, 也用于 `network.default_exits`) 与「浏览器后端」同形态: 可拖动排序的芯片, 未选项是虚线「+ 名字」芯片. 选项取自**已保存**的 `network.proxy_exits`; 名字不在池里时黄色提示, 条目照留.

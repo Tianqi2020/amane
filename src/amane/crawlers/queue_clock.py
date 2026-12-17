@@ -13,12 +13,12 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
-import structlog
+from ..concurrency.net_activity import net_waiting  # (fork) 任务层让位
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Generator
+    from collections.abc import AsyncGenerator, Generator
 
-logger = structlog.get_logger()
+    from ..concurrency.priority import PrioritySemaphore
 
 
 class QueueClock:
@@ -27,30 +27,17 @@ class QueueClock:
     def __init__(self) -> None:
         self._total = 0.0
         self._since: float | None = None
-        self.listener: Callable[[QueueClock], None] | None = None
-        """(fork) 开始 / 结束排队时调用 (工作位软让位用, 见 ``scheduler/slot_park.py``); 默认没有."""
         self.abort: str | None = None
         """门放弃这个任务最近一次请求的原因 (``queue_timeout`` 排队超限 / ``cooldown`` 门在限速冷却); 之后有请求在门里成功就清掉,
         所以只有最终失败确实出在门上时才留着."""
 
     def begin(self, now: float | None = None) -> None:
         self._since = time.monotonic() if now is None else now
-        self._notify()  # (fork)
 
     def end(self, now: float | None = None) -> None:
         if self._since is not None:
             self._total += (time.monotonic() if now is None else now) - self._since
             self._since = None
-            self._notify()  # (fork)
-
-    def _notify(self) -> None:
-        """(fork) 监听出错不能连累请求: 记日志后吞掉."""
-        if self.listener is None:
-            return
-        try:
-            self.listener(self)
-        except Exception:
-            logger.exception("queue clock listener failed")
 
     @property
     def queueing(self) -> bool:
@@ -84,20 +71,22 @@ def queue_wait() -> Generator[None]:
     """(fork) 块内的等待记进当前上下文的 ``QueueClock`` (没有时间钟、或已在记排队时什么都不做): 包住「等锁 / 等信号量」的那一步 (只包等待, 不包持有).
 
     浏览器 / solver 的 scope 锁与全局信号量用它, 否则 javlibrary 在 solver 前排队的时间会被当成自己的取回用时, 撞上第三段的取回时限.
+    同时记进本任务的排队数 (``concurrency/net_activity``): 请求全在排队时 worker 让出工作位, 与有没有时间钟无关.
     """
-    clock = current_queue_clock()
-    if clock is None or clock.queueing:
-        yield
-        return
-    clock.begin()
-    try:
-        yield
-    finally:
-        clock.end()
+    with net_waiting():
+        clock = current_queue_clock()
+        if clock is None or clock.queueing:
+            yield
+            return
+        clock.begin()
+        try:
+            yield
+        finally:
+            clock.end()
 
 
 @asynccontextmanager
-async def queued_semaphore(semaphore: asyncio.Semaphore) -> AsyncGenerator[None]:
+async def queued_semaphore(semaphore: asyncio.Semaphore | PrioritySemaphore) -> AsyncGenerator[None]:
     """(fork) ``async with semaphore`` 的替身: 取得信号量之前的等待记进 ``QueueClock``, 持有期间不记."""
     with queue_wait():
         await semaphore.acquire()

@@ -53,7 +53,7 @@ from ..aggregate.reconcile import (
     snapshot_actor_names,
     split_sites_by_nfo,
 )
-from ..aggregate.rescue import CostarReason, CostarStatus, evidence_raw, is_rescue_snapshot, written_raw
+from ..aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, evidence_raw, is_rescue_snapshot, written_raw
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
@@ -684,7 +684,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         async def check_costar_identity(
             ids_by_name: Mapping[str, Collection[int]],
         ) -> dict[str, tuple[str, frozenset[str]]]:
-            return await self._repo.costar_identity_check(ids_by_name, payload.number)
+            checked = await self._repo.costar_identity_check(ids_by_name, payload.number)
+            for name in await self._repo.costar_male_names(list(ids_by_name)):  # (fork) 别的影片里有明确男优证据的不收
+                checked[name] = (CostarIdentity.MALE.value, frozenset())
+            return checked
 
         if payload.legacy_nfo and file is None:
             return TaskResult(success=False, error="旧 NFO 导入需要视频文件")
