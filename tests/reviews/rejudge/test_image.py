@@ -370,7 +370,9 @@ async def test_portrait_primary_lifts_landscape_and_closes_all_rows_then_undoes_
     # 第二层: 封面顺序的改动有 thumb_urls 的记录, steps 是 JSON 文本 (note_source 传 list 曾让写入失败: sqlite 不能绑定 list)
     store = lineage_runtime.get_store()
     assert store is not None
-    rows = [r for r in await store.rows("field_values") if r["field"] == "thumb_urls" and r["origin"] == "cover_rejudge"]
+    rows = [
+        r for r in await store.rows("field_values") if r["field"] == "thumb_urls" and r["origin"] == "cover_rejudge"
+    ]
     assert [r["value"] for r in sorted(rows, key=lambda r: r["item_index"])] == [json.dumps(u) for u in meta.thumb_urls]
     assert all(isinstance(r["steps"], str) and isinstance(json.loads(r["steps"]), list) for r in rows)
     for row_id in (mism, local_row):
