@@ -123,6 +123,7 @@ from .identity import (
     WitnessDecision,
     WitnessReport,
     WitnessStrength,
+    actor_entity_scope,
     build_views,
     compare_views,
     decision_basis,
@@ -137,6 +138,7 @@ from .identity import (
     released_status,
     unverified_authorities,
     witness_excludes_new_sites,
+    witness_may_act_on,
     witness_relation,
 )
 from .maker_composite import MakerLexicon, normalize_makers, part_names, split_resolved_maker
@@ -179,6 +181,8 @@ from .rescue import (
     runtime_unmatched,
     triggers,
 )
+from .same_number_cache import check_note as same_number_check_note
+from .same_number_cache import needs_recheck as needs_same_number_recheck
 from .special_edition import apply_special_edition_tag
 from .stale import (
     IDENTITY_DEMOTED,
@@ -862,6 +866,7 @@ async def execute_graph(
 
     queried: set[tuple[FacetKind, str]] = set()
     await _fetch_phase(state, first, query, crawlers, snapshots, None)
+    await _load_identity_names(load_actor_identity, state, first)
     _check_identity(graph, state, first, crawlers)
     rules = await _load_rules(load_rules, graph, state, queried)
     await _load_actor_identity(load_actor_identity, graph, state)
@@ -881,6 +886,7 @@ async def execute_graph(
             barred=state.image_barred,
         )
         await _fetch_phase(state, second, query, crawlers, snapshots, partial)
+        await _load_identity_names(load_actor_identity, state, second)
         if _check_identity(graph, state, second, crawlers):
             # 第二段的权威站与第一段锚定的主群冲突: 第一段的排除全部转为存疑, 第一段已定的标量按全部结果重新取值.
             state.result = AggregatedMetadata(number=state.number)
@@ -1040,6 +1046,7 @@ async def _fallback_round(
         partial = copy.deepcopy(state.result) if index else None
         await _fetch_phase(state, group, query, crawlers, snapshots, partial, routed=False)
         _discard_mismatched(state, group, query)
+        await _load_identity_names(load_actor_identity, state, group)
         _check_identity(graph, state, group, crawlers)
     for node in nodes:
         current().note_fallback_route(node.cache_key)
@@ -1100,7 +1107,27 @@ def _prefix_routed(crawler: object) -> bool:
     return isinstance(crawler, PrefixRoutedCrawler) and crawler.routes_by_prefix()
 
 
+async def _load_identity_names(
+    load: LoadActorIdentity | None, state: ExecutionState, phase_nodes: Sequence[FetchNode]
+) -> None:
+    """(fork, A1) 站级身份核对前把这一段各站与旧 NFO 的演员名交给演员库查实体, 演员比对才能认出旧艺名 / 现艺名是同一人.
+    只有 2 个以上来源有演员时才查 (同 ``_load_actor_identity``); 已查过的名字不重复查."""
+    lists = [data.actors for node in phase_nodes if (data := state.fetched.get(node.cache_key)) and data.actors]
+    if state.witness is not None and state.witness.nfo is not None and state.witness.nfo.actors:
+        lists.append(state.witness.nfo.actors)
+    if len(lists) < MIN_SOURCES_FOR_ACTOR_LOOKUP:
+        return
+    await _load_names_identity(load, state, lists)
+
+
 def _check_identity(
+    graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode], crawlers: Mapping[str, CrawlerLike]
+) -> bool:
+    with actor_entity_scope(state.actor_identity):
+        return _check_identity_scoped(graph, state, phase_nodes, crawlers)
+
+
+def _check_identity_scoped(
     graph: FetchGraph, state: ExecutionState, phase_nodes: Sequence[FetchNode], crawlers: Mapping[str, CrawlerLike]
 ) -> bool:
     """站级身份核对: 把认成另一部片的站排除. 第一段完整核对定出主群, 第二段新站只和既有主群比.
@@ -1114,6 +1141,7 @@ def _check_identity(
     keys = [(node.site, node.cache_key) for node in phase_nodes]
     forced: dict[str, SiteExclusion] = {}
     held: dict[str, SiteExclusion] = {}
+    witness_disputed: dict[str, SiteExclusion] = {}
     if state.witness is not None:
         all_views = build_views((n.site, state.fetched.get(n.cache_key)) for n in graph.nodes)
         state.released_invalid.update(released_status(all_views, state.witness.released).invalid)
@@ -1130,11 +1158,18 @@ def _check_identity(
         rest: list[SiteView] = []
         decision = state.witness_report.decision
         for view in views:
-            if witness_relation(state.witness, view, decision) is Relation.DIFFERENT:
+            if witness_relation(state.witness, view, decision) is not Relation.DIFFERENT:
+                rest.append(view)
+            elif witness_may_act_on(
+                view, state.witness_report, state.witness, [v for v in all_views if v.site in state.main_sites]
+            ):
                 (held if decision is WitnessDecision.HELD else forced)[view.site] = exclude_by_witness(
                     view, state.witness, state.main_sites, decision
                 )
             else:
+                # (fork, A1) 只有旧 NFO 时不处置权威站: 记存疑, 照站与站之间的口径核对.
+                witness_disputed[view.site] = exclude_by_witness(view, state.witness, state.main_sites, decision)
+                witness_disputed[view.site].needs_review = True
                 rest.append(view)
         views = rest
     elif state.witness is not None and state.main_sites:
@@ -1147,6 +1182,7 @@ def _check_identity(
     if views:
         reopened, found, disputed = _judge_phase(graph, state, views, phase_nodes, crawlers)
     found = {**found, **forced}
+    disputed = {**witness_disputed, **disputed}
     if forced and state.witness_report is None:
         state.witness_report = WitnessReport(
             WitnessDecision.DURATION,
@@ -2490,6 +2526,16 @@ async def _fetch_one(
             cached = None
         elif decision == "retry":
             retry_first = True
+        elif needs_same_number_recheck(
+            cached,
+            query.file_duration,
+            bool(getattr(crawlers.get(site), "picks_by_file_evidence", False)),
+            [snap for snap in db_cache.values() if isinstance(snap, Mapping)],
+            local=bool(getattr(crawlers.get(site), "local_mirror", False)),
+        ):
+            # (fork) 旧代码只取第一条留下的快照, 有可能是同号另一部片的迹象: 先重新请求一次按证据挑 (请求不到才退回旧快照).
+            current().info("site snapshot not picked by file duration, refetching", site=site, lang=lang)
+            retry_first = True
 
     def _use_cached(*, hit: bool) -> tuple[FetchNode, MediaMetadata | None] | None:
         try:
@@ -2600,6 +2646,13 @@ async def _fetch_one(
             return reused
         return node, None
     normalized = _normalize_source_text(fetched)
+    if (
+        query.file_duration is not None
+        and getattr(crawler, "picks_by_file_evidence", False)
+        and not normalized.same_number_check
+    ):
+        # (fork) 知道文件时长、来源按证据挑过同号的哪一部: 快照记下, 缓存模式据此不再重新请求 (见 aggregate/same_number_cache).
+        normalized.same_number_check = same_number_check_note(query.file_duration)
     if normalized.source_url and site != SiteName.LOCAL_NFO:
         # 去掉搜索名次等跟踪参数 (dmm 的 ``i3_ord``): 同一部片内容不变时每次刮削的 payload 哈希才稳定. 这个规范值同时进 raw
         # 与第一层快照, 两层算哈希用的是同一份, 口径不变. 旧 NFO (local_nfo) 没有页面, ``source_url`` 是它唯一留着的原网址: 不规范化.
