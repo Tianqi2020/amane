@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,9 +29,12 @@ from ...db.models import (
 )
 from ...enums import MetadataField
 from ...handlers.cover_review import NOT_COMPARABLE_NOTE, SELF_IDENTIFIED_NOTE
+from ...lineage import runtime as lineage_runtime
 from ...lineage.guard import lineage_write, note_source
+from ...lineage.store import VALUES
 from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE, CoverFacts, distance, read_cover
 from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lift
+from ...media.cover_ratio import short_hash
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
@@ -158,6 +162,36 @@ async def _facts_of(store: ResourceStore | None, url: str) -> CoverFacts | None:
     return await asyncio.to_thread(read_cover, path) if path is not None else None
 
 
+async def lift_exclusions(meta: Metadata) -> set[str] | None:
+    """第二层记录里不能提成主选的封面网址: 降级站 (``demoted_fallback``)、被禁用站 (``barred:``) 和比例被换掉的 (``ratio_gate:rejected:``).
+
+    ``thumb_urls`` 里没有第二层记录的网址也算不能提 (来历不明); 读不到第二层或这个字段没有记录时返回 ``None`` (不提前)."""
+    store = lineage_runtime.get_store()
+    if store is None or meta.id is None:
+        return None
+    try:
+        rows = await store.rows(VALUES, {"metadata_id": meta.id, "field": str(MetadataField.THUMB_URLS)})
+    except Exception:  # 第二层读失败不挡重审, 只是不提前
+        return None
+    if not rows:
+        return None
+    known: set[str] = set()
+    out: set[str] = set()
+    rejected: set[str] = set()
+    for row in rows:
+        url = row.get("resource_url")
+        steps = [str(x) for x in json.loads(row["steps"])] if row.get("steps") else []
+        for step in steps:
+            if step.startswith("ratio_gate:rejected:"):
+                rejected.add(step.rsplit(":", 1)[-1])
+        if isinstance(url, str):
+            known.add(url)
+            if any(x == "demoted_fallback" or x.startswith("barred:") for x in steps):
+                out.add(url)
+    out.update(u for u in meta.thumb_urls if u not in known or short_hash(u) in rejected)
+    return out
+
+
 async def plan_cover_lift(
     rows: Sequence[ImageReview],
     meta: Metadata,
@@ -176,7 +210,10 @@ async def plan_cover_lift(
                 sizes.setdefault(str(cand.get("url")), size)
     if store is not None:
         sizes.update(await cached_sizes(store, [u for u in urls if u not in sizes]))
-    lift = find_lift(urls, sizes)
+    excluded = await lift_exclusions(meta)
+    if excluded is None:
+        return None
+    lift = find_lift(urls, sizes, excluded)
     if lift is None:
         return None
     locked = {*meta.locked_fields, *meta.user_locked_fields}
@@ -203,6 +240,8 @@ async def plan_cover_lift(
         if not near:
             return LiftBlocked(f"{head}; 横图候选之间也都对不上, 留给人看")
     for row in rows:
+        if row.kind is ImageReviewKind.LOW_RESOLUTION and "海报的裁切来源图" in row.reason:
+            return LiftBlocked(f"{head}; 低清待审里有海报的裁切来源图, 提前主选解决不了")
         if row.kind is ImageReviewKind.LOW_RESOLUTION and min(lift.size) < LOW_RESOLUTION_SHORT_SIDE:
             return LiftBlocked(f"{head}; 调整后的主选短边仍低于 {LOW_RESOLUTION_SHORT_SIDE} 像素")
         if row.kind is ImageReviewKind.LOCAL_DIFFERS and not keep_existing and not self_identified:
