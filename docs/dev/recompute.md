@@ -19,6 +19,10 @@
 
 **已知限制**: 模型闸门的合同测试 (`tests/llm/test_offline_gate_contract.py`) 的 AST 只认固定写法 (`model_request(`、本机 CLI 的 `ask` / `ask_answer`); 以后换了调用写法要同步改测试. 现在刮削管线里的调用点都已接了闸门.
 
+**沙盒合同测试的盲区** (`tests/handlers/test_scrape_sandbox_contract.py`, 已知限制): ① 辅助方法只扫一层——`_handle` 里直接调用的 `self.<辅助方法>` 的方法体会扫, 辅助方法再调用的下一层不扫; ② 先把 store 赋给局部变量、再用局部变量调用的写法抓不到 (例如 `store = sources_runtime.get_store(); store.record(...)`), 新增这类写法要直接写成 `sources_runtime.get_store().xxx(...)` 或登记进 `WRITERS`.
+
+**写库时的名字规整预演** (R4): 候选值是在 `upsert_metadata` 之前截下的, 写库时片商 / 发行商 / 系列 / 标签 / 导演还要经过治理规则、逐片结论、复合片商拆分和「按比对键归到已有实体」(`align_facets_to_existing`, 标签带字形目标). 比较前用 `Repository.preview_facet_names` 对候选做同一套只读预演 (不入会话的临时对象, 不 add / flush / 提交), 比较取预演后的值, 规则没变时不会把规整报成差异. 演员名单的写库规整 (别名、性别过滤) 不在预演里, 仍按名字比较键比对.
+
 ## 任务 `RECOMPUTE`
 
 载荷 `RecomputePayload`: `scope` = `all` / `metadata_ids` / `rule_change_id` (登记表里还没按该规则重跑的影片, 口径同 `lineage/rule_changes.py`) / `stale_since` (最近一次判定早于某时刻的影片), `allow_model_calls` (默认 false), `max_per_second` (默认 10), `batch` (默认 200), `run_id` / `after_id` (续跑).
