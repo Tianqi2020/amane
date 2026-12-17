@@ -1,0 +1,395 @@
+"""RECOMPUTE: 离线重算任务 — 规则变了标出差异、不写主库 / 第二层 / 第一层、单部失败不影响其它、续跑、采用 (``offline=True``) 写出的值等于候选值."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+import pytest_asyncio
+
+from amane.config import HotSettings
+from amane.enums import GenreMappingAction, GenreMappingOrigin
+from amane.handlers import RecomputeHandler, RecomputePayload, ScrapeHandler, ScrapePayload
+from amane.lineage import recompute as store_api
+from amane.lineage import runtime as lineage_runtime
+from amane.lineage.store import LineageStore
+from amane.observability.recorder import _recorder_ctx
+from amane.parsing import ContentType
+from amane.parsing.genre_canon import load_genres
+from amane.sources import runtime as sources_runtime
+from amane.sources.store import SourcesStore
+from tests.aggregate.moon_data import yonaka
+from tests.handlers.sandbox_support import Factory, ForbiddenClient, SpyRepo, hot
+
+if TYPE_CHECKING:
+    from amane.db.repository import Repository
+    from amane.media import ResourceStore
+
+DMM, BUS = "dmm", "javbus"
+NUMBER = "MOON-003"
+
+
+@pytest_asyncio.fixture
+async def layers(tmp_path: Path) -> AsyncGenerator[tuple[LineageStore, SourcesStore]]:
+    lineage = LineageStore(tmp_path / "lineage.db")
+    sources = SourcesStore(tmp_path / "sources.db")
+    lineage_runtime.set_store(lineage)
+    sources_runtime.set_store(sources)
+    token = _recorder_ctx.set(None)
+    yield lineage, sources
+    _recorder_ctx.reset(token)
+    lineage_runtime.set_store(None)
+    sources_runtime.set_store(None)
+    await lineage.close()
+    await sources.close()
+
+
+def _data() -> dict:
+    return {DMM: yonaka(plot="あらすじ", tags=["羞辱", "巨乳"]), BUS: yonaka(studio="Studio B", tags=["巨乳"])}
+
+
+def _handler(repo: Repository, store: ResourceStore, *, spy: bool = False) -> tuple[ScrapeHandler, Factory]:
+    factory = Factory(_data())
+    cfg: HotSettings = hot([DMM, BUS])
+    handler = ScrapeHandler(
+        repo=SpyRepo(repo) if spy else repo,  # type: ignore[arg-type]
+        factory=factory,
+        resource_store=store,
+        pipeline_config=cfg,
+        web_client=ForbiddenClient() if spy else None,  # type: ignore[arg-type]
+    )
+    return handler, factory
+
+
+async def _first_scrape(repo: Repository, store: ResourceStore) -> int:
+    handler, _ = _handler(repo, store)
+    result = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert result.success and result.result is not None and result.result.metadata_id is not None
+    return result.result.metadata_id
+
+
+def _recompute(repo: Repository, store: ResourceStore) -> tuple[RecomputeHandler, Factory]:
+    scrape, factory = _handler(repo, store, spy=True)
+    return RecomputeHandler(repo, scrape, lambda: HotSettings().rating), factory
+
+
+async def _snapshot(repo: Repository, lineage: LineageStore, metadata_id: int) -> dict:
+    meta = await repo.get_metadata(metadata_id)
+    assert meta is not None
+    return {
+        "updated_at": meta.updated_at,
+        "tags": list(meta.tags),
+        "raw": meta.raw,
+        "values": len(await lineage.rows("field_values", current=False)),
+        "judgments": len(await lineage.rows("identity_judgments", current=False)),
+    }
+
+
+@pytest.mark.asyncio
+async def test_unchanged_rules_give_same_and_write_nothing_but_the_recompute_tables(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    before = await _snapshot(repo, lineage, metadata_id)
+    handler, factory = _recompute(repo, resource_store)
+
+    outcome = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+    )
+
+    assert outcome.success and outcome.result is not None
+    result = outcome.result
+    assert (result.total, result.done, result.same, result.differs, result.failed) == (1, 1, 1, 0, 0)
+    assert result.complete and result.last_id == metadata_id
+    assert {"upsert_metadata", "lineage_record"} <= set(result.blocked_side_effects)
+    assert await _snapshot(repo, lineage, metadata_id) == before
+    assert factory.total_fetches() == 0
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and row["status"] == "same" and row["detail"] == {}
+
+
+@pytest.mark.asyncio
+async def test_rule_change_shows_up_as_a_tags_difference_and_adopting_writes_the_candidate(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    before = await _snapshot(repo, lineage, metadata_id)
+    # 规则变了: 「巨乳」现在归到类别「尻フェチ」.
+    code = next(g.code for g in load_genres() if g.ja == "尻フェチ")
+    await repo.set_genre_mapping("巨乳", GenreMappingAction.MAP, GenreMappingOrigin.MANUAL, code=code)
+    handler, _ = _recompute(repo, resource_store)
+
+    outcome = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+    )
+
+    assert outcome.result is not None
+    assert (outcome.result.differs, outcome.result.same) == (1, 0)
+    assert outcome.result.by_field.get("tags") == 1
+    assert await _snapshot(repo, lineage, metadata_id) == before  # 库里没动
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and row["status"] == "differs" and "tags" in row["changed_fields"]
+    candidate = row["detail"]["tags"]["candidate"]
+    assert candidate != row["detail"]["tags"]["stored"] and "巨乳" not in candidate and "凌辱" in candidate
+
+    # 采用: 离线刮削 (不请求、不调模型) 写出的值等于候选值.
+    adopt, factory = _handler(repo, resource_store)
+    adopted = await adopt.handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+    )
+    assert adopted.success is True
+    assert factory.total_fetches() == 0
+    written = await repo.get_metadata(metadata_id)
+    assert written is not None and written.tags == candidate
+
+
+@pytest.mark.asyncio
+async def test_one_failure_does_not_stop_the_batch_and_resume_continues(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    handler, _ = _recompute(repo, resource_store)
+
+    outcome = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id, metadata_id + 500], max_per_second=200)
+    )
+    assert outcome.result is not None
+    assert (outcome.result.same, outcome.result.failed, outcome.result.done) == (1, 1, 2)
+    gone = await store_api.get_result(lineage, metadata_id + 500)
+    assert gone is not None and gone["status"] == "failed" and gone["error"]
+
+    run_id = outcome.result.run_id
+    run = await store_api.get_run(lineage, run_id)
+    assert run is not None and run["state"] == "done" and run["counts"]["done"] == 2
+    # 续跑: 沿用编号与计数, 已做过的 (id 不大于 last_id) 不再做.
+    again = await handler.handle(
+        RecomputePayload(
+            scope="metadata_ids", metadata_ids=[metadata_id, metadata_id + 500], run_id=run_id, max_per_second=200
+        )
+    )
+    assert again.result is not None and again.result.done == 2 and again.result.run_id == run_id
+
+
+@pytest.mark.asyncio
+async def test_cancel_mid_batch_never_moves_the_cursor_past_unsaved_results(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """取消发生在一批中间: 游标与计数只含已写进结果表的片, 续跑从那里接着做, 没有片被跳过."""
+    import asyncio
+
+    lineage, _ = layers
+    first = await _first_scrape(repo, resource_store)
+    handler, _ = _recompute(repo, resource_store)
+    real = handler._one
+    calls = 0
+
+    async def cancelling(*args: object, **kwargs: object) -> dict:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise asyncio.CancelledError
+        return await real(*args, **kwargs)  # type: ignore[arg-type]
+
+    handler._one = cancelling  # type: ignore[method-assign]
+    ids = [first, first + 500, first + 501]
+    with pytest.raises(asyncio.CancelledError):
+        await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=3, max_per_second=200))
+    runs = await store_api.list_runs(lineage)
+    run = runs[0]
+    assert run["state"] == "interrupted"
+    # 同一批里前 2 部已算完、第 3 部取消: 这 2 部还没落表, 游标与计数都不能前进, 也不能有它们的结果行
+    assert run["last_id"] in (None, 0) and run["counts"].get("done", 0) == 0
+    for metadata_id in ids:
+        assert await store_api.get_result(lineage, metadata_id) is None
+    handler._one = real  # type: ignore[method-assign]
+    done = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=3, run_id=run["run_id"], max_per_second=200)
+    )
+    assert done.result is not None and done.result.done == 3
+    assert all([await store_api.get_result(lineage, i) is not None for i in ids])
+
+
+@pytest.mark.asyncio
+async def test_rule_change_scope_selects_only_movies_not_yet_rerun(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)  # 刚刮过: 判定时间晚于任何已登记规则的生效时间
+    handler, _ = _recompute(repo, resource_store)
+    none_pending = await handler.handle(RecomputePayload(scope="rule_change_id", rule_change_id="PR142"))
+    assert none_pending.result is not None and none_pending.result.total == 0
+    unknown = await handler.handle(RecomputePayload(scope="rule_change_id", rule_change_id="NOPE"))
+    assert unknown.success is False
+    all_ = await handler.handle(RecomputePayload(scope="all", max_per_second=200))
+    assert all_.result is not None and all_.result.total == 1 and metadata_id == all_.result.last_id
+    # 结果表里每部片只留最新一次的结果行.
+    conn = await lineage.connection()
+    rows = await (await conn.execute("SELECT COUNT(*) FROM recompute_results WHERE superseded_by IS NULL")).fetchone()
+    assert rows is not None and rows[0] == 1
+
+
+def _outcome(**kw: object):
+    from amane.aggregate.models import AggregatedMetadata
+    from amane.handlers.scrape_sandbox import SandboxOutcome
+
+    cand = AggregatedMetadata(number="X-1", **kw)  # type: ignore[arg-type]
+    return cand, SandboxOutcome(metadata=cand, field_sources={}, item_sources={})
+
+
+def test_compare_is_exact_marks_spelling_only_locked_and_needs_model() -> None:
+    from amane.db.models import Metadata
+
+    stored = Metadata(
+        number="X-1", title="旧标题", studio="ＳＯＤ", tags=["巨乳"], locked_fields=["plot"], plot="手写简介"
+    )
+    cand, outcome = _outcome(title="旧标题", studio="sod", tags=["巨乳"], plot="新简介")
+    cmp = store_api.compare(stored, outcome, HotSettings().rating)
+    # S4: 写法不同 (全半角 / 大小写) 不再当 same: 算差异, 另标 spelling_only; 锁定的不计入
+    assert cmp.status == "differs" and cmp.changed == ["studio"] and cmp.spelling_only == ["studio"]
+    assert cmp.locked == ["plot"] and cmp.detail["studio"]["spelling_only"] is True
+    # 名单逐项、按顺序精确比: 顺序不同也是差异 (不是写法差异)
+    stored2 = Metadata(number="X-1", tags=["甲", "乙"])
+    _, outcome2 = _outcome(tags=["乙", "甲"])
+    cmp2 = store_api.compare(stored2, outcome2, HotSettings().rating)
+    assert cmp2.changed == ["tags"] and cmp2.spelling_only == []
+    _, outcome2b = _outcome(tags=["ab"])
+    cmp2b = store_api.compare(Metadata(number="X-1", tags=["ＡＢ"]), outcome2b, HotSettings().rating)
+    assert cmp2b.changed == ["tags"] and cmp2b.spelling_only == ["tags"]
+    # 完全相同才是 same
+    stored3 = Metadata(number="X-1", title="T", tags=["甲"], studio="S")
+    _, outcome3 = _outcome(title="T", tags=["甲"], studio="S")
+    assert store_api.compare(stored3, outcome3, HotSettings().rating).status == "same"
+
+    cand.title = "新标题"
+    cmp = store_api.compare(stored, outcome, HotSettings().rating, labels=["translate:title"])
+    assert cmp.needs_model == ["title"] or "title" in cmp.needs_model
+    assert "title" not in cmp.changed  # 要模型才算得出的字段不计入差异
+
+
+def test_needs_model_label_mapping_covers_unmask_and_identity() -> None:
+    """S3: ``adjudicate:unmask`` 影响标题 / 简介 / 系列; 身份裁决 (不带字段) 与不认识的标签让整部片标 needs_model."""
+    assert store_api.needs_model_fields(["adjudicate:unmask"]) == {"title", "plot", "series"}
+    assert store_api.needs_model_fields(["adjudicate:title,plot"]) == {"title", "plot"}
+    assert store_api.needs_model_fields(["adjudicate"]) == set(store_api.COMPARED_FIELDS)
+    assert store_api.needs_model_fields(["cli:whatever"]) == set(store_api.COMPARED_FIELDS)
+    assert store_api.needs_model_fields(["translate:title"]) == {"title"}
+    assert store_api.needs_model_fields(["genre_judge"]) == {"tags"}
+
+
+def test_compared_fields_are_exactly_the_recorded_fields_minus_images() -> None:
+    """S4 合同: 重算比较的字段 = 第二层登记的字段 (RECORDED) 减去图片 / 预告地址; 不比较的字段名与登记名一致."""
+    from amane.lineage import fields as lineage_fields
+
+    images = {"poster_urls", "thumb_urls", "trailer_urls", "extrafanart_urls"}
+    assert set(store_api.NOT_COMPARED_FIELDS) == images
+    assert set(store_api.COMPARED_FIELDS) == set(lineage_fields.RECORDED) - images
+
+
+@pytest.mark.asyncio
+async def test_same_number_siblings_ignore_unowned_snapshot_rows_and_changed_sites_are_recorded(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """S5: 同号有多个条目时, 重算只认明确归属这部片的快照行; 库里 raw 与来源库内容不同的站记进 changed_sites."""
+    from amane.aggregate.models import SiteObservation
+    from amane.handlers.scrape_sandbox import build_sandbox_raw
+
+    _, sources = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    with_number = await sources.current_movie_raw(metadata_id, NUMBER)
+    assert with_number  # 刮削写进来源库的行带着 metadata_id
+    # 只按番号、没有归属的行: 兄弟条目可能共用, by_number=False 时不取
+    await sources.record_observations(
+        subject_kind="movie",
+        subject_key=NUMBER,
+        observations=[
+            SiteObservation(
+                key="javlibrary", payload={"title": "兄弟条目的快照"}, detail_url=None, fetched_at=datetime.now(UTC)
+            )
+        ],
+        metadata_id=None,
+        source="test",
+    )
+    assert "javlibrary" in await sources.current_movie_raw(metadata_id, NUMBER)
+    assert "javlibrary" not in await sources.current_movie_raw(metadata_id, NUMBER, by_number=False)
+
+    built = build_sandbox_raw({"dmm": {"title": "库里的"}}, {"dmm": {"title": "来源库的"}})
+    assert built.changed_sites == ["dmm"]
+
+
+@pytest.mark.asyncio
+async def test_write_time_name_alignment_is_not_reported_as_a_difference(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R4: 写库时名字还会按比对键归到库里已有实体 (``align_facets_to_existing``) 与套治理规则; 比较前候选要同样预演, 否则规则没变也报差异.
+
+    库里已有片商 ``Studio B``, 这部片的来源给的是 ``studio b``: 写库时归到 ``Studio B``, 重算在规则没变时必须判 same;
+    预演只读, 不改库 (没有新增实体)."""
+    from sqlmodel import select
+
+    from amane.db.models import Studio
+
+    await repo.upsert_metadata("AAA-001", studio="Studio B", title="已有")
+    data = {DMM: yonaka(studio="studio b"), BUS: yonaka(studio="studio b")}
+    factory = Factory(data)
+    cfg: HotSettings = hot([DMM, BUS])
+    scrape = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=cfg)  # type: ignore[arg-type]
+    result = await scrape.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert result.success and result.result is not None and result.result.metadata_id is not None
+    metadata_id = result.result.metadata_id
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None and stored.studio == "Studio B"  # 写库时归到了已有实体
+
+    spy_scrape = ScrapeHandler(
+        repo=SpyRepo(repo),  # type: ignore[arg-type]
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    handler = RecomputeHandler(repo, spy_scrape, lambda: HotSettings().rating)
+    async with repo._session() as session:
+        before = len((await session.exec(select(Studio))).all())
+    done = await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200))
+    assert done.result is not None
+    lineage, _ = layers
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and "studio" not in row["changed_fields"], row
+    async with repo._session() as session:
+        assert len((await session.exec(select(Studio))).all()) == before
+
+
+@pytest.mark.asyncio
+async def test_facet_rules_are_loaded_once_per_batch_not_per_movie(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R4 性能: 名字规整预演的规则表全表读取, 一批只读一次, 再传给每部片的预演."""
+    first = await _first_scrape(repo, resource_store)
+    ids = [first, first + 500, first + 501]  # 后两个不存在, 记 failed, 不进预演
+    handler, _ = _recompute(repo, resource_store)
+    loads = 0
+    real = repo.load_facet_rules
+
+    async def counting() -> object:
+        nonlocal loads
+        loads += 1
+        return await real()
+
+    repo.load_facet_rules = counting  # type: ignore[method-assign]
+    seen: list[object] = []
+    real_preview = repo.preview_facet_names
+
+    async def preview(*args: object, **kwargs: object) -> dict:
+        seen.append(kwargs.get("rules_by_kind"))
+        return await real_preview(*args, **kwargs)  # type: ignore[arg-type]
+
+    repo.preview_facet_names = preview  # type: ignore[method-assign]
+    await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=3, max_per_second=200))
+    assert loads == 1 and len(seen) == 1 and seen[0] is not None
+    await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=1, max_per_second=200))
+    assert loads == 1 + 3  # 每批一次

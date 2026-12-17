@@ -33,7 +33,7 @@ from ..actor_lookup import CREATED_ACTORS_KEY
 from ..completeness import missing_condition, stats_columns
 from ..discard import DiscardRecord
 from ..facet_rules import RulesByKind
-from ..maker_lexicon import load_maker_lexicon  # (fork)
+from ..maker_lexicon import load_maker_lexicon, maker_origins  # (fork)
 from ..models import (
     Comment,
     FacetFilmRule,
@@ -82,6 +82,7 @@ from ..repo_types import (
 from ..review_rejudge_models import RejudgeSettleHook  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
+    apply_facet_rules_in_memory,
     apply_facet_rules_to_metadata,
     cascade_delete_metadata,
     clean_actor_names,
@@ -723,6 +724,11 @@ class MetadataRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await load_maker_lexicon(session, fresh=fresh)
 
+    async def maker_origins(self, kind: FacetKind, names: Collection[str]) -> dict[str, set[str]]:  # (fork)
+        """复合名的原值 (指向它的别名规则的来源名、挂着它的影片的 DMM 原始写法), 见 ``db/maker_lexicon.maker_origins``."""
+        async with self._session() as session:
+            return await maker_origins(session, kind, names)
+
     async def load_rules_for_names(self, names: Mapping[FacetKind, Sequence[str]]) -> RulesByKind:
         """按候选名定向读取治理规则; 刮削在取值前用它折叠分类字段.
 
@@ -730,6 +736,42 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """
         async with self._session() as session:
             return await load_rules_for_names(session, names)
+
+    async def load_facet_rules(self) -> RulesByKind:
+        """全表治理规则 (只读); 一批影片预演名字规整时读一次共用, 传给 ``preview_facet_names(rules_by_kind=...)``."""
+        async with self._session() as session:
+            return await load_all_rules(session)
+
+    async def preview_facet_names(
+        self,
+        number: str,
+        metadata_id: int | None,
+        values: Mapping[str, Any],
+        *,
+        raw: Mapping[str, Any] | None = None,
+        field_sources: Mapping[str, str] | None = None,
+        locked_fields: Collection[str] = (),
+        tag_glyph_target: Language | None = None,
+        rules_by_kind: RulesByKind | None = None,
+    ) -> dict[str, Any]:
+        """只读预演: ``values`` (studio / publisher / series / tags / directors 的候选值) 经过 ``upsert_metadata`` 写库时同一套名字规整
+        (治理规则、逐片结论、复合片商拆分、按比对键归到已有实体、标签字形) 之后是什么. 用一个不入会话的临时对象算, 不 add、不 flush、不提交, 库里什么都不变."""
+        names = ("studio", "publisher", "series", "tags", "directors")
+        async with self._session() as session:
+            if rules_by_kind is None:
+                rules_by_kind = await load_all_rules(session)
+            probe = Metadata(
+                id=metadata_id,
+                number=number,
+                raw=dict(raw or {}),
+                field_sources=dict(field_sources or {}),
+                locked_fields=list(locked_fields),
+                **{name: values[name] for name in names if name in values},
+            )
+            await apply_facet_rules_in_memory(
+                session, probe, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target, split_makers=True
+            )
+            return {name: getattr(probe, name) for name in names if name in values}
 
     @lineage_entry("upsert")
     async def upsert_metadata(

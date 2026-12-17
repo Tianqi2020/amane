@@ -67,6 +67,18 @@ class BackfillActorRow:
     raw: dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class RecheckContext:
+    """重查 r18dev 时按刮削的方式构造查询用的线索: 版本、发行日期, 以及条目已有的片商 / 发行商 / 演员 / 标题 (日常刮削没有旧 NFO 时的提示就取这些)."""
+
+    variant: str = ""
+    release: str | None = None
+    studio: str | None = None
+    publisher: str | None = None
+    actors: tuple[str, ...] = ()
+    title: str | None = None
+
+
 class SourcesBackfillRepoMixin(RepositoryMixinBase):
     async def count_metadata_rows(self) -> int:
         async with self._session() as session:
@@ -86,18 +98,44 @@ class SourcesBackfillRepoMixin(RepositoryMixinBase):
             rows = (await session.exec(stmt)).all()
         return [BackfillMetadataRow(int(r[0]), r[1], r[2], dict(r[3] or {})) for r in rows if r[0] is not None]
 
-    async def recheck_context(self, ids: Collection[int]) -> dict[int, tuple[str, str | None]]:
-        """影片 id -> (``variant``, ``release``): 重查 r18dev 时按刮削的方式带年份线索与版本用."""
+    async def recheck_context(self, ids: Collection[int]) -> dict[int, RecheckContext]:
+        """影片 id -> 重查 r18dev 用的线索 (版本、发行日期、片商、发行商、演员、标题), 与日常刮削的提示取值一致."""
         wanted = list(ids)
         if not wanted:
             return {}
         async with self._session() as session:
             rows = (
                 await session.exec(
-                    select(Metadata.id, Metadata.variant, Metadata.release).where(col(Metadata.id).in_(wanted))
+                    select(Metadata.id, Metadata.variant, Metadata.release, Metadata.studio).where(
+                        col(Metadata.id).in_(wanted)
+                    )
                 )
             ).all()
-        return {int(r[0]): (r[1] or "", r[2]) for r in rows if r[0] is not None}
+            extra = {
+                int(r[0]): r
+                for r in (
+                    await session.exec(
+                        select(Metadata.id, Metadata.publisher, Metadata.actors, Metadata.title).where(
+                            col(Metadata.id).in_(wanted)
+                        )
+                    )
+                ).all()
+                if r[0] is not None
+            }
+        out: dict[int, RecheckContext] = {}
+        for r in rows:
+            if r[0] is None:
+                continue
+            more = extra.get(int(r[0]))
+            out[int(r[0])] = RecheckContext(
+                variant=r[1] or "",
+                release=r[2],
+                studio=r[3],
+                publisher=more[1] if more else None,
+                actors=tuple(more[2] or ()) if more else (),
+                title=more[3] if more else None,
+            )
+        return out
 
     async def list_translation_candidates(self, after_id: int, limit: int) -> list[TranslationCandidateRow]:
         """``id`` 大于 ``after_id`` 的影片的标题 / 简介 / 标签 (第二层译文补记用), 按 id 升序一页."""

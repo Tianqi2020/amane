@@ -84,6 +84,8 @@
     "sources_pages_check": "核对页面原文",
     "lineage_backfill": "补记第二层",
     "outputs_check": "核对成果清单",
+    "outputs_stale_check": "检查 NFO 是否过期",
+    "recompute": "离线重算",
     "semantic_index": "语义索引",
     "semantic_benchmark": "性能测试",
     "actor_push": "推送演员",
@@ -667,6 +669,17 @@
       "already": "已记录 {{value}}",
       "scanned": "读过影片 {{value}} 部"
     },
+    "recompute": {
+      "total": "范围 {{value}} 部",
+      "done": "已算 {{value}} 部",
+      "same": "一致 {{value}}",
+      "differs": "有差异 {{value}}",
+      "needsModel": "需要模型 {{value}}",
+      "failed": "失败 {{value}}",
+      "duration": "用时 {{value}} 秒",
+      "incomplete": "没有算完, 可用同一个运行编号续跑",
+      "blocked": "沙盒跳过的写操作: {{list}}"
+    },
     "outputsCheck": {
       "scanned": "核对 {{value}} 个文件",
       "ok": "一致 {{value}}",
@@ -684,6 +697,21 @@
         "replaced": "被换了",
         "unreadable": "读不到"
       }
+    },
+    "outputsStaleCheck": {
+      "status": {
+        "current": "最新",
+        "stale_values": "值变了",
+        "stale_settings": "设置变了",
+        "sources_changed_only": "只有来源变了",
+        "no_basis": "没有依据",
+        "metadata_gone": "影片不在库",
+        "lineage_unavailable": "第二层不可用"
+      },
+      "checked": "检查 {{value}} 份 NFO",
+      "duration": "用时 {{value}} 秒",
+      "byField": "变了的字段: {{list}}",
+      "truncated": "只列出前面的, 完整明细到数据管理页「成果清单」看「需要重写」"
     }
   },
   "status": {
@@ -715,6 +743,8 @@
       "sources_pages_check": "核对页面原文",
       "lineage_backfill": "补记第二层",
       "outputs_check": "核对成果清单",
+      "outputs_stale_check": "检查 NFO 是否过期",
+      "recompute": "离线重算",
       "semantic_index": "语义索引",
       "semantic_benchmark": "性能测试",
       "actor_push": "推送演员",

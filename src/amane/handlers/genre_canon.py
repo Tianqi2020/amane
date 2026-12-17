@@ -134,8 +134,11 @@ class GenreCanonService:
         use_cache: bool = True,
         overrides: Mapping[str, tuple[str | None, str | None]] | None = None,
         lookup_only: bool = False,
+        persist_translations: bool = True,
     ) -> None:
         self._repo = repo
+        self._persist_translations = persist_translations
+        """假则新译出的标签只在本次运行里用, 不写译名表 (离线重算)."""
         self._lookup_only = lookup_only
         """没有翻译器时仍查译名表 (表里有的照用, 没有的保留原名); 不问翻译器、不写表. 用于按刮削口径复算已有标签."""
         self._overrides = overrides
@@ -347,9 +350,9 @@ class GenreCanonService:
         if not names or (self._translator is None and not self._lookup_only):
             return {}
         try:
-            return await TagTranslator(self._repo, self._translator).translate_names(
-                sorted(names), self._target, use_cache=self._use_cache
-            )
+            return await TagTranslator(
+                self._repo, self._translator, persist=self._persist_translations
+            ).translate_names(sorted(names), self._target, use_cache=self._use_cache)
         except Exception as e:
             logger.warning("genre tag translation failed, keeping original", error=str(e))
             return dict.fromkeys(names)

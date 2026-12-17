@@ -22,6 +22,7 @@ from ..enums import ApiType, Language, MetadataField
 from ..utils import zhconv
 from ..utils.language import is_garbled, needs_llm_translation, tag_needs_translation
 from ..utils.text import decode_entities, has_entity
+from . import offline
 from .adjudicator import is_refusal
 from .cache import BASIS_OBSERVED, BASIS_REMEMBERED, TranslationCache
 from .coalescer import TranslationCoalescer
@@ -256,10 +257,14 @@ class LLMTranslator:
             system, notes = self._field_system(text, target, field, glossary)
             # 同一文本的并发翻译合并为一次请求: 分集并发刮削时各任务拿到同一译文, 不因采样漂移.
             # 缓存读取也放在合并范围内: 若在登记之外读取, 命中与登记之间仍可能各自请求一次.
-            done = await self._coalescer.run(
-                (text, target, field, system),
-                lambda: self._translate_llm(text, target, field, system, use_cache=use_cache, notes=notes),
-            )
+            # 离线重算 (闸门不放行模型) 只读缓存: 不进合并范围, 免得它的「没有译文」被同时在跑的真实刮削当成答复.
+            if offline.blocking():
+                done = await self._translate_llm(text, target, field, system, use_cache=use_cache, notes=notes)
+            else:
+                done = await self._coalescer.run(
+                    (text, target, field, system),
+                    lambda: self._translate_llm(text, target, field, system, use_cache=use_cache, notes=notes),
+                )
             if done is None:
                 return None
             emit(
@@ -327,6 +332,8 @@ class LLMTranslator:
         text = text.strip()
         if self._cache is None or not text or not translation:
             return
+        if offline.current_gate() is not None:
+            return  # 离线重算只读: 不回写译文缓存
         system, _ = self._field_system(text, target, field, glossary)
         await self._cache.put(text, target, field, system, translation, self.model_name, model_basis=BASIS_REMEMBERED)
 
@@ -357,17 +364,14 @@ class LLMTranslator:
         if not text:
             return None
         system = self.overview_prompt(target, glossary)
-        done = await self._coalescer.run(
-            (text, target, MetadataField.PLOT, system),
-            lambda: self._translate_llm(
-                text,
-                target,
-                MetadataField.PLOT,
-                system,
-                use_cache=use_cache,
-                notes=[PLACEHOLDER_NOTE, *([glossary_note(glossary)] if glossary else [])],
-            ),
-        )
+        notes = [PLACEHOLDER_NOTE, *([glossary_note(glossary)] if glossary else [])]
+        if offline.blocking():
+            done = await self._translate_llm(text, target, MetadataField.PLOT, system, use_cache=use_cache, notes=notes)
+        else:
+            done = await self._coalescer.run(
+                (text, target, MetadataField.PLOT, system),
+                lambda: self._translate_llm(text, target, MetadataField.PLOT, system, use_cache=use_cache, notes=notes),
+            )
         return (
             done.text if done is not None else None
         )  # 演员简介的留痕在 ``actor_overview`` 记录里, 不进影片字段的翻译记录
@@ -400,7 +404,10 @@ class LLMTranslator:
             ):
                 at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
                 return _Translated(cached.translation, True, cached.model_basis or "unknown", at)
-        result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
+        try:
+            result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
+        except offline.ModelCallSkipped:
+            return None  # 离线重算: 缓存里没有, 不调模型 (已记「需要模型」)
         if not result:
             return None
         # (fork) 原文没有实体而译文有 (模型把 ' 写成 &#39; 之类): 先解码; 解码后仍有实体残留就当无效, 走重问.
@@ -426,13 +433,16 @@ class LLMTranslator:
             logger.warning(
                 "translation looks invalid, retrying once", field=str(field), reason=invalid, strategy=RETRY_STRATEGY
             )
-            result = await self._ask(
-                system_prompt=retry_system,
-                user_prompt=retry_user,
-                field=field,
-                settings=ModelSettings(temperature=RETRY_TEMPERATURE),
-                retry=RETRY_STRATEGY,
-            )
+            try:
+                result = await self._ask(
+                    system_prompt=retry_system,
+                    user_prompt=retry_user,
+                    field=field,
+                    settings=ModelSettings(temperature=RETRY_TEMPERATURE),
+                    retry=RETRY_STRATEGY,
+                )
+            except offline.ModelCallSkipped:
+                return None
             if not result:
                 return None
             if has_entity(result) and not has_entity(text):
@@ -477,7 +487,8 @@ class LLMTranslator:
         settings: ModelSettings | None = None,
         retry: str | None = None,
     ) -> str | None:
-        """单轮请求. 重试由 SDK 客户端承担; 无内容或抛异常时返回 ``None``, 不抛异常."""
+        """单轮请求. 重试由 SDK 客户端承担; 无内容或抛异常时返回 ``None``, 不抛异常 (离线重算的闸门拦下时抛 ``ModelCallSkipped``, 由 ``_translate_llm`` 收住)."""
+        offline.check(f"translate:{field}")
         messages: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(content=system_prompt), UserPromptPart(content=user_prompt)])
         ]

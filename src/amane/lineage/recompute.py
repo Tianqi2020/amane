@@ -1,0 +1,418 @@
+"""离线重算 (``RECOMPUTE``) 的比较口径与结果存放 (第二层 ``lineage.db`` 的 ``recompute_runs`` / ``recompute_results``).
+
+**比较** (``compare``): 沙盒里按当前规则与第一层快照算出的值 (``AggregatedMetadata``) 对照主库里这部片当前写着的值; 只比「刮削会写进库」的文本 / 数值 /
+名单字段, 图片与预告地址 (``poster_urls`` / ``thumb_urls`` / ``trailer_urls`` / ``extrafanart_urls``) 要物化才定下来, v1 不比, 列进 ``not_compared``.
+比较是精确的 (名单按 lineage 的 ``expand`` 逐项、按顺序比); 名字类字段 (片商 / 发行商 / 系列 / 导演 / 演员 / 标签) 只有写法不同 (``match_key`` 相同: 全半角、大小写、简繁) 的
+另标 ``spelling_only`` (仍算差异, 不当 same, 界面单独标出, 方便人审); 综合评分按当前评分设置重新派生.
+锁定的字段重算也不会改, 单列为 ``locked`` (不计入 ``changed``); 需要模型才算得出的字段 (闸门记下的 ``translate:<字段>`` 等) 单列为 ``needs_model``, 也不计入.
+
+**存放**: 两张表按第二层的只追加格式 (``lineage/append_only.py``) 建在 ``lineage.db`` 里, 重算不写 ``field_values`` / ``identity_judgments``:
+
+- ``recompute_runs``: 一次运行一行 (进度 / 计数变化时追加新行取代旧行, 键 ``run_id``);
+- ``recompute_results``: 每部片只留最新一次的结果 (键 ``metadata_id``, 新行取代旧行); ``detail`` 是 zstd 压缩的 JSON, 只有 ``differs`` 的才有:
+  ``{"fields": {字段: {"stored": 库里值, "candidate": 算出值}}}``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from compression import zstd
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
+
+from ..aggregate.rating import compute_rating, score_counts_from_raw
+from ..enums import MetadataField
+from ..utils.name_key import match_key
+from ..utils.text import normalize_long_text
+from . import append_only as ao
+
+if TYPE_CHECKING:
+    from ..config import RatingConfig
+    from ..db.models import Metadata
+    from ..handlers.scrape_sandbox import SandboxOutcome
+    from .store import LineageStore
+
+RUNS = "recompute_runs"
+RESULTS = "recompute_results"
+
+RUN_COLUMNS = (
+    "run_id TEXT NOT NULL, scope TEXT NOT NULL, params TEXT, state TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, "
+    "done INTEGER NOT NULL DEFAULT 0, counts TEXT, last_id INTEGER, task_id INTEGER, finished_at TEXT"
+)
+RESULT_COLUMNS = (
+    "run_id TEXT NOT NULL, metadata_id INTEGER NOT NULL, number TEXT NOT NULL, variant TEXT NOT NULL DEFAULT '', "
+    "status TEXT NOT NULL, changed_fields TEXT, needs_model TEXT, locked_fields TEXT, blocked_side_effects TEXT, "
+    "raw_only_sites TEXT, sources_only_sites TEXT, changed_sites TEXT, spelling_only TEXT, digest TEXT, detail BLOB, error TEXT"
+)
+RUN_INDEXES = (f"CREATE INDEX IF NOT EXISTS ix_{RUNS}_run ON {RUNS}(run_id)",)
+RESULT_INDEXES = (
+    f"CREATE INDEX IF NOT EXISTS ix_{RESULTS}_run ON {RESULTS}(run_id, status)",
+    f"CREATE INDEX IF NOT EXISTS ix_{RESULTS}_movie ON {RESULTS}(metadata_id)",
+)
+
+Status = Literal["same", "differs", "needs_model", "failed"]
+STATUSES: tuple[Status, ...] = ("same", "differs", "needs_model", "failed")
+
+NAME_FIELDS = ("studio", "publisher", "series")
+NAME_LIST_FIELDS = ("actors", "tags", "directors")
+PLAIN_FIELDS = ("title", "release", "release_physical", "release_digital", "runtime", "plot")
+DICT_FIELDS = ("external_ids", "source_urls")
+COMPARED_FIELDS: tuple[str, ...] = (*PLAIN_FIELDS, *NAME_FIELDS, *NAME_LIST_FIELDS, "scores", "rating", *DICT_FIELDS)
+NOT_COMPARED_FIELDS: tuple[str, ...] = ("poster_urls", "thumb_urls", "trailer_urls", "extrafanart_urls")
+"""v1 不比较: 地址要等物化 (下载 / 裁切) 才定下来, 重算停在物化之前."""
+
+UNMASK_FIELDS = ("title", "plot", "series")
+"""打码还原裁决 (``adjudicate:unmask``) 会改的字段."""
+
+_LOCK_NAME: dict[str, str] = {
+    "release_physical": MetadataField.RELEASE,
+    "release_digital": MetadataField.RELEASE,
+    "scores": MetadataField.SCORE,
+    "rating": MetadataField.SCORE,
+}
+
+
+def lock_name(field_name: str) -> str:
+    """比较字段对应的锁定名 (``Metadata.locked_fields`` 里的写法)."""
+    return str(_LOCK_NAME.get(field_name, field_name))
+
+
+def needs_model_fields(labels: Sequence[str]) -> set[str]:
+    """闸门记下的步骤标签对应哪些比较字段: ``translate:title`` -> title; ``adjudicate:a,b`` -> a, b; ``adjudicate:unmask`` (打码还原) -> title / plot / series;
+    标签类别判定 -> 标签; 分类查重 -> 标签 / 演员 / 导演 / 片商 / 发行商 / 系列. **身份裁决** (``adjudicate`` 不带字段) 与不认识的标签 (含 ``cli:*``) 影响整部片
+    取哪些来源, 保守地让全部比较字段都标 needs_model."""
+    out: set[str] = set()
+    for label in labels:
+        head, _, tail = label.partition(":")
+        parts = [part for part in tail.split(",") if part]
+        if head == "translate":
+            out.update(parts or ("title", "plot"))
+        elif head == "adjudicate" and parts:
+            for part in parts:
+                out.update(UNMASK_FIELDS if part == "unmask" else (part,))
+        elif head == "genre_judge":
+            out.add("tags")
+        elif head == "facet_dedup":
+            out.update(("tags", "actors", "directors", "studio", "publisher", "series"))
+        else:  # 身份裁决 / 不认识的标签: 整部片都不能下结论
+            out.update(COMPARED_FIELDS)
+    return {("tags" if name in {"genre", "genres"} else name) for name in out}
+
+
+def _text(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _keys(names: Sequence[str]) -> list[str]:
+    return [match_key(n) for n in names if n and n.strip()]
+
+
+def candidate_values(
+    outcome: SandboxOutcome, stored: Metadata, rating_cfg: RatingConfig, raw: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """沙盒算出的比较字段取值 (与 ``upsert_metadata`` 写库的口径一致)."""
+    meta = outcome.metadata
+    scores = {s.site: s.score for s in meta.scores}
+    locked = lock_name("scores") in {str(f) for f in (stored.locked_fields or [])}
+    return {
+        "title": meta.title,
+        "studio": meta.studio,
+        "publisher": meta.publisher,
+        "series": meta.series,
+        "release": meta.release,
+        "release_physical": meta.release_physical,
+        "release_digital": meta.release_digital,
+        "runtime": meta.runtime,
+        "plot": normalize_long_text(meta.plot),
+        "actors": [a.name for a in meta.actors],
+        "tags": list(meta.tags),
+        "directors": list(meta.directors),
+        "scores": scores,
+        "rating": compute_rating(
+            scores, score_counts_from_raw(raw if raw is not None else stored.raw or {}), rating_cfg, locked=locked
+        ),
+        "external_ids": dict(meta.external_ids),
+        "source_urls": dict(meta.source_urls),
+    }
+
+
+def stored_values(stored: Metadata) -> dict[str, Any]:
+    return {name: getattr(stored, name) for name in COMPARED_FIELDS}
+
+
+def _equal(name: str, stored: Any, candidate: Any) -> bool:
+    """精确比较 (写法不同不算相等); 名单按顺序逐项比."""
+    if name in NAME_LIST_FIELDS:
+        return [str(x) for x in (stored or [])] == [str(x) for x in (candidate or [])]
+    if name in NAME_FIELDS:
+        return _text(stored) == _text(candidate)
+    if name == "rating":
+        if stored is None or candidate is None:
+            return stored is None and candidate is None
+        return abs(float(stored) - float(candidate)) < 0.005
+    if name == "scores":
+        return {k: round(float(v), 2) for k, v in (stored or {}).items()} == {
+            k: round(float(v), 2) for k, v in (candidate or {}).items()
+        }
+    if name in DICT_FIELDS:
+        return dict(stored or {}) == dict(candidate or {})
+    if name == "runtime":
+        return (stored or None) == (candidate or None)
+    return _text(stored) == _text(candidate)
+
+
+def _spelling_only(name: str, stored: Any, candidate: Any) -> bool:
+    """名字类字段: 精确比较不同, 但 ``match_key`` 逐项相同 (只是写法不同)."""
+    if name in NAME_LIST_FIELDS:
+        return _keys(list(stored or [])) == _keys(list(candidate or []))
+    if name in NAME_FIELDS:
+        a, b = _text(stored), _text(candidate)
+        return a is not None and b is not None and match_key(a) == match_key(b)
+    return False
+
+
+@dataclass
+class Comparison:
+    status: Status
+    changed: list[str] = field(default_factory=list)
+    locked: list[str] = field(default_factory=list)
+    """候选与库里不同、但被锁定 (重算 / 采用都不会改) 的字段."""
+    needs_model: list[str] = field(default_factory=list)
+    """需要模型才算得出的比较字段 (没法比, 不计入 ``changed``)."""
+    labels: list[str] = field(default_factory=list)
+    spelling_only: list[str] = field(default_factory=list)
+    """``changed`` 里只有写法不同 (``match_key`` 相同) 的字段, 界面单独标出."""
+    detail: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """``changed`` 与 ``locked`` 字段的 ``{stored, candidate}``."""
+
+
+def compare(
+    stored: Metadata,
+    outcome: SandboxOutcome,
+    rating_cfg: RatingConfig,
+    *,
+    labels: Sequence[str] = (),
+    raw: Mapping[str, Any] | None = None,
+    facet_preview: Mapping[str, Any] | None = None,
+) -> Comparison:
+    """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异) > ``needs_model`` (只剩要模型才能算的) > ``same``."""
+    have = stored_values(stored)
+    want = candidate_values(outcome, stored, rating_cfg, raw)
+    if facet_preview:
+        want.update(facet_preview)  # 写库时名字还要经过规则 / 归并, 候选取预演后的值
+    locked_now = {str(f) for f in (stored.locked_fields or [])}
+    blocked = needs_model_fields(labels)
+    result = Comparison(status="same", labels=list(labels))
+    for name in COMPARED_FIELDS:
+        if name in blocked:
+            result.needs_model.append(name)
+            continue
+        if _equal(name, have[name], want[name]):
+            continue
+        spelling = _spelling_only(name, have[name], want[name])
+        result.detail[name] = {
+            "stored": have[name],
+            "candidate": want[name],
+            **({"spelling_only": True} if spelling else {}),
+        }
+        if lock_name(name) in locked_now:
+            result.locked.append(name)
+            continue
+        result.changed.append(name)
+        if spelling:
+            result.spelling_only.append(name)
+    if result.changed:
+        result.status = "differs"
+    elif labels:
+        result.status = "needs_model"
+    return result
+
+
+def pack_detail(detail: Mapping[str, Any]) -> bytes:
+    return zstd.compress(json.dumps({"fields": detail}, ensure_ascii=False, default=str, sort_keys=True).encode())
+
+
+def unpack_detail(blob: bytes | None) -> dict[str, Any]:
+    if not blob:
+        return {}
+    return json.loads(zstd.decompress(bytes(blob)).decode("utf-8"))
+
+
+def _j(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+# --- 存放 ---
+
+
+async def save_run(
+    store: LineageStore,
+    *,
+    run_id: str,
+    scope: str,
+    params: Mapping[str, Any],
+    state: str,
+    total: int,
+    done: int,
+    counts: Mapping[str, int],
+    last_id: int | None,
+    task_id: int | None,
+    finished_at: str | None = None,
+) -> None:
+    conn = await store.connection()
+    await ao.append_row(
+        conn,
+        RUNS,
+        {
+            "run_id": run_id,
+            "scope": scope,
+            "params": _j(params),
+            "state": state,
+            "total": total,
+            "done": done,
+            "counts": _j(dict(counts)),
+            "last_id": last_id,
+            "task_id": task_id,
+            "finished_at": finished_at,
+        },
+        key={"run_id": run_id},
+        source="recompute",
+        decided_by="system",
+    )
+
+
+async def save_results(store: LineageStore, rows: Sequence[Mapping[str, Any]]) -> None:
+    """一批结果一起写: 每部片原先当前的结果行被这次的取代 (按 ``metadata_id``)."""
+    if not rows:
+        return
+    conn = await store.connection()
+    await ao.append_rows(conn, RESULTS, rows, key_columns=("metadata_id",), source="recompute", decided_by="system")
+
+
+def candidate_digest(cmp: Comparison) -> str:
+    """可采用的候选摘要: 可改字段 (``changed``) 的候选值哈希. 采用时核对它还等于审过的那份, 不等 (之后又重算过) 就拒绝."""
+    text = json.dumps(
+        {n: cmp.detail[n]["candidate"] for n in sorted(cmp.changed)}, ensure_ascii=False, default=str, sort_keys=True
+    )
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def result_row(
+    *,
+    run_id: str,
+    metadata_id: int,
+    number: str,
+    variant: str,
+    status: Status,
+    comparison: Comparison | None = None,
+    blocked_side_effects: Sequence[str] = (),
+    raw_only_sites: Sequence[str] = (),
+    sources_only_sites: Sequence[str] = (),
+    changed_sites: Sequence[str] = (),
+    error: str | None = None,
+) -> dict[str, Any]:
+    cmp = comparison
+    return {
+        "run_id": run_id,
+        "metadata_id": metadata_id,
+        "number": number,
+        "variant": variant,
+        "status": status,
+        "changed_fields": _j(cmp.changed) if cmp else "[]",
+        "needs_model": _j(cmp.labels) if cmp else "[]",
+        "locked_fields": _j(cmp.locked) if cmp else "[]",
+        "blocked_side_effects": _j(list(blocked_side_effects)),
+        "raw_only_sites": _j(list(raw_only_sites)),
+        "sources_only_sites": _j(list(sources_only_sites)),
+        "changed_sites": _j(list(changed_sites)),
+        "spelling_only": _j(cmp.spelling_only) if cmp else "[]",
+        "digest": candidate_digest(cmp) if cmp is not None and cmp.status == "differs" else None,
+        "detail": pack_detail(cmp.detail) if cmp is not None and cmp.status == "differs" and cmp.detail else None,
+        "error": error,
+    }
+
+
+def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
+    out = {k: v for k, v in row.items() if k != "detail"}
+    for key in (
+        "changed_fields",
+        "needs_model",
+        "locked_fields",
+        "blocked_side_effects",
+        "raw_only_sites",
+        "sources_only_sites",
+        "changed_sites",
+        "spelling_only",
+    ):
+        out[key] = json.loads(row.get(key) or "[]")
+    if with_detail:
+        out["detail"] = unpack_detail(row.get("detail")).get("fields", {})
+    return out
+
+
+async def list_runs(store: LineageStore, limit: int = 50) -> list[dict[str, Any]]:
+    conn = await store.connection()
+    rows = await ao.current_rows(conn, RUNS, order_by="id")
+    out = []
+    for row in reversed(rows[-limit:]):
+        row = dict(row)
+        row["params"] = json.loads(row.get("params") or "{}")
+        row["counts"] = json.loads(row.get("counts") or "{}")
+        out.append(row)
+    return out
+
+
+async def get_run(store: LineageStore, run_id: str) -> dict[str, Any] | None:
+    conn = await store.connection()
+    rows = await ao.current_rows(conn, RUNS, {"run_id": run_id})
+    if not rows:
+        return None
+    row = dict(rows[-1])
+    row["params"] = json.loads(row.get("params") or "{}")
+    row["counts"] = json.loads(row.get("counts") or "{}")
+    return row
+
+
+async def list_results(
+    store: LineageStore,
+    run_id: str,
+    *,
+    status: str | None = None,
+    field_name: str | None = None,
+    offset: int = 0,
+    limit: int = 50,
+) -> tuple[list[dict[str, Any]], int]:
+    """某次运行的当前结果行 (被后来的运行取代的不算), 按番号排; ``field_name`` 筛 ``changed_fields`` 含该字段的. 返回 (一页, 总数).
+    过滤与分页都在 SQL 里做 (不把整次运行的结果拉进内存); 不取 ``detail`` 大字段."""
+    conn = await store.connection()
+    async with conn.execute(f"PRAGMA table_info({RESULTS})") as cur:
+        columns = [str(r[1]) for r in await cur.fetchall() if str(r[1]) != "detail"]
+    clauses = ["superseded_by IS NULL", "run_id = ?"]
+    params: list[Any] = [run_id]
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if field_name:
+        clauses.append("EXISTS (SELECT 1 FROM json_each(changed_fields) WHERE value = ?)")
+        params.append(field_name)
+    where = " AND ".join(clauses)
+    async with conn.execute(f"SELECT COUNT(*) FROM {RESULTS} WHERE {where}", params) as cur:
+        counted = await cur.fetchone()
+        total = int(counted[0]) if counted else 0
+    async with conn.execute(
+        f"SELECT {', '.join(columns)} FROM {RESULTS} WHERE {where} ORDER BY number, id LIMIT ? OFFSET ?",
+        [*params, max(1, limit), max(0, offset)],
+    ) as cur:
+        rows = [dict(zip(columns, r, strict=True)) for r in await cur.fetchall()]
+    return [_decode(r, with_detail=False) for r in rows], total
+
+
+async def get_result(store: LineageStore, metadata_id: int) -> dict[str, Any] | None:
+    conn = await store.connection()
+    rows = await ao.current_rows(conn, RESULTS, {"metadata_id": metadata_id})
+    return _decode(rows[-1], with_detail=True) if rows else None

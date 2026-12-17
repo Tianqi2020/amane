@@ -1,6 +1,7 @@
 """成果清单 (第三层): 列表、汇总、发起核对. 口径见 ``library/outputs.py`` 与 ``library/outputs_check.py``."""
 
 import asyncio
+import json
 from typing import Annotated
 
 import structlog
@@ -8,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import SortOrder, TaskStatus, TaskType
 from ...db.review_sort import OutputSortField
-from ...handlers import OutputsCheckPayload, OutputsCheckResult
+from ...handlers import OutputsCheckPayload, OutputsCheckResult, OutputsStaleCheckPayload, OutputsStaleCheckResult
 from ...library.outputs import OutputQuery, get_outputs, output_key
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...sources.safeopen import DatabaseUnavailable
@@ -18,8 +19,13 @@ from ..models.outputs import (
     OutputsCheckRequest,
     OutputsCheckResponse,
     OutputsLastCheck,
+    OutputsLastStaleCheck,
     OutputsLibraryCount,
     OutputsListResponse,
+    OutputsStaleCheckRequest,
+    OutputsStaleCheckResponse,
+    OutputsStaleItem,
+    OutputsStaleListResponse,
     OutputsSummaryResponse,
 )
 
@@ -36,7 +42,9 @@ def _unavailable(exc: DatabaseUnavailable) -> HTTPException:
 
 
 def _item(row: dict) -> OutputItem:
-    return OutputItem.model_validate({**row, "test_mode": bool(row["test_mode"])})
+    return OutputItem.model_validate(
+        {**row, "test_mode": bool(row["test_mode"]), "has_basis": bool(row.get("has_basis"))}
+    )
 
 
 @router.get("")
@@ -84,6 +92,17 @@ async def list_outputs(
     return OutputsListResponse(items=[_item(r) for r in rows], total=total, offset=offset, limit=limit)
 
 
+async def _last_stale_check(repo: RepoDep) -> OutputsLastStaleCheck | None:
+    tasks = await repo.list_tasks(statuses=[TaskStatus.DONE], task_types=[TaskType.OUTPUTS_STALE_CHECK], limit=1)
+    if not tasks or tasks[0].result is None or tasks[0].id is None:
+        return None
+    return OutputsLastStaleCheck(
+        task_id=tasks[0].id,
+        finished_at=tasks[0].finished_at.isoformat() if tasks[0].finished_at else None,
+        result=OutputsStaleCheckResult.model_validate(tasks[0].result),
+    )
+
+
 @router.get("/summary")
 async def outputs_summary(repo: RepoDep) -> OutputsSummaryResponse:
     """总条数、没记进清单的次数、核对状态计数、最近一次核对结果."""
@@ -123,6 +142,8 @@ async def outputs_summary(repo: RepoDep) -> OutputsSummaryResponse:
         unrecorded_since_check=max(0, store.unrecorded - baseline) if baseline is not None else store.unrecorded,
         check_counts=data["check_counts"],
         last_check=last_check,
+        stale_counts=data.get("stale_counts", {}),
+        last_stale_check=await _last_stale_check(repo),
     )
 
 
@@ -144,3 +165,84 @@ async def check_outputs(body: OutputsCheckRequest, repo: RepoDep, config: Config
     assert task.id is not None
     logger.info("outputs check submitted", task_id=task.id)
     return OutputsCheckResponse(task_id=task.id)
+
+
+_STALE_STATUSES = frozenset(
+    {
+        "current",
+        "stale_values",
+        "stale_settings",
+        "needs_rewrite",
+        "sources_changed_only",
+        "no_basis",
+        "metadata_gone",
+        "lineage_unavailable",
+        "unchecked",
+    }
+)
+
+
+@router.post("/stale-check", status_code=202)
+async def stale_check_outputs(
+    body: OutputsStaleCheckRequest, repo: RepoDep, config: ConfigDep
+) -> OutputsStaleCheckResponse:
+    """提交 ``OUTPUTS_STALE_CHECK``: 把清单里每份 NFO 写出时的依据对照主库现状 (值 / 来源 / 设置); 只读, 不读 NAS, 不排整理.
+
+    已有同类任务在排队或运行时 409.
+    """
+    if not get_outputs().enabled:
+        raise HTTPException(status_code=503, detail="outputs manifest unavailable")
+    task = await repo.create_task_if_none_active(
+        TaskType.OUTPUTS_STALE_CHECK,
+        OutputsStaleCheckPayload(**body.model_dump()),
+        priority=interactive_priority(config.hot, TaskType.OUTPUTS_STALE_CHECK),
+    )
+    if task is None:
+        raise HTTPException(status_code=409, detail="已有 NFO 过期检查任务在排队或运行")
+    assert task.id is not None
+    logger.info("outputs stale check submitted", task_id=task.id)
+    return OutputsStaleCheckResponse(task_id=task.id)
+
+
+@router.get("/stale")
+async def list_stale(
+    repo: RepoDep,
+    status: Annotated[
+        str | None,
+        Query(
+            description="过期检查状态: current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable; "
+            "needs_rewrite = stale_values 或 stale_settings; unchecked = 还没检查过"
+        ),
+    ] = None,
+    library_id: int | None = None,
+    metadata_id: int | None = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> OutputsStaleListResponse:
+    """NFO 过期检查的逐条结果 (当前行; 要看哪几个字段变了、该不该重写). 只列结果, 不会排整理."""
+    if status is not None and status not in _STALE_STATUSES:
+        raise HTTPException(status_code=422, detail=f"status 取值不对: {status}")
+    store = get_outputs()
+    query = OutputQuery(metadata_id=metadata_id, library_id=library_id, kind="nfo", present_only=True)
+    if library_id is not None:
+        library = await repo.get_library(library_id)
+        query.library_root_key = output_key(library.path) if library is not None else None
+    try:
+        rows, total = await asyncio.to_thread(store.list_stale, query, status=status, offset=offset, limit=limit)
+    except DatabaseUnavailable as exc:
+        raise _unavailable(exc) from exc
+    items = [
+        OutputsStaleItem(
+            id=r["id"],
+            path=r["path"],
+            library_id=r.get("library_id"),
+            metadata_id=r.get("metadata_id"),
+            number=r.get("number"),
+            status=r["status"],
+            changed_fields=json.loads(r.get("changed_fields") or "[]"),
+            detail=r.get("detail"),
+            checked_at=r["checked_at"],
+        )
+        for r in rows
+    ]
+    return OutputsStaleListResponse(items=items, total=total, offset=offset, limit=limit)

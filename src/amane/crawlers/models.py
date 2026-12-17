@@ -80,6 +80,9 @@ class SearchQuery:
     file_duration: FileDuration | None = None
     # (fork) 文件实测的画面高度 (像素; 拿不到为 ``None``): 版次判定 (原版是标清的年代, 文件 ≥1080p 才算重制) 用, 见 ``aggregate/edition_decision``.
     file_height: int | None = None
+    # 站名 -> 该站上这部片的精确 id (如 r18dev 的 content_id): 声明支持的来源只按它精确查, 查不到返回空 (不退回按番号查), 且调用方不应再带 hint.
+    # 只有回填重查等已知库里那一版的场合会设; 日常刮削不设.
+    known_ids: dict[str, str] | None = None
 
 
 @dataclass
