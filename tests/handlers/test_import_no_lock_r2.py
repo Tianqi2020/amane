@@ -246,7 +246,7 @@ async def test_no_llm_pending_actor_row_is_stable_across_file_import_and_plain_s
 
     assert len(set(map(str, seen))) == 1
     names, status, reason = seen[0]
-    assert names == ["演员甲", "演员乙", "演员丙"] and status is NfoReviewStatus.LLM and "完整包含" in reason
+    assert names == ["演员甲", "演员乙", "演员丙"] and status is NfoReviewStatus.LLM and "旧 NFO 不作依据" in reason
 
 
 # --- 建议 3: 人工判定后又解锁的字段交还给程序, 两条路径交替不来回变 ---
@@ -343,7 +343,7 @@ async def test_full_reimport_unlocked_actors_follow_rules_end_to_end(
     after = await _meta(repo)
     assert after.actors == ["演员甲", "演员乙", "演员丙"] and "actors" not in after.locked_fields
     row = await _actor_row(repo, _id(meta))
-    assert row.status is status and "完整包含" in row.reason
+    assert row.status is status and "旧 NFO 不作依据" in row.reason
     if adjudicator is not None:
         assert F.ACTORS not in [f for call in adjudicator.calls for f in call]
 
@@ -397,7 +397,11 @@ async def test_unlocked_actors_with_locked_note_stay_consistent_without_llm(
     media_id = await _actors_case(repo, tmp_path)
     handler = _handler(repo, resource_store, ThreeActorCrawler(), None)
     await handler.handle(_payload(media_id, reset=False))
-    meta_id = await _lock_then_unlock(repo, resource_store, ThreeActorCrawler(), F.ACTORS)
+    meta = await _meta(repo)
+    meta_id = _id(meta)
+    await repo.set_metadata_locks(meta_id, {F.ACTORS})
+    await handler.handle(_plain())  # 锁着: 演员不动
+    await repo.set_metadata_locks(meta_id, set())
 
     seen = []
     for step in ("plain", "file", "plain", "file"):
@@ -406,7 +410,9 @@ async def test_unlocked_actors_with_locked_note_stay_consistent_without_llm(
         seen.append(((await _meta(repo)).actors, row.status, row.reason))
 
     assert len(set(map(str, seen))) == 1
-    assert seen[0] == (["演员甲", "演员乙"], NfoReviewStatus.PENDING, "")
+    # 网上有名单: 解锁后按现行规则重算成「按网上名单」(用户 12-17 定, 不再有无大模型时沿用旧 NFO 的待审).
+    names, status, reason = seen[0]
+    assert names == ["演员甲", "演员乙", "演员丙"] and status is NfoReviewStatus.LLM and "旧 NFO 不作依据" in reason
 
 
 @pytest.mark.asyncio
