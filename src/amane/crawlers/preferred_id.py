@@ -11,7 +11,17 @@ from .editions import EditionKind, cid_edition_kind, cid_format_kind, cid_suffix
 from .hint import YEAR_TOLERANCE
 from .models import SearchQuery
 
-__all__ = ["CID_SITES", "PREFERRED_SITES", "cid_key", "cid_of", "edition_compatible", "preferred_for", "same_cid"]
+__all__ = [
+    "CID_SITES",
+    "PREFERRED_SITES",
+    "cid_key",
+    "cid_of",
+    "edition_compatible",
+    "is_physical_page",
+    "preferred_for",
+    "same_cid",
+    "same_product",
+]
 
 PREFERRED_SITES = frozenset({"r18dev", "dmm"})
 """会按偏好挑商品的来源 (站名, 不含语言后缀)."""
@@ -44,14 +54,35 @@ def same_cid(first: str | None, second: str | None) -> bool:
     return first == second or (key is not None and key == cid_key(second))
 
 
+def is_physical_page(value: str | None) -> bool:
+    """来源给的详情页地址在通販 (实体商品) / 租赁柜台 (``/mono/`` ``/rental/``) 下; 配信页、只有 cid 的外部编号为假."""
+    return bool(value) and "://" in str(value) and ("/mono/" in str(value) or "/rental/" in str(value))
+
+
+def same_product(found: str | None, wanted: str | None) -> bool:
+    """来源给的外部编号 / 详情页地址 ``found`` 就是 ``wanted`` 这个商品: cid 相同 (``same_cid``), 且两边都是地址时配信与通販分开
+    (同一个 cid 写法在两个柜台上是两个页面; 只有 cid 没有地址的一边不判柜台)."""
+    if not same_cid(cid_of(found), cid_of(wanted)):
+        return False
+    both_pages = isinstance(found, str) and isinstance(wanted, str) and "://" in found and "://" in wanted
+    return not both_pages or is_physical_page(found) == is_physical_page(wanted)
+
+
 def edition_compatible(
-    number: str, variant: str, content_id: str, *, source_url: str | None = None, years: Iterable[int] = ()
+    number: str,
+    variant: str,
+    content_id: str,
+    *,
+    source_url: str | None = None,
+    years: Iterable[int] = (),
+    edition_kind: str | None = None,
 ) -> bool:
     """这个 cid 能是 ``(番号, variant)`` 这一条目的商品.
 
     - 番号对得上: 字母前缀与数字 (去补零) 一致, 店铺前缀不限 (``editions.cid_suffix``);
-    - 版次对得上: 番号自带特典后缀 (``-V`` / ``-SP``) 的, cid 后缀必须就是它; 番号没有后缀的, cid 不能是蓝光 / 租赁 / 特典 / 重制商品
-      (蓝光与租赁含 ``/rental/`` 地址, 与 ``aggregate/edition_decision`` 同一口径);
+    - 版次对得上: 番号自带特典后缀 (``-V`` / ``-SP``) 的, cid 后缀必须就是它; 番号没有后缀的, cid 后缀必须为空 (再版 ``so`` / ``dod`` / ``re`` / ``rejo``、
+      蓝光、租赁、特典、重制商品都不放行; 蓝光与租赁含 ``/rental/`` 地址, 与 ``aggregate/edition_decision`` 同一口径);
+    - 快照自己标的版次 ``edition_kind`` (只靠标题认出的蓝光等也算) 必须是普通版; 番号自带特典后缀的也可以是特典版;
     - variant 是四位年份 (同号另一部片) 的, 来源给出的年份里要有与它相差不超过 ``YEAR_TOLERANCE`` 的; 来源没给年份不判.
     """
     suffix = cid_suffix(number, content_id)
@@ -61,7 +92,14 @@ def edition_compatible(
     if wanted:
         if suffix != wanted:
             return False
-    elif cid_edition_kind(content_id) in _PLAIN_BLOCKED or cid_format_kind(content_id, source_url) in _PLAIN_BLOCKED:
+    elif (
+        suffix
+        or cid_edition_kind(content_id) in _PLAIN_BLOCKED
+        or cid_format_kind(content_id, source_url) in _PLAIN_BLOCKED
+    ):
+        return False
+    allowed = {EditionKind.STANDARD.value, *((EditionKind.SPECIAL.value,) if wanted else ())}
+    if edition_kind is not None and str(edition_kind) not in allowed:
         return False
     if _YEAR_VARIANT.match(variant):
         found = list(years)

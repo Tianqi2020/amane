@@ -708,14 +708,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if file is None and bound is not None and bound.id is not None:
             copy_seconds = await self._repo.copy_duration(bound.id)
         # (fork) 库里这部片 (同号同 variant) 已核实的 content_id: 来源在同号多条商品里先选它, 先于年份线索 / 片长挑片
+        # 只在读库里缓存时给 (强制重刮 / 拆分后重刮是要重新挑, 不带偏好)
         preferred_ids = (
-            {}
-            if sb is not None or ambiguous
-            else await library_preferred_ids(
+            await library_preferred_ids(
                 self._repo,
-                db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant),
+                db_data,
+                sites=crawlers,
                 fresh_sites=payload.fresh_sites,
+                hint=hint,
             )
+            if use_metadata_cache and db_data is not None and sb is None and not ambiguous
+            else {}
         )
         q = SearchQuery(
             payload.number,
