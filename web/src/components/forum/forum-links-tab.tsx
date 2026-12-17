@@ -10,13 +10,13 @@ import {
   Switch,
   Text,
   TextInput,
-  Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
   IconAlertCircle,
   IconCopy,
   IconDownload,
+  IconExternalLink,
   IconFilter,
   IconHash,
   IconLink,
@@ -286,6 +286,24 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
+/** 打开原帖: 新标签页, 只在用户点击时打开. */
+function PostLinkButton({ url, label }: { url: string; label: string }) {
+  if (!url) return null;
+  return (
+    <HintedActionIcon
+      component="a"
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      variant="subtle"
+      size="sm"
+      label={label}
+    >
+      <IconExternalLink size={14} />
+    </HintedActionIcon>
+  );
+}
+
 function LinkRow({ link }: { link: ForumLinkItem }) {
   const { t } = useTranslation("forum");
   const isQr = link.source === "baidu_qr";
@@ -324,26 +342,22 @@ function LinkRow({ link }: { link: ForumLinkItem }) {
             <CopyButton text={link.value} />
           </>
         )}
+        <PostLinkButton url={link.post_url} label={t("links.openPost")} />
       </Group>
       {isQr && <QrImage id={link.id} />}
       {alsoIn.length > 0 && (
-        <Tooltip
-          multiline
-          maw={420}
-          label={
-            <Stack gap={2}>
-              {alsoIn.map((post) => (
-                <Text key={post.resource_id} size="xs">
-                  {post.title || post.resource_id}
-                </Text>
-              ))}
-            </Stack>
-          }
-        >
-          <Text size="xs" c="dimmed" style={{ alignSelf: "flex-start", cursor: "help" }}>
+        <Group gap={4} wrap="wrap">
+          <Text size="xs" c="dimmed">
             {t("links.alsoIn", { count: alsoIn.length })}
           </Text>
-        </Tooltip>
+          {alsoIn.map((post) => (
+            <PostLinkButton
+              key={post.resource_id}
+              url={post.post_url}
+              label={t("links.openPostNamed", { title: post.title || post.resource_id })}
+            />
+          ))}
+        </Group>
       )}
       {(link.extract_code || link.unzip_password) && (
         <Group gap="md" wrap="wrap">

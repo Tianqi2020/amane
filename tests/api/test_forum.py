@@ -536,3 +536,97 @@ def test_part_suffix_needs_a_left_boundary(stem: str, expected: str) -> None:
     from amane.db.repos.forum import _strip_part_suffix
 
     assert _strip_part_suffix(stem) == expected
+
+
+async def _seed_quality_example(repo: Repository) -> None:
+    """用户 12-17 的例子: r1 有外挂字幕但只有 1080P_60FPS; r2 是 4K_60FPS 但没有外挂字幕."""
+    now = datetime.now(UTC)
+    await repo.forum_resource_save(
+        ResourceRow("r1", "SSIS-961", "b2", "外挂字幕", "[SSIS-961] 中文字幕 1080P_60FPS", downloaded_at=now)
+    )
+    await repo.forum_resource_save(
+        ResourceRow("r2", "SSIS-961", "b1", "高清有碼", "[SSIS-961] 4K_60FPS", downloaded_at=now)
+    )
+    await repo.forum_links_add(
+        [
+            LinkRow("SSIS-961", "r1", "subtitle", "forum-downloads/SSIS-961/r1/a.srt", None, None),
+            LinkRow("SSIS-961", "r1", "magnet", "magnet:?xt=urn:btih:" + "a" * 40, None, None),
+            LinkRow("SSIS-961", "r2", "magnet", "magnet:?xt=urn:btih:" + "b" * 40, None, None),
+            LinkRow("SSIS-961", "r2", "fichier", "https://1fichier.com/?b", None, None),
+        ]
+    )
+
+
+def _shape(body: dict[str, Any]) -> list[tuple[str, str]]:
+    return [(link["resource_id"], link["source"]) for link in body["items"][0]["links"]]
+
+
+async def test_quality_example_default_subtitle_first(client: AsyncClient, repo: Repository) -> None:
+    await _seed_quality_example(repo)
+    body = (await client.get("forum/links")).json()
+    assert body["post_order"] == "subtitle_first"
+    assert _shape(body) == [("r1", "subtitle"), ("r1", "magnet"), ("r2", "magnet"), ("r2", "fichier")]
+    assert [link["quality"] for link in body["items"][0]["links"]] == [
+        "1080p_60fps",
+        "1080p_60fps",
+        "4k_60fps",
+        "4k_60fps",
+    ]
+    first = (await client.get("forum/links", params={"first_only": True})).json()
+    assert _shape(first) == [("r1", "subtitle"), ("r1", "magnet")]  # 默认: 字幕帖里取源
+
+
+async def test_quality_example_quality_first(client: AsyncClient, repo: Repository) -> None:
+    await _seed_quality_example(repo)
+    await _configure(client, post_order="quality_first")
+    body = (await client.get("forum/links")).json()
+    assert body["post_order"] == "quality_first"
+    assert _shape(body) == [("r2", "magnet"), ("r2", "fichier"), ("r1", "subtitle"), ("r1", "magnet")]
+    first = (await client.get("forum/links", params={"first_only": True})).json()
+    # 字幕文件一律保留 (在前), 其余来源取排第一的 4K 帖里的第一个有结果的源
+    assert _shape(first) == [("r1", "subtitle"), ("r2", "magnet")]
+
+
+async def test_quality_priority_setting_reorders_and_is_validated(client: AsyncClient, repo: Repository) -> None:
+    await _seed_quality_example(repo)
+    await _configure(client, post_order="quality_first", quality_priority=["1080p_60fps", "4k_60fps"])
+    body = (await client.get("forum/links")).json()
+    assert [link["resource_id"] for link in body["items"][0]["links"]][:2] == [
+        "r1",
+        "r1",
+    ]  # 1080P_60FPS 排在 4K_60FPS 前
+    resp = await client.patch("config", json={"forum": {"quality_priority": ["4k", "4k"]}})
+    assert resp.status_code == 422
+
+
+async def test_first_only_falls_through_to_next_post_when_first_has_no_other_source(
+    client: AsyncClient, repo: Repository
+) -> None:
+    now = datetime.now(UTC)
+    await repo.forum_resource_save(ResourceRow("r1", "SSIS-961", "b2", "外挂字幕", "4K 只有字幕", downloaded_at=now))
+    await repo.forum_resource_save(ResourceRow("r2", "SSIS-961", "b1", "高清有碼", "1080P", downloaded_at=now))
+    await repo.forum_links_add(
+        [
+            LinkRow("SSIS-961", "r1", "subtitle", "forum-downloads/SSIS-961/r1/a.srt", None, None),
+            LinkRow("SSIS-961", "r2", "magnet", "magnet:?xt=urn:btih:" + "b" * 40, None, None),
+        ]
+    )
+    await _configure(client, post_order="quality_first")
+    first = (await client.get("forum/links", params={"first_only": True})).json()
+    assert _shape(first) == [("r1", "subtitle"), ("r2", "magnet")]
+
+
+@pytest.mark.parametrize("base", ["https://forum.example", "https://forum.example/"])
+async def test_links_carry_the_original_post_url(client: AsyncClient, repo: Repository, base: str) -> None:
+    """每条链接与 also_in 里的帖子都带原帖完整地址; ``base_url`` 末尾带不带 ``/`` 结果一样."""
+    now = datetime.now(UTC)
+    await _configure(client, base_url=base)
+    await repo.forum_resource_save(ResourceRow("r1", "SSIS-961", "b1", "高清有碼", "A", downloaded_at=now))
+    await repo.forum_resource_save(ResourceRow("r2", "SSIS-961", "b1", "高清有碼", "B", downloaded_at=now))
+    same = "magnet:?xt=urn:btih:" + "a" * 40
+    await repo.forum_links_add(
+        [LinkRow("SSIS-961", "r1", "magnet", same, None, None), LinkRow("SSIS-961", "r2", "magnet", same, None, None)]
+    )
+    link = (await client.get("forum/links")).json()["items"][0]["links"][0]
+    assert link["post_url"] == "https://forum.example/resources/r1"
+    assert [p["post_url"] for p in link["also_in"]] == ["https://forum.example/resources/r2"]
