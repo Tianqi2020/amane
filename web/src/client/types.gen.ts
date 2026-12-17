@@ -9507,6 +9507,10 @@ export type MetadataDetailResponse = {
      */
     trailer_local_url?: string | null;
     /**
+     * Poster Crop Source
+     */
+    poster_crop_source?: string | null;
+    /**
      * Completeness
      */
     completeness?: Array<CompletenessEntry>;
