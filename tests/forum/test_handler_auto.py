@@ -292,3 +292,23 @@ async def test_screen_locked_is_postponed_like_user_active(repo: Repository, tmp
     res = await handler.handle(ForumSearchPayload())
     assert res.success and res.result is not None and res.result.stopped == "screen_locked"
     assert res.result.skipped and "锁定" in res.result.skipped and hub.retry_at is not None
+
+
+def test_continuous_deferral_beyond_24_hours_logs_one_warning(tmp_path: Path) -> None:
+    from structlog.testing import capture_logs
+
+    hub = ForumHub(tmp_path)
+    t0 = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    with capture_logs() as logs:
+        hub.defer_retry(t0)
+        hub.defer_retry(t0 + timedelta(hours=23, minutes=45))
+        assert not [e for e in logs if e["log_level"] == "warning"]
+        hub.defer_retry(t0 + timedelta(hours=24))
+        hub.defer_retry(t0 + timedelta(hours=24, minutes=15))
+    assert len([e for e in logs if e["log_level"] == "warning"]) == 1  # 只记一次
+    hub.clear_deferral()
+    assert hub.retry_at is None and hub.deferred_since is None
+    with capture_logs() as logs:
+        hub.defer_retry(t0 + timedelta(days=3))  # 中间有过一次没被推迟的运行: 重新计时
+        hub.defer_retry(t0 + timedelta(days=3, hours=1))
+    assert not [e for e in logs if e["log_level"] == "warning"]

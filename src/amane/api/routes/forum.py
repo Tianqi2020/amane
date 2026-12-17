@@ -280,7 +280,7 @@ def _order_group(
     """一个番号的链接排序: 先排帖子, 帖子内再按 ``source_priority``.
 
     - 帖子顺序 (``forum.post_order``): ``subtitle_first`` = (有外挂字幕, 清晰度名次) (用户 12-16: 有外挂字幕的版本优先); ``quality_first`` = (清晰度名次, 有外挂字幕).
-      ``quality_rank`` 是帖子 id -> 清晰度名次 (越小越靠前, 缺省按同名次); 名次相同按原有顺序 (稳定排序).
+      ``quality_rank`` 是帖子 id -> 清晰度名次 (越小越靠前, 缺省按同名次); 两项都相同时, 帖子里非字幕链接的来源名次高的在前 (``source_priority``), 再相同按入库顺序 (稳定排序).
     - ``first_only``: 字幕文件一律保留 (它是文件, 不是备选的「源」), 按帖子顺序排在前面; 其余来源只取排在最前、且有非字幕链接的那个帖子里
       按优先级第一个有结果的源 (排第一的帖子没有别的来源就顺延下一个帖子).
     """
@@ -291,10 +291,20 @@ def _order_group(
     for link in items:
         posts.setdefault(link.resource_id, []).append(link)
 
-    def key(resource_id: str) -> tuple[int, int]:
+    source_rank = {source.value: index for index, source in enumerate(ranked)}
+
+    def best_source(resource_id: str) -> int:
+        """帖子里非字幕链接的最高来源名次 (越小越靠前); 没有非字幕链接排在最后."""
+        return min(
+            (source_rank.get(link.source, len(ranked)) for link in posts[resource_id] if link.source != subtitle),
+            default=len(ranked),
+        )
+
+    def key(resource_id: str) -> tuple[int, int, int]:
         no_subtitle = resource_id not in with_subtitle
         rank = ranks.get(resource_id, len(ForumQuality))
-        return (no_subtitle, rank) if post_order is ForumPostOrder.SUBTITLE_FIRST else (rank, no_subtitle)
+        first, second = (no_subtitle, rank) if post_order is ForumPostOrder.SUBTITLE_FIRST else (rank, no_subtitle)
+        return first, second, best_source(resource_id)  # 同分时来源好的帖子在前, 再按入库顺序 (稳定排序)
 
     ordered_posts = [posts[resource_id] for resource_id in sorted(posts, key=key)]
     if not first_only:

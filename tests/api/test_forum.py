@@ -638,3 +638,31 @@ async def test_open_post_404_for_unknown_post_and_409_without_base_url(client: A
     )
     await _configure(client, base_url="")
     assert (await client.get("forum/resources/r1/open", follow_redirects=False)).status_code == 409
+
+
+async def test_posts_with_equal_quality_are_ordered_by_their_best_non_subtitle_source(
+    client: AsyncClient, repo: Repository
+) -> None:
+    """有外挂字幕、清晰度都相同的两个帖子: 来源优先级更高的帖子排前面 (哪怕入库更晚)."""
+    now = datetime.now(UTC)
+    for rid in ("r1", "r2"):
+        await repo.forum_resource_save(
+            ResourceRow(rid, "SSIS-961", "b1", "高清有碼", "[SSIS-961] 1080P", downloaded_at=now)
+        )
+    await repo.forum_links_add(
+        [
+            LinkRow("SSIS-961", "r1", "fichier", "https://1fichier.com/?a", None, None),  # 先入库, 但来源排后
+            LinkRow("SSIS-961", "r2", "magnet", "magnet:?xt=urn:btih:" + "c" * 40, None, None),
+        ]
+    )
+    await _configure(client, source_priority=["magnet", "fichier"])
+    body = (await client.get("forum/links")).json()
+    assert _shape(body) == [("r2", "magnet"), ("r1", "fichier")]
+    await _configure(client, source_priority=["fichier", "magnet"])
+    body = (await client.get("forum/links")).json()
+    assert _shape(body) == [("r1", "fichier"), ("r2", "magnet")]
+
+
+async def test_request_gap_max_below_min_is_rejected(client: AsyncClient) -> None:
+    resp = await client.patch("config", json={"forum": {"request_gap_min_s": 30, "request_gap_max_s": 10}})
+    assert resp.status_code == 422
