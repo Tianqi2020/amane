@@ -413,6 +413,86 @@ def _japanese_spellings(
     return out
 
 
+def _has_simplified_only_char(name: str) -> bool:
+    """名字里有简体专用字 (「饭」「冈」这类): 日本汉字都能编进 shift_jis_2004, 简体专用字编不进去."""
+    for ch in name:
+        if "\u4e00" <= ch <= "\u9fff":
+            try:
+                ch.encode("shift_jis_2004")
+            except UnicodeEncodeError:
+                return True
+    return False
+
+
+_ROLE_NAME = re.compile(r"[ァ-ヴー]{2,}ー[一-龯々]{1,4}")
+"""角色名的形态: 片假名串 + 长音符「ー」+ 汉字 (``トキトメー松本`` = 系列里「时间停止男」这个角色, 不是演员的艺名). 只有在
+``_role_name_lists`` 的其它条件 (名单只有这一个人、演员库没有、别的来源另有名单) 都满足时才用, 不单凭形态判."""
+ROLE_NAME_WARNING = "role_name_list"
+"""某来源的名单只有一个角色名形态、对不上演员库的名字, 没有当权威名单 (warnings 里 ``前缀:来源键:名字``)."""
+
+
+def _role_name_lists(
+    matcher: _Matcher, sources: Sequence[tuple[str, Sequence[FilmActor]]]
+) -> list[tuple[str, FilmActor]]:
+    """名单里只有一个人、这个人对不上演员库、是角色名形态、而且别的来源有名单但没有一个人和它重合的来源 (R1d: SDDE-457 / SDDE-543 的 DMM
+    只列了「トキトメー松本」, javbus 列了 3 名女优): 这份名单不是演员名单. 返回 (来源键, 那个人)."""
+    out: list[tuple[str, FilmActor]] = []
+    for key, actors in sources:
+        if len(actors) != 1 or not _ROLE_NAME.fullmatch(unicodedata.normalize("NFKC", actors[0].name).strip()):
+            continue
+        sole = actors[0]
+        if any(piece in matcher.identity for piece in matcher.pieces(sole.name)):
+            continue  # 演员库里有这个名字: 是个真艺名
+        others = [
+            other
+            for other_key, other in sources
+            if other_key != key and other and other_key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+        ]
+        if others and not any(_find(matcher, sole, other) is not None for other in others):
+            out.append((key, sole))
+    return out
+
+
+SIMPLIFIED_NAME_WARNING = "javlibrary_simplified"
+"""javlibrary 的简体写法没有别的来源也没有演员库作证, 没有进名单 (warnings 里 ``前缀:名字``)."""
+SIMPLIFIED_SINGLE_WARNING = "single_source"
+"""javlibrary 的简体写法是名单里仅有的人, 只能留下, 标单一来源待核 (warnings 里 ``前缀:名字``)."""
+
+
+def _drop_unbacked_simplified(
+    matcher: _Matcher,
+    sources: Sequence[tuple[str, Sequence[FilmActor]]],
+    current: list[FilmActor],
+    primary: list[FilmActor],
+    support: dict[str, set[str]],
+    warnings: list[str],
+) -> tuple[list[FilmActor], list[FilmActor]]:
+    """javlibrary 取的是中文页, 给出的简体写法不能当新的演员名进名单 (B11 C6 遗漏, AP-718 的「饭冈加奈子」= 旧名飯岡かなこ).
+
+    名单里的人只由 javlibrary 给出、写法含简体专用字、别的来源对不上、演员库里也没有这个写法时去掉; 链上没有别的来源、或去掉后名单会空的
+    才留下, 并记 ``single_source`` 待核 (之后兜底来源有名单的话, 引擎再去掉, 见 ``drop_unbacked_simplified``)."""
+    others = [item for key, actors in sources if not _is_javlibrary(key) for item in actors if item.name]
+
+    def unbacked(item: FilmActor) -> bool:
+        return (
+            _has_simplified_only_char(item.name)
+            and item.name not in matcher.identity
+            and not any(matcher.same(item.name, other.name) for other in others)
+        )
+
+    bad = [item.name for item in current if unbacked(item)]
+    if not bad:
+        return current, primary
+    kept = [item for item in current if item.name not in bad]
+    if not others or not kept:  # 没有别的来源作证: 先留下 (兜底来源有名单时由引擎再去, 见 ``drop_unbacked_simplified``)
+        warnings.extend(f"{SIMPLIFIED_SINGLE_WARNING}:{name}" for name in bad)
+        return current, primary
+    warnings.extend(f"{SIMPLIFIED_NAME_WARNING}:{name}" for name in bad)
+    for name in bad:
+        support.pop(name, None)
+    return kept, [item for item in primary if item.name not in bad]
+
+
 def merge_actor_lists(
     sources: Sequence[tuple[str, Sequence[FilmActor]]], identity: Mapping[str, ActorEntity] | None = None
 ) -> ActorMerge:
@@ -439,6 +519,12 @@ def merge_actor_lists(
     if not sources:
         raise ValueError("no actor sources")
     matcher = _Matcher(identity or {})
+    roles = _role_name_lists(matcher, sources)
+    if roles and len(roles) < len(sources):
+        role_keys = {key for key, _ in roles}
+        sources = [(key, actors) for key, actors in sources if key not in role_keys]
+    else:
+        roles = []
     usable = [(key, actors) for key, actors in sources if not is_capped_javlibrary(key, actors)]
     # javlibrary 取的是中文页 (``/cn/``), 名字是中文写法 (旧艺名还会按当时的名字列): 链上有别的来源给了名单时不当主选 (B10 C6).
     primary_key, primary_list = next(
@@ -462,10 +548,12 @@ def merge_actor_lists(
         # 改名后可能与名单里已有的人撞名 (中文写法与日文写法同时在名单里): 只留第一个
         current = _dedup_names(current)
         primary_actors = _dedup_names(primary_actors)
+    current, primary_actors = _drop_unbacked_simplified(matcher, sources, current, primary_actors, support, warnings)
     # 佐证站: 同样列了补入者的其他来源也记进去 (超集来源之外的站点).
     for name, keys in support.items():
         person = FilmActor(name=name)
         keys.update(key for key, actors in sources if _find(matcher, person, actors) is not None)
+    warnings.extend(f"{ROLE_NAME_WARNING}:{key}:{sole.name}" for key, sole in roles)
     return ActorMerge(
         source=source,
         actors=current,
