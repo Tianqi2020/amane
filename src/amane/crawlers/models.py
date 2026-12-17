@@ -146,6 +146,9 @@ class FilmActor(BaseModel):
 
     name: str
     gender: ActorGender = ActorGender.UNKNOWN
+    # (fork) stash-box 来源: 署名与来源演员档案的当前艺名不同时, 档案里的当前艺名 / 来源演员 ID. 默认空且为空时不写进快照 (其它来源与旧快照的哈希不变).
+    current_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    source_person_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @field_validator("name")
     @classmethod
@@ -284,7 +287,9 @@ class MediaMetadata(BaseModel):
             years.extend(scrubbed.years)
             if scrubbed.names != [item.name]:
                 rewritten.append(f"{item.name}→{'＆'.join(scrubbed.names)}")
-            out.extend(FilmActor(name=n, gender=item.gender) for n in scrubbed.names)
+            # (fork) 名字没有被拆分时保留 stash-box 的当前艺名与来源演员 ID.
+            keep = item.model_dump(exclude={"name", "gender"}) if len(scrubbed.names) == 1 else {}
+            out.extend(FilmActor(name=n, gender=item.gender, **keep) for n in scrubbed.names)
         if rewritten or dropped.get("actors"):
             self.actors = out
         dropped.update(
