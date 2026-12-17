@@ -161,15 +161,19 @@ async def test_import_drops_the_nfo_only_actor_and_records_why(
     assert meta.raw["local_nfo"]["actors"][1]["name"] == "那々未"  # 第一层的旧 NFO 快照原样
     rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
     [row] = [r.review for r in rows if r.review.field is F.ACTORS]
-    assert row.status is NfoReviewStatus.LLM and row.choice is NfoReviewChoice.ONLINE and row.confidence is None
-    assert row.reason.startswith(RULE_REASON_PREFIX) and "那々未" in row.reason
+    # 名单照旧去掉旧 NFO 独有的人, 同一行转人工待审 (理由列出名字), 用户能在界面上看到并逐个决定.
+    assert row.status is NfoReviewStatus.PENDING and row.choice is None and row.confidence is None
+    assert row.reason.startswith("旧 NFO 演员待审") and "那々未" in row.reason
     # 判定行存旧 NFO 的完整名单, 被去掉的人记在证据里 (审核页能看到, 选「保留 NFO」整份恢复).
     assert row.nfo_value == ["演员甲", "那々未"] and row.evidence[DROPPED_ACTORS_KEY] == ["那々未"]
 
-    # 重刮 (带旧 NFO) 程序自己算出同一个结果.
+    # 重刮 (带旧 NFO) 程序自己算出同一个结果: 名单不变, 待审行替换成同样的一行 (不沿用成「采用旧 NFO」).
     await handler.handle(_payload(media_id))
     again = await repo.get_metadata_by_number("ABC-123")
     assert again is not None and again.actors == ["演员甲"]
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id)
+    [row2] = [r.review for r in rows if r.review.field is F.ACTORS]
+    assert row2.status is NfoReviewStatus.PENDING and "那々未" in row2.reason
 
 
 @pytest.mark.asyncio
@@ -314,8 +318,9 @@ async def test_no_llm_actor_row_is_stable_across_file_import_and_plain_scrape(
     if policy is LegacyActorPolicy.PENDING:
         assert seen[0][0] == ["甲", "乙"] and seen[0][1] is NfoReviewStatus.PENDING
     else:
-        # 去掉乙之后旧 NFO 剩下的 [甲] 都在网上名单 [甲, 丙] 里: 采用网上名单, 规则定下, 不用大模型也不待审.
-        assert seen[0][0] == ["甲", "丙"] and seen[0][1] is NfoReviewStatus.LLM and seen[0][2] is NfoReviewChoice.ONLINE
+        # 去掉乙之后旧 NFO 剩下的 [甲] 都在网上名单 [甲, 丙] 里: 名单取网上的, 不用大模型; 去掉的乙转人工待审 (名单不变).
+        assert seen[0][0] == ["甲", "丙"] and seen[0][1] is NfoReviewStatus.PENDING and seen[0][2] is None
+        assert "乙" in seen[0][3]
         assert seen[0][4] == ["甲", "乙"] and seen[0][5][DROPPED_ACTORS_KEY] == ["乙"]
 
 

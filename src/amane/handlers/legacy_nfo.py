@@ -120,6 +120,9 @@ def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
     if review.status is NfoReviewStatus.MANUAL:
         return None
     if review.status is NfoReviewStatus.PENDING:
+        if review.reason.startswith(LEGACY_ONLY_ACTORS_REASON):
+            # 旧 NFO 独有演员已去掉、转待审的行: 名单取值已定 (网上), 不是「无法判断」, 重算时不沿用 (沿用会改成采用旧 NFO).
+            return None
         if not review.reason or review.reason == LOCKED_FIELD_NOTE or is_failure_reason(review.reason):
             return None
         return Ruling(choice=Choice.UNDECIDED, confidence=review.confidence or 0, reason=review.reason)
@@ -484,6 +487,42 @@ def apply_import(
 
 
 LEGACY_ONLY_ACTORS_REASON = "旧 NFO 演员待审"
+
+
+def flag_legacy_only_pending(
+    outcome: ImportOutcome,
+    dropped: Mapping[str, Sequence[str]],
+    original: Sequence[str],
+    online: FieldValue | None,
+) -> None:
+    """网上有名单、旧 NFO 另有网上没有的人 (已按 ``LEGACY_ONLY_ACTOR_POLICY`` 去掉, 名单取值不变) 转人工待审: 让用户在界面上看到并逐个决定.
+
+    (影片, 字段) 只有一行审核, 所以不是另插一行: 把演员判定行改成待审 (没有就补一行), 取值仍是网上名单, 证据与旧 NFO 完整名单照旧,
+    理由列出只在旧 NFO 里出现的名字. 用户选「保留 NFO」「并集」或自定义时由审核页写回; 人工处理过的行由仓库层保留, 不会被这里的行替换.
+    """
+    if not dropped:
+        return
+    names = "、".join(dropped)
+    reason = f"{LEGACY_ONLY_ACTORS_REASON}: 网上有名单, 旧 NFO 另有 {names} 网上没有, 没有采用"
+    review = next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
+    if review is None:
+        review = NfoFieldReview(
+            metadata_id=0,
+            field=MetadataField.ACTORS,
+            status=NfoReviewStatus.PENDING,
+            choice=None,
+            nfo_value=list(original),
+            online_value=online,
+            evidence={DROPPED_ACTORS_KEY: list(dropped)},
+            confidence=None,
+            reason=reason,
+        )
+        outcome.reviews.append(review)
+        return
+    review.status = NfoReviewStatus.PENDING
+    review.choice = None
+    review.confidence = None
+    review.reason = reason
 """旧 NFO 有、网上没有的演员 (网上整份没有演员的片) 的待审行理由开头."""
 
 
