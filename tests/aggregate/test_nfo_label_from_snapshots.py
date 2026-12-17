@@ -48,7 +48,7 @@ def test_evidence_fill_only_from_allowed_chain_sites() -> None:
         for c in reconcile(nfo, online, site_results, fill_sites={"publisher": ["javdb"], "series": ["javdb"]})
     }
     assert by_field[MetadataField.PUBLISHER].online_source == "javdb"
-    assert by_field[MetadataField.SERIES].verdict is Verdict.EMPTY  # 重制版系列名不当系列, 不拿旧 NFO 顶
+    assert MetadataField.SERIES not in by_field  # 系列不取旧 NFO 的值 (NFO_NEVER_FIELDS), 根本不比对
     # 没有任何站被允许 (或没给 fill_sites): 留空.
     by_field = {c.field: c for c in reconcile(nfo, online, site_results, fill_sites={"publisher": []})}
     assert by_field[MetadataField.PUBLISHER].verdict is Verdict.EMPTY

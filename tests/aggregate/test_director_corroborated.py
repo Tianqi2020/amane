@@ -42,10 +42,10 @@ def test_nfo_director_that_is_all_placeholder_leaves_no_source() -> None:
 
 
 def test_nfo_value_equal_to_other_film_snapshot_is_not_used_to_fill() -> None:
-    nfo = MediaMetadata(number="X-1", series="別の片のシリーズ")
+    nfo = MediaMetadata(number="X-1", publisher="別の片のレーベル")
     online = AggregatedMetadata(number="X-1")
-    other = {"javdb": MediaMetadata(number="X-1", series="別の片のシリーズ")}
+    other = {"javdb": MediaMetadata(number="X-1", publisher="別の片のレーベル")}
     by_field = {c.field: c for c in reconcile(nfo, online, None, None, other)}
-    assert by_field[MetadataField.SERIES].verdict is Verdict.EMPTY
+    assert by_field[MetadataField.PUBLISHER].verdict is Verdict.EMPTY
     by_field = {c.field: c for c in reconcile(nfo, online)}
-    assert by_field[MetadataField.SERIES].verdict is Verdict.NFO_ONLY
+    assert by_field[MetadataField.PUBLISHER].verdict is Verdict.NFO_ONLY
