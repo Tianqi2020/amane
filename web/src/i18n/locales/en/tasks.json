@@ -691,6 +691,7 @@
         "login_required": "Stopped: the forum login has expired. Click Login under Settings > Forum",
         "challenge_required": "Stopped: the human check was not passed. Click Login under Settings > Forum to pass it once",
         "browser_busy": "Skipped: the login window is using the browser",
+        "user_active": "Postponed: you are using the computer; will retry in 15 minutes",
         "browser_unavailable": "Stopped: the browser could not start (camoufox missing or no display)",
         "too_many_failures": "Stopped: too many consecutive failures",
         "disabled": "Stopped: the master switch was turned off"

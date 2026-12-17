@@ -2908,6 +2908,12 @@ class ForumConfig(SettingsModel):
         default=ForumWindowMode.OFFSCREEN,
         description="后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头",
     )
+    idle_minutes: int = Field(
+        default=10,
+        ge=0,
+        le=240,
+        description="Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 没到就推迟, 15 分钟后自动再试. 0 = 不检查",
+    )
     proxy: str | None = Field(
         default=None,
         json_schema_extra={"x-secret": "url"},
