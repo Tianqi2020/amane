@@ -10,8 +10,9 @@ import pytest
 from amane.crawlers import series as series_module
 from amane.crawlers.models import SeriesRef, SeriesWork
 from amane.crawlers.r18dev import R18Database
-from amane.crawlers.r18dev.models import R18Named, R18SeriesWork
+from amane.crawlers.r18dev.models import R18Named, R18SeriesWork, R18WorkTraits
 from amane.crawlers.series import SeriesCatalogSource
+from amane.crawlers.series_kinds import RELEVANT_CATEGORY_IDS
 from amane.crawlers.sites.dmm import DmmCrawler
 from amane.crawlers.sites.dmm_cdn import PICS_CDN
 from amane.crawlers.work_number import canonical_number, limited_edition_numbers
@@ -33,7 +34,10 @@ def _fake_repo(
     *,
     series: R18Named | Exception | None = None,
     works: list[R18SeriesWork] | Exception | None = None,
+    asked: list[tuple[list[str], list[int]]] | None = None,
 ) -> None:
+    log: list[tuple[list[str], list[int]]] = [] if asked is None else asked
+
     class _Repo:
         def __init__(self, session: object) -> None:
             pass
@@ -42,6 +46,12 @@ def _fake_repo(
             if isinstance(series, Exception):
                 raise series
             return series
+
+        async def work_traits(self, content_ids: list[str], category_ids: list[int]) -> dict[str, R18WorkTraits]:
+            if isinstance(works, Exception):
+                raise works
+            log.append((content_ids, category_ids))
+            return {"abc00001": R18WorkTraits(runtime_mins=300, category_ids=[6003])}
 
         async def list_series_works(self, series_id: int) -> list[R18SeriesWork]:
             if isinstance(works, Exception):
@@ -270,3 +280,16 @@ async def test_list_works_replaces_ps_preview_with_landscape_cover(monkeypatch: 
     works = {w.number: w for w in await source.list_works("1")}
     assert works["ABC-001"].covers() == [f"{PICS_CDN}/mono/movie/adult/x/xpl.jpg"]
     assert works["START-371-EC"].covers() == [f"{PICS_CDN}/mono/movie/adult/1start371ec/1start371ecpl.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_work_traits_asks_only_the_relevant_categories_and_degrades(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[list[str], list[int]]] = []
+    _fake_repo(monkeypatch, asked=asked)
+    traits = await _source([]).work_traits(["abc00001", "abc00002"])
+    assert traits == {"abc00001": R18WorkTraits(runtime_mins=300, category_ids=[6003])}
+    assert asked == [(["abc00001", "abc00002"], sorted(RELEVANT_CATEGORY_IDS))]
+
+    assert await _source([], with_r18=False).work_traits(["abc00001"]) is None  # 没配镜像: 调用方只按标题规则
+    _fake_repo(monkeypatch, works=RuntimeError("db down"))
+    assert await _source([]).work_traits(["abc00001"]) is None  # 查询失败不抛错

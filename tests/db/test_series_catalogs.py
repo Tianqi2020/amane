@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.crawlers.models import SeriesWork
-from amane.db.models import SeriesWorkStatus
+from amane.db.models import SeriesKindSource, SeriesWorkKind, SeriesWorkStatus
+from amane.db.repos import WorkTraitsUpdate
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -323,3 +324,84 @@ async def test_other_editions_are_folded_under_base_and_not_counted(repo: Reposi
     assert not rows["TKA-001"].limited and not rows["START-371"].limited
     summary = (await repo.list_series_catalog_summaries())[0]
     assert (summary.total, summary.limited) == (2, 2)
+
+
+async def _classified(repo: Repository, catalog_id: int, **kinds: SeriesWorkKind) -> None:
+    """把清单里这些番号 (键里的 _ 换成 -) 记成指定种类, 模拟分类任务的结果."""
+    by_number = {w.number: w for w in await repo.list_series_catalog_works(catalog_id)}
+    for number, kind in kinds.items():
+        work = by_number[number.replace("_", "-")]
+        assert work.id is not None
+        await repo.set_series_work_kind(work.id, kind)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_non_original_works_are_not_counted_and_not_alerted(repo: Repository) -> None:
+    """分割版 / 合集 / 重发 / 版本不进有视频、只有资料、没有、新、总数, 也不进新片提醒; 只计入「非正片」部数."""
+    _, catalog_id = await _link(repo, "系列甲")
+    await repo.upsert_metadata("A-1")  # 只有资料
+    await repo.apply_series_works(catalog_id, _works("A-1"))
+    await repo.apply_series_works(catalog_id, _works("A-1", "A-2", "A-3", "A-4", "A-5", "A-6"))
+    await _classified(
+        repo,
+        catalog_id,
+        A_3=SeriesWorkKind.SPLIT,
+        A_4=SeriesWorkKind.COMPILATION,
+        A_5=SeriesWorkKind.REISSUE,
+        A_6=SeriesWorkKind.EDITION,
+    )
+    await repo.set_series_catalogs_subscribed([catalog_id], True)
+
+    summary = (await repo.list_series_catalog_summaries())[0]
+    assert (summary.total, summary.limited, summary.new) == (2, 4, 1)  # A-1 / A-2 是正片; 只有 A-2 是新的
+    assert summary.counts == {SeriesWorkStatus.METADATA_ONLY: 1, SeriesWorkStatus.MISSING: 1}
+    assert [a.work.number for a in (await repo.list_series_alerts())[0]] == ["A-2"]
+    assert await repo.count_series_alerts() == 1
+
+    detail = await repo.get_series_catalog_detail(catalog_id)
+    assert detail is not None
+    assert {row.work.number: row.limited for row in detail.works} == {
+        "A-1": False,
+        "A-2": False,
+        "A-3": True,
+        "A-4": True,
+        "A-5": True,
+        "A-6": True,
+    }
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_kind_can_bring_a_work_back_into_the_counts(repo: Repository) -> None:
+    _, catalog_id = await _link(repo, "系列甲")
+    await repo.apply_series_works(catalog_id, _works("A-1", "A-2"))
+    await _classified(repo, catalog_id, A_2=SeriesWorkKind.SPLIT)
+    assert (await repo.list_series_catalog_summaries())[0].total == 1
+    await _classified(repo, catalog_id, A_2=SeriesWorkKind.ORIGINAL)
+    assert (await repo.list_series_catalog_summaries())[0].total == 2
+    work = next(w for w in await repo.list_series_catalog_works(catalog_id) if w.number == "A-2")
+    assert (work.kind_source, work.kind_reason) == (SeriesKindSource.MANUAL, "人工指定")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_keeps_the_kind_columns(repo: Repository) -> None:
+    """刷新清单 (合并来源数据) 不动作品已有的种类与片长."""
+    _, catalog_id = await _link(repo, "系列甲")
+    await repo.apply_series_works(catalog_id, _works("A-1"))
+    await _classified(repo, catalog_id, A_1=SeriesWorkKind.COMPILATION)
+    await repo.save_series_work_traits(
+        [
+            WorkTraitsUpdate(
+                work_id=(await repo.list_series_catalog_works(catalog_id))[0].id or 0,
+                runtime_mins=300,
+                category_ids=[6003],
+            )
+        ]
+    )
+    await repo.apply_series_works(catalog_id, _works("A-1"))
+    (work,) = await repo.list_series_catalog_works(catalog_id)
+    assert (work.kind, work.runtime_mins, work.category_ids, work.traits_checked) == (
+        SeriesWorkKind.COMPILATION,
+        300,
+        [6003],
+        True,
+    )

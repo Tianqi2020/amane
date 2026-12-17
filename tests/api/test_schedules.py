@@ -92,6 +92,9 @@ class TestSchedules:
             "catalog_id": None,
             "subscribed_only": False,
             "subscribe": False,
+            "reclassify": False,
+            "prune_links": False,
+            "dry_run": False,
         }
 
         refresh = await client.post(

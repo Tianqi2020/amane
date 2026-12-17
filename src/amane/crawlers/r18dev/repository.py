@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..editions import EditionRef, tight_runtime
 from ..same_number import Candidate, Selection, is_distinct, report_undecided, select_by_evidence
 from ..work_number import split_cid_number
-from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail
+from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail, R18WorkTraits
 
 if TYPE_CHECKING:
     from ..models import FileDuration, SearchHint
@@ -238,6 +238,33 @@ class R18Repository:
         )
         rows = (await self.session.execute(stmt, {"series_id": series_id, "limit": limit})).mappings().all()
         return [R18SeriesWork.model_validate(dict(row)) for row in rows]
+
+    async def work_traits(self, content_ids: Sequence[str], category_ids: Sequence[int]) -> dict[str, R18WorkTraits]:
+        """按 content_id 取片长与 ``category_ids`` 里给出的那几个分类 (系列清单判定作品种类用); 镜像里没有的 cid 不在结果里. (fork)"""
+        out: dict[str, R18WorkTraits] = {}
+        unique = list(dict.fromkeys(content_ids))
+        for start in range(0, len(unique), 500):
+            chunk = unique[start : start + 500]
+            rows = await self.session.execute(
+                text("SELECT content_id, runtime_mins FROM derived_video WHERE content_id = ANY(:cids)"),
+                {"cids": chunk},
+            )
+            for content_id, runtime in rows.all():
+                known = out.get(content_id)
+                out[content_id] = R18WorkTraits(runtime_mins=runtime or (known.runtime_mins if known else None))
+            cats = await self.session.execute(
+                text(
+                    "SELECT content_id, category_id FROM derived_video_category "
+                    "WHERE content_id = ANY(:cids) AND category_id = ANY(:cats)"
+                ),
+                {"cids": chunk, "cats": list(category_ids)},
+            )
+            for content_id, category_id in cats.all():
+                traits = out.get(content_id) or R18WorkTraits()
+                out[content_id] = traits.model_copy(
+                    update={"category_ids": sorted({*traits.category_ids, category_id})}
+                )
+        return out
 
     async def get_detail_by_content_id(
         self, content_id: str, number: str, file_duration: FileDuration | None = None
