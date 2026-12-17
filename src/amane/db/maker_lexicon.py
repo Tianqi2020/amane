@@ -155,5 +155,5 @@ async def maker_origins(session: AsyncSession, kind: FacetKind, names: Iterable[
     ).all():
         for key, snap in (raw or {}).items():
             if str(key).split(":", 1)[0] == "dmm" and isinstance(snap, dict) and isinstance(snap.get(field_name), str):
-                out[name].add(snap[field_name])
+                out.setdefault(name or "", set()).add(snap[field_name])
     return out
