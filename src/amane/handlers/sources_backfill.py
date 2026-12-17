@@ -80,6 +80,16 @@ def _content_id(payload: object) -> str | None:
     return str(value).lower() if value else None
 
 
+def _has_edition_info(raw: dict[str, object]) -> bool:
+    """库里 r18dev 快照带版本信息 (``edition`` 或非空的 ``edition_candidates``): 说明它是日常刮削按片长重选出的特典 / 分割版 (或带同号别版的候选),
+    精确查拿到的行不会再重算这些信息, 写回会把它们丢掉; 这样的片不走精确查, 退回按番号查并带片长 (与日常刮削一样重选)."""
+    return any(
+        isinstance(payload, dict) and (payload.get("edition") or payload.get("edition_candidates"))
+        for key, payload in raw.items()
+        if key in _R18_KEY_LANGUAGES
+    )
+
+
 def _same_edition(stored: object, observed: object, *, variant: str = "") -> bool:
     """库里 raw 快照与这次查到的是不是同一版: 两边都有内容 id 且不同才算「另一版」; 任何一边缺内容 id 无从比较, 普通片按同一版算,
     但带 ``variant`` 的片 (特典 / 另一版) 比不了就不能认定是同一版 (番号查询默认落在基础版上)."""
@@ -261,7 +271,8 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     None,
                 )
                 observations: list[SiteObservation] = []
-                for exact in (stored_cid, None) if stored_cid is not None else (None,):
+                has_edition = _has_edition_info(row.raw)
+                for exact in (stored_cid, None) if stored_cid is not None and not has_edition else (None,):
                     # 库里快照有 content_id 先按它精确查 (查到就是库里那一版); 查不到再退回按番号查 (带与日常刮削一致的提示) 与版本比对
                     found = await aggregate(
                         await self._recheck_query(
