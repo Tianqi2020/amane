@@ -53,8 +53,9 @@ RESULT_INDEXES = (
     f"CREATE INDEX IF NOT EXISTS ix_{RESULTS}_movie ON {RESULTS}(metadata_id)",
 )
 
-Status = Literal["same", "differs", "needs_model", "failed"]
-STATUSES: tuple[Status, ...] = ("same", "differs", "needs_model", "failed")
+Status = Literal["same", "differs", "needs_model", "failed", "no_online_source"]
+STATUSES: tuple[Status, ...] = ("same", "differs", "needs_model", "failed", "no_online_source")
+"""``no_online_source``: 来源库里只有旧 NFO 快照 (``local_nfo``), 没有任何网上来源, 在线刮削也找不到 (「未找到元数据」); 不是程序出错, 不计 ``failed``."""
 
 NAME_FIELDS = ("studio", "publisher", "series")
 NAME_LIST_FIELDS = ("actors", "tags", "directors")
@@ -260,8 +261,45 @@ def compare(
     return result
 
 
-def pack_detail(detail: Mapping[str, Any]) -> bytes:
-    return zstd.compress(json.dumps({"fields": detail}, ensure_ascii=False, default=str, sort_keys=True).encode())
+def site_states(outcome: Any) -> dict[str, dict[str, Any]]:
+    """沙盒结果里各站的状态 (站键 -> 状态), 检查脚本直接读它, 不必自己复算; 没有任何特殊状态的站不出现.
+
+    ``demoted`` 版次降级 (``{dimensions, reason}``); ``identity`` 身份判定 ``excluded`` / ``held`` / ``disputed`` (带 ``dimensions`` /
+    ``reason`` / ``conflicts_with``); ``rescue`` 兜底站这次的结果 (``accepted`` 被采用 / ``unused`` / ``discarded`` / ``not_found`` /
+    ``failed`` / ``skipped`` / ``timeout``, 带 ``reason``), ``rescue_adopted`` 是否被采用, ``rescue_fields`` 它补上的字段 (没补上为空表)."""
+    out: dict[str, dict[str, Any]] = {}
+
+    def entry(site: str) -> dict[str, Any]:
+        return out.setdefault(site, {})
+
+    def basis(item: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            k: item[k] for k in ("dimensions", "reason", "conflicts_with", "basis") if item.get(k) not in (None, [], "")
+        }
+
+    for kind, items in (("excluded", outcome.excluded), ("held", outcome.held), ("disputed", outcome.disputed)):
+        for item in items:
+            entry(str(item["site"]))["identity"] = {"status": kind, **basis(item)}
+    for item in outcome.demoted:
+        entry(str(item["site"]))["demoted"] = basis(item)
+    accepted = set(outcome.rescue_accepted)
+    for report in outcome.rescue_report:
+        key = str(report.get("key") or report.get("site"))
+        fields = sorted(report.get("fields") or [])
+        entry(key).update(
+            rescue=str(report.get("status")),
+            rescue_adopted=key in accepted or report.get("status") == "accepted",
+            rescue_fields=fields,
+            **({"rescue_reason": report["reason"]} if report.get("reason") else {}),
+        )
+    return out
+
+
+def pack_detail(detail: Mapping[str, Any], sites: Mapping[str, Any] | None = None) -> bytes:
+    body: dict[str, Any] = {"fields": detail}
+    if sites:
+        body["sites"] = sites
+    return zstd.compress(json.dumps(body, ensure_ascii=False, default=str, sort_keys=True).encode())
 
 
 def unpack_detail(blob: bytes | None) -> dict[str, Any]:
@@ -341,9 +379,11 @@ def result_row(
     raw_only_sites: Sequence[str] = (),
     sources_only_sites: Sequence[str] = (),
     changed_sites: Sequence[str] = (),
+    sites: Mapping[str, Any] | None = None,
     error: str | None = None,
 ) -> dict[str, Any]:
     cmp = comparison
+    fields = cmp.detail if cmp is not None and cmp.status == "differs" else {}
     return {
         "run_id": run_id,
         "metadata_id": metadata_id,
@@ -359,7 +399,7 @@ def result_row(
         "changed_sites": _j(list(changed_sites)),
         "spelling_only": _j(cmp.spelling_only) if cmp else "[]",
         "digest": candidate_digest(cmp) if cmp is not None and cmp.status == "differs" else None,
-        "detail": pack_detail(cmp.detail) if cmp is not None and cmp.status == "differs" and cmp.detail else None,
+        "detail": pack_detail(fields, sites) if fields or sites else None,
         "error": error,
     }
 
@@ -378,7 +418,9 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
     ):
         out[key] = json.loads(row.get(key) or "[]")
     if with_detail:
-        out["detail"] = unpack_detail(row.get("detail")).get("fields", {})
+        unpacked = unpack_detail(row.get("detail"))
+        out["detail"] = unpacked.get("fields", {})
+        out["sites"] = unpacked.get("sites", {})
     return out
 
 
@@ -386,7 +428,7 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
 # 状态按语义顺序 (有差异 -> 要模型 -> 失败 -> 相同), 不按字母.
 _RESULT_SORT_COLUMNS = {
     "number": "number {d}",
-    "status": "CASE status WHEN 'differs' THEN 0 WHEN 'needs_model' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END {d}",
+    "status": "CASE status WHEN 'differs' THEN 0 WHEN 'needs_model' THEN 1 WHEN 'failed' THEN 2 WHEN 'no_online_source' THEN 3 ELSE 4 END {d}",
     "changed_fields": "json_array_length(changed_fields) {d}, changed_fields",  # 先按个数, 再按字段键文本
 }
 

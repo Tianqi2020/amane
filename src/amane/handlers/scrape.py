@@ -1185,6 +1185,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 nfo=_nfo_summary(snapshot_import),
                 locked_fields=sorted(locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)}),
                 failed_sites=list(result.failed_sites),
+                rescue_report=[dict(i) for i in result.rescue_report],
+                rescue_accepted=list(result.rescue_accepted),
+                rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
             )
             return TaskResult(success=True)

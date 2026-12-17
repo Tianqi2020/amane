@@ -25064,6 +25064,11 @@ export const RecomputeResultSchema = {
             title: 'Failed',
             default: 0
         },
+        no_online_source: {
+            type: 'integer',
+            title: 'No Online Source',
+            default: 0
+        },
         by_field: {
             additionalProperties: {
                 type: 'integer'
@@ -25131,7 +25136,8 @@ export const RecomputeResultDetailSchema = {
                 'same',
                 'differs',
                 'needs_model',
-                'failed'
+                'failed',
+                'no_online_source'
             ],
             title: 'Status'
         },
@@ -25230,6 +25236,15 @@ export const RecomputeResultDetailSchema = {
             type: 'object',
             title: 'Detail',
             description: '字段 -> {stored, candidate}'
+        },
+        sites: {
+            additionalProperties: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'object',
+            title: 'Sites',
+            description: '站键 -> 这次算出的站状态: demoted (版次降级及原因) / identity (excluded / held / disputed 及维度) / rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段); 没有特殊状态的站不出现'
         }
     },
     type: 'object',
@@ -25268,7 +25283,8 @@ export const RecomputeResultItemSchema = {
                 'same',
                 'differs',
                 'needs_model',
-                'failed'
+                'failed',
+                'no_online_source'
             ],
             title: 'Status'
         },
@@ -25452,7 +25468,7 @@ export const RecomputeRunItemSchema = {
             },
             type: 'object',
             title: 'Counts',
-            description: '状态计数 (same / differs / needs_model / failed), 差异按 field:<名>, 跳过的写操作按 blocked:<名>'
+            description: '状态计数 (same / differs / needs_model / failed / no_online_source), 差异按 field:<名>, 跳过的写操作按 blocked:<名>'
         },
         last_id: {
             anyOf: [
