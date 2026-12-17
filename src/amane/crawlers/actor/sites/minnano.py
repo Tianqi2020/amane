@@ -176,10 +176,11 @@ def _alias_rows(profile: Selector, tags: frozenset[str]) -> list[tuple[str, list
 
 
 def minnano_work_title_aliases(html_text: str) -> frozenset[str]:
-    """(fork) 演员页「別名」行里判为作品名 / 出演称呼而不收的写法 (连同读音, 按 ``normalize_actor_name`` 归一).
+    """(fork) 演员页「別名」行里判为作品名 / 出演称呼而不收的写法 (按 ``normalize_actor_name`` 归一).
 
     给存量清理比对用 (``handlers/actor_alias_clean.py``): 入库与快照里空格已被归一收掉, 「中间有空格」只能从留存的原页认.
-    名字行与其它 (收下的) 别名行也给出的写法不算.
+    只给行的正文, **不给读音**: 解析新页时作品名行连读音一起不收 (宁可少收), 删库里已有的行则宁可少删 —— 作品名行的读音
+    多半仍是人名 (``設楽りさ 東京恋人 （したらりさ）``、``らん / 広島中区… （らん / Ran）``). 名字行与收下的别名行也给出的写法不算.
     """
     profiles = Selector(text=html_text).xpath('//div[contains(@class,"act-profile")]')
     if not profiles:
@@ -191,7 +192,10 @@ def minnano_work_title_aliases(html_text: str) -> frozenset[str]:
     kept = [name, *kept]
     rejected: list[str] = []
     for alias_name, readings, work_title in _alias_rows(profile, tags):
-        (rejected if work_title else kept).extend([alias_name, *readings])
+        if work_title:
+            rejected.append(alias_name)
+        else:
+            kept.extend([alias_name, *readings])
     keep = {normalize_actor_name(n) for n in kept if n}
     return frozenset(key for n in rejected if n and (key := normalize_actor_name(n)) and key not in keep)
 
@@ -306,9 +310,15 @@ def _parse_name_line(raw: str, tags: frozenset[str]) -> tuple[str, list[str]]:
 
 
 def _is_work_title(alias: str) -> bool:
-    """(fork) 别名行的内容是作品名、出演称呼或编辑留言: 中间有空格的日文写法, 或入库清洗会丢掉的 (``clean_actor_alias``)."""
-    spaced = re.search(r"\s", alias) is not None and not any(
-        pattern.match(alias) for pattern in (_LATIN_NAME_RE, _SPACED_NAME_RE, _KATAKANA_WORDS_RE)
+    """(fork) 别名行的内容是作品名、出演称呼或编辑留言: 中间有空格的日文写法, 或入库清洗会丢掉的 (``clean_actor_alias``).
+
+    「/」分开的是同一个人的几种写法 (``BJ レナ / 일본인BJ레나``): 逐段看空格.
+    """
+    parts = [part.strip() for part in re.split(r"[/／]", alias)]
+    spaced = any(
+        re.search(r"\s", part) is not None
+        and not any(pattern.match(part) for pattern in (_LATIN_NAME_RE, _SPACED_NAME_RE, _KATAKANA_WORDS_RE))
+        for part in parts
     )
     return spaced or clean_actor_alias(normalize_actor_name(alias)) is None
 
