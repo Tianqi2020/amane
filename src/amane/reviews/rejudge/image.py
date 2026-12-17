@@ -118,6 +118,17 @@ def judge_image(
     if isinstance(plan, LiftBlocked):
         return RejudgeOutcome.KEEP, plan.reason
     if review.kind is ImageReviewKind.LOW_RESOLUTION:
+        # 低清的是海报的裁切来源图 (主选已是横图): 按标记里的尺寸重判, 仍低就留着
+        poster_low = primary.get(POSTER_LOW_KEY)
+        if (
+            isinstance(poster_low, dict)
+            and (poster_side := _short_side(poster_low)) is not None
+            and poster_side < LOW_RESOLUTION_SHORT_SIDE
+        ):
+            return (
+                RejudgeOutcome.KEEP,
+                f"海报的裁切来源图短边 {poster_side} 像素, 仍低于阈值 {LOW_RESOLUTION_SHORT_SIDE}",
+            )
         side = _short_side(primary)
         if side is None:
             return RejudgeOutcome.KEEP, "候选没有记尺寸, 离线无法重判"

@@ -502,3 +502,22 @@ async def test_lift_is_blocked_when_low_resolution_row_is_about_poster_source(
     p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
     assert outcome_of(p, low) is RejudgeOutcome.KEEP
     assert outcome_of(p, mism) is RejudgeOutcome.KEEP  # 整部片一起留着, 不单独结案
+
+
+async def test_low_resolution_row_about_poster_source_is_kept_when_primary_is_fine(repo: Repository) -> None:
+    """主选已是横图 (不用调整), 低清的是海报的裁切来源图: 按标记里的尺寸重判, 仍低就留着, 不因主选够大而撤销."""
+    hot = HotSettings()
+    wide = "https://img.example.com/wide.jpg"
+    meta_id = await _film(repo, "POST-001", [wide])
+    primary = _cand(wide, "primary", 800, 538, 0)
+    primary["poster_source_low"] = {"url": "https://img.example.com/front.jpg", "width": 90, "height": 122}
+    row = await _row(repo, meta_id, ImageReviewKind.LOW_RESOLUTION, [primary])
+    p = await preview(repo, RejudgeKind.IMAGE, hot, None)
+    assert outcome_of(p, row) is RejudgeOutcome.KEEP
+    sample = next(s for ss in p.samples.values() for s in ss if s.row_id == row)
+    assert "海报的裁切来源图" in sample.reason
+    # 标记里的尺寸够大了: 才按主选判 (主选够大, 撤销)
+    primary["poster_source_low"] = {"url": "https://img.example.com/front.jpg", "width": 900, "height": 1200}
+    await _row(repo, meta_id, ImageReviewKind.LOW_RESOLUTION, [primary])
+    p2 = await preview(repo, RejudgeKind.IMAGE, hot, None)
+    assert outcome_of(p2, row) is RejudgeOutcome.WITHDRAW
