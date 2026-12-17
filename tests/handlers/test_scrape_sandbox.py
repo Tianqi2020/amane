@@ -273,12 +273,12 @@ async def test_offline_scrape_writes_exactly_the_sandbox_candidate_without_netwo
 
 
 @pytest.mark.asyncio
-async def test_offline_scrape_refuses_to_write_when_a_field_needs_the_model(
+async def test_offline_scrape_keeps_stored_values_of_fields_that_need_the_model_and_writes_the_rest(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], tmp_path: Path
 ) -> None:
-    """要调模型才算得出的字段 (译文缓存里没有): 离线采用什么也不写, 免得没译的原文盖掉库里的译文."""
+    """要调模型才算得出的字段 (译文缓存里没有): 离线采用保留库里原值 (不清空、不写没译的原文), 其余字段照常写入, 结果里记下保留了哪些字段."""
     metadata_id = await _scrape(repo, resource_store, _data())
-    await repo.upsert_metadata(number=NUMBER, title="库里原有的译文标题")
+    await repo.upsert_metadata(number=NUMBER, title="库里原有的译文标题", plot="库里原有的译文简介", studio="旧片商")
     before = await repo.get_metadata(metadata_id)
     counting = CountingModel()
     cache = TranslationCache(tmp_path / "trans3.db")
@@ -309,13 +309,15 @@ async def test_offline_scrape_refuses_to_write_when_a_field_needs_the_model(
     result = await handler.handle(
         ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
     )
-    assert result.success is False and result.error is not None and "translate:title" in result.error
-    # S1: 确定不需要模型之前什么都不写: 不解锁、不记翻译健康、不登记类别映射 / 译名
+    assert result.success is True and result.result is not None
+    assert "title" in result.result.kept_for_model and "plot" in result.result.kept_for_model
+    # S1: 闸门判定先于任何写库: 不解锁、不记翻译健康、不登记类别映射 / 译名
     assert written_by == []
     assert await _review_rows(repo) == reviews_before  # 待审的类别映射行 (未知标签登记) 一行没多
     after = await repo.get_metadata(metadata_id)
     assert before is not None and after is not None
-    assert after.title == "库里原有的译文标题" and after.updated_at == before.updated_at
+    assert after.title == "库里原有的译文标题" and after.plot == "库里原有的译文简介"  # 要模型的字段保持原值
+    assert after.studio == "Studio B"  # 其余字段照常写入
     assert counting.calls == 0
     await cache.close()
 

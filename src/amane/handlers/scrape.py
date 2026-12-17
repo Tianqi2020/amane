@@ -116,6 +116,7 @@ from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
 from ..lineage import runtime as lineage_runtime
 from ..lineage.guard import lineage_write
+from ..lineage.recompute import keep_for_model
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..llm import offline
 from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
@@ -1031,7 +1032,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if note_field not in locked_now:
                     result.field_notes.setdefault(note_field, []).extend(notes)
 
-        if sb is None:  # 会写演员别名 / 待审: 离线重算的沙盒里不做
+        if sb is None and not payload.offline:  # 会写演员别名 / 待审: 离线重算的沙盒里不做; 离线采用等闸门判定之后再做
             await self._record_year_namesakes(result, payload.number)
 
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
@@ -1093,17 +1094,29 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if isinstance(translator, OverviewTranslator):
                 notes.append(f"{MODEL_NOTE_PREFIX}{translator.model_name}")
 
+        # 离线采用 (不允许调模型): 要调模型才算得出来的字段 (译文缓存 / 留存答复里没有) 保留库里现值 —— 不清空、也不写没译的原文, 其余字段照常写入.
+        # 判断放在任何写库之前 (解锁、翻译健康记录、标签收敛登记都在它之后或被跳过).
+        model_kept: frozenset[MetadataField] = frozenset()
+        model_kept_links = False
+        kept_for_model: list[str] = []
         if sb is None and payload.offline and (gate := offline.current_gate()) is not None and gate.needs_model:
-            # 离线采用: 这些字段(判断放在任何写库之前: 解锁、翻译健康记录、标签收敛登记都在它之后或被跳过)要调模型才算得出来 (译文缓存 / 留存答复里没有), 照常写库会让没译的原文盖掉库里的译文: 什么也不写.
-            return TaskResult(
-                success=False,
-                error="离线采用失败: 这部片有字段需要模型才能算出 (" + "、".join(gate.needs_model) + "), 请在线重刮",
+            model_kept, model_kept_links = keep_for_model(gate.needs_model)
+            kept_for_model = sorted({*map(str, model_kept), *(("external_ids", "source_urls") if model_kept_links else ())})
+            current().info(
+                "offline adopt keeps stored values for fields that need the model",
+                number=payload.number,
+                fields=kept_for_model,
+                steps=list(gate.needs_model),
             )
+        if sb is None and payload.offline:
+            await self._record_year_namesakes(result, payload.number)  # 会写演员别名 / 待审: 离线采用放在闸门判定之后做
 
         # 旧版本留下的锁会让规则算出的新值写不进去: 先解开确认是旧译文留下的锁.
         if scope.translates:  # (fork)
             if sb is not None:
                 sb.block("release_stale_locks")
+            elif model_kept:
+                pass  # 离线采用有字段保留原值: 不改任何锁 (解锁是为了让新译文写得进去, 这次没有新译文)
             else:
                 await self._release_stale_locks(
                     payload.number,
@@ -1314,8 +1327,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 stale=stale_plan,
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
                 release_locks=released_locks,
-                keep_fields=scope.keep_fields,  # (fork) 按部分重刮: 范围外的字段保持库里现值
-                keep_links=scope.keep_links,
+                keep_fields=[*scope.keep_fields, *model_kept],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段也保持
+                keep_links=scope.keep_links or model_kept_links,
             )
 
         assert meta.id is not None
@@ -1333,7 +1346,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         ):
             await self._review_covers(meta, meta.thumb_urls, result.metadata, bound, images_hot, web_client)
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
-        locked = set(meta.locked_fields)
+        locked = set(meta.locked_fields) | {str(f) for f in model_kept}
         if scope.reads_text:  # (fork) 只重做图片时不动还原记录
             await self._repo.record_unmask(
                 meta.id,
@@ -1359,7 +1372,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # (fork) 按部分重刮: 范围外字段的值没动, 它们的旧判定行也原样留着 (只重译时不改别的字段的旧 NFO 判定).
         out_of_scope_reviews: set[MetadataField] = (
             set(scope.keep_fields) & set(RECONCILE_FIELDS) if scope.active else set()
-        )
+        ) | (set(model_kept) & set(RECONCILE_FIELDS))
         if legacy is not None:
             _, outcome = legacy
             # 写库事务里核对后仍锁着的 (规划之后被改过) 与规划时就保持的字段一样, 保留原判定行.
@@ -1394,7 +1407,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep=locked_here & mine,
                 preserve=unchanged | (locked_here - mine) | out_of_scope_reviews,
             )
-        await self._sync_rule_reviews(meta, result, held_by_lock, preserved_by_scope, scope)
+        await self._sync_rule_reviews(meta, result, held_by_lock, {*preserved_by_scope, *model_kept}, scope)
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``): 不带旧 NFO, 只更新站级部分, 旧 NFO 的结论原样保留.
@@ -1518,7 +1531,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 legacy_nfo=legacy[0] if legacy is not None else None,
                 pages_missing_sites=collector.pages_missing_sites,
                 cleared_field_reviews=cleared_reviews,
-                translation_failed=translation_failed,
+                translation_failed=[f for f in translation_failed if f not in kept_for_model],
+                kept_for_model=kept_for_model,
                 # 翻译字段全关 (暂停翻译) 时翻译器还在但什么也没翻: 不算跑过翻译, 不能盖掉此前的翻译失败标记
                 translation_ran=translator is not None and bool(translate_hot.llm.translate_fields),
                 translation_failures=translation_failures,
