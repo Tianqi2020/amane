@@ -590,7 +590,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         # (fork) 只补抓指定的站 / 按部分重刮: 兜底链原样保留 (没点名的兜底站只读库里的快照, 不请求, 见下面的 ``cache_only_sites``),
         # 这样兜底站补过的字段、自动补的共演与兜底快照的 ``_stale`` 都不会因为这次范围窄而被改写. 点名的兜底站照常按第三段的触发条件请求.
         if sb is not None or payload.offline:
-            rescue = []  # 离线 / 沙盒不请求兜底站; 按需站只用库里的旧快照 (与没有触发条件时一样), 不登告警
+            # 离线 / 沙盒不请求兜底站, 但兜底链照常保留: 它们在库里的快照照常参与聚合 (下面的 ``cache_only_sites`` 让它们只读快照、
+            # 不发请求); 整条丢掉会让这些站给过的演员 / 简介 / 实体发售日 / source_urls / external_ids 全部消失 (B10 C1).
+            # 按需站只用库里的旧快照 (与没有触发条件时一样), 不登告警.
+            rescue = [site for site in rescue if site not in on_demand]
             on_demand = []
         if ambiguous:
             # 同号有兄弟条目却区分不了是哪一部: 站点结果可能是另一部片, 只用文件旁的旧 NFO, 不核对网上结果, 也不请求兜底来源.
