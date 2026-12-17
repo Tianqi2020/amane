@@ -491,3 +491,34 @@ async def test_actor_names_are_previewed_with_write_time_cleaning_and_nothing_is
     # 演员顺序有意义: 规整后顺序不同仍是差异
     reordered = Metadata(number="AAA-003", actors=["新人 太郎", "木下ひまり"])
     assert store_api.compare(reordered, outcome, rating, facet_preview=got).changed == ["actors"]
+
+
+@pytest.mark.asyncio
+async def test_failure_text_starting_with_not_found_is_not_taken_for_no_online_source(
+    repo: Repository,
+    resource_store: ResourceStore,
+    layers: tuple[LineageStore, SourcesStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1: 判 ``no_online_source`` 靠沙盒上的结构化标志, 不看错误文案是不是「未找到」开头: 别处失败写了同样开头的文案也是 failed."""
+    from amane.handlers import recompute as handler_module
+    from amane.handlers.protocol import TaskResult
+    from amane.handlers.scrape_sandbox import SandboxRaw
+
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    monkeypatch.setattr(handler_module, "current_snapshots", lambda *_a: _async({"local_nfo": {"title": "x"}}))
+    monkeypatch.setattr(handler_module, "build_sandbox_raw", lambda *_a: SandboxRaw(raw={"local_nfo": {"title": "x"}}))
+    handler, _ = _recompute(repo, resource_store)
+
+    async def fail(_payload: object) -> TaskResult:
+        return TaskResult(success=False, error="未找到别的什么 (与来源无关的失败)")
+
+    monkeypatch.setattr(handler._scrape, "handle", fail)
+    await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200))
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and row["status"] == "failed"
+
+
+async def _async(value: dict) -> dict:
+    return value

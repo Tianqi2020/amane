@@ -199,9 +199,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             if not outcome.success or sb.outcome is None:
                 # 来源库里只有旧 NFO 快照、网上一个来源也没有、在线刮削也找不到: 不是程序出错, 单列一个状态.
                 offline_only = (
-                    sb.outcome is None
-                    and (outcome.error or "").startswith("未找到")
-                    and not any(k != "local_nfo" for k in built.raw)
+                    sb.outcome is None and sb.online_not_found and not any(k != "local_nfo" for k in built.raw)
                 )
                 return store_api.result_row(
                     run_id=run_id,

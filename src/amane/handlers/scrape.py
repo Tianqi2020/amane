@@ -966,6 +966,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             else:
                 sb.block("mark_raw_stale")
+                sb.online_not_found = True
             # 失败也要能回答"为什么刮不到": 站点明细随失败结果落库.
             return TaskResult(
                 success=False,
