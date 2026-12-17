@@ -14,7 +14,7 @@ from ...handlers.models import ReviewRejudgePayload
 from ...reviews.rejudge import service
 from ...reviews.rejudge.protocol import RejudgeKind, RejudgeScope
 from ...reviews.rejudge.registry import build_rejudger, implemented_kinds
-from ..deps import ConfigDep, RepoDep
+from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.review_rejudge import (
     RejudgeBatchUndoResponse,
     RejudgeLogItem,
@@ -102,13 +102,14 @@ async def _undo_entry(repo: RepoDep, entry: ReviewRejudgeLog) -> ReviewRejudgeLo
             refreshed = await repo.get_rejudge_log(entry.id)
             assert refreshed is not None
             return refreshed
+        if any(f.get("undo") == "image_cover_order" for f in entry.follow_ups):
+            return await repo.undo_image_cover_order(entry.id)
         if any(f.get("undo") == "nfo_value" for f in entry.follow_ups):
             return await repo.undo_nfo_value_rejudge(entry.id)
         if any(f.get("undo") == "unmask_value" for f in entry.follow_ups):
             return await repo.undo_unmask_rejudge(entry.id)
         if any(f.get("undo") == "actor_corrections" for f in entry.follow_ups):
             return await repo.undo_actor_field_rejudge(entry.id)
-        return await repo.undo_rejudge_columns(entry.id)
         return await repo.undo_rejudge_columns(entry.id)
     except RejudgeLogNotFound as exc:
         raise HTTPException(404, detail="重审日志不存在") from exc
@@ -156,7 +157,9 @@ async def undo_rejudge_log(log_id: int, repo: RepoDep) -> RejudgeLogItem:
 
 
 @router.post("/{kind}/rejudge")
-async def rejudge_reviews(kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep, config: ConfigDep) -> RejudgeResponse:
+async def rejudge_reviews(
+    kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> RejudgeResponse:
     """重审一类审核: ``dry_run`` (默认) 只返回预估 (各结果计数、每种至多 20 条样例、摘要 ``token``), 不写库.
 
     真执行须 ``dry_run=false``、``confirm=true`` 并带预估的 ``token``: 摘要与现状不一致 (预估后审核行又变了) 返回 409,
@@ -165,7 +168,7 @@ async def rejudge_reviews(kind: RejudgeKind, req: RejudgeRequest, repo: RepoDep,
     """
     if kind not in implemented_kinds():
         raise HTTPException(501, detail=f"类别 {kind.value} 的重审尚未实现")
-    rejudger = build_rejudger(kind, repo, config.hot)
+    rejudger = build_rejudger(kind, repo, config.hot, runtime.resource_store)
     assert rejudger is not None
     scope = RejudgeScope(ids=req.ids, metadata_ids=req.metadata_ids)
     frozen = config.hot.reviews.rejudge_frozen_scope  # (fork) 冻结预估范围, 设置 reviews.rejudge_frozen_scope
