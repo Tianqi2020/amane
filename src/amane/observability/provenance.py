@@ -172,7 +172,17 @@ def changed_keys(recorded: Mapping[str, Any], current: Mapping[str, Any]) -> lis
 
 def changed_paths(old: HotSettings, new: HotSettings, scopes: Iterable[str]) -> list[str]:
     """两份设置在 ``scopes`` 路径 (写法同 ``STAGE_RULES``) 下取值不同的叶子路径, 升序; 先脱敏, 所以只反映是否已配置."""
-    old_dump = redact_hot(old.model_dump(mode="json"))
-    new_dump = redact_hot(new.model_dump(mode="json"))
+    if old is new:
+        return []
     rules = tuple(scopes)
+    # 只导出 scopes 涉及的顶层分节再脱敏 (刮削每步都要比一次, 整份导出 + 深拷贝是离线重算的热点); 取值与整份导出时相同.
+    heads = {rule.split(".", 1)[0] for rule in rules}
+    include = (
+        None
+        if "*" in heads
+        else {head for head in heads if "|" not in head}
+        | {key for head in heads if "|" in head for key in head.split("|")}
+    )
+    old_dump = redact_hot(old.model_dump(mode="json", include=include))
+    new_dump = redact_hot(new.model_dump(mode="json", include=include))
     return changed_keys(_extract(old_dump, rules), _extract(new_dump, rules))

@@ -254,3 +254,23 @@ async def test_logging_level_change_applies_to_logger_immediately(client: AsyncC
     finally:
         logger.setLevel(original)
     assert levels == {"INFO": logging.INFO, "DEBUG": logging.DEBUG}
+
+
+class TestRestartPending:
+    """(fork) 重启生效的设置改了要能查到, 改回去就消失."""
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_restart_pending_tracks_restart_fields(self, client: AsyncClient):
+        first = (await client.get("config/restart-pending")).json()
+        assert first["fields"] == []
+        assert isinstance(first["can_restart"], bool)
+
+        await client.patch("config", json={"worker": {"concurrency": 2}})
+        assert (await client.get("config/restart-pending")).json()["fields"] == []
+
+        current = (await client.get("config")).json()["watcher"]["debounce_seconds"]
+        await client.patch("config", json={"watcher": {"debounce_seconds": current + 1}})
+        assert (await client.get("config/restart-pending")).json()["fields"] == ["watcher.debounce_seconds"]
+
+        await client.patch("config", json={"watcher": {"debounce_seconds": current}})
+        assert (await client.get("config/restart-pending")).json()["fields"] == []

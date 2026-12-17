@@ -109,6 +109,28 @@
         }
       }
     },
+    "/api/config/restart-pending": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Get Restart Pending",
+        "description": "(fork) 标了重启生效 (``x-apply: restart``) 的设置里, 当前值与本次启动时不同的项.",
+        "operationId": "get_restart_pending",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestartPendingResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/config/schema": {
       "get": {
         "tags": [
@@ -27789,6 +27811,7 @@
             "$ref": "#/components/schemas/WatcherConfig",
             "default": {
               "use_polling": false,
+              "poll_interval_seconds": 60.0,
               "debounce_seconds": 3.0,
               "media_extensions": [
                 ".mp4",
@@ -41800,6 +41823,28 @@
         "title": "RescueSiteReport",
         "description": "第三段 (兜底来源) 里一个站这一次的结果."
       },
+      "RestartPendingResponse": {
+        "properties": {
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fields"
+          },
+          "can_restart": {
+            "type": "boolean",
+            "title": "Can Restart"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fields",
+          "can_restart"
+        ],
+        "title": "RestartPendingResponse",
+        "description": "(fork) 改了但要重启才生效的设置."
+      },
       "RestoreItem": {
         "properties": {
           "batch": {
@@ -52390,6 +52435,14 @@
             "type": "boolean",
             "title": "Use Polling",
             "default": false,
+            "x-apply": "restart"
+          },
+          "poll_interval_seconds": {
+            "type": "number",
+            "maximum": 3600.0,
+            "minimum": 1.0,
+            "title": "Poll Interval Seconds",
+            "default": 60.0,
             "x-apply": "restart"
           },
           "debounce_seconds": {
