@@ -27648,6 +27648,13 @@ export const ScrapeResultSchema = {
             type: 'array',
             title: 'Kept For Model'
         },
+        kept_offline: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Kept Offline'
+        },
         translation_ran: {
             type: 'boolean',
             title: 'Translation Ran',
