@@ -18,6 +18,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, and_, exists, func, not_, or_, select
 from sqlmodel import col
 
+from ..aggregate.actor_merge import NON_INDEPENDENT_SITES
 from ..aggregate.stale import current_sources
 from ..enums import CompletenessItem
 from .models import Metadata
@@ -29,6 +30,15 @@ class CompletenessState(StrEnum):
     """条目缺, 而某个来源给过值或没有快照可查 (没刮到 / 被清掉)."""
     SOURCE_NONE = "source_none"
     """条目缺, 且所有来源快照都没给这一项."""
+
+
+class ActorsUnknown(StrEnum):
+    """「演员不详」的原因 (演员名单为空时): 用户 2026-12-17 定, 网上没给名单就留空 (旧 NFO 不作依据), 并要能筛选出来."""
+
+    NO_SITE_LIST = "no_site_list"
+    """网上一个站都没给演员名单 (旧 NFO 的名单不采用)."""
+    ONLY_MALE = "only_male"
+    """网上有名单, 但去掉男演员后一个女演员都没有 (``female_unknown``)."""
 
 
 class _Kind(StrEnum):
@@ -208,6 +218,26 @@ def _source_none(raw: Mapping[str, Any], item: CompletenessItem) -> bool:
     return not any(_value_present(spec.kind, snapshot.get(key)) for snapshot in snapshots for key in spec.raw_keys)
 
 
+def actors_unknown(meta: Metadata) -> ActorsUnknown | None:
+    """演员名单为空时的原因; 有名单、或没有任何来源快照 (手工建的条目, 无从判断) 返回 None.
+
+    只看第一层快照 (``Metadata.raw``, 旧 NFO 的快照 ``local_nfo`` 不算来源): 有网上来源给过非空名单而最终名单为空, 就是去掉了男演员; 其余 (含只有旧 NFO 快照) 是网上没有名单.
+    与「演员」检查项 (``CompletenessItem.ACTORS``) 的「缺」同一口径, 列表筛选用「缺指定项: 演员」即可列出, 这里只补原因.
+    """
+    if not _entry_missing(meta, CompletenessItem.ACTORS):
+        return None
+    sources = {key: s for key, s in current_sources(meta.raw or {}).items() if isinstance(s, Mapping)}
+    if not sources:
+        return None
+    if any(
+        _list_present_py(snapshot.get("actors"))
+        for key, snapshot in sources.items()
+        if key.split(":", 1)[0] not in NON_INDEPENDENT_SITES
+    ):
+        return ActorsUnknown.ONLY_MALE
+    return ActorsUnknown.NO_SITE_LIST
+
+
 def evaluate(meta: Metadata) -> dict[CompletenessItem, CompletenessState]:
     """逐项给出这条影片的状态; 全部检查项都在返回里."""
     raw = meta.raw or {}
@@ -223,7 +253,9 @@ def evaluate(meta: Metadata) -> dict[CompletenessItem, CompletenessState]:
 
 
 __all__ = [
+    "ActorsUnknown",
     "CompletenessState",
+    "actors_unknown",
     "evaluate",
     "missing_condition",
     "missing_predicate",
