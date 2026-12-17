@@ -169,19 +169,8 @@ function MetaIndexPage() {
   }, [search.sort_by, search.seed, navigate]);
 
   const [searchInput, setSearchInput] = useResettingState(() => search.q ?? "", search.q);
-  const [initialAdvancedOpen] = useState(
-    hasFiles !== null ||
-      vr !== null ||
-      discarded !== null ||
-      phaseActive ||
-      completenessActive ||
-      performerFlagActive ||
-      plotTranslation !== null ||
-      libraryIds.length > 0 ||
-      search.match_any != null,
-  );
-  const advancedOpen = useUIStore((s) => s.browseFilterOpen.meta) ?? initialAdvancedOpen;
-  const setBrowseFilterOpen = useUIStore((s) => s.setBrowseFilterOpen);
+  // (fork) 筛选抽屉进页面默认关闭, 不跨页面 / 刷新保留.
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(debounceRef.current), []);
 
@@ -607,7 +596,7 @@ function MetaIndexPage() {
               variant={advancedOpen || hasFiles !== null || vr !== null ? "filled" : "default"}
               size={36}
               aria-expanded={advancedOpen}
-              onClick={() => setBrowseFilterOpen("meta", !advancedOpen)}
+              onClick={() => setAdvancedOpen((open) => !open)}
               label={t("search.advanced")}
             >
               <IconFilter size={16} />
@@ -688,9 +677,11 @@ function MetaIndexPage() {
           />
         ) : undefined
       }
+      filterOpened={advancedOpen}
+      onFilterOpenedChange={setAdvancedOpen}
       filterPanel={
         <FacetFilterControls
-          opened={narrowViewport || advancedOpen}
+          opened
           filters={filters}
           matchAny={search.match_any}
           onMatchChange={setFacetMatch}
