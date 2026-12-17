@@ -294,3 +294,26 @@ async def test_online_superset_actor_row_is_auto_online_and_matches_scrape_rule(
     await repo.undo_nfo_value_rejudge(entry.id)  # type: ignore[arg-type]
     back = await repo.get_metadata(meta_id)
     assert back is not None and back.actors == ["相沢みなみ"]
+
+
+async def test_series_review_row_is_not_decided_from_old_nfo(repo: Repository) -> None:
+    """系列不再取旧 NFO: 这类待审行重审不按旧 NFO 的值重定 (留着, 说明里写明)."""
+    meta = await repo.upsert_metadata("NFO-S", title="t", series="网上系列")
+    assert meta.id is not None
+    await repo.replace_nfo_reviews(
+        meta.id,
+        [
+            NfoFieldReview(
+                metadata_id=0,
+                field=F.SERIES,
+                status=NfoReviewStatus.PENDING,
+                nfo_value="(自定义)旧系列",
+                online_value="网上系列",
+                evidence={"dmm": "网上系列"},
+            )
+        ],
+    )
+    rows, _ = await repo.list_nfo_reviews(metadata_id=meta.id, limit=10)
+    [rid] = [r.review.id for r in rows if r.review.id is not None]
+    p = await preview(repo, RejudgeKind.NFO_FIELD, _hot())
+    assert outcome_of(p, rid) is RejudgeOutcome.KEEP

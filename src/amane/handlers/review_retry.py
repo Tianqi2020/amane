@@ -31,6 +31,7 @@ from ..aggregate.actor_merge import independent_count, live_official_lists
 from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import (
     CONSISTENT_MIN_SITES,
+    NFO_NEVER_FIELDS,
     DifferenceAssessment,
     DifferenceReason,
     FieldComparison,
@@ -338,7 +339,10 @@ async def plan_rule_pass(  # (fork) 自 ``ReviewRetryService._retry_fields`` 抽
     """
     assert meta.id is not None
     metadata_id = meta.id
-    usable = [r for r in reviews if r.nfo_value is not None and r.online_value is not None]
+    # (fork) 系列不取旧 NFO (``NFO_NEVER_FIELDS``): 这类待审行不再按旧 NFO 的值重定, 当作值不全留着
+    usable = [
+        r for r in reviews if r.nfo_value is not None and r.online_value is not None and r.field not in NFO_NEVER_FIELDS
+    ]
     unusable = [r for r in reviews if r not in usable]
     # 用户锁着的字段 (界面设锁 / 手改 / 人工判定; 不论在不在 order_fields 里): 不改值也不解锁, 留待人工.
     all_rows, _ = await repo.list_nfo_reviews(metadata_id=metadata_id, limit=1000)

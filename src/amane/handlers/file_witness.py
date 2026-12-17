@@ -19,6 +19,7 @@ from ..aggregate.identity import (
     compare_views,
     witness_view,
 )
+from ..aggregate.reconcile import NFO_NEVER_FIELDS
 from ..aggregate.stale import current_sources, released_dims
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata
 from ..crawlers.sites.local_nfo import find_legacy_nfo, parse_nfo
@@ -203,10 +204,11 @@ async def apply_witness_fallback(
     for field_name, attrs in _FILL_ATTRS.items():
         if _value(meta, attrs[0]):
             continue
+        never_nfo = field_name in {str(f) for f in NFO_NEVER_FIELDS}  # (fork) 系列不取旧 NFO
         if held and prior is not None and _value(prior, attrs[0]):
             # 定不下: 库里原值不来自对立站就保留 (不清空, 也不用旧 NFO 顶掉); 来自对立站的才往下改用旧 NFO 的值.
             origin = str(prior.field_sources.get(field_name) or "").split(":", 1)[0]
-            if origin not in opposing:
+            if origin not in opposing and not (never_nfo and origin == NFO_SOURCE):
                 for attr in attrs:
                     value = _value(prior, attr)
                     setattr(meta, attr, [FilmActor(name=n) for n in value] if attr == "actors" else value)
@@ -215,7 +217,7 @@ async def apply_witness_fallback(
                     result.field_sources[field_name] = origin
                     meta.field_sources[field_name] = origin
                 continue
-        nfo_value = _value(witness.nfo, attrs[0]) if witness.nfo is not None else None
+        nfo_value = _value(witness.nfo, attrs[0]) if witness.nfo is not None and not never_nfo else None
         if nfo_value:
             for attr in attrs:
                 setattr(meta, attr, _value(witness.nfo, attr))

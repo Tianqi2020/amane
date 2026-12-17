@@ -383,3 +383,11 @@ def test_order_rule_rejects_unorderable_fields(bad: MetadataField) -> None:
 
 def test_orderable_fields_match_reconcile_fields() -> None:
     assert set(ORDERABLE_FIELDS) == set(RECONCILE_FIELDS) - {F.RELEASE, F.ACTORS}
+
+
+def test_series_is_never_compared_or_taken_from_legacy_nfo() -> None:
+    """系列不取旧 NFO (用户 2026-12-16 定): 网上没有就留空, 旧 NFO 的系列不进比对结果."""
+    nfo = MediaMetadata(number="ABC-123", title="标题", series="(自定义)旧文件夹系列")
+    assert F.SERIES not in {c.field for c in reconcile(nfo, None)}
+    online = AggregatedMetadata(number="ABC-123", title="标题")
+    assert F.SERIES not in {c.field for c in reconcile(nfo, online)}

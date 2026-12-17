@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,9 +21,9 @@ from amane.forum.offscreen import (
     SLOW_INTERVAL_S,
     STABLE_SWEEPS,
     Guard,
+    GuardThread,
     WindowInfo,
     cmdline_matches,
-    guard_loop,
     guard_wanted,
     guarded,
 )
@@ -32,8 +34,19 @@ if TYPE_CHECKING:
 PROFILE = Path("C:/data/browser-profiles/forum-x999x").resolve()
 
 
+def win(handle: int, left: int, top: int, width: int = 800, height: int = 600) -> WindowInfo:
+    return WindowInfo(handle, left, top, left + width, top + height)
+
+
 class FakeOps:
     def __init__(self) -> None:
+        self.virtual_left = 0
+        self.virtual_right = 1920
+        self.stuck: set[int] = set()  # 挪不走的窗口
+        self.foreground: tuple[int, int] = (9001, 4242)  # 用户的窗口 (进程 4242)
+        self.valid_windows: set[int] = {9001}
+        self.restores: list[int] = []
+        self.restore_works = True
         # pid -> (命令行里的配置目录, 窗口列表)
         self.processes: dict[int, tuple[Path, list[WindowInfo]]] = {}
         self.moved: list[int] = []
@@ -50,10 +63,34 @@ class FakeOps:
 
     def move_offscreen(self, handle: int) -> None:
         self.moved.append(handle)
+        if handle in self.stuck:
+            return
         for _, windows in self.processes.values():
             for index, window in enumerate(windows):
                 if window.handle == handle:
-                    windows[index] = WindowInfo(handle, -32000, -32000)
+                    windows[index] = win(handle, -32000, -32000, window.right - window.left, window.bottom - window.top)
+
+    def window_info(self, handle: int) -> WindowInfo | None:
+        for _, windows in self.processes.values():
+            for window in windows:
+                if window.handle == handle:
+                    return window
+        return None
+
+    def virtual_screen_bounds(self) -> tuple[int, int]:
+        return self.virtual_left, self.virtual_right
+
+    def foreground_window(self) -> tuple[int, int]:
+        return self.foreground
+
+    def is_window(self, handle: int) -> bool:
+        return handle in self.valid_windows
+
+    def restore_foreground(self, handle: int) -> bool:
+        self.restores.append(handle)
+        if self.restore_works:
+            self.foreground = (handle, 4242)
+        return self.restore_works
 
 
 class Clock:
@@ -67,8 +104,8 @@ class Clock:
 def test_only_windows_of_this_profile_are_moved() -> None:
     ops = FakeOps()
     ops.processes = {
-        1: (PROFILE, [WindowInfo(101, 100, 50)]),
-        2: (Path("C:/data/browser-profiles/javlibrary"), [WindowInfo(202, 100, 50)]),  # 别的浏览器窗口
+        1: (PROFILE, [win(101, 100, 50)]),
+        2: (Path("C:/data/browser-profiles/javlibrary"), [win(202, 100, 50)]),  # 别的浏览器窗口
     }
     Guard(ops, PROFILE, Clock()).sweep()
     assert ops.moved == [101]
@@ -77,13 +114,160 @@ def test_only_windows_of_this_profile_are_moved() -> None:
 def test_window_already_offscreen_is_not_moved_again() -> None:
     ops = FakeOps()
     ops.processes = {
-        1: (PROFILE, [WindowInfo(101, -32000, -32000), WindowInfo(102, -19000, 0), WindowInfo(103, -20001, 0)])
+        1: (
+            PROFILE,
+            [
+                win(101, -32000, -32000),
+                win(102, -500, 0),  # 右边缘 300 > 0: 还有一部分在屏内
+                win(103, -801, 0),  # 右边缘 -1: 完全在左边
+                win(104, 1920, 0),  # 左边缘 >= 虚拟屏幕最右边: 在右边屏外
+                win(105, 1919, 0),
+            ],
+        )
     }
     guard = Guard(ops, PROFILE, Clock())
     guard.sweep()
-    assert ops.moved == [102]
+    assert ops.moved == [102, 105]
     guard.sweep()
-    assert ops.moved == [102]  # 第二次不重复挪
+    assert ops.moved == [102, 105]  # 第二次不重复挪
+
+
+def test_offscreen_judgement_uses_virtual_screen_extent() -> None:
+    from amane.forum.offscreen import is_offscreen
+
+    assert is_offscreen(win(1, -800, 0), (0, 1920))  # 右边缘正好 0
+    assert not is_offscreen(win(1, -799, 0), (0, 1920))
+    assert is_offscreen(win(1, 3000, 0), (0, 2560))  # 两块屏: 在第二块右边
+    assert not is_offscreen(win(1, 2000, 0), (0, 3840))  # 在第二块屏上, 不能算屏外
+    # 主屏左边还有一块屏: 虚拟屏幕从 -1920 开始, 那块屏上的窗口不算屏外
+    assert not is_offscreen(win(1, -1500, 0), (-1920, 1920))
+    assert is_offscreen(win(1, -32000, -32000), (-1920, 1920))
+
+
+def test_move_failure_warns_once_and_backs_off() -> None:
+    from structlog.testing import capture_logs
+
+    ops = FakeOps()
+    ops.processes = {1: (PROFILE, [win(101, 100, 50)])}
+    ops.stuck = {101}
+    clock = Clock()
+    guard = Guard(ops, PROFILE, clock)
+    with capture_logs() as logs:
+        guard.sweep()  # 第一次: 挪, 核对发现还在屏内
+        assert ops.moved == [101]
+        clock.now += FAST_INTERVAL_S
+        guard.sweep()  # 退避期内不再调
+        assert ops.moved == [101]
+        clock.now += offscreen.MOVE_RETRY_S
+        guard.sweep()  # 第一次退避到期: 重试 (间隔翻倍到 1.0)
+        assert ops.moved == [101, 101]
+        clock.now += offscreen.MOVE_RETRY_S
+        guard.sweep()
+        assert ops.moved == [101, 101]
+        clock.now += offscreen.MOVE_RETRY_S
+        guard.sweep()
+        assert ops.moved == [101, 101, 101]
+        for _ in range(10):
+            clock.now += offscreen.MOVE_RETRY_MAX_S
+            guard.sweep()
+    warnings = [entry for entry in logs if entry["log_level"] == "warning"]
+    assert [entry["event"] for entry in warnings] == ["forum offscreen guard could not move window"]
+    assert warnings[0]["left"] == 100 and warnings[0]["right"] == 900
+    assert "title" not in warnings[0]
+
+
+def test_move_failure_recovers_when_window_finally_moves() -> None:
+    ops = FakeOps()
+    ops.processes = {1: (PROFILE, [win(101, 100, 50)])}
+    ops.stuck = {101}
+    clock = Clock()
+    guard = Guard(ops, PROFILE, clock)
+    guard.sweep()
+    ops.stuck.clear()
+    clock.now += offscreen.MOVE_RETRY_S
+    guard.sweep()
+    assert ops.processes[1][1][0].left == -32000
+    assert guard.move_retry == {}
+
+
+def test_focus_is_returned_when_browser_takes_foreground() -> None:
+    from structlog.testing import capture_logs
+
+    ops = FakeOps()
+    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    clock = Clock()
+    guard = Guard(ops, PROFILE, clock)  # 起动时前台是用户的 9001
+    with capture_logs() as logs:
+        guard.sweep()
+        assert ops.restores == []  # 前台不是浏览器
+        ops.foreground = (101, 7)  # 浏览器抢了前台
+        guard.sweep()
+        assert ops.restores == [9001] and ops.foreground == (9001, 4242)
+        ops.foreground = (101, 7)
+        guard.sweep()
+        assert ops.restores == [9001, 9001]
+    infos = [entry for entry in logs if entry["log_level"] == "info"]
+    assert len(infos) == 1  # 只记第一次
+    assert not [entry for entry in logs if entry["log_level"] == "warning"]
+
+
+def test_focus_not_returned_when_previous_window_is_gone_or_unknown() -> None:
+    ops = FakeOps()
+    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    guard = Guard(ops, PROFILE, Clock())
+    ops.valid_windows.clear()  # 原窗口已经关了
+    ops.foreground = (101, 7)
+    guard.sweep()
+    assert ops.restores == []
+    empty = FakeOps()
+    empty.foreground = (0, 0)  # 起动时没有前台窗口
+    empty.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    guard2 = Guard(empty, PROFILE, Clock())
+    empty.foreground = (101, 7)
+    guard2.sweep()
+    assert empty.restores == []
+
+
+def test_focus_previous_window_never_the_browser_itself() -> None:
+    ops = FakeOps()
+    ops.foreground = (101, 7)  # 守护起动时前台就是浏览器进程的窗口 (比如上一个残留实例)
+    ops.valid_windows.add(101)
+    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    Guard(ops, PROFILE, Clock()).sweep()
+    assert ops.restores == []
+
+
+def test_focus_follows_latest_non_browser_foreground_window() -> None:
+    ops = FakeOps()
+    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    guard = Guard(ops, PROFILE, Clock())
+    ops.foreground = (9002, 5151)  # 用户后来切到了别的窗口
+    ops.valid_windows.add(9002)
+    guard.sweep()
+    ops.foreground = (101, 7)
+    guard.sweep()
+    assert ops.restores == [9002]
+
+
+def test_focus_failure_warns_once_and_backs_off() -> None:
+    from structlog.testing import capture_logs
+
+    ops = FakeOps()
+    ops.processes = {7: (PROFILE, [win(101, -32000, -32000)])}
+    ops.restore_works = False
+    clock = Clock()
+    guard = Guard(ops, PROFILE, clock)
+    ops.foreground = (101, 7)
+    with capture_logs() as logs:
+        guard.sweep()
+        clock.now += FAST_INTERVAL_S
+        guard.sweep()  # 退避期内不再试
+        assert ops.restores == [9001]
+        clock.now += offscreen.FOCUS_RETRY_S
+        guard.sweep()
+        assert ops.restores == [9001, 9001]
+    warnings = [entry for entry in logs if entry["log_level"] == "warning"]
+    assert [entry["event"] for entry in warnings] == ["forum offscreen guard could not restore focus"]
 
 
 def test_no_browser_process_means_no_window_scan() -> None:
@@ -94,7 +278,7 @@ def test_no_browser_process_means_no_window_scan() -> None:
 
 def test_pids_are_cached_and_refreshed_only_when_due() -> None:
     ops = FakeOps()
-    ops.processes = {1: (PROFILE, [WindowInfo(101, -32000, -32000)])}
+    ops.processes = {1: (PROFILE, [win(101, -32000, -32000)])}
     clock = Clock()
     guard = Guard(ops, PROFILE, clock)
     for _ in range(30):
@@ -116,7 +300,7 @@ def test_startup_without_windows_retries_fast_then_backs_off() -> None:
     assert guard.sweep() == FAST_INTERVAL_S
     clock.now = offscreen.STARTUP_WINDOW_S + 1
     assert guard.sweep() == SLOW_INTERVAL_S  # 头几秒过了: 别每 80 ms 枚举一次进程
-    ops.processes[1][1].append(WindowInfo(101, 0, 0))  # 窗口出现了
+    ops.processes[1][1].append(win(101, 0, 0))  # 窗口出现了
     clock.now += SLOW_INTERVAL_S
     guard.sweep()
     assert ops.moved == [101]
@@ -124,13 +308,13 @@ def test_startup_without_windows_retries_fast_then_backs_off() -> None:
 
 def test_interval_relaxes_when_stable_and_returns_to_fast_for_new_window() -> None:
     ops = FakeOps()
-    ops.processes = {1: (PROFILE, [WindowInfo(101, -32000, -32000)])}
+    ops.processes = {1: (PROFILE, [win(101, -32000, -32000)])}
     clock = Clock()
     guard = Guard(ops, PROFILE, clock)
     delays = [guard.sweep() for _ in range(STABLE_SWEEPS + 1)]
     assert delays[0] == FAST_INTERVAL_S
     assert delays[-1] == SLOW_INTERVAL_S
-    ops.processes[1][1].append(WindowInfo(102, 50, 50))  # 稳定后又冒出屏内窗口 (弹出页)
+    ops.processes[1][1].append(win(102, 50, 50))  # 稳定后又冒出屏内窗口 (弹出页)
     assert guard.sweep() == FAST_INTERVAL_S
     assert ops.moved == [102]
 
@@ -215,24 +399,65 @@ def _browser(events: list[str]):
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_guard_runs_while_browser_open_and_stops_after_close() -> None:
+async def test_guard_starts_before_browser_and_stops_after_close() -> None:
     ops = FakeOps()
-    ops.processes = {1: (PROFILE, [WindowInfo(101, 100, 50)])}
+    ops.processes = {1: (PROFILE, [win(101, 100, 50)])}
     events: list[str] = []
-    async with guarded(
-        _browser(events), PROFILE, ForumWindowMode.OFFSCREEN, platform="win32", ops_factory=lambda: ops, scale=0.05
-    ) as context:
-        assert context == "context"
-        for _ in range(200):
+    seen_at_open: list[int] = []
+
+    @asynccontextmanager
+    async def slow_browser() -> AsyncIterator[str]:
+        # 浏览器启动期间 (还没进入 with 体) 守护就该已经在扫: 窗口在启动期间已被挪走
+        for _ in range(400):
             if ops.moved:
                 break
             await asyncio.sleep(0.005)
+        seen_at_open.extend(ops.moved)
+        events.append("open")
+        try:
+            yield "context"
+        finally:
+            events.append("close")
+
+    async with guarded(
+        slow_browser(), PROFILE, ForumWindowMode.OFFSCREEN, platform="win32", ops_factory=lambda: ops, scale=0.05
+    ) as context:
+        assert context == "context"
+    assert seen_at_open == [101]
     assert ops.moved == [101]
-    await asyncio.sleep(0.05)  # 取消时线程里那次扫描还会跑完: 等计数稳定后再比
     count = ops.window_calls
     await asyncio.sleep(0.1)
     assert ops.window_calls == count  # 浏览器关闭后守护停了
     assert events == ["open", "close"]
+    assert not any(t.name == "forum-offscreen-guard" and t.is_alive() for t in threading.enumerate())
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_guard_scans_while_event_loop_is_blocked() -> None:
+    ops = FakeOps()
+    ops.processes = {1: (PROFILE, [win(101, 100, 50)])}
+    async with guarded(
+        _browser([]), PROFILE, ForumWindowMode.OFFSCREEN, platform="win32", ops_factory=lambda: ops, scale=0.05
+    ):
+        time.sleep(0.3)  # noqa: ASYNC251 事件循环被占住: 守护在自己的线程里照样扫
+        assert ops.moved == [101]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_guard_stops_when_browser_start_fails() -> None:
+    ops = FakeOps()
+
+    @asynccontextmanager
+    async def failing() -> AsyncIterator[str]:
+        raise RuntimeError("no display")
+        yield "never"
+
+    with pytest.raises(RuntimeError):
+        async with guarded(
+            failing(), PROFILE, ForumWindowMode.OFFSCREEN, platform="win32", ops_factory=lambda: ops, scale=0.05
+        ):
+            pass
+    assert not any(t.name == "forum-offscreen-guard" and t.is_alive() for t in threading.enumerate())
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -267,8 +492,7 @@ async def test_ops_factory_failure_degrades_without_guard_and_warns() -> None:
     assert [entry["log_level"] for entry in logs] == ["warning"]
 
 
-@pytest.mark.asyncio(loop_scope="function")
-async def test_guard_loop_survives_errors_and_stops_on_cancel() -> None:
+def test_guard_thread_survives_errors_and_stops_on_event() -> None:
     class Flaky(FakeOps):
         def browser_pids(self, profile_dir: Path) -> set[int]:
             self.pid_calls += 1
@@ -277,15 +501,15 @@ async def test_guard_loop_survives_errors_and_stops_on_cancel() -> None:
             return set()
 
     ops = Flaky()
-    task = asyncio.create_task(guard_loop(ops, PROFILE, scale=0.05))
+    thread = GuardThread(ops, PROFILE, scale=0.05)
+    thread.start()
     for _ in range(300):
         if ops.pid_calls >= 3:
             break
-        await asyncio.sleep(0.005)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+        time.sleep(0.005)
+    thread.stop()
     assert ops.pid_calls >= 3
+    assert not thread._thread.is_alive()
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -316,14 +540,6 @@ def test_real_win32_ops_smoke_without_matching_processes() -> None:
     assert ops.visible_windows(set()) == []  # 只枚举, 不碰任何窗口
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Win32 only")
-def test_window_placement_struct_has_the_documented_size() -> None:
-    from amane.forum.offscreen import Win32WindowOps
-
-    ops = Win32WindowOps()
-    assert ops._ctypes.sizeof(ops._placement_type) == 44
-
-
 def test_relative_profile_dir_is_resolved_before_matching(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     seen: list[Path] = []
@@ -339,19 +555,18 @@ def test_relative_profile_dir_is_resolved_before_matching(tmp_path: Path, monkey
     assert cmdline_matches(seen[0], ["camoufox.exe", f"--user-data-dir={absolute}"])
 
 
-@pytest.mark.asyncio(loop_scope="function")
-async def test_guard_loop_error_uses_the_slow_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_guard_thread_error_uses_the_slow_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     class Broken(FakeOps):
         def browser_pids(self, profile_dir: Path) -> set[int]:
             raise OSError("boom")
 
-    delays: list[float] = []
+    waits: list[float] = []
+    thread = GuardThread(Broken(), PROFILE)
 
-    async def fake_sleep(seconds: float) -> None:
-        delays.append(seconds)
-        raise asyncio.CancelledError
+    def fake_wait(timeout: float | None = None) -> bool:
+        waits.append(timeout or 0.0)
+        return True
 
-    monkeypatch.setattr("amane.forum.offscreen.asyncio.sleep", fake_sleep)
-    with pytest.raises(asyncio.CancelledError):
-        await guard_loop(Broken(), PROFILE)
-    assert delays == [SLOW_INTERVAL_S] and SLOW_INTERVAL_S == 0.25
+    monkeypatch.setattr(thread._stop, "wait", fake_wait)
+    thread._run()
+    assert waits == [SLOW_INTERVAL_S] and SLOW_INTERVAL_S == 0.25
