@@ -457,7 +457,12 @@ async def test_crawler_passes_file_duration(monkeypatch: pytest.MonkeyPatch) -> 
         def __init__(self, _session: object) -> None: ...
 
         async def get_detail(
-            self, number: str, year: int | None, file_duration: FileDuration | None, hint: object = None
+            self,
+            number: str,
+            year: int | None,
+            file_duration: FileDuration | None,
+            hint: object = None,
+            file_path: object = None,
         ) -> R18VideoDetail:
             seen.append((number, year, file_duration))
             return detail

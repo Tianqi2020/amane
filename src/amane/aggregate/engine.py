@@ -178,6 +178,8 @@ from .rescue import (
     runtime_unmatched,
     triggers,
 )
+from .same_number_cache import check_note as same_number_check_note
+from .same_number_cache import needs_recheck as needs_same_number_recheck
 from .special_edition import apply_special_edition_tag
 from .stale import (
     IDENTITY_DEMOTED,
@@ -2486,6 +2488,16 @@ async def _fetch_one(
             cached = None
         elif decision == "retry":
             retry_first = True
+        elif needs_same_number_recheck(
+            cached,
+            query.file_duration,
+            bool(getattr(crawlers.get(site), "picks_by_file_evidence", False)),
+            [snap for snap in db_cache.values() if isinstance(snap, Mapping)],
+            local=bool(getattr(crawlers.get(site), "local_mirror", False)),
+        ):
+            # (fork) 旧代码只取第一条留下的快照, 有可能是同号另一部片的迹象: 先重新请求一次按证据挑 (请求不到才退回旧快照).
+            current().info("site snapshot not picked by file duration, refetching", site=site, lang=lang)
+            retry_first = True
 
     def _use_cached(*, hit: bool) -> tuple[FetchNode, MediaMetadata | None] | None:
         try:
@@ -2596,6 +2608,13 @@ async def _fetch_one(
             return reused
         return node, None
     normalized = _normalize_source_text(fetched)
+    if (
+        query.file_duration is not None
+        and getattr(crawler, "picks_by_file_evidence", False)
+        and not normalized.same_number_check
+    ):
+        # (fork) 知道文件时长、来源按证据挑过同号的哪一部: 快照记下, 缓存模式据此不再重新请求 (见 aggregate/same_number_cache).
+        normalized.same_number_check = same_number_check_note(query.file_duration)
     if normalized.source_url and site != SiteName.LOCAL_NFO:
         # 去掉搜索名次等跟踪参数 (dmm 的 ``i3_ord``): 同一部片内容不变时每次刮削的 payload 哈希才稳定. 这个规范值同时进 raw
         # 与第一层快照, 两层算哈希用的是同一份, 口径不变. 旧 NFO (local_nfo) 没有页面, ``source_url`` 是它唯一留着的原网址: 不规范化.
