@@ -160,3 +160,11 @@ def test_bluray_only_title_loses_the_format_marker_even_when_not_demoted() -> No
     state.result.title = "タイトル （ブルーレイディスク）"
     _strip_foreign_edition(state, MetadataField.TITLE, "javbus")  # type: ignore[arg-type]
     assert state.result.title == "タイトル （ブルーレイディスク）"
+
+
+def test_bluray_title_marker_only_counts_on_product_pages() -> None:
+    """影片库站 (javlibrary / javdb) 与旧 NFO 的标题带蓝光标记只是标题写法: 不降级, 否则它们的链接会从 source_urls 里丢掉."""
+    marked = _snap(title="タイトル （ブルーレイディスク）")
+    kinds = snapshot_kinds({"dmm": marked, "javlibrary": marked, "javdb": marked, "local_nfo": marked})
+    assert kinds["dmm"] is K.BLURAY
+    assert kinds["javlibrary"] is kinds["javdb"] is kinds["local_nfo"] is K.STANDARD
