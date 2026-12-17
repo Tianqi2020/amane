@@ -305,12 +305,15 @@ def pack_detail(
     detail: Mapping[str, Any],
     sites: Mapping[str, Any] | None = None,
     would_record_costars: Sequence[Mapping[str, Any]] = (),
+    rejudge_conflict: Sequence[str] = (),
 ) -> bytes:
     body: dict[str, Any] = {"fields": detail}
     if sites:
         body["sites"] = sites
     if would_record_costars:
         body["would_record_costars"] = [dict(item) for item in would_record_costars]
+    if rejudge_conflict:
+        body["rejudge_conflict"] = list(rejudge_conflict)
     return zstd.compress(json.dumps(body, ensure_ascii=False, default=str, sort_keys=True).encode())
 
 
@@ -393,6 +396,7 @@ def result_row(
     changed_sites: Sequence[str] = (),
     sites: Mapping[str, Any] | None = None,
     would_record_costars: Sequence[Mapping[str, Any]] = (),
+    rejudge_conflict: Sequence[str] = (),
     error: str | None = None,
 ) -> dict[str, Any]:
     cmp = comparison
@@ -412,7 +416,9 @@ def result_row(
         "changed_sites": _j(list(changed_sites)),
         "spelling_only": _j(cmp.spelling_only) if cmp else "[]",
         "digest": candidate_digest(cmp) if cmp is not None and cmp.status == "differs" else None,
-        "detail": pack_detail(fields, sites, would_record_costars) if fields or sites or would_record_costars else None,
+        "detail": pack_detail(fields, sites, would_record_costars, rejudge_conflict)
+        if fields or sites or would_record_costars or rejudge_conflict
+        else None,
         "error": error,
     }
 
@@ -435,6 +441,7 @@ def _decode(row: dict[str, Any], *, with_detail: bool) -> dict[str, Any]:
         out["detail"] = unpacked.get("fields", {})
         out["sites"] = unpacked.get("sites", {})
         out["would_record_costars"] = unpacked.get("would_record_costars", [])
+        out["rejudge_conflict"] = unpacked.get("rejudge_conflict", [])
     return out
 
 

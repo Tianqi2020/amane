@@ -335,3 +335,16 @@ def test_oks044_old_nfo_with_online_sites_agreeing_still_acts_on_a_different_dmm
     judgement = judge_sites(views, witness=FileWitness(view=witness_view(nfo), nfo=nfo))
     assert "dmm" in judgement.excluded or "dmm" in judgement.held
     assert "dmm" not in judgement.main
+
+
+def test_bug016_only_runtime_and_maker_conflict_is_different() -> None:
+    """BUG-016 (G): 只有「片长 + 片商」两项冲突 (没有日期 / 标题可比): 日期 / 片长没有一项一致, 片商冲突照计, 判不同片."""
+    a, b = build_views(
+        [
+            ("dmm", _m("BUG-016", runtime=120, studio="奉行")),
+            ("javbus", _m("BUG-016", runtime=238, studio="ブラボー")),
+        ]
+    )
+    pair = compare_views(a, b)
+    assert set(pair.conflict) == {Dimension.RUNTIME, Dimension.MAKER}
+    assert pair.relation is Relation.DIFFERENT

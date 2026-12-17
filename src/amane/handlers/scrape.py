@@ -65,11 +65,13 @@ from ..aggregate.same_number_cache import same_number_states
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
+    NARROWED_REASON,
     REASON_AMBIGUOUS,
     REASON_NFO_NOT_FOUND,
     StalePlan,
     identity_mark,
     is_identity_marked,
+    is_identity_released,
     release_identity_marks,
     released_dims,
     stale_marks,
@@ -259,9 +261,6 @@ from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
 logger = structlog.get_logger()
-
-NARROWED_REASON = "nfo_narrowed"
-"""窄化重聚合丢掉的站的排除理由 (旧 NFO 与几个站一致、这些站与它们判为不同片; 没有逐维冲突, 理由只能是这个)."""
 
 
 def _scope_answered(site: object, frozen_sites: Collection[str], payload: ScrapePayload) -> bool:
@@ -775,44 +774,55 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )  # (fork) 离线: 所有站只用缓存
         # 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的旧快照: 不论是否用缓存, 都从库里取来参与聚合.
         stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
-        with (
-            cache_only_sites(
-                [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
-            ),
-            frozen_snapshots(stored.raw if stored is not None else None),
-            rejudge_identity_marks(sb is not None or payload.offline),
-            fresh_sites([str(name) for name in payload.fresh_sites]),
-            title_noise_patterns(start_hot.scraping.title_noise_patterns),
-            avwiki_alt_slug(start_hot.scraping.avwiki_alt_slug),  # (fork)
-        ):
-            result = await aggregate(
-                q,
-                {**crawlers, **rescue_crawlers},
-                field_priority,
-                field_language,
-                cache_raw,
-                on_progress=_on_fetch_progress,
-                multi_lang_sites=self._multi_language_sources,
-                deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
-                load_rules=self._load_rules,
-                maker_lexicon=await self._maker_lexicon(),  # (fork)
-                rescue_sites=rescue_sites,
-                rescue_fields=rescue_fields,
-                load_actor_identity=self._load_actor_identity,
-                costar_supplement=costar_on and costar_request,
-                costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
-                costar_record=costar_on,
-                suppressed_costars=suppressed_costars,
-                approved_costars=approved_costars,
-                check_costar_identity=check_costar_identity,
-                witness=witness,
-                on_demand_sites=on_demand,
-                on_demand_late_sites=[  # (fork) 第三段第二轮的按需站 (``SiteConfig.on_demand_late``)
-                    name
-                    for name in on_demand
-                    if (cfg := start_hot.scraping.site_config.get(name)) is not None and cfg.on_demand_late
-                ],
-            )
+
+        async def _aggregate(rejudge: bool) -> AggregateResult:
+            with (
+                cache_only_sites(
+                    [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
+                ),
+                frozen_snapshots(stored.raw if stored is not None else None),
+                rejudge_identity_marks(rejudge),
+                fresh_sites([str(name) for name in payload.fresh_sites]),
+                title_noise_patterns(start_hot.scraping.title_noise_patterns),
+                avwiki_alt_slug(start_hot.scraping.avwiki_alt_slug),  # (fork)
+            ):
+                return await aggregate(
+                    q,
+                    {**crawlers, **rescue_crawlers},
+                    field_priority,
+                    field_language,
+                    cache_raw,
+                    on_progress=_on_fetch_progress,
+                    multi_lang_sites=self._multi_language_sources,
+                    deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
+                    load_rules=self._load_rules,
+                    maker_lexicon=await self._maker_lexicon(),  # (fork)
+                    rescue_sites=rescue_sites,
+                    rescue_fields=rescue_fields,
+                    load_actor_identity=self._load_actor_identity,
+                    costar_supplement=costar_on and costar_request,
+                    costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
+                    costar_record=costar_on,
+                    suppressed_costars=suppressed_costars,
+                    approved_costars=approved_costars,
+                    check_costar_identity=check_costar_identity,
+                    witness=witness,
+                    on_demand_sites=on_demand,
+                    on_demand_late_sites=[  # (fork) 第三段第二轮的按需站 (``SiteConfig.on_demand_late``)
+                        name
+                        for name in on_demand
+                        if (cfg := start_hot.scraping.site_config.get(name)) is not None and cfg.on_demand_late
+                    ],
+                )
+
+        rejudge_on = sb is not None or payload.offline
+        result = await _aggregate(rejudge_on)
+        rejudge_conflict: list[str] = []
+        if rejudge_on and (rejudge_conflict := self._rejudge_conflict(result, cache_raw or {})):
+            # 重判把作品身份字段的来源换成了原本被排除 / 搁置的站, 或重判后见证失信而旧标记带硬维度冲突: 不采信重判, 沿用旧标记重算
+            # (重算结果标「身份重判冲突」, 采用时跳过, 检查脚本能看到).
+            current().warning("identity rejudge conflicts with the old marks, keeping them", reasons=rejudge_conflict)
+            result = await _aggregate(False)
         # 第一层观测收集器 (任务级): 主聚合、旧 NFO 兜底、窄化 / 试判重聚合的观测与尝试都追加进来, 聚合全部做完后一次写入来源库.
         collector = ObservationCollector()
         collector.absorb(result)
@@ -1202,7 +1212,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
                 same_number=same_number_states(sb.raw, current_undecided()),
-                not_aggregated=self._not_aggregated(sb.raw, result),
+                not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
+                rejudge_conflict=list(rejudge_conflict),
                 would_record_costars=[
                     {"name": entry["name"], "sources": list(entry.get("sources", ()))}
                     for entry in result.costars
@@ -1413,7 +1424,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._check_layer_hashes(source_hashes, meta, payload.number)
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
         if MetadataField.ACTORS not in adopt_kept:
-            await self._repo.replace_costar_records(meta.id, result.costars)
+            await self._repo.replace_costar_records(meta.id, result.costars, [a.name for a in result.metadata.actors])
         # 封面核对 (落盘前确认): 各站封面差别太大 / 只有低清图 / 与已有本地图片不同, 记成封面待审. 封面字段锁着 (含用户选定过) 不核对.
         if (
             web_client is not None
@@ -2665,9 +2676,34 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
 
     @staticmethod
-    def _not_aggregated(raw: Mapping[str, Any], result: AggregateResult) -> dict[str, str]:
-        """沙盒里有快照、却没进聚合 (``result.raw`` 里没有) 的站 → 原因: 带 ``_identity`` 标记的 (身份核对重判后仍排除 / 未定也算, 站在
-        ``excluded`` / ``held`` 里另有详情) 写 ``identity:<state>``, 带 ``_stale`` 标记的 (同号分不清 / 线索对不上 / 失败冷却) 写 ``stale:<原因>``."""
+    def _rejudge_conflict(result: AggregateResult, old_raw: Mapping[str, Any]) -> list[str]:
+        """离线重判 (``rejudge_identity_marks``) 的保险: 重判后作品身份字段 (标题 / 片商 / 发行日 / 片长) 的来源成了原本带 excluded / held
+        标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
+        marked = {
+            key.split(":", 1)[0]: snap[IDENTITY_MARK]
+            for key, snap in old_raw.items()
+            if isinstance(snap, Mapping)
+            and isinstance(snap.get(IDENTITY_MARK), Mapping)
+            and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
+        }
+        if not marked:
+            return []
+        reasons: list[str] = []
+        for name in ("title", "studio", "release", "runtime"):
+            source = result.field_sources.get(name)
+            if source and str(source).split(":", 1)[0] in marked:
+                reasons.append(f"{name} 取自原本被 {marked[str(source).split(':', 1)[0]].get('state')} 的站 {source}")
+        witness = result.witness or {}
+        if str(witness.get("decision")) == str(WitnessDecision.DISCREDITED) and any(
+            {"date", "runtime"} & set(mark.get("dimensions") or ()) for mark in marked.values()
+        ):
+            reasons.append("见证失信, 而旧标记带日期 / 片长冲突")
+        return reasons
+
+    @staticmethod
+    def _not_aggregated(raw: Mapping[str, Any], result: AggregateResult, *, rejudged: bool = False) -> dict[str, str]:
+        """沙盒里有快照、却没进聚合 (``result.raw`` 里没有) 的站 → 原因: 带 ``_identity`` 标记的写 ``identity:<state>`` (重判开着时是**新判定**的状态, 取自 ``result.identity_raw``, 旧标记已作废;
+        站在 ``excluded`` / ``held`` 里另有详情), 带 ``_stale`` 标记的 (同号分不清 / 线索对不上 / 失败冷却) 写 ``stale:<原因>``."""
         out: dict[str, str] = {}
         for key, snap in raw.items():
             if key in result.raw or not isinstance(snap, Mapping):
@@ -2676,7 +2712,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if key in result.identity_raw:
                 state = (result.identity_raw[key].get(IDENTITY_MARK) or {}).get("state")
                 out[key] = f"identity:{state or 'unknown'}"
-            elif isinstance(mark, Mapping) and is_identity_marked(snap):
+            elif not rejudged and isinstance(mark, Mapping) and is_identity_marked(snap):
                 out[key] = f"identity:{mark.get('state') or 'unknown'}"
             elif (reason := stale_reason(snap)) is not None:
                 out[key] = f"stale:{reason}"
@@ -2710,8 +2746,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             for site, snapshot in result.raw.items():
                 if base_site(site) in NON_INDEPENDENT_SITES or not isinstance(snapshot, Mapping):
                     continue
-                if IDENTITY_MARK in snapshot:
-                    continue
+                if IDENTITY_MARK in snapshot and not is_identity_released(snapshot):
+                    continue  # excluded / held / disputed / demoted: 可能是另一部片或另一个商品; 放行过的 (released) 照常算
                 for item in snapshot.get("actors") or []:
                     listed = item.get("name") if isinstance(item, Mapping) else item
                     if isinstance(listed, str) and name_keys(listed) & keys:

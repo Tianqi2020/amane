@@ -126,6 +126,10 @@ def is_stale(snapshot: object) -> bool:
     return isinstance(snapshot, Mapping) and STALE_MARK in snapshot
 
 
+NARROWED_REASON = "nfo_narrowed"
+"""窄化重聚合丢掉的站的排除理由 (旧 NFO 与几个站一致、这些站与它们判为不同片; 没有逐维冲突, 理由只能是这个). 这是大模型身份裁决的结果,
+离线重判 (``engine.rejudge_identity_marks``) 不能去掉它: 站级核对重算不出这个判断."""
+
 IDENTITY_DEMOTED = "demoted"
 """``_identity.state`` 的取值之一: 同作品、不同商品的站 (片长与文件差很远): 站点数据当证据照常用, 但商品字段不取; 缓存模式重新请求."""
 IDENTITY_DISPUTED = "disputed"

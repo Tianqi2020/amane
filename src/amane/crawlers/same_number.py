@@ -199,6 +199,21 @@ def undecided_scope() -> Generator[list[dict[str, Any]]]:
         _UNDECIDED.reset(token)
 
 
+@contextmanager
+def node_undecided_scope() -> Generator[list[dict[str, Any]]]:
+    """一个节点 (站 + 语言) 自己的「未定」收集层: 同一部片同一站的几个语言节点并发取数时, 各自只看自己报的, 不串到别的节点;
+    节点结束后并回外层 (``undecided_scope``) 的列表, 外层没有时丢弃 (本节点内仍能判断)."""
+    parent = _UNDECIDED.get()
+    notes: list[dict[str, Any]] = []
+    token = _UNDECIDED.set(notes)
+    try:
+        yield notes
+    finally:
+        _UNDECIDED.reset(token)
+        if parent is not None:
+            parent.extend(notes)
+
+
 def current_undecided() -> list[dict[str, Any]]:
     """本次刮削里来源报告的「同号多部未定」."""
     return list(_UNDECIDED.get() or ())

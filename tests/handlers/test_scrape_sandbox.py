@@ -604,10 +604,10 @@ async def test_sandbox_rejudges_old_marks_and_still_drops_snapshots_judged_anoth
 
 
 @pytest.mark.asyncio
-async def test_sandbox_releases_an_old_excluded_mark_the_current_rules_no_longer_apply(
+async def test_sandbox_keeps_old_marks_and_flags_conflict_when_rejudge_changes_the_identity_source(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
-    """旧标记把 dmm (与 javbus 同一部片的数据) 排除了, 按现行规则它不该被排除: 离线时放行, 它给的导演进聚合."""
+    """保险: 旧标记把 dmm 排除了, 重判放行后标题 / 片商等身份字段改取自它 -> 不采信重判, 沿用旧标记, 结果标「身份重判冲突」."""
     data = {DMM: yonaka(directors=["マサルパンサー"]), BUS: yonaka(studio="Studio B")}
     metadata_id = await _scrape(repo, resource_store, data)
     sb = await _sandbox_for(repo, layers[1], metadata_id)
@@ -628,8 +628,34 @@ async def test_sandbox_releases_an_old_excluded_mark_the_current_rules_no_longer
         await handler.handle(
             ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
         )
-    assert sb.outcome is not None and sb.outcome.metadata.directors == ["マサルパンサー"]
-    assert DMM not in {item["site"] for item in sb.outcome.excluded}
+    assert sb.outcome is not None and sb.outcome.rejudge_conflict
+    assert sb.outcome.metadata.directors == []  # 旧标记照旧挡着 dmm
+    assert DMM in {item["site"] for item in sb.outcome.excluded} or DMM in sb.outcome.not_aggregated
+
+
+def test_rejudge_conflict_rules() -> None:
+    from types import SimpleNamespace
+
+    old = {"dmm": {"_identity": {"state": "excluded", "dimensions": ["date"]}}, "javbus": {}}
+    check = ScrapeHandler._rejudge_conflict
+    assert check(SimpleNamespace(field_sources={"title": "javbus"}, witness=None), old) == []
+    assert check(SimpleNamespace(field_sources={"title": "dmm:jp"}, witness=None), old)
+    assert check(SimpleNamespace(field_sources={"plot": "dmm"}, witness=None), old) == []  # 不是身份字段
+    assert check(SimpleNamespace(field_sources={}, witness={"decision": "discredited"}), old)
+    soft = {"dmm": {"_identity": {"state": "excluded", "dimensions": ["actors"]}}}
+    assert check(SimpleNamespace(field_sources={}, witness={"decision": "discredited"}), soft) == []
+
+
+def test_not_aggregated_reports_the_new_state_when_rejudged() -> None:
+    from types import SimpleNamespace
+
+    raw = {"dmm": {"_identity": {"state": "held"}}, "javbus": {"_identity": {"state": "held"}}}
+    result = SimpleNamespace(raw={}, identity_raw={"dmm": {"_identity": {"state": "excluded"}}})
+    assert ScrapeHandler._not_aggregated(raw, result, rejudged=True) == {"dmm": "identity:excluded"}  # type: ignore[arg-type]
+    assert ScrapeHandler._not_aggregated(raw, result) == {  # type: ignore[arg-type]
+        "dmm": "identity:excluded",
+        "javbus": "identity:held",
+    }
 
 
 @pytest.mark.asyncio

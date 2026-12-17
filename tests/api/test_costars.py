@@ -87,3 +87,20 @@ async def test_previously_listed_pending_rows_survive_the_next_replace(repo: Rep
         i["name"]: (i["status"], i["reason"]) for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]
     }
     assert after == {"甲": ("pending", "previously_listed")}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_previously_listed_row_is_removed_when_she_is_back_in_the_final_list(
+    repo: Repository, client: AsyncClient
+) -> None:
+    """R1c: 受保护的待审行, 这个人已回到最终名单里就删掉 (不再待审), 她这次的新状态照常写入; 还不在名单里的仍保留."""
+    meta = await repo.upsert_metadata(number="ABC-125", title="t")
+    assert meta.id is not None
+    await repo.replace_costar_records(
+        meta.id, [_entry("甲", "pending", "previously_listed"), _entry("乙", "pending", "previously_listed")]
+    )
+    await repo.replace_costar_records(meta.id, [_entry("甲", "adopted")], ["甲"])
+    after = {
+        i["name"]: (i["status"], i["reason"]) for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]
+    }
+    assert after == {"甲": ("adopted", None), "乙": ("pending", "previously_listed")}

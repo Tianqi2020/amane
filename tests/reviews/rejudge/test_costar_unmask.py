@@ -432,3 +432,13 @@ async def test_previously_listed_ignores_snapshots_marked_by_the_identity_check(
     assert _dropped(["光井ひかり"], raw, ["持田茜", "月島"]) == []
     raw["sougouwiki_film"] = {"actors": [{"name": "持田茜"}]}
     assert [e["written"] for e in _dropped(["光井ひかり"], raw, ["持田茜"])] == [{"sougouwiki_film": "持田茜"}]
+
+
+async def test_previously_listed_skips_demoted_but_not_released_snapshots() -> None:
+    """R1c (E): excluded / held / disputed / demoted 的快照不当来源; 放行过的 (released) 照常算."""
+    raw = {
+        "avbase": {"actors": [{"name": "持田茜"}], "_identity": {"state": "demoted"}},
+        "javdb": {"actors": [{"name": "月島"}], "_identity": {"state": "released"}},
+    }
+    got = _dropped(["光井ひかり"], raw, ["持田茜", "月島"])
+    assert [e["name"] for e in got] == ["月島"]
