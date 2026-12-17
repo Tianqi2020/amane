@@ -14145,6 +14145,12 @@ export type RecomputeStartRequest = {
      */
     max_per_second?: number;
     /**
+     * Concurrency
+     *
+     * (fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部
+     */
+    concurrency?: number;
+    /**
      * Batch
      *
      * 每批部数; 每批结束写一次进度与结果
