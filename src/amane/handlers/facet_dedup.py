@@ -25,7 +25,7 @@
 
 import asyncio
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -440,6 +440,41 @@ async def load_series_ids(
     return series_ids, dmm_names, wildcard_ids
 
 
+_LINK_RANK = {"exact": 0, "mask": 1, "contain": 2}
+_LINK_TEXT = {"exact": "与 DMM 写法一致", "mask": "DMM 写法是它的打码写法", "contain": "DMM 写法是它的一部分"}
+
+
+def series_id_link(series: str, site_name: str) -> str | None:
+    """库里的系列名与 DMM 快照里的系列名是什么关系 (拿 DMM 编号算给这个系列的依据); 毫无关系为 ``None``.
+
+    - ``exact``: ``variant_key`` 相同 (DMM 写法与系列名逐字一致).
+    - ``mask``: 一方是另一方的通配写法 (DMM 把系列名打码成「○○キャンプNTR」, 库里按文件夹写成「町内キャンプNTR」).
+    - ``contain``: 一方是另一方的前缀 / 后缀 (DMM 写「BDSM」, 库里写「BDSM 緊縛×拘束具×人体固定」), 短的至少 ``_MIN_AFFIX`` 个字符.
+    名字差得很远的 (只凭少数联动片的编号) 三种都不是, 不算同一个 DMM 系列."""
+    if variant_key(site_name) == variant_key(series):
+        return "exact"
+    site_key, series_key = match_key(site_name), match_key(series)
+    if _wildcard_either(site_key, series_key):
+        return "mask"
+    short, long = sorted((site_key, series_key), key=len)
+    if len(short) >= _MIN_AFFIX and len(long) > len(short) and (long.startswith(short) or long.endswith(short)):
+        return "contain"
+    return None
+
+
+async def load_series_id_links(repo: Repository) -> dict[str, dict[str, str]]:
+    """系列名 → {DMM 系列编号: 名字关系 (``series_id_link``, 同一个编号取最强的)}, 编号取自这个系列自己的影片快照."""
+    links: dict[str, dict[str, str]] = {}
+    for series, _site, site_name, site_id in await repo.list_series_site_ids():
+        link = series_id_link(series, site_name)
+        if link is None:
+            continue
+        have = links.setdefault(series, {}).get(site_id)
+        if have is None or _LINK_RANK[link] < _LINK_RANK[have]:
+            links[series][site_id] = link
+    return links
+
+
 @dataclass(frozen=True)
 class MaskVerdict:
     """一组打码写法能不能自动合并: ``auto``; ``conflict`` 是挡住自动合并的原因 (编号 / 片商冲突), ``evidence`` 是条件型靠什么放行."""
@@ -615,6 +650,8 @@ class _Run:
         """DMM 系列编号 → DMM 快照当前给的系列写法 (核对过是库里的某个系列)."""
         self.wildcard_ids: dict[str, set[str]] = {}
         """系列名 → 其中只靠「DMM 快照名是库里名字的通配写法」才得到的编号 (不是名字相同): 只能说明同属一个 DMM 系列名, 不是同一个系列的铁证."""
+        self.id_links: dict[str, dict[str, str]] = {}
+        """系列名 → {DMM 系列编号: 名字与 DMM 写法的关系 (exact / mask / contain)}: 同一个 DMM 系列编号下几种写法自动合并的依据."""
         self.evidence = SeriesEvidence()
         self.series_studios: dict[str, set[str]] = {}
         """系列名 → 它下面影片的片商集合 (只有系列查重才有)."""
@@ -655,6 +692,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             await self._load_series_ids(run)
             run.series_studios = await self._repo.list_series_studios()
             run.evidence = (await load_series_evidence(self._repo))[0]
+            await self._merge_dmm_series(run, await self._live(run), declined)
             await self._merge_series_id(run, await self._live(run), declined)
         if payload.kind in (FacetKind.STUDIO, FacetKind.PUBLISHER):
             await self._merge_composite_makers(run, await self._live(run), declined)
@@ -925,6 +963,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
     async def _load_series_ids(self, run: _Run) -> None:
         """快照里的系列名与库里的系列名 ``variant_key`` 相同时, 才把它的 DMM 系列编号算给库里这个系列."""
         run.series_ids, run.dmm_names, run.wildcard_ids = await load_series_ids(self._repo)
+        run.id_links = await load_series_id_links(self._repo)
 
     @staticmethod
     def _studio_conflict(run: _Run, names: Sequence[str]) -> bool:
@@ -963,6 +1002,67 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             await self._auto_merge(run, draft, canonical)
         else:
             run.pending.append((draft, {e.name: e.count for e in ranked}))
+
+    async def _merge_dmm_series(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """(fork) 同一个 DMM 系列编号下的几种写法 (打码 / 通配 / 前后缀) 自动合并成一个名字, 不再转人工.
+
+        依据 (与「编号判不同」同一套口径, 对称): 每个名字自己的影片快照里取到的 DMM 系列编号都只有这一个, 且名字与 DMM 给的写法有关系
+        (``series_id_link``: 逐字一致 / 通配 / 前后缀; 毫无关系的名字拿不到编号, 所以只凭几部联动片的编号不会把两个不相干的系列并起来);
+        组里至少有一个名字与 DMM 写法逐字一致 (锚), 光靠通配得到编号的名字不能自己组成一组 (循环证据); DMM 写法只有一种;
+        片商不冲突; 用户没驳回过. 名字: DMM 写法是打码写法时, 组里恰有一个完整写法就用它 (女子○生 → 女子校生), 有几个完整写法 (○○ 对 CA / 人妻
+        多种意思) 用 DMM 的「○○」写法; DMM 写法没打码时用它 (要在组里). 条件不满足的组原样留给后面的步骤 (待审). 来源记 ``KEY``, 同「同编号」那条路径."""
+        if not self._config.auto_merge or run.auto_only_key:
+            return
+        by_name = {entity.name: entity for entity in entities}
+        by_id: dict[str, list[FacetDedupEntity]] = defaultdict(list)
+        for name, links in run.id_links.items():
+            if name in by_name and len(links) == 1:
+                by_id[next(iter(links))].append(by_name[name])
+        for series_id, members in sorted(by_id.items()):
+            if len(members) < 2:
+                continue
+            spellings = run.dmm_names.get(series_id, set())
+            if len(spellings) != 1:
+                continue
+            dmm_name = next(iter(spellings))
+            links = {e.name: run.id_links[e.name][series_id] for e in members}
+            names = sorted(links)
+            masked_dmm = any(c in dmm_name for c in MASK_CHARS)
+            has_mask = any(c in n for n in names for c in MASK_CHARS)
+            if not has_mask and set(links.values()) == {"exact"}:
+                continue  # 全是逐字一致的写法: 原来的同编号路径管
+            if "exact" not in links.values() or (masked_dmm and "contain" in links.values()):
+                continue
+            if (
+                self._declined(names, declined)
+                or self._overlaps_declined(names, declined)
+                or self._studio_conflict(run, names)
+            ):
+                continue
+            fulls = [e for e in members if not any(c in e.name for c in MASK_CHARS)]
+            if masked_dmm:
+                canonical = fulls[0].name if len(fulls) == 1 else dmm_name
+            elif dmm_name in links:
+                canonical = dmm_name
+            else:
+                continue
+            ranked = self._ranked(run.kind, members, canonical)
+            listed = "、".join(f"{e.name} ({e.count} 部, {_LINK_TEXT[links[e.name]]})" for e in ranked)
+            how = (
+                f"唯一的完整写法「{canonical}」"
+                if masked_dmm and canonical != dmm_name
+                else f"DMM 写法「{dmm_name}」" + ("(含多种完整写法, 不挑一种)" if masked_dmm else "")
+            )
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=[e.name for e in ranked],
+                suggested_canonical=canonical,
+                reason=f"同一个 DMM 系列编号 {series_id} 下的几种写法, 合并成{how}: {listed}",
+                source=FacetDedupSource.KEY,
+            )
+            await self._auto_merge(run, draft, canonical)
 
     async def _merge_series_id(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
@@ -1644,6 +1744,27 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             for second in ordered[index + 1 :]
         )
 
+    @classmethod
+    def _without_distinct_pairs(cls, run: _Run, names: list[str], by_name: Mapping[str, FacetDedupEntity]) -> list[str]:
+        """(fork) 系列: 大模型成组的结果里剔除已按编号判成不同的对 (``_distinct_by_dmm_id``, 同 ``_settle_distinct_series`` 的口径与豁免):
+        每次剔掉冲突最多的名字 (打平取影片少的), 直到组内没有这样的对."""
+        if run.kind != FacetKind.SERIES:
+            return names
+        kept = list(names)
+        while True:
+            bad = [
+                (a, b)
+                for i, a in enumerate(kept)
+                for b in kept[i + 1 :]
+                if frozenset((a, b)) not in run.variants
+                and frozenset((a, b)) not in run.paren_pairs
+                and cls._distinct_by_dmm_id(run, sorted((a, b))) is not None
+            ]
+            if not bad:
+                return kept
+            hits = Counter(n for pair in bad for n in pair)
+            kept.remove(max(kept, key=lambda n: (hits[n], -by_name[n].count, kept.index(n))))
+
     async def _handle_llm_group(
         self,
         run: _Run,
@@ -1664,6 +1785,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             or self._distinct_genres(names)
         ):
             run.result.skipped += 1
+            return
+        names = self._without_distinct_pairs(run, names, by_name)
+        if len(names) < 2:
+            run.result.skipped += (
+                1  # (fork) 剔掉按编号判成不同的名字后只剩一个: 不建待审 (编号判不同的结论优先, 不让大模型再提一遍)
+            )
             return
         members = self._ranked(run.kind, [by_name[name] for name in names], group.canonical)
         canonical = self._canonical(run.kind, members)
