@@ -6569,9 +6569,131 @@ export type ImageCandidate = {
 };
 
 /**
+ * ImageGroupCandidate
+ */
+export type ImageGroupCandidate = {
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Role
+     */
+    role: string;
+    /**
+     * Width
+     */
+    width?: number | null;
+    /**
+     * Height
+     */
+    height?: number | null;
+    /**
+     * Distance
+     */
+    distance?: number | null;
+    /**
+     * Review Id
+     */
+    review_id: number;
+};
+
+/**
+ * ImageGroupIssue
+ *
+ * 一部片的一条封面问题 (一行审核).
+ */
+export type ImageGroupIssue = {
+    /**
+     * Id
+     */
+    id: number;
+    kind: ImageReviewKind;
+    status: ImageReviewStatus;
+    resolution: ImageReviewResolution | null;
+    /**
+     * Reason
+     */
+    reason: string;
+    /**
+     * Note
+     */
+    note: string;
+};
+
+/**
+ * ImageGroupResolveResponse
+ */
+export type ImageGroupResolveResponse = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Resolved
+     */
+    resolved: Array<number>;
+};
+
+/**
  * ImageReviewAction
  */
 export type ImageReviewAction = 'choose' | 'keep' | 'keep_local';
+
+/**
+ * ImageReviewGroup
+ *
+ * 同一部片的封面待审合成的一张卡: 全部问题与全部候选 (主选、各站、本地, 同一张图只列一次).
+ */
+export type ImageReviewGroup = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Title
+     */
+    title: string | null;
+    status: ImageReviewStatus;
+    /**
+     * Issues
+     */
+    issues: Array<ImageGroupIssue>;
+    /**
+     * Candidates
+     */
+    candidates: Array<ImageGroupCandidate>;
+    /**
+     * Rejudge Undoable
+     */
+    rejudge_undoable: boolean;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ImageReviewGroupListResponse
+ */
+export type ImageReviewGroupListResponse = {
+    /**
+     * Items
+     */
+    items: Array<ImageReviewGroup>;
+    /**
+     * Total
+     */
+    total: number;
+};
 
 /**
  * ImageReviewItem
@@ -14058,6 +14180,26 @@ export type RejudgeBatchUndoResponse = {
      * Task Id
      */
     task_id: number;
+    /**
+     * Undone
+     */
+    undone: number;
+    /**
+     * Failed
+     */
+    failed?: Array<RejudgeUndoFailure>;
+};
+
+/**
+ * RejudgeFilmUndoResponse
+ *
+ * 按影片整组撤销封面重审的结果.
+ */
+export type RejudgeFilmUndoResponse = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
     /**
      * Undone
      */
@@ -25199,6 +25341,78 @@ export type ListImageReviewsResponses = {
 
 export type ListImageReviewsResponse = ListImageReviewsResponses[keyof ListImageReviewsResponses];
 
+export type ListImageReviewGroupsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Pending
+         */
+        pending?: boolean;
+        /**
+         * Metadata Id
+         */
+        metadata_id?: number | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/reviews/images/groups';
+};
+
+export type ListImageReviewGroupsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListImageReviewGroupsError = ListImageReviewGroupsErrors[keyof ListImageReviewGroupsErrors];
+
+export type ListImageReviewGroupsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImageReviewGroupListResponse;
+};
+
+export type ListImageReviewGroupsResponse = ListImageReviewGroupsResponses[keyof ListImageReviewGroupsResponses];
+
+export type ResolveImageReviewGroupData = {
+    body: ImageReviewResolveRequest;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    query?: never;
+    url: '/api/reviews/images/groups/{metadata_id}/resolve';
+};
+
+export type ResolveImageReviewGroupErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveImageReviewGroupError = ResolveImageReviewGroupErrors[keyof ResolveImageReviewGroupErrors];
+
+export type ResolveImageReviewGroupResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImageGroupResolveResponse;
+};
+
+export type ResolveImageReviewGroupResponse = ResolveImageReviewGroupResponses[keyof ResolveImageReviewGroupResponses];
+
 export type ImageReviewLocalFileData = {
     body?: never;
     path: {
@@ -25336,6 +25550,36 @@ export type UndoRejudgeTaskResponses = {
 };
 
 export type UndoRejudgeTaskResponse = UndoRejudgeTaskResponses[keyof UndoRejudgeTaskResponses];
+
+export type UndoImageRejudgeFilmData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+    };
+    url: '/api/reviews/rejudge-log/undo-image-film';
+};
+
+export type UndoImageRejudgeFilmErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UndoImageRejudgeFilmError = UndoImageRejudgeFilmErrors[keyof UndoImageRejudgeFilmErrors];
+
+export type UndoImageRejudgeFilmResponses = {
+    /**
+     * Successful Response
+     */
+    200: RejudgeFilmUndoResponse;
+};
+
+export type UndoImageRejudgeFilmResponse = UndoImageRejudgeFilmResponses[keyof UndoImageRejudgeFilmResponses];
 
 export type UndoRejudgeLogData = {
     body?: never;
