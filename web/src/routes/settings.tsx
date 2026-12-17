@@ -29,6 +29,7 @@ import { useConfig, useConfigSchema, useUpdateConfig } from "@/hooks/use-config"
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { useRestartServer } from "@/hooks/use-restart-server";
 import { extractErrorMessage, extractFieldErrors } from "@/lib/api-error";
+import { notificationColor } from "@/lib/ui-colors";
 
 /** 请求体保留键: 用户已确认这些地址改了之后, 已保存的凭据照旧发往新地址 (后端 `config/secrets.py::CONFIRM_KEY`). */
 const CONFIRM_REBIND_KEY = "_confirm_rebind";
@@ -113,7 +114,10 @@ function SettingsPage() {
     if (after.can_restart) {
       restartServer.mutate(t("restartPending.prompt", { names }));
     } else {
-      notifications.show({ color: "yellow", message: t("restartPending.later", { names }) });
+      notifications.show({
+        color: notificationColor("warning"),
+        message: t("restartPending.later", { names }),
+      });
     }
   };
 
