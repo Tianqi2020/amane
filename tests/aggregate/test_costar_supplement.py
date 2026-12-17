@@ -272,7 +272,8 @@ class TestEngine:
         assert result.costars == []
 
     @pytest.mark.asyncio
-    async def test_a_costar_only_trigger_fills_actors_and_nothing_else(self) -> None:
+    async def test_a_costar_only_trigger_fills_actors_and_series_only(self) -> None:
+        """只因共演缺口请求兜底站时只补演员; 系列例外 (系列不再取旧 NFO, 网上只有兜底站有时不能空着), 其余字段不补."""
         crawlers = {
             DMM: MockCrawler(_dmm(A, B)),
             DB: MockCrawler(_film(actors=[A, B, C])),
@@ -280,7 +281,7 @@ class TestEngine:
         }
         result = await _run(crawlers)
         assert _names(result) == [A, B, C]
-        assert result.metadata.series is None and not result.metadata.tags
+        assert result.metadata.series == "兜底シリーズ" and not result.metadata.tags
 
     @pytest.mark.asyncio
     async def test_empty_list_still_uses_the_old_rescue_rule(self) -> None:
