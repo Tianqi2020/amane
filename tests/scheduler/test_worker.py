@@ -895,6 +895,45 @@ async def test_interrupt_count_resets_once_task_survives_grace(
     await stop_worker(worker)
 
 
+class ZeroProgressHandler(BlockingHandler):
+    async def handle(self, payload: dict):
+        self.started.set()
+        await self.report_progress(0, 10, "还没开始")
+        await self.release.wait()
+        return TaskResult(success=True, result={})
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_zero_progress_does_not_reset_interrupt_count(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B8: 一开始就报 0 进度不算有进展, 累计次数不清零; 这样一跑就崩的任务 3 次后标失败."""
+    monkeypatch.setattr(worker_module, "INTERRUPT_GRACE_SECONDS", 3600.0)
+    handler = ZeroProgressHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.REFRESH: handler}, poll_interval=0.02, shutdown_timeout=0)
+    t = await repo.create_task(TaskType.REFRESH, payload={})
+    assert t.id is not None
+    await _set_retries(repo, t.id, 2)
+    worker.start()
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+    await asyncio.sleep(0.3)
+    assert (await repo.get_task(t.id)).retries == 2  # type: ignore[union-attr]
+    handler.release.set()
+    await recv(worker, 1)
+    await stop_worker(worker)
+    # 第三次崩溃: 次数累计到 3, 标失败
+    await _set_retries(repo, t.id, 2)
+    async with repo._write_session() as session:
+        row = await session.get(Task, t.id)
+        assert row is not None
+        row.status = TaskStatus.RUNNING
+        session.add(row)
+        await session.commit()
+    await repo.recover_interrupted_tasks(
+        (TaskType.REFRESH,), count_types=(TaskType.REFRESH,), max_interrupts=3, grace_seconds=120
+    )
+    failed = await repo.get_task(t.id)
+    assert failed is not None and failed.status == TaskStatus.FAILED
+
+
 @pytest.mark.asyncio(loop_scope="function")
 async def test_interrupt_count_resets_on_progress(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
     """B8: 任务有了进度就清零 (不必等满宽限期); 非计数类型 (SCRAPE) 的 retries 不动."""
