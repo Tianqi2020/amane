@@ -95,6 +95,10 @@ class SandboxOutcome:
     locked_fields: list[str] = field(default_factory=list)
     """库里这部片当前锁着的字段 (重算不改它们, 比较时标 ``locked``)."""
     failed_sites: list[str] = field(default_factory=list)
+    rescue_report: list[dict[str, Any]] = field(default_factory=list)
+    """第三段每个兜底站的结果 (``RescueSiteReport`` 的字典形式), 离线重算导出各站状态用."""
+    rescue_accepted: list[str] = field(default_factory=list)
+    rescue_fields: dict[str, list[str]] = field(default_factory=dict)
     tag_glyph_target: Any = None
     """写库时标签归并用的字形目标 (开了标签翻译且目标是中文时非空), 供重算预演写库时的名字规整."""
 

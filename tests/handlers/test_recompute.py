@@ -177,6 +177,61 @@ async def test_one_failure_does_not_stop_the_batch_and_resume_continues(
 
 
 @pytest.mark.asyncio
+async def test_movie_with_only_a_local_nfo_snapshot_is_no_online_source_not_failed(
+    repo: Repository,
+    resource_store: ResourceStore,
+    layers: tuple[LineageStore, SourcesStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1: 来源库只有旧 NFO 快照、在线刮削也「未找到元数据」的片 (NSPS-312 一类): 单列 ``no_online_source``, 不计 failed."""
+    from amane.handlers import recompute as handler_module
+    from amane.handlers.scrape_sandbox import SandboxRaw
+
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    nfo = {"title": "旧 NFO 标题"}
+
+    async def only_nfo(*_args: object) -> dict:
+        return {"local_nfo": nfo}
+
+    monkeypatch.setattr(handler_module, "current_snapshots", only_nfo)
+    monkeypatch.setattr(handler_module, "build_sandbox_raw", lambda *_a: SandboxRaw(raw={"local_nfo": dict(nfo)}))
+    handler, _ = _recompute(repo, resource_store)
+    outcome = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+    )
+    assert outcome.result is not None
+    assert (outcome.result.failed, outcome.result.no_online_source, outcome.result.done) == (0, 1, 1)
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and row["status"] == "no_online_source" and row["error"]
+
+
+def test_site_states_export_demotion_identity_and_rescue_and_survive_the_detail_roundtrip() -> None:
+    """E1: 各站状态 (降级及原因 / 身份判定 / 兜底站是否被采用与补上的字段) 进结果的 detail, 检查脚本直接读."""
+    from types import SimpleNamespace
+
+    outcome = SimpleNamespace(
+        excluded=[{"site": "javlibrary", "dimensions": ["date"], "conflicts_with": ["dmm"]}],
+        held=[{"site": "javdb", "dimensions": [], "basis": "file_witness"}],
+        disputed=[{"site": "javbus", "dimensions": ["runtime"]}],
+        demoted=[{"site": "r18dev", "dimensions": ["runtime"], "reason": "x"}],
+        rescue_accepted=["avbase"],
+        rescue_report=[
+            {"site": "avbase", "key": "avbase", "status": "accepted", "fields": ["actors"]},
+            {"site": "sougouwiki_film", "key": "sougouwiki_film", "status": "unused", "reason": None, "fields": []},
+        ],
+    )
+    sites = store_api.site_states(outcome)
+    assert sites["javlibrary"]["identity"] == {"status": "excluded", "dimensions": ["date"], "conflicts_with": ["dmm"]}
+    assert sites["javdb"]["identity"]["status"] == "held" and sites["javbus"]["identity"]["status"] == "disputed"
+    assert sites["r18dev"]["demoted"] == {"dimensions": ["runtime"], "reason": "x"}
+    assert sites["avbase"] == {"rescue": "accepted", "rescue_adopted": True, "rescue_fields": ["actors"]}
+    assert sites["sougouwiki_film"]["rescue_adopted"] is False and sites["sougouwiki_film"]["rescue_fields"] == []
+    row = store_api.result_row(run_id="r", metadata_id=1, number="X-1", variant="", status="same", sites=sites)
+    assert store_api.unpack_detail(row["detail"])["sites"] == sites
+
+
+@pytest.mark.asyncio
 async def test_cancel_mid_batch_never_moves_the_cursor_past_unsaved_results(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:

@@ -36,7 +36,7 @@ class RecomputeRunItem(BaseModel):
     done: int = 0
     counts: dict[str, int] = Field(
         default_factory=dict,
-        description="状态计数 (same / differs / needs_model / failed), 差异按 field:<名>, 跳过的写操作按 blocked:<名>",
+        description="状态计数 (same / differs / needs_model / failed / no_online_source), 差异按 field:<名>, 跳过的写操作按 blocked:<名>",
     )
     last_id: int | None = None
     task_id: int | None = None
@@ -53,7 +53,7 @@ class RecomputeResultItem(BaseModel):
     metadata_id: int
     number: str
     variant: str = ""
-    status: Literal["same", "differs", "needs_model", "failed"]
+    status: Literal["same", "differs", "needs_model", "failed", "no_online_source"]
     changed_fields: list[str] = Field(default_factory=list)
     needs_model: list[str] = Field(default_factory=list, description="闸门记下的需要模型的步骤 (translate:title ...)")
     locked_fields: list[str] = Field(default_factory=list, description="候选与库里不同、但被锁定的字段")
@@ -74,6 +74,13 @@ class RecomputeResultsResponse(BaseModel):
 
 class RecomputeResultDetail(RecomputeResultItem):
     detail: dict[str, dict[str, Any]] = Field(default_factory=dict, description="字段 -> {stored, candidate}")
+    sites: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description=(
+            "站键 -> 这次算出的站状态: demoted (版次降级及原因) / identity (excluded / held / disputed 及维度) / "
+            "rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段); 没有特殊状态的站不出现"
+        ),
+    )
 
 
 class RecomputeAdoptRequest(BaseModel):
