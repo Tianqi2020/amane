@@ -47,6 +47,10 @@ class CoverCheck:
     """某类别旧待审行自动结案时写的原因 (没有就用通用文字)."""
 
 
+POSTER_LOW_KEY = "poster_source_low"
+"""主选候选上的标记键: 值是低清的海报裁切来源图 ``{url, width, height}``."""
+
+
 SELF_IDENTIFIED_NOTE = "主选封面网址就是本片的商品图, 别的站 / 本地图对不上是版本或设计不同, 自动结案"
 
 
@@ -111,11 +115,14 @@ async def check_covers(
 
     def candidates() -> list[dict[str, Any]]:
         found = [_candidate(primary_url, primary_site, "primary", primary_size, 0)]
+        if poster_low is not None:
+            found[0][POSTER_LOW_KEY] = poster_low  # 结构化标记: 低清的是海报的裁切来源图 (重审据此不靠换主选结案)
         found += [_candidate(u, s, "other", size, d) for u, s, _, size, d in measured]
         return found
 
     out.checked.add(ImageReviewKind.LOW_RESOLUTION)
     low: list[str] = []
+    poster_low: dict[str, Any] | None = None
     if min(primary_size) < LOW_RESOLUTION_SHORT_SIDE:
         low.append(f"主选封面只有 {primary_size[0]}x{primary_size[1]}")
     if poster_source and poster_source != primary_url:
@@ -129,6 +136,7 @@ async def check_covers(
             )
             if min(poster_size) < LOW_RESOLUTION_SHORT_SIDE:
                 low.append(f"海报的裁切来源图只有 {poster_size[0]}x{poster_size[1]}")
+                poster_low = {"url": poster_source, "width": poster_size[0], "height": poster_size[1]}
     if low:
         out.findings.append(
             ImageFinding(

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from PIL import Image
 
 from amane.config import HotSettings
 from amane.media import RatioGate, ResourceStore, materialize_images
@@ -15,6 +16,7 @@ from amane.media.cover_orient import (
     find_lift,
     lift_landscape,
     orientation_of,
+    poster_crop_origin,
 )
 from amane.net.http import WebClient
 from amane.parsing import ContentType
@@ -205,3 +207,30 @@ async def test_crop_source_prefers_poster_meta_then_first_portrait_then_first(
         "https://s/post.jpg", set_={"op": "crop", "src": "https://s/w.jpg", "args": {}}
     )
     assert await crop_source(resource_store, ["https://s/post.jpg"], thumbs) == "https://s/w.jpg"  # 用海报的裁切来源
+
+
+@pytest.mark.asyncio
+async def test_crop_origin_resolves_internal_poster_url_of_derived_resource(
+    resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """生产数据的形状: poster_urls 存 ``/api/resources/<hash>``, 资源表里的 url 是 ``derived:…``; 远程海报不是裁的, 没有来源."""
+    client = FakeClient({"https://s/w.jpg": WIDE, "https://s/p.jpg": PORTRAIT, "https://s/remote.jpg": PORTRAIT})
+    await materialize_images(
+        [], ["https://s/w.jpg", "https://s/p.jpg"], [], resource_store, cast("WebClient", client), HotSettings(),
+        tmp_path, content_type=ContentType.CENSORED,
+    )  # fmt: skip
+
+    async def producer(dest: Path) -> bool:
+        Image.new("RGB", (300, 400), "red").save(dest)
+        return True
+
+    derived = await resource_store.acquire_derived("https://s/w.jpg", "crop", "0.7", producer)
+    assert derived is not None and derived.url.startswith("derived:")
+    internal = f"/api/resources/{resource_store.url_hash(derived.url)}"
+    thumbs = ["https://s/w.jpg", "https://s/p.jpg"]
+    assert await poster_crop_origin(resource_store, [internal]) == "https://s/w.jpg"
+    assert await crop_source(resource_store, [internal], thumbs) == "https://s/w.jpg"  # 海报是从横图裁的, 不退到竖图
+    await resource_store.acquire("https://s/remote.jpg", cast("WebClient", client))
+    assert await poster_crop_origin(resource_store, ["https://s/remote.jpg"]) is None  # 远程海报: 没有裁切来源
+    assert await poster_crop_origin(resource_store, ["/api/resources/" + "0" * 32]) is None
+    assert await poster_crop_origin(resource_store, []) is None

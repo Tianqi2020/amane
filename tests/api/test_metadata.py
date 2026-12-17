@@ -541,12 +541,19 @@ class TestMetadataHttp:
         runtime.web_client.download = fake_download  # type: ignore[method-assign]
         for url in meta.thumb_urls:
             await runtime.resource_store.acquire(url, runtime.web_client)
+        # 界面显示的图 = 后端裁的图: 详情接口返回的裁切来源就是 crop_source 取的竖图
+        detail = await client.get(f"metadata/{meta.id}")
+        assert detail.json()["poster_crop_source"] == "https://example.com/front.jpg"
         # 框高 600 只有竖图装得下; 从横图裁会越界 (400)
         resp = await client.post(
             f"metadata/{meta.id}/crop-poster", json={"left": 0, "top": 0, "right": 300, "bottom": 600}
         )
         assert resp.status_code == 200
         assert resp.json()["thumb_urls"] == ["https://example.com/wide.jpg", "https://example.com/front.jpg"]
+        # 裁完后海报的裁切来源 (资源 meta 的 src) 与裁之前接口给界面的来源是同一张
+        assert (await client.get(f"metadata/{meta.id}")).json()["poster_crop_source"] == "https://example.com/front.jpg"
+        record = await runtime.resource_store.get_by_url_hash(resp.json()["poster_urls"][0].rsplit("/", 1)[-1])
+        assert record is not None and record[0].meta["src"] == "https://example.com/front.jpg"
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_locks_http(self, client: AsyncClient, repo: Repository):

@@ -132,7 +132,7 @@ from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, 
 from ..llm.translation_log import TranslationEvent, translation_log
 from ..media import RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
-from ..media.cover_orient import crop_source
+from ..media.cover_orient import poster_crop_origin
 from ..media.placeholders import size_policy_from_config
 from ..media.resource_store import unscaled_size
 from ..net.errors import FailureReason
@@ -2959,7 +2959,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     local_cover=local_cover,
                     keep_existing=scraping.keep_existing_images,
                     number=meta.number,
-                    poster_source=await crop_source(store, meta.poster_urls, thumb_urls),
+                    poster_source=await poster_crop_origin(store, meta.poster_urls),
                 )
             if check.checked:
                 await self._repo.replace_image_reviews(
