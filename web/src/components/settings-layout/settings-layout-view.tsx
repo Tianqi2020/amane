@@ -4,7 +4,7 @@
  */
 
 import { NavLink, Paper, Select, Stack, Text } from "@mantine/core";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { ForumCard } from "@/components/forum/forum-card"; // (fork)
 import { PerformerFlagCard } from "@/components/metadata/performer-flag-card";
@@ -23,6 +23,8 @@ const SECTION_CARDS: Record<string, () => ReactNode> = {
   performer_flag: () => <PerformerFlagCard />,
   forum: () => <ForumCard />, // (fork)
 };
+
+const blockDomId = (anchor: string) => `settings-block-${anchor}`;
 
 function useLabels() {
   const { t } = useTranslation("settings");
@@ -98,12 +100,15 @@ export function SettingsNav({
 
 export function SettingsPageBody({
   page,
+  scrollTo,
   values,
   onSave,
   saving,
   serverErrors,
 }: {
   page: ResolvedPage;
+  /** (fork) 打开时滚到的块锚点 (旧页 id 的链接并入合并页后落在对应块). */
+  scrollTo?: string | null;
   values: Record<string, Record<string, unknown>>;
   onSave: (section: string, patch: Record<string, unknown>) => void;
   saving: boolean;
@@ -111,6 +116,15 @@ export function SettingsPageBody({
 }) {
   const label = useLabels();
   const single = page.blocks.length === 1;
+  useEffect(() => {
+    if (!scrollTo) return;
+    const frame = requestAnimationFrame(() =>
+      document
+        .getElementById(blockDomId(scrollTo))
+        ?.scrollIntoView({ block: "start", behavior: "auto" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [scrollTo]);
   return (
     <Stack gap="md">
       <Text fw={600} size="lg">
@@ -137,7 +151,13 @@ export function SettingsPageBody({
               ? SECTION_CARDS[block.section]
               : undefined;
         return (
-          <Paper key={block.key} withBorder p="md">
+          <Paper
+            key={block.key}
+            id={blockDomId(block.anchor)}
+            withBorder
+            p="md"
+            style={{ scrollMarginTop: 12 }}
+          >
             {/* 只有一块时页名就是标题, 不再重复 */}
             {!single && (
               <Text fw={600} mb="md">
@@ -149,6 +169,7 @@ export function SettingsPageBody({
                 {note}
               </Text>
             ) : null}
+            <SettingsActionLinks blockAnchor={block.anchor} />
             {card?.()}
             {/* (fork) 「显示的功能」整块是开关卡片, 切换即保存, 不走通用表单 */}
             {block.section === "ui" ? (
