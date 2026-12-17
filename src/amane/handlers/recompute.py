@@ -112,7 +112,8 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         await self.report_progress(int(counts["done"]), total, "recompute")
         state = "done"
         try:
-            gate = asyncio.Semaphore(payload.concurrency)
+            # 调模型时最多同时 2 部, 免得一下子把本机翻译服务压满
+            gate = asyncio.Semaphore(min(payload.concurrency, 2) if payload.allow_model_calls else payload.concurrency)
             pacer = _Pacer(payload.max_per_second)
             for start in range(0, len(ids), payload.batch):
                 rules = await self._repo.load_facet_rules()  # 名字规整预演用的规则, 一批只读一次
@@ -123,7 +124,11 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                         await pacer.wait()
                         return await self._one(metadata_id, payload, sources, rating_cfg, run_id, rules)
 
-                rows = list(await asyncio.gather(*(run_one(i) for i in chunk)))
+                # 等同批每一部都结束再处理异常: 不让某一部自己抛出时其余几部留在后台接着跑
+                results = await asyncio.gather(*(run_one(i) for i in chunk), return_exceptions=True)
+                if errors := [r for r in results if isinstance(r, BaseException)]:
+                    raise next((e for e in errors if isinstance(e, asyncio.CancelledError)), errors[0])
+                rows: list[dict[str, Any]] = [r for r in results if not isinstance(r, BaseException)]
                 pending: Counter[str] = Counter()
                 for row in rows:
                     pending[row["status"]] += 1

@@ -198,12 +198,25 @@ async def test_cancel_mid_batch_never_moves_the_cursor_past_unsaved_results(
 
     handler._one = cancelling  # type: ignore[method-assign]
     ids = [first, first + 500, first + 501]
+    running = 0
+    inner = cancelling
+
+    async def counted(*args: object, **kwargs: object) -> dict:
+        nonlocal running
+        running += 1
+        try:
+            return await inner(*args, **kwargs)
+        finally:
+            running -= 1
+
+    handler._one = counted  # type: ignore[method-assign]
     with pytest.raises(asyncio.CancelledError):
         await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=3, max_per_second=200))
+    assert running == 0  # 抛出时同批的其它几部都已结束, 没有留在后台
     runs = await store_api.list_runs(lineage)
     run = runs[0]
     assert run["state"] == "interrupted"
-    # 同一批里前 2 部已算完、第 3 部取消: 这 2 部还没落表, 游标与计数都不能前进, 也不能有它们的结果行
+    # 同一批里第 3 部取消 (前 2 部与它同时在跑, 等它们结束才抛出): 这一批没落表, 游标与计数都不能前进, 也不能有结果行
     assert run["last_id"] in (None, 0) and run["counts"].get("done", 0) == 0
     for metadata_id in ids:
         assert await store_api.get_result(lineage, metadata_id) is None
@@ -480,3 +493,42 @@ async def test_pacer_spaces_starts_by_rate() -> None:
     began = time.monotonic()
     await asyncio.gather(*(pacer.wait() for _ in range(6)))
     assert time.monotonic() - began >= 5 / 50 - 0.01
+
+
+@pytest.mark.asyncio
+async def test_external_cancel_stops_every_movie_in_the_batch(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 从外面取消重算任务: 同批同时在跑的几部都被取消, 状态记 interrupted, 不落结果."""
+    import asyncio
+
+    lineage, _ = layers
+    first = await _first_scrape(repo, resource_store)
+    handler, _ = _recompute(repo, resource_store)
+    running = 0
+    started = asyncio.Event()
+
+    async def slow(*args: object, **kwargs: object) -> dict:
+        nonlocal running
+        running += 1
+        started.set()
+        try:
+            await asyncio.sleep(30)
+            raise AssertionError("不该跑完")
+        finally:
+            running -= 1
+
+    handler._one = slow  # type: ignore[method-assign]
+    ids = [first, first + 500, first + 501]
+    task = asyncio.create_task(
+        handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=3, max_per_second=200))
+    )
+    await asyncio.wait_for(started.wait(), 5)
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert running == 0
+    run = (await store_api.list_runs(lineage))[0]
+    assert run["state"] == "interrupted" and run["counts"].get("done", 0) == 0
+    assert all([await store_api.get_result(lineage, i) is None for i in ids])
