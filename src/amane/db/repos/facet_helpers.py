@@ -1792,7 +1792,8 @@ async def clean_actor_names(
     *,
     align_keys: bool = False,
     legacy_unlink: bool = False,
-) -> None:
+    dry_run: bool = False,
+) -> list[str]:
     """拆 ``name(alias1, alias2)``: 展示名留真值, 别名并入 ActorAlias.
     须在 ``apply_facet_rules_to_metadata`` 之前运行. block 在解析前查原始名、解析后查展示名.
     名单不变时不改 ``Metadata.actors``. ``Actor.gender`` 为 ``unknown`` 且入参给出
@@ -1812,10 +1813,13 @@ async def clean_actor_names(
 
     已知限制 (L1): 这样保留的写法在关联行里没有自己的一行 (挂到别名主人上, 同一部片已挂着主人时去重成一行),
     所以按演员筛选看不到「他」这一行, 只看得到别名主人; NFO 按真值 (``Metadata.actors``) 写, 名单里有他.
+
+    ``dry_run`` (离线重算比较用): 只算、不写 —— 不建演员实体、不填性别、不并别名、不改 ``Metadata.actors``、不 flush; 名字解析不到实体时
+    按「写库时会以该名字新建展示名实体」处理 (名单里留原名). 返回规整后的名单 (非 dry_run 时也返回, 即写进 ``Metadata.actors`` 的值).
     """
     raw_names = normalize_names(meta.actors)
     if not raw_names:
-        return
+        return []
     genders = actor_genders or {}
     rules = rules_by_kind if rules_by_kind is not None else await load_all_rules(session)
     actor_rules = rules.get(FacetKind.ACTOR, {})
@@ -1829,7 +1833,9 @@ async def clean_actor_names(
         name, aliases = split_actor_aliases(raw)
         if not name or _is_blocked(actor_rules, name):
             continue
-        actor = await resolve_actor_by_name(session, name, by_key=align_keys, create=name not in legacy_only)
+        actor = await resolve_actor_by_name(
+            session, name, by_key=align_keys, create=name not in legacy_only and not dry_run
+        )
         resolved.append((raw, name, aliases, actor))
     claims: dict[int | None, int] = {}
     for *_, actor in resolved:
@@ -1839,7 +1845,7 @@ async def clean_actor_names(
     canonical: list[str] = []
     alias_targets: dict[int, list[str]] = {}
     for raw, name, aliases, actor in resolved:
-        if actor is None:  # 不建实体的名字: 照原写法留在原来的位置
+        if actor is None:  # 不建实体的名字 (dry_run 时是将要新建的, 展示名就是原名): 照原写法留在原来的位置
             if name not in seen:
                 seen.add(name)
                 canonical.append(name)
@@ -1853,7 +1859,8 @@ async def clean_actor_names(
             continue
         seed = genders.get(raw) or genders.get(name)
         if (
-            seed is not None
+            not dry_run
+            and seed is not None
             and seed != ActorGender.UNKNOWN
             and actor.gender == ActorGender.UNKNOWN
             and ActorField.GENDER not in locked_fields_of(actor)
@@ -1866,18 +1873,19 @@ async def clean_actor_names(
         if actor.name not in seen:
             seen.add(actor.name)
             canonical.append(actor.name)
-        if aliases:
+        if aliases and not dry_run:
             assert actor.id is not None
             alias_targets.setdefault(actor.id, []).extend(aliases)
     for actor_id, aliases in alias_targets.items():
         actor = await session.get(Actor, actor_id)
         if actor is not None and ActorField.ALIASES not in locked_fields_of(actor):
             await add_actor_aliases(session, actor, aliases)
-    if canonical == meta.actors:
-        return
+    if dry_run or canonical == meta.actors:
+        return canonical
     meta.actors = canonical
     session.add(meta)
     await session.flush()
+    return canonical
 
 
 async def film_ids_with_actor_names(session: AsyncSession, names: Collection[str]) -> list[int]:

@@ -2,11 +2,11 @@
 
 删除文件即清空, 下次自动重建. 表结构变化时旧表改名保留, 不删 (v1 迁移后旧表留作 ``translations_v1_<UTC>``). 与 per-site 爬取缓存正交.
 
-缓存键 = (源文本 hash, 目标语言, 字段, system 提示词 hash, 模型):
+命中只看「原文 + 目标语言 (+ 字段)」 (``candidates``): 提示词变了、模型换了、术语表改了都不让已有译文失效, 只有原文变了才重新翻译 (用户 2026-12-17 定).
 - 不含 number: 译文只取决于文本本身, 跨番号去重.
 - 含 field: 不同字段使用不同字段说明, 输出与字段相关.
-- 含提示词 hash: 自定义提示词与内置提示词的改动都会改变实际 system 内容, 旧译文随即失效.
-- 含模型: 换模型后只命中同模型的译文, 旧译文留在表里 (可对比、不丢); 不含 temperature.
+- 表的主键仍是 (原文 hash, 目标语言, 字段, system 提示词 hash, 模型), 提示词 hash 与模型只作记录 (同一原文换提示词 / 模型重译会多一行, 旧行不丢, 可对比); 不含 temperature.
+- ``get`` 是按完整主键的精确读取 (测试与诊断用), 翻译路径不用它判断命中.
 
 每行另记译文时间 (``translated_at``)、模型依据 (``model_basis``: ``observed`` 本次调用 / ``remembered`` 回写 / ``inferred_provenance``
 按刮削来历推断的旧行 / ``unknown``) 与重问策略. ``meta`` 表记一次性的动作 (旧行标注模型).
@@ -34,6 +34,9 @@ BASIS_OBSERVED = "observed"
 BASIS_REMEMBERED = "remembered"
 BASIS_INFERRED = "inferred_provenance"
 BASIS_UNKNOWN = "unknown"
+BASIS_BASELINE = "baseline"
+BASELINE_MODEL = "基线：沿用库里已有译文"
+"""基线: 缓存和第二层都没有译文记录、库里该字段已是合格的目标语言译文时, 把它立为当前原文的译文 (没有证据表明原文变过); 只在在线时写一条缓存行和一条第二层记录."""
 LEGACY_MODEL_KEY = "legacy_model_labelled"
 
 _TABLE_V2 = """
@@ -200,6 +203,18 @@ class TranslationCache:
         ) as cur:
             row = await cur.fetchone()
         return CachedTranslation(row[0], row[1], row[2], row[3]) if row else None
+
+    async def candidates(self, text: str, target: Language, field: MetadataField) -> list[CachedTranslation]:
+        """译文是否有效只看「原文 + 目标语言 (+ 字段)」: 同一原文在任何提示词 / 模型下留下的译文都是候选, 新的在前 (译文时间空的排最后).
+        提示词与模型只是表里的记录, 不参与命中判断; 调用方按质量检查逐条取第一条合格的."""
+        conn = await self._ensure()
+        async with conn.execute(
+            "SELECT translation, translated_at, model, model_basis FROM translations"
+            " WHERE text_hash=? AND target=? AND field=?"
+            " ORDER BY translated_at IS NULL, translated_at DESC, rowid DESC",
+            (self._hash(text), target, field),
+        ) as cur:
+            return [CachedTranslation(r[0], r[1], r[2], r[3]) async for r in cur]
 
     async def put(
         self,
