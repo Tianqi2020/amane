@@ -295,7 +295,9 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   }
 
   const allWorks = catalog?.works ?? [];
-  const works = showLimited ? allWorks : allWorks.filter((work) => !work.limited);
+  // 清单里没有正片时 (例如全是 AI 重制) 直接显示全部, 不出现空页.
+  const onlyLimited = catalog != null && catalog.counts.total === 0 && catalog.counts.limited > 0;
+  const works = showLimited || onlyLimited ? allWorks : allWorks.filter((work) => !work.limited);
   const scrapable = allWorks.filter(isScrapable);
 
   return (
@@ -379,7 +381,12 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
         </Text>
       )}
 
-      {catalog && catalog.counts.limited > 0 && (
+      {onlyLimited && (
+        <Text size="xs" c="dimmed">
+          {t("section.onlyLimited", { count: catalog.counts.limited })}
+        </Text>
+      )}
+      {catalog && catalog.counts.limited > 0 && !onlyLimited && (
         <Switch
           size="xs"
           checked={showLimited}

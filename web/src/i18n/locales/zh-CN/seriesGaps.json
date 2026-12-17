@@ -29,10 +29,11 @@
     "total": "共 {{count}} 部"
   },
   "catalogPage": {
-    "title": "系列清单"
+    "title": "系列清单",
+    "notFound": "没有这个清单"
   },
   "overview": {
-    "showHiddenOnly": "显示只有分割版、合集等非正片的系列 ({{count}})"
+    "showHiddenOnly": "显示只有重发、分割版、合集等非正片的系列 ({{count}}): {{kinds}}"
   },
   "section": {
     "title": "全部作品",
@@ -47,7 +48,8 @@
     "showLimited": "显示分割版、合集等 ({{count}})",
     "subscribe": "订阅",
     "subscribed": "已订阅",
-    "subscribeSearching": "正在查找这个系列, 找到后自动订阅"
+    "subscribeSearching": "正在查找这个系列, 找到后自动订阅",
+    "onlyLimited": "这个清单只有重发、分割版、合集等非正片作品 ({{count}} 部), 已全部显示"
   },
   "edition": {
     "bluray": "蓝光版",

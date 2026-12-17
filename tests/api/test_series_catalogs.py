@@ -8,7 +8,8 @@ import pytest
 from PIL import Image
 
 from amane.crawlers.models import SeriesWork
-from amane.db.models import TaskType
+from amane.db.models import SeriesKindSource, SeriesWorkKind, TaskType
+from amane.db.repos import WorkKindUpdate
 from amane.media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 
 if TYPE_CHECKING:
@@ -51,7 +52,15 @@ async def test_overview_and_by_series(client: AsyncClient, repo: Repository) -> 
     assert (item["dmm_series_id"], item["name"]) == ("100", "甲 (日文)")
     assert item["series"] == [{"id": series_id, "name": "甲"}]
     # A-1 有视频, A-2 只有资料, A-3 / A-5 没有 (A-5 是第二次刷新新出现的), A-4 来源已无不算缺口.
-    assert item["counts"] == {"owned": 1, "metadata_only": 1, "missing": 2, "new": 1, "total": 5, "limited": 0}
+    assert item["counts"] == {
+        "owned": 1,
+        "metadata_only": 1,
+        "missing": 2,
+        "new": 1,
+        "total": 5,
+        "limited": 0,
+        "limited_kinds": {},
+    }
     assert item["error"] is None and item["refreshed_at"] is not None
     assert [(u["series"]["name"], u["error"]) for u in overview["unresolved"]] == [("乙", "没有线索")]
     assert overview["unresolved"][0]["series"]["id"] == unresolved_id
@@ -154,7 +163,15 @@ async def test_limited_editions_are_flagged_and_not_counted(client: AsyncClient,
         "XVSR-888": False,
     }
     # 限定版不进有视频 / 只有资料 / 没有 / 新 / 总数.
-    assert body["counts"] == {"owned": 0, "metadata_only": 1, "missing": 3, "new": 1, "total": 4, "limited": 2}
+    assert body["counts"] == {
+        "owned": 0,
+        "metadata_only": 1,
+        "missing": 3,
+        "new": 1,
+        "total": 4,
+        "limited": 2,
+        "limited_kinds": {"edition": 2},
+    }
     item = (await client.get("series-catalogs")).json()["items"][0]
     assert item["counts"] == body["counts"]
 
@@ -393,3 +410,29 @@ async def test_by_catalog_works_without_any_local_series(client: AsyncClient, re
     assert body["catalog"]["id"] == catalog.id and body["catalog"]["series"] == []
     assert [w["number"] for w in body["catalog"]["works"]] == ["X-1", "X-2"]
     assert (await client.get("series-catalogs/by-catalog/99999")).status_code == 404
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_overview_counts_limited_by_kind(client: AsyncClient, repo: Repository) -> None:
+    """总览的 limited 按种类分开: 全是 AI 重制的清单 total 为 0, limited_kinds 里是 reissue."""
+    await repo.upsert_metadata("SEED-001", series="种子")
+    seed = next(r for r in await repo.list_series_without_catalog() if r.name == "种子")
+    catalog = await repo.link_series_catalog(seed.id, "149", "全是重制的清单")
+    assert catalog.id is not None
+    await repo.apply_series_works(
+        catalog.id,
+        [
+            SeriesWork(number=n, content_id=f"{n.lower().replace('-', '')}ai", title="【AIリマスター】作品")
+            for n in ("X-001", "X-002")
+        ],
+    )
+    works = await repo.list_series_catalog_works(catalog.id)
+    await repo.apply_series_work_kinds(
+        [
+            WorkKindUpdate(w.id or 0, SeriesWorkKind.REISSUE, SeriesKindSource.RULE, "AI リマスター", None, 1)
+            for w in works
+        ]
+    )
+
+    counts = (await client.get("series-catalogs")).json()["items"][0]["counts"]
+    assert (counts["total"], counts["limited"], counts["limited_kinds"]) == (0, 2, {"reissue": 2})
