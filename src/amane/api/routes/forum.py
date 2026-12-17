@@ -3,25 +3,28 @@
 账号密码只存设置里 (``forum.login_username`` / ``login_password``, 只写不回显); 登录态留在浏览器配置目录里, 这里的响应与日志都不含用户名、密码与 cookie 值.
 """
 
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 
 from ...db import TaskStatus
 from ...db.models import SortOrder, TaskType
 from ...db.repos import LinkRow, TrackingRow
 from ...db.review_sort import ForumTrackingSortField
-from ...enums import ForumSource
+from ...enums import ForumPostOrder, ForumQuality, ForumSource
 from ...forum.auto import next_run_at
 from ...forum.codes import content_disposition, number_key, subtitle_download_name
 from ...forum.extract import SUBTITLE_SUFFIXES
 from ...forum.hub import DOWNLOADS_SUBDIR, TARGET_KEY
 from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
 from ...forum.plan import ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule, select_links
+from ...forum.quality import parse_quality
 from ...handlers import ForumSearchPayload, ForumSearchResult
 from ...net.cookie_import import site_hosts
 from ...net.login_window import LoginCookie, LoginWindowStatus
@@ -168,6 +171,7 @@ async def _status(repo: RepoDep, config: ConfigDep, runtime: RuntimeDep) -> Foru
         boards_read_at=boards_at,
         reset_at=boards_result.reset_at if boards_result is not None else None,
         next_auto_run=next_run_at(cfg.cron, datetime.now(UTC)) if cfg.enabled else None,
+        retry_at=hub.retry_at if cfg.enabled else None,
         tracking=ForumTrackingCounts(**counts),
         last_run=last_run,
     )
@@ -265,28 +269,52 @@ async def delete_forum_tracking(number: str, repo: RepoDep) -> dict[str, int]:
 
 
 def _order_group(
-    items: list[LinkRow], with_subtitle: set[str], priority: list[ForumSource], *, first_only: bool
+    items: list[LinkRow],
+    with_subtitle: set[str],
+    priority: list[ForumSource],
+    *,
+    first_only: bool,
+    post_order: ForumPostOrder = ForumPostOrder.SUBTITLE_FIRST,
+    quality_rank: Mapping[str, int] | None = None,
 ) -> list[LinkRow]:
-    """一个番号的链接排序 (用户 12-16: 有外挂字幕的版本优先).
+    """一个番号的链接排序: 先排帖子, 帖子内再按 ``source_priority``.
 
-    - 带字幕文件的帖子里的链接 (字幕本身与同帖的视频地址 / 磁力) 排在最前, 组内字幕文件在前, 其余按 ``source_priority``;
-    - ``first_only``: 字幕文件一律保留 (它是文件, 不是备选的「源」); 其余来源优先从带字幕的帖子里按优先级取第一个有结果的源,
-      带字幕的帖子里没有别的来源时才退回全部.
+    - 帖子顺序 (``forum.post_order``): ``subtitle_first`` = (有外挂字幕, 清晰度名次) (用户 12-16: 有外挂字幕的版本优先); ``quality_first`` = (清晰度名次, 有外挂字幕).
+      ``quality_rank`` 是帖子 id -> 清晰度名次 (越小越靠前, 缺省按同名次); 两项都相同时, 帖子里非字幕链接的来源名次高的在前 (``source_priority``), 再相同按入库顺序 (稳定排序).
+    - ``first_only``: 字幕文件一律保留 (它是文件, 不是备选的「源」), 按帖子顺序排在前面; 其余来源只取排在最前、且有非字幕链接的那个帖子里
+      按优先级第一个有结果的源 (排第一的帖子没有别的来源就顺延下一个帖子).
     """
+    ranks = quality_rank or {}
     subtitle = ForumSource.SUBTITLE.value
     ranked = [ForumSource.SUBTITLE, *(source for source in priority if source is not ForumSource.SUBTITLE)]
-    preferred = [link for link in items if link.resource_id in with_subtitle]
-    others = [link for link in items if link.resource_id not in with_subtitle]
+    posts: dict[str, list[LinkRow]] = {}
+    for link in items:
+        posts.setdefault(link.resource_id, []).append(link)
+
+    source_rank = {source.value: index for index, source in enumerate(ranked)}
+
+    def best_source(resource_id: str) -> int:
+        """帖子里非字幕链接的最高来源名次 (越小越靠前); 没有非字幕链接排在最后."""
+        return min(
+            (source_rank.get(link.source, len(ranked)) for link in posts[resource_id] if link.source != subtitle),
+            default=len(ranked),
+        )
+
+    def key(resource_id: str) -> tuple[int, int, int]:
+        no_subtitle = resource_id not in with_subtitle
+        rank = ranks.get(resource_id, len(ForumQuality))
+        first, second = (no_subtitle, rank) if post_order is ForumPostOrder.SUBTITLE_FIRST else (rank, no_subtitle)
+        return first, second, best_source(resource_id)  # 同分时来源好的帖子在前, 再按入库顺序 (稳定排序)
+
+    ordered_posts = [posts[resource_id] for resource_id in sorted(posts, key=key)]
     if not first_only:
-        return [
-            *select_links(preferred, lambda link: link.source, ranked),
-            *select_links(others, lambda link: link.source, ranked),
-        ]
-    files = [link for link in preferred + others if link.source == subtitle]
-    pool = [link for link in preferred if link.source != subtitle] or [
-        link for link in items if link.source != subtitle
-    ]
-    return [*files, *select_links(pool, lambda link: link.source, ranked, first_only=True)]
+        return [link for post in ordered_posts for link in select_links(post, lambda link: link.source, ranked)]
+    files = [link for post in ordered_posts for link in post if link.source == subtitle]
+    for post in ordered_posts:
+        pool = [link for link in post if link.source != subtitle]
+        if pool:
+            return [*files, *select_links(pool, lambda link: link.source, ranked, first_only=True)]
+    return files
 
 
 @router.get("/links")
@@ -300,13 +328,18 @@ async def list_forum_links(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ForumLinksResponse:
     """链接清单, 按番号分组 (新抽出的番号在前). ``source`` 可重复, 只留这些来源; ``first_only`` 每个番号只留优先级最高且有结果的那个来源 (顺序见设置 ``forum.source_priority``)."""
-    priority = config.hot.forum.ordered_sources()
+    forum_cfg = config.hot.forum
+
+    priority = forum_cfg.ordered_sources()
+    quality_order = {quality: index for index, quality in enumerate(forum_cfg.ordered_qualities())}
     rows, total = await repo.forum_links_page(
         number=number, sources=[s.value for s in source] if source else None, limit=limit, offset=offset
     )
     resources = await repo.forum_resources_by_ids({row.resource_id for row in rows})
     with_subtitle = await repo.forum_subtitle_resource_ids({row.resource_id for row in rows})
     stems = await repo.forum_library_video_stems({row.number for row in rows})
+    qualities = {rid: parse_quality(res.title) for rid, res in resources.items()}
+    quality_rank = {rid: quality_order[quality] for rid, quality in qualities.items()}
     by_number: dict[str, list[LinkRow]] = {}
     for row in rows:  # 先按原顺序分组: 番号的先后顺序不变
         by_number.setdefault(row.number, []).append(row)
@@ -324,9 +357,19 @@ async def list_forum_links(
             else:
                 post = resources.get(link.resource_id)
                 also.setdefault(dup_key, []).append(
-                    ForumLinkPost(resource_id=link.resource_id, title=post.title if post else None)
+                    ForumLinkPost(
+                        resource_id=link.resource_id,
+                        title=post.title if post else None,
+                    )
                 )
-        chosen = _order_group(list(merged.values()), with_subtitle, priority, first_only=first_only)
+        chosen = _order_group(
+            list(merged.values()),
+            with_subtitle,
+            priority,
+            first_only=first_only,
+            post_order=forum_cfg.post_order,
+            quality_rank=quality_rank,
+        )
         groups.append(
             ForumLinkGroup(
                 number=key,
@@ -343,6 +386,7 @@ async def list_forum_links(
                         board_name=resources[link.resource_id].board_name if link.resource_id in resources else None,
                         created_at=link.created_at,
                         has_subtitle=link.resource_id in with_subtitle,
+                        quality=qualities.get(link.resource_id, ForumQuality.UNKNOWN),
                         suggested_filename=(
                             subtitle_download_name(key, link.value, stems.get(key))
                             if link.source == ForumSource.SUBTITLE.value
@@ -354,7 +398,19 @@ async def list_forum_links(
                 ],
             )
         )
-    return ForumLinksResponse(items=groups, total=total, priority=priority)
+    return ForumLinksResponse(items=groups, total=total, priority=priority, post_order=forum_cfg.post_order)
+
+
+@router.get("/resources/{resource_id}/open")
+async def open_forum_post(resource_id: str, repo: RepoDep, config: ConfigDep) -> RedirectResponse:
+    """302 跳到原帖 (``forum.base_url`` + ``/resources/<id>``). 论坛地址是 x-secret 字段, 链接列表与状态都不返回它, 界面只拿这个地址在新标签页打开.
+    库里没有这个帖子 404; ``base_url`` 为空 409."""
+    if await repo.forum_resource_get(resource_id) is None:
+        raise HTTPException(status_code=404, detail="没有这个帖子")
+    base = config.hot.forum.base_url.strip().rstrip("/")
+    if not base:
+        raise HTTPException(status_code=409, detail="未设置论坛地址")
+    return RedirectResponse(f"{base}/resources/{quote(resource_id, safe='')}", status_code=302)
 
 
 @router.get("/links/{link_id}/image")
