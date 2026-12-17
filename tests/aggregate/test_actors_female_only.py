@@ -230,3 +230,25 @@ def test_rescue_actors_screen_confirmed_male_and_clear_female_unknown() -> None:
     keys = _apply_rescue_actors(state, adopted)  # type: ignore[arg-type]
     assert [a.name for a in state.result.actors] == ["甲"] and keys == ["mgs:ja"]
     assert "actors" not in state.field_notes
+
+
+@pytest.mark.asyncio
+async def test_only_confirmed_performer_flags_protect() -> None:
+    """变性者标记只认 CONFIRMED 级; NAME_ONLY 不算受保护."""
+    from types import SimpleNamespace
+
+    from amane.handlers.scrape import ScrapeHandler
+
+    class Repo:
+        async def actor_entities_with_ambiguity(self, names):  # type: ignore[no-untyped-def]
+            return {"甲": ({1}, F, False), "乙": ({2}, F, False)}
+
+        async def actor_gender_confirmed_names(self, names):  # type: ignore[no-untyped-def]
+            return set()
+
+        async def actor_performer_flags(self, ids):  # type: ignore[no-untyped-def]
+            return {1: SimpleNamespace(level="confirmed"), 2: SimpleNamespace(level="name_only")}
+
+    handler = SimpleNamespace(_repo=Repo())
+    found = await ScrapeHandler._load_actor_identity(handler, ["甲", "乙"])  # type: ignore[arg-type]
+    assert found["甲"].protected and not found["乙"].protected

@@ -141,6 +141,7 @@ from ..organize.duplicates import NfoSummary, nfo_summary
 from ..organize.legacy_assets import find_legacy_assets
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.actor_scrub import scrub_actor_name
+from ..performer_flag.kinds import FlagLevel
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
@@ -2984,7 +2985,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         confirmed = await self._repo.actor_gender_confirmed_names(
             [name for name, (_, gender, ambiguous) in found.items() if gender is ActorGender.MALE and not ambiguous]
         )
-        flagged = set(await self._repo.actor_performer_flags(sorted({i for ids, _, _ in found.values() for i in ids})))
+        # 只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员).
+        flagged = {
+            actor_id
+            for actor_id, flag in (
+                await self._repo.actor_performer_flags(sorted({i for ids, _, _ in found.values() for i in ids}))
+            ).items()
+            if flag.level == FlagLevel.CONFIRMED
+        }
         return {
             name: ActorEntity(
                 ids=ids,
