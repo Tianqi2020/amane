@@ -41,7 +41,14 @@ def test_normalize_title(title: str | None, series: str, expected: str) -> None:
         pytest.param("2枚組10時間ベスト", (), 600, SeriesWorkKind.COMPILATION, False, id="keyword-runtime-no-tag"),
         pytest.param("2枚組10時間ベスト", (), 120, None, True, id="keyword-only-asks-llm"),
         pytest.param("普通の作品名です", BEST, 120, None, True, id="tag-only-asks-llm"),
-        pytest.param("【AIリマスター版】ベスト", BEST + LONG, 300, None, False, id="remaster-is-not-compilation"),
+        pytest.param(
+            "【AIリマスター版】ベスト",
+            BEST + LONG,
+            300,
+            SeriesWorkKind.REISSUE,
+            False,
+            id="remaster-is-reissue-not-compilation",
+        ),
         pytest.param("完全ノーカット版 総集編", BEST, 300, None, False, id="uncut-is-not-compilation"),
         pytest.param("天皇杯ベスト32 激闘の記録", (), 120, None, False, id="best32-is-not-a-keyword"),
         pytest.param("24時間種付けOK 特別企画", (), 120, None, False, id="24-hours-is-not-a-keyword"),
@@ -241,7 +248,7 @@ def test_edition_rules(rows: list[KindEntry], expected: dict[str, str]) -> None:
     assert {n: v.of for n, v in out.verdicts.items() if v.kind is SeriesWorkKind.EDITION} == expected
 
 
-def test_reissue_needs_remaster_and_an_earlier_same_title() -> None:
+def test_reissue_by_title_needs_remaster_and_an_earlier_same_title() -> None:
     rows = [
         _e("OLD-001", "女教師 中出し20連発 立花里子", "2012-01-01"),
         _e("NEW-001", "【AIリマスター】女教師 中出し20連発 立花里子", "2025-01-01"),
@@ -249,7 +256,11 @@ def test_reissue_needs_remaster_and_an_earlier_same_title() -> None:
         _e("DUP-001", "女教師 中出し20連発 立花里子", "2024-01-01"),
     ]
     out = classify_kinds(rows, "")
-    assert {n: (v.kind, v.of) for n, v in out.verdicts.items()} == {"NEW-001": (SeriesWorkKind.REISSUE, "OLD-001")}
+    # AI リマスター 的标题没有同标题原片也算重发 (原片番号未知); 没有标记的同标题作品 (DUP-001) 只能交大模型.
+    assert {n: (v.kind, v.of) for n, v in out.verdicts.items()} == {
+        "NEW-001": (SeriesWorkKind.REISSUE, "OLD-001"),
+        "NEW-002": (SeriesWorkKind.REISSUE, None),
+    }
     # 同标题但不是 AI 重制: 规则定不下, 问大模型 (带上疑似原片).
     assert out.cases["DUP-001"].origin == "OLD-001"
     assert "NEW-002" not in out.cases
@@ -264,3 +275,41 @@ def test_classification_is_deterministic_and_independent_of_input_order() -> Non
     forward = classify_kinds(rows, "")
     backward = classify_kinds(list(reversed(rows)), "")
     assert forward.verdicts == backward.verdicts
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        pytest.param(
+            ("SACE-022", "1sace00022ai", "【AIリマスター】作品名の例です。長めの題名"), "SACE-022", id="cid-suffix-ai"
+        ),
+        pytest.param(
+            ("NSPS-334", "nsps00334ai", "【AIリマスター版】作品名の例です。長めの題名"),
+            "NSPS-334",
+            id="same-number-no-origin",
+        ),
+        pytest.param(
+            ("NAGAE-025", "nagae00025", "【AIリマスター版】作品名の例です。長めの題名"), None, id="title-marker-only"
+        ),
+        pytest.param(("MAI-001", "mai00001", "作品名の例です。長めの題名の作品"), "-", id="mai-label-is-not-ai"),
+        pytest.param(("ABC-123", "abc00123", "ふつうの作品名です、長めの題名の作品"), "-", id="plain"),
+    ],
+)
+def test_ai_remaster_is_reissue_without_origin_in_catalog(entry: tuple[str, str, str], expected: str | None) -> None:
+    number, cid, title = entry
+    out = classify_kinds([KindEntry(number, cid, title, "2024-01-01", None, ())], "")
+    if expected == "-":
+        assert number not in out.verdicts
+        return
+    verdict = out.verdicts[number]
+    assert verdict.kind is SeriesWorkKind.REISSUE
+    assert verdict.of == (expected if expected != number else None) or (expected == number and verdict.of is None)
+
+
+def test_ai_remaster_finds_same_title_origin_when_cid_has_no_suffix() -> None:
+    rows = [
+        _e("AAA-001", "作品名の例です。長めの題名の作品", "2015-01-01"),
+        KindEntry("BBB-002", "bbb00002", "【AIリマスター版】作品名の例です。長めの題名の作品", "2024-01-01", None, ()),
+    ]
+    out = classify_kinds(rows, "")
+    assert (out.verdicts["BBB-002"].kind, out.verdicts["BBB-002"].of) == (SeriesWorkKind.REISSUE, "AAA-001")

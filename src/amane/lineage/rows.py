@@ -32,5 +32,10 @@ def value_row(field: str, index: int, group: str | None, item: Any, **extra: Any
         "value": dumps(item),
         "value_hash": value_hash(item),
         "resource_url": resource,
-        **extra,
+        **{key: _column(val) for key, val in extra.items()},
     }
+
+
+def _column(value: Any) -> Any:
+    """列值: 列表 / 字典 (``steps`` / ``derived_from`` 等 JSON 文本列) 在这里统一序列化, 入口 (``note_source`` 等) 传 list 也不会让 sqlite 绑定失败."""
+    return dumps(value) if isinstance(value, (list, tuple, dict)) else value

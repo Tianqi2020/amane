@@ -49,7 +49,7 @@ from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, Stag
 from .rescue_failures import RescueFailuresRepoMixin, RescueOutcome, RescueRecordResult  # (fork)
 from .review_rejudge import RejudgeLogNotFound, RejudgeUndoConflict, ReviewRejudgeRepoMixin  # (fork)
 from .schedules import SchedulesRepoMixin
-from .series_catalog_links import LinkPruneReport
+from .series_catalog_links import FilmCatalogMatch, LinkPruneReport
 from .series_catalogs import (
     LibraryCover,
     SeriesAlert,
@@ -94,6 +94,7 @@ __all__ = [
     "FacetNamesRepoMixin",
     "FacetsRepoMixin",
     "FeedsRepoMixin",
+    "FilmCatalogMatch",
     "ForumRepoMixin",
     "GenresRepoMixin",
     "IdentityAlreadyResolved",

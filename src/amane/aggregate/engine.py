@@ -27,6 +27,7 @@ from structlog.contextvars import bind_contextvars
 from ..concurrency.slot_lease import ParkWhenQueued  # (fork) 工作位软让位
 from ..config.manager import DEFAULT_TITLE_NOISE_PATTERNS, LANG_METADATA_FIELD_SET
 from ..crawlers.editions import (  # (fork)
+    FORMAT_KINDS,
     EditionKind,
     is_edition_label_series,
     is_remaster_series,
@@ -1687,7 +1688,10 @@ def _refresh_editions(state: ExecutionState) -> None:
 
 def _strip_foreign_edition(state: ExecutionState, field: MetadataField, key: SourceKey) -> None:
     """(fork) 标题取自版次与文件不同的快照 (别的版次都没有标题时的兜底): 去掉那个版次的标记."""
-    if field is not MetadataField.TITLE or state.edition is None or key not in state.edition.demoted:
+    if field is not MetadataField.TITLE or state.edition is None:
+        return
+    # 版次与文件不同的快照, 或蓝光 / 租赁快照 (没有普通版可换时也不带格式标记): 去掉标题里的版次标记.
+    if key not in state.edition.demoted and state.edition.kinds.get(key) not in FORMAT_KINDS:
         return
     state.result.title = strip_edition_markers(state.result.title) or state.result.title
 

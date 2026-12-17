@@ -159,7 +159,14 @@ export function SeriesAlertsTab() {
                     {group.seriesIds[0]?.name}
                   </Link>
                 ) : (
-                  group.name
+                  <Link
+                    to="/series-gaps/catalog/$catalogId"
+                    params={{ catalogId: String(catalogId) }}
+                    search={{ tab: "new" }}
+                    style={{ color: "inherit", textDecoration: "none" }}
+                  >
+                    {group.name}
+                  </Link>
                 )}
               </Title>
               <Text size="xs" c="dimmed">

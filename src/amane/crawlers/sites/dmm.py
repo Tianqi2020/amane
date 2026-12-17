@@ -24,12 +24,16 @@ from ..base import Crawler, CrawlerProfile
 from ..editions import (
     SPECIAL_SUFFIXES,
     EditionBasis,
+    EditionKind,
     EditionRef,
     cid_edition_kind,
+    cid_format_kind,
     cid_suffix,
     image_cid,
     is_reissue_cid,
     late_enough_for_reissue,
+    marker_kind,
+    parse_cid,
     parse_day,
 )
 from ..hint import actors_match, hint_conflict, hint_matches, release_years, year_gap
@@ -126,6 +130,26 @@ def _strip_cid_prefix(content_id: str) -> str:
     return re.sub(r"^(?:h_\d+|\d+)(?=[a-z])", "", content_id.lower())
 
 
+def _same_number_cid(content_id: str, exact_ids: frozenset[str]) -> bool:
+    """商品编号 (去掉店铺前缀、不带版次后缀) 与检索番号同号, 零填充位数不限: ``muge0003`` / ``muge003`` / ``muge00003`` 都是 MUGE-003.
+
+    ``exact_ids`` 只有五位与去填充两种写法, DMM 通贩的 cid 还有三位 / 四位的 (``muge0003``), 只比字符串会漏掉它, 租赁页反而成了「精确命中」."""
+    bare = _strip_cid_prefix(content_id)
+    if content_id in exact_ids or bare in exact_ids:
+        return True
+    keys = {(p.prefix, p.digits) for e in exact_ids if (p := parse_cid(e)) is not None and not p.suffix}
+    return any(
+        (p := parse_cid(cid)) is not None and not p.suffix and (p.prefix, p.digits) in keys
+        for cid in (content_id, bare)
+    )
+
+
+def _format_edition(url: str) -> EditionKind | None:
+    """详情页是蓝光 / 租赁商品 (内容与普通版相同, 封面带蓝框 / 日期是租赁的): 有普通版时不选它们. 地址在 ``/rental/`` 下、编号带 ``bod`` / 尾 ``r``."""
+    match = re.search(r"(?:cid|id|content)=([^/&?]+)", url)
+    return cid_format_kind(match.group(1).lower() if match else "", url)
+
+
 def _parse_category(url: str) -> Category:
     if "tv.dmm.co.jp" in url:
         return Category.FANZA_TV
@@ -172,6 +196,8 @@ _SPLIT_CID_SUFFIX = re.compile(r"\d[a-z]+$")
 def _known_edition_suffix(number: str, content_id: str) -> bool:
     """同号商品、后缀是已知的特典版 (``v`` / ``sp``) 或单个字母 (分割版). ``ex`` (多半是内容相同的包装版, 要镜像才判得出) 与 ``tk`` 这类别的后缀不算: 版次兄弟页另有一套按镜像判的抓取."""
     suffix = cid_suffix(number, content_id)
+    if cid_format_kind(content_id) is not None:
+        return False  # 蓝光 / 租赁商品不是另一部片 (``118abp937r``, ``118abp00937bod``), 不当分割版候选
     return bool(suffix) and (
         suffix in (SPECIAL_SUFFIXES - {"ex"}) or (len(suffix or "") == 1 and (suffix or "").isalpha())
     )
@@ -622,7 +648,9 @@ class DmmCrawler(Crawler):
             if url == primary or _parse_category(url) is not category:
                 continue
             content_id = self._url_content_id(url)
-            if content_id is not None and self._strip_store_prefix(content_id) in exact_ids:
+            if content_id is not None and (
+                self._strip_store_prefix(content_id) in exact_ids or _same_number_cid(content_id, exact_ids)
+            ):
                 out.append(url)
             if len(out) == _MAX_PRIMARY_CANDIDATES:
                 break
@@ -698,7 +726,7 @@ class DmmCrawler(Crawler):
             u
             for u in urls
             if (cid := self._url_content_id(u)) is not None
-            and (_strip_cid_prefix(cid) in exact_ids or _known_edition_suffix(number, cid))
+            and (_same_number_cid(cid, exact_ids) or _known_edition_suffix(number, cid))
         ]
 
     def _same_number_families(self, urls: Sequence[str], number: str, exact_ids: frozenset[str]) -> set[str]:
@@ -836,7 +864,9 @@ class DmmCrawler(Crawler):
             if _parse_category(url) is not Category.MONO:
                 continue
             content_id = self._url_content_id(url)
-            if content_id is not None and self._strip_store_prefix(content_id) in exact_ids:
+            if content_id is not None and (
+                self._strip_store_prefix(content_id) in exact_ids or _same_number_cid(content_id, exact_ids)
+            ):
                 matches.append(url)
         # 普通版优先于 d\d+ 前缀的限定版; 同类保持搜索排序.
         matches.sort(key=lambda url: 1 if re.match(r"d\d+", self._url_content_id(url) or "") else 0)
@@ -907,17 +937,21 @@ class DmmCrawler(Crawler):
                 url = raw_url.encode("utf-8").decode("unicode_escape")
             except UnicodeDecodeError, ValueError:
                 url = raw_url
-            if re.search(rf"[^a-z]{re.escape(n_padded)}[^0-9]", url) or re.search(
-                rf"[^a-z]{re.escape(n_short)}[^0-9]", url
+            if (
+                re.search(rf"[^a-z]{re.escape(n_padded)}[^0-9]", url)
+                or re.search(rf"[^a-z]{re.escape(n_short)}[^0-9]", url)
+                # 通販 cid 的零填充不止五位 / 去填充两种 (``muge0003``): 数字前允许任意个 0.
+                or re.search(rf"[^a-z]{re.escape(prefix)}0*{re.escape(digits.lstrip('0') or '0')}[^0-9]", url)
             ):
                 results.append(url)
 
         return results
 
     @staticmethod
-    def _selection_key(url: str, exact_ids: frozenset[str]) -> tuple[int, int, str]:
-        """候选选择键, 值大者优先: 番号完全相等的普通版 > 分类优先级 > URL 字典序 ((fork) 原先分类在前: 带 ``so`` / ``dod`` 后缀的通販再版
-        会压过配信的普通版, 取到再版日与再版封面).
+    def _selection_key(url: str, exact_ids: frozenset[str]) -> tuple[int, int, int, str]:
+        """候选选择键, 值大者优先: 番号完全相等的普通版 > 不是蓝光 / 租赁商品 > 分类优先级 > URL 字典序 ((fork) 原先分类在前: 带 ``so`` / ``dod`` 后缀的通販再版
+        会压过配信的普通版, 取到再版日与再版封面). 蓝光 / 租赁商品 (``118abp00937bod``, ``/rental/`` 页) 内容与普通版相同但封面带蓝框,
+        同号有通常版 (DVD / 配信) 时排在它们后面.
 
         ``exact_ids`` 为检索番号的零填充与去填充两种形态. 详情 URL 的内容标识原样或去掉站点前缀后
         与之相等时, 优先于 ``sora00652a`` / ``118abp313dod`` 一类带后缀变体. 末位键保证同优先级
@@ -925,8 +959,8 @@ class DmmCrawler(Crawler):
         """
         priority = _CATEGORY_PRIORITY.get(_parse_category(url), 0)
         content_id = DmmCrawler._url_content_id(url)
-        exact = 1 if content_id is not None and {content_id, _strip_cid_prefix(content_id)} & exact_ids else 0
-        return (exact, priority, url)
+        exact = 1 if content_id is not None and _same_number_cid(content_id, exact_ids) else 0
+        return (exact, 0 if _format_edition(url) is not None else 1, priority, url)
 
     @staticmethod
     def _url_content_id(url: str) -> str | None:
@@ -940,11 +974,16 @@ class DmmCrawler(Crawler):
 
     @staticmethod
     def _label_suffix_edition(result: MediaMetadata | None, url: str) -> MediaMetadata | None:
-        """(fork) 选中的商品编号带版次后缀 (只剩带后缀的商品时): 按后缀标上对应的版次 (已按文件片长标过的不动)."""
+        """(fork) 选中的商品编号带版次后缀 / 是蓝光、租赁商品 (只剩它们时): 按后缀、页面种类、标题标上对应的版次 (已按文件片长标过的不动)."""
         if result is None or result.edition is not None:
             return result
         cid = DmmCrawler._url_content_id(url)
         kind = cid_edition_kind(cid) if cid else None
+        if cid is not None and kind is None:
+            # 蓝光 / 租赁商品: 租赁页 (``/rental/``)、标题带「（ブルーレイディスク）」也算 (``6snis166`` 没有后缀).
+            kind = cid_format_kind(cid, url)
+            if kind in (None, EditionKind.RENTAL) and marker_kind(result.title) is EditionKind.BLURAY:
+                kind = EditionKind.BLURAY  # 蓝光的租赁页 (SNIS-166) 按蓝光算: 封面带蓝框
         if cid is None or kind is None:
             return result
         return result.model_copy(
