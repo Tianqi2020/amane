@@ -18465,6 +18465,11 @@ export type TaskBatchRequest = {
      * Type
      */
     type?: Array<TaskType> | null;
+    by?: TaskCancelBy;
+    /**
+     * Reason
+     */
+    reason?: string | null;
 };
 
 /**
@@ -18562,6 +18567,11 @@ export type TaskBatchSubmitResponse = {
      */
     task_ids: Array<number>;
 };
+
+/**
+ * TaskCancelBy
+ */
+export type TaskCancelBy = 'user' | 'system';
 
 /**
  * TaskChildItem

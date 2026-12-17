@@ -33304,6 +33304,22 @@ export const TaskBatchRequestSchema = {
                 }
             ],
             title: 'Type'
+        },
+        by: {
+            $ref: '#/components/schemas/TaskCancelBy',
+            default: 'user'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 100
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
         }
     },
     type: 'object',
@@ -33555,6 +33571,15 @@ export const TaskBatchSubmitResponseSchema = {
         'task_ids'
     ],
     title: 'TaskBatchSubmitResponse'
+} as const;
+
+export const TaskCancelBySchema = {
+    type: 'string',
+    enum: [
+        'user',
+        'system'
+    ],
+    title: 'TaskCancelBy'
 } as const;
 
 export const TaskChildItemSchema = {

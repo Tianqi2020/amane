@@ -947,12 +947,12 @@ class AppRuntime:
             return
         await browser.close()
 
-    async def cancel_task(self, task_id: int) -> bool:
-        """当前 worker 与退役 worker 都能命中."""
-        if await self.worker.cancel_task(task_id):
+    async def cancel_task(self, task_id: int, error: str | None = None) -> bool:
+        """当前 worker 与退役 worker 都能命中; ``error`` (fork) 为系统取消的落库文案, 缺省「已由用户取消」."""
+        if await self.worker.cancel_task(task_id, error):
             return True
         for entry in list(self._retiring):
-            if await entry.worker.cancel_task(task_id):
+            if await entry.worker.cancel_task(task_id, error):
                 return True
         return False
 

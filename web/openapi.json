@@ -48325,6 +48325,22 @@
               }
             ],
             "title": "Type"
+          },
+          "by": {
+            "$ref": "#/components/schemas/TaskCancelBy",
+            "default": "user"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           }
         },
         "type": "object",
@@ -48573,6 +48589,14 @@
           "task_ids"
         ],
         "title": "TaskBatchSubmitResponse"
+      },
+      "TaskCancelBy": {
+        "type": "string",
+        "enum": [
+          "user",
+          "system"
+        ],
+        "title": "TaskCancelBy"
       },
       "TaskChildItem": {
         "properties": {
