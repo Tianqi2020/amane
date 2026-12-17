@@ -704,3 +704,43 @@ async def test_majority_vote_ignores_placeholder_images(
     assert outcome_of(p, row) is not RejudgeOutcome.AUTO
     meta = await repo.get_metadata(meta_id)
     assert meta is not None and meta.thumb_urls[0] == front
+
+
+async def test_placeholder_images_do_not_cancel_a_real_majority(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    """占位图 (两张彼此一致) 不是票: 否则它们会与真封面的多数凑成「两簇一样大」而拦住调整."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    ph_a = "https://c0.jdbstatic.com/images/noimage_600x404.jpg"
+    ph_b = "https://c1.jdbstatic.com/images/noimage_600x404.jpg"
+    base = _pattern(7, (800, 536))
+    front = "https://img.example.com/lone2/cover_pl.jpg"
+    client = _PictureClient(
+        {
+            front: _pattern(99, (800, 536)),
+            NORMAL_A: base,
+            NORMAL_B: base.resize((800, 535)),
+            ph_a: _pattern(5, (800, 536)),
+            ph_b: _pattern(5, (800, 536)),
+        }
+    )
+    urls = [front, NORMAL_A, NORMAL_B, ph_a, ph_b]
+    for url in urls:
+        await resource_store.acquire(url, client)  # type: ignore[arg-type]
+    meta_id = await _film(repo, "PLH-8", urls)
+    await _seed_lineage(meta_id, "PLH-8", urls)
+    row = await _row(
+        repo,
+        meta_id,
+        ImageReviewKind.COVER_MISMATCH,
+        [
+            _cand(front, "primary", 800, 536, 0),
+            _cand(NORMAL_A, "other", 800, 536, 17),
+            _cand(NORMAL_B, "other", 800, 535, 17),
+            _cand(ph_a, "other", 800, 536, 30),
+            _cand(ph_b, "other", 800, 536, 30),
+        ],
+    )
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, row) is RejudgeOutcome.AUTO
