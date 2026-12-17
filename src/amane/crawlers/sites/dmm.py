@@ -21,7 +21,16 @@ from ...observability import current
 from ...parsing.actor_name import drop_ui_labels
 from ...utils.dates import normalize_calendar_date
 from ..base import Crawler, CrawlerProfile
-from ..hint import actors_match, hint_conflict, hint_matches, year_gap
+from ..editions import (
+    SPECIAL_SUFFIXES,
+    EditionBasis,
+    EditionRef,
+    cid_edition_kind,
+    cid_suffix,
+    image_cid,
+    is_reissue_cid,
+)
+from ..hint import actors_match, hint_conflict, hint_matches, release_years, year_gap
 from ..http import RequestError, capture_detail
 from ..models import (
     FetchOptions,
@@ -35,6 +44,7 @@ from ..models import (
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from ..r18dev.repository import R18Repository
+from ..same_number import Candidate, Selection, hint_supports, path_clue, report_undecided, select_by_evidence
 from ..work_number import split_cid_number, split_digital_cid
 from .dmm_api import (
     SERIES_PAGE_SIZE,
@@ -131,8 +141,24 @@ _MERGEABLE_PRIMARY = frozenset({Category.DIGITAL, Category.FANZA_TV, Category.PR
 _MAX_PRIMARY_CANDIDATES = 3
 _DURATION_PROBE_LIMIT = 4
 
-_SPLIT_CID_SUFFIX = re.compile(r"cid=[^/&]*\d[a-z]/?")
-"""cid 在数字后带字母后缀 (`1sgki00010c` 一类的分割版 / 特别版商品): 按文件时长挑商品时排在后面."""
+_SPLIT_CID_SUFFIX = re.compile(r"\d[a-z]+$")
+"""厂商前缀去掉之后的 cid 在数字后带字母后缀 (`1sgki00010c` 一类的分割版 / 特别版商品): 按文件时长挑商品时排在后面.
+
+必须先去掉厂商前缀再判: ``h_918bug023`` 的「8b」是前缀与片名的交界, 不是后缀."""
+
+
+def _known_edition_suffix(number: str, content_id: str) -> bool:
+    """同号商品、后缀是已知的特典版 (``v`` / ``sp``) 或单个字母 (分割版). ``ex`` (多半是内容相同的包装版, 要镜像才判得出) 与 ``tk`` 这类别的后缀不算: 版次兄弟页另有一套按镜像判的抓取."""
+    suffix = cid_suffix(number, content_id)
+    return bool(suffix) and (
+        suffix in (SPECIAL_SUFFIXES - {"ex"}) or (len(suffix or "") == 1 and (suffix or "").isalpha())
+    )
+
+
+def _is_split_cid(url: str) -> bool:
+    """详情页地址 (``cid=`` / ``?id=`` 两种写法) 的 cid 是不是分割版 / 特别版."""
+    match = re.search(r"(?:cid|id|content)=([^/&?]+)", url)
+    return match is not None and _SPLIT_CID_SUFFIX.search(_strip_cid_prefix(match.group(1))) is not None
 
 
 _PERFORMER_URL_RE = re.compile(r"""url:\s*['"]([^'"]*/detail/performer/[^'"]*)['"]""")
@@ -187,12 +213,14 @@ def merge_digital_mono(digital: MediaMetadata, mono: MediaMetadata) -> MediaMeta
     实物), 配信的接后兜底; 其余字段以配信为主, 配信缺的用通販补 (通販页没有预告片).
     """
     release_digital = digital.release_digital or digital.release
-    release_physical = mono.release_physical or mono.release
+    # (fork) 再版商品 (``release_reissue``) 的日子是重新上架日, 不当实体日; 通販页没声明种类的 ``release`` 也不能拿来顶.
+    release_physical = mono.release_physical or (None if mono.release_reissue else mono.release)
     return digital.model_copy(
         update={
             "release": release_physical or release_digital,
             "release_physical": release_physical,
             "release_digital": release_digital,
+            "release_reissue": mono.release_reissue or digital.release_reissue,
             "thumb_urls": _dedupe([*mono.thumb_urls, *digital.thumb_urls]),
             "poster_urls": _dedupe([*mono.poster_urls, *digital.poster_urls]),
             "title": digital.title or mono.title,
@@ -350,11 +378,13 @@ class DmmCrawler(Crawler):
         exact_ids = self._exact_ids(query.number)
         # 本次抓取内同一网址只抓一次: 按 hint 逐页探过的页, 选不中时回到原规则也不重抓.
         cache: dict[str, MediaMetadata | None] = {}
-        picked = await self._pick_by_hint(urls, query.hint, options, cache) if query.hint is not None else None
+        # 旧 NFO 单独来的线索 (``weak``) 不决定选哪一页, 只在按文件时长挑页时作旁证.
+        strong_hint = query.hint if query.hint is not None and not query.hint.weak else None
+        picked = await self._pick_by_hint(urls, strong_hint, options, cache) if strong_hint is not None else None
         if picked is not None:
             # 同号有兄弟条目: 主来源是与 hint 吻合的那一页; 通販页逐个试到同一部片为止.
-            assert query.hint is not None
-            hint = query.hint
+            assert strong_hint is not None
+            hint = strong_hint
             primary, primary_page = picked
             self.logger.info("search hit by hint", number=query.number, url=primary)
             partner_url: str | None = None
@@ -390,9 +420,18 @@ class DmmCrawler(Crawler):
                 and self._mono_partner(primary, urls, exact_ids) is None
             ):
                 # 没有实体页可核对、又知道文件时长: 在前几个候选里挑片长吻合的商品 (分割版 / 特别版 cid 后缀的排后), 抓过的页复用 ``cache``.
-                chosen = await self._pick_by_duration(urls, query.file_duration, options, cache)
+                selection = await self._pick_by_duration(urls, query, exact_ids, options, cache)
+                if selection.ambiguous:
+                    # 同号多部片, 片长 / 路径线索都分不出是哪一部: 不猜, 这一来源这次不写入, 交身份待审 (其余来源与兜底照常).
+                    report_undecided("dmm", selection.candidates, query.file_duration)
+                    self._note_partial("same number, several films, undecided", primary, None)
+                    current().warning("dmm: same number undecided, not written", number=query.number, first=primary)
+                    return None
+                chosen = selection.key
                 if chosen is not None and chosen != primary:
-                    self.logger.info("primary chosen by file duration", url=chosen, first=primary)
+                    self.logger.info(
+                        "primary chosen by file duration", url=chosen, first=primary, basis=selection.basis
+                    )
                     primary = chosen
                     urls = [chosen, *(u for u in urls if u != chosen)]
             self.logger.info("search hit", number=query.number, url=primary)
@@ -461,7 +500,11 @@ class DmmCrawler(Crawler):
             partner_url, partner, derived = found
         if not isinstance(partner, MediaMetadata) or file_duration.matches(partner.runtime) is not True:
             return None
-        if query.hint is not None and (reason := hint_conflict(partner, query.hint)) is not None:
+        if (
+            query.hint is not None
+            and not query.hint.weak
+            and (reason := hint_conflict(partner, query.hint)) is not None
+        ):
             # 同号有兄弟条目: 实体页是另一部片时不采用 (它的发行日与封面会混进这一部).
             self.logger.info("mono page conflicts with hint, ignored", url=partner_url, reason=reason)
             return None
@@ -553,24 +596,52 @@ class DmmCrawler(Crawler):
     async def _pick_by_duration(
         self,
         urls: Sequence[str],
-        file_duration: FileDuration,
+        query: SearchQuery,
+        exact_ids: frozenset[str],
         options: FetchOptions | None,
         cache: dict[str, MediaMetadata | None],
-    ) -> str | None:
-        """前 ``_DURATION_PROBE_LIMIT`` 个候选里, 第一个标称片长与文件吻合的商品; 没有 (或都抓不到) 返回 None, 调用方照原排序."""
-        head = list(urls[:_DURATION_PROBE_LIMIT])
-        ordered = [u for u in head if not _SPLIT_CID_SUFFIX.search(u)] + [
-            u for u in head if _SPLIT_CID_SUFFIX.search(u)
+    ) -> Selection:
+        """前 ``_DURATION_PROBE_LIMIT`` 个与检索番号同号的候选 (厂牌前缀的 cid 也算) 里按证据挑与文件吻合的那部.
+
+        规则见 ``crawlers.same_number.select_by_evidence``: 片长在容差内只有一部就选它; 有多部不同的片时看片长是否分得开、
+        文件路径线索、旧 NFO 线索 (只作旁证, 须与片长互相印证); 都挑不出返回未定. 没有任何一部吻合 (或都抓不到) 返回空选择, 调用方照原排序.
+        分割版 / 特别版 cid (同号、数字后带字母后缀的商品, 如 ``1sdde00733v``) 也是候选, 排在后面 (与 ``_selection_key`` 同口径: 带后缀的
+        不算「番号完全相等」, 但不被排除); 抓到的页复用 ``cache``.
+        """
+        assert query.file_duration is not None
+        head = [
+            u
+            for u in urls[:_DURATION_PROBE_LIMIT]
+            if (cid := self._url_content_id(u)) is not None
+            and (_strip_cid_prefix(cid) in exact_ids or _known_edition_suffix(query.number, cid))
         ]
+        ordered = [u for u in head if not _is_split_cid(u)] + [u for u in head if _is_split_cid(u)]
+        path_text = _norm_text(query.file_path) if query.file_path else ""
+        cands: list[Candidate] = []
         for url in ordered:
             try:
                 page = await self._scrape_cached(url, options, cache)
             except Exception as exc:
                 self.logger.warning("duration probe page failed, skipped", url=url, error=str(exc))
                 continue
-            if page is not None and file_duration.matches(page.runtime) is True:
-                return url
-        return None
+            if page is None:
+                continue
+            years = release_years(page)
+            cands.append(
+                Candidate(
+                    key=url,
+                    detail=(
+                        f"{self._url_content_id(url)} / {page.studio or '-'} / {page.release or '-'} / "
+                        f"{page.runtime or '-'} 分 / {page.title or '-'}"
+                    ),
+                    runtime=page.runtime,
+                    maker=_norm_text(page.studio),
+                    year=min(years) if years else None,
+                    path_clue=path_clue(page, path_text, _norm_text),
+                    hint_match=hint_supports(page, query.hint),
+                )
+            )
+        return select_by_evidence(cands, query.file_duration)
 
     def _edition_hooks(self, options: FetchOptions | None, cache: dict[str, MediaMetadata | None]) -> EditionHooks:
         def service_of(url: str) -> str | None:
@@ -780,7 +851,8 @@ class DmmCrawler(Crawler):
 
     @staticmethod
     def _selection_key(url: str, exact_ids: frozenset[str]) -> tuple[int, int, str]:
-        """候选选择键, 值大者优先: 分类优先级 > 番号完全相等 > URL 字典序.
+        """候选选择键, 值大者优先: 番号完全相等的普通版 > 分类优先级 > URL 字典序 ((fork) 原先分类在前: 带 ``so`` / ``dod`` 后缀的通販再版
+        会压过配信的普通版, 取到再版日与再版封面).
 
         ``exact_ids`` 为检索番号的零填充与去填充两种形态. 详情 URL 的内容标识原样或去掉站点前缀后
         与之相等时, 优先于 ``sora00652a`` / ``118abp313dod`` 一类带后缀变体. 末位键保证同优先级
@@ -789,7 +861,7 @@ class DmmCrawler(Crawler):
         priority = _CATEGORY_PRIORITY.get(_parse_category(url), 0)
         content_id = DmmCrawler._url_content_id(url)
         exact = 1 if content_id is not None and {content_id, _strip_cid_prefix(content_id)} & exact_ids else 0
-        return (priority, exact, url)
+        return (exact, priority, url)
 
     @staticmethod
     def _url_content_id(url: str) -> str | None:
@@ -798,6 +870,27 @@ class DmmCrawler(Crawler):
         return match.group(1).lower() if match else None
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
+        result = await self._scrape_page(url, options)
+        return self._label_suffix_edition(result, url)
+
+    @staticmethod
+    def _label_suffix_edition(result: MediaMetadata | None, url: str) -> MediaMetadata | None:
+        """(fork) 选中的商品编号带版次后缀 (只剩带后缀的商品时): 按后缀标上对应的版次 (已按文件片长标过的不动)."""
+        if result is None or result.edition is not None:
+            return result
+        cid = DmmCrawler._url_content_id(url)
+        kind = cid_edition_kind(cid) if cid else None
+        if cid is None or kind is None:
+            return result
+        return result.model_copy(
+            update={
+                "edition": EditionRef(
+                    kind=kind, product_id=cid, runtime=result.runtime, basis=EditionBasis.MIRROR_SIBLING
+                )
+            }
+        )
+
+    async def _scrape_page(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         category = _parse_category(url)
         match category:
             case Category.FANZA_TV:
@@ -921,6 +1014,7 @@ class DmmCrawler(Crawler):
         )
         digital = self._parse_release(digital_raw)
         sale = self._parse_release(sale_raw)
+        release_reissue: str | None = None
         if _parse_category(url) is Category.MONO:
             release_physical, release_digital = sale, digital
         else:
@@ -1006,6 +1100,13 @@ class DmmCrawler(Crawler):
         thumb_urls = image_candidates(cover_url) if cover_url else []
         poster_urls = poster_candidates(cover_url)
 
+        # (fork) 通販商品的图片 cid 带 so / dod 等后缀 (7gvg268 抓到的是 DOD 重制 7gvg268so): 页上的「発売日」是重新上架日,
+        # 另存 ``release_reissue``, 不进实体发售日 (GVG-268: 原版 2016-02-18, 抓到的 2018-10-18).
+        shown_cid = image_cid(cover_url) if cover_url else None
+        if release_physical and (is_reissue_cid(number_raw) or (shown_cid is not None and is_reissue_cid(shown_cid))):
+            release_reissue, release_physical = release_physical, None
+            release = release_digital
+
         extrafanart = _extrafanart_urls(html)
 
         plot = "\n".join(extract_all_texts(html, CSSSelector(".wrapper-detailContents~div>p.mg-b20::text")))
@@ -1035,6 +1136,7 @@ class DmmCrawler(Crawler):
             release=release,
             release_physical=release_physical,
             release_digital=release_digital,
+            release_reissue=release_reissue,
             runtime=runtime,
             tags=tags,
             series=series or None,

@@ -144,3 +144,23 @@ def test_clear_released_marks_keeps_the_data_and_other_marks() -> None:
     out, cleared = clear_released_marks({**released, "javbus": excluded})
     assert cleared == ["dmm"]
     assert out["dmm"] == {"title": "x"} and out["javbus"] == excluded
+
+
+def test_browser_paused_failure_does_not_start_the_retry_cooldown() -> None:
+    """Q229 复审: 浏览器暂停 = 没发请求, 标记不带 tried_at, 缓存模式不会因它冷却."""
+    from amane.net.errors import BROWSER_PAUSED_DETAIL, FailureReason
+    from amane.observability.models import SiteOutcomeKind, SiteOutcomeRecord
+
+    paused = SiteOutcomeRecord(
+        site="javlibrary",
+        outcome=SiteOutcomeKind.FAILED,
+        reason=FailureReason.CLOUDFLARE_CHALLENGE,
+        detail=BROWSER_PAUSED_DETAIL,
+    )
+    real = SiteOutcomeRecord(site="dmm", outcome=SiteOutcomeKind.FAILED, reason=FailureReason.TIMEOUT, detail="x")
+    marks = stale_marks(["javlibrary", "dmm"], [paused, real])
+    assert "tried_at" not in marks["javlibrary"]
+    assert marks["javlibrary"]["reason"] == "cloudflare_challenge"
+    assert "tried_at" in marks["dmm"]
+    assert retry_decision({"_stale": marks["javlibrary"]}) == "retry"
+    assert retry_decision({"_stale": marks["dmm"]}) == "cooling"

@@ -479,3 +479,14 @@ class TestMultiLanguageNodes:
 def test_protected_first_site(sites: list[str], prefix_routed: set[str], expected: str) -> None:
     views = build_views([(site, _meta("X-1", title="标题")) for site in sites])
     assert protected_first_site(views, lambda site: site in prefix_routed) == expected
+
+
+def test_authority_with_three_agreeing_dimensions_and_one_conflict_is_corroborated() -> None:
+    """权威站与锚比出 UNSURE 但多维度印证足够 (三项一致、至多一项冲突): 进主群, 不降级也不转身份待审; 只有两项一致又冲突的仍降级."""
+    from amane.aggregate.identity import PairComparison, corroborated
+
+    D = Dimension
+    assert corroborated(PairComparison("a", "b", (D.DATE, D.RUNTIME, D.TITLE), (D.ACTORS,)))
+    assert corroborated(PairComparison("a", "b", (D.ACTORS, D.DATE), (D.RUNTIME,)))
+    assert not corroborated(PairComparison("a", "b", (D.DATE, D.RUNTIME), (D.ACTORS,)))  # 撞尾号的另一部片
+    assert not corroborated(PairComparison("a", "b", (D.DATE, D.RUNTIME, D.TITLE), (D.ACTORS, D.MAKER)))

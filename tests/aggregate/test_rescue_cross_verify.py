@@ -109,8 +109,8 @@ class TestIdentityActorDimension:
         # 兜底来源 (如 avbase) 名单里没有这位男优, 其它两维一致: 通过并补入女优.
         rescue = MockCrawler(_rescue(actors=_unknown("女優乙", "女優丙")))
         result = await _run({**_male_only_main(), AVB: rescue}, [AVB], rescue_fields={AVB: {MetadataField.ACTORS}})
-        assert [a.name for a in result.metadata.actors] == ["男優甲", "女優乙", "女優丙"]
-        assert result.actor_sources == {"女優乙": [AVB], "女優丙": [AVB]}
+        assert [a.name for a in result.metadata.actors] == ["女優乙", "女優丙"]
+        assert result.actor_sources == {}  # 名单本身就取自 avbase (原来源只列男优 = 没有演员), 不是「补入」
         assert not result.excluded_sources
         assert result.rescue_accepted == [AVB]
 
@@ -187,8 +187,8 @@ class TestEngineCrossVerification:
             WBO: MockCrawler(_rescue(actors=_unknown("女優丙", "女優丁"))),
         }
         result = await _run(crawlers, [WB, WBO])
-        assert [a.name for a in result.metadata.actors] == ["男優甲", "女優丙"]
-        assert result.actor_sources == {"女優丙": [WB, WBO]}
+        assert [a.name for a in result.metadata.actors] == ["女優丙"]
+        assert result.actor_sources == {"女優丙": [WBO]}  # wayback_dmm 只列男优 = 没有演员
         assert result.rescue_fields["actors"] == [WB, WBO]
         assert not [n for n in result.rescue_notes if n["field"] == "actors"]
 
@@ -200,7 +200,7 @@ class TestEngineCrossVerification:
             WBO: MockCrawler(_rescue(actors=_unknown("女優丁"))),
         }
         result = await _run(crawlers, [WB, WBO])
-        assert [a.name for a in result.metadata.actors] == ["男優甲"]
+        assert [a.name for a in result.metadata.actors] == []  # 只有男演员: 空名单, 不留男演员
         assert "actors" not in result.rescue_fields and result.actor_sources == {}
         (note,) = [n for n in result.rescue_notes if n["field"] == "actors"]
         assert note["kind"] == "actors_contradict"
@@ -214,7 +214,7 @@ class TestEngineCrossVerification:
 
         crawlers = {**_male_only_main(), WB: MockCrawler(_rescue(actors=_unknown("女優乙"))), WBO: Missing()}
         result = await _run(crawlers, [WB, WBO])
-        assert [a.name for a in result.metadata.actors] == ["男優甲", "女優乙"]
+        assert [a.name for a in result.metadata.actors] == ["女優乙"]
         (note,) = [n for n in result.rescue_notes if n["field"] == "actors"]
         assert note["kind"] == "single_source" and note["chosen"] == WB
         assert [r["status"] for r in result.rescue_report] == ["accepted", "not_found"]

@@ -7,11 +7,11 @@ from functools import partial
 from typing import Any
 
 import structlog
-from sqlalchemy import and_, bindparam, distinct, literal, or_, tuple_, update
+from sqlalchemy import and_, bindparam, distinct, exists, literal, or_, tuple_, update
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy.orm import Mapped, aliased
 from sqlalchemy.sql.functions import count
-from sqlmodel import col, select
+from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
@@ -24,7 +24,7 @@ from ...utils.collections import unique_ids
 from ...utils.glyphs import is_target_glyph
 from ...utils.name_key import has_han_or_kana
 from ...utils.name_key import match_key as compute_match_key
-from ..actor_lookup import list_actor_aliases, resolve_actor_by_name
+from ..actor_lookup import RELINK_NAMES_KEY, list_actor_aliases, resolve_actor_by_name
 from ..actor_person import locked_fields_of, merge_person_fields_into_target
 from ..facet_rules import (
     BRAND_ID_KEYS,
@@ -96,6 +96,9 @@ from .director_align import align_directors_to_existing  # (fork)
 from .media import sync_definition
 
 logger = structlog.get_logger()
+
+FILM_CAST_GENDER_SOURCE = "film_cast"
+"""``Actor.field_sources['gender']`` 的取值: 性别只来自影片出演名单 (未经演员资料站证实); 没有任何来源记录的存量按「未证实」看."""
 
 
 def select_facet_link_ids(
@@ -1647,6 +1650,36 @@ async def _max_alias_position(session: AsyncSession, actor_id: int) -> int:
     return int(last) if last is not None else -1
 
 
+async def _drop_opposite_gender_aliases(session: AsyncSession, actor: Actor, names: list[str]) -> list[str]:
+    """别名不得与异性演员同键: 这位演员性别已知时, 名字的比对键与另一位 **性别相反** 演员的展示名 / 别名相同的, 不写成别名 (记日志留痕).
+
+    例: 女演员的别名「井上亮太」是男演员的名字. 性别未知的演员不查 (没有依据); 同性别、性别未知的另一位不挡 (可能是同一人的重复实体, 走合并)."""
+    if actor.gender == ActorGender.UNKNOWN or not names:
+        return names
+    opposite = ActorGender.MALE if actor.gender == ActorGender.FEMALE else ActorGender.FEMALE
+    keys = {n: compute_match_key(n) for n in names}
+    wanted = {k for k in keys.values() if k}
+    if not wanted:
+        return names
+    own = col(Actor.id) != actor.id
+    by_name = select(Actor.match_key).where(own, col(Actor.gender) == opposite, col(Actor.match_key).in_(wanted))
+    by_alias = (
+        select(ActorAlias.match_key)
+        .join(Actor, col(Actor.id) == col(ActorAlias.actor_id))
+        .where(own, col(Actor.gender) == opposite, col(ActorAlias.match_key).in_(wanted))
+    )
+    clash = set((await session.exec(by_name)).all()) | set((await session.exec(by_alias)).all())
+    if not clash:
+        return names
+    kept = [n for n in names if keys[n] not in clash]
+    logger.warning(
+        "actor alias skipped: same key as an opposite-gender actor",
+        actor_id=actor.id,
+        skipped=[n for n in names if keys[n] in clash],
+    )
+    return kept
+
+
 async def add_actor_aliases(session: AsyncSession, actor: Actor, names: Sequence[str]) -> None:
     """去重去空并跳过展示名; 无新行时不做任何写."""
     assert actor.id is not None
@@ -1655,6 +1688,7 @@ async def add_actor_aliases(session: AsyncSession, actor: Actor, names: Sequence
         return
     existing = set((await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor.id))).all())
     missing = [n for n in candidates if n not in existing]
+    missing = await _drop_opposite_gender_aliases(session, actor, missing)
     if not missing:
         return
     position = await _max_alias_position(session, actor.id)
@@ -1662,6 +1696,9 @@ async def add_actor_aliases(session: AsyncSession, actor: Actor, names: Sequence
     for name in missing:
         position += 1
         session.add(ActorAlias(actor_id=actor.id, name=name, position=position, created_at=now, updated_at=now))
+    session.info.setdefault(RELINK_NAMES_KEY, set()).update(
+        missing
+    )  # 提交前给名单里有这个名字却没挂上的影片补挂 (Q185)
     await session.flush()
 
 
@@ -1685,7 +1722,10 @@ async def add_one_actor_alias(session: AsyncSession, actor: Actor, name: str) ->
     if candidates[0] in existing:
         return False
     await add_actor_aliases(session, actor, [name])
-    return True
+    # 与异性演员同键的别名不写入 (``_drop_opposite_gender_aliases``): 以实际有没有这一行为准.
+    return candidates[0] in set(
+        (await session.exec(select(ActorAlias.name).where(col(ActorAlias.actor_id) == actor.id))).all()
+    )
 
 
 async def remove_one_actor_alias(session: AsyncSession, actor_id: int, name: str) -> bool:
@@ -1718,6 +1758,7 @@ async def swap_actor_display_name(session: AsyncSession, actor: Actor, old_name:
         position = (await _max_alias_position(session, actor.id)) + 1
         now = _utcnow()
         session.add(ActorAlias(actor_id=actor.id, name=old_name, position=position, created_at=now, updated_at=now))
+        session.info.setdefault(RELINK_NAMES_KEY, set()).add(old_name)
     await session.flush()
 
 
@@ -1818,6 +1859,9 @@ async def clean_actor_names(
             and ActorField.GENDER not in locked_fields_of(actor)
         ):
             actor.gender = seed
+            if not (actor.field_sources or {}).get(str(ActorField.GENDER)):
+                # 性别只来自影片名单 (不少爬虫的名单默认标女), 没有演员资料站证实: 记来源 ``film_cast``, 值不变 (只加「未证实」标记).
+                actor.field_sources = {**(actor.field_sources or {}), str(ActorField.GENDER): FILM_CAST_GENDER_SOURCE}
             session.add(actor)
         if actor.name not in seen:
             seen.add(actor.name)
@@ -1834,6 +1878,85 @@ async def clean_actor_names(
     meta.actors = canonical
     session.add(meta)
     await session.flush()
+
+
+async def film_ids_with_actor_names(session: AsyncSession, names: Collection[str]) -> list[int]:
+    """``Metadata.actors`` 名单里含 ``names`` 中任一名字的影片 id (只读)."""
+    wanted = sorted({name for name in names if name})
+    found: set[int] = set()
+    for chunk in chunks(wanted):
+        entries = func.json_each(col(Metadata.actors)).table_valued("value")
+        rows = await session.exec(
+            select(col(Metadata.id)).where(exists().where(entries.c.value.in_(chunk)).correlate(Metadata))
+        )
+        found.update(int(i) for i in rows.all() if i is not None)
+    return sorted(found)
+
+
+async def film_ids_with_unlinked_actor_names(session: AsyncSession) -> list[int]:
+    """演员名单的人数多于关联行数的影片 id (只读): 名单里有名字没挂上演员实体 (Q185 旧 NFO 独有的名字留在名单里不挂关联行).
+
+    两个写法挂到同一个实体时也会少一行, 所以这只是候选, 逐部核对 (``relink_unlinked_actor_films``) 后才知道有没有真补上.
+    """
+    links = select(func.count()).where(col(MetadataActor.metadata_id) == col(Metadata.id)).scalar_subquery()
+    rows = await session.exec(select(col(Metadata.id)).where(func.json_array_length(col(Metadata.actors)) > links))
+    return sorted(int(i) for i in rows.all() if i is not None)
+
+
+@lineage_entry("actor_relink")
+async def relink_unlinked_actor_films(session: AsyncSession, film_ids: Collection[int]) -> list[int]:
+    """对这些影片重做一遍「名单 -> 演员实体」: 名字现在能解析到演员了 (后来加了别名、建了实体、做了演员合并),
+    原来因为只出现在旧 NFO 里 (Q185) 而没挂上的就挂上; 返回关联行或名单真有变化的影片 id.
+
+    与刮削写入同一套规则 (``clean_actor_names(align_keys=True, legacy_unlink=True)`` 再按名单重建演员关联行), 不联网、不重刮;
+    演员名单被用户锁定的影片不动 (名单是用户定的). 须在写事务内调用; 名单里的名字按展示名归一后会改写 ``Metadata.actors``
+    (别名写法换成展示名), 变化记入溯源 (``note_changes``).
+    """
+    ids = sorted({int(i) for i in film_ids})
+    if not ids:
+        return []
+    rules_by_kind = await load_all_rules(session)
+    spec = LINK_FACETS[FacetKind.ACTOR]
+    changed: list[int] = []
+    for chunk in chunks(ids):
+        for meta in (await session.exec(select(Metadata).where(col(Metadata.id).in_(chunk)))).all():
+            if meta.id is None or "actors" in (meta.locked_fields or []) or not meta.actors:
+                continue
+            before = list(meta.actors)
+            await clean_actor_names(session, meta, None, rules_by_kind, align_keys=True, legacy_unlink=True)
+            rows = [(meta.id, list(meta.actors))]
+            adopted = await _adopted_link_names(session, spec, rows)
+            desired = (await _link_ids_by_film(session, spec, rows, alias_names=adopted))[meta.id]
+            current = [
+                int(a)
+                for a in (
+                    await session.exec(
+                        select(col(MetadataActor.actor_id))
+                        .where(col(MetadataActor.metadata_id) == meta.id)
+                        .order_by(col(MetadataActor.position))
+                    )
+                ).all()
+            ]
+            if desired != current:
+                await _rebuild_link_projections(session, spec, rows, alias_names=adopted)
+            if desired != current or meta.actors != before:
+                changed.append(meta.id)
+                if meta.actors != before:
+                    meta.updated_at = _utcnow()
+                    session.add(meta)
+                    await note_changes(
+                        session,
+                        {meta.id: None},
+                        {meta.id: {"actors": list(meta.actors)}},
+                        {meta.id: {"actors": before}},
+                    )
+    await session.flush()
+    return changed
+
+
+async def relink_unlinked_actor_names(session: AsyncSession, names: Collection[str]) -> list[int]:
+    """名字 ``names`` 刚能解析到演员实体 (新建实体 / 加别名 / 展示名互换 / 合并): 名单里有这些名字的影片重做关联 (见 ``relink_unlinked_actor_films``)."""
+    return await relink_unlinked_actor_films(session, await film_ids_with_actor_names(session, names))
 
 
 async def sync_metadata_facets(session: AsyncSession, meta: Metadata) -> None:

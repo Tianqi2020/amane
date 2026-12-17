@@ -4,6 +4,7 @@ from urllib.parse import urljoin
 from parsel import Selector
 
 from ...enums import SiteName
+from ...parsing.placeholder import is_single_latin_letter
 from ..base import Crawler, CrawlerProfile
 from ..http import RequestError
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
@@ -130,7 +131,9 @@ class JavBusCrawler(Crawler):
             release=release,
             runtime=runtime,
             tags=tags,
-            series=series or None,
+            series=None
+            if is_single_latin_letter(series)
+            else (series or None),  # 单字母系列名是 javbus 的占位 (NHDTB-702 的 ``B``)
             directors=directors,
             poster_urls=[poster_url] if poster_url else [],
             thumb_urls=[thumb_url] if thumb_url else [],

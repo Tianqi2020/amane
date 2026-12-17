@@ -303,6 +303,7 @@ def test_every_film_crawler_overriding_fetch_captures_detail() -> None:
 _NOT_DETAIL_PAGES = frozenset(
     {
         ("amane.crawlers.sites.giga", "_request_age_gate"),
+        ("amane.crawlers.sites.wayback_dmm", "_image_alive"),  # DMM 图床探测 (HEAD), 不是详情页
         ("amane.crawlers.sites.mgstage", "_refresh_index"),
         ("amane.crawlers.sites.prestige", "_refresh_index"),
     }

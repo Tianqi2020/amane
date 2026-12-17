@@ -33,7 +33,7 @@ def _male(name: str) -> FilmActor:
         pytest.param([("dmm", _f(A, B)), ("javdb", _f(A, B, C))], _f(A, B), False, id="别的站多出一人"),
         pytest.param([("javdb", _f(A, B))], _f(A, B), False, id="没有官方来源"),
         pytest.param([("dmm", _f(A, B)), ("local_nfo", _f(A, B, C))], _f(A, B), True, id="旧 NFO 不算来源"),
-        pytest.param([("dmm", [*_f(A, B), _male("男優")]), ("javdb", _f(A, B))], _f(A, B), True, id="男优不计人数"),
+        pytest.param([("dmm", [*_f(A, B), _male("男優甲")]), ("javdb", _f(A, B))], _f(A, B), True, id="男优不计人数"),
         pytest.param([("dmm", _f("別人甲", "別人乙"))], _f(A, B), False, id="官方名单与当前零交集 (误配)"),
         pytest.param([("dmm", [])], [], False, id="当前没有非男演员"),
     ],

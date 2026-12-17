@@ -46,6 +46,7 @@ def mock_browser():
     browser.resolve = MagicMock(return_value=(BrowserBackendName.SOLVER,))
     browser.has_usable_backend = MagicMock(return_value=True)
     browser.get_page.return_value = ("<html>rendered</html>", None)
+    browser.paused = MagicMock(return_value=False)
     return browser
 
 
@@ -402,6 +403,8 @@ async def test_auto_source_falls_back_to_direct_when_browser_is_paused(mock_web,
     assert await view.get_html(_URL) == "<html>direct</html>"
     mock_browser.get_page.assert_not_awaited()
     assert "minnano" in memory  # 记忆照留
+    # Q229 复审 6: 暂停期间的回退直连遇到质询要快速失败 (不换指纹重试拖时间)
+    assert mock_web.get_text.await_args.kwargs["challenge_fails_fast"] is True
 
 
 @pytest.mark.asyncio
@@ -409,11 +412,42 @@ async def test_connectivity_check_bypasses_the_pause(mock_web, mock_browser):
     from amane.net.challenge import pause_bypass
 
     seen: list[bool] = []
-    mock_browser.paused = MagicMock(side_effect=lambda scope: not pause_bypass.get())
+
+    def _paused(scope: str) -> bool:
+        seen.append(pause_bypass.get())
+        return not pause_bypass.get()  # 只有绕过标记打开时才放行
+
+    mock_browser.paused = MagicMock(side_effect=_paused)
     view = _client(mock_web, mock_browser).for_source("javlibrary", SiteConfig(), needs_browser=True)
 
     outcome = await view.check(_URL)
 
     assert outcome.ok
     mock_browser.get_page.assert_awaited()
-    assert seen == []
+    assert seen and all(seen)  # 暂停判断确实被问到, 且问的时候绕过标记都是开的
+    assert pause_bypass.get() is False  # 检测结束后标记已还原
+
+
+@pytest.mark.asyncio
+async def test_login_check_bypasses_the_pause(mock_web, mock_browser):
+    """Q229 复审 9: 登录检测 (check_login) 也是用户主动操作, 不受失败暂停限制, 结束后绕过标记还原."""
+    from amane.crawlers.login_probe import LoginProbe, check_login
+    from amane.net.challenge import pause_bypass
+
+    seen: list[bool] = []
+
+    def _paused(scope: str) -> bool:
+        seen.append(pause_bypass.get())
+        return not pause_bypass.get()
+
+    mock_browser.paused = MagicMock(side_effect=_paused)
+    mock_browser.get_page.return_value = ("<html>logout-marker</html>", None)
+    view = _client(mock_web, mock_browser).for_source("javlibrary", SiteConfig(), needs_browser=True)
+    probe = LoginProbe(path="/me", logged_in_markers=("logout-marker",), logged_out_markers=("login-form",))
+
+    result = await check_login(view, probe, "https://jav.example", {}, {})
+
+    assert result.reason is None
+    mock_browser.get_page.assert_awaited()
+    assert seen and all(seen)
+    assert pause_bypass.get() is False

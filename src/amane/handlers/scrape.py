@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import dataclasses
+import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,7 +36,7 @@ from ..aggregate.actor_merge import (
     site_group,
 )
 from ..aggregate.engine import ON_DEMAND_NOT_TRIGGERED
-from ..aggregate.identity import build_views, released_status
+from ..aggregate.identity import WitnessDecision, build_views, released_status
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
 from ..aggregate.reconcile import (
@@ -87,6 +88,7 @@ from ..crawlers.cast_names import cast_roster_scope  # (fork)
 from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
+from ..crawlers.same_number import current_undecided, undecided_scope
 from ..crawlers.site_roles import builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
@@ -94,6 +96,9 @@ from ..db.facet_rules import RulesByKind
 from ..db.models import (
     LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
+    RULE_REVIEW_LEGACY_ONLY,
+    FacetDedupSource,
+    FacetKind,
     IdentityResolution,
     IdentityVerdict,
     Metadata,
@@ -105,7 +110,7 @@ from ..db.models import (
     UnresolvedKind,
 )
 from ..db.raw_archive import payload_sha256
-from ..db.repo_types import MANUAL_FIELD_SOURCE, parse_genre_codes
+from ..db.repo_types import MANUAL_FIELD_SOURCE, FacetGroupDraft, parse_genre_codes
 from ..db.repos.unmask import decisions_by_field
 from ..db.siblings import match_sibling, year_of
 from ..enums import ActorGender, DownloadableResource, Language, MetadataField, SiteName
@@ -138,6 +143,8 @@ from ..observability.recorder import get_task_id
 from ..organize.duplicates import NfoSummary, nfo_summary
 from ..organize.legacy_assets import find_legacy_assets
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from ..parsing.actor_scrub import scrub_actor_name
+from ..performer_flag.kinds import FlagLevel
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
@@ -173,7 +180,7 @@ from .conflict_rules import (
 )
 from .cover_review import check_covers
 from .duration_review import check_durations, release_completed_copy
-from .file_witness import apply_witness_fallback, build_file_witness
+from .file_witness import apply_witness_fallback, build_file_witness, hold_values_for_pending_identity
 from .genre_canon import DEFAULT_TAG_TARGET, GenreCanonService
 from .hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES, HotSource, log_hot_change
 from .identity import merge_identity_findings, source_identity_finding, update_identity, witness_identity_finding
@@ -186,6 +193,7 @@ from .legacy_nfo import (
     SnapshotImport,
     apply_import,
     fill_from_nfo,
+    flag_legacy_only_pending,
     judge_identity,
     memo_from_reviews,
     narrowed_note,
@@ -222,6 +230,9 @@ from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
 logger = structlog.get_logger()
+
+NARROWED_REASON = "nfo_narrowed"
+"""窄化重聚合丢掉的站的排除理由 (旧 NFO 与几个站一致、这些站与它们判为不同片; 没有逐维冲突, 理由只能是这个)."""
 
 
 def _scope_answered(site: object, frozen_sites: Collection[str], payload: ScrapePayload) -> bool:
@@ -375,6 +386,15 @@ def alert_sink() -> _AlertSink | None:
     return _alert_sink
 
 
+def year_alias(original: str, bare: str) -> str:
+    """同名区分年份的写法 → 别名: 统一成 ``名字（年份）`` (全角括号, ``clean_actor_alias`` 放行, 不会被演员刮削的别名清洗再清掉)."""
+    match = re.search(r"((?:19|20)\d{2})", original[len(bare) :]) if original.startswith(bare) else None
+    return f"{bare}（{match.group(1)}）" if match else original
+
+
+_RULE_REVIEW_FIELDS = frozenset(str(f) for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS))
+
+
 class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     """不移动库内文件; 库目录落盘由 ORGANIZE 负责."""
 
@@ -462,6 +482,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             ruling_scope(media_file_id=payload.media_file_id, force=payload.readjudicate),
             cast_roster_scope(roster),
             edition_rows_scope(),
+            undecided_scope(),
         ):
             if payload.offline and offline.current_gate() is None:
                 with offline.offline_gate(
@@ -676,6 +697,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
             if copy_seconds
             else None,
+            file_height=(bound.video_height if bound is not None else None),  # (fork) 版次判定
         )
 
         # 用户文件的证据 (旧 NFO / 锁定值 / 用户确认 / 文件时长): 先于站与站之间的身份核对, 只回答「哪些站是这部片」.
@@ -766,7 +788,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         snapshot_import: SnapshotImport | None = None
         try:
-            if hint is not None and not result.raw and file is not None and not read_legacy_nfo:
+            if hint is not None and not hint.weak and not result.raw and file is not None and not read_legacy_nfo:
                 # 同号有兄弟条目, 而没有任何站点给出这一部片: 用文件旁的旧 NFO 作数据来源, 不算失败.
                 result = await self._fallback_local_nfo(q, result, field_language, collector)
                 result.adopted_costars = list(adopted_costars)
@@ -870,6 +892,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
         # 用户文件的证据胜出或定不下之后, 没有站可取值的字段改用旧 NFO 的值 / 保留库里原值 (旧 NFO 导入定过值的字段不受影响).
         result.witness_filled = await apply_witness_fallback(self._repo, result, witness, payload.number, variant)
+        # 身份定不下 (HELD) 而大模型明确答「不是同一部」: 站点的影片字段不写入, 保留库里现值等人工审 (见 ``hold_values_for_pending_identity``).
+        if (
+            legacy is not None
+            and result.held_sources
+            and result.witness is not None
+            and result.witness.get("decision") == str(WitnessDecision.HELD)
+            and legacy[1].identity is not None
+            and legacy[1].identity.verdict is IdentityVerdict.NO
+            and (legacy[1].identity.confidence or 0) >= start_hot.nfo_import.min_confidence
+        ):
+            held_values = await hold_values_for_pending_identity(self._repo, result, payload.number, variant)
+            result.witness_filled = {**result.witness_filled, **held_values}
+            if held_values:
+                current().warning(
+                    "identity held and model says not the same film: site values not written, kept current",
+                    number=payload.number,
+                    fields=sorted(held_values),
+                )
 
         # 特典版: 文件比标称长, 有特典版的证据 (文件名 / 旧 NFO / 镜像里确有特典版), 而没有来源给出片长吻合的特典版商品 (商品已下架一类):
         # 片长改写文件实测分钟数 (记来源 ``file_measured``), 不进「片长不符」待审; 只是更长、没有证据的照旧进待审.
@@ -991,6 +1031,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if note_field not in locked_now:
                     result.field_notes.setdefault(note_field, []).extend(notes)
 
+        if sb is None:  # 会写演员别名 / 待审: 离线重算的沙盒里不做
+            await self._record_year_namesakes(result, payload.number)
+
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")
 
@@ -1101,6 +1144,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         thumb_out = result.metadata.thumb_urls
         trailer_out = result.metadata.trailer_urls
         images_materialized = False
+        # (Q235) 用缓存重刮 (use_cache 含 metadata, 含按部分重刮) 时, 本地已有同网址的完好图片直接复用, 不再对每张图发 HEAD 核对远端;
+        # 只有网址变了 / 文件缺失 / 损坏 / 用户要求强制刷新 (use_cache 不含 metadata) 才请求.
+        revalidate_images = not use_metadata_cache
         # 图片步开始前重取设置与网络栈; 来历记这一步实际用的那份.
         images_hot = self._hot()
         web_client = self._current_web_client()
@@ -1137,6 +1183,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         content_type=content_type,
                         extrafanart_urls=result.metadata.extrafanart_urls,
                         fallback_poster_urls=list(result.metadata.poster_fallback),
+                        revalidate_remote=revalidate_images,
                         ratio_gate=RatioGate(  # (fork) 来源取舍: 排在 DMM 前面的图宽高比要与 DMM 一致
                             thumb_sources=result.metadata.item_sources.get("thumb_urls", {}),
                             poster_sources=result.metadata.item_sources.get("poster_urls", {}),
@@ -1177,6 +1224,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         metadata_id=prior.id if prior is not None else None,
                         task_id=get_task_id(),
                         record_sources=lambda c: self._record_sources(c, payload, variant),
+                        revalidate_remote=revalidate_images,
                     ),
                 }
                 had_archive_gap = (
@@ -1294,7 +1342,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             )
         # 身份待审: 旧 NFO 的结论与站级身份核对「存疑」的结论合并, 任一有就搁置, 都没有才清掉 (见 ``update_identity``).
         site_finding = merge_identity_findings(
-            source_identity_finding(result.identity_disputes, bound.duration if bound else None),
+            source_identity_finding(
+                [*result.identity_disputes, *current_undecided()],
+                bound.duration if bound else None,
+            ),
             witness_identity_finding(
                 result.witness, result.held_sources, result.excluded_sources, bound.duration if bound else None
             ),
@@ -1343,6 +1394,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 keep=locked_here & mine,
                 preserve=unchanged | (locked_here - mine) | out_of_scope_reviews,
             )
+        await self._sync_rule_reviews(meta, result, held_by_lock, preserved_by_scope, scope)
         if bound is not None and bound.id is not None and not ambiguous:
             # 区分不了是哪部片时没有核对任何站点: 不碰这个文件已有的身份待审 (否则站级存疑会被当作「没被查询」清掉).
             # 按条目重刮时记在条目已绑定的文件上 (``bound``): 不带旧 NFO, 只更新站级部分, 旧 NFO 的结论原样保留.
@@ -1668,11 +1720,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     f"{payload.number} 没有 variant 为 {payload.variant!r} 的条目 (可能已被删除或合并), 未新建条目"
                 )
         elif len(siblings) < 2:
-            return _Identified(siblings[0].variant if siblings else "", None, False)
+            return _Identified(
+                siblings[0].variant if siblings else "",
+                await self._weak_hint(file, siblings[0].variant if siblings else ""),
+                False,
+            )
         else:
             chosen = None
         if len(siblings) < 2:
-            return _Identified(payload.variant, None, False)
+            return _Identified(payload.variant, await self._weak_hint(file, payload.variant), False)
         summary = await self._legacy_summary(file) if file is not None else None
         if chosen is None and file is not None and file.metadata_id is not None:
             chosen = next((m for m in siblings if m.id == file.metadata_id), None)
@@ -1694,6 +1750,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             hint_year=hint.year if hint is not None else None,
         )
         return _Identified(variant, hint, hint is None or not can_distinguish(hint))
+
+    async def _weak_hint(self, file: MediaFile | None, variant: str) -> SearchHint | None:
+        """同号没有兄弟条目时, 文件旁的旧 NFO 也生成线索, 但标 ``weak``: 旧 NFO 不是可靠来源, 来源只能拿它给文件时长 / 路径线索作旁证
+        (同号在来源里有多部片时挑哪一部), 不能单独决定选哪一部, 也不能拿它去丢弃来源结果. 没有文件或没有旧 NFO 时没有."""
+        if file is None:
+            return None
+        summary = await self._legacy_summary(file)
+        if summary is None:
+            return None
+        hint = self._build_hint(summary, None, variant)
+        return dataclasses.replace(hint, weak=True) if hint is not None else None
 
     async def _attachable(self, siblings: Sequence[Metadata]) -> list[Metadata]:
         """新文件可以自动归入的兄弟条目: 没绑任何文件的非主条目, 在同号还有未结的重复审核时不算 (拆分只在用户于
@@ -1778,7 +1845,48 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fallback.circuit_skipped_sites = sorted({*failed.circuit_skipped_sites, *fallback.circuit_skipped_sites})
         fallback.skip_reasons = {**failed.skip_reasons, **fallback.skip_reasons}
         fallback.sites_queried = [*failed.sites_queried, *fallback.sites_queried]
+        if fallback.metadata.actors and str(fallback.field_sources.get(MetadataField.ACTORS)) == str(
+            SiteName.LOCAL_NFO
+        ):
+            # 名单只有旧 NFO 可依 (网上一个站都没有): 旧 NFO 不是可靠来源, 不写入名单 (留空), 转人工待审 (同 A17), 用户在界面上逐个决定.
+            names = [a.name for a in fallback.metadata.actors]
+            fallback.metadata.actors = []
+            fallback.field_sources.pop(MetadataField.ACTORS, None)
+            fallback.metadata.field_sources.pop(str(MetadataField.ACTORS), None)
+            fallback.metadata.item_sources["actors"] = {}
+            fallback.rule_reviews.append(
+                {
+                    "field": str(MetadataField.ACTORS),
+                    "tag": RULE_REVIEW_LEGACY_ONLY,
+                    "value": [],
+                    "alternative": names,
+                    "evidence": {"local_nfo": "、".join(names)},
+                    "reason": (
+                        f"{RULE_REASON_PREFIX} {RULE_REVIEW_LEGACY_ONLY}: 网上没有任何站点命中, 演员只有旧 NFO 有 "
+                        f"({'、'.join(names)}), 旧 NFO 不是可靠来源, 没有采用 (名单留空); 选「NFO」= 采用旧 NFO 的这份名单"
+                    ),
+                }
+            )
         return fallback
+
+    @staticmethod
+    def _other_film(result: AggregateResult) -> dict[str, MediaMetadata]:
+        """被判为别的片 (排除 / held) 的站的快照: 旧 NFO 的值恰与它相同时不拿来补 (见 ``reconcile``)."""
+        keys = {
+            key
+            for item in (*result.excluded_sources, *result.held_sources)
+            for key in (item.get("cache_keys") or [item.get("site")])
+            if isinstance(key, str)
+        }
+        out: dict[str, MediaMetadata] = {}
+        for key in keys:
+            snapshot = result.raw.get(key)
+            if isinstance(snapshot, dict):
+                try:
+                    out[key] = MediaMetadata.model_validate(snapshot)
+                except ValueError:
+                    continue
+        return out
 
     def _evidence(self, result: AggregateResult) -> dict[str, dict]:
         """拿各站快照互相印证 (旧 NFO 比对等) 用的 raw: 兜底站的快照只剩被采用的字段."""
@@ -2071,6 +2179,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 skip=frozen,
                 written=written_raw(result.raw),
                 adopted=await self._repo.approved_costar_names(prior.id),
+                other_film=self._other_film(result),
+                fill_sites=result.evidence_fill_sites,
             )
         except Exception:
             current().warning("legacy nfo snapshot judging failed, plain scrape", number=number, exc_info=True)
@@ -2098,7 +2208,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         """比对出错时的退路: 不问大模型、不定冲突, 只把网上没有值、只有旧 NFO 有值的字段补上 (用户锁着的字段不碰)."""
         site_raw = self._evidence(result)
         site_results = {key: MediaMetadata.model_validate(value) for key, value in site_raw.items()}
-        for c in reconcile(nfo, result.metadata if site_raw else None, site_results, None):
+        for c in reconcile(
+            nfo,
+            result.metadata if site_raw else None,
+            site_results,
+            None,
+            self._other_film(result),
+            result.evidence_fill_sites,
+        ):
             if c.verdict is Verdict.NFO_ONLY and c.field not in skip:
                 fill_from_nfo(result.metadata, c)
         result.field_sources.update(result.metadata.field_sources)
@@ -2120,6 +2237,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         skip: Collection[MetadataField] = (),
         written: Mapping[str, Mapping[str, Any]] | None = None,
         adopted: Collection[str] = (),
+        other_film: Mapping[str, MediaMetadata] | None = None,
+        fill_sites: Mapping[str, Sequence[str]] | None = None,
     ) -> tuple[list[FieldComparison], list[FieldComparison], ImportOutcome]:
         """用 ``site_raw`` 里的站点数据与旧 NFO 逐字段比对、裁决, 并改写 ``metadata``; 返回 (比对, 冲突, 结果).
 
@@ -2182,7 +2301,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 screen = dataclasses.replace(screen, original=full_nfo_names)
             if screen.dropped:
                 nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
-        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order)
+        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order, other_film, fill_sites)
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
         # 规则 1 (演员别名归一后相同) 先定, 余下的交给大模型; 大模型没定下的演员再套兜底规则.
         rulings, asked = await apply_conflict_rules(conflicts, ctx)
@@ -2283,6 +2402,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if male_removed or tidy.removed:
             tidy = merge_tidy(tidy, male_removed)
             self._record_actor_tidy(outcome, tidy, full_nfo_names)
+        if screen is not None and screen.dropped:
+            # 去掉的旧 NFO 独有演员只留判定记录用户看不到: 同一行转待审 (取值不变, 仍是网上名单).
+            c_act = next((c for c in comparisons if c.field is MetadataField.ACTORS), None)
+            flag_legacy_only_pending(
+                outcome, screen.unsupported, screen.original or full_nfo_names, c_act.online if c_act else None
+            )
         if MetadataField.ACTORS not in skip and online_found and adopted:
             # 用户采纳过的人 (人工决定) 在任何裁决下都进名单; 男演员过滤照样生效, 留痕.
             before = [a.name for a in metadata.actors]
@@ -2369,6 +2494,42 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 and listed(entry["name"])
             ):
                 entry["status"] = str(CostarStatus.ADOPTED)
+
+    async def _sync_rule_reviews(
+        self,
+        meta: Metadata,
+        result: AggregateResult,
+        held_by_lock: Collection[Any],
+        preserved_by_scope: Collection[Any],
+        scope: Any,
+    ) -> None:
+        """(fork) 聚合规则转人工审的字段 (发售日单一来源、版次待定) 落成待审行; 没有旧 NFO 也建, 这次不再成立的旧规则行撤掉."""
+        if meta.id is None:
+            return
+        locked = {str(name) for name in meta.locked_fields}
+        skip = {
+            MetadataField(str(name))
+            for name in (*held_by_lock, *preserved_by_scope, *(scope.keep_fields if scope.active else ()))
+            if str(name) in _RULE_REVIEW_FIELDS
+        }
+        skip |= {f for f in (MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS) if str(f) in locked}
+        reviews = [
+            NfoFieldReview(
+                metadata_id=0,
+                field=MetadataField(item["field"]),
+                status=NfoReviewStatus.PENDING,
+                choice=None,
+                nfo_value=item["alternative"],
+                online_value=item["value"],
+                evidence=dict(item["evidence"]),
+                confidence=None,
+                reason=item["reason"],
+            )
+            for item in result.rule_reviews
+        ]
+        await self._repo.sync_rule_reviews(
+            meta.id, reviews, managed=(MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS), skip=skip
+        )
 
     @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:
@@ -2554,6 +2715,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             unmask=unmask,
             written=written_raw(result.raw),
             adopted=result.adopted_costars,
+            other_film=self._other_film(result),
+            fill_sites=result.evidence_fill_sites,
         )
         self._add_duplicate_costars(result, outcome)
         if memo is not None:
@@ -2602,6 +2765,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                             "comparisons": {},
                             "differences": [],
                             "needs_review": False,
+                            "reason": NARROWED_REASON,
                         }
                         for site in sorted(others)
                     }
@@ -2619,7 +2783,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                                 IDENTITY_MARK: identity_mark(
                                     "excluded",
                                     stamp,
-                                    {"site": base_site(key), "conflicts_with": sorted(consistent), "dimensions": []},
+                                    {
+                                        "site": base_site(key),
+                                        "conflicts_with": sorted(consistent),
+                                        "dimensions": [],
+                                        "reason": NARROWED_REASON,
+                                    },
                                 ),
                             }
                     result.identity_raw.update(narrowed.identity_raw)
@@ -2632,6 +2801,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     result.field_disagreements = narrowed.field_disagreements
                     # 窄化重聚合不跑第三段: 原先靠兜底来源补上的字段随之消失, 任务结果不能再显示它们被采用.
                     result.actor_sources = dict(narrowed.actor_sources)
+                    result.evidence_fill_sites = dict(narrowed.evidence_fill_sites)
                     result.rescue_fields, result.rescue_notes, result.rescue_accepted = {}, [], []
                     result.costars = []
                     for entry in result.rescue_report:
@@ -2651,6 +2821,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         unmask=unmask,
                         written=written_raw(result.raw),
                         adopted=result.adopted_costars,
+                        other_film=self._other_film(result),
+                        fill_sites=narrowed.evidence_fill_sites,
                     )
                     self._add_duplicate_costars(result, outcome)
                     note = narrowed_note(consistent, others)
@@ -2889,11 +3061,82 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         result.costars = []
         return True, outcome
 
+    async def _record_year_namesakes(self, result: AggregateResult, number: str) -> None:
+        """来源给的同名区分年份 (``高瀬りな2020``, 入口已去年份, 原写法在 ``field_notes["actor_years"]``) 的落点:
+
+        - 去年份后的名字只命中一位演员: 有佐证 (这个年份写法已是他的别名, 或他在别的影片的来源快照里也写成同一个写法) 才并进他,
+          带年份的原写法统一成全角括号 (``名字（2013）``, ``alias_clean`` 放行) 存成别名; 没有佐证记「演员重名」待审, 不自动加;
+        - 命中多位同名异人: 不并进任何一位, 记一条「演员重名」待审 (列出各同名演员, 原写法写在理由里); 聚合已把带年份的写法留在结果里;
+        - 没命中: 什么都不做 (新建的演员用去年份的名字).
+        失败只记日志, 不挡刮削."""
+        for entry in result.field_notes.get("actor_years", []):
+            original = entry.split(":", 2)[-1]
+            names = scrub_actor_name(original).names
+            if len(names) != 1:
+                continue
+            alias = year_alias(original, names[0])
+            try:
+                hits = await self._repo.actor_name_candidates(names[0])
+                if len(hits) == 1:
+                    if await self._repo.actor_year_form_evidence(hits[0][0], {original, alias}, number):
+                        await self._repo.add_actor_alias_row(hits[0][0], alias)
+                    else:
+                        await self._repo.add_pending_facet_dedup(
+                            FacetGroupDraft(
+                                kind=FacetKind.ACTOR,
+                                names=[hits[0][1]],
+                                reason=(
+                                    f"{number} 的来源写作「{original}」(同名区分年份); 去掉年份后「{names[0]}」只命中一位演员 "
+                                    f"(id {hits[0][0]}), 但没有作品重合等佐证, 没有自动并入"
+                                ),
+                                source=FacetDedupSource.RULE,
+                            )
+                        )
+                elif len(hits) > 1:
+                    display = list(dict.fromkeys(name for _, name in hits))
+                    if len(display) > 1:
+                        await self._repo.add_pending_facet_dedup(
+                            FacetGroupDraft(
+                                kind=FacetKind.ACTOR,
+                                names=display,
+                                reason=(
+                                    f"{number} 的来源写作「{original}」(同名区分年份); 去掉年份后「{names[0]}」命中 "
+                                    f"{len(hits)} 位演员 (id {', '.join(str(i) for i, _ in hits)}), 没有并入任何一位"
+                                ),
+                                source=FacetDedupSource.RULE,
+                            )
+                        )
+                    else:
+                        current().warning(
+                            "year namesake: same display name on several actors",
+                            name=names[0],
+                            ids=[i for i, _ in hits],
+                        )
+            except Exception as error:
+                current().warning("year namesake record failed", name=original, error=str(error))
+
     async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
         """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
         found = await self._repo.actor_entities_with_ambiguity(names)
+        confirmed = await self._repo.actor_gender_confirmed_names(
+            [name for name, (_, gender, ambiguous) in found.items() if gender is ActorGender.MALE and not ambiguous]
+        )
+        # 只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员).
+        flagged = {
+            actor_id
+            for actor_id, flag in (
+                await self._repo.actor_performer_flags(sorted({i for ids, _, _ in found.values() for i in ids}))
+            ).items()
+            if flag.level == FlagLevel.CONFIRMED
+        }
         return {
-            name: ActorEntity(ids=ids, gender=gender, ambiguous=ambiguous)
+            name: ActorEntity(
+                ids=ids,
+                gender=gender,
+                ambiguous=ambiguous,
+                gender_confirmed=name in confirmed,
+                protected=bool(ids & flagged),
+            )
             for name, (ids, gender, ambiguous) in found.items()
         }
 

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..crawlers.editions import EditionBasis, EditionKind, has_special_suffix, special_marker, url_cid
+from ..crawlers.editions import EditionBasis, EditionKind, has_special_suffix, source_edition, special_marker, url_cid
 from ..crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from ..enums import MetadataField
 from ..observability import current
@@ -35,14 +35,22 @@ def has_special_edition(
     result: AggregatedMetadata,
     fetched: Mapping[str, MediaMetadata | None],
     allowed_sites: Collection[str] | None = None,
+    kinds: Mapping[str, EditionKind] | None = None,
 ) -> bool:
-    """标题或片长的取值来源选中的是特典版商品 (``allowed_sites`` 给出时, 来源站名去掉语言后缀后要在其中)."""
+    """标题或片长的取值来源选中的是特典版商品 (``allowed_sites`` 给出时, 来源站名去掉语言后缀后要在其中).
+
+    (fork) ``kinds`` 是引擎按标题标记 / 商品编号后缀 / 片长给每个快照判的版次 (``edition_decision``): 取值来源的快照被判为
+    特典版就算, 不管是哪个站给出的 (原先只认 DMM / r18dev 自己标的版次).
+    """
     for field in (MetadataField.TITLE, MetadataField.RUNTIME):
         source = result.field_sources.get(field)
+        if source is not None and kinds is not None and kinds.get(source) is EditionKind.SPECIAL:
+            return True
         if source is not None and allowed_sites is not None and source.split(":", 1)[0] not in allowed_sites:
             continue
         snapshot = fetched.get(source) if source is not None else None
-        if snapshot is not None and snapshot.edition is not None and snapshot.edition.kind is EditionKind.SPECIAL:
+        own = source_edition(snapshot.edition) if snapshot is not None else None
+        if own is not None and own.kind is EditionKind.SPECIAL:
             return True
     return False
 
@@ -52,12 +60,13 @@ def apply_special_edition_tag(
     fetched: Mapping[str, MediaMetadata | None],
     *,
     allowed_sites: Collection[str] | None = None,
+    kinds: Mapping[str, EditionKind] | None = None,
 ) -> bool:
     """需要时把「特典版」追加到标签末尾 (已有则不重复); 返回是否追加.
 
     ``allowed_sites`` 是标签字段链上的站 (``field_blacklist[tags]`` 剔除的站不在其中): 给出特典版的站不在链上时不加, 与别的标签一样受字段黑名单约束.
     """
-    if SPECIAL_EDITION_TAG in result.tags or not has_special_edition(result, fetched, allowed_sites):
+    if SPECIAL_EDITION_TAG in result.tags or not has_special_edition(result, fetched, allowed_sites, kinds):
         return False
     result.tags = [*result.tags, SPECIAL_EDITION_TAG]
     return True
