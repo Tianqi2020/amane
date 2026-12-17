@@ -657,13 +657,21 @@ def test_launch_blocker_decisions() -> None:
     assert _blocker(idle=None) is StopReason.USER_ACTIVE  # 读不到空闲时长: 不放行
 
 
+def test_zero_idle_minutes_skips_only_the_idle_duration_check() -> None:
+    from amane.forum.errors import StopReason
+
+    assert _blocker(minutes=0, idle=0.0) is None  # 刚有输入也放行
+    assert _blocker(minutes=0, idle=None) is None  # 读不到空闲时长也无所谓
+    assert _blocker(minutes=0, state="locked", idle=0.0) is StopReason.SCREEN_LOCKED  # 锁屏照常判
+    assert _blocker(minutes=0, state="busy", idle=3600.0) is StopReason.USER_ACTIVE  # 全屏照常判
+
+
 @pytest.mark.parametrize(
     ("mode", "platform", "minutes"),
     [
         (ForumWindowMode.OFFSCREEN, "linux", 10),
         (ForumWindowMode.VISIBLE, "win32", 10),
         (ForumWindowMode.HEADLESS, "win32", 10),
-        (ForumWindowMode.OFFSCREEN, "win32", 0),  # 0 = 不检查
     ],
 )
 def test_launch_blocker_only_applies_to_offscreen_on_windows(

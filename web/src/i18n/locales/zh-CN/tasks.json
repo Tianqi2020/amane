@@ -621,8 +621,8 @@
         "login_required": "已停止: 论坛登录已失效, 请到设置 > 论坛点「登录」",
         "challenge_required": "已停止: 人机验证没有通过, 请到设置 > 论坛点「登录」过一次验证",
         "browser_busy": "已跳过: 登录窗口正在使用浏览器",
-        "user_active": "已推迟: 你正在用电脑, 15 分钟后自动再试",
-        "screen_locked": "已推迟: 屏幕已锁定, 15 分钟后自动再试",
+        "user_active": "已推迟: 你正在用电脑 (手动搜索也要等你离开电脑才会跑), 15 分钟后自动再试",
+        "screen_locked": "已推迟: 屏幕已锁定 (手动搜索也要等你离开电脑才会跑), 15 分钟后自动再试",
         "browser_unavailable": "已停止: 浏览器起不来 (没装 camoufox 或没有显示环境)",
         "too_many_failures": "已停止: 连续失败太多",
         "disabled": "已停止: 总开关被关掉"
