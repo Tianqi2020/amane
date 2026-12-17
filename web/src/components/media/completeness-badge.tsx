@@ -4,7 +4,10 @@ import { useTranslation } from "react-i18next";
 import type { CompletenessItem, MetadataListItem } from "@/client/types.gen";
 import { OverlayChip, OverlayChipLabel } from "@/components/media/overlay-chip";
 
-type CompletenessMarks = Pick<MetadataListItem, "missing" | "missing_source_none">;
+type CompletenessMarks = Pick<
+  MetadataListItem,
+  "missing" | "missing_source_none" | "actors_unknown"
+>;
 
 /** 悬停提示: 缺哪几项, 其中来源本来就没有的单独标出. */
 function MissingList({ marks }: { marks: CompletenessMarks }) {
@@ -20,6 +23,9 @@ function MissingList({ marks }: { marks: CompletenessMarks }) {
           <List.Item key={item}>
             {t(`completeness.items.${item}`)}
             {sourceNone.has(item) ? ` (${t("completeness.sourceNone")})` : ""}
+            {item === "actors" && marks.actors_unknown
+              ? ` (${t("completeness.actorsUnknown.label")}: ${t(`completeness.actorsUnknown.${marks.actors_unknown}`)})`
+              : ""}
           </List.Item>
         ))}
       </List>
