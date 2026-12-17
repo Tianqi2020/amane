@@ -1695,6 +1695,11 @@ class FacetDedupSource(StrEnum):
     CAST_NAME = "cast_name"
     """演员刮削时, 库里这位演员影片的网上出演名单写的是站点页面上的名字、而这个名字是库里另一位演员: 只记待审, 不自动合并
     (名字相近的不自动合并; 合并时用现艺名, 旧署名存为别名)."""
+    LLM_UNDECIDED = "llm_undecided"  # (fork)
+    """系列候选问过大模型 (主批 + 补送) 仍没有结论、或大模型判不同但把握不足: 进审核页等人看, 但不挡落盘 (``unresolved._pending_facet_reviews``)."""
+    AUTO_DISTINCT = "auto_distinct"  # (fork)
+    """程序判定「不是同一个」的记录 (系列: 两边各有 DMM 系列编号且互不相同, 或大模型明确判不同), 状态记 ``rejected``.
+    不是用户的驳回: 不算进 ``list_facet_dedup_declined`` (不改变用户驳回的语义), 每轮查重重新核对依据, 依据没了就撤回 (``withdrawn``) 再重新判."""
 
 
 class FacetDedupReview(SQLModel, table=True):

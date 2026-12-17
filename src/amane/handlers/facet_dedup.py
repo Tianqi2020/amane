@@ -26,7 +26,7 @@
 import asyncio
 import re
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
@@ -91,6 +91,9 @@ __all__ = [
 ]
 
 _BATCH = 300
+_BATCH_CHARS = 12000
+"""补送那一轮每批名字 (含附带片名) 的总字数上限, 与主批 (300 个名字) 的体量相当."""
+_LLM_DISTINCT = "大模型判定不同"
 _MIN_AFFIX = 3
 _MAX_CANDIDATE = 8
 """规则候选一组最多这么多个名字; 更多的前后缀撞车太含糊, 留给大模型从整份名单里判断."""
@@ -540,6 +543,39 @@ def mask_auto_verdict(match: MaskMatch, names: Sequence[str], evidence: SeriesEv
     )
 
 
+_STATE_NOT_SENT = "not_sent"
+_STATE_FAILED = "failed"
+_STATE_SILENT = "silent"
+_STATE_TWICE = "twice"
+_STATE_AUTO_OFF = "auto_off"
+_STATE_LOWCONF = "lowconf"
+_STATE_SHARED = "shared"
+_STATE_REASON = {
+    _STATE_NOT_SENT: "名字相近, 没有送大模型 (没配大模型或这次是自动查重), 需要人工确认",
+    _STATE_FAILED: "名字相近, 送大模型但这一批请求失败 / 答复无法解析, 需要人工确认",
+    _STATE_SILENT: "名字相近, 大模型没给结论 (没成组也没判不同), 需要人工确认",
+    _STATE_TWICE: "名字相近, 大模型两次都没给结论 (主批一次、补送一次), 需要人工确认",
+    _STATE_AUTO_OFF: "名字相近, 大模型判不同, 但自动合并 / 判定已关闭, 需要人工确认 (模型理由: {})",
+    _STATE_LOWCONF: "名字相近, 大模型判不同但把握不足 ({}), 需要人工确认 (模型理由: {})",
+    _STATE_SHARED: "名字相近, 大模型判不同, 但两边有相同的 DMM 系列编号 ({}), 需要人工确认 (模型理由: {})",
+}
+_UNDECIDED_STATES = frozenset({_STATE_SILENT, _STATE_TWICE, _STATE_LOWCONF})
+"""问过大模型却没有结论的状态: 进审核页 (来源 ``llm_undecided``), 但不挡落盘."""
+
+
+def _answered(group: frozenset[str], answer: Sequence[FacetGroup]) -> bool:
+    """大模型对这组候选有回答: 判成同一个 (答复里有一组与它重叠两个以上名字) 或明确判不同 (``different`` 项正是这一组)."""
+    return any(
+        (g.different and frozenset(g.names) == group) or (not g.different and len(group & set(g.names)) >= 2)
+        for g in answer
+    )
+
+
+def _different_last(answer: Sequence[FacetGroup]) -> list[FacetGroup]:
+    """先处理成组的、后处理判不同的 (同一份答复里不会既判同一个又判不同)."""
+    return [g for g in answer if not g.different] + [g for g in answer if g.different]
+
+
 class _Run:
     """一次查重的累计: 结果计数、待审草稿与要同步 NFO 的改名."""
 
@@ -556,6 +592,17 @@ class _Run:
         """汉字名字的外部读音 (复用给大模型组的自动合并前核对)."""
         self.merged: set[str] = set()
         """本次已自动合并掉的名字."""
+        self.distinct_groups: set[frozenset[str]] = set()
+        """(fork) 本轮判为「不同」的候选组 (编号 / 大模型), 差一两个字的步骤不再提它们."""
+        self.group_state: dict[frozenset[str], str] = {}
+        self.llm_reasons: dict[frozenset[str], str] = {}
+        self.group_note: dict[frozenset[str], tuple[str, tuple[str, ...]]] = {}
+        """(fork) 大模型判不同却没能记下来的候选组 → (状态, 理由里要填的内容)."""
+        self.llm_keep: set[frozenset[str]] = set()
+        """(fork) 自动合并 / 判定关闭时, 大模型判不同的候选组 → 模型理由 (进待审时附上)."""
+        self.paren_pairs: set[frozenset[str]] = set()
+        self.llm_distinct: dict[frozenset[str], str] = {}
+        """(fork) 大模型明确判「不是同一个」的候选组 → 记录的依据 (本轮新判的; 依据见 ``_take_llm_distinct``)."""
         self.composite_info: dict[str, tuple[str, str]] = {}
         """(fork) 复合名 → (状态, 内容): conflict = 原值对不上 (内容是原值); ok = 按原值拆完应为 (内容); declined = 用户驳回过."""
         self.settled: set[str] = set()
@@ -1059,6 +1106,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 continue
             if self._distinct_genres(names) or self._id_conflict(run, names):
                 continue
+            if any(set(names) <= known for known in run.distinct_groups):
+                continue  # 已判过不同 (DMM 编号互不相同 / 大模型明确判不同), 不再当「差一两个字」提
             if any(set(names) <= set(draft.names) for draft, _counts in run.pending):
                 continue
             found = [r for pair, rs in reasons.items() if set(pair.split("\0")) <= keys for r in rs]
@@ -1299,7 +1348,11 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             group for group in await self._variant_groups(run, entities, declined) if group not in candidates
         )
         evaluated: set[frozenset[str]] = set()
+        sent: set[frozenset[str]] = set()  # 已随某一批送去大模型的候选组 (答复失败的批不重送)
+        silent: set[frozenset[str]] = set()  # 系列: 主批送过、大模型没回答的候选组
         consumed: set[str] = set()
+        if run.kind == FacetKind.SERIES:
+            candidates = await self._settle_distinct_series(run, entities, candidates)
         if self._grouper is None or run.auto_only_key:
             run.result.llm_unconfigured = self._grouper is None
         else:
@@ -1308,6 +1361,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 batch = ordered[start : start + _BATCH]
                 names = {entity.name for entity in batch}
                 hints = [group for group in candidates if group <= names]
+                sent.update(hints)
                 answer = await self._grouper.group(
                     run.kind,
                     [DedupItem(name=e.name, count=e.count, prefixes=tuple(e.prefixes)) for e in batch],
@@ -1318,8 +1372,44 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                     continue
                 run.result.llm_used = True
                 evaluated.update(hints)
-                for group in answer:
-                    await self._handle_llm_group(run, group, by_name, declined, consumed)
+                for group in _different_last(answer):
+                    await self._handle_llm_group(run, group, by_name, declined, consumed, hints)
+                if run.kind == FacetKind.SERIES:
+                    silent.update(g for g in hints if g not in run.variants and not _answered(g, answer))
+            # 候选组的名字散在不同批里 (按比对键排序切批, 相近但不同头的名字不会排在一起): 逐组单独送一轮, 不能让它们一直没人判.
+            # 系列: 主批送过但大模型没回答的候选 (没成组也没判不同) 并进这一轮再问一次
+            unsent = [group for group in candidates if group not in sent and group not in run.variants]
+            for group in sorted(silent, key=sorted):
+                if group not in unsent:
+                    unsent.append(group)
+            for batch_groups in self._group_batches(unsent, lambda n: self._name_cost(run, n)):
+                members = sorted({name for group in batch_groups for name in group if name in by_name})
+                answer = await self._grouper.group(
+                    run.kind,
+                    [
+                        DedupItem(
+                            name=n,
+                            count=by_name[n].count,
+                            prefixes=tuple(by_name[n].prefixes),
+                            titles=tuple(t[:40] for t in run.evidence.titles.get(n, ())[:3]),
+                        )
+                        for n in members
+                    ],
+                    [sorted(group) for group in batch_groups],
+                )
+                if answer is None:
+                    run.result.llm_failed = True
+                    run.group_state.update(dict.fromkeys(batch_groups, _STATE_FAILED))
+                    continue
+                run.result.llm_used = True
+                sent.update(batch_groups)
+                evaluated.update(batch_groups)
+                for group in _different_last(answer):
+                    await self._handle_llm_group(run, group, by_name, declined, consumed, batch_groups)
+                for g in batch_groups:
+                    if not _answered(g, answer):
+                        run.group_state[g] = _STATE_TWICE if g in silent else _STATE_SILENT
+        await self._sync_llm_distinct(run, entities)
         # 写法变体组一律进审核: 不受大模型「看过没分组 / 吃掉其中一个」的影响; 已被自动合并掉的名字除外,
         # 已有一条待审组完全包含它的 (如大模型给出的同一组) 不重复提.
         for group in run.variants:
@@ -1352,18 +1442,189 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                     )
                     consumed.update(live)
         for group in candidates:
-            if group in run.variants or group in evaluated or group & consumed:
+            # 系列: 大模型看过却既没成组、也没明确判不同的候选 = 拿不准 (提示词要求拿不准的不要出现), 仍进待审; 其它分类沿用「看过没分组就不再提」
+            seen = group in evaluated and run.kind != FacetKind.SERIES
+            if group in run.variants or seen or group & consumed or group in run.llm_distinct:
                 continue
             members = self._ranked(run.kind, [by_name[name] for name in group])
             counts = {e.name: e.count for e in members}
+            state = run.group_state.get(group)
+            note = run.group_note.get(group)
+            if state is None:
+                if note is not None:
+                    state = note[0]
+                elif run.llm_reasons.get(group):
+                    state = _STATE_AUTO_OFF
+                elif group in sent:
+                    state = _STATE_FAILED  # 随批送出但那一批答复失败 (非系列分类只会走到这里)
+                else:
+                    state = _STATE_NOT_SENT
+            reason = _STATE_REASON[state]
+            if state == _STATE_AUTO_OFF:
+                reason = reason.format(run.llm_reasons.get(group, ""))
+            elif note is not None and state == note[0]:
+                reason = reason.format(*note[1])
+            undecided = state in _UNDECIDED_STATES and self._ids_disjoint_or_missing(run, group)
+            if undecided:
+                reason += "（不挡落盘）"
+            elif state in _UNDECIDED_STATES:
+                reason += "; 两边有相同的 DMM 系列编号, 仍挡落盘"  # 编号有交集的组不能当「没结论」放行
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=[e.name for e in members],
                 suggested_canonical=self._canonical(run.kind, members),
-                reason="名字相近, 需要人工确认",
-                source=FacetDedupSource.RULE,
+                reason=reason,
+                source=FacetDedupSource.LLM_UNDECIDED if undecided else FacetDedupSource.RULE,
             )
             run.pending.append((draft, counts))
+
+    @staticmethod
+    def _group_batches(
+        groups: Sequence[frozenset[str]], cost: Callable[[str], int] = lambda _name: 0
+    ) -> list[list[frozenset[str]]]:
+        """候选组按顺序装进批, 每组完整地在一批里; 一批的名字总数不超过 ``_BATCH``, 名字 (含附带片名) 的总字数不超过 ``_BATCH_CHARS``."""
+        batches: list[list[frozenset[str]]] = []
+        current: list[frozenset[str]] = []
+        names: set[str] = set()
+        chars = 0
+        for group in groups:
+            added = sum(cost(n) for n in group - names)
+            if current and (len(names | group) > _BATCH or chars + added > _BATCH_CHARS):
+                batches.append(current)
+                current, names, chars = [], set(), 0
+                added = sum(cost(n) for n in group)
+            current.append(group)
+            names |= group
+            chars += added
+        if current:
+            batches.append(current)
+        return batches
+
+    @staticmethod
+    def _name_cost(run: _Run, name: str) -> int:
+        """一个名字送进补送批的字数: 名字本身加前缀、影片数的开销, 再加最多 3 个片名 (每个截 40 字)."""
+        return len(name) + 16 + sum(len(t[:40]) for t in run.evidence.titles.get(name, ())[:3])
+
+    @staticmethod
+    def _id_guard(run: _Run, names: Sequence[str]) -> str | None:
+        """按编号判不同前的护栏 (命中就不凭编号判, 交大模型): 返回命中的说明, 没命中为 ``None``.
+
+        - 组里某个系列的影片片名全都包含组内另一个更长的系列名 (系列名是片名的一部分: 01~09 连号, DMM 把其中几部另登了编号).
+        同一条番号线 (影片番号前缀有交集) 的不拦: 同片商、同番号线的系列按编号判不同是已定的口径 (改名后 DMM 重新登记编号是已知代价)."""
+        keys = {n: match_key(n) for n in names}
+        for short in names:
+            titles = [match_key(t) for t in run.evidence.titles.get(short, ())]
+            if not titles:
+                continue
+            for long in names:
+                if long != short and len(keys[long]) > len(keys[short]) and all(keys[long] in t for t in titles):
+                    return f"护栏A: 「{short}」下的片名都含「{long}」"
+        return None
+
+    @classmethod
+    def _distinct_by_dmm_id(cls, run: _Run, names: Sequence[str]) -> str | None:
+        """组里每个名字都有 DMM 写法与系列名逐字一致的系列编号, 且任意两个名字的编号都不相交 (没有命中护栏): 返回依据 (两边的编号与片商), 否则 ``None``.
+
+        只认逐字一致得来的编号 (``run.wildcard_ids`` 里的通配编号是循环证据, 不算)."""
+        exact = {n: run.series_ids.get(n, set()) - run.wildcard_ids.get(n, set()) for n in names}
+        if not all(exact.values()):
+            return None
+        if any(a & b for i, a in enumerate(exact.values()) for b in list(exact.values())[i + 1 :]):
+            return None
+        if cls._id_guard(run, names) is not None:
+            return None
+        parts = []
+        for name in names:
+            studios = "、".join(sorted(run.series_studios.get(name, set()))) or "无片商"
+            parts.append(f"「{name}」DMM 系列编号 {'、'.join(sorted(exact[name]))} (片商 {studios})")
+        return "DMM 系列编号互不相同 (DMM 写法与系列名逐字一致): " + "; ".join(parts)
+
+    @staticmethod
+    def _ids_disjoint_or_missing(run: _Run, names: Iterable[str]) -> bool:
+        """名字的 DMM 系列编号没有相交的 (没有编号的不算): 大模型判不同的记录的依据核对."""
+        ids = [run.series_ids[n] for n in sorted(names) if run.series_ids.get(n)]
+        return not any(a & b for i, a in enumerate(ids) for b in ids[i + 1 :])
+
+    async def _settle_distinct_series(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], candidates: list[frozenset[str]]
+    ) -> list[frozenset[str]]:
+        """(fork) 系列规则候选 (前后缀 / 高相似名字对: 一边比另一边多出整段字) 里, 两边各有逐字一致的 DMM 系列编号且互不相同的, 是 DMM 登记的两个系列:
+        不进待审, 记一条程序判定「不同」的记录 (``source=auto_distinct``, 可追溯, 不算用户驳回). 命中护栏 (``_id_guard``) 的不凭编号判, 交大模型.
+        每轮先核旧记录的依据 (名字还在、编号不相交; 大模型判的还要不是变体 / 括号注记), 成立的才用来过滤候选, 不成立的当轮就撤回、这一组重新判.
+        写法变体 / 括号注记写法 (这类 DMM 有时重新登记编号) 不在这里判. 返回剩下的候选."""
+        run.paren_pairs = set(paren_note_pairs(entities))
+        live = {e.name for e in entities}
+        records: dict[frozenset[str], str] = {}
+        kept: list[frozenset[str]] = []
+        for group in candidates:
+            skip = group in run.variants or group in run.paren_pairs
+            why = None if skip else self._distinct_by_dmm_id(run, sorted(group))
+            if why is None:
+                kept.append(group)
+            else:
+                records[group] = why
+        existing = await self._repo.list_auto_distinct(run.kind)
+        valid = {
+            frozenset(r.names): r.reason
+            for r in existing
+            if r.reason.startswith(_LLM_DISTINCT)
+            and frozenset(r.names) <= live
+            and frozenset(r.names) not in run.variants
+            and frozenset(r.names) not in run.paren_pairs
+            and self._ids_disjoint_or_missing(run, r.names)
+        }
+        run.llm_keep = set(valid)
+        run.llm_distinct = (
+            dict(valid) if self._config.auto_merge else {}
+        )  # 自动判定关闭后不再用旧的大模型判不同去过滤候选
+        run.distinct_groups.update(records)
+        run.distinct_groups.update(run.llm_distinct)
+        added, withdrawn = await self._repo.sync_auto_distinct(run.kind, records, keep=set(valid))
+        run.result.auto_distinct += added
+        run.result.distinct_withdrawn += withdrawn
+        return [g for g in kept if g not in run.llm_distinct]
+
+    def _take_llm_distinct(
+        self,
+        run: _Run,
+        group: FacetGroup,
+        by_name: dict[str, FacetDedupEntity],
+        hints: Sequence[frozenset[str]],
+        consumed: set[str],
+    ) -> None:
+        """大模型对一组候选明确判「不同」: 是这一轮送去的候选组 (不是写法变体 / 括号注记), 与本轮已判成同一个的组没有交集, 把握度够,
+        且没有 DMM 系列编号相同的证据 (不能让大模型的「不同」盖过编号相同) 才记下来. 自动合并 / 判定关闭时不记, 带上模型理由进待审."""
+        names = frozenset(name for name in group.names if name in by_name)
+        if names not in hints or names in run.variants or names in run.paren_pairs or names & consumed:
+            return
+        if not self._ids_disjoint_or_missing(run, names):
+            shared = sorted(set.intersection(*(run.series_ids.get(n, set()) for n in names)) or {"编号有交集"})
+            run.group_note[names] = (_STATE_SHARED, ("、".join(shared), group.reason or "(没写理由)"))
+            return
+        if group.confidence < self._config.min_confidence:
+            run.group_note[names] = (
+                _STATE_LOWCONF,
+                (f"{group.confidence:.2f} < {self._config.min_confidence:.2f}", group.reason or "(没写理由)"),
+            )
+            return
+        if not self._config.auto_merge:
+            run.llm_reasons[names] = group.reason or "(没写理由)"
+            return
+        run.llm_distinct[names] = f"{_LLM_DISTINCT}(把握 {group.confidence:.2f}): {group.reason}"
+
+    async def _sync_llm_distinct(self, run: _Run, entities: Sequence[FacetDedupEntity]) -> None:
+        """大模型判不同的记录落库 (旧记录的依据在 ``_settle_distinct_series`` 里已核过); 本轮 DMM 编号判的记录保留."""
+        if run.kind != FacetKind.SERIES:
+            return
+        records: dict[frozenset[str], str] = dict(run.llm_distinct)
+        for row in await self._repo.list_auto_distinct(run.kind):
+            names = frozenset(row.names)
+            if not row.reason.startswith(_LLM_DISTINCT):
+                records[names] = row.reason
+        run.distinct_groups.update(records)
+        added, withdrawn = await self._repo.sync_auto_distinct(run.kind, records, keep=run.llm_keep)
+        run.result.auto_distinct += added
+        run.result.distinct_withdrawn += withdrawn
 
     @staticmethod
     def _has_variant_evidence(run: _Run, names: Sequence[str]) -> bool:
@@ -1388,7 +1649,11 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         by_name: dict[str, FacetDedupEntity],
         declined: Sequence[frozenset[str]],
         consumed: set[str],
+        hints: Sequence[frozenset[str]] = (),
     ) -> None:
+        if group.different:
+            self._take_llm_distinct(run, group, by_name, hints, consumed)
+            return
         names = [name for name in dict.fromkeys(group.names) if name in by_name]
         if (
             len(names) < 2

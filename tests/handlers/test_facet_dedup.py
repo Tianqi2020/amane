@@ -1906,3 +1906,525 @@ async def test_composite_origin_without_unified_parent_is_not_decided_by_the_eng
 
     assert "Jukujo Bank/Emmanuelle" in await _entity_names(repo)
     assert (await _rule_targets(repo, FacetKind.STUDIO))["熟女バンク/熟女卍"] == "Jukujo Bank/Emmanuelle"
+
+
+# ---- 系列「名字相近」: DMM 系列编号互不相同 -> 程序判不同 / 候选组完整送大模型 ----
+
+
+async def _rows(repo: Repository, *statuses: FacetDedupStatus) -> list[Any]:
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=list(statuses) or None)
+    return rows
+
+
+async def _set_series_id(repo: Repository, number: str, series_id: str) -> None:
+    async with repo._write_session() as session:
+        from sqlmodel import col, select
+
+        row = (await session.exec(select(Metadata).where(col(Metadata.number) == number))).one()
+        raw = dict(row.raw or {})
+        dmm = dict(raw["dmm"])
+        dmm["series_id"] = series_id
+        raw["dmm"] = dmm
+        row.raw = raw
+        session.add(row)
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_similar_series_with_different_exact_dmm_ids_are_recorded_as_distinct_not_pending(
+    repo: Repository,
+) -> None:
+    await _series_films(
+        repo,
+        [
+            ("AAA-1", "円女交際", "t", "219918"),
+            ("BBB-1", "素人円女交際", "t", "4306717"),
+            ("BBB-2", "素人円女交際", "t", "4306717"),
+        ],
+    )
+
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    assert result.result is not None and result.result.pending == 0 and result.result.auto_distinct == 1
+    assert await _rows(repo, FacetDedupStatus.PENDING) == []
+    [row] = await _rows(repo, FacetDedupStatus.REJECTED)
+    assert row.source is FacetDedupSource.AUTO_DISTINCT
+    assert sorted(row.names) == ["円女交際", "素人円女交際"]
+    assert "219918" in row.reason and "4306717" in row.reason and "逐字一致" in row.reason
+    assert (await repo.list_facet_dedup_declined(FacetKind.SERIES)) == []  # 不算用户驳回
+    assert len(await _entity_names(repo, FacetKind.SERIES)) == 2
+
+    again = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert again.result is not None and again.result.auto_distinct == 0 and again.result.distinct_withdrawn == 0
+    assert len(await _rows(repo, FacetDedupStatus.REJECTED)) == 1  # 依据还成立: 沿用, 不重复记
+
+
+@pytest.mark.asyncio
+async def test_distinct_record_is_withdrawn_when_the_evidence_goes_away(repo: Repository) -> None:
+    await _series_films(repo, [("AAA-1", "円女交際", "t", "219918"), ("BBB-1", "素人円女交際", "t", "4306717")])
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert len(await _rows(repo, FacetDedupStatus.REJECTED)) == 1
+
+    async with repo._write_session() as session:  # 刮削把 DMM 编号清掉了
+        from sqlmodel import col, select
+
+        for meta in (await session.exec(select(Metadata).where(col(Metadata.number).in_(["AAA-1", "BBB-1"])))).all():
+            meta.raw = {}
+            session.add(meta)
+        await session.commit()
+    result = await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    assert result.result is not None and result.result.distinct_withdrawn == 1
+    assert await _rows(repo, FacetDedupStatus.REJECTED) == []
+    [withdrawn] = await _rows(repo, FacetDedupStatus.WITHDRAWN)
+    assert "依据不再成立" in withdrawn.reason
+    [pending] = await _rows(repo, FacetDedupStatus.PENDING)  # 没编号了: 照旧待审
+    assert sorted(pending.names) == ["円女交際", "素人円女交際"] and pending.source is FacetDedupSource.RULE
+
+
+@pytest.mark.asyncio
+async def test_similar_series_without_ids_stay_pending_and_wildcard_ids_do_not_count(repo: Repository) -> None:
+    await _series_films(repo, [("A-1", "円女交際", "t", None), ("A-2", "素人円女交際", "t", None)])
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert len(await _rows(repo, FacetDedupStatus.PENDING)) == 1
+    assert await _rows(repo, FacetDedupStatus.REJECTED) == []
+
+
+@pytest.mark.asyncio
+async def test_punctuation_variants_with_different_ids_are_left_to_the_key_path(repo: Repository) -> None:
+    """987 形状: 写法只差句末标点、DMM 编号不同: 有意留待审 (DMM 有时给同一系列重新登记编号), 不在这里判不同."""
+    await _series_films(repo, [("A-1", "ヲタサーの姫。", "t", "208948"), ("A-2", "ヲタサーの姫", "t", "218282")])
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert await _rows(repo, FacetDedupStatus.REJECTED) == []
+    assert len(await _rows(repo, FacetDedupStatus.PENDING)) == 1
+
+
+@pytest.mark.asyncio
+async def test_user_declined_is_unchanged_by_the_auto_distinct_records(repo: Repository) -> None:
+    await _series_films(repo, [("AAA-1", "円女交際", "t", "1"), ("BBB-1", "素人円女交際", "t", "2")])
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    await _series_films(repo, [("B-1", "ねこ屋敷の秘密", "t", None), ("B-2", "新ねこ屋敷の秘密", "t", None)])
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    [pending] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert pending.id is not None
+    await repo.reject_facet_dedup(pending.id)  # 用户驳回
+
+    assert await repo.list_facet_dedup_declined(FacetKind.SERIES) == [frozenset(pending.names)]
+
+
+@pytest.mark.asyncio
+async def test_similar_group_spread_over_batches_is_still_sent_to_the_llm(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from amane.handlers import facet_dedup as module
+
+    monkeypatch.setattr(module, "_BATCH", 3)
+    await _series(repo, {"円女交際": 2, "宇系列": 1, "家系列": 1, "尾系列": 1, "江系列": 1, "素人円女交際": 2})
+    grouper = FakeGrouper([])
+
+    await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    assert any(hints == [sorted(["円女交際", "素人円女交際"])] for _items, hints in grouper.calls)
+    pair_call = next(c for c in grouper.calls if c[1] == [sorted(["円女交際", "素人円女交際"])])
+    assert sorted(pair_call[0]) == sorted(["円女交際", "素人円女交際"])
+
+
+@pytest.mark.asyncio
+async def test_llm_same_answer_for_unsent_group_auto_merges_and_different_answer_is_recorded(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from amane.handlers import facet_dedup as module
+
+    monkeypatch.setattr(module, "_BATCH", 3)
+    names = ["夏祭りの記憶", "冬の旅館", "海辺の喫茶", "新夏祭りの記憶", "新冬の旅館"]
+    await _series(repo, dict.fromkeys(names, 1))
+    same = _group(["冬の旅館", "新冬の旅館"], canonical="冬の旅館", confidence=0.95)
+    diff = FacetGroup(
+        names=["夏祭りの記憶", "新夏祭りの記憶"], confidence=0.9, reason="多出整段字, 不同系列", different=True
+    )
+
+    class Scripted:
+        def __init__(self) -> None:
+            self.hints: list[list[list[str]]] = []
+
+        async def group(
+            self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
+        ) -> list[FacetGroup] | None:
+            self.hints.append([list(h) for h in hints])
+            sent = {tuple(h) for h in hints}
+            out = []
+            if tuple(sorted(["冬の旅館", "新冬の旅館"])) in sent:
+                out.append(same)
+            if tuple(sorted(["夏祭りの記憶", "新夏祭りの記憶"])) in sent:
+                out.append(diff)
+            return out
+
+    grouper = Scripted()
+    config = FacetDedupConfig(llm_auto_merge_kinds=["series"])
+    await FacetDedupHandler(repo, _hot(config), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    assert "新冬の旅館" not in await _entity_names(repo, FacetKind.SERIES)  # 判同一个且 >=0.8: 自动合并
+    [distinct] = await _rows(repo, FacetDedupStatus.REJECTED)
+    assert distinct.source is FacetDedupSource.AUTO_DISTINCT and "大模型判定不同" in distinct.reason
+    assert await _rows(repo, FacetDedupStatus.PENDING) == []
+
+    pair = sorted(["夏祭りの記憶", "新夏祭りの記憶"])
+    asked_before = sum(pair in hints for hints in grouper.hints)
+    assert asked_before >= 1
+    await FacetDedupHandler(repo, _hot(config), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert len(await _rows(repo, FacetDedupStatus.REJECTED)) == 1  # 记录沿用, 不重复记
+    assert sum(pair in hints for hints in grouper.hints) == asked_before  # 判不同的组第二轮不再送大模型
+    assert await _rows(repo, FacetDedupStatus.PENDING) == []
+
+
+@pytest.mark.asyncio
+async def test_llm_unsure_or_low_confidence_different_stays_pending_and_never_overrides_shared_ids(
+    repo: Repository,
+) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+    weak = FacetGroup(names=["夏祭りの記憶", "新夏祭りの記憶"], confidence=0.3, reason="不确定", different=True)
+
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[weak]])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+
+    assert await _rows(repo, FacetDedupStatus.REJECTED) == []
+    assert len(await _rows(repo, FacetDedupStatus.PENDING)) == 1
+
+
+def test_parse_groups_reads_the_different_list() -> None:
+    from amane.llm.facet_dedup import parse_groups
+
+    text = (
+        '{"groups": [{"names": ["甲", "乙"], "canonical": "甲", "confidence": 0.9, "reason": "r"}],'
+        ' "different": [{"names": ["乙", "丙"], "confidence": 0.8, "reason": "d"}, {"names": ["乙", "编造"]}]}'
+    )
+    groups = parse_groups(text, ["甲", "乙", "丙"])
+    assert groups is not None
+    assert [(g.names, g.different) for g in groups] == [(["甲", "乙"], False), (["乙", "丙"], True)]
+
+
+def _ent(i: int, name: str) -> FacetDedupEntity:
+    from amane.utils.name_key import match_key
+
+    return FacetDedupEntity(id=i, name=name, match_key=match_key(name), count=1, prefixes=[])
+
+
+def _distinct_answer(names: list[str], confidence: float = 0.9) -> FacetGroup:
+    return FacetGroup(names=names, confidence=confidence, reason="模型理由", different=True)
+
+
+def _take(
+    handler: FacetDedupHandler, run: Any, names: list[str], *, consumed: set[str] | None = None, hinted: bool = True
+) -> None:
+    by_name = {n: _ent(i, n) for i, n in enumerate(names)}
+    hints = [frozenset(names)] if hinted else []
+    handler._take_llm_distinct(run, _distinct_answer(names), by_name, hints, consumed or set())
+
+
+def _series_run_state() -> Any:
+    from amane.handlers.facet_dedup import _Run
+
+    return _Run(FacetKind.SERIES)
+
+
+@pytest.mark.asyncio
+async def test_llm_different_is_not_recorded_when_dmm_ids_are_shared(repo: Repository) -> None:
+    run = _series_run_state()
+    run.series_ids = {"甲の物語": {"7"}, "新甲の物語": {"7", "8"}}
+    _take(FacetDedupHandler(repo, _hot()), run, ["甲の物語", "新甲の物語"])
+    assert run.llm_distinct == {}
+
+
+@pytest.mark.asyncio
+async def test_llm_different_skips_paren_note_pairs_variants_and_groups_already_judged_the_same(
+    repo: Repository,
+) -> None:
+    handler = FacetDedupHandler(repo, _hot())
+    names = ["甲の物語", "新甲の物語"]
+    run = _series_run_state()
+    run.paren_pairs = {frozenset(names)}
+    _take(handler, run, names)
+    assert run.llm_distinct == {}
+
+    run = _series_run_state()
+    run.variants = {frozenset(names): []}
+    _take(handler, run, names)
+    assert run.llm_distinct == {}
+
+    run = _series_run_state()
+    _take(handler, run, names, consumed={"新甲の物語"})  # 同一份答复里已判成同一个
+    assert run.llm_distinct == {}
+
+    run = _series_run_state()
+    _take(handler, run, names)
+    assert list(run.llm_distinct) == [frozenset(names)]
+
+
+@pytest.mark.asyncio
+async def test_llm_different_goes_pending_with_the_model_reason_when_auto_merge_is_off(repo: Repository) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+    diff = FacetGroup(names=["夏祭りの記憶", "新夏祭りの記憶"], confidence=0.95, reason="模型说不同", different=True)
+
+    await FacetDedupHandler(repo, _hot(FacetDedupConfig(auto_merge=False)), grouper=FakeGrouper([[diff]])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+
+    assert await _rows(repo, FacetDedupStatus.REJECTED) == []
+    [pending] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert "模型说不同" in pending.reason
+
+
+@pytest.mark.asyncio
+async def test_series_group_silent_in_main_batch_is_asked_again_and_can_merge(repo: Repository) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+    pair = sorted(["夏祭りの記憶", "新夏祭りの記憶"])
+    same = _group(pair, canonical="夏祭りの記憶", confidence=0.95)
+    grouper = FakeGrouper([[], [same]])  # 主批没回答, 补送这一轮答同一个
+
+    await FacetDedupHandler(repo, _hot(FacetDedupConfig(llm_auto_merge_kinds=["series"])), grouper=grouper).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+
+    assert len(grouper.calls) == 2 and grouper.calls[1][1] == [pair]
+    assert "新夏祭りの記憶" not in await _entity_names(repo, FacetKind.SERIES)
+    assert await _rows(repo, FacetDedupStatus.PENDING) == []
+
+
+@pytest.mark.asyncio
+async def test_series_group_silent_twice_goes_pending_with_its_own_reason(repo: Repository) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[], []])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+
+    [pending] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert "两次都没给结论" in pending.reason
+
+
+@pytest.mark.asyncio
+async def test_series_group_reasons_distinguish_not_sent_failed_and_silent(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))  # 没配大模型
+    [pending] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert "没有送大模型" in pending.reason
+
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[], None])).handle(  # 主批没回答, 补送请求失败
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+    [pending] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert "请求失败" in pending.reason
+
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([None])).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    [pending] = await _rows(repo, FacetDedupStatus.PENDING)  # 主批请求失败 (不重送)
+    assert "请求失败" in pending.reason
+
+
+@pytest.mark.asyncio
+async def test_non_series_group_silent_in_the_llm_answer_is_still_not_proposed(repo: Repository) -> None:
+    await _studios(repo, {"Moodyz": 5, "Moodyz Diva": 2})
+    grouper = FakeGrouper([[]])
+
+    await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert len(grouper.calls) == 1 and (await repo.list_facet_dedup_reviews())[1] == 0
+
+
+@pytest.mark.asyncio
+async def test_guard_a_titles_containing_the_longer_series_name_are_not_judged_different_by_id(
+    repo: Repository,
+) -> None:
+    """神アプリ形状: 短名系列下的片名都含长名 (连号被 DMM 另登了编号): 不凭编号判不同."""
+    short, long = "神アプリで知り合ったエロカワ現役女子大生", "神アプリで知り合ったエロカワ現役女子大生に生中出し"
+    await _series_films(
+        repo,
+        [("AAA-1", short, f"{long} 03", "100"), ("AAA-2", short, f"{long} 04", "100"), ("BBB-1", long, long, "200")],
+    )
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    assert await _rows(repo, FacetDedupStatus.REJECTED) == []
+    assert len(await _rows(repo, FacetDedupStatus.PENDING)) == 1
+
+
+@pytest.mark.asyncio
+async def test_series_on_the_same_number_line_with_different_ids_are_still_judged_different(repo: Repository) -> None:
+    """OTIN 形状: 同片商、同番号线的两个系列, DMM 编号互不相同: 按口径照样判不同 (同厂牌改名重新登记编号是已知代价)."""
+    await _series_films(
+        repo,
+        [
+            ("OTIN-1", "指輪をつけた女神のイチャラブ不倫", "t", "4479960"),
+            ("OTIN-2", "イチャラブ不倫", "t", "4591213"),
+        ],
+    )
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    [row] = await _rows(repo, FacetDedupStatus.REJECTED)
+    assert row.source is FacetDedupSource.AUTO_DISTINCT
+    assert await _rows(repo, FacetDedupStatus.PENDING) == []
+
+
+@pytest.mark.asyncio
+async def test_stale_llm_distinct_record_is_withdrawn_and_rejudged_in_the_same_run(repo: Repository) -> None:
+    from amane.db.models import Series
+
+    async with repo._write_session() as session:  # 两个系列各一部片
+        for name, studio, number in (("夏祭りの記憶", "SOD", "AAA-1"), ("新夏祭りの記憶", "MOODYZ", "BBB-1")):
+            session.add(Series(name=name))
+            session.add(Metadata(number=number, series=name, studio=studio))
+        await session.commit()
+    diff = _distinct_answer(["夏祭りの記憶", "新夏祭りの記憶"])
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[diff]])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+    assert len(await _rows(repo, FacetDedupStatus.REJECTED)) == 1
+
+    async with repo._write_session() as session:  # 两边后来拿到了同一个 DMM 编号 (依据不成立)
+        from sqlmodel import col, select
+
+        for meta in (await session.exec(select(Metadata).where(col(Metadata.series).is_not(None)))).all():
+            meta.raw = {"dmm": {"series": meta.series, "series_id": "9"}}
+            session.add(meta)
+        await session.commit()
+    grouper = FakeGrouper([[], []])
+    result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    assert result.result is not None and result.result.distinct_withdrawn == 1
+    assert await _rows(repo, FacetDedupStatus.REJECTED) == []
+    [withdrawn] = await _rows(repo, FacetDedupStatus.WITHDRAWN)
+    assert "依据不再成立" in withdrawn.reason
+    [merged] = await _rows(repo, FacetDedupStatus.AUTO_MERGED)  # 编号变成相同: 旧记录不再拦, 当轮按编号合并
+    assert "编号 9 相同" in merged.reason
+
+
+@pytest.mark.asyncio
+async def test_llm_distinct_records_stop_filtering_candidates_when_auto_merge_is_off(repo: Repository) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+    diff = _distinct_answer(["夏祭りの記憶", "新夏祭りの記憶"])
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[diff]])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+    assert len(await _rows(repo, FacetDedupStatus.REJECTED)) == 1
+
+    await FacetDedupHandler(repo, _hot(FacetDedupConfig(auto_merge=False))).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+
+    assert len(await _rows(repo, FacetDedupStatus.REJECTED)) == 1  # 记录不撤回, 只是不再用来过滤
+    assert len(await _rows(repo, FacetDedupStatus.PENDING)) == 1
+
+
+@pytest.mark.asyncio
+async def test_undecided_groups_use_their_own_source_and_failed_ones_do_not(repo: Repository) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[], []])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+    [row] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert row.source is FacetDedupSource.LLM_UNDECIDED and "两次都没给结论" in row.reason
+
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([None])).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    [row] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert row.source is FacetDedupSource.RULE  # 送出失败: 照旧挡片
+
+    await FacetDedupHandler(repo, _hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+    [row] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert row.source is FacetDedupSource.RULE  # 没送大模型: 照旧挡片
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_different_gets_its_own_reason_and_is_undecided(repo: Repository) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+    weak = FacetGroup(names=["夏祭りの記憶", "新夏祭りの記憶"], confidence=0.3, reason="不太确定", different=True)
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[weak]])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+    [row] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert row.source is FacetDedupSource.LLM_UNDECIDED
+    assert "把握不足" in row.reason and "0.30" in row.reason and "不太确定" in row.reason
+    assert "请求失败" not in row.reason
+
+
+@pytest.mark.asyncio
+async def test_different_answer_with_shared_dmm_ids_gets_its_own_reason_and_still_blocks(repo: Repository) -> None:
+    run = _series_run_state()
+    run.series_ids = {"甲の物語": {"7"}, "新甲の物語": {"7"}}
+    handler = FacetDedupHandler(repo, _hot())
+    _take(handler, run, ["甲の物語", "新甲の物語"])
+    note = run.group_note[frozenset(["甲の物語", "新甲の物語"])]
+    assert note[0] == "shared" and "7" in note[1][0]
+
+
+@pytest.mark.asyncio
+async def test_supplement_round_attaches_titles_to_each_name(repo: Repository) -> None:
+    await _series_films(repo, [("AAA-1", "夏祭りの記憶", "片名一", None), ("BBB-1", "新夏祭りの記憶", "片名二", None)])
+    seen: list[list[DedupItem]] = []
+
+    class Spy:
+        async def group(
+            self, kind: FacetKind, items: Sequence[DedupItem], hints: Sequence[Sequence[str]]
+        ) -> list[FacetGroup]:
+            seen.append(list(items))
+            return []
+
+    await FacetDedupHandler(repo, _hot(), grouper=Spy()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    assert len(seen) == 2 and not any(i.titles for i in seen[0])  # 补送那一轮才附片名
+    assert {i.name: i.titles for i in seen[1]} == {"夏祭りの記憶": ("片名一",), "新夏祭りの記憶": ("片名二",)}
+
+
+def test_parse_groups_tolerates_null_and_bad_different_items() -> None:
+    from amane.llm.facet_dedup import parse_groups
+
+    assert parse_groups('{"groups": [], "different": null}', ["甲", "乙"]) == []
+    got = parse_groups(
+        '{"groups": [], "different": [{"names": "甲"}, {"names": ["甲", "乙"], "confidence": 0.9}]}', ["甲", "乙"]
+    )
+    assert got is not None and [(g.names, g.different) for g in got] == [(["甲", "乙"], True)]
+
+
+@pytest.mark.asyncio
+async def test_group_with_a_shared_dmm_id_stays_blocking_when_the_llm_is_silent(repo: Repository) -> None:
+    """两边各有多个编号、有一个共同编号, 大模型不回答: 不能当「没结论」放行, 仍用规则来源挡片."""
+    from amane.db.models import Series
+
+    async with repo._write_session() as session:
+        for name in ("夏祭りの記憶", "新夏祭りの記憶"):
+            session.add(Series(name=name))
+        rows = [
+            ("AAA-1", "夏祭りの記憶", "SOD", "1"),
+            ("AAA-2", "夏祭りの記憶", "SOD", "2"),
+            ("BBB-1", "新夏祭りの記憶", "MOODYZ", "2"),
+            ("BBB-2", "新夏祭りの記憶", "MOODYZ", "3"),
+        ]
+        for number, series, studio, sid in rows:
+            session.add(
+                Metadata(number=number, series=series, studio=studio, raw={"dmm": {"series": series, "series_id": sid}})
+            )
+        await session.commit()
+
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[], []])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+
+    pending = await _rows(repo, FacetDedupStatus.PENDING)
+    mine = [r for r in pending if sorted(r.names) == sorted(["夏祭りの記憶", "新夏祭りの記憶"])]
+    assert mine and all(r.source is not FacetDedupSource.LLM_UNDECIDED for r in mine)
+
+
+@pytest.mark.asyncio
+async def test_undecided_reasons_end_with_not_blocking_note(repo: Repository) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[], []])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+    [row] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert row.reason.endswith("（不挡落盘）")
+
+
+def test_supplement_batches_are_cut_by_characters() -> None:
+    groups = [frozenset({f"甲{i}", f"乙{i}"}) for i in range(4)]
+    batches = FacetDedupHandler._group_batches(groups, lambda _n: 7000)
+    assert [len(b) for b in batches] == [1, 1, 1, 1]  # 每组 1.4 万字: 单组一批 (一组不拆)
+    small = FacetDedupHandler._group_batches(groups, lambda _n: 100)
+    assert [len(b) for b in small] == [4]

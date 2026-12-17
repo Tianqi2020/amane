@@ -3182,7 +3182,7 @@ export type FacetDedupConfig = {
     /**
      * Auto Merge
      *
-     * 把握程度够高的重名组自动合并; 关闭后全部进审核页 (含比对键相同的组)
+     * 把握程度够高的重名组自动合并; 关闭后全部进审核页 (含比对键相同的组). 系列里「大模型明确判不同」的候选同样受它管: 关闭后进审核页并附模型理由; 「两边 DMM 系列编号互不相同」判不同的 (程序依据, 记为「程序判定不同」) 不受它影响, 照旧记录
      */
     auto_merge?: boolean;
     /**
@@ -3260,6 +3260,14 @@ export type FacetDedupResult = {
      * Pending
      */
     pending?: number;
+    /**
+     * Auto Distinct
+     */
+    auto_distinct?: number;
+    /**
+     * Distinct Withdrawn
+     */
+    distinct_withdrawn?: number;
     /**
      * Skipped
      */
@@ -3397,7 +3405,7 @@ export type FacetDedupSortField = 'kind' | 'names' | 'verdict' | 'created_at';
 /**
  * FacetDedupSource
  */
-export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual' | 'unmask' | 'site_id' | 'cast_name';
+export type FacetDedupSource = 'key' | 'rule' | 'llm' | 'sougouwiki' | 'manual' | 'unmask' | 'site_id' | 'cast_name' | 'llm_undecided' | 'auto_distinct';
 
 /**
  * FacetDedupSourcesResponse
