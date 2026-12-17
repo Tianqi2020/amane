@@ -30,6 +30,7 @@ from ...handlers.scrape import pick_bound_file
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
+from ...media.cover_orient import crop_source
 from ...media.resource_store import ResourceStore
 from ...parsing import FilePhaseSummary as ParsedFilePhase
 from ...parsing import summarize_file_phases
@@ -523,6 +524,7 @@ async def get_metadata(
             for item, state in states.items()
         ],
         trailer_local_url=await _trailer_local_url(runtime.resource_store, metadata),
+        poster_crop_source=await crop_source(runtime.resource_store, metadata.poster_urls, metadata.thumb_urls),
         metadata=to_resp(MetadataResponse, metadata).model_copy(
             update={
                 "missing": missing,
@@ -611,7 +613,9 @@ async def crop_poster_from_thumb(
         raise HTTPException(status_code=400, detail="无封面图可裁切")
 
     # 按像素框裁切封面, 写入派生 Resource
-    thumb_url = metadata.thumb_urls[0]
+    thumb_url = await crop_source(runtime.resource_store, metadata.poster_urls, metadata.thumb_urls)
+    if thumb_url is None:
+        raise HTTPException(status_code=400, detail="无封面图可裁切")
     box = (req.left, req.top, req.right, req.bottom)
     try:
         poster_url = await manual_crop_image(

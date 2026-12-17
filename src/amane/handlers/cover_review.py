@@ -1,8 +1,10 @@
 """封面核对: 刮削时对主选封面做三项检查, 结果记成封面待审 (``image_reviews``), 是落盘前确认的一类未决项.
 
 - 各站封面差别太大: 有两个以上站给了封面时, 主选封面与别的站的封面 (每站取第一张) 都对不上, 多半是别的片的图.
+  只比同类图 (``media/cover_orient``: 横 / 竖 / 方各算一类, 类别不同的构图不同, 距离没有意义): 与主选同类的别站封面一张都没有
+  (含类别不同的都不计) 就无从比, 不报.
 - 只有低清图: 主选封面短边低于 ``LOW_RESOLUTION_SHORT_SIDE``.
-- 与已有本地图片不同: 视频旁已有封面, 与新图差别很大, 且「保留已有图片」关着 (整理会换掉它).
+- 与已有本地图片不同: 视频旁已有封面, 与新图差别很大, 且「保留已有图片」关着 (整理会换掉它); 本地图与新图类别不同时不比.
 
 主选封面网址本身带着本片番号 (商品图) 时视为自证身份: 别的站对不上只是版本 / 设计不同 (实体封套对配信封面),
 不报「各站封面差别太大」; 「保留已有图片」关着是用户要换成新图, 也不报「与已有本地图片不同」.
@@ -28,6 +30,7 @@ from ..media.cover_hash import (
     distance,
     read_cover,
 )
+from ..media.cover_orient import comparable
 
 logger = structlog.get_logger()
 
@@ -44,7 +47,14 @@ class CoverCheck:
     """某类别旧待审行自动结案时写的原因 (没有就用通用文字)."""
 
 
+POSTER_LOW_KEY = "poster_source_low"
+"""主选候选上的标记键: 值是低清的海报裁切来源图 ``{url, width, height}``."""
+
+
 SELF_IDENTIFIED_NOTE = "主选封面网址就是本片的商品图, 别的站 / 本地图对不上是版本或设计不同, 自动结案"
+
+
+NOT_COMPARABLE_NOTE = "与主选封面同类 (横 / 竖 / 方) 的别站封面不足, 无从比对, 自动结案"
 
 
 def _candidate(url: str, site: str, role: str, size: tuple[int, int], dist: int | None = None) -> dict[str, Any]:
@@ -61,11 +71,13 @@ async def check_covers(
     local_cover: Path | None = None,
     keep_existing: bool = True,
     number: str | None = None,
+    poster_source: str | None = None,
 ) -> CoverCheck:
     """``thumb_urls[0]`` 是主选封面, ``sources`` 是网址 -> 来源站. 主选封面取不到 / 读不出时什么也不判 (不清旧待审).
 
     ``fetch_other`` 取别的站的封面 (默认同 ``fetch``): 调用方应给不进占位图待审清单的取法, 这些图只用来比对, 不是要用的封面.
     ``number`` 是影片番号: 主选封面网址带着它就自证身份 (见模块说明).
+    ``poster_source`` 是海报的裁切来源图 (竖的正面图): 主选提成横图之后它不再是主选, 低清也要查它.
     ``unscaled`` 给出超分之前的尺寸 (超分就地放大盘上文件, 低清要按原图判); 默认取盘上尺寸."""
     out = CoverCheck()
     if not thumb_urls:
@@ -91,39 +103,62 @@ async def check_covers(
         others.append((url, site))
         if len(others) >= MAX_OTHER_SITES:
             break
-    measured: list[tuple[str, str, CoverFacts, tuple[int, int], int]] = []
+    measured: list[tuple[str, str, CoverFacts, tuple[int, int], int | None]] = []
     for url, site in others:
         path = await fetch_other(url)
         facts = await asyncio.to_thread(read_cover, path) if path is not None else None
         if facts is not None and path is not None:
             size = await unscaled(url, path, facts) if unscaled else (facts.width, facts.height)
-            measured.append((url, site, facts, size, distance(primary, facts)))
+            # 横竖不同的图不比: 距离记 ``None`` (候选里仍列出, 供人看)
+            same_kind = comparable(primary_size, size)
+            measured.append((url, site, facts, size, distance(primary, facts) if same_kind else None))
 
     def candidates() -> list[dict[str, Any]]:
         found = [_candidate(primary_url, primary_site, "primary", primary_size, 0)]
+        if poster_low is not None:
+            found[0][POSTER_LOW_KEY] = poster_low  # 结构化标记: 低清的是海报的裁切来源图 (重审据此不靠换主选结案)
         found += [_candidate(u, s, "other", size, d) for u, s, _, size, d in measured]
         return found
 
     out.checked.add(ImageReviewKind.LOW_RESOLUTION)
+    low: list[str] = []
+    poster_low: dict[str, Any] | None = None
     if min(primary_size) < LOW_RESOLUTION_SHORT_SIDE:
+        low.append(f"主选封面只有 {primary_size[0]}x{primary_size[1]}")
+    if poster_source and poster_source != primary_url:
+        poster_path = await fetch_other(poster_source)
+        poster_facts = await asyncio.to_thread(read_cover, poster_path) if poster_path is not None else None
+        if poster_facts is not None and poster_path is not None:
+            poster_size = (
+                await unscaled(poster_source, poster_path, poster_facts)
+                if unscaled
+                else (poster_facts.width, poster_facts.height)
+            )
+            if min(poster_size) < LOW_RESOLUTION_SHORT_SIDE:
+                low.append(f"海报的裁切来源图只有 {poster_size[0]}x{poster_size[1]}")
+                poster_low = {"url": poster_source, "width": poster_size[0], "height": poster_size[1]}
+    if low:
         out.findings.append(
             ImageFinding(
                 ImageReviewKind.LOW_RESOLUTION,
-                f"主选封面只有 {primary_size[0]}x{primary_size[1]}, 低于 {LOW_RESOLUTION_SHORT_SIDE} 像素"
+                f"{'; '.join(low)}, 低于 {LOW_RESOLUTION_SHORT_SIDE} 像素"
                 + ("; 下面列出别的站的封面供换用" if measured else ""),
                 candidates(),
             )
         )
 
-    # 比对: 没有别的站给封面时无从比 (旧待审结案); 有但都没取到时不动旧待审.
+    # 比对: 只拿同类图比. 没有别的站给封面 / 同类的一张都没有时无从比 (旧待审结案); 有别站但都没取到时不动旧待审.
+    same_class = [dist for *_, dist in measured if dist is not None]
     if not others or measured:
         out.checked.add(ImageReviewKind.COVER_MISMATCH)
+    if measured and not same_class:
+        out.notes[ImageReviewKind.COVER_MISMATCH] = NOT_COMPARABLE_NOTE
     if self_identified:
         out.notes[ImageReviewKind.COVER_MISMATCH] = SELF_IDENTIFIED_NOTE
-    elif measured and all(dist >= MISMATCH_DISTANCE for *_, dist in measured):
+    elif same_class and all(dist >= MISMATCH_DISTANCE for dist in same_class):
         out.findings.append(
             ImageFinding(
-                ImageReviewKind.COVER_MISMATCH, "主选封面与其他站的封面差别都很大, 可能是别的片的图", candidates()
+                ImageReviewKind.COVER_MISMATCH, "主选封面与其他站的同类封面差别都很大, 可能是别的片的图", candidates()
             )
         )
 
@@ -132,7 +167,7 @@ async def check_covers(
         out.notes[ImageReviewKind.LOCAL_DIFFERS] = SELF_IDENTIFIED_NOTE
     elif not keep_existing and local_cover is not None:
         local = await asyncio.to_thread(read_cover, local_cover)
-        if local is not None:
+        if local is not None and comparable(primary_size, (local.width, local.height)):
             dist = distance(primary, local)
             if dist >= MISMATCH_DISTANCE:
                 out.findings.append(

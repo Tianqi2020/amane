@@ -613,3 +613,119 @@ async def test_local_image_is_served_only_from_library_roots(
     review_id = await _local_review(repo, str(cover))
     extra = await client.get(f"reviews/images/{review_id}/local", params={"path": str(outside)})
     assert extra.status_code == 200 and extra.content == _PNG
+
+
+def _group_findings() -> list[ImageFinding]:
+    """DTSL-001 的形态: 同一部片的「差别太大」与「与已有图片不同」两条, 主选相同."""
+    return [
+        ImageFinding(
+            ImageReviewKind.COVER_MISMATCH,
+            "差别大",
+            [
+                {"url": "http://a/p.jpg", "site": "javbus", "role": "primary", "width": 423, "height": 600},
+                {
+                    "url": "http://b/w.jpg",
+                    "site": "dmm",
+                    "role": "other",
+                    "width": 1920,
+                    "height": 1080,
+                    "distance": 32,
+                },
+            ],
+        ),
+        ImageFinding(
+            ImageReviewKind.LOCAL_DIFFERS,
+            "本地图不同",
+            [
+                {
+                    "url": "http://a/p.jpg",
+                    "site": "javbus",
+                    "role": "primary",
+                    "width": 423,
+                    "height": 600,
+                    "distance": 30,
+                },
+                {"url": "/lib/fanart.jpg", "site": "", "role": "local", "width": 800, "height": 450, "distance": 30},
+            ],
+        ),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_image_groups_merge_rows_of_one_film(client: AsyncClient, repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="IMG-G1", thumb_urls=["http://a/p.jpg", "http://b/w.jpg"])
+    other = await repo.upsert_metadata(number="IMG-G2", thumb_urls=["http://a/1.jpg"])
+    assert meta.id is not None and other.id is not None
+    kinds = [ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS]
+    await repo.replace_image_reviews(meta.id, _group_findings(), checked=kinds)
+    await repo.replace_image_reviews(
+        other.id, [_finding(ImageReviewKind.LOW_RESOLUTION, "http://a/1.jpg")], checked=[ImageReviewKind.LOW_RESOLUTION]
+    )
+    body = (await client.get("reviews/images/groups")).json()
+    assert body["total"] == 2 and [g["number"] for g in body["items"]] == ["IMG-G1", "IMG-G2"]  # 总数按片
+    group = body["items"][0]
+    assert {i["kind"] for i in group["issues"]} == {"cover_mismatch", "local_differs"}
+    # 主选只列一次; 各站、本地图都在 (本地图带出处审核行编号)
+    assert [(c["role"], c["url"]) for c in group["candidates"]] == [
+        ("primary", "http://a/p.jpg"),
+        ("other", "http://b/w.jpg"),
+        ("local", "/lib/fanart.jpg"),
+    ]
+    local = group["candidates"][2]
+    assert local["review_id"] == next(i["id"] for i in group["issues"] if i["kind"] == "local_differs")
+    # 分页按片
+    page = (await client.get("reviews/images/groups", params={"limit": 1, "offset": 1})).json()
+    assert page["total"] == 2 and [g["number"] for g in page["items"]] == ["IMG-G2"]
+    assert (await client.get("reviews/images/groups", params={"metadata_id": meta.id})).json()["total"] == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_group_choose_settles_every_row_at_once(client: AsyncClient, repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="IMG-G3", thumb_urls=["http://a/p.jpg", "http://b/w.jpg"])
+    assert meta.id is not None
+    await repo.replace_image_reviews(
+        meta.id, _group_findings(), checked=[ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS]
+    )
+    url = f"reviews/images/groups/{meta.id}/resolve"
+    assert (await client.post(url, json={"action": "choose"})).status_code == 422
+    assert (
+        await client.post(url, json={"action": "choose", "url": "/lib/fanart.jpg"})
+    ).status_code == 422  # 本地图不能当候选
+    assert (await client.post(url, json={"action": "choose", "url": "http://x/none.jpg"})).status_code == 422
+    resp = await client.post(url, json={"action": "choose", "url": "http://b/w.jpg"})
+    assert resp.status_code == 200 and len(resp.json()["resolved"]) == 2
+    after = await repo.get_metadata(meta.id)
+    assert after is not None and after.thumb_urls[0] == "http://b/w.jpg" and "thumb_urls" in after.locked_fields
+    assert (await client.get("reviews/images/groups")).json()["total"] == 0
+    assert (await client.get("reviews/unresolved")).json()["total"] == 0
+    resolved = (await client.get("reviews/images/groups", params={"pending": False})).json()
+    assert resolved["total"] == 1 and {i["resolution"] for i in resolved["items"][0]["issues"]} == {
+        "chosen",
+        "superseded",
+    }
+    assert (await client.post(url, json={"action": "keep_local"})).status_code == 409  # 已处理
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_group_keep_actions_follow_the_local_differs_rule(client: AsyncClient, repo: Repository) -> None:
+    meta = await repo.upsert_metadata(number="IMG-G4", thumb_urls=["http://a/p.jpg", "http://b/w.jpg"])
+    plain = await repo.upsert_metadata(number="IMG-G5", thumb_urls=["http://a/1.jpg"])
+    assert meta.id is not None and plain.id is not None
+    await repo.replace_image_reviews(
+        meta.id, _group_findings(), checked=[ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS]
+    )
+    await repo.replace_image_reviews(
+        plain.id, [_finding(ImageReviewKind.LOW_RESOLUTION, "http://a/1.jpg")], checked=[ImageReviewKind.LOW_RESOLUTION]
+    )
+    # 有「与已有图片不同」: 不能只「保持现状」; 没有的片不能选保留本地图
+    assert (await client.post(f"reviews/images/groups/{meta.id}/resolve", json={"action": "keep"})).status_code == 422
+    assert (
+        await client.post(f"reviews/images/groups/{plain.id}/resolve", json={"action": "keep_local"})
+    ).status_code == 422
+    assert (await client.post(f"reviews/images/groups/{plain.id}/resolve", json={"action": "keep"})).status_code == 200
+    resp = await client.post(f"reviews/images/groups/{meta.id}/resolve", json={"action": "keep_local"})
+    assert resp.status_code == 200 and len(resp.json()["resolved"]) == 2
+    assert await repo.keeps_local_image(meta.id)
+    rows = (await repo.page_image_reviews(metadata_id=meta.id))[0]
+    assert {r.review.resolution for r in rows} == {ImageReviewResolution.KEEP_LOCAL, ImageReviewResolution.KEPT}
+    assert (await client.get("reviews/images/groups")).json()["total"] == 0

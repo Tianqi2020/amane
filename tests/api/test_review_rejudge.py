@@ -120,6 +120,42 @@ async def test_undo_whole_task_newest_first(client: AsyncClient, repo: Repositor
     assert again.json()["undone"] == 0
 
 
+async def test_undo_image_rejudge_by_film_restores_every_row(
+    client: AsyncClient, repo: Repository, stop_worker: None
+) -> None:
+    """同一部片的封面重审按组撤: 两行的日志一起撤, 都回到待审; 没有日志的片撤 0 条."""
+    from amane.reviews.rejudge import service
+    from amane.reviews.rejudge.protocol import RejudgeContext, RejudgeScope
+    from amane.reviews.rejudge.registry import build_rejudger
+
+    meta = await repo.upsert_metadata("API-2", thumb_urls=["http://x/a.jpg", "http://x/b.jpg"])
+    assert meta.id is not None
+    ok = {"url": "http://x/a.jpg", "site": "s", "role": "primary", "width": 800, "height": 500, "distance": 0}
+    other = {"url": "http://x/b.jpg", "site": "s", "role": "other", "width": 800, "height": 500, "distance": 3}
+    kinds = [ImageReviewKind.LOW_RESOLUTION, ImageReviewKind.COVER_MISMATCH]
+    await repo.replace_image_reviews(
+        meta.id,
+        [
+            ImageFinding(ImageReviewKind.LOW_RESOLUTION, "r", [ok]),
+            ImageFinding(ImageReviewKind.COVER_MISMATCH, "r", [ok, other]),
+        ],
+        checked=kinds,
+    )
+    hot = HotSettings()
+    rejudger = build_rejudger(RejudgeKind.IMAGE, repo, hot)
+    assert rejudger is not None
+    res = await service.run(rejudger, RejudgeContext(repo=repo, hot=hot, task_id=9), RejudgeScope())
+    assert res.applied == {"withdraw": 2}
+    group = (await client.get("reviews/images/groups", params={"pending": False})).json()["items"][0]
+    assert group["rejudge_undoable"] is True and len(group["issues"]) == 2
+    out = await client.post("reviews/rejudge-log/undo-image-film", params={"metadata_id": meta.id})
+    assert out.json() == {"metadata_id": meta.id, "undone": 2, "failed": []}
+    rows, _ = await repo.page_image_reviews(metadata_id=meta.id)
+    assert {r.review.status for r in rows} == {ImageReviewStatus.PENDING}
+    again = await client.post("reviews/rejudge-log/undo-image-film", params={"metadata_id": meta.id})
+    assert again.json()["undone"] == 0
+
+
 async def test_execute_only_checks_row_digest_not_a_full_rejudge(
     client: AsyncClient, repo: Repository, stop_worker: None
 ) -> None:
