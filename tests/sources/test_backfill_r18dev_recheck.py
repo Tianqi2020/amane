@@ -359,3 +359,25 @@ async def test_siblings_without_a_distinguishing_hint_are_not_adopted(
     assert calls == []
     assert await _snapshots(store) == []
     assert await _attempts(store) == ["hint_ambiguous"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_lost_edition_info_does_not_replace_the_stored_snapshot(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R1 的口子: 库里快照只带 edition_candidates, 这次拿不到片长, 按番号查落在同一个 cid 上、新观测不带 candidates:
+    不写快照 (旧行保持), 记 edition_info_lost 并单独计数."""
+    await _movie(repo, content_id="ssis00497", edition_candidates=[{"kind": "split"}])
+    calls = _by_cid(monkeypatch, {})
+
+    async def same_cid(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+        calls.append(f"number:{number}:{year}")
+        return _detail("ssis00497")  # 同一个 cid, 没有 edition / edition_candidates
+
+    monkeypatch.setattr(R18Repository, "get_detail", same_cid)
+    handler, _ = _handler(repo)
+    res = await handler.handle(_payload())
+    assert res.result is not None and res.result.r18dev_edition_info_lost == 1
+    assert res.result.r18dev_edition_mismatch == 0 and res.result.r18dev_exact_hits == 0
+    assert await _snapshots(store) == []
+    assert await _attempts(store) == ["edition_info_lost"]
