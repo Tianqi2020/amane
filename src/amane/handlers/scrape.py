@@ -143,6 +143,7 @@ from ..organize.duplicates import NfoSummary, nfo_summary
 from ..organize.legacy_assets import find_legacy_assets
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.actor_scrub import scrub_actor_name
+from ..parsing.placeholder import is_placeholder
 from ..performer_flag.kinds import FlagLevel
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
@@ -157,6 +158,7 @@ from .actor_final import (
     merge_tidy,
     record_adopted,
     record_adopted_male,
+    record_online_only,
     record_screen_evidence,
     record_tidy_evidence,
 )
@@ -1814,7 +1816,14 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     def _mark_actors_unknown(result: AggregateResult, locked: Collection[str]) -> None:
         """(fork) 名单为空时标明原因 (用户 12-17 定): 只有男演员 -> ``female_unknown`` (聚合已记); 其余 (网上一个站都没给名单) -> ``actors_unknown``."""
         name = str(MetadataField.ACTORS)
-        if name in locked or result.metadata.actors:
+        if name in locked:
+            return
+        if name in result.field_notes:  # 旧 NFO 导入与聚合各记一次时去重; 已有 female_unknown 的不再标 actors_unknown
+            notes = list(dict.fromkeys(result.field_notes[name]))
+            if FEMALE_UNKNOWN_NOTE in notes:
+                notes = [n for n in notes if n != ACTORS_UNKNOWN_NOTE]
+            result.field_notes[name] = notes
+        if any(not is_placeholder(a.name) for a in result.metadata.actors):
             return
         notes = result.field_notes.setdefault(name, [])
         if FEMALE_UNKNOWN_NOTE not in notes and ACTORS_UNKNOWN_NOTE not in notes:
@@ -2217,6 +2226,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             result.evidence_fill_sites,
         ):
             if c.verdict is Verdict.NFO_ONLY and c.field not in skip:
+                if c.field is MetadataField.ACTORS:
+                    # 旧 NFO 的演员不采用 (与 ``apply_import`` 同一处理): 名单留空, 标「演员不详」.
+                    notes = result.field_notes.setdefault(str(MetadataField.ACTORS), [])
+                    if ACTORS_UNKNOWN_NOTE not in notes and FEMALE_UNKNOWN_NOTE not in notes:
+                        notes.append(ACTORS_UNKNOWN_NOTE)
+                    continue
                 fill_from_nfo(result.metadata, c)
         result.field_sources.update(result.metadata.field_sources)
 
@@ -2423,6 +2438,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if online_only is not None:
             # 名单按网上定: 括号旧名 / 写法取多数的依据进第二层 steps; 旧 NFO 独有的人已去掉并留记录, 不再转待审 (用户 12-16 第六批定去掉).
             outcome.field_notes.setdefault(str(MetadataField.ACTORS), []).extend(online_only.notes)
+            if (
+                online_review := next((r for r in outcome.reviews if r.field is MetadataField.ACTORS), None)
+            ) is not None:
+                record_online_only(online_review, online_only)
         if MetadataField.ACTORS not in skip and online_found and adopted:
             # 用户采纳过的人 (人工决定) 在任何裁决下都进名单; 男演员过滤照样生效, 留痕.
             before = [a.name for a in metadata.actors]

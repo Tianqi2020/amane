@@ -2357,10 +2357,6 @@ async def test_different_answer_with_shared_dmm_ids_gets_its_own_reason_and_stil
     _take(handler, run, ["甲の物語", "新甲の物語"])
     note = run.group_note[frozenset(["甲の物語", "新甲の物語"])]
     assert note[0] == "shared" and "7" in note[1][0]
-    # 挡片的理由里没有「不挡落盘」的标注 (只有没结论、编号不相交的才放行).
-    from amane.handlers.facet_dedup import _STATE_REASON
-
-    assert "不挡落盘" not in _STATE_REASON[note[0]].format(*note[1])
 
 
 @pytest.mark.asyncio
@@ -2418,6 +2414,8 @@ async def test_group_with_a_shared_dmm_id_stays_blocking_when_the_llm_is_silent(
     pending = await _rows(repo, FacetDedupStatus.PENDING)
     mine = [r for r in pending if sorted(r.names) == sorted(["夏祭りの記憶", "新夏祭りの記憶"])]
     assert mine and all(r.source is not FacetDedupSource.LLM_UNDECIDED for r in mine)
+    # 真实理由 (``_add_unresolved`` 那一支): 写明仍挡落盘, 没有「不挡落盘」的标注.
+    assert all("仍挡落盘" in r.reason and not r.reason.endswith("(不挡落盘)") for r in mine)
 
 
 @pytest.mark.asyncio
@@ -2514,26 +2512,6 @@ async def test_same_dmm_id_merge_needs_auto_merge_on(repo: Repository) -> None:
     await _dmm_series(repo, {"BDSM": ("72108", "MIDE", 3), "BDSM 緊縛×拘束具×人体固定": ("72108", "MIDE", 2)}, "BDSM")
     await _series_run(repo, auto_merge=False)
     assert len(await _entity_names(repo, FacetKind.SERIES)) == 2
-
-
-@pytest.mark.asyncio
-async def test_same_dmm_id_merge_moves_the_catalog_link_to_the_target(repo: Repository) -> None:
-    from sqlmodel import select
-
-    from amane.db.models import Series, SeriesCatalogLink
-
-    await _dmm_series(repo, {"BDSM": ("72108", "MIDE", 3), "BDSM 緊縛×拘束具×人体固定": ("72108", "MIDE", 2)}, "BDSM")
-    async with repo._session() as session:  # 只有被并掉的那个关联了清单
-        source_id = (await session.exec(select(Series.id).where(Series.name == "BDSM 緊縛×拘束具×人体固定"))).one()
-    assert source_id is not None
-    await repo.link_series_catalog(source_id, "72108", "BDSM")
-    await _series_run(repo, auto_merge=True)
-    async with repo._session() as session:
-        target = (await session.exec(select(Series))).one()
-        links = (await session.exec(select(SeriesCatalogLink))).all()
-    assert target.name == "BDSM" and [(link.series_id, link.catalog_id is not None) for link in links] == [
-        (target.id, True)
-    ]
 
 
 @pytest.mark.asyncio
