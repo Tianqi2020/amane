@@ -25,6 +25,7 @@ from ..crawlers.editions import (
     marker_kind,
     source_edition,
     special_marker,
+    url_format_kind,
 )
 from ..crawlers.models import MediaMetadata
 from .identity import parse_date
@@ -67,6 +68,10 @@ class EditionDecision:
     basis: str = ""
     demoted: set[str] = field(default_factory=set)
     """版次与 ``target`` 不同的快照 (商品级字段排到最后)."""
+
+
+_PRODUCT_PAGE_SITES = frozenset({"dmm", "wayback_dmm"})
+"""快照就是一件商品的详情页的站: 蓝光 / 租赁的标题标记只对它们算版次."""
 
 
 def _runtime_gap(runtime: int, reference: float) -> float:
@@ -131,6 +136,12 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
             kind = own.kind
         if kind is None:
             kind = marker_kind(data.title)
+            if kind is EditionKind.BLURAY and key.split(":", 1)[0] not in _PRODUCT_PAGE_SITES:
+                # 标题带蓝光标记只在商品页 (DMM) 上说明这页是蓝光商品; 影片库站 / 旧 NFO 只是标题写法, 不降级 (否则丢了它们的链接).
+                kind = None
+        if kind is None:
+            # 租赁柜台的详情页 (``/rental/``): 没有商品编号后缀也是租赁版 (``2muge003``).
+            kind = url_format_kind(data.source_url) or url_format_kind(data.external_id)
         if kind is None:
             for url in (*data.thumb_urls, *data.poster_urls):
                 cid = image_cid(url)
