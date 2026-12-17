@@ -200,3 +200,58 @@ async def test_zero_daily_limit_skips_without_any_request(repo: Repository, tmp_
     assert gateway.searches == [] and gateway.downloads == []
     row = await repo.forum_tracking_get("AAA-001")
     assert row is not None and row.last_searched_at is None  # 追踪项原样保留, 不会每天重搜 90 天
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_user_active_is_a_postponement_not_a_failure_and_schedules_a_retry(
+    repo: Repository, tmp_path: Path
+) -> None:
+    handler, hub = _handler(repo, tmp_path, FakeGateway(stop_on_search=StopReason.USER_ACTIVE))
+    await _add(repo, "AAA-001")
+    before = datetime.now(UTC)
+    res = await handler.handle(ForumSearchPayload())
+    assert res.success and res.error is None and res.result is not None
+    assert res.result.stopped == "user_active" and res.result.skipped and "推迟" in res.result.skipped
+    assert hub.retry_at is not None and timedelta(minutes=14) < hub.retry_at - before <= timedelta(minutes=16)
+    assert hub.state.get().status is not LoginStatus.NEEDS_VERIFY  # 不当成人机验证没过
+    row = await repo.forum_tracking_get("AAA-001")
+    assert row is not None and row.last_searched_at is None  # 没搜过, 追踪项原样
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_normal_run_clears_a_pending_retry(repo: Repository, tmp_path: Path) -> None:
+    handler, hub = _handler(repo, tmp_path, FakeGateway())
+    hub.defer_retry()
+    await handler.handle(ForumSearchPayload())
+    assert hub.retry_at is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_auto_retries_a_postponed_run_after_fifteen_minutes_until_next_cron(
+    repo: Repository, tmp_path: Path
+) -> None:
+    hub = ForumHub(tmp_path)
+    auto = ForumAuto(repo, _Config(_hot()), hub)  # type: ignore[arg-type]
+    t0 = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)  # 下一次定时是 16:10 UTC
+    assert await auto.tick(t0) is None
+    assert await auto.tick(t0 + timedelta(minutes=30)) is None  # 没有推迟记录: 不入队
+    hub.defer_retry(t0 + timedelta(minutes=30))  # 12:30 推迟, 12:45 重试
+    assert await auto.tick(t0 + timedelta(minutes=44)) is None
+    retried = await auto.tick(t0 + timedelta(minutes=46))
+    assert retried is not None and hub.retry_at is None and [t.id for t in await _tasks(repo)] == [retried]
+    assert await auto.tick(t0 + timedelta(minutes=47)) is None  # 重试只入队一次
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_retry_is_replaced_by_the_next_scheduled_run(repo: Repository, tmp_path: Path) -> None:
+    hub = ForumHub(tmp_path)
+    auto = ForumAuto(repo, _Config(_hot()), hub)  # type: ignore[arg-type]
+    t0 = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
+    await auto.tick(t0)
+    hub.defer_retry(datetime(2026, 12, 16, 16, 5, tzinfo=UTC))  # 16:20 才重试, 但 16:10 的定时先到
+    scheduled = await auto.tick(datetime(2026, 12, 16, 16, 11, tzinfo=UTC))
+    assert scheduled is not None and hub.retry_at is None  # 定时入队, 重试作废
+    off = ForumAuto(repo, _Config(_hot(enabled=False)), hub)  # type: ignore[arg-type]
+    hub.defer_retry()
+    await off.tick(t0)
+    assert hub.retry_at is None  # 总开关关了也作废

@@ -5476,6 +5476,12 @@ export type ForumConfig = {
      */
     window_mode?: ForumWindowMode;
     /**
+     * Idle Minutes
+     *
+     * Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 没到就推迟, 15 分钟后自动再试. 0 = 不检查
+     */
+    idle_minutes?: number;
+    /**
      * Proxy
      *
      * 论坛专用代理; 空 = 直连 (这个站平时就是直连访问)

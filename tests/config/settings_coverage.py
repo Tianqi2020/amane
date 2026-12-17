@@ -386,6 +386,7 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "forum.request_gap_max_s": ("tests/forum/test_executor.py::test_gaps_between_requests_use_configured_range",),
     "forum.source_priority": ("tests/api/test_forum.py::test_first_only_follows_the_priority_setting",),
     "forum.window_mode": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),
+    "forum.idle_minutes": ("tests/forum/test_browser.py::test_user_active_defers_without_launching_browser",),
     "forum.proxy": ("tests/forum/test_browser.py::test_launch_options_follow_proxy_and_window_mode",),
     "performer_flag.enabled": (
         "tests/performer_flag/test_sync_and_handler.py::test_handler_disabled_does_nothing",

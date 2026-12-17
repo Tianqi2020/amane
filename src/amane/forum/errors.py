@@ -18,6 +18,8 @@ class StopReason(StrEnum):
     """浏览器起不来 (没装 camoufox、没有显示环境等)."""
     TOO_MANY_FAILURES = "too_many_failures"
     """连续多个项目失败, 停下免得继续打扰站点."""
+    USER_ACTIVE = "user_active"
+    """用户在用电脑 (空闲时长不到 ``forum.idle_minutes``), 没启动浏览器, 推迟; 不算失败, 调度在 15 分钟后再试."""
     DISABLED = "disabled"
     """运行中总开关被关掉."""
 
