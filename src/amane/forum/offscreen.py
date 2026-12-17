@@ -297,12 +297,15 @@ class Guard:
 
     @staticmethod
     def _needs_corner(window: WindowInfo, bounds: tuple[int, int], area: tuple[int, int, int, int] | None) -> bool:
-        """保持期间主窗口要不要挪 (回) 角落: 在屏外、最大化、或左上角偏离目标位置超过 ``CORNER_TOLERANCE``."""
+        """保持期间主窗口要不要挪 (回) 角落: 在屏外、最大化、比工作区大、或左上角偏离目标位置超过 ``CORNER_TOLERANCE``."""
         if is_offscreen(window, bounds) or window.maximized:
             return True
         if area is None:
             return False
-        x, y = corner_position(area, window.right - window.left, window.bottom - window.top)
+        width, height = window.right - window.left, window.bottom - window.top
+        if width > area[2] - area[0] or height > area[3] - area[1]:
+            return True  # 放不进工作区: ``move_to_corner`` 会改回角落尺寸
+        x, y = corner_position(area, width, height)
         return abs(window.left - x) > CORNER_TOLERANCE or abs(window.top - y) > CORNER_TOLERANCE
 
     def _check_moved(
@@ -533,7 +536,7 @@ class Win32WindowOps:
         return int(handle), int(pid.value)
 
     def move_to_corner(self, handle: int) -> None:
-        """挪到主屏工作区右下角, 不激活. 普通窗口 ``SetWindowPos`` 只改位置 (保持现有大小); 最大化的窗口用一次 ``SetWindowPlacement``
+        """挪到主屏工作区右下角, 不激活. 普通窗口 ``SetWindowPos`` 只改位置 (保持现有大小, 放不进工作区时改回角落尺寸); 最大化的窗口用一次 ``SetWindowPlacement``
         (``showCmd`` = ``SW_SHOWNOACTIVATE``, 普通位置 = 角落, ``CORNER_WIDTH`` x ``CORNER_HEIGHT``) 还原并放好, 不先还原再挪 (少一次闪动)."""
         area = primary_work_area()
         if area is None:
@@ -546,6 +549,10 @@ class Win32WindowOps:
             self._place_normal(handle, area, x, y, CORNER_WIDTH, CORNER_HEIGHT)
             return
         width, height = info.right - info.left, info.bottom - info.top
+        if width > area[2] - area[0] or height > area[3] - area[1]:
+            # 放不进工作区 (例如屏外时按 WINDOW_WIDTH x WINDOW_HEIGHT 放过、屏幕又小): 改回角落尺寸, 否则会贴左上、盖住整个屏幕
+            width = min(CORNER_WIDTH, area[2] - area[0])
+            height = min(CORNER_HEIGHT, area[3] - area[1])
         x, y = corner_position(area, width, height)
         self._user32.SetWindowPos(handle, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
 

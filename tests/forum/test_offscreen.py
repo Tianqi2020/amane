@@ -620,6 +620,15 @@ def test_hold_moves_main_window_back_when_maximized_or_far_from_corner_but_not_p
     assert ops.cornered == [101, 101]  # 到位后不再挪
 
 
+def test_hold_moves_window_larger_than_work_area_back_to_corner() -> None:
+    """比工作区大的主窗口 (小屏上按屏外尺寸放过) 贴左上时 ``corner_position`` 也是左上, 仍要挪 (改回角落尺寸)."""
+    ops = FakeOps()
+    ops.processes = {1: (PROFILE, [win(101, 0, 0, 2000, 1200)])}
+    guard = Guard(ops, PROFILE, Clock(), WindowGate())
+    guard.sweep()
+    assert ops.cornered == [101]
+
+
 def test_hold_tolerates_small_deviation_and_unknown_work_area() -> None:
     ops = FakeOps()
     ops.processes = {1: (PROFILE, [win(101, 1240 - 30, 560 + 30, 680, 520)])}
