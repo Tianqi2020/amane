@@ -71,9 +71,14 @@ class PickedDates:
     review: ReleaseReview | None = None
 
 
+_CID_SITES = frozenset({"dmm", "r18dev"})
+"""商品图地址里带 DMM cid 的站 (r18dev 是 DMM 商品的镜像)."""
+
+
 def has_reissue_suffix(key: str, data: MediaMetadata) -> bool:
-    """DMM 商品图的 cid 带再版后缀 (``REISSUE_SUFFIXES``): 只是线索, 不单独判再版 (要日期证据, 见 ``_drop_reissue_like``)."""
-    if key.split(":", 1)[0] != "dmm":
+    """DMM 商品图的 cid 带再版后缀 (``REISSUE_SUFFIXES``): 只是线索, 不单独判再版 (要日期证据, 见 ``_drop_reissue_like``).
+    r18dev 镜像的是 DMM 的商品号 (图片地址里同样是 DMM 的 cid), 按同一口径识别."""
+    if key.split(":", 1)[0] not in _CID_SITES:
         return False
     urls = [*data.thumb_urls, *data.poster_urls]
     return any((cid := image_cid(url)) is not None and is_reissue_cid(cid) for url in urls)
