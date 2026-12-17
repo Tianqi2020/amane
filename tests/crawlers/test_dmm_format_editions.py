@@ -168,3 +168,43 @@ def test_bluray_title_marker_only_counts_on_product_pages() -> None:
     kinds = snapshot_kinds({"dmm": marked, "javlibrary": marked, "javdb": marked, "local_nfo": marked})
     assert kinds["dmm"] is K.BLURAY
     assert kinds["javlibrary"] is kinds["javdb"] is kinds["local_nfo"] is K.STANDARD
+
+
+def test_outlet_title_marks_a_reissue_and_is_stripped() -> None:
+    """GVG-450: 通販页 7gvg450 的标题带「【アウトレット】」(廉价再发版): 是再版标记, 取标题时整段去掉."""
+    assert marker_kind("【アウトレット】タイトル 出演者") is K.REISSUE
+    assert strip_edition_markers("【アウトレット】タイトル 出演者") == "タイトル 出演者"
+
+
+@pytest.mark.asyncio
+async def test_regular_mono_page_goes_before_the_outlet_page() -> None:
+    """GVG-450: 13gvg450 (普通版) 与 7gvg450 (封面在 7gvg450so 目录下、标题带「アウトレット」) 都精确同号, 原来靠网址字典序取了廉价版."""
+    regular = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=13gvg450/"
+    outlet = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=7gvg450/"
+    pages = {
+        "MONO:13gvg450": MediaMetadata(
+            number="GVG-450",
+            title="タイトル 西田カリナ",
+            thumb_urls=["https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/13gvg450/13gvg450pl.jpg"],
+        ),
+        "MONO:7gvg450": MediaMetadata(
+            number="GVG-450",
+            title="【アウトレット】タイトル 西田カリナ",
+            thumb_urls=["https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/7gvg450so/7gvg450sopl.jpg"],
+        ),
+    }
+    crawler = DmmCrawler(AsyncMock(spec=HttpClient))
+    crawler._scrape_cached = AsyncMock(side_effect=lambda url, options, cache: pages[crawler._cache_key(url)])  # type: ignore[method-assign]
+    exact = DmmCrawler._exact_ids("GVG-450")
+    assert DmmCrawler._selection_key(outlet, exact) > DmmCrawler._selection_key(
+        regular, exact
+    )  # 原顺序: 字典序取了廉价版
+    ordered = await crawler._regular_before_reissue([outlet, regular], exact, None, {})
+    assert ordered == [regular, outlet]
+    # 封面在 so 目录下但标题没写标记: 也认 (封面目录带再版后缀而编号本身没有)
+    pages["MONO:7gvg450"] = pages["MONO:7gvg450"].model_copy(update={"title": "タイトル 西田カリナ"})
+    assert await crawler._regular_before_reissue([outlet, regular], exact, None, {}) == [regular, outlet]
+    # 只有一个候选 / 两个都普通: 顺序不变, 不多抓页
+    assert await crawler._regular_before_reissue([outlet], exact, None, {}) == [outlet]
+    pages["MONO:7gvg450"] = pages["MONO:13gvg450"]
+    assert await crawler._regular_before_reissue([outlet, regular], exact, None, {}) == [outlet, regular]
