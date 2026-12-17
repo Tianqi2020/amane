@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
@@ -20,6 +20,7 @@ import structlog
 from ..aggregate.engine import aggregate, compile_priority
 from ..aggregate.models import FetchAttempt, SiteObservation
 from ..config import VideoInfoConfig
+from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, SearchHint, SearchQuery
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.raw_archive import ARCHIVE_DIRNAME, payload_sha256
@@ -80,7 +81,7 @@ def _content_id(payload: object) -> str | None:
     return str(value).lower() if value else None
 
 
-def _has_edition_info(raw: dict[str, object]) -> bool:
+def _has_edition_info(raw: Mapping[str, object]) -> bool:
     """库里 r18dev 快照带版本信息 (``edition`` 或非空的 ``edition_candidates``): 说明它是日常刮削按片长重选出的特典 / 分割版 (或带同号别版的候选),
     精确查拿到的行不会再重算这些信息, 写回会把它们丢掉; 这样的片不走精确查, 退回按番号查并带片长 (与日常刮削一样重选)."""
     return any(
@@ -272,12 +273,24 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                 )
                 observations: list[SiteObservation] = []
                 has_edition = _has_edition_info(row.raw)
+                ambiguous = False
+                found = None
                 for exact in (stored_cid, None) if stored_cid is not None and not has_edition else (None,):
                     # 库里快照有 content_id 先按它精确查 (查到就是库里那一版); 查不到再退回按番号查 (带与日常刮削一致的提示) 与版本比对
+                    query = await self._recheck_query(
+                        row.id, row.number, context.get(row.id), video_info, exact_content_id=exact
+                    )
+                    if (
+                        exact is None
+                        and len(await self._repo.list_metadata_by_number(row.number)) > 1
+                        and (query.hint is None or not can_distinguish(query.hint))
+                    ):
+                        # 同号有兄弟条目却拿不出区分这一部片的线索: 与日常刮削一样不采用站点结果 (按番号查到的可能是兄弟条目那一部)
+                        ambiguous = True
+                        observations = []
+                        break
                     found = await aggregate(
-                        await self._recheck_query(
-                            row.id, row.number, context.get(row.id), video_info, exact_content_id=exact
-                        ),
+                        query,
                         crawlers,
                         priority,
                         field_language,
@@ -294,7 +307,26 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                             result.r18dev_exact_hits += 1
                         break
                 result.r18dev_rechecked += 1
+                if not observations and ambiguous:
+                    result.r18dev_hint_ambiguous += 1
+                    await store.record_observations(
+                        subject_kind="movie",
+                        subject_key=row.number,
+                        observations=[],
+                        attempts=[
+                            FetchAttempt(
+                                key=SiteName.R18DEV.value,
+                                outcome="miss",
+                                fetched_at=datetime.now(UTC),
+                                reason="hint_ambiguous",
+                            )
+                        ],
+                        metadata_id=row.id,
+                        source="r18dev_recheck",
+                    )
+                    continue
                 if not observations:
+                    assert found is not None
                     # 被线索冲突丢掉的 (镜像里有, 但与提示不是同一部片) 与镜像里确实没有分开记
                     dropped = any(
                         a.outcome == "clue_mismatch" and a.key.startswith(SiteName.R18DEV.value) for a in found.attempts
