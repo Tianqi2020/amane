@@ -173,6 +173,11 @@
     "fileDuration": "File duration: {{minutes}} min",
     "durationMismatch": "Expected {{expected}} min / actual {{actual}} min",
     "durationHint": "The files' actual duration (parts added up) differs from the film's listed runtime by more than the tolerance (Settings, Duration check). Click \"Same film\" to release it if the video really is this film; otherwise fix the number and rescrape.",
+    "mgsEdition": {
+      "badge": "MGS streaming edition",
+      "matched": "File length matches the MGS streaming page ({{runtime}} min): the streaming edition includes bonus footage and runs longer than the DVD, so this is not a mismatch",
+      "unmatched": "MGS streaming page lists {{runtime}} min, which does not match the file"
+    },
     "durationGap": {
       "likelyExtra": "The file is at least {{minutes}} min longer than every source's listed runtime; it may include a trailer or bonus footage",
       "likelyTrimmed": "The file is at least {{minutes}} min shorter than every source's listed runtime; it may be trimmed"

@@ -4,7 +4,7 @@
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -23,6 +23,8 @@ __all__ = [
     "explain_duration_gap",
     "is_far_duration",
     "judge_duration_group",
+    "matching_site_runtimes",
+    "mgs_runtime_sites",
 ]
 
 
@@ -160,6 +162,30 @@ def judge_duration_group(
     return DurationMismatch(
         runtime_minutes=runtime_minutes, total_seconds=seconds, precise=percent == 0 and minutes == 0
     )
+
+
+MGS_RUNTIME_SITES = frozenset({"mgstage", "wayback_mgstage"})
+"""片长来自 MGS 配信页的来源 (现行页与网页存档里的旧页): 配信版带特典, 比 DMM 的 DVD 片长长."""
+
+
+def mgs_runtime_sites(site_runtimes: Mapping[str, int | None]) -> dict[str, int]:
+    """各站片长里来自 MGS 配信页的 (站名 -> 片长, 有值的)."""
+    return {site: rt for site, rt in site_runtimes.items() if site in MGS_RUNTIME_SITES and rt is not None and rt > 0}
+
+
+def matching_site_runtimes(
+    site_runtimes: Mapping[str, int | None], durations: Sequence[float | None], *, percent: float, minutes: float
+) -> dict[str, int]:
+    """文件总时长与哪些 MGS 配信页 (``MGS_RUNTIME_SITES``) 的片长对得上 (容差同 ``judge_duration_group``): 站名 -> 片长.
+    只认 MGS: 别的来源对上了仍按不符报, 留给人看."""
+    return {
+        site: rt
+        for site, rt in site_runtimes.items()
+        if site in MGS_RUNTIME_SITES
+        and rt is not None
+        and judge_duration_group(rt, durations, percent=percent, minutes=minutes) is None
+        and duration_judgeable(rt, durations)
+    }
 
 
 FAR_RATIO = 0.3
