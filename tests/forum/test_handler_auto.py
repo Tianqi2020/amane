@@ -404,3 +404,49 @@ async def test_handler_clearing_the_retry_logs_why(repo: Repository, tmp_path: P
     with structlog.testing.capture_logs() as logs:
         await handler.handle(ForumSearchPayload())
     assert _events(logs, "deferral cleared")[0]["reason"] == "handler_not_postponed"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_days_of_downtime_do_not_resume_the_old_retry_or_warn(repo: Repository, tmp_path: Path) -> None:
+    """停机好几天后重启: 读回的重试早已被之后的定时取代, 不补跑; 连续推迟的计时也重算, 不报「超过 24 小时」."""
+    t0 = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+    ForumHub(tmp_path).defer_retry(t0)
+    hub = ForumHub(tmp_path)
+    auto = ForumAuto(repo, _Config(_hot()), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    now = t0 + timedelta(days=3)
+    with structlog.testing.capture_logs() as logs:
+        assert await auto.tick(now) is None
+        assert await auto.tick(now + timedelta(minutes=1)) is None  # 之后也不补跑
+        hub.defer_retry(now + timedelta(minutes=2))  # 重新推迟时从现在起算
+    assert hub.retry_at is not None and hub.deferred_since == now + timedelta(minutes=2)
+    assert not [entry for entry in logs if entry["log_level"] == "warning"]
+    assert _events(logs, "retry dropped")[0]["reason"] == "superseded_by_schedule"
+    assert _events(logs, "deferral cleared")[0]["reason"] == "stale_after_restart"
+    assert await _tasks(repo) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_retry_whose_schedule_already_passed_is_superseded_not_resumed(
+    repo: Repository, tmp_path: Path
+) -> None:
+    """推迟在 16:05 (16:20 重试), 16:10 的定时到过了, 进程 16:30 才起来: 重试作废 (定时那次已由当时的进程处理)."""
+    ForumHub(tmp_path).defer_retry(datetime(2026, 12, 16, 16, 5, tzinfo=UTC))
+    hub = ForumHub(tmp_path)
+    auto = ForumAuto(repo, _Config(_hot()), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    with structlog.testing.capture_logs() as logs:
+        assert await auto.tick(datetime(2026, 12, 16, 16, 30, tzinfo=UTC)) is None
+        assert await auto.tick(datetime(2026, 12, 16, 16, 31, tzinfo=UTC)) is None
+    assert hub.retry_at is None
+    assert _events(logs, "retry dropped")[0]["reason"] == "superseded_by_schedule"
+    assert await _tasks(repo) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_short_restart_before_the_next_schedule_still_retries(repo: Repository, tmp_path: Path) -> None:
+    t0 = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+    ForumHub(tmp_path).defer_retry(t0)  # 12:15 重试, 下一次定时 16:10
+    hub = ForumHub(tmp_path)
+    auto = ForumAuto(repo, _Config(_hot()), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    assert await auto.tick(t0 + timedelta(minutes=10)) is None
+    assert hub.retry_at == t0 + timedelta(minutes=15) and hub.deferred_since == t0  # 没被清掉
+    assert await auto.tick(t0 + timedelta(minutes=16)) is not None

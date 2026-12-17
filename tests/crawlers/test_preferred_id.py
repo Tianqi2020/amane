@@ -172,7 +172,10 @@ def test_pick_preferred_row_pairs_the_digital_row_with_its_mono_partner() -> Non
 
 @pytest.mark.asyncio
 async def test_verified_id_beats_the_year_hint() -> None:
-    """年份线索落在 2015: 启发式选 1abc00123; 库里已核实的是 abc00123 (2009), 选它, 并记一条 info (带启发式本来的选择)."""
+    """年份线索落在 2015: 启发式选 1abc00123; 库里已核实的是 abc00123 (2009), 选它, 并记一条 info (带启发式本来的选择).
+
+    只测爬虫这一层: 与年份线索冲突的快照在处理器那一层根本拿不到偏好 (见 ``test_a_clashing_strong_hint_blocks_the_preference``).
+    """
     repo = _Repo([_OLD, _MONO, _NEW])
     with structlog.testing.capture_logs() as logs:
         await repo.get_detail("ABC-123", 2015, None, SearchHint(year=2015), preferred_cid="abc00123")
@@ -257,7 +260,10 @@ def _crawler(urls: list[str]) -> DmmCrawler:
 
 @pytest.mark.asyncio
 async def test_dmm_verified_id_beats_the_year_hint_and_logs_the_override() -> None:
-    """年份线索 2008 指向奉行 (也排在搜索第一); 库里已核实的是ゴールドバグ: 选它, 不被线索冲突丢掉."""
+    """年份线索 2008 指向奉行 (也排在搜索第一); 库里已核实的是ゴールドバグ: 选它, 不被线索冲突丢掉.
+
+    只测爬虫这一层: 与年份线索冲突的快照在处理器那一层根本拿不到偏好 (见 ``test_a_clashing_strong_hint_blocks_the_preference``).
+    """
     query = SearchQuery("BUG-023", hint=SearchHint(year=2008), preferred_ids={"dmm": "h_918bug023"})
     with structlog.testing.capture_logs() as logs:
         meta = await _crawler([_BUGSERIES, _GOLDBUG]).fetch(query)
