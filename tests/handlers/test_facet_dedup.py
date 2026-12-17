@@ -2381,3 +2381,50 @@ def test_parse_groups_tolerates_null_and_bad_different_items() -> None:
         '{"groups": [], "different": [{"names": "甲"}, {"names": ["甲", "乙"], "confidence": 0.9}]}', ["甲", "乙"]
     )
     assert got is not None and [(g.names, g.different) for g in got] == [(["甲", "乙"], True)]
+
+
+@pytest.mark.asyncio
+async def test_group_with_a_shared_dmm_id_stays_blocking_when_the_llm_is_silent(repo: Repository) -> None:
+    """两边各有多个编号、有一个共同编号, 大模型不回答: 不能当「没结论」放行, 仍用规则来源挡片."""
+    from amane.db.models import Series
+
+    async with repo._write_session() as session:
+        for name in ("夏祭りの記憶", "新夏祭りの記憶"):
+            session.add(Series(name=name))
+        rows = [
+            ("AAA-1", "夏祭りの記憶", "SOD", "1"),
+            ("AAA-2", "夏祭りの記憶", "SOD", "2"),
+            ("BBB-1", "新夏祭りの記憶", "MOODYZ", "2"),
+            ("BBB-2", "新夏祭りの記憶", "MOODYZ", "3"),
+        ]
+        for number, series, studio, sid in rows:
+            session.add(
+                Metadata(number=number, series=series, studio=studio, raw={"dmm": {"series": series, "series_id": sid}})
+            )
+        await session.commit()
+
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[], []])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+
+    pending = await _rows(repo, FacetDedupStatus.PENDING)
+    mine = [r for r in pending if sorted(r.names) == sorted(["夏祭りの記憶", "新夏祭りの記憶"])]
+    assert mine and all(r.source is not FacetDedupSource.LLM_UNDECIDED for r in mine)
+
+
+@pytest.mark.asyncio
+async def test_undecided_reasons_end_with_not_blocking_note(repo: Repository) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[], []])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+    [row] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert row.reason.endswith("（不挡落盘）")
+
+
+def test_supplement_batches_are_cut_by_characters() -> None:
+    groups = [frozenset({f"甲{i}", f"乙{i}"}) for i in range(4)]
+    batches = FacetDedupHandler._group_batches(groups, lambda _n: 7000)
+    assert [len(b) for b in batches] == [1, 1, 1, 1]  # 每组 1.4 万字: 单组一批 (一组不拆)
+    small = FacetDedupHandler._group_batches(groups, lambda _n: 100)
+    assert [len(b) for b in small] == [4]
