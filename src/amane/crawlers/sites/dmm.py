@@ -49,6 +49,7 @@ from ..models import (
     film_actors,
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
+from ..preferred_id import preferred_for, same_cid
 from ..r18dev.repository import R18Repository
 from ..same_number import Candidate, Selection, hint_supports, path_clue, report_undecided, select_by_evidence
 from ..work_number import split_cid_number, split_digital_cid
@@ -406,8 +407,12 @@ class DmmCrawler(Crawler):
         exact_ids = self._exact_ids(query.number)
         # 本次抓取内同一网址只抓一次: 按 hint 逐页探过的页, 选不中时回到原规则也不重抓.
         cache: dict[str, MediaMetadata | None] = {}
+        # (fork) 库里已核实的商品编号在候选里: 它就是主来源, 先于 hint / 片长挑页 (版次重选 ``resolve_edition`` 照旧)
+        pinned = self._pinned_url(urls, query)
+        if pinned is not None:
+            urls = [pinned, *(u for u in urls if u != pinned)]
         # 旧 NFO 单独来的线索 (``weak``) 不决定选哪一页, 只在按文件时长挑页时作旁证.
-        strong_hint = query.hint if query.hint is not None and not query.hint.weak else None
+        strong_hint = query.hint if query.hint is not None and not query.hint.weak and pinned is None else None
         picked = await self._pick_by_hint(urls, strong_hint, options, cache) if strong_hint is not None else None
         if picked is not None:
             # 同号有兄弟条目: 主来源是与 hint 吻合的那一页; 通販页逐个试到同一部片为止.
@@ -443,7 +448,8 @@ class DmmCrawler(Crawler):
         else:
             primary = urls[0]
             if (
-                query.file_duration is not None
+                pinned is None
+                and query.file_duration is not None
                 and len(urls) > 1
                 and self._mono_partner(primary, urls, exact_ids) is None
             ):
@@ -473,7 +479,7 @@ class DmmCrawler(Crawler):
                         or result
                     )
             else:
-                candidates = self._primary_candidates(primary, urls, exact_ids)
+                candidates = [primary] if pinned is not None else self._primary_candidates(primary, urls, exact_ids)
                 fetched = await asyncio.gather(
                     *(self._scrape_cached(url, options, cache) for url in [*candidates, partner]),
                     return_exceptions=True,
@@ -497,6 +503,25 @@ class DmmCrawler(Crawler):
         else:
             self.logger.info("scrape ok", number=query.number, title=result.title, duration_s=elapsed)
         return result
+
+    def _pinned_url(self, urls: Sequence[str], query: SearchQuery) -> str | None:
+        """(fork) ``query.preferred_ids`` 里库里已核实的商品编号对应的候选地址; 候选里没有 (回落到原选法, 记 debug) 或没有偏好为 ``None``.
+        选中的不是排第一的候选时记一条 info (启发式本来会选的只按搜索排序算, hint / 片长挑页要多抓页面, 这里不重算)."""
+        wanted = preferred_for(query, SiteName.DMM.value)
+        if wanted is None:
+            return None
+        pinned = next((url for url in urls if same_cid(self._url_content_id(url), wanted)), None)
+        if pinned is None:
+            self.logger.debug("preferred content_id not among candidates", number=query.number, content_id=wanted)
+        elif pinned != urls[0]:
+            self.logger.info(
+                "verified content_id overrides the heuristic pick",
+                number=query.number,
+                content_id=wanted,
+                heuristic=self._url_content_id(urls[0]),
+                heuristic_basis="search_order",
+            )
+        return pinned
 
     async def _physical_if_digital_differs(
         self,
