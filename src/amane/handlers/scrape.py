@@ -1735,18 +1735,22 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if fallback.metadata.actors and str(fallback.field_sources.get(MetadataField.ACTORS)) == str(
             SiteName.LOCAL_NFO
         ):
-            # 名单只有旧 NFO 可依 (网上一个站都没有): 照旧写入, 但旧 NFO 不是可靠来源, 同 A17 转人工待审, 让用户在界面上逐个决定.
+            # 名单只有旧 NFO 可依 (网上一个站都没有): 旧 NFO 不是可靠来源, 不写入名单 (留空), 转人工待审 (同 A17), 用户在界面上逐个决定.
             names = [a.name for a in fallback.metadata.actors]
+            fallback.metadata.actors = []
+            fallback.field_sources.pop(MetadataField.ACTORS, None)
+            fallback.metadata.field_sources.pop(str(MetadataField.ACTORS), None)
+            fallback.metadata.item_sources["actors"] = {}
             fallback.rule_reviews.append(
                 {
                     "field": str(MetadataField.ACTORS),
                     "tag": RULE_REVIEW_LEGACY_ONLY,
-                    "value": names,
-                    "alternative": [],
+                    "value": [],
+                    "alternative": names,
                     "evidence": {"local_nfo": "、".join(names)},
                     "reason": (
-                        f"{RULE_REASON_PREFIX} {RULE_REVIEW_LEGACY_ONLY}: 网上没有任何站点命中, 名单只来自旧 NFO "
-                        f"({'、'.join(names)}), 暂按旧 NFO 写入; 选「网上」= 保留, 选「NFO」= 清空"
+                        f"{RULE_REASON_PREFIX} {RULE_REVIEW_LEGACY_ONLY}: 网上没有任何站点命中, 演员只有旧 NFO 有 "
+                        f"({'、'.join(names)}), 旧 NFO 不是可靠来源, 没有采用 (名单留空); 选「NFO」= 采用旧 NFO 的这份名单"
                     ),
                 }
             )
