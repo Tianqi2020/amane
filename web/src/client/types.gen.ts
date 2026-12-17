@@ -16496,6 +16496,16 @@ export type SeriesRefreshResult = {
      */
     kind_adopted?: number;
     /**
+     * Links Removed
+     */
+    links_removed?: {
+        [key: string]: number;
+    };
+    /**
+     * Link Samples
+     */
+    link_samples?: Array<string>;
+    /**
      * Kind Unsure
      */
     kind_unsure?: number;
@@ -16536,9 +16546,15 @@ export type SeriesRefreshSubmission = {
      */
     reclassify?: boolean;
     /**
+     * Prune Links
+     *
+     * 只清理无效的系列-清单关联 (系列没有影片、指向已删系列或清单、联动作品错挂), 不联网刷新; 不能与其它目标同用
+     */
+    prune_links?: boolean;
+    /**
      * Dry Run
      *
-     * 只算不写 (也不问大模型), 结果里给出各种类的数量; 只能与 reclassify 同用
+     * 只算不写 (也不问大模型), 结果里给出各种类的数量或将清掉的关联数; 只能与 reclassify / prune_links 同用
      */
     dry_run?: boolean;
     /**
