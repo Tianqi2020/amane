@@ -9060,7 +9060,7 @@ export const ForumConfigSchema = {
             },
             type: 'array',
             title: 'Quality Priority',
-            description: '帖子清晰度的优先级 (靠前的优先, 从帖子标题里的 4K / 1080P / 720P 与 60FPS 标记判断); 没列出的排在最后, 标题里没有标记的算「未知」',
+            description: '帖子清晰度的优先级 (靠前的优先, 从帖子标题里的 8K / 4K / 1440P (2K) / 1080P / 720P 与 60FPS 标记判断); 没列出的排在最后, 标题里没有标记的算「未知」',
             'x-ordered': true
         },
         window_mode: {
@@ -9073,7 +9073,7 @@ export const ForumConfigSchema = {
             maximum: 240,
             minimum: 0,
             title: 'Idle Minutes',
-            description: 'Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 没到就推迟, 15 分钟后自动再试. 0 = 不检查',
+            description: 'Windows 上「屏外」模式的后台任务只在你离开电脑这么多分钟之后才启动浏览器 (启动与过人机验证的十几秒里窗口会出现在屏幕右下角并抢走前台); 没到就推迟, 15 分钟后自动再试 (手动「立即搜索」也一样). 0 = 不要求离开多久 (锁屏或全屏时仍然推迟)',
             default: 10
         },
         proxy: {
@@ -9399,8 +9399,12 @@ export const ForumPostOrderSchema = {
 export const ForumQualitySchema = {
     type: 'string',
     enum: [
+        '8k_60fps',
+        '8k',
         '4k_60fps',
         '4k',
+        '1440p_60fps',
+        '1440p',
         '1080p_60fps',
         '1080p',
         '720p_60fps',

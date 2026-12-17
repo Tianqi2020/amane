@@ -43,7 +43,7 @@
       "submitted": "Search task submitted",
       "disabled": "Nothing is searched while the master switch is off",
       "nextAuto": "Next automatic search: {{time}}",
-      "retryAt": "Postponed (you are using the computer or the screen is locked); will retry at {{time}}",
+      "retryAt": "Postponed (you are using the computer or the screen is locked; a manual search also waits until you are away from the computer); will retry at {{time}}",
       "failed": "Submit failed"
     },
     "tracking": "Tracking {{total}}, still looking for {{active}}, found {{found}}",
@@ -61,14 +61,17 @@
     "title": "Forum links",
     "description": "Download links found on the forum, grouped by film number. They are only copied, never opened or submitted automatically (use the icon to open the original post in a new tab). Post order and quality order are set in Settings > Forum",
     "quality": {
+      "8k_60fps": "8K 60FPS",
+      "8k": "8K",
       "4k_60fps": "4K 60FPS",
       "4k": "4K",
+      "1440p_60fps": "1440P/2K 60FPS",
+      "1440p": "1440P/2K",
       "1080p_60fps": "1080P 60FPS",
       "1080p": "1080P",
       "720p_60fps": "720P 60FPS",
       "720p": "720P",
-      "unknown": "Unknown",
-      "unknown": ""
+      "unknown": "Unknown"
     },
     "openPost": "Open the original post",
     "openPostNamed": "Open the original post: {{title}}",

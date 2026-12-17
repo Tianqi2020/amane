@@ -54,6 +54,9 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 CHALLENGE_WAIT_S = 60.0
+RELAUNCH_ATTEMPTS = 3
+RELAUNCH_WAIT_S = 2.0
+"""重启浏览器时因配置目录锁等原因起不来: 最多试这么多次, 每次之间等这么多秒, 仍失败才报 ``BROWSER_UNAVAILABLE``."""
 CHALLENGE_POLL_S = 3.0
 NAVIGATION_TIMEOUT_MS = 45_000
 SEARCH_WAIT_MS = 30_000
@@ -118,8 +121,6 @@ class ForumBrowser:
         self._sleep = sleep
         self._blocker: Blocker = blocker or (lambda: launch_blocker(window_mode, idle_minutes, platform=platform))
         self._guarded = guard_wanted(window_mode, sys.platform if platform is None else platform)
-        self._passed = False
-        """屏外守护已放行过 (第一次通过人机验证之后); 之后再遇验证页不再把窗口挪回角落, 改为重启浏览器 (``_relaunch``)."""
         self._relaunches = 0
         self._stack: AsyncExitStack | None = None
         self._page: Any = None
@@ -203,14 +204,21 @@ class ForumBrowser:
         self._relaunches += 1
         logger.info("forum browser relaunching, challenge appeared again")
         await self.aclose()
-        self._passed = False
-        return await self._ensure_page()
+        for attempt in range(RELAUNCH_ATTEMPTS):
+            try:
+                return await self._ensure_page()
+            except ForumStopped as stop:
+                # 刚关掉的 Firefox 还没放开配置目录的锁时新实例起不来 (BROWSER_UNAVAILABLE): 短暂等待再试几次; 别的原因 (用户在用电脑等) 直接抛
+                if stop.reason is not StopReason.BROWSER_UNAVAILABLE or attempt + 1 >= RELAUNCH_ATTEMPTS:
+                    raise
+                await self._sleep(RELAUNCH_WAIT_S)
+        raise ForumStopped(StopReason.BROWSER_UNAVAILABLE)  # 不会走到这里 (循环里要么返回要么抛)
 
     async def _pass_challenge(self, page: Any) -> None:
         """是人机验证页 (标题 / 链接带 ``__cf_chl`` / 短页面的 HTML 带挑战标记, 见 ``is_challenge_page``) 时每 3 秒看一次, 最多等 60 秒; 没过就停整个任务.
 
         第一次看到验证页时窗口在屏幕角落 (守护保持, 验证才自己过); 通过 (或本来就不是验证页) 后 ``release`` 挪到屏外.
-        已经放行过之后又看到验证页: 抛 ``_NeedRelaunch``, 由调用方 ``_relaunch``."""
+        守护已放行 (gate 没在保持: 通过过验证、或导航失败时放行过) 之后又看到验证页: 抛 ``_NeedRelaunch``, 由调用方 ``_relaunch``."""
         polls = int(CHALLENGE_WAIT_S // CHALLENGE_POLL_S)
         seen = False
         for attempt in range(polls + 1):
@@ -218,7 +226,7 @@ class ForumBrowser:
                 title = await page.title()
             except Exception:  # 页面正在跳转 (验证过了之后站点会重新载入): 看过验证页就再等一轮, 否则当作不是验证页
                 if not seen:
-                    self._released()
+                    self._gate.release()
                     return
                 title = ""
             try:
@@ -227,18 +235,14 @@ class ForumBrowser:
                 html = None
             challenged = is_challenge_page(title, str(page.url or ""), html)
             if not challenged and (title or not seen):
-                self._released()
+                self._gate.release()
                 return
-            if challenged and not seen and self._passed and self._guarded:
+            if challenged and not seen and self._guarded and not self._gate.held:
                 raise _NeedRelaunch
             seen = seen or challenged
             if attempt < polls:
                 await self._sleep(CHALLENGE_POLL_S)
         raise ForumStopped(StopReason.CHALLENGE_REQUIRED)
-
-    def _released(self) -> None:
-        self._passed = True
-        self._gate.release()
 
     async def _content(self, page: Any) -> str:
         """页面 HTML; 页面正在跳转等读不到时是这一项失败, 浏览器没了才停整个任务."""

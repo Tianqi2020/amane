@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import functools
 import sys
 import threading
 import time
@@ -582,11 +583,22 @@ def primary_work_area() -> tuple[int, int, int, int] | None:
     from ctypes import wintypes
 
     rect = wintypes.RECT()
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
-    if not user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+    if not _work_area_user32().SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
         return None
     return rect.left, rect.top, rect.right, rect.bottom
+
+
+@functools.cache
+def _work_area_user32() -> Any:
+    """读工作区用的 user32 句柄 (只建一次: 守护被挪回角落前每轮都要读工作区, 不该每次都新建 ``WinDLL`` 并重设签名)."""
+    import ctypes
+    from ctypes import wintypes
+
+    if sys.platform != "win32":  # 让类型检查在非 Windows 上认得 WinDLL
+        raise OSError("只在 Windows 上可用")
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+    return user32
 
 
 def user_idle_seconds() -> float | None:
@@ -678,14 +690,15 @@ def launch_blocker(
 ) -> StopReason | None:
     """现在适不适合启动 / 重启会抢前台的后台浏览器: 适合为 ``None``, 否则返回推迟的原因.
 
-    只对 offscreen + Windows 且 ``idle_minutes`` > 0 判断 (其余一律适合). 先看桌面: 锁屏等 -> ``SCREEN_LOCKED``, 全屏 / 演示 -> ``USER_ACTIVE``;
-    再看空闲时长不足 ``idle_minutes`` 分钟 -> ``USER_ACTIVE``. 桌面状态或空闲时长读不到时不放行 (记 warning, 按 ``USER_ACTIVE`` 推迟).
+    只对 offscreen + Windows 判断 (其余一律适合). 先看桌面: 锁屏等 -> ``SCREEN_LOCKED``, 全屏 / 演示 -> ``USER_ACTIVE``;
+    再看空闲时长不足 ``idle_minutes`` 分钟 -> ``USER_ACTIVE``; ``idle_minutes`` = 0 只是不比较空闲时长, 锁屏 / 全屏照常判.
+    桌面状态或空闲时长读不到时不放行 (记 warning, 按 ``USER_ACTIVE`` 推迟).
     """
-    if idle_minutes <= 0 or not guard_wanted(mode, sys.platform if platform is None else platform):
+    if not guard_wanted(mode, sys.platform if platform is None else platform):
         return None
     try:
         desktop = state()
-        idle = idle_seconds()
+        idle = idle_seconds() if idle_minutes > 0 else None
     except Exception as exc:
         logger.warning("forum launch check failed, postponing", error_class=type(exc).__name__)
         return StopReason.USER_ACTIVE
@@ -693,6 +706,8 @@ def launch_blocker(
         return StopReason.SCREEN_LOCKED
     if desktop == "busy":
         return StopReason.USER_ACTIVE
+    if idle_minutes <= 0:
+        return None
     if idle is None:
         logger.warning("forum launch check: idle time unavailable, postponing")
         return StopReason.USER_ACTIVE

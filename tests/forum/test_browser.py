@@ -898,3 +898,75 @@ async def test_gate_stays_held_when_challenge_never_passes(tmp_path: Path) -> No
     assert raised.value.reason is StopReason.CHALLENGE_REQUIRED
     gate = seen[0].gate
     assert gate is not None and gate.held  # 窗口留在角落, 直到任务关浏览器
+
+
+async def test_challenge_after_a_failed_navigation_relaunches_instead_of_moving_the_window_back(tmp_path: Path) -> None:
+    """goto 失败时守护已放行 (窗口在屏外); 之后再遇验证页同样走重启, 不把窗口挪回角落."""
+    page = FakePage({"/search": SEARCH_HTML})
+    real_goto = page.goto
+    failures = {"left": 1}
+
+    async def flaky_goto(url: str, **kw: Any) -> None:
+        if failures["left"] > 0:
+            failures["left"] -= 1
+            raise TimeoutError
+        await real_goto(url, **kw)
+
+    page.goto = flaky_goto  # type: ignore[method-assign]
+    hub, seen = make_hub(tmp_path, page)
+    browser = make_browser(hub, blocker=lambda: None, platform="win32")
+    with pytest.raises(ItemFailed):
+        await browser.search("SSIS-961")
+    gate = seen[0].gate
+    assert gate is not None and not gate.held
+    page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
+    assert await browser.search("SSIS-961")
+    assert len(seen) == 2  # 重启了一次
+    await browser.aclose()
+
+
+def _flaky_launch_hub(tmp_path: Path, page: FakePage, *, fail_calls: set[int]) -> tuple[ForumHub, list[int]]:
+    calls: list[int] = []
+
+    def launcher(profile_dir: Path, options: ForumLaunchOptions) -> Any:
+        calls.append(len(calls) + 1)
+        number = calls[-1]
+
+        @asynccontextmanager
+        async def session() -> AsyncIterator[FakeContext]:
+            if number in fail_calls:
+                raise RuntimeError("profile is locked")  # 刚关的 Firefox 还没放开配置目录
+            yield FakeContext(page)
+
+        return session()
+
+    return ForumHub(tmp_path, launcher=launcher), calls
+
+
+async def test_relaunch_retries_while_the_profile_is_still_locked(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML}, titles=["論壇"])
+    hub, calls = _flaky_launch_hub(tmp_path, page, fail_calls={2, 3})  # 第 1 次启动成功, 重启的头两次起不来
+    sleeps: list[float] = []
+    browser = make_browser(hub, sleeps, blocker=lambda: None, platform="win32")
+    assert await browser.search("SSIS-961")
+    page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
+    assert await browser.search("SSIS-962")
+    assert calls == [1, 2, 3, 4]
+    assert sleeps == [2.0, 2.0]
+    assert hub.lock.held  # 重启后又持有配置目录的锁
+    await browser.aclose()
+    assert not hub.lock.held
+
+
+async def test_relaunch_gives_up_with_browser_unavailable_after_three_tries(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML}, titles=["論壇"])
+    hub, calls = _flaky_launch_hub(tmp_path, page, fail_calls={2, 3, 4, 5})
+    sleeps: list[float] = []
+    browser = make_browser(hub, sleeps, blocker=lambda: None, platform="win32")
+    assert await browser.search("SSIS-961")
+    page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
+    with pytest.raises(ForumStopped) as raised:
+        await browser.search("SSIS-962")
+    assert raised.value.reason is StopReason.BROWSER_UNAVAILABLE
+    assert calls == [1, 2, 3, 4] and sleeps == [2.0, 2.0]
+    assert not hub.lock.held
