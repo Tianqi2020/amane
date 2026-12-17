@@ -97,10 +97,10 @@ def test_svvrt052_original_file_does_not_take_the_reissue_title() -> None:
 
 def test_late_release_and_runtime_outlier_mark_editions_without_markers() -> None:
     snaps = {
-        "a": _snap("タイトル", runtime=120, release="2010-05-01"),
-        "b": _snap("タイトル", runtime=121, release="2010-05-03"),
-        "c": _snap("タイトル", runtime=120, release="2014-01-01"),
-        "d": _snap("タイトル", runtime=180, release="2010-05-01"),
+        "a": _snap("タイトル", runtime=120, release_physical="2010-05-01"),
+        "b": _snap("タイトル", runtime=121, release_physical="2010-05-03"),
+        "c": _snap("タイトル", runtime=120, release_physical="2014-01-01"),
+        "d": _snap("タイトル", runtime=180, release_physical="2010-05-01"),
     }
     kinds = snapshot_kinds(snaps)
     assert kinds["c"] is K.REISSUE and kinds["d"] is K.SPECIAL and kinds["a"] is K.STANDARD
@@ -172,3 +172,48 @@ def test_special_edition_tag_follows_the_decided_kind_whatever_the_site() -> Non
     assert not apply_special_edition_tag(result, fetched)
     assert apply_special_edition_tag(result, fetched, kinds={"mgs:ja": K.SPECIAL})
     assert result.tags == [SPECIAL_EDITION_TAG]
+
+
+def test_old_title_with_late_digital_date_is_not_a_reissue() -> None:
+    """老片: DMM 配信日比 DVD 实体日晚几年是常态. 实体比实体, 配信日与没声明种类的 release 不参与, 不能整批降级."""
+    from amane.aggregate.release_dates import pick_dates, source_of
+
+    def snap(**kw: object) -> MediaMetadata:
+        return MediaMetadata(number="X-1", title="タイトル", runtime=120, **kw)  # type: ignore[arg-type]
+
+    snaps = {
+        "dmm": snap(release_physical="2008-03-01", release_digital="2012-05-01"),
+        "r18dev:ja": snap(release_physical="2008-03-01", release_digital="2012-05-01"),
+        "javbus": snap(release="2012-05-01"),
+        "javdb": snap(release="2008-03-01"),
+    }
+    out = decide(snaps, EditionFacts(seconds=7200, height=480))
+    assert set(out.kinds.values()) == {K.STANDARD} and out.demoted == set()
+    sources = [s for key, data in snaps.items() if (s := source_of(key, data)) is not None]
+    picked = pick_dates(sources)
+    assert picked.physical is not None and picked.physical[0] == "2008-03-01"
+    assert picked.reissue is None
+
+
+def test_real_reissue_by_physical_date_is_still_recognised() -> None:
+    snaps = {
+        "a": _snap("タイトル", release_physical="2008-03-01"),
+        "b": _snap("タイトル", release_physical="2008-03-05"),
+        "c": _snap("タイトル", release_physical="2015-06-01"),
+    }
+    assert snapshot_kinds(snaps)["c"] is K.REISSUE
+    cid = _snap("タイトル", poster_urls=["https://pics.dmm.co.jp/mono/movie/adult/7gvg268so/7gvg268sops.jpg"])
+    assert snapshot_kinds({"dmm": cid, "javdb": _snap("タイトル")})["dmm"] is K.REISSUE
+
+
+def test_engine_inferred_edition_in_old_raw_is_not_a_source_fact() -> None:
+    """旧版本把推断的版次写进了 raw (basis=mirror_sibling 且没有商品编号): 读取时忽略; 来源自己标的 (带商品编号) 照认."""
+    from amane.aggregate.release_dates import is_reissue_snapshot
+    from amane.crawlers.editions import EditionBasis, EditionRef
+
+    inferred = EditionRef(kind=K.REISSUE, product_id="", basis=EditionBasis.MIRROR_SIBLING)
+    own = EditionRef(kind=K.REISSUE, product_id="7gvg268so", basis=EditionBasis.MIRROR_SIBLING)
+    assert not is_reissue_snapshot("dmm", _snap("タイトル", edition=inferred, release_physical="2012-01-01"))
+    assert is_reissue_snapshot("dmm", _snap("タイトル", edition=own, release_physical="2012-01-01"))
+    assert snapshot_kinds({"a": _snap("タイトル", edition=inferred)})["a"] is K.STANDARD
+    assert snapshot_kinds({"a": _snap("タイトル", edition=own)})["a"] is K.REISSUE

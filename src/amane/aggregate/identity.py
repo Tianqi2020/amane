@@ -413,7 +413,20 @@ def is_verified(v: SiteView, confirmed: Sequence[SiteView]) -> bool:
         return True
     if v.number_lead and all(a.number_lead != v.number_lead for a in confirmed):
         return False
-    return not any(pair.agree or pair.conflict for pair in (compare_views(a, v) for a in confirmed))
+    pairs = [compare_views(a, v) for a in confirmed]
+    if any(corroborated(pair) for pair in pairs):
+        return True
+    return not any(pair.agree or pair.conflict for pair in pairs)
+
+
+def corroborated(pair: PairComparison) -> bool:
+    """比不出「同一片」(UNSURE) 的一对, 但多维度印证足够: 至多一项冲突, 且有三项以上一致, 或两项一致里有演员、唯一冲突是片长 (特典版 / 分割版
+    片长常不同). 冲突的是演员 / 日期这类硬维度又只有两项一致的 (459TEN-019 一类撞尾号的另一部片) 不算."""
+    if len(pair.conflict) > 1:
+        return False
+    if len(pair.agree) >= 3:
+        return True
+    return len(pair.agree) == 2 and Dimension.ACTORS in pair.agree and pair.conflict == (Dimension.RUNTIME,)
 
 
 def unverified_authorities(views: Sequence[SiteView], main_views: Sequence[SiteView]) -> dict[str, SiteExclusion]:

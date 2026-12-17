@@ -182,6 +182,14 @@ class ArchiveRef(BaseModel):
     """存档时间, ISO 8601 UTC (``2020-03-04T05:06:07Z``)."""
 
 
+class CdnProbe(BaseModel):
+    """DMM 图床探测结果 (``wayback_dmm.probe_cdn_images``): 还在的封面 / 海报地址与探测时间 (ISO, UTC)."""
+
+    thumbs: list[str] = Field(default_factory=list)
+    posters: list[str] = Field(default_factory=list)
+    probed_at: str = ""
+
+
 class MediaMetadata(BaseModel):
     number: str
     title: str | None = None
@@ -235,6 +243,9 @@ class MediaMetadata(BaseModel):
     edition: EditionRef | None = None
     # 来源查到的同一部片里内容不同的其它商品 (特典版 / 分割版), 只在来源因文件片长与选中商品对不上而查过同号商品时才有.
     edition_candidates: list[EditionRef] = Field(default_factory=list)
+    # (fork) 兜底来源 (网页存档) 探测 DMM 图床的结果与时间: 探测只在这个站真被请求时做, 结果记进快照, 之后的重算 (只读快照) 直接复用, 不再发 HEAD.
+    # 没探测过不写进快照 (旧快照的哈希不变).
+    cdn_probe: CdnProbe | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @field_validator("actors", mode="before")
     @classmethod

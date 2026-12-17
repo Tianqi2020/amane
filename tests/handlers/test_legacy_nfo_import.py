@@ -230,7 +230,7 @@ async def test_import_without_llm_goes_to_review(
 
 @pytest.mark.asyncio
 async def test_import_when_offline_takes_nfo(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
-    """网上已搜不到: 不算失败, 全部字段取 NFO."""
+    """网上已搜不到: 不算失败, 字段取 NFO; 演员例外 (旧 NFO 不是可靠来源): 不写进名单, 转待审."""
     handler = _handler(repo, resource_store, EmptyCrawler(), FakeAdjudicator(Choice.ONLINE))
 
     result = await handler.handle(_payload(await _media(repo, tmp_path)))
@@ -238,7 +238,9 @@ async def test_import_when_offline_takes_nfo(repo: Repository, resource_store: R
     assert result.success is True
     meta = await repo.get_metadata_by_number("ABC-123")
     assert meta is not None
-    assert (meta.title, meta.actors) == ("中文标题", ["演员甲"])
+    assert (meta.title, meta.actors) == ("中文标题", [])
+    rows, _ = await repo.list_nfo_reviews()
+    assert [(r.review.field, r.review.status) for r in rows] == [(F.ACTORS, NfoReviewStatus.PENDING)]
     assert result.result is not None and result.result.legacy_nfo is not None
     assert result.result.legacy_nfo.online_found is False
 
@@ -1452,3 +1454,39 @@ async def test_own_output_nfo_is_not_recorded_as_a_legacy_snapshot(
     finally:
         outputs.set_outputs(previous)
         store.close()
+
+
+def test_legacy_only_actors_without_any_online_cast_become_a_pending_review() -> None:
+    """网上完全没有演员: 旧 NFO 的人不直接写进名单 (旧 NFO 不是可靠来源), 记一条待审, 理由写明是哪几个名字."""
+    meta = AggregatedMetadata(number="ABC-123")
+    outcome = apply_import(meta, [compare_field(F.ACTORS, ["乙", "甲"], None)], {}, min_confidence=0.8)
+    assert meta.actors == [] and F.ACTORS.value not in meta.field_sources
+    [review] = outcome.reviews
+    assert review.status is NfoReviewStatus.PENDING and review.choice is None
+    assert review.nfo_value == ["乙", "甲"] and "旧 NFO 演员待审" in review.reason and "乙、甲" in review.reason
+
+
+def test_alias_equal_actor_list_keeps_the_online_site_as_source() -> None:
+    """别名归一后与网上同一批人 (规则 1): 值取旧 NFO 的写法, 来源仍记网上的站, 不记 local_nfo."""
+    meta = AggregatedMetadata(
+        number="ABC-123", actors=[FilmActor(name="新名", gender=ActorGender.FEMALE)], field_sources={"actors": "dmm"}
+    )
+    rule = Ruling(
+        choice=Choice.NFO,
+        confidence=1.0,
+        rule=True,
+        reason=f"{AUTO_RULE_PREFIX} 演员别名表认为两边是同一批人 (旧名 = 新名), 保留 NFO",
+    )
+    apply_import(
+        meta, [compare_field(F.ACTORS, ["旧名"], ["新名"], {"dmm": ["新名"]})], {F.ACTORS: rule}, min_confidence=0.8
+    )
+    assert meta.field_sources["actors"] == "dmm"
+    # 别的规则 / 大模型选了旧 NFO: 仍记旧 NFO.
+    meta = AggregatedMetadata(number="ABC-123", field_sources={"actors": "dmm"})
+    apply_import(
+        meta,
+        [compare_field(F.ACTORS, ["旧名"], ["别人"], {"dmm": ["别人"]})],
+        {F.ACTORS: _ruling(Choice.NFO)},
+        min_confidence=0.8,
+    )
+    assert meta.field_sources["actors"] == "local_nfo"

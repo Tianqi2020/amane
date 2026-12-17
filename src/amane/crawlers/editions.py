@@ -95,6 +95,15 @@ class EditionRef(BaseModel):
     basis: EditionBasis = EditionBasis.FILE_DURATION
 
 
+def source_edition(ref: EditionRef | None) -> EditionRef | None:
+    """来源自己标的版次 (商品编号 / 标题标记); 旧版本引擎推断后写进快照的版次 (``mirror_sibling`` 且没有商品编号) 不算来源事实, 返回 ``None``."""
+    if ref is None:
+        return None
+    if ref.basis is EditionBasis.MIRROR_SIBLING and not ref.product_id:
+        return None
+    return ref
+
+
 @dataclass(frozen=True)
 class EditionProduct:
     """一个商品的版次判定所需事实; 来源把自己的行 / 页面整理成它."""

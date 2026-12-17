@@ -5,7 +5,7 @@
 【AIリマスター】」(SDMS-491)、「文件是 MGS 特典版、标题却取了 DMM 普通版」(ABF-164)、「原版 177 分、标题却取了【再販】」(SVVRT-052).
 
 快照定版次 (``snapshot_kind``), 依据按强弱: 来源自己标的 ``edition`` > 标题标记 > 商品编号后缀 (图片地址里的 cid) > 与其余快照比
-(片长比普通版长 / 短出一截、发售日比同作品最早日期晚一年以上). 「豪華版」「完全版」只有站间有的写有的没写时才算版次标记.
+(片长比普通版长 / 短出一截、实体发售日比同作品最早的实体日晚一年以上; 配信日与没声明种类的 release 不参与). 「豪華版」「完全版」只有站间有的写有的没写时才算版次标记.
 
 文件定版次 (``file_kind``): 文件名标记 (``-V`` / ``SP``) > 片长 (比普通版长 = 特典版, 短 = 分割版) > 分辨率 (原版是标清的年代, 文件
 达到 1080p 才算重制). 判不准 (如原版与重制片长相同又拿不到分辨率) 返回 ``None``: 调用方按普通版取、并记「版次待定」.
@@ -22,6 +22,7 @@ from ..crawlers.editions import (
     cid_edition_kind,
     image_cid,
     marker_kind,
+    source_edition,
     special_marker,
 )
 from ..crawlers.models import MediaMetadata
@@ -82,6 +83,12 @@ def _earliest(snapshots: Mapping[str, MediaMetadata]) -> date | None:
     return min(days) if days else None
 
 
+def _earliest_physical(snapshots: Mapping[str, MediaMetadata]) -> date | None:
+    """各快照声明的实体发售日里最早的 (至少两个快照有实体日才有比较的意义)."""
+    days = [d for data in snapshots.values() if (d := parse_date(data.release_physical)) is not None]
+    return min(days) if len(days) >= 2 else None
+
+
 def _deluxe_flags(snapshots: Mapping[str, MediaMetadata]) -> dict[str, bool]:
     """「豪華版」「完全版」只有站间有的写有的没写才算版次标记."""
     marked = {key: bool(_DELUXE.search(data.title or "")) for key, data in snapshots.items()}
@@ -97,8 +104,9 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
     deluxe = _deluxe_flags(snapshots)
     for key, data in snapshots.items():
         kind: EditionKind | None = None
-        if data.edition is not None and data.edition.kind is not EditionKind.STANDARD:
-            kind = data.edition.kind
+        own = source_edition(data.edition)
+        if own is not None and own.kind is not EditionKind.STANDARD:
+            kind = own.kind
         if kind is None:
             kind = marker_kind(data.title)
         if kind is None:
@@ -115,7 +123,7 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
     # 没有标记的快照互相比: 片长、发售日.
     runtimes = [d.runtime for d in unmarked.values() if d.runtime]
     reference = median(runtimes) if runtimes else None
-    earliest = _earliest(unmarked or snapshots)
+    earliest = _earliest_physical(unmarked)
     for key, data in unmarked.items():
         kind = EditionKind.STANDARD
         if reference is not None and data.runtime and len(runtimes) >= 3:
@@ -125,12 +133,11 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
                 kind = EditionKind.SPECIAL
             elif gap < -max(_tolerance(reference), reference * 0.1):
                 kind = EditionKind.SPLIT
-        if kind is EditionKind.STANDARD and earliest is not None:
-            for value in (data.release_physical, data.release_digital, data.release):
-                day = parse_date(value)
-                if day is not None and (day - earliest).days >= LATE_RELEASE_DAYS and len(unmarked) >= 3:
-                    kind = EditionKind.REISSUE
-                    break
+        if kind is EditionKind.STANDARD and earliest is not None and len(unmarked) >= 3:
+            # 只拿实体日比实体日: 配信日比实体日晚几年是老片的常态, ``release`` 没声明种类 (javbus 是配信口径), 都不参与.
+            day = parse_date(data.release_physical)
+            if day is not None and (day - earliest).days >= LATE_RELEASE_DAYS:
+                kind = EditionKind.REISSUE
         kinds[key] = kind
     return kinds
 
