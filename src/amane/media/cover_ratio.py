@@ -400,3 +400,5 @@ class RatioGate:
     jacket_tolerance: float
     poster_tolerance: float
     reader: SizeSource | None = None
+    demoted_sites: frozenset[str] = frozenset()
+    """(本 fork) 身份核对里降级的站 (另一个商品): 它们的封面只在别的站都没有时兜底, 不能被提成主选 (``media.cover_orient``)."""

@@ -67,11 +67,13 @@ async def check_covers(
     local_cover: Path | None = None,
     keep_existing: bool = True,
     number: str | None = None,
+    poster_source: str | None = None,
 ) -> CoverCheck:
     """``thumb_urls[0]`` 是主选封面, ``sources`` 是网址 -> 来源站. 主选封面取不到 / 读不出时什么也不判 (不清旧待审).
 
     ``fetch_other`` 取别的站的封面 (默认同 ``fetch``): 调用方应给不进占位图待审清单的取法, 这些图只用来比对, 不是要用的封面.
     ``number`` 是影片番号: 主选封面网址带着它就自证身份 (见模块说明).
+    ``poster_source`` 是海报的裁切来源图 (竖的正面图): 主选提成横图之后它不再是主选, 低清也要查它.
     ``unscaled`` 给出超分之前的尺寸 (超分就地放大盘上文件, 低清要按原图判); 默认取盘上尺寸."""
     out = CoverCheck()
     if not thumb_urls:
@@ -113,11 +115,25 @@ async def check_covers(
         return found
 
     out.checked.add(ImageReviewKind.LOW_RESOLUTION)
+    low: list[str] = []
     if min(primary_size) < LOW_RESOLUTION_SHORT_SIDE:
+        low.append(f"主选封面只有 {primary_size[0]}x{primary_size[1]}")
+    if poster_source and poster_source != primary_url:
+        poster_path = await fetch_other(poster_source)
+        poster_facts = await asyncio.to_thread(read_cover, poster_path) if poster_path is not None else None
+        if poster_facts is not None and poster_path is not None:
+            poster_size = (
+                await unscaled(poster_source, poster_path, poster_facts)
+                if unscaled
+                else (poster_facts.width, poster_facts.height)
+            )
+            if min(poster_size) < LOW_RESOLUTION_SHORT_SIDE:
+                low.append(f"海报的裁切来源图只有 {poster_size[0]}x{poster_size[1]}")
+    if low:
         out.findings.append(
             ImageFinding(
                 ImageReviewKind.LOW_RESOLUTION,
-                f"主选封面只有 {primary_size[0]}x{primary_size[1]}, 低于 {LOW_RESOLUTION_SHORT_SIDE} 像素"
+                f"{'; '.join(low)}, 低于 {LOW_RESOLUTION_SHORT_SIDE} 像素"
                 + ("; 下面列出别的站的封面供换用" if measured else ""),
                 candidates(),
             )

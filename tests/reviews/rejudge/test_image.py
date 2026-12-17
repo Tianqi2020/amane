@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import random
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+import pytest_asyncio
 from PIL import Image
 
 from amane.config import HotSettings
@@ -16,17 +18,53 @@ from amane.db.models import (
 )
 from amane.db.repos import ImageFinding, RejudgeUndoConflict
 from amane.db.repos.metadata import WriteMode
+from amane.lineage import runtime as lineage_runtime
+from amane.lineage.rows import value_row
+from amane.lineage.store import LineageStore
+from amane.media.cover_ratio import short_hash
 from amane.reviews.rejudge.protocol import RejudgeKind, RejudgeOutcome
 
 from .helpers import assert_no_forbidden_tasks, outcome_of, preview, run
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
     from amane.db.repository import Repository
     from amane.media.resource_store import ResourceStore
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def lineage(tmp_path: Path) -> AsyncIterator[LineageStore]:
+    """第二层记录: 重审读它里面的封面来历 (降级站 / 比例被换掉的 / 站名), 读不到就不提前."""
+    store = LineageStore(tmp_path / "lineage.db")
+    lineage_runtime.set_store(store)
+    yield store
+    lineage_runtime.set_store(None)
+    await store.close()
+
+
+async def _seed_lineage(
+    meta_id: int, number: str, urls: list[str], *, steps: dict[str, list[str]] | None = None, skip: tuple[str, ...] = ()
+) -> None:
+    store = lineage_runtime.get_store()
+    assert store is not None
+    rows = [
+        value_row(
+            "thumb_urls",
+            i,
+            None,
+            url,
+            origin="site",
+            source_key=f"site{i}",
+            steps=None if not (steps or {}).get(url) else json.dumps((steps or {})[url]),
+        )
+        for i, url in enumerate(urls)
+        if url not in skip
+    ]
+    await store.record_judgment({"metadata_id": meta_id, "number": number}, [], cast("Any", rows), source="test")
 
 
 def _cand(url: str, role: str, w: int, h: int, dist: int | None) -> dict[str, object]:
@@ -265,7 +303,15 @@ WAAP = "https://www.waap.co.jp/hskhsk/itsub/DTSL001.jpg"
 
 
 async def _dtsl(
-    repo: Repository, store: ResourceStore, tmp_path: Path, *, r18_seed: int = 7, local: bool = True, dmm: str = DMM
+    repo: Repository,
+    store: ResourceStore,
+    tmp_path: Path,
+    *,
+    r18_seed: int = 7,
+    local: bool = True,
+    dmm: str = DMM,
+    steps: dict[str, list[str]] | None = None,
+    skip_lineage: tuple[str, ...] = (),
 ) -> tuple[int, int, int | None]:
     """DTSL-001 的形态: 竖图主选 (javbus), dmm / r18dev 横图一致, waap 方图; 本地 fanart 与 dmm 一致."""
     base = _pattern(7, (1920, 1080))
@@ -280,6 +326,7 @@ async def _dtsl(
     for url in (BUS, dmm, R18, WAAP):
         await store.acquire(url, client)  # type: ignore[arg-type]
     meta_id = await _film(repo, "DTSL-001", [BUS, dmm, R18, WAAP])
+    await _seed_lineage(meta_id, "DTSL-001", [BUS, dmm, R18, WAAP], steps=steps, skip=skip_lineage)
     mism = await _row(
         repo,
         meta_id,
@@ -399,3 +446,45 @@ async def test_lift_is_blocked_and_rows_stay(
     meta = await repo.get_metadata(meta_id)
     assert meta is not None and meta.thumb_urls == [BUS, DMM, R18, WAAP]  # 不调整
     assert (await repo.get_image_review(mism)).status is ImageReviewStatus.PENDING  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("variant", ["demoted", "rejected", "unknown_origin"])
+async def test_lift_skips_demoted_rejected_and_unknown_origin_images(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path, variant: str
+) -> None:
+    """降级站 / 比例被换掉 / 第二层没有来历的横图不能提成主选; 不提前, 顺序不动."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = True
+    steps: dict[str, list[str]] = {}
+    skip: tuple[str, ...] = ()
+    if variant == "demoted":
+        steps = {DMM: ["demoted_fallback"], R18: ["demoted_fallback"]}
+    elif variant == "rejected":
+        steps = {
+            BUS: [
+                f"ratio_gate:rejected:x:ratio:1x1:vs:-:1x1:{short_hash(DMM)}",
+                f"ratio_gate:rejected:x:ratio:1x1:vs:-:1x1:{short_hash(R18)}",
+            ]
+        }
+    else:
+        skip = (DMM, R18)
+    meta_id, mism, _ = await _dtsl(repo, resource_store, tmp_path, local=False, steps=steps, skip_lineage=skip)
+    p = await preview(repo, RejudgeKind.IMAGE, hot, resource_store)
+    assert outcome_of(p, mism) is not RejudgeOutcome.AUTO  # 不提前: 按各行原来的口径判 (同类不够, 自行结案)
+    await run(repo, RejudgeKind.IMAGE, hot, store=resource_store)
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.thumb_urls == [BUS, DMM, R18, WAAP]
+
+
+async def test_lift_picks_next_landscape_when_first_is_demoted(
+    repo: Repository, resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = True
+    meta_id, mism, _ = await _dtsl(
+        repo, resource_store, tmp_path, local=False, steps={DMM: ["demoted_fallback"]}, skip_lineage=()
+    )
+    await run(repo, RejudgeKind.IMAGE, hot, store=resource_store)
+    meta = await repo.get_metadata(meta_id)
+    assert meta is not None and meta.thumb_urls[0] == R18
+    assert (await repo.get_image_review(mism)).status is ImageReviewStatus.RESOLVED  # type: ignore[union-attr]

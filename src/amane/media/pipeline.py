@@ -777,9 +777,13 @@ async def _materialize_images(
         # (fork) fanart 主选要是横图: 首张是竖图 (没有封套扫描图时只有正面的图排在前) 而后面有横图, 把第一张横图提前.
         # 只在这批已进候选表的图之间重排, 尺寸取资源缓存 (上面的挑选已下过), 比例被换掉的不提; 海报的取舍不受影响.
         sizes = await cached_sizes(store, ordered_thumbs)
-        ordered_thumbs, lift = lift_landscape(ordered_thumbs, sizes, thumb_trace.rejected_urls)
+        sources = ratio_gate.thumb_sources if ratio_gate is not None else {}
+        demoted = ratio_gate.demoted_sites if ratio_gate is not None else frozenset()
+        barred = thumb_trace.rejected_urls | {
+            u for u in ordered_thumbs if sources.get(u, "").split(":", 1)[0] in demoted
+        }
+        ordered_thumbs, lift = lift_landscape(ordered_thumbs, sizes, barred)
         if lift is not None:
-            sources = ratio_gate.thumb_sources if ratio_gate is not None else {}
             ratio_notes["thumb_urls"] = [
                 *ratio_notes.get("thumb_urls", []),
                 lift_note(lift, source=sources.get(lift.url), url_hash=short_hash(lift.url)),
