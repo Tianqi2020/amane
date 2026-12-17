@@ -66,6 +66,7 @@ from ..net.urls import normalize_detail_url, redact_stored_url
 from ..observability import SiteOutcomeKind, current, get_recorder, invoke_source
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.actor_scrub import scrub_actor_name
+from ..parsing.duration import MGS_RUNTIME_SITES
 from ..utils.language import is_garbled, is_romanized, looks_chinese_not_japanese
 from ..utils.name_key import is_placeholder_name, match_key, strip_custom_marker  # (fork)
 from ..utils.text import (
@@ -174,6 +175,7 @@ from .rescue import (
     non_male_actors,
     rescue_note,
     resolved_view,
+    runtime_unmatched,
     triggers,
 )
 from .special_edition import apply_special_edition_tag
@@ -247,7 +249,7 @@ ALL_FIELDS: list[MetadataField] = [
     MetadataField.SCORE,
 ]
 
-ARCHIVE_RESCUE_SITES = frozenset({"wayback_dmm", "wayback_official"})
+ARCHIVE_RESCUE_SITES = frozenset({"wayback_dmm", "wayback_official", "wayback_mgstage"})
 """网页存档里的兜底站: 只因共演缺口触发时不请求."""
 
 RESCUE_TIMEOUT = 180.0
@@ -1585,6 +1587,8 @@ def _resolve_scalars(graph: FetchGraph, state: ExecutionState, rules: RulesByKin
                 if acceptable_text(field, value, graph.field_language, strict=True):
                     _fill_scalar(state.result, field, data, cache_key)
                     _strip_foreign_edition(state, field, cache_key)
+                    if field == MetadataField.RUNTIME:
+                        _note_mgs_runtime(state, cache_key)
                     if field == MetadataField.ACTORS:
                         _resolve_actors(graph, state)
                     break
@@ -2697,6 +2701,10 @@ async def _guarded_rescue(
     except Exception:
         current().exception("rescue adoption failed", number=query.number, sites=names)
     try:
+        _adopt_mgs_runtime(state)
+    except Exception:
+        current().exception("mgs runtime adoption failed", number=query.number)
+    try:
         await _dmm_cdn_fallback(state, crawlers)
     except Exception:
         current().exception("dmm cdn image fallback failed", number=query.number)
@@ -2736,6 +2744,19 @@ async def _collect_rescue(
     # 按需站 (``SiteConfig.on_demand``) 的触发条件: 与兜底来源相同 (权威来源没结果 / 关键字段有空), 去掉共演缺口, 再加上本次站级身份核对有
     # disputed / held (需要第三方佐证). 评分单独不触发.
     on_demand_reasons = [*reasons, *([RescueTrigger.IDENTITY_UNSETTLED] if state.held or state.disputed else [])]
+    # (fork) 片长对不上文件、番号归 MGS、mgstage 没有结果: 只请 wayback_mgstage 核对 MGS 配信版片长 (按需, 不借别的触发).
+    runtime_probe = runtime_unmatched(
+        query.number,
+        state.witness.file_duration if state.witness is not None else None,
+        {
+            key.split(":", 1)[0]: data.runtime
+            for key, data in state.usable.items()
+            if data is not None and key.split(":", 1)[0] != SiteName.LOCAL_NFO
+        },
+        MGS_RUNTIME_SITES,
+    )
+    if runtime_probe:
+        reasons.append(RescueTrigger.RUNTIME_UNMATCHED)
     # 名单不空时: 前两段有来源列了不在名单里的非男共演, 就请演员来源核实 (补充共演, 见 ``_supplement_costars``).
     costar_gap = approved_missing = False
     try:
@@ -2766,6 +2787,8 @@ async def _collect_rescue(
         names = [name for name in names if name not in on_demand or name in stale_sites]
     if not reasons:
         names = [name for name in names if name in on_demand]  # 兜底来源本次不触发; 按需站另有触发条件
+    elif reasons == [RescueTrigger.RUNTIME_UNMATCHED]:
+        names = [name for name in names if name == SiteName.WAYBACK_MGSTAGE or name in on_demand]
     if not names:
         return
     trigger_reasons = [str(r) for r in reasons]
@@ -2815,6 +2838,15 @@ async def _collect_rescue(
         is_on_demand = node.site in on_demand
         stale_wanted = node.site in stale_sites
         wanted = allowed[node.site] & (base_empty if is_on_demand else empty)
+        if node.site == SiteName.WAYBACK_MGSTAGE:
+            # (fork) 只在片长对不上时请求, 且只补片长 (快照里的其它字段只供身份核对).
+            if not runtime_probe:
+                state.fetched[node.cache_key] = None
+                state.rescue_reports[node.cache_key] = RescueSiteReport(
+                    node.site, node.cache_key, RescueStatus.SKIPPED, "runtime_not_needed"
+                )
+                continue
+            wanted = frozenset({MetadataField.RUNTIME})
         if not wanted and not (is_on_demand and (identity_wanted or stale_wanted)):
             # 它能补的字段都已有值: 记成已处理的空结果, 不发请求.
             # (fork) 按需站只记报告, 不动 ``state.fetched``: 旧快照留在 usable 与 raw 里由 ``_freeze_unrequested_on_demand`` 冻结
@@ -3584,6 +3616,56 @@ async def _adopt_rescue(
         fields={name: list(keys) for name, keys in contributors.items()},
         notes=[(n["kind"], n["field"]) for n in state.rescue_notes],
     )
+
+
+MGS_EDITION_NOTE = "mgs_edition"
+"""``field_notes['runtime']``: 片长取自 MGS 配信页 (``mgstage`` / ``wayback_mgstage``), 与 DMM 的 DVD 片长不同: 文件是 MGS 配信版 (可能含特典), 后接 ``:<来源键>``."""
+
+
+_MGS_OR_NFO = MGS_RUNTIME_SITES | {str(SiteName.LOCAL_NFO)}
+
+
+def _note_mgs_runtime(state: ExecutionState, key: SourceKey) -> None:
+    """(fork) 片长取自 MGS 配信页且别的来源给了不同的片长: 记 ``mgs_edition:<键>``, 之后能看出片长为什么与 DMM 不同."""
+    data = state.usable.get(key)
+    if data is None or data.runtime is None or key.split(":", 1)[0] not in MGS_RUNTIME_SITES:
+        return
+    others = {
+        d.runtime
+        for k, d in state.usable.items()
+        if d is not None and d.runtime and k.split(":", 1)[0] not in _MGS_OR_NFO
+    }
+    if not others or data.runtime in others:
+        return
+    notes = state.field_notes.setdefault(str(MetadataField.RUNTIME), [])
+    note = f"{MGS_EDITION_NOTE}:{key}"
+    if note not in notes:
+        notes.append(note)
+
+
+def _adopt_mgs_runtime(state: ExecutionState) -> None:
+    """(fork) 网页存档里的 MGS 旧页 (``wayback_mgstage``) 通过身份核对后, 它的片长与文件吻合、现有片长与文件对不上时, 片长改取它:
+    文件就是 MGS 配信版 (照 ``_runtime_chain`` 取「第一个与文件吻合的值」的口径). 不吻合不动 (快照只留作证据). 兜底采用只补空字段,
+    片长已有值, 所以这里单独改写, 并把依据记进 ``field_sources`` / ``rescue_field_sources`` / ``field_notes``."""
+    fd = state.witness.file_duration if state.witness is not None else None
+    if fd is None or fd.matches(state.result.runtime):
+        return
+    for cand in state.rescue_candidates:
+        if cand.node.site != SiteName.WAYBACK_MGSTAGE or not cand.data.runtime or not fd.matches(cand.data.runtime):
+            continue
+        state.result.runtime = cand.data.runtime
+        state.result.field_sources[MetadataField.RUNTIME] = cand.key
+        state.rescue_field_sources[str(MetadataField.RUNTIME)] = [cand.key]
+        if cand.data.source_url:
+            state.result.source_urls.setdefault(cand.key, cand.data.source_url)
+        notes = state.field_notes.setdefault(str(MetadataField.RUNTIME), [])
+        notes.append(f"{MGS_EDITION_NOTE}:{cand.key}")
+        report = state.rescue_reports.get(cand.key)
+        if report is not None:
+            report.fields = [str(MetadataField.RUNTIME)]
+            report.status = RescueStatus.ACCEPTED
+            state.rescue_accepted.append(cand.key)
+        return
 
 
 CDN_PROBE_TTL = timedelta(days=30)

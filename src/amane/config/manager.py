@@ -160,6 +160,7 @@ _DEFAULT_RESCUE_ROUTES: dict[ContentType, list[SiteName]] = {
     ContentType.CENSORED: [
         SiteName.WAYBACK_DMM,
         SiteName.WAYBACK_OFFICIAL,
+        SiteName.WAYBACK_MGSTAGE,  # (fork) 只在片长对不上文件、mgstage 查不到时才请求
         SiteName.AVWIKI,
         SiteName.SOUGOUWIKI_FILM,
         SiteName.MINNANO_FILM,
@@ -751,6 +752,12 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     # 网页存档直连 (不走日本出口) 且每 4 秒一次 (``archive.org`` 对批量访问敏感).
     # (fork) 代理池里有可用出口时改走池, 每个出口 (公网 IP) 各按 0.25 req/s 算一份 (见 ``config/proxy_exits.py::SITE_FIELD_FILL_MISSING``); 池为空则仍直连.
     SiteName.WAYBACK_DMM: {
+        "use_proxy": False,
+        "rate_limit": 0.25,
+        "proxy_exits": ["direct", "@pool"],
+        "rate_limit_scope": "exit",
+    },
+    SiteName.WAYBACK_MGSTAGE: {
         "use_proxy": False,
         "rate_limit": 0.25,
         "proxy_exits": ["direct", "@pool"],

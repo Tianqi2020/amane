@@ -30,6 +30,7 @@ EXIT_VISIBLE_WHEN: dict[str, Any] = {"field": "proxy_exits", "in": [], "non_empt
 SITE_FIELD_FILL_MISSING: dict[SiteName, frozenset[str]] = {
     SiteName.WAYBACK_DMM: frozenset({"proxy_exits", "rate_limit_scope"}),
     SiteName.WAYBACK_OFFICIAL: frozenset({"proxy_exits", "rate_limit_scope"}),
+    SiteName.WAYBACK_MGSTAGE: frozenset({"proxy_exits", "rate_limit_scope"}),
 }
 """已有设置条目缺这些键时, 用站点默认值补上; 条目里其它键缺了仍退回类默认值.
 
