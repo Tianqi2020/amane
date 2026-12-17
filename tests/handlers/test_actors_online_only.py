@@ -125,7 +125,7 @@ async def test_writing_follows_site_group_majority_and_nfo_has_no_vote() -> None
 # --- ruling_from_review: 不沿用旧的 NFO / 并集 / 待审裁决 ---
 
 
-def _row(status: NfoReviewStatus, choice: NfoReviewChoice | None, online: object, confidence: float | None = 0.9):
+def _row(status: NfoReviewStatus, choice: NfoReviewChoice | None, online: list[str], confidence: float | None = 0.9):
     return NfoFieldReview(
         metadata_id=1,
         field=F.ACTORS,
@@ -150,7 +150,7 @@ def test_ruling_from_review_drops_old_nfo_rulings_when_online_has_names() -> Non
     kept = ruling_from_review(_row(NfoReviewStatus.LLM, NfoReviewChoice.NFO, ["-"]))
     assert kept is not None and kept.choice is Choice.NFO
     # 其它字段不受影响.
-    other = _row(NfoReviewStatus.LLM, NfoReviewChoice.NFO, "x")
+    other = _row(NfoReviewStatus.LLM, NfoReviewChoice.NFO, ["x"])
     other.field = F.TITLE
     assert ruling_from_review(other) is not None
 
