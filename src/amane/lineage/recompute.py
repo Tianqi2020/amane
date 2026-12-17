@@ -198,10 +198,13 @@ def compare(
     *,
     labels: Sequence[str] = (),
     raw: Mapping[str, Any] | None = None,
+    facet_preview: Mapping[str, Any] | None = None,
 ) -> Comparison:
     """库里当前值 vs 沙盒算出的值. 状态: ``differs`` (有可采用的差异) > ``needs_model`` (只剩要模型才能算的) > ``same``."""
     have = stored_values(stored)
     want = candidate_values(outcome, stored, rating_cfg, raw)
+    if facet_preview:
+        want.update(facet_preview)  # 写库时名字还要经过规则 / 归并, 候选取预演后的值
     locked_now = {str(f) for f in (stored.locked_fields or [])}
     blocked = needs_model_fields(labels)
     result = Comparison(status="same", labels=list(labels))

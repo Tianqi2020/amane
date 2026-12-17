@@ -320,3 +320,45 @@ async def test_same_number_siblings_ignore_unowned_snapshot_rows_and_changed_sit
 
     built = build_sandbox_raw({"dmm": {"title": "库里的"}}, {"dmm": {"title": "来源库的"}})
     assert built.changed_sites == ["dmm"]
+
+
+@pytest.mark.asyncio
+async def test_write_time_name_alignment_is_not_reported_as_a_difference(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R4: 写库时名字还会按比对键归到库里已有实体 (``align_facets_to_existing``) 与套治理规则; 比较前候选要同样预演, 否则规则没变也报差异.
+
+    库里已有片商 ``Studio B``, 这部片的来源给的是 ``studio b``: 写库时归到 ``Studio B``, 重算在规则没变时必须判 same;
+    预演只读, 不改库 (没有新增实体)."""
+    from sqlmodel import select
+
+    from amane.db.models import Studio
+
+    await repo.upsert_metadata("AAA-001", studio="Studio B", title="已有")
+    data = {DMM: yonaka(studio="studio b"), BUS: yonaka(studio="studio b")}
+    factory = Factory(data)
+    cfg: HotSettings = hot([DMM, BUS])
+    scrape = ScrapeHandler(repo=repo, factory=factory, resource_store=resource_store, pipeline_config=cfg)  # type: ignore[arg-type]
+    result = await scrape.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED))
+    assert result.success and result.result is not None and result.result.metadata_id is not None
+    metadata_id = result.result.metadata_id
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None and stored.studio == "Studio B"  # 写库时归到了已有实体
+
+    spy_scrape = ScrapeHandler(
+        repo=SpyRepo(repo),  # type: ignore[arg-type]
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=cfg,
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    handler = RecomputeHandler(repo, spy_scrape, lambda: HotSettings().rating)
+    async with repo._session() as session:
+        before = len((await session.exec(select(Studio))).all())
+    done = await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200))
+    assert done.result is not None
+    lineage, _ = layers
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and "studio" not in row["changed_fields"], row
+    async with repo._session() as session:
+        assert len((await session.exec(select(Studio))).all()) == before
