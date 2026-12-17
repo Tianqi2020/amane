@@ -5480,7 +5480,7 @@ export type ForumConfig = {
      */
     source_priority?: Array<ForumSource>;
     /**
-     * 链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前
+     * 链接清单里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留
      */
     post_order?: ForumPostOrder;
     /**

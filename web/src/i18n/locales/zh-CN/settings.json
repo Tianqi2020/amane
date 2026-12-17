@@ -2976,8 +2976,8 @@
       },
       "post_order": {
         "label": "链接清单的帖子顺序",
-        "description": "subtitle_first: 有外挂字幕的帖子在前 (默认); quality_first: 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前. 「只显示第一个有结果的源」时字幕文件一律保留",
-        "options": { "subtitle_first": "字幕优先 (默认)", "quality_first": "清晰度优先" }
+        "description": "quality_first: 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first: 有外挂字幕的帖子在前. 「只显示第一个有结果的源」时字幕文件一律保留",
+        "options": { "subtitle_first": "字幕优先", "quality_first": "清晰度优先 (默认)" }
       },
       "quality_priority": {
         "label": "帖子清晰度优先级",

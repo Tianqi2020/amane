@@ -274,7 +274,7 @@ def _order_group(
     priority: list[ForumSource],
     *,
     first_only: bool,
-    post_order: ForumPostOrder = ForumPostOrder.SUBTITLE_FIRST,
+    post_order: ForumPostOrder = ForumPostOrder.QUALITY_FIRST,
     quality_rank: Mapping[str, int] | None = None,
 ) -> list[LinkRow]:
     """一个番号的链接排序: 先排帖子, 帖子内再按 ``source_priority``.
