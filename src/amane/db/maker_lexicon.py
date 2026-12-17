@@ -15,7 +15,7 @@ from ..aggregate.maker_composite import MakerLexicon, parse_composite, siblings_
 from ..enums import MetadataField
 from ..utils.name_key import match_key
 from .facet_rules import RulesByKind
-from .models import FacetKind, FacetRule, Metadata, Publisher, Studio
+from .models import FacetKind, FacetRule, FacetRuleAction, Metadata, Publisher, Studio
 
 logger = structlog.get_logger()
 
@@ -126,3 +126,34 @@ def composite_roundtrip(
             if unified := lexicon.canonical.get(match_key(other.parent)):
                 spelled.add(match_key(unified))
     return match_key(source) in spelled
+
+
+async def maker_origins(session: AsyncSession, kind: FacetKind, names: Iterable[str]) -> dict[str, set[str]]:
+    """这些复合名的「原值」: 指向它的别名规则的来源名, 以及挂着它的影片 DMM 快照里的原始写法 (没有则为空集).
+
+    取值层按原值判断上级 (``NormalizedMakers.split_final`` 的 ``raw``): 规则会把「アクアモール/エマニエル」映射成「Aquamall/Hero」, 查重合并时
+    不能只看映射后的名字, 否则会把同名不同家的片商并到一起、还会改写指向它的规则."""
+    wanted = set(names)
+    out: dict[str, set[str]] = {n: set() for n in wanted}
+    if not wanted:
+        return out
+    for source, target in (
+        await session.exec(
+            select(col(FacetRule.source_name), col(FacetRule.target_name)).where(
+                col(FacetRule.kind) == kind,
+                col(FacetRule.action) == FacetRuleAction.ALIAS,
+                col(FacetRule.target_name).in_(sorted(wanted)),
+            )
+        )
+    ).all():
+        if target in out:
+            out[target].add(source)
+    column = Metadata.studio if kind == FacetKind.STUDIO else Metadata.publisher
+    field_name = "studio" if kind == FacetKind.STUDIO else "publisher"
+    for name, raw in (
+        await session.exec(select(col(column), col(Metadata.raw)).where(col(column).in_(sorted(wanted))))
+    ).all():
+        for key, snap in (raw or {}).items():
+            if str(key).split(":", 1)[0] == "dmm" and isinstance(snap, dict) and isinstance(snap.get(field_name), str):
+                out[name].add(snap[field_name])
+    return out
