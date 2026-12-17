@@ -2403,7 +2403,18 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 screen = dataclasses.replace(screen, original=full_nfo_names)
             if screen.dropped:
                 nfo = nfo.model_copy(update={"actors": [a for a in nfo.actors if a.name in screen.kept]})
-        comparisons = reconcile(nfo, metadata if online_found else None, site_results, order, other_film, fill_sites)
+        video_info = self._hot().video_info
+        comparisons = reconcile(
+            nfo,
+            metadata if online_found else None,
+            site_results,
+            order,
+            other_film,
+            fill_sites,
+            FileDuration(file_duration, video_info.duration_tolerance_percent, video_info.duration_tolerance_minutes)
+            if file_duration
+            else None,
+        )
         conflicts = [c for c in comparisons if c.verdict is Verdict.CONFLICT and c.field not in skip]
         # (fork) 演员只看网上来源: 网上有名单就按网上定 (不问大模型, 旧 NFO 不作依据); 其余字段规则 1 先定, 余下的交给大模型, 大模型没定下的演员再套兜底规则.
         online_only: OnlineOnly | None = None

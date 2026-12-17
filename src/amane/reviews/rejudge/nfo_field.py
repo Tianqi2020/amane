@@ -160,6 +160,8 @@ class NfoFieldRejudger:
             tag_rules=[hot.nfo.tags, NfoConfig().tags],
             tag_target=tag_target(hot),
             translator=None,
+            duration_percent=hot.video_info.duration_tolerance_percent,
+            duration_minutes=hot.video_info.duration_tolerance_minutes,
         )
         out = [
             self._verdict(
