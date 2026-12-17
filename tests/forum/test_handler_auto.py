@@ -312,3 +312,20 @@ def test_continuous_deferral_beyond_24_hours_logs_one_warning(tmp_path: Path) ->
         hub.defer_retry(t0 + timedelta(days=3))  # 中间有过一次没被推迟的运行: 重新计时
         hub.defer_retry(t0 + timedelta(days=3, hours=1))
     assert not [e for e in logs if e["log_level"] == "warning"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_cron_does_not_reset_the_continuous_deferral_clock(repo: Repository, tmp_path: Path) -> None:
+    """定时到点 / 重试入队只作废重试时刻, 不清连续推迟的计时: 每天被推迟的会话 24 小时后照样记 warning."""
+    from structlog.testing import capture_logs
+
+    hub = ForumHub(tmp_path)
+    auto = ForumAuto(repo, _Config(_hot()), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    t0 = datetime(2026, 12, 16, 16, 15, tzinfo=UTC)
+    assert await auto.tick(t0 - timedelta(hours=1)) is None  # 记下一次定时 16:10
+    with capture_logs() as logs:
+        hub.defer_retry(t0)
+        assert await auto.tick(t0 + timedelta(hours=23, minutes=56)) is not None  # 次日 16:11 定时入队
+        assert hub.retry_at is None and hub.deferred_since == t0
+        hub.defer_retry(t0 + timedelta(hours=24))  # 那次任务又被推迟
+    assert len([e for e in logs if e["log_level"] == "warning"]) == 1
