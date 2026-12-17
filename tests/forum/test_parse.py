@@ -279,3 +279,32 @@ def test_remaining_comes_from_the_attachment_section_only() -> None:
 def test_attachments_outside_the_section_are_ignored() -> None:
     html = '<article class="attachment" data-slot-id="evil"></article>' + _attachment_html("<span>x</span>")
     assert [a.slot_id for a in parse_resource_page(html).attachments] == ["s1"]
+
+
+@pytest.mark.parametrize(
+    ("title", "url", "html", "expected"),
+    [
+        ("論壇", "https://x/passes", None, False),
+        ("論壇", "https://x/passes?__cf_chl_rt_tk=a", None, True),
+        ("しばらくお待ちください…", "https://x/passes", None, True),
+        ("Attention Required! | Cloudflare", "https://x/passes", None, True),
+        (
+            "論壇",
+            "https://x/passes",
+            "<script src='/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1'></script>",
+            True,
+        ),
+        ("論壇", "https://x/passes", "<div id='cf-chl-widget'></div>", True),
+        ("論壇", "https://x/passes", "<script src='/cdn-cgi/challenge-platform/scripts/jsd/main.js'></script>", False),
+        (
+            "論壇",
+            "https://x/passes",
+            "<div id='cf-chl-widget'></div>" + "x" * 60_000,
+            False,
+        ),  # 长页面带 Turnstile 小组件
+    ],
+)
+def test_is_challenge_page(title: str, url: str, html: str | None, expected: bool) -> None:
+    from amane.forum.parse import is_challenge_page
+
+    assert is_challenge_page(title, url, html) is expected
