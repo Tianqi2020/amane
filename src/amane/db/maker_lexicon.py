@@ -129,7 +129,7 @@ def composite_roundtrip(
 
 
 async def maker_origins(session: AsyncSession, kind: FacetKind, names: Iterable[str]) -> dict[str, set[str]]:
-    """这些复合名的「原值」: 指向它的别名规则的来源名, 以及挂着它的影片 DMM 快照里的原始写法 (没有则为空集).
+    """这些复合名的「原值」: 指向它的别名规则的来源名, 以及挂着它的影片 DMM 快照里的原始写法; 有片但没有 DMM 快照的, 复合名自己也算一个原值 (没有则为空集).
 
     取值层按原值判断上级 (``NormalizedMakers.split_final`` 的 ``raw``): 规则会把「アクアモール/エマニエル」映射成「Aquamall/Hero」, 查重合并时
     不能只看映射后的名字, 否则会把同名不同家的片商并到一起、还会改写指向它的规则."""
@@ -153,7 +153,13 @@ async def maker_origins(session: AsyncSession, kind: FacetKind, names: Iterable[
     for name, raw in (
         await session.exec(select(col(column), col(Metadata.raw)).where(col(column).in_(sorted(wanted))))
     ).all():
+        found = False
         for key, snap in (raw or {}).items():
             if str(key).split(":", 1)[0] == "dmm" and isinstance(snap, dict) and isinstance(snap.get(field_name), str):
                 out.setdefault(name or "", set()).add(snap[field_name])
+                found = True
+        if not found:
+            out.setdefault(name or "", set()).add(
+                name or ""
+            )  # 没有 DMM 快照的片: 它自己的写法就是原值 (取值层只有这一个可看)
     return out

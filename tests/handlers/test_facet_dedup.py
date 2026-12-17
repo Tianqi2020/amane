@@ -1767,7 +1767,7 @@ async def _rule_targets(repo: Repository, kind: FacetKind) -> dict[str, str | No
     return {r.source_name: r.target_name for r in rows}
 
 
-# 日文上级「エマニエル」在规则里 27 次指向 Emmanuelle: 取值层按原值把它统一成 Emmanuelle
+# 日文上级「エマニエル」在规则里 5 条指向 Emmanuelle (达到统一写法的门槛: 至少 3 条): 取值层按原值把它统一成 Emmanuelle
 EMMANUELLE_RULES = [(f"局{i}/エマニエル", f"Bu{i} Co/Emmanuelle") for i in range(5)]
 
 
@@ -1876,3 +1876,33 @@ async def test_merging_a_composite_retargets_inbound_rules_even_with_a_manual_ba
 
     targets = await _rule_targets(repo, FacetKind.PUBLISHER)
     assert targets.get("All-Japan Amateur Photographers Union") == brand
+
+
+MOUSOUZOKU_RULES = [(f"局{i}/妄想族", f"Bu{i} Co/Mousouzoku") for i in range(3)]  # 妄想族 统一成 Mousouzoku
+
+
+@pytest.mark.asyncio
+async def test_composite_without_dmm_snapshot_counts_its_own_name_as_an_origin(repo: Repository) -> None:
+    """RAKI/HERO 的片只有 r18dev 快照 (没有 DMM 原值): 复合名自己也是原值. 规则 RAKI/妄想族 → RAKI/HERO 给出 Mousouzoku, 自己给出 HERO: 对不上, 不并、规则不动."""
+    await _makers(repo, FacetKind.STUDIO, {"RAKI/HERO": 1, "HERO": 3, "Mousouzoku": 5})
+    await _rules_add(repo, FacetKind.STUDIO, [("RAKI/妄想族", "RAKI/HERO"), *MOUSOUZOKU_RULES])
+
+    await FacetDedupHandler(repo, _hot(), grouper=_DecliningGrouper()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert "RAKI/HERO" in await _entity_names(repo)
+    assert (await _rule_targets(repo, FacetKind.STUDIO))["RAKI/妄想族"] == "RAKI/HERO"
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    mine = [r for r in rows if r.names == ["RAKI/HERO"]]
+    assert len(mine) == 1 and "对不上" in mine[0].reason
+
+
+@pytest.mark.asyncio
+async def test_composite_origin_without_unified_parent_is_not_decided_by_the_english_parent(repo: Repository) -> None:
+    """原值 熟女バンク/熟女卍 能确认上级, 但 熟女卍 没有统一写法、也和复合名自己的上级 Emmanuelle 不同键: 不能退回英文上级并进 Emmanuelle."""
+    await _makers(repo, FacetKind.STUDIO, {"Jukujo Bank/Emmanuelle": 0, "Emmanuelle": 5, "熟女卍": 2})
+    await _rules_add(repo, FacetKind.STUDIO, [("熟女バンク/熟女卍", "Jukujo Bank/Emmanuelle")])
+
+    await FacetDedupHandler(repo, _hot(), grouper=_DecliningGrouper()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert "Jukujo Bank/Emmanuelle" in await _entity_names(repo)
+    assert (await _rule_targets(repo, FacetKind.STUDIO))["熟女バンク/熟女卍"] == "Jukujo Bank/Emmanuelle"

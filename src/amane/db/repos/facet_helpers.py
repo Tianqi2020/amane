@@ -16,6 +16,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.actor_merge import costar_pieces, legacy_only_names
+from ...aggregate.maker_composite import parse_composite  # (fork)
 from ...enums import ActorField, ActorGender, Language
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
 from ...parsing import is_vr_tag, split_actor_aliases
@@ -1288,29 +1289,30 @@ async def _upsert_alias(
             await session.delete(existing)
             await session.flush()
         # (fork) 指向 source 的别的规则 (如 r18dev 的「来源名 → 品牌/上级」) 并进 target 后改指 target (journal 记下, 撤销合并时还原).
-        for rule in (
-            await session.exec(
-                select(FacetRule).where(
-                    col(FacetRule.kind) == kind,
-                    col(FacetRule.action) == FacetRuleAction.ALIAS,
-                    col(FacetRule.target_name) == source,
-                    col(FacetRule.source_name) != target,
-                )
-            )
-        ).all():
-            if journal is not None:
-                journal.append(
-                    RuleChange(
-                        source_name=rule.source_name,
-                        before_action=rule.action,
-                        before_target=rule.target_name,
-                        after_action=FacetRuleAction.ALIAS,
-                        after_target=target,
+        if parse_composite(source) is not None:  # 只有复合名 (片商 / 发行商) 并入拆好的名字时改指; 其它分类保持原样
+            for rule in (
+                await session.exec(
+                    select(FacetRule).where(
+                        col(FacetRule.kind) == kind,
+                        col(FacetRule.action) == FacetRuleAction.ALIAS,
+                        col(FacetRule.target_name) == source,
+                        col(FacetRule.source_name) != target,
                     )
                 )
-            rule.target_name = target
-            rule.updated_at = _utcnow()
-            session.add(rule)
+            ).all():
+                if journal is not None:
+                    journal.append(
+                        RuleChange(
+                            source_name=rule.source_name,
+                            before_action=rule.action,
+                            before_target=rule.target_name,
+                            after_action=FacetRuleAction.ALIAS,
+                            after_target=target,
+                        )
+                    )
+                rule.target_name = target
+                rule.updated_at = _utcnow()
+                session.add(rule)
         await session.flush()
         return
 
