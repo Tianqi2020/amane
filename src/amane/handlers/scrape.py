@@ -2314,7 +2314,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 written_lists=written_lists,
                 dropped=list(screen.unsupported) if screen is not None and screen.dropped else (),
             )
-        if online_only is not None:
+        if online_only is not None and actor_c is not None:
             tidied = apply_online_only(actor_c, online_only)
             conflicts = [tidied if c is actor_c else c for c in conflicts]
             comparisons = [tidied if c is actor_c else c for c in comparisons]
