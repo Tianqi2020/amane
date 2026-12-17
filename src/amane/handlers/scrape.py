@@ -211,7 +211,12 @@ from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .rescue_failures import record_rescue_report  # (fork)
 from .scrape_parts import PartsScope, covers_missing, image_sites, sites_without_snapshot  # (fork) 按部分重刮
-from .scrape_sandbox import SandboxOutcome, build_sandbox_raw, current_sandbox  # 离线重算的沙盒 (``RECOMPUTE``)
+from .scrape_sandbox import (
+    SandboxOutcome,
+    build_sandbox_raw,
+    current_sandbox,
+    current_snapshots,
+)  # 离线重算的沙盒 (``RECOMPUTE``)
 from .scrape_stills import run_stills_round  # (fork) 下架片剧照兜底
 from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
@@ -1558,7 +1563,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if store is None:
             return db_data
         try:
-            rows = await store.current_movie_raw(db_data.id, db_data.number)
+            rows = await current_snapshots(store, self._repo, db_data.id, db_data.number)
         except Exception:
             current().warning("offline scrape: sources unavailable, using stored raw", exc_info=True)
             return db_data
