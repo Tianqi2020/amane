@@ -122,7 +122,7 @@ def test_state_store_roundtrip_and_corruption(tmp_path: Path) -> None:
     again = ForumStateStore(path).get()
     assert again.status is LoginStatus.LOGGED_IN and again.last_login_at is not None
     stored = path.read_text(encoding="utf-8")
-    assert set(json.loads(stored)) == {"status", "last_login_at", "updated_at"}
+    assert set(json.loads(stored)) == {"status", "last_login_at", "updated_at", "retry_at", "deferred_since"}
     path.write_text("garbage")
     assert ForumStateStore(path).get().status is LoginStatus.UNKNOWN
     path.write_text(json.dumps({"status": "nonsense"}))

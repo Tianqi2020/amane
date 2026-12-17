@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +83,22 @@ async def fill_detected_command(req: dict[str, Any], current: dict[str, Any]) ->
     return {**req, "llm": {**llm_patch, "local_service": {**ls_patch, "command": found.best}}}
 
 
+_KEY_DEPTH = 3
+"""日志里键名最多记到第几层 (``scraping.site_config.javdb`` 为止): 再深的 (cookie 名一类用户填的名字) 不记."""
+
+
+def changed_keys(patch: Mapping[str, Any], prefix: str = "", depth: int = 1) -> list[str]:
+    """补丁里改动的键名 (点分路径, 如 ``forum.enabled``); **只有键名, 不含值** (凭据不能进日志). 列表与标量算一个叶子."""
+    keys: list[str] = []
+    for name, value in patch.items():
+        path = f"{prefix}{name}"
+        if isinstance(value, Mapping) and value and depth < _KEY_DEPTH:
+            keys.extend(changed_keys(value, f"{path}.", depth + 1))
+        else:
+            keys.append(path)
+    return keys
+
+
 async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime: AppRuntime, repo: Repository) -> None:
     """先用当前会话的插件目录校验新路由和插件配置, 再持久化并重建运行时; 失败时回退并抛 ``HTTPException``.
 
@@ -98,7 +115,7 @@ async def save_config_patch(req: dict[str, Any], config: ConfigManager, runtime:
     def scrub(text: str) -> str:
         return scrub_with(text, submitted)
 
-    logger.info("config update requested", sections=changed_sections)
+    logger.info("config update requested", sections=changed_sections, keys=changed_keys(req))
 
     try:
         # 前端把没动过的密钥原样带回占位: 换回当前原值, 占位永远不写进配置. 空串 / null 才是清除.
