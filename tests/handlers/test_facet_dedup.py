@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 
@@ -2791,5 +2791,5 @@ def test_split_year_suffix_rules() -> None:
     )
 
 
-async def _series_run_kind(repo: Repository, kind: FacetKind) -> None:
+async def _series_run_kind(repo: Repository, kind: Literal[FacetKind.STUDIO]) -> None:
     await FacetDedupHandler(repo, _hot(FacetDedupConfig(auto_merge=True))).handle(FacetDedupPayload(kind=kind))
