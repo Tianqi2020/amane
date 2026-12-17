@@ -60,14 +60,14 @@ def test_unreadable_file_gives_none(tmp_path: Path) -> None:
 def _wide_pair(tmp_path: Path) -> tuple[Path, Path, Path]:
     """封套扫描图 (正面在右半) 与宽屏重排版 (同一块正面在中间, 两侧是别的剧照), 外加无关的宽图."""
     front = _noise(3, (800, 1000))
-    jacket = Image.new("RGB", (1600, 1000))
-    jacket.paste(_noise(4, (800, 1000)), (0, 0))
-    jacket.paste(front, (800, 0))
+    jacket = Image.new("RGB", (1400, 1000))
+    jacket.paste(_noise(4, (700, 1000)), (0, 0))
+    jacket.paste(front.resize((700, 1000)), (700, 0))
     layout = Image.new("RGB", (1600, 1000))
     layout.paste(_noise(5, (400, 1000)), (0, 0))
     layout.paste(front, (400, 0))
     layout.paste(_noise(6, (400, 1000)), (1200, 0))
-    other = _noise(9, (1600, 1000))
+    other = _noise(9, (1500, 1000))
     return (
         _save(jacket, tmp_path / "jacket.jpg"),
         _save(layout, tmp_path / "layout.jpg"),
@@ -89,3 +89,29 @@ def test_different_aspect_ratio_alone_is_not_enough(tmp_path: Path) -> None:
     b = read_cover(_save(_noise(2, (800, 565)), tmp_path / "b.jpg"))
     assert a is not None and b is not None
     assert distance(a, b) >= MISMATCH_DISTANCE
+
+
+def test_cross_layout_comparison_needs_an_aspect_ratio_gap(tmp_path: Path) -> None:
+    """宽高比相差不到 CROSS_LAYOUT_RATIO_GAP 的两张图版式相同, 中间半张不与右半张互比; 相差够了才比."""
+    front = _noise(3, (800, 1000))
+
+    def jacket(width: int) -> Image.Image:
+        image = Image.new("RGB", (width, 1000))
+        image.paste(_noise(4, (width - width // 2, 1000)), (0, 0))
+        image.paste(front.resize((width // 2, 1000)), (width - width // 2, 0))
+        return image
+
+    def layout(width: int) -> Image.Image:
+        side = (width - width // 2) // 2
+        image = Image.new("RGB", (width, 1000))
+        image.paste(_noise(5, (side, 1000)), (0, 0))
+        image.paste(front.resize((width // 2, 1000)), (side, 0))
+        image.paste(_noise(6, (width - side - width // 2, 1000)), (side + width // 2, 0))
+        return image
+
+    near_a = read_cover(_save(jacket(1600), tmp_path / "ja.jpg"))
+    near_b = read_cover(_save(layout(1620), tmp_path / "lb.jpg"))  # 宽高比 1.60 / 1.62: 差 0.02, 不跨版式比
+    far_b = read_cover(_save(layout(1500), tmp_path / "lc.jpg"))  # 1.60 / 1.50: 差 0.10, 跨版式比
+    assert near_a is not None and near_b is not None and far_b is not None
+    assert distance(near_a, near_b) >= MISMATCH_DISTANCE
+    assert distance(near_a, far_b) < MISMATCH_DISTANCE // 2
