@@ -16,7 +16,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from .images import probe_oriented_size
-from .resource_store import internal_url_hash
+from .resource_store import RESOURCE_URL_PREFIX, internal_url_hash
 
 if TYPE_CHECKING:
     from .resource_store import ResourceStore
@@ -121,7 +121,12 @@ async def poster_crop_origin(store: ResourceStore, poster_urls: Sequence[str]) -
     else:
         record = await store.get_by_url(url)
     meta = record.meta if record is not None else None
-    if isinstance(meta, dict) and meta.get("op") == "crop" and isinstance(src := meta.get("src"), str) and src:
+    if (
+        isinstance(meta, dict)
+        and meta.get("op") == "crop"
+        and isinstance(src := meta.get("src"), str)
+        and src.startswith(("http://", "https://", f"{RESOURCE_URL_PREFIX}/"))  # derived:… 之类前端加载不了的不算
+    ):
         return src
     return None
 

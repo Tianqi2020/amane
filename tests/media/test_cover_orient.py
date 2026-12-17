@@ -234,3 +234,23 @@ async def test_crop_origin_resolves_internal_poster_url_of_derived_resource(
     assert await poster_crop_origin(resource_store, ["https://s/remote.jpg"]) is None  # 远程海报: 没有裁切来源
     assert await poster_crop_origin(resource_store, ["/api/resources/" + "0" * 32]) is None
     assert await poster_crop_origin(resource_store, []) is None
+
+
+@pytest.mark.asyncio
+async def test_crop_origin_ignores_source_the_browser_cannot_load(
+    resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    client = FakeClient({"https://s/p.jpg": PORTRAIT, "https://s/w.jpg": WIDE})
+    for url in ("https://s/p.jpg", "https://s/w.jpg"):
+        await resource_store.acquire(url, cast("WebClient", client))
+
+    async def producer(dest: Path) -> bool:
+        Image.new("RGB", (300, 400), "red").save(dest)
+        return True
+
+    derived = await resource_store.acquire_derived("derived:abc:crop:0.7", "crop", "x", producer)
+    assert derived is not None
+    internal = f"/api/resources/{resource_store.url_hash(derived.url)}"
+    assert await poster_crop_origin(resource_store, [internal]) is None  # src 是 derived:…, 前端加载不了
+    thumbs = ["https://s/w.jpg", "https://s/p.jpg"]
+    assert await crop_source(resource_store, [internal], thumbs) == "https://s/p.jpg"  # 退到第一张竖图
