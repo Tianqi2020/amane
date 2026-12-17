@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import structlog
 
 from amane.config import ForumConfig, HotSettings
 from amane.db.models import TaskType
@@ -329,3 +331,76 @@ async def test_cron_does_not_reset_the_continuous_deferral_clock(repo: Repositor
         assert hub.retry_at is None and hub.deferred_since == t0
         hub.defer_retry(t0 + timedelta(hours=24))  # 那次任务又被推迟
     assert len([e for e in logs if e["log_level"] == "warning"]) == 1
+
+
+def _events(logs: Sequence[Mapping[str, Any]], text: str) -> list[Mapping[str, Any]]:
+    return [entry for entry in logs if text in str(entry["event"])]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_retry_time_survives_a_restart(tmp_path: Path) -> None:
+    """推迟后的重试时刻与连续推迟的起点落在 forum-state.json, 重启 (新建 hub) 后读回; 已过期的照常交给下一次 tick."""
+    t0 = datetime(2026, 12, 17, 18, 49, tzinfo=UTC)
+    hub = ForumHub(tmp_path)
+    hub.mark_logged_in()
+    hub.defer_retry(t0)
+    restarted = ForumHub(tmp_path)
+    assert restarted.retry_at == t0 + timedelta(minutes=15)
+    assert restarted.deferred_since == t0
+    assert restarted.state.get().status is LoginStatus.LOGGED_IN  # 登录状态不受影响
+    restarted.state.mark(LoginStatus.LOGGED_OUT)
+    assert ForumHub(tmp_path).retry_at == t0 + timedelta(minutes=15)  # 改登录状态不丢重试
+    restarted.clear_deferral("test")
+    assert ForumHub(tmp_path).retry_at is None and ForumHub(tmp_path).deferred_since is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_an_expired_retry_read_back_after_restart_is_handled_by_the_next_tick(
+    repo: Repository, tmp_path: Path
+) -> None:
+    t0 = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+    ForumHub(tmp_path).defer_retry(t0)  # 上一个进程推迟的, 12:15 重试
+    hub = ForumHub(tmp_path)
+    auto = ForumAuto(repo, _Config(_hot()), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    assert await auto.tick(t0 + timedelta(minutes=20)) is None  # 重启后的第一次 tick 只排下一次定时
+    retried = await auto.tick(t0 + timedelta(minutes=21))
+    assert retried is not None and hub.retry_at is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_postpone_retry_and_clear_reasons_are_logged(repo: Repository, tmp_path: Path) -> None:
+    hub = ForumHub(tmp_path)
+    t0 = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+    auto = ForumAuto(repo, _Config(_hot()), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    await auto.tick(t0)
+    with structlog.testing.capture_logs() as logs:
+        hub.defer_retry(t0 + timedelta(minutes=30))
+        await auto.tick(t0 + timedelta(minutes=46))  # 到点重试 -> 入队成功
+    postponed = _events(logs, "postponed")[0]
+    assert postponed["reason"] == "user_active" and postponed["retry_at"].startswith("2026-12-17T12:45")
+    assert _events(logs, "retry due")
+    dropped = _events(logs, "retry dropped")[0]
+    assert dropped["reason"] == "enqueued"
+
+    off = ForumAuto(repo, _Config(_hot(enabled=False)), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    hub.defer_retry(t0)
+    with structlog.testing.capture_logs() as logs:
+        await off.tick(t0)
+    assert _events(logs, "deferral cleared")[0]["reason"] == "disabled"
+    assert not _events(logs, "deferral cleared")[1:]
+
+    hub.defer_retry(datetime(2026, 12, 17, 16, 5, tzinfo=UTC))
+    again = ForumAuto(repo, _Config(_hot()), hub, lambda _cfg: None)  # type: ignore[arg-type]
+    await again.tick(t0)
+    with structlog.testing.capture_logs() as logs:
+        await again.tick(datetime(2026, 12, 17, 16, 11, tzinfo=UTC))
+    assert _events(logs, "retry dropped")[0]["reason"] == "superseded_by_schedule"
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_handler_clearing_the_retry_logs_why(repo: Repository, tmp_path: Path) -> None:
+    handler, hub = _handler(repo, tmp_path, FakeGateway())
+    hub.defer_retry()
+    with structlog.testing.capture_logs() as logs:
+        await handler.handle(ForumSearchPayload())
+    assert _events(logs, "deferral cleared")[0]["reason"] == "handler_not_postponed"

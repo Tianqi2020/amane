@@ -60,32 +60,66 @@ class ForumHub:
         self.state = ForumStateStore(data_dir / STATE_FILE)
         self.launcher: ForumLauncher = launcher if launcher is not None else launch_camoufox
         self.alerts = alerts
-        self.retry_at: datetime | None = None
-        """因「用户在用电脑」推迟的搜索的重试时刻 (UTC; 只在进程内, 重启后丢失, 下次定时照常跑); ``ForumAuto`` 到点入队并清掉."""
-
-        self.deferred_since: datetime | None = None
-        """连续推迟从什么时候开始 (一次没被推迟的运行清掉); 超过 ``LONG_DEFERRAL`` 记一次 warning."""
         self._long_deferral_logged = False
 
-    def defer_retry(self, now: datetime | None = None) -> datetime:
+    @staticmethod
+    def _at(stamp: float | None) -> datetime | None:
+        return datetime.fromtimestamp(stamp, UTC) if stamp is not None else None
+
+    @property
+    def retry_at(self) -> datetime | None:
+        """因「用户在用电脑」推迟的搜索的重试时刻 (UTC); 落在 ``forum-state.json``, 重启后读回. ``ForumAuto`` 到点入队并清掉."""
+        return self._at(self.state.get().retry_at)
+
+    @retry_at.setter
+    def retry_at(self, value: datetime | None) -> None:
+        self.state.set_deferral(value.timestamp() if value is not None else None, self.state.get().deferred_since)
+
+    @property
+    def deferred_since(self) -> datetime | None:
+        """连续推迟从什么时候开始 (一次没被推迟的运行清掉); 超过 ``LONG_DEFERRAL`` 记一次 warning."""
+        return self._at(self.state.get().deferred_since)
+
+    @deferred_since.setter
+    def deferred_since(self, value: datetime | None) -> None:
+        self.state.set_deferral(self.state.get().retry_at, value.timestamp() if value is not None else None)
+
+    def defer_retry(self, now: datetime | None = None, *, reason: str = "user_active") -> datetime:
         """记下 ``IDLE_RETRY_DELAY`` 之后再试, 返回重试时刻; 连续推迟超过 ``LONG_DEFERRAL`` 记一次 warning."""
         now = now or datetime.now(UTC)
-        self.retry_at = now + IDLE_RETRY_DELAY
-        if self.deferred_since is None:
-            self.deferred_since = now
-        elif not self._long_deferral_logged and now - self.deferred_since >= LONG_DEFERRAL:
+        retry_at = now + IDLE_RETRY_DELAY
+        since = self.deferred_since or now
+        self.state.set_deferral(retry_at.timestamp(), since.timestamp())
+        logger.info(
+            "forum search postponed, retry scheduled",
+            reason=reason,
+            retry_at=retry_at.isoformat(),
+            deferred_since=since.isoformat(),
+        )
+        if since != now and not self._long_deferral_logged and now - since >= LONG_DEFERRAL:
             self._long_deferral_logged = True
             logger.warning(
                 "forum search postponed for over 24 hours; the session may be non-interactive or the input desktop unreadable",
-                since=self.deferred_since.isoformat(),
+                since=since.isoformat(),
             )
-        return self.retry_at
+        return retry_at
 
-    def clear_deferral(self) -> None:
-        """这次运行没有被推迟: 重试作废, 连续推迟的计时清零."""
+    def drop_retry(self, reason: str) -> None:
+        """只作废重试时刻 (``deferred_since`` 留着), 并记 info 写明原因; 本来就没有重试时刻不记."""
+        previous = self.retry_at
+        if previous is None:
+            return
         self.retry_at = None
-        self.deferred_since = None
+        logger.info("forum retry dropped", reason=reason, retry_at=previous.isoformat())
+
+    def clear_deferral(self, reason: str = "not_postponed") -> None:
+        """重试作废, 连续推迟的计时清零 (原因写进 info 日志; 本来就没有推迟记录不记)."""
+        previous = self.retry_at
+        had = previous is not None or self.deferred_since is not None
+        self.state.set_deferral(None, None)
         self._long_deferral_logged = False
+        if had:
+            logger.info("forum deferral cleared", reason=reason, retry_at=previous.isoformat() if previous else None)
 
     # --- 登录窗口 ---
 

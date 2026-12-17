@@ -140,9 +140,9 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
         self._report_state(hub, report)
         postponed = report.stopped
         if postponed is not None and postponed in _POSTPONE_TEXT:
-            hub.defer_retry()
+            hub.defer_retry(reason=postponed.value)
             return TaskResult(True, result=_result(report, skipped=_POSTPONE_TEXT[postponed]))
-        hub.clear_deferral()  # 这次没被推迟: 之前记下的重试作废
+        hub.clear_deferral("handler_not_postponed")  # 这次没被推迟: 之前记下的重试作废
         if report.stopped is StopReason.BROWSER_BUSY:
             return TaskResult(True, result=_result(report, skipped="登录窗口正在使用论坛的浏览器, 本次跳过"))
         result = _result(report, skipped=report.skipped)
