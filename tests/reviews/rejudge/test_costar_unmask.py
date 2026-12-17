@@ -390,3 +390,45 @@ async def test_actor_scrape_costar_recheck_ignores_noted_name_rescrape(repo: Rep
     verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
     assert [v.outcome for v in verdicts] == [RejudgeOutcome.NEEDS_RESCRAPE]
     assert verdicts[0].detail["adopts"] is False
+
+
+def _dropped(result_actors: list[str], raw: dict, previous: list[str], notes: list[str] | None = None) -> list[dict]:
+    from types import SimpleNamespace
+
+    from amane.crawlers.models import FilmActor
+    from amane.handlers.scrape import ScrapeHandler
+
+    result = SimpleNamespace(
+        metadata=SimpleNamespace(actors=[FilmActor(name=n) for n in result_actors]),
+        costars=[],
+        raw=raw,
+        field_notes={"actors": notes} if notes else {},
+    )
+    ScrapeHandler._add_dropped_costars(result, previous)  # type: ignore[arg-type]
+    return result.costars
+
+
+async def test_previously_listed_skips_males_removed_by_the_aggregation() -> None:
+    """R1c (a): 名单聚合按男演员规则去掉的人 (``male_removed:``) 不记待审; 没被去掉的 (变性 / 伪娘受保护的) 照记."""
+    raw = {"avbase": {"actors": [{"name": "男优甲"}, {"name": "伪娘乙[TS]"}, {"name": "伪娘乙"}]}}
+    got = _dropped(["女优"], raw, ["男优甲", "伪娘乙"], ["male_removed:男优甲"])
+    assert [e["name"] for e in got] == ["伪娘乙"]
+
+
+async def test_previously_listed_skips_placeholder_and_anonymous_names() -> None:
+    """R1c (b): 占位名与匿名素人 (prestige 的「A・Mさん」) 不记."""
+    raw = {"prestige": {"actors": [{"name": "A・Mさん"}, {"name": "不明"}, {"name": "持田茜"}]}}
+    got = _dropped(["光井ひかり"], raw, ["A・Mさん", "不明", "持田茜"])
+    assert [e["name"] for e in got] == ["持田茜"]
+
+
+async def test_previously_listed_ignores_snapshots_marked_by_the_identity_check() -> None:
+    """R1c (d): 身份核对判了 held / disputed / excluded 的快照可能是另一部片, 不当来源."""
+    raw = {
+        "avbase": {"actors": [{"name": "持田茜"}], "_identity": {"state": "held"}},
+        "javdb": {"actors": [{"name": "持田茜"}], "_identity": {"state": "disputed"}},
+        "dmm": {"actors": [{"name": "月島"}], "_identity": {"state": "excluded"}},
+    }
+    assert _dropped(["光井ひかり"], raw, ["持田茜", "月島"]) == []
+    raw["sougouwiki_film"] = {"actors": [{"name": "持田茜"}]}
+    assert [e["written"] for e in _dropped(["光井ひかり"], raw, ["持田茜"])] == [{"sougouwiki_film": "持田茜"}]

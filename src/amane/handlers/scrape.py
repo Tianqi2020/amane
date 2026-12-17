@@ -36,7 +36,12 @@ from ..aggregate.actor_merge import (
     name_keys,
     site_group,
 )
-from ..aggregate.engine import ACTORS_UNKNOWN_NOTE, FEMALE_UNKNOWN_NOTE, ON_DEMAND_NOT_TRIGGERED
+from ..aggregate.engine import (
+    ACTORS_UNKNOWN_NOTE,
+    FEMALE_UNKNOWN_NOTE,
+    MALE_REMOVED_NOTE,
+    ON_DEMAND_NOT_TRIGGERED,
+)
 from ..aggregate.identity import WitnessDecision, build_views, released_status
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
@@ -1190,6 +1195,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_report=[dict(i) for i in result.rescue_report],
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
+                would_record_costars=[
+                    {"name": entry["name"], "sources": list(entry.get("sources", ()))}
+                    for entry in result.costars
+                    if entry.get("reason") == str(CostarReason.PREVIOUSLY_LISTED)
+                ],
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
             )
             return TaskResult(success=True)
@@ -2649,17 +2659,32 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
     @staticmethod
     def _add_dropped_costars(result: AggregateResult, previous: Sequence[str], revoked: Sequence[str] = ()) -> None:
         """库里原来有、这次名单里没有的人, 而来源快照 (旧 NFO 除外, 兜底站也算) 列了她: 不能无声丢掉 (RBD-853 的「持田茜」), 记进共演待审
-        (``previously_listed``, 与别的共演待审同一套记录; 用户采纳后下次重刮补回名单). 已经记过 / 已在最终名单里 / 用户撤回过的 (``revoked``) 不记."""
+        (``previously_listed``, 与别的共演待审同一套记录; 用户采纳后下次重刮补回名单). 已经记过 / 已在最终名单里 / 用户撤回过的 (``revoked``) 不记.
+
+        与名单聚合同一口径: 聚合时按男演员规则去掉的人 (``field_notes['actors']`` 的 ``male_removed:``; 已标变性 / 伪娘的演员、
+        ``[TS]`` 标记、变性题材片里没确认的男演员聚合时不去, 所以这里照记) 不记; 占位名与不是人名的 (``A・Mさん`` 之类匿名素人) 不记;
+        身份核对判了排除 / 搁置 / 存疑 / 降级 (带 ``_identity`` 标记) 的快照不当来源 (它可能是另一部片)."""
         final = {key for actor in result.metadata.actors for key in name_keys(actor.name)}
         recorded = {key for entry in result.costars for key in name_keys(entry["name"])}
         recorded |= {key for name in revoked for key in name_keys(name)}
+        removed_male = {
+            key
+            for note in (getattr(result, "field_notes", None) or {}).get(str(MetadataField.ACTORS), ())
+            if note.startswith(MALE_REMOVED_NOTE)
+            for name in note.removeprefix(MALE_REMOVED_NOTE).split("、")
+            for key in name_keys(name)
+        }
         for name in dict.fromkeys(previous):
             keys = name_keys(name)
-            if not keys or keys & final or keys & recorded:
+            if not keys or keys & final or keys & recorded or keys & removed_male:
+                continue
+            if is_placeholder(name) or not scrub_actor_name(name).names:
                 continue
             written: dict[str, str] = {}
             for site, snapshot in result.raw.items():
                 if base_site(site) in NON_INDEPENDENT_SITES or not isinstance(snapshot, Mapping):
+                    continue
+                if IDENTITY_MARK in snapshot:
                     continue
                 for item in snapshot.get("actors") or []:
                     listed = item.get("name") if isinstance(item, Mapping) else item
