@@ -364,3 +364,19 @@ async def test_actor_scrape_costar_recheck_ignores_noted_name_rescrape(repo: Rep
     verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
     assert [v.outcome for v in verdicts] == [RejudgeOutcome.NEEDS_RESCRAPE]
     assert verdicts[0].detail["adopts"] is False
+
+
+async def test_pending_costar_known_male_from_other_films_is_withdrawn(repo: Repository) -> None:
+    """别的影片里分得出性别的来源明确标男的 (wayback_dmm 默认标女不算), 待审重审撤回."""
+    from amane.config import HotSettings
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    meta_id, _, _ = await _recheck_setup(repo, "RQ-4", with_file=True)
+    await repo.upsert_metadata(
+        "RQ-4M",
+        raw={"javdb": {"actors": [{"name": "女優Z", "gender": "female"}, {"name": "大沢真司", "gender": "male"}]}},
+    )
+    await repo.replace_costar_records(meta_id, [_entry("大沢真司（中沢真）", groups=["wayback_dmm"])])
+    rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
+    verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
+    assert [v.outcome for v in verdicts] == [RejudgeOutcome.WITHDRAW]

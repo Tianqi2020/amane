@@ -37,9 +37,9 @@ from amane.crawlers.sites.sougouwiki_film import parse_table_page
         ("平清香(黄9番)ほか", ["平清香"]),
         ("はるのるみ(青8番)", ["はるのるみ"]),
         ("日高結愛・西尾れむ", ["日高結愛", "西尾れむ"]),  # 两段都在名单里
-        ("あん・みお", ["あん・みお"]),  # 名单里没有这两个人: 不拆
+        ("あん・みお", ["あん", "みお"]),  # 两段都像完整的日本人名 (含平假名、2 字): 拆
         ("ミア・カリファ", ["ミア・カリファ"]),
-        ("葵つかさ（葵司）", ["葵つかさ（葵司）"]),
+        ("葵つかさ（葵司）", ["葵つかさ"]),  # 括号里不在库里 / 名单里: 按役名丢掉 (留日志)
         ("ほか", []),
         ("12", []),
         ("", []),
@@ -58,8 +58,8 @@ def test_clean_cast_names(raw: str, expected: list[str]) -> None:
 @pytest.mark.parametrize(
     ("raw", "known", "roster", "expected"),
     [
-        ("日高結愛・西尾れむ", [], [], ["日高結愛・西尾れむ"]),  # 没有名单: 不拆
-        ("日高結愛・西尾れむ", ["日高結愛"], [], ["日高結愛・西尾れむ"]),  # 只对上一段: 不拆
+        ("日高結愛・西尾れむ", [], [], ["日高結愛", "西尾れむ"]),  # 没有名单, 但两段都像完整的日本人名: 拆
+        ("日高結愛・西尾れむ", ["日高結愛"], [], ["日高結愛", "西尾れむ"]),
         (
             "日高結愛・西尾れむ",
             ["日高結愛"],
@@ -88,7 +88,7 @@ def test_actor_page_cast_line_is_cleaned() -> None:
         (work,) = parse_page(page).works
     assert work.cast == ["試験花子", "日高結愛", "西尾れむ", "宮野ゆかな"]
     (unknown,) = parse_page(page).works  # 库里没有: 连写不拆
-    assert unknown.cast == ["試験花子", "日高結愛・西尾れむ", "宮野ゆかな"]
+    assert unknown.cast == ["試験花子", "日高結愛", "西尾れむ", "宮野ゆかな"]
 
 
 def test_film_table_cast_cell_is_cleaned() -> None:
@@ -98,7 +98,7 @@ def test_film_table_cast_cell_is_cleaned() -> None:
     )
     with cast_roster_scope([match_key("日高結愛"), match_key("西尾れむ")]):
         assert parse_table_page(page).rows[0].cast == ("試験花子", "はるのるみ", "日高結愛", "西尾れむ")
-    assert parse_table_page(page).rows[0].cast == ("試験花子", "はるのるみ", "日高結愛・西尾れむ")
+    assert parse_table_page(page).rows[0].cast == ("試験花子", "はるのるみ", "日高結愛", "西尾れむ")
     # 同一格名单里另有这两个名字单列: 也算对得上
     listed = page.replace("<a>日高結愛・西尾れむ</a>", "<a>日高結愛・西尾れむ</a> <a>日高結愛</a> <a>西尾れむ</a>")
     assert parse_table_page(listed).rows[0].cast == ("試験花子", "はるのるみ", "日高結愛", "西尾れむ")
@@ -135,5 +135,52 @@ async def test_handlers_bind_the_roster_of_existing_actors(repo: Repository, tmp
     handler = ActorScrapeHandler(repo, _Factory(), AsyncMock(), hot)
     await handler.handle(ActorScrapePayload(actor_id=actor_id))
     assert seen[0] == ["日高結愛", "西尾れむ"]
-    assert seen[1] == ["日高結愛・庭野まい"]
-    assert clean_cast_names("日高結愛・西尾れむ") == ["日高結愛・西尾れむ"]  # 处理器之外没有绑定
+    assert seen[1] == ["日高結愛", "庭野まい"]
+    assert clean_cast_names("日高結愛・西尾れむ") == ["日高結愛", "西尾れむ"]  # 没有绑定名单时也按「像完整日本人名」拆
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("渋谷ありす・涼南佳奈", ["渋谷ありす", "涼南佳奈"]),  # 两段都像完整的日本人名: 库里没有也拆
+        ("日高結愛・西尾れむ", ["日高結愛", "西尾れむ"]),
+        ("リリー・ハート", ["リリー・ハート"]),  # 纯片假名多半是外国人名
+        ("ジューン・ラブジョイ", ["ジューン・ラブジョイ"]),
+        ("メロディー・雛・マークス", ["メロディー・雛・マークス"]),  # 单字汉字不算完整人名
+        ("A・Hさん", ["A・Hさん"]),  # 字母
+        ("佐々木玲奈(2013)", ["佐々木玲奈(2013)"]),  # 同名区分的年份保留
+        ("松嶋葵（2014）", ["松嶋葵（2014）"]),
+        ("八ッ橋さい子(棚橋)", ["八ッ橋さい子"]),  # 役名
+        ("小西みか(小西)", ["小西みか"]),  # 与括号前名字的姓相同
+        ("持田茜（しじみ）", ["持田茜"]),
+        ("福咲れん(あやこ)", ["福咲れん"]),
+        ("白桃心奈(青3番)", ["白桃心奈"]),
+        ("平清香(黄9番)ほか", ["平清香"]),
+        ("早瀬ありすほか計5名", ["早瀬ありす"]),
+        ("星乃レイアほか計10名", ["星乃レイア"]),
+        ("(3人目)", []),
+        ("(同僚)", []),
+        ("れおな[TS]", ["れおな[TS]"]),  # 字母标记 (性别标记) 保留
+        ("妻(同僚)", ["妻"]),  # 括号前不是备注时只去括号
+    ],
+)
+def test_cast_name_rules_from_the_costar_reports(raw: str, expected: list[str]) -> None:
+    assert clean_cast_names(raw) == expected
+
+
+def test_bracket_with_a_known_actor_is_a_suspected_alias_not_a_dropped_role() -> None:
+    from amane.crawlers.cast_names import parse_cast_name
+
+    with cast_roster_scope([match_key("旧名まい")]):
+        [item] = parse_cast_name("新名あい(旧名まい)")
+        [role] = parse_cast_name("新名あい(役名たろ)")
+    assert (item.name, item.suspect_alias, item.dropped) == ("新名あい", "旧名まい", ())
+    assert (role.name, role.suspect_alias, role.dropped) == ("新名あい", None, ("役名たろ",))
+
+
+def test_costar_display_name_keeps_the_current_name_of_a_dmm_style_old_name_bracket() -> None:
+    from amane.crawlers.cast_names import costar_display_name
+
+    assert costar_display_name("大沢真司（中沢真）") == "大沢真司"
+    assert costar_display_name("佐々木玲奈(2013)") == "佐々木玲奈(2013)"
+    assert costar_display_name("早瀬ありす") == "早瀬ありす"

@@ -27,6 +27,7 @@ READ_METHODS = {
     "approved_costar_names",
     "revoked_costar_names",
     "costar_identity_check",
+    "costar_male_names",
     "copy_duration",
     "unresolved_rescue_failures",
     "maker_lexicon",  # 只读: 读库里已有的片商写法词表 (短时间共用缓存), 不写库
