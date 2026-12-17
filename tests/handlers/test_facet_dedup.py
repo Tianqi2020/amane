@@ -1736,3 +1736,143 @@ async def test_zero_film_composites_are_not_flagged_but_real_unsure_ones_are(rep
     rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
     flagged = [r.names for r in rows if r.source is FacetDedupSource.RULE]
     assert flagged == [["Zeta Union/Daydream Fantasy Lovers"]]
+
+
+async def _rules_add(
+    repo: Repository, kind: FacetKind, rows: Sequence[tuple[str, str]], *, manual: bool = False
+) -> None:
+    from amane.db.models import FacetRule, FacetRuleAction, FacetRuleOrigin
+
+    async with repo._write_session() as session:
+        for source, target in rows:
+            session.add(
+                FacetRule(
+                    kind=kind,
+                    source_name=source,
+                    action=FacetRuleAction.ALIAS,
+                    target_name=target,
+                    origin=FacetRuleOrigin.MANUAL if manual else FacetRuleOrigin.R18DEV,
+                )
+            )
+        await session.commit()
+
+
+async def _rule_targets(repo: Repository, kind: FacetKind) -> dict[str, str | None]:
+    from sqlmodel import col, select
+
+    from amane.db.models import FacetRule
+
+    async with repo._session() as session:
+        rows = (await session.exec(select(FacetRule).where(col(FacetRule.kind) == kind))).all()
+    return {r.source_name: r.target_name for r in rows}
+
+
+# 日文上级「エマニエル」在规则里 27 次指向 Emmanuelle: 取值层按原值把它统一成 Emmanuelle
+EMMANUELLE_RULES = [(f"局{i}/エマニエル", f"Bu{i} Co/Emmanuelle") for i in range(5)]
+
+
+@pytest.mark.asyncio
+async def test_composite_with_same_named_standalone_is_not_merged_into_it_by_its_mapped_name(repo: Repository) -> None:
+    """库里有一家叫 HERO 的片商时, 「Aquamall/Hero」(规则 アクアモール/エマニエル → Aquamall/Hero 的目标) 按原值上级是 Emmanuelle: 并进 Emmanuelle,
+    不能并进 HERO (同名不同家), 指向它的规则也不能被改指 HERO."""
+    await _makers(
+        repo,
+        FacetKind.STUDIO,
+        {"HERO": 3, "Emmanuelle": 8, "Aquamall/Hero": 0},
+    )
+    await _rules_add(repo, FacetKind.STUDIO, [("アクアモール/エマニエル", "Aquamall/Hero"), *EMMANUELLE_RULES])
+
+    await FacetDedupHandler(repo, _hot(), grouper=_DecliningGrouper()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    names = await _entity_names(repo)
+    assert "HERO" in names and "Aquamall/Hero" not in names
+    targets = await _rule_targets(repo, FacetKind.STUDIO)
+    assert targets["アクアモール/エマニエル"] == "Emmanuelle"
+    merged, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.AUTO_MERGED])
+    assert [(sorted(r.names), r.decided_canonical) for r in merged] == [(["Aquamall/Hero", "Emmanuelle"], "Emmanuelle")]
+    assert "原值" in merged[0].reason and "composite_parent" in merged[0].reason
+
+
+@pytest.mark.asyncio
+async def test_composite_whose_raw_parent_has_no_entity_is_left_alone(repo: Repository) -> None:
+    """原值上级统一成 Emmanuelle, 但库里没有 Emmanuelle 实体、只有同名不同家的 HERO: 不并 (并进 HERO 会改写规则, 取值会变成 HERO)."""
+    await _makers(repo, FacetKind.STUDIO, {"HERO": 3, "Aquamall/Hero": 0})
+    await _rules_add(repo, FacetKind.STUDIO, [("アクアモール/エマニエル", "Aquamall/Hero"), *EMMANUELLE_RULES])
+
+    await FacetDedupHandler(repo, _hot(), grouper=_DecliningGrouper()).handle(FacetDedupPayload(kind=FacetKind.STUDIO))
+
+    assert "Aquamall/Hero" in await _entity_names(repo)
+    assert (await _rule_targets(repo, FacetKind.STUDIO))["アクアモール/エマニエル"] == "Aquamall/Hero"
+
+
+@pytest.mark.asyncio
+async def test_declined_single_composite_is_not_auto_merged(repo: Repository) -> None:
+    """用户驳回过「AC/DC」单名待审 (确认它本来就带斜杠): 即使库里有「DC」, 也不自动并."""
+    from amane.db.models import FacetDedupReview
+
+    await _makers(repo, FacetKind.STUDIO, {"DC": 4, "AC/DC": 2, "Xx Co/DC": 1, "Yy Co/DC": 1})
+    async with repo._write_session() as session:
+        session.add(
+            FacetDedupReview(
+                kind=FacetKind.STUDIO,
+                names=["AC/DC"],
+                counts={},
+                reason="r",
+                source=FacetDedupSource.RULE,
+                status=FacetDedupStatus.REJECTED,
+            )
+        )
+        await session.commit()
+
+    result = await FacetDedupHandler(repo, _hot(), grouper=_DecliningGrouper()).handle(
+        FacetDedupPayload(kind=FacetKind.STUDIO)
+    )
+
+    assert "AC/DC" in await _entity_names(repo)
+    assert result.result is not None and result.result.skipped >= 1
+
+
+@pytest.mark.asyncio
+async def test_paren_note_pair_still_goes_pending_when_llm_declines(repo: Repository) -> None:
+    """大模型没分组时, 括号注记写法 VIVID（ドリームチケット） 与 VIVID 仍作为强候选进待审 (没有斜杠, 不走复合名拆分)."""
+    await _makers(repo, FacetKind.PUBLISHER, {"VIVID": 5, "VIVID（ドリームチケット）": 2})
+
+    await FacetDedupHandler(repo, _hot(), grouper=_DecliningGrouper()).handle(
+        FacetDedupPayload(kind=FacetKind.PUBLISHER)
+    )
+
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert [(sorted(r.names), r.suggested_canonical, r.source) for r in rows] == [
+        (sorted(["VIVID", "VIVID（ドリームチケット）"]), "VIVID", FacetDedupSource.RULE)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_confirmed_composite_with_films_gets_its_own_reason(repo: Repository) -> None:
+    """能拆、拆完应为什么、库里还没有拆好的实体、影片还是复合写法: 理由写「用缓存重新合并后会拆开」, 不再写「没能确认」."""
+    await _makers(repo, FacetKind.PUBLISHER, {"全日本カメコ協同組合/妄想族": 3, **HUB_COMPOSITES})
+
+    await FacetDedupHandler(repo, _hot(), grouper=_DecliningGrouper()).handle(
+        FacetDedupPayload(kind=FacetKind.PUBLISHER)
+    )
+
+    rows, _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    mine = [r for r in rows if r.names == ["全日本カメコ協同組合/妄想族"]]
+    assert len(mine) == 1 and "全日本カメコ協同組合」" in mine[0].reason and "重新合并" in mine[0].reason
+    assert "没能确认" not in mine[0].reason
+
+
+@pytest.mark.asyncio
+async def test_merging_a_composite_retargets_inbound_rules_even_with_a_manual_back_rule(repo: Repository) -> None:
+    """手动规则「品牌 → 品牌/妄想族」存在时, 复合名并进品牌: r18dev 规则「All-Japan → 品牌/妄想族」改指品牌 (回指的手动规则不动)."""
+    brand = "全日本カメコ協同組合"
+    await _makers(repo, FacetKind.PUBLISHER, {brand: 2, f"{brand}/妄想族": 0, **HUB_COMPOSITES})
+    await _rules_add(repo, FacetKind.PUBLISHER, [(brand, f"{brand}/妄想族")], manual=True)
+    await _rules_add(repo, FacetKind.PUBLISHER, [("All-Japan Amateur Photographers Union", f"{brand}/妄想族")])
+
+    await FacetDedupHandler(repo, _hot(), grouper=_DecliningGrouper()).handle(
+        FacetDedupPayload(kind=FacetKind.PUBLISHER)
+    )
+
+    targets = await _rule_targets(repo, FacetKind.PUBLISHER)
+    assert targets.get("All-Japan Amateur Photographers Union") == brand

@@ -1287,6 +1287,31 @@ async def _upsert_alias(
                 )
             await session.delete(existing)
             await session.flush()
+        # (fork) 指向 source 的别的规则 (如 r18dev 的「来源名 → 品牌/上级」) 并进 target 后改指 target (journal 记下, 撤销合并时还原).
+        for rule in (
+            await session.exec(
+                select(FacetRule).where(
+                    col(FacetRule.kind) == kind,
+                    col(FacetRule.action) == FacetRuleAction.ALIAS,
+                    col(FacetRule.target_name) == source,
+                    col(FacetRule.source_name) != target,
+                )
+            )
+        ).all():
+            if journal is not None:
+                journal.append(
+                    RuleChange(
+                        source_name=rule.source_name,
+                        before_action=rule.action,
+                        before_target=rule.target_name,
+                        after_action=FacetRuleAction.ALIAS,
+                        after_target=target,
+                    )
+                )
+            rule.target_name = target
+            rule.updated_at = _utcnow()
+            session.add(rule)
+        await session.flush()
         return
 
     await _set_facet_rule(session, kind, source, FacetRuleAction.ALIAS, final_target, journal)
