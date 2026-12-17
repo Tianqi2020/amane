@@ -543,6 +543,18 @@ class LineageStore:
                 )
             await conn.commit()
 
+    async def current_translations(self, number: str, variant: str) -> list[dict[str, Any]]:
+        """这部片现行的译文记录 (只读): 字段、输入哈希、输出、模型、译文时间. 判断「原文有没有变」用, 见 ``llm/translator.py::prior_translations``."""
+        conn = await self.connection()
+        async with conn.execute(
+            f"SELECT field, input_sha256, output, model, translated_at FROM {TRANSLATIONS}"
+            " WHERE number = ? AND variant = ? AND superseded_by IS NULL AND input_sha256 IS NOT NULL AND output IS NOT NULL"
+            " ORDER BY id",
+            (number, variant),
+        ) as cur:
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, row, strict=True)) async for row in cur]
+
     async def rows(
         self, table: str, where: Mapping[str, Any] | None = None, *, current: bool = True, order_by: str = "id"
     ) -> list[dict[str, Any]]:

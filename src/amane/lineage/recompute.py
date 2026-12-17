@@ -102,6 +102,30 @@ def needs_model_fields(labels: Sequence[str]) -> set[str]:
     return {("tags" if name in {"genre", "genres"} else name) for name in out}
 
 
+def keep_for_model(labels: Sequence[str]) -> tuple[frozenset[MetadataField], bool]:
+    """离线采用时, 闸门记下的「需要模型」步骤 (``labels``) 让哪些字段保留库里现值: 返回 (可锁字段集合, 外部 ID / 来源网址是否也保留).
+
+    与 ``needs_model_fields`` 同一口径; 身份裁决之类整部片都不能下结论的标签让全部比较字段 (连同图片字段) 都保留.
+    """
+    names = needs_model_fields(labels)
+    fields: set[MetadataField] = set()
+    for name in names:
+        try:
+            fields.add(MetadataField(lock_name(name)))
+        except ValueError:
+            continue  # external_ids / source_urls 不是可锁字段, 见返回值第二项
+    if names >= set(COMPARED_FIELDS):
+        fields.update(
+            (
+                MetadataField.POSTER_URLS,
+                MetadataField.THUMB_URLS,
+                MetadataField.TRAILER_URLS,
+                MetadataField.EXTRAFANART,
+            )
+        )
+    return frozenset(fields), bool(names & set(DICT_FIELDS))
+
+
 def _text(value: Any) -> str | None:
     if value is None:
         return None
@@ -147,9 +171,11 @@ def stored_values(stored: Metadata) -> dict[str, Any]:
 
 
 def _equal(name: str, stored: Any, candidate: Any) -> bool:
-    """精确比较 (写法不同不算相等); 名单按顺序逐项比."""
+    """精确比较 (写法不同不算相等). 演员名单按顺序逐项比 (主演在前, 顺序有意义; 候选已是写库规整后的名单); 标签 / 导演只是顺序不同不算差异."""
     if name in NAME_LIST_FIELDS:
-        return [str(x) for x in (stored or [])] == [str(x) for x in (candidate or [])]
+        a = [str(x) for x in (stored or [])]
+        b = [str(x) for x in (candidate or [])]
+        return a == b if name == "actors" else sorted(a) == sorted(b)
     if name in NAME_FIELDS:
         return _text(stored) == _text(candidate)
     if name == "rating":
