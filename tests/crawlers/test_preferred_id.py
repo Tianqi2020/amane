@@ -9,7 +9,14 @@ import structlog
 from amane.aggregate.engine import _contradicts_hint
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchHint, SearchQuery
-from amane.crawlers.preferred_id import cid_of, edition_compatible, preferred_for, same_cid
+from amane.crawlers.preferred_id import (
+    cid_of,
+    edition_compatible,
+    is_physical_page,
+    preferred_for,
+    same_cid,
+    same_product,
+)
 from amane.crawlers.r18dev import R18Repository
 from amane.crawlers.r18dev.repository import pick_preferred_row
 from amane.crawlers.sites.dmm import DmmCrawler
@@ -51,6 +58,10 @@ def test_same_cid(first: str, second: str | None, same: bool) -> None:
         ("SSIS-497", "", "1ssis00497", None, (), True),  # 店铺前缀不限
         ("SSIS-497", "", "ssis00498", None, (), False),  # 番号对不上
         ("SSIS-497", "", "sssis00497", None, (), False),  # 字母前缀不同
+        ("SSIS-497", "", "ssis00497so", None, (), False),  # 再版: 普通番号的 cid 后缀必须为空
+        ("SSIS-497", "", "ssis00497dod", None, (), False),
+        ("SSIS-497", "", "ssis00497re", None, (), False),
+        ("SSIS-497", "", "ssis00497rejo", None, (), False),
         ("ABP-937", "", "118abp00937bod", None, (), False),  # 蓝光商品不当普通版
         ("ABP-937", "", "118abp00937bodr", None, (), False),  # 蓝光租赁
         ("MUGE-003", "", "2muge003", "https://www.dmm.co.jp/rental/-/detail/=/cid=2muge003/", (), False),  # 租赁柜台
@@ -71,6 +82,44 @@ def test_edition_compatible(
     number: str, variant: str, cid: str, url: str | None, years: tuple[int, ...], ok: bool
 ) -> None:
     assert edition_compatible(number, variant, cid, source_url=url, years=years) is ok
+
+
+@pytest.mark.parametrize(
+    ("number", "kind", "ok"),
+    [
+        ("SSIS-497", None, True),
+        ("SSIS-497", "standard", True),
+        ("SSIS-497", "bluray", False),  # 只靠标题认出的蓝光: cid 看不出来, 快照自己标了版次
+        ("SSIS-497", "special", False),
+        ("SSIS-497", "reissue", False),
+        ("SSIS-497-V", "special", True),  # 番号自带特典后缀的可以是特典版
+        ("SSIS-497-V", "bluray", False),
+    ],
+)
+def test_the_snapshots_own_edition_kind_must_be_standard(number: str, kind: str | None, ok: bool) -> None:
+    cid = "ssis00497v" if number.endswith("-V") else "ssis00497"
+    assert edition_compatible(number, "", cid, edition_kind=kind) is ok
+
+
+_DIGITAL = "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=ssis00497/"
+_MONO_PAGE = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=ssis00497/"
+
+
+@pytest.mark.parametrize(
+    ("found", "wanted", "same"),
+    [
+        (_DIGITAL, _DIGITAL, True),
+        (_DIGITAL, "ssis00497", True),  # 只有 cid 的一边不判柜台
+        ("ssis00497", _MONO_PAGE, True),
+        (_DIGITAL, _MONO_PAGE, False),  # 配信与通販分开
+        (_MONO_PAGE, _DIGITAL, False),
+        (_DIGITAL, "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=ssis00498/", False),
+        (_DIGITAL, None, False),
+    ],
+)
+def test_same_product_keeps_digital_and_physical_pages_apart(found: str, wanted: str | None, same: bool) -> None:
+    assert same_product(found, wanted) is same
+    assert is_physical_page(_MONO_PAGE) and not is_physical_page(_DIGITAL) and not is_physical_page("ssis00497")
 
 
 def test_preferred_for_takes_the_site_name_without_language_suffix() -> None:
@@ -213,8 +262,9 @@ async def test_dmm_verified_id_beats_the_year_hint_and_logs_the_override() -> No
     with structlog.testing.capture_logs() as logs:
         meta = await _crawler([_BUGSERIES, _GOLDBUG]).fetch(query)
     assert meta is not None and meta.studio == "ゴールドバグ"
-    (info,) = [log for log in logs if log["event"] == "verified content_id overrides the heuristic pick"]
-    assert (info["content_id"], info["heuristic"]) == ("h_918bug023", "bug00023")
+    (info,) = [log for log in logs if log["event"] == "verified content_id pinned the primary page"]
+    assert (info["content_id"], info["search_first"], info["skipped"]) == ("h_918bug023", "bug00023", ["hint_pick"])
+    assert info["search_first_differs"] is True
 
 
 @pytest.mark.asyncio
@@ -223,8 +273,43 @@ async def test_dmm_verified_id_decides_when_the_file_duration_cannot() -> None:
     duration = FileDuration(125.5 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
     assert await _crawler([_BUGSERIES, _GOLDBUG]).fetch(SearchQuery("BUG-023", file_duration=duration)) is None
     query = SearchQuery("BUG-023", file_duration=duration, preferred_ids={"dmm": "bug00023"})
-    meta = await _crawler([_BUGSERIES, _GOLDBUG]).fetch(query)
+    with structlog.testing.capture_logs() as logs:
+        meta = await _crawler([_BUGSERIES, _GOLDBUG]).fetch(query)
     assert meta is not None and meta.studio == "奉行"
+    # 钉选的恰好排第一, 也要写明跳过了按片长挑页 (不只在「不是排第一」时才记)
+    (info,) = [log for log in logs if log["event"] == "verified content_id pinned the primary page"]
+    assert info["skipped"] == ["duration_pick"] and info["search_first_differs"] is False
+
+
+@pytest.mark.asyncio
+async def test_dmm_pinning_logs_nothing_when_there_was_no_pick_to_skip() -> None:
+    """只有一个候选、没有线索也没有片长: 没有挑页可跳过, 也就没有这条日志."""
+    query = SearchQuery("BUG-023", preferred_ids={"dmm": "bug00023"})
+    with structlog.testing.capture_logs() as logs:
+        meta = await _crawler([_BUGSERIES]).fetch(query)
+    assert meta is not None
+    assert [log for log in logs if log["event"] == "verified content_id pinned the primary page"] == []
+
+
+@pytest.mark.asyncio
+async def test_dmm_never_pins_a_physical_page_so_the_digital_page_still_merges() -> None:
+    """库里 external_id 是通販页 (配信页当时可能只是请求失败): 不钉它, 照常选页与合并."""
+    mono = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=bug00023/"
+    query = SearchQuery("BUG-023", hint=SearchHint(year=2018), preferred_ids={"dmm": mono})
+    with structlog.testing.capture_logs() as logs:
+        meta = await _crawler([_BUGSERIES, _GOLDBUG]).fetch(query)
+    assert meta is not None and meta.studio == "ゴールドバグ"  # 按线索 2018, 与没有偏好时一样
+    assert [log for log in logs if log["event"] == "verified content_id pinned the primary page"] == []
+
+
+@pytest.mark.asyncio
+async def test_dmm_pins_only_the_same_counter_as_the_verified_page() -> None:
+    """已核实的是配信页: 同 cid 的通販候选不算 (配信与通販分开)."""
+    mono = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=bug00023/"
+    query = SearchQuery("BUG-023", preferred_ids={"dmm": _GOLDBUG})
+    crawler = _crawler([mono, _GOLDBUG])
+    meta = await crawler.fetch(query)
+    assert meta is not None and meta.studio == "ゴールドバグ"
 
 
 @pytest.mark.asyncio
@@ -237,28 +322,156 @@ async def test_dmm_without_a_usable_preference_keeps_the_original_pick(preferred
     with structlog.testing.capture_logs() as logs:
         meta = await _crawler([_BUGSERIES, _GOLDBUG]).fetch(query)
     assert meta is not None and meta.studio == "ゴールドバグ"
-    assert [log for log in logs if log["event"] == "verified content_id overrides the heuristic pick"] == []
+    assert [log for log in logs if log["event"] == "verified content_id pinned the primary page"] == []
     missing = [log for log in logs if log["event"] == "preferred content_id not among candidates"]
     assert len(missing) == (0 if preferred is None else 1) and all(log["log_level"] == "debug" for log in missing)
+
+
+@pytest.mark.asyncio
+async def test_dmm_edition_reselect_still_runs_after_pinning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """钉选只换了「选哪一页」; 之后按文件片长重选版次 (``resolve_edition``) 照旧, 锚点是钉选的那一页."""
+    calls: list[str] = []
+
+    async def spy(query, primary, urls, result, hooks):  # type: ignore[no-untyped-def]
+        calls.append(primary)
+        return primary, result
+
+    monkeypatch.setattr("amane.crawlers.sites.dmm.resolve_edition", spy)
+    duration = FileDuration(125.5 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
+    query = SearchQuery("BUG-023", file_duration=duration, preferred_ids={"dmm": _GOLDBUG})
+    meta = await _crawler([_BUGSERIES, _GOLDBUG]).fetch(query)
+    assert meta is not None and meta.studio == "ゴールドバグ"
+    assert calls == [_GOLDBUG]
+
+
+@pytest.mark.asyncio
+async def test_dmm_switch_to_the_physical_edition_still_works_after_pinning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """钉选的配信页片长与文件差得很远: 照旧改用片长吻合的实体版 (钉选不关掉「改用实体版」)."""
+    mono_url = DmmCrawler._physical_url("BUG-023")
+    assert mono_url is not None
+    _PAGES[mono_url] = _film(60, "奉行", "2008-03-01", "奉行の作品", "別人花子")
+    try:
+        duration = FileDuration(60 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)
+        query = SearchQuery("BUG-023", file_duration=duration, preferred_ids={"dmm": _BUGSERIES})
+        crawler = _crawler([_BUGSERIES, _GOLDBUG])
+        monkeypatch.setattr(crawler, "_r18_mono_cids", AsyncMock(return_value=[]))
+        meta = await crawler.fetch(query)
+    finally:
+        _PAGES.pop(mono_url, None)
+    assert meta is not None and meta.runtime == 60
+
+
+# ---- r18dev: 选中偏好行之后照旧按片长重选版本 (真的 _finish_detail) ----
+
+
+class _FakeSession:
+    def begin_nested(self):  # type: ignore[no-untyped-def]
+        return _NoopContext()
+
+
+class _NoopContext:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_r18dev_edition_reselect_still_runs_after_the_preferred_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    from amane.crawlers.r18dev.edition_lookup import EditionLookup
+
+    seen: list[str] = []
+    special = {**_OLD, "content_id": "abc00123sp", "runtime_mins": 160}
+
+    async def reselect(self, number, row, mono_row, file_duration, year):  # type: ignore[no-untyped-def]
+        seen.append(row["content_id"])
+        return special, None, None, []
+
+    monkeypatch.setattr(EditionLookup, "reselect", reselect)
+    built: list[str] = []
+
+    class Repo(R18Repository):
+        async def find_video_rows(self, number: str) -> list[dict]:
+            return [{**_OLD, "runtime_mins": 120}, _NEW]
+
+        async def _build_detail(self, row, mono_row, edition, candidates):  # type: ignore[no-untyped-def,override]
+            built.append(row["content_id"])
+            return object()
+
+    repo = Repo(_FakeSession())  # type: ignore[arg-type]
+    duration = FileDuration(160 * 60, tolerance_percent=10.0, tolerance_minutes=5.0)  # 与偏好行的 120 分差得远
+    await repo.get_detail("ABC-123", 2015, duration, SearchHint(year=2015), preferred_cid="abc00123")
+    assert seen == ["abc00123"]  # 偏好行选中后, 版次重选以它为起点
+    assert built == ["abc00123sp"]  # 重选的结果照旧生效
 
 
 # ---- 聚合层: 年份线索不丢已核实的结果 ----
 
 
+_DMM_BUG = "https://x/digital/videoa/-/detail/=/cid=bug00023/"
+
+
+def _bug(external_id: str, *, studio: str = "奉行", actors: tuple[str, ...] = ()) -> MediaMetadata:
+    return MediaMetadata.model_validate(
+        {
+            "number": "BUG-023",
+            "release": "2008-03-01",
+            "external_id": external_id,
+            "studio": studio,
+            "actors": list(actors),
+        }
+    )
+
+
 @pytest.mark.parametrize(
-    ("preferred", "external_id", "dropped"),
+    ("preferred", "external_id", "hint", "fetched", "dropped"),
     [
-        (None, "bug00023", True),  # 没有偏好: 年份对不上被丢
-        ({"dmm": "bug00023"}, "https://x/detail/=/cid=bug00023/", False),  # 就是已核实的那条: 不因年份丢
-        ({"dmm": "bug00023"}, "https://x/detail/=/cid=h_918bug023/", True),  # 别的商品: 照旧按线索丢
-        ({"r18dev": "bug00023"}, "bug00023", True),  # 偏好是别的站的
+        (None, "bug00023", SearchHint(year=2018, studio="奉行"), True, True),  # 没有偏好: 年份对不上被丢
+        (
+            {"dmm": _DMM_BUG},
+            _DMM_BUG,
+            SearchHint(year=2018, studio="奉行"),
+            True,
+            False,
+        ),  # 就是已核实的, 年份冲突但片商相符: 放行
+        ({"dmm": _DMM_BUG}, _DMM_BUG, SearchHint(year=2018, actors=("花子",)), True, False),  # 演员有交集也算 (见下)
+        (
+            {"dmm": _DMM_BUG},
+            _DMM_BUG,
+            SearchHint(year=2018, studio="奉行"),
+            False,
+            True,
+        ),  # 复用旧快照 / 冻结快照的路径: 照常按线索标旧
+        ({"dmm": _DMM_BUG}, _DMM_BUG, SearchHint(year=2018), True, True),  # 片商与演员都对不上: 不放行
+        ({"dmm": _DMM_BUG}, _DMM_BUG, SearchHint(year=2018, studio="別社"), True, True),
+        (
+            {"dmm": _DMM_BUG},
+            _DMM_BUG,
+            SearchHint(year=2018, studio="奉行", actors=("無関係",)),
+            True,
+            True,
+        ),  # 演员完全不交叉
+        (
+            {"dmm": _DMM_BUG},
+            "https://x/mono/dvd/-/detail/=/cid=bug00023/",
+            SearchHint(year=2018, studio="奉行"),
+            True,
+            True,
+        ),  # 通販页不是配信页
+        (
+            {"dmm": _DMM_BUG},
+            "https://x/detail/=/cid=h_918bug023/",
+            SearchHint(year=2018, studio="奉行"),
+            True,
+            True,
+        ),  # 别的商品
+        ({"r18dev": "bug00023"}, "bug00023", SearchHint(year=2018, studio="奉行"), True, True),  # 偏好是别的站的
     ],
 )
 def test_hint_conflict_does_not_drop_the_verified_product(
-    preferred: dict[str, str] | None, external_id: str, dropped: bool
+    preferred: dict[str, str] | None, external_id: str, hint: SearchHint, fetched: bool, dropped: bool
 ) -> None:
-    meta = MediaMetadata.model_validate(
-        {"number": "BUG-023", "release": "2008-03-01", "external_id": external_id, "studio": "奉行"}
-    )
-    query = SearchQuery("BUG-023", hint=SearchHint(year=2018), preferred_ids=preferred)
-    assert _contradicts_hint("dmm", meta, query) is dropped
+    meta = _bug(external_id, actors=("花子",))
+    query = SearchQuery("BUG-023", hint=hint, preferred_ids=preferred)
+    assert _contradicts_hint("dmm", meta, query, fetched=fetched) is dropped
