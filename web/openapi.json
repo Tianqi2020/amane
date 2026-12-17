@@ -5980,6 +5980,38 @@
               "default": 100,
               "title": "Limit"
             }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/OutputStaleSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
+            }
           }
         ],
         "responses": {
@@ -6164,6 +6196,38 @@
               "minimum": 1,
               "default": 50,
               "title": "Page Size"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RecomputeResultSortField"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SortOrder"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order"
             }
           }
         ],
@@ -36194,6 +36258,16 @@
         ],
         "title": "OutputSortField"
       },
+      "OutputStaleSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "fields",
+          "path"
+        ],
+        "title": "OutputStaleSortField",
+        "description": "(fork) 成果清单「需要重写的 NFO」表: 番号 / 变了的字段 (按字段键文本) / 路径."
+      },
       "OutputsCheckProblem": {
         "properties": {
           "id": {
@@ -39695,6 +39769,16 @@
           "created_at"
         ],
         "title": "RecomputeResultItem"
+      },
+      "RecomputeResultSortField": {
+        "type": "string",
+        "enum": [
+          "number",
+          "status",
+          "changed_fields"
+        ],
+        "title": "RecomputeResultSortField",
+        "description": "(fork) 离线重算逐片结果表: 番号 / 状态 (按 differs, needs_model, failed, same 的语义顺序) / 变了的字段 (按字段键文本)."
       },
       "RecomputeResultsResponse": {
         "properties": {
