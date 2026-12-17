@@ -32,6 +32,7 @@ from .review_rejudge import *  # (fork)
 from .scan_invalid import *
 from .scrape import *
 from .semantic import *
+from .series_classify import *
 from .series_refresh import *
 from .sources_backfill import *
 from .sources_pages_check import *

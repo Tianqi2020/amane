@@ -94,6 +94,7 @@ from .base import PERFORMER_FLAG_PENDING_KEY, chunks  # (fork)
 from .costars import APPROVED
 from .director_align import align_directors_to_existing  # (fork)
 from .media import sync_definition
+from .series_catalog_links import carry_links_on_merge  # (fork)
 
 logger = structlog.get_logger()
 
@@ -2425,6 +2426,8 @@ async def merge_scalar_facets(
     change.changes = await _scalar_changes(session, spec, source_names, target.name)
     await _bulk_set_scalar_field(session, spec.kind, source_names, target.name)
     await _carry_favorites_into_target(session, spec.kind, target_id, source_id_set)
+    if spec.kind == FacetKind.SERIES:
+        await carry_links_on_merge(session, target_id, source_id_set)  # (fork) 清单关联跟着目标走
     for src in sources:
         await session.delete(src)
     change.item = await get_facet(session, spec.kind, target_id)

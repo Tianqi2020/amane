@@ -1880,6 +1880,28 @@ class SeriesWorkStatus(StrEnum):
     """本地没有这个番号的 Metadata."""
 
 
+class SeriesWorkKind(StrEnum):
+    """清单作品的种类 (落库). 非正片默认在系列页与缺片统计里隐藏; 影片自己的系列字段不受影响."""
+
+    ORIGINAL = "original"
+    """正片."""
+    SPLIT = "split"
+    """分割版: 把一部原片拆成几部另发, 内容与原片相同."""
+    COMPILATION = "compilation"
+    """合集 / 总集编 / 精选."""
+    REISSUE = "reissue"
+    """重发: 同内容换新番号再发 (AI 重制、低价版)."""
+    EDITION = "edition"
+    """版本: 同一作品的限定版、租赁版、蓝光版 (TK / DK / R 前缀, DOD / BOD 后缀等)."""
+
+
+class SeriesKindSource(StrEnum):
+    RULE = "rule"
+    LLM = "llm"
+    MANUAL = "manual"
+    """用户手改; 自动分类不覆盖."""
+
+
 class SeriesCatalog(SQLModel, table=True):
     """一个 DMM 系列的作品清单; 按 DMM 系列 ID 唯一, 与本地 ``Series`` 实体经 ``SeriesCatalogLink`` 关联."""
 
@@ -1928,6 +1950,22 @@ class SeriesCatalogWork(SQLModel, table=True):
     first_seen_at: datetime = Field(default_factory=_utcnow)
     is_new: bool = Field(default=False, nullable=False)
     in_source: bool = Field(default=True, nullable=False)
+    kind: SeriesWorkKind = Field(
+        default=SeriesWorkKind.ORIGINAL, nullable=False, sa_column_kwargs={"server_default": "ORIGINAL"}
+    )
+    """作品种类; 非 ``original`` 在系列页与缺片统计里默认隐藏 (``handlers/series_classify.py``)."""
+    kind_source: SeriesKindSource | None = None
+    kind_reason: str | None = None
+    kind_of: str | None = None
+    """原片番号 (找得到时): 分割版 / 重发 / 版本指向的那一部."""
+    kind_version: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
+    """分类时的规则版本; 低于当前版本的作品在下次分类时重判. 0 为还没判过."""
+    runtime_mins: int | None = None
+    """r18dev 的片长 (分钟); DMM 系列接口不带."""
+    category_ids: list[int] = Field(default_factory=list, sa_column=Column(JSON))
+    """r18dev 分类里与种类判定有关的那几个 (ベスト・総集編、4 时间以上)."""
+    traits_checked: bool = Field(default=False, nullable=False, sa_column_kwargs={"server_default": "0"})
+    """已按 content_id 去 r18dev 取过片长与分类 (取不到也记已取, 镜像换了再重取靠规则版本)."""
 
 
 def _sync_match_key(

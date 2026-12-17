@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from .protocol import WRITING_OUTCOMES, RejudgeContext, RejudgeOutcome, Rejudger, RejudgeVerdict
-from .service import RejudgeRunResult, rescrape_payload_for
+from .service import RejudgeRunResult, RescrapeNeeds
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -55,7 +55,7 @@ async def run_frozen(
     result = RejudgeRunResult()
     counter: Counter[str] = Counter()
     applied: Counter[str] = Counter()
-    rescrape_ids: list[int] = []
+    needs = RescrapeNeeds()
     skipped_ids: list[int] = []
     total = len(frozen)
     done = 0
@@ -78,7 +78,7 @@ async def run_frozen(
                         result.skipped_changed += 1
                         skipped_ids.append(row_id)
                 elif verdict.outcome is RejudgeOutcome.NEEDS_RESCRAPE and verdict.metadata_id is not None:
-                    rescrape_ids.append(verdict.metadata_id)
+                    needs.add(verdict)
             if on_progress is not None and (done % 20 == 0 or done == total):
                 await on_progress(done, total, f"已判 {done}/{total}")
     result.counts = dict(counter)
@@ -86,14 +86,6 @@ async def run_frozen(
     result.skipped_ids = skipped_ids[:SKIPPED_IDS_LIMIT]
     if skipped_ids:
         logger.info("review rejudge rows changed since preview, skipped", rows=len(skipped_ids))
-    if rescrape_needed and rescrape_ids:
-        result.rescrape_metadata_ids = list(dict.fromkeys(rescrape_ids))
-        payloads = []
-        for metadata_id in result.rescrape_metadata_ids:
-            payload = await rescrape_payload_for(ctx.repo, metadata_id)
-            if payload is not None:
-                payloads.append(payload)
-        if payloads:
-            created = await ctx.repo.submit_scrape_tasks(payloads)
-            result.follow_up_task_ids = [task.id for task, _ in created if task.id is not None]
+    if rescrape_needed and needs.sites:
+        result.rescrape_metadata_ids, result.follow_up_task_ids = await needs.submit(ctx)
     return result

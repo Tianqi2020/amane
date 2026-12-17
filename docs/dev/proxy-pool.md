@@ -7,7 +7,7 @@
 - `network.proxy_exits: dict[名字, ProxyExit]`: `url` (带协议; 含密码, 按 `x-secret-bound-to` 随地址绑定, 改地址要走 rebind 确认)、`region` (`jp` / `other` / `unknown`)、`enabled`、`max_concurrency` (默认 8, 全部站点合计)、`egress_group` (公网 IP 相同的出口填同一组名: 冷却与限速合并计算; 留空 = 名字加地址摘要, 即各自独立, 改了地址就是另一个出口). 名字限小写字母 / 数字 / `_` / `-`, `direct` 与 `global` 保留. 名字校验、账号站校验与 wayback 默认值的补缺在 `config/proxy_exits.py`, `ProxyExit` 本身在 `config/manager.py` (要继承 `SettingsModel`).
 - 站点 `SiteConfig` 新增四个字段 (放在类末尾): `proxy_exits` (有序出口列表, 元素可写池里的名字、`direct`、`global`、`@pool`=池里全部可用出口; 留空 = 沿用 `use_proxy` / `proxy`)、`rate_limit_scope` (`site` / `exit`, `exit` = 每个出口各按站点限速算一份)、`sticky_exit`、`exit_region` (`any` / `jp` / `non_jp`; `direct` 与 `global` 地区未知, 选了 jp / non_jp 就不参与). 后三项在设置页只有该站配了 `proxy_exits` 时才显示 (`x-visible-when` 的 `non_empty` 写法).
 - `javdb` / `javlibrary`: 构建时强制 `rate_limit_scope=site` 与 `sticky_exit=true` (登录态与按账号限速); 配置校验也拒绝 `exit`.
-- `wayback_dmm` / `wayback_official` 默认 `proxy_exits=["direct", "@pool"]`、`rate_limit_scope="exit"`: 多一个不经代理的独立 IP. **池里没有任何启用的出口时不建路由 (`from_config` 返回 `None`), 全部走旧路径**, 即不配置 `proxy_exits` 时行为与旧版完全一致.
+- `wayback_dmm` / `wayback_official` / `wayback_mgstage` 默认 `proxy_exits=["direct", "@pool"]`、`rate_limit_scope="exit"`: 多一个不经代理的独立 IP. **池里没有任何启用的出口时不建路由 (`from_config` 返回 `None`), 全部走旧路径**, 即不配置 `proxy_exits` 时行为与旧版完全一致.
 - 浏览器渲染与 solver 不走出口池, 仍按 `network.proxy` / 站点 `proxy`.
 
 ## 路由与冷却

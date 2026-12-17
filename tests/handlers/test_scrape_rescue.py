@@ -68,6 +68,7 @@ def test_default_rescue_routes_and_main_route() -> None:
     assert scraping.rescue_routes[ContentType.CENSORED] == [
         "wayback_dmm",
         "wayback_official",
+        "wayback_mgstage",  # (fork) 只在片长对不上文件时才请求
         "avwiki",
         "sougouwiki_film",
         "minnano_film",
@@ -86,6 +87,7 @@ def test_default_rescue_routes_and_main_route() -> None:
     assert not {
         "wayback_dmm",
         "wayback_official",
+        "wayback_mgstage",  # (fork) 只在片长对不上文件时才请求
         "avwiki",
         "sougouwiki_film",
         "minnano_film",
@@ -112,6 +114,7 @@ def test_rescue_routes_complete_missing_types_and_keep_user_values() -> None:
     assert only_other.rescue_routes[ContentType.CENSORED] == [
         "wayback_dmm",
         "wayback_official",
+        "wayback_mgstage",  # (fork) 只在片长对不上文件时才请求
         "avwiki",
         "sougouwiki_film",
         "minnano_film",
