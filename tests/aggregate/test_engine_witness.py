@@ -97,12 +97,11 @@ class TestExcludedByWitness:
 class TestHeld:
     @pytest.mark.asyncio
     async def test_held_sites_supply_nothing_but_keep_their_snapshots(self) -> None:
-        data = {k: v for k, v in _moon003().items() if k in (DMM, R18)}
-        result = await aggregate(
-            SearchQuery(NUMBER), _crawlers(data), _priority([DMM, R18]), witness=_witness(minutes=None)
-        )
+        """(fork, A1) 只有旧 NFO 时不 held 权威站; 这里 held 的是聚合站 (javbus 是总集编那部)."""
+        data = {BUS: with_extras(lunatics(series="LUNATICSシリーズ", plot="総集編のあらすじ"), BUS)}
+        result = await aggregate(SearchQuery(NUMBER), _crawlers(data), _priority([BUS]), witness=_witness(minutes=None))
         assert result.excluded_sources == []
-        assert {item["site"] for item in result.held_sources} == {DMM, R18}
+        assert {item["site"] for item in result.held_sources} == {BUS}
         assert result.witness is not None and result.witness["decision"] == "held"
         meta = result.metadata
         assert meta.title is None and meta.release is None and meta.release_digital is None
@@ -110,8 +109,19 @@ class TestHeld:
         assert meta.external_ids == {} and meta.source_urls == {}
         assert meta.field_sources == {}
         # 快照还在 raw 里, 带 held 标记.
-        assert set(result.raw) == {DMM, R18}
-        assert result.raw[DMM]["_identity"]["state"] == "held"
+        assert set(result.raw) == {BUS}
+        assert result.raw[BUS]["_identity"]["state"] == "held"
+
+    @pytest.mark.asyncio
+    async def test_old_nfo_alone_does_not_hold_authorities(self) -> None:
+        """(fork, A1) 只有旧 NFO 与 dmm / r18dev 不同 (没有文件时长、没有网上站支持): 权威站照常供值, 记存疑待审."""
+        data = {k: v for k, v in _moon003().items() if k in (DMM, R18)}
+        result = await aggregate(
+            SearchQuery(NUMBER), _crawlers(data), _priority([DMM, R18]), witness=_witness(minutes=None)
+        )
+        assert result.excluded_sources == [] and result.held_sources == []
+        assert {item["site"] for item in result.identity_disputes} >= {DMM}
+        assert result.metadata.title == lunatics().title
 
     @pytest.mark.asyncio
     async def test_held_sites_are_not_costar_sources(self) -> None:
