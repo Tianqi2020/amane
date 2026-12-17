@@ -43,6 +43,7 @@ from .official import OfficialCrawler
 from .prestige import PrestigeCrawler
 from .r18dev import R18DevCrawler
 from .sougouwiki_film import SougouWikiFilmCrawler
+from .stashbox import JavStashCrawler, StashDbCrawler  # (fork) stash-box 来源
 from .surugaya import SurugayaCrawler  # (fork) surugaya
 from .theporndb import ThePornDBCrawler
 from .waap import WaapCrawler
@@ -82,6 +83,7 @@ __all__ = [
     "JavDBCrawler",
     "JavDatabaseCrawler",  # (fork) javdatabase
     "JavLibraryCrawler",
+    "JavStashCrawler",  # (fork) stash-box 来源
     "JavTrailersCrawler",  # (fork) javtrailers
     "Kin8Crawler",
     "LocalNfoCrawler",
@@ -96,6 +98,7 @@ __all__ = [
     "PrestigeCrawler",
     "R18DevCrawler",
     "SougouWikiFilmCrawler",
+    "StashDbCrawler",  # (fork) stash-box 来源
     "SurugayaCrawler",  # (fork) surugaya
     "TenMusumeCrawler",
     "ThePornDBCrawler",
