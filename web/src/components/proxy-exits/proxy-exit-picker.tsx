@@ -7,7 +7,7 @@ import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { toneColor } from "@/lib/ui-colors";
 import { DraggableChips } from "../schema-form/fields/draggable-chips";
 import { FieldChrome } from "../schema-form/fields/field-chrome";
-import type { FieldProps } from "../schema-form/schema";
+import type { ArrayJSONSchema, FieldProps } from "../schema-form/schema";
 
 /** 站点出口列表里的保留写法 (与后端 `net/proxy_pool.py` 一致). */
 const POOL_TOKEN = "@pool";
@@ -22,11 +22,18 @@ interface ExitOption {
 }
 
 /**
- * 站点的出口选择: 有序多选. 选项取自已保存的 `network.proxy_exits` (不是当前页未保存的编辑),
+ * 出口选择 (站点的出口、无账号站的默认出口): 有序多选; 字段的 `x-single-keys` 里列出的站点 (账号站) 只能选一个、不提供「池里全部」. 选项取自已保存的 `network.proxy_exits` (不是当前页未保存的编辑),
  * 另有「池里全部可用出口」「直连」「全局代理」(全局代理地址已设置时才出现).
  * 名字不在选项里 (池里没有这个出口) 的条目照样保留, 并在下方提示.
  */
-export function ProxyExitPicker({ name, label, description, form, variant }: FieldProps) {
+export function ProxyExitPicker({
+  name,
+  schema,
+  label,
+  description,
+  form,
+  variant,
+}: FieldProps<ArrayJSONSchema>) {
   const { t } = useTranslation("settings");
   const narrow = useNarrowViewport();
   const config = useConfig();
@@ -44,8 +51,12 @@ export function ProxyExitPicker({ name, label, description, form, variant }: Fie
     }
   };
 
+  // 绑定路径形如 scraping.site_config.<站点>.proxy_exits: 倒数第二段是站点
+  const siteKey = name.split(".").at(-2);
+  const single = siteKey !== undefined && (schema["x-single-keys"] ?? []).includes(siteKey);
+
   const options: ExitOption[] = [
-    { value: POOL_TOKEN, label: t("proxyExits.pool") },
+    ...(single ? [] : [{ value: POOL_TOKEN, label: t("proxyExits.pool") }]),
     { value: DIRECT_TOKEN, label: t("proxyExits.direct") },
     ...(hasGlobal ? [{ value: GLOBAL_TOKEN, label: t("proxyExits.global") }] : []),
     ...Object.entries(pool).map(([exitName, exit]) => ({
@@ -81,7 +92,9 @@ export function ProxyExitPicker({ name, label, description, form, variant }: Fie
                 />
               ) : (
                 <Text size="xs" c="dimmed">
-                  {t("proxyExits.empty")}
+                  {t(
+                    name.includes(".site_config.") ? "proxyExits.empty" : "proxyExits.emptyDefault",
+                  )}
                 </Text>
               )}
               {addable.length > 0 && (
@@ -95,12 +108,19 @@ export function ProxyExitPicker({ name, label, description, form, variant }: Fie
                       color="gray"
                       leftSection={<IconPlus size={12} />}
                       style={{ borderStyle: "dashed" }}
-                      onClick={() => field.handleChange([...value, opt.value])}
+                      onClick={() =>
+                        field.handleChange(single ? [opt.value] : [...value, opt.value])
+                      }
                     >
                       {opt.label}
                     </Button>
                   ))}
                 </Group>
+              )}
+              {single && (
+                <Text size="xs" c={value.length > 1 ? `${toneColor("warning")}.8` : "dimmed"}>
+                  {t(value.length > 1 ? "proxyExits.singleOnly" : "proxyExits.singleHint")}
+                </Text>
               )}
               {missing.length > 0 && (
                 <Text size="xs" c={`${toneColor("warning")}.8`}>
