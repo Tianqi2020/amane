@@ -1508,6 +1508,32 @@ async def _assert_unmask_goes_pending(repo: Repository, hot: HotSettings, full: 
 
 
 @pytest.mark.asyncio
+async def test_dmm_series_merge_carries_the_catalog_link_to_the_target(repo: Repository) -> None:
+    """C1 的合并走 ``merge_scalar_facets``: 来源 (打码写法) 的清单关联跟到合并后的名字上 (PR 271 的 ``carry_links_on_merge``)."""
+    from sqlmodel import select
+
+    from amane.db.models import Series, SeriesCatalog, SeriesCatalogLink
+
+    await _wildcard_pair(repo, "official")
+    async with repo._write_session() as session:
+        catalog = SeriesCatalog(dmm_series_id="9", name="○○キャンプNTR")
+        session.add(catalog)
+        await session.flush()
+        masked = (await session.exec(select(Series).where(Series.name == "○○キャンプNTR"))).one()
+        assert masked.id is not None and catalog.id is not None
+        session.add(SeriesCatalogLink(series_id=masked.id, catalog_id=catalog.id))
+        await session.commit()
+
+    await FacetDedupHandler(repo, _unmask_hot()).handle(FacetDedupPayload(kind=FacetKind.SERIES))
+
+    assert await _entity_names(repo, FacetKind.SERIES) == ["町内キャンプNTR"]
+    async with repo._session() as session:
+        target = (await session.exec(select(Series).where(Series.name == "町内キャンプNTR"))).one()
+        link = await session.get(SeriesCatalogLink, target.id)
+        assert link is not None and link.catalog_id is not None
+
+
+@pytest.mark.asyncio
 async def test_dmm_series_restore_needs_a_source_other_than_the_old_nfo(repo: Repository) -> None:
     """完整写法只有旧 NFO (local_nfo) 写过: 不当依据, 带建议名进待审."""
     await _wildcard_pair(repo, "local_nfo")
