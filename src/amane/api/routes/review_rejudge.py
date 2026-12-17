@@ -17,6 +17,7 @@ from ...reviews.rejudge.registry import build_rejudger, implemented_kinds
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.review_rejudge import (
     RejudgeBatchUndoResponse,
+    RejudgeFilmUndoResponse,
     RejudgeLogItem,
     RejudgeLogListResponse,
     RejudgePreviewItem,
@@ -143,6 +144,28 @@ async def undo_rejudge_task(task_id: Annotated[int, Query(ge=1)], repo: RepoDep)
         except HTTPException as exc:
             failed.append(RejudgeUndoFailure(log_id=entry.id, reason=str(exc.detail)))
     return RejudgeBatchUndoResponse(task_id=task_id, undone=undone, failed=failed)
+
+
+@router.post("/rejudge-log/undo-image-film")
+async def undo_image_rejudge_film(metadata_id: Annotated[int, Query(ge=1)], repo: RepoDep) -> RejudgeFilmUndoResponse:
+    """按影片整组撤销封面重审: 这部片各封面审核行还没撤销的重审日志从新到旧逐条撤销 (封面顺序与各行一起还原, 一组一次);
+    单条撤不了 (行或顺序之后又被改过) 的跳过并列出原因."""
+    rows, _ = await repo.page_image_reviews(metadata_id=metadata_id, status=None, offset=0, limit=200)
+    logs: list[ReviewRejudgeLog] = []
+    for item in rows:
+        if item.review.id is not None:
+            found, _ = await repo.list_rejudge_log(kind="image", row_id=item.review.id, include_undone=False, limit=200)
+            logs.extend(found)
+    undone = 0
+    failed: list[RejudgeUndoFailure] = []
+    for entry in sorted(logs, key=lambda e: e.id or 0, reverse=True):
+        assert entry.id is not None
+        try:
+            await _undo_entry(repo, entry)
+            undone += 1
+        except HTTPException as exc:
+            failed.append(RejudgeUndoFailure(log_id=entry.id, reason=str(exc.detail)))
+    return RejudgeFilmUndoResponse(metadata_id=metadata_id, undone=undone, failed=failed)
 
 
 @router.post("/rejudge-log/{log_id}/undo")
