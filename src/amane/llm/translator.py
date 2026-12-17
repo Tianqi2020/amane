@@ -428,19 +428,20 @@ class LLMTranslator:
                 ):
                     at = datetime.fromisoformat(cached.translated_at) if cached.translated_at else None
                     return _Translated(cached.translation, True, cached.model_basis or "unknown", at)
-        if use_cache and (prior := (_PRIOR.get() or {}).get((str(field), _sha256(text)))) is not None:
-            # 缓存里没有, 但第二层记着这部片这个字段用同一份原文译过: 原文没变, 沿用 (译文要过同样的质量检查).
-            if (
-                not is_garbled(prior.output)
-                and not is_refusal(prior.output)
-                and invalid_translation_reason(prior.output, text, system_prompt, target) is None
-            ):
-                at = datetime.fromisoformat(prior.translated_at) if prior.translated_at else None
-                if self._cache is not None and offline.current_gate() is None:
-                    await self._cache.put(
-                        text, target, field, system_prompt, prior.output, prior.model, model_basis=BASIS_INFERRED
-                    )  # 补回缓存行, 下次直接命中
-                return _Translated(prior.output, True, BASIS_INFERRED, at)
+        prior = (_PRIOR.get() or {}).get((str(field), _sha256(text))) if use_cache else None
+        # 缓存里没有, 但第二层记着这部片这个字段用同一份原文译过: 原文没变, 沿用 (译文要过同样的质量检查).
+        if (
+            prior is not None
+            and not is_garbled(prior.output)
+            and not is_refusal(prior.output)
+            and invalid_translation_reason(prior.output, text, system_prompt, target) is None
+        ):
+            at = datetime.fromisoformat(prior.translated_at) if prior.translated_at else None
+            if self._cache is not None and offline.current_gate() is None:
+                await self._cache.put(
+                    text, target, field, system_prompt, prior.output, prior.model, model_basis=BASIS_INFERRED
+                )  # 补回缓存行, 下次直接命中
+            return _Translated(prior.output, True, BASIS_INFERRED, at)
         try:
             result = await self._ask(system_prompt=system_prompt, user_prompt=text, field=field)
         except offline.ModelCallSkipped:
