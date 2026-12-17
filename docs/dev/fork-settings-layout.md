@@ -7,11 +7,52 @@
 | 文件 | 来源 | 作用 |
 |---|---|---|
 | `web/src/components/settings-layout/layout.ts` | fork 新增 | 登记表: 大类 → 页 → 块 (某个 section 的一部分字段) → 哪些字段收进「高级」. 文件末尾有编译期检查: 每个可见字段必须恰好登记一次 |
-| `web/src/components/settings-layout/resolve.ts` | fork 新增 | 把登记表套到运行时 schema 上; 没登记的字段落到「其它」页, schema 里没有的登记项跳过; 旧链接 `?section=<section 名>` 落到该 section 第一次出现的页; 已并入别页的旧页 id (如 `checks`) 在 `LEGACY_PAGE_IDS` 登记, `routes/settings.tsx` 发现 `?section=` 与落点页 id 不同时把地址改写成新页 id |
+| `web/src/components/settings-layout/resolve.ts` | fork 新增 | 把登记表套到运行时 schema 上; 没登记的字段落到「其它」页, schema 里没有的登记项跳过; 旧链接 `?section=<section 名>` 落到该 section 第一次出现的页; 已并入别页的旧页 id (如 `checks`、`network`) 在 `LEGACY_PAGE_IDS` 登记 (页 id + 块锚点), `findSettingsTarget` 返回落点页与要滚到的块; `routes/settings.tsx` 发现 `?section=` 与落点页 id 不同时把地址改写成 `?section=<新页 id>&block=<块锚点>` |
 | `web/src/components/settings-layout/settings-layout-view.tsx` | fork 新增 | 分组导航 (窄屏是带分组的下拉框) 与页面内容; section 专属卡片 (测试模式、本机翻译服务、变性类演员标记) 在 `SECTION_CARDS` 里挂; `javlibrary_sync` 页例外: 登记表里标 `hidden`, 不进侧栏与分页, `?section=javlibrary_sync` 旧链接由设置路由重定向到订阅源页抽屉 (见 [javlibrary-sync.md](javlibrary-sync.md)) |
 | `web/src/routes/settings.tsx` | 上游文件, 改了 | 只把原来的「section 列表 + 逐节渲染」换成上面两个组件; 取数、保存、地址改动确认、受影响的片提示都没动; 另加两处 (fork): 侧栏只取非 `hidden` 的页, `?section=javlibrary_sync` 重定向到 `/feeds/sources?panel=javlibrary` |
 | `web/src/components/schema-form/schema-form.tsx` | 上游文件, 改了 | 加了两个可选属性 `advancedKeys` / `advancedLabel` (注释标 `(fork)`), 不传时行为与上游相同 |
 | `web/src/i18n/locales/*/settings.json` | 上游文件, 加了键 | `layout` 组 (大类、页、块的名字与块说明、「高级」「其它」) 和 `tabs.r18`, 以及补的十几条字段说明 |
+
+## 页清单 (15 页, 5 大类)
+
+页里的块按下表顺序排列; 块锚点 = 块的 `title`, 没有 `title` 的用 section 名, DOM id 是 `settings-block-<锚点>`. 打开 `?section=<页 id>&block=<锚点>` 会滚到该块.
+
+| 大类 | 页 id | 页名 (zh) | 块 (锚点) |
+|---|---|---|---|
+| 刮削 | `sources` | 来源与取值 | sourceOrder, rating |
+| | `sites` | 网站与网络 | sites, hostRateLimits, network, proxyExits, r18 |
+| | `images` | 图片与水印 | images, existingImages, watermark, sr |
+| | `actor_scraping` | 演员 | actor_scraping, performer_flag |
+| | `names` | 名称 | unmask, facet_names, facet_dedup |
+| 整理与写出 | `nfo` | 整理规则 | nfo, organizeChecks, library_defaults |
+| | `media_server` | 媒体服务器 | media_server |
+| | `cleanup` | 弃置与回收站 | discard, legacy_cleanup, trash |
+| 片库 | `library_view` | 片库显示 | completeness, feature_tags |
+| | `forum` | 论坛下载 | forum |
+| | `javlibrary_sync` | (hidden) | javlibrary_sync |
+| AI 服务 | `llm` | 大模型服务 | llm, agent, semantic |
+| | `ruling` | 审核与裁决 | nfoImport, ruling, reviews |
+| 系统 | `ui` | 常规 | ui, test_mode |
+| | `tasks` | 任务、文件监控与核对 | worker, watcher, video_info, file_marks |
+| | `data` | 来源库与日志 | sources, logging |
+
+## 旧页 id 对照 (旧链接 `?section=<旧 id>` 仍可用)
+
+| 旧 id | 现在 |
+|---|---|
+| `network` / `r18` | `sites` 的 network / r18 块 |
+| `art` | `images` 的 watermark 块 |
+| `performer_flag` | `actor_scraping` 的 performer_flag 块 |
+| `unmask` / `facet_names` / `facet_dedup` | `names` 的同名块 |
+| `library_defaults` | `nfo` 的 library_defaults 块 |
+| `discard` | `cleanup` 的 discard 块 |
+| `agent` | `llm` 的 agent 块 |
+| `reviews` | `ruling` 的 reviews 块 |
+| `test_mode` | `ui` 的 test_mode 块 |
+| `checks` | `nfo` 的 organizeChecks 块 |
+| 其它 section 名 (如 `legacy_cleanup`、`semantic`、`nfo_import`) | 按 section 第一次出现的块自动落点 |
+
+合并页里「去执行」直达按块挂 (`settings-action-links.tsx` 的 `BLOCK_ACTIONS`, 键是块锚点), 整页的入口 (`data`、`cleanup`) 仍按页 id.
 
 保存仍按 section 提交部分字段 (`PATCH /api/config {section: {改了的字段}}`), 同一 section 拆在两页时各自保存, 互不覆盖.
 

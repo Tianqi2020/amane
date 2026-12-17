@@ -14,7 +14,14 @@ interface ActionEntry {
   placeKey?: string;
 }
 
+/** 整页的入口 (页 id). */
 const PAGE_ACTIONS: Record<string, readonly ActionEntry[]> = {
+  data: [{ target: { to: "/system", tab: "data" }, labelKey: "dataPage" }],
+  cleanup: [{ target: { to: "/system", tab: "data" }, labelKey: "dataPage" }],
+};
+
+/** 挂在某个块上的入口 (块锚点, 即该块的 title 或 section 名; 合并页里各块各自带自己的入口). */
+const BLOCK_ACTIONS: Record<string, readonly ActionEntry[]> = {
   facet_dedup: [
     {
       target: { to: "/catalog/$kind", kind: "studio" },
@@ -41,19 +48,27 @@ const PAGE_ACTIONS: Record<string, readonly ActionEntry[]> = {
     },
   ],
   unmask: [{ target: { to: "/nfo-reviews", tab: "unmask" }, labelKey: "unmaskReviews" }],
-  data: [{ target: { to: "/system", tab: "data" }, labelKey: "dataPage" }],
-  cleanup: [{ target: { to: "/system", tab: "data" }, labelKey: "dataPage" }],
   // (fork) 「给已弃置影片补写 movie.nfo」从设置页挪到任务页的「更多」菜单
   discard: [{ target: { to: "/tasks" }, labelKey: "discardMovieNfoAt" }],
   network: [{ target: { to: "/system", tab: "network" }, labelKey: "toNetwork" }],
 };
 
-export function SettingsActionLinks({ pageId }: { pageId: string }) {
+export function SettingsActionLinks({
+  pageId,
+  blockAnchor,
+}: {
+  pageId?: string;
+  blockAnchor?: string;
+}) {
   const { t } = useTranslation("common");
-  const entries = PAGE_ACTIONS[pageId];
+  const entries = pageId ? PAGE_ACTIONS[pageId] : blockAnchor ? BLOCK_ACTIONS[blockAnchor] : null;
   if (!entries) return null;
   return (
-    <Group gap="xs" data-settings-actions={pageId}>
+    <Group
+      gap="xs"
+      mb={blockAnchor ? "md" : undefined}
+      data-settings-actions={pageId ?? blockAnchor}
+    >
       {entries.map((entry) => {
         const key = (k: string) => t(`settingsLink.${k}` as never);
         const label = entry.placeKey

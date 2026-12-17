@@ -118,9 +118,8 @@ function ActorsIndexPage() {
   const [filterReset, setFilterReset] = useState(0);
   const [searchInput, setSearchInput] = useResettingState(() => search.q ?? "", search.q);
   const hasFiltersToClear = hasActiveFilters || Boolean(searchInput);
-  const [initialAdvancedOpen] = useState(hasNonDefaultFilters);
-  const advancedOpen = useUIStore((s) => s.browseFilterOpen.actors) ?? initialAdvancedOpen;
-  const setBrowseFilterOpen = useUIStore((s) => s.setBrowseFilterOpen);
+  // (fork) 筛选抽屉进页面默认关闭, 不跨页面 / 刷新保留.
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const narrowViewport = useNarrowViewport("md");
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -256,7 +255,7 @@ function ActorsIndexPage() {
               variant={advancedOpen || hasNonDefaultFilters ? "filled" : "default"}
               size={36}
               aria-expanded={advancedOpen}
-              onClick={() => setBrowseFilterOpen("actors", !advancedOpen)}
+              onClick={() => setAdvancedOpen((open) => !open)}
               label={t("search.advanced")}
             >
               <IconFilter size={16} />
@@ -294,10 +293,12 @@ function ActorsIndexPage() {
           />
         ) : undefined
       }
+      filterOpened={advancedOpen}
+      onFilterOpenedChange={setAdvancedOpen}
       filterPanel={
         <ActorFilterControls
           key={filterReset}
-          opened={narrowViewport || advancedOpen}
+          opened
           filters={filters}
           onChange={applyFilterPatch}
         />
