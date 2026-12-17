@@ -71,6 +71,7 @@ class TestCrawler:
         profile = WaybackMgstageCrawler.profile()
         assert SourceTrait.RESCUE in profile.traits
         assert profile.base_url == "https://web.archive.org"
+        assert profile.rescue_fields is not None
         assert {str(f) for f in profile.rescue_fields} == {"runtime"}
 
     def test_accepts_only_mgs_prefix_and_censored(self) -> None:
