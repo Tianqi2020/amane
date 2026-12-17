@@ -18,6 +18,7 @@ import structlog
 from ..db.models import TaskType
 from ..handlers.models import ForumSearchPayload
 from ..scheduler.cron import next_run_after
+from .hub import IDLE_RETRY_DELAY, LONG_DEFERRAL
 from .offscreen import launch_blocker
 
 if TYPE_CHECKING:
@@ -63,12 +64,17 @@ class ForumAuto:
             return None
         now = now or datetime.now(UTC)
         if self._next is None or self._cron != cfg.cron:
+            if self._next is None:
+                self._expire_stale_deferral(cfg.cron, now)  # 启动后第一次检查: 停机期间过期的重试与计时不补
             self._cron = cfg.cron
             self._next = next_run_at(cfg.cron, now)
             return None
         if now < self._next:
             retry_at = self._hub.retry_at if self._hub is not None else None
             if retry_at is None or now < retry_at:
+                return None
+            if next_run_at(cfg.cron, retry_at - IDLE_RETRY_DELAY) <= now:
+                self._drop_retry("superseded_by_schedule")  # 推迟之后已经到过一次定时: 取代这次重试, 不补跑
                 return None
             # 推迟的搜索到点再试 (下一个 cron 触发时刻之前才会走到这里). 现在仍不适合启动浏览器 (用户在用电脑 / 锁屏 / 全屏)
             # 就不建任务, 只把重试时刻往后推; 入队成功才清掉重试时刻
@@ -87,6 +93,19 @@ class ForumAuto:
             "superseded_by_schedule"
         )  # 下一次定时到了: 它取代还没做的重试 (连续推迟的计时不清, 由处理器在真正没被推迟时清)
         return await self._enqueue()
+
+    def _expire_stale_deferral(self, cron: str, now: datetime) -> None:
+        """进程刚起来读回的推迟记录: 推迟之后已经到过一次定时就作废重试; 连续推迟的计时跨过了一次定时、或停机超过
+        ``LONG_DEFERRAL`` 就清零重新计 (不能一重启就把停机时间算成「连续推迟超过 24 小时」报 warning)."""
+        hub = self._hub
+        if hub is None:
+            return
+        retry_at = hub.retry_at
+        if retry_at is not None and next_run_at(cron, retry_at - IDLE_RETRY_DELAY) <= now:
+            self._drop_retry("superseded_by_schedule")
+        since = hub.deferred_since
+        if since is not None and (now - since >= LONG_DEFERRAL or next_run_at(cron, since) <= now):
+            hub.clear_deferral("stale_after_restart")
 
     def _drop_retry(self, reason: str) -> None:
         """只作废重试时刻; ``deferred_since`` 留给处理器 (入队的任务可能又被推迟)."""
