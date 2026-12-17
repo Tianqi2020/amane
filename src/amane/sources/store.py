@@ -894,10 +894,11 @@ class SourcesStore:
             **link: int,
         ) -> None:
             for page, sha, kept in zip(pages, shas, stored, strict=True):
+                detail = _origin_detail_json(page)
                 if (
                     dedup_snapshot is not None
                     and kept is None
-                    and await self._page_already_recorded(conn, dedup_snapshot, page, sha)
+                    and await self._page_already_recorded(conn, dedup_snapshot, page, sha, detail)
                 ):
                     continue
                 native = page.origin_kind is not None  # 不是 HTTP 应答: 网址 (本机路径、r18dev://...) 原样写, 不打码
@@ -922,7 +923,7 @@ class SourcesStore:
                         "origin_kind": page.origin_kind,
                         "origin_time": _iso(page.origin_time) if page.origin_time else None,
                         "origin_version": page.origin_version,
-                        "origin_detail": _origin_detail_json(page),
+                        "origin_detail": detail,
                         "body_stored": int(kept is not None),
                     },
                     source=source,
@@ -1096,34 +1097,32 @@ class SourcesStore:
 
     @staticmethod
     async def _page_already_recorded(
-        conn: aiosqlite.Connection, snapshot_id: int, page: CapturedPage, sha: str | None
+        conn: aiosqlite.Connection, snapshot_id: int, page: CapturedPage, sha: str | None, origin_detail: str | None
     ) -> bool:
-        """内容没变的那次观测里, 这个页面与这份快照已有的某条页面记录除抓取时间外完全相同 (``REPEATABLE_PAGE_ORIGINS`` 的来源才判).
+        """内容没变的那次观测里, 这个页面与这份快照同一页 (方法 + 网址) 的**最新一条**页面记录除抓取时间外完全相同 (``REPEATABLE_PAGE_ORIGINS`` 的来源才判).
 
+        只与最新一条比: 来源版本 / 详情来回变 (V1 -> V2 -> V1) 时, 回到 V1 的那次要记, 否则这次观测与页面的关联丢了.
         相同才不再追加: 网址、状态码、类型、大小、正文哈希、来源种类 / 时间 / 版本 / 详情逐项一致. 没有正文哈希 (超限 / 没截到) 的页面照常记.
         """
         if page.origin_kind not in REPEATABLE_PAGE_ORIGINS or sha is None or page.truncated:
             return False
         async with conn.execute(
-            f"SELECT 1 FROM {PAGE_FETCHES} WHERE snapshot_id = ? AND method IS ? AND url = ? AND final_url IS ? "
-            "AND http_status IS ? AND content_type IS ? AND page_sha256 = ? AND size IS ? AND origin_kind = ? "
-            "AND origin_time IS ? AND origin_version IS ? AND origin_detail IS ? LIMIT 1",
-            [
-                snapshot_id,
-                page.method,
-                page.url,
-                redact_url(page.final_url) if page.final_url else None,
-                page.http_status,
-                page.content_type,
-                sha,
-                len(page.body),
-                page.origin_kind,
-                _iso(page.origin_time) if page.origin_time else None,
-                page.origin_version,
-                _origin_detail_json(page),
-            ],
+            f"SELECT final_url, http_status, content_type, page_sha256, size, origin_kind, origin_time, origin_version, "
+            f"origin_detail FROM {PAGE_FETCHES} WHERE snapshot_id = ? AND method IS ? AND url = ? ORDER BY id DESC LIMIT 1",
+            [snapshot_id, page.method, page.url],
         ) as cur:
-            return await cur.fetchone() is not None
+            latest = await cur.fetchone()
+        return latest is not None and tuple(latest) == (
+            redact_url(page.final_url) if page.final_url else None,
+            page.http_status,
+            page.content_type,
+            sha,
+            len(page.body),
+            page.origin_kind,
+            _iso(page.origin_time) if page.origin_time else None,
+            page.origin_version,
+            origin_detail,
+        )
 
     @staticmethod
     async def _has_stored_body(conn: aiosqlite.Connection, snapshot: Mapping[str, Any]) -> bool:
