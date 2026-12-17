@@ -149,10 +149,15 @@ class SeriesKindClassifier:
         saved: list[WorkTraitsUpdate] = []
         for row in todo:
             traits = found.get(row.content_id or "")
-            row.runtime_mins = traits.runtime_mins if traits else None
-            row.category_ids = list(traits.category_ids) if traits else []
+            if traits is None:
+                if row.traits_checked:
+                    continue  # 已取过、这次镜像仍没有: 不动已有的片长与分类, 也不重写
+                row.runtime_mins, row.category_ids = None, []
+            else:
+                row.runtime_mins = traits.runtime_mins if traits.runtime_mins is not None else row.runtime_mins
+                row.category_ids = list(traits.category_ids)
+                report.traits_fetched += 1
             row.traits_checked = True
-            report.traits_fetched += 1 if traits else 0
             if row.id is not None:
                 saved.append(WorkTraitsUpdate(row.id, row.runtime_mins, row.category_ids))
         if not dry_run:
