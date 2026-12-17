@@ -70,9 +70,8 @@ from ..net.site_session import SKIP_DETAILS
 from ..net.urls import normalize_detail_url
 from ..observability import current, get_task_id, invoke_source
 from ..observability.models import SiteOutcomeKind
-from ..parsing.alias_clean import clean_actor_alias
-from ..parsing.placeholder import is_placeholder
 from ..parsing.actor_name import normalize_actor_name
+from ..parsing.placeholder import is_placeholder
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
