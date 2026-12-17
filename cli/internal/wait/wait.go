@@ -2,7 +2,7 @@
 //
 // 状态取值以 src/amane/db/models.py 的 TaskStatus 为准, 只有四个: queued / running 为
 // 未完成, done / failed 为终态. 没有 cancelled: 取消的任务标成 failed, error 字段写
-// 「已由用户取消」, 因此不要在终态集合里匹配 cancelled.
+// 「已由用户取消」或「已由系统取消…」, 因此不要在终态集合里匹配 cancelled.
 // 未知状态按终态处理, 避免轮询永不结束.
 package wait
 
