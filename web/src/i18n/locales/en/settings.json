@@ -3355,7 +3355,7 @@
       "down": "Unreachable {{seconds}} s",
       "bucketsTitle": "Rate-limit buckets (host × exit)",
       "bucketsEmpty": "Just started, no requests yet",
-      "waiting": "{{count}} waiting",
+      "waiting": "{{n}} waiting",
       "sent": "{{hour}} in the last hour · {{day}} in 24 h",
       "exitSite": "site proxy",
       "exitGlobal": "global proxy",
