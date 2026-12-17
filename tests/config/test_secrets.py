@@ -46,6 +46,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "network.tls_insecure_hosts[]",  # 主机名列表, 不是凭据
         "network.proxy_exits.*.egress_group",  # 出口分组名, 不是凭据
         "scraping.site_config.*.proxy_exits[]",  # 引用出口的名字 (出口地址在 network.proxy_exits.*.url, 已标 x-secret)
+        "network.default_exits[]",  # 同上: 无账号站默认出口, 只是出口名
         "discard.archive_root",
         "discard.preset_reasons[]",
         "discard.rar_path",
