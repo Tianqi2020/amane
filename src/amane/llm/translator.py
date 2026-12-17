@@ -387,19 +387,32 @@ class LLMTranslator:
             and invalid_translation_reason(prior.output, text, system, target) is None
         )
 
+    async def has_cached_rows(self, texts: Sequence[str], target: Language, field: MetadataField) -> bool:
+        """译文缓存里是否有这些原文 (送翻译的写法) 中任何一份的译文行 (不论合不合格). 只读. 判断「这部片以前译过没有」用."""
+        if self._cache is None:
+            return False
+        for text in dict.fromkeys(t.strip() for t in texts):
+            if text and await self._cache.candidates(text, target, field):
+                return True
+        return False
+
     async def remember_baseline(
-        self, text: str, target: Language, field: MetadataField, translation: str, *, glossary: Sequence[str] = ()
+        self,
+        text: str,
+        target: Language,
+        field: MetadataField,
+        translation: str,
+        *,
+        stored: str | None = None,
+        glossary: Sequence[str] = (),
     ) -> None:
-        """基线: 把库里已有的译文立为 ``text`` 的译文 (缓存行 + 第二层记录), 之后原文哈希对不上才重译. 离线 / 沙盒 (有闸门) 不写."""
+        """基线: 把库里已有的译文立为 ``text`` 的译文, 只记第二层 (这部片自己的译文记录), 之后原文哈希对不上才重译.
+        **不写译文缓存**: 缓存按原文哈希跨片共用, 基线只对本片有证据. ``translation`` 是送翻译的写法 (人名换回占位符), ``stored`` 是落库值.
+        离线 / 沙盒 (有闸门) 不写."""
         text = text.strip()
         if offline.current_gate() is not None or not text or not translation:
             return
         system, _ = self._field_system(text, target, field, glossary)
-        at = datetime.now(UTC)
-        if self._cache is not None:
-            at = await self._cache.put(
-                text, target, field, system, translation, BASELINE_MODEL, model_basis=BASIS_BASELINE
-            )
         emit(
             TranslationEvent(
                 field=field,
@@ -410,7 +423,8 @@ class LLMTranslator:
                 model_basis=BASIS_BASELINE,
                 output=translation,
                 cache_hit=False,
-                translated_at=at,
+                translated_at=datetime.now(UTC),
+                stored=stored if stored != translation else None,
             )
         )
 
@@ -489,7 +503,7 @@ class LLMTranslator:
             and invalid_translation_reason(prior.output, text, system_prompt, target) is None
         ):
             at = datetime.fromisoformat(prior.translated_at) if prior.translated_at else None
-            if self._cache is not None and offline.current_gate() is None:
+            if self._cache is not None and offline.current_gate() is None and prior.model != BASELINE_MODEL:
                 await self._cache.put(
                     text, target, field, system_prompt, prior.output, prior.model, model_basis=BASIS_INFERRED
                 )  # 补回缓存行, 下次直接命中
