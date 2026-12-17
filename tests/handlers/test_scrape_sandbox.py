@@ -567,16 +567,56 @@ async def test_sandbox_keeps_work_level_fields_of_demoted_snapshots(
     assert sb.outcome.metadata.directors == ["マサルパンサー"]
 
 
+def _midv_sites(**bus: object) -> dict[str, MediaMetadata]:
+    """MIDV-023: javbus / javlibrary 是另一部片 (2007 / 2010 年的百合作品), dmm / r18dev / official 是 2022 年那部."""
+    from tests.aggregate.test_identity import midv023
+
+    return {
+        key.split(":")[0]: meta.model_copy(update=bus if key == "javbus" else {}) for key, meta in midv023().items()
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", ["excluded", "held"])
-async def test_sandbox_still_drops_snapshots_judged_another_film(
+async def test_sandbox_rejudges_old_marks_and_still_drops_snapshots_judged_another_film(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], state: str
 ) -> None:
-    """身份冲突 (排除 / 身份未定) 的快照照旧不进聚合, 不因 C4 的修法被捡回来."""
-    data = {DMM: yonaka(directors=["別の片の監督"]), BUS: yonaka(studio="Studio B")}
+    """快照上旧的身份标记离线时按现行规则重判: 按现行规则仍是另一部片的 (javbus / javlibrary) 照旧不进聚合, 不因 C4 的修法被捡回来."""
+    data = _midv_sites(directors=["別の片の監督"])
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot(list(data)),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    first = await handler.handle(ScrapePayload(number="MIDV-023", content_type=ContentType.CENSORED))
+    assert first.success and first.result is not None and first.result.metadata_id is not None
+    metadata_id = first.result.metadata_id
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[BUS]["_identity"] = {"state": state, "at": "2026-12-16T07:09:59+00:00", "site": BUS, "conflicts_with": [DMM]}
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number="MIDV-023", content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and sb.outcome.metadata.directors == []
+    assert BUS in {item["site"] for item in sb.outcome.excluded}  # 重判后仍排除, 标记随新结果写出
+
+
+@pytest.mark.asyncio
+async def test_sandbox_releases_an_old_excluded_mark_the_current_rules_no_longer_apply(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """旧标记把 dmm (与 javbus 同一部片的数据) 排除了, 按现行规则它不该被排除: 离线时放行, 它给的导演进聚合."""
+    data = {DMM: yonaka(directors=["マサルパンサー"]), BUS: yonaka(studio="Studio B")}
     metadata_id = await _scrape(repo, resource_store, data)
     sb = await _sandbox_for(repo, layers[1], metadata_id)
-    sb.raw[DMM]["_identity"] = {"state": state, "at": "2026-12-16T07:09:59+00:00", "site": DMM, "conflicts_with": [BUS]}
+    sb.raw[DMM]["_identity"] = {
+        "state": "excluded",
+        "at": "2026-12-16T07:09:59+00:00",
+        "site": DMM,
+        "conflicts_with": [BUS],
+    }
     handler = ScrapeHandler(
         repo=repo,
         factory=Factory(data),
@@ -588,7 +628,8 @@ async def test_sandbox_still_drops_snapshots_judged_another_film(
         await handler.handle(
             ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
         )
-    assert sb.outcome is not None and sb.outcome.metadata.directors == []
+    assert sb.outcome is not None and sb.outcome.metadata.directors == ["マサルパンサー"]
+    assert DMM not in {item["site"] for item in sb.outcome.excluded}
 
 
 @pytest.mark.asyncio
