@@ -21,12 +21,14 @@ from ..crawlers.editions import (
     EditionKind,
     cid_edition_kind,
     image_cid,
+    late_enough_for_reissue,
     marker_kind,
     source_edition,
     special_marker,
 )
 from ..crawlers.models import MediaMetadata
 from .identity import parse_date
+from .release_dates import has_reissue_suffix
 
 LENGTH_TOLERANCE_RATIO = 0.05
 LENGTH_TOLERANCE_MINUTES = 3
@@ -97,6 +99,19 @@ def _deluxe_flags(snapshots: Mapping[str, MediaMetadata]) -> dict[str, bool]:
     return marked
 
 
+def _reissue_by_suffix_and_date(key: str, snapshots: Mapping[str, MediaMetadata]) -> bool:
+    """DMM 商品图的 cid 带再版后缀 (``so`` 等), 且它的日期比别的站 (或它自己的配信日) 晚一年以上: 再版. 单凭后缀不判 (B10 C2)."""
+    data = snapshots[key]
+    if not has_reissue_suffix(key, data):
+        return False
+    own = parse_date(data.release_physical) or parse_date(data.release_reissue) or parse_date(data.release)
+    others = [parse_date(data.release_digital)]
+    for other_key, other in snapshots.items():
+        if other_key != key:  # 同组的镜像 (r18dev) 也是原版的证据, 只排除自己
+            others += [parse_date(other.release_physical), parse_date(other.release_digital), parse_date(other.release)]
+    return late_enough_for_reissue(own, others)
+
+
 def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionKind]:
     """各快照 (缓存键) 的版次."""
     kinds: dict[str, EditionKind] = {}
@@ -116,6 +131,8 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
                     break
         if kind is None and deluxe.get(key):
             kind = EditionKind.SPECIAL
+        if kind is None and _reissue_by_suffix_and_date(key, snapshots):
+            kind = EditionKind.REISSUE
         if kind is None:
             unmarked[key] = data
         else:

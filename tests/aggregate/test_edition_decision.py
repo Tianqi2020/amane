@@ -28,6 +28,9 @@ def _snap(title: str, runtime: int = 120, release: str = "2010-05-01", **kw: obj
         ("タイトル 廉価版", K.REISSUE),
         ("タイトル 特典映像付き特典版", K.SPECIAL),
         ("タイトル＋通販限定特典付き", K.PACKAGING),
+        ("タイトル3＋未公開映像DVD付き", K.PACKAGING),  # 随盘附赠 DVD 不是特典版 (ABP-576)
+        ("タイトル 特典DVD付き", K.PACKAGING),
+        ("タイトル 未公開映像収録", K.SPECIAL),
         ("普通のタイトル", None),
     ],
 )
@@ -37,7 +40,8 @@ def test_title_markers(title: str, kind: EditionKind | None) -> None:
 
 def test_cid_suffix_kinds_and_marker_stripping() -> None:
     assert cid_edition_kind("1sdms00491ai") is K.REMASTER
-    assert cid_edition_kind("7gvg268so") is K.REISSUE and cid_edition_kind("h_1234abc00123rejo") is K.REISSUE
+    # 再版后缀只是线索, 单凭后缀不判再版 (B10 C2)
+    assert cid_edition_kind("7gvg268so") is None and cid_edition_kind("h_1234abc00123rejo") is None
     assert cid_edition_kind("1sdde00733v") is K.SPECIAL
     assert cid_edition_kind("1sdms00491") is None
     assert strip_edition_markers("【AIリマスター】タイトル") == "タイトル"
@@ -202,8 +206,26 @@ def test_real_reissue_by_physical_date_is_still_recognised() -> None:
         "c": _snap("タイトル", release_physical="2015-06-01"),
     }
     assert snapshot_kinds(snaps)["c"] is K.REISSUE
-    cid = _snap("タイトル", poster_urls=["https://pics.dmm.co.jp/mono/movie/adult/7gvg268so/7gvg268sops.jpg"])
-    assert snapshot_kinds({"dmm": cid, "javdb": _snap("タイトル")})["dmm"] is K.REISSUE
+    poster = ["https://pics.dmm.co.jp/mono/movie/adult/7gvg268so/7gvg268sops.jpg"]
+    # so 后缀 + 比别的站晚两年: 再版 (GVG-268); 只有后缀、没有日期可比: 普通版
+    late = _snap("タイトル", poster_urls=poster, release_physical="2018-10-18")
+    assert (
+        snapshot_kinds({"dmm": late, "r18dev:ja": _snap("タイトル", release_physical="2016-02-18")})["dmm"] is K.REISSUE
+    )
+    assert (
+        snapshot_kinds({"dmm": _snap("タイトル", poster_urls=poster), "javdb": _snap("タイトル")})["dmm"] is K.STANDARD
+    )
+
+
+def test_so_suffix_with_the_same_date_is_a_normal_edition() -> None:
+    """NSPS-675: DMM 商品号带 so, 各站日期都是 2018-02-25, 不是再版."""
+    poster = ["https://pics.dmm.co.jp/mono/movie/adult/1nsps675so/1nsps675sops.jpg"]
+    snaps = {
+        "dmm": _snap("タイトル", release="2018-02-25", poster_urls=poster, release_physical="2018-02-25"),
+        "javbus": _snap("タイトル", release="2018-02-25"),
+        "r18dev:ja": _snap("タイトル", release="2018-02-25", release_physical="2018-02-25"),
+    }
+    assert snapshot_kinds(snaps)["dmm"] is K.STANDARD
 
 
 def test_engine_inferred_edition_in_old_raw_is_not_a_source_fact() -> None:
