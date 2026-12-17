@@ -109,15 +109,38 @@ class TestCrawler:
     @pytest.mark.asyncio
     async def test_age_gate_page_is_no_content_not_a_failure(self) -> None:
         web = AsyncMock()
-        web.get_bytes.side_effect = [CDX.encode(), (FIXTURES / "wayback_mgstage_age_gate.html").read_bytes()]
+        gate = (FIXTURES / "wayback_mgstage_age_gate.html").read_bytes()
+        web.get_bytes.side_effect = [CDX.encode(), gate, gate]  # 两份合格快照都解析不出
         with pytest.raises(SourceError) as info:
             await _crawler(web).fetch(SearchQuery("ABP-999"))
         assert info.value.reason is FailureReason.NOT_FOUND
 
     @pytest.mark.asyncio
+    async def test_falls_back_to_older_snapshot_when_newest_is_unparsable(self) -> None:
+        web = AsyncMock()
+        gate = (FIXTURES / "wayback_mgstage_age_gate.html").read_bytes()
+        web.get_bytes.side_effect = [CDX.encode(), gate, _page()]
+        meta = await _crawler(web).fetch(SearchQuery("ABP-999"))
+        assert meta is not None and meta.runtime == 260
+        assert meta.archive is not None and meta.archive.archived_at == "2017-09-18T01:53:04Z"  # 第二新的一份
+        assert web.get_bytes.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_tries_at_most_three_snapshots(self) -> None:
+        web = AsyncMock()
+        many = "".join(f"2017091{i}015304 200 17765\n" for i in range(1, 6))
+        gate = (FIXTURES / "wayback_mgstage_age_gate.html").read_bytes()
+        web.get_bytes.side_effect = [many.encode(), gate, gate, gate, gate, gate]
+        with pytest.raises(SourceError) as info:
+            await _crawler(web).fetch(SearchQuery("ABP-999"))
+        assert info.value.reason is FailureReason.NOT_FOUND
+        assert web.get_bytes.await_count == 4  # 1 次 CDX + 最多 3 次取页
+
+    @pytest.mark.asyncio
     async def test_page_of_another_number_is_rejected(self) -> None:
         web = AsyncMock()
-        web.get_bytes.side_effect = [CDX.encode(), _page().replace(b"ABP-999</td>", b"ABP-998</td>")]
+        other = _page().replace(b"ABP-999</td>", b"ABP-998</td>")
+        web.get_bytes.side_effect = [CDX.encode(), other, other]
         with pytest.raises(SourceError) as info:
             await _crawler(web).fetch(SearchQuery("ABP-999"))
         assert info.value.reason is FailureReason.NOT_FOUND
