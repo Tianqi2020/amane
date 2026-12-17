@@ -24,6 +24,8 @@ from ...forum.extract import SUBTITLE_SUFFIXES
 from ...forum.hub import DOWNLOADS_SUBDIR, TARGET_KEY
 from ...forum.login import FORUM_LOGIN_FORM, FORUM_LOGIN_PROBE, LOGIN_PATH, forum_logged_in
 from ...forum.plan import ORIGIN_MANUAL, ORIGIN_WANTED, initial_schedule, select_links
+from ...forum.qr_decode import DECODE_OK
+from ...forum.qr_links import decode_pending
 from ...forum.quality import parse_quality
 from ...handlers import ForumSearchPayload, ForumSearchResult
 from ...net.cookie_import import site_hosts
@@ -335,6 +337,7 @@ async def list_forum_links(
     rows, total = await repo.forum_links_page(
         number=number, sources=[s.value for s in source] if source else None, limit=limit, offset=offset
     )
+    rows = await decode_pending(repo, rows, config.cold.data_dir)  # 存量二维码行补解码 (只读本地图片, 解过的不再解)
     resources = await repo.forum_resources_by_ids({row.resource_id for row in rows})
     with_subtitle = await repo.forum_subtitle_resource_ids({row.resource_id for row in rows})
     stems = await repo.forum_library_video_stems({row.number for row in rows})
@@ -381,6 +384,8 @@ async def list_forum_links(
                         value=link.value,
                         extract_code=link.extract_code,
                         unzip_password=link.unzip_password,
+                        decoded_url=link.decoded_url if link.decode_status == DECODE_OK else None,
+                        decoded_code=link.decoded_code if link.decode_status == DECODE_OK else None,
                         resource_id=link.resource_id,
                         title=resources[link.resource_id].title if link.resource_id in resources else None,
                         board_name=resources[link.resource_id].board_name if link.resource_id in resources else None,
