@@ -538,8 +538,13 @@ class AsyncWorker:
                 await asyncio.sleep(INTERRUPT_GRACE_SECONDS)
                 await _mark_alive()
 
+            progress_seen = 0  # 认领时没有进度; 只有真正前进 (current > 0 且超过已报告的) 才算有进展, 开头报 0 不算
+
             async def _report_progress(current_val: int, total: int, message: str = "") -> None:
-                await _mark_alive()
+                nonlocal progress_seen
+                if current_val > progress_seen:
+                    progress_seen = current_val
+                    await _mark_alive()
                 if self._event_bus:
                     await self._event_bus.emit(
                         EventType.TASK_PROGRESS,
