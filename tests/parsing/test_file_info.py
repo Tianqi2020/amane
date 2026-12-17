@@ -46,6 +46,9 @@ CASES: list[object] = [
     _Case("MIDV-123-01.mp4"),
     _Case("MIDV-123-10.mp4"),
     _Case("MIDV-123-12.mp4"),
+    # 分集号后的已识别尾标 (破解 / 中字) 不覆盖分集
+    _Case("SIVR-514-1-U.mp4", cd=1, mosaic="cracked", number="SIVR-514"),
+    _Case("FC2PPV-2903593-5-C.mp4", cd=5, number="FC2-2903593", content_type=ContentType.FC2),
     # --- 字幕 ---
     _Case("MIDV-123-C.mp4", number="MIDV-123"),
     _Case("MIDV-123-UC.mp4", mosaic="cracked", number="MIDV-123"),
@@ -421,6 +424,8 @@ CASES: list[object] = [
         number="MIDV-123",
         content_type=ContentType.CENSORED,
     ),
+    # 标题中标准番号位于素人形态之前时取标准番号
+    _Case("IPZZ-545 20FUCK 20発.mp4", number="IPZZ-545", content_type=ContentType.CENSORED),
 ]
 
 
@@ -604,6 +609,9 @@ EXTRACT_NUMBER_CASES: list[tuple[str, str | None]] = [
     ("IPZZ-545 20FUCK 20発", "IPZZ-545"),
     ("IPZZ-545-C-桃乃木かな大乱交 20FUCK 20発オーバー", "IPZZ-545"),
     ("200GANA-1234 SSIS-001", "200GANA-1234"),
+    ("20FUCK 20発 IPZZ-545", "20FUCK-20"),
+    ("200GANA-1234 IPZZ-545", "200GANA-1234"),
+    ("IPZZ-545 200GANA-1234", "IPZZ-545"),
     ("今週の新作をお届けします", None),
     ("Weekly Update", None),
     ("", None),
@@ -647,6 +655,31 @@ DETECT_CD_CASES: list[tuple[str, int | None]] = [
     ("MIDV-123-1-X.mp4", None),
     ("MIDV-123.srt", None),
     ("/media/CD2/MIDV-123.srt", None),
+    # 分集号后可接已识别的尾标
+    ("SIVR-514-1.mp4", 1),
+    ("ABP-554-CD1.mp4", 1),
+    ("SIVR-514-1-UC.mp4", 1),
+    ("SIVR-514-1-1080p.mp4", 1),
+    ("SIVR-514-1-4K.mp4", 1),
+    ("SIVR-514-1-LTX.mp4", 1),
+    ("SIVR-514-1-U-4K.mp4", 1),
+    # 反例: 日期 / 两位 / 补零 / 未识别尾段都不算分集
+    ("2023-12-15.mp4", None),
+    ("2023-12-15-4K.mp4", None),
+    # 日期尾段的末段是单数字, 剥掉尾标后同样不算分集; 日期后的合法分集仍认
+    ("SIVR-514-2023-12-5-4K.mp4", None),
+    ("SIVR-514-2023-12-5.mp4", None),
+    ("SIVR-514-2023-12-5-C.mp4", None),
+    ("SIVR-514-2023-12-5-1-4K.mp4", 1),
+    # 左侧仍是数字的 4 位子串不是日期: 数字番号尾段的 -N 仍认
+    ("010115_01-2.mp4", 2),
+    ("010115_01-2-4K.mp4", 2),
+    ("010115-01-2.mp4", 2),
+    ("CPM-53.mp4", None),
+    ("SIVR-514-12.mp4", None),
+    ("SIVR-514-01.mp4", None),
+    ("SIVR-514-1-unknown.mp4", None),
+    ("SIVR-067-S01E1-LR_180.mp4", None),
 ]
 
 
