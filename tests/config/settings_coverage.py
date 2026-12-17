@@ -189,6 +189,14 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "scraping.site_config.*.login_password": (
         "tests/api/test_site_cookies.py::test_login_window_uses_configured_credentials",
     ),
+    "scraping.site_config.*.api_token": (
+        "tests/crawlers/test_stashbox.py::test_request_headers_carry_credentials",
+        "tests/crawlers/test_stashbox.py::test_missing_credentials_send_nothing",
+    ),
+    "scraping.site_config.*.api_user": (
+        "tests/crawlers/test_stashbox.py::test_request_headers_carry_credentials",
+        "tests/crawlers/test_stashbox.py::test_missing_credentials_send_nothing",
+    ),
     "scraping.site_config.*.cookie_expires": (
         "tests/crawlers/test_cookie_expiry.py::test_expired_cookie_is_not_sent_direct",
     ),
@@ -693,7 +701,6 @@ PENDING: dict[str, str] = {
     "scraping.jpeg_quality": "A.md 行 27: 界面隐藏; 现有用例传形参, 配置到裁切的接线无 A/B.",
     "scraping.field_language": "A.md 行 31: 只在多语言站与翻译路径生效 (Q57), 无改值对比用例.",
     "scraping.site_config.*.browser_backend": "A.md 行 36: 被 network.browser.backend 覆盖, 池不重建时沿用上次后端; 无用例.",
-    "scraping.site_config.*.api_token": "A.md 行 38: 仅 theporndb 使用; 现有用例只测无 token 不发请求, 无带 token 的请求头断言.",
     "scraping.site_config.*.official_routes": "A.md 行 39: official 站点读取, tests/crawlers/test_official.py 以夹具构造, 无改值对比.",
     # --- 媒体服务器 ---
     "media_server.verify_tls": "C.md: 生效但无任何用例引用.",
@@ -775,4 +782,4 @@ PENDING: dict[str, str] = {
 }
 
 # 只许调低: 把字段从 PENDING 移到 BEHAVIOR 时同步调低.
-PENDING_LIMIT = 72
+PENDING_LIMIT = 71

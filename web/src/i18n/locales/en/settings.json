@@ -307,7 +307,9 @@
             "muramura": "muramura",
             "nagae": "nagae",
             "heyzo": "heyzo",
-            "hmv": "hmv"
+            "hmv": "hmv",
+            "javstash": "javstash",
+            "stashdb": "stashdb"
           },
           "$": {
             "options": {
@@ -365,7 +367,9 @@
               "muramura": "muramura",
               "nagae": "nagae",
               "heyzo": "heyzo",
-              "hmv": "hmv"
+              "hmv": "hmv",
+              "javstash": "javstash",
+              "stashdb": "stashdb"
             }
           }
         }
@@ -450,7 +454,9 @@
             "muramura": "muramura",
             "nagae": "nagae",
             "heyzo": "heyzo",
-            "hmv": "hmv"
+            "hmv": "hmv",
+            "javstash": "javstash",
+            "stashdb": "stashdb"
           },
           "$": {
             "options": {
@@ -508,7 +514,9 @@
               "muramura": "muramura",
               "nagae": "nagae",
               "heyzo": "heyzo",
-              "hmv": "hmv"
+              "hmv": "hmv",
+              "javstash": "javstash",
+              "stashdb": "stashdb"
             }
           }
         }
@@ -600,7 +608,9 @@
           "muramura": "muramura",
           "nagae": "nagae",
           "heyzo": "heyzo",
-          "hmv": "hmv"
+          "hmv": "hmv",
+          "javstash": "javstash",
+          "stashdb": "stashdb"
         },
         "$": {
           "base_url": {
@@ -649,6 +659,10 @@
           "api_token": {
             "label": "API Token",
             "description": "Access token for this site"
+          },
+          "api_user": {
+            "label": "Site username",
+            "description": "stash-box sites require the username in the User-Agent (amane/version (user: name)); no requests are sent without it"
           },
           "login_username": {
             "label": "Login username",
@@ -845,7 +859,9 @@
             "muramura": "muramura",
             "nagae": "nagae",
             "heyzo": "heyzo",
-            "hmv": "hmv"
+            "hmv": "hmv",
+            "javstash": "javstash",
+            "stashdb": "stashdb"
           },
           "$": {
             "options": {
@@ -903,7 +919,9 @@
               "muramura": "muramura",
               "nagae": "nagae",
               "heyzo": "heyzo",
-              "hmv": "hmv"
+              "hmv": "hmv",
+              "javstash": "javstash",
+              "stashdb": "stashdb"
             }
           }
         }
@@ -1008,7 +1026,9 @@
             "muramura": "muramura",
             "nagae": "nagae",
             "heyzo": "heyzo",
-            "hmv": "hmv"
+            "hmv": "hmv",
+            "javstash": "javstash",
+            "stashdb": "stashdb"
           },
           "$": {
             "options": {
@@ -1066,7 +1086,9 @@
               "muramura": "muramura",
               "nagae": "nagae",
               "heyzo": "heyzo",
-              "hmv": "hmv"
+              "hmv": "hmv",
+              "javstash": "javstash",
+              "stashdb": "stashdb"
             }
           }
         }
@@ -1139,7 +1161,9 @@
             "muramura": "muramura",
             "nagae": "nagae",
             "heyzo": "heyzo",
-            "hmv": "hmv"
+            "hmv": "hmv",
+            "javstash": "javstash",
+            "stashdb": "stashdb"
           },
           "$": {
             "options": {
@@ -1197,7 +1221,9 @@
               "muramura": "muramura",
               "nagae": "nagae",
               "heyzo": "heyzo",
-              "hmv": "hmv"
+              "hmv": "hmv",
+              "javstash": "javstash",
+              "stashdb": "stashdb"
             }
           }
         }
@@ -1270,7 +1296,9 @@
             "muramura": "muramura",
             "nagae": "nagae",
             "heyzo": "heyzo",
-            "hmv": "hmv"
+            "hmv": "hmv",
+            "javstash": "javstash",
+            "stashdb": "stashdb"
           },
           "$": {
             "options": {
@@ -1328,7 +1356,9 @@
               "muramura": "muramura",
               "nagae": "nagae",
               "heyzo": "heyzo",
-              "hmv": "hmv"
+              "hmv": "hmv",
+              "javstash": "javstash",
+              "stashdb": "stashdb"
             }
           }
         }
@@ -2351,9 +2381,11 @@
           "avwiki_perfect": "AV女優パーフェクトWiki",
           "javdatabase": "JAV Database",
           "javdb": "javdb",
+          "javstash": "javstash",
           "minnano": "minnano",
           "mousouzoku": "mousouzoku",
           "sougouwiki": "sougouwiki",
+          "stashdb": "stashdb",
           "theporndb": "theporndb",
           "waap": "waap",
           "wikipedia": "wikipedia"
@@ -2364,9 +2396,11 @@
             "avwiki_perfect": "AV女優パーフェクトWiki",
             "javdatabase": "JAV Database",
             "javdb": "javdb",
+            "javstash": "javstash",
             "minnano": "minnano",
             "mousouzoku": "mousouzoku",
             "sougouwiki": "sougouwiki",
+            "stashdb": "stashdb",
             "theporndb": "theporndb",
             "waap": "waap",
             "wikipedia": "wikipedia"
@@ -2819,7 +2853,9 @@
           "muramura": "muramura",
           "nagae": "nagae",
           "heyzo": "heyzo",
-          "hmv": "hmv"
+          "hmv": "hmv",
+          "javstash": "javstash",
+          "stashdb": "stashdb"
         },
         "$": {
           "options": {
@@ -2877,7 +2913,9 @@
             "muramura": "muramura",
             "nagae": "nagae",
             "heyzo": "heyzo",
-            "hmv": "hmv"
+            "hmv": "hmv",
+            "javstash": "javstash",
+            "stashdb": "stashdb"
           }
         }
       }
