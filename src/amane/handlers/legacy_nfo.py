@@ -25,6 +25,7 @@ from ..crawlers.models import FilmActor
 from ..db.models import (
     LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
+    RULE_REVIEW_MALE,
     IdentityVerdict,
     Metadata,
     NfoFieldReview,
@@ -120,7 +121,10 @@ def ruling_from_review(review: NfoFieldReview) -> Ruling | None:
     if review.status is NfoReviewStatus.MANUAL:
         return None
     if review.status is NfoReviewStatus.PENDING:
-        if review.reason.startswith(LEGACY_ONLY_ACTORS_REASON):
+        if (
+            review.reason.startswith(LEGACY_ONLY_ACTORS_REASON)
+            or f"{RULE_REASON_PREFIX} {RULE_REVIEW_MALE}" in review.reason
+        ):
             # 旧 NFO 独有演员已去掉、转待审的行: 名单取值已定 (网上), 不是「无法判断」, 重算时不沿用 (沿用会改成采用旧 NFO).
             return None
         if not review.reason or review.reason == LOCKED_FIELD_NOTE or is_failure_reason(review.reason):
