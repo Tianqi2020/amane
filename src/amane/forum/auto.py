@@ -18,10 +18,14 @@ import structlog
 from ..db.models import TaskType
 from ..handlers.models import ForumSearchPayload
 from ..scheduler.cron import next_run_after
+from .offscreen import launch_blocker
 
 if TYPE_CHECKING:
-    from ..config import ConfigManager
+    from collections.abc import Callable
+
+    from ..config import ConfigManager, ForumConfig
     from ..db.repository import Repository
+    from .errors import StopReason
     from .hub import ForumHub
 
 logger = structlog.get_logger()
@@ -36,10 +40,17 @@ def next_run_at(cron: str, now: datetime) -> datetime:
 
 
 class ForumAuto:
-    def __init__(self, repo: Repository, config: ConfigManager, hub: ForumHub | None = None) -> None:
+    def __init__(
+        self,
+        repo: Repository,
+        config: ConfigManager,
+        hub: ForumHub | None = None,
+        blocker: Callable[[ForumConfig], StopReason | None] | None = None,
+    ) -> None:
         self._repo = repo
         self._config = config
         self._hub = hub
+        self._blocker = blocker or (lambda c: launch_blocker(c.window_mode, c.idle_minutes))
         self._next: datetime | None = None
         self._cron: str | None = None
 
@@ -59,8 +70,15 @@ class ForumAuto:
             retry_at = self._hub.retry_at if self._hub is not None else None
             if retry_at is None or now < retry_at:
                 return None
-            self._clear_retry()  # 推迟的搜索到点再试 (下一个 cron 触发时刻之前才会走到这里)
-            return await self._enqueue()
+            # 推迟的搜索到点再试 (下一个 cron 触发时刻之前才会走到这里). 现在仍不适合启动浏览器 (用户在用电脑 / 锁屏 / 全屏)
+            # 就不建任务, 只把重试时刻往后推; 入队成功才清掉重试时刻
+            if self._hub is not None and self._blocker(cfg) is not None:
+                self._hub.defer_retry(now)
+                return None
+            task_id = await self._enqueue()
+            if task_id is not None:
+                self._clear_retry()
+            return task_id
         self._next = next_run_at(cfg.cron, now)
         self._clear_retry()  # 下一次定时到了: 它取代还没做的重试
         return await self._enqueue()

@@ -91,7 +91,9 @@ def startup_window(
     mode: ForumWindowMode, platform: str | None = None
 ) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
     """启动时写进 xulstore 的 ``(位置, 大小)``: ``offscreen`` + Windows 是主屏工作区右下角与 680x520 (读不到工作区就不写位置);
-    ``offscreen`` + 其它系统没有守护, 写 -32000; 其余清掉位置."""
+    ``offscreen`` + 其它系统没有守护, 写 -32000; ``visible`` 清掉位置并写回 1280x800 (登录窗口也用它); 其余清掉位置."""
+    if mode is ForumWindowMode.VISIBLE:
+        return None, (1280, 800)  # 清掉位置, 大小写回默认 (offscreen 把它改成了 680x520)
     if mode is not ForumWindowMode.OFFSCREEN:
         return None, None
     if (sys.platform if platform is None else platform) != "win32":

@@ -36,8 +36,8 @@ if TYPE_CHECKING:
 PROFILE = Path("C:/data/browser-profiles/forum-x999x").resolve()
 
 
-def win(handle: int, left: int, top: int, width: int = 800, height: int = 600) -> WindowInfo:
-    return WindowInfo(handle, left, top, left + width, top + height)
+def win(handle: int, left: int, top: int, width: int = 800, height: int = 600, maximized: bool = False) -> WindowInfo:
+    return WindowInfo(handle, left, top, left + width, top + height, maximized)
 
 
 class FakeOps:
@@ -50,6 +50,7 @@ class FakeOps:
         self.processes: dict[int, tuple[Path, list[WindowInfo]]] = {}
         self.moved: list[int] = []
         self.cornered: list[int] = []
+        self.area: tuple[int, int, int, int] | None = (0, 0, 1920, 1080)
         self.corner_stuck: set[int] = set()
         self.pid_calls = 0
         self.window_calls = 0
@@ -83,6 +84,9 @@ class FakeOps:
 
     def foreground_window(self) -> tuple[int, int]:
         return self.foreground
+
+    def work_area(self) -> tuple[int, int, int, int] | None:
+        return self.area
 
     def move_to_corner(self, handle: int) -> None:
         self.cornered.append(handle)
@@ -205,7 +209,7 @@ def test_browser_taking_foreground_is_only_logged_once_and_never_restored() -> N
     infos = [entry for entry in logs if entry["log_level"] == "info"]
     assert [entry["event"] for entry in infos] == ["forum browser took the foreground"]
     assert ops.foreground == (101, 7)  # 不还焦点
-    assert not hasattr(ops, "restore_foreground")
+    assert not hasattr(offscreen.Win32WindowOps, "restore_foreground")
 
 
 def test_hold_keeps_window_in_place_then_release_moves_it_offscreen() -> None:
@@ -598,3 +602,77 @@ async def test_guarded_holds_until_gate_is_released() -> None:
                 break
             await asyncio.sleep(0.005)
         assert ops.moved == [101]
+
+
+def test_hold_moves_main_window_back_when_maximized_or_far_from_corner_but_not_popups() -> None:
+    ops = FakeOps()
+    main = win(101, 100, 100, 680, 520)  # 偏离角落 (目标 1240, 560)
+    popup = win(102, 300, 300, 200, 100)  # 弹出层 (面积小): 不动
+    ops.processes = {1: (PROFILE, [main, popup])}
+    guard = Guard(ops, PROFILE, Clock(), WindowGate())
+    guard.sweep()
+    assert ops.cornered == [101]
+    assert ops.processes[1][1][1] == popup
+    ops.processes = {1: (PROFILE, [win(101, 1240, 560, 680, 520, maximized=True)])}  # 最大化的主窗口
+    guard.sweep()
+    assert ops.cornered == [101, 101]
+    guard.sweep()
+    assert ops.cornered == [101, 101]  # 到位后不再挪
+
+
+def test_hold_tolerates_small_deviation_and_unknown_work_area() -> None:
+    ops = FakeOps()
+    ops.processes = {1: (PROFILE, [win(101, 1240 - 30, 560 + 30, 680, 520)])}
+    guard = Guard(ops, PROFILE, Clock(), WindowGate())
+    guard.sweep()
+    assert ops.cornered == []  # 在容差内
+    ops.area = None
+    ops.processes = {1: (PROFILE, [win(101, 10, 10, 680, 520)])}
+    guard.sweep()
+    assert ops.cornered == []  # 读不到工作区: 不判偏离
+
+
+def _blocker(mode=ForumWindowMode.OFFSCREEN, minutes=10, *, platform="win32", idle=3600.0, state="ok"):
+    from amane.forum.offscreen import launch_blocker
+
+    return launch_blocker(mode, minutes, platform=platform, idle_seconds=lambda: idle, state=lambda: state)
+
+
+def test_launch_blocker_decisions() -> None:
+    from amane.forum.errors import StopReason
+
+    assert _blocker() is None
+    assert _blocker(idle=599.0) is StopReason.USER_ACTIVE
+    assert _blocker(idle=600.0) is None
+    assert _blocker(state="locked") is StopReason.SCREEN_LOCKED
+    assert _blocker(state="locked", idle=0.0) is StopReason.SCREEN_LOCKED  # 锁屏优先
+    assert _blocker(state="busy") is StopReason.USER_ACTIVE  # 全屏 / 演示模式
+    assert _blocker(idle=None) is StopReason.USER_ACTIVE  # 读不到空闲时长: 不放行
+
+
+@pytest.mark.parametrize(
+    ("mode", "platform", "minutes"),
+    [
+        (ForumWindowMode.OFFSCREEN, "linux", 10),
+        (ForumWindowMode.VISIBLE, "win32", 10),
+        (ForumWindowMode.HEADLESS, "win32", 10),
+        (ForumWindowMode.OFFSCREEN, "win32", 0),  # 0 = 不检查
+    ],
+)
+def test_launch_blocker_only_applies_to_offscreen_on_windows(
+    mode: ForumWindowMode, platform: str, minutes: int
+) -> None:
+    assert _blocker(mode, minutes, platform=platform, idle=0.0, state="locked") is None
+
+
+def test_launch_blocker_postpones_when_a_query_raises() -> None:
+    from amane.forum.errors import StopReason
+    from amane.forum.offscreen import launch_blocker
+
+    def boom() -> float:
+        raise OSError
+
+    assert (
+        launch_blocker(ForumWindowMode.OFFSCREEN, 10, platform="win32", idle_seconds=boom, state=lambda: "ok")
+        is StopReason.USER_ACTIVE
+    )
