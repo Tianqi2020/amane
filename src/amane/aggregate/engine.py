@@ -182,7 +182,9 @@ from .stale import (
     IDENTITY_DISPUTED,
     IDENTITY_MARK,
     identity_mark,
+    is_identity_marked,
     is_rescue_rejudgeable,
+    needs_refetch_mark,
     retry_decision,
 )
 
@@ -2432,6 +2434,12 @@ async def _fetch_one(
                 return node, None
         if frozen is not None:
             frozen.add(site)
+        if snap and needs_refetch_mark(snap) and not is_identity_marked(snap):
+            # 降级 (同作品、不同商品) / 存疑的快照: 数据本来就当证据照常用, 「缓存模式重新请求」只是为了修错商品; 这次不请求, 就别把它整站丢掉
+            # (作品级字段 ── 导演 / 系列 / 演员 / 评分 / 链接 ── 全靠它), 去掉标记按现行规则重新判一遍. 排除 / 身份未定的 (另一部片) 照旧不进聚合.
+            bare = {k: v for k, v in snap.items() if k != IDENTITY_MARK}
+            if retry_decision(bare) not in ("skip", "refetch"):
+                snap = bare
         if not snap or retry_decision(snap) in ("skip", "refetch"):
             return node, None  # 被判为另一部片 / 身份待审的快照不进聚合 (库里照旧保留)
         try:

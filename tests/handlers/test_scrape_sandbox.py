@@ -417,3 +417,52 @@ async def test_sandbox_keeps_rescue_site_snapshots_in_the_aggregate_without_a_re
     assert sb.outcome.metadata.plot == "存档里的あらすじ"
     assert sb.outcome.field_sources["plot"] == rescue
     assert rescue in sb.outcome.metadata.source_urls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["demoted", "disputed"])
+async def test_sandbox_keeps_work_level_fields_of_demoted_snapshots(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], state: str
+) -> None:
+    """B10 C4: 降级 / 存疑的快照 (同作品、不同商品) 数据本就当证据用; 只读快照时不请求, 不能整站丢掉 (ABF-225 的导演只有降级站给)."""
+    data = {DMM: yonaka(directors=["マサルパンサー"], plot="あらすじ"), BUS: yonaka(studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["_identity"] = {"state": state, "at": "2026-12-16T07:09:59+00:00", "site": DMM, "conflicts_with": []}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        result = await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert result.success is True and sb.outcome is not None
+    assert sb.outcome.metadata.directors == ["マサルパンサー"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["excluded", "held"])
+async def test_sandbox_still_drops_snapshots_judged_another_film(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], state: str
+) -> None:
+    """身份冲突 (排除 / 身份未定) 的快照照旧不进聚合, 不因 C4 的修法被捡回来."""
+    data = {DMM: yonaka(directors=["別の片の監督"]), BUS: yonaka(studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["_identity"] = {"state": state, "at": "2026-12-16T07:09:59+00:00", "site": DMM, "conflicts_with": [BUS]}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and sb.outcome.metadata.directors == []
