@@ -79,7 +79,7 @@ export function ProxyExitStatusCard() {
               </Text>
               {bucket.waiting > 0 && (
                 <Badge size="sm" variant="light" color={toneColor("warning")}>
-                  {t("proxyExits.status.waiting", { count: bucket.waiting })}
+                  {t("proxyExits.status.waiting", { n: bucket.waiting })}
                 </Badge>
               )}
               <Text size="xs" c="dimmed">
