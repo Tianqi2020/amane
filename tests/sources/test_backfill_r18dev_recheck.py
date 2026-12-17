@@ -62,8 +62,10 @@ def _handler(repo: Repository) -> tuple[SourcesBackfillHandler, list[int | None]
     return SourcesBackfillHandler(repo, data_dir=None, factory=_Factory(crawler)), years  # type: ignore[arg-type]
 
 
-async def _movie(repo: Repository, content_id: str = "ssis00497") -> int:
-    raw: dict[str, dict[str, object]] = {"r18dev:jp": {"number": "SSIS-497", "title": "旧", "external_id": content_id}}
+async def _movie(repo: Repository, content_id: str = "ssis00497", **snapshot: object) -> int:
+    raw: dict[str, dict[str, object]] = {
+        "r18dev:jp": {"number": "SSIS-497", "title": "旧", "external_id": content_id, **snapshot}
+    }
     meta = await repo.upsert_metadata("SSIS-497", title="T", release="2021-05-01", raw=raw)
     assert meta.id is not None
     return meta.id
@@ -314,3 +316,25 @@ async def test_get_detail_by_content_id_picks_digital_first_and_reselects_by_dur
     duration = FileDuration(6000.0, 5.0, 2.0)
     assert await repo.get_detail_by_content_id("x00001", "X-1", duration) == "detail"
     assert seen["row"]["service_code"] == "digital" and seen["duration"] is duration and seen["year"] is None  # type: ignore[index]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_snapshot_with_edition_info_skips_the_exact_query(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R1: 库里记的是日常刮削按片长重选出的特典版 (快照带 edition / edition_candidates): 精确查拿到的行不会重算这些信息,
+    写回会把它们丢掉, 所以不走精确查, 直接按番号查 (带片长重选, 与日常刮削一致), 精确查一次都不调用."""
+    await _movie(repo, content_id="ssis00497vr", edition={"kind": "special", "label": "特典"})
+    await repo.upsert_metadata(
+        "SSIS-498",
+        title="T",
+        raw={
+            "r18dev:jp": {"number": "SSIS-498", "external_id": "ssis00498", "edition_candidates": [{"kind": "split"}]}
+        },
+    )
+    calls = _by_cid(monkeypatch, {"ssis00497vr": _detail("ssis00497vr"), "ssis00498": _detail("ssis00498")})
+    handler, _ = _handler(repo)
+    res = await handler.handle(_payload())
+    assert res.result is not None and res.result.r18dev_exact_hits == 0
+    assert not any(c.startswith("exact:") for c in calls)
+    assert calls == ["number:SSIS-497:None", "number:SSIS-498:None"]
