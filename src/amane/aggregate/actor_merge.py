@@ -29,6 +29,7 @@ _SITE_GROUPS = {
     "r18dev": "dmm",
     "wayback_dmm": "dmm",
     "wayback_official": "official",
+    "wayback_mgstage": "mgstage",
     "sougouwiki": "sougouwiki_film",
     "minnano": "minnano_film",
 }
@@ -43,6 +44,7 @@ OFFICIAL_ACTOR_SITES: frozenset[str] = frozenset(
         SiteName.OFFICIAL,
         SiteName.WAYBACK_OFFICIAL,
         SiteName.MGSTAGE,
+        SiteName.WAYBACK_MGSTAGE,
         SiteName.PRESTIGE,
         SiteName.DEEPS,
         SiteName.GLORYQUEST,
