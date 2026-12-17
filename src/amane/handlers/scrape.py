@@ -95,6 +95,7 @@ from ..db.facet_rules import RulesByKind
 from ..db.models import (
     LOCKED_FIELD_NOTE,
     RULE_REASON_PREFIX,
+    RULE_REVIEW_LEGACY_ONLY,
     FacetDedupSource,
     FacetKind,
     IdentityResolution,
@@ -1731,6 +1732,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fallback.circuit_skipped_sites = sorted({*failed.circuit_skipped_sites, *fallback.circuit_skipped_sites})
         fallback.skip_reasons = {**failed.skip_reasons, **fallback.skip_reasons}
         fallback.sites_queried = [*failed.sites_queried, *fallback.sites_queried]
+        if fallback.metadata.actors and str(fallback.field_sources.get(MetadataField.ACTORS)) == str(
+            SiteName.LOCAL_NFO
+        ):
+            # 名单只有旧 NFO 可依 (网上一个站都没有): 照旧写入, 但旧 NFO 不是可靠来源, 同 A17 转人工待审, 让用户在界面上逐个决定.
+            names = [a.name for a in fallback.metadata.actors]
+            fallback.rule_reviews.append(
+                {
+                    "field": str(MetadataField.ACTORS),
+                    "tag": RULE_REVIEW_LEGACY_ONLY,
+                    "value": names,
+                    "alternative": [],
+                    "evidence": {"local_nfo": "、".join(names)},
+                    "reason": (
+                        f"{RULE_REASON_PREFIX} {RULE_REVIEW_LEGACY_ONLY}: 网上没有任何站点命中, 名单只来自旧 NFO "
+                        f"({'、'.join(names)}), 暂按旧 NFO 写入; 选「网上」= 保留, 选「NFO」= 清空"
+                    ),
+                }
+            )
         return fallback
 
     @staticmethod
