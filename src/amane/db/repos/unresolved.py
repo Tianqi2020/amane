@@ -190,7 +190,13 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             col(FacetDedupReview.kind).in_(_BLOCKING_FACETS),
         )
         # 只有 1 个名字的待审是系列名自检的提示 (片名 / 番号当系列、过短), 没有可合并的写法, 不算被挡.
-        rows = [r for r in (await session.exec(stmt)).all() if len(r.names) >= 2 and self._facet_kind(r) in kinds]
+        rows = [
+            r
+            for r in (await session.exec(stmt)).all()
+            if len(r.names) >= 2
+            and self._facet_kind(r) in kinds
+            and r.source is not FacetDedupSource.LLM_UNDECIDED  # (fork) 问过大模型没有结论的: 进审核页, 不挡落盘
+        ]
         return await self._without_noop_merges(session, rows)
 
     async def _without_noop_merges(

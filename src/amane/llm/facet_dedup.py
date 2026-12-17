@@ -8,7 +8,7 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 import structlog
 from aiolimiter import AsyncLimiter
@@ -47,12 +47,14 @@ SYSTEM_PROMPT = """你在整理日本成人影片库里的{label}名单. 名单�
 - 没有把握的不要分组: 名字相近但可能是不同{label}的 (例如编号不同的子品牌、同一厂牌下的不同系列) 不要合并;
 - canonical 是组内最适合作为标准名的那个名字 (必须是 names 之一), 拿不准就留空串;
 - confidence 是 0 到 1 的把握程度, 如实给分; reason 一句话说明依据.
-名单每行格式: 名字 | 影片数 | 常见番号前缀 (番号前缀只作参考, 同一实体的前缀通常有重叠).
-"请特别判断"部分给出了几组候选, 对它们也要明确判断是否同一个: 是就成组, 不是就不要出现在输出里.
+名单每行格式: 名字 | 影片数 | 常见番号前缀 [| 片名: 几部影片的片名] (番号前缀只作参考, 同一实体的前缀通常有重叠; 片名帮你判断候选是不是同一个).
+"请特别判断"部分给出了几组候选, 对它们也要明确判断是否同一个: 是就成组 (放进 groups); 明确不是同一个{label}的
+(多出来的整段字让它们成了不同的{label}, 如「A」与「A的续作」「B篇」) 放进 different (names 照原样给出那一组候选, 不要拆开或合并); 拿不准的哪里都不要出现.
 
 只输出一个 JSON 对象, 不要任何其它文字:
-{{"groups": [{{"names": ["名字甲", "名字乙"], "canonical": "名字甲", "confidence": 0.0, "reason": "<一句话理由>"}}]}}
-没有任何同名组时 groups 给空数组.
+{{"groups": [{{"names": ["名字甲", "名字乙"], "canonical": "名字甲", "confidence": 0.0, "reason": "<一句话理由>"}}],
+"different": [{{"names": ["名字丙", "名字丁"], "confidence": 0.0, "reason": "<一句话理由>"}}]}}
+没有任何同名组时 groups 给空数组, 没有判不同的候选时 different 给空数组.
 """
 
 
@@ -63,6 +65,8 @@ class DedupItem:
     name: str
     count: int
     prefixes: tuple[str, ...] = ()
+    titles: tuple[str, ...] = ()
+    """(fork) 几部影片的片名 (补送候选组时附上, 帮大模型逐组作答); 空则不写."""
 
 
 class FacetGroup(BaseModel):
@@ -72,6 +76,8 @@ class FacetGroup(BaseModel):
     canonical: str | None = None
     confidence: float = Field(default=0, ge=0, le=1)
     reason: str = ""
+    different: bool = False
+    """为真: 这是对「请特别判断」里一组候选的回答: 明确不是同一个 (``names`` 是那组候选, 不是要合并的组)."""
 
 
 class _RawGroup(BaseModel):
@@ -83,6 +89,8 @@ class _RawGroup(BaseModel):
 
 class _RawAnswer(BaseModel):
     groups: list[_RawGroup]
+    different: list[Any] | None = None
+    """逐项宽松解析: null / 缺省按空数组, 单项不合规只丢该项, 不让整批答复作废."""
 
 
 class FacetGrouper(Protocol):
@@ -95,7 +103,11 @@ class FacetGrouper(Protocol):
 
 def build_user_prompt(items: Sequence[DedupItem], hints: Sequence[Sequence[str]]) -> str:
     lines = ["名单:"]
-    lines.extend(f"{item.name} | {item.count} | {','.join(item.prefixes)}" for item in items)
+    lines.extend(
+        f"{item.name} | {item.count} | {','.join(item.prefixes)}"
+        + (f" | 片名: {' / '.join(item.titles)}" if item.titles else "")
+        for item in items
+    )
     if hints:
         lines.append("")
         lines.append("请特别判断这些候选 (每行是一组, 名字用 | 隔开):")
@@ -127,6 +139,17 @@ def parse_groups(text: str | None, allowed: Sequence[str]) -> list[FacetGroup] |
         used.update(names)
         canonical = raw.canonical if raw.canonical in names else None
         groups.append(FacetGroup(names=names, canonical=canonical, confidence=raw.confidence, reason=raw.reason))
+    for item in answer.different or []:  # 候选组可以共用名字 (甲乙、乙丙), 不做「一个名字只在一组」的检查
+        try:
+            raw = _RawGroup.model_validate(item)
+        except ValidationError:
+            logger.warning("facet dedup different item invalid", item=str(item)[:100])
+            continue
+        names = list(dict.fromkeys(raw.names))
+        if len(names) < 2 or any(name not in known for name in names):
+            logger.warning("facet dedup different dropped", names=raw.names[:6])
+            continue
+        groups.append(FacetGroup(names=names, confidence=raw.confidence, reason=raw.reason, different=True))
     return groups
 
 

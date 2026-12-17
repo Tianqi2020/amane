@@ -183,6 +183,22 @@ async def test_pending_group_that_would_change_no_film_does_not_block(repo: Repo
     assert (await repo.blocked_metadata_by_kind())[UnresolvedKind.FACET_DEDUP] == {b, c, d, e}
 
 
+async def test_llm_undecided_series_group_is_listed_but_does_not_block(repo: Repository) -> None:
+    """问过大模型没有结论的系列组 (来源 llm_undecided): 审核页照常显示 (待审行还在), 不挡落盘; 同样的规则组 (没送 / 送出失败) 照旧挡."""
+    a = await _film(repo, "AAA-001", series="系列甲")
+    b = await _film(repo, "AAA-002", series="系列甲新")
+    c = await _film(repo, "AAA-003", series="系列乙")
+    d = await _film(repo, "AAA-004", series="系列乙新")
+    await _scraped(repo)
+    await _facet_review(repo, FacetKind.SERIES, ["系列甲", "系列甲新"], source=FacetDedupSource.LLM_UNDECIDED)
+    await _facet_review(repo, FacetKind.SERIES, ["系列乙", "系列乙新"], source=FacetDedupSource.RULE)
+
+    blocked = (await repo.blocked_metadata_by_kind()).get(UnresolvedKind.FACET_DEDUP, set())
+    assert a not in blocked and b not in blocked and {c, d} <= blocked
+    rows, total = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert total == 2 and {r.source for r in rows} == {FacetDedupSource.LLM_UNDECIDED, FacetDedupSource.RULE}
+
+
 async def test_kinds_filter_and_summary_counts(repo: Repository) -> None:
     a = await _film(repo, "AAA-001", actors=["甲"])
     b = await _film(repo, "AAA-002")

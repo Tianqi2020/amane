@@ -255,7 +255,9 @@
       "manual": "手动操作",
       "unmask": "打码写法对上完整写法",
       "site_id": "资料站 id 一致",
-      "cast_name": "影片出演名单写的是另一位演员的名字"
+      "cast_name": "影片出演名单写的是另一位演员的名字",
+      "llm_undecided": "大模型没有结论",
+      "auto_distinct": "程序判定不同"
     },
     "status": {
       "pending": "待审",
