@@ -387,8 +387,12 @@ async def test_pending_costar_male_but_protected_stays_pending(repo: Repository)
     from amane.config import HotSettings
     from amane.reviews.rejudge.costar import CostarRejudger
 
-    trans = {"avbase": {"tags": ["ニューハーフ"], "title": "題"}}  # 变性题材 (取自快照, 与刮削同一口径)
-    marked = {"avbase": {"placeholder_values": {"actor_marks": ["大沢真司3:TS"]}}}  # 来源的演员标记
+    trans: dict[str, dict[str, object]] = {
+        "avbase": {"tags": ["ニューハーフ"], "title": "題"}
+    }  # 变性题材 (取自快照, 与刮削同一口径)
+    marked: dict[str, dict[str, object]] = {
+        "avbase": {"placeholder_values": {"actor_marks": ["大沢真司3:TS"]}}
+    }  # 来源的演员标记
     for raw, name, number in ((trans, "大沢真司", "RQ-5"), ({}, "大沢真司[TS]", "RQ-6"), (marked, "大沢真司3", "RQ-7")):
         meta_id, _, _ = await _recheck_setup(repo, number, with_file=True, entry_name=name)
         if raw:
