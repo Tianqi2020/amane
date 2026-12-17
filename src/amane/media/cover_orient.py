@@ -105,3 +105,19 @@ async def cached_sizes(store: ResourceStore, urls: Sequence[str]) -> dict[str, S
         path = await store.resolve(url)
         out[url] = await asyncio.to_thread(probe_oriented_size, path) if path is not None else None
     return out
+
+
+async def crop_source(store: ResourceStore, poster_urls: Sequence[str], thumb_urls: Sequence[str]) -> str | None:
+    """手动裁海报该从哪张图裁: 当前海报的裁切来源 (资源 meta 的 ``src``) → 第一张竖图 → ``thumb_urls[0]``.
+
+    fanart 主选提前成横图之后, ``thumb_urls[0]`` 不再是自动海报的裁切来源 (那是竖的正面图); 竖图判断只读缓存, 不联网."""
+    if poster_urls:
+        record = await store.get_by_url(poster_urls[0])
+        meta = record.meta if record is not None else None
+        if isinstance(meta, dict) and meta.get("op") == "crop" and isinstance(src := meta.get("src"), str) and src:
+            return src
+    sizes = await cached_sizes(store, thumb_urls)
+    for url in thumb_urls:
+        if orientation_of(sizes.get(url)) is Orientation.PORTRAIT:
+            return url
+    return thumb_urls[0] if thumb_urls else None
