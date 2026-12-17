@@ -77,11 +77,16 @@ class ForumAuto:
                 return None
             task_id = await self._enqueue()
             if task_id is not None:
-                self._clear_retry()
+                self._drop_retry()
             return task_id
         self._next = next_run_at(cfg.cron, now)
-        self._clear_retry()  # 下一次定时到了: 它取代还没做的重试
+        self._drop_retry()  # 下一次定时到了: 它取代还没做的重试 (连续推迟的计时不清, 由处理器在真正没被推迟时清)
         return await self._enqueue()
+
+    def _drop_retry(self) -> None:
+        """只作废重试时刻; ``deferred_since`` 留给处理器 (入队的任务可能又被推迟)."""
+        if self._hub is not None:
+            self._hub.retry_at = None
 
     def _clear_retry(self) -> None:
         if self._hub is not None:
