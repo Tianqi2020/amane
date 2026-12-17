@@ -6418,6 +6418,26 @@ export type IdentityDurationGap = {
 };
 
 /**
+ * IdentityMgsEdition
+ *
+ * MGS 配信页的片长说明: DMM 只有 DVD 片长, 文件常是 MGS 配信版 (带特典, 更长). ``matched`` 为真 = 文件时长对上了 MGS 片长.
+ */
+export type IdentityMgsEdition = {
+    /**
+     * Site
+     */
+    site: string;
+    /**
+     * Runtime
+     */
+    runtime: number;
+    /**
+     * Matched
+     */
+    matched: boolean;
+};
+
+/**
  * IdentityResolution
  */
 export type IdentityResolution = 'confirmed' | 'nfo' | 'online' | 'recheck_passed';
@@ -6509,6 +6529,7 @@ export type IdentityReviewItem = {
      */
     differences: Array<IdentityDifference>;
     duration_gap?: IdentityDurationGap | null;
+    mgs_edition?: IdentityMgsEdition | null;
     /**
      * Updated At
      */
@@ -15643,13 +15664,13 @@ export type ScrapingConfig = {
      * Content Routes
      */
     content_routes?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Preferred Sites
      */
     preferred_sites?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Preferred Fields
@@ -15661,7 +15682,7 @@ export type ScrapingConfig = {
      * Rescue Routes
      */
     rescue_routes?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Costar Supplement
@@ -15715,13 +15736,13 @@ export type ScrapingConfig = {
      * Field Priority
      */
     field_priority?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Field Blacklist
      */
     field_blacklist?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Title Noise Patterns
@@ -16456,6 +16477,11 @@ export type SeriesGapsResponse = {
 };
 
 /**
+ * SeriesKindSource
+ */
+export type SeriesKindSource = 'rule' | 'llm' | 'manual';
+
+/**
  * SeriesRefreshResult
  */
 export type SeriesRefreshResult = {
@@ -16491,6 +16517,42 @@ export type SeriesRefreshResult = {
      * Images Not Found
      */
     images_not_found?: number;
+    /**
+     * Kind Counts
+     */
+    kind_counts?: {
+        [key: string]: number;
+    };
+    /**
+     * Kind Changed
+     */
+    kind_changed?: number;
+    /**
+     * Kind Rule
+     */
+    kind_rule?: number;
+    /**
+     * Kind Asked
+     */
+    kind_asked?: number;
+    /**
+     * Kind Adopted
+     */
+    kind_adopted?: number;
+    /**
+     * Links Removed
+     */
+    links_removed?: {
+        [key: string]: number;
+    };
+    /**
+     * Link Samples
+     */
+    link_samples?: Array<string>;
+    /**
+     * Kind Unsure
+     */
+    kind_unsure?: number;
 };
 
 /**
@@ -16521,6 +16583,24 @@ export type SeriesRefreshSubmission = {
      * 刷新后把该系列的清单设为已订阅; 只能与 series_id 同用
      */
     subscribe?: boolean;
+    /**
+     * Reclassify
+     *
+     * 只重新判定清单作品的种类 (正片 / 分割版 / 合集 / 重发 / 版本), 不联网刷新清单; 不给 catalog_id 就处理全部清单
+     */
+    reclassify?: boolean;
+    /**
+     * Prune Links
+     *
+     * 只清理无效的系列-清单关联 (系列没有影片、指向已删系列或清单、联动作品错挂), 不联网刷新; 不能与其它目标同用
+     */
+    prune_links?: boolean;
+    /**
+     * Dry Run
+     *
+     * 只算不写 (也不问大模型), 结果里给出各种类的数量或将清掉的关联数; 只能与 reclassify / prune_links 同用
+     */
+    dry_run?: boolean;
     /**
      * Type
      */
@@ -16622,6 +16702,10 @@ export type SeriesWorkEdition = {
  */
 export type SeriesWorkItem = {
     /**
+     * Id
+     */
+    id: number;
+    /**
      * Number
      */
     number: string;
@@ -16678,6 +16762,16 @@ export type SeriesWorkItem = {
      * Limited
      */
     limited: boolean;
+    kind: SeriesWorkKind;
+    kind_source: SeriesKindSource | null;
+    /**
+     * Kind Of
+     */
+    kind_of: string | null;
+    /**
+     * Kind Reason
+     */
+    kind_reason: string | null;
     /**
      * Edition Of
      */
@@ -16690,6 +16784,46 @@ export type SeriesWorkItem = {
      * Other Editions
      */
     other_editions: Array<SeriesWorkEdition>;
+};
+
+/**
+ * SeriesWorkKind
+ *
+ * 清单作品的种类 (落库). 非正片默认在系列页与缺片统计里隐藏; 影片自己的系列字段不受影响.
+ */
+export type SeriesWorkKind = 'original' | 'split' | 'compilation' | 'reissue' | 'edition';
+
+/**
+ * SeriesWorkKindRequest
+ */
+export type SeriesWorkKindRequest = {
+    kind: SeriesWorkKind | null;
+    /**
+     * Original
+     *
+     * 原片番号 (分割版 / 重发 / 版本时可填)
+     */
+    original?: string | null;
+};
+
+/**
+ * SeriesWorkKindResponse
+ */
+export type SeriesWorkKindResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    kind: SeriesWorkKind;
+    kind_source: SeriesKindSource | null;
+    /**
+     * Kind Of
+     */
+    kind_of: string | null;
+    /**
+     * Kind Reason
+     */
+    kind_reason: string | null;
 };
 
 /**
@@ -17031,7 +17165,7 @@ export type SiteGapsResponse = {
  *
  * 爬虫站点名称 (影片与演员源共用).
  */
-export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_official' | 'wikipedia' | 'xcity';
+export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'wikipedia' | 'xcity';
 
 /**
  * SiteOutcomeKind
@@ -29593,7 +29727,14 @@ export type GetSeriesCatalogBySeriesData = {
          */
         series_id: number;
     };
-    query?: never;
+    query?: {
+        /**
+         * Include Hidden
+         *
+         * 是否带上非正片 (分割版、合集、重发、各种版本); 不带时 works 只有正片, counts 不变
+         */
+        include_hidden?: boolean;
+    };
     url: '/api/series-catalogs/by-series/{series_id}';
 };
 
@@ -29614,6 +29755,36 @@ export type GetSeriesCatalogBySeriesResponses = {
 };
 
 export type GetSeriesCatalogBySeriesResponse = GetSeriesCatalogBySeriesResponses[keyof GetSeriesCatalogBySeriesResponses];
+
+export type SetSeriesWorkKindData = {
+    body: SeriesWorkKindRequest;
+    path: {
+        /**
+         * Work Id
+         */
+        work_id: number;
+    };
+    query?: never;
+    url: '/api/series-catalogs/works/{work_id}/kind';
+};
+
+export type SetSeriesWorkKindErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SetSeriesWorkKindError = SetSeriesWorkKindErrors[keyof SetSeriesWorkKindErrors];
+
+export type SetSeriesWorkKindResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesWorkKindResponse;
+};
+
+export type SetSeriesWorkKindResponse = SetSeriesWorkKindResponses[keyof SetSeriesWorkKindResponses];
 
 export type MarkSeriesWorksSeenData = {
     body: SeriesSeenRequest;

@@ -11,6 +11,8 @@ from .duration import (
     explain_duration_gap,
     is_far_duration,
     judge_duration_group,
+    matching_site_runtimes,
+    mgs_runtime_sites,
 )
 from .file_info import (
     CONTENT_TYPE_VALUES,
@@ -103,7 +105,9 @@ __all__ = [
     "is_vr",
     "is_vr_tag",
     "judge_duration_group",
+    "matching_site_runtimes",
     "max_definition",
+    "mgs_runtime_sites",
     "mosaic_nature",
     "nfo_definition_label",
     "nominal_frame_rate",

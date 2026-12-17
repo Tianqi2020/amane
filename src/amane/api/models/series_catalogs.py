@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ...db.models import SeriesWorkStatus
+from ...db.models import SeriesKindSource, SeriesWorkKind, SeriesWorkStatus
 
 
 class SeriesCatalogSeries(BaseModel):
@@ -23,9 +23,9 @@ class SeriesCatalogCounts(BaseModel):
     new: int
     """上次刷新后新出现、用户还没标为已看的作品."""
     total: int
-    """不含限定版."""
+    """不含非正片."""
     limited: int
-    """FANZA 限定版 (DK / TK 开头、主作品也在清单里) 的部数, 不计入以上各项."""
+    """非正片的部数 (分割版、合集、重发、各种版本: FANZA 限定版、租赁版、蓝光版等), 不计入以上各项."""
 
 
 class SeriesCatalogItem(BaseModel):
@@ -72,6 +72,8 @@ class SeriesWorkEdition(BaseModel):
 
 
 class SeriesWorkItem(BaseModel):
+    id: int
+    """作品 id, 用于手动改种类."""
     number: str
     content_id: str | None
     title: str | None
@@ -93,13 +95,34 @@ class SeriesWorkItem(BaseModel):
     in_source: bool
     """来源 (DMM / r18) 本次仍给出该作品; 否则为已下架或改号."""
     limited: bool
-    """其它发行形态 (FANZA 限定版 / 蓝光 / DOD / 限定套装): 不计数、不进「刮削缺的全部」, 前端默认折叠."""
+    """非正片 (种类不是 ``original``, 或其它发行形态: FANZA 限定版 / 蓝光 / DOD / 限定套装): 不计数、不进「刮削缺的全部」, 前端默认折叠."""
+    kind: SeriesWorkKind
+    """作品种类; 非 ``original`` 一定 ``limited``."""
+    kind_source: SeriesKindSource | None
+    """种类的判定来源; 没判过为空."""
+    kind_of: str | None
+    """原片番号 (分割版 / 重发 / 版本; 找得到时)."""
+    kind_reason: str | None
     edition_of: str | None
     """本作品是这个基础番号的其它发行形态 (基础番号不一定在清单里: 标题带形态标记也算, 此时该番号没有对应作品)."""
     edition_form: str | None
     """形态: ``bluray`` / ``dod`` / ``ec`` / ``limited`` / ``bonus`` / ``rental``; 不是其它形态时为 None."""
     other_editions: list[SeriesWorkEdition]
     """本作品的其它发行形态."""
+
+
+class SeriesWorkKindRequest(BaseModel):
+    kind: SeriesWorkKind | None
+    """人工指定的种类; 空表示撤销人工分类, 下次分类时重判."""
+    original: str | None = Field(default=None, description="原片番号 (分割版 / 重发 / 版本时可填)")
+
+
+class SeriesWorkKindResponse(BaseModel):
+    id: int
+    kind: SeriesWorkKind
+    kind_source: SeriesKindSource | None
+    kind_of: str | None
+    kind_reason: str | None
 
 
 class SeriesCatalogDetailResponse(SeriesCatalogItem):

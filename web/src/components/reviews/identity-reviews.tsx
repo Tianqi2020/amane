@@ -261,6 +261,23 @@ function DurationDifference({ item }: { item: IdentityReviewItem }) {
           actual: show(diff?.online ?? null),
         })}
       </Text>
+      {item.mgs_edition != null && (
+        <Group gap="xs" wrap="wrap">
+          {item.mgs_edition.matched && (
+            <Badge size="sm" variant="light" color={toneColor("success")}>
+              {t("identity.mgsEdition.badge")}
+            </Badge>
+          )}
+          <Text size="sm">
+            {t(
+              item.mgs_edition.matched
+                ? "identity.mgsEdition.matched"
+                : "identity.mgsEdition.unmatched",
+              { runtime: item.mgs_edition.runtime },
+            )}
+          </Text>
+        </Group>
+      )}
       {item.duration_gap != null && (
         <Text size="sm">
           {t(

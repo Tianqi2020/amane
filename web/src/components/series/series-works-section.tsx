@@ -5,16 +5,25 @@ import {
   Card,
   Group,
   Loader,
+  Menu,
   SimpleGrid,
   Stack,
   Switch,
   Text,
   Title,
+  Tooltip,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconBell, IconBellCheck, IconCheck, IconDownload, IconRefresh } from "@tabler/icons-react";
+import {
+  IconBell,
+  IconBellCheck,
+  IconCheck,
+  IconDownload,
+  IconRefresh,
+  IconTag,
+} from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ParseKeys } from "i18next";
+import type { ParseKeys, TFunction } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -22,9 +31,11 @@ import {
   getSeriesCatalogBySeriesOptions,
   markSeriesWorksSeenMutation,
   setSeriesSubscriptionMutation,
+  setSeriesWorkKindMutation,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { SeriesWorkItem, SeriesWorkStatus } from "@/client/types.gen";
+import type { SeriesWorkItem, SeriesWorkKind, SeriesWorkStatus } from "@/client/types.gen";
+import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
 import { formatReleaseYearMonth } from "@/lib/format-release";
@@ -44,19 +55,37 @@ const STATUS_I18N_KEY = exhaustiveRecord<SeriesWorkStatus>()({
   missing: "status.missing",
 } as const satisfies Record<SeriesWorkStatus, ParseKeys<"seriesGaps">>);
 
+const KINDS = [
+  "original",
+  "split",
+  "compilation",
+  "reissue",
+  "edition",
+] as const satisfies readonly SeriesWorkKind[];
+
 /** 缺片且来源仍给出的作品才允许刮削; 来源已无的与限定版不计入「缺的全部」. */
 function isScrapable(work: SeriesWorkItem): boolean {
   return work.status === "missing" && work.in_source && !work.limited;
+}
+
+/** 非正片的角标文字: 「分割版 · 原片 DVDMS-098」「合集」「重发 · 原片 …」「版本」. */
+function kindBadgeText(work: SeriesWorkItem, t: TFunction<"seriesGaps">): string {
+  const name = t(`kind.${work.kind}`);
+  return work.kind_of ? t("kindOf", { kind: name, number: work.kind_of }) : name;
 }
 
 function WorkCard({
   work,
   onScrape,
   scraping,
+  onSetKind,
+  kindPending,
 }: {
   work: SeriesWorkItem;
   onScrape: (number: string) => void;
   scraping: boolean;
+  onSetKind: (work: SeriesWorkItem, kind: SeriesWorkKind | null) => void;
+  kindPending: boolean;
 }) {
   const { t } = useTranslation("seriesGaps");
   const release = formatReleaseYearMonth(work.release);
@@ -68,12 +97,25 @@ function WorkCard({
           <Badge size="sm" color={STATUS_COLOR[work.status]} variant="filled">
             {t(STATUS_I18N_KEY[work.status])}
           </Badge>
-          {work.limited && (
-            <Badge size="sm" color="grape" variant="filled">
-              {work.edition_form
-                ? t(`edition.${work.edition_form}`, { defaultValue: t("limited") })
-                : t("limited")}
-            </Badge>
+          {work.kind !== "original" ? (
+            <Tooltip
+              label={work.kind_reason ?? ""}
+              disabled={!work.kind_reason}
+              multiline
+              maw={320}
+            >
+              <Badge size="sm" color="grape" variant="filled">
+                {kindBadgeText(work, t)}
+              </Badge>
+            </Tooltip>
+          ) : (
+            work.limited && (
+              <Badge size="sm" color="grape" variant="filled">
+                {work.edition_form
+                  ? t(`edition.${work.edition_form}`, { defaultValue: t("limited") })
+                  : t("limited")}
+              </Badge>
+            )
           )}
           {work.is_new && (
             <Badge size="sm" color="yellow" variant="filled" autoContrast>
@@ -97,6 +139,34 @@ function WorkCard({
               {release}
             </Text>
           )}
+          <Menu position="bottom-end" withinPortal>
+            <Menu.Target>
+              <HintedActionIcon
+                variant="subtle"
+                size="sm"
+                color="gray"
+                loading={kindPending}
+                label={t("kindMenu.title")}
+              >
+                <IconTag size={14} />
+              </HintedActionIcon>
+            </Menu.Target>
+            <Menu.Dropdown>
+              <Menu.Label>{t("kindMenu.title")}</Menu.Label>
+              {KINDS.map((kind) => (
+                <Menu.Item
+                  key={kind}
+                  fw={work.kind === kind ? 700 : undefined}
+                  onClick={() => onSetKind(work, kind)}
+                >
+                  {t(`kind.${kind}`)}
+                </Menu.Item>
+              ))}
+              {work.kind_source === "manual" && (
+                <Menu.Item onClick={() => onSetKind(work, null)}>{t("kindMenu.reset")}</Menu.Item>
+              )}
+            </Menu.Dropdown>
+          </Menu>
         </Group>
         {work.title && (
           <Text size="xs" lineClamp={2}>
@@ -170,6 +240,14 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
               : t("subscriptions.unsubscribedDone"),
         color: "teal",
       });
+    },
+    onError,
+  });
+  const setKind = useMutation({
+    ...setSeriesWorkKindMutation(),
+    onSuccess: () => {
+      invalidateSeriesQueries(queryClient);
+      notifications.show({ message: t("kindMenu.done"), color: "teal" });
     },
     onError,
   });
@@ -294,6 +372,13 @@ export function SeriesWorksSection({ seriesId }: { seriesId: number }) {
               work={work}
               scraping={scrape.isPending}
               onScrape={(number) => scrapeNumbers([number])}
+              onSetKind={(target, kind) =>
+                setKind.mutate({
+                  path: { work_id: target.id },
+                  body: { kind, original: kind === null ? null : target.kind_of },
+                })
+              }
+              kindPending={setKind.isPending && setKind.variables?.path.work_id === work.id}
             />
           ))}
         </SimpleGrid>

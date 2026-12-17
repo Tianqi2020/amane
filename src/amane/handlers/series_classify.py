@@ -1,0 +1,283 @@
+"""系列清单作品分类: 把清单里的分割版、合集、重发与各种版本标出来, 默认从系列页与缺片统计里隐藏. (fork)
+
+规则在 ``crawlers/series_kinds.py`` (确定性), 拿不准的作品问大模型 (``llm/series_kind.py``). 只写清单表的种类相关列, 不动影片、不动媒体库文件.
+
+- 每次分类整个清单重新跑一遍规则 (原片、基础番号在不在清单里是判定依据, 新作品会改变旧作品的结果), 规则定下的直接写入, 规则不再成立的退回正片;
+- 大模型只问「规则拿不准、且还没有当前规则版本的大模型答复」的作品; 把握度达到 0.8 (本模块固定, 不随调查重的门槛变) 才采用非正片的答复,
+  不够的按正片显示, 理由留着; 没配大模型或请求失败时拿不准的一律按正片, 下次分类再问;
+- 人工改过的 (``manual``) 不覆盖. ``dry_run`` 只算不写 (也不问大模型, 只数出要问的部数).
+"""
+
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import structlog
+
+from ..crawlers.series_kinds import (
+    BEST_CATEGORY_IDS,
+    LONG_CATEGORY_IDS,
+    LONG_RUNTIME_MINS,
+    RULE_VERSION,
+    KindEntry,
+    SeriesKindCase,
+    classify_kinds,
+)
+from ..db.models import SeriesCatalogWork, SeriesKindSource, SeriesWorkKind
+from ..db.repos import WorkKindUpdate, WorkTraitsUpdate
+from ..llm.series_kind import KindQuestion, KindRuling, SeriesKindJudge, batch_questions
+
+if TYPE_CHECKING:
+    from ..crawlers.series import SeriesCatalogSource
+    from ..db.repository import Repository
+
+logger = structlog.get_logger()
+
+__all__ = ["ClassifyReport", "SeriesKindClassifier"]
+
+
+@dataclass
+class ClassifyReport:
+    catalogs: int = 0
+    works: int = 0
+    kinds: Counter[str] = field(default_factory=Counter)
+    """分类后各种类的作品数 (含人工分类的与大模型此前判定的)."""
+    rule: int = 0
+    """规则定下的非正片数."""
+    asked: int = 0
+    """送给大模型的作品数 (dry_run 时是将要送的部数)."""
+    adopted: int = 0
+    """大模型答复被采用的非正片数."""
+    low_confidence: int = 0
+    """大模型判了非正片但把握度不够、按正片显示的部数."""
+    unavailable: int = 0
+    """规则拿不准、却没问到大模型 (没配、请求失败、答漏) 而按正片显示的部数."""
+    changed: int = 0
+    """种类或原片有变化的作品数."""
+    traits_fetched: int = 0
+    """本次从 r18dev 取到片长与分类的作品数."""
+
+    def add(self, other: ClassifyReport) -> None:
+        self.catalogs += other.catalogs
+        self.works += other.works
+        self.kinds.update(other.kinds)
+        self.rule += other.rule
+        self.asked += other.asked
+        self.adopted += other.adopted
+        self.low_confidence += other.low_confidence
+        self.unavailable += other.unavailable
+        self.changed += other.changed
+        self.traits_fetched += other.traits_fetched
+
+
+@dataclass
+class _Pending:
+    row: SeriesCatalogWork
+    case: SeriesKindCase
+    question: KindQuestion
+
+
+def _labels(entry: KindEntry) -> tuple[str, ...]:
+    out: list[str] = []
+    if BEST_CATEGORY_IDS.intersection(entry.category_ids):
+        out.append("ベスト・総集編分类")
+    if LONG_CATEGORY_IDS.intersection(entry.category_ids) or (entry.runtime_mins or 0) >= LONG_RUNTIME_MINS:
+        out.append("4 小时以上")
+    return tuple(out)
+
+
+def _same(row: SeriesCatalogWork, update: WorkKindUpdate) -> bool:
+    return (row.kind, row.kind_source, row.kind_reason, row.kind_of, row.kind_version) == (
+        update.kind,
+        update.source,
+        update.reason,
+        update.of,
+        update.version,
+    )
+
+
+def _moved(row: SeriesCatalogWork, update: WorkKindUpdate) -> bool:
+    """种类或原片变了 (只是来源、理由或版本号更新不算变化)."""
+    return (row.kind, row.kind_of) != (update.kind, update.of)
+
+
+class SeriesKindClassifier:
+    def __init__(
+        self, repo: Repository, judge: SeriesKindJudge | None = None, min_confidence: Callable[[], float] = lambda: 0.8
+    ) -> None:
+        self._repo = repo
+        self._judge = judge
+        self._min_confidence = min_confidence
+
+    async def classify(
+        self, catalog_ids: Sequence[int], source: SeriesCatalogSource | None, *, dry_run: bool = False
+    ) -> ClassifyReport:
+        report = ClassifyReport()
+        updates: list[WorkKindUpdate] = []
+        pending: list[_Pending] = []
+        for catalog_id in catalog_ids:
+            catalog = await self._repo.get_series_catalog(catalog_id)
+            if catalog is None:
+                continue
+            report.catalogs += 1
+            rows = await self._repo.list_series_catalog_works(catalog_id)
+            await self._fill_traits(rows, source, report, dry_run=dry_run)
+            self._plan(catalog.name, rows, report, updates, pending)
+        await self._ask(pending, report, updates, dry_run=dry_run)
+        if not dry_run:
+            await self._repo.apply_series_work_kinds(updates)
+        return report
+
+    async def _fill_traits(
+        self,
+        rows: list[SeriesCatalogWork],
+        source: SeriesCatalogSource | None,
+        report: ClassifyReport,
+        *,
+        dry_run: bool,
+    ) -> None:
+        """还没取过片长与分类的作品去 r18dev 取 (``rows`` 就地更新, 非 dry_run 时落库); 没配 r18dev 就只按标题规则."""
+        # 没有片长的每次分类都再取 (本地镜像的批量查询, 很便宜): 镜像第一次没有、后来补上的作品不会永远没有片长,
+        # 否则片长缺失会让分割版只能交大模型.
+        todo = [row for row in rows if row.content_id and (not row.traits_checked or row.runtime_mins is None)]
+        if not todo or source is None:
+            return
+        found = await source.work_traits([row.content_id for row in todo if row.content_id])
+        if found is None:
+            return
+        saved: list[WorkTraitsUpdate] = []
+        for row in todo:
+            traits = found.get(row.content_id or "")
+            if traits is None:
+                if row.traits_checked:
+                    continue  # 已取过、这次镜像仍没有: 不动已有的片长与分类, 也不重写
+                row.runtime_mins, row.category_ids = None, []
+            else:
+                row.runtime_mins = traits.runtime_mins if traits.runtime_mins is not None else row.runtime_mins
+                row.category_ids = list(traits.category_ids)
+                report.traits_fetched += 1
+            row.traits_checked = True
+            if row.id is not None:
+                saved.append(WorkTraitsUpdate(row.id, row.runtime_mins, row.category_ids))
+        if not dry_run:
+            await self._repo.save_series_work_traits(saved)
+
+    def _plan(
+        self,
+        series_name: str,
+        rows: list[SeriesCatalogWork],
+        report: ClassifyReport,
+        updates: list[WorkKindUpdate],
+        pending: list[_Pending],
+    ) -> None:
+        entries = [
+            KindEntry(r.number, r.content_id, r.title, r.release, r.runtime_mins, tuple(r.category_ids or ()))
+            for r in rows
+        ]
+        by_number = {e.number: e for e in entries}
+        outcome = classify_kinds(entries, series_name)
+        for row in rows:
+            report.works += 1
+            if row.id is None:
+                continue
+            if row.kind_source is SeriesKindSource.MANUAL:
+                report.kinds[row.kind.value] += 1
+                continue
+            verdict = outcome.verdicts.get(row.number)
+            case = outcome.cases.get(row.number)
+            kept_llm = row.kind_source is SeriesKindSource.LLM and row.kind_version == RULE_VERSION
+            if verdict is not None:
+                report.rule += 1
+                target = WorkKindUpdate(
+                    row.id, verdict.kind, SeriesKindSource.RULE, verdict.reason, verdict.of, RULE_VERSION
+                )
+            elif kept_llm:
+                report.kinds[row.kind.value] += 1
+                continue
+            elif case is not None:
+                entry = by_number[row.number]
+                origin = by_number.get(case.origin) if case.origin else None
+                question = KindQuestion(
+                    number=row.number,
+                    title=row.title or "",
+                    series=series_name,
+                    why=case.why,
+                    release=row.release,
+                    runtime_mins=row.runtime_mins,
+                    labels=_labels(entry),
+                    origin=case.origin,
+                    origin_title=origin.title if origin else None,
+                    origin_release=origin.release if origin else None,
+                    origin_runtime_mins=origin.runtime_mins if origin else None,
+                )
+                pending.append(_Pending(row, case, question))
+                continue
+            else:
+                target = WorkKindUpdate(row.id, SeriesWorkKind.ORIGINAL, None, None, None, RULE_VERSION)
+            report.kinds[target.kind.value] += 1
+            if not _same(row, target):
+                updates.append(target)
+                report.changed += _moved(row, target)
+
+    async def _ask(
+        self, pending: list[_Pending], report: ClassifyReport, updates: list[WorkKindUpdate], *, dry_run: bool
+    ) -> None:
+        by_question = {id(p.question): p for p in pending}
+        rulings: dict[int, KindRuling] = {}
+        if self._judge is not None and dry_run:
+            report.asked = len(pending)
+        elif self._judge is not None:
+            for batch in batch_questions([p.question for p in pending]):
+                report.asked += len(batch)
+                answer = await self._judge.judge(batch)
+                if answer is None:
+                    continue
+                by_number = {q.number: q for q in batch}
+                for ruling in answer:
+                    question = by_number.get(ruling.number)
+                    if question is not None:
+                        rulings[id(question)] = ruling
+        threshold = self._min_confidence()
+        for key, item in by_question.items():
+            row = item.row
+            assert row.id is not None
+            ruling = rulings.get(key)
+            if ruling is None:
+                if not (dry_run and self._judge is not None):  # 预演不问大模型, 要问的部数记在 asked
+                    report.unavailable += 1
+                report.kinds[SeriesWorkKind.ORIGINAL.value] += 1
+                target = WorkKindUpdate(
+                    row.id, SeriesWorkKind.ORIGINAL, SeriesKindSource.RULE, f"待大模型判定 ({item.case.why})", None, 0
+                )
+            elif ruling.kind is not SeriesWorkKind.ORIGINAL and ruling.confidence >= threshold:
+                report.adopted += 1
+                report.kinds[ruling.kind.value] += 1
+                target = WorkKindUpdate(
+                    row.id,
+                    ruling.kind,
+                    SeriesKindSource.LLM,
+                    f"大模型 (把握 {ruling.confidence:.2f}): {ruling.reason}",
+                    ruling.original,
+                    RULE_VERSION,
+                )
+            else:
+                low = ruling.kind is not SeriesWorkKind.ORIGINAL
+                report.low_confidence += 1 if low else 0
+                report.kinds[SeriesWorkKind.ORIGINAL.value] += 1
+                note = (
+                    f"大模型判 {ruling.kind.value} 但把握 {ruling.confidence:.2f} 低于 {threshold:.2f}, 按正片"
+                    if low
+                    else f"大模型判正片 (把握 {ruling.confidence:.2f})"
+                )
+                target = WorkKindUpdate(
+                    row.id,
+                    SeriesWorkKind.ORIGINAL,
+                    SeriesKindSource.LLM,
+                    f"{note}: {ruling.reason}",
+                    None,
+                    RULE_VERSION,
+                )
+            if not _same(row, target):
+                updates.append(target)
+                report.changed += _moved(row, target)

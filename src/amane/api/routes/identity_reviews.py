@@ -26,6 +26,7 @@ from ..models.identity_reviews import (
     IdentityAction,
     IdentityDifference,
     IdentityDurationGap,
+    IdentityMgsEdition,
     IdentityResolveRequest,
     IdentityResolveResponse,
     IdentityReviewItem,
@@ -56,6 +57,7 @@ def _item(review: IdentityReview, *, number: str, title: str | None, path: str) 
         difference_reasons=list(review.difference_reasons),
         differences=[IdentityDifference.model_validate(d) for d in review.differences if not d.get("context")],
         duration_gap=_duration_gap(review),
+        mgs_edition=_mgs_edition(review),
         updated_at=review.updated_at,
     )
 
@@ -69,6 +71,19 @@ def _duration_gap(review: IdentityReview) -> IdentityDurationGap | None:
                 return IdentityDurationGap.model_validate(item)
             except ValidationError:
                 logger.warning("bad duration_gap detail ignored", review_id=review.id)
+                return None
+    return None
+
+
+def _mgs_edition(review: IdentityReview) -> IdentityMgsEdition | None:
+    if review.kind is not IdentityReviewKind.DURATION:
+        return None
+    for item in review.differences:
+        if item.get("context") == "mgs_edition":
+            try:
+                return IdentityMgsEdition.model_validate(item)
+            except ValidationError:
+                logger.warning("bad mgs_edition detail ignored", review_id=review.id)
                 return None
     return None
 

@@ -22,6 +22,7 @@ def _source() -> AsyncMock:
     source = AsyncMock(spec=SeriesCatalogSource)
     source.r18_series.return_value = None
     source.dmm_series.return_value = None
+    source.work_traits.return_value = None  # 没配 r18 镜像: 分类只按标题规则
     source.list_works.return_value = [SeriesWork(number="A-1"), SeriesWork(number="A-2")]
     return source
 
@@ -467,3 +468,70 @@ async def test_refresh_downloads_library_works_without_cover(repo: Repository) -
     await handler.handle(SeriesRefreshPayload())
 
     assert images.numbers == ["A-1", "A-2"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_collab_series_is_not_linked_to_the_other_series_catalog(repo: Repository) -> None:
+    """联动作品: 系列名对不上、且该清单已有名字对得上的本地系列, 就不关联, 记为未解析."""
+    await repo.upsert_metadata("AAA-001", series="一般男女モニタリングAV")
+    await repo.upsert_metadata("AAA-002", series="マジックミラー便／MM便")
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    await repo.link_series_catalog(refs["一般男女モニタリングAV"], "718", "一般男女モニタリングAV")
+    source = _source()
+    source.r18_series.return_value = SeriesRef(id="718", name="一般男女モニタリングAV")
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload(series_id=refs["マジックミラー便／MM便"]))
+
+    assert result.success and result.result is not None
+    assert (result.result.resolved, result.result.unresolved) == (0, 1)
+    assert await repo.get_series_catalog_id(refs["マジックミラー便／MM便"]) is None
+    assert "联动作品" in (await repo.get_series_link_error(refs["マジックミラー便／MM便"]) or "")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_prune_links_task_previews_then_cleans(repo: Repository) -> None:
+    await repo.upsert_metadata("AAA-001", series="一般男女モニタリングAV")
+    await repo.upsert_metadata("AAA-002", series="マジックミラー便／MM便")
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    for name in refs:
+        await repo.link_series_catalog(refs[name], "718", "一般男女モニタリングAV")
+    source = _source()
+    handler = _handler(repo, source)
+
+    preview = await handler.handle(SeriesRefreshPayload(prune_links=True, dry_run=True))
+    assert preview.result is not None and preview.result.links_removed == {"foreign": 1}
+    assert await repo.get_series_catalog_id(refs["マジックミラー便／MM便"]) is not None
+
+    done = await handler.handle(SeriesRefreshPayload(prune_links=True))
+    assert done.result is not None and done.result.links_removed == {"foreign": 1}
+    assert await repo.get_series_catalog_id(refs["マジックミラー便／MM便"]) is None
+    source.list_works.assert_not_called()
+
+
+def test_payload_prune_links_validation() -> None:
+    assert SeriesRefreshPayload(prune_links=True, dry_run=True).prune_links
+    for kwargs in ({"prune_links": True, "reclassify": True}, {"prune_links": True, "catalog_id": 1}):
+        with pytest.raises(ValidationError):
+            SeriesRefreshPayload(**kwargs)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_full_refresh_skips_orphan_catalogs_and_settled_collab_series(repo: Repository) -> None:
+    """全量刷新: 没有关联也没订阅的孤儿清单不联网; 已判为联动作品的系列不重复解析."""
+    await repo.upsert_metadata("AAA-001", series="一般男女モニタリングAV")
+    await repo.upsert_metadata("AAA-002", series="マジックミラー便／MM便")
+    refs = {ref.name: ref.id for ref in await repo.list_series_without_catalog()}
+    kept = await repo.link_series_catalog(refs["一般男女モニタリングAV"], "718", "一般男女モニタリングAV")
+    orphan = await repo.link_series_catalog(refs["マジックミラー便／MM便"], "149", "孤儿清单")
+    # 改记为未解析后, 清单 149 没有任何本地系列关联了 (孤儿).
+    await repo.mark_series_unresolved(refs["マジックミラー便／MM便"], "疑为联动作品: 名字与 DMM 系列对不上")
+    source = _source()
+    source.r18_series.return_value = SeriesRef(id="718", name="一般男女モニタリングAV")
+
+    result = await _handler(repo, source).handle(SeriesRefreshPayload())
+
+    assert result.success and result.result is not None
+    source.r18_series.assert_not_called()  # 联动作品不再解析
+    assert [call.args[0] for call in source.list_works.await_args_list] == ["718"]
+    assert kept.id is not None and orphan.id is not None
+    assert result.result.refreshed == 1

@@ -72,6 +72,7 @@ class SiteName(StrEnum):
     THEPORNDB = "theporndb"
     WAAP = "waap"
     WAYBACK_DMM = "wayback_dmm"
+    WAYBACK_MGSTAGE = "wayback_mgstage"  # (fork) 网页存档里的 MGS 旧详情页 (只补片长)
     WAYBACK_OFFICIAL = "wayback_official"
     WIKIPEDIA = "wikipedia"
     XCITY = "xcity"

@@ -16,17 +16,18 @@ from dataclasses import dataclass
 
 from .work_number import canonical_number, limited_edition_numbers
 
+#: 前缀 tk / dk / k9 只在去掉后厂牌至少两个字母时才当前缀 (``TKI-005`` 的厂牌是 TKI, 不是 TK + I).
 #: 开头的门店码 (``1start371ec`` 的 ``1``, ``h_139doks630ta`` 的 ``h_139``): 不属于番号.
 _STORE = re.compile(r"^(?:[a-z]_\d+(?=[a-z])|\d+(?=[a-z]))")
 _CID = re.compile(
-    r"^(?P<pre>tk|dk|k9)?(?P<label>[a-z][a-z\d]*?)(?P<digits>\d{2,5})"
+    r"^(?P<pre>(?:tk|dk|k9)(?=[a-z][a-z\d]*?[a-z]\d))?(?P<label>[a-z][a-z\d]*?)(?P<digits>\d{2,5})"
     r"(?P<suf>(?:re)?(?:ec|bod|dod|ta|tk[a-z]))?(?P<tail>r?)$"
 )
 #: レンタル版 (租赁版): cid 是基础 cid 前加 ``r`` 后加 ``r`` (``1rsdmu931r`` 是 ``SDMU-931``), 内容同正片.
 _RENTAL = re.compile(r"^r(?P<label>[a-z][a-z\d]*?)(?P<digits>\d{2,5})r$")
 #: 号码写法里的 ``-EC`` 后缀 (``START-371-EC``); 无 content_id 时从番号取.
 _NUMBER = re.compile(
-    r"^(?P<pre>TK|DK|K9)?(?P<label>[A-Z][A-Z\d]*?)-?(?P<digits>\d{2,5})-?(?P<suf>EC|BOD|DOD|TA|TK[A-Z])?$"
+    r"^(?P<pre>(?:TK|DK|K9)(?=[A-Z][A-Z\d]*?[A-Z]-?\d))?(?P<label>[A-Z][A-Z\d]*?)-?(?P<digits>\d{2,5})-?(?P<suf>EC|BOD|DOD|TA|TK[A-Z])?$"
 )
 
 _TITLE_MARKERS = ("（BOD）", "（DOD）", "（ブルーレイディスク）", "【数量限定】", "【FANZA限定】", "(BOD)", "(DOD)")
