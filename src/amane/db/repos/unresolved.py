@@ -190,7 +190,31 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             col(FacetDedupReview.kind).in_(_BLOCKING_FACETS),
         )
         # 只有 1 个名字的待审是系列名自检的提示 (片名 / 番号当系列、过短), 没有可合并的写法, 不算被挡.
-        return [r for r in (await session.exec(stmt)).all() if len(r.names) >= 2 and self._facet_kind(r) in kinds]
+        rows = [r for r in (await session.exec(stmt)).all() if len(r.names) >= 2 and self._facet_kind(r) in kinds]
+        return await self._without_noop_merges(session, rows)
+
+    async def _without_noop_merges(
+        self, session: AsyncSession, reviews: list[FacetDedupReview]
+    ) -> list[FacetDedupReview]:  # (fork)
+        """有建议名、且除建议名以外的写法都没有影片挂着的待审: 把它们并进建议名不会改动任何一部片, 不挡落盘.
+
+        (没有建议名的待审、站点 id 核对的演员待审、大模型给的组 (用户可能选没有影片的那一边当标准名, 已落盘的片会被改名) 照旧挡.) 待审行本身还在, 审核页照常能处理."""
+        by_facet: dict[FacetKind, list[FacetDedupReview]] = defaultdict(list)
+        for review in reviews:
+            if (
+                review.suggested_canonical
+                and review.suggested_canonical in review.names
+                and review.source not in (FacetDedupSource.LLM, FacetDedupSource.SITE_ID)
+            ):
+                by_facet[review.kind].append(review)
+        noop: set[int] = set()
+        for facet, group in by_facet.items():
+            films = await self._facet_entity_films(session, facet, {n for r in group for n in r.names}, None)
+            for review in group:
+                others = [n for n in review.names if n != review.suggested_canonical]
+                if review.id is not None and not any(films.get(n) for n in others):
+                    noop.add(review.id)
+        return [r for r in reviews if r.id is None or r.id not in noop]
 
     @staticmethod
     def _facet_kind(review: FacetDedupReview) -> UnresolvedKind:
