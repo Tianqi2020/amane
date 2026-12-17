@@ -42,6 +42,8 @@ UHD_HEIGHT = 2160
 
 _DELUXE = re.compile(r"豪華版|完全版|完全保存版|ディレクターズカット")
 
+_NFO_SITE = "local_nfo"
+
 PRODUCT_KINDS = frozenset(EditionKind)
 
 
@@ -75,10 +77,15 @@ def _tolerance(reference: float) -> float:
     return max(LENGTH_TOLERANCE_MINUTES, reference * LENGTH_TOLERANCE_RATIO)
 
 
+def _evidence(snapshots: Mapping[str, MediaMetadata]) -> dict[str, MediaMetadata]:
+    """能当日期证据的快照: 旧 NFO (``local_nfo``) 不是可靠来源, 它的日期不参与版次判定."""
+    return {key: data for key, data in snapshots.items() if key.split(":", 1)[0] != _NFO_SITE}
+
+
 def _earliest(snapshots: Mapping[str, MediaMetadata]) -> date | None:
     days = [
         d
-        for data in snapshots.values()
+        for data in _evidence(snapshots).values()
         for value in (data.release_physical, data.release_digital, data.release)
         if (d := parse_date(value)) is not None
     ]
@@ -87,7 +94,7 @@ def _earliest(snapshots: Mapping[str, MediaMetadata]) -> date | None:
 
 def _earliest_physical(snapshots: Mapping[str, MediaMetadata]) -> date | None:
     """各快照声明的实体发售日里最早的 (至少两个快照有实体日才有比较的意义)."""
-    days = [d for data in snapshots.values() if (d := parse_date(data.release_physical)) is not None]
+    days = [d for data in _evidence(snapshots).values() if (d := parse_date(data.release_physical)) is not None]
     return min(days) if len(days) >= 2 else None
 
 
@@ -106,7 +113,7 @@ def _reissue_by_suffix_and_date(key: str, snapshots: Mapping[str, MediaMetadata]
         return False
     own = parse_date(data.release_physical) or parse_date(data.release_reissue) or parse_date(data.release)
     others = [parse_date(data.release_digital)]
-    for other_key, other in snapshots.items():
+    for other_key, other in _evidence(snapshots).items():
         if other_key != key:  # 同组的镜像 (r18dev) 也是原版的证据, 只排除自己
             others += [parse_date(other.release_physical), parse_date(other.release_digital), parse_date(other.release)]
     return late_enough_for_reissue(own, others)
