@@ -408,19 +408,31 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                     found.append((str(series), site, str(site_name), str(site_id).strip()))
         return found
 
-    async def list_series_name_sources(self) -> dict[str, set[str]]:
-        """(fork) 系列名 → 写了这个系列名 (与库里取值逐字一致) 的来源 (``Metadata.raw`` 的键: dmm、official、local_nfo 等); 只取快照里的值.
+    async def list_series_film_titles(self) -> dict[str, list[tuple[str, str | None, list[str]]]]:
+        """(fork) 系列名 → 它下面每部影片的 ``(番号, 发售日, 网上来源给的片名)``; 旧 NFO (``local_nfo`` / ``legacy_nfo``) 的片名不算.
 
-        系列查重用它看一个完整写法有没有旧 NFO (``local_nfo`` / ``legacy_nfo``) 以外的来源: 旧 NFO 只是库里原来的值, 不算独立证据."""
+        系列打码合并取名用: 看打码处在各片片名里实际填的是什么字、用完整写法的片与用打码写法的片谁先发售."""
         stmt = text(
-            "SELECT m.series, j.key FROM metadata AS m, json_each(m.raw) AS j "
-            "WHERE m.series IS NOT NULL AND json_valid(m.raw) AND json_extract(j.value, '$.series') = m.series"
+            "SELECT m.series, m.number, m.release, json_extract(j.value, '$.title') FROM metadata AS m, json_each(m.raw) AS j "
+            "WHERE m.series IS NOT NULL AND json_valid(m.raw) AND j.type = 'object' "
+            "AND j.key NOT IN ('local_nfo', 'legacy_nfo') AND json_extract(j.value, '$.title') IS NOT NULL"
         )
         async with self._session() as session:
             rows = (await (await session.connection()).execute(stmt)).all()
-        found: dict[str, set[str]] = {}
-        for series, site in rows:
-            found.setdefault(str(series), set()).add(str(site))
+            films = (
+                await (await session.connection()).execute(
+                    text("SELECT series, number, release FROM metadata WHERE series IS NOT NULL")
+                )
+            ).all()
+        titles: dict[tuple[str, str], list[str]] = {}
+        for series, number, _release, title in rows:
+            if isinstance(title, str) and title:
+                titles.setdefault((str(series), str(number)), []).append(title)
+        found: dict[str, list[tuple[str, str | None, list[str]]]] = {}
+        for series, number, release in films:
+            found.setdefault(str(series), []).append(
+                (str(number), str(release) if release else None, titles.get((str(series), str(number)), []))
+            )
         return found
 
     async def list_series_studios(self) -> dict[str, set[str]]:
