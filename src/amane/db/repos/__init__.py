@@ -52,6 +52,8 @@ from .series_catalogs import (
     SeriesRef,
     SeriesWorkRow,
     UnresolvedSeries,
+    WorkKindUpdate,
+    WorkTraitsUpdate,
 )
 from .series_folder_reviews import SeriesFolderReviewRow, SeriesFolderReviewsRepoMixin
 from .sources_backfill import BackfillMetadataRow, BackfillTaskRow, SourcesBackfillRepoMixin, TranslationCandidateRow
@@ -151,5 +153,7 @@ __all__ = [
     "UnresolvedSeries",
     "UnresolvedSummary",
     "WantedRow",
+    "WorkKindUpdate",
+    "WorkTraitsUpdate",
     "decisions_by_field",
 ]

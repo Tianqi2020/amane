@@ -1,0 +1,278 @@
+"""SERIES_REFRESH 的作品分类 (``handlers/series_classify.py``): 规则落库、大模型门槛与分批、人工不覆盖、预演不写、刷新后自动分类."""
+
+from collections.abc import Sequence
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic import ValidationError
+
+from amane.crawlers.factory import CrawlerFactory
+from amane.crawlers.models import SeriesWork
+from amane.crawlers.r18dev.models import R18WorkTraits
+from amane.crawlers.series import SeriesCatalogSource
+from amane.db.models import SeriesKindSource, SeriesWorkKind
+from amane.db.repository import Repository
+from amane.handlers import SeriesKindClassifier, SeriesRefreshHandler, SeriesRefreshPayload
+from amane.llm.series_kind import KindQuestion, KindRuling
+
+TITLE = "終電を逃した素人大学生限定 男女の友達同士が深夜のネットカフェで朝までハメ撮りSEXに挑戦！激イキ連続絶頂！"
+
+
+class _Judge:
+    """按番号给固定答复; 记下每次送来的批."""
+
+    def __init__(self, answers: dict[str, KindRuling] | None = None, *, fail: bool = False) -> None:
+        self.answers = answers or {}
+        self.fail = fail
+        self.batches: list[list[str]] = []
+
+    async def judge(self, questions: Sequence[KindQuestion]) -> list[KindRuling] | None:
+        self.batches.append([q.number for q in questions])
+        if self.fail:
+            return None
+        return [self.answers[q.number] for q in questions if q.number in self.answers]
+
+
+def _ruling(number: str, kind: SeriesWorkKind, confidence: float, original: str | None = None) -> KindRuling:
+    return KindRuling(number=number, kind=kind, confidence=confidence, original=original, reason="依据")
+
+
+def _source(traits: dict[str, R18WorkTraits] | None = None) -> AsyncMock:
+    source = AsyncMock(spec=SeriesCatalogSource)
+    source.work_traits.return_value = traits
+    return source
+
+
+async def _catalog(repo: Repository, works: list[SeriesWork], name: str = "系列甲", dmm_id: str = "100") -> int:
+    await repo.upsert_metadata(f"SEED-{dmm_id}", series=name)
+    ref = next(r for r in await repo.list_series_without_catalog() if r.name == name)
+    catalog = await repo.link_series_catalog(ref.id, dmm_id, name)
+    assert catalog.id is not None
+    await repo.apply_series_works(catalog.id, works)
+    return catalog.id
+
+
+def _w(number: str, title: str | None, release: str = "2020-01-01", content_id: str | None = None) -> SeriesWork:
+    return SeriesWork(number=number, title=title, release=release, content_id=content_id)
+
+
+async def _kinds(repo: Repository, catalog_id: int) -> dict[str, SeriesWorkKind]:
+    return {w.number: w.kind for w in await repo.list_series_catalog_works(catalog_id)}
+
+
+async def _work(repo: Repository, catalog_id: int, number: str):
+    return next(w for w in await repo.list_series_catalog_works(catalog_id) if w.number == number)
+
+
+# 规则 3 类 + 两部 "同标题但规则定不下" 的作品 + 1 部普通作品.
+def _mixed() -> list[SeriesWork]:
+    return [
+        _w("AAA-001", "普通の作品名です、長めの題名"),
+        _w("BBB-001", "総集編 3時間ベスト", content_id="bbb001"),
+        _w("OLD-010", TITLE + "合計58回", "2017-01-01"),
+        _w("DUP-010", TITLE + "合計58回", "2018-01-01"),
+        _w("SPL-001", TITLE + " みはる", "2026-01-01"),
+        _w("SPL-002", TITLE + " みゆき", "2026-01-01"),
+        _w("KW-001", "傑作選 特別編", content_id="kw001"),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rules_are_written_and_uncertain_stay_original_without_llm(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    source = _source({"bbb001": R18WorkTraits(runtime_mins=200, category_ids=[6003])})
+    report = await SeriesKindClassifier(repo).classify([catalog_id], source)
+
+    kinds = await _kinds(repo, catalog_id)
+    assert kinds["BBB-001"] is SeriesWorkKind.COMPILATION  # r18dev 分类 + 标题关键词
+    # 没有片长 (r18 里没有) 就不比较片长, 其余条件满足即分割版.
+    assert (kinds["SPL-001"], kinds["SPL-002"]) == (SeriesWorkKind.SPLIT, SeriesWorkKind.SPLIT)
+    split = await _work(repo, catalog_id, "SPL-001")
+    assert (split.kind_of, split.kind_source, split.kind_version) == ("OLD-010", SeriesKindSource.RULE, 1)
+    # 拿不准的 (同标题、只有关键词) 一律按正片显示, 理由写明待大模型, 版本留 0 好在配了大模型后再问.
+    for number in ("DUP-010", "KW-001", "AAA-001", "OLD-010"):
+        assert kinds[number] is SeriesWorkKind.ORIGINAL
+    pending = await _work(repo, catalog_id, "DUP-010")
+    assert pending.kind_reason is not None and "待大模型" in pending.kind_reason and pending.kind_version == 0
+    assert (report.rule, report.asked, report.adopted, report.unavailable) == (3, 0, 0, 2)
+    assert report.kinds == {"original": 4, "compilation": 1, "split": 2}
+    assert report.traits_fetched == 1
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    ("confidence", "kind", "adopted"),
+    [
+        pytest.param(0.8, SeriesWorkKind.REISSUE, True, id="at-threshold"),
+        pytest.param(0.79, SeriesWorkKind.REISSUE, False, id="just-below"),
+        pytest.param(1.0, SeriesWorkKind.ORIGINAL, False, id="llm-says-original"),
+    ],
+)
+async def test_llm_answer_needs_the_confidence_threshold(
+    repo: Repository, confidence: float, kind: SeriesWorkKind, adopted: bool
+) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge({"DUP-010": _ruling("DUP-010", kind, confidence, "OLD-010")})
+    report = await SeriesKindClassifier(repo, judge).classify([catalog_id], _source())
+
+    row = await _work(repo, catalog_id, "DUP-010")
+    assert (row.kind is kind) is adopted or kind is SeriesWorkKind.ORIGINAL
+    assert row.kind is (kind if adopted else SeriesWorkKind.ORIGINAL)
+    assert row.kind_source is SeriesKindSource.LLM and row.kind_version == 1 and row.kind_reason
+    assert (row.kind_of == "OLD-010") is adopted
+    assert (report.adopted, report.low_confidence) == (
+        int(adopted),
+        int(kind is not SeriesWorkKind.ORIGINAL and not adopted),
+    )
+    if not adopted and kind is not SeriesWorkKind.ORIGINAL:
+        assert row.kind_reason is not None and "0.80" in row.kind_reason  # 留着理由: 判了什么、把握多少、门槛多少
+    # 没答的作品 (KW-001) 仍按正片, 且仍待问.
+    assert (await _work(repo, catalog_id, "KW-001")).kind_version == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_threshold_follows_the_setting(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge({"DUP-010": _ruling("DUP-010", SeriesWorkKind.EDITION, 0.6)})
+    await SeriesKindClassifier(repo, judge, lambda: 0.5).classify([catalog_id], _source())
+    assert (await _work(repo, catalog_id, "DUP-010")).kind is SeriesWorkKind.EDITION
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_llm_decided_works_are_not_asked_again_but_unanswered_are(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    first = _Judge({"DUP-010": _ruling("DUP-010", SeriesWorkKind.REISSUE, 0.9)})
+    classifier = SeriesKindClassifier(repo, first)
+    await classifier.classify([catalog_id], _source())
+    assert sorted(first.batches[0]) == ["BBB-001", "DUP-010", "KW-001"]  # 没有 r18 分类, BBB 也只有关键词
+
+    second = _Judge({"KW-001": _ruling("KW-001", SeriesWorkKind.COMPILATION, 0.9)})
+    report = await SeriesKindClassifier(repo, second).classify([catalog_id], _source())
+    assert second.batches == [["BBB-001", "KW-001"]]  # DUP-010 已有当前版本的大模型答复, 只补问没答的
+    kinds = await _kinds(repo, catalog_id)
+    assert (kinds["DUP-010"], kinds["KW-001"]) == (SeriesWorkKind.REISSUE, SeriesWorkKind.COMPILATION)
+    assert report.changed == 1 and report.kinds["reissue"] == 1  # 沿用的也计入分布
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_failed_llm_request_leaves_works_original_and_pending(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    report = await SeriesKindClassifier(repo, _Judge(fail=True)).classify([catalog_id], _source())
+    assert (report.asked, report.adopted, report.unavailable) == (3, 0, 3)
+    assert (await _work(repo, catalog_id, "DUP-010")).kind is SeriesWorkKind.ORIGINAL
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_questions_are_batched_across_catalogs(repo: Repository) -> None:
+    ids = []
+    for index in range(3):
+        works = [_w("OLD-010", TITLE + f"合計{index}", "2017-01-01")] + [
+            _w(f"DUP-{n * 2:03d}", TITLE + f"合計{index}", "2018-01-01") for n in range(1, 31)
+        ]
+        ids.append(await _catalog(repo, works, f"系列{index}", f"20{index}"))
+    judge = _Judge()
+    report = await SeriesKindClassifier(repo, judge).classify(ids, _source())
+    assert report.asked == 90 and sum(len(b) for b in judge.batches) == 90
+    # 一批最多 40 部, 且一批里番号不重复 (三个清单里的 DUP-001 不能进同一批, 答复才对得回作品).
+    assert all(len(b) <= 40 and len(set(b)) == len(b) for b in judge.batches)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_manual_kind_is_never_overwritten_and_can_be_reset(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    split = await _work(repo, catalog_id, "SPL-001")
+    plain = await _work(repo, catalog_id, "AAA-001")
+    assert split.id is not None and plain.id is not None
+    await repo.set_series_work_kind(split.id, SeriesWorkKind.ORIGINAL)  # 用户说它是正片, 规则却认为是分割版
+    await repo.set_series_work_kind(plain.id, SeriesWorkKind.COMPILATION)
+    await SeriesKindClassifier(repo).classify([catalog_id], _source())
+    kinds = await _kinds(repo, catalog_id)
+    assert (kinds["SPL-001"], kinds["AAA-001"], kinds["SPL-002"]) == (
+        SeriesWorkKind.ORIGINAL,
+        SeriesWorkKind.COMPILATION,
+        SeriesWorkKind.SPLIT,
+    )
+    assert (await _work(repo, catalog_id, "AAA-001")).kind_source is SeriesKindSource.MANUAL
+
+    await repo.set_series_work_kind(split.id, None)  # 撤销后回到自动分类
+    await SeriesKindClassifier(repo).classify([catalog_id], _source())
+    assert (await _kinds(repo, catalog_id))["SPL-001"] is SeriesWorkKind.SPLIT
+    assert await repo.set_series_work_kind(99999, SeriesWorkKind.SPLIT) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_dry_run_writes_nothing_and_does_not_call_the_llm(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge({"DUP-010": _ruling("DUP-010", SeriesWorkKind.REISSUE, 0.9)})
+    source = _source({"bbb001": R18WorkTraits(runtime_mins=200, category_ids=[6003])})
+    report = await SeriesKindClassifier(repo, judge).classify([catalog_id], source, dry_run=True)
+    assert judge.batches == []
+    assert (report.rule, report.asked, report.changed, report.unavailable) == (3, 2, 3, 0)
+    assert report.kinds == {"original": 4, "compilation": 1, "split": 2}
+    assert set((await _kinds(repo, catalog_id)).values()) == {SeriesWorkKind.ORIGINAL}
+    assert not (await _work(repo, catalog_id, "BBB-001")).traits_checked  # 预演连片长与分类也不落库
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_without_r18_only_title_rules_apply(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    report = await SeriesKindClassifier(repo).classify(
+        [catalog_id], _source(None)
+    )  # 没配 r18 镜像: work_traits 给 None
+    kinds = await _kinds(repo, catalog_id)
+    assert kinds["BBB-001"] is SeriesWorkKind.ORIGINAL  # 只有关键词没有分类: 拿不准, 没配大模型就按正片
+    assert report.traits_fetched == 0 and not (await _work(repo, catalog_id, "BBB-001")).traits_checked
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rule_verdict_that_no_longer_holds_goes_back_to_original(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    await SeriesKindClassifier(repo).classify([catalog_id], _source())
+    assert (await _kinds(repo, catalog_id))["SPL-002"] is SeriesWorkKind.SPLIT
+    # 原片的发售日被来源改到比分割版还晚: 分割版的前提不成立.
+    await repo.apply_series_works(
+        catalog_id, [_w("OLD-010", TITLE + "合計58回", "2030-01-01"), _w("DUP-010", TITLE + "合計58回", "2030-01-01")]
+    )
+    await SeriesKindClassifier(repo).classify([catalog_id], _source())
+    assert (await _kinds(repo, catalog_id))["SPL-002"] is SeriesWorkKind.ORIGINAL
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_refresh_classifies_and_reclassify_task_is_dry_runnable(repo: Repository) -> None:
+    source = _source()
+    source.r18_series.return_value = None
+    source.dmm_series.return_value = None
+    source.list_works.return_value = _mixed()
+    factory = AsyncMock(spec=CrawlerFactory)
+    factory.get_series_source.return_value = source
+    handler = SeriesRefreshHandler(repo, factory)
+    await repo.upsert_metadata("SEED-001", series="系列甲")
+    ref = next(r for r in await repo.list_series_without_catalog() if r.name == "系列甲")
+    catalog = await repo.link_series_catalog(ref.id, "100", "系列甲")
+    assert catalog.id is not None
+
+    result = await handler.handle(SeriesRefreshPayload(catalog_id=catalog.id))
+    assert result.success and result.result is not None
+    assert result.result.kind_counts == {"original": 5, "split": 2}
+    assert (result.result.kind_rule, result.result.kind_changed, result.result.kind_unsure) == (2, 2, 3)
+    assert (await _kinds(repo, catalog.id))["SPL-001"] is SeriesWorkKind.SPLIT
+
+    # 再判一遍 (全部清单): 没有变化; 预演同样不写.
+    again = await handler.handle(SeriesRefreshPayload(reclassify=True, dry_run=True))
+    assert again.success and again.result is not None and again.result.kind_changed == 0
+    assert source.list_works.await_count == 1  # 重判不联网刷新清单
+    missing = await handler.handle(SeriesRefreshPayload(reclassify=True, catalog_id=999))
+    assert not missing.success
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({"dry_run": True}, id="dry-run-alone"),
+        pytest.param({"reclassify": True, "series_id": 1}, id="reclassify-with-series"),
+        pytest.param({"reclassify": True, "subscribed_only": True}, id="reclassify-with-subscribed"),
+    ],
+)
+def test_payload_rejects_inconsistent_options(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        SeriesRefreshPayload(**kwargs)  # type: ignore[arg-type]

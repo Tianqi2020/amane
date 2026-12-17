@@ -22,6 +22,7 @@ def _source() -> AsyncMock:
     source = AsyncMock(spec=SeriesCatalogSource)
     source.r18_series.return_value = None
     source.dmm_series.return_value = None
+    source.work_traits.return_value = None  # 没配 r18 镜像: 分类只按标题规则
     source.list_works.return_value = [SeriesWork(number="A-1"), SeriesWork(number="A-2")]
     return source
 
