@@ -313,3 +313,26 @@ async def test_works_without_runtime_are_refetched_until_the_rule_version_settle
     assert (await _work(repo, catalog_id, "BBB-001")).runtime_mins == 200
     assert (await _work(repo, catalog_id, "BBB-001")).kind is SeriesWorkKind.COMPILATION
     assert (await _work(repo, catalog_id, "SPL-001")).kind is SeriesWorkKind.SPLIT
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_missing_mirror_entry_keeps_existing_traits_and_does_not_rewrite(repo: Repository) -> None:
+    """镜像这次没查到的作品: 已有的分类不被清空, 已取过的也不重写."""
+    catalog_id = await _catalog(repo, _mixed())
+    await SeriesKindClassifier(repo).classify([catalog_id], _source(_TRAITS))
+    assert (await _work(repo, catalog_id, "BBB-001")).category_ids == [6003]
+
+    source = _source({})  # 镜像里什么都查不到
+    source.work_traits.return_value = {}
+    saved: list[object] = []
+    original = repo.save_series_work_traits
+
+    async def spy(updates):  # type: ignore[no-untyped-def]
+        saved.extend(updates)
+        await original(updates)
+
+    repo.save_series_work_traits = spy  # type: ignore[method-assign]
+    await SeriesKindClassifier(repo).classify([catalog_id], source)
+    row = await _work(repo, catalog_id, "BBB-001")
+    assert row.category_ids == [6003] and row.runtime_mins == 200
+    assert saved == []
