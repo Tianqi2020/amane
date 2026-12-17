@@ -75,7 +75,7 @@ from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
 from ..utils.name_variants import ReadingSource  # (fork) javdatabase 罗马字查找名
 from .actor_alias_clean import APPLIED_BY as ALIAS_CLEAN_APPLIED_BY  # (fork)
-from .actor_alias_clean import apply_alias_cleaning, plan_alias_cleaning, stored_minnano_work_titles  # (fork)
+from .actor_alias_clean import AliasDrop, AliasRebase, new_batch_id, stored_minnano_work_titles  # (fork)
 from .actor_costar_recheck import recheck_costars_for_actor  # (fork)
 from .actor_defer import DEFERRABLE_SITES, QUEUE_CAP_DETAIL, cap_for, deferred_followups, fetch_with_queue_cap  # (fork)
 from .actor_fill_gate import FILL_FIELDS, fill_reason, held_fill_sites  # (fork)
@@ -644,27 +644,30 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
         await self._record_sources(actor, observations, attempts)
         apply_aggregated_to_actor(actor, merged)
         # 别名行整表替换为「既有行 + 站点名」并集 (去重/去展示名/锁判定在行写入层).
-        # (fork) 库里已有的、来源抓来的别名行重新过一遍格式校验: 存量脏别名靠这次 (走缓存的) 重跑清掉; 删掉 / 改写的先移进
-        # actor_corrections (可按批次还原), 见 ``handlers/actor_alias_clean.py``. 别名已锁时写入层不动别名行, 这里也不清.
-        kept_aliases = list(existing_aliases)
-        if ActorField.ALIASES not in locked_fields_of(actor):
+        # (fork) 库里已有的、来源抓来的别名行重新过一遍格式校验: 存量脏别名靠这次 (走缓存的) 重跑清掉; 删掉 / 改写的在同一个写事务里
+        # 移进 actor_corrections (可按批次还原), 见 ``handlers/actor_alias_clean.py``. 别名已锁时写入层不动别名行, 这里也不清.
+        cleaned_aliases: list[AliasDrop] = []
+        alias_batch: str | None = None
+        if ActorField.ALIASES in locked_fields_of(actor):
+            saved = await self._repo.save_actor(actor, aliases=[*existing_aliases, *merged.aliases])
+        else:
             if minnano_titles is None and SiteName.MINNANO.value in fresh:
                 # 这次才真取到 minnano 演员页 (此前的快照没留原页): 上面已写进第一层, 现在就能认
                 minnano_titles = await stored_minnano_work_titles(payload.actor_id, actor.raw)
-            alias_plan = plan_alias_cleaning(
-                existing_aliases,
+            rebase = AliasRebase(
+                payload.actor_id,
                 raw=old_raw,
                 work_titles={SiteName.MINNANO.value: minnano_titles} if minnano_titles else None,
                 reverted=await self._repo.reverted_alias_corrections(
                     payload.actor_id, applied_by=ALIAS_CLEAN_APPLIED_BY
                 ),
             )
-            kept_aliases = alias_plan.kept
-            if alias_batch := await apply_alias_cleaning(self._repo, payload.actor_id, alias_plan):
-                rec.update_summary(
-                    cleaned_aliases=[drop.alias for drop in alias_plan.drops], alias_clean_batch=alias_batch
-                )
-        saved = await self._repo.save_actor(actor, aliases=[*kept_aliases, *merged.aliases])
+            batch = new_batch_id(payload.actor_id)
+            saved, corrected = await self._repo.save_actor_rebasing_aliases(
+                actor, site_aliases=merged.aliases, rebase=rebase, batch_id=batch, applied_by=ALIAS_CLEAN_APPLIED_BY
+            )
+            cleaned_aliases = rebase.log(corrected, batch)
+            alias_batch = batch if cleaned_aliases else None
         if saved is None:
             return TaskResult(
                 success=False,
@@ -744,6 +747,8 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 withdraw_batch_id=withdrawn.batch_id,  # (fork)
                 withdrawn_aliases=len(withdrawn.plan.aliases),
                 withdrawn_fields=len(withdrawn.plan.fields),
+                alias_clean_batch_id=alias_batch,  # (fork)
+                cleaned_aliases=len(cleaned_aliases),
             ),
             followups=[
                 *self._followups(pushed_actor_id, final_overview),
