@@ -253,11 +253,14 @@ def test_compare_is_exact_marks_spelling_only_locked_and_needs_model() -> None:
     # S4: 写法不同 (全半角 / 大小写) 不再当 same: 算差异, 另标 spelling_only; 锁定的不计入
     assert cmp.status == "differs" and cmp.changed == ["studio"] and cmp.spelling_only == ["studio"]
     assert cmp.locked == ["plot"] and cmp.detail["studio"]["spelling_only"] is True
-    # 名单逐项、按顺序精确比: 顺序不同也是差异 (不是写法差异)
-    stored2 = Metadata(number="X-1", tags=["甲", "乙"])
-    _, outcome2 = _outcome(tags=["乙", "甲"])
+    # 标签 / 导演只是顺序不同不算差异; 演员名单顺序有意义 (主演在前), 顺序不同是差异
+    stored2 = Metadata(number="X-1", tags=["甲", "乙"], directors=["丙", "丁"])
+    _, outcome2 = _outcome(tags=["乙", "甲"], directors=["丁", "丙"])
     cmp2 = store_api.compare(stored2, outcome2, HotSettings().rating)
-    assert cmp2.changed == ["tags"] and cmp2.spelling_only == []
+    assert cmp2.changed == [] and cmp2.status == "same"
+    _, outcome2c = _outcome(tags=["乙", "丙"])
+    cmp2c = store_api.compare(Metadata(number="X-1", tags=["甲", "乙"]), outcome2c, HotSettings().rating)
+    assert cmp2c.changed == ["tags"] and cmp2c.spelling_only == []
     _, outcome2b = _outcome(tags=["ab"])
     cmp2b = store_api.compare(Metadata(number="X-1", tags=["ＡＢ"]), outcome2b, HotSettings().rating)
     assert cmp2b.changed == ["tags"] and cmp2b.spelling_only == ["tags"]
@@ -393,3 +396,38 @@ async def test_facet_rules_are_loaded_once_per_batch_not_per_movie(
     assert loads == 1 and len(seen) == 1 and seen[0] is not None
     await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=1, max_per_second=200))
     assert loads == 1 + 3  # 每批一次
+
+
+@pytest.mark.asyncio
+async def test_actor_names_are_previewed_with_write_time_cleaning_and_nothing_is_written(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R1: 写库时 ``clean_actor_names`` 会拆「X（Y）」并把别名归到演员实体展示名; 重算预演同一套 (只读), 采用后写出来一样的不报差异."""
+    from sqlmodel import select
+
+    from amane.db.models import Actor, ActorAlias
+
+    await repo.upsert_metadata("AAA-002", actors=["木下ひまり"])
+    async with repo._session() as session:
+        actors_before = len((await session.exec(select(Actor))).all())
+        aliases_before = len((await session.exec(select(ActorAlias))).all())
+    got = await repo.preview_facet_names(
+        "AAA-003", None, {"actors": ["木下ひまり（花沢ひまり）", "木下ひまり", "新人 太郎"]}
+    )
+    assert got["actors"] == ["木下ひまり", "新人 太郎"]
+    async with repo._session() as session:
+        assert len((await session.exec(select(Actor))).all()) == actors_before  # 没建新人
+        assert len((await session.exec(select(ActorAlias))).all()) == aliases_before  # 没并别名
+    # 比较: 库里是写库后的名单, 候选是来源原样的名单; 预演后相等 -> same, 不预演 -> 差异
+    from amane.db.models import Metadata
+
+    stored = Metadata(number="AAA-003", actors=["木下ひまり", "新人 太郎"])
+    from amane.crawlers.models import FilmActor
+
+    _, outcome = _outcome(actors=[FilmActor(name="木下ひまり（花沢ひまり）"), FilmActor(name="新人 太郎")])
+    rating = HotSettings().rating
+    assert store_api.compare(stored, outcome, rating).changed == ["actors"]
+    assert store_api.compare(stored, outcome, rating, facet_preview=got).changed == []
+    # 演员顺序有意义: 规整后顺序不同仍是差异
+    reordered = Metadata(number="AAA-003", actors=["新人 太郎", "木下ひまり"])
+    assert store_api.compare(reordered, outcome, rating, facet_preview=got).changed == ["actors"]

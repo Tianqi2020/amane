@@ -273,12 +273,12 @@ async def test_offline_scrape_writes_exactly_the_sandbox_candidate_without_netwo
 
 
 @pytest.mark.asyncio
-async def test_offline_scrape_refuses_to_write_when_a_field_needs_the_model(
+async def test_offline_scrape_keeps_stored_values_of_fields_that_need_the_model_and_writes_the_rest(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], tmp_path: Path
 ) -> None:
-    """要调模型才算得出的字段 (译文缓存里没有): 离线采用什么也不写, 免得没译的原文盖掉库里的译文."""
+    """要调模型才算得出的字段 (译文缓存里没有): 离线采用保留库里原值 (不清空、不写没译的原文), 其余字段照常写入, 结果里记下保留了哪些字段."""
     metadata_id = await _scrape(repo, resource_store, _data())
-    await repo.upsert_metadata(number=NUMBER, title="库里原有的译文标题")
+    await repo.upsert_metadata(number=NUMBER, title="库里原有的译文标题", plot="库里原有的译文简介", studio="旧片商")
     before = await repo.get_metadata(metadata_id)
     counting = CountingModel()
     cache = TranslationCache(tmp_path / "trans3.db")
@@ -309,14 +309,137 @@ async def test_offline_scrape_refuses_to_write_when_a_field_needs_the_model(
     result = await handler.handle(
         ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
     )
-    assert result.success is False and result.error is not None and "translate:title" in result.error
-    # S1: 确定不需要模型之前什么都不写: 不解锁、不记翻译健康、不登记类别映射 / 译名
+    assert result.success is True and result.result is not None
+    # 标题要模型, 保留原值; 简介库里已是合格的中文译文又没有任何译文记录: 立为基线, 不算需要模型 (值同样保持)
+    assert result.result.kept_for_model == ["title"]
+    # S1: 闸门判定先于任何写库: 不解锁、不记翻译健康、不登记类别映射 / 译名
     assert written_by == []
     assert await _review_rows(repo) == reviews_before  # 待审的类别映射行 (未知标签登记) 一行没多
     after = await repo.get_metadata(metadata_id)
     assert before is not None and after is not None
-    assert after.title == "库里原有的译文标题" and after.updated_at == before.updated_at
+    assert after.title == "库里原有的译文标题" and after.plot == "库里原有的译文简介"  # 要模型的字段保持原值
+    assert after.studio == "Studio B"  # 其余字段照常写入
     assert counting.calls == 0
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_offline_scrape_reuses_the_stored_translation_when_the_second_layer_says_the_source_is_unchanged(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], tmp_path: Path
+) -> None:
+    """译文缓存没有行, 但第二层记着这部片简介用同一份原文 (输入哈希相同) 译过: 不算需要模型, 沿用库里的译文, 不调模型;
+    原文变了 (哈希对不上) 才记需要模型."""
+    import hashlib
+
+    lineage, _ = layers
+    metadata_id = await _scrape(repo, resource_store, _data())
+    await repo.upsert_metadata(number=NUMBER, plot="库里原有的中文简介")
+    counting = CountingModel()
+    cache = TranslationCache(tmp_path / "trans4.db")
+    translator = LLMTranslator(counting.model(), cache, rate_limit=1000)
+
+    def handler() -> ScrapeHandler:
+        return ScrapeHandler(
+            repo=repo,
+            factory=Factory({DMM: yonaka(plot="あらすじ"), BUS: yonaka(studio="Studio B")}),
+            resource_store=resource_store,
+            pipeline_config=hot([DMM, BUS]),
+            translator=translator,
+        )
+
+    async def adopt() -> Any:
+        return await handler().handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+        )
+
+    # 第二层没有这部片的译文记录、库里简介已是合格中文: 基线 (沿用库里的简介, 不需要模型; 见基线测试)
+    none = await adopt()
+    assert none.success and none.result is not None and "plot" not in none.result.kept_for_model
+    assert (await repo.get_metadata(metadata_id)).plot == "库里原有的中文简介"  # type: ignore[union-attr]
+    # 记着同一份原文译过: 沿用, 不需要模型
+    await lineage.record_translations(
+        NUMBER,
+        "",
+        "plot",
+        [
+            {
+                "input_sha256": hashlib.sha256("あらすじ".encode()).hexdigest(),
+                "output": "第二层记着的译文",
+                "model": "old-model",
+                "translated_at": "2026-12-01T00:00:00+00:00",
+            }
+        ],
+        source="test",
+    )
+    same = await adopt()
+    assert same.success and same.result is not None and "plot" not in same.result.kept_for_model
+    after = await repo.get_metadata(metadata_id)
+    assert after is not None and after.plot == "第二层记着的译文"
+    assert counting.calls == 0
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_stored_translation_becomes_the_baseline_when_cache_and_second_layer_have_no_record(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], tmp_path: Path
+) -> None:
+    """缓存和第二层都没有译文记录、库里简介已是合格的中文译文: 当作当前原文的译文立为基线, 不调模型; 离线只读 (不写缓存和记录, 也不算需要模型);
+    在线只写一条第二层记录, 不写缓存行 (来源「基线：沿用库里已有译文」); 以后原文变了 (哈希对不上) 才调模型."""
+    from amane.llm.cache import BASELINE_MODEL
+
+    lineage, _ = layers
+    metadata_id = await _scrape(repo, resource_store, _data())
+    stored_plot = "库里原有的合格中文简介, 来自早先的翻译."
+    await repo.upsert_metadata(number=NUMBER, plot=stored_plot)
+    from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
+    from pydantic_ai.models.function import FunctionModel
+
+    asked: list[str] = []  # 被送去翻译的原文 (标题也会翻译, 只看简介)
+
+    def respond(messages: Any, info: Any) -> ModelResponse:
+        asked.extend(p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart))  # type: ignore[misc]
+        return ModelResponse(parts=[TextPart("译文")])
+
+    cache = TranslationCache(tmp_path / "trans5.db")
+    translator = LLMTranslator(FunctionModel(respond), cache, rate_limit=1000)
+
+    def handler(plot: str = "あらすじ") -> ScrapeHandler:
+        return ScrapeHandler(
+            repo=repo,
+            factory=Factory({DMM: yonaka(plot=plot), BUS: yonaka(studio="Studio B")}),
+            resource_store=resource_store,
+            pipeline_config=hot([DMM, BUS]),
+            translator=translator,
+        )
+
+    # 离线采用: 不算需要模型, 沿用库里的简介, 不写缓存、不写记录
+    offline_result = await handler().handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, offline=True, no_organize=True)
+    )
+    assert offline_result.success and offline_result.result is not None
+    assert "plot" not in offline_result.result.kept_for_model
+    assert (await repo.get_metadata(metadata_id)).plot == stored_plot  # type: ignore[union-attr]
+    assert await cache.candidates("あらすじ", "zh_cn", "plot") == []  # type: ignore[arg-type]
+    assert await lineage.current_translations(NUMBER, "") == []
+    assert asked == []
+
+    # 在线: 立基线 (只写一条第二层记录), 仍不调模型
+    online = await handler().handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True))
+    assert online.success
+    assert (await repo.get_metadata(metadata_id)).plot == stored_plot  # type: ignore[union-attr]
+    # 基线只对本片有证据: 只记第二层, 不写跨片共用的译文缓存
+    assert await cache.candidates("あらすじ", "zh_cn", "plot") == []  # type: ignore[arg-type]
+    records = await lineage.current_translations(NUMBER, "")
+    assert [(r["model"], r["output"]) for r in records if r["field"] == "plot"] == [(BASELINE_MODEL, stored_plot)]
+    assert "あらすじ" not in asked
+
+    # 原文变了 (哈希对不上): 才调模型
+    from amane.handlers.models import CacheKind
+
+    await handler("新しいあらすじです。").handle(
+        ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, use_cache={CacheKind.trans})
+    )
+    assert "新しいあらすじです。" in asked
     await cache.close()
 
 
@@ -383,3 +506,118 @@ async def test_unknown_tags_register_online_but_not_when_the_offline_adopt_refus
     online = await handler.handle(ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True))
     assert online.success
     assert await _review_rows(repo) > before  # 对照: 在线确实登记
+
+
+@pytest.mark.asyncio
+async def test_sandbox_keeps_rescue_site_snapshots_in_the_aggregate_without_a_request(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """B10 C1: 离线 / 沙盒下兜底站 (wayback_dmm) 的库内快照照常参与聚合, 不发请求."""
+    rescue = "wayback_dmm"
+    data = {**_data(), rescue: yonaka(plot="存档里的あらすじ", source_url="http://wb/x", external_id="wb-1")}
+    data[DMM] = yonaka()  # 主路由没有简介: 只有兜底站给
+    data[BUS] = yonaka(studio="Studio B")
+    metadata_id = await _scrape(repo, resource_store, data)
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None and rescue in stored.raw and stored.plot == "存档里的あらすじ"
+
+    factory = Factory(data)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    assert rescue in sb.raw
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        result = await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert result.success is True and sb.outcome is not None
+    assert factory.total_fetches() == 0
+    assert sb.outcome.metadata.plot == "存档里的あらすじ"
+    assert sb.outcome.field_sources["plot"] == rescue
+    assert rescue in sb.outcome.metadata.source_urls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["demoted", "disputed"])
+async def test_sandbox_keeps_work_level_fields_of_demoted_snapshots(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], state: str
+) -> None:
+    """B10 C4: 降级 / 存疑的快照 (同作品、不同商品) 数据本就当证据用; 只读快照时不请求, 不能整站丢掉 (ABF-225 的导演只有降级站给)."""
+    data = {DMM: yonaka(directors=["マサルパンサー"], plot="あらすじ"), BUS: yonaka(studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["_identity"] = {"state": state, "at": "2026-12-16T07:09:59+00:00", "site": DMM, "conflicts_with": []}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        result = await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert result.success is True and sb.outcome is not None
+    assert sb.outcome.metadata.directors == ["マサルパンサー"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["excluded", "held"])
+async def test_sandbox_still_drops_snapshots_judged_another_film(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], state: str
+) -> None:
+    """身份冲突 (排除 / 身份未定) 的快照照旧不进聚合, 不因 C4 的修法被捡回来."""
+    data = {DMM: yonaka(directors=["別の片の監督"]), BUS: yonaka(studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["_identity"] = {"state": state, "at": "2026-12-16T07:09:59+00:00", "site": DMM, "conflicts_with": [BUS]}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and sb.outcome.metadata.directors == []
+
+
+@pytest.mark.asyncio
+async def test_sandbox_keeps_the_second_actress_listed_by_independent_groups(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """B10 C5 (AVOP-258 / MVSD-330 / IPX-193): DMM 只给一位, javbus 与兜底站 (avbase / sougouwiki_film) 都给两位: 离线重算与真实刮削一致,
+    不因丢掉兜底站快照而退回 DMM 的短名单 (根因是 C1, 名单挑选规则本身没有问题)."""
+    data = {
+        DMM: yonaka(actors=["神納花"]),
+        BUS: yonaka(actors=["本庄優花", "神納花"]),
+        "avbase": yonaka(actors=["神納花", "本庄優花"]),
+        "sougouwiki_film": yonaka(actors=["神納花", "本庄優花"]),
+    }
+    metadata_id = await _scrape(repo, resource_store, data)
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None and stored.actors == ["神納花", "本庄優花"]
+    factory = Factory(data)
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=factory,
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and factory.total_fetches() == 0
+    assert [a.name for a in sb.outcome.metadata.actors] == ["神納花", "本庄優花"]
