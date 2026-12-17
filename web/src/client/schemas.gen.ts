@@ -12368,6 +12368,7 @@ export const HotSettingsSchema = {
             $ref: '#/components/schemas/WatcherConfig',
             default: {
                 use_polling: false,
+                poll_interval_seconds: 60,
                 debounce_seconds: 3,
                 media_extensions: [
                     '.mp4',
@@ -26674,6 +26675,29 @@ export const RescueSiteReportSchema = {
     description: '第三段 (兜底来源) 里一个站这一次的结果.'
 } as const;
 
+export const RestartPendingResponseSchema = {
+    properties: {
+        fields: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Fields'
+        },
+        can_restart: {
+            type: 'boolean',
+            title: 'Can Restart'
+        }
+    },
+    type: 'object',
+    required: [
+        'fields',
+        'can_restart'
+    ],
+    title: 'RestartPendingResponse',
+    description: '(fork) 改了但要重启才生效的设置.'
+} as const;
+
 export const RestoreItemSchema = {
     properties: {
         batch: {
@@ -37503,6 +37527,14 @@ export const WatcherConfigSchema = {
             type: 'boolean',
             title: 'Use Polling',
             default: false,
+            'x-apply': 'restart'
+        },
+        poll_interval_seconds: {
+            type: 'number',
+            maximum: 3600,
+            minimum: 1,
+            title: 'Poll Interval Seconds',
+            default: 60,
             'x-apply': 'restart'
         },
         debounce_seconds: {
