@@ -228,6 +228,32 @@ async def test_drop_listed_costars_after_legacy_import() -> None:
     ]
 
 
+async def test_previously_listed_actor_dropped_from_the_list_is_recorded_as_pending_costar() -> None:
+    """R1c (RBD-853 的「持田茜」): 库里原来有、这次名单没有, 兜底站快照列了她: 记待审 ``previously_listed``, 不无声丢掉;
+    只有旧 NFO 列了她、已在名单里的、已记过的不记."""
+    from types import SimpleNamespace
+
+    from amane.crawlers.models import FilmActor
+    from amane.handlers.scrape import ScrapeHandler
+
+    result = SimpleNamespace(
+        metadata=SimpleNamespace(actors=[FilmActor(name="光井ひかり"), FilmActor(name="月島ななこ")]),
+        costars=[{"name": "已记过", "status": "pending", "reason": "single_source"}],
+        raw={
+            "r18dev:jp": {"actors": [{"name": "光井ひかり"}, {"name": "月島ななこ"}]},
+            "avbase": {"actors": [{"name": "持田茜"}, {"name": "光井ひかり"}]},
+            "sougouwiki_film": {"actors": [{"name": "持田茜"}]},
+            "local_nfo": {"actors": [{"name": "只有旧NFO"}, {"name": "持田茜"}]},
+        },
+    )
+    ScrapeHandler._add_dropped_costars(result, ["持田茜", "光井ひかり", "只有旧NFO", "已记过"])  # type: ignore[arg-type]
+    assert [e["name"] for e in result.costars] == ["已记过", "持田茜"]
+    added = result.costars[1]
+    assert (added["status"], added["reason"]) == ("pending", "previously_listed")
+    assert added["written"] == {"avbase": "持田茜", "sougouwiki_film": "持田茜"}
+    assert added["groups"] == ["avbase", "sougouwiki_film"]
+
+
 async def test_actor_scrape_rechecks_pending_costars(repo: Repository) -> None:
     """演员刮完后 (演员页作品表有本片): 挂着他名字的待审共演被重判, 现行规则会补入的排一次带缓存的重刮; 其余不动."""
     from sqlmodel import select
