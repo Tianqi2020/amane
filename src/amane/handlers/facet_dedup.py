@@ -34,6 +34,7 @@ from difflib import SequenceMatcher
 import structlog
 
 from ..aggregate.maker_composite import NormalizedMakers, parse_composite
+from ..aggregate.maker_composite import _key as _composite_key
 from ..aggregate.unmask import (
     MASK_CHARS,
     Lexicon,
@@ -106,6 +107,10 @@ _LOOKUP_MISS_REASONS = frozenset({FailureReason.NOT_FOUND, FailureReason.NO_USAB
 
 def _is_target_glyph(name: str, target: Language | None) -> bool:
     return target is None or is_target_glyph(name, target)
+
+
+def _maker_key(text: str) -> str:
+    return _composite_key(text)
 
 
 def _ranked(
@@ -551,8 +556,8 @@ class _Run:
         """汉字名字的外部读音 (复用给大模型组的自动合并前核对)."""
         self.merged: set[str] = set()
         """本次已自动合并掉的名字."""
-        self.composite_conflicts: dict[str, str] = {}
-        """(fork) 复合名 → 它的几个原值 (给出的上级对不上, 不自动并)."""
+        self.composite_info: dict[str, tuple[str, str]] = {}
+        """(fork) 复合名 → (状态, 内容): conflict = 原值对不上 (内容是原值); ok = 按原值拆完应为 (内容); declined = 用户驳回过."""
         self.settled: set[str] = set()
         """(fork) 取值层口径能确认拆开的复合名 (片商 / 发行商): 不再进大模型 / 相近写法 / 复合名待审, 由 ``_merge_composite_makers`` 处理."""
         self.series_ids: dict[str, set[str]] = {}
@@ -1111,18 +1116,37 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             # 复合名可能是规则 (别名) 的目标: 上级要按原值 (指向它的规则的来源名、影片的 DMM 原始写法) 判断, 与取值层一致, 不能按映射后的名字
             # (「アクアモール/エマニエル」被映射成「Aquamall/Hero」, 按名字会并进库里同名的 HERO). 有原值时以原值为准, 没有才看名字本身.
             sources = sorted(origins.get(entity.name) or {entity.name})
-            splits = [splitter.split_final(field_name, entity.name, raw) for raw in sources]
-            outs = {match_key(out or ""): (out, notes) for out, notes in splits if notes and out}
-            if len(outs) != 1 or len(splits) != len([1 for out, notes in splits if notes and out]):
-                run.composite_conflicts[entity.name] = "、".join(sources)
+            own = parse_composite(entity.name)
+            own_parent = _maker_key(own.parent) if own is not None else ""
+            outs: dict[str, tuple[str, list[str]]] = {}
+            conflict = False
+            for raw in sources:
+                out, notes = splitter.split_final(field_name, entity.name, raw)
+                raw_parsed = parse_composite(raw)
+                if not notes or not out:
+                    conflict = True
+                elif (
+                    field_name == MetadataField.STUDIO
+                    and raw_parsed is not None
+                    and not any(n.startswith("composite_parent:") for n in notes)
+                    and _maker_key(raw_parsed.parent) != own_parent
+                    and lexicon.canonical.get(_maker_key(raw_parsed.parent)) is None
+                ):
+                    conflict = True  # 原值是复合名, 它的上级没有统一写法、也和复合名自己的上级不同键: 定不下来 (熟女卍 退回英文上级会算错)
+                else:
+                    outs[match_key(out)] = (out, notes)
+            if conflict or len(outs) != 1:
+                run.composite_info[entity.name] = ("conflict", "、".join(sources))
                 continue
             (out, notes) = next(iter(outs.values()))
+            run.composite_info[entity.name] = ("ok", out)
             target = by_key.get(match_key(out))
             if target is None or target.name == entity.name:
                 continue
             names = [target.name, entity.name]
             if frozenset([entity.name]) in declined or self._declined(names, declined):
                 run.result.skipped += 1  # 用户驳回过这个复合名 (确认它本来就带斜杠, 如 AC/DC): 不并
+                run.composite_info[entity.name] = ("declined", out)
                 continue
             part = "上级片商" if run.kind == FacetKind.STUDIO else "品牌"
             basis = "; ".join(notes[1:]) if len(notes) > 1 else "无统一写法"
@@ -1154,8 +1178,13 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             part = parsed.parent if run.kind == FacetKind.STUDIO else parsed.brand
             label = "片商" if run.kind == FacetKind.STUDIO else "发行商"
             out, notes = splitter.split_final(field_name, entity.name, entity.name)
-            if entity.name in run.composite_conflicts:
-                reason = f"复合写法, 能拆开, 但它的几个原值给出的上级对不上 ({run.composite_conflicts[entity.name]}), 没有自动并; 需要人工确认, 不自动改动"
+            state, info = run.composite_info.get(entity.name, ("", ""))
+            if state == "conflict":
+                reason = f"复合写法, 能拆开, 但它的原值 ({info}) 给不出确定的上级 (对不上, 或上级没有统一写法), 没有自动并; 需要人工确认, 不自动改动"
+            elif state == "declined":
+                reason = f"复合写法, 按原值拆开应为「{info}」, 库里有这个名字, 但用户驳回过这一对 / 这个名字, 没有自动并; 需要人工确认, 不自动改动"
+            elif state == "ok":
+                reason = f"复合写法, 已确认能拆开, 按原值拆开后{label}应为「{info}」, 库里还没有这个名字的实体; 影片仍是复合写法, 用缓存重新合并 (不联网) 后会拆开, 不需要手动处理"
             elif notes:
                 reason = f"复合写法, 已确认能拆开, 拆开后{label}应为「{out}」, 库里还没有这个名字的实体; 影片仍是复合写法, 用缓存重新合并 (不联网) 后会拆开, 不需要手动处理"
             else:
