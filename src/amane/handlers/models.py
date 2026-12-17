@@ -152,6 +152,10 @@ class ScrapePayload(BaseModel):
     parts: set[ScrapePart] = Field(default_factory=set, exclude_if=lambda v: not v)  # (fork)
     """只重做这几块 (``ScrapePart``); 空 = 整部, 不序列化, 旧载荷照常加载. 非空时除 ``only_sites`` 点名的站外都不请求来源站 (快照里没有的当没取到),
     不在范围内的字段保持库里现值 (``upsert_metadata(keep_fields=)``), 范围外的步骤 (翻译 / 图片 / 旧 NFO 导入) 不做."""
+    offline: bool = Field(default=False, exclude_if=lambda v: not v)
+    """离线刮削 (采用离线重算的结果用, ``POST /api/recompute/adopt``): 所有站只用来源库里的当前快照 (同离线重算), 不请求、不调兜底站,
+    模型闸门不放行 (只复用译文缓存与留存的答复); 其余与普通刮削一样**正常写库**与写第二层. 需要模型才能算出的字段会让这次刮削失败、什么也不写
+    (免得没译的原文盖掉库里的译文). 默认关, 不序列化."""
     readjudicate: bool = Field(default=False, exclude_if=lambda v: not v)
     """强制重新裁决: 旧 NFO 冲突照常问大模型, 不复用留存的答复; 新答复追加留存并取代同输入的旧答复 (旧的保留). 默认关."""
 
@@ -809,6 +813,14 @@ class SourcesBackfillResult(BaseModel):
     """``r18dev_recheck`` 重查的影片数."""
     r18dev_recheck_missing: int = 0
     """镜像库里这次查不到的影片数 (只记尝试)."""
+    r18dev_hint_conflict: int = 0
+    """镜像里查到了, 但与提示 (同号有多个条目时的年份 / 片商 / 演员) 不是同一部片被丢掉的影片数 (只记尝试 ``hint_conflict``, 不计入 ``r18dev_recheck_missing``)."""
+    r18dev_edition_info_lost: int = 0
+    """库里快照带版本信息 (``edition`` / ``edition_candidates``), 这次按番号查到的新观测却缺了它 (多半是这次拿不到片长, 没能重选到特典 / 分割版) 而不写快照的影片数, 只记尝试 ``edition_info_lost``."""
+    r18dev_hint_ambiguous: int = 0
+    """同号有兄弟条目、却拿不出能区分这一部片的线索 (``can_distinguish`` 为假) 的影片数: 与日常刮削一样不采用站点结果, 只记尝试 ``hint_ambiguous``."""
+    r18dev_exact_hits: int = 0
+    """按库里快照的 content_id 精确查到 (就是库里那一版, 不过年份提示) 的影片数; 其余退回按番号查."""
     r18dev_edition_mismatch: int = 0
     """镜像库里查到的是同号的另一版 (内容 id 对不上), 只记尝试 ``edition_mismatch``, 不写快照."""
     nfo_own_output: int = 0
@@ -831,6 +843,51 @@ class SourcesBackfillResult(BaseModel):
     """回填结束时 ``resource_fetches`` 里各时间依据的总行数."""
     backup: str | None = None
     """回填前对 ``sources.db`` 做的备份文件; 库还不存在时为空."""
+
+
+# --- RECOMPUTE ---
+
+
+class RecomputePayload(BaseModel):
+    """离线重算: 用来源库里的当前快照、按当前规则与设置, 在沙盒里把刮削管线算一遍, 与主库里这部片当前的值比对, 结果记进第二层的重算表.
+
+    不请求网站、不读 NAS、不写主库 / ``field_values`` / ``identity_judgments`` / NFO / 图片, 不排任何后续任务; 默认不调模型 (需要模型才算得出的字段只记「需要模型」).
+    只经 ``POST /api/recompute`` 提交."""
+
+    scope: Literal["all", "metadata_ids", "rule_change_id", "stale_since"] = "all"
+    metadata_ids: list[int] = Field(default_factory=list, description="scope=metadata_ids 时的影片 id")
+    rule_change_id: str | None = Field(
+        default=None, description="scope=rule_change_id: 规则变更登记编号 (如 PR142), 范围是还没按它重跑过的影片"
+    )
+    stale_since: datetime | None = Field(
+        default=None, description="scope=stale_since: 最近一次判定早于这个时刻 (或没有判定) 的影片"
+    )
+    allow_model_calls: bool = Field(
+        default=False, description="允许调用模型 (翻译 / 裁决); 默认不调, 需要模型的字段只记「需要模型」"
+    )
+    max_per_second: int = Field(default=10, ge=1, le=200, description="每秒最多重算这么多部")
+    batch: int = Field(default=200, ge=1, le=2000, description="每批部数; 每批结束写一次进度与结果")
+    run_id: str | None = Field(default=None, description="续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做")
+    after_id: int | None = Field(default=None, description="只做 id 大于它的影片 (续跑时缺省取这次运行记下的 last_id)")
+
+
+class RecomputeResult(BaseModel):
+    type: Literal[TaskType.RECOMPUTE] = TaskType.RECOMPUTE
+    run_id: str = ""
+    scope: str = "all"
+    total: int = 0
+    """这次范围内的影片数."""
+    done: int = 0
+    same: int = 0
+    differs: int = 0
+    needs_model: int = 0
+    failed: int = 0
+    by_field: dict[str, int] = Field(default_factory=dict, description="差异按字段计数")
+    blocked_side_effects: dict[str, int] = Field(default_factory=dict, description="沙盒里跳过的写操作及涉及的片数")
+    last_id: int | None = None
+    complete: bool = False
+    """范围内的片都算过 (取消 / 中断时为假, 用 ``run_id`` 续跑)."""
+    duration_s: float = 0.0
 
 
 # --- OUTPUTS CHECK ---
@@ -880,6 +937,43 @@ class OutputsCheckResult(BaseModel):
     """核对时清单里「有 N 次写盘没记进清单」的累计次数."""
     unreachable_roots: list[str] = Field(default_factory=list)
     """核对时读不到的库根 (其下的行记为 unreadable, 不当作丢了)."""
+    duration_s: float = 0.0
+
+
+# --- OUTPUTS STALE CHECK ---
+
+
+class OutputsStaleCheckPayload(BaseModel):
+    """NFO 过期检查: 成果清单里每份 NFO 写出时的依据 (值 / 来源 / 设置) 对照主库现状. 只读清单、第二层与主库, 不读 NAS, 不排整理. 只经 `POST /outputs/stale-check` 提交."""
+
+    library_id: int | None = Field(default=None, description="只检查这个库 (留空: 全部库)")
+    metadata_id: int | None = Field(default=None, description="只检查这部片 (留空: 全部)")
+
+
+class OutputsStaleProblem(BaseModel):
+    id: int = Field(description="清单行 id")
+    path: str
+    library_id: int | None = None
+    metadata_id: int | None = None
+    number: str | None = None
+    status: str = Field(description="stale_values / stale_settings")
+    changed_fields: list[str] = Field(default_factory=list, description="值变了的 NFO 字段")
+
+
+class OutputsStaleCheckResult(BaseModel):
+    type: Literal[TaskType.OUTPUTS_STALE_CHECK] = TaskType.OUTPUTS_STALE_CHECK
+    checked: int = 0
+    """检查的 NFO 当前行数."""
+    counts: dict[str, int] = Field(
+        default_factory=dict,
+        description="状态 -> 条数 (current / stale_values / stale_settings / sources_changed_only / no_basis / metadata_gone / lineage_unavailable)",
+    )
+    by_library: dict[str, dict[str, int]] = Field(default_factory=dict)
+    by_field: dict[str, int] = Field(default_factory=dict, description="值变了的字段 -> 涉及的 NFO 数")
+    problems: list[OutputsStaleProblem] = Field(
+        default_factory=list, description="需要重写的 NFO (最多 200 条; 完整明细按 `GET /outputs/stale` 分页看)"
+    )
+    truncated: bool = False
     duration_s: float = 0.0
 
 

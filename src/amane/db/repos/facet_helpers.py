@@ -16,6 +16,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
 from ...aggregate.actor_merge import costar_pieces, legacy_only_names
+from ...aggregate.maker_composite import parse_composite  # (fork)
 from ...enums import ActorField, ActorGender, Language
 from ...lineage.guard import lineage_entry, note_changes, note_scalar_rewrite
 from ...parsing import is_vr_tag, split_actor_aliases
@@ -1146,6 +1147,30 @@ async def apply_facet_rules_to_metadata(
     ``align_keys`` 只在自动写入 (刮削) 打开: 规则之后, 标量分类与标签再按比对键归到库里已有的同键实体;
     须在投影重建之前, 投影按最终真值建实体. 手动写入保留用户写的值. ``tag_glyph_target`` 见 ``align_facets_to_existing``.
     """
+    await apply_facet_rules_in_memory(
+        session,
+        meta,
+        rules_by_kind,
+        align_keys=align_keys,
+        tag_glyph_target=tag_glyph_target,
+        film_rules=film_rules,
+        split_makers=split_makers,
+    )
+    session.add(meta)
+    await session.flush()
+
+
+async def apply_facet_rules_in_memory(
+    session: AsyncSession,
+    meta: Metadata,
+    rules_by_kind: RulesByKind,
+    *,
+    align_keys: bool = False,
+    tag_glyph_target: Language | None = None,
+    film_rules: bool = True,
+    split_makers: bool = False,  # (fork)
+) -> None:
+    """``apply_facet_rules_to_metadata`` 的计算部分: 只读库、只改传进来的 ``meta`` 对象 (不 add、不 flush). 离线重算用它在不写库的前提下预演写库时的名字规整."""
     # 名字级自动规则套用前核对牌子: r18dev 快照 (这次刮削本来就读了那一行) 说这部片属于别的牌子时, 这条规则不套用, 保留原名.
     sources = meta.field_sources or {}
     r18_ids = {
@@ -1176,8 +1201,6 @@ async def apply_facet_rules_to_metadata(
         await align_facets_to_existing(
             session, meta, rules_by_kind, tag_glyph_target=tag_glyph_target, skip_keys=skip_keys
         )
-    session.add(meta)
-    await session.flush()
 
 
 async def apply_film_name_rules(session: AsyncSession, meta: Metadata) -> None:
@@ -1290,6 +1313,32 @@ async def _upsert_alias(
                 )
             await session.delete(existing)
             await session.flush()
+        # (fork) 指向 source 的别的规则 (如 r18dev 的「来源名 → 品牌/上级」) 并进 target 后改指 target (journal 记下, 撤销合并时还原).
+        if parse_composite(source) is not None:  # 只有复合名 (片商 / 发行商) 并入拆好的名字时改指; 其它分类保持原样
+            for rule in (
+                await session.exec(
+                    select(FacetRule).where(
+                        col(FacetRule.kind) == kind,
+                        col(FacetRule.action) == FacetRuleAction.ALIAS,
+                        col(FacetRule.target_name) == source,
+                        col(FacetRule.source_name) != target,
+                    )
+                )
+            ).all():
+                if journal is not None:
+                    journal.append(
+                        RuleChange(
+                            source_name=rule.source_name,
+                            before_action=rule.action,
+                            before_target=rule.target_name,
+                            after_action=FacetRuleAction.ALIAS,
+                            after_target=target,
+                        )
+                    )
+                rule.target_name = target
+                rule.updated_at = _utcnow()
+                session.add(rule)
+        await session.flush()
         return
 
     await _set_facet_rule(session, kind, source, FacetRuleAction.ALIAS, final_target, journal)

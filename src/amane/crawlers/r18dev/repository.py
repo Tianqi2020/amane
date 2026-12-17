@@ -239,6 +239,30 @@ class R18Repository:
         rows = (await self.session.execute(stmt, {"series_id": series_id, "limit": limit})).mappings().all()
         return [R18SeriesWork.model_validate(dict(row)) for row in rows]
 
+    async def get_detail_by_content_id(
+        self, content_id: str, number: str, file_duration: FileDuration | None = None
+    ) -> R18VideoDetail | None:
+        """按 content_id 精确取库里快照记的那一版, 不走番号 / 年份的选行; 同 cid 有多行 (配信与通販) 时按 ``pick_rows`` 的口径选 (配信优先),
+        配信行按同号通販行补实体日与封面; 之后与 ``get_detail`` 一样按片长做版本重选 (特典 / 分割版, 带 ``edition`` 与 ``edition_candidates``,
+        重查写进来源库的快照不会比日常刮削少这两项). 镜像里已没有这个 content_id 返回 None, 由调用方退回按番号查."""
+        result = await self.session.execute(
+            text(
+                f"SELECT {_VIDEO_COLS} FROM derived_video WHERE content_id = :cid ORDER BY release_date ASC NULLS LAST, service_code"
+            ),
+            {"cid": content_id},
+        )
+        rows = [dict(r) for r in result.mappings().all()]
+        if not rows:
+            return None
+        picked = pick_rows(rows, [content_id])
+        assert picked is not None
+        row, _ = picked
+        mono_row: dict | None = None
+        if row.get("service_code") == "digital":
+            monos = [r for r in await self.find_video_rows(number) if r.get("service_code") == "mono"]
+            mono_row = next((r for r in monos if _same_film(row, r)), None)
+        return await self._finish_detail(number, row, mono_row, None, file_duration)
+
     async def get_detail(
         self,
         number: str,
@@ -264,6 +288,11 @@ class R18Repository:
         if picked is None:
             return None
         row, mono_row = picked
+        return await self._finish_detail(number, row, mono_row, year, file_duration)
+
+    async def _finish_detail(
+        self, number: str, row: dict, mono_row: dict | None, year: int | None, file_duration: FileDuration | None
+    ) -> R18VideoDetail:
         edition: EditionRef | None = None
         candidates: list[EditionRef] = []
         runtime = row.get("runtime_mins")
@@ -279,6 +308,11 @@ class R18Repository:
             except SQLAlchemyError, OSError, TimeoutError:
                 logger.warning("edition reselect failed, keeping the first row", number=number, exc_info=True)
 
+        return await self._build_detail(row, mono_row, edition, candidates)
+
+    async def _build_detail(
+        self, row: dict, mono_row: dict | None, edition: EditionRef | None, candidates: list[EditionRef]
+    ) -> R18VideoDetail:
         video = R18Video.model_validate(row)
         cid = video.content_id
 

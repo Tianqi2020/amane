@@ -1,5 +1,6 @@
 """GET /outputs、GET /outputs/summary、POST /outputs/check."""
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -8,7 +9,7 @@ import pytest
 
 from amane.db.models import TaskType
 from amane.library import fsops
-from amane.library.outputs import OutputsStore, output_owner, set_outputs
+from amane.library.outputs import OutputsStore, output_key, output_owner, set_outputs
 
 if TYPE_CHECKING:
     from httpx2 import AsyncClient
@@ -152,3 +153,53 @@ async def test_only_scoped_checks_leave_baseline_at_zero(
     await finish_task(repo, scoped.id, OutputsCheckResult(unrecorded=1).model_dump(mode="json"))
     summary = (await client.get("outputs/summary")).json()
     assert (summary["unrecorded"], summary["unrecorded_since_check"]) == (1, 1)
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stale_check_submits_one_task_and_lists_results(
+    client: AsyncClient, store: OutputsStore, stop_worker: None, repo: Repository, tmp_path: Path
+) -> None:
+    first = await client.post("outputs/stale-check", json={"library_id": None})
+    assert first.status_code == 202
+    task = await repo.get_task(first.json()["task_id"])
+    assert task is not None and task.type is TaskType.OUTPUTS_STALE_CHECK
+    assert (await client.post("outputs/stale-check", json={})).status_code == 409
+    assert (await client.get("outputs/stale", params={"status": "nope"})).status_code == 422
+
+    root = tmp_path / "lib"
+    root.mkdir()
+    nfo = root / "a.nfo"
+    with output_owner(metadata_id=11, number="A-1"):
+        fsops.create(nfo, lambda: nfo.write_text("x"), library_root=root)
+    row = store.current_row(output_key(nfo))
+    assert row is not None
+    store.save_staleness(
+        [(row["id"], "2026-12-16T00:00:00", None, "stale_values", json.dumps(["title", "tags"]), "值变了: tags、title")]
+    )
+    listed = (await client.get("outputs/stale", params={"status": "needs_rewrite"})).json()
+    assert listed["total"] == 1 and listed["items"][0]["changed_fields"] == ["title", "tags"]
+    assert listed["items"][0]["number"] == "A-1"
+    assert (await client.get("outputs/stale", params={"status": "current"})).json()["total"] == 0
+    summary = (await client.get("outputs/summary")).json()
+    assert summary["stale_counts"] == {"stale_values": 1}
+    item = (await client.get("outputs", params={"metadata_id": 11})).json()["items"][0]
+    assert item["stale_status"] == "stale_values" and item["has_basis"] is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_stale_list_unchecked_returns_rows_with_empty_status(
+    client: AsyncClient, store: OutputsStore, tmp_path: Path
+) -> None:
+    """M3: status=unchecked 列出还没做过过期检查的 NFO, status / checked_at 为空, 不能 500."""
+    root = tmp_path / "lib"
+    root.mkdir()
+    nfo = root / "u.nfo"
+    with output_owner(metadata_id=21, number="U-1"):
+        fsops.create(nfo, lambda: nfo.write_text("x"), library_root=root)
+    response = await client.get("outputs/stale", params={"status": "unchecked"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 1
+    item = body["items"][0]
+    assert item["number"] == "U-1" and item["status"] is None and item["checked_at"] is None
+    assert item["changed_fields"] == []
