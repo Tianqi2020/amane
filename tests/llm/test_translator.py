@@ -1236,7 +1236,7 @@ async def test_prior_translation_record_with_same_input_hash_is_reused_without_t
     model, calls = _recording_model("新译文")
     t = _translator(model, cache)
     text = "Hello world"
-    key = ("title", hashlib.sha256(text.encode()).hexdigest())
+    key: tuple[str, str] = ("title", hashlib.sha256(text.encode()).hexdigest())
     prior = {key: PriorTranslation("库里的译文", "old-model", "2026-12-01T00:00:00+00:00")}
     with prior_translations(prior):
         assert await t.translate(text, Language.ZH_CN, MetadataField.TITLE) == "库里的译文"
