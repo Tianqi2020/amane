@@ -114,12 +114,15 @@ export function SettingsPageBody({
   onSave,
   saving,
   serverErrors,
+  saved,
 }: {
   page: ResolvedPage;
   values: Record<string, Record<string, unknown>>;
   onSave: (section: string, patch: Record<string, unknown>) => void;
   saving: boolean;
   serverErrors: Record<string, string>;
+  /** (fork) 最近一次保存成功的 section 与时间, 交给对应表单在新值到达后重置. */
+  saved?: { section: string; at: number };
 }) {
   const label = useLabels();
   const single = page.blocks.length === 1;
@@ -175,6 +178,7 @@ export function SettingsPageBody({
                 onSave={(patch) => onSave(block.section, patch)}
                 saving={saving}
                 serverErrors={serverErrors}
+                savedAt={saved?.section === block.section ? saved.at : undefined}
                 advancedKeys={block.advanced}
                 advancedLabel={label.advanced}
               />
