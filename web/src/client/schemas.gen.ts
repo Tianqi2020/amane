@@ -25247,7 +25247,16 @@ export const RecomputeResultDetailSchema = {
             },
             type: 'object',
             title: 'Sites',
-            description: '站键 -> 这次算出的站状态: demoted (版次降级及原因) / identity (excluded / held / disputed 及维度) / rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段); 没有特殊状态的站不出现'
+            description: '站键 -> 这次算出的站状态: demoted (版次降级及原因) / identity (excluded / held / disputed 及维度) / rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段) / same_number (同号多部片的挑片结果: picked 或 undecided) / not_aggregated (有快照却没进聚合的原因, identity:* 或 stale:*); 没有特殊状态的站不出现'
+        },
+        would_record_costars: {
+            items: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'array',
+            title: 'Would Record Costars',
+            description: '采用 (真实刮削) 时会记成「原来在名单里、被去掉」待审共演 (previously_listed) 的人: name / sources (列了她的来源站); 沙盒不写库'
         }
     },
     type: 'object',
