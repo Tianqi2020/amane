@@ -1101,7 +1101,9 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         kept_for_model: list[str] = []
         if sb is None and payload.offline and (gate := offline.current_gate()) is not None and gate.needs_model:
             model_kept, model_kept_links = keep_for_model(gate.needs_model)
-            kept_for_model = sorted({*map(str, model_kept), *(("external_ids", "source_urls") if model_kept_links else ())})
+            kept_for_model = sorted(
+                {*map(str, model_kept), *(("external_ids", "source_urls") if model_kept_links else ())}
+            )
             current().info(
                 "offline adopt keeps stored values for fields that need the model",
                 number=payload.number,
@@ -1327,7 +1329,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 stale=stale_plan,
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
                 release_locks=released_locks,
-                keep_fields=[*scope.keep_fields, *model_kept],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段也保持
+                keep_fields=[
+                    *scope.keep_fields,
+                    *model_kept,
+                ],  # (fork) 按部分重刮: 范围外的字段保持库里现值; 离线采用: 需要模型的字段也保持
                 keep_links=scope.keep_links or model_kept_links,
             )
 
