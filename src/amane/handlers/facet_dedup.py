@@ -33,7 +33,7 @@ from difflib import SequenceMatcher
 
 import structlog
 
-from ..aggregate.maker_composite import parse_composite
+from ..aggregate.maker_composite import NormalizedMakers, parse_composite
 from ..aggregate.unmask import (
     MASK_CHARS,
     Lexicon,
@@ -50,7 +50,7 @@ from ..db.models import FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
 from ..db.repo_types import FacetChange, FacetDedupEntity, FacetGroupDraft
 from ..db.repos.director_align import write_key
 from ..db.repository import Repository
-from ..enums import Language, SiteName
+from ..enums import Language, MetadataField, SiteName
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
 from ..net.errors import FailureReason, SourceError
 from ..parsing import is_vr_tag
@@ -551,6 +551,8 @@ class _Run:
         """汉字名字的外部读音 (复用给大模型组的自动合并前核对)."""
         self.merged: set[str] = set()
         """本次已自动合并掉的名字."""
+        self.settled: set[str] = set()
+        """(fork) 取值层口径能确认拆开的复合名 (片商 / 发行商): 不再进大模型 / 相近写法 / 复合名待审, 由 ``_merge_composite_makers`` 处理."""
         self.series_ids: dict[str, set[str]] = {}
         """系列名 → 快照里核对过名字的 DMM 系列编号 (只有系列查重才有)."""
         self.dmm_names: dict[str, set[str]] = {}
@@ -598,6 +600,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             run.series_studios = await self._repo.list_series_studios()
             run.evidence = (await load_series_evidence(self._repo))[0]
             await self._merge_series_id(run, await self._live(run), declined)
+        if payload.kind in (FacetKind.STUDIO, FacetKind.PUBLISHER):
+            await self._merge_composite_makers(run, await self._live(run), declined)
         if payload.kind != FacetKind.TAG:
             await self._merge_variant_key(run, await self._live(run), declined)
         if payload.kind == FacetKind.ACTOR:
@@ -609,12 +613,12 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             await self._add_variant_drafts(run)
         else:
             await self.report_progress(1, 3, "查找相近的写法")
-            held = {name for draft, _counts in run.pending for name in draft.names}
+            held = {name for draft, _counts in run.pending for name in draft.names} | run.settled
             remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
             self._genre_codes = await self._load_genre_codes(payload.kind, remaining)
             if self._hot.unmask.enabled:
                 await self._merge_masked(run, remaining, declined)
-                held = {name for draft, _counts in run.pending for name in draft.names}
+                held = {name for draft, _counts in run.pending for name in draft.names} | run.settled
                 remaining = [e for e in await self._repo.list_facet_dedup_entities(payload.kind) if e.name not in held]
             await self._merge_similar(run, remaining, declined)
             if payload.kind in _NEAR_KINDS:
@@ -859,7 +863,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
 
     async def _live(self, run: _Run) -> list[FacetDedupEntity]:
         """当前库里的实体, 去掉已进待审草稿的名字."""
-        held = {name for draft, _counts in run.pending for name in draft.names}
+        held = {name for draft, _counts in run.pending for name in draft.names} | run.settled
         return [e for e in await self._repo.list_facet_dedup_entities(run.kind) if e.name not in held]
 
     async def _load_series_ids(self, run: _Run) -> None:
@@ -1083,13 +1087,55 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             )
             run.pending.append((draft, {entity.name: entity.count}))
 
+    async def _merge_composite_makers(
+        self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]
+    ) -> None:
+        """(fork) 复合名 (品牌/上级) 按取值层口径拆开 (发行商取品牌段, 片商取上级并按 ``MakerLexicon.canonical`` 统一; 与 ``aggregate/maker_composite``
+        同一套判据和词表) 正好等于库里另一个实体时, 复合名并进拆好的名字 (自动合并, 可撤销, 理由写口径).
+
+        能确认拆开但库里没有拆好的名字的: 影片数为 0 的不提 (没有可改的片); 有影片的留给复合名待审. 拆完不等于另一边的组不并
+        (如 Bermuda 与 Bermuda/Mousouzoku: 片商取上级 Mousouzoku, 不能并进 Bermuda). 拿不准的 (取值层没能确认后段是一家片商) 不动."""
+        field_name = MetadataField.STUDIO if run.kind == FacetKind.STUDIO else MetadataField.PUBLISHER
+        lexicon = await self._repo.maker_lexicon(fresh=True)
+        splitter = NormalizedMakers(views={}, siblings=frozenset(), lexicon=lexicon)
+        by_key = {e.match_key: e for e in entities if e.match_key}
+        for entity in entities:
+            if parse_composite(entity.name) is None or entity.name in run.merged:
+                continue
+            out, notes = splitter.split_final(field_name, entity.name, entity.name)
+            if not notes or not out:
+                continue
+            run.settled.add(entity.name)
+            target = by_key.get(match_key(out))
+            if target is None or target.name == entity.name:
+                continue
+            names = [target.name, entity.name]
+            if self._declined(names, declined):
+                run.result.skipped += 1
+                continue
+            part = "上级片商" if run.kind == FacetKind.STUDIO else "品牌"
+            draft = FacetGroupDraft(
+                kind=run.kind,
+                names=names,
+                suggested_canonical=target.name,
+                reason=f"复合写法「{entity.name}」按取值层口径拆开 (取{part}, 上级按库内统一写法) 为「{out}」, 与库里的「{target.name}」一致; 复合名并进拆好的名字",
+                source=FacetDedupSource.RULE,
+            )
+            if self._config.auto_merge and not run.auto_only_key and not self._overlaps_declined(names, declined):
+                await self._auto_merge(run, draft, target.name)
+            else:
+                run.pending.append((draft, {target.name: target.count, entity.name: entity.count}))
+
     async def _flag_composite_makers(self, run: _Run, declined: Sequence[frozenset[str]]) -> None:
         """库里还留着的「品牌/上级」复合写法 (取值层没能确认后段是一家片商, 见 ``aggregate/maker_composite.py``) 进待审, 一条一个名字.
 
         这类待审不能合并 (合并要至少两个写法), 只能「不是同一个」驳回 = 确认这个名字本来就带斜杠 (如 AC/DC), 以后不再提."""
-        for entity in await self._live(run):
+        held = {name for draft, _counts in run.pending for name in draft.names}
+        for entity in [
+            e for e in await self._repo.list_facet_dedup_entities(run.kind) if e.name not in held
+        ]:  # 含已确认能拆的 (有影片的还没改写)
             parsed = parse_composite(entity.name)
-            if parsed is None or entity.name in run.merged or frozenset([entity.name]) in declined:
+            if parsed is None or entity.name in run.merged or entity.count == 0 or frozenset([entity.name]) in declined:
                 continue
             part = parsed.parent if run.kind == FacetKind.STUDIO else parsed.brand
             draft = FacetGroupDraft(
