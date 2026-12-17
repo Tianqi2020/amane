@@ -23,6 +23,7 @@ from ...aggregate.actor_merge import (
 from ...aggregate.actor_second_evidence import PairCast
 from ...aggregate.stale import current_sources
 from ...enums import ActorField, ActorGender
+from ...parsing.actor_name import split_actor_aliases
 from ...parsing.placeholder import is_placeholder
 from ...utils.collections import unique_ids
 from ...utils.name_key import match_key
@@ -154,6 +155,10 @@ _CAST_HIT_FILMS = 60
 _ACTOR_FIELD_NAMES = frozenset(str(field) for field in ActorField)
 # 查性别证据时按子串粗筛影片的写法个数上限; 超过 (多为整批写出) 就整库读出影片快照, 不拼过长的 OR.
 _EVIDENCE_PATTERN_LIMIT = 128
+GENDER_AWARE_SITES = frozenset(
+    {"javdb", "avbase", "r18dev", "avwiki_perfect", "minnano_film", "sougouwiki_film", "theporndb"}
+)
+"""(fork) 影片名单里分得出性别的来源 (能分别标男 / 女); 其余来源 (wayback_dmm 等) 名单一律默认标女, 它们的「女」不当证据."""
 
 
 def _merge_written_locks(locked: set[ActorField], field_names: Collection[str]) -> list[str]:
@@ -490,6 +495,37 @@ class FacetsRepoMixin(RepositoryMixinBase):
         return {n for n in unique if base.get(n) == ActorGender.MALE} | {
             n for n, found in evidence.items() if found.is_male
         }
+
+    async def costar_male_names(self, names: Sequence[str]) -> set[str]:
+        """(fork) 共演候选里按跨影片证据判为男优的名字 (只读): ``actor_male_names`` 判男的, 加上这一种 ——
+        别的影片里分得出性别的来源 (``GENDER_AWARE_SITES``) 明确标男、没有分得出性别的来源标过女, 只有不分性别的来源 (wayback_dmm 等, 名单一律标女)
+        标女的 (``大沢真司（中沢真）``: javdb 在 4 部片里标男, wayback_dmm 只是默认标女). 库里实体已是女性的不算."""
+        unique = list(dict.fromkeys(n for n in names if n))
+        if not unique:
+            return set()
+        males = await self.actor_male_names(unique)
+        base = await self.get_actor_genders(unique)
+        rest = [n for n in unique if n not in males and base.get(n) != ActorGender.FEMALE]
+        if not rest:
+            return males
+        index: dict[str, set[str]] = {}
+        for name in rest:
+            for key in name_keys(name):
+                index.setdefault(key, set()).add(name)
+        aware_male: dict[str, int] = {}
+        aware_female: set[str] = set()
+        for _number, raw in await self._films_mentioning(
+            {p for n in rest for p in (n, *split_actor_aliases(n)[0:1], *split_actor_aliases(n)[1])}
+        ):
+            for site, label, gender in film_gender_labels(raw):
+                if site.split(":", 1)[0] not in GENDER_AWARE_SITES:
+                    continue
+                for name in {n for key in name_keys(label) for n in index.get(key, ())}:
+                    if gender == ActorGender.MALE:
+                        aware_male[name] = aware_male.get(name, 0) + 1
+                    elif gender == ActorGender.FEMALE:
+                        aware_female.add(name)
+        return males | {n for n in rest if aware_male.get(n) and n not in aware_female}
 
     async def get_films_actor_genders(self, metas: Sequence[Metadata]) -> dict[int, dict[str, ActorGender]]:
         """``get_film_actor_genders`` 的批量版: metadata id → 名字 → 性别; 整批一起查证据."""

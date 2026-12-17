@@ -1562,7 +1562,7 @@ export const checkConnectivity = <ThrowOnError extends boolean = false>(options?
 /**
  * Get Exit Status
  *
- * 当前进程里各出口的冷却与连通状态; 重启后清空, 热重载 (改设置) 不清.
+ * 当前进程里各出口的冷却与连通状态, 以及各限速桶的排队与用量; 重启后清空, 热重载 (改设置) 不清.
  */
 export const getExitStatus = <ThrowOnError extends boolean = false>(options?: Options<GetExitStatusData, ThrowOnError>): RequestResult<GetExitStatusResponses, unknown, ThrowOnError> => (options?.client ?? client).get<GetExitStatusResponses, unknown, ThrowOnError>({ url: '/api/network/exits', ...options });
 
