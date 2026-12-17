@@ -20,8 +20,13 @@ PROXY_EXITS_PATH = "/network.proxy_exits.*.url"
 _EXIT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 RESERVED_EXIT_NAMES = frozenset({"direct", "global"})
 """出口名的保留字: 站点的 ``proxy_exits`` 里 ``direct`` 是直连, ``global`` 是 ``network.proxy``, ``@pool`` 是池里全部可用出口."""
-SITES_WITHOUT_EXIT_SCOPE: tuple[SiteName, ...] = (SiteName.JAVDB, SiteName.JAVLIBRARY)
-"""账号站 (请求预算与停用按账号算): 只能整站一个限速, 不允许按出口各限一份."""
+SITES_WITHOUT_EXIT_SCOPE: tuple[SiteName, ...] = (
+    SiteName.JAVDB,
+    SiteName.JAVLIBRARY,
+    SiteName.JAVSTASH,
+    SiteName.STASHDB,
+)
+"""账号站 (请求预算与停用按账号算): 只能整站一个限速, 不允许按出口各限一份. stash-box 两站按 API key 限每分钟 60 次, 分到多个出口会超."""
 SITES_WITH_EXIT_SCOPE: list[Any] = [s for s in SiteName if s not in SITES_WITHOUT_EXIT_SCOPE]
 
 EXIT_VISIBLE_WHEN: dict[str, Any] = {"field": "proxy_exits", "in": [], "non_empty": True}
@@ -49,7 +54,7 @@ def validate_exit_names(exits: dict[str, Any]) -> dict[str, Any]:
 
 
 def check_account_sites_scope(site_config: Mapping[str, Any]) -> None:
-    """javdb / javlibrary 的请求预算与账号停用按账号算, 限速只能整站一份."""
+    """账号站 (``SITES_WITHOUT_EXIT_SCOPE``) 的请求预算与账号停用按账号算, 限速只能整站一份."""
     for site in SITES_WITHOUT_EXIT_SCOPE:
         cfg = site_config.get(str(site))
         if cfg is not None and cfg.rate_limit_scope != "site":

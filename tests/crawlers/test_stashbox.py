@@ -15,6 +15,7 @@ from structlog.testing import capture_logs
 
 from amane.config import SiteConfig
 from amane.config.manager import _DEFAULT_CONTENT_ROUTES, _SITE_CONFIG_DEFAULTS
+from amane.config.proxy_exits import SITES_WITHOUT_EXIT_SCOPE
 from amane.crawlers.http import HttpClient
 from amane.crawlers.models import FileDuration, FilmActor, SearchQuery
 from amane.crawlers.sites.stashbox import (
@@ -29,6 +30,7 @@ from amane.crawlers.stashbox.client import PERFORMERS_QUERY, SCENES_QUERY
 from amane.crawlers.stashbox.models import Appearance
 from amane.enums import ActorGender, SiteName
 from amane.net.connectivity import ConnectivityOutcome, ConnectivityStatus, SkipReason
+from amane.net.proxy_pool import _ACCOUNT_SITES, _takes_default_exits
 from amane.parsing import ContentType
 from amane.version import get_version
 
@@ -628,3 +630,10 @@ async def test_western_four_digit_year_number_uses_same_date(mock_web_client: As
     meta = await _stashdb(mock_web_client).fetch(SearchQuery(number="Blacked.2026.03.29"))
 
     assert meta is not None and meta.external_id == "blacked"
+
+
+def test_stashbox_sites_are_single_exit_account_sites() -> None:
+    """stash-box 按 API key 限每分钟 60 次: 不许按出口各限一份, 也不进无账号站的默认出口."""
+    assert {SiteName.JAVSTASH, SiteName.STASHDB} <= set(SITES_WITHOUT_EXIT_SCOPE)
+    assert frozenset(str(site) for site in SITES_WITHOUT_EXIT_SCOPE) == _ACCOUNT_SITES
+    assert not _takes_default_exits("javstash", True, None, {})
