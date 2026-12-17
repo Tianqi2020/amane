@@ -189,6 +189,7 @@ from .legacy_nfo import (
     SnapshotImport,
     apply_import,
     fill_from_nfo,
+    flag_legacy_only_pending,
     judge_identity,
     memo_from_reviews,
     narrowed_note,
@@ -2259,6 +2260,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if male_removed or tidy.removed:
             tidy = merge_tidy(tidy, male_removed)
             self._record_actor_tidy(outcome, tidy, full_nfo_names)
+        if screen is not None and screen.dropped:
+            # 去掉的旧 NFO 独有演员只留判定记录用户看不到: 同一行转待审 (取值不变, 仍是网上名单).
+            c_act = next((c for c in comparisons if c.field is MetadataField.ACTORS), None)
+            flag_legacy_only_pending(
+                outcome, screen.unsupported, screen.original or full_nfo_names, c_act.online if c_act else None
+            )
         if MetadataField.ACTORS not in skip and online_found and adopted:
             # 用户采纳过的人 (人工决定) 在任何裁决下都进名单; 男演员过滤照样生效, 留痕.
             before = [a.name for a in metadata.actors]
