@@ -2,6 +2,11 @@
 
 哈希用 dHash (9x8 灰度, 相邻像素左亮于右记 1, 共 64 位), 只依赖 Pillow; 差异用汉明距离.
 横图 (封套扫描图, 正面在右半) 同时取右半张的哈希, 比较时取各视图配对里最小的距离, 免得整张封套对只有正面的图被判成差别很大.
+横图另取中间半张 (宽屏重排版式: 正面在中间, 两侧是剧照): 封套扫描图的右半张 (正面) 与宽屏版的中间半张是同一块构图, 只让这一对互比
+(``_PAIRS``), 阈值不放松. 试过先把两张图居中裁到统一宽高比再缩成同样大小: 对 SDDE-733 这组真实图片没有改善 (宽高比之外是版式不同),
+而且不相干的片被判成相近的对数增加, 没有采用.
+水印 (javdb 封面中央的「javdb.com」) 不处理: 9x8 的缩略灰度哈希几乎看不见这行细字 (同一张图带水印与不带水印的距离是 0); 试过把水印区域填灰再比,
+区域盖住封面中央的内容, 距离反而更大, 没有采用.
 """
 
 from __future__ import annotations
@@ -34,7 +39,7 @@ class CoverFacts:
     width: int
     height: int
     hashes: tuple[int, ...]
-    """整张的哈希在前; 横图还有右半张的."""
+    """整张的哈希在前; 横图还有右半张与中间半张."""
 
     @property
     def short_side(self) -> int:
@@ -53,15 +58,22 @@ def _dhash(image: Image.Image) -> int:
     return bits
 
 
+def _views(image: Image.Image) -> list[int]:
+    width, height = image.size
+    hashes = [_dhash(image)]
+    if height > 0 and width / height >= WIDE_RATIO:
+        hashes.append(_dhash(image.crop((width // 2, 0, width, height))))
+        hashes.append(_dhash(image.crop((width // 4, 0, width - width // 4, height))))
+    return hashes
+
+
 def read_cover(path: Path) -> CoverFacts | None:
     """读一张图的尺寸与哈希; 读不出 (损坏 / 非图片) 返回 ``None``."""
     try:
         with Image.open(path) as opened:
             opened.load()
             width, height = opened.size
-            hashes = [_dhash(opened)]
-            if height > 0 and width / height >= WIDE_RATIO:
-                hashes.append(_dhash(opened.crop((width // 2, 0, width, height))))
+            hashes = _views(opened)
     except Exception:
         return None
     return CoverFacts(width, height, tuple(hashes))
@@ -71,6 +83,14 @@ def hamming(a: int, b: int) -> int:
     return (a ^ b).bit_count()
 
 
+_PAIRS = ((0, 0), (0, 1), (1, 0), (1, 1), (2, 1), (1, 2))
+"""可以互比的视图下标 (整张 0 / 右半 1 / 中间 2): 中间半张只与对方的右半张比, 不与整张、中间比 (那样不相干的片的误判对数多出近一半)."""
+
+
+def _best(a: tuple[int, ...], b: tuple[int, ...]) -> int:
+    return min(hamming(a[i], b[j]) for i, j in _PAIRS if i < len(a) and j < len(b))
+
+
 def distance(a: CoverFacts, b: CoverFacts) -> int:
-    """两张图的差异 (0 ~ 64): 各视图配对里最小的汉明距离."""
-    return min(hamming(x, y) for x in a.hashes for y in b.hashes)
+    """两张图的差异 (0 ~ 64): 可互比的视图配对里最小的汉明距离."""
+    return _best(a.hashes, b.hashes)
