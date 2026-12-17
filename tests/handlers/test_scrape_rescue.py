@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from amane.aggregate.stale import current_sources
-from amane.config import HotSettings, NfoImportConfig
+from amane.config import HotSettings, NfoImportConfig, ScrapingConfig
 from amane.crawlers.models import MediaMetadata
 from amane.db.models import CostarStatus
 from amane.enums import MetadataField, SiteName
@@ -104,9 +104,8 @@ def test_default_rescue_routes_and_main_route() -> None:
 
 
 def test_rescue_routes_complete_missing_types_and_keep_user_values() -> None:
-    from amane.config import ScrapingConfig
-
-    custom = ScrapingConfig(rescue_routes={ContentType.CENSORED: ["avbase"]})
+    seen = ScrapingConfig().rescue_routes_seen  # 用户见过全部默认站: 路由原样保留, 不并入新站
+    custom = ScrapingConfig(rescue_routes={ContentType.CENSORED: ["avbase"]}, rescue_routes_seen=seen)
     assert custom.rescue_routes[ContentType.CENSORED] == ["avbase"]
     assert custom.rescue_routes[ContentType.UNCENSORED] == []
     only_other = ScrapingConfig(rescue_routes={ContentType.FC2: ["wayback_dmm"]})
@@ -229,6 +228,7 @@ async def test_route_member_with_rescue_trait_moves_to_the_third_phase(
                 ct: ["dmm", "javdb", "wayback_dmm"] if ct is ContentType.CENSORED else [] for ct in ContentType
             },
             rescue_routes={ct: [] for ct in ContentType},
+            rescue_routes_seen=ScrapingConfig().rescue_routes_seen,
         ),
     )
     result = await handler.handle(_payload())
@@ -259,6 +259,7 @@ async def test_rescue_list_is_rescue_routes_then_route_members_without_duplicate
                 ct: ["dmm", "wayback_official", "avbase"] if ct is ContentType.CENSORED else [] for ct in ContentType
             },
             rescue_routes={ct: ["avbase", "wayback_dmm"] if ct is ContentType.CENSORED else [] for ct in ContentType},
+            rescue_routes_seen=ScrapingConfig().rescue_routes_seen,
         ),
     )
     await handler.handle(_payload())
