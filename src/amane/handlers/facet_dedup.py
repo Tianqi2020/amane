@@ -91,6 +91,8 @@ __all__ = [
 ]
 
 _BATCH = 300
+_NAME_OVERHEAD = 25
+"""补送批里每个名字的固定开销 (字数估算, 见 ``_name_cost``)."""
 _BATCH_CHARS = 12000
 """补送那一轮每批名字 (含附带片名) 的总字数上限, 与主批 (300 个名字) 的体量相当."""
 _LLM_DISTINCT = "大模型判定不同"
@@ -1466,7 +1468,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 reason = reason.format(*note[1])
             undecided = state in _UNDECIDED_STATES and self._ids_disjoint_or_missing(run, group)
             if undecided:
-                reason += "（不挡落盘）"
+                reason += " (不挡落盘)"
             elif state in _UNDECIDED_STATES:
                 reason += "; 两边有相同的 DMM 系列编号, 仍挡落盘"  # 编号有交集的组不能当「没结论」放行
             draft = FacetGroupDraft(
@@ -1502,8 +1504,8 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
 
     @staticmethod
     def _name_cost(run: _Run, name: str) -> int:
-        """一个名字送进补送批的字数: 名字本身加前缀、影片数的开销, 再加最多 3 个片名 (每个截 40 字)."""
-        return len(name) + 16 + sum(len(t[:40]) for t in run.evidence.titles.get(name, ())[:3])
+        """一个名字送进补送批的字数: 名字本身加每个名字的固定开销 (序号、引号、逗号、影片数与「请特别判断」部分约 25 字), 再加最多 3 个片名 (每个截 40 字)."""
+        return len(name) + _NAME_OVERHEAD + sum(len(t[:40]) for t in run.evidence.titles.get(name, ())[:3])
 
     @staticmethod
     def _id_guard(run: _Run, names: Sequence[str]) -> str | None:

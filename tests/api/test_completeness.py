@@ -59,3 +59,21 @@ class TestHttp:
         assert by_item["directors"]["missing"] == 3
         assert by_item["directors"]["source_none"] == 2
         assert by_item["title"]["missing"] == 1
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_actors_unknown_reason_is_in_list_and_detail(self, client: AsyncClient, repo: Repository):
+        """「演员不详」: 名单为空时「演员」项缺, 列表与详情带原因 (网上没有名单 / 只有男演员), 用「缺指定项: 演员」筛得出来."""
+        none = await repo.upsert_metadata("UNK-001", actors=[], raw={"dmm": {"actors": []}})
+        male = await repo.upsert_metadata(
+            "UNK-002", actors=[], raw={"dmm": {"actors": [{"name": "男优", "gender": "male"}]}}
+        )
+        listed = (await client.get("metadata", params={"missing": ["actors"]})).json()["items"]
+        reasons = {item["number"]: item["actors_unknown"] for item in listed}
+        assert reasons["UNK-001"] == "no_site_list" and reasons["UNK-002"] == "only_male"
+        assert male.id is not None and none.id is not None
+        detail = (await client.get(f"metadata/{male.id}")).json()
+        entry = next(e for e in detail["completeness"] if e["item"] == "actors")
+        assert entry["state"] != "present" and entry["reason"] == "only_male"
+        assert detail["metadata"]["actors_unknown"] == "only_male"
+        other = next(e for e in detail["completeness"] if e["item"] == "title")
+        assert other["reason"] is None

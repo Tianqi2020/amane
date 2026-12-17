@@ -230,7 +230,7 @@ async def test_import_without_llm_goes_to_review(
 
 @pytest.mark.asyncio
 async def test_import_when_offline_takes_nfo(repo: Repository, resource_store: ResourceStore, tmp_path: Path) -> None:
-    """网上已搜不到: 不算失败, 字段取 NFO; 演员例外 (旧 NFO 不是可靠来源): 不写进名单, 转待审."""
+    """网上已搜不到: 不算失败, 字段取 NFO; 演员例外 (旧 NFO 不是可靠来源): 不写进名单, 留空并标「演员不详」, 不再转待审 (用户 12-17 定)."""
     handler = _handler(repo, resource_store, EmptyCrawler(), FakeAdjudicator(Choice.ONLINE))
 
     result = await handler.handle(_payload(await _media(repo, tmp_path)))
@@ -240,7 +240,10 @@ async def test_import_when_offline_takes_nfo(repo: Repository, resource_store: R
     assert meta is not None
     assert (meta.title, meta.actors) == ("中文标题", [])
     rows, _ = await repo.list_nfo_reviews()
-    assert [(r.review.field, r.review.status) for r in rows] == [(F.ACTORS, NfoReviewStatus.PENDING)]
+    assert [r.review.field for r in rows if r.review.field is F.ACTORS] == []
+    from amane.db.completeness import ActorsUnknown, actors_unknown
+
+    assert actors_unknown(meta) is ActorsUnknown.NO_SITE_LIST
     assert result.result is not None and result.result.legacy_nfo is not None
     assert result.result.legacy_nfo.online_found is False
 
@@ -1185,7 +1188,7 @@ async def test_narrow_still_held_identity_with_empty_reason_names_dropped_sites(
 
 
 @pytest.mark.asyncio
-async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback_rule(
+async def test_scrape_path_request_failure_does_not_matter_for_actors_decided_by_online_list(
     repo: Repository, resource_store: ResourceStore, tmp_path: Path
 ) -> None:
     class Failing:
@@ -1214,9 +1217,11 @@ async def test_scrape_path_request_failure_keeps_actors_pending_without_fallback
         0.8,
     )
 
+    # 网上有名单: 演员按网上定 (规则裁决, 不问模型), 模型请求失败与它无关 (用户 12-17 定, 旧 NFO 不作依据).
     [review] = outcome.reviews
-    assert review.field is F.ACTORS and review.status is NfoReviewStatus.PENDING
-    assert review.reason == "" and not review.reason.startswith("兜底规则:")
+    assert review.field is F.ACTORS and review.status is NfoReviewStatus.LLM and review.choice is NfoReviewChoice.ONLINE
+    assert "旧 NFO 不作依据" in review.reason and review.reason.startswith("兜底规则:")
+    assert [a.name for a in meta.actors] == ["甲", "丙"]
 
 
 def test_imported_directors_drop_placeholders_like_the_aggregate_path() -> None:
@@ -1456,14 +1461,12 @@ async def test_own_output_nfo_is_not_recorded_as_a_legacy_snapshot(
         store.close()
 
 
-def test_legacy_only_actors_without_any_online_cast_become_a_pending_review() -> None:
-    """网上完全没有演员: 旧 NFO 的人不直接写进名单 (旧 NFO 不是可靠来源), 记一条待审, 理由写明是哪几个名字."""
+def test_legacy_only_actors_without_any_online_cast_are_left_empty_and_marked_unknown() -> None:
+    """网上完全没有演员: 旧 NFO 的人不写进名单 (旧 NFO 不是可靠来源), 名单留空并标「演员不详」, 不留待审行 (用户 12-17 定)."""
     meta = AggregatedMetadata(number="ABC-123")
     outcome = apply_import(meta, [compare_field(F.ACTORS, ["乙", "甲"], None)], {}, min_confidence=0.8)
     assert meta.actors == [] and F.ACTORS.value not in meta.field_sources
-    [review] = outcome.reviews
-    assert review.status is NfoReviewStatus.PENDING and review.choice is None
-    assert review.nfo_value == ["乙", "甲"] and "旧 NFO 演员待审" in review.reason and "乙、甲" in review.reason
+    assert outcome.reviews == [] and outcome.field_notes == {"actors": ["actors_unknown"]}
 
 
 def test_alias_equal_actor_list_keeps_the_online_site_as_source() -> None:

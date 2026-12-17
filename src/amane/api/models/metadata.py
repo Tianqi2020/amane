@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ...db import Metadata
-from ...db.completeness import CompletenessState
+from ...db.completeness import ActorsUnknown, CompletenessState
 from ...db.discard import DiscardRecord
 from ...db.embeddings import EmbeddingKind
 from ...db.repo_types import USER_RATING_MAX
@@ -96,6 +96,8 @@ class MetadataListItem(BaseModel):
     """缺失的必需信息项 (必需项见设置 ``completeness.required``); 只有列表与详情查询会填, 单条写接口留空."""
     missing_source_none: list[CompletenessItem] = []
     """``missing`` 中所有来源快照都没给这一项的子集 (来源本来就没有, 重新刮削也补不上)."""
+    actors_unknown: ActorsUnknown | None = None  # (fork)
+    """演员名单为空时的原因 (网上没有名单 / 只有男演员); 有名单为空. 只列表与详情查询会填; 列表用「缺指定项: 演员」筛出这些片."""
     performer_flag: PerformerFlagInfo | None = None  # (fork)
     """可能含变性/伪娘类演员 (变性人 / 伪娘 / 女装男性) 的提示与依据; 没有标记或不提示为空. 只列表与详情查询会填."""
     created_at: datetime | None = None
@@ -170,6 +172,8 @@ class CompletenessEntry(BaseModel):
     state: CompletenessState
     required: bool
     """该项是否在设置 ``completeness.required`` 里."""
+    reason: ActorsUnknown | None = None  # (fork)
+    """只有「演员」项缺时有值: 演员不详的原因."""
 
 
 class CompletenessStatsItem(BaseModel):
