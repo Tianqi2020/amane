@@ -241,12 +241,12 @@ async def test_previously_listed_actor_dropped_from_the_list_is_recorded_as_pend
         costars=[{"name": "已记过", "status": "pending", "reason": "single_source"}],
         raw={
             "r18dev:jp": {"actors": [{"name": "光井ひかり"}, {"name": "月島ななこ"}]},
-            "avbase": {"actors": [{"name": "持田茜"}, {"name": "光井ひかり"}]},
+            "avbase": {"actors": [{"name": "持田茜"}, {"name": "光井ひかり"}, {"name": "撤回过"}]},
             "sougouwiki_film": {"actors": [{"name": "持田茜"}]},
             "local_nfo": {"actors": [{"name": "只有旧NFO"}, {"name": "持田茜"}]},
         },
     )
-    ScrapeHandler._add_dropped_costars(result, ["持田茜", "光井ひかり", "只有旧NFO", "已记过"])  # type: ignore[arg-type]
+    ScrapeHandler._add_dropped_costars(result, ["持田茜", "光井ひかり", "只有旧NFO", "已记过", "撤回过"], ["撤回过"])  # type: ignore[arg-type]
     assert [e["name"] for e in result.costars] == ["已记过", "持田茜"]
     added = result.costars[1]
     assert (added["status"], added["reason"]) == ("pending", "previously_listed")

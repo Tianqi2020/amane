@@ -1167,7 +1167,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     else None,
                 )
 
-        self._add_dropped_costars(result, stored.actors if stored is not None else ())
+        self._add_dropped_costars(result, stored.actors if stored is not None else (), suppressed_costars)
         if sb is not None:
             # 离线重算到此为止: 值已按当前规则与快照算出, 把它们交给重算任务去和库里比; 不物化图片、不写库、不写第二层、不排后续任务.
             sb.block("materialize_images")
@@ -2646,11 +2646,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
 
     @staticmethod
-    def _add_dropped_costars(result: AggregateResult, previous: Sequence[str]) -> None:
+    def _add_dropped_costars(result: AggregateResult, previous: Sequence[str], revoked: Sequence[str] = ()) -> None:
         """库里原来有、这次名单里没有的人, 而来源快照 (旧 NFO 除外, 兜底站也算) 列了她: 不能无声丢掉 (RBD-853 的「持田茜」), 记进共演待审
-        (``previously_listed``, 与别的共演待审同一套记录; 用户采纳后下次重刮补回名单). 已经记过 / 已在最终名单里的不重复记."""
+        (``previously_listed``, 与别的共演待审同一套记录; 用户采纳后下次重刮补回名单). 已经记过 / 已在最终名单里 / 用户撤回过的 (``revoked``) 不记."""
         final = {key for actor in result.metadata.actors for key in name_keys(actor.name)}
         recorded = {key for entry in result.costars for key in name_keys(entry["name"])}
+        recorded |= {key for name in revoked for key in name_keys(name)}
         for name in dict.fromkeys(previous):
             keys = name_keys(name)
             if not keys or keys & final or keys & recorded:
