@@ -15,7 +15,14 @@ NOW = datetime(2026, 12, 17, 1, 0, tzinfo=UTC)
 URL = "r18dev://ssis00497?lang=jp"
 
 
-def _db_page(body: bytes = b'{"title":"a"}', *, version: str = "100", at: datetime = NOW, **kw) -> CapturedPage:
+def _db_page(
+    body: bytes = b'{"title":"a"}',
+    *,
+    version: str = "100",
+    at: datetime = NOW,
+    detail: dict[str, str] | None = None,
+    **kw,
+) -> CapturedPage:
     return CapturedPage(
         method="DB",
         url=URL,
@@ -28,7 +35,7 @@ def _db_page(body: bytes = b'{"title":"a"}', *, version: str = "100", at: dateti
         body=body,
         origin_kind="db",
         origin_version=version,
-        origin_detail={"content_id": "ssis00497", "dvd_id": "SSIS-497"},
+        origin_detail=detail or {"content_id": "ssis00497", "dvd_id": "SSIS-497"},
         **kw,
     )
 
@@ -109,4 +116,37 @@ async def test_http_pages_are_not_deduplicated(store: SourcesStore) -> None:
     for n in range(2):
         at = NOW + timedelta(hours=n)
         await _record(store, _obs(http(at), at=at), source="scrape")
+    assert await _counts(store) == (1, 1, 2)
+
+
+@pytest.mark.asyncio
+async def test_back_to_an_older_version_is_recorded_again(store: SourcesStore) -> None:
+    """V1 -> V2 -> V1: 与最新一条比, 回到 V1 的那次要记 (不是与任何一条旧记录比); V1 再重查一次才不再追加."""
+    await _record(store, _obs(_db_page(version="1")))
+    await _record(store, _obs(_db_page(version="2")))
+    await _record(store, _obs(_db_page(version="1")))
+    assert await _counts(store) == (1, 2, 3)
+    await _record(store, _obs(_db_page(version="1")))
+    assert await _counts(store) == (1, 3, 3)
+
+
+@pytest.mark.asyncio
+async def test_changed_origin_detail_is_recorded(store: SourcesStore) -> None:
+    await _record(store, _obs(_db_page()))
+    changed = {"content_id": "ssis00497", "dvd_id": "SSIS-497-V"}
+    await _record(store, _obs(_db_page(detail=changed)))
+    assert await _counts(store) == (1, 1, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["file", "reuse"])
+async def test_file_and_reuse_origins_are_not_deduplicated(store: SourcesStore, kind: str) -> None:
+    def page(at: datetime) -> CapturedPage:
+        return CapturedPage(
+            "DB", URL, None, None, "application/json", at, False, False, b'{"title":"a"}', origin_kind=kind
+        )
+
+    for n in range(2):
+        at = NOW + timedelta(hours=n)
+        await _record(store, _obs(page(at), at=at), source="scrape")
     assert await _counts(store) == (1, 1, 2)
