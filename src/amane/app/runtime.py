@@ -60,6 +60,7 @@ from ..handlers import (
     ScrapeHandler,
     SemanticBenchmarkHandler,
     SemanticIndexHandler,
+    SeriesKindClassifier,
     SeriesRefreshHandler,
     SourcesBackfillHandler,
     SourcesPagesCheckHandler,
@@ -81,6 +82,7 @@ from ..llm.claude_cli import build_cli_client
 from ..llm.facet_dedup import build_facet_grouper
 from ..llm.genre_judge import build_genre_judge
 from ..llm.rulings import RulingStore
+from ..llm.series_kind import build_series_kind_judge
 from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogImageCache
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
@@ -1160,6 +1162,11 @@ def build_handlers(
                 resource_store.data_dir / SERIES_CATALOG_DIRNAME,
                 web_client,
                 confirmed_placeholder=resource_store.ledger.confirmed_placeholder,
+            ),
+            SeriesKindClassifier(
+                repo,
+                build_series_kind_judge(hot.nfo_import, proxy=hot.network.proxy, cli_client=cli_client),
+                lambda: hot.facet_dedup.min_confidence,
             ),
         ),
         TaskType.FACET_DEDUP: FacetDedupHandler(

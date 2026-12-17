@@ -20,6 +20,8 @@ from ..models import (
     SeriesCatalog,
     SeriesCatalogLink,
     SeriesCatalogWork,
+    SeriesKindSource,
+    SeriesWorkKind,
     SeriesWorkStatus,
     metadata_number_matches,
 )
@@ -43,6 +45,27 @@ class SeriesWorkRow:
     """是 ``edition.base`` 的其它发行形态时给出; 基础番号也在清单里时页面把它归到基础作品名下."""
     other_editions: tuple[tuple[SeriesCatalogWork, Edition], ...] = ()
     """本作品 (作为基础番号) 的其它发行形态, 供展示."""
+
+
+@dataclass(frozen=True)
+class WorkTraitsUpdate:
+    """r18dev 补来的片长与相关分类 (种类判定用)."""
+
+    work_id: int
+    runtime_mins: int | None
+    category_ids: list[int]
+
+
+@dataclass(frozen=True)
+class WorkKindUpdate:
+    """一次分类的结果; 人工分类的作品落库时跳过."""
+
+    work_id: int
+    kind: SeriesWorkKind
+    source: SeriesKindSource | None
+    reason: str | None
+    of: str | None
+    version: int
 
 
 @dataclass(frozen=True)
@@ -332,7 +355,10 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             limited: Counter[int] = Counter()
             for work, raw_status in rows:
                 catalog_id = work.catalog_id
-                if canonical_number(work.number) in limited_by_catalog[catalog_id]:
+                if (
+                    work.kind is not SeriesWorkKind.ORIGINAL
+                    or canonical_number(work.number) in limited_by_catalog[catalog_id]
+                ):
                     limited[catalog_id] += 1
                     continue
                 status = SeriesWorkStatus(raw_status)
@@ -368,6 +394,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             .where(
                 col(SeriesCatalog.subscribed_at).is_not(None),
                 col(SeriesCatalogWork.is_new),
+                col(SeriesCatalogWork.kind) == SeriesWorkKind.ORIGINAL,
                 _status_expr() == SeriesWorkStatus.MISSING.value,
             )
             .order_by(
@@ -450,7 +477,7 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 SeriesWorkRow(
                     work=w,
                     status=SeriesWorkStatus(s),
-                    limited=canonical_number(w.number) in limited,
+                    limited=w.kind is not SeriesWorkKind.ORIGINAL or canonical_number(w.number) in limited,
                     edition=editions.get(canonical_number(w.number)),
                     other_editions=tuple(
                         (by_number[number], edition)
@@ -461,6 +488,81 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                 for w, s in found
             ]
         return SeriesCatalogDetail(catalog=catalog, series=series, works=works)
+
+    # --- 作品种类 (``handlers/series_classify.py``) ---
+
+    async def list_series_catalog_works(self, catalog_id: int) -> list[SeriesCatalogWork]:
+        async with self._session() as session:
+            stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.catalog_id) == catalog_id)
+            return list((await session.exec(stmt.order_by(col(SeriesCatalogWork.id)))).all())
+
+    async def save_series_work_traits(self, updates: Sequence[WorkTraitsUpdate]) -> None:
+        """记下 r18dev 的片长与分类, 并标已取过 (镜像里没有这部作品时片长与分类留空)."""
+        if not updates:
+            return
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for update_ in updates:
+                row = await session.get(SeriesCatalogWork, update_.work_id)
+                if row is None:
+                    continue
+                row.runtime_mins = update_.runtime_mins
+                row.category_ids = update_.category_ids
+                row.traits_checked = True
+                session.add(row)
+            await session.commit()
+
+    async def apply_series_work_kinds(self, updates: Sequence[WorkKindUpdate]) -> int:
+        """写入分类结果, 返回种类或来源变了的作品数; 人工分类的作品不改."""
+        if not updates:
+            return 0
+        changed = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for update_ in updates:
+                row = await session.get(SeriesCatalogWork, update_.work_id)
+                if row is None or row.kind_source is SeriesKindSource.MANUAL:
+                    continue
+                if (row.kind, row.kind_source, row.kind_of) != (update_.kind, update_.source, update_.of):
+                    changed += 1
+                row.kind = update_.kind
+                row.kind_source = update_.source
+                row.kind_reason = update_.reason
+                row.kind_of = update_.of
+                row.kind_version = update_.version
+                session.add(row)
+            await session.commit()
+        return changed
+
+    async def set_series_work_kind(
+        self, work_id: int, kind: SeriesWorkKind | None, original: str | None = None
+    ) -> SeriesCatalogWork | None:
+        """人工改作品种类 (记为 manual, 之后自动分类不覆盖); ``kind`` 为空表示撤销人工分类, 回到未分类, 下次分类时重判. 作品不存在返回 None."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            row = await session.get(SeriesCatalogWork, work_id)
+            if row is None:
+                return None
+            if kind is None:
+                row.kind, row.kind_source, row.kind_reason, row.kind_of, row.kind_version = (
+                    SeriesWorkKind.ORIGINAL,
+                    None,
+                    None,
+                    None,
+                    0,
+                )
+            else:
+                row.kind = kind
+                row.kind_source = SeriesKindSource.MANUAL
+                row.kind_reason = "人工指定"
+                row.kind_of = (
+                    original if kind is not SeriesWorkKind.ORIGINAL and kind is not SeriesWorkKind.COMPILATION else None
+                )
+                row.kind_version = 0
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row
 
     async def library_covers_by_number(self, numbers: Sequence[str]) -> dict[str, LibraryCover]:
         """片库里已有这些番号 (大小写不敏感) 的影片及其封面; 键为大写番号. 同号有多个条目时取第一个有封面的, 都没有就取第一个."""
