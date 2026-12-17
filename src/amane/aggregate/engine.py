@@ -3437,6 +3437,9 @@ async def _supplement_costars(
             continue  # 前两段自己够票却没补上: 主合并有它的理由 (改名 / 小超集等), 这里不重判
         results = [verdicts.get(n, (CostarIdentity.UNKNOWN, frozenset())) for n in extra.written.values()]
         found = {str(verdict) for verdict, _ in results}
+        if str(CostarIdentity.MALE) in found:  # (fork) 别的影片里有男优证据: 男优不收, 也不记待审
+            current().info("costar dropped as male actor", number=state.number, name=extra.actor.name)
+            continue
         identity = (
             CostarIdentity.CONFIRMED
             if CostarIdentity.CONFIRMED in found
