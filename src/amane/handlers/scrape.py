@@ -144,7 +144,6 @@ from ..organize.legacy_assets import find_legacy_assets
 from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
 from ..parsing.actor_scrub import scrub_actor_name
 from ..parsing.placeholder import is_placeholder
-from ..performer_flag.kinds import FlagLevel
 from ..plugins.models import SourceDescriptor, SourceTrait
 from ..sources import runtime as sources_runtime
 from ..sources.resource_context import ResourceSites, resource_context
@@ -175,6 +174,7 @@ from .conflict_rules import (
     apply_fallback_rules,
     genders_from_raw,
     is_adopted,
+    load_actor_identity,
     male_actor_names,
     pending_ruling,
     screen_legacy_actors,
@@ -3152,28 +3152,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
 
     async def _load_actor_identity(self, names: Collection[str]) -> dict[str, ActorEntity]:
         """名字 → 演员库实体 (id 与已知性别), 供聚合判断不同艺名是否同一人. 只读, 批量查询."""
-        found = await self._repo.actor_entities_with_ambiguity(names)
-        confirmed = await self._repo.actor_gender_confirmed_names(
-            [name for name, (_, gender, ambiguous) in found.items() if gender is ActorGender.MALE and not ambiguous]
-        )
-        # 只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员).
-        flagged = {
-            actor_id
-            for actor_id, flag in (
-                await self._repo.actor_performer_flags(sorted({i for ids, _, _ in found.values() for i in ids}))
-            ).items()
-            if flag.level == FlagLevel.CONFIRMED
-        }
-        return {
-            name: ActorEntity(
-                ids=ids,
-                gender=gender,
-                ambiguous=ambiguous,
-                gender_confirmed=name in confirmed,
-                protected=bool(ids & flagged),
-            )
-            for name, (ids, gender, ambiguous) in found.items()
-        }
+        return await load_actor_identity(self._repo, names)  # (fork) 与审核页重试 / 重审共用同一个加载函数
 
     async def _actor_identity_for_difference(
         self, comparisons: Sequence[FieldComparison], primary_actors: Sequence[str] | None
