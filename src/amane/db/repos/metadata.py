@@ -699,6 +699,19 @@ class MetadataRepoMixin(RepositoryMixinBase):
             )
             return list((await session.exec(stmt)).all())
 
+    async def list_dmm_cover_urls_by_maker(self, letters: str, *, limit: int = 300) -> list[str]:  # (fork)
+        """库里同厂牌 (番号字母前缀) 其他片的封面里用到的 DMM 图床地址 (去重): 按图床规则直取 DVD 封面时, 从中取商品编号的店铺前缀与补零宽度."""
+        async with self._session() as session:
+            stmt = (
+                select(col(Metadata.thumb_urls))
+                .where(col(Metadata.number).ilike(f"{letters}-%"))
+                .where(col(Metadata.thumb_urls).is_not(None))
+                .limit(limit)
+            )
+            rows = (await session.exec(stmt)).all()
+        urls = (url for item in rows for url in item or [] if isinstance(url, str) and ".dmm.co.jp/" in url)
+        return list(dict.fromkeys(urls))
+
     async def content_types_by_metadata_ids(self, metadata_ids: Sequence[int]) -> dict[int, ContentType]:
         """文件行派生相位用; 不存在的 id 不在结果里, 调用方按"没有条目"处理."""
         unique = list(dict.fromkeys(metadata_ids))

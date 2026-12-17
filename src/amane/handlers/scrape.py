@@ -144,8 +144,9 @@ from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translatio
 from ..media import RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
 from ..media.cover_orient import poster_crop_origin
+from ..media.dmm_dvd_cover import film_edition_suffix, head_alive, plan_dvd_cover, trace_note
 from ..media.placeholders import size_policy_from_config
-from ..media.resource_store import unscaled_size
+from ..media.resource_store import IMAGE_FETCH_EGRESS, unscaled_size
 from ..net.errors import FailureReason
 from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
@@ -1205,6 +1206,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         web_client = self._current_web_client()
         log_hot_change("images", start_hot, images_hot, IMAGES_SCOPES, number=payload.number)
         if web_client is not None and scope.images and not payload.offline:  # (fork) 离线采用不联网: 图片保持库里现值
+            await self._add_dvd_cover(result, payload.number, web_client, locked_now)
             try:
                 # 第一层: 下载记录要带上这部片与各网址出自的站 (``item_sources``), 由 ResourceStore 在下载处写 ``resource_fetches``.
                 with resource_context(
@@ -2982,6 +2984,33 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         return summary, outcome
 
+    async def _add_dvd_cover(
+        self, result: AggregateResult, number: str, web_client: WebClient, locked: Collection[str]
+    ) -> None:
+        """(fork) DMM 没给封面 (搜不到) 时按图床规则直取 DVD 封面当候选, 见 ``media/dmm_dvd_cover``; 失败只记日志."""
+        if str(MetadataField.THUMB_URLS) in locked:
+            return
+        metadata = result.metadata
+        try:
+            letters = number.split("-", 1)[0]
+            maker_urls = await self._repo.list_dmm_cover_urls_by_maker(letters)
+            cover = await plan_dvd_cover(
+                number,
+                result.raw,
+                metadata.external_ids,
+                metadata.thumb_urls,
+                maker_urls,
+                head_alive(web_client, IMAGE_FETCH_EGRESS),
+            )
+            if cover is None:
+                return
+            metadata.thumb_urls = [cover.url, *(u for u in metadata.thumb_urls if u != cover.url)]
+            metadata.item_sources.setdefault("thumb_urls", {})[cover.url] = str(SiteName.DMM)
+            result.field_notes.setdefault(str(MetadataField.THUMB_URLS), []).append(trace_note(cover))
+            current().info("dmm dvd cover probed", number=number, cid=cover.cid, basis=cover.basis, url=cover.url)
+        except Exception:
+            current().warning("dmm dvd cover probe failed", number=number, exc_info=True)
+
     async def _review_covers(
         self,
         meta: Metadata,
@@ -3044,6 +3073,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     local_cover=local_cover,
                     keep_existing=scraping.keep_existing_images,
                     number=meta.number,
+                    edition_suffix=film_edition_suffix(meta.number, meta.raw),
                     poster_source=await poster_crop_origin(store, meta.poster_urls),
                 )
             if check.checked:
