@@ -106,11 +106,7 @@ async def rule_change_statuses(
     movie_ids = await repo.live_metadata_ids() if any(c.subject == "movie" for c in changes) else []
     actor_ids = await repo.all_actor_ids() if any(c.subject == "actor" for c in changes) else []
     movie_times = await _last_judgment_times(store) if store is not None and movie_ids else None
-    actor_times = (
-        await repo.actor_last_scraped_times()
-        if any(c.subject == "actor" for c in changes)
-        else {}
-    )
+    actor_times = await repo.actor_last_scraped_times() if any(c.subject == "actor" for c in changes) else {}
     out: list[RuleChangeStatus] = []
     for change in changes:
         if change.subject == "movie":
