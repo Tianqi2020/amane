@@ -314,3 +314,34 @@ async def test_offline_scrape_refuses_to_write_when_a_field_needs_the_model(
     assert after.title == "库里原有的译文标题" and after.updated_at == before.updated_at
     assert counting.calls == 0
     await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_offline_adopt_and_recompute_read_the_same_snapshots_for_same_number_siblings(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R3: 同号有兄弟条目时, 采用路径与重算一样只认明确归属这部片的快照行 (by_number=False); 单个条目照常按番号取."""
+    sources = layers[1]
+    metadata_id = await _scrape(repo, resource_store, _data())
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(_data()),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=None,
+        translator=None,
+    )
+    seen: list[bool] = []
+    real = sources.current_movie_raw
+
+    async def spy(metadata_id: int, number: str, *, by_number: bool = True) -> Any:
+        seen.append(by_number)
+        return await real(metadata_id, number, by_number=by_number)
+
+    sources.current_movie_raw = spy  # type: ignore[method-assign]
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None
+    await handler._offline_snapshots(stored)
+    await repo.upsert_metadata(number=NUMBER, variant="2019", title="兄弟条目")
+    await handler._offline_snapshots(stored)
+    assert seen == [True, False]
