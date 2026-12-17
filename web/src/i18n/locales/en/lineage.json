@@ -116,11 +116,15 @@
     "allowModelNote": "When on, the recompute really calls the translation / adjudication model (cost and time). Off by default: fields that need a model are only marked as needing one.",
     "noRuns": "No runs yet.",
     "noResults": "No matching results.",
+    "selectRow": "Select {{number}}",
     "col": {
       "run": "Run",
       "scope": "Scope",
       "progress": "Progress",
-      "updated": "Updated"
+      "updated": "Updated",
+      "number": "Number",
+      "status": "Status",
+      "changed_fields": "Changed fields"
     },
     "state": {
       "running": "Running",
