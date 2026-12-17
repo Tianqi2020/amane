@@ -39,6 +39,7 @@ from ..aggregate.unmask_llm import parse_rulings as parse_unmask_rulings
 from ..build_info import code_version
 from ..config import NfoImportConfig, NfoLlmProvider
 from ..enums import FAILURE_REASON_PREFIX, MetadataField
+from . import offline
 from .claude_cli import ClaudeCliClient, build_cli_client
 from .failures import TranslationFailureKind, classify_exception
 from .model import build_model
@@ -76,6 +77,8 @@ class Ruling(BaseModel):
 
 BLOCKED_CATEGORY = "内容审核拦截"
 """失败类别: 请求被内容审核拦截 (CLI 的 safeguards 报错, 接口 400 带 safeguard)."""
+OFFLINE_FAILURE = "离线重算不调用模型"
+"""失败类别: 离线重算的模型闸门没放行 (答复按失败处理, 不记成接口故障)."""
 
 _last_failure: ContextVar[str] = ContextVar("adjudicator_last_failure", default="")
 
@@ -462,7 +465,19 @@ class _BaseAdjudicator:
         """发一次请求; 子类能读出实际作答的模型时覆盖它."""
         return LlmAnswer(await self._ask(number, system, user))
 
-    async def _ask_plain(self, number: str, system: str, user: str) -> str | None:
+    @staticmethod
+    def _offline_blocked(fields: Sequence[str]) -> bool:
+        """离线重算 (模型闸门不放行) 时记下「需要模型」并告诉调用方这次不发请求; 其它路径恒为假."""
+        try:
+            offline.check(f"adjudicate:{','.join(fields)}")
+        except offline.ModelCallSkipped:
+            _last_failure.set(OFFLINE_FAILURE)
+            return True
+        return False
+
+    async def _ask_plain(self, number: str, system: str, user: str, fields: Sequence[str] = ()) -> str | None:
+        if self._offline_blocked(fields):
+            return None
         answer = await self._ask_answer(number, system, user)
         if answer.text is None:
             _last_failure.set(answer.failure)
@@ -482,7 +497,7 @@ class _BaseAdjudicator:
         store, signature = self._store, self._signature
         _last_failure.set("")
         if store is None or signature is None:
-            return await self._ask_plain(number, system, user)
+            return await self._ask_plain(number, system, user, fields)
         scope = current_scope()
         key = signature.key(system, user)
         if scope is None or not scope.force:
@@ -494,6 +509,8 @@ class _BaseAdjudicator:
             if kept is not None:
                 logger.info("adjudicator reused kept ruling", number=number, kind=kind, ruling_id=kept.id)
                 return kept.response
+        if self._offline_blocked(fields):
+            return None  # 留存里没有: 离线重算不问模型 (已记「需要模型」)
         answer = await self._ask_answer(number, system, user)
         text = answer.text
         if text is None:
@@ -692,6 +709,7 @@ class LLMAdjudicator(_BaseAdjudicator):
         messages: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(content=system), UserPromptPart(content=user)])
         ]
+        offline.check("adjudicate")
         async with self._limiter:
             try:
                 response = await model_request(self._model, messages)
@@ -712,9 +730,11 @@ class ClaudeCliAdjudicator(_BaseAdjudicator):
         return self._client
 
     async def _ask(self, number: str, system: str, user: str) -> str | None:
+        offline.check("adjudicate")
         return await self._client.ask(number, system, user)
 
     async def _ask_answer(self, number: str, system: str, user: str) -> LlmAnswer:
+        offline.check("adjudicate")
         answer = await self._client.ask_answer(number, system, user)
         return LlmAnswer(answer.text, answer.model, answer.failure)
 

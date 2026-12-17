@@ -1,0 +1,120 @@
+"""离线重算 (``RECOMPUTE``): 发起、运行列表、逐片结果与差异、采用. 口径见 ``handlers/recompute.py`` 与 ``lineage/recompute.py``.
+
+采用只排普通刮削 (``offline=True``: 来源库快照、不请求、不调模型; ``no_organize=True``: 不整理), 整理只由用户本人发起.
+"""
+
+from typing import Annotated
+
+import structlog
+from fastapi import APIRouter, HTTPException, Query
+
+from ...db.models import TaskType
+from ...handlers import RecomputePayload, ScrapePayload
+from ...lineage import recompute as store_api
+from ...scheduler.interactive import interactive_priority
+from ..deps import ConfigDep, RepoDep, RuntimeDep
+from ..models.recompute import (
+    RecomputeAdoptRequest,
+    RecomputeAdoptResponse,
+    RecomputeResultDetail,
+    RecomputeResultItem,
+    RecomputeResultsResponse,
+    RecomputeRunItem,
+    RecomputeRunsResponse,
+    RecomputeStartRequest,
+    RecomputeStartResponse,
+)
+
+logger = structlog.get_logger()
+
+router = APIRouter(prefix="/recompute", tags=["recompute"])
+
+
+def _store(runtime: RuntimeDep):
+    store = runtime.lineage_store
+    if store is None:
+        raise HTTPException(status_code=503, detail="lineage store unavailable")
+    return store
+
+
+@router.post("", status_code=202)
+async def recompute_start(
+    body: RecomputeStartRequest, repo: RepoDep, config: ConfigDep, runtime: RuntimeDep
+) -> RecomputeStartResponse:
+    """提交 ``RECOMPUTE``: 只算不写主库; 已有离线重算在排队或运行时 409."""
+    _store(runtime)
+    task = await repo.create_task_if_none_active(
+        TaskType.RECOMPUTE,
+        RecomputePayload(**body.model_dump()),
+        priority=interactive_priority(config.hot, TaskType.RECOMPUTE),
+    )
+    if task is None:
+        raise HTTPException(status_code=409, detail="已有离线重算任务在排队或运行")
+    assert task.id is not None
+    logger.info("recompute submitted", task_id=task.id, scope=body.scope)
+    return RecomputeStartResponse(task_id=task.id)
+
+
+@router.get("/runs")
+async def recompute_list_runs(
+    runtime: RuntimeDep, limit: Annotated[int, Query(ge=1, le=100)] = 20
+) -> RecomputeRunsResponse:
+    rows = await store_api.list_runs(_store(runtime), limit)
+    return RecomputeRunsResponse(items=[RecomputeRunItem.model_validate(row) for row in rows])
+
+
+@router.get("/runs/{run_id}/results")
+async def recompute_list_results(
+    run_id: str,
+    runtime: RuntimeDep,
+    status: Annotated[str | None, Query(pattern="^(same|differs|needs_model|failed)$")] = None,
+    field: str | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> RecomputeResultsResponse:
+    store = _store(runtime)
+    if await store_api.get_run(store, run_id) is None:
+        raise HTTPException(status_code=404, detail="没有这次运行")
+    rows, total = await store_api.list_results(
+        store, run_id, status=status, field_name=field, offset=(page - 1) * page_size, limit=page_size
+    )
+    return RecomputeResultsResponse(items=[RecomputeResultItem.model_validate(r) for r in rows], total=total)
+
+
+@router.get("/results/{metadata_id}")
+async def recompute_get_result(metadata_id: int, runtime: RuntimeDep) -> RecomputeResultDetail:
+    row = await store_api.get_result(_store(runtime), metadata_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="这部片没有重算结果")
+    return RecomputeResultDetail.model_validate(row)
+
+
+@router.post("/adopt", status_code=202)
+async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: RuntimeDep) -> RecomputeAdoptResponse:
+    """采用重算结果: 对「当前结果为有差异」的片排离线刮削 (``offline=True``, 不整理); 其它片跳过."""
+    store = _store(runtime)
+    payloads: list[ScrapePayload] = []
+    skipped: list[int] = []
+    stale: list[int] = []
+    for metadata_id in dict.fromkeys(body.metadata_ids):
+        result = await store_api.get_result(store, metadata_id)
+        meta = await repo.get_metadata(metadata_id) if result is not None and result["status"] == "differs" else None
+        if meta is None:
+            skipped.append(metadata_id)
+            continue
+        if body.digests is not None and body.digests.get(metadata_id) != (result or {}).get("digest"):
+            stale.append(metadata_id)
+            continue
+        payloads.append(
+            ScrapePayload(
+                number=meta.number,
+                content_type=meta.content_type,
+                variant=meta.variant or "",
+                offline=True,
+                no_organize=True,
+            )
+        )
+    tasks = await repo.create_tasks(TaskType.SCRAPE, payloads) if payloads else []
+    task_ids = [t.id for t in tasks if t.id is not None]
+    logger.info("recompute adopt submitted", submitted=len(task_ids), skipped=len(skipped), stale=len(stale))
+    return RecomputeAdoptResponse(submitted=len(task_ids), skipped=skipped, stale=stale, task_ids=task_ids)

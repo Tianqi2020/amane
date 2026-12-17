@@ -43,12 +43,14 @@ from ...handlers import (
     OrganizePayload,
     OrganizeResult,
     OutputsCheckResult,
+    OutputsStaleCheckResult,
     PerformerFlagRecomputeResult,  # (fork)
     PerformerFlagSyncResult,  # (fork)
     PosterUpscalePayload,
     PosterUpscaleResult,
     R18ImportPayload,
     R18ImportResult,
+    RecomputeResult,
     RefreshPayload,
     RefreshResult,
     RescrapePayload,
@@ -129,6 +131,8 @@ TaskResultPayload = Annotated[
     | LineageBackfillResult
     | SourcesPagesCheckResult
     | OutputsCheckResult
+    | RecomputeResult  # (fork)
+    | OutputsStaleCheckResult  # (fork)
     | FacetDedupResult
     | FacetNamesSyncResult
     | ActorDupMergeResult

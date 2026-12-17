@@ -66,9 +66,15 @@ class R18DevCrawler(Crawler):
         t0 = time.monotonic()
         try:
             async with self._db.session() as session:
-                detail = await R18Repository(session).get_detail(
-                    query.number, query.hint.year if query.hint is not None else None, query.file_duration
-                )
+                repository = R18Repository(session)
+                exact = (query.known_ids or {}).get(SiteName.R18DEV.value)
+                if exact:
+                    # 已知库里那一版: 只按 content_id 精确查 (不再过年份 / 片长的选行), 查不到返回空由调用方决定怎么退回
+                    detail = await repository.get_detail_by_content_id(exact, query.number, query.file_duration)
+                else:
+                    detail = await repository.get_detail(
+                        query.number, query.hint.year if query.hint is not None else None, query.file_duration
+                    )
         except Exception as e:
             # 镜像未导入 / 表缺失 / 连接失败: 降级为无结果, 不影响其它源.
             self.logger.warning("query failed", error=str(e), duration_s=round(time.monotonic() - t0, 3))

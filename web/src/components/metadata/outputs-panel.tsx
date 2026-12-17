@@ -1,9 +1,11 @@
 import { Badge, Card, Collapse, Group, Stack, Table, Text, Title, Tooltip } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listOutputsOptions } from "@/client/@tanstack/react-query.gen";
 import type { OutputItem } from "@/client/types.gen";
+import { toneColor } from "@/lib/ui-colors";
 import { SortableTh } from "@/components/common/sortable-th";
 import { useLocalSort, useSortedRows, type SortAccessors } from "@/lib/table-sort";
 import { formatFileSize } from "@/lib/utils";
@@ -11,9 +13,9 @@ import { formatFileSize } from "@/lib/utils";
 const STATUS_COLOR: Record<string, string> = {
   ok: "teal",
   missing: "red",
-  modified: "yellow",
+  modified: toneColor("warning"),
   replaced: "red",
-  unreadable: "yellow",
+  unreadable: toneColor("warning"),
 };
 
 const SORT_FIELDS = ["path", "kind", "action", "size", "at", "task", "check"] as const;
@@ -28,12 +30,27 @@ const SORT_ACCESSORS: SortAccessors<OutputItem, SortField> = {
   check: (i) => i.check_status,
 };
 
+/** NFO 行的「需要重写」标记文字: 值变了列出变了的字段, 设置变了写明设置. */
+function staleLabel(t: TFunction<"dataUsage">, item: OutputItem): string {
+  if (item.stale_status === "stale_settings") return t("outputs.stale.needsRewriteSettings");
+  let fields: string[] = [];
+  try {
+    fields = JSON.parse(item.stale_fields ?? "[]") as string[];
+  } catch {
+    fields = [];
+  }
+  const list = fields.map((f) => t(`outputs.stale.fields.${f}`, { defaultValue: f })).join("、");
+  return t("outputs.stale.needsRewrite", { fields: list });
+}
+
 /** 影片详情「已写到 NAS」: 这部片现在应在 NAS 上的文件 (清单里应有东西的当前行, 不含删除 / 挪走 / 撤回), 写它的任务号与最近一次核对的状态. 折叠, 展开才列表. */
 export function OutputsPanel({ metadataId }: { metadataId: number }) {
   const { t } = useTranslation("dataUsage");
   const [open, setOpen] = useState(false);
   const { data } = useQuery({
-    ...listOutputsOptions({ query: { metadata_id: metadataId, present_only: true, limit: 200 } }),
+    ...listOutputsOptions({
+      query: { metadata_id: metadataId, present_only: true, limit: 200 },
+    }),
     retry: false,
   });
   const { sortBy, order, onSort } = useLocalSort<SortField>();
@@ -122,10 +139,14 @@ export function OutputsPanel({ metadataId }: { metadataId: number }) {
                 <Table.Tr key={item.id}>
                   <Table.Td style={{ wordBreak: "break-all" }}>{item.path}</Table.Td>
                   <Table.Td>
-                    {t(`outputs.kinds.${item.kind}`, { defaultValue: item.kind })}
+                    {t(`outputs.kinds.${item.kind}`, {
+                      defaultValue: item.kind,
+                    })}
                   </Table.Td>
                   <Table.Td>
-                    {t(`outputs.actions.${item.action}`, { defaultValue: item.action })}
+                    {t(`outputs.actions.${item.action}`, {
+                      defaultValue: item.action,
+                    })}
                     {item.test_mode ? ` (${t("outputs.testMode")})` : ""}
                   </Table.Td>
                   <Table.Td>{item.size != null ? formatFileSize(item.size) : "—"}</Table.Td>
@@ -145,6 +166,17 @@ export function OutputsPanel({ metadataId }: { metadataId: number }) {
                         {t("outputs.status.unchecked")}
                       </Text>
                     )}
+                    {item.stale_status === "stale_values" ||
+                    item.stale_status === "stale_settings" ? (
+                      <Badge
+                        variant="light"
+                        color={toneColor("warning")}
+                        ml={4}
+                        data-testid="nfo-needs-rewrite"
+                      >
+                        {staleLabel(t, item)}
+                      </Badge>
+                    ) : null}
                   </Table.Td>
                 </Table.Tr>
               ))}

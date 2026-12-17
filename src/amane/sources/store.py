@@ -613,6 +613,33 @@ class SourcesStore:
             out.extend((v, mid, str(site), (str(at), int(rid)), blob) for rid, v, mid, site, at, blob in rows)
         return out
 
+    async def current_movie_raw(
+        self, metadata_id: int | None, number: str, *, by_number: bool = True
+    ) -> dict[str, dict[str, Any]]:
+        """这部片各站的当前快照原文 (只读, 不写): ``{站点键: 快照内容}``, 供离线重算 (``RECOMPUTE``) 当沙盒里的快照.
+
+        取法同 ``movie_actor_credits``: 按 ``metadata_id`` 查到的, 加上按番号 (``subject_key``) 查到、且 ``metadata_id`` 为空或就是这部片的
+        (早期写入没有记 ``metadata_id``); 同一个站键有多行 (不同详情页) 时取抓取时间最晚的 (再按 id). 只取当前行 (``superseded_by`` 为空).
+        ``by_number=False`` (同号有多个条目时) 只取明确记着这部片 ``metadata_id`` 的行, 忽略没有归属的按番号行 (可能是兄弟条目的).
+        内容是第一层记下的快照 (已去掉 ``_`` 开头的内部标记); 标记由调用方从库里的 ``raw`` 叠加. 库不可用时抛 ``DatabaseUnavailable``.
+        """
+        latest: dict[str, tuple[tuple[str, int], bytes]] = {}
+
+        def offer(site: str, order: tuple[str, int], blob: bytes) -> None:
+            if site not in latest or order > latest[site][0]:
+                latest[site] = (order, blob)
+
+        if metadata_id is not None:
+            for _, _, site, order, blob in await self._movie_rows("metadata_id", [metadata_id]):
+                offer(site, order, blob)
+        if by_number:
+            for _, mid, site, order, blob in await self._movie_rows(
+                "subject_key", list(dict.fromkeys([number, number.upper()]))
+            ):
+                if mid is None or metadata_id is None or int(mid) == metadata_id:
+                    offer(site, order, blob)
+        return {site: decode_payload(blob) for site, (_, blob) in sorted(latest.items())}
+
     async def movie_actor_credits(
         self, films: Mapping[int, str]
     ) -> dict[int, dict[str, tuple[tuple[str, str | None], ...]]]:

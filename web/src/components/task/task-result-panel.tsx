@@ -198,6 +198,10 @@ function resultBranch(result: TaskResult, failed: boolean, taskId: number | unde
       return <LineageBackfillCounts result={result} />;
     case "outputs_check":
       return <OutputsCheckCounts result={result} />;
+    case "outputs_stale_check":
+      return <OutputsStaleCheckCounts result={result} />;
+    case "recompute":
+      return <RecomputeCounts result={result} />;
     case "actor_dup_merge":
       return <ActorDupMergeCounts result={result} />;
     case "performer_flag_sync":
@@ -1314,6 +1318,52 @@ function LineageBackfillCounts({
   );
 }
 
+function RecomputeCounts({ result }: { result: Extract<TaskResult, { type: "recompute" }> }) {
+  const { t } = useTranslation("tasks");
+  const blocked = Object.keys(result.blocked_side_effects ?? {});
+  return (
+    <Stack gap={4}>
+      <Group gap="xs">
+        <Badge variant="light" color="teal">
+          {t("result.recompute.same", { value: result.same ?? 0 })}
+        </Badge>
+        {(result.differs ?? 0) > 0 && (
+          <Badge variant="light" color="yellow">
+            {t("result.recompute.differs", { value: result.differs ?? 0 })}
+          </Badge>
+        )}
+        {(result.needs_model ?? 0) > 0 && (
+          <Badge variant="light" color="gray">
+            {t("result.recompute.needsModel", { value: result.needs_model ?? 0 })}
+          </Badge>
+        )}
+        {(result.failed ?? 0) > 0 && (
+          <Badge variant="light" color="red">
+            {t("result.recompute.failed", { value: result.failed ?? 0 })}
+          </Badge>
+        )}
+      </Group>
+      <Text size="xs" c="dimmed">
+        {t("result.recompute.done", { value: result.done ?? 0 })}
+        {" / "}
+        {t("result.recompute.total", { value: result.total ?? 0 })}
+        {" · "}
+        {t("result.recompute.duration", { value: (result.duration_s ?? 0).toFixed(1) })}
+      </Text>
+      {result.complete === false && (
+        <Text size="xs" c="yellow">
+          {t("result.recompute.incomplete")}
+        </Text>
+      )}
+      {blocked.length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("result.recompute.blocked", { list: blocked.join(", ") })}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
 function OutputsCheckCounts({
   result,
 }: {
@@ -1372,6 +1422,54 @@ function OutputsCheckCounts({
       {result.truncated ? (
         <Text size="xs" c="dimmed">
           {t("result.outputsCheck.truncated")}
+        </Text>
+      ) : null}
+    </Stack>
+  );
+}
+
+function OutputsStaleCheckCounts({
+  result,
+}: {
+  result: Extract<TaskResult, { type: "outputs_stale_check" }>;
+}) {
+  const { t } = useTranslation("tasks");
+  const counts = result.counts ?? {};
+  const problems = result.problems ?? [];
+  const fields = Object.entries(result.by_field ?? {});
+  return (
+    <Stack gap={4}>
+      <Group gap="xs">
+        {Object.entries(counts).map(([status, value]) => (
+          <Badge
+            key={status}
+            variant="light"
+            color={status === "stale_values" || status === "stale_settings" ? "yellow" : "teal"}
+          >
+            {t(`result.outputsStaleCheck.status.${status}`, { defaultValue: status })} {value}
+          </Badge>
+        ))}
+      </Group>
+      <Text size="xs" c="dimmed">
+        {t("result.outputsStaleCheck.checked", { value: result.checked ?? 0 })}
+        {" · "}
+        {t("result.outputsStaleCheck.duration", { value: (result.duration_s ?? 0).toFixed(1) })}
+      </Text>
+      {fields.length > 0 && (
+        <Text size="xs">
+          {t("result.outputsStaleCheck.byField", {
+            list: fields.map(([name, n]) => `${name} ${n}`).join(", "),
+          })}
+        </Text>
+      )}
+      {problems.slice(0, 20).map((p) => (
+        <Text key={p.id} size="xs" style={{ wordBreak: "break-all" }}>
+          {p.number ?? p.path}: {(p.changed_fields ?? []).join(", ") || p.status}
+        </Text>
+      ))}
+      {result.truncated ? (
+        <Text size="xs" c="dimmed">
+          {t("result.outputsStaleCheck.truncated")}
         </Text>
       ) : null}
     </Stack>

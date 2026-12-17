@@ -14,7 +14,8 @@ from pydantic import BaseModel, Field
 from ..config import HotSettings
 from ..db.models import MediaFile
 from ..db.repository import Repository
-from ..library.outputs import media_arg, owned_by
+from ..library.outputs import media_arg, output_owner, owned_by
+from ..media.nfo import basis_field_hashes
 from ..media.nfo_marks import NfoRatingOutcome, patch_nfo_rating
 from ..organize import ResolvedPaths, normalize_link_template
 from ..parsing import parse_file_info
@@ -76,14 +77,16 @@ async def _update_one(
     except ValueError as exc:
         path_error = f"附属文件路径渲染失败, 按视频旁口径查找 NFO: {exc}"
 
-    result = await patch_nfo_rating(
-        video,
-        rating=rating,
-        options=config.nfo,
-        nfo_path=paths.nfo if paths is not None else None,
-        trailer_pattern=library.trailer_pattern,
-        library_root=Path(library.path),
-    )
+    # 就地补丁只改 <rating>: 成果清单里这份 NFO 的依据继承原来的, 只把评分字段更新为当前值 (标 partial).
+    with output_owner(basis_patch={"score": (None, basis_field_hashes(metadata)["score"])}):
+        result = await patch_nfo_rating(
+            video,
+            rating=rating,
+            options=config.nfo,
+            nfo_path=paths.nfo if paths is not None else None,
+            trailer_pattern=library.trailer_pattern,
+            library_root=Path(library.path),
+        )
     notes = [note for note in (path_error, result.reason) if note]
     return NfoRatingItem(id=media.id, path=media.path, nfo=result.outcome, rating=rating, old=result.old, notes=notes)
 

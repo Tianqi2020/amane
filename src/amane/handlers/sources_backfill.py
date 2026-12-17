@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
@@ -20,9 +20,11 @@ import structlog
 from ..aggregate.engine import aggregate, compile_priority
 from ..aggregate.models import FetchAttempt, SiteObservation
 from ..config import VideoInfoConfig
+from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, SearchHint, SearchQuery
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.raw_archive import ARCHIVE_DIRNAME, payload_sha256
+from ..db.repos.sources_backfill import RecheckContext
 from ..db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ..enums import Language, MetadataField, SiteName
 from ..sources import runtime as sources_runtime
@@ -77,6 +79,23 @@ def _content_id(payload: object) -> str | None:
     """r18dev 快照里的内容 id (``external_id``, 是镜像库里那一行的 ``content_id``)."""
     value = payload.get("external_id") if isinstance(payload, dict) else None
     return str(value).lower() if value else None
+
+
+def _has_edition_info(raw: Mapping[str, object]) -> bool:
+    """库里 r18dev 快照带版本信息 (``edition`` 或非空的 ``edition_candidates``): 说明它是日常刮削按片长重选出的特典 / 分割版 (或带同号别版的候选),
+    精确查拿到的行不会再重算这些信息, 写回会把它们丢掉; 这样的片不走精确查, 退回按番号查并带片长 (与日常刮削一样重选)."""
+    return any(
+        isinstance(payload, dict) and (payload.get("edition") or payload.get("edition_candidates"))
+        for key, payload in raw.items()
+        if key in _R18_KEY_LANGUAGES
+    )
+
+
+def _lost_edition_info(stored: object, observed: object) -> bool:
+    """库里快照有 ``edition`` / ``edition_candidates``、新观测对应项却是空的."""
+    if not isinstance(stored, dict) or not isinstance(observed, dict):
+        return False
+    return any(stored.get(key) and not observed.get(key) for key in ("edition", "edition_candidates"))
 
 
 def _same_edition(stored: object, observed: object, *, variant: str = "") -> bool:
@@ -181,26 +200,44 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             await self.report_progress(result.nfo_files_read + result.nfo_missing, 0, "nfo_files")
 
     async def _recheck_query(
-        self, metadata_id: int, number: str, context: tuple[str, str | None] | None, video_info: VideoInfoConfig
+        self,
+        metadata_id: int,
+        number: str,
+        context: RecheckContext | None,
+        video_info: VideoInfoConfig,
+        *,
+        exact_content_id: str | None = None,
     ) -> SearchQuery:
-        """按刮削的方式构造查询: 年份线索取自这部片的发行日期, 片长取自它绑定的媒体文件 (同号异片时据此挑对的那部)."""
-        release = context[1] if context else None
-        year = int(release[:4]) if release and release[:4].isdigit() else None
+        """按日常刮削的方式构造查询 (``ScrapeHandler._identify`` / ``_build_hint``): 提示只在同号有多个条目时才建 (年份取 variant 是四位年份时的 variant,
+        否则取发行日期, 再加条目已有的片商 / 发行商 / 演员 / 标题); 其它情况没有提示. 片长任何时候都带 (取自绑定的媒体文件, 同号异片时据此挑对的那部).
+        ``exact_content_id`` 给出时只按库里快照的 content_id 精确查 (就是库里那一版, 不带提示、不过年份核对), 仍带片长供版本重选."""
         seconds: float | None = None
         for media in await self._repo.get_media_by_metadata_id(metadata_id):
             if media.id is not None:
                 seconds = await self._repo.copy_duration(media.id)
                 if seconds:
                     break
-        return SearchQuery(
-            number,
-            hint=SearchHint(year=year) if year is not None else None,
-            file_duration=FileDuration(
-                seconds, video_info.duration_tolerance_percent, video_info.duration_tolerance_minutes
-            )
+        duration = (
+            FileDuration(seconds, video_info.duration_tolerance_percent, video_info.duration_tolerance_minutes)
             if seconds
-            else None,
+            else None
         )
+        if exact_content_id is not None:
+            return SearchQuery(number, known_ids={SiteName.R18DEV.value: exact_content_id}, file_duration=duration)
+        hint: SearchHint | None = None
+        if context is not None and len(await self._repo.list_metadata_by_number(number)) > 1:
+            year = int(context.variant) if context.variant.isdigit() and len(context.variant) == 4 else None
+            if year is None and context.release and context.release[:4].isdigit():
+                year = int(context.release[:4])
+            built = SearchHint(
+                year=year,
+                studio=context.studio,
+                publisher=context.publisher,
+                actors=context.actors,
+                title=context.title,
+            )
+            hint = None if built.is_empty else built
+        return SearchQuery(number, hint=hint, file_duration=duration)
 
     async def _r18dev_recheck(
         self, store: SourcesStore, payload: SourcesBackfillPayload, result: SourcesBackfillResult
@@ -224,7 +261,7 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
             context = await self._repo.recheck_context([row.id for row in page])
             for row in page:
                 result.r18dev_last_id = row.id
-                variant = context[row.id][0] if row.id in context else ""
+                variant = context[row.id].variant if row.id in context else ""
                 langs = {
                     _R18_KEY_LANGUAGES[k]
                     for k in row.raw
@@ -237,27 +274,79 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     if langs == {Language.JP, Language.ZH_CN}
                     else {MetadataField.TITLE: next(iter(langs))}
                 )
-                found = await aggregate(
-                    await self._recheck_query(row.id, row.number, context.get(row.id), video_info),
-                    crawlers,
-                    priority,
-                    field_language,
+                stored_cid = next(
+                    (c for c in (_content_id(row.raw.get(k)) for k in sorted(row.raw) if k in _R18_KEY_LANGUAGES) if c),
                     None,
-                    multi_lang_sites=frozenset({SiteName.R18DEV}),
                 )
+                observations: list[SiteObservation] = []
+                has_edition = _has_edition_info(row.raw)
+                ambiguous = False
+                found = None
+                for exact in (stored_cid, None) if stored_cid is not None and not has_edition else (None,):
+                    # 库里快照有 content_id 先按它精确查 (查到就是库里那一版); 查不到再退回按番号查 (带与日常刮削一致的提示) 与版本比对
+                    query = await self._recheck_query(
+                        row.id, row.number, context.get(row.id), video_info, exact_content_id=exact
+                    )
+                    if (
+                        exact is None
+                        and len(await self._repo.list_metadata_by_number(row.number)) > 1
+                        and (query.hint is None or not can_distinguish(query.hint))
+                    ):
+                        # 同号有兄弟条目却拿不出区分这一部片的线索: 与日常刮削一样不采用站点结果 (按番号查到的可能是兄弟条目那一部)
+                        ambiguous = True
+                        observations = []
+                        break
+                    found = await aggregate(
+                        query,
+                        crawlers,
+                        priority,
+                        field_language,
+                        None,
+                        multi_lang_sites=frozenset({SiteName.R18DEV}),
+                    )
+                    observations = [
+                        o
+                        for o in found.observations
+                        if o.key.startswith(SiteName.R18DEV.value) and site_selected(o.key, payload.site_keys)
+                    ]
+                    if observations:
+                        if exact is not None:
+                            result.r18dev_exact_hits += 1
+                        break
                 result.r18dev_rechecked += 1
-                observations = [
-                    o
-                    for o in found.observations
-                    if o.key.startswith(SiteName.R18DEV.value) and site_selected(o.key, payload.site_keys)
-                ]
+                if not observations and ambiguous:
+                    result.r18dev_hint_ambiguous += 1
+                    await store.record_observations(
+                        subject_kind="movie",
+                        subject_key=row.number,
+                        observations=[],
+                        attempts=[
+                            FetchAttempt(
+                                key=SiteName.R18DEV.value,
+                                outcome="miss",
+                                fetched_at=datetime.now(UTC),
+                                reason="hint_ambiguous",
+                            )
+                        ],
+                        metadata_id=row.id,
+                        source="r18dev_recheck",
+                    )
+                    continue
                 if not observations:
-                    result.r18dev_recheck_missing += 1
+                    assert found is not None
+                    # 被线索冲突丢掉的 (镜像里有, 但与提示不是同一部片) 与镜像里确实没有分开记
+                    dropped = any(
+                        a.outcome == "clue_mismatch" and a.key.startswith(SiteName.R18DEV.value) for a in found.attempts
+                    )
+                    if dropped:
+                        result.r18dev_hint_conflict += 1
+                    else:
+                        result.r18dev_recheck_missing += 1
                     attempt = FetchAttempt(
                         key=SiteName.R18DEV.value,
                         outcome="miss",
                         fetched_at=datetime.now(UTC),
-                        reason="r18dev_not_in_mirror",
+                        reason="hint_conflict" if dropped else "r18dev_not_in_mirror",
                     )
                     await store.record_observations(
                         subject_kind="movie",
@@ -269,6 +358,29 @@ class SourcesBackfillHandler(TaskHandler[SourcesBackfillPayload, SourcesBackfill
                     )
                     continue
                 matching = [o for o in observations if _same_edition(row.raw.get(o.key), o.payload, variant=variant)]
+                if (
+                    has_edition
+                    and matching
+                    and any(_lost_edition_info(row.raw.get(o.key), o.payload) for o in matching)
+                ):
+                    # 库里快照有版本信息、这次的新观测没有 (拿不到片长就重选不到特典 / 分割版, 落回同一个 cid 的普通写法): 写进去会替换掉带版本信息的旧行
+                    result.r18dev_edition_info_lost += 1
+                    await store.record_observations(
+                        subject_kind="movie",
+                        subject_key=row.number,
+                        observations=[],
+                        attempts=[
+                            FetchAttempt(
+                                key=SiteName.R18DEV.value,
+                                outcome="miss",
+                                fetched_at=datetime.now(UTC),
+                                reason="edition_info_lost",
+                            )
+                        ],
+                        metadata_id=row.id,
+                        source="r18dev_recheck",
+                    )
+                    continue
                 if len(matching) < len(observations):
                     # 查到的是同号的另一版 (特典 / 重发 / 另一个条目): 不能当成这部片的当前快照写进去
                     result.r18dev_edition_mismatch += 1
