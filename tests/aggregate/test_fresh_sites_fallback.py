@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 
 from amane.aggregate import aggregate, fresh_sites
-from amane.net.errors import FailureReason, SourceError
 from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.net.errors import FailureReason, SourceError
 from tests.aggregate.test_engine import _full_metadata
 
 SITE = "kx"
