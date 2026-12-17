@@ -1512,6 +1512,22 @@
   "reason": "独占/发行形式"
  },
  {
+  "alias": "独占レンタル",
+  "action": "attr",
+  "code": null,
+  "keep_name": null,
+  "confidence": 0.98,
+  "reason": "销售形式 (DMM 租赁 / 通贩的商品属性), 不是作品内容"
+ },
+ {
+  "alias": "セル仕様",
+  "action": "attr",
+  "code": null,
+  "keep_name": null,
+  "confidence": 0.98,
+  "reason": "销售形式 (DMM 租赁 / 通贩的商品属性), 不是作品内容"
+ },
+ {
   "alias": "寝取",
   "action": "map",
   "code": "arna",

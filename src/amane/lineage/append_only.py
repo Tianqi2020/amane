@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -100,6 +101,14 @@ def _where(where: Mapping[str, Any] | None) -> tuple[str, list[Any]]:
     return " AND ".join(parts), params
 
 
+def _text(value: Any) -> Any:
+    return (
+        json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+        if isinstance(value, (list, tuple, dict))
+        else value
+    )
+
+
 async def append_row(
     conn: aiosqlite.Connection,
     table: str,
@@ -119,7 +128,8 @@ async def append_row(
             raise ValueError(f"公共列由底座填写, 不能在 values 里给: {column}")
     stamp = now_iso()
     row = {
-        **values,
+        # 列表 / 字典值 (``steps`` / ``derived_from`` 等 JSON 文本列) 统一序列化: 任何入口传了 list, sqlite 也不会绑定失败
+        **{c: _text(v) for c, v in values.items()},
         "created_at": stamp,
         "code_version": code_version or _code_version(),
         "source": source,
