@@ -784,3 +784,189 @@ async def test_wallet_unavailable_after_two_attempts_logs_diagnostics_only(tmp_p
     assert entry["html_len"] == len("<html><body>secret-page-text</body></html>")
     assert entry["challenge_marker"] is False and entry["wallet_marker"] is False
     assert "secret" not in str(entry) and "秘密" not in str(entry)
+
+
+@pytest.mark.parametrize("reason", [StopReason.USER_ACTIVE, StopReason.SCREEN_LOCKED])
+async def test_user_active_defers_without_launching_browser(tmp_path: Path, reason: StopReason) -> None:
+    """现在不适合启动 (用户在用电脑 / 锁屏): 不启动浏览器, 抛对应的推迟原因, 锁没被占; 适合了照常启动."""
+    page = FakePage({"/search": SEARCH_HTML})
+    hub, seen = make_hub(tmp_path, page)
+    verdict: dict[str, StopReason | None] = {"reason": reason}
+    browser = make_browser(hub, blocker=lambda: verdict["reason"])
+    with pytest.raises(ForumStopped) as raised:
+        await browser.search("SSIS-961")
+    assert raised.value.reason is reason
+    assert seen == [] and page.goto_urls == [] and not hub.lock.held
+    verdict["reason"] = None
+    assert await browser.search("SSIS-961")
+    assert len(seen) == 1
+    await browser.aclose()
+
+
+async def test_gate_is_held_while_challenge_shows_and_released_after(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML}, titles=["Just a moment...", "Just a moment...", "論壇"])
+    hub, seen = make_hub(tmp_path, page)
+    held_during_wait: list[bool] = []
+
+    async def sleep(_seconds: float) -> None:
+        held_during_wait.append(seen[0].gate.held)  # type: ignore[union-attr]
+
+    browser = ForumBrowser(hub, base_url=BASE, proxy=None, window_mode=ForumWindowMode.OFFSCREEN, sleep=sleep)
+    assert await browser.search("SSIS-961")
+    gate = seen[0].gate
+    assert gate is not None
+    assert held_during_wait == [True, True]  # 等验证期间窗口保持在角落
+    assert not gate.held  # 通过后放行 (守护把窗口挪到屏外)
+    await browser.aclose()
+
+
+async def test_challenge_after_release_relaunches_once_when_launchable(tmp_path: Path) -> None:
+    """放行过之后又出验证页 (通行状态过期): 不挪回角落, 关浏览器在同一任务里重启一次, 重启后窗口走首次流程."""
+    page = FakePage({"/search": SEARCH_HTML}, titles=["論壇"])
+    hub, seen = make_hub(tmp_path, page)
+    browser = make_browser(hub, blocker=lambda: None, platform="win32")
+    assert await browser.search("SSIS-961")
+    gate = seen[0].gate
+    assert gate is not None and not gate.held and len(seen) == 1
+    page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
+    assert await browser.search("SSIS-962")
+    assert len(seen) == 2 and not gate.held  # 重启过一次, 重启后过了验证又放行
+    # 第二次通行过期: 每个任务最多重启 1 次, 再遇到按人机验证没过停任务
+    page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
+    with pytest.raises(ForumStopped) as raised:
+        await browser.search("SSIS-963")
+    assert raised.value.reason is StopReason.CHALLENGE_REQUIRED and len(seen) == 2
+    await browser.aclose()
+
+
+async def test_challenge_after_release_postpones_when_not_launchable(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML}, titles=["論壇"])
+    hub, seen = make_hub(tmp_path, page)
+    verdict: dict[str, StopReason | None] = {"reason": None}
+    browser = make_browser(hub, blocker=lambda: verdict["reason"], platform="win32")
+    assert await browser.search("SSIS-961")
+    page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
+    verdict["reason"] = StopReason.USER_ACTIVE  # 通行过期时用户回来了
+    with pytest.raises(ForumStopped) as raised:
+        await browser.search("SSIS-962")
+    assert raised.value.reason is StopReason.USER_ACTIVE
+    assert len(seen) == 1  # 没有重启
+    await browser.aclose()
+
+
+async def test_no_relaunch_when_window_is_not_guarded(tmp_path: Path) -> None:
+    """非屏外 / 非 Windows 没有守护: 放行后再遇验证页仍在原页面上等它过 (不重启)."""
+    page = FakePage({"/search": SEARCH_HTML}, titles=["論壇"])
+    hub, seen = make_hub(tmp_path, page)
+    browser = make_browser(hub, platform="linux")
+    assert await browser.search("SSIS-961")
+    page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
+    assert await browser.search("SSIS-962")
+    assert len(seen) == 1
+    await browser.aclose()
+
+
+async def test_gate_is_released_when_first_page_is_not_a_challenge(tmp_path: Path) -> None:
+    hub, seen = make_hub(tmp_path, FakePage({"/search": SEARCH_HTML}))
+    browser = make_browser(hub)
+    assert seen == []
+    assert await browser.search("SSIS-961")
+    gate = seen[0].gate
+    assert gate is not None and not gate.held
+    await browser.aclose()
+
+
+async def test_gate_is_released_when_navigation_fails(tmp_path: Path) -> None:
+    """goto 失败 (还没确认是验证页): 放行, 窗口不在角落一直停着."""
+    page = FakePage({"/search": SEARCH_HTML})
+
+    async def broken_goto(url: str, **_: Any) -> None:
+        raise TimeoutError
+
+    page.goto = broken_goto  # type: ignore[method-assign]
+    hub, seen = make_hub(tmp_path, page)
+    with pytest.raises(ItemFailed):
+        await make_browser(hub).search("SSIS-961")
+    gate = seen[0].gate
+    assert gate is not None and not gate.held
+
+
+async def test_gate_stays_held_when_challenge_never_passes(tmp_path: Path) -> None:
+    hub, seen = make_hub(tmp_path, FakePage({"/search": SEARCH_HTML}, titles=["安全驗證"]))
+    with pytest.raises(ForumStopped) as raised:
+        await make_browser(hub).search("SSIS-961")
+    assert raised.value.reason is StopReason.CHALLENGE_REQUIRED
+    gate = seen[0].gate
+    assert gate is not None and gate.held  # 窗口留在角落, 直到任务关浏览器
+
+
+async def test_challenge_after_a_failed_navigation_relaunches_instead_of_moving_the_window_back(tmp_path: Path) -> None:
+    """goto 失败时守护已放行 (窗口在屏外); 之后再遇验证页同样走重启, 不把窗口挪回角落."""
+    page = FakePage({"/search": SEARCH_HTML})
+    real_goto = page.goto
+    failures = {"left": 1}
+
+    async def flaky_goto(url: str, **kw: Any) -> None:
+        if failures["left"] > 0:
+            failures["left"] -= 1
+            raise TimeoutError
+        await real_goto(url, **kw)
+
+    page.goto = flaky_goto  # type: ignore[method-assign]
+    hub, seen = make_hub(tmp_path, page)
+    browser = make_browser(hub, blocker=lambda: None, platform="win32")
+    with pytest.raises(ItemFailed):
+        await browser.search("SSIS-961")
+    gate = seen[0].gate
+    assert gate is not None and not gate.held
+    page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
+    assert await browser.search("SSIS-961")
+    assert len(seen) == 2  # 重启了一次
+    await browser.aclose()
+
+
+def _flaky_launch_hub(tmp_path: Path, page: FakePage, *, fail_calls: set[int]) -> tuple[ForumHub, list[int]]:
+    calls: list[int] = []
+
+    def launcher(profile_dir: Path, options: ForumLaunchOptions) -> Any:
+        calls.append(len(calls) + 1)
+        number = calls[-1]
+
+        @asynccontextmanager
+        async def session() -> AsyncIterator[FakeContext]:
+            if number in fail_calls:
+                raise RuntimeError("profile is locked")  # 刚关的 Firefox 还没放开配置目录
+            yield FakeContext(page)
+
+        return session()
+
+    return ForumHub(tmp_path, launcher=launcher), calls
+
+
+async def test_relaunch_retries_while_the_profile_is_still_locked(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML}, titles=["論壇"])
+    hub, calls = _flaky_launch_hub(tmp_path, page, fail_calls={2, 3})  # 第 1 次启动成功, 重启的头两次起不来
+    sleeps: list[float] = []
+    browser = make_browser(hub, sleeps, blocker=lambda: None, platform="win32")
+    assert await browser.search("SSIS-961")
+    page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
+    assert await browser.search("SSIS-962")
+    assert calls == [1, 2, 3, 4]
+    assert sleeps == [2.0, 2.0]
+    assert hub.lock.held  # 重启后又持有配置目录的锁
+    await browser.aclose()
+    assert not hub.lock.held
+
+
+async def test_relaunch_gives_up_with_browser_unavailable_after_three_tries(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML}, titles=["論壇"])
+    hub, calls = _flaky_launch_hub(tmp_path, page, fail_calls={2, 3, 4, 5})
+    sleeps: list[float] = []
+    browser = make_browser(hub, sleeps, blocker=lambda: None, platform="win32")
+    assert await browser.search("SSIS-961")
+    page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
+    with pytest.raises(ForumStopped) as raised:
+        await browser.search("SSIS-962")
+    assert raised.value.reason is StopReason.BROWSER_UNAVAILABLE
+    assert calls == [1, 2, 3, 4] and sleeps == [2.0, 2.0]
+    assert not hub.lock.held

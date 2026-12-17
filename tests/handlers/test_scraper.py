@@ -818,6 +818,47 @@ class TestScrapeTranslation:
         assert warned[0]["log_level"] == "warning"
 
     @pytest.mark.asyncio(loop_scope="function")
+    async def test_offline_gate_block_logs_info_not_warning(self, repo: Repository, factory, resource_store):
+        """离线重算的模型闸门拦下翻译: 记 info (needs_model), 不记 warning; 结果照样标出字段. 真实失败仍是 warning (上一个测试)."""
+        from structlog.testing import capture_logs
+
+        from amane.enums import Language, MetadataField
+        from amane.llm import offline
+
+        class GatedTranslator:
+            async def translate(self, text, target, field, *, use_cache=True, glossary=()):
+                try:
+                    offline.check(f"translate:{field}")  # 与真实翻译器一致: 发请求之前过闸门
+                except offline.ModelCallSkipped:
+                    return
+                raise AssertionError("闸门不允许时不该走到这里")
+
+        config = HotSettings()
+        config.scraping.field_language = {MetadataField.TITLE: Language.ZH_CN}
+        config.llm.translate_fields = [MetadataField.TITLE]
+        h = ScrapeHandler(
+            repo=repo,
+            factory=factory,
+            resource_store=resource_store,
+            pipeline_config=config,
+            translator=GatedTranslator(),
+        )
+        media = await repo.create_media_file(library_id=1, path="/media/MIDV-123.mp4")
+        gate = offline.OfflineGate(allow_calls=False)
+        with capture_logs() as logs, offline.offline_gate(gate):
+            result = await h.handle(
+                ScrapePayload(media_file_id=media.id, number="MIDV-123", content_type=ContentType.CENSORED)
+            )
+
+        assert result.success is True and result.result is not None
+        assert result.result.translation_failed == ["title"]
+        assert gate.needs_model == ["translate:title"]
+        assert not [e for e in logs if e["event"] == "plot translation failed, kept original"]
+        noted = [e for e in logs if e["event"] == "plot translation needs model, kept original"]
+        assert noted and noted[0]["log_level"] == "info" and noted[0]["needs_model"] is True
+        assert not [e for e in logs if e["log_level"] == "warning" and "translation" in e["event"]]
+
+    @pytest.mark.asyncio(loop_scope="function")
     async def test_tags_go_through_translation_table(self, repo: Repository, factory, resource_store):
         """标签按译名表翻译: 译文写进 tags 与译名表, 再次刮削命中表, 不再问翻译器; raw 仍是原文."""
         from amane.enums import Language

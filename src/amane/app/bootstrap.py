@@ -513,7 +513,7 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
     )
 
     javlibrary_sync_task = asyncio.create_task(JavlibrarySyncAuto(repo, config).run_forever())  # (fork)
-    forum_task = asyncio.create_task(ForumAuto(repo, config).run_forever())  # (fork)
+    forum_task = asyncio.create_task(ForumAuto(repo, config, forum_hub).run_forever())  # (fork)
 
     watcher_service = None
     try:

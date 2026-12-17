@@ -3619,7 +3619,12 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         target = field_language.get(field)
         if target is None or not needs_llm_translation(value.strip(), target):
             return False
-        current().warning("plot translation failed, kept original", field=str(field))
+        gate = offline.current_gate()
+        if gate is not None and not gate.allow_calls and f"translate:{field}" in gate.needs_model:
+            # 离线重算的模型闸门拦下了这次翻译: 这是「需要模型」, 不是翻译故障 (每百部能刷出几十条 warning), 只记 info
+            current().info("plot translation needs model, kept original", field=str(field), needs_model=True)
+        else:
+            current().warning("plot translation failed, kept original", field=str(field))
         return True
 
     async def _translate_field(
