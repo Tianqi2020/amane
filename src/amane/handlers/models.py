@@ -256,6 +256,7 @@ class CostarEntry(BaseModel):
             "identity_suspect",
             "identity_confirmed",
             "duplicate_suspect",
+            "previously_listed",
             "approved",
         ]
         | None

@@ -28,6 +28,7 @@ from ..aggregate import (
     title_noise_patterns,
 )
 from ..aggregate.actor_merge import (
+    NON_INDEPENDENT_SITES,
     OFFICIAL_ACTOR_SITES,
     ActorEntity,
     independent_count,
@@ -1166,6 +1167,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     else None,
                 )
 
+        self._add_dropped_costars(result, stored.actors if stored is not None else ())
         if sb is not None:
             # 离线重算到此为止: 值已按当前规则与快照算出, 把它们交给重算任务去和库里比; 不物化图片、不写库、不写第二层、不排后续任务.
             sb.block("materialize_images")
@@ -2642,6 +2644,41 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         await self._repo.sync_rule_reviews(
             meta.id, reviews, managed=(MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS), skip=skip
         )
+
+    @staticmethod
+    def _add_dropped_costars(result: AggregateResult, previous: Sequence[str]) -> None:
+        """库里原来有、这次名单里没有的人, 而来源快照 (旧 NFO 除外, 兜底站也算) 列了她: 不能无声丢掉 (RBD-853 的「持田茜」), 记进共演待审
+        (``previously_listed``, 与别的共演待审同一套记录; 用户采纳后下次重刮补回名单). 已经记过 / 已在最终名单里的不重复记."""
+        final = {key for actor in result.metadata.actors for key in name_keys(actor.name)}
+        recorded = {key for entry in result.costars for key in name_keys(entry["name"])}
+        for name in dict.fromkeys(previous):
+            keys = name_keys(name)
+            if not keys or keys & final or keys & recorded:
+                continue
+            written: dict[str, str] = {}
+            for site, snapshot in result.raw.items():
+                if base_site(site) in NON_INDEPENDENT_SITES or not isinstance(snapshot, Mapping):
+                    continue
+                for item in snapshot.get("actors") or []:
+                    listed = item.get("name") if isinstance(item, Mapping) else item
+                    if isinstance(listed, str) and name_keys(listed) & keys:
+                        written[site] = listed
+                        break
+            if not written:
+                continue
+            result.costars.append(
+                {
+                    "name": name,
+                    "status": str(CostarStatus.PENDING),
+                    "reason": str(CostarReason.PREVIOUSLY_LISTED),
+                    "sources": list(written),
+                    "groups": list(dict.fromkeys(site_group(site) for site in written)),
+                    "written": written,
+                }
+            )
+            current().info(
+                "previously listed actor dropped, recorded as pending costar", name=name, sources=list(written)
+            )
 
     @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:

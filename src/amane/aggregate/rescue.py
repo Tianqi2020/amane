@@ -852,6 +852,8 @@ class CostarReason(StrEnum):
     采纳 = 他是另一个人, 补进名单; 撤回 = 确是同一人."""
     APPROVED = "approved"
     """``ADOPTED`` / ``SOURCE_GONE`` 的原因: 用户在待审里采纳的."""
+    PREVIOUSLY_LISTED = "previously_listed"
+    """库里原来有她、这次的名单没有, 来源 (含兜底站) 的快照列了她: 没有无声丢掉, 记待审 (``PENDING``) 由人定要不要补回."""
     IDENTITY_CONFIRMED = "identity_confirmed"
     """``ADOPTED`` 的原因: 只有一个站点组列了, 但演员库里这个人在另一个站的演员页作品列表里有本片 (身份核对 accepted)."""
 
