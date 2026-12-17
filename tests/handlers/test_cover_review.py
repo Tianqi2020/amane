@@ -209,5 +209,6 @@ async def test_low_resolution_poster_source_is_reported_when_primary_is_fine(tmp
     check = await check_covers(["wide", "front"], {"wide": "dmm", "front": "javbus"}, fetch, poster_source="front")
     low = next(f for f in check.findings if f.kind is ImageReviewKind.LOW_RESOLUTION)
     assert "海报的裁切来源图" in low.reason and "主选封面" not in low.reason
+    assert low.candidates[0]["poster_source_low"]["url"] == "front"  # 结构化标记, 重审靠它识别
     ok = await check_covers(["wide", "front"], {"wide": "dmm", "front": "javbus"}, fetch)
     assert ImageReviewKind.LOW_RESOLUTION not in _kinds(ok)  # 没给海报来源就只查主选
