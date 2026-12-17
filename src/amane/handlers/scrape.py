@@ -61,6 +61,7 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..aggregate.rescue import CostarReason, CostarStatus, evidence_raw, is_rescue_snapshot, written_raw
+from ..aggregate.same_number_cache import same_number_states
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
@@ -68,9 +69,11 @@ from ..aggregate.stale import (
     REASON_NFO_NOT_FOUND,
     StalePlan,
     identity_mark,
+    is_identity_marked,
     release_identity_marks,
     released_dims,
     stale_marks,
+    stale_reason,
     stale_sites,
 )
 from ..aggregate.unmask import (
@@ -1197,6 +1200,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 rescue_report=[dict(i) for i in result.rescue_report],
                 rescue_accepted=list(result.rescue_accepted),
                 rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
+                same_number=same_number_states(sb.raw, current_undecided()),
+                not_aggregated=self._not_aggregated(sb.raw, result),
                 would_record_costars=[
                     {"name": entry["name"], "sources": list(entry.get("sources", ()))}
                     for entry in result.costars
@@ -2657,6 +2662,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         await self._repo.sync_rule_reviews(
             meta.id, reviews, managed=(MetadataField.RELEASE, MetadataField.TITLE, MetadataField.ACTORS), skip=skip
         )
+
+    @staticmethod
+    def _not_aggregated(raw: Mapping[str, Any], result: AggregateResult) -> dict[str, str]:
+        """沙盒里有快照、却没进聚合 (``result.raw`` 里没有) 的站 → 原因: 带 ``_identity`` 标记的 (身份核对重判后仍排除 / 未定也算, 站在
+        ``excluded`` / ``held`` 里另有详情) 写 ``identity:<state>``, 带 ``_stale`` 标记的 (同号分不清 / 线索对不上 / 失败冷却) 写 ``stale:<原因>``."""
+        out: dict[str, str] = {}
+        for key, snap in raw.items():
+            if key in result.raw or not isinstance(snap, Mapping):
+                continue
+            mark = snap.get(IDENTITY_MARK)
+            if key in result.identity_raw:
+                state = (result.identity_raw[key].get(IDENTITY_MARK) or {}).get("state")
+                out[key] = f"identity:{state or 'unknown'}"
+            elif isinstance(mark, Mapping) and is_identity_marked(snap):
+                out[key] = f"identity:{mark.get('state') or 'unknown'}"
+            elif (reason := stale_reason(snap)) is not None:
+                out[key] = f"stale:{reason}"
+        return out
 
     @staticmethod
     def _add_dropped_costars(result: AggregateResult, previous: Sequence[str], revoked: Sequence[str] = ()) -> None:

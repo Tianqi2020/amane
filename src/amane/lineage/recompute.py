@@ -266,7 +266,9 @@ def site_states(outcome: Any) -> dict[str, dict[str, Any]]:
 
     ``demoted`` 版次降级 (``{dimensions, reason}``); ``identity`` 身份判定 ``excluded`` / ``held`` / ``disputed`` (带 ``dimensions`` /
     ``reason`` / ``conflicts_with``); ``rescue`` 兜底站这次的结果 (``accepted`` 被采用 / ``unused`` / ``discarded`` / ``not_found`` /
-    ``failed`` / ``skipped`` / ``timeout``, 带 ``reason``), ``rescue_adopted`` 是否被采用, ``rescue_fields`` 它补上的字段 (没补上为空表)."""
+    ``failed`` / ``skipped`` / ``timeout``, 带 ``reason``), ``rescue_adopted`` 是否被采用, ``rescue_fields`` 它补上的字段 (没补上为空表);
+    ``same_number`` 同号多部片的挑片结果 (``status`` 为 ``picked`` 带 ``file_minutes`` / ``url``, 或 ``undecided``); ``not_aggregated``
+    有快照却没进聚合的原因 (``identity:<state>`` / ``stale:<reason>``)."""
     out: dict[str, dict[str, Any]] = {}
 
     def entry(site: str) -> dict[str, Any]:
@@ -282,6 +284,10 @@ def site_states(outcome: Any) -> dict[str, dict[str, Any]]:
             entry(str(item["site"]))["identity"] = {"status": kind, **basis(item)}
     for item in outcome.demoted:
         entry(str(item["site"]))["demoted"] = basis(item)
+    for key, state in (getattr(outcome, "same_number", None) or {}).items():
+        entry(key)["same_number"] = dict(state)
+    for key, reason in (getattr(outcome, "not_aggregated", None) or {}).items():
+        entry(key)["not_aggregated"] = reason
     accepted = set(outcome.rescue_accepted)
     for report in outcome.rescue_report:
         key = str(report.get("key") or report.get("site"))

@@ -99,6 +99,10 @@ class SandboxOutcome:
     """第三段每个兜底站的结果 (``RescueSiteReport`` 的字典形式), 离线重算导出各站状态用."""
     rescue_accepted: list[str] = field(default_factory=list)
     rescue_fields: dict[str, list[str]] = field(default_factory=dict)
+    same_number: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """各站同号多部片的挑片结果 (``aggregate.same_number_cache.same_number_states``): 选了哪个商品 / 同号分不清."""
+    not_aggregated: dict[str, str] = field(default_factory=dict)
+    """沙盒里有快照、却没进聚合的站 → 原因 (``identity:<state>`` / ``stale:<reason>``): 被 ``_identity`` / ``_stale`` 标记挡在外面的站."""
     would_record_costars: list[dict[str, Any]] = field(default_factory=list)
     """采用 (真实刮削) 时会记成「原来在名单里、被去掉」的待审共演 (``previously_listed``): ``name`` / ``sources`` (列了她的来源站); 沙盒不写库."""
     tag_glyph_target: Any = None
