@@ -1401,6 +1401,22 @@ export const ActorScrapeResultSchema = {
             type: 'integer',
             title: 'Withdrawn Fields',
             default: 0
+        },
+        alias_clean_batch_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Alias Clean Batch Id'
+        },
+        cleaned_aliases: {
+            type: 'integer',
+            title: 'Cleaned Aliases',
+            default: 0
         }
     },
     type: 'object',

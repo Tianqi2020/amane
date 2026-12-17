@@ -881,6 +881,14 @@ export type ActorScrapeResult = {
      * Withdrawn Fields
      */
     withdrawn_fields?: number;
+    /**
+     * Alias Clean Batch Id
+     */
+    alias_clean_batch_id?: string | null;
+    /**
+     * Cleaned Aliases
+     */
+    cleaned_aliases?: number;
 };
 
 /**
