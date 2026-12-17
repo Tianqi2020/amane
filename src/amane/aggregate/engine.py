@@ -1159,7 +1159,9 @@ def _check_identity_scoped(
         for view in views:
             if witness_relation(state.witness, view, decision) is not Relation.DIFFERENT:
                 rest.append(view)
-            elif witness_may_act_on(view, state.witness_report, [v for v in all_views if v.site in state.main_sites]):
+            elif witness_may_act_on(
+                view, state.witness_report, state.witness, [v for v in all_views if v.site in state.main_sites]
+            ):
                 (held if decision is WitnessDecision.HELD else forced)[view.site] = exclude_by_witness(
                     view, state.witness, state.main_sites, decision
                 )

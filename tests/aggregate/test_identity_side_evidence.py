@@ -146,18 +146,16 @@ def test_old_nfo_alone_cannot_hold_an_authority_over_actors_and_title() -> None:
     assert judgement.disputed["dmm"].needs_review
 
 
-def test_online_support_with_hard_conflicts_still_holds_an_authority() -> None:
-    """支持旧 NFO 的网上站与 dmm 在日期 / 片长上也对不上 (同号另一部片的典型, MOON-003 一类): 照旧 held 权威站;
-    只有旧 NFO 自己与 dmm 日期 / 片长不同、没有网上站支持时只记存疑."""
+def test_old_nfo_with_hard_conflicts_still_holds_an_authority() -> None:
+    """旧 NFO 与 dmm 在日期 / 片长上也对不上 (同号另一部片的典型, MOON-003 一类): 照旧 held 权威站, 等人工审."""
     nfo = _m("ABC-123", title="人妻の秘密の午後をのぞいてしまった", release="2010-01-01", runtime=60, actors=["旧芸名"])
     dmm = _m(
         "ABC-123", title="女子校生の放課後レッスンはじめます", release="2020-01-01", runtime=120, actors=["新芸名"]
     )
-    witness = FileWitness(view=witness_view(nfo), nfo=nfo)
-    backed = judge_sites(build_views([("dmm", dmm), ("r18dev", dmm), ("javbus", nfo)]), witness=witness)
-    assert set(backed.held) == {"dmm", "r18dev"}
-    alone = judge_sites(build_views([("dmm", dmm), ("r18dev", dmm)]), witness=witness)
-    assert alone.held == {} and set(alone.disputed) == {"dmm", "r18dev"}
+    judgement = judge_sites(
+        build_views([("dmm", dmm), ("r18dev", dmm)]), witness=FileWitness(view=witness_view(nfo), nfo=nfo)
+    )
+    assert set(judgement.held) == {"dmm", "r18dev"}
 
 
 def _abp532() -> list[SiteView]:
@@ -249,3 +247,37 @@ async def test_engine_looks_up_actor_entities_before_the_identity_check() -> Non
     assert "r18dev" not in state.disputed  # 不查演员库时它与旧 NFO 判为不同片, 记成存疑
     assert state.witness_report is not None and state.witness_report.opposing == []
     assert asked and {"松永さな", "今永さな"} <= asked[0]
+
+
+def test_old_nfo_does_not_hold_r18dev_when_dmm_of_the_same_group_is_not_opposed() -> None:
+    """ABP-532 (不查演员库时): r18dev 英文标题比不出, 又有旧艺名与 MGS 加长版片长两项冲突, 被判与旧 NFO 对立; 同组的 dmm 与旧 NFO
+    却只是比不出 (日期、标题一致). 只凭旧 NFO 不 held r18dev, 记存疑."""
+    nfo = _m(
+        "ABP-532",
+        title="【MGSだけのおまけ映像付き+15分】今永さなを、飼いならす。 1",
+        release="2016-10-20",
+        runtime=148,
+        studio="PRESTIGE",
+        actors=["松永さな"],
+    )
+    views = build_views(
+        [
+            (
+                "dmm",
+                _m(
+                    "ABP-532",
+                    title="今永さなを、飼いならす。 1",
+                    release="2016-10-28",
+                    runtime=130,
+                    actors=["今永さな"],
+                ),
+            ),
+            (
+                "r18dev",
+                _m("ABP-532", title="Taming Sana Imanaga 1", release="2016-10-28", runtime=132, actors=["今永さな"]),
+            ),
+        ]
+    )
+    judgement = judge_sites(views, witness=FileWitness(view=witness_view(nfo), nfo=nfo))
+    assert judgement.held == {} and judgement.excluded == {}
+    assert "r18dev" in judgement.disputed

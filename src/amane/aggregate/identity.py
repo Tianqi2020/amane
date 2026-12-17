@@ -1276,20 +1276,29 @@ def exclude_by_witness(
     return cand
 
 
-def witness_may_act_on(view: SiteView, report: WitnessReport, supporters: Sequence[SiteView] = ()) -> bool:
+def _twin(a: SiteView, b: SiteView) -> bool:
+    """同源 (``same_family``) 且日期 / 片长没有冲突: 是同一商品的两份数据."""
+    return same_family(a, b) and not ({Dimension.DATE, Dimension.RUNTIME} & set(compare_views(a, b).conflict))
+
+
+def _nfo_only(report: WitnessReport) -> bool:
+    """判定只靠旧 NFO (强度 NFO 的 ``VOTE`` / ``HELD``)."""
+    return report.strength is WitnessStrength.NFO and report.decision in (WitnessDecision.VOTE, WitnessDecision.HELD)
+
+
+def witness_may_act_on(
+    view: SiteView, report: WitnessReport, witness: FileWitness, supporters: Sequence[SiteView] = ()
+) -> bool:
     """(fork, A1) 用户文件的证据能不能 held / 排除这个站. 用户本人的判断与文件时长 (``USER`` / ``FILE``) 对谁都算;
-    只有旧 NFO (强度 NFO 的 ``VOTE`` / ``HELD``) 时它只作旁证, 不能拿来 held / 排除权威站 (演员冲突多半是旧 NFO 用了旧艺名;
-    与 PR 270「演员只看网上」同口径), 只记存疑; 要有支持旧 NFO 的网上站 (``supporters``) 与这个权威站在日期 / 片长上对不上
-    (MOON-003: javbus / javdb 的 147 分对 dmm 的 2317 分总集编) 才照旧处置."""
-    if view.site not in AUTHORITATIVE_SITES:
+    只有旧 NFO (强度 NFO 的 ``VOTE`` / ``HELD``) 时, 分歧只在演员 / 标题 (演员冲突多半是旧 NFO 用了旧艺名; 与 PR 270「演员只看网上」
+    同口径) 就只作旁证, 不能拿来 held / 排除权威站, 只记存疑; 旧 NFO 或支持它的网上站 (``supporters``) 与这个权威站在日期 / 片长上
+    也对不上 (MOON-003: 147 分对 dmm 的 2317 分总集编) 时照旧处置."""
+    if view.site not in AUTHORITATIVE_SITES or not _nfo_only(report):
         return True
-    if report.strength is not WitnessStrength.NFO or report.decision not in (
-        WitnessDecision.VOTE,
-        WitnessDecision.HELD,
-    ):
-        return True
+    basis = decision_basis(witness, report.decision)
+    refs = [ref for ref in (basis, *supporters) if ref is not None and ref.site != view.site]
     hard = {Dimension.DATE, Dimension.RUNTIME}
-    return any(hard & set(compare_views(ref, view).conflict) for ref in supporters if ref.site != view.site)
+    return any(hard & set(compare_views(ref, view).conflict) for ref in refs)
 
 
 def _witness_disputes(
@@ -1376,7 +1385,16 @@ def _judge_with_witness(
     plain = _judge_plain(views, first_site, proven)
     plan = _plan_witness(views, witness, plain.excluded)
     report = plan.report
-    spared = [v for v in plan.opp if not witness_may_act_on(v, report, plan.sup)]
+    # 同源的权威站 (同一站点组且商品编号没对不上, ``same_family``) 里另有一个与旧 NFO 不对立时, 只凭旧 NFO 也不处置它 (ABP-532: r18dev
+    # 只因英文标题比不出、加上旧艺名与 MGS 加长版片长被判对立, 同一商品的 dmm 与旧 NFO 却只是比不出). r18dev 返回另一年旧 cid 的
+    # (ABF-076 / AKA-046: 快照里常没有 cid, 靠与 dmm 的日期 / 片长冲突认出) 不算, 照旧处置.
+    calm = [v for v in views if v.site in AUTHORITATIVE_SITES and v not in plan.opp]
+    spared = [
+        v
+        for v in plan.opp
+        if not witness_may_act_on(v, report, witness, plan.sup)
+        or (_nfo_only(report) and v.site in AUTHORITATIVE_SITES and any(_twin(c, v) for c in calm))
+    ]
     if spared:
         # (fork, A1) 只凭旧 NFO (加上聚合站多数) 不能 held / 排除网上的权威站: 它们照站与站之间的核对, 与旧 NFO 的分歧只记存疑.
         plan = dataclasses.replace(plan, opp=[v for v in plan.opp if v not in spared])
