@@ -12,7 +12,9 @@
 import dataclasses
 import re
 import unicodedata
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
@@ -20,7 +22,8 @@ from typing import Any
 
 from ..crawlers.models import FileDuration, MediaMetadata
 from ..enums import ActorGender, SiteName
-from .actor_merge import site_group
+from ..parsing.actor_name import normalize_actor_name, split_actor_aliases
+from .actor_merge import ActorEntity, site_group
 from .reconcile import norm_text
 
 DATE_AGREE_DAYS = 60
@@ -38,6 +41,9 @@ TITLE_CONTAINMENT_MIN_CHARS = 4
 
 MIN_AGREE_FOR_SAME = 2
 MIN_CONFLICT_FOR_DIFFERENT = 2
+MIN_CORE_AGREE_NOT_DIFFERENT = 2
+"""(fork, A1) 日期 / 片长 / 标题里至少这么多项一致时, 演员等其余维度冲突再多也最多判「比不出」(UNSURE), 不判「不同片」:
+演员冲突多半是旧 NFO 用了旧艺名、站点漏人或写法不同 (CLUB-590 / IML-003 / BAZX-221). 同号撞车的另一部片日期与片长通常都对不上, 不受影响."""
 
 LOCAL_NFO = str(SiteName.LOCAL_NFO)
 
@@ -123,11 +129,28 @@ DIMENSION_FIELD: dict[Dimension, str] = {
 """比对维度对应的元数据字段名 (身份待审的差异行用它)."""
 
 
+def _name_text(name: str) -> str:
+    """NFKC、去括号及其中的别名、去空白标点 (不折叠假名: 标题核里去掉末尾演员名时要与标题原文对得上)."""
+    return norm_text(_BRACKETS.sub("", unicodedata.normalize("NFKC", name)))
+
+
+def fold_kana(text: str) -> str:
+    """片假名折成平假名 (「長谷川ミク」与「長谷川みく」同键); 长音符等不动."""
+    return "".join(chr(ord(ch) - 0x60) if "ァ" <= ch <= "ヶ" else ch for ch in text)
+
+
 def norm_person_name(name: str) -> str:
-    """演员名比对键: NFKC、去括号及其中的别名、去空白."""
-    text = unicodedata.normalize("NFKC", name)
-    text = _BRACKETS.sub("", text)
-    return norm_text(text)
+    """演员名比对键: NFKC、去括号及其中的别名、去空白、片假名折成平假名."""
+    return fold_kana(_name_text(name))
+
+
+def person_name_keys(name: str) -> frozenset[str]:
+    """一个演员署名的全部比对键: 括号外的名字与括号里的各个别名 (``split_actor_aliases``), 各自按 ``norm_person_name`` 归一.
+
+    DMM 的「AIKA（三浦あいか）」与官方的「三浦あいか」有共同的键 (A2, ADN-207 / SHKD-485 等)."""
+    text = unicodedata.normalize("NFKC", name or "")
+    canonical, aliases = split_actor_aliases(text)
+    return frozenset(key for key in (norm_person_name(piece) for piece in (text, canonical, *aliases)) if key)
 
 
 def parse_date(value: str | None) -> date | None:
@@ -150,7 +173,7 @@ def _title_core(title: str | None, actors: Sequence[str]) -> tuple[str, bool]:
     text = unicodedata.normalize("NFKC", title).casefold()
     text = _NUMBER_PREFIX.sub("", text, count=1)
     core = norm_text(text)
-    names = sorted({n for n in (norm_person_name(a) for a in actors) if n}, key=len, reverse=True)
+    names = sorted({n for n in (_name_text(a) for a in actors) if n}, key=len, reverse=True)
     stripped = True
     while stripped and core:
         stripped = False
@@ -280,10 +303,10 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
             acc["runtime"] = meta.runtime
         for actor in meta.actors:
             if actor.name:
-                key = norm_person_name(actor.name)
-                acc["actors"].setdefault(key, actor.name)
-                if actor.gender == ActorGender.MALE:
-                    acc["males"].add(key)
+                for key in person_name_keys(actor.name):
+                    acc["actors"].setdefault(key, actor.name)
+                    if actor.gender == ActorGender.MALE:
+                        acc["males"].add(key)
         if meta.title:
             acc["titles"].append(meta.title)
         if not acc["product"] and meta.source_url:
@@ -297,7 +320,7 @@ def build_views(items: Iterable[tuple[str, MediaMetadata | None]]) -> list[SiteV
     views: list[SiteView] = []
     for site, acc in merged.items():
         title = max(acc["titles"], key=_kana_count, default=None)
-        names = [name for key, name in acc["actors"].items() if key]
+        names = list(dict.fromkeys(name for key, name in acc["actors"].items() if key))
         core, ok = _title_core(title, names)
         views.append(
             SiteView(
@@ -328,14 +351,26 @@ class PairComparison:
     b: str
     agree: tuple[Dimension, ...]
     conflict: tuple[Dimension, ...]
+    maker_conflict: bool = False
+    """(fork, A1) 片商 / 发行商明显不是同一家. 只作旁证: 日期也冲突时才进 ``conflict`` (计入冲突数), 否则不计
+    (片商常被写成上级集团名或另一家发行方)."""
+
+    @property
+    def capped(self) -> bool:
+        """(fork, A1) 冲突够判「不同片」, 但日期 / 片长 / 标题里有两项以上一致: 最多判比不出, 由调用方记存疑."""
+        core_agree = sum(1 for d in self.agree if d in _CORE_DIMENSIONS)
+        return len(self.conflict) >= MIN_CONFLICT_FOR_DIFFERENT and core_agree >= MIN_CORE_AGREE_NOT_DIFFERENT
 
     @property
     def relation(self) -> Relation:
-        if len(self.conflict) >= MIN_CONFLICT_FOR_DIFFERENT:
+        if len(self.conflict) >= MIN_CONFLICT_FOR_DIFFERENT and not self.capped:
             return Relation.DIFFERENT
         if len(self.agree) >= MIN_AGREE_FOR_SAME and not self.conflict:
             return Relation.SAME
         return Relation.UNSURE
+
+
+_CORE_DIMENSIONS = frozenset({Dimension.DATE, Dimension.RUNTIME, Dimension.TITLE})
 
 
 def _bigrams(text: str) -> set[str]:
@@ -361,10 +396,42 @@ def _compare_runtime(a: SiteView, b: SiteView) -> bool | None:
     return gap <= max(RUNTIME_TOLERANCE_MINUTES, max(a.runtime, b.runtime) * RUNTIME_TOLERANCE_RATIO)
 
 
+_ACTOR_ENTITIES: ContextVar[Mapping[str, ActorEntity] | None] = ContextVar("identity_actor_entities", default=None)
+
+
+@contextmanager
+def actor_entity_scope(entities: Mapping[str, ActorEntity]) -> Generator[None]:
+    """(fork, A1) 块内的演员比对按演员库实体认人: ``entities`` 是名字 (含括号别名拆出的各写法) → 演员库实体 (``ActorEntity``),
+    由聚合引擎在站级身份核对前查好 (``engine._load_names_identity``). 不在块内时只按名字比."""
+    token = _ACTOR_ENTITIES.set(entities)
+    try:
+        yield
+    finally:
+        _ACTOR_ENTITIES.reset(token)
+
+
+def _entity_ids(names: Iterable[str]) -> frozenset[int]:
+    """这些署名在演员库里命中的实体 id (同名异人的歧义名不算)."""
+    table = _ACTOR_ENTITIES.get()
+    if not table:
+        return frozenset()
+    ids: set[int] = set()
+    for name in names:
+        canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+        for piece in (name, canonical, *aliases):
+            entity = table.get(piece)
+            if entity is not None and entity.ids and not entity.ambiguous:
+                ids |= entity.ids
+    return frozenset(ids)
+
+
 def _compare_actors(a: SiteView, b: SiteView) -> bool | None:
+    """演员: 比较键 (署名与括号别名, 假名归一) 有交集为一致; 没有时再按演员库实体认人 (旧艺名 / 改名后的现艺名是同一实体), 仍没有才算冲突."""
     if not a.actors or not b.actors:
         return None
-    return bool(a.actors & b.actors)
+    if a.actors & b.actors:
+        return True
+    return bool(_entity_ids(a.actor_names) & _entity_ids(b.actor_names))
 
 
 def _compare_title(a: SiteView, b: SiteView) -> bool | None:
@@ -496,10 +563,12 @@ def compare_views(a: SiteView, b: SiteView) -> PairComparison:
             agree.append(dim)
         elif verdict is False:
             conflict.append(dim)
-    if Dimension.MAKER in conflict and len(conflict) == 1:
-        # 片商不一致只作旁证: 日期 / 片长 / 演员 / 标题里没有任何冲突时不算冲突 (名称写法不同的同一片商不能让两站变成「不同片」).
+    maker_conflict = Dimension.MAKER in conflict
+    if maker_conflict and Dimension.DATE not in conflict:
+        # (fork, A1) 片商不一致只作旁证: 只给日期冲突作佐证 (不同年代、不同片商 = 同号复用的另一部片, BUG-023), 别的情形不计入冲突数
+        # (以前只在它是唯一冲突时去掉, 演员 + 片商两项冲突就判成不同片: 演员多半是旧艺名, 片商多半写成了上级集团名).
         conflict.remove(Dimension.MAKER)
-    return PairComparison(a.site, b.site, tuple(agree), tuple(conflict))
+    return PairComparison(a.site, b.site, tuple(agree), tuple(conflict), maker_conflict)
 
 
 #: 兜底放行取得的结果记成存疑时用的维度名 (``SiteExclusion.dimensions``): 该站按番号前缀本应跳过, 没有别的来源印证.
@@ -731,6 +800,10 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
             weak.basis = "unverified"
             demoted[v.site] = weak
             disputed[v.site] = dataclasses.replace(weak)
+        # (fork, A1) 与主群冲突够判不同片、却被日期 / 片长 / 标题的一致封顶的聚合站: 不排除, 记存疑 (身份待审), 不影响主群已定.
+        capped = _capped_disputes(
+            [v for v in views if v.site not in excluded and v.site not in AUTHORITATIVE_SITES], main_views
+        )
         deferred: dict[str, SiteExclusion] = {}
         if single_anchor:
             # 只有一组权威站作锚、而将被排除的聚合站有 >=2 个且彼此同一片: 更可能是锚自己认错了, 不排除, 只记存疑.
@@ -744,7 +817,7 @@ def _judge_plain(views: Sequence[SiteView], first_site: str | None = None, prove
         return Judgement(
             main=tuple(m.site for m in main_views),
             excluded=excluded,
-            disputed=disputed,
+            disputed={**capped, **disputed},
             settled=not disputed,
             deferred=deferred,
             demoted=demoted,
@@ -1203,6 +1276,41 @@ def exclude_by_witness(
     return cand
 
 
+def _twin(a: SiteView, b: SiteView) -> bool:
+    """同源 (``same_family``) 且日期 / 片长没有冲突: 是同一商品的两份数据."""
+    return same_family(a, b) and not ({Dimension.DATE, Dimension.RUNTIME} & set(compare_views(a, b).conflict))
+
+
+def _nfo_only(report: WitnessReport) -> bool:
+    """判定只靠旧 NFO (强度 NFO 的 ``VOTE`` / ``HELD``)."""
+    return report.strength is WitnessStrength.NFO and report.decision in (WitnessDecision.VOTE, WitnessDecision.HELD)
+
+
+def witness_may_act_on(
+    view: SiteView, report: WitnessReport, witness: FileWitness, supporters: Sequence[SiteView] = ()
+) -> bool:
+    """(fork, A1) 用户文件的证据能不能 held / 排除这个站. 用户本人的判断与文件时长 (``USER`` / ``FILE``) 对谁都算;
+    只有旧 NFO (强度 NFO 的 ``VOTE`` / ``HELD``) 时, 分歧只在演员 / 标题 (演员冲突多半是旧 NFO 用了旧艺名; 与 PR 270「演员只看网上」
+    同口径) 就只作旁证, 不能拿来 held / 排除权威站, 只记存疑; 旧 NFO 或支持它的网上站 (``supporters``) 与这个权威站在日期 / 片长上
+    也对不上 (MOON-003: 147 分对 dmm 的 2317 分总集编) 时照旧处置."""
+    if view.site not in AUTHORITATIVE_SITES or not _nfo_only(report):
+        return True
+    basis = decision_basis(witness, report.decision)
+    refs = [ref for ref in (basis, *supporters) if ref is not None and ref.site != view.site]
+    hard = {Dimension.DATE, Dimension.RUNTIME}
+    return any(hard & set(compare_views(ref, view).conflict) for ref in refs)
+
+
+def _witness_disputes(
+    views: Sequence[SiteView], witness: FileWitness, judgement: Judgement
+) -> dict[str, SiteExclusion]:
+    """与旧 NFO 判为不同片、但旧 NFO 无权处置的权威站: 记存疑 (取值照旧, 身份待审), 站与站之间已排除的不重复记."""
+    main = list(judgement.main)
+    return {
+        v.site: _as_dispute(exclude_by_witness(v, witness, main)) for v in views if v.site not in judgement.excluded
+    }
+
+
 def witness_excludes_new_sites(
     views: Sequence[SiteView], witness: FileWitness, main_sites: Iterable[str] = ()
 ) -> dict[str, SiteExclusion]:
@@ -1277,10 +1385,32 @@ def _judge_with_witness(
     plain = _judge_plain(views, first_site, proven)
     plan = _plan_witness(views, witness, plain.excluded)
     report = plan.report
+    # 同源的权威站 (同一站点组且商品编号没对不上, ``same_family``) 里另有一个与旧 NFO 不对立时, 只凭旧 NFO 也不处置它 (ABP-532: r18dev
+    # 只因英文标题比不出、加上旧艺名与 MGS 加长版片长被判对立, 同一商品的 dmm 与旧 NFO 却只是比不出). r18dev 返回另一年旧 cid 的
+    # (ABF-076 / AKA-046: 快照里常没有 cid, 靠与 dmm 的日期 / 片长冲突认出) 不算, 照旧处置.
+    calm = [v for v in views if v.site in AUTHORITATIVE_SITES and v not in plan.opp]
+    spared = [
+        v
+        for v in plan.opp
+        if not witness_may_act_on(v, report, witness, plan.sup)
+        or (_nfo_only(report) and v.site in AUTHORITATIVE_SITES and any(_twin(c, v) for c in calm))
+    ]
+    if spared:
+        # (fork, A1) 只凭旧 NFO (加上聚合站多数) 不能 held / 排除网上的权威站: 它们照站与站之间的核对, 与旧 NFO 的分歧只记存疑.
+        plan = dataclasses.replace(plan, opp=[v for v in plan.opp if v not in spared])
+        report.opposing = [site for site in report.opposing if site not in {v.site for v in spared}]
+        report.note = (
+            f"{report.note}; 旧 NFO 只作旁证, 不处置权威站 {'、'.join(v.site for v in spared)} (记存疑)".lstrip("; ")
+        )
+        if not plan.opp:
+            plain.witness = report
+            plain.disputed = {**_witness_disputes(spared, witness, plain), **plain.disputed}
+            return plain
     if report.decision in (WitnessDecision.NONE, WitnessDecision.DISCREDITED):
         plain.witness = report
         return plain
     opposing = {v.site for v in plan.opp}
+    spared_sites = {v.site for v in spared}
     if report.overrides:
         excluded = {
             v.site: exclude_by_witness(v, witness, (u.site for u in plan.sup), report.decision) for v in plan.opp
@@ -1289,19 +1419,26 @@ def _judge_with_witness(
         sup_sites = {v.site for v in main_views}
         released = released_sites(views, witness)
         for v in views:
-            if v.site in opposing or v.site in sup_sites or v.site in released or not main_views:
+            if (
+                v.site in opposing
+                or v.site in sup_sites
+                or v.site in released
+                or v.site in spared_sites
+                or not main_views
+            ):
                 continue
             cand = _candidate(v, main_views)
             if cand is not None:
                 excluded[v.site] = cand
-        return Judgement(main=tuple(v.site for v in main_views), excluded=excluded, witness=report)
+        disputes = {v.site: _as_dispute(exclude_by_witness(v, witness, (u.site for u in plan.sup))) for v in spared}
+        return Judgement(main=tuple(v.site for v in main_views), excluded=excluded, disputed=disputes, witness=report)
     rest = [v for v in views if v.site not in opposing]
     inner = _judge_plain(rest, first_site, proven) if rest else Judgement(main=(), excluded={})
     inner_main = [v for v in rest if v.site in inner.main]
     return Judgement(
         main=inner.main,
         excluded=inner.excluded,
-        disputed=inner.disputed,
+        disputed={**_witness_disputes(spared, witness, inner), **inner.disputed},
         settled=False,
         deferred=inner.deferred,
         held={v.site: exclude_by_witness(v, witness, (u.site for u in inner_main)) for v in plan.opp},
@@ -1342,7 +1479,22 @@ def judge_new_sites(
             excluded[site] = cand
         else:
             disputed[site] = _as_dispute(cand)
+    disputed.update(_capped_disputes([v for v in new_views if v.site not in cands], main_views))
     return excluded, disputed
+
+
+def _capped_disputes(views: Sequence[SiteView], main_views: Sequence[SiteView]) -> dict[str, SiteExclusion]:
+    """(fork, A1) 与主群冲突够判不同片、却被日期 / 片长 / 标题的一致封顶 (``PairComparison.capped``) 的站: 记存疑, 不排除."""
+    out: dict[str, SiteExclusion] = {}
+    for v in views:
+        if any(v.site == m.site for m in main_views):
+            continue
+        pairs = [(m, compare_views(m, v)) for m in main_views]
+        hits = [(m, p) for m, p in pairs if p.capped]
+        if hits:
+            out[v.site] = _build(v, main_views, pairs, hits, needs_review=True)
+            out[v.site].basis = "capped"
+    return out
 
 
 def _same_film_clusters(cands: Mapping[str, SiteExclusion], views: Mapping[str, SiteView]) -> set[str]:
