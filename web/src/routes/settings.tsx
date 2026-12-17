@@ -6,7 +6,10 @@ import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
-import { provenanceSummaryOptions } from "@/client/@tanstack/react-query.gen";
+import {
+  getRestartPendingOptions,
+  provenanceSummaryOptions,
+} from "@/client/@tanstack/react-query.gen";
 import { listTasks } from "@/client/sdk.gen";
 import type { ProvenanceSummaryResponse } from "@/client/types.gen";
 import {
@@ -18,8 +21,13 @@ import { FormModal } from "@/components/common/form-modal";
 import { isDict, type JSONSchemaObject, resolveSchema } from "@/components/schema-form/schema";
 import { findSettingsPage, resolveSettingsLayout } from "@/components/settings-layout/resolve";
 import { SettingsNav, SettingsPageBody } from "@/components/settings-layout/settings-layout-view";
+import {
+  RestartPendingBanner,
+  useRestartFieldLabel,
+} from "@/components/settings-layout/restart-pending-banner";
 import { useConfig, useConfigSchema, useUpdateConfig } from "@/hooks/use-config";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
+import { useRestartServer } from "@/hooks/use-restart-server";
 import { extractErrorMessage, extractFieldErrors } from "@/lib/api-error";
 
 /** 请求体保留键: 用户已确认这些地址改了之后, 已保存的凭据照旧发往新地址 (后端 `config/secrets.py::CONFIRM_KEY`). */
@@ -91,6 +99,24 @@ function SettingsPage() {
     targets: string[];
   } | null>(null);
 
+  const restartServer = useRestartServer();
+  const restartLabel = useRestartFieldLabel();
+
+  // (fork) 保存后: 这次保存新增了要重启才生效的设置, 就问一次是否现在重启 (不能从界面重启就提示手动重启).
+  const fetchRestartPending = () =>
+    queryClient.fetchQuery({ ...getRestartPendingOptions(), staleTime: 0 });
+  const promptRestart = async (before: string[] | null) => {
+    const after = await fetchRestartPending();
+    const added = after.fields.filter((path) => !before?.includes(path));
+    if (added.length === 0) return;
+    const names = added.map(restartLabel).join(t("restartPending.separator"));
+    if (after.can_restart) {
+      restartServer.mutate(t("restartPending.prompt", { names }));
+    } else {
+      notifications.show({ color: "yellow", message: t("restartPending.later", { names }) });
+    }
+  };
+
   const fetchSummary = (): Promise<ProvenanceSummaryResponse> =>
     queryClient.fetchQuery({ ...provenanceSummaryOptions(), staleTime: 0 });
 
@@ -148,7 +174,12 @@ function SettingsPage() {
   };
 
   const submit = async (key: string, patch: Record<string, unknown>, confirmed: string[]) => {
-    const before = await fetchSummary().catch(() => null);
+    const [before, restartBefore] = await Promise.all([
+      fetchSummary().catch(() => null),
+      fetchRestartPending()
+        .then((data) => data.fields)
+        .catch(() => null),
+    ]);
     const body: Record<string, unknown> = { [key]: patch };
     if (confirmed.length > 0) body[CONFIRM_REBIND_KEY] = confirmed;
     saveMutation.mutate(
@@ -156,6 +187,7 @@ function SettingsPage() {
       {
         onSuccess: () => {
           void notifyAfterSave(before).catch(() => undefined);
+          void promptRestart(restartBefore).catch(() => undefined);
         },
       },
     );
@@ -217,6 +249,8 @@ function SettingsPage() {
       <Text size="sm" c="dimmed">
         {t("saveNote")}
       </Text>
+
+      <RestartPendingBanner />
 
       <AffectedFilmsCard focus={focus} />
 

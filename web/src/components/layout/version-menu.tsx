@@ -1,7 +1,6 @@
 import { Menu, Text, UnstyledButton } from "@mantine/core";
-import { notifications } from "@mantine/notifications";
 import { IconExternalLink, IconRefresh, IconRotateClockwise } from "@tabler/icons-react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -9,9 +8,7 @@ import {
   getReleaseOptions,
   healthCheckOptions,
 } from "@/client/@tanstack/react-query.gen";
-import { listTasks, restartServer } from "@/client/sdk.gen";
-import { extractErrorMessage } from "@/lib/api-error";
-import { confirm } from "@/lib/confirm";
+import { useRestartServer } from "@/hooks/use-restart-server";
 
 function displayTag(tag: string): string {
   return tag.replace(/^v/i, "");
@@ -32,35 +29,7 @@ export function VersionMenu({ visibleFrom }: { visibleFrom?: "sm" }) {
   const newer = update.data?.newer === true;
   const htmlUrl = update.data?.html_url;
 
-  const restart = useMutation({
-    mutationFn: async () => {
-      const { data } = await listTasks({
-        query: { status: ["running"], limit: 1 },
-        throwOnError: true,
-      });
-      const running = data.total;
-      const ok = await confirm({
-        title: t("about.restart"),
-        message:
-          running > 0 ? t("about.restartRunning", { count: running }) : t("about.restartConfirm"),
-        danger: running > 0,
-      });
-      if (!ok) return false;
-      await restartServer({ throwOnError: true });
-      return true;
-    },
-    onSuccess: (did) => {
-      if (did) {
-        notifications.show({ color: "blue", message: t("about.restarting") });
-      }
-    },
-    onError: (error) => {
-      notifications.show({
-        color: "red",
-        message: extractErrorMessage(error, t("toast.operationFailed")),
-      });
-    },
-  });
+  const restart = useRestartServer();
 
   if (!version) return null;
 
@@ -112,7 +81,7 @@ export function VersionMenu({ visibleFrom }: { visibleFrom?: "sm" }) {
           <Menu.Item
             color="red"
             leftSection={<IconRotateClockwise size={14} />}
-            onClick={() => restart.mutate()}
+            onClick={() => restart.mutate(undefined)}
             disabled={restart.isPending}
           >
             {t("about.restart")}

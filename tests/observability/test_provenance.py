@@ -176,3 +176,33 @@ def test_changed_keys_reports_leaf_paths() -> None:
 
 def test_snapshot_subset() -> None:
     assert set(snapshots(HotSettings(), [S.IMAGES])) == {S.IMAGES}
+
+
+def _changed_paths_full_dump(old: HotSettings, new: HotSettings, scopes: tuple[str, ...]) -> list[str]:
+    """优化前的口径: 整份导出、整份脱敏再按 scopes 取值."""
+    from amane.observability.provenance import _extract
+    from amane.observability.redact import redact_hot
+
+    return changed_keys(
+        _extract(redact_hot(old.model_dump(mode="json")), scopes),
+        _extract(redact_hot(new.model_dump(mode="json")), scopes),
+    )
+
+
+@pytest.mark.parametrize(("patch", "expected"), [(c[1], c[2]) for c in CASES], ids=[c[0] for c in CASES])
+def test_changed_paths_matches_full_dump(patch: dict[tuple[str, ...], Any], expected: set[ProvenanceStage]) -> None:
+    """只导出相关分节的 ``changed_paths`` 与整份导出的结果逐条相同 (各步骤的 scopes 与刮削用的 scopes 都比)."""
+    from amane.handlers.hot_source import IMAGES_SCOPES, TRANSLATE_SCOPES
+    from amane.observability.provenance import changed_paths
+
+    base, changed = HotSettings(), _with(patch)
+    for scopes in (*(tuple(r) for r in STAGE_RULES.values()), TRANSLATE_SCOPES, IMAGES_SCOPES, ("*",)):
+        assert changed_paths(base, changed, scopes) == _changed_paths_full_dump(base, changed, scopes)
+        assert changed_paths(changed, base, scopes) == _changed_paths_full_dump(changed, base, scopes)
+
+
+def test_changed_paths_same_object_is_empty() -> None:
+    from amane.observability.provenance import changed_paths
+
+    hot = HotSettings()
+    assert changed_paths(hot, hot, ("*",)) == []
