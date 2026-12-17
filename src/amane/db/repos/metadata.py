@@ -82,6 +82,7 @@ from ..repo_types import (
 from ..review_rejudge_models import RejudgeSettleHook  # (fork)
 from .base import RepositoryMixinBase, acquire_write_lock, chunks
 from .facet_helpers import (
+    apply_facet_rules_in_memory,
     apply_facet_rules_to_metadata,
     cascade_delete_metadata,
     clean_actor_names,
@@ -717,6 +718,35 @@ class MetadataRepoMixin(RepositoryMixinBase):
         """
         async with self._session() as session:
             return await load_rules_for_names(session, names)
+
+    async def preview_facet_names(
+        self,
+        number: str,
+        metadata_id: int | None,
+        values: Mapping[str, Any],
+        *,
+        raw: Mapping[str, Any] | None = None,
+        field_sources: Mapping[str, str] | None = None,
+        locked_fields: Collection[str] = (),
+        tag_glyph_target: Language | None = None,
+    ) -> dict[str, Any]:
+        """只读预演: ``values`` (studio / publisher / series / tags / directors 的候选值) 经过 ``upsert_metadata`` 写库时同一套名字规整
+        (治理规则、逐片结论、复合片商拆分、按比对键归到已有实体、标签字形) 之后是什么. 用一个不入会话的临时对象算, 不 add、不 flush、不提交, 库里什么都不变."""
+        names = ("studio", "publisher", "series", "tags", "directors")
+        async with self._session() as session:
+            rules_by_kind = await load_all_rules(session)
+            probe = Metadata(
+                id=metadata_id,
+                number=number,
+                raw=dict(raw or {}),
+                field_sources=dict(field_sources or {}),
+                locked_fields=list(locked_fields),
+                **{name: values[name] for name in names if name in values},
+            )
+            await apply_facet_rules_in_memory(
+                session, probe, rules_by_kind, align_keys=True, tag_glyph_target=tag_glyph_target, split_makers=True
+            )
+            return {name: getattr(probe, name) for name in names if name in values}
 
     @lineage_entry("upsert")
     async def upsert_metadata(
