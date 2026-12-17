@@ -157,6 +157,19 @@ def test_alias_rows_that_are_work_titles_are_not_aliases() -> None:
     ]
     # 存量清理用 (入库时空格已收掉, 只能从原页认): 作品名行的写法连读音, 归一后给出; 收下的别名不在里面
     titles = minnano_work_title_aliases(page)
-    assert {"設楽りさ東京恋人", "したらりさ", "外川さん(仮)OLちゃん。", "かなやうの"} <= titles
+    assert {"設楽りさ東京恋人", "外川さん(仮)OLちゃん。"} <= titles
+    assert "したらりさ" not in titles and "かなやうの" not in titles  # 读音不给: 删库里已有的行宁可少删
     assert not titles & {normalize_actor_name(a) for a in meta.aliases}
     assert minnano_work_title_aliases("<html></html>") == frozenset()
+
+
+def test_slash_separated_written_forms_are_not_work_titles() -> None:
+    """(fork) 「/」两边带空格的是同一个人的几种写法, 不当「中间有空格的作品名」(开发库实例)."""
+    page = (
+        '<div class="act-profile"><table><tr><td><h2>BJレナ （びーじぇいれな / BJ Lena）</h2></td></tr>'
+        f"{_alias_row('BJ レナ / 일본인BJ레나 （びーじぇいれな / BJ Lena）')}</table></div>"
+    )
+    meta = parse_minnano_detail(page, page_url="u", base_url="https://www.minnano-av.com")
+    assert meta is not None
+    assert "BJ レナ/일본인BJ레나" in meta.aliases or "BJレナ/일본인BJ레나" in meta.aliases
+    assert minnano_work_title_aliases(page) == frozenset()
