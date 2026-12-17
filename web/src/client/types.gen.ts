@@ -1962,7 +1962,7 @@ export type CostarEntry = {
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'approved' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'previously_listed' | 'approved' | null;
     /**
      * Sources
      */
@@ -2012,7 +2012,7 @@ export type CostarItem = {
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'approved' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'previously_listed' | 'approved' | null;
     /**
      * Sources
      */
@@ -13782,6 +13782,10 @@ export type RecomputeResult = {
      */
     failed?: number;
     /**
+     * No Online Source
+     */
+    no_online_source?: number;
+    /**
      * By Field
      *
      * 差异按字段计数
@@ -13834,7 +13838,7 @@ export type RecomputeResultDetail = {
     /**
      * Status
      */
-    status: 'same' | 'differs' | 'needs_model' | 'failed';
+    status: 'same' | 'differs' | 'needs_model' | 'failed' | 'no_online_source';
     /**
      * Changed Fields
      */
@@ -13899,6 +13903,16 @@ export type RecomputeResultDetail = {
             [key: string]: unknown;
         };
     };
+    /**
+     * Sites
+     *
+     * 站键 -> 这次算出的站状态: demoted (版次降级及原因) / identity (excluded / held / disputed 及维度) / rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段); 没有特殊状态的站不出现
+     */
+    sites?: {
+        [key: string]: {
+            [key: string]: unknown;
+        };
+    };
 };
 
 /**
@@ -13924,7 +13938,7 @@ export type RecomputeResultItem = {
     /**
      * Status
      */
-    status: 'same' | 'differs' | 'needs_model' | 'failed';
+    status: 'same' | 'differs' | 'needs_model' | 'failed' | 'no_online_source';
     /**
      * Changed Fields
      */
@@ -14035,7 +14049,7 @@ export type RecomputeRunItem = {
     /**
      * Counts
      *
-     * 状态计数 (same / differs / needs_model / failed), 差异按 field:<名>, 跳过的写操作按 blocked:<名>
+     * 状态计数 (same / differs / needs_model / failed / no_online_source), 差异按 field:<名>, 跳过的写操作按 blocked:<名>
      */
     counts?: {
         [key: string]: number;

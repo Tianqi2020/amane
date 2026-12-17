@@ -68,7 +68,7 @@ async def recompute_list_runs(
 async def recompute_list_results(
     run_id: str,
     runtime: RuntimeDep,
-    status: Annotated[str | None, Query(pattern="^(same|differs|needs_model|failed)$")] = None,
+    status: Annotated[str | None, Query(pattern="^(same|differs|needs_model|failed|no_online_source)$")] = None,
     field: str | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
