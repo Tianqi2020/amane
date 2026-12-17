@@ -119,7 +119,15 @@ from ..lineage.guard import lineage_write
 from ..lineage.recompute import keep_for_model
 from ..lineage.recorder import BARRED_STATES, record_scrape, settings_fingerprint, site_state
 from ..llm import offline
-from ..llm.adjudicator import AUTO_RULE_PREFIX, Choice, IdentityAdjudicator, IdentityQuestion, Ruling, SameFilm
+from ..llm.adjudicator import (
+    AUTO_RULE_PREFIX,
+    Choice,
+    IdentityAdjudicator,
+    IdentityQuestion,
+    Ruling,
+    SameFilm,
+    is_refusal,
+)
 from ..llm.failures import (
     UNAVAILABLE_KINDS,
     FailureEvent,
@@ -132,7 +140,7 @@ from ..llm.rulings import attach_scope_metadata, ruling_scope
 from ..llm.term_guard import compiled_term, protect, unromanized_glossary
 from ..llm.term_keep import KEPT_NOTE_PREFIX, MODEL_NOTE_PREFIX, judge_residue, kana_residue
 from ..llm.translation_log import TranslationEvent, translation_log
-from ..llm.translator import PriorTranslation, prior_translations
+from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translation_reason, prior_translations
 from ..media import RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
 from ..media.placeholders import size_policy_from_config
@@ -1069,6 +1077,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         barred={str(item["site"]) for item in (*result.excluded_sources, *result.held_sources)},
                     ),
                     kept_terms_out=plot_kept_terms,
+                    plot_has_record=any(name == str(MetadataField.PLOT) for name, _ in prior_records),
                 )
             # 标签的生成型丢弃与类别收敛不依赖翻译; 剩余标签的翻译只在有翻译器且开了标签翻译时做.
             if (
@@ -3324,6 +3333,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         hot: HotSettings,
         existing_plot: str | None = None,
         kept_terms_out: list[str] | None = None,
+        plot_has_record: bool = True,
     ) -> list[str]:
         """就地翻译 ``llm.translate_fields`` 中的文本标量. 单字段失败不影响其余, 全程不抛.
         ``use_cache`` 为 False 时跳过译文缓存读取, 但仍刷新缓存.
@@ -3347,10 +3357,24 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if MetadataField.PLOT in fields and metadata.plot:
             terms = await self._plot_terms(metadata)
             kept: list[str] = []
-            translated, names_altered = await self._translate_plot(
-                translator, metadata, field_language, use_cache, terms, kept_out=kept
-            )
             target = field_language.get(MetadataField.PLOT)
+            # 基线: 缓存和第二层都没有这部片简介的译文记录 (``plot_has_record`` 为假), 库里的简介已是合格的目标语言译文 ->
+            # 把它当作当前原文的译文, 不调模型 (没有证据表明原文变过); 以后原文哈希对不上才重新翻译.
+            baseline = (
+                existing_plot
+                if use_cache
+                and not plot_has_record
+                and existing_plot
+                and target is not None
+                and self._usable_existing_plot(existing_plot, target, terms)
+                and not is_garbled(existing_plot)
+                and not is_refusal(existing_plot)
+                and invalid_translation_reason(existing_plot, metadata.plot, "", target) is None
+                else None
+            )
+            translated, names_altered = await self._translate_plot(
+                translator, metadata, field_language, use_cache, terms, kept_out=kept, baseline=baseline
+            )
             if (
                 translated is None
                 and names_altered
@@ -3549,6 +3573,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         terms: tuple[Sequence[str], Sequence[str], Sequence[str]],
         *,
         kept_out: list[str] | None = None,
+        baseline: str | None = None,
     ) -> tuple[str | None, bool]:
         """翻译影片简介并保护人名: 演员名等换成占位符送翻译, 译后还原并核对 (见 ``llm/term_guard.py``);
         片商 / 系列名只进提示词参考表. 占位符丢失或必需名字没有原样出现在译文里时跳过缓存重试一次, 仍不合格记
@@ -3566,6 +3591,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if guarded.terms and needs_llm_translation(plot, target) and not needs_llm_translation(guarded.text, target):
             # 假名只出现在名字里: 换成占位符后会被当成中文跳过翻译. 此时送原文, 只靠译后核对把关.
             guarded = protect(plot, required, aliases, substitute=False)
+        if (
+            baseline is not None
+            and isinstance(translator, LLMTranslator)
+            and not await translator.has_known_translation(guarded.text, target, MetadataField.PLOT, glossary=glossary)
+        ):
+            # 基线 (见 ``_translate_metadata``): 在线时写缓存行与第二层记录, 离线 / 沙盒只读; 都不调模型.
+            await translator.remember_baseline(guarded.text, target, MetadataField.PLOT, baseline, glossary=glossary)
+            current().info("plot translation baseline: kept the stored translation", number=metadata.number)
+            return baseline, False
         if not guarded.terms and not guarded.checks:
             raw = await self._translate_field(
                 translator, plot, field_language, MetadataField.PLOT, use_cache, glossary=glossary
