@@ -33,9 +33,9 @@ DOWNLOADS_SUBDIR = "forum-downloads"
 STATE_FILE = "forum-state.json"
 
 IDLE_RETRY_DELAY = timedelta(minutes=15)
+"""用户在用电脑而推迟的论坛搜索, 多久之后再试 (``forum.auto.ForumAuto`` 到点补入队)."""
 LONG_DEFERRAL = timedelta(hours=24)
 """连续推迟超过这么久记一次 warning (多半是非交互会话 / 读不到输入桌面, 永远等不到「适合启动」)."""
-"""用户在用电脑而推迟的论坛搜索, 多久之后再试 (``forum.auto.ForumAuto`` 到点补入队)."""
 
 ALERT_LOGIN_REQUIRED = "forum_login_required"
 """系统告警: 论坛登录失效, 需要在设置里点「登录」. 无参数."""
