@@ -222,6 +222,11 @@ export function ForumCard() {
               {t("forum:card.run.nextAuto", { time: formatTime(data.next_auto_run) })}
             </Text>
           )}
+          {data.retry_at && (
+            <Text size="xs" c={toneColor("warning")}>
+              {t("forum:card.run.retryAt", { time: formatTime(data.retry_at) })}
+            </Text>
+          )}
           {lastRun && (
             <Text size="xs" c="dimmed">
               {t("forum:card.lastRun", {
@@ -285,6 +290,7 @@ function LoginWindowNote({ window }: { window: LoginWindowResponse }) {
 const STOP_TONE: Record<string, StatusTone> = {
   browser_busy: "warning",
   user_active: "warning",
+  screen_locked: "warning",
   disabled: "neutral",
 };
 

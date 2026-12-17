@@ -38,6 +38,8 @@ from ..enums import (
     BrowserMode,
     CompletenessItem,
     DownloadableResource,
+    ForumPostOrder,  # (fork)
+    ForumQuality,  # (fork)
     ForumSource,  # (fork)
     ForumWindowMode,  # (fork)
     Language,
@@ -2904,6 +2906,23 @@ class ForumConfig(SettingsModel):
         description="链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取",
         json_schema_extra={"x-ordered": True},
     )
+    post_order: ForumPostOrder = Field(
+        default=ForumPostOrder.SUBTITLE_FIRST,
+        description="链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前",
+    )
+    quality_priority: list[ForumQuality] = Field(
+        default_factory=lambda: [
+            ForumQuality.Q4K_60FPS,
+            ForumQuality.Q4K,
+            ForumQuality.Q1080P_60FPS,
+            ForumQuality.Q1080P,
+            ForumQuality.Q720P_60FPS,
+            ForumQuality.Q720P,
+            ForumQuality.UNKNOWN,
+        ],
+        description="帖子清晰度的优先级 (靠前的优先, 从帖子标题里的 4K / 1080P / 720P 与 60FPS 标记判断); 没列出的排在最后, 标题里没有标记的算「未知」",
+        json_schema_extra={"x-ordered": True},
+    )
     window_mode: ForumWindowMode = Field(
         default=ForumWindowMode.OFFSCREEN,
         description="后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头",
@@ -2935,11 +2954,19 @@ class ForumConfig(SettingsModel):
             raise ValueError("source_priority 里的来源不能重复")
         return value
 
-    @model_validator(mode="after")
-    def _ordered_gap(self) -> Self:
-        if self.request_gap_max_s < self.request_gap_min_s:
-            raise ValueError("request_gap_max_s 不能小于 request_gap_min_s")
-        return self
+    @field_validator("quality_priority")
+    @classmethod
+    def _unique_qualities(cls, value: list[ForumQuality]) -> list[ForumQuality]:
+        if len(set(value)) != len(value):
+            raise ValueError("quality_priority 里的清晰度不能重复")
+        return value
+
+    def ordered_qualities(self) -> list[ForumQuality]:
+        """清晰度优先级顺序; 设置里没列出的按声明顺序排在后面, ``unknown`` (标题里没有标记) 没列出时排在最后."""
+        listed = list(self.quality_priority)
+        rest = [q for q in ForumQuality if q not in listed and q is not ForumQuality.UNKNOWN]
+        tail = [] if ForumQuality.UNKNOWN in listed else [ForumQuality.UNKNOWN]
+        return [*listed, *rest, *tail]
 
     def ordered_sources(self) -> list[ForumSource]:
         """优先级顺序; 设置里没列出的来源按声明顺序排在最后, 但 ``subtitle`` (外挂字幕, 后加的来源) 没列出时排在最前."""
