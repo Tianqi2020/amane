@@ -29,6 +29,8 @@ from ..editions import (
     cid_suffix,
     image_cid,
     is_reissue_cid,
+    late_enough_for_reissue,
+    parse_day,
 )
 from ..hint import actors_match, hint_conflict, hint_matches, release_years, year_gap
 from ..http import RequestError, capture_detail
@@ -1100,10 +1102,15 @@ class DmmCrawler(Crawler):
         thumb_urls = image_candidates(cover_url) if cover_url else []
         poster_urls = poster_candidates(cover_url)
 
-        # (fork) 通販商品的图片 cid 带 so / dod 等后缀 (7gvg268 抓到的是 DOD 重制 7gvg268so): 页上的「発売日」是重新上架日,
-        # 另存 ``release_reissue``, 不进实体发售日 (GVG-268: 原版 2016-02-18, 抓到的 2018-10-18).
+        # (fork) 通販商品的 cid 带 so / dod 等后缀只是线索, 单凭它不判再版 (nsps675so 与各站同日): 页上的「発売日」比同页的配信开始日晚
+        # 一年以上才是重新上架日, 另存 ``release_reissue``, 不进实体发售日 (GVG-268: 原版 2016-02-18, 抓到的 2018-10-18).
+        # 抓取时看不到别的站, 站间的日期证据留给聚合 (``aggregate/release_dates``).
         shown_cid = image_cid(cover_url) if cover_url else None
-        if release_physical and (is_reissue_cid(number_raw) or (shown_cid is not None and is_reissue_cid(shown_cid))):
+        if (
+            release_physical
+            and (is_reissue_cid(number_raw) or (shown_cid is not None and is_reissue_cid(shown_cid)))
+            and late_enough_for_reissue(parse_day(release_physical), [parse_day(digital)])
+        ):
             release_reissue, release_physical = release_physical, None
             release = release_digital
 

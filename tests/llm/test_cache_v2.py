@@ -168,14 +168,35 @@ async def test_no_events_are_collected_outside_the_context(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_changing_the_model_re_translates_and_keeps_both(tmp_path: Path) -> None:
+async def test_changing_the_model_or_prompt_keeps_using_the_cached_translation_until_the_text_changes(
+    tmp_path: Path,
+) -> None:
+    """译文是否有效只看原文 + 目标语言: 模型、提示词都变了, 同一原文仍命中旧译文, 不调模型; 原文变了才调模型."""
     cache = TranslationCache(tmp_path / "t.db")
     await LLMTranslator(_model("旧模型译文", "old"), cache, rate_limit=1000.0).translate("Hello world", T, F)
-    new = LLMTranslator(_model("新模型译文", "new"), cache, rate_limit=1000.0)
+    new_model = _model("新模型译文", "new")
+    new = LLMTranslator(new_model, cache, system_prompt="换了一份提示词.", rate_limit=1000.0)
     with translation_log() as events:
-        assert await new.translate("Hello world", T, F) == "新模型译文"
+        assert await new.translate("Hello world", T, F) == "旧模型译文"
+    assert [e.cache_hit for e in events] == [True]
+    assert {r.translation for r in await cache.rows(F)} == {"旧模型译文"}  # 没有新行 (没调模型)
+    with translation_log() as events:
+        assert await new.translate("Hello brave new world", T, F) == "新模型译文"  # 原文变了才翻译
     assert [e.cache_hit for e in events] == [False]
     assert {r.translation for r in await cache.rows(F)} == {"旧模型译文", "新模型译文"}
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_candidates_are_newest_first_and_skip_unqualified_rows(tmp_path: Path) -> None:
+    cache = TranslationCache(tmp_path / "t.db")
+    await cache.put("Hello", T, F, "sys-a", "你好", "m1")
+    await cache.put("Hello", T, F, "sys-b", "您好", "m2")
+    assert [c.translation for c in await cache.candidates("Hello", T, F)] == ["您好", "你好"]
+    # 最新的一条不合格 (含替换字符) 时取下一条合格的
+    await cache.put("Hello", T, F, "sys-c", "坏\ufffd译文", "m3")
+    t = LLMTranslator(_model("不该被调用", "x"), cache, rate_limit=1000.0)
+    assert await t.translate("Hello", T, F) == "您好"
     await cache.close()
 
 
