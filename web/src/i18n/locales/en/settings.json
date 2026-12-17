@@ -2826,6 +2826,29 @@
           }
         }
       },
+      "post_order": {
+        "label": "Post order in the link list",
+        "description": "subtitle_first: posts with subtitle files first (default); quality_first: higher quality first (per the quality priority below), subtitles first among equal quality. \"Show only the first source with results\" always keeps the subtitle files",
+        "options": {
+          "subtitle_first": "Subtitles first (default)",
+          "quality_first": "Quality first"
+        }
+      },
+      "quality_priority": {
+        "label": "Post quality priority",
+        "description": "Earlier is preferred. Quality is read from the 4K / 1080P / 720P and 60FPS marks in the post title; posts without a mark are \"Unknown\". Drag to reorder",
+        "$": {
+          "options": {
+            "4k_60fps": "4K 60FPS",
+            "4k": "4K",
+            "1080p_60fps": "1080P 60FPS",
+            "1080p": "1080P",
+            "720p_60fps": "720P 60FPS",
+            "720p": "720P",
+            "unknown": "Unknown"
+          }
+        }
+      },
       "window_mode": {
         "label": "Browser window for background tasks",
         "description": "The site's human check cannot be passed headless, so the default is Off-screen: a real window placed outside the screen. Visible puts it on screen; Headless opens no window (the check usually fails). The login window is always visible",

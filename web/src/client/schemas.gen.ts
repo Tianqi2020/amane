@@ -9049,6 +9049,20 @@ export const ForumConfigSchema = {
             description: '链接来源的优先级 (靠前的优先); 链接清单的「只显示第一个有结果的源」按这个顺序取',
             'x-ordered': true
         },
+        post_order: {
+            $ref: '#/components/schemas/ForumPostOrder',
+            description: '链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前',
+            default: 'subtitle_first'
+        },
+        quality_priority: {
+            items: {
+                $ref: '#/components/schemas/ForumQuality'
+            },
+            type: 'array',
+            title: 'Quality Priority',
+            description: '帖子清晰度的优先级 (靠前的优先, 从帖子标题里的 4K / 1080P / 720P 与 60FPS 标记判断); 没列出的排在最后, 标题里没有标记的算「未知」',
+            'x-ordered': true
+        },
         window_mode: {
             $ref: '#/components/schemas/ForumWindowMode',
             description: '后台任务的浏览器窗口: offscreen = 有窗口但放在屏幕外 (站点的人机验证在无头模式下过不去); visible = 显示在屏幕上; headless = 无头',
@@ -9203,6 +9217,11 @@ export const ForumLinkItemSchema = {
             type: 'string',
             title: 'Resource Id'
         },
+        post_url: {
+            type: 'string',
+            title: 'Post Url',
+            description: '原帖的完整地址 (``forum.base_url`` + ``/resources/<id>``); 界面只在用户点击时在新标签页打开'
+        },
         title: {
             anyOf: [
                 {
@@ -9243,6 +9262,11 @@ export const ForumLinkItemSchema = {
             description: '这条链接所在的帖子带外挂字幕文件',
             default: false
         },
+        quality: {
+            $ref: '#/components/schemas/ForumQuality',
+            description: '这条链接所在帖子标题里标出的清晰度 (没有标记为 unknown)',
+            default: 'unknown'
+        },
         suggested_filename: {
             anyOf: [
                 {
@@ -9269,7 +9293,8 @@ export const ForumLinkItemSchema = {
         'id',
         'source',
         'value',
-        'resource_id'
+        'resource_id',
+        'post_url'
     ],
     title: 'ForumLinkItem'
 } as const;
@@ -9290,11 +9315,17 @@ export const ForumLinkPostSchema = {
                 }
             ],
             title: 'Title'
+        },
+        post_url: {
+            type: 'string',
+            title: 'Post Url',
+            description: '原帖的完整地址 (``forum.base_url`` + ``/resources/<id>``); 界面只在用户点击时在新标签页打开'
         }
     },
     type: 'object',
     required: [
-        'resource_id'
+        'resource_id',
+        'post_url'
     ],
     title: 'ForumLinkPost'
 } as const;
@@ -9320,13 +9351,18 @@ export const ForumLinksResponseSchema = {
             type: 'array',
             title: 'Priority',
             description: '当前的来源优先级 (设置里的顺序)'
+        },
+        post_order: {
+            $ref: '#/components/schemas/ForumPostOrder',
+            description: '当前的帖子顺序 (设置 forum.post_order)'
         }
     },
     type: 'object',
     required: [
         'items',
         'total',
-        'priority'
+        'priority',
+        'post_order'
     ],
     title: 'ForumLinksResponse'
 } as const;
@@ -9360,6 +9396,31 @@ export const ForumLoginInfoSchema = {
         'window'
     ],
     title: 'ForumLoginInfo'
+} as const;
+
+export const ForumPostOrderSchema = {
+    type: 'string',
+    enum: [
+        'subtitle_first',
+        'quality_first'
+    ],
+    title: 'ForumPostOrder',
+    description: '(fork) 同一番号的几个帖子怎么排.'
+} as const;
+
+export const ForumQualitySchema = {
+    type: 'string',
+    enum: [
+        '4k_60fps',
+        '4k',
+        '1080p_60fps',
+        '1080p',
+        '720p_60fps',
+        '720p',
+        'unknown'
+    ],
+    title: 'ForumQuality',
+    description: '(fork) 论坛帖子标题里标出的清晰度 (含是否 60 帧), 见 ``forum.quality.parse_quality``.'
 } as const;
 
 export const ForumRunResponseSchema = {
@@ -9571,6 +9632,19 @@ export const ForumStatusSchema = {
             ],
             title: 'Next Auto Run',
             description: '下次定时任务的时间 (总开关关着为空)'
+        },
+        retry_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Retry At',
+            description: '因用户在用电脑 / 锁屏而推迟的搜索的下次重试时刻 (没有推迟为空)'
         },
         tracking: {
             $ref: '#/components/schemas/ForumTrackingCounts'
