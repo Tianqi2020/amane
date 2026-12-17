@@ -98,6 +98,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 演员列表前端默认隐藏零作品演员 (`web/src/lib/actors/browse.ts` 默认传 `include_filmless=false`, 列表页可勾选包含; 后端 `include_filmless` 默认仍是 `true`) | 演员列表默认列出全部演员 | [api.md](api.md) |
 | HMV 来源 (`crawlers/sites/hmv.py`, 有码默认路由末位、默认按需抓取) | 无对应来源; 上游改默认路由、`on_demand` 默认值机制或 `SiteName` 时受影响 | [content-routes.md](content-routes.md), [crawlers.md](crawlers.md) |
 | 徽标 `Badge` 全局不转大写 (`theme.ts`) | 沿用 Mantine 默认大写 | [frontend.md](frontend.md) |
+| 浏览页宽屏筛选面板进右侧抽屉 (`browse-page-shell.tsx` 的 `filterOpened` / `onFilterOpenedChange`, 五个浏览页的 `advancedOpen` 默认关闭且不持久化) | 宽屏筛选面板用 `Collapse` 插在列表上方, 展开状态存 ui store | [frontend.md](frontend.md) |
 | 按部分重刮 (`ScrapePayload.parts`, `handlers/scrape_parts.py`, `upsert_metadata(keep_fields=)`) | 刮削只有整部一种, 站点可用 `only_sites` 限定 | [task-system.md](task-system.md) |
 | 海报挑选 (`media/poster_pick.py`, `pipeline.py` 取图分支, `cover_check.py` 的放宽比例与 `JACKET_PADDED`, `GET /api/images/poster-audit`) | 海报按来源顺序取第一张可用图 | [config.md](config.md) |
 | 占位图自动规则 (`media/placeholder_auto.py`, 清单里的 `calibrated_hosts` 与裁决 `by`, `POST /api/placeholders/auto-undo`) | 占位图只靠固定大小下限与手工裁决 | [config.md](config.md) |
