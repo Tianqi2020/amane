@@ -701,11 +701,13 @@ class MetadataRepoMixin(RepositoryMixinBase):
 
     async def list_dmm_cover_urls_by_maker(self, letters: str, *, limit: int = 300) -> list[str]:  # (fork)
         """库里同厂牌 (番号字母前缀) 其他片的封面里用到的 DMM 图床地址 (去重): 按图床规则直取 DVD 封面时, 从中取商品编号的店铺前缀与补零宽度."""
+        escaped = letters.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         async with self._session() as session:
             stmt = (
                 select(col(Metadata.thumb_urls))
-                .where(col(Metadata.number).ilike(f"{letters}-%"))
+                .where(col(Metadata.number).ilike(f"{escaped}-%", escape="\\"))
                 .where(col(Metadata.thumb_urls).is_not(None))
+                .order_by(col(Metadata.id))
                 .limit(limit)
             )
             rows = (await session.exec(stmt)).all()

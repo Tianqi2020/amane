@@ -17,10 +17,15 @@ cid 不能只凭番号猜, 必须有依据, 按可信度依次:
 
 from __future__ import annotations
 
+import json
+import os
+import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..crawlers.editions import (
     EditionRef,
@@ -40,6 +45,9 @@ MIN_DIGITS = 3
 
 MIN_COVER_BYTES = 20_000
 """应答带长度时低于它不算封面 (占位图与错误页都很小)."""
+
+PROBED_SOURCE = "dmm:probed"
+"""探测封面在 ``item_sources`` 里的来源标签: 与 DMM 页面给的图分开 (多数表决不把它算 DMM 一票)."""
 
 BASIS_PRODUCT = "product_cid"
 BASIS_MAKER = "maker_prefix"
@@ -61,6 +69,13 @@ class DvdCover:
     basis: str
     evidence: str
     suffix: str
+    edition_known: bool = True
+    """影片的版次是来源自己标的 (不是缺省当普通版)."""
+
+    @property
+    def verified(self) -> bool:
+        """身份有依据: cid 来自别的站给的这部片的商品编号, 且版次是来源标的. 只靠同厂牌规律拼的、或版次没标的, 不能自证身份."""
+        return self.basis == BASIS_PRODUCT and self.edition_known
 
 
 def _split_number(number: str) -> tuple[str, str] | None:
@@ -84,11 +99,8 @@ def _width_of(content_id: str) -> int:
     return len(rest) - len(parts.suffix)
 
 
-def film_edition_suffix(number: str, raw: Mapping[str, Any] | None) -> str | None:
-    """影片版次的商品编号后缀 (小写, 普通版为空串), 来源没有给版次时 ``None``.
-
-    取各来源第一层快照里自己标的版次 (``edition``, 旧版本推断的不算, 见 ``source_edition``) 的商品编号后缀; 各来源不一致时 ``None``.
-    """
+def edition_suffixes(number: str, raw: Mapping[str, Any] | None) -> set[str]:
+    """各来源第一层快照里自己标的版次的商品编号后缀 (小写, 普通版为空串) 的集合; 旧版本推断的版次不算 (见 ``source_edition``)."""
     suffixes: set[str] = set()
     for snapshot in (raw or {}).values():
         if not isinstance(snapshot, Mapping):
@@ -99,7 +111,13 @@ def film_edition_suffix(number: str, raw: Mapping[str, Any] | None) -> str | Non
         suffix = cid_suffix(number, ref.product_id)
         if suffix is not None:
             suffixes.add(suffix)
-    return suffixes.pop() if len(suffixes) == 1 else None
+    return suffixes
+
+
+def film_edition_suffix(number: str, raw: Mapping[str, Any] | None) -> str | None:
+    """影片版次的商品编号后缀 (特典版 ``v``, 普通版空串); 来源没标版次、或各来源标的不一致时 ``None``."""
+    suffixes = edition_suffixes(number, raw)
+    return next(iter(suffixes)) if len(suffixes) == 1 else None
 
 
 def _edition_ref(value: Any) -> EditionRef | None:
@@ -124,7 +142,8 @@ def product_cids(
             ref = _edition_ref(value)
             if ref is not None and ref.product_id:
                 found.append(ref.product_id.lower())
-    found.extend(str(v).lower() for v in (external_ids or {}).values())
+    usable = {key.split(":", 1)[0] for key in (raw or {})}
+    found.extend(str(v).lower() for key, v in (external_ids or {}).items() if key.split(":", 1)[0] in usable)
     return [cid for cid in dict.fromkeys(found) if cid_suffix(number, cid) is not None]
 
 
@@ -178,30 +197,60 @@ def dvd_cid_candidates(
     return list(out.values())
 
 
-Alive = Callable[[str], Awaitable[bool]]
+Probe = Literal["alive", "gone", "error"]
+Alive = Callable[[str], Awaitable[Probe]]
+
+_JPEG_MAGIC = b"\xff\xd8"
+_GONE_STATUSES = frozenset({404, 410})
 
 
 def head_alive(client: WebClient, egress: Any = None) -> Alive:
-    """用 HEAD 探测 (跟随跳转): 状态 200、终址不是占位图、带长度时不小于 ``MIN_COVER_BYTES`` 才算图还在. 网络问题当作不在."""
+    """探测图还在不在: HEAD (跟随跳转). 只有明确的 404 / 410、终址是占位图、长度小于 ``MIN_COVER_BYTES`` 才算 ``gone``;
+    网络问题 / 5xx / 限速 / 没拿到应答是 ``error`` (调用方沿用上次的结果). 应答没带长度时再用 Range 取开头几个字节, 要是 JPEG 才算在."""
 
-    async def alive(url: str) -> bool:
+    async def alive(url: str) -> Probe:
         info = await client.head_info(url, egress=egress)
-        if info is None or info.skipped or info.status != 200:
-            return False
+        if info is None or info.skipped or info.status is None:
+            return "error"
+        if info.status in _GONE_STATUSES:
+            return "gone"
+        if info.status != 200:
+            return "error"
         if info.final_url and is_placeholder_url(info.final_url):
-            return False
-        return info.length is None or info.length >= MIN_COVER_BYTES
+            return "gone"
+        if info.length is not None:
+            return "alive" if info.length >= MIN_COVER_BYTES else "gone"
+        peek = await client.peek_bytes(url, 2048, egress=egress)
+        if peek.status is None:
+            return "error"
+        if peek.status in _GONE_STATUSES:
+            return "gone"
+        if peek.status != 200 or peek.data is None:
+            return "error"
+        return "alive" if peek.data.startswith(_JPEG_MAGIC) else "gone"
 
     return alive
 
 
-async def probe_cid(cid: str, alive: Alive) -> str | None:
-    """cid 的封面地址 (高清副本在前、标准在后) 里第一个还在的; 没有返回 ``None``."""
+@dataclass(frozen=True)
+class DvdFind:
+    cover: DvdCover | None
+    errored: bool = False
+    """探测过程里碰到过网络问题: 没找到不等于图不在."""
+
+
+async def probe_cid(cid: str, alive: Alive) -> tuple[str | None, bool]:
+    """cid 的封面地址 (高清副本在前、标准在后) 里第一个还在的; 返回 (地址, 是否碰到过网络问题)."""
     thumbs, _ = cid_image_candidates("mono", cid)
+    errored = False
     for url in thumbs:
-        if not is_placeholder_url(url) and await alive(url):
-            return url
-    return None
+        if is_placeholder_url(url):
+            continue
+        state = await alive(url)
+        if state == "alive":
+            return url, errored
+        errored = errored or state == "error"
+    return None, errored
 
 
 async def find_dvd_cover(
@@ -210,13 +259,17 @@ async def find_dvd_cover(
     product: Sequence[str],
     maker: Sequence[str],
     alive: Alive,
-) -> DvdCover | None:
+    *,
+    edition_known: bool = True,
+) -> DvdFind:
     """按候选顺序探测, 第一个还在的返回."""
+    errored = False
     for choice in dvd_cid_candidates(number, suffix, product, maker):
-        url = await probe_cid(choice.cid, alive)
+        url, failed = await probe_cid(choice.cid, alive)
+        errored = errored or failed
         if url is not None:
-            return DvdCover(choice.cid, url, choice.basis, choice.evidence, suffix)
-    return None
+            return DvdFind(DvdCover(choice.cid, url, choice.basis, choice.evidence, suffix, edition_known), errored)
+    return DvdFind(None, errored)
 
 
 async def probe_editions(
@@ -227,27 +280,119 @@ async def probe_editions(
     suffixes: Sequence[str] = ("", "v"),
 ) -> dict[str, DvdCover | None]:
     """普通版与特典版都探测 (诊断 / 预演用), 按版次后缀给结果."""
-    return {s: await find_dvd_cover(number, s, product, maker, alive) for s in suffixes}
+    return {s: (await find_dvd_cover(number, s, product, maker, alive)).cover for s in suffixes}
+
+
+NOTE_PREFIX = "dmm_dvd_cover:probed"
 
 
 def trace_note(cover: DvdCover) -> str:
-    """第二层 steps 的留痕."""
-    return f"dmm_dvd_cover:probed:{cover.cid}:{cover.basis}:{cover.evidence}"
+    """第二层 steps 的留痕: ``dmm_dvd_cover:probed:<cid>:<依据>:<依据 cid>:<verified|unverified>``."""
+    return f"{NOTE_PREFIX}:{cover.cid}:{cover.basis}:{cover.evidence}:{'verified' if cover.verified else 'unverified'}"
+
+
+def unverified_cids(notes: Iterable[str]) -> set[str]:
+    """留痕里身份没有依据的探测封面的 cid: 封面核对不让它们自证身份, 照常与别站的图比对."""
+    found: set[str] = set()
+    for note in notes:
+        parts = note.split(":")
+        if note.startswith(f"{NOTE_PREFIX}:") and len(parts) >= 3 and parts[-1] == "unverified":
+            found.add(parts[2])
+    return found
+
+
+MAKER_MIN_SAMPLES = 2
+MAKER_DOMINANCE = 0.8
+"""同一个字母前缀在库里出现多个店铺前缀 (SKSK、NSPS、BUG 都混着) 时, 只有一个店铺前缀占这么多以上、且样本不少于 ``MAKER_MIN_SAMPLES`` 才用."""
 
 
 def maker_cids(number: str, urls: Iterable[str]) -> list[str]:
-    """库里同厂牌其他片的 DMM 图床地址里的商品编号 (字母前缀与这部片相同, 不含这部片自己)."""
+    """库里同厂牌其他片的 DMM 图床地址里的商品编号 (字母前缀与这部片相同, 不含这部片自己), 且只留占绝对多数的那个店铺前缀的."""
     split = _split_number(number)
     if split is None:
         return []
     prefix, digits = split
-    found: dict[str, None] = {}
+    found: dict[str, str] = {}
     for url in urls:
         cid = image_cid(url)
         parts = parse_cid(cid) if cid else None
         if cid and parts is not None and parts.prefix == prefix and parts.digits != digits:
-            found[cid] = None
-    return list(found)
+            found[cid] = parts.store
+    stores = Counter(found.values())
+    if not stores:
+        return []
+    store, count = stores.most_common(1)[0]
+    if count < MAKER_MIN_SAMPLES or count / len(found) < MAKER_DOMINANCE:
+        return []
+    return [cid for cid, owner in found.items() if owner == store]
+
+
+FOUND_TTL = 30 * 24 * 3600
+MISSING_TTL = 7 * 24 * 3600
+
+
+class DvdCoverMemory:
+    """探测结果记在数据目录的一个 json 里 (按番号与版次): 下次刮削直接复用, 不重探, 封面不会因为一次网络抖动来回换.
+
+    ``found`` 记 cid / 网址 / 依据 / 时间, ``missing`` 记没探到 (较短的有效期). 过期后重探: 明确不在了才丢掉, 网络问题沿用上次的.
+    """
+
+    FILE = "dmm_dvd_cover.json"
+
+    def __init__(self, directory: Path) -> None:
+        self._path = directory / self.FILE
+        self._data: dict[str, dict[str, Any]] | None = None
+
+    def _load(self) -> dict[str, dict[str, Any]]:
+        if self._data is None:
+            try:
+                loaded = json.loads(self._path.read_text(encoding="utf-8"))
+                self._data = loaded if isinstance(loaded, dict) else {}
+            except OSError, ValueError:
+                self._data = {}
+        return self._data
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        record = self._load().get(key)
+        return record if isinstance(record, dict) else None
+
+    def put(self, key: str, record: dict[str, Any]) -> None:
+        data = self._load()
+        data[key] = record
+        tmp = self._path.with_name(f"{self.FILE}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self._path)
+        except OSError:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
+
+
+def _from_record(record: Mapping[str, Any]) -> DvdCover | None:
+    try:
+        return DvdCover(
+            str(record["cid"]),
+            str(record["url"]),
+            str(record["basis"]),
+            str(record["evidence"]),
+            str(record["suffix"]),
+            bool(record.get("edition_known", True)),
+        )
+    except KeyError:
+        return None
+
+
+def _record_of(cover: DvdCover, now: float) -> dict[str, Any]:
+    return {
+        "state": "found",
+        "cid": cover.cid,
+        "url": cover.url,
+        "basis": cover.basis,
+        "evidence": cover.evidence,
+        "suffix": cover.suffix,
+        "edition_known": cover.edition_known,
+        "at": now,
+    }
 
 
 async def plan_dvd_cover(
@@ -257,16 +402,45 @@ async def plan_dvd_cover(
     thumb_urls: Sequence[str],
     maker_urls: Iterable[str],
     alive: Alive,
+    memory: DvdCoverMemory | None = None,
+    now: float | None = None,
 ) -> DvdCover | None:
     """这部片要不要从图床直取 DVD 封面, 要的话取哪张; ``None`` 是不用 / 没有依据 / 图不在.
 
-    候选里已经有这部片这个版次的 DMM 图床封面 (别的站给的) 就不用; 没有任何依据 (别的站的商品编号、库里同厂牌的 cid) 不猜.
+    ``raw`` 只给能当依据的来源 (没被身份排除、没被搁置、没被降级的). 各来源标的版次不一致就不探测; 都没标版次的按普通版拼
+    (``edition_known`` 为假, 调用方不把它放最前也不让它自证). 候选里已经有这部片这个版次的 DMM 图床封面 (别的站给的) 就不用;
+    没有任何依据 (别的站的商品编号、库里同厂牌的 cid) 不猜. 结果记进 ``memory``, 过期前直接复用.
     """
-    suffix = film_edition_suffix(number, raw) or ""
-    if has_edition_cover(number, suffix, thumb_urls):
+    suffixes = edition_suffixes(number, raw)
+    if len(suffixes) > 1:
         return None
-    product = [*product_cids(number, raw, external_ids), *image_cids(number, thumb_urls)]
+    known = len(suffixes) == 1
+    suffix = next(iter(suffixes)) if known else ""
+    if known and has_edition_cover(number, suffix, thumb_urls):
+        return None
+    if not known and image_cids(number, thumb_urls):
+        return None
+    product = list(dict.fromkeys([*product_cids(number, raw, external_ids), *image_cids(number, thumb_urls)]))
     maker = maker_cids(number, maker_urls)
     if not product and not maker:
         return None
-    return await find_dvd_cover(number, suffix, list(dict.fromkeys(product)), maker, alive)
+    clock = time.time() if now is None else now
+    key = f"{number.upper()}|{suffix}|{int(known)}"
+    record = memory.get(key) if memory is not None else None
+    if record is not None:
+        age = clock - float(record.get("at", 0))
+        if record.get("state") == "found" and age < FOUND_TTL:
+            return _from_record(record)
+        if record.get("state") == "missing" and age < MISSING_TTL:
+            return None
+    found = await find_dvd_cover(number, suffix, product, maker, alive, edition_known=known)
+    if found.cover is not None:
+        if memory is not None:
+            memory.put(key, _record_of(found.cover, clock))
+        return found.cover
+    if found.errored:
+        # 网络问题: 没探到不等于图不在. 沿用上次的结果, 不写缓存 (下次再试).
+        return _from_record(record) if record is not None and record.get("state") == "found" else None
+    if memory is not None:
+        memory.put(key, {"state": "missing", "at": clock})
+    return None
