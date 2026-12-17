@@ -10,11 +10,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, has_protected_mark, is_trans_film, name_keys
+from ...aggregate.actor_merge import NON_INDEPENDENT_SITES, ExtraCostar, costar_is_protected, name_keys
 from ...aggregate.rescue import CostarIdentity, CostarReason, judge_costar
+from ...aggregate.stale import current_sources
 from ...crawlers.cast_names import cast_roster_scope, clean_cast_names, costar_display_name  # (fork)
 from ...crawlers.models import FilmActor
 from ...db.models import CostarRecord, CostarStatus
@@ -131,12 +132,12 @@ class CostarRejudger(RowRejudger):
         males = await self._repo.costar_male_names(list(names))
         if not males:
             return males
-        if is_trans_film([*(getattr(meta, "tags", None) or []), getattr(meta, "title", None) or ""]):
-            return set()
+        # 与刮削同一个函数, 标签 / 标题 / 演员标记取自全部现行快照 (meta.raw), 不只看 meta.tags / meta.title
+        snaps = [s for s in current_sources(getattr(meta, "raw", None)).values() if isinstance(s, Mapping)]
+        marks = [m for s in snaps for m in (s.get("placeholder_values") or {}).get("actor_marks", [])]
+        texts = [*(t for s in snaps for t in (s.get("tags") or [])), *(s.get("title") or "" for s in snaps)]
         identity = await load_actor_identity(self._repo, list(males))
-        return {
-            n for n in males if not has_protected_mark(n) and not ((e := identity.get(n)) is not None and e.protected)
-        }
+        return {n for n in males if not costar_is_protected([n], identity, marks=marks, texts=texts)}
 
     async def _judge_noted_name(
         self, row: CostarRecord, listed: list[str], meta: Any
