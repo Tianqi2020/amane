@@ -13,6 +13,7 @@ from ..aggregate.engine import ACTORS_UNKNOWN_NOTE
 from ..aggregate.models import AggregatedMetadata
 from ..aggregate.reconcile import (
     ALIAS_SAME_REASON,
+    RELEASE_GAP_REVIEW_NOTE,
     DifferenceAssessment,
     FieldComparison,
     FieldValue,
@@ -432,7 +433,7 @@ def apply_import(
                             online_value=c.online,
                             evidence=dict(c.evidence),
                             confidence=None,
-                            reason=f"{RULE_REASON_PREFIX} {c.rule}; 旧 NFO 与网上相差一年以上, 转人工审",
+                            reason=f"{RULE_REASON_PREFIX} {c.rule}; {RELEASE_GAP_REVIEW_NOTE}",
                         )
                     )
                     continue

@@ -212,3 +212,27 @@ async def test_low_resolution_poster_source_is_reported_when_primary_is_fine(tmp
     assert low.candidates[0]["poster_source_low"]["url"] == "front"  # 结构化标记, 重审靠它识别
     ok = await check_covers(["wide", "front"], {"wide": "dmm", "front": "javbus"}, fetch)
     assert ImageReviewKind.LOW_RESOLUTION not in _kinds(ok)  # 没给海报来源就只查主选
+
+
+PLACEHOLDER = "https://c0.jdbstatic.com/images/noimage_600x404.jpg"
+
+
+@pytest.mark.asyncio
+async def test_placeholder_cover_is_not_a_comparison_candidate(tmp_path: Path) -> None:
+    """javdb 的「没有图」占位图不是别站的封面: 不下载、不比对、不进候选, 因此不会凭它报「各站封面差别太大」."""
+    fetch = _Fetcher(tmp_path, {"a": _picture(1), PLACEHOLDER: _picture(2)})
+    check = await check_covers(["a", PLACEHOLDER], {"a": "javbus", PLACEHOLDER: "javdb"}, fetch)
+    assert check.findings == []
+    assert PLACEHOLDER not in fetch.calls
+    assert ImageReviewKind.COVER_MISMATCH in check.checked  # 没有别站可比: 旧待审会结案
+
+
+@pytest.mark.asyncio
+async def test_placeholder_does_not_use_up_the_site_slot(tmp_path: Path) -> None:
+    """同一站先给占位图、后给真封面: 真封面照常参与比对."""
+    fetch = _Fetcher(
+        tmp_path, {"a": _picture(1), PLACEHOLDER: _picture(2), "https://c0.jdbstatic.com/covers/x.jpg": _picture(3)}
+    )
+    urls = ["a", PLACEHOLDER, "https://c0.jdbstatic.com/covers/x.jpg"]
+    check = await check_covers(urls, {"a": "javbus", urls[1]: "javdb", urls[2]: "javdb"}, fetch)
+    assert [c["url"] for f in check.findings for c in f.candidates if c["role"] == "other"] == [urls[2]]
