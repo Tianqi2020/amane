@@ -406,8 +406,13 @@ class ForumSource(StrEnum):
 class ForumQuality(StrEnum):
     """(fork) 论坛帖子标题里标出的清晰度 (含是否 60 帧), 见 ``forum.quality.parse_quality``."""
 
+    Q8K_60FPS = "8k_60fps"
+    Q8K = "8k"
     Q4K_60FPS = "4k_60fps"
     Q4K = "4k"
+    Q1440P_60FPS = "1440p_60fps"
+    """1440P 或 2K."""
+    Q1440P = "1440p"
     Q1080P_60FPS = "1080p_60fps"
     Q1080P = "1080p"
     Q720P_60FPS = "720p_60fps"

@@ -85,7 +85,7 @@ class ForumAuto:
 
     def _clear_retry(self) -> None:
         if self._hub is not None:
-            self._hub.retry_at = None
+            self._hub.clear_deferral()
 
     async def _enqueue(self) -> int | None:
         task = await self._repo.create_task_if_none_active(TaskType.FORUM_SEARCH, ForumSearchPayload())
