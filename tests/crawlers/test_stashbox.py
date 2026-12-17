@@ -198,6 +198,7 @@ async def test_connectivity_probes_site_root_with_user_agent(
 
     await StashDbCrawler(client=client, config=_CONFIG).check_connectivity()
 
+    assert check.await_args is not None
     assert check.await_args.args == ("https://stashdb.org/",)
     assert check.await_args.kwargs["headers"] == {"User-Agent": f"amane/{get_version()} (user: {_USER})"}
     assert mock_web_client.post_json.await_count == 0
