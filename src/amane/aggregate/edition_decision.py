@@ -25,6 +25,7 @@ from ..crawlers.editions import (
     marker_kind,
     source_edition,
     special_marker,
+    url_format_kind,
 )
 from ..crawlers.models import MediaMetadata
 from .identity import parse_date
@@ -131,6 +132,9 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
             kind = own.kind
         if kind is None:
             kind = marker_kind(data.title)
+        if kind is None:
+            # 租赁柜台的详情页 (``/rental/``): 没有商品编号后缀也是租赁版 (``2muge003``).
+            kind = url_format_kind(data.source_url) or url_format_kind(data.external_id)
         if kind is None:
             for url in (*data.thumb_urls, *data.poster_urls):
                 cid = image_cid(url)

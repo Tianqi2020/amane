@@ -1,0 +1,143 @@
+"""DMM 蓝光 / 租赁商品 (SNIS-166 / ABP-937 / MUGE-003): 有通常版时不选它们; 只剩它们时标上版次, 聚合降级并去掉标题里的格式标记."""
+
+import json
+from unittest.mock import AsyncMock
+
+import pytest
+
+from amane.aggregate.edition_decision import EditionFacts, decide, snapshot_kinds
+from amane.aggregate.release_dates import has_reissue_suffix
+from amane.crawlers.editions import (
+    FORMAT_KINDS,
+    REISSUE_SUFFIXES,
+    EditionKind,
+    cid_edition_kind,
+    cid_format_kind,
+    marker_kind,
+    strip_edition_markers,
+    url_format_kind,
+)
+from amane.crawlers.http import HttpClient
+from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.sites.dmm import DmmCrawler, _same_number_cid
+
+K = EditionKind
+
+
+def _search_page(*urls: str) -> str:
+    return "<script>" + ",".join(f'"detailUrl":{json.dumps(u)}' for u in urls) + "</script>"
+
+
+@pytest.mark.parametrize(
+    ("cid", "url", "kind"),
+    [
+        ("118abp00937bod", None, K.BLURAY),
+        ("118abp00937bodr", None, K.BLURAY),
+        ("118abp937r", None, K.RENTAL),
+        ("6snis166", "https://www.dmm.co.jp/rental/ppr/-/detail/=/cid=6snis166/", K.RENTAL),
+        ("118abp937", "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp937/", None),
+        ("1sdde00733v", None, None),
+        ("7gvg268so", None, None),
+    ],
+)
+def test_format_kind_of_cid_and_url(cid: str, url: str | None, kind: EditionKind | None) -> None:
+    assert cid_format_kind(cid, url) is kind
+    assert (url_format_kind(url) is K.RENTAL) == ("/rental/" in (url or ""))
+
+
+def test_bod_is_a_bluray_not_a_reissue() -> None:
+    """ABP-937 的 118abp00937bod 是蓝光 (标题带「（ブルーレイディスク）」), 不在再版后缀表里."""
+    assert "bod" not in REISSUE_SUFFIXES
+    assert cid_edition_kind("118abp00937bod") is K.BLURAY
+    snap = MediaMetadata(
+        number="ABP-937", title="タイトル", thumb_urls=["https://x/mono/movie/118abp00937bod/118abp00937bodpl.jpg"]
+    )
+    assert not has_reissue_suffix("dmm", snap)
+    assert snapshot_kinds({"dmm": snap})["dmm"] is K.BLURAY
+
+
+def test_bluray_title_marker_and_stripping() -> None:
+    title = "秘密捜査官の女 巨乳エージェント恥辱の報酬 （ブルーレイディスク）"
+    assert marker_kind(title) is K.BLURAY
+    assert strip_edition_markers(title) == "秘密捜査官の女 巨乳エージェント恥辱の報酬"
+    assert marker_kind("普通のタイトル") is None
+
+
+def _snap(**kw: object) -> MediaMetadata:
+    return MediaMetadata(number="SNIS-166", runtime=120, **kw)  # type: ignore[arg-type]
+
+
+def test_snis166_bluray_snapshot_is_demoted_against_the_mirror() -> None:
+    """蓝光页 (租赁柜台, 标题带蓝光标记) 排在镜像之后: 商品级字段与封面取普通版快照."""
+    bluray = _snap(
+        title="タイトル （ブルーレイディスク）",
+        source_url="https://www.dmm.co.jp/rental/ppr/-/detail/=/cid=6snis166/",
+        thumb_urls=["https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/6snis166/6snis166pl.jpg"],
+    )
+    mirror = _snap(
+        title="タイトル", thumb_urls=["https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/snis00166/snis00166pl.jpg"]
+    )
+    decision = decide({"dmm": bluray, "r18dev:jp": mirror}, EditionFacts())
+    assert decision.kinds == {"dmm": K.BLURAY, "r18dev:jp": K.STANDARD}
+    assert decision.target is K.STANDARD and decision.demoted == {"dmm"}
+    assert K.BLURAY in FORMAT_KINDS and K.RENTAL in FORMAT_KINDS
+
+
+def test_rental_page_without_suffix_is_detected_by_url() -> None:
+    rental = _snap(title="タイトル", source_url="https://www.dmm.co.jp/rental/ppr/-/detail/=/cid=2muge003/")
+    assert snapshot_kinds({"dmm": rental})["dmm"] is K.RENTAL
+
+
+def test_same_number_cid_ignores_zero_padding() -> None:
+    exact = DmmCrawler._exact_ids("MUGE-003")
+    assert (
+        _same_number_cid("muge0003", exact)
+        and _same_number_cid("2muge003", exact)
+        and _same_number_cid("muge00003", exact)
+    )
+    assert not _same_number_cid("muge0004", exact) and not _same_number_cid("muge00030", exact)
+    assert not _same_number_cid("118abp00937bod", DmmCrawler._exact_ids("ABP-937"))
+
+
+def test_selection_prefers_plain_over_bluray_and_rental() -> None:
+    exact = DmmCrawler._exact_ids("ABP-937")
+    plain = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp937/"
+    bluray = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp00937bod/"
+    rental = "https://www.dmm.co.jp/rental/ppr/-/detail/=/cid=118abp937r/"
+    ordered = sorted([rental, bluray, plain], key=lambda u: DmmCrawler._selection_key(u, exact), reverse=True)
+    assert ordered[0] == plain
+
+
+def test_selection_prefers_zero_padded_mono_over_exact_rental() -> None:
+    """MUGE-003: 通販 DVD 的 cid 是四位 (muge0003), 租赁页 2muge003 原先因字符串「精确命中」排在它前面."""
+    exact = DmmCrawler._exact_ids("MUGE-003")
+    rental = "https://www.dmm.co.jp/rental/ppr/-/detail/=/cid=2muge003/"
+    mono = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=muge0003/"
+    assert DmmCrawler._selection_key(mono, exact) > DmmCrawler._selection_key(rental, exact)
+
+
+@pytest.mark.asyncio
+async def test_search_finds_zero_padded_mono_and_ranks_it_first() -> None:
+    client = AsyncMock(spec=HttpClient)
+    client.get_html.return_value = _search_page(
+        "https://www.dmm.co.jp/rental/ppr/-/detail/=/cid=2muge003/?i3_ref=search&i3_ord=1",
+        "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=muge0003/?i3_ref=search&i3_ord=2",
+    )
+    urls = await DmmCrawler(client)._search_urls(SearchQuery("MUGE-003"))
+    assert urls[0].startswith("https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=muge0003/")
+    assert len(urls) == 2
+
+
+@pytest.mark.asyncio
+async def test_only_bluray_page_is_labeled_with_its_edition() -> None:
+    """SNIS-166: DMM 只剩租赁柜台的蓝光页. 仍然刮它, 但快照标上蓝光版次 (聚合据此降级, 不改第一层原貌)."""
+    page = MediaMetadata(number="SNIS-166", title="タイトル （ブルーレイディスク）", runtime=120)
+    url = "https://www.dmm.co.jp/rental/ppr/-/detail/=/cid=6snis166/?i3_ref=search&i3_ord=1"
+    labeled = DmmCrawler._label_suffix_edition(page, url)
+    assert labeled is not None and labeled.edition is not None
+    assert labeled.edition.kind is K.BLURAY and labeled.edition.product_id == "6snis166"
+    assert labeled.title == page.title
+    plain = DmmCrawler._label_suffix_edition(
+        MediaMetadata(number="X-1", title="タイトル"), "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=118abp937/"
+    )
+    assert plain is not None and plain.edition is None
