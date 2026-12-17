@@ -68,7 +68,9 @@ def test_old_nfo_dates_are_not_edition_evidence() -> None:
 
 @pytest.mark.parametrize("site", ["dmm", "r18dev", "dmm:ja"])
 def test_reissue_suffix_is_recognised_for_dmm_and_its_r18dev_mirror(site: str) -> None:
-    data = MediaMetadata(number="X-1", thumb_urls=["https://pics.dmm.co.jp/mono/movie/adult/abc00123so/abc00123sopl.jpg"])
+    data = MediaMetadata(
+        number="X-1", thumb_urls=["https://pics.dmm.co.jp/mono/movie/adult/abc00123so/abc00123sopl.jpg"]
+    )
     assert has_reissue_suffix(site, data)
     assert not has_reissue_suffix("javdb", data)
 
