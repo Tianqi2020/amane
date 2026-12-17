@@ -26,7 +26,7 @@
 import asyncio
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
@@ -91,6 +91,8 @@ __all__ = [
 ]
 
 _BATCH = 300
+_BATCH_CHARS = 12000
+"""补送那一轮每批名字 (含附带片名) 的总字数上限, 与主批 (300 个名字) 的体量相当."""
 _LLM_DISTINCT = "大模型判定不同"
 _MIN_AFFIX = 3
 _MAX_CANDIDATE = 8
@@ -1380,7 +1382,7 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
             for group in sorted(silent, key=sorted):
                 if group not in unsent:
                     unsent.append(group)
-            for batch_groups in self._group_batches(unsent):
+            for batch_groups in self._group_batches(unsent, lambda n: self._name_cost(run, n)):
                 members = sorted({name for group in batch_groups for name in group if name in by_name})
                 answer = await self._grouper.group(
                     run.kind,
@@ -1462,30 +1464,46 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 reason = reason.format(run.llm_reasons.get(group, ""))
             elif note is not None and state == note[0]:
                 reason = reason.format(*note[1])
+            undecided = state in _UNDECIDED_STATES and self._ids_disjoint_or_missing(run, group)
+            if undecided:
+                reason += "（不挡落盘）"
+            elif state in _UNDECIDED_STATES:
+                reason += "; 两边有相同的 DMM 系列编号, 仍挡落盘"  # 编号有交集的组不能当「没结论」放行
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=[e.name for e in members],
                 suggested_canonical=self._canonical(run.kind, members),
                 reason=reason,
-                source=FacetDedupSource.LLM_UNDECIDED if state in _UNDECIDED_STATES else FacetDedupSource.RULE,
+                source=FacetDedupSource.LLM_UNDECIDED if undecided else FacetDedupSource.RULE,
             )
             run.pending.append((draft, counts))
 
     @staticmethod
-    def _group_batches(groups: Sequence[frozenset[str]]) -> list[list[frozenset[str]]]:
-        """候选组按顺序装进批 (一批的名字总数不超过 ``_BATCH``), 每组完整地在一批里."""
+    def _group_batches(
+        groups: Sequence[frozenset[str]], cost: Callable[[str], int] = lambda _name: 0
+    ) -> list[list[frozenset[str]]]:
+        """候选组按顺序装进批, 每组完整地在一批里; 一批的名字总数不超过 ``_BATCH``, 名字 (含附带片名) 的总字数不超过 ``_BATCH_CHARS``."""
         batches: list[list[frozenset[str]]] = []
         current: list[frozenset[str]] = []
         names: set[str] = set()
+        chars = 0
         for group in groups:
-            if current and len(names | group) > _BATCH:
+            added = sum(cost(n) for n in group - names)
+            if current and (len(names | group) > _BATCH or chars + added > _BATCH_CHARS):
                 batches.append(current)
-                current, names = [], set()
+                current, names, chars = [], set(), 0
+                added = sum(cost(n) for n in group)
             current.append(group)
             names |= group
+            chars += added
         if current:
             batches.append(current)
         return batches
+
+    @staticmethod
+    def _name_cost(run: _Run, name: str) -> int:
+        """一个名字送进补送批的字数: 名字本身加前缀、影片数的开销, 再加最多 3 个片名 (每个截 40 字)."""
+        return len(name) + 16 + sum(len(t[:40]) for t in run.evidence.titles.get(name, ())[:3])
 
     @staticmethod
     def _id_guard(run: _Run, names: Sequence[str]) -> str | None:
