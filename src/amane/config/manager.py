@@ -2461,7 +2461,11 @@ class FacetDedupConfig(SettingsModel):
         default=0.8, ge=0, le=1, description="大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认"
     )
     auto_merge: bool = Field(
-        default=True, description="把握程度够高的重名组自动合并; 关闭后全部进审核页 (含比对键相同的组)"
+        default=True,
+        description=(
+            "把握程度够高的重名组自动合并; 关闭后全部进审核页 (含比对键相同的组). 系列里「大模型明确判不同」的候选同样受它管: 关闭后进审核页并附模型理由; "
+            "「两边 DMM 系列编号互不相同」判不同的 (程序依据, 记为「程序判定不同」) 不受它影响, 照旧记录"
+        ),
     )
     sync_nfo: bool = Field(
         default=True, description="合并或改名后同步改写受影响影片的 NFO (片商、发行商、系列、演员的名字)"

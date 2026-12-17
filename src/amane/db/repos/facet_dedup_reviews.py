@@ -3,7 +3,7 @@
 import json
 import re
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from pydantic_core import to_jsonable_python
@@ -696,8 +696,83 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
             stmt = select(FacetDedupReview.names).where(
                 col(FacetDedupReview.kind) == kind,
                 col(FacetDedupReview.status).in_([FacetDedupStatus.REJECTED, FacetDedupStatus.UNDONE]),
+                col(FacetDedupReview.source) != FacetDedupSource.AUTO_DISTINCT,  # (fork) 程序判的不同不是用户驳回
             )
             return [frozenset(names) for names in (await session.exec(stmt)).all()]
+
+    async def list_auto_distinct(self, kind: FacetKind) -> list[FacetDedupReview]:  # (fork)
+        """程序判定「不是同一个」的现行记录 (``source=auto_distinct``, 状态 ``rejected``); 查重每轮拿它核对依据."""
+        async with self._session() as session:
+            stmt = select(FacetDedupReview).where(
+                col(FacetDedupReview.kind) == kind,
+                col(FacetDedupReview.status) == FacetDedupStatus.REJECTED,
+                col(FacetDedupReview.source) == FacetDedupSource.AUTO_DISTINCT,
+            )
+            return list((await session.exec(stmt)).all())
+
+    async def sync_auto_distinct(  # (fork)
+        self,
+        kind: FacetKind,
+        records: Mapping[frozenset[str], str],
+        *,
+        keep: Collection[frozenset[str]] = (),
+    ) -> tuple[int, int]:
+        """把程序判定「不是同一个」的记录对齐到 ``records`` (名字集合 → 依据): 没有的新增 (状态 ``rejected``, 影片数取现状), 理由变了的更新,
+        现行记录里不在 ``records`` 也不在 ``keep`` 的撤回 (``withdrawn``, 理由前加撤回说明; 依据没了, 之后这一组重新判). 返回 (新增, 撤回).
+
+        ``keep`` 是这一轮没有重新核对、但仍有效的记录 (如大模型判的不同: 只在名字不在库里或出现编号相同证据时由调用方单独撤回)."""
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            existing = {
+                frozenset(row.names): row
+                for row in (
+                    await session.exec(
+                        select(FacetDedupReview).where(
+                            col(FacetDedupReview.kind) == kind,
+                            col(FacetDedupReview.status) == FacetDedupStatus.REJECTED,
+                            col(FacetDedupReview.source) == FacetDedupSource.AUTO_DISTINCT,
+                        )
+                    )
+                ).all()
+            }
+            now = _utcnow()
+            added = withdrawn = 0
+            for names, row in existing.items():
+                if names not in records and names not in keep:
+                    row.status = FacetDedupStatus.WITHDRAWN
+                    row.reason = f"依据不再成立, 撤回, 这一组重新判定 | {row.reason}"
+                    row.decided_at = now
+                    session.add(row)
+                    withdrawn += 1
+            for names, reason in records.items():
+                row = existing.get(names)
+                if row is not None:
+                    if row.reason != reason:
+                        row.reason = reason
+                        session.add(row)
+                    continue
+                found = await _entities_by_name(session, kind, sorted(names))
+                if len(found) < len(names):
+                    continue
+                counts: dict[str, int] = {}
+                for name, entity in found.items():
+                    assert entity.id is not None
+                    item = await get_facet(session, kind, entity.id)
+                    counts[name] = item.count if item is not None else 0
+                session.add(
+                    FacetDedupReview(
+                        kind=kind,
+                        names=sorted(names),
+                        counts=counts,
+                        reason=reason,
+                        source=FacetDedupSource.AUTO_DISTINCT,
+                        status=FacetDedupStatus.REJECTED,
+                        decided_at=now,
+                    )
+                )
+                added += 1
+            await session.commit()
+            return added, withdrawn
 
     async def facet_name_pinned(self, kind: FacetKind, name: str) -> bool:
         """用户亲手把某个实体改成了 ``name`` (``status=renamed`` 的标记行); 自动来源不再改动这个展示名."""
@@ -777,6 +852,7 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                         col(FacetDedupReview.status).in_(
                             [FacetDedupStatus.PENDING, FacetDedupStatus.REJECTED, FacetDedupStatus.UNDONE]
                         ),
+                        col(FacetDedupReview.source) != FacetDedupSource.AUTO_DISTINCT,  # (fork)
                     )
                 )
             ).all()

@@ -74,6 +74,8 @@ const SOURCE_I18N_KEY = exhaustiveRecord<FacetDedupSource>()({
   unmask: "facetDedup.source.unmask",
   site_id: "facetDedup.source.site_id",
   cast_name: "facetDedup.source.cast_name",
+  llm_undecided: "facetDedup.source.llm_undecided",
+  auto_distinct: "facetDedup.source.auto_distinct",
 } as const satisfies Record<FacetDedupSource, ParseKeys<"nfoReviews">>);
 
 const STATUS_I18N_KEY = exhaustiveRecord<FacetDedupStatus>()({
@@ -581,7 +583,7 @@ function HistoryRow({
         <Verdict item={item} />
       </Table.Td>
       <Table.Td>
-        {item.status !== "withdrawn" && (
+        {item.status !== "withdrawn" && item.status !== "rejected" && (
           <Button size="compact-xs" variant="light" disabled={busy} onClick={onUndo}>
             {t("facetDedup.actions.undo")}
           </Button>
