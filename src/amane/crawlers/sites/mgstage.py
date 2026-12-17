@@ -265,73 +265,75 @@ class MGStageCrawler(Crawler):
         text = await self.client.get_html(url, cookies=self.cookies)
         if not text:
             return None
+        return parse_detail_page(text, url)
 
-        html = Selector(text=text)
 
-        title = extract_text(html, '//*[@id="center_column"]/div[1]/h1/text()')
-        if not title:
-            return None
+def parse_detail_page(text: str, url: str) -> MediaMetadata | None:
+    """详情页 HTML → 元数据; 页面没有标题 (年龄确认页 / 下架后的跳转页) 返回 ``None``. 网页存档里的同构旧页 (``wayback_mgstage``) 共用."""
+    html = Selector(text=text)
 
-        number_match = _DETAIL_PATH.search(url)
-        number = number_match.group(1) if number_match else ""
+    title = extract_text(html, '//*[@id="center_column"]/div[1]/h1/text()')
+    if not title:
+        return None
 
-        tags = extract_all_texts(html, '//th[contains(text(),"ジャンル")]/following-sibling::td/a/text()')
+    number_match = _DETAIL_PATH.search(url)
+    number = number_match.group(1) if number_match else ""
 
-        # 素人条目的出演值是站点代名; 演员字段按首个非空来源锁定, 写入即顶掉 javdb 记的本人, 故不取.
-        actors = (
-            []
-            if any(_AMATEUR_TAG in tag for tag in tags)
-            else extract_all_texts(html, '//th[contains(text(),"出演")]/following-sibling::td/a/text()')
-        )
-        studio = extract_text(html, '//th[contains(text(),"メーカー")]/following-sibling::td/a/text()')
-        publisher = extract_text(html, '//th[contains(text(),"レーベル")]/following-sibling::td/a/text()')
-        series = extract_text(html, '//th[contains(text(),"シリーズ")]/following-sibling::td/a/text()')
+    tags = extract_all_texts(html, '//th[contains(text(),"ジャンル")]/following-sibling::td/a/text()')
 
-        runtime_raw = extract_text(html, '//th[contains(text(),"収録時間")]/following-sibling::td/text()')
-        runtime = self._parse_runtime(runtime_raw)
+    # 素人条目的出演值是站点代名; 演员字段按首个非空来源锁定, 写入即顶掉 javdb 记的本人, 故不取.
+    actors = (
+        []
+        if any(_AMATEUR_TAG in tag for tag in tags)
+        else extract_all_texts(html, '//th[contains(text(),"出演")]/following-sibling::td/a/text()')
+    )
+    studio = extract_text(html, '//th[contains(text(),"メーカー")]/following-sibling::td/a/text()')
+    publisher = extract_text(html, '//th[contains(text(),"レーベル")]/following-sibling::td/a/text()')
+    series = extract_text(html, '//th[contains(text(),"シリーズ")]/following-sibling::td/a/text()')
 
-        # 同页两栏: 商品発売日 是实体版发售日, 配信開始日 是配信日; 发行日期取实体优先.
-        digital_raw = extract_text(html, '//th[contains(text(),"配信開始日")]/following-sibling::td/text()')
-        physical_raw = extract_text(html, '//th[contains(text(),"商品発売日")]/following-sibling::td/text()')
-        # 先分别归一再取实体优先: 实体栏写法非法时 (归一为空) 退回配信日.
-        release_digital = normalize_calendar_date(digital_raw) if digital_raw else None
-        release_physical = normalize_calendar_date(physical_raw) if physical_raw else None
+    runtime_raw = extract_text(html, '//th[contains(text(),"収録時間")]/following-sibling::td/text()')
+    runtime = _parse_runtime(runtime_raw)
 
-        cover = extract_text(html, '//a[@id="EnlargeImage"]/@href', '//img[@class="enlarge_image"]/@src')
-        thumb_url = cover or None
-        poster_url = _poster_url(cover)
+    # 同页两栏: 商品発売日 是实体版发售日, 配信開始日 是配信日; 发行日期取实体优先.
+    digital_raw = extract_text(html, '//th[contains(text(),"配信開始日")]/following-sibling::td/text()')
+    physical_raw = extract_text(html, '//th[contains(text(),"商品発売日")]/following-sibling::td/text()')
+    # 先分别归一再取实体优先: 实体栏写法非法时 (归一为空) 退回配信日.
+    release_digital = normalize_calendar_date(digital_raw) if digital_raw else None
+    release_physical = normalize_calendar_date(physical_raw) if physical_raw else None
 
-        extrafanart = extract_all_texts(html, '//dl[@id="sample-photo"]//li/a/@href')
+    cover = extract_text(html, '//a[@id="EnlargeImage"]/@href', '//img[@class="enlarge_image"]/@src')
+    thumb_url = cover or None
+    poster_url = _poster_url(cover)
 
-        # 商品紹介的正文有两种标记 (直接在 p.txt.introduction 内, 或嵌在其中的 <p> 被解析器拍平为兄弟节点),
-        # 两者都收, 只排除「すべてを見る」.
-        plot = "\n".join(
-            extract_all_texts(html, '//dl[@id="introduction"]/dd/p[not(contains(@class, "more"))]//text()')
-        )
+    extrafanart = extract_all_texts(html, '//dl[@id="sample-photo"]//li/a/@href')
 
-        return MediaMetadata(
-            number=number,
-            title=title,
-            actors=film_actors(actors),
-            studio=studio or None,
-            publisher=publisher or None,
-            release=release_physical or release_digital,
-            release_physical=release_physical,
-            release_digital=release_digital,
-            runtime=runtime,
-            tags=tags,
-            series=series or None,
-            plot=plot or None,
-            poster_urls=[poster_url] if poster_url else [],
-            thumb_urls=[thumb_url] if thumb_url else [],
-            extrafanart=extrafanart,
-            source_url=url,
-            external_id=url,
-        )
+    # 商品紹介的正文有两种标记 (直接在 p.txt.introduction 内, 或嵌在其中的 <p> 被解析器拍平为兄弟节点),
+    # 两者都收, 只排除「すべてを見る」.
+    plot = "\n".join(extract_all_texts(html, '//dl[@id="introduction"]/dd/p[not(contains(@class, "more"))]//text()'))
 
-    @staticmethod
-    def _parse_runtime(text: str) -> int | None:
-        if not text:
-            return None
-        match = re.search(r"(\d+)", text)
-        return int(match.group(1)) if match else None
+    return MediaMetadata(
+        number=number,
+        title=title,
+        actors=film_actors(actors),
+        studio=studio or None,
+        publisher=publisher or None,
+        release=release_physical or release_digital,
+        release_physical=release_physical,
+        release_digital=release_digital,
+        runtime=runtime,
+        tags=tags,
+        series=series or None,
+        plot=plot or None,
+        poster_urls=[poster_url] if poster_url else [],
+        thumb_urls=[thumb_url] if thumb_url else [],
+        extrafanart=extrafanart,
+        source_url=url,
+        external_id=url,
+    )
+
+
+def _parse_runtime(text: str) -> int | None:
+    if not text:
+        return None
+    match = re.search(r"(\d+)", text)
+    return int(match.group(1)) if match else None
