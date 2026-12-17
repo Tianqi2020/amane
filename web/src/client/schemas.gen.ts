@@ -2544,6 +2544,40 @@ export const BrowserModeSchema = {
     title: 'BrowserMode'
 } as const;
 
+export const BucketStatusItemSchema = {
+    properties: {
+        host: {
+            type: 'string',
+            title: 'Host'
+        },
+        exit: {
+            type: 'string',
+            title: 'Exit'
+        },
+        waiting: {
+            type: 'integer',
+            title: 'Waiting'
+        },
+        sent_1h: {
+            type: 'integer',
+            title: 'Sent 1H'
+        },
+        sent_24h: {
+            type: 'integer',
+            title: 'Sent 24H'
+        }
+    },
+    type: 'object',
+    required: [
+        'host',
+        'exit',
+        'waiting',
+        'sent_1h',
+        'sent_24h'
+    ],
+    title: 'BucketStatusItem'
+} as const;
+
 export const CacheKindSchema = {
     type: 'string',
     enum: [
@@ -5273,11 +5307,19 @@ export const ExitStatusResponseSchema = {
             },
             type: 'array',
             title: 'Exits'
+        },
+        buckets: {
+            items: {
+                $ref: '#/components/schemas/BucketStatusItem'
+            },
+            type: 'array',
+            title: 'Buckets'
         }
     },
     type: 'object',
     required: [
-        'exits'
+        'exits',
+        'buckets'
     ],
     title: 'ExitStatusResponse'
 } as const;
@@ -12252,6 +12294,7 @@ export const HotSettingsSchema = {
             $ref: '#/components/schemas/NetworkConfig',
             default: {
                 proxy_exits: {},
+                default_exits: [],
                 timeout: 20,
                 max_retries: 2,
                 max_clients: 50,
@@ -19834,6 +19877,15 @@ export const NetworkConfigSchema = {
             type: 'object',
             title: 'Proxy Exits',
             description: '代理池: 出口名 → 出口. 站点在「出口」里按名字挑选 (或用 @pool 取全部); 不配置则不启用, 行为同旧版'
+        },
+        default_exits: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Default Exits',
+            description: '无账号站的默认出口: 站点没选自己的出口、原本走全局代理 (开着「使用代理」、没填专用代理)、没配 cookie 时, 改走这些出口, 每个出口 (公网 IP) 各按站点限速算一份, 请求交给最先空出来的出口. javdb / javlibrary 不受影响. 要日本 IP 的站 (DMM 等) 也会走这里, 只填与全局代理同地区的出口. 留空 = 不启用',
+            'x-widget': 'ProxyExitPicker'
         },
         timeout: {
             type: 'number',
@@ -31244,7 +31296,11 @@ export const SiteConfigSchema = {
             },
             type: 'array',
             title: 'Proxy Exits',
-            description: '该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池',
+            description: '该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary 一个账号固定一个出口, 只能选一个',
+            'x-single-keys': [
+                'javdb',
+                'javlibrary'
+            ],
             'x-widget': 'ProxyExitPicker'
         },
         rate_limit_scope: {
@@ -37773,7 +37829,7 @@ export const WorkerConfigSchema = {
             anyOf: [
                 {
                     type: 'integer',
-                    maximum: 64,
+                    maximum: 500,
                     minimum: 0
                 },
                 {
