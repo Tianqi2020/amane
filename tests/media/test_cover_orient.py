@@ -6,11 +6,12 @@ from typing import cast
 import pytest
 
 from amane.config import HotSettings
-from amane.media import ResourceStore, materialize_images
+from amane.media import RatioGate, ResourceStore, materialize_images
 from amane.media.cover_orient import (
     Orientation,
     cached_sizes,
     comparable,
+    crop_source,
     find_lift,
     lift_landscape,
     orientation_of,
@@ -158,3 +159,49 @@ async def test_cached_sizes_offline_and_unknown(resource_store: ResourceStore, t
     )  # fmt: skip
     got = await cached_sizes(resource_store, ["https://s/a.jpg", "https://s/never.jpg"])
     assert got == {"https://s/a.jpg": WIDE, "https://s/never.jpg": None}
+
+
+@pytest.mark.asyncio
+async def test_pipeline_does_not_lift_demoted_site_landscape(resource_store: ResourceStore, tmp_path: Path) -> None:
+    """降级站 (另一个商品) 的横图只作兜底, 前面没有横图时也不能被提成主选."""
+    client = FakeClient({"https://s/dmm.jpg": WIDE, "https://s/bus.jpg": PORTRAIT})
+    gate = RatioGate(
+        thumb_sources={"https://s/dmm.jpg": "dmm", "https://s/bus.jpg": "javbus"},
+        poster_sources={},
+        jacket_tolerance=10.0,
+        poster_tolerance=10.0,
+        demoted_sites=frozenset({"dmm"}),
+    )
+    out = await materialize_images(
+        [],
+        ["https://s/dmm.jpg", "https://s/bus.jpg"],
+        [],
+        resource_store,
+        cast("WebClient", client),
+        HotSettings(),
+        tmp_path,
+        content_type=ContentType.CENSORED,
+        ratio_gate=gate,
+    )
+    assert out.thumb_urls[0] == "https://s/bus.jpg"
+    assert not any(n.startswith("cover_orient:lifted:") for n in out.ratio_notes.get("thumb_urls", []))
+
+
+@pytest.mark.asyncio
+async def test_crop_source_prefers_poster_meta_then_first_portrait_then_first(
+    resource_store: ResourceStore, tmp_path: Path
+) -> None:
+    client = FakeClient({"https://s/w.jpg": WIDE, "https://s/p.jpg": PORTRAIT, "https://s/post.jpg": PORTRAIT})
+    await materialize_images(
+        [], ["https://s/w.jpg", "https://s/p.jpg"], [], resource_store, cast("WebClient", client), HotSettings(),
+        tmp_path, content_type=ContentType.CENSORED,
+    )  # fmt: skip
+    thumbs = ["https://s/w.jpg", "https://s/p.jpg"]
+    assert await crop_source(resource_store, [], thumbs) == "https://s/p.jpg"  # 第一张竖图
+    assert await crop_source(resource_store, [], ["https://s/w.jpg"]) == "https://s/w.jpg"  # 没有竖图
+    await resource_store.acquire("https://s/post.jpg", cast("WebClient", client))
+    assert await crop_source(resource_store, ["https://s/post.jpg"], thumbs) == "https://s/p.jpg"  # 海报不是裁出来的
+    assert await resource_store.patch_meta(
+        "https://s/post.jpg", set_={"op": "crop", "src": "https://s/w.jpg", "args": {}}
+    )
+    assert await crop_source(resource_store, ["https://s/post.jpg"], thumbs) == "https://s/w.jpg"  # 用海报的裁切来源

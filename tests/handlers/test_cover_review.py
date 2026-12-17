@@ -200,3 +200,14 @@ async def test_local_cover_of_other_orientation_is_not_compared(tmp_path: Path) 
     _picture(2, (423, 600)).save(portrait, "JPEG")
     check = await check_covers(["a"], {"a": "dmm"}, fetch, local_cover=portrait, keep_existing=False)
     assert check.findings == [] and ImageReviewKind.LOCAL_DIFFERS in check.checked
+
+
+@pytest.mark.asyncio
+async def test_low_resolution_poster_source_is_reported_when_primary_is_fine(tmp_path: Path) -> None:
+    """主选提成横图之后, 海报的裁切来源 (竖图) 低清也要报."""
+    fetch = _Fetcher(tmp_path, {"wide": _picture(1, (1920, 1080)), "front": _picture(2, (200, 284))})
+    check = await check_covers(["wide", "front"], {"wide": "dmm", "front": "javbus"}, fetch, poster_source="front")
+    low = next(f for f in check.findings if f.kind is ImageReviewKind.LOW_RESOLUTION)
+    assert "海报的裁切来源图" in low.reason and "主选封面" not in low.reason
+    ok = await check_covers(["wide", "front"], {"wide": "dmm", "front": "javbus"}, fetch)
+    assert ImageReviewKind.LOW_RESOLUTION not in _kinds(ok)  # 没给海报来源就只查主选
