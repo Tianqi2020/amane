@@ -13914,6 +13914,12 @@ export type RecomputeResultDetail = {
         };
     };
     /**
+     * Rejudge Conflict
+     *
+     * 身份重判冲突的原因 (非空: 这部片沿用了旧的身份标记, 重算结果不可采用, 采用时会跳过)
+     */
+    rejudge_conflict?: Array<string>;
+    /**
      * Would Record Costars
      *
      * 采用 (真实刮削) 时会记成「原来在名单里、被去掉」待审共演 (previously_listed) 的人: name / sources (列了她的来源站); 沙盒不写库
