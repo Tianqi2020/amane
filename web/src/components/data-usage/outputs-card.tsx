@@ -11,7 +11,7 @@ import {
   outputsSummaryQueryKey,
   staleCheckOutputsMutation,
 } from "@/client/@tanstack/react-query.gen";
-import type { OutputSortField } from "@/client/types.gen";
+import type { OutputSortField, OutputStaleSortField } from "@/client/types.gen";
 import { ListPagination } from "@/components/common/list-pagination";
 import { SortableTh } from "@/components/common/sortable-th";
 import { useAppMutation } from "@/hooks/use-app-mutation";
@@ -22,6 +22,8 @@ import { toneColor } from "@/lib/ui-colors";
 const PROBLEM_PAGE_SIZE = 50;
 // (fork) 排序字段即接口的 OutputSortField; 服务端分页, 排序交给接口.
 type SortField = OutputSortField;
+// (fork) 过期明细表同理: 服务端分页, 排序交给 GET /outputs/stale 的 sort / order.
+type StaleSortField = OutputStaleSortField;
 
 /** 成果清单 (第三层): 总条数、没记进清单的次数、最近一次核对结果、问题明细 (分页), 以及发起只读核对. */
 export function OutputsCard() {
@@ -279,12 +281,19 @@ function ProblemDetails() {
 function StaleDetails() {
   const { t } = useTranslation("dataUsage");
   const [page, setPage] = useState(1);
+  const { sortBy, order, onSort: toggleSort } = useLocalSort<StaleSortField>();
+  const onSort = (field: StaleSortField) => {
+    toggleSort(field);
+    setPage(1);
+  };
   const { data } = useQuery({
     ...listStaleOptions({
       query: {
         status: "needs_rewrite",
         limit: PROBLEM_PAGE_SIZE,
         offset: (page - 1) * PROBLEM_PAGE_SIZE,
+        sort: sortBy,
+        order,
       },
     }),
     retry: false,
@@ -301,9 +310,27 @@ function StaleDetails() {
       <Table withRowBorders={false} fz="xs">
         <Table.Thead>
           <Table.Tr>
-            <Table.Th>{t("outputs.stale.columns.number")}</Table.Th>
-            <Table.Th>{t("outputs.stale.columns.fields")}</Table.Th>
-            <Table.Th>{t("outputs.columns.path")}</Table.Th>
+            <SortableTh
+              field="number"
+              label={t("outputs.stale.columns.number")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="fields"
+              label={t("outputs.stale.columns.fields")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
+            <SortableTh
+              field="path"
+              label={t("outputs.columns.path")}
+              sortBy={sortBy}
+              order={order}
+              onSort={onSort}
+            />
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
