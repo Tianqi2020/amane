@@ -25,6 +25,7 @@ from ..aggregate import (
     field_source_key,
     fresh_sites,
     frozen_snapshots,
+    rejudge_identity_marks,
     title_noise_patterns,
 )
 from ..aggregate.actor_merge import (
@@ -776,6 +777,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
             ),
             frozen_snapshots(stored.raw if stored is not None else None),
+            rejudge_identity_marks(sb is not None or payload.offline),
             fresh_sites([str(name) for name in payload.fresh_sites]),
             title_noise_patterns(start_hot.scraping.title_noise_patterns),
             avwiki_alt_slug(start_hot.scraping.avwiki_alt_slug),  # (fork)

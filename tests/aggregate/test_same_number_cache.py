@@ -10,8 +10,8 @@ import pytest
 from amane.aggregate import build_graph, execute_graph
 from amane.aggregate.same_number_cache import check_note, needs_recheck
 from amane.aggregate.stale import REASON_AMBIGUOUS, stale_marks
-from amane.crawlers.same_number import Candidate, report_undecided, undecided_scope
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
+from amane.crawlers.same_number import Candidate, report_undecided, undecided_scope
 from amane.enums import SiteName
 
 DMM = SiteName.DMM
