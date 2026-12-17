@@ -29991,6 +29991,43 @@ export type ListSeriesCatalogsResponses = {
 
 export type ListSeriesCatalogsResponse = ListSeriesCatalogsResponses[keyof ListSeriesCatalogsResponses];
 
+export type GetSeriesCatalogData = {
+    body?: never;
+    path: {
+        /**
+         * Catalog Id
+         */
+        catalog_id: number;
+    };
+    query?: {
+        /**
+         * Include Hidden
+         *
+         * 同 by-series
+         */
+        include_hidden?: boolean;
+    };
+    url: '/api/series-catalogs/by-catalog/{catalog_id}';
+};
+
+export type GetSeriesCatalogErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetSeriesCatalogError = GetSeriesCatalogErrors[keyof GetSeriesCatalogErrors];
+
+export type GetSeriesCatalogResponses = {
+    /**
+     * Successful Response
+     */
+    200: SeriesGapsResponse;
+};
+
+export type GetSeriesCatalogResponse = GetSeriesCatalogResponses[keyof GetSeriesCatalogResponses];
+
 export type GetSeriesCatalogBySeriesData = {
     body?: never;
     path: {

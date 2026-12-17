@@ -15259,6 +15259,61 @@
         }
       }
     },
+    "/api/series-catalogs/by-catalog/{catalog_id}": {
+      "get": {
+        "tags": [
+          "series-catalogs"
+        ],
+        "summary": "Get Series Catalog",
+        "description": "按清单取详情 (fork): 没有本地系列关联的清单 (孤儿清单) 也能进详情页.",
+        "operationId": "get_series_catalog",
+        "parameters": [
+          {
+            "name": "catalog_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Catalog Id"
+            }
+          },
+          {
+            "name": "include_hidden",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "同 by-series",
+              "default": true,
+              "title": "Include Hidden"
+            },
+            "description": "同 by-series"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesGapsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/series-catalogs/by-series/{series_id}": {
       "get": {
         "tags": [
