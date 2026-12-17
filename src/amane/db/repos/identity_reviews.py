@@ -1,7 +1,7 @@
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from sqlalchemy import select as sa_select
@@ -42,6 +42,27 @@ from .base import RepositoryMixinBase, acquire_write_lock, chunks
 def _identity_state(snapshot: Any) -> str | None:
     mark = snapshot.get(IDENTITY_MARK) if isinstance(snapshot, dict) else None
     return str(mark["state"]) if isinstance(mark, dict) and mark.get("state") else None
+
+
+MGS_PROBE_TTL = timedelta(days=30)
+"""补抓 MGS 的记号 (``mgs_probe``) 的有效期: 过期后重审可以再排一次 (补抓失败 / 站点当时没有的, 之后可能有了)."""
+
+
+def mgs_probe_fresh(differences: Sequence[dict[str, Any]], now: datetime | None = None) -> bool:
+    """审核行的 ``differences`` 里有没有未过期的 ``mgs_probe`` 记号 (带 ``at`` 的 ISO 时间; 读不出时间按过期算)."""
+    current = now or _utcnow()
+    for item in differences:
+        if item.get("context") != "mgs_probe":
+            continue
+        try:
+            at = datetime.fromisoformat(str(item.get("at")))
+        except ValueError:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=current.tzinfo)
+        if current - at < MGS_PROBE_TTL:
+            return True
+    return False
 
 
 def _recheck_passed(review: IdentityReview, *, at: datetime, context: list[dict[str, Any]] | None = None) -> None:
@@ -436,7 +457,7 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         return CopyGroup()
 
     async def mark_mgs_probe(self, review_ids: Sequence[int]) -> int:
-        """给这些待确认的片长不符审核记一笔「已排过补抓 MGS」(上下文项 ``mgs_probe``, 带时间): 补抓没拿到时重审不再重复排. 返回写了几条."""
+        """给这些待确认的片长不符审核记一笔「已排过补抓 MGS」(上下文项 ``mgs_probe``, 带时间, ``MGS_PROBE_TTL`` 内有效): 补抓没拿到时这段时间内重审不再重复排. 返回写了几条."""
         if not review_ids:
             return 0
         now = _utcnow()
@@ -449,10 +470,11 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
                     review is None
                     or review.status is not IdentityReviewStatus.PENDING
                     or review.kind is not IdentityReviewKind.DURATION
-                    or any(d.get("context") == "mgs_probe" for d in review.differences)
+                    or mgs_probe_fresh(review.differences, now)
                 ):
                     continue
-                review.differences = [*review.differences, {"context": "mgs_probe", "at": now.isoformat()}]
+                kept = [d for d in review.differences if d.get("context") != "mgs_probe"]  # 过期的换成新的
+                review.differences = [*kept, {"context": "mgs_probe", "at": now.isoformat()}]
                 session.add(review)
                 written += 1
             await session.commit()

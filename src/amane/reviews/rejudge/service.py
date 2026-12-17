@@ -149,7 +149,8 @@ class RescrapeNeeds:
     """判成 ``needs_rescrape`` 的影片: 要补抓的站 (没有就是只用快照的按部分重刮) 与已为它们排过补抓的待审行."""
 
     sites: dict[int, tuple[str, ...]] = field(default_factory=dict)
-    probe_reviews: list[int] = field(default_factory=list)
+    probe_reviews: dict[int, list[int]] = field(default_factory=dict)
+    """影片 id -> 为它补抓 MGS 的待审行 id: 任务真排出去的影片才给这些行记号."""
 
     def add(self, verdict: RejudgeVerdict) -> None:
         if verdict.metadata_id is None:
@@ -159,21 +160,24 @@ class RescrapeNeeds:
         self.sites[verdict.metadata_id] = tuple(dict.fromkeys((*self.sites.get(verdict.metadata_id, ()), *wanted)))
         probe = verdict.detail.get("mgs_probe_review")
         if isinstance(probe, int):
-            self.probe_reviews.append(probe)
+            self.probe_reviews.setdefault(verdict.metadata_id, []).append(probe)
 
     async def submit(self, ctx: RejudgeContext) -> tuple[list[int], list[int]]:
         """排重刮任务; 返回 (影片 id, 任务 id). 排了补抓 MGS 的待审行同时记一笔, 补抓没拿到时重审不再重复排."""
         ids = list(self.sites)
         payloads = []
+        queued: list[int] = []
         for metadata_id in ids:
             payload = await rescrape_payload_for(ctx.repo, metadata_id, only_sites=self.sites[metadata_id])
             if payload is not None:
                 payloads.append(payload)
+                queued.append(metadata_id)  # 没排成 payload 的 (影片不存在) 不打记号
         task_ids: list[int] = []
         if payloads:
             created = await ctx.repo.submit_scrape_tasks(payloads)
             task_ids = [task.id for task, _ in created if task.id is not None]
-            await ctx.repo.mark_mgs_probe(self.probe_reviews)
+            if task_ids:
+                await ctx.repo.mark_mgs_probe([r for m in queued for r in self.probe_reviews.get(m, [])])
         return ids, task_ids
 
 

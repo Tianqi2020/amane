@@ -176,15 +176,16 @@ def mgs_runtime_sites(site_runtimes: Mapping[str, int | None]) -> dict[str, int]
 def matching_site_runtimes(
     site_runtimes: Mapping[str, int | None], durations: Sequence[float | None], *, percent: float, minutes: float
 ) -> dict[str, int]:
-    """文件总时长与哪些来源的片长对得上 (容差同 ``judge_duration_group``): 站名 -> 片长. 先列 MGS 配信页, 其余照原顺序."""
-    hits = {
+    """文件总时长与哪些 MGS 配信页 (``MGS_RUNTIME_SITES``) 的片长对得上 (容差同 ``judge_duration_group``): 站名 -> 片长.
+    只认 MGS: 别的来源对上了仍按不符报, 留给人看."""
+    return {
         site: rt
         for site, rt in site_runtimes.items()
-        if rt is not None
+        if site in MGS_RUNTIME_SITES
+        and rt is not None
         and judge_duration_group(rt, durations, percent=percent, minutes=minutes) is None
         and duration_judgeable(rt, durations)
     }
-    return dict(sorted(hits.items(), key=lambda item: item[0] not in MGS_RUNTIME_SITES))
 
 
 FAR_RATIO = 0.3
