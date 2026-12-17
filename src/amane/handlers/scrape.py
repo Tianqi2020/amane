@@ -1031,7 +1031,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 if note_field not in locked_now:
                     result.field_notes.setdefault(note_field, []).extend(notes)
 
-        await self._record_year_namesakes(result, payload.number)
+        if sb is None:  # 会写演员别名 / 待审: 离线重算的沙盒里不做
+            await self._record_year_namesakes(result, payload.number)
 
         # 获取结束: 进度分子对齐标量字段数, 其后为物化与持久化.
         await self.report_progress(len(SCALAR_FIELDS), progress_total, "fetch")

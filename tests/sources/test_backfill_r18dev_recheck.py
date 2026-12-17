@@ -183,7 +183,9 @@ def _by_cid(monkeypatch: pytest.MonkeyPatch, present: dict[str, R18VideoDetail])
         calls.append(f"exact:{content_id}")
         return present.get(content_id)
 
-    async def by_number(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+    async def by_number(
+        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+    ):
         calls.append(f"number:{number}:{year}")
         return _detail("sqte450")
 
@@ -266,7 +268,9 @@ async def test_hint_conflict_is_recorded_as_such_not_as_not_in_mirror(
     await _movie(repo)
     await repo.upsert_metadata("SSIS-497", variant="2019", title="另一条", release="2019-01-01")  # 同号有兄弟 -> 带提示
 
-    async def fake(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+    async def fake(
+        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+    ):
         return R18VideoDetail(
             video=R18Video(
                 content_id="ssis00497", dvd_id="SSIS-497", title_ja="タイトル", release_date=date(2024, 9, 9)
@@ -378,7 +382,9 @@ async def test_lost_edition_info_does_not_replace_the_stored_snapshot(
     await _movie(repo, content_id="ssis00497", edition_candidates=[{"kind": "split"}])
     calls = _by_cid(monkeypatch, {})
 
-    async def same_cid(self: R18Repository, number: str, year: int | None = None, file_duration: object = None):
+    async def same_cid(
+        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+    ):
         calls.append(f"number:{number}:{year}")
         return _detail("ssis00497")  # 同一个 cid, 没有 edition / edition_candidates
 
