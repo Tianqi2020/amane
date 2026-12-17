@@ -41,6 +41,7 @@ from ..facet_rules import (
     rules_from_rows,
     write_facet_field_values,
 )
+from ..maker_lexicon import split_composite_makers  # (fork)
 from ..models import (
     FAVORITE_FACET_ENTITIES,
     SCRAPE_FACET_KINDS,
@@ -1135,6 +1136,7 @@ async def apply_facet_rules_to_metadata(
     align_keys: bool = False,
     tag_glyph_target: Language | None = None,
     film_rules: bool = True,
+    split_makers: bool = False,  # (fork)
 ) -> None:
     """就地执行治理规则并落在当前事务; 规则表由调用方一次读好后复用. ``film_rules`` 为假 (手动写入) 时不套逐片结论.
 
@@ -1160,7 +1162,12 @@ async def apply_facet_rules_to_metadata(
             )
     if film_rules:
         await apply_film_name_rules(session, meta)
+    before_rules = {"studio": meta.studio, "publisher": meta.publisher}  # (fork)
     apply_metadata_facet_fields(meta, rules_by_kind)
+    if (
+        split_makers
+    ):  # (fork) 只在刮削写入时, 规则目标是 DMM 复合写法的再拆一次; 手动写入 / 字段审核不动 (见 db/maker_lexicon.py)
+        await split_composite_makers(session, meta, rules_by_kind, before_rules)
     if align_keys:
         skip_keys = {(dropped_kind, compute_match_key(source)) for dropped_kind, source, _target in dropped}
         await align_facets_to_existing(
