@@ -8,7 +8,8 @@
   站点 id 一致 / 页面作品表列出对方独有的影片, 任一成立且没有反证 (同站 id 不同) 同样自动合并, 依据写进合并记录; 没有或有反证的仍交人工;
   其余不动.
 - 一方在库里没有作品 (``has_no_films``) 的撤回规则只作用于 ``sougouwiki`` 来源; ``site_id`` 来源的待审不看作品数 (站点 id 一致本身就是证据).
-- ``unmask`` (非演员, 打码 / 通配写法并入完整写法): 按 ``mask_candidates`` 现行规则对组内名字重算; 通配对上多个不同完整写法且词表定不了 (多种意思) -> 旧的整组待审撤回, 改成逐个完整写法各提一条、不给建议名 (重跑分类查重生成).
+- ``unmask`` (非演员, 打码 / 通配写法并入完整写法): 按 ``mask_candidates`` + ``mask_auto_verdict`` 现行规则对组内名字重算; 现行规则下能自动合并的 (和谐打码只对上一个完整写法、占位符 / 数字有同 DMM 系列编号或共同片商, 且无编号 / 片商冲突) -> 自动合并 (可撤销);
+  通配对上多个不同完整写法且词表定不了 (多种意思) -> 旧的整组待审撤回, 改成逐个完整写法各提一条、不给建议名 (重跑分类查重生成).
 - ``site_id`` (资料站 id 核对): 用 ``judge_actor_duplicates`` 对全库重判 (不核交叉署名, 所以不会自动合并); 这两个演员已不在任何候选组里 -> 撤回.
 """
 
@@ -33,11 +34,17 @@ from ...aggregate.unmask import MASK_CHARS, UnmaskOptions
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.models import Actor, FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, TaskType
-from ...db.repo_types import FacetDedupEntity, _utcnow
+from ...db.repo_types import _utcnow
 from ...enums import ActorField, SiteName
 from ...handlers.actor_dup_refine import RefinedAction, conflicting_merges, demote, refine_group
 from ...handlers.actor_stage_name import MIN_MERGE_FILMS, StageNameUpdater
-from ...handlers.facet_dedup import mask_candidates
+from ...handlers.facet_dedup import (
+    FacetDedupHandler,
+    SeriesEvidence,
+    load_series_evidence,
+    mask_auto_verdict,
+    mask_candidates,
+)
 from ...handlers.nfo_field_sync import nfo_sync_payload
 from ...utils.jp_variants import to_standard
 from ...utils.name_key import match_key
@@ -86,6 +93,7 @@ class FacetDedupRejudger(RowRejudger):
         updater = StageNameUpdater(self._repo, self._hot)
         declined = await self._repo.list_facet_dedup_declined(FacetKind.ACTOR)
         dup_index: _DupIndex | None = None
+        series_ctx: SeriesEvidence | None = None
         out: list[RejudgeVerdict] = []
         for row in rows:
             assert row.id is not None
@@ -96,7 +104,9 @@ class FacetDedupRejudger(RowRejudger):
                     dup_index = await self._dup_index(updater)
                 outcome, reason, detail = await self._judge_site_id(row, dup_index, declined)
             elif row.source is FacetDedupSource.UNMASK and row.kind is not FacetKind.ACTOR:
-                outcome, reason, detail = self._judge_unmask_group(row)
+                if series_ctx is None:
+                    series_ctx = await self._series_context()
+                outcome, reason, detail = await self._judge_unmask_group(row, series_ctx)
             else:
                 outcome, reason, detail = (
                     RejudgeOutcome.KEEP,
@@ -133,25 +143,58 @@ class FacetDedupRejudger(RowRejudger):
             )
         return out
 
-    def _judge_unmask_group(self, row: FacetDedupReview) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
-        """打码 / 通配写法组 (非演员): 按现行规则 (``mask_candidates``) 对组内名字重算.
+    async def _series_context(self) -> SeriesEvidence:
+        """系列的 DMM 编号 / 片商 / 片名 (自动合并的冲突与佐证判定用; 只在有打码行时读一次)."""
+        return (await load_series_evidence(self._repo))[0]
 
-        带打码的名字能对上几个不同的完整写法、词表又选不出其中一个 (旧文件夹的 ``○○`` 通配对上 CA / 人妻 两个子系列) 是多种意思:
-        现行规则不再把它们整组提成「并进其中一个」, 而是逐个完整写法各提一条、不给建议名. 旧的整组待审 (带建议名) 撤回,
-        新的逐条待审由重跑分类查重生成. 还能整组 / 唯一对上的保持待审."""
+    async def _judge_unmask_group(
+        self, row: FacetDedupReview, ctx: SeriesEvidence
+    ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
+        """打码 / 通配写法组 (非演员): 按现行规则 (``mask_candidates`` + ``mask_auto_verdict``) 对组内名字重算.
+
+        - 现行规则下这一组能自动合并 (词表唯一还原、和谐打码只对上一个完整写法、占位符 / 数字有同 DMM 系列编号或共同片商佐证, 且无编号 / 片商冲突)
+          -> AUTO (按现行规则本来就会自动合并, 可在审核页撤销, 依据写进合并记录).
+        - 带打码的名字能对上几个不同的完整写法、词表又选不出其中一个 (旧文件夹的 ``○○`` 通配对上 CA / 人妻 两个子系列) 是多种意思:
+          现行规则不再把它们整组提成「并进其中一个」, 而是逐个完整写法各提一条、不给建议名. 旧的整组待审 (带建议名) 撤回,
+          新的逐条待审由重跑分类查重生成.
+        - 名字已不在库里 / 已对不上完整写法 -> 撤回; 还整组成立但要人看的保持待审."""
         masked = [n for n in row.names if any(c in n for c in MASK_CHARS)]
         fulls = [n for n in row.names if n not in masked]
-        if not masked or len(fulls) < 2:
-            # 只有一个完整写法的 (含靠 DMM 编号提出的开头通配) 离线不重判, 由分类查重重算.
-            return RejudgeOutcome.KEEP, "组里没有「打码 / 通配写法 + 多个完整写法」, 重审不处理", {}
+        if not masked or not fulls:
+            return RejudgeOutcome.KEEP, "组里没有「打码 / 通配写法 + 完整写法」, 重审不处理", {}
         hot = self._hot.unmask
         options = UnmaskOptions(lexicon_auto=hot.lexicon_auto, maker_masks=hot.maker_masks, minor_words=hot.minor_words)
-        entities = [
-            FacetDedupEntity(id=index, name=name, match_key=match_key(name), count=0)
-            for index, name in enumerate(dict.fromkeys(row.names))
-        ]
-        found = mask_candidates(entities, options)
-        if any(not m.ambiguous and (m.masked | m.full) >= set(row.names) for m in found):
+        live = {e.name: e for e in await self._repo.list_facet_dedup_entities(row.kind)}
+        gone = [n for n in row.names if n not in live]
+        if gone:
+            return RejudgeOutcome.WITHDRAW, f"名字已不存在: {'、'.join(gone)} (被合并 / 改名)", {}
+        found = mask_candidates(list(live.values()), options)
+        names = set(row.names)
+        mine = [m for m in found if names & (m.masked | m.full)]
+        for match in mine:
+            if match.ambiguous or not (match.masked | match.full) >= names:
+                continue
+            verdict = mask_auto_verdict(match, sorted(match.masked | match.full), ctx)
+            if verdict.auto:
+                # 与分类查重同口径: 关了自动合并 (``facet_dedup.auto_merge``) 或用户判过不是同一个的组不自动合并.
+                if not self._hot.facet_dedup.auto_merge:
+                    return RejudgeOutcome.KEEP, "现行规则本可自动合并, 但「自动合并」设置已关闭, 保持待审", {}
+                declined = await self._repo.list_facet_dedup_declined(row.kind)
+                if FacetDedupHandler._overlaps_declined(sorted(names), declined):
+                    return RejudgeOutcome.KEEP, "用户判过其中的名字不是同一个, 不自动合并", {}
+                ranked = sorted(match.full, key=lambda n: (-live[n].count, live[n].id))
+                canonical = ranked[0]
+                basis = verdict.evidence or match.reason
+                return (
+                    RejudgeOutcome.AUTO,
+                    f"按现行规则自动合并成 {canonical}: {basis}",
+                    {"names": [*ranked, *sorted(match.masked)], "canonical": canonical, "basis": basis},
+                )
+        if len(fulls) < 2:
+            if any(not m.ambiguous and (m.masked | m.full) >= names for m in mine):
+                return RejudgeOutcome.KEEP, "现行规则下这一组仍整组成立但需要人工确认, 保持待审", {}
+            return RejudgeOutcome.KEEP, "只有一个完整写法, 离线不重判 (由分类查重重算)", {}
+        if any(not m.ambiguous and (m.masked | m.full) >= names for m in mine):
             return RejudgeOutcome.KEEP, "现行规则下这一组仍整组成立, 保持待审", {}
         if found and all(m.ambiguous for m in found):
             return (
@@ -360,11 +403,11 @@ class FacetDedupRejudger(RowRejudger):
             return ApplyResult(applied=False)
         try:
             merged = await ctx.repo.merge_facet_group(
-                FacetKind.ACTOR,
+                row.kind,
                 list(verdict.detail["names"]),
                 str(verdict.detail["canonical"]),
                 review=verdict.row_id,
-                archive_actors=True,
+                archive_actors=row.kind is FacetKind.ACTOR,
                 status=FacetDedupStatus.AUTO_MERGED,
                 rejudge_log={"task_id": ctx.task_id, "kind": self.kind.value, "reason": verdict.reason},
             )

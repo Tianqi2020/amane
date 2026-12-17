@@ -91,6 +91,9 @@ def camoufox_options(profile_dir: Path, options: ForumLaunchOptions, *, display:
         "locale": "ja-JP",
         "firefox_user_prefs": dict(BROWSER_PREFS),
     }
+    if options.window_mode is ForumWindowMode.OFFSCREEN:
+        # Playwright 给有窗口的 Firefox 默认加 -foreground (启动就抢前台); 屏外模式不要. camoufox 把多余参数原样交给 Playwright
+        result["ignore_default_args"] = ["-foreground"]
     if options.proxy:
         result["proxy"] = playwright_proxy(options.proxy)
     return result

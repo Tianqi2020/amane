@@ -53,3 +53,56 @@ async def test_wildcard_pair_with_one_full_name_is_kept(repo: Repository) -> Non
     row = await _row(repo, ["町内キャンプNTR", "○○キャンプNTR"], "町内キャンプNTR")
     p = await preview(repo, RejudgeKind.FACET_DEDUP, HotSettings())
     assert outcome_of(p, row) is RejudgeOutcome.KEEP
+
+
+async def test_harmonized_pair_is_auto_merged_per_current_rules(repo: Repository) -> None:
+    """和谐打码 (●) 只对上一个完整写法、没打码的字逐字相同: 现行规则自动合并 (系列重审给 AUTO)."""
+    row = await _row(
+        repo,
+        ["彼女のお姉さんは巨乳と中出しOKで僕を誘惑", "彼女の●●さんは巨乳と中出しOKで僕を誘惑"],
+        "彼女のお姉さんは巨乳と中出しOKで僕を誘惑",
+    )
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, HotSettings())
+    assert outcome_of(p, row) is RejudgeOutcome.AUTO
+
+
+async def test_harmonized_pair_kept_when_auto_merge_is_off(repo: Repository) -> None:
+    """现行规则本可自动合并, 但「自动合并」设置关着: 与查重同口径, 不判 AUTO."""
+    from amane.config import FacetDedupConfig
+
+    row = await _row(
+        repo,
+        ["彼女のお姉さんは巨乳と中出しOKで僕を誘惑", "彼女の●●さんは巨乳と中出しOKで僕を誘惑"],
+        "彼女のお姉さんは巨乳と中出しOKで僕を誘惑",
+    )
+    hot = HotSettings()
+    hot.facet_dedup = FacetDedupConfig(auto_merge=False)
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, hot)
+    assert outcome_of(p, row) is RejudgeOutcome.KEEP
+
+
+async def test_placeholder_pair_with_other_film_title_is_kept(repo: Repository) -> None:
+    """占位符 (○○) 打码写法下的片名对不上完整写法那一段: 不自动合并 (循环证据不放行)."""
+    from amane.db.models import Metadata
+
+    row = await _row(repo, ["町内キャンプNTR", "○○キャンプNTR"], "町内キャンプNTR")
+    async with repo._write_session() as session:
+        session.add(
+            Metadata(
+                number="JUL-143",
+                title="同窓会キャンプNTR",
+                series="○○キャンプNTR",
+                raw={"dmm": {"series": "○○キャンプNTR", "series_id": "9"}},
+            )
+        )
+        session.add(
+            Metadata(
+                number="B-1",
+                title="t",
+                series="町内キャンプNTR",
+                raw={"dmm": {"series": "町内キャンプNTR", "series_id": "9"}},
+            )
+        )
+        await session.commit()
+    p = await preview(repo, RejudgeKind.FACET_DEDUP, HotSettings())
+    assert outcome_of(p, row) is RejudgeOutcome.KEEP

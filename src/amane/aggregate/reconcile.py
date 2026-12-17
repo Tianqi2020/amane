@@ -39,6 +39,10 @@ RECONCILE_FIELDS: tuple[MetadataField, ...] = (
     MetadataField.PLOT,
 )
 
+NFO_NEVER_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.SERIES})
+"""(fork) 不取旧 NFO 的值的字段 (用户 2026-12-16 定): 旧 NFO 里的系列多是旧库文件夹名 / 手加的「(自定义)…」, 网上没有就留空, 不凭旧 NFO 造系列.
+原始快照里的 ``local_nfo`` 照留 (数据三层), 只是不取值; 用户手动改过 / 锁定的系列不受影响 (锁定字段不参与聚合取值)."""
+
 LIST_FIELDS: frozenset[MetadataField] = frozenset({MetadataField.ACTORS, MetadataField.TAGS, MetadataField.DIRECTORS})
 
 # 时长在各站常差一两分钟 (片头片尾 / 取整), 不算冲突.
@@ -303,6 +307,8 @@ def reconcile(
     """
     out: list[FieldComparison] = []
     for name in RECONCILE_FIELDS:
+        if name in NFO_NEVER_FIELDS:
+            continue  # 旧 NFO 的这些字段不比对、不取值 (见 ``NFO_NEVER_FIELDS``)
         evidence: dict[str, FieldValue] = {}
         for site, result in (site_results or {}).items():
             value = _field_value(result, name)
