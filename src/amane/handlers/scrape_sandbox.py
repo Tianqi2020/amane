@@ -54,6 +54,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "actor_ids_by_name",
         "actor_ids_by_match_key",
         "actor_male_names",
+        "costar_male_names",
         "actor_strong_links",
         "actor_entities_with_ambiguity",
         "actor_match_keys",
