@@ -372,7 +372,7 @@
       "approved": "已采纳",
       "identity_confirmed": "演员页作品列表里有本片",
       "duplicate_suspect": "疑似与网上写法是同一人",
-      "male_protected": "别的片标男，但带变性者标记或本片是变性题材，请确认"
+      "male_protected": "别的片标男, 但带变性者标记或本片是变性题材, 请确认"
     },
     "actions": {
       "adopt": "采纳",
