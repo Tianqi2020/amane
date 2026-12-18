@@ -131,3 +131,58 @@ def test_bug022_voting_alone_stays_undecided_between_two_equal_sides() -> None:
     ]
     judgement = _judge("BUG-022", nfo, sites, 130.0)
     assert judgement.witness is not None  # 具体结果待核 (见 handoff): 两边票数相当时不翻面
+
+
+def test_r1_shared_group_is_removed_from_both_sides() -> None:
+    """R1: r18dev 支持、dmm 对立 (同一组, 两边都出现) 另有两个独立的对立站: 共有的组两边都减, 对立 2 组对支持 0 组, 仍判旧 NFO 失信."""
+    from amane.aggregate.identity import _opposing_groups
+
+    views = build_views([("dmm", _m("R1-001", release="2013-05-20")), ("javdb", _m("R1-001", release="2013-05-20"))])
+    sup, opp = _opposing_groups(views, {"dmm", "mgstage"})
+    assert (sup, opp) == ({"mgstage"}, {"javdb"})  # dmm 组两边都出现, 两边都减
+
+    mine = {"title": "神スク水", "release": "2016-10-06", "runtime": 104, "studio": "親父の個撮"}
+    nfo2 = _m("R1-001", actors=["佐藤りこ"], **mine)
+    other = {"title": "別の作品", "release": "2013-05-20", "runtime": 104, "studio": "KI Planning"}
+    judgement = _judge(
+        "R1-001",
+        nfo2,
+        [
+            ("r18dev", _m("R1-001", actors=["佐藤りこ"], **mine)),
+            ("dmm", _m("R1-001", actors=["別人A"], **other)),
+            ("javlibrary", _m("R1-001", actors=["別人A"], **other)),
+            ("javdb", _m("R1-001", actors=["別人A"], **other)),
+        ],
+        104.0,
+    )
+    assert judgement.witness is not None
+    assert judgement.witness.decision is WitnessDecision.DISCREDITED
+
+
+def test_r2_same_film_with_one_hard_conflict_stays_in_one_cluster() -> None:
+    """R2: 同一部片的两个对立站只有发行日一个硬维度冲突 (javdb 错一年, 标题是另一种写法): 仍在同一簇, 对立方数 2 组."""
+    from amane.aggregate.identity import _opposing_groups
+
+    base = {"title": "別の作品", "runtime": 104, "studio": "KI Planning"}
+    views = build_views(
+        [
+            ("javlibrary", _m("R2-001", release="2013-05-20", actors=["別人A"], **base)),
+            (
+                "javdb",
+                _m("R2-001", release="2014-05-20", actors=["別人A"], **{**base, "title": "まったく違う題名のタイトル"}),
+            ),
+        ]
+    )
+    sup, opp = _opposing_groups(views, set())
+    assert opp == {"javlibrary", "javdb"}
+    assert sup == set()
+
+
+def test_r2_two_films_among_opposing_sites_are_still_split() -> None:
+    """R2: OKS-001 形态: KI Planning 两站对 U&K 一站, 对立方只数 KI Planning 一簇 (2 组, 不是 3 组)."""
+    from amane.aggregate.identity import _opposing_groups
+
+    _, sites = _oks001()
+    views = build_views([s for s in sites if s[0] in {"dmm", "javlibrary", "javdb"}])
+    _, opp = _opposing_groups(views, set())
+    assert opp == {"javlibrary", "javdb"}

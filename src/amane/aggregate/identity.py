@@ -1038,19 +1038,39 @@ class WitnessReport:
         }
 
 
-def _opposing_groups(opp: Sequence[SiteView], sup_groups: Collection[str]) -> set[str]:
-    """对立方按站点组数票时真正算数的组: 只数「彼此不判为不同片」的最大一簇 (OKS-001: dmm 是 U&K, javlibrary / javdb 是 KI Planning,
-    对立的站本身是两部片, 不能凑成 3 组), 并去掉支持方里也出现的组 (``site_group``: r18dev 与 dmm 同组, 两边都算就是自己跟自己投票)."""
+_HARD_DIMENSIONS = frozenset({Dimension.DATE, Dimension.RUNTIME, Dimension.ACTORS})
+
+
+def _opposing_pair_differs(a: SiteView, b: SiteView) -> bool:
+    """对立的两个站本身算不同片: 日期 / 片长 / 演员三个硬维度里至少两项冲突 (只有发行日错一年之类的单项冲突, 仍算同一部片)."""
+    return len(set(compare_views(a, b).conflict) & _HARD_DIMENSIONS) >= MIN_CONFLICT_FOR_DIFFERENT
+
+
+def _opposing_groups(opp: Sequence[SiteView], sup_groups: Collection[str]) -> tuple[set[str], set[str]]:
+    """见证投票里真正算数的 (支持方组, 对立方组).
+
+    对立方只数「彼此不判为不同片」的一簇 (穷举最大团, 不依赖站点顺序; OKS-001: dmm 是 U&K, javlibrary / javdb 是 KI Planning,
+    对立的站本身是两部片, 不能凑成 3 组); 两边都出现的组 (``site_group``: r18dev 与 dmm 同组) 从两边同时减掉, 免得自己跟自己投票."""
+    n = len(opp)
+    ok = [[i != j and not _opposing_pair_differs(opp[i], opp[j]) for j in range(n)] for i in range(n)]
+    sup = set(sup_groups)
     best: set[str] = set()
-    for seed in opp:
-        cluster = [seed]
-        for other in opp:
-            if other is not seed and all(compare_views(other, m).relation is not Relation.DIFFERENT for m in cluster):
-                cluster.append(other)
-        groups = {site_group(v.site) for v in cluster} - set(sup_groups)
-        if len(groups) > len(best):
-            best = groups
-    return best
+    best_cluster_groups: set[str] = set()
+
+    def consider(cluster: list[int]) -> None:
+        nonlocal best, best_cluster_groups
+        groups = {site_group(opp[i].site) for i in cluster}
+        eff = groups - sup
+        if len(eff) > len(best):
+            best, best_cluster_groups = eff, groups
+
+    def grow(cluster: list[int], candidates: list[int]) -> None:
+        consider(cluster)
+        for pos, c in enumerate(candidates):
+            grow([*cluster, c], [d for d in candidates[pos + 1 :] if ok[c][d]])
+
+    grow([], list(range(n)))
+    return sup - best_cluster_groups, best
 
 
 @dataclass
@@ -1139,7 +1159,7 @@ def _plan_witness(
                 dict(upairs),
             )
     sup_groups = {site_group(v.site) for v in sup}
-    opp_groups = _opposing_groups(opp, sup_groups)
+    sup_groups, opp_groups = _opposing_groups(opp, sup_groups)
     supporting = [v.site for v in sup]
     opposing = [v.site for v in opp]
 

@@ -100,7 +100,7 @@ from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
 from ..crawlers.same_number import current_undecided, undecided_scope
-from ..crawlers.site_roles import builtin_descriptors
+from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.facet_rules import RulesByKind
@@ -2727,7 +2727,11 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if key in result.identity_raw:
                 state = (result.identity_raw[key].get(IDENTITY_MARK) or {}).get("state")
                 out[key] = f"identity:{state or 'unknown'}"
-            elif not rejudged and isinstance(mark, Mapping) and is_identity_marked(snap):
+            elif (
+                isinstance(mark, Mapping)
+                and is_identity_marked(snap)
+                and (not rejudged or mark.get("reason") == NARROWED_REASON or base_site(key) in RESCUE_SOURCE_IDS)
+            ):  # 重判开着时旧标记作废, 但大模型缩窄的排除与兜底站不重判, 仍挡在聚合外
                 out[key] = f"identity:{mark.get('state') or 'unknown'}"
             elif (reason := stale_reason(snap)) is not None:
                 out[key] = f"stale:{reason}"
