@@ -658,6 +658,20 @@ def test_not_aggregated_reports_the_new_state_when_rejudged() -> None:
     }
 
 
+def test_not_aggregated_still_reports_narrowed_and_rescue_marks_when_rejudged() -> None:
+    """R3: 重判开着时, 大模型缩窄的排除 (nfo_narrowed) 与兜底站的旧标记不作废, 仍挡在聚合外, 要照报."""
+    from types import SimpleNamespace
+
+    raw = {
+        "dmm": {"_identity": {"state": "excluded", "reason": "nfo_narrowed"}},
+        "avbase": {"_identity": {"state": "excluded"}},
+        "javbus": {"_identity": {"state": "excluded"}},
+    }
+    result = SimpleNamespace(raw={}, identity_raw={})
+    got = ScrapeHandler._not_aggregated(raw, result, rejudged=True)  # type: ignore[arg-type]
+    assert got == {"dmm": "identity:excluded", "avbase": "identity:excluded"}
+
+
 @pytest.mark.asyncio
 async def test_sandbox_keeps_the_second_actress_listed_by_independent_groups(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
