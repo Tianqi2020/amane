@@ -113,6 +113,7 @@ if TYPE_CHECKING:
     from ..db.repository import Repository
     from ..events import EventBus
     from ..handlers.actor_retry import ActorRetryScheduler
+    from ..handlers.budget_retry import BudgetRetryScheduler
     from ..handlers.cooldown_retry import CooldownRetryScheduler
     from ..handlers.hot_source import HotSource
     from ..handlers.protocol import TaskHandler
@@ -503,6 +504,8 @@ class AppRuntime:
     review_retry: ReviewRetryService | None = None
     """审核页「重试」的执行与进度; 首次使用时由 ``get_review_retry`` 创建 (接口层与冷却后自动重裁共用这一个)."""
     rescue_backoff: RescueBackoffScheduler | None = None
+    budget_retry: BudgetRetryScheduler | None = None
+    """请求预算用完被跳过的站, 预算恢复后自动补抓 (``handlers/budget_retry.py``)."""
     """兜底失败按退避自动重试 (``handlers/rescue_backoff.py``); 启动编排里挂上, 关闭时停."""
     actor_retry: ActorRetryScheduler | None = None
     """演员站点请求失败后按理由定期重排 (``handlers/actor_retry.py``); 启动编排里挂上, 关闭时停."""
@@ -629,6 +632,20 @@ class AppRuntime:
                 self.repo, lambda: self.config.hot, lambda: self.worker.is_paused
             )
         self.rescue_backoff.start()
+
+    def start_budget_retry(self) -> None:
+        """挂上并启动「预算用完被跳过的站」的自动补抓 (幂等)."""
+        if self.budget_retry is None:
+            from ..handlers.budget_retry import BudgetRetryScheduler
+
+            self.budget_retry = BudgetRetryScheduler(
+                self.repo,
+                lambda: self.config.hot,
+                lambda: self.sessions,
+                lambda: self.lineage_store,
+                lambda: self.worker.is_paused,
+            )
+        self.budget_retry.start()
 
     def start_actor_retry(self) -> None:
         """挂上并启动演员站点失败后的定期重排 (幂等)."""
@@ -996,6 +1013,8 @@ class AppRuntime:
                 await self.cooldown_retry.aclose()
             if self.rescue_backoff is not None:
                 await self.rescue_backoff.aclose()
+            if self.budget_retry is not None:
+                await self.budget_retry.aclose()
             if self.review_retry is not None:
                 await self.review_retry.aclose()
             # 刮削类放回队列, 下次启动自动重跑 (uvicorn --reload 的重载也走这里); 其余标失败.
