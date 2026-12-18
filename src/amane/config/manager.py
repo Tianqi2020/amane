@@ -2559,7 +2559,7 @@ type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag
 
 
 def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
-    return ["studio", "publisher", "actor"]
+    return ["studio", "publisher", "actor", "director"]
 
 
 class UnmaskConfig(SettingsModel):
@@ -2587,9 +2587,15 @@ class UnmaskConfig(SettingsModel):
     )
     minor_words: bool = Field(
         default=True,
-        description="涉及未成年的词 (中学生、JK、ロリ 等) 也照常还原 (只有可能有多种意思时才审核); 关闭时这些一律留给人审核, 标题里保持打码",
+        description="(已弃用, 恒为开) 中学生、JK、ロリ 等是营销话术, 与别的词一样照常还原; 这个开关不再起作用",
         json_schema_extra=_apply(ApplyTiming.NEW_ITEMS),
     )
+
+    @field_validator("minor_words", mode="before")
+    @classmethod
+    def _minor_words_always_on(cls, _value: object) -> bool:
+        return True
+
     tag_exclude_sources: list[SiteName] = Field(
         default_factory=list,
         description="补回被删的类别时不采信这些来源: 只有它们给了的类别不再补 (按来源撤回, 比如发现某个收录站的类别不可靠); 已刮的影片重刮后生效",

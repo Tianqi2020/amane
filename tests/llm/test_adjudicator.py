@@ -294,3 +294,23 @@ async def test_adjudicate_unmask_one_request_and_failure() -> None:
 
     assert await LLMAdjudicator(FunctionModel(boom), rate_limit=100).adjudicate_unmask("A", "t", questions) is None
     assert await LLMAdjudicator(FunctionModel(boom), rate_limit=100).adjudicate_unmask("A", "t", []) == {}
+
+
+def test_identity_block_lists_editions_and_same_number_candidates() -> None:
+    from amane.llm.adjudicator import IdentityQuestion, build_identity_block, edition_lines, same_number_lines
+
+    snaps = {
+        "dmm": {
+            "edition": {"kind": "special", "product_id": "sdde733v", "dvd_id": "SDDE-733-V", "runtime": 160},
+            "edition_candidates": [{"kind": "regular", "product_id": "sdde733", "runtime": 120}],
+        },
+        "javdb": {"title": "x"},
+    }
+    editions = edition_lines(snaps)
+    assert editions == ["dmm: special sdde733v (SDDE-733-V) 片长 160 分", "dmm: regular sdde733 片长 120 分"]
+    rows = same_number_lines(
+        [{"field": "title", "nfo": "文件时长 120.0 分", "online": "cid1 / 片商甲 / 2010", "site": "dmm"}]
+    )
+    assert rows == ["dmm: cid1 / 片商甲 / 2010"]
+    block = build_identity_block("SDDE-733", IdentityQuestion(120.0, [], editions=editions, same_number=rows))
+    assert "DMM 各版本" in block and "sdde733v" in block and "同一番号下的其它候选" in block

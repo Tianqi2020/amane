@@ -40,10 +40,13 @@ def test_prompt_lists_work_facts_and_suspected_original() -> None:
         origin_title="原片",
         origin_release="2017-03-19",
         origin_runtime_mins=120,
+        actors=("甲", "乙"),
+        origin_actors=("甲",),
     )
     line = question_line(q)
     assert line.startswith("A-2 | 拆开的一部 | 2026-11-20 | 40 分 | ベスト・総集編分类 | ")
-    assert line.endswith("疑似原片: A-1 / 原片 / 2017-03-19 / 120 分")
+    assert " | 甲、乙 | " in line  # 每部作品的演员名单
+    assert line.endswith("疑似原片: A-1 / 原片 / 2017-03-19 / 120 分 / 甲")
     prompt = build_user_prompt([q, _q("B-1")])
     assert prompt.splitlines()[0] == "系列: 系列甲" and prompt.count("系列: ") == 1  # 同系列连着的只写一次系列名
 
@@ -170,3 +173,9 @@ def test_build_judge_follows_nfo_import_switches() -> None:
     assert isinstance(build_series_kind_judge(NfoImportConfig(llm_enabled=True, api_key="k")), LLMSeriesKindJudge)
     cli = NfoImportConfig(llm_enabled=True, provider=NfoLlmProvider.CLAUDE_CLI)
     assert isinstance(build_series_kind_judge(cli), ClaudeCliSeriesKindJudge)
+
+
+def test_undecided_kind_is_parsed_as_none() -> None:
+    q = _q("A-1")
+    out = parse_rulings(_answer({"number": "A-1", "kind": "undecided", "confidence": 0.3, "reason": "缺演员"}), [q])
+    assert out is not None and [(r.number, r.kind, r.reason) for r in out] == [("A-1", None, "缺演员")]

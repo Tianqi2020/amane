@@ -139,6 +139,7 @@ from ..llm.adjudicator import (
     IdentityQuestion,
     Ruling,
     SameFilm,
+    edition_lines,
     is_refusal,
 )
 from ..llm.failures import (
@@ -2564,6 +2565,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 question = IdentityQuestion(
                     file_duration_minutes=file_duration / 60 if file_duration is not None else None,
                     comparisons=comparisons,
+                    editions=edition_lines(site_results),
                 )
                 answer = await adjudicator.adjudicate_identity(number, fresh, question)
                 asked_rulings.update(answer.rulings)
@@ -2574,6 +2576,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             question = IdentityQuestion(
                 file_duration_minutes=file_duration / 60 if file_duration is not None else None,
                 comparisons=comparisons,
+                editions=edition_lines(site_results),
             )
             answer = await adjudicator.adjudicate_identity(number, asked, question)
             asked_rulings, identity = answer.rulings, answer.identity

@@ -159,6 +159,10 @@ class IdentityQuestion:
 
     file_duration_minutes: float | None
     comparisons: Sequence[FieldComparison]
+    editions: Sequence[str] = ()
+    """DMM 各版本 (普通版 / 特典版 / 分割版) 的商品编号与片长, 每行一个; 视频时长与哪一版吻合是身份的关键证据."""
+    same_number: Sequence[str] = ()
+    """同一番号下别的片商 / 年代的候选 (来源挑不出是哪一部时登记的), 每行一个."""
 
 
 @dataclass(frozen=True)
@@ -249,6 +253,7 @@ IDENTITY_SYSTEM_PROMPT = """
 
 另外, 这次旧 NFO 与网上数据差别很大, 请先判断: 用户的视频文件, 是不是网上刮削到的这部片 (而不是别的片被错认成了这个番号).
 依据: 视频文件的实际时长、演员名单、发行日期、时长、片商与发行商是否对得上; 标题只作参考 (nfo 常是译文).
+若给出「DMM 各版本」, 视频时长与某一版片长吻合就是那一版 (同一部片的特典版 / 分割版不算别的片); 若给出「同一番号下的其它候选」, 先判断视频更像哪一部.
 - "yes": 视频就是这部片;
 - "no": 视频明显不是网上这部片 (例如 nfo 与视频文件时长相符、而与网上数据矛盾, 或演员完全不同);
 - "undecided": 证据不足.
@@ -265,6 +270,44 @@ _IDENTITY_FIELDS: tuple[MetadataField, ...] = (
     MetadataField.STUDIO,
     MetadataField.PUBLISHER,
 )
+
+
+def _field(obj: object, name: str) -> object:
+    return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
+
+
+def edition_lines(snapshots: Mapping[str, object]) -> list[str]:
+    """各来源快照里的版本信息 (选中的商品与同号候选: 版次、商品编号、品番、标称片长), 每个商品一行; 没有就空."""
+    rows: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for site, snap in snapshots.items():
+        refs: list[object] = []
+        for key in ("edition", "edition_candidates"):
+            value = _field(snap, key)
+            refs.extend(value if isinstance(value, list) else [value] if value else [])
+        for ref in refs:
+            product = _field(ref, "product_id")
+            if not product or (site, str(product)) in seen:
+                continue
+            seen.add((site, str(product)))
+            kind = _field(ref, "kind")
+            runtime = _field(ref, "runtime")
+            dvd_id = _field(ref, "dvd_id")
+            rows.append(
+                f"{site}: {getattr(kind, 'value', kind)} {product}"
+                + (f" ({dvd_id})" if dvd_id else "")
+                + (f" 片长 {runtime} 分" if runtime else " 片长未知")
+            )
+    return rows[:12]
+
+
+def same_number_lines(differences: Sequence[Mapping[str, object]]) -> list[str]:
+    """身份待审差异里「同号多部未定」登记的候选 (带 site 的标题行): ``站点: 候选摘要``."""
+    return [
+        f"{d['site']}: {d.get('online')}"
+        for d in differences
+        if d.get("site") and d.get("field") == "title" and d.get("online")
+    ][:8]
 
 
 def _render(value: FieldValue | None) -> str:
@@ -304,6 +347,12 @@ def build_identity_block(number: str, question: IdentityQuestion) -> str:
             continue
         label = _FIELD_LABEL.get(name, str(name))
         lines.append(f"{label}: nfo = {_render(c.nfo)}; online = {_render(c.online)}")
+    if question.editions:
+        lines.append("DMM 各版本 (视频时长与哪一版的片长吻合, 就说明是哪一版):")
+        lines.extend(f"  {row}" for row in question.editions)
+    if question.same_number:
+        lines.append("同一番号下的其它候选 (不同片商 / 年代的另一部片):")
+        lines.extend(f"  {row}" for row in question.same_number)
     return "\n".join(lines)
 
 

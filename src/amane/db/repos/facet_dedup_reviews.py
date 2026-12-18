@@ -41,6 +41,7 @@ from ..repo_types import (
     FacetGroupMerge,
     FacetNameFilm,
     FacetNameSources,
+    FacetProfile,
     FacetUndo,
     MergeRecord,
     MetadataFacetChange,
@@ -380,6 +381,61 @@ class FacetDedupReviewsRepoMixin(RepositoryMixinBase):
                 FacetDedupEntity(id=int(entity_id), name=name, match_key=key, count=counts.get(lookup, 0), prefixes=top)
             )
         return entities
+
+    async def list_facet_profiles(self, kind: FacetKind, *, top: int = 3) -> dict[str, FacetProfile]:
+        """名字 → 手头证据 (片商 / 厂牌分布、DMM 系列编号、年份范围); 只读库里已有的值, 不联网."""
+        if kind in LINK_FACETS:
+            names_col: Any = {
+                FacetKind.ACTOR: col(Metadata.actors),
+                FacetKind.DIRECTOR: col(Metadata.directors),
+                FacetKind.TAG: col(Metadata.tags),
+            }[kind]
+        else:
+            names_col = SCALAR_FACETS[kind].meta_col
+        async with self._session() as session:
+            rows: list[Any] = list(
+                (
+                    await session.exec(
+                        select(
+                            names_col,
+                            col(Metadata.studio),
+                            col(Metadata.publisher),
+                            col(Metadata.release),
+                            func.json_extract(col(Metadata.raw), '$."dmm".series_id'),
+                            func.json_extract(col(Metadata.raw), '$."r18dev:jp".series_id'),
+                        )
+                    )
+                ).all()
+            )
+        studios: dict[str, Counter[str]] = {}
+        publishers: dict[str, Counter[str]] = {}
+        ids: dict[str, Counter[str]] = {}
+        years: dict[str, list[int]] = {}
+        for value, studio, publisher, release, dmm_id, r18_id in rows:
+            names = [value] if isinstance(value, str) else list(value or [])
+            for name in names:
+                if not name:
+                    continue
+                if studio:
+                    studios.setdefault(name, Counter())[studio] += 1
+                if publisher:
+                    publishers.setdefault(name, Counter())[publisher] += 1
+                for sid in (dmm_id, r18_id):
+                    if sid is not None and str(sid).strip():
+                        ids.setdefault(name, Counter())[str(sid).strip()] += 1
+                if isinstance(release, str) and re.match(r"\d{4}", release):
+                    years.setdefault(name, []).append(int(release[:4]))
+        profiles: dict[str, FacetProfile] = {}
+        for name in studios.keys() | publishers.keys() | ids.keys() | years.keys():
+            ys = years.get(name)
+            profiles[name] = FacetProfile(
+                studios=studios.get(name, Counter()).most_common(top),
+                publishers=publishers.get(name, Counter()).most_common(top),
+                series_ids=[i for i, _ in ids.get(name, Counter()).most_common(top)],
+                year_min=min(ys) if ys else None,
+                year_max=max(ys) if ys else None,
+            )
+        return profiles
 
     async def list_series_site_ids(self) -> list[tuple[str, str, str, str]]:
         """每部有系列的影片、每个有编号的来源站一行: ``(库里的系列名, 站点, 来源站给的系列名, DMM 系列编号)``.
