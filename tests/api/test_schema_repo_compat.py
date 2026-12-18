@@ -480,6 +480,8 @@ _ROUNDTRIP = [
                 "misfit_target_path",
                 # path 解析为真实路径 (符号链接解析后), 与写入值不再逐字相同
                 "path",
+                # (fork) 额外文件夹同样解析为真实路径并校验嵌套, 由 tests/handlers/test_library_extra_paths.py 覆盖
+                "extra_paths",
             }
         ),
     ),

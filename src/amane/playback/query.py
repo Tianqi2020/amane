@@ -12,6 +12,7 @@ def playback_query(
     *,
     selected_key: str | None = None,
     library_paths: dict[int, str] | None = None,
+    file_roots: dict[int, str] | None = None,
 ) -> PlaybackQuery:
     if metadata.id is None:
         raise ValueError("metadata id is required")
@@ -30,7 +31,8 @@ def playback_query(
                 has_subtitle=item.has_subtitle,
                 definition=item.definition,
                 library_id=item.library_id,
-                library_path=paths.get(item.library_id),
+                # (fork) 多文件夹的库: 优先取文件所在的那个文件夹.
+                library_path=(file_roots or {}).get(item.id) or paths.get(item.library_id),
             )
         )
     return PlaybackQuery(

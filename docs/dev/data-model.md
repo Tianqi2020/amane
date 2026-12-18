@@ -44,7 +44,7 @@ Metadata 列表与 `/media` 文件行的角标与筛选: 有码 / 无码取条�
 
 **每个 `MediaFile` 必须持久关联到唯一 Library** (`MediaFile.library_id` 非空 FK). 归属在文件**入库时确定**, 此后只有 ORGANIZE 整理到去向库会改它 (见 [task-system.md](task-system.md) 整理去向), 入口行为一致: watcher 按监控根绑定的 `library_id`, scan 按 payload 自带, 手动 by-number scrape / RSS 发现与文件无关因而无归属. 库目录落盘只由 ORGANIZE 执行 — 读 `media_file.library_id` 取模板与整理方式, 是归属的唯一真值来源; SCRAPE 用 `media_file_id` 只作查询输入与回写关联, 不移动文件.
 
-一库一根目录, 目录不重叠由用户保证 (不强制校验); 不提供一库多目录, 多根须另建子表.
+(fork) 一库可有多个文件夹: `path` 是主文件夹, `extra_paths` (JSON 列表, 默认 `[]`) 是额外文件夹. 额外文件夹里的文件同样归本库、要扫描和监控 (整库扫描由主文件夹那次接力各排一次 REFRESH, 见 `handlers/refresh.py`), 整理时落到去向库, 没设去向时按本库模板落到主文件夹 (模板以 `path` 为根). 拿文件取所在文件夹用 `Library.root_for(path)`, 判断是否属于本库用 `Library.contains(path)`. 写入时额外文件夹解析为真实路径, 和主文件夹、彼此之间不得嵌套 (`db/repos/libraries.py::normalize_extra_paths`), 去向库也不得与任一文件夹嵌套. 不同库之间的目录不重叠仍由用户保证 (不强制校验). 清理清单、旧文件清理只看主文件夹.
 
 ## 多源字段保留策略
 

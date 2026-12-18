@@ -202,7 +202,8 @@ class FileWatcher:
         self._observer: BaseObserver | None = None
         self._handlers: list[_Handler] = []
         self._watching: list[tuple[str, bool, list[str] | None]] = []
-        self._watches: dict[int, ObservedWatch] = {}
+        # (fork) 一个库可有多个文件夹, 每个文件夹一条监控.
+        self._watches: dict[int, list[ObservedWatch]] = {}
 
     @property
     def is_running(self) -> bool:
@@ -238,13 +239,13 @@ class FileWatcher:
         if self._observer is None:
             observer_class = PollingObserver if self._use_polling else _NativeObserver
             self._observer = observer_class(timeout=self._observer_timeout)
-        self._watches[library_id] = self._observer.schedule(handler, path, recursive=recursive)
+        self._watches.setdefault(library_id, []).append(self._observer.schedule(handler, path, recursive=recursive))
 
     def unwatch(self, library_id: int) -> None:
         """取消该 library_id 的监控; 未在监控中则为无操作."""
-        watch = self._watches.pop(library_id, None)
-        if watch is not None and self._observer is not None:
-            self._observer.unschedule(watch)
+        for watch in self._watches.pop(library_id, []):
+            if self._observer is not None:
+                self._observer.unschedule(watch)
         self._handlers = [h for h in self._handlers if h.library_id != library_id]
 
     def start(self) -> None:

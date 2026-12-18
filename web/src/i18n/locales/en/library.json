@@ -18,7 +18,6 @@
       "imageTrash": "Old image trash"
     }
   },
-
   "actionGroups": {
     "menuLabel": "More actions",
     "scan": "Scan and scrape",
@@ -317,6 +316,11 @@
   "saveAsTemplateHint": "Save the video path template and advanced templates as the defaults for new libraries. Existing libraries are unchanged",
   "saveAsTemplateDone": "Saved as the default templates for new libraries",
   "saveAsTemplateFailed": "Failed to save default templates",
+  "applyTemplate": "Apply default templates",
+  "applyTemplateHint": "Fill the path templates below from Settings → Organize → Default templates. Nothing changes until you save. Saving moves no files and starts no organize; organized files move to the new layout only on the next organize of this library.",
+  "applyTemplateRedirectedHint": "This library organizes into another library, which uses its own templates; apply them there to change where files land.",
+  "applyTemplateDone": "Default templates filled in; review and save to apply",
+  "templateRedirectedNote": "This library organizes into another library: files land by that library's path templates, not these. Configure the target library to change where files land.",
   "optionalTemplateDefault": "Default: {{default}}",
   "placeholders": {
     "label": "Placeholders",
@@ -489,5 +493,12 @@
     "skipped_unbound": "{{num}} unbound",
     "skipped_no_rating": "{{num}} without rating",
     "failed": "{{num}} failed"
+  },
+  "extraPaths": {
+    "label": "Extra folders",
+    "hint": "Videos in these folders also belong to this library and are scanned and watched. Organizing moves them to the \"organize to\" / \"misfit to\" library, or into the main folder above when no target is set.",
+    "add": "Add folders",
+    "remove": "Remove this folder",
+    "dialogTitle": "Choose extra folders (multi-select)"
   }
 }

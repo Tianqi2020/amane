@@ -251,10 +251,11 @@ class WatcherService:
                 for lib in native:
                     if cancel.is_set():
                         return
-                    logger.info("watching library", library_id=lib.id, path=lib.path, recursive=lib.recursive)
-                    t0 = time.perf_counter()
-                    watcher.watch(lib.path, **self._watch_kwargs(lib))
-                    _log_elapsed("library watch registered", time.perf_counter() - t0, library_id=lib.id, path=lib.path)
+                    for root in lib.roots:
+                        logger.info("watching library", library_id=lib.id, path=root, recursive=lib.recursive)
+                        t0 = time.perf_counter()
+                        watcher.watch(root, **self._watch_kwargs(lib))
+                        _log_elapsed("library watch registered", time.perf_counter() - t0, library_id=lib.id, path=root)
 
             try:
                 await _run_in_daemon_thread(_watch_all)
@@ -331,7 +332,7 @@ class WatcherService:
             self._register_cloud(lib)
             return
         self.add_library(
-            lib.path,
+            lib.roots,
             lib.id,
             recursive=lib.recursive,
             patterns=lib.patterns,
@@ -341,7 +342,7 @@ class WatcherService:
 
     def add_library(
         self,
-        path: str,
+        path: str | Sequence[str],
         library_id: int,
         recursive: bool = True,
         patterns: list[str] | None = None,
@@ -351,12 +352,20 @@ class WatcherService:
         """运行时热添加 native 监控库 (后台排队, 不阻塞调用方). clouddrive 库经 ``sync_library``."""
         self._cloud_routes.pop(library_id, None)
         self._submit_native(
-            self._add_native(path, library_id, recursive, patterns, skip_patterns, min_file_size, self._cancel)
+            self._add_native(
+                [path] if isinstance(path, str) else list(path),
+                library_id,
+                recursive,
+                patterns,
+                skip_patterns,
+                min_file_size,
+                self._cancel,
+            )
         )
 
     async def _add_native(
         self,
-        path: str,
+        paths: list[str],
         library_id: int,
         recursive: bool,
         patterns: list[str] | None,
@@ -377,14 +386,15 @@ class WatcherService:
             def _swap() -> None:
                 if not created:
                     watcher.unwatch(library_id)
-                watcher.watch(
-                    path,
-                    library_id=library_id,
-                    recursive=recursive,
-                    patterns=patterns,
-                    skip_patterns=skip_patterns,
-                    min_file_size=min_file_size,
-                )
+                for path in paths:
+                    watcher.watch(
+                        path,
+                        library_id=library_id,
+                        recursive=recursive,
+                        patterns=patterns,
+                        skip_patterns=skip_patterns,
+                        min_file_size=min_file_size,
+                    )
 
             try:
                 await _run_in_daemon_thread(_swap)
@@ -397,7 +407,7 @@ class WatcherService:
                         "native observer not started; library saved without filesystem watch", library_id=library_id
                     )
                 return
-            _log_elapsed("library watch registered", time.perf_counter() - started, library_id=library_id, path=path)
+            _log_elapsed("library watch registered", time.perf_counter() - started, library_id=library_id, path=paths)
             if created:
                 if not await self._start_observer():
                     self._running = True
@@ -406,9 +416,9 @@ class WatcherService:
                     )
                     return
                 self._running = True
-                logger.info("watcher service started for new library", library_id=library_id, path=path)
+                logger.info("watcher service started for new library", library_id=library_id, path=paths)
                 return
-            logger.info("library watch added", library_id=library_id, path=path, recursive=recursive)
+            logger.info("library watch added", library_id=library_id, path=paths, recursive=recursive)
 
     def remove_library(self, library_id: int) -> None:
         """运行时热移除监控库; watcher 未启动或该库未监控则为无操作 (后台排队, 保持与 add 的提交顺序)."""
