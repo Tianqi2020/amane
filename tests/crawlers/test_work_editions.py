@@ -101,7 +101,7 @@ def test_rental_needs_corroboration_and_does_not_hit_r_labels() -> None:
     assert classify_editions([_e("RSDMU-931", "1rsdmu931r", "同标题"), _e("SDMU-999", "1sdmu999", "同标题")]) == {}
     # 同标题的作品就是基础番号本身 (基础在清单里) 或同基础的另一租赁版: 是旁证
     found = classify_editions([_e("RSDMU-931", "1rsdmu931r", "同标题"), _e("RSDMU-931B", "2rsdmu931r", "同标题")])
-    assert sorted(e.base for e in found.values()) == ["SDMU-931", "SDMU-931"]
+    assert sorted(e.base or "" for e in found.values()) == ["SDMU-931", "SDMU-931"]
     normal = [_e("ROYD-353", "royd00353", "t"), _e("OYD-353", "oyd00353", "t"), _e("RKI-726", "rki00726", "u")]
     assert classify_editions(normal) == {}
 
