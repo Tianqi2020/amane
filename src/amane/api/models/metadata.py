@@ -497,3 +497,11 @@ class MetadataCostarsResponse(BaseModel):
 
 class MetadataCostarRevokeRequest(BaseModel):
     name: str = Field(min_length=1, description="要撤回的共演名 (记录里的名字)")
+
+
+class ImageImportResponse(BaseModel):
+    """手动导入图片的结果 (本 fork). ``poster_recropped``: 导入封面时海报是否已从它重裁 (``None`` 表示不适用)."""
+
+    metadata: MetadataResponse
+    poster_recropped: bool | None = None
+    note: str | None = None
