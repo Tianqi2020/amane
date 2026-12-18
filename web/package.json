@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "check": "oxlint . && oxfmt --check . && tsc -b --noEmit && pnpm i18n:ci && node scripts/ui-lint.mjs",
     "fix": "oxfmt . && oxlint --fix .",
-    "test": "echo 'No web tests configured yet'",
+    "test": "vitest run",
     "gen-client": "openapi-ts",
     "i18n:extract": "i18next-cli extract",
     "i18n:status": "i18next-cli status",
@@ -51,6 +51,8 @@
     "@hey-api/openapi-ts": "^0.99.0",
     "@tanstack/router-cli": "^1.168.2",
     "@tanstack/router-vite-plugin": "^1.167.51",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/hast": "^3.0.5",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
@@ -58,6 +60,7 @@
     "@vitejs/plugin-legacy": "^8.2.4",
     "@vitejs/plugin-react": "^6.3.1",
     "i18next-cli": "^1.97.0",
+    "jsdom": "^31.3.0",
     "npm-check-updates": "^23.1.1",
     "oxfmt": "^0.82.0",
     "oxlint": "^1.97.0",
@@ -65,6 +68,7 @@
     "postcss-preset-mantine": "^1.18.0",
     "postcss-simple-vars": "^7.0.1",
     "typescript": "~6.0.3",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
   }
 }
