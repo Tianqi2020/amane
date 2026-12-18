@@ -177,14 +177,24 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
     return kinds
 
 
+SOLE_STANDARD_MAX_GAP = 2.0  # 分钟
+
+
 def _kind_by_runtime(
     minutes: float, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
 ) -> EditionKind | None:
-    """文件片长与某个非普通版 (特典版 / 分段版) 快照的片长在容差内吻合, 且只有这一个版次吻合时返回它."""
+    """文件片长与某个非普通版 (特典版 / 分段版) 快照的片长在容差内吻合, 且只有这一个版次吻合时返回它.
+
+    普通版只剩一个来源时更严: 文件与该版片长相差不得超过 ``SOLE_STANDARD_MAX_GAP`` 分钟 (只有一票的普通版片长撑不起宽容差,
+    被剪短的文件恰好落在分段版片长附近不能因此判成分段版)."""
+    sole = sum(1 for k, d in snapshots.items() if kinds.get(k) is EditionKind.STANDARD and d.runtime) == 1
     hits: set[EditionKind] = set()
     for kind in (EditionKind.SPECIAL, EditionKind.SPLIT):
         runtimes = [d.runtime for k, d in snapshots.items() if kinds.get(k) is kind and d.runtime]
-        if runtimes and abs(minutes - (reference := median(runtimes))) <= _tolerance(reference):
+        if not runtimes:
+            continue
+        gap = abs(minutes - (reference := median(runtimes)))
+        if gap <= (min(_tolerance(reference), SOLE_STANDARD_MAX_GAP) if sole else _tolerance(reference)):
             hits.add(kind)
     return next(iter(hits)) if len(hits) == 1 else None
 

@@ -66,3 +66,25 @@ async def test_old_snapshot_judged_another_film_is_not_used_as_fallback() -> Non
     mark = {"state": "excluded", "at": "2026-12-12T00:00:00+00:00", "details": {}}
     result = await _run(_Crawler(error=True), _old("other film", _identity=mark))
     assert result.metadata.title in (None, "") and SITE not in result.stale_fallback_sites
+
+
+@pytest.mark.asyncio
+async def test_stale_fallback_snapshot_ranks_after_freshly_fetched_sources_in_field_selection() -> None:
+    """退回的旧快照排在同字段新取到的来源之后: 链上它在前也不压过新的; 只有没有新来源给值时才用它."""
+    old = _old("old title", runtime=None)
+    new = _Crawler(title="new title")
+    with fresh_sites((SITE,)):
+        result = await aggregate(
+            SearchQuery("X"),
+            {SITE: _Crawler(error=True), OTHER: new},
+            defaultdict(lambda: [SITE, OTHER]),
+            cache={SITE: old},
+        )
+    assert SITE in result.stale_fallback_sites
+    assert result.metadata.title == "new title" and result.field_sources["title"] == OTHER
+    # 没有新来源时旧快照照常供值
+    with fresh_sites((SITE,)):
+        only = await aggregate(
+            SearchQuery("X"), {SITE: _Crawler(error=True)}, defaultdict(lambda: [SITE]), cache={SITE: old}
+        )
+    assert only.metadata.title == "old title"

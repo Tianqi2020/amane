@@ -259,3 +259,17 @@ def test_sdde733_special_file_matches_the_special_snapshots_when_only_one_standa
     # 文件片长两边都不吻合: 不乱判
     neither = decide(snaps, EditionFacts(seconds=156 * 60, height=1080))
     assert neither.target is K.STANDARD and neither.basis == ""
+
+
+def test_clipped_file_near_a_split_snapshot_is_not_judged_split_when_only_one_standard_source_is_left() -> None:
+    """普通版只剩一个来源时, 文件与分段版 / 特典版快照的片长要贴到 2 分钟内才判; 被剪短的文件恰好落在分段版片长附近 (差 3 分钟) 不判."""
+    from amane.aggregate.edition_decision import _kind_by_runtime
+
+    kinds = {"a": K.STANDARD, "b": K.SPLIT, "c": K.SPLIT}
+    snaps = {"a": _snap("T", runtime=120), "b": _snap("T", runtime=100), "c": _snap("T", runtime=100)}
+    assert _kind_by_runtime(103.0, kinds, snaps) is None  # 差 3 分钟 (在 10% 容差内, 但普通版只有一个来源): 不判
+    assert _kind_by_runtime(101.5, kinds, snaps) is K.SPLIT  # 贴到 2 分钟内才判
+    # 普通版有两个以上来源时仍按原容差
+    kinds2 = {**kinds, "d": K.STANDARD}
+    snaps2 = {**snaps, "d": _snap("T", runtime=120)}
+    assert _kind_by_runtime(103.0, kinds2, snaps2) is K.SPLIT
