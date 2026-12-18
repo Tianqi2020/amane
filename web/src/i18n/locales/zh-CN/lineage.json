@@ -132,6 +132,7 @@
       "differs": "有差异",
       "needs_model": "需要模型",
       "failed": "失败",
+      "no_online_source": "无网上来源",
       "same": "一致"
     },
     "fieldFilter": "只看这个字段有差异的",

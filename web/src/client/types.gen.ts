@@ -1988,7 +1988,7 @@ export type CostarEntry = {
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'male_protected' | 'approved' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'previously_listed' | 'male_protected' | 'approved' | null;
     /**
      * Sources
      */
@@ -2038,7 +2038,7 @@ export type CostarItem = {
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'male_protected' | 'approved' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'previously_listed' | 'male_protected' | 'approved' | null;
     /**
      * Sources
      */
@@ -13830,6 +13830,10 @@ export type RecomputeResult = {
      */
     failed?: number;
     /**
+     * No Online Source
+     */
+    no_online_source?: number;
+    /**
      * By Field
      *
      * 差异按字段计数
@@ -13882,7 +13886,7 @@ export type RecomputeResultDetail = {
     /**
      * Status
      */
-    status: 'same' | 'differs' | 'needs_model' | 'failed';
+    status: 'same' | 'differs' | 'needs_model' | 'failed' | 'no_online_source';
     /**
      * Changed Fields
      */
@@ -13947,6 +13951,30 @@ export type RecomputeResultDetail = {
             [key: string]: unknown;
         };
     };
+    /**
+     * Sites
+     *
+     * 站键 -> 这次算出的站状态: demoted (版次降级及原因) / identity (excluded / held / disputed 及维度) / rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段) / same_number (同号多部片的挑片结果: picked 或 undecided) / not_aggregated (有快照却没进聚合的原因, identity:* 或 stale:*); 没有特殊状态的站不出现
+     */
+    sites?: {
+        [key: string]: {
+            [key: string]: unknown;
+        };
+    };
+    /**
+     * Rejudge Conflict
+     *
+     * 身份重判冲突的原因 (非空: 这部片沿用了旧的身份标记, 重算结果不可采用, 采用时会跳过)
+     */
+    rejudge_conflict?: Array<string>;
+    /**
+     * Would Record Costars
+     *
+     * 采用 (真实刮削) 时会记成「原来在名单里、被去掉」待审共演 (previously_listed) 的人: name / sources (列了她的来源站); 沙盒不写库
+     */
+    would_record_costars?: Array<{
+        [key: string]: unknown;
+    }>;
 };
 
 /**
@@ -13972,7 +14000,7 @@ export type RecomputeResultItem = {
     /**
      * Status
      */
-    status: 'same' | 'differs' | 'needs_model' | 'failed';
+    status: 'same' | 'differs' | 'needs_model' | 'failed' | 'no_online_source';
     /**
      * Changed Fields
      */
@@ -14083,7 +14111,7 @@ export type RecomputeRunItem = {
     /**
      * Counts
      *
-     * 状态计数 (same / differs / needs_model / failed), 差异按 field:<名>, 跳过的写操作按 blocked:<名>
+     * 状态计数 (same / differs / needs_model / failed / no_online_source), 差异按 field:<名>, 跳过的写操作按 blocked:<名>
      */
     counts?: {
         [key: string]: number;
@@ -18519,6 +18547,11 @@ export type TaskBatchRequest = {
      * Type
      */
     type?: Array<TaskType> | null;
+    by?: TaskCancelBy;
+    /**
+     * Reason
+     */
+    reason?: string | null;
 };
 
 /**
@@ -18616,6 +18649,11 @@ export type TaskBatchSubmitResponse = {
      */
     task_ids: Array<number>;
 };
+
+/**
+ * TaskCancelBy
+ */
+export type TaskCancelBy = 'user' | 'system';
 
 /**
  * TaskChildItem

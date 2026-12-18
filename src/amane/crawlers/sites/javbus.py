@@ -33,28 +33,36 @@ class JavBusCrawler(Crawler):
         return CrawlerProfile(
             name=SiteName.JAVBUS,
             base_url="https://www.javbus.com",
-            cookies={"dv": "1"},
+            # (fork) ``existmag=all``: 检索结果连没有磁链的条目也列出. 不带时站点只列有磁链的, 同号的另一部片常被藏起来
+            # (SKSK-003 / BUG-023 只剩 2013 / 2008 年的旧片, 文件是 2019 / 2018 年的那部).
+            cookies={"dv": "1", "existmag": "all"},
             headers={"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6"},
             same_origin_referer=True,
         )
 
+    picks_by_file_evidence = True
+
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
-        """站内地址与检索词只写去掉开头数字段的番号, 因此按 ``number_variants`` 逐个形态尝试."""
+        urls = await self._search_all(query, options)
+        return urls[0] if urls else None
+
+    async def _search_all(self, query: SearchQuery, options: FetchOptions | None = None) -> list[str]:
+        """站内地址与检索词只写去掉开头数字段的番号, 因此按 ``number_variants`` 逐个形态尝试; 取第一个有结果的形态的全部同号条目."""
         last_error: RequestError | None = None
         for number in number_variants(query.number):
             try:
-                url = await self._search_number(number, query.number)
+                urls = await self._search_number(number, query.number)
             except RequestError as exc:
                 last_error = exc
                 continue
-            if url is not None:
-                return url
+            if urls:
+                return urls
         if last_error is not None:
             raise last_error
-        return None
+        return []
 
-    async def _search_number(self, number: str, query_number: str) -> str | None:
-        # 先尝试直接访问详情页.
+    async def _search_number(self, number: str, query_number: str) -> list[str]:
+        # 先尝试直接访问详情页. 同号有好几部片时站点给每部另起 ``番号_日期`` 的地址, 直达地址多半 404, 回退检索时全部列出.
         direct_url = f"{self.base_url}/{number}"
         try:
             text = await self.client.get_html(direct_url, cookies=self.cookies, headers=self.headers)
@@ -64,7 +72,7 @@ class JavBusCrawler(Crawler):
             html = Selector(text=text)
             title = extract_text(html, "//h3/text()")
             if title:
-                return direct_url
+                return [direct_url]
 
         # 未命中则回退搜索. 站内检索为模糊匹配, 会返回番号相近的条目, 因此逐条比对结果 <date> 中的
         # 番号, 不取首条.
@@ -75,7 +83,7 @@ class JavBusCrawler(Crawler):
             # 检索词一条也匹配不上时站点直接 404, 与直达 404 同义, 判无此番号; 其余失败照旧上报.
             if exc.http_status != 404:
                 raise
-            return None
+            return []
         html = Selector(text=text)
         candidates = [
             (urljoin(self.base_url, href), found)
@@ -84,7 +92,11 @@ class JavBusCrawler(Crawler):
             and (found := extract_text(item, "div[@class='photo-info']//date[1]/text()"))
         ]
         index = select_number_index([found for _, found in candidates], query_number)
-        return candidates[index][0] if index is not None else None
+        if index is None:
+            return []
+        # 与选中条目同一个番号写法的全部条目 (同号的另一部片), 站内排序.
+        same = [url for url, found in candidates if select_number_index([found], candidates[index][1]) is not None]
+        return list(dict.fromkeys([candidates[index][0], *same]))
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = await self.client.get_html(url, cookies=self.cookies, headers=self.headers)

@@ -17,9 +17,19 @@ APPROVED = "approved"
 """``ADOPTED`` 行的 ``reason``: 用户在待审里采纳的 (之后重刮必补, 不随整组替换删掉); 机器按规则补入的 ``reason`` 为空."""
 
 
+PREVIOUSLY_LISTED = "previously_listed"
+"""``reason``: 库里原来有、这次名单里没有、而来源快照列了的人 (``ScrapeHandler._add_dropped_costars``)."""
+
+
 def _protected(row: CostarRecord) -> bool:
-    """用户的决定 (撤回 / 采纳, 含采纳后来源已无): 整组替换时保留."""
-    return row.status is CostarStatus.REVOKED or row.reason == APPROVED
+    """用户的决定 (撤回 / 采纳, 含采纳后来源已无) 与「原来在名单里、后来被去掉」的待审行: 整组替换时保留.
+
+    原来在名单里的人这次被去掉后, 库里的名单已不含她, 下次刮削不会再把她算作「原来有」: 这行待审不保留就会无声消失 (R1c)."""
+    return (
+        row.status is CostarStatus.REVOKED
+        or row.reason == APPROVED
+        or (row.status is CostarStatus.PENDING and row.reason == PREVIOUSLY_LISTED)
+    )
 
 
 def _keys(name: str) -> set[str]:
@@ -63,14 +73,27 @@ class CostarRow:
 
 
 class CostarsRepoMixin(RepositoryMixinBase):
-    async def replace_costar_records(self, metadata_id: int, entries: Sequence[Mapping[str, Any]]) -> None:
-        """这部的共演处置记录整组替换 (``ScrapeHandler`` 写库之后调用): 每次刮削按当时的 raw 重算; 用户决定过的行 (撤回 / 采纳) 保留, 同名的新行不再写."""
+    async def replace_costar_records(
+        self, metadata_id: int, entries: Sequence[Mapping[str, Any]], final_names: Sequence[str] = ()
+    ) -> None:
+        """这部的共演处置记录整组替换 (``ScrapeHandler`` 写库之后调用): 每次刮削按当时的 raw 重算; 用户决定过的行 (撤回 / 采纳) 保留, 同名的新行不再写.
+
+        ``final_names`` 是这次的最终名单: 受保护的「原来在名单里、被去掉」待审行 (``previously_listed``), 她已回到名单里的就删掉 (不再待审),
+        这个人这次的新状态照常写入."""
         version = get_version()
         async with self._write_session() as session:
             await acquire_write_lock(session)
             rows = (await session.exec(select(CostarRecord).where(col(CostarRecord.metadata_id) == metadata_id))).all()
-            kept = [r for r in rows if _protected(r)]
-            drop = [r.id for r in rows if not _protected(r) and r.id is not None]
+            back = [
+                r
+                for r in rows
+                if r.status is CostarStatus.PENDING
+                and r.reason == PREVIOUSLY_LISTED
+                and any(_same_person(r.name, name) for name in final_names)
+            ]
+            back_ids = {r.id for r in back}
+            kept = [r for r in rows if _protected(r) and r.id not in back_ids]
+            drop = [r.id for r in rows if (not _protected(r) or r.id in back_ids) and r.id is not None]
             if drop:
                 await session.exec(delete(CostarRecord).where(col(CostarRecord.id).in_(drop)))
             now = _utcnow()

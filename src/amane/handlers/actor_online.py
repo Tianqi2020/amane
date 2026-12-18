@@ -233,7 +233,8 @@ async def online_only_decision(
         voted = _vote_writing(head, lists, matcher.same, tidy)
         if voted is not None:
             best, counts = voted
-            if head in counts and counts[best] > counts[head] and best != head:
+            # 当前写法不在票里 (别处把它写在括号里 = 旧名, 或没有站点这样写过): 直接采用得票最多的现名写法.
+            if best != head and (head not in counts or counts[best] > counts[head]):
                 tail = entry[len(head) :] if entry.startswith(head) else ""
                 taken = {split_actor_aliases(normalize_actor_name(e))[0] for e in tidy}
                 if best not in taken and match_key(best):
