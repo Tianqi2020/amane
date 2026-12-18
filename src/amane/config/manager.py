@@ -133,6 +133,8 @@ _SITES_WITH_LOGIN_FORM: list[Any] = [
 ]  # (fork) fc2ppvdb = fc2cmadb.com 登录窗口
 # 当前只有维基消费该字段, 因此只在该站点卡片展示; 其它来源要使用时去掉此项即可.
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA]
+# (fork) 上游 PR #921 同名常量: 番号分卷有独立剧照的站点.
+_SITES_WITH_VARIANT_STILLS: list[Any] = [SiteName.DMM]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
 _SITES_WITH_NUMBER_ROUTING: list[Any] = [
     SiteName.GIGA,
@@ -817,6 +819,13 @@ class SiteConfig(SettingsModel):
         description="按需抓取站放到第三段的第二轮: 先请求别的按需站 / 兜底来源, 它们已把触发原因要补的字段补上就不再请求本站; 身份核对存疑或旧快照复查时照常请求. 只在开启「按需抓取」时有效 (javdb 默认开)",
     )
     """(fork) 见 ``aggregate/on_demand_gate.py``: 请求配额紧的站 (javdb) 放到第二轮, 少耗配额; 代价是需要它的片要先等第一轮."""
+
+    merge_variant_stills: bool = Field(  # (fork) 上游 PR #921 同名设置
+        default=False,
+        json_schema_extra={"x-visible-keys": _SITES_WITH_VARIANT_STILLS},
+        description="合并同番号分卷 (正片编号加一个字母, 如 1sgki00013a) 的封面与剧照: 正片页只放一部分剧照时能补全; 每个分卷多一次请求",
+    )
+    """(fork) 见 ``crawlers/sites/dmm_variant_stills.py``. 按文件片长换成某一卷时不合并别的卷."""
 
     max_concurrency: int | None = Field(
         default=None,
