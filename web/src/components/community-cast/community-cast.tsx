@@ -1,20 +1,25 @@
 // (fork) FC2 作品的「社区记载」出演者 (FC2CMADB / 素人系総合 wiki): 影片详情与演员页各一块, 接口见 api/routes/community_cast.py.
 // 站内出演者没有依据字段, 主名常是卖家起的噱头名: 一律标「未经核实」; 只有对上演员库的写法才链到演员.
-import { Anchor, Badge, Group, Loader, Stack, Text, Tooltip } from "@mantine/core";
+import { Anchor, Badge, Button, Group, Loader, Stack, Text, Tooltip } from "@mantine/core";
 import { IconExternalLink, IconRefresh } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  discoverActorActressMutation,
   getActorCommunityWorksOptions,
+  getActorCommunityWorksQueryKey,
   getFilmCommunityCastOptions,
   getFilmCommunityCastQueryKey,
+  refreshActressWorksPageMutation,
   refreshFilmCommunityCastMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type {
+  ActorFc2CmadbActress,
   ActorFc2Work,
   CommunityActressItem,
+  Fc2CmadbWork,
   FilmCastRecordModel,
   FilmCommunityCast as FilmCommunityCastData,
 } from "@/client/types.gen";
@@ -251,11 +256,203 @@ function WorkBadge({ work, hint }: { work: ActorFc2Work; hint?: string }) {
   );
 }
 
-/** 演员页: wiki 记载的 FC2 作品与 FC2CMADB 记录里链到这位演员的作品; 都没有时不显示. 不请求站点. */
+function SiteWorkBadge({ work }: { work: Fc2CmadbWork }) {
+  const { t } = useTranslation("metadata");
+  const unknown = t("communityCast.actor.unknown");
+  const hint = t("communityCast.actor.workHint", {
+    title: work.title,
+    date: work.release_date ?? unknown,
+    seller: work.seller ?? unknown,
+    runtime: work.runtime != null ? t("communityCast.actor.minutes", { n: work.runtime }) : unknown,
+  });
+  const label = work.removed ? `${work.number} · ${t("communityCast.actor.removed")}` : work.number;
+  const badge =
+    work.metadata_id != null ? (
+      <Link
+        to="/meta/$metadataId"
+        params={{ metadataId: String(work.metadata_id) }}
+        style={{ textDecoration: "none" }}
+      >
+        <Badge variant="light" size="sm" style={{ cursor: "pointer", textTransform: "none" }}>
+          {label}
+        </Badge>
+      </Link>
+    ) : (
+      <Badge
+        variant="outline"
+        color={work.removed ? "red" : "gray"}
+        size="sm"
+        style={{ textTransform: "none" }}
+      >
+        {label}
+      </Badge>
+    );
+  return (
+    <Tooltip label={hint} multiline w={320} withArrow>
+      <span>{badge}</span>
+    </Tooltip>
+  );
+}
+
+/** 站内一位演员的作品列表: 从没取过且已登录时自动取第一页 (2 个请求), 其后由用户点「再取」一页一页取. */
+function SiteActressWorks({
+  actorId,
+  actress,
+  cookieConfigured,
+}: {
+  actorId: number;
+  actress: ActorFc2CmadbActress;
+  cookieConfigured: boolean;
+}) {
+  const { t } = useTranslation("metadata");
+  const queryClient = useQueryClient();
+  const refresh = useMutation({
+    ...refreshActressWorksPageMutation(),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: getActorCommunityWorksQueryKey({ path: { actor_id: actorId } }),
+      }),
+  });
+  const { mutate } = refresh;
+  const autoTried = useRef<number | null>(null);
+  useEffect(() => {
+    if (!cookieConfigured || actress.pages.length > 0) return;
+    if (autoTried.current === actress.actress_id) return; // 每位只自动取一次, 失败了由用户点
+    autoTried.current = actress.actress_id;
+    mutate({ path: { actress_id: actress.actress_id } });
+  }, [cookieConfigured, actress.actress_id, actress.pages.length, mutate]);
+
+  const nextPage =
+    actress.last_page != null
+      ? Array.from({ length: actress.last_page }, (_, i) => i + 1).find(
+          (page) => !actress.pages.includes(page),
+        )
+      : undefined;
+  const attempt = refresh.data?.attempt ?? null;
+  const error = refresh.data?.error ?? null;
+  const aliases =
+    actress.aliases.length > 0 ? actress.aliases.join("、") : t("communityCast.noAliases");
+  const heading =
+    actress.total != null
+      ? t("communityCast.actor.siteActress", {
+          name: actress.name,
+          total: actress.total,
+          shown: actress.works.length,
+        })
+      : t("communityCast.actor.siteActressUnfetched", { name: actress.name });
+
+  return (
+    <Stack gap={4}>
+      <Group gap={4} wrap="nowrap">
+        <Tooltip
+          label={t("communityCast.actor.siteActressHint", {
+            aliases,
+            numbers: actress.linked_numbers.join("、"),
+          })}
+          multiline
+          w={320}
+          withArrow
+        >
+          <Text size="xs">{heading}</Text>
+        </Tooltip>
+        {cookieConfigured && (
+          <HintedActionIcon
+            label={t("communityCast.actor.refreshWorks")}
+            size="xs"
+            variant="subtle"
+            color="gray"
+            loading={refresh.isPending}
+            onClick={() => refresh.mutate({ path: { actress_id: actress.actress_id } })}
+          >
+            <IconRefresh size={12} />
+          </HintedActionIcon>
+        )}
+      </Group>
+      {actress.works.length > 0 && (
+        <Group gap={6}>
+          {actress.works.map((work) => (
+            <SiteWorkBadge key={work.number} work={work} />
+          ))}
+        </Group>
+      )}
+      {refresh.isPending && actress.works.length === 0 && <Loader size="xs" />}
+      {attempt === "login_expired" && <LoginHint text={t("communityCast.film.loginExpired")} />}
+      {attempt === "not_found" && <Text size="xs">{t("communityCast.actor.worksNotFound")}</Text>}
+      {attempt === "no_works_field" && (
+        <Text size="xs">{t("communityCast.actor.worksNoField")}</Text>
+      )}
+      {error && (
+        <Text size="xs" c="red">
+          {t("communityCast.actor.worksFailed", { reason: error })}
+        </Text>
+      )}
+      <Group gap={6} wrap="nowrap">
+        <SourceLine name="FC2CMADB" url={actress.url} fetchedAt={actress.fetched_at} />
+        {cookieConfigured && nextPage != null && (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            loading={refresh.isPending}
+            onClick={() =>
+              refresh.mutate({
+                path: { actress_id: actress.actress_id },
+                query: { page: nextPage },
+              })
+            }
+          >
+            {t("communityCast.actor.nextPage")}
+          </Button>
+        )}
+      </Group>
+    </Stack>
+  );
+}
+
+/** 还没对上站内演员时: 由用户点一下, 用 wiki 记载的几部作品反查 (每部 2 个请求), 对上就停. */
+function DiscoverButton({ actorId, numbers }: { actorId: number; numbers: string[] }) {
+  const { t } = useTranslation("metadata");
+  const queryClient = useQueryClient();
+  const discover = useMutation({
+    ...discoverActorActressMutation(),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: getActorCommunityWorksQueryKey({ path: { actor_id: actorId } }),
+      }),
+  });
+  const result = discover.data;
+  const expired = result?.attempts.some((a) => a === "login_expired") ?? false;
+  return (
+    <Stack gap={4}>
+      <Group gap={6} wrap="nowrap">
+        <Button
+          size="compact-xs"
+          variant="light"
+          loading={discover.isPending}
+          onClick={() => discover.mutate({ path: { actor_id: actorId } })}
+        >
+          {t("communityCast.actor.discover", { n: numbers.length })}
+        </Button>
+      </Group>
+      {expired && <LoginHint text={t("communityCast.film.loginExpired")} />}
+      {result?.error && (
+        <Text size="xs" c="red">
+          {t("communityCast.film.failed", { reason: result.error })}
+        </Text>
+      )}
+      {result && !result.error && !expired && result.checked.length > 0 && (
+        <Text size="xs" c="dimmed">
+          {t("communityCast.actor.discoverNone", { n: result.checked.length })}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+/** 演员页: wiki 记载的 FC2 作品、FC2CMADB 记录里链到这位演员的作品与站内演员的作品列表; 都没有时不显示. */
 export function ActorCommunityWorks({ actorId }: { actorId: number }) {
   const { t } = useTranslation("metadata");
   const { data } = useQuery(getActorCommunityWorksOptions({ path: { actor_id: actorId } }));
-  if (!data || (!data.wiki && data.linked.length === 0)) return null;
+  if (!data || (!data.wiki && data.linked.length === 0 && data.actresses.length === 0)) return null;
   return (
     <Block label={t("communityCast.actor.label")}>
       <Stack gap={8}>
@@ -298,6 +495,21 @@ export function ActorCommunityWorks({ actorId }: { actorId: number }) {
             </Group>
           </Stack>
         )}
+        {data.actresses.map((actress) => (
+          <SiteActressWorks
+            key={actress.actress_id}
+            actorId={actorId}
+            actress={actress}
+            cookieConfigured={data.cookie_configured}
+          />
+        ))}
+        {data.actresses.length === 0 &&
+          data.discoverable.length > 0 &&
+          (data.cookie_configured ? (
+            <DiscoverButton actorId={actorId} numbers={data.discoverable} />
+          ) : (
+            <LoginHint text={t("communityCast.actor.needLogin")} />
+          ))}
       </Stack>
     </Block>
   );

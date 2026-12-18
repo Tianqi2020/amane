@@ -42,6 +42,19 @@ SITE_FIELD_FILL_MISSING: dict[SiteName, frozenset[str]] = {
 wayback 站不能整站进 ``_SITE_DEFAULTS_FILL_MISSING``: 已有条目缺 ``use_proxy`` 会从 ``True`` (类默认) 补成 ``False``, 变了行为.
 与类默认值相同的取值 (如用户明写 ``proxy_exits = []``) 写盘时照样写出 (``apply_site_field_omission``), 读回不会被补成默认."""
 
+THROTTLE_FILL_MISSING = frozenset({"rate_limit", "jitter_seconds", "max_concurrency", "hourly_limit", "daily_limit"})
+"""节奏类字段: 任何有站点默认的站点, 已有条目缺这些键 (或写了 ``None``) 时都按站点默认补, 不退回类默认值.
+
+保存一次站点设置 (例如只填登录账号) 就会建出条目, 若缺键退回类默认 (每秒 2 次、不限并发与预算), 站点默认的慢节奏就悄悄失效."""
+
+
+def site_fill_keys(site: str, defaults: Mapping[SiteName, dict[str, Any]]) -> frozenset[str]:
+    """该站点缺键时要按站点默认补的字段: ``SITE_FIELD_FILL_MISSING`` 加上站点默认里有的节奏类字段."""
+    member = next((s for s in SiteName if str(s) == site), None)
+    if member is None:
+        return frozenset()
+    return SITE_FIELD_FILL_MISSING.get(member, frozenset()) | (THROTTLE_FILL_MISSING & defaults.get(member, {}).keys())
+
 
 def validate_exit_names(exits: dict[str, Any]) -> dict[str, Any]:
     """出口名: 小写字母 / 数字 / ``_`` / ``-``, 首字符不能是符号, 最长 32; 不得占用保留名."""
@@ -64,30 +77,34 @@ def check_account_sites_scope(site_config: Mapping[str, Any]) -> None:
 def fill_missing_site_fields(
     site: str, value: dict[str, Any], defaults: Mapping[SiteName, dict[str, Any]]
 ) -> dict[str, Any]:
-    """用户条目缺 ``SITE_FIELD_FILL_MISSING`` 里的键时按站点默认补上."""
-    for fill_site, fill_keys in SITE_FIELD_FILL_MISSING.items():
-        if str(fill_site) == site:
-            here = defaults.get(fill_site, {})
-            value = {**{k: copy(here[k]) for k in fill_keys if k not in value}, **value}
-    return value
+    """用户条目缺 ``site_fill_keys`` 里的键 (或写了 ``None``) 时按站点默认补上."""
+    keys = site_fill_keys(site, defaults)
+    if not keys:
+        return value
+    here = next(d for s, d in defaults.items() if str(s) == site)
+    filled = {k: copy(here[k]) for k in keys if value.get(k) is None}
+    return {**value, **filled}
 
 
 def apply_site_field_omission(
     site_config: Mapping[str, Any], defaults: Mapping[SiteName, dict[str, Any]], data: dict[str, Any]
 ) -> None:
-    """写盘前: ``SITE_FIELD_FILL_MISSING`` 的字段等于站点默认才省略, 不等就明写 (含与类默认值相同的取值, 如空列表)."""
-    for site_name, keys in SITE_FIELD_FILL_MISSING.items():
+    """写盘前: ``site_fill_keys`` 的字段等于站点默认才省略, 不等就明写 (含与类默认值相同的取值, 如空列表与 2.0).
+
+    ``None`` 写不进 TOML, 也就读回成站点默认: 想要「不限」的预算与并发写 ``0``.
+    """
+    for site_name in defaults:
         site = str(site_name)
         cfg = site_config.get(site)
         if cfg is None:
             continue
         site_defaults = defaults.get(site_name, {})
-        for key in keys:
+        for key in site_fill_keys(site, defaults):
             value = getattr(cfg, key)
             if value == site_defaults.get(key):
                 existing = ((data.get("scraping") or {}).get("site_config") or {}).get(site)
                 if isinstance(existing, dict):
                     existing.pop(key, None)
-            else:
+            elif value is not None:
                 scraping: dict[str, Any] = data.setdefault("scraping", {})
                 scraping.setdefault("site_config", {}).setdefault(site, {})[key] = value
