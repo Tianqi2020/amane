@@ -308,6 +308,43 @@ async def test_dmm_never_pins_a_physical_page_so_the_digital_page_still_merges()
     assert [log for log in logs if log["event"] == "verified content_id pinned the primary page"] == []
 
 
+_BUGSERIES_MONO = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=bug023/"  # 奉行那部的通販页 (家族同 _BUGSERIES)
+
+
+@pytest.mark.asyncio
+async def test_dmm_pinned_page_does_not_merge_another_familys_physical_page() -> None:
+    """钉选ゴールドバグ (h_918 家族) 时跳过了按片长挑片: 奉行家族的通販页没判过是不是同一部片, 不拿来合并 (发售日不能变成 2008)."""
+    pages = {**_PAGES, _BUGSERIES_MONO: _film(120, "奉行", "2008-03-01", "奉行の作品", "別人花子")}
+    crawler = _crawler([_BUGSERIES, _GOLDBUG, _BUGSERIES_MONO])
+
+    async def scrape(url: str, _options: object) -> MediaMetadata | None:
+        return pages.get(url)
+
+    crawler._scrape = scrape  # type: ignore[method-assign]
+    query = SearchQuery("BUG-023", preferred_ids={"dmm": "h_918bug023"})
+    with structlog.testing.capture_logs() as logs:
+        meta = await crawler.fetch(query)
+    assert meta is not None and meta.studio == "ゴールドバグ"
+    assert str(meta.release) == "2018-12-21"
+    (info,) = [log for log in logs if log["event"] == "pinned page keeps only its own product family"]
+    assert info["dropped"] == 2
+
+
+@pytest.mark.asyncio
+async def test_dmm_pinned_page_still_merges_its_own_familys_physical_page() -> None:
+    """钉选奉行 (无前缀家族): 同家族的通販页照常合并, 别的家族 (h_918) 去掉."""
+    pages = {**_PAGES, _BUGSERIES_MONO: _film(120, "奉行", "2008-02-15", "奉行の作品", "別人花子")}
+    crawler = _crawler([_BUGSERIES, _GOLDBUG, _BUGSERIES_MONO])
+
+    async def scrape(url: str, _options: object) -> MediaMetadata | None:
+        return pages.get(url)
+
+    crawler._scrape = scrape  # type: ignore[method-assign]
+    meta = await crawler.fetch(SearchQuery("BUG-023", preferred_ids={"dmm": "bug00023"}))
+    assert meta is not None and meta.studio == "奉行"
+    assert str(meta.release) == "2008-02-15"  # 实体发售日优先: 通販页合并了
+
+
 @pytest.mark.asyncio
 async def test_dmm_pins_only_the_same_counter_as_the_verified_page() -> None:
     """已核实的是配信页: 同 cid 的通販候选不算 (配信与通販分开)."""

@@ -450,6 +450,7 @@ class DmmCrawler(Crawler):
         pinned = self._pinned_url(urls, query)
         if pinned is not None:
             urls = [pinned, *(u for u in urls if u != pinned)]
+            urls = self._only_pinned_family(pinned, urls, query.number, exact_ids)
         # 旧 NFO 单独来的线索 (``weak``) 不决定选哪一页, 只在按文件时长挑页时作旁证.
         strong_hint = query.hint if query.hint is not None and not query.hint.weak and pinned is None else None
         picked = await self._pick_by_hint(urls, strong_hint, options, cache) if strong_hint is not None else None
@@ -552,6 +553,20 @@ class DmmCrawler(Crawler):
         else:
             self.logger.info("scrape ok", number=query.number, title=result.title, duration_s=elapsed)
         return result
+
+    def _only_pinned_family(self, pinned: str, urls: list[str], number: str, exact_ids: frozenset[str]) -> list[str]:
+        """(fork) 同号有几个商品家族 (同一番号可能被不同片商复用) 时, 钉选页之外只留它自己家族的同号商品.
+
+        钉选跳过了按片长挑片, 别的家族没按证据判过是不是同一部片, 不能拿来合并通販页 / 补图 (与 ``_pick_by_duration`` 选中后
+        去掉别的片的家族同理). 只有一个家族时不动."""
+        same_number = set(self._same_number_urls(urls, number, exact_ids))
+        if len({self._url_family(u) for u in same_number}) < 2:
+            return urls
+        family = self._url_family(pinned)
+        dropped = [u for u in urls if u in same_number and self._url_family(u) != family]
+        if dropped:
+            self.logger.info("pinned page keeps only its own product family", number=number, dropped=len(dropped))
+        return [u for u in urls if u not in dropped]
 
     def _pinned_url(self, urls: Sequence[str], query: SearchQuery) -> str | None:
         """(fork) ``query.preferred_ids`` 里库里已核实的商品 (cid 相同、配信 / 通販相同) 对应的候选地址; 候选里没有 (回落到原选法, 记 debug) 或没有偏好为 ``None``.
