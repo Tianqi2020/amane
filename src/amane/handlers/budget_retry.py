@@ -1,4 +1,7 @@
-"""请求预算用完而被跳过的站, 预算窗口恢复后自动补抓 (fork 自有).
+"""请求预算用完 / 过盾暂时过不去而被跳过的站, 条件恢复后自动补抓 (fork 自有).
+
+过盾失败 (``cloudflare_challenge`` / ``browser_paused`` / ``corner_*``) 同理: 这类任务本身照常结束 (不占工作位等人), 缺口留在补抓清单里;
+浏览器通道不再暂停后 (用户在角落小窗点过了、暂停到期) 才排补抓, 不会一批全部烧掉; 暂停期间每小时在日志里提示一次「需要去角落小窗点一下」.
 
 站点设置里的 ``hourly_limit`` / ``daily_limit`` 用完后, 该站这次刮削被「跳过」(不算失败也不熔断); 第二层记下逐站结论 ``skipped`` /
 ``budget_exhausted`` (``lineage/site_gaps.py`` 里叫 ``circuit_skipped`` 缺口). 只靠人去「补抓」清单里点, 预算一恢复就没人接着做. 这里挂在定时检查上:
@@ -48,6 +51,9 @@ RESERVE_FRACTION = 0.2
 REQUEUE_AFTER = 2 * 3600.0
 PRIORITY = -2
 SKIP_BASE = "budget_exhausted"
+CHALLENGE_REASONS = frozenset({"cloudflare_challenge", "browser_paused", "corner_timeout", "corner_cooldown"})
+"""「过盾要人点、暂时过不去」类失败原因 (缺口的 ``reason``)."""
+NOTICE_EVERY = 3600.0
 
 
 def room(used: tuple[int, int], hourly: int | None, daily: int | None) -> int:
@@ -68,6 +74,7 @@ class BudgetRetryScheduler:
         get_sessions: Callable[[], SessionStore | None],
         get_store: Callable[[], LineageStore | None],
         worker_paused: Callable[[], bool] = lambda: False,
+        challenge_ready: Callable[[str], bool] = lambda site: True,
         *,
         poll_seconds: float = POLL_SECONDS,
         clock: Callable[[], float] = time.monotonic,
@@ -77,6 +84,8 @@ class BudgetRetryScheduler:
         self._get_sessions = get_sessions
         self._get_store = get_store
         self._worker_paused = worker_paused
+        self._challenge_ready = challenge_ready
+        self._noticed: dict[str, float] = {}
         self._poll = poll_seconds
         self._clock = clock
         self._queued: dict[tuple[str, int], float] = {}
@@ -117,24 +126,38 @@ class BudgetRetryScheduler:
         self._queued = {k: t for k, t in self._queued.items() if now - t < REQUEUE_AFTER}
         total = 0
         for site, session in sessions.sessions().items():
-            if not (session.hourly_limit or session.daily_limit):
-                continue
             wall = sessions.wall_clock()
-            if session.budget_exhausted(wall) or session.circuit_open() or session.suspended_until is not None:
-                continue  # 预算还是满的 (或熔断 / 停用): 等下一轮
-            used = session.budget_used(wall)
-            free = room(used, session.hourly_limit, session.daily_limit)
+            limited = bool(session.hourly_limit or session.daily_limit)
+            if limited and session.budget_exhausted(wall):
+                continue  # 预算还是满的: 等下一轮
+            if session.circuit_open() or session.suspended_until is not None:
+                continue
+            free = (
+                room(session.budget_used(wall), session.hourly_limit, session.daily_limit)
+                if limited
+                else BATCH * REQUESTS_PER_FILM
+            )
             count = min(BATCH, free // REQUESTS_PER_FILM)
             if count <= 0:
                 continue
+            ready = self._challenge_ready(site)
             gaps = await list_site_gaps(
                 self._repo,
                 self._get_store(),
                 site,
                 routes=routes,
-                states=("circuit_skipped",),
+                states=("circuit_skipped", "failed"),
                 skip_bases=(SKIP_BASE,),
             )
+            gaps = [g for g in gaps if g.state == "circuit_skipped" or g.reason in CHALLENGE_REASONS]
+            waiting = [g for g in gaps if g.state == "failed"]
+            if not ready:
+                if waiting and now - self._noticed.get(site, float("-inf")) >= NOTICE_EVERY:
+                    self._noticed[site] = now
+                    logger.warning(
+                        "site needs a manual challenge pass, retries are held", site=site, held=len(waiting)
+                    )  # 提示: 去角落小窗点一下过盾
+                gaps = [g for g in gaps if g.state == "circuit_skipped"]
             payloads: list[ScrapePayload] = []
             keys: list[tuple[str, int]] = []
             for gap in gaps:
