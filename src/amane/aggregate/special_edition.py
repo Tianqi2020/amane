@@ -20,7 +20,9 @@ from .stale import IDENTITY_MARK
 
 __all__ = [
     "FILE_MEASURED_SOURCE",
+    "COMPILATION_TAG",
     "SPECIAL_EDITION_TAG",
+    "SPECIAL_EDITION_VARIANT_TAGS",
     "UnfoundSpecial",
     "apply_special_edition_tag",
     "apply_unfound_special_edition",
@@ -29,6 +31,44 @@ __all__ = [
 ]
 
 SPECIAL_EDITION_TAG = "特典版"
+SPECIAL_EDITION_VARIANT_TAGS: dict[str, str] = {"mgs": "特典版·MGS", "dmm": "特典版·DMM"}
+"""特典版的来源种类 (写在「特典版」之外, 方便按种类筛选): MGS 独有的特典 (标题带「MGSだけのおまけ映像付き」之类, 同番号) 与 DMM 的特典版
+(DMM / r18dev 的特典商品, 一般是另外的番号或后缀 v / ex / sp). 来源认的是给出标题 / 片长的那个站; 别的站 (片商官网、第三方) 只加「特典版」."""
+COMPILATION_TAG = "合集"
+"""合集 / 总集编: 标题有合集关键词、且片长 4 小时以上 (两条互相独立的证据, 与系列清单的作品种类判定同口径); 只有其一不加."""
+_MGS_SITES = frozenset({"mgstage", "wayback_mgstage"})
+_DMM_SITES = frozenset({"dmm", "r18dev", "wayback_dmm"})
+
+
+def special_edition_variant(
+    result: AggregatedMetadata,
+    kinds: Mapping[str, EditionKind] | None = None,
+    demoted: Collection[str] = (),
+) -> str | None:
+    """特典版的来源种类 (``mgs`` / ``dmm``), 认不出 (片商官网等别的站) 返回 ``None``: 取标题或片长的来源站决定."""
+    for field in (MetadataField.TITLE, MetadataField.RUNTIME):
+        source = result.field_sources.get(field)
+        if source is None or source in demoted:
+            continue
+        site = source.split(":", 1)[0]
+        if site in _MGS_SITES:
+            return "mgs"
+        if site in _DMM_SITES:
+            return "dmm"
+    return None
+
+
+def is_compilation(title: str | None, runtime: int | None) -> bool:
+    """标题有合集关键词、且片长 4 小时以上 (两条独立证据); 带 リマスター / ノーカット 的不算 (同 ``series_kinds``)."""
+    from ..crawlers.series_kinds import LONG_RUNTIME_MINS, _EXCLUDED, _has_keyword
+
+    if not title or runtime is None or runtime < LONG_RUNTIME_MINS:
+        return False
+    import unicodedata
+
+    if _EXCLUDED.search(unicodedata.normalize("NFKC", title)) is not None:
+        return False
+    return _has_keyword(title)
 
 
 def has_special_edition(
@@ -71,10 +111,30 @@ def apply_special_edition_tag(
 
     ``allowed_sites`` 是标签字段链上的站 (``field_blacklist[tags]`` 剔除的站不在其中): 给出特典版的站不在链上时不加, 与别的标签一样受字段黑名单约束.
     """
-    if SPECIAL_EDITION_TAG in result.tags or not has_special_edition(result, fetched, allowed_sites, kinds, demoted):
-        return False
-    result.tags = [*result.tags, SPECIAL_EDITION_TAG]
-    return True
+    changed = False
+    if allowed_sites is None or any(site in allowed_sites for site in _tag_sites(result)):
+        if is_compilation(result.title, result.runtime) and COMPILATION_TAG not in result.tags:
+            result.tags = [*result.tags, COMPILATION_TAG]
+            changed = True
+    if has_special_edition(result, fetched, allowed_sites, kinds, demoted):
+        extra = [SPECIAL_EDITION_TAG]
+        variant = special_edition_variant(result, kinds, demoted)
+        if variant is not None:
+            extra.append(SPECIAL_EDITION_VARIANT_TAGS[variant])
+        add = [tag for tag in extra if tag not in result.tags]
+        if add:
+            result.tags = [*result.tags, *add]
+            changed = True
+    return changed
+
+
+def _tag_sites(result: AggregatedMetadata) -> list[str]:
+    """标题 / 片长的取值来源站名 (去掉语言后缀); 合集标签与特典版标签一样受标签字段链约束."""
+    return [
+        source.split(":", 1)[0]
+        for field in (MetadataField.TITLE, MetadataField.RUNTIME)
+        if (source := result.field_sources.get(field)) is not None
+    ]
 
 
 FILE_MEASURED_SOURCE = "file_measured"
