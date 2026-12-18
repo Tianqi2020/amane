@@ -1,7 +1,7 @@
 """actor site ids: 影片来源署名时给出的女优站点编号 (actor_site_ids)
 
 Revision ID: a7d3e91b5c24
-Revises: 3a8063fa7e7d
+Revises: f5ff2e28ecd2
 Create Date: 2026-12-18 18:00:00.000000
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a7d3e91b5c24"
-down_revision: str | None = "3a8063fa7e7d"
+down_revision: str | None = "f5ff2e28ecd2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
