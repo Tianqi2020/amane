@@ -273,3 +273,21 @@ def test_clipped_file_near_a_split_snapshot_is_not_judged_split_when_only_one_st
     kinds2 = {**kinds, "d": K.STANDARD}
     snaps2 = {**snaps, "d": _snap("T", runtime=120)}
     assert _kind_by_runtime(103.0, kinds2, snaps2) is K.SPLIT
+
+
+def test_sole_standard_source_counts_independent_site_groups_and_ignores_the_old_nfo() -> None:
+    """「普通版只有一个来源」按独立站点组算: r18dev 的两个语言节点只算一组; 旧 NFO (local_nfo) 不算来源."""
+    from amane.aggregate.edition_decision import _kind_by_runtime
+
+    snaps = {
+        "r18dev:jp": _snap("T", runtime=120),
+        "r18dev:zh_cn": _snap("T", runtime=120),
+        "local_nfo": _snap("T", runtime=120),
+        "x": _snap("T", runtime=100),
+        "y": _snap("T", runtime=100),
+    }
+    kinds = {"r18dev:jp": K.STANDARD, "r18dev:zh_cn": K.STANDARD, "local_nfo": K.STANDARD, "x": K.SPLIT, "y": K.SPLIT}
+    assert _kind_by_runtime(103.0, kinds, snaps) is None  # 三份普通版快照其实只有一个独立来源: 收紧
+    snaps["javbus"] = _snap("T", runtime=120)
+    kinds["javbus"] = K.STANDARD
+    assert _kind_by_runtime(103.0, kinds, snaps) is K.SPLIT  # 两个独立站点组: 按原容差

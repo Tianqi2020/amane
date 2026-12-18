@@ -28,6 +28,7 @@ from ..crawlers.editions import (
     url_format_kind,
 )
 from ..crawlers.models import MediaMetadata
+from .actor_merge import site_group
 from .identity import parse_date
 from .release_dates import has_reissue_suffix
 
@@ -187,7 +188,11 @@ def _kind_by_runtime(
 
     普通版只剩一个来源时更严: 文件与该版片长相差不得超过 ``SOLE_STANDARD_MAX_GAP`` 分钟 (只有一票的普通版片长撑不起宽容差,
     被剪短的文件恰好落在分段版片长附近不能因此判成分段版)."""
-    sole = sum(1 for k, d in snapshots.items() if kinds.get(k) is EditionKind.STANDARD and d.runtime) == 1
+    # 「只有一个普通版来源」按独立站点组数 (同源的站只算一组: r18dev 的各语言、dmm 与 r18dev), 旧 NFO 不是来源
+    standard_groups = {
+        site_group(k) for k, d in _evidence(snapshots).items() if kinds.get(k) is EditionKind.STANDARD and d.runtime
+    }
+    sole = len(standard_groups) == 1
     hits: set[EditionKind] = set()
     for kind in (EditionKind.SPECIAL, EditionKind.SPLIT):
         runtimes = [d.runtime for k, d in snapshots.items() if kinds.get(k) is kind and d.runtime]
