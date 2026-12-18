@@ -4,7 +4,9 @@ import pytest
 
 from amane.aggregate.edition_decision import EditionFacts, decide, snapshot_kinds
 from amane.crawlers.editions import (
+    EditionBasis,
     EditionKind,
+    EditionRef,
     cid_edition_kind,
     marker_kind,
     strip_edition_markers,
@@ -291,3 +293,32 @@ def test_sole_standard_source_counts_independent_site_groups_and_ignores_the_old
     snaps["javbus"] = _snap("T", runtime=120)
     kinds["javbus"] = K.STANDARD
     assert _kind_by_runtime(103.0, kinds, snaps) is K.SPLIT  # 两个独立站点组: 按原容差
+
+
+def test_dvd_released_years_after_the_digital_original_is_not_a_reissue() -> None:
+    """DMM 的 DVD 页同时给配信日与实体日: 配信 2022、DVD 2025, 实体日比别站 (r18dev 把配信日当实体日填) 晚三年, 但同一商品, 不是再版.
+    (离线重算 5c81d31618c3: GAJK-001 / MDBK-222 / PKPD-035 / NSFS-015 被降级后片长改成别站的值)"""
+    snaps = {
+        "dmm": _snap("タイトル", runtime=135, release_physical="2025-01-20", release_digital="2022-07-09"),
+        "r18dev:jp": _snap("タイトル", runtime=136, release_physical="2022-07-12", release_digital="2022-07-09"),
+        "r18dev:zh_cn": _snap("タイトル", runtime=136, release_physical="2022-07-12", release_digital="2022-07-09"),
+        "javbus": _snap("タイトル", runtime=135, release="2022-07-09"),
+    }
+    out = decide(snaps, EditionFacts(seconds=135.9 * 60, height=1080))
+    assert set(out.kinds.values()) == {K.STANDARD} and out.demoted == set()
+    # 没有早的配信日可证时, 实体日晚一年以上照旧判再版
+    snaps["dmm"] = _snap("タイトル", runtime=135, release_physical="2025-01-20")
+    assert snapshot_kinds(snaps)["dmm"] is K.REISSUE
+
+
+def test_standard_product_picked_by_the_source_from_the_file_duration_is_not_compared_again() -> None:
+    """两派片长各占一半 (93 对 75): 比中位数会把 dmm 判成特典版、r18dev 判成分割版, 整批没有普通版, 特典版站给的标题就加了「特典版」标签.
+    r18dev 按文件片长选中了普通版商品, 来源自己的挑选作准, 不再参与比较 (NSPS-010)."""
+    picked = EditionRef(kind=K.STANDARD, product_id="h_000x010", runtime=75, basis=EditionBasis.FILE_DURATION)
+    snaps = {
+        "dmm": _snap("タイトル", runtime=93),
+        "nagae": _snap("タイトル", runtime=93),
+        "r18dev:jp": _snap("タイトル", runtime=75, edition=picked),
+        "r18dev:zh_cn": _snap("タイトル", runtime=75, edition=picked),
+    }
+    assert set(snapshot_kinds(snaps).values()) == {K.STANDARD}

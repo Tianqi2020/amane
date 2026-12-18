@@ -36,6 +36,7 @@ def has_special_edition(
     fetched: Mapping[str, MediaMetadata | None],
     allowed_sites: Collection[str] | None = None,
     kinds: Mapping[str, EditionKind] | None = None,
+    demoted: Collection[str] = (),
 ) -> bool:
     """标题或片长的取值来源选中的是特典版商品 (``allowed_sites`` 给出时, 来源站名去掉语言后缀后要在其中).
 
@@ -44,6 +45,9 @@ def has_special_edition(
     """
     for field in (MetadataField.TITLE, MetadataField.RUNTIME):
         source = result.field_sources.get(field)
+        if source is not None and source in demoted:
+            # 降级站 (版次与文件不同 / 另一件商品) 只是别的站都没值时的兜底: 它是特典版不说明文件是特典版
+            continue
         if source is not None and kinds is not None and kinds.get(source) is EditionKind.SPECIAL:
             return True
         if source is not None and allowed_sites is not None and source.split(":", 1)[0] not in allowed_sites:
@@ -61,12 +65,13 @@ def apply_special_edition_tag(
     *,
     allowed_sites: Collection[str] | None = None,
     kinds: Mapping[str, EditionKind] | None = None,
+    demoted: Collection[str] = (),
 ) -> bool:
     """需要时把「特典版」追加到标签末尾 (已有则不重复); 返回是否追加.
 
     ``allowed_sites`` 是标签字段链上的站 (``field_blacklist[tags]`` 剔除的站不在其中): 给出特典版的站不在链上时不加, 与别的标签一样受字段黑名单约束.
     """
-    if SPECIAL_EDITION_TAG in result.tags or not has_special_edition(result, fetched, allowed_sites, kinds):
+    if SPECIAL_EDITION_TAG in result.tags or not has_special_edition(result, fetched, allowed_sites, kinds, demoted):
         return False
     result.tags = [*result.tags, SPECIAL_EDITION_TAG]
     return True

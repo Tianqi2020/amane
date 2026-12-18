@@ -332,3 +332,40 @@ async def test_concurrent_column_add_is_tolerated(tmp_path: Path, monkeypatch: p
         monkeypatch.setattr(conn, "execute", broken)
         with pytest.raises(store_module.sqlite3.OperationalError):
             await store_module._ensure_appended_columns(conn)
+
+
+@pytest.mark.asyncio
+async def test_special_file_keeps_the_links_and_ids_of_the_standard_sites() -> None:
+    """文件是特典版 (162 分, 对上 MGS 的 160 分): 普通版站 (135 分) 的商品级字段让位, 但它们的来源链接与外部 ID 照留
+    (离线重算 5c81d31618c3: ABF-093 等 150 多部「普通版→特典版」, dmm / 官网链接与 r18dev 外部 ID 整条消失)."""
+
+    def film(title: str, runtime: int, site_url: str, **extra: Any) -> MediaMetadata:
+        return _film(
+            title, runtime, "2024-04-12", source_url=site_url, external_id=site_url.rsplit("/", 1)[-1], **extra
+        )
+
+    standard = ("dmm", "prestige", "r18dev:jp")
+    crawlers = {
+        site: MockCrawler(film("サンプル作品", 135, f"https://{site}.example/p/{site.split(':')[0]}-1"))
+        for site in standard
+    }
+    crawlers["mgstage"] = MockCrawler(film("【おまけ映像付き+25分】サンプル作品", 160, "https://mgstage.example/p/m-1"))
+    crawlers["javbus"] = MockCrawler(film("サンプル作品【おまけ映像付き+25分】", 160, "https://javbus.example/p/j-1"))
+    order = defaultdict(lambda: ["dmm", "prestige", "r18dev:jp", "mgstage", "javbus"])
+    result = await aggregate(SearchQuery("SDDE-733", file_duration=_file(162.2)), crawlers, order)
+    meta = result.metadata
+    assert meta.runtime == 160 and SPECIAL_EDITION_TAG in meta.tags
+    assert set(meta.source_urls) >= {"dmm", "prestige", "mgstage", "javbus"}
+    assert set(meta.external_ids) >= {"dmm", "prestige", "r18dev:jp", "mgstage", "javbus"}
+
+
+def test_demoted_fallback_source_does_not_tag_a_standard_file() -> None:
+    """标题只有降级站 (版次与文件不同的特典版站) 给的: 那是别的站都没值时的兜底, 不说明文件是特典版, 不加标签 (SOE-810 / NSPS-010)."""
+    special = _film(_SP_TITLE, 164, "2024-08-06", edition=_ref())
+    result = AggregatedMetadata(number="SDDE-733", field_sources={"title": "dmm", "runtime": "dmm"})
+    assert apply_special_edition_tag(result, {"dmm": special}, demoted={"dmm"}) is False and result.tags == []
+    assert (
+        apply_special_edition_tag(result, {"dmm": special}, kinds={"dmm": EditionKind.SPECIAL}, demoted={"dmm"})
+        is False
+    )
+    assert apply_special_edition_tag(result, {"dmm": special}, kinds={"dmm": EditionKind.SPECIAL}) is True
