@@ -28,12 +28,12 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from ..aggregate.stale import current_sources, needs_refetch_mark
-from ..crawlers.editions import tight_runtime
-from ..crawlers.hint import hint_conflict
 from ..aggregate.identity import FileWitness, WitnessDecision, build_views, judge_sites, protected_first_site
 from ..aggregate.product_pick import PickSettings
+from ..aggregate.stale import current_sources, needs_refetch_mark
 from ..config.manager import VideoInfoConfig
+from ..crawlers.editions import tight_runtime
+from ..crawlers.hint import hint_conflict
 from ..crawlers.models import FileDuration, MediaMetadata
 from ..crawlers.preferred_id import (
     CID_SITES,

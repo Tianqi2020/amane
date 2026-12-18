@@ -87,12 +87,12 @@ from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogIm
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.bucket_stats import BUCKET_STATS_KEY, BucketStats  # (fork) 限速桶统计
-from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.cookie_import import registered_domain
 from ..net.corner_window import CornerWindowBackend, CornerWindowSettings
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
 from ..net.login_window import LoginWindowManager
 from ..net.proxy_pool import ExitHealth, ExitRouter  # (fork) 代理池
+from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.site_session import SessionStore, SettingsChanged
 from ..playback import PlaybackFactory, PlaybackState
 from ..plugins.manager import PluginManager
