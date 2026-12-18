@@ -131,6 +131,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 用户手动发起的管理类任务入队优先级高一级 (`api/support/task_resolve.py::MANAGEMENT_TASK_TYPES`; Q224) | 一律优先级 0 | [task-system.md](task-system.md) |
 | 规则变更登记表与只读接口 (`lineage/rule_changes.py`, `api/routes/lineage.py`; Q182 ③) | 无对应设计; 上游改 `lineage.db` 判定表结构时受影响 | [lineage.md](lineage.md) |
 | 按指定网址刮削: 只钉住一个站的详情页, 其余站照常搜索与互相核对 (`aggregate/pinned.py`, 表 `pinned_source_urls`) | 上游 PR #578 (未合入): 网址刮削只抓该网址所属的一个站, 番号取页面上的 | [crawlers.md](crawlers.md) |
+| DMM 分卷剧照: 设置同名 (`merge_variant_stills`), 合并放在 fork 的挑商品 / 版次重选之后, 分卷取自过滤后的网址, 选中某一卷时不合并 (`sites/dmm_variant_stills.py`) | 上游 PR #921 (未合入): 在 `fetch` 内联, 分卷取自未过滤的全部检索结果; 上游合入时保留设置名, 删掉 fork 模块与接入点 | [crawlers.md](crawlers.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

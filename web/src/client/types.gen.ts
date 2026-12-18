@@ -17410,6 +17410,12 @@ export type SiteConfig = {
      */
     on_demand_late?: boolean;
     /**
+     * Merge Variant Stills
+     *
+     * 合并同番号分卷 (正片编号加一个字母, 如 1sgki00013a) 的封面与剧照: 正片页只放一部分剧照时能补全; 每个分卷多一次请求
+     */
+    merge_variant_stills?: boolean;
+    /**
      * Max Concurrency
      *
      * 该站点同时在途的请求上限; 0 = 明确不限, 留空 = 站点默认 (多数站不限, javdb 为 1). 与限速独立: 限速管相邻请求开始的间隔, 它管同时在途的个数
