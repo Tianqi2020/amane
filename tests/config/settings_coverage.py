@@ -366,6 +366,16 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/scheduler/test_post_batch_dedup.py::test_finished_batch_queues_director_actor_dedup_and_site_id_merge",
     ),
     "facet_dedup.llm_auto_merge_kinds": (f"{_FACET_DEDUP}::test_llm_auto_merge_only_for_configured_kinds",),
+    "facet_dedup.actor_single_source_min": (
+        "tests/handlers/test_actor_stage_name.py::test_single_source_with_one_film_merges_and_records_basis",
+        "tests/aggregate/test_actor_dup.py::test_single_source_with_cross_credit_is_strong",
+    ),
+    "facet_dedup.variant_auto_merge_kinds": (
+        f"{_FACET_DEDUP}::test_director_variants_merge_only_for_configured_kinds",
+    ),
+    "facet_dedup.variant_auto_min_confidence": (
+        f"{_FACET_DEDUP}::test_director_variants_merge_only_for_configured_kinds",
+    ),
     "facet_names.enabled": ("tests/handlers/test_facet_names_sync.py::test_enabled_setting_gates_the_task",),
     "facet_names.studio_order": ("tests/handlers/test_facet_names_sync.py::test_studio_order_changes_display_name",),
     "facet_names.publisher_order": (

@@ -180,6 +180,28 @@ class GenresRepoMixin(RepositoryMixinBase):
             await session.commit()
             return removed
 
+    async def delete_review_placeholders(self, names: Sequence[str]) -> int:
+        """删掉这些名字刚记下的待判占位 (待判 + 来源规则); 人工 / 大模型 / 种子的行不动. 复合名拆成规范标签后它不再是待判项. 返回删掉的行数."""
+        keys = list(dict.fromkeys(genre_key(name) for name in names))
+        if not keys:
+            return 0
+        removed = 0
+        async with self._write_session() as session:
+            await acquire_write_lock(session)
+            for part in chunks(keys):
+                rows = await session.exec(
+                    select(GenreMapping).where(
+                        col(GenreMapping.match_key).in_(part),
+                        GenreMapping.action == GenreMappingAction.REVIEW,
+                        GenreMapping.origin == GenreMappingOrigin.RULE,
+                    )
+                )
+                for row in rows:
+                    await session.delete(row)
+                    removed += 1
+            await session.commit()
+        return removed
+
     async def list_learned_genres(self) -> list[LearnedGenre]:
         """从 JavLibrary 作品页学到的隐藏类别, 按学到的先后."""
         async with self._session() as session:
@@ -266,11 +288,13 @@ class GenresRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             rows = (
                 await session.exec(
-                    select(
+                    select(  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
                         col(Metadata.id),
                         col(Metadata.number),
                         col(Metadata.tags),
                         func.json_extract(col(Metadata.raw), "$.javlibrary.genre_codes"),
+                        col(Metadata.studio),
+                        col(Metadata.publisher),
                     )
                     .where(col(Metadata.id) > after_id)
                     .order_by(col(Metadata.id))
@@ -284,8 +308,9 @@ class GenresRepoMixin(RepositoryMixinBase):
                 raw_tags=[],
                 number=number,
                 genre_codes=parse_genre_codes(codes),
+                makers=[m for m in (studio, publisher) if m],
             )
-            for meta_id, number, tags, codes in rows
+            for meta_id, number, tags, codes, studio, publisher in rows
             if meta_id is not None
         ]
 

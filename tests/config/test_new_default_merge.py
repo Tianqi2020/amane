@@ -33,9 +33,9 @@ def test_old_saved_content_routes_get_sod_select_but_removal_sticks() -> None:
     assert [str(s) for s in again.scraping.content_routes[ContentType.CENSORED]] == ["dmm", "javdb"]
 
 
-def test_old_saved_llm_auto_merge_kinds_get_director_once() -> None:
+def test_old_saved_llm_auto_merge_kinds_get_director_and_series_once() -> None:
     hot = HotSettings.load_lenient({"facet_dedup": {"llm_auto_merge_kinds": ["studio", "publisher", "actor"]}})
-    assert hot.facet_dedup.llm_auto_merge_kinds == ["studio", "publisher", "actor", "director"]
+    assert hot.facet_dedup.llm_auto_merge_kinds == ["studio", "publisher", "actor", "director", "series"]
     again = HotSettings.load_lenient(
         {
             "facet_dedup": {

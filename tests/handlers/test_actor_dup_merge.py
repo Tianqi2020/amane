@@ -139,7 +139,9 @@ async def _run(
     repo: Repository, store: SourcesStore, *, dry_run: bool, sync_nfo: bool = False, cross: bool = True
 ) -> ActorDupMergeResult:
     hot = HotSettings()
-    hot.facet_dedup = FacetDedupConfig(sync_nfo=sync_nfo)
+    hot.facet_dedup = FacetDedupConfig(
+        sync_nfo=sync_nfo, actor_single_source_min=0
+    )  # 这个文件测旧口径 (至少两个站点组)
     if cross:
         await _cross_sign(repo, store)
     result = await ActorDupMergeHandler(repo, hot, store).handle(ActorDupMergePayload(dry_run=dry_run))

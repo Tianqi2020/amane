@@ -2973,9 +2973,31 @@
         "label": "Check duplicates after a scrape batch",
         "description": "After a whole scrape batch finishes, run duplicate checks for directors and actors and the actor site-ID check once; only strong evidence merges automatically (same match key, several matching site IDs), no LLM is called, masked-name restores and similar spellings always go to review; actor stage names are not checked (submit an actor duplicate check by hand for that). It needs at least 5 finished scrape/refresh tasks in the batch and no other scrape running. After an automatic merge an NFO sync is queued as usual (governed by the sync-NFO setting; it rewrites names inside NFO files)"
       },
+      "actor_single_source_min": {
+        "label": "Actor single-source minimum films",
+        "description": "An actor with only one information source may still be merged or confirmed when it has this many comparable films (independent films on the sougouwiki page; cross credits for site-id checks) and no other source disagrees; the basis is recorded. Placeholder-like sources with no films to compare still go to review. 0 = off, old rule (2 independent films; at least two site groups agreeing)"
+      },
+      "variant_auto_merge_kinds": {
+        "label": "Kinds auto-merged on spelling variants",
+        "description": "Kinds whose spelling variants (kana conversion, romaji) may merge automatically without the LLM; reading notes and swapped order never merge automatically. Other kinds go to review",
+        "$": {
+          "options": {
+            "studio": "Studio",
+            "publisher": "Publisher",
+            "series": "Series",
+            "actor": "Actor",
+            "tag": "Tag",
+            "director": "Director"
+          }
+        }
+      },
+      "variant_auto_min_confidence": {
+        "label": "Minimum confidence for variant auto-merge",
+        "description": "Lowest confidence for auto-merging spelling variants (kana conversion 0.9, romaji 0.8); lower goes to review"
+      },
       "llm_auto_merge_kinds": {
         "label": "Kinds the LLM may auto-merge",
-        "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (series and tags by default) always go to review. Groups with the same match key follow the auto-merge switch instead",
+        "description": "Kinds whose LLM-grouped duplicates may merge automatically; other kinds (tags by default) always go to review. Groups with the same match key follow the auto-merge switch instead",
         "$": {
           "options": {
             "studio": "Studio",
