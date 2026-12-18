@@ -376,6 +376,6 @@ async def test_name_only_duplicates_do_not_block_when_the_path_template_lacks_th
     found = await repo.unresolved_items([a])
     assert [i.detail for i in found[a]] == ["片商写法查重待审: 片商一 / 片商 一"]
 
-    await repo.update_library(lib.id, video_template="{actor}/{studio}/{number}.{ext}")
+    await repo.update_library(lib.id or 0, video_template="{actor}/{studio}/{number}.{ext}")
     assert (await _kinds(repo, a, b))[b] == {UnresolvedKind.FACET_DEDUP}
     assert len((await repo.unresolved_items([a]))[a]) == 2  # 片商 + 演员
