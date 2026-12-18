@@ -213,3 +213,8 @@ androidapp/*.keystore
 
 # 打包前由 scripts/write_build_info.py 生成
 src/amane/_build_commit.py
+
+# (fork) 由 `just generate` 从后端生成, 不入库: 并行 PR 各自提交会在合入时互相冲突.
+# dev / build / check-web / ci-static 都先生成; 见 docs/dev/frontend.md.
+web/openapi.json
+web/src/client/

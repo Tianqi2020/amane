@@ -130,7 +130,7 @@ OpenAPI 字符串联合若需运行时迭代, 集中放置于 `lib/exhaustive-ma
 
 ## 工程入口
 
-`just generate` → OpenAPI 导出 + TS client 生成 (`web/src/client/` 为产物, 不手改); SPA 产物 `web/dist` 由 `src/amane/api/spa.py` 挂载, 缓存头与条件请求的约定见该文件. `vite.config.ts` 的 `legacy()` 声明运行期下限 (语法目标 + core-js polyfill), 面向版本落后的 Android WebView — 下限取舍见 [android.md](android.md).
+`just generate` → OpenAPI 导出 + TS client 生成 (`web/openapi.json` 与 `web/src/client/` 为产物, 不手改). (fork) 两者不入库: 并行 PR 各自提交生成物时, 先合入一个, 其余常在生成物上冲突. 需要生成物的入口自行生成 —— `just dev` / `build` / `check-web` / `ci-static`, 以及 `Dockerfile` 的 `openapi` 阶段; 绕过 Justfile 直接执行 `pnpm dev` / `build` / `check` 前先执行 `just generate`; SPA 产物 `web/dist` 由 `src/amane/api/spa.py` 挂载, 缓存头与条件请求的约定见该文件. `vite.config.ts` 的 `legacy()` 声明运行期下限 (语法目标 + core-js polyfill), 面向版本落后的 Android WebView — 下限取舍见 [android.md](android.md).
 
 前端不保存可配置的 API 基址, 一律以当前 origin 为基址 (相对路径或 `window.location.origin`): 同源是鉴权的前提 (cookie 与 WS 握手都无法跨源, 理由见 [android.md](android.md)). 开发时由 `vite.config.ts` 的 `server.proxy` 把 `/api` 转发到后端, 目标端口取 `AMANE_PORT` (由 Justfile 的 `_dev-web` 注入, 与 uvicorn 同一个变量), 因此改端口只需改环境变量.
 

@@ -188,8 +188,9 @@ def late_enough_for_reissue(own: date | None, others: Iterable[date | None]) -> 
 REMASTER_SUFFIXES = frozenset({"ai"})
 """商品编号后缀: AI 高画质重制."""
 
-_SPECIAL_TITLE = re.compile(r"特典版|特典映像|SP特典|映像特典|未公開映像|SP版", re.IGNORECASE)
-"""标题里的特典标记 (NFKC 之后比). 单独的「特典」(FANZA 限定附照片 / 实物) 不算: 那是包装, 内容相同."""
+_SPECIAL_TITLE = re.compile(r"特典版|特典映像|SP特典|映像特典|未公開映像|SP版|おまけ映像", re.IGNORECASE)
+"""标题里的特典标记 (NFKC 之后比). 单独的「特典」(FANZA 限定附照片 / 实物) 不算: 那是包装, 内容相同.
+「おまけ映像」是 MGS 版的加长 (【MGSだけのおまけ映像付き+15分】), 本编之外多出影像."""
 _BONUS_DISC = re.compile(
     r"[+＋]?\s*(?:(?:SP特典|特典映像|映像特典|未公開映像)\s*)?(?:DVD|ディスク|BD|Blu-?ray)\s*付き?|特典\s*(?:DVD|ディスク|BD)",
     re.IGNORECASE,
@@ -551,10 +552,15 @@ _REMASTER_MARK = re.compile(
 )
 _REISSUE_MARK = re.compile(r"再販|再版|廉価版|復刻|アンコール版|ベスト版|【[^】]*アウトレット[^】]*】")
 """「アウトレット」只认【】括号里的商品标注 (DMM / 駿河屋的写法); 正文里的「アウトレットモール」等不当再版标记."""
-_PACKAGING_MARK = re.compile(r"[+＋]\s*通販限定特典(?:付き?)?|通販限定特典付き?|特典(?:DVD|ディスク)?付き?|生写真付き?")
+_PACKAGING_MARK = re.compile(
+    r"[+＋]\s*通販限定特典(?:付き?)?|通販限定特典付き?|特典(?:DVD|ディスク)?付き?|生写真付き?|【(?:FANZA|DMM)限定】|【数量限定】"
+)
+"""包装版标记: 实物赠品与 DMM 通販的限定商品 (【数量限定】【FANZA限定】附照片、海报等, 本编内容与普通版相同)."""
 _BLURAY_MARK = re.compile(r"[（(]\s*(?:ブルーレイディスク|Blu-?ray(?:\s*Disc)?)\s*[）)]", re.IGNORECASE)
 """标题里的蓝光标记 (DMM 蓝光商品的标题尾巴「（ブルーレイディスク）」). 「（BOD）」由「标题清洗词表」(``DEFAULT_TITLE_NOISE_PATTERNS``) 管, 用户可改, 不在这里."""
-_MARKER_BRACKET = re.compile(r"【[^】]*(?:リマスター|再販|再版|廉価版|アウトレット|復刻|特典|4K|高画質)[^】]*】")
+_MARKER_BRACKET = re.compile(
+    r"【[^】]*(?:リマスター|再販|再版|廉価版|アウトレット|復刻|特典|4K|高画質|おまけ映像)[^】]*】|【(?:FANZA|DMM|数量)限定】"
+)
 
 
 def marker_kind(title: str | None) -> EditionKind | None:

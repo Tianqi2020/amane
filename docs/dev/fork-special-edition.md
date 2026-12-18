@@ -47,6 +47,10 @@
 
 证据只看正常的来源快照: 旧 NFO 导入的、带降级 / 存疑 / 排除标记的、兜底来源的快照都不算; 镜像里的特典版候选要片长为空或与文件吻合; 身份存疑 (`held_sources` 非空或文件证据没有定论) 时不改片长. 片长核对 (`check_durations`) 只在刮削写库之后、按最终取值做 (`handlers/scrape.py` 里 `upsert_metadata` 与 `finalize_media_file` 之后的那一处调用), 版次选定与片长改写都在它之前; 复验时每秒轮询待审表, 重刮途中没有出现新的待审. 重刮前因旧的普通版标称片长留下的待审, 在这一轮写库后的核对里撤掉 (`test_rescrape_clears_the_stale_duration_review_in_one_step`).
 
+## 影片版本
+
+影片详情的「版本」(DMM 数字版、DVD、MGSTAGE 特典版、DOD 等) 是用户层对商品版次的归类, 只在程序内部用, 不写 NFO. 登记表是设置 `release_versions.categories` (按顺序匹配; 条件为来源站、DMM 柜台、版次, 都留空的只能手动选). 自动识别在读取时现算 (`release_version/detect.py::detect`): 先按 `edition_decision.decide` 定文件版次、去掉降级的快照, 再取片长与文件 (没有时与影片片长) 贴合的商品, 登记表里第一个条件都满足的版本是结果; 柜台只认 DMM 一系, 看详情页地址或商品编号的补零写法, 不看商品图路径. 手动选择存主库 `metadata_release_versions` (随影片级联删除); 选了有对应商品的版本时片长经 `choose_field_source(keep_locked=True)` 改成那件商品的片长并锁定, 撤销手动选择不动片长. 接口 `api/routes/release_versions.py`, 用户文件的事实由 `release_version/service.py::load_file_facts` 读 (与来源追溯的分歧复核共用).
+
 ## 对上游文件的改动
 
 合并上游时留意这几处 (其余是新增文件):
@@ -56,7 +60,7 @@
 | `crawlers/models.py` | `MediaMetadata` 加 `edition`、`edition_candidates` |
 | `crawlers/r18dev/{models,mapper,repository}.py`、`crawlers/sites/r18dev.py`; 新增 `r18dev/{edition_lookup,edition_rows}.py` | `get_detail` 加 `file_duration` 参数与重选; 详情带出两个字段 |
 | `crawlers/sites/dmm.py` | `fetch` 里一处 `resolve_edition(...)` 调用与 `_edition_hooks`; 版次逻辑全在新文件 `crawlers/sites/dmm_editions.py` |
-| `aggregate/engine.py` | `aggregate()` 里 `_sanitize_aggregated_lists` 之前调 `apply_special_edition_tag` |
+| `aggregate/engine.py` | `aggregate()` 里 `_sanitize_aggregated_lists` 之前调 `apply_special_edition_tag`; `find_field_disagreements` 调用处传版次分组、降级的站与文件分钟数 |
 | `handlers/scrape.py` | `apply_witness_fallback` 之后调 `aggregate/special_edition.py::apply_unfound_special_edition` (一处) |
 | `aggregate/models.py` | `AggregateResult.field_notes` |
 | `lineage/{store,recorder}.py` | 逐站结论追加 `edition` 列 (并发加列报 duplicate column 时当作已加上); `_origin_of` 认 `file_measured`, steps 取 `field_notes` |
