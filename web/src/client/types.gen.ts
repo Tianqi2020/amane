@@ -3206,6 +3206,68 @@ export type FacetDedupActionResponse = {
 export type FacetDedupAutoKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag' | 'director';
 
 /**
+ * FacetDedupBatchConfirmRequest
+ */
+export type FacetDedupBatchConfirmRequest = {
+    /**
+     * 只处理这一类; 空表示全部分类
+     */
+    kind?: FacetKind | null;
+    /**
+     * Ids
+     *
+     * 只确认这几组 (须是当前的建议批量确认项); 空表示全部
+     */
+    ids?: Array<number> | null;
+    /**
+     * Reorganize
+     *
+     * 同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)
+     */
+    reorganize?: boolean;
+};
+
+/**
+ * FacetDedupBatchConfirmResponse
+ */
+export type FacetDedupBatchConfirmResponse = {
+    /**
+     * Merged
+     */
+    merged: Array<number>;
+    /**
+     * Failed
+     */
+    failed: {
+        [key: string]: string;
+    };
+    /**
+     * Sync Task Ids
+     */
+    sync_task_ids: Array<number>;
+};
+
+/**
+ * FacetDedupBatchSuggestions
+ *
+ * 「建议批量确认」: 大模型给过建议名、把握程度达到门槛的待审组.
+ */
+export type FacetDedupBatchSuggestions = {
+    /**
+     * Threshold
+     */
+    threshold: number;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Items
+     */
+    items: Array<FacetDedupReviewItem>;
+};
+
+/**
  * FacetDedupConfig
  *
  * 分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设.
@@ -3217,6 +3279,12 @@ export type FacetDedupConfig = {
      * 大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认
      */
     min_confidence?: number;
+    /**
+     * Batch Confirm Threshold
+     *
+     * 冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 (按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看
+     */
+    batch_confirm_threshold?: number;
     /**
      * Auto Merge
      *
@@ -23713,6 +23781,61 @@ export type ListFacetDedupReviewsResponses = {
 };
 
 export type ListFacetDedupReviewsResponse = ListFacetDedupReviewsResponses[keyof ListFacetDedupReviewsResponses];
+
+export type GetBatchSuggestionsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Kind
+         */
+        kind?: FacetKind | null;
+    };
+    url: '/api/facet-dedup-reviews/batch-suggestions';
+};
+
+export type GetBatchSuggestionsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetBatchSuggestionsError = GetBatchSuggestionsErrors[keyof GetBatchSuggestionsErrors];
+
+export type GetBatchSuggestionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetDedupBatchSuggestions;
+};
+
+export type GetBatchSuggestionsResponse = GetBatchSuggestionsResponses[keyof GetBatchSuggestionsResponses];
+
+export type BatchConfirmData = {
+    body: FacetDedupBatchConfirmRequest;
+    path?: never;
+    query?: never;
+    url: '/api/facet-dedup-reviews/batch-confirm';
+};
+
+export type BatchConfirmErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type BatchConfirmError = BatchConfirmErrors[keyof BatchConfirmErrors];
+
+export type BatchConfirmResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetDedupBatchConfirmResponse;
+};
+
+export type BatchConfirmResponse = BatchConfirmResponses[keyof BatchConfirmResponses];
 
 export type GetFacetDedupReviewSourcesData = {
     body?: never;

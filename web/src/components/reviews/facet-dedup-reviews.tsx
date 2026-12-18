@@ -18,6 +18,9 @@ import { useState } from "react";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
+  batchConfirmMutation,
+  getBatchSuggestionsOptions,
+  getBatchSuggestionsQueryKey,
   getConfigOptions,
   getFacetDedupReviewSourcesOptions,
   listFacetDedupReviewsOptions,
@@ -113,6 +116,50 @@ export function useFacetDedupPendingCount(): number {
 }
 
 const SORT_FIELDS = ["kind", "names", "verdict"] as const satisfies readonly FacetDedupSortField[];
+
+/** 建议批量确认: 大模型给过建议名、把握度达到门槛的待审组, 一键按建议名合并整批 (每组仍可单独撤销). */
+function BatchConfirmButton() {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const { data } = useQuery(getBatchSuggestionsOptions());
+  const run = useMutation({
+    ...batchConfirmMutation(),
+    onSuccess: (res) => {
+      const failed = Object.keys(res.failed).length;
+      notifications.show({
+        message: t("facetDedup.batch.done", { merged: res.merged.length, failed }),
+        color: failed > 0 ? "yellow" : "teal",
+      });
+    },
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: listFacetDedupReviewsQueryKey() });
+      void queryClient.invalidateQueries({ queryKey: getBatchSuggestionsQueryKey() });
+    },
+  });
+  const total = data?.total ?? 0;
+  if (total === 0) return null;
+  async function onClick() {
+    const ok = await confirm({
+      title: t("facetDedup.batch.confirmTitle"),
+      message: t("facetDedup.batch.confirmMessage", {
+        total,
+        threshold: Math.round((data?.threshold ?? 0.9) * 100),
+      }),
+      confirmLabel: t("facetDedup.batch.confirm"),
+    });
+    if (ok) run.mutate({ body: {} });
+  }
+  return (
+    <Button size="xs" variant="light" loading={run.isPending} onClick={() => void onClick()}>
+      {t("facetDedup.batch.button", { total })}
+    </Button>
+  );
+}
 
 /** 分类重名审核: 查重任务拿不准的几组写法, 以及已合并组的历史 (可撤销). */
 export function FacetDedupReviews() {
@@ -298,7 +345,14 @@ export function FacetDedupReviews() {
           }}
         />
       }
-      toolbar={view === "pending" ? <RejudgeButton kind="facet_dedup" /> : undefined}
+      toolbar={
+        view === "pending" ? (
+          <Group gap="xs">
+            <BatchConfirmButton />
+            <RejudgeButton kind="facet_dedup" />
+          </Group>
+        ) : undefined
+      }
       empty={items.length === 0 && !isLoading}
       emptyMessage={t(view === "pending" ? "facetDedup.emptyPending" : "facetDedup.emptyHistory")}
       page={page}

@@ -325,6 +325,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     # --- 分类查重 ---
     "facet_dedup.min_confidence": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
     "facet_dedup.auto_merge": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
+    "facet_dedup.batch_confirm_threshold": (
+        "tests/api/test_facet_dedup_reviews.py::test_batch_suggestions_list_only_high_confidence_llm_groups_and_confirm_merges_them",
+    ),
     "facet_dedup.sync_nfo": (
         f"{_FACET_DEDUP}::test_same_key_groups_merge_without_llm",
         f"{_FACET_DEDUP}::test_sync_nfo_off_queues_nothing",

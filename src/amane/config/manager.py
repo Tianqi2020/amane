@@ -2577,6 +2577,15 @@ class FacetDedupConfig(SettingsModel):
     min_confidence: float = Field(
         default=0.8, ge=0, le=1, description="大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认"
     )
+    batch_confirm_threshold: float = Field(  # (fork)
+        default=0.9,
+        ge=0,
+        le=1,
+        description=(
+            "冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 "
+            "(按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看"
+        ),
+    )
     auto_merge: bool = Field(
         default=True,
         description=(

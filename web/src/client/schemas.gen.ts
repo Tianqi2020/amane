@@ -5465,6 +5465,106 @@ export const FacetDedupAutoKindSchema = {
     ]
 } as const;
 
+export const FacetDedupBatchConfirmRequestSchema = {
+    properties: {
+        kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FacetKind'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '只处理这一类; 空表示全部分类'
+        },
+        ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ids',
+            description: '只确认这几组 (须是当前的建议批量确认项); 空表示全部'
+        },
+        reorganize: {
+            type: 'boolean',
+            title: 'Reorganize',
+            description: '同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'FacetDedupBatchConfirmRequest'
+} as const;
+
+export const FacetDedupBatchConfirmResponseSchema = {
+    properties: {
+        merged: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Merged'
+        },
+        failed: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Failed'
+        },
+        sync_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Sync Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'merged',
+        'failed',
+        'sync_task_ids'
+    ],
+    title: 'FacetDedupBatchConfirmResponse'
+} as const;
+
+export const FacetDedupBatchSuggestionsSchema = {
+    properties: {
+        threshold: {
+            type: 'number',
+            title: 'Threshold'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/FacetDedupReviewItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'threshold',
+        'total',
+        'items'
+    ],
+    title: 'FacetDedupBatchSuggestions',
+    description: '「建议批量确认」: 大模型给过建议名、把握程度达到门槛的待审组.'
+} as const;
+
 export const FacetDedupConfigSchema = {
     properties: {
         min_confidence: {
@@ -5474,6 +5574,14 @@ export const FacetDedupConfigSchema = {
             title: 'Min Confidence',
             description: '大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认',
             default: 0.8
+        },
+        batch_confirm_threshold: {
+            type: 'number',
+            maximum: 1,
+            minimum: 0,
+            title: 'Batch Confirm Threshold',
+            description: '冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 (按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看',
+            default: 0.9
         },
         auto_merge: {
             type: 'boolean',
@@ -12316,6 +12424,7 @@ export const HotSettingsSchema = {
             $ref: '#/components/schemas/FacetDedupConfig',
             default: {
                 min_confidence: 0.8,
+                batch_confirm_threshold: 0.9,
                 auto_merge: true,
                 sync_nfo: true,
                 actor_name_check: true,

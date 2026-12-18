@@ -334,6 +334,13 @@
       "inferred": "Inferred (the field's primary site):",
       "inferredHint": "No site snapshot contains this spelling (nor an original rewritten into it by an alias rule or translation); only the site the field was mainly taken from is known",
       "loadFailed": "Failed to load sources"
+    },
+    "batch": {
+      "button": "Confirm suggested ({{total}})",
+      "confirmTitle": "Confirm suggested merges",
+      "confirmMessage": "Merge {{total}} groups the model is at least {{threshold}}% sure about, each under its suggested name. Every merge is recorded and can be undone one by one from History.",
+      "confirm": "Merge all",
+      "done": "Merged {{merged}} groups, {{failed}} could not be merged (left pending)"
     }
   },
   "retry": {
