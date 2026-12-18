@@ -44,6 +44,7 @@ from .organize_history import OrganizeHistoryRepoMixin
 from .organize_intents import OrganizeIntentsRepoMixin
 from .orphans import ORPHAN_KINDS, OrphanCleanupBusy, OrphanEntity, OrphanKindScan, OrphansRepoMixin
 from .performer_flags import PerformerFlagsRepoMixin, StoredFlag  # (fork)
+from .pinned_urls import PinnedUrlsRepoMixin  # (fork)
 from .post_batch_dedup import PostBatchDedupRepoMixin  # (fork)
 from .provenance import ProvenanceCounts, ProvenanceRepoMixin, StageCounts, StageEntry, StaleRow
 from .rescue_failures import RescueFailuresRepoMixin, RescueOutcome, RescueRecordResult  # (fork)
@@ -124,6 +125,7 @@ __all__ = [
     "OrphanKindScan",
     "OrphansRepoMixin",
     "PerformerFlagsRepoMixin",
+    "PinnedUrlsRepoMixin",  # (fork)
     "PostBatchDedupRepoMixin",  # (fork)
     "ProvenanceCounts",
     "ProvenanceRepoMixin",

@@ -38,6 +38,7 @@ READ_ONLY_CALLEES = {
     "build_file_witness",
     "hold_values_for_pending_identity",
     "library_preferred_ids",
+    "pinned_for_scrape",  # (fork) 只读用户指定的详情页
 }
 """把 ``self._repo`` 交进去、但只读库 (查证据、回退取值只改内存里的结果) 的函数."""
 WRITERS = {
