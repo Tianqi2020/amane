@@ -2832,6 +2832,30 @@
   "reason": "宣传词 (DMM 的「有试看视频」标记, 不是内容分类); F44"
  },
  {
+  "alias": "特典版·MGS",
+  "action": "keep",
+  "code": null,
+  "keep_name": "特典版·MGS",
+  "confidence": 1.0,
+  "reason": "商品版次标签: MGS 独有的特典版 (程序自己写入, 不是来源站的分类)"
+ },
+ {
+  "alias": "特典版·DMM",
+  "action": "keep",
+  "code": null,
+  "keep_name": "特典版·DMM",
+  "confidence": 1.0,
+  "reason": "商品版次标签: DMM 的特典版商品 (程序自己写入, 不是来源站的分类)"
+ },
+ {
+  "alias": "合集",
+  "action": "keep",
+  "code": null,
+  "keep_name": "合集",
+  "confidence": 1.0,
+  "reason": "版次标签: 合集 / 总集编 (标题有合集关键词且 4 小时以上, 程序自己写入, 不是来源站的分类)"
+ },
+ {
   "alias": "特典版",
   "action": "keep",
   "code": null,

@@ -6,7 +6,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...aggregate.reconcile import base_site
-from ...aggregate.unmask import SourceGrade, UnmaskSpan, is_plain_fill, original_sha256
+from ...aggregate.unmask import SourceGrade, UnmaskSpan, UnmaskStatus, is_plain_fill, original_sha256
 from ...aggregate.unmask_tags import TagRestoreItem
 from ...db.models import SortOrder, UnmaskDecision, UnmaskRecord
 from ...db.repos import UnmaskDecisionInput, UnmaskRecordRow
@@ -17,7 +17,13 @@ from ...handlers.models import CacheKind, ScrapePart, ScrapePayload
 from ...parsing import ContentType
 from ..deps import ConfigDep, RepoDep
 from ..models.unmask_records import (
+    UnmaskDecisionRequestItem,
     UnmaskDecisionView,
+    UnmaskGroup,
+    UnmaskGroupFilm,
+    UnmaskGroupListResponse,
+    UnmaskGroupResolveRequest,
+    UnmaskGroupResolveResponse,
     UnmaskRecordItem,
     UnmaskRecordListResponse,
     UnmaskResolveRequest,
@@ -93,6 +99,102 @@ async def list_unmask_records(
         order=order,
     )
     return UnmaskRecordListResponse(items=await _items(repo, rows), total=total)
+
+
+GROUP_FILMS = 8
+GROUP_SCAN_PAGE = 200
+
+
+def _group_key(span: UnmaskSpan) -> str:
+    return span.masked + "|" + "/".join(sorted(span.options))
+
+
+async def _pending_spans(repo: RepoDep) -> dict[str, list[tuple[UnmaskRecordRow, UnmaskSpan]]]:
+    """所有待审的打码处 (标题 / 系列 / 简介的当前记录, 状态为待审), 按 ``_group_key`` 归组."""
+    groups: dict[str, list[tuple[UnmaskRecordRow, UnmaskSpan]]] = {}
+    offset = 0
+    while True:
+        rows, total = await repo.page_unmask_records(pending_only=True, offset=offset, limit=GROUP_SCAN_PAGE)
+        for row in rows:
+            if row.record.field is MetadataField.TAGS:
+                continue
+            for raw in row.record.spans:
+                span = UnmaskSpan.model_validate(raw)
+                if span.status is UnmaskStatus.REVIEW and span.options:
+                    groups.setdefault(_group_key(span), []).append((row, span))
+        offset += GROUP_SCAN_PAGE
+        if offset >= total:
+            return groups
+
+
+@router.get("/groups")
+async def list_unmask_groups(repo: RepoDep) -> UnmaskGroupListResponse:
+    """待审的打码处按「打码字 + 候选写法」归组 (处数多的在前): 一组一个操作, 见 ``POST /groups/resolve``."""
+    groups = await _pending_spans(repo)
+    items: list[UnmaskGroup] = []
+    for key, members in groups.items():
+        first = members[0][1]
+        suggestions = [s.suggestion for _r, s in members if s.suggestion]
+        films: dict[int, UnmaskGroupFilm] = {}
+        for row, _span in members:
+            films.setdefault(
+                row.record.metadata_id,
+                UnmaskGroupFilm(metadata_id=row.record.metadata_id, number=row.number, record_id=row.record.id or 0),
+            )
+        items.append(
+            UnmaskGroup(
+                key=key,
+                masked=first.masked,
+                options=list(first.options),
+                suggestion=max(set(suggestions), key=suggestions.count) if suggestions else None,
+                reasons=sorted({s.reason for _r, s in members if s.reason}),
+                count=len(members),
+                films=list(films.values())[:GROUP_FILMS],
+                sample_contexts=list(dict.fromkeys(s.context for _r, s in members))[:3],
+            )
+        )
+    items.sort(key=lambda g: (-g.count, g.key))
+    return UnmaskGroupListResponse(items=items, total=len(items))
+
+
+@router.post("/groups/resolve")
+async def resolve_unmask_group(req: UnmaskGroupResolveRequest, repo: RepoDep) -> UnmaskGroupResolveResponse:
+    """整组一次判定: 同一组里每一处都按同一个选择写人工判定 (第二层, 只追加, 与逐条判定同一路径), 并给涉及的影片排一次刮削.
+
+    ``fill`` 必须是组的候选写法之一."""
+    members = (await _pending_spans(repo)).get(req.key)
+    if not members:
+        raise HTTPException(status_code=404, detail="这一组已经没有待审的处了, 请刷新")
+    options = members[0][1].options
+    if req.action is UnmaskDecisionAction.FILL and req.fill not in options:
+        raise HTTPException(status_code=422, detail="填的字必须是这一组的候选写法之一")
+    if req.action is UnmaskDecisionAction.SKIP_CATEGORY:
+        raise HTTPException(status_code=422, detail="「这类不补」只用于标签")
+    by_record: dict[int, list[UnmaskSpan]] = {}
+    for row, span in members:
+        assert row.record.id is not None
+        by_record.setdefault(row.record.id, []).append(span)
+    spans_done = 0
+    failed: dict[int, str] = {}
+    done_records = 0
+    for record_id, spans in by_record.items():
+        decisions = [
+            UnmaskDecisionRequestItem(
+                start=span.start, masked=span.masked, action=req.action, fill=req.fill, note=req.note
+            )
+            for span in spans
+        ]
+        try:
+            await resolve_unmask_record(
+                record_id, UnmaskResolveRequest(decisions=decisions, rescrape=req.rescrape), repo
+            )
+        except HTTPException as exc:
+            failed[record_id] = str(exc.detail)
+            continue
+        done_records += 1
+        spans_done += len(spans)
+    logger.info("unmask group resolved", key=req.key, records=done_records, spans=spans_done, failed=len(failed))
+    return UnmaskGroupResolveResponse(records=done_records, spans=spans_done, failed=failed)
 
 
 @router.get("/tag-sources")

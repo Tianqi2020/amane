@@ -36,7 +36,9 @@ import structlog
 from ..aggregate.maker_composite import NormalizedMakers, parse_composite
 from ..aggregate.maker_composite import _key as _composite_key
 from ..aggregate.unmask import (
+    MAKER_SITES,
     MASK_CHARS,
+    STORE_SITES,
     Lexicon,
     UnmaskOptions,
     UnmaskStatus,
@@ -54,6 +56,7 @@ from ..db.repository import Repository
 from ..enums import Language, MetadataField, SiteName
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
 from ..net.errors import FailureReason, SourceError
+from ..observability import current
 from ..parsing import is_vr_tag
 from ..parsing.genre_canon import Outcome
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
@@ -435,6 +438,13 @@ def mask_candidates(
         if len(masked) + len(full) <= _MAX_CANDIDATE:
             found.append(MaskMatch(masked, full, False, reason))
     return found
+
+
+OFFICIAL_SERIES_SITES: frozenset[str] = frozenset(
+    str(site)
+    for site in (*STORE_SITES, *MAKER_SITES, SiteName.WAYBACK_DMM, SiteName.WAYBACK_OFFICIAL, SiteName.WAYBACK_MGSTAGE)
+)
+"""官方来源 (DMM / r18dev 是 DMM 镜像 / MGS / 片商官网, 含网页存档): 它们给出的系列名按真系列算; javdb / javbus 等第三方站推断的不算."""
 
 
 async def load_series_ids(
@@ -1334,13 +1344,26 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         for entity in await self._live(run):
             if entity.name in run.merged or frozenset([entity.name]) in declined:
                 continue  # 单名只认完全相同的驳回 (驳回 {A, B} 不代表 A 单独没问题)
-            problem = series_name_problem(
-                entity.name,
-                [SeriesFilm(n, t, a) for n, t, a in films.get(entity.name, [])],
-                is_known_series=bool(run.series_ids.get(entity.name)),
-            )
+            series_films = [SeriesFilm(n, t, a) for n, t, a in films.get(entity.name, [])]
+            known = bool(run.series_ids.get(entity.name))
+            problem = series_name_problem(entity.name, series_films, is_known_series=known)
             if problem is None:
                 continue
+            if len(series_films) == 1:
+                # 只有 1 部片: 官方来源 (按各站快照里逐字给出这个系列名判) 给了它就是真系列, 不提「片名当系列 / 过短」.
+                sites = await self._repo.facet_name_sites(FacetKind.SERIES, entity.name)
+                official = any(site.split(":", 1)[0] in OFFICIAL_SERIES_SITES for site in sites)
+                if (
+                    official
+                    and series_name_problem(entity.name, series_films, is_known_series=known, is_official=True) is None
+                ):
+                    continue
+                if not official:
+                    verdict = await self._official_supplement(run, entity.name)
+                    if verdict is True:
+                        continue
+                    if isinstance(verdict, str):
+                        problem = f"{verdict}; {problem}"
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=[entity.name],
@@ -1348,6 +1371,36 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
                 source=FacetDedupSource.RULE,
             )
             run.pending.append((draft, {entity.name: entity.count}))
+
+    async def _official_supplement(self, run: _Run, name: str) -> bool | str:
+        """官方来源漏收、别的来源补上的系列名: 官方这部片没给系列, 且同一片商 / 发行商下官方已有写法一致 (``variant_key`` 相同) 的系列 -> ``True``
+        (按真系列算, 记依据); 官方给了别的系列名 -> 冲突, 返回说明文字 (照旧提待审并带上冲突); 都不是 -> ``False``."""
+        studio, publisher, given = await self._repo.series_film_evidence(name)
+        official_given = {v for key, v in given.items() if key.split(":", 1)[0] in OFFICIAL_SERIES_SITES}
+        if official_given and variant_key(name) not in {variant_key(v) for v in official_given}:
+            return "与官方来源冲突 (官方给的系列: " + "、".join(sorted(official_given)) + ")"
+        if official_given:
+            return True  # 官方给的写法与它只差字形: 同一个系列
+        key = variant_key(name)
+        for other in await self._repo.list_facet_dedup_entities(run.kind):
+            if other.name == name or variant_key(other.name) != key:
+                continue
+            other_sites = await self._repo.facet_name_sites(FacetKind.SERIES, other.name)
+            if not any(site.split(":", 1)[0] in OFFICIAL_SERIES_SITES for site in other_sites):
+                continue
+            if any(
+                (studio is not None and studio == s) or (publisher is not None and publisher == p)
+                for s, p in await self._repo.series_makers(other.name)
+            ):
+                current().info(
+                    "series taken from a non-official source: official lists the same series under the same maker",
+                    series=name,
+                    official_series=other.name,
+                    studio=studio,
+                    publisher=publisher,
+                )
+                return True
+        return False
 
     async def _merge_composite_makers(
         self, run: _Run, entities: Sequence[FacetDedupEntity], declined: Sequence[frozenset[str]]

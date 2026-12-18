@@ -1461,6 +1461,7 @@ export type BrowserConfig = {
      * Failure Pause Threshold
      */
     failure_pause_threshold?: number;
+    corner_window?: CornerWindowConfig;
     /**
      * Failure Pause Minutes
      */
@@ -1982,6 +1983,47 @@ export type CookieTestResponse = {
 };
 
 /**
+ * CornerAnchor
+ *
+ * (fork) 「角落小窗」(过 Cloudflare 验证时临时开的小浏览器窗口) 贴主屏工作区的哪个角.
+ */
+export type CornerAnchor = 'bottom_right' | 'bottom_left' | 'top_right' | 'top_left';
+
+/**
+ * CornerWindowConfig
+ *
+ * (fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),
+ * 让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.
+ */
+export type CornerWindowConfig = {
+    /**
+     * Enabled
+     */
+    enabled?: boolean;
+    /**
+     * Sites
+     */
+    sites?: Array<string>;
+    anchor?: CornerAnchor;
+    /**
+     * Width
+     */
+    width?: number;
+    /**
+     * Height
+     */
+    height?: number;
+    /**
+     * Timeout Seconds
+     */
+    timeout_seconds?: number;
+    /**
+     * Idle Minutes
+     */
+    idle_minutes?: number;
+};
+
+/**
  * CostarDecisionResponse
  */
 export type CostarDecisionResponse = {
@@ -2027,6 +2069,94 @@ export type CostarEntry = {
     written?: {
         [key: string]: string;
     };
+};
+
+/**
+ * CostarGroup
+ *
+ * 待审共演按演员归组: 同一个名字出现在几部片里, 一次采纳 / 驳回处理整组.
+ */
+export type CostarGroup = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Count
+     */
+    count: number;
+    /**
+     * Reasons
+     */
+    reasons: Array<string>;
+    /**
+     * Groups
+     */
+    groups: Array<string>;
+    /**
+     * Films
+     */
+    films: Array<CostarGroupFilm>;
+};
+
+/**
+ * CostarGroupDecisionRequest
+ */
+export type CostarGroupDecisionRequest = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Action
+     */
+    action: 'adopt' | 'revoke';
+};
+
+/**
+ * CostarGroupDecisionResponse
+ */
+export type CostarGroupDecisionResponse = {
+    /**
+     * Action
+     */
+    action: 'adopt' | 'revoke';
+    /**
+     * Records
+     */
+    records: number;
+};
+
+/**
+ * CostarGroupFilm
+ */
+export type CostarGroupFilm = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string | null;
+    /**
+     * Record Id
+     */
+    record_id: number;
+};
+
+/**
+ * CostarGroupListResponse
+ */
+export type CostarGroupListResponse = {
+    /**
+     * Items
+     */
+    items: Array<CostarGroup>;
+    /**
+     * Total
+     */
+    total: number;
 };
 
 /**
@@ -3230,6 +3360,68 @@ export type FacetDedupActionResponse = {
 export type FacetDedupAutoKind = 'studio' | 'publisher' | 'series' | 'actor' | 'tag' | 'director';
 
 /**
+ * FacetDedupBatchConfirmRequest
+ */
+export type FacetDedupBatchConfirmRequest = {
+    /**
+     * 只处理这一类; 空表示全部分类
+     */
+    kind?: FacetKind | null;
+    /**
+     * Ids
+     *
+     * 只确认这几组 (须是当前的建议批量确认项); 空表示全部
+     */
+    ids?: Array<number> | null;
+    /**
+     * Reorganize
+     *
+     * 同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)
+     */
+    reorganize?: boolean;
+};
+
+/**
+ * FacetDedupBatchConfirmResponse
+ */
+export type FacetDedupBatchConfirmResponse = {
+    /**
+     * Merged
+     */
+    merged: Array<number>;
+    /**
+     * Failed
+     */
+    failed: {
+        [key: string]: string;
+    };
+    /**
+     * Sync Task Ids
+     */
+    sync_task_ids: Array<number>;
+};
+
+/**
+ * FacetDedupBatchSuggestions
+ *
+ * 「建议批量确认」: 大模型给过建议名、把握程度达到门槛的待审组.
+ */
+export type FacetDedupBatchSuggestions = {
+    /**
+     * Threshold
+     */
+    threshold: number;
+    /**
+     * Total
+     */
+    total: number;
+    /**
+     * Items
+     */
+    items: Array<FacetDedupReviewItem>;
+};
+
+/**
  * FacetDedupConfig
  *
  * 分类重名查重 (片商 / 发行商 / 系列 / 演员 / 标签 / 导演); 大模型凭据沿用 ``nfo_import``, 不另设.
@@ -3241,6 +3433,12 @@ export type FacetDedupConfig = {
      * 大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认
      */
     min_confidence?: number;
+    /**
+     * Batch Confirm Threshold
+     *
+     * 冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 (按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看
+     */
+    batch_confirm_threshold?: number;
     /**
      * Auto Merge
      *
@@ -3640,6 +3838,10 @@ export type FacetNameBrief = {
     inferred_sources: {
         [key: string]: number;
     };
+    /**
+     * Films
+     */
+    films?: Array<FacetNameFilmItem>;
 };
 
 /**
@@ -11434,7 +11636,7 @@ export type OrphanCleanupRequest = {
     /**
      * Kinds
      *
-     * 要处理的种类 (actor / director / tag / studio / publisher / series); 缺省为全部
+     * 要处理的种类 (actor / director / tag / studio / publisher (发行商 / 厂牌) / series); 缺省为全部
      */
     kinds?: Array<FacetKind> | null;
 };
@@ -11461,6 +11663,12 @@ export type OrphanCleanupResponse = {
      * 删除前生成的数据库备份路径; dry_run 时为空
      */
     backup?: string | null;
+    /**
+     * Archive
+     *
+     * 被删实体的整行留档 (jsonl, 每行一个实体, 可据此追溯或重建); dry_run 时为空
+     */
+    archive?: string | null;
 };
 
 /**
@@ -20538,6 +20746,121 @@ export type UnmaskDecisionView = {
 };
 
 /**
+ * UnmaskGroup
+ *
+ * 待审的打码处按「打码字 + 候选写法」归成一组: 同一组里的处候选相同, 一次填同一个字就全部处理.
+ */
+export type UnmaskGroup = {
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Masked
+     */
+    masked: string;
+    /**
+     * Options
+     */
+    options: Array<string>;
+    /**
+     * Suggestion
+     */
+    suggestion: string | null;
+    /**
+     * Reasons
+     */
+    reasons: Array<string>;
+    /**
+     * Count
+     */
+    count: number;
+    /**
+     * Films
+     */
+    films: Array<UnmaskGroupFilm>;
+    /**
+     * Sample Contexts
+     */
+    sample_contexts: Array<string>;
+};
+
+/**
+ * UnmaskGroupFilm
+ */
+export type UnmaskGroupFilm = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Record Id
+     */
+    record_id: number;
+};
+
+/**
+ * UnmaskGroupListResponse
+ */
+export type UnmaskGroupListResponse = {
+    /**
+     * Items
+     */
+    items: Array<UnmaskGroup>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * UnmaskGroupResolveRequest
+ */
+export type UnmaskGroupResolveRequest = {
+    /**
+     * Key
+     */
+    key: string;
+    action: UnmaskDecisionAction;
+    /**
+     * Fill
+     */
+    fill?: string | null;
+    /**
+     * Note
+     */
+    note?: string | null;
+    /**
+     * Rescrape
+     */
+    rescrape?: boolean;
+};
+
+/**
+ * UnmaskGroupResolveResponse
+ */
+export type UnmaskGroupResolveResponse = {
+    /**
+     * Records
+     */
+    records: number;
+    /**
+     * Spans
+     */
+    spans: number;
+    /**
+     * Failed
+     */
+    failed: {
+        [key: string]: string;
+    };
+};
+
+/**
  * UnmaskMethod
  */
 export type UnmaskMethod = 'source' | 'lexicon' | 'context' | 'rule' | 'evidence' | 'llm' | 'manual';
@@ -24017,6 +24340,61 @@ export type ListFacetDedupReviewsResponses = {
 
 export type ListFacetDedupReviewsResponse = ListFacetDedupReviewsResponses[keyof ListFacetDedupReviewsResponses];
 
+export type GetBatchSuggestionsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Kind
+         */
+        kind?: FacetKind | null;
+    };
+    url: '/api/facet-dedup-reviews/batch-suggestions';
+};
+
+export type GetBatchSuggestionsErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetBatchSuggestionsError = GetBatchSuggestionsErrors[keyof GetBatchSuggestionsErrors];
+
+export type GetBatchSuggestionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetDedupBatchSuggestions;
+};
+
+export type GetBatchSuggestionsResponse = GetBatchSuggestionsResponses[keyof GetBatchSuggestionsResponses];
+
+export type BatchConfirmData = {
+    body: FacetDedupBatchConfirmRequest;
+    path?: never;
+    query?: never;
+    url: '/api/facet-dedup-reviews/batch-confirm';
+};
+
+export type BatchConfirmErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type BatchConfirmError = BatchConfirmErrors[keyof BatchConfirmErrors];
+
+export type BatchConfirmResponses = {
+    /**
+     * Successful Response
+     */
+    200: FacetDedupBatchConfirmResponse;
+};
+
+export type BatchConfirmResponse = BatchConfirmResponses[keyof BatchConfirmResponses];
+
 export type GetFacetDedupReviewSourcesData = {
     body?: never;
     path: {
@@ -24025,7 +24403,12 @@ export type GetFacetDedupReviewSourcesData = {
          */
         review_id: number;
     };
-    query?: never;
+    query?: {
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
     url: '/api/facet-dedup-reviews/{review_id}/sources';
 };
 
@@ -24193,6 +24576,47 @@ export type ListCostarRecordsResponses = {
 };
 
 export type ListCostarRecordsResponse = ListCostarRecordsResponses[keyof ListCostarRecordsResponses];
+
+export type ListCostarGroupsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/costars/groups';
+};
+
+export type ListCostarGroupsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CostarGroupListResponse;
+};
+
+export type ListCostarGroupsResponse = ListCostarGroupsResponses[keyof ListCostarGroupsResponses];
+
+export type DecideCostarGroupData = {
+    body: CostarGroupDecisionRequest;
+    path?: never;
+    query?: never;
+    url: '/api/costars/groups/decide';
+};
+
+export type DecideCostarGroupErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DecideCostarGroupError = DecideCostarGroupErrors[keyof DecideCostarGroupErrors];
+
+export type DecideCostarGroupResponses = {
+    /**
+     * Successful Response
+     */
+    200: CostarGroupDecisionResponse;
+};
+
+export type DecideCostarGroupResponse = DecideCostarGroupResponses[keyof DecideCostarGroupResponses];
 
 export type AdoptCostarRecordData = {
     body?: never;
@@ -25632,6 +26056,47 @@ export type ListUnmaskRecordsResponses = {
 };
 
 export type ListUnmaskRecordsResponse = ListUnmaskRecordsResponses[keyof ListUnmaskRecordsResponses];
+
+export type ListUnmaskGroupsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/unmask-records/groups';
+};
+
+export type ListUnmaskGroupsResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnmaskGroupListResponse;
+};
+
+export type ListUnmaskGroupsResponse = ListUnmaskGroupsResponses[keyof ListUnmaskGroupsResponses];
+
+export type ResolveUnmaskGroupData = {
+    body: UnmaskGroupResolveRequest;
+    path?: never;
+    query?: never;
+    url: '/api/unmask-records/groups/resolve';
+};
+
+export type ResolveUnmaskGroupErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveUnmaskGroupError = ResolveUnmaskGroupErrors[keyof ResolveUnmaskGroupErrors];
+
+export type ResolveUnmaskGroupResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnmaskGroupResolveResponse;
+};
+
+export type ResolveUnmaskGroupResponse = ResolveUnmaskGroupResponses[keyof ResolveUnmaskGroupResponses];
 
 export type UnmaskTagSourcesData = {
     body?: never;

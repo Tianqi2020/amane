@@ -339,13 +339,12 @@
       "status": {
         "current": "Current",
         "stale_values": "Values changed",
-        "unknown": "Unchecked",
+        "unknown": "",
         "stale_settings": "Settings changed",
         "sources_changed_only": "Only sources changed",
         "no_basis": "No basis",
         "metadata_gone": "Movie gone",
-        "lineage_unavailable": "Lineage unavailable",
-        "unknown": ""
+        "lineage_unavailable": "Lineage unavailable"
       },
       "fields": {
         "number": "Number",
@@ -377,6 +376,48 @@
       },
       "needsRewrite": "Needs rewrite: {{fields}}",
       "needsRewriteSettings": "Needs rewrite: NFO settings changed"
+    }
+  },
+  "orphans": {
+    "title": "Remove empty entries",
+    "hint": "Series, actors, directors, studios, publishers (labels) and tags with no film attached. Preview lists what would go without changing anything; Delete asks for confirmation first. Anything the user touched (favorites, alias rules, locked fields, person data, performer-flagged actors, ...) is kept and counted under Kept. The database is backed up first and the deleted rows are saved as jsonl under the data directory's archive folder.",
+    "kinds": {
+      "series": "Series",
+      "actor": "Actors",
+      "director": "Directors",
+      "studio": "Studios",
+      "publisher": "Publishers / labels",
+      "tag": "Tags"
+    },
+    "preview": "Preview",
+    "delete": "Delete",
+    "busy": "Tasks are running; wait for the queue to empty",
+    "failed": "Removing empty entries failed",
+    "none": "No empty entries to remove",
+    "confirmTitle": "Delete empty entries",
+    "confirmBody": "This deletes {{total}} entries that have no film attached ({{lines}}). The database is backed up and the deleted rows archived first, but this cannot be undone from the UI. Continue?",
+    "done": "Deleted {{total}} empty entries.",
+    "archive": "Archive: {{path}}.",
+    "backup": "Backup: {{path}}.",
+    "truncated": "{{total}} in total",
+    "columns": {
+      "kind": "Kind",
+      "willDelete": "Will delete",
+      "deleted": "Deleted",
+      "protected": "Kept (no film, but user-touched)",
+      "names": "Names"
+    },
+    "protect": {
+      "favorite": "Favorite",
+      "facet_rule": "Alias / block rule",
+      "facet_dedup_review": "Dedup review",
+      "user_tag": "User tag",
+      "locked_fields": "Locked fields",
+      "aliases": "Has aliases",
+      "actor_push": "Pushed",
+      "person_data": "Person data",
+      "series_catalog": "Series catalog link",
+      "performer_flag": "Performer flag"
     }
   }
 }
