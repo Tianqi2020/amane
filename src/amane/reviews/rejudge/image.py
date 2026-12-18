@@ -37,6 +37,7 @@ from ...media.cover_hash import LOW_RESOLUTION_SHORT_SIDE, MISMATCH_DISTANCE, Co
 from ...media.cover_orient import Lift, Size, cached_sizes, comparable, find_lift
 from ...media.cover_ratio import short_hash
 from ...media.cover_watermark import is_watermarked_url
+from ...media.dmm_dvd_cover import film_edition_suffix, names_edition_product
 from ...media.placeholders import is_placeholder_url
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
@@ -105,6 +106,7 @@ def judge_image(
     thumb_urls: Sequence[str] | None,
     keep_existing: bool,
     number: str | None = None,
+    edition_suffix: str | None = None,
     plan: LiftPlan | LiftBlocked | None = None,
 ) -> tuple[RejudgeOutcome, str]:
     """一条封面待审的离线判定: (结果, 理由). ``thumb_urls`` 为 ``None`` 表示影片已不存在.
@@ -142,8 +144,15 @@ def judge_image(
             return RejudgeOutcome.WITHDRAW, f"主选封面短边 {side} 像素, 不低于现行阈值 {LOW_RESOLUTION_SHORT_SIDE}"
         return RejudgeOutcome.KEEP, f"主选封面短边 {side} 像素, 仍低于阈值 {LOW_RESOLUTION_SHORT_SIDE}"
     # 探测来的封面身份没有依据 (刮削时标了 ``unverified``): 不自证, 照常按距离重判
+    # (与刮削时的自证同口径, 见 ``handlers/cover_review``: 封面网址带番号, 或是这部片这个版次的 DMM 商品图 ``names_edition_product``)
+    primary_url = str(primary.get("url"))
     self_identified = (
-        bool(number) and url_names_number(str(primary.get("url")), number or "") and not primary.get(UNVERIFIED_KEY)
+        bool(number)
+        and (
+            url_names_number(primary_url, number or "")
+            or names_edition_product(primary_url, number or "", edition_suffix)
+        )
+        and not primary.get(UNVERIFIED_KEY)
     )
     if self_identified and review.kind in (ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS):
         return RejudgeOutcome.WITHDRAW, SELF_IDENTIFIED_NOTE
@@ -377,7 +386,14 @@ async def plan_cover_lift(
     head = f"主选封面是竖图 ({lift.front_size[0]}x{lift.front_size[1]}), 后面有横图"
     # 新主选与同类候选 (别站封面) 要对得上; 没有同类候选就无从比, 不拦
     unverified = {str(c.get("url")) for r in rows for c in r.candidates if c.get(UNVERIFIED_KEY)}
-    self_identified = bool(meta.number) and url_names_number(lift.url, meta.number) and lift.url not in unverified
+    self_identified = (
+        bool(meta.number)
+        and (
+            url_names_number(lift.url, meta.number)
+            or names_edition_product(lift.url, meta.number, film_edition_suffix(meta.number, meta.raw))
+        )
+        and lift.url not in unverified
+    )
     peers = {
         str(c.get("url")): size
         for r in rows
@@ -450,6 +466,7 @@ class ImageRejudger(RowRejudger):
                 thumb_urls=list(meta.thumb_urls) if meta is not None else None,
                 keep_existing=keep_existing,
                 number=meta.number if meta is not None else None,
+                edition_suffix=film_edition_suffix(meta.number, meta.raw) if meta is not None else None,
                 plan=plan,
             )
             detail: dict[str, Any] = {"kind": row.kind.value, "metadata_id": row.metadata_id}

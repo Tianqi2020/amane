@@ -26,6 +26,7 @@ ACTOR_MIN_INDEPENDENT_SOURCES = 2
 #   avbase / javdb / theporndb 的演员来源与影片来源同名, 本来就在一组; wikipedia / gfriends 没有影片来源.
 _SITE_GROUPS = {
     "dmm": "dmm",
+    "dmm_probed": "dmm_probed",  # 按 DVD 商品图规律探测来的封面 (media/dmm_dvd_cover): 自成一组, 不替 dmm 投票也不并入 dmm
     "r18dev": "dmm",
     "wayback_dmm": "dmm",
     "wayback_official": "official",
