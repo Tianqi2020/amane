@@ -2805,3 +2805,23 @@ def test_mask_fill_ignores_text_before_a_leading_mask() -> None:
     assert pattern is not None
     assert _fill(pattern, "【新作】 町内キャンプNTR 夏") == "町内"
     assert _fill(pattern, "町内 キャンプNTR") == "町内"
+
+
+@pytest.mark.asyncio
+async def test_single_film_series_given_by_an_official_source_is_not_flagged(repo: Repository) -> None:
+    """ATID-361: 系列名取自官方来源 (r18dev / DMM 镜像), 按真系列; STSK-040: 只有 javdb 推断, 照旧提待审."""
+    from amane.db.models import Series
+
+    films = [
+        ("ATID-361", "夫の目の前で犯され続けた私", "official-ish", {"r18dev:jp": {"series": "夫の目の前で犯され続けた私"}}),
+        ("STSK-040", "隣の人妻と過ごした夏休み", "third-party", {"javdb": {"series": "隣の人妻と過ごした夏休み"}}),
+    ]
+    async with repo._write_session() as session:
+        for _n, series, _t, _r in films:
+            session.add(Series(name=series))
+        for number, series, _t, raw in films:
+            session.add(Metadata(number=number, series=series, title=f"{series} 山田", actors=["山田"], raw=raw))
+        await session.commit()
+    await _series_run(repo, auto_merge=True)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.names for r in rows if len(r.names) == 1] == [["隣の人妻と過ごした夏休み"]]

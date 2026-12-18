@@ -66,3 +66,13 @@ def test_title_rule_needs_one_film_and_close_length() -> None:
     assert series_name_problem("同じ題名", films) is None  # 多部共用: 真系列
     assert series_name_problem("題名がとても", [_film("A-1", "題名がとても長い別の作品です")]) is None  # 长度差太大
     assert series_name_problem("同じ", [_film("A-1", "同じ題名がとても長い作品")]) is None
+
+
+def test_official_given_series_is_a_real_series() -> None:
+    """官方来源给了这个系列名 (ATID-361 这类), 只有 1 部片也不提; 第三方推断的 (STSK-040 这类) 照旧提."""
+    films = [_film("ATID-361", "ATID-361 夫の目の前で犯され続けた私 鈴木", "鈴木")]
+    assert series_name_problem("夫の目の前で犯され続けた私", films) is not None
+    assert series_name_problem("夫の目の前で犯され続けた私", films, is_official=True) is None
+    assert series_name_problem("B", [_film("X-1", "何か")], is_official=True) is None
+    # 番号形状不因官方放过
+    assert "番号" in (series_name_problem("SSIS-001", [_film("SSIS-001", "なにか")], is_official=True) or "")

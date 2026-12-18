@@ -36,7 +36,9 @@ import structlog
 from ..aggregate.maker_composite import NormalizedMakers, parse_composite
 from ..aggregate.maker_composite import _key as _composite_key
 from ..aggregate.unmask import (
+    MAKER_SITES,
     MASK_CHARS,
+    STORE_SITES,
     Lexicon,
     UnmaskOptions,
     UnmaskStatus,
@@ -435,6 +437,13 @@ def mask_candidates(
         if len(masked) + len(full) <= _MAX_CANDIDATE:
             found.append(MaskMatch(masked, full, False, reason))
     return found
+
+
+OFFICIAL_SERIES_SITES: frozenset[str] = frozenset(
+    str(site)
+    for site in (*STORE_SITES, *MAKER_SITES, SiteName.WAYBACK_DMM, SiteName.WAYBACK_OFFICIAL, SiteName.WAYBACK_MGSTAGE)
+)
+"""官方来源 (DMM / r18dev 是 DMM 镜像 / MGS / 片商官网, 含网页存档): 它们给出的系列名按真系列算; javdb / javbus 等第三方站推断的不算."""
 
 
 async def load_series_ids(
@@ -1334,13 +1343,17 @@ class FacetDedupHandler(TaskHandler[FacetDedupPayload, FacetDedupResult]):
         for entity in await self._live(run):
             if entity.name in run.merged or frozenset([entity.name]) in declined:
                 continue  # 单名只认完全相同的驳回 (驳回 {A, B} 不代表 A 单独没问题)
-            problem = series_name_problem(
-                entity.name,
-                [SeriesFilm(n, t, a) for n, t, a in films.get(entity.name, [])],
-                is_known_series=bool(run.series_ids.get(entity.name)),
-            )
+            series_films = [SeriesFilm(n, t, a) for n, t, a in films.get(entity.name, [])]
+            known = bool(run.series_ids.get(entity.name))
+            problem = series_name_problem(entity.name, series_films, is_known_series=known)
             if problem is None:
                 continue
+            if len(series_films) == 1:
+                # 只有 1 部片: 官方来源 (按各站快照里逐字给出这个系列名判) 给了它就是真系列, 不提「片名当系列 / 过短」.
+                sites = await self._repo.facet_name_sites(FacetKind.SERIES, entity.name)
+                if any(site.split(":", 1)[0] in OFFICIAL_SERIES_SITES for site in sites):
+                    if series_name_problem(entity.name, series_films, is_known_series=known, is_official=True) is None:
+                        continue
             draft = FacetGroupDraft(
                 kind=run.kind,
                 names=[entity.name],
