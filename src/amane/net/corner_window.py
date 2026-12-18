@@ -1,0 +1,442 @@
+"""(fork) 「角落小窗」过盾: Cloudflare 的验证后台过不去时, 在屏幕角落临时开一个小浏览器窗口让验证自己通过, 拿到凭证后关窗, 之后直连复用.
+
+背景 (2026-12-17/18 实测): JavLibrary 的验证页内嵌 Cloudflare Turnstile; 无头 patchright / camoufox、NAS 上的 solver 都过不去 (NAS 报
+``Tier 3 cloudflare-persistent``), 推断过盾凭证绑定了有界面浏览器的指纹. 有窗口的 camoufox 在窗口可见且在前台时约 10 秒自己过, 放到屏外或隐藏桌面就停在要人点的勾选框
+(自动点勾选框 = 自动完成人机验证, 不做). 所以这里只做一件事: 需要时开一个贴着屏幕角落的小窗, 用 ``forum.offscreen`` 的守护 (``SWP_NOACTIVATE`` /
+``SetWindowPlacement`` + ``SW_SHOWNOACTIVATE``, 不激活) 把它放在设置里的角落与大小, 过了验证就关窗.
+
+流程 (``CornerWindowBackend.fetch``, 由 ``BrowserPool`` 在后端链之前调用):
+
+1. 该来源已有凭证 (``cf_clearance`` + 浏览器 UA + 同来源 cookie): 用 curl_cffi 按 UA 所属浏览器族的 TLS 指纹直连取页, 200 且不是挑战页就返回; 403 / 503 / 挑战页作废凭证.
+2. 没有 (或刚作废): 每来源一把锁, 同一时刻只开一个窗. 开窗前依次判定 -- 冷却中 (失败后 2 分钟、上次开窗后 1 分钟内不再开) / 不可用 (非 Windows、没装 camoufox: 交回后端链) /
+   配置目录被登录窗口占用 / 用户在用电脑或锁屏 (``launch_blocker``): 这两种「没发请求」的推迟用 ``browser_paused`` 失败返回, 不计入失败暂停也不算站点故障.
+3. 开窗: 与该站「登录窗口」同一份持久配置 (登录态、指纹一致), 打开目标页, 轮询到挑战消失 (时限 ``timeout_seconds``), 取 cookie 与 UA 存成凭证, 返回页面正文, 关窗.
+   超时 / 启动失败返回带固定错误码的失败 (消息以 ``corner_xxx:`` 开头), 记 warning 日志, 进入冷却; ``BrowserPool`` 把它计入按来源失败暂停 (Q229).
+
+错误码 (``CornerCode``): ``corner_timeout`` / ``corner_launch_failed`` / ``corner_cooldown`` (计入失败暂停); ``corner_profile_busy`` / ``corner_deferred_user_active`` /
+``corner_deferred_locked`` (推迟, 没发请求); ``corner_unavailable`` (本机跑不了, 交回后端链).
+
+凭证只在内存里 (不落盘、不进日志: 日志只记 cookie 个数).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import sys
+import time
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+import structlog
+from curl_cffi import CurlError
+
+from ..enums import ForumWindowMode
+from ..forum.errors import StopReason
+from ..forum.offscreen import DEFAULT_CORNER, CornerSpec, WindowGate, launch_blocker
+from .backends import module_available
+from .browser import (
+    _CLEARANCE_INVALID_STATUSES,
+    _CLEARANCE_TIMEOUT_CAP_S,
+    _curl_clearance_fetch,
+    clearance_impersonate,
+    filter_clearance_cookies,
+)
+from .errors import BROWSER_PAUSED_DETAIL, FailureKind, FailureReason, RequestFailure, classify_block
+from .login_window import claim_profile, login_window_running, release_profile
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+    from contextlib import AbstractAsyncContextManager
+    from pathlib import Path
+
+    from ..config.manager import CornerWindowConfig
+
+logger = structlog.get_logger()
+
+FAILURE_COOLDOWN_S = 120.0
+"""开窗失败 (超时、启动失败) 之后这么久不再开窗: 立刻返回 ``corner_cooldown`` 失败, 不拖影片."""
+REOPEN_MIN_S = 60.0
+"""上一次开窗 (成功也算) 之后这么久内不再开: 凭证刚拿到就又失效说明出口 / 指纹对不上, 反复开窗没用."""
+POLL_INTERVAL_S = 1.0
+_BROWSER_LAUNCH_TIMEOUT_MS = 60_000
+
+
+class CornerCode(StrEnum):
+    """角落小窗的固定错误码; 失败消息以 ``<码>:`` 开头, 日志的 ``code`` 字段同值."""
+
+    TIMEOUT = "corner_timeout"
+    LAUNCH_FAILED = "corner_launch_failed"
+    COOLDOWN = "corner_cooldown"
+    PROFILE_BUSY = "corner_profile_busy"
+    DEFERRED_USER_ACTIVE = "corner_deferred_user_active"
+    DEFERRED_LOCKED = "corner_deferred_locked"
+    UNAVAILABLE = "corner_unavailable"
+
+
+@dataclass(frozen=True, slots=True)
+class CornerWindowSettings:
+    enabled: bool = True
+    sites: frozenset[str] = frozenset({"javlibrary"})
+    corner: CornerSpec = DEFAULT_CORNER
+    timeout_s: float = 90.0
+    idle_minutes: int = 0
+
+    @classmethod
+    def from_config(cls, config: CornerWindowConfig) -> CornerWindowSettings:
+        return cls(
+            enabled=config.enabled,
+            sites=frozenset(config.sites),
+            corner=CornerSpec(config.width, config.height, config.anchor),
+            timeout_s=float(config.timeout_seconds),
+            idle_minutes=config.idle_minutes,
+        )
+
+
+type CornerLauncher = Callable[[Path, str | None, CornerSpec], AbstractAsyncContextManager[Any]]
+"""``(配置目录, 代理, 角落)`` -> 异步上下文管理器, 进入得到持久 context, 退出关闭浏览器 (并恢复登录窗口用的窗口位置). 测试注入假实现."""
+
+type CornerFetcher = Callable[
+    [str, str, Mapping[str, str], str, str | None, float], Awaitable[tuple[int, str, str | None]]
+]
+
+
+def failure_message(code: CornerCode, detail: str = "") -> str:
+    return f"{code}: {detail}" if detail else str(code)
+
+
+def corner_code_of(failure: RequestFailure | None) -> CornerCode | None:
+    """失败是不是角落小窗产生的 (按消息开头的固定错误码认)."""
+    if failure is None:
+        return None
+    for code in CornerCode:
+        if failure.message.startswith(f"{code}"):
+            return code
+    return None
+
+
+def is_deferral(failure: RequestFailure | None) -> bool:
+    """没发请求的推迟 (不计入失败暂停)."""
+    return failure is not None and failure.message == BROWSER_PAUSED_DETAIL
+
+
+class _Unresolved(Exception):
+    """到时限页面仍是挑战页."""
+
+
+class _Credential:
+    __slots__ = ("cookies", "reused", "user_agent")
+
+    def __init__(self, cookies: list[dict[str, str]], user_agent: str) -> None:
+        self.cookies = cookies
+        self.user_agent = user_agent
+        self.reused = False
+
+
+def default_launcher(profile_dir: Path, proxy: str | None, corner: CornerSpec) -> AbstractAsyncContextManager[Any]:
+    """有窗口的 camoufox (与登录窗口同一份持久配置), 守护把窗口放在 ``corner`` 角落并保持 (``WindowGate`` 一直 hold), 不激活.
+
+    关窗后把配置目录 ``xulstore.json`` 里的窗口位置清掉、大小写回 1280x800, 否则之后的登录窗口会开成这个小窗.
+    """
+    from ..forum.launcher import launch_camoufox, startup_window, write_window_position
+    from ..forum.profile import ForumLaunchOptions
+
+    @contextlib.asynccontextmanager
+    async def session() -> AsyncGenerator[Any]:
+        options = ForumLaunchOptions(proxy=proxy, window_mode=ForumWindowMode.OFFSCREEN, gate=WindowGate(held=True))
+        try:
+            async with launch_camoufox(profile_dir, options, corner) as context:
+                yield context
+        finally:
+            position, size = startup_window(ForumWindowMode.VISIBLE)
+            try:
+                write_window_position(profile_dir, position=position, size=size)
+            except OSError as exc:
+                logger.debug("corner window: restoring window position failed", error_class=type(exc).__name__)
+
+    return session()
+
+
+def default_available() -> bool:
+    """本机跑得了角落小窗: Windows (有守护与桌面) 且装了 camoufox."""
+    return sys.platform == "win32" and module_available("camoufox")
+
+
+def _default_available_now() -> bool:
+    """每次调用时才查 ``default_available`` (测试里把它整个换掉, 免得真的去开浏览器)."""
+    return default_available()
+
+
+class CornerWindowBackend:
+    """见模块说明. 全部外部依赖 (启动器、直连取页、可用性、推迟判定、时钟) 都可注入, 测试不开真浏览器、不连网."""
+
+    def __init__(
+        self,
+        *,
+        settings: CornerWindowSettings,
+        profile_dir_for: Callable[[str], Path],
+        proxy: str | None = None,
+        launcher: CornerLauncher = default_launcher,
+        fetcher: CornerFetcher | None = None,
+        acquire: Callable[[str], Awaitable[None]] | None = None,
+        available: Callable[[], bool] | None = None,
+        blocker: Callable[[int], StopReason | None] | None = None,
+        profile_busy: Callable[[str], bool] = login_window_running,
+        monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._settings = settings
+        self._profile_dir_for = profile_dir_for
+        self._proxy = proxy
+        self._launcher = launcher
+        self._fetcher: CornerFetcher = fetcher or _curl_clearance_fetch
+        self._acquire = acquire
+        self._available: Callable[[], bool] = available if available is not None else _default_available_now
+        self._blocker = blocker or self._default_blocker
+        self._profile_busy = profile_busy
+        self._monotonic = monotonic
+        self._sleep = sleep
+        self._credentials: dict[str, _Credential] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._cooldown_until: dict[str, float] = {}
+        self._last_open: dict[str, float] = {}
+        self._warned_unavailable = False
+        self._closed = False
+        self.opened = 0
+        """开过几次窗 (测试与诊断用)."""
+
+    @staticmethod
+    def _default_blocker(idle_minutes: int) -> StopReason | None:
+        return launch_blocker(ForumWindowMode.OFFSCREEN, idle_minutes)
+
+    def set_acquire(self, acquire: Callable[[str], Awaitable[None]]) -> None:
+        """直连取页前的限速许可 (``BrowserPool`` 接上 ``WebClient.acquire``)."""
+        self._acquire = acquire
+
+    @property
+    def settings(self) -> CornerWindowSettings:
+        return self._settings
+
+    def handles(self, scope: str) -> bool:
+        return self._settings.enabled and scope in self._settings.sites and not self._closed
+
+    def has_clearance(self, scope: str) -> bool:
+        return scope in self._credentials
+
+    async def close(self) -> None:
+        self._closed = True
+        self._credentials.clear()
+
+    # --- 取页 ---
+
+    async def fetch(
+        self,
+        url: str,
+        *,
+        scope: str,
+        cookies: Mapping[str, str] | None = None,
+        timeout_ms: float,
+        proxy: str | None = None,
+    ) -> tuple[str | None, RequestFailure | None] | None:
+        """``(正文, 失败)``; 返回 ``None`` = 这个来源 / 这台机器不适用, 调用方改走后端链."""
+        if not self.handles(scope):
+            return None
+        host = urlsplit(url).hostname
+        if not host:
+            return None
+        effective_proxy = proxy or self._proxy
+        tried = self._credentials.get(scope)
+        reused = await self._reuse(url, scope, host, cookies, effective_proxy, timeout_ms)
+        if reused is not None:
+            return reused
+        lock = self._locks.setdefault(scope, asyncio.Lock())
+        async with lock:
+            current = self._credentials.get(scope)
+            if current is not None and current is not tried:
+                # 排队期间别的请求已开窗拿到凭证: 直接用, 不再开第二个窗
+                reused = await self._reuse(url, scope, host, cookies, effective_proxy, timeout_ms)
+                if reused is not None:
+                    return reused
+            return await self._open_window(url, scope, host, cookies, effective_proxy, timeout_ms)
+
+    async def _reuse(
+        self,
+        url: str,
+        scope: str,
+        host: str,
+        extra_cookies: Mapping[str, str] | None,
+        proxy: str | None,
+        timeout_ms: float,
+    ) -> tuple[str | None, RequestFailure | None] | None:
+        """用凭证直连取页; ``None`` = 没有凭证或凭证刚作废 (该开窗了)."""
+        credential = self._credentials.get(scope)
+        if credential is None:
+            return None
+        impersonate = clearance_impersonate(credential.user_agent)
+        jar = {c["name"]: c["value"] for c in filter_clearance_cookies(credential.cookies, host)}
+        if impersonate is None or not jar:
+            self._drop(scope, credential, "unusable credential")
+            return None
+        for name, value in (extra_cookies or {}).items():
+            jar.setdefault(name, value)  # 浏览器里的同名 cookie (cf_clearance 等) 绑定它的 UA 与出口, 不被覆盖
+        try:
+            if self._acquire is not None:
+                await self._acquire(url)
+            status, text, _retry_after = await self._fetcher(
+                url, credential.user_agent, jar, impersonate, proxy, min(timeout_ms / 1000, _CLEARANCE_TIMEOUT_CAP_S)
+            )
+        except CurlError, OSError, TimeoutError:
+            # 网络层出错与凭证好坏无关: 保留凭证, 把这次当失败交回 (不开窗)
+            return None, RequestFailure(
+                kind=FailureKind.CURL, message="corner window: direct fetch with credential failed"
+            )
+        block = classify_block(text) if status == 200 else None
+        if status in _CLEARANCE_INVALID_STATUSES or block in (
+            FailureReason.CLOUDFLARE_CHALLENGE,
+            FailureReason.CLOUDFLARE_BLOCKED,
+        ):
+            self._drop(scope, credential, f"status {status}" + (f", {block}" if block is not None else ""))
+            return None
+        if status == 429:
+            return None, RequestFailure(
+                kind=FailureKind.HTTP_STATUS, message="rate limited", status=429, reason=FailureReason.RATE_LIMITED
+            )
+        if status != 200:
+            return None, RequestFailure(kind=FailureKind.HTTP_STATUS, message=f"http {status}", status=status)
+        credential.reused = True
+        return text, None
+
+    def _drop(self, scope: str, credential: _Credential, reason: str) -> None:
+        if self._credentials.get(scope) is credential:
+            del self._credentials[scope]
+        logger.info("corner window credential dropped", scope=scope, reason=reason, was_reused=credential.reused)
+
+    # --- 开窗 ---
+
+    def _fail(
+        self, scope: str, code: CornerCode, detail: str = "", *, kind: FailureKind = FailureKind.UNEXPECTED
+    ) -> tuple[None, RequestFailure]:
+        """计入失败暂停的失败 (开窗没拿到页面), 同时进入冷却."""
+        self._cooldown_until[scope] = self._monotonic() + FAILURE_COOLDOWN_S
+        logger.warning("corner window failed", scope=scope, code=str(code), detail=detail or None)
+        return None, RequestFailure(
+            kind=kind, message=failure_message(code, detail), reason=FailureReason.CLOUDFLARE_CHALLENGE
+        )
+
+    def _defer(self, scope: str, code: CornerCode, detail: str = "") -> tuple[None, RequestFailure]:
+        """没发请求的推迟: 消息用 ``browser_paused`` (下游认作「没发请求」, 不计站点故障), 错误码只进日志."""
+        logger.info("corner window deferred", scope=scope, code=str(code), detail=detail or None)
+        return None, RequestFailure(
+            kind=FailureKind.UNEXPECTED, message=BROWSER_PAUSED_DETAIL, reason=FailureReason.CLOUDFLARE_CHALLENGE
+        )
+
+    async def _open_window(
+        self,
+        url: str,
+        scope: str,
+        host: str,
+        cookies: Mapping[str, str] | None,
+        proxy: str | None,
+        timeout_ms: float,
+    ) -> tuple[str | None, RequestFailure | None] | None:
+        if not self._available():
+            if not self._warned_unavailable:
+                self._warned_unavailable = True
+                logger.warning(
+                    "corner window unavailable on this machine; using the normal browser chain",
+                    scope=scope,
+                    code=str(CornerCode.UNAVAILABLE),
+                )
+            return None
+        now = self._monotonic()
+        wait = self._cooldown_until.get(scope, 0.0) - now
+        if wait > 0:
+            logger.debug("corner window in cooldown", scope=scope, retry_in_s=round(wait))
+            return None, RequestFailure(
+                kind=FailureKind.UNEXPECTED,
+                message=failure_message(CornerCode.COOLDOWN, f"retry in {round(wait)}s"),
+                reason=FailureReason.CLOUDFLARE_CHALLENGE,
+            )
+        last = self._last_open.get(scope)
+        if last is not None and now - last < REOPEN_MIN_S:
+            self._cooldown_until[scope] = last + REOPEN_MIN_S
+            return None, RequestFailure(
+                kind=FailureKind.UNEXPECTED,
+                message=failure_message(CornerCode.COOLDOWN, "credential invalidated right after opening"),
+                reason=FailureReason.CLOUDFLARE_CHALLENGE,
+            )
+        if self._profile_busy(scope):
+            return self._defer(scope, CornerCode.PROFILE_BUSY, "login window is open")
+        try:
+            blocked = self._blocker(self._settings.idle_minutes)
+        except Exception as exc:
+            logger.warning("corner window launch check failed, postponing", error_class=type(exc).__name__)
+            return self._defer(scope, CornerCode.DEFERRED_USER_ACTIVE, "launch check failed")
+        if blocked is not None:
+            code = (
+                CornerCode.DEFERRED_LOCKED if blocked is StopReason.SCREEN_LOCKED else CornerCode.DEFERRED_USER_ACTIVE
+            )
+            return self._defer(scope, code, str(blocked))
+        if not claim_profile(scope):
+            return self._defer(scope, CornerCode.PROFILE_BUSY, "profile in use")
+        self._last_open[scope] = now
+        self.opened += 1
+        budget = self._settings.timeout_s
+        logger.info(
+            "corner window opening", scope=scope, width=self._settings.corner.width, height=self._settings.corner.height
+        )
+        try:
+            html = await asyncio.wait_for(self._run_window(url, scope, host, cookies, proxy, budget), budget)
+        except TimeoutError, _Unresolved:
+            return self._fail(
+                scope, CornerCode.TIMEOUT, f"challenge not passed within {round(budget)}s", kind=FailureKind.TIMEOUT
+            )
+        except Exception as exc:
+            return self._fail(scope, CornerCode.LAUNCH_FAILED, type(exc).__name__)
+        finally:
+            release_profile(scope)
+        logger.info("corner window passed the challenge", scope=scope, credential=scope in self._credentials)
+        return html, None
+
+    async def _run_window(
+        self,
+        url: str,
+        scope: str,
+        host: str,
+        cookies: Mapping[str, str] | None,
+        proxy: str | None,
+        budget_s: float,
+    ) -> str:
+        deadline = self._monotonic() + budget_s
+        async with self._launcher(self._profile_dir_for(scope), proxy, self._settings.corner) as context:
+            pages = list(getattr(context, "pages", None) or [])
+            page = pages[0] if pages else await context.new_page()
+            if cookies:
+                await context.add_cookies([{"name": n, "value": v, "url": url} for n, v in cookies.items()])
+            await page.goto(url, timeout=_BROWSER_LAUNCH_TIMEOUT_MS, wait_until="domcontentloaded")
+            html = await self._settle(page, deadline)
+            user_agent = await page.evaluate("navigator.userAgent")
+            jar = filter_clearance_cookies(await context.cookies(), host)
+            if (
+                isinstance(user_agent, str)
+                and clearance_impersonate(user_agent) is not None
+                and any(c["name"] == "cf_clearance" for c in jar)
+            ):
+                self._credentials[scope] = _Credential(jar, user_agent)
+                logger.debug("corner window credential stored", scope=scope, cookies=len(jar))
+            return html
+
+    async def _settle(self, page: Any, deadline: float) -> str:
+        """轮询页面正文直到不再是挑战页; 到时限抛 ``_Unresolved``. 导航瞬间读正文可能撞上框架重建, 读失败只算没读到."""
+        while True:
+            try:
+                content = await page.content()
+            except Exception:
+                content = None
+            if content is not None and classify_block(content) is not FailureReason.CLOUDFLARE_CHALLENGE:
+                return content
+            if self._monotonic() >= deadline:
+                raise _Unresolved
+            await self._sleep(POLL_INTERVAL_S)

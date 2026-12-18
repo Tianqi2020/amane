@@ -2805,3 +2805,98 @@ def test_mask_fill_ignores_text_before_a_leading_mask() -> None:
     assert pattern is not None
     assert _fill(pattern, "【新作】 町内キャンプNTR 夏") == "町内"
     assert _fill(pattern, "町内 キャンプNTR") == "町内"
+
+
+@pytest.mark.asyncio
+async def test_single_film_series_given_by_an_official_source_is_not_flagged(repo: Repository) -> None:
+    """ATID-361: 系列名取自官方来源 (r18dev / DMM 镜像), 按真系列; STSK-040: 只有 javdb 推断, 照旧提待审."""
+    from amane.db.models import Series
+
+    films = [
+        (
+            "ATID-361",
+            "夫の目の前で犯され続けた私",
+            "official-ish",
+            {"r18dev:jp": {"series": "夫の目の前で犯され続けた私"}},
+        ),
+        ("STSK-040", "隣の人妻と過ごした夏休み", "third-party", {"javdb": {"series": "隣の人妻と過ごした夏休み"}}),
+    ]
+    async with repo._write_session() as session:
+        for _n, series, _t, _r in films:
+            session.add(Series(name=series))
+        for number, series, _t, raw in films:
+            session.add(Metadata(number=number, series=series, title=f"{series} 山田", actors=["山田"], raw=raw))
+        await session.commit()
+    await _series_run(repo, auto_merge=True)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert [r.names for r in rows if len(r.names) == 1] == [["隣の人妻と過ごした夏休み"]]
+
+
+async def _single_series_films(
+    repo: Repository, films: Sequence[tuple[str, str, str, dict[str, dict[str, Any]], str]]
+) -> None:
+    """``(番号, 系列名, 片名, raw, 片商)``."""
+    from amane.db.models import Series
+
+    async with repo._write_session() as session:
+        for name in dict.fromkeys(series for _n, series, _t, _r, _s in films):
+            session.add(Series(name=name))
+        for number, series, title, raw, studio in films:
+            session.add(Metadata(number=number, series=series, title=title, raw=raw, studio=studio))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_official_gap_filled_by_a_third_party_in_the_same_maker_is_kept(repo: Repository) -> None:
+    """官方有「夫の目の前で犯され続けた私」(其它片), 第一部官方漏收、javdb 给了字形不同的同名系列, 同片商: 不提待审."""
+    await _single_series_films(
+        repo,
+        [
+            (
+                "ATID-362",
+                "夫の目の前で犯され続けた私",
+                "夫の目の前で犯され続けた私 2",
+                {"r18dev:jp": {"series": "夫の目の前で犯され続けた私"}},
+                "アタッカーズ",
+            ),
+            (
+                "ATID-361",
+                "夫の目の前で犯され続けた私。",
+                "夫の目の前で犯され続けた私",
+                {"javdb": {"series": "夫の目の前で犯され続けた私。"}},
+                "アタッカーズ",
+            ),
+        ],
+    )
+    handler = FacetDedupHandler(repo, _hot(FacetDedupConfig()))
+    from types import SimpleNamespace
+
+    run: Any = SimpleNamespace(kind=FacetKind.SERIES)
+    assert (
+        await handler._official_supplement(run, "夫の目の前で犯され続けた私。") is True
+    )  # 官方漏收, 第三方补上, 同片商
+    assert await handler._official_supplement(run, "夫の目の前で犯され続けた私") is True  # 官方自己给的
+    await _series_run(repo, auto_merge=False)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    assert not [r for r in rows if len(r.names) == 1]
+
+
+@pytest.mark.asyncio
+async def test_third_party_series_that_conflicts_with_official_is_flagged_with_the_conflict(repo: Repository) -> None:
+    """官方这部片给的是别的系列, 第三方的系列名又像片名: 提待审并写明与官方冲突."""
+    await _single_series_films(
+        repo,
+        [
+            (
+                "STSK-040",
+                "隣の人妻と過ごした夏休み",
+                "隣の人妻と過ごした夏休み 山田",
+                {"javdb": {"series": "隣の人妻と過ごした夏休み"}, "r18dev:jp": {"series": "別の正規シリーズ"}},
+                "S1",
+            )
+        ],
+    )
+    await _series_run(repo)
+    rows, _ = await repo.list_facet_dedup_reviews()
+    [row] = [r for r in rows if len(r.names) == 1]
+    assert "与官方来源冲突" in (row.reason or "")

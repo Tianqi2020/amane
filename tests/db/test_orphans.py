@@ -23,6 +23,7 @@ from amane.db.models import (
     TaskStatus,
     TaskType,
 )
+from amane.db.performer_flag_models import ActorPerformerFlag
 from amane.db.repos import OrphanCleanupBusy
 from amane.db.repository import Repository
 
@@ -217,3 +218,23 @@ async def test_placeholder_actors_without_films_are_orphans(repo: Repository) ->
     }
     await repo.delete_orphan_facets([FacetKind.ACTOR])
     assert await repo.get_actors_by_names(["-", "---", "＊＊＊"]) == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_flagged_performer_actor_is_protected_and_deletion_archives_rows(repo: Repository) -> None:
+    """变性 / 伪娘类标记的演员没有影片也不当空条目清; 真删的实体整行 (含别名) 在结果里留档."""
+    await _add(repo, Actor(name="被标记的演员"), Actor(name="普通空演员"), Publisher(name="空厂牌"))
+    async with repo._session() as session:
+        flagged_id = _must((await session.exec(select(Actor).where(col(Actor.name) == "被标记的演员"))).one().id)
+        plain_id = _must((await session.exec(select(Actor).where(col(Actor.name) == "普通空演员"))).one().id)
+    await _add(repo, ActorPerformerFlag(actor_id=flagged_id, level="confirmed"))
+    scan = (await repo.find_orphan_facets([FacetKind.ACTOR]))[0]
+    assert [i.name for i in scan.items] == ["普通空演员"]
+    assert scan.protected == {"performer_flag": 1}
+
+    scans = {s.kind: s for s in await repo.delete_orphan_facets([FacetKind.ACTOR, FacetKind.PUBLISHER])}
+    assert [r["name"] for r in scans[FacetKind.ACTOR].archived] == ["普通空演员"]
+    assert scans[FacetKind.ACTOR].archived[0]["id"] == plain_id
+    assert [r["name"] for r in scans[FacetKind.PUBLISHER].archived] == ["空厂牌"]
+    async with repo._session() as session:
+        assert [a.name for a in (await session.exec(select(Actor))).all()] == ["被标记的演员"]
