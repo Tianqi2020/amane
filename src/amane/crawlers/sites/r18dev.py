@@ -78,14 +78,13 @@ class R18DevCrawler(Crawler):
                     # 已知库里那一版: 只按 content_id 精确查 (不再过年份 / 片长的选行), 查不到返回空由调用方决定怎么退回
                     detail = await repository.get_detail_by_content_id(exact, query.number, query.file_duration)
                 else:
-                    detail = await repository.get_detail(
-                        query.number,
-                        query.hint.year if query.hint is not None and not query.hint.weak else None,
-                        query.file_duration,
-                        query.hint,
-                        query.file_path,
-                        preferred_cid=preferred_for(query, SiteName.R18DEV.value),  # (fork) 库里已核实的 content_id
-                    )
+                    year = query.hint.year if query.hint is not None and not query.hint.weak else None
+                    args = (query.number, year, query.file_duration, query.hint, query.file_path)
+                    if (preferred := preferred_for(query, SiteName.R18DEV.value)) is not None:
+                        # (fork) 库里已核实的 content_id; 没有时照原样调用 (不多传参数)
+                        detail = await repository.get_detail(*args, preferred_cid=preferred)
+                    else:
+                        detail = await repository.get_detail(*args)
         except Exception as e:
             # 镜像未导入 / 表缺失 / 连接失败: 降级为无结果, 不影响其它源.
             self.logger.warning("query failed", error=str(e), duration_s=round(time.monotonic() - t0, 3))
