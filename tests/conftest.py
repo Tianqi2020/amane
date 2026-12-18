@@ -41,6 +41,14 @@ def _reset_known_secrets():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_corner_window(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork, B13)
+    """测试里角落小窗一律当「本机不可用」: 默认对 javlibrary 开着, 不拦的话取页路径会真的去开 camoufox 窗口 (桌面上弹窗, 任务还取消不掉).
+
+    要测开窗逻辑的用例 (tests/net/test_corner_window.py) 自己注入 ``available`` 与启动器."""
+    monkeypatch.setattr("amane.net.corner_window.default_available", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _structlog_without_logger_cache(monkeypatch: pytest.MonkeyPatch) -> None:  # (fork)
     """测试里 structlog 一律不缓存 logger.
 
