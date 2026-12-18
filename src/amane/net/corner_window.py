@@ -164,6 +164,11 @@ def default_available() -> bool:
     return sys.platform == "win32" and module_available("camoufox")
 
 
+def _default_available_now() -> bool:
+    """每次调用时才查 ``default_available`` (测试里把它整个换掉, 免得真的去开浏览器)."""
+    return default_available()
+
+
 class CornerWindowBackend:
     """见模块说明. 全部外部依赖 (启动器、直连取页、可用性、推迟判定、时钟) 都可注入, 测试不开真浏览器、不连网."""
 
@@ -176,7 +181,7 @@ class CornerWindowBackend:
         launcher: CornerLauncher = default_launcher,
         fetcher: CornerFetcher | None = None,
         acquire: Callable[[str], Awaitable[None]] | None = None,
-        available: Callable[[], bool] = default_available,
+        available: Callable[[], bool] | None = None,
         blocker: Callable[[int], StopReason | None] | None = None,
         profile_busy: Callable[[str], bool] = login_window_running,
         monotonic: Callable[[], float] = time.monotonic,
@@ -188,7 +193,7 @@ class CornerWindowBackend:
         self._launcher = launcher
         self._fetcher: CornerFetcher = fetcher or _curl_clearance_fetch
         self._acquire = acquire
-        self._available = available
+        self._available: Callable[[], bool] = available if available is not None else _default_available_now
         self._blocker = blocker or self._default_blocker
         self._profile_busy = profile_busy
         self._monotonic = monotonic
