@@ -474,8 +474,8 @@ class TestPickWork:
 class TestActorProfile:
     def test_registered_after_the_existing_sources(self) -> None:
         names = [cls.profile().name for cls in actor_registry.classes()]
-        assert names[-1] == SiteName.AVWIKI_PERFECT
-        assert names[-2] == SiteName.JAVDATABASE
+        # (fork) stash-box 两站又追加在它之后.
+        assert names[-4:] == [SiteName.JAVDATABASE, SiteName.AVWIKI_PERFECT, SiteName.JAVSTASH, SiteName.STASHDB]
         assert actor_registry.get(SiteName.AVWIKI_PERFECT) is AvWikiPerfectActorCrawler
         assert SougouWikiActorCrawler in actor_registry.classes()
 

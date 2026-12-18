@@ -474,7 +474,13 @@ class TestScrapingPriorityMigration:
         order += [SiteName.JAVBUS, SiteName.JAVDB]
         assert [site for site in censored if site in order] == order
         assert routes[ContentType.UNCENSORED][0] == SiteName.ONEPONDO
-        assert routes[ContentType.AMATEUR] == [SiteName.MGSTAGE, SiteName.DMM, SiteName.JAVDB, SiteName.JAVBUS]
+        assert routes[ContentType.AMATEUR] == [
+            SiteName.MGSTAGE,
+            SiteName.DMM,
+            SiteName.JAVDB,
+            SiteName.JAVBUS,
+            SiteName.JAVSTASH,
+        ]
         assert routes[ContentType.FC2][0] == SiteName.FC2
         # 默认路由都不含旧 NFO: 它不在列表里时排在最后, 普通刮削不把视频旁的 NFO 当来源.
         for content_type in ContentType:
