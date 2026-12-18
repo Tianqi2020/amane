@@ -448,6 +448,19 @@ class TestGatingAndSettings:
         assert _names(added) == [A, B, C]
 
     @pytest.mark.asyncio
+    async def test_sougouwiki_cast_is_cleaned_when_the_stored_snapshot_is_read(self) -> None:
+        """快照里存的是旧解析结果 (连写 / ほか計N名 / 役名括号): 聚合读到时也清洗, 共演候选直接是干净名字 (缓存重算不用再联网)."""
+        stale = [FilmActor(name=n, gender=ActorGender.FEMALE) for n in (A, B, f"{C}・{D}", f"{A}ほか計5名", "(3人目)")]
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(None),
+            SGW: MockCrawler(_film(actors=stale)),
+        }
+        result = await _run(crawlers, [SGW], costar_narrow=False)
+        assert _names(result) == [A, B]
+        assert _costars(result) == {C: ("pending", "single_source"), D: ("pending", "single_source")}
+
+    @pytest.mark.asyncio
     async def test_male_elsewhere_is_dropped_but_protected_goes_pending(self) -> None:
         """别的影片里有男优证据: 直接不收; 但演员库实体带变性者标记 / 变性题材片转待审 (male_protected), 不删."""
         crawlers = {

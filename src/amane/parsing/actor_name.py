@@ -82,6 +82,7 @@ def split_actor_aliases(name: str) -> tuple[str, list[str]]:
 
     - 支持全角 ``（）`` / 半角 ``()`` 括号与 ``,`` ``，`` ``、`` ``・`` 分隔.
     - 多组括号从外向内逐个拆分 (``A（B）（C）`` → ``A`` + ``[B, C]``), 别名保源顺序.
+    - 整个括号组是纯数字 (年份, ``佐々木玲奈(2013)``) → 不拆, 整个写法留作名字; 组里的纯数字别名丢弃.
     - 括号组为空、拆分后规范名为空、别名与最终规范名相同 → 丢弃; 括号不在尾部
       (如 ``A (B) C``) 不拆分.
     - 无括号时原样返回空别名.
@@ -96,10 +97,12 @@ def split_actor_aliases(name: str) -> tuple[str, list[str]]:
         inner = m.group("aliases").strip()
         if not head or not inner:
             break
+        if inner.isdigit():
+            break  # (fork) ``佐々木玲奈(2013)``: 用年份区分同名的人, 年份不是别名, 整个写法就是名字
         group: list[str] = []
         for alias in _ALIAS_SEPARATOR.split(inner):
             alias = alias.strip()
-            if alias and alias not in group:
+            if alias and not alias.isdigit() and alias not in group:
                 group.append(alias)
         groups.append(group)
         canonical = head

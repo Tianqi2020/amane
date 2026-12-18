@@ -106,7 +106,7 @@ class CostarRejudger(RowRejudger):
         if costar_display_name(row.name) != row.name:  # (fork) DMM 系「现名（旧名）」: 待审里只显示现名, 要重刮才会换
             return (
                 RejudgeOutcome.NEEDS_RESCRAPE,
-                f"名字带括号旧名, 要重刮后才会换成 {costar_display_name(row.name)}",
+                f"名字带括号旧名, 按缓存重算 (不联网) 后会换成 {costar_display_name(row.name)}",
                 None,
             )
         found = {row.name: [ids[row.name]]} if row.name in ids else {}
@@ -145,7 +145,7 @@ class CostarRejudger(RowRejudger):
         """(fork, Q213) 待审名字带编辑备注或把几个人连写 (``clean_cast_names`` 会改动它): 现行解析不会再产生这一行.
 
         清洗后什么都不剩 -> 撤回 (备注不是人); 剩下干净名字的, 都已在名单里 (名单来自网上来源) 或是男性 -> 撤回,
-        否则要重刮兜底来源才会换成干净名字 (旧快照里存的还是带备注的写法).
+        否则要重算才会换成干净名字: 聚合读快照时也过 ``clean_cast_names`` (旧快照里存的还是带备注的写法), 按缓存重算就够, 不用联网.
         """
         roster = await self._roster().keys()
         with cast_roster_scope(roster):  # (fork) 「・」连写按库里已有演员与名单定拆不拆
@@ -156,9 +156,16 @@ class CostarRejudger(RowRejudger):
             return RejudgeOutcome.WITHDRAW, "名字是编辑备注 (括号备注 / N人目 / ほか計N名), 不是演员", None
         nfo_only = (meta.field_sources or {}).get("actors") == NFO_SOURCE
         males = await self._males(cleaned, meta)
-        if not nfo_only and all(name in listed or name in males for name in cleaned):
+        keys = [name_keys(n) for n in listed]  # 名单里已有: 写法相同或规范化 (繁简 / 全半角 / 括号别名) 后相同
+        if not nfo_only and all(
+            name in listed or name in males or any(name_keys(name) & k for k in keys) for name in cleaned
+        ):
             return RejudgeOutcome.WITHDRAW, f"名字带备注或连写, 拆出的 {'、'.join(cleaned)} 已在名单里或是男性", None
-        return RejudgeOutcome.NEEDS_RESCRAPE, f"名字带备注或连写, 要重刮后才会换成 {'、'.join(cleaned)}", None
+        return (
+            RejudgeOutcome.NEEDS_RESCRAPE,
+            f"名字带备注或连写, 按缓存重算 (不联网) 后会换成 {'、'.join(cleaned)}",
+            None,
+        )
 
     def mutate_for(self, verdict: RejudgeVerdict) -> Callable[[CostarRecord], None]:
         from ...db.repo_types import _utcnow
