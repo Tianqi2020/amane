@@ -9,6 +9,7 @@ from amane.config import HotSettings
 from amane.db.models import IdentityResolution, IdentityVerdict, MediaFileStatus
 from amane.handlers import OrganizeHandler, OrganizePayload
 from amane.observability.models import OrganizeConflictReason
+from tests.helpers import NUMBER_ONLY_TEMPLATE
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -23,7 +24,7 @@ async def _setup(repo: Repository, tmp_path: Path) -> tuple[int, int, int, Path]
     video = root / f"{NUMBER}.mp4"
     root.mkdir()
     video.write_bytes(b"v")
-    lib = await repo.create_library(name="t", path=str(root))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(root))
     metadata = await repo.upsert_metadata(number=NUMBER, title="标题")
     assert lib.id is not None and metadata.id is not None
     media = await repo.create_media_file(

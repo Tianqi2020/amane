@@ -61,7 +61,7 @@ async def get_test_mode(repo: RepoDep, config: ConfigDep) -> TestModeStatusRespo
     storage = await asyncio.to_thread(undo_storage_bytes, undo_roots(entries))
     # 残留要对照账本的全部条目 (含明确失败的), 与清除接口用同一个范围.
     all_entries = await asyncio.to_thread(journal.entries)
-    residues = await asyncio.to_thread(find_residues, [Path(lib.path) for lib in libraries], all_entries)
+    residues = await asyncio.to_thread(find_residues, [Path(r) for lib in libraries for r in lib.roots], all_entries)
     running = await repo.list_tasks(statuses=_ACTIVE, task_types=(TaskType.TEST_MODE_UNDO,), limit=1)
     return TestModeStatusResponse(
         enabled=config.hot.test_mode.enabled,
@@ -127,7 +127,7 @@ async def clear_test_mode_residues(repo: RepoDep, runtime: RuntimeDep) -> TestMo
         for lib_id in sorted(lib.id for lib in libraries if lib.id is not None):
             await stack.enter_async_context(await runtime.library_locks.get(lib_id))
         entries = await asyncio.to_thread(get_journal().entries)
-        residues = await asyncio.to_thread(find_residues, [Path(lib.path) for lib in libraries], entries)
+        residues = await asyncio.to_thread(find_residues, [Path(r) for lib in libraries for r in lib.roots], entries)
         result = await asyncio.to_thread(clear_residues, residues)
     logger.info("test mode residues cleared", removed=result.removed, failed=len(result.failed))
     return TestModeClearResiduesResponse(removed=result.removed, failed=result.failed)

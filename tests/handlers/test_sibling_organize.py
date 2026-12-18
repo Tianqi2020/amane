@@ -9,6 +9,7 @@ from amane.config import HotSettings, NfoConfig
 from amane.db.models import MediaFileStatus
 from amane.handlers import OrganizeHandler, OrganizePayload
 from amane.media import ResourceStore
+from tests.helpers import NUMBER_ONLY_TEMPLATE
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -20,7 +21,9 @@ NUMBER = "ABC-123"
 async def _library(repo: Repository, tmp_path: Path) -> tuple[int, Path]:
     root = tmp_path / "lib"
     root.mkdir()
-    lib = await repo.create_library(name="lib", path=str(root), write_nfo=False, copy_resources=[])
+    lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name="lib", path=str(root), write_nfo=False, copy_resources=[]
+    )
     assert lib.id is not None
     return lib.id, root
 
@@ -62,7 +65,7 @@ async def test_sibling_goes_to_number_variant_folder(
     placed = [(await repo.get_media_file(i)) for i in (first_id, second_id)]
     paths = [Path(m.path).relative_to(root).as_posix() for m in placed if m is not None]
     # 文件夹加区分, 文件名不变.
-    assert paths == [f"Unknown/{NUMBER}/{NUMBER}.mp4", f"Unknown/{NUMBER} (2009)/{NUMBER}.mp4"]
+    assert paths == [f"{NUMBER}/{NUMBER}.mp4", f"{NUMBER} (2009)/{NUMBER}.mp4"]
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -80,7 +83,7 @@ async def test_same_entry_conflict_stays_conflict(
 
     assert (result.organized, result.conflicted) == (0, 1)
     assert second_video.exists()
-    assert not (root / "Unknown" / f"{NUMBER} (2009)").exists()
+    assert not (root / f"{NUMBER} (2009)").exists()
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -91,7 +94,7 @@ async def test_unrelated_occupant_stays_conflict(
     lib_id, root = await _library(repo, tmp_path)
     other = await repo.upsert_metadata(NUMBER, variant="2009")
     assert other.id is not None
-    squatter = root / "Unknown" / NUMBER / f"{NUMBER}.mp4"
+    squatter = root / NUMBER / f"{NUMBER}.mp4"
     squatter.parent.mkdir(parents=True)
     squatter.write_bytes(b"x")
     media_id, video = await _file(repo, lib_id, root, other.id, f"inbox/{NUMBER}.mp4")
@@ -160,6 +163,7 @@ async def test_carry_over_subtitles_follows_sibling_folder(repo: Repository, tmp
     links = tmp_path / "links"
     root.mkdir()
     lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE,
         name="lib",
         path=str(root),
         write_nfo=False,
@@ -170,7 +174,7 @@ async def test_carry_over_subtitles_follows_sibling_folder(repo: Repository, tmp
     await repo.upsert_metadata(NUMBER)
     other = await repo.upsert_metadata(NUMBER, variant="2009")
     assert other.id is not None
-    placed = root / "Unknown" / f"{NUMBER} (2009)" / f"{NUMBER}.mp4"
+    placed = root / f"{NUMBER} (2009)" / f"{NUMBER}.mp4"
     placed.parent.mkdir(parents=True)
     placed.write_bytes(b"v")
     inbox = tmp_path / "inbox"
