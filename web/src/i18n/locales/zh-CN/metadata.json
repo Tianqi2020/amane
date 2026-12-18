@@ -946,7 +946,22 @@
       "wikiSource": "素人系総合 wiki",
       "notInLibrary": "片库里没有这部",
       "linked": "FC2CMADB 记在她名下、片库里有的 {{n}} 部",
-      "linkedHint": "站内写作「{{written}}」(站内主名: {{name}}), 取于 {{time}}"
+      "linkedHint": "站内写作「{{written}}」(站内主名: {{name}}), 取于 {{time}}",
+      "siteActress": "FC2CMADB 站内演员「{{name}}」: 共 {{total}} 部, 已取 {{shown}} 部",
+      "siteActressUnfetched": "FC2CMADB 站内演员「{{name}}」: 作品列表还没取",
+      "siteActressHint": "站内别名: {{aliases}}. 由这些作品的记录对上她: {{numbers}}",
+      "nextPage": "再取 30 部",
+      "refreshWorks": "重新取最新的 30 部",
+      "removed": "已下架",
+      "workHint": "{{title}} / 发售 {{date}} / 卖家 {{seller}} / {{runtime}}",
+      "minutes": "{{n}} 分钟",
+      "unknown": "不明",
+      "discover": "用 wiki 记载的作品到 FC2CMADB 找她 (最多查 {{n}} 部)",
+      "discoverNone": "查了 {{n}} 部, 都没对上她",
+      "needLogin": "在站点设置里登录 FC2CMADB (fc2ppvdb) 后才能查她在站内的作品",
+      "worksFailed": "这次没取到 ({{reason}}), 原有记录没变",
+      "worksNotFound": "FC2CMADB 上没有这位站内演员的页面",
+      "worksNoField": "FC2CMADB 页面上没有作品列表 (站点可能改版了)"
     }
   },
   "releaseVersion": {
