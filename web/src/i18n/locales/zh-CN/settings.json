@@ -779,6 +779,25 @@
               "non_jp": "只用非日本出口"
             }
           }
+        },
+        "tags": {
+          "film": "影片资料",
+          "rescue": "兜底补缺",
+          "maker": "厂商官网",
+          "actor_profile": "演员资料",
+          "actor_image": "演员头像",
+          "local": "旧 NFO",
+          "censored": "有码",
+          "uncensored": "无码",
+          "chinese": "国产",
+          "western": "欧美",
+          "fc2": "FC2",
+          "amateur": "素人",
+          "hentai": "动漫"
+        },
+        "tag_groups": {
+          "usage": "用途",
+          "type": "类型"
         }
       },
       "content_routes": {
