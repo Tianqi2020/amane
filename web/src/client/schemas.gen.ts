@@ -2486,6 +2486,9 @@ export const BrowserConfigSchema = {
             title: 'Failure Pause Threshold',
             default: 5
         },
+        corner_window: {
+            $ref: '#/components/schemas/CornerWindowConfig'
+        },
         failure_pause_minutes: {
             type: 'integer',
             maximum: 1440,
@@ -3407,6 +3410,71 @@ export const CookieTestResponseSchema = {
         'state'
     ],
     title: 'CookieTestResponse'
+} as const;
+
+export const CornerAnchorSchema = {
+    type: 'string',
+    enum: [
+        'bottom_right',
+        'bottom_left',
+        'top_right',
+        'top_left'
+    ],
+    title: 'CornerAnchor',
+    description: '(fork) 「角落小窗」(过 Cloudflare 验证时临时开的小浏览器窗口) 贴主屏工作区的哪个角.'
+} as const;
+
+export const CornerWindowConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        },
+        sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sites'
+        },
+        anchor: {
+            $ref: '#/components/schemas/CornerAnchor',
+            default: 'bottom_right'
+        },
+        width: {
+            type: 'integer',
+            maximum: 1600,
+            minimum: 360,
+            title: 'Width',
+            default: 680
+        },
+        height: {
+            type: 'integer',
+            maximum: 1200,
+            minimum: 300,
+            title: 'Height',
+            default: 520
+        },
+        timeout_seconds: {
+            type: 'integer',
+            maximum: 600,
+            minimum: 20,
+            title: 'Timeout Seconds',
+            default: 90
+        },
+        idle_minutes: {
+            type: 'integer',
+            maximum: 240,
+            minimum: 0,
+            title: 'Idle Minutes',
+            default: 0
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'CornerWindowConfig',
+    description: '(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),\n让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.'
 } as const;
 
 export const CostarDecisionResponseSchema = {
@@ -12648,6 +12716,17 @@ export const HotSettingsSchema = {
                 browser: {
                     backend: [],
                     challenge_reprobe_minutes: 10,
+                    corner_window: {
+                        anchor: 'bottom_right',
+                        enabled: true,
+                        height: 520,
+                        idle_minutes: 0,
+                        sites: [
+                            'javlibrary'
+                        ],
+                        timeout_seconds: 90,
+                        width: 680
+                    },
                     failure_pause_minutes: 30,
                     failure_pause_threshold: 5,
                     solver_concurrency: 2,

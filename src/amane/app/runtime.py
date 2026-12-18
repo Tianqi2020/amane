@@ -88,6 +88,7 @@ from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.bucket_stats import BUCKET_STATS_KEY, BucketStats  # (fork) 限速桶统计
 from ..net.cookie_import import registered_domain
+from ..net.corner_window import CornerWindowBackend, CornerWindowSettings
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
 from ..net.login_window import LoginWindowManager
 from ..net.proxy_pool import ExitHealth, ExitRouter  # (fork) 代理池
@@ -238,6 +239,14 @@ def build_network_stack(
         host_gate_actor_first=hot.network.host_gate_actor_first,
     )
     if browser is None:
+        corner: CornerWindowBackend | None = None
+        if data_dir is not None and hot.network.browser.corner_window.enabled:
+            # (fork) 角落小窗过盾 (JavLibrary 等): 用该站「登录窗口」的同一份浏览器资料 ``<data>/browser-profiles/<站>``
+            corner = CornerWindowBackend(
+                settings=CornerWindowSettings.from_config(hot.network.browser.corner_window),
+                profile_dir_for=lambda site, base=data_dir: base / "browser-profiles" / site,
+                proxy=hot.network.proxy,
+            )
         browser = BrowserPool(
             default_backends=hot.network.browser.backend,
             solver_url=hot.network.browser.solver_url,
@@ -251,6 +260,7 @@ def build_network_stack(
             challenge_reprobe_s=hot.network.browser.challenge_reprobe_minutes * 60.0,
             failure_pause_threshold=hot.network.browser.failure_pause_threshold,  # (fork, Q229)
             failure_pause_s=hot.network.browser.failure_pause_minutes * 60.0,  # (fork, Q229)
+            corner=corner,
         )
     else:
         browser.rebind_web_client(web_client)
