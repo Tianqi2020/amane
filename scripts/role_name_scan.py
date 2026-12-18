@@ -65,7 +65,9 @@ def main() -> int:
         merged = merge_actor_lists(sources, {name: entity(name) for name in pieces})
         if any(w.startswith(ROLE_NAME_WARNING) for w in merged.warnings):
             label = number + (f"[{variant}]" if variant else "")
-            restored.append(f"{label}(现:{'、'.join(json.loads(actors_now or '[]'))} -> {'、'.join(a.name for a in merged.actors)})")
+            restored.append(
+                f"{label}(现:{'、'.join(json.loads(actors_now or '[]'))} -> {'、'.join(a.name for a in merged.actors)})"
+            )
     print(f"检查 {total} 部 (至少两个来源有演员)")
     print(f"官方名单被判为「查不到的名字」、改用别的来源的女演员: {len(restored)} 部")
     for line in restored:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 
 import pytest
 
@@ -20,7 +21,7 @@ async def test_own_requests_pass_inside_the_segment_and_others_wait() -> None:
             log.append("other")
 
     async with ex.exclusive("h"):
-        task = asyncio.create_task(other())
+        task = asyncio.create_task(other(), context=contextvars.Context())  # 别的任务: 不继承本段的上下文
         await asyncio.sleep(0.01)
         async with ex.shared("h"):  # 本段自己的请求
             log.append("own")
