@@ -293,10 +293,21 @@ async def test_rule_guessed_primary_does_not_self_identify(tmp_path: Path) -> No
     fetch = _Fetcher(tmp_path, {url: _picture(1), "b": _picture(2), "c": _picture(3)})
     local = tmp_path / "fanart.jpg"
     _picture(4).save(local, "JPEG")
-    args = ([url, "b", "c"], {url: "dmm:probed", "b": "javdb", "c": "javbus"}, fetch)
+    args = ([url, "b", "c"], {url: "dmm_probed", "b": "javdb", "c": "javbus"}, fetch)
     verified = await check_covers(*args, local_cover=local, keep_existing=False, number="SDDE-733")
     assert verified.findings == []
     guessed = await check_covers(
         *args, local_cover=local, keep_existing=False, number="SDDE-733", unverified_cids={"1sdde733"}
     )
     assert _kinds(guessed) == {ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS}
+
+
+@pytest.mark.asyncio
+async def test_unverified_primary_is_flagged_on_the_candidate(tmp_path: Path) -> None:
+    url = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1sdde733/1sdde733pl.jpg"
+    fetch = _Fetcher(tmp_path, {url: _picture(1), "b": _picture(2)})
+    check = await check_covers(
+        [url, "b"], {url: "dmm_probed", "b": "javbus"}, fetch, number="SDDE-733", unverified_cids={"1sdde733"}
+    )
+    primary = next(c for f in check.findings for c in f.candidates if c["role"] == "primary")
+    assert primary["unverified"] is True

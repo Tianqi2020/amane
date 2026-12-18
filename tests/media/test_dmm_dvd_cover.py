@@ -1,5 +1,7 @@
 """DMM 搜不到时按图床规则直取 DVD 封面: cid 的依据、版次、探测."""
 
+import json
+
 import pytest
 
 from amane.media.dmm_dvd_cover import (
@@ -177,7 +179,26 @@ async def test_memory_reuses_result_and_keeps_it_through_network_errors(tmp_path
     assert (await plan(_alive(set(), error=True), late)) == first
     # 过期后明确不在了: 丢掉
     assert (await plan(_alive(set()), late)) is None
-    assert (memory.get("SDDE-733|v|1") or {}).get("state") == "missing"
+    saved = json.loads((tmp_path / DvdCoverMemory.FILE).read_text(encoding="utf-8"))
+    assert [v["state"] for k, v in saved.items() if k.startswith("SDDE-733|v|1|")] == ["missing"]
+
+
+@pytest.mark.asyncio
+async def test_memory_key_changes_with_the_evidence(tmp_path) -> None:
+    memory = DvdCoverMemory(tmp_path)
+    await plan_dvd_cover("SDDE-733", SPECIAL_RAW, {}, [], [], _alive({"1sdde733v"}), memory, 1000.0)
+    other = {"r18dev:jp": {"edition": {"kind": "special", "product_id": "9sdde00733v", "basis": "file_duration"}}}
+    cover = await plan_dvd_cover("SDDE-733", other, {}, [], [], _alive({"9sdde733v"}), memory, 1001.0)
+    assert cover is not None and cover.cid == "9sdde733v"  # 依据变了: 不复用旧记录
+
+
+@pytest.mark.asyncio
+async def test_unreadable_memory_file_is_set_aside(tmp_path) -> None:
+    (tmp_path / DvdCoverMemory.FILE).write_text("{not json", encoding="utf-8")
+    memory = DvdCoverMemory(tmp_path)
+    cover = await plan_dvd_cover("SDDE-733", SPECIAL_RAW, {}, [], [], _alive({"1sdde733v"}), memory, 1000.0)
+    assert cover is not None
+    assert (tmp_path / f"{DvdCoverMemory.FILE}.bad").read_text(encoding="utf-8") == "{not json"
 
 
 def test_edition_helpers() -> None:

@@ -17,6 +17,7 @@ cid 不能只凭番号猜, 必须有依据, 按可信度依次:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -26,6 +27,8 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+
+import structlog
 
 from ..crawlers.editions import (
     EditionRef,
@@ -37,6 +40,8 @@ from ..crawlers.editions import (
 from ..crawlers.sites.dmm_cdn import cid_image_candidates
 from .placeholders import is_placeholder_url
 
+logger = structlog.get_logger()
+
 if TYPE_CHECKING:
     from ..net.http import WebClient
 
@@ -46,8 +51,8 @@ MIN_DIGITS = 3
 MIN_COVER_BYTES = 20_000
 """应答带长度时低于它不算封面 (占位图与错误页都很小)."""
 
-PROBED_SOURCE = "dmm:probed"
-"""探测封面在 ``item_sources`` 里的来源标签: 与 DMM 页面给的图分开 (多数表决不把它算 DMM 一票)."""
+PROBED_SOURCE = "dmm_probed"
+"""探测封面在 ``item_sources`` 里的来源标签: 不带冒号, ``site_group`` 不会把它归进 dmm / r18dev 组, 多数表决不把它算 DMM 一票."""
 
 BASIS_PRODUCT = "product_cid"
 BASIS_MAKER = "maker_prefix"
@@ -345,11 +350,21 @@ class DvdCoverMemory:
 
     def _load(self) -> dict[str, dict[str, Any]]:
         if self._data is None:
+            self._data = {}
             try:
                 loaded = json.loads(self._path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                return self._data
+            except ValueError:
+                # 坏文件: 记 warning, 改名留底 (不覆盖掉, 供查), 从空记录重来
+                backup = self._path.with_name(f"{self.FILE}.bad")
+                logger.warning("dmm dvd cover memory unreadable, set aside", path=str(self._path), backup=str(backup))
+                with suppress(OSError):
+                    self._path.replace(backup)
+            except OSError:
+                logger.warning("dmm dvd cover memory cannot be read", path=str(self._path), exc_info=True)
+            else:
                 self._data = loaded if isinstance(loaded, dict) else {}
-            except OSError, ValueError:
-                self._data = {}
         return self._data
 
     def get(self, key: str) -> dict[str, Any] | None:
@@ -425,7 +440,10 @@ async def plan_dvd_cover(
     if not product and not maker:
         return None
     clock = time.time() if now is None else now
-    key = f"{number.upper()}|{suffix}|{int(known)}"
+    digest = hashlib.sha1(
+        "|".join([*sorted(product), "#", *sorted(maker)]).encode(), usedforsecurity=False
+    ).hexdigest()[:10]
+    key = f"{number.upper()}|{suffix}|{int(known)}|{digest}"
     record = memory.get(key) if memory is not None else None
     if record is not None:
         age = clock - float(record.get("at", 0))
