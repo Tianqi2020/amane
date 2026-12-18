@@ -1290,8 +1290,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         if prior is not None and prior.thumb_urls and str(MetadataField.THUMB_URLS) in locked_now
                         else result.metadata.thumb_urls
                     )
+                    # (fork) 海报锁着时同理: 库里那张就是海报, 不裁不换
+                    pin_thumb = bool(
+                        prior is not None and prior.thumb_urls and str(MetadataField.THUMB_URLS) in locked_now
+                    )
+                    pin_poster = bool(
+                        prior is not None and prior.poster_urls and str(MetadataField.POSTER_URLS) in locked_now
+                    )
                     materialized = await materialize_images(
-                        result.metadata.poster_urls,
+                        list(prior.poster_urls) if pin_poster and prior is not None else result.metadata.poster_urls,
                         materialize_thumbs,
                         result.metadata.trailer_urls,
                         self._resource_store,
@@ -1302,6 +1309,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         extrafanart_urls=result.metadata.extrafanart_urls,
                         fallback_poster_urls=list(result.metadata.poster_fallback),
                         revalidate_remote=revalidate_images,
+                        pin_thumb=pin_thumb,
+                        pin_poster=pin_poster,
                         ratio_gate=RatioGate(  # (fork) 来源取舍: 排在 DMM 前面的图宽高比要与 DMM 一致
                             thumb_sources=result.metadata.item_sources.get("thumb_urls", {}),
                             poster_sources=result.metadata.item_sources.get("poster_urls", {}),

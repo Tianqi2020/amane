@@ -67,6 +67,7 @@ import { FanartLightbox, FanartStrip } from "@/components/media/fanart-lightbox"
 import { CompletenessDetail } from "@/components/media/completeness-detail";
 import { PerformerFlagNotice } from "@/components/media/performer-flag-hint";
 import { FilePhaseBadges, FilePhaseOverlay } from "@/components/media/file-phase-badges";
+import { MetadataImageImportMenu } from "@/components/media/image-import";
 import { PosterCropDialog } from "@/components/media/poster-crop-dialog";
 import { DiscardButton, DiscardedPanel } from "@/components/metadata/discard";
 import { LineagePanel } from "@/components/metadata/lineage-panel";
@@ -830,6 +831,13 @@ function TitleDetailPage() {
                 </Button>
               </Box>
             </Tooltip>
+            <MetadataImageImportMenu
+              metadataId={id}
+              onSuccess={() => {
+                invalidateDetail();
+                void queryClient.invalidateQueries({ queryKey: listMetadataQueryKey() });
+              }}
+            />
             <LockChip label={t("detail.fields.thumb")} {...lockProps("thumb_urls")} />
             <LockChip label={t("detail.fields.poster")} {...lockProps("poster_urls")} />
             <LockChip label={t("detail.fields.trailer")} {...lockProps("trailer_urls")} />
