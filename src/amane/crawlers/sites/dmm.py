@@ -47,6 +47,7 @@ from ..models import (
     SeriesRef,
     SeriesWork,
     film_actors,
+    film_actors_with_ids,
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
 from ..preferred_id import cid_of, is_physical_page, preferred_for, same_product
@@ -1170,7 +1171,7 @@ class DmmCrawler(Crawler):
         return MediaMetadata(
             number=number,
             title=data.title or None,
-            actors=film_actors(a.name for a in data.actresses if a.name),
+            actors=film_actors_with_ids((a.name, a.id) for a in data.actresses if a.name),
             studio=data.maker.name if data.maker else None,
             publisher=data.label.name if data.label else None,
             release=release,

@@ -9,6 +9,7 @@ from .registry import actor_registry
 from .site_coverage import filter_sites_for_gender, site_allows_actor_gender
 from .sites import (
     AvbaseActorCrawler,
+    AvLeagueActorCrawler,  # (fork) av_league
     AvWikiPerfectActorCrawler,  # (fork) avwiki_perfect
     GFriendsActorCrawler,
     JavDatabaseActorCrawler,  # (fork) javdatabase
@@ -18,6 +19,7 @@ from .sites import (
     SougouWikiActorCrawler,
     StashDbActorCrawler,  # (fork) stash-box 来源
     ThePornDBActorCrawler,
+    WikidataActorCrawler,  # (fork) wikidata
     WikipediaActorCrawler,
 )
 
@@ -34,11 +36,14 @@ actor_registry.register(JavDatabaseActorCrawler)  # (fork) javdatabase (现有�
 actor_registry.register(AvWikiPerfectActorCrawler)  # (fork) avwiki_perfect (现有来源之后, 只填空)
 actor_registry.register(JavStashActorCrawler)  # (fork) stash-box 来源 (注册在最后)
 actor_registry.register(StashDbActorCrawler)  # (fork) stash-box 来源 (注册在最后)
+actor_registry.register(AvLeagueActorCrawler)  # (fork) av_league (第二个生日来源, 默认顺序见 profile_order.py)
+actor_registry.register(WikidataActorCrawler)  # (fork) wikidata (按编号查人, 低可信只填空, 注册在最后)
 
 __all__ = [
     "ActorCrawler",
     "ActorFetcher",
     "ActorMetadata",
+    "AvLeagueActorCrawler",  # (fork) av_league
     "AvWikiPerfectActorCrawler",  # (fork) avwiki_perfect
     "AvbaseActorCrawler",
     "GFriendsActorCrawler",
@@ -49,6 +54,7 @@ __all__ = [
     "SougouWikiActorCrawler",
     "StashDbActorCrawler",  # (fork) stash-box 来源
     "ThePornDBActorCrawler",
+    "WikidataActorCrawler",  # (fork) wikidata
     "WikipediaActorCrawler",
     "actor_registry",
     "filter_sites_for_gender",

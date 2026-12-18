@@ -53,6 +53,8 @@ class ClassifyReport:
     """大模型判了非正片但把握度不够、按正片显示的部数."""
     unavailable: int = 0
     """规则拿不准、却没问到大模型 (没配、请求失败、答漏) 而按正片显示的部数."""
+    undecided: int = 0
+    """大模型明确答拿不准、暂按正片显示的部数."""
     changed: int = 0
     """种类或原片有变化的作品数."""
     traits_fetched: int = 0
@@ -63,6 +65,7 @@ class ClassifyReport:
         self.works += other.works
         self.kinds.update(other.kinds)
         self.rule += other.rule
+        self.undecided += other.undecided
         self.asked += other.asked
         self.adopted += other.adopted
         self.low_confidence += other.low_confidence
@@ -198,6 +201,7 @@ class SeriesKindClassifier:
             elif case is not None:
                 entry = by_number[row.number]
                 origin = by_number.get(case.origin) if case.origin else None
+                origin_row = next((r for r in rows if r.number == case.origin), None) if case.origin else None
                 question = KindQuestion(
                     number=row.number,
                     title=row.title or "",
@@ -210,6 +214,8 @@ class SeriesKindClassifier:
                     origin_title=origin.title if origin else None,
                     origin_release=origin.release if origin else None,
                     origin_runtime_mins=origin.runtime_mins if origin else None,
+                    actors=tuple(row.actors or ()),
+                    origin_actors=tuple(origin_row.actors or ()) if origin_row else (),
                 )
                 pending.append(_Pending(row, case, question))
                 continue
@@ -249,6 +255,17 @@ class SeriesKindClassifier:
                 report.kinds[SeriesWorkKind.ORIGINAL.value] += 1
                 target = WorkKindUpdate(
                     row.id, SeriesWorkKind.ORIGINAL, SeriesKindSource.RULE, f"待大模型判定 ({item.case.why})", None, 0
+                )
+            elif ruling.kind is None:  # 大模型明确说拿不准: 先按正片显示, 留着理由, 规则版本 0 = 下次分类再问
+                report.undecided += 1
+                report.kinds[SeriesWorkKind.ORIGINAL.value] += 1
+                target = WorkKindUpdate(
+                    row.id,
+                    SeriesWorkKind.ORIGINAL,
+                    SeriesKindSource.RULE,
+                    f"大模型拿不准, 暂按正片: {ruling.reason or '(没写理由)'}",
+                    None,
+                    0,
                 )
             elif ruling.kind is not SeriesWorkKind.ORIGINAL and ruling.confidence >= threshold:
                 report.adopted += 1

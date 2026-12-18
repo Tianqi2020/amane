@@ -62,9 +62,9 @@ def _resolve(results: dict[str, ActorMetadata], order: list[str], library: dict[
 def test_body_and_birthday_ties_go_to_earlier_site() -> None:
     results = {
         "minnano": _meta(birthday="2000-01-01", hip=93),
-        "javdatabase": _meta(birthday="2000-01-02", hip=88),
+        "av_league": _meta(birthday="2000-01-02", hip=88),
     }
-    res = _resolve(results, ["minnano", "javdatabase"])
+    res = _resolve(results, ["minnano", "av_league"])
     assert res.votes["hip"].winner == 93 and res.votes["hip"].tiebreak == "priority"
     assert (
         res.votes["birthday"].winner == "2000-01-01" and res.votes["birthday"].tiebreak == "priority"
@@ -83,39 +83,39 @@ def test_body_and_birthday_ties_go_to_earlier_site() -> None:
 )
 def test_body_tie_respects_stored_value(field: str, sides: tuple[int, int], stored: int, expected: int | None) -> None:
     """库内值 (来源手填) 作为「库内」一票: 与同票一方同值时多数胜 (保留库内值与来源), 不是任何一方时卷进平票转冲突."""
-    results = {"minnano": _meta(**{field: sides[0]}), "javdatabase": _meta(**{field: sides[1]})}
-    res = _resolve(results, ["minnano", "javdatabase"], {field: LibraryValue(stored, "manual")})
+    results = {"minnano": _meta(**{field: sides[0]}), "av_league": _meta(**{field: sides[1]})}
+    res = _resolve(results, ["minnano", "av_league"], {field: LibraryValue(stored, "manual")})
     vote = res.votes[field]
     if expected is None:
         assert vote.conflict and vote.winner is None and "库内" in str(vote.candidates)
     else:
         assert vote.winner == expected and not vote.conflict
         assert vote.winner_site == "库内"  # 保留库内值: 调用方不写, 来源沿用库内原有的
-    legacy = _resolve(results, ["minnano", "javdatabase"], {})  # 库内值来源是旧 NFO / 不明 (不进 library): 照来源顺序
+    legacy = _resolve(results, ["minnano", "av_league"], {})  # 库内值来源是旧 NFO / 不明 (不进 library): 照来源顺序
     assert legacy.votes[field].tiebreak == "priority"
 
 
 def test_more_sources_win_over_order() -> None:
     results = {
         "minnano": _meta(height=150),
-        "javdatabase": _meta(height=160),
-        "avwiki_perfect": _meta(height=160),
+        "av_league": _meta(height=160),
+        "avbase": _meta(height=160),
     }
-    res = _resolve(results, ["minnano", "javdatabase", "avwiki_perfect"])
+    res = _resolve(results, ["minnano", "av_league", "avbase"])
     assert res.votes["height"].winner == 160
 
 
 def test_minority_far_from_winner_is_flagged() -> None:
     results = {
         "minnano": _meta(height=160, birthday="2000-01-01"),
-        "javdatabase": _meta(height=161, birthday="2000-01-01"),
-        "avwiki_perfect": _meta(height=170, birthday="2003-05-05"),
+        "av_league": _meta(height=161, birthday="2000-01-01"),
+        "avbase": _meta(height=170, birthday="2003-05-05"),
     }
-    res = _resolve(results, ["minnano", "javdatabase", "avwiki_perfect"])
+    res = _resolve(results, ["minnano", "av_league", "avbase"])
     assert {v.field for v in minority_conflicts(res)} == {"height", "birthday"}
     near = _resolve(
-        {"minnano": _meta(height=160), "javdatabase": _meta(height=163), "x": _meta(height=160)},
-        ["minnano", "javdatabase", "x"],
+        {"minnano": _meta(height=160), "av_league": _meta(height=163), "x": _meta(height=160)},
+        ["minnano", "av_league", "x"],
     )
     assert minority_conflicts(near) == []
 
@@ -194,26 +194,26 @@ async def test_startup_cleanup_cancels_followups_that_no_longer_qualify(repo: Re
 def test_body_tie_with_a_big_gap_is_a_conflict(field: str, sides: tuple[int, int]) -> None:
     """吉沢明歩 hip 92/86、春菜はな waist 92/58 与 hip 108/85 型: 同票差得太多不按顺序取, 记待审 (即使库内为空)."""
     res = _resolve(
-        {"minnano": _meta(**{field: sides[0]}), "javdatabase": _meta(**{field: sides[1]})}, ["minnano", "javdatabase"]
+        {"minnano": _meta(**{field: sides[0]}), "av_league": _meta(**{field: sides[1]})}, ["minnano", "av_league"]
     )
     assert [v.field for v in res.conflicts] == [field] and not res.tiebreaks
 
 
 def test_body_tie_within_the_gap_still_goes_by_order() -> None:
-    res = _resolve({"minnano": _meta(hip=90), "javdatabase": _meta(hip=85)}, ["minnano", "javdatabase"])
+    res = _resolve({"minnano": _meta(hip=90), "av_league": _meta(hip=85)}, ["minnano", "av_league"])
     assert res.votes["hip"].winner == 90 and res.votes["hip"].tiebreak == "priority"
 
 
 def test_stored_value_must_be_one_of_the_tied_values() -> None:
     """水野朝陽 hip 型: 88 是 1 票, 96 与 100 各 2 票并列第一; 库内 88 不是并列一方, 不能当作同票一方自动结案, 转冲突待审."""
-    order = ["minnano", "javdb", "javdatabase", "gfriends", "sougouwiki"]
+    order = ["minnano", "javdb", "av_league", "gfriends", "avbase"]
     res = _resolve(
         {
             "minnano": _meta(hip=88),
             "javdb": _meta(hip=96),
-            "javdatabase": _meta(hip=100),
+            "av_league": _meta(hip=100),
             "gfriends": _meta(hip=96),
-            "sougouwiki": _meta(hip=100),
+            "avbase": _meta(hip=100),
         },
         order,
     )
@@ -223,9 +223,9 @@ def test_stored_value_must_be_one_of_the_tied_values() -> None:
         {
             "minnano": _meta(hip=88),
             "javdb": _meta(hip=96),
-            "javdatabase": _meta(hip=100),
+            "av_league": _meta(hip=100),
             "gfriends": _meta(hip=96),
-            "sougouwiki": _meta(hip=100),
+            "avbase": _meta(hip=100),
         },
         order,
         {"hip": LibraryValue(88, "manual")},
@@ -237,9 +237,9 @@ def test_stored_value_must_be_one_of_the_tied_values() -> None:
         {
             "minnano": _meta(hip=88),
             "javdb": _meta(hip=96),
-            "javdatabase": _meta(hip=100),
+            "av_league": _meta(hip=100),
             "gfriends": _meta(hip=96),
-            "sougouwiki": _meta(hip=100),
+            "avbase": _meta(hip=100),
         },
         order,
         {"hip": LibraryValue(100, "manual")},

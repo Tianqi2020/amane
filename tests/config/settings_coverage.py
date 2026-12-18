@@ -714,11 +714,17 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
     "unmask.maker_masks": (f"{_UNMASK}::test_options",),
     "unmask.minor_words": (f"{_UNMASK}::test_minor_words",),
+    "actor_scraping.birthday_source_tiers": (
+        "tests/aggregate/test_birthday_tiers.py::test_same_tier_uses_majority_and_tiers_are_configurable",
+    ),
     "unmask.tags": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_censored_tags",),
     "unmask.tag_exclude_sources": (f"{_SCRAPER}::TestScrapeUnmask::test_tag_exclude_sources_and_skip_decision",),
 }
 
 EXEMPT: dict[str, str] = {
+    "scraping.content_routes_seen": "内部记录 (界面隐藏): 用户见过的默认影片来源, 只决定新增默认站是否并入已落盘的 content_routes; 行为见 tests/config/test_new_default_merge.py.",
+    "actor_scraping.profile_sites_seen": "内部记录 (界面隐藏): 用户见过的默认演员资料来源, 只决定新增默认站是否并入已落盘的 profile_sites; 行为见 tests/config/test_new_default_merge.py.",
+    "facet_dedup.llm_auto_merge_kinds_seen": "内部记录 (界面隐藏): 用户见过的默认自动合并分类, 只决定新增默认分类是否并入已落盘的 llm_auto_merge_kinds; 行为见 tests/config/test_new_default_merge.py.",
     "scraping.rescue_routes_seen": "内部记录 (界面隐藏): 用户见过的默认兜底站, 只决定新增默认站是否并入已落盘的 rescue_routes; 行为见 tests/config/test_rescue_routes_seen.py.",
     "network.max_clients": "连接池容量, 只影响并发连接数上限, 不改变任何请求的结果; 界面隐藏, 仅供 config.toml 调优.",
     "sr.tile": "超分工具的分块大小, 只影响显存占用与速度; 实测不改变输出画质 (无接缝).",

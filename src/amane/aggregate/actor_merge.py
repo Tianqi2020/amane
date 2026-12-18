@@ -52,10 +52,11 @@ OFFICIAL_ACTOR_SITES: frozenset[str] = frozenset(
         SiteName.WAAP,
         SiteName.MOUSOUZOKU,
         SiteName.AURORA,
+        SiteName.SOD_SELECT,
     )
 )
 """官方来源 (发行方 DMM 与它的镜像 r18dev、片商官网): 它们列了名单时是出演者的依据. 只收爬虫会核对品番的站: deeps / gloryquest / nagae /
-waap / mousouzoku / aurora 核对页面自报的品番, mgstage / prestige 逐档按番号核对; giga 的检索可能退回首条结果、faleno / dahlia 只按番号
+waap / mousouzoku / aurora / sod_select 核对页面自报的品番, mgstage / prestige 逐档按番号核对; giga 的检索可能退回首条结果、faleno / dahlia 只按番号
 拼出的地址取页面而不核对页面自报的品番, 不算. 聚合 / 索引站 (javbus、javdb、javlibrary、avbase 等)
 抄录 / 收录而来, 不算 (用户 2026-12-15 定)."""
 

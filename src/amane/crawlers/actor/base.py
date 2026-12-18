@@ -16,7 +16,7 @@ from ..priority_lock import actor_request
 from .models import ActorMetadata
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
 
     from ...config import SiteConfig
     from ...enums import SiteName
@@ -32,6 +32,10 @@ searched_urls: ContextVar[list[str] | None] = ContextVar("actor_searched_urls", 
 film_window_start: ContextVar[str | None] = ContextVar("actor_film_window_start", default=None)
 """演员刮削设成库里这位演员最早一部影片的发行日 (``YYYY-MM-DD``): 站点作品表没列全 (分页) 时, 作品页翻到最早日期不晚于它为止,
 才能判断「库里的影片都在页面窗口内」. 没设 (None) 不翻页."""
+
+known_site_ids: ContextVar[Mapping[str, str] | None] = ContextVar("actor_known_site_ids", default=None)
+"""(fork) 演员刮削设成库里已知的这位演员的站点编号 (键对齐 ``aggregate/actor_dup.py::SITE_KEYS``: ``wikidata`` 的 Q 号、``fanza`` 的女优编号);
+按编号查人的来源 (``wikidata``) 读它, 没设或没有对应编号时不请求."""
 
 MAX_EXTRA_FILM_PAGES = 3
 """为覆盖库里影片的日期最多多翻几页. 每翻一页多 1 次请求 (同一个站点主机、同样的限速), 一位演员最多多 3 次, 只发生在作品表没列全、

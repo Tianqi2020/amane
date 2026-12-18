@@ -50,10 +50,11 @@ def test_questions_only_for_askable_spans() -> None:
     assert askable(span_ok)
     [question] = build_questions([record])
     assert question.options == ("中", "校", "高") and "女子●生" in question.window
-    # 单一候选 (进审核只因紧挨字) / 来源写法不一 / 未成年词留给人定 的不问.
+    # 单一候选 (进审核只因紧挨字) / 来源写法不一的不问.
     assert not askable(span_ok.model_copy(update={"options": ["校"]}))
     assert not askable(span_ok.model_copy(update={"sources": {"dmm": "校"}}))
-    assert not askable(span_ok.model_copy(update={"reason": "涉及未成年的词「女子校生」, 按设置留给人定"}))
+    # 涉及「未成年」的词只是营销话术 (用户 12-18): 与别的词一样问, 不再因理由里的这句话排除.
+    assert askable(span_ok.model_copy(update={"reason": "涉及未成年的词「女子校生」, 按设置留给人定"}))
 
 
 def test_prompt_is_data_and_hides_legacy_guess() -> None:
@@ -172,3 +173,15 @@ def test_cached_rulings_reuse_only_same_original_and_candidate() -> None:
     assert cached_rulings([record], [widened], [prior]) == {}
     narrowed = question.__class__(**{**question.__dict__, "options": ("中", "高")})
     assert cached_rulings([record], [narrowed], [prior]) == {}
+
+
+def test_prompt_tells_model_minor_words_are_marketing() -> None:
+    from amane.aggregate.unmask_llm import SYSTEM_PROMPT
+
+    assert "营销话术" in SYSTEM_PROMPT and "不要因此拒答" in SYSTEM_PROMPT
+
+
+def test_config_minor_words_is_always_on() -> None:
+    from amane.config.manager import UnmaskConfig
+
+    assert UnmaskConfig(minor_words=False).minor_words is True

@@ -161,6 +161,22 @@ class FilmActor(BaseModel):
         return normalize_actor_name(value)
 
 
+def film_actors_with_ids(
+    items: Iterable[tuple[str, str | int | None]], *, gender: ActorGender = ActorGender.FEMALE
+) -> list[FilmActor]:
+    """同 ``film_actors``, 但带来源站给的人物编号 (DMM / r18dev 的女优编号, 记进 ``source_person_id``); 编号缺省为空."""
+    out: list[FilmActor] = []
+    for name, person_id in items:
+        if not normalize_actor_name(name):
+            continue
+        out.append(
+            FilmActor(
+                name=name, gender=gender, source_person_id=str(person_id) if person_id not in (None, "") else None
+            )
+        )
+    return out
+
+
 def film_actors(names: Iterable[str], *, gender: ActorGender = ActorGender.FEMALE) -> list[FilmActor]:
     """按同一性别构造出演者列表; 空名丢弃. 缺省女优, 与多数 JAV 出演栏语义一致.
 

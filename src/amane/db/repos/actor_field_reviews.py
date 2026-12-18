@@ -138,6 +138,7 @@ class ActorFieldReviewsRepoMixin(RepositoryMixinBase):
                     row = ActorFieldReview(
                         actor_id=actor_id, field=draft.field, kind=draft.kind, status=ActorFieldReviewStatus.PENDING
                     )
+                    by_field[draft.field] = row  # 同一字段本次有多条草稿时, 后一条改同一行, 不再新建 (唯一约束)
                 if draft.resolution:  # 程序已按规则定了: 结案并记下结论 (候选保留)
                     row.status = ActorFieldReviewStatus.RESOLVED
                     row.resolution = draft.resolution

@@ -98,7 +98,9 @@ def _handler(
     hot = HotSettings(
         scraping=ScrapingConfig.model_validate(scraping),
         nfo_import=NfoImportConfig.model_validate(nfo_import),
-        unmask=UnmaskConfig(enabled=unmask, minor_words=minor_words),
+        unmask=UnmaskConfig(enabled=unmask).model_copy(
+            update={"minor_words": minor_words}
+        ),  # 设置层已恒为开, 测试直接改字段造「还原不了」,
     )
     return ScrapeHandler(
         repo=repo,

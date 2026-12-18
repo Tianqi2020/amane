@@ -76,7 +76,9 @@ from ..llm.adjudicator import (
     IdentityAdjudicator,
     IdentityQuestion,
     Ruling,
+    edition_lines,
     failure_reason,
+    same_number_lines,
 )
 from ..llm.protocol import Translator
 from ..llm.rulings import ruling_scope
@@ -1061,6 +1063,8 @@ class ReviewRetryService:
         question = IdentityQuestion(
             file_duration_minutes=review.file_duration / 60 if review.file_duration is not None else None,
             comparisons=comparisons,
+            editions=edition_lines(meta.raw),
+            same_number=same_number_lines(review.differences),
         )
         answer: Adjudication | None
         if isinstance(adjudicator, CheckedAdjudicator):
