@@ -153,8 +153,12 @@ async def _three_parts(repo: Repository, root: Path, **library: object) -> tuple
     """标称 120 分、三段各 30 分的影片 (文件都在磁盘上): 片长不符, 审核挂在 cd1 上."""
     root.mkdir(parents=True, exist_ok=True)
     lib = await repo.create_library(
-        video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(root), write_nfo=False, **library
-    )  # type: ignore[arg-type]
+        video_template=NUMBER_ONLY_TEMPLATE,
+        name="t",
+        path=str(root),
+        write_nfo=False,
+        **library,  # type: ignore[arg-type]
+    )
     meta = await repo.upsert_metadata(number="MMM-001", runtime=120)
     assert lib.id is not None and meta.id is not None
     ids = []
