@@ -221,12 +221,14 @@ def test_parse_dated_weekly_reset() -> None:
 async def test_429_status_enters_cooldown_until_dated_reset(fake_run: Any, tmp_path: Any) -> None:
     import json
 
+    # 重置时刻取三天后 (写死日期的话过了那天用例就失败)
+    later = datetime.now(UTC) + timedelta(days=3)
     body = json.dumps(
         {
             "type": "result",
             "is_error": True,
             "api_error_status": 429,
-            "result": "You've hit your weekly limit \u00b7 resets Dec 18, 11am (America/Halifax)",
+            "result": f"You've hit your weekly limit \u00b7 resets {later:%b} {later.day}, 11am (UTC)",
         }
     ).encode()
     fake_run(_done(body, 1))
