@@ -10867,6 +10867,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -10891,6 +10892,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -10915,6 +10917,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -10939,6 +10942,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -10963,6 +10967,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -10987,6 +10992,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11011,6 +11017,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11035,6 +11042,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11059,6 +11067,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11083,6 +11092,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11107,6 +11117,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11131,6 +11142,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11155,6 +11167,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11179,6 +11192,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11203,6 +11217,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11227,6 +11242,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11251,6 +11267,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11275,6 +11292,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11299,6 +11317,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11323,6 +11342,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11347,6 +11367,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11371,6 +11392,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11395,6 +11417,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11419,6 +11442,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11443,6 +11467,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11467,6 +11492,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: true,
                         on_demand_late: false,
@@ -11491,6 +11517,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11515,6 +11542,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11539,6 +11567,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11563,6 +11592,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11590,6 +11620,7 @@ export const HotSettingsSchema = {
                             'en'
                         ],
                         max_concurrency: 1,
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: true,
                         on_demand_late: true,
@@ -11617,6 +11648,7 @@ export const HotSettingsSchema = {
                             'en'
                         ],
                         max_concurrency: 1,
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: true,
                         on_demand_late: false,
@@ -11642,6 +11674,7 @@ export const HotSettingsSchema = {
                             'en'
                         ],
                         max_concurrency: 1,
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11666,6 +11699,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11690,6 +11724,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11714,6 +11749,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11738,6 +11774,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11762,6 +11799,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11786,6 +11824,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11810,6 +11849,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11834,6 +11874,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11858,6 +11899,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11882,6 +11924,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11906,6 +11949,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11930,6 +11974,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11954,6 +11999,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -11978,6 +12024,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -12002,6 +12049,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -12027,6 +12075,7 @@ export const HotSettingsSchema = {
                             'en'
                         ],
                         max_concurrency: 1,
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -12051,6 +12100,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -12075,6 +12125,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -12099,6 +12150,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -12123,6 +12175,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -12150,6 +12203,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -12177,6 +12231,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -12204,6 +12259,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -12228,6 +12284,7 @@ export const HotSettingsSchema = {
                             'ja',
                             'en'
                         ],
+                        merge_variant_stills: false,
                         official_routes: {},
                         on_demand: false,
                         on_demand_late: false,
@@ -31569,6 +31626,15 @@ export const SiteConfigSchema = {
                     'true'
                 ]
             }
+        },
+        merge_variant_stills: {
+            type: 'boolean',
+            title: 'Merge Variant Stills',
+            description: '合并同番号分卷 (正片编号加一个字母, 如 1sgki00013a) 的封面与剧照: 正片页只放一部分剧照时能补全; 每个分卷多一次请求',
+            default: false,
+            'x-visible-keys': [
+                'dmm'
+            ]
         },
         max_concurrency: {
             anyOf: [
