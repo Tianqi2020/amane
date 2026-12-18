@@ -41,6 +41,7 @@ from ..crawlers.parsing import fold_number
 from ..enums import LIBRARY_SITE, SiteName
 from ..utils.name_key import has_han_or_kana, match_key
 from .actor import AggregatedActor, merge_actor_metadata
+from .actor_basis import KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, encode_basis, is_verified
 
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
@@ -51,6 +52,7 @@ __all__ = [
     "MIN_COUNTER_FILMS",
     "MIN_FOREIGN_FILMS",
     "NUMERIC_TOLERANCE",
+    "SINGLE_SOURCE_REVIEW_FIELDS",
     "TIEBREAK_FIELDS",
     "VOTE_FIELDS",
     "Assessment",
@@ -71,6 +73,7 @@ __all__ = [
     "page_entity_names",
     "resolve_site_results",
     "source_group",
+    "stored_values",
     "vote_fields",
 ]
 
@@ -94,8 +97,6 @@ INDEPENDENCE_GROUPS: Mapping[str, str] = {
 }
 """站点 -> 来源组; 不在表里的站各自一组. 同组的站一起只算一票."""
 
-VOTE_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip")
-"""参与多来源计票的字段. 出身地与罩杯各站写法 (``東京`` 与 ``東京都``) 不统一, 不计票, 仍按资料来源顺序填空."""
 
 TIEBREAK_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip")
 """平票时不进待审、按资料来源顺序取优先站的值的字段. 身体数据随时间变, 各站记的是不同时期, 没有谁对谁错;
@@ -105,8 +106,8 @@ TIEBREAK_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip"
 # 库内值与别的取值平票时不按顺序让来源覆盖它: 生日只有差在 ``BIRTHDAY_NEAR_DAYS`` 天内的才让来源改 (公称生日、写法修正),
 # 差得更多、又没有作品佐证就算冲突转待审; 身体数据差出容差同样算冲突.
 
-LEGACY_NFO_SOURCE = "local_nfo"
-"""``field_sources`` 里旧 NFO 导入的记法; 来源是它的库内值不参与计票."""
+SINGLE_SOURCE_REVIEW_FIELDS: tuple[str, ...] = ("birthday",)
+"""新值只有一个独立来源、又与库里已有值差一年以上 (``BIRTHDAY_NEAR_DAYS``) 时不采用、转人工审的字段 (Q207, 用户 12-18 定)."""
 
 BIRTHDAY_NEAR_DAYS = 365
 """生日与库内值相差不到这么多天, 算同一个人的小修正 (改日、写错月), 库内值平票时来源可以改它; 超过则转冲突待审 (Q207)."""
@@ -301,6 +302,10 @@ class FieldVote:
     winner_site: str | None = None
     tied: tuple[str, ...] = ()
     """票数打平时并列第一的取值 (``candidates`` 的键); 只有这些取值是「同票一方」, 其余候选 (票数更少的) 不是."""
+    groups: int = 0
+    """胜出取值有几个独立来源组支持 (含算票的库内值); 打平 / 冲突 / 没数时为 0. >= 2 才记「多源核对采用」(``aggregate.actor_basis``)."""
+    single_source: bool = False
+    """冲突的缘由: 新值只有一个来源、与库里没核对过的已有值差一年以上 (``SINGLE_SOURCE_REVIEW_FIELDS``), 保留库内值转人工审."""
     tiebreak: str = ""
     """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序), 这时 ``conflict`` 为假、``winner`` 有值; 调用方要记一条已结案的记录供改判."""
 
@@ -351,19 +356,49 @@ def library_values(
 ) -> dict[str, LibraryValue]:
     """库里已有的、可以当「库内」一票的值 (字段 -> 值与来源).
 
-    不算的: 空值; 已锁定的字段 (锁定值照旧最高优先, 不参与计票); 来源记录查不出的值; 来源是旧 NFO (``local_nfo``) 的值
-    (旧 NFO 不是可靠来源, 只有真实站点或手填的值才算). 来源站本次又给出了这个字段的值时库内值也不算
+    只有来源记录显示它是经过**多源核对采用**的 (采用时 >= 2 个独立来源组给出同一个值) 或**人工审定**过的 (待审里确认保留、来源记为 ``manual``),
+    才算一票 (``aggregate.actor_basis``, 台账 Q207 用户 12-18 定). 不算的: 空值; 已锁定的字段 (锁定值照旧最高优先, 不参与计票);
+    来自旧 NFO、只有单一来源、来源不明、没有依据记录的值 (含存量: 用缓存重算一次才会补上依据). 来源站本次又给出了这个字段的值时库内值也不算
     (它只是那个站上次的话, 不能多算一票), 这一条要看本次结果, 在 ``vote_fields`` 里按字段判."""
     out: dict[str, LibraryValue] = {}
     for name in fields:
         value = current.get(name)
-        if value in (None, "") or name in locked:
+        if value in (None, "") or name in locked or not is_verified(name, value, field_sources):
             continue
-        origin = field_sources.get(name)
-        if not origin or origin.split(":", 1)[0] == LEGACY_NFO_SOURCE:
+        out[name] = LibraryValue(value, field_sources.get(name) or "")
+    return out
+
+
+def stored_values(
+    current: Mapping[str, object],
+    field_sources: Mapping[str, str],
+    *,
+    locked: Collection[str] = (),
+    fields: Sequence[str] = SINGLE_SOURCE_REVIEW_FIELDS,
+) -> dict[str, LibraryValue]:
+    """库里已有的、有真实来源 (站点或手填) 但没经过核对的值, 供 ``vote_fields(stored=)`` 做「新值只有一个来源又差一年以上转人工审」的比对.
+
+    不含: 空值、已锁定的字段 (锁定值照旧最高优先)、来自旧 NFO 的值与来源不明的值 (用户 12-18: 整理前的旧 NFO 与本系统无关, 它们没有需要保护的,
+    单一新来源照常覆盖). 多源核对或人工审定过的值已经是「库内一票」(``library_values``), 不在这里."""
+    out: dict[str, LibraryValue] = {}
+    for name in fields:
+        value = current.get(name)
+        origin = field_sources.get(name) or ""
+        if value in (None, "") or name in locked or not origin or origin.split(":", 1)[0] == LEGACY_NFO_SOURCE:
             continue
         out[name] = LibraryValue(value, origin)
     return out
+
+
+def _year_gap(a: object, b: object) -> int | None:
+    """两个生日相差的天数, 任一方只有年份时按年数差折算 (整年算 365 天); 读不出返回 ``None``."""
+    days = _birthday_gap_days(a, b)
+    if days is not None:
+        return days
+    try:
+        return abs(int(str(a)[:4]) - int(str(b)[:4])) * BIRTHDAY_NEAR_DAYS
+    except ValueError:
+        return None
 
 
 def _top_clusters(
@@ -387,6 +422,7 @@ def vote_fields(
     preferred: Collection[str] = (),
     tiebreak_fields: Collection[str] = (),
     library: Mapping[str, LibraryValue] | None = None,
+    stored: Mapping[str, LibraryValue] | None = None,
 ) -> dict[str, FieldVote]:
     """按独立来源组计票. 只返回至少有一个来源给出值的字段.
 
@@ -399,6 +435,9 @@ def vote_fields(
     ``library`` (字段 -> 库内已有的值, 见 ``library_values``) 作为 ``LIBRARY_SITE`` 这一独立组参与, 排在所有站之后.
     库内值所在的取值胜出时 ``winner_site`` 为 ``LIBRARY_SITE`` (调用方不要覆盖, 保留库内值). 库内值卷进平票时不让来源按顺序覆盖它:
     生日只有与库内值相差不到 ``BIRTHDAY_NEAR_DAYS`` 天的取值才可按顺序取, 其余 (生日差得多、身体数据差出容差) 算冲突转待审.
+
+    ``stored`` (字段 -> 库里已有的值, 见 ``stored_values``) 是库里没核对过的值 (不算票): 胜出的新值只有一个独立来源、又与它相差一年以上
+    (``SINGLE_SOURCE_REVIEW_FIELDS``) 时不采用, 记冲突 (``FieldVote.single_source``), 保留库内值转人工审 (Q207).
     """
     votes: dict[str, FieldVote] = {}
     for name in fields:
@@ -484,7 +523,46 @@ def vote_fields(
             )
         else:
             votes[name] = FieldVote(name, None, True, candidates)
+        votes[name] = _finish_vote(
+            votes[name],
+            reps,
+            by_group,
+            stored=(stored or {}).get(name),
+            library_counts=name in (library or {}),
+        )
     return votes
+
+
+def _finish_vote(
+    vote: FieldVote,
+    reps: list[object],
+    by_group: Mapping[str, Mapping[int, list[str]]],
+    *,
+    stored: LibraryValue | None,
+    library_counts: bool,
+) -> FieldVote:
+    """补上胜出取值的支持组数 (``groups``); 新值只有一个来源又与库里没核对过的已有值差一年以上时改记冲突 (``single_source``)."""
+    if vote.conflict or vote.winner is None:
+        return vote
+    idx = next((i for i, rep in enumerate(reps) if rep == vote.winner), None)
+    if idx is None:
+        return vote
+    groups = sum(1 for touched in by_group.values() if idx in touched)
+    new_groups = sum(1 for group, touched in by_group.items() if group != LIBRARY_SITE and idx in touched)
+    if (
+        vote.field in SINGLE_SOURCE_REVIEW_FIELDS
+        and vote.winner_site != LIBRARY_SITE
+        and stored is not None
+        and not library_counts  # 库内值算票时, 它已经在表决里 (平票按差距转冲突, 其来源本次改口也不当单源)
+        and new_groups < 2
+        and stored.value != vote.winner
+        and (gap := _year_gap(vote.winner, stored.value)) is not None
+        and gap >= BIRTHDAY_NEAR_DAYS
+    ):
+        candidates = dict(vote.candidates)
+        candidates[str(stored.value)] = (*candidates.get(str(stored.value), ()), LIBRARY_SITE)
+        return FieldVote(vote.field, None, True, candidates, single_source=True)
+    return dataclasses.replace(vote, groups=groups)
 
 
 @dataclass
@@ -580,6 +658,7 @@ def resolve_site_results(
     blind_sites: Collection[str] = (),
     prior_anchors: Collection[str] = (),
     library: Mapping[str, LibraryValue] | None = None,
+    stored: Mapping[str, LibraryValue] | None = None,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -590,7 +669,8 @@ def resolve_site_results(
     (调用方用 ``prior_anchor_sites`` 按上次的判定记录给).
     ``blind_sites`` 是演员性别未知时被放行查询的站 (没有性别证据): 它们没有作品佐证 (``NONE``) 就整条不用 (``UNCHECKED``),
     作品核对通过的站同时给出 ``female_evidence``.
-    ``library`` 是库里已有的标量值 (``library_values``), 作为「库内」一票参与最终计票 (找错人的判定仍只看来源本身).
+    ``library`` 是库里已有的、经多源核对或人工审定的标量值 (``library_values``), 作为「库内」一票参与最终计票 (找错人的判定仍只看来源本身);
+    ``stored`` 是库里已有的全部值 (``stored_values``), 用来判「新值只有一个来源又与库里值差一年以上」转人工审.
     ``refs`` 可按站点各给一份 (各站页面上的「别人」不同, 共演影片的排除不同); 缺的站按没有影片处理.
     """
     res = Resolution()
@@ -701,6 +781,7 @@ def resolve_site_results(
         preferred=prefer & usable.keys(),
         tiebreak_fields=TIEBREAK_FIELDS,
         library=library,
+        stored=stored,
     )
     for site in usable:
         res.status[site] = SiteStatus.ACCEPTED
@@ -918,11 +999,17 @@ def merge_actor_checked(
     for name in VOTE_FIELDS:
         setattr(out, name, None)
         out.field_sources.pop(name, None)
+        out.field_sources.pop(basis_key(name), None)
     for name, vote in resolution.votes.items():
         if not vote.conflict and vote.winner_site != LIBRARY_SITE:  # 库内值胜出: 留空, 由调用方保留库内值
             setattr(out, name, vote.winner)
             if vote.winner_site:
                 out.field_sources[name] = vote.winner_site
+                if vote.groups >= 2 and not vote.tiebreak:
+                    # 多个独立来源给出同一个值: 记「多源核对采用」, 之后这个库内值才算一票 (aggregate.actor_basis)
+                    out.field_sources[basis_key(name)] = encode_basis(
+                        KIND_MULTI, vote.winner_site, vote.winner, vote.groups
+                    )
 
     aliases: list[str] = []
     for site in sites_profile:

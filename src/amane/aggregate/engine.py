@@ -509,6 +509,7 @@ async def aggregate(
         state.usable,
         allowed_sites=field_priority.get(MetadataField.TAGS),
         kinds=state.edition.kinds if state.edition is not None else None,
+        demoted=state.demoted_keys,
     )
     _sanitize_aggregated_lists(state.result, _corroborated_directors(state.usable))
     _restore_ambiguous_year_names(state)
@@ -2305,9 +2306,16 @@ def _rule_reviews(state: ExecutionState) -> list[dict[str, Any]]:
     return out
 
 
-def _without_demoted(values: dict[str, Any], state: ExecutionState) -> dict[str, Any]:
-    """去掉降级站 (同作品、不同商品) 给的按站存放的值; 去掉后一个都不剩时才保留它们."""
-    kept = {k: v for k, v in values.items() if k not in state.demoted_keys}
+def _without_demoted(
+    values: dict[str, Any], state: ExecutionState, *, keys: Collection[SourceKey] | None = None
+) -> dict[str, Any]:
+    """去掉降级站 (同作品、不同商品) 给的按站存放的值; 去掉后一个都不剩时才保留它们.
+
+    ``keys`` 不给时按 ``demoted_keys`` (身份降级 + 版次降级); 给了就只去掉这些站. 来源链接 / 外部 ID / 评分是作品级的引用: 版次与文件不同的站
+    (``edition.demoted``) 仍是同一部片, 它们只在商品级字段 (标题、发售日、片长、封面...) 上让位, 链接与外部 ID 照留 (否则文件是特典版时
+    DMM / 官网的普通版链接整条消失); 只有身份层降级的站 (另一件商品) 才去掉."""
+    drop = state.demoted_keys if keys is None else keys
+    kept = {k: v for k, v in values.items() if k not in drop}
     return kept or values
 
 
@@ -2332,7 +2340,7 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
         data = fetched.get(ck)
         if data is not None and data.score is not None:
             scores.append(SourcedScore(site=ck, score=normalize_score(data.score, data.score_max)))
-    kept = [sc for sc in scores if sc.site not in state.demoted_keys]
+    kept = [sc for sc in scores if sc.site not in set(state.demoted)]
     state.result.scores = kept or scores  # 降级站的评分是另一件商品的: 别的站都没有评分时才用
 
     external_ids: dict[str, str] = {}
@@ -2344,8 +2352,8 @@ def _assemble_aggregate_fields(graph: FetchGraph, state: ExecutionState) -> None
             external_ids[ck] = data.external_id
         if data.source_url and ck not in state.result.source_urls:
             source_urls[ck] = data.source_url
-    state.result.external_ids.update(_without_demoted(external_ids, state))
-    state.result.source_urls.update(_without_demoted(source_urls, state))
+    state.result.external_ids.update(_without_demoted(external_ids, state, keys=set(state.demoted)))
+    state.result.source_urls.update(_without_demoted(source_urls, state, keys=set(state.demoted)))
 
 
 _TITLE_NOISE: ContextVar[Sequence[str]] = ContextVar("title_noise", default=DEFAULT_TITLE_NOISE_PATTERNS)

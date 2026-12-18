@@ -1661,6 +1661,44 @@
         "solver_reuse_proxy": {
           "label": "Reuse Proxy",
           "description": "Proxy for direct clearance reuse; empty means no proxy (same egress IP as the solver)"
+        },
+        "corner_window": {
+          "label": "Corner Window Clearance",
+          "description": "When a site's Cloudflare check cannot be passed in the background (headless browsers and the solver are detected), open a small browser window in a screen corner (no focus steal, not activated) so the check passes by itself, then close it and fetch with the obtained credentials. Windows only; uses the same browser profile as the site's login window and is postponed while the login window is open",
+          "enabled": {
+            "label": "Enable Corner Window",
+            "description": "When off, the listed sites use the solver / local browser engines as before"
+          },
+          "sites": {
+            "label": "Sites",
+            "description": "Sites that use the corner window (site ids such as javlibrary); JavLibrary by default"
+          },
+          "anchor": {
+            "label": "Window Position",
+            "description": "Which corner of the primary work area the window sticks to",
+            "options": {
+              "bottom_right": "Bottom right",
+              "bottom_left": "Bottom left",
+              "top_right": "Top right",
+              "top_left": "Top left"
+            }
+          },
+          "width": {
+            "label": "Window Width (px)",
+            "description": "Window width; too small may hide the verification checkbox (default 680 is tested)"
+          },
+          "height": {
+            "label": "Window Height (px)",
+            "description": "Window height (default 520 is tested)"
+          },
+          "timeout_seconds": {
+            "label": "Pass Timeout (seconds)",
+            "description": "Total time for one window attempt including browser start; on timeout the window closes with error code corner_timeout and no new window opens for 2 minutes. Repeated failures are handled by the failure pause (the film goes to the failed rescue sites table and is retried automatically)"
+          },
+          "idle_minutes": {
+            "label": "Open Only After Idle (minutes)",
+            "description": "Open the window only after you have been away this many minutes (the window shows in the corner for ten-odd seconds); otherwise postponed and retried later. 0 = no idle requirement (still postponed when locked or full screen)"
+          }
         }
       },
       "rate_limits": {
@@ -2690,6 +2728,10 @@
             "director": "Director"
           }
         }
+      },
+      "batch_confirm_threshold": {
+        "label": "Batch-confirm confidence threshold",
+        "description": "In conflict review, pending groups the model gave a suggested name for with at least this confidence (0 to 1) are listed apart and can be merged in one click; lower ones are reviewed one by one"
       }
     },
     "performer_flag": {

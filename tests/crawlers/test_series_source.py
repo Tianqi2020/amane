@@ -293,3 +293,30 @@ async def test_work_traits_asks_only_the_relevant_categories_and_degrades(monkey
     assert await _source([], with_r18=False).work_traits(["abc00001"]) is None  # 没配镜像: 调用方只按标题规则
     _fake_repo(monkeypatch, works=RuntimeError("db down"))
     assert await _source([]).work_traits(["abc00001"]) is None  # 查询失败不抛错
+
+
+@pytest.mark.asyncio
+async def test_list_works_one_entry_per_cid_and_repaired_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DMM 与 r18 给同一 cid 的番号不同 -> 留与 cid 一致的那条; 门店码与商品尾巴不留在番号里."""
+    _fake_repo(
+        monkeypatch,
+        works=[
+            R18SeriesWork(content_id="24vdd015", service_code="mono", dvd_id="RDTD-174", title_ja="同一部"),
+            R18SeriesWork(content_id="t2800582", service_code="digital", dvd_id="T28-582", title_ja="T28"),
+        ],
+    )
+    source = _source(
+        [
+            SeriesWork(number="VDD-015", content_id="24vdd015", title="DMM 标题", release="2007-09-06"),
+            SeriesWork(number="55T28-582", content_id="55t2800582", title="T28 标题"),
+            SeriesWork(number="SSIS-195", content_id="ssis00195", title="原片"),
+            SeriesWork(number="SSIS00195RE-1", content_id="ssis00195re01", title="重发"),
+        ]
+    )
+
+    works = {w.number: w for w in await source.list_works("1")}
+
+    assert sorted(works) == ["SSIS-195", "T28-582", "VDD-015"]
+    assert works["VDD-015"].title == "DMM 标题"  # r18 的 RDTD-174 并进同 cid 的 VDD-015
+    assert works["T28-582"].title == "T28 标题"
+    assert works["SSIS-195"].title == "原片"
