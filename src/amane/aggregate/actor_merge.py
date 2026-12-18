@@ -26,6 +26,7 @@ ACTOR_MIN_INDEPENDENT_SOURCES = 2
 #   avbase / javdb / theporndb 的演员来源与影片来源同名, 本来就在一组; wikipedia / gfriends 没有影片来源.
 _SITE_GROUPS = {
     "dmm": "dmm",
+    "dmm_probed": "dmm_probed",  # 按 DVD 商品图规律探测来的封面 (media/dmm_dvd_cover): 自成一组, 不替 dmm 投票也不并入 dmm
     "r18dev": "dmm",
     "wayback_dmm": "dmm",
     "wayback_official": "official",
@@ -537,6 +538,14 @@ def is_trans_film(texts: Iterable[str]) -> bool:
     )
 
 
+_NAME_MARK = re.compile(r"[\[［(（]\s*(?:" + "|".join(sorted(PROTECTED_MARKS)) + r")\s*[\]］)）]")
+
+
+def has_protected_mark(name: str) -> bool:
+    """名字本身带 ``[TS]`` 之类受保护标记 (``れおな[TS]``)."""
+    return _NAME_MARK.search(name) is not None
+
+
 def protected_names_from_marks(marks: Iterable[str]) -> frozenset[str]:
     """``actor_marks`` 里 (``名字:标记``) 带受保护标记的名字."""
     out: set[str] = set()
@@ -545,6 +554,26 @@ def protected_names_from_marks(marks: Iterable[str]) -> frozenset[str]:
         if name and tag in PROTECTED_MARKS:
             out.add(name)
     return frozenset(out)
+
+
+def costar_is_protected(
+    names: Iterable[str], identity: Mapping[str, ActorEntity], *, marks: Iterable[str], texts: Iterable[str]
+) -> bool:
+    """(fork) 判男的共演候选是不是受保护 (刮削与待审重审共用这一个函数): 名字带 ``[TS]`` 之类标记 / 来源的演员标记里带受保护标记 (``marks``,
+    ``名字:标记``) / 演员库实体带变性者标记 (``ActorEntity.protected``) / 本片是变性题材 (``texts`` 是全部快照的标签与标题).
+
+    有意比 ``screen_male_actors`` 更保守: 变性题材片里的人一律转待审 (``screen_male_actors`` 还要演员资料站确认是男才去掉); 这里没有资料站证据可用."""
+    names = list(names)
+    marked = protected_names_from_marks(marks)
+    for name in names:
+        if name in marked or has_protected_mark(name):
+            return True
+        canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+        for piece in (name, canonical, *aliases):
+            entity = identity.get(piece) if piece else None
+            if entity is not None and entity.protected:
+                return True
+    return is_trans_film(texts)
 
 
 MALE_MIN_GROUPS = 2

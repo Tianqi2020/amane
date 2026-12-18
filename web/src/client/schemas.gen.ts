@@ -3456,6 +3456,7 @@ export const CostarEntrySchema = {
                         'identity_suspect',
                         'identity_confirmed',
                         'duplicate_suspect',
+                        'male_protected',
                         'approved'
                     ]
                 },
@@ -3553,6 +3554,7 @@ export const CostarItemSchema = {
                         'identity_suspect',
                         'identity_confirmed',
                         'duplicate_suspect',
+                        'male_protected',
                         'approved'
                     ]
                 },

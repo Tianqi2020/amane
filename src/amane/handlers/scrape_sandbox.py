@@ -58,6 +58,7 @@ READ_METHODS: frozenset[str] = frozenset(
         "actor_strong_links",
         "actor_entities_with_ambiguity",
         "actor_match_keys",
+        "actor_match_entities",
         "approved_costar_names",
         "revoked_costar_names",
         "costar_identity_check",
