@@ -455,7 +455,7 @@ async def test_agreeing_sources_record_a_basis_and_the_value_then_counts_as_a_vo
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     agree = {
         SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1990-02-02"),
-        SiteName.JAVDATABASE: ActorMetadata(name="Alice", birthday="1990-02-02"),
+        SiteName.AVBASE: ActorMetadata(name="Alice", birthday="1990-02-02"),
     }
     await _scrape(repo, actor_id, agree)
     actor = await repo.get_actor(actor_id)
@@ -491,7 +491,7 @@ async def test_single_source_value_is_replaced_by_a_near_new_value_or_by_two_agr
     assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
     both = {
         SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11"),
-        SiteName.JAVDATABASE: ActorMetadata(name="Alice", birthday="1993-11-11"),
+        SiteName.AVBASE: ActorMetadata(name="Alice", birthday="1993-11-11"),
     }
     await _scrape(repo, actor_id, both)
     actor = await repo.get_actor(actor_id)

@@ -264,9 +264,9 @@ async def _birthday_row(
 
 
 async def test_library_birthday_from_multi_source_adoption_breaks_tie_and_is_kept(repo: Repository) -> None:
-    """库内值 (来源 sougouwiki、多源核对采用过, 本次不在场) 与 javdb 一致: 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
+    """库内值 (来源 av_league、多源核对采用过, 本次不在场) 与 javdb 一致: 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
     actor_id = await _birthday_row(
-        repo, "戊", "sougouwiki", {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]}, verified=True
+        repo, "戊", "av_league", {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]}, verified=True
     )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
     assert _nz(p.counts) == {"auto": 1}

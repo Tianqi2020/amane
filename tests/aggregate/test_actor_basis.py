@@ -109,7 +109,7 @@ def test_single_new_source_within_a_year_is_adopted(new: str) -> None:
 
 
 def test_two_independent_sources_agreeing_beat_the_stored_value() -> None:
-    vote = _vote({"minnano": _meta(birthday="1993-11-11"), "javdatabase": _meta(birthday="1993-11-11")}, "1990-02-02")
+    vote = _vote({"minnano": _meta(birthday="1993-11-11"), "javdb": _meta(birthday="1993-11-11")}, "1990-02-02")
     assert not vote.conflict and vote.winner == "1993-11-11" and vote.groups == 2
 
 
@@ -132,7 +132,7 @@ def test_verified_library_value_is_handled_by_the_vote_not_the_single_source_rul
     """库内值核对过 (算一票): 与单一新来源 1 : 1 平票, 生日差得多就算冲突, 原有规则; 不会被当成 single_source."""
     lib = {"birthday": LibraryValue("1990-02-02", "minnano")}
     vote = vote_fields(
-        {"javdatabase": _meta(birthday="1993-11-11")},
+        {"javdb": _meta(birthday="1993-11-11")},
         {},
         order=ORDER,
         fields=["birthday"],
@@ -152,7 +152,7 @@ def _merged(results: dict[str, ActorMetadata | None]):
 
 
 def test_two_independent_sources_agreeing_records_multi_basis() -> None:
-    out = _merged({"minnano": _meta(birthday="1990-01-01"), "javdatabase": _meta(birthday="1990-01-01")})
+    out = _merged({"minnano": _meta(birthday="1990-01-01"), "javdb": _meta(birthday="1990-01-01")})
     assert out.birthday == "1990-01-01" and out.field_sources["birthday"] == "minnano"
     assert parse_basis(out.field_sources[basis_key("birthday")]) == (KIND_MULTI, "minnano", "1990-01-01")
     assert is_verified("birthday", out.birthday, out.field_sources)
