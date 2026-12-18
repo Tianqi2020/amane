@@ -308,3 +308,22 @@ def test_is_challenge_page(title: str, url: str, html: str | None, expected: boo
     from amane.forum.parse import is_challenge_page
 
     assert is_challenge_page(title, url, html) is expected
+
+
+def test_detect_search_cooldown_rules() -> None:
+    from amane.forum.parse import detect_search_cooldown
+
+    found = detect_search_cooldown("<p>搜尋太頻繁，請稍後再試，還需等待 45 秒</p>")
+    assert found is not None
+    assert (found.seconds, found.rule) == (45, "text_seconds")
+    minutes = detect_search_cooldown("<p>搜索冷卻中，請等待 2 分鐘</p>")
+    assert minutes is not None
+    assert minutes.seconds == 120
+    assert detect_search_cooldown("<p>搜尋結果</p><p>發佈於 3 秒前</p>") is None
+    assert detect_search_cooldown('<div class="search-results" aria-busy="false"></div>') is None
+    limited = detect_search_cooldown("", status=429, retry_after="30")
+    assert limited is not None
+    assert (limited.seconds, limited.rule) == (30, "http_429")
+    no_header = detect_search_cooldown("", status=429)
+    assert no_header is not None
+    assert no_header.seconds is None
