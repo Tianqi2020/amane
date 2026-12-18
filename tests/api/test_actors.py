@@ -39,6 +39,15 @@ class TestActorsApi:
         filmless = next(i for i in everyone["items"] if i["name"] == "ApiNoFilm")
         assert filmless["count"] == 0
 
+        # 三态参数 filmless: only 只看没作品的, 并盖过旧参数.
+        only = (await client.get("actors", params={"search": "Api", "filmless": "only"})).json()
+        assert [i["name"] for i in only["items"]] == ["ApiNoFilm"] and only["total"] == 1
+        hidden = (
+            await client.get("actors", params={"search": "Api", "filmless": "hide", "include_filmless": "true"})
+        ).json()
+        assert hidden["total"] == 1
+        assert (await client.get("actors", params={"filmless": "nope"})).status_code == 422
+
         # 与别的筛选叠加: 性别 unknown 两者都满足, 无头像也都满足, 总数跟着开关走.
         combo = (
             await client.get(

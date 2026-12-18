@@ -393,7 +393,6 @@
     "empty": "暂无演员",
     "hasImage": "头像",
     "filterPerson": "人物信息",
-    "filterIncludeFilmless": "显示没有作品的演员",
     "filterHasPerson": "有信息",
     "filterNoPerson": "无信息",
     "filterImage": "头像",
@@ -478,6 +477,12 @@
     "importImage": {
       "action": "导入头像",
       "success": "头像已导入并锁定"
+    },
+    "filterFilmless": "没有作品的演员",
+    "filmless": {
+      "show": "不限",
+      "only": "只显示",
+      "hide": "不显示"
     }
   },
   "notFound": "未找到影片",

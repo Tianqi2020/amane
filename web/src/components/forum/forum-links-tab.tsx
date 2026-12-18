@@ -46,7 +46,8 @@ import { extractErrorMessage } from "@/lib/api-error";
 import { copyText } from "@/lib/clipboard";
 import { FORUM_SOURCES } from "@/lib/exhaustive-maps";
 import { notificationColor } from "@/lib/ui-colors";
-import { useUrlPage } from "@/lib/url-state";
+import { useLocalPref } from "@/lib/ui-prefs";
+import { useUrlPage, useSearchUpdater, useRawSearchValue } from "@/lib/url-state";
 
 const PAGE_SIZE = 20;
 
@@ -61,9 +62,24 @@ function splitNumbers(text: string): string[] {
 export function ForumLinksTab() {
   const { t } = useTranslation(["forum", "common"]);
   const [page, setPage] = useUrlPage();
-  const [sources, setSources] = useState<ForumSource[]>([]);
-  const [firstOnly, setFirstOnly] = useState(false);
-  const [number, setNumber] = useState("");
+  // 筛选存进地址 (番号 `number`、来源 `sources`), 刷新 / 返回不丢; 「只显示第一个有结果的源」是个人习惯, 存本机偏好.
+  const patch = useSearchUpdater();
+  const rawNumber = useRawSearchValue("number");
+  const rawSources = useRawSearchValue("sources");
+  const number =
+    typeof rawNumber === "string"
+      ? rawNumber
+      : typeof rawNumber === "number"
+        ? String(rawNumber)
+        : "";
+  const sources = FORUM_SOURCES.filter(
+    (source) => typeof rawSources === "string" && rawSources.split(",").includes(source),
+  );
+  const [firstOnly, setFirstOnly] = useLocalPref("forum.links.firstOnly", false);
+  const setNumber = (value: string) =>
+    patch({ number: value === "" ? undefined : value, page: undefined });
+  const setSources = (next: ForumSource[]) =>
+    patch({ sources: next.length === 0 ? undefined : next.join(","), page: undefined });
   const [filterOpen, setFilterOpen] = useState(false);
   const query = useQuery(
     listForumLinksOptions({
@@ -79,10 +95,8 @@ export function ForumLinksTab() {
   const data = query.data;
   const filtered = sources.length > 0 || firstOnly || number.trim().length > 0;
   const clearFilters = () => {
-    setSources([]);
+    patch({ sources: undefined, number: undefined, page: undefined });
     setFirstOnly(false);
-    setNumber("");
-    setPage(1);
   };
   return (
     <Stack gap="md" style={{ flex: 1, minHeight: 0 }}>
@@ -113,7 +127,6 @@ export function ForumLinksTab() {
             value={number}
             onChange={(event) => {
               setNumber(event.currentTarget.value);
-              setPage(1);
             }}
           />
         </BrowseFilterSection>
@@ -125,7 +138,6 @@ export function ForumLinksTab() {
             getLabel={(source) => t(`forum:links.source.${source}`)}
             onChange={(next) => {
               setSources(next);
-              setPage(1);
             }}
             ariaLabel={t("forum:links.filter.sources")}
           />
