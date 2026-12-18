@@ -467,3 +467,93 @@ async def test_parked_actor_scrapes_do_not_count_toward_the_type_cap(repo: Repos
     assert worker._capped_types(caps) == {TaskType.SCRAPE}
     worker._parks.unpark(1)
     assert worker._capped_types(caps) == {TaskType.ACTOR_SCRAPE, TaskType.SCRAPE}
+
+
+# ---------------------------------------------------------------- 挤在同一个并发名额前 (12-18 开发版 JavLibrary 现场)
+
+
+class _SlotWeb:
+    """``HttpClient`` 的通道替身: 站点并发名额 1 (JavLibrary 的设置), 与真的一样只有 ``slot``."""
+
+    def __init__(self) -> None:
+        self.semaphore = __import__("amane.concurrency.priority", fromlist=["PrioritySemaphore"]).PrioritySemaphore(1)
+
+    def slot(self, url: str) -> Any:
+        return self.semaphore
+
+
+@pytest.mark.asyncio
+async def test_tasks_queued_for_the_site_slot_all_park_not_only_the_holder() -> None:
+    """N 个任务挤在同一个站点并发名额前: 占着名额的 (在等限速许可) 让位, 排在名额后面的也要让位 —— 之前只有前者算排队, 其余 N-1 个占着工作位."""
+    from amane.crawlers.http import HttpClient
+
+    web = _SlotWeb()
+    client = HttpClient(web)  # type: ignore[arg-type]
+    reg = ParkRegistry(50)
+    leases = [SlotLease(i, reg) for i in range(6)]
+    release = asyncio.Event()
+
+    async def run(lease: SlotLease) -> None:
+        with bind_activity(NetActivity(lease.park, lease.unpark, park_after=FAST)):
+            async with client._render_slot("https://www.javlibrary.com/cn/?v=x"):
+                with net_waiting():  # 拿到名额后等限速许可 (0.1/s 的桶)
+                    await release.wait()
+
+    tasks = [asyncio.create_task(run(lease)) for lease in leases]
+    await _settle(FAST * 4)
+    assert reg.count == 6  # 全部让位 (名额后面排队的 5 个也算)
+    release.set()
+    await asyncio.gather(*tasks)
+    assert reg.count == 0
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_high_priority_task_is_claimed_while_many_tasks_queue_for_one_slow_bucket(repo: Repository) -> None:
+    """很多只依赖同一个慢桶的任务占着工作位时, 别类的高优先级任务仍能在合理时间内被认领 (让位后工作位空出来)."""
+    from amane.crawlers.http import HttpClient
+
+    web = _SlotWeb()
+    client = HttpClient(web)  # type: ignore[arg-type]
+    release = asyncio.Event()
+    started_high = asyncio.Event()
+
+    class Slow(TaskHandler):
+        payload_type = dict
+
+        def __init__(self) -> None:
+            pass
+
+        async def handle(self, payload: dict):
+            async with client._render_slot("https://www.javlibrary.com/cn/?v=x"):
+                with net_waiting():
+                    await release.wait()
+            return TaskResult(success=True, result={})
+
+    class High(TaskHandler):
+        payload_type = dict
+
+        def __init__(self) -> None:
+            pass
+
+        async def handle(self, payload: dict):
+            started_high.set()
+            return TaskResult(success=True, result={})
+
+    worker = AsyncWorker(
+        repo=repo,
+        handlers={TaskType.SCRAPE: Slow(), TaskType.REVIEW_REJUDGE: High()},
+        concurrency=4,
+        poll_interval=0.02,
+        max_parked=200,
+    )
+    for i in range(40):
+        await repo.create_task(TaskType.SCRAPE, payload={"i": i})
+    worker.start()
+    await _until(lambda: worker.parked_count >= 36)  # 4 个工作位的任务全让位 (之后又认领新的, 直到都占满)
+    await repo.create_task(TaskType.REVIEW_REJUDGE, payload={"i": 0}, priority=1)
+    async with asyncio.timeout(5):
+        await started_high.wait()
+    release.set()
+    await _until(lambda: worker.active_count == 0, timeout=20)
+    worker.retire()
+    await worker.drain()
