@@ -7,7 +7,8 @@ import asyncio
 import random
 import re
 import time
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urljoin
@@ -32,7 +33,7 @@ from .recording import emit_response, get_bound_http_recorder, skip_body_recordi
 from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
     from pathlib import Path
 
     from curl_cffi.requests.session import HttpMethod
@@ -54,6 +55,8 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
     "firefox135",
 )
 """进程内可用的指纹; 轮换按此顺序取下一个."""
+
+_PAID_PERMIT: ContextVar[list[bool] | None] = ContextVar("amane_paid_permit", default=None)
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
 
@@ -551,8 +554,24 @@ class WebClient:
         host = host.lower()
         return not any(host == h or host.endswith("." + h) for h in self._tls_insecure_hosts)
 
+    @contextmanager
+    def paid_permit(self) -> Generator[None]:
+        """块内下一次 ``acquire`` 免付: 调用方已经为这个逻辑请求取过许可、计过预算 (见 ``HttpClient._render``).
+
+        浏览器通道 (角落小窗 / solver) 取到 clearance 后会再用 ``acquire`` 走一次带凭证的直连, 与外层是同一个页面的同一次取回:
+        不免付的话一个页面占两个限速许可、两次预算 (12-18 JavLibrary 每部片约 6 次请求的原因之一). 只免一次."""
+        token = _PAID_PERMIT.set([True])
+        try:
+            yield
+        finally:
+            _PAID_PERMIT.reset(token)
+
     async def acquire(self, url: str) -> None:
         """按 host 取得限速许可. 供不经 ``request`` 的通道 (浏览器渲染 / solver) 复用同一限速."""
+        cell = _PAID_PERMIT.get()
+        if cell is not None and cell[0]:
+            cell[0] = False
+            return
         host = httpx.URL(url).host
         clock = _queue_clock()
         if clock is not None:
