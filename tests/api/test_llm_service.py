@@ -70,7 +70,7 @@ async def test_everything_is_refused_when_management_is_off(client: AsyncClient)
 @pytest.mark.asyncio(loop_scope="function")
 async def test_remote_base_url_is_refused_with_clear_reason(client: AsyncClient) -> None:
     body = llm_patch(1)
-    body["llm"]["base_url"] = "http://192.168.5.51:11434/v1"  # pyright: ignore[reportIndexIssue]
+    body["llm"]["base_url"] = "http://192.168.1.50:11434/v1"  # pyright: ignore[reportIndexIssue]
     assert (await client.patch("config", json=body)).status_code == 200
     status = (await client.get("llm/service")).json()
     assert status["local"] is False and status["running"] is False and status["warn_not_running"] is False
@@ -140,7 +140,7 @@ async def test_detect_endpoint_is_read_only_and_handles_remote(
     body = (await client.get("llm/service/detect")).json()
     assert body["kind"] == "ollama" and body["candidates"][0]["source"] == "path"
     assert (await client.get("llm/service")).json()["enabled"] is False  # 探测不改配置
-    assert (await client.patch("config", json={"llm": {"base_url": "http://192.168.5.51:11434/v1"}})).status_code == 200
+    assert (await client.patch("config", json={"llm": {"base_url": "http://192.168.1.50:11434/v1"}})).status_code == 200
     remote = (await client.get("llm/service/detect")).json()
     assert remote["candidates"] == [] and "不在本机" in remote["notes"][0]
 

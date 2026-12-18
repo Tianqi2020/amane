@@ -26,7 +26,7 @@ from amane.enums import SiteName
 from amane.net.errors import FailureKind, RequestFailure
 
 _FIXTURES = Path(__file__).parent / "fixtures"
-_LIB = "\\\\192.168.2.231\\Emby\\121_2DAV DMM系列作品\\"
+_LIB = "\\\\192.168.1.20\\Emby\\100_2D 系列作品\\"
 
 
 def _file(minutes: float) -> FileDuration:
@@ -132,7 +132,7 @@ def test_no_film_matches_and_no_clue_is_undecided() -> None:
 
 def test_path_year_is_a_clue_only_when_it_matches_exactly_one_film() -> None:
     assert path_years("S:/AV/SKSK-003 (2019)/SKSK-003.mp4") == {2019}
-    assert path_years(_LIB + "SUKESUKE#\\SKSK-003\\SKSK-003.mp4") == frozenset()  # 121_2DAV / IP 段都不是年份
+    assert path_years(_LIB + "SUKESUKE#\\SKSK-003\\SKSK-003.mp4") == frozenset()  # 库目录名 / IP 段都不是年份
     cands = [
         Candidate("old", 162, "m1", 2014, year_clue=False),
         Candidate("new", 135, "m2", 2024, year_clue=True),

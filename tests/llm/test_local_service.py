@@ -156,7 +156,7 @@ def test_local_service_defaults_are_off() -> None:
         ("http://LOCALHOST/v1", ("localhost", 80)),
         ("http://[::1]:8080/v1", ("::1", 8080)),
         ("https://localhost/v1", ("localhost", 443)),
-        ("http://192.168.5.51:11434/v1", None),
+        ("http://192.168.1.50:11434/v1", None),
         ("http://127.0.0.2:11434/v1", None),
         ("https://api.openai.com/v1", None),
         ("http://localhost.evil.com:11434/v1", None),
@@ -391,7 +391,7 @@ async def test_disabled_and_remote_are_rejected(tmp_path: Path, port: int) -> No
     remote_llm = LLMConfig(
         enabled=True,
         api_key="k",
-        base_url="http://192.168.5.51:11434/v1",
+        base_url="http://192.168.1.50:11434/v1",
         local_service=LocalServiceConfig(enabled=True, command=sys.executable),
     )
     remote = ConfigManager(cold=ColdSettings(log_dir=tmp_path), hot=HotSettings(llm=remote_llm))

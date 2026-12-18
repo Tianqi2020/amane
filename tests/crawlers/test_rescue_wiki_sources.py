@@ -1,9 +1,9 @@
 """第三段的三个 wiki 类兜底来源: AV-wiki / 素人系総合 wiki (按作品) / みんなのAV (作品页).
 
 夹具是手作的最小页面, 标题等换成中性占位文字; 结构依据下列样本 (只读参考, 不在仓库里):
-- AV-wiki: ``Temp\\NAS-Emby\\q64probe\\avw_huntc024.html`` / ``avw_real923.html``
-- 素人系総合 wiki: ``Temp\\NAS-Emby\\mk-stats\\fallback\\sougou2\\{s1,s1_21}.html`` (厂牌页与号段子页)、``mk-stats\\retest\\wiki\\12.html`` (出演順)
-- みんなのAV: ``Temp\\NAS-Emby\\mk-stats\\retest\\mn\\actress25624.html`` / ``work_av323498.html``
+- AV-wiki: ``<临时目录>\\q64probe\\avw_huntc024.html`` / ``avw_real923.html``
+- 素人系総合 wiki: ``<临时目录>\\mk-stats\\fallback\\sougou2\\{s1,s1_21}.html`` (厂牌页与号段子页)、``mk-stats\\retest\\wiki\\12.html`` (出演順)
+- みんなのAV: ``<临时目录>\\mk-stats\\retest\\mn\\actress25624.html`` / ``work_av323498.html``
 网络一律用假的 WebClient, 不联网.
 """
 

@@ -2,7 +2,7 @@
 
 用法 (只读打开, 不写库)::
 
-    uv run python scripts/audit_placeholder_values.py "file:E:/Claude/NAS-Emby/amane-dev/data/amane.db?mode=ro"
+    uv run python scripts/audit_placeholder_values.py "file:D:/amane-data/amane.db?mode=ro"
 
 判定与入库前的过滤同一套 (``amane.parsing.placeholder`` / ``amane.parsing.alias_clean``). 存量的清理不在这里做、也不写删库迁移:
 重新合并 / 重跑演员刮削 (走缓存) 后, 占位演员没有影片引用成为孤儿, 由现有的孤儿清理带备份删除; 别名行在演员刮削保存时重新校验.

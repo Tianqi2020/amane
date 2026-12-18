@@ -31,5 +31,5 @@ def ensure_outside_source_checkout(path: Path, *, root: Path | None = None) -> N
     if target == root or target.is_relative_to(root):
         raise DataDirInSourceTreeError(
             f"数据目录不能放在源码仓库里: {target} 在 {root} 下. "
-            "请用环境变量 AMANE_DATA_DIR 指到仓库外的目录 (例如 E:\\Claude\\NAS-Emby\\amane-dev\\data) 再运行."
+            "请用环境变量 AMANE_DATA_DIR 指到仓库外的目录 (例如 D:\\amane-data) 再运行."
         )

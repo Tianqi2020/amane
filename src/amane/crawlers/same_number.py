@@ -295,7 +295,7 @@ _PATH_YEAR = re.compile(r"(?<!\d)(19[5-9]\d|20\d\d)(?!\d)")
 
 
 def path_years(file_path: str | None) -> frozenset[int]:
-    """文件名 / 目录名里前后不是数字的 4 位年份 (1950~2099); ``2019-06-07`` / ``(2019)`` / ``2019年`` 都算, ``121_2DAV`` 一类不算."""
+    """文件名 / 目录名里前后不是数字的 4 位年份 (1950~2099); ``2019-06-07`` / ``(2019)`` / ``2019年`` 都算, ``ABC-12019`` 一类不算."""
     return frozenset(int(m.group(1)) for m in _PATH_YEAR.finditer(file_path or ""))
 
 
