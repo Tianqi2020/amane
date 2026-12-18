@@ -1593,6 +1593,12 @@ def _demoted_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fet
     return _stale_last(ordered, state)
 
 
+def _actors_from_stale(state: ExecutionState) -> bool:
+    """演员名单只来自刷新失败后退回的旧快照 (``stale_fallback``): 当作「这个字段没有新值」, 第三段兜底照常触发."""
+    source = state.result.field_sources.get(MetadataField.ACTORS)
+    return bool(state.stale_fallback) and source in state.stale_fallback and bool(state.result.actors)
+
+
 def _stale_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
     """刷新失败后退回的旧快照 (``stale_fallback``) 排到链尾: 同字段这次新取到的站有值就不取它, 都没有值时才用它 (保持相对顺序)."""
     stale = state.stale_fallback
@@ -2946,6 +2952,9 @@ async def _collect_rescue(
     chain = [(node.site, node.cache_key) for node in graph.field_chains[MetadataField.TITLE]]
     skipped = {node.cache_key for node in state.skipped_by_prefix}
     reasons = triggers(state.result, chain, state.usable, AUTHORITATIVE_SITES, skipped)
+    stale_actors = _actors_from_stale(state)
+    if stale_actors and RescueTrigger.NO_ACTORS not in reasons:
+        reasons.append(RescueTrigger.NO_ACTORS)  # 名单只有退回的旧快照给的: 照没有新值算, 请兜底来源核一次
     # 按需站 (``SiteConfig.on_demand``) 的触发条件: 与兜底来源相同 (权威来源没结果 / 关键字段有空), 去掉共演缺口, 再加上本次站级身份核对有
     # disputed / held (需要第三方佐证). 评分单独不触发.
     on_demand_reasons = [*reasons, *([RescueTrigger.IDENTITY_UNSETTLED] if state.held or state.disputed else [])]
@@ -3007,7 +3016,7 @@ async def _collect_rescue(
     partial = copy.deepcopy(state.result)
     # 只因共演缺口触发时只让兜底站补演员, 不借机把别的空字段也补了.
     only_costar = reasons == [RescueTrigger.COSTAR_GAP] and not approved_missing
-    base_empty = empty_fields(state.result)
+    base_empty = empty_fields(state.result) | ({MetadataField.ACTORS} if stale_actors else set())
     # (fork) 只为共演缺口请求兜底站时也顺带补系列: 系列不再取旧 NFO, 网上只有兜底站 (avbase 等) 给了系列时不能因为「只补演员」而空着.
     empty = frozenset({MetadataField.ACTORS} | (base_empty & {MetadataField.SERIES})) if only_costar else base_empty
     if costar_gap or approved_missing:
@@ -3824,7 +3833,8 @@ async def _adopt_rescue(
                 state.rescue_notes.append(rescue_note(RescueNoteKind.FIELD_DISAGREEMENT, str(name), choice.values, key))
             break
     _append_rescue_stills(state.result, cands)
-    if not has_non_male_actor(state.result):
+    stale_actors = _actors_from_stale(state)
+    if not has_non_male_actor(state.result) or stale_actors:
         raw_lists = [(c.key, c.data.actors) for c in cands if MetadataField.ACTORS in c.wanted]
         await _load_names_identity(load_actor_identity, state, [actors for _, actors in raw_lists])
         screened = _male_screen(state, raw_lists).sources  # 兜底候选与主合并同一套男演员规则
@@ -3835,7 +3845,21 @@ async def _adopt_rescue(
             state.rescue_notes.append(rescue_note(RescueNoteKind.ACTORS_CONTRADICT, str(MetadataField.ACTORS), listed))
             current().warning("rescue actor lists contradict each other, none adopted", sources=list(listed))
         elif consensus.adopted:
+            if stale_actors:
+                # 退回的旧名单让位给兜底取回的新名单; 兜底没有采用任何人时原样恢复旧名单
+                saved = (
+                    list(state.result.actors),
+                    state.result.field_sources.get(MetadataField.ACTORS),
+                    dict(state.result.item_sources.get("actors", {})),
+                )
+                state.result.actors = []
+                state.result.field_sources.pop(MetadataField.ACTORS, None)
             keys = _apply_rescue_actors(state, consensus.adopted)
+            if stale_actors and not keys:
+                state.result.actors, source, items = saved
+                if source is not None:
+                    state.result.field_sources[MetadataField.ACTORS] = source
+                state.result.item_sources["actors"] = items
             if keys:
                 contributors[str(MetadataField.ACTORS)] = keys
                 for key in keys:
