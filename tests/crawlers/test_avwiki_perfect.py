@@ -475,7 +475,7 @@ class TestActorProfile:
     def test_registered_after_the_existing_sources(self) -> None:
         names = [cls.profile().name for cls in actor_registry.classes()]
         # (fork) stash-box 两站又追加在它之后, 最后是 wikidata.
-        assert names[-5:-1] == [SiteName.JAVDATABASE, SiteName.AVWIKI_PERFECT, SiteName.JAVSTASH, SiteName.STASHDB]
+        assert names[-6:-2] == [SiteName.JAVDATABASE, SiteName.AVWIKI_PERFECT, SiteName.JAVSTASH, SiteName.STASHDB]
         assert actor_registry.get(SiteName.AVWIKI_PERFECT) is AvWikiPerfectActorCrawler
         assert SougouWikiActorCrawler in actor_registry.classes()
 

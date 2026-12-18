@@ -1,3 +1,4 @@
+from .av_league import AvLeagueActorCrawler  # (fork) av_league
 from .avbase import AvbaseActorCrawler
 from .avwiki_perfect import AvWikiPerfectActorCrawler  # (fork) avwiki_perfect
 from .gfriends import GFriendsActorCrawler
@@ -11,6 +12,7 @@ from .wikidata import WikidataActorCrawler  # (fork) wikidata
 from .wikipedia import WikipediaActorCrawler
 
 __all__ = [
+    "AvLeagueActorCrawler",  # (fork) av_league
     "AvWikiPerfectActorCrawler",  # (fork) avwiki_perfect
     "AvbaseActorCrawler",
     "GFriendsActorCrawler",

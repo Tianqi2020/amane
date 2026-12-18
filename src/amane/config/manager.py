@@ -911,6 +911,8 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
     SiteName.MINNANO_FILM: {"rate_limit": 1 / 6},
     # (fork) javdatabase 直连可达 (无挑战页), 约每 5 秒一次 (与演员来源共用主机门).
     SiteName.JAVDATABASE: {"use_proxy": False, "rate_limit": 0.2},
+    # (fork) av_league 直连与日本 / 非日本代理出口都可达 (无质询、无年龄确认), 每 3 秒一次 (主机门同); 一位演员 2 次请求 (搜索 + 演员页).
+    SiteName.AV_LEAGUE: {"use_proxy": False, "rate_limit": 1 / 3},
     # (fork) wikidata 公开 API 直连可达, 礼貌限速约每秒一次 (主机门也限相邻请求 >= 1 秒); 一位演员最多 2 次请求, 只在已知编号时才发.
     SiteName.WIKIDATA: {"use_proxy": False, "rate_limit": 1.0},
     # (fork) avwiki_perfect 直连可达 (seesaawiki.jp, 与 sougouwiki 两个来源共用主机门, 最小间隔 3 秒), 约每 5 秒一次.
