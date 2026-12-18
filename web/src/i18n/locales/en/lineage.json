@@ -136,6 +136,7 @@
       "differs": "Differs",
       "needs_model": "Needs model",
       "failed": "Failed",
+      "no_online_source": "No online source",
       "same": "Same"
     },
     "fieldFilter": "Only movies with a difference in this field",
