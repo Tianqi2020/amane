@@ -1,3 +1,4 @@
+# ruff: noqa: T201
 """只读: 数出库里按「同号撞片」规则会被判为旧 NFO 与网上是不同商品的片 (``aggregate.product_pick``).
 
 用法: ``uv run python scripts/product_clash_scan.py <数据目录> [--limit N]`` (数据目录里要有 amane.db; 以 ``mode=ro`` 打开, 不写任何东西).
@@ -8,10 +9,12 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import sqlite3
 import sys
 from pathlib import Path
+from typing import cast
 
 from amane.aggregate.identity import FileWitness, WitnessDecision, build_views, judge_sites, witness_view
 from amane.aggregate.product_pick import ProductClues, folder_names
@@ -31,7 +34,7 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
-    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+    cast("io.TextIOWrapper", sys.stdout).reconfigure(encoding="utf-8")
     db = sqlite3.connect(f"file:{Path(args.data_dir).as_posix()}/amane.db?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     rows = db.execute("select id, number, variant, raw from metadata where discarded_at is null order by id").fetchall()

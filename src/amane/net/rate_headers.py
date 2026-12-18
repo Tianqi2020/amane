@@ -92,12 +92,12 @@ class RateInfo:
         return any(v is not None for v in (self.limit, self.remaining, self.reset_in, self.retry_after))
 
 
-def _first(headers: Mapping[str, str], names: tuple[str, ...]) -> str | None:
+def _first(headers: Mapping[str, str | None], names: tuple[str, ...]) -> str | None:
     lowered = {k.lower(): v for k, v in headers.items()}
     for name in names:
         value = lowered.get(name)
-        if value is not None and str(value).strip():
-            return str(value).strip()
+        if value is not None and value.strip():
+            return value.strip()
     return None
 
 
@@ -124,7 +124,7 @@ def _reset_seconds(value: str | None, now_epoch: float) -> float | None:
     return None
 
 
-def parse_rate_headers(headers: Mapping[str, str], *, now_epoch: float | None = None) -> RateInfo | None:
+def parse_rate_headers(headers: Mapping[str, str | None], *, now_epoch: float | None = None) -> RateInfo | None:
     """响应头里的限速信息; 什么都没有时 ``None``. 认 ``X-RateLimit-*`` / ``RateLimit-*`` (含 ``x-ratelimit-*-requests``)、结构化的
     ``RateLimit: limit=100, remaining=7, reset=30`` 与 ``Retry-After`` (整数秒或 HTTP 日期)."""
     now = time.time() if now_epoch is None else now_epoch
@@ -222,7 +222,13 @@ class RateHeaderTracker:
             self.log_interval = log_interval
 
     def observe(
-        self, host: str, exit_label: str, status: int, headers: Mapping[str, str], *, now_epoch: float | None = None
+        self,
+        host: str,
+        exit_label: str,
+        status: int,
+        headers: Mapping[str, str | None],
+        *,
+        now_epoch: float | None = None,
     ) -> RateInfo | None:
         """记一个响应. 带了限速头才有记录; 429 / 503 的 ``Retry-After`` 同时叫停整个桶."""
         info = parse_rate_headers(headers, now_epoch=now_epoch)

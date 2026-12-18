@@ -32,9 +32,8 @@ async def test_own_requests_pass_inside_the_segment_and_others_wait() -> None:
 
 async def test_other_hosts_are_not_blocked() -> None:
     ex = HostExclusive()
-    async with ex.exclusive("a"):
-        async with asyncio.timeout(1), ex.shared("b"):
-            pass
+    async with ex.exclusive("a"), asyncio.timeout(1), ex.shared("b"):
+        pass
 
 
 async def test_nested_shared_does_not_deadlock_with_a_waiting_exclusive() -> None:
