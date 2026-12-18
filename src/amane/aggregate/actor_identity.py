@@ -39,14 +39,17 @@ from typing import NamedTuple, cast
 from ..crawlers.actor import ActorMetadata
 from ..crawlers.parsing import fold_number
 from ..enums import LIBRARY_SITE, SiteName
+from ..utils.dates import date_precision
 from ..utils.name_key import has_han_or_kana, match_key
 from .actor import AggregatedActor, merge_actor_metadata
 from .actor_basis import KIND_AGE18, KIND_MULTI, LEGACY_NFO_SOURCE, VOTE_FIELDS, basis_key, encode_basis, is_verified
+from .birthday_precision import PlaceholderTable, earliest_birth_date
 
 __all__ = [
     "BIRTHDAY_NEAR_DAYS",
     "BIRTHDAY_TIER_NAMES",
     "DEFAULT_BIRTHDAY_TIERS",
+    "DEFAULT_HEIGHT_GAP_CM",
     "INDEPENDENCE_GROUPS",
     "LIBRARY_SITE",
     "MIN_ALIAS_KEY_LEN",
@@ -133,6 +136,9 @@ BIRTHDAY_NEAR_DAYS = 365
 """生日与库内值相差不到这么多天, 算同一个人的小修正 (改日、写错月), 库内值平票时来源可以改它; 超过则转冲突待审 (Q207)."""
 
 TIEBREAK_MAX_GAP = 5
+
+DEFAULT_HEIGHT_GAP_CM = 10
+"""身高相差不到这么多厘米不进待审 (按来源可信度分档、同档多数、同票按资料来源顺序取); 设置 ``actor_scraping.height_review_gap_cm`` 可改."""
 """同票按来源顺序取值时双方允许的最大差 (取它与 2 倍容差里小的那个: 身高 4, 三围 5); 差得更大不是四舍五入或测量时间的差别,
 仍判冲突记待审, 不按顺序取."""
 
@@ -334,7 +340,9 @@ class FieldVote:
     """非空表示票数打平后按规则定了胜者 (``priority``: 资料来源顺序), 这时 ``conflict`` 为假、``winner`` 有值; 调用方要记一条已结案的记录供改判."""
 
 
-def _tie_limit(name: str) -> int:
+def _tie_limit(name: str, height_gap: int = DEFAULT_HEIGHT_GAP_CM) -> int:
+    if name == "height":
+        return height_gap - 1  # 差不到「进审核」门槛的身高: 同票时按来源顺序取
     return min(TIEBREAK_MAX_GAP, 2 * NUMERIC_TOLERANCE.get(name, 0))
 
 
@@ -350,6 +358,8 @@ MIN_AGE_AT_FIRST_FILM = 18
 
 def _month_day(value: object) -> str | None:
     day = str(value)
+    if date_precision(day) != "day":
+        return None
     if len(day) >= 10 and day[4] == "-" and day[7] == "-":
         return day[5:10]
     return None
@@ -358,7 +368,12 @@ def _month_day(value: object) -> str | None:
 def _adult_on(birthday: object, on: str) -> bool | None:
     """按生日算, 在 ``on`` 这天是否已满 ``MIN_AGE_AT_FIRST_FILM`` 岁 (按日期比较, 2 月 29 日出生的算 3 月 1 日满岁); 读不出日期返回 ``None``."""
     try:
-        born, when = date.fromisoformat(str(birthday)[:10]), date.fromisoformat(on[:10])
+        born = earliest_birth_date(
+            birthday
+        )  # 只有年份 / 年月时取已知区间的最早一天: 只在最年长的可能下仍不满岁才算不满
+        if born is None:
+            return None
+        when = date.fromisoformat(on[:10])
         year = born.year + MIN_AGE_AT_FIRST_FILM
         try:
             adult = born.replace(year=year)
@@ -514,6 +529,8 @@ def vote_fields(
     library: Mapping[str, LibraryValue] | None = None,
     stored: Mapping[str, LibraryValue] | None = None,
     tiers: Mapping[str, str] | None = None,
+    partials: bool = True,
+    height_gap: int = DEFAULT_HEIGHT_GAP_CM,
 ) -> dict[str, FieldVote]:
     """按独立来源组计票. 只返回至少有一个来源给出值的字段.
 
@@ -532,6 +549,20 @@ def vote_fields(
     """
     votes: dict[str, FieldVote] = {}
     for name in fields:
+        if name == "birthday" and partials and _has_partial_birthday(results, order, library):
+            partial_vote = _vote_birthday_partial(
+                results,
+                evidence,
+                order=order,
+                preferred=preferred,
+                tiebreak_fields=tiebreak_fields,
+                library=(library or {}).get(name),
+                stored=(stored or {}).get(name),
+                tiers=tiers,
+            )
+            if partial_vote is not None:
+                votes[name] = partial_vote
+            continue
         reps: list[object] = []
         sites_of: dict[int, list[str]] = {}
         by_group: dict[str, dict[int, list[str]]] = {}
@@ -566,7 +597,7 @@ def vote_fields(
         confirmed = dict.fromkeys(range(len(reps)), Fraction(0))
         named = dict.fromkeys(range(len(reps)), Fraction(0))
         counted = by_group
-        if name == "birthday" and tiers is not None:
+        if name in ("birthday", "height") and tiers is not None:
             # 生日先比档次: 只有最高一档的来源站计票 (先在每个来源组内剔除低于最高档的站, 再分票), 低档的值只留在候选里 (供「差一年以上转待审」核对).
             # 库内值 (核对过或人工审定的) 不按它记录的单个来源站定档, 不参与档次过滤, 照常计票.
             site_rank = {
@@ -607,7 +638,7 @@ def vote_fields(
             first = LIBRARY_SITE if LIBRARY_SITE in sites_of[win] else sites_of[win][0]
             votes[name] = FieldVote(name, reps[win], False, candidates, first)
         elif name in tiebreak_fields and (
-            name == "birthday" or _tie_gap(name, [reps[i] for i in top]) <= _tie_limit(name)
+            name == "birthday" or _tie_gap(name, [reps[i] for i in top]) <= _tie_limit(name, height_gap)
         ):
             rank = {site: i for i, site in enumerate(order)}
             rank[LIBRARY_SITE] = len(order)
@@ -644,6 +675,124 @@ def vote_fields(
             library_counts=library_value is not None,
         )
     return votes
+
+
+def _has_partial_birthday(
+    results: Mapping[str, ActorMetadata], order: Sequence[str], library: Mapping[str, LibraryValue] | None
+) -> bool:
+    """有没有不完整的生日 (只有年份 / 年月: 占位日期降精度后的值) 参与表决."""
+    values = [getattr(results.get(site), "birthday", None) for site in order]
+    lib = (library or {}).get("birthday")
+    if lib is not None:
+        values.append(str(lib.value))
+    return any(v not in (None, "") and date_precision(str(v)) in ("year", "month") for v in values)
+
+
+def _birthday_meta(value: str) -> ActorMetadata:
+    return ActorMetadata.model_validate({"name": "", "birthday": value})
+
+
+def _vote_birthday_partial(
+    results: Mapping[str, ActorMetadata],
+    evidence: Mapping[str, Evidence],
+    *,
+    order: Sequence[str],
+    preferred: Collection[str],
+    tiebreak_fields: Collection[str],
+    library: LibraryValue | None,
+    stored: LibraryValue | None,
+    tiers: Mapping[str, str] | None,
+) -> FieldVote | None:
+    """有降精度 (只有年份 / 年月) 的生日参与时的表决.
+
+    1. **年份表决**: 每个来源的生日都只取年份, 按同一套规则 (档次、独立来源组、作品佐证、平票按来源顺序) 定出年份 ``Y``.
+    2. **完整日期表决**: 只有精度为日、且年份 == ``Y`` 的取值参与 (占位日期降精度后不在其中), 规则同平时. 有结果就是最终取值 (冲突也照实记冲突).
+    3. 没有可参与的完整日期: 取值只存 ``Y`` (各来源给出的年月一致且年份 == ``Y`` 时存年月), 不编月日.
+
+    ``candidates`` 列出全部来源给出的原值 (含降精度后的与年份对不上的), 供待审与重审使用."""
+    sites = [s for s in order if getattr(results.get(s), "birthday", None) not in (None, "")]
+    raw: dict[str, str] = {s: str(results[s].birthday) for s in sites}
+    lib_value = str(library.value) if library is not None and library.value not in (None, "") else None
+
+    year_results = {s: _birthday_meta(f"{v[:4]}-00-00") for s, v in raw.items() if date_precision(v)}
+    year_library = LibraryValue(f"{lib_value[:4]}-00-00", library.origin) if library is not None and lib_value else None
+    year_vote = vote_fields(
+        year_results,
+        evidence,
+        order=order,
+        fields=["birthday"],
+        preferred=preferred,
+        tiebreak_fields=tiebreak_fields,
+        library={"birthday": year_library} if year_library is not None else None,
+        stored={"birthday": stored} if stored is not None else None,
+        tiers=tiers,
+        partials=False,
+    ).get("birthday")
+    if year_vote is None:
+        return None
+
+    candidates: dict[str, list[str]] = {}
+    for s in sites:
+        candidates.setdefault(raw[s], []).append(s)
+    if lib_value:
+        candidates.setdefault(lib_value, []).append(LIBRARY_SITE)
+    all_candidates = {value: tuple(given) for value, given in candidates.items()}
+
+    year = None if year_vote.conflict else str(year_vote.winner)[:4]
+    full_results = {
+        s: _birthday_meta(v) for s, v in raw.items() if date_precision(v) == "day" and (year is None or v[:4] == year)
+    }
+    full_library = (
+        library
+        if library is not None
+        and lib_value is not None
+        and date_precision(lib_value) == "day"
+        and (year is None or lib_value[:4] == year)
+        else None
+    )
+    if year is not None and full_results.keys() | ({LIBRARY_SITE} if full_library else set()):
+        full_vote = vote_fields(
+            full_results,
+            evidence,
+            order=order,
+            fields=["birthday"],
+            preferred=preferred,
+            tiebreak_fields=tiebreak_fields,
+            library={"birthday": full_library} if full_library is not None else None,
+            stored={"birthday": stored} if stored is not None else None,
+            tiers=tiers,
+            partials=False,
+        ).get("birthday")
+        if full_vote is not None:
+            return dataclasses.replace(full_vote, candidates=all_candidates)
+    if year is None:
+        return dataclasses.replace(year_vote, candidates=all_candidates)
+
+    # 没有可参与的完整日期: 只存年份, 年月来源一致时存年月
+    months = {
+        f"{v[:7]}-00": [s for s in sites if raw[s][:7] == v[:7]]
+        for v in raw.values()
+        if date_precision(v) == "month" and v[:4] == year
+    }
+    rank = {site: i for i, site in enumerate(order)}
+    winner: str = f"{year}-00-00"
+    winner_site = year_vote.winner_site
+    if len(months) == 1:
+        winner, given = next(iter(months.items()))
+        winner_site = min(given, key=lambda s: rank.get(s, 999))
+    elif len(months) > 1:
+        # 年月不一致: 不挑, 只存年份; 来源取支持年份的站里最先的
+        supporters = [s for s in sites if raw[s][:4] == year]
+        winner_site = min(supporters, key=lambda s: rank.get(s, 999)) if supporters else winner_site
+    return FieldVote(
+        "birthday",
+        winner,
+        False,
+        all_candidates,
+        winner_site,
+        groups=year_vote.groups,
+        tiebreak=year_vote.tiebreak,
+    )
 
 
 def _finish_vote(
@@ -689,6 +838,8 @@ class Resolution:
     reasons: dict[str, str] = field(default_factory=dict)
     unvouched_sites: frozenset[str] = frozenset()
     """没有作品证据、页面主名又没有佐证 (见 ``resolve_site_results``) 而整条不用 (HELD) 的站: 调用方记待审."""
+    birthday_demoted: dict[str, tuple[str, str]] = field(default_factory=dict)
+    """生日命中站点占位写法而降精度参与计票的站: 站点 -> (原值, 降精度后的值)."""
     female_evidence: str | None = None
     """性别未知而放行的女优站里, 作品核对通过 (``CONFIRMED``) 的第一个站: 调用方据此把性别回填为女性."""
 
@@ -773,6 +924,8 @@ def resolve_site_results(
     library: Mapping[str, LibraryValue] | None = None,
     stored: Mapping[str, LibraryValue] | None = None,
     tiers: Mapping[str, str] | None = None,
+    placeholders: PlaceholderTable | None = None,
+    height_gap: int = DEFAULT_HEIGHT_GAP_CM,
 ) -> Resolution:
     """核对每个站点结果并计票. ``results`` 里取不到的站 (``None``) 忽略; ``order`` 是资料来源顺序 (取值先到者优先).
 
@@ -786,6 +939,8 @@ def resolve_site_results(
     ``library`` 是库里已有的、经多源核对或人工审定的标量值 (``library_values``), 作为「库内」一票参与最终计票 (找错人的判定仍只看来源本身);
     ``stored`` 是库里已有的全部值 (``stored_values``), 用来判「新值只有一个来源又与库里值差一年以上」转人工审.
     ``refs`` 可按站点各给一份 (各站页面上的「别人」不同, 共演影片的排除不同); 缺的站按没有影片处理.
+    ``placeholders`` 是各站的生日占位写法 (``birthday_precision``): 计票时命中占位的生日降精度 (只有年份 / 年月), 只参与年份的表决;
+    站点原始结果 (``raw``) 不改, 降精度的站记在 ``Resolution.birthday_demoted``.
     """
     res = Resolution()
     present = {site: meta for site, meta in results.items() if meta is not None}
@@ -839,7 +994,8 @@ def resolve_site_results(
     counter_sites = {site for site, a in res.assessments.items() if a.counter}
     usable = {site: meta for site, meta in present.items() if site not in res.status}
     prefer = {site for site, meta in usable.items() if meta.name and identity_key(meta.name) in display_keys}
-    votes = vote_fields(usable, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
+    voting, library = _demote_birthdays(usable, library, res, placeholders)
+    votes = vote_fields(voting, evidence, order=order, preferred=prefer, tiebreak_fields=TIEBREAK_FIELDS)
 
     # 无证据、冲突、名字孤立: 视同错人. 冲突各方都孤立时谁也不判.
     suspects: set[str] = set()
@@ -858,6 +1014,7 @@ def resolve_site_results(
         res.status[site] = SiteStatus.SUSPECT
         res.reasons[site] = "无作品佐证, 与其它独立来源冲突, 页面名字没有别的来源提到"
     usable = {site: meta for site, meta in usable.items() if site not in suspects}
+    voting = {site: meta for site, meta in voting.items() if site not in suspects}
     # 没有作品证据时只认名字: 页面主名得是展示名、可信的已有别名, 或别的独立来源里「锚定」的页面
     # (作品核对通过, 或主名就是展示名 / 可信别名) 列着的名字. 没锚定的页面互相报同一个主名不算佐证
     # (常是按同一个搜索词搜到的同一个错人); 展示名只出现在页面别名里也不算.
@@ -888,8 +1045,9 @@ def resolve_site_results(
         unvouched.add(site)
     res.unvouched_sites = frozenset(unvouched)
     usable = {site: meta for site, meta in usable.items() if site not in unvouched}
+    voting = {site: meta for site, meta in voting.items() if site not in unvouched}
     res.votes = vote_fields(
-        usable,
+        voting,
         evidence,
         order=order,
         preferred=prefer & usable.keys(),
@@ -897,6 +1055,7 @@ def resolve_site_results(
         library=library,
         stored=stored,
         tiers=tiers,
+        height_gap=height_gap,
     )
     all_dates = [d for r in ([refs] if isinstance(refs, FilmRefs) else refs.values()) for d in r.dates]
     apply_year_only_rule(res.votes, earliest_release=min(all_dates) if all_dates else None, order=order, tiers=tiers)
@@ -904,6 +1063,35 @@ def resolve_site_results(
         res.status[site] = SiteStatus.ACCEPTED
     res.kept = usable
     return res
+
+
+def _demote_birthdays(
+    usable: Mapping[str, ActorMetadata],
+    library: Mapping[str, LibraryValue] | None,
+    res: Resolution,
+    placeholders: PlaceholderTable | None,
+) -> tuple[dict[str, ActorMetadata], Mapping[str, LibraryValue] | None]:
+    """计票用的站点结果: 命中该站占位写法的生日降精度 (整个月日是占位 -> 年份; 只有日是占位 -> 年月); 站点原始结果不动.
+
+    库内的完整生日 (多源核对 / 人工审定采用过的) 若与某个站本次给出、且被判为占位的原值相同, 同样降精度: 它是靠几个抄占位的站「一致」采用的,
+    不能当确切日期. 降精度的站记进 ``res.birthday_demoted`` (站点 -> (原值, 降精度后的值)); 没有占位表时原样返回."""
+    voting = dict(usable)
+    if not placeholders:
+        return voting, library
+    demoted_values: dict[str, str] = {}
+    for site, meta in usable.items():
+        value = meta.birthday
+        if not value:
+            continue
+        reduced = placeholders.demote(site, value)
+        if reduced is not None and reduced != value:
+            voting[site] = meta.model_copy(update={"birthday": reduced})
+            res.birthday_demoted[site] = (value, reduced)
+            demoted_values[value] = reduced
+    lib = (library or {}).get("birthday")
+    if lib is not None and str(lib.value) in demoted_values:
+        library = {**(library or {}), "birthday": LibraryValue(demoted_values[str(lib.value)], lib.origin)}
+    return voting, library
 
 
 _LATIN_TOKEN_RE = re.compile(r"[a-z0-9]+")

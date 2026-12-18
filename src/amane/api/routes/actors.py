@@ -25,7 +25,7 @@ from ...media import manual_crop_image
 from ...media.user_import import import_upload
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...utils.collections import unique_ids
-from ...utils.dates import normalize_calendar_date
+from ...utils.dates import normalize_partial_date
 from ...utils.model import to_resp
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models import (
@@ -307,12 +307,14 @@ async def update_actor(actor_id: int, req: ActorUpdateRequest, repo: RepoDep) ->
         if raw_bday is None or (isinstance(raw_bday, str) and not raw_bday.strip()):
             updates["birthday"] = None
         elif isinstance(raw_bday, str):
-            normalized = normalize_calendar_date(raw_bday)
+            normalized = normalize_partial_date(raw_bday)
             if normalized is None:
-                raise HTTPException(status_code=422, detail="生日必须为 YYYY-MM-DD")
+                raise HTTPException(
+                    status_code=422, detail="生日必须为 YYYY-MM-DD (只知道年份 / 年月时写 YYYY / YYYY-MM)"
+                )
             updates["birthday"] = normalized
         else:
-            raise HTTPException(status_code=422, detail="生日必须为 YYYY-MM-DD")
+            raise HTTPException(status_code=422, detail="生日必须为 YYYY-MM-DD (只知道年份 / 年月时写 YYYY / YYYY-MM)")
     actor = await repo.update_actor(actor_id, mode=WriteMode.MANUAL, **updates)
     if actor is None:
         raise HTTPException(status_code=404, detail="演员不存在")

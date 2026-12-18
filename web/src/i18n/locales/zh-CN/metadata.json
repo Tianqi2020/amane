@@ -323,7 +323,7 @@
       "sourceUrl": "来源链接",
       "images": "头像",
       "cm": "{{value}} cm",
-      "birthdayFormat": "格式: 2000-01-01 或 2000/1/1 或 2000年1月1日",
+      "birthdayFormat": "格式: 2000-01-01 或 2000/1/1 或 2000年1月1日; 只知道年份 / 年月时填 2000-00-00 或 2000-01-00",
       "overviewEditHint": "保存会替换原文并锁定简介（译文随之作废, 锁定的手写简介不再翻译）。"
     },
     "tagFilms": "影片",
@@ -429,6 +429,7 @@
     "scrapeMissingOnPage": "刮削本页空缺",
     "noneMissing": "本页无空缺",
     "birthdayWithAge": "{{date}}({{age}}岁)",
+    "birthdayApproxAge": "{{date}}(约 {{age}} 岁)",
     "ageShort": "{{age}}岁",
     "cupShort": "{{cup}}罩杯",
     "filmography": "出演作品({{count}})",

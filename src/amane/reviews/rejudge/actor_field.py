@@ -32,6 +32,7 @@ from ...aggregate.actor_identity import (
     vote_fields,
 )
 from ...aggregate.actor_vote import STORED_SITE
+from ...aggregate.birthday_precision import PlaceholderTable
 from ...crawlers.actor import ActorMetadata
 from ...db.actor_person import locked_fields_of
 from ...db.models import ActorFieldReview, ActorFieldReviewKind, ActorFieldReviewStatus
@@ -41,6 +42,7 @@ from ...db.repos.actor_field_reviews import (
     ActorCorrectionDraft,
     apply_corrections_in_session,
 )
+from ...handlers.birthday_placeholders import load_placeholder_table
 from .base import RowRejudger
 from .protocol import ApplyResult, RejudgeContext, RejudgeKind, RejudgeOutcome, RejudgeVerdict
 
@@ -61,16 +63,20 @@ def vote_for_candidates(
     stored: LibraryValue | None = None,
     tiers: Mapping[str, str] | None = None,
     earliest_release: str | None = None,
+    placeholders: PlaceholderTable | None = None,
+    height_gap: int = 10,
 ) -> FieldVote | None:
     """用审核行存的候选 (取值 -> 站点) 按现行计票规则重新定一次; 字段不参与计票或取值解析不了返回 ``None``.
 
     ``order`` 是演员资料来源顺序, 候选里不在其中的站排在最后. 与刮削时共用 ``vote_fields``, 容差与分组都一致.
     ``library`` 是当前库内值与来源 (``library_values`` 判过算一票的); 候选里记着的 ``LIBRARY_SITE`` 一项是当时的库内值, 不用,
-    以现在库里的值为准. 候选里代表库内现值的旧假站点 (``STORED_SITE``) 同样不计票.
+    以现在库里的值为准.
+    ``placeholders`` 是各站的生日占位写法: 候选里命中占位的生日按站降精度 (只有年份 / 年月), 与刮削时同一规则. 候选里代表库内现值的旧假站点 (``STORED_SITE``) 同样不计票.
     ``stored`` 是库里的现值 (不论核对过没有), 新值只有一个来源又与它差一年以上时仍按冲突转人工审 (Q207), 不被自动改判盖掉."""
     if field not in VOTE_FIELDS:
         return None
     results: dict[str, ActorMetadata] = {}
+    demoted: dict[str, str] = {}
     for value, sites in candidates.items():
         try:
             parsed: str | int = int(value) if field in _NUMERIC_FIELDS else value
@@ -79,11 +85,18 @@ def vote_for_candidates(
         for site in sites:
             if site in (LIBRARY_SITE, STORED_SITE):
                 continue
-            results[site] = ActorMetadata.model_validate({"name": "", field: parsed})
+            site_value = parsed
+            if field == "birthday" and placeholders and isinstance(parsed, str):
+                site_value = placeholders.demote(site, parsed) or parsed
+                if site_value != parsed:
+                    demoted[parsed] = site_value
+            results[site] = ActorMetadata.model_validate({"name": "", field: site_value})
     if not results:
         return None
     full_order = [*order, *(site for site in results if site not in order)]
     evidence = {site: (Evidence.CONFIRMED if site in confirmed_sites else Evidence.NONE) for site in results}
+    if library is not None and str(library.value) in demoted:
+        library = LibraryValue(demoted[str(library.value)], library.origin)
     lib = {field: library} if library is not None else None
     votes = vote_fields(
         results,
@@ -94,6 +107,7 @@ def vote_for_candidates(
         library=lib,
         stored={field: stored} if stored is not None else None,
         tiers=tiers,
+        height_gap=height_gap,
     )
     # 生日只差年份 / 最早作品不满 18 岁的年份规则与刮削路径一致 (``aggregate/actor_identity.py::apply_year_only_rule``)
     apply_year_only_rule(votes, earliest_release=earliest_release, order=full_order, tiers=tiers)
@@ -111,6 +125,7 @@ class ActorFieldRejudger(RowRejudger):
 
     async def judge_rows(self, rows: Sequence[ActorFieldReview]) -> list[RejudgeVerdict]:
         order = [str(site) for site in self._hot.actor_scraping.profile_sites]
+        placeholders = await load_placeholder_table(self._repo, self._hot.actor_scraping)
         out: list[RejudgeVerdict] = []
         actors: dict[int, Any] = {}
         records: dict[int, list[Any]] = {}
@@ -132,7 +147,7 @@ class ActorFieldRejudger(RowRejudger):
                 raw = actor.raw or {}
                 if row.kind is ActorFieldReviewKind.CONFLICT:
                     outcome, reason, detail = self._judge_conflict(
-                        row, actor, records[row.actor_id], order, earliest.get(row.actor_id)
+                        row, actor, records[row.actor_id], order, earliest.get(row.actor_id), placeholders
                     )
                 elif row.kind is ActorFieldReviewKind.UNVERIFIED:
                     outcome, reason = await self._judge_unverified(row, actor)
@@ -159,6 +174,7 @@ class ActorFieldRejudger(RowRejudger):
         records: Sequence[Any],
         order: Sequence[str],
         earliest_release: str | None = None,
+        placeholders: PlaceholderTable | None = None,
     ) -> tuple[RejudgeOutcome, str, dict[str, Any]]:
         raw = actor.raw or {}
         sites = {s for given in row.candidates.values() for s in given}
@@ -184,6 +200,8 @@ class ActorFieldRejudger(RowRejudger):
             stored=stored,
             tiers=self._hot.actor_scraping.birthday_source_tiers,
             earliest_release=earliest_release,
+            placeholders=placeholders,
+            height_gap=self._hot.actor_scraping.height_review_gap_cm,
         )
         if vote is None:
             return RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}

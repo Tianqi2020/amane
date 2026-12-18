@@ -52,6 +52,7 @@ class Repository(
     repos.JavlibrarySyncRepoMixin,  # (fork)
     repos.ForumRepoMixin,  # (fork)
     repos.PerformerFlagsRepoMixin,  # (fork)
+    repos.BirthdayPlaceholdersRepoMixin,  # (fork)
     repos.PinnedUrlsRepoMixin,  # (fork)
     repos.PostBatchDedupRepoMixin,  # (fork)
     repos.CastRosterRepoMixin,  # (fork)

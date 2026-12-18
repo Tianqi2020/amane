@@ -17,6 +17,7 @@ import structlog
 
 from ..crawlers.http import HttpClient
 from ..performer_flag.fetch import MIN_INTERVAL, HostFetcher, SyncStopped
+from ..performer_flag.judge import FlagRules
 from ..performer_flag.service import recompute
 from ..performer_flag.store import ListStore
 from ..performer_flag.sync import SyncReport, sync_av_somurie, sync_nhpedia
@@ -184,7 +185,18 @@ class PerformerFlagRecomputeHandler(TaskHandler[PerformerFlagRecomputePayload, P
             claimed = True
 
         try:
-            stats = await recompute(self._repo, store, r18=self._r18_db, on_locked=claim)
+            stats = await recompute(
+                self._repo,
+                store,
+                r18=self._r18_db,
+                on_locked=claim,
+                rules=FlagRules(
+                    min_common_works=cfg.min_common_works,
+                    min_common_ratio=cfg.min_common_ratio,
+                    small_entry_max_works=cfg.small_entry_max_works,
+                    short_name_max_len=cfg.short_name_max_len,
+                ),
+            )
         except BaseException:
             # 失败或被取消: 认领过的标记写回, 下一轮按最短间隔再排.
             if claimed:
