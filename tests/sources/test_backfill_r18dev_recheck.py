@@ -445,7 +445,12 @@ async def test_rechecking_unchanged_content_does_not_append_page_records(
     current = {"title": "タイトル"}
 
     async def fake(
-        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+        self: R18Repository,
+        number: str,
+        year: int | None = None,
+        file_duration: object = None,
+        hint: object = None,
+        file_path: object = None,
     ):
         return R18VideoDetail(
             video=R18Video(content_id="ssis00497", dvd_id="SSIS-497", title_ja=current["title"], title_en="Title")
