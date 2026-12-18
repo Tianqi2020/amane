@@ -1633,7 +1633,7 @@ def _normalize_alias_names(names: Sequence[str], display_name: str) -> list[str]
     out: list[str] = []
     for n in names:
         n = (n or "").strip()
-        if not n or n == display_name or n in out:
+        if not n or n == display_name or n in out or n.isdigit():  # (fork) 纯数字 (年份 / 编号) 不是别名
             continue
         out.append(n)
     return out
