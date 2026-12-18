@@ -2759,6 +2759,38 @@
           "on_demand": "On demand",
           "always": "Always"
         }
+      },
+      "birthday_placeholder_detect": {
+        "label": "Detect placeholder birthdays",
+        "description": "Measure each site's birthday distribution to find placeholder writings (one fixed month-day for year-only, one fixed day for year-month-only). Hits are reduced in precision and only vote on the year / month; a full date is written only when a non-placeholder exact date agrees with the voted year"
+      },
+      "birthday_placeholder_md_factor": {
+        "label": "Month-day placeholder factor",
+        "description": "A month-day that appears this many times the uniform expectation (and at least the minimum count) at a site is that site's placeholder date"
+      },
+      "birthday_placeholder_day_factor": {
+        "label": "Day placeholder factor",
+        "description": "A day-of-month (ignoring its single most concentrated date) that appears this many times the uniform expectation is that site's year-month-only placeholder"
+      },
+      "birthday_placeholder_min_sample": {
+        "label": "Placeholder minimum sample",
+        "description": "A site needs at least this many full birthdays before its placeholders are measured"
+      },
+      "birthday_placeholder_min_count": {
+        "label": "Placeholder minimum count",
+        "description": "A month-day or day must appear at least this many times to count as a placeholder"
+      },
+      "birthday_placeholder_refresh_days": {
+        "label": "Placeholder cache days",
+        "description": "How long the measured placeholders are cached before being recomputed from all stored snapshots"
+      },
+      "birthday_placeholder_manual": {
+        "label": "Manual placeholders",
+        "description": "Add placeholders by hand (site -> list): MM-DD (whole month-day, e.g. 11-30) or DD (day only, e.g. 30); merged with the measured ones"
+      },
+      "height_review_gap_cm": {
+        "label": "Height review gap (cm)",
+        "description": "Heights from different sites that differ by less than this are not sent to review (heights are often revised and people grow): decided by source tier (official > high > low), then majority within the tier, then source order. A gap this large or larger still goes to review"
       }
     },
     "plugins": {
@@ -3038,6 +3070,22 @@
       "recompute_min_interval_minutes": {
         "label": "Minimum recompute interval (minutes)",
         "description": "Shortest gap between flag recomputes after scrapes or alias edits: changes in between are only marked pending and merged into one full recompute (raise it for very large libraries)"
+      },
+      "min_common_works": {
+        "label": "Minimum shared works to confirm",
+        "description": "When confirming an actor by works, the list entry and the actor must share at least this many works (a single shared work is usually just a co-star)"
+      },
+      "min_common_ratio": {
+        "label": "Minimum shared-works ratio",
+        "description": "Shared works as a share of the smaller of: works listed by the entry, and works the library has under this name"
+      },
+      "small_entry_max_works": {
+        "label": "Small entry work limit",
+        "description": "Entries listing this many works or fewer are confirmed only if the main name matches exactly (not via an alias) and every listed work overlaps"
+      },
+      "short_name_max_len": {
+        "label": "Short name length",
+        "description": "With only a name match and no work evidence, names this short (spaces removed) are treated as common names and not prompted"
       }
     },
     "facet_names": {

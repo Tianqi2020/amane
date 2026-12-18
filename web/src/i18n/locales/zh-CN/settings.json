@@ -2759,6 +2759,38 @@
           "on_demand": "按需",
           "always": "每次"
         }
+      },
+      "birthday_placeholder_detect": {
+        "label": "识别生日占位日期",
+        "description": "按站统计生日分布, 识别占位写法 (只知道年份时写成同一个「月-日」, 只知道年月时写成同一个「日」); 命中占位的值降精度, 只参与年份 / 年月的表决; 只有非占位的确切日期且与表决出的年份一致才写完整日期"
+      },
+      "birthday_placeholder_md_factor": {
+        "label": "「月-日」占位倍数",
+        "description": "某站某个「月-日」出现次数达到均匀分布期望的这么多倍 (且不少于最少次数) 就判为该站的占位日期"
+      },
+      "birthday_placeholder_day_factor": {
+        "label": "「日」占位倍数",
+        "description": "某站某个「日」(去掉最集中的那一天之后) 出现次数达到均匀分布期望的这么多倍就判为该站「只知道年月」的占位写法"
+      },
+      "birthday_placeholder_min_sample": {
+        "label": "占位统计最少样本",
+        "description": "某站至少有这么多个完整生日才统计它的占位写法"
+      },
+      "birthday_placeholder_min_count": {
+        "label": "占位最少出现次数",
+        "description": "判为占位的「月-日」或「日」至少要出现这么多次"
+      },
+      "birthday_placeholder_refresh_days": {
+        "label": "占位统计缓存天数",
+        "description": "占位统计结果缓存多少天, 超过后演员刮削 / 重算时按全库快照重新统计一次"
+      },
+      "birthday_placeholder_manual": {
+        "label": "手工补充占位写法",
+        "description": "手工补充各站的占位写法 (站点 -> 列表): 「MM-DD」(整个月日是占位, 如 11-30) 或「DD」(只有日是占位, 如 30); 与自动统计的结果合并生效"
+      },
+      "height_review_gap_cm": {
+        "label": "身高进待审的差距 (厘米)",
+        "description": "各站身高相差不到这么多厘米不进待审 (身高常被官方改、也会长高 / 有误差): 先按来源可信度分档 (官方 > 高可信 > 低可信), 同档按独立来源多数, 再同票按资料来源顺序取; 相差达到这么多厘米仍进待审"
       }
     },
     "plugins": {
@@ -3038,6 +3070,22 @@
       "recompute_min_interval_minutes": {
         "label": "重算最短间隔 (分钟)",
         "description": "刮削或改别名之后重算标记的最短间隔: 期间的变动只记「待重算」, 到点合成一次全量重算 (片库很大时调大)"
+      },
+      "min_common_works": {
+        "label": "确认最少共同作品数",
+        "description": "按作品确认演员时, 名单条目与这位演员至少要有几部共同作品 (只有 1 部多半是同台合演, 不是同一个人)"
+      },
+      "min_common_ratio": {
+        "label": "确认最低共同作品比例",
+        "description": "共同作品占「名单条目所列作品数」与「库内这个名字的出演作品数」中较小者的最低比例"
+      },
+      "small_entry_max_works": {
+        "label": "小条目作品数上限",
+        "description": "名单条目只列这么多部及以下作品时, 改按「主名完全一致 (不能靠别名) 且所列作品全部重合」确认"
+      },
+      "short_name_max_len": {
+        "label": "短名字数上限",
+        "description": "只同名、没有作品证据时, 名字 (去空格后) 不超过这么多字的视为短名 / 常见名, 不提示"
       }
     },
     "facet_names": {

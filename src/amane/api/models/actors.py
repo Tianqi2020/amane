@@ -1,12 +1,13 @@
 from datetime import datetime
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from ...db.models import Actor, ActorOverviewFilter, OverviewTranslationStatus
 from ...enums import ActorField, ActorGender, Language
 from ...handlers.models import CacheKind
+from ...utils.dates import date_precision
 from ...utils.model import create_partial_model
 from .crop import CropBoxRequest
 from .performer_flag import PerformerFlagInfo  # (fork)
@@ -116,6 +117,14 @@ class ActorResponse(BaseModel):
     def _drop_unknown_locks(cls, value: object) -> object:
         """非法存量锁值忽略."""
         return normalize_actor_locks(value)
+
+    @computed_field(
+        description="生日的精度: day 完整日期 / month 只有年月 / year 只有年份 (不显示假日期); 没有生日为空"
+    )  # type: ignore[prop-decorator]
+    @property
+    def birthday_precision(self) -> Literal["day", "month", "year"] | None:
+        precision = date_precision(self.birthday)
+        return cast("Literal['day', 'month', 'year'] | None", precision)
 
 
 class ActorListResponse(BaseModel):

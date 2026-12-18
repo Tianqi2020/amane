@@ -330,7 +330,7 @@
       "sourceUrl": "Source link",
       "images": "Photos",
       "cm": "{{value}} cm",
-      "birthdayFormat": "Format: 2000-01-01, 2000/1/1, or 2000年1月1日",
+      "birthdayFormat": "Format: 2000-01-01, 2000/1/1, or 2000年1月1日; use 2000-00-00 or 2000-01-00 when only the year / month is known",
       "overviewEditHint": "Saving replaces the original text and locks the overview (the translation is discarded; locked hand-written text is not translated)."
     },
     "tagFilms": "Titles",
@@ -449,6 +449,7 @@
     "scrapeMissingOnPage": "Scrape missing on page",
     "noneMissing": "Nothing missing on this page",
     "birthdayWithAge": "{{date}} (age {{age}})",
+    "birthdayApproxAge": "{{date}} (about {{age}})",
     "ageShort": "{{age}}",
     "cupShort": "Cup {{cup}}",
     "filmography": "Filmography ({{count}})",
