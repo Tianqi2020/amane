@@ -95,6 +95,7 @@ _JA_SITES = frozenset(
         "official",
         "pacopacomama",
         "prestige",
+        "sod_select",
         "sougouwiki",
         "waap",
     ]

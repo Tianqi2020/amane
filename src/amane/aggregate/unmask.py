@@ -86,6 +86,7 @@ _MAKER_SITES = frozenset(
         SiteName.NAGAE,
         SiteName.WAAP,
         SiteName.AURORA,
+        SiteName.SOD_SELECT,
         SiteName.GIGA,
     }
 )
