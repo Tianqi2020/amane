@@ -8,6 +8,7 @@ import {
   Menu,
   SimpleGrid,
   Stack,
+  Switch,
   Text,
   Title,
   Tooltip,
@@ -41,6 +42,7 @@ import type {
   SeriesWorkStatus,
 } from "@/client/types.gen";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { SortMenu } from "@/components/common/sort-menu";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { extractErrorMessage } from "@/lib/api-error";
 import { exhaustiveRecord } from "@/lib/exhaustive";
@@ -72,7 +74,7 @@ const KINDS = [
 
 /**
  * (fork) 非正片按类别分别开关: 分割版 / 合集 / 重发按种类, 「版本」再按发行形态 (限定版、蓝光版、DOD 版…) 细分.
- * 类别名同时是 ui store `seriesShownLimited` 里存的值.
+ * 类别名同时是 ui store `seriesHiddenLimited` 里存的值 (总开关打开后被逐类关掉的类别).
  */
 const EDITION_FORMS = [
   "limited",
@@ -117,6 +119,39 @@ const LIMITED_LABEL_KEYS = {
   vertical: "edition.vertical",
   other: "edition.other",
 } as const satisfies Record<LimitedCategory, ParseKeys<"seriesGaps">>;
+
+/** (fork) 作品排序: 发售日 (没有日期的排最后) 或番号 (数字按数值比), 同值再按番号. */
+const WORKS_SORT_KEYS = ["release", "number"] as const;
+type WorksSortKey = (typeof WORKS_SORT_KEYS)[number];
+
+const WORKS_SORT_LABEL_KEYS = {
+  release: "section.sort.release",
+  number: "section.sort.number",
+} as const satisfies Record<WorksSortKey, ParseKeys<"seriesGaps">>;
+
+function isWorksSortKey(value: string): value is WorksSortKey {
+  return WORKS_SORT_KEYS.some((key) => key === value);
+}
+
+function compareNumbers(a: SeriesWorkItem, b: SeriesWorkItem): number {
+  return a.number.localeCompare(b.number, undefined, { numeric: true, sensitivity: "base" });
+}
+
+function sortWorks(
+  works: SeriesWorkItem[],
+  sortBy: WorksSortKey,
+  order: "asc" | "desc",
+): SeriesWorkItem[] {
+  const sign = order === "asc" ? 1 : -1;
+  return works.toSorted((a, b) => {
+    if (sortBy === "release") {
+      if (!a.release || !b.release) return Number(!a.release) - Number(!b.release);
+      const byRelease = a.release.localeCompare(b.release);
+      if (byRelease !== 0) return sign * byRelease;
+    }
+    return sign * compareNumbers(a, b);
+  });
+}
 
 /** 缺片且来源仍给出的作品才允许刮削; 来源已无的与限定版不计入「缺的全部」. */
 function isScrapable(work: SeriesWorkItem): boolean {
@@ -286,8 +321,13 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   });
   const { data, isLoading } = seriesId !== null ? bySeries : byCatalog;
   const catalog = data?.catalog ?? null;
-  const shownLimited = useUIStore((state) => state.seriesShownLimited);
-  const setShownLimited = useUIStore((state) => state.setSeriesShownLimited);
+  const showLimited = useUIStore((state) => state.seriesShowLimited);
+  const setShowLimited = useUIStore((state) => state.setSeriesShowLimited);
+  const hiddenLimited = useUIStore((state) => state.seriesHiddenLimited);
+  const setHiddenLimited = useUIStore((state) => state.setSeriesHiddenLimited);
+  const worksSort = useUIStore((state) => state.seriesWorksSort);
+  const setWorksSort = useUIStore((state) => state.setSeriesWorksSort);
+  const sortBy: WorksSortKey = isWorksSortKey(worksSort.sort_by) ? worksSort.sort_by : "release";
 
   const onError = (err: unknown) =>
     notifications.show({
@@ -364,9 +404,16 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
   const allWorks = catalog?.works ?? [];
   // 清单里没有正片时 (例如全是 AI 重制) 直接显示全部, 不出现空页.
   const onlyLimited = catalog != null && catalog.counts.total === 0 && catalog.counts.limited > 0;
-  const works = onlyLimited
-    ? allWorks
-    : allWorks.filter((work) => !work.limited || shownLimited.includes(limitedCategory(work)));
+  const works = sortWorks(
+    onlyLimited
+      ? allWorks
+      : allWorks.filter(
+          (work) =>
+            !work.limited || (showLimited && !hiddenLimited.includes(limitedCategory(work))),
+        ),
+    sortBy,
+    worksSort.order,
+  );
   const limitedCounts = LIMITED_CATEGORIES.map((category) => ({
     category,
     count: allWorks.filter((work) => work.limited && limitedCategory(work) === category).length,
@@ -463,27 +510,56 @@ export function SeriesWorksSection(props: { seriesId: number } | { catalogId: nu
           {t("section.onlyLimited", { count: catalog.counts.limited })}
         </Text>
       )}
-      {limitedCounts.length > 0 && !onlyLimited && (
-        <Group gap="xs" align="center">
-          <Text size="xs" c="dimmed">
-            {t("section.showLimited")}
-          </Text>
-          <EnumToggle
-            multiple
-            options={limitedCounts.map((entry) => entry.category)}
-            getLabel={(category) =>
-              `${t(LIMITED_LABEL_KEYS[category])} ${limitedCounts.find((e) => e.category === category)?.count ?? 0}`
-            }
-            value={limitedCounts
-              .map((entry) => entry.category)
-              .filter((category) => shownLimited.includes(category))}
-            onChange={(value) =>
-              // 清单里没有的类别保留原设置, 不因这个清单缺它就被清掉.
-              setShownLimited([
-                ...shownLimited.filter((item) => !limitedCounts.some((e) => e.category === item)),
-                ...value,
-              ])
-            }
+      {catalog && allWorks.length > 0 && (
+        <Group gap="xs" align="center" justify="space-between" wrap="wrap">
+          {limitedCounts.length > 0 && !onlyLimited ? (
+            <Group gap="xs" align="center">
+              {/* 总开关关着 (默认) 时非正片一律不显示, 分类开关也收起; 打开后各类默认都显示, 可逐类关掉. */}
+              <Switch
+                size="xs"
+                checked={showLimited}
+                onChange={(event) => setShowLimited(event.currentTarget.checked)}
+                label={t("section.showLimited", {
+                  count: limitedCounts.reduce((sum, entry) => sum + entry.count, 0),
+                })}
+              />
+              {showLimited && (
+                <EnumToggle
+                  multiple
+                  options={limitedCounts.map((entry) => entry.category)}
+                  getLabel={(category) =>
+                    `${t(LIMITED_LABEL_KEYS[category])} ${limitedCounts.find((e) => e.category === category)?.count ?? 0}`
+                  }
+                  value={limitedCounts
+                    .map((entry) => entry.category)
+                    .filter((category) => !hiddenLimited.includes(category))}
+                  onChange={(value) =>
+                    // 清单里没有的类别保留原设置, 不因这个清单缺它就被清掉.
+                    setHiddenLimited([
+                      ...hiddenLimited.filter(
+                        (item) => !limitedCounts.some((e) => e.category === item),
+                      ),
+                      ...limitedCounts
+                        .map((entry) => entry.category)
+                        .filter((category) => !value.includes(category)),
+                    ])
+                  }
+                />
+              )}
+            </Group>
+          ) : (
+            <span />
+          )}
+          <SortMenu
+            options={WORKS_SORT_KEYS.map((key) => ({
+              value: key,
+              label: t(WORKS_SORT_LABEL_KEYS[key]),
+            }))}
+            sortBy={sortBy}
+            order={worksSort.order}
+            defaultSortBy="release"
+            defaultOrder="desc"
+            onChange={(next, order) => setWorksSort({ sort_by: next, order })}
           />
         </Group>
       )}

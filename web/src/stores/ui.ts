@@ -85,8 +85,12 @@ interface UIState {
    * 该页没有其它导航态, 排序不写地址栏, 由这里在会话之间保留; 片库排序仍以 URL 为准.
    */
   actorWorksSort: MetadataSortPreference;
-  /** (fork) 系列作品清单里显示哪几类非正片 (`lib/series/limited-categories.ts` 的类别), 默认都不显示. */
-  seriesShownLimited: string[];
+  /** (fork) 系列作品清单的非正片总开关, 默认关 (都不显示). */
+  seriesShowLimited: boolean;
+  /** (fork) 总开关打开后逐类关掉的非正片类别 (`series-works-section.tsx` 的类别名). */
+  seriesHiddenLimited: string[];
+  /** (fork) 系列作品清单的排序 (`series-works-section.tsx` 的排序键), 默认发售日倒序. */
+  seriesWorksSort: { sort_by: string; order: "asc" | "desc" };
   toggleNavbar: () => void;
   setNavbarCollapsed: (collapsed: boolean) => void;
   setTheme: (theme: Theme) => void;
@@ -101,7 +105,9 @@ interface UIState {
   clearListDefault: (key: NavListKey) => void;
   setActorWorksSort: (sort: MetadataSortPreference) => void;
   setBrowseFilterOpen: (page: BrowseFilterPage, open: boolean) => void;
-  setSeriesShownLimited: (categories: string[]) => void; // (fork)
+  setSeriesShowLimited: (show: boolean) => void; // (fork)
+  setSeriesHiddenLimited: (categories: string[]) => void; // (fork)
+  setSeriesWorksSort: (sort: { sort_by: string; order: "asc" | "desc" }) => void; // (fork)
 }
 
 export const useUIStore = create<UIState>()(
@@ -119,7 +125,9 @@ export const useUIStore = create<UIState>()(
       listDefaults: {},
       browseFilterOpen: {},
       actorWorksSort: { ...DEFAULT_METADATA_SORT_PREFERENCE },
-      seriesShownLimited: [], // (fork)
+      seriesShowLimited: false, // (fork)
+      seriesHiddenLimited: [], // (fork)
+      seriesWorksSort: { sort_by: "release", order: "desc" }, // (fork)
       toggleNavbar: () => set((s) => ({ navbarCollapsed: !s.navbarCollapsed })),
       setNavbarCollapsed: (collapsed) => set({ navbarCollapsed: collapsed }),
       setTheme: (theme) => set({ theme }),
@@ -140,7 +148,9 @@ export const useUIStore = create<UIState>()(
       setActorWorksSort: (sort) => set({ actorWorksSort: sort }),
       setBrowseFilterOpen: (page, open) =>
         set((state) => ({ browseFilterOpen: { ...state.browseFilterOpen, [page]: open } })),
-      setSeriesShownLimited: (categories) => set({ seriesShownLimited: categories }), // (fork)
+      setSeriesShowLimited: (show) => set({ seriesShowLimited: show }), // (fork)
+      setSeriesHiddenLimited: (categories) => set({ seriesHiddenLimited: categories }), // (fork)
+      setSeriesWorksSort: (sort) => set({ seriesWorksSort: sort }), // (fork)
     }),
     {
       name: STORAGE_KEY,
@@ -161,9 +171,15 @@ export const useUIStore = create<UIState>()(
           metaColumnWidths: p?.metaColumnWidths ?? {},
           actorColumnWidths: p?.actorColumnWidths ?? {},
           playbackSourceOrder: p?.playbackSourceOrder ?? [],
-          seriesShownLimited: Array.isArray(p?.seriesShownLimited)
-            ? p.seriesShownLimited.filter((item) => typeof item === "string")
+          seriesShowLimited: p?.seriesShowLimited === true, // (fork)
+          seriesHiddenLimited: Array.isArray(p?.seriesHiddenLimited)
+            ? p.seriesHiddenLimited.filter((item) => typeof item === "string")
             : [], // (fork)
+          seriesWorksSort:
+            typeof p?.seriesWorksSort?.sort_by === "string" &&
+            (p.seriesWorksSort.order === "asc" || p.seriesWorksSort.order === "desc")
+              ? { sort_by: p.seriesWorksSort.sort_by, order: p.seriesWorksSort.order }
+              : { sort_by: "release", order: "desc" }, // (fork)
           // 持久化值未经校验: 逐项过 schema, 非法项丢弃.
           listDefaults: {
             meta: metaListDefaultsSchema.safeParse(p?.listDefaults?.meta).data,
