@@ -2973,3 +2973,19 @@ async def test_actor_site_ids_are_recorded_and_feed_dup_inputs(repo: Repository)
 
     await repo.record_actor_site_ids([("葵つかさ", "dmm", "777")])  # 同站第二个编号 = 实体里混了人: 不计票
     assert "dmm" not in {i.name: i for i in await repo.list_actor_dup_inputs()}["葵つかさ"].site_ids
+
+
+@pytest.mark.asyncio
+async def test_get_actor_site_ids_is_per_actor(repo: Repository) -> None:
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        a, b = Actor(name="葵つかさ"), Actor(name="蒼つかさ")
+        session.add(a)
+        session.add(b)
+        await session.commit()
+        a_id, b_id = a.id, b.id
+    await repo.record_actor_site_ids([("葵つかさ", "dmm", "1006229"), ("蒼つかさ", "dmm", "55")])
+    assert await repo.get_actor_site_ids(a_id) == {"dmm": {"1006229"}}
+    assert await repo.get_actor_site_ids(b_id) == {"dmm": {"55"}}
+    assert await repo.get_actor_site_ids(999999) == {}
