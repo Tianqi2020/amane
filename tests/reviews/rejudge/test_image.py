@@ -806,3 +806,12 @@ async def test_majority_winner_is_the_clean_cover_not_the_watermarked_javdb_one(
     assert result.applied == {"auto": 1}
     meta = await repo.get_metadata(meta_id)
     assert meta is not None and meta.thumb_urls[0] == NORMAL_A  # 不是排在前面的 javdb 图
+
+
+def test_probed_cover_is_its_own_site_group_and_not_a_dmm_vote() -> None:
+    """按商品图规律探测来的封面 (``dmm_probed``) 自成一组: 不并入 dmm / r18dev 那一组 (票各算各的, 不替 DMM 投票)."""
+    from amane.aggregate.actor_merge import site_group
+
+    assert site_group("dmm_probed") == "dmm_probed"
+    assert site_group("dmm_probed") not in {site_group("dmm"), site_group("r18dev"), site_group("wayback_dmm")}
+    assert site_group("dmm") == site_group("r18dev")  # 同源仍是一组
