@@ -45,6 +45,11 @@ class R18DevCrawler(Crawler):
         self._db = db
         self._data_dir = data_dir
 
+    #: 镜像里同号的全部行都拿来比 (``R18Repository.get_detail`` 的 ``select_row_film``).
+    picks_by_file_evidence = True
+    #: 本机 PostgreSQL 镜像, 重新查询不发网络请求.
+    local_mirror = True
+
     @override
     async def check_connectivity(self) -> ConnectivityOutcome:
         """本源无 HTTP 上游: 数据来自用户自备的离线 PG 镜像, 没有可探测的站点入口."""
@@ -77,6 +82,7 @@ class R18DevCrawler(Crawler):
                         query.hint.year if query.hint is not None and not query.hint.weak else None,
                         query.file_duration,
                         query.hint,
+                        query.file_path,
                     )
         except Exception as e:
             # 镜像未导入 / 表缺失 / 连接失败: 降级为无结果, 不影响其它源.

@@ -201,6 +201,15 @@ async def test_writing_follows_site_group_majority_and_nfo_has_no_vote() -> None
     assert old is not None and old.online == ["RUU（十束るう）"]
 
 
+@pytest.mark.asyncio
+async def test_writing_majority_replaces_current_writing_that_is_an_old_name_elsewhere() -> None:
+    """当前写法 (官方站的「ＭＥＷ」) 在别处写在括号里 = 旧名, 不在票里: 照样换成得票最多的现名写法 (ATAD-043 / SSPD-031)."""
+    ctx = _ctx({"Maika": 1, "ＭＥＷ": 1, "MEW": 1})
+    lists = {"dmm": ["Maika（MEW）"], "javbus": ["Maika（MEW）"], "r18dev": ["Maika（MEW）"], "official": ["ＭＥＷ"]}
+    got = await online_only_decision(_cmp(["ＭＥＷ"], ["ＭＥＷ"]), ctx, lists)
+    assert got is not None and got.online == ["Maika"] and got.rewritten == {"ＭＥＷ": "Maika"}
+
+
 # --- ruling_from_review: 不沿用旧的 NFO / 并集 / 待审裁决 ---
 
 
