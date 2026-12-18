@@ -42,14 +42,14 @@ import { notificationColor, toneColor } from "@/lib/ui-colors";
 
 const SCOPES = ["all", "rule_change_id", "stale_since", "metadata_ids"] as const;
 type Scope = (typeof SCOPES)[number];
-const STATUSES = ["differs", "needs_model", "failed", "same"] as const;
+const STATUSES = ["differs", "needs_model", "failed", "no_online_source", "same"] as const;
 type Status = (typeof STATUSES)[number];
 const PAGE_SIZE = 50;
 
 // (fork) 运行记录表一次取全 (最多 50 条), 前端排序; 状态徽标与计数合在「进度」列, 按完成比例排.
 const RUN_COLUMNS = ["run", "scope", "progress", "updated"] as const;
 type RunSortField = (typeof RUN_COLUMNS)[number];
-// 逐片结果表服务端分页, 排序交给接口 (状态按 differs / needs_model / failed / same 的语义顺序, 不按字母).
+// 逐片结果表服务端分页, 排序交给接口 (状态按 differs / needs_model / failed / no_online_source / same 的语义顺序, 不按字母).
 type ResultSortField = RecomputeResultSortField;
 const RESULT_COLUMNS: readonly ResultSortField[] = ["number", "status", "changed_fields"];
 

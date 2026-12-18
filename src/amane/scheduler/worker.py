@@ -182,6 +182,7 @@ class AsyncWorker:
         self._slot_freed = asyncio.Event()
         self._main_task: asyncio.Task[None] | None = None
         self._active_tasks: dict[int, asyncio.Task[None]] = {}
+        self._cancel_errors: dict[int, str] = {}  # (fork) 系统取消登记的错误文案, 取消落库时取走
         self._active_types: dict[int, TaskType] = {}  # 按类型计数, 供 worker.type_concurrency 判断
         self._done_queue: asyncio.Queue[int] = asyncio.Queue()  # 完成时 put task_id, 供外部精确同步
         self._event_bus = event_bus
@@ -352,9 +353,11 @@ class AsyncWorker:
         self._parks.release(task_id)  # (fork) 让位中结束 (取消 / 崩溃 / 关停) 也要清掉登记
         self._slot_freed.set()
         if task.cancelled() and not self._shutting_down:
-            cleanup = asyncio.create_task(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
+            cleanup = asyncio.create_task(self._repo.fail_running_task(task_id, error=self._cancel_error(task_id)))
             self._cleanup_tasks.add(cleanup)
             cleanup.add_done_callback(self._cleanup_tasks.discard)
+        else:
+            self._cancel_errors.pop(task_id, None)  # (fork) 取消请求没赶上, 不留登记
 
     def _running_counts(self) -> dict[TaskType, int]:
         """本 worker 在跑的任务按类型计数 (让位中的演员刮削不算)."""
@@ -471,10 +474,16 @@ class AsyncWorker:
             for waiter in waiters:
                 waiter.cancel()
 
-    async def cancel_task(self, task_id: int) -> bool:
+    def _cancel_error(self, task_id: int) -> str:
+        """(fork) 取消落库的文案: 系统取消 (API ``by=system``) 登记过就用它, 否则「已由用户取消」."""
+        return self._cancel_errors.pop(task_id, CANCEL_ERROR)
+
+    async def cancel_task(self, task_id: int, error: str | None = None) -> bool:
         asyncio_task = self._active_tasks.get(task_id)
         if asyncio_task is None:
             return False
+        if error is not None and error != CANCEL_ERROR:
+            self._cancel_errors[task_id] = error  # (fork)
         asyncio_task.cancel()
         logger.info("task cancellation requested", task_id=task_id)
         return True
@@ -505,7 +514,7 @@ class AsyncWorker:
                 current.uncancel()
             if not (self._shutting_down and task.type in REQUEUE_ON_SHUTDOWN):
                 with suppress(Exception):
-                    await asyncio.shield(self._repo.fail_running_task(task_id, error=CANCEL_ERROR))
+                    await asyncio.shield(self._repo.fail_running_task(task_id, error=self._cancel_error(task_id)))
             raise
         finally:
             if activity is not None:  # (fork) 收回让位, 之后的计数变化不再触发
@@ -638,12 +647,13 @@ class AsyncWorker:
                         self._done_queue.put_nowait(task_id)
                         return
                     logger.info("task cancelled", duration_s=duration_s)
-                    await self._repo.fail_running_task(task_id, error=CANCEL_ERROR, result=_failure_payload())
-                    await _finalize_recorder(success=False, error=CANCEL_ERROR)
+                    cancel_error = self._cancel_error(task_id)  # (fork)
+                    await self._repo.fail_running_task(task_id, error=cancel_error, result=_failure_payload())
+                    await _finalize_recorder(success=False, error=cancel_error)
                     if self._event_bus:
                         await self._event_bus.emit(
                             EventType.TASK_FAILED,
-                            {"task_id": task_id, "type": task_type_str, "error": CANCEL_ERROR},
+                            {"task_id": task_id, "type": task_type_str, "error": cancel_error},
                         )
                     self._done_queue.put_nowait(task_id)
                     return
