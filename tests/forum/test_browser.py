@@ -207,7 +207,7 @@ async def test_search_and_lazy_launch_with_options(tmp_path: Path) -> None:
     assert seen == []  # 没有请求前不开浏览器
     hits = await browser.search("SSIS-961")
     assert [h.resource_id for h in hits] == ["r1"]
-    assert page.goto_urls == [BASE + "/search?q=SSIS-961"]
+    assert page.goto_urls == [BASE + "/search?q=SSIS%20961"]
     assert seen == [ForumLaunchOptions("http://127.0.0.1:1", ForumWindowMode.HEADLESS)]
     assert hub.lock.held
     await browser.aclose()
@@ -286,6 +286,103 @@ async def test_search_timeout_while_logged_in_is_item_failure(tmp_path: Path) ->
     with pytest.raises(ItemFailed) as raised:
         await make_browser(hub).search("ZZZ-001")
     assert raised.value.category == "search_timeout"
+
+
+COOLDOWN_HTML = '<div class="search-results" aria-busy="false"><p>搜尋太頻繁，請稍後再試，還需等待 {n} 秒</p></div>'
+COOLDOWN_NO_SECONDS_HTML = (
+    '<div class="search-results" aria-busy="false"><p>搜尋太頻繁，請稍後再試 (需等待數秒)</p></div>'
+)
+
+
+async def test_search_replaces_hyphen_with_space_and_searches_once(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML})
+    hub, _ = make_hub(tmp_path, page)
+    hits = await make_browser(hub).search("SSIS-961")
+    assert [h.resource_id for h in hits] == ["r1"]  # 标题里带 - 的帖照样认得 (匹配在执行器里)
+    assert page.goto_urls == [BASE + "/search?q=SSIS%20961"]
+
+
+async def test_cooldown_waits_page_seconds_plus_margin_and_retries_once(tmp_path: Path) -> None:
+    page = FakePage({"/search": [COOLDOWN_HTML.format(n=40), SEARCH_HTML]})
+    hub, _ = make_hub(tmp_path, page)
+    sleeps: list[float] = []
+    hits = await make_browser(hub, sleeps).search("SSIS-961")
+    assert [h.resource_id for h in hits] == ["r1"]
+    assert sleeps == [45.0]
+    assert len(page.goto_urls) == 2
+
+
+async def test_cooldown_without_seconds_uses_default(tmp_path: Path) -> None:
+    page = FakePage({"/search": [COOLDOWN_NO_SECONDS_HTML, SEARCH_HTML]})
+    hub, _ = make_hub(tmp_path, page)
+    sleeps: list[float] = []
+    await make_browser(hub, sleeps, search_cooldown_default_s=77).search("SSIS-961")
+    assert sleeps == [77]
+
+
+async def test_cooldown_wait_is_capped(tmp_path: Path) -> None:
+    page = FakePage({"/search": [COOLDOWN_HTML.format(n=900), SEARCH_HTML]})
+    hub, _ = make_hub(tmp_path, page)
+    sleeps: list[float] = []
+    await make_browser(hub, sleeps, search_cooldown_max_s=180).search("SSIS-961")
+    assert sleeps == [180]
+
+
+async def test_cooldown_twice_fails_item_and_is_not_no_results(tmp_path: Path) -> None:
+    page = FakePage({"/search": COOLDOWN_HTML.format(n=30)})
+    hub, _ = make_hub(tmp_path, page)
+    with pytest.raises(ItemFailed) as raised:
+        await make_browser(hub).search("SSIS-961")
+    assert raised.value.category == "search_cooldown"
+    assert len(page.goto_urls) == 2  # 只重试一次
+
+
+async def test_cooldown_shown_on_timeout_is_recognised(tmp_path: Path) -> None:
+    page = FakePage({"/search": [COOLDOWN_HTML.format(n=20), SEARCH_HTML]})
+    page.selector_fails = {"search-results"}
+    hub, _ = make_hub(tmp_path, page)
+    sleeps: list[float] = []
+    with pytest.raises(ItemFailed) as raised:  # 第二次也是超时 (假页面一直超时), 但不能是 search_timeout 之外的误判
+        await make_browser(hub, sleeps).search("SSIS-961")
+    assert sleeps == [25.0]
+    assert raised.value.category == "search_timeout"
+
+
+async def test_http_429_is_cooldown_with_retry_after(tmp_path: Path) -> None:
+    class Resp:
+        def __init__(self, status: int) -> None:
+            self.status = status
+            self.headers = {"retry-after": "50"}
+
+    page = FakePage({"/search": SEARCH_HTML})
+    responses = [Resp(429), Resp(200)]
+    original = page.goto
+
+    async def goto(url: str, **kw: Any) -> Any:
+        await original(url, **kw)
+        return responses.pop(0)
+
+    page.goto = goto  # type: ignore[method-assign]
+    hub, _ = make_hub(tmp_path, page)
+    sleeps: list[float] = []
+    assert await make_browser(hub, sleeps).search("SSIS-961")
+    assert sleeps == [55.0]
+
+
+async def test_min_interval_between_searches(tmp_path: Path) -> None:
+    page = FakePage({"/search": SEARCH_HTML})
+    hub, _ = make_hub(tmp_path, page)
+    now = [100.0]
+    sleeps: list[float] = []
+    browser = make_browser(hub, sleeps, search_min_interval_s=30, clock=lambda: now[0])
+    await browser.search("SSIS-961")
+    assert sleeps == []  # 第一次不等
+    now[0] = 110.0
+    await browser.search("SSIS-962")
+    assert sleeps == [20.0]
+    now[0] = 200.0
+    await browser.search("SSIS-963")
+    assert sleeps == [20.0]  # 已隔够久
 
 
 async def test_wallet_parsed_or_reports_login(tmp_path: Path) -> None:
@@ -394,7 +491,7 @@ async def test_base_url_decides_the_visited_address(tmp_path: Path, base: str) -
     browser = ForumBrowser(hub, base_url=base, proxy=None, window_mode=ForumWindowMode.OFFSCREEN)
     await browser.search("SSIS-961")
     await browser.aclose()
-    assert page.goto_urls == [base.rstrip("/") + "/search?q=SSIS-961"]
+    assert page.goto_urls == [base.rstrip("/") + "/search?q=SSIS%20961"]
 
 
 class _TargetClosedError(Exception):
@@ -947,7 +1044,7 @@ async def test_relaunch_retries_while_the_profile_is_still_locked(tmp_path: Path
     page = FakePage({"/search": SEARCH_HTML}, titles=["論壇"])
     hub, calls = _flaky_launch_hub(tmp_path, page, fail_calls={2, 3})  # 第 1 次启动成功, 重启的头两次起不来
     sleeps: list[float] = []
-    browser = make_browser(hub, sleeps, blocker=lambda: None, platform="win32")
+    browser = make_browser(hub, sleeps, blocker=lambda: None, platform="win32", search_min_interval_s=0)
     assert await browser.search("SSIS-961")
     page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
     assert await browser.search("SSIS-962")
@@ -962,7 +1059,7 @@ async def test_relaunch_gives_up_with_browser_unavailable_after_three_tries(tmp_
     page = FakePage({"/search": SEARCH_HTML}, titles=["論壇"])
     hub, calls = _flaky_launch_hub(tmp_path, page, fail_calls={2, 3, 4, 5})
     sleeps: list[float] = []
-    browser = make_browser(hub, sleeps, blocker=lambda: None, platform="win32")
+    browser = make_browser(hub, sleeps, blocker=lambda: None, platform="win32", search_min_interval_s=0)
     assert await browser.search("SSIS-961")
     page.titles, page.title_calls = ["Just a moment...", "論壇"], 0
     with pytest.raises(ForumStopped) as raised:

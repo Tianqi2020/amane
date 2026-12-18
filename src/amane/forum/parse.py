@@ -159,6 +159,51 @@ def visible_text(html: str) -> str:
     return _text(page)
 
 
+SEARCH_COOLDOWN_SEARCH_WORDS = ("搜尋", "搜索", "搜寻")
+SEARCH_COOLDOWN_WAIT_WORDS = ("稍後", "稍后", "請等待", "请等待", "請稍", "请稍", "冷卻", "冷却", "頻繁", "频繁")
+_COOLDOWN_SECONDS = re.compile(r"(\d{1,4})\s*(?:秒|seconds?|secs?|s\b)", re.IGNORECASE)
+_COOLDOWN_MINUTES = re.compile(r"(\d{1,3})\s*(?:分鐘|分钟|分)")
+COOLDOWN_TEXT_MAX_CHARS = 400
+"""冷却提示按「同一小段文字」判: 搜索页整页文字里偶然同时有「搜尋」「秒」不算, 只看含这些词的句子 / 提示块."""
+
+
+@dataclass(frozen=True, slots=True)
+class SearchCooldown:
+    """论坛搜索冷却 (搜得太频繁): ``seconds`` 是页面 / 响应头写的等待秒数, 没写 (``None``) 时调用方用默认值; ``rule`` 是命中的规则名 (写日志用)."""
+
+    seconds: int | None
+    rule: str
+
+
+def detect_search_cooldown(
+    html: str, *, status: int | None = None, retry_after: str | None = None
+) -> SearchCooldown | None:
+    """是否搜索冷却. 提示文字未实测, 按通用规则识别: HTTP 429 (``Retry-After`` 为秒数时取它); 或可见文字的一小段里同时有「搜尋 / 搜索」「稍後 / 請等待 …」「秒」."""
+    if status == 429:
+        seconds = int(retry_after.strip()) if retry_after and retry_after.strip().isdigit() else None
+        return SearchCooldown(seconds, "http_429")
+    if not html:
+        return None
+    text = visible_text(html)
+    for chunk in re.split(r"[。\n!！]", text):
+        chunk = chunk.strip()
+        if not chunk or len(chunk) > COOLDOWN_TEXT_MAX_CHARS:
+            continue
+        if not any(w in chunk for w in SEARCH_COOLDOWN_SEARCH_WORDS) or not any(
+            w in chunk for w in SEARCH_COOLDOWN_WAIT_WORDS
+        ):
+            continue
+        seconds = _COOLDOWN_SECONDS.search(chunk)
+        if seconds is not None:
+            return SearchCooldown(int(seconds.group(1)), "text_seconds")
+        minutes = _COOLDOWN_MINUTES.search(chunk)
+        if minutes is not None:
+            return SearchCooldown(int(minutes.group(1)) * 60, "text_minutes")
+        if "秒" in chunk:
+            return SearchCooldown(None, "text_no_number")
+    return None
+
+
 def has_logout_marker(html: str) -> bool:
     text = visible_text(html).casefold()
     return any(marker in text for marker in LOGOUT_MARKERS)

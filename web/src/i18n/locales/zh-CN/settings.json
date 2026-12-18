@@ -3058,6 +3058,18 @@
         "label": "请求间隔上限 (秒)",
         "description": "不能小于下限"
       },
+      "search_min_interval_s": {
+        "label": "搜索最小间隔 (秒)",
+        "description": "站方每搜一次要等 30 秒到 2 分钟; 与随机间隔取较长者"
+      },
+      "search_cooldown_default_s": {
+        "label": "冷却默认等待 (秒)",
+        "description": "搜索被冷却但页面没写秒数时的等待, 之后只重试一次"
+      },
+      "search_cooldown_max_s": {
+        "label": "冷却等待封顶 (秒)",
+        "description": "等待时间 (页面秒数加余量) 不超过它"
+      },
       "source_priority": {
         "label": "链接来源优先级",
         "description": "靠前的优先. 链接清单的「只显示第一个有结果的源」按这个顺序取",
