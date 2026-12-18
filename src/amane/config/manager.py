@@ -1761,6 +1761,13 @@ class NetworkConfig(SettingsModel):
     host_gate_actor_first: bool = True
     """(fork) 几个来源共用一个主机门 (minnano、seesaawiki.jp、javdatabase) 时, 演员刮削的请求先于影片刮削取到下一个发出时刻;
     影片请求等满 60 秒后与演员同级, 不会饿死. 间隔、在途上限、冷却不变. 关闭 = 全部按先来后到."""
+    rate_header_adapt: bool = True
+    """(fork) 站点响应带了 ``X-RateLimit-*`` / ``RateLimit-*`` / ``Retry-After`` 时, 限速器按它自适应 (剩余额度低时放慢、用完等到重置、429 / 503 按
+    ``Retry-After`` 等); 没带这些头的站点不受影响. 见 ``net/rate_headers.py``. 关闭 = 只记录、不据此等待."""
+    rate_header_slow_fraction: float = Field(default=0.2, ge=0.0, le=1.0)
+    """(fork) 剩余额度占总额度的比例不超过它就开始放慢 (把剩下的额度摊到重置之前)."""
+    rate_header_max_wait_seconds: float = Field(default=300.0, ge=1.0, le=3600.0)
+    """(fork) 按响应头单次最多等多久 (秒); 站点说要等更久也只等这么久."""
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
 
     rate_limits: dict[str, Annotated[float, Field(gt=0, le=100)]] = Field(default_factory=dict)

@@ -29,6 +29,7 @@ from ..concurrency.priority import PrioritySemaphore  # (fork) 限速门前按�
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 from .exit_errors import ExitsUnavailable  # (fork) 代理池
+from .rate_headers import RateHeaderTracker, parse_retry_after  # noqa: F401 (parse_retry_after 在此再导出)
 from .recording import emit_response, get_bound_http_recorder, skip_body_recording
 from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
 
@@ -57,26 +58,6 @@ _IMPERSONATE_OPTIONS: tuple[BrowserTypeLiteral, ...] = (
 """进程内可用的指纹; 轮换按此顺序取下一个."""
 
 _RETRYABLE_STATUS_CODES = frozenset({408, 429, 503, 504})
-
-
-def parse_retry_after(value: str | None, *, now: float | None = None) -> float | None:
-    """``Retry-After`` 头 (整数秒或 HTTP 日期) 换算成还要等的秒数; 缺失 / 无法解析 / 已过期 (非正数) 返回 ``None``."""
-    if not value or not value.strip():
-        return None
-    text = value.strip()
-    if text.isascii() and text.isdigit():
-        seconds = float(text)
-    else:
-        try:
-            when = parsedate_to_datetime(text)
-            if (
-                when.tzinfo is None
-            ):  # ``-0000`` 等无时区写法: 按 UTC 算 (朴素 datetime 的 timestamp() 在 Windows 上可能抛 OSError)
-                when = when.replace(tzinfo=UTC)
-            seconds = when.timestamp() - (time.time() if now is None else now)
-        except TypeError, ValueError, OverflowError, OSError:
-            return None
-    return seconds if math.isfinite(seconds) and seconds > 0 else None
 
 
 _DOWNLOAD_HTTP_VERSION = CurlHttpVersion.V1_1
@@ -520,11 +501,13 @@ class WebClient:
         tls_insecure_hosts: Iterable[str] = (),
         exit_router: ExitRouter | None = None,  # (fork) 代理池: 见 ``net/proxy_pool.py``
         bucket_stats: BucketStats | None = None,  # (fork) 限速桶的排队数与发出数: 见 ``net/bucket_stats.py``
+        rate_headers: RateHeaderTracker | None = None,  # (fork) 按站点响应头限速: 见 ``net/rate_headers.py``
         host_gate_actor_first: bool = True,  # (fork) 主机门里演员刮削的请求先于影片刮削: 见 ``crawlers/priority_lock.py``
     ):
         self.host_gate_actor_first = host_gate_actor_first
         self.exit_router = exit_router  # (fork)
         self._buckets = bucket_stats  # (fork)
+        self._rate_headers = rate_headers  # (fork)
         self._sessions = sessions
         self._proxy = proxy
         self._proxy_overrides = dict(proxy_overrides or {})
@@ -792,6 +775,8 @@ class WebClient:
                     if need_permit:
                         await (lease.permit() if lease is not None else self._limiters.get(host).acquire())  # (fork)
                         need_permit = False
+                    if self._rate_headers is not None and host:  # (fork) 站点响应头说额度快用完 / 被叫停: 发出前按它等
+                        await self._rate_headers.pause(host, exit_name or "direct")
                     queue_s += time.monotonic() - queue_start
                     queue_start = None
                     if clock is not None:
@@ -829,6 +814,8 @@ class WebClient:
                         verify=self.verifies_tls(host),
                     )
                 self._observe_cookies(url, issued, resp)
+                if self._rate_headers is not None and host:  # (fork) 记各站点响应头里的限速信息 (没有这些头的站什么都不记)
+                    self._rate_headers.observe(host, exit_name or "direct", resp.status_code, resp.headers)
                 extra_ok = ok_statuses or frozenset()
                 if (
                     resp.status_code < 300

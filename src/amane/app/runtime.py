@@ -87,6 +87,7 @@ from ..media.series_catalog_cache import SERIES_CATALOG_DIRNAME, SeriesCatalogIm
 from ..media.watermarks import user_watermark_dir
 from ..net.browser import BrowserPool
 from ..net.bucket_stats import BUCKET_STATS_KEY, BucketStats  # (fork) 限速桶统计
+from ..net.rate_headers import RATE_HEADERS_KEY, RateHeaderTracker, apply_rate_settings  # (fork) 按响应头限速
 from ..net.cookie_import import registered_domain
 from ..net.corner_window import CornerWindowBackend, CornerWindowSettings
 from ..net.http import RateLimiters, WebClient, site_proxy_overrides
@@ -236,6 +237,7 @@ def build_network_stack(
         tls_insecure_hosts=hot.network.tls_insecure_hosts,
         exit_router=exit_router,  # (fork)
         bucket_stats=exit_health.extra(BUCKET_STATS_KEY, BucketStats),  # (fork) 会话级, 跨热重载保留
+        rate_headers=apply_rate_settings(exit_health.extra(RATE_HEADERS_KEY, RateHeaderTracker), hot.network),  # (fork)
         host_gate_actor_first=hot.network.host_gate_actor_first,
     )
     if browser is None:

@@ -714,11 +714,10 @@ def pending_ruling(screen: LegacyActorScreen) -> Ruling:
 async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, ActorEntity]:
     """名字 -> 演员库实体 (id、已知性别、资料站是否确认是男、是否受保护), 与聚合同一口径; 刮削 (``ScrapeHandler._load_actor_identity``) 与审核页重试 / 重审共用.
 
-    只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员); 性别为男且无歧义的再查资料站是否确认."""
+    只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员); 无歧义的再查资料站是否确认性别 (男演员去人要它, 官方名单里的人查不查得到也看它)."""
     found = await repo.actor_entities_with_ambiguity(names)
-    confirmed = await repo.actor_gender_confirmed_names(
-        [name for name, (_, gender, ambiguous) in found.items() if gender is ActorGender.MALE and not ambiguous]
-    )
+    # 不止男演员: 同号撞角色名时, 官方名单里的人「查不到」要靠资料站有没有证实过他 (任何性别) 来判 (``actor_merge._verified_person``)
+    confirmed = await repo.actor_gender_confirmed_names([name for name, (_, _, ambiguous) in found.items() if not ambiguous])
     flagged = {
         actor_id
         for actor_id, flag in (
