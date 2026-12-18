@@ -1594,9 +1594,15 @@ def _demoted_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[Fet
 
 
 def _actors_from_stale(state: ExecutionState) -> bool:
-    """演员名单只来自刷新失败后退回的旧快照 (``stale_fallback``): 当作「这个字段没有新值」, 第三段兜底照常触发."""
+    """演员名单只来自刷新失败后退回的旧快照 (``stale_fallback``), 且这个站是这次点名要刷新 (``fresh_sites``) 的: 当作「这个字段没有新值」,
+    第三段兜底照常触发. 失败冷却期过后再请求失败退回的旧快照不在此列 (那是平常的重试, 不是点名重刷)."""
     source = state.result.field_sources.get(MetadataField.ACTORS)
-    return bool(state.stale_fallback) and source in state.stale_fallback and bool(state.result.actors)
+    return (
+        bool(state.stale_fallback)
+        and source in state.stale_fallback
+        and str(source).split(":", 1)[0] in _FRESH_SITES.get()
+        and bool(state.result.actors)
+    )
 
 
 def _stale_last(nodes: Sequence[FetchNode], state: ExecutionState) -> list[FetchNode]:
@@ -3846,20 +3852,39 @@ async def _adopt_rescue(
             current().warning("rescue actor lists contradict each other, none adopted", sources=list(listed))
         elif consensus.adopted:
             if stale_actors:
-                # 退回的旧名单让位给兜底取回的新名单; 兜底没有采用任何人时原样恢复旧名单
+                # 退回的旧名单让位给兜底取回的新名单 (新名单比旧的少也照样换, 丢掉的名字写进提示, 第二层能追查);
+                # 名单相关的状态一起清空, 兜底没有采用任何人时一起原样恢复
                 saved = (
                     list(state.result.actors),
                     state.result.field_sources.get(MetadataField.ACTORS),
                     dict(state.result.item_sources.get("actors", {})),
+                    {name: list(keys) for name, keys in state.actor_sources.items()},
+                    list(state.primary_actors),
                 )
+                old_source = str(saved[1])
                 state.result.actors = []
                 state.result.field_sources.pop(MetadataField.ACTORS, None)
+                state.result.item_sources["actors"] = {}
+                state.actor_sources = {}
+                state.primary_actors = []
             keys = _apply_rescue_actors(state, consensus.adopted)
             if stale_actors and not keys:
-                state.result.actors, source, items = saved
+                state.result.actors, source, items, state.actor_sources, state.primary_actors = saved
                 if source is not None:
                     state.result.field_sources[MetadataField.ACTORS] = source
                 state.result.item_sources["actors"] = items
+            elif stale_actors:
+                kept = {gender_key(item.name) for item in state.result.actors}
+                dropped = [item.name for item in saved[0] if gender_key(item.name) not in kept]
+                if dropped:
+                    state.rescue_notes.append(
+                        rescue_note(
+                            RescueNoteKind.ACTORS_REPLACED,
+                            str(MetadataField.ACTORS),
+                            {old_source: dropped},
+                            keys[0],
+                        )
+                    )
             if keys:
                 contributors[str(MetadataField.ACTORS)] = keys
                 for key in keys:
