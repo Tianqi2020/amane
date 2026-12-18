@@ -222,7 +222,7 @@ async def test_429_status_enters_cooldown_until_dated_reset(fake_run: Any, tmp_p
     import json
     from zoneinfo import ZoneInfo
 
-    # 重置日取几天之后: 写死日期的用例过了那天就会失败
+    # 重置日取 3 天后: 写死日期的话, 过了那一刻这条测试就会失败.
     reset_day = datetime.now(ZoneInfo("Atlantic/Bermuda")) + timedelta(days=3)
     body = json.dumps(
         {
