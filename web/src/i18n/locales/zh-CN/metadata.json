@@ -907,5 +907,34 @@
     },
     "required": "必需",
     "detailHint": "「没刮到」指各来源里有这项数据或没有可查的来源记录, 重新刮削可能补上; 「来源没有」指所有来源都没给这项."
+  },
+  "communityCast": {
+    "unverified": "未经核实",
+    "unverifiedHint": "社区记载: 来自网友维护的资料站, 没有片商署名之类的依据, 可能有错. 只用于参考, 不写进影片信息和 NFO.",
+    "fetchedAt": "取于 {{time}}",
+    "noAliases": "无",
+    "goLogin": "去登录",
+    "film": {
+      "label": "社区记载的演员",
+      "matched": "FC2CMADB 站内写作「{{written}}」, 和片库里这位演员的名字对上了. 站内主名: {{name}}; 站内别名: {{aliases}}",
+      "unmatched": "没对上片库里的演员, 多半是卖家起的名字. 站内别名: {{aliases}}. 点开看站内演员页.",
+      "ambiguous": "「{{names}}」对上了片库里同名的几位演员, 分不清是谁, 所以没有链接. 站内别名: {{aliases}}",
+      "notFound": "FC2CMADB 没有收录这部作品",
+      "noCastField": "FC2CMADB 页面上没有演员栏 (站点可能改版了)",
+      "empty": "FC2CMADB 没有记载演员",
+      "none": "还没有查过",
+      "needLogin": "在站点设置里登录 FC2CMADB (fc2ppvdb) 后才能查",
+      "loginExpired": "FC2CMADB 登录已过期, 请在站点设置里重新登录",
+      "failed": "这次没查成 ({{reason}}), 原有记录没变",
+      "refresh": "到 FC2CMADB 重新查一次"
+    },
+    "actor": {
+      "label": "FC2 作品 (社区记载)",
+      "wiki": "素人系総合 wiki 演员页列了 {{n}} 部",
+      "wikiSource": "素人系総合 wiki",
+      "notInLibrary": "片库里没有这部",
+      "linked": "FC2CMADB 记在她名下、片库里有的 {{n}} 部",
+      "linkedHint": "站内写作「{{written}}」(站内主名: {{name}}), 取于 {{time}}"
+    }
   }
 }

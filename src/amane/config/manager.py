@@ -126,7 +126,11 @@ _SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB, SiteName.JAVSTASH, SiteN
 _SITES_WITH_API_USER: list[Any] = [SiteName.JAVSTASH, SiteName.STASHDB]
 # 有「登录窗口」(profile.login_form) 的站才显示登录账号密码. x-visible-keys 只能是写死的列表, 新站声明 login_form 时同步加到这里
 # (测试里有一致性核对).
-_SITES_WITH_LOGIN_FORM: list[Any] = [SiteName.JAVLIBRARY, SiteName.JAVDB]
+_SITES_WITH_LOGIN_FORM: list[Any] = [
+    SiteName.JAVLIBRARY,
+    SiteName.JAVDB,
+    SiteName.FC2PPVDB,
+]  # (fork) fc2ppvdb = fc2cmadb.com 登录窗口
 # 当前只有维基消费该字段, 因此只在该站点卡片展示; 其它来源要使用时去掉此项即可.
 _SITES_WITH_LANGUAGES: list[Any] = [SiteName.WIKIPEDIA]
 # 片商专属站: 只有番号前缀匹配才查, 其余站点不展示这组设置.
