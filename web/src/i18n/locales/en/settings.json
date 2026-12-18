@@ -34,7 +34,8 @@
     "javlibrary_sync": "JavLibrary sync",
     "forum": "Forum download",
     "ui": "Visible features",
-    "reviews": "Review re-judge"
+    "reviews": "Review re-judge",
+    "release_versions": "Release versions"
   },
   "layout": {
     "groups": {
@@ -102,7 +103,8 @@
     "facet_names": "One brand (by r18dev maker_id / label_id, regardless of spelling) gets exactly one name in the library. Policy: studios use the r18dev English name, labels (publishers) use the Japanese name (names DMM already writes in English stay as they are), and a Chinese name added manually wins. Series, directors and actors always stay Japanese and are not handled here. Names that cannot be matched, or match more than one brand, keep their original spelling and are listed under Unmapped in the Studio / Publisher pages. Requires the local r18dev database; does nothing without it. Database only: no NFO writes and no organizing",
     "performer_flag": "Flags films and actors that may involve newhalf / otokonoko / crossdresser performers, shows the evidence in the library and lets you filter by it. Flags only: nothing is deleted or discarded. Evidence comes from the av-somurie and NHpedia actor lists and DMM's original categories; requests are paced at 10 s or more per host and stop at once on 403 / 429 / a challenge page. A single-name actor (kana of 3 characters or fewer, or romaji only) who only shares a name is not shown",
     "javlibrary_sync": "Marks films you own as Owned / Watched on your JavLibrary account (discarded films keep Owned only) and stores your Wanted list. Writes go through the solver one film at a time, 15-30 s apart, and share the site's request budget with scraping. Off by default: the write endpoint's parameters still need a live check",
-    "forum": "Searches the forum (x1080x / x999x) by film number, downloads the first attachment of each post (a few-KB archive) and extracts the download links into the Forum links page. Uses your own account and goes slowly (a random 15-30 s between requests); each board allows at most 55 automatic downloads a day (the site's own quota, reset at 00:00 Beijing time). Off by default. Never downloads the films themselves and never opens or submits any link"
+    "forum": "Searches the forum (x1080x / x999x) by film number, downloads the first attachment of each post (a few-KB archive) and extracts the download links into the Forum links page. Uses your own account and goes slowly (a random 15-30 s between requests); each board allows at most 55 automatic downloads a day (the site's own quota, reset at 00:00 Beijing time). Off by default. Never downloads the films themselves and never opens or submits any link",
+    "release_versions": "The movie page shows which release this movie is (DMM digital, DVD, Blu-ray, MGSTAGE bonus edition, DOD, ...), and you can change it. Used inside the app only; never written to NFO. Auto detection first finds the source products whose runtime fits the file, then takes the first version below whose conditions all match; versions that cannot be told apart by runtime are listed as alternatives. A version with all three conditions empty (such as DOD) has the same runtime as the regular release and can only be chosen by hand on the movie page. Choosing a version that has a matching product switches the runtime to that product and locks it"
   },
   "config": {
     "loadError": "Failed to load configuration"
@@ -3136,6 +3138,110 @@
       "rejudge_frozen_scope": {
         "label": "Freeze the re-judge preview scope",
         "description": "A re-judge runs on the rows the preview judged; rows added later do not void the batch and changed rows are skipped alone (listed in the result). Off checks the whole batch and needs a new preview after any change"
+      }
+    },
+    "release_versions": {
+      "categories": {
+        "label": "Version registry",
+        "description": "Matched in order; earlier entries win. Add a new version here to make it selectable on the movie page",
+        "$": {
+          "name": {
+            "label": "Name",
+            "description": "Shown and chosen on the movie page; must be unique"
+          },
+          "sites": {
+            "label": "Sources",
+            "description": "The product must come from one of these sites; empty = any site",
+            "$": {
+              "options": {
+                "airav": "airav",
+                "aurora": "aurora",
+                "avbase": "avbase",
+                "avsox": "avsox",
+                "c0930": "c0930",
+                "dahlia": "dahlia",
+                "deeps": "deeps",
+                "dmm": "dmm",
+                "faleno": "faleno",
+                "fc2": "fc2",
+                "fc2club": "fc2club",
+                "fc2ppvdb": "fc2ppvdb",
+                "freejavbt": "freejavbt",
+                "getchu": "getchu",
+                "gfriends": "gfriends",
+                "giga": "giga",
+                "gloryquest": "gloryquest",
+                "h0930": "h0930",
+                "h4610": "h4610",
+                "iqqtv": "iqqtv",
+                "jav321": "jav321",
+                "javbus": "javbus",
+                "javdatabase": "JAV Database",
+                "javdb": "javdb",
+                "javlibrary": "javlibrary",
+                "javtrailers": "JavTrailers",
+                "kin8": "kin8",
+                "local_nfo": "Legacy NFO",
+                "mgstage": "mgstage",
+                "minnano": "minnano",
+                "mousouzoku": "mousouzoku",
+                "official": "official",
+                "prestige": "prestige",
+                "r18dev": "r18dev",
+                "sougouwiki": "sougouwiki",
+                "theporndb": "theporndb",
+                "waap": "waap",
+                "wayback_dmm": "Archive: DMM",
+                "wayback_mgstage": "Archive: MGS",
+                "wayback_official": "Archive: Official",
+                "avwiki": "AV-wiki",
+                "avwiki_perfect": "AV女優パーフェクトWiki",
+                "sougouwiki_film": "Wiki: Amateur Sougou",
+                "surugaya": "Suruga-ya",
+                "minnano_film": "Minnano AV: Film",
+                "wikipedia": "wikipedia",
+                "xcity": "xcity",
+                "1pondo": "1pondo",
+                "caribbeancom": "caribbeancom",
+                "10musume": "10musume",
+                "pacopacomama": "pacopacomama",
+                "muramura": "muramura",
+                "nagae": "nagae",
+                "heyzo": "heyzo",
+                "hmv": "hmv",
+                "javstash": "javstash",
+                "stashdb": "stashdb"
+              }
+            }
+          },
+          "services": {
+            "label": "Store",
+            "description": "Which DMM store sells the product; empty = any",
+            "$": {
+              "options": {
+                "digital": "Digital",
+                "mono": "Physical (DVD / Blu-ray)",
+                "rental": "Rental"
+              }
+            }
+          },
+          "kinds": {
+            "label": "Edition",
+            "description": "Which edition the product is; empty = any",
+            "$": {
+              "options": {
+                "standard": "Regular",
+                "packaging": "Packaging",
+                "special": "Bonus",
+                "split": "Split",
+                "remaster": "Remaster",
+                "reissue": "Reissue",
+                "bluray": "Blu-ray",
+                "rental": "Rental"
+              }
+            }
+          }
+        }
       }
     }
   },
