@@ -18,7 +18,7 @@ from ..library.journal import JournalEntry, JournalOp, get_journal
 from ..library.undo import UndoOutcome, UndoStatus, plan_undo, sweep_undo_roots, undo_fs_entry
 from ..library.watch_suspension import get_watch_suspension
 from ..organize.worklog import RestoredMove, record_restored
-from ..utils.path import nfc_path, path_is_under, path_key
+from ..utils.path import nfc_path, path_key
 from ._common import LibraryTaskLocks
 from .file import wait_detached_organize
 from .models import (
@@ -39,13 +39,13 @@ def entry_library(entry: JournalEntry, libraries: list[Library]) -> int | None:
     if entry.library_root:
         key = path_key(entry.library_root)
         for lib in libraries:
-            if path_key(lib.path) == key:
+            if any(path_key(root) == key for root in lib.roots):
                 return lib.id
     for candidate in (entry.path, entry.dest):
         if not candidate:
             continue
         for lib in libraries:
-            if path_is_under(candidate, lib.path):
+            if lib.contains(candidate):
                 return lib.id
     return None
 
@@ -114,7 +114,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
             # 文件先挪回、数据库路径最后才改回: 这段时间监控会把挪回来的文件当新文件重新登记 / 刮削 / 整理,
             # 原行成幽灵. 还原期间让监控忽略涉及的库; 数据库路径改回后, 涉及的库另排 REFRESH 补上真正的新增.
             # handler 本就持有全部库锁, 暂停也覆盖全部库的根目录: 整理可能把文件挪到别的库再还原回来, 不必猜涉及哪些库.
-            suspend_roots = [lib.path for lib in libraries if lib.id in locked] if entries_todo else []
+            suspend_roots = [r for lib in libraries if lib.id in locked for r in lib.roots] if entries_todo else []
             async with get_watch_suspension().suspend(suspend_roots):
                 try:
                     for index, entry in enumerate(ordered, start=1):
@@ -204,7 +204,7 @@ class TestModeUndoHandler(TaskHandler[TestModeUndoPayload, TestModeUndoResult]):
         by_root: dict[str, list[RestoredMove]] = {}
         for entry in restored:
             assert entry.path is not None and entry.dest is not None
-            source = next((lib for lib in libraries if path_is_under(entry.path, lib.path)), None)
+            source = next((lib for lib in libraries if lib.contains(entry.path)), None)
             if source is None:
                 continue
             target = by_id.get(source.organize_target_id) if source.organize_target_id is not None else None

@@ -33,6 +33,7 @@ import {
   emptyLibraryForm,
   LibraryFormFields,
   libraryFormFromResponse,
+  LibraryTemplateButtons,
   libraryFormToUpdateBody,
   type LibraryFormState,
 } from "@/components/library/library-form";
@@ -353,6 +354,7 @@ function LibraryDetailPage() {
         onSubmit={submitEdit}
         submitting={updateMutation.isPending}
         submitDisabled={!editForm.video_template.trim()}
+        footerStart={<LibraryTemplateButtons form={editForm} onChange={setEditForm} />}
       >
         <LibraryFormFields
           value={editForm}

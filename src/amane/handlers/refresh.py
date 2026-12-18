@@ -171,7 +171,8 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
             if want_add:
                 logger.info("scan walking started", path=payload.path)
                 walked = 0
-                library_root = Path(library.path) if library is not None else scan_dir
+                # (fork) 额外文件夹按它自己的根算相对路径; 清理清单只登记主文件夹 (清单按库只存一份).
+                library_root = Path(library.root_for(scan_dir)) if library is not None else scan_dir
                 # 与清理清单共用一趟遍历: 媒体命中用于增删, 无效文件与空目录顺手进清单.
                 inventory = await scan_inventory(
                     scan_dir,
@@ -195,7 +196,12 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                         else None
                     ),
                 )
-                if library is not None and self._inventory_store is not None and inventory.scope_path is None:
+                if (
+                    library is not None
+                    and self._inventory_store is not None
+                    and inventory.scope_path is None
+                    and path_key(library_root) == path_key(library.path)
+                ):
                     # 子目录范围的巡检不代表整库, 因此不覆盖面板用的清单.
                     self._inventory_store.put(inventory)
                 for hit in inventory.media_hits:
@@ -286,6 +292,17 @@ class RefreshHandler(TaskHandler[RefreshPayload, RefreshResult]):
                 )
             )
             scrape += 1
+
+        # (fork) 整库扫描 (范围是主文件夹) 时, 额外文件夹各排一次同样的扫描.
+        if library is not None and library.extra_paths and path_key(scan_dir) == path_key(library.path):
+            followups.extend(
+                FollowupTask(
+                    key=f"refresh:{payload.library_id}:{path_key(root)}",
+                    task_type=TaskType.REFRESH,
+                    payload=payload.model_copy(update={"path": root}).model_dump(mode="json"),
+                )
+                for root in library.extra_paths
+            )
 
         # (fork) 更新模式: 已整理影片的中字生效值变了, 排一个更新文件标记; 同一视频已有排队 / 运行中的合并成一个.
         followups.extend(

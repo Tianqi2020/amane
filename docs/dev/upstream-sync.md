@@ -130,8 +130,9 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 演员身份核对: 不在场站的锚按当前库里影片重算, 清空档案同时删身份判定记录 (`aggregate/actor_identity.py::prior_anchor_sites`, `db/repos/facets.py`; Q198) | 沿用上次的判定 | [crawlers.md](crawlers.md) |
 | 用户手动发起的管理类任务入队优先级高一级 (`api/support/task_resolve.py::MANAGEMENT_TASK_TYPES`; Q224) | 一律优先级 0 | [task-system.md](task-system.md) |
 | 规则变更登记表与只读接口 (`lineage/rule_changes.py`, `api/routes/lineage.py`; Q182 ③) | 无对应设计; 上游改 `lineage.db` 判定表结构时受影响 | [lineage.md](lineage.md) |
-| 按指定网址刮削: 只钉住一个站的详情页, 其余站照常搜索与互相核对 (`aggregate/pinned.py`, 表 `pinned_source_urls`) | 上游 PR #578 (未合入): 网址刮削只抓该网址所属的一个站, 番号取页面上的 | [crawlers.md](crawlers.md) |
-| DMM 分卷剧照: 设置同名 (`merge_variant_stills`), 合并放在 fork 的挑商品 / 版次重选之后, 分卷取自过滤后的网址, 选中某一卷时不合并 (`sites/dmm_variant_stills.py`) | 上游 PR #921 (未合入): 在 `fetch` 内联, 分卷取自未过滤的全部检索结果; 上游合入时保留设置名, 删掉 fork 模块与接入点 | [crawlers.md](crawlers.md) |
+| 媒体库多文件夹: `Library.extra_paths` 列 (迁移 `e7c2a9d41b58`), `roots` / `root_of` / `root_for` / `contains`; 扫描接力、监控每个文件夹一条 (`scheduler/watcher.py::_watches` 改为列表)、整理清点按 `contains`、各处理环节取文件所在文件夹 | 一库一根目录; 上游加改库根的地方时, 拿文件取根要用 `root_for`, 列全部库根要展开 `roots` | [data-model.md](data-model.md) |
+| 整理前拦截空占位符: 视频与附属文件路径里有字段没有值就不落盘、写进整理记录 (`organize/template.py::TemplateEngine.unknown_fields`, `organize/path_templates.py::missing_template_fields`, `handlers/file.py`); 系列库里 `(自定义)` 文件夹的单集片不再豁免, 算放错 (`organize/misfit.py::is_misfit`) | 渲染成 `Unknown` 照常落盘; `(自定义)` 文件夹豁免 | [data-model.md](data-model.md) |
+| 选路径弹窗: `GET /files/roots` 列盘符 (含映射网络盘的目标)、放行文件夹; 前端「此电脑」、后退 / 前进 / 向上、未放行的盘灰显 (`api/routes/files.py`, `web/src/components/path-picker/`) | 只能在安全目录里浏览 | [api.md](api.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
 

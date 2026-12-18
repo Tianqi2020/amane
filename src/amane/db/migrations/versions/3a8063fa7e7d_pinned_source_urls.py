@@ -1,7 +1,7 @@
 """(fork) pinned source urls: 用户给影片指定的来源详情页网址
 
 Revision ID: 3a8063fa7e7d
-Revises: c3a81f5d2e94
+Revises: e7c2a9d41b58
 Create Date: 2026-12-18 17:01:01.905877
 """
 
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "3a8063fa7e7d"
-down_revision: str | None = "c3a81f5d2e94"
+down_revision: str | None = "e7c2a9d41b58"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

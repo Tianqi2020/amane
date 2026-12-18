@@ -1133,6 +1133,28 @@
         }
       }
     },
+    "/api/files/roots": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "List drives and allowed folders for the path picker",
+        "description": "(fork) 选路径弹窗左栏: 盘符 (含映射的网络盘) 与放行的文件夹. 盘符根不在放行范围内时 ``allowed`` 为假.",
+        "operationId": "list_roots",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RootsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/files": {
       "get": {
         "tags": [
@@ -30784,6 +30806,14 @@
             "type": "string",
             "title": "Path"
           },
+          "extra_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Extra Paths",
+            "default": []
+          },
           "automation": {
             "$ref": "#/components/schemas/LibraryAutomation",
             "default": "scrape"
@@ -31225,6 +31255,14 @@
             "type": "string",
             "title": "Path"
           },
+          "extra_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Extra Paths",
+            "default": []
+          },
           "automation": {
             "$ref": "#/components/schemas/LibraryAutomation"
           },
@@ -31514,6 +31552,20 @@
               }
             ],
             "title": "Path"
+          },
+          "extra_paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extra Paths"
           },
           "automation": {
             "anyOf": [
@@ -42834,6 +42886,93 @@
         "type": "object",
         "title": "ReviewsConfig",
         "description": "(fork) 冲突审核的通用设置."
+      },
+      "RootEntry": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path",
+            "description": "Canonical absolute path to browse (POSIX-style), e.g. `C:/`."
+          },
+          "label": {
+            "type": "string",
+            "title": "Label",
+            "description": "Display name, e.g. `C:` or `S: (\\\\host\\share)`."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "network",
+              "removable",
+              "optical",
+              "ram",
+              "other",
+              "folder"
+            ],
+            "title": "Kind",
+            "description": "Drive type; `folder` for an allowed folder that is not a drive root."
+          },
+          "remote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remote",
+            "description": "UNC target of a mapped network drive."
+          },
+          "allowed": {
+            "type": "boolean",
+            "title": "Allowed",
+            "description": "Whether browsing this path is allowed by the safe dirs."
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "label",
+          "kind",
+          "allowed"
+        ],
+        "title": "RootEntry",
+        "description": "(fork) 选路径弹窗左栏的一项: 盘符或放行的文件夹."
+      },
+      "RootsResponse": {
+        "properties": {
+          "drives": {
+            "items": {
+              "$ref": "#/components/schemas/RootEntry"
+            },
+            "type": "array",
+            "title": "Drives",
+            "description": "Drive letters (Windows) or `/` (POSIX)."
+          },
+          "allowed_dirs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RootEntry"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Dirs",
+            "description": "Folders the file browser may open (safe dirs); null when unrestricted."
+          }
+        },
+        "type": "object",
+        "required": [
+          "drives",
+          "allowed_dirs"
+        ],
+        "title": "RootsResponse"
       },
       "RoutineType": {
         "type": "string",
