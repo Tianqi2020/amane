@@ -959,6 +959,10 @@ async def execute_graph(
         [(node.site, node.cache_key) for node in graph.nodes],
         normalize_makers(state.usable, state.maker_lexicon).views,
         state.actor_identity,
+        # (fork) 商品级字段只与同版次的站比, 片长与文件贴合时不记
+        kinds=state.edition.kinds if state.edition is not None else None,
+        demoted=state.demoted_keys,
+        file_minutes=state.edition_facts.seconds / 60 if state.edition_facts.seconds else None,
     )
     state.disagreements.extend(_release_review_disagreements(state))
     if state.disagreements:
