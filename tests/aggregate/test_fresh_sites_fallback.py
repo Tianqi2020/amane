@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from amane.aggregate import aggregate, fresh_sites
-from amane.crawlers.models import MediaMetadata, SearchQuery
+from amane.crawlers.models import FilmActor, MediaMetadata, SearchQuery
 from amane.net.errors import FailureReason, SourceError
 from tests.aggregate.test_engine import _full_metadata
 
@@ -96,7 +96,12 @@ class _Same:
     @staticmethod
     def film(actors: list[str], **kw: Any) -> MediaMetadata:
         return MediaMetadata(
-            number="X", title="朝の散歩と夏の約束", release="2018-08-19", runtime=148, actors=actors, **kw
+            number="X",
+            title="朝の散歩と夏の約束",
+            release="2018-08-19",
+            runtime=148,
+            actors=[FilmActor(name=n) for n in actors],
+            **kw,
         )
 
 
