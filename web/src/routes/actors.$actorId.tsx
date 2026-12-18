@@ -36,6 +36,7 @@ import type { ActorField, ActorResponse } from "@/client/types.gen";
 import { InfiniteScrollSentinel } from "@/components/common/infinite-scroll-sentinel";
 import { SortMenu } from "@/components/common/sort-menu";
 import { ActorAvatarCropDialog } from "@/components/media/actor-avatar-crop-dialog";
+import { ActorImageImportButton } from "@/components/media/image-import";
 import { OriginCrumb } from "@/components/common/origin-crumb";
 import { originSearchParam } from "@/lib/origin";
 import { ActorDetailHeader } from "@/components/media/actor-detail-header";
@@ -419,6 +420,7 @@ function ActorDetailPage() {
           lockedFields={lockedFields}
           onOverviewQueued={invalidate}
           onCrop={() => setCropOpen(true)}
+          onImported={invalidate}
           onSetDisplay={(alias) => void handleSetDisplay(alias)}
         />
       ) : null}
@@ -491,6 +493,7 @@ function ActorHero({
   lockedFields,
   onOverviewQueued,
   onCrop,
+  onImported,
   onSetDisplay,
 }: {
   actor: ActorResponse;
@@ -498,6 +501,7 @@ function ActorHero({
   lockedFields: ReadonlySet<ActorField>;
   onOverviewQueued: () => void;
   onCrop: () => void;
+  onImported: () => void;
   onSetDisplay: (alias: string) => void;
 }) {
   const { t } = useTranslation(["metadata", "common"]);
@@ -605,6 +609,7 @@ function ActorHero({
             {t("actors.cropAvatar.action")}
           </Button>
         )}
+        <ActorImageImportButton actorId={actor.id} onSuccess={onImported} />
         <Box mt="xs">
           <LockChip label={t("actors.imagesEdit")} {...lockProps("image_urls")} />
         </Box>

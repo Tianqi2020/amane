@@ -1417,6 +1417,30 @@ export type ApprovalsRow = {
 export type ArchiveState = 'present' | 'missing' | 'unreachable' | 'relocated';
 
 /**
+ * Body_import_actor_image
+ */
+export type BodyImportActorImage = {
+    /**
+     * File
+     *
+     * 图片文件
+     */
+    file: Blob | File;
+};
+
+/**
+ * Body_import_metadata_image
+ */
+export type BodyImportMetadataImage = {
+    /**
+     * File
+     *
+     * 图片文件
+     */
+    file: Blob | File;
+};
+
+/**
  * Body_install_plugin
  */
 export type BodyInstallPlugin = {
@@ -6936,6 +6960,23 @@ export type ImageGroupResolveResponse = {
      * Resolved
      */
     resolved: Array<number>;
+};
+
+/**
+ * ImageImportResponse
+ *
+ * 手动导入图片的结果 (本 fork). ``poster_recropped``: 导入封面时海报是否已从它重裁 (``None`` 表示不适用).
+ */
+export type ImageImportResponse = {
+    metadata: MetadataResponse;
+    /**
+     * Poster Recropped
+     */
+    poster_recropped?: boolean | null;
+    /**
+     * Note
+     */
+    note?: string | null;
 };
 
 /**
@@ -23189,6 +23230,40 @@ export type SetMetadataLocksResponses = {
 
 export type SetMetadataLocksResponse = SetMetadataLocksResponses[keyof SetMetadataLocksResponses];
 
+export type ImportMetadataImageData = {
+    body: BodyImportMetadataImage;
+    path: {
+        /**
+         * Metadata Id
+         */
+        metadata_id: number;
+        /**
+         * Kind
+         */
+        kind: 'thumb' | 'poster' | 'extrafanart';
+    };
+    query?: never;
+    url: '/api/metadata/{metadata_id}/images/{kind}';
+};
+
+export type ImportMetadataImageErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ImportMetadataImageError = ImportMetadataImageErrors[keyof ImportMetadataImageErrors];
+
+export type ImportMetadataImageResponses = {
+    /**
+     * Successful Response
+     */
+    200: ImageImportResponse;
+};
+
+export type ImportMetadataImageResponse = ImportMetadataImageResponses[keyof ImportMetadataImageResponses];
+
 export type CropPosterFromThumbData = {
     body: CropPosterRequest;
     path: {
@@ -27282,6 +27357,36 @@ export type CropActorAvatarResponses = {
 };
 
 export type CropActorAvatarResponse = CropActorAvatarResponses[keyof CropActorAvatarResponses];
+
+export type ImportActorImageData = {
+    body: BodyImportActorImage;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+    };
+    query?: never;
+    url: '/api/actors/{actor_id}/image';
+};
+
+export type ImportActorImageErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ImportActorImageError = ImportActorImageErrors[keyof ImportActorImageErrors];
+
+export type ImportActorImageResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActorResponse;
+};
+
+export type ImportActorImageResponse = ImportActorImageResponses[keyof ImportActorImageResponses];
 
 export type ScrapeActorData = {
     /**
