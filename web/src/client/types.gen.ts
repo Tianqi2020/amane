@@ -930,7 +930,7 @@ export type ActorScrapingConfig = {
      *
      * 资料来源顺序 (单源字段填空优先级); 仅演员资料来源
      */
-    profile_sites?: Array<'minnano' | 'javdb' | 'wikipedia' | 'theporndb' | 'avbase' | 'sougouwiki' | 'javdatabase' | 'avwiki_perfect'>;
+    profile_sites?: Array<'minnano' | 'javdb' | 'wikipedia' | 'theporndb' | 'avbase' | 'sougouwiki' | 'javdatabase' | 'avwiki_perfect' | 'javstash' | 'stashdb'>;
     /**
      * Image Sites
      *
@@ -1988,7 +1988,7 @@ export type CostarEntry = {
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'approved' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'previously_listed' | 'male_protected' | 'approved' | null;
     /**
      * Sources
      */
@@ -2038,7 +2038,7 @@ export type CostarItem = {
     /**
      * Reason
      */
-    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'approved' | null;
+    reason?: 'single_source' | 'identity_ambiguous' | 'identity_suspect' | 'identity_confirmed' | 'duplicate_suspect' | 'previously_listed' | 'male_protected' | 'approved' | null;
     /**
      * Sources
      */
@@ -5510,7 +5510,7 @@ export type ForumConfig = {
      */
     source_priority?: Array<ForumSource>;
     /**
-     * 链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前
+     * 链接清单里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留
      */
     post_order?: ForumPostOrder;
     /**
@@ -5605,6 +5605,18 @@ export type ForumLinkItem = {
      * Unzip Password
      */
     unzip_password?: string | null;
+    /**
+     * Decoded Url
+     *
+     * baidu_qr: 从二维码图片里解出的分享链接 (pan.baidu.com / yun.baidu.com; 只当文本, 不请求); 解不出为空, 界面照旧只显示图片
+     */
+    decoded_url?: string | null;
+    /**
+     * Decoded Code
+     *
+     * baidu_qr: 二维码链接里 pwd 参数带的提取码
+     */
+    decoded_code?: string | null;
     /**
      * Resource Id
      */
@@ -13818,6 +13830,10 @@ export type RecomputeResult = {
      */
     failed?: number;
     /**
+     * No Online Source
+     */
+    no_online_source?: number;
+    /**
      * By Field
      *
      * 差异按字段计数
@@ -13870,7 +13886,7 @@ export type RecomputeResultDetail = {
     /**
      * Status
      */
-    status: 'same' | 'differs' | 'needs_model' | 'failed';
+    status: 'same' | 'differs' | 'needs_model' | 'failed' | 'no_online_source';
     /**
      * Changed Fields
      */
@@ -13935,6 +13951,30 @@ export type RecomputeResultDetail = {
             [key: string]: unknown;
         };
     };
+    /**
+     * Sites
+     *
+     * 站键 -> 这次算出的站状态: demoted (版次降级及原因) / identity (excluded / held / disputed 及维度) / rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段) / same_number (同号多部片的挑片结果: picked 或 undecided) / not_aggregated (有快照却没进聚合的原因, identity:* 或 stale:*); 没有特殊状态的站不出现
+     */
+    sites?: {
+        [key: string]: {
+            [key: string]: unknown;
+        };
+    };
+    /**
+     * Rejudge Conflict
+     *
+     * 身份重判冲突的原因 (非空: 这部片沿用了旧的身份标记, 重算结果不可采用, 采用时会跳过)
+     */
+    rejudge_conflict?: Array<string>;
+    /**
+     * Would Record Costars
+     *
+     * 采用 (真实刮削) 时会记成「原来在名单里、被去掉」待审共演 (previously_listed) 的人: name / sources (列了她的来源站); 沙盒不写库
+     */
+    would_record_costars?: Array<{
+        [key: string]: unknown;
+    }>;
 };
 
 /**
@@ -13960,7 +14000,7 @@ export type RecomputeResultItem = {
     /**
      * Status
      */
-    status: 'same' | 'differs' | 'needs_model' | 'failed';
+    status: 'same' | 'differs' | 'needs_model' | 'failed' | 'no_online_source';
     /**
      * Changed Fields
      */
@@ -14071,7 +14111,7 @@ export type RecomputeRunItem = {
     /**
      * Counts
      *
-     * 状态计数 (same / differs / needs_model / failed), 差异按 field:<名>, 跳过的写操作按 blocked:<名>
+     * 状态计数 (same / differs / needs_model / failed / no_online_source), 差异按 field:<名>, 跳过的写操作按 blocked:<名>
      */
     counts?: {
         [key: string]: number;
@@ -14144,6 +14184,12 @@ export type RecomputeStartRequest = {
      * 每秒最多重算这么多部
      */
     max_per_second?: number;
+    /**
+     * Concurrency
+     *
+     * (fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型时最多 2
+     */
+    concurrency?: number;
     /**
      * Batch
      *
@@ -15880,13 +15926,13 @@ export type ScrapingConfig = {
      * Content Routes
      */
     content_routes?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javstash' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'stashdb' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Preferred Sites
      */
     preferred_sites?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javstash' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'stashdb' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Preferred Fields
@@ -15898,13 +15944,13 @@ export type ScrapingConfig = {
      * Rescue Routes
      */
     rescue_routes?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javstash' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'stashdb' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Rescue Routes Seen
      */
     rescue_routes_seen?: {
-        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
+        [key in ContentType]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javstash' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'stashdb' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Costar Supplement
@@ -15958,13 +16004,13 @@ export type ScrapingConfig = {
      * Field Priority
      */
     field_priority?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javstash' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'stashdb' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Field Blacklist
      */
     field_blacklist?: {
-        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
+        [key in MetadataField]?: Array<'10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javstash' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki_film' | 'stashdb' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'xcity'>;
     };
     /**
      * Title Noise Patterns
@@ -17197,6 +17243,12 @@ export type SiteConfig = {
      */
     api_token?: string | null;
     /**
+     * Api User
+     *
+     * 站点账号的用户名; 写入请求的 User-Agent (stash-box 站点规则要求)
+     */
+    api_user?: string | null;
+    /**
      * Login Username
      *
      * 登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台请求
@@ -17281,7 +17333,7 @@ export type SiteConfig = {
     /**
      * Proxy Exits
      *
-     * 该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary 一个账号固定一个出口, 只能选一个
+     * 该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary / javstash / stashdb 一个账号固定一个出口, 只能选一个
      */
     proxy_exits?: Array<string>;
     /**
@@ -17393,7 +17445,7 @@ export type SiteGapsResponse = {
  *
  * 爬虫站点名称 (影片与演员源共用).
  */
-export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki' | 'sougouwiki_film' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'wikipedia' | 'xcity';
+export type SiteName = '10musume' | '1pondo' | 'airav' | 'aurora' | 'avbase' | 'avsox' | 'avwiki' | 'avwiki_perfect' | 'c0930' | 'caribbeancom' | 'dahlia' | 'deeps' | 'dmm' | 'faleno' | 'fc2' | 'fc2club' | 'fc2ppvdb' | 'freejavbt' | 'getchu' | 'gfriends' | 'giga' | 'gloryquest' | 'h0930' | 'h4610' | 'heyzo' | 'hmv' | 'iqqtv' | 'jav321' | 'javbus' | 'javdatabase' | 'javdb' | 'javlibrary' | 'javstash' | 'javtrailers' | 'kin8' | 'local_nfo' | 'mgstage' | 'minnano' | 'minnano_film' | 'mousouzoku' | 'muramura' | 'nagae' | 'official' | 'pacopacomama' | 'prestige' | 'r18dev' | 'sougouwiki' | 'sougouwiki_film' | 'stashdb' | 'surugaya' | 'theporndb' | 'waap' | 'wayback_dmm' | 'wayback_mgstage' | 'wayback_official' | 'wikipedia' | 'xcity';
 
 /**
  * SiteOutcomeKind
@@ -18501,6 +18553,11 @@ export type TaskBatchRequest = {
      * Type
      */
     type?: Array<TaskType> | null;
+    by?: TaskCancelBy;
+    /**
+     * Reason
+     */
+    reason?: string | null;
 };
 
 /**
@@ -18598,6 +18655,11 @@ export type TaskBatchSubmitResponse = {
      */
     task_ids: Array<number>;
 };
+
+/**
+ * TaskCancelBy
+ */
+export type TaskCancelBy = 'user' | 'system';
 
 /**
  * TaskChildItem

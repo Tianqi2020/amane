@@ -1,7 +1,7 @@
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import structlog
 
@@ -17,10 +17,22 @@ from ..net.site_session import (
 )
 from ..plugins.models import SourceCapability, SourceDescriptor, SourceTrait
 from . import number_routing
+from .editions import tight_runtime
+from .hint import release_years
 from .http import HttpClient, capture_detail
 from .login_form import LoginForm
 from .login_probe import LoginProbe
 from .parsing import select_number_index
+from .same_number import (
+    Candidate,
+    hint_supports,
+    norm_text,
+    path_clue,
+    path_segments,
+    report_undecided,
+    select_by_evidence,
+    year_clue,
+)
 
 if TYPE_CHECKING:
     from ..aggregate.engine import CrawlerLike
@@ -129,6 +141,15 @@ class Crawler(ABC):
     特殊源可直接 override ``fetch()``.
     """
 
+    #: (fork) 来源能列出同一个番号的全部条目 (``_search_all``), 知道文件时长时按证据 (``same_number.select_by_evidence``) 挑同号的哪一部;
+    #: 自己覆盖 ``fetch`` 的来源 (dmm / r18dev) 在自己的流程里挑. 为真的来源, 缓存模式会把旧代码「只取第一条」留下、有另一部片迹象的快照重新请求一次
+    #: (``aggregate/same_number_cache.needs_recheck``).
+    picks_by_file_evidence: ClassVar[bool] = False
+    #: (fork) 数据来自本机镜像, 重新请求不走网络 (r18dev): 缓存模式下没按文件时长挑过的快照一律重新挑一次 (之后记号在, 不再重复).
+    local_mirror: ClassVar[bool] = False
+    #: 同号有多个条目时最多抓几个详情页来比.
+    SAME_NUMBER_PROBE_LIMIT: ClassVar[int] = 4
+
     @classmethod
     @abstractmethod
     def profile(cls) -> CrawlerProfile: ...
@@ -185,7 +206,13 @@ class Crawler(ABC):
             self.logger.info("known detail url reused", number=number, url=known.source_url, language=lang)
             return known
 
-        url = await self._search(query, options)
+        if query.file_duration is not None and self.picks_by_file_evidence:
+            urls = list(dict.fromkeys(await self._search_all(query, options) or []))
+            if len(urls) > 1:
+                return await self._fetch_by_evidence(urls, query, options)
+            url = urls[0] if urls else None
+        else:
+            url = await self._search(query, options)
         if not url:
             self.logger.warning("search miss", number=number, language=lang)
             return None
@@ -199,6 +226,59 @@ class Crawler(ABC):
             self.logger.warning("scrape failed", number=number, url=url, duration_s=elapsed)
         else:
             self.logger.info("scrape ok", number=number, title=result.title, duration_s=elapsed)
+        return result
+
+    async def _search_all(self, query: SearchQuery, options: FetchOptions | None = None) -> list[str] | None:
+        """(fork) 与 ``query`` 同号的全部条目的详情页地址 (站内排序); ``picks_by_file_evidence`` 的来源实现, 默认不支持 (``None``)."""
+        return None
+
+    async def _fetch_by_evidence(
+        self, urls: list[str], query: SearchQuery, options: FetchOptions | None
+    ) -> MediaMetadata | None:
+        """同号有多个条目: 各抓详情页 (至多 ``SAME_NUMBER_PROBE_LIMIT`` 个), 按文件时长、文件名 / 目录名线索挑那一部.
+        挑不出 (不同的片、证据不够) 时登记同号未定并返回 ``None`` (这一来源这次不写入); 都是同一部片或无从比对时取站内排第一的."""
+        assert query.file_duration is not None
+        fd = query.file_duration
+        pages: dict[str, MediaMetadata] = {}
+        for url in urls[: self.SAME_NUMBER_PROBE_LIMIT]:
+            with capture_detail():
+                try:
+                    page = await self._scrape(url, options)
+                except SourceError as exc:
+                    if exc.reason is FailureReason.NOT_FOUND:
+                        continue
+                    raise
+            if page is not None and select_number_index([page.number], query.number) is not None:
+                pages[url] = page
+        if not pages:
+            self.logger.warning("scrape failed", number=query.number, url=urls[0])
+            return None
+        path_text = path_segments(query.file_path)
+        cands = [
+            Candidate(
+                key=url,
+                runtime=page.runtime,
+                maker=norm_text(page.studio),
+                year=min(years) if (years := release_years(page)) else None,
+                path_clue=path_clue(page, path_text),
+                hint_match=hint_supports(page, query.hint),
+                year_clue=year_clue(years, query.file_path),
+                detail=f"{url} / {page.studio or '-'} / {page.release or '-'} / {page.runtime or '-'} 分 / {page.title or '-'}",
+            )
+            for url, page in pages.items()
+        ]
+        selection = select_by_evidence(cands, fd)
+        if selection.ambiguous:
+            report_undecided(str(self.name), selection.candidates, fd)
+            self.logger.warning("same number, several films, undecided", number=query.number, urls=list(pages))
+            return None
+        chosen = selection.key or next(iter(pages))
+        if chosen != urls[0]:
+            self.logger.info(
+                "entry chosen by file duration", number=query.number, url=chosen, first=urls[0], basis=selection.basis
+            )
+        result = pages[chosen]
+        self.logger.info("scrape ok", number=query.number, title=result.title, url=chosen)
         return result
 
     async def _fetch_known(self, query: SearchQuery, options: FetchOptions | None) -> MediaMetadata | None:
@@ -222,6 +302,16 @@ class Crawler(ABC):
                 raise
             if result is None or select_number_index([result.number], query.number) is None:
                 self.logger.info("known detail url mismatch, falling back to search", number=query.number, url=known)
+                capture.pages.clear()
+                return None
+            if (
+                self.picks_by_file_evidence
+                and query.file_duration is not None
+                and result.runtime
+                and not tight_runtime(result.runtime, query.file_duration)
+            ):
+                # (fork) 旧快照记的地址可能是同号的另一部片 (旧代码只取第一条): 片长与文件不贴合时回到检索, 在全部同号条目里重新挑.
+                self.logger.info("known detail url runtime off, re-searching", number=query.number, url=known)
                 capture.pages.clear()
                 return None
             lost = [name for name in (options.known_fields if options else ()) if not getattr(result, name, None)]

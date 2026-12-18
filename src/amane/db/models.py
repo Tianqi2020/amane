@@ -44,6 +44,19 @@ def _utcnow() -> datetime:
 
 # 用户取消的任务以 FAILED + 此错误文案落库; 统计时据此与真正的失败区分 (worker 同用此常量).
 TASK_CANCEL_ERROR = "已由用户取消"
+# (fork) 系统 / 线程 / 脚本取消 (API ``by=system``、resume、去重等) 写「已由系统取消」或「已由系统取消(原因)」; 与用户取消同样记 FAILED, 统计里都算「已取消」.
+TASK_CANCEL_SYSTEM_ERROR = "已由系统取消"
+
+
+def system_cancel_error(reason: str | None = None) -> str:
+    """(fork) 系统取消的错误文案; 带原因时为「已由系统取消（原因）」."""
+    reason = (reason or "").strip()
+    return f"{TASK_CANCEL_SYSTEM_ERROR}（{reason}）" if reason else TASK_CANCEL_SYSTEM_ERROR
+
+
+def is_cancel_error(error: str | None) -> bool:
+    """(fork) 错误文案是否为取消 (用户或系统); 判断「取消、不算失败」一律走这里."""
+    return error is not None and (error == TASK_CANCEL_ERROR or error.startswith(TASK_CANCEL_SYSTEM_ERROR))
 
 
 class MediaFileStatus(StrEnum):
@@ -1420,7 +1433,7 @@ class CostarRecord(SQLModel, table=True):
     """共演的名字 (第一个给出他的来源里的写法)."""
     status: CostarStatus = Field(index=True)
     reason: str | None = None
-    """``PENDING`` 时为 ``single_source`` / ``identity_ambiguous`` / ``identity_suspect`` / ``duplicate_suspect``; 用户采纳的 ``ADOPTED`` 为 ``approved``; 其余为空."""
+    """``PENDING`` 时为 ``single_source`` / ``identity_ambiguous`` / ``identity_suspect`` / ``duplicate_suspect`` / ``previously_listed`` / ``male_protected``; 用户采纳的 ``ADOPTED`` 为 ``approved``; 其余为空."""
     sources: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     """给出他的来源键."""
     groups: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))

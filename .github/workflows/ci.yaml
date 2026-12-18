@@ -10,7 +10,8 @@ on:
       - "LICENSE"
       - ".gitignore"
   pull_request:
-    branches: [main, develop]
+    # (fork) 不限制 base 分支: 叠加 PR (base 不是 main) 也要跑 CI, 好有检查结果.
+    branches: ["**"]
     paths-ignore:
       - "**.md"
       - "docs/**"

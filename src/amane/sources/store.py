@@ -9,7 +9,7 @@
   (只删 ``i3_*`` / ``utm_*`` / ``dmmref`` / ``fbclid`` / ``gclid`` 等跟踪参数与 ``#fragment``, 协议与主机转小写, 其余字节与参数顺序原样保留),
   实时写入与回填共用; **原始网址在 ``page_fetches.url``** (快照正文的 ``source_url`` 是引擎规范化之后的网址, 旧 NFO ``local_nfo`` 例外:
   ``source_url`` 是原网址, 不规范化; 它的页面是 NFO 文件本身 (``origin_kind=file``)). ``payload`` 是 zstd 压缩的规范 JSON (去掉顶层 ``_`` 标记键, 与 ``payload_sha256`` 同口径).
-- ``snapshot_seen``: 内容没变 (同键哈希与当前行相同) 时只追加一行「某时刻站点仍是这个值」. **seen 行可能没有正文**: 内容没变时只记页面元信息
+- ``snapshot_seen``: 内容没变 (同键哈希与当前行相同) 时只追加一行「某时刻站点仍是这个值」(本机镜像库页面 ``origin_kind = db`` 另有一条: 与这份快照已有页面记录逐项相同的不再追加 ``page_fetches``, 见 ``REPEATABLE_PAGE_ORIGINS``). **seen 行可能没有正文**: 内容没变时只记页面元信息
   (``page_fetches`` 的网址、状态码、大小、正文哈希), 正文不再存; 但当前行及其全部 seen 行都没存过正文 (回填出来的行、原文库当时不可用) 时,
   这次照样存一份并把正文哈希记进这条 seen.
 - ``page_fetches``: 详情阶段截到的每个页面应答 (网址、状态码、类型...); 原文按 ``page_sha256`` 放在 ``raw-pages.db`` (原文库不可用时
@@ -95,6 +95,10 @@ ORIGIN_DETAIL_KEYS: Mapping[str, frozenset[str]] = {
     "reuse": frozenset({"reused"}),
 }
 """各种原始来源的 ``origin_detail`` 允许放的键. 白名单外的键写入时丢掉 (并记 error): 连接串、库名一类不许进第一层."""
+
+REPEATABLE_PAGE_ORIGINS = frozenset({"db"})
+"""内容没变时, 与这份快照已有页面记录完全相同的页面不再追加 ``page_fetches`` 行的原始来源 (见 ``SourcesStore._page_already_recorded``).
+本机镜像库行的页面元信息 (网址、库指纹、导入时间、大小、正文哈希) 由内容与库版本完全决定, 重查一次不带来新信息; 「又看到一次」由 ``snapshot_seen`` 记."""
 
 TIME_BASIS_OBSERVED = "observed"
 TIME_BASIS_TASK = "task"
@@ -882,9 +886,21 @@ class SourcesStore:
         ids = {"metadata_id": metadata_id, "actor_id": actor_id}
 
         async def write_pages(
-            pages: Sequence[CapturedPage], shas: Sequence[str | None], stored: Sequence[str | None], **link: int
+            pages: Sequence[CapturedPage],
+            shas: Sequence[str | None],
+            stored: Sequence[str | None],
+            *,
+            dedup_snapshot: int | None = None,
+            **link: int,
         ) -> None:
             for page, sha, kept in zip(pages, shas, stored, strict=True):
+                detail = _origin_detail_json(page)
+                if (
+                    dedup_snapshot is not None
+                    and kept is None
+                    and await self._page_already_recorded(conn, dedup_snapshot, page, sha, detail)
+                ):
+                    continue
                 native = page.origin_kind is not None  # 不是 HTTP 应答: 网址 (本机路径、r18dev://...) 原样写, 不打码
                 await ao.append_row(
                     conn,
@@ -907,7 +923,7 @@ class SourcesStore:
                         "origin_kind": page.origin_kind,
                         "origin_time": _iso(page.origin_time) if page.origin_time else None,
                         "origin_version": page.origin_version,
-                        "origin_detail": _origin_detail_json(page),
+                        "origin_detail": detail,
                         "body_stored": int(kept is not None),
                     },
                     source=source,
@@ -990,7 +1006,12 @@ class SourcesStore:
                             commit=False,
                         )
                         await write_pages(
-                            obs.pages, shas, kept_shas, snapshot_id=int(current[0]["id"]), seen_id=seen_id
+                            obs.pages,
+                            shas,
+                            kept_shas,
+                            dedup_snapshot=int(current[0]["id"]),
+                            snapshot_id=int(current[0]["id"]),
+                            seen_id=seen_id,
                         )
                     else:
                         snapshot_id = await ao.append_row(
@@ -1073,6 +1094,35 @@ class SourcesStore:
                 out.add(id(obs))
             latest[key] = (sha, (has_body if prev_sha == sha else False) or carries_body)
         return out
+
+    @staticmethod
+    async def _page_already_recorded(
+        conn: aiosqlite.Connection, snapshot_id: int, page: CapturedPage, sha: str | None, origin_detail: str | None
+    ) -> bool:
+        """内容没变的那次观测里, 这个页面与这份快照同一页 (方法 + 网址) 的**最新一条**页面记录除抓取时间外完全相同 (``REPEATABLE_PAGE_ORIGINS`` 的来源才判).
+
+        只与最新一条比: 来源版本 / 详情来回变 (V1 -> V2 -> V1) 时, 回到 V1 的那次要记, 否则这次观测与页面的关联丢了.
+        相同才不再追加: 网址、状态码、类型、大小、正文哈希、来源种类 / 时间 / 版本 / 详情逐项一致. 没有正文哈希 (超限 / 没截到) 的页面照常记.
+        """
+        if page.origin_kind not in REPEATABLE_PAGE_ORIGINS or sha is None or page.truncated:
+            return False
+        async with conn.execute(
+            f"SELECT final_url, http_status, content_type, page_sha256, size, origin_kind, origin_time, origin_version, "
+            f"origin_detail FROM {PAGE_FETCHES} WHERE snapshot_id = ? AND method IS ? AND url = ? ORDER BY id DESC LIMIT 1",
+            [snapshot_id, page.method, page.url],
+        ) as cur:
+            latest = await cur.fetchone()
+        return latest is not None and tuple(latest) == (
+            redact_url(page.final_url) if page.final_url else None,
+            page.http_status,
+            page.content_type,
+            sha,
+            len(page.body),
+            page.origin_kind,
+            _iso(page.origin_time) if page.origin_time else None,
+            page.origin_version,
+            origin_detail,
+        )
 
     @staticmethod
     async def _has_stored_body(conn: aiosqlite.Connection, snapshot: Mapping[str, Any]) -> bool:

@@ -7,7 +7,7 @@ import datetime
 import difflib
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 import structlog
@@ -16,7 +16,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..editions import EditionRef, tight_runtime
-from ..same_number import Candidate, Selection, is_distinct, report_undecided, select_by_evidence
+from ..same_number import (
+    Candidate,
+    Selection,
+    is_distinct,
+    names_clue,
+    path_segments,
+    report_undecided,
+    select_by_evidence,
+    year_clue,
+)
 from ..work_number import split_cid_number
 from .models import R18Named, R18Person, R18SeriesWork, R18Video, R18VideoDetail, R18WorkTraits
 
@@ -119,11 +128,15 @@ def _row_key(row: dict) -> str:
     return f"{row.get('content_id')}|{row.get('service_code')}"
 
 
-def select_row_film(rows: Sequence[dict], file_duration: FileDuration, hint: SearchHint | None) -> Selection:
-    """同号各行 (配信 / 通販) 按文件时长等证据挑出这次要的那一部片 (键 ``content_id|service``), 见 ``select_by_evidence``.
-
-    旧 NFO 线索只用年份 (镜像里的片商是 id, 与旧 NFO 的名字对不上) 作旁证."""
-    cands = [
+def _row_candidates(
+    rows: Sequence[dict],
+    hint: SearchHint | None,
+    clue_names: Mapping[str, Sequence[str]] | None = None,
+    file_path: str | None = None,
+) -> list[Candidate]:
+    path_text = path_segments(file_path)
+    films = _film_groups(rows)
+    return [
         Candidate(
             key=_row_key(row),
             detail=(
@@ -133,33 +146,101 @@ def select_row_film(rows: Sequence[dict], file_duration: FileDuration, hint: Sea
             runtime=row.get("runtime_mins"),
             maker=str(row["maker_id"]) if row.get("maker_id") is not None else "",
             year=_row_year(row),
+            path_clue=names_clue((clue_names or {}).get(_row_key(row), ()), path_text),
+            year_clue=(y := _row_year(row)) is not None and year_clue([y], file_path),
+            film=films[index],
             hint_match=hint is not None
             and hint.year is not None
             and (y := _row_year(row)) is not None
             and abs(y - hint.year) <= 1,
         )
-        for row in rows
+        for index, row in enumerate(rows)
     ]
+
+
+def _same_row_film(a: dict, b: dict) -> bool:
+    """镜像里两行是同一部片: 日文标题相近; 或片商 id 相同且年份相差不超过一年; 或发售日相同且片长相差不超过 3 分
+    (配信行常没有日文标题, 片商 id 也可能与通販行不同: BAZX-148 的配信 40586 / 通販 40071)."""
+    ta, tb = _norm_title(a.get("title_ja")), _norm_title(b.get("title_ja"))
+    if ta and tb and (ta[:6] == tb[:6] or difflib.SequenceMatcher(None, ta, tb).ratio() >= _TITLE_SIMILARITY):
+        return True
+    ya, yb = _row_year(a), _row_year(b)
+    if (
+        a.get("maker_id") is not None
+        and a.get("maker_id") == b.get("maker_id")
+        and (ya is None or yb is None or abs(ya - yb) <= 1)
+    ):
+        return True
+    ra, rb = a.get("runtime_mins"), b.get("runtime_mins")
+    return (
+        a.get("release_date") is not None
+        and a.get("release_date") == b.get("release_date")
+        and isinstance(ra, int)
+        and isinstance(rb, int)
+        and abs(ra - rb) <= 3
+    )
+
+
+def _film_groups(rows: Sequence[dict]) -> list[str]:
+    """各行的「同一部片」分组键 (按 ``_same_row_film`` 连通)."""
+    parent = list(range(len(rows)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(rows)):
+        for j in range(i + 1, len(rows)):
+            if _same_row_film(rows[i], rows[j]):
+                parent[root(j)] = root(i)
+    return [f"film{root(i)}" for i in range(len(rows))]
+
+
+def several_films(rows: Sequence[dict]) -> bool:
+    """同号各行里有不同的片 (片商 id 不同, 或年份相差一年以上)."""
+    cands = _row_candidates(rows, None)
+    return any(is_distinct(a, b) for i, a in enumerate(cands) for b in cands[i + 1 :])
+
+
+def select_row_film(
+    rows: Sequence[dict],
+    file_duration: FileDuration,
+    hint: SearchHint | None,
+    clue_names: Mapping[str, Sequence[str]] | None = None,
+    file_path: str | None = None,
+) -> Selection:
+    """同号各行 (配信 / 通販) 按文件时长等证据挑出这次要的那一部片 (键 ``content_id|service``), 见 ``select_by_evidence``.
+
+    ``clue_names`` 是各行 (键同上) 在镜像里登记的片商 / 厂牌 / 系列名 (日文与英文) 与女优名, 与文件名 / 目录名对得上才算路径线索 (ABF-076 的
+    目录「全裸と日常」是 2024 年プレステージ那部的系列名). 旧 NFO 线索只用年份 (镜像里的片商是 id, 与旧 NFO 的名字对不上) 作旁证."""
+    cands = _row_candidates(rows, hint, clue_names, file_path)
     if not any(is_distinct(a, b) for i, a in enumerate(cands) for b in cands[i + 1 :]):
         return Selection()  # 同号只有一部片: 没有可挑的
     return select_by_evidence(cands, file_duration)
 
 
 def rows_of_same_film(rows: Sequence[dict], key: str) -> list[dict]:
-    """与 ``key`` 那一行是同一部片的各行 (片商 id 相同且年份相差不超过一年; 任一缺项时不算不同), 保持原顺序."""
-    chosen = next((row for row in rows if _row_key(row) == key), None)
-    if chosen is None:
+    """与 ``key`` 那一行是同一部片的各行 (``_film_groups`` 同一组), 保持原顺序."""
+    index = next((i for i, row in enumerate(rows) if _row_key(row) == key), None)
+    if index is None:
         return list(rows)
-    maker, year = chosen.get("maker_id"), _row_year(chosen)
-    return [
-        row
-        for row in rows
-        if row is chosen
-        or (
-            (maker is None or row.get("maker_id") is None or row.get("maker_id") == maker)
-            and (year is None or (y := _row_year(row)) is None or abs(y - year) <= 1)
-        )
-    ]
+    groups = _film_groups(rows)
+    return [row for row, group in zip(rows, groups, strict=True) if group == groups[index]]
+
+
+def pick_preferred_row(rows: Sequence[dict], content_id: str) -> tuple[dict, dict | None] | None:
+    """(fork) 候选行里 content_id 就是 ``content_id`` 的那一行 (同 cid 有配信与通販两行时配信优先), 配信行再配同一部片的通販行; 没有这个 cid 返回 None."""
+    wanted = content_id.lower()
+    matches = [row for row in rows if str(row.get("content_id") or "").lower() == wanted]
+    if not matches:
+        return None
+    row = next((r for r in matches if r.get("service_code") == "digital"), matches[0])
+    mono = None
+    if row.get("service_code") == "digital":
+        mono = next((r for r in rows if r.get("service_code") == "mono" and _same_film(row, r)), None)
+    return row, mono
 
 
 def year_matched(rows: Sequence[dict], year: int | None) -> bool:
@@ -296,26 +377,63 @@ class R18Repository:
         year: int | None = None,
         file_duration: FileDuration | None = None,
         hint: SearchHint | None = None,
+        file_path: str | None = None,
+        preferred_cid: str | None = None,
     ) -> R18VideoDetail | None:
         """同号的详情. ``file_duration`` 给出且选中的主行片长与文件对不上时, 在同一部片的全部商品里按文件片长重选
         (特典版、分割版, 或带店铺前缀而 ``find_video_rows`` 找不到的配信行); 没有结论时保持原来的主行.
 
         同号有多部不同的片 (片商不同或年份相差一年以上) 且片长都在容差内时, 先按证据挑片 (``same_number.select_by_evidence``:
-        片长分得开就选, 旧 NFO 线索 ``hint`` 只在与片长互相印证时才算数); 挑不出返回 None (这一来源这次不供值), 不再默认取最早发行的那部."""
+        片长分得开就选, 旧 NFO 线索 ``hint`` 只在与片长互相印证时才算数); 挑不出返回 None (这一来源这次不供值), 不再默认取最早发行的那部.
+
+        (fork) ``preferred_cid`` 是库里这部片已核实的 content_id (``SearchQuery.preferred_ids``): 同号候选行里有它就直接选它
+        (先于年份线索与片长挑片), 之后照常按片长重选版本; 候选里没有时回落到上面的选法, 只记一条 debug."""
         rows = await self.find_video_rows(number)
-        if file_duration is not None:
-            selection = select_row_film(rows, file_duration, hint)
-            if selection.ambiguous:
-                logger.warning("same number, several films, undecided", number=number)
-                report_undecided("r18dev", selection.candidates, file_duration)
-                return None
-            if selection.key is not None:
-                rows = rows_of_same_film(rows, selection.key)
-        picked = pick_rows(rows, content_id_candidates(number), year)
+        if preferred_cid is not None:
+            preferred = pick_preferred_row(rows, preferred_cid)
+            if preferred is None:
+                logger.debug("preferred content_id not among candidates", number=number, content_id=preferred_cid)
+            else:
+                heuristic = await self._pick_by_evidence(
+                    rows, number, year, file_duration, hint, file_path, report=False
+                )
+                if heuristic is None or heuristic[0].get("content_id") != preferred[0].get("content_id"):
+                    logger.info(
+                        "verified content_id overrides the heuristic pick",
+                        number=number,
+                        content_id=preferred_cid,
+                        heuristic=None if heuristic is None else heuristic[0].get("content_id"),
+                    )
+                return await self._finish_detail(number, preferred[0], preferred[1], year, file_duration)
+        picked = await self._pick_by_evidence(rows, number, year, file_duration, hint, file_path, report=True)
         if picked is None:
             return None
         row, mono_row = picked
         return await self._finish_detail(number, row, mono_row, year, file_duration)
+
+    async def _pick_by_evidence(
+        self,
+        rows: list[dict],
+        number: str,
+        year: int | None,
+        file_duration: FileDuration | None,
+        hint: SearchHint | None,
+        file_path: str | None,
+        *,
+        report: bool,
+    ) -> tuple[dict, dict | None] | None:
+        """同号各行按文件时长 / 路径线索 / 年份挑出主行与通販行; ``report`` 为假时不登记「同号分不清」 (只为比对, 不是这次的选择)."""
+        if file_duration is not None:
+            clue_names = await self.clue_names(rows) if file_path and several_films(rows) else None
+            selection = select_row_film(rows, file_duration, hint, clue_names, file_path)
+            if selection.ambiguous:
+                if report:
+                    logger.warning("same number, several films, undecided", number=number)
+                    report_undecided("r18dev", selection.candidates, file_duration)
+                return None
+            if selection.key is not None:
+                rows = rows_of_same_film(rows, selection.key)
+        return pick_rows(rows, content_id_candidates(number), year)
 
     async def _finish_detail(
         self, number: str, row: dict, mono_row: dict | None, year: int | None, file_duration: FileDuration | None
@@ -366,6 +484,33 @@ class R18Repository:
             edition=edition,
             edition_candidates=candidates,
         )
+
+    async def clue_names(self, rows: Sequence[dict]) -> dict[str, list[str]]:
+        """各行 (键 ``content_id|service``) 在镜像里登记的片商 / 厂牌 / 系列名 (日文与英文) 和女优名 (汉字 / 假名 / 罗马字), 给路径线索比对用.
+        只在同号有不同的片时查 (每行几次小查询)."""
+        out: dict[str, list[str]] = {}
+        named: dict[tuple[str, int], R18Named | None] = {}
+        for row in rows:
+            names: list[str] = []
+            for table, column in (
+                ("derived_maker", "maker_id"),
+                ("derived_label", "label_id"),
+                ("derived_series", "series_id"),
+            ):
+                entity_id = row.get(column)
+                if entity_id is None:
+                    continue
+                if (table, entity_id) not in named:
+                    named[(table, entity_id)] = await self._get_named(table, entity_id)
+                entity = named[(table, entity_id)]
+                if entity is not None:
+                    names.extend(n for n in (entity.name_ja, entity.name_en) if n)
+            content_id = row.get("content_id")
+            if content_id:
+                for person in await self._actresses(str(content_id)):
+                    names.extend(n for n in (person.name_kanji, person.name_kana, person.name_romaji) if n)
+            out[_row_key(row)] = names
+        return out
 
     async def _get_named(self, table: str, entity_id: int | None) -> R18Named | None:
         if entity_id is None:

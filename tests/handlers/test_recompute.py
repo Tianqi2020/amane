@@ -177,6 +177,66 @@ async def test_one_failure_does_not_stop_the_batch_and_resume_continues(
 
 
 @pytest.mark.asyncio
+async def test_movie_with_only_a_local_nfo_snapshot_is_no_online_source_not_failed(
+    repo: Repository,
+    resource_store: ResourceStore,
+    layers: tuple[LineageStore, SourcesStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1: 来源库只有旧 NFO 快照、在线刮削也「未找到元数据」的片 (NSPS-312 一类): 单列 ``no_online_source``, 不计 failed."""
+    from amane.handlers import recompute as handler_module
+    from amane.handlers.scrape_sandbox import SandboxRaw
+
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    nfo = {"title": "旧 NFO 标题"}
+
+    async def only_nfo(*_args: object) -> dict:
+        return {"local_nfo": nfo}
+
+    monkeypatch.setattr(handler_module, "current_snapshots", only_nfo)
+    monkeypatch.setattr(handler_module, "build_sandbox_raw", lambda *_a: SandboxRaw(raw={"local_nfo": dict(nfo)}))
+    handler, _ = _recompute(repo, resource_store)
+    outcome = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200)
+    )
+    assert outcome.result is not None
+    assert (outcome.result.failed, outcome.result.no_online_source, outcome.result.done) == (0, 1, 1)
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and row["status"] == "no_online_source" and row["error"]
+
+
+def test_site_states_export_demotion_identity_and_rescue_and_survive_the_detail_roundtrip() -> None:
+    """E1: 各站状态 (降级及原因 / 身份判定 / 兜底站是否被采用与补上的字段) 进结果的 detail, 检查脚本直接读."""
+    from types import SimpleNamespace
+
+    outcome = SimpleNamespace(
+        excluded=[{"site": "javlibrary", "dimensions": ["date"], "conflicts_with": ["dmm"]}],
+        held=[{"site": "javdb", "dimensions": [], "basis": "file_witness"}],
+        disputed=[{"site": "javbus", "dimensions": ["runtime"]}],
+        demoted=[{"site": "r18dev", "dimensions": ["runtime"], "reason": "x"}],
+        rescue_accepted=["avbase"],
+        rescue_report=[
+            {"site": "avbase", "key": "avbase", "status": "accepted", "fields": ["actors"]},
+            {"site": "sougouwiki_film", "key": "sougouwiki_film", "status": "unused", "reason": None, "fields": []},
+        ],
+    )
+    sites = store_api.site_states(outcome)
+    assert sites["javlibrary"]["identity"] == {"status": "excluded", "dimensions": ["date"], "conflicts_with": ["dmm"]}
+    assert sites["javdb"]["identity"]["status"] == "held" and sites["javbus"]["identity"]["status"] == "disputed"
+    assert sites["r18dev"]["demoted"] == {"dimensions": ["runtime"], "reason": "x"}
+    assert sites["avbase"] == {"rescue": "accepted", "rescue_adopted": True, "rescue_fields": ["actors"]}
+    assert sites["sougouwiki_film"]["rescue_adopted"] is False and sites["sougouwiki_film"]["rescue_fields"] == []
+    row = store_api.result_row(run_id="r", metadata_id=1, number="X-1", variant="", status="same", sites=sites)
+    assert store_api.unpack_detail(row["detail"])["sites"] == sites
+    costars = [{"name": "持田茜", "sources": ["avbase"]}]
+    row = store_api.result_row(
+        run_id="r", metadata_id=1, number="X-1", variant="", status="same", would_record_costars=costars
+    )
+    assert store_api.unpack_detail(row["detail"])["would_record_costars"] == costars
+
+
+@pytest.mark.asyncio
 async def test_cancel_mid_batch_never_moves_the_cursor_past_unsaved_results(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
 ) -> None:
@@ -198,12 +258,25 @@ async def test_cancel_mid_batch_never_moves_the_cursor_past_unsaved_results(
 
     handler._one = cancelling  # type: ignore[method-assign]
     ids = [first, first + 500, first + 501]
+    running = 0
+    inner = cancelling
+
+    async def counted(*args: object, **kwargs: object) -> dict:
+        nonlocal running
+        running += 1
+        try:
+            return await inner(*args, **kwargs)
+        finally:
+            running -= 1
+
+    handler._one = counted  # type: ignore[method-assign]
     with pytest.raises(asyncio.CancelledError):
         await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=3, max_per_second=200))
+    assert running == 0  # 抛出时同批的其它几部都已结束, 没有留在后台
     runs = await store_api.list_runs(lineage)
     run = runs[0]
     assert run["state"] == "interrupted"
-    # 同一批里前 2 部已算完、第 3 部取消: 这 2 部还没落表, 游标与计数都不能前进, 也不能有它们的结果行
+    # 同一批里第 3 部取消 (前 2 部与它同时在跑, 等它们结束才抛出): 这一批没落表, 游标与计数都不能前进, 也不能有结果行
     assert run["last_id"] in (None, 0) and run["counts"].get("done", 0) == 0
     for metadata_id in ids:
         assert await store_api.get_result(lineage, metadata_id) is None
@@ -431,3 +504,122 @@ async def test_actor_names_are_previewed_with_write_time_cleaning_and_nothing_is
     # 演员顺序有意义: 规整后顺序不同仍是差异
     reordered = Metadata(number="AAA-003", actors=["新人 太郎", "木下ひまり"])
     assert store_api.compare(reordered, outcome, rating, facet_preview=got).changed == ["actors"]
+
+
+@pytest.mark.asyncio
+async def test_failure_text_starting_with_not_found_is_not_taken_for_no_online_source(
+    repo: Repository,
+    resource_store: ResourceStore,
+    layers: tuple[LineageStore, SourcesStore],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1: 判 ``no_online_source`` 靠沙盒上的结构化标志, 不看错误文案是不是「未找到」开头: 别处失败写了同样开头的文案也是 failed."""
+    from amane.handlers import recompute as handler_module
+    from amane.handlers.protocol import TaskResult
+    from amane.handlers.scrape_sandbox import SandboxRaw
+
+    lineage, _ = layers
+    metadata_id = await _first_scrape(repo, resource_store)
+    monkeypatch.setattr(handler_module, "current_snapshots", lambda *_a: _async({"local_nfo": {"title": "x"}}))
+    monkeypatch.setattr(handler_module, "build_sandbox_raw", lambda *_a: SandboxRaw(raw={"local_nfo": {"title": "x"}}))
+    handler, _ = _recompute(repo, resource_store)
+
+    async def fail(_payload: object) -> TaskResult:
+        return TaskResult(success=False, error="未找到别的什么 (与来源无关的失败)")
+
+    monkeypatch.setattr(handler._scrape, "handle", fail)
+    await handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=[metadata_id], max_per_second=200))
+    row = await store_api.get_result(lineage, metadata_id)
+    assert row is not None and row["status"] == "failed"
+
+
+async def _async(value: dict) -> dict:
+    return value
+
+
+@pytest.mark.asyncio
+async def test_concurrency_overlaps_movies_and_keeps_results_in_id_order(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 批内同时跑 ``concurrency`` 部: 同时在跑的不超过上限、确实叠起来了; 结果与游标仍按 id 顺序, 和一部接一部一样."""
+    import asyncio
+
+    lineage, _ = layers
+    first = await _first_scrape(repo, resource_store)
+    handler, _ = _recompute(repo, resource_store)
+    real = handler._one
+    running = peak = 0
+
+    async def tracked(*args: object, **kwargs: object) -> dict:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        try:
+            await asyncio.sleep(0.02)
+            return await real(*args, **kwargs)  # type: ignore[arg-type]
+        finally:
+            running -= 1
+
+    handler._one = tracked  # type: ignore[method-assign]
+    ids = [first, first + 500, first + 501, first + 502, first + 503]
+    done = await handler.handle(
+        RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=5, concurrency=3, max_per_second=200)
+    )
+    assert peak == 3
+    assert done.result is not None and done.result.done == 5 and done.result.last_id == ids[-1]
+    assert done.result.failed == 4  # 后 4 个 id 不存在: 只记失败, 不影响第一部
+    row = await store_api.get_result(lineage, first)
+    assert row is not None and row["status"] in ("same", "differs")
+
+
+@pytest.mark.asyncio
+async def test_pacer_spaces_starts_by_rate() -> None:
+    """(fork) 限速是各部开始时刻的间隔, 和同时跑几部无关."""
+    import asyncio
+    import time
+
+    from amane.handlers.recompute import _Pacer
+
+    pacer = _Pacer(50)
+    began = time.monotonic()
+    await asyncio.gather(*(pacer.wait() for _ in range(6)))
+    assert time.monotonic() - began >= 5 / 50 - 0.01
+
+
+@pytest.mark.asyncio
+async def test_external_cancel_stops_every_movie_in_the_batch(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """(fork) 从外面取消重算任务: 同批同时在跑的几部都被取消, 状态记 interrupted, 不落结果."""
+    import asyncio
+
+    lineage, _ = layers
+    first = await _first_scrape(repo, resource_store)
+    handler, _ = _recompute(repo, resource_store)
+    running = 0
+    started = asyncio.Event()
+
+    async def slow(*args: object, **kwargs: object) -> dict:
+        nonlocal running
+        running += 1
+        started.set()
+        try:
+            await asyncio.sleep(30)
+            raise AssertionError("不该跑完")
+        finally:
+            running -= 1
+
+    handler._one = slow  # type: ignore[method-assign]
+    ids = [first, first + 500, first + 501]
+    task = asyncio.create_task(
+        handler.handle(RecomputePayload(scope="metadata_ids", metadata_ids=ids, batch=3, max_per_second=200))
+    )
+    await asyncio.wait_for(started.wait(), 5)
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert running == 0
+    run = (await store_api.list_runs(lineage))[0]
+    assert run["state"] == "interrupted" and run["counts"].get("done", 0) == 0
+    assert all([await store_api.get_result(lineage, i) is None for i in ids])

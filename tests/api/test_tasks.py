@@ -455,6 +455,8 @@ class TestBatchTasks:
         assert cancelled.status_code == 200
         assert cancelled.json()["affected"] == 1
 
+        assert (await repo.get_task(queued.id)).error == "已由用户取消"  # type: ignore[union-attr]  # 不传 by 与原来一样
+
         failed = await repo.create_task(task_type=TaskType.SCRAPE, payload={"number": "X"})
         assert failed.id is not None
         await repo.fail_task(failed.id, error="x")
@@ -462,6 +464,30 @@ class TestBatchTasks:
         assert retried.status_code == 200
         assert retried.json()["submitted"] == 1
         assert retried.json()["skipped_permanent"] == 0
+
+    @pytest.mark.asyncio(loop_scope="function")
+    async def test_batch_cancel_by_system_writes_system_text(  # (fork)
+        self, client: AsyncClient, repo: Repository, stop_worker: None
+    ):
+        a = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
+        b = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
+        c = await repo.create_task(task_type=TaskType.CLEANUP, payload={})
+        assert a.id is not None and b.id is not None and c.id is not None
+        resp = await client.post(
+            "tasks/batch", json={"action": "cancel", "task_ids": [a.id], "by": "system", "reason": "改为逐个提交"}
+        )
+        assert resp.json()["affected"] == 1
+        assert (await repo.get_task(a.id)).error == "已由系统取消（改为逐个提交）"  # type: ignore[union-attr]
+        resp = await client.post("tasks/batch", json={"action": "cancel", "task_ids": [b.id], "by": "system"})
+        assert resp.json()["affected"] == 1
+        assert (await repo.get_task(b.id)).error == "已由系统取消"  # type: ignore[union-attr]
+        # 按筛选批量取消同样生效; by=user 显式传也照旧.
+        resp = await client.post("tasks/batch", json={"action": "cancel", "status": ["queued"], "by": "user"})
+        assert resp.json()["affected"] == 1
+        assert (await repo.get_task(c.id)).error == "已由用户取消"  # type: ignore[union-attr]
+        assert (
+            await client.post("tasks/batch", json={"action": "cancel", "task_ids": [1], "by": "bot"})
+        ).status_code == 422
 
     @pytest.mark.asyncio(loop_scope="function")
     async def test_retry_markers_exposed_and_stripped(  # (fork)

@@ -1,8 +1,8 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name
@@ -80,9 +80,14 @@ class SearchQuery:
     file_duration: FileDuration | None = None
     # (fork) 文件实测的画面高度 (像素; 拿不到为 ``None``): 版次判定 (原版是标清的年代, 文件 ≥1080p 才算重制) 用, 见 ``aggregate/edition_decision``.
     file_height: int | None = None
+    # (fork) 条目已绑定文件的路径 (载荷没带文件、按条目重刮时借用): 只给版次判定看文件名里的特典标记, 来源不当路径线索用 (那是 ``file_path``).
+    bound_file_path: str | None = None
     # 站名 -> 该站上这部片的精确 id (如 r18dev 的 content_id): 声明支持的来源只按它精确查, 查不到返回空 (不退回按番号查), 且调用方不应再带 hint.
     # 只有回填重查等已知库里那一版的场合会设; 日常刮削不设.
     known_ids: dict[str, str] | None = None
+    # (fork) 站名 -> 库里这部片 (同号同 variant) 已核实的商品编号 (cid): 与 ``known_ids`` 不同, 这是软偏好, 同号多条商品时候选里有它就排最前
+    # (先于年份线索 / 片长这类启发式), 候选里没有就回落到来源自己的选法. 核实与否由 ``handlers/preferred_content_id`` 判, 日常刮削才设.
+    preferred_ids: dict[str, str] | None = None
 
 
 @dataclass
@@ -146,6 +151,9 @@ class FilmActor(BaseModel):
 
     name: str
     gender: ActorGender = ActorGender.UNKNOWN
+    # (fork) stash-box 来源: 署名与来源演员档案的当前艺名不同时, 档案里的当前艺名 / 来源演员 ID. 默认空且为空时不写进快照 (其它来源与旧快照的哈希不变).
+    current_name: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    source_person_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @field_validator("name")
     @classmethod
@@ -194,6 +202,9 @@ class CdnProbe(BaseModel):
 
 
 class MediaMetadata(BaseModel):
+    _actors_original: list[FilmActor] | None = PrivateAttr(default=None)
+    """(fork) 聚合读来源时清洗过演员名 (``aggregate/engine.py::_clean_cast_actors``) 的, 来源给的原名单 (第一层原样保留): ``model_dump`` 不含它, 写 raw / 第一层快照用 ``source_dump``."""
+
     number: str
     title: str | None = None
     actors: list[FilmActor] = Field(default_factory=list)
@@ -249,6 +260,10 @@ class MediaMetadata(BaseModel):
     # (fork) 兜底来源 (网页存档) 探测 DMM 图床的结果与时间: 探测只在这个站真被请求时做, 结果记进快照, 之后的重算 (只读快照) 直接复用, 不再发 HEAD.
     # 没探测过不写进快照 (旧快照的哈希不变).
     cdn_probe: CdnProbe | None = Field(default=None, exclude_if=lambda v: v is None)
+    # (fork) 这份结果是在知道文件时长的情况下取的、来源能按证据挑同号的哪一部 (``Crawler.picks_by_file_evidence``):
+    # ``{"file_minutes": 142.0}`` (取时的文件时长). 缓存模式据此分辨「按证据挑过的快照」与旧代码只取第一条的快照 (后者与文件片长不贴合时重新请求一次,
+    # 见 ``aggregate/same_number_cache``). 没核对过不写进快照 (旧快照的哈希不变).
+    same_number_check: dict[str, float] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
     @field_validator("actors", mode="before")
     @classmethod
@@ -284,7 +299,9 @@ class MediaMetadata(BaseModel):
             years.extend(scrubbed.years)
             if scrubbed.names != [item.name]:
                 rewritten.append(f"{item.name}→{'＆'.join(scrubbed.names)}")
-            out.extend(FilmActor(name=n, gender=item.gender) for n in scrubbed.names)
+            # (fork) 名字没有被拆分时保留 stash-box 的当前艺名与来源演员 ID.
+            keep = item.model_dump(exclude={"name", "gender"}) if len(scrubbed.names) == 1 else {}
+            out.extend(FilmActor(name=n, gender=item.gender, **keep) for n in scrubbed.names)
         if rewritten or dropped.get("actors"):
             self.actors = out
         dropped.update(
@@ -302,6 +319,23 @@ class MediaMetadata(BaseModel):
         for key, names in dropped.items():
             self.placeholder_values[key] = list(dict.fromkeys([*self.placeholder_values.get(key, []), *names]))
         return self
+
+    def keep_original_actors(self, original: list[FilmActor]) -> None:
+        """(fork) 记下来源给的原演员名单 (只记第一次: 清洗是幂等的, 再读不会覆盖)."""
+        if self._actors_original is None:
+            self._actors_original = list(original)
+
+    @property
+    def cast_cleaned(self) -> bool:
+        """演员名在聚合读来源时清洗过 (``source_dump`` 与 ``model_dump`` 的 actors 不同)."""
+        return self._actors_original is not None
+
+    def source_dump(self) -> dict[str, Any]:
+        """(fork) 写 ``raw`` / 第一层快照用: 同 ``model_dump``, 但演员名单是来源给的原样 (聚合读来源时清洗过的不写回, 第一层保留外部原始数据)."""
+        data = self.model_dump()
+        if self._actors_original is not None:
+            data["actors"] = [a.model_dump() for a in self._actors_original]
+        return data
 
     @field_validator("score_count", mode="after")
     @classmethod

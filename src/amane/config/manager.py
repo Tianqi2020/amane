@@ -119,7 +119,9 @@ LANG_METADATA_FIELD_SET: frozenset[MetadataField] = frozenset(
 )
 
 # json_schema_extra 需要 JsonValue 兼容类型, 使用 list[Any] 避免 pyright invariance 问题
-_SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB]
+_SITES_WITH_API_TOKEN: list[Any] = [SiteName.THEPORNDB, SiteName.JAVSTASH, SiteName.STASHDB]  # (fork) stash-box 来源
+# (fork) stash-box 站点规则要求 User-Agent 带用户名, 只有这两站显示 api_user.
+_SITES_WITH_API_USER: list[Any] = [SiteName.JAVSTASH, SiteName.STASHDB]
 # 有「登录窗口」(profile.login_form) 的站才显示登录账号密码. x-visible-keys 只能是写死的列表, 新站声明 login_form 时同步加到这里
 # (测试里有一致性核对).
 _SITES_WITH_LOGIN_FORM: list[Any] = [SiteName.JAVLIBRARY, SiteName.JAVDB]
@@ -246,6 +248,7 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.JAVBUS,
         SiteName.JAVDB,
         SiteName.HMV,  # (fork) HMV 来源: 有码默认路由末位的低优先级兜底
+        SiteName.JAVSTASH,  # (fork) stash-box 来源: 只补标题 / 演员 / 片商等, 不供简介与图片
     ],
     ContentType.UNCENSORED: [
         SiteName.ONEPONDO,
@@ -261,6 +264,7 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.JAVBUS,
         SiteName.AVSOX,
         SiteName.FREEJAVBT,
+        SiteName.JAVSTASH,  # (fork) stash-box 来源
     ],
     ContentType.FC2: [
         SiteName.FC2,
@@ -280,11 +284,13 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.DMM,
         SiteName.JAVDB,
         SiteName.JAVBUS,
+        SiteName.JAVSTASH,  # (fork) stash-box 来源
     ],
     ContentType.WESTERN: [
         SiteName.THEPORNDB,
         SiteName.JAVDB,
         SiteName.FREEJAVBT,
+        SiteName.STASHDB,  # (fork) stash-box 来源
     ],
     ContentType.HENTAI: [
         SiteName.GETCHU,
@@ -641,6 +647,16 @@ class SiteConfig(SettingsModel):
             "x-visible-keys": _SITES_WITH_API_TOKEN,
         },
     )
+    api_user: str | None = Field(
+        default=None,
+        description="站点账号的用户名; 写入请求的 User-Agent (stash-box 站点规则要求)",
+        json_schema_extra={
+            "x-secret": True,
+            "x-secret-bound-to": ["base_url", _PROXY_PATH, _SITE_PROXY_PATH, PROXY_EXITS_PATH],
+            "x-visible-keys": _SITES_WITH_API_USER,
+        },
+    )
+    """(fork) stash-box 来源 (javstash / stashdb) 的账号用户名; 缺它与缺 ``api_token`` 一样不发请求."""
     login_username: str | None = Field(
         default=None,
         description="登录窗口自动填写的用户名; 只在用户点「登录」时用, 不用于后台请求",
@@ -776,7 +792,7 @@ class SiteConfig(SettingsModel):
     proxy_exits: list[str] = Field(
         default_factory=list,
         json_schema_extra={"x-widget": "ProxyExitPicker", "x-single-keys": [str(s) for s in SITES_WITHOUT_EXIT_SCOPE]},
-        description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary 一个账号固定一个出口, 只能选一个",
+        description="该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary / javstash / stashdb 一个账号固定一个出口, 只能选一个",
     )
     rate_limit_scope: Literal["site", "exit"] = Field(
         default="site",
@@ -847,6 +863,9 @@ _SITE_CONFIG_DEFAULTS: dict[SiteName, dict[str, Any]] = {
         "on_demand_late": True,  # (fork) 第二轮才请求, 先看别的来源补没补上
     },
     # javlibrary 同样是登录账号 (userid / session cookie), 同样可能被停用.
+    # (fork) stash-box 站点规则: 每分钟不超过 60 次; 取 40 次 / 分钟 (约每 1.5 秒一次), 同时只发 1 个请求.
+    SiteName.JAVSTASH: {"rate_limit": 40 / 60, "max_concurrency": 1},
+    SiteName.STASHDB: {"rate_limit": 40 / 60, "max_concurrency": 1},
     SiteName.JAVLIBRARY: {
         "rate_limit": 0.1,
         "jitter_seconds": 10,
@@ -3003,8 +3022,8 @@ class ForumConfig(SettingsModel):
         json_schema_extra={"x-ordered": True},
     )
     post_order: ForumPostOrder = Field(
-        default=ForumPostOrder.SUBTITLE_FIRST,
-        description="链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前",
+        default=ForumPostOrder.QUALITY_FIRST,
+        description="链接清单里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留",
     )
     quality_priority: list[ForumQuality] = Field(
         default_factory=lambda: [

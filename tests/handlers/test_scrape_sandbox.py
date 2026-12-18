@@ -567,16 +567,56 @@ async def test_sandbox_keeps_work_level_fields_of_demoted_snapshots(
     assert sb.outcome.metadata.directors == ["マサルパンサー"]
 
 
+def _midv_sites(**bus: object) -> dict[str, MediaMetadata]:
+    """MIDV-023: javbus / javlibrary 是另一部片 (2007 / 2010 年的百合作品), dmm / r18dev / official 是 2022 年那部."""
+    from tests.aggregate.test_identity import midv023
+
+    return {
+        key.split(":")[0]: meta.model_copy(update=bus if key == "javbus" else {}) for key, meta in midv023().items()
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", ["excluded", "held"])
-async def test_sandbox_still_drops_snapshots_judged_another_film(
+async def test_sandbox_rejudges_old_marks_and_still_drops_snapshots_judged_another_film(
     repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore], state: str
 ) -> None:
-    """身份冲突 (排除 / 身份未定) 的快照照旧不进聚合, 不因 C4 的修法被捡回来."""
-    data = {DMM: yonaka(directors=["別の片の監督"]), BUS: yonaka(studio="Studio B")}
+    """快照上旧的身份标记离线时按现行规则重判: 按现行规则仍是另一部片的 (javbus / javlibrary) 照旧不进聚合, 不因 C4 的修法被捡回来."""
+    data = _midv_sites(directors=["別の片の監督"])
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot(list(data)),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    first = await handler.handle(ScrapePayload(number="MIDV-023", content_type=ContentType.CENSORED))
+    assert first.success and first.result is not None and first.result.metadata_id is not None
+    metadata_id = first.result.metadata_id
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[BUS]["_identity"] = {"state": state, "at": "2026-12-16T07:09:59+00:00", "site": BUS, "conflicts_with": [DMM]}
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number="MIDV-023", content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None and sb.outcome.metadata.directors == []
+    assert BUS in {item["site"] for item in sb.outcome.excluded}  # 重判后仍排除, 标记随新结果写出
+
+
+@pytest.mark.asyncio
+async def test_sandbox_keeps_old_marks_and_flags_conflict_when_rejudge_changes_the_identity_source(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """保险: 旧标记把 dmm 排除了, 重判放行后标题 / 片商等身份字段改取自它 -> 不采信重判, 沿用旧标记, 结果标「身份重判冲突」."""
+    data = {DMM: yonaka(directors=["マサルパンサー"]), BUS: yonaka(studio="Studio B")}
     metadata_id = await _scrape(repo, resource_store, data)
     sb = await _sandbox_for(repo, layers[1], metadata_id)
-    sb.raw[DMM]["_identity"] = {"state": state, "at": "2026-12-16T07:09:59+00:00", "site": DMM, "conflicts_with": [BUS]}
+    sb.raw[DMM]["_identity"] = {
+        "state": "excluded",
+        "at": "2026-12-16T07:09:59+00:00",
+        "site": DMM,
+        "conflicts_with": [BUS],
+    }
     handler = ScrapeHandler(
         repo=repo,
         factory=Factory(data),
@@ -588,7 +628,48 @@ async def test_sandbox_still_drops_snapshots_judged_another_film(
         await handler.handle(
             ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
         )
-    assert sb.outcome is not None and sb.outcome.metadata.directors == []
+    assert sb.outcome is not None and sb.outcome.rejudge_conflict
+    assert sb.outcome.metadata.directors == []  # 旧标记照旧挡着 dmm
+    assert DMM in {item["site"] for item in sb.outcome.excluded} or DMM in sb.outcome.not_aggregated
+
+
+def test_rejudge_conflict_rules() -> None:
+    from types import SimpleNamespace
+
+    old = {"dmm": {"_identity": {"state": "excluded", "dimensions": ["date"]}}, "javbus": {}}
+    check: Any = ScrapeHandler._rejudge_conflict
+    assert check(SimpleNamespace(field_sources={"title": "javbus"}, witness=None), old) == []
+    assert check(SimpleNamespace(field_sources={"title": "dmm:jp"}, witness=None), old)
+    assert check(SimpleNamespace(field_sources={"plot": "dmm"}, witness=None), old) == []  # 不是身份字段
+    assert check(SimpleNamespace(field_sources={}, witness={"decision": "discredited"}), old)
+    soft = {"dmm": {"_identity": {"state": "excluded", "dimensions": ["actors"]}}}
+    assert check(SimpleNamespace(field_sources={}, witness={"decision": "discredited"}), soft) == []
+
+
+def test_not_aggregated_reports_the_new_state_when_rejudged() -> None:
+    from types import SimpleNamespace
+
+    raw = {"dmm": {"_identity": {"state": "held"}}, "javbus": {"_identity": {"state": "held"}}}
+    result = SimpleNamespace(raw={}, identity_raw={"dmm": {"_identity": {"state": "excluded"}}})
+    assert ScrapeHandler._not_aggregated(raw, result, rejudged=True) == {"dmm": "identity:excluded"}  # type: ignore[arg-type]
+    assert ScrapeHandler._not_aggregated(raw, result) == {  # type: ignore[arg-type]
+        "dmm": "identity:excluded",
+        "javbus": "identity:held",
+    }
+
+
+def test_not_aggregated_still_reports_narrowed_and_rescue_marks_when_rejudged() -> None:
+    """R3: 重判开着时, 大模型缩窄的排除 (nfo_narrowed) 与兜底站的旧标记不作废, 仍挡在聚合外, 要照报."""
+    from types import SimpleNamespace
+
+    raw = {
+        "dmm": {"_identity": {"state": "excluded", "reason": "nfo_narrowed"}},
+        "avbase": {"_identity": {"state": "excluded"}},
+        "javbus": {"_identity": {"state": "excluded"}},
+    }
+    result = SimpleNamespace(raw={}, identity_raw={})
+    got = ScrapeHandler._not_aggregated(raw, result, rejudged=True)  # type: ignore[arg-type]
+    assert got == {"dmm": "identity:excluded", "avbase": "identity:excluded"}
 
 
 @pytest.mark.asyncio
@@ -621,3 +702,65 @@ async def test_sandbox_keeps_the_second_actress_listed_by_independent_groups(
         )
     assert sb.outcome is not None and factory.total_fetches() == 0
     assert [a.name for a in sb.outcome.metadata.actors] == ["神納花", "本庄優花"]
+
+
+@pytest.mark.asyncio
+async def test_sandbox_reports_previously_listed_costars_it_would_record(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """R1c (处理器级): 库里原来有、这次名单里没有、快照列了她的人, 沙盒的结果里带 ``would_record_costars`` (名字、来源站), 不写库."""
+    _lineage, sources = layers
+    metadata_id = await _scrape(repo, resource_store, _data())
+    stored = await repo.get_metadata(metadata_id)
+    assert stored is not None
+    await repo.upsert_metadata(number=NUMBER, actors=[*stored.actors, "持田茜"])
+    sb = await _sandbox_for(repo, sources, metadata_id)
+    sb.raw[BUS]["actors"] = [*sb.raw[BUS].get("actors", []), {"name": "持田茜"}]
+    handler = ScrapeHandler(
+        repo=SpyRepo(repo),  # type: ignore[arg-type]
+        factory=Factory(_data()),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        result = await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert result.success and sb.outcome is not None
+    assert sb.outcome.would_record_costars == [{"name": "持田茜", "sources": [BUS]}]
+
+
+@pytest.mark.asyncio
+async def test_sandbox_reports_same_number_picks_and_sites_kept_out_by_marks(
+    repo: Repository, resource_store: ResourceStore, layers: tuple[LineageStore, SourcesStore]
+) -> None:
+    """E1: 站状态里带同号挑片的结果 (选了哪个商品 / 分不清) 与因标记没进聚合的站和原因."""
+    from amane.lineage import recompute as store_api
+
+    data = {DMM: yonaka(), BUS: yonaka(studio="Studio B")}
+    metadata_id = await _scrape(repo, resource_store, data)
+    sb = await _sandbox_for(repo, layers[1], metadata_id)
+    sb.raw[DMM]["same_number_check"] = {"file_minutes": 142.0}
+    sb.raw[DMM]["source_url"] = "https://dmm.example/cid=118moon003"
+    sb.raw[BUS]["_stale"] = {"at": "2026-12-16T07:09:59+00:00", "reason": "ambiguous"}
+    handler = ScrapeHandler(
+        repo=repo,
+        factory=Factory(data),
+        resource_store=resource_store,
+        pipeline_config=hot([DMM, BUS]),
+        web_client=ForbiddenClient(),  # type: ignore[arg-type]
+    )
+    with sandbox(sb), offline.offline_gate(sb.gate):
+        await handler.handle(
+            ScrapePayload(number=NUMBER, content_type=ContentType.CENSORED, no_organize=True, offline=True)
+        )
+    assert sb.outcome is not None
+    assert sb.outcome.not_aggregated == {BUS: "stale:ambiguous"}
+    states = store_api.site_states(sb.outcome)
+    assert states[BUS] == {"same_number": {"status": "undecided"}, "not_aggregated": "stale:ambiguous"}
+    assert states[DMM]["same_number"] == {
+        "status": "picked",
+        "file_minutes": 142.0,
+        "url": "https://dmm.example/cid=118moon003",
+    }

@@ -228,6 +228,32 @@ async def test_drop_listed_costars_after_legacy_import() -> None:
     ]
 
 
+async def test_previously_listed_actor_dropped_from_the_list_is_recorded_as_pending_costar() -> None:
+    """R1c (RBD-853 的「持田茜」): 库里原来有、这次名单没有, 兜底站快照列了她: 记待审 ``previously_listed``, 不无声丢掉;
+    只有旧 NFO 列了她、已在名单里的、已记过的不记."""
+    from types import SimpleNamespace
+
+    from amane.crawlers.models import FilmActor
+    from amane.handlers.scrape import ScrapeHandler
+
+    result = SimpleNamespace(
+        metadata=SimpleNamespace(actors=[FilmActor(name="光井ひかり"), FilmActor(name="月島ななこ")]),
+        costars=[{"name": "已记过", "status": "pending", "reason": "single_source"}],
+        raw={
+            "r18dev:jp": {"actors": [{"name": "光井ひかり"}, {"name": "月島ななこ"}]},
+            "avbase": {"actors": [{"name": "持田茜"}, {"name": "光井ひかり"}, {"name": "撤回过"}]},
+            "sougouwiki_film": {"actors": [{"name": "持田茜"}]},
+            "local_nfo": {"actors": [{"name": "只有旧NFO"}, {"name": "持田茜"}]},
+        },
+    )
+    ScrapeHandler._add_dropped_costars(result, ["持田茜", "光井ひかり", "只有旧NFO", "已记过", "撤回过"], ["撤回过"])  # type: ignore[arg-type]
+    assert [e["name"] for e in result.costars] == ["已记过", "持田茜"]
+    added = result.costars[1]
+    assert (added["status"], added["reason"]) == ("pending", "previously_listed")
+    assert added["written"] == {"avbase": "持田茜", "sougouwiki_film": "持田茜"}
+    assert added["groups"] == ["avbase", "sougouwiki_film"]
+
+
 async def test_actor_scrape_rechecks_pending_costars(repo: Repository) -> None:
     """演员刮完后 (演员页作品表有本片): 挂着他名字的待审共演被重判, 现行规则会补入的排一次带缓存的重刮; 其余不动."""
     from sqlmodel import select
@@ -366,6 +392,59 @@ async def test_actor_scrape_costar_recheck_ignores_noted_name_rescrape(repo: Rep
     assert verdicts[0].detail["adopts"] is False
 
 
+def _dropped(result_actors: list[str], raw: dict, previous: list[str], notes: list[str] | None = None) -> list[dict]:
+    from types import SimpleNamespace
+
+    from amane.crawlers.models import FilmActor
+    from amane.handlers.scrape import ScrapeHandler
+
+    result = SimpleNamespace(
+        metadata=SimpleNamespace(actors=[FilmActor(name=n) for n in result_actors]),
+        costars=[],
+        raw=raw,
+        field_notes={"actors": notes} if notes else {},
+    )
+    ScrapeHandler._add_dropped_costars(result, previous)  # type: ignore[arg-type]
+    return result.costars
+
+
+async def test_previously_listed_skips_males_removed_by_the_aggregation() -> None:
+    """R1c (a): 名单聚合按男演员规则去掉的人 (``male_removed:``) 不记待审; 没被去掉的 (变性 / 伪娘受保护的) 照记."""
+    raw = {"avbase": {"actors": [{"name": "男优甲"}, {"name": "伪娘乙[TS]"}, {"name": "伪娘乙"}]}}
+    got = _dropped(["女优"], raw, ["男优甲", "伪娘乙"], ["male_removed:男优甲"])
+    assert [e["name"] for e in got] == ["伪娘乙"]
+
+
+async def test_previously_listed_skips_placeholder_and_anonymous_names() -> None:
+    """R1c (b): 占位名与匿名素人 (prestige 的「A・Mさん」) 不记."""
+    raw = {"prestige": {"actors": [{"name": "A・Mさん"}, {"name": "不明"}, {"name": "持田茜"}]}}
+    got = _dropped(["光井ひかり"], raw, ["A・Mさん", "不明", "持田茜"])
+    assert [e["name"] for e in got] == ["持田茜"]
+
+
+async def test_previously_listed_ignores_snapshots_marked_by_the_identity_check() -> None:
+    """R1c (d): 身份核对判了 held / disputed / excluded 的快照可能是另一部片, 不当来源."""
+    raw = {
+        "avbase": {"actors": [{"name": "持田茜"}], "_identity": {"state": "held"}},
+        "javdb": {"actors": [{"name": "持田茜"}], "_identity": {"state": "disputed"}},
+        "dmm": {"actors": [{"name": "月島"}], "_identity": {"state": "excluded"}},
+    }
+    assert _dropped(["光井ひかり"], raw, ["持田茜", "月島"]) == []
+    raw["sougouwiki_film"] = {"actors": [{"name": "持田茜"}]}
+    assert [e["written"] for e in _dropped(["光井ひかり"], raw, ["持田茜"])] == [{"sougouwiki_film": "持田茜"}]
+
+
+async def test_previously_listed_skips_only_excluded_held_disputed_snapshots() -> None:
+    """R1c (E): 只有 excluded / held / disputed 的快照不当来源; demoted (同一作品, 演员可用) 与 released 照常算."""
+    raw = {
+        "avbase": {"actors": [{"name": "持田茜"}], "_identity": {"state": "demoted"}},
+        "javdb": {"actors": [{"name": "月島"}], "_identity": {"state": "released"}},
+        "dmm": {"actors": [{"name": "青山"}], "_identity": {"state": "excluded"}},
+    }
+    got = _dropped(["光井ひかり"], raw, ["持田茜", "月島", "青山"])
+    assert sorted(e["name"] for e in got) == ["持田茜", "月島"]
+
+
 async def test_pending_costar_known_male_from_other_films_is_withdrawn(repo: Repository) -> None:
     """别的影片里分得出性别的来源明确标男的 (wayback_dmm 默认标女不算), 待审重审撤回."""
     from amane.config import HotSettings
@@ -380,3 +459,42 @@ async def test_pending_costar_known_male_from_other_films_is_withdrawn(repo: Rep
     rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
     verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
     assert [v.outcome for v in verdicts] == [RejudgeOutcome.WITHDRAW]
+
+
+async def test_pending_costar_male_but_protected_stays_pending(repo: Repository) -> None:
+    """别的片标男, 但本片是变性题材 / 名字带 [TS]: 不撤回, 原因改成 male_protected, 再重审保持."""
+    from amane.config import HotSettings
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    trans: dict[str, dict[str, object]] = {
+        "avbase": {"tags": ["ニューハーフ"], "title": "題"}
+    }  # 变性题材 (取自快照, 与刮削同一口径)
+    marked: dict[str, dict[str, object]] = {
+        "avbase": {"placeholder_values": {"actor_marks": ["大沢真司3:TS"]}}
+    }  # 来源的演员标记
+    for raw, name, number in ((trans, "大沢真司", "RQ-5"), ({}, "大沢真司[TS]", "RQ-6"), (marked, "大沢真司3", "RQ-7")):
+        meta_id, _, _ = await _recheck_setup(repo, number, with_file=True, entry_name=name)
+        if raw:
+            await repo.upsert_metadata(number, raw=raw)
+        await repo.upsert_metadata(
+            f"{number}M",
+            raw={"javdb": {"actors": [{"name": "女優Z", "gender": "female"}, {"name": name, "gender": "male"}]}},
+        )
+        await repo.replace_costar_records(meta_id, [_entry(name, groups=["wayback_dmm"])])
+    rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
+    verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
+    assert {v.outcome for v in verdicts} == {RejudgeOutcome.RETAG}
+
+
+async def test_noted_name_already_settled_after_cleaning_is_withdrawn(repo: Repository) -> None:
+    """名字带 ほか計N名: 清洗后的人已在名单里 -> 直接撤回, 不再给 needs_rescrape (否则缓存重算后仍是同一结论, 循环)."""
+    from amane.config import HotSettings
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    meta_id, _, _ = await _recheck_setup(repo, "RQ-8", with_file=True, entry_name="甲ほか計5名")
+    await repo.replace_costar_records(meta_id, [_entry("甲ほか計5名", groups=["sougouwiki_film"])])
+    meta_id2, _, _ = await _recheck_setup(repo, "RQ-9", with_file=True, entry_name="丁ほか計5名")
+    await repo.replace_costar_records(meta_id2, [_entry("丁ほか計5名", groups=["sougouwiki_film"])])
+    rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
+    verdicts = {v.detail["name"]: v.outcome for v in await CostarRejudger(repo, HotSettings()).judge_rows(rows)}
+    assert verdicts == {"甲ほか計5名": RejudgeOutcome.WITHDRAW, "丁ほか計5名": RejudgeOutcome.NEEDS_RESCRAPE}

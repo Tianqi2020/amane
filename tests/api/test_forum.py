@@ -561,8 +561,18 @@ def _shape(body: dict[str, Any]) -> list[tuple[str, str]]:
     return [(link["resource_id"], link["source"]) for link in body["items"][0]["links"]]
 
 
-async def test_quality_example_default_subtitle_first(client: AsyncClient, repo: Repository) -> None:
+async def test_quality_example_default_is_quality_first(client: AsyncClient, repo: Repository) -> None:
     await _seed_quality_example(repo)
+    body = (await client.get("forum/links")).json()
+    assert body["post_order"] == "quality_first"
+    assert _shape(body) == [("r2", "magnet"), ("r2", "fichier"), ("r1", "subtitle"), ("r1", "magnet")]  # 4K 在 1080P 前
+    first = (await client.get("forum/links", params={"first_only": True})).json()
+    assert _shape(first) == [("r1", "subtitle"), ("r2", "magnet")]  # 字幕文件照留, 其余来源取 4K 帖
+
+
+async def test_quality_example_subtitle_first(client: AsyncClient, repo: Repository) -> None:
+    await _seed_quality_example(repo)
+    await _configure(client, post_order="subtitle_first")
     body = (await client.get("forum/links")).json()
     assert body["post_order"] == "subtitle_first"
     assert _shape(body) == [("r1", "subtitle"), ("r1", "magnet"), ("r2", "magnet"), ("r2", "fichier")]
@@ -666,3 +676,80 @@ async def test_posts_with_equal_quality_are_ordered_by_their_best_non_subtitle_s
 async def test_request_gap_max_below_min_is_rejected(client: AsyncClient) -> None:
     resp = await client.patch("config", json={"forum": {"request_gap_min_s": 30, "request_gap_max_s": 10}})
     assert resp.status_code == 422
+
+
+async def _qr_seed(repo: Repository, tmp_path: Path, *, with_magnet: bool = True) -> None:
+    import io
+
+    import segno
+
+    now = datetime.now(UTC)
+    await repo.forum_resource_save(
+        ResourceRow("r1", "SSIS-961", "b1", "高清有碼", "[SSIS-961] 標題", downloaded_at=now)
+    )
+    folder = tmp_path / "data" / "forum-downloads" / "SSIS-961" / "r1"
+    folder.mkdir(parents=True)
+    buffer = io.BytesIO()
+    segno.make("https://pan.baidu.com/s/1abcDEF?pwd=ab12").save(buffer, kind="png", scale=6, border=4)
+    (folder / "qr-1.png").write_bytes(buffer.getvalue())
+    (folder / "qr-2.png").write_bytes(b"\x89PNG\r\n\x1a\nxx")
+    rows = [
+        LinkRow("SSIS-961", "r1", "baidu_qr", "forum-downloads/SSIS-961/r1/qr-1.png", "zz11"),
+        LinkRow("SSIS-961", "r1", "baidu_qr", "forum-downloads/SSIS-961/r1/qr-2.png"),
+    ]
+    if with_magnet:
+        rows.append(LinkRow("SSIS-961", "r1", "magnet", "magnet:?xt=urn:btih:" + "c" * 40))
+    await repo.forum_links_add(rows)
+
+
+async def test_links_expose_the_decoded_qr_and_decode_existing_rows_once(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    await _qr_seed(repo, tmp_path)
+    first = (await client.get("forum/links")).json()["items"][0]["links"]
+    qr = [link for link in first if link["source"] == "baidu_qr"]
+    assert [(q["decoded_url"], q["decoded_code"], q["extract_code"]) for q in qr] == [
+        ("https://pan.baidu.com/s/1abcDEF?pwd=ab12", "ab12", "zz11"),
+        (None, None, None),  # 解不出: 照旧只有图片
+    ]
+    assert next(link for link in first if link["source"] == "magnet")["decoded_url"] is None
+    # 补解码结果已写回库: 删掉图片后再读, 结果不变 (解过的不再解)
+    for image in (tmp_path / "data" / "forum-downloads" / "SSIS-961" / "r1").iterdir():
+        image.unlink()
+    again = (await client.get("forum/links")).json()["items"][0]["links"]
+    assert [(link["id"], link["decoded_url"]) for link in again] == [
+        (link["id"], link["decoded_url"]) for link in first
+    ]
+
+
+async def test_a_decoded_qr_keeps_its_place_in_the_source_order(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    """解出链接后仍按 baidu_qr 的位置排, first_only 的来源优先级不变."""
+    await _qr_seed(repo, tmp_path)
+    await _configure(client, source_priority=["baidu_qr", "magnet"])
+    first_only = (await client.get("forum/links", params={"first_only": True})).json()["items"][0]["links"]
+    assert [link["source"] for link in first_only] == ["baidu_qr", "baidu_qr"]
+    await _configure(client, source_priority=["magnet", "baidu_qr"])
+    first_only = (await client.get("forum/links", params={"first_only": True})).json()["items"][0]["links"]
+    assert [link["source"] for link in first_only] == ["magnet"]
+
+
+async def test_a_corrupt_qr_png_never_breaks_the_link_list(
+    client: AsyncClient, repo: Repository, tmp_path: Path
+) -> None:
+    import io
+
+    import segno
+
+    await _qr_seed(repo, tmp_path)
+    buffer = io.BytesIO()
+    segno.make("https://pan.baidu.com/s/1abc?pwd=ab12").save(buffer, kind="png", scale=6, border=4)
+    broken = bytearray(buffer.getvalue())
+    broken[36] ^= 0x55
+    (tmp_path / "data" / "forum-downloads" / "SSIS-961" / "r1" / "qr-2.png").write_bytes(bytes(broken))
+    resp = await client.get("forum/links")
+    assert resp.status_code == 200
+    links = resp.json()["items"][0]["links"]
+    assert {link["source"] for link in links} == {"baidu_qr", "magnet"}  # 同一帖子的磁力还在
+    assert sorted(link["decoded_url"] is not None for link in links if link["source"] == "baidu_qr") == [False, True]

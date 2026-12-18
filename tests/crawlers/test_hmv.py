@@ -212,7 +212,8 @@ def test_profile_carries_age_cookie_and_registers_in_censored_tail() -> None:
     from amane.parsing import ContentType
 
     assert HmvCrawler.profile().cookies == {"CERTIFY": "CERTIFY=18&VISIT%5FDATE="}
-    assert _DEFAULT_CONTENT_ROUTES[ContentType.CENSORED][-1] is SiteName.HMV
+    # (fork) stash-box 来源 JAVStash 排在 HMV 之后.
+    assert _DEFAULT_CONTENT_ROUTES[ContentType.CENSORED][-2:] == [SiteName.HMV, SiteName.JAVSTASH]
 
 
 @pytest.mark.asyncio

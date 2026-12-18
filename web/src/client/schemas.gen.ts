@@ -1479,7 +1479,9 @@ export const ActorScrapingConfigSchema = {
                     'avbase',
                     'sougouwiki',
                     'javdatabase',
-                    'avwiki_perfect'
+                    'avwiki_perfect',
+                    'javstash',
+                    'stashdb'
                 ]
             },
             type: 'array',
@@ -3456,6 +3458,8 @@ export const CostarEntrySchema = {
                         'identity_suspect',
                         'identity_confirmed',
                         'duplicate_suspect',
+                        'previously_listed',
+                        'male_protected',
                         'approved'
                     ]
                 },
@@ -3553,6 +3557,8 @@ export const CostarItemSchema = {
                         'identity_suspect',
                         'identity_confirmed',
                         'duplicate_suspect',
+                        'previously_listed',
+                        'male_protected',
                         'approved'
                     ]
                 },
@@ -9113,8 +9119,8 @@ export const ForumConfigSchema = {
         },
         post_order: {
             $ref: '#/components/schemas/ForumPostOrder',
-            description: '链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前',
-            default: 'subtitle_first'
+            description: '链接清单里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留',
+            default: 'quality_first'
         },
         quality_priority: {
             items: {
@@ -9274,6 +9280,30 @@ export const ForumLinkItemSchema = {
                 }
             ],
             title: 'Unzip Password'
+        },
+        decoded_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decoded Url',
+            description: 'baidu_qr: 从二维码图片里解出的分享链接 (pan.baidu.com / yun.baidu.com; 只当文本, 不请求); 解不出为空, 界面照旧只显示图片'
+        },
+        decoded_code: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decoded Code',
+            description: 'baidu_qr: 二维码链接里 pwd 参数带的提取码'
         },
         resource_id: {
             type: 'string',
@@ -10632,7 +10662,8 @@ export const HotSettingsSchema = {
                         'mgstage',
                         'dmm',
                         'javdb',
-                        'javbus'
+                        'javbus',
+                        'javstash'
                     ],
                     censored: [
                         'official',
@@ -10652,7 +10683,8 @@ export const HotSettingsSchema = {
                         'javlibrary',
                         'javbus',
                         'javdb',
-                        'hmv'
+                        'hmv',
+                        'javstash'
                     ],
                     chinese: [
                         'iqqtv',
@@ -10685,12 +10717,14 @@ export const HotSettingsSchema = {
                         'javdb',
                         'javbus',
                         'avsox',
-                        'freejavbt'
+                        'freejavbt',
+                        'javstash'
                     ],
                     western: [
                         'theporndb',
                         'javdb',
-                        'freejavbt'
+                        'freejavbt',
+                        'stashdb'
                     ]
                 },
                 preferred_sites: {
@@ -11560,6 +11594,31 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    javstash: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        exit_region: 'any',
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        max_concurrency: 1,
+                        official_routes: {},
+                        on_demand: false,
+                        on_demand_late: false,
+                        proxy_exits: [],
+                        rate_limit: 0.6666666666666666,
+                        rate_limit_scope: 'site',
+                        route_by_number: true,
+                        sticky_exit: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     javtrailers: {
                         browser_backend: [],
                         cookie: {},
@@ -11920,6 +11979,31 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: false
                     },
+                    stashdb: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        exit_region: 'any',
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        max_concurrency: 1,
+                        official_routes: {},
+                        on_demand: false,
+                        on_demand_late: false,
+                        proxy_exits: [],
+                        rate_limit: 0.6666666666666666,
+                        rate_limit_scope: 'site',
+                        route_by_number: true,
+                        sticky_exit: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     surugaya: {
                         browser_backend: [],
                         cookie: {},
@@ -12257,7 +12341,9 @@ export const HotSettingsSchema = {
                     'avwiki_perfect',
                     'sougouwiki',
                     'theporndb',
-                    'javdb'
+                    'javdb',
+                    'javstash',
+                    'stashdb'
                 ],
                 image_sites: [
                     'gfriends'
@@ -25117,6 +25203,11 @@ export const RecomputeResultSchema = {
             title: 'Failed',
             default: 0
         },
+        no_online_source: {
+            type: 'integer',
+            title: 'No Online Source',
+            default: 0
+        },
         by_field: {
             additionalProperties: {
                 type: 'integer'
@@ -25184,7 +25275,8 @@ export const RecomputeResultDetailSchema = {
                 'same',
                 'differs',
                 'needs_model',
-                'failed'
+                'failed',
+                'no_online_source'
             ],
             title: 'Status'
         },
@@ -25283,6 +25375,32 @@ export const RecomputeResultDetailSchema = {
             type: 'object',
             title: 'Detail',
             description: '字段 -> {stored, candidate}'
+        },
+        sites: {
+            additionalProperties: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'object',
+            title: 'Sites',
+            description: '站键 -> 这次算出的站状态: demoted (版次降级及原因) / identity (excluded / held / disputed 及维度) / rescue (兜底站结果) / rescue_adopted (是否被采用) / rescue_fields (它补上的字段) / same_number (同号多部片的挑片结果: picked 或 undecided) / not_aggregated (有快照却没进聚合的原因, identity:* 或 stale:*); 没有特殊状态的站不出现'
+        },
+        rejudge_conflict: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Rejudge Conflict',
+            description: '身份重判冲突的原因 (非空: 这部片沿用了旧的身份标记, 重算结果不可采用, 采用时会跳过)'
+        },
+        would_record_costars: {
+            items: {
+                additionalProperties: true,
+                type: 'object'
+            },
+            type: 'array',
+            title: 'Would Record Costars',
+            description: '采用 (真实刮削) 时会记成「原来在名单里、被去掉」待审共演 (previously_listed) 的人: name / sources (列了她的来源站); 沙盒不写库'
         }
     },
     type: 'object',
@@ -25321,7 +25439,8 @@ export const RecomputeResultItemSchema = {
                 'same',
                 'differs',
                 'needs_model',
-                'failed'
+                'failed',
+                'no_online_source'
             ],
             title: 'Status'
         },
@@ -25505,7 +25624,7 @@ export const RecomputeRunItemSchema = {
             },
             type: 'object',
             title: 'Counts',
-            description: '状态计数 (same / differs / needs_model / failed), 差异按 field:<名>, 跳过的写操作按 blocked:<名>'
+            description: '状态计数 (same / differs / needs_model / failed / no_online_source), 差异按 field:<名>, 跳过的写操作按 blocked:<名>'
         },
         last_id: {
             anyOf: [
@@ -25631,6 +25750,14 @@ export const RecomputeStartRequestSchema = {
             title: 'Max Per Second',
             description: '每秒最多重算这么多部',
             default: 10
+        },
+        concurrency: {
+            type: 'integer',
+            maximum: 16,
+            minimum: 1,
+            title: 'Concurrency',
+            description: '(fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型时最多 2',
+            default: 4
         },
         batch: {
             type: 'integer',
@@ -28490,6 +28617,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28503,6 +28631,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -28558,6 +28687,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28571,6 +28701,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -28644,6 +28775,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28657,6 +28789,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -28712,6 +28845,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28725,6 +28859,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -28835,6 +28970,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28848,6 +28984,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -28903,6 +29040,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28916,6 +29054,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -31073,7 +31212,32 @@ export const SiteConfigSchema = {
                 '/network.proxy_exits.*.url'
             ],
             'x-visible-keys': [
-                'theporndb'
+                'theporndb',
+                'javstash',
+                'stashdb'
+            ]
+        },
+        api_user: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Api User',
+            description: '站点账号的用户名; 写入请求的 User-Agent (stash-box 站点规则要求)',
+            'x-secret': true,
+            'x-secret-bound-to': [
+                'base_url',
+                '/network.proxy',
+                '/scraping.site_config.*.proxy',
+                '/network.proxy_exits.*.url'
+            ],
+            'x-visible-keys': [
+                'javstash',
+                'stashdb'
             ]
         },
         login_username: {
@@ -31296,10 +31460,12 @@ export const SiteConfigSchema = {
             },
             type: 'array',
             title: 'Proxy Exits',
-            description: '该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary 一个账号固定一个出口, 只能选一个',
+            description: '该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary / javstash / stashdb 一个账号固定一个出口, 只能选一个',
             'x-single-keys': [
                 'javdb',
-                'javlibrary'
+                'javlibrary',
+                'javstash',
+                'stashdb'
             ],
             'x-widget': 'ProxyExitPicker'
         },
@@ -31649,6 +31815,7 @@ export const SiteNameSchema = {
         'javdatabase',
         'javdb',
         'javlibrary',
+        'javstash',
         'javtrailers',
         'kin8',
         'local_nfo',
@@ -31664,6 +31831,7 @@ export const SiteNameSchema = {
         'r18dev',
         'sougouwiki',
         'sougouwiki_film',
+        'stashdb',
         'surugaya',
         'theporndb',
         'waap',
@@ -33360,6 +33528,22 @@ export const TaskBatchRequestSchema = {
                 }
             ],
             title: 'Type'
+        },
+        by: {
+            $ref: '#/components/schemas/TaskCancelBy',
+            default: 'user'
+        },
+        reason: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 100
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Reason'
         }
     },
     type: 'object',
@@ -33611,6 +33795,15 @@ export const TaskBatchSubmitResponseSchema = {
         'task_ids'
     ],
     title: 'TaskBatchSubmitResponse'
+} as const;
+
+export const TaskCancelBySchema = {
+    type: 'string',
+    enum: [
+        'user',
+        'system'
+    ],
+    title: 'TaskCancelBy'
 } as const;
 
 export const TaskChildItemSchema = {

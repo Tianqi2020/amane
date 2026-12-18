@@ -41,6 +41,8 @@ class ActorMetadata(BaseModel):
     """页面列出的作品是否就是全部; 分页、截断或没认出分页栏时为 False (默认), 此时库里影片都比页面最早一部更早则不能据零重合判定不是同一人."""
     films_oldest: str | None = None
     """页面列出的作品里最早的日期 (``YYYY-MM-DD``); 无日期时为空."""
+    source_gender: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    """(fork) 来源给的原始性别标签 (stash-box 的 ``TRANSGENDER_FEMALE`` 等); 为空时不写进快照 (其它来源与旧快照的哈希不变), 供变性类演员标记读取."""
     fetched_at: str | None = None
     """取到该快照的 UTC 时间 (ISO 8601), 存量核对据此判断快照是否过期."""
 
