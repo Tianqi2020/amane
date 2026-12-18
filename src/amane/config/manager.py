@@ -3344,6 +3344,24 @@ class ForumConfig(SettingsModel):
     )
     request_gap_min_s: int = Field(default=15, ge=5, le=3600, description="两次页面请求之间间隔的下限 (秒, 随机取值)")
     request_gap_max_s: int = Field(default=30, ge=5, le=3600, description="两次页面请求之间间隔的上限 (秒, 随机取值)")
+    search_min_interval_s: int = Field(
+        default=30,
+        ge=0,
+        le=600,
+        description="两次搜索之间至少间隔多少秒 (站方每搜一次要冷却 30 秒到 2 分钟); 与上面的随机间隔取较长者",
+    )
+    search_cooldown_default_s: int = Field(
+        default=120,
+        ge=10,
+        le=600,
+        description="搜索被冷却、但页面没写要等几秒时的等待秒数 (之后只重试一次)",
+    )
+    search_cooldown_max_s: int = Field(
+        default=180,
+        ge=10,
+        le=600,
+        description="搜索冷却等待的封顶秒数 (页面写的秒数再加几秒余量, 超过它按它等)",
+    )
     source_priority: list[ForumSource] = Field(
         default_factory=lambda: [
             ForumSource.SUBTITLE,
