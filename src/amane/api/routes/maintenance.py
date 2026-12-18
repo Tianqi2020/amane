@@ -1,12 +1,16 @@
 """维护接口: 清理孤儿分类实体等一次性整理."""
 
 import asyncio
+import json
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated
 
 import structlog
 from fastapi import APIRouter, Body, HTTPException
 
 from ...db.models import FacetKind
+from ...db.raw_archive import ARCHIVE_DIRNAME
 from ...db.repos import ORPHAN_KINDS, OrphanCleanupBusy, OrphanKindScan
 from ...db.sqlite_migrate import BACKUP_DIRNAME, backup_sqlite_database
 from ...handlers.rescue_failures import revert_filled_elsewhere  # (fork)
@@ -38,6 +42,24 @@ def _report(scan: OrphanKindScan, *, deleted: bool) -> OrphanKindReport:
         protected=scan.protected,
         deleted=len(scan.items) if deleted else 0,
     )
+
+
+def _write_archive(directory: Path, scans: list[OrphanKindScan]) -> Path | None:
+    """被删实体的整行留档: ``archive/orphan-cleanup-<时间戳>.jsonl``, 每行 ``{"kind", "row"}``; 没有可写的行返回 None.
+    留档失败只记 error (数据库备份已在删除前生成, 仍可追溯)."""
+    rows = [(scan.kind, row) for scan in scans for row in scan.archived]
+    if not rows:
+        return None
+    path = directory / f"orphan-cleanup-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.jsonl"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as fh:
+            for kind, row in rows:
+                fh.write(json.dumps({"kind": str(kind), "row": row}, ensure_ascii=False) + "\n")
+    except OSError:
+        logger.error("orphan cleanup archive failed", path=str(path), exc_info=True)
+        return None
+    return path
 
 
 @router.post("/orphans")
@@ -78,12 +100,19 @@ async def cleanup_orphans(
     except OrphanCleanupBusy as exc:
         raise HTTPException(status_code=409, detail=BUSY_DETAIL) from exc
     deleted: dict[FacetKind, int] = {scan.kind: len(scan.items) for scan in scans}
-    logger.info("orphan facets deleted", backup=str(backup), **{str(kind): count for kind, count in deleted.items()})
+    archive = await asyncio.to_thread(_write_archive, config.cold.data_dir / ARCHIVE_DIRNAME, scans)
+    logger.info(
+        "orphan facets deleted",
+        backup=str(backup),
+        archive=str(archive) if archive else None,
+        **{str(kind): count for kind, count in deleted.items()},
+    )
     return OrphanCleanupResponse(
         dry_run=False,
         kinds=[_report(scan, deleted=True) for scan in scans],
         deleted_total=sum(deleted.values()),
         backup=str(backup),
+        archive=str(archive) if archive else None,
     )
 
 

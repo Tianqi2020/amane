@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import structlog
 
-from ..enums import ForumWindowMode
+from ..enums import CornerAnchor, ForumWindowMode
 from .errors import StopReason
 
 if TYPE_CHECKING:
@@ -97,15 +97,32 @@ def is_offscreen(window: WindowInfo, bounds: tuple[int, int]) -> bool:
     return window.right <= left or window.left >= right
 
 
+@dataclass(frozen=True, slots=True)
+class CornerSpec:
+    """角落窗口的大小与贴靠的角 (论坛守护用默认值; JavLibrary 过盾小窗按设置给)."""
+
+    width: int = CORNER_WIDTH
+    height: int = CORNER_HEIGHT
+    anchor: CornerAnchor = CornerAnchor.BOTTOM_RIGHT
+
+
+DEFAULT_CORNER = CornerSpec()
+
+
 def corner_position(
-    work_area: tuple[int, int, int, int], width: int = CORNER_WIDTH, height: int = CORNER_HEIGHT
+    work_area: tuple[int, int, int, int],
+    width: int = CORNER_WIDTH,
+    height: int = CORNER_HEIGHT,
+    anchor: CornerAnchor = CornerAnchor.BOTTOM_RIGHT,
 ) -> tuple[int, int]:
-    """工作区 ``(left, top, right, bottom)`` 右下角放 ``width`` x ``height`` 的窗口时的左上角; 工作区比窗口小时贴左上.
+    """工作区 ``(left, top, right, bottom)`` 的 ``anchor`` 角 (默认右下角) 放 ``width`` x ``height`` 的窗口时的左上角; 工作区比窗口小时贴左 / 上.
 
     工作区不一定从 0 开始 (任务栏在左边或上边时 left / top 不是 0).
     """
     left, top, right, bottom = work_area
-    return max(left, right - width), max(top, bottom - height)
+    x = left if anchor in (CornerAnchor.BOTTOM_LEFT, CornerAnchor.TOP_LEFT) else max(left, right - width)
+    y = top if anchor in (CornerAnchor.TOP_LEFT, CornerAnchor.TOP_RIGHT) else max(top, bottom - height)
+    return x, y
 
 
 class WindowGate:
@@ -207,8 +224,10 @@ class Guard:
         profile_dir: Path,
         clock: Callable[[], float] = time.monotonic,
         gate: WindowGate | None = None,
+        corner: CornerSpec = DEFAULT_CORNER,
     ) -> None:
         self.ops = ops
+        self.corner = corner
         self.gate = gate if gate is not None else WindowGate(held=False)
         self.profile_dir = _absolute(
             profile_dir
@@ -272,7 +291,7 @@ class Guard:
             if held and window is not main:
                 self.move_retry.pop(window.handle, None)
                 continue
-            needs = self._needs_corner(window, bounds, area) if held else not is_offscreen(window, bounds)
+            needs = self._needs_corner(window, bounds, area, self.corner) if held else not is_offscreen(window, bounds)
             if not needs:
                 self.move_retry.pop(window.handle, None)
                 continue
@@ -296,7 +315,12 @@ class Guard:
         return SLOW_INTERVAL_S if self.stable >= STABLE_SWEEPS else FAST_INTERVAL_S
 
     @staticmethod
-    def _needs_corner(window: WindowInfo, bounds: tuple[int, int], area: tuple[int, int, int, int] | None) -> bool:
+    def _needs_corner(
+        window: WindowInfo,
+        bounds: tuple[int, int],
+        area: tuple[int, int, int, int] | None,
+        corner: CornerSpec = DEFAULT_CORNER,
+    ) -> bool:
         """保持期间主窗口要不要挪 (回) 角落: 在屏外、最大化、比工作区大、或左上角偏离目标位置超过 ``CORNER_TOLERANCE``."""
         if is_offscreen(window, bounds) or window.maximized:
             return True
@@ -305,7 +329,7 @@ class Guard:
         width, height = window.right - window.left, window.bottom - window.top
         if width > area[2] - area[0] or height > area[3] - area[1]:
             return True  # 放不进工作区: ``move_to_corner`` 会改回角落尺寸
-        x, y = corner_position(area, width, height)
+        x, y = corner_position(area, width, height, corner.anchor)
         return abs(window.left - x) > CORNER_TOLERANCE or abs(window.top - y) > CORNER_TOLERANCE
 
     def _check_moved(
@@ -313,7 +337,9 @@ class Guard:
     ) -> None:
         """挪完用 ``GetWindowRect`` 核对. 没到目标位置: 第一次记 warning (只记位置, 不记标题), 之后按退避间隔重试."""
         after = self.ops.window_info(handle)
-        if after is None or (not self._needs_corner(after, bounds, area) if held else is_offscreen(after, bounds)):
+        if after is None or (
+            not self._needs_corner(after, bounds, area, self.corner) if held else is_offscreen(after, bounds)
+        ):
             self.move_retry.pop(handle, None)
             return
         previous = self.move_retry.get(handle)
@@ -359,8 +385,9 @@ class GuardThread:
         clock: Callable[[], float] = time.monotonic,
         scale: float = 1.0,
         gate: WindowGate | None = None,
+        corner: CornerSpec = DEFAULT_CORNER,
     ) -> None:
-        self.guard = Guard(ops, profile_dir, clock, gate)
+        self.guard = Guard(ops, profile_dir, clock, gate, corner)
         self.scale = scale
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="forum-offscreen-guard", daemon=True)
@@ -398,6 +425,7 @@ async def guarded(
     ops_factory: Callable[[], WindowOps] | None = None,
     scale: float = 1.0,
     gate: WindowGate | None = None,
+    corner: CornerSpec = DEFAULT_CORNER,
 ) -> AsyncGenerator[Any]:
     """进入 ``inner`` (浏览器); ``offscreen`` + Windows 时在**进入之前**先起守护线程, 浏览器关闭 (退出) 时停止守护. 守护造不出来时只记 warning, 浏览器照常用."""
     if not guard_wanted(mode, sys.platform if platform is None else platform):
@@ -405,13 +433,13 @@ async def guarded(
             yield context
         return
     try:
-        ops = (ops_factory or Win32WindowOps)()
+        ops = (ops_factory or functools.partial(Win32WindowOps, corner))()
     except Exception as exc:
         logger.warning("forum offscreen guard not started", error_class=type(exc).__name__)
         async with inner as context:
             yield context
         return
-    guard = GuardThread(ops, profile_dir, scale=scale, gate=gate)
+    guard = GuardThread(ops, profile_dir, scale=scale, gate=gate, corner=corner)
     guard.start()  # 先起守护再启动浏览器: 窗口一出现就按开关处理 (保持 / 挪走)
     try:
         async with inner as context:
@@ -432,10 +460,11 @@ class Win32WindowOps:
     _user32: Any
     _enum_proc: Any
 
-    def __init__(self) -> None:
+    def __init__(self, corner: CornerSpec = DEFAULT_CORNER) -> None:
         import ctypes
         from ctypes import wintypes
 
+        self._corner = corner
         if sys.platform != "win32":  # 也让类型检查在非 Windows 上认得 WinDLL / WINFUNCTYPE
             raise OSError("Win32WindowOps 只在 Windows 上可用")
         self._ctypes = ctypes
@@ -545,15 +574,15 @@ class Win32WindowOps:
         if info is None:
             return
         if info.maximized:
-            x, y = corner_position(area)
-            self._place_normal(handle, area, x, y, CORNER_WIDTH, CORNER_HEIGHT)
+            x, y = corner_position(area, self._corner.width, self._corner.height, self._corner.anchor)
+            self._place_normal(handle, area, x, y, self._corner.width, self._corner.height)
             return
         width, height = info.right - info.left, info.bottom - info.top
         if width > area[2] - area[0] or height > area[3] - area[1]:
             # 放不进工作区 (例如屏外时按 WINDOW_WIDTH x WINDOW_HEIGHT 放过、屏幕又小): 改回角落尺寸, 否则会贴左上、盖住整个屏幕
-            width = min(CORNER_WIDTH, area[2] - area[0])
-            height = min(CORNER_HEIGHT, area[3] - area[1])
-        x, y = corner_position(area, width, height)
+            width = min(self._corner.width, area[2] - area[0])
+            height = min(self._corner.height, area[3] - area[1])
+        x, y = corner_position(area, width, height, self._corner.anchor)
         self._user32.SetWindowPos(handle, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
 
     def _place_normal(

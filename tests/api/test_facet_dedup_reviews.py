@@ -615,6 +615,10 @@ async def test_list_with_sources_gives_per_name_counts_and_script(client: AsyncC
     assert info["Sawakita"]["inferred_sources"] == {"javdb": 1}
     assert info["Sawakita"]["total"] == 1
     assert item["unverified_site"] is None
+    # 每个写法直接给出前几部影片 (番号 + id), 界面链到详情
+    assert [f["number"] for f in info["沢北"]["films"]] == ["B-1"]
+    assert info["沢北"]["films"][0]["id"] > 0
+    assert [f["number"] for f in info["Sawakita"]["films"]] == ["B-2"]
 
 
 async def test_list_with_sources_limits_queries_to_pending_rows(client: AsyncClient, repo: Repository) -> None:
@@ -830,3 +834,73 @@ async def test_sources_per_name_skip_identity_marked_snapshots(client: AsyncClie
 
     assert body["Foo Bar"]["sources"] == {"dmm": 1}
     assert await repo.facet_name_sites(FacetKind.STUDIO, "Foo Bar") == ["dmm"]
+
+
+async def test_brief_films_are_capped_and_sources_limit_is_adjustable(client: AsyncClient, repo: Repository) -> None:
+    """列表每个写法只直接列前 5 部; 来源明细默认 20 部, 带 limit 可要全部 (上限 500)."""
+    async with repo._write_session() as session:
+        session.add(Studio(name="大手"))
+        session.add(Studio(name="Ote"))
+        for i in range(30):
+            session.add(Metadata(number=f"OTE-{i:03d}", studio="大手", raw={"dmm": {"studio": "大手"}}))
+        session.add(Metadata(number="OTE-900", studio="Ote", raw={}))
+        await session.commit()
+    draft = FacetGroupDraft(
+        kind=FacetKind.STUDIO, names=["大手", "Ote"], suggested_canonical=None, confidence=None, reason="",
+        source=FacetDedupSource.RULE,
+    )  # fmt: skip
+    await repo.replace_pending_facet_dedup(FacetKind.STUDIO, [(draft, {"大手": 30, "Ote": 1})])
+    [item] = (await client.get("facet-dedup-reviews", params={"status": "pending", "with_sources": True})).json()[
+        "items"
+    ]
+    brief = item["name_info"]["大手"]
+    assert brief["total"] == 30 and len(brief["films"]) == 5
+    review_id = item["id"]
+    assert len((await client.get(f"facet-dedup-reviews/{review_id}/sources")).json()["names"]["大手"]["films"]) == 20
+    full = (await client.get(f"facet-dedup-reviews/{review_id}/sources", params={"limit": 500})).json()
+    assert len(full["names"]["大手"]["films"]) == 30
+    assert (await client.get(f"facet-dedup-reviews/{review_id}/sources", params={"limit": 501})).status_code == 422
+
+
+async def test_batch_suggestions_list_only_high_confidence_llm_groups_and_confirm_merges_them(
+    client: AsyncClient, repo: Repository
+) -> None:
+    """建议批量确认: 大模型给过建议名、把握度 >= 0.9 (facet_dedup.batch_confirm_threshold) 的组单独列出, 一键按建议名合并; 低把握和规则给的不在其中."""
+    async with repo._write_session() as session:
+        for name in ("甲社", "甲社 ", "乙社", "乙 社", "丙社", "丙 社"):
+            session.add(Studio(name=name))
+        session.add(Metadata(number="C-1", studio="甲社"))
+        session.add(Metadata(number="C-2", studio="甲社 "))
+        await session.commit()
+
+    def draft(names: list[str], source: FacetDedupSource, confidence: float | None) -> FacetGroupDraft:
+        return FacetGroupDraft(
+            kind=FacetKind.STUDIO,
+            names=names,
+            suggested_canonical=names[0],
+            confidence=confidence,
+            reason="r",
+            source=source,
+        )
+
+    await repo.replace_pending_facet_dedup(
+        FacetKind.STUDIO,
+        [
+            (draft(["甲社", "甲社 "], FacetDedupSource.LLM, 0.95), {"甲社": 1, "甲社 ": 1}),
+            (draft(["乙社", "乙 社"], FacetDedupSource.LLM, 0.6), {"乙社": 0, "乙 社": 0}),
+            (draft(["丙社", "丙 社"], FacetDedupSource.RULE, None), {"丙社": 0, "丙 社": 0}),
+        ],
+    )
+    listed = (await client.get("facet-dedup-reviews/batch-suggestions")).json()
+    assert listed["threshold"] == 0.9 and listed["total"] == 1
+    assert listed["items"][0]["names"] == ["甲社", "甲社 "]
+
+    done = (await client.post("facet-dedup-reviews/batch-confirm", json={})).json()
+    assert len(done["merged"]) == 1 and done["failed"] == {}
+    pending = (await client.get("facet-dedup-reviews", params={"status": "pending"})).json()["items"]
+    assert sorted(i["names"][0] for i in pending) == ["丙社", "乙社"]  # 低把握与规则给的仍待逐条看
+    assert (await client.get("facet-dedup-reviews/batch-suggestions")).json()["total"] == 0
+    # 每组仍可单独撤销
+    assert (
+        await client.post(f"facet-dedup-reviews/{done['merged'][0]}/undo", params={"sync_nfo": False})
+    ).status_code == 200

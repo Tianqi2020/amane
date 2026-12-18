@@ -8,6 +8,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from amane.aggregate.actor_basis import parse_basis
+from amane.aggregate.actor_identity import LibraryValue, library_values
 from amane.config import ActorScrapingConfig, HotSettings
 from amane.crawlers.actor import ActorFetcher, ActorMetadata
 from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus, FacetKind
@@ -443,3 +445,69 @@ async def test_body_tie_does_not_override_a_user_resolved_row(repo: Repository) 
     assert actor is not None and actor.bust is None
     (after,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert after.status is ActorFieldReviewStatus.RESOLVED and after.resolution == "kept"
+
+
+# --- Q207 (用户 12-18): 库里已有的值经过核对才算一票; 新值只有一个来源又差一年以上转人工审 ---
+
+
+async def test_agreeing_sources_record_a_basis_and_the_value_then_counts_as_a_vote(repo: Repository) -> None:
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
+    agree = {
+        SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1990-02-02"),
+        SiteName.JAVDATABASE: ActorMetadata(name="Alice", birthday="1990-02-02"),
+    }
+    await _scrape(repo, actor_id, agree)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1990-02-02"
+    assert "birthday#basis" in actor.field_sources  # 多源核对采用
+    # 之后只有 javdb 一个来源给了差很多的生日: 库内值 (核对过, 算一票) 与它 1 : 1 平票, 不让来源覆盖, 转待审
+    await _scrape(repo, actor_id, {SiteName.JAVDB: ActorMetadata(name="Alice", birthday="1995-05-05")})
+    after = await repo.get_actor(actor_id)
+    assert after is not None and after.birthday == "1990-02-02"
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.field == "birthday" and review.status is ActorFieldReviewStatus.PENDING
+
+
+async def test_single_source_value_is_not_a_vote_and_far_new_value_goes_to_review(repo: Repository) -> None:
+    """库内生日只有单一来源 (javdb) 支持: 不算一票. 另一个站单独给出差一年以上的值 -> 保留库内值, 记待审 (理由写明缘由)."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="javdb")
+    await _scrape(repo, actor_id, {SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11")})
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1987-12-25" and "birthday#basis" not in actor.field_sources
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.field == "birthday" and review.kind is ActorFieldReviewKind.CONFLICT
+    assert review.status is ActorFieldReviewStatus.PENDING and "相差一年以上" in review.reason
+    assert review.candidates["1987-12-25"] == ["库内"] and review.candidates["1993-11-11"] == ["minnano"]
+
+
+async def test_single_source_value_is_replaced_by_a_near_new_value_or_by_two_agreeing_sources(
+    repo: Repository,
+) -> None:
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="javdb")
+    await _scrape(repo, actor_id, {SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1988-03-03")})
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1988-03-03"  # 差不到一年: 小修正
+    assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
+    both = {
+        SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11"),
+        SiteName.JAVDATABASE: ActorMetadata(name="Alice", birthday="1993-11-11"),
+    }
+    await _scrape(repo, actor_id, both)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1993-11-11" and "birthday#basis" in actor.field_sources
+    assert await repo.list_actor_field_reviews(actor_id=actor_id) == []
+
+
+async def test_user_keeping_the_library_value_makes_it_count_as_a_vote(repo: Repository) -> None:
+    """待审里点「保留库里现值」= 人工审定: 记依据, 之后这个值算一票 (单一新来源与它平票, 差得多就不覆盖)."""
+    actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"], library_source="javdb")
+    await _scrape(repo, actor_id, {SiteName.MINNANO: ActorMetadata(name="Alice", birthday="1993-11-11")})
+    (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert review.id is not None
+    await repo.resolve_actor_field_review(review.id)
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None
+    assert parse_basis(actor.field_sources["birthday#basis"]) == ("manual", "javdb", "1987-12-25")
+    assert library_values({"birthday": actor.birthday}, actor.field_sources) == {
+        "birthday": LibraryValue("1987-12-25", "javdb")
+    }

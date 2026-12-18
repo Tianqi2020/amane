@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from amane.aggregate.actor_basis import KIND_MULTI, encode_basis
 from amane.aggregate.actor_identity import TIEBREAK_FIELDS
 from amane.db.models import ActorFieldReviewKind, ActorFieldReviewStatus
 from amane.db.repos.actor_field_reviews import ActorFieldReviewDraft
@@ -240,13 +241,21 @@ async def test_unverified_site_with_new_overlap_needs_rescrape(repo: Repository)
 
 
 async def _birthday_row(
-    repo: Repository, name: str, library_source: str | None, candidates: dict[str, list[str]]
+    repo: Repository,
+    name: str,
+    library_source: str | None,
+    candidates: dict[str, list[str]],
+    *,
+    verified: bool = False,
 ) -> int:
+    """``verified``: 库内生日带「多源核对采用」的依据记录 (没有它的真实站点来源只是单一来源, 不算一票, Q207)."""
     actor_id = await _actor(repo, name, birthday="1980-01-01", raw=_raw("minnano", "javdb"))
     if library_source is not None:
         actor = await repo.get_actor(actor_id)
         assert actor is not None
         actor.field_sources = {"birthday": library_source}
+        if verified:
+            actor.field_sources["birthday#basis"] = encode_basis(KIND_MULTI, library_source, "1980-01-01", 2)
         await repo.save_actor(actor)
     await repo.replace_actor_field_reviews(
         actor_id, [ActorFieldReviewDraft("birthday", ActorFieldReviewKind.CONFLICT, candidates, "1980-01-01", "冲突")]
@@ -254,14 +263,30 @@ async def _birthday_row(
     return actor_id
 
 
-async def test_library_birthday_from_real_site_breaks_tie_and_is_kept(repo: Repository) -> None:
-    """库内值 (来源 sougouwiki, 本次不在场) 与 javdb 一致: 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
-    actor_id = await _birthday_row(repo, "戊", "sougouwiki", {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]})
+async def test_library_birthday_from_multi_source_adoption_breaks_tie_and_is_kept(repo: Repository) -> None:
+    """库内值 (来源 sougouwiki、多源核对采用过, 本次不在场) 与 javdb 一致: 2 票对 1 票, 保留库内值, 行结案, 不写纠正."""
+    actor_id = await _birthday_row(
+        repo, "戊", "sougouwiki", {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]}, verified=True
+    )
     p = await preview(repo, RejudgeKind.ACTOR_FIELD)
     assert _nz(p.counts) == {"auto": 1}
     await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_majority")
+    actor = await repo.get_actor(actor_id)
+    assert actor is not None and actor.birthday == "1980-01-01"
+
+
+async def test_library_birthday_from_a_single_real_site_is_not_a_vote_and_far_new_value_stays_pending(
+    repo: Repository,
+) -> None:
+    """库内值只是单一站点 (sougouwiki) 的话、没核对过: 不算一票. 平票里胜出的新值 (minnano, 单一来源) 与它差一年以上 -> 转人工审, 不自动改判."""
+    actor_id = await _birthday_row(repo, "戊单", "sougouwiki", {"1980-01-01": ["javdb"], "1990-05-05": ["minnano"]})
+    p = await preview(repo, RejudgeKind.ACTOR_FIELD)
+    assert _nz(p.counts) == {"keep": 1}
+    await run(repo, RejudgeKind.ACTOR_FIELD, token=p.token)
+    (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
+    assert row.status is ActorFieldReviewStatus.PENDING
     actor = await repo.get_actor(actor_id)
     assert actor is not None and actor.birthday == "1980-01-01"
 
@@ -310,9 +335,12 @@ async def test_library_values_rules() -> None:
     from amane.aggregate.actor_identity import LibraryValue, library_values
 
     cur = {"birthday": "1980-01-01", "hip": 88, "height": None}
-    assert library_values(cur, {"birthday": "sougouwiki", "hip": "javdb"}) == {
+    multi = encode_basis(KIND_MULTI, "sougouwiki", "1980-01-01", 2)
+    # 单一来源 (没有依据记录) 的真实站点值不算票; 多源核对采用的、手填 (manual) 的算
+    assert library_values(cur, {"birthday": "sougouwiki", "hip": "javdb"}) == {}
+    assert library_values(cur, {"birthday": "sougouwiki", "birthday#basis": multi, "hip": "manual"}) == {
         "birthday": LibraryValue("1980-01-01", "sougouwiki"),
-        "hip": LibraryValue(88, "javdb"),
+        "hip": LibraryValue(88, "manual"),
     }
     assert library_values(cur, {"birthday": "local_nfo", "hip": "manual"}) == {"hip": LibraryValue(88, "manual")}
     assert library_values(cur, {}) == {}

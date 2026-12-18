@@ -17,6 +17,9 @@ _UNSEPARATED = re.compile(r"([a-z]+)(\d+)")
 _STORE_PREFIX = re.compile(r"^[a-z]_\d+(?=[a-z])")
 #: FC2 的商品 ID 不是「前缀 + 编号」, 拆了只会得到错的结果.
 _FC2 = re.compile(r"^fc2\b")
+_DIGIT_LABEL = re.compile(r"^\d*([a-z][a-z\d]*)[-_ ](\d+)$")
+#: 配信 cid 末尾的商品尾巴 (``ssis00195re01`` 拆成 ``SSIS00195RE-1``, ``1svvrt00041rejo01`` 拆成 ``1SVVRT00041REJO-1``): 字母标签 + 补零编号 + 字母尾巴 + 序号.
+_PRODUCT_TAIL = re.compile(r"^(\d*[a-z]+)(\d{3,5})([a-z]+)[-_ ](\d{1,2})$")
 
 
 def split_cid_number(number: str) -> tuple[str, str] | None:
@@ -57,11 +60,31 @@ def canonical_number(raw: str) -> str:
 
     去掉 ``h_1324`` 之类的前缀、开头的数字门店码与 so / sp / tk / hd 后缀; 拆不出字母与数字两部分时原样大写.
     """
-    text = raw.strip().lower()
-    match = _NUMBER_PARTS.match(_STORE_PREFIX.sub("", text))
+    text = _STORE_PREFIX.sub("", raw.strip().lower())
+    match = _NUMBER_PARTS.match(text)
     if match is None:
-        return raw.strip().upper()
+        # 标签里带数字的番号 (``T28-582``), 配信 cid 会在前面多出门店码 (``55T28-582``): 去掉门店码, 编号补足 3 位.
+        match = _DIGIT_LABEL.match(text)
+        if match is None:
+            return raw.strip().upper()
+        return f"{match.group(1).upper()}-{int(match.group(2)):03d}"
     return f"{match.group(1).upper()}-{int(match.group(2)):03d}"
+
+
+def repair_number(raw: str) -> str:
+    """系列清单里的番号修正: 从 cid 拆出的番号带着门店码或商品尾巴时还原成正规番号, 其余原样规范化 (``canonical_number``).
+
+    ``55T28-582`` / ``55T38-64`` → ``T28-582`` / ``T38-064`` (门店码 55 不是番号的一部分);
+    ``SSIS00195RE-1`` → ``SSIS-195``, ``1SVVRT00041REJO-1`` → ``SVVRT-041`` (``RE`` / ``REJO-1`` 是商品尾巴, 不是版本号).
+    只动这两类, 其余写法只去空白转大写; BOD / DOD / EC 一类写法不在这里处理 (见 ``work_editions``).
+    """
+    text = raw.strip().lower()
+    match = _PRODUCT_TAIL.match(text)
+    if match is not None:
+        return canonical_number(f"{match.group(1)}-{int(match.group(2))}")
+    if text[:1].isdigit() or (_NUMBER_PARTS.match(_STORE_PREFIX.sub("", text)) is None and _DIGIT_LABEL.match(text)):
+        return canonical_number(raw)
+    return raw.strip().upper()  # 其余写法不动 (不补零, 版本写法归 work_editions)
 
 
 _LIMITED_PREFIXES = ("DK", "TK")
