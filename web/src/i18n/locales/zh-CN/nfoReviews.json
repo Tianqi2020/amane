@@ -330,6 +330,13 @@
       "inferred": "推断 (该字段的主取值站):",
       "inferredHint": "各站快照里都没有这个写法 (含经别名规则或译名改写前的原文), 只能确定这个字段在该片里主要取自哪个站",
       "loadFailed": "读取来源失败"
+    },
+    "batch": {
+      "button": "一键确认建议 ({{total}} 组)",
+      "confirmTitle": "批量确认建议",
+      "confirmMessage": "把大模型把握度不低于 {{threshold}}% 的 {{total}} 组按各自的建议名合并。每组都写入记录, 可在「已合并」里单独撤销。",
+      "confirm": "全部合并",
+      "done": "已合并 {{merged}} 组, {{failed}} 组没能合并 (留在待审)"
     }
   },
   "retry": {

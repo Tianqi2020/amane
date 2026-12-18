@@ -2686,6 +2686,10 @@
             "director": "Director"
           }
         }
+      },
+      "batch_confirm_threshold": {
+        "label": "Batch-confirm confidence threshold",
+        "description": "In conflict review, pending groups the model gave a suggested name for with at least this confidence (0 to 1) are listed apart and can be merged in one click; lower ones are reviewed one by one"
       }
     },
     "performer_flag": {

@@ -102,3 +102,26 @@ class FacetNameSourcesItem(BaseModel):
 class FacetDedupSourcesResponse(BaseModel):
     names: dict[str, FacetNameSourcesItem]
     """各写法的来源; 按当前库里的实体现算, 已合并的组里被并掉的写法不再有影片, 全为空."""
+
+
+class FacetDedupBatchSuggestions(BaseModel):
+    """「建议批量确认」: 大模型给过建议名、把握程度达到门槛的待审组."""
+
+    threshold: float
+    total: int
+    items: list[FacetDedupReviewItem]
+    """前 200 组 (全部 ``total`` 组都会被一键确认处理)."""
+
+
+class FacetDedupBatchConfirmRequest(BaseModel):
+    kind: FacetKind | None = Field(default=None, description="只处理这一类; 空表示全部分类")
+    ids: list[int] | None = Field(default=None, description="只确认这几组 (须是当前的建议批量确认项); 空表示全部")
+    reorganize: bool = Field(default=False, description="同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)")
+
+
+class FacetDedupBatchConfirmResponse(BaseModel):
+    merged: list[int]
+    """已按建议名合并的审核行 id (每一行都可用 undo 单独撤销)."""
+    failed: dict[int, str]
+    """没有合并的审核行 id -> 原因 (名字已变、VR 固定写法冲突等), 留在待审里."""
+    sync_task_ids: list[int]

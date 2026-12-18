@@ -2686,6 +2686,10 @@
             "director": "导演"
           }
         }
+      },
+      "batch_confirm_threshold": {
+        "label": "建议批量确认的把握度门槛",
+        "description": "冲突审核里, 大模型给过建议名且把握度达到此值 (0 到 1) 的待审组单独列出, 可一键按建议名合并一整批; 低于它的逐条看"
       }
     },
     "performer_flag": {
@@ -3009,7 +3013,10 @@
       "post_order": {
         "label": "链接清单的帖子顺序",
         "description": "quality_first: 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first: 有外挂字幕的帖子在前. 「只显示第一个有结果的源」时字幕文件一律保留",
-        "options": { "subtitle_first": "字幕优先", "quality_first": "清晰度优先 (默认)" }
+        "options": {
+          "subtitle_first": "字幕优先",
+          "quality_first": "清晰度优先 (默认)"
+        }
       },
       "quality_priority": {
         "label": "帖子清晰度优先级",
