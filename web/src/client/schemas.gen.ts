@@ -1479,7 +1479,9 @@ export const ActorScrapingConfigSchema = {
                     'avbase',
                     'sougouwiki',
                     'javdatabase',
-                    'avwiki_perfect'
+                    'avwiki_perfect',
+                    'javstash',
+                    'stashdb'
                 ]
             },
             type: 'array',
@@ -10636,7 +10638,8 @@ export const HotSettingsSchema = {
                         'mgstage',
                         'dmm',
                         'javdb',
-                        'javbus'
+                        'javbus',
+                        'javstash'
                     ],
                     censored: [
                         'official',
@@ -10656,7 +10659,8 @@ export const HotSettingsSchema = {
                         'javlibrary',
                         'javbus',
                         'javdb',
-                        'hmv'
+                        'hmv',
+                        'javstash'
                     ],
                     chinese: [
                         'iqqtv',
@@ -10689,12 +10693,14 @@ export const HotSettingsSchema = {
                         'javdb',
                         'javbus',
                         'avsox',
-                        'freejavbt'
+                        'freejavbt',
+                        'javstash'
                     ],
                     western: [
                         'theporndb',
                         'javdb',
-                        'freejavbt'
+                        'freejavbt',
+                        'stashdb'
                     ]
                 },
                 preferred_sites: {
@@ -11564,6 +11570,31 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: true
                     },
+                    javstash: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        exit_region: 'any',
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        max_concurrency: 1,
+                        official_routes: {},
+                        on_demand: false,
+                        on_demand_late: false,
+                        proxy_exits: [],
+                        rate_limit: 0.6666666666666666,
+                        rate_limit_scope: 'site',
+                        route_by_number: true,
+                        sticky_exit: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     javtrailers: {
                         browser_backend: [],
                         cookie: {},
@@ -11924,6 +11955,31 @@ export const HotSettingsSchema = {
                         use_browser: 'auto',
                         use_proxy: false
                     },
+                    stashdb: {
+                        browser_backend: [],
+                        cookie: {},
+                        cookie_expires: {},
+                        exit_region: 'any',
+                        extra_number_prefixes: [],
+                        fallback_route: true,
+                        jitter_seconds: 0,
+                        languages: [
+                            'zh',
+                            'ja',
+                            'en'
+                        ],
+                        max_concurrency: 1,
+                        official_routes: {},
+                        on_demand: false,
+                        on_demand_late: false,
+                        proxy_exits: [],
+                        rate_limit: 0.6666666666666666,
+                        rate_limit_scope: 'site',
+                        route_by_number: true,
+                        sticky_exit: true,
+                        use_browser: 'auto',
+                        use_proxy: true
+                    },
                     surugaya: {
                         browser_backend: [],
                         cookie: {},
@@ -12261,7 +12317,9 @@ export const HotSettingsSchema = {
                     'avwiki_perfect',
                     'sougouwiki',
                     'theporndb',
-                    'javdb'
+                    'javdb',
+                    'javstash',
+                    'stashdb'
                 ],
                 image_sites: [
                     'gfriends'
@@ -28535,6 +28593,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28548,6 +28607,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -28603,6 +28663,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28616,6 +28677,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -28689,6 +28751,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28702,6 +28765,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -28757,6 +28821,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28770,6 +28835,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -28880,6 +28946,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28893,6 +28960,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -28948,6 +29016,7 @@ export const ScrapingConfigSchema = {
                         'javdatabase',
                         'javdb',
                         'javlibrary',
+                        'javstash',
                         'javtrailers',
                         'kin8',
                         'local_nfo',
@@ -28961,6 +29030,7 @@ export const ScrapingConfigSchema = {
                         'prestige',
                         'r18dev',
                         'sougouwiki_film',
+                        'stashdb',
                         'surugaya',
                         'theporndb',
                         'waap',
@@ -31118,7 +31188,32 @@ export const SiteConfigSchema = {
                 '/network.proxy_exits.*.url'
             ],
             'x-visible-keys': [
-                'theporndb'
+                'theporndb',
+                'javstash',
+                'stashdb'
+            ]
+        },
+        api_user: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Api User',
+            description: '站点账号的用户名; 写入请求的 User-Agent (stash-box 站点规则要求)',
+            'x-secret': true,
+            'x-secret-bound-to': [
+                'base_url',
+                '/network.proxy',
+                '/scraping.site_config.*.proxy',
+                '/network.proxy_exits.*.url'
+            ],
+            'x-visible-keys': [
+                'javstash',
+                'stashdb'
             ]
         },
         login_username: {
@@ -31341,10 +31436,12 @@ export const SiteConfigSchema = {
             },
             type: 'array',
             title: 'Proxy Exits',
-            description: '该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary 一个账号固定一个出口, 只能选一个',
+            description: '该站点直连 HTTP 请求用的出口 (有序): 出口名、direct (直连)、global (全局代理)、@pool (池里全部可用出口). 留空 = 沿用「使用代理 / 专用代理」, 无账号站另看「默认出口」. 填了之后「使用代理 / 专用代理」对直连 HTTP 不再生效; 浏览器渲染与 solver 不走出口池. javdb / javlibrary / javstash / stashdb 一个账号固定一个出口, 只能选一个',
             'x-single-keys': [
                 'javdb',
-                'javlibrary'
+                'javlibrary',
+                'javstash',
+                'stashdb'
             ],
             'x-widget': 'ProxyExitPicker'
         },
@@ -31694,6 +31791,7 @@ export const SiteNameSchema = {
         'javdatabase',
         'javdb',
         'javlibrary',
+        'javstash',
         'javtrailers',
         'kin8',
         'local_nfo',
@@ -31709,6 +31807,7 @@ export const SiteNameSchema = {
         'r18dev',
         'sougouwiki',
         'sougouwiki_film',
+        'stashdb',
         'surugaya',
         'theporndb',
         'waap',

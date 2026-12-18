@@ -258,8 +258,8 @@ class TestMidv023SameNumberOldFilm:
 class TestActorProfile:
     def test_registered_after_the_existing_sources(self) -> None:
         names = [cls.profile().name for cls in actor_registry.classes()]
-        # (fork) avwiki_perfect 之后又追加了一个演员来源: javdatabase 是倒数第二.
-        assert names[-2:] == [SiteName.JAVDATABASE, SiteName.AVWIKI_PERFECT]
+        # (fork) 之后又追加了 avwiki_perfect 与 stash-box 两站.
+        assert names[-4:] == [SiteName.JAVDATABASE, SiteName.AVWIKI_PERFECT, SiteName.JAVSTASH, SiteName.STASHDB]
         assert actor_registry.get(SiteName.JAVDATABASE) is JavDatabaseActorCrawler
 
     def test_capabilities(self) -> None:

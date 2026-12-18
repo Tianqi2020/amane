@@ -23,8 +23,8 @@
 | uncensored | 无碼专站在前, 有独立无碼区的索引在后 | — |
 | fc2 | 官方电子市场 → 专用索引 → javdb 分类 → BT 与在线看索引 | fc2club (跳转镜像不稳定) |
 | chinese | 有國產区的中文站第一, 综合 / BT 兜底 | javdb 当第一源 |
-| amateur | MGS 第一; FANZA 有素人频道; javbus 首页能见到 `300MIUM-*` | — |
-| western | TPDB 第一 (需 token 才真正请求); 有歐美分类的索引排在链尾 | javbus 欧美域 (目录空); 不实现该域爬虫 |
+| amateur | MGS 第一; FANZA 有素人频道; javbus 首页能见到 `300MIUM-*`; 链尾是 JAVStash | — |
+| western | TPDB 第一 (需 token 才真正请求); 有歐美分类的索引排在链尾, 其后是 StashDB (需 key 与用户名) | javbus 欧美域 (目录空); 不实现该域爬虫 |
 | hentai | getchu 对路径关键词分类的里番第一; DMM 动画 / 同人; javdb 兜底 | getchu 商品是数字 id 不是 JAV 番号, 仅因路径分类而纳入此链 |
 
 ## 综合索引
@@ -82,6 +82,8 @@
 - **mousouzoku-av.com** (妄想族 / エマニエル / AVS collector's 三集团, 数百个厂牌共用) — `/works/detail/<小写品番无横线>/`, UTF-8; 不存在回 `302 → /404.html`, 不跟随重定向, 当未命中. 无导演、无系列; studio 取メーカー栏 (厂牌名). 封面 `…/<品番>pl.jpg` 是横版全封写 thumb, 剧照 `jp-NN.jpg`, 预告取 `data-movie-path` 的 DMM mp4 文件地址. 页面品番带 DMM 式前缀 (`33dpmx001`), 番号以地址里的写法为准.
 - **aurora-pro.com** (オーロラプロジェクト・アネックス) — 年龄确认是两步会话 (同 giga): 请求 `/-/index/p/answer_yes=1/` 第一次只下发未确认的 `apse`, 带着它再请求一次才换到确认, 之后商品页才是正文; 否则商品页回 200 的年龄页 (`<title>` 含「年齢確認」). 会话是站点侧状态, 请求串行. 详情 `/shop/-/product/p/goods_id=<大写品番带横杠>/`, 不存在回 200 的「実行に失敗しました」页. 封面 `rsc.aurora-pro.com/rsc/imgs/pkg/<小写>/<小写>_open_xl.jpg` 是横版全封写 thumb; 剧照地址不在详情页内, 不写. 该站真实作品页文案不适合入库, 测试夹具是手作的最小页面 (只复刻 DOM 结构, 值虚构).
 - 片商官网 (deeps / gloryquest / mousouzoku / aurora / waap) 共用同一道认错片防护: 站点可能把入参转到相近番号的另一部, 因此详情页自报的品番 (去掉开头数字段与补零后的前缀 + 数值, `parsing.prefix_digits`) 须与请求一致, 不一致或解析不到都当未命中 (返回 `None` 并记 warning). waap 的检索已按 itemcode 核对, 详情页再核一次; nagae 在检索阶段逐个候选核对.
+
+**javstash.org / stashdb.org** (stash-box, GraphQL) — JAVStash 排在 censored / amateur / uncensored 链尾, StashDB 排在 western 链尾; 需 `api_token` 与 `api_user`, 缺任一项不发请求. 只提供标题、发行日、片长、片商、导演、标签与出演者 (含该片署名), 不取简介与图片. 规则与接口坑见 [crawlers.md](crawlers.md)「stash-box 来源」.
 
 **hmv.co.jp** (HMV&BOOKS online, 零售站) — censored 默认表的最后一位, 低覆盖的兜底. 默认开 `on_demand` (用户 12-15 定兜底; 默认值机制与 javdb / javlibrary 同, `_SITE_DEFAULTS_FILL_MISSING`): 前面的来源缺字段或没结果、且有可比参照时才在第三段请求, 不是每部都请求; 默认每 2 秒一次, 关掉「按需抓取」即每部都请求. 不是 `RESCUE` 兜底来源. 年龄确认 cookie 写在 profile, 空壳页按 `AGE_VERIFICATION` 失败 (不是未命中); 检索须去掉番号短横线, 商品页「カタログNo」与番号相同才采用; 不取 studio / publisher (站内片商栏是 HMV 的发行商); robots.txt 禁 `/async/`; 细节见 `sites/hmv.py` 的模块注释. 演员: 自成站点组 (`actor_merge.site_group` 默认按站名), 名单合并里只当一票, 多出的人要第二个独立站点组也给出才补入; 只有链上没有别的来源给演员时它才是主选名单.
 
