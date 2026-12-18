@@ -18,6 +18,10 @@
 
 外部贡献必须遵守 [`AI_POLICY.md`](AI_POLICY.md). PR 须经人工 review, 并按该政策披露 AI 使用程度.
 
+(fork) 本仓库公开:
+- 提交说明、PR、代码、测试、夹具与文档禁止出现个人信息 (本机路径与用户名、局域网地址、NAS 共享名与媒体库名、账号、邮箱), 示例一律使用中性值. PR 正文不写 Requested by 行.
+- 历史已改写以去除个人信息. 改写前的克隆与分支禁止 merge 进当前历史, 只能把自己的提交 cherry-pick 到当前 main 上; [`history-guard.yml`](.github/workflows/history-guard.yml) 对带旧历史的 PR 报错.
+
 ## 远程操作
 
 **所有影响远程仓库的变更必须经用户明确批准后才能执行.** 例如 push、合并 PR、回复 Issue、发表评论.
