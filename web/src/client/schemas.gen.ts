@@ -23333,6 +23333,83 @@ export const PerformerFlagSyncResultSchema = {
     title: 'PerformerFlagSyncResult'
 } as const;
 
+export const PinnedUrlItemSchema = {
+    properties: {
+        site: {
+            type: 'string',
+            title: 'Site'
+        },
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        },
+        in_use: {
+            type: 'boolean',
+            title: 'In Use'
+        }
+    },
+    type: 'object',
+    required: [
+        'site',
+        'url',
+        'created_at',
+        'updated_at',
+        'in_use'
+    ],
+    title: 'PinnedUrlItem'
+} as const;
+
+export const PinnedUrlRequestSchema = {
+    properties: {
+        url: {
+            type: 'string',
+            maxLength: 2048,
+            minLength: 1,
+            title: 'Url'
+        }
+    },
+    type: 'object',
+    required: [
+        'url'
+    ],
+    title: 'PinnedUrlRequest'
+} as const;
+
+export const PinnedUrlsResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/PinnedUrlItem'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        pinnable_sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Pinnable Sites'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'pinnable_sites'
+    ],
+    title: 'PinnedUrlsResponse'
+} as const;
+
 export const PlaceholderAutoUndoRequestSchema = {
     properties: {
         rule: {
