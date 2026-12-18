@@ -10,7 +10,7 @@ from amane.crawlers.http import HttpClient
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.sites.dmm import Category, DmmCrawler, _parse_category
 from amane.crawlers.sites.dmm_variant_stills import merge_variant_stills, variant_urls
-from amane.net.errors import SourceError
+from amane.net.errors import FailureReason, SourceError
 
 _DIG = "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid={}/"
 _MONO = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid={}/"
@@ -79,7 +79,7 @@ def _crawler(urls: list[str], merge: bool | None) -> tuple[DmmCrawler, list[str]
     async def scrape(url: str, _options: object) -> MediaMetadata | None:
         scraped.append(url)
         if url == VOL_B:
-            raise SourceError("boom")
+            raise SourceError(FailureReason.TIMEOUT)
         return _PAGES[url]
 
     crawler._search_urls = search  # type: ignore[method-assign]
