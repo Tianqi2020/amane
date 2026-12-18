@@ -45,6 +45,8 @@ import { isOneOf } from "@/lib/exhaustive";
 import { MEDIA_FILE_STATUSES, MEDIA_SORT_FIELDS, SORT_ORDERS } from "@/lib/exhaustive-maps";
 import { useUIStore } from "@/stores/ui";
 import { EnumToggle } from "@/components/common/enum-toggle";
+import { OriginCrumb } from "@/components/common/origin-crumb";
+import { originSearchParam } from "@/lib/origin";
 
 const STATUS_FILTER_VALUES = ["", ...MEDIA_FILE_STATUSES] as const;
 
@@ -54,6 +56,8 @@ const libraryDetailSearchSchema = z.object({
   sort_by: z.enum(MEDIA_SORT_FIELDS).optional(),
   order: z.enum(SORT_ORDERS).optional(),
   page: z.coerce.number().int().min(1).catch(1).default(1),
+  /** (fork) 从影片详情等页点进来时的来处, 返回链接指回那里. */
+  from: originSearchParam,
 });
 
 export const Route = createFileRoute("/libraries/$libraryId")({
@@ -62,8 +66,11 @@ export const Route = createFileRoute("/libraries/$libraryId")({
   component: LibraryDetailPage,
 });
 
-function BackLink() {
+function BackLink({ from }: { from?: string }) {
   const { t } = useTranslation("library");
+  if (from != null) {
+    return <OriginCrumb from={from} fallbackTo="/libraries" fallbackLabel={t("backToList")} />;
+  }
   return (
     <Link to="/libraries" style={{ textDecoration: "none" }}>
       <Anchor
@@ -193,7 +200,7 @@ function LibraryDetailPage() {
     return (
       <Stack align="center" justify="center" mih="40vh" gap="xs">
         <Text fw={600}>{t("invalidId")}</Text>
-        <BackLink />
+        <BackLink from={search.from} />
       </Stack>
     );
   }
@@ -202,7 +209,7 @@ function LibraryDetailPage() {
     return (
       <Stack align="center" justify="center" mih="40vh" gap="xs">
         <Text fw={600}>{t("notFound")}</Text>
-        <BackLink />
+        <BackLink from={search.from} />
       </Stack>
     );
   }
@@ -235,7 +242,7 @@ function LibraryDetailPage() {
         fill
         title={
           <Stack gap={4}>
-            <BackLink />
+            <BackLink from={search.from} />
             <Title order={2}>{library.name}</Title>
             <Text size="xs" c="dimmed" ff="monospace" truncate="end">
               {library.path}

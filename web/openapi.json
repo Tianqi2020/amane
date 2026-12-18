@@ -4450,6 +4450,98 @@
         }
       }
     },
+    "/api/facet-dedup-reviews/batch-suggestions": {
+      "get": {
+        "tags": [
+          "facet-dedup-reviews"
+        ],
+        "summary": "Get Batch Suggestions",
+        "description": "建议批量确认: 已有大模型裁决、把握度达到门槛 (``facet_dedup.batch_confirm_threshold``, 默认 0.9) 的待审组, 单独列出; 一键确认见 ``POST /batch-confirm``.",
+        "operationId": "get_batch_suggestions",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FacetKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FacetDedupBatchSuggestions"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/facet-dedup-reviews/batch-confirm": {
+      "post": {
+        "tags": [
+          "facet-dedup-reviews"
+        ],
+        "summary": "Batch Confirm",
+        "description": "把「建议批量确认」里的组按各自的建议名一次合并 (逐组走与 ``/merge`` 相同的路径, 同样排 NFO 同步、每组可单独撤销).\n\n``ids`` 给出时只处理其中仍是建议批量确认项的组; 某一组失败 (名字已变等) 不影响别的组, 记进 ``failed`` 留在待审里.",
+        "operationId": "batch_confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FacetDedupBatchConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FacetDedupBatchConfirmResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/facet-dedup-reviews/{review_id}/sources": {
       "get": {
         "tags": [
@@ -4466,6 +4558,18 @@
             "schema": {
               "type": "integer",
               "title": "Review Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
             }
           }
         ],
@@ -4747,6 +4851,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CostarListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costars/groups": {
+      "get": {
+        "tags": [
+          "costars"
+        ],
+        "summary": "List Costar Groups",
+        "description": "待审共演按演员名归组 (影片数多的在前): 一组一个操作, 见 ``POST /groups/decide``.",
+        "operationId": "list_costar_groups",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostarGroupListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/costars/groups/decide": {
+      "post": {
+        "tags": [
+          "costars"
+        ],
+        "summary": "Decide Costar Group",
+        "description": "整组采纳 / 驳回: 这个名字的所有待审记录一起处理 (与逐条 adopt / revoke 同一路径, 同样不改名单, 重刮才生效).",
+        "operationId": "decide_costar_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CostarGroupDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostarGroupDecisionResponse"
                 }
               }
             }
@@ -7298,6 +7466,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnmaskRecordListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/unmask-records/groups": {
+      "get": {
+        "tags": [
+          "unmask-records"
+        ],
+        "summary": "List Unmask Groups",
+        "description": "待审的打码处按「打码字 + 候选写法」归组 (处数多的在前): 一组一个操作, 见 ``POST /groups/resolve``.",
+        "operationId": "list_unmask_groups",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmaskGroupListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/unmask-records/groups/resolve": {
+      "post": {
+        "tags": [
+          "unmask-records"
+        ],
+        "summary": "Resolve Unmask Group",
+        "description": "整组一次判定: 同一组里每一处都按同一个选择写人工判定 (第二层, 只追加, 与逐条判定同一路径), 并给涉及的影片排一次刮削.\n\n``fill`` 必须是组的候选写法之一.",
+        "operationId": "resolve_unmask_group",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnmaskGroupResolveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnmaskGroupResolveResponse"
                 }
               }
             }
@@ -18313,6 +18545,9 @@
             "title": "Failure Pause Threshold",
             "default": 5
           },
+          "corner_window": {
+            "$ref": "#/components/schemas/CornerWindowConfig"
+          },
           "failure_pause_minutes": {
             "type": "integer",
             "maximum": 1440.0,
@@ -19201,6 +19436,69 @@
         ],
         "title": "CookieTestResponse"
       },
+      "CornerAnchor": {
+        "type": "string",
+        "enum": [
+          "bottom_right",
+          "bottom_left",
+          "top_right",
+          "top_left"
+        ],
+        "title": "CornerAnchor",
+        "description": "(fork) 「角落小窗」(过 Cloudflare 验证时临时开的小浏览器窗口) 贴主屏工作区的哪个角."
+      },
+      "CornerWindowConfig": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sites"
+          },
+          "anchor": {
+            "$ref": "#/components/schemas/CornerAnchor",
+            "default": "bottom_right"
+          },
+          "width": {
+            "type": "integer",
+            "maximum": 1600.0,
+            "minimum": 360.0,
+            "title": "Width",
+            "default": 680
+          },
+          "height": {
+            "type": "integer",
+            "maximum": 1200.0,
+            "minimum": 300.0,
+            "title": "Height",
+            "default": 520
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "maximum": 600.0,
+            "minimum": 20.0,
+            "title": "Timeout Seconds",
+            "default": 90
+          },
+          "idle_minutes": {
+            "type": "integer",
+            "maximum": 240.0,
+            "minimum": 0.0,
+            "title": "Idle Minutes",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CornerWindowConfig",
+        "description": "(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),\n让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料."
+      },
       "CostarDecisionResponse": {
         "properties": {
           "id": {
@@ -19289,6 +19587,144 @@
         ],
         "title": "CostarEntry",
         "description": "名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``)."
+      },
+      "CostarGroup": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "films": {
+            "items": {
+              "$ref": "#/components/schemas/CostarGroupFilm"
+            },
+            "type": "array",
+            "title": "Films"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "count",
+          "reasons",
+          "groups",
+          "films"
+        ],
+        "title": "CostarGroup",
+        "description": "待审共演按演员归组: 同一个名字出现在几部片里, 一次采纳 / 驳回处理整组."
+      },
+      "CostarGroupDecisionRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "adopt",
+              "revoke"
+            ],
+            "title": "Action"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "action"
+        ],
+        "title": "CostarGroupDecisionRequest"
+      },
+      "CostarGroupDecisionResponse": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "adopt",
+              "revoke"
+            ],
+            "title": "Action"
+          },
+          "records": {
+            "type": "integer",
+            "title": "Records"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action",
+          "records"
+        ],
+        "title": "CostarGroupDecisionResponse"
+      },
+      "CostarGroupFilm": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "record_id": {
+            "type": "integer",
+            "title": "Record Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "number",
+          "record_id"
+        ],
+        "title": "CostarGroupFilm"
+      },
+      "CostarGroupListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CostarGroup"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "CostarGroupListResponse"
       },
       "CostarItem": {
         "properties": {
@@ -21200,6 +21636,103 @@
           "director"
         ]
       },
+      "FacetDedupBatchConfirmRequest": {
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FacetKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "只处理这一类; 空表示全部分类"
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ids",
+            "description": "只确认这几组 (须是当前的建议批量确认项); 空表示全部"
+          },
+          "reorganize": {
+            "type": "boolean",
+            "title": "Reorganize",
+            "description": "同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "FacetDedupBatchConfirmRequest"
+      },
+      "FacetDedupBatchConfirmResponse": {
+        "properties": {
+          "merged": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Merged"
+          },
+          "failed": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Failed"
+          },
+          "sync_task_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Sync Task Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "merged",
+          "failed",
+          "sync_task_ids"
+        ],
+        "title": "FacetDedupBatchConfirmResponse"
+      },
+      "FacetDedupBatchSuggestions": {
+        "properties": {
+          "threshold": {
+            "type": "number",
+            "title": "Threshold"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FacetDedupReviewItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "threshold",
+          "total",
+          "items"
+        ],
+        "title": "FacetDedupBatchSuggestions",
+        "description": "「建议批量确认」: 大模型给过建议名、把握程度达到门槛的待审组."
+      },
       "FacetDedupConfig": {
         "properties": {
           "min_confidence": {
@@ -21209,6 +21742,14 @@
             "title": "Min Confidence",
             "description": "大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认",
             "default": 0.8
+          },
+          "batch_confirm_threshold": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Batch Confirm Threshold",
+            "description": "冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 (按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看",
+            "default": 0.9
           },
           "auto_merge": {
             "type": "boolean",
@@ -21817,6 +22358,14 @@
             },
             "type": "object",
             "title": "Inferred Sources"
+          },
+          "films": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNameFilmItem"
+            },
+            "type": "array",
+            "title": "Films",
+            "default": []
           }
         },
         "type": "object",
@@ -27924,6 +28473,7 @@
             "$ref": "#/components/schemas/FacetDedupConfig",
             "default": {
               "min_confidence": 0.8,
+              "batch_confirm_threshold": 0.9,
               "auto_merge": true,
               "sync_nfo": true,
               "actor_name_check": true,
@@ -28004,6 +28554,17 @@
               "browser": {
                 "backend": [],
                 "challenge_reprobe_minutes": 10,
+                "corner_window": {
+                  "anchor": "bottom_right",
+                  "enabled": true,
+                  "height": 520,
+                  "idle_minutes": 0,
+                  "sites": [
+                    "javlibrary"
+                  ],
+                  "timeout_seconds": 90,
+                  "width": 680
+                },
                 "failure_pause_minutes": 30,
                 "failure_pause_threshold": 5,
                 "solver_concurrency": 2,
@@ -36955,7 +37516,7 @@
               }
             ],
             "title": "Kinds",
-            "description": "要处理的种类 (actor / director / tag / studio / publisher / series); 缺省为全部"
+            "description": "要处理的种类 (actor / director / tag / studio / publisher (发行商 / 厂牌) / series); 缺省为全部"
           }
         },
         "type": "object",
@@ -36990,6 +37551,18 @@
             ],
             "title": "Backup",
             "description": "删除前生成的数据库备份路径; dry_run 时为空"
+          },
+          "archive": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive",
+            "description": "被删实体的整行留档 (jsonl, 每行一个实体, 可据此追溯或重建); dry_run 时为空"
           }
         },
         "type": "object",
@@ -51809,6 +52382,189 @@
         ],
         "title": "UnmaskDecisionView",
         "description": "一条当前有效的人工判定."
+      },
+      "UnmaskGroup": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "masked": {
+            "type": "string",
+            "title": "Masked"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Options"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reasons"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "films": {
+            "items": {
+              "$ref": "#/components/schemas/UnmaskGroupFilm"
+            },
+            "type": "array",
+            "title": "Films"
+          },
+          "sample_contexts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sample Contexts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "masked",
+          "options",
+          "suggestion",
+          "reasons",
+          "count",
+          "films",
+          "sample_contexts"
+        ],
+        "title": "UnmaskGroup",
+        "description": "待审的打码处按「打码字 + 候选写法」归成一组: 同一组里的处候选相同, 一次填同一个字就全部处理."
+      },
+      "UnmaskGroupFilm": {
+        "properties": {
+          "metadata_id": {
+            "type": "integer",
+            "title": "Metadata Id"
+          },
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "record_id": {
+            "type": "integer",
+            "title": "Record Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata_id",
+          "number",
+          "record_id"
+        ],
+        "title": "UnmaskGroupFilm"
+      },
+      "UnmaskGroupListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnmaskGroup"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "UnmaskGroupListResponse"
+      },
+      "UnmaskGroupResolveRequest": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "action": {
+            "$ref": "#/components/schemas/UnmaskDecisionAction"
+          },
+          "fill": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fill"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "rescrape": {
+            "type": "boolean",
+            "title": "Rescrape",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "action"
+        ],
+        "title": "UnmaskGroupResolveRequest"
+      },
+      "UnmaskGroupResolveResponse": {
+        "properties": {
+          "records": {
+            "type": "integer",
+            "title": "Records"
+          },
+          "spans": {
+            "type": "integer",
+            "title": "Spans"
+          },
+          "failed": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Failed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "records",
+          "spans",
+          "failed"
+        ],
+        "title": "UnmaskGroupResolveResponse"
       },
       "UnmaskMethod": {
         "type": "string",
