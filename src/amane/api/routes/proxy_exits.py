@@ -78,5 +78,7 @@ async def get_exit_status(runtime: RuntimeDep) -> ExitStatusResponse:
     return ExitStatusResponse(
         exits=[ExitStatusItem(**row) for row in health.snapshot()],
         buckets=[BucketStatusItem(**asdict(b)) for b in health.extra(BUCKET_STATS_KEY, BucketStats).snapshot()],
-        rate_headers=[RateHeaderItem(**asdict(r)) for r in health.extra(RATE_HEADERS_KEY, RateHeaderTracker).snapshot()],
+        rate_headers=[
+            RateHeaderItem(**asdict(r)) for r in health.extra(RATE_HEADERS_KEY, RateHeaderTracker).snapshot()
+        ],
     )

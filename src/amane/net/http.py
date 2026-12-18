@@ -4,14 +4,11 @@
 """
 
 import asyncio
-import math
 import random
 import re
 import time
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
-from datetime import UTC
-from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from urllib.parse import urljoin
 from uuid import uuid4
@@ -29,7 +26,8 @@ from ..concurrency.priority import PrioritySemaphore  # (fork) 限速门前按�
 from .egress import EgressPolicy, ensure_http_scheme
 from .errors import FailureKind, FailureReason, RequestError, RequestFailure, SourceError, classify_block
 from .exit_errors import ExitsUnavailable  # (fork) 代理池
-from .rate_headers import RateHeaderTracker, parse_retry_after  # noqa: F401 (parse_retry_after 在此再导出)
+from .host_exclusive import HostExclusive  # (fork) 独占段
+from .rate_headers import RateHeaderTracker, parse_retry_after
 from .recording import emit_response, get_bound_http_recorder, skip_body_recording
 from .site_session import ACCOUNT_SUSPENDED_DETAIL, last_send_seq, response_set_cookies
 
@@ -508,6 +506,9 @@ class WebClient:
         self.exit_router = exit_router  # (fork)
         self._buckets = bucket_stats  # (fork)
         self._rate_headers = rate_headers  # (fork)
+        self.host_exclusive = (
+            HostExclusive()
+        )  # (fork) 同主机的独占段 (JavLibrary 打开详情页后立即写入): 见 ``net/host_exclusive.py``
         self._sessions = sessions
         self._proxy = proxy
         self._proxy_overrides = dict(proxy_overrides or {})
@@ -703,7 +704,12 @@ class WebClient:
             url, RequestFailure(kind=FailureKind.CURL, message=f"重定向超过 {egress.max_redirects} 跳", permanent=True)
         )
 
-    async def _send(
+    async def _send(self, method: HttpMethod, url: str, **kwargs: Any) -> Response:
+        """单次请求 (含重试): 先过该主机的独占段 (别的任务在独占段里时等它结束), 再交给 ``_send_attempts``."""
+        async with self.host_exclusive.shared(httpx.URL(url).host):
+            return await self._send_attempts(method, url, **kwargs)
+
+    async def _send_attempts(
         self,
         method: HttpMethod,
         url: str,
@@ -814,7 +820,9 @@ class WebClient:
                         verify=self.verifies_tls(host),
                     )
                 self._observe_cookies(url, issued, resp)
-                if self._rate_headers is not None and host:  # (fork) 记各站点响应头里的限速信息 (没有这些头的站什么都不记)
+                if (
+                    self._rate_headers is not None and host
+                ):  # (fork) 记各站点响应头里的限速信息 (没有这些头的站什么都不记)
                     self._rate_headers.observe(host, exit_name or "direct", resp.status_code, resp.headers)
                 extra_ok = ok_statuses or frozenset()
                 if (

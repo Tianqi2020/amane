@@ -717,7 +717,9 @@ async def load_actor_identity(repo: Any, names: Collection[str]) -> dict[str, Ac
     只有 CONFIRMED 级的变性者标记才算受保护 (NAME_ONLY 只凭名字猜, 不能拿来留住男演员); 无歧义的再查资料站是否确认性别 (男演员去人要它, 官方名单里的人查不查得到也看它)."""
     found = await repo.actor_entities_with_ambiguity(names)
     # 不止男演员: 同号撞角色名时, 官方名单里的人「查不到」要靠资料站有没有证实过他 (任何性别) 来判 (``actor_merge._verified_person``)
-    confirmed = await repo.actor_gender_confirmed_names([name for name, (_, _, ambiguous) in found.items() if not ambiguous])
+    confirmed = await repo.actor_gender_confirmed_names(
+        [name for name, (_, _, ambiguous) in found.items() if not ambiguous]
+    )
     flagged = {
         actor_id
         for actor_id, flag in (

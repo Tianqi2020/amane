@@ -54,6 +54,7 @@ def parse_retry_after(value: str | None, *, now: float | None = None) -> float |
             return None
     return seconds if math.isfinite(seconds) and seconds > 0 else None
 
+
 RATE_HEADERS_KEY = "rate_headers"
 """``ExitHealth.extra`` 里的名字 (会话级, 热重载保留, 重启清零)."""
 
