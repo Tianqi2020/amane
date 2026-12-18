@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal, cast
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from ...db.actor_overview import OverviewSource, display_overview, overview_source, overview_status
@@ -22,6 +22,7 @@ from ...db.repo_types import ActorBrowseItem, ActorBrowseParams, ActorPersonFiel
 from ...enums import MetadataField
 from ...handlers import ActorOverviewTranslatePayload, ActorScrapePayload
 from ...media import manual_crop_image
+from ...media.user_import import import_upload
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
 from ...utils.collections import unique_ids
 from ...utils.dates import normalize_calendar_date
@@ -377,6 +378,30 @@ async def crop_actor_avatar(
     if updated is None:
         raise HTTPException(status_code=404, detail="演员不存在")
     logger.info("actor avatar cropped", actor_id=actor_id, box=box, rotation=req.rotation, image_url=cropped_url)
+    return await _detail_response(repo, updated)
+
+
+@router.post("/{actor_id}/image")
+async def import_actor_image(
+    actor_id: int,
+    file: Annotated[UploadFile, File(description="图片文件")],
+    repo: RepoDep,
+    runtime: RuntimeDep,
+) -> ActorResponse:
+    """手动导入头像 (本 fork): 存为用户原件, 前插为主图并加用户锁, 原有的图保留在后面."""
+    actor = await repo.get_actor(actor_id)
+    if actor is None:
+        raise HTTPException(status_code=404, detail="演员不存在")
+    try:
+        url = await import_upload(runtime.resource_store, file, kind="actor")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    updated = await repo.update_actor(
+        actor_id, mode=WriteMode.MANUAL, image_urls=list(dict.fromkeys([url, *(actor.image_urls or [])]))
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="演员不存在")
+    logger.info("actor image imported", actor_id=actor_id, image_url=url)
     return await _detail_response(repo, updated)
 
 
