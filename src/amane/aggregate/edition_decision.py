@@ -28,6 +28,7 @@ from ..crawlers.editions import (
     url_format_kind,
 )
 from ..crawlers.models import MediaMetadata
+from .actor_merge import site_group
 from .identity import parse_date
 from .release_dates import has_reissue_suffix
 
@@ -177,6 +178,32 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
     return kinds
 
 
+SOLE_STANDARD_MAX_GAP = 2.0  # 分钟
+
+
+def _kind_by_runtime(
+    minutes: float, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
+) -> EditionKind | None:
+    """文件片长与某个非普通版 (特典版 / 分段版) 快照的片长在容差内吻合, 且只有这一个版次吻合时返回它.
+
+    普通版只剩一个来源时更严: 文件与该版片长相差不得超过 ``SOLE_STANDARD_MAX_GAP`` 分钟 (只有一票的普通版片长撑不起宽容差,
+    被剪短的文件恰好落在分段版片长附近不能因此判成分段版)."""
+    # 「只有一个普通版来源」按独立站点组数 (同源的站只算一组: r18dev 的各语言、dmm 与 r18dev), 旧 NFO 不是来源
+    standard_groups = {
+        site_group(k) for k, d in _evidence(snapshots).items() if kinds.get(k) is EditionKind.STANDARD and d.runtime
+    }
+    sole = len(standard_groups) == 1
+    hits: set[EditionKind] = set()
+    for kind in (EditionKind.SPECIAL, EditionKind.SPLIT):
+        runtimes = [d.runtime for k, d in snapshots.items() if kinds.get(k) is kind and d.runtime]
+        if not runtimes:
+            continue
+        gap = abs(minutes - (reference := median(runtimes)))
+        if gap <= (min(_tolerance(reference), SOLE_STANDARD_MAX_GAP) if sole else _tolerance(reference)):
+            hits.add(kind)
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
 def file_kind(
     facts: EditionFacts, kinds: Mapping[str, EditionKind], snapshots: Mapping[str, MediaMetadata]
 ) -> tuple[EditionKind | None, str]:
@@ -193,6 +220,12 @@ def file_kind(
             return EditionKind.SPECIAL, "file_duration"
         if gap < -max(_tolerance(reference), reference * 0.1):
             return EditionKind.SPLIT, "file_duration"
+        if abs(gap) > _tolerance(reference):
+            # 与普通版差得不够 10% 又超出容差 (SDDE-733: 文件 164 分, 普通版 149 分): 看文件与哪一版快照的片长更吻合.
+            # 只剩一个普通版快照时 (别的站这次没取到) 光比普通版判不出, 但特典版 / 分段版的快照常有各自的片长.
+            matched = _kind_by_runtime(minutes, kinds, snapshots)
+            if matched is not None:
+                return matched, "file_duration_kind"
     if EditionKind.REMASTER in available:
         earliest = _earliest(snapshots)
         if facts.height:
