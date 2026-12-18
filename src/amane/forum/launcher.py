@@ -24,7 +24,7 @@ import structlog
 from ..enums import ForumWindowMode
 from ..net.browser import playwright_proxy
 from ..net.login_window import BROWSER_PREFS
-from .offscreen import CORNER_HEIGHT, CORNER_WIDTH, corner_position, guarded, primary_work_area
+from .offscreen import DEFAULT_CORNER, CornerSpec, corner_position, guarded, primary_work_area
 
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
@@ -88,7 +88,7 @@ def write_window_position(
 
 
 def startup_window(
-    mode: ForumWindowMode, platform: str | None = None
+    mode: ForumWindowMode, platform: str | None = None, corner: CornerSpec = DEFAULT_CORNER
 ) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
     """启动时写进 xulstore 的 ``(位置, 大小)``: ``offscreen`` + Windows 是主屏工作区右下角与 680x520 (读不到工作区就不写位置);
     ``offscreen`` + 其它系统没有守护, 写 -32000; ``visible`` 清掉位置并写回 1280x800 (登录窗口也用它); 其余清掉位置."""
@@ -101,7 +101,7 @@ def startup_window(
     area = primary_work_area()
     if area is None:
         return None, None
-    return corner_position(area), (CORNER_WIDTH, CORNER_HEIGHT)
+    return corner_position(area, corner.width, corner.height, corner.anchor), (corner.width, corner.height)
 
 
 def camoufox_options(profile_dir: Path, options: ForumLaunchOptions, *, display: bool) -> dict[str, Any]:
@@ -123,14 +123,18 @@ def camoufox_options(profile_dir: Path, options: ForumLaunchOptions, *, display:
     return result
 
 
-def launch_camoufox(profile_dir: Path, options: ForumLaunchOptions) -> AbstractAsyncContextManager[Any]:
+def launch_camoufox(
+    profile_dir: Path, options: ForumLaunchOptions, corner: CornerSpec = DEFAULT_CORNER
+) -> AbstractAsyncContextManager[Any]:
     from camoufox.async_api import AsyncCamoufox
 
     if options.window_mode is not ForumWindowMode.HEADLESS:
-        position, size = startup_window(options.window_mode)
+        position, size = startup_window(options.window_mode, corner=corner)
         write_window_position(profile_dir, position=position, size=size)
     browser = cast(
         "AbstractAsyncContextManager[Any]",
         AsyncCamoufox(**camoufox_options(profile_dir, options, display=has_display())),
     )
-    return guarded(browser, profile_dir, options.window_mode, gate=options.gate)  # offscreen + Windows 才真的起守护
+    return guarded(
+        browser, profile_dir, options.window_mode, gate=options.gate, corner=corner
+    )  # offscreen + Windows 才真的起守护
