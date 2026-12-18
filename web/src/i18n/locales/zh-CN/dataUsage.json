@@ -339,13 +339,12 @@
       "status": {
         "current": "最新",
         "stale_values": "值变了",
-        "unknown": "未检查",
+        "unknown": "",
         "stale_settings": "设置变了",
         "sources_changed_only": "只有来源变了",
         "no_basis": "没有依据",
         "metadata_gone": "影片不在库",
-        "lineage_unavailable": "第二层不可用",
-        "unknown": ""
+        "lineage_unavailable": "第二层不可用"
       },
       "fields": {
         "number": "番号",
@@ -377,6 +376,48 @@
       },
       "needsRewrite": "需要重写: {{fields}}",
       "needsRewriteSettings": "需要重写: NFO 设置变了"
+    }
+  },
+  "orphans": {
+    "title": "清除空条目",
+    "hint": "没有任何影片关联的系列、演员、导演、片商、发行商 (厂牌)、标签. 先「预演」只列出会删哪些, 不改数据; 再点「删除」并确认才真删. 用户动过的 (收藏、别名规则、锁定字段、有人物资料、变性 / 伪娘标记的演员等) 不删, 在「保留」列按原因计数. 删之前自动备份数据库, 并把被删条目的整行存进数据目录 archive 下的 jsonl.",
+    "kinds": {
+      "series": "系列",
+      "actor": "演员",
+      "director": "导演",
+      "studio": "片商",
+      "publisher": "发行商 / 厂牌",
+      "tag": "标签"
+    },
+    "preview": "预演",
+    "delete": "删除",
+    "busy": "有任务在跑, 等队列空了再删",
+    "failed": "清除空条目失败",
+    "none": "没有可清除的空条目",
+    "confirmTitle": "删除空条目",
+    "confirmBody": "将删除 {{total}} 个没有任何影片关联的条目 ({{lines}}). 删除前会备份数据库并留档被删条目, 但界面上不能撤销. 确定?",
+    "done": "已删除 {{total}} 个空条目.",
+    "archive": "留档: {{path}}.",
+    "backup": "备份: {{path}}.",
+    "truncated": "共 {{total}} 个",
+    "columns": {
+      "kind": "种类",
+      "willDelete": "将删除",
+      "deleted": "已删除",
+      "protected": "保留 (没影片但用户动过)",
+      "names": "名称"
+    },
+    "protect": {
+      "favorite": "收藏",
+      "facet_rule": "别名 / 屏蔽规则",
+      "facet_dedup_review": "重名待审",
+      "user_tag": "用户标签",
+      "locked_fields": "锁定字段",
+      "aliases": "有别名",
+      "actor_push": "推送过",
+      "person_data": "有人物资料",
+      "series_catalog": "关联系列清单",
+      "performer_flag": "变性 / 伪娘标记"
     }
   }
 }

@@ -11385,7 +11385,7 @@ export type OrphanCleanupRequest = {
     /**
      * Kinds
      *
-     * 要处理的种类 (actor / director / tag / studio / publisher / series); 缺省为全部
+     * 要处理的种类 (actor / director / tag / studio / publisher (发行商 / 厂牌) / series); 缺省为全部
      */
     kinds?: Array<FacetKind> | null;
 };
@@ -11412,6 +11412,12 @@ export type OrphanCleanupResponse = {
      * 删除前生成的数据库备份路径; dry_run 时为空
      */
     backup?: string | null;
+    /**
+     * Archive
+     *
+     * 被删实体的整行留档 (jsonl, 每行一个实体, 可据此追溯或重建); dry_run 时为空
+     */
+    archive?: string | null;
 };
 
 /**
