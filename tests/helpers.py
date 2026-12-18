@@ -314,3 +314,7 @@ def tree_snapshot(root: Path) -> dict[str, dict[str, str]]:
         else:
             files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
     return {"dirs": dirs, "files": files, "links": links}
+
+
+# (fork) 不引用元数据字段的视频模板: 整理时影片缺片商 / 系列也能落盘 (内置默认含 {studio}, 缺值会被拦下).
+NUMBER_ONLY_TEMPLATE = "{number}/{number}[-CD{cd?}][-{sub?}].{ext}"

@@ -41,7 +41,9 @@ async def _check_archive_root(archive_root: str, repo: Repository) -> None:
     if not archive_root:
         return
     libraries = await repo.list_libraries()
-    await asyncio.to_thread(ensure_outside_libraries, Path(archive_root), [Path(lib.path) for lib in libraries])
+    await asyncio.to_thread(
+        ensure_outside_libraries, Path(archive_root), [Path(r) for lib in libraries for r in lib.roots]
+    )
 
 
 def public_config(config: ConfigManager) -> dict[str, Any]:
