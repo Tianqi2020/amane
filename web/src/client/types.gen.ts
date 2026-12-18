@@ -3616,6 +3616,10 @@ export type FacetNameBrief = {
     inferred_sources: {
         [key: string]: number;
     };
+    /**
+     * Films
+     */
+    films?: Array<FacetNameFilmItem>;
 };
 
 /**
@@ -23712,7 +23716,12 @@ export type GetFacetDedupReviewSourcesData = {
          */
         review_id: number;
     };
-    query?: never;
+    query?: {
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
     url: '/api/facet-dedup-reviews/{review_id}/sources';
 };
 
