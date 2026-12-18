@@ -56,9 +56,9 @@ from ..db.repository import Repository
 from ..enums import Language, MetadataField, SiteName
 from ..llm.facet_dedup import DedupItem, FacetGroup, FacetGrouper
 from ..net.errors import FailureReason, SourceError
+from ..observability import current
 from ..parsing import is_vr_tag
 from ..parsing.genre_canon import Outcome
-from ..observability import current
 from ..utils.glyphs import is_target_glyph, to_target_glyphs
 from ..utils.name_key import has_han_or_kana, match_key, strip_custom_marker
 from ..utils.name_variant_key import TAIL_PUNCT, loose_key, near_pairs, variant_key

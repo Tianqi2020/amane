@@ -18,10 +18,10 @@ from ...utils.language import has_kana
 from ...utils.script_lang import guess_name_script
 from ..deps import ConfigDep, RepoDep
 from ..models.facet_dedup_reviews import (
+    FacetDedupActionResponse,
     FacetDedupBatchConfirmRequest,
     FacetDedupBatchConfirmResponse,
     FacetDedupBatchSuggestions,
-    FacetDedupActionResponse,
     FacetDedupMergeRequest,
     FacetDedupReviewItem,
     FacetDedupReviewListResponse,
