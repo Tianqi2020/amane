@@ -264,7 +264,16 @@ export const SETTINGS_LAYOUT = [
         blocks: [
           {
             section: "forum",
-            advanced: ["base_url", "cron", "request_gap_min_s", "request_gap_max_s", "proxy"],
+            advanced: [
+              "base_url",
+              "cron",
+              "request_gap_min_s",
+              "request_gap_max_s",
+              "search_min_interval_s",
+              "search_cooldown_default_s",
+              "search_cooldown_max_s",
+              "proxy",
+            ],
           },
         ],
       },

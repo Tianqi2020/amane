@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import re
 import sys
+import time
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse
@@ -28,9 +29,11 @@ from .offscreen import WindowGate, guard_wanted, launch_blocker
 from .parse import (
     CHALLENGE_URL_MARKER,
     ResourcePage,
+    SearchCooldown,
     SearchHit,
     Wallet,
     button_verdict,
+    detect_search_cooldown,
     has_challenge_html_marker,
     has_login_required_marker,
     is_challenge_page,
@@ -65,6 +68,14 @@ WALLET_WAIT_MS = 20_000
 WALLET_POLL_MS = 500
 WALLET_ATTEMPTS = 2
 DOWNLOAD_TIMEOUT_MS = 60_000
+SEARCH_MIN_INTERVAL_S = 30.0
+"""两次搜索之间至少隔这么久 (站方每搜一次要冷却 30 秒到 2 分钟, 用户 12-18 说); 设置 ``forum.search_min_interval_s`` 可改."""
+SEARCH_COOLDOWN_DEFAULT_S = 120.0
+"""被冷却但页面没写秒数时的保守等待."""
+SEARCH_COOLDOWN_MAX_S = 180.0
+"""冷却等待的封顶."""
+SEARCH_COOLDOWN_MARGIN_S = 5.0
+"""页面写的秒数之外再多等的余量."""
 
 _SLOT_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 _TARGET_CLOSED = "TargetClosedError"
@@ -113,8 +124,19 @@ class ForumBrowser:
         idle_minutes: int = 0,
         blocker: Blocker | None = None,
         platform: str | None = None,
+        search_min_interval_s: float = SEARCH_MIN_INTERVAL_S,
+        search_cooldown_default_s: float = SEARCH_COOLDOWN_DEFAULT_S,
+        search_cooldown_max_s: float = SEARCH_COOLDOWN_MAX_S,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._hub = hub
+        self._min_interval = search_min_interval_s
+        self._cooldown_default = search_cooldown_default_s
+        self._cooldown_max = search_cooldown_max_s
+        self._clock = clock
+        self._last_search_at: float | None = None
+        self._last_status: int | None = None
+        self._last_retry_after: str | None = None
         self._base = base_url.rstrip("/")
         self._gate = WindowGate()
         self._options = ForumLaunchOptions(proxy or None, window_mode, self._gate)
@@ -177,7 +199,10 @@ class ForumBrowser:
         page = await self._ensure_page()
         for _ in range(2):
             try:
-                await page.goto(self._base + path, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS)
+                response = await page.goto(
+                    self._base + path, wait_until="domcontentloaded", timeout=NAVIGATION_TIMEOUT_MS
+                )
+                self._remember_response(response)
             except Exception as exc:
                 if type(exc).__name__ == _TARGET_CLOSED:
                     raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
@@ -193,6 +218,14 @@ class ForumBrowser:
         if urlparse(page.url).path.startswith("/login"):
             raise ForumStopped(StopReason.LOGIN_REQUIRED)
         return page
+
+    def _remember_response(self, response: Any) -> None:
+        """记下导航响应的状态码与 ``Retry-After`` (识别搜索冷却用); 读不到就当没有."""
+        status = getattr(response, "status", None)
+        self._last_status = status if isinstance(status, int) else None
+        headers = getattr(response, "headers", None)
+        value = headers.get("retry-after") if isinstance(headers, dict) else None
+        self._last_retry_after = value if isinstance(value, str) else None
 
     async def _relaunch(self) -> Any:
         """放行过之后又遇到验证页 (站方的通行状态约 30 分钟过期): 不把窗口挪回角落 (那会在用户眼前弹窗), 而是在适合启动的时候关掉浏览器、
@@ -336,19 +369,64 @@ class ForumBrowser:
             wallet_marker="wallet?downloads=1" in html,
         )
 
-    async def search(self, number: str) -> list[SearchHit]:
-        page = await self._open(f"/search?q={quote(number, safe='')}")
+    async def _pace_search(self) -> None:
+        """距上一次搜索不足最小间隔就补足 (用可注入的 ``sleep`` 与 ``clock``)."""
+        if self._last_search_at is not None:
+            remaining = self._min_interval - (self._clock() - self._last_search_at)
+            if remaining > 0:
+                logger.info("forum search spaced out", wait_s=round(remaining, 1))
+                await self._sleep(remaining)
+
+    def _cooldown_wait(self, cooldown: SearchCooldown) -> float:
+        base = (
+            float(cooldown.seconds) + SEARCH_COOLDOWN_MARGIN_S
+            if cooldown.seconds is not None
+            else self._cooldown_default
+        )
+        return min(base, self._cooldown_max)
+
+    async def _search_once(self, query: str) -> tuple[list[SearchHit], SearchCooldown | None]:
+        """搜一次. 返回 (结果, 冷却); 冷却不是「没有结果」, 也不是超时: 有冷却时结果为空."""
+        self._last_search_at = self._clock()
+        page = await self._open(f"/search?q={quote(query, safe='')}")
+        cooldown = detect_search_cooldown("", status=self._last_status, retry_after=self._last_retry_after)
+        if cooldown is not None:
+            return [], cooldown
         try:
             await page.wait_for_selector("div.search-results[aria-busy='false']", timeout=SEARCH_WAIT_MS)
         except Exception as exc:
             if type(exc).__name__ == _TARGET_CLOSED:
                 raise ForumStopped(StopReason.BROWSER_UNAVAILABLE) from exc
-            await self._require_login(page, await self._content(page))
+            html = await self._content(page)
+            cooldown = detect_search_cooldown(html)
+            if cooldown is not None:
+                return [], cooldown
+            await self._require_login(page, html)
             raise ItemFailed("search_timeout") from exc
         html = await self._content(page)
         hits = parse_search_results(html)
         if not hits:
+            cooldown = detect_search_cooldown(html)  # 冷却提示可能就写在空的结果区里, 不能当「没有结果」
+            if cooldown is not None:
+                return [], cooldown
             await self._require_login(page, html)  # 没登录时搜索区只显示「請先登入」, 看起来像「没有结果」
+        return hits, None
+
+    async def search(self, number: str) -> list[SearchHit]:
+        """按番号搜帖. 搜索词里的 ``-`` 一律换成空格 (站方搜索有时带 ``-`` 搜不到, 用户 12-18 定, 只搜这一种写法);
+        遇到搜索冷却就按提示的秒数等一次、同一个查询只重试一次, 再冷却按 ``search_cooldown`` 失败 (不记成没有结果)."""
+        query = number.replace("-", " ")
+        await self._pace_search()
+        hits, cooldown = await self._search_once(query)
+        if cooldown is None:
+            return hits
+        wait = self._cooldown_wait(cooldown)
+        logger.warning("forum search cooldown", wait_s=wait, page_seconds=cooldown.seconds, rule=cooldown.rule)
+        await self._sleep(wait)
+        hits, cooldown = await self._search_once(query)
+        if cooldown is not None:
+            logger.warning("forum search cooldown again, giving up", page_seconds=cooldown.seconds, rule=cooldown.rule)
+            raise ItemFailed("search_cooldown")
         return hits
 
     async def download(self, resource_id: str, dest_dir: Path, *, allow: Callable[[ResourcePage], bool]) -> Downloaded:

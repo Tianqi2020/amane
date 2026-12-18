@@ -3058,6 +3058,18 @@
         "label": "Maximum request gap (s)",
         "description": "Must not be below the minimum"
       },
+      "search_min_interval_s": {
+        "label": "Minimum search gap (s)",
+        "description": "The forum makes you wait 30 s to 2 min after each search; the longer of this and the random gap applies"
+      },
+      "search_cooldown_default_s": {
+        "label": "Default cooldown wait (s)",
+        "description": "Wait when the forum says to wait but gives no seconds; the search is retried once"
+      },
+      "search_cooldown_max_s": {
+        "label": "Cooldown wait cap (s)",
+        "description": "The wait (page seconds plus a few) never exceeds this"
+      },
       "source_priority": {
         "label": "Link source priority",
         "description": "Earlier wins. The Forum links page's first source with results option follows this order",

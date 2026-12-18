@@ -112,7 +112,14 @@ class ForumSearchHandler(TaskHandler[ForumSearchPayload, ForumSearchResult]):
         if self._gateway_factory is not None:
             return self._gateway_factory(cfg)
         return ForumBrowser(
-            hub, base_url=cfg.base_url, proxy=cfg.proxy, window_mode=cfg.window_mode, idle_minutes=cfg.idle_minutes
+            hub,
+            base_url=cfg.base_url,
+            proxy=cfg.proxy,
+            window_mode=cfg.window_mode,
+            idle_minutes=cfg.idle_minutes,
+            search_min_interval_s=cfg.search_min_interval_s,
+            search_cooldown_default_s=cfg.search_cooldown_default_s,
+            search_cooldown_max_s=cfg.search_cooldown_max_s,
         )
 
     async def handle(self, payload: ForumSearchPayload) -> TaskResult[ForumSearchResult]:
