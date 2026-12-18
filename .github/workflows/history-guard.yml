@@ -1,0 +1,32 @@
+name: History guard
+
+# (fork) 本仓库的历史已改写以去除个人信息. 改写前的提交一旦随分支 merge 回来, 个人信息会重新公开.
+# OLD_ROOT 是改写前历史里第一个被改写的提交: 它是 HEAD 的祖先、却不在 origin/main 里, 说明分支带着旧历史.
+# 改写生效前 origin/main 仍含 OLD_ROOT, 检查不会误报.
+on:
+  pull_request:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: no pre-rewrite history
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Reject pre-rewrite commits
+        env:
+          OLD_ROOT: 1591f2251db20260f0c0c7ac4e0d4ea4ebefc5e5
+        run: |
+          if git cat-file -e "${OLD_ROOT}^{commit}" 2>/dev/null \
+            && git merge-base --is-ancestor "$OLD_ROOT" HEAD \
+            && ! git merge-base --is-ancestor "$OLD_ROOT" origin/main; then
+            echo "::error::分支包含改写前的旧历史. 请从当前 main 新建分支, 只 cherry-pick 自己的提交后重新推送."
+            exit 1
+          fi
