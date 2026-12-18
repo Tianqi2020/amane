@@ -97,6 +97,18 @@ class SandboxOutcome:
     locked_fields: list[str] = field(default_factory=list)
     """库里这部片当前锁着的字段 (重算不改它们, 比较时标 ``locked``)."""
     failed_sites: list[str] = field(default_factory=list)
+    rescue_report: list[dict[str, Any]] = field(default_factory=list)
+    """第三段每个兜底站的结果 (``RescueSiteReport`` 的字典形式), 离线重算导出各站状态用."""
+    rescue_accepted: list[str] = field(default_factory=list)
+    rescue_fields: dict[str, list[str]] = field(default_factory=dict)
+    same_number: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """各站同号多部片的挑片结果 (``aggregate.same_number_cache.same_number_states``): 选了哪个商品 / 同号分不清."""
+    not_aggregated: dict[str, str] = field(default_factory=dict)
+    """沙盒里有快照、却没进聚合的站 → 原因 (``identity:<state>`` / ``stale:<reason>``): 被 ``_identity`` / ``_stale`` 标记挡在外面的站."""
+    rejudge_conflict: list[str] = field(default_factory=list)
+    """「身份重判冲突」的原因 (见 ``ScrapeHandler._rejudge_conflict``): 非空表示这部片沿用了旧的身份标记, 重算结果不可采用."""
+    would_record_costars: list[dict[str, Any]] = field(default_factory=list)
+    """采用 (真实刮削) 时会记成「原来在名单里、被去掉」的待审共演 (``previously_listed``): ``name`` / ``sources`` (列了她的来源站); 沙盒不写库."""
     tag_glyph_target: Any = None
     """写库时标签归并用的字形目标 (开了标签翻译且目标是中文时非空), 供重算预演写库时的名字规整."""
 
@@ -108,6 +120,8 @@ class Sandbox:
     variant: str = ""
     gate: OfflineGate = field(default_factory=OfflineGate)
     outcome: SandboxOutcome | None = None
+    online_not_found: bool = False
+    """刮削在「所有来源都没给出元数据」处失败 (``未找到元数据``): 结构化标志, 重算据此判 ``no_online_source``, 不看错误文案."""
     side_effects_blocked: list[str] = field(default_factory=list)
     """沙盒里跳过的写操作 (名字去重保序); 只记这次真的会走到的."""
     blocked_writes: list[str] = field(default_factory=list)

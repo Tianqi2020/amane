@@ -15,9 +15,9 @@ from amane.api.app import create_app
 from amane.api.routes import API_PREFIX
 from amane.app.resume import RESUME_TYPES, restart_unfinished, snapshot_unfinished
 from amane.config import HotSettings
-from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType
+from amane.db.models import MediaFileStatus, Task, TaskStatus, TaskType, is_cancel_error
 from amane.db.repository import Repository
-from amane.scheduler.worker import CANCEL_ERROR, AsyncWorker
+from amane.scheduler.worker import AsyncWorker
 from tests.api.conftest import make_app
 from tests.helpers import finish_task
 
@@ -183,7 +183,7 @@ class TestStartup:
         async with _restarted(tmp_path, "restart") as (app, _client, _):
             assert app.state.runtime.resume_pending is False
             assert app.state.runtime.worker.is_paused is False
-            cancelled = [t for t in await _tasks(app.state.runtime.repo) if t.error == CANCEL_ERROR]
+            cancelled = [t for t in await _tasks(app.state.runtime.repo) if is_cancel_error(t.error)]
             assert cancelled  # 旧任务已取消 (新任务可能已被 worker 认领, 不看)
 
 
@@ -284,7 +284,7 @@ class TestDecision:
             assert {t.type for t in new} == {TaskType.SCRAPE, TaskType.ORGANIZE}
             queued_after = {t.type for t in tasks if t.status is TaskStatus.QUEUED and (t.id or 0) <= old_max}
             assert queued_after == {TaskType.ACTOR_SCRAPE, TaskType.CLEANUP}
-            assert sum(t.error == CANCEL_ERROR for t in tasks) == 8
+            assert sum(is_cancel_error(t.error) for t in tasks) == 8
             assert (await repo.get_task(late_scrape.id)).status is TaskStatus.QUEUED  # type: ignore[union-attr]
 
     @pytest.mark.asyncio(loop_scope="function")

@@ -58,11 +58,13 @@ def test_supporter_from_the_same_site_group_does_not_count() -> None:
     assert not judge_rescue("javdb", _meta(**_RIGHT), refs, (), _file(130.2), own).accepted
 
 
-def test_maker_conflict_only_counts_together_with_another_conflict() -> None:
+def test_maker_conflict_is_side_evidence_only() -> None:
+    """(fork, A1) 片商不一致只作旁证 (``maker_conflict``): 给日期冲突作佐证 (同号复用的另一部片), 单独或只配演员时不计入冲突数."""
     a = build_views([("dmm", _meta(**_WRONG))])[0]
     b = build_views([("javdb", _meta(**_RIGHT))])[0]
     pair = compare_views(a, b)
-    assert Dimension.MAKER in pair.conflict and pair.relation is Relation.DIFFERENT
+    assert pair.maker_conflict and Dimension.DATE in pair.conflict
+    assert pair.relation is Relation.DIFFERENT
     # 同一部片, 只有片商写法不同: 不算冲突
     same = build_views(
         [
