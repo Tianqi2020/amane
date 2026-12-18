@@ -49,7 +49,7 @@ from .poster_pick import (  # (fork) 海报小图下限 / 高清优先 / 4:3 封
     hires_upgrade,
     lift_to_min_height,
 )
-from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, unscaled_size
+from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, internal_url_hash, unscaled_size
 from .stills_round import ExtrafanartReport  # (fork) 下架片剧照兜底
 
 if TYPE_CHECKING:
@@ -382,6 +382,8 @@ async def materialize_images(
     extrafanart_urls: dict[str, list[str]] | None = None,
     fallback_poster_urls: Sequence[str] = (),
     ratio_gate: RatioGate | None = None,
+    pin_thumb: bool = False,
+    pin_poster: bool = False,
     revalidate_remote: bool = True,
 ) -> MaterializedImages:
     """见 ``_materialize_images``. ``revalidate_remote`` 为假 (用缓存重刮, Q235) 时已下载的图不发 HEAD 核对远端, 本地有同网址的完好文件就直接复用. (fork) 预告片与剧照和封面 / 海报的挑选互不依赖, 开头就并行取:
@@ -427,6 +429,8 @@ async def materialize_images(
             extrafanart_urls=extrafanart_urls,
             fallback_poster_urls=fallback_poster_urls,
             ratio_gate=ratio_gate,
+            pin_thumb=pin_thumb,
+            pin_poster=pin_poster,
             revalidate_remote=revalidate_remote,
             trailer_task=trailer_task,
             fanart_task=fanart_task,
@@ -454,6 +458,8 @@ async def _materialize_images(
     extrafanart_urls: dict[str, list[str]] | None = None,
     fallback_poster_urls: Sequence[str] = (),
     ratio_gate: RatioGate | None = None,
+    pin_thumb: bool = False,
+    pin_poster: bool = False,
     revalidate_remote: bool = True,
     trailer_task: asyncio.Task[str | None] | None = None,
     fanart_task: asyncio.Task[None] | None = None,
@@ -477,11 +483,20 @@ async def _materialize_images(
     recheck = config.scraping.resource_recheck_hours if revalidate_remote else None
     policy = size_policy_from_config(config.scraping)
     min_height = config.scraping.poster_min_height  # (fork) 海报小图下限, 0 为关
-    poster_urls = clean_poster_candidates(poster_urls, min_height=min_height)  # (fork) 丢 pics 的 ps, 预览缩略图沉底
+    # (fork) 用户锁定的封面 / 海报 (手动导入或选定): 只用首张、原样保留顺序, 不清洗、不判比例、不换图、海报不裁
+    pinned_thumbs = list(thumb_urls) if pin_thumb and thumb_urls else None
+    pinned_posters = list(poster_urls) if pin_poster and poster_urls else None
+    if pinned_posters is None:
+        poster_urls = clean_poster_candidates(
+            poster_urls, min_height=min_height
+        )  # (fork) 丢 pics 的 ps, 预览缩略图沉底
     thumb_urls = clean_cover_candidates(thumb_urls)  # (fork) 占位网址不当候选
     first_before = thumb_urls[0] if thumb_urls else None
     thumb_urls = clean_first(thumb_urls)  # (fork) 带水印的来源 (javdb) 排在干净候选后面, 先下干净的
     watermark_deferred = first_before if thumb_urls and thumb_urls[0] != first_before else None
+    if pinned_thumbs is not None:
+        thumb_urls, watermark_deferred = pinned_thumbs, None
+    thumb_candidates = thumb_urls[:1] if pinned_thumbs is not None else thumb_urls
     pick_notes = PickNotes()  # (fork)
 
     # (fork) 来源取舍: 封面在 ``_acquire_cover`` 里判, 海报在确定不裁切后判 (``_judged_poster``)
@@ -492,7 +507,7 @@ async def _materialize_images(
     if ratio_gate is not None and verify_cover:
         reader = ratio_gate.reader or SizeReader(store, client)
         poster_ratio = config.scraping.poster_ratio
-        if DownloadableResource.thumb in kinds:
+        if DownloadableResource.thumb in kinds and pinned_thumbs is None:
             thumb_judge = RatioJudge(
                 RatioKind.JACKET,
                 thumb_urls,
@@ -501,7 +516,7 @@ async def _materialize_images(
                 tolerance=ratio_gate.jacket_tolerance,
                 poster_ratio=poster_ratio,
             )
-        if DownloadableResource.poster in kinds:
+        if DownloadableResource.poster in kinds and pinned_posters is None:
             poster_judge = RatioJudge(
                 RatioKind.POSTER,
                 poster_urls,
@@ -514,7 +529,7 @@ async def _materialize_images(
     async def acquire_thumb(judge: RatioJudge | None = None) -> tuple[str | None, Path | None, CoverKind | None]:
         if verify_cover:
             return await _acquire_cover(
-                thumb_urls,
+                thumb_candidates,
                 store,
                 client,
                 poster_ratio=config.scraping.poster_ratio,
@@ -526,7 +541,7 @@ async def _materialize_images(
                 padded=content_type is ContentType.CENSORED,  # (fork) 4:3 封套 (宽高比 1.25~1.40) 只对有码片认
             )
         url, local = await _acquire_first(
-            thumb_urls, store, client, recheck_hours=recheck, kind="cover", size_policy=policy
+            thumb_candidates, store, client, recheck_hours=recheck, kind="cover", size_policy=policy
         )
         return url, local, None
 
@@ -553,6 +568,8 @@ async def _materialize_images(
         crop_enabled = False
         logger.warning("no jacket scan among covers, poster not cropped", cover=thumb_src, kind=thumb_kind)
     thumb_size = await _sizes_unscaled(store, thumb_src, thumb_local)
+    # (fork) 封面锁定 (用户导入或选定) 而海报没锁: 海报一律从这张封面裁, 不用来源海报 (能裁时)
+    crop_from_pinned = bool(pinned_thumbs is not None and pinned_posters is None and crop_enabled and thumb_local)
 
     origins: dict[str, str] = {}
     # 下载 poster; 候选偏矮则从 thumb 裁剪.
@@ -563,7 +580,11 @@ async def _materialize_images(
     poster_failed: set[str] = set()
     crop_fallback_winner: str | None = None  # 来源海报都不合格改走裁切、裁切又失败时放回首位的那张
     sizes_measured = False
-    if DownloadableResource.poster in kinds and cover_rejected:
+    if crop_from_pinned:
+        pass
+    elif pinned_posters is not None and DownloadableResource.poster in kinds:
+        poster_winner, _ = await _acquire_first(poster_urls[:1], store, client, recheck_hours=recheck, kind="poster")
+    elif DownloadableResource.poster in kinds and cover_rejected:
         # 剧照首张在前: 来源的海报候选通常是从同一张不规范封面缩出的.
         samples = _first_samples(extrafanart_urls)
         if min_height > 0:  # (fork) 带高度下限
@@ -648,6 +669,7 @@ async def _materialize_images(
     crop_possible = bool(crop_enabled and thumb_local and thumb_size is not None and thumb_size[1] > 0)
     if (
         poster_judge is not None
+        and not crop_from_pinned
         and poster_winner is not None
         and poster_winner in poster_urls
         and force_crop is None  # (fork)
@@ -680,9 +702,11 @@ async def _materialize_images(
             poster_winner, cand_size = None, None  # 来源海报都不合格: 改从封面裁切
 
     will_crop = bool(
-        thumb_local
+        pinned_posters is None
+        and thumb_local
         and (
-            force_crop is not None
+            crop_from_pinned
+            or force_crop is not None
             or (
                 crop_enabled
                 and should_crop_poster(thumb_size, cand_size, skip_ratio=config.scraping.poster_crop_skip_ratio)
@@ -691,6 +715,7 @@ async def _materialize_images(
     )
     if (  # (fork) 当选的来源海报不到 1000 高时, 多试一张没试过的 aws ps
         config.scraping.poster_prefer_hires
+        and pinned_posters is None
         and not will_crop
         and poster_winner is not None
         and poster_winner in poster_urls
@@ -727,7 +752,14 @@ async def _materialize_images(
                     local_thumb, dest, padded=padded, poster_ratio=ratio, jpeg_quality=config.scraping.jpeg_quality
                 )
 
-            crop_res = await store.acquire_derived(thumb_src or "", "crop", args, crop_producer)
+            crop_src = thumb_src or ""
+            if (internal := internal_url_hash(crop_src)) is not None and (
+                found := await store.get_by_url_hash(internal)
+            ):
+                crop_src = found[
+                    0
+                ].url  # (fork) 内部 URL (用户导入 / 选定的封面) 按底层 locator 记派生, 与手动裁切同一份缓存
+            crop_res = await store.acquire_derived(crop_src, "crop", args, crop_producer)
             if crop_res:
                 result_poster_urls = [_internal_url(store, crop_res.url)]
                 origins[result_poster_urls[0]] = thumb_src or ""
@@ -776,8 +808,12 @@ async def _materialize_images(
             *ratio_notes.get("poster_urls", []),
             *pick_notes.items,
         ]  # (fork) 海报小图下限 / 高清优先
-    ordered_thumbs = _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)
-    if want_thumb and len(ordered_thumbs) > 1:
+    ordered_thumbs = (
+        list(pinned_thumbs)
+        if pinned_thumbs is not None
+        else _winner_first(thumb_urls, thumb_winner, thumb_trace.rejected_urls)
+    )
+    if want_thumb and len(ordered_thumbs) > 1 and pinned_thumbs is None:
         # (fork) fanart 主选要是横图: 首张是竖图 (没有封套扫描图时只有正面的图排在前) 而后面有横图, 把第一张横图提前.
         # 只在这批已进候选表的图之间重排, 尺寸取资源缓存 (上面的挑选已下过), 比例被换掉的不提; 海报的取舍不受影响.
         sizes = await cached_sizes(store, ordered_thumbs)

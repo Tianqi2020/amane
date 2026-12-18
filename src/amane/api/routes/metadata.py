@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import TypeAdapter
 
 from ...aggregate import compute_merge_updates
@@ -22,16 +22,18 @@ from ...db.models import (
     TaskStatus,
     TaskType,
 )
-from ...db.repo_types import WriteMode, check_user_rating
+from ...db.repo_types import MANUAL_FIELD_SOURCE, WriteMode, check_user_rating
 from ...db.repos.media import file_phase_of
-from ...enums import CompletenessItem
+from ...enums import CompletenessItem, MetadataField
 from ...handlers import DiscardMovieNfoPayload, DiscardPayload, DiscardRestorePayload, ScrapePayload
 from ...handlers.scrape import pick_bound_file
 from ...library.discard import ArchiveCheck, ArchiveState, DiscardError, RootProbe, check_archive, check_archive_root
 from ...library.rar import RarError, locate_rar
 from ...media import manual_crop_image
 from ...media.cover_orient import crop_source
+from ...media.pipeline import crop_poster_from_cover
 from ...media.resource_store import ResourceStore
+from ...media.user_import import import_upload
 from ...parsing import FilePhaseSummary as ParsedFilePhase
 from ...parsing import summarize_file_phases
 from ...scheduler.interactive import interactive_priority  # (fork) 交互任务提档
@@ -51,6 +53,7 @@ from ..models import (
     DiscardRestoreMode,
     DiscardSkipReason,
     FilePhaseSummary,
+    ImageImportResponse,
     MergeRequest,
     MetadataBatchAction,
     MetadataBatchRequest,
@@ -593,6 +596,66 @@ async def delete_metadata(metadata_id: int, repo: RepoDep) -> None:
     if not deleted:
         raise HTTPException(status_code=404, detail="影片不存在")
     logger.info("metadata deleted", metadata_id=metadata_id)
+
+
+ImportKind = Literal["thumb", "poster", "extrafanart"]
+"""可手动导入的影片图片: 封面 (fanart)、海报、剧照."""
+
+
+@router.post("/{metadata_id}/images/{kind}")
+async def import_metadata_image(
+    metadata_id: int,
+    kind: ImportKind,
+    file: Annotated[UploadFile, File(description="图片文件")],
+    repo: RepoDep,
+    runtime: RuntimeDep,
+) -> ImageImportResponse:
+    """手动导入一张图 (本 fork): 存为用户原件, 前插到该类图片并加用户锁; 原有的图保留在后面, 可在界面选回或解锁.
+
+    封面: 海报没有用户锁时按设置从新封面重裁 (``crop_poster_from_cover``, 不加锁, 以后重刮也从这张封面裁).
+    剧照: 加在当前首组剧照之后, 首组记为手动来源.
+    """
+    metadata = await repo.get_metadata(metadata_id)
+    if metadata is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    try:
+        url = await import_upload(runtime.resource_store, file, kind=kind)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+    recropped: bool | None = None
+    note: str | None = None
+    if kind == "extrafanart":
+        groups = dict(metadata.extrafanart_urls or {})
+        first = list(next(iter(groups.values()))) if groups else []
+        manual = [u for u in first if u != url] + [url]
+        rest = {k: v for i, (k, v) in enumerate(groups.items()) if i > 0 and k != MANUAL_FIELD_SOURCE}
+        updated = await repo.update_metadata(
+            metadata_id, mode=WriteMode.MANUAL, extrafanart_urls={MANUAL_FIELD_SOURCE: manual, **rest}
+        )
+    else:
+        column = "thumb_urls" if kind == "thumb" else "poster_urls"
+        current: list[str] = list(getattr(metadata, column) or [])
+        updated = await repo.update_metadata(
+            metadata_id, mode=WriteMode.MANUAL, **{column: [url, *[u for u in current if u != url]]}
+        )
+        if kind == "thumb" and updated is not None:
+            if str(MetadataField.POSTER_URLS) in (updated.locked_fields or []):
+                recropped, note = False, "海报已锁定, 没有重裁"
+            else:
+                poster = await crop_poster_from_cover(
+                    url, runtime.resource_store, runtime.web_client, runtime.config.hot, updated.content_type
+                )
+                recropped = poster is not None
+                if poster is not None:
+                    posters = [poster, *[u for u in updated.poster_urls if u != poster]]
+                    updated = await repo.update_metadata(metadata_id, mode=WriteMode.AUTO, poster_urls=posters)
+                else:
+                    note = "这张封面不能自动裁出海报 (不是封套扫描图, 或设置里关了裁切), 可手动裁切或另外导入海报"
+    if updated is None:
+        raise HTTPException(status_code=404, detail="影片不存在")
+    logger.info("metadata image imported", metadata_id=metadata_id, kind=kind, url=url, poster_recropped=recropped)
+    return ImageImportResponse(metadata=to_resp(MetadataResponse, updated), poster_recropped=recropped, note=note)
 
 
 @router.post("/{metadata_id}/crop-poster")
