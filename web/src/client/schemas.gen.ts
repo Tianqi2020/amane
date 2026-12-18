@@ -9119,8 +9119,8 @@ export const ForumConfigSchema = {
         },
         post_order: {
             $ref: '#/components/schemas/ForumPostOrder',
-            description: '链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前',
-            default: 'subtitle_first'
+            description: '链接清单里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留',
+            default: 'quality_first'
         },
         quality_priority: {
             items: {
@@ -9280,6 +9280,30 @@ export const ForumLinkItemSchema = {
                 }
             ],
             title: 'Unzip Password'
+        },
+        decoded_url: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decoded Url',
+            description: 'baidu_qr: 从二维码图片里解出的分享链接 (pan.baidu.com / yun.baidu.com; 只当文本, 不请求); 解不出为空, 界面照旧只显示图片'
+        },
+        decoded_code: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Decoded Code',
+            description: 'baidu_qr: 二维码链接里 pwd 参数带的提取码'
         },
         resource_id: {
             type: 'string',

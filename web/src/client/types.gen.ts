@@ -5510,7 +5510,7 @@ export type ForumConfig = {
      */
     source_priority?: Array<ForumSource>;
     /**
-     * 链接清单里同一番号的几个帖子怎么排: subtitle_first = 有外挂字幕的帖子在前 (默认); quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前
+     * 链接清单里同一番号的几个帖子怎么排: quality_first = 清晰度高的在前 (按下面的清晰度优先级), 同清晰度有字幕的在前 (默认); subtitle_first = 有外挂字幕的帖子在前. 外挂字幕文件两种顺序下都保留
      */
     post_order?: ForumPostOrder;
     /**
@@ -5605,6 +5605,18 @@ export type ForumLinkItem = {
      * Unzip Password
      */
     unzip_password?: string | null;
+    /**
+     * Decoded Url
+     *
+     * baidu_qr: 从二维码图片里解出的分享链接 (pan.baidu.com / yun.baidu.com; 只当文本, 不请求); 解不出为空, 界面照旧只显示图片
+     */
+    decoded_url?: string | null;
+    /**
+     * Decoded Code
+     *
+     * baidu_qr: 二维码链接里 pwd 参数带的提取码
+     */
+    decoded_code?: string | null;
     /**
      * Resource Id
      */

@@ -49,6 +49,7 @@ from ..models import (
     film_actors,
 )
 from ..parsing import CSSSelector, extract_all_texts, extract_text
+from ..preferred_id import cid_of, is_physical_page, preferred_for, same_product
 from ..r18dev.repository import R18Repository
 from ..same_number import (
     Candidate,
@@ -445,8 +446,13 @@ class DmmCrawler(Crawler):
         # 本次抓取内同一网址只抓一次: 按 hint 逐页探过的页, 选不中时回到原规则也不重抓.
         cache: dict[str, MediaMetadata | None] = {}
         urls = await self._regular_before_reissue(urls, exact_ids, options, cache)
+        # (fork) 库里已核实的商品编号在候选里: 它就是主来源, 先于 hint / 片长挑页 (版次重选 ``resolve_edition`` 照旧)
+        pinned = self._pinned_url(urls, query)
+        if pinned is not None:
+            urls = [pinned, *(u for u in urls if u != pinned)]
+            urls = self._only_pinned_family(pinned, urls, query.number, exact_ids)
         # 旧 NFO 单独来的线索 (``weak``) 不决定选哪一页, 只在按文件时长挑页时作旁证.
-        strong_hint = query.hint if query.hint is not None and not query.hint.weak else None
+        strong_hint = query.hint if query.hint is not None and not query.hint.weak and pinned is None else None
         picked = await self._pick_by_hint(urls, strong_hint, options, cache) if strong_hint is not None else None
         if picked is not None:
             # 同号有兄弟条目: 主来源是与 hint 吻合的那一页; 通販页逐个试到同一部片为止.
@@ -483,7 +489,8 @@ class DmmCrawler(Crawler):
             primary = urls[0]
             partnered = self._mono_partner(primary, urls, exact_ids) is not None
             if (
-                query.file_duration is not None
+                pinned is None
+                and query.file_duration is not None
                 and len(urls) > 1
                 and (not partnered or len(self._same_number_families(urls, query.number, exact_ids)) > 1)
             ):
@@ -522,7 +529,7 @@ class DmmCrawler(Crawler):
                         or result
                     )
             else:
-                candidates = self._primary_candidates(primary, urls, exact_ids)
+                candidates = [primary] if pinned is not None else self._primary_candidates(primary, urls, exact_ids)
                 fetched = await asyncio.gather(
                     *(self._scrape_cached(url, options, cache) for url in [*candidates, partner]),
                     return_exceptions=True,
@@ -546,6 +553,54 @@ class DmmCrawler(Crawler):
         else:
             self.logger.info("scrape ok", number=query.number, title=result.title, duration_s=elapsed)
         return result
+
+    def _only_pinned_family(self, pinned: str, urls: list[str], number: str, exact_ids: frozenset[str]) -> list[str]:
+        """(fork) 同号有几个商品家族 (同一番号可能被不同片商复用) 时, 钉选页之外只留它自己家族的同号商品.
+
+        钉选跳过了按片长挑片, 别的家族没按证据判过是不是同一部片, 不能拿来合并通販页 / 补图 (与 ``_pick_by_duration`` 选中后
+        去掉别的片的家族同理). 只有一个家族时不动."""
+        same_number = set(self._same_number_urls(urls, number, exact_ids))
+        if len({self._url_family(u) for u in same_number}) < 2:
+            return urls
+        family = self._url_family(pinned)
+        dropped = [u for u in urls if u in same_number and self._url_family(u) != family]
+        if dropped:
+            self.logger.info("pinned page keeps only its own product family", number=number, dropped=len(dropped))
+        return [u for u in urls if u not in dropped]
+
+    def _pinned_url(self, urls: Sequence[str], query: SearchQuery) -> str | None:
+        """(fork) ``query.preferred_ids`` 里库里已核实的商品 (cid 相同、配信 / 通販相同) 对应的候选地址; 候选里没有 (回落到原选法, 记 debug) 或没有偏好为 ``None``.
+
+        钉住时本来会按 hint / 文件片长挑页的, 记一条 info 写明跳过了哪一步 (这些挑页要多抓页面, 这里不重算它会选谁)."""
+        wanted = preferred_for(query, SiteName.DMM.value)
+        if wanted is None:
+            return None
+        if is_physical_page(
+            wanted
+        ):  # 钉在通販页上会让配信页再也合并不进来 (配信页可能只是当时请求失败): 照常选页、照常合并
+            self.logger.debug("preferred page is a physical page, not pinned", number=query.number)
+            return None
+        pinned = next((url for url in urls if same_product(url, wanted)), None)
+        if pinned is None:
+            self.logger.debug(
+                "preferred content_id not among candidates", number=query.number, content_id=cid_of(wanted)
+            )
+            return None
+        skipped = []
+        if query.hint is not None and not query.hint.weak and len(urls) > 1:
+            skipped.append("hint_pick")
+        if query.file_duration is not None and len(urls) > 1:
+            skipped.append("duration_pick")
+        if skipped or pinned != urls[0]:
+            self.logger.info(
+                "verified content_id pinned the primary page",
+                number=query.number,
+                content_id=cid_of(wanted),
+                skipped=skipped,
+                search_first=self._url_content_id(urls[0]),
+                search_first_differs=pinned != urls[0],
+            )
+        return pinned
 
     async def _physical_if_digital_differs(
         self,

@@ -34,12 +34,13 @@ from ..crawlers.editions import (  # (fork)
     source_edition,
     strip_edition_markers,
 )
-from ..crawlers.hint import hint_conflict
+from ..crawlers.hint import hint_conflict, year_conflict_corroborated
 from ..crawlers.http import CapturedPage, collect_details
 from ..crawlers.minnano_reuse import REUSED_MISS_DETAIL  # (fork)
 from ..crawlers.models import CdnProbe, FetchOptions, FilmActor, MediaMetadata, SearchQuery, normalize_score
 from ..crawlers.number_routing import number_prefixes
 from ..crawlers.parsing import NumberMatch, number_match, prefix_digits
+from ..crawlers.preferred_id import preferred_for, same_product
 from ..crawlers.queue_clock import (
     QueueClock,
     bind_queue_clock,
@@ -2375,13 +2376,25 @@ def _decode_short_fields(meta: MediaMetadata) -> None:
         actor.name = decode_entities(actor.name)
 
 
-def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery) -> bool:
-    """有 hint 时, 站点结果与 hint 明显不是同一部片. 旧 NFO 来源本身就是 hint 的出处, 不过滤."""
+def _contradicts_hint(site: str, meta: MediaMetadata, query: SearchQuery, *, fetched: bool = False) -> bool:
+    """有 hint 时, 站点结果与 hint 明显不是同一部片. 旧 NFO 来源本身就是 hint 的出处, 不过滤.
+
+    ``fetched``: 这是刚请求到的结果 (不是库里的旧快照). 库里已核实的商品只在这时压过年份线索; 复用旧快照的几条路径照常按线索标旧."""
     hint = query.hint
     if hint is None or hint.weak or site == SiteName.LOCAL_NFO:  # 旧 NFO 单独来的线索不能用来丢弃来源结果
         return False
     reason = hint_conflict(meta, hint)
     if reason is None:
+        return False
+    wanted = preferred_for(query, site)
+    # (fork) 刚请求到的就是库里已核实的商品 (线索只用来在候选里挑, 这里已挑定): 冲突只在年份上、片商或演员至少一项相符时不丢掉它
+    if (
+        fetched
+        and wanted is not None
+        and same_product(meta.external_id, wanted)
+        and year_conflict_corroborated(meta, hint)
+    ):
+        current().info("hint conflict ignored: the verified content_id was chosen", site=site, reason=reason)
         return False
     current().warning("result dropped: not the film the hint describes", site=site, reason=reason)
     return True
@@ -2706,7 +2719,7 @@ async def _fetch_one(
             _attempt("miss")
             return None
         # 同号有兄弟条目时, 站点给的可能是另一部片: 与 hint 对不上的结果按没找到处理.
-        if _contradicts_hint(site, found, query):
+        if _contradicts_hint(site, found, query, fetched=True):
             if clue_mismatch is not None:
                 clue_mismatch.add(node.cache_key)
             _attempt("clue_mismatch")

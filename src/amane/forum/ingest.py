@@ -12,6 +12,8 @@ from ..db.repos import LinkRow
 from ..enums import ForumSource
 from .codes import safe_filename
 from .extract import Extraction
+from .qr_decode import decode_baidu_qr
+from .qr_links import log_not_adopted
 
 
 def relative_path(path: Path, root: Path) -> str:
@@ -45,6 +47,10 @@ async def store_extraction(
     for index, image in enumerate(extraction.images, start=1):
         target = dest_dir / f"qr-{index}{Path(safe_filename(image.filename)).suffix.casefold()}"
         await asyncio.to_thread(target.write_bytes, image.data)
+        decoded = await asyncio.to_thread(
+            decode_baidu_qr, image.data
+        )  # 写入时就解; 链接 id 此时还没有, 日志记帖子与图片名
+        log_not_adopted(decoded, resource_id=resource_id, image=target.name)
         rows.append(
             LinkRow(
                 number_key,
@@ -53,6 +59,9 @@ async def store_extraction(
                 relative_path(target, data_dir),
                 image.extract_code,
                 password,
+                decode_status=decoded.status,
+                decoded_url=decoded.url,
+                decoded_code=decoded.code,
             )
         )
     taken: set[str] = set()
