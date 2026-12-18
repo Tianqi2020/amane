@@ -8110,6 +8110,10 @@ export type LibraryCreateRequest = {
      * Path
      */
     path: string;
+    /**
+     * Extra Paths
+     */
+    extra_paths?: Array<string>;
     automation?: LibraryAutomation;
     /**
      * Auto Organize
@@ -8334,6 +8338,10 @@ export type LibraryResponse = {
      * Path
      */
     path: string;
+    /**
+     * Extra Paths
+     */
+    extra_paths?: Array<string>;
     automation: LibraryAutomation;
     /**
      * Auto Organize
@@ -8460,6 +8468,10 @@ export type LibraryUpdateRequest = {
      * Path
      */
     path?: string | null;
+    /**
+     * Extra Paths
+     */
+    extra_paths?: Array<string> | null;
     automation?: LibraryAutomation | null;
     /**
      * Auto Organize
@@ -15369,6 +15381,62 @@ export type ReviewsConfig = {
 };
 
 /**
+ * RootEntry
+ *
+ * (fork) 选路径弹窗左栏的一项: 盘符或放行的文件夹.
+ */
+export type RootEntry = {
+    /**
+     * Path
+     *
+     * Canonical absolute path to browse (POSIX-style), e.g. `C:/`.
+     */
+    path: string;
+    /**
+     * Label
+     *
+     * Display name, e.g. `C:` or `S: (\\host\share)`.
+     */
+    label: string;
+    /**
+     * Kind
+     *
+     * Drive type; `folder` for an allowed folder that is not a drive root.
+     */
+    kind: 'fixed' | 'network' | 'removable' | 'optical' | 'ram' | 'other' | 'folder';
+    /**
+     * Remote
+     *
+     * UNC target of a mapped network drive.
+     */
+    remote?: string | null;
+    /**
+     * Allowed
+     *
+     * Whether browsing this path is allowed by the safe dirs.
+     */
+    allowed: boolean;
+};
+
+/**
+ * RootsResponse
+ */
+export type RootsResponse = {
+    /**
+     * Drives
+     *
+     * Drive letters (Windows) or `/` (POSIX).
+     */
+    drives: Array<RootEntry>;
+    /**
+     * Allowed Dirs
+     *
+     * Folders the file browser may open (safe dirs); null when unrestricted.
+     */
+    allowed_dirs: Array<RootEntry> | null;
+};
+
+/**
  * RoutineType
  */
 export type RoutineType = 'cleanup' | 'upscale' | 'r18_import' | 'rescrape' | 'semantic_index' | 'series_refresh' | 'poster_upscale' | 'actor_refresh';
@@ -22262,6 +22330,22 @@ export type ClearDataUsageItemsResponses = {
 };
 
 export type ClearDataUsageItemsResponse = ClearDataUsageItemsResponses[keyof ClearDataUsageItemsResponses];
+
+export type ListRootsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/files/roots';
+};
+
+export type ListRootsResponses = {
+    /**
+     * Successful Response
+     */
+    200: RootsResponse;
+};
+
+export type ListRootsResponse = ListRootsResponses[keyof ListRootsResponses];
 
 export type ListFilesData = {
     body?: never;

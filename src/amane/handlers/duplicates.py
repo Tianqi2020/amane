@@ -156,7 +156,7 @@ async def trash_media_file(
     video = await existing_disk_path(Path(media.path))
     if video is None:
         raise FileNotFoundError(media.path)
-    library_root = Path(library.path)
+    library_root = Path(library.root_for(video))
     scan = LibraryScan(
         trailer_pattern=library.trailer_pattern,
         blacklist_patterns=library.blacklist_patterns,

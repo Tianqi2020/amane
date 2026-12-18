@@ -104,11 +104,16 @@ class TrashJanitor:
             if lock.locked():
                 continue
             async with lock:
-                summary = await purge_expired(
-                    Path(library.path),
-                    retention_days=settings.retention_days,
-                    max_bytes=int(settings.max_gb * _BYTES_PER_GB),
-                )
+                summary = PurgeSummary()
+                for root in library.roots:  # (fork) 每个文件夹各有回收目录
+                    part = await purge_expired(
+                        Path(root),
+                        retention_days=settings.retention_days,
+                        max_bytes=int(settings.max_gb * _BYTES_PER_GB),
+                    )
+                    summary.batches += part.batches
+                    summary.bytes += part.bytes
+                    summary.failed.extend(part.failed)
             if summary.batches or summary.failed:
                 results[library.id] = summary
                 logger.info(

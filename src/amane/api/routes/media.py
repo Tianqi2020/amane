@@ -144,7 +144,7 @@ async def batch_restore_nfo(
         RestoreOutcome.FAILED: result.failed,
     }
     # 测试模式下被挪走的 NFO 存放在所属库根的 .amane_undo 里.
-    roots = {lib.id: Path(lib.path) for lib in await repo.list_libraries()}
+    libraries = {lib.id: lib for lib in await repo.list_libraries()}
     # 与同库的整理 / 删除 / 撤回互斥 (测试模式下还原会写账本): 任务持锁时返回 409, 不排队等待.
     locks = [await runtime.library_locks.get(lib_id) for lib_id in sorted({f.library_id for f in files})]
     if any(lock.locked() for lock in locks):
@@ -155,7 +155,9 @@ async def batch_restore_nfo(
         for media in files:
             if media.id is None:
                 continue
-            outcome = await restore_nfo_backup(Path(media.path), library_root=roots.get(media.library_id))
+            lib = libraries.get(media.library_id)
+            root = Path(lib.root_for(media.path)) if lib is not None else None
+            outcome = await restore_nfo_backup(Path(media.path), library_root=root)
             buckets[outcome].append(media.id)
     logger.info(
         "nfo backups restored",

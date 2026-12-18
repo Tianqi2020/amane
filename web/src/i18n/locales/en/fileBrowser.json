@@ -3,5 +3,22 @@
   "empty": "Empty directory",
   "selectAll": "Select all",
   "selectDir": "Select this directory",
-  "toggleHidden": "Toggle hidden files"
+  "toggleHidden": "Toggle hidden files",
+  "selectedPreview": "Selected:",
+  "roots": {
+    "drives": "This PC",
+    "allowed": "Allowed folders",
+    "libraries": "Libraries",
+    "notAllowed": "This drive is not in the allowed folders. Add it to the safe dirs (AMANE_SAFE_DIRS) and restart to browse it.",
+    "notAllowedShort": "Not allowed"
+  },
+  "pathPlaceholder": "Type a path and press Enter",
+  "nav": {
+    "back": "Back",
+    "forward": "Forward",
+    "up": "Up one level",
+    "computer": "This PC",
+    "notAllowedAncestor": "This level is not allowed for browsing",
+    "loadFailed": "Failed to read the folder"
+  }
 }

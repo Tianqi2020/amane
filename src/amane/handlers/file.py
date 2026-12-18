@@ -79,7 +79,11 @@ from ..organize.duplicates import nfo_version
 from ..organize.legacy_assets import LegacyAssets, LegacyContext, find_legacy_assets, snapshot_titles
 from ..organize.link import create_video_link
 from ..organize.misfit import is_misfit, is_series_entry
-from ..organize.path_templates import single_library_series_template_error
+from ..organize.path_templates import (
+    missing_template_fields,
+    missing_template_fields_error,
+    single_library_series_template_error,
+)
 from ..organize.worklog import OrganizeWorklog, RemainingFile, WorkResult
 from ..parsing import ContentType, FileInfo, Mosaic, frame_rate_label, nfo_definition_label, parse_file_info
 from ..sources.resource_context import resource_context, sites_from_raw
@@ -2026,7 +2030,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                 if mf.id is not None:
                     mf_path = Path(mf.path)
                     missing = await existing_disk_path(mf_path, follow_symlinks=False) is None
-                    if missing or not is_descendant(mf_path, library_root) or is_in_reserved_dir(mf_path):
+                    if missing or not library.contains(mf_path) or is_in_reserved_dir(mf_path):
                         # 带路径 / 无意图条件的删除: 整理意图未收尾的行先按磁盘实况就地对账, 不能直接删.
                         if gone := await self._repo.delete_missing_media_file(mf.id, mf.path):
                             removed.append(gone)
@@ -2232,9 +2236,7 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                         continue
 
                     # 放错库的影片去纠错库, 不再套本库的系列文件夹校验 (它按本库的布局判断).
-                    is_misplaced = misfit_target is not None and is_misfit(
-                        library.series_kind, metadata.series, file_path, library_root
-                    )
+                    is_misplaced = misfit_target is not None and is_misfit(library.series_kind, metadata.series)
                     dest_library = misfit_target if is_misplaced else organize_target
 
                     if (
@@ -2277,6 +2279,20 @@ class OrganizeHandler(TaskHandler[OrganizePayload, OrganizeResult]):
                                 number=metadata.number,
                                 source=path_str,
                                 note=f"{target_library.name}: {series_error}",
+                            )
+                        await self.report_progress(i, total, file_path.name)
+                        continue
+                    # (fork) 通用规则: 去向库的任一路径模板引用了影片没有的资料 (系列、片商、演员…) 时不落盘,
+                    # 免得在库里写出 Unknown 文件夹. 记失败留在原处, 补资料或改模板后重跑即可.
+                    if missing := missing_template_fields(
+                        target_library, metadata, await self._repo.get_film_actor_genders(metadata)
+                    ):
+                        missing_error = missing_template_fields_error(target_library, missing)
+                        logger.warning("organize failed", path=path_str, error=missing_error)
+                        failed += 1
+                        if worklog is not None:
+                            await worklog.record(
+                                WorkResult.FAILED, number=metadata.number, source=path_str, note=missing_error
                             )
                         await self.report_progress(i, total, file_path.name)
                         continue

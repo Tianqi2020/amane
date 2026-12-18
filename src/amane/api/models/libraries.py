@@ -37,6 +37,8 @@ class LibraryCreateRequest(BaseModel):
     name: str | None = None
     """显示名; 留空则取路径 basename."""
     path: str
+    extra_paths: list[str] = []
+    """(fork) 额外的来源文件夹; 与主文件夹一样扫描监控, 整理时落到去向库或主文件夹."""
     automation: LibraryAutomation = LibraryAutomation.SCRAPE
     auto_organize: bool = False
     ingest: LibraryIngest = LibraryIngest.NATIVE
@@ -114,6 +116,7 @@ class LibraryResponse(BaseModel):
     id: int
     name: str
     path: str
+    extra_paths: list[str] = []
     automation: LibraryAutomation
     auto_organize: bool
     ingest: LibraryIngest
