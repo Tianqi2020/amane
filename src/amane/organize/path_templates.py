@@ -13,7 +13,7 @@ from ..parsing.file_info import FileInfo
 from ..utils.path import is_descendant, path_key
 from .template import PLACEHOLDER_MAP_KEYS as PLACEHOLDER_MAP_KEYS
 from .template import PLACEHOLDERS as PLACEHOLDERS
-from .template import Parser, PathEngine, TemplateContext
+from .template import Parser, PathEngine, StrmEngine, TemplateContext
 
 if TYPE_CHECKING:
     from ..db.models import Library, Metadata
@@ -130,6 +130,61 @@ def single_library_series_template_error(library: Library) -> str | None:
         if template and PathEngine(template).uses("series"):
             return SINGLE_LIBRARY_SERIES_TEMPLATE_ERROR
     return None
+
+
+# (fork) 占位符 → 说明里的中文名.
+_FIELD_LABELS: dict[str, str] = {
+    "actor": "演员",
+    "actors": "演员",
+    "actress": "女演员",
+    "actresses": "女演员",
+    "studio": "片商",
+    "publisher": "厂牌",
+    "series": "系列",
+    "year": "年份",
+    "release": "发行日期",
+}
+
+
+def missing_template_fields(
+    library: Library, metadata: Metadata, actor_genders: Mapping[str, ActorGender] | None = None
+) -> tuple[str, ...]:
+    """(fork) 按 ``library`` 的各路径模板整理 ``metadata`` 时, 会写成 Unknown 的占位符名 (去重, 按模板顺序).
+
+    只看元数据确实为空的占位符; 附属文件模板为空时按内置默认判断 (内置默认不含元数据占位符).
+    """
+    ctx = TemplateContext.from_metadata(metadata, actor_genders=actor_genders)
+    if not ctx.missing:
+        return ()
+    found: list[str] = []
+    path_templates = (
+        library.video_template,
+        normalize_link_template(library.link_template),
+        library.thumb_template,
+        library.poster_template,
+        library.fanart_template,
+        library.extrafanart_template,
+        library.extrafanart_name_template,
+        library.nfo_template,
+        library.trailer_template,
+        library.subtitle_template,
+    )
+    for template in path_templates:
+        if template:
+            found.extend(PathEngine(template).unknown_fields(ctx))
+    if library.link_template and library.strm_content_template:
+        found.extend(StrmEngine(library.strm_content_template).unknown_fields(ctx))
+    return tuple(dict.fromkeys(found))
+
+
+def missing_template_fields_error(library: Library, fields: Sequence[str]) -> str:
+    """整理记录里的说明: 缺哪些资料、为什么不落盘、怎么办."""
+    names = "、".join(f"{{{f}}}" for f in fields)
+    labels = "、".join(dict.fromkeys(_FIELD_LABELS.get(f, f) for f in fields))
+    return (
+        f"{library.name}: 路径模板里的 {names} 没有值 (影片缺{labels}), 照写会落成 Unknown 文件夹, 未整理. "
+        "补全资料, 或改去向库的模板后再整理"
+    )
 
 
 PathTemplate = Annotated[str, AfterValidator(validate_path_template)]

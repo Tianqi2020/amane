@@ -1,4 +1,5 @@
 import os
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -6,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from ...utils.path import is_any_descendant
+from ...utils.path import is_any_descendant, is_descendant
 from ...utils.threads import in_thread
 from ..deps import RuntimeDep
 
@@ -44,6 +45,114 @@ def _canonical_response_path(p: Path) -> str:
     if s.startswith("//?/"):
         return s[len("//?/") :]
     return s
+
+
+class RootEntry(BaseModel):
+    """(fork) 选路径弹窗左栏的一项: 盘符或放行的文件夹."""
+
+    path: str = Field(..., description="Canonical absolute path to browse (POSIX-style), e.g. `C:/`.")
+    label: str = Field(..., description="Display name, e.g. `C:` or `S: (\\\\host\\share)`.")
+    kind: Literal["fixed", "network", "removable", "optical", "ram", "other", "folder"] = Field(
+        ..., description="Drive type; `folder` for an allowed folder that is not a drive root."
+    )
+    remote: str | None = Field(default=None, description="UNC target of a mapped network drive.")
+    allowed: bool = Field(..., description="Whether browsing this path is allowed by the safe dirs.")
+
+
+class RootsResponse(BaseModel):
+    drives: list[RootEntry] = Field(..., description="Drive letters (Windows) or `/` (POSIX).")
+    allowed_dirs: list[RootEntry] | None = Field(
+        ..., description="Folders the file browser may open (safe dirs); null when unrestricted."
+    )
+
+
+DriveKind = Literal["fixed", "network", "removable", "optical", "ram", "other"]
+
+_DRIVE_KINDS: dict[int, DriveKind] = {
+    2: "removable",
+    3: "fixed",
+    4: "network",
+    5: "optical",
+    6: "ram",
+}
+
+
+def _drive_type(root: str) -> DriveKind:
+    """GetDriveTypeW: 只查注册信息, 不碰磁盘, 断开的网络盘也不会卡住."""
+    if sys.platform != "win32":  # 也让类型检查在非 Windows 上认得 windll
+        return "fixed"
+    import ctypes
+
+    return _DRIVE_KINDS.get(ctypes.windll.kernel32.GetDriveTypeW(root), "other")
+
+
+def _mapped_target(letter: str) -> str | None:
+    """映射网络盘的 UNC 目标 (WNetGetConnectionW); 不是映射盘或查不到时 None."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(1024)
+    size = ctypes.c_ulong(len(buf))
+    rc = ctypes.windll.mpr.WNetGetConnectionW(letter, buf, ctypes.byref(size))
+    return buf.value if rc == 0 and buf.value else None
+
+
+def _drive_roots() -> list[tuple[str, DriveKind, str | None]]:
+    """(盘符根, 类型, UNC 目标). Windows 列出全部盘符, 其它系统只有 ``/``."""
+    if os.name != "nt":
+        return [("/", "fixed", None)]
+    out: list[tuple[str, DriveKind, str | None]] = []
+    for root in os.listdrives():
+        kind = _drive_type(root)
+        remote = _mapped_target(root.rstrip("\\")) if kind == "network" else None
+        out.append((root, kind, remote))
+    return out
+
+
+def _browse_allowed(path: Path, safe_dirs: list[Path] | None) -> bool:
+    if safe_dirs is None:
+        return True
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    return is_any_descendant(resolved, *safe_dirs)
+
+
+@router.get("/roots", summary="List drives and allowed folders for the path picker")
+async def list_roots(runtime: RuntimeDep) -> RootsResponse:
+    """(fork) 选路径弹窗左栏: 盘符 (含映射的网络盘) 与放行的文件夹. 盘符根不在放行范围内时 ``allowed`` 为假."""
+    return await _list_roots_sync(runtime.safe_dirs)
+
+
+@in_thread
+def _list_roots_sync(safe_dirs: list[Path] | None) -> RootsResponse:
+    roots = _drive_roots()
+    drives: list[RootEntry] = []
+    for root, kind, remote in roots:
+        name = root.rstrip("\\/") or root
+        label = f"{name} ({remote})" if remote else name
+        drives.append(
+            RootEntry(
+                path=Path(root).as_posix(),
+                label=label,
+                kind=kind,
+                remote=remote,
+                allowed=_browse_allowed(Path(root), safe_dirs),
+            )
+        )
+    allowed_dirs: list[RootEntry] | None = None
+    if safe_dirs is not None:
+        allowed_dirs = []
+        for d in safe_dirs:
+            # 盘符根已在左栏盘符里, 不重复列.
+            if any(is_descendant(Path(root), d) and is_descendant(d, Path(root)) for root, _, _ in roots):
+                continue
+            allowed_dirs.append(
+                RootEntry(path=_canonical_response_path(d), label=d.name or str(d), kind="folder", allowed=True)
+            )
+    return RootsResponse(drives=drives, allowed_dirs=allowed_dirs)
 
 
 @router.get("", summary="List files and directories at a server path")

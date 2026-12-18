@@ -30,6 +30,7 @@ from amane.handlers.identity import identity_gate, record_identity
 from amane.library import LibraryFileKind, LibraryHit
 from amane.observability.models import OrganizeConflictReason
 from amane.parsing import VideoSize, judge_duration_group
+from tests.helpers import NUMBER_ONLY_TEMPLATE
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -149,7 +150,7 @@ async def test_register_scan_and_refresh_write_duration(
 ) -> None:
     probe = _Probe({"A-1.mp4": _size(5400.0), "B-2.mp4": _size(3600.0), "C-3.mp4": None, "D-4.mp4": _size(None)})
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="t", path=str(tmp_path), write_nfo=False)
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path), write_nfo=False)
     assert lib.id is not None
     for name in ("A-1.mp4", "B-2.mp4", "C-3.mp4", "D-4.mp4"):
         (tmp_path / name).write_bytes(b"\x00" * 10)
@@ -195,7 +196,7 @@ async def _film(
     lib = (
         (await repo.list_libraries())[0]
         if await repo.list_libraries()
-        else await repo.create_library(name="t", path=str(tmp_path))
+        else await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     )
     assert lib.id is not None
     meta = await repo.upsert_metadata(number=number, runtime=runtime)
@@ -402,7 +403,7 @@ async def test_organize_blocked_by_duration_after_nfo_review_cleared(
     root.mkdir()
     video = root / "FFG-001.mp4"
     video.write_bytes(b"v")
-    lib = await repo.create_library(name="t", path=str(root))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(root))
     meta = await repo.upsert_metadata(number="FFG-001", title="标题", runtime=100)
     assert lib.id is not None and meta.id is not None
     media = await repo.create_media_file(
@@ -452,7 +453,7 @@ async def test_organize_blocked_by_duration_after_nfo_review_cleared(
 @pytest.mark.asyncio
 async def test_each_copy_is_judged_alone_never_summed(repo: Repository, tmp_path: Path) -> None:
     """普通 / 无码 / 破解等多份副本 (文件名没有 cd) 各判各的, 不相加; 只拦不符的那份."""
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     meta = await repo.upsert_metadata(number="HHH-001", runtime=100)
     assert lib.id is not None and meta.id is not None
     ids = {}
@@ -475,8 +476,8 @@ async def test_each_copy_is_judged_alone_never_summed(repo: Repository, tmp_path
 @pytest.mark.asyncio
 async def test_cd_parts_group_by_library_and_directory(repo: Repository, tmp_path: Path) -> None:
     """带 cd 编号的按 (库, 父目录) 分组相加: 同目录两段合计相符; 另一个目录 / 另一个库里的同片是另一份副本."""
-    lib_a = await repo.create_library(name="a", path=str(tmp_path / "a"))
-    lib_b = await repo.create_library(name="b", path=str(tmp_path / "b"))
+    lib_a = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="a", path=str(tmp_path / "a"))
+    lib_b = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="b", path=str(tmp_path / "b"))
     meta = await repo.upsert_metadata(number="III-001", runtime=120)
     assert lib_a.id is not None and lib_b.id is not None and meta.id is not None
 
@@ -504,7 +505,7 @@ async def test_cd_parts_group_by_library_and_directory(repo: Repository, tmp_pat
 @pytest.mark.asyncio
 async def test_multi_part_group_blocked_per_group_only(repo: Repository, tmp_path: Path) -> None:
     """多段: 不符的那份副本里所有分段都被拦, 同影片相符的另一份副本不受影响."""
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     meta = await repo.upsert_metadata(number="JJJ-001", runtime=120)
     assert lib.id is not None and meta.id is not None
     ids: dict[str, int] = {}
@@ -535,8 +536,12 @@ async def test_multi_part_group_blocked_per_group_only(repo: Repository, tmp_pat
 async def test_cleared_group_gets_organize_for_unorganized_files(repo: Repository, tmp_path: Path) -> None:
     from amane.db.models import MediaFileStatus, TaskType
 
-    lib = await repo.create_library(name="t", path=str(tmp_path), auto_organize=True)
-    plain = await repo.create_library(name="p", path=str(tmp_path / "p"), auto_organize=False)
+    lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path), auto_organize=True
+    )
+    plain = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name="p", path=str(tmp_path / "p"), auto_organize=False
+    )
     meta = await repo.upsert_metadata(number="KKK-001", runtime=120)
     assert lib.id is not None and plain.id is not None and meta.id is not None
     ids = []
@@ -588,7 +593,7 @@ async def test_backfill_skips_existing_and_limits_concurrency(
     names = [f"V-{i}.mp4" for i in range(8)]
     probe = _Probe({name: _size(6000.0) for name in names}, delay=0.02)
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     assert lib.id is not None
     for name in names:
         await repo.create_media_file(lib.id, path=str(tmp_path / name))
@@ -621,8 +626,8 @@ async def test_backfill_concurrency_setting_and_library_scope(
 ) -> None:
     probe = _Probe({f"W-{i}.mp4": _size(100.0) for i in range(6)}, delay=0.02)
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="a", path=str(tmp_path / "a"))
-    other = await repo.create_library(name="b", path=str(tmp_path / "b"))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="a", path=str(tmp_path / "a"))
+    other = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="b", path=str(tmp_path / "b"))
     assert lib.id is not None and other.id is not None
     for i in range(5):
         await repo.create_media_file(lib.id, path=str(tmp_path / "a" / f"W-{i}.mp4"))
@@ -639,7 +644,7 @@ async def test_backfill_concurrency_setting_and_library_scope(
 async def test_backfill_resumes_after_cancel(repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     probe = _Probe({f"X-{i}.mp4": _size(100.0) for i in range(6)}, delay=0.05)
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     assert lib.id is not None
     for i in range(6):
         await repo.create_media_file(lib.id, path=str(tmp_path / f"X-{i}.mp4"))
@@ -712,7 +717,7 @@ async def test_scrape_runs_duration_check(repo: Repository, tmp_path: Path) -> N
     from amane.handlers import ScrapeHandler, ScrapePayload
     from tests.handlers.test_scrape_chain import FakeCrawler
 
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     assert lib.id is not None
     media = await repo.create_media_file(lib.id, path=str(tmp_path / "MIDV-123.mp4"), duration=130 * 60.0)
     assert media.id is not None
@@ -795,7 +800,7 @@ async def test_scan_clears_duration_on_size_change_and_rechecks(
     """文件大小变了先把片长作废, 读成功再覆盖; 扫描结束时对时长变了的影片重新核对."""
     probe = _Probe({"NNN-001.mp4": _size(130 * 60.0)})
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="t", path=str(tmp_path), write_nfo=False)
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path), write_nfo=False)
     meta = await repo.upsert_metadata(number="NNN-001", runtime=100)
     assert lib.id is not None and meta.id is not None
     (tmp_path / "NNN-001.mp4").write_bytes(b"\x00" * 10)
@@ -832,7 +837,7 @@ async def test_refresh_video_info_rechecks_when_duration_changes(
 ) -> None:
     probe = _Probe({"OOO-001.mp4": _size(130 * 60.0)})
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     meta = await repo.upsert_metadata(number="OOO-001", runtime=100)
     assert lib.id is not None and meta.id is not None
     media = await repo.create_media_file(lib.id, path=str(tmp_path / "OOO-001.mp4"), metadata_id=meta.id)
@@ -857,7 +862,9 @@ async def test_scrape_does_not_fail_open_when_check_breaks(
     from amane.handlers import ScrapeHandler, ScrapePayload
     from tests.handlers.test_scrape_chain import FakeCrawler
 
-    lib = await repo.create_library(name="t", path=str(tmp_path), auto_organize=True)
+    lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path), auto_organize=True
+    )
     assert lib.id is not None
     media = await repo.create_media_file(lib.id, path=str(tmp_path / "PPP-001.mp4"), duration=100 * 60.0)
     assert media.id is not None
@@ -932,7 +939,7 @@ async def test_backfill_skips_untrusted_formats_without_reading(
 ) -> None:
     probe = _Probe({"A.mp4": _size(100.0)})
     _patch(monkeypatch, probe)
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     assert lib.id is not None
     for name in ("A.mp4", "B.ts", "C.m2ts", "D.mpg", "E.VOB"):
         await repo.create_media_file(lib.id, path=str(tmp_path / name))
@@ -946,7 +953,7 @@ async def test_backfill_skips_untrusted_formats_without_reading(
 async def test_backfill_uses_task_group_and_cancels_siblings_on_error(
     repo: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lib = await repo.create_library(name="t", path=str(tmp_path))
+    lib = await repo.create_library(video_template=NUMBER_ONLY_TEMPLATE, name="t", path=str(tmp_path))
     assert lib.id is not None
     for i in range(6):
         await repo.create_media_file(lib.id, path=str(tmp_path / f"G-{i}.mp4"))
