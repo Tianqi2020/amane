@@ -99,6 +99,24 @@ export type ActorCommunityWorks = {
      * FC2CMADB 记录里出演者写法对上这位演员的作品 (社区记载)
      */
     linked: Array<ActorLinkedFilm>;
+    /**
+     * Cookie Configured
+     *
+     * fc2ppvdb (fc2cmadb.com) 站点设置里有 cookie
+     */
+    cookie_configured: boolean;
+    /**
+     * Actresses
+     *
+     * 对上这位演员的站内演员及取过的作品列表
+     */
+    actresses: Array<ActorFc2CmadbActress>;
+    /**
+     * Discoverable
+     *
+     * 可用来反查站内演员、还没查过的 wiki 作品 (一次最多几部)
+     */
+    discoverable: Array<string>;
 };
 
 /**
@@ -252,6 +270,62 @@ export type ActorFc2Work = {
      * 片库里这部片的条目; 不在库里为空
      */
     metadata_id: number | null;
+};
+
+/**
+ * ActorFc2cmadbActress
+ */
+export type ActorFc2CmadbActress = {
+    /**
+     * Actress Id
+     */
+    actress_id: number;
+    /**
+     * Name
+     *
+     * 站内主名, 常是卖家起的噱头名
+     */
+    name: string;
+    /**
+     * Aliases
+     */
+    aliases: Array<string>;
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Linked Numbers
+     *
+     * 把这位站内演员和本演员对上的作品记录
+     */
+    linked_numbers: Array<string>;
+    /**
+     * Total
+     *
+     * 站内作品总数; 没取过列表时为空
+     */
+    total: number | null;
+    /**
+     * Last Page
+     */
+    last_page: number | null;
+    /**
+     * Pages
+     *
+     * 取过的页 (每页 30 部)
+     */
+    pages: Array<number>;
+    /**
+     * Fetched At
+     */
+    fetched_at: string | null;
+    /**
+     * Works
+     *
+     * 取过的页里的作品, 按发售日从新到旧
+     */
+    works: Array<Fc2CmadbWork>;
 };
 
 /**
@@ -1197,6 +1271,30 @@ export type ActorWikiFc2 = {
  * 「演员不详」的原因 (演员名单为空时): 用户 2026-12-17 定, 网上没给名单就留空 (旧 NFO 不作依据), 并要能筛选出来.
  */
 export type ActorsUnknown = 'no_site_list' | 'only_male';
+
+/**
+ * ActressWorksRefresh
+ */
+export type ActressWorksRefresh = {
+    /**
+     * Actress Id
+     */
+    actress_id: number;
+    /**
+     * Page
+     */
+    page: number;
+    /**
+     * 这一页的结论; 请求失败时为空
+     */
+    attempt?: WorksState | null;
+    /**
+     * Error
+     *
+     * 请求失败的原因 (失败类别), 记录不变
+     */
+    error?: string | null;
+};
 
 /**
  * AgentCancelResponse
@@ -3110,6 +3208,30 @@ export type DiscardedMember = {
      * Size
      */
     size: number;
+};
+
+/**
+ * DiscoverResult
+ */
+export type DiscoverResult = {
+    /**
+     * Checked
+     *
+     * 这次反查了的作品
+     */
+    checked: Array<string>;
+    /**
+     * Attempts
+     *
+     * 逐部的结论, 与 checked 对齐
+     */
+    attempts: Array<CastState>;
+    /**
+     * Error
+     *
+     * 请求失败的原因 (失败类别); 失败后不再查后面的作品
+     */
+    error?: string | null;
 };
 
 /**
@@ -5133,6 +5255,52 @@ export type FacetSortField = 'name' | 'count';
  * summary.json / task report 的 reason 字段.
  */
 export type FailureReason = 'http_error' | 'api_error' | 'not_found' | 'rate_limited' | 'server_error' | 'timeout' | 'network' | 'cloudflare_challenge' | 'cloudflare_blocked' | 'ip_banned' | 'geo_restricted' | 'age_verification' | 'login_required' | 'account_suspended' | 'empty_response' | 'no_usable_metadata' | 'parse_error' | 'crawler_unavailable' | 'unexpected';
+
+/**
+ * Fc2cmadbWork
+ */
+export type Fc2CmadbWork = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Metadata Id
+     *
+     * 片库里这部片的条目; 不在库里为空
+     */
+    metadata_id: number | null;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Release Date
+     */
+    release_date: string | null;
+    /**
+     * Runtime
+     *
+     * 分钟
+     */
+    runtime: number | null;
+    /**
+     * Seller
+     */
+    seller: string | null;
+    /**
+     * Removed
+     *
+     * 站内标了已下架
+     */
+    removed: boolean;
+    /**
+     * First Seen At
+     *
+     * 当前内容第一次取到的时间 (UTC)
+     */
+    first_seen_at: string;
+};
 
 /**
  * FeatureTagsConfig
@@ -21918,6 +22086,11 @@ export type WorkerConfig = {
     held_types?: Array<TaskType>;
 };
 
+/**
+ * WorksState
+ */
+export type WorksState = 'found' | 'not_logged_in' | 'login_expired' | 'not_found' | 'no_works_field';
+
 export type HealthCheckData = {
     body?: never;
     path?: never;
@@ -25733,6 +25906,71 @@ export type GetActorCommunityWorksResponses = {
 };
 
 export type GetActorCommunityWorksResponse = GetActorCommunityWorksResponses[keyof GetActorCommunityWorksResponses];
+
+export type DiscoverActorActressData = {
+    body?: never;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+    };
+    query?: never;
+    url: '/api/community-cast/actors/{actor_id}/discover';
+};
+
+export type DiscoverActorActressErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DiscoverActorActressError = DiscoverActorActressErrors[keyof DiscoverActorActressErrors];
+
+export type DiscoverActorActressResponses = {
+    /**
+     * Successful Response
+     */
+    200: DiscoverResult;
+};
+
+export type DiscoverActorActressResponse = DiscoverActorActressResponses[keyof DiscoverActorActressResponses];
+
+export type RefreshActressWorksPageData = {
+    body?: never;
+    path: {
+        /**
+         * Actress Id
+         */
+        actress_id: number;
+    };
+    query?: {
+        /**
+         * Page
+         */
+        page?: number;
+    };
+    url: '/api/community-cast/actresses/{actress_id}/works/refresh';
+};
+
+export type RefreshActressWorksPageErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RefreshActressWorksPageError = RefreshActressWorksPageErrors[keyof RefreshActressWorksPageErrors];
+
+export type RefreshActressWorksPageResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActressWorksRefresh;
+};
+
+export type RefreshActressWorksPageResponse = RefreshActressWorksPageResponses[keyof RefreshActressWorksPageResponses];
 
 export type JavlibrarySyncStatusData = {
     body?: never;
