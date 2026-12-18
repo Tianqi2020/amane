@@ -83,6 +83,10 @@ export interface AmaneArrayExtensions extends AmaneBaseExtensions {
 export interface AmaneObjectExtensions extends AmaneBaseExtensions {
   /** 禁止增删项, 仅修改已有值; key 集合由 propertyNames.enum 定义. */
   "x-frozen-keys"?: boolean;
+  /** 每个 key 的分类标签 (键 -> 标签), 标签页上方按标签筛选; 只在键固定的字典上生效. */
+  "x-key-tags"?: Record<string, string[]>;
+  /** 标签分组与显示顺序: 每组一行, 组内多选取并集, 组与组之间取交集. 用列表保住组的先后. */
+  "x-key-tag-groups"?: { group: string; tags: string[] }[];
 }
 
 // ==================== Base schema type ====================

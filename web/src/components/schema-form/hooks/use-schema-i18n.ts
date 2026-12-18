@@ -83,6 +83,24 @@ export function useEnumI18n(fieldPath: string, prefix: string) {
 }
 
 /**
+ * 字典 key 分类标签 (``x-key-tags``) 与标签分组的显示名: ``${fieldPath}.tags.${tag}`` / ``${fieldPath}.tag_groups.${group}``.
+ */
+export function useDictTagI18n(fieldPath: string, prefix: string) {
+  const { ns, keyPath } = parsePrefix(prefix);
+  const { t, i18n } = useTranslation(ns as never);
+  const lookup = (kind: "tags" | "tag_groups", name: string): string => {
+    const i18nKey = buildKey(keyPath, fieldPath, `${kind}.${name}`);
+    if (i18n.exists(i18nKey, { ns: ns as never })) return t(i18nKey as never);
+    devLog.warn(TAG, `Missing i18n key: ${i18nKey}`);
+    return name;
+  };
+  return {
+    tagLabel: (tag: string) => lookup("tags", tag),
+    groupLabel: (group: string) => lookup("tag_groups", group),
+  };
+}
+
+/**
  * i18n for dict keys (e.g., field_language/field_priority tab labels).
  * Looks up `${keyPath}.${fieldPath}.options.${key}` for display name.
  */
