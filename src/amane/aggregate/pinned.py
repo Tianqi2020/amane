@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterator, Mapping, MutableMapping
+from collections.abc import Generator, Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
@@ -34,7 +34,7 @@ _PINNED: ContextVar[Mapping[str, str]] = ContextVar("pinned_urls", default=Mappi
 
 
 @contextmanager
-def pinned_urls(pins: Mapping[str, str]) -> Iterator[None]:
+def pinned_urls(pins: Mapping[str, str]) -> Generator[None]:
     """本次聚合里用户指定的详情页: ``{站名 (不含语言后缀): 网址}``."""
     token = _PINNED.set(MappingProxyType(dict(pins)))
     try:
