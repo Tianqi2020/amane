@@ -869,6 +869,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             prior_anchors=prior_anchors,
             library=library,
             stored=stored,
+            tiers=self._hot().actor_scraping.birthday_source_tiers,
         )
         for site, status in resolution.status.items():
             if status is not SiteStatus.ACCEPTED:
@@ -936,6 +937,27 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 resolution=AUTO_PRIORITY,
             )
             for vote in resolution.tiebreaks
+        )
+        drafts.extend(  # 生日只差年份 (月日相同): 已采用 (默认取档次高的来源; 最早作品发行时不满 18 岁则改用别的年份), 另一个年份与来源留在这一行
+            ActorFieldReviewDraft(
+                field=vote.field,
+                kind=ActorFieldReviewKind.CONFLICT,
+                candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
+                kept_value=_scalar_of(vote.winner),
+                reason=(
+                    f"只差年份 (月日相同): 采用 {vote.winner} ({vote.winner_site})"
+                    + (
+                        ", 按原年份算最早已知作品发行时不满 18 岁, 改用其它来源的年份"
+                        if vote.year_rule
+                        else ", 取档次最高的来源"
+                    )
+                    + "; 另一个年份: "
+                    + "; ".join(f"{v} ({'、'.join(str(x) for x in sites)})" for v, sites in vote.alt_years)
+                ),
+                resolution=AUTO_PRIORITY,
+            )
+            for vote in resolution.votes.values()
+            if vote.alt_years and not vote.conflict
         )
         drafts.extend(  # (fork) 表决有胜者但少数来源差得太多
             ActorFieldReviewDraft(

@@ -58,6 +58,7 @@ def vote_for_candidates(
     confirmed_sites: frozenset[str] = frozenset(),
     library: LibraryValue | None = None,
     stored: LibraryValue | None = None,
+    tiers: Mapping[str, str] | None = None,
 ) -> FieldVote | None:
     """用审核行存的候选 (取值 -> 站点) 按现行计票规则重新定一次; 字段不参与计票或取值解析不了返回 ``None``.
 
@@ -90,6 +91,7 @@ def vote_for_candidates(
         tiebreak_fields=TIEBREAK_FIELDS,
         library=lib,
         stored={field: stored} if stored is not None else None,
+        tiers=tiers,
     ).get(field)
 
 
@@ -159,7 +161,13 @@ class ActorFieldRejudger(RowRejudger):
             {row.field: getattr(actor, row.field, None)}, actor.field_sources or {}, fields=[row.field]
         ).get(row.field)
         vote = vote_for_candidates(
-            row.field, row.candidates, order=order, confirmed_sites=confirmed, library=library, stored=stored
+            row.field,
+            row.candidates,
+            order=order,
+            confirmed_sites=confirmed,
+            library=library,
+            stored=stored,
+            tiers=self._hot.actor_scraping.birthday_source_tiers,
         )
         if vote is None:
             return RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
