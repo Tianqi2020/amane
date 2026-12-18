@@ -1,4 +1,5 @@
 import os
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -78,18 +79,22 @@ _DRIVE_KINDS: dict[int, DriveKind] = {
 
 def _drive_type(root: str) -> DriveKind:
     """GetDriveTypeW: 只查注册信息, 不碰磁盘, 断开的网络盘也不会卡住."""
+    if sys.platform != "win32":  # 也让类型检查在非 Windows 上认得 windll
+        return "fixed"
     import ctypes
 
-    return _DRIVE_KINDS.get(ctypes.windll.kernel32.GetDriveTypeW(root), "other")  # type: ignore[attr-defined]
+    return _DRIVE_KINDS.get(ctypes.windll.kernel32.GetDriveTypeW(root), "other")
 
 
 def _mapped_target(letter: str) -> str | None:
     """映射网络盘的 UNC 目标 (WNetGetConnectionW); 不是映射盘或查不到时 None."""
+    if sys.platform != "win32":
+        return None
     import ctypes
 
     buf = ctypes.create_unicode_buffer(1024)
     size = ctypes.c_ulong(len(buf))
-    rc = ctypes.windll.mpr.WNetGetConnectionW(letter, buf, ctypes.byref(size))  # type: ignore[attr-defined]
+    rc = ctypes.windll.mpr.WNetGetConnectionW(letter, buf, ctypes.byref(size))
     return buf.value if rc == 0 and buf.value else None
 
 
