@@ -25656,6 +25656,14 @@ export const RecomputeStartRequestSchema = {
             description: '每秒最多重算这么多部',
             default: 10
         },
+        concurrency: {
+            type: 'integer',
+            maximum: 16,
+            minimum: 1,
+            title: 'Concurrency',
+            description: '(fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型时最多 2',
+            default: 4
+        },
         batch: {
             type: 'integer',
             maximum: 2000,
