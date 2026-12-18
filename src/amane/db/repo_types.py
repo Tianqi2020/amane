@@ -334,6 +334,31 @@ class FacetDedupEntity(BaseModel):
     prefixes: list[str] = Field(default_factory=list)
 
 
+class FacetProfile(BaseModel):
+    """一个查重名字的手头证据 (送大模型用): 片商 / 厂牌分布、DMM 系列编号、作品年份范围."""
+
+    studios: list[tuple[str, int]] = Field(default_factory=list)
+    """出现最多的片商 (制作商) 与影片数."""
+    publishers: list[tuple[str, int]] = Field(default_factory=list)
+    """出现最多的厂牌 (发行商) 与影片数."""
+    series_ids: list[str] = Field(default_factory=list)
+    """DMM / r18dev 快照里这些影片给的 DMM 系列编号."""
+    year_min: int | None = None
+    year_max: int | None = None
+
+    def render(self) -> str:
+        parts: list[str] = []
+        if self.studios:
+            parts.append("片商 " + ",".join(f"{n}({c})" for n, c in self.studios))
+        if self.publishers:
+            parts.append("厂牌 " + ",".join(f"{n}({c})" for n, c in self.publishers))
+        if self.series_ids:
+            parts.append("DMM系列编号 " + ",".join(self.series_ids))
+        if self.year_min is not None:
+            parts.append(f"年份 {self.year_min}" + (f"-{self.year_max}" if self.year_max != self.year_min else ""))
+        return "; ".join(parts)
+
+
 class FacetNameFilm(BaseModel):
     """某个写法出现的一部影片, 以及这个写法的来源."""
 
