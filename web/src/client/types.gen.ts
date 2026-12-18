@@ -2006,6 +2006,94 @@ export type CostarEntry = {
 };
 
 /**
+ * CostarGroup
+ *
+ * 待审共演按演员归组: 同一个名字出现在几部片里, 一次采纳 / 驳回处理整组.
+ */
+export type CostarGroup = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Count
+     */
+    count: number;
+    /**
+     * Reasons
+     */
+    reasons: Array<string>;
+    /**
+     * Groups
+     */
+    groups: Array<string>;
+    /**
+     * Films
+     */
+    films: Array<CostarGroupFilm>;
+};
+
+/**
+ * CostarGroupDecisionRequest
+ */
+export type CostarGroupDecisionRequest = {
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Action
+     */
+    action: 'adopt' | 'revoke';
+};
+
+/**
+ * CostarGroupDecisionResponse
+ */
+export type CostarGroupDecisionResponse = {
+    /**
+     * Action
+     */
+    action: 'adopt' | 'revoke';
+    /**
+     * Records
+     */
+    records: number;
+};
+
+/**
+ * CostarGroupFilm
+ */
+export type CostarGroupFilm = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string | null;
+    /**
+     * Record Id
+     */
+    record_id: number;
+};
+
+/**
+ * CostarGroupListResponse
+ */
+export type CostarGroupListResponse = {
+    /**
+     * Items
+     */
+    items: Array<CostarGroup>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
  * CostarItem
  *
  * 名单不空时漏掉的共演的一条处置记录 (第二层, 见 ``db.models.CostarRecord``).
@@ -24133,6 +24221,47 @@ export type ListCostarRecordsResponses = {
 };
 
 export type ListCostarRecordsResponse = ListCostarRecordsResponses[keyof ListCostarRecordsResponses];
+
+export type ListCostarGroupsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/costars/groups';
+};
+
+export type ListCostarGroupsResponses = {
+    /**
+     * Successful Response
+     */
+    200: CostarGroupListResponse;
+};
+
+export type ListCostarGroupsResponse = ListCostarGroupsResponses[keyof ListCostarGroupsResponses];
+
+export type DecideCostarGroupData = {
+    body: CostarGroupDecisionRequest;
+    path?: never;
+    query?: never;
+    url: '/api/costars/groups/decide';
+};
+
+export type DecideCostarGroupErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DecideCostarGroupError = DecideCostarGroupErrors[keyof DecideCostarGroupErrors];
+
+export type DecideCostarGroupResponses = {
+    /**
+     * Successful Response
+     */
+    200: CostarGroupDecisionResponse;
+};
+
+export type DecideCostarGroupResponse = DecideCostarGroupResponses[keyof DecideCostarGroupResponses];
 
 export type AdoptCostarRecordData = {
     body?: never;

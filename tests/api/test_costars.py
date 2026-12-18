@@ -104,3 +104,27 @@ async def test_previously_listed_row_is_removed_when_she_is_back_in_the_final_li
         i["name"]: (i["status"], i["reason"]) for i in (await client.get(f"metadata/{meta.id}/costars")).json()["items"]
     }
     assert after == {"甲": ("adopted", None), "乙": ("pending", "previously_listed")}
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_pending_group_by_actor_and_decide_the_whole_group(repo: Repository, client: AsyncClient) -> None:
+    """同一个名字在几部片里待审: 按演员归组, 一次采纳 / 驳回整组."""
+    a = await repo.upsert_metadata(number="ABC-123", title="甲片")
+    b = await repo.upsert_metadata(number="ABC-124", title="乙片")
+    assert a.id is not None and b.id is not None
+    await repo.replace_costar_records(
+        a.id, [_entry("甲", "pending", "single_source"), _entry("乙", "pending", "single_source")]
+    )
+    await repo.replace_costar_records(b.id, [_entry("甲", "pending", "single_source")])
+
+    groups = (await client.get("costars/groups")).json()
+    assert groups["total"] == 2 and groups["items"][0]["name"] == "甲" and groups["items"][0]["count"] == 2
+    assert {f["number"] for f in groups["items"][0]["films"]} == {"ABC-123", "ABC-124"}
+
+    done = (await client.post("costars/groups/decide", json={"name": "甲", "action": "adopt"})).json()
+    assert done == {"action": "adopt", "records": 2}
+    after = (await client.get("costars", params={"status": "adopted"})).json()
+    assert {(i["number"], i["name"]) for i in after["items"]} == {("ABC-123", "甲"), ("ABC-124", "甲")}
+    assert (await client.get("costars/groups")).json()["total"] == 1
+    missing = await client.post("costars/groups/decide", json={"name": "甲", "action": "revoke"})
+    assert missing.status_code == 404

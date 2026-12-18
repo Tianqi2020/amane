@@ -3500,6 +3500,149 @@ export const CostarEntrySchema = {
     description: '名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``).'
 } as const;
 
+export const CostarGroupSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        },
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Reasons'
+        },
+        groups: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Groups'
+        },
+        films: {
+            items: {
+                $ref: '#/components/schemas/CostarGroupFilm'
+            },
+            type: 'array',
+            title: 'Films'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'count',
+        'reasons',
+        'groups',
+        'films'
+    ],
+    title: 'CostarGroup',
+    description: '待审共演按演员归组: 同一个名字出现在几部片里, 一次采纳 / 驳回处理整组.'
+} as const;
+
+export const CostarGroupDecisionRequestSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        action: {
+            type: 'string',
+            enum: [
+                'adopt',
+                'revoke'
+            ],
+            title: 'Action'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'action'
+    ],
+    title: 'CostarGroupDecisionRequest'
+} as const;
+
+export const CostarGroupDecisionResponseSchema = {
+    properties: {
+        action: {
+            type: 'string',
+            enum: [
+                'adopt',
+                'revoke'
+            ],
+            title: 'Action'
+        },
+        records: {
+            type: 'integer',
+            title: 'Records'
+        }
+    },
+    type: 'object',
+    required: [
+        'action',
+        'records'
+    ],
+    title: 'CostarGroupDecisionResponse'
+} as const;
+
+export const CostarGroupFilmSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        record_id: {
+            type: 'integer',
+            title: 'Record Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'record_id'
+    ],
+    title: 'CostarGroupFilm'
+} as const;
+
+export const CostarGroupListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/CostarGroup'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'CostarGroupListResponse'
+} as const;
+
 export const CostarItemSchema = {
     properties: {
         id: {
