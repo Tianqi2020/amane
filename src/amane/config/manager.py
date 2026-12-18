@@ -2890,7 +2890,7 @@ class MediaServerConfig(SettingsModel):
         return bool(self.url and self.api_key)
 
 
-DEFAULT_BIRTHDAY_TIERS: dict[str, str] = {
+DEFAULT_BIRTHDAY_TIERS: dict[str, Literal["official", "high", "low"]] = {
     # 官方 (片商 / 事务所自己的资料): 目前没有演员资料站属于这一档, 预留给以后接入的事务所站点.
     "minnano": "high",
     "av_league": "high",
@@ -2917,7 +2917,7 @@ class ActorScrapingConfig(SettingsModel):
         description="资料来源顺序 (单源字段填空优先级); 仅演员资料来源",
     )
     birthday_source_tiers: dict[str, Literal["official", "high", "low"]] = Field(
-        default_factory=lambda: dict(DEFAULT_BIRTHDAY_TIERS),  # type: ignore[arg-type]
+        default_factory=lambda: dict(DEFAULT_BIRTHDAY_TIERS),
         description=(
             "演员生日来源的可信度档次 (official 官方=片商 / 事务所, high 高可信, low 低可信): 先比档次, 同档内按独立来源组多数表决; "
             "抄录站 (avwiki_perfect / sougouwiki / javdatabase 抄 minnano) 与被抄的站算同一票; 表里没有的站按高可信. 单一来源与别的取值差一年以上仍转人工审"

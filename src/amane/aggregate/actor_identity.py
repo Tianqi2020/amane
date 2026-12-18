@@ -118,9 +118,6 @@ def tier_rank(tiers: Mapping[str, str] | None, site: str) -> int:
     return BIRTHDAY_TIER_NAMES.index(name) if name in BIRTHDAY_TIER_NAMES else 1
 
 
-VOTE_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip")
-"""参与多来源计票的字段. 出身地与罩杯各站写法 (``東京`` 与 ``東京都``) 不统一, 不计票, 仍按资料来源顺序填空."""
-
 TIEBREAK_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip")
 """平票时不进待审、按资料来源顺序取优先站的值的字段. 身体数据随时间变, 各站记的是不同时期, 没有谁对谁错;
 生日 (Q207 起) 同样按来源顺序取: 库里没有值时只有各站之间的平票, 顺序就是用户排的信任次序. 库内值参与的平票见 ``LIBRARY_SITE``."""

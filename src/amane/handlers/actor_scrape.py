@@ -869,7 +869,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
             prior_anchors=prior_anchors,
             library=library,
             stored=stored,
-            tiers=self._hot().actor_scraping.birthday_source_tiers,
+            tiers=self._config.actor_scraping.birthday_source_tiers,
         )
         for site, status in resolution.status.items():
             if status is not SiteStatus.ACCEPTED:
