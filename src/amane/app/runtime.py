@@ -644,6 +644,7 @@ class AppRuntime:
                 lambda: self.sessions,
                 lambda: self.lineage_store,
                 lambda: self.worker.is_paused,
+                lambda site: not (self.browser is not None and self.browser.paused(site)),
             )
         self.budget_retry.start()
 
