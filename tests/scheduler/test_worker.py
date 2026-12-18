@@ -658,6 +658,24 @@ async def test_worker_user_cancel_still_fails(repo: Repository) -> None:
     assert fetched.error == CANCEL_ERROR
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_worker_system_cancel_writes_system_error(repo: Repository) -> None:
+    """(fork) 带系统文案取消运行中的任务: 落库的是「已由系统取消（原因）」."""
+    handler = BlockingHandler()
+    worker = AsyncWorker(repo=repo, handlers={TaskType.SCRAPE: handler}, poll_interval=0.05)
+    t = await repo.create_task(TaskType.SCRAPE, payload={"number": "SYSCANCEL"})
+    assert t.id is not None
+    worker.start()
+    await asyncio.wait_for(handler.started.wait(), timeout=5)
+    assert await worker.cancel_task(t.id, "已由系统取消（测试）")
+    await recv(worker, 1)
+    await stop_worker(worker)
+    fetched = await repo.get_task(t.id)
+    assert fetched is not None
+    assert fetched.status == TaskStatus.FAILED
+    assert fetched.error == "已由系统取消（测试）"
+
+
 class TimedHandler(TaskHandler):
     payload_type = dict
 

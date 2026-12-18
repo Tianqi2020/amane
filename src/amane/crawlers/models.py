@@ -252,6 +252,10 @@ class MediaMetadata(BaseModel):
     # (fork) 兜底来源 (网页存档) 探测 DMM 图床的结果与时间: 探测只在这个站真被请求时做, 结果记进快照, 之后的重算 (只读快照) 直接复用, 不再发 HEAD.
     # 没探测过不写进快照 (旧快照的哈希不变).
     cdn_probe: CdnProbe | None = Field(default=None, exclude_if=lambda v: v is None)
+    # (fork) 这份结果是在知道文件时长的情况下取的、来源能按证据挑同号的哪一部 (``Crawler.picks_by_file_evidence``):
+    # ``{"file_minutes": 142.0}`` (取时的文件时长). 缓存模式据此分辨「按证据挑过的快照」与旧代码只取第一条的快照 (后者与文件片长不贴合时重新请求一次,
+    # 见 ``aggregate/same_number_cache``). 没核对过不写进快照 (旧快照的哈希不变).
+    same_number_check: dict[str, float] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
     @field_validator("actors", mode="before")
     @classmethod

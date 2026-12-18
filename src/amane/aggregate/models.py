@@ -188,6 +188,8 @@ class AggregateResult:
     """按番号前缀路由判定「不查」的专属站 (站名), 不论之后有没有被兜底放行; 统计「前缀表没覆盖到」用."""
     clue_mismatch_sites: list[str] = field(default_factory=list)
     """结果与线索 (hint) 对不上、按没找到处理的站 (站名); 库里它们的旧快照不删, 标 ``_stale.reason = clue_mismatch``."""
+    undecided_sites: list[str] = field(default_factory=list)
+    """同号有几部片、来源挑不出这次要的哪一部的站 (站名): 这次不供值, 也不退回库里的旧快照; 旧快照保留并标 ``_stale.reason = ambiguous``."""
     stale_fallback_sites: list[str] = field(default_factory=list)
     """重新请求失败、退回使用库里带 ``_stale`` 的旧快照的节点键: 它们进了聚合, 库里保留旧快照并更新 ``_stale``."""
     stale_fallback_keys: list[str] = field(default_factory=list)

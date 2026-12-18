@@ -72,7 +72,14 @@ class JavLibraryCrawler(Crawler):
             ),
         )
 
+    picks_by_file_evidence = True
+
     async def _search(self, query: SearchQuery, options: FetchOptions | None = None) -> str | None:
+        urls = await self._search_all(query, options)
+        return urls[0] if urls else None
+
+    async def _search_all(self, query: SearchQuery, options: FetchOptions | None = None) -> list[str]:
+        """站内唯一命中时检索直接跳到详情页; 否则是结果列表: 标题里带这个番号的条目全部返回 (同号的几部片), 都不带时退回第一条 (旧行为)."""
         number = query.number
         url = f"{self.base_url}/cn/vl_searchbyid.php?keyword={number}"
         text = await self.client.get_html(url)
@@ -84,13 +91,14 @@ class JavLibraryCrawler(Crawler):
             detail_number = extract_text(html, '//div[@id="video_id"]//td[@class="text"]/text()')
             canonical = html.xpath('//link[@rel="canonical"]/@href').get()
             if canonical and is_same_number(detail_number, number):
-                return urljoin(url, canonical)
-            return None
+                return [urljoin(url, canonical)]
+            return []
 
         # 每个结果只有一个带 href 的链接, 其余 "我想要" 之类没有 href;
         # 链接相对检索页的 /cn/ 目录, 必须按检索 URL 解析, 按基址解析会落到 404.
         fallback: str | None = None
         target = number.upper()
+        matched: list[str] = []
         for item in html.xpath('//div[@class="video"]'):
             href = item.xpath(".//a[@href]/@href").get()
             if not href:
@@ -100,9 +108,11 @@ class JavLibraryCrawler(Crawler):
                 fallback = full_url
             title = item.xpath(".//a[@href]/@title").get() or ""
             if target in title.upper():
-                return full_url
+                matched.append(full_url)
 
-        return fallback
+        if matched:
+            return list(dict.fromkeys(matched))
+        return [fallback] if fallback is not None else []
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
         text = await self.client.get_html(url)
