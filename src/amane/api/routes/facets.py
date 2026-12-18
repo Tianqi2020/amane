@@ -4,7 +4,15 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...crawlers.r18dev_version import imported_at
-from ...db.models import FAVORITE_FACET_KINDS, SCRAPE_FACET_KINDS, FacetKind, FacetNameRevert, FacetSortField, SortOrder
+from ...db.models import (
+    FAVORITE_FACET_KINDS,
+    SCRAPE_FACET_KINDS,
+    FacetKind,
+    FacetNameRevert,
+    FacetRuleOrigin,
+    FacetSortField,
+    SortOrder,
+)
 from ...db.repo_types import FacetBatchResult, FacetItem
 from ...db.review_sort import FilmRuleSortField  # (fork)
 from ...handlers.facet_names_sync import NAME_KINDS, excludes, orders, unmapped_report
@@ -173,11 +181,25 @@ async def list_unmapped_facets(kind: FacetKind, repo: RepoDep, runtime: RuntimeD
 
 
 @router.get("/{kind}/rules")
-async def list_facet_rules(kind: FacetKind, repo: RepoDep) -> FacetRuleListResponse:
+async def list_facet_rules(
+    kind: FacetKind,
+    repo: RepoDep,
+    origin: Annotated[
+        FacetRuleOrigin | None,
+        Query(
+            description="只看这种来路: manual 人手建的 (默认界面只列它); r18dev 导入的罗马字 / 日文对照词典; 不传为全部"
+        ),
+    ] = None,
+    q: Annotated[str | None, Query(max_length=200, description="来源名或目标名包含这段文字 (不分大小写)")] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> FacetRuleListResponse:
+    """规则分页列表. r18dev 导入的对照表有几千条, 必须分页取 (一次取全会让界面卡死)."""
     if kind not in SCRAPE_FACET_KINDS:
         raise HTTPException(status_code=400, detail="该分类不支持规则")
     try:
-        rules = await repo.list_facet_rules(kind)
+        rules, total = await repo.list_facet_rules_page(kind, origin=origin, query=q, offset=offset, limit=limit)
+        counts = await repo.count_facet_rules_by_origin(kind)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return FacetRuleListResponse(
@@ -194,7 +216,9 @@ async def list_facet_rules(kind: FacetKind, repo: RepoDep) -> FacetRuleListRespo
                 updated_at=r.updated_at,
             )
             for r in rules
-        ]
+        ],
+        total=total,
+        counts={str(o): n for o, n in counts.items()},
     )
 
 

@@ -2646,12 +2646,16 @@ type FacetDedupAutoKind = Literal["studio", "publisher", "series", "actor", "tag
 """可以自动合并大模型分组的分类, 取值同 ``FacetKind``; 配置层不依赖数据库模型, 故用字面量."""
 
 
+def _default_variant_auto_merge_kinds() -> list[FacetDedupAutoKind]:
+    return ["director"]
+
+
 def _default_llm_auto_merge_kinds() -> list[FacetDedupAutoKind]:
-    return ["studio", "publisher", "actor", "director"]
+    return ["studio", "publisher", "actor", "director", "series"]
 
 
 _LEGACY_SEEN_LLM_AUTO_MERGE_KINDS: list[str] = ["studio", "publisher", "actor"]
-"""本机制加入前的默认分类 (不含 ``director``); 之后新增默认分类只改 ``_default_llm_auto_merge_kinds``, 不要动这份."""
+"""本机制加入前的默认分类 (不含 ``director`` 与 ``series``); 之后新增默认分类只改 ``_default_llm_auto_merge_kinds``, 不要动这份."""
 
 
 class UnmaskConfig(SettingsModel):
@@ -2803,6 +2807,32 @@ class FacetDedupConfig(SettingsModel):
         json_schema_extra={"x-hidden": True},
     )
     """用户已见过的默认自动合并分类 (内部记录, 界面不显示): ``llm_auto_merge_kinds`` 落盘后, 此后新增的默认分类不在这里就自动并入, 用户去掉的不加回."""
+    actor_single_source_min: int = Field(  # (fork)
+        default=1,
+        ge=0,
+        le=5,
+        description=(
+            "演员只有一个信息源也可以合并 / 认作同一人 (用户 2026-12-18 定): 有这么多部可对照的作品 (sougouwiki 页面的独立作品; "
+            "站点 id 核对则是交叉署名条数) 且没有别的来源冲突就用, 依据写进记录. 只有名字、没有作品可对照的占位式来源不适用, 仍进审核页. "
+            "0 = 关闭, 沿用旧口径 (sougouwiki 要 2 部独立作品; 站点 id 要至少两个站点组一致)"
+        ),
+    )
+    variant_auto_merge_kinds: list[FacetDedupAutoKind] = Field(  # (fork)
+        default_factory=_default_variant_auto_merge_kinds,
+        description=(
+            "写法变体 (平假名 / 片假名、罗马字与假名互转、长音差异) 与读音注释写法 (「X（エックス）」与「X」) "
+            "自动合并的分类; 不在其中的分类照旧进审核页. 默认只有导演: 导演名只差写法是同一个人; 演员同名可能是不同的人, 默认不开"
+        ),
+    )
+    variant_auto_min_confidence: float = Field(  # (fork)
+        default=0.8,
+        ge=0,
+        le=1,
+        description=(
+            "写法变体自动合并的最低把握度: 假名互转 0.9, 罗马字与假名对应 0.8, 前后颠倒的罗马字与靠外部读音配对的 0.7. "
+            "默认 0.8 即只自动合并前两类"
+        ),
+    )
     auto_after_batch: bool = Field(  # (fork)
         default=True,
         description=(

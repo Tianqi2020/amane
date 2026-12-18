@@ -353,6 +353,20 @@ class GenreCanonicalizer:
                     return HitSource.TABLE
         return HitSource.SEED
 
+    def compound_parts(self, tag: str) -> list[Decision] | None:
+        """复合名拆开: 按「、」「・」「／」拆成至少两部分, 每一部分各自已映射到类别 (``MAPPED``) 时返回各部分的判定, 否则 ``None``.
+
+        用于库里与种子都没有收录的复合名 (``ミニ系・小柄`` = ``ミニ系`` + ``小柄``): 各部分都是已有的规范标签就拆成多个标签,
+        不当成一个新标签. 站点本来就当一个分类、已在映射 / 类别表里的复合名 (``3P・4P``、``寝取り・寝取られ・NTR``) 不走这里,
+        只有部分已知 (另一部分是未知词) 的也不拆, 交人工判定. 每部分至少 2 个字符."""
+        parts = [part.strip() for part in _NAME_PARTS.split(tag)]
+        if len(parts) < 2 or any(len(genre_key(part)) < 2 for part in parts):
+            return None
+        decisions = [self.decide(part) for part in parts]
+        if all(d.outcome is Outcome.MAPPED and d.name for d in decisions):
+            return decisions
+        return None
+
     def decide(self, tag: str) -> Decision:
         key = genre_key(tag)
         ref = self._lookup(key)
