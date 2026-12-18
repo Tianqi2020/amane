@@ -604,7 +604,9 @@ class ExitRouter:
         return cls(plans, health, limiters, network_rates=network.rate_limits)
 
 
-_ACCOUNT_SITES = frozenset({"javdb", "javlibrary"})
+_ACCOUNT_SITES = frozenset(
+    {"javdb", "javlibrary", "javstash", "stashdb"}
+)  # 同 ``config/proxy_exits.py::SITES_WITHOUT_EXIT_SCOPE``
 """构建时再强制一次 (设置校验已拒绝): 账号站的限速只能整站一份, 出口必须粘性 (登录态绑定 IP)."""
 
 

@@ -72,11 +72,11 @@ class TestEnumConsistency:
         assert frozenset(FILM_METADATA_SITES) >= MULTI_LANGUAGE_SITES
 
     def test_file_hash_trait_is_stash_film_crawlers(self):
-        """uses_file_hash 只出现在需要指纹匹配的影片站 (当前 ThePornDB)."""
+        """uses_file_hash 只出现在需要指纹匹配的影片站 (当前 ThePornDB 与 StashDB)."""
         flagged = frozenset(
             SiteName(name)
             for name in registry.sites()
             if (cls := registry.get(name)) is not None and SourceTrait.USES_FILE_HASH in cls.profile().traits
         )
-        assert flagged == frozenset({SiteName.THEPORNDB})
+        assert flagged == frozenset({SiteName.THEPORNDB, SiteName.STASHDB})
         assert flagged <= frozenset(FILM_METADATA_SITES)
