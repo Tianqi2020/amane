@@ -57,7 +57,7 @@
 
 **adult.contents.fc2.com** — 官方 FC2 电子市场, 商品 ID 纯数字; 元数据偏卖家自填, 但属第一方, 是 fc2 路由第一源.
 
-**fc2ppvdb.com** — FC2 专用索引, 可能被 Cloudflare Access denied; 拦截后回退后续源. **fork 例外**: 该站已迁到 fc2cmadb.com, 来源 ID 仍是 `fc2ppvdb`, 由 `crawlers/sites/fc2cmadb.py` 实现 (Inertia 页面的首屏 JSON, 免登录, 每部 1 次请求, 默认每 5 秒一次). 取标题 / 卖家 (记片商) / 日期 / 时长 / 标签 / 封面, 不产出演员: 站内演员关联是会员可见的社区记载, 无依据字段, 演员名常是卖家噱头名, 只经 `FC2CMADBCrawler.community_actresses` 在配了 Cookie 时按番号另取, 不进字段链.
+**fc2ppvdb.com** — FC2 专用索引, 可能被 Cloudflare Access denied; 拦截后回退后续源. **fork 例外**: 该站已迁到 fc2cmadb.com, 来源 ID 仍是 `fc2ppvdb`, 由 `crawlers/sites/fc2cmadb.py` 实现 (Inertia 页面的首屏 JSON, 免登录, 每部 1 次请求, 默认每 5 秒一次). 取标题 / 卖家 (记片商) / 日期 / 时长 / 标签 / 封面, 不产出演员: 站内演员关联是会员可见的社区记载, 无依据字段, 演员名常是卖家噱头名, 只经 `FC2CMADBCrawler.community_actresses` 在登录后按番号另取, 不进字段链 (见 [community-cast.md](community-cast.md)).
 
 **fc2club.top** — 打开后跳转镜像, 不稳定, 不纳入默认表.
 
