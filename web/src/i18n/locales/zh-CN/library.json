@@ -305,6 +305,11 @@
   "saveAsTemplateHint": "把当前的视频路径模板与高级模板整套存为新建媒体库的默认值, 不影响已有媒体库",
   "saveAsTemplateDone": "已保存为新建媒体库的默认模板",
   "saveAsTemplateFailed": "保存默认模板失败",
+  "applyTemplate": "应用默认模板",
+  "applyTemplateHint": "把「设置 → 整理与写出 → 整理规则 → 默认模板」填进下面的路径模板, 按保存才生效. 保存不动任何文件, 也不会开始整理; 已整理的片要等下次对本库「整理落盘」才按新模板挪位置, 未整理的片下次整理时按新模板.",
+  "applyTemplateRedirectedHint": "本库设了「整理到」, 落盘用的是去向库的模板, 要改落盘路径请到去向库里应用.",
+  "applyTemplateDone": "已把默认模板填进表单, 检查后按保存才生效",
+  "templateRedirectedNote": "本库设了「整理到」: 整理时按去向库的路径模板落盘, 这里的模板不起作用. 要改落盘路径, 请配置去向库.",
   "optionalTemplateDefault": "默认: {{default}}",
   "placeholders": {
     "label": "可用占位符",

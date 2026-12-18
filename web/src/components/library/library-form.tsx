@@ -22,6 +22,7 @@ import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
+  getConfigOptions,
   getConfigQueryKey,
   getPathTemplateSchemaOptions,
   listLibrariesOptions,
@@ -336,6 +337,83 @@ export function SaveAsTemplateButton({ form }: { form: LibraryFormState }) {
   );
 }
 
+/** 路径模板字段: 「保存成模板」存的、「应用默认模板」填回的就是这一组. */
+const TEMPLATE_FIELDS = [
+  "video_template",
+  "thumb_template",
+  "poster_template",
+  "fanart_template",
+  "extrafanart_template",
+  "extrafanart_name_template",
+  "nfo_template",
+  "trailer_template",
+  "subtitle_template",
+] as const satisfies readonly (keyof LibraryDefaultsConfig & keyof LibraryFormState)[];
+
+/**
+ * (fork) 把已保存的默认模板 (未保存的项退回内置默认) 填进表单的路径模板字段, 其它字段不变.
+ * 只改表单: 用户按保存才写库, 不动磁盘上的文件, 也不入队整理.
+ */
+export function applyLibraryDefaults(
+  form: LibraryFormState,
+  schema?: PathTemplateSchemaResponse | null,
+  saved?: LibraryDefaultsConfig | null,
+): LibraryFormState {
+  const defaults = emptyLibraryForm(schema, saved);
+  const next = { ...form };
+  for (const key of TEMPLATE_FIELDS) next[key] = defaults[key];
+  return next;
+}
+
+/**
+ * (fork) 弹窗底部按钮: 把「默认模板」填进当前表单, 给已建好的库套用模板.
+ * 设了「整理到」时落盘用去向库的模板, 提示里写明, 免得以为改本库模板就会生效.
+ */
+export function ApplyTemplateButton({
+  form,
+  onChange,
+}: {
+  form: LibraryFormState;
+  onChange: (v: LibraryFormState) => void;
+}) {
+  const { t } = useTranslation("library");
+  const { data: config } = useQuery(getConfigOptions());
+  const { data: schema } = useQuery(getPathTemplateSchemaOptions());
+  const redirected = form.organize_target_path.trim() !== "";
+  const hint = redirected
+    ? `${t("applyTemplateHint")} ${t("applyTemplateRedirectedHint")}`
+    : t("applyTemplateHint");
+  return (
+    <Tooltip label={hint} multiline maw={360}>
+      <Button
+        variant="light"
+        onClick={() => {
+          onChange(applyLibraryDefaults(form, schema, config?.library_defaults));
+          notifications.show({ message: t("applyTemplateDone"), color: "blue" });
+        }}
+      >
+        {t("applyTemplate")}
+      </Button>
+    </Tooltip>
+  );
+}
+
+/** (fork) 配置弹窗底部的模板按钮组: 保存成模板 + 应用默认模板. */
+export function LibraryTemplateButtons({
+  form,
+  onChange,
+}: {
+  form: LibraryFormState;
+  onChange: (v: LibraryFormState) => void;
+}) {
+  return (
+    <Group gap="xs">
+      <SaveAsTemplateButton form={form} />
+      <ApplyTemplateButton form={form} onChange={onChange} />
+    </Group>
+  );
+}
+
 const TPL_I18N = {
   thumb_template: "tpl.thumb",
   poster_template: "tpl.poster",
@@ -543,6 +621,11 @@ export function LibraryFormFields({
           ))}
         </Group>
       </Checkbox.Group>
+      {value.organize_target_path.trim() !== "" && (
+        <Alert color="yellow" variant="light" py={8}>
+          {t("templateRedirectedNote")}
+        </Alert>
+      )}
       <TemplateInput
         label={t("fieldVideoTemplate")}
         description={t("fieldVideoTemplateHint")}
