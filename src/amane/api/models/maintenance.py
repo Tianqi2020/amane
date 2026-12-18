@@ -6,7 +6,8 @@ from ...db.models import FacetKind
 class OrphanCleanupRequest(BaseModel):
     dry_run: bool = Field(default=True, description="为真只统计不删除 (默认); 为假才删除")
     kinds: list[FacetKind] | None = Field(
-        default=None, description="要处理的种类 (actor / director / tag / studio / publisher (发行商 / 厂牌) / series); 缺省为全部"
+        default=None,
+        description="要处理的种类 (actor / director / tag / studio / publisher (发行商 / 厂牌) / series); 缺省为全部",
     )
 
 

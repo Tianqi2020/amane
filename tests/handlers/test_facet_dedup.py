@@ -2813,7 +2813,12 @@ async def test_single_film_series_given_by_an_official_source_is_not_flagged(rep
     from amane.db.models import Series
 
     films = [
-        ("ATID-361", "夫の目の前で犯され続けた私", "official-ish", {"r18dev:jp": {"series": "夫の目の前で犯され続けた私"}}),
+        (
+            "ATID-361",
+            "夫の目の前で犯され続けた私",
+            "official-ish",
+            {"r18dev:jp": {"series": "夫の目の前で犯され続けた私"}},
+        ),
         ("STSK-040", "隣の人妻と過ごした夏休み", "third-party", {"javdb": {"series": "隣の人妻と過ごした夏休み"}}),
     ]
     async with repo._write_session() as session:
