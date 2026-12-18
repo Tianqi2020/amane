@@ -180,6 +180,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/aggregate/test_costar_gate.py::TestEngine::test_settled_official_list_does_not_trigger_the_third_phase",
         "tests/aggregate/test_costar_gate.py::TestEngine::test_only_full_cast_sites_are_asked_for_the_costar_gap",
     ),
+    "scraping.product_pick_runtime_margin_minutes": ("tests/aggregate/test_product_pick.py::test_settings_change_the_pick",),
+    "scraping.product_pick_min_votes": ("tests/aggregate/test_product_pick.py::test_settings_change_the_pick",),
+    "scraping.product_pick_folder_min_ratio": ("tests/aggregate/test_product_pick.py::test_settings_change_the_pick",),
     "scraping.rescue_auto_retry": (
         "tests/handlers/test_rescue_failures.py::test_record_report_queues_retries_on_recovery_and_respects_the_switch",
     ),
