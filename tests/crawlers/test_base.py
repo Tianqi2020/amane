@@ -12,7 +12,7 @@ from amane.crawlers.block import FailureReason, classify_block, classify_request
 from amane.crawlers.http import HttpClient, RequestError
 from amane.crawlers.models import MediaMetadata, SearchQuery
 from amane.crawlers.registry import CrawlerRegistry
-from amane.net.errors import FailureKind, RequestFailure
+from amane.net.errors import FailureKind, RequestFailure, SourceError
 
 if TYPE_CHECKING:
     from amane.enums import SiteName
@@ -88,6 +88,29 @@ class TestCrawlerBase:
 
         result = await NoneScrapeCrawler(client=None).fetch(SearchQuery("TEST-001"))
         assert result is None
+
+    @pytest.mark.asyncio
+    async def test_fetch_pinned_takes_the_page_without_searching(self):
+        """(fork) 用户指定的详情页: 不搜索, 页面上的番号对不上也照样返回 (交身份核对记存疑)."""
+
+        class NoSearchCrawler(FakeCrawler):
+            async def _search(self, query, options=None):
+                raise AssertionError("指定网址时不应搜索")
+
+        url = "https://fake.example.com/v/OTHER-999"
+        result = await NoSearchCrawler(client=None).fetch_pinned(url)
+        assert result is not None and result.source_url == url and result.number == "TEST-001"
+
+    @pytest.mark.asyncio
+    async def test_fetch_pinned_bubbles_source_errors(self):
+        """(fork) 取不到 (下架 / 停用 / 网络) 照常抛出, 由引擎退回旧快照, 不改去搜索."""
+
+        class GoneCrawler(FakeCrawler):
+            async def _scrape(self, url, options=None):
+                raise SourceError(FailureReason.NOT_FOUND)
+
+        with pytest.raises(SourceError):
+            await GoneCrawler(client=None).fetch_pinned("https://fake.example.com/v/X")
 
 
 # --- classify_block ---
