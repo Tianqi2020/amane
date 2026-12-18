@@ -93,7 +93,7 @@ def place_subtitles(
             target_stem=dest.stem,
             mode=mode,
             suffix=dest.suffix,
-            library_root=Path(library.path),
+            library_root=Path(library.root_for(sub)),
         )
         match result.outcome:
             case PlaceOutcome.PLACED:

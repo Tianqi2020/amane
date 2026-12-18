@@ -191,7 +191,7 @@ class NfoFieldSyncHandler(TaskHandler[NfoFieldSyncPayload, NfoFieldSyncResult]):
                     options=self._hot.nfo,
                     nfo_path=nfo_path,
                     trailer_pattern=library.trailer_pattern,
-                    library_root=Path(library.path),
+                    library_root=Path(library.root_for(media.path)),
                 )
         except Exception:  # 一个文件出错不能中断整批
             logger.exception("nfo field sync failed", media_id=media.id, path=media.path)

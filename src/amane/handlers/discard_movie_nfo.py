@@ -69,7 +69,7 @@ async def _ensure_one(
         result = await ensure_movie_nfo(
             video,
             trailer_pattern=library.trailer_pattern if library is not None else None,
-            library_root=Path(library.path) if library is not None else None,
+            library_root=Path(library.root_for(video)) if library is not None else None,
             source=source,
             video_extensions=hot.watcher.media_extensions,
             number=number,
@@ -107,7 +107,9 @@ async def remove_movie_nfos(folders: Sequence[tuple[Path, Library | None]]) -> l
         done.add(folder)
         try:
             results.append(
-                await remove_movie_nfo(folder, library_root=Path(library.path) if library else None, batch=batch)
+                await remove_movie_nfo(
+                    folder, library_root=Path(library.root_for(folder)) if library else None, batch=batch
+                )
             )
         except Exception:
             logger.warning("discard restore movie nfo failed", folder=str(folder), exc_info=True)

@@ -85,7 +85,7 @@ async def _update_one(
             options=config.nfo,
             nfo_path=paths.nfo if paths is not None else None,
             trailer_pattern=library.trailer_pattern,
-            library_root=Path(library.path),
+            library_root=Path(library.root_for(video)),
         )
     notes = [note for note in (path_error, result.reason) if note]
     return NfoRatingItem(id=media.id, path=media.path, nfo=result.outcome, rating=rating, old=result.old, notes=notes)
