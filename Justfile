@@ -74,8 +74,9 @@ typecheck-ty:
     uv run ty check
 
 # web: oxlint + oxfmt + tsc + i18n
+# (fork) 生成的 client 不入库 (见 .gitignore), tsc 前必须先生成
 [working-directory('web')]
-check-web:
+check-web: generate
     pnpm check
 
 # worker 数按逻辑核计: `-n auto` 按物理核计, 在超线程机器 (含 GitHub runner, 4 vCPU / 2 物理核) 上只开一半
@@ -88,15 +89,12 @@ test-cov: fixtures
 
 check: lint typecheck check-web test-cov
 
-# Fail if OpenAPI / generated client drifted from source
-_check-openapi: generate
-    git diff --exit-code --stat web/openapi.json web/src/client
-
 # Full CI gate after tool setup (uv/pnpm/node/just); GitHub Actions 中两者由两个 job 并行执行
 ci: ci-static ci-test
 
 # 前端只打包: check-web 已做完整 tsc 检查, 而 noEmit 下 `tsc -b` 没有可复用的增量结果, 再跑一次是同样的全量检查
-ci-static: ci-sync _check-openapi lint typecheck check-web _web-bundle
+# (fork) 生成物不入库, 无漂移可查: 改为直接生成, 生成失败即失败
+ci-static: ci-sync generate lint typecheck check-web _web-bundle
 
 # 测试不依赖 Node 与前端产物, CI 的 test job 因此不安装 Node / pnpm
 ci-test: _ci-sync-python test-cov

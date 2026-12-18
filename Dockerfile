@@ -1,6 +1,22 @@
 # syntax=docker/dockerfile:1
 # Amane 元数据管理服务
 
+# --- (fork) OpenAPI 导出阶段 ---
+# web/openapi.json 与 web/src/client/ 不入库 (见 .gitignore), 镜像内从后端源码导出.
+# 与前端同理固定在建构机架构上跑, 不在 QEMU 下执行 Python; 指令与 base 阶段相同, 同架构时共用层缓存.
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS openapi
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
+ENV UV_PYTHON_INSTALL_DIR=/opt/python
+COPY pyproject.toml uv.lock README.md .python-version ./
+RUN uv python install
+COPY src ./src
+RUN uv sync --no-dev --frozen --no-editable
+COPY scripts/export_openapi.py ./scripts/
+RUN mkdir -p web && .venv/bin/python scripts/export_openapi.py
+
 # --- 前端构建阶段 ---
 # 前端产物与架构无关: 固定在建构机架构上跑, 否则 arm64 那一路要在 QEMU 下跑 node,
 # 会以 Illegal instruction 崩溃或静默挂死.
@@ -11,7 +27,9 @@ RUN npm install -g pnpm@11
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ .
-RUN pnpm build
+# (fork) 生成 client 后再构建
+COPY --from=openapi /app/web/openapi.json ./openapi.json
+RUN pnpm gen-client && pnpm build
 
 # --- Python 依赖阶段 ---
 # 基础镜像不带解释器: 解释器与桌面端、CI 一样由 uv 托管安装, SQLite 版本随托管解释器固定, 不随基础镜像变化.

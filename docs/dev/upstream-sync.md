@@ -34,7 +34,8 @@ comm -12 <(git diff --name-only $BASE origin/main | sort) <(git diff --name-only
 
 | 文件类别 | 处理方式 |
 |---|---|
-| 生成文件: `web/openapi.json`、`web/src/client/*.gen.ts`、`web/src/client/@tanstack/*`、`web/src/routeTree.gen.ts` | 不手工合并. 任取一边解决冲突标记后执行 `just generate`, 以生成结果为准 |
+| `web/openapi.json`、`web/src/client/` | fork 不入库, 上游的改动表现为 modify/delete 冲突. 一律 `git rm` 保持删除, 再执行 `just generate` |
+| `web/src/routeTree.gen.ts` | 不手工合并. 任取一边解决冲突标记后在 `web/` 执行 `pnpm exec vite build` (由 Vite 插件重新生成), 以生成结果为准 |
 | 锁文件: `uv.lock`、`web/pnpm-lock.yaml` | 先合并 `pyproject.toml` / `web/package.json` 中两边的依赖, 再执行 `uv lock` 与 `pnpm install` 重新生成. 自动合并成功的锁文件也必须通过 `uv lock --check` 与 `pnpm install --frozen-lockfile` |
 | i18n JSON | 两边的键都保留. fork 的键集中写入独立分组或文件末尾, 减少相邻行冲突 |
 | fork 修改过的上游源码 | 保留上游改动, 再把 fork 的接入点 (带 `(fork)` 注释的行) 恢复. 两边修改了同一段逻辑时, 以上游的新结构为准重写 fork 的改动, 不得为保留 fork 写法回退上游修复 |
@@ -58,7 +59,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 依次执行, 全部通过才能开 PR:
 
 1. `uv run alembic heads` 只有一个 head.
-2. `just generate` 后 `git diff --exit-code web/openapi.json web/src/client` 无差异.
+2. `just generate` 成功.
 3. `just check` (lint、format、ty、pyright、web check、测试). 失败项与 `main` 上同一命令的结果对比, 只有 `main` 上同样失败的才算既有失败.
 4. 有迁移时: 空库升级与开发版库副本升级各执行一次.
 5. 逐条核对下节「fork 有意偏离上游之处」: 上游本次改动涉及其中某项时, 在 PR 正文写明处理方式.
@@ -135,6 +136,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 规则变更登记表与只读接口 (`lineage/rule_changes.py`, `api/routes/lineage.py`; Q182 ③) | 无对应设计; 上游改 `lineage.db` 判定表结构时受影响 | [lineage.md](lineage.md) |
 | 媒体库多文件夹: `Library.extra_paths` 列 (迁移 `e7c2a9d41b58`), `roots` / `root_of` / `root_for` / `contains`; 扫描接力、监控每个文件夹一条 (`scheduler/watcher.py::_watches` 改为列表)、整理清点按 `contains`、各处理环节取文件所在文件夹 | 一库一根目录; 上游加改库根的地方时, 拿文件取根要用 `root_for`, 列全部库根要展开 `roots` | [data-model.md](data-model.md) |
 | 整理前拦截空占位符: 视频与附属文件路径里有字段没有值就不落盘、写进整理记录 (`organize/template.py::TemplateEngine.unknown_fields`, `organize/path_templates.py::missing_template_fields`, `handlers/file.py`); 系列库里 `(自定义)` 文件夹的单集片不再豁免, 算放错 (`organize/misfit.py::is_misfit`) | 渲染成 `Unknown` 照常落盘; `(自定义)` 文件夹豁免 | [data-model.md](data-model.md) |
+| `web/openapi.json` 与 `web/src/client/` 不入库 (`.gitignore`), `Justfile` 删除 `_check-openapi`、`check-web` 依赖 `generate`, `Dockerfile` 增加 `openapi` 阶段 | 生成物入库, CI 比对漂移 | [frontend.md](frontend.md) |
 | 选路径弹窗: `GET /files/roots` 列盘符 (含映射网络盘的目标)、放行文件夹; 前端「此电脑」、后退 / 前进 / 向上、未放行的盘灰显 (`api/routes/files.py`, `web/src/components/path-picker/`) | 只能在安全目录里浏览 | [api.md](api.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
