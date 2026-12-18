@@ -1,3 +1,4 @@
+from .av_league import AvLeagueActorCrawler  # (fork) av_league
 from .avbase import AvbaseActorCrawler
 from .avwiki_perfect import AvWikiPerfectActorCrawler  # (fork) avwiki_perfect
 from .gfriends import GFriendsActorCrawler
@@ -7,9 +8,11 @@ from .minnano import MinnanoActorCrawler
 from .sougouwiki import SougouWikiActorCrawler
 from .stashbox import JavStashActorCrawler, StashDbActorCrawler  # (fork) stash-box 来源
 from .theporndb import ThePornDBActorCrawler
+from .wikidata import WikidataActorCrawler  # (fork) wikidata
 from .wikipedia import WikipediaActorCrawler
 
 __all__ = [
+    "AvLeagueActorCrawler",  # (fork) av_league
     "AvWikiPerfectActorCrawler",  # (fork) avwiki_perfect
     "AvbaseActorCrawler",
     "GFriendsActorCrawler",
@@ -20,5 +23,6 @@ __all__ = [
     "SougouWikiActorCrawler",
     "StashDbActorCrawler",  # (fork) stash-box 来源
     "ThePornDBActorCrawler",
+    "WikidataActorCrawler",  # (fork) wikidata
     "WikipediaActorCrawler",
 ]

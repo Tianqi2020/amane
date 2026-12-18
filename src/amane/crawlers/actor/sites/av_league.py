@@ -1,0 +1,181 @@
+"""AV-LEAGUE (av-league.com) 演员资料来源: 生日 / 三围 / 罩杯 / 身高 / 出身 / 别名, 是独立于 minnano 与 wikipedia 系的第二个生日来源.
+
+结构 (2026-12-18 实测, 直连与日本 / 非日本代理出口都是 200, 无需登录、没有年龄确认页、没有质询页, 通用浏览器 UA):
+
+- 搜索 ``/search/search.php?k=<名字>``: 每位演员一个 ``article.l-box`` (``div.l-name > a`` 是名字, href ``/actress/<id>.html``); 没有结果仍是 200
+  (没有 ``article.l-box``). 搜索按日文名查 (罗马字查不到), 所以查找名里没有日文字符 (只有拉丁字符) 时不发请求.
+- 演员页 ``/actress/<id>.html``: ``h1#j-prof`` 是「名字（よみ）」; 信息表 ``th`` / ``td`` 行: ``3サイズ`` = ``B:88（E） / W:58 / H:86``、``身長`` =
+  ``163cm``、``生年月日`` = ``1990年8月14日（36歳）``、``出身`` = ``大阪府``; 未知项写 ``不明`` 或 ``-``. 别名行 (``別名``) 该版面没见到实例,
+  保留了旧版面 (metatube-sdk-go 的 av-league 提供者) 的两处写法, 出现时才取.
+- 不存在的编号返回 **410** (不是 404), 按「站内没有」处理 (``None``, 不算来源失败).
+
+页面没有作品番号列表 (作品区是无番号的卡片), 所以不给 ``film_numbers``, 身份核对靠名字与影片侧证据; 找法:
+搜索结果里名字与查找名 (NFKC 折叠、忽略大小写) 相同的卡片恰好一张才取演员页, 同名多人不猜、不回退首条; 取到的页面名字 / 别名必须仍含查找名.
+
+头像不做 (只声明 ``ACTOR_PROFILE``). 出道日 (``デビュー``) ``ActorMetadata`` 没有对应字段, 不取; 推特 / Instagram 用户名不取 (不是本站自己的编号).
+"""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import quote
+
+from parsel import Selector
+
+from amane.enums import ActorGender, SiteName
+from amane.net.connectivity import ConnectivityOutcome
+from amane.net.errors import FailureReason, RequestError
+from amane.plugins.models import SourceCapability
+from amane.utils.dates import normalize_calendar_date
+
+from ...base import CrawlerProfile
+from ...host_gate import paced
+from ...parsing import is_same_name, normalize_name
+from ..base import ActorCrawler
+from ..models import ActorMetadata
+
+HOST = "www.av-league.com"
+MIN_INTERVAL = 3.0
+"""同一主机相邻请求的最小间隔 (秒); 一位演员 2 次请求 (搜索 + 演员页)."""
+
+_GONE = 410
+_ID = re.compile(r"/actress/(\d+)\.html")
+_NON_LATIN = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
+_BIRTHDAY = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+_BUST = re.compile(r"B\s*:\s*(\d{2,3})(?:\s*[（(]\s*([A-Za-z]{1,2})\s*[）)])?")
+_WAIST = re.compile(r"W\s*:\s*(\d{2,3})")
+_HIP = re.compile(r"H\s*:\s*(\d{2,3})")
+_HEIGHT = re.compile(r"(\d{2,3})\s*cm")
+_UNKNOWN = frozenset({"", "不明", "-", "－", "ー"})
+
+
+def _squash(text: str) -> str:
+    return " ".join(text.split())
+
+
+def search_cards(text: str) -> list[tuple[str, str]]:
+    """搜索结果页里的演员卡片: ``(名字, 编号)``."""
+    html = Selector(text=text)
+    cards: list[tuple[str, str]] = []
+    for card in html.xpath('//article[contains(@class,"l-box")]'):
+        link = card.xpath('.//div[@class="l-name"]/a')
+        if not link:
+            continue
+        found = _ID.search(link[0].attrib.get("href", ""))
+        name = _squash(" ".join(link[0].xpath(".//text()").getall()))
+        if found and name:
+            cards.append((name, found.group(1)))
+    return cards
+
+
+def _page_name(html: Selector) -> str:
+    """``h1#j-prof`` 的「名字（よみ）」里的名字; 没有 h1 时取面包屑末项."""
+    heading = _squash(" ".join(html.xpath('//h1[@id="j-prof"]//text()').getall()))
+    if not heading:
+        heading = _squash(" ".join(html.xpath('//*[@id="pan"]/span//text()').getall()))
+    return re.split(r"\s*[（(]", heading, maxsplit=1)[0].strip()
+
+
+def _rows(html: Selector) -> dict[str, str]:
+    """信息表: 行标题 -> 内容 (只取第一次出现的行标题; 留言等没有标题的行不要)."""
+    rows: dict[str, str] = {}
+    for tr in html.xpath('//*[@id="contents"]//table//tr'):
+        head = _squash(" ".join(tr.xpath("./th//text()").getall()))
+        if head and head not in rows:
+            rows[head] = _squash(" ".join(tr.xpath("./td//text()").getall()))
+    return rows
+
+
+def _aliases(html: Selector, rows: dict[str, str]) -> list[str]:
+    raw = [rows.get("別名", "")]
+    for text in html.xpath('//*[@id="j-prof"]/span//text()').getall():  # 旧版面: 「別名: A、B」
+        head, _, tail = _squash(text).partition(":")
+        if "別名" in head:
+            raw.append(tail)
+    out: list[str] = []
+    for item in raw:
+        out.extend(part.strip() for part in item.split("、") if part.strip() and part.strip() not in _UNKNOWN)
+    return list(dict.fromkeys(out))
+
+
+def parse_actress_page(text: str, url: str, actress_id: str) -> ActorMetadata | None:
+    """演员页 → 档案; 没有名字 (不是演员页) 返回 ``None``. 生日只收完整的年月日."""
+    html = Selector(text=text)
+    name = _page_name(html)
+    if not name:
+        return None
+    rows = _rows(html)
+    size = rows.get("3サイズ", "")
+    bust, waist, hip = _BUST.search(size), _WAIST.search(size), _HIP.search(size)
+    height = _HEIGHT.search(rows.get("身長", ""))
+    birthday = _BIRTHDAY.search(rows.get("生年月日", ""))
+    place = rows.get("出身", "")
+    return ActorMetadata(
+        name=name,
+        aliases=[a for a in _aliases(html, rows) if a != name],
+        gender=ActorGender.FEMALE,
+        birthday=(
+            normalize_calendar_date(f"{birthday[1]}-{int(birthday[2]):02d}-{int(birthday[3]):02d}")
+            if birthday
+            else None
+        ),
+        birthplace=None if place in _UNKNOWN else place,
+        height=int(height.group(1)) if height else None,
+        bust=int(bust.group(1)) if bust else None,
+        waist=int(waist.group(1)) if waist else None,
+        hip=int(hip.group(1)) if hip else None,
+        cup=bust.group(2).upper() if bust and bust.group(2) else None,
+        provider_ids={"av_league": actress_id},
+        source_url=url,
+    )
+
+
+class AvLeagueActorCrawler(ActorCrawler):
+    @classmethod
+    def profile(cls) -> CrawlerProfile:
+        return CrawlerProfile(
+            name=SiteName.AV_LEAGUE,
+            base_url="https://www.av-league.com",
+            capabilities=frozenset({SourceCapability.ACTOR_PROFILE}),
+            genders=frozenset({ActorGender.FEMALE}),
+        )
+
+    async def check_connectivity(self) -> ConnectivityOutcome:
+        """探测搜索页 (演员刮削实际用的路径), 而不是首页."""
+        return await self.client.check(
+            f"{self.base_url}/search/search.php?k={quote('葵つかさ')}", cookies=self.cookies, headers=self.headers
+        )
+
+    async def _get(self, url: str) -> str | None:
+        """取页; 404 / 410 是「站内没有」(``None``), 其它失败冒泡."""
+        try:
+            return await paced(self.client, HOST, MIN_INTERVAL, lambda: self.client.get_html(url, cookies=self.cookies))
+        except RequestError as exc:
+            if exc.reason is FailureReason.NOT_FOUND or exc.http_status == _GONE:
+                return None
+            raise
+
+    async def _fetch(self, name: str) -> ActorMetadata | None:
+        target = normalize_name(name)
+        if not target or not _NON_LATIN.search(target):
+            return None  # 站点按日文名检索, 罗马字查不到: 不发请求
+        text = await self._get(f"{self.base_url}/search/search.php?k={quote(target)}")
+        if text is None:
+            return None
+        ids = {i for n, i in search_cards(text) if is_same_name(n, target)}
+        if len(ids) != 1:
+            return None  # 没有、或同名多人: 查不准不回退首条
+        actress_id = next(iter(ids))
+        url = f"{self.base_url}/actress/{actress_id}.html"
+        page = await self._get(url)
+        meta = parse_actress_page(page, url, actress_id) if page is not None else None
+        if meta is None:
+            return None
+        names = [n for n in (meta.name, *meta.aliases) if n]
+        return meta if any(is_same_name(n, target) for n in names) else None
+
+    async def _search(self, name: str) -> str | None:
+        raise NotImplementedError("AvLeagueActorCrawler overrides _fetch()")
+
+    async def _scrape(self, url: str) -> ActorMetadata | None:
+        raise NotImplementedError("AvLeagueActorCrawler overrides _fetch()")

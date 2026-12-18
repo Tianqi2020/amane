@@ -77,7 +77,11 @@ def to_metadata(detail: R18VideoDetail, number: str, language: Language | None =
         plot = v.comment_ja or v.comment_en
 
     actors = [
-        *[FilmActor(name=n, gender=ActorGender.FEMALE) for p in detail.actresses if (n := p.best(language))],
+        *[
+            FilmActor(name=n, gender=ActorGender.FEMALE, source_person_id=str(p.id) if p.id is not None else None)
+            for p in detail.actresses
+            if (n := p.best(language))
+        ],
         *[FilmActor(name=n, gender=ActorGender.MALE) for p in detail.actors if (n := p.best(language))],
     ]
     directors = [n for p in detail.directors if (n := p.best(language))]

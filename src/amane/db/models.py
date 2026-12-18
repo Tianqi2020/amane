@@ -927,6 +927,31 @@ class ActorIdentityRecord(SQLModel, table=True):
     assessed_at: datetime = Field(default_factory=_utcnow)
 
 
+class ActorSiteId(SQLModel, table=True):
+    """第二层数据: 影片来源 (DMM / r18dev) 署名时给出的女优站点编号, 记在被署名的演员实体上 (同名分人与认改名的依据).
+
+    取自影片刮削时各来源快照里的 ``source_person_id`` (署名名字 -> 该站人物编号); 不改 ``Actor.raw`` (那里是资料站快照, 有无快照决定要不要刮演员).
+    一个实体在同一站下出现两个以上不同的编号 = 实体里混了同名的两个人, 查重时这一站不计票.
+    """
+
+    __tablename__ = "actor_site_ids"  # type: ignore[assignment]
+    __table_args__ = (
+        UniqueConstraint("actor_id", "site", "site_person_id", name="uq_actor_site_ids_actor_site_person"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    actor_id: int = Field(foreign_key="actors.id", index=True, ondelete="CASCADE")
+    site: str
+    """给出编号的来源站: ``dmm`` / ``r18dev``."""
+    site_person_id: str
+    name: str
+    """署名时的名字."""
+    films: int = 1
+    """记录过这个 (实体, 站, 编号) 的影片次数 (每次刮削累加到上限)."""
+    first_seen_at: datetime = Field(default_factory=_utcnow)
+    last_seen_at: datetime = Field(default_factory=_utcnow)
+
+
 class ActorCorrection(SQLModel, table=True):
     """第二层数据: 对演员别名与字段的纠正记录 (存量核对脚本的 ``--apply``); 记下原值与依据, 可按这条记录还原."""
 

@@ -21,6 +21,7 @@ KNOWN_WRITERS = {
     "release_stale_locks",
     "reopen_identity",
     "replace_costar_records",
+    "record_actor_site_ids",
     "replace_image_reviews",
     "replace_nfo_reviews",
     "set_lineage_judgment",

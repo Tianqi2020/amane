@@ -14,7 +14,7 @@ from typing import Any, Protocol
 import structlog
 from aiolimiter import AsyncLimiter
 from httpx2 import AsyncClient, Timeout
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelMessage, ModelRequest, SystemPromptPart, UserPromptPart
 from pydantic_ai.models import Model
@@ -47,14 +47,14 @@ SYSTEM_PROMPT = """你在整理日本成人影片的 DMM 系列作品清单. 同
 - edition 版本: 同一作品的限定版、租赁版、蓝光版、特典版 (番号加前缀 / 后缀或另开商品), 内容相同.
 
 注意: 「AIリマスター」重制的单片、「完全ノーカット版」不是合集; 标题里的「ベスト32」(比赛名次)、「24時間」(时间长度) 不说明是合集;
-同系列同标题但出演者、片长都不同的, 多半是续作 (original). 没有把握就答 original 并把 confidence 给低.
+同系列同标题但出演者、片长都不同的, 多半是续作 (original). 证据不足、确实判断不了就答 undecided (不要硬猜成 original), reason 写清缺什么证据、倾向哪边.
 
-名单每行格式: 番号 | 标题 | 发售日 | 片长 | 分类 | 为什么问你 [| 疑似原片: 番号 / 标题 / 发售日 / 片长].
+名单每行格式: 番号 | 标题 | 发售日 | 片长 | 分类 | 为什么问你 | 出演者 [| 疑似原片: 番号 / 标题 / 发售日 / 片长 / 出演者] (同一内容的分割版与原片出演者通常相同, 续作多半换人).
 对名单里每一部作品都要作答. original 字段只能填「疑似原片」里给出的番号, 没有或不适用就给 null.
 confidence 是 0 到 1 的把握程度, 如实给分; reason 一句话说明依据.
 
 只输出一个 JSON 对象, 不要任何其它文字:
-{"results": [{"number": "番号", "kind": "original|split|compilation|reissue|edition", "confidence": 0.0, "original": null, "reason": "<一句话理由>"}]}
+{"results": [{"number": "番号", "kind": "original|split|compilation|reissue|edition|undecided", "confidence": 0.0, "original": null, "reason": "<一句话理由>"}]}
 """
 
 
@@ -74,14 +74,22 @@ class KindQuestion:
     origin_title: str | None = None
     origin_release: str | None = None
     origin_runtime_mins: int | None = None
+    actors: tuple[str, ...] = ()
+    origin_actors: tuple[str, ...] = ()
 
 
 class KindRuling(BaseModel):
     number: str
-    kind: SeriesWorkKind
+    kind: SeriesWorkKind | None
+    """``None``: 大模型明确写了 "undecided" (拿不准), 理由在 ``reason``; 漏写 kind 不算, 整项丢弃 (按答漏处理)."""
     confidence: float = Field(default=0, ge=0, le=1)
     original: str | None = None
     reason: str = ""
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _undecided(cls, value: object) -> object:
+        return None if isinstance(value, str) and value.strip().lower() == "undecided" else value
 
 
 class SeriesKindJudge(Protocol):
@@ -103,6 +111,7 @@ def question_line(question: KindQuestion) -> str:
             f"{question.runtime_mins} 分" if question.runtime_mins else "-",
             "、".join(question.labels) or "-",
             question.why,
+            "、".join(question.actors[:6]) or "-",
         ]
     )
     if question.origin:
@@ -112,6 +121,7 @@ def question_line(question: KindQuestion) -> str:
                 (question.origin_title or "-")[:_TITLE_CHARS],
                 _fmt(question.origin_release),
                 f"{question.origin_runtime_mins} 分" if question.origin_runtime_mins else "-",
+                "、".join(question.origin_actors[:6]) or "-",
             ]
         )
         line += f" | 疑似原片: {origin}"

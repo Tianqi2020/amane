@@ -629,17 +629,28 @@ async def test_director_same_key_groups_merge_films_follow_and_no_nfo_sync(repo:
 
 
 @pytest.mark.asyncio
-async def test_director_llm_groups_go_pending_even_when_confident(repo: Repository) -> None:
+async def test_director_llm_groups_go_pending_when_kind_not_auto(repo: Repository) -> None:
+    await _directors(repo, {"宝瀬博教": 19, "宮瀬博教": 1, "TODO": 2})
+    grouper = FakeGrouper([[_group(["宝瀬博教", "宮瀬博教"], confidence=0.99)]])
+
+    hot = _hot(FacetDedupConfig(llm_auto_merge_kinds=["studio", "publisher", "actor"]))
+    result = await FacetDedupHandler(repo, hot, grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.DIRECTOR))
+
+    # 导演不在自动合并分类里 (默认已加入, 这里模拟用户去掉): 再高的把握也进审核页.
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
+    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
+    assert row.source is FacetDedupSource.LLM and row.suggested_canonical == "宝瀬博教"
+    assert len(await _entity_names(repo, FacetKind.DIRECTOR)) == 3
+
+
+@pytest.mark.asyncio
+async def test_director_llm_groups_auto_merge_by_default(repo: Repository) -> None:
     await _directors(repo, {"宝瀬博教": 19, "宮瀬博教": 1, "TODO": 2})
     grouper = FakeGrouper([[_group(["宝瀬博教", "宮瀬博教"], confidence=0.99)]])
 
     result = await FacetDedupHandler(repo, _hot(), grouper=grouper).handle(FacetDedupPayload(kind=FacetKind.DIRECTOR))
 
-    # 导演不在默认的大模型自动合并分类里: 再高的把握也进审核页.
-    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (0, 1)
-    [row], _ = await repo.list_facet_dedup_reviews(statuses=[FacetDedupStatus.PENDING])
-    assert row.source is FacetDedupSource.LLM and row.suggested_canonical == "宝瀬博教"
-    assert len(await _entity_names(repo, FacetKind.DIRECTOR)) == 3
+    assert result.result is not None and (result.result.auto_merged, result.result.pending) == (1, 0)
 
 
 @pytest.mark.asyncio
@@ -2900,3 +2911,82 @@ async def test_third_party_series_that_conflicts_with_official_is_flagged_with_t
     rows, _ = await repo.list_facet_dedup_reviews()
     [row] = [r for r in rows if len(r.names) == 1]
     assert "与官方来源冲突" in (row.reason or "")
+
+
+@pytest.mark.asyncio
+async def test_director_profile_carries_collaborating_studios_and_years(repo: Repository) -> None:
+    async with repo._write_session() as session:
+        for i, (name, studio, release) in enumerate(
+            [
+                ("宝瀬博教", "SODクリエイト", "2018-05-01"),
+                ("宝瀬博教", "SODクリエイト", "2020-01-02"),
+                ("宮瀬博教", "MOODYZ", "2019-03-04"),
+            ]
+        ):
+            session.add(Metadata(number=f"P-{i}", studio=studio, release=release, directors=[name]))
+        await session.commit()
+
+    profiles = await repo.list_facet_profiles(FacetKind.DIRECTOR)
+
+    assert profiles["宝瀬博教"].studios == [("SODクリエイト", 2)]
+    assert (profiles["宝瀬博教"].year_min, profiles["宝瀬博教"].year_max) == (2018, 2020)
+    assert (
+        "片商 SODクリエイト(2)" in profiles["宝瀬博教"].render() and "年份 2018-2020" in profiles["宝瀬博教"].render()
+    )
+
+
+@pytest.mark.asyncio
+async def test_llm_undecided_goes_pending_with_model_reason(repo: Repository) -> None:
+    await _series(repo, {"夏祭りの記憶": 1, "新夏祭りの記憶": 1})
+    unsure = FacetGroup(
+        names=["夏祭りの記憶", "新夏祭りの記憶"], confidence=0.3, reason="缺少系列编号证据", undecided=True
+    )
+    await FacetDedupHandler(repo, _hot(), grouper=FakeGrouper([[unsure]])).handle(
+        FacetDedupPayload(kind=FacetKind.SERIES)
+    )
+    [row] = await _rows(repo, FacetDedupStatus.PENDING)
+    assert row.source is FacetDedupSource.LLM_UNDECIDED
+    assert "拿不准" in row.reason and "缺少系列编号证据" in row.reason
+
+
+@pytest.mark.asyncio
+async def test_actor_site_ids_are_recorded_and_feed_dup_inputs(repo: Repository) -> None:
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        session.add(Actor(name="葵つかさ"))
+        session.add(Actor(name="蒼つかさ"))
+        await session.commit()
+
+    assert (
+        await repo.record_actor_site_ids(
+            [("葵つかさ", "dmm", "1006229"), ("蒼つかさ", "dmm", "55"), ("不存在", "dmm", "1")]
+        )
+        == 2
+    )
+    assert await repo.record_actor_site_ids([("葵つかさ", "dmm", "1006229")]) == 0  # 重复只累加影片数
+    inputs = {i.name: i for i in await repo.list_actor_dup_inputs()}
+    assert (
+        inputs["葵つかさ"].site_ids["dmm"] == {"dmm": "1006229"} and inputs["葵つかさ"].page_names["dmm"] == "葵つかさ"
+    )
+    assert inputs["蒼つかさ"].site_ids["dmm"] == {"dmm": "55"}
+
+    await repo.record_actor_site_ids([("葵つかさ", "dmm", "777")])  # 同站第二个编号 = 实体里混了人: 不计票
+    assert "dmm" not in {i.name: i for i in await repo.list_actor_dup_inputs()}["葵つかさ"].site_ids
+
+
+@pytest.mark.asyncio
+async def test_get_actor_site_ids_is_per_actor(repo: Repository) -> None:
+    from amane.db.models import Actor
+
+    async with repo._write_session() as session:
+        a, b = Actor(name="葵つかさ"), Actor(name="蒼つかさ")
+        session.add(a)
+        session.add(b)
+        await session.commit()
+        assert a.id is not None and b.id is not None
+        a_id, b_id = a.id, b.id
+    await repo.record_actor_site_ids([("葵つかさ", "dmm", "1006229"), ("蒼つかさ", "dmm", "55")])
+    assert await repo.get_actor_site_ids(a_id) == {"dmm": {"1006229"}}
+    assert await repo.get_actor_site_ids(b_id) == {"dmm": {"55"}}
+    assert await repo.get_actor_site_ids(999999) == {}

@@ -37,6 +37,7 @@ from ..aggregate.actor_merge import (
     name_keys,
     site_group,
 )
+from ..aggregate.actor_site_ids import actor_site_id_entries
 from ..aggregate.engine import (
     ACTORS_UNKNOWN_NOTE,
     FEMALE_UNKNOWN_NOTE,
@@ -139,6 +140,7 @@ from ..llm.adjudicator import (
     IdentityQuestion,
     Ruling,
     SameFilm,
+    edition_lines,
     is_refusal,
 )
 from ..llm.failures import (
@@ -1471,6 +1473,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             no_translator=translator is None,
         )
         self._check_layer_hashes(source_hashes, meta, payload.number)
+        await self._record_actor_site_ids(written_raw, [item.name for item in cast])
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
         if MetadataField.ACTORS not in adopt_kept:
             await self._repo.replace_costar_records(meta.id, result.costars, [a.name for a in result.metadata.actors])
@@ -2564,6 +2567,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 question = IdentityQuestion(
                     file_duration_minutes=file_duration / 60 if file_duration is not None else None,
                     comparisons=comparisons,
+                    editions=edition_lines(site_results),
                 )
                 answer = await adjudicator.adjudicate_identity(number, fresh, question)
                 asked_rulings.update(answer.rulings)
@@ -2574,6 +2578,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             question = IdentityQuestion(
                 file_duration_minutes=file_duration / 60 if file_duration is not None else None,
                 comparisons=comparisons,
+                editions=edition_lines(site_results),
             )
             answer = await adjudicator.adjudicate_identity(number, asked, question)
             asked_rulings, identity = answer.rulings, answer.identity
@@ -3575,6 +3580,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         except Exception:
             current().exception("failed to build auto organize followup", media_file_id=file.id)
             return []
+
+    async def _record_actor_site_ids(self, raw: Mapping[str, object], names: Sequence[str]) -> None:
+        """DMM / r18dev 快照里署名带的女优编号记到演员实体上 (``actor_site_ids``); 失败不阻断主流程."""
+        try:
+            entries = actor_site_id_entries(raw, names)
+            if entries:
+                await self._repo.record_actor_site_ids(entries)
+        except Exception:
+            current().warning("failed to record actor site ids", exc_info=True)
 
     async def _actor_scrape_followups(self, actor_names: list[str]) -> list[FollowupTask]:
         """为尚未刮削的影片演员描述 ACTOR_SCRAPE 后继; 失败不阻断主流程.
