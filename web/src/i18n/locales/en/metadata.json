@@ -968,6 +968,18 @@
     "required": "Required",
     "detailHint": "\"Not scraped\" means some source has it (or no source record exists to check); re-scraping may fill it. \"Not in source\" means no source provides it."
   },
+  "pinnedUrls": {
+    "title": "Pinned detail pages",
+    "count": "{{value}} pinned",
+    "hint": "If a source finds the wrong film or nothing at all, give it this film's detail page URL. It takes effect on the next scrape: that source skips search and fetches this page, and the identity check will not exclude it (conflicts go to identity review).",
+    "inUse": "Scraped from this page",
+    "pending": "Takes effect after rescrape",
+    "remove": "Unpin",
+    "site": "Source",
+    "url": "Detail page URL",
+    "save": "Pin",
+    "saved": "Pinned. Rescrape the film to apply it"
+  },
   "communityCast": {
     "unverified": "Unverified",
     "unverifiedHint": "Community record: from a fan-maintained database with no studio credit behind it, so it may be wrong. Shown for reference only; never written to the film or NFO.",
