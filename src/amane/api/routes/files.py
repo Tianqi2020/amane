@@ -65,7 +65,9 @@ class RootsResponse(BaseModel):
     )
 
 
-_DRIVE_KINDS: dict[int, Literal["fixed", "network", "removable", "optical", "ram", "other"]] = {
+DriveKind = Literal["fixed", "network", "removable", "optical", "ram", "other"]
+
+_DRIVE_KINDS: dict[int, DriveKind] = {
     2: "removable",
     3: "fixed",
     4: "network",
@@ -74,7 +76,7 @@ _DRIVE_KINDS: dict[int, Literal["fixed", "network", "removable", "optical", "ram
 }
 
 
-def _drive_type(root: str) -> Literal["fixed", "network", "removable", "optical", "ram", "other"]:
+def _drive_type(root: str) -> DriveKind:
     """GetDriveTypeW: 只查注册信息, 不碰磁盘, 断开的网络盘也不会卡住."""
     import ctypes
 
@@ -91,11 +93,11 @@ def _mapped_target(letter: str) -> str | None:
     return buf.value if rc == 0 and buf.value else None
 
 
-def _drive_roots() -> list[tuple[str, str, str | None]]:
+def _drive_roots() -> list[tuple[str, DriveKind, str | None]]:
     """(盘符根, 类型, UNC 目标). Windows 列出全部盘符, 其它系统只有 ``/``."""
     if os.name != "nt":
         return [("/", "fixed", None)]
-    out: list[tuple[str, str, str | None]] = []
+    out: list[tuple[str, DriveKind, str | None]] = []
     for root in os.listdrives():
         kind = _drive_type(root)
         remote = _mapped_target(root.rstrip("\\")) if kind == "network" else None
@@ -130,7 +132,7 @@ def _list_roots_sync(safe_dirs: list[Path] | None) -> RootsResponse:
             RootEntry(
                 path=Path(root).as_posix(),
                 label=label,
-                kind=kind,  # type: ignore[arg-type]
+                kind=kind,
                 remote=remote,
                 allowed=_browse_allowed(Path(root), safe_dirs),
             )
