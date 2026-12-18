@@ -211,3 +211,34 @@ async def test_resolve_rescrapes_legacy_import_with_its_file(
         True,
         True,
     )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_groups_collect_the_same_masked_word_across_films_and_resolve_in_one_action(
+    client: AsyncClient, repo: Repository
+) -> None:
+    """待审处按「打码字 + 候选写法」归组: 两部片里同样的「●」[校, 高] 一组, 一次填「校」两部都写人工判定."""
+    first, _ = await _seed(repo)
+    second = await repo.upsert_metadata(
+        "ABC-124", title=TITLE, raw={"dmm": {"title": TITLE}}, field_sources={"title": "dmm"}
+    )
+    assert second.id is not None
+    await repo.record_unmask(second.id, [_title()])
+
+    groups = (await client.get("unmask-records/groups")).json()
+    assert groups["total"] == 2  # [校, 高] 与 [K, C] 两个组
+    school = next(g for g in groups["items"] if g["options"] == ["校", "高"])
+    assert school["count"] == 2 and {f["number"] for f in school["films"]} == {"ABC-123", "ABC-124"}
+
+    bad = await client.post("unmask-records/groups/resolve", json={"key": school["key"], "action": "fill", "fill": "X"})
+    assert bad.status_code == 422
+    done = (
+        await client.post(
+            "unmask-records/groups/resolve",
+            json={"key": school["key"], "action": "fill", "fill": "校", "rescrape": False},
+        )
+    ).json()
+    assert done == {"records": 2, "spans": 2, "failed": {}}
+    for metadata_id in (first, second.id):
+        decisions = await repo.list_unmask_decisions(metadata_id)
+        assert [(d.masked, d.fill, d.action) for d in decisions] == [("●", "校", UnmaskDecisionAction.FILL)]

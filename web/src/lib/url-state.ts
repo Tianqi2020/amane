@@ -59,6 +59,15 @@ export function useUrlEnum<T extends string>(
   return [value, setValue];
 }
 
+/** 布尔开关 (展开 / 收起之类): 为真时地址里写 `key=1`, 为假时不写; 一律 replace. */
+export function useUrlFlag(key: string): [boolean, (value: boolean) => void] {
+  const raw = useRawSearch()[key];
+  const patch = useSearchPatch();
+  const value = raw === 1 || raw === "1" || raw === true || raw === "true";
+  const setValue = useCallback((v: boolean) => patch({ [key]: v ? 1 : undefined }), [patch, key]);
+  return [value, setValue];
+}
+
 /** 一次写入多个 search 参数 (值为 undefined 即删除), replace 历史. */
 export function useSearchUpdater(): (patch: SearchBag) => void {
   return useSearchPatch();

@@ -70,6 +70,7 @@ NOT_SECRET_PATHS: frozenset[str] = frozenset(
         "llm.model",
         "llm.system_prompt",
         "network.browser.bsk_path",
+        "network.browser.corner_window.sites[]",  # 来源名 (如 javlibrary), 不是凭据
         "nfo.mpaa",
         "nfo.tags.*.template",
         "nfo_import.cli_path",

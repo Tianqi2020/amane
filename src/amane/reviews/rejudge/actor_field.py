@@ -4,7 +4,7 @@
 
 - **字段冲突 (CONFLICT)**: 先看给出候选取值的站点快照还在不在 (都不在了就撤回). 然后按「独立来源票数」重判
   (``aggregate/actor_identity.py::vote_fields`` 同一套: 互相抄的站算一票、有作品佐证的组优先; 库里已有的值,
-  来源是真实站点 / 手填的, 作为「库内」一票参与, 来源是旧 NFO 或查不出的不算):
+  只有来源记录显示是多源核对或人工审定采用的, 才作为「库内」一票参与, 旧 NFO、单一来源、来源不明的不算):
   票数严格多的一方胜 -> ``auto_majority`` (库内值一方胜 = 保留库内值, 不写演员); 生日与身体数据平票 -> 按演员资料来源顺序取优先站的值
   -> ``auto_priority``; 但库内值卷进平票时不让来源覆盖它 (生日差 1 年以上、身体数据差出容差仍待人工审). 判定结果为自动时, 把胜出的值经 ``actor_corrections`` 写进演员 (可按批次还原, 字段已锁的不动),
   审核行记为已结案并保留各方候选, 用户可在审核页改判.
@@ -27,6 +27,7 @@ from ...aggregate.actor_identity import (
     LibraryValue,
     assess_film_overlap,
     library_values,
+    stored_values,
     vote_fields,
 )
 from ...aggregate.actor_vote import STORED_SITE
@@ -56,12 +57,14 @@ def vote_for_candidates(
     order: Sequence[str],
     confirmed_sites: frozenset[str] = frozenset(),
     library: LibraryValue | None = None,
+    stored: LibraryValue | None = None,
 ) -> FieldVote | None:
     """用审核行存的候选 (取值 -> 站点) 按现行计票规则重新定一次; 字段不参与计票或取值解析不了返回 ``None``.
 
     ``order`` 是演员资料来源顺序, 候选里不在其中的站排在最后. 与刮削时共用 ``vote_fields``, 容差与分组都一致.
     ``library`` 是当前库内值与来源 (``library_values`` 判过算一票的); 候选里记着的 ``LIBRARY_SITE`` 一项是当时的库内值, 不用,
-    以现在库里的值为准. 候选里代表库内现值的旧假站点 (``STORED_SITE``) 同样不计票."""
+    以现在库里的值为准. 候选里代表库内现值的旧假站点 (``STORED_SITE``) 同样不计票.
+    ``stored`` 是库里的现值 (不论核对过没有), 新值只有一个来源又与它差一年以上时仍按冲突转人工审 (Q207), 不被自动改判盖掉."""
     if field not in VOTE_FIELDS:
         return None
     results: dict[str, ActorMetadata] = {}
@@ -80,7 +83,13 @@ def vote_for_candidates(
     evidence = {site: (Evidence.CONFIRMED if site in confirmed_sites else Evidence.NONE) for site in results}
     lib = {field: library} if library is not None else None
     return vote_fields(
-        results, evidence, order=full_order, fields=[field], tiebreak_fields=TIEBREAK_FIELDS, library=lib
+        results,
+        evidence,
+        order=full_order,
+        fields=[field],
+        tiebreak_fields=TIEBREAK_FIELDS,
+        library=lib,
+        stored={field: stored} if stored is not None else None,
     ).get(field)
 
 
@@ -146,10 +155,21 @@ class ActorFieldRejudger(RowRejudger):
             actor.field_sources or {},
             fields=[row.field],
         ).get(row.field)
-        vote = vote_for_candidates(row.field, row.candidates, order=order, confirmed_sites=confirmed, library=library)
+        stored = stored_values(
+            {row.field: getattr(actor, row.field, None)}, actor.field_sources or {}, fields=[row.field]
+        ).get(row.field)
+        vote = vote_for_candidates(
+            row.field, row.candidates, order=order, confirmed_sites=confirmed, library=library, stored=stored
+        )
         if vote is None:
             return RejudgeOutcome.KEEP, "站点结果仍在, 离线无法重判取值", {}
         if vote.conflict:
+            if vote.single_source:
+                return (
+                    RejudgeOutcome.KEEP,
+                    "新值只有一个来源, 与库内值相差一年以上, 库内值不是多源核对或人工审定采用的, 只能人工定",
+                    {},
+                )
             return (
                 RejudgeOutcome.KEEP,
                 "各方独立来源票数仍相同, 且库内值卷在其中 (与库内值差得多又没有作品佐证, 不让来源覆盖), 只能人工定"

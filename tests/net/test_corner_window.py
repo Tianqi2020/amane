@@ -1,0 +1,680 @@
+"""角落小窗过盾 (``net.corner_window``): 全部用假启动器 / 假直连 / 假时钟, 不开浏览器、不连网、不碰桌面."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sys
+from collections.abc import AsyncGenerator, Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from amane.config.manager import CornerWindowConfig
+from amane.enums import BrowserBackendName, CornerAnchor, ForumWindowMode
+from amane.forum import launcher as forum_launcher
+from amane.forum.errors import StopReason
+from amane.forum.offscreen import (
+    SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE,
+    CornerSpec,
+    Guard,
+    WindowGate,
+    WindowInfo,
+    corner_position,
+)
+from amane.net import corner_window as cw
+from amane.net.browser import BrowserPool
+from amane.net.corner_window import (
+    CornerCode,
+    CornerWindowBackend,
+    CornerWindowSettings,
+    corner_code_of,
+)
+from amane.net.errors import BROWSER_PAUSED_DETAIL, FailureKind, FailureReason, RequestFailure
+from amane.net.login_window import LoginWindowManager, claim_profile, login_window_running, release_profile
+
+URL = "https://www.javlibrary.com/cn/vl_searchbyid.php?keyword=ABC-123"
+OK_HTML = "<html><body><div id='video_id'>ABC-123</div></body></html>"
+CHALLENGE_HTML = (
+    "<html><head><title>Just a moment...</title></head><body><script>window._cf_chl_opt = {};</script></body></html>"
+)
+UA = "Mozilla/5.0 (Windows NT 10.0; rv:150.0) Gecko/20100101 Firefox/150.0"
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class _Page:
+    def __init__(self, pages: list[str], user_agent: str) -> None:
+        self._pages = list(pages)
+        self._ua = user_agent
+        self.goto_calls: list[str] = []
+
+    async def goto(self, url: str, *, timeout: float, wait_until: str) -> None:
+        self.goto_calls.append(url)
+
+    async def content(self) -> str:
+        return self._pages.pop(0) if len(self._pages) > 1 else self._pages[0]
+
+    async def evaluate(self, script: str) -> str:
+        assert script == "navigator.userAgent"
+        return self._ua
+
+
+class _Context:
+    def __init__(self, page: _Page, cookies: list[dict[str, Any]]) -> None:
+        self.pages = [page]
+        self._cookies = cookies
+        self.added: list[Any] = []
+
+    async def add_cookies(self, cookies: list[Any]) -> None:
+        self.added.extend(cookies)
+
+    async def cookies(self) -> list[dict[str, Any]]:
+        return self._cookies
+
+    async def new_page(self) -> _Page:  # pragma: no cover - 假 context 自带一页
+        raise AssertionError("should reuse the first page")
+
+
+class _Launcher:
+    """记录每次开窗的参数; ``pages`` 是页面依次读到的正文 (最后一个一直重复)."""
+
+    def __init__(
+        self,
+        pages: list[str] | None = None,
+        *,
+        cookies: list[dict[str, Any]] | None = None,
+        user_agent: str = UA,
+        error: Exception | None = None,
+    ) -> None:
+        self.pages = pages if pages is not None else [OK_HTML]
+        self.cookies = (
+            cookies
+            if cookies is not None
+            else [
+                {"name": "cf_clearance", "value": "CF1", "domain": ".javlibrary.com"},
+                {"name": "userid", "value": "U1", "domain": "www.javlibrary.com"},
+                {"name": "other", "value": "X", "domain": ".example.com"},
+            ]
+        )
+        self.user_agent = user_agent
+        self.error = error
+        self.calls: list[tuple[Path, str | None, CornerSpec]] = []
+        self.page: _Page | None = None
+        self.closed = 0
+
+    def __call__(self, profile_dir: Path, proxy: str | None, corner: CornerSpec) -> Any:
+        self.calls.append((profile_dir, proxy, corner))
+
+        @contextlib.asynccontextmanager
+        async def session() -> AsyncGenerator[_Context]:
+            if self.error is not None:
+                raise self.error
+            self.page = _Page(self.pages, self.user_agent)
+            try:
+                yield _Context(self.page, self.cookies)
+            finally:
+                self.closed += 1
+
+        return session()
+
+
+class _Fetcher:
+    def __init__(self, *results: tuple[int, str]) -> None:
+        self.results = list(results)
+        self.calls: list[tuple[str, str, dict[str, str], str, str | None, float]] = []
+
+    async def __call__(
+        self, url: str, ua: str, cookies: Mapping[str, str], impersonate: str, proxy: str | None, timeout_s: float
+    ) -> tuple[int, str, str | None]:
+        self.calls.append((url, ua, dict(cookies), impersonate, proxy, timeout_s))
+        status, text = self.results.pop(0) if len(self.results) > 1 else self.results[0]
+        return status, text, None
+
+
+def _backend(
+    launcher: _Launcher,
+    fetcher: _Fetcher | None = None,
+    *,
+    clock: _Clock | None = None,
+    settings: CornerWindowSettings | None = None,
+    **kwargs: Any,
+) -> CornerWindowBackend:
+    clock = clock or _Clock()
+    return CornerWindowBackend(
+        settings=settings or CornerWindowSettings(timeout_s=30.0),
+        profile_dir_for=lambda site: Path("profiles") / site,
+        launcher=launcher,
+        fetcher=fetcher or _Fetcher((200, OK_HTML)),
+        available=kwargs.pop("available", lambda: True),
+        blocker=kwargs.pop("blocker", lambda _idle: None),
+        profile_busy=kwargs.pop("profile_busy", lambda _site: False),
+        monotonic=clock,
+        sleep=clock.sleep,
+        **kwargs,
+    )
+
+
+async def _fetch(backend: CornerWindowBackend, *, proxy: str | None = None, cookies: Mapping[str, str] | None = None):
+    return await backend.fetch(URL, scope="javlibrary", cookies=cookies, timeout_ms=30_000, proxy=proxy)
+
+
+# --- 凭证复用: 同一会话里不要每次都开窗 ---
+
+
+@pytest.mark.asyncio
+async def test_first_fetch_opens_one_window_then_credential_is_reused() -> None:
+    launcher = _Launcher()
+    fetcher = _Fetcher((200, OK_HTML))
+    backend = _backend(launcher, fetcher)
+    assert await _fetch(backend) == (OK_HTML, None)
+    assert backend.opened == 1
+    assert launcher.closed == 1  # 过了验证就关窗
+    assert backend.has_clearance("javlibrary")
+
+    for _ in range(3):
+        assert await _fetch(backend, cookies={"session": "S1", "cf_clearance": "STALE"}) == (OK_HTML, None)
+    assert backend.opened == 1  # 之后的页面都不再开窗
+    assert len(fetcher.calls) == 3
+    _url, ua, cookies, impersonate, _proxy, _timeout = fetcher.calls[0]
+    assert ua == UA
+    assert impersonate == "firefox"  # 与 camoufox 同族的 TLS 指纹
+    # 浏览器里的 cookie 优先 (cf_clearance 绑定它的 UA 与出口), 别站 cookie 不带, 调用方的补充 cookie 带上
+    assert cookies == {"cf_clearance": "CF1", "userid": "U1", "session": "S1"}
+
+
+@pytest.mark.asyncio
+async def test_window_gets_corner_profile_proxy_and_cookies() -> None:
+    corner = CornerSpec(400, 320, CornerAnchor.TOP_LEFT)
+    launcher = _Launcher()
+    backend = _backend(launcher, settings=CornerWindowSettings(corner=corner, timeout_s=30.0), proxy="http://global:1")
+    await _fetch(backend, cookies={"session": "S1"})
+    assert launcher.calls == [(Path("profiles/javlibrary"), "http://global:1", corner)]
+    assert launcher.page is not None
+    assert launcher.page.goto_calls == [URL]
+
+
+@pytest.mark.asyncio
+async def test_site_proxy_overrides_global_for_window_and_reuse() -> None:
+    launcher = _Launcher()
+    fetcher = _Fetcher((200, OK_HTML))
+    backend = _backend(launcher, fetcher, proxy="http://global:1")
+    await _fetch(backend, proxy="http://site:2")
+    await _fetch(backend, proxy="http://site:2")
+    assert launcher.calls[0][1] == "http://site:2"
+    assert fetcher.calls[0][4] == "http://site:2"
+
+
+@pytest.mark.asyncio
+async def test_no_cf_clearance_means_no_credential() -> None:
+    launcher = _Launcher(cookies=[{"name": "userid", "value": "U1", "domain": "www.javlibrary.com"}])
+    backend = _backend(launcher)
+    assert await _fetch(backend) == (OK_HTML, None)
+    assert not backend.has_clearance("javlibrary")
+
+
+@pytest.mark.asyncio
+async def test_challenge_page_is_waited_out_then_passes() -> None:
+    launcher = _Launcher([CHALLENGE_HTML, CHALLENGE_HTML, OK_HTML])
+    backend = _backend(launcher)
+    assert await _fetch(backend) == (OK_HTML, None)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_requests_share_one_window() -> None:
+    import asyncio
+
+    launcher = _Launcher()
+    backend = _backend(launcher, _Fetcher((200, OK_HTML)))
+    results = await asyncio.gather(*(_fetch(backend) for _ in range(4)))
+    assert all(r == (OK_HTML, None) for r in results)
+    assert backend.opened == 1
+
+
+# --- 超时、失败、冷却: 不能无限重试 ---
+
+
+@pytest.mark.asyncio
+async def test_timeout_returns_coded_failure_and_enters_cooldown() -> None:
+    clock = _Clock()
+    launcher = _Launcher([CHALLENGE_HTML])
+    backend = _backend(launcher, clock=clock)
+    result = await _fetch(backend)
+    assert result is not None
+    html, failure = result
+    assert html is None
+    assert failure is not None
+    assert corner_code_of(failure) is CornerCode.TIMEOUT
+    assert failure.message.startswith("corner_timeout:")
+    assert failure.kind is FailureKind.TIMEOUT
+    assert failure.reason is FailureReason.CLOUDFLARE_CHALLENGE
+    assert launcher.closed == 1  # 超时也关窗
+    assert backend.opened == 1
+
+    # 冷却期内不再开窗, 立刻返回 corner_cooldown
+    result = await _fetch(backend)
+    assert result is not None
+    assert corner_code_of(result[1]) is CornerCode.COOLDOWN
+    assert backend.opened == 1
+    # 冷却过后才再开一次
+    clock.now += cw.FAILURE_COOLDOWN_S + 1
+    await _fetch(backend)
+    assert backend.opened == 2
+
+
+@pytest.mark.asyncio
+async def test_launch_failure_is_coded_and_logged() -> None:
+    from structlog.testing import capture_logs
+
+    backend = _backend(_Launcher(error=RuntimeError("secret path C:\\x")))
+    with capture_logs() as logs:
+        result = await _fetch(backend)
+    assert result is not None and result[1] is not None
+    assert corner_code_of(result[1]) is CornerCode.LAUNCH_FAILED
+    assert "secret" not in result[1].message  # 只给异常类名
+    warnings = [e for e in logs if e["event"] == "corner window failed"]
+    assert warnings and warnings[0]["code"] == "corner_launch_failed"
+    assert warnings[0]["log_level"] == "warning"
+
+
+@pytest.mark.asyncio
+async def test_rejected_credential_reopens_window_once_after_min_interval() -> None:
+    clock = _Clock()
+    launcher = _Launcher()
+    fetcher = _Fetcher((200, OK_HTML), (403, CHALLENGE_HTML))
+    backend = _backend(launcher, fetcher, clock=clock)
+    await _fetch(backend)  # 开窗拿到凭证
+    clock.now += cw.REOPEN_MIN_S + 1
+    fetcher.results = [(403, CHALLENGE_HTML)]
+    assert await _fetch(backend) == (OK_HTML, None)  # 凭证被拒 -> 作废 -> 重新开窗
+    assert backend.opened == 2
+
+    # 凭证刚拿到就又被拒 (出口 / 指纹对不上): 不再反复开窗
+    result = await _fetch(backend)
+    assert result is not None
+    assert corner_code_of(result[1]) is CornerCode.COOLDOWN
+    assert backend.opened == 2
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_and_404_keep_the_credential() -> None:
+    launcher = _Launcher()
+    fetcher = _Fetcher((200, OK_HTML))
+    backend = _backend(launcher, fetcher)
+    await _fetch(backend)
+    fetcher.results = [(429, "slow down")]
+    result = await _fetch(backend)
+    assert result is not None and result[1] is not None
+    assert result[1].reason is FailureReason.RATE_LIMITED
+    fetcher.results = [(404, "nope")]
+    result = await _fetch(backend)
+    assert result is not None and result[1] is not None and result[1].status == 404
+    assert backend.has_clearance("javlibrary")
+    assert backend.opened == 1
+
+
+# --- 推迟 / 不适用 ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("blocker_result", "code"),
+    [
+        (StopReason.USER_ACTIVE, CornerCode.DEFERRED_USER_ACTIVE),
+        (StopReason.SCREEN_LOCKED, CornerCode.DEFERRED_LOCKED),
+    ],
+)
+async def test_user_activity_or_lock_defers_without_opening(blocker_result: StopReason, code: CornerCode) -> None:
+    from structlog.testing import capture_logs
+
+    launcher = _Launcher()
+    backend = _backend(launcher, blocker=lambda _idle: blocker_result)
+    with capture_logs() as logs:
+        result = await _fetch(backend)
+    assert result is not None and result[1] is not None
+    assert result[1].message == BROWSER_PAUSED_DETAIL  # 下游认作「没发请求」
+    assert launcher.calls == []
+    assert any(e.get("code") == str(code) for e in logs)
+
+
+@pytest.mark.asyncio
+async def test_blocker_receives_idle_minutes_setting() -> None:
+    seen: list[int] = []
+    backend = _backend(
+        _Launcher(),
+        settings=CornerWindowSettings(idle_minutes=15, timeout_s=30.0),
+        blocker=lambda idle: seen.append(idle),
+    )
+    await _fetch(backend)
+    assert seen == [15]
+
+
+@pytest.mark.asyncio
+async def test_login_window_open_defers() -> None:
+    launcher = _Launcher()
+    backend = _backend(launcher, profile_busy=lambda site: site == "javlibrary")
+    result = await _fetch(backend)
+    assert result is not None and result[1] is not None
+    assert result[1].message == BROWSER_PAUSED_DETAIL
+    assert launcher.calls == []
+
+
+@pytest.mark.asyncio
+async def test_unavailable_machine_falls_back_to_backend_chain() -> None:
+    launcher = _Launcher()
+    backend = _backend(launcher, available=lambda: False)
+    assert await _fetch(backend) is None
+    assert launcher.calls == []
+
+
+@pytest.mark.asyncio
+async def test_other_sites_and_disabled_are_not_handled() -> None:
+    assert not _backend(_Launcher()).handles("javdb")
+    assert _backend(_Launcher()).handles("javlibrary")
+    off = _backend(_Launcher(), settings=CornerWindowSettings(enabled=False))
+    assert not off.handles("javlibrary")
+    assert await off.fetch(URL, scope="javlibrary", timeout_ms=1000) is None
+
+
+def test_profile_claim_blocks_login_window_and_login_window_blocks_claim() -> None:
+    manager = LoginWindowManager(display_check=lambda: True)
+    assert claim_profile("javlibrary")
+    try:
+        assert not claim_profile("javlibrary")
+        status = manager.start(
+            "javlibrary",
+            login_url="https://www.javlibrary.com/cn/login.php",
+            form=None,  # type: ignore[arg-type]
+            probe=None,  # type: ignore[arg-type]
+            username="u",
+            password="p",
+            hosts=("www.javlibrary.com",),
+            profile_dir=Path("profiles/javlibrary"),
+            proxy=None,
+            on_success=None,  # type: ignore[arg-type]
+        )
+        assert status.reason == "profile_busy"
+        assert not login_window_running("javlibrary")
+    finally:
+        release_profile("javlibrary")
+    assert claim_profile("javlibrary")
+    release_profile("javlibrary")
+
+
+# --- 接进 BrowserPool: 失败暂停 (Q229) 与后端链 ---
+
+
+class _ChainBackend:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def get_page(self, url: str, **kwargs: Any) -> tuple[str | None, RequestFailure | None]:
+        self.calls += 1
+        return "<html>chain</html>", None
+
+    async def close(self) -> None:
+        pass
+
+
+def _pool(corner: CornerWindowBackend, *, threshold: int = 2) -> tuple[BrowserPool, _ChainBackend]:
+    class _Web:
+        async def acquire(self, url: str) -> None:
+            pass
+
+    pool = BrowserPool(
+        default_backends=[BrowserBackendName.SOLVER],
+        solver_url="http://solver.test:8191",
+        proxy=None,
+        web_client=_Web(),  # type: ignore[arg-type]
+        timeout_ms=30_000,
+        failure_pause_threshold=threshold,
+        failure_pause_s=600.0,
+        corner=corner,
+    )
+    chain = _ChainBackend()
+    pool._instances[BrowserBackendName.SOLVER] = chain  # type: ignore[assignment]
+    return pool, chain
+
+
+@pytest.mark.asyncio
+async def test_pool_uses_corner_before_chain_and_chain_untouched() -> None:
+    pool, chain = _pool(_backend(_Launcher()))
+    assert await pool.get_page(URL, scope="javlibrary") == (OK_HTML, None)
+    assert chain.calls == 0
+    assert pool.has_clearance("javlibrary")
+    # 别的来源照走后端链
+    assert await pool.get_page("https://other.test/", scope="other") == ("<html>chain</html>", None)
+    assert chain.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_pool_falls_back_to_chain_when_corner_unavailable() -> None:
+    pool, chain = _pool(_backend(_Launcher(), available=lambda: False))
+    assert await pool.get_page(URL, scope="javlibrary") == ("<html>chain</html>", None)
+    assert chain.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_pool_pauses_source_after_repeated_corner_failures() -> None:
+    clock = _Clock()
+    launcher = _Launcher([CHALLENGE_HTML])
+    pool, chain = _pool(_backend(launcher, clock=clock), threshold=2)
+    first = await pool.get_page(URL, scope="javlibrary")
+    assert corner_code_of(first[1]) is CornerCode.TIMEOUT
+    clock.now += cw.FAILURE_COOLDOWN_S + 1
+    await pool.get_page(URL, scope="javlibrary")  # 第二次失败 -> 达到阈值, 暂停
+    assert pool.paused("javlibrary")
+    opened = launcher.calls[:]
+    html, failure = await pool.get_page(URL, scope="javlibrary")
+    assert html is None and failure is not None and failure.message == BROWSER_PAUSED_DETAIL
+    assert launcher.calls == opened  # 暂停期间不开窗
+    assert chain.calls == 0  # 失败不转交后端链 (NAS solver 已知过不了, 白等几分钟)
+
+
+@pytest.mark.asyncio
+async def test_pool_does_not_count_deferrals_toward_pause() -> None:
+    pool, _chain = _pool(_backend(_Launcher(), blocker=lambda _idle: StopReason.USER_ACTIVE), threshold=2)
+    for _ in range(5):
+        html, failure = await pool.get_page(URL, scope="javlibrary")
+        assert html is None and failure is not None and failure.message == BROWSER_PAUSED_DETAIL
+    assert not pool.paused("javlibrary")
+
+
+# --- 设置 -> 行为 ---
+
+
+def test_settings_from_config_maps_every_field() -> None:
+    config = CornerWindowConfig(
+        enabled=False,
+        sites=[" JavLibrary ", "javdb", "javdb"],
+        anchor=CornerAnchor.TOP_LEFT,
+        width=500,
+        height=400,
+        timeout_seconds=45,
+        idle_minutes=7,
+    )
+    settings = CornerWindowSettings.from_config(config)
+    assert settings == CornerWindowSettings(
+        enabled=False,
+        sites=frozenset({"javlibrary", "javdb"}),
+        corner=CornerSpec(500, 400, CornerAnchor.TOP_LEFT),
+        timeout_s=45.0,
+        idle_minutes=7,
+    )
+    defaults = CornerWindowSettings.from_config(CornerWindowConfig())
+    assert defaults.enabled and defaults.sites == frozenset({"javlibrary"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout_s", [20.0, 90.0])
+async def test_timeout_setting_bounds_the_window_wait(timeout_s: float) -> None:
+    clock = _Clock()
+    backend = _backend(_Launcher([CHALLENGE_HTML]), clock=clock, settings=CornerWindowSettings(timeout_s=timeout_s))
+    start = clock.now
+    await _fetch(backend)
+    waited = clock.now - start
+    assert timeout_s <= waited < timeout_s + 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_enabled_setting_switches_corner_on_and_off(enabled: bool) -> None:
+    backend = _backend(_Launcher(), settings=CornerWindowSettings(enabled=enabled))
+    result = await _fetch(backend)
+    assert (result is not None) is enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sites", [frozenset({"javlibrary"}), frozenset({"javdb"})])
+async def test_sites_setting_selects_sources(sites: frozenset[str]) -> None:
+    backend = _backend(_Launcher(), settings=CornerWindowSettings(sites=sites))
+    assert backend.handles("javlibrary") is ("javlibrary" in sites)
+
+
+@pytest.mark.parametrize(
+    ("anchor", "expected"),
+    [
+        (CornerAnchor.BOTTOM_RIGHT, (1240, 560)),
+        (CornerAnchor.BOTTOM_LEFT, (0, 560)),
+        (CornerAnchor.TOP_RIGHT, (1240, 0)),
+        (CornerAnchor.TOP_LEFT, (0, 0)),
+    ],
+)
+def test_anchor_and_size_decide_the_window_position(anchor: CornerAnchor, expected: tuple[int, int]) -> None:
+    area = (0, 0, 1920, 1040)
+    assert corner_position(area, 680, 480, anchor) == expected
+    assert corner_position(area, 400, 300, CornerAnchor.BOTTOM_RIGHT) == (1520, 740)
+
+
+def test_startup_window_uses_corner_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(forum_launcher, "primary_work_area", lambda: (0, 0, 1920, 1040))
+    spec = CornerSpec(400, 300, CornerAnchor.TOP_RIGHT)
+    assert forum_launcher.startup_window(ForumWindowMode.OFFSCREEN, "win32", spec) == ((1520, 0), (400, 300))
+    # 默认 (论坛): 右下角 680x520
+    assert forum_launcher.startup_window(ForumWindowMode.OFFSCREEN, "win32") == ((1240, 520), (680, 520))
+
+
+def test_default_launcher_holds_gate_passes_corner_and_restores_window_position(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    seen: dict[str, Any] = {}
+
+    @contextlib.asynccontextmanager
+    async def fake_launch(profile_dir: Path, options: Any, corner: CornerSpec) -> AsyncGenerator[str]:
+        seen["options"], seen["corner"] = options, corner
+        forum_launcher.write_window_position(profile_dir, position=(1240, 520), size=(680, 520))
+        yield "context"
+
+    monkeypatch.setattr(forum_launcher, "launch_camoufox", fake_launch)
+    spec = CornerSpec(500, 400, CornerAnchor.BOTTOM_LEFT)
+
+    async def run() -> None:
+        async with cw.default_launcher(tmp_path, "http://p:1", spec) as context:
+            assert context == "context"
+
+    asyncio.run(run())
+    options = seen["options"]
+    assert options.window_mode is ForumWindowMode.OFFSCREEN  # 有窗口 + 守护 (角落, 不激活)
+    assert isinstance(options.gate, WindowGate) and options.gate.held  # 一直保持在角落, 不挪屏外
+    assert options.proxy == "http://p:1"
+    assert seen["corner"] == spec
+    # 关窗后登录窗口用的窗口位置恢复 (不会开成角落小窗)
+    window = json.loads((tmp_path / "xulstore.json").read_text(encoding="utf-8"))[
+        "chrome://browser/content/browser.xhtml"
+    ]["main-window"]
+    assert "screenX" not in window and window["width"] == "1280"
+
+
+# --- 守护: 不激活地放到设置的角落 ---
+
+
+class _FakeOps:
+    def __init__(self, window: WindowInfo, area: tuple[int, int, int, int]) -> None:
+        self.window = window
+        self.area = area
+        self.moves: list[int] = []
+
+    def browser_pids(self, profile_dir: Path) -> set[int]:
+        return {1}
+
+    def visible_windows(self, pids: set[int]) -> list[WindowInfo]:
+        return [self.window]
+
+    def move_offscreen(self, handle: int) -> None:  # pragma: no cover
+        raise AssertionError("held guard must not move the window offscreen")
+
+    def window_info(self, handle: int) -> WindowInfo | None:
+        return self.window
+
+    def virtual_screen_bounds(self) -> tuple[int, int]:
+        return 0, 1920
+
+    def foreground_window(self) -> tuple[int, int]:
+        return 0, 0
+
+    def move_to_corner(self, handle: int) -> None:
+        self.moves.append(handle)
+
+    def work_area(self) -> tuple[int, int, int, int] | None:
+        return self.area
+
+
+def test_guard_keeps_window_at_configured_corner_and_never_offscreen() -> None:
+    area = (0, 0, 1920, 1040)
+    spec = CornerSpec(400, 300, CornerAnchor.TOP_LEFT)
+    in_place = _FakeOps(WindowInfo(7, 0, 0, 400, 300), area)  # 已在左上角
+    guard = Guard(in_place, Path("profile"), gate=WindowGate(held=True), corner=spec)  # type: ignore[arg-type]
+    guard.sweep()
+    assert in_place.moves == []
+    # 窗口在右下角 (默认位置), 而设置要左上: 要挪
+    misplaced = _FakeOps(WindowInfo(7, 1240, 520, 1920, 1040), area)
+    guard = Guard(misplaced, Path("profile"), gate=WindowGate(held=True), corner=spec)  # type: ignore[arg-type]
+    guard.sweep()
+    assert misplaced.moves == [7]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32WindowOps 只在 Windows 上构造")
+def test_win32_ops_place_corner_window_without_activating(monkeypatch: pytest.MonkeyPatch) -> None:
+    from amane.forum import offscreen
+
+    calls: dict[str, Any] = {}
+
+    class _User32:
+        def SetWindowPos(self, handle: int, after: Any, x: int, y: int, w: int, h: int, flags: int) -> int:
+            calls["pos"] = (x, y, w, h, flags)
+            return 1
+
+        def SetWindowPlacement(self, handle: int, placement: Any) -> int:
+            calls["placement"] = placement._obj
+            return 1
+
+    spec = CornerSpec(500, 400, CornerAnchor.TOP_RIGHT)
+    ops = offscreen.Win32WindowOps(spec)
+    ops._user32 = _User32()
+    monkeypatch.setattr(offscreen, "primary_work_area", lambda: (0, 0, 1920, 1040))
+
+    monkeypatch.setattr(ops, "window_info", lambda handle: WindowInfo(5, 100, 100, 700, 600, maximized=False))
+    ops.move_to_corner(5)
+    x, y, w, h, flags = calls["pos"]
+    assert (x, y, w, h) == (1320, 0, 600, 500)  # 普通窗口保持现有大小, 只挪到右上角
+    assert flags & SWP_NOACTIVATE  # 不激活
+
+    monkeypatch.setattr(ops, "window_info", lambda handle: WindowInfo(5, 0, 0, 1920, 1040, maximized=True))
+    ops.move_to_corner(5)
+    placement = calls["placement"]
+    assert placement.showCmd == SW_SHOWNOACTIVATE  # 最大化的窗口一次还原并放好, 不激活
+    rect = placement.rcNormalPosition
+    assert (rect.left, rect.top, rect.right, rect.bottom) == (1420, 0, 1920, 400)

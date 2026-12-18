@@ -100,7 +100,7 @@ import {
 } from "@/components/media/scrape-parts";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { OriginCrumb } from "@/components/common/origin-crumb";
-import { originSearchParam } from "@/lib/origin";
+import { originSearchParam, useCurrentOrigin } from "@/lib/origin";
 
 /**
  * `t` 是评论时间戳跳转的目标秒数: 写进地址栏以便分享与刷新后定位, 因此可以非整数以外的任何值
@@ -166,6 +166,7 @@ function TitleDetailPage() {
   const { t } = useTranslation(["metadata", "library", "common"]);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const here = useCurrentOrigin();
   const [editOpen, setEditOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [cropOpen, setCropOpen] = useState(false);
@@ -1096,7 +1097,7 @@ function TitleDetailPage() {
                       void navigate({
                         to: "/libraries/$libraryId",
                         params: { libraryId: String(f.library_id) },
-                        search: { q: f.path },
+                        search: { q: f.path, from: here },
                       })
                     }
                   >

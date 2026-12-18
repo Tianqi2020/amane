@@ -433,6 +433,15 @@ class ForumPostOrder(StrEnum):
     """清晰度高的在前, 同清晰度有外挂字幕的在前."""
 
 
+class CornerAnchor(StrEnum):
+    """(fork) 「角落小窗」(过 Cloudflare 验证时临时开的小浏览器窗口) 贴主屏工作区的哪个角."""
+
+    BOTTOM_RIGHT = "bottom_right"
+    BOTTOM_LEFT = "bottom_left"
+    TOP_RIGHT = "top_right"
+    TOP_LEFT = "top_left"
+
+
 class ForumWindowMode(StrEnum):
     """(fork) 论坛后台任务的浏览器窗口方式."""
 

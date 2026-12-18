@@ -2520,6 +2520,9 @@ export const BrowserConfigSchema = {
             title: 'Failure Pause Threshold',
             default: 5
         },
+        corner_window: {
+            $ref: '#/components/schemas/CornerWindowConfig'
+        },
         failure_pause_minutes: {
             type: 'integer',
             maximum: 1440,
@@ -3443,6 +3446,71 @@ export const CookieTestResponseSchema = {
     title: 'CookieTestResponse'
 } as const;
 
+export const CornerAnchorSchema = {
+    type: 'string',
+    enum: [
+        'bottom_right',
+        'bottom_left',
+        'top_right',
+        'top_left'
+    ],
+    title: 'CornerAnchor',
+    description: '(fork) 「角落小窗」(过 Cloudflare 验证时临时开的小浏览器窗口) 贴主屏工作区的哪个角.'
+} as const;
+
+export const CornerWindowConfigSchema = {
+    properties: {
+        enabled: {
+            type: 'boolean',
+            title: 'Enabled',
+            default: true
+        },
+        sites: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sites'
+        },
+        anchor: {
+            $ref: '#/components/schemas/CornerAnchor',
+            default: 'bottom_right'
+        },
+        width: {
+            type: 'integer',
+            maximum: 1600,
+            minimum: 360,
+            title: 'Width',
+            default: 680
+        },
+        height: {
+            type: 'integer',
+            maximum: 1200,
+            minimum: 300,
+            title: 'Height',
+            default: 520
+        },
+        timeout_seconds: {
+            type: 'integer',
+            maximum: 600,
+            minimum: 20,
+            title: 'Timeout Seconds',
+            default: 90
+        },
+        idle_minutes: {
+            type: 'integer',
+            maximum: 240,
+            minimum: 0,
+            title: 'Idle Minutes',
+            default: 0
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    title: 'CornerWindowConfig',
+    description: '(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),\n让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料.'
+} as const;
+
 export const CostarDecisionResponseSchema = {
     properties: {
         id: {
@@ -3532,6 +3600,149 @@ export const CostarEntrySchema = {
     ],
     title: 'CostarEntry',
     description: '名单不空时, 主名单之外的一位非男共演的处置 (``aggregate/rescue.py::judge_costar``).'
+} as const;
+
+export const CostarGroupSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        },
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Reasons'
+        },
+        groups: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Groups'
+        },
+        films: {
+            items: {
+                $ref: '#/components/schemas/CostarGroupFilm'
+            },
+            type: 'array',
+            title: 'Films'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'count',
+        'reasons',
+        'groups',
+        'films'
+    ],
+    title: 'CostarGroup',
+    description: '待审共演按演员归组: 同一个名字出现在几部片里, 一次采纳 / 驳回处理整组.'
+} as const;
+
+export const CostarGroupDecisionRequestSchema = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        action: {
+            type: 'string',
+            enum: [
+                'adopt',
+                'revoke'
+            ],
+            title: 'Action'
+        }
+    },
+    type: 'object',
+    required: [
+        'name',
+        'action'
+    ],
+    title: 'CostarGroupDecisionRequest'
+} as const;
+
+export const CostarGroupDecisionResponseSchema = {
+    properties: {
+        action: {
+            type: 'string',
+            enum: [
+                'adopt',
+                'revoke'
+            ],
+            title: 'Action'
+        },
+        records: {
+            type: 'integer',
+            title: 'Records'
+        }
+    },
+    type: 'object',
+    required: [
+        'action',
+        'records'
+    ],
+    title: 'CostarGroupDecisionResponse'
+} as const;
+
+export const CostarGroupFilmSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Number'
+        },
+        record_id: {
+            type: 'integer',
+            title: 'Record Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'record_id'
+    ],
+    title: 'CostarGroupFilm'
+} as const;
+
+export const CostarGroupListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/CostarGroup'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'CostarGroupListResponse'
 } as const;
 
 export const CostarItemSchema = {
@@ -5499,6 +5710,106 @@ export const FacetDedupAutoKindSchema = {
     ]
 } as const;
 
+export const FacetDedupBatchConfirmRequestSchema = {
+    properties: {
+        kind: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/FacetKind'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '只处理这一类; 空表示全部分类'
+        },
+        ids: {
+            anyOf: [
+                {
+                    items: {
+                        type: 'integer'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Ids',
+            description: '只确认这几组 (须是当前的建议批量确认项); 空表示全部'
+        },
+        reorganize: {
+            type: 'boolean',
+            title: 'Reorganize',
+            description: '同 merge: 同步 NFO 后按模板整理 (会挪动文件夹)',
+            default: false
+        }
+    },
+    type: 'object',
+    title: 'FacetDedupBatchConfirmRequest'
+} as const;
+
+export const FacetDedupBatchConfirmResponseSchema = {
+    properties: {
+        merged: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Merged'
+        },
+        failed: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Failed'
+        },
+        sync_task_ids: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Sync Task Ids'
+        }
+    },
+    type: 'object',
+    required: [
+        'merged',
+        'failed',
+        'sync_task_ids'
+    ],
+    title: 'FacetDedupBatchConfirmResponse'
+} as const;
+
+export const FacetDedupBatchSuggestionsSchema = {
+    properties: {
+        threshold: {
+            type: 'number',
+            title: 'Threshold'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        },
+        items: {
+            items: {
+                $ref: '#/components/schemas/FacetDedupReviewItem'
+            },
+            type: 'array',
+            title: 'Items'
+        }
+    },
+    type: 'object',
+    required: [
+        'threshold',
+        'total',
+        'items'
+    ],
+    title: 'FacetDedupBatchSuggestions',
+    description: '「建议批量确认」: 大模型给过建议名、把握程度达到门槛的待审组.'
+} as const;
+
 export const FacetDedupConfigSchema = {
     properties: {
         min_confidence: {
@@ -5508,6 +5819,14 @@ export const FacetDedupConfigSchema = {
             title: 'Min Confidence',
             description: '大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认',
             default: 0.8
+        },
+        batch_confirm_threshold: {
+            type: 'number',
+            maximum: 1,
+            minimum: 0,
+            title: 'Batch Confirm Threshold',
+            description: '冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 (按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看',
+            default: 0.9
         },
         auto_merge: {
             type: 'boolean',
@@ -6132,6 +6451,14 @@ export const FacetNameBriefSchema = {
             },
             type: 'object',
             title: 'Inferred Sources'
+        },
+        films: {
+            items: {
+                $ref: '#/components/schemas/FacetNameFilmItem'
+            },
+            type: 'array',
+            title: 'Films',
+            default: []
         }
     },
     type: 'object',
@@ -12342,6 +12669,7 @@ export const HotSettingsSchema = {
             $ref: '#/components/schemas/FacetDedupConfig',
             default: {
                 min_confidence: 0.8,
+                batch_confirm_threshold: 0.9,
                 auto_merge: true,
                 sync_nfo: true,
                 actor_name_check: true,
@@ -12422,6 +12750,17 @@ export const HotSettingsSchema = {
                 browser: {
                     backend: [],
                     challenge_reprobe_minutes: 10,
+                    corner_window: {
+                        anchor: 'bottom_right',
+                        enabled: true,
+                        height: 520,
+                        idle_minutes: 0,
+                        sites: [
+                            'javlibrary'
+                        ],
+                        timeout_seconds: 90,
+                        width: 680
+                    },
                     failure_pause_minutes: 30,
                     failure_pause_threshold: 5,
                     solver_concurrency: 2,
@@ -21554,7 +21893,7 @@ export const OrphanCleanupRequestSchema = {
                 }
             ],
             title: 'Kinds',
-            description: '要处理的种类 (actor / director / tag / studio / publisher / series); 缺省为全部'
+            description: '要处理的种类 (actor / director / tag / studio / publisher (发行商 / 厂牌) / series); 缺省为全部'
         }
     },
     type: 'object',
@@ -21590,6 +21929,18 @@ export const OrphanCleanupResponseSchema = {
             ],
             title: 'Backup',
             description: '删除前生成的数据库备份路径; dry_run 时为空'
+        },
+        archive: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Archive',
+            description: '被删实体的整行留档 (jsonl, 每行一个实体, 可据此追溯或重建); dry_run 时为空'
         }
     },
     type: 'object',
@@ -36727,6 +37078,194 @@ export const UnmaskDecisionViewSchema = {
     ],
     title: 'UnmaskDecisionView',
     description: '一条当前有效的人工判定.'
+} as const;
+
+export const UnmaskGroupSchema = {
+    properties: {
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        masked: {
+            type: 'string',
+            title: 'Masked'
+        },
+        options: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Options'
+        },
+        suggestion: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suggestion'
+        },
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Reasons'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        },
+        films: {
+            items: {
+                $ref: '#/components/schemas/UnmaskGroupFilm'
+            },
+            type: 'array',
+            title: 'Films'
+        },
+        sample_contexts: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sample Contexts'
+        }
+    },
+    type: 'object',
+    required: [
+        'key',
+        'masked',
+        'options',
+        'suggestion',
+        'reasons',
+        'count',
+        'films',
+        'sample_contexts'
+    ],
+    title: 'UnmaskGroup',
+    description: '待审的打码处按「打码字 + 候选写法」归成一组: 同一组里的处候选相同, 一次填同一个字就全部处理.'
+} as const;
+
+export const UnmaskGroupFilmSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        record_id: {
+            type: 'integer',
+            title: 'Record Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'record_id'
+    ],
+    title: 'UnmaskGroupFilm'
+} as const;
+
+export const UnmaskGroupListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/UnmaskGroup'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'UnmaskGroupListResponse'
+} as const;
+
+export const UnmaskGroupResolveRequestSchema = {
+    properties: {
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        action: {
+            $ref: '#/components/schemas/UnmaskDecisionAction'
+        },
+        fill: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fill'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 500
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
+        },
+        rescrape: {
+            type: 'boolean',
+            title: 'Rescrape',
+            default: true
+        }
+    },
+    type: 'object',
+    required: [
+        'key',
+        'action'
+    ],
+    title: 'UnmaskGroupResolveRequest'
+} as const;
+
+export const UnmaskGroupResolveResponseSchema = {
+    properties: {
+        records: {
+            type: 'integer',
+            title: 'Records'
+        },
+        spans: {
+            type: 'integer',
+            title: 'Spans'
+        },
+        failed: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Failed'
+        }
+    },
+    type: 'object',
+    required: [
+        'records',
+        'spans',
+        'failed'
+    ],
+    title: 'UnmaskGroupResolveResponse'
 } as const;
 
 export const UnmaskMethodSchema = {

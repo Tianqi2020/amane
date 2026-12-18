@@ -12,6 +12,7 @@ import contextlib
 import os
 import sys
 import time
+import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -45,6 +46,8 @@ FORM_WAIT_S = 60.0
 REASON_NO_DISPLAY = "no_display"
 REASON_NO_FORM = "form_not_found"
 REASON_WINDOW_CLOSED = "window_closed"
+REASON_PROFILE_BUSY = "profile_busy"
+"""(fork) 该站的浏览器配置目录正被「角落小窗」(过盾) 占用: 同一目录不能同时开两个浏览器."""
 _TARGET_CLOSED = "TargetClosedError"
 """Playwright 在用户关掉窗口后再操作页面 / 关闭上下文时抛的异常类名 (按类名比对, 不导入 playwright)."""
 
@@ -59,6 +62,27 @@ BROWSER_PREFS: dict[str, bool] = {
     "extensions.formautofill.addresses.enabled": False,
     "extensions.formautofill.creditCards.enabled": False,
 }
+
+
+_MANAGERS: weakref.WeakSet[LoginWindowManager] = weakref.WeakSet()
+_PROFILES_IN_USE: set[str] = set()
+
+
+def login_window_running(site: str) -> bool:
+    """(fork) 该站现在有没有运行中的登录窗口 (进程内所有管理器); 过盾小窗据此避开同一个浏览器配置目录."""
+    return any(m.status(site).state is LoginWindowState.RUNNING for m in _MANAGERS)
+
+
+def claim_profile(site: str) -> bool:
+    """(fork) 过盾小窗占用该站的配置目录; 已被占用返回 ``False``. 用完必须 ``release_profile``."""
+    if site in _PROFILES_IN_USE:
+        return False
+    _PROFILES_IN_USE.add(site)
+    return True
+
+
+def release_profile(site: str) -> None:
+    _PROFILES_IN_USE.discard(site)
 
 
 class LoginWindowState(StrEnum):
@@ -156,6 +180,7 @@ class LoginWindowManager:
         self._display_check = display_check
         self._status: dict[str, LoginWindowStatus] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        _MANAGERS.add(self)
 
     def status(self, site: str) -> LoginWindowStatus:
         return self._status.get(site) or LoginWindowStatus(site=site)
@@ -184,6 +209,13 @@ class LoginWindowManager:
         if task is not None and not task.done():
             return self.status(site)
         now = time.time()
+        if site in _PROFILES_IN_USE:
+            busy = LoginWindowStatus(
+                site, LoginWindowState.FAILED, started_at=now, finished_at=now, reason=REASON_PROFILE_BUSY
+            )
+            self._status[site] = busy
+            logger.warning("login window unavailable", site=site, reason=REASON_PROFILE_BUSY)
+            return busy
         if not self._display_check():
             failed = LoginWindowStatus(
                 site, LoginWindowState.FAILED, started_at=now, finished_at=now, reason=REASON_NO_DISPLAY
