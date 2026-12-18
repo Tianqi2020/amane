@@ -28,6 +28,8 @@ def _parse(day: str) -> date | None:
 def _far(field: str, a: object, b: object) -> bool:
     if field == "birthday" and isinstance(a, str) and isinstance(b, str):
         da, db = _parse(a), _parse(b)
+        if da is not None and db is not None and (da.month, da.day) == (db.month, db.day):
+            return False  # 只差年份: 按「默认官方年份、另一年份存第二层」处理 (``apply_year_only_rule``), 不再转待审
         return da is not None and db is not None and abs((da - db).days) >= BIRTHDAY_GAP_DAYS
     if field == "height" and isinstance(a, int) and isinstance(b, int):
         return abs(a - b) >= HEIGHT_GAP_CM
