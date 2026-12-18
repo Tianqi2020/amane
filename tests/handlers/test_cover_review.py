@@ -236,3 +236,78 @@ async def test_placeholder_does_not_use_up_the_site_slot(tmp_path: Path) -> None
     urls = ["a", PLACEHOLDER, "https://c0.jdbstatic.com/covers/x.jpg"]
     check = await check_covers(urls, {"a": "javbus", urls[1]: "javdb", urls[2]: "javdb"}, fetch)
     assert [c["url"] for f in check.findings for c in f.candidates if c["role"] == "other"] == [urls[2]]
+
+
+@pytest.mark.asyncio
+async def test_local_cover_that_is_a_watermarked_javdb_copy_is_replaced_without_review(tmp_path: Path) -> None:
+    """本地图是带水印的 javdb 图, 新主选是干净的另一张图: 整理换掉它是想要的, 不出待审 (旧待审带原因结案)."""
+    from PIL import ImageDraw
+
+    marked = _picture(7, (800, 565))
+    draw = ImageDraw.Draw(marked)
+    for i in range(6):
+        draw.rectangle((250 + i * 50, 262, 262 + i * 50, 312), fill=(255, 255, 255))
+    jdb = "https://c0.jdbstatic.com/covers/eb/Ebb419.jpg"
+    clean_same = _picture(7, (800, 565))  # 另一站给的同一张图 (干净), 用来对照确认 javdb 那张真有水印
+    fetch = _Fetcher(tmp_path, {"a": _picture(1, (800, 565)), jdb: marked, "c": clean_same})
+    local = tmp_path / "fanart.jpg"
+    marked.save(local, "JPEG", quality=92)
+    check = await check_covers(
+        ["a", jdb, "c"], {"a": "dmm", jdb: "javdb", "c": "javbus"}, fetch, local_cover=local, keep_existing=False
+    )
+    assert ImageReviewKind.LOCAL_DIFFERS not in _kinds(check)
+    assert ImageReviewKind.LOCAL_DIFFERS in check.notes and "javdb" in check.notes[ImageReviewKind.LOCAL_DIFFERS]
+    # 本地图是干净版 (只是缺水印): 不是副本, 与新图不同照旧出待审
+    clean = tmp_path / "clean.jpg"
+    _picture(7, (800, 565)).save(clean, "JPEG", quality=92)
+    again = await check_covers(
+        ["a", jdb, "c"], {"a": "dmm", jdb: "javdb", "c": "javbus"}, fetch, local_cover=clean, keep_existing=False
+    )
+    assert ImageReviewKind.LOCAL_DIFFERS in _kinds(again)
+    # javdb 那张没有水印 (与干净对照图一样): 本地副本不算带水印的图, 照旧出待审
+    plain = _Fetcher(tmp_path, {"a": _picture(1, (800, 565)), jdb: _picture(7, (800, 565)), "c": clean_same})
+    unmarked = await check_covers(
+        ["a", jdb, "c"], {"a": "dmm", jdb: "javdb", "c": "javbus"}, plain, local_cover=clean, keep_existing=False
+    )
+    assert ImageReviewKind.LOCAL_DIFFERS in _kinds(unmarked)
+
+
+@pytest.mark.asyncio
+async def test_edition_product_image_of_a_special_edition_self_identifies(tmp_path: Path) -> None:
+    """特典版 (SDDE-733-V) 的主选是它自己的商品图 (1sdde733v): 自证身份, 别站 (普通版封面) 对不上不报."""
+    primary = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1sdde733v/1sdde733vpl.jpg"
+    fetch = _Fetcher(tmp_path, {primary: _picture(1), "other": _picture(2)})
+    sources = {primary: "r18dev:zh_cn", "other": "javbus"}
+    plain = await check_covers([primary, "other"], sources, fetch, number="SDDE-733")
+    assert ImageReviewKind.COVER_MISMATCH in _kinds(plain)  # 没给版次: 带后缀的商品图不算自证 (原有口径)
+    special = await check_covers([primary, "other"], sources, fetch, number="SDDE-733", edition_suffix="v")
+    assert _kinds(special) == set()
+    standard = await check_covers([primary, "other"], sources, fetch, number="SDDE-733", edition_suffix="")
+    assert ImageReviewKind.COVER_MISMATCH in _kinds(standard)  # 版次是普通版: 特典版的图不是它的商品图
+
+
+@pytest.mark.asyncio
+async def test_rule_guessed_primary_does_not_self_identify(tmp_path: Path) -> None:
+    """只靠同厂牌规律拼出的 cid (``unverified_cids``) 不能自证身份: 与别站的图对不上照常出 COVER_MISMATCH / LOCAL_DIFFERS."""
+    url = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1sdde733/1sdde733pl.jpg"
+    fetch = _Fetcher(tmp_path, {url: _picture(1), "b": _picture(2), "c": _picture(3)})
+    local = tmp_path / "fanart.jpg"
+    _picture(4).save(local, "JPEG")
+    args = ([url, "b", "c"], {url: "dmm_probed", "b": "javdb", "c": "javbus"}, fetch)
+    verified = await check_covers(*args, local_cover=local, keep_existing=False, number="SDDE-733")
+    assert verified.findings == []
+    guessed = await check_covers(
+        *args, local_cover=local, keep_existing=False, number="SDDE-733", unverified_cids={"1sdde733"}
+    )
+    assert _kinds(guessed) == {ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS}
+
+
+@pytest.mark.asyncio
+async def test_unverified_primary_is_flagged_on_the_candidate(tmp_path: Path) -> None:
+    url = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1sdde733/1sdde733pl.jpg"
+    fetch = _Fetcher(tmp_path, {url: _picture(1), "b": _picture(2)})
+    check = await check_covers(
+        [url, "b"], {url: "dmm_probed", "b": "javbus"}, fetch, number="SDDE-733", unverified_cids={"1sdde733"}
+    )
+    primary = next(c for f in check.findings for c in f.candidates if c["role"] == "primary")
+    assert primary["unverified"] is True
