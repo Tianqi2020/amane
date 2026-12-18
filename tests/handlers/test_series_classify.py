@@ -363,3 +363,15 @@ async def test_apply_series_works_merges_same_cid_rows_and_keeps_manual_kind(rep
     manual = next(w for w in again if w.id == works[0].id)
     assert manual.kind is SeriesWorkKind.EDITION and manual.kind_source is SeriesKindSource.MANUAL
     assert next(w for w in again if w.number == "T38-064").in_source is False
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_llm_undecided_keeps_original_with_reason_and_is_asked_again(repo: Repository) -> None:
+    catalog_id = await _catalog(repo, _mixed())
+    judge = _Judge({"DUP-010": KindRuling(number="DUP-010", kind=None, confidence=0.2, reason="缺演员证据")})
+    report = await SeriesKindClassifier(repo, judge).classify([catalog_id], _source())
+
+    row = await _work(repo, catalog_id, "DUP-010")
+    assert row.kind is SeriesWorkKind.ORIGINAL and row.kind_version == 0  # 版本 0: 下次分类再问
+    assert row.kind_reason is not None and "拿不准" in row.kind_reason and "缺演员证据" in row.kind_reason
+    assert report.undecided == 1
