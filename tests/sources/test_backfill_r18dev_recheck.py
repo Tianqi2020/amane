@@ -95,7 +95,12 @@ async def test_same_edition_is_recorded_as_a_real_observation_without_a_hint_for
     seen: list[tuple[str, int | None]] = []
 
     async def fake(
-        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+        self: R18Repository,
+        number: str,
+        year: int | None = None,
+        file_duration: object = None,
+        hint: object = None,
+        file_path: object = None,
     ):
         seen.append((number, year))
         return _detail("ssis00497")
@@ -123,7 +128,12 @@ async def test_other_edition_is_not_written_as_a_snapshot(
     await _movie(repo, content_id="ssis00497")
 
     async def fake(
-        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+        self: R18Repository,
+        number: str,
+        year: int | None = None,
+        file_duration: object = None,
+        hint: object = None,
+        file_path: object = None,
     ):
         return _detail("1ssis00497v")
 
@@ -142,7 +152,12 @@ async def test_not_in_mirror_records_only_an_attempt(
     await _movie(repo)
 
     async def fake(
-        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+        self: R18Repository,
+        number: str,
+        year: int | None = None,
+        file_duration: object = None,
+        hint: object = None,
+        file_path: object = None,
     ):
         return None
 
@@ -162,7 +177,12 @@ async def test_after_id_resumes_past_already_processed_movies(
     calls: list[str] = []
 
     async def fake(
-        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+        self: R18Repository,
+        number: str,
+        year: int | None = None,
+        file_duration: object = None,
+        hint: object = None,
+        file_path: object = None,
     ):
         calls.append(number)
         return _detail("ssis00497")
@@ -184,7 +204,12 @@ def _by_cid(monkeypatch: pytest.MonkeyPatch, present: dict[str, R18VideoDetail])
         return present.get(content_id)
 
     async def by_number(
-        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+        self: R18Repository,
+        number: str,
+        year: int | None = None,
+        file_duration: object = None,
+        hint: object = None,
+        file_path: object = None,
     ):
         calls.append(f"number:{number}:{year}")
         return _detail("sqte450")
@@ -269,7 +294,12 @@ async def test_hint_conflict_is_recorded_as_such_not_as_not_in_mirror(
     await repo.upsert_metadata("SSIS-497", variant="2019", title="另一条", release="2019-01-01")  # 同号有兄弟 -> 带提示
 
     async def fake(
-        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+        self: R18Repository,
+        number: str,
+        year: int | None = None,
+        file_duration: object = None,
+        hint: object = None,
+        file_path: object = None,
     ):
         return R18VideoDetail(
             video=R18Video(
@@ -383,7 +413,12 @@ async def test_lost_edition_info_does_not_replace_the_stored_snapshot(
     calls = _by_cid(monkeypatch, {})
 
     async def same_cid(
-        self: R18Repository, number: str, year: int | None = None, file_duration: object = None, hint: object = None
+        self: R18Repository,
+        number: str,
+        year: int | None = None,
+        file_duration: object = None,
+        hint: object = None,
+        file_path: object = None,
     ):
         calls.append(f"number:{number}:{year}")
         return _detail("ssis00497")  # 同一个 cid, 没有 edition / edition_candidates
@@ -395,3 +430,50 @@ async def test_lost_edition_info_does_not_replace_the_stored_snapshot(
     assert res.result.r18dev_edition_mismatch == 0 and res.result.r18dev_exact_hits == 0
     assert await _snapshots(store) == []
     assert await _attempts(store) == ["edition_info_lost"]
+
+
+async def _db_pages(store: SourcesStore) -> list[dict]:
+    return [r for r in await ao.history_rows(await store.connection(), "page_fetches") if r["origin_kind"] == "db"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_rechecking_unchanged_content_does_not_append_page_records(
+    repo: Repository, store: SourcesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一份内容重查两次页面记录数不变 (只多一条 ``snapshot_seen``); 内容变了才新增快照与页面记录."""
+    await _movie(repo)
+    current = {"title": "タイトル"}
+
+    async def fake(
+        self: R18Repository,
+        number: str,
+        year: int | None = None,
+        file_duration: object = None,
+        hint: object = None,
+        file_path: object = None,
+    ):
+        return R18VideoDetail(
+            video=R18Video(content_id="ssis00497", dvd_id="SSIS-497", title_ja=current["title"], title_en="Title")
+        )
+
+    monkeypatch.setattr(R18Repository, "get_detail", fake)
+    handler, _ = _handler(repo)
+
+    async def counts() -> tuple[int, int, int]:
+        conn = await store.connection()
+        return (
+            len(await _db_pages(store)),
+            len([r for r in await ao.history_rows(conn, "snapshot_seen") if r["source"] == "r18dev_recheck"]),
+            len(await _snapshots(store)),
+        )
+
+    await handler.handle(_payload())
+    pages, seen, snapshots = await counts()
+    assert pages >= 1 and snapshots == 1
+    for n in (1, 2):
+        await handler.handle(_payload())
+        assert await counts() == (pages, seen + n, snapshots)  # 页面记录与快照不增, 只多 seen 行
+    current["title"] = "新しいタイトル"
+    await handler.handle(_payload())
+    new_pages, new_seen, new_snapshots = await counts()
+    assert (new_pages, new_seen, new_snapshots) == (pages + 1, seen + 2, snapshots + 1)

@@ -236,6 +236,11 @@ class TaskBatchAction(StrEnum):
     RETRY = "retry"
 
 
+class TaskCancelBy(StrEnum):  # (fork)
+    USER = "user"
+    SYSTEM = "system"
+
+
 class TaskBatchRequest(BaseModel):
     action: TaskBatchAction
     task_ids: list[int] | None = Field(default=None, min_length=1, max_length=1000)
@@ -244,6 +249,10 @@ class TaskBatchRequest(BaseModel):
     """与列表查询同形; 未传则不限. 与 task_ids 互斥."""
     type: list[TaskType] | None = Field(default=None, min_length=1)
     """与列表查询同形; 未传则不限. 与 task_ids 互斥."""
+    by: TaskCancelBy = TaskCancelBy.USER  # (fork)
+    """仅 cancel: 谁取消的. ``user`` (默认) 记「已由用户取消」; ``system`` 记「已由系统取消（reason）」. Claude 线程 / 脚本取消必须传 ``system``."""
+    reason: str | None = Field(default=None, max_length=100)  # (fork)
+    """仅 cancel 且 ``by=system``: 取消原因 (短文本), 写进错误文案."""
 
     @model_validator(mode="after")
     def _exclusive_scope(self) -> Self:

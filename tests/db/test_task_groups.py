@@ -15,6 +15,8 @@ from amane.db.models import (
     TaskGroupStatus,
     TaskStatus,
     TaskType,
+    is_cancel_error,
+    system_cancel_error,
 )
 from amane.db.repo_types import _utcnow
 from amane.db.repos.task_groups import ETA_STALE_SECONDS, TaskPhase
@@ -352,6 +354,27 @@ class TestClearing:
         stats = (await repo.task_group_stats([gid]))[gid]
         assert (stats.total.done, stats.total.failed, stats.total.cancelled) == (1, 1, 1)
         assert stats.percent == 100
+
+    async def test_system_cancelled_is_counted_as_cancelled_not_failed(self, repo: Repository) -> None:
+        """(fork) 「已由系统取消」(带或不带原因) 与用户取消一样单独计, 不算失败, 清除时也一并清掉."""
+        gid = await self._group(
+            repo,
+            TaskStatus.DONE,
+            (TaskStatus.FAILED, TASK_CANCEL_ERROR),
+            (TaskStatus.FAILED, system_cancel_error()),
+            (TaskStatus.FAILED, system_cancel_error("改为逐个提交")),
+            (TaskStatus.FAILED, "x"),
+        )
+        stats = (await repo.task_group_stats([gid]))[gid]
+        assert (stats.total.done, stats.total.failed, stats.total.cancelled) == (1, 1, 3)
+        outcome = await repo.clear_group_tasks(gid)
+        assert outcome.deleted == 4 and outcome.kept_status == 1
+
+    async def test_is_cancel_error(self) -> None:
+        assert is_cancel_error(TASK_CANCEL_ERROR)
+        assert is_cancel_error(system_cancel_error()) and is_cancel_error(system_cancel_error("a b"))
+        assert system_cancel_error("  ") == "已由系统取消" and system_cancel_error("x") == "已由系统取消（x）"
+        assert not is_cancel_error(None) and not is_cancel_error("boom") and not is_cancel_error("")
 
     async def test_groups_with_tasks_skips_empty_groups(self, repo: Repository) -> None:
         empty = await repo.create_task_group(TaskGroupKind.SCAN)

@@ -97,6 +97,31 @@ class TestEngine:
         assert [a["name"] for a in result.raw[DB]["actors"]] == [A, B, C]
 
     @pytest.mark.asyncio
+    async def test_adopted_rescue_site_records_external_id_with_source_url(self) -> None:
+        avb = _film(actors=_f(A, B, C)).model_copy(
+            update={"source_url": "https://avbase.example/x", "external_id": "x1"}
+        )
+        crawlers = {DMM: MockCrawler(_dmm(A, B)), DB: MockCrawler(_film(actors=[A, B, C])), AVB: MockCrawler(avb)}
+        result = await _run(crawlers)
+        assert result.rescue_accepted == [AVB]
+        assert result.metadata.source_urls[AVB] == "https://avbase.example/x"
+        assert result.metadata.external_ids[AVB] == "x1"
+
+    @pytest.mark.asyncio
+    async def test_simplified_javlibrary_name_is_replaced_by_the_rescue_sources_current_name(self) -> None:
+        """AP-718: 前面只有 javlibrary 给名单 (简体旧名「饭冈加奈子」), 兜底来源都写现名「森沢かな」: 简体旧名不留, 现名补进来."""
+        lib = "javlibrary"
+        crawlers = {
+            DMM: MockCrawler(None),
+            lib: MockCrawler(_film(actors=_f("饭冈加奈子", A, B), plot="あらすじ")),
+            AVB: MockCrawler(_film(actors=_f("森沢かな", A, B))),
+            SGW: MockCrawler(_film(actors=_f("森沢かな", A, B))),
+        }
+        result = await aggregate(SearchQuery(NUMBER), crawlers, _priority([DMM, lib]), rescue_sites=[AVB, SGW])
+        assert "饭冈加奈子" not in _names(result)
+        assert set(_names(result)) == {"森沢かな", A, B}
+
+    @pytest.mark.asyncio
     async def test_a_single_group_goes_pending_and_the_list_is_untouched(self) -> None:
         crawlers = {
             DMM: MockCrawler(_dmm(A, B)),
@@ -423,6 +448,53 @@ class TestGatingAndSettings:
         assert _names(added) == [A, B, C]
 
     @pytest.mark.asyncio
+    async def test_sougouwiki_cast_is_cleaned_when_the_stored_snapshot_is_read(self) -> None:
+        """快照里存的是旧解析结果 (连写 / ほか計N名 / 役名括号): 聚合读到时也清洗, 共演候选直接是干净名字 (缓存重算不用再联网)."""
+        stale = [FilmActor(name=n, gender=ActorGender.FEMALE) for n in (A, B, f"{C}・{D}", f"{A}ほか計5名", "(3人目)")]
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(None),
+            SGW: MockCrawler(_film(actors=stale)),
+        }
+        result = await _run(crawlers, [SGW], costar_narrow=False)
+        assert _names(result) == [A, B]
+        assert _costars(result) == {C: ("pending", "single_source"), D: ("pending", "single_source")}
+        # 第一层 raw 保留来源原样 (清洗只作用在聚合用的那份), 清洗记第二层
+        assert [a["name"] for a in result.raw[SGW]["actors"]] == [a.name for a in stale]
+        assert f"cast_cleaned:{SGW}" in result.field_notes["actors"]
+
+    @pytest.mark.asyncio
+    async def test_male_elsewhere_is_dropped_but_protected_goes_pending(self) -> None:
+        """别的影片里有男优证据: 直接不收; 但演员库实体带变性者标记 / 变性题材片转待审 (male_protected), 不删."""
+        crawlers = {
+            DMM: MockCrawler(_dmm(A, B)),
+            DB: MockCrawler(_film(actors=[A, B, C])),
+            AVB: MockCrawler(_film(actors=_f(A, B, C))),
+        }
+
+        async def male(ids_by_name):
+            return {n: ("male", frozenset()) for n in ids_by_name}
+
+        dropped = await _run(crawlers, check_costar_identity=male)
+        assert _names(dropped) == [A, B] and _costars(dropped) == {}
+
+        flagged = {C: ActorEntity(ids=frozenset({9}), protected=True)}
+
+        async def load(names):
+            return {n: e for n, e in flagged.items() if n in names}
+
+        protected = await _run(crawlers, check_costar_identity=male, load_actor_identity=load)
+        assert _names(protected) == [A, B]
+        assert _costars(protected) == {C: ("pending", str(CostarReason.MALE_PROTECTED))}
+
+        tagged = _film(actors=[A, B, C]).model_copy(update={"tags": ["ニューハーフ"]})
+        trans = await _run(
+            {DMM: MockCrawler(_dmm(A, B)), DB: MockCrawler(tagged), AVB: MockCrawler(_film(actors=_f(A, B, C)))},
+            check_costar_identity=male,
+        )
+        assert _costars(trans) == {C: ("pending", str(CostarReason.MALE_PROTECTED))}
+
+    @pytest.mark.asyncio
     async def test_user_approved_name_is_added_with_a_single_source(self) -> None:
         crawlers = {
             DMM: MockCrawler(_dmm(A, B)),
@@ -655,3 +727,13 @@ class TestTwoCharacterAliases:
         assert not _LinkedMatcher({}, [["ひな（Ａ）"], ["ゆい（Ａ）"]]).same("ひな（Ａ）", "ゆい（Ａ）")
         sources = [("javlibrary", _fa("葵司", "miru")), ("avbase", _fa("葵司", "miru"))]
         assert find_extra_costars(_fa("葵つかさ（葵司）", "miru"), sources) == []
+
+
+def test_clean_cast_actors_dedups_by_match_key() -> None:
+    """清洗拆出的名字与名单里已有的写法只差全半角 / 繁简: 算同一个人, 只留一个."""
+    from amane.aggregate.engine import _clean_cast_actors
+
+    actors = _fa("Ａ子", f"A子・{C}")
+    cleaned = _clean_cast_actors(actors)
+    assert [a.name for a in cleaned][-1] == C
+    assert len(cleaned) == 2

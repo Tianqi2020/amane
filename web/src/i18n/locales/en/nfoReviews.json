@@ -375,7 +375,9 @@
       "identity_suspect": "Identity check failed",
       "approved": "Adopted",
       "identity_confirmed": "Listed on an actor page",
-      "duplicate_suspect": "Possibly the same person as an online name"
+      "duplicate_suspect": "Possibly the same person as an online name",
+      "previously_listed": "In the library before, missing from this list",
+      "male_protected": "Marked male elsewhere, but flagged trans or in a trans-themed film: please confirm"
     },
     "actions": {
       "adopt": "Adopt",

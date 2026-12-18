@@ -58,6 +58,9 @@ class LinkRow:
     unzip_password: str | None = None
     id: int | None = None
     created_at: datetime | None = None
+    decode_status: str | None = None
+    decoded_url: str | None = None
+    decoded_code: str | None = None
 
 
 def _tracking(row: ForumTracking) -> TrackingRow:
@@ -98,6 +101,9 @@ def _link(row: ForumLink) -> LinkRow:
         unzip_password=row.unzip_password,
         id=row.id,
         created_at=row.created_at,
+        decode_status=row.decode_status,
+        decoded_url=row.decoded_url,
+        decoded_code=row.decoded_code,
     )
 
 
@@ -335,11 +341,29 @@ class ForumRepoMixin(RepositoryMixinBase):
                         value=item.value,
                         extract_code=item.extract_code,
                         unzip_password=item.unzip_password,
+                        decode_status=item.decode_status,
+                        decoded_url=item.decoded_url,
+                        decoded_code=item.decoded_code,
                     )
                 )
                 added += 1
             await session.commit()
         return added
+
+    async def forum_link_set_decoded(
+        self, link_id: int, *, status: str, url: str | None = None, code: str | None = None
+    ) -> LinkRow | None:
+        """记下二维码的解码结果; 只写还没解过的行 (``decode_status`` 为空), 已解过的原样返回 (幂等). 没有这一行返回 ``None``."""
+        async with self._write_session() as session:
+            row = await session.get(ForumLink, link_id)
+            if row is None:
+                return None
+            if row.decode_status is None:
+                row.decode_status, row.decoded_url, row.decoded_code = status, url, code
+                session.add(row)
+                await session.commit()
+                await session.refresh(row)
+            return _link(row)
 
     async def forum_link_get(self, link_id: int) -> LinkRow | None:
         async with self._session() as session:

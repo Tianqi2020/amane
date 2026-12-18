@@ -15,6 +15,7 @@ from amane.config import SiteConfig
 from amane.crawlers.editions import EditionKind, EditionProduct
 from amane.crawlers.http import HttpClient, RequestError
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchHint, SearchQuery
+from amane.crawlers.same_number import undecided_scope
 from amane.crawlers.sites import dmm_api, dmm_editions
 from amane.crawlers.sites.dmm import DmmCrawler, _dmm_release_date, _extrafanart_urls, _strip_cid_prefix
 from amane.crawlers.sites.dmm_cdn import image_candidates, poster_candidates
@@ -818,11 +819,13 @@ async def test_fetch_without_file_duration_is_unchanged() -> None:
 
 @pytest.mark.asyncio
 async def test_fetch_keeps_digital_when_mono_also_mismatches_or_fails() -> None:
-    # 实体版片长也对不上文件: 照旧 (配信与通販合并流程).
-    other = await DmmCrawler(_moon_client((_MOON_DIGITAL_URL, _MOON_MONO_URL))).fetch(
-        SearchQuery("MOON-003", file_duration=_file(60))
-    )
-    assert other is not None and other.runtime == 2317
+    # (fork, 改) 配信 (总集编) 与通販 (单体片) 是同号的两部片, 片长都对不上文件: 不写入任何一部, 登记同号未定 (以前照旧取配信页).
+    with undecided_scope() as notes:
+        other = await DmmCrawler(_moon_client((_MOON_DIGITAL_URL, _MOON_MONO_URL))).fetch(
+            SearchQuery("MOON-003", file_duration=_file(60))
+        )
+    assert other is None
+    assert [n["site"] for n in notes] == ["dmm"]
     # 推导出的通販页抓不到: 保留配信页.
     failed = await DmmCrawler(_moon_client((_MOON_DIGITAL_URL,), mono_error=RequestError("u", "404"))).fetch(
         SearchQuery("MOON-003", file_duration=_file(147))

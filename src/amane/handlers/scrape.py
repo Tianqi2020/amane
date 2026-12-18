@@ -25,9 +25,11 @@ from ..aggregate import (
     field_source_key,
     fresh_sites,
     frozen_snapshots,
+    rejudge_identity_marks,
     title_noise_patterns,
 )
 from ..aggregate.actor_merge import (
+    NON_INDEPENDENT_SITES,
     OFFICIAL_ACTOR_SITES,
     ActorEntity,
     independent_count,
@@ -35,7 +37,12 @@ from ..aggregate.actor_merge import (
     name_keys,
     site_group,
 )
-from ..aggregate.engine import ACTORS_UNKNOWN_NOTE, FEMALE_UNKNOWN_NOTE, ON_DEMAND_NOT_TRIGGERED
+from ..aggregate.engine import (
+    ACTORS_UNKNOWN_NOTE,
+    FEMALE_UNKNOWN_NOTE,
+    MALE_REMOVED_NOTE,
+    ON_DEMAND_NOT_TRIGGERED,
+)
 from ..aggregate.identity import WitnessDecision, build_views, released_status
 from ..aggregate.maker_composite import MakerLexicon
 from ..aggregate.models import FetchAttempt, ObservationCollector, SiteObservation
@@ -54,16 +61,21 @@ from ..aggregate.reconcile import (
     split_sites_by_nfo,
 )
 from ..aggregate.rescue import CostarIdentity, CostarReason, CostarStatus, evidence_raw, is_rescue_snapshot, written_raw
+from ..aggregate.same_number_cache import same_number_states
 from ..aggregate.special_edition import apply_unfound_special_edition
 from ..aggregate.stale import (
     IDENTITY_MARK,
+    NARROWED_REASON,
     REASON_AMBIGUOUS,
     REASON_NFO_NOT_FOUND,
     StalePlan,
+    current_sources,
     identity_mark,
+    is_identity_marked,
     release_identity_marks,
     released_dims,
     stale_marks,
+    stale_reason,
     stale_sites,
 )
 from ..aggregate.unmask import (
@@ -89,7 +101,7 @@ from ..crawlers.hint import can_distinguish
 from ..crawlers.models import FileDuration, FilmActor, MediaMetadata, SearchHint, SearchQuery
 from ..crawlers.r18dev.edition_cache import edition_rows_scope  # (fork) 一次刮削内共用镜像查询 (台账 Q179)
 from ..crawlers.same_number import current_undecided, undecided_scope
-from ..crawlers.site_roles import builtin_descriptors
+from ..crawlers.site_roles import RESCUE_SOURCE_IDS, builtin_descriptors
 from ..crawlers.sites.avwiki import alt_slug as avwiki_alt_slug  # (fork)
 from ..crawlers.sites.local_nfo import find_legacy_nfo, is_own_output, nfo_source_page, parse_nfo
 from ..db.facet_rules import RulesByKind
@@ -144,8 +156,17 @@ from ..llm.translator import LLMTranslator, PriorTranslation, invalid_translatio
 from ..media import RatioGate, materialize_images
 from ..media.cover_hash import CoverFacts
 from ..media.cover_orient import poster_crop_origin
+from ..media.dmm_dvd_cover import (
+    PROBED_SOURCE,
+    DvdCoverMemory,
+    film_edition_suffix,
+    head_alive,
+    plan_dvd_cover,
+    trace_note,
+    unverified_cids,
+)
 from ..media.placeholders import size_policy_from_config
-from ..media.resource_store import unscaled_size
+from ..media.resource_store import IMAGE_FETCH_EGRESS, unscaled_size
 from ..net.errors import FailureReason
 from ..observability import current
 from ..observability.models import SiteOutcomeKind, SiteOutcomeRecord
@@ -229,6 +250,7 @@ from .models import (
     WitnessOutcome,
 )
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
+from .preferred_content_id import library_preferred_ids  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .rescue_failures import record_rescue_report  # (fork)
 from .scrape_parts import (  # (fork) 按部分重刮
@@ -249,9 +271,6 @@ from .translate_terms import film_terms, split_parenthetical
 from .untouched_context import LockSnapshot, plan_lock_release, user_locked
 
 logger = structlog.get_logger()
-
-NARROWED_REASON = "nfo_narrowed"
-"""窄化重聚合丢掉的站的排除理由 (旧 NFO 与几个站一致、这些站与它们判为不同片; 没有逐维冲突, 理由只能是这个)."""
 
 
 def _scope_answered(site: object, frozen_sites: Collection[str], payload: ScrapePayload) -> bool:
@@ -556,6 +575,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         if sb is not None and db_data is None:
             return TaskResult(success=False, error=f"番号 {payload.number} 还没有条目, 无从离线重算")
         if db_data is not None and db_data.raw and sb is None:
+            # 有意用 cache_raw (点名重刷的站已排除): 这里记的是「这次当缓存复用了哪些快照」, 点名重刷的站不是复用
             rec.write_raw_cache(cache_raw or {})
 
         # 校验 content_type 路由; 无资格站点则失败.
@@ -709,12 +729,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         bound = file if file is not None else (None if ambiguous else await self._bound_file(payload.number, variant))
         if file is None and bound is not None and bound.id is not None:
             copy_seconds = await self._repo.copy_duration(bound.id)
+        # (fork) 库里这部片 (同号同 variant) 已核实的 content_id: 来源在同号多条商品里先选它, 先于年份线索 / 片长挑片
+        # 只在读库里缓存时给 (强制重刮 / 拆分后重刮是要重新挑, 不带偏好)
+        preferred_ids = (
+            await library_preferred_ids(
+                self._repo,
+                db_data,
+                sites=crawlers,
+                fresh_sites=payload.fresh_sites,
+                hint=hint,
+            )
+            if use_metadata_cache and db_data is not None and sb is None and not ambiguous
+            else {}
+        )
         q = SearchQuery(
             payload.number,
             file.path if file else None,
             file_hash,
             payload.content_type,
             hint=hint,
+            preferred_ids=preferred_ids or None,
             file_duration=FileDuration(
                 copy_seconds,
                 start_hot.video_info.duration_tolerance_percent,
@@ -723,6 +757,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             if copy_seconds
             else None,
             file_height=(bound.video_height if bound is not None else None),  # (fork) 版次判定
+            bound_file_path=(bound.path if bound is not None else None),  # (fork) 版次判定看文件名里的特典标记
         )
 
         # 用户文件的证据 (旧 NFO / 锁定值 / 用户确认 / 文件时长): 先于站与站之间的身份核对, 只回答「哪些站是这部片」.
@@ -768,43 +803,59 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )  # (fork) 离线: 所有站只用缓存
         # 没发请求的站 (只补抓别的站 / 登录熔断跳过) 的旧快照: 不论是否用缓存, 都从库里取来参与聚合.
         stored = db_data if db_data is not None else await self._repo.get_metadata_by_number(payload.number, variant)
-        with (
-            cache_only_sites(
-                [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
-            ),
-            frozen_snapshots(stored.raw if stored is not None else None),
-            fresh_sites([str(name) for name in payload.fresh_sites]),
-            title_noise_patterns(start_hot.scraping.title_noise_patterns),
-            avwiki_alt_slug(start_hot.scraping.avwiki_alt_slug),  # (fork)
-        ):
-            result = await aggregate(
-                q,
-                {**crawlers, **rescue_crawlers},
-                field_priority,
-                field_language,
-                cache_raw,
-                on_progress=_on_fetch_progress,
-                multi_lang_sites=self._multi_language_sources,
-                deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
-                load_rules=self._load_rules,
-                maker_lexicon=await self._maker_lexicon(),  # (fork)
-                rescue_sites=rescue_sites,
-                rescue_fields=rescue_fields,
-                load_actor_identity=self._load_actor_identity,
-                costar_supplement=costar_on and costar_request,
-                costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
-                costar_record=costar_on,
-                suppressed_costars=suppressed_costars,
-                approved_costars=approved_costars,
-                check_costar_identity=check_costar_identity,
-                witness=witness,
-                on_demand_sites=on_demand,
-                on_demand_late_sites=[  # (fork) 第三段第二轮的按需站 (``SiteConfig.on_demand_late``)
-                    name
-                    for name in on_demand
-                    if (cfg := start_hot.scraping.site_config.get(name)) is not None and cfg.on_demand_late
-                ],
-            )
+
+        aggregate_rescue_fields = rescue_fields  # 闭包里取这一刻的类型 (后面会改写 rescue_fields)
+
+        async def _aggregate(rejudge: bool) -> AggregateResult:
+            with (
+                cache_only_sites(
+                    [str(name) for name in (*crawlers, *rescue_crawlers) if str(name) not in only] if limited else ()
+                ),
+                frozen_snapshots(stored.raw if stored is not None else None),
+                rejudge_identity_marks(rejudge),
+                fresh_sites([str(name) for name in payload.fresh_sites]),
+                title_noise_patterns(start_hot.scraping.title_noise_patterns),
+                avwiki_alt_slug(start_hot.scraping.avwiki_alt_slug),  # (fork)
+            ):
+                return await aggregate(
+                    q,
+                    {**crawlers, **rescue_crawlers},
+                    field_priority,
+                    field_language,
+                    # 点名重刮的站: 旧快照也传进去, 只在这次请求失败时退回 (见 aggregate 的 fresh_sites 说明), 成功就换成新的
+                    db_data.raw if db_data is not None and payload.fresh_sites else cache_raw,
+                    on_progress=_on_fetch_progress,
+                    multi_lang_sites=self._multi_language_sources,
+                    deferred_sites=frozenset(name for name in crawlers if name in self._partial_sources),
+                    load_rules=self._load_rules,
+                    maker_lexicon=await self._maker_lexicon(),  # (fork)
+                    rescue_sites=rescue_sites,
+                    rescue_fields=aggregate_rescue_fields,
+                    load_actor_identity=self._load_actor_identity,
+                    costar_supplement=costar_on and costar_request,
+                    costar_narrow=start_hot.scraping.costar_gap_narrow,  # (fork) 共演缺口触发的第三段少走一次
+                    costar_record=costar_on,
+                    suppressed_costars=suppressed_costars,
+                    approved_costars=approved_costars,
+                    check_costar_identity=check_costar_identity,
+                    witness=witness,
+                    on_demand_sites=on_demand,
+                    on_demand_late_sites=[  # (fork) 第三段第二轮的按需站 (``SiteConfig.on_demand_late``)
+                        name
+                        for name in on_demand
+                        if (cfg := start_hot.scraping.site_config.get(name)) is not None and cfg.on_demand_late
+                    ],
+                )
+
+        rejudge_on = sb is not None or payload.offline
+        result = await _aggregate(rejudge_on)
+        rejudge_conflict: list[str] = []
+        # 有意用 cache_raw (点名重刷的站已排除): 重判冲突只看这次当缓存复用的快照, 点名重刷的站不是复用
+        if rejudge_on and (rejudge_conflict := self._rejudge_conflict(result, cache_raw or {})):
+            # 重判把作品身份字段的来源换成了原本被排除 / 搁置的站, 或重判后见证失信而旧标记带硬维度冲突: 不采信重判, 沿用旧标记重算
+            # (重算结果标「身份重判冲突」, 采用时跳过, 检查脚本能看到).
+            current().warning("identity rejudge conflicts with the old marks, keeping them", reasons=rejudge_conflict)
+            result = await _aggregate(False)
         # 第一层观测收集器 (任务级): 主聚合、旧 NFO 兜底、窄化 / 试判重聚合的观测与尝试都追加进来, 聚合全部做完后一次写入来源库.
         collector = ObservationCollector()
         collector.absorb(result)
@@ -958,6 +1009,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 )
             else:
                 sb.block("mark_raw_stale")
+                sb.online_not_found = True
             # 失败也要能回答"为什么刮不到": 站点明细随失败结果落库.
             return TaskResult(
                 success=False,
@@ -1169,6 +1221,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     else None,
                 )
 
+        self._add_dropped_costars(result, stored.actors if stored is not None else (), suppressed_costars)
         if sb is not None:
             # 离线重算到此为止: 值已按当前规则与快照算出, 把它们交给重算任务去和库里比; 不物化图片、不写库、不写第二层、不排后续任务.
             sb.block("materialize_images")
@@ -1188,6 +1241,17 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                 nfo=_nfo_summary(snapshot_import),
                 locked_fields=sorted(locked_now | {str(f) for f in (*held_by_lock, *preserved_by_scope)}),
                 failed_sites=list(result.failed_sites),
+                rescue_report=[dict(i) for i in result.rescue_report],
+                rescue_accepted=list(result.rescue_accepted),
+                rescue_fields={k: list(v) for k, v in result.rescue_fields.items()},
+                same_number=same_number_states(sb.raw, current_undecided()),
+                not_aggregated=self._not_aggregated(sb.raw, result, rejudged=rejudge_on and not rejudge_conflict),
+                rejudge_conflict=list(rejudge_conflict),
+                would_record_costars=[
+                    {"name": entry["name"], "sources": list(entry.get("sources", ()))}
+                    for entry in result.costars
+                    if entry.get("reason") == str(CostarReason.PREVIOUSLY_LISTED)
+                ],
                 tag_glyph_target=translate_hot.tag_glyph_target() if translator is not None else None,
             )
             return TaskResult(success=True)
@@ -1205,6 +1269,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         web_client = self._current_web_client()
         log_hot_change("images", start_hot, images_hot, IMAGES_SCOPES, number=payload.number)
         if web_client is not None and scope.images and not payload.offline:  # (fork) 离线采用不联网: 图片保持库里现值
+            await self._add_dvd_cover(result, payload.number, web_client, locked_now)
             try:
                 # 第一层: 下载记录要带上这部片与各网址出自的站 (``item_sources``), 由 ResourceStore 在下载处写 ``resource_fetches``.
                 with resource_context(
@@ -1274,6 +1339,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                         on_demand=on_demand,
                         start_hot=start_hot,
                         images_hot=images_hot,
+                        # 有意用 cache_raw (点名重刷的站已排除): 剧照兜底只读这次当缓存复用的快照
                         snapshots=cache_raw,
                         store=self._resource_store,
                         client=web_client,
@@ -1393,7 +1459,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         self._check_layer_hashes(source_hashes, meta, payload.number)
         # 第二层: 名单之外的共演的补入 / 待审记录 (各来源的原始名单仍在 raw). 演员字段保持库里现值时 (离线采用需要模型) 不动.
         if MetadataField.ACTORS not in adopt_kept:
-            await self._repo.replace_costar_records(meta.id, result.costars)
+            await self._repo.replace_costar_records(meta.id, result.costars, [a.name for a in result.metadata.actors])
         # 封面核对 (落盘前确认): 各站封面差别太大 / 只有低清图 / 与已有本地图片不同, 记成封面待审. 封面字段锁着 (含用户选定过) 不核对.
         if (
             web_client is not None
@@ -1402,7 +1468,15 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             and str(MetadataField.THUMB_URLS)
             not in (set(meta.locked_fields) | {str(f) for f in (*held_by_lock, *preserved_by_scope)})
         ):
-            await self._review_covers(meta, meta.thumb_urls, result.metadata, bound, images_hot, web_client)
+            await self._review_covers(
+                meta,
+                meta.thumb_urls,
+                result.metadata,
+                bound,
+                images_hot,
+                web_client,
+                unverified_cids(result.field_notes.get(str(MetadataField.THUMB_URLS), ())),
+            )
         # 锁定的字段库里仍是旧值, 它的还原记录不留.
         locked = set(meta.locked_fields) | {str(f) for f in model_kept}
         if scope.reads_text:  # (fork) 只重做图片时不动还原记录
@@ -1936,6 +2010,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         fallback.failed_sites = [*failed.failed_sites, *fallback.failed_sites]
         # 线索对不上 / 前缀跳过 / 退回旧快照的记录要带过去: 库里这些站的旧快照据此标旧.
         fallback.clue_mismatch_sites = [*failed.clue_mismatch_sites, *fallback.clue_mismatch_sites]
+        fallback.undecided_sites = [*failed.undecided_sites, *fallback.undecided_sites]
         fallback.skipped_by_prefix = [*failed.skipped_by_prefix, *fallback.skipped_by_prefix]
         fallback.stale_fallback_sites = [*failed.stale_fallback_sites, *fallback.stale_fallback_sites]
         fallback.frozen_sites = sorted({*failed.frozen_sites, *fallback.frozen_sites})
@@ -2655,6 +2730,105 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
 
     @staticmethod
+    def _rejudge_conflict(result: AggregateResult, old_raw: Mapping[str, Any]) -> list[str]:
+        """离线重判 (``rejudge_identity_marks``) 的保险: 重判后作品身份字段 (标题 / 片商 / 发行日 / 片长) 的来源成了原本带 excluded / held
+        标记的站, 或见证失信 (``DISCREDITED``) 而旧标记带日期 / 片长的硬维度冲突时, 返回原因 (空表示没有冲突)."""
+        marked = {
+            key.split(":", 1)[0]: snap[IDENTITY_MARK]
+            for key, snap in old_raw.items()
+            if isinstance(snap, Mapping)
+            and isinstance(snap.get(IDENTITY_MARK), Mapping)
+            and snap[IDENTITY_MARK].get("state") in ("excluded", "held")
+        }
+        if not marked:
+            return []
+        reasons: list[str] = []
+        for name in ("title", "studio", "release", "runtime"):
+            source = result.field_sources.get(name)
+            if source and str(source).split(":", 1)[0] in marked:
+                reasons.append(f"{name} 取自原本被 {marked[str(source).split(':', 1)[0]].get('state')} 的站 {source}")
+        witness = result.witness or {}
+        if str(witness.get("decision")) == str(WitnessDecision.DISCREDITED) and any(
+            {"date", "runtime"} & set(mark.get("dimensions") or ()) for mark in marked.values()
+        ):
+            reasons.append("见证失信, 而旧标记带日期 / 片长冲突")
+        return reasons
+
+    @staticmethod
+    def _not_aggregated(raw: Mapping[str, Any], result: AggregateResult, *, rejudged: bool = False) -> dict[str, str]:
+        """沙盒里有快照、却没进聚合 (``result.raw`` 里没有) 的站 → 原因: 带 ``_identity`` 标记的写 ``identity:<state>`` (重判开着时是**新判定**的状态, 取自 ``result.identity_raw``, 旧标记已作废;
+        站在 ``excluded`` / ``held`` 里另有详情), 带 ``_stale`` 标记的 (同号分不清 / 线索对不上 / 失败冷却) 写 ``stale:<原因>``."""
+        out: dict[str, str] = {}
+        for key, snap in raw.items():
+            if key in result.raw or not isinstance(snap, Mapping):
+                continue
+            mark = snap.get(IDENTITY_MARK)
+            if key in result.identity_raw:
+                state = (result.identity_raw[key].get(IDENTITY_MARK) or {}).get("state")
+                out[key] = f"identity:{state or 'unknown'}"
+            elif (
+                isinstance(mark, Mapping)
+                and is_identity_marked(snap)
+                and (not rejudged or mark.get("reason") == NARROWED_REASON or base_site(key) in RESCUE_SOURCE_IDS)
+            ):  # 重判开着时旧标记作废, 但大模型缩窄的排除与兜底站不重判, 仍挡在聚合外
+                out[key] = f"identity:{mark.get('state') or 'unknown'}"
+            elif (reason := stale_reason(snap)) is not None:
+                out[key] = f"stale:{reason}"
+        return out
+
+    @staticmethod
+    def _add_dropped_costars(result: AggregateResult, previous: Sequence[str], revoked: Sequence[str] = ()) -> None:
+        """库里原来有、这次名单里没有的人, 而来源快照 (旧 NFO 除外, 兜底站也算) 列了她: 不能无声丢掉 (RBD-853 的「持田茜」), 记进共演待审
+        (``previously_listed``, 与别的共演待审同一套记录; 用户采纳后下次重刮补回名单). 已经记过 / 已在最终名单里 / 用户撤回过的 (``revoked``) 不记.
+
+        与名单聚合同一口径: 聚合时按男演员规则去掉的人 (``field_notes['actors']`` 的 ``male_removed:``; 已标变性 / 伪娘的演员、
+        ``[TS]`` 标记、变性题材片里没确认的男演员聚合时不去, 所以这里照记) 不记; 占位名与不是人名的 (``A・Mさん`` 之类匿名素人) 不记;
+        身份核对判了排除 / 搁置 / 存疑 / 降级 (带 ``_identity`` 标记) 的快照不当来源 (它可能是另一部片)."""
+        final = {key for actor in result.metadata.actors for key in name_keys(actor.name)}
+        recorded = {key for entry in result.costars for key in name_keys(entry["name"])}
+        recorded |= {key for name in revoked for key in name_keys(name)}
+        removed_male = {
+            key
+            for note in (getattr(result, "field_notes", None) or {}).get(str(MetadataField.ACTORS), ())
+            if note.startswith(MALE_REMOVED_NOTE)
+            for name in note.removeprefix(MALE_REMOVED_NOTE).split("、")
+            for key in name_keys(name)
+        }
+        for name in dict.fromkeys(previous):
+            keys = name_keys(name)
+            if not keys or keys & final or keys & recorded or keys & removed_male:
+                continue
+            if is_placeholder(name) or not scrub_actor_name(name).names:
+                continue
+            written: dict[str, str] = {}
+            for site, snapshot in result.raw.items():
+                if base_site(site) in NON_INDEPENDENT_SITES or not isinstance(snapshot, Mapping):
+                    continue
+                mark = snapshot.get(IDENTITY_MARK)
+                if isinstance(mark, Mapping) and mark.get("state") in ("excluded", "held", "disputed"):
+                    continue  # 可能是另一部片或另一个商品; demoted (同一作品, 演员可用) 与 released 照常算
+                for item in snapshot.get("actors") or []:
+                    listed = item.get("name") if isinstance(item, Mapping) else item
+                    if isinstance(listed, str) and name_keys(listed) & keys:
+                        written[site] = listed
+                        break
+            if not written:
+                continue
+            result.costars.append(
+                {
+                    "name": name,
+                    "status": str(CostarStatus.PENDING),
+                    "reason": str(CostarReason.PREVIOUSLY_LISTED),
+                    "sources": list(written),
+                    "groups": list(dict.fromkeys(site_group(site) for site in written)),
+                    "written": written,
+                }
+            )
+            current().info(
+                "previously listed actor dropped, recorded as pending costar", name=name, sources=list(written)
+            )
+
+    @staticmethod
     def _drop_listed_costars(result: AggregateResult) -> None:
         """待审的共演里名字 (规范化后) 已在最终名单里的, 不记 (用户采纳 / 撤回过的行由记录表保留, 不受影响)."""
         listed = [key for actor in result.metadata.actors for key in name_keys(actor.name)]
@@ -2740,6 +2914,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             outcomes,
             skipped_by_prefix=result.skipped_by_prefix,
             clue_mismatch=result.clue_mismatch_sites,
+            undecided=result.undecided_sites,
             fallback_sites=result.stale_fallback_sites,
             at=stamp,
         )
@@ -2982,6 +3157,55 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         )
         return summary, outcome
 
+    def _dvd_cover_memory(self) -> DvdCoverMemory:
+        memory = getattr(self, "_dvd_cover_memory_cache", None)
+        if memory is None:
+            memory = self._dvd_cover_memory_cache = DvdCoverMemory(self._resource_store.data_dir)
+        return memory
+
+    async def _add_dvd_cover(
+        self, result: AggregateResult, number: str, web_client: WebClient, locked: Collection[str]
+    ) -> None:
+        """(fork) DMM 没给封面 (搜不到) 时按图床规则直取 DVD 封面当候选, 见 ``media/dmm_dvd_cover``; 失败只记日志.
+
+        依据只取没被身份排除 / 搁置 / 降级的来源 (``current_sources``); DMM 自己被排除或搁置时不探测."""
+        if str(MetadataField.THUMB_URLS) in locked:
+            return
+        metadata = result.metadata
+        try:
+            barred = {
+                str(item.get("site", "")).split(":", 1)[0]
+                for item in (*result.excluded_sources, *result.held_sources, *result.demoted_sources)
+            }
+            if str(SiteName.DMM) in barred:
+                return
+            usable = {
+                key: snap for key, snap in current_sources(result.raw).items() if key.split(":", 1)[0] not in barred
+            }
+            maker_urls = await self._repo.list_dmm_cover_urls_by_maker(number.split("-", 1)[0])
+            cover = await plan_dvd_cover(
+                number,
+                usable,
+                metadata.external_ids,
+                metadata.thumb_urls,
+                maker_urls,
+                head_alive(web_client, IMAGE_FETCH_EGRESS),
+                self._dvd_cover_memory(),
+            )
+            if cover is None:
+                return
+            rest = [u for u in metadata.thumb_urls if u != cover.url]
+            # 版次没标的 (按普通版拼) 只作兜底, 不放最前
+            metadata.thumb_urls = [cover.url, *rest] if cover.edition_known else [*rest, cover.url]
+            metadata.item_sources.setdefault("thumb_urls", {})[cover.url] = PROBED_SOURCE
+            notes = result.field_notes.setdefault(str(MetadataField.THUMB_URLS), [])
+            notes.append(trace_note(cover))
+            if cover.edition_known:  # ``field_sources`` 记的还是聚合时的站: 这里写明主选是探测来的
+                notes.append(f"dmm_dvd_cover:primary:{cover.cid}")
+            current().info("dmm dvd cover probed", number=number, cid=cover.cid, basis=cover.basis, url=cover.url)
+        except Exception:
+            current().warning("dmm dvd cover probe failed", number=number, exc_info=True)
+
     async def _review_covers(
         self,
         meta: Metadata,
@@ -2990,6 +3214,7 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         bound: MediaFile | None,
         hot: HotSettings,
         web_client: WebClient,
+        unverified: Collection[str] = (),
     ) -> None:
         """封面核对并记待审 (见 ``cover_review``); 任何失败只记日志, 不影响刮削.
 
@@ -3044,6 +3269,8 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
                     local_cover=local_cover,
                     keep_existing=scraping.keep_existing_images,
                     number=meta.number,
+                    edition_suffix=film_edition_suffix(meta.number, meta.raw),
+                    unverified_cids=unverified,
                     poster_source=await poster_crop_origin(store, meta.poster_urls),
                 )
             if check.checked:

@@ -126,6 +126,10 @@ def is_stale(snapshot: object) -> bool:
     return isinstance(snapshot, Mapping) and STALE_MARK in snapshot
 
 
+NARROWED_REASON = "nfo_narrowed"
+"""窄化重聚合丢掉的站的排除理由 (旧 NFO 与几个站一致、这些站与它们判为不同片; 没有逐维冲突, 理由只能是这个). 这是大模型身份裁决的结果,
+离线重判 (``engine.rejudge_identity_marks``) 不能去掉它: 站级核对重算不出这个判断."""
+
 IDENTITY_DEMOTED = "demoted"
 """``_identity.state`` 的取值之一: 同作品、不同商品的站 (片长与文件差很远): 站点数据当证据照常用, 但商品字段不取; 缓存模式重新请求."""
 IDENTITY_DISPUTED = "disputed"
@@ -267,10 +271,11 @@ def stale_marks(
     *,
     skipped_by_prefix: Collection[str] = (),
     clue_mismatch: Collection[str] = (),
+    undecided: Collection[str] = (),
     fallback_sites: Collection[str] = (),
     at: datetime | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """站名 (去掉语言后缀) -> 旧数据标记. 同一站有多个理由时: 线索对不上 > 失败原因 > 前缀跳过; 一个站有多个节点失败取先到的."""
+    """站名 (去掉语言后缀) -> 旧数据标记. 同一站有多个理由时: 线索对不上 > 同号分不清 > 失败原因 > 前缀跳过; 一个站有多个节点失败取先到的."""
     stamp = (at or datetime.now(UTC)).isoformat()
     by_key = {row.site: row for row in outcomes if row.outcome is SiteOutcomeKind.FAILED}
     marks: dict[str, dict[str, Any]] = {}
@@ -294,6 +299,8 @@ def stale_marks(
             mark["detail"] = row.detail[:300]
         if marks.get(site, {}).get("reason") in (None, REASON_SKIPPED_BY_PREFIX):
             marks[site] = mark
+    for key in undecided:
+        marks[key.split(":", 1)[0]] = {"at": stamp, "tried_at": stamp, "reason": REASON_AMBIGUOUS}
     for key in clue_mismatch:
         marks[key.split(":", 1)[0]] = {"at": stamp, "tried_at": stamp, "reason": REASON_CLUE_MISMATCH}
     return marks
