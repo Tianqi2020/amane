@@ -34,7 +34,11 @@ import type {
   FacetDedupStatus,
   FacetKind,
 } from "@/client/types.gen";
-import { FacetNameSources, SourceCounts } from "@/components/reviews/facet-name-sources";
+import {
+  BriefFilms,
+  FacetNameSources,
+  SourceCounts,
+} from "@/components/reviews/facet-name-sources";
 import { EnumToggle } from "@/components/common/enum-toggle";
 import { SortableTh } from "@/components/common/sortable-th";
 import { RejudgeButton } from "@/components/reviews/rejudge-button";
@@ -53,6 +57,8 @@ const VIEW_STATUSES: Record<View, FacetDedupStatus[]> = {
   history: ["merged", "auto_merged", "withdrawn"],
 };
 /** 自填新名的单选值; 组内写法不会与它重名 (写法里不会出现这个控制字符). */
+/** 「显示全部」向接口要的影片数上限 (接口最多 500). */
+const SOURCES_ALL_LIMIT = 500;
 const CUSTOM = "\u0000custom";
 
 const KIND_I18N_KEY = exhaustiveRecord<FacetKind>()({
@@ -424,12 +430,16 @@ function PendingRow({
   const [custom, setCustom] = useState("");
   // 来源要全量读各站快照, 点开才请求.
   const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const {
     data: sources,
     isLoading: sourcesLoading,
     error: sourcesError,
   } = useQuery({
-    ...getFacetDedupReviewSourcesOptions({ path: { review_id: item.id } }),
+    ...getFacetDedupReviewSourcesOptions({
+      path: { review_id: item.id },
+      query: showAll ? { limit: SOURCES_ALL_LIMIT } : undefined,
+    }),
     enabled: sourcesOpen,
   });
   const [included, setIncluded] = useState<ReadonlySet<string>>(() => new Set(item.names));
@@ -487,6 +497,7 @@ function PendingRow({
                         inferredSources={brief.inferred_sources}
                       />
                     )}
+                    {!sourcesOpen && <BriefFilms brief={brief} />}
                     {sourcesOpen && <FacetNameSources info={sources?.names[name]} />}
                   </Box>
                 </Stack>
@@ -516,6 +527,19 @@ function PendingRow({
         >
           {t(sourcesOpen ? "facetDedup.sources.hide" : "facetDedup.sources.show")}
         </Button>
+        {sourcesOpen &&
+          !showAll &&
+          Object.values(sources?.names ?? {}).some((n) => n.total > n.films.length) && (
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              mt={4}
+              ml={4}
+              onClick={() => setShowAll(true)}
+            >
+              {t("facetDedup.sources.showAll")}
+            </Button>
+          )}
         {sourcesOpen && sourcesError != null && (
           <Text size="xs" c="red">
             {extractErrorMessage(sourcesError, t("facetDedup.sources.loadFailed"))}

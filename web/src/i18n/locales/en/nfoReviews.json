@@ -328,6 +328,8 @@
       "hide": "Hide sources",
       "legacyNfo": "Legacy NFO",
       "manual": "Manual edit",
+      "total": "{{num}} films in total",
+      "showAll": "Show all films",
       "more": "{{num}} more not listed",
       "inferred": "Inferred (the field's primary site):",
       "inferredHint": "No site snapshot contains this spelling (nor an original rewritten into it by an alias rule or translation); only the site the field was mainly taken from is known",

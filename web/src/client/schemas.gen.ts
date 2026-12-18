@@ -6098,6 +6098,14 @@ export const FacetNameBriefSchema = {
             },
             type: 'object',
             title: 'Inferred Sources'
+        },
+        films: {
+            items: {
+                $ref: '#/components/schemas/FacetNameFilmItem'
+            },
+            type: 'array',
+            title: 'Films',
+            default: []
         }
     },
     type: 'object',

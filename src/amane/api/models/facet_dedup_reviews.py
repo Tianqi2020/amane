@@ -6,6 +6,16 @@ from ...db.models import FacetDedupSource, FacetDedupStatus, FacetKind
 from ...utils.script_lang import NameScript
 
 
+class FacetNameFilmItem(BaseModel):
+    id: int
+    """影片 id, 详情页用."""
+    number: str
+    sources: list[str]
+    """给出这个写法的站点 (``local_nfo`` 是旧 NFO)."""
+    exact: bool
+    """True: 各站原始快照里逐字出现这个写法 (或会被别名规则 / 译名改写成它的原文); False: 来源退回该字段的主取值站."""
+
+
 class FacetNameBrief(BaseModel):
     """列表里每个写法的概要: 文字 / 语言判断与各站来源计数 (不含影片明细, 明细点开才读)."""
 
@@ -19,6 +29,8 @@ class FacetNameBrief(BaseModel):
     """精确来源: 站点 → 影片数."""
     inferred_sources: dict[str, int]
     """推断来源: 快照里找不到这个写法的影片退回字段的主取值站; 站点 → 影片数."""
+    films: list[FacetNameFilmItem] = []
+    """用到这个写法的前几部影片 (按番号, 界面直接列出并链到详情); 全部在「来源」里展开."""
 
 
 class FacetDedupReviewItem(BaseModel):
@@ -74,16 +86,6 @@ class FacetDedupActionResponse(BaseModel):
     """演员撤销时, 整组没有还原的字段组 (``source_data``: provider_ids / raw / source_urls / image_urls 合并后被改过)."""
     name_conflicts: list[str] = Field(default_factory=list)
     """演员撤销时, 没能建回的被并演员名 (演员库里已有同名实体)."""
-
-
-class FacetNameFilmItem(BaseModel):
-    id: int
-    """影片 id, 详情页用."""
-    number: str
-    sources: list[str]
-    """给出这个写法的站点 (``local_nfo`` 是旧 NFO)."""
-    exact: bool
-    """True: 各站原始快照里逐字出现这个写法 (或会被别名规则 / 译名改写成它的原文); False: 来源退回该字段的主取值站."""
 
 
 class FacetNameSourcesItem(BaseModel):

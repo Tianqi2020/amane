@@ -4378,6 +4378,18 @@
               "type": "integer",
               "title": "Review Id"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
           }
         ],
         "responses": {
@@ -21643,6 +21655,14 @@
             },
             "type": "object",
             "title": "Inferred Sources"
+          },
+          "films": {
+            "items": {
+              "$ref": "#/components/schemas/FacetNameFilmItem"
+            },
+            "type": "array",
+            "title": "Films",
+            "default": []
           }
         },
         "type": "object",
