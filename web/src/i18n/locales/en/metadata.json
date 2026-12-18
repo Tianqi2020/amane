@@ -967,5 +967,34 @@
     },
     "required": "Required",
     "detailHint": "\"Not scraped\" means some source has it (or no source record exists to check); re-scraping may fill it. \"Not in source\" means no source provides it."
+  },
+  "communityCast": {
+    "unverified": "Unverified",
+    "unverifiedHint": "Community record: from a fan-maintained database with no studio credit behind it, so it may be wrong. Shown for reference only; never written to the film or NFO.",
+    "fetchedAt": "fetched {{time}}",
+    "noAliases": "none",
+    "goLogin": "Log in",
+    "film": {
+      "label": "Cast (community record)",
+      "matched": "Listed on FC2CMADB as \"{{written}}\", which matches this actor in your library. Main name there: {{name}}; aliases: {{aliases}}",
+      "unmatched": "No match in your library, likely a name made up by the seller. Aliases there: {{aliases}}. Click to open the FC2CMADB page.",
+      "ambiguous": "\"{{names}}\" matches several actors with the same name, so it is not linked. Aliases there: {{aliases}}",
+      "notFound": "FC2CMADB does not list this film",
+      "noCastField": "The FC2CMADB page has no cast section (the site may have changed)",
+      "empty": "FC2CMADB lists no cast",
+      "none": "Not looked up yet",
+      "needLogin": "Log in to FC2CMADB (fc2ppvdb) in site settings to look this up",
+      "loginExpired": "FC2CMADB login has expired; log in again in site settings",
+      "failed": "Lookup failed ({{reason}}); the saved record is unchanged",
+      "refresh": "Look up on FC2CMADB again"
+    },
+    "actor": {
+      "label": "FC2 works (community record)",
+      "wiki": "{{n}} listed on her wiki page",
+      "wikiSource": "Shiroto-kei Sougou wiki",
+      "notInLibrary": "Not in your library",
+      "linked": "{{n}} in your library credited to her on FC2CMADB",
+      "linkedHint": "Listed there as \"{{written}}\" (main name: {{name}}), fetched {{time}}"
+    }
   }
 }

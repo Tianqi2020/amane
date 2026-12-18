@@ -6,8 +6,12 @@
 不存在的商品 ID 返回 404.
 
 出演者是延迟加载的 prop (``deferredProps``): 首屏 JSON 里没有, 要对同一网址再发一次 Inertia 部分重载请求 (``X-Inertia-*`` 请求头,
-返回 JSON). 站点只给登录用户显示这一栏 (演员页 ``/actresses/<id>`` 对游客 403), 所以 ``community_actresses`` 只在配了站点 cookie
-时请求; 这份对应关系是站方或网友维护的, 没有依据字段, 不进影片的出演者 (``fetch`` 不产出 ``actors``).
+返回 JSON). 站点只给登录用户显示这一栏 (演员页 ``/actresses/<id>`` 对游客 403), 所以 ``community_actresses`` 只在首屏显示已登录
+(``props.auth.user`` 是对象) 时才请求; 这份对应关系是站方或网友维护的, 没有依据字段, 不进影片的出演者 (``fetch`` 不产出 ``actors``).
+
+登录走站点设置里的登录窗口 (``LOGIN_FORM``): 表单里有 Cloudflare Turnstile, 程序只填邮箱密码、勾「记住我」, 不点登录按钮.
+Inertia 登录后不整页刷新, 首屏 JSON 不会变成已登录, 所以窗口以 Laravel 的「记住我」cookie 判成功. 探测 (``LOGIN_PROBE``) 不声明
+未登录标记: 作品页游客也能读, 登录过期不该让刮削熔断停掉这个站; 过期只体现在 ``CastState.LOGIN_EXPIRED``.
 """
 
 from __future__ import annotations
@@ -16,13 +20,16 @@ import json
 import re
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, override
 
 from parsel import Selector
 
 from ...enums import SiteName
 from ...net.errors import FailureReason, RequestError
-from ..base import Crawler, CrawlerProfile
+from ..base import Crawler, CrawlerProfile, guard_site_access
+from ..login_form import LoginForm
+from ..login_probe import LoginProbe
 from ..models import FetchOptions, MediaMetadata, SearchQuery
 from ..parsing import fc2_article_id, fc2_number
 
@@ -37,6 +44,20 @@ _SHOW_COMPONENT = "Articles/Show"
 _ALIAS_SPLIT = re.compile(r"\s+")
 _DURATION = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{2})$")
 _PAGE_CACHE_SIZE = 32
+
+REMEMBER_COOKIE = "remember_web_59ba36addc2b2f9401580f014c7f58ea4e30989d"
+"""Laravel 默认 web 守卫「记住我」cookie 的名字 (``remember_web_`` + sha1 ``Illuminate\\Auth\\SessionGuard``); 游客也有会话 cookie, 只有它表示登录过."""
+
+LOGIN_FORM = LoginForm(
+    path="/login",
+    username_selector="#email",
+    password_selector="#password",
+    remember_selector='input[name="remember"]',
+    success_cookie_names=(REMEMBER_COOKIE,),
+)
+LOGIN_PROBE = LoginProbe(
+    path="/", logged_in_markers=('"auth":{"user":{',), logged_out_markers=(), login_cookie_names=(REMEMBER_COOKIE,)
+)
 
 
 @dataclass(frozen=True)
@@ -57,6 +78,31 @@ class CommunityActress:
     name: str
     aliases: tuple[str, ...]
     url: str
+
+
+class CastState(StrEnum):
+    FOUND = "found"
+    """取到了出演者栏 (可以是 0 人)."""
+    NOT_LOGGED_IN = "not_logged_in"
+    """没配站点 cookie, 没有请求."""
+    LOGIN_EXPIRED = "login_expired"
+    """配了 cookie 但首屏显示未登录: 要在站点设置里重新登录."""
+    NOT_FOUND = "not_found"
+    """站内没有这部作品."""
+    NO_CAST_FIELD = "no_cast_field"
+    """已登录但首屏没声明出演者栏 (站点改版时会出现)."""
+
+
+@dataclass(frozen=True)
+class CommunityCast:
+    state: CastState
+    url: str
+    actresses: tuple[CommunityActress, ...] = ()
+
+
+def is_logged_in(page: InertiaPage) -> bool:
+    auth = page.props.get("auth")
+    return isinstance(auth, dict) and isinstance(auth.get("user"), dict)
 
 
 def article_url(base_url: str, number: str) -> str | None:
@@ -156,7 +202,9 @@ class FC2CMADBCrawler(Crawler):
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
-        return CrawlerProfile(name=SiteName.FC2PPVDB, base_url=f"https://{HOST}")
+        return CrawlerProfile(
+            name=SiteName.FC2PPVDB, base_url=f"https://{HOST}", login_probe=LOGIN_PROBE, login_form=LOGIN_FORM
+        )
 
     @override
     def accepts(self, query: SearchQuery) -> bool:
@@ -189,17 +237,32 @@ class FC2CMADBCrawler(Crawler):
         page = parse_inertia_page(text)
         return page if page is not None and page.component == _SHOW_COMPONENT else None
 
-    async def community_actresses(self, number: str) -> list[CommunityActress] | None:
-        """按番号反查站内出演者 (社区记载). 没配站点 cookie、不是 FC2 番号、站内没有该作品或该页没有出演者栏时 ``None``.
+    async def community_actresses(self, number: str) -> CommunityCast | None:
+        """按番号反查站内出演者 (社区记载); 不是 FC2 番号时 ``None``.
 
-        先取首屏拿 Inertia 版本号, 再对同一网址发部分重载请求只要 ``actresses``; 每次调用 2 个请求.
+        没配站点 cookie 不请求. 否则先取首屏 (拿 Inertia 版本号, 并确认仍是登录状态), 再对同一网址发部分重载请求只要 ``actresses``:
+        已登录时每次 2 个请求, 登录过期或站内没有该作品时 1 个.
         """
         url = article_url(self.base_url, number)
-        if url is None or not self.cookies:
+        if url is None:
             return None
+        if not self.cookies:
+            return CommunityCast(CastState.NOT_LOGGED_IN, url)
+        probe = guard_site_access(self.client, url)  # 账号停用 / 熔断 / 请求预算与刮削共用一道闸
+        try:
+            return await self._community_cast(url)
+        finally:
+            if probe:
+                self.client.end_probe()
+
+    async def _community_cast(self, url: str) -> CommunityCast:
         page = await self._load(url)
-        if page is None or page.version is None or "actresses" not in page.deferred:
-            return None
+        if page is None:
+            return CommunityCast(CastState.NOT_FOUND, url)
+        if not is_logged_in(page):
+            return CommunityCast(CastState.LOGIN_EXPIRED, url)
+        if page.version is None or "actresses" not in page.deferred:
+            return CommunityCast(CastState.NO_CAST_FIELD, url)
         headers = {
             "X-Inertia": "true",
             "X-Inertia-Version": page.version,
@@ -208,4 +271,5 @@ class FC2CMADBCrawler(Crawler):
             "X-Requested-With": "XMLHttpRequest",
             "Accept": "text/html, application/xhtml+xml",
         }
-        return parse_actresses(await self.client.get_json(url, headers=headers, cookies=self.cookies), self.base_url)
+        payload = await self.client.get_json(url, headers=headers, cookies=self.cookies)
+        return CommunityCast(CastState.FOUND, url, tuple(parse_actresses(payload, self.base_url)))
