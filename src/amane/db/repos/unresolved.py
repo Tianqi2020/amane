@@ -18,6 +18,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
+from ...aggregate.actor_basis import KIND_MANUAL, VOTE_FIELDS, basis_key, encode_basis
 from ..models import (
     Actor,
     ActorFieldReview,
@@ -788,6 +789,15 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             row.resolved_at = now
             row.updated_at = now
             session.add(row)
+            actor = await session.get(Actor, row.actor_id)
+            if actor is not None and row.field in VOTE_FIELDS and getattr(actor, row.field, None) not in (None, ""):
+                # 用户确认保留的库内现值 = 人工审定: 记依据, 之后的表决里它算一票 (aggregate.actor_basis, Q207)
+                sources = dict(actor.field_sources or {})
+                sources[basis_key(row.field)] = encode_basis(
+                    KIND_MANUAL, sources.get(row.field) or "", getattr(actor, row.field)
+                )
+                actor.field_sources = sources
+                session.add(actor)
             await session.commit()
             await session.refresh(row)
             return row
