@@ -51,6 +51,7 @@ class _Env:
         organize_to_done: bool = True,
         src_template: str = "ZZZ/{number}.{ext}",
     ) -> None:
+        with_misfit = kind is not LibrarySeriesKind.NONE
         for root in (self.src_root, self.done_root, self.pending_root):
             root.mkdir()
         done = await self.repo.create_library(
@@ -68,7 +69,7 @@ class _Env:
             write_nfo=False,
             series_kind=kind,
             organize_target_id=self.done_id if organize_to_done else None,
-            misfit_target_id=self.pending_id,
+            misfit_target_id=self.pending_id if with_misfit else None,
         )
         assert src.id is not None
         self.src_id = src.id
@@ -182,6 +183,13 @@ async def test_single_library_sorts_into_staging_libraries(env: _Env) -> None:
 @pytest.mark.asyncio(loop_scope="function")
 async def test_series_library_direction_and_custom_folder_exemption(env: _Env) -> None:
     await env.build(kind=LibrarySeriesKind.SERIES, organize_to_done=False, src_template=SERIES_TEMPLATE)
+    # 系列库的纠错库收单集片, 按单集布局 (原先这里沿用系列布局, 单集片落进了 Unknown 文件夹).
+    async with env.repo._write_session() as session:
+        pending = await session.get(Library, env.pending_id)
+        assert pending is not None
+        pending.video_template = SINGLE_TEMPLATE
+        session.add(pending)
+        await session.commit()
     series_id = await env.add("ABC系列/S-001/S-001.mp4", "S-001", series="ABC系列")
     single_id = await env.add("N-001/N-001.mp4", "N-001")
     exempt_id = await env.add("(自定义)合集/N-002/N-002.mp4", "N-002")
@@ -189,8 +197,9 @@ async def test_series_library_direction_and_custom_folder_exemption(env: _Env) -
 
     result = await env.organize()
 
-    assert (result.misfit, result.failed, result.conflicted) == (1, 0, 0)
-    assert (env.pending_root / "N-001" / "N-001.mp4").exists() is False
+    assert (result.misfit, result.conflicted) == (1, 0)
+    assert (env.pending_root / "N-001" / "N-001.mp4").exists()
+    assert not (env.pending_root / "Unknown").exists() and not (env.src_root / "Unknown").exists()
     # 系列库的放错片 (单集片) 进「纠错到」库.
     row = await env.repo.get_media_file(single_id)
     assert row is not None and row.library_id == env.pending_id
@@ -341,3 +350,65 @@ async def test_legacy_single_target_with_series_template_fails_series_less_file(
     failed = [row for row in env.records(env.done_root) if row["结果"] == "失败"]
     assert len(failed) == 1 and failed[0]["番号"] == "N-001"
     assert "单集库只收没有系列的片" in failed[0]["说明"] and "已整理" in failed[0]["说明"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_template_field_without_value_is_not_written_as_unknown(env: _Env) -> None:
+    """(fork) 通用规则: 路径模板引用了影片没有的资料 (不检查系列的库里 {series} 为空) 就不落盘, 不写出 Unknown 文件夹."""
+    await env.build(kind=LibrarySeriesKind.NONE, organize_to_done=False, src_template=SERIES_TEMPLATE)
+    plain_id = await env.add("a/N-001.mp4", "N-001")
+    await env.add("b/S-001.mp4", "S-001", series="ABC系列")
+
+    result = await env.organize()
+
+    assert (result.organized, result.failed) == (1, 1)
+    assert not (env.src_root / "Unknown").exists()
+    assert (env.src_root / "ABC系列" / "S-001" / "S-001.mp4").exists()
+    plain = await env.repo.get_media_file(plain_id)
+    assert plain is not None and plain.path == str(env.src_root / "a" / "N-001.mp4")
+    assert (env.src_root / "a" / "N-001.mp4").exists()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_missing_field_guard_records_reason_in_worklog(env: _Env) -> None:
+    """去向库模板引用 {studio} 而影片没有片商: 记失败, 说明里写明缺什么; 有片商的照常整理."""
+    await env.build(kind=LibrarySeriesKind.NONE)
+    async with env.repo._write_session() as session:
+        done = await session.get(Library, env.done_id)
+        assert done is not None
+        done.video_template = "{studio}/{number}/{number}.{ext}"
+        session.add(done)
+        await session.commit()
+    await env.add("a/N-001.mp4", "N-001")
+    meta = await env.repo.upsert_metadata(number="N-002", studio="S1")
+    path = env.src_root / "b" / "N-002.mp4"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"v")
+    await env.repo.create_media_file(
+        env.src_id, path=str(path), number="N-002", status=MediaFileStatus.SCRAPED, metadata_id=meta.id
+    )
+
+    result = await env.organize()
+
+    assert (result.organized, result.failed) == (1, 1)
+    assert not (env.done_root / "Unknown").exists()
+    assert (env.done_root / "S1" / "N-002" / "N-002.mp4").exists()
+    failed = [row for row in env.records(env.done_root) if row["结果"] == "失败"]
+    assert len(failed) == 1 and failed[0]["番号"] == "N-001"
+    assert "{studio}" in failed[0]["说明"] and "片商" in failed[0]["说明"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_explicit_unknown_mapping_is_not_blocked(env: _Env) -> None:
+    """用映射把 Unknown 改写成别的名字 ({series|Unknown=无系列}) 是用户有意的写法, 照常整理."""
+    await env.build(
+        kind=LibrarySeriesKind.NONE,
+        organize_to_done=False,
+        src_template="{series|Unknown=无系列}/{number}/{number}.{ext}",
+    )
+    await env.add("a/N-001.mp4", "N-001")
+
+    result = await env.organize()
+
+    assert (result.organized, result.failed) == (1, 0)
+    assert (env.src_root / "无系列" / "N-001").is_dir()
