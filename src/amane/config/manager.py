@@ -1362,10 +1362,8 @@ class ScrapingConfig(SettingsModel):
     @model_validator(mode="before")
     @classmethod
     def _merge_new_rescue_default_sites(cls, data: Any) -> Any:
-        """旧配置落盘的 ``rescue_routes`` 与 ``content_routes`` 并入新增的默认站."""
-        if not isinstance(data, dict):
-            return data
-        return _merge_new_content_route_defaults(_merge_new_rescue_defaults(data))
+        """旧配置落盘的 ``rescue_routes`` 并入新增的默认兜底站."""
+        return _merge_new_rescue_defaults(data) if isinstance(data, dict) else data
 
     @field_validator("content_routes_seen", mode="before")
     @classmethod
@@ -2815,20 +2813,6 @@ class FacetDedupConfig(SettingsModel):
         ),
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def _merge_new_default_kinds(cls, data: Any) -> Any:
-        """旧配置落盘的 ``llm_auto_merge_kinds`` 并入新增的默认分类 (如 ``director``)."""
-        if not isinstance(data, dict):
-            return data
-        return _merge_new_list_defaults(
-            data,
-            "llm_auto_merge_kinds",
-            "llm_auto_merge_kinds_seen",
-            _default_llm_auto_merge_kinds(),
-            _LEGACY_SEEN_LLM_AUTO_MERGE_KINDS,
-        )
-
 
 class VideoInfoConfig(SettingsModel):
     """视频文件信息 (画面大小、帧率、片长) 的补读与片长核对."""
@@ -3108,20 +3092,6 @@ class ActorScrapingConfig(SettingsModel):
         description="gFriends GitHub 仓库 URL",
         json_schema_extra={"x-secret": "url"},
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def _merge_new_default_profile_sites(cls, data: Any) -> Any:
-        """旧配置落盘的 ``profile_sites`` 并入新增的默认资料来源 (如 ``av_league`` / ``wikidata``)."""
-        if not isinstance(data, dict):
-            return data
-        return _merge_new_list_defaults(
-            data,
-            "profile_sites",
-            "profile_sites_seen",
-            [str(s) for s in default_profile_sites(ACTOR_PROFILE_SITES)],
-            _LEGACY_SEEN_PROFILE_SITES,
-        )
 
     @field_validator("profile_sites")
     @classmethod
@@ -3564,7 +3534,7 @@ class HotSettings(SettingsModel):
         列表项这三类错误改为剔除后重试, 其余校验错误照常抛出. 旧文件因此不会让应用起不来;
         被剔除的键在下次保存时自然从文件消失.
         """
-        working = deepcopy(data)
+        working = _merge_new_defaults_on_load(deepcopy(data))
         for _ in range(_MAX_LENIENT_ROUNDS):
             try:
                 return cls.model_validate(deepcopy(working))
@@ -3583,6 +3553,33 @@ class HotSettings(SettingsModel):
             return None
         target = self.scraping.field_language.get(MetadataField.TAGS)
         return target if target in (Language.ZH_CN, Language.ZH_TW) else None
+
+
+def _merge_new_defaults_on_load(data: dict[str, Any]) -> dict[str, Any]:
+    """磁盘上已落盘的列表并入此后新增的默认项 (只在从磁盘加载时做, 代码里直接构造设置对象不受影响): 资料来源、影片来源路由、自动合并分类.
+    ``*_seen`` 记用户见过的默认项, 用户删过的不加回."""
+    scraping = data.get("scraping")
+    if isinstance(scraping, dict):
+        data["scraping"] = _merge_new_content_route_defaults(scraping)
+    actor = data.get("actor_scraping")
+    if isinstance(actor, dict):
+        data["actor_scraping"] = _merge_new_list_defaults(
+            actor,
+            "profile_sites",
+            "profile_sites_seen",
+            [str(s) for s in default_profile_sites(ACTOR_PROFILE_SITES)],
+            _LEGACY_SEEN_PROFILE_SITES,
+        )
+    dedup = data.get("facet_dedup")
+    if isinstance(dedup, dict):
+        data["facet_dedup"] = _merge_new_list_defaults(
+            dedup,
+            "llm_auto_merge_kinds",
+            "llm_auto_merge_kinds_seen",
+            list(_default_llm_auto_merge_kinds()),
+            _LEGACY_SEEN_LLM_AUTO_MERGE_KINDS,
+        )
+    return data
 
 
 _MAX_LENIENT_ROUNDS = 20
