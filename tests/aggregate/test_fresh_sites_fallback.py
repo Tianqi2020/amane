@@ -88,3 +88,78 @@ async def test_stale_fallback_snapshot_ranks_after_freshly_fetched_sources_in_fi
             SearchQuery("X"), {SITE: _Crawler(error=True)}, defaultdict(lambda: [SITE]), cache={SITE: old}
         )
     assert only.metadata.title == "old title"
+
+
+class _Same:
+    """同一部片的公共字段, 演员按需给."""
+
+    @staticmethod
+    def film(actors: list[str], **kw: Any) -> MediaMetadata:
+        return MediaMetadata(
+            number="X", title="朝の散歩と夏の約束", release="2018-08-19", runtime=148, actors=actors, **kw
+        )
+
+
+@pytest.mark.asyncio
+async def test_actors_only_from_a_stale_fallback_snapshot_still_trigger_the_rescue_round() -> None:
+    """演员名单只来自刷新失败后退回的旧快照: 当作没有新值, 第三段兜底照常请求; 兜底取回的新名单让位在前, 没取到才继续用旧的."""
+    old = _Same.film(["甲", "乙", "丙", "丁", "戊", "己"]).model_dump()
+    rescue_site = "wayback_dmm"
+    new_five = ["甲", "乙", "丙", "丁", "戊"]
+
+    class _Rescue:
+        calls = 0
+
+        def __init__(self, found: MediaMetadata | None) -> None:
+            self.found = found
+
+        async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
+            _Rescue.calls += 1
+            return self.found
+
+    async def run(found: MediaMetadata | None):
+        _Rescue.calls = 0
+        with fresh_sites((SITE,)):
+            return await aggregate(
+                SearchQuery("X"),
+                {SITE: _Crawler(error=True), rescue_site: _Rescue(found)},
+                defaultdict(lambda: [SITE, rescue_site]),
+                cache={SITE: old},
+                rescue_sites=frozenset({rescue_site}),
+            )
+
+    got = await run(_Same.film(new_five))
+    assert SITE in got.stale_fallback_sites and _Rescue.calls == 1
+    assert [a.name for a in got.metadata.actors] == new_five
+    assert got.field_sources["actors"] == rescue_site
+    # 兜底也没取到: 继续用旧快照的名单
+    kept = await run(None)
+    assert [a.name for a in kept.metadata.actors] == ["甲", "乙", "丙", "丁", "戊", "己"]
+    assert kept.field_sources["actors"] == SITE
+
+
+@pytest.mark.asyncio
+async def test_a_good_cache_reuse_never_triggers_the_extra_rescue_for_actors() -> None:
+    """正常的缓存复用 (没点名重刷) 不受影响: 名单来自缓存命中, 不是退回的旧快照, 不多请求兜底站."""
+    old = _Same.film(
+        ["甲", "乙"],
+        plot="p",
+        poster_urls=["http://x/p.jpg"],
+        thumb_urls=["http://x/t.jpg"],
+        extrafanart=["http://x/e.jpg"],
+    ).model_dump()
+    asked: list[str] = []
+
+    class _Rescue:
+        async def fetch(self, query: Any, options: Any = None) -> MediaMetadata | None:
+            asked.append("r")
+            return None
+
+    result = await aggregate(
+        SearchQuery("X"),
+        {SITE: _Crawler(), "wayback_dmm": _Rescue()},
+        defaultdict(lambda: [SITE, "wayback_dmm"]),
+        cache={SITE: old},
+        rescue_sites=frozenset({"wayback_dmm"}),
+    )
+    assert not asked and [a.name for a in result.metadata.actors] == ["甲", "乙"]
