@@ -6426,6 +6426,135 @@
         }
       }
     },
+    "/api/community-cast/films/{number}": {
+      "get": {
+        "tags": [
+          "community-cast"
+        ],
+        "summary": "Get Film Community Cast",
+        "description": "库里记着的社区记载出演者 (不请求站点).",
+        "operationId": "get_film_community_cast",
+        "parameters": [
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilmCommunityCast"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/community-cast/films/{number}/refresh": {
+      "post": {
+        "tags": [
+          "community-cast"
+        ],
+        "summary": "Refresh Film Community Cast",
+        "description": "到 FC2CMADB 反查一次 (已登录时 2 个请求, 受该站限速与请求预算约束). 请求失败时 ``error`` 给失败类别, 记录不变.",
+        "operationId": "refresh_film_community_cast",
+        "parameters": [
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilmCommunityCast"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/community-cast/actors/{actor_id}": {
+      "get": {
+        "tags": [
+          "community-cast"
+        ],
+        "summary": "Get Actor Community Works",
+        "description": "演员页: wiki 记载的 FC2 作品与 FC2CMADB 记录里链到这位演员的作品 (都不请求站点).",
+        "operationId": "get_actor_community_works",
+        "parameters": [
+          {
+            "name": "actor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Actor Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActorCommunityWorks"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/javlibrary-sync/status": {
       "get": {
         "tags": [
@@ -15808,6 +15937,35 @@
         "title": "ActorBatchResponse",
         "description": "批量动作的结果计数, 字段按 action 解释; 未定义的结果恒为空."
       },
+      "ActorCommunityWorks": {
+        "properties": {
+          "wiki": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ActorWikiFc2"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "素人系総合 wiki 演员页列的 FC2 作品 (社区记载)"
+          },
+          "linked": {
+            "items": {
+              "$ref": "#/components/schemas/ActorLinkedFilm"
+            },
+            "type": "array",
+            "title": "Linked",
+            "description": "FC2CMADB 记录里出演者写法对上这位演员的作品 (社区记载)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "wiki",
+          "linked"
+        ],
+        "title": "ActorCommunityWorks"
+      },
       "ActorDupGroupItem": {
         "properties": {
           "verdict": {
@@ -16007,6 +16165,32 @@
           "type"
         ],
         "title": "ActorDupMergeSubmission"
+      },
+      "ActorFc2Work": {
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "metadata_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Id",
+            "description": "片库里这部片的条目; 不在库里为空"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "metadata_id"
+        ],
+        "title": "ActorFc2Work"
       },
       "ActorField": {
         "type": "string",
@@ -16245,6 +16429,57 @@
           "reviews"
         ],
         "title": "ActorIdentityResponse"
+      },
+      "ActorLinkedFilm": {
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "metadata_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata Id"
+          },
+          "written": {
+            "type": "string",
+            "title": "Written",
+            "description": "站内这条出演者里与演员名字相等的写法"
+          },
+          "actress_name": {
+            "type": "string",
+            "title": "Actress Name"
+          },
+          "actress_url": {
+            "type": "string",
+            "title": "Actress Url"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url"
+          },
+          "fetched_at": {
+            "type": "string",
+            "title": "Fetched At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "metadata_id",
+          "written",
+          "actress_name",
+          "actress_url",
+          "source_url",
+          "fetched_at"
+        ],
+        "title": "ActorLinkedFilm"
       },
       "ActorListResponse": {
         "properties": {
@@ -17527,6 +17762,46 @@
         ],
         "title": "ActorUserTagsRequest"
       },
+      "ActorWikiFc2": {
+        "properties": {
+          "works": {
+            "items": {
+              "$ref": "#/components/schemas/ActorFc2Work"
+            },
+            "type": "array",
+            "title": "Works"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetched At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "works",
+          "source_url",
+          "fetched_at"
+        ],
+        "title": "ActorWikiFc2"
+      },
       "ActorsUnknown": {
         "type": "string",
         "enum": [
@@ -18298,6 +18573,17 @@
         ],
         "title": "Candidate"
       },
+      "CastState": {
+        "type": "string",
+        "enum": [
+          "found",
+          "not_logged_in",
+          "login_expired",
+          "not_found",
+          "no_cast_field"
+        ],
+        "title": "CastState"
+      },
       "CleanupResult": {
         "properties": {
           "type": {
@@ -18460,6 +18746,80 @@
           "body"
         ],
         "title": "CommentUpdateRequest"
+      },
+      "CommunityActorLink": {
+        "properties": {
+          "written": {
+            "type": "string",
+            "title": "Written",
+            "description": "站内写法 (主名或别名), 与演员库的展示名或别名精确相等"
+          },
+          "actor_id": {
+            "type": "integer",
+            "title": "Actor Id"
+          },
+          "actor_name": {
+            "type": "string",
+            "title": "Actor Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "written",
+          "actor_id",
+          "actor_name"
+        ],
+        "title": "CommunityActorLink"
+      },
+      "CommunityActressItem": {
+        "properties": {
+          "actress_id": {
+            "type": "integer",
+            "title": "Actress Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "站内主名, 常是卖家起的噱头名"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Aliases"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/CommunityActorLink"
+            },
+            "type": "array",
+            "title": "Matches",
+            "description": "对上演员库的写法; 只有这些算艺名"
+          },
+          "ambiguous": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Ambiguous",
+            "description": "对上同名多人、没有链接的写法"
+          }
+        },
+        "type": "object",
+        "required": [
+          "actress_id",
+          "name",
+          "aliases",
+          "url",
+          "matches",
+          "ambiguous"
+        ],
+        "title": "CommunityActressItem"
       },
       "CompletenessConfig": {
         "properties": {
@@ -24413,6 +24773,107 @@
         "type": "object",
         "title": "FilePhaseSummary",
         "description": "条目相位聚合; 判定见 ``parsing/file_info.py::summarize_file_phases``, definition 取最高档."
+      },
+      "FilmCastRecordModel": {
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/CastState"
+          },
+          "source_url": {
+            "type": "string",
+            "title": "Source Url"
+          },
+          "first_seen_at": {
+            "type": "string",
+            "title": "First Seen At",
+            "description": "当前内容第一次取到的时间 (UTC)"
+          },
+          "fetched_at": {
+            "type": "string",
+            "title": "Fetched At",
+            "description": "最近一次取得的时间 (UTC)"
+          },
+          "actresses": {
+            "items": {
+              "$ref": "#/components/schemas/CommunityActressItem"
+            },
+            "type": "array",
+            "title": "Actresses"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "source_url",
+          "first_seen_at",
+          "fetched_at",
+          "actresses"
+        ],
+        "title": "FilmCastRecordModel"
+      },
+      "FilmCommunityCast": {
+        "properties": {
+          "number": {
+            "type": "string",
+            "title": "Number"
+          },
+          "applicable": {
+            "type": "boolean",
+            "title": "Applicable",
+            "description": "是不是 FC2 番号; 不是时其余字段没有意义"
+          },
+          "cookie_configured": {
+            "type": "boolean",
+            "title": "Cookie Configured",
+            "description": "fc2ppvdb (fc2cmadb.com) 站点设置里有 cookie"
+          },
+          "due": {
+            "type": "boolean",
+            "title": "Due",
+            "description": "没有记录或记录已超过 30 天, 打开详情时应再查一次"
+          },
+          "attempt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CastState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "本次查询的结论 (只有刷新接口给)"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "本次查询请求失败的原因 (失败类别), 记录不变"
+          },
+          "record": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilmCastRecordModel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "applicable",
+          "cookie_configured",
+          "due"
+        ],
+        "title": "FilmCommunityCast"
       },
       "FilmRuleSortField": {
         "type": "string",
@@ -46325,7 +46786,8 @@
             ],
             "x-visible-keys": [
               "javlibrary",
-              "javdb"
+              "javdb",
+              "fc2ppvdb"
             ]
           },
           "login_password": {
@@ -46348,7 +46810,8 @@
             ],
             "x-visible-keys": [
               "javlibrary",
-              "javdb"
+              "javdb",
+              "fc2ppvdb"
             ]
           },
           "official_routes": {
