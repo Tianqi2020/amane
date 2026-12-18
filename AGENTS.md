@@ -18,6 +18,8 @@
 
 外部贡献必须遵守 [`AI_POLICY.md`](AI_POLICY.md). PR 须经人工 review, 并按该政策披露 AI 使用程度.
 
+(fork) `web/openapi.json` 与 `web/src/client/` 是 `just generate` 的产物, 不入库, PR 不提交. 分支合并 main 时这两处出现 modify/delete 冲突, 一律以删除解决 (`git rm`). 详见 [`frontend.md`](docs/dev/frontend.md).
+
 (fork) 本仓库公开:
 - 提交说明、PR、代码、测试、夹具与文档禁止出现个人信息 (本机路径与用户名、局域网地址、NAS 共享名与媒体库名、账号、邮箱), 示例一律使用中性值. PR 正文不写 Requested by 行.
 - 历史已改写以去除个人信息. 改写前的克隆与分支禁止 merge 进当前历史, 只能把自己的提交 cherry-pick 到当前 main 上; [`history-guard.yml`](.github/workflows/history-guard.yml) 对带旧历史的 PR 报错.
@@ -76,7 +78,7 @@ just sync       # 仅同步 Python + web 依赖
 just dev        # 并行启动 API (:8000) + Vite web
 
 just build      # 导出 OpenAPI + 构建前端
-just generate   # 导出 openapi + 生成 TS client (alias: just api)
+just generate   # 导出 openapi + 生成 TS client, 产物不入库 (alias: just api)
 just icons      # 从 assets/logo.svg 生成 favicon / ico / icns
 
 just test       # pytest
