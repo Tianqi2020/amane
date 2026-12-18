@@ -227,6 +227,27 @@ async def test_self_identifying_primary_withdraws_mismatch_and_local_differs(rep
     assert outcome_of(p, keep) is RejudgeOutcome.KEEP
 
 
+async def test_unverified_probed_primary_does_not_self_identify_on_rejudge(repo: Repository) -> None:
+    """探测来的封面 (候选上带 ``unverified``) 身份没有依据: 重审不自证, 刮削时判出的 COVER_MISMATCH / LOCAL_DIFFERS 照留."""
+    hot = HotSettings()
+    hot.scraping.keep_existing_images = False
+    url = "https://awsimgsrc.dmm.co.jp/pics_dig/mono/movie/1stars813/1stars813pl.jpg"
+    film = await _film(repo, "STARS-813", [url])
+    guessed = {**_cand(url, "primary", 800, 600, 0), "unverified": True}
+    mism = await _row(
+        repo, film, ImageReviewKind.COVER_MISMATCH, [guessed, _cand("http://x/o.jpg", "other", 800, 600, 30)]
+    )
+    local = await _row(
+        repo,
+        film,
+        ImageReviewKind.LOCAL_DIFFERS,
+        [{**guessed, "distance": 30}, _cand("/lib/f.jpg", "local", 800, 600, 30)],
+    )
+    p = await preview(repo, RejudgeKind.IMAGE, hot)
+    assert outcome_of(p, mism) is RejudgeOutcome.KEEP
+    assert outcome_of(p, local) is RejudgeOutcome.KEEP
+
+
 # --- 横竖规则 ---
 
 
