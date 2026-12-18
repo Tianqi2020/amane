@@ -393,6 +393,15 @@
       "reject": "Reject",
       "revoke": "Revoke",
       "unrevoke": "Undo revoke"
+    },
+    "groups": {
+      "title": "Same name across films ({{num}})",
+      "hint": "Names pending in several films are grouped; adopt or revoke the whole group at once (like single actions, the cast only changes on the next rescrape)",
+      "count": "{{num}} films",
+      "adoptAll": "Adopt all",
+      "revokeAll": "Revoke all",
+      "more": "and more",
+      "done": "Handled {{num}} records"
     }
   },
   "unmask": {

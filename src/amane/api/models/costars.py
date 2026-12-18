@@ -43,3 +43,37 @@ class CostarDecisionResponse(BaseModel):
     id: int
     status: Literal["adopted", "revoked", "removed"]
     """采纳后 ``adopted``、撤回后 ``revoked``; 撤销撤回删掉记录后 ``removed``."""
+
+
+class CostarGroupFilm(BaseModel):
+    metadata_id: int
+    number: str | None
+    record_id: int
+
+
+class CostarGroup(BaseModel):
+    """待审共演按演员归组: 同一个名字出现在几部片里, 一次采纳 / 驳回处理整组."""
+
+    name: str
+    count: int
+    reasons: list[str]
+    groups: list[str]
+    """给出他的站点组 (各片合起来)."""
+    films: list[CostarGroupFilm]
+    """涉及的前几部影片 (界面链到详情)."""
+
+
+class CostarGroupListResponse(BaseModel):
+    items: list[CostarGroup]
+    total: int
+
+
+class CostarGroupDecisionRequest(BaseModel):
+    name: str
+    action: Literal["adopt", "revoke"]
+
+
+class CostarGroupDecisionResponse(BaseModel):
+    action: Literal["adopt", "revoke"]
+    records: int
+    """处理的记录数."""
