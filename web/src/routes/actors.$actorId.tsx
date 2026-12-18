@@ -61,6 +61,7 @@ import { DEFAULT_METADATA_SORT_PREFERENCE, sortOptionsWithoutSeeded } from "@/li
 import { proxyImageUrl } from "@/lib/utils";
 import { ProxyImage } from "@/components/media/proxy-image";
 import { useUIStore } from "@/stores/ui";
+import { ActorCommunityWorks } from "@/components/community-cast/community-cast"; // (fork)
 
 const CHUNK = 30;
 const AVATAR_WIDTH = 240;
@@ -612,13 +613,11 @@ function ActorHero({
       {/* basis 不能为 0: 换行按 flex-basis 判定, 取 0 时信息列永不换行, 窄屏只会被压成几十像素宽. */}
       <Stack gap="sm" style={{ flex: "1 1 20rem", minWidth: 0 }}>
         <PerformerFlagNotice flag={actor.performer_flag} subject="actor" />
-
         {(actor.gender ?? "unknown") === "unknown" && (
           <Text size="xs" c="dimmed">
             {t("actors.genderUnknownHint")}
           </Text>
         )}
-
         {(aliases.length > 0 || lockedFields.has("aliases")) && (
           <FieldBlock label={t("browse.person.aliases")} lock={lockProps("aliases")}>
             {aliases.length > 0 ? (
@@ -705,7 +704,7 @@ function ActorHero({
             )}
           </FieldBlock>
         )}
-
+        <ActorCommunityWorks actorId={actor.id} /> {/* (fork) FC2 作品 (社区记载) */}
         <FieldBlock label={t("detail.userTags")}>
           <ActorUserTags actorId={actor.id} attached={actor.user_tags ?? []} />
         </FieldBlock>
