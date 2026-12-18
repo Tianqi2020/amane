@@ -79,6 +79,7 @@ from .dmm_api import (
 )
 from .dmm_cdn import PICS_CDN, image_candidates, poster_candidates
 from .dmm_editions import EditionHooks, resolve_edition
+from .dmm_variant_stills import merge_variant_stills, variant_urls  # (fork) 上游 PR #921
 
 if TYPE_CHECKING:
     from ...config import SiteConfig
@@ -546,6 +547,15 @@ class DmmCrawler(Crawler):
         if result is not None and query.file_duration is not None:
             # 选中的商品片长与文件对不上: 同一部片的特典版 / 分割版另有 cid, 改用片长吻合的那个 (Q157; 流程见 ``dmm_editions``).
             primary, result = await resolve_edition(query, primary, urls, result, self._edition_hooks(options, cache))
+        if (
+            result is not None and self.config is not None and self.config.merge_variant_stills
+        ):  # (fork) 上游 PR #921: 分卷剧照
+            variants = variant_urls(
+                primary, urls, self._url_content_id, lambda u: _parse_category(u) is Category.DIGITAL
+            )
+            result = await merge_variant_stills(
+                result, variants, lambda u: self._scrape_cached(u, options, cache), self.logger
+            )
         result = self._align_number(result, query.number)
         elapsed = round(time.monotonic() - t0, 2)
         if result is None:
