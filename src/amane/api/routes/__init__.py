@@ -7,6 +7,7 @@ from .agent_agui import router as agent_agui_router
 from .bootstrap import router as bootstrap_router
 from .cleanup import router as cleanup_router
 from .comments import router as comments_router
+from .community_cast import router as community_cast_router  # (fork) FC2 社区记载出演者
 from .config import router as config_router
 from .costars import router as costars_router
 from .data_usage import router as data_usage_router
@@ -87,6 +88,7 @@ router.include_router(sources_router)
 router.include_router(outputs_router)
 router.include_router(recompute_router)
 router.include_router(performer_flag_router)  # (fork)
+router.include_router(community_cast_router)  # (fork)
 router.include_router(javlibrary_sync_router)  # (fork)
 router.include_router(forum_router)  # (fork)
 router.include_router(unmask_records_router)
