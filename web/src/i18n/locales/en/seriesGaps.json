@@ -51,13 +51,12 @@
     "empty": "The listing has no works.",
     "unresolved": "Series ID not found: {{reason}}",
     "refreshError": "Last refresh failed: {{reason}}",
-    "showLimited_one": "Show split, compilation and other editions ({{count}})",
-    "showLimited_other": "Show split, compilation and other editions ({{count}})",
     "subscribe": "Subscribe",
     "subscribed": "Subscribed",
     "subscribeSearching": "Looking up this series; it will be subscribed automatically once found",
     "onlyLimited_one": "This catalog only has re-releases, splits, compilations or editions ({{count}}), showing all",
-    "onlyLimited_other": "This catalog only has re-releases, splits, compilations or editions ({{count}}), showing all"
+    "onlyLimited_other": "This catalog only has re-releases, splits, compilations or editions ({{count}}), showing all",
+    "showLimited": "Show non-regular works:"
   },
   "edition": {
     "bluray": "Blu-ray",
@@ -65,7 +64,9 @@
     "ec": "Limited set",
     "limited": "Limited",
     "rental": "Rental",
-    "bonus": "With bonus"
+    "bonus": "With bonus",
+    "vertical": "Vertical",
+    "other": "Other edition"
   },
   "otherEditions_one": "{{count}} other edition",
   "otherEditions_other": "{{count}} other editions",
