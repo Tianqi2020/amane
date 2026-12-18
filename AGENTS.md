@@ -18,6 +18,8 @@
 
 外部贡献必须遵守 [`AI_POLICY.md`](AI_POLICY.md). PR 须经人工 review, 并按该政策披露 AI 使用程度.
 
+(fork) `web/openapi.json` 与 `web/src/client/` 是 `just generate` 的产物, 不入库, PR 不提交. 分支合并 main 时这两处出现 modify/delete 冲突, 一律以删除解决 (`git rm`). 详见 [`frontend.md`](docs/dev/frontend.md).
+
 ## 远程操作
 
 **所有影响远程仓库的变更必须经用户明确批准后才能执行.** 例如 push、合并 PR、回复 Issue、发表评论.
@@ -72,7 +74,7 @@ just sync       # 仅同步 Python + web 依赖
 just dev        # 并行启动 API (:8000) + Vite web
 
 just build      # 导出 OpenAPI + 构建前端
-just generate   # 导出 openapi + 生成 TS client (alias: just api)
+just generate   # 导出 openapi + 生成 TS client, 产物不入库 (alias: just api)
 just icons      # 从 assets/logo.svg 生成 favicon / ico / icns
 
 just test       # pytest
