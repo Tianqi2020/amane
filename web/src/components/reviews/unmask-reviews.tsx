@@ -5,6 +5,9 @@ import { useState } from "react";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
+  listUnmaskGroupsOptions,
+  listUnmaskGroupsQueryKey,
+  resolveUnmaskGroupMutation,
   listUnmaskRecordsOptions,
   listUnmaskRecordsQueryKey,
   resolveUnmaskRecordMutation,
@@ -244,6 +247,102 @@ function TagRow({
   );
 }
 
+/** 待审的打码处按「打码字 + 候选写法」归组: 一组一个操作, 同组所有处一起处理. */
+function UnmaskGroups() {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const { data } = useQuery(listUnmaskGroupsOptions());
+  const resolve = useMutation({
+    ...resolveUnmaskGroupMutation(),
+    onSuccess: (res) =>
+      notifications.show({
+        message: t("unmask.groups.done", { spans: res.spans, records: res.records }),
+        color: Object.keys(res.failed).length > 0 ? "yellow" : "teal",
+      }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: listUnmaskGroupsQueryKey() });
+      void queryClient.invalidateQueries({ queryKey: listUnmaskRecordsQueryKey() });
+    },
+  });
+  const groups = data?.items ?? [];
+  if (groups.length === 0) return null;
+  return (
+    <Card withBorder padding="sm">
+      <Stack gap={6}>
+        <Text size="sm" fw={600}>
+          {t("unmask.groups.title", { count: groups.length })}
+        </Text>
+        <Text size="xs" c="dimmed">
+          {t("unmask.groups.hint")}
+        </Text>
+        {groups.slice(0, 20).map((group) => (
+          <Group
+            key={group.key}
+            gap={6}
+            py={4}
+            wrap="wrap"
+            style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}
+          >
+            <Text size="sm" fw={600}>
+              {group.masked}
+            </Text>
+            <Badge variant="light" color="gray">
+              {t("unmask.groups.count", { count: group.count })}
+            </Badge>
+            {group.options.map((option) => (
+              <Button
+                key={option}
+                size="compact-xs"
+                variant={option === group.suggestion ? "filled" : "default"}
+                loading={resolve.isPending}
+                onClick={() =>
+                  resolve.mutate({ body: { key: group.key, action: "fill", fill: option } })
+                }
+              >
+                {t("unmask.groups.fillAll", { fill: option })}
+              </Button>
+            ))}
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="gray"
+              loading={resolve.isPending}
+              onClick={() => resolve.mutate({ body: { key: group.key, action: "keep_masked" } })}
+            >
+              {t("unmask.groups.keepAll")}
+            </Button>
+            <Group gap={4}>
+              {group.films.map((film) => (
+                <OriginLink
+                  key={film.metadata_id}
+                  kind="meta"
+                  id={film.metadata_id}
+                  style={{
+                    color: "var(--mantine-color-anchor)",
+                    fontSize: "var(--mantine-font-size-xs)",
+                  }}
+                >
+                  {film.number}
+                </OriginLink>
+              ))}
+              {group.count > group.films.length && (
+                <Text size="xs" c="dimmed">
+                  {t("unmask.groups.more")}
+                </Text>
+              )}
+            </Group>
+          </Group>
+        ))}
+      </Stack>
+    </Card>
+  );
+}
+
 function TagSources() {
   const { t } = useTranslation("nfoReviews");
   const { data } = useQuery(unmaskTagSourcesOptions());
@@ -339,7 +438,14 @@ export function UnmaskReviews({ metadataId }: { metadataId?: number }) {
   return (
     <ReviewTabLayout
       description={single ? undefined : t("unmask.hint")}
-      summary={single ? undefined : <TagSources />}
+      summary={
+        single ? undefined : (
+          <Stack gap="sm">
+            <UnmaskGroups />
+            <TagSources />
+          </Stack>
+        )
+      }
       toggle={
         single ? undefined : (
           <EnumToggle

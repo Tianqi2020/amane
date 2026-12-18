@@ -7,6 +7,7 @@
 
 import hashlib
 import json
+import re
 import unicodedata
 from collections import defaultdict
 from collections.abc import Collection, Iterable
@@ -18,6 +19,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlmodel.sql.expression import SelectOfScalar
 
+from ...aggregate.actor_basis import KIND_MANUAL, VOTE_FIELDS, basis_key, encode_basis
 from ..models import (
     Actor,
     ActorFieldReview,
@@ -61,6 +63,43 @@ _BLOCKING_FACETS = (
     FacetKind.DIRECTOR,
     FacetKind.TAG,
 )
+
+_TEMPLATE_COLUMNS = (
+    "video_template",
+    "link_template",
+    "thumb_template",
+    "poster_template",
+    "fanart_template",
+    "extrafanart_template",
+    "extrafanart_name_template",
+    "nfo_template",
+    "trailer_template",
+    "subtitle_template",
+)
+"""媒体库里决定落盘路径的模板列."""
+_PLACEHOLDER = re.compile(r"\{\s*([A-Za-z_]+)")
+_PLACEHOLDER_FACET = {
+    "actor": FacetKind.ACTOR,
+    "actors": FacetKind.ACTOR,
+    "actress": FacetKind.ACTOR,
+    "actresses": FacetKind.ACTOR,
+    "studio": FacetKind.STUDIO,
+    "publisher": FacetKind.PUBLISHER,
+    "series": FacetKind.SERIES,
+}
+"""路径模板的占位符 -> 它对应的分类 (模板里没有导演 / 标签占位符: 这两类的写法不会进路径)."""
+
+
+def facets_in_templates(templates: Iterable[str | None]) -> frozenset[FacetKind]:
+    """这些路径模板里用到的分类 (按占位符名认, 不写死哪个库用哪个字段)."""
+    found: set[FacetKind] = set()
+    for template in templates:
+        for name in _PLACEHOLDER.findall(template or ""):
+            facet = _PLACEHOLDER_FACET.get(name)
+            if facet is not None:
+                found.add(facet)
+    return frozenset(found)
+
 
 TAB_BY_KIND: dict[UnresolvedKind, str] = {
     UnresolvedKind.NFO_FIELD: "nfo",
@@ -185,6 +224,7 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
     ) -> list[FacetDedupReview]:
         if not kinds & {UnresolvedKind.FACET_DEDUP, UnresolvedKind.ACTOR_DUP, UnresolvedKind.TAG_DEDUP}:
             return []
+        path_facets = await self._path_facets(session)
         stmt = select(FacetDedupReview).where(
             col(FacetDedupReview.status) == FacetDedupStatus.PENDING,
             col(FacetDedupReview.kind).in_(_BLOCKING_FACETS),
@@ -194,10 +234,28 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             r
             for r in (await session.exec(stmt)).all()
             if len(r.names) >= 2
+            and (path_facets is None or r.kind in path_facets)
             and self._facet_kind(r) in kinds
             and r.source is not FacetDedupSource.LLM_UNDECIDED  # (fork) 问过大模型没有结论的: 进审核页, 不挡落盘
         ]
         return await self._without_noop_merges(session, rows)
+
+    @staticmethod
+    async def _path_facets(session: AsyncSession) -> frozenset[FacetKind] | None:
+        """媒体库的路径模板里用到的分类; 写法重名只有在这些分类里才挡落盘 (别的分类合并后只改 NFO, 不动文件路径).
+
+        没有任何媒体库时返回 ``None`` (不知道路径怎么写, 照旧全挡). 默认模板 (库里没填) 取 ``VIDEO_TEMPLATE_DEFAULT``."""
+        from ..models import Library
+
+        libraries = (await session.exec(select(Library))).all()
+        if not libraries:
+            return None
+        templates: list[str | None] = []
+        for library in libraries:
+            for column in _TEMPLATE_COLUMNS:
+                value = getattr(library, column, None)
+                templates.append(str(value) if value else None)
+        return facets_in_templates(templates)
 
     async def _without_noop_merges(
         self, session: AsyncSession, reviews: list[FacetDedupReview]
@@ -788,6 +846,15 @@ class UnresolvedRepoMixin(RepositoryMixinBase):
             row.resolved_at = now
             row.updated_at = now
             session.add(row)
+            actor = await session.get(Actor, row.actor_id)
+            if actor is not None and row.field in VOTE_FIELDS and getattr(actor, row.field, None) not in (None, ""):
+                # 用户确认保留的库内现值 = 人工审定: 记依据, 之后的表决里它算一票 (aggregate.actor_basis, Q207)
+                sources = dict(actor.field_sources or {})
+                sources[basis_key(row.field)] = encode_basis(
+                    KIND_MANUAL, sources.get(row.field) or "", getattr(actor, row.field)
+                )
+                actor.field_sources = sources
+                session.add(actor)
             await session.commit()
             await session.refresh(row)
             return row

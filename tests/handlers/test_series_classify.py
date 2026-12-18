@@ -10,6 +10,7 @@ from amane.crawlers.factory import CrawlerFactory
 from amane.crawlers.models import SeriesWork
 from amane.crawlers.r18dev.models import R18WorkTraits
 from amane.crawlers.series import SeriesCatalogSource
+from amane.crawlers.series_kinds import RULE_VERSION
 from amane.db.models import SeriesKindSource, SeriesWorkKind
 from amane.db.repository import Repository
 from amane.handlers import SeriesKindClassifier, SeriesRefreshHandler, SeriesRefreshPayload
@@ -100,7 +101,7 @@ async def test_rules_are_written_and_uncertain_stay_original_without_llm(repo: R
     # 两边片长都知道且拆出的每部明显更短, 才由规则定为分割版.
     assert (kinds["SPL-001"], kinds["SPL-002"]) == (SeriesWorkKind.SPLIT, SeriesWorkKind.SPLIT)
     split = await _work(repo, catalog_id, "SPL-001")
-    assert (split.kind_of, split.kind_source, split.kind_version) == ("OLD-010", SeriesKindSource.RULE, 1)
+    assert (split.kind_of, split.kind_source, split.kind_version) == ("OLD-010", SeriesKindSource.RULE, RULE_VERSION)
     # 拿不准的 (同标题、只有关键词) 一律按正片显示, 理由写明待大模型, 版本留 0 好在配了大模型后再问.
     for number in ("DUP-010", "KW-001", "AAA-001", "OLD-010"):
         assert kinds[number] is SeriesWorkKind.ORIGINAL
@@ -130,7 +131,7 @@ async def test_llm_answer_needs_the_confidence_threshold(
     row = await _work(repo, catalog_id, "DUP-010")
     assert (row.kind is kind) is adopted or kind is SeriesWorkKind.ORIGINAL
     assert row.kind is (kind if adopted else SeriesWorkKind.ORIGINAL)
-    assert row.kind_source is SeriesKindSource.LLM and row.kind_version == 1 and row.kind_reason
+    assert row.kind_source is SeriesKindSource.LLM and row.kind_version == RULE_VERSION and row.kind_reason
     assert (row.kind_of == "OLD-010") is adopted
     assert (report.adopted, report.low_confidence) == (
         int(adopted),
@@ -336,3 +337,29 @@ async def test_missing_mirror_entry_keeps_existing_traits_and_does_not_rewrite(r
     row = await _work(repo, catalog_id, "BBB-001")
     assert row.category_ids == [6003] and row.runtime_mins == 200
     assert saved == []
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_apply_series_works_merges_same_cid_rows_and_keeps_manual_kind(repo: Repository) -> None:
+    """同一 cid 的两个番号并成一条 (留与 cid 一致的); 再刷新来源仍给另一个番号时不再长出重复条目; 人工种类不丢."""
+    catalog_id = await _catalog(
+        repo,
+        [
+            _w("VDD-015", "标题", content_id="24vdd015"),
+            _w("RDTD-174", "标题", "2008-01-30", content_id="24vdd015"),
+            _w("55T38-64", None, content_id="55t3800064"),
+        ],
+    )
+    works = await repo.list_series_catalog_works(catalog_id)
+    assert sorted(w.number for w in works) == ["T38-064", "VDD-015"]
+
+    await repo.set_series_work_kind(works[0].id or 0, SeriesWorkKind.EDITION)
+    await repo.apply_series_works(
+        catalog_id,
+        [_w("VDD-015", "标题", content_id="24vdd015"), _w("RDTD-174", "标题", content_id="24vdd015")],
+    )
+    again = await repo.list_series_catalog_works(catalog_id)
+    assert sorted(w.number for w in again) == ["T38-064", "VDD-015"]
+    manual = next(w for w in again if w.id == works[0].id)
+    assert manual.kind is SeriesWorkKind.EDITION and manual.kind_source is SeriesKindSource.MANUAL
+    assert next(w for w in again if w.number == "T38-064").in_source is False

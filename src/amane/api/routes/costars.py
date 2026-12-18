@@ -7,7 +7,15 @@ from fastapi import APIRouter, HTTPException, Query
 from ...db.models import CostarStatus, SortOrder
 from ...db.review_sort import CostarSortField
 from ..deps import RepoDep
-from ..models.costars import CostarDecisionResponse, CostarListResponse
+from ..models.costars import (
+    CostarDecisionResponse,
+    CostarGroup,
+    CostarGroupDecisionRequest,
+    CostarGroupDecisionResponse,
+    CostarGroupFilm,
+    CostarGroupListResponse,
+    CostarListResponse,
+)
 from ..support.costars import costar_item
 
 router = APIRouter(prefix="/costars", tags=["costars"])
@@ -29,6 +37,57 @@ async def list_costar_records(
     return CostarListResponse(
         items=[costar_item(row.record, number=row.number, title=row.title) for row in rows], total=total
     )
+
+
+GROUP_FILMS = 8
+GROUP_SCAN_PAGE = 200
+
+
+async def _pending_by_name(repo: RepoDep) -> dict[str, list]:
+    by_name: dict[str, list] = {}
+    offset = 0
+    while True:
+        rows, total = await repo.list_costar_rows(status=CostarStatus.PENDING, offset=offset, limit=GROUP_SCAN_PAGE)
+        for row in rows:
+            by_name.setdefault(row.record.name, []).append(row)
+        offset += GROUP_SCAN_PAGE
+        if offset >= total:
+            return by_name
+
+
+@router.get("/groups")
+async def list_costar_groups(repo: RepoDep) -> CostarGroupListResponse:
+    """待审共演按演员名归组 (影片数多的在前): 一组一个操作, 见 ``POST /groups/decide``."""
+    items = [
+        CostarGroup(
+            name=name,
+            count=len(rows),
+            reasons=sorted({r.record.reason for r in rows if r.record.reason}),
+            groups=sorted({g for r in rows for g in r.record.groups}),
+            films=[
+                CostarGroupFilm(metadata_id=r.record.metadata_id, number=r.number, record_id=r.record.id or 0)
+                for r in rows[:GROUP_FILMS]
+            ],
+        )
+        for name, rows in (await _pending_by_name(repo)).items()
+    ]
+    items.sort(key=lambda g: (-g.count, g.name))
+    return CostarGroupListResponse(items=items, total=len(items))
+
+
+@router.post("/groups/decide")
+async def decide_costar_group(req: CostarGroupDecisionRequest, repo: RepoDep) -> CostarGroupDecisionResponse:
+    """整组采纳 / 驳回: 这个名字的所有待审记录一起处理 (与逐条 adopt / revoke 同一路径, 同样不改名单, 重刮才生效)."""
+    rows = (await _pending_by_name(repo)).get(req.name)
+    if not rows:
+        raise HTTPException(status_code=404, detail="这个名字已经没有待审的共演记录了, 请刷新")
+    status = CostarStatus.ADOPTED if req.action == "adopt" else CostarStatus.REVOKED
+    done = 0
+    for row in rows:
+        assert row.record.id is not None
+        if await repo.set_costar_decision(row.record.id, status) is not None:
+            done += 1
+    return CostarGroupDecisionResponse(action=req.action, records=done)
 
 
 @router.post("/{record_id}/adopt")
