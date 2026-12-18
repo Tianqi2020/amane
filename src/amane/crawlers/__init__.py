@@ -59,6 +59,7 @@ from .sites import (
     PacoPacoMamaCrawler,
     PrestigeCrawler,
     R18DevCrawler,
+    SodSelectCrawler,
     SougouWikiFilmCrawler,
     StashDbCrawler,  # (fork) stash-box 来源
     SurugayaCrawler,  # (fork) surugaya
@@ -125,6 +126,7 @@ registry.register(JavTrailersCrawler)  # (fork) javtrailers 兜底来源 (追加
 registry.register(SurugayaCrawler)  # (fork) surugaya 兜底来源 (追加在末尾)
 registry.register(JavStashCrawler)  # (fork) stash-box 来源 (追加在末尾)
 registry.register(StashDbCrawler)  # (fork) stash-box 来源 (追加在末尾)
+registry.register(SodSelectCrawler)  # (fork) SOD select 官网 (追加在末尾)
 
 # 演员站在 amane.crawlers.actor 导入时注册.
 
@@ -185,6 +187,7 @@ __all__ = [
     "PrestigeCrawler",
     "R18DevCrawler",
     "SiteName",
+    "SodSelectCrawler",
     "SougouWikiActorCrawler",
     "SougouWikiFilmCrawler",
     "StashDbCrawler",  # (fork) stash-box 来源

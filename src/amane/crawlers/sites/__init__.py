@@ -42,6 +42,7 @@ from .nagae import NagaeCrawler
 from .official import OfficialCrawler
 from .prestige import PrestigeCrawler
 from .r18dev import R18DevCrawler
+from .sod_select import SodSelectCrawler
 from .sougouwiki_film import SougouWikiFilmCrawler
 from .stashbox import JavStashCrawler, StashDbCrawler  # (fork) stash-box 来源
 from .surugaya import SurugayaCrawler  # (fork) surugaya
@@ -97,6 +98,7 @@ __all__ = [
     "PacoPacoMamaCrawler",
     "PrestigeCrawler",
     "R18DevCrawler",
+    "SodSelectCrawler",
     "SougouWikiFilmCrawler",
     "StashDbCrawler",  # (fork) stash-box 来源
     "SurugayaCrawler",  # (fork) surugaya

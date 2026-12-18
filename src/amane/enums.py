@@ -68,6 +68,7 @@ class SiteName(StrEnum):
     PACOPACOMAMA = "pacopacomama"
     PRESTIGE = "prestige"
     R18DEV = "r18dev"
+    SOD_SELECT = "sod_select"  # SOD select 官网 (SOD 系自营配信站): 片商官网原文, 给打码还原当证据
     SOUGOUWIKI = "sougouwiki"
     SOUGOUWIKI_FILM = "sougouwiki_film"
     STASHDB = "stashdb"  # (fork) stash-box 来源 (StashDB)

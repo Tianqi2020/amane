@@ -149,6 +149,7 @@ _SITES_WITH_NUMBER_ROUTING: list[Any] = [
     SiteName.WAAP,
     SiteName.MOUSOUZOKU,
     SiteName.AURORA,
+    SiteName.SOD_SELECT,
 ]
 
 
@@ -248,6 +249,7 @@ _DEFAULT_CONTENT_ROUTES: dict[ContentType, list[SiteName]] = {
         SiteName.WAAP,
         SiteName.MOUSOUZOKU,
         SiteName.AURORA,
+        SiteName.SOD_SELECT,
         SiteName.GIGA,
         SiteName.PRESTIGE,
         SiteName.DMM,

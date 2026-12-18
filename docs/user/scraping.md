@@ -131,6 +131,7 @@
 | waap | waap.co.jp | 有码 | | ワープエンタテインメント集团 (ドリームチケット / NON / 光夜蝶 等); 按番号前缀路由; 每部两次请求; 只有发売月, 不写发行日 |
 | mousouzoku | mousouzoku-av.com | 有码 | | 妄想族 / エマニエル / AVS collector's 三集团; 按番号前缀路由 |
 | aurora | aurora-pro.com | 有码 | | オーロラプロジェクト・アネックス; 按番号前缀路由; 自动完成年龄确认, 同一时刻只处理一个请求 |
+| sod_select | sod-select.com | 有码 | | SOD select (SOD 系自营配信站): 片商自己写的标题与简介, 供「还原打码」比对; 按番号前缀路由; 每部 2~6 次请求 (检索 + 逐条核对品番), 不写发售日; 站点自己也会用「〇」打码 |
 | giga | giga-web.jp | 有码 | | 单一制作商; 自动完成年龄确认, 同一时刻只处理一个请求 |
 | hmv | hmv.co.jp | 有码 | | 影碟零售站, 覆盖低 (很多片搜不到), 排在有码路由最后作兜底, 默认「按需抓取」(前面的来源缺字段才请求); 提供标题、简介、发售日、竖版封面与出演者, 不提供时长、系列、标签、制作商 (站内「レーベル」是发行商); 自动带年龄确认 cookie; 番号去掉短横线检索并核对商品页的カタログNo; 出演者只作旁证 |
 | kin8 | kin8tengoku.com | | | 单一制作商, 番号形如 `KIN8-1234`, 类型为欧美 |
@@ -141,7 +142,7 @@
 | sougouwiki_film | seesaawiki.jp | 有码 | | 兜底来源「wiki：素人系総合」: 素人系総合 wiki 的演员页 / 厂牌号段表, 见下方说明 |
 | minnano_film | minnano-av.com | 有码 | | 兜底来源「みんなのAV：作品」: 经演员页找到的作品页, 见下方说明 |
 
-giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora 是片商专属站: 默认只对番号前缀属于它们的片发请求 (内置前缀表来自各站商品目录或离线片商库), 其余番号直接跳过, 不记失败; 站点发了新厂牌、前缀表还没有时, 在站点配置的「补充前缀」里补上, 或关闭「按番号路由」. kin8 等其它单一制作商站点对不属于它的番号仍会发出请求, 因此不在默认路由中; 需要时可以只加入相应类型的路由. 插件提供的来源同样可以加入类型路由, 见 [插件](plugins.md).
+giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap / mousouzoku / aurora / sod_select 是片商专属站: 默认只对番号前缀属于它们的片发请求 (内置前缀表来自各站商品目录或离线片商库), 其余番号直接跳过, 不记失败; 站点发了新厂牌、前缀表还没有时, 在站点配置的「补充前缀」里补上, 或关闭「按番号路由」. kin8 等其它单一制作商站点对不属于它的番号仍会发出请求, 因此不在默认路由中; 需要时可以只加入相应类型的路由. 插件提供的来源同样可以加入类型路由, 见 [插件](plugins.md).
 
 **兜底来源** wayback_dmm / wayback_official 不参与普通的取值顺序: 只在前两段结束后, DMM 没有查到、或简介 / 封面 / 剧照 / 演员仍有空缺时才发请求 (每部最多几次存档查询与一次取页, 直连、每 4 秒一次). 取回的页面要先与其它站的日期、时长、演员、标题核对, 至少两项一致且没有冲突才算同一部影片, 否则丢弃并在任务结果里写明原因 (不进审核); 通过的只补空着的字段, 字段来源显示「存档：DMM」「存档：官网」, 不覆盖已有的值. 存档里的 DMM 页只到 2020 年前后, 官网页要看存档有没有留着. 兜底来源在设置里单独一项「兜底来源（第三段）」(`rescue_routes`), 默认有码 wayback_dmm → wayback_official → avwiki → sougouwiki_film → minnano_film → avbase → javdatabase → avwiki_perfect → javtrailers → surugaya, 素人只有 avwiki_perfect, 已保存过类型路由的设置也照样生效. **所有适用的兜底来源都会请求** (不再是补到第一个就停), 取回的结果先各自核对身份, 再互相印证后才采用: 演员取至少两个来源都有的名字, 只有一个来源给出时照用但在任务结果里提示「单一来源」, 几个来源的名单完全没有共同名字就都不采用; 日期、时长、标题等一致就用最靠前的来源, 不一致也用最靠前的并提示「字段分歧」. 演员核对只看非男优: 前两段只有男优时, 演员这一项不参与是否同一部的判断. sougouwiki_film 和 minnano_film 通过演员页找作品, 演员页必须列出本次番号才算命中, 同名不同人不会混入. 任务结果面板会逐站列出采用 / 未采用 / 没查到 / 出错 / 超时及字段来源. 兜底来源只补空字段 (多个兜底站给了同一字段时, 多数一致的优先, 其次按顺序最靠前的), 要与其它站至少两项 (日期 / 时长 / 演员 / 标题) 一致且没有冲突才采用; **avbase 只补演员** (名单里没有一个非男优时才请求, 男优不补); **javdatabase 只补发售日 / 片长 / 封面** (主要给 DMM 下架片补封面, 站内是英文, 不补标题和演员). **avwiki_perfect 只补演员** (AV女優パーフェクトWiki, 主要给素人作品查没署名的女优; 只覆盖该站各厂牌页上列出的较新作品, 页面上标了「?」或「？？？」的名字不会采用). **javtrailers 补日文标题、发售日、片长、导演、演员 (日文名)、封面和剧照** (按番号在站内检索后取详情页; 站点标了「未出图」的片不给封面和剧照, 英文 / 中文标题是机翻不采用; 封面与剧照地址仍是 DMM 图床, DMM 下架的片没有额外的图). **surugaya (駿河屋) 补标题、片商、发售日、演员、简介和竖版封面** (按番号在站内检索后逐个核对商品页的型番; 同一番号有几部不同作品而分不清时不采用; 备考写的是中古状态说明而不是作品简介时不补简介; **需要日本出口: 请在该站点的设置里填日本 HTTP 代理**, 直连会被 Cloudflare 拦下). 存档来源在原始数据里记存档页网址与存档时间. 字段黑名单里列了某兜底站, 它就不能补该字段. **名单不空时补漏掉的共演** (设置「名单不空时补充共演」`scraping.costar_supplement`, 默认开): 演员名单已有人、前两段又有来源列了不在名单里的非男共演时, 会请 avbase / wiki 这类有演员的兜底来源核实. 至少两个**独立来源**列了、而且名字在演员库里不是同名多人的, 直接补进名单, 来源和依据记在影片的共演记录里 (`GET /metadata/{id}/costars`), 原始名单不动; 只有一个来源列了、名字在演员库里对应多个互不相干的人、或演员库里这个人的站点身份核对没通过的不补, 记为待审, 在「审核」页的「共演补充」标签里逐条采纳 (下次重刮补进名单) 或驳回 (之后不再补). 新旧艺名、括号别名、繁简异体和演员库里互为别名的两条记录都当同一个人, 不会当成多出来的共演; 演员字段被锁定时不补. 只因共演核实触发时不请求网页存档站. 独立来源按站点组算: dmm、r18dev 与网页存档里的 DMM 旧页同组, 同一个站的不同语言算一个, 同一个网站的演员页与影片结果 (如 sougouwiki) 算一个, 旧 MDCx 的 NFO 不算来源; 男优不补. 采纳过的人重刮时来源都找不到了, 记为「来源已无」, 不当作已补入. 不想要的补入可以撤回 (`POST /metadata/{id}/costars/revoke`), 之后重刮不再补. 关闭后名单不空时不再核实, 名单为空时仍照旧补.
 
@@ -169,7 +170,7 @@ giga / prestige / mgstage / faleno / dahlia / deeps / gloryquest / nagae / waap 
 
 | 类型 | 默认路由 |
 |------|----------|
-| 有码 | official → faleno → dahlia → deeps → gloryquest → nagae → waap → mousouzoku → aurora → giga → prestige → dmm → mgstage → r18dev → javlibrary → javbus → javdb → hmv |
+| 有码 | official → faleno → dahlia → deeps → gloryquest → nagae → waap → mousouzoku → aurora → sod_select → giga → prestige → dmm → mgstage → r18dev → javlibrary → javbus → javdb → hmv |
 | 无码 | 1pondo → caribbeancom → 10musume → pacopacomama → muramura → h4610 → c0930 → h0930 → heyzo → javdb → javbus → avsox → freejavbt |
 | FC2 | fc2 → fc2ppvdb → javdb → freejavbt → airav |
 | 国产 | iqqtv → javdb → airav → freejavbt |
