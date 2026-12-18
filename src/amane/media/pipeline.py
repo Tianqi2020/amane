@@ -49,7 +49,7 @@ from .poster_pick import (  # (fork) 海报小图下限 / 高清优先 / 4:3 封
     hires_upgrade,
     lift_to_min_height,
 )
-from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, internal_url_hash, unscaled_size
+from .resource_store import RESOURCE_URL_PREFIX, VIDEO_KIND, internal_url_hash, is_user_import, unscaled_size
 from .stills_round import ExtrafanartReport  # (fork) 下架片剧照兜底
 
 if TYPE_CHECKING:
@@ -78,6 +78,13 @@ class MaterializedImages:
     """实际下到剧照的站排到最前的分组 (与海报的 ``_winner_first`` 同理: 显示与写 NFO 取首组); 没下载剧照或没有站下到时为 ``None``, 调用方保持原样."""
     extrafanart_report: ExtrafanartReport | None = None  # (fork) 下架片剧照兜底
     """这次剧照下载的逐张结果 (没下载剧照时为 ``None``); 刮削按 ``all_gone`` 决定要不要请求只补剧照的兜底来源."""
+
+
+async def _is_user_import_url(store: ResourceStore, url: str) -> bool:
+    """内部 URL 指向用户手动导入的原件 (本 fork)."""
+    if (internal := internal_url_hash(url)) is None or (found := await store.get_by_url_hash(internal)) is None:
+        return False
+    return is_user_import(found[0])
 
 
 def _internal_url(store: ResourceStore, locator_url: str) -> str:
@@ -568,8 +575,15 @@ async def _materialize_images(
         crop_enabled = False
         logger.warning("no jacket scan among covers, poster not cropped", cover=thumb_src, kind=thumb_kind)
     thumb_size = await _sizes_unscaled(store, thumb_src, thumb_local)
-    # (fork) 封面锁定 (用户导入或选定) 而海报没锁: 海报一律从这张封面裁, 不用来源海报 (能裁时)
-    crop_from_pinned = bool(pinned_thumbs is not None and pinned_posters is None and crop_enabled and thumb_local)
+    # (fork) 锁定的封面是用户手动导入的而海报没锁: 海报一律从这张封面裁, 不用来源海报 (能裁时).
+    # 选定的来源封面不强制: 来源海报可能比裁出的清晰, 照常按高度取舍.
+    crop_from_pinned = bool(
+        pinned_thumbs is not None
+        and pinned_posters is None
+        and crop_enabled
+        and thumb_local
+        and await _is_user_import_url(store, pinned_thumbs[0])
+    )
 
     origins: dict[str, str] = {}
     # 下载 poster; 候选偏矮则从 thumb 裁剪.
