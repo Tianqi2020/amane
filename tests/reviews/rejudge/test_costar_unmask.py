@@ -484,3 +484,17 @@ async def test_pending_costar_male_but_protected_stays_pending(repo: Repository)
     rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
     verdicts = await CostarRejudger(repo, HotSettings()).judge_rows(rows)
     assert {v.outcome for v in verdicts} == {RejudgeOutcome.RETAG}
+
+
+async def test_noted_name_already_settled_after_cleaning_is_withdrawn(repo: Repository) -> None:
+    """名字带 ほか計N名: 清洗后的人已在名单里 -> 直接撤回, 不再给 needs_rescrape (否则缓存重算后仍是同一结论, 循环)."""
+    from amane.config import HotSettings
+    from amane.reviews.rejudge.costar import CostarRejudger
+
+    meta_id, _, _ = await _recheck_setup(repo, "RQ-8", with_file=True, entry_name="甲ほか計5名")
+    await repo.replace_costar_records(meta_id, [_entry("甲ほか計5名", groups=["sougouwiki_film"])])
+    meta_id2, _, _ = await _recheck_setup(repo, "RQ-9", with_file=True, entry_name="丁ほか計5名")
+    await repo.replace_costar_records(meta_id2, [_entry("丁ほか計5名", groups=["sougouwiki_film"])])
+    rows = [r.record for r in (await repo.list_costar_rows(status=CostarStatus.PENDING, offset=0, limit=10))[0]]
+    verdicts = {v.detail["name"]: v.outcome for v in await CostarRejudger(repo, HotSettings()).judge_rows(rows)}
+    assert verdicts == {"甲ほか計5名": RejudgeOutcome.WITHDRAW, "丁ほか計5名": RejudgeOutcome.NEEDS_RESCRAPE}
