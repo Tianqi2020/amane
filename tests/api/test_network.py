@@ -172,7 +172,7 @@ async def test_browser_backend_report(client: HttpxClient, app: FastAPI, monkeyp
 async def test_exit_status_lists_names_and_cooling_but_never_addresses(app: FastAPI, client: HttpxClient) -> None:
     """GET /network/exits: 池里出口的冷却与不可达状态; 只有名字与秒数."""
     empty = await client.get("network/exits")
-    assert empty.status_code == 200 and empty.json() == {"exits": [], "buckets": []}
+    assert empty.status_code == 200 and empty.json() == {"exits": [], "buckets": [], "rate_headers": []}
     health = app.state.runtime.exit_health
     spec = ExitSpec("jp1", "http://FAKE-USER:FAKE-PW-1@jp1.exit.test:1", "jp", "g", "jp1-key")
     health.cool(spec, "web.archive.org", 90)

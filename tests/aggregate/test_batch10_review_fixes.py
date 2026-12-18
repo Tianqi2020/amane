@@ -146,16 +146,12 @@ def test_sdde543_role_name_listed_by_the_official_site_does_not_remove_the_real_
         merged = merge_actor_lists([dmm, bus, nfo], identity)
         assert [a.name for a in merged.actors] == ["栄川乃亜", "枢木あおい", "生田みく"]
         assert merged.warnings == ["role_name_list:dmm:トキトメー松本"]
-    # 不是角色名形态的名字也一样 (不写死「トキトメー」): 查不到、没有人重合、别的来源两个站 (旧 NFO 加 javbus) 列了同一批人
+    # 不是角色名形态的名单 (合集 / 同号别片给的另一批人) 不凭别的来源的多数去掉: 官方与别的站演员对不上是真冲突, 要留给身份核对
     plain = {"某某太郎": ActorEntity()}
-    merged = merge_actor_lists([("dmm", [FilmActor(name="某某太郎")]), bus, nfo], plain)
-    assert merged.primary_source == "javbus"
-    # 只有旧 NFO 一个来源列了她们 (没有第二个站): 不够格, 官方名单照旧
-    thin = merge_actor_lists([("dmm", [FilmActor(name="某某太郎")]), nfo], plain)
-    assert thin.primary_source == "dmm"
+    assert merge_actor_lists([("dmm", [FilmActor(name="某某太郎")]), bus, nfo], plain).primary_source == "dmm"
     # 查得到的真人 (资料站证实的) 不动
-    real = {"某某太郎": ActorEntity(ids=frozenset({5}), gender_confirmed=True)}
-    assert merge_actor_lists([("dmm", [FilmActor(name="某某太郎")]), bus, nfo], real).primary_source == "dmm"
+    real = {"トキトメー松本": ActorEntity(ids=frozenset({5}), gender_confirmed=True)}
+    assert merge_actor_lists([dmm, bus, nfo], real).primary_source == "dmm"
 
 
 def test_superset_step_terminates_when_a_source_lists_one_person_under_two_spellings() -> None:

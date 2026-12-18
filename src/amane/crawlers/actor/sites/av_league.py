@@ -28,8 +28,8 @@ from amane.net.errors import FailureReason, RequestError
 from amane.plugins.models import SourceCapability
 from amane.utils.dates import normalize_calendar_date
 
-from ...base import CrawlerProfile
 from ...archive import COOLDOWN_DEFAULT, COOLDOWN_MAX
+from ...base import CrawlerProfile
 from ...host_gate import gate_for, paced
 from ...parsing import is_same_name, normalize_name
 from ..base import ActorCrawler

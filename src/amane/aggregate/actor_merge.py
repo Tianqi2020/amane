@@ -447,30 +447,12 @@ def _verified_person(matcher: _Matcher, name: str) -> bool:
     )
 
 
-def _alternative_consensus(
-    matcher: _Matcher, sources: Sequence[tuple[str, Sequence[FilmActor]]], skip_key: str
-) -> bool:
-    """别的来源里有人被「够格」的来源列出: 至少两个独立站点组 (旧 NFO 除外) 列了同一个人, 或旧 NFO 加一个站列了同一个人.
-    与演员名单的补人规则同口径 (多个来源, 或旧 NFO 加一个站)."""
-    own_group = site_group(skip_key)
-    rest = [(key, actors) for key, actors in sources if key != skip_key and actors and site_group(key) != own_group]
-    for key, actors in rest:
-        for person in actors:
-            groups = {site_group(k) for k, other in rest if _find(matcher, person, other) is not None}
-            sites = {g for g in groups if g not in NON_INDEPENDENT_SITES}
-            if len(sites) >= 2 or (sites and groups - sites):
-                return True
-    return False
-
-
 def _role_name_lists(
     matcher: _Matcher, sources: Sequence[tuple[str, Sequence[FilmActor]]]
 ) -> list[tuple[str, FilmActor]]:
-    """名单里的人全都「查不到」 (演员库没有、或只有没有资料站证实的空壳实体, ``_verified_person``)、与别的独立来源的名单一个人都不重合,
-    而别的来源里有够格的名单 (``_alternative_consensus``: 两个独立站点组、或旧 NFO 加一个站列了同一个人) 时, 这份名单不是演员名单
-    (R1d: SDDE-457 / 543 的 DMM 只列了角色名「トキトメー松本」, javbus 与旧 NFO 列了真正的女优). 返回 (来源键, 名单里的人合并成的一个展示名).
-
-    只有一个人、名字是角色名形态 (``_ROLE_NAME``) 时不要求别的来源有够格的名单 (只要别的来源有名单且都不重合). 旧 NFO 自己的名单不在此列."""
+    """只有一个人、名字是角色名形态 (``_ROLE_NAME``)、演员库里查不到 (没有、或只有没有资料站证实的空壳实体, ``_verified_person``)、
+    与别的独立来源的名单一个人都不重合时, 这份名单不是演员名单 (R1d: SDDE-457 / 543 的 DMM 只列了角色名「トキトメー松本」, javbus 与旧 NFO
+    列了真正的女优). 返回 (来源键, 那个人). 旧 NFO 自己的名单不在此列; 非角色名形态的名单不动 (见下)."""
     out: list[tuple[str, FilmActor]] = []
     for key, actors in sources:
         named = [item for item in actors if item.name]
@@ -486,9 +468,9 @@ def _role_name_lists(
         if not others or any(_find(matcher, item, other) is not None for item in named for other in others):
             continue
         shaped = len(named) == 1 and _ROLE_NAME.fullmatch(unicodedata.normalize("NFKC", named[0].name).strip())
-        # 不是角色名形态时, 要演员库确实查过这些名字 (查不到才有「查不到」可言); 没查过 (没有演员库信息) 不凭别的来源的多数去掉官方名单.
-        looked_up = all(piece in matcher.identity for item in named for piece in matcher.pieces(item.name))
-        if shaped or (looked_up and _alternative_consensus(matcher, sources, key)):
+        # 只认角色名形态: 不是角色名形态的名单 (如合集 / 同号别片给的另一批人) 查不到时, 不能单凭别的来源的多数去掉官方名单 ——
+        # 那样会把「官方与别的站演员对不上」这条真冲突 (同号撞片、合集) 一并抹掉, 身份核对问不出来. 这类交给站点对照与审核.
+        if shaped:
             out.append((key, named[0].model_copy(update={"name": "、".join(item.name for item in named)})))
     return out
 
