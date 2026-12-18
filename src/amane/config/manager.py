@@ -37,6 +37,7 @@ from ..enums import (
     BrowserBackendName,
     BrowserMode,
     CompletenessItem,
+    CornerAnchor,  # (fork)
     DownloadableResource,
     ForumPostOrder,  # (fork)
     ForumQuality,  # (fork)
@@ -1473,6 +1474,31 @@ def _require_browser_engine(
     return backend
 
 
+class CornerWindowConfig(SettingsModel):
+    """(fork) 「角落小窗」: 站点的 Cloudflare 验证后台过不去 (无头浏览器、solver 都被识破) 时, 程序在屏幕角落临时开一个小浏览器窗口 (不抢焦点、不激活),
+    让验证自己通过, 拿到过盾凭证后关窗, 之后同一来源用凭证直连取页. 只在 Windows 上生效, 窗口用该站「登录窗口」的同一份浏览器资料."""
+
+    enabled: bool = True
+    """总开关; 关闭后 ``sites`` 里的来源照旧走 solver / 本地引擎."""
+    sites: list[str] = Field(default_factory=lambda: ["javlibrary"])
+    """哪些来源用角落小窗过盾 (来源名, 如 javlibrary)."""
+    anchor: CornerAnchor = CornerAnchor.BOTTOM_RIGHT
+    """窗口贴主屏工作区的哪个角."""
+    width: int = Field(default=680, ge=360, le=1600)
+    """窗口宽度 (像素)."""
+    height: int = Field(default=520, ge=300, le=1200)
+    """窗口高度 (像素)."""
+    timeout_seconds: int = Field(default=90, ge=20, le=600)
+    """一次开窗过验证的总时限 (秒, 含启动浏览器); 超时关窗并记「corner_timeout」, 之后 2 分钟内不再开窗, 连续失败由「失败暂停」接手."""
+    idle_minutes: int = Field(default=0, ge=0, le=240)
+    """只在你离开电脑这么多分钟之后才开窗 (开窗的十几秒里窗口会出现在屏幕角落); 没到就推迟, 影片记进兜底站失败表稍后自动补抓. 0 = 不要求离开多久 (锁屏或全屏时仍然推迟)."""
+
+    @field_validator("sites")
+    @classmethod
+    def _normalize_sites(cls, v: list[str]) -> list[str]:
+        return [name for name in dict.fromkeys(item.strip().lower() for item in v) if name]
+
+
 class BrowserConfig(SettingsModel):
     backend: list[BrowserBackendName] = Field(default_factory=list, json_schema_extra=_backend_chain_schema)
     """按顺序尝试的渲染后端: 前一个失败 (超时、挑战未过、引擎出错) 换下一个.
@@ -1507,6 +1533,7 @@ class BrowserConfig(SettingsModel):
 
     failure_pause_threshold: int = Field(default=5, ge=0, le=100)  # (fork, Q229)
     """同一来源经浏览器 / solver 连续这么多次全部后端都没拿到可用页面后暂停该来源; 0 关闭."""
+    corner_window: CornerWindowConfig = Field(default_factory=CornerWindowConfig)  # (fork)
     failure_pause_minutes: int = Field(default=30, ge=0, le=1440)  # (fork, Q229)
     """暂停多久 (分钟); 到期放一个请求试探, 通了解除, 又失败则时间翻倍 (最多 8 倍). 暂停期间该来源的取页直接失败、不发请求, 影片记进兜底站失败表, 恢复后自动补抓; 0 关闭."""
 
@@ -2580,6 +2607,15 @@ class FacetDedupConfig(SettingsModel):
 
     min_confidence: float = Field(
         default=0.8, ge=0, le=1, description="大模型给出的把握程度达到此值才自动合并, 低于它的进审核页等人确认"
+    )
+    batch_confirm_threshold: float = Field(  # (fork)
+        default=0.9,
+        ge=0,
+        le=1,
+        description=(
+            "冲突审核「建议批量确认」的门槛: 大模型给过建议名、把握程度达到此值的待审组单独列出, 可一键确认一整批 "
+            "(按各自的建议名合并, 每组仍可单独撤销); 低于它的照旧逐条看"
+        ),
     )
     auto_merge: bool = Field(
         default=True,

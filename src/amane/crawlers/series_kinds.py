@@ -6,7 +6,7 @@ DMM 系列作品列表把分割版 (一部原片拆成几部另发)、合集、�
 规则不按具体系列写死, 套得到任意清单:
 
 - **版本**: 复用 ``work_editions`` 的番号变体判断 (TK / DK / K9 前缀、BOD / DOD / EC 后缀、租赁 cid), 另补番号写法里的 R 前缀与 RE 后缀、
-  以及同一商品的两种写法 (号码相同、字母只差结尾的 D, 如 ``SHK-612`` 与 ``SHKD-612``); 补的这几种要基础番号也在清单里且标题相同才算.
+  以及同一商品的两种写法 (号码相同、字母只差结尾的 D, 如 ``SHK-612`` 与 ``SHKD-612``); 补的这几种要基础番号也在清单里且标题相同才算 (D 后缀的标题相同也可以是原始标题完全相同, 不要求去掉系列名后够长).
 - **合集**: r18dev 的「ベスト・総集編」分类, 加上标题关键词或 4 小时以上 (分类或片长) 至少一样; 标题关键词加 4 小时以上也算 (两条互相独立的证据);
   标题带 リマスター / ノーカット 的不算.
 - **分割版**: 同一清单里 >= 2 部番号前缀相同且连号的作品, 规范化标题开头一大段相同 (拆开后每部只在末尾加出演者名), 并且清单里有一部更早发售的作品,
@@ -38,7 +38,7 @@ __all__ = [
     "normalize_title",
 ]
 
-RULE_VERSION = 1
+RULE_VERSION = 2
 """规则版本: 改了判定规则就加 1, 低于它的作品在下次分类时重判 (人工分类除外)."""
 
 BEST_CATEGORY_IDS = frozenset({6003, 6013, 6608})
@@ -68,6 +68,7 @@ _EXCLUDED = re.compile(r"リマスター|完全ノーカット|ノーカット�
 _BRACKETS = re.compile(r"【[^】]*】|\[[^\]]*\]")
 _NOISE_WORDS = re.compile(r"(?:AI)?リマスター版?|完全ノーカット版?|ノーカット版?")
 _MARKER_PARENS = re.compile(r"[(（](?:BOD|DOD|ブルーレイディスク|数量限定)[)）]", re.IGNORECASE)
+_MASK_CHARS = re.compile(r"[●○◯〇◎◆◇■□▲△▼▽×✕＊*]")
 _NUMBER_VARIANT = re.compile(r"^(?P<pre>TK|DK|K9|R)?(?P<label>[A-Z][A-Z\d]*)-(?P<digits>\d+)(?P<suf>RE)?$")
 
 
@@ -121,6 +122,14 @@ def normalize_title(title: str | None, series_name: str = "") -> str:
         text = text[len(series) :]
     text = _NOISE_WORDS.sub("", text)
     return "".join(ch for ch in text if unicodedata.category(ch)[0] in "LN").casefold()
+
+
+def raw_title_key(title: str | None) -> str:
+    """原始标题的比对键: 只做 NFKC、空白与打码符号 (●○◯×* 等) 规范化, 不去系列名, 不去标点. 没有标题返回空串."""
+    if not title:
+        return ""
+    text = _MASK_CHARS.sub("●", unicodedata.normalize("NFKC", title))
+    return "".join(text.split()).casefold()
 
 
 def _parts(number: str) -> tuple[str, int] | None:
@@ -204,17 +213,28 @@ def _variant_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dic
 
 
 def _d_label_editions(entries: Sequence[KindEntry], norm: dict[str, str]) -> dict[str, KindVerdict]:
-    """同一商品的两种番号写法: 号码数字相同、字母只差结尾的 D (``SHK-612`` / ``SHKD-612``)、标题相同. 后发售的是版本, 同一天的以不带 D 的为版本."""
+    """同一商品的两种番号写法: 号码数字相同、字母只差结尾的 D (``SHK-612`` / ``SHKD-612``)、标题相同. 后发售的是版本, 同一天的以不带 D 的为版本.
+
+    标题相同有两种: 规范化标题 (去掉系列名) 相同且不太短; 或原始标题 (只做 NFKC、空白与打码符号规范化) 完全相同且非空 --
+    系列名占了标题大半时去掉后只剩几个字 (``奴●色のステージ40`` 去系列名后是 ``40``), 太短的规范化标题不能比, 原始标题能比.
+    """
     by_key: dict[tuple[str, int], list[KindEntry]] = {}
     for entry in entries:
         parts = _parts(entry.number)
-        if parts is not None and len(norm[entry.number]) >= _MIN_TITLE:
+        if parts is not None:
             by_key.setdefault((parts[0], parts[1]), []).append(entry)
+
+    def same_title(a: KindEntry, b: KindEntry) -> bool:
+        if len(norm[a.number]) >= _MIN_TITLE and norm[a.number] == norm[b.number]:
+            return True
+        raw = raw_title_key(a.title)
+        return bool(raw) and raw == raw_title_key(b.title)
+
     out: dict[str, KindVerdict] = {}
     for (label, digits), plain in by_key.items():
         for other in by_key.get((label + "D", digits), []):
             for entry in plain:
-                if norm[entry.number] != norm[other.number]:
+                if not same_title(entry, other):
                     continue
                 later, base = (entry, other) if (entry.release or "") >= (other.release or "") else (other, entry)
                 out[later.number] = KindVerdict(

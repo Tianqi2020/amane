@@ -1,10 +1,13 @@
-import { Badge, Button, Group, Table, Text } from "@mantine/core";
+import { Badge, Button, Card, Group, Stack, Table, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useUrlEnum, useUrlPage, useUrlSort } from "@/lib/url-state";
 import { useTranslation } from "react-i18next";
 import {
   adoptCostarRecordMutation,
+  decideCostarGroupMutation,
+  listCostarGroupsOptions,
+  listCostarGroupsQueryKey,
   listCostarRecordsOptions,
   listCostarRecordsQueryKey,
   revokeCostarRecordMutation,
@@ -28,6 +31,97 @@ const STATUS_VALUE = {
   revoked: "revoked",
   withdrawn: "withdrawn",
 } as const;
+
+/** 待审共演按演员归组: 一个名字一个操作, 同名所有待审记录一起采纳或驳回. */
+function CostarGroups() {
+  const { t } = useTranslation(["nfoReviews", "common"]);
+  const queryClient = useQueryClient();
+  const { data } = useQuery(listCostarGroupsOptions());
+  const decide = useMutation({
+    ...decideCostarGroupMutation(),
+    onSuccess: (res) =>
+      notifications.show({
+        message: t("costars.groups.done", { num: res.records }),
+        color: "teal",
+      }),
+    onError: (err) =>
+      notifications.show({
+        message: extractErrorMessage(err, t("common:toast.operationFailed")),
+        color: "red",
+      }),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: listCostarGroupsQueryKey() });
+      void queryClient.invalidateQueries({ queryKey: listCostarRecordsQueryKey() });
+    },
+  });
+  const groups = (data?.items ?? []).filter((g) => g.count > 1);
+  if (groups.length === 0) return null;
+  return (
+    <Card withBorder padding="sm">
+      <Stack gap={6}>
+        <Text size="sm" fw={600}>
+          {t("costars.groups.title", { num: groups.length })}
+        </Text>
+        <Text size="xs" c="dimmed">
+          {t("costars.groups.hint")}
+        </Text>
+        {groups.slice(0, 20).map((group) => (
+          <Group
+            key={group.name}
+            gap={6}
+            py={4}
+            wrap="wrap"
+            style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}
+          >
+            <Text size="sm" fw={600}>
+              {group.name}
+            </Text>
+            <Badge variant="light" color="gray">
+              {t("costars.groups.count", { num: group.count })}
+            </Badge>
+            <Button
+              size="compact-xs"
+              variant="default"
+              loading={decide.isPending}
+              onClick={() => decide.mutate({ body: { name: group.name, action: "adopt" } })}
+            >
+              {t("costars.groups.adoptAll")}
+            </Button>
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="gray"
+              loading={decide.isPending}
+              onClick={() => decide.mutate({ body: { name: group.name, action: "revoke" } })}
+            >
+              {t("costars.groups.revokeAll")}
+            </Button>
+            <Group gap={4}>
+              {group.films.map((film) => (
+                <OriginLink
+                  key={film.record_id}
+                  kind="meta"
+                  id={film.metadata_id}
+                  style={{
+                    color: "var(--mantine-color-anchor)",
+                    fontSize: "var(--mantine-font-size-xs)",
+                  }}
+                >
+                  {film.number}
+                </OriginLink>
+              ))}
+              {group.count > group.films.length && (
+                <Text size="xs" c="dimmed">
+                  {t("costars.groups.more")}
+                </Text>
+              )}
+            </Group>
+          </Group>
+        ))}
+      </Stack>
+    </Card>
+  );
+}
 
 /** 待审条数 (标签页徽标用). */
 export function useCostarPendingCount(): number {
@@ -128,6 +222,7 @@ export function CostarReviews({ film }: { film?: number }) {
   return (
     <ReviewTabLayout
       description={t("costars.hint")}
+      summary={film == null && status === "pending" ? <CostarGroups /> : undefined}
       toggle={
         <EnumToggle
           options={STATUSES}

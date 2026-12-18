@@ -10,7 +10,15 @@ import pytest
 from amane.aggregate import aggregate
 from amane.aggregate.identity import WitnessDecision
 from amane.aggregate.models import AggregatedMetadata, AggregateResult
-from amane.aggregate.special_edition import SPECIAL_EDITION_TAG, apply_special_edition_tag, unfound_special_edition
+from amane.aggregate.special_edition import (
+    COMPILATION_TAG,
+    SPECIAL_EDITION_TAG,
+    SPECIAL_EDITION_VARIANT_TAGS,
+    apply_special_edition_tag,
+    is_compilation,
+    special_edition_variant,
+    unfound_special_edition,
+)
 from amane.crawlers.editions import EditionBasis, EditionKind, EditionRef
 from amane.crawlers.models import FileDuration, MediaMetadata, SearchQuery
 from amane.enums import Language
@@ -69,7 +77,7 @@ async def test_special_edition_site_gives_title_runtime_and_the_tag() -> None:
     result = await aggregate(SearchQuery("SDDE-733", file_duration=_file(164)), crawlers, order)
     meta = result.metadata
     assert (meta.title, meta.runtime) == (_SP_TITLE, 164)
-    assert meta.tags == ["企画", SPECIAL_EDITION_TAG]
+    assert meta.tags == ["企画", SPECIAL_EDITION_TAG, SPECIAL_EDITION_VARIANT_TAGS["dmm"]]
     assert result.excluded_sources == [] and result.held_sources == []
     assert result.raw["dmm"]["edition"]["kind"] == "special"
     assert result.raw["javbus"]["edition"] is None
@@ -91,10 +99,14 @@ async def test_no_tag_for_standard_pick_or_without_edition() -> None:
 
 
 def test_tag_is_not_duplicated_and_follows_the_source_that_gave_the_title() -> None:
-    result = AggregatedMetadata(number="SDDE-733", tags=["企画", SPECIAL_EDITION_TAG], field_sources={"title": "dmm"})
+    result = AggregatedMetadata(
+        number="SDDE-733",
+        tags=["企画", SPECIAL_EDITION_TAG, SPECIAL_EDITION_VARIANT_TAGS["dmm"]],
+        field_sources={"title": "dmm"},
+    )
     special = _film(_SP_TITLE, 164, "2024-08-06", edition=_ref())
     assert apply_special_edition_tag(result, {"dmm": special}) is False
-    assert result.tags == ["企画", SPECIAL_EDITION_TAG]
+    assert result.tags == ["企画", SPECIAL_EDITION_TAG, SPECIAL_EDITION_VARIANT_TAGS["dmm"]]
     # 标题 / 片长不是特典版站给的 (特典版站只在别的字段被用到): 不加.
     other = AggregatedMetadata(number="SDDE-733", field_sources={"title": "javbus", "runtime": "javbus"})
     assert apply_special_edition_tag(other, {"dmm": special, "javbus": _film(_TITLE, 149, "2024-08-06")}) is False
@@ -303,7 +315,7 @@ def test_special_edition_tag_obeys_the_tags_field_blacklist() -> None:
     assert banned.tags == []
     allowed = fresh()
     assert apply_special_edition_tag(allowed, {"dmm": special}, allowed_sites=["dmm", "javbus"]) is True
-    assert allowed.tags == [SPECIAL_EDITION_TAG]
+    assert allowed.tags == [SPECIAL_EDITION_TAG, SPECIAL_EDITION_VARIANT_TAGS["dmm"]]
     free = fresh()
     assert apply_special_edition_tag(free, {"dmm": special}) is True
 
@@ -332,3 +344,84 @@ async def test_concurrent_column_add_is_tolerated(tmp_path: Path, monkeypatch: p
         monkeypatch.setattr(conn, "execute", broken)
         with pytest.raises(store_module.sqlite3.OperationalError):
             await store_module._ensure_appended_columns(conn)
+
+
+@pytest.mark.asyncio
+async def test_special_file_keeps_the_links_and_ids_of_the_standard_sites() -> None:
+    """文件是特典版 (162 分, 对上 MGS 的 160 分): 普通版站 (135 分) 的商品级字段让位, 但它们的来源链接与外部 ID 照留
+    (离线重算 5c81d31618c3: ABF-093 等 150 多部「普通版→特典版」, dmm / 官网链接与 r18dev 外部 ID 整条消失)."""
+
+    def film(title: str, runtime: int, site_url: str, **extra: Any) -> MediaMetadata:
+        return _film(
+            title, runtime, "2024-04-12", source_url=site_url, external_id=site_url.rsplit("/", 1)[-1], **extra
+        )
+
+    standard = ("dmm", "prestige", "r18dev:jp")
+    crawlers = {
+        site: MockCrawler(film("サンプル作品", 135, f"https://{site}.example/p/{site.split(':')[0]}-1"))
+        for site in standard
+    }
+    crawlers["mgstage"] = MockCrawler(film("【おまけ映像付き+25分】サンプル作品", 160, "https://mgstage.example/p/m-1"))
+    crawlers["javbus"] = MockCrawler(film("サンプル作品【おまけ映像付き+25分】", 160, "https://javbus.example/p/j-1"))
+    order = defaultdict(lambda: ["dmm", "prestige", "r18dev:jp", "mgstage", "javbus"])
+    result = await aggregate(SearchQuery("SDDE-733", file_duration=_file(162.2)), crawlers, order)
+    meta = result.metadata
+    assert meta.runtime == 160 and SPECIAL_EDITION_TAG in meta.tags
+    assert set(meta.source_urls) >= {"dmm", "prestige", "mgstage", "javbus"}
+    assert set(meta.external_ids) >= {"dmm", "prestige", "r18dev:jp", "mgstage", "javbus"}
+
+
+def test_demoted_fallback_source_does_not_tag_a_standard_file() -> None:
+    """标题只有降级站 (版次与文件不同的特典版站) 给的: 那是别的站都没值时的兜底, 不说明文件是特典版, 不加标签 (SOE-810 / NSPS-010)."""
+    special = _film(_SP_TITLE, 164, "2024-08-06", edition=_ref())
+    result = AggregatedMetadata(number="SDDE-733", field_sources={"title": "dmm", "runtime": "dmm"})
+    assert apply_special_edition_tag(result, {"dmm": special}, demoted={"dmm"}) is False and result.tags == []
+    assert (
+        apply_special_edition_tag(result, {"dmm": special}, kinds={"dmm": EditionKind.SPECIAL}, demoted={"dmm"})
+        is False
+    )
+    assert apply_special_edition_tag(result, {"dmm": special}, kinds={"dmm": EditionKind.SPECIAL}) is True
+
+
+def _special_result(site: str, title: str = "x", runtime: int | None = None) -> AggregatedMetadata:
+    return AggregatedMetadata(
+        number="ABF-164", title=title, runtime=runtime, field_sources={"title": site, "runtime": site}
+    )
+
+
+def _fetched(site: str) -> dict[str, MediaMetadata | None]:
+    return {site: MediaMetadata(number="ABF-164", title="x", edition=_ref())}
+
+
+@pytest.mark.parametrize(
+    ("site", "variant"), [("mgstage", "mgs"), ("dmm", "dmm"), ("r18dev:jp", "dmm"), ("prestige", None)]
+)
+def test_special_edition_variant_follows_the_site_that_gave_the_title(site: str, variant: str | None) -> None:
+    """MGS 独有的特典、DMM 的特典版分开记; 片商官网等别的站只有「特典版」."""
+    result = _special_result(site)
+    assert special_edition_variant(result) == variant
+    assert apply_special_edition_tag(result, _fetched(site)) is True
+    expected = [SPECIAL_EDITION_TAG] + ([SPECIAL_EDITION_VARIANT_TAGS[variant]] if variant else [])
+    assert result.tags == expected
+
+
+@pytest.mark.parametrize(
+    ("title", "runtime", "expected"),
+    [
+        ("ベスト 総集編 4時間", 280, True),  # 关键词 + 4 小时以上
+        ("美少女 傑作選", 120, False),  # 只有关键词
+        ("普通の作品", 300, False),  # 只有片长
+        ("リマスター 総集編", 300, False),  # 重制版不算合集
+        (None, 300, False),
+    ],
+)
+def test_compilation_needs_keyword_and_four_hours(title: str | None, runtime: int, expected: bool) -> None:
+    assert is_compilation(title, runtime) is expected
+
+
+def test_compilation_tag_is_added_without_special_edition() -> None:
+    result = _special_result("dmm", title="ベスト総集編 8時間", runtime=480)
+    assert apply_special_edition_tag(result, {"dmm": MediaMetadata(number="ABF-164", title="x")}) is True
+    assert result.tags == [COMPILATION_TAG]
+    plain = _special_result("dmm", title="ふつうの作品", runtime=480)
+    assert apply_special_edition_tag(plain, {"dmm": MediaMetadata(number="ABF-164", title="x")}) is False

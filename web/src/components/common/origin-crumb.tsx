@@ -8,7 +8,7 @@ interface OriginCrumbProps {
   /** 详情页收到的 `from` (已由路由 schema 校验过一次, 这里再校验). */
   from: string | undefined;
   /** 没有来处时的固定入口. */
-  fallbackTo: "/meta" | "/actors" | "/catalog";
+  fallbackTo: "/meta" | "/actors" | "/catalog" | "/libraries";
   fallbackLabel: string;
 }
 

@@ -18,6 +18,7 @@ from datetime import date
 from statistics import median
 
 from ..crawlers.editions import (
+    EditionBasis,
     EditionKind,
     cid_edition_kind,
     image_cid,
@@ -125,6 +126,13 @@ def _reissue_by_suffix_and_date(key: str, snapshots: Mapping[str, MediaMetadata]
     return late_enough_for_reissue(own, others)
 
 
+def _own_release_is_early(data: MediaMetadata, earliest: date) -> bool:
+    """快照自己声明的配信日并不比同作品最早的实体日晚一年: 它的实体日只是同一商品后来出的 DVD (DMM 的 DVD 页同时给配信日与实体日),
+    不是再版 (GAJK-001 / MDBK-222 / PKPD-035: 配信 2022、DVD 2023~2025, 内容与片长同原版)."""
+    digital = parse_date(data.release_digital)
+    return digital is not None and (digital - earliest).days < LATE_RELEASE_DAYS
+
+
 def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionKind]:
     """各快照 (缓存键) 的版次."""
     kinds: dict[str, EditionKind] = {}
@@ -135,6 +143,11 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
         own = source_edition(data.edition)
         if own is not None and own.kind is not EditionKind.STANDARD:
             kind = own.kind
+        elif own is not None and own.basis is EditionBasis.FILE_DURATION:
+            # 来源自己按文件实测片长挑中了这个普通版商品 (r18dev 的 edition_lookup): 它就是与文件吻合的那一版, 不再拿去与别的快照比片长
+            # (两派片长各占一半时, 比中位数会把普通版也判成分割版, 文件就找不到同版次的快照, NSPS-010)
+            kinds[key] = EditionKind.STANDARD
+            continue
         if kind is None:
             kind = marker_kind(data.title)
             if kind is EditionKind.BLURAY and key.split(":", 1)[0] not in _PRODUCT_PAGE_SITES:
@@ -172,7 +185,11 @@ def snapshot_kinds(snapshots: Mapping[str, MediaMetadata]) -> dict[str, EditionK
         if kind is EditionKind.STANDARD and earliest is not None and len(unmarked) >= 3:
             # 只拿实体日比实体日: 配信日比实体日晚几年是老片的常态, ``release`` 没声明种类 (javbus 是配信口径), 都不参与.
             day = parse_date(data.release_physical)
-            if day is not None and (day - earliest).days >= LATE_RELEASE_DAYS:
+            if (
+                day is not None
+                and (day - earliest).days >= LATE_RELEASE_DAYS
+                and not _own_release_is_early(data, earliest)
+            ):
                 kind = EditionKind.REISSUE
         kinds[key] = kind
     return kinds
