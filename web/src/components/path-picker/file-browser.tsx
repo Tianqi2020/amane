@@ -30,11 +30,17 @@ import { listRootsOptions } from "@/client/@tanstack/react-query.gen";
 import type { FileItem } from "@/client/types.gen";
 import { HintedActionIcon } from "@/components/common/hinted-action-icon";
 import { useFileList } from "@/hooks/use-files";
+import { extractErrorMessage } from "@/lib/api-error";
 import { canonicalAncestor, splitCanonicalPath } from "@/lib/canonical-path";
 import { RootsSidebar } from "./roots-sidebar";
 
 /** (fork) 虚拟位置「此电脑」: 列出全部盘符, 不请求 /files. */
 const COMPUTER = "::computer";
+
+/** 比较用的路径写法: 斜杠统一、去尾斜杠、不分大小写 (放行判断与服务端一样按前缀). */
+function pathKey(p: string): string {
+  return p.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+}
 
 interface FileBrowserProps {
   /** 起始浏览路径 (仅作首次请求起点; 渲染由服务端规范 path 驱动). */
@@ -74,7 +80,8 @@ export function FileBrowser({
     show_hidden: showHidden,
     enabled: !atComputer,
   });
-  const { data: roots } = useQuery({ ...listRootsOptions(), enabled: showRoots || atComputer });
+  // 放行范围也用它判断 (向上、面包屑), 所以总是取.
+  const { data: roots } = useQuery(listRootsOptions());
   // (fork) 资源管理器式的后退 / 前进: 记的是导航前所在的规范位置.
   const [backStack, setBackStack] = useState<string[]>([]);
   const [forwardStack, setForwardStack] = useState<string[]>([]);
@@ -122,12 +129,27 @@ export function FileBrowser({
     jump(next);
   };
 
-  /** 上一级: 盘符根 / UNC 共享根 / POSIX 根再往上是「此电脑」. */
+  /** 能否浏览: 在放行的盘或放行的文件夹里. 盘符列表还没取到时不拦, 交给服务端判. */
+  const allowedRoots = roots
+    ? [
+        ...roots.drives.filter((d) => d.allowed).map((d) => pathKey(d.path)),
+        ...(roots.allowed_dirs ?? []).map((d) => pathKey(d.path)),
+      ]
+    : null;
+  const browsable = (location: string): boolean => {
+    if (allowedRoots === null) return true;
+    const key = pathKey(location);
+    return allowedRoots.some((r) => key === r || key.startsWith(`${r}/`));
+  };
+
+  /** 上一级: 盘符根 / UNC 共享根 / POSIX 根再往上是「此电脑」; 上一级没有放行时也直接回「此电脑」. */
   const parentOf = (location: string): string | null => {
     if (location === COMPUTER) return null;
     const p = splitCanonicalPath(location);
     if (!p.root) return null;
-    return p.segments.length > 0 ? canonicalAncestor(p, p.segments.length - 1) : COMPUTER;
+    if (p.segments.length === 0) return COMPUTER;
+    const parent = canonicalAncestor(p, p.segments.length - 1);
+    return browsable(parent) ? parent : COMPUTER;
   };
   const upTarget = parentOf(here);
 
@@ -326,6 +348,19 @@ export function FileBrowser({
             return null;
           }
           const targetPath = canonicalAncestor(parts, index);
+          if (!browsable(targetPath)) {
+            // 没放行的上级: 只显示, 不能点.
+            return (
+              <Group key={targetPath} gap={2} wrap="nowrap" style={{ flexShrink: 0 }}>
+                <IconChevronRight size={12} style={{ flexShrink: 0, opacity: 0.6 }} />
+                <Tooltip label={t("nav.notAllowedAncestor")}>
+                  <Text size="sm" c="dimmed" px={4} style={{ opacity: 0.5, whiteSpace: "nowrap" }}>
+                    {row}
+                  </Text>
+                </Tooltip>
+              </Group>
+            );
+          }
           return (
             <Group key={targetPath} gap={2} wrap="nowrap" style={{ flexShrink: 0 }}>
               <IconChevronRight size={12} style={{ flexShrink: 0, opacity: 0.6 }} />
@@ -433,9 +468,7 @@ export function FileBrowser({
             >
               <Alert color="red" variant="light">
                 <Group gap="sm" wrap="nowrap">
-                  <Text size="sm">
-                    {error instanceof Error ? error.message : JSON.stringify(error)}
-                  </Text>
+                  <Text size="sm">{extractErrorMessage(error, t("nav.loadFailed"))}</Text>
                   <Button variant="subtle" size="compact-xs" onClick={() => refetch()}>
                     {t("common:actions.retry")}
                   </Button>

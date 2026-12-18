@@ -17,6 +17,8 @@
     "back": "Back",
     "forward": "Forward",
     "up": "Up one level",
-    "computer": "This PC"
+    "computer": "This PC",
+    "notAllowedAncestor": "This level is not allowed for browsing",
+    "loadFailed": "Failed to read the folder"
   }
 }

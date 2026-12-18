@@ -17,6 +17,8 @@
     "back": "后退",
     "forward": "前进",
     "up": "上一级",
-    "computer": "此电脑"
+    "computer": "此电脑",
+    "notAllowedAncestor": "这一级没有放行, 不能浏览",
+    "loadFailed": "读取文件夹失败"
   }
 }
