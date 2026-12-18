@@ -16,12 +16,13 @@ class CastRosterCache:
     def __init__(self, repo: Repository, ttl: float = CAST_ROSTER_TTL) -> None:
         self._repo = repo
         self._ttl = ttl
-        self._keys: frozenset[str] = frozenset()
+        self._keys: dict[str, frozenset[int]] = {}
         self._loaded_at: float | None = None
 
-    async def keys(self) -> frozenset[str]:
+    async def keys(self) -> dict[str, frozenset[int]]:
+        """库里已有演员名 / 别名的比对键 -> 实体 id."""
         now = time.monotonic()
         if self._loaded_at is None or now - self._loaded_at > self._ttl:
-            self._keys = await self._repo.actor_match_keys()
+            self._keys = await self._repo.actor_match_entities()
             self._loaded_at = now
         return self._keys
