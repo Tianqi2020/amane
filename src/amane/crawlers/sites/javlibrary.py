@@ -55,9 +55,10 @@ _DETAIL_PAGE_KEEP = 8
 class JavLibraryCrawler(Crawler):
     @property
     def _detail_pages(self) -> dict[str, str]:
-        pages = self.__dict__.get("_detail_pages_store")
+        pages: dict[str, str] | None = vars(self).get("_detail_pages_store")
         if pages is None:
-            pages = self.__dict__["_detail_pages_store"] = {}
+            pages = {}
+            setattr(self, "_detail_pages_store", pages)  # noqa: B010
         return pages
 
     @classmethod
