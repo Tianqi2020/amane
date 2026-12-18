@@ -4,6 +4,7 @@
 只写第二层 ``lineage.db`` 里的 ``recompute_runs`` / ``recompute_results`` (见 ``lineage/recompute.py``). 采用重算结果走 ``ScrapePayload(offline=True)`` 的普通刮削.
 
 按影片 id 升序分批; 每批结束写一次结果与进度 (含 ``last_id``), 取消 / 中断后用 ``run_id`` 续跑; 单部片失败只记 ``failed``, 不影响其它.
+(fork) 批内同时跑 ``concurrency`` 部 (沙盒、模型闸门、记录器都是 ContextVar, 各部互不串); 结果按 id 顺序落表, 游标仍只在整批落表后推进.
 """
 
 from __future__ import annotations
@@ -111,24 +112,32 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
         await self.report_progress(int(counts["done"]), total, "recompute")
         state = "done"
         try:
+            # 调模型时最多同时 2 部, 免得一下子把本机翻译服务压满
+            gate = asyncio.Semaphore(min(payload.concurrency, 2) if payload.allow_model_calls else payload.concurrency)
+            pacer = _Pacer(payload.max_per_second)
             for start in range(0, len(ids), payload.batch):
-                rows = []
                 rules = await self._repo.load_facet_rules()  # 名字规整预演用的规则, 一批只读一次
+                chunk = ids[start : start + payload.batch]
+
+                async def run_one(metadata_id: int, rules: RulesByKind | None = rules) -> dict[str, Any]:
+                    async with gate:
+                        await pacer.wait()
+                        return await self._one(metadata_id, payload, sources, rating_cfg, run_id, rules)
+
+                # 等同批每一部都结束再处理异常: 不让某一部自己抛出时其余几部留在后台接着跑
+                results = await asyncio.gather(*(run_one(i) for i in chunk), return_exceptions=True)
+                if errors := [r for r in results if isinstance(r, BaseException)]:
+                    raise next((e for e in errors if isinstance(e, asyncio.CancelledError)), errors[0])
+                rows: list[dict[str, Any]] = [r for r in results if not isinstance(r, BaseException)]
                 pending: Counter[str] = Counter()
-                batch_last = last_id
-                for metadata_id in ids[start : start + payload.batch]:
-                    began = time.monotonic()
-                    row = await self._one(metadata_id, payload, sources, rating_cfg, run_id, rules)
-                    rows.append(row)
+                for row in rows:
                     pending[row["status"]] += 1
                     pending["done"] += 1
                     for name in _loads(row["changed_fields"]):
                         pending[f"field:{name}"] += 1
                     for name in _loads(row["blocked_side_effects"]):
                         pending[f"blocked:{name}"] += 1
-                    batch_last = metadata_id
-                    # 限速是「每秒最多几部」: 只补足这一部没用满的时间; 一部本身就超过间隔时只让出一下事件循环, 不再白等.
-                    await asyncio.sleep(max(0.0, 1 / payload.max_per_second - (time.monotonic() - began)))
+                batch_last = chunk[-1] if chunk else last_id
                 await asyncio.shield(store_api.save_results(lineage, rows))
                 counts.update(pending)  # 结果落表之后才推进计数与游标
                 last_id = batch_last
@@ -258,6 +267,22 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 status="failed",
                 error=f"{type(exc).__name__}: {exc}"[:500],
             )
+
+
+class _Pacer:
+    """限速是「每秒最多几部」: 各部的开始时刻至少相隔 ``1 / per_second``; 一部本身就慢于间隔时不白等."""
+
+    def __init__(self, per_second: int) -> None:
+        self._interval = 1 / per_second
+        self._next = 0.0
+        self._lock = asyncio.Lock()
+
+    async def wait(self) -> None:
+        async with self._lock:
+            now = time.monotonic()
+            delay = self._next - now
+            self._next = max(now, self._next) + self._interval
+        await asyncio.sleep(max(0.0, delay))
 
 
 def _loads(text: str) -> list[str]:

@@ -871,6 +871,12 @@ class RecomputePayload(BaseModel):
         default=False, description="允许调用模型 (翻译 / 裁决); 默认不调, 需要模型的字段只记「需要模型」"
     )
     max_per_second: int = Field(default=10, ge=1, le=200, description="每秒最多重算这么多部")
+    concurrency: int = Field(
+        default=4,
+        ge=1,
+        le=16,
+        description="(fork) 同时重算几部: 一部的大部分时间在等数据库读数, 几部交错跑能把等待叠起来; 1 = 一部接一部. 允许调模型时最多 2",
+    )
     batch: int = Field(default=200, ge=1, le=2000, description="每批部数; 每批结束写一次进度与结果")
     run_id: str | None = Field(default=None, description="续跑: 沿用这次运行的编号与计数, 从它记下的位置接着做")
     after_id: int | None = Field(default=None, description="只做 id 大于它的影片 (续跑时缺省取这次运行记下的 last_id)")
