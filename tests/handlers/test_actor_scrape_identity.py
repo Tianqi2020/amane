@@ -150,7 +150,7 @@ async def test_two_independent_groups_in_conflict_keep_stored_value_and_leave_a_
 
 
 async def test_copying_sites_do_not_outvote_an_independent_source(repo: Repository) -> None:
-    """avbase 与 wikipedia 一致只算一票, 与 minnano 打平 (库内值来源不明不算票): 按来源顺序取 minnano, 记已结案."""
+    """avbase 与 wikipedia 一致只算一票 (且都是低可信档), minnano 是高可信档: 采用 minnano, 低档的另一个年份差得远, 记一行待审."""
     actor_id = await _actor_with_films(repo, "Alice", ["AAA-001"])
     await _scrape(
         repo,
@@ -166,8 +166,8 @@ async def test_copying_sites_do_not_outvote_an_independent_source(repo: Reposito
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert (review.field, review.status, review.resolution) == (
         "birthday",
-        ActorFieldReviewStatus.RESOLVED,
-        "auto_priority",
+        ActorFieldReviewStatus.PENDING,
+        None,
     )
 
 
@@ -242,7 +242,8 @@ async def test_suspect_source_is_recorded(repo: Repository) -> None:
     )
     assert await repo.get_actor_aliases(actor_id) == ["蕾"]
     (review,) = await repo.list_actor_field_reviews(actor_id=actor_id)
-    assert review.field == "source:minnano" and review.kind is ActorFieldReviewKind.SUSPECT
+    # 生日分档后 minnano (高可信档) 不再是表决的输家, 不判「疑似错人」; 页面主名没有佐证照样整条不用, 记「未核实」
+    assert review.field == "source:minnano" and review.kind is ActorFieldReviewKind.UNVERIFIED
 
 
 async def test_unvouched_source_is_recorded_and_not_used(repo: Repository) -> None:

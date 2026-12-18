@@ -90,14 +90,14 @@ def _raw(*sites: str) -> dict[str, dict[str, object]]:
 
 
 async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> None:
-    actor_id = await _actor(repo, "甲", birthday="1980-01-01", raw=_raw("minnano", "javdb", "avbase"))
+    actor_id = await _actor(repo, "甲", birthday="1980-01-01", raw=_raw("minnano", "javdb", "av_league"))
     await repo.replace_actor_field_reviews(
         actor_id,
         [
             ActorFieldReviewDraft(
                 "birthday",
                 ActorFieldReviewKind.CONFLICT,
-                {"1980-01-01": ["minnano"], "1990-05-05": ["javdb", "avbase"]},
+                {"1980-01-01": ["minnano"], "1990-05-05": ["javdb", "av_league"]},
                 "1980-01-01",
                 "冲突",
             )
@@ -109,11 +109,11 @@ async def test_conflict_majority_is_adopted_and_resolved(repo: Repository) -> No
     assert result.applied == {"auto": 1}
     (row,) = await repo.list_actor_field_reviews(actor_id=actor_id)
     assert (row.status, row.resolution) == (ActorFieldReviewStatus.RESOLVED, "auto_majority")
-    assert row.candidates == {"1980-01-01": ["minnano"], "1990-05-05": ["javdb", "avbase"]}  # 各方候选保留
+    assert row.candidates == {"1980-01-01": ["minnano"], "1990-05-05": ["javdb", "av_league"]}  # 各方候选保留
     actor = await repo.get_actor(actor_id)
     assert (
-        actor is not None and actor.birthday == "1990-05-05" and actor.field_sources["birthday"] == "avbase"
-    )  # 默认资料来源顺序里 avbase 在 javdb 前
+        actor is not None and actor.birthday == "1990-05-05" and actor.field_sources["birthday"] == "av_league"
+    )  # 默认资料来源顺序里 av_league 在 javdb 前
     await assert_no_forbidden_tasks(repo)
 
 

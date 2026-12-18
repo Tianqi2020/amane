@@ -714,6 +714,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     "unmask.lexicon_auto": (f"{_UNMASK}::test_options",),
     "unmask.maker_masks": (f"{_UNMASK}::test_options",),
     "unmask.minor_words": (f"{_UNMASK}::test_minor_words",),
+    "actor_scraping.birthday_source_tiers": (
+        "tests/aggregate/test_birthday_tiers.py::test_same_tier_uses_majority_and_tiers_are_configurable",
+    ),
     "unmask.tags": (f"{_SCRAPER}::TestScrapeUnmask::test_restores_censored_tags",),
     "unmask.tag_exclude_sources": (f"{_SCRAPER}::TestScrapeUnmask::test_tag_exclude_sources_and_skip_decision",),
 }

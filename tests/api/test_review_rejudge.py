@@ -214,7 +214,7 @@ async def test_undo_actor_field_auto_restores_actor_value_too(
     [actor] = await repo.get_actors_by_names(["甲"])
     assert actor.id is not None
     actor.birthday = "1980-01-01"
-    actor.raw = {s: {"name": "x"} for s in ("minnano", "javdb", "avbase")}
+    actor.raw = {s: {"name": "x"} for s in ("minnano", "javdb", "av_league")}
     await repo.save_actor(actor)
     await repo.replace_actor_field_reviews(
         actor.id,
@@ -222,7 +222,7 @@ async def test_undo_actor_field_auto_restores_actor_value_too(
             ActorFieldReviewDraft(
                 "birthday",
                 ActorFieldReviewKind.CONFLICT,
-                {"1980-01-01": ["minnano"], "1990-05-05": ["javdb", "avbase"]},
+                {"1980-01-01": ["minnano"], "1990-05-05": ["javdb", "av_league"]},
                 "1980-01-01",
                 "冲突",
             )

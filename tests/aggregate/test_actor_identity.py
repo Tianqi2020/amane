@@ -862,19 +862,19 @@ class TestJavdatabaseBirthdayConflict:
     def test_library_from_a_site_that_spoke_again_is_not_a_vote(self) -> None:
         """库内值的来源站本次又给出了这个字段的值 (同来源组也算): 库内值不多算一票; 该站没给这个字段时仍算."""
         again: dict[str, ActorMetadata | None] = {
-            "javdatabase": ActorMetadata(name="X", birthday="1992-02-02"),
+            "avbase": ActorMetadata(name="X", birthday="1992-02-02"),
             "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
         }
-        lib = {"birthday": LibraryValue("1990-01-01", "javdatabase")}
-        res = resolve_site_results(again, FilmRefs(), display_name="X", order=self.ORDER_JDB, library=lib)
+        lib = {"birthday": LibraryValue("1990-01-01", "avbase")}
+        res = resolve_site_results(again, FilmRefs(), display_name="X", order=["minnano", "avbase"], library=lib)
         assert (
             res.votes["birthday"].tiebreak == "priority" and res.votes["birthday"].winner == "1990-01-01"
         )  # minnano 先
         silent: dict[str, ActorMetadata | None] = {
-            "javdatabase": ActorMetadata(name="X", hip=90),
+            "avbase": ActorMetadata(name="X", hip=90),
             "minnano": ActorMetadata(name="X", birthday="1990-01-01"),
         }
-        res2 = resolve_site_results(silent, FilmRefs(), display_name="X", order=self.ORDER_JDB, library=lib)
+        res2 = resolve_site_results(silent, FilmRefs(), display_name="X", order=["minnano", "avbase"], library=lib)
         assert res2.votes["birthday"].candidates == {"1990-01-01": ("minnano", "库内")}
 
     def test_page_name_tiebreak_is_ignored_only_when_the_library_value_is_in_the_tie(self) -> None:
