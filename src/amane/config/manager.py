@@ -23,6 +23,7 @@ from sqlalchemy.engine import make_url
 
 from ..crawlers.actor.profile_order import default_profile_sites  # (fork)
 from ..crawlers.actor.sites.wikipedia import WIKI_LANGUAGES
+from ..crawlers.editions import EditionKind  # (fork) 版本登记表
 from ..crawlers.site_roles import (
     ACTOR_IMAGE_SITES,
     ACTOR_PROFILE_SITES,
@@ -2736,6 +2737,81 @@ class ReviewsConfig(SettingsModel):
     )
 
 
+class ReleaseService(StrEnum):
+    """(fork) 商品所在的柜台: DMM 配信 / 通販 / 租赁."""
+
+    DIGITAL = "digital"
+    MONO = "mono"
+    RENTAL = "rental"
+
+
+class ReleaseVersionCategory(BaseModel):
+    """(fork) 一种影片版本. 三个条件都留空 = 只能手动选; 填了的条件同时满足的来源商品才算这个版本."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(default="", min_length=1, description="版本名称 (影片详情页显示与手动选择用, 不能重名)")
+    sites: list[SiteName] = Field(default_factory=list, description="来源站: 商品来自这些站才算 (留空 = 不限站)")
+    services: list[ReleaseService] = Field(
+        default_factory=list, description="柜台: 配信 (digital) / 通販 (mono) / 租赁 (rental) (留空 = 不限)"
+    )
+    kinds: list[EditionKind] = Field(
+        default_factory=list,
+        description="版次: standard 普通版 / packaging 包装版 / special 特典版 / split 分割版 / remaster 重制版 / reissue 再版 / bluray 蓝光版 / rental 租赁版 (留空 = 不限)",
+    )
+
+
+_DMM_SITES: list[SiteName] = [SiteName.DMM, SiteName.R18DEV, SiteName.WAYBACK_DMM]
+_STANDARD_KINDS = [EditionKind.STANDARD, EditionKind.PACKAGING]
+
+
+def _default_release_versions() -> list[ReleaseVersionCategory]:
+    def cat(
+        name: str,
+        sites: list[SiteName] | None = None,
+        services: list[ReleaseService] | None = None,
+        kinds: list[EditionKind] | None = None,
+    ) -> ReleaseVersionCategory:
+        return ReleaseVersionCategory(name=name, sites=sites or [], services=services or [], kinds=kinds or [])
+
+    return [
+        cat("DMM 数字版", _DMM_SITES, [ReleaseService.DIGITAL], _STANDARD_KINDS),
+        cat("DVD", _DMM_SITES, [ReleaseService.MONO], _STANDARD_KINDS),
+        cat("蓝光", kinds=[EditionKind.BLURAY]),
+        cat("DMM AI 重制版", _DMM_SITES, kinds=[EditionKind.REMASTER]),
+        cat("DMM 特典版", _DMM_SITES, kinds=[EditionKind.SPECIAL]),
+        cat("MGSTAGE", [SiteName.MGSTAGE, SiteName.WAYBACK_MGSTAGE], kinds=_STANDARD_KINDS),
+        cat("MGSTAGE 特典版", [SiteName.MGSTAGE, SiteName.WAYBACK_MGSTAGE], kinds=[EditionKind.SPECIAL]),
+        cat("租赁版", kinds=[EditionKind.RENTAL]),
+        cat("分割版", kinds=[EditionKind.SPLIT]),
+        cat("再版", kinds=[EditionKind.REISSUE]),
+        cat("DOD"),
+    ]
+
+
+class ReleaseVersionsConfig(SettingsModel):
+    """(fork) 影片版本 (DMM 数字版、DVD、蓝光、MGSTAGE 特典版...): 只在影片详情显示与手动选择, 不写进 NFO."""
+
+    categories: list[ReleaseVersionCategory] = Field(
+        default_factory=_default_release_versions,
+        description=(
+            "版本登记表, 按顺序匹配: 与文件片长吻合的来源商品里, 排在前面的版本先认; 片长相同分不出时取靠前的, 其余列为「也可能是」. "
+            "条件都留空的版本 (如 DOD) 只能在影片详情里手动选"
+        ),
+    )
+
+    @field_validator("categories")
+    @classmethod
+    def _unique_names(cls, value: list[ReleaseVersionCategory]) -> list[ReleaseVersionCategory]:
+        names = [item.name.strip() for item in value]
+        if not all(names):
+            raise ValueError("版本名称不能为空")
+        duplicated = sorted({name for name in names if names.count(name) > 1})
+        if duplicated:
+            raise ValueError(f"版本名称重复: {', '.join(duplicated)}")
+        return [item.model_copy(update={"name": item.name.strip()}) for item in value]
+
+
 class FileMarksConfig(SettingsModel):
     """(fork) 更新模式的自动「更新文件标记」: 扫描发现已整理影片的生效中字值变了, 就排一个任务就地校正 NFO 与 poster / thumb 角标."""
 
@@ -3291,6 +3367,7 @@ class HotSettings(SettingsModel):
     forum: ForumConfig = Field(default_factory=ForumConfig)  # (fork)
     file_marks: FileMarksConfig = Field(default_factory=FileMarksConfig)  # (fork)
     reviews: ReviewsConfig = Field(default_factory=ReviewsConfig)  # (fork)
+    release_versions: ReleaseVersionsConfig = Field(default_factory=ReleaseVersionsConfig)  # (fork)
     plugins: dict[str, PluginConfig] = Field(default_factory=dict, json_schema_extra={"x-hidden": True})
 
     @classmethod

@@ -115,7 +115,7 @@ Fix #34
 
 堆叠内的 PR 不能逐个 `gh pr merge` (GitHub 拒绝); 用 `gh stack merge [<PR 号>] --yes --squash` 一次合入, 整批原子, 每个 PR 各留一个 squash 提交. `gh stack` 的本地跟踪在 rebase / force-push 之后可能失效 (报 `not part of a stack`), 此时改用 PR 号.
 
-自下而上合入: 下层合入后上层 PR 的 base 自动改指 main; 未自动改指时, 删除已合入的远程分支即可. 随后把上层的剩余提交重基到新 main (`git rebase --onto origin/main <下层旧 tip>`), 并按 Alembic 一节与 `just generate` 重新核对迁移与生成物.
+自下而上合入: 下层合入后上层 PR 的 base 自动改指 main; 未自动改指时, 删除已合入的远程分支即可. 随后把上层的剩余提交重基到新 main (`git rebase --onto origin/main <下层旧 tip>`), 并按 Alembic 一节重新核对迁移.
 
 ## Alembic
 

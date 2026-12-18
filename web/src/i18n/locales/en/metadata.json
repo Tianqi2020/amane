@@ -1023,5 +1023,16 @@
       "worksNotFound": "FC2CMADB has no page for this performer",
       "worksNoField": "The FC2CMADB page has no work list (the site may have changed)"
     }
+  },
+  "releaseVersion": {
+    "label": "Release",
+    "auto": "Auto: {{name}}",
+    "autoUnknown": "Auto: unknown",
+    "alternatives": "Could also be: {{names}}",
+    "missing": "This version is no longer in the registry",
+    "note": "Choosing a version that matches a source product switches the runtime to that product and locks it; switching back to auto keeps the runtime. Not written to NFO",
+    "manual": "Manual",
+    "saved": "Changed to \"{{name}}\"",
+    "cleared": "Back to auto detection"
   }
 }

@@ -1,13 +1,16 @@
 """来源追溯 (第二层): 库值来自哪个站、那个站当时被判成什么; 一键重刮可疑站; 影片详情的字段来源."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Annotated, Any
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 
+from ...aggregate.disagreement import edition_group, stored_row_in_scope  # (fork) 比对记录按版次复核
+from ...aggregate.edition_decision import EditionFacts, decide
 from ...db.models import TaskType
+from ...db.repository import Repository
 from ...enums import MetadataField
 from ...handlers import LineageBackfillPayload, ScrapePayload
 from ...lineage import append_only as ao
@@ -17,6 +20,8 @@ from ...lineage.site_gaps import GAP_STATES, list_site_gaps
 from ...lineage.store import DISAGREEMENTS, JUDGMENTS, VALUES, VERDICTS, payload_sha256
 from ...lineage.trace import TraceQuery, selfcheck, trace
 from ...parsing import ContentType
+from ...release_version.detect import usable_snapshots
+from ...release_version.service import load_file_facts
 from ...scheduler.interactive import interactive_priority
 from ..deps import ConfigDep, RepoDep, RuntimeDep
 from ..models.lineage import (
@@ -292,15 +297,27 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
                 )
             )
     disagreements = []
+    scope = await _disagreement_scope(repo, metadata_id, raw)
     for row in await ao.current_rows(conn, DISAGREEMENTS, key):
         majority = _loads(row["majority"])
         sites = majority.get("sites", []) if isinstance(majority, dict) else []
+        values_by_site = _loads(row["values_by_site"]) or {}
+        if not stored_row_in_scope(
+            row["field"],
+            row["chosen_source"],
+            values_by_site if isinstance(values_by_site, dict) else {},
+            sites,
+            group_of_site=scope.group_of_site,
+            demoted_sites=scope.demoted_sites,
+            file_minutes=scope.file_minutes,
+        ):
+            continue
         disagreements.append(
             LineageDisagreement(
                 field=row["field"],
                 chosen_source=row["chosen_source"],
                 majority=majority,
-                values=_loads(row["values_by_site"]) or {},
+                values=values_by_site,
                 candidate_sites=[s for s in sites if site_state(raw.get(s)) not in BARRED_STATES],
             )
         )
@@ -312,6 +329,30 @@ async def lineage_movie(metadata_id: int, repo: RepoDep, runtime: RuntimeDep) ->
         issues=issues,
         disagreements=disagreements,
     )
+
+
+@dataclass(frozen=True)
+class _DisagreementScope:
+    group_of_site: dict[str, str]
+    demoted_sites: set[str]
+    file_minutes: float | None
+
+
+async def _disagreement_scope(repo: Repository, metadata_id: int, raw: dict[str, Any]) -> _DisagreementScope:
+    """按现行快照与用户文件重算各站版次分组与降级的站 (``edition_decision.decide``), 供旧比对记录复核."""
+    facts = await load_file_facts(repo, metadata_id)
+    snapshots = usable_snapshots(raw)
+    decision = decide(snapshots, EditionFacts(seconds=facts.seconds, height=facts.height, name=facts.name))
+    group_of_site: dict[str, str] = {}
+    demoted_sites: set[str] = set()
+    for snapshot_key in snapshots:
+        site = snapshot_key.split(":", 1)[0]
+        if site in group_of_site:
+            continue
+        group_of_site[site] = edition_group(decision.kinds.get(snapshot_key))
+        if snapshot_key in decision.demoted:
+            demoted_sites.add(site)
+    return _DisagreementScope(group_of_site, demoted_sites, facts.seconds / 60 if facts.seconds else None)
 
 
 def _loads(text: str | None) -> Any:

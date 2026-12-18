@@ -8,7 +8,9 @@ from amane.crawlers.work_editions import (
     FORM_DOD,
     FORM_EC,
     FORM_LIMITED,
+    FORM_OTHER,
     FORM_RENTAL,
+    FORM_VERTICAL,
     CatalogEntry,
     classify_editions,
     editions_of,
@@ -99,6 +101,69 @@ def test_rental_needs_corroboration_and_does_not_hit_r_labels() -> None:
     assert classify_editions([_e("RSDMU-931", "1rsdmu931r", "同标题"), _e("SDMU-999", "1sdmu999", "同标题")]) == {}
     # 同标题的作品就是基础番号本身 (基础在清单里) 或同基础的另一租赁版: 是旁证
     found = classify_editions([_e("RSDMU-931", "1rsdmu931r", "同标题"), _e("RSDMU-931B", "2rsdmu931r", "同标题")])
-    assert sorted(e.base for e in found.values()) == ["SDMU-931", "SDMU-931"]
+    assert sorted(e.base or "" for e in found.values()) == ["SDMU-931", "SDMU-931"]
     normal = [_e("ROYD-353", "royd00353", "t"), _e("OYD-353", "oyd00353", "t"), _e("RKI-726", "rki00726", "u")]
     assert classify_editions(normal) == {}
+
+
+BASE_TITLE = "人妻の秘密の午後を描いた長めの作品名"
+
+
+@pytest.mark.parametrize(
+    ("variant", "base", "form"),
+    [
+        # 前缀多出的限定商品: 标题与基础作品同名或接着赠品说明
+        (_e("FTKTABW-294", "ftktabw294", f"【FANZA限定】{BASE_TITLE} 特典DVD付き"), "ABW-294", FORM_LIMITED),
+        (_e("ZTKTABW-294", "ztktabw294", f"【数量限定】{BASE_TITLE}"), "ABW-294", FORM_LIMITED),
+        # tk 拆法会得到 TABW: 清单里有更短的已知字母段时以它为准
+        (_e("TKTABW-294", "tktabw294", f"【FANZA限定】{BASE_TITLE}"), "ABW-294", FORM_LIMITED),
+        (_e("D1ABW-294", "d1abw294", BASE_TITLE), "ABW-294", FORM_OTHER),
+        (_e("ABW-294TK1", "abw294tk1", f"【数量限定】{BASE_TITLE}"), "ABW-294", FORM_LIMITED),
+        (_e("ABW-294B", "abw294b", f"{BASE_TITLE}（Ultra HD Blu-ray）"), "ABW-294", FORM_BLURAY),
+        (_e("TABW-294", "tabw294", f"【スマホ推奨】{BASE_TITLE}"), "ABW-294", FORM_VERTICAL),
+        (_e("GTKTABW-294", "gtktabw294", f"{BASE_TITLE}（DOD）"), "ABW-294", FORM_DOD),
+    ],
+)
+def test_prefix_and_suffix_variants_with_matching_title(variant: CatalogEntry, base: str, form: str) -> None:
+    found = classify_editions([_e("ABW-294", "118abw294", BASE_TITLE), variant])
+    assert {number: (e.base, e.form) for number, e in found.items()} == {variant.number: (base, form)}
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        # 只多一个不认识的后缀、标题也没有形态标记: 可能是分割的一部
+        _e("ABW-294A", "abw294a", BASE_TITLE),
+        # 特典版后缀 / 标题: 内容不同的另一个商品
+        _e("ABW-294SP", "abw294sp", BASE_TITLE),
+        _e("XABW-294", "xabw294", f"{BASE_TITLE}【MGSだけのおまけ映像付き+15分】"),
+        # 标题不同: 同号不同片
+        _e("XABW-294", "xabw294", "まったく別の題名をつけた作品です"),
+        # 重制 / 再版交给种类判定
+        _e("KABW-294", "kabw294", f"{BASE_TITLE}【4Kリマスター】"),
+        _e("PBABW-294", "pbabw294", f"【プレイバック】{BASE_TITLE}"),
+    ],
+)
+def test_affixed_numbers_that_are_not_other_editions(variant: CatalogEntry) -> None:
+    assert classify_editions([_e("ABW-294", "118abw294", BASE_TITLE), variant]) == {}
+
+
+def test_short_base_title_is_not_compared() -> None:
+    """基础作品标题比对键太短: 系列里常见同名, 不凭标题归并."""
+    assert classify_editions([_e("ABW-294", None, "人妻"), _e("D1ABW-294", "d1abw294", "人妻")]) == {}
+
+
+@pytest.mark.parametrize(
+    ("entry", "base"),
+    [
+        # 基础作品不在清单里, 照样是限定版: 有后缀时去掉后缀, 只有前缀时用清单里出现过的字母段
+        (_e("NHDTB-736TK1", None, "【数量限定】作品名"), "NHDTB-736"),
+        (_e("ZTKTABW-313", "ztktabw313", "【FANZA限定】作品名"), "ABW-313"),
+        (_e("QQQ-001", None, "【DMM限定】作品名"), None),
+    ],
+)
+def test_limited_marker_without_base(entry: CatalogEntry, base: str | None) -> None:
+    found = classify_editions([_e("ABW-294", "118abw294", BASE_TITLE), entry])
+    assert {number: (e.base, e.form) for number, e in found.items()} == {entry.number: (base, FORM_LIMITED)}
+    groups = editions_of(found)
+    assert all(base_number is not None for base_number in groups)

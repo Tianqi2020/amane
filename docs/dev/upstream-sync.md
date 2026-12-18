@@ -34,7 +34,8 @@ comm -12 <(git diff --name-only $BASE origin/main | sort) <(git diff --name-only
 
 | 文件类别 | 处理方式 |
 |---|---|
-| 生成文件: `web/openapi.json`、`web/src/client/*.gen.ts`、`web/src/client/@tanstack/*`、`web/src/routeTree.gen.ts` | 不手工合并. 任取一边解决冲突标记后执行 `just generate`, 以生成结果为准 |
+| `web/openapi.json`、`web/src/client/` | fork 不入库, 上游的改动表现为 modify/delete 冲突. 一律 `git rm` 保持删除, 再执行 `just generate` |
+| `web/src/routeTree.gen.ts` | 不手工合并. 任取一边解决冲突标记后在 `web/` 执行 `pnpm exec vite build` (由 Vite 插件重新生成), 以生成结果为准 |
 | 锁文件: `uv.lock`、`web/pnpm-lock.yaml` | 先合并 `pyproject.toml` / `web/package.json` 中两边的依赖, 再执行 `uv lock` 与 `pnpm install` 重新生成. 自动合并成功的锁文件也必须通过 `uv lock --check` 与 `pnpm install --frozen-lockfile` |
 | i18n JSON | 两边的键都保留. fork 的键集中写入独立分组或文件末尾, 减少相邻行冲突 |
 | fork 修改过的上游源码 | 保留上游改动, 再把 fork 的接入点 (带 `(fork)` 注释的行) 恢复. 两边修改了同一段逻辑时, 以上游的新结构为准重写 fork 的改动, 不得为保留 fork 写法回退上游修复 |
@@ -58,7 +59,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 依次执行, 全部通过才能开 PR:
 
 1. `uv run alembic heads` 只有一个 head.
-2. `just generate` 后 `git diff --exit-code web/openapi.json web/src/client` 无差异.
+2. `just generate` 成功.
 3. `just check` (lint、format、ty、pyright、web check、测试). 失败项与 `main` 上同一命令的结果对比, 只有 `main` 上同样失败的才算既有失败.
 4. 有迁移时: 空库升级与开发版库副本升级各执行一次.
 5. 逐条核对下节「fork 有意偏离上游之处」: 上游本次改动涉及其中某项时, 在 PR 正文写明处理方式.
@@ -123,6 +124,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 第六批 · 共演与分类重名: 名单里已有 / 同一实体 / 只有旧 NFO 给出的共演不进待审 (`scrape._drop_listed_costars`); 演员刮完自动重判挂着他名字的待审共演 (`handlers/actor_costar_recheck.py`, 挂在 `ActorScrapeHandler._finished`); sougouwiki 别名为短假名、共用别名或一方零作品时不算证据 (`actor_stage_name.is_short_kana` / `_link_weakness` / `has_no_films`) | 无对应设计; 上游改演员刮削完成钩子或共演判定时受影响 | [review-rejudge.md](review-rejudge.md) |
 | 第六批 · 旧 NFO 与身份核对: 旧 NFO 独有演员默认去掉 (`handlers/conflict_rules.py::LEGACY_ONLY_ACTOR_POLICY = DROP`, `LegacyActorScreen.covered`); 身份核对多数认定不再待审 (`handlers/identity.py::witness_vote_majority`, `WitnessReport.needs_review` 只对 HELD); 大模型答不了时按规则认同一部 (`reconcile.rule_same_film`) | 上游仍在 VOTE 生成 witness_override 或无官方名单时转待审; 同步时按本批取舍 | [llm.md](llm.md), [task-system.md](task-system.md) |
 | 第六批续 · 演员字段「库内」一票 (Q207): 库内值 (来源是真实站点或手填、本次不在场; 旧 NFO / 来源查不出的不算) 作为 `LIBRARY_SITE` 一组参与 `vote_fields(library=)`, 生日也加入 `TIEBREAK_FIELDS` (平票按来源顺序), 库内值卷进平票时不让来源覆盖 (生日差 1 年以上 / 身体数据差出容差转冲突待审); 疑似同一人的旧 NFO 演员不再记共演待审 (删 `scrape._add_duplicate_costars` 循环、`review_retry` 的 `add_costar_suspects`、`conflict_rules.duplicate_costar_entry`); Claude CLI 限额判定收窄为 CLI 提示格式 (`llm/claude_cli.py::_LIMIT_PATTERNS`) 并把原始报错前 500 字记进冷却日志; 重审 AUTO 写演员值与行结案、日志同一写事务 (`rejudge_apply_row(in_transaction=)`, `apply_corrections_in_session`) | 无对应设计; 上游改 `merge_actor_scrape_result` / `resolve_site_results` / `vote_fields` 签名时保留 `library` 参数, `actor_scrape._resolve_identity` 照传 | [review-rejudge.md](review-rejudge.md) |
+| 影片版本 (`release_version/`, 设置 `release_versions`, 表 `metadata_release_versions`, `cascade_delete_metadata` 一行) 与字段分歧按版次比 (`aggregate/disagreement.py` 的 `kinds` / `demoted` / `file_minutes` 参数, `engine` 调用处照传) | 无版本概念; 字段分歧跨所有站计多数 | [fork-special-edition.md](fork-special-edition.md) |
 | Q207 收紧 (用户 12-18): 库内值只有「多源核对采用」(采用时 >= 2 个独立来源组给出同一个值, 依据记在 `Actor.field_sources["<字段>#basis"]`, 见 `aggregate/actor_basis.py`) 或「人工审定」(待审里点保留 / 来源 `manual`) 才算一票; 旧 NFO、单一来源、来源不明的不算; 新增 `vote_fields(stored=)` + `stored_values`: 新值只有一个独立来源、与库里有真实来源但没核对过的生日差一年以上 -> 保留库内值转人工审 (`FieldVote.single_source`, 重审同样); 存量用缓存重算 (`ACTOR_SCRAPE use_cache=[metadata]`, 不联网) 补依据 | 无对应设计; 上游改 `vote_fields` / `resolve_site_results` / `library_values` 时保留 `library`、`stored` 参数与 `#basis` 保留键, `merge_actor_checked` 记依据、`unresolved.resolve_actor_field_review` 记人工依据 | [review-rejudge.md](review-rejudge.md) |
 | 代理端点 `/resources/proxy` 的「已下架」判定随 coalesce 共享给并发等待方, 上游答 404 / 410 回 404 并进负缓存 (`api/routes/resources.py`, `app/proxy_failure_cache.py`; Q208) | 失败一律 502, 各请求自己判定 | [api.md](api.md) |
 | r18 镜像同片商品查询在一次刮削内共用, `anchor_cid` 先查成锚点行再与整行锚点走同一路径 (`crawlers/r18dev/edition_cache.py`, `edition_lookup.py`; Q179) | 无对应设计; 上游改 `find_edition_rows` 或 DMM 版次选择时受影响 | [crawlers.md](crawlers.md) |
@@ -134,6 +136,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 规则变更登记表与只读接口 (`lineage/rule_changes.py`, `api/routes/lineage.py`; Q182 ③) | 无对应设计; 上游改 `lineage.db` 判定表结构时受影响 | [lineage.md](lineage.md) |
 | 媒体库多文件夹: `Library.extra_paths` 列 (迁移 `e7c2a9d41b58`), `roots` / `root_of` / `root_for` / `contains`; 扫描接力、监控每个文件夹一条 (`scheduler/watcher.py::_watches` 改为列表)、整理清点按 `contains`、各处理环节取文件所在文件夹 | 一库一根目录; 上游加改库根的地方时, 拿文件取根要用 `root_for`, 列全部库根要展开 `roots` | [data-model.md](data-model.md) |
 | 整理前拦截空占位符: 视频与附属文件路径里有字段没有值就不落盘、写进整理记录 (`organize/template.py::TemplateEngine.unknown_fields`, `organize/path_templates.py::missing_template_fields`, `handlers/file.py`); 系列库里 `(自定义)` 文件夹的单集片不再豁免, 算放错 (`organize/misfit.py::is_misfit`) | 渲染成 `Unknown` 照常落盘; `(自定义)` 文件夹豁免 | [data-model.md](data-model.md) |
+| `web/openapi.json` 与 `web/src/client/` 不入库 (`.gitignore`), `Justfile` 删除 `_check-openapi`、`check-web` 依赖 `generate`, `Dockerfile` 增加 `openapi` 阶段 | 生成物入库, CI 比对漂移 | [frontend.md](frontend.md) |
 | 选路径弹窗: `GET /files/roots` 列盘符 (含映射网络盘的目标)、放行文件夹; 前端「此电脑」、后退 / 前进 / 向上、未放行的盘灰显 (`api/routes/files.py`, `web/src/components/path-picker/`) | 只能在安全目录里浏览 | [api.md](api.md) |
 
 新增偏离时在本表登记一行, 并在对应文档里写明例外条款.
