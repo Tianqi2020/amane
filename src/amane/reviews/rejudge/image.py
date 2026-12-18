@@ -28,7 +28,7 @@ from ...db.models import (
     Metadata,
 )
 from ...enums import MetadataField
-from ...handlers.cover_review import NOT_COMPARABLE_NOTE, POSTER_LOW_KEY, SELF_IDENTIFIED_NOTE
+from ...handlers.cover_review import NOT_COMPARABLE_NOTE, POSTER_LOW_KEY, SELF_IDENTIFIED_NOTE, UNVERIFIED_KEY
 from ...lineage import runtime as lineage_runtime
 from ...lineage.guard import lineage_write, note_source
 from ...lineage.store import VALUES
@@ -139,7 +139,10 @@ def judge_image(
         if side >= LOW_RESOLUTION_SHORT_SIDE:
             return RejudgeOutcome.WITHDRAW, f"主选封面短边 {side} 像素, 不低于现行阈值 {LOW_RESOLUTION_SHORT_SIDE}"
         return RejudgeOutcome.KEEP, f"主选封面短边 {side} 像素, 仍低于阈值 {LOW_RESOLUTION_SHORT_SIDE}"
-    self_identified = bool(number) and url_names_number(str(primary.get("url")), number or "")
+    # 探测来的封面身份没有依据 (刮削时标了 ``unverified``): 不自证, 照常按距离重判
+    self_identified = (
+        bool(number) and url_names_number(str(primary.get("url")), number or "") and not primary.get(UNVERIFIED_KEY)
+    )
     if self_identified and review.kind in (ImageReviewKind.COVER_MISMATCH, ImageReviewKind.LOCAL_DIFFERS):
         return RejudgeOutcome.WITHDRAW, SELF_IDENTIFIED_NOTE
     if review.kind is ImageReviewKind.COVER_MISMATCH:
@@ -244,7 +247,8 @@ async def plan_cover_lift(
         return LiftBlocked("主选封面是竖图, 后面有横图; 封面字段已锁定, 不替用户调整")
     head = f"主选封面是竖图 ({lift.front_size[0]}x{lift.front_size[1]}), 后面有横图"
     # 新主选与同类候选 (别站封面) 要对得上; 没有同类候选就无从比, 不拦
-    self_identified = bool(meta.number) and url_names_number(lift.url, meta.number)
+    unverified = {str(c.get("url")) for r in rows for c in r.candidates if c.get(UNVERIFIED_KEY)}
+    self_identified = bool(meta.number) and url_names_number(lift.url, meta.number) and lift.url not in unverified
     peers = {
         str(c.get("url")): size
         for r in rows

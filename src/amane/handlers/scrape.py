@@ -3042,7 +3042,10 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
             # 版次没标的 (按普通版拼) 只作兜底, 不放最前
             metadata.thumb_urls = [cover.url, *rest] if cover.edition_known else [*rest, cover.url]
             metadata.item_sources.setdefault("thumb_urls", {})[cover.url] = PROBED_SOURCE
-            result.field_notes.setdefault(str(MetadataField.THUMB_URLS), []).append(trace_note(cover))
+            notes = result.field_notes.setdefault(str(MetadataField.THUMB_URLS), [])
+            notes.append(trace_note(cover))
+            if cover.edition_known:  # ``field_sources`` 记的还是聚合时的站: 这里写明主选是探测来的
+                notes.append(f"dmm_dvd_cover:primary:{cover.cid}")
             current().info("dmm dvd cover probed", number=number, cid=cover.cid, basis=cover.basis, url=cover.url)
         except Exception:
             current().warning("dmm dvd cover probe failed", number=number, exc_info=True)

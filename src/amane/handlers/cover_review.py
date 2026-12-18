@@ -53,6 +53,9 @@ class CoverCheck:
     """某类别旧待审行自动结案时写的原因 (没有就用通用文字)."""
 
 
+UNVERIFIED_KEY = "unverified"
+"""主选候选上的标记键: 真值表示主选是按规则探测来的、身份没有依据的封面 (``media/dmm_dvd_cover``), 重审也不让它自证身份."""
+
 POSTER_LOW_KEY = "poster_source_low"
 """主选候选上的标记键: 值是低清的海报裁切来源图 ``{url, width, height}``."""
 
@@ -146,6 +149,8 @@ async def check_covers(
 
     def candidates() -> list[dict[str, Any]]:
         found = [_candidate(primary_url, primary_site, "primary", primary_size, 0)]
+        if image_cid(primary_url) in unverified_cids:
+            found[0][UNVERIFIED_KEY] = True
         if poster_low is not None:
             found[0][POSTER_LOW_KEY] = poster_low  # 结构化标记: 低清的是海报的裁切来源图 (重审据此不靠换主选结案)
         found += [_candidate(u, s, "other", size, d) for u, s, _, size, d in measured]
