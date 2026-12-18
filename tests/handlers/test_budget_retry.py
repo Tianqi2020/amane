@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -72,8 +72,14 @@ def _scheduler(
     hot = SimpleNamespace(scraping=SimpleNamespace(content_routes={"censored": ["javlibrary"]}))
     sessions = SimpleNamespace(sessions=lambda: {"javlibrary": session}, wall_clock=lambda: 0.0)
     return BudgetRetryScheduler(
-        repo, lambda: hot, lambda: sessions, lambda: None, lambda: paused, lambda site: ready, clock=lambda: 0.0
-    )  # type: ignore[arg-type]
+        cast("Any", repo),
+        cast("Any", lambda: hot),
+        cast("Any", lambda: sessions),
+        lambda: None,
+        lambda: paused,
+        lambda site: ready,
+        clock=lambda: 0.0,
+    )
 
 
 def test_room_keeps_a_reserve_and_takes_the_tighter_limit() -> None:
