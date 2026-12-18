@@ -223,7 +223,7 @@ async def _update_images(
         file_info=file_info,
         content_type=metadata.content_type,
         watermark_dir=watermark_dir,
-        library_root=Path(library.path),
+        library_root=Path(library.root_for(paths.poster)),
         trash_batch=trash_batch,
     )
     thumb_report, poster_report = reports  # 顺序见 _place_marked_covers: 缩略图在前, 海报在后
@@ -300,7 +300,7 @@ async def _update_one(
             options=config.nfo,
             nfo_path=paths.nfo if paths is not None else None,
             trailer_pattern=library.trailer_pattern,
-            library_root=Path(library.path),
+            library_root=Path(library.root_for(video)),
         )
         nfo_outcome, nfo_added, nfo_removed = nfo.outcome, nfo.added, nfo.removed
         notes = [nfo.reason] if nfo.reason else []

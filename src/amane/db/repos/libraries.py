@@ -84,6 +84,29 @@ class LibraryDeleteReport(NamedTuple):
     """纠错去向是被删库、因此回到「不检查」的库名."""
 
 
+def normalize_extra_paths(path: str, extra_paths: Sequence[str] | None) -> list[str]:
+    """(fork) 额外文件夹: 解析为真实路径、去空白与重复、去掉与主文件夹相同的; 互相嵌套时报错.
+
+    嵌套会让同一个文件同时落在两个文件夹下, 扫描与归属都说不清, 所以和主文件夹、彼此之间都不允许.
+    """
+    out: list[str] = []
+    seen = {path_key(path)}
+    for raw in extra_paths or []:
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        resolved = str(resolved_path(stripped))
+        key = path_key(resolved)
+        if key in seen:
+            continue
+        for other in (path, *out):
+            if path_is_under(resolved, other) or path_is_under(other, resolved):
+                raise ValueError(f"额外文件夹 {resolved} 与本库的文件夹 {other} 互相嵌套")
+        seen.add(key)
+        out.append(resolved)
+    return out
+
+
 async def _validate_organize_targets(
     session: AsyncSession,
     *,
@@ -93,6 +116,7 @@ async def _validate_organize_targets(
     series_kind: LibrarySeriesKind,
     organize_target_id: int | None,
     misfit_target_id: int | None,
+    extra_paths: Sequence[str] = (),
 ) -> None:
     """整理去向的组合约束; 不满足时抛带中文说明的 ``ValueError`` (API 转成 422)."""
     if series_kind is not LibrarySeriesKind.NONE and misfit_target_id is None:
@@ -108,8 +132,9 @@ async def _validate_organize_targets(
         target = await session.get(Library, target_id)
         if target is None:
             raise ValueError(f"「{label}」指定的媒体库不存在: {target_id}")
-        if path_is_under(target.path, path) or path_is_under(path, target.path):
-            raise ValueError(f"「{label}」的媒体库「{target.name}」与本库的目录互相嵌套")
+        for root in (path, *extra_paths):
+            if path_is_under(target.path, root) or path_is_under(root, target.path):
+                raise ValueError(f"「{label}」的媒体库「{target.name}」与本库的目录互相嵌套")
     if any(target_id is not None for _, target_id in targets) and move_mode is not MoveMode.MOVE:
         raise ValueError("设置了整理去向的媒体库, 整理方式必须是「移动」")
 
@@ -117,6 +142,7 @@ async def _validate_organize_targets(
 _ORGANIZE_TARGET_FIELDS = frozenset(
     {
         "path",
+        "extra_paths",
         "move_mode",
         "series_kind",
         "organize_target_id",
@@ -199,7 +225,6 @@ async def _resolve_target_paths(
     """
     if misfit_target_path is not None and misfit_target_path.strip() and lib.series_kind is LibrarySeriesKind.NONE:
         raise ValueError("库类型为「不检查」时不能设置「纠错到」")
-    own_root = lib.path
     names = {row.name for row in (await session.exec(select(Library))).all()}
     to_make: list[Path] = []
     plans = (
@@ -217,7 +242,7 @@ async def _resolve_target_paths(
             if existing is not None:
                 target_id = existing.id
             else:
-                if path_is_under(path, own_root) or path_is_under(own_root, path):
+                if any(path_is_under(path, root) or path_is_under(root, path) for root in lib.roots):
                     raise ValueError(f"「{label}」的文件夹与本库的目录互相嵌套")
                 name = unique_library_name(lib.name + suffix, names)
                 names.add(name)
@@ -276,6 +301,7 @@ class LibrariesRepoMixin(RepositoryMixinBase):
         misfit_target_id: int | None = None,
         organize_target_path: str | None = None,
         misfit_target_path: str | None = None,
+        extra_paths: list[str] | None = None,
     ) -> Library:
         _reject_id_and_path("整理到", organize_target_id, organize_target_path)
         _reject_id_and_path("纠错到", misfit_target_id, misfit_target_path)
@@ -293,12 +319,14 @@ class LibrariesRepoMixin(RepositoryMixinBase):
         trailer_template = _path_template_or_none(trailer_template)
         subtitle_template = _path_template_or_none(subtitle_template)
         path = str(resolved_path(path))
+        extra_paths = normalize_extra_paths(path, extra_paths)
         async with self._write_session() as session:
             if cloud_path is not None:
                 await _reject_overlapping_cloud_path(session, cloud_path)
             lib = Library(
                 name=name,
                 path=path,
+                extra_paths=extra_paths,
                 automation=automation,
                 auto_organize=auto_organize,
                 ingest=ingest,
@@ -346,6 +374,7 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                 series_kind=series_kind,
                 organize_target_id=lib.organize_target_id,
                 misfit_target_id=lib.misfit_target_id,
+                extra_paths=extra_paths,
             )
             if (series_error := single_library_series_template_error(lib)) is not None:
                 raise ValueError(series_error)
@@ -460,6 +489,8 @@ class LibrariesRepoMixin(RepositoryMixinBase):
             # 仅仅重新保存一次就把库根换成另一种写法, 会把同一个文件算成两条索引.
             if canonical_path is not None and path != lib.path:
                 lib.path = canonical_path
+            if "extra_paths" in updates or canonical_path is not None:
+                lib.extra_paths = normalize_extra_paths(lib.path, updates.get("extra_paths", lib.extra_paths))
             if "automation" in updates:
                 lib.automation = updates["automation"]
             if "auto_organize" in updates:
@@ -543,6 +574,7 @@ class LibrariesRepoMixin(RepositoryMixinBase):
                     series_kind=lib.series_kind,
                     organize_target_id=lib.organize_target_id,
                     misfit_target_id=lib.misfit_target_id,
+                    extra_paths=lib.extra_paths,
                 )
             # 同上: 升级前已违规的库, 改名、改黑名单等与模板无关的更新不被它卡住.
             if (

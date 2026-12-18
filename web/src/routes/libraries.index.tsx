@@ -24,7 +24,7 @@ import {
   LibraryFormFields,
   libraryFormToCreateBody,
   libraryFormToUpdateBody,
-  SaveAsTemplateButton,
+  LibraryTemplateButtons,
   type LibraryFormState,
 } from "@/components/library/library-form";
 import { extractErrorMessage } from "@/lib/api-error";
@@ -191,7 +191,7 @@ function LibrariesPage() {
         onSubmit={submitCreate}
         submitting={createMutation.isPending}
         submitDisabled={!createForm.path.trim() || !createForm.video_template.trim()}
-        footerStart={<SaveAsTemplateButton form={createForm} />}
+        footerStart={<LibraryTemplateButtons form={createForm} onChange={setCreateForm} />}
       >
         <LibraryFormFields value={createForm} onChange={setCreateForm} showCreateOnly />
       </FormModal>
@@ -203,7 +203,7 @@ function LibrariesPage() {
         onSubmit={submitEdit}
         submitting={updateMutation.isPending}
         submitDisabled={!editForm.video_template.trim()}
-        footerStart={<SaveAsTemplateButton form={editForm} />}
+        footerStart={<LibraryTemplateButtons form={editForm} onChange={setEditForm} />}
       >
         <LibraryFormFields
           value={editForm}

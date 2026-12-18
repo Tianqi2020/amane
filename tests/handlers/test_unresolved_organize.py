@@ -22,6 +22,7 @@ from amane.enums import MetadataField
 from amane.handlers import OrganizeHandler, OrganizePayload
 from amane.media import ResourceStore
 from amane.observability.models import OrganizeConflictReason
+from tests.helpers import NUMBER_ONLY_TEMPLATE
 
 if TYPE_CHECKING:
     from amane.db.repository import Repository
@@ -34,7 +35,9 @@ async def _setup(repo: Repository, tmp_path: Path, **meta_fields) -> tuple[int, 
     """返回 (库 id, 影片 id, 文件 id, 视频路径); 视频在库里的 inbox 下, 整理会把它挪进番号文件夹."""
     root = tmp_path / "lib"
     root.mkdir()
-    lib = await repo.create_library(name="lib", path=str(root), write_nfo=False, copy_resources=[])
+    lib = await repo.create_library(
+        video_template=NUMBER_ONLY_TEMPLATE, name="lib", path=str(root), write_nfo=False, copy_resources=[]
+    )
     assert lib.id is not None
     meta = await repo.upsert_metadata(number=NUMBER, **meta_fields)
     assert meta.id is not None
