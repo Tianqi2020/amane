@@ -68,7 +68,7 @@ async def recompute_list_runs(
 async def recompute_list_results(
     run_id: str,
     runtime: RuntimeDep,
-    status: Annotated[str | None, Query(pattern="^(same|differs|needs_model|failed)$")] = None,
+    status: Annotated[str | None, Query(pattern="^(same|differs|needs_model|failed|no_online_source)$")] = None,
     field: str | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
@@ -109,7 +109,7 @@ async def recompute_adopt(body: RecomputeAdoptRequest, repo: RepoDep, runtime: R
     for metadata_id in dict.fromkeys(body.metadata_ids):
         result = await store_api.get_result(store, metadata_id)
         meta = await repo.get_metadata(metadata_id) if result is not None and result["status"] == "differs" else None
-        if meta is None:
+        if meta is None or (result or {}).get("rejudge_conflict"):  # 身份重判冲突的不采用
             skipped.append(metadata_id)
             continue
         if body.digests is not None and body.digests.get(metadata_id) != (result or {}).get("digest"):

@@ -160,6 +160,7 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
             differs=int(counts["differs"]),
             needs_model=int(counts["needs_model"]),
             failed=int(counts["failed"]),
+            no_online_source=int(counts["no_online_source"]),
             by_field={k[6:]: v for k, v in counts.items() if k.startswith("field:")},
             blocked_side_effects={k[8:]: v for k, v in counts.items() if k.startswith("blocked:")},
             last_id=last_id,
@@ -205,12 +206,16 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                     error="沙盒拦下了写操作 (程序缺陷): " + "、".join(sb.blocked_writes),
                 )
             if not outcome.success or sb.outcome is None:
+                # 来源库里只有旧 NFO 快照、网上一个来源也没有、在线刮削也找不到: 不是程序出错, 单列一个状态.
+                offline_only = (
+                    sb.outcome is None and sb.online_not_found and not any(k != "local_nfo" for k in built.raw)
+                )
                 return store_api.result_row(
                     run_id=run_id,
                     metadata_id=metadata_id,
                     number=number,
                     variant=variant,
-                    status="failed",
+                    status="no_online_source" if offline_only else "failed",
                     blocked_side_effects=sb.side_effects_blocked,
                     error=outcome.error or "重算没有产出结果",
                 )
@@ -246,6 +251,9 @@ class RecomputeHandler(TaskHandler[RecomputePayload, RecomputeResult]):
                 raw_only_sites=built.raw_only_sites,
                 sources_only_sites=built.sources_only_sites,
                 changed_sites=built.changed_sites,
+                sites=store_api.site_states(sb.outcome),
+                would_record_costars=sb.outcome.would_record_costars,
+                rejudge_conflict=sb.outcome.rejudge_conflict,
             )
         except asyncio.CancelledError:
             raise

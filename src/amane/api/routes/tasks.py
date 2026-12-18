@@ -8,7 +8,16 @@ from pydantic import BaseModel, TypeAdapter
 
 from ...app.resume import ResumeOutcome, discard_all, restart_unfinished, summarize_unfinished
 from ...db import MediaFile, Repository
-from ...db.models import SortOrder, Task, TaskGroupKind, TaskSortField, TaskStatus, TaskType
+from ...db.models import (  # (fork)
+    TASK_CANCEL_ERROR,
+    SortOrder,
+    Task,
+    TaskGroupKind,
+    TaskSortField,
+    TaskStatus,
+    TaskType,
+    system_cancel_error,
+)
 from ...handlers import DISABLED_MESSAGE, ActorScrapePayload, RefreshPayload, ScrapePayload
 from ...handlers.models import CacheKind, ScrapePart
 from ...observability import TaskLogPage, build_record_zip, read_task_log
@@ -34,6 +43,7 @@ from ..models import (
 from ..models.tasks import (
     TaskBatchRequest,
     TaskBatchResponse,
+    TaskCancelBy,  # (fork)
     TaskResumeRequest,
     TaskResumeResponse,
     TaskResumeStatus,
@@ -437,6 +447,7 @@ async def batch_tasks(
         task_ids=req.task_ids,
         statuses=req.status,
         task_types=req.type,
+        cancel_error=system_cancel_error(req.reason) if req.by == TaskCancelBy.SYSTEM else TASK_CANCEL_ERROR,  # (fork)
     )
     logger.info(
         "tasks batch",

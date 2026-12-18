@@ -83,6 +83,7 @@ fork 的迁移接在分叉点上游最后一个 revision 之后, 自成一条线
 | 存档剧照兜底限速时等恢复, 没下完记 `wayback_stills` 站点缺口 (`handlers/archive_gap.py`) | 存档全出口 429 即放弃整段 | [proxy-pool.md](proxy-pool.md) |
 | 演员名「・」连写只在每段都对得上库内演员 / 该片名单时才拆 (`crawlers/cast_names.py`, `handlers/cast_roster.py`) | 按字形拆分 | [crawlers.md](crawlers.md) |
 | 同号兄弟条目 (`Metadata.variant`, 唯一键 `(number, variant)`) | 同一番号多个条目已立项 (#556), 上游实现时表结构与查询接口会与 fork 重叠 | [data-model.md](data-model.md) |
+| CI 的 `pull_request` 触发不限制 base 分支 (`.github/workflows/ci.yaml`), 叠加 PR 也跑 CI | 只对 `main`、`develop` 为 base 的 PR 跑 CI | [ci.yaml](../../.github/workflows/ci.yaml) |
 | NFO 按类别设定标签写法与写入元素 (`HotSettings.nfo`) | NFO 内容自定义已排期 (#102) | [decisions.md](decisions.md) |
 | 超分成品另存 `resources-sr/`, 原图保留 | 超分就地覆盖原图 | [architecture.md](architecture.md), [data-model.md](data-model.md) |
 | 下载改为单连接流式, 删除分块下载配置 | 分块下载 | [decisions.md](decisions.md) |
