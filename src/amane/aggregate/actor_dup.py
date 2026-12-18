@@ -201,6 +201,8 @@ class ActorDupInput:
     """被用户锁定的人物字段; 有任何锁定的实体不自动合并 (合并会改它的字段)."""
     name_pinned: bool = False
     """展示名是用户亲手改的 (``facet_name_pinned``): 自动来源不改它."""
+    mixed_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    """站点 -> 影片署名里出现的两个以上站点人物编号 (如 ``dmm``): 同名的两个人混在这一个实体下, 该站编号不计票, 也不自动合并 (转待审, 依据里写明「同名分人」)."""
 
     @property
     def aliases_locked(self) -> bool:
@@ -364,13 +366,17 @@ class _Pair:
 
     @property
     def different_people(self) -> bool:
-        """明确是不同的人: 没有任何站点 id 一致, 至少 ``NOT_SAME_MIN_GROUPS`` 个独立站点组的 id 不同 (同站 id 不同 = 两个页面);
+        """明确是不同的人: 没有任何站点 id 一致, 至少 ``NOT_SAME_MIN_GROUPS`` 个独立站点组的 id 不同 (同站 id 不同 = 两个页面),
+        或 DMM 署名里的女优编号不同 (``DMM_GROUP``: DMM 自己的编号体系, 编号不同就是不同的人, 一个组就够);
         有共用 id 疑似合集页、或一方的可信页面 / 库里别名列着对方展示名的不下这个结论."""
         return (
             not self.agree
             and not self.collective
             and not self.names_listed
-            and len({source_group(g) for g in self.conflict_groups}) >= NOT_SAME_MIN_GROUPS
+            and (
+                DMM_GROUP in self.conflict_groups
+                or len({source_group(g) for g in self.conflict_groups}) >= NOT_SAME_MIN_GROUPS
+            )
         )
 
     @property
@@ -454,6 +460,12 @@ def _compare(
         pair.notes.append(f"{len(shared_films)} 部影片同时挂着两边 (旧 NFO 里新旧写法并列时常见)")
     pair.notes.extend(vx.dropped)
     pair.notes.extend(vy.dropped)
+    for item in (x, y):
+        for site, ids in sorted(item.mixed_ids.items()):
+            # 同名分人: 实体下混了两个以上编号, 不自动合并, 转待审让人看 (哪几个编号、需要拆还是并)
+            pair.conflicts.append(
+                f"{item.name} 下有 {len(ids)} 个 {site} 编号 ({'、'.join(ids)}): 疑似同名分人, 不自动合并"
+            )
     if pair.agree and not shared_films:
         weak = [n for n in (x.name, y.name) if is_weak_name(n)]
         if weak:
@@ -730,7 +742,9 @@ def judge_actor_duplicates(actors: Sequence[ActorDupInput], credits: FilmCredits
         if pair.different_people:
             kind = WeakKind.DIFFERENT
             reasons.append(
-                f"至少 {len({source_group(g) for g in pair.conflict_groups})} 个独立站点组的站点 id 不同、没有任何一个一致: 不是同一个人"
+                "DMM 署名里的女优编号不同、没有任何一个站点 id 一致: 不是同一个人"
+                if DMM_GROUP in pair.conflict_groups
+                else f"至少 {len({source_group(g) for g in pair.conflict_groups})} 个独立站点组的站点 id 不同、没有任何一个一致: 不是同一个人"
             )
         elif pair.image_only and not pair.conflicts:
             kind = WeakKind.IMAGE_ONLY

@@ -80,8 +80,8 @@ class KindQuestion:
 
 class KindRuling(BaseModel):
     number: str
-    kind: SeriesWorkKind | None = None
-    """``None``: 大模型明确答 undecided (拿不准), 理由在 ``reason``."""
+    kind: SeriesWorkKind | None
+    """``None``: 大模型明确写了 "undecided" (拿不准), 理由在 ``reason``; 漏写 kind 不算, 整项丢弃 (按答漏处理)."""
     confidence: float = Field(default=0, ge=0, le=1)
     original: str | None = None
     reason: str = ""

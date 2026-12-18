@@ -17,6 +17,7 @@ FANZA / MGS 的链接、没有简介, 且只能看最新一天的新作列表, �
 from __future__ import annotations
 
 import re
+from collections import OrderedDict
 from urllib.parse import quote
 
 from parsel import Selector
@@ -45,6 +46,8 @@ _NUMBER = re.compile(r"^([A-Za-z]+)[\s_-]*(\d+)$")
 _DIGITS = 3
 #: 检索结果里最多核对几条候选 (每条一次详情页请求).
 _MAX_CANDIDATES = 5
+#: 已取回、等 ``_scrape`` 来取的详情页最多留几份 (超出丢最早的; 搜索到了却没有被取走的页面不会无限累积).
+_PAGE_CACHE_SIZE = 32
 _VIDEO_ID = re.compile(r"sod-select\.com/video/(\d+)/")
 _CLOCK = re.compile(r"^(\d+):(\d{2}):(\d{2})$")
 _BONUS = "特典版"
@@ -87,13 +90,18 @@ class SodSelectCrawler(Crawler):
     def __init__(self, client, config=None) -> None:
         super().__init__(client, config=config)
         # 检索时已取回的详情页, 交给紧随其后的 ``_scrape`` 用 (省掉重复请求); 取走即删.
-        self._pages: dict[str, str] = {}
+        self._pages: OrderedDict[str, str] = OrderedDict()
 
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
             name=SiteName.SOD_SELECT, base_url="https://sod-select.com", number_prefixes=SOD_SELECT_PREFIXES
         )
+
+    def _keep(self, url: str, text: str) -> None:
+        self._pages[url] = text
+        while len(self._pages) > _PAGE_CACHE_SIZE:
+            self._pages.popitem(last=False)
 
     def _detail_url(self, video_id: str) -> str:
         return f"{self.base_url}/video/{video_id}/"
@@ -113,13 +121,13 @@ class SodSelectCrawler(Crawler):
                 continue
             title = extract_text(Selector(text=text), "//h1//span[@class='ttl_inner_videotitle']/text()")
             if _BONUS not in title and _base_number(found) == found:
-                self._pages[url] = text
+                self._keep(url, text)
                 return url
             if fallback is None:
                 fallback = (url, text)
         if fallback is None:
             return None
-        self._pages[fallback[0]] = fallback[1]
+        self._keep(*fallback)
         return fallback[0]
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:

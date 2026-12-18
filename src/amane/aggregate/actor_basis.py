@@ -3,6 +3,7 @@
 记在 ``Actor.field_sources`` 的保留键 ``<字段>#basis`` 里 (``birthday#basis``), 值是 ``<依据>|<来源>|<取值>``:
 
 - ``multi:N``: 采用时有 N (>= 2) 个独立来源组给出同一个值 (含当时就算票的库内值), 即多源核对采用的;
+- ``age18``: 官方 / 默认年份按最早作品算不满 18 岁, 改用别的来源的年份 (只记依据, 不算核对过);
 - ``manual``: 用户在待审里人工确认保留 (「保留库里现值」), 来源可以是任何站 / 旧 NFO.
 
 取值一并记下, 之后值被别的途径改过 (回撤、纠正、重导) 记录自动失效, 不会把换掉的值当成核对过的. 没有记录的值 (单一来源、旧 NFO、来源不明、存量)
@@ -20,6 +21,8 @@ VOTE_FIELDS: tuple[str, ...] = ("birthday", "height", "bust", "waist", "hip")
 BASIS_SUFFIX = "#basis"
 KIND_MULTI = "multi"
 KIND_MANUAL = "manual"
+KIND_AGE18 = "age18"
+"""按「最早已知作品发行时须满 18 岁」改选年份记的依据 (不算多源核对, 不当库内一票)."""
 MANUAL_ORIGIN = "manual"
 """``field_sources`` 里来源直接记为 ``manual`` 的值 (人工写入) 同样算人工审定."""
 LEGACY_NFO_SOURCE = "local_nfo"

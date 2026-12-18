@@ -3,7 +3,7 @@ import re
 import time
 import unicodedata  # (fork) javdatabase 罗马字查找名 (_ascii_fold 用)
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field  # (fork)
+from dataclasses import dataclass, field, replace  # (fork)
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlsplit
@@ -952,7 +952,7 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                         else ", 取档次最高的来源"
                     )
                     + "; 另一个年份: "
-                    + "; ".join(f"{v} ({'、'.join(str(x) for x in sites)})" for v, sites in vote.alt_years)
+                    + _alt_years_text(vote)
                 ),
                 resolution=AUTO_PRIORITY,
             )
@@ -965,10 +965,12 @@ class ActorScrapeHandler(TaskHandler[ActorScrapePayload, ActorScrapeResult]):
                 kind=ActorFieldReviewKind.CONFLICT,
                 candidates={value: [str(s) for s in sites] for value, sites in vote.candidates.items()},
                 kept_value=_scalar_of(getattr(actor, vote.field, None)),
-                reason="少数来源与表决结果差距过大 (生日差一年以上 / 身高差 5 厘米以上), 已按多数取值, 请核对",
+                reason="少数来源与表决结果差距过大 (生日差一年以上 / 身高差 5 厘米以上), 已按多数取值, 请核对"
+                + (f"; 另一个年份: {_alt_years_text(vote)}" if vote.alt_years else ""),
             )
-            for vote in minority_conflicts(resolution)
+            for vote in minority_conflicts(resolution, self._config.actor_scraping.birthday_source_tiers)
         )
+        drafts = _one_draft_per_field(drafts)
         drafts.extend(
             ActorFieldReviewDraft(
                 field=f"source:{site}",
@@ -1405,6 +1407,25 @@ def _changed_sites(
         for site, meta in results.items()
         if meta is not None and str(site) not in cache_hits and str(site) not in stale_fallback
     ]
+
+
+def _alt_years_text(vote: FieldVote) -> str:
+    return "; ".join(f"{v} ({'、'.join(str(x) for x in sites)})" for v, sites in vote.alt_years)
+
+
+def _one_draft_per_field(drafts: Sequence[ActorFieldReviewDraft]) -> list[ActorFieldReviewDraft]:
+    """同一个字段只留一条草稿 (``actor_field_reviews`` 每个演员每个字段一行, 唯一约束): 需要人审的 (没有 ``resolution``) 压过程序已结案的,
+    同类的合成一条, 理由并在一起; 来源是 ``source:`` 的各站互不相同, 原样保留."""
+    merged: dict[str, ActorFieldReviewDraft] = {}
+    for draft in drafts:
+        prior = merged.get(draft.field)
+        if prior is None:
+            merged[draft.field] = draft
+            continue
+        keep, other = (prior, draft) if (not prior.resolution) or draft.resolution else (draft, prior)
+        reason = keep.reason if other.reason in keep.reason else f"{keep.reason}; {other.reason}"
+        merged[draft.field] = replace(keep, reason=reason)
+    return list(merged.values())
 
 
 def _scalar_of(value: object) -> str | int | None:

@@ -80,6 +80,14 @@ def test_prompt_lists_work_facts_and_suspected_original() -> None:
             [("A-1", SeriesWorkKind.EDITION, 0.8, None)],
             id="bad-items-dropped-duplicates-ignored",
         ),
+        pytest.param(
+            _answer({"number": "A-1", "kind": "undecided", "confidence": 0.2, "reason": "证据不足"}),
+            [("A-1", None, 0.2, None)],
+            id="explicit-undecided",
+        ),
+        pytest.param(
+            _answer({"number": "A-1", "confidence": 0.9, "reason": "漏写 kind"}), [], id="missing-kind-dropped"
+        ),
         pytest.param(_answer(), [], id="empty-results"),
         pytest.param("不是 JSON", None, id="no-json"),
         pytest.param('{"results": 3}', None, id="results-not-a-list"),
@@ -87,7 +95,9 @@ def test_prompt_lists_work_facts_and_suspected_original() -> None:
         pytest.param(None, None, id="no-answer"),
     ],
 )
-def test_parse_rulings(text: str | None, expected: list[tuple[str, SeriesWorkKind, float, str | None]] | None) -> None:
+def test_parse_rulings(
+    text: str | None, expected: list[tuple[str, SeriesWorkKind | None, float, str | None]] | None
+) -> None:
     got = parse_rulings(text, [_q("A-1", origin="A-0")])
     assert (got if got is None else [(r.number, r.kind, r.confidence, r.original) for r in got]) == expected
 
