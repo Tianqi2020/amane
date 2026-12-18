@@ -174,7 +174,7 @@ export function FacetDetailView({
               <Link
                 to="/actors"
                 // (fork) 演员列表页默认隐藏零作品演员; 从标签进入时带上, 让数量与预览一致
-                search={{ user_tag_id: [id], gender: [], include_filmless: true }}
+                search={{ user_tag_id: [id], gender: [], filmless: "show" }}
                 style={{ textDecoration: "none" }}
               >
                 <Anchor component="span" size="sm">

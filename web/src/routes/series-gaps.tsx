@@ -6,7 +6,6 @@ import {
   Group,
   Loader,
   Stack,
-  Switch,
   Table,
   Tabs,
   Text,
@@ -14,22 +13,27 @@ import {
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconCheck, IconRefresh } from "@tabler/icons-react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 import {
-  listSeriesCatalogsOptions,
   markSeriesWorksSeenMutation,
   submitTaskMutation,
 } from "@/client/@tanstack/react-query.gen";
 import type { SeriesCatalogItem, SeriesCatalogSeries } from "@/client/types.gen";
+import { ListPagination } from "@/components/common/list-pagination";
+import { SeriesFilterBar } from "@/components/series/series-filter-bar";
+import {
+  SERIES_PAGE_SIZE,
+  useSeriesCatalogList,
+} from "@/components/series/use-series-catalog-list";
+import { useFromHere } from "@/lib/origin";
 import { EmptyState } from "@/components/common/empty-state";
 import { PageHeader } from "@/components/common/page-header";
 import { SortableTh } from "@/components/common/sortable-th";
-import { useSortedRows, type SortAccessors } from "@/lib/table-sort";
-import { useUrlSort } from "@/lib/url-state";
+import { useUrlPage, useUrlSort } from "@/lib/url-state";
+import { seriesFilterSearchShape, useSeriesListFilter } from "@/lib/series-list-filter";
 import { ScrollTabsList } from "@/components/common/scroll-tabs-list";
 import { SeriesAlertsTab } from "@/components/series/series-alerts-tab";
 import { SeriesCounts } from "@/components/series/series-counts";
@@ -45,6 +49,8 @@ const seriesGapsSearchSchema = z.object({
   /** (fork) 表头排序 (字段与方向); 默认顺序不写进地址. */
   sort: z.string().optional().catch(undefined),
   order: z.enum(["asc", "desc"]).optional().catch(undefined),
+  /** (fork) 「总览」「订阅」共用的筛选条件 (搜索 / 种类 / 缺口 / 订阅 / 新片 / 刷新出错), 见 `useSeriesListFilter`. */
+  ...seriesFilterSearchShape,
 });
 
 export const Route = createFileRoute("/series-gaps")({
@@ -59,11 +65,12 @@ function SeriesLink({
   series: SeriesCatalogSeries;
   tab: "overview" | "subscriptions" | "new";
 }) {
+  const here = useFromHere();
   return (
     <Link
       to="/series-gaps/$facetId"
       params={{ facetId: String(series.id) }}
-      search={{ tab }}
+      search={{ tab, ...here }}
       style={{ textDecoration: "none" }}
     >
       <Anchor component="span" size="sm">
@@ -73,15 +80,7 @@ function SeriesLink({
   );
 }
 
-const KIND_ORDER = ["reissue", "split", "compilation", "edition"] as const;
-
 const OVERVIEW_SORT_FIELDS = ["series", "error", "refreshed"] as const;
-type OverviewSortField = (typeof OVERVIEW_SORT_FIELDS)[number];
-const OVERVIEW_ACCESSORS: SortAccessors<SeriesCatalogItem, OverviewSortField> = {
-  series: (item) => item.series[0]?.name ?? item.name,
-  error: (item) => item.error,
-  refreshed: (item) => item.refreshed_at,
-};
 
 function SeriesGapsPage() {
   const { t } = useTranslation("seriesGaps");
@@ -120,24 +119,13 @@ function SeriesGapsPage() {
 function OverviewTab() {
   const { t } = useTranslation(["seriesGaps", "common"]);
   const queryClient = useQueryClient();
-  const { data, isLoading } = useQuery(listSeriesCatalogsOptions());
+  const filter = useSeriesListFilter();
+  const [page, setPage] = useUrlPage();
   const { sortBy, order, onSort } = useUrlSort(OVERVIEW_SORT_FIELDS);
-  const [showHiddenOnly, setShowHiddenOnly] = useState(false);
-  const allItems = data?.items ?? [];
-  // 清单里只有分割版 / 合集 / 重发 / 版本时没有正片可补, 默认不列 (开关显示, 与系列页「显示非正片」一致).
-  const hiddenOnly = allItems.filter((item) => item.counts.total === 0 && item.counts.limited > 0);
-  // 开关旁写清楚藏了什么: 按种类数有多少个清单带这种非正片.
-  const hiddenKinds = KIND_ORDER.map((kind) => ({
-    kind,
-    count: hiddenOnly.filter((item) => (item.counts.limited_kinds?.[kind] ?? 0) > 0).length,
-  })).filter((entry) => entry.count > 0);
-  const hiddenKindsText = hiddenKinds
-    .map((entry) => `${t(`kind.${entry.kind}`)} ${entry.count}`)
-    .join(", ");
-  const rawItems = showHiddenOnly
-    ? allItems
-    : allItems.filter((item) => !(item.counts.total === 0 && item.counts.limited > 0));
-  const items = useSortedRows(rawItems, OVERVIEW_ACCESSORS, sortBy, order);
+  const here = useFromHere();
+  const { data, isLoading } = useSeriesCatalogList(filter, page, sortBy, order);
+  const items = data?.items ?? [];
+  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / SERIES_PAGE_SIZE));
   const unresolved = data?.unresolved ?? [];
 
   const onError = (err: unknown) =>
@@ -172,7 +160,7 @@ function OverviewTab() {
       <Link
         to="/series-gaps/catalog/$catalogId"
         params={{ catalogId: String(item.id) }}
-        search={{ tab: "overview" }}
+        search={{ tab: "overview", ...here }}
         style={{ textDecoration: "none" }}
       >
         <Anchor component="span" size="sm">
@@ -195,24 +183,20 @@ function OverviewTab() {
         </Button>
       </Group>
 
-      {hiddenOnly.length > 0 && (
-        <Switch
-          size="xs"
-          checked={showHiddenOnly}
-          onChange={(event) => setShowHiddenOnly(event.currentTarget.checked)}
-          label={t("overview.showHiddenOnly", {
-            count: hiddenOnly.length,
-            kinds: hiddenKindsText,
-          })}
-        />
-      )}
+      <SeriesFilterBar filter={filter} kindCounts={data?.kind_counts} />
 
       {isLoading && (
         <Center py="md">
           <Loader size="sm" />
         </Center>
       )}
-      {!isLoading && items.length === 0 && <EmptyState message={t("empty")} />}
+      {!isLoading && items.length === 0 && (
+        <EmptyState
+          variant={(data?.all_total ?? 0) > 0 ? "filtered" : "empty"}
+          message={(data?.all_total ?? 0) > 0 ? undefined : t("empty")}
+          onClearFilters={filter.clear}
+        />
+      )}
       {items.length > 0 && (
         <Table.ScrollContainer minWidth={640} type="native">
           <Table highlightOnHover verticalSpacing="xs">
@@ -283,6 +267,11 @@ function OverviewTab() {
           </Table>
         </Table.ScrollContainer>
       )}
+      <ListPagination
+        totalPages={totalPages}
+        page={Math.min(page, totalPages)}
+        onChange={setPage}
+      />
 
       {unresolved.length > 0 && (
         <Stack gap="xs">

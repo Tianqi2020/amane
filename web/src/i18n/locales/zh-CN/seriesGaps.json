@@ -32,9 +32,6 @@
     "title": "系列清单",
     "notFound": "没有这个清单"
   },
-  "overview": {
-    "showHiddenOnly": "显示只有重发、分割版、合集等非正片的系列 ({{count}}): {{kinds}}"
-  },
   "section": {
     "title": "全部作品",
     "refresh": "刷新清单",
@@ -93,8 +90,6 @@
     "disabled": "已停用",
     "nextRun": "下次执行: {{time}}",
     "never": "从未",
-    "search": "搜索系列名",
-    "onlySubscribed": "只看已订阅",
     "subscribe": "加入订阅 ({{num}})",
     "unsubscribe": "移出订阅 ({{num}})",
     "subscribedDone": "已订阅",
@@ -118,7 +113,8 @@
     "split": "分割版",
     "compilation": "合集",
     "reissue": "重发",
-    "edition": "版本"
+    "edition": "版本",
+    "unsure": "拿不准"
   },
   "kindOf": "{{kind}} · 原片 {{number}}",
   "kindMenu": {
@@ -126,5 +122,24 @@
     "reset": "恢复自动判定",
     "done": "已更新作品种类"
   },
-  "enlargeCover": "查看大图"
+  "enlargeCover": "查看大图",
+  "filters": {
+    "search": "搜索系列名 / DMM 系列 ID",
+    "clear": "清空筛选",
+    "kinds": "作品种类 (清单里有这种作品就显示)",
+    "gap": "缺口",
+    "gapOptions": {
+      "any": "不限",
+      "has_gap": "有缺的",
+      "complete": "全齐"
+    },
+    "subscribed": "订阅",
+    "subscribedYes": "已订阅",
+    "subscribedNo": "未订阅",
+    "hasNew": "新片",
+    "hasError": "刷新出错",
+    "any": "不限",
+    "yes": "有",
+    "no": "没有"
+  }
 }

@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ...db.models import SeriesKindSource, SeriesWorkKind, SeriesWorkStatus
+from ...db.repos.series_catalog_query import SeriesKindFilter
 
 
 class SeriesCatalogSeries(BaseModel):
@@ -28,6 +29,8 @@ class SeriesCatalogCounts(BaseModel):
     """非正片的部数 (分割版、合集、重发、各种版本: FANZA 限定版、租赁版、蓝光版等), 不计入以上各项."""
     limited_kinds: dict[SeriesWorkKind, int] = Field(default_factory=dict)
     """``limited`` 按种类分开 (split / compilation / reissue / edition); 其它发行形态记作 edition."""
+    unsure: int = 0
+    """``total`` 里「拿不准」的部数: 规则判不了、暂按正片显示, 等大模型判定."""
 
 
 class SeriesCatalogItem(BaseModel):
@@ -54,7 +57,15 @@ class UnresolvedSeriesItem(BaseModel):
 
 class SeriesCatalogListResponse(BaseModel):
     items: list[SeriesCatalogItem]
-    """缺口 (没有的部数) 多的在前."""
+    """当前页. 默认缺口 (没有的部数) 多的在前; ``sort`` / ``order`` 另指定."""
+    total: int
+    """满足全部筛选条件的清单数 (分页前)."""
+    all_total: int
+    """不筛选时的清单数 (用来区分「还没有清单」与「筛选后没有」)."""
+    filtered_ids: list[int]
+    """满足全部筛选条件的全部清单 id (跨页「选全部」用), 与 ``items`` 同序."""
+    kind_counts: dict[SeriesKindFilter, int]
+    """每个种类选项旁的数: 满足其它条件 (搜索 / 缺口 / 订阅 / 新片 / 出错) 且有该种类作品的清单数; 不受 ``kinds`` 影响."""
     unresolved: list[UnresolvedSeriesItem]
 
 

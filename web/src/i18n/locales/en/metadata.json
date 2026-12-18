@@ -403,7 +403,6 @@
     "empty": "No actors",
     "hasImage": "Photo",
     "filterPerson": "Person info",
-    "filterIncludeFilmless": "Show actors without films",
     "filterHasPerson": "Has info",
     "filterNoPerson": "No info",
     "filterImage": "Photo",
@@ -503,6 +502,12 @@
     "importImage": {
       "action": "Import avatar",
       "success": "Avatar imported and locked"
+    },
+    "filterFilmless": "Actors without films",
+    "filmless": {
+      "show": "Any",
+      "only": "Only",
+      "hide": "Hide"
     }
   },
   "notFound": "Film not found",

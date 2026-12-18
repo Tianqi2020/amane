@@ -185,6 +185,22 @@ async def test_browse_actors_hides_filmless_only_when_asked(repo: Repository) ->
 
 
 @pytest.mark.asyncio(loop_scope="function")
+async def test_browse_actors_filmless_three_states(repo: Repository) -> None:
+    """filmless 三态: hide / include / only; 给了就盖过旧参数 include_filmless."""
+    await _seed_filmless(repo)
+
+    async def names(**kw: object) -> tuple[set[str], int]:
+        items, total = await repo.browse_actors(ActorBrowseParams(search="Film", limit=200, **kw))  # type: ignore[arg-type]
+        return {i.name for i in items}, total
+
+    assert await names(filmless="hide") == ({"FilmA"}, 1)
+    assert await names(filmless="include") == ({"FilmA", "FilmlessF", "FilmlessM"}, 3)
+    assert await names(filmless="only") == ({"FilmlessF", "FilmlessM"}, 2)
+    assert await names(filmless="only", include_filmless=False) == ({"FilmlessF", "FilmlessM"}, 2)
+    assert await names(include_filmless=False) == ({"FilmA"}, 1)  # 旧参数照旧
+
+
+@pytest.mark.asyncio(loop_scope="function")
 async def test_browse_actors_filmless_combines_with_other_filters(repo: Repository) -> None:
     await _seed_filmless(repo)
 
