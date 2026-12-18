@@ -357,8 +357,10 @@ async def start_app(config: ConfigManager | None = None) -> AppSession:
 
     # 信任边界: 安全目录 + API token
     libraries_at_start = await repo.list_libraries()
-    outputs_store.register_libraries([(lib.path, lib.id) for lib in libraries_at_start if lib.id is not None])
-    safe_dirs = build_safe_dirs(cold, repo_watch_paths=[lib.path for lib in libraries_at_start])
+    outputs_store.register_libraries(
+        [(root, lib.id) for lib in libraries_at_start if lib.id is not None for root in lib.roots]
+    )
+    safe_dirs = build_safe_dirs(cold, repo_watch_paths=[root for lib in libraries_at_start for root in lib.roots])
     if safe_dirs is None:
         logger.info("safe dirs unrestricted", sentinel=SAFE_DIRS_ALLOW_ALL)
     else:

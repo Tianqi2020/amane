@@ -8099,6 +8099,10 @@ export type LibraryCreateRequest = {
      * Path
      */
     path: string;
+    /**
+     * Extra Paths
+     */
+    extra_paths?: Array<string>;
     automation?: LibraryAutomation;
     /**
      * Auto Organize
@@ -8323,6 +8327,10 @@ export type LibraryResponse = {
      * Path
      */
     path: string;
+    /**
+     * Extra Paths
+     */
+    extra_paths?: Array<string>;
     automation: LibraryAutomation;
     /**
      * Auto Organize
@@ -8449,6 +8457,10 @@ export type LibraryUpdateRequest = {
      * Path
      */
     path?: string | null;
+    /**
+     * Extra Paths
+     */
+    extra_paths?: Array<string> | null;
     automation?: LibraryAutomation | null;
     /**
      * Auto Organize
@@ -15361,6 +15373,62 @@ export type ReviewsConfig = {
      * 重审「预估后执行」按预估冻结的范围做: 预估时存下判过的行, 执行只处理这些行, 批量刮削在跑时新建的待审行不再让整批作废 (409 / 过期); 预估后被改动的行只跳过这一行并列出。关闭后回到整批核对 (预估后只要有一行变化, 整批作废)
      */
     rejudge_frozen_scope?: boolean;
+};
+
+/**
+ * RootEntry
+ *
+ * (fork) 选路径弹窗左栏的一项: 盘符或放行的文件夹.
+ */
+export type RootEntry = {
+    /**
+     * Path
+     *
+     * Canonical absolute path to browse (POSIX-style), e.g. `C:/`.
+     */
+    path: string;
+    /**
+     * Label
+     *
+     * Display name, e.g. `C:` or `S: (\\host\share)`.
+     */
+    label: string;
+    /**
+     * Kind
+     *
+     * Drive type; `folder` for an allowed folder that is not a drive root.
+     */
+    kind: 'fixed' | 'network' | 'removable' | 'optical' | 'ram' | 'other' | 'folder';
+    /**
+     * Remote
+     *
+     * UNC target of a mapped network drive.
+     */
+    remote?: string | null;
+    /**
+     * Allowed
+     *
+     * Whether browsing this path is allowed by the safe dirs.
+     */
+    allowed: boolean;
+};
+
+/**
+ * RootsResponse
+ */
+export type RootsResponse = {
+    /**
+     * Drives
+     *
+     * Drive letters (Windows) or `/` (POSIX).
+     */
+    drives: Array<RootEntry>;
+    /**
+     * Allowed Dirs
+     *
+     * Folders the file browser may open (safe dirs); null when unrestricted.
+     */
+    allowed_dirs: Array<RootEntry> | null;
 };
 
 /**
@@ -22372,6 +22440,22 @@ export type ClearDataUsageItemsResponses = {
 };
 
 export type ClearDataUsageItemsResponse = ClearDataUsageItemsResponses[keyof ClearDataUsageItemsResponses];
+
+export type ListRootsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/files/roots';
+};
+
+export type ListRootsResponses = {
+    /**
+     * Successful Response
+     */
+    200: RootsResponse;
+};
+
+export type ListRootsResponse = ListRootsResponses[keyof ListRootsResponses];
 
 export type ListFilesData = {
     body?: never;
