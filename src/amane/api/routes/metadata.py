@@ -634,11 +634,12 @@ async def import_metadata_image(
             metadata_id, mode=WriteMode.MANUAL, extrafanart_urls={MANUAL_FIELD_SOURCE: manual, **rest}
         )
     else:
-        column = "thumb_urls" if kind == "thumb" else "poster_urls"
-        current: list[str] = list(getattr(metadata, column) or [])
-        updated = await repo.update_metadata(
-            metadata_id, mode=WriteMode.MANUAL, **{column: [url, *[u for u in current if u != url]]}
-        )
+        current = list((metadata.thumb_urls if kind == "thumb" else metadata.poster_urls) or [])
+        front = [url, *[u for u in current if u != url]]
+        if kind == "thumb":
+            updated = await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, thumb_urls=front)
+        else:
+            updated = await repo.update_metadata(metadata_id, mode=WriteMode.MANUAL, poster_urls=front)
         if kind == "thumb" and updated is not None:
             if str(MetadataField.POSTER_URLS) in (updated.locked_fields or []):
                 recropped, note = False, "海报已锁定, 没有重裁"
