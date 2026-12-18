@@ -86,6 +86,22 @@ export type ActorBatchResponse = {
 };
 
 /**
+ * ActorCommunityWorks
+ */
+export type ActorCommunityWorks = {
+    /**
+     * 素人系総合 wiki 演员页列的 FC2 作品 (社区记载)
+     */
+    wiki: ActorWikiFc2 | null;
+    /**
+     * Linked
+     *
+     * FC2CMADB 记录里出演者写法对上这位演员的作品 (社区记载)
+     */
+    linked: Array<ActorLinkedFilm>;
+};
+
+/**
  * ActorDupGroupItem
  */
 export type ActorDupGroupItem = {
@@ -220,6 +236,22 @@ export type ActorDupMergeSubmission = {
      * Type
      */
     type: 'actor_dup_merge';
+};
+
+/**
+ * ActorFc2Work
+ */
+export type ActorFc2Work = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Metadata Id
+     *
+     * 片库里这部片的条目; 不在库里为空
+     */
+    metadata_id: number | null;
 };
 
 /**
@@ -382,6 +414,42 @@ export type ActorIdentityResponse = {
      * Reviews
      */
     reviews: Array<ActorFieldReviewResponse>;
+};
+
+/**
+ * ActorLinkedFilm
+ */
+export type ActorLinkedFilm = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Metadata Id
+     */
+    metadata_id: number | null;
+    /**
+     * Written
+     *
+     * 站内这条出演者里与演员名字相等的写法
+     */
+    written: string;
+    /**
+     * Actress Name
+     */
+    actress_name: string;
+    /**
+     * Actress Url
+     */
+    actress_url: string;
+    /**
+     * Source Url
+     */
+    source_url: string;
+    /**
+     * Fetched At
+     */
+    fetched_at: string;
 };
 
 /**
@@ -1106,6 +1174,24 @@ export type ActorUserTagsRequest = {
 };
 
 /**
+ * ActorWikiFc2
+ */
+export type ActorWikiFc2 = {
+    /**
+     * Works
+     */
+    works: Array<ActorFc2Work>;
+    /**
+     * Source Url
+     */
+    source_url: string | null;
+    /**
+     * Fetched At
+     */
+    fetched_at: string | null;
+};
+
+/**
  * ActorsUnknown
  *
  * 「演员不详」的原因 (演员名单为空时): 用户 2026-12-17 定, 网上没给名单就留空 (旧 NFO 不作依据), 并要能筛选出来.
@@ -1574,6 +1660,11 @@ export type Candidate = {
 };
 
 /**
+ * CastState
+ */
+export type CastState = 'found' | 'not_logged_in' | 'login_expired' | 'not_found' | 'no_cast_field';
+
+/**
  * CleanupResult
  */
 export type CleanupResult = {
@@ -1691,6 +1782,62 @@ export type CommentUpdateRequest = {
      * Body
      */
     body: string;
+};
+
+/**
+ * CommunityActorLink
+ */
+export type CommunityActorLink = {
+    /**
+     * Written
+     *
+     * 站内写法 (主名或别名), 与演员库的展示名或别名精确相等
+     */
+    written: string;
+    /**
+     * Actor Id
+     */
+    actor_id: number;
+    /**
+     * Actor Name
+     */
+    actor_name: string;
+};
+
+/**
+ * CommunityActressItem
+ */
+export type CommunityActressItem = {
+    /**
+     * Actress Id
+     */
+    actress_id: number;
+    /**
+     * Name
+     *
+     * 站内主名, 常是卖家起的噱头名
+     */
+    name: string;
+    /**
+     * Aliases
+     */
+    aliases: Array<string>;
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Matches
+     *
+     * 对上演员库的写法; 只有这些算艺名
+     */
+    matches: Array<CommunityActorLink>;
+    /**
+     * Ambiguous
+     *
+     * 对上同名多人、没有链接的写法
+     */
+    ambiguous: Array<string>;
 };
 
 /**
@@ -5619,6 +5766,72 @@ export type FilePhaseSummary = {
      * Definition
      */
     definition?: string | null;
+};
+
+/**
+ * FilmCastRecordModel
+ */
+export type FilmCastRecordModel = {
+    state: CastState;
+    /**
+     * Source Url
+     */
+    source_url: string;
+    /**
+     * First Seen At
+     *
+     * 当前内容第一次取到的时间 (UTC)
+     */
+    first_seen_at: string;
+    /**
+     * Fetched At
+     *
+     * 最近一次取得的时间 (UTC)
+     */
+    fetched_at: string;
+    /**
+     * Actresses
+     */
+    actresses: Array<CommunityActressItem>;
+};
+
+/**
+ * FilmCommunityCast
+ */
+export type FilmCommunityCast = {
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Applicable
+     *
+     * 是不是 FC2 番号; 不是时其余字段没有意义
+     */
+    applicable: boolean;
+    /**
+     * Cookie Configured
+     *
+     * fc2ppvdb (fc2cmadb.com) 站点设置里有 cookie
+     */
+    cookie_configured: boolean;
+    /**
+     * Due
+     *
+     * 没有记录或记录已超过 30 天, 打开详情时应再查一次
+     */
+    due: boolean;
+    /**
+     * 本次查询的结论 (只有刷新接口给)
+     */
+    attempt?: CastState | null;
+    /**
+     * Error
+     *
+     * 本次查询请求失败的原因 (失败类别), 记录不变
+     */
+    error?: string | null;
+    record?: FilmCastRecordModel | null;
 };
 
 /**
@@ -25584,6 +25797,96 @@ export type PerformerFlagStatusResponses = {
 };
 
 export type PerformerFlagStatusResponse = PerformerFlagStatusResponses[keyof PerformerFlagStatusResponses];
+
+export type GetFilmCommunityCastData = {
+    body?: never;
+    path: {
+        /**
+         * Number
+         */
+        number: string;
+    };
+    query?: never;
+    url: '/api/community-cast/films/{number}';
+};
+
+export type GetFilmCommunityCastErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetFilmCommunityCastError = GetFilmCommunityCastErrors[keyof GetFilmCommunityCastErrors];
+
+export type GetFilmCommunityCastResponses = {
+    /**
+     * Successful Response
+     */
+    200: FilmCommunityCast;
+};
+
+export type GetFilmCommunityCastResponse = GetFilmCommunityCastResponses[keyof GetFilmCommunityCastResponses];
+
+export type RefreshFilmCommunityCastData = {
+    body?: never;
+    path: {
+        /**
+         * Number
+         */
+        number: string;
+    };
+    query?: never;
+    url: '/api/community-cast/films/{number}/refresh';
+};
+
+export type RefreshFilmCommunityCastErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RefreshFilmCommunityCastError = RefreshFilmCommunityCastErrors[keyof RefreshFilmCommunityCastErrors];
+
+export type RefreshFilmCommunityCastResponses = {
+    /**
+     * Successful Response
+     */
+    200: FilmCommunityCast;
+};
+
+export type RefreshFilmCommunityCastResponse = RefreshFilmCommunityCastResponses[keyof RefreshFilmCommunityCastResponses];
+
+export type GetActorCommunityWorksData = {
+    body?: never;
+    path: {
+        /**
+         * Actor Id
+         */
+        actor_id: number;
+    };
+    query?: never;
+    url: '/api/community-cast/actors/{actor_id}';
+};
+
+export type GetActorCommunityWorksErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetActorCommunityWorksError = GetActorCommunityWorksErrors[keyof GetActorCommunityWorksErrors];
+
+export type GetActorCommunityWorksResponses = {
+    /**
+     * Successful Response
+     */
+    200: ActorCommunityWorks;
+};
+
+export type GetActorCommunityWorksResponse = GetActorCommunityWorksResponses[keyof GetActorCommunityWorksResponses];
 
 export type JavlibrarySyncStatusData = {
     body?: never;
