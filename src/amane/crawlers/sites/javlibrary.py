@@ -5,6 +5,7 @@ from parsel import Selector
 
 from ...enums import MetadataField, SiteName
 from ..base import Crawler, CrawlerProfile
+from ..http import capture_response
 from ..login_form import LoginForm
 from ..login_probe import SUSPENDED_MARKERS, SUSPENDED_UNTIL_PATTERN, LoginProbe
 from ..models import FetchOptions, MediaMetadata, SearchQuery, film_actors
@@ -47,7 +48,18 @@ def parse_ajax_id(text: str) -> str | None:
     return match.group(1) if match else None
 
 
+_DETAIL_PAGE_KEEP = 8
+"""留着的检索时已取到的详情页最多几份 (取走即删, 防没被用到的堆积)."""
+
+
 class JavLibraryCrawler(Crawler):
+    @property
+    def _detail_pages(self) -> dict[str, str]:
+        pages = self.__dict__.get("_detail_pages_store")
+        if pages is None:
+            pages = self.__dict__["_detail_pages_store"] = {}
+        return pages
+
     @classmethod
     def profile(cls) -> CrawlerProfile:
         return CrawlerProfile(
@@ -91,7 +103,11 @@ class JavLibraryCrawler(Crawler):
             detail_number = extract_text(html, '//div[@id="video_id"]//td[@class="text"]/text()')
             canonical = html.xpath('//link[@rel="canonical"]/@href').get()
             if canonical and is_same_number(detail_number, number):
-                return [urljoin(url, canonical)]
+                detail_url = urljoin(url, canonical)
+                self._detail_pages[detail_url] = text  # 检索已经取到详情页: ``_scrape`` 直接用, 不再请求一次
+                while len(self._detail_pages) > _DETAIL_PAGE_KEEP:
+                    self._detail_pages.pop(next(iter(self._detail_pages)))
+                return [detail_url]
             return []
 
         # 每个结果只有一个带 href 的链接, 其余 "我想要" 之类没有 href;
@@ -115,7 +131,14 @@ class JavLibraryCrawler(Crawler):
         return [fallback] if fallback is not None else []
 
     async def _scrape(self, url: str, options: FetchOptions | None = None) -> MediaMetadata | None:
-        text = await self.client.get_html(url)
+        # 站内唯一命中时检索直接给了详情页 (``_search_all``): 用它, 省一次请求 (站点预算按小时算, 每部片原来要 4~6 次)
+        text = self._detail_pages.pop(url, None)
+        if text is None:
+            text = await self.client.get_html(url)
+        else:  # 详情阶段的页面截取 (留存详情页原文供状态同步取 ajax_id) 照旧收到这一份
+            capture_response(
+                method="GET", url=url, http_status=None, content_type="text/html", body=text.encode("utf-8")
+            )
         html = Selector(text=text)
 
         number = extract_text(html, '//div[@id="video_id"]//td[@class="text"]/text()')

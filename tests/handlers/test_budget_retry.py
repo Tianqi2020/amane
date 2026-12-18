@@ -46,7 +46,9 @@ class _Repo:
 
 
 def _gaps(n: int) -> list[SiteGap]:
-    return [SiteGap(i, f"BUG-{i:03d}", "", "censored", "circuit_skipped", None, None, "lineage") for i in range(1, n + 1)]
+    return [
+        SiteGap(i, f"BUG-{i:03d}", "", "censored", "circuit_skipped", None, None, "lineage") for i in range(1, n + 1)
+    ]
 
 
 def _scheduler(
