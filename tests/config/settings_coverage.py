@@ -96,6 +96,29 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
         "tests/net/test_browser.py::test_pool_pauses_scope_after_consecutive_failures_and_probes_after_expiry",
         "tests/net/test_browser.py::test_pool_pause_doubles_when_probe_fails_and_zero_disables",
     ),
+    # (fork) 角落小窗过盾 (net/corner_window.py)
+    "network.browser.corner_window.enabled": (
+        "tests/net/test_corner_window.py::test_enabled_setting_switches_corner_on_and_off",
+    ),
+    "network.browser.corner_window.sites": ("tests/net/test_corner_window.py::test_sites_setting_selects_sources",),
+    "network.browser.corner_window.anchor": (
+        "tests/net/test_corner_window.py::test_anchor_and_size_decide_the_window_position",
+        "tests/net/test_corner_window.py::test_guard_keeps_window_at_configured_corner_and_never_offscreen",
+    ),
+    "network.browser.corner_window.width": (
+        "tests/net/test_corner_window.py::test_anchor_and_size_decide_the_window_position",
+        "tests/net/test_corner_window.py::test_startup_window_uses_corner_spec",
+    ),
+    "network.browser.corner_window.height": (
+        "tests/net/test_corner_window.py::test_anchor_and_size_decide_the_window_position",
+        "tests/net/test_corner_window.py::test_startup_window_uses_corner_spec",
+    ),
+    "network.browser.corner_window.timeout_seconds": (
+        "tests/net/test_corner_window.py::test_timeout_setting_bounds_the_window_wait",
+    ),
+    "network.browser.corner_window.idle_minutes": (
+        "tests/net/test_corner_window.py::test_blocker_receives_idle_minutes_setting",
+    ),
     # --- 抓取 ---
     "scraping.download_resources": (
         f"{_PIPELINE}::test_download_resources_gates_acquire",
@@ -325,6 +348,9 @@ BEHAVIOR: dict[str, tuple[str, ...]] = {
     # --- 分类查重 ---
     "facet_dedup.min_confidence": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
     "facet_dedup.auto_merge": (f"{_FACET_DEDUP}::test_llm_group_follows_confidence_and_switch",),
+    "facet_dedup.batch_confirm_threshold": (
+        "tests/api/test_facet_dedup_reviews.py::test_batch_suggestions_list_only_high_confidence_llm_groups_and_confirm_merges_them",
+    ),
     "facet_dedup.sync_nfo": (
         f"{_FACET_DEDUP}::test_same_key_groups_merge_without_llm",
         f"{_FACET_DEDUP}::test_sync_nfo_off_queues_nothing",

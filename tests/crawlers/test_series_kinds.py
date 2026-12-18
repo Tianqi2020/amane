@@ -313,3 +313,31 @@ def test_ai_remaster_finds_same_title_origin_when_cid_has_no_suffix() -> None:
     ]
     out = classify_kinds(rows, "")
     assert (out.verdicts["BBB-002"].kind, out.verdicts["BBB-002"].of) == (SeriesWorkKind.REISSUE, "AAA-001")
+
+
+@pytest.mark.parametrize(
+    ("series", "plain", "d_label", "title"),
+    [
+        # 用户在系列清单里看到的真实形态: 去掉系列名后标题只剩几个字, 规范化标题比不了.
+        pytest.param("奴●色のステージ", "RB-910", "RBD-910", "奴●色のステージ40", id="rb-910"),
+        pytest.param("マゾに目覚めた女", "RB-919", "RBD-919", "マゾに目覚めた女8 榎本美咲", id="rb-919"),
+        pytest.param("", "SSP-113", "SSPD-113", "ＳＳＰ　タイトル", id="whitespace-and-width-normalised"),
+    ],
+)
+def test_d_label_edition_with_short_normalised_title(series: str, plain: str, d_label: str, title: str) -> None:
+    rows = [_e(d_label, title, "2018-08-07"), _e(plain, title, "2019-02-24")]
+    out = classify_kinds(rows, series)
+    assert {n: (v.kind, v.of) for n, v in out.verdicts.items()} == {plain: (SeriesWorkKind.EDITION, d_label)}
+
+
+def test_d_label_short_title_needs_identical_raw_title_and_no_empty_titles() -> None:
+    rows = [_e("RBD-920", "奴●色のステージ41", "2018-08-07"), _e("RB-920", "奴●色のステージ42", "2019-02-24")]
+    assert classify_kinds(rows, "奴●色のステージ").verdicts == {}
+    # 没有标题的两条不能算同一商品.
+    assert classify_kinds([_e("RBD-921", None), _e("RB-921", None, "2019-02-24")], "").verdicts == {}
+    assert classify_kinds([_e("RBD-922", ""), _e("RB-922", "", "2019-02-24")], "").verdicts == {}
+
+
+def test_d_label_mask_symbols_are_normalised() -> None:
+    rows = [_e("MIGD-100", "奴●隷", "2018-01-01"), _e("MIG-100", "奴○隷", "2019-01-01")]
+    assert list(classify_kinds(rows, "").verdicts) == ["MIG-100"]

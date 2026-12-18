@@ -1,6 +1,6 @@
 import { Badge, Group, Stack, Text } from "@mantine/core";
 import { useTranslation } from "react-i18next";
-import type { FacetNameSourcesItem } from "@/client/types.gen";
+import type { FacetNameBrief, FacetNameSourcesItem } from "@/client/types.gen";
 import { OriginLink } from "@/components/common/origin-link";
 
 /** 旧 NFO 在原始快照里的键; 其余键就是站点名. */
@@ -88,5 +88,26 @@ export function FacetNameSources({ info }: { info: FacetNameSourcesItem | undefi
         )}
       </Group>
     </Stack>
+  );
+}
+
+/** 列表里每个写法直接列出的前几部影片 (番号链到影片详情, 返回时回到本页); 其余点「来源」展开. */
+export function BriefFilms({ brief }: { brief: FacetNameBrief | undefined }) {
+  const { t } = useTranslation("nfoReviews");
+  const films = brief?.films ?? [];
+  if (brief == null || films.length === 0) return null;
+  return (
+    <Group gap="xs" data-testid="facet-brief-films">
+      {films.map((film) => (
+        <OriginLink key={film.id} kind="meta" id={film.id}>
+          <Text size="xs" ff="monospace" span>
+            {film.number}
+          </Text>
+        </OriginLink>
+      ))}
+      <Text size="xs" c="dimmed">
+        {t("facetDedup.sources.total", { num: brief.total })}
+      </Text>
+    </Group>
   );
 }

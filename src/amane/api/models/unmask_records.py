@@ -93,3 +93,58 @@ class UnmaskTagSourceCount(BaseModel):
 
 class UnmaskTagSourcesResponse(BaseModel):
     items: list[UnmaskTagSourceCount]
+
+
+class UnmaskGroupFilm(BaseModel):
+    metadata_id: int
+    number: str
+    record_id: int
+
+
+class UnmaskGroup(BaseModel):
+    """待审的打码处按「打码字 + 候选写法」归成一组: 同一组里的处候选相同, 一次填同一个字就全部处理."""
+
+    key: str
+    """组标识 (打码字 + 候选写法), 提交整组判定时原样带回."""
+    masked: str
+    options: list[str]
+    suggestion: str | None
+    """组里最多的一种预选写法."""
+    reasons: list[str]
+    count: int
+    """涉及的处数."""
+    films: list[UnmaskGroupFilm]
+    """涉及的前几部影片 (界面直接链到详情)."""
+    sample_contexts: list[str]
+
+
+class UnmaskGroupListResponse(BaseModel):
+    items: list[UnmaskGroup]
+    total: int
+
+
+class UnmaskGroupResolveRequest(BaseModel):
+    key: str
+    action: UnmaskDecisionAction
+    """``fill`` 填同一个字 / ``keep_masked`` 保留打码."""
+    fill: str | None = None
+    note: str | None = Field(default=None, max_length=500)
+    rescrape: bool = True
+
+    @model_validator(mode="after")
+    def _fill_matches_action(self) -> UnmaskGroupResolveRequest:
+        if self.action is UnmaskDecisionAction.FILL:
+            if not self.fill:
+                raise ValueError("选填字时要给出填的字")
+        elif self.fill is not None:
+            raise ValueError("只有填字时才带 fill")
+        return self
+
+
+class UnmaskGroupResolveResponse(BaseModel):
+    records: int
+    """处理的记录数."""
+    spans: int
+    """处理的处数."""
+    failed: dict[int, str]
+    """没处理成的记录 id -> 原因."""

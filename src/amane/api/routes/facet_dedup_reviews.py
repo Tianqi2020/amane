@@ -8,6 +8,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query
 
 from ...db.models import FacetDedupReview, FacetDedupSource, FacetDedupStatus, FacetKind, SortOrder
+from ...db.repos.facet_dedup_reviews import FILM_LIST_LIMIT
 from ...db.review_sort import FacetDedupSortField
 from ...handlers.nfo_field_sync import reverse_sync_payloads
 from ...handlers.tag_translation import follow_tag_translations
@@ -18,6 +19,9 @@ from ...utils.script_lang import guess_name_script
 from ..deps import ConfigDep, RepoDep
 from ..models.facet_dedup_reviews import (
     FacetDedupActionResponse,
+    FacetDedupBatchConfirmRequest,
+    FacetDedupBatchConfirmResponse,
+    FacetDedupBatchSuggestions,
     FacetDedupMergeRequest,
     FacetDedupReviewItem,
     FacetDedupReviewListResponse,
@@ -62,6 +66,10 @@ def _item(review: FacetDedupReview, name_info: dict[str, FacetNameBrief] | None 
 BRIEF_TTL_SECONDS = 300.0
 BRIEF_CACHE_MAX = 4096
 WITH_SOURCES_MAX_LIMIT = 50
+BRIEF_FILMS = 5
+"""列表里每个写法直接列出的影片数 (其余点开「来源」看, 可要求显示全部)."""
+SOURCES_FILMS_MAX = 500
+"""来源明细一次最多返回的影片数."""
 """带来源概要的列表一页最多这么多项."""
 
 _BRIEF_CACHES: WeakKeyDictionary[object, dict[tuple[FacetKind, str, int], tuple[float, FacetNameBrief]]] = (
@@ -78,7 +86,7 @@ async def _name_brief(repo: RepoDep, kind: FacetKind, name: str, count: int) -> 
     hit = cache.get(key)
     if hit is not None and now - hit[0] < BRIEF_TTL_SECONDS:
         return hit[1]
-    found = await repo.facet_name_sources(kind, name, limit=0)
+    found = await repo.facet_name_sources(kind, name, limit=BRIEF_FILMS)
     # 语言只要站点集合 (带语言后缀的快照键), 单独用 DISTINCT 取, 不从计数里反推.
     guess = guess_name_script(name, await repo.facet_name_sites(kind, name), kind.value)
     brief = FacetNameBrief(
@@ -87,6 +95,7 @@ async def _name_brief(repo: RepoDep, kind: FacetKind, name: str, count: int) -> 
         total=found.total,
         sources=found.sources,
         inferred_sources=found.inferred_sources,
+        films=[FacetNameFilmItem(**film.model_dump()) for film in found.films],
     )
     if len(cache) >= BRIEF_CACHE_MAX:
         cache.clear()
@@ -144,8 +153,84 @@ async def list_facet_dedup_reviews(
     return FacetDedupReviewListResponse(items=items, total=total)
 
 
+BATCH_LIST_LIMIT = 200
+BATCH_SCAN_PAGE = 200
+
+
+async def _batch_suggested(repo: RepoDep, config: ConfigDep, kind: FacetKind | None) -> list[FacetDedupReview]:
+    """「建议批量确认」的待审组: 大模型给的组 (``source=llm``), 有建议名且在组内, 把握程度达到 ``facet_dedup.batch_confirm_threshold``,
+    没有「身份未核实」提示. 把握低、没有建议名、规则给的都不在里面 (逐条看)."""
+    threshold = config.hot.facet_dedup.batch_confirm_threshold
+    found: list[FacetDedupReview] = []
+    offset = 0
+    while True:
+        rows, total = await repo.list_facet_dedup_reviews(
+            statuses=[FacetDedupStatus.PENDING], kind=kind, offset=offset, limit=BATCH_SCAN_PAGE
+        )
+        found.extend(
+            r
+            for r in rows
+            if r.source is FacetDedupSource.LLM
+            and r.confidence is not None
+            and r.confidence >= threshold
+            and r.suggested_canonical in r.names
+            and len(r.names) >= 2
+            and r.source not in _UNVERIFIED_SITE
+        )
+        offset += BATCH_SCAN_PAGE
+        if offset >= total:
+            return found
+
+
+@router.get("/batch-suggestions")
+async def get_batch_suggestions(
+    repo: RepoDep, config: ConfigDep, kind: FacetKind | None = None
+) -> FacetDedupBatchSuggestions:
+    """建议批量确认: 已有大模型裁决、把握度达到门槛 (``facet_dedup.batch_confirm_threshold``, 默认 0.9) 的待审组, 单独列出; 一键确认见 ``POST /batch-confirm``."""
+    rows = await _batch_suggested(repo, config, kind)
+    return FacetDedupBatchSuggestions(
+        threshold=config.hot.facet_dedup.batch_confirm_threshold,
+        total=len(rows),
+        items=[_item(r) for r in rows[:BATCH_LIST_LIMIT]],
+    )
+
+
+@router.post("/batch-confirm")
+async def batch_confirm(
+    req: FacetDedupBatchConfirmRequest, repo: RepoDep, config: ConfigDep
+) -> FacetDedupBatchConfirmResponse:
+    """把「建议批量确认」里的组按各自的建议名一次合并 (逐组走与 ``/merge`` 相同的路径, 同样排 NFO 同步、每组可单独撤销).
+
+    ``ids`` 给出时只处理其中仍是建议批量确认项的组; 某一组失败 (名字已变等) 不影响别的组, 记进 ``failed`` 留在待审里."""
+    rows = await _batch_suggested(repo, config, req.kind)
+    if req.ids is not None:
+        wanted = set(req.ids)
+        rows = [r for r in rows if r.id in wanted]
+    merged: list[int] = []
+    failed: dict[int, str] = {}
+    sync_ids: list[int] = []
+    for row in rows:
+        assert row.id is not None and row.suggested_canonical is not None
+        try:
+            result = await merge_facet_dedup_review(
+                row.id,
+                FacetDedupMergeRequest(canonical=row.suggested_canonical, reorganize=req.reorganize),
+                repo,
+                config,
+            )
+        except HTTPException as exc:
+            failed[row.id] = str(exc.detail)
+            continue
+        merged.append(row.id)
+        sync_ids.extend(result.sync_task_ids)
+    logger.info("facet dedup batch confirmed", merged=len(merged), failed=len(failed))
+    return FacetDedupBatchConfirmResponse(merged=merged, failed=failed, sync_task_ids=sync_ids)
+
+
 @router.get("/{review_id}/sources")
-async def get_facet_dedup_review_sources(review_id: int, repo: RepoDep) -> FacetDedupSourcesResponse:
+async def get_facet_dedup_review_sources(
+    review_id: int, repo: RepoDep, limit: Annotated[int, Query(ge=1, le=SOURCES_FILMS_MAX)] = FILM_LIST_LIMIT
+) -> FacetDedupSourcesResponse:
     """这一组里每个写法的信息来源: 各站点涉及的影片数, 以及前 20 部影片 (番号、给出该写法的站点).
 
     来源按影片各站原始快照现算 (SQL 里只取这一个字段), 写法或会被别名规则 / 标签译名改写成它的原文逐字出现在哪几个站的
@@ -159,7 +244,7 @@ async def get_facet_dedup_review_sources(review_id: int, repo: RepoDep) -> Facet
         raise HTTPException(status_code=409, detail="该项已处理, 被并掉的写法已没有影片")
     result: dict[str, FacetNameSourcesItem] = {}
     for name in review.names:
-        found = await repo.facet_name_sources(review.kind, name)
+        found = await repo.facet_name_sources(review.kind, name, limit=limit)
         result[name] = FacetNameSourcesItem(
             total=found.total,
             sources=found.sources,

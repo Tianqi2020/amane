@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
+    from .corner_window import CornerWindowBackend
     from .http import WebClient
 
 logger = structlog.get_logger()
@@ -365,7 +366,12 @@ class BrowserPool:
         challenge_reprobe_s: float = 0.0,
         failure_pause_threshold: int = 0,
         failure_pause_s: float = 0.0,
+        corner: CornerWindowBackend | None = None,
     ) -> None:
+        self._corner = corner  # (fork) 角落小窗过盾 (见 ``net.corner_window``); 没有 = 不启用
+        if corner is not None:
+            # 直连复用与 WebClient 共用同一套按 host 限速; 取当前实例, 热重建后随 rebind_web_client 更新
+            corner.set_acquire(lambda url: self._web.acquire(url))
         self._pause_threshold = failure_pause_threshold
         self._pause_s = failure_pause_s
         self._pause_states: dict[str, _PauseState] = {}
@@ -407,6 +413,8 @@ class BrowserPool:
 
     def has_clearance(self, scope: str) -> bool:
         """solver 手里是否有该来源可直连复用的过盾记录 (有就不必重探: 复用本身就绕开了 solver)."""
+        if self._corner is not None and self._corner.handles(scope) and self._corner.has_clearance(scope):
+            return True
         solver = self._instances.get(BrowserBackendName.SOLVER)
         return isinstance(solver, SolverBackend) and solver.has_clearance(scope)
 
@@ -509,7 +517,10 @@ class BrowserPool:
                 proxy=proxy,
                 failed_backends=failed_backends,
             )
-            if not is_selector_timeout(failure) and not self._closed:  # 选择器超时 / 池关闭与站点好坏无关
+            deferred = failure is not None and failure.message == BROWSER_PAUSED_DETAIL  # (fork) 角落小窗推迟: 没发请求
+            if (
+                not is_selector_timeout(failure) and not deferred and not self._closed
+            ):  # 选择器超时 / 池关闭与站点好坏无关
                 ok = html is not None and classify_block(html) not in _FAILOVER_BLOCKS
                 self._pause_note(scope, ok=ok, probe=probe)
                 settled = True
@@ -544,6 +555,22 @@ class BrowserPool:
         chain = self.resolve(backend)
         if not chain:
             return None, RequestFailure(kind=FailureKind.UNEXPECTED, message="browser backend disabled")
+        if self._corner is not None and self._corner.handles(scope):
+            # (fork) 角落小窗过盾先于后端链: 有凭证直连取页, 没有就在屏幕角落开小窗过验证; 本机用不了 (非 Windows 等) 时返回 None, 照常走后端链.
+            corner_result = await self._corner.fetch(
+                url,
+                scope=scope,
+                cookies=cookies,
+                timeout_ms=timeout if timeout is not None else self._timeout_ms,
+                proxy=proxy,
+            )
+            if corner_result is not None:
+                corner_html, corner_failure = corner_result
+                if corner_html is not None and classify_block(corner_html) not in _FAILOVER_BLOCKS:
+                    return corner_html, None
+                if failed_backends is not None:
+                    failed_backends.append("corner")
+                return corner_html, corner_failure
         order = self._ordered(chain, scope)
         last_failure: RequestFailure | None = None
         blocked_html: str | None = None
@@ -668,6 +695,8 @@ class BrowserPool:
 
     async def close(self) -> None:
         self._closed = True
+        if self._corner is not None:
+            await self._corner.close()
         instances = list(self._instances.values())
         self._instances.clear()
         for instance in instances:
