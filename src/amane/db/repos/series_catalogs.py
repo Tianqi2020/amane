@@ -11,6 +11,7 @@ from sqlmodel import col, exists, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ...crawlers.models import SeriesWork
+from ...crawlers.series_numbers import group_same_work, merge_columns, normalize_works, pick_primary
 from ...crawlers.work_editions import CatalogEntry, Edition, classify_editions, editions_of, other_edition_numbers
 from ...crawlers.work_number import canonical_number
 from ..models import (
@@ -276,8 +277,12 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             if catalog is None:
                 return 0
             now = _utcnow()
+            works = normalize_works(works)  # 同一部作品只留一条
             stmt = select(SeriesCatalogWork).where(col(SeriesCatalogWork.catalog_id) == catalog_id)
-            existing = {row.number: row for row in (await session.exec(stmt)).all()}
+            existing_rows = list((await session.exec(stmt)).all())
+            await self._consolidate_works(session, existing_rows)
+            existing = {row.number: row for row in existing_rows}
+            by_cid = {row.content_id.lower(): row for row in existing_rows if row.content_id}
             seen: set[str] = set()
             added = 0
             for work in works:
@@ -286,6 +291,12 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
                     continue
                 seen.add(number)
                 row = existing.get(number)
+                if row is None and work.content_id:
+                    row = by_cid.get(work.content_id.lower())  # 同一个 cid 换了番号写法: 还是那一部
+                    if row is not None:
+                        if row.number in seen:
+                            continue
+                        seen.add(row.number)
                 if row is None:
                     session.add(
                         SeriesCatalogWork(
@@ -321,6 +332,52 @@ class SeriesCatalogsRepoMixin(RepositoryMixinBase):
             session.add(catalog)
             await session.commit()
             return added
+
+    @staticmethod
+    async def _consolidate_works(session: AsyncSession, rows: list[SeriesCatalogWork]) -> int:
+        """同一清单里指向同一部作品的条目 (同 cid 或番号修正后相同, 见 ``crawlers.series_numbers``) 并成一条; 返回并掉的条数.
+
+        ``rows`` 就地更新 (去掉并掉的). 人工判定的种类原样保留.
+        """
+        columns = (
+            "number",
+            "content_id",
+            "title",
+            "release",
+            "cover_url",
+            "actors",
+            "first_seen_at",
+            "is_new",
+            "in_source",
+            "runtime_mins",
+            "category_ids",
+            "kind",
+            "kind_source",
+            "kind_reason",
+            "kind_of",
+            "kind_version",
+        )
+        items = [(r.number, r.content_id) for r in rows]
+        dropped: list[SeriesCatalogWork] = []
+        keepers: list[tuple[SeriesCatalogWork, dict[str, object]]] = []
+        for members in group_same_work(items):
+            keep = pick_primary(items, members)
+            group = [{c: getattr(rows[i], c) for c in columns} for i in members]
+            merged = merge_columns(group, members.index(keep))
+            dropped.extend(rows[i] for i in members if i != keep)
+            keepers.append((rows[keep], merged))
+        if not dropped:
+            return 0
+        for row in dropped:
+            await session.delete(row)
+        await session.flush()  # 先删再改号: (catalog_id, number) 唯一
+        for row, merged in keepers:
+            for column, value in merged.items():
+                setattr(row, column, value)
+            session.add(row)
+        gone = {id(r) for r in dropped}
+        rows[:] = [r for r in rows if id(r) not in gone]
+        return len(dropped)
 
     async def record_series_refresh_error(self, catalog_id: int, error: str) -> None:
         async with self._write_session() as session:

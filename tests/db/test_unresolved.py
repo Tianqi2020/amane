@@ -200,7 +200,7 @@ async def test_llm_undecided_series_group_is_listed_but_does_not_block(repo: Rep
 
 
 async def test_kinds_filter_and_summary_counts(repo: Repository) -> None:
-    a = await _film(repo, "AAA-001", actors=["甲"])
+    a = await _film(repo, "AAA-001", actors=["甲"], studio="片商一")
     b = await _film(repo, "AAA-002")
     c = await _film(repo, "AAA-003")
     await _scraped(repo)
@@ -212,7 +212,7 @@ async def test_kinds_filter_and_summary_counts(repo: Repository) -> None:
             status=MediaFileStatus.SCRAPED,
             metadata_id=meta_id,
         )
-    await _facet_review(repo, FacetKind.ACTOR, ["甲", "甲甲"])
+    await _facet_review(repo, FacetKind.STUDIO, ["片商一", "片商 一"])  # 默认路径模板用片商: 会挡
     await repo.replace_nfo_reviews(
         a,
         [
@@ -354,3 +354,28 @@ async def test_superseded_unmask_does_not_block(repo: Repository) -> None:
         await session.commit()
     assert await repo.unresolved_items([a]) == {}
     assert UnresolvedKind.UNMASK not in await repo.blocked_metadata_by_kind()
+
+
+async def test_name_only_duplicates_do_not_block_when_the_path_template_lacks_that_facet(repo: Repository) -> None:
+    """路径模板里只有片商 / 系列: 演员、标签、导演重名合并只改 NFO, 不挡落盘; 片商重名挡. 模板加上演员占位符后演员重名也挡."""
+    lib = await repo.create_library(
+        name="lib-t",
+        path="/lib-t",
+        write_nfo=False,
+        copy_resources=[],
+        video_template="{studio}/{series}/{number}.{ext}",
+    )
+    a = await _film(repo, "AAA-001", actors=["甲"], tags=["剧情", "劇情"], studio="片商一", directors=["导演甲"])
+    b = await _film(repo, "AAA-002", actors=["甲甲"], studio="片商 一")
+    await _scraped(repo)
+    await _facet_review(repo, FacetKind.ACTOR, ["甲", "甲甲"])
+    await _facet_review(repo, FacetKind.TAG, ["剧情", "劇情"])
+    await _facet_review(repo, FacetKind.DIRECTOR, ["导演甲", "导演乙"])
+    await _facet_review(repo, FacetKind.STUDIO, ["片商一", "片商 一"])
+    assert await _kinds(repo, a, b) == {a: {UnresolvedKind.FACET_DEDUP}, b: {UnresolvedKind.FACET_DEDUP}}
+    found = await repo.unresolved_items([a])
+    assert [i.detail for i in found[a]] == ["片商写法查重待审: 片商一 / 片商 一"]
+
+    await repo.update_library(lib.id or 0, video_template="{actor}/{studio}/{number}.{ext}")
+    assert (await _kinds(repo, a, b))[b] == {UnresolvedKind.FACET_DEDUP}
+    assert len((await repo.unresolved_items([a]))[a]) == 2  # 片商 + 演员

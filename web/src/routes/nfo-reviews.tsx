@@ -80,6 +80,15 @@ const nfoReviewsSearchSchema = z.object({
   /** (fork) 表头排序 (字段与方向); 默认顺序不写进地址. */
   sort: z.string().optional().catch(undefined),
   order: z.enum(["asc", "desc"]).optional().catch(undefined),
+  /** (fork) 成果清单分页的明细: 展开开关、页码与排序 (问题明细 / 过期明细各一组). */
+  problemOpen: z.coerce.number().int().optional().catch(undefined),
+  staleOpen: z.coerce.number().int().optional().catch(undefined),
+  problemPage: z.coerce.number().int().min(1).optional().catch(undefined),
+  stalePage: z.coerce.number().int().min(1).optional().catch(undefined),
+  problemSort: z.string().optional().catch(undefined),
+  problemOrder: z.enum(["asc", "desc"]).optional().catch(undefined),
+  staleSort: z.string().optional().catch(undefined),
+  staleOrder: z.enum(["asc", "desc"]).optional().catch(undefined),
 });
 
 export const Route = createFileRoute("/nfo-reviews")({
