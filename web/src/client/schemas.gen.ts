@@ -126,12 +126,36 @@ export const ActorCommunityWorksSchema = {
             type: 'array',
             title: 'Linked',
             description: 'FC2CMADB 记录里出演者写法对上这位演员的作品 (社区记载)'
+        },
+        cookie_configured: {
+            type: 'boolean',
+            title: 'Cookie Configured',
+            description: 'fc2ppvdb (fc2cmadb.com) 站点设置里有 cookie'
+        },
+        actresses: {
+            items: {
+                $ref: '#/components/schemas/ActorFc2cmadbActress'
+            },
+            type: 'array',
+            title: 'Actresses',
+            description: '对上这位演员的站内演员及取过的作品列表'
+        },
+        discoverable: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Discoverable',
+            description: '可用来反查站内演员、还没查过的 wiki 作品 (一次最多几部)'
         }
     },
     type: 'object',
     required: [
         'wiki',
-        'linked'
+        'linked',
+        'cookie_configured',
+        'actresses',
+        'discoverable'
     ],
     title: 'ActorCommunityWorks'
 } as const;
@@ -365,6 +389,103 @@ export const ActorFc2WorkSchema = {
         'metadata_id'
     ],
     title: 'ActorFc2Work'
+} as const;
+
+export const ActorFc2cmadbActressSchema = {
+    properties: {
+        actress_id: {
+            type: 'integer',
+            title: 'Actress Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name',
+            description: '站内主名, 常是卖家起的噱头名'
+        },
+        aliases: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Aliases'
+        },
+        url: {
+            type: 'string',
+            title: 'Url'
+        },
+        linked_numbers: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Linked Numbers',
+            description: '把这位站内演员和本演员对上的作品记录'
+        },
+        total: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Total',
+            description: '站内作品总数; 没取过列表时为空'
+        },
+        last_page: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Page'
+        },
+        pages: {
+            items: {
+                type: 'integer'
+            },
+            type: 'array',
+            title: 'Pages',
+            description: '取过的页 (每页 30 部)'
+        },
+        fetched_at: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fetched At'
+        },
+        works: {
+            items: {
+                $ref: '#/components/schemas/Fc2cmadbWork'
+            },
+            type: 'array',
+            title: 'Works',
+            description: '取过的页里的作品, 按发售日从新到旧'
+        }
+    },
+    type: 'object',
+    required: [
+        'actress_id',
+        'name',
+        'aliases',
+        'url',
+        'linked_numbers',
+        'total',
+        'last_page',
+        'pages',
+        'fetched_at',
+        'works'
+    ],
+    title: 'ActorFc2cmadbActress'
 } as const;
 
 export const ActorFieldSchema = {
@@ -2013,6 +2134,48 @@ export const ActorsUnknownSchema = {
     ],
     title: 'ActorsUnknown',
     description: '「演员不详」的原因 (演员名单为空时): 用户 2026-12-17 定, 网上没给名单就留空 (旧 NFO 不作依据), 并要能筛选出来.'
+} as const;
+
+export const ActressWorksRefreshSchema = {
+    properties: {
+        actress_id: {
+            type: 'integer',
+            title: 'Actress Id'
+        },
+        page: {
+            type: 'integer',
+            title: 'Page'
+        },
+        attempt: {
+            anyOf: [
+                {
+                    $ref: '#/components/schemas/WorksState'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            description: '这一页的结论; 请求失败时为空'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error',
+            description: '请求失败的原因 (失败类别), 记录不变'
+        }
+    },
+    type: 'object',
+    required: [
+        'actress_id',
+        'page'
+    ],
+    title: 'ActressWorksRefresh'
 } as const;
 
 export const AgentCancelResponseSchema = {
@@ -5235,6 +5398,45 @@ export const DiscardedMemberSchema = {
     description: '压缩包里的一个文件: 原路径 (弃置前在媒体库里的位置) 与字节数.'
 } as const;
 
+export const DiscoverResultSchema = {
+    properties: {
+        checked: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Checked',
+            description: '这次反查了的作品'
+        },
+        attempts: {
+            items: {
+                $ref: '#/components/schemas/CastState'
+            },
+            type: 'array',
+            title: 'Attempts',
+            description: '逐部的结论, 与 checked 对齐'
+        },
+        error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Error',
+            description: '请求失败的原因 (失败类别); 失败后不再查后面的作品'
+        }
+    },
+    type: 'object',
+    required: [
+        'checked',
+        'attempts'
+    ],
+    title: 'DiscoverResult'
+} as const;
+
 export const DownloadableResourceSchema = {
     type: 'string',
     enum: [
@@ -8360,6 +8562,87 @@ export const FailureReasonSchema = {
     ],
     title: 'FailureReason',
     description: 'summary.json / task report 的 reason 字段.'
+} as const;
+
+export const Fc2cmadbWorkSchema = {
+    properties: {
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        metadata_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Metadata Id',
+            description: '片库里这部片的条目; 不在库里为空'
+        },
+        title: {
+            type: 'string',
+            title: 'Title'
+        },
+        release_date: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Release Date'
+        },
+        runtime: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Runtime',
+            description: '分钟'
+        },
+        seller: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Seller'
+        },
+        removed: {
+            type: 'boolean',
+            title: 'Removed',
+            description: '站内标了已下架'
+        },
+        first_seen_at: {
+            type: 'string',
+            title: 'First Seen At',
+            description: '当前内容第一次取到的时间 (UTC)'
+        }
+    },
+    type: 'object',
+    required: [
+        'number',
+        'metadata_id',
+        'title',
+        'release_date',
+        'runtime',
+        'seller',
+        'removed',
+        'first_seen_at'
+    ],
+    title: 'Fc2cmadbWork'
 } as const;
 
 export const FeatureTagsConfigSchema = {
@@ -39408,4 +39691,16 @@ export const WorkerConfigSchema = {
     additionalProperties: false,
     type: 'object',
     title: 'WorkerConfig'
+} as const;
+
+export const WorksStateSchema = {
+    type: 'string',
+    enum: [
+        'found',
+        'not_logged_in',
+        'login_expired',
+        'not_found',
+        'no_works_field'
+    ],
+    title: 'WorksState'
 } as const;
