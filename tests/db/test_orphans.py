@@ -23,8 +23,8 @@ from amane.db.models import (
     TaskStatus,
     TaskType,
 )
-from amane.db.repos import OrphanCleanupBusy
 from amane.db.performer_flag_models import ActorPerformerFlag
+from amane.db.repos import OrphanCleanupBusy
 from amane.db.repository import Repository
 
 

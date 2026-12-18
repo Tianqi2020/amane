@@ -320,9 +320,13 @@ async def _archive_rows(session: AsyncSession, scan: OrphanKindScan) -> list[dic
         for entity in (await session.execute(select(model).where(col(model.id).in_(chunk)))).scalars():
             row: dict[str, Any] = entity.model_dump(mode="json")
             if scan.kind is FacetKind.ACTOR:
-                aliases = (await session.execute(select(ActorAlias).where(col(ActorAlias.actor_id) == entity.id))).scalars()
+                aliases = (
+                    await session.execute(select(ActorAlias).where(col(ActorAlias.actor_id) == entity.id))
+                ).scalars()
                 row["aliases"] = [a.model_dump(mode="json") for a in aliases]
-                tags = (await session.execute(select(ActorUserTag).where(col(ActorUserTag.actor_id) == entity.id))).scalars()
+                tags = (
+                    await session.execute(select(ActorUserTag).where(col(ActorUserTag.actor_id) == entity.id))
+                ).scalars()
                 row["user_tags"] = [t.model_dump(mode="json") for t in tags]
             rows.append(row)
     return rows

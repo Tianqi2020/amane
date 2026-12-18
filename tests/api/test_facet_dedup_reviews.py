@@ -850,7 +850,9 @@ async def test_brief_films_are_capped_and_sources_limit_is_adjustable(client: As
         source=FacetDedupSource.RULE,
     )  # fmt: skip
     await repo.replace_pending_facet_dedup(FacetKind.STUDIO, [(draft, {"大手": 30, "Ote": 1})])
-    [item] = (await client.get("facet-dedup-reviews", params={"status": "pending", "with_sources": True})).json()["items"]
+    [item] = (await client.get("facet-dedup-reviews", params={"status": "pending", "with_sources": True})).json()[
+        "items"
+    ]
     brief = item["name_info"]["大手"]
     assert brief["total"] == 30 and len(brief["films"]) == 5
     review_id = item["id"]
