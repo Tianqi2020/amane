@@ -1,8 +1,8 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from ..enums import ActorGender
 from ..parsing.actor_name import normalize_actor_name
@@ -197,6 +197,9 @@ class CdnProbe(BaseModel):
 
 
 class MediaMetadata(BaseModel):
+    _actors_original: list[FilmActor] | None = PrivateAttr(default=None)
+    """(fork) 聚合读来源时清洗过演员名 (``aggregate/engine.py::_clean_cast_actors``) 的, 来源给的原名单 (第一层原样保留): ``model_dump`` 不含它, 写 raw / 第一层快照用 ``source_dump``."""
+
     number: str
     title: str | None = None
     actors: list[FilmActor] = Field(default_factory=list)
@@ -311,6 +314,23 @@ class MediaMetadata(BaseModel):
         for key, names in dropped.items():
             self.placeholder_values[key] = list(dict.fromkeys([*self.placeholder_values.get(key, []), *names]))
         return self
+
+    def keep_original_actors(self, original: list[FilmActor]) -> None:
+        """(fork) 记下来源给的原演员名单 (只记第一次: 清洗是幂等的, 再读不会覆盖)."""
+        if self._actors_original is None:
+            self._actors_original = list(original)
+
+    @property
+    def cast_cleaned(self) -> bool:
+        """演员名在聚合读来源时清洗过 (``source_dump`` 与 ``model_dump`` 的 actors 不同)."""
+        return self._actors_original is not None
+
+    def source_dump(self) -> dict[str, Any]:
+        """(fork) 写 ``raw`` / 第一层快照用: 同 ``model_dump``, 但演员名单是来源给的原样 (聚合读来源时清洗过的不写回, 第一层保留外部原始数据)."""
+        data = self.model_dump()
+        if self._actors_original is not None:
+            data["actors"] = [a.model_dump() for a in self._actors_original]
+        return data
 
     @field_validator("score_count", mode="after")
     @classmethod
