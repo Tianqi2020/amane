@@ -250,6 +250,7 @@ from .models import (
     WitnessOutcome,
 )
 from .performer_flag_sync import queue_performer_flag_recompute  # (fork)
+from .preferred_content_id import library_preferred_ids  # (fork)
 from .protocol import FollowupTask, TaskHandler, TaskResult
 from .rescue_failures import record_rescue_report  # (fork)
 from .scrape_parts import (  # (fork) 按部分重刮
@@ -727,12 +728,26 @@ class ScrapeHandler(TaskHandler[ScrapePayload, ScrapeResult]):
         bound = file if file is not None else (None if ambiguous else await self._bound_file(payload.number, variant))
         if file is None and bound is not None and bound.id is not None:
             copy_seconds = await self._repo.copy_duration(bound.id)
+        # (fork) 库里这部片 (同号同 variant) 已核实的 content_id: 来源在同号多条商品里先选它, 先于年份线索 / 片长挑片
+        # 只在读库里缓存时给 (强制重刮 / 拆分后重刮是要重新挑, 不带偏好)
+        preferred_ids = (
+            await library_preferred_ids(
+                self._repo,
+                db_data,
+                sites=crawlers,
+                fresh_sites=payload.fresh_sites,
+                hint=hint,
+            )
+            if use_metadata_cache and db_data is not None and sb is None and not ambiguous
+            else {}
+        )
         q = SearchQuery(
             payload.number,
             file.path if file else None,
             file_hash,
             payload.content_type,
             hint=hint,
+            preferred_ids=preferred_ids or None,
             file_duration=FileDuration(
                 copy_seconds,
                 start_hot.video_info.duration_tolerance_percent,

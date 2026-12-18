@@ -230,6 +230,19 @@ def rows_of_same_film(rows: Sequence[dict], key: str) -> list[dict]:
     return [row for row, group in zip(rows, groups, strict=True) if group == groups[index]]
 
 
+def pick_preferred_row(rows: Sequence[dict], content_id: str) -> tuple[dict, dict | None] | None:
+    """(fork) 候选行里 content_id 就是 ``content_id`` 的那一行 (同 cid 有配信与通販两行时配信优先), 配信行再配同一部片的通販行; 没有这个 cid 返回 None."""
+    wanted = content_id.lower()
+    matches = [row for row in rows if str(row.get("content_id") or "").lower() == wanted]
+    if not matches:
+        return None
+    row = next((r for r in matches if r.get("service_code") == "digital"), matches[0])
+    mono = None
+    if row.get("service_code") == "digital":
+        mono = next((r for r in rows if r.get("service_code") == "mono" and _same_film(row, r)), None)
+    return row, mono
+
+
 def year_matched(rows: Sequence[dict], year: int | None) -> bool:
     """``pick_rows`` 会不会按年份选行: 有发行年份相符 (没有就差一年) 的行."""
     if year is None:
@@ -365,27 +378,62 @@ class R18Repository:
         file_duration: FileDuration | None = None,
         hint: SearchHint | None = None,
         file_path: str | None = None,
+        preferred_cid: str | None = None,
     ) -> R18VideoDetail | None:
         """同号的详情. ``file_duration`` 给出且选中的主行片长与文件对不上时, 在同一部片的全部商品里按文件片长重选
         (特典版、分割版, 或带店铺前缀而 ``find_video_rows`` 找不到的配信行); 没有结论时保持原来的主行.
 
         同号有多部不同的片 (片商不同或年份相差一年以上) 且片长都在容差内时, 先按证据挑片 (``same_number.select_by_evidence``:
-        片长分得开就选, 旧 NFO 线索 ``hint`` 只在与片长互相印证时才算数); 挑不出返回 None (这一来源这次不供值), 不再默认取最早发行的那部."""
+        片长分得开就选, 旧 NFO 线索 ``hint`` 只在与片长互相印证时才算数); 挑不出返回 None (这一来源这次不供值), 不再默认取最早发行的那部.
+
+        (fork) ``preferred_cid`` 是库里这部片已核实的 content_id (``SearchQuery.preferred_ids``): 同号候选行里有它就直接选它
+        (先于年份线索与片长挑片), 之后照常按片长重选版本; 候选里没有时回落到上面的选法, 只记一条 debug."""
         rows = await self.find_video_rows(number)
-        if file_duration is not None:
-            clue_names = await self.clue_names(rows) if file_path and several_films(rows) else None
-            selection = select_row_film(rows, file_duration, hint, clue_names, file_path)
-            if selection.ambiguous:
-                logger.warning("same number, several films, undecided", number=number)
-                report_undecided("r18dev", selection.candidates, file_duration)
-                return None
-            if selection.key is not None:
-                rows = rows_of_same_film(rows, selection.key)
-        picked = pick_rows(rows, content_id_candidates(number), year)
+        if preferred_cid is not None:
+            preferred = pick_preferred_row(rows, preferred_cid)
+            if preferred is None:
+                logger.debug("preferred content_id not among candidates", number=number, content_id=preferred_cid)
+            else:
+                heuristic = await self._pick_by_evidence(
+                    rows, number, year, file_duration, hint, file_path, report=False
+                )
+                if heuristic is None or heuristic[0].get("content_id") != preferred[0].get("content_id"):
+                    logger.info(
+                        "verified content_id overrides the heuristic pick",
+                        number=number,
+                        content_id=preferred_cid,
+                        heuristic=None if heuristic is None else heuristic[0].get("content_id"),
+                    )
+                return await self._finish_detail(number, preferred[0], preferred[1], year, file_duration)
+        picked = await self._pick_by_evidence(rows, number, year, file_duration, hint, file_path, report=True)
         if picked is None:
             return None
         row, mono_row = picked
         return await self._finish_detail(number, row, mono_row, year, file_duration)
+
+    async def _pick_by_evidence(
+        self,
+        rows: list[dict],
+        number: str,
+        year: int | None,
+        file_duration: FileDuration | None,
+        hint: SearchHint | None,
+        file_path: str | None,
+        *,
+        report: bool,
+    ) -> tuple[dict, dict | None] | None:
+        """同号各行按文件时长 / 路径线索 / 年份挑出主行与通販行; ``report`` 为假时不登记「同号分不清」 (只为比对, 不是这次的选择)."""
+        if file_duration is not None:
+            clue_names = await self.clue_names(rows) if file_path and several_films(rows) else None
+            selection = select_row_film(rows, file_duration, hint, clue_names, file_path)
+            if selection.ambiguous:
+                if report:
+                    logger.warning("same number, several films, undecided", number=number)
+                    report_undecided("r18dev", selection.candidates, file_duration)
+                return None
+            if selection.key is not None:
+                rows = rows_of_same_film(rows, selection.key)
+        return pick_rows(rows, content_id_candidates(number), year)
 
     async def _finish_detail(
         self, number: str, row: dict, mono_row: dict | None, year: int | None, file_duration: FileDuration | None

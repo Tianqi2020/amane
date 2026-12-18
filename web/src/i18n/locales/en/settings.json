@@ -3008,10 +3008,10 @@
       },
       "post_order": {
         "label": "Post order in the link list",
-        "description": "subtitle_first: posts with subtitle files first (default); quality_first: higher quality first (per the quality priority below), subtitles first among equal quality. \"Show only the first source with results\" always keeps the subtitle files",
+        "description": "quality_first: higher quality first (per the quality priority below), subtitles first among equal quality (default); subtitle_first: posts with subtitle files first. \"Show only the first source with results\" always keeps the subtitle files",
         "options": {
-          "subtitle_first": "Subtitles first (default)",
-          "quality_first": "Quality first"
+          "subtitle_first": "Subtitles first",
+          "quality_first": "Quality first (default)"
         }
       },
       "quality_priority": {

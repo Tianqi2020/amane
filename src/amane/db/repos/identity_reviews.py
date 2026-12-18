@@ -159,6 +159,12 @@ class IdentityReviewsRepoMixin(RepositoryMixinBase):
         async with self._session() as session:
             return await session.get(IdentityReview, review_id)
 
+    async def list_identity_reviews_of_metadata(self, metadata_id: int) -> list[IdentityReview]:
+        """(fork) 挂在这部片上的全部身份审核 (待确认与已结案); 刮削选条目时据此判断库里这部片的身份有没有被质疑过."""
+        async with self._session() as session:
+            stmt = select(IdentityReview).where(col(IdentityReview.metadata_id) == metadata_id)
+            return list((await session.exec(stmt)).all())
+
     async def get_identity_review_by_media(
         self, media_file_id: int, kind: IdentityReviewKind = IdentityReviewKind.NFO
     ) -> IdentityReview | None:

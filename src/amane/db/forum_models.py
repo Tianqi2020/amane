@@ -50,6 +50,12 @@ class ForumLink(SQLModel, table=True):
     """链接; ``baidu_qr`` 时是二维码图片相对 ``data_dir`` 的路径."""
     extract_code: str | None = None
     unzip_password: str | None = None
+    decode_status: str | None = None
+    """``baidu_qr`` 的二维码解码结果: ``ok`` / ``failed`` (读不出二维码或图片坏) / ``rejected`` (不是百度网盘链接); 空 = 还没解过. 解过一次不再解."""
+    decoded_url: str | None = None
+    """``decode_status = ok`` 时二维码里的分享链接 (``pan.baidu.com`` / ``yun.baidu.com``); 只当文本存, 不请求."""
+    decoded_code: str | None = None
+    """二维码链接里 ``?pwd=`` 带的提取码."""
     created_at: datetime = Field(default_factory=_utcnow)
 
 
