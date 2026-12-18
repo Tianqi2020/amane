@@ -155,9 +155,7 @@ _CAST_HIT_FILMS = 60
 _ACTOR_FIELD_NAMES = frozenset(str(field) for field in ActorField)
 # 查性别证据时按子串粗筛影片的写法个数上限; 超过 (多为整批写出) 就整库读出影片快照, 不拼过长的 OR.
 _EVIDENCE_PATTERN_LIMIT = 128
-GENDER_AWARE_SITES = frozenset(
-    {"javdb", "avbase", "r18dev", "avwiki_perfect", "minnano_film", "sougouwiki_film", "theporndb"}
-)
+GENDER_AWARE_SITES = frozenset({"javdb", "avbase", "r18dev", "avwiki_perfect", "minnano_film", "theporndb"})
 """(fork) 影片名单里分得出性别的来源 (能分别标男 / 女); 其余来源 (wayback_dmm 等) 名单一律默认标女, 它们的「女」不当证据."""
 
 
