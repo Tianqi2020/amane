@@ -9,16 +9,31 @@ from unittest.mock import AsyncMock
 import pytest
 
 from amane.community_cast.service import (
+    DISCOVER_LIMIT,
+    LINKED_ACTRESS_LIMIT,
     SITE,
+    LinkedFilm,
+    WikiFc2Works,
+    discover_numbers,
     film_key,
     films_linked_to,
     is_due,
+    linked_actresses,
     match_actresses,
+    refresh_actress_works,
     refresh_film,
     wiki_fc2_works,
 )
 from amane.community_cast.store import CommunityCastStore, FilmCastRecord
-from amane.crawlers.sites.fc2cmadb import CastState, CommunityActress, CommunityCast, FC2CMADBCrawler
+from amane.crawlers.sites.fc2cmadb import (
+    ActressWork,
+    ActressWorksPage,
+    CastState,
+    CommunityActress,
+    CommunityCast,
+    FC2CMADBCrawler,
+    WorksState,
+)
 from amane.db.models import Actor
 from amane.db.repository import Repository
 from amane.enums import ActorGender
@@ -214,3 +229,102 @@ def test_films_linked_to_uses_exact_names_and_one_entry_per_film() -> None:
     linked = films_linked_to([hit, miss], ["艺名", ""])
     assert [(link.record.number, link.actress.actress_id, link.written) for link in linked] == [("FC2-1", 1, "艺名")]
     assert films_linked_to([hit], []) == []
+
+
+def _w(video_id: int, release: str | None = "2026-01-01", *, removed: bool = False, title: str = "") -> ActressWork:
+    return ActressWork(video_id, title or f"作品 {video_id}", release, 60, "卖家", False, removed)
+
+
+def _page(page: int, *works: ActressWork, total: int = 31, last_page: int = 2) -> ActressWorksPage:
+    actress = _a(6061, "演员甲", "演员乙")
+    return ActressWorksPage(WorksState.FOUND, actress.url, page, actress, last_page, total, works)
+
+
+class TestWorksStore:
+    @pytest.mark.asyncio
+    async def test_pages_accumulate_and_sort_newest_first(self, store: CommunityCastStore) -> None:
+        await store.save_works(SITE, _page(2, _w(1, "2020-01-01"), _w(2, None)))
+        record = await store.save_works(SITE, _page(1, _w(3, "2026-12-13"), _w(4, "2026-12-13"), _w(1, "2020-01-01")))
+        assert record.pages == (1, 2) and (record.total, record.last_page) == (31, 2)
+        assert [s.work.video_id for s in record.works] == [4, 3, 1, 2]
+        assert record.actress == _a(6061, "演员甲", "演员乙")
+        assert await store.works(SITE, 6061) == record
+
+    @pytest.mark.asyncio
+    async def test_changed_work_moves_old_row_into_history(self, store: CommunityCastStore) -> None:
+        first = await store.save_works(SITE, _page(1, _w(1)))
+        await store.save_works(SITE, _page(1, _w(1)))
+        assert await store.work_history(SITE, 6061, 1) == []
+        changed = await store.save_works(SITE, _page(1, _w(1, removed=True)))
+        (history,) = await store.work_history(SITE, 6061, 1)
+        assert history.work == _w(1) and history.first_seen_at == first.works[0].first_seen_at
+        assert changed.works[0].work.removed
+
+    @pytest.mark.parametrize(
+        "page",
+        [
+            ActressWorksPage(WorksState.LOGIN_EXPIRED, "u", 1),
+            ActressWorksPage(WorksState.NO_WORKS_FIELD, "u", 1, _a(1, "甲")),
+            ActressWorksPage(WorksState.FOUND, "u", 1),
+        ],
+        ids=["登录过期", "没有作品栏", "缺演员"],
+    )
+    @pytest.mark.asyncio
+    async def test_unstorable_pages_are_refused(self, store: CommunityCastStore, page: ActressWorksPage) -> None:
+        with pytest.raises(ValueError, match="not stored"):
+            await store.save_works(SITE, page)
+        assert await store.works(SITE, 1) is None
+
+    @pytest.mark.asyncio
+    async def test_recorded_numbers_cover_every_state(self, store: CommunityCastStore) -> None:
+        await store.save("FC2-1", SITE, CastState.FOUND, URL, ())
+        await store.save("FC2-2", SITE, CastState.NOT_FOUND, URL, ())
+        await store.save("FC2-3", "other", CastState.FOUND, URL, ())
+        assert await store.recorded_numbers(SITE) == {"FC2-1", "FC2-2"}
+
+
+class TestRefreshWorks:
+    @pytest.mark.asyncio
+    async def test_found_page_is_stored(self, store: CommunityCastStore) -> None:
+        crawler = AsyncMock(spec=FC2CMADBCrawler)
+        crawler.actress_works.return_value = _page(2, _w(9))
+        outcome = await refresh_actress_works(crawler, store, 6061, 2)
+        crawler.actress_works.assert_awaited_once_with(6061, 2)
+        assert outcome.attempt is WorksState.FOUND
+        assert outcome.record is not None and outcome.record.pages == (2,)
+
+    @pytest.mark.parametrize("state", [WorksState.NOT_LOGGED_IN, WorksState.LOGIN_EXPIRED, WorksState.NOT_FOUND])
+    @pytest.mark.asyncio
+    async def test_other_states_keep_the_old_record(self, store: CommunityCastStore, state: WorksState) -> None:
+        old = await store.save_works(SITE, _page(1, _w(1)))
+        crawler = AsyncMock(spec=FC2CMADBCrawler)
+        crawler.actress_works.return_value = ActressWorksPage(state, "u", 1)
+        outcome = await refresh_actress_works(crawler, store, 6061, 1)
+        assert outcome.attempt is state and outcome.record == old
+
+
+def _link(actress: CommunityActress, number: str = "FC2-1") -> LinkedFilm:
+    return LinkedFilm(FilmCastRecord(number, SITE, CastState.FOUND, URL, (actress,), "t", "t"), actress, actress.name)
+
+
+def test_linked_actresses_dedupes_by_site_id_and_caps() -> None:
+    links = [_link(_a(1, "甲")), _link(_a(2, "乙"), "FC2-2"), _link(_a(1, "甲"), "FC2-3")]
+    assert [a.actress_id for a in linked_actresses(links)] == [1, 2]
+    many = [_link(_a(i, f"名{i}"), f"FC2-{i}") for i in range(LINKED_ACTRESS_LIMIT + 2)]
+    assert len(linked_actresses(many)) == LINKED_ACTRESS_LIMIT
+    assert linked_actresses([]) == []
+
+
+@pytest.mark.parametrize(
+    ("numbers", "recorded", "expected_len", "first"),
+    [
+        (("FC2-1", "FC2-2"), {"FC2-1"}, 1, "FC2-2"),
+        (tuple(f"FC2-{i}" for i in range(10)), set(), DISCOVER_LIMIT, "FC2-0"),
+        (("FC2-1",), {"FC2-1"}, 0, None),
+    ],
+    ids=["跳过有记录的", "最多几部", "都查过"],
+)
+def test_discover_numbers(numbers: tuple[str, ...], recorded: set[str], expected_len: int, first: str | None) -> None:
+    got = discover_numbers(WikiFc2Works(numbers, None, None), recorded)
+    assert len(got) == expected_len and (got[0] if got else None) == first
+    assert discover_numbers(None, recorded) == []

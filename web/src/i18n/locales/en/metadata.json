@@ -1006,7 +1006,22 @@
       "wikiSource": "Shiroto-kei Sougou wiki",
       "notInLibrary": "Not in your library",
       "linked": "{{n}} in your library credited to her on FC2CMADB",
-      "linkedHint": "Listed there as \"{{written}}\" (main name: {{name}}), fetched {{time}}"
+      "linkedHint": "Listed there as \"{{written}}\" (main name: {{name}}), fetched {{time}}",
+      "siteActress": "FC2CMADB performer \"{{name}}\": {{total}} works, {{shown}} loaded",
+      "siteActressUnfetched": "FC2CMADB performer \"{{name}}\": work list not loaded yet",
+      "siteActressHint": "Aliases on the site: {{aliases}}. Matched through records of: {{numbers}}",
+      "nextPage": "Load 30 more",
+      "refreshWorks": "Reload the latest 30",
+      "removed": "Removed",
+      "workHint": "{{title}} / released {{date}} / seller {{seller}} / {{runtime}}",
+      "minutes": "{{n}} min",
+      "unknown": "unknown",
+      "discover": "Look her up on FC2CMADB via wiki-listed works (up to {{n}})",
+      "discoverNone": "Checked {{n}}, none matched her",
+      "needLogin": "Log in to FC2CMADB (fc2ppvdb) in site settings to list her works there",
+      "worksFailed": "Could not load this time ({{reason}}); the saved list is unchanged",
+      "worksNotFound": "FC2CMADB has no page for this performer",
+      "worksNoField": "The FC2CMADB page has no work list (the site may have changed)"
     }
   },
   "releaseVersion": {

@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, Field
 
-from ...crawlers.sites.fc2cmadb import CastState
+from ...crawlers.sites.fc2cmadb import CastState, WorksState
 
 
 class CommunityActorLink(BaseModel):
@@ -59,6 +59,46 @@ class ActorLinkedFilm(BaseModel):
     fetched_at: str
 
 
+class Fc2cmadbWork(BaseModel):
+    number: str
+    metadata_id: int | None = Field(description="片库里这部片的条目; 不在库里为空")
+    title: str
+    release_date: str | None
+    runtime: int | None = Field(description="分钟")
+    seller: str | None
+    removed: bool = Field(description="站内标了已下架")
+    first_seen_at: str = Field(description="当前内容第一次取到的时间 (UTC)")
+
+
+class ActorFc2cmadbActress(BaseModel):
+    actress_id: int
+    name: str = Field(description="站内主名, 常是卖家起的噱头名")
+    aliases: list[str]
+    url: str
+    linked_numbers: list[str] = Field(description="把这位站内演员和本演员对上的作品记录")
+    total: int | None = Field(description="站内作品总数; 没取过列表时为空")
+    last_page: int | None
+    pages: list[int] = Field(description="取过的页 (每页 30 部)")
+    fetched_at: str | None
+    works: list[Fc2cmadbWork] = Field(description="取过的页里的作品, 按发售日从新到旧")
+
+
 class ActorCommunityWorks(BaseModel):
     wiki: ActorWikiFc2 | None = Field(description="素人系総合 wiki 演员页列的 FC2 作品 (社区记载)")
     linked: list[ActorLinkedFilm] = Field(description="FC2CMADB 记录里出演者写法对上这位演员的作品 (社区记载)")
+    cookie_configured: bool = Field(description="fc2ppvdb (fc2cmadb.com) 站点设置里有 cookie")
+    actresses: list[ActorFc2cmadbActress] = Field(description="对上这位演员的站内演员及取过的作品列表")
+    discoverable: list[str] = Field(description="可用来反查站内演员、还没查过的 wiki 作品 (一次最多几部)")
+
+
+class DiscoverResult(BaseModel):
+    checked: list[str] = Field(description="这次反查了的作品")
+    attempts: list[CastState] = Field(description="逐部的结论, 与 checked 对齐")
+    error: str | None = Field(default=None, description="请求失败的原因 (失败类别); 失败后不再查后面的作品")
+
+
+class ActressWorksRefresh(BaseModel):
+    actress_id: int
+    page: int
+    attempt: WorksState | None = Field(default=None, description="这一页的结论; 请求失败时为空")
+    error: str | None = Field(default=None, description="请求失败的原因 (失败类别), 记录不变")
