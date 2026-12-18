@@ -11,7 +11,11 @@
   标题吻合、发行日相差不超过两周、时长相符、文件时长相符), 判得出就按「重新核对通过」结案, 理由写明是规则认定; 判不出才计入需大模型.
 - 站级的 ``witness_override`` (旧 NFO 与至少两个独立站点组同片、多于对立组, 没有文件时长印证): 现在按多数认定, 不再待审. 离线从待审理由里读出
   两边的组数核对 (同片组数 >= 2 且多于对立组数), 且文件时长不站在对立站一边 (与对立站的时长相符而与旧 NFO 不符) 才结案; 否则仍要重刮核对.
-- 其余站级存疑 (带 ``site`` 的差异行) 或存的比对不完整的老记录: 要重刮才能判 (计入需重刮).
+- 其余站级存疑 (带 ``site`` 的差异行): 先用库里存着的各站快照、旧 NFO 快照、文件时长和当前演员库, 按现行规则离线重跑一次站级身份核对
+  (``aggregate.identity.judge_sites``, 与刮削同一个判定: 文件时长先行、站点别名 / 假名归一、旧 NFO 只作旁证): 点名的站现在已在主群或已确定排除
+  -> 自动按「重新核对通过」结案; 仍存疑 / 被扣住: 点名的站在库里没有可用快照 (没取过、或是 ``_stale`` 旧快照) 才要重刮 (重刮能拿到新的); 快照在 (含带 ``_identity`` 标记的) 而仍存疑, 不论缺不缺判据, 重刮读缓存结果不会变,
+  留给人 (``KEEP``, 理由写明站、冲突的维度与缺什么), 不再标需重刮 (那会反复重刮而永远结不掉). 离线判成确定排除、库里却只记着存疑 (值可能已被采用) 的不自动结案.
+- 存的比对不完整的老记录 (没有可重建的差异): 要重刮才能判 (计入需重刮).
 """
 
 from __future__ import annotations
@@ -19,12 +23,23 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from ...aggregate.identity import (
+    FileWitness,
+    SiteView,
+    actor_entity_scope,
+    build_views,
+    judge_sites,
+    protected_first_site,
+)
 from ...aggregate.reconcile import (
     SAME_FILM_RUNTIME_GAP_MINUTES,
     DifferenceReason,
     assess_difference,
     rule_same_film,
 )
+from ...aggregate.rescue import is_rescue_snapshot
+from ...aggregate.stale import IDENTITY_MARK, vote_sources
+from ...crawlers.models import MediaMetadata
 from ...crawlers.sites.wayback_mgstage import mgs_detail_url
 from ...db.models import (
     IdentityReview,
@@ -36,6 +51,7 @@ from ...db.repo_types import _utcnow
 from ...db.repos.identity_reviews import IdentityReviewsRepoMixin, _recheck_passed, mgs_probe_fresh
 from ...enums import MetadataField
 from ...handlers.conflict_rules import load_actor_identity
+from ...handlers.file_witness import build_file_witness
 from ...handlers.identity import nfo_part_of, site_part_of, witness_vote_majority
 from ...handlers.review_retry import identity_inputs
 from ...parsing import (
@@ -202,7 +218,10 @@ class IdentityRejudger(RowRejudger):
         if site_part_of(row) is not None:
             if (verdict := self._judge_witness_vote(row)) is not None:
                 return verdict
-            return RejudgeOutcome.NEEDS_RESCRAPE, "含站级存疑 (哪个站对), 要重刮核对才能判", {}
+            site_verdict = await self._judge_site_doubt(row)
+            if site_verdict is not None:
+                return site_verdict
+            # 站级存疑已不存在, 旧 NFO 部分 (若有) 照下面判
         inputs = identity_inputs(row)
         if inputs is None:
             return RejudgeOutcome.NEEDS_RESCRAPE, "存的比对不完整 (老记录), 要重刮才能判", {}
@@ -230,6 +249,133 @@ class IdentityRejudger(RowRejudger):
         if row.verdict in (IdentityVerdict.UNAVAILABLE, IdentityVerdict.UNDECIDED):
             return RejudgeOutcome.NEEDS_MODEL, "差别仍然很大, 之前没有大模型明确判定, 要大模型裁决", {}
         return RejudgeOutcome.KEEP, "差别仍然很大, 大模型已有判定", {}
+
+    async def _judge_site_doubt(self, row: IdentityReview) -> tuple[RejudgeOutcome, str, dict[str, Any]] | None:
+        """站级存疑 (带 ``site`` 的差异行) 的离线重判; 点名的站都已无存疑且没有旧 NFO 部分 -> 自动结案, 有旧 NFO 部分返回 ``None``
+        (交给下面按旧 NFO 部分判). 仍存疑返回要重刮 (快照缺东西) 或留给人 (快照已齐, 重刮不会变)."""
+        meta = await self._repo.get_metadata(row.metadata_id)
+        doubted = sorted({str(d["site"]) for d in row.differences if d.get("site")})
+        if meta is None or not doubted:
+            return RejudgeOutcome.NEEDS_RESCRAPE, "含站级存疑 (哪个站对), 要重刮核对才能判", {}
+        raw = vote_sources(meta.raw)  # 保留带 _identity 的快照: 被点名的站恰好带着这个标记
+        items: list[tuple[str, MediaMetadata]] = []
+        seen: set[str] = set()
+        for key, snapshot in raw.items():
+            site = key.split(":", 1)[0]
+            if (
+                site == "local_nfo"
+                or site in seen
+                or not isinstance(snapshot, dict)
+                or is_rescue_snapshot(key, snapshot)
+            ):
+                continue
+            try:
+                items.append(
+                    (site, MediaMetadata.model_validate({k: v for k, v in snapshot.items() if not k.startswith("_")}))
+                )
+            except ValueError:
+                continue
+            seen.add(site)
+        missing = [site for site in doubted if site not in seen]
+        if missing:
+            return (
+                RejudgeOutcome.NEEDS_RESCRAPE,
+                f"库里没有 {'、'.join(missing)} 的快照, 要重刮拿到才能重判",
+                {"missing_snapshots": missing},
+            )
+        cfg = self._hot.video_info
+        media = await self._repo.get_media_file(row.media_file_id)
+        copy_seconds = await self._repo.copy_duration(row.media_file_id) if media is not None else None
+        witness = await build_file_witness(
+            self._repo,
+            number=meta.number,
+            variant=meta.variant or "",
+            bound=media,
+            copy_seconds=copy_seconds,
+            duration_percent=cfg.duration_tolerance_percent,
+            duration_minutes=cfg.duration_tolerance_minutes,
+            allow_disk=False,
+        )
+        views = build_views(items)
+        with actor_entity_scope(await self._views_identity(views, witness)):
+            judgement = judge_sites(views, protected_first_site(views, lambda _site: False), witness)
+        by_site = {v.site: v for v in views}
+        doubt = {*judgement.disputed, *judgement.held}
+        still = [site for site in doubted if site in doubt]
+        # 刮削时只是存疑 (值已被采用)、离线却判成已确定排除: 别的片的值可能留在库里, 不自动结案, 交人 (或先重算).
+        risky = [
+            site
+            for site in doubted
+            if site in judgement.excluded
+            and any(
+                key.split(":", 1)[0] == site
+                and isinstance(snap, dict)
+                and isinstance(snap.get(IDENTITY_MARK), dict)
+                and snap[IDENTITY_MARK].get("state") in ("disputed", "held")
+                for key, snap in raw.items()
+            )
+        ]
+        if risky:
+            return (
+                RejudgeOutcome.KEEP,
+                f"离线重判把 {'、'.join(risky)} 判成确定排除, 但库里记的只是存疑 (值可能已被采用), 先重算再定",
+                {"rule": "site_rejudge_exclusion_unapplied", "sites": risky},
+            )
+        if not still:
+            if nfo_part_of(row) is not None:
+                return None
+            return (
+                RejudgeOutcome.AUTO,
+                "按现行规则离线重判 (文件时长先行、站点别名 / 假名归一、旧 NFO 只作旁证): "
+                + "、".join(f"{site}{'已在主群' if site in judgement.main else '已确定排除'}" for site in doubted)
+                + ", 站级存疑不再成立",
+                {"rule": "site_rejudge", "main": list(judgement.main), "excluded": sorted(judgement.excluded)},
+            )
+        gaps = [
+            f"{site} 没有{'、'.join(self._missing_dims(by_site[site]))}"
+            for site in still
+            if self._missing_dims(by_site[site])
+        ]
+        return (
+            RejudgeOutcome.KEEP,
+            f"按现行规则仍存疑 ({'、'.join(still)}), "
+            + (
+                f"快照缺判据 ({'; '.join(gaps)}), 重刮读缓存也补不上; "
+                if gaps
+                else "各站快照已齐、重刮读缓存结果不会变; "
+            )
+            + "留给人判断哪边对"
+            + (
+                f"; 文件 {round(witness.file_duration.seconds / 60)} 分"
+                if witness and witness.file_duration
+                else "; 没有文件时长"
+            ),
+            {"still_doubted": still},
+        )
+
+    @staticmethod
+    def _missing_dims(view: SiteView) -> list[str]:
+        """这个站的快照里缺哪些身份判据 (重刮可能补上): 片长、演员、发行日."""
+        missing = []
+        if not view.runtime:
+            missing.append("片长")
+        if not view.actors:
+            missing.append("演员")
+        if not view.dates:
+            missing.append("发行日")
+        return missing
+
+    async def _views_identity(self, views: Sequence[SiteView], witness: FileWitness | None) -> dict[str, Any]:
+        names: set[str] = set()
+        for v in views:
+            names.update(v.actor_names)
+        if witness is not None and witness.view is not None:
+            names.update(witness.view.actor_names)
+        pieces: set[str] = set()
+        for name in names:
+            canonical, aliases = split_actor_aliases(normalize_actor_name(name))
+            pieces.update(piece for piece in (name, canonical, *aliases) if piece)
+        return await load_actor_identity(self._repo, pieces) if pieces else {}
 
     @staticmethod
     def _judge_witness_vote(row: IdentityReview) -> tuple[RejudgeOutcome, str, dict[str, Any]] | None:
