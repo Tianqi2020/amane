@@ -1,4 +1,5 @@
-"""javdb / javlibrary 的拟人默认值 (限速 + 抖动 + 并发 + 请求预算 + 按需抓取) 与旧设置的迁移约定."""
+"""javdb / javlibrary 的拟人默认值 (限速 + 抖动 + 并发 + 请求预算 + 按需抓取) 与旧设置的迁移约定;
+其它带站点默认节奏的站点: 已有条目缺节奏类键时按站点默认补."""
 
 from __future__ import annotations
 
@@ -153,3 +154,50 @@ def test_on_demand_late_is_on_for_javdb_only() -> None:
     assert legacy.scraping.site_config["javdb"].on_demand_late is True
     off = HotSettings.model_validate({"scraping": {"site_config": {"javdb": {"on_demand_late": False}}}})
     assert off.scraping.site_config["javdb"].on_demand_late is False
+
+
+# (站点, 站点默认的节奏类字段)
+_PACED: list[tuple[str, dict[str, Any]]] = [
+    ("fc2ppvdb", {"rate_limit": 0.2}),
+    ("sougouwiki", {"rate_limit": 0.33}),
+    ("javstash", {"rate_limit": 40 / 60, "max_concurrency": 1}),
+]
+PACED = pytest.mark.parametrize(("site", "pace"), _PACED, ids=[s for s, _ in _PACED])
+
+
+@PACED
+def test_paced_site_entry_without_keys_keeps_site_pace(site: str, pace: dict[str, Any]) -> None:
+    """只存了别的键 (如登录账号) 的条目: 节奏仍是站点默认, 不退回类默认 (每秒 2 次、不限并发)."""
+    hot = HotSettings.model_validate({"scraping": {"site_config": {site: {"login_username": "user@example.test"}}}})
+    cfg = hot.scraping.site_config[site]
+    assert {key: getattr(cfg, key) for key in pace} == pace
+    assert cfg.on_demand is False and cfg.hourly_limit is None  # 站点默认没有的键仍是类默认
+
+
+@PACED
+def test_paced_site_explicit_class_default_survives_save_and_reload(
+    tmp_path: Any, site: str, pace: dict[str, Any]
+) -> None:
+    cfg = _roundtrip(tmp_path, {"scraping": {"site_config": {site: {"rate_limit": 2.0}}}}).scraping.site_config[site]
+    assert cfg.rate_limit == 2.0
+
+
+@PACED
+def test_paced_site_default_is_not_written_and_none_reads_as_default(
+    tmp_path: Any, site: str, pace: dict[str, Any]
+) -> None:
+    config = ConfigManager(cold=ColdSettings(data_dir=tmp_path), hot=HotSettings())
+    config.update({"scraping": {"site_config": {site: {"login_username": "user@example.test", **pace}}}})
+    with open(config.cold.config_path, "rb") as f:
+        entry = tomllib.load(f)["scraping"]["site_config"][site]
+    assert not set(pace) & set(entry)
+    nulls = dict.fromkeys(pace)
+    cfg = HotSettings.model_validate({"scraping": {"site_config": {site: nulls}}}).scraping.site_config[site]
+    assert {key: getattr(cfg, key) for key in pace} == pace
+
+
+def test_site_without_site_default_still_uses_class_default() -> None:
+    cfg = HotSettings.model_validate(
+        {"scraping": {"site_config": {"dmm": {"jitter_seconds": 1}}}}
+    ).scraping.site_config["dmm"]
+    assert cfg.rate_limit == 2 and cfg.max_concurrency is None
