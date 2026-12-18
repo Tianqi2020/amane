@@ -20451,6 +20451,121 @@ export type UnmaskDecisionView = {
 };
 
 /**
+ * UnmaskGroup
+ *
+ * 待审的打码处按「打码字 + 候选写法」归成一组: 同一组里的处候选相同, 一次填同一个字就全部处理.
+ */
+export type UnmaskGroup = {
+    /**
+     * Key
+     */
+    key: string;
+    /**
+     * Masked
+     */
+    masked: string;
+    /**
+     * Options
+     */
+    options: Array<string>;
+    /**
+     * Suggestion
+     */
+    suggestion: string | null;
+    /**
+     * Reasons
+     */
+    reasons: Array<string>;
+    /**
+     * Count
+     */
+    count: number;
+    /**
+     * Films
+     */
+    films: Array<UnmaskGroupFilm>;
+    /**
+     * Sample Contexts
+     */
+    sample_contexts: Array<string>;
+};
+
+/**
+ * UnmaskGroupFilm
+ */
+export type UnmaskGroupFilm = {
+    /**
+     * Metadata Id
+     */
+    metadata_id: number;
+    /**
+     * Number
+     */
+    number: string;
+    /**
+     * Record Id
+     */
+    record_id: number;
+};
+
+/**
+ * UnmaskGroupListResponse
+ */
+export type UnmaskGroupListResponse = {
+    /**
+     * Items
+     */
+    items: Array<UnmaskGroup>;
+    /**
+     * Total
+     */
+    total: number;
+};
+
+/**
+ * UnmaskGroupResolveRequest
+ */
+export type UnmaskGroupResolveRequest = {
+    /**
+     * Key
+     */
+    key: string;
+    action: UnmaskDecisionAction;
+    /**
+     * Fill
+     */
+    fill?: string | null;
+    /**
+     * Note
+     */
+    note?: string | null;
+    /**
+     * Rescrape
+     */
+    rescrape?: boolean;
+};
+
+/**
+ * UnmaskGroupResolveResponse
+ */
+export type UnmaskGroupResolveResponse = {
+    /**
+     * Records
+     */
+    records: number;
+    /**
+     * Spans
+     */
+    spans: number;
+    /**
+     * Failed
+     */
+    failed: {
+        [key: string]: string;
+    };
+};
+
+/**
  * UnmaskMethod
  */
 export type UnmaskMethod = 'source' | 'lexicon' | 'context' | 'rule' | 'evidence' | 'llm' | 'manual';
@@ -25457,6 +25572,47 @@ export type ListUnmaskRecordsResponses = {
 };
 
 export type ListUnmaskRecordsResponse = ListUnmaskRecordsResponses[keyof ListUnmaskRecordsResponses];
+
+export type ListUnmaskGroupsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/unmask-records/groups';
+};
+
+export type ListUnmaskGroupsResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnmaskGroupListResponse;
+};
+
+export type ListUnmaskGroupsResponse = ListUnmaskGroupsResponses[keyof ListUnmaskGroupsResponses];
+
+export type ResolveUnmaskGroupData = {
+    body: UnmaskGroupResolveRequest;
+    path?: never;
+    query?: never;
+    url: '/api/unmask-records/groups/resolve';
+};
+
+export type ResolveUnmaskGroupErrors = {
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ResolveUnmaskGroupError = ResolveUnmaskGroupErrors[keyof ResolveUnmaskGroupErrors];
+
+export type ResolveUnmaskGroupResponses = {
+    /**
+     * Successful Response
+     */
+    200: UnmaskGroupResolveResponse;
+};
+
+export type ResolveUnmaskGroupResponse = ResolveUnmaskGroupResponses[keyof ResolveUnmaskGroupResponses];
 
 export type UnmaskTagSourcesData = {
     body?: never;

@@ -6,8 +6,8 @@
 """
 
 import hashlib
-import re
 import json
+import re
 import unicodedata
 from collections import defaultdict
 from collections.abc import Collection, Iterable

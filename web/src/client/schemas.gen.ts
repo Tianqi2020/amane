@@ -36669,6 +36669,194 @@ export const UnmaskDecisionViewSchema = {
     description: '一条当前有效的人工判定.'
 } as const;
 
+export const UnmaskGroupSchema = {
+    properties: {
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        masked: {
+            type: 'string',
+            title: 'Masked'
+        },
+        options: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Options'
+        },
+        suggestion: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Suggestion'
+        },
+        reasons: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Reasons'
+        },
+        count: {
+            type: 'integer',
+            title: 'Count'
+        },
+        films: {
+            items: {
+                $ref: '#/components/schemas/UnmaskGroupFilm'
+            },
+            type: 'array',
+            title: 'Films'
+        },
+        sample_contexts: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Sample Contexts'
+        }
+    },
+    type: 'object',
+    required: [
+        'key',
+        'masked',
+        'options',
+        'suggestion',
+        'reasons',
+        'count',
+        'films',
+        'sample_contexts'
+    ],
+    title: 'UnmaskGroup',
+    description: '待审的打码处按「打码字 + 候选写法」归成一组: 同一组里的处候选相同, 一次填同一个字就全部处理.'
+} as const;
+
+export const UnmaskGroupFilmSchema = {
+    properties: {
+        metadata_id: {
+            type: 'integer',
+            title: 'Metadata Id'
+        },
+        number: {
+            type: 'string',
+            title: 'Number'
+        },
+        record_id: {
+            type: 'integer',
+            title: 'Record Id'
+        }
+    },
+    type: 'object',
+    required: [
+        'metadata_id',
+        'number',
+        'record_id'
+    ],
+    title: 'UnmaskGroupFilm'
+} as const;
+
+export const UnmaskGroupListResponseSchema = {
+    properties: {
+        items: {
+            items: {
+                $ref: '#/components/schemas/UnmaskGroup'
+            },
+            type: 'array',
+            title: 'Items'
+        },
+        total: {
+            type: 'integer',
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: [
+        'items',
+        'total'
+    ],
+    title: 'UnmaskGroupListResponse'
+} as const;
+
+export const UnmaskGroupResolveRequestSchema = {
+    properties: {
+        key: {
+            type: 'string',
+            title: 'Key'
+        },
+        action: {
+            $ref: '#/components/schemas/UnmaskDecisionAction'
+        },
+        fill: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Fill'
+        },
+        note: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 500
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Note'
+        },
+        rescrape: {
+            type: 'boolean',
+            title: 'Rescrape',
+            default: true
+        }
+    },
+    type: 'object',
+    required: [
+        'key',
+        'action'
+    ],
+    title: 'UnmaskGroupResolveRequest'
+} as const;
+
+export const UnmaskGroupResolveResponseSchema = {
+    properties: {
+        records: {
+            type: 'integer',
+            title: 'Records'
+        },
+        spans: {
+            type: 'integer',
+            title: 'Spans'
+        },
+        failed: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Failed'
+        }
+    },
+    type: 'object',
+    required: [
+        'records',
+        'spans',
+        'failed'
+    ],
+    title: 'UnmaskGroupResolveResponse'
+} as const;
+
 export const UnmaskMethodSchema = {
     type: 'string',
     enum: [

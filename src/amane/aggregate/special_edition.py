@@ -19,8 +19,8 @@ from .rescue import is_rescue_snapshot
 from .stale import IDENTITY_MARK
 
 __all__ = [
-    "FILE_MEASURED_SOURCE",
     "COMPILATION_TAG",
+    "FILE_MEASURED_SOURCE",
     "SPECIAL_EDITION_TAG",
     "SPECIAL_EDITION_VARIANT_TAGS",
     "UnfoundSpecial",
@@ -60,7 +60,7 @@ def special_edition_variant(
 
 def is_compilation(title: str | None, runtime: int | None) -> bool:
     """标题有合集关键词、且片长 4 小时以上 (两条独立证据); 带 リマスター / ノーカット 的不算 (同 ``series_kinds``)."""
-    from ..crawlers.series_kinds import LONG_RUNTIME_MINS, _EXCLUDED, _has_keyword
+    from ..crawlers.series_kinds import _EXCLUDED, LONG_RUNTIME_MINS, _has_keyword
 
     if not title or runtime is None or runtime < LONG_RUNTIME_MINS:
         return False
@@ -112,10 +112,10 @@ def apply_special_edition_tag(
     ``allowed_sites`` 是标签字段链上的站 (``field_blacklist[tags]`` 剔除的站不在其中): 给出特典版的站不在链上时不加, 与别的标签一样受字段黑名单约束.
     """
     changed = False
-    if allowed_sites is None or any(site in allowed_sites for site in _tag_sites(result)):
-        if is_compilation(result.title, result.runtime) and COMPILATION_TAG not in result.tags:
-            result.tags = [*result.tags, COMPILATION_TAG]
-            changed = True
+    allowed = allowed_sites is None or any(site in allowed_sites for site in _tag_sites(result))
+    if allowed and is_compilation(result.title, result.runtime) and COMPILATION_TAG not in result.tags:
+        result.tags = [*result.tags, COMPILATION_TAG]
+        changed = True
     if has_special_edition(result, fetched, allowed_sites, kinds, demoted):
         extra = [SPECIAL_EDITION_TAG]
         variant = special_edition_variant(result, kinds, demoted)
