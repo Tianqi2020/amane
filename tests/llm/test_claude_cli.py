@@ -220,15 +220,16 @@ def test_parse_dated_weekly_reset() -> None:
 @pytest.mark.asyncio(loop_scope="function")
 async def test_429_status_enters_cooldown_until_dated_reset(fake_run: Any, tmp_path: Any) -> None:
     import json
+    from zoneinfo import ZoneInfo
 
-    # 重置时刻取三天后 (写死日期的话过了那天用例就失败)
-    later = datetime.now(UTC) + timedelta(days=3)
+    # 重置日取 3 天后: 写死日期的话, 过了那一刻这条测试就会失败.
+    reset_day = datetime.now(ZoneInfo("America/Halifax")) + timedelta(days=3)
     body = json.dumps(
         {
             "type": "result",
             "is_error": True,
             "api_error_status": 429,
-            "result": f"You've hit your weekly limit \u00b7 resets {later:%b} {later.day}, 11am (UTC)",
+            "result": f"You've hit your weekly limit \u00b7 resets {reset_day:%b} {reset_day.day}, 11am (America/Halifax)",
         }
     ).encode()
     fake_run(_done(body, 1))
